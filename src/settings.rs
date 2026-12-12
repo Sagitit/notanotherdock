@@ -1243,12 +1243,8 @@ impl View<'_> {
                             row(
                                 "auto_update",
                                 "\u{E896}",
-                                if crate::update::can_auto_install() { "Automatic updates" } else { "Check for updates automatically" },
-                                if crate::update::can_auto_install() {
-                                    "Download signed updates in the background and install them when you're away"
-                                } else {
-                                    "Check GitHub in the background. Install new releases manually."
-                                },
+                                "Automatic updates",
+                                "Download updates in the background and install them when you're away",
                                 Toggle,
                             ),
                             row("check_update", "\u{E895}", "Check for updates", &crate::update::status_text(), Button("Check now")),

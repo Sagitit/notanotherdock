@@ -1,7 +1,7 @@
 //! Online updates. The installed copy asks GitHub for the latest release when it starts and every
 //! few hours, downloads a newer HarborDock.exe in the background, checks it against the SHA-256
-//! GitHub lists for it and verifies the publisher's signature, then switches when nobody is using
-//! the PC (a few minutes without
+//! GitHub lists for it and its file version (and, in builds made with a publisher pin, the
+//! publisher's signature), then switches when nobody is using the PC (a few minutes without
 //! mouse or keyboard, and nothing full-screen), or else the next time Not Another Dock starts.
 //!
 //! The switch is the installer's own update: the downloaded program is started with `--update`,
@@ -36,10 +36,6 @@ const MAX_DOWNLOAD: usize = 64 * 1024 * 1024;
 
 fn publisher_pin() -> Option<[u8; 32]> {
     parse_sha256(option_env!("DOCK_UPDATE_SIGNER_SHA256")?)
-}
-
-pub fn can_auto_install() -> bool {
-    publisher_pin().is_some()
 }
 
 pub(crate) fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
@@ -132,8 +128,7 @@ pub fn status_text() -> String {
     let status = with(|s| s.status.clone()).unwrap_or(Status::NotChecked);
     let me = show(version());
     match status {
-        Status::NotChecked if !can_auto_install() => format!("Version {me}. Install new releases from GitHub"),
-        Status::NotChecked if !crate::install::is_installed_copy() => format!("Version {me}. Signed updates can install after you install the dock"),
+        Status::NotChecked if !crate::install::is_installed_copy() => format!("Version {me}. Updates install by themselves once you install the dock"),
         Status::NotChecked => format!("Version {me}"),
         Status::Checking => "Checking\u{2026}".into(),
         Status::UpToDate => format!("Version {me} is the latest"),
@@ -284,9 +279,11 @@ fn check_and_download() -> std::result::Result<Status, String> {
         return Ok(Status::UpToDate);
     }
     let v = show(latest);
-    let Some(pin) = publisher_pin().filter(|_| crate::install::is_installed_copy()) else {
+    if !crate::install::is_installed_copy() {
         return Ok(Status::Available(v));
-    };
+    }
+    // No pin until releases are signed: the checksum and file version are the checks then.
+    let pin = publisher_pin();
     if applied_version() == Some(latest) {
         // Switched to this release before, yet it still says it's older: don't go round again.
         crate::health::log(&format!("update: version {v} was already put in; not again"));
@@ -342,7 +339,7 @@ fn pending() -> Option<(u32, u32, u32)> {
 }
 
 fn pending_file() -> Option<((u32, u32, u32), PathBuf, File)> {
-    let pin = publisher_pin()?;
+    let pin = publisher_pin();
     let mut text = String::new();
     File::open(ready_file()?).ok()?.take(256).read_to_string(&mut text).ok()?;
     let mut lines = text.lines();
@@ -438,7 +435,7 @@ pub fn run_update(me: &Path, target: &Path) {
     }
 }
 
-fn verified_update(path: &Path, version: (u32, u32, u32), checksum: [u8; 32], pin: [u8; 32], cached_only: bool) -> Option<File> {
+fn verified_update(path: &Path, version: (u32, u32, u32), checksum: [u8; 32], pin: Option<[u8; 32]>, cached_only: bool) -> Option<File> {
     // Hold this handle through process creation so the verified executable cannot be replaced.
     let mut file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(path).ok()?;
     let size = file.metadata().ok()?.len();
@@ -448,7 +445,8 @@ fn verified_update(path: &Path, version: (u32, u32, u32), checksum: [u8; 32], pi
     file.rewind().ok()?;
     let path = HSTRING::from(path.as_os_str());
     let handle = HANDLE(file.as_raw_handle());
-    (signed_by(&path, handle, pin, cached_only) && file_version(&path) == Some(version)).then_some(file)
+    let signed = pin.is_none_or(|pin| signed_by(&path, handle, pin, cached_only));
+    (signed && file_version(&path) == Some(version)).then_some(file)
 }
 
 fn file_version(path: &HSTRING) -> Option<(u32, u32, u32)> {
@@ -554,11 +552,11 @@ mod tests {
         let pin = parse_sha256(&std::env::var("DOCK_SIGNED_TEST_PIN").unwrap()).unwrap();
         let digest = sha256(File::open(&path).unwrap()).unwrap();
         let version = file_version(&HSTRING::from(path.as_os_str())).unwrap();
-        assert!(verified_update(&path, version, digest, pin, false).is_some());
-        assert!(verified_update(&path, version, digest, pin, true).is_some());
-        assert!(verified_update(&path, version, digest, [0; 32], true).is_none());
-        assert!(verified_update(&path, version, [0; 32], pin, true).is_none());
-        assert!(verified_update(&path, (version.0 + 1, version.1, version.2), digest, pin, true).is_none());
+        assert!(verified_update(&path, version, digest, Some(pin), false).is_some());
+        assert!(verified_update(&path, version, digest, Some(pin), true).is_some());
+        assert!(verified_update(&path, version, digest, Some([0; 32]), true).is_none());
+        assert!(verified_update(&path, version, [0; 32], Some(pin), true).is_none());
+        assert!(verified_update(&path, (version.0 + 1, version.1, version.2), digest, Some(pin), true).is_none());
     }
 
     #[test]
