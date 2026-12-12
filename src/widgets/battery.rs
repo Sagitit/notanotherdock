@@ -1,6 +1,7 @@
 //! BatteryHub: the batteries of your wireless devices (keyboard, mouse, headset, controller), as the
-//! BatteryHub app last read them. It keeps a history file; this reads the newest line for each
-//! device every 30 s, and its names for them from the registry.
+//! BatteryHub app last read them. Every 30 s this reads BatteryHub's live snapshot (status.json,
+//! rewritten after each of its checks), and its history file for what the snapshot leaves out:
+//! devices hidden in BatteryHub, or everything while BatteryHub isn't running.
 
 use super::paint::{Face, measure, paint};
 use super::{Ctx, Drawn, Widget, WidgetId};
@@ -13,6 +14,12 @@ use windows::core::*;
 
 /// Devices not heard from in this long are left out (switched off or put away).
 const FRESH_SECS: u64 = 3 * 3600;
+/// BatteryHub saves a history line for each connected device every 30 minutes: a "charging"
+/// reading older than this missed one, so the device has gone (unplugged and switched off).
+const CHARGING_FRESH_SECS: u64 = 40 * 60;
+/// BatteryHub rewrites its snapshot every minute or so (30 s at the quickest): one older than this
+/// was left behind (BatteryHub stopped without deleting it).
+const SNAPSHOT_FRESH_SECS: u64 = 3 * 60;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -97,7 +104,8 @@ pub fn latest(tsv: &str, now: u64) -> Vec<Device> {
             continue;
         }
         let (Ok(t), Some(id), Ok(p)) = (f[0].parse::<u64>(), decode_id(f[1]), f[2].parse::<u32>()) else { continue };
-        let d = Device { name: tidy(&id), kind: kind(&id), id, percent: p.min(100), charging: f[3].trim() == "1", hidden: false };
+        let charging = f[3].trim() == "1" && now.saturating_sub(t) <= CHARGING_FRESH_SECS;
+        let d = Device { name: tidy(&id), kind: kind(&id), id, percent: p.min(100), charging, hidden: false };
         match out.iter_mut().find(|(_, x)| x.id == d.id) {
             Some(slot) if t >= slot.0 => *slot = (t, d),
             Some(_) => {}
@@ -128,13 +136,64 @@ fn names_and_hidden() -> (Vec<(String, String)>, Vec<String>) {
     (pairs, read(w!("HiddenDevices")))
 }
 
+/// The devices in BatteryHub's live snapshot (status.json), in its order: the ones its own
+/// widget shows, with what it last read. None if it isn't a snapshot this understands.
+pub fn snapshot(json: &str) -> Option<Vec<Device>> {
+    let doc: serde_json::Value = serde_json::from_str(json).ok()?;
+    if doc["version"].as_u64() != Some(1) {
+        return None;
+    }
+    let devices = doc["devices"].as_array()?.iter().filter_map(|d| {
+        let id = d["key"].as_str().filter(|k| !k.is_empty())?.to_string();
+        // -1: never read yet.
+        let percent = u32::try_from(d["percent"].as_i64()?).ok()?.min(100);
+        let name = d["name"].as_str().filter(|n| !n.trim().is_empty()).map_or_else(|| tidy(&id), str::to_string);
+        let kind = match d["kind"].as_str() {
+            Some("keyboard") => Kind::Keyboard,
+            Some("mouse") => Kind::Mouse,
+            Some("headset") => Kind::Headset,
+            Some("gamepad") => Kind::Controller,
+            _ => match kind(&name) {
+                Kind::Mouse => kind(&id),
+                k => k,
+            },
+        };
+        // Charging only while it's still there to charge (BatteryHub keeps the last reading).
+        let charging = d["charging"].as_bool() == Some(true) && d["connected"].as_bool() != Some(false);
+        Some(Device { id, name, percent, charging, kind, hidden: false })
+    });
+    Some(devices.collect())
+}
+
+/// The live snapshot, if BatteryHub is running and wrote it lately.
+fn read_snapshot(dir: &str) -> Option<Vec<Device>> {
+    let path = format!("{dir}\\WirelessBattery\\status.json");
+    let age = std::fs::metadata(&path).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+    if age.as_secs() > SNAPSHOT_FRESH_SECS {
+        return None;
+    }
+    snapshot(&std::fs::read_to_string(&path).ok()?)
+}
+
+/// The snapshot's devices, then the history's ones it leaves out because they're hidden in
+/// BatteryHub (shown here only if you ask, see `on_show`).
+pub fn merged(live: Vec<Device>, history: Vec<Device>) -> Vec<Device> {
+    let mut out = live;
+    for d in history {
+        if d.hidden && !out.iter().any(|x| x.id.eq_ignore_ascii_case(&d.id)) {
+            out.push(d);
+        }
+    }
+    out
+}
+
 fn read_devices() -> Option<Vec<Device>> {
     let dir = std::env::var("LOCALAPPDATA").ok()?;
-    let tsv = std::fs::read_to_string(format!("{dir}\\WirelessBattery\\battery_history.tsv")).ok()?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
     let (names, hidden) = names_and_hidden();
-    let mut devices = latest(&tsv, now);
-    for d in &mut devices {
+    let tsv = std::fs::read_to_string(format!("{dir}\\WirelessBattery\\battery_history.tsv")).ok();
+    let mut history = tsv.as_deref().map(|t| latest(t, now)).unwrap_or_default();
+    for d in &mut history {
         d.hidden = hidden.iter().any(|h| h.eq_ignore_ascii_case(&d.id));
         if let Some((_, n)) = names.iter().find(|(id, _)| id.eq_ignore_ascii_case(&d.id)) {
             d.name = n.clone();
@@ -144,7 +203,10 @@ fn read_devices() -> Option<Vec<Device>> {
             }
         }
     }
-    Some(devices)
+    match read_snapshot(&dir) {
+        Some(live) => Some(merged(live, history)),
+        None => tsv.map(|_| history),
+    }
 }
 
 /// The devices to show: all of them, or (`with_hidden` off) not the ones hidden in BatteryHub.
@@ -388,6 +450,48 @@ mod tests {
         assert_eq!(kind("Xbox Wireless Controller"), Kind::Controller);
         // "ps" only counts as the maker, not inside another name.
         assert_eq!(kind("upsilon:1234"), Kind::Mouse);
+    }
+
+    #[test]
+    fn a_charging_reading_that_missed_its_next_check_no_longer_charges() {
+        let tsv = format!("1000\t{SEMICO}\t35\t1\n");
+        assert!(latest(&tsv, 1000 + 30 * 60)[0].charging);
+        // Unplugged and switched off: BatteryHub has nothing newer to write.
+        let d = latest(&tsv, 1000 + 41 * 60);
+        assert_eq!((d[0].percent, d[0].charging), (35, false));
+    }
+
+    #[test]
+    fn reads_batteryhubs_live_snapshot() {
+        let json = r#"{
+  "version": 1,
+  "updated": "2026-12-12T23:19:40Z",
+  "source": "snapshot",
+  "devices": [
+    {"key": "ps:0CE6:3699378947", "name": "DualSense", "kind": "gamepad", "via": "USB", "percent": 35, "live": true, "charging": true, "asleep": false, "connected": true, "low": false, "levelText": "", "detail": "", "millivolts": 0},
+    {"key": "semico:1A2C", "name": "AJAZZ 820 Max Plus", "kind": "keyboard", "via": "2.4G", "percent": 52, "live": false, "charging": true, "asleep": false, "connected": false, "low": false, "levelText": "", "detail": "", "millivolts": 0},
+    {"key": "new:1", "name": "", "kind": "other", "via": "", "percent": -1, "live": false, "charging": false, "asleep": false, "connected": true, "low": false, "levelText": "", "detail": "", "millivolts": 0}
+  ]
+}"#;
+        let d = snapshot(json).unwrap();
+        assert_eq!(d.len(), 2, "a device never read yet is left out");
+        assert_eq!((d[0].id.as_str(), d[0].name.as_str(), d[0].kind, d[0].percent, d[0].charging), ("ps:0CE6:3699378947", "DualSense", Kind::Controller, 35, true));
+        // Its last reading said charging, but it's gone now.
+        assert_eq!((d[1].kind, d[1].percent, d[1].charging), (Kind::Keyboard, 52, false));
+        assert_eq!(snapshot(r#"{"version": 1, "devices": []}"#), Some(vec![]));
+        assert_eq!(snapshot(r#"{"version": 2, "devices": []}"#), None);
+        assert_eq!(snapshot("not json"), None);
+    }
+
+    #[test]
+    fn devices_hidden_in_batteryhub_come_from_its_history() {
+        let dev = |id: &str, percent, hidden| Device { id: id.into(), name: id.into(), percent, charging: false, kind: Kind::Mouse, hidden };
+        let live = vec![dev("ps:0CE6:1", 40, false)];
+        let history = vec![dev("ps:0CE6:1", 35, false), dev("semico:1A2C", 52, true), dev("old:1", 10, false)];
+        let all = merged(live, history);
+        // The live reading wins; the hidden keyboard is added; a shown device the live snapshot
+        // doesn't list any more (BatteryHub took it off its widget) stays off.
+        assert_eq!(all.iter().map(|d| (d.id.as_str(), d.percent)).collect::<Vec<_>>(), vec![("ps:0CE6:1", 40), ("semico:1A2C", 52)]);
     }
 
     #[test]
