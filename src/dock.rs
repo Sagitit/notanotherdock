@@ -248,6 +248,8 @@ pub struct Dock {
     icon_cache_px: f32,
     /// Icon shape + tile colour the cache was drawn with.
     icon_cache_style: String,
+    /// Windows' colours as the dock was last drawn with them (see `theme_key`).
+    built_theme: String,
     names: HashMap<String, String>,
     scanner: WindowScanner,
     hovering: bool,
@@ -367,6 +369,7 @@ impl Dock {
             icon_cache: HashMap::new(),
             icon_cache_px: 0.0,
             icon_cache_style: String::new(),
+            built_theme: String::new(),
             names: HashMap::new(),
             scanner: WindowScanner::default(),
             hovering: false,
@@ -463,6 +466,45 @@ impl Dock {
         }
     }
 
+    /// What the dock's drawing takes from Windows' colours: light or dark mode, and the accent
+    /// colour only where something drawn uses it (Mono and Material icons, folders).
+    fn theme_key(&self) -> String {
+        let (dark, accent) = crate::settings::icon_theme();
+        let uses_accent = matches!(self.cfg.effective_icon_style(), IconStyle::Mono | IconStyle::Material)
+            || self.cfg.pinned.iter().any(crate::folders::is_folder);
+        let accent = if uses_accent { [accent.r, accent.g, accent.b] } else { [0.0; 3] };
+        format!("{}|{dark}|{accent:?}|{:?}", crate::tiles::dark_mode(), self.cfg.glass().tint)
+    }
+
+    /// Windows' colours changed: the dock is drawn again only if its look uses what changed
+    /// (a slideshow changes the accent colour with every picture, and that is often the only
+    /// message it sends). Widgets read the colours each time they're drawn, so they're simply
+    /// drawn again, and Mica's picture follows the wallpaper.
+    pub fn theme_changed(&mut self) {
+        if self.theme_key() != self.built_theme {
+            self.rebuild();
+        } else {
+            self.widgets_changed();
+            self.wallpaper_changed();
+        }
+    }
+
+    /// The wallpaper changed: only Mica's blurred picture follows it (the other looks see the
+    /// screen behind them as it is). The new picture takes the old one's place.
+    pub fn wallpaper_changed(&mut self) {
+        let Some(holder) = self.mica.clone() else { return };
+        let swap = || -> Result<()> {
+            let fresh = self.make_mica()?;
+            let picture = fresh.Children()?.First()?.Current()?;
+            fresh.Children()?.RemoveAll()?;
+            holder.Children()?.RemoveAll()?;
+            holder.Children()?.InsertAtTop(&picture)
+        };
+        if let Err(e) = swap() {
+            crate::health::log(&format!("mica couldn't follow the wallpaper: {}", e.message()));
+        }
+    }
+
     fn place_window(&mut self) {
         unsafe {
             let mut mon = self.hmon;
@@ -539,6 +581,7 @@ impl Dock {
             self.icon_cache_px = icon_px;
             self.icon_cache_style = icon_style;
         }
+        self.built_theme = self.theme_key();
         let anims = self.gfx.implicit_animations(self.cfg.dock_ms())?;
         let label_anims = self.gfx.implicit_animations(self.cfg.dock_ms())?;
         for k in ["Offset", "Scale", "Size"] {

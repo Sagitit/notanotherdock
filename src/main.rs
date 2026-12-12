@@ -148,6 +148,11 @@ const TIMER_REPAIR: usize = 42;
 const TIMER_UPDATE: usize = 43;
 /// Controller timer: widgets changed while a menu held the docks; tell them once it lets go.
 const TIMER_MEDIA: usize = 44;
+/// Controller timer: the wallpaper changed (a slideshow, say): only Mica's picture follows it.
+const TIMER_WALLPAPER: usize = 45;
+/// Controller timer: Windows' colours changed (the accent follows the wallpaper, say): the docks
+/// are drawn again only if their look uses what changed.
+const TIMER_THEME: usize = 46;
 /// Health checks in a row that found a dock hidden by Windows.
 static CLOAKED_CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The dock window seen hidden by Windows on the last health check (0: none).
@@ -421,7 +426,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             unsafe {
                 let _ = KillTimer(hwnd, id);
             }
-            if matches!(id, TIMER_CONFIG | TIMER_REBUILD | TIMER_MEDIA) && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
+            if matches!(id, TIMER_CONFIG | TIMER_REBUILD | TIMER_MEDIA | TIMER_WALLPAPER | TIMER_THEME) && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
                 // The context menu pumps messages while borrowing the docks. Keep this
                 // notification pending until the menu releases them.
                 unsafe { SetTimer(hwnd, id, 150, None) };
@@ -441,7 +446,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     }
                 });
             }
-            if matches!(id, TIMER_CONFIG | TIMER_REBUILD) && DOCKS.with(|d| d.try_borrow().is_ok_and(|docks| docks.iter().any(Dock::dragging))) {
+            if matches!(id, TIMER_CONFIG | TIMER_REBUILD | TIMER_THEME) && DOCKS.with(|d| d.try_borrow().is_ok_and(|docks| docks.iter().any(Dock::dragging))) {
                 unsafe { SetTimer(hwnd, id, 150, None) };
                 return LRESULT(0);
             }
@@ -536,6 +541,8 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     sync_docks();
                     for_each_dock(|d| d.rebuild());
                 }
+                TIMER_WALLPAPER => for_each_dock(|d| d.wallpaper_changed()),
+                TIMER_THEME => for_each_dock(|d| d.theme_changed()),
                 TIMER_SMART => {
                     SMART_PENDING.store(false, Ordering::Relaxed);
                     for_each_dock(|d| d.update_smart_hide());
@@ -662,7 +669,14 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => unsafe {
-            SetTimer(hwnd, TIMER_REBUILD, 400, None);
+            // A wallpaper slideshow sends these every few minutes (the new picture, then the
+            // accent colour that follows it): drawing the whole dock again would flash it.
+            let timer = match setting_change(msg, wp, lp) {
+                SettingChange::Wallpaper => TIMER_WALLPAPER,
+                SettingChange::Colours => TIMER_THEME,
+                SettingChange::Other => TIMER_REBUILD,
+            };
+            SetTimer(hwnd, timer, 400, None);
             DefWindowProcW(hwnd, msg, wp, lp)
         },
         media::WM_APP_MEDIA => {
@@ -690,6 +704,30 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         },
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
+}
+
+#[derive(Debug, PartialEq)]
+enum SettingChange {
+    /// A new desktop picture.
+    Wallpaper,
+    /// Light or dark mode, or the accent colour.
+    Colours,
+    /// Anything else (displays, scaling, the work area...): the docks are built again.
+    Other,
+}
+
+fn setting_change(msg: u32, wp: WPARAM, lp: LPARAM) -> SettingChange {
+    if msg == WM_DWMCOLORIZATIONCOLORCHANGED {
+        return SettingChange::Colours;
+    }
+    if msg != WM_SETTINGCHANGE {
+        return SettingChange::Other;
+    }
+    if wp.0 == SPI_SETDESKWALLPAPER.0 as usize {
+        return SettingChange::Wallpaper;
+    }
+    let topic = if lp.0 == 0 { String::new() } else { unsafe { PCWSTR(lp.0 as *const u16).to_string().unwrap_or_default() } };
+    if wp.0 == 0 && topic == "ImmersiveColorSet" { SettingChange::Colours } else { SettingChange::Other }
 }
 
 const CLOAK_TROUBLE: &str = "the dock window stayed hidden by Windows";
@@ -1147,4 +1185,22 @@ fn main_button_down() -> bool {
     // GetAsyncKeyState reads the physical buttons.
     let key = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
     (unsafe { GetAsyncKeyState(key.0 as i32) }) < 0
+}
+
+#[cfg(test)]
+mod setting_change_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_wallpaper_or_accent_does_not_rebuild_the_dock() {
+        let topic = |s: &str| HSTRING::from(s);
+        let colours = topic("ImmersiveColorSet");
+        let other = topic("Environment");
+        assert_eq!(setting_change(WM_SETTINGCHANGE, WPARAM(SPI_SETDESKWALLPAPER.0 as usize), LPARAM(0)), SettingChange::Wallpaper);
+        assert_eq!(setting_change(WM_SETTINGCHANGE, WPARAM(0), LPARAM(colours.as_ptr() as isize)), SettingChange::Colours);
+        assert_eq!(setting_change(WM_DWMCOLORIZATIONCOLORCHANGED, WPARAM(0), LPARAM(0)), SettingChange::Colours);
+        assert_eq!(setting_change(WM_SETTINGCHANGE, WPARAM(0), LPARAM(other.as_ptr() as isize)), SettingChange::Other);
+        assert_eq!(setting_change(WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0)), SettingChange::Other);
+        assert_eq!(setting_change(WM_DISPLAYCHANGE, WPARAM(0), LPARAM(0)), SettingChange::Other);
+    }
 }
