@@ -1168,7 +1168,7 @@ impl View<'_> {
                             "battery_hub",
                             "Your wireless devices, from the BatteryHub app".into(),
                             vec![
-                                row("battery_hub", "\u{E83F}", "Show device batteries", "Your wireless keyboard, mouse and headset, from the BatteryHub app", Toggle),
+                                row("battery_hub", "\u{E83F}", "Show device batteries", "Your wireless keyboard, mouse, headset and controller, from the BatteryHub app", Toggle),
                                 sub(c.battery_hub, row("battery_hub_hidden", "\u{E7B3}", "Include devices hidden in BatteryHub", "Show them here even if BatteryHub keeps them out of the taskbar", Toggle)),
                                 sub(c.battery_hub, width("width:battery")),
                             ],

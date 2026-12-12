@@ -1,4 +1,4 @@
-//! BatteryHub: the batteries of your wireless devices (keyboard, mouse, headset), as the
+//! BatteryHub: the batteries of your wireless devices (keyboard, mouse, headset, controller), as the
 //! BatteryHub app last read them. It keeps a history file; this reads the newest line for each
 //! device every 30 s, and its names for them from the registry.
 
@@ -19,6 +19,7 @@ pub enum Kind {
     Keyboard,
     Mouse,
     Headset,
+    Controller,
 }
 
 /// One device's last reading.
@@ -46,11 +47,15 @@ pub fn decode_id(hex: &str) -> Option<String> {
     Some(s)
 }
 
-/// A guess at what a device is, from its name or id: keyboard, headset, else a mouse.
+/// A guess at what a device is, from its name or id: controller, keyboard, headset, else a mouse.
 pub fn kind(name: &str) -> Kind {
     let n = name.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
-    if has(&["headset", "headphone", "arctis", "cloud", "buds", "earbud", "nova", "audio"]) {
+    // BatteryHub's id for a PlayStation controller is "ps:<product>:<serial>".
+    let maker = n.split(':').next().unwrap_or("");
+    if maker == "ps" || maker == "xbox" || has(&["controller", "gamepad", "dualsense", "dualshock", "xbox", "joy-con", "8bitdo"]) {
+        Kind::Controller
+    } else if has(&["headset", "headphone", "arctis", "cloud", "buds", "earbud", "nova", "audio"]) {
         Kind::Headset
     } else if has(&["keyboard", "ajazz", "keychron", "semico", "kbd", "akko", "epomaker", "nuphy"]) {
         Kind::Keyboard
@@ -59,9 +64,19 @@ pub fn kind(name: &str) -> Kind {
     }
 }
 
-/// "redragon_evision:226F" → "Redragon Evision".
+/// "redragon_evision:226F" → "Redragon Evision"; "ps:0CE6:…" → "PS5 controller".
 fn tidy(id: &str) -> String {
-    let base = id.split(':').next().unwrap_or(id);
+    let mut parts = id.split(':');
+    let base = parts.next().unwrap_or(id);
+    if base.eq_ignore_ascii_case("ps") {
+        // The USB product ids Sony uses for each pad.
+        return match parts.next().unwrap_or("").to_ascii_uppercase().as_str() {
+            "0CE6" | "0DF2" => "PS5 controller",
+            "05C4" | "09CC" => "PS4 controller",
+            _ => "PlayStation controller",
+        }
+        .into();
+    }
     base.split(['_', '-', ' '])
         .filter(|w| !w.is_empty())
         .map(|w| {
@@ -197,6 +212,7 @@ fn glyph(k: Kind) -> &'static str {
         Kind::Keyboard => "\u{E92E}",
         Kind::Mouse => "\u{E962}",
         Kind::Headset => "\u{E95B}",
+        Kind::Controller => "\u{E7FC}",
     }
 }
 
@@ -368,5 +384,17 @@ mod tests {
         assert_eq!(kind("AJAZZ 820 Max Plus Keyboard"), Kind::Keyboard);
         assert_eq!(kind("SteelSeries Arctis headset"), Kind::Headset);
         assert_eq!(kind("redragon_evision:226F"), Kind::Mouse);
+        assert_eq!(kind("ps:0CE6:3699378947"), Kind::Controller);
+        assert_eq!(kind("Xbox Wireless Controller"), Kind::Controller);
+        // "ps" only counts as the maker, not inside another name.
+        assert_eq!(kind("upsilon:1234"), Kind::Mouse);
+    }
+
+    #[test]
+    fn playstation_pads_get_a_readable_name() {
+        assert_eq!(tidy("ps:0CE6:3699378947"), "PS5 controller");
+        assert_eq!(tidy("ps:09cc:1"), "PS4 controller");
+        assert_eq!(tidy("ps:1234:1"), "PlayStation controller");
+        assert_eq!(tidy("redragon_evision:226F"), "Redragon Evision");
     }
 }
