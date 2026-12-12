@@ -30,7 +30,7 @@ const TIMER_SAVE: usize = 2;
 /// Posted once per frame of the display while something moves.
 const WM_APP_FRAME: u32 = WM_APP + 43;
 const WM_MOUSELEAVE: u32 = 0x02A3;
-const NAV_W: f32 = 280.0;
+const NAV_W: f32 = 214.0;
 /// A page coming in: how long each card takes to slide up and fade in, and how much later each
 /// card starts than the one above it.
 const ENTER_MS: f32 = 340.0;
@@ -38,15 +38,14 @@ const ENTER_STAGGER_MS: f32 = 24.0;
 /// How long a setting found by search stays lit (it fades over the second half).
 const FLASH_MS: f32 = 1600.0;
 
-/// The pages: icon, name, and the colour of the little square behind the icon.
-const PAGES: [(&str, &str, (f32, f32, f32)); 7] = [
-    ("\u{E771}", "Look", (0.89, 0.36, 0.56)),
-    ("\u{E713}", "Behaviour", (0.27, 0.52, 0.93)),
-    ("\u{E945}", "Animations", (0.58, 0.40, 0.92)),
-    ("\u{E823}", "Clock & tray", (0.13, 0.64, 0.74)),
-    ("\u{E9E9}", "Quick Settings", (0.93, 0.55, 0.16)),
-    ("\u{ECA5}", "Widgets", (0.24, 0.68, 0.36)),
-    ("\u{E946}", "About", (0.50, 0.53, 0.58)),
+const PAGES: [(&str, &str); 7] = [
+    ("\u{E771}", "Appearance"),
+    ("\u{E713}", "Behaviour"),
+    ("\u{E945}", "Animations"),
+    ("\u{E823}", "Clock & tray"),
+    ("\u{E9E9}", "Quick Settings"),
+    ("\u{ECA5}", "Widgets"),
+    ("\u{E946}", "About"),
 ];
 
 /// Dock background presets: id, name, colour, blur.
@@ -165,7 +164,11 @@ struct Placed {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
+    Caption(usize),
     Nav(usize),
+    Tab(usize),
+    Reset,
+    Sample(usize, usize),
     Row(usize),
     /// A card (anywhere but its switch): opens its own page.
     Open(usize),
@@ -209,7 +212,6 @@ pub(crate) struct Pal {
     pub(crate) strong: D2D1_COLOR_F,
     pub(crate) knob_off: D2D1_COLOR_F,
     pub(crate) knob_on: D2D1_COLOR_F,
-    pub(crate) thumb: D2D1_COLOR_F,
     pub(crate) thumb_stroke: D2D1_COLOR_F,
     pub(crate) accent: D2D1_COLOR_F,
 }
@@ -236,7 +238,6 @@ pub(crate) fn palette(dark: bool, accent: D2D1_COLOR_F) -> Pal {
             strong: rgba(1.0, 1.0, 1.0, 0.545),
             knob_off: rgba(1.0, 1.0, 1.0, 0.786),
             knob_on: rgba(0.0, 0.0, 0.0, 1.0),
-            thumb: rgba(0.271, 0.271, 0.271, 1.0),
             thumb_stroke: rgba(1.0, 1.0, 1.0, 0.094),
             accent,
         }
@@ -257,7 +258,6 @@ pub(crate) fn palette(dark: bool, accent: D2D1_COLOR_F) -> Pal {
             strong: rgba(0.0, 0.0, 0.0, 0.447),
             knob_off: rgba(0.0, 0.0, 0.0, 0.62),
             knob_on: rgba(1.0, 1.0, 1.0, 1.0),
-            thumb: rgba(1.0, 1.0, 1.0, 1.0),
             thumb_stroke: rgba(0.0, 0.0, 0.0, 0.06),
             accent,
         }
@@ -316,7 +316,10 @@ pub(crate) fn wide(s: &str) -> Vec<u16> {
 
 struct Settings {
     hwnd: HWND,
-    _gfx: Gfx,
+    gfx: Gfx,
+    logo: Option<ID2D1Bitmap1>,
+    samples: Vec<ID2D1Bitmap1>,
+    tabs: Vec<(usize, &'static str, D2D_RECT_F)>,
     surface: CompositionDrawingSurface,
     _sprite: SpriteVisual,
     dwrite: IDWriteFactory,
@@ -354,8 +357,7 @@ struct Settings {
     /// When the page on show started coming in (its title and cards slide up and fade in, one
     /// after another); None once they're all in.
     entered: Option<Instant>,
-    /// The selection pill in the navigation pane (y, pixels), gliding between items.
-    indicator: f32,
+    /// Client dimensions in physical pixels.
     w: f32,
     h: f32,
     s: f32,
@@ -401,7 +403,6 @@ pub fn open_on(engine: &Rc<Engine>, page: usize, card: Option<usize>) {
     with(|s| {
         if (s.page != page || s.sub != card || !s.query_now().is_empty()) && page < PAGES.len() {
             s.go(page, card, 0.0);
-            s.indicator = s.nav_rect(page).top + 10.0 * s.s;
             s.draw();
         }
     });
@@ -429,7 +430,6 @@ pub fn open(engine: &Rc<Engine>) {
     WIN.with(|w| *w.borrow_mut() = Some(s));
     with(|s| {
         s.resize();
-        s.indicator = s.nav_rect(s.page).top + 10.0 * s.s;
         s.enter_page();
         s.draw();
     });
@@ -490,7 +490,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             WS_EX_NOREDIRECTIONBITMAP,
             w!("HarborDockSettings"),
             w!("Not Another Dock Settings"),
-            WS_OVERLAPPEDWINDOW,
+            WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
             wa.left + (wa.right - wa.left - w) / 2,
             wa.top + (wa.bottom - wa.top - h) / 2,
             w,
@@ -502,11 +502,13 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
         )
         .ok()?;
         let (dark, accent) = theme();
-        apply_window_theme(hwnd, dark);
         // Mica: the window's backdrop is the desktop wallpaper, softly blurred and tinted.
         let mica = DWMSBT_MAINWINDOW;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &mica as *const _ as *const _, 4);
         let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
+        apply_window_theme(hwnd, dark);
+        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         let gfx = Gfx::new(engine, hwnd).ok()?;
         let surface = gfx.new_surface(1.0, 1.0).ok()?;
         let brush = gfx.compositor.CreateSurfaceBrushWithSurface(&surface).ok()?;
@@ -521,7 +523,10 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
         let cfg = Config::load().0;
         Some(Settings {
             hwnd,
-            _gfx: gfx,
+            gfx,
+            logo: None,
+            samples: Vec::new(),
+            tabs: Vec::new(),
             surface,
             _sprite: sprite,
             dwrite,
@@ -531,7 +536,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             startup: crate::dock::startup_enabled(),
             displays: display_names(),
             page: 0,
-            sub: None,
+            sub: Some(0),
             parent_scroll: 0.0,
             slide: 0.0,
             scroll: 0.0,
@@ -549,7 +554,6 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             knobs: Vec::new(),
             glows: Vec::new(),
             entered: None,
-            indicator: 0.0,
             w: 0.0,
             h: 0.0,
             s: dpi,
@@ -567,6 +571,10 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             editing: None,
         })
     }
+}
+
+fn sidebar_rgb(dark: bool) -> [u8; 3] {
+    if dark { [36, 29, 39] } else { [242, 239, 244] }
 }
 
 pub(crate) fn apply_window_theme(hwnd: HWND, dark: bool) {
@@ -799,6 +807,15 @@ impl View<'_> {
                         row("show_labels", "\u{E8EC}", "Show app names", "Show the name above the icon under the mouse", Toggle),
                     ]),
                 );
+                // Keep the preview strip and shape picker together with the size controls.
+                icons.sections[0].rows.sort_by_key(|r| match r.key {
+                    "icon_style" => 0,
+                    "icon_size" => 1,
+                    "magnification" => 2,
+                    "magnify_range" => 3,
+                    "icon_shape" => 4,
+                    _ => 5,
+                });
                 let shape = if freeform { String::new() } else { format!(" · {}", self.shown(&icons.sections, "icon_shape")) };
                 icons.summary = format!("{} · {}{shape}", self.shown(&icons.sections, "icon_size"), self.shown(&icons.sections, "icon_style"));
                 let mut mark = card(
@@ -1615,7 +1632,11 @@ impl Settings {
 
     /// Puts the settings on the open page back to how they started (asking first).
     fn reset_page(&mut self) {
-        let name = PAGES[self.page].1;
+        let name = if self.page == 0 {
+            self.view().page(0).cards[self.sub.unwrap_or(0)].title
+        } else {
+            PAGES[self.page].1
+        };
         let ask = HSTRING::from(format!("Put the {name} settings back to how they started?"));
         if unsafe { MessageBoxW(self.hwnd, &ask, w!("Not Another Dock"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
             return;
@@ -1623,34 +1644,42 @@ impl Settings {
         let d = Config::default();
         let c = &mut self.cfg;
         match self.page {
-            0 => {
-                c.icon_size = d.icon_size;
-                c.magnification = d.magnification;
-                c.magnify_range = d.magnify_range;
-                c.icon_style = d.icon_style;
-                c.icon_theme = d.icon_theme;
-                c.icon_tint = d.icon_tint;
-                c.icon_shape = d.icon_shape;
-                c.icon_background = d.icon_background;
-                c.indicator_style = d.indicator_style;
-                c.indicator_color = d.indicator_color;
-                c.background_color = d.background_color;
-                c.background_blur = d.background_blur;
-                c.steady_blur = d.steady_blur;
-                c.show_in_recordings = d.show_in_recordings;
-                c.border_color = d.border_color;
-                c.corner_radius = d.corner_radius;
-                c.spacing = d.spacing;
-                c.pill_spacing = d.pill_spacing;
-                c.padding = d.padding;
-                c.bottom_margin = d.bottom_margin;
-                c.show_labels = d.show_labels;
-                c.liquid_blur = d.liquid_blur;
-                c.liquid_vivid = d.liquid_vivid;
-                c.liquid_bend = d.liquid_bend;
-                c.liquid_rim = d.liquid_rim;
-                c.liquid_dark = d.liquid_dark;
-            }
+            0 => match self.sub.unwrap_or(0) {
+                0 => {
+                    c.show_labels = d.show_labels;
+                    c.icon_size = d.icon_size;
+                    c.magnification = d.magnification;
+                    c.magnify_range = d.magnify_range;
+                    c.icon_style = d.icon_style;
+                    c.icon_theme = d.icon_theme;
+                    c.icon_tint = d.icon_tint;
+                    c.icon_shape = d.icon_shape;
+                    c.icon_background = d.icon_background;
+                }
+                1 => {
+                    c.indicator_style = d.indicator_style;
+                    c.indicator_color = d.indicator_color;
+                }
+                2 => {
+                    c.background_color = d.background_color;
+                    c.background_blur = d.background_blur;
+                    c.steady_blur = d.steady_blur;
+                    c.show_in_recordings = d.show_in_recordings;
+                    c.liquid_blur = d.liquid_blur;
+                    c.liquid_vivid = d.liquid_vivid;
+                    c.liquid_bend = d.liquid_bend;
+                    c.liquid_rim = d.liquid_rim;
+                    c.liquid_dark = d.liquid_dark;
+                }
+                _ => {
+                    c.border_color = d.border_color;
+                    c.corner_radius = d.corner_radius;
+                    c.spacing = d.spacing;
+                    c.pill_spacing = d.pill_spacing;
+                    c.padding = d.padding;
+                    c.bottom_margin = d.bottom_margin;
+                }
+            },
             1 => {
                 c.auto_hide = d.auto_hide;
                 c.smart_hide = d.smart_hide;
@@ -1730,13 +1759,19 @@ impl Settings {
     /// The search box, above the pages.
     fn search_rect(&self) -> D2D_RECT_F {
         let s = self.s;
-        rect(10.0 * s, 10.0 * s, NAV_W * s - 10.0 * s, 42.0 * s)
+        rect(14.0 * s, 80.0 * s, (NAV_W - 14.0) * s, 114.0 * s)
+    }
+
+    fn caption_rect(&self, index: usize) -> D2D_RECT_F {
+        let right = self.w - (2 - index) as f32 * 42.0 * self.s;
+        rect(right - 42.0 * self.s, 0.0, right, 28.0 * self.s)
     }
 
     fn nav_rect(&self, i: usize) -> D2D_RECT_F {
         let s = self.s;
-        let top =  56.0 * s + i as f32 * 40.0 * s;
-        rect(6.0 * s, top, NAV_W * s - 6.0 * s, top + 36.0 * s)
+        let mut top = (130.0 + i as f32 * 46.0) * s;
+        if i == PAGES.len() - 1 { top = top.max(self.h - 58.0 * s); }
+        rect(14.0 * s, top, (NAV_W - 14.0) * s, top + 42.0 * s)
     }
 
     fn resize(&mut self) {
@@ -1755,6 +1790,8 @@ impl Settings {
             return Ok(());
         }
         let s = self.s;
+        self.samples.clear();
+        let _ = self.prepare_samples();
         let mk = |family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32| unsafe {
             self.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, w!("en-us"))
         };
@@ -1784,6 +1821,42 @@ impl Settings {
         }
     }
 
+    fn reset_rect(&self) -> D2D_RECT_F {
+        let s = self.s;
+        rect(self.w - 164.0 * s, 30.0 * s, self.w - 40.0 * s, 66.0 * s)
+    }
+
+    fn sample_rect(&self, card: D2D_RECT_F, style: bool, index: usize) -> D2D_RECT_F {
+        let s = self.s;
+        let left = if style { card.left } else { card.right - 304.0 * s };
+        let width = (card.right - left) / 8.0;
+        let x = left + index as f32 * width;
+        let y = if style { card.top + 30.0 * s } else { (card.top + card.bottom) * 0.5 - 18.0 * s };
+        rect(x, y, x + width - 4.0 * s, y + if style { 94.0 } else { 36.0 } * s)
+    }
+
+    fn prepare_samples(&mut self) -> Result<()> {
+        use crate::gfx::{IconAppearance, IconShape, IconStyle};
+        let ctx = self.gfx.new_icon_context()?;
+        let Some(path) = std::env::current_exe().ok() else { return Ok(()) };
+        let Some(image) = crate::apps::load_icon(&path.to_string_lossy(), 128) else { return Ok(()) };
+        let mut cfg = Config::default();
+        cfg.select_icon_style("freeform");
+        self.logo = Some(IconAppearance::from_config(&cfg).bitmap(&ctx, &image, 28.0 * self.s)?);
+        let mut samples = Vec::new();
+        for (_, style, _) in IconStyle::ALL {
+            cfg.select_icon_style(style);
+            samples.push(IconAppearance::from_config(&cfg).bitmap(&ctx, &image, 40.0 * self.s)?);
+        }
+        cfg.select_icon_style("flat");
+        for (_, shape, _) in IconShape::ALL {
+            cfg.icon_shape = shape.into();
+            samples.push(IconAppearance::from_config(&cfg).bitmap(&ctx, &image, 22.0 * self.s)?);
+        }
+        self.samples = samples;
+        Ok(())
+    }
+
     fn layout(&mut self) {
         let s = self.s;
         let sections = self.sections();
@@ -1793,6 +1866,23 @@ impl Settings {
         let mut placed = Vec::new();
         let mut headers = Vec::new();
         let Some(fonts) = self.fonts.as_ref() else { return };
+        self.tabs.clear();
+        if self.page <= 2 && self.query_now().trim().is_empty() {
+            let cards = self.view().page(self.page).cards;
+            let order: &[usize] = match self.page {
+                0 => &[0, 2, 3, 1],
+                1 => &[0, 1, 2, 3, 4],
+                _ => &[0, 1],
+            };
+            let mut x = left;
+            for &index in order {
+                let title = if self.page == 0 && index == 1 { "Running apps" } else { cards[index].title };
+                let width = self.text_width(title, &fonts.body) + 4.0 * s;
+                self.tabs.push((index, title, rect(x, 76.0 * s, x + width, 116.0 * s)));
+                x += width + 22.0 * s;
+            }
+            y = 134.0 * s;
+        }
         for (k, sec) in sections.into_iter().enumerate() {
             if let Some(hd) = sec.header {
                 if k > 0 {
@@ -1812,16 +1902,19 @@ impl Settings {
                     Kind::Open { switch, .. } => if switch { 110.0 + 28.0 } else { 28.0 },
                     Kind::Jump { .. } => 28.0,
                 } * s;
-                let text_w = card_w - 58.0 * s - 16.0 * s - ctl_w - if ctl_w > 0.0 { 24.0 * s } else { 0.0 };
+                let picker = !self.samples.is_empty() && matches!(r.kind, Kind::Choice(_));
+                let ctl_w = if picker && r.key == "icon_shape" { 304.0 * s } else { ctl_w };
+                let inset = if matches!(r.kind, Kind::Jump { .. } | Kind::Open { .. }) { 58.0 } else { 8.0 };
+                let text_w = card_w - inset * s - 16.0 * s - ctl_w - if ctl_w > 0.0 { 24.0 * s } else { 0.0 };
                 let title_h = self.measure(&r.title, &fonts.body, text_w);
                 let desc_h = if r.desc.is_empty() { 0.0 } else { self.measure(&r.desc, &fonts.caption, text_w) };
                 let text_h = title_h + if desc_h > 0.0 { desc_h + s } else { 0.0 };
-                let card_h = (text_h + 28.0 * s).max(if desc_h > 0.0 { 68.0 } else { 56.0 } * s).round();
+                let card_h = if picker && r.key == "icon_style" { 138.0 * s } else { (text_h + 20.0 * s).max(56.0 * s).round() };
                 let card = rect(left, y, left + card_w, y + card_h);
                 let (cy, xr) = (y + card_h / 2.0, card.right - 16.0 * s);
                 let ctl = match r.kind {
                     Kind::Toggle => rect(xr - 110.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
-                    Kind::Slider { .. } => rect(xr - 200.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
+                    Kind::Slider { .. } => rect(xr - 300.0 * s, cy - 16.0 * s, xr - 90.0 * s, cy + 16.0 * s),
                     Kind::Choice(_) => rect(xr - 240.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Text(_) => rect(xr - 240.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Button(_) => rect(xr - 120.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
@@ -1873,6 +1966,7 @@ impl Settings {
         if !self.query_now().trim().is_empty() {
             return None;
         }
+        if self.page <= 2 { return None; }
         let k = self.sub?;
         let title = self.view().page(self.page).cards.get(k)?.title;
         let f = self.fonts.as_ref()?;
@@ -1881,11 +1975,22 @@ impl Settings {
 
     fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let s = self.s;
+        if y < 28.0 * s {
+            return (0..3).find(|&i| inside(&self.caption_rect(i), x, y)).map(Hit::Caption);
+        }
         if x < NAV_W * s {
             if inside(&self.search_rect(), x, y) {
                 return Some(Hit::Search);
             }
             return (0..PAGES.len()).find(|&i| inside(&self.nav_rect(i), x, y)).map(Hit::Nav);
+        }
+        if !self.tabs.is_empty() {
+            let dy = self.entrance(0).0;
+            if inside(&shifted(&self.reset_rect(), dy), x, y) { return Some(Hit::Reset); }
+            for &(index, _, tab) in &self.tabs {
+                if inside(&shifted(&tab, dy), x, y) { return Some(Hit::Tab(index)); }
+            }
+            if y < 117.0 * s { return None; }
         }
         if let Some((_, parent_w)) = self.crumb {
             let left = NAV_W * s + 40.0 * s;
@@ -1908,6 +2013,11 @@ impl Settings {
                     return Some(Hit::Row(i));
                 }
                 return inside(&shifted(&p.card, -self.scroll + entrance_y), x, y).then_some(Hit::Open(i));
+            }
+            if !self.samples.is_empty() && matches!(p.row.key, "icon_style" | "icon_shape") {
+                let card = shifted(&p.card, -self.scroll + entrance_y);
+                return (0..8).find(|&k| inside(&self.sample_rect(card, p.row.key == "icon_style", k), x, y))
+                    .map(|k| Hit::Sample(i, k));
             }
             let mut r = shifted(&p.ctl, -self.scroll + entrance_y);
             if matches!(p.row.kind, Kind::Slider { .. }) {
@@ -1983,7 +2093,7 @@ impl Settings {
         let y = if same && sub.is_none() && self.sub.is_some() { self.parent_scroll } else { 0.0 };
         self.parent_scroll = if same && sub.is_some() && self.sub.is_none() && !searched { self.scroll_to } else if searched { 0.0 } else if sub.is_some() { self.parent_scroll } else { 0.0 };
         self.page = page;
-        self.sub = sub;
+        self.sub = if page <= 2 { Some(sub.unwrap_or(0)) } else { sub };
         self.slide = slide;
         self.scroll = y;
         self.scroll_to = y;
@@ -2024,7 +2134,7 @@ impl Settings {
 
     /// Back from a card's own page to the page it's on.
     fn back(&mut self) -> bool {
-        if self.sub.is_none() {
+        if self.sub.is_none() || self.page <= 2 {
             return false;
         }
         self.go(self.page, None, -1.0);
@@ -2153,7 +2263,7 @@ impl Settings {
         let Some(("search", t)) = self.editing.as_ref() else { return };
         let room = r.right - r.left - 48.0 * s;
         let shift = (self.text_width(&t.before(t.caret()), &f.body) - room).max(0.0);
-        let x_of = |a: usize| r.left + 10.0 * s - shift + self.text_width(&t.before(a), &f.body);
+        let x_of = |a: usize| r.left + 34.0 * s - shift + self.text_width(&t.before(a), &f.body);
         // The first place at or past the click, by halving (each place is measured once).
         let (mut lo, mut hi) = (0usize, t.text().chars().count());
         while lo < hi {
@@ -2264,7 +2374,7 @@ impl Settings {
 
     fn on_down(&mut self, x: f32, y: f32) {
         // The scroll bar: grab it where it was pressed, or (on the track) jump there.
-        if self.on_bar_strip(x) {
+        if y >= 28.0 * self.s && self.on_bar_strip(x) {
             if let Some((top, bar, _)) = self.bar() {
                 let grab = if y >= top && y <= top + bar { y - top } else { bar / 2.0 };
                 self.bar_drag = Some(grab);
@@ -2317,9 +2427,25 @@ impl Settings {
         let mut action = None;
         if pressed.is_some() && pressed == self.hit(x, y) {
             match pressed {
+                Some(Hit::Caption(index)) => unsafe {
+                    let command = match index {
+                        0 => SC_MINIMIZE,
+                        1 if IsZoomed(self.hwnd).as_bool() => SC_RESTORE,
+                        1 => SC_MAXIMIZE,
+                        _ => SC_CLOSE,
+                    };
+                    let _ = PostMessageW(self.hwnd, WM_SYSCOMMAND, WPARAM(command as usize), LPARAM(0));
+                },
                 Some(Hit::Nav(i)) if i != self.page || self.sub.is_some() || !self.query.is_empty() => {
                     self.go(i, None, 0.0);
                     self.hover = Some(Hit::Nav(i));
+                }
+                Some(Hit::Tab(index)) => self.go(self.page, Some(index), 0.0),
+                Some(Hit::Reset) => action = Some(Action::Button("reset")),
+                Some(Hit::Sample(i, index)) => {
+                    let key = self.placed[i].row.key;
+                    let value = if key == "icon_style" { crate::gfx::IconStyle::ALL[index].1 } else { crate::gfx::IconShape::ALL[index].1 };
+                    self.set_choice(key, value);
                 }
                 Some(Hit::Open(i)) => match self.placed[i].row.kind {
                     Kind::Open { card, .. } => self.go(self.page, Some(card), 1.0),
@@ -2388,7 +2514,7 @@ impl Settings {
         self.frames.start(self.hwnd, WM_APP_FRAME);
     }
 
-    /// One animation frame: knobs slide, the selection pill glides, scrolling eases.
+    /// One animation frame: knobs slide and scrolling eases.
     fn tick(&mut self) {
         // Eases by time, not frames, so it feels the same at any refresh rate: each 1/64 s
         // closes 28% of the gap.
@@ -2410,8 +2536,6 @@ impl Settings {
         for (k, t) in self.knobs.iter_mut().zip(targets) {
             ease(&mut k.1, t, 0.01);
         }
-        let pill = self.nav_rect(self.page).top + 10.0 * self.s;
-        ease(&mut self.indicator, pill, 0.5);
         ease(&mut self.scroll, self.scroll_to, 0.5);
         self.knobs.retain(|k| k.1 != 0.0 && k.1 != 1.0);
         // Hover highlights fade in and out (a little quicker than the rest).
@@ -2483,7 +2607,8 @@ impl Settings {
 
     fn paint(&self) -> Result<()> {
         let s = self.s;
-        let pal = palette(self.dark, self.accent);
+        let accent = if self.dark { rgba(0.94, 0.74, 0.87, 1.0) } else { self.accent };
+        let pal = palette(self.dark, accent);
         let Some(f) = self.fonts.as_ref() else { return Ok(()) };
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
@@ -2519,6 +2644,13 @@ impl Settings {
                 let centre = DWRITE_TEXT_ALIGNMENT_CENTER;
                 let trail = DWRITE_TEXT_ALIGNMENT_TRAILING;
 
+                let [r, g, b] = sidebar_rgb(self.dark).map(|channel| channel as f32 / 255.0);
+                fill_rr(rect(0.0, 0.0, NAV_W * s, self.h), 0.0, rgba(r, g, b, 1.0), 1.0)?;
+                if let Some(logo) = &self.logo {
+                    let dest = rect(20.0 * s, 27.0 * s, 48.0 * s, 55.0 * s);
+                    ctx.DrawBitmap(logo, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                }
+                text("Not Another Dock", &f.section, rect(58.0 * s, 20.0 * s, 212.0 * s, 62.0 * s), pal.text, 1.0, lead, true)?;
                 // The search box, like Windows Settings' "Find a setting".
                 {
                     let r = self.search_rect();
@@ -2526,20 +2658,21 @@ impl Settings {
                         Some(("search", t)) => Some(t),
                         _ => None,
                     };
-                    fill_rr(r, 4.0 * s, pal.ctl, 1.0)?;
+                    let field = if self.dark { rgba(0.0, 0.0, 0.0, 0.16) } else { pal.ctl };
+                    fill_rr(r, 7.0 * s, field, 1.0)?;
                     if typing.is_none() {
                         fill_rr(r, 4.0 * s, pal.subtle, self.glow(Hit::Search) * 0.6)?;
                     }
-                    stroke_rr(r, 4.0 * s, pal.ctl_stroke, 1.0)?;
+                    stroke_rr(r, 7.0 * s, pal.ctl_stroke, 1.0)?;
                     if typing.is_some() {
                         fill_rr(rect(r.left + 1.0 * s, r.bottom - 2.0 * s, r.right - 1.0 * s, r.bottom), 1.0 * s, pal.accent, 1.0)?;
                     }
-                    text("\u{E721}", &f.chevron, rect(r.right - 34.0 * s, r.top, r.right - 8.0 * s, r.bottom), pal.text2, 1.0, centre, true)?;
-                    let inner = rect(r.left + 8.0 * s, r.top + 2.0 * s, r.right - 36.0 * s, r.bottom - 2.0 * s);
+                    text("\u{E721}", &f.chevron, rect(r.left, r.top, r.left + 34.0 * s, r.bottom), pal.text2, 1.0, centre, true)?;
+                    let inner = rect(r.left + 32.0 * s, r.top + 2.0 * s, r.right - 12.0 * s, r.bottom - 2.0 * s);
                     let fmt = &f.body;
                     let room = inner.right - inner.left - 4.0 * s;
                     let shift = typing.map_or(0.0, |t| (self.text_width(&t.before(t.caret()), fmt) - room).max(0.0));
-                    let x0 = r.left + 10.0 * s - shift;
+                    let x0 = r.left + 34.0 * s - shift;
                     let cy = (r.top + r.bottom) / 2.0;
                     ctx.PushAxisAlignedClip(&inner, D2D1_ANTIALIAS_MODE_ALIASED);
                     if let Some(t) = typing {
@@ -2562,43 +2695,46 @@ impl Settings {
                     ctx.PopAxisAlignedClip();
                 }
                 // Navigation pane, straight on the Mica.
-                for (i, (icon, name, colour)) in PAGES.iter().enumerate() {
+                for (i, (icon, name)) in PAGES.iter().enumerate() {
                     let r = self.nav_rect(i);
                     // The hover highlight fades in and out; the page on show keeps it.
                     let lit = if i == self.page { 1.0 } else { self.glow(Hit::Nav(i)) };
                     if lit > 0.0 {
                         let c = if self.pressed == Some(Hit::Nav(i)) { pal.subtle_press } else { pal.subtle };
-                        fill_rr(r, 4.0 * s, c, lit)?;
+                        fill_rr(r, 7.0 * s, c, lit)?;
                     }
                     // Pressed: the icon nudges in, like WinUI's.
                     let nudge = if self.pressed == Some(Hit::Nav(i)) { 2.0 * s } else { 0.0 };
-                    // The icon, white on a small square in the page's own colour (like Windows 11's).
-                    let (cx, cy) = (r.left + 24.0 * s + nudge, (r.top + r.bottom) / 2.0);
-                    let tile = rect(cx - 13.0 * s, cy - 13.0 * s, cx + 13.0 * s, cy + 13.0 * s);
-                    fill_rr(tile, 6.0 * s, rgba(colour.0, colour.1, colour.2, 1.0), 1.0)?;
-                    text(icon, &f.nav_icon, tile, rgba(1.0, 1.0, 1.0, 1.0), 1.0, centre, true)?;
-                    text(name, &f.body, rect(r.left + 48.0 * s, r.top, r.right, r.bottom), pal.text, 1.0, lead, true)?;
+                    let active = self.page == i;
+                    let tint = if active { pal.accent } else { pal.text2 };
+                    text(icon, &f.nav_icon, rect(r.left + nudge, r.top, r.left + 42.0*s, r.bottom), tint, 1.0, centre, true)?;
+                    let font = if active { &f.section } else { &f.body };
+                    text(name, font, rect(r.left + 44.0*s, r.top, r.right, r.bottom), pal.text, 1.0, lead, true)?;
                 }
-                // The selection pill stretches while it glides to another page, and settles back.
-                let pill_x = self.nav_rect(0).left;
-                let gap = ((self.nav_rect(self.page).top + 10.0 * s) - self.indicator).abs();
-                let pill_h = 16.0 * s + gap.min(40.0 * s) * 0.6;
-                let pill_mid = self.indicator + 8.0 * s;
-                fill_rr(rect(pill_x, pill_mid - pill_h / 2.0, pill_x + 3.0 * s, pill_mid + pill_h / 2.0), 1.5 * s, pal.accent, 1.0)?;
-
-                // The content layer, with WinUI's rounded top-left corner.
+                // Main settings surface.
                 let nav_w = NAV_W * s;
                 let layer = rect(nav_w, 0.0, self.w + 16.0 * s, self.h + 16.0 * s);
-                fill_rr(layer, 8.0 * s, pal.layer, 1.0)?;
-                stroke_rr(layer, 8.0 * s, pal.layer_stroke, 1.0)?;
-                ctx.PushAxisAlignedClip(&rect(nav_w + 1.0, 1.0, self.w, self.h), D2D1_ANTIALIAS_MODE_ALIASED);
+                let surface = if self.dark { rgba(0.115, 0.105, 0.125, 0.93) } else { pal.layer };
+                fill_rr(layer, 0.0, surface, 1.0)?;
+                fill_rr(rect(nav_w, 0.0, nav_w + s, self.h), 0.0, pal.text, 0.09)?;
+                let maximize = if IsZoomed(self.hwnd).as_bool() { "\u{E923}" } else { "\u{E922}" };
+                for (index, glyph) in ["\u{E921}", maximize, "\u{E8BB}"].iter().enumerate() {
+                    let bounds = self.caption_rect(index);
+                    let hover = self.glow(Hit::Caption(index));
+                    let bg = if index == 2 { rgba(0.78, 0.13, 0.2, 1.0) } else { pal.subtle };
+                    fill_rr(bounds, 0.0, bg, hover)?;
+                    let ink = if index == 2 && hover > 0.5 { rgba(1.0, 1.0, 1.0, 1.0) } else { pal.text2 };
+                    text(glyph, &f.chevron, bounds, ink, 1.0, centre, true)?;
+                }
+                ctx.PushAxisAlignedClip(&rect(nav_w + 1.0, 28.0 * s, self.w, self.h), D2D1_ANTIALIAS_MODE_ALIASED);
                 let dy = -self.scroll;
                 let left = nav_w + 40.0 * s;
                 let (ty0, ta) = self.entrance(0);
                 // Sliding in sideways (a card's page opening, or back from one).
                 let slide_to = |i: usize| ctx.SetTransform(&Matrix3x2::translation(off.x as f32 + self.entrance_x(i), off.y as f32));
                 slide_to(0);
-                let (t0, t1) = (28.0 * s + dy + ty0, 68.0 * s + dy + ty0);
+                let title_y = ty0 + if self.tabs.is_empty() { dy } else { 0.0 };
+                let (t0, t1) = (28.0 * s + title_y, 68.0 * s + title_y);
                 match self.crumb {
                     // On a card's own page: a back arrow, then "Page › Card".
                     Some((child, parent_w)) => {
@@ -2620,6 +2756,28 @@ impl Settings {
                         text(title, &f.title, rect(left, t0, self.w, t1), pal.text, ta, lead, true)?
                     }
                 }
+                if !self.tabs.is_empty() {
+                    let offset = ty0;
+                    let reset = shifted(&self.reset_rect(), offset);
+                    fill_rr(reset, 6.0*s, pal.subtle, self.glow(Hit::Reset)*ta)?;
+                    text("\u{E72C}", &f.chevron, rect(reset.left, reset.top, reset.left+32.0*s, reset.bottom), pal.text2, ta, centre, true)?;
+                    let label = if self.page == 0 { "Reset section" } else { "Reset page" };
+                    text(label, &f.caption, rect(reset.left+32.0*s, reset.top, reset.right, reset.bottom), pal.text2, ta, lead, true)?;
+                    let base = 116.0*s + offset;
+                    fill_rr(rect(left, base-s, self.w-40.0*s, base), 0.0, pal.text, 0.10*ta)?;
+                    for &(index, title, tab) in &self.tabs {
+                        let tab = shifted(&tab, offset);
+                        let active = Some(index) == self.sub;
+                        let tint = if active { pal.accent } else if self.hover == Some(Hit::Tab(index)) { pal.text } else { pal.text2 };
+                        text(title, &f.body, tab, tint, ta, lead, true)?;
+                        if active {
+                            fill_rr(rect(tab.left, base-2.0*s, tab.right, base), s, pal.accent, ta)?;
+                        }
+                    }
+                }
+                if !self.tabs.is_empty() {
+                    ctx.PushAxisAlignedClip(&rect(nav_w, 117.0 * s, self.w, self.h), D2D1_ANTIALIAS_MODE_ALIASED);
+                }
                 for (hd, y) in &self.headers {
                     // A section header comes in with the card under it.
                     let below = self.placed.iter().position(|p| p.card.top > *y).unwrap_or(self.placed.len());
@@ -2635,7 +2793,12 @@ impl Settings {
                         continue;
                     }
                     let a = if p.row.enabled { 1.0 } else { 0.4 } * ea;
-                    fill_rr(card, 4.0 * s, pal.card, ea)?;
+                    let link = matches!(p.row.kind, Kind::Open { .. } | Kind::Jump { .. });
+                    if link {
+                        fill_rr(card, 7.0 * s, pal.card, ea)?;
+                    } else if i > 0 {
+                        fill_rr(rect(card.left, card.top, card.right, card.top + s), 0.0, pal.text, 0.09 * ea)?;
+                    }
                     // Cards you can use light up softly under the mouse.
                     let g = if p.row.enabled && !matches!(p.row.kind, Kind::Note) { self.glow(Hit::Row(i)).max(self.glow(Hit::Open(i))) } else { 0.0 };
                     if self.pressed == Some(Hit::Open(i)) {
@@ -2643,25 +2806,51 @@ impl Settings {
                     } else if g > 0.0 {
                         fill_rr(card, 4.0 * s, pal.subtle, g * 0.7 * ea)?;
                     }
-                    stroke_rr(card, 4.0 * s, pal.card_stroke, ea)?;
+                    if link { stroke_rr(card, 7.0 * s, pal.card_stroke, ea)?; }
                     // Just found by search: lit up in the accent colour, then fading.
                     if let Some(lit) = self.flash.filter(|f| f.0 == p.row.key).map(|f| 1.0 - ((f.1.elapsed().as_secs_f32() * 1000.0 - FLASH_MS / 2.0) / (FLASH_MS / 2.0)).clamp(0.0, 1.0)) {
                         fill_rr(card, 4.0 * s, pal.accent, 0.14 * lit * ea)?;
                         stroke_rr(card, 4.0 * s, pal.accent, lit * ea)?;
                     }
-                    text(p.row.icon, &f.card_icon, rect(card.left + 14.0 * s, card.top, card.left + 44.0 * s, card.bottom), pal.text, a, centre, true)?;
+                    if link {
+                        text(p.row.icon, &f.card_icon, rect(card.left + 14.0*s, card.top, card.left + 44.0*s, card.bottom), pal.text, a, centre, true)?;
+                    }
+                    let text_left = card.left + if link { 58.0 } else { 2.0 } * s;
+                    if !self.samples.is_empty() && matches!(p.row.kind, Kind::Choice(_)) && matches!(p.row.key, "icon_style" | "icon_shape") {
+                        let style = p.row.key == "icon_style";
+                        let title = if style { rect(text_left, card.top, card.right, card.top + 22.0*s) }
+                            else { rect(text_left, card.top, card.right - 310.0*s, card.bottom) };
+                        text(&p.row.title, &f.body, title, pal.text, a, lead, true)?;
+                        let current = self.get_choice(p.row.key);
+                        let labels = ["Flat", "Glass", "Tinted", "Soft 3D", "Clay", "Mono", "Material", "Freeform"];
+                        for k in 0..8 {
+                            let r = self.sample_rect(card, style, k);
+                            let key = if style { crate::gfx::IconStyle::ALL[k].1 } else { crate::gfx::IconShape::ALL[k].1 };
+                            let selected = key == current;
+                            let tint = if selected { pal.accent } else { pal.text2 };
+                            let hover = self.glow(Hit::Sample(i, k));
+                            fill_rr(r, 7.0*s, tint, (if selected { 0.12 } else { 0.04 } + 0.08*hover)*a)?;
+                            stroke_rr(r, 7.0*s, tint, if selected { a } else { 0.1*a })?;
+                            let bitmap = &self.samples[if style { k } else { k+8 }];
+                            let half = bitmap.GetPixelSize().width as f32 / 2.0;
+                            let cx = (r.left + r.right) / 2.0;
+                            let cy = r.top + if style { 35.0 } else { 18.0 } * s;
+                            let dst = rect(cx-half, cy-half, cx+half, cy+half);
+                            ctx.DrawBitmap(bitmap, Some(&dst), a, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                            if style {
+                                text(labels[k], &f.caption, rect(r.left, r.bottom-32.0*s, r.right, r.bottom-4.0*s), tint, a, centre, true)?;
+                            }
+                        }
+                        continue;
+                    }
                     let ctl = shifted(&p.ctl, dy + ey);
                     let text_right = if matches!(p.row.kind, Kind::Note) { card.right - 16.0 * s } else { ctl.left - 24.0 * s };
-                    let text_right = match p.row.kind {
-                        Kind::Slider { .. } => text_right - 90.0 * s,
-                        _ => text_right,
-                    };
                     let text_h = p.title_h + if p.desc_h > 0.0 { p.desc_h + s } else { 0.0 };
                     let ty = card.top + ((card.bottom - card.top) - text_h) / 2.0;
-                    text(&p.row.title, &f.body, rect(card.left + 58.0 * s, ty, text_right, ty + p.title_h + 2.0), pal.text, a, lead, false)?;
+                    text(&p.row.title, &f.body, rect(text_left, ty, text_right, ty + p.title_h + 2.0), pal.text, a, lead, false)?;
                     if p.desc_h > 0.0 {
                         let dy2 = ty + p.title_h + s;
-                        text(&p.row.desc, &f.caption, rect(card.left + 58.0 * s, dy2, text_right, dy2 + p.desc_h + 2.0), pal.text2, a, lead, false)?;
+                        text(&p.row.desc, &f.caption, rect(text_left, dy2, text_right, dy2 + p.desc_h + 2.0), pal.text2, a, lead, false)?;
                     }
                     let pressed = self.pressed == Some(Hit::Row(i));
                     let cy = (ctl.top + ctl.bottom) / 2.0;
@@ -2697,17 +2886,15 @@ impl Settings {
                         Kind::Slider { min, max, unit, decimals, .. } => {
                             let v = self.get_num(p.row.key);
                             let label = if p.row.key.starts_with("width:") && v <= WIDTH_AUTO { "Auto".to_string() } else { format!("{v:.prec$}{unit}", prec = *decimals) };
-                            text(&label, &f.body, rect(ctl.left - 100.0 * s, ctl.top, ctl.left - 12.0 * s, ctl.bottom), pal.text2, a, trail, true)?;
+                            text(&label, &f.body, rect(ctl.right + 4.0 * s, ctl.top, ctl.right + 90.0 * s, ctl.bottom), pal.text2, a, trail, true)?;
                             let (x0, x1) = (ctl.left + 10.0 * s, ctl.right - 10.0 * s);
                             let frac = ((v - min) / (max - min)).clamp(0.0, 1.0);
                             let tx = x0 + frac * (x1 - x0);
                             fill_rr(rect(x0, cy - 2.0 * s, x1, cy + 2.0 * s), 2.0 * s, pal.strong, a)?;
                             fill_rr(rect(x0, cy - 2.0 * s, tx, cy + 2.0 * s), 2.0 * s, pal.accent, a)?;
-                            circle(tx, cy, 10.0 * s, pal.thumb_stroke, a)?;
-                            circle(tx, cy, 9.0 * s, pal.thumb, a)?;
-                            let dragging = self.dragging == Some(i);
-                            let inner = if dragging || pressed { 5.0 } else { 6.0 + g } * s;
-                            circle(tx, cy, inner, pal.accent, a)?;
+                            let radius = (7.5 + g) * s;
+                            circle(tx, cy, radius + s, pal.thumb_stroke, a)?;
+                            circle(tx, cy, radius, pal.text, a)?;
                         }
                         Kind::Choice(options) => {
                             if pressed {
@@ -2783,6 +2970,9 @@ impl Settings {
                     }
                 }
                 ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
+                if !self.tabs.is_empty() {
+                    ctx.PopAxisAlignedClip();
+                }
                 // A slim scroll bar when the page is taller than the window.
                 // Thin until the mouse is near it, then wide enough to grab (like Windows 11's).
                 if let Some((y, bar, _)) = self.bar() {
@@ -2803,7 +2993,7 @@ impl Settings {
 /// Shows a drop-down's choices in the dock's own glass menu, dropping down from the box;
 /// returns the one picked.
 fn choose(hwnd: HWND, options: &[(String, String)], current: &str, anchor: RECT, min_w: f32) -> Option<String> {
-    let engine = with(|s| s._gfx.engine())?;
+    let engine = with(|s| s.gfx.engine())?;
     let entries = options.iter().enumerate().map(|(k, (value, label))| crate::menu::Entry::tick(k + 1, label, value == current)).collect();
     let picked = crate::menu::drop_down(&engine, hwnd, entries, anchor, min_w)?;
     picked.checked_sub(1).and_then(|k| options.get(k)).map(|o| o.0.clone())
@@ -2862,6 +3052,42 @@ fn xy(lp: LPARAM) -> (f32, f32) {
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_NCCALCSIZE if wp.0 != 0 => {
+                // Keep the system resize frame but give the caption area to the client.
+                let params = lp.0 as *mut NCCALCSIZE_PARAMS;
+                let top = (*params).rgrc[0].top;
+                DefWindowProcW(hwnd, msg, wp, lp);
+                let client = &mut (*params).rgrc[0];
+                let frame = if IsZoomed(hwnd).as_bool() {
+                    use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+                    let dpi = GetDpiForWindow(hwnd);
+                    GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+                } else { 0 };
+                client.top = top + frame;
+                LRESULT(0)
+            }
+            WM_NCHITTEST => {
+                let (x, y) = xy(lp);
+                let mut point = POINT { x: x as i32, y: y as i32 };
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point);
+                let mut client = RECT::default();
+                let _ = GetClientRect(hwnd, &mut client);
+                if point.x < 0 || point.x >= client.right || point.y < 0 || point.y >= client.bottom {
+                    return DefWindowProcW(hwnd, msg, wp, lp);
+                }
+                let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+                let x = point.x as f32 / scale;
+                let y = point.y as f32 / scale;
+                let right = client.right as f32 / scale;
+                let hit = if y < 5.0 && !IsZoomed(hwnd).as_bool() {
+                    if x < 8.0 { HTTOPLEFT } else if x > right - 8.0 { HTTOPRIGHT } else { HTTOP }
+                } else if (x < NAV_W && y < 76.0) || (y < 28.0 && x < right - 126.0) {
+                    HTCAPTION
+                } else {
+                    HTCLIENT
+                };
+                LRESULT(hit as isize)
+            }
             WM_SIZE => {
                 with(|s| {
                     s.resize();
