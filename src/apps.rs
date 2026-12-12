@@ -718,7 +718,8 @@ pub fn is_admin_window(hwnd: HWND) -> bool {
 }
 
 /// The main windows of a program, by its path: top-level, not owned by another window, with a
-/// title bar and a title, not a tool window, and at least 300 × 200. `visible`: only shown
+/// title bar and a title, not a tool window, and at least 300 × 200 (minimized ones by their
+/// restored size). `visible`: only shown
 /// ones, else only hidden ones (an app closed to the tray keeps its window, hidden).
 pub fn main_windows(exe: &str, visible: bool) -> Vec<HWND> {
     struct Find {
@@ -739,6 +740,13 @@ pub fn main_windows(exe: &str, visible: bool) -> Vec<HWND> {
             }
             let mut r = RECT::default();
             let _ = GetWindowRect(h, &mut r);
+            if IsIconic(h).as_bool() {
+                // Minimized, it's only a stub: judge it by the size it comes back at.
+                let mut place = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                if GetWindowPlacement(h, &mut place).is_ok() {
+                    r = place.rcNormalPosition;
+                }
+            }
             let (w, hh) = ((r.right - r.left) as i64, (r.bottom - r.top) as i64);
             if w < 300 || hh < 200 {
                 return TRUE;
@@ -770,6 +778,42 @@ pub fn show_hidden(exe: &str) -> bool {
     true
 }
 
+/// Brings back an app whose main window is minimized, as the taskbar does (a restore asked of
+/// the window itself, so a hung app can't hang the dock). True if it had one.
+pub fn restore_minimized(exe: &str) -> bool {
+    let Some(h) = main_windows(exe, true).into_iter().find(|&h| unsafe { IsIconic(h) }.as_bool()) else { return false };
+    unsafe {
+        let _ = PostMessageW(h, WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
+    }
+    focus(h);
+    true
+}
+
+/// Ends the programs that own these windows straight away (the taskbar's "End task"), never
+/// the dock itself. Returns how many were ended.
+pub fn end_task(windows: &[HWND]) -> usize {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    let mut pids: Vec<u32> = windows
+        .iter()
+        .map(|&h| {
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+            pid
+        })
+        .filter(|&p| p != 0 && p != std::process::id())
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids.into_iter()
+        .filter(|&pid| unsafe {
+            let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, pid) else { return false };
+            let ok = TerminateProcess(p, 1).is_ok();
+            let _ = CloseHandle(p);
+            ok
+        })
+        .count()
+}
+
 /// Whether a program (by path) is running at all.
 pub fn is_running(exe: &str) -> bool {
     use windows::Win32::System::Diagnostics::ToolHelp::*;
@@ -795,7 +839,8 @@ pub fn is_running(exe: &str) -> bool {
     }
 }
 
-/// Whether a process has any window showing at all (a window, a menu, a pop-up).
+/// Whether a process has any window showing at all (a window, a menu, a pop-up). A minimized
+/// window isn't showing.
 pub fn shows_anything(pid: u32) -> bool {
     struct Find {
         pid: u32,
@@ -806,7 +851,7 @@ pub fn shows_anything(pid: u32) -> bool {
             let f = &mut *(l.0 as *mut Find);
             let mut p = 0u32;
             GetWindowThreadProcessId(h, Some(&mut p));
-            if p == f.pid && IsWindowVisible(h).as_bool() {
+            if p == f.pid && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() {
                 let mut r = RECT::default();
                 let _ = GetWindowRect(h, &mut r);
                 if r.right - r.left > 4 && r.bottom - r.top > 4 {

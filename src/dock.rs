@@ -2804,6 +2804,7 @@ impl Dock {
         const PIN: usize = 2;
         const UNPIN: usize = 3;
         const CLOSE: usize = 4;
+        const END_TASK: usize = 5;
         const CUSTOMIZE: usize = 10;
         const STARTUP: usize = 12;
         const QUIT: usize = 13;
@@ -3018,6 +3019,9 @@ impl Dock {
                     let text = if n == 1 { "Close window".to_string() } else { format!("Close all {n} windows") };
                     e.push(Entry::Separator);
                     e.push(Entry::item(CLOSE, &text, Some('\u{E8BB}')));
+                    if self.cfg.end_task {
+                        e.push(Entry::item(END_TASK, "End task", Some('\u{E733}')));
+                    }
                 }
                 let mut wr = RECT::default();
                 unsafe {
@@ -3059,6 +3063,9 @@ impl Dock {
                 }
             }
             (CLOSE, Some(i)) => self.items[i].windows.iter().for_each(|w| apps::close(*w)),
+            (END_TASK, Some(i)) => {
+                apps::end_task(&self.items[i].windows);
+            }
             (CUSTOMIZE, _) => crate::settings::open(&self.gfx.engine()),
             (k, None) if toggle(self, k) => {}
             (QUIT, _) => unsafe { PostQuitMessage(0) },

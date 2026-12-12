@@ -549,8 +549,8 @@ pub fn click(key: &str, kind: Click, at: POINT) {
                 } else {
                     // Some apps ignore clicks on their icon (BitChord opens only from its
                     // menu): if nothing showed before and nothing shows soon after, show the
-                    // window it hid. (An app that was showing a window may be hiding it on
-                    // purpose: OBS's icon click does.)
+                    // window it hid, or bring back the one it left minimized. (An app that was
+                    // showing a window may be hiding it on purpose: OBS's icon click does.)
                     let mut pid = 0u32;
                     GetWindowThreadProcessId(owner, Some(&mut pid));
                     let was_showing = pid != 0 && crate::apps::shows_anything(pid);
@@ -563,8 +563,8 @@ pub fn click(key: &str, kind: Click, at: POINT) {
                     if pid != 0 && !was_showing && !exe.is_empty() {
                         std::thread::spawn(move || {
                             std::thread::sleep(std::time::Duration::from_millis(700));
-                            if !crate::apps::shows_anything(pid) {
-                                crate::apps::show_hidden(&exe);
+                            if !crate::apps::shows_anything(pid) && !crate::apps::show_hidden(&exe) {
+                                crate::apps::restore_minimized(&exe);
                             }
                         });
                     }

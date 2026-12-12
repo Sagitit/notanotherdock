@@ -596,6 +596,7 @@ impl View<'_> {
             "drag_to_pin" => c.drag_to_pin,
             "recycle_bin" => c.recycle_bin,
             "window_previews" => c.window_previews,
+            "end_task" => c.end_task,
             "startup" => self.startup,
             "status_area" => c.status_area,
             "clock_seconds" => c.clock_seconds,
@@ -911,6 +912,7 @@ impl View<'_> {
                         row("window_previews", "\u{E890}", "Window previews", "Rest the mouse on an open app to see each of its windows", Toggle),
                         row("preview_title_size", "\u{E8D2}", "Preview title size", "How big window names are over the previews", Slider { min: 9.0, max: 20.0, step: 1.0, unit: " pt", decimals: 0 }),
                         row("preview_title_bold", "\u{E8DD}", "Bold preview titles", "Window names over the previews in bold", Toggle),
+                        row("end_task", "\u{E733}", "End task", "In an open app's right-click menu: ends the app straight away, like the taskbar's", Toggle),
                     ]),
                 );
                 apps.summary = Self::list(&[(c.show_running_apps, "Open apps shown"), (c.window_previews, "Window previews")], "Pinned apps only");
@@ -1375,6 +1377,7 @@ impl Settings {
             "drag_to_pin" => c.drag_to_pin = v,
             "recycle_bin" => c.recycle_bin = v,
             "window_previews" => c.window_previews = v,
+            "end_task" => c.end_task = v,
             "status_area" => c.status_area = v,
             "clock_seconds" => c.clock_seconds = v,
             "now_playing" => c.now_playing = v,
@@ -1657,6 +1660,7 @@ impl Settings {
                 c.drag_to_pin = d.drag_to_pin;
                 c.recycle_bin = d.recycle_bin;
                 c.window_previews = d.window_previews;
+                c.end_task = d.end_task;
                 c.preview_title_size = d.preview_title_size;
                 c.preview_title_bold = d.preview_title_bold;
                 c.oled_care = d.oled_care;
@@ -2996,7 +3000,7 @@ mod tests {
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "icon_background", "indicator_style", "indicator_color",
         "background", "steady_blur", "show_in_recordings", "background_opacity", "border", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "show_labels", "liquid_bend",
         "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
-        "window_previews", "preview_title_size", "preview_title_bold", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds",
+        "window_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds",
         "tip_delay_ms", "hide_taskbar", "tips", "magic_lamp", "lamp_style", "bounce_on_launch", "reduce_motion", "anim_speed", "animation_ms", "popup_speed", "lamp_speed",
         "preview_speed", "display", "only_this_display_apps", "qs_brightness", "qs_brightness_all", "qs_volume", "qs_mic", "qs_devices", "qs_battery", "qs_tips",
         "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_paused", "width:music", "weather",

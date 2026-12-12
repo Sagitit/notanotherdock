@@ -83,6 +83,8 @@ pub struct Config {
     pub hide_taskbar: bool,
     /// Rest the mouse on an open app to see a live preview of each of its windows.
     pub window_previews: bool,
+    /// "End task" in an open app's right-click menu: ends the app straight away, as the taskbar's does.
+    pub end_task: bool,
     /// Magic-lamp effect: minimizing windows funnel into their dock icon and pour back out on restore.
     pub magic_lamp: bool,
     /// How the magic lamp looks: "scale" (the window shrinks straight into its icon) or "genie"
@@ -264,6 +266,7 @@ impl Default for Config {
             icon_background: "auto".into(),
             hide_taskbar: false,
             window_previews: true,
+            end_task: true,
             magic_lamp: true,
             lamp_style: "scale".into(),
             oled_care: false,
@@ -820,6 +823,9 @@ SETTINGS
   window_previews    true/false (default true): rest the mouse on an open app to see a live
                      picture of each of its windows. Click one to switch to it, or its x to
                      close it. (Also in the right-click menu: "Show window previews".)
+  end_task           true/false (default true): "End task" in an open app's right-click menu,
+                     which ends the app straight away (unsaved work is lost), like the
+                     Windows taskbar's.
   magic_lamp         true/false (default true): minimizing a window bends it into a funnel that
                      pours into its dock icon, and restoring pours it back out (like Compiz's
                      magic lamp). Off: windows shrink straight into the icon instead.
