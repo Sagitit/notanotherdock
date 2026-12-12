@@ -2455,19 +2455,35 @@ impl Dock {
             return;
         }
         // Transfers can be opened from a preview. The main click switches to or opens a folder.
-        let windows: Vec<_> = self.items[i].windows.iter().copied().filter(|&hwnd| !apps::is_explorer_transfer(hwnd)).collect();
+        let item = &self.items[i];
+        let mut windows: Vec<_> = item.windows.iter().copied().filter(|&hwnd| {
+            unsafe { IsWindowVisible(hwnd) }.as_bool() && !apps::is_explorer_transfer(hwnd)
+        }).collect();
+        if windows.is_empty() && item.pin_index.is_some() {
+            // The window list can lag a minimize or show event. Check before starting a copy.
+            let target = apps::resolve_target(&item.launch);
+            windows.extend(WindowScanner::default().scan_now().into_iter().filter(|w| {
+                target_matches(&target, w) && !apps::is_explorer_transfer(w.hwnd)
+            }).map(|w| w.hwnd));
+        }
         if windows.is_empty() {
             // Running with only a tray icon (its window closed to the tray): open it from
             // there, instead of starting a second copy.
             let exe = self.items[i].launch.clone();
             if apps::can_restore_from_tray(&exe) && apps::is_running(&exe) {
+                if apps::restore_minimized(&exe) {
+                    return;
+                }
                 let mut at = POINT::default();
                 unsafe {
                     let _ = GetCursorPos(&mut at);
                 }
-                if crate::tray::open_from_tray(&exe, at) {
-                    // Some apps don't open from their icon (BitChord): if no window shows
-                    // soon, show the one it hid.
+                let opened_from_tray = crate::tray::open_from_tray(&exe, at);
+                if apps::requires_tray_activation(&exe) {
+                    return;
+                }
+                if opened_from_tray {
+                    // Some apps ignore tray activation. Give them time before showing a hidden window.
                     std::thread::spawn(move || {
                         std::thread::sleep(std::time::Duration::from_millis(700));
                         if apps::main_windows(&exe, true).is_empty() {

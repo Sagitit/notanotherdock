@@ -205,7 +205,7 @@ pub fn shell_display_name(parse_name: &str) -> Option<String> {
     }
 }
 
-fn class_name(hwnd: HWND) -> String {
+pub fn class_name(hwnd: HWND) -> String {
     let mut buf = [0u16; 256];
     let n = unsafe { GetClassNameW(hwnd, &mut buf) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
@@ -234,6 +234,11 @@ pub fn can_restore_from_tray(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".exe") && !is_explorer(path)
 }
 
+/// BitChord keeps rendering paused until its own tray action changes its visibility state.
+pub fn requires_tray_activation(exe: &str) -> bool {
+    exe.rsplit(['\\', '/']).next().is_some_and(|name| name.eq_ignore_ascii_case("BitChord.exe"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +259,7 @@ mod tests {
         assert!(can_restore_from_tray(r"C:\Apps\Chat.EXE"));
         assert!(!can_restore_from_tray(r"C:\Apps\Chat.lnk"));
     }
+
 }
 
 fn window_aumid(hwnd: HWND) -> Option<String> {
@@ -393,7 +399,7 @@ impl WindowScanner {
         wins
     }
 
-    fn scan_now(&mut self) -> Vec<WinInfo> {
+    pub fn scan_now(&mut self) -> Vec<WinInfo> {
         let mut hwnds: Vec<HWND> = Vec::new();
         unsafe extern "system" fn collect(hwnd: HWND, lp: LPARAM) -> BOOL {
             unsafe { (*(lp.0 as *mut Vec<HWND>)).push(hwnd) };
@@ -825,7 +831,9 @@ pub fn is_running(exe: &str) -> bool {
         if Process32FirstW(snap, &mut e).is_ok() {
             loop {
                 let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
-                if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(name) {
+                if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(name)
+                    && process_info(e.th32ProcessID).exe.eq_ignore_ascii_case(exe)
+                {
                     found = true;
                     break;
                 }

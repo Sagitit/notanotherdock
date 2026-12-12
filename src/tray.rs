@@ -32,6 +32,7 @@ const NIF_STATE: u32 = 0x8;
 const NIF_GUID: u32 = 0x20;
 const NIS_HIDDEN: u32 = 0x1;
 const NIN_SELECT: u32 = WM_USER;
+const NIN_KEYSELECT: u32 = WM_USER + 1;
 
 /// One tray icon.
 pub struct TrayIcon {
@@ -479,7 +480,7 @@ pub fn open_from_tray(exe: &str, at: POINT) -> bool {
     let Some(key) = ICONS.with(|i| {
         i.borrow()
             .iter()
-            .find(|t| t.callback != 0 && norm(&t.exe) == want)
+            .find(|t| t.callback != 0 && norm(&t.exe) == want && unsafe { IsWindow(t.owner).as_bool() })
             .map(|t| t.key.clone())
     }) else {
         return false;
@@ -491,7 +492,8 @@ pub fn open_from_tray(exe: &str, at: POINT) -> bool {
 /// Sends an icon's app the messages the taskbar sends when its icon is clicked.
 /// `at` is the icon's centre on screen (where the app opens its menu or window).
 pub fn click(key: &str, kind: Click, at: POINT) {
-    let Some((owner, uid, callback, version)) = ICONS.with(|i| i.borrow().iter().find(|t| t.key == key).map(|t| (t.owner, t.uid, t.callback, t.version))) else {
+    let Some((owner, uid, callback, version, app_managed)) = ICONS.with(|i| i.borrow().iter().find(|t| t.key == key)
+        .map(|t| (t.owner, t.uid, t.callback, t.version, crate::apps::requires_tray_activation(&t.exe)))) else {
         return;
     };
     if kind != Click::Hover {
@@ -527,6 +529,17 @@ pub fn click(key: &str, kind: Click, at: POINT) {
             };
             let _ = SendNotifyMessageW(owner, callback, w, l);
         };
+        if app_managed && matches!(kind, Click::Left | Click::Open) {
+            let exe = crate::apps::window_exe(owner);
+            if crate::apps::restore_minimized(&exe) {
+                return;
+            }
+            if crate::apps::class_name(owner) == "SunAwtTrayIcon" {
+                // AWT maps keyboard selection directly to the icon's action listener.
+                send(NIN_KEYSELECT);
+                return;
+            }
+        }
         match kind {
             Click::Left => {
                 // A second click soon after the first, on the same icon, is a double-click, as
@@ -547,10 +560,8 @@ pub fn click(key: &str, kind: Click, at: POINT) {
                     send(WM_LBUTTONDBLCLK);
                     send(WM_LBUTTONUP);
                 } else {
-                    // Some apps ignore clicks on their icon (BitChord opens only from its
-                    // menu): if nothing showed before and nothing shows soon after, show the
-                    // window it hid, or bring back the one it left minimized. (An app that was
-                    // showing a window may be hiding it on purpose: OBS's icon click does.)
+                    // If nothing showed before and nothing shows soon after, restore the
+                    // minimized or hidden window. Some apps hide on a click when visible.
                     let mut pid = 0u32;
                     GetWindowThreadProcessId(owner, Some(&mut pid));
                     let was_showing = pid != 0 && crate::apps::shows_anything(pid);
@@ -560,11 +571,11 @@ pub fn click(key: &str, kind: Click, at: POINT) {
                         send(NIN_SELECT);
                     }
                     let exe = crate::apps::window_exe(owner);
-                    if pid != 0 && !was_showing && !exe.is_empty() {
+                    if !app_managed && pid != 0 && !was_showing && !exe.is_empty() {
                         std::thread::spawn(move || {
                             std::thread::sleep(std::time::Duration::from_millis(700));
-                            if !crate::apps::shows_anything(pid) && !crate::apps::show_hidden(&exe) {
-                                crate::apps::restore_minimized(&exe);
+                            if !crate::apps::shows_anything(pid) && !crate::apps::restore_minimized(&exe) {
+                                crate::apps::show_hidden(&exe);
                             }
                         });
                     }
@@ -584,7 +595,8 @@ pub fn click(key: &str, kind: Click, at: POINT) {
             Click::Right => {
                 send(WM_RBUTTONDOWN);
                 send(WM_RBUTTONUP);
-                if version >= 4 {
+                // AWT handles its popup through WM_CONTEXTMENU with the legacy payload.
+                if version >= 4 || crate::apps::class_name(owner) == "SunAwtTrayIcon" {
                     send(WM_CONTEXTMENU);
                 }
             }
@@ -1110,5 +1122,56 @@ pub fn append_capped(path: &std::path::Path, line: &str, create: bool) {
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(create).append(true).open(path) {
         let _ = writeln!(f, "{line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bitchord_clicks_send_awt_activation_and_context_menu() {
+        const CALLBACK: u32 = WM_APP + 1;
+        const UID: u32 = 7;
+        let class = w!("SunAwtTrayIcon");
+        let exe = r"C:\Apps\BITCHORD.EXE";
+        thread_local! {
+            static MESSAGES: RefCell<Vec<(usize, isize)>> = const { RefCell::new(Vec::new()) };
+        }
+        unsafe extern "system" fn receive(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if msg == CALLBACK {
+                MESSAGES.with(|messages| messages.borrow_mut().push((w.0, l.0)));
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, w, l) }
+        }
+        let owner = unsafe {
+            let instance = HINSTANCE(GetModuleHandleW(None).unwrap().0);
+            assert_ne!(RegisterClassW(&WNDCLASSW {
+                hInstance: instance,
+                lpszClassName: class,
+                lpfnWndProc: Some(receive),
+                ..Default::default()
+            }), 0);
+            CreateWindowExW(WINDOW_EX_STYLE::default(), class, w!(""), WINDOW_STYLE::default(),
+                0, 0, 0, 0, HWND_MESSAGE, None, instance, None).unwrap()
+        };
+        ICONS.with(|icons| icons.borrow_mut().push(TrayIcon {
+            key: "test-bitchord".into(),
+            owner, uid: UID, callback: CALLBACK, version: 0,
+            tip: String::new(), hidden: false, image: None, guid: None,
+            exe: exe.into(), promoted: false,
+        }));
+
+        let opened = open_from_tray(exe, POINT::default());
+        click("test-bitchord", Click::Left, POINT::default());
+        click("test-bitchord", Click::Right, POINT::default());
+        ICONS.with(|icons| icons.borrow_mut().clear());
+        unsafe { DestroyWindow(owner).unwrap() };
+
+        assert!(opened);
+        let expected = [NIN_KEYSELECT, NIN_KEYSELECT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]
+            .map(|message| (UID as usize, message as isize));
+        MESSAGES.with(|messages| assert_eq!(&*messages.borrow(), &expected));
     }
 }
