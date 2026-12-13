@@ -20,6 +20,7 @@ permissions:
 env:
   RUST_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
   DOCK_UPDATE_SIGNER_SHA256: ${{ vars.DOCK_UPDATE_SIGNER_SHA256 }}
+  HARBOR_DIAGNOSTICS_ENDPOINT: https://harbor-dock-diagnostics.sagitit.workers.dev/v1/reports
 
 jobs:
   build:

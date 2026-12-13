@@ -1258,32 +1258,32 @@ impl View<'_> {
                             let can_send = crate::diagnostics::delivery_available();
                             let report_status = match delivery {
                                 Delivery::Sending => "Sending the support log…",
-                                Delivery::Sent => "Support log sent to the private GitHub inbox.",
-                                Delivery::Failed => "Delivery could not be confirmed. You can still copy the support log.",
-                                Delivery::Empty => "No events captured. Reproduce the issue during recording.",
+                                Delivery::Sent => "Last batch sent to the private GitHub inbox.",
+                                Delivery::Failed => "Delivery could not be confirmed. The dock will retry automatically.",
                                 Delivery::Idle => "Review the report before sharing it.",
                             };
-                            vec![
-                                Row {
-                                    enabled: delivery != Delivery::Sending,
-                                    ..row(
-                                        "diagnostics_record", "\u{E9D9}",
-                                        if can_send { "Record and send diagnostics" } else { "Record diagnostics" },
-                                        if recording { "Recording. Reproduce the issue in Not Another Dock." }
-                                        else if can_send { "When you stop, Not Another Dock sends app and Windows versions, app events and error codes to its private GitHub inbox." }
-                                        else { "Opt in to a local support log. It is cleared when Not Another Dock quits." },
-                                        Button(if recording { "Stop" } else if can_send { "Opt in" } else { "Start" }),
-                                    )
-                                },
+                            let (description, button) = match (can_send, recording) {
+                                (true, true) => ("Uploads new events in the background. Stays on after restart until you turn it off.", "Turn off"),
+                                (true, false) => ("After opt-in, the dock sends app and Windows versions, app events and error codes to its private GitHub inbox every five minutes when new events are available.", "Opt in"),
+                                (false, true) => ("Recording. Reproduce the issue in Not Another Dock.", "Stop"),
+                                (false, false) => ("Start a local support log. It is cleared when Not Another Dock quits.", "Start"),
+                            };
+                            let mut rows = vec![
+                                row("diagnostics_record", "\u{E9D9}",
+                                    if can_send { "Send diagnostics automatically" } else { "Record diagnostics" },
+                                    description, Button(button)),
                                 Row {
                                     enabled: has_report,
                                     ..row("diagnostics_copy", "\u{E8C8}", "Copy support log", report_status, Button("Copy"))
                                 },
-                                Row {
+                            ];
+                            if !can_send {
+                                rows.push(Row {
                                     enabled: recording,
                                     ..row("diagnostics_discard", "\u{E74D}", "Discard recording", "Clear the current recording without sending a report.", Button("Discard"))
-                                },
-                            ]
+                                });
+                            }
+                            rows
                         },
                     },
                     Section {
@@ -3012,7 +3012,12 @@ fn run(hwnd: HWND, action: Action) {
         Action::Button("claude_usage_setup") => crate::widgets::usage::open_setup(crate::widgets::WidgetId::ClaudeUsage),
         Action::Button("store_startup") => crate::apps::launch("ms-settings:startupapps", ""),
         Action::Button("diagnostics_record") => {
-            crate::diagnostics::toggle(crate::controller());
+            if let Err(error) = crate::diagnostics::toggle() {
+                let message = HSTRING::from(format!("Couldn't change the diagnostics setting.\n\n{error}"));
+                unsafe { MessageBoxW(hwnd, &message, w!("Not Another Dock Diagnostics"), MB_OK | MB_ICONWARNING) };
+            } else {
+                crate::sample_diagnostic_capabilities();
+            }
             diagnostics_changed();
         }
         Action::Button("diagnostics_discard") => {
@@ -3254,6 +3259,9 @@ mod tests {
         if cfg!(feature = "store") {
             want.retain(|key| !matches!(*key, "startup" | "startup_mode" | "startup_tips" | "auto_update" | "check_update"));
             want.extend(["store_startup", "store_updates"]);
+        }
+        if crate::diagnostics::delivery_available() {
+            want.retain(|key| *key != "diagnostics_discard");
         }
         want.sort();
         assert_eq!(sorted, want);

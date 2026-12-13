@@ -228,6 +228,10 @@ fn speakers() -> Option<IAudioEndpointVolume> {
     })
 }
 
+pub fn output_available() -> bool {
+    speakers().is_some()
+}
+
 /// Volume 0..1 and whether it's muted.
 pub fn volume() -> Option<(f32, bool)> {
     let v = speakers()?;

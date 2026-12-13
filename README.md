@@ -224,9 +224,9 @@ Claude Code provides subscription rate limits after the first response in an eli
 
 ## Support diagnostics
 
-Use **Settings → About → Diagnostics** to start an opt-in recording, then reproduce the problem. The report keeps recent app events, relative timing, the Not Another Dock version, the Windows build, and numeric error codes. This helps diagnose problems with app launches, Quick Settings, audio, display controls, rendering, settings, widgets, and updates. It excludes usernames, window titles, paths, clipboard contents, network names, and widget inputs.
+Use **Settings → About → Diagnostics** to opt in. In a standalone build configured for delivery, the dock sends new events to its private GitHub support inbox every five minutes while running, when events are available. Opt-in survives restart. **Turn off** stops recording and clears queued events.
 
-Use **Copy support log** to inspect the report. **Discard recording** clears an active session, and you can leave recording off entirely. In a build that offers automatic delivery, **Stop** sends a nonempty report through Cloudflare to Not Another Dock’s private GitHub support inbox. The Store build saves reports in memory for manual copying. See the [privacy policy](PRIVACY.md) for the full list of fields and controls.
+The report includes the dock version, Windows build, recent app events, startup and request timings, HTTP status, fixed failure categories, numeric Windows errors, graphics recovery, monitor count, and HDR and audio availability. Automatic recording can recover up to 16 unsent events from the previous session. Use **Copy support log** to inspect it. The Store build and standalone builds without a delivery endpoint offer local recording and manual copying. See the [privacy policy](PRIVACY.md) for the fields and controls.
 
 ## Code signing policy
 

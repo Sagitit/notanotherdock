@@ -149,14 +149,15 @@ fn start() {
 }
 
 fn fetch(city: &str, fahrenheit: bool, known: Option<(f64, f64, String)>) {
-    use crate::diagnostics::{self, Operation, Outcome};
+    use crate::diagnostics::{self, NetworkStep, Operation, Outcome, StepIssue};
     let activity = diagnostics::begin_activity(Operation::Weather);
     let place = match known {
         Some(p) => Some(p),
-        None => match crate::net::get(&place_url(city), 256 * 1024, "application/json") {
+        None => match crate::net::get_tracked(&place_url(city), 256 * 1024, "application/json", activity.as_ref(), NetworkStep::WeatherLocation) {
             Ok(body) => match parse_place(&body) {
                 Some(p) => Some(p),
                 None => {
+                    diagnostics::step_issue(activity.as_ref(), StepIssue::UnknownLocation);
                     diagnostics::finish_activity(activity, Outcome::Unavailable);
                     with_state(|st| {
                         st.unknown = true;
@@ -171,7 +172,14 @@ fn fetch(city: &str, fahrenheit: bool, known: Option<(f64, f64, String)>) {
             Err(_) => None,
         },
     };
-    let now = place.as_ref().and_then(|p| crate::net::get(&forecast_url(p.0, p.1, fahrenheit), 256 * 1024, "application/json").ok()).and_then(|b| parse_now(&b));
+    let now = place.as_ref().and_then(|p| {
+        let body = crate::net::get_tracked(&forecast_url(p.0, p.1, fahrenheit), 256 * 1024, "application/json", activity.as_ref(), NetworkStep::WeatherForecast).ok()?;
+        let reading = parse_now(&body);
+        if reading.is_none() {
+            diagnostics::step_issue(activity.as_ref(), StepIssue::ForecastData);
+        }
+        reading
+    });
     diagnostics::finish_activity(activity, Outcome::result(now.is_some()));
     with_state(|st| {
         st.fetched = Some(Instant::now());

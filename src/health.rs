@@ -60,6 +60,7 @@ pub fn draw_failed(e: &Error) {
     crate::diagnostics::record_operation(crate::diagnostics::Operation::Graphics, crate::diagnostics::Outcome::WindowsError(e.code().0 as u32));
     let n = DRAW_FAILS.fetch_add(1, Ordering::Relaxed);
     if n < 10 || n % 1000 == 0 {
+        crate::diagnostics::graphics_error(e.code().0 as u32);
         log(&format!("drawing failed ({}): {}", n + 1, e.message()));
     }
     if device_lost(e) {
@@ -72,6 +73,7 @@ pub fn want_repair(reason: &str) {
     if let Ok(mut w) = WANTED.lock() {
         if w.is_none() {
             crate::diagnostics::record_operation(crate::diagnostics::Operation::Graphics, crate::diagnostics::Outcome::RecoveryNeeded);
+            crate::diagnostics::graphics_recovery(crate::diagnostics::Recovery::Requested);
             log(&format!("trouble: {reason}"));
             *w = Some(reason.to_string());
         }

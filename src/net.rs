@@ -1,10 +1,46 @@
 //! HTTPS requests through WinHTTP.
 
 use std::io::Write;
+use std::time::Instant;
 use windows::Win32::Networking::WinHttp::*;
 use windows::core::*;
 
 struct Handle(*mut core::ffi::c_void);
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Phase { Open, Connect, Send, Receive, Read }
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Failure { Address, Http, TooLarge, Write, Windows(Phase, u32) }
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Address => f.write_str("bad-address"),
+            Self::Http => f.write_str("http-error"),
+            Self::TooLarge => f.write_str("too-large"),
+            Self::Write => f.write_str("write-error"),
+            Self::Windows(phase, code) => {
+                let phase = match phase {
+                    Phase::Open => "open", Phase::Connect => "connect", Phase::Send => "send",
+                    Phase::Receive => "receive", Phase::Read => "read",
+                };
+                let kind = if code == 0x80072EE2 { "timeout" } else { "windows-error" };
+                write!(f, "{phase}-{kind} code=0x{code:08X}")
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Trace { status: Option<u16>, failure: Option<Failure> }
+
+impl Trace {
+    fn windows(&mut self, phase: Phase, error: windows::core::Error) -> String {
+        self.failure = Some(Failure::Windows(phase, error.code().0 as u32));
+        if matches!(phase, Phase::Read) { "the download broke off" } else { "no connection" }.into()
+    }
+}
 
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -24,18 +60,34 @@ pub fn get(url: &str, max: usize, accept: &str) -> std::result::Result<Vec<u8>, 
 }
 
 pub fn get_into(url: &str, max: usize, accept: &str, out: impl Write) -> std::result::Result<(), String> {
-    request(url, max, accept, None, out)
+    request(url, max, accept, None, out, &mut Trace::default())
+}
+
+pub fn get_tracked(url: &str, max: usize, accept: &str, activity: Option<&crate::diagnostics::Activity>, step: crate::diagnostics::NetworkStep) -> std::result::Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    get_into_tracked(url, max, accept, &mut bytes, activity, step)?;
+    Ok(bytes)
+}
+
+pub fn get_into_tracked(url: &str, max: usize, accept: &str, out: impl Write, activity: Option<&crate::diagnostics::Activity>, step: crate::diagnostics::NetworkStep) -> std::result::Result<(), String> {
+    if activity.is_none() {
+        return get_into(url, max, accept, out);
+    }
+    let mut trace = Trace::default();
+    let started = Instant::now();
+    let result = request(url, max, accept, None, out, &mut trace);
+    crate::diagnostics::record_network(activity, step, started.elapsed(), trace.status, trace.failure);
+    result
 }
 
 pub fn post_support_log(url: &str, report: &str) -> std::result::Result<(), String> {
     if report.len() > 24 * 1024 {
         return Err("support log is too big".into());
     }
-    request(url, 0, "", Some(report.as_bytes()), std::io::sink())
+    request(url, 0, "", Some(report.as_bytes()), std::io::sink(), &mut Trace::default())
 }
 
-fn request(url: &str, max: usize, accept: &str, body: Option<&[u8]>, mut out: impl Write) -> std::result::Result<(), String> {
-    let offline = || "no connection".to_string();
+fn request(url: &str, max: usize, accept: &str, body: Option<&[u8]>, mut out: impl Write, trace: &mut Trace) -> std::result::Result<(), String> {
     let wurl: Vec<u16> = url.encode_utf16().collect();
     let mut host = vec![0u16; 256];
     let mut path = vec![0u16; 2048];
@@ -48,52 +100,55 @@ fn request(url: &str, max: usize, accept: &str, body: Option<&[u8]>, mut out: im
         ..Default::default()
     };
     unsafe {
-        WinHttpCrackUrl(&wurl, 0, &mut uc).map_err(|_| "bad address".to_string())?;
+        WinHttpCrackUrl(&wurl, 0, &mut uc).map_err(|_| { trace.failure = Some(Failure::Address); "bad address".to_string() })?;
         let host_s = String::from_utf16_lossy(&host[..uc.dwHostNameLength as usize]);
         let secure = uc.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS;
         let loopback = matches!(host_s.as_str(), "localhost" | "127.0.0.1");
         let local = loopback && if body.is_some() { cfg!(test) } else { cfg!(feature = "update-test") };
         if !secure && !local {
+            trace.failure = Some(Failure::Address);
             return Err("not a secure address".into());
         }
         let session = Handle(WinHttpOpen(w!("HarborDock"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
         if session.0.is_null() {
-            return Err(offline());
+            return Err(trace.windows(Phase::Open, windows::core::Error::from_win32()));
         }
         if body.is_some() {
-            WinHttpSetTimeouts(session.0, 5_000, 5_000, 5_000, 15_000).map_err(|_| offline())?;
+            WinHttpSetTimeouts(session.0, 5_000, 5_000, 5_000, 15_000).map_err(|error| trace.windows(Phase::Open, error))?;
         } else {
             let _ = WinHttpSetTimeouts(session.0, 15_000, 15_000, 30_000, 60_000);
         }
         let host_w = HSTRING::from(host_s.as_str());
         let connect = Handle(WinHttpConnect(session.0, &host_w, uc.nPort, 0));
         if connect.0.is_null() {
-            return Err(offline());
+            return Err(trace.windows(Phase::Connect, windows::core::Error::from_win32()));
         }
         let path_w = HSTRING::from(String::from_utf16_lossy(&path[..uc.dwUrlPathLength as usize]).as_str());
         let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
         let method = if body.is_some() { w!("POST") } else { w!("GET") };
         let request = Handle(WinHttpOpenRequest(connect.0, method, &path_w, PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags));
         if request.0.is_null() {
-            return Err(offline());
+            return Err(trace.windows(Phase::Open, windows::core::Error::from_win32()));
         }
         let expected_code = if let Some(body) = body {
             let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
-            WinHttpSetOption(Some(request.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&policy)).map_err(|_| offline())?;
+            WinHttpSetOption(Some(request.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&policy)).map_err(|error| trace.windows(Phase::Open, error))?;
             let headers: Vec<u16> = "Content-Type: text/plain; charset=utf-8\r\n".encode_utf16().collect();
             let size = body.len() as u32;
-            WinHttpSendRequest(request.0, Some(&headers), Some(body.as_ptr().cast()), size, size, 0).map_err(|_| offline())?;
+            WinHttpSendRequest(request.0, Some(&headers), Some(body.as_ptr().cast()), size, size, 0).map_err(|error| trace.windows(Phase::Send, error))?;
             201
         } else {
             let headers: Vec<u16> = format!("Accept: {accept}\r\n").encode_utf16().collect();
-            WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0).map_err(|_| offline())?;
+            WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0).map_err(|error| trace.windows(Phase::Send, error))?;
             200
         };
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|_| offline())?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|error| trace.windows(Phase::Receive, error))?;
         let mut code = 0u32;
         let mut len = 4u32;
-        let _ = WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut code as *mut u32 as *mut _), &mut len, std::ptr::null_mut());
+        WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut code as *mut u32 as *mut _), &mut len, std::ptr::null_mut()).map_err(|error| trace.windows(Phase::Receive, error))?;
+        trace.status = u16::try_from(code).ok().filter(|code| (100..=599).contains(code));
         if code != expected_code {
+            trace.failure = Some(Failure::Http);
             return Err(format!("the server answered {code}"));
         }
         if body.is_some() {
@@ -104,12 +159,12 @@ fn request(url: &str, max: usize, accept: &str, body: Option<&[u8]>, mut out: im
         loop {
             let size = buffer.len().min(remaining.saturating_add(1));
             let mut read = 0u32;
-            WinHttpReadData(request.0, buffer.as_mut_ptr().cast(), size as u32, &mut read).map_err(|_| "the download broke off".to_string())?;
+            WinHttpReadData(request.0, buffer.as_mut_ptr().cast(), size as u32, &mut read).map_err(|error| trace.windows(Phase::Read, error))?;
             if read == 0 {
                 break;
             }
-            remaining = remaining.checked_sub(read as usize).ok_or("the download is too big")?;
-            out.write_all(&buffer[..read as usize]).map_err(|e| e.to_string())?;
+            remaining = remaining.checked_sub(read as usize).ok_or_else(|| { trace.failure = Some(Failure::TooLarge); "the download is too big" })?;
+            out.write_all(&buffer[..read as usize]).map_err(|error| { trace.failure = Some(Failure::Write); error.to_string() })?;
         }
         Ok(())
     }

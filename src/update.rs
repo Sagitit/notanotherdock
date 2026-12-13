@@ -226,7 +226,7 @@ fn start_check() {
     }
     let activity = crate::diagnostics::begin_activity(crate::diagnostics::Operation::Updater);
     std::thread::spawn(move || {
-        let result = check_and_download();
+        let result = check_and_download(activity.as_ref());
         crate::diagnostics::finish_activity(activity, crate::diagnostics::Outcome::result(result.is_ok()));
         match result {
             Ok(s) => {
@@ -269,11 +269,24 @@ fn feed() -> String {
     FEED.to_string()
 }
 
-fn check_and_download() -> std::result::Result<Status, String> {
-    let body = crate::net::get(&feed(), 1024 * 1024, "application/vnd.github+json")?;
-    let release: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "GitHub's answer didn't make sense".to_string())?;
-    let tag = release["tag_name"].as_str().ok_or("no version in GitHub's answer")?;
-    let latest = parse_version(tag).ok_or("no version in GitHub's answer")?;
+fn check_and_download(activity: Option<&crate::diagnostics::Activity>) -> std::result::Result<Status, String> {
+    use crate::diagnostics::{self, NetworkStep, StepIssue};
+    let manifest = |message: &str| {
+        diagnostics::step_issue(activity, StepIssue::UpdateManifest);
+        message.to_string()
+    };
+    let storage = |error: std::io::Error| {
+        diagnostics::step_issue(activity, StepIssue::UpdateStorage);
+        error.to_string()
+    };
+    let unavailable_storage = || {
+        diagnostics::step_issue(activity, StepIssue::UpdateStorage);
+        "no place to keep the download".to_string()
+    };
+    let body = crate::net::get_tracked(&feed(), 1024 * 1024, "application/vnd.github+json", activity, NetworkStep::UpdateFeed)?;
+    let release: serde_json::Value = serde_json::from_slice(&body).map_err(|_| manifest("GitHub's answer didn't make sense"))?;
+    let tag = release["tag_name"].as_str().ok_or_else(|| manifest("no version in GitHub's answer"))?;
+    let latest = parse_version(tag).ok_or_else(|| manifest("no version in GitHub's answer"))?;
     if latest <= version() {
         clear_downloads();
         return Ok(Status::UpToDate);
@@ -297,30 +310,31 @@ fn check_and_download() -> std::result::Result<Status, String> {
         .and_then(|assets| ASSETS.iter().find_map(|name| {
             assets.iter().find(|asset| asset["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
         }))
-        .ok_or("the release has no Not Another Dock installer")?;
-    let url = asset["browser_download_url"].as_str().ok_or("the release has no download link")?;
+        .ok_or_else(|| manifest("the release has no Not Another Dock installer"))?;
+    let url = asset["browser_download_url"].as_str().ok_or_else(|| manifest("the release has no download link"))?;
     // GitHub lists each file's SHA-256: the download must match it exactly.
-    let want = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).and_then(parse_sha256).ok_or("the release lists no valid checksum")?;
+    let want = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).and_then(parse_sha256).ok_or_else(|| manifest("the release lists no valid checksum"))?;
     set_status(Status::Downloading(v.clone()));
     crate::health::log(&format!("update: downloading version {v}"));
-    let dir = update_dir().ok_or("no place to keep the download")?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = update_dir().ok_or_else(unavailable_storage)?;
+    std::fs::create_dir_all(&dir).map_err(storage)?;
     let file = dir.join(format!("HarborDock-{v}.exe"));
-    let (part, mut staging) = create_staging_file(&dir, &v).map_err(|e| e.to_string())?;
-    let downloaded = crate::net::get_into(url, MAX_DOWNLOAD, "application/octet-stream", &mut staging);
+    let (part, mut staging) = create_staging_file(&dir, &v).map_err(storage)?;
+    let downloaded = crate::net::get_into_tracked(url, MAX_DOWNLOAD, "application/octet-stream", &mut staging, activity, NetworkStep::UpdateInstaller);
     drop(staging);
     let staged = downloaded.and_then(|_| {
         if verified_update(&part, latest, want, pin, false).is_none() {
+            diagnostics::step_issue(activity, StepIssue::UpdateVerification);
             return Err("the installer did not match its checksum, version, or publisher signature".into());
         }
-        std::fs::rename(&part, &file).map_err(|e| e.to_string())
+        std::fs::rename(&part, &file).map_err(storage)
     });
     if let Err(error) = staged {
         let _ = std::fs::remove_file(&part);
         return Err(error);
     }
-    let ready = ready_file().ok_or("no place to keep the download")?;
-    std::fs::write(&ready, format!("{v}\n{}\n", hex_sha256(want))).map_err(|e| e.to_string())?;
+    let ready = ready_file().ok_or_else(unavailable_storage)?;
+    std::fs::write(&ready, format!("{v}\n{}\n", hex_sha256(want))).map_err(storage)?;
     crate::health::log(&format!("update: version {v} downloaded and checked"));
     Ok(Status::Ready(v))
 }

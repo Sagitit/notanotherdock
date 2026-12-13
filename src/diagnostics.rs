@@ -1,10 +1,15 @@
 //! Opt-in support recording and delivery.
 
 use std::collections::VecDeque;
+use std::io::Read;
 use std::sync::{LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use serde::{Deserialize, Serialize};
 
 const MAX_EVENTS: usize = 128;
+const CHECKPOINT_EVENTS: usize = 16;
+const CHECKPOINT_BYTES: u64 = 8 * 1024;
+const UPLOAD_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const ENDPOINT: Option<&str> = option_env!("HARBOR_DIAGNOSTICS_ENDPOINT");
 pub const WM_APP_DELIVERY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 83;
 
@@ -12,13 +17,12 @@ pub const WM_APP_DELIVERY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP
 pub enum Delivery {
     #[default]
     Idle,
-    Empty,
     Sending,
     Sent,
     Failed,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Operation {
     AppLaunch, ExplorerLaunch, QuickSettings, Hdr, PowerMode, Wifi, Bluetooth,
     AudioOutput, Microphone, AudioDevice, Graphics, Settings, Weather, Stocks, Updater,
@@ -46,7 +50,7 @@ impl Operation {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Outcome {
     Started,
     Succeeded,
@@ -90,6 +94,111 @@ impl std::fmt::Display for Outcome {
 pub struct Activity {
     session: u64,
     operation: Operation,
+    started: Instant,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum NetworkStep { WeatherLocation, WeatherForecast, UpdateFeed, UpdateInstaller }
+
+impl NetworkStep {
+    fn label(self) -> &'static str {
+        match self {
+            Self::WeatherLocation => "weather-location", Self::WeatherForecast => "weather-forecast",
+            Self::UpdateFeed => "update-feed", Self::UpdateInstaller => "update-installer",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum StepIssue { UnknownLocation, ForecastData, UpdateManifest, UpdateStorage, UpdateVerification }
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Recovery { Requested, Restarting, Succeeded, Failed }
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum Timed { Weather, Updater }
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum ResultKind { Succeeded, Failed, Unavailable }
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum Detail {
+    Network { step: NetworkStep, ms: u64, status: Option<u16>, failure: Option<crate::net::Failure> },
+    Timing { operation: Timed, result: ResultKind, ms: u64 },
+    Step(StepIssue),
+    Startup { ready: bool, ms: u64 },
+    Capabilities { monitors: u16, hdr: Option<bool>, audio: bool },
+    GraphicsError(u32),
+    GraphicsRecovery(Recovery),
+    Interrupted,
+}
+
+impl std::fmt::Display for Detail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Network { step, ms, status, failure } => {
+                write!(f, "network {} duration={ms}ms http=", step.label())?;
+                match status.filter(|code| (100..=599).contains(code)) {
+                    Some(code) => write!(f, "{code}")?,
+                    None => f.write_str("none")?,
+                }
+                match failure { Some(failure) => write!(f, " result={failure}"), None => f.write_str(" result=ok") }
+            }
+            Self::Timing { operation, result, ms } => {
+                let operation = match operation { Timed::Weather => "weather", Timed::Updater => "updater" };
+                let result = match result {
+                    ResultKind::Succeeded => "succeeded", ResultKind::Failed => "failed", ResultKind::Unavailable => "unavailable",
+                };
+                write!(f, "timing {operation} {result} duration={ms}ms")
+            }
+            Self::Step(issue) => f.write_str(match issue {
+                StepIssue::UnknownLocation => "weather-location unavailable",
+                StepIssue::ForecastData => "weather-forecast invalid-data",
+                StepIssue::UpdateManifest => "update-manifest invalid-data",
+                StepIssue::UpdateStorage => "update-install storage-error",
+                StepIssue::UpdateVerification => "update-install verification-failed",
+            }),
+            Self::Startup { ready, ms } => write!(f, "dock-startup {} duration={ms}ms", if ready { "ready" } else { "failed" }),
+            Self::Capabilities { monitors, hdr, audio } => {
+                let hdr = match hdr { Some(true) => "enabled", Some(false) => "disabled", None => "unavailable" };
+                write!(f, "capabilities monitors={monitors} hdr={hdr} audio={}", if audio { "available" } else { "unavailable" })
+            }
+            Self::GraphicsError(code) => write!(f, "graphics error=0x{code:08X}"),
+            Self::GraphicsRecovery(recovery) => {
+                let state = match recovery {
+                    Recovery::Requested => "requested", Recovery::Restarting => "restarting", Recovery::Succeeded => "succeeded", Recovery::Failed => "failed",
+                };
+                write!(f, "graphics recovery {state}")
+            }
+            Self::Interrupted => f.write_str("previous-session interrupted"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Breadcrumb { ms: u64, event: BreadcrumbEvent }
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum BreadcrumbEvent { App(Operation, Outcome), Detail(Detail) }
+
+impl std::fmt::Display for BreadcrumbEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::App(operation, outcome) => write!(f, "App {} {outcome}", operation.label()),
+            Self::Detail(detail) => write!(f, "Detail {detail}"),
+        }
+    }
+}
+
+struct Line { text: String, breadcrumb: Option<Breadcrumb> }
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Checkpoint { clean: bool, repair: bool, events: Vec<Breadcrumb> }
+
+fn elapsed_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 pub fn delivery_available() -> bool {
@@ -139,57 +248,74 @@ pub struct Probe {
 #[derive(Default)]
 struct Recording {
     active: bool,
-    send_when_stopped: bool,
+    next_upload: Option<Instant>,
+    failed_uploads: u32,
     delivery: Delivery,
     session: u64,
     probes: u64,
     started: Option<Instant>,
     windows_build: Option<u32>,
-    events: VecDeque<String>,
+    events: VecDeque<Line>,
+    in_flight: VecDeque<Line>,
+    last_report: Option<String>,
+    checkpoint_dirty: bool,
+    repair: bool,
 }
 
 impl Recording {
-    fn start(&mut self, windows_build: Option<u32>, send_when_stopped: bool) {
-        if self.delivery == Delivery::Sending {
-            return;
-        }
-        self.active = true;
-        self.send_when_stopped = send_when_stopped;
-        self.delivery = Delivery::Idle;
-        self.session += 1;
-        self.probes = 0;
-        self.started = Some(Instant::now());
-        self.windows_build = windows_build;
-        self.events.clear();
+    fn start(&mut self, windows_build: Option<u32>, automatic_start: Option<Instant>) {
+        *self = Self {
+            active: true,
+            next_upload: automatic_start.map(|now| now + UPLOAD_INTERVAL),
+            session: self.session.wrapping_add(1),
+            started: Some(automatic_start.unwrap_or_else(Instant::now)),
+            windows_build,
+            ..Self::default()
+        };
     }
 
-    fn stop(&mut self) -> Option<String> {
-        if !std::mem::take(&mut self.active) || !self.send_when_stopped {
+    fn begin_upload(&mut self, now: Instant) -> Option<(u64, String)> {
+        if now < self.next_upload? || self.delivery == Delivery::Sending || self.events.is_empty() {
             return None;
         }
-        if self.events.is_empty() {
-            self.delivery = Delivery::Empty;
-            return None;
-        }
+        let report = self.report()?;
+        self.in_flight = std::mem::take(&mut self.events);
+        self.last_report = Some(report.clone());
         self.delivery = Delivery::Sending;
-        self.report()
+        Some((self.session, report))
+    }
+
+    fn finish_upload(&mut self, session: u64, sent: bool, now: Instant) {
+        if self.session != session || self.delivery != Delivery::Sending {
+            return;
+        }
+        if sent {
+            self.in_flight.clear();
+            self.failed_uploads = 0;
+            self.delivery = Delivery::Sent;
+            self.next_upload = Some(now + UPLOAD_INTERVAL);
+            self.checkpoint_dirty = true;
+        } else {
+            let delay = (UPLOAD_INTERVAL * (1 << self.failed_uploads)).min(Duration::from_secs(3600));
+            self.failed_uploads = (self.failed_uploads + 1).min(4);
+            self.in_flight.append(&mut self.events);
+            self.in_flight.drain(..self.in_flight.len().saturating_sub(MAX_EVENTS));
+            self.events = std::mem::take(&mut self.in_flight);
+            self.delivery = Delivery::Failed;
+            self.next_upload = Some(now + delay);
+        }
     }
 
     fn discard(&mut self) {
-        if self.active {
-            self.active = false;
-            self.send_when_stopped = false;
-            self.started = None;
-            self.events.clear();
-        }
+        *self = Self { session: self.session, ..Self::default() };
     }
 
     fn record_operation(&mut self, operation: Operation, outcome: Outcome) {
         if self.active {
             let event = format!("App {} {outcome}", operation.label());
-            let previous = self.events.back().and_then(|line| line.split_once(" ms  ")).map(|(_, detail)| detail);
+            let previous = self.events.back().and_then(|line| line.text.split_once(" ms  ")).map(|(_, detail)| detail);
             if previous != Some(event.as_str()) {
-                self.push(event);
+                self.record_breadcrumb(BreadcrumbEvent::App(operation, outcome));
             }
         }
     }
@@ -199,25 +325,67 @@ impl Recording {
             return None;
         }
         self.record_operation(operation, Outcome::Started);
-        Some(Activity { session: self.session, operation })
+        Some(Activity { session: self.session, operation, started: Instant::now() })
     }
 
     fn finish_activity(&mut self, activity: Activity, outcome: Outcome) {
         if activity.session == self.session {
             self.record_operation(activity.operation, outcome);
+            let operation = match activity.operation { Operation::Weather => Timed::Weather, Operation::Updater => Timed::Updater, _ => return };
+            let result = match outcome {
+                Outcome::Succeeded => ResultKind::Succeeded, Outcome::Unavailable => ResultKind::Unavailable, _ => ResultKind::Failed,
+            };
+            self.detail(Detail::Timing { operation, result, ms: elapsed_ms(activity.started.elapsed()) });
         }
-    }
-
-    fn finish_delivery(&mut self, sent: bool) {
-        self.delivery = if sent { Delivery::Sent } else { Delivery::Failed };
     }
 
     fn push(&mut self, line: String) {
-        if self.events.len() == MAX_EVENTS {
-            self.events.pop_front();
+        let ms = self.started.map_or(0, |start| elapsed_ms(start.elapsed()));
+        self.push_line(Line { text: format!("+{ms} ms  {line}"), breadcrumb: None });
+    }
+
+    fn detail(&mut self, detail: Detail) {
+        if self.active {
+            self.record_breadcrumb(BreadcrumbEvent::Detail(detail));
         }
-        let elapsed = self.started.map_or(0, |start| start.elapsed().as_millis());
-        self.events.push_back(format!("+{elapsed} ms  {line}"));
+    }
+
+    fn record_breadcrumb(&mut self, event: BreadcrumbEvent) {
+        let ms = self.started.map_or(0, |start| elapsed_ms(start.elapsed()));
+        self.push_breadcrumb(Breadcrumb { ms, event }, false);
+    }
+
+    fn push_breadcrumb(&mut self, breadcrumb: Breadcrumb, previous: bool) {
+        let prefix = if previous { "Previous " } else { "" };
+        self.push_line(Line {
+            text: format!("+{} ms  {prefix}{}", breadcrumb.ms, breadcrumb.event),
+            breadcrumb: Some(breadcrumb),
+        });
+        self.checkpoint_dirty = true;
+    }
+
+    fn push_line(&mut self, line: Line) {
+        if self.events.len() == MAX_EVENTS {
+            self.checkpoint_dirty |= self.events.pop_front().is_some_and(|line| line.breadcrumb.is_some());
+        }
+        self.events.push_back(line);
+    }
+
+    fn checkpoint(&self, clean: bool) -> Checkpoint {
+        let mut events: Vec<_> = self.in_flight.iter().chain(&self.events).rev()
+            .filter_map(|line| line.breadcrumb).take(CHECKPOINT_EVENTS).collect();
+        events.reverse();
+        Checkpoint { clean, repair: self.repair, events }
+    }
+
+    fn restore(&mut self, checkpoint: Checkpoint) {
+        for entry in checkpoint.events.into_iter().rev().take(CHECKPOINT_EVENTS).rev() {
+            self.push_breadcrumb(entry, true);
+        }
+        if !checkpoint.clean {
+            self.detail(Detail::Interrupted);
+        }
+        self.repair = checkpoint.repair;
     }
 
     fn begin_brightness(&mut self, scope: BrightnessScope, displays: usize) -> Option<Probe> {
@@ -252,13 +420,16 @@ impl Recording {
 
     fn report(&self) -> Option<String> {
         self.started?;
+        if self.events.is_empty() && self.last_report.is_some() {
+            return self.last_report.clone();
+        }
         let build = self.windows_build.map_or_else(|| "unavailable".to_string(), |n| n.to_string());
         let mut text = format!("Not Another Dock {} support log\r\nWindows build {build}\r\n\r\n", env!("CARGO_PKG_VERSION"));
         if self.events.is_empty() {
             text.push_str("Reproduce the issue in Not Another Dock while recording to collect app diagnostics.\r\n");
         } else {
             for line in &self.events {
-                text.push_str(line);
+                text.push_str(&line.text);
                 text.push_str("\r\n");
             }
         }
@@ -269,31 +440,172 @@ impl Recording {
 static RECORDING: LazyLock<Mutex<Recording>> = LazyLock::new(|| Mutex::new(Recording::default()));
 
 pub fn status() -> (bool, bool, Delivery) {
-    RECORDING.lock().map(|log| (log.active, log.started.is_some(), log.delivery)).unwrap_or_default()
+    RECORDING.lock().map(|log| {
+        let has_report = if log.next_upload.is_some() {
+            !log.events.is_empty() || log.last_report.is_some()
+        } else {
+            log.started.is_some()
+        };
+        (log.active, has_report, log.delivery)
+    }).unwrap_or_default()
 }
 
-pub fn toggle(controller: windows::Win32::Foundation::HWND) {
-    let Ok(mut log) = RECORDING.lock() else { return };
-    if !log.active {
-        log.start(windows_build(), delivery_available());
-        return;
+fn consent_path() -> std::path::PathBuf {
+    crate::config::config_dir().join("diagnostics-opt-in")
+}
+
+fn checkpoint_path() -> std::path::PathBuf {
+    crate::config::config_dir().join("diagnostics-checkpoint.json")
+}
+
+fn read_checkpoint(path: &std::path::Path) -> Option<Checkpoint> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(CHECKPOINT_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > CHECKPOINT_BYTES {
+        return None;
     }
-    if let Some(report) = log.stop() {
-        let controller = controller.0 as isize;
-        let worker = std::thread::Builder::new().name("diagnostics-delivery".into()).spawn(move || {
-            use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-            use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-            let sent = ENDPOINT.is_some_and(|url| crate::net::post_support_log(url, &report).is_ok());
-            if let Ok(mut log) = RECORDING.lock() {
-                log.finish_delivery(sent);
-            }
-            if controller != 0 {
-                unsafe { let _ = PostMessageW(HWND(controller as *mut _), WM_APP_DELIVERY, WPARAM(0), LPARAM(0)); }
-            }
-        });
-        if worker.is_err() {
-            log.finish_delivery(false);
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn persist(log: &mut Recording, clean: bool) {
+    if log.next_upload.is_some() && (log.checkpoint_dirty || clean)
+        && let Ok(text) = serde_json::to_string(&log.checkpoint(clean))
+        && crate::config::write_atomic(&checkpoint_path(), &text, false).is_ok()
+    {
+        log.checkpoint_dirty = false;
+    }
+}
+
+fn save_consent(path: &std::path::Path, enabled: bool) -> std::io::Result<()> {
+    if enabled {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
         }
+        std::fs::File::create_new(path).map(drop)
+    } else {
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}
+
+pub fn resume() {
+    if delivery_available() && consent_path().is_file() && let Ok(mut log) = RECORDING.lock() {
+        log.start(windows_build(), Some(Instant::now()));
+        if let Some(previous) = read_checkpoint(&checkpoint_path()) {
+            log.restore(previous);
+        }
+        log.checkpoint_dirty = true;
+        persist(&mut log, false);
+    } else if delivery_available() {
+        let _ = save_consent(&checkpoint_path(), false);
+    }
+}
+
+pub fn toggle() -> std::io::Result<()> {
+    let mut log = RECORDING.lock().map_err(|_| std::io::Error::other("Diagnostics are unavailable"))?;
+    if delivery_available() {
+        let enabled = !log.active;
+        if enabled {
+            save_consent(&checkpoint_path(), false)?;
+        }
+        save_consent(&consent_path(), enabled)?;
+        if enabled {
+            log.start(windows_build(), Some(Instant::now()));
+            log.checkpoint_dirty = true;
+            persist(&mut log, false);
+        } else {
+            log.discard();
+            save_consent(&checkpoint_path(), false)?;
+        }
+    } else if log.active {
+        log.active = false;
+    } else {
+        log.start(windows_build(), None);
+    }
+    Ok(())
+}
+
+pub fn tick(controller: windows::Win32::Foundation::HWND) {
+    let Some(url) = ENDPOINT.filter(|_| delivery_available()) else { return };
+    let Ok(mut log) = RECORDING.lock() else { return };
+    persist(&mut log, false);
+    let Some((session, report)) = log.begin_upload(Instant::now()) else { return };
+    let controller = controller.0 as isize;
+    let worker = std::thread::Builder::new().name("diagnostics-delivery".into()).spawn(move || {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        if !RECORDING.lock().is_ok_and(|log| log.session == session && log.delivery == Delivery::Sending) {
+            return;
+        }
+        let sent = crate::net::post_support_log(url, &report).is_ok();
+        if let Ok(mut log) = RECORDING.lock() {
+            log.finish_upload(session, sent, Instant::now());
+            persist(&mut log, false);
+        }
+        if controller != 0 {
+            unsafe { let _ = PostMessageW(HWND(controller as *mut _), WM_APP_DELIVERY, WPARAM(0), LPARAM(0)); }
+        }
+    });
+    if worker.is_err() {
+        log.finish_upload(session, false, Instant::now());
+    }
+}
+
+pub fn shutdown() {
+    if let Ok(mut log) = RECORDING.lock() {
+        persist(&mut log, true);
+        // The delivery thread can still finish, but must not rewrite a clean checkpoint.
+        log.discard();
+    }
+}
+
+pub fn active() -> bool {
+    RECORDING.lock().is_ok_and(|log| log.active)
+}
+
+pub fn startup(started: Instant, ready: bool) {
+    if let Ok(mut log) = RECORDING.lock() {
+        log.detail(Detail::Startup { ready, ms: elapsed_ms(started.elapsed()) });
+        if std::mem::take(&mut log.repair) {
+            log.detail(Detail::GraphicsRecovery(if ready { Recovery::Succeeded } else { Recovery::Failed }));
+        }
+        persist(&mut log, false);
+    }
+}
+
+pub fn capabilities(monitors: usize, hdr: Option<bool>, audio: bool) {
+    if let Ok(mut log) = RECORDING.lock() {
+        log.detail(Detail::Capabilities { monitors: monitors.min(u16::MAX as usize) as u16, hdr, audio });
+    }
+}
+
+pub fn graphics_error(code: u32) {
+    if let Ok(mut log) = RECORDING.lock() {
+        log.detail(Detail::GraphicsError(code));
+    }
+}
+
+pub fn graphics_recovery(recovery: Recovery) {
+    if let Ok(mut log) = RECORDING.lock() {
+        if recovery == Recovery::Restarting && log.active {
+            log.repair = true;
+        }
+        log.detail(Detail::GraphicsRecovery(recovery));
+        persist(&mut log, false);
+    }
+}
+
+pub(crate) fn record_network(activity: Option<&Activity>, step: NetworkStep, duration: Duration, status: Option<u16>, failure: Option<crate::net::Failure>) {
+    if let Some(activity) = activity && let Ok(mut log) = RECORDING.lock() && log.session == activity.session {
+        log.detail(Detail::Network { step, ms: elapsed_ms(duration), status, failure });
+    }
+}
+
+pub fn step_issue(activity: Option<&Activity>, issue: StepIssue) {
+    if let Some(activity) = activity && let Ok(mut log) = RECORDING.lock() && log.session == activity.session {
+        log.detail(Detail::Step(issue));
     }
 }
 
@@ -302,7 +614,7 @@ pub fn report() -> Option<String> {
 }
 
 pub fn discard() {
-    if let Ok(mut log) = RECORDING.lock() {
+    if let Ok(mut log) = RECORDING.lock() && log.active && log.next_upload.is_none() {
         log.discard();
     }
 }
@@ -358,59 +670,125 @@ mod tests {
     use super::*;
 
     #[test]
+    fn checkpoint_keeps_only_bounded_typed_unsent_details_across_restart() {
+        let now = Instant::now();
+        let mut log = Recording::default();
+        log.start(None, Some(now));
+        for code in 0..=CHECKPOINT_EVENTS as u32 {
+            log.detail(Detail::GraphicsError(code));
+        }
+        log.record_operation(Operation::Settings, Outcome::Succeeded);
+        let (session, detailed_report) = log.begin_upload(now + UPLOAD_INTERVAL).unwrap();
+        assert!(detailed_report.contains("App settings succeeded"));
+        let json = serde_json::to_string(&log.checkpoint(false)).unwrap();
+        let decoded: Checkpoint = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.events.len(), CHECKPOINT_EVENTS);
+        let mut restarted = Recording::default();
+        restarted.start(None, Some(now));
+        restarted.restore(decoded);
+        let report = restarted.report().unwrap();
+        assert!(report.contains("Previous Detail graphics error=0x00000002"));
+        assert!(report.contains("Detail previous-session interrupted"));
+        assert!(!report.contains("error=0x00000001"));
+        assert!(report.contains("Previous App settings succeeded"));
+        assert!(serde_json::from_str::<Checkpoint>(&json.replace("GraphicsError", "Alice")).is_err());
+        log.finish_upload(session, true, now + UPLOAD_INTERVAL);
+        assert!(log.checkpoint(false).events.is_empty());
+    }
+
+    #[test]
+    fn tracked_network_timeout_formats_only_stage_and_numeric_fields() {
+        let event = Detail::Network {
+            step: NetworkStep::WeatherForecast,
+            ms: 175,
+            status: None,
+            failure: Some(crate::net::Failure::Windows(crate::net::Phase::Receive, 0x80072EE2)),
+        };
+        assert_eq!(event.to_string(), "network weather-forecast duration=175ms http=none result=receive-timeout code=0x80072EE2");
+    }
+
+    #[test]
+    fn automatic_delivery_drains_only_sent_events_and_retries_failures() {
+        let now = Instant::now();
+        let mut log = Recording::default();
+        log.start(Some(26300), Some(now));
+        assert!(log.begin_upload(now + UPLOAD_INTERVAL).is_none());
+        log.record_operation(Operation::Updater, Outcome::Succeeded);
+        assert!(log.begin_upload(now).is_none());
+        let due = now + UPLOAD_INTERVAL;
+        let (session, first) = log.begin_upload(due).unwrap();
+        assert!(first.contains("updater"));
+        log.record_operation(Operation::Graphics, Outcome::RecoveryNeeded);
+        assert!(log.begin_upload(due).is_none());
+        log.finish_upload(session, true, due);
+        let retry = due + UPLOAD_INTERVAL;
+        let (_, second) = log.begin_upload(retry).unwrap();
+        assert!(second.contains("graphics"));
+        assert!(!second.contains("updater"));
+        log.finish_upload(session, false, retry);
+        assert!(log.begin_upload(retry).is_none());
+        assert!(log.begin_upload(retry + UPLOAD_INTERVAL).unwrap().1.contains("graphics"));
+    }
+
+    #[test]
+    fn opting_out_discards_pending_events_and_ignores_in_flight_completion() {
+        let now = Instant::now();
+        let mut log = Recording::default();
+        log.start(None, Some(now));
+        log.record_operation(Operation::Updater, Outcome::Succeeded);
+        let (old, _) = log.begin_upload(now + UPLOAD_INTERVAL).unwrap();
+        log.discard();
+        assert!(log.report().is_none());
+        log.start(None, Some(now));
+        log.finish_upload(old, false, now);
+        assert_eq!(log.delivery, Delivery::Idle);
+        assert!(log.begin_upload(now + UPLOAD_INTERVAL).is_none());
+    }
+
+    #[test]
     fn app_events_require_consent_and_discard_blocks_upload_and_late_completions() {
         let mut log = Recording::default();
         assert!(log.begin_activity(Operation::Weather).is_none());
         log.record_operation(Operation::Graphics, Outcome::Failed);
         assert!(log.report().is_none());
 
-        log.start(None, true);
+        log.start(None, Some(Instant::now()));
         let unfinished = log.begin_activity(Operation::Weather).unwrap();
         log.discard();
-        assert!(log.stop().is_none());
         assert!(log.report().is_none());
 
-        log.start(None, true);
+        log.start(None, Some(Instant::now()));
         log.finish_activity(unfinished, Outcome::Failed);
         log.record_operation(Operation::Graphics, Outcome::WindowsError(0x887A0007));
-        let report = log.stop().unwrap();
+        let report = log.report().unwrap();
         assert!(!report.contains("weather"));
         assert!(report.contains("App graphics failed (0x887A0007)"));
     }
 
     #[test]
-    fn only_stopping_an_opted_in_nonempty_recording_prepares_delivery() {
+    fn local_recording_can_be_copied_without_ever_preparing_delivery() {
         let mut log = Recording::default();
-        let exercise_brightness = |log: &mut Recording| {
-            log.begin_brightness(BrightnessScope::AllDisplays, 1).unwrap();
-        };
-        assert!(log.stop().is_none());
-        log.start(Some(26300), false);
-        exercise_brightness(&mut log);
-        assert!(log.stop().is_none());
-        assert!(log.report().is_some());
+        log.start(Some(26300), None);
+        log.begin_brightness(BrightnessScope::AllDisplays, 1).unwrap();
+        assert!(log.begin_upload(Instant::now() + UPLOAD_INTERVAL).is_none());
+        log.active = false;
+        assert!(log.report().unwrap().contains("all displays"));
+    }
 
-        log.start(Some(26300), true);
-        assert!(log.stop().is_none());
-        assert_eq!(log.delivery, Delivery::Empty);
-
-        log.start(Some(26300), true);
-        exercise_brightness(&mut log);
-        let report = log.stop().unwrap();
-        assert!(!log.active);
-        assert_eq!(log.delivery, Delivery::Sending);
-        assert!(log.stop().is_none());
-        log.start(None, false);
-        assert!(!log.active);
-        log.finish_delivery(false);
-        assert_eq!(log.delivery, Delivery::Failed);
-        assert_eq!(log.report(), Some(report));
-
-        log.start(None, true);
-        exercise_brightness(&mut log);
-        assert!(log.stop().is_some());
-        log.finish_delivery(true);
-        assert_eq!(log.delivery, Delivery::Sent);
+    #[test]
+    fn consent_survives_new_recordings_until_the_marker_is_removed() {
+        let path = std::env::temp_dir().join(format!("harbor-diagnostics-consent-{}", std::process::id()));
+        save_consent(&path, false).unwrap();
+        assert!(!path.is_file());
+        save_consent(&path, true).unwrap();
+        let mut restarted = Recording::default();
+        if path.is_file() {
+            restarted.start(None, Some(Instant::now()));
+        }
+        assert!(restarted.active);
+        assert!(restarted.next_upload.is_some());
+        save_consent(&path, false).unwrap();
+        assert!(!path.is_file());
     }
 
     #[test]
@@ -419,14 +797,14 @@ mod tests {
         assert!(log.begin_brightness(BrightnessScope::AllDisplays, 1).is_none());
         assert!(log.report().is_none());
 
-        log.start(Some(26300), false);
+        log.start(Some(26300), None);
         let first = log.begin_brightness(BrightnessScope::AllDisplays, 1).unwrap();
         log.record(first, BrightnessEvent::Reading(1));
-        log.stop();
+        log.active = false;
         log.record(first, BrightnessEvent::Finished { sliders: 1, applied: true });
         assert!(!log.report().unwrap().contains("1 slider"));
 
-        log.start(Some(26300), false);
+        log.start(Some(26300), None);
         log.record(first, BrightnessEvent::Reading(9));
         let current = log.begin_brightness(BrightnessScope::Disabled, 0).unwrap();
         log.record(current, BrightnessEvent::Finished { sliders: 0, applied: true });
@@ -439,7 +817,7 @@ mod tests {
     #[test]
     fn report_keeps_recent_results_with_numeric_errors() {
         let mut log = Recording::default();
-        log.start(None, false);
+        log.start(None, None);
         let probe = log.begin_brightness(BrightnessScope::CurrentDisplay, 1).unwrap();
         for display in 1..=MAX_EVENTS + 1 {
             log.record(probe, BrightnessEvent::Result { display, error: Some(BrightnessError::Read(0xC0262582)) });

@@ -518,6 +518,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 },
                 TIMER_HEALTH => unsafe {
                     check_health();
+                    diagnostics::tick(hwnd);
                     SetTimer(hwnd, TIMER_HEALTH, HEALTH_EVERY_MS, None);
                 },
                 TIMER_UPDATE if !cfg!(feature = "store") => unsafe {
@@ -530,8 +531,10 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         SetTimer(hwnd, TIMER_REPAIR, 1000, None);
                     } else if REPAIR_FOR_CLOAK.swap(false, Ordering::Relaxed) && cloaked_dock().is_none() {
                         health::log("the dock is showing again: not restarting");
+                        diagnostics::graphics_recovery(diagnostics::Recovery::Succeeded);
                     } else if health::may_repair() {
                         health::log("restarting to put the dock right");
+                        diagnostics::graphics_recovery(diagnostics::Recovery::Restarting);
                         RESTART.store(true, Ordering::Relaxed);
                         PostQuitMessage(0);
                     }
@@ -742,9 +745,11 @@ fn cloaked_dock() -> Option<isize> {
 /// restarts the dock a moment later.
 fn check_health() {
     if let Some(e) = ENGINE.with(|e| e.borrow().as_ref().and_then(|e| e.lost())) {
+        diagnostics::graphics_error(e.code().0 as u32);
         health::want_repair(&format!("graphics device lost ({:#010x})", e.code().0 as u32));
     }
     if let Some(e) = liquid::lost() {
+        diagnostics::graphics_error(e.code().0 as u32);
         health::want_repair(&format!("liquid glass graphics device lost ({:#010x})", e.code().0 as u32));
     }
     if health::dwm_restarted() {
@@ -818,6 +823,12 @@ fn keep_a_dock() {
 fn dock_works() -> Option<bool> {
     let lost = ENGINE.with(|e| e.borrow().as_ref().is_some_and(|e| e.lost().is_some()));
     DOCKS.with(|d| d.try_borrow().ok().map(|d| !lost && d.iter().any(|d| d.usable())))
+}
+
+pub fn sample_diagnostic_capabilities() {
+    if diagnostics::active() {
+        diagnostics::capabilities(list_displays().len(), tiles::hdr(), status::output_available());
+    }
 }
 
 /// The taskbar was shown while no dock worked: a dock works again, so hide it again if the
@@ -1031,6 +1042,8 @@ fn main() {
             }
             return;
         }
+        let started = std::time::Instant::now();
+        diagnostics::resume();
         // Started at sign-in: loaded now, shown as soon as Explorer's taskbar is there.
         startup::wait_for_shell();
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1082,11 +1095,18 @@ fn main() {
             HINSTANCE(instance.0),
             None,
         )
-        .unwrap_or_else(|e| fatal(&format!("Could not start Not Another Dock.\n\n{e}")));
+        .unwrap_or_else(|e| {
+            diagnostics::startup(started, false);
+            fatal(&format!("Could not start Not Another Dock.\n\n{e}"))
+        });
         CONTROLLER_HWND.store(ctl.0 as isize, Ordering::Relaxed);
         media::start(ctl);
 
-        let engine = gfx::Engine::new().unwrap_or_else(|e| fatal(&format!("Graphics setup failed.\n\n{e}")));
+        let engine = gfx::Engine::new().unwrap_or_else(|e| {
+            diagnostics::graphics_error(e.code().0 as u32);
+            diagnostics::startup(started, false);
+            fatal(&format!("Graphics setup failed.\n\n{e}"))
+        });
         minanim::prepare(&engine);
         let cfg = config::Config::load().0;
         minanim::set_enabled(cfg.lamp());
@@ -1117,6 +1137,8 @@ fn main() {
         sync_docks();
         // No dock could be made: not without a taskbar too (and try again).
         keep_a_dock();
+        diagnostics::startup(started, dock_works() == Some(true));
+        sample_diagnostic_capabilities();
         health::log(&format!("Not Another Dock {} started", env!("CARGO_PKG_VERSION")));
         // Remember which compositor is running now, then check every few seconds.
         let _ = health::dwm_restarted();
@@ -1162,6 +1184,7 @@ fn main() {
         // Always give the taskbar back on the way out.
         taskbar::apply(false);
         minanim::release_windows_animation();
+        diagnostics::shutdown();
         if RESTART.load(Ordering::Relaxed) {
             // Let go of the one-copy lock first, so the new copy doesn't think we're still running.
             if let Ok(m) = &_mutex {
