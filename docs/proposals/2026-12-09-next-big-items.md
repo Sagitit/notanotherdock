@@ -25,24 +25,21 @@ option and jumps to it.
 
 ---
 
-## 2. Design presets (Apple-style / Windows-style / Custom)
+## 2. Design presets (Glass / Fluent / Custom)
 
-You described Apple's **design approach**, including how macOS widgets,
-panels and icons look and behave everywhere, like the macOS-style widgets on the site you
-showed. One switch that makes the whole dock consistent.
+One switch gives the dock, widgets, panels and icons a consistent design.
 
 ★ **A. Three "looks" on top of the existing options.**
-- **Glass (macOS-like):** liquid-glass background, rounded-square icons with soft depth,
-  widgets as rounded tiles with big bold numbers and small grey labels (the macOS widget
-  style), SF-like spacing, labels as floating text, springy animations, panels (clock,
+- **Glass:** liquid-glass background, rounded-square icons with soft depth,
+  widgets as rounded tiles with big bold numbers and small grey labels,
+  floating labels, springy animations, panels (clock,
   Quick Settings, menus) in the same glass.
 - **Fluent (Windows 11):** Mica background, WinUI3 shapes and corner sizes, Segoe Fluent
   icons, the Windows accent colour, the calmer Windows motion.
 - **Custom:** everything you have now, untouched.
 Picking Glass or Fluent sets ~20 options at once; changing any one afterwards switches the
 label to "Custom" (your changes kept).
-- Our own drawings in that style, never Apple's actual icons, logos or name, so the
-  public repo stays safe.
+- Use original drawings for the icons and widgets.
 
 **B. Themes as files** (a JSON of all looks that people can share). More flexible, more
 work, and harder to keep consistent. Could come after A.

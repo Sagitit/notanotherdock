@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Two Apple-style Liquid Glass icon styles, "Liquid glass (clear)" and "Liquid glass (colour)", that rebuild the icon art itself.
+**Goal:** Two glass icon styles, "Liquid glass (clear)" and "Liquid glass (colour)", that rebuild the icon art itself.
 
 **Architecture:** `IconStyle` (src/gfx.rs) gains `GlassColor`. `restyle_pixels` (src/gfx.rs) rebuilds the icon's pixels per style from its glyph mask (blurred height maps lit from the top left); `tiled_icon` draws tile, rebuilt icon and tile edges. Settings and the dock menu list styles from `IconStyle::ALL`, so they pick up the new one by themselves.
 

@@ -785,7 +785,7 @@ SETTINGS
                      stays visible. false = always hide when the mouse leaves.
                      (Also in the right-click menu: "Only hide when a window is in the way".)
   icon_shape         Give every app icon the same outline:
-                       "squircle"  smooth rounded square, like macOS / iPhone (default)
+                       "squircle"  smooth rounded square (default)
                        "rounded"   classic rounded square
                        "square"    square with slightly soft corners
                        "circle"    round tiles
@@ -795,13 +795,13 @@ SETTINGS
                        "original"  each app's own icon, untouched
                      (Also in the right-click menu: "Icon shape".)
   icon_style         How the icon tiles are drawn (they follow Windows' light or dark mode):
-                       "flat"      smooth tiles in each app's colour (macOS, default)
+                       "flat"      smooth tiles in each app's colour (default)
                        "glass"     liquid glass, clear: logos as white glass on see-through tiles
                        "glass-color" liquid glass, colour: each app's colours, shiny glass edges
                        "soft"      neumorphism: tiles raised out of the dock, plain glyphs
                        "clay"      soft 3D: cushion tiles in each app's colour, puffy logos
                        "mono"      every icon as a glyph on a dark or white tile, its detail kept
-                                   as lighter and fainter ink (like iPhone dark and tinted icons)
+                                   as lighter and fainter ink
                        "material"  Material You: flat two-tone glyphs on tiles in tones of the
                                    Windows accent colour (like Android's themed icons)
                        "freeform"  each app's own shape, no tile

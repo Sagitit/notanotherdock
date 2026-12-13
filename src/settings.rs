@@ -1233,7 +1233,7 @@ impl View<'_> {
                 sections: vec![
                     Section {
                         header: None,
-                        rows: vec![row("about", "\u{E946}", &format!("Not Another Dock {}", env!("CARGO_PKG_VERSION")), "A lightweight macOS-style dock for Windows", Note)],
+                        rows: vec![row("about", "\u{E946}", &format!("Not Another Dock {}", env!("CARGO_PKG_VERSION")), "A lightweight dock for Windows", Note)],
                     },
                     Section {
                         header: Some("Updates"),

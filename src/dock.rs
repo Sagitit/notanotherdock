@@ -1174,8 +1174,7 @@ impl Dock {
         m.pad.max(px.ceil())
     }
 
-    /// Positions every icon. With a mouse x, icons near it grow (macOS-style) and the
-    /// row widens around the cursor so the icon under it stays put.
+    /// Positions every icon. Icons near the cursor grow and the row widens so the icon under it stays put.
     fn compute(&self, mouse: Option<f32>) -> Layout {
         let m = self.metrics();
         let sep_w = (m.s * 2.0).round();
@@ -1972,7 +1971,7 @@ impl Dock {
     }
 
     /// Where on screen the icon of the app that owns `hwnd` sits, so minimizing that window
-    /// shrinks it into its own icon (like macOS), and restoring grows it back out of it.
+    /// shrinks it into its own icon, and restoring grows it back out of it.
     fn icon_rect_for(&self, hwnd: HWND) -> Option<RECT> {
         let i = self.items.iter().position(|it| it.windows.contains(&hwnd))?;
         let m = self.metrics();
@@ -2490,7 +2489,7 @@ impl Dock {
         self.bounce(i);
     }
 
-    /// Click behaviour, like the macOS dock / Windows taskbar:
+    /// Click behaviour for app icons:
     /// not running: launch; in front: minimize (or cycle its windows); otherwise bring to front.
     fn activate_or_launch(&mut self, i: usize) {
         if let Some(folder) = self.folder_at(i) {
@@ -3565,15 +3564,23 @@ pub fn register_app() {
     let link_path = programs.join(START_MENU_SHORTCUT);
     let legacy_link = programs.join(LEGACY_START_MENU_SHORTCUT);
     let link_h = HSTRING::from(link_path.display().to_string());
+    const DESCRIPTION: PCWSTR = w!("A lightweight dock for Windows");
     unsafe {
         let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return };
         let Ok(file) = link.cast::<IPersistFile>() else { return };
-        // Already there and pointing here: nothing to do.
+        // Update the description on existing shortcuts without changing their other properties.
         if link_path.exists() && file.Load(&link_h, STGM_READ).is_ok() {
             let mut buf = [0u16; 1024];
             if link.GetPath(&mut buf, std::ptr::null_mut(), 0).is_ok() {
                 let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
                 if String::from_utf16_lossy(&buf[..len]).eq_ignore_ascii_case(&exe_s) {
+                    let mut description = [0u16; 128];
+                    if link.GetDescription(&mut description).is_ok()
+                        && DESCRIPTION.as_wide() != &description[..description.iter().position(|&c| c == 0).unwrap_or(description.len())]
+                        && link.SetDescription(DESCRIPTION).is_ok()
+                    {
+                        let _ = file.Save(&link_h, true);
+                    }
                     let _ = std::fs::remove_file(&legacy_link);
                     return;
                 }
@@ -3584,7 +3591,7 @@ pub fn register_app() {
         if let Some(dir) = exe.parent() {
             let _ = link.SetWorkingDirectory(&HSTRING::from(dir.display().to_string()));
         }
-        let _ = link.SetDescription(w!("A macOS-style dock for Windows"));
+        let _ = link.SetDescription(DESCRIPTION);
         let _ = link.SetIconLocation(&HSTRING::from(exe_s.as_str()), 0);
         if let Ok(file) = link.cast::<IPersistFile>() {
             if file.Save(&link_h, true).is_ok() {
