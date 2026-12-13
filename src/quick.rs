@@ -80,7 +80,7 @@ enum Hit {
     Settings,
     /// The power button: Lock, Sleep, Sign out, Restart, Shut down.
     Power,
-    /// Now Playing (Apple look): 0 the art (opens the player), 1 back, 2 play/pause, 3 next.
+    /// Now Playing (bento layout): 0 the art (opens the player), 1 back, 2 play/pause, 3 next.
     Media(u8),
 }
 
@@ -390,9 +390,9 @@ struct Quick {
     drag: Option<Drag>,
     /// What it shows (from Settings, read as it opens).
     opts: Opts,
-    /// Sizes for the buttons and sliders (Windows, or Apple cards), read when it opens.
+    /// Sizes for the buttons and sliders (Windows, or bento cards), read when it opens.
     look: crate::look::QsLook,
-    /// The Apple look's cards, laid out (see [`bento`]).
+    /// The bento cards, laid out (see [`bento`]).
     bento: Bento,
     /// The microphone's level and whether it's muted (None: no microphone).
     mic: Option<(f32, bool)>,
@@ -690,7 +690,7 @@ impl Quick {
         crate::tiles::ALL.iter().copied().filter(|t| !self.tiles.contains(t)).collect()
     }
 
-    /// Drawn as Apple's bento of cards (not while choosing tiles, which keeps the grid).
+    /// Drawn as the bento layout of cards (not while choosing tiles, which keeps the grid).
     fn bento_on(&self) -> bool {
         self.look.cards && !self.editing && self.edit_anim.is_none()
     }
@@ -780,7 +780,7 @@ impl Quick {
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            // Apple: each card its own glass, the gaps clear.
+            // Bento layout: each card its own glass, the gaps clear.
             let (cards, radius) = if self.bento_on() { (self.bento.cards.iter().map(|c| c.px(s)).collect(), BENTO_R) } else { (Vec::new(), RADIUS) };
             self.round.set_cards(cards, &self.brush);
             let _ = self.round.fit(&self.gfx, &self.panel, radius * s, s.max(1.0).round(), edge);
@@ -1157,7 +1157,7 @@ impl Quick {
         let _ = self.paint();
     }
 
-    /// Apple's bento (the cards themselves are the glass: see `layout`): the buttons, the
+    /// the bento layout (the cards themselves are the glass: see `layout`): the buttons, the
     /// sliders and Now Playing. The footer is drawn with the rest of `paint`.
     fn paint_bento(&self, ctx: &ID2D1DeviceContext, dark: bool, muted: bool) -> Result<()> {
         use crate::tiles::Tile;
@@ -1187,7 +1187,7 @@ impl Quick {
             };
             let ui = w!("Segoe UI Variable Text");
             let icons = w!("Segoe Fluent Icons");
-            // Small grey words (Apple's secondary label).
+            // Small grey words.
             let grey = if dark { colour(crate::look::rgb(0x98, 0x98, 0x9F), 1.0) } else { colour(crate::look::rgb(0x6E, 0x6E, 0x73), 1.0) };
             let strong = colour(ink, 0.92);
             let white = colour((1.0, 1.0, 1.0), 1.0);
@@ -1438,7 +1438,7 @@ impl Quick {
                 }
                 // Where each tile is now (gliding to a new place, or held by the mouse: that one
                 // is drawn last, over the others, lifted a little with a shadow).
-                // (Apple's bento draws its own cards: see `paint_bento`.)
+                // (the bento layout draws its own cards: see `paint_bento`.)
                 if self.bento_on() {
                     cells.clear();
                 }
@@ -1490,7 +1490,7 @@ impl Quick {
                     let on = lit > 0.5;
                     let state = if et > 0.5 { Some(false) } else { state };
                     let hovered = self.hover == Some(hit);
-                    // Apple: a card with a round icon at the top left (blue when on) and the
+                    // Bento layout: a card with a round icon at the top left (blue when on) and the
                     // name inside, under it.
                     let disc = D2D_RECT_F { left: r.left + 10.0 * s, top: r.top + 8.0 * s, right: r.left + 38.0 * s, bottom: r.top + 36.0 * s };
                     if look.cards {
@@ -1552,7 +1552,7 @@ impl Quick {
                 for &sl in shown_sliders {
                     let icon_r = self.rect(Hit::Icon(sl));
                     if look.cards {
-                        // Apple: each slider on its own wide card.
+                        // Bento layout: each slider on its own wide card.
                         let card = D2D_RECT_F { left: (SIDE - 6.0) * s, top: icon_r.top - 6.0 * s, right: (W - SIDE + 6.0) * s, bottom: icon_r.bottom + 6.0 * s };
                         let (cr, cg, cb, ca) = crate::look::card_fill(dark);
                         let rr = D2D1_ROUNDED_RECT { rect: card, radiusX: look.tile_r * s, radiusY: look.tile_r * s };
@@ -1586,7 +1586,7 @@ impl Quick {
                     let (x0, x1) = (tr.left + pad, tr.right - pad);
                     let cy = (tr.top + tr.bottom) / 2.0;
                     let xv = x0 + (x1 - x0) * v;
-                    // Apple: a thick bar filled in white (dark ink on light), with a round knob.
+                    // Bento layout: a thick bar filled in white (dark ink on light), with a round knob.
                     let half = if look.cards { 6.0 } else { 2.0 };
                     let line = |a: f32, b: f32, br: &ID2D1Brush| {
                         ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: a - if look.cards { half * s } else { 0.0 }, top: cy - half * s, right: b + if look.cards { half * s } else { 0.0 }, bottom: cy + half * s }, radiusX: half * s, radiusY: half * s }, br);
@@ -1833,7 +1833,7 @@ impl Quick {
         }
         let sl = match self.hit(x, y) {
             Some(Hit::Track(sl) | Hit::Icon(sl)) => sl,
-            // Anywhere else on a slider's row (its card, in the Apple look) is that slider too.
+            // Anywhere else on a slider's row (its card, in the bento layout) is that slider too.
             _ if self.bento_on() && let Some(i) = self.bento.sliders.iter().position(|b| { let c = b.card.px(self.s); y >= c.top && y < c.bottom }) => self.sliders[i],
             _ if !self.bento_on() && let Some(i) = slider_row(&self.look, self.sliders_y(), self.sliders.len(), y / self.s) => self.sliders[i],
             _ if self.sliders.contains(&Slider::Volume) => Slider::Volume,
@@ -2175,7 +2175,7 @@ unsafe extern "system" fn close_soon(_: HWND, _: u32, id: usize, _: u32) {
     }
 }
 
-// ---- Apple's bento layout: cards of different sizes fitted together, like Control Center.
+// ---- Bento layout: cards of different sizes fitted together.
 
 /// A box (x, y, width, height) in DIPs.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]

@@ -1,8 +1,7 @@
-# Liquid glass icon styles (Apple's look)
+# Liquid glass icon styles
 
 ## Why
-The "Liquid glass" icon style looks like grey metal, not glass. The user wants it to
-look like Apple's Liquid Glass icons on iPhone and Mac (iOS 26 / macOS Tahoe).
+The original glass style looked like grey metal. The revised styles give tiles and logos translucent surfaces and brighter edges.
 
 ## Goals
 - Two styles in the Icon style menu (Settings and right-click menu):

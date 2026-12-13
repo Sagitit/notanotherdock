@@ -59,8 +59,8 @@ pub(crate) const BACKGROUNDS: [(&str, &str, &str, bool); 10] = [
     ("light", "Light glass", "#F2F2F799", true),
     ("clear", "Clear glass", "#FFFFFF14", true),
     ("black", "Solid black", "#000000FF", false),
-    ("card", "Apple cards", "card", false),
-    ("card-glass", "Apple glass cards", "card-glass", true),
+    ("card", "Bento cards", "card", false),
+    ("card-glass", "Frosted cards", "card-glass", true),
 ];
 
 /// Tile colours behind icons: (choice, label, setting).
@@ -868,22 +868,22 @@ impl View<'_> {
                             "widget_look",
                             "\u{E8A9}",
                             "Widget look",
-                            "Classic, Apple (a coloured tile, big bold numbers, grey labels) or Windows 11",
-                            Choice(vec![("classic".into(), "Classic".into()), ("apple".into(), "Apple".into()), ("windows".into(), "Windows".into())]),
+                            "Classic, Tiled (a coloured tile, big bold numbers, grey labels) or Windows 11",
+                            Choice(vec![("classic".into(), "Classic".into()), ("apple".into(), "Tiled".into()), ("windows".into(), "Windows".into())]),
                         ),
                         row(
                             "menu_look",
                             "\u{E700}",
                             "Menus",
-                            "Roomy like Windows 11, or compact like a Mac with a blue highlight",
-                            Choice(vec![("roomy".into(), "Roomy (Windows)".into()), ("compact".into(), "Compact (Apple)".into())]),
+                            "Roomy like Windows 11, or compact with a blue highlight",
+                            Choice(vec![("roomy".into(), "Roomy (Windows)".into()), ("compact".into(), "Compact".into())]),
                         ),
                         row(
                             "popup_look",
                             "\u{E9E9}",
                             "Quick Settings and calendar",
-                            "As before, Windows 11, or Apple cards like Control Center",
-                            Choice(vec![("classic".into(), "Classic".into()), ("windows".into(), "Windows 11".into()), ("apple".into(), "Apple cards".into())]),
+                            "Choose the classic layout, Windows 11 layout, or bento cards",
+                            Choice(vec![("classic".into(), "Classic".into()), ("windows".into(), "Windows 11".into()), ("apple".into(), "Bento cards".into())]),
                         ),
                     ],
                 });
@@ -1215,7 +1215,7 @@ impl View<'_> {
                 sections: vec![
                     Section {
                         header: None,
-                        rows: vec![row("about", "\u{E946}", &format!("Harbor Dock {}", env!("CARGO_PKG_VERSION")), "A lightweight macOS-style dock for Windows", Note)],
+                        rows: vec![row("about", "\u{E946}", &format!("Harbor Dock {}", env!("CARGO_PKG_VERSION")), "A lightweight dock for Windows", Note)],
                     },
                     Section {
                         header: Some("Updates"),

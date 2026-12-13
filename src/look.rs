@@ -40,7 +40,7 @@ pub fn frost(g: crate::config::Glass) -> crate::config::Glass {
 pub enum Family {
     /// As before styles existed.
     Classic,
-    /// Apple's widgets: a coloured tile, big bold numbers, grey labels, green bars.
+    /// Tiled widgets: a coloured tile, big bold numbers, grey labels, green bars.
     Apple,
     /// Windows 11: Fluent icons, semibold numbers, accent bars.
     Windows,
@@ -123,7 +123,7 @@ pub struct MenuLook {
     pub radius: f32,
     /// The highlight's corners.
     pub hl_radius: f32,
-    /// Some: the highlight is filled with this colour and its row's text turns white (Apple).
+    /// Some: the highlight is filled with this colour and its row's text turns white.
     pub hl_fill: Option<(f32, f32, f32)>,
     /// A switch's track when on; None: the Windows accent.
     pub on: Option<(f32, f32, f32)>,
@@ -144,7 +144,7 @@ pub fn menu_look(cfg: &Config) -> MenuLook {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QsLook {
     pub tile_h: f32,
-    /// The button's name sits inside its card (Apple), not under it.
+    /// The button's name sits inside its card in the bento layout.
     pub label_inside: bool,
     /// From one row of buttons to the next.
     pub pitch: f32,
@@ -152,7 +152,7 @@ pub struct QsLook {
     pub tile_r: f32,
     /// Buttons and sliders sit on their own cards.
     pub cards: bool,
-    /// Apple: the round icon of a button that's on.
+    /// Bento cards: the round icon of a button that's on.
     pub on_disc: (f32, f32, f32),
 }
 
@@ -200,7 +200,7 @@ pub fn mark_color(cfg: &Config) -> (u8, u8, u8, u8) {
 }
 
 /// The styles: (id, name shown in Settings). "custom" is any other set of look settings.
-pub const STYLES: [(&str, &str); 4] = [("apple", "Apple"), ("apple-glass", "Apple glass"), ("liquid", "Liquid Glass"), ("windows", "Windows")];
+pub const STYLES: [(&str, &str); 4] = [("apple", "Solid Cards"), ("apple-glass", "Frosted Cards"), ("liquid", "Liquid Glass"), ("windows", "Windows")];
 
 /// The look settings a style sets.
 struct Values {

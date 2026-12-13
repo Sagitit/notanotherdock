@@ -183,7 +183,7 @@ struct Calendar {
     notes: Vec<crate::notes::Note>,
     notes_allowed: bool,
     /// Height of the notifications part (DIPs), and where the dock's top is.
-    /// Windows, or Apple cards (read when it opens).
+    /// Windows, or bento cards (read when it opens).
     look: crate::look::CalLook,
     nh: f32,
     dock_top: i32,
@@ -849,7 +849,7 @@ impl Calendar {
                 let nrow = |l: f32, top: f32, r: f32, h: f32| D2D_RECT_F { left: l * s, top: top * s, right: r * s, bottom: (top + h) * s };
                 // The calendar part sits below the notifications.
                 let row = |l: f32, top: f32, r: f32, h: f32| nrow(l, self.nh + top, r, h);
-                // Apple: the notifications and the month each on their own card.
+                // Bento layout: the notifications and the month each on their own card.
                 if self.look.cards {
                     let (cr, cg, cb, ca) = crate::look::card_fill(dark);
                     let fill = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: cr, g: cg, b: cb, a: ca }, None)?;
@@ -897,7 +897,7 @@ impl Calendar {
                         text("No new notifications", nrow(SIDE, NOTE_HEAD, W - SIDE, EMPTY_H), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6 * q)?.cast()?, ui)?;
                     }
                     // Cards stay inside the notifications part as they move.
-                    // (In the Apple look, inside its card too.)
+                    // (In the bento layout, inside its card too.)
                     let edge = if self.look.cards { 8.0 } else { 0.0 };
                     ctx.PushAxisAlignedClip(&nrow(edge, NOTE_HEAD - 4.0, W - edge, (self.nh - NOTE_HEAD + 2.0).max(0.0)), D2D1_ANTIALIAS_MODE_ALIASED);
                     for (i, r, fade) in self.card_layout() {
@@ -1230,7 +1230,7 @@ unsafe extern "system" fn close_soon(_: HWND, _: u32, id: usize, _: u32) {
 }
 
 /// Today's circle and its number: the Windows accent (number in black on dark, white on light),
-/// or Apple's red with a white number.
+/// or red with a white number.
 fn today_colours(look: &crate::look::CalLook, accent: D2D1_COLOR_F, dark: bool) -> (D2D1_COLOR_F, (f32, f32, f32)) {
     match look.today {
         Some(c) => (D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: 1.0 }, (1.0, 1.0, 1.0)),

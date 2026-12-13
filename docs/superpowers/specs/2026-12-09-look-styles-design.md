@@ -1,4 +1,4 @@
-# Look styles: Apple, Apple glass, Liquid Glass, Windows, Custom
+# Look styles: Solid Cards, Frosted Cards, Liquid Glass, Windows, Custom
 
 Date: 2026-12-09. Status: draft for the owner's approval.
 Mock-up: `docs/superpowers/specs/2026-12-09-look-styles-mockup.html` (open in a browser; buttons
@@ -6,7 +6,7 @@ switch the styles; "Reduce transparency" and Dark/Light wallpapers too).
 
 ## Why
 
-Harbor Dock's look today is its own mix of macOS and Windows 11. The owner wants one switch that
+The owner wants one switch that
 makes *everything* Harbor Dock draws look truly like one platform, and liked four looks enough to
 want all of them. Success: picking a style changes the dock, its widgets, every pop-up, every menu
 and the Settings window together, and each looks like it belongs on that platform.
@@ -17,9 +17,9 @@ One setting, **Style**, in Settings → Look, with five choices. Names as the ow
 
 | Style | What it is (mock-up letter) |
 |---|---|
-| **Apple** | Apple's widget style, like the Lumabar-style picture the owner showed: each piece is its own near-black card (#161618, 1 px edge at 7 % white, 18–20 px corners), big bold numbers, small grey labels (#98989F), a coloured 40 px app tile on the left of a widget, thin green bars (#30D158) and rings. Pop-ups are **bento grids** (tiles of different sizes fitted together, like macOS Control Center). Menus compact (≈24 px rows) with a blue (#0A84FF) highlight. Switches green. Sliders chunky white with their icon inside. Today in the calendar: red circle. (B) |
-| **Apple glass** | The same cards and layouts in dark frosted glass (dark tint ≈ 58 % over a strong blur, 13 % white edge). (C) |
-| **Liquid Glass** | Apple's Liquid Glass: the "regular" kind (frosted enough to read on any wallpaper, light dark tint ≈ 22 %), bent like a lens near its edges, a bright rim stronger on the top-left, a soft shine across the top, text with a faint shadow. Same layouts as Apple. Uses Harbor Dock's existing liquid glass capture. (E) |
+| **Solid Cards** | A compact widget style: each piece is its own near-black card (#161618, 1 px edge at 7 % white, 18–20 px corners), big bold numbers, small grey labels (#98989F), a coloured 40 px app tile on the left of a widget, thin green bars (#30D158) and rings. Pop-ups are **bento grids** (tiles of different sizes fitted together). Menus compact (≈24 px rows) with a blue (#0A84FF) highlight. Switches green. Sliders chunky white with their icon inside. Today in the calendar: red circle. (B) |
+| **Frosted Cards** | The same cards and layouts in dark frosted glass (dark tint ≈ 58 % over a strong blur, 13 % white edge). (C) |
+| **Liquid Glass** | Translucent glass (frosted enough to read on any wallpaper, light dark tint ≈ 22 %), bent like a lens near its edges, a bright rim stronger on the top-left, a soft shine across the top, text with a faint shadow. Same layout as Solid Cards. Uses Harbor Dock's existing liquid glass capture. (E) |
 | **Windows** | Proper Windows 11: dark acrylic, 8 px corners with a lighter top edge, one-colour Segoe Fluent icons, semibold numbers, the Windows accent colour for "on" tiles, bars, rings and sliders; app icons without tiles; a short line under open apps (longer, in accent colour, for the one in front); a soft square on hover; Quick Settings tiles with the name under them; notifications in their own panel above the calendar; roomy menu rows (≈32 px) with icons. (D) |
 | **Custom** | Not a look of its own: just "my own settings". Shown whenever the look settings don't match one of the four styles exactly. Today's look is one such set of settings. (A) |
 
@@ -39,14 +39,14 @@ marks, name label), the right-click menus, the hidden-icons pop-up, Quick Settin
   are never touched.
 - **Changing any look setting by hand moves the switch to Custom** (owner's decision), and
   everything else on screen stays exactly as it was. For that to work, **every part of a style is a
-  real setting**, including the ones that are new: pop-up layout (Apple bento / Windows / Classic),
+  real setting**, including the ones that are new: pop-up layout (Bento cards / Windows / Classic),
   menu look (compact / roomy), dock pieces (separate cards / one bar), slider and switch look, and so
   on. A style is only a set of values for those settings. Each new setting gets a control in the
   Settings window, in the Look page, under the Style picker. Custom is never a look of its own.
 - **Picking Custom in the switch** changes nothing on screen; it just means "I'll set things myself".
   Earlier hand-made settings are not restored automatically (*my call*; simpler and predictable).
 - **Light and dark:** every style follows Windows' light/dark setting, as the dock does today.
-  Light versions: Apple → white cards (#FFFFFF, 6 % black edge, dark text); Apple glass → light
+  Light versions: Solid Cards → white cards (#FFFFFF, 6 % black edge, dark text); Frosted Cards → light
   frosted cards; Liquid Glass → the same glass with a light tint and dark text; Windows → light
   acrylic (#F3F3F3 family) as Windows 11 does.
 - **Reduce transparency:** when Windows "Transparency effects" is off, every glass style turns
@@ -56,10 +56,10 @@ marks, name label), the right-click menus, the hidden-icons pop-up, Quick Settin
 
 ## Calls made after the builder check (owner to check)
 
-- **Content stays the same in every style.** Where the mock-up shows different content (one battery device instead of two, no H/L in weather, a title row and "›" in Apple menus), that was a mock-up shortcut. Each widget and menu shows the same things in every style; only its look changes.
+- **Content stays the same in every style.** Where the mock-up shows different content (one battery device instead of two, no H/L in weather, a title row and "›" in compact menus), that was a mock-up shortcut. Each widget and menu shows the same things in every style; only its look changes.
 - **Liquid Glass pop-ups get the real lens and rim.** They already do today when the dock is in liquid glass (`gfx::Rounded` swaps the blur for the liquid lens), so this is reuse, not new capture work.
 - **Settings window keeps its new card layout** (the Settings redesign, already built in b28d923). Styles change only its colours, materials and corners, not its menu or pages. The mock-up's Settings menu is out of date.
-- **Accent colour:** Windows style reads the Windows accent and follows changes live (as `settings::theme()` already does). Apple styles use Apple's fixed colours (blue #0A84FF highlight, green #30D158 switches/bars).
+- **Accent colour:** Windows style reads the Windows accent and follows changes live (as `settings::theme()` already does). The card presets use fixed colours (blue #0A84FF highlight, green #30D158 switches/bars).
 
 ## Built in stages
 
@@ -70,7 +70,7 @@ only with the owner's OK. Every stage leaves today's settings looking exactly as
    Style setting and switch in Settings. The dock, widgets, clock/status area, name label and
    running marks in all five styles.
 2. **Menus.** Right-click menus and the tray icons' menus.
-3. **Quick Settings and the calendar.** Bento grids for the three Apple styles; Windows 11
+3. **Quick Settings and the calendar.** Bento grids for the three card presets; Windows 11
    layout for Windows.
 4. **Hidden icons, window previews, the Settings window.**
 
@@ -96,7 +96,7 @@ Decided direction:
   style, font faces and a type scale (smallest label 12 px), row heights, icon treatment.
   Every drawing (dock, widgets, pop-ups, menus, previews, Settings) reads from it instead of its
   own numbers. The Look is always built from the config fields, so today's settings render exactly as now.
-- **Layouts are settings too**, not tied to a style: pop-up layout Apple (bento) / Windows 11 /
+- **Layouts are settings too**, not tied to a style: pop-up layout Bento cards / Windows 11 /
   Classic (today's), menu look compact / roomy, dock pieces cards / one bar. Styles just pick them.
 - **Glass follows the liquid-glass skill's rules:** the "regular" (frosted) kind on panels and
   menus; one glass surface per pop-up with lighter tiles inside it (no glass on glass); no
@@ -114,17 +114,15 @@ Decided direction:
 
 ## Non-goals
 
-- No Apple or Microsoft logos, artwork or fonts that aren't on Windows (Segoe UI Variable and
-  Segoe Fluent Icons stand in for SF Pro / SF Symbols).
+- Use original artwork and fonts already on Windows, including Segoe UI Variable and Segoe Fluent Icons.
 - No change to behaviour (what clicking does, what's shown), only looks and layouts.
 - No new animation work in this project. (Separately parked: switching click-opened pop-ups to
-  no-overshoot springs and glass that "materializes" instead of fading, per the apple-motion-feel
-  and liquid-glass-motion skills.)
+  no-overshoot springs and glass that materializes on opening.)
 
 ## Anti-goals (would make it a failure even if it works)
 
 - Today's look changing for someone who never touches Style, or the owner losing their own settings.
-- A style that's only half applied (e.g. Apple dock with Windows menus) once all stages are done.
+- A style that's only half applied (e.g. a card preset with roomy menus) once all stages are done.
 - Text that's hard to read on glass over a busy or bright wallpaper (hold 4.5:1).
 - Flicker or a visible rebuild flash when switching style.
 
@@ -134,7 +132,7 @@ Decided direction:
    menus would stay Windows-style; the owner wanted the whole thing. Not chosen.
 2. **Dock plus pop-ups, in stages, with mock-ups first** — chosen by the owner. Each stage is
    usable on its own.
-3. **Also change behaviour** (Control Center behaviours, Mac menu behaviour) — bigger and riskier;
+3. **Also change behaviour** (quick controls and menus) — bigger and riskier;
    not asked for. Not chosen.
 
 ## Left to the builder

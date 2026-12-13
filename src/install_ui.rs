@@ -403,7 +403,7 @@ impl Win {
         let (title, sub) = match (&self.view, self.kind) {
             (View::Ask, Kind::Install) => (
                 "Install Harbor Dock".to_string(),
-                "A macOS-style dock for Windows 11. It installs just for you, with no admin needed, and you can uninstall it any time from Settings > Apps.".to_string(),
+                "A lightweight dock for Windows 11. It installs just for you, with no admin needed, and you can uninstall it any time from Settings > Apps.".to_string(),
             ),
             (View::Ask, Kind::Update) => (
                 format!("Update to version {v}"),

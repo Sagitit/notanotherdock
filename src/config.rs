@@ -151,12 +151,12 @@ pub struct Config {
     /// How widgets and the clock area are drawn: "classic" (as before), "apple" (a coloured tile,
     /// big bold numbers, grey labels, green bars) or "windows" (Windows 11: Fluent icons, accent bars).
     pub widget_look: String,
-    /// How menus are drawn: "roomy" (Windows 11, as before) or "compact" (Apple: short rows, a blue
+    /// How menus are drawn: "roomy" (Windows 11, as before) or "compact" (short rows, a blue
     /// highlight).
     pub menu_look: String,
     /// How Quick Settings and the calendar are drawn: "classic" (as before), "windows" (Windows 11:
     /// notifications in their own panel) or "apple"
-    /// (separate rounded cards, like Control Center).
+    /// (separate rounded cards).
     pub popup_look: String,
     /// Which display(s) get a dock: "main", "all", or a display number ("1" = leftmost).
     pub display: String,
@@ -634,7 +634,7 @@ impl Config {
             "liquid" => ((16, 16, 20, (self.liquid_dark * 2.55).round() as u8), true),
             "acrylic" => (if dark { (44, 44, 44, 190) } else { (249, 249, 249, 185) }, false),
             "mica" => (if dark { (32, 32, 32, 190) } else { (243, 243, 243, 140) }, false),
-            // Apple's widget cards: solid near-black, or white in light mode.
+            // Tiled widgets: solid near-black, or white in light mode.
             "card" => (if dark { (22, 22, 24, 255) } else { (255, 255, 255, 255) }, false),
             // The same cards in frosted glass.
             "card-glass" => (if dark { (28, 28, 30, 148) } else { (246, 246, 248, 170) }, false),
@@ -719,7 +719,7 @@ SETTINGS
   widget_look        How widgets and the clock are drawn: "classic" (default), "apple" (coloured
                      tile, big bold numbers, grey labels) or "windows" (Windows 11).
                      Settings > Look > Style sets this and the looks above in one go.
-  menu_look          How menus are drawn: "roomy" (Windows 11, default) or "compact" (Apple).
+  menu_look          How menus are drawn: "roomy" (Windows 11, default) or "compact" (short rows).
   popup_look         Quick Settings and the calendar: "classic" (default), "windows" (Windows 11) or "apple" (cards).
   show_labels        true/false: show app names when hovering.
   animation_ms       Dock icon animation length. 80 = snappy, 140 = default, 250 = floaty. 0 = none.
@@ -741,7 +741,7 @@ SETTINGS
                      stays visible. false = always hide when the mouse leaves.
                      (Also in the right-click menu: "Only hide when a window is in the way".)
   icon_shape         Give every app icon the same outline:
-                       "squircle"  smooth rounded square, like macOS / iPhone (default)
+                       "squircle"  smooth rounded square (default)
                        "rounded"   classic rounded square
                        "square"    square with slightly soft corners
                        "circle"    round tiles
@@ -751,13 +751,13 @@ SETTINGS
                        "original"  each app's own icon, untouched
                      (Also in the right-click menu: "Icon shape".)
   icon_style         How the icon tiles are drawn (they follow Windows' light or dark mode):
-                       "flat"      smooth tiles in each app's colour (macOS, default)
+                       "flat"      smooth tiles in each app's colour (default)
                        "glass"     liquid glass, clear: logos as white glass on see-through tiles
                        "glass-color" liquid glass, colour: each app's colours, shiny glass edges
                        "soft"      neumorphism: tiles raised out of the dock, plain glyphs
                        "clay"      soft 3D: cushion tiles in each app's colour, puffy logos
                        "mono"      every icon as a glyph on a dark or white tile, its detail kept
-                                   as lighter and fainter ink (like iPhone dark and tinted icons)
+                                   as lighter and fainter ink
                        "material"  Material You: flat two-tone glyphs on tiles in tones of the
                                    Windows accent colour (like Android's themed icons)
                        "freeform"  each app's own shape, no tile

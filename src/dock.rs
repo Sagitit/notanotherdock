@@ -959,7 +959,7 @@ impl Dock {
         m.pad.max(px.ceil())
     }
 
-    /// Positions every icon. With a mouse x, icons near it grow (macOS-style) and the
+    /// Positions every icon. With a mouse x, icons near it grow and the
     /// row widens around the cursor so the icon under it stays put.
     fn compute(&self, mouse: Option<f32>) -> Layout {
         let m = self.metrics();
@@ -1727,7 +1727,7 @@ impl Dock {
     }
 
     /// Where on screen the icon of the app that owns `hwnd` sits, so minimizing that window
-    /// shrinks it into its own icon (like macOS), and restoring grows it back out of it.
+    /// shrinks it into its own icon, and restoring grows it back out of it.
     fn icon_rect_for(&self, hwnd: HWND) -> Option<RECT> {
         let i = self.items.iter().position(|it| it.windows.contains(&hwnd))?;
         let m = self.metrics();
@@ -2110,7 +2110,7 @@ impl Dock {
         self.bounce(i);
     }
 
-    /// Click behaviour, like the macOS dock / Windows taskbar:
+    /// Click behaviour for app icons:
     /// not running: launch; in front: minimize (or cycle its windows); otherwise bring to front.
     fn activate_or_launch(&mut self, i: usize) {
         let windows = self.items[i].windows.clone();
@@ -2775,7 +2775,7 @@ pub fn register_app() {
         if let Some(dir) = exe.parent() {
             let _ = link.SetWorkingDirectory(&HSTRING::from(dir.display().to_string()));
         }
-        let _ = link.SetDescription(w!("A macOS-style dock for Windows"));
+        let _ = link.SetDescription(w!("A lightweight dock for Windows"));
         let _ = link.SetIconLocation(&HSTRING::from(exe_s.as_str()), 0);
         if let Ok(file) = link.cast::<IPersistFile>() {
             let _ = file.Save(&link_h, true);

@@ -501,7 +501,7 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     // Neumorphism: a solid, matte soft grey, gently convex: a touch lighter to the
                     // top left, darker to the bottom right.
                     IconStyle::Soft => gradient(&[stop(0.0, shade(0.035)), stop(1.0, shade(-0.045))], (l, t), (l + ts, t + ts))?,
-                    // Apple's glass icons: the colour a little lighter at the top, deeper below.
+                    // Glass tiles: the colour a little lighter at the top, deeper below.
                     IconStyle::GlassColor if badge_colours => {
                         let c = |v: [f32; 3], d: f32| color([v[0] + d, v[1] + d, v[2] + d, 1.0]);
                         gradient(&[stop(0.0, c(info.badge_top, 0.07)), stop(1.0, c(info.badge_bottom, -0.08))], (l, t), (l, t + ts))?
@@ -518,7 +518,7 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                         let c = |v: [f32; 3]| color([v[0], v[1], v[2], 1.0]);
                         gradient(&[stop(0.0, c(info.badge_top)), stop(1.0, c(info.badge_bottom))], (l, t), (l, t + ts))?
                     }
-                    // Monochrome: lit softly from above, like Apple's dark and tinted icons;
+                    // Monochrome: lit softly from above;
                     // Material You: one flat tone.
                     IconStyle::Mono | IconStyle::Material if palette.is_some() => {
                         let p = palette.as_ref().map_or([[0.5; 3]; 2], |p| p.tile);
@@ -768,7 +768,7 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     // The cushion's own shading is its edge.
                     IconStyle::Clay => {}
                     IconStyle::Mono => {
-                        // Like Apple's dark and tinted icons: a fine rim catching the light along
+                        // For monochrome tiles, a fine rim catching the light along
                         // the top, fading down the sides, with a faint outline to keep the tile
                         // apart from the dock.
                         let (top, low) = if luminance([bg[0], bg[1], bg[2]]) > 0.5 { (0.9, 0.0) } else { (0.24, 0.05) };
@@ -922,7 +922,7 @@ pub struct StatusLook<'a> {
     pub pressed: Option<usize>,
     /// Light glass: draw dark instead of white.
     pub ink: bool,
-    /// Classic, Apple or Windows (the widget look): how the clock is set.
+    /// Classic, tiled or Windows (the widget look): how the clock is set.
     pub family: crate::look::Family,
     /// The date's colour where the look has a label grey.
     pub sub: Option<(f32, f32, f32)>,
@@ -1357,7 +1357,7 @@ impl Gfx {
                 // Clock: time over date, like the taskbar's.
                 let (time_size, time_weight, date_size) = clock_style(look.family);
                 if time_weight != DWRITE_FONT_WEIGHT_NORMAL {
-                    // A bold time (Apple): its own format.
+                    // A bold time in the tiled layout: its own format.
                     let f = self.engine.dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, time_weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, time_size * s, w!("en-us"))?;
                     f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                     f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -1458,7 +1458,7 @@ pub struct CardTile {
 pub enum IconShape {
     /// Each app's own icon, untouched.
     Original,
-    /// Every icon on the same rounded-square tile (macOS / iOS style).
+    /// Every icon on the same rounded-square tile.
     Squircle,
     /// Every icon on the same round tile.
     Circle,
@@ -1477,7 +1477,7 @@ pub enum IconShape {
 impl IconShape {
     /// Every shape: what the settings file calls it, and what the menus call it.
     pub const ALL: [(IconShape, &'static str, &'static str); 8] = [
-        (IconShape::Squircle, "squircle", "Squircle (macOS)"),
+        (IconShape::Squircle, "squircle", "Squircle"),
         (IconShape::Rounded, "rounded", "Rounded square"),
         (IconShape::Square, "square", "Square"),
         (IconShape::Circle, "circle", "Circle"),
@@ -1685,7 +1685,7 @@ fn analyze(px: &[u8], w: u32, h: u32) -> Option<IconInfo> {
     })
 }
 
-/// A "squircle": the smooth rounded square used by iOS / macOS app icons.
+/// A "squircle": the smooth rounded square.
 fn squircle(factory: &ID2D1Factory, l: f32, t: f32, size: f32) -> Result<ID2D1PathGeometry> {
     unsafe {
         let path = factory.CreatePathGeometry()?;
@@ -1857,7 +1857,7 @@ pub enum IconTint {
     Auto,
     /// No colour: greys, white and black.
     Plain,
-    /// The Windows accent colour (like iPhone's tinted icons and Android's themed icons).
+    /// The Windows accent colour.
     Accent,
     /// Each app in a tone of its own colour.
     App,
@@ -1899,7 +1899,7 @@ fn glyph_palette(style: IconStyle, hue: Option<(f32, f32)>, dark: bool) -> Glyph
     // Each tone's chroma: a share of the colour's own, never more than `most`.
     let t = |l: f32, share: f32, most: f32| tone(l, (c * share).min(most), h);
     match (style, dark) {
-        // Like Apple's dark and tinted icons: a deep tile lit softly from above, and ink that
+        // For monochrome tiles, a deep tile lit softly from above, and ink that
         // is brightest at the top.
         (IconStyle::Mono, true) => GlyphPalette { tile: [t(0.34, 0.30, 0.045), t(0.21, 0.30, 0.04)], ink: [t(0.98, 0.55, 0.10), t(0.80, 0.75, 0.13)] },
         (IconStyle::Mono, false) => GlyphPalette { tile: [t(1.0, 0.10, 0.012), t(0.935, 0.20, 0.03)], ink: [t(0.40, 0.80, 0.14), t(0.26, 0.80, 0.12)] },
@@ -2444,11 +2444,11 @@ pub fn panel_tint(dark: bool) -> Color {
 /// How icon tiles are drawn (their "material").
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum IconStyle {
-    /// A smooth tile in the icon's colour (the macOS look).
+    /// A smooth tile in the icon's colour.
     Flat,
-    /// Apple's clear Liquid Glass: the logo as white glass floating over a see-through tile.
+    /// Clear glass: the logo as white glass floating over a see-through tile.
     Glass,
-    /// Apple's coloured Liquid Glass: each app's colours, with shiny glass edges lit from the
+    /// Coloured glass: each app's colours, with shiny glass edges lit from the
     /// top and the logo floating over its tile.
     GlassColor,
     /// Neumorphism: a tile the colour of a soft surface, lit from the top left.
@@ -2466,7 +2466,7 @@ pub enum IconStyle {
 impl IconStyle {
     /// Every style: (style, its setting, the name shown).
     pub const ALL: [(IconStyle, &'static str, &'static str); 8] = [
-        (IconStyle::Flat, "flat", "Flat (macOS)"),
+        (IconStyle::Flat, "flat", "Flat"),
         (IconStyle::Glass, "glass", "Liquid glass (clear)"),
         (IconStyle::GlassColor, "glass-color", "Liquid glass (colour)"),
         (IconStyle::Soft, "soft", "Soft 3D (neumorphism)"),
@@ -2535,7 +2535,7 @@ fn restyle_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, style: IconStyle, 
     glass_pixels(&col, &alpha, &mask, w, h, size, by0, by1 - by0, cut, style == IconStyle::GlassColor, dark)
 }
 
-/// Apple's Liquid Glass, rebuilt from the glyph (`mask`, from `restyle_pixels`), lit from the
+/// Glass rebuilt from the glyph (`mask`, from `restyle_pixels`), lit from the
 /// top left. A lightly blurred copy of the glyph gives the crisp bright edge where its sides
 /// face the light; a softer one its gentle curve; a much softer one, dropped a little, the
 /// shadow it casts, so it floats.
@@ -2568,7 +2568,7 @@ fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usiz
     };
     // How squarely a spot faces the light: about 1 on an edge facing it, -1 on one facing away,
     // 0 on flat parts. `k` undoes the blur's spreading of the edge. Clear glass is lit from the
-    // top left; coloured glass mostly from above, as Apple's icons are, a little from the left
+    // top left; coloured glass mostly from above, a little from the left
     // so its sides catch some light too.
     let facing = |map: &[f32], x: usize, y: usize, k: f32| -> (f32, f32) {
         let gx = (map[y * w + (x + 1).min(w - 1)] - map[y * w + x.saturating_sub(1)]) * k;
@@ -2607,7 +2607,7 @@ fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usiz
                 // bottom (the tile's colour shows through), a gentle bulge, and a bright rim all
                 // round, strongest on its top edges and again, fainter, on its bottom ones, where
                 // light passing through the glass gathers.
-                // As Apple's Icon Composer draws it: besides the thin rims, a wide soft glow just
+                // Besides the thin rims, a wide soft glow just
                 // inside the top edges (fainter inside the bottom ones) and slightly darker sides.
                 let g = if cut { m } else { alpha[i] };
                 let t = ((y as f32 - top) / tall.max(1.0)).clamp(0.0, 1.0);

@@ -1,4 +1,4 @@
-//! Harbor Dock: a lightweight macOS/GNOME-style dock for Windows.
+//! Harbor Dock: a lightweight dock for Windows.
 //!
 //! Design for efficiency: the dock does nothing until something happens. Window changes arrive
 //! as system events, config changes as file-system notifications, and all animation runs on

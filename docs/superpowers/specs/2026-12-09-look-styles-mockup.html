@@ -42,7 +42,7 @@ body.A { --ink:#fff; --muted:#bbb; --bigw:600; --bigs:15px; --swoff:rgba(255,255
 .A .menu .item { border-radius:6px; padding:7px 10px; }
 .A .menu .item:hover { background:rgba(255,255,255,.1); }
 
-/* ========== Look B/C: Apple widget style ========== */
+/* ========== Look B/C: bento widget style ========== */
 body.B, body.C { --ink:#fff; --muted:#98989f; --bigw:700; --bigs:20px; --swoff:#3a3a3e; --swon:#30d158; --trackh:26px; --trackr:13px; --fill:#fff; --track:rgba(255,255,255,.12); --thumb:0px; --thumbc:transparent; --thumbb:none; }
 .B .surf, .B .card { background:#161618; border:1px solid rgba(255,255,255,.07); box-shadow:0 10px 30px #0007; }
 .C .surf, .C .card { background:rgba(22,22,24,.58); backdrop-filter:blur(30px) saturate(1.8); border:1px solid rgba(255,255,255,.13); box-shadow:0 10px 30px #0005, inset 0 1px 0 rgba(255,255,255,.08); }
@@ -87,7 +87,7 @@ body.E .group { background:rgba(255,255,255,.07); }
 #winwrap { position:relative; }
 body.E #winwrap { padding:30px 0; background: radial-gradient(circle at 15% 20%, #b5653a 0, transparent 40%), radial-gradient(circle at 85% 80%, #2f6496 0, transparent 45%), linear-gradient(160deg,#3b2a20,#1b2733); border-radius:14px; }
 
-/* Apple sliders carry their icon inside, like Control Center */
+/* Bento sliders carry their icon inside */
 .slot { position:relative; display:flex; }
 .slot .gl { position:absolute; left:9px; top:50%; transform:translateY(-50%); color:#111; z-index:1; font-size:14px; pointer-events:none; }
 /* Nested corners follow the outer ones (outer radius minus the gap), so edges run parallel */
@@ -150,8 +150,8 @@ body.B, body.C { --todaybg:#ff453a; --todayink:#fff; }
 <header>
   <b>Harbor Dock in five styles</b>
   <button data-s="A">A · Today</button>
-  <button data-s="B">B · Apple, solid cards</button>
-  <button data-s="C">C · Apple, cards on glass</button>
+  <button data-s="B">B · Solid cards</button>
+  <button data-s="C">C · Frosted cards</button>
   <button data-s="E">E · Liquid Glass</button>
   <button data-s="D">D · Microsoft (Windows 11)</button>
   &nbsp; <button id="rt">Reduce transparency</button>
@@ -170,9 +170,9 @@ body.B, body.C { --todaybg:#ff453a; --todayink:#fff; }
 const G = c => `<i class="gl">${String.fromCodePoint(c)}</i>`;
 const about = {
   A: "Today: see-through glass pieces with soft corners, Windows-style controls and your accent colour.",
-  B: "Apple's widget style, like your picture: near-black cards, big bold numbers, small grey labels, round coloured buttons, green switches, chunky white sliders. Pop-ups are bento grids: tiles of different sizes fitted together, like Control Center. Menus are compact with a blue highlight.",
-  C: "The same Apple widget style, made of dark frosted glass: the wallpaper's colour comes through. Closest to what Apple itself did in macOS Tahoe (Liquid Glass).",
-  E: "Apple's Liquid Glass (macOS Tahoe, iOS 26): clear glass with almost no tint, so the wallpaper shows through, bent at the edges like a lens, with a bright rim and a shine along the top. Same bento layout and widget style as B/C. Text gets a soft shadow so it stays readable.",
+  B: "Solid cards: near-black cards, big bold numbers, small grey labels, round coloured buttons, green switches, chunky white sliders. Pop-ups are bento grids: tiles of different sizes fitted together. Menus are compact with a blue highlight.",
+  C: "Dark frosted glass lets the wallpaper colour come through the cards.",
+  E: "Clear glass with almost no tint, so the wallpaper shows through, bent at the edges like a lens, with a bright rim and a shine along the top. Same bento layout and widget style as B/C. Text gets a soft shadow so it stays readable.",
   D: "Windows 11's own look: dark acrylic, small 8 px corners with a lit top edge, one-colour Fluent icons, accent-coloured buttons and sliders, roomy menu rows with icons."
 };
 const apps = [["📁","#f7c948",1,1],["🌐","#3b82f6",1,0],["💬","#5865f2",1,0],["🎮","#1f2937",1,0],["✳️","#e07a5f",0,0],["🎵","#ef4444",0,0],["📝","#f59e0b",0,0]];
@@ -234,7 +234,7 @@ function tray(s){
 
 function quick(s){
   if ("BCE".includes(s)) {
-    // Bento grid, like Control Center.
+    // Bento grid.
     const t = (on, icon, title, sub) => `<div class="card row" style="padding:10px 12px"><div class="circ ${on?'on':''}">${G(icon)}</div><div class="col"><span style="font-weight:600">${title}</span><span class="muted" style="font-size:11.5px">${sub}</span></div></div>`;
     return `<div class="panel" style="right:330px;bottom:96px;width:330px;display:grid;grid-template-columns:1fr 1fr;gap:10px">
       <div class="card" style="grid-row:span 2;padding:10px;display:flex;flex-direction:column;gap:6px">
@@ -296,7 +296,7 @@ function settings(s){
       <div class="big" style="font-size:${apple?24:22}px;margin-bottom:14px">Look</div>
       ${apple?'<div class="muted" style="font-size:12px;margin:0 0 6px 4px">STYLE</div>':''}
       <div class="group">
-        ${row("Style","How the dock, pop-ups and menus look", `<div class="seg">${["Apple","Apple glass","Liquid Glass","Windows","Custom"].map((x,i)=>`<span class="${(s==='B'&&i===0)||(s==='C'&&i===1)||(s==='E'&&i===2)||(s==='D'&&i===3)||(s==='A'&&i===4)?'on':''}" onclick="[...this.parentNode.children].forEach(c=>c.classList.remove('on'));this.classList.add('on')">${x}</span>`).join("")}</div>`)}
+        ${row("Style","How the dock, pop-ups and menus look", `<div class="seg">${["Solid Cards","Frosted Cards","Liquid Glass","Windows","Custom"].map((x,i)=>`<span class="${(s==='B'&&i===0)||(s==='C'&&i===1)||(s==='E'&&i===2)||(s==='D'&&i===3)||(s==='A'&&i===4)?'on':''}" onclick="[...this.parentNode.children].forEach(c=>c.classList.remove('on'));this.classList.add('on')">${x}</span>`).join("")}</div>`)}
         ${row("Icon size","", `<div style="width:200px;display:flex">${slider(55)}</div>`)}
         ${row("Magnify on hover","Icons grow under the mouse", sw(false))}
       </div>

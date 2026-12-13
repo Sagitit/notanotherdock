@@ -276,7 +276,7 @@ fn dropdown_vertical(anchor: RECT, top: i32, bottom: i32, gap: i32, desired: i32
 
 struct Menu {
     hwnd: HWND,
-    /// Sizes and colours (roomy Windows 11, or compact Apple), read when it opens.
+    /// Sizes and colours (roomy Windows 11, or compact), read when it opens.
     look: crate::look::MenuLook,
     gfx: Gfx,
     panel: ContainerVisual,
@@ -1017,7 +1017,7 @@ impl Menu {
             let result = (|| -> Result<()> {
                 // How visible the row being drawn is (rows fade in as their group unfolds).
                 let fade = Cell::new(1.0f32);
-                // The ink of the row being drawn: white on a filled (Apple) highlight.
+                // The ink of the row being drawn: white on a filled highlight.
                 let row_ink = Cell::new(ink);
                 let brush = |a: f32| {
                     let k = row_ink.get();
@@ -1072,7 +1072,7 @@ impl Menu {
                         let held = self.pressed == Some(i) && self.hover == Some(i);
                         let hl = D2D1_ROUNDED_RECT { rect: rect(INSET, w - INSET), radiusX: look.hl_radius * s, radiusY: look.hl_radius * s };
                         if let Some(f) = filled {
-                            // Apple: filled in blue, the row's text turning white.
+                            // Compact highlight: filled in blue, the row's text turning white.
                             let k = if held { 0.85 } else { 1.0 };
                             ctx.FillRoundedRectangle(&hl, &tinted(D2D1_COLOR_F { r: f.0 * k, g: f.1 * k, b: f.2 * k, a: 1.0 }, lit)?);
                             if lit > 0.5 {

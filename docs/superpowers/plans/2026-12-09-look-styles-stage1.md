@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A Style switch in Settings → Look (Apple, Apple glass, Liquid Glass, Windows, Custom) that restyles the dock, its widgets, the clock/status area, the name label and the running marks.
+**Goal:** A Style switch in Settings → Look (Solid Cards, Frosted Cards, Liquid Glass, Windows, Custom) that restyles the dock, its widgets, the clock/status area, the name label and the running marks.
 
-**Architecture:** A style is only a set of values for look settings (`src/look.rs`). Picking one writes those values into `Config`; the switch shows whichever style the settings match, else Custom. One new setting, `widget_look` ("classic" | "apple" | "windows"), carries the text/card look of widgets and the status area. Two new background words, `card` and `card-glass`, give the Apple cards their light/dark versions. Windows "Transparency effects off" frosts every glass. Pop-ups and menus are later stages.
+**Architecture:** A style is only a set of values for look settings (`src/look.rs`). Picking one writes those values into `Config`; the switch shows whichever style the settings match, else Custom. One new setting, `widget_look` ("classic" | "apple" | "windows"), carries the text/card look of widgets and the status area. Two new background words, `card` and `card-glass`, give the tiled cards their light/dark versions. Windows "Transparency effects off" frosts every glass. Pop-ups and menus are later stages.
 
 **Tech Stack:** Rust 2024, windows-rs (Composition, Direct2D, DirectWrite), `cargo test`.
 
@@ -19,14 +19,14 @@
 - Transparency effects off: glass turns frosty and nearly solid (≈93 % tint, no blur, no lens), shapes and colours kept; it never switches style.
 - Smallest label text 12 px (at 100 % scale) in the apple and windows widget looks.
 - No shortcut hints, no content changes: each widget shows the same things in every look.
-- Apple colours: card #161618 (light: #FFFFFF), edge 7 % white (light: 6 % black), label grey #98989F (light: #6E6E73), green #30D158, blue #0A84FF. Windows: accent from `settings::theme().1`, follows changes live.
+- Card preset colours: card #161618 (light: #FFFFFF), edge 7 % white (light: 6 % black), label grey #98989F (light: #6E6E73), green #30D158, blue #0A84FF. Windows: accent from `settings::theme().1`, follows changes live.
 - Repo is public: commit as 182165808+Sagitit@users.noreply.github.com; end messages with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; push only after the owner's OK.
 
 ## Review Focus
 
 1. A config from before this change (no `widget_look`, no `style`) loads, looks exactly as before, and the switch shows Custom.
 2. Picking a style, then changing one look setting by hand: switch shows Custom, nothing else changes; setting it back shows the style again.
-3. Switching Windows dark ↔ light while on Apple: cards go white with dark text, live, without restarting.
+3. Switching Windows dark ↔ light with Solid Cards: cards go white with dark text, live, without restarting.
 4. Transparency effects off while on Liquid Glass: frosted, readable, no lens capture running; turning it back on restores the lens.
 5. Switching style while a widget is held, hovered or resizing doesn't flash or leave the old look on one island.
 
@@ -39,7 +39,7 @@
 - Modify: `src/config.rs` (new field `widget_look: String`, default `"classic"`, serde default so old files load)
 
 **Interfaces:**
-- Produces: `pub const STYLES: [(&str, &str); 4]` = `[("apple","Apple"),("apple-glass","Apple glass"),("liquid","Liquid Glass"),("windows","Windows")]`; `pub fn apply_style(cfg: &mut Config, id: &str)`; `pub fn current_style(cfg: &Config) -> &'static str` (an id from STYLES or `"custom"`).
+- Produces: `pub const STYLES: [(&str, &str); 4]` = `[("apple","Solid Cards"),("apple-glass","Frosted Cards"),("liquid","Liquid Glass"),("windows","Windows")]`; `pub fn apply_style(cfg: &mut Config, id: &str)`; `pub fn current_style(cfg: &Config) -> &'static str` (an id from STYLES or `"custom"`).
 
 The look fields a style owns, and their values:
 
@@ -122,10 +122,10 @@ The look fields a style owns, and their values:
 (The last test pins today's behaviour: before implementing, record today's `glass()` results for those five in dark mode and assert those literal values instead of comparing two calls.)
 
 - [ ] **Step 2: Run** `cargo test config::` — Expected: FAIL (`glass_with` missing).
-- [ ] **Step 3: Implement** as in Interfaces. Settings' `BACKGROUNDS` gains `("card","Apple card","card",false)` and `("card-glass","Apple glass card","card-glass",true)`; `MARK_COLORS` gains `("accent","Windows accent","accent")`. `liquid::` capture must not start when `frost` turned liquid off (it keys on `glass().liquid`, so check `build_scene`).
+- [ ] **Step 3: Implement** as in Interfaces. Settings' `BACKGROUNDS` gains `("card","Solid card","card",false)` and `("card-glass","Frosted card","card-glass",true)`; `MARK_COLORS` gains `("accent","Windows accent","accent")`. `liquid::` capture must not start when `frost` turned liquid off (it keys on `glass().liquid`, so check `build_scene`).
 - [ ] **Step 4: Run** `cargo test` — Expected: all pass.
 - [ ] **Step 5: Live re-read:** a change to `EnableTransparency` arrives as WM_SETTINGCHANGE ("ImmersiveColorSet"), which already sets TIMER_REBUILD (main.rs ~:601). Confirm by toggling Transparency effects in Windows Settings with the dock running on Liquid Glass; Expected: dock frosts within a second and returns on toggle back.
-- [ ] **Step 6: Commit** `"Look styles: Apple card backgrounds, accent marks, transparency off frosts the glass"`
+- [ ] **Step 6: Commit** `"Look styles: Card backgrounds, accent marks, transparency off frosts the glass"`
 
 ### Task 3: Widget look values
 
@@ -141,11 +141,11 @@ pub struct WidgetLook {
     pub family: Family,
     pub ink: (f32,f32,f32),      // main text
     pub sub: (f32,f32,f32),      // small labels
-    pub good: (f32,f32,f32),     // bars, rings: Apple green #30D158, Windows accent, Classic = today's
+    pub good: (f32,f32,f32),     // bars, rings: card green #30D158, Windows accent, Classic = today's
     pub big: f32,                // number size, px at 100 %
-    pub big_weight: u32,         // 700 Apple, 600 Windows, today's for Classic
-    pub small: f32,              // label size, ≥ 12 for Apple/Windows
-    pub app_tile: bool,          // Apple: 40 px coloured tile with the widget's glyph at the left
+    pub big_weight: u32,         // 700 tiled, 600 Windows, today's for Classic
+    pub small: f32,              // label size, ≥ 12 for Tiled and Windows
+    pub app_tile: bool,          // Tiled: 40 px coloured tile with the widget's glyph at the left
 }
 pub fn widget_look(cfg: &Config, light: bool, accent: (f32,f32,f32)) -> WidgetLook
 ```
@@ -167,23 +167,23 @@ pub fn widget_look(cfg: &Config, light: bool, accent: (f32,f32,f32)) -> WidgetLo
 
 Per family (match the mock-up's dock row):
 - **Classic:** draws exactly as today (no code path change other than reading the same values from `look`).
-- **Apple:** coloured app tile at left (weather blue, battery green, resources teal ring, stocks green/red by change, steam dark blue, music = album art as the tile), big bold number, grey label under it, thin green bars and rings.
+- **Tiled:** coloured app tile at left (weather blue, battery green, resources teal ring, stocks green/red by change, steam dark blue, music = album art as the tile), big bold number, grey label under it, thin green bars and rings.
 - **Windows:** no app tile; Segoe Fluent glyph in `ink`; semibold number; accent bars/rings; label in `sub`.
 
-- [ ] **Step 1: Failing test** in widgets/mod.rs: `classic_widget_widths_are_unchanged` — draw each widget offscreen with the Classic look and assert its `Drawn.w` equals today's (record today's widths first, as literals). And `apple_widgets_leave_room_for_the_tile`: Apple `Drawn.w` ≥ Classic + 40·s.
+- [ ] **Step 1: Failing test** in widgets/mod.rs: `classic_widget_widths_are_unchanged` — draw each widget offscreen with the Classic look and assert its `Drawn.w` equals today's (record today's widths first, as literals). And `apple_widgets_leave_room_for_the_tile`: tiled `Drawn.w` ≥ Classic + 40·s.
 - [ ] **Step 2: Run** `cargo test widgets::` — Expected: second test FAILS.
 - [ ] **Step 3: Implement** helpers, then each widget.
 - [ ] **Step 4: Run** `cargo test` — Expected: all pass.
 - [ ] **Step 5: Visual check:** with config backed up (dock stopped), for each of the five styles set it, start the dock in test mode, run `dockshot.ps1`, compare against the mock-up's dock row; restart in normal mode; restore config and compare hashes.
-- [ ] **Step 6: Commit** `"Look styles: widgets in Apple and Windows looks"`
+- [ ] **Step 6: Commit** `"Look styles: widgets in Tiled and Windows looks"`
 
 ### Task 5: Clock/status area, name label, running marks
 
 **Files:**
 - Modify: `src/gfx.rs` `draw_status` (~:1213), `draw_label` (~:823), `StatusLook` (set at dock.rs ~:3961), dock.rs indicator drawing (~:548-615)
 
-- **Clock, Apple:** time 15 px bold `ink`, date 12 px `sub` under it. **Windows:** time and date both 12 px regular, right-aligned, as the Windows taskbar. **Classic:** today.
-- **Name label, Windows:** small rectangle, 4 px corners, acrylic-grey (dark #2C2C2C / light #F9F9F9) with 1 px edge, 12 px text. **Apple / Classic:** today's dark pill (light mode: white pill, dark text). Liquid Glass keeps today's glass drop.
+- **Clock, Tiled:** time 15 px bold `ink`, date 12 px `sub` under it. **Windows:** time and date both 12 px regular, right-aligned, as the Windows taskbar. **Classic:** today.
+- **Name label, Windows:** small rectangle, 4 px corners, acrylic-grey (dark #2C2C2C / light #F9F9F9) with 1 px edge, 12 px text. **Tiled / Classic:** today's dark pill (light mode: white pill, dark text). Liquid Glass keeps today's glass drop.
 - **Running marks, Windows:** `line` mark, 3·s high, 16·s wide, in the accent. (Spec's "longer for the app in front" needs foreground tracking the dock doesn't have; *Ruling: left out of stage 1*.)
 
 - [ ] **Step 1: Failing tests:** `StatusLook` built for Classic equals today's (compare fields); `apple_clock_date_is_grey_and_12px`.
@@ -198,7 +198,7 @@ Per family (match the mock-up's dock row):
 - Modify: `src/settings.rs` (Look page, page 0; `get_choice`, `set_choice` ~:1388, search entries)
 
 - New **Style** card at the top of the Look page: row `style`, `Choice` of the four STYLES plus "Custom" (always listed). `get_choice("style")` = `look::current_style(&cfg)`. Choosing a style calls `look::apply_style`; choosing Custom changes nothing. Card summary shows the style's name.
-- New row `widget_look` ("Widget look": Classic / Apple / Windows) in the Look page's existing card for the dock background and outline.
+- New row `widget_look` ("Widget look": Classic / Tiled / Windows) in the Look page's existing card for the dock background and outline.
 - Light/dark and Transparency: no new rows (they follow Windows).
 
 - [ ] **Step 1: Failing test** (settings.rs tests): `choosing_custom_changes_nothing` and `the_style_row_reads_custom_for_todays_defaults`, through the same `get_choice`/`set_choice` the UI uses (construct the settings state the way existing settings tests do).

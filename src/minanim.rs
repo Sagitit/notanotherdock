@@ -1,4 +1,4 @@
-//! The "magic lamp" minimize effect (as in Compiz and macOS's genie): a minimizing window
+//! The "magic lamp" minimize effect: a minimizing window
 //! narrows into a funnel and pours into its app's dock icon; restoring plays it backwards.
 //!
 //! How: the dock keeps a recent picture of the window, cuts it into thin horizontal strips the
