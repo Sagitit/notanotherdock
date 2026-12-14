@@ -233,13 +233,14 @@ fn create(engine: &Rc<Engine>) -> Option<Overflow> {
         let brush = c.CreateSurfaceBrushWithSurface(&surface).ok()?;
         let _ = brush.SetStretch(CompositionStretch::None);
         let _ = brush.SetHorizontalAlignmentRatio(0.0);
-        let _ = brush.SetVerticalAlignmentRatio(0.0);
+        let _ = brush.SetVerticalAlignmentRatio(1.0);
         let sprite = c.CreateSpriteVisual().ok()?;
         let _ = sprite.SetBrush(&brush);
         let _ = sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0));
         panel.Children().ok()?.InsertAtTop(&sprite).ok()?;
         gfx.root.Children().ok()?.InsertAtTop(&panel).ok()?;
-        let stage = crate::morph::Stage::new(&c).ok()?;
+        let mut stage = crate::morph::Stage::new(&c).ok()?;
+        stage.rise=true;
         let dwrite = gfx.dwrite();
         Some(Overflow {
             hwnd,
@@ -309,8 +310,9 @@ impl Overflow {
     /// The icons changed while open: still growing, it grows on to the new size from where it
     /// is; otherwise it's put there.
     fn reshape(&mut self) {
-        let moved = self.layout();
-        if self.stage.moving() && !moved {
+        let opening = self.stage.moving();
+        self.layout();
+        if opening {
             self.stage.grow(self.hwnd, &self.gfx.compositor, &self.glass(), true);
         } else {
             self.stage.rest(&self.glass());

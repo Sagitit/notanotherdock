@@ -1,0 +1,260 @@
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_solo_release_opens() {
+        let mut tap = Tap::default();
+        for win in [91, 92] {
+            assert!(!tap.event(win, true, false));
+            assert!(!tap.event(win, true, false));
+            assert!(tap.event(win, false, false));
+            for k in [69, 68, 82, 76, 16, 32] {
+                assert!(!tap.event(win, true, false));
+                assert!(!tap.event(k, true, false));
+                assert!(!tap.event(k, false, false));
+                assert!(!tap.event(win, false, false));
+            }
+            assert!(!tap.event(win, true, true));
+            assert!(!tap.event(win, false, false));
+        }
+    }
+    #[test]
+    fn rank_unique_exact_first() {
+        let input = ["Notebook", "Note", "Note", "Notepad"].map(|n| Item::new(n, n, "App", ""));
+        assert_eq!(
+            rank(&input, "note", 2).iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
+            ["Note", "Notebook"]
+        );
+        assert!(rank(&input, "   ", 6).is_empty());
+    }
+    #[test]
+    fn index_terms_are_literal() {
+        assert!(sql("'***", true, true).is_none());
+        let q = sql("a'b مرحبا", true, false).unwrap();
+        assert!(!q.contains("a'b") && q.contains("مرحبا") && !q.contains("Search.Contents"));
+        assert!(!sql("test", false, true).unwrap().contains("CONTAINS(System.FileName"));
+    }
+}
+
+pub const SHORTCUTS: &[(&str, &str)] = &[
+    ("off", "Off"),
+    ("win", "Win"),
+    ("alt_space", "Alt + Space"),
+    ("ctrl_space", "Ctrl + Space"),
+    ("ctrl_alt_space", "Ctrl + Alt + Space"),
+];
+
+#[derive(Default)]
+struct Tap {
+    held: Option<u32>,
+    chord: bool,
+}
+impl Tap {
+    fn event(&mut self, key: u32, down: bool, modified: bool) -> bool {
+        if matches!(key, 91 | 92) && down && self.held.is_none() {
+            self.held = Some(key);
+            self.chord = modified;
+        } else if self.held == Some(key) {
+            if !down {
+                self.held = None;
+                return !self.chord;
+            }
+        } else if self.held.is_some() {
+            self.chord = true;
+        }
+        false
+    }
+}
+#[derive(Clone)]
+struct Item {
+    name: String,
+    target: String,
+    kind: &'static str,
+    terms: String,
+}
+impl Item {
+    fn new(name: &str, target: &str, kind: &'static str, aliases: &str) -> Self {
+        Self {
+            name: name.into(),
+            target: target.into(),
+            kind,
+            terms: format!("{name} {aliases}").to_lowercase(),
+        }
+    }
+}
+fn rank(items: &[Item], q: &str, limit: usize) -> Vec<Item> {
+    let q = q.trim().to_lowercase();
+    if q.is_empty() {
+        return vec![];
+    }
+    let mut hits = Vec::new();
+    for item in items {
+        let file = matches!(item.kind, "File" | "Folder");
+        if !file && !q.split_whitespace().all(|w| item.terms.contains(w)) {
+            continue;
+        }
+        let name = item.name.to_lowercase();
+        let score = if name == q {
+            0
+        } else if name.starts_with(&q) {
+            1
+        } else if name.contains(&q) {
+            2
+        } else {
+            3
+        };
+        hits.push((score, file, item));
+    }
+    // Stable order keeps Windows Search relevance for equally ranked files.
+    hits.sort_by_key(|(score, file, _)| (*file, *score));
+    let mut seen = std::collections::HashSet::new();
+    hits.into_iter()
+        .filter(|(_, _, i)| seen.insert(i.target.to_lowercase()))
+        .take(limit)
+        .map(|(_, _, i)| i.clone())
+        .collect()
+}
+fn sql(q: &str, names: bool, contents: bool) -> Option<String> {
+    let words = q
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .take(6)
+        .map(|s| format!("\"{s}*\""))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    if words.is_empty() {
+        return None;
+    }
+    let mut parts = vec![];
+    if names {
+        parts.push(format!("CONTAINS(System.FileName, '{words}')"))
+    }
+    if contents {
+        parts.push(format!("CONTAINS(System.Search.Contents, '{words}')"))
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "SELECT TOP 40 System.ItemNameDisplay, System.ItemPathDisplay, System.FileAttributes FROM SystemIndex WHERE SCOPE='file:' AND ({}) ORDER BY System.Search.Rank DESC",
+        parts.join(" OR ")
+    ))
+}
+
+mod actions;
+pub(crate) mod addons;
+mod providers;
+#[test]
+#[ignore = "Requires an interactive Windows profile with indexing enabled"]
+fn local_providers() {
+    providers::com(|| {
+        let apps = providers::apps().unwrap();
+        assert!(apps.len() > 5);
+        let files = providers::files(&sql("windows", true, true).unwrap()).unwrap();
+        println!("{} apps, {} index hits", apps.len(), files.len());
+        assert!(!files.is_empty());
+        for (names, contents) in [(true, false), (false, true)] {
+            providers::files(&sql("windows", names, contents).unwrap()).unwrap();
+        }
+    });
+}
+
+mod panel;
+pub(crate) use panel::{dismiss, replaced};
+mod shortcut;
+pub use shortcut::{ID, TOGGLE, configure};
+
+pub fn toggle() {
+    panel::toggle()
+}
+
+#[test]
+fn nearest_result_stays_at_bottom() {
+    assert_eq!(panel::row_at(48., 3), Some(0));
+    assert_eq!(panel::row_at(49., 3), Some(1));
+    assert_eq!(panel::row_at(0., 3), None);
+    assert_eq!(panel::row_at(145., 3), None);
+}
+
+#[test]
+fn named_apps_and_settings_beat_exact_files() {
+    let mut items = providers::settings();
+    items.push(Item::new("Epic Games Launcher", "epic", "App", ""));
+    items.push(Item::new("Epic Games", "file", "File", ""));
+    items.push(Item::new("Wifi", "file2", "File", ""));
+    assert_eq!(rank(&items, "epic games", 1)[0].target, "epic");
+    assert_eq!(rank(&items, "wifi", 1)[0].target, "ms-settings:network-wifi");
+}
+#[test]
+#[ignore = "Local Windows catalog and media checks"]
+fn installed_sources() {
+    providers::com(|| {
+        let now = std::time::Instant::now();
+        let apps = providers::reload();
+        println!("Catalog {:?} entries {}", now.elapsed(), apps.len());
+        let start = std::time::Instant::now();
+        let (mut entries, fresh) = providers::cached().unwrap();
+        assert!(fresh);
+        entries.extend(providers::settings());
+        let hit = rank(&entries, "epic games launcher", 5);
+        println!("Cached catalog and first ranking {:?}", start.elapsed());
+        assert_eq!(hit[0].kind, "App");
+        println!(
+            "Epic actions {:?}",
+            actions::list(&hit[0], &crate::config::Config::default())
+                .iter()
+                .map(|i| i.target.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert!(crate::apps::load_icon(&hit[0].target, 40).is_some());
+        let mut files = providers::files(&sql("wifi", true, true).unwrap()).unwrap();
+        entries.append(&mut files);
+        assert_eq!(rank(&entries, "wifi", 5)[0].target, "ms-settings:network-wifi");
+    });
+}
+pub fn warm() {
+    std::thread::spawn(|| {
+        providers::com(|| {
+            providers::reload();
+        })
+    });
+}
+#[cfg(test)]
+pub(crate) fn refresh_catalog() {
+    providers::reload();
+}
+
+pub(crate) fn catalog_id(name: &str) -> Option<String> {
+    let (apps, _) = providers::cached()?;
+    let mut hits = apps.iter().filter(|i| i.name.eq_ignore_ascii_case(name));
+    let entry = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    Some(entry.target.strip_prefix(crate::apps::APPS_FOLDER)?.into())
+}
+
+#[cfg(test)]
+mod revisions {
+    use super::*;
+    #[test]
+    fn local_math_and_units() {
+        assert_eq!(addons::calculate("2+3*4").as_deref(), Some("14"));
+        assert_eq!(addons::calculate("=(2+3)*-4").as_deref(), Some("-20"));
+        assert_eq!(addons::calculate("20 / 0"), None);
+        assert_eq!(addons::calculate("123"), None);
+        assert_eq!(addons::convert("2 km to m").as_deref(), Some("2000 m"));
+        assert_eq!(addons::convert("12 kg to m"), None);
+    }
+    #[test]
+    fn settings_that_do_not_rebuild() {
+        let base = crate::config::Config::default();
+        let mut next = base.clone();
+        next.search_limit = 12;
+        next.popup_speed = 175.;
+        next.now_playing_bar = false;
+        assert!(!base.needs_rebuild(&next));
+        next.icon_size += 1.;
+        assert!(base.needs_rebuild(&next));
+    }
+}

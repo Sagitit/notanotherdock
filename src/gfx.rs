@@ -495,7 +495,7 @@ fn icon_bitmap_properties(bitmap_options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PR
     }
 }
 
-fn draw_icon_image(ctx: &ID2D1DeviceContext, pixels: &[u8], w: u32, h: u32, (x, y): (f32, f32), px: f32) -> Result<()> {
+pub(crate) fn draw_icon_image(ctx: &ID2D1DeviceContext, pixels: &[u8], w: u32, h: u32, (x, y): (f32, f32), px: f32) -> Result<()> {
     unsafe {
         let bitmap = ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pixels.as_ptr().cast()), w * 4, &icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE))?;
         let scale = px / w.max(h) as f32;
@@ -1034,7 +1034,6 @@ pub struct StatusLook<'a> {
     pub hover: Option<usize>,
     /// The zone whose panel is open (the clock or the system icons): it stays lit.
     pub lit: Option<usize>,
-    pub pressed: Option<usize>,
     /// Light glass: draw dark instead of white.
     pub ink: bool,
 }
@@ -1065,6 +1064,7 @@ pub struct MusicLook<'a> {
     pub app_icon: Option<&'a (Vec<u8>, u32, u32)>,
     /// The buttons, and which of them work: previous, play/pause, next.
     pub controls: bool,
+    pub volume: Option<f32>,
     pub enabled: [bool; 3],
     /// The track of the bar showing how far through the song it is (its fill is the dock's,
     /// so it moves without drawing this again).
@@ -1093,6 +1093,7 @@ pub struct MusicPlace {
     mid: f32,
     /// The bar's track: left, top, right, bottom.
     pub bar: Option<[f32; 4]>,
+    pub volume_bar: Option<[f32; 4]>,
 }
 
 impl Gfx {
@@ -1140,7 +1141,11 @@ impl Gfx {
             Some(b) => ((if a > 0.0 { art_top } else { (h / 2.0 - 18.0 * s).round() }) + b[1] - 2.0 * s) / 2.0,
             None => h / 2.0,
         };
-        MusicPlace { w, min, zones, art: [pad + 4.0 * s, art_top, a], text: [tx, song_right - 6.0 * s], mid, bar }
+        let volume_bar = look.volume.filter(|_|look.controls).map(|_|{
+            let bottom = bar.map_or_else(||(h/2.0+18.0*s).round(), |b|b[3]);
+            [zones[1][0]+7.0*s, bottom-3.0*s, zones[3][1]-7.0*s, bottom]
+        });
+        MusicPlace { w, min, zones, volume_bar, art: [pad + 4.0 * s, art_top, a], text: [tx, song_right - 6.0 * s], mid, bar }
     }
 
     pub fn draw_music(&self, surface: &CompositionDrawingSurface, look: &MusicLook, h: f32, s: f32) -> Result<MusicPlace> {
@@ -1160,7 +1165,7 @@ impl Gfx {
                 let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a }, None);
                 let mid = oy + place.mid;
                 // The buttons sit in the middle, top to bottom.
-                let bmid = oy + h / 2.0;
+                let bmid = oy + h / 2.0 - if place.volume_bar.is_some() { 4.0*s } else { 0.0 };
                 // Hover: a soft pill behind the song, a circle behind a button.
                 let works = |i: usize| i == 0 || look.enabled[i - 1];
                 if let Some(i) = look.hover.filter(|&i| works(i)) {
@@ -1306,6 +1311,16 @@ impl Gfx {
                         }
                     }
                 }
+                if let (Some(b), Some(level)) = (place.volume_bar, look.volume) {
+                    let r = (b[3]-b[1])*0.5;
+                    let rect = D2D_RECT_F { left:ox+b[0], top:oy+b[1], right:ox+b[2], bottom:oy+b[3] };
+                    let end=rect.left+(rect.right-rect.left)*level;
+                    ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX:r, radiusY:r }, &brush(0.22)?);
+                    if level>0.0 {
+                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect:D2D_RECT_F{right:end,..rect}, radiusX:r, radiusY:r }, &brush(0.92)?);
+                    }
+                    ctx.FillEllipse(&D2D1_ELLIPSE{point:D2D_POINT_2F{x:end,y:rect.top+r},radiusX:3.6*s,radiusY:3.6*s},&brush(1.0)?);
+                }
                 // The bar's track (the dock draws how far along it is on top).
                 if let Some(b) = place.bar {
                     let r = (b[3] - b[1]) / 2.0;
@@ -1384,17 +1399,6 @@ impl Gfx {
                             radiusY: 6.0 * s,
                         },
                         &brush(0.08)?,
-                    );
-                }
-                if let Some(z) = look.hover.and_then(|i| zones.get(i)) {
-                    let a = if look.pressed == look.hover { 0.045 } else { 0.08 };
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: ox + z[0] + 1.0 * s, top: oy + pill_top, right: ox + z[1] - 1.0 * s, bottom: oy + pill_top + pill_h },
-                            radiusX: 6.0 * s,
-                            radiusY: 6.0 * s,
-                        },
-                        &brush(a)?,
                     );
                 }
                 let white = brush(0.96)?;

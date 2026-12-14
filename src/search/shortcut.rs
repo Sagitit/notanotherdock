@@ -1,0 +1,104 @@
+use std::cell::RefCell;
+use windows::{
+    Win32::{
+        Foundation::*,
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+    core::*,
+};
+pub const ID: i32 = 0x5343;
+pub const TOGGLE: u32 = WM_APP + 116;
+thread_local! {
+    static ACTIVE:RefCell<(String,u32)>=RefCell::new(("off".into(),0));
+    static TAP:RefCell<super::Tap>=RefCell::default();
+}
+
+pub fn configure(hwnd: HWND, key: &str) {
+    let failed = ACTIVE.with_borrow_mut(|(active, thread)| unsafe {
+        if active == key {
+            return false;
+        }
+        if *thread != 0 {
+            let _ = PostThreadMessageW(*thread, WM_QUIT, WPARAM(0), LPARAM(0));
+            *thread = 0;
+        } else if active != "off" {
+            let _ = UnregisterHotKey(hwnd, ID);
+        }
+        *active = key.into();
+        let mods = match key {
+            "win" => {
+                // A busy graphics or settings thread must never delay keyboard input.
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let Ok(module) = GetModuleHandleW(None) else { return };
+                    let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), HINSTANCE(module.0), 0) else {
+                        return;
+                    };
+                    let mut msg = MSG::default();
+                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                    if tx.send(GetCurrentThreadId()).is_ok() {
+                        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                    let _ = UnhookWindowsHookEx(hook);
+                });
+                *thread = rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap_or_default();
+                return *thread == 0;
+            }
+            "alt_space" => MOD_ALT,
+            "ctrl_space" => MOD_CONTROL,
+            "ctrl_alt_space" => MOD_CONTROL | MOD_ALT,
+            _ => return false,
+        };
+        RegisterHotKey(hwnd, ID, mods | MOD_NOREPEAT, VK_SPACE.0 as u32).is_err()
+    });
+    if failed {
+        unsafe {
+            MessageBoxW(
+                hwnd,
+                w!("This shortcut is unavailable. Choose another in Settings > Search."),
+                w!("Dock search"),
+                MB_OK | MB_ICONWARNING,
+            );
+        }
+    }
+}
+
+unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if code == HC_ACTION as i32 {
+            let event = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+            let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let win = matches!(event.vkCode, 91 | 92);
+            if !event.flags.contains(LLKHF_INJECTED) {
+                let modified = win && down && [VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|v| GetAsyncKeyState(v.0 as i32) < 0);
+                if TAP.with_borrow_mut(|tap| tap.event(event.vkCode, down, modified)) {
+                    // The original Win down goes through so every chord is native. For a
+                    // tap, precede its release with an unassigned virtual key to mask Start.
+                    let key = |vk, flags| INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VIRTUAL_KEY(vk),
+                                dwFlags: flags,
+                                ..Default::default()
+                            },
+                        },
+                    };
+                    let sequence = [
+                        key(0xe8, KEYBD_EVENT_FLAGS(0)),
+                        key(0xe8, KEYEVENTF_KEYUP),
+                        key(event.vkCode as u16, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+                    ];
+                    if SendInput(&sequence, size_of::<INPUT>() as i32) == 3 {
+                        let _ = PostMessageW(crate::controller(), TOGGLE, WPARAM(0), LPARAM(0));
+                        return LRESULT(1);
+                    }
+                }
+            }
+        }
+        CallNextHookEx(None, code, wp, lp)
+    }
+}

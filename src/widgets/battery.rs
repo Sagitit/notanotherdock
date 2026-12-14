@@ -317,7 +317,8 @@ impl Widget for BatteryWidget {
         let natural = if message.is_some() { 2.0 * pad + msg_w } else { 2.0 * pad + widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32 };
         let min = if message.is_some() { natural.ceil() } else { (2.0 * pad + widths.iter().cloned().fold(0.0, f32::max)).ceil() };
         let max = (520.0 * s).max(min);
-        let w = ctx.width.unwrap_or(natural).clamp(min, max).round();
+        let keep = super::pages::room_for(&widths, ctx.preferred_form.unwrap_or(0) as usize, pad, gap);
+        let w = ctx.width.unwrap_or(natural).max(keep).clamp(min, max).round();
         // As many devices as fit (from wherever the mouse wheel moved them on to).
         let all = super::pages::shown(&widths, 0, w - 2.0 * pad, gap).len() == widths.len();
         if all {

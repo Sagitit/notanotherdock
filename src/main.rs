@@ -42,6 +42,7 @@ mod morph;
 mod motion;
 mod power;
 mod trayicon;
+mod search;
 mod settings;
 mod filedrop;
 mod folders;
@@ -203,6 +204,17 @@ fn lparam_point(lp: LPARAM) -> (f32, f32) {
 
 /// Messages for a dock window: mouse input and that dock's own timers.
 extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // Only the side islands receive mouse events while search owns the app strip.
+    if search::replaced(hwnd) {
+        match msg {
+            WM_MOUSEACTIVATE => {
+                search::dismiss();
+                return LRESULT(MA_NOACTIVATE as isize);
+            }
+            WM_MOUSEMOVE => return LRESULT(0),
+            _ => {}
+        }
+    }
     let handled = match msg {
         WM_MOUSEMOVE => {
             let (x, y) = lparam_point(lp);
@@ -421,6 +433,10 @@ extern "system" fn lamp_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
 /// Messages for the hidden controller window: things that concern every dock.
 extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        search::TOGGLE | WM_HOTKEY if msg == search::TOGGLE || wp.0 == search::ID as usize => {
+            search::toggle();
+            return LRESULT(0);
+        }
         WM_TIMER => {
             let id = wp.0;
             unsafe {
@@ -458,6 +474,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 },
                 TIMER_CONFIG => {
                     let cfg = config::Config::load().0;
+                    search::configure(hwnd, &cfg.search_shortcut);
                     if cfg.status_area {
                         tray::start(hwnd, WM_APP_TRAY);
                     } else {
@@ -1126,6 +1143,8 @@ fn main() {
         }
         // The apps' jump lists, read ahead in the background for the dock's menus.
         jumplist::warm();
+        search::warm(); // Shared by search and shell jump-list identity resolution.
+        search::configure(ctl, &cfg.search_shortcut);
         // Not Another Dock's own tray icon: click it for Settings.
         trayicon::add(ctl, WM_APP_OWN_TRAY);
         if !config::config_dir().join("tray-icon-placed").exists() {
@@ -1178,6 +1197,7 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        search::configure(ctl, "off");
         trayicon::remove(ctl);
         DOCKS.with(|d| d.borrow_mut().clear());
         tray::stop();

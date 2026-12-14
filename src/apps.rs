@@ -262,7 +262,7 @@ mod tests {
 
 }
 
-fn window_aumid(hwnd: HWND) -> Option<String> {
+pub(crate) fn window_aumid(hwnd: HWND) -> Option<String> {
     unsafe {
         let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
         let v = store.GetValue(&PKEY_APP_USER_MODEL_ID).ok()?;
@@ -490,7 +490,12 @@ pub fn focus_app(id: &str) -> bool {
     });
     match found {
         Some(w) => {
-            activate(w.hwnd);
+            if unsafe { GetForegroundWindow()==w.hwnd } {
+                if let Some(engine)=crate::ENGINE.with_borrow(Clone::clone){
+                    crate::snapshot_before_minimize(w.hwnd);
+                    minimize(&engine,w.hwnd);
+                } else {unsafe{let _=ShowWindow(w.hwnd,SW_MINIMIZE);}}
+            } else { activate(w.hwnd); }
             true
         }
         None => false,

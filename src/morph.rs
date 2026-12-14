@@ -24,6 +24,18 @@ pub fn open_ms() -> u32 {
     if crate::motion::reduced() { 160 } else { (open_spring().1 * pace()).round().max(1.0) as u32 }
 }
 
+pub fn fade_search(c:&Compositor, layer:&ContainerVisual, alpha:f32)->Result<()> {
+    let a=c.CreateScalarKeyFrameAnimation()?;
+    a.InsertExpressionKeyFrame(0.,&HSTRING::from("this.StartingValue"))?;
+    a.InsertKeyFrameWithEasingFunction(1.,alpha,&c.CreateCubicBezierEasingFunction(v2(0.4,0.),v2(0.6,1.))?)?;
+    a.SetDuration(ms(search_ms()))?;
+    layer.StartAnimation(&HSTRING::from("Opacity"),&a)
+}
+
+pub fn search_ms()->u32 {
+    if crate::motion::reduced(){150}else{crate::motion::ms(310,crate::motion::Kind::Popup)}
+}
+
 pub fn close_ms() -> u32 {
     if crate::motion::reduced() { 130 } else { crate::motion::ms(220, crate::motion::Kind::Popup) }
 }
@@ -37,7 +49,7 @@ fn pace() -> f32 {
 /// once (points along it, and how long it takes at normal speed).
 fn open_spring() -> &'static (Vec<(f32, f32)>, f32) {
     static S: std::sync::OnceLock<(Vec<(f32, f32)>, f32)> = std::sync::OnceLock::new();
-    S.get_or_init(|| spring(0.74, 330.0))
+    S.get_or_init(|| spring(0.82, 370.0))
 }
 
 /// When the glass is fully there, and when the contents start and finish fading in, opening
@@ -122,6 +134,9 @@ fn inside(r: RECT, x: i32, y: i32) -> bool {
 
 /// Where a pop-up's window and panel are, and its grow and shrink.
 pub struct Stage {
+    pub dock_search: bool,
+    pub rise:bool,
+    search_return:CubicBezierEasingFunction,
     /// The window on screen.
     frame: RECT,
     /// The panel on screen, open.
@@ -147,6 +162,9 @@ pub struct Stage {
 impl Stage {
     pub fn new(c: &Compositor) -> Result<Stage> {
         Ok(Stage {
+            dock_search: false,
+            rise:false,
+            search_return:c.CreateCubicBezierEasingFunction(v2(0.7,0.),v2(0.8,0.1))?,
             frame: RECT::default(),
             panel: RECT::default(),
             from: RECT::default(),
@@ -272,11 +290,26 @@ impl Stage {
             let _ = KillTimer(hwnd, TIMER_START);
         }
         if self.waiting.replace(false) {
+            // Synchronize with a presented frame after idle, before sampling animation time.
+            unsafe { let _ = windows::Win32::Graphics::Dwm::DwmFlush(); }
             self.grow(hwnd, c, g, true);
         }
     }
 
     /// Opened: only the panel is left in the window (the rest would only block the mouse).
+    pub fn dock_field(&self,hwnd:HWND,c:&Compositor,g:&Glass,open:bool){
+        unsafe{let _=KillTimer(hwnd,TIMER_START);let _=KillTimer(hwnd,TIMER_SETTLE);}
+        self.waiting.set(false);
+        self.opened.set(open.then(Instant::now));
+        if open{
+            self.rest(g);
+            let _=g.panel.SetOpacity(0.);
+            self.clip_to(hwnd,self.panel);
+        }
+        let alpha=if open{1.}else{0.};
+        if fade_search(c,g.panel,alpha).is_err(){let _=g.panel.SetOpacity(alpha);}
+    }
+
     pub fn settle(&self, hwnd: HWND) {
         unsafe {
             let _ = KillTimer(hwnd, TIMER_SETTLE);
@@ -309,16 +342,20 @@ impl Stage {
     /// The open panel changes size: the glass slides from `old` (on screen) to where the panel
     /// is now, over `dur` ms, on the compositor. Its contents' picture rides on its top.
     pub fn slide(&self, c: &Compositor, g: &Glass, old: RECT, dur: u32) {
-        self.rest(g);
+        if !self.dock_search { self.rest(g); }
         let (from, to) = (self.local(old), self.local(self.panel));
+        if !self.dock_search {
         let _ = g.panel.SetOffset(v3(from.left as f32, from.top as f32, 0.0));
         let _ = g.panel.SetSize(v2((from.right - from.left) as f32, (from.bottom - from.top) as f32));
+        }
         let run = || -> Result<()> {
             let a = c.CreateVector3KeyFrameAnimation()?;
+            a.InsertExpressionKeyFrame(0., &HSTRING::from("this.StartingValue"))?;
             a.InsertKeyFrameWithEasingFunction(1.0, v3(to.left as f32, to.top as f32, 0.0), &self.slide_ease)?;
             a.SetDuration(ms(dur))?;
             g.panel.StartAnimation(&HSTRING::from("Offset"), &a)?;
             let a = c.CreateVector2KeyFrameAnimation()?;
+            a.InsertExpressionKeyFrame(0., &HSTRING::from("this.StartingValue"))?;
             a.InsertKeyFrameWithEasingFunction(1.0, v2((to.right - to.left) as f32, (to.bottom - to.top) as f32), &self.slide_ease)?;
             a.SetDuration(ms(dur))?;
             g.panel.StartAnimation(&HSTRING::from("Size"), &a)?;
@@ -340,7 +377,8 @@ impl Stage {
         let pos =|r: RECT| v3(r.left as f32, r.top as f32, 0.0);
         let size = |r: RECT| v2((r.right - r.left) as f32, (r.bottom - r.top) as f32);
         // The contents' shift that keeps them where they'll be when open.
-        let shift = v2((to.left - from.left) as f32, (to.top - from.top) as f32);
+        let shift = if self.rise && !still {v2(0.,(to.bottom-to.top) as f32*0.10)}
+            else {v2((to.left - from.left) as f32, if self.dock_search {0.} else {(to.top - from.top) as f32})};
         // The corners as round as the shape's (or the panel's own, if that's all that fits).
         let (fw, fh) = ((from.right - from.left) as f32, (from.bottom - from.top) as f32);
         let corner_from = if still { 1.0 } else { g.round.corner_scale(self.from_r, fw, fh) };
@@ -388,11 +426,13 @@ impl Stage {
                 let _ = KillTimer(hwnd, TIMER_SETTLE);
             }
         }
-        let (target, ease, dur) = if open { (to, &self.open_ease, open_ms()) } else { (from, &self.close_ease, close_ms()) };
+        let (target, ease, dur) = if self.dock_search {
+            (if open { to } else { from }, if open{&self.slide_ease}else{&self.search_return},search_ms())
+        } else if open { (to, &self.open_ease, open_ms()) } else { (from, &self.close_ease, close_ms()) };
         let start = HSTRING::from("this.StartingValue");
         // Opening (moving): on a real spring, from wherever it is now (opened again while
         // closing, it turns round with no jump). `at(t)`: how far along, `t` from 0 to 1.
-        let springy = open && !still;
+        let springy = open && !still && !self.dock_search;
         let (frames, total) = open_spring();
         let run = || -> Result<()> {
             let linear = c.CreateLinearEasingFunction()?;
@@ -452,7 +492,10 @@ impl Stage {
             let a = c.CreateScalarKeyFrameAnimation()?;
             a.InsertExpressionKeyFrame(0.0, &start)?;
             // (Not moving, it fades the whole time instead.)
-            if open {
+            if self.dock_search {
+                if open {a.InsertKeyFrame(0.62,1.)?;}
+                else {a.InsertExpressionKeyFrame(0.38,&start)?;a.InsertKeyFrame(1.,0.)?;}
+            } else if open {
                 a.InsertKeyFrame(if still { 1.0 } else { (GLASS_IN_MS / total).min(1.0) }, 1.0)?;
             } else {
                 if !still {
@@ -465,7 +508,10 @@ impl Stage {
             // The contents come in once there's room for them, and go first when closing.
             let a = c.CreateScalarKeyFrameAnimation()?;
             a.InsertExpressionKeyFrame(0.0, &start)?;
-            if springy {
+            if self.dock_search {
+                if open {a.InsertExpressionKeyFrame(0.18,&start)?;a.InsertKeyFrame(0.83,1.)?;}
+                else {a.InsertExpressionKeyFrame(0.17,&start)?;a.InsertKeyFrame(0.82,0.)?;}
+            } else if springy {
                 a.InsertExpressionKeyFrame((CONTENT_IN_MS.0 / total).min(0.9), &start)?;
                 a.InsertKeyFrame((CONTENT_IN_MS.1 / total).min(1.0), 1.0)?;
             } else if open {

@@ -93,7 +93,7 @@ thread_local! {
 }
 
 /// The sound was just changed here: the next reading must look again, not reuse the last one.
-fn forget() {
+pub(crate) fn forget() {
     LAST.with(|l| *l.borrow_mut() = None);
 }
 

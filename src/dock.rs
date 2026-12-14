@@ -215,6 +215,10 @@ pub struct Dock {
     pub hwnd: HWND,
     cfg: Config,
     cfg_text: String,
+    search_bar: Option<(i32,i32)>,
+    search_whole:bool,
+    scene:Option<ContainerVisual>,
+    app_layer:Option<ContainerVisual>,
     gfx: Gfx,
     scale: f32,
     win_w: f32,
@@ -347,6 +351,7 @@ impl Dock {
             gfx,
             scale: 1.0,
             win_w: 0.0,
+            search_bar:None,search_whole:false,scene:None,app_layer:None,
             monitor: RECT::default(),
             anims: None,
             label_anims: None,
@@ -626,6 +631,15 @@ impl Dock {
         root.SetOffset(v3(0.0, 0.0, 0.0))?;
         root.SetImplicitAnimations(&anims)?;
         root.Children()?.InsertAtTop(&plate)?;
+        let scene=c.CreateContainerVisual()?;
+        let apps=c.CreateContainerVisual()?;
+        root.Children()?.InsertAtTop(&scene)?;
+        scene.Children()?.InsertAtTop(&apps)?;
+        if self.search_bar.is_some(){
+            if self.search_whole{scene.SetOpacity(0.)?}else{apps.SetOpacity(0.)?}
+        }
+        self.scene=Some(scene.clone());
+        self.app_layer=Some(apps.clone());
 
         let sep = c.CreateSpriteVisual()?;
         let sep_col = if self.cfg.glass().light { (0, 0, 0, 56) } else { (border_col.0, border_col.1, border_col.2, border_col.3.max(60)) };
@@ -636,7 +650,7 @@ impl Dock {
         let sep_y = (m.win_h - m.plate_h / 2.0 - sep_size.Y / 2.0).round();
         bind(&c, &sep, "Offset", &format!("Vector3(g.SR + g.H * g.SC - {}, {sep_y}, 0)", sep_size.X / 2.0), &[("g", &g)])?;
         sep.SetImplicitAnimations(&anims)?;
-        root.Children()?.InsertAtTop(&sep)?;
+        apps.Children()?.InsertAtTop(&sep)?;
         // The same line before the Recycle Bin.
         let sep2 = c.CreateSpriteVisual()?;
         sep2.SetBrush(&c.CreateColorBrushWithColor(color(sep_col))?)?;
@@ -644,7 +658,7 @@ impl Dock {
         sep2.SetOpacity(0.0)?;
         bind(&c, &sep2, "Offset", &format!("Vector3(g.SR2 + g.H * g.SC2 - {}, {sep_y}, 0)", sep_size.X / 2.0), &[("g", &g)])?;
         sep2.SetImplicitAnimations(&anims)?;
-        root.Children()?.InsertAtTop(&sep2)?;
+        apps.Children()?.InsertAtTop(&sep2)?;
         self.bin_separator = Some(sep2);
 
         let label_surface = self.gfx.new_surface(1.0, 1.0)?;
@@ -661,9 +675,9 @@ impl Dock {
                 ex.SetReferenceParameter(&HSTRING::from("l"), &label)?;
                 drop.StartAnimation(&HSTRING::from(prop), &ex)?;
             }
-            root.Children()?.InsertAtTop(&drop)?;
+            scene.Children()?.InsertAtTop(&drop)?;
         }
-        root.Children()?.InsertAtTop(&label)?;
+        scene.Children()?.InsertAtTop(&label)?;
 
         self.plate = Some(plate);
         self.separator = Some(sep);
@@ -806,10 +820,9 @@ impl Dock {
             marks.push(mark);
         }
         dot.SetOpacity(0.0)?;
-        let label = self.label.clone().ok_or_else(|| Error::from(E_FAIL))?;
-        let children = self.gfx.root.Children()?;
-        children.InsertBelow(&slot, &label)?;
-        children.InsertBelow(&dot, &label)?;
+        let children=self.app_layer.as_ref().ok_or_else(||Error::from(E_FAIL))?.Children()?;
+        children.InsertAtTop(&slot)?;
+        children.InsertAtTop(&dot)?;
 
         // Position and size are formulas the compositor evaluates each frame.
         let (icon_y, dot_d, dot_y) = self.rows();
@@ -1006,7 +1019,7 @@ impl Dock {
             let _ = item.dot.SetOpacity(if item.windows.is_empty() || self.indicator_hidden() { 0.0 } else { 1.0 });
             items.push(item);
         }
-        if let Ok(children) = self.gfx.root.Children() {
+        if let Ok(children) = self.app_layer.as_ref().unwrap_or(&self.gfx.root).Children() {
             for (_, gone) in old {
                 let _ = children.Remove(&gone.slot);
                 let _ = children.Remove(&gone.dot);
@@ -1433,7 +1446,7 @@ impl Dock {
                 set(&g, "TM", l.status_left - rest.status_left.round());
             }
         }
-        let (left, right) = rest.plate_edges(joined);
+        let (left,right)=self.search_bar.filter(|_|self.search_whole).map(|(l,r)|(l as f32,r as f32)).unwrap_or_else(||rest.plate_edges(joined));
         glide_firm(&c, &g, "L", &mut self.pl, left.round(), dur);
         glide_firm(&c, &g, "R", &mut self.pr, right.round(), dur);
         if mouse.is_some() {
@@ -1469,10 +1482,10 @@ impl Dock {
             let it = &self.items[i];
             // On one line with the widgets' and clock's labels, unless the icon is magnified above it.
             let icon_top = m.win_h - m.pad - m.base * self.layout.scales[i];
-            Some((it.key.clone(), it.name.clone(), self.layout.centers[i], icon_top.min(m.win_h - m.plate_h + 4.0 * m.s)))
-        } else if let Some((i, Some(z))) = self.widget_at(self.mouse.0, self.mouse.1) {
+            Some((format!("app:{}",it.key), it.name.clone(), self.layout.centers[i], icon_top.min(m.win_h - m.plate_h + 4.0 * m.s)))
+        } else if let Some((i, Some(z))) = self.widget_at(self.mouse.0, self.mouse.1).filter(|_|self.cfg.show_widget_labels) {
             self.widget_tip(i, z).map(|(key, tip, cx)| (key, tip, cx, m.win_h - m.plate_h + 4.0 * m.s))
-        } else if let Some(z) = self.status_zone(self.mouse.0, self.mouse.1) {
+        } else if let Some(z) = self.status_zone(self.mouse.0, self.mouse.1).filter(|_|self.cfg.show_status_labels) {
             let tip = self.zone_tip(z);
             (!tip.is_empty()).then(|| (format!("status:{z}:{tip}"), tip, self.zone_center(z), m.win_h - m.plate_h + 4.0 * m.s))
         } else {
@@ -1483,14 +1496,15 @@ impl Dock {
             let _ = label.SetOpacity(0.0);
             return;
         };
-        // The clock's and tray icons' labels wait until the mouse rests there (once one is
-        // showing, moving to the next one shows its label straight away, like the taskbar's).
-        if key.starts_with("status:") {
-            let showing = self.label_for.as_ref().is_some_and(|k| k.starts_with("status:")) && label.Opacity().unwrap_or(0.0) > 0.01;
-            let delay = self.cfg.tip_delay_ms;
-            if !showing && delay > 0 {
+        // After the first label, the others in the same group appear immediately.
+        let (kind,delay)=if key.starts_with("widget:"){("widget:",self.cfg.widget_label_delay_ms)}
+            else if key.starts_with("app:"){("app:",self.cfg.app_label_delay_ms)}
+            else{("status:",self.cfg.tip_delay_ms)};
+        if delay>0 {
+            let showing=self.label_for.as_ref().is_some_and(|k|k.starts_with(kind)) && label.Opacity().unwrap_or(0.)>0.01;
+            if !showing {
                 // Waiting on the icon, not its text (a volume change mustn't restart the wait).
-                let zone = key.splitn(3, ':').take(2).collect::<Vec<_>>().join(":");
+                let zone = if kind=="app:"{key.clone()}else{key.splitn(3, ':').take(2).collect::<Vec<_>>().join(":")};
                 let waited = self.tip_wait.as_ref().filter(|(k, _)| *k == zone).map(|(_, t)| t.elapsed().as_millis() as u32);
                 match waited {
                     Some(ms) if ms + 10 >= delay => {}
@@ -1567,6 +1581,34 @@ impl Dock {
     /// The region is a plain rectangle: Windows cuts a window's region with hard, stepped edges,
     /// so a rounded one would chop the glass's smooth corners. (Only the few clear pixels in each
     /// corner take clicks they otherwise wouldn't.)
+    fn install_region(&self, region: HRGN) {
+        unsafe {
+            if SetWindowRgn(self.hwnd, region, true) == 0 { let _ = DeleteObject(HGDIOBJ(region.0)); }
+        }
+    }
+
+    // Keep the plate in place. Fade just the foreground.
+    pub(crate) fn search_visible(&mut self, bar:Option<RECT>) {
+        let opening=bar.is_some();
+        let whole=if opening{self.cfg.search_whole_dock}else{self.search_whole};
+        self.search_whole=opening && whole;
+        self.search_bar=bar.map(|r|{
+            let mut wr=RECT::default();
+            unsafe{let _=GetWindowRect(self.hwnd,&mut wr);}
+            let x=wr.left+self.rest_offset().X.round() as i32;
+            (r.left-x,r.right-x)
+        });
+        if opening{self.hide_preview();self.on_mouse_leave();self.untuck();}
+        self.apply(None);
+        let layer=if whole{&self.scene}else{&self.app_layer};
+        if let Some(layer)=layer{
+            let alpha=if opening{0.}else{1.};
+            if crate::morph::fade_search(&self.gfx.compositor,layer,alpha).is_err(){let _=layer.SetOpacity(alpha);}
+        }
+        if !opening{self.schedule_tuck();}
+        self.set_rest_region();
+    }
+
     fn set_rest_region(&self) {
         let m = self.metrics();
         let l = &self.rest;
@@ -1578,6 +1620,9 @@ impl Dock {
         let drift = self.rest_offset();
         let top = (m.win_h - m.plate_h - pad + drift.Y).max(0.0) as i32;
         let (left, right) = if self.widget_wide() { (0, self.win_w as i32) } else { ((l.outer_left - pad + drift.X).floor() as i32, (l.outer_right + pad + drift.X).ceil() as i32) };
+        let (left,right)=if let Some((x,y))=self.search_bar{
+            (left.min(x-pad as i32),right.max(y+pad as i32))
+        }else{(left,right)};
         let area = if self.tucked {
             let strip = (3.0 * m.s).round().max(2.0) as i32 + self.margin_px() as i32;
             RECT { left: l.outer_left.round() as i32, top: bottom - strip, right: l.outer_right.round() as i32, bottom }
@@ -1586,7 +1631,7 @@ impl Dock {
         };
         unsafe {
             let rgn = CreateRectRgn(area.left, area.top, area.right, area.bottom);
-            SetWindowRgn(self.hwnd, rgn, true);
+            self.install_region(rgn);
         }
     }
 
@@ -1597,7 +1642,7 @@ impl Dock {
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_AUTOHIDE);
         }
-        if !self.cfg.auto_hide || self.tucked || self.hovering || self.drag.is_some() || self.preview_visible() || crate::menu::is_open() {
+        if self.search_bar.is_some() || !self.cfg.auto_hide || self.tucked || self.hovering || self.drag.is_some() || self.preview_visible() || crate::menu::is_open() {
             return;
         }
         if self.cfg.smart_hide && !self.window_in_the_way() {
@@ -1617,7 +1662,7 @@ impl Dock {
         let _ = self.gfx.root.SetOffset(v3(rest.X, m.plate_h + self.margin_px() + 4.0 * m.s, 0.0));
         unsafe {
             // Shrink the input area to the edge strip once the slide has finished.
-            SetTimer(self.hwnd, TIMER_REGION, (self.cfg.dock_ms() as f32 * 1.6).clamp(140.0, 700.0) as u32 + 80, None);
+            SetTimer(self.hwnd, TIMER_REGION, return_ms(self.cfg.dock_ms()), None);
             // The glass keeps following the screen while it slides away, however slow the
             // animation is set; it stops once out of sight (see `on_stow_timer`).
             SetTimer(self.hwnd, TIMER_STOW, (self.cfg.dock_ms() as f32 * 1.6) as u32 + 120, None);
@@ -1836,7 +1881,7 @@ impl Dock {
         }
         unsafe {
             let rgn = CreateRectRgn(left as i32, 0, right as i32, (m.win_h + self.margin_px()) as i32);
-            SetWindowRgn(self.hwnd, rgn, true);
+            self.install_region(rgn);
         }
     }
 
@@ -1872,7 +1917,7 @@ impl Dock {
         }
         if !self.hovering {
             let in_plate = x >= self.rest.outer_left && x <= self.rest.outer_right && y >= m.win_h - m.plate_h;
-            if !in_plate {
+            if !in_plate && self.on_grip(x, y).is_none() {
                 return;
             }
             self.hovering = true;
@@ -1888,7 +1933,7 @@ impl Dock {
                 let _ = TrackMouseEvent(&mut tme);
             }
             self.set_hover_region();
-        } else if self.drag.is_none() && (x < self.layout.outer_left || x > self.layout.outer_right || y < self.hover_top()) {
+        } else if self.drag.is_none() && self.on_grip(x, y).is_none() && (x < self.layout.outer_left || x > self.layout.outer_right || y < self.hover_top()) {
             // Moved off the side, or up past the top of the magnified icons.
             self.on_mouse_leave();
             return;
@@ -1932,6 +1977,7 @@ impl Dock {
             return;
         }
         self.hovering = false;
+        GRIP.with(|g| g.set(false));
         self.apply(None);
         self.update_status_hover(-1.0, -1.0);
         self.update_widget_hover(-1.0, -1.0);
@@ -1942,12 +1988,15 @@ impl Dock {
         }
         self.schedule_preview_hide();
         unsafe {
-            SetTimer(self.hwnd, TIMER_REGION, (self.cfg.dock_ms() as f32 * 1.6).clamp(140.0, 700.0) as u32 + 80, None);
+            SetTimer(self.hwnd, TIMER_REGION, return_ms(self.cfg.dock_ms()), None);
         }
         self.schedule_tuck();
     }
 
     pub fn on_region_timer(&mut self) {
+        if self.search_bar.is_some() && !crate::search::replaced(self.hwnd) {
+            self.search_visible(None);
+        }
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_REGION);
         }
@@ -2176,6 +2225,7 @@ impl Dock {
 
     pub fn on_left_down(&mut self, x: f32, y: f32) {
         self.hide_preview();
+        if self.on_grip(x, y).is_some() && self.widget_press(x, y) { return; }
         if let Some(i) = self.hit(x, y) {
             self.drag = Some(Drag { item: i, start: (x, y), pos: (x, y), active: false, target: None, group: None, remove: false });
             unsafe {
@@ -2238,16 +2288,16 @@ impl Dock {
         if let Some(label) = &self.label {
             let _ = label.SetOpacity(0.0);
             // Draw the dragged icon above its neighbours.
-            if let Ok(children) = self.gfx.root.Children() {
+            if let Ok(children) = self.app_layer.as_ref().unwrap_or(&self.gfx.root).Children() {
                 let _ = children.Remove(&slot);
-                let _ = children.InsertBelow(&slot, label);
+                let _ = children.InsertAtTop(&slot);
             }
         }
         self.label_for = None;
         let m = self.metrics();
         unsafe {
             let rgn = CreateRectRgn(0, 0, self.win_w as i32, (m.win_h + self.margin_px()) as i32);
-            SetWindowRgn(self.hwnd, rgn, true);
+            self.install_region(rgn);
         }
     }
 
@@ -2864,6 +2914,7 @@ impl Dock {
         const CLOSE: usize = 4;
         const END_TASK: usize = 5;
         const CUSTOMIZE: usize = 10;
+        const SEARCH: usize = 11;
         const STARTUP: usize = 12;
         const QUIT: usize = 13;
         const RESTART: usize = 23;
@@ -2895,6 +2946,7 @@ impl Dock {
             use crate::menu::Entry;
             let displays = list_displays();
             let mut e = Vec::new();
+            e.push(Entry::item(SEARCH, "Search", Some('\u{E721}')));
             e.push(Entry::item(CUSTOMIZE, "Settings", Some('\u{E713}')));
             e.push(Entry::Separator);
             e.push(Entry::switch(AUTOHIDE, "Auto-hide dock", d.cfg.auto_hide));
@@ -3050,9 +3102,17 @@ impl Dock {
                     Some((base, tail)) if tail.ends_with(')') && tail[..tail.len() - 1].chars().all(|c| c.is_ascii_digit()) => base.to_string(),
                     _ => it.name.clone(),
                 };
-                e.push(Entry::Header(name));
+                e.push(Entry::Header(name.clone()));
                 // The app's own jump list (Library, Store, recent items…), in the dock's style.
-                let target = apps::resolve_target(&it.launch);
+                let mut target = apps::resolve_target(&it.launch);
+                let id = crate::jumplist::identity(&target, &name, &it.windows);
+                if target.aumid.is_none() { target.aumid = id.clone(); }
+                if target.exe.is_none() {
+                    if let Some(exe) = it.windows.first().map(|&w| apps::window_exe(w)).filter(|s|!s.is_empty()) {
+                        target.exe_name = Some(apps::file_name(&exe));
+                        target.exe = Some(exe.to_lowercase());
+                    }
+                }
                 let lines = crate::jumplist::for_program(&target);
                 if !lines.is_empty() {
                     for line in lines {
@@ -3066,6 +3126,17 @@ impl Dock {
                         }
                     }
                     e.push(Entry::Separator);
+                }
+                if let Some(id) = id {
+                    let mut links = Vec::new();
+                    for t in crate::jumplist::destinations(&id) {
+                        if tasks.iter().any(|existing|existing.path.eq_ignore_ascii_case(&t.path) && existing.args==t.args) {continue;}
+                        links.push(Entry::item(TASK0 + tasks.len(), &t.title, None));
+                        tasks.push(t);
+                    }
+                    if !links.is_empty() {
+                        e.push(Entry::group("Frequent and recent", Some('\u{E81C}'), links));
+                    }
                 }
                 e.push(Entry::item(OPEN, if n > 0 { "New window" } else { "Open" }, Some(if n > 0 { '\u{E78B}' } else { '\u{E8A7}' })));
                 if it.pin_index.is_some() {
@@ -3124,6 +3195,10 @@ impl Dock {
             (END_TASK, Some(i)) => {
                 apps::end_task(&self.items[i].windows);
             }
+            (SEARCH, _) => unsafe {
+                // Let the menu release its mutable dock borrow before choosing a display.
+                let _ = PostMessageW(crate::controller(), crate::search::TOGGLE, WPARAM(0), LPARAM(0));
+            },
             (CUSTOMIZE, _) => crate::settings::open(&self.gfx.engine()),
             (k, None) if toggle(self, k) => {}
             (QUIT, _) => unsafe { PostQuitMessage(0) },
@@ -3139,7 +3214,7 @@ impl Dock {
     }
 
     /// Applies an edit only after it has reached disk.
-    fn edit_config(&mut self, edit: impl FnOnce(&mut Config)) -> bool {
+    pub(crate) fn edit_config(&mut self, edit: impl FnOnce(&mut Config)) -> bool {
         // Settings (or another dock) saved since this dock last read the file (a menu or a drag
         // holds reloads back): this change was worked out from the older copy (which app is
         // where, which side a widget is on), so it isn't saved over theirs. It's dropped, and
@@ -3181,18 +3256,32 @@ impl Dock {
         if text == self.cfg_text {
             return;
         }
-        // If only the pinned list changed (e.g. another dock pinned an app), update in place
-        // so icons glide instead of the whole dock being rebuilt.
-        let looks_same = Config { pinned: Vec::new(), ..cfg.clone() } == Config { pinned: Vec::new(), ..self.cfg.clone() };
+        let before = std::mem::replace(&mut self.cfg, cfg);
+        self.cfg_text = text;
+        let cfg = &self.cfg;
+        crate::motion::apply(cfg);
         crate::minanim::set_enabled(cfg.lamp());
         crate::minanim::set_genie(cfg.lamp_style.trim().eq_ignore_ascii_case("genie"));
-        self.cfg = cfg;
-        self.cfg_text = text;
-        if looks_same {
-            self.refresh();
-        } else {
+        crate::preview::set_title_style(cfg.preview_title_size, cfg.preview_title_bold);
+        if before.needs_rebuild(cfg) {
             self.rebuild();
+            return;
         }
+        let apps = before.pinned != cfg.pinned || before.show_running_apps != cfg.show_running_apps
+            || before.only_this_display_apps != cfg.only_this_display_apps;
+        let widgets = before.widgets_differ(cfg);
+        let clock = before.clock_seconds != cfg.clock_seconds;
+        let visibility = before.smart_hide != cfg.smart_hide || before.auto_hide_delay_ms != cfg.auto_hide_delay_ms
+            || before.hide_in_fullscreen != cfg.hide_in_fullscreen;
+        if clock {
+            crate::status::SECONDS.store(cfg.clock_seconds, std::sync::atomic::Ordering::Relaxed);
+            crate::status::forget();
+            self.redraw_status();
+        }
+        if widgets { self.widgets_changed(); }
+        self.update_label();
+        if apps { self.refresh(); }
+        if visibility { self.update_fullscreen(); self.update_smart_hide(); }
     }
 
     /// Saves which display(s) get a dock and asks the controller to add/remove docks.
@@ -3478,6 +3567,7 @@ fn glide_eased(c: &Compositor, p: &CompositionPropertySet, name: &str, last: &mu
     let run = || -> Result<()> {
         let ease = c.CreateCubicBezierEasingFunction(v2(curve.0.0, curve.0.1), v2(curve.1.0, curve.1.1))?;
         let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertExpressionKeyFrame(0.0, &HSTRING::from("this.StartingValue"))?;
         a.InsertKeyFrameWithEasingFunction(1.0, v, &ease)?;
         a.SetDuration(ms(duration_ms))?;
         p.StartAnimation(&HSTRING::from(name), &a)
@@ -3528,6 +3618,11 @@ fn glide_on(c: &Compositor, p: &CompositionPropertySet, name: &str, last: &mut f
 }
 
 /// The spring things on the dock slide on (worked out once).
+fn return_ms(dur:u32)->u32 {
+    let spring=(dock_spring().1*dur as f32/140.).ceil() as u32;
+    spring.max((dur as f32*1.6).clamp(140.,700.) as u32)+64
+}
+
 fn dock_spring() -> &'static (Vec<(f32, f32)>, f32) {
     static S: std::sync::OnceLock<(Vec<(f32, f32)>, f32)> = std::sync::OnceLock::new();
     S.get_or_init(|| crate::morph::spring(0.7, 320.0))
@@ -3640,7 +3735,7 @@ pub fn grip_cursor() -> bool {
 /// What a widget is drawn with: sized with the dock, like the clock.
 fn widget_ctx<'a>(gfx: &'a Gfx, cfg: &'a Config, m: &Metrics, c: &'a Compositor, hover: Option<usize>, pressed: Option<usize>, width: Option<f32>) -> crate::widgets::Ctx<'a> {
     let k = ((cfg.icon_size + 2.0 * cfg.padding) / (52.0 + 2.0 * 9.0)).clamp(0.6, 1.4);
-    crate::widgets::Ctx { gfx, c, cfg, h: m.plate_h, s: m.s * k, radius: (cfg.corner_radius * m.s).min(m.plate_h / 2.0), light: cfg.glass().light, hover, pressed, width }
+    crate::widgets::Ctx { gfx, c, cfg, h: m.plate_h, s: m.s * k, radius: (cfg.corner_radius * m.s).min(m.plate_h / 2.0), light: cfg.glass().light, hover, pressed, width, preferred_form: None }
 }
 
 impl Dock {
@@ -3768,10 +3863,21 @@ impl Dock {
         bind(&c, &ghost, "Opacity", TAKEOVER_OUT, &[("f", &fx)])?;
         bind_takeover(&c, &brush, &spare_brush, &fx)?;
         widget.attach(&c, &sprite)?;
+        // Single-zone pills keep the hover fill separate from changing text and page transitions.
+        let highlight = if matches!(widget.id(),crate::widgets::WidgetId::Music | crate::widgets::WidgetId::Stocks) {
+            None
+        } else {
+            let fill=c.CreateSpriteVisual()?;
+            let v=if self.cfg.glass().light {0}else{255};
+            fill.SetBrush(&c.CreateColorBrushWithColor(windows::UI::Color{A:23,R:v,G:v,B:v})?)?;
+            fill.SetOpacity(0.)?;
+            sprite.Children()?.InsertAtBottom(&fill)?;
+            Some(fill)
+        };
         if let Some(label) = &self.label {
-            self.gfx.root.Children()?.InsertBelow(&island, label)?;
-            self.gfx.root.Children()?.InsertBelow(&ghost, label)?;
-            self.gfx.root.Children()?.InsertBelow(&sprite, label)?;
+            self.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&island, label)?;
+            self.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&ghost, label)?;
+            self.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&sprite, label)?;
         }
         // Comes in softly.
         let mut fx_until = None;
@@ -3807,13 +3913,16 @@ impl Dock {
             spare_brush,
             fx,
             fx_until,
+            painted_hover: None,
+            highlight,
+            highlight_alpha: 0.,
             scroll_dir: 0,
             stretch: 0.0,
         })
     }
 
     fn drop_slot(&self, slot: &crate::widgets::slot::WidgetSlot) {
-        if let Ok(children) = self.gfx.root.Children() {
+        if let Ok(children) = self.scene.as_ref().unwrap_or(&self.gfx.root).Children() {
             let _ = children.Remove(&slot.island);
             let _ = children.Remove(&slot.ghost);
             let _ = children.Remove(&slot.sprite);
@@ -3835,13 +3944,34 @@ impl Dock {
         if resizing {
             crate::widgets::mark_resizing();
         }
-        let ctx = widget_ctx(&self.gfx, &self.cfg, &m, &c, hover, pressed, saved);
+        let (hover,pressed)=if let Some(fill)=&slot.highlight{
+            let alpha=if hover.is_none(){0.}else if hover==pressed{0.55}else{1.};
+            if slot.highlight_alpha!=alpha{
+                slot.highlight_alpha=alpha;
+                let run=||->Result<()>{
+                    if dur==0 || crate::motion::reduced(){return fill.SetOpacity(alpha)}
+                    let a=c.CreateScalarKeyFrameAnimation()?;
+                    a.InsertExpressionKeyFrame(0.,&HSTRING::from("this.StartingValue"))?;
+                    a.InsertKeyFrameWithEasingFunction(1.,alpha,&c.CreateCubicBezierEasingFunction(v2(0.32,0.05),v2(0.28,1.))?)?;
+                    a.SetDuration(ms((dur*2).clamp(180,500)))?;
+                    fill.StartAnimation(&HSTRING::from("Opacity"),&a)
+                };
+                if run().is_err(){let _=fill.SetOpacity(alpha);}
+                slot.painted_hover=hover;
+            }
+            (None,None)
+        }else{(hover,pressed)};
+        let mut ctx = widget_ctx(&self.gfx, &self.cfg, &m, &c, hover, pressed, saved);
+        if saved.is_some() && !matches!(self.widget_held, Some(Held::Resize { i: index, .. }) if index == i) {
+            ctx.preferred_form = self.cfg.widget_forms.get(slot.widget.id().key()).copied()
+                .or_else(||slot.form.filter(|&f| f > 0));
+        }
         let key = format!("{}|{}|{}|{:?}|{:?}|{:?}|{}|{}", slot.widget.key(&ctx), ctx.h, ctx.s, ctx.width, hover, pressed, ctx.light, slot.stretch);
         let mut grew = false;
         if key != slot.drawn {
             let now = std::time::Instant::now();
             // Scrolled on, or resized, while the last change is still coming in: finish it at once.
-            if (slot.scroll_dir != 0 || resizing) && slot.fx_until.is_some_and(|t| t > now) {
+            if resizing && slot.fx_until.is_some_and(|t| t > now) {
                 let _ = slot.fx.StopAnimation(&HSTRING::from("P"));
                 let _ = slot.fx.InsertScalar(&HSTRING::from("P"), 1.0);
                 slot.fx_until = None;
@@ -3862,6 +3992,17 @@ impl Dock {
                     let _ = slot.ghost.SetBrush(&slot.spare_brush);
                     let _ = bind_takeover(&c, &slot.brush, &slot.spare_brush, &slot.fx);
                 }
+                if let Some(fill)=&slot.highlight{
+                    let (gap,r)=crate::widgets::paint::hover_shape(ctx.radius,ctx.s,ctx.h,drawn.w);
+                    let size=v2((drawn.w-2.*gap).max(0.),(ctx.h-2.*gap).max(0.));
+                    let _=fill.SetOffset(v3(gap,gap,0.));
+                    let _=fill.SetSize(size);
+                    if let Ok(shape)=c.CreateRoundedRectangleGeometry(){
+                        let _=shape.SetSize(size);
+                        let _=shape.SetCornerRadius(v2(r,r));
+                        if let Ok(clip)=c.CreateGeometricClipWithGeometry(&shape){let _=fill.SetClip(&clip);}
+                    }
+                }
                 slot.zones = drawn.zones;
                 // Other items on show slide in (up when scrolled on); made wider or narrower, the
                 // new layout crossfades rather than popping. Its own contents changing (a price
@@ -3874,11 +4015,15 @@ impl Dock {
                     crate::widgets::slot::Motion::Full
                 };
                 let before = slot.form.zip(slot.page);
-                let how = if busy || slot.widget.moving() { crate::widgets::slot::Change::Still } else { crate::widgets::slot::change(before, (drawn.form, drawn.page), resizing, slot.scroll_dir, motion) };
-                slot.scroll_dir = 0;
+                let highlight = slot.highlight.is_none() && slot.painted_hover != hover && before == Some((drawn.form, drawn.page));
+                if slot.highlight.is_none(){slot.painted_hover = hover;}
+                let how = if highlight && !busy && !resizing && motion != crate::widgets::slot::Motion::Off && !slot.widget.moving() {
+                    crate::widgets::slot::Change::Fade
+                } else if busy || slot.widget.moving() { crate::widgets::slot::Change::Still } else { crate::widgets::slot::change(before, (drawn.form, drawn.page), resizing, slot.scroll_dir, motion) };
+                if slot.page != Some(drawn.page) { slot.scroll_dir = 0; }
                 let (dist, dur_ms) = match how {
-                    crate::widgets::slot::Change::Slide(dir) => (dir as f32 * ctx.h, 420 * self.cfg.dock_ms() / 140),
-                    crate::widgets::slot::Change::Fade => (0.0, if resizing { 160 } else { 260 } * self.cfg.dock_ms() / 140),
+                    crate::widgets::slot::Change::Slide(dir) => (dir as f32 * ctx.h * 0.52, 330 * self.cfg.dock_ms() / 140),
+                    crate::widgets::slot::Change::Fade => (0.0, if highlight { 360 } else if resizing { 160 } else { 260 } * self.cfg.dock_ms() / 140),
                     crate::widgets::slot::Change::Still => (0.0, 0),
                 };
                 if dur_ms > 0 {
@@ -3887,7 +4032,7 @@ impl Dock {
                         let a = c.CreateScalarKeyFrameAnimation()?;
                         a.InsertKeyFrame(0.0, 0.0)?;
                         // Quick to leave, settling softly (like a flick coming to rest).
-                        a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &c.CreateCubicBezierEasingFunction(v2(0.2, 0.9), v2(0.1, 1.0))?)?;
+                        a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &c.CreateCubicBezierEasingFunction(v2(0.22, 0.55), v2(0.28, 1.0))?)?;
                         a.SetDuration(ms(dur_ms))?;
                         slot.fx.StartAnimation(&HSTRING::from("P"), &a)
                     };
@@ -3987,7 +4132,9 @@ impl Dock {
     /// widget take the drag; anywhere else, show the part pressed (a click, or a move once the
     /// mouse goes 6 px). False if not on one.
     fn widget_press(&mut self, x: f32, y: f32) -> bool {
-        let Some((i, zone)) = self.widget_at(x, y) else { return false };
+        // The grip extends past the pill. Use exactly the same hit test as the cursor.
+        let grip = self.on_grip(x,y);
+        let Some((i, zone)) = grip.map(|(i,_)|(i,None)).or_else(||self.widget_at(x, y)) else { return false };
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
         let s = widget_ctx(&self.gfx, &self.cfg, &m, &c, None, None, None).s;
@@ -3995,7 +4142,7 @@ impl Dock {
         unsafe {
             SetCapture(self.hwnd);
         }
-        if let Some((g, left_edge)) = self.on_grip(x, y) {
+        if let Some((g, left_edge)) = grip {
             if g == i {
                 self.widget_held = Some(Held::Resize { i, x0: x, w0: self.widgets[i].state.w, left: left_edge });
                 crate::widgets::set_resize_held(true);
@@ -4011,6 +4158,7 @@ impl Dock {
         }
         if self.widgets[i].widget.on_press(x - left, y - (m.win_h - m.plate_h), s) {
             self.widget_held = Some(Held::Slider(i));
+            self.redraw_widget(i);
             return true;
         }
         self.widget_held = Some(Held::Press { i, x0: x, dx: x - left });
@@ -4025,7 +4173,7 @@ impl Dock {
     /// edge: dragging it makes the widget wider or narrower.
     fn on_grip(&self, x: f32, y: f32) -> Option<(usize, bool)> {
         let m = self.metrics();
-        if !self.hovering || y < m.win_h - m.plate_h || y > m.win_h {
+        if self.tucked || y < m.win_h - m.plate_h || y > m.win_h {
             return None;
         }
         let reach = 6.0 * m.s;
@@ -4062,6 +4210,7 @@ impl Dock {
                 let left = self.layout.widget_left.get(i).copied().unwrap_or(0.0);
                 if let Some(w) = self.widgets.get_mut(i) {
                     w.widget.on_drag(x - left);
+                    self.redraw_widget(i);
                 }
                 true
             }
@@ -4183,7 +4332,7 @@ impl Dock {
         let c = self.gfx.compositor.clone();
         // Picked up: it goes above the other widgets, so it passes over them, not under.
         if up {
-            if let (Some(label), Ok(kids)) = (&self.label, self.gfx.root.Children()) {
+            if let (Some(label), Ok(kids)) = (&self.label, self.scene.as_ref().unwrap_or(&self.gfx.root).Children()) {
                 for v in [w.island.cast::<Visual>(), w.ghost.cast::<Visual>(), w.sprite.cast::<Visual>()].into_iter().flatten() {
                     let _ = kids.Remove(&v);
                     let _ = kids.InsertBelow(&v, label);
@@ -4253,6 +4402,7 @@ impl Dock {
                 let left = self.layout.widget_left.get(i).copied().unwrap_or(0.0);
                 if let Some(w) = self.widgets.get_mut(i) {
                     w.widget.on_release(x - left);
+                    self.redraw_widget(i);
                 }
             }
             Held::Move { n, before, .. } => {
@@ -4281,6 +4431,9 @@ impl Dock {
                 // Let go: any stretch springs back.
                 if let Some(w) = self.widgets.get_mut(i) {
                     w.stretch = 0.0;
+                    if let Some(form) = w.form {
+                        self.cfg.widget_forms.insert(w.widget.id().key().into(), form);
+                    }
                 }
                 if self.redraw_widget(i) {
                     self.relayout_islands();
@@ -4288,8 +4441,10 @@ impl Dock {
                 if let Some(w) = self.widgets.get(i) {
                     let key = w.widget.id().key().to_string();
                     let width = self.cfg.widget_widths.get(&key).copied();
+                    let form = w.form;
                     self.edit_config(|c| {
                         if let Some(v) = width {
+                            if let Some(f) = form { c.widget_forms.insert(key.clone(), f); }
                             c.widget_widths.insert(key, v);
                         }
                     });
@@ -4491,7 +4646,7 @@ impl Dock {
         let z = w.zones.get(zone)?;
         let tip = w.widget.tip(zone);
         let left = *self.layout.widget_left.get(i)?;
-        Some((format!("status:w{}{zone}:{tip}", w.widget.id().key()), tip, left + (z[0] + z[1]) / 2.0))
+        Some((format!("widget:{}{zone}:{tip}", w.widget.id().key()), tip, left + (z[0] + z[1]) / 2.0))
     }
 }
 
@@ -4503,6 +4658,7 @@ impl Dock {
 /// clock are pieces of their own that slide to their places, like the apps' icons, when tray
 /// icons come, go or are dragged around. Each is drawn again only when what it shows changes.
 pub struct StatusArea {
+    highlight:SpriteVisual,
     sprite: SpriteVisual,
     surface: CompositionDrawingSurface,
     /// The network, sound and battery icons and the clock, and what they were last drawn with.
@@ -4577,7 +4733,7 @@ fn new_tray_piece(gfx: &Gfx, c: &Compositor, base: &SpriteVisual, g: Option<&Com
         visual.StartAnimation(&HSTRING::from("Offset"), &ex)?;
         // Not shown until it has been placed.
         visual.SetOpacity(0.0)?;
-        gfx.root.Children()?.InsertAbove(&visual, base)?;
+        base.Parent()?.Children()?.InsertAbove(&visual, base)?;
         Ok(TrayPiece { visual, surface, props, x: 0.0, img: None, size: 0.0, fresh: true, hidden: false })
     };
     make().ok()
@@ -4864,11 +5020,26 @@ impl Dock {
         tail.SetSize(v2(1.0, m.plate_h))?;
         bind(&c, &tail, "Offset", &format!("Vector3({STATUS_LEFT} + g.TX, {}, 0)", m.win_h - m.plate_h), &[("g", &g)])?;
         if let Some(label) = &self.label {
-            self.gfx.root.Children()?.InsertBelow(&island, label)?;
-            self.gfx.root.Children()?.InsertBelow(&sprite, label)?;
-            self.gfx.root.Children()?.InsertBelow(&tail, label)?;
+            self.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&island, label)?;
+            self.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&sprite, label)?;
+            self.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&tail, label)?;
         }
+        let highlight=c.CreateSpriteVisual()?;
+        let rounded=c.CreateRoundedRectangleGeometry()?;
+        let size=c.CreateExpressionAnimationWithExpression(&HSTRING::from("v.Size"))?;
+        size.SetReferenceParameter(&HSTRING::from("v"),&highlight)?;
+        rounded.StartAnimation(&HSTRING::from("Size"),&size)?;
+        rounded.SetCornerRadius(v2(6.*m.s,6.*m.s))?;
+        highlight.SetClip(&c.CreateGeometricClipWithGeometry(&rounded)?)?;
+        let value=if self.cfg.glass().light {0}else{255};
+        highlight.SetBrush(&c.CreateColorBrushWithColor(windows::UI::Color{A:21,R:value,G:value,B:value})?)?;
+        highlight.SetOpacity(0.)?;
+        let fade=self.gfx.implicit_animations(if crate::motion::reduced(){0}else{self.cfg.dock_ms()})?;
+        for prop in ["Offset","Size","Scale"]{let _=fade.Remove(&HSTRING::from(prop));}
+        highlight.SetImplicitAnimations(&fade)?;
+        sprite.Children()?.InsertAtBottom(&highlight)?;
         self.status = Some(StatusArea {
+            highlight,
             sprite,
             surface,
             tail,
@@ -4925,7 +5096,6 @@ impl Dock {
             date: &self.sys.date,
             dot: crate::notes::count() > 0,
             hover: st.hover,
-            pressed: st.pressed,
             lit,
             ink: self.cfg.glass().light,
         };
@@ -4935,6 +5105,12 @@ impl Dock {
         let s = m.s * k;
         let Ok((w, zones)) = self.gfx.draw_status(&st.surface, &look, m.plate_h, s) else { return };
         let _ = st.sprite.SetSize(v2(w, m.plate_h));
+        if let Some(z)=st.hover.and_then(|i|zones.get(i)){
+            let h=(m.plate_h-14.*s).min(44.*s);
+            let _=st.highlight.SetOffset(v3(z[0]+s,(m.plate_h-h)*0.5,0.));
+            let _=st.highlight.SetSize(v2((z[1]-z[0]-2.*s).max(1.),h));
+            let _=st.highlight.SetOpacity(if st.pressed==st.hover{0.55}else{1.});
+        }else{let _=st.highlight.SetOpacity(0.);}
         // The system icons and the clock: drawn again only when what they show changes.
         let (tail_left, tail_w) = crate::gfx::Gfx::status_tail_span(&look, &zones);
         let tail_zones: Vec<[f32; 2]> = zones.iter().map(|z| [z[0] - tail_left, z[1] - tail_left]).collect();
@@ -4948,7 +5124,7 @@ impl Dock {
         st.icons.retain(|key, p| {
             let keep = tray.iter().any(|t| t.key == *key);
             if !keep {
-                if let Ok(children) = self.gfx.root.Children() {
+                if let Ok(children) = self.scene.as_ref().unwrap_or(&self.gfx.root).Children() {
                     let _ = children.Remove(&p.visual);
                 }
             }
@@ -5123,6 +5299,12 @@ impl Dock {
         let lit_was = st.lit;
         let now = crate::status::read();
         let lit_changed = self.lit_zone(after) != lit_was;
+        if now.volume != self.sys.volume && self.cfg.now_playing_volume {
+            if let Some(i)=self.widgets.iter().position(|w|w.widget.id()==crate::widgets::WidgetId::Music) {
+                self.widgets[i].widget.update(&self.cfg);
+                self.redraw_widget(i);
+            }
+        }
         if now != self.sys || dot_changed || lit_changed {
             self.sys = now;
             self.redraw_status();
@@ -5189,7 +5371,20 @@ impl Dock {
         POINT { x: wr.left + self.zone_center(i) as i32, y: wr.top + (m.win_h - m.plate_h / 2.0) as i32 }
     }
 
-    /// A zone's rectangle on screen, and the top of the dock's glass on screen (panels open above it).
+    /// Screen bounds of the glass replaced by search.
+    pub fn search_anchor(&self) -> (RECT, f32, HWND, Config) {
+        let m = self.metrics();
+        let mut wr = RECT::default();
+        unsafe { let _ = GetWindowRect(self.hwnd, &mut wr); }
+        let drift=self.rest_offset();
+        let bottom = wr.top + (m.win_h+drift.Y).round() as i32;
+        let (l, r) = self.rest.plate_edges(false);
+        let (l,r)=(l.round()+drift.X,r.round()+drift.X);
+        let plate = RECT { left: wr.left + l as i32, right: wr.left + r as i32,
+            bottom, top: bottom - m.plate_h as i32 };
+        (plate, m.s, self.hwnd, self.cfg.clone())
+    }
+
     fn zone_screen_rect(&self, i: usize) -> (RECT, i32) {
         let m = self.metrics();
         let z = self.status.as_ref().and_then(|s| s.zones.get(i).copied()).unwrap_or([0.0, 0.0]);
@@ -5202,16 +5397,11 @@ impl Dock {
         (RECT { left, top, right: left + (z[1] - z[0]) as i32, bottom: top + m.plate_h as i32 }, top)
     }
 
-    /// A zone's hover highlight on screen, and how round its corners are (pixels): the shape a
-    /// panel opened from it grows out of and shrinks back into. Same sizes as `draw_status`.
+    /// Flyouts lift from the top edge of the status pill.
     fn zone_shape(&self, i: usize) -> (RECT, f32) {
-        let m = self.metrics();
-        let (zone, top) = self.zone_screen_rect(i);
-        let s = m.s;
-        let pill_h = (m.plate_h - 14.0 * s).min(44.0 * s);
-        let pill_top = top + ((m.plate_h - pill_h) / 2.0).round() as i32;
-        let inset = s.round().max(1.0) as i32;
-        (RECT { left: zone.left + inset, top: pill_top, right: zone.right - inset, bottom: pill_top + pill_h.round() as i32 }, 6.0 * s)
+        let (zone,top)=self.zone_screen_rect(i);
+        let h=(6.*self.scale).round().max(2.) as i32;
+        (RECT{left:zone.left,right:zone.right,top:top-h,bottom:top},h as f32/2.)
     }
 
     /// Mouse moved: highlight the zone under it.
@@ -5499,4 +5689,33 @@ fn show_desktop() {
 fn next_second() -> u32 {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_millis()).unwrap_or(0);
     1000 - ms + 15
+}
+#[test]
+#[ignore="Needs interactive Windows composition"]
+fn hidden_dock_search_layers(){
+    unsafe {
+        let _=windows::Win32::System::Com::CoInitializeEx(None,windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        let engine=crate::gfx::Engine::new().unwrap();
+        let hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOREDIRECTIONBITMAP,w!("STATIC"),w!(""),WS_POPUP,0,0,1,1,None,None,None,None).unwrap();
+        let gfx=Gfx::new(&engine,hwnd).unwrap();
+        let mut d=Dock::new(hwnd,gfx,MonitorFromPoint(POINT::default(),MONITOR_DEFAULTTOPRIMARY));
+        assert!(d.built);
+        assert!(!d.items.is_empty());
+        let plate=d.plate.clone().unwrap();
+        assert_eq!(plate.Parent().unwrap(),d.gfx.root);
+        assert_eq!(d.items[0].slot.Parent().unwrap(),*d.app_layer.as_ref().unwrap());
+        if d.cfg.status_area{assert!(d.status.is_some());}
+        for whole in [false,true]{
+            d.cfg.search_whole_dock=whole;
+            d.search_visible(Some(d.search_anchor().0));
+            assert!(d.search_bar.is_some());
+            assert_eq!(plate.Parent().unwrap(),d.gfx.root);
+            d.search_visible(None);
+            assert!(d.search_bar.is_none());
+            assert_eq!(d.plate.as_ref(),Some(&plate));
+        }
+        assert!(!IsWindowVisible(hwnd).as_bool());
+        drop(d);
+        let _=DestroyWindow(hwnd);
+    }
 }

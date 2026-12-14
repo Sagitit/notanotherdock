@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 const TIMER_SAVE: usize = 2;
+const TIMER_MINIMIZE:usize=141;
 /// Posted once per frame of the display while something moves.
 const WM_APP_FRAME: u32 = WM_APP + 43;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -38,13 +39,14 @@ const ENTER_STAGGER_MS: f32 = 24.0;
 /// How long a setting found by search stays lit (it fades over the second half).
 const FLASH_MS: f32 = 1600.0;
 
-const PAGES: [(&str, &str); 7] = [
+const PAGES: [(&str, &str); 8] = [
     ("\u{E771}", "Appearance"),
     ("\u{E713}", "Behaviour"),
     ("\u{E945}", "Animations"),
     ("\u{E823}", "Clock & tray"),
     ("\u{E9E9}", "Quick Settings"),
     ("\u{ECA5}", "Widgets"),
+    ("\u{E721}", "Search"),
     ("\u{E946}", "About"),
 ];
 
@@ -357,6 +359,7 @@ struct Settings {
     /// When the page on show started coming in (its title and cards slide up and fade in, one
     /// after another); None once they're all in.
     entered: Option<Instant>,
+    tab_fade: bool,
     /// Client dimensions in physical pixels.
     w: f32,
     h: f32,
@@ -554,6 +557,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             knobs: Vec::new(),
             glows: Vec::new(),
             entered: None,
+            tab_fade: false,
             w: 0.0,
             h: 0.0,
             s: dpi,
@@ -596,7 +600,18 @@ impl View<'_> {
     fn get_bool(&self, key: &str) -> bool {
         let c = &self.cfg;
         match key {
+            "show_widget_labels" => c.show_widget_labels,
+            "show_status_labels" => c.show_status_labels,
             "show_labels" => c.show_labels,
+            "search_calculator" => c.search_calculator,
+            "search_units" => c.search_units,
+            "search_custom" => c.search_custom,
+            "search_apps" => c.search_apps,
+            "search_app_icons" => c.search_app_icons,
+
+            "search_settings" => c.search_settings,
+            "search_files" => c.search_files,
+            "search_contents" => c.search_contents,
             "auto_hide" => c.auto_hide,
             "smart_hide" => c.smart_hide,
             "hide_in_fullscreen" => c.hide_in_fullscreen,
@@ -608,10 +623,12 @@ impl View<'_> {
             "startup" => self.startup,
             "status_area" => c.status_area,
             "clock_seconds" => c.clock_seconds,
+            "native_tray_menus" => c.native_tray_menus,
             "now_playing" => c.now_playing,
             "now_playing_art" => c.now_playing_art,
             "now_playing_controls" => c.now_playing_controls,
             "now_playing_bar" => c.now_playing_bar,
+            "now_playing_volume" => c.now_playing_volume,
             "steady_blur" => c.steady_blur,
             "show_in_recordings" => c.show_in_recordings,
             "now_playing_paused" => c.now_playing_paused,
@@ -665,7 +682,10 @@ impl View<'_> {
             "pill_spacing" => c.pill_spacing,
             "bottom_margin" => c.bottom_margin,
             "animation_ms" => c.animation_ms as f32,
+            "search_limit" => c.search_limit as f32,
             "auto_hide_delay_ms" => c.auto_hide_delay_ms as f32,
+            "app_label_delay_ms" => c.app_label_delay_ms as f32,
+            "widget_label_delay_ms" => c.widget_label_delay_ms as f32,
             "tip_delay_ms" => c.tip_delay_ms as f32,
             "anim_speed" => c.anim_speed,
             "popup_speed" => c.popup_speed,
@@ -680,6 +700,9 @@ impl View<'_> {
 
     fn get_text(&self, key: &str) -> String {
         match key {
+            "addon_name" => self.cfg.addon_name.clone(),
+            "addon_keyword" => self.cfg.addon_keyword.clone(),
+            "addon_url" => self.cfg.addon_url.clone(),
             "weather_city" => self.cfg.weather_city.clone(),
             "stocks_symbols" => self.cfg.stocks_symbols.clone(),
             _ => String::new(),
@@ -689,6 +712,8 @@ impl View<'_> {
     fn get_choice(&self, key: &str) -> String {
         let c = &self.cfg;
         match key {
+            "search_mode" => if c.search_floating {"floating"} else if c.search_whole_dock {"whole"} else {"dock"}.into(),
+            "search_shortcut" => c.search_shortcut.clone(),
             "icon_shape" => crate::gfx::IconShape::from_setting(&c.icon_shape).setting().into(),
             "icon_style" => {
                 let st = c.effective_icon_style();
@@ -805,6 +830,9 @@ impl View<'_> {
                         },
                         Row { enabled: !freeform, ..row("icon_background", "\u{E771}", "Tile colour", "The colour behind each icon", Choice(choices(&TILES, &self.get_choice("icon_background")))) },
                         row("show_labels", "\u{E8EC}", "Show app names", "Show the name above the icon under the mouse", Toggle),
+                        row("app_label_delay_ms", "\u{E823}", "App label delay", "Wait before showing an app name", Slider { min: 0.0, max: 3000.0, step: 50.0, unit: " ms", decimals: 0 }),
+                        row("show_widget_labels", "\u{E823}", "Show widget labels", "Show a label above the widget under the pointer", Toggle),
+                        row("widget_label_delay_ms", "\u{E823}", "Widget label delay", "Wait before showing a widget label", Slider { min: 0.0, max: 3000.0, step: 50.0, unit: " ms", decimals: 0 }),
                     ]),
                 );
                 // Keep the preview strip and shape picker together with the size controls.
@@ -999,6 +1027,32 @@ impl View<'_> {
                 };
                 Page { cards: vec![hiding, apps, starting, displays, oled], sections: Vec::new() }
             }
+            6 => Page { cards: Vec::new(), sections: vec![
+                Section { header: None, rows: vec![
+                    row("search_shortcut", "\u{E765}", "Open dock search", "Win replaces Start when pressed alone", Choice(crate::search::SHORTCUTS.iter().map(|(k,v)| (k.to_string(),v.to_string())).collect())),
+                    row("search_limit", "\u{E8FD}", "Maximum results", "Best match appears closest to the dock", Slider { min: 1.0, max: 15.0, step: 1.0, unit: "", decimals: 0 }),
+                    row("search_mode", "\u{E7F4}", "Search placement", "Keep side pills, hide them, or float above the desktop", Choice(vec![("dock".into(),"Replace app strip".into()),("whole".into(),"Hide side pills".into()),("floating".into(),"Floating".into())])),
+                    row("search_app_icons", "\u{E71D}", "Show app icons", "Use each application's own icon in search results", Toggle),
+                    row("search_apps", "\u{E71D}", "Apps", "Installed desktop and Store apps", Toggle),
+                    row("search_settings", "\u{E713}", "Windows Settings", "Find settings by name or keyword", Toggle),
+                    row("search_index", "\u{E8B7}", "Indexing options", "Choose indexed folders and file types or rebuild the Windows index", Button("Manage")),
+                    row("search_catalog", "\u{E72C}", "App index", "Refresh installed apps for dock search", Button("Refresh")),
+                    row("search_files", "\u{E8B7}", "Files and folders", "Search names in the Windows index", Toggle),
+                    row("search_contents", "\u{E8A5}", "File contents", "Include text from indexed documents", Toggle),
+                ]},
+                Section {header:Some("Add-ons"),rows:vec![
+                    row("search_calculator", "\u{E8EF}", "Calculator", "Try 12 * (5 + 2). Press Enter to copy the answer.", Toggle),
+                    row("search_units", "\u{E8CB}", "Unit converter", "Try 10 km to mi, 72 f to c or 5 kg to lb.", Toggle),
+                    row("search_custom", "\u{E943}", "Custom shortcuts", "Open a web search only when you choose its result.", Toggle),
+                    row("addon_folder", "\u{E8B7}", "Manage add-ons", "Add or remove shortcut JSON files here. Changes apply the next time search opens.", Button("Open folder")),
+                ]},
+                Section {header:Some("Build a search shortcut"),rows:vec![
+                    row("addon_name", "\u{E8D2}", "Name", "Shown in results", Text("Example: Wikipedia")),
+                    row("addon_keyword", "\u{E765}", "Keyword", "Type the keyword and a space before your search.", Text("wiki")),
+                    row("addon_url", "\u{E774}", "HTTPS address", "Use {query} where the search text belongs.", Text("https://example.org/?q={query}")),
+                    row("addon_create", "\u{E710}", "Create add-on", "Save a shareable JSON file in your add-ons folder.", Button("Create")),
+                ]},
+            ]},
             2 => {
                 let reduce = c.reduce_motion;
                 let speed = Slider { min: 50.0, max: 200.0, step: 5.0, unit: " %", decimals: 0 };
@@ -1050,7 +1104,9 @@ impl View<'_> {
                         header: None,
                         rows: vec![
                             row("status_area", "\u{E823}", "Show clock and tray icons", "Time, date, tray icons, network, sound and battery at the right end of the dock", Toggle),
+                            row("native_tray_menus", "\u{E8FD}", "Use original tray menus", "Show all commands and submenus provided by each app. Turn off for glass menus.", Toggle),
                             row("clock_seconds", "\u{E916}", "Show seconds", "The clock shows seconds too", Toggle),
+                            row("show_status_labels", "\u{E823}", "Show clock and tray labels", "Include Quick Settings and hidden icons", Toggle),
                             row("tip_delay_ms", "\u{E823}", "Label delay", "How long to rest the mouse on the clock or a tray icon before its label shows", Slider { min: 0.0, max: 2000.0, step: 50.0, unit: " ms", decimals: 0 }),
                             row("hide_taskbar", "\u{E7C4}", "Hide the Windows taskbar", "It comes back when you quit Not Another Dock", Toggle),
                         ],
@@ -1120,6 +1176,7 @@ impl View<'_> {
                                 sub(c.now_playing, row("now_playing_art", "\u{EB9F}", "Album art", "The cover next to the song", Toggle)),
                                 sub(c.now_playing, row("now_playing_app_icon", "\u{ECAA}", "App logo", "A small logo of the app that's playing, on the cover", Toggle)),
                                 sub(c.now_playing, row("now_playing_controls", "\u{E768}", "Play buttons", "Previous, play/pause and next", Toggle)),
+                                sub(c.now_playing && c.now_playing_controls, row("now_playing_volume", "\u{E767}", "Volume bar", "Adjust output volume under the playback buttons", Toggle)),
                                 sub(c.now_playing, row("now_playing_bar", "\u{E9D2}", "Progress bar", "A thin bar showing how far through the song it is", Toggle)),
                                 sub(c.now_playing, row("now_playing_paused", "\u{E769}", "Keep it when paused", "Off: it goes away when the music stops", Toggle)),
                                 sub(c.now_playing, width("width:music")),
@@ -1382,7 +1439,18 @@ impl Settings {
     fn set_bool(&mut self, key: &str, v: bool) {
         let c = &mut self.cfg;
         match key {
+            "show_widget_labels" => c.show_widget_labels = v,
+            "show_status_labels" => c.show_status_labels = v,
             "show_labels" => c.show_labels = v,
+            "search_calculator" => c.search_calculator = v,
+            "search_units" => c.search_units = v,
+            "search_custom" => c.search_custom = v,
+            "search_apps" => c.search_apps = v,
+            "search_app_icons" => c.search_app_icons = v,
+
+            "search_settings" => c.search_settings = v,
+            "search_files" => c.search_files = v,
+            "search_contents" => c.search_contents = v,
             "auto_hide" => c.auto_hide = v,
             "smart_hide" => c.smart_hide = v,
             "hide_in_fullscreen" => c.hide_in_fullscreen = v,
@@ -1393,10 +1461,12 @@ impl Settings {
             "end_task" => c.end_task = v,
             "status_area" => c.status_area = v,
             "clock_seconds" => c.clock_seconds = v,
+            "native_tray_menus" => c.native_tray_menus = v,
             "now_playing" => c.now_playing = v,
             "now_playing_art" => c.now_playing_art = v,
             "now_playing_controls" => c.now_playing_controls = v,
             "now_playing_bar" => c.now_playing_bar = v,
+            "now_playing_volume" => c.now_playing_volume = v,
             "steady_blur" => c.steady_blur = v,
             "show_in_recordings" => c.show_in_recordings = v,
             "now_playing_paused" => c.now_playing_paused = v,
@@ -1445,6 +1515,7 @@ impl Settings {
         match key {
             // A widget's width (dock pixels at 100%); at the left end, back to fitting what it shows.
             k if k.starts_with("width:") => {
+                c.widget_forms.remove(&k[6..]);
                 if v <= WIDTH_AUTO {
                     c.widget_widths.remove(&k[6..]);
                 } else {
@@ -1465,7 +1536,10 @@ impl Settings {
             "pill_spacing" => c.pill_spacing = v,
             "bottom_margin" => c.bottom_margin = v,
             "animation_ms" => c.animation_ms = v as u32,
+            "search_limit" => c.search_limit = v as u32,
             "auto_hide_delay_ms" => c.auto_hide_delay_ms = v as u32,
+            "app_label_delay_ms" => c.app_label_delay_ms = v as u32,
+            "widget_label_delay_ms" => c.widget_label_delay_ms = v as u32,
             "tip_delay_ms" => c.tip_delay_ms = v as u32,
             "anim_speed" => c.anim_speed = v,
             "popup_speed" => c.popup_speed = v,
@@ -1490,6 +1564,9 @@ impl Settings {
         }
         let v = v.trim().to_string();
         match key {
+            "addon_name" => self.cfg.addon_name = v,
+            "addon_keyword" => self.cfg.addon_keyword = v,
+            "addon_url" => self.cfg.addon_url = v,
             "weather_city" => self.cfg.weather_city = v,
             "stocks_symbols" => self.cfg.stocks_symbols = v,
             _ => return,
@@ -1499,6 +1576,11 @@ impl Settings {
 
     fn set_choice(&mut self, key: &str, v: &str) {
         match key {
+            "search_mode" => {
+                self.cfg.search_floating = v == "floating";
+                self.cfg.search_whole_dock = v == "whole";
+            }
+            "search_shortcut" => self.cfg.search_shortcut = v.into(),
             "icon_shape" => self.cfg.icon_shape = v.into(),
             "icon_style" => self.cfg.select_icon_style(v),
             "icon_tint" => self.cfg.icon_tint = v.into(),
@@ -1643,6 +1725,9 @@ impl Settings {
             0 => match self.sub.unwrap_or(0) {
                 0 => {
                     c.show_labels = d.show_labels;
+                    c.show_widget_labels=d.show_widget_labels;
+                    c.app_label_delay_ms=d.app_label_delay_ms;
+                    c.widget_label_delay_ms=d.widget_label_delay_ms;
                     c.icon_size = d.icon_size;
                     c.magnification = d.magnification;
                     c.magnify_range = d.magnify_range;
@@ -1676,6 +1761,23 @@ impl Settings {
                     c.bottom_margin = d.bottom_margin;
                 }
             },
+            6 => {
+                c.search_calculator = d.search_calculator;
+                c.search_units = d.search_units;
+                c.search_custom = d.search_custom;
+                c.addon_name = d.addon_name;
+                c.addon_keyword = d.addon_keyword;
+                c.addon_url = d.addon_url;
+                c.search_apps = d.search_apps;
+                c.search_app_icons = d.search_app_icons;
+                c.search_whole_dock = d.search_whole_dock;
+                c.search_floating = d.search_floating;
+                c.search_settings = d.search_settings;
+                c.search_files = d.search_files;
+                c.search_contents = d.search_contents;
+                c.search_limit = d.search_limit;
+                c.search_shortcut = d.search_shortcut;
+            }
             1 => {
                 c.auto_hide = d.auto_hide;
                 c.smart_hide = d.smart_hide;
@@ -1695,6 +1797,8 @@ impl Settings {
             3 => {
                 c.status_area = d.status_area;
                 c.clock_seconds = d.clock_seconds;
+                c.native_tray_menus = d.native_tray_menus;
+                c.show_status_labels=d.show_status_labels;
                 c.tip_delay_ms = d.tip_delay_ms;
                 c.hide_taskbar = d.hide_taskbar;
             }
@@ -1722,6 +1826,7 @@ impl Settings {
                 c.now_playing_art = d.now_playing_art;
                 c.now_playing_controls = d.now_playing_controls;
                 c.now_playing_bar = d.now_playing_bar;
+                c.now_playing_volume = d.now_playing_volume;
                 c.now_playing_paused = d.now_playing_paused;
                 c.now_playing_app_icon = d.now_playing_app_icon;
                 c.weather = d.weather;
@@ -1741,6 +1846,7 @@ impl Settings {
                 c.codex_usage = d.codex_usage;
                 c.claude_usage = d.claude_usage;
                 c.widget_widths = d.widget_widths.clone();
+                c.widget_forms = d.widget_forms.clone();
                 c.widget_order = d.widget_order.clone();
                 self.editing = None;
             }
@@ -1765,9 +1871,10 @@ impl Settings {
 
     fn nav_rect(&self, i: usize) -> D2D_RECT_F {
         let s = self.s;
-        let mut top = (130.0 + i as f32 * 46.0) * s;
+        let stride = ((self.h / s - 190.0) / (PAGES.len() - 1) as f32).clamp(39.0, 46.0);
+        let mut top = (130.0 + i as f32 * stride) * s;
         if i == PAGES.len() - 1 { top = top.max(self.h - 58.0 * s); }
-        rect(14.0 * s, top, (NAV_W - 14.0) * s, top + 42.0 * s)
+        rect(14.0 * s, top, (NAV_W - 14.0) * s, top + 42.0_f32.min(stride-1.) * s)
     }
 
     fn resize(&mut self) {
@@ -1871,11 +1978,13 @@ impl Settings {
                 _ => &[0, 1],
             };
             let mut x = left;
+            let total: f32 = order.iter().map(|&i| self.text_width(cards[i].title, &fonts.body) + 4.0*s).sum();
+            let gap = ((card_w - total) / (order.len()-1) as f32).clamp(6.0*s, 22.0*s);
             for &index in order {
                 let title = if self.page == 0 && index == 1 { "Running apps" } else { cards[index].title };
                 let width = self.text_width(title, &fonts.body) + 4.0 * s;
                 self.tabs.push((index, title, rect(x, 76.0 * s, x + width, 116.0 * s)));
-                x += width + 22.0 * s;
+                x += width + gap;
             }
             y = 134.0 * s;
         }
@@ -2140,7 +2249,9 @@ impl Settings {
 
     /// The page on show comes in: its title and cards slide up and fade in, one after another.
     fn enter_page(&mut self) {
-        if self.cfg.animation_ms > 0 {
+        self.tab_fade = false;
+        self.entered = None;
+        if self.cfg.animation_ms > 0 && !self.cfg.reduce_motion {
             self.entered = Some(Instant::now());
             self.start_anim();
         }
@@ -2150,6 +2261,7 @@ impl Settings {
     /// is, in pixels; how opaque it is).
     fn entrance(&self, i: usize) -> (f32, f32) {
         let e = self.entered_by(i);
+        if self.tab_fade { return (0.0, if i == 0 { 1.0 } else { e }); }
         // Sideways pages come in level.
         let rise = if self.slide == 0.0 { (1.0 - e) * 28.0 * self.s } else { 0.0 };
         (rise, e)
@@ -2163,6 +2275,10 @@ impl Settings {
     /// How far card `i` has come in, eased (0..1).
     fn entered_by(&self, i: usize) -> f32 {
         let Some(t0) = self.entered else { return 1.0 };
+        if self.tab_fade {
+            let p = (t0.elapsed().as_secs_f32() / 0.15).min(1.0);
+            return p * p * (3.0 - 2.0 * p);
+        }
         let ms = t0.elapsed().as_secs_f32() * 1000.0 - (i.min(12) as f32) * ENTER_STAGGER_MS;
         let p = (ms / ENTER_MS).clamp(0.0, 1.0);
         1.0 - (1.0 - p).powi(3)
@@ -2436,7 +2552,12 @@ impl Settings {
                     self.go(i, None, 0.0);
                     self.hover = Some(Hit::Nav(i));
                 }
-                Some(Hit::Tab(index)) => self.go(self.page, Some(index), 0.0),
+                Some(Hit::Tab(index)) => {
+                    if self.sub != Some(index) {
+                        self.go(self.page, Some(index), 0.0);
+                        self.tab_fade = true;
+                    }
+                }
                 Some(Hit::Reset) => action = Some(Action::Button("reset")),
                 Some(Hit::Sample(i, index)) => {
                     let key = self.placed[i].row.key;
@@ -2563,7 +2684,7 @@ impl Settings {
         }
         // The page coming in.
         if let Some(t0) = self.entered {
-            let total = ENTER_MS + 12.0 * ENTER_STAGGER_MS;
+            let total = if self.tab_fade { 150.0 } else { ENTER_MS + 12.0 * ENTER_STAGGER_MS };
             if t0.elapsed().as_secs_f32() * 1000.0 >= total {
                 self.entered = None;
             } else {
@@ -3005,6 +3126,12 @@ fn run(hwnd: HWND, action: Action) {
                 });
             }
         }
+        Action::Button("search_index") => crate::apps::launch(&crate::apps::system_program("control.exe"),"/name Microsoft.IndexingOptions"),
+        Action::Button("search_catalog") => crate::search::warm(),
+        Action::Button("addon_folder") => crate::search::addons::folder(),
+        Action::Button("addon_create") => {
+            if let Some(cfg)=with(|s|{s.commit_text(); s.cfg.clone()}) {crate::search::addons::create(hwnd,&cfg);}
+        }
         Action::Button("open_file") => crate::apps::launch(&crate::apps::system_program("notepad.exe"), &format!("\"{}\"", crate::config::config_path().display())),
         Action::Button("setup") => crate::open_setup(),
         Action::Button("check_update") => crate::update::check_now(),
@@ -3089,8 +3216,39 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 };
                 LRESULT(hit as isize)
             }
+            WM_SYSCOMMAND if wp.0 as u32 & 0xfff0 == SC_MINIMIZE && !crate::motion::reduced() => {
+                let dur = crate::motion::ms(210,crate::motion::Kind::Popup);
+                let started=with(|s| -> Result<()> {
+                    use crate::gfx::{v3,ms};
+                    let c=&s.gfx.compositor;
+                    let root=&s.gfx.root;
+                    root.SetCenterPoint(v3(s.w*0.5,s.h,0.))?;
+                    let ease=c.CreateCubicBezierEasingFunction(v2(0.5,0.),v2(0.75,0.55))?;
+                    let a=c.CreateVector3KeyFrameAnimation()?;
+                    a.InsertKeyFrameWithEasingFunction(1.,v3(0.77,0.77,1.),&ease)?;
+                    a.SetDuration(ms(dur))?;
+                    root.StartAnimation(&HSTRING::from("Scale"),&a)?;
+                    let a=c.CreateScalarKeyFrameAnimation()?;
+                    a.InsertKeyFrame(0.2,1.)?;
+                    a.InsertKeyFrame(1.,0.)?;
+                    a.SetDuration(ms(dur))?;
+                    root.StartAnimation(&HSTRING::from("Opacity"),&a)
+                });
+                if matches!(started,Some(Ok(()))) && SetTimer(hwnd,TIMER_MINIMIZE,dur,None)!=0 {LRESULT(0)}
+                else {DefWindowProcW(hwnd,msg,wp,lp)}
+            }
+            WM_TIMER if wp.0==TIMER_MINIMIZE=>{
+                let _=KillTimer(hwnd,TIMER_MINIMIZE);
+                let _=ShowWindow(hwnd,SW_MINIMIZE);
+                LRESULT(0)
+            }
             WM_SIZE => {
                 with(|s| {
+                    if wp.0==SIZE_MINIMIZED as usize {
+                        let _=s.gfx.root.SetScale(crate::gfx::v3(1.,1.,1.));
+                        let _=s.gfx.root.SetOpacity(1.);
+                        return;
+                    }
                     s.resize();
                     s.draw();
                 });
@@ -3225,12 +3383,14 @@ mod tests {
     /// Every setting the window had before the pages were split into cards.
     const ALL_KEYS: &[&str] = &[
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "icon_background", "indicator_style", "indicator_color",
-        "background", "steady_blur", "show_in_recordings", "background_opacity", "border", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "show_labels", "liquid_bend",
-        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
-        "window_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds",
+        "background", "steady_blur", "show_in_recordings", "background_opacity", "border", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
+        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
+        "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_limit", "search_shortcut",
+        "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
+        "window_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "native_tray_menus",
         "tip_delay_ms", "hide_taskbar", "tips", "magic_lamp", "lamp_style", "bounce_on_launch", "reduce_motion", "anim_speed", "animation_ms", "popup_speed", "lamp_speed",
         "preview_speed", "display", "only_this_display_apps", "qs_brightness", "qs_brightness_all", "qs_volume", "qs_mic", "qs_devices", "qs_battery", "qs_tips",
-        "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_paused", "width:music", "weather",
+        "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "width:music", "weather",
         "weather_city", "weather_fahrenheit", "width:weather", "resources", "resources_cpu", "resources_memory", "resources_gpu", "resources_network",
         "width:resources", "stocks", "stocks_symbols", "width:stocks", "battery_hub", "battery_hub_hidden", "width:battery", "steam_downloads", "downloads_browsers", "width:steam", "codex_usage",
         "codex_usage_setup", "width:codex_usage", "claude_usage", "claude_usage_setup", "width:claude_usage", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
@@ -3320,5 +3480,31 @@ mod tests {
         assert!(search(&v, "   ").is_empty());
         // An exact name wins, and settings you can change come before greyed-out ones.
         assert_eq!(search(&v, "blur")[0].key, "liquid_blur");
+    }
+}
+
+#[test]
+#[ignore="Uses the Windows compositor without showing Settings"]
+fn hidden_behaviour_tabs() {
+    unsafe {
+        use windows::Win32::System::Com::*;
+        let _=CoInitializeEx(None,COINIT_APARTMENTTHREADED);
+        let engine=Engine::new().unwrap();
+        let mut page=create(&engine).unwrap();
+        page.resize();
+        page.ensure_fonts().unwrap();
+        page.page=6;
+        page.sub=None;
+        for width in [760.0,1040.0] {
+            page.w=width*page.s;
+            page.layout();
+            assert!(page.tabs.is_empty());
+            assert_eq!(PAGES[6].1,"Search");
+            assert!(page.placed.iter().any(|p|p.row.key=="search_shortcut"));
+            assert!(page.placed.iter().any(|p|p.row.key=="addon_create"));
+            assert!(page.placed.iter().any(|p|p.row.key=="search_mode"));
+        }
+        assert!(!IsWindowVisible(page.hwnd).as_bool());
+        let _=DestroyWindow(page.hwnd);
     }
 }

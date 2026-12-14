@@ -205,7 +205,7 @@ fn shell_items(data: &IDataObject) -> Vec<Dropped> {
 }
 
 /// One of a shell item's names ("" if it has none of that kind).
-fn item_name(item: &IShellItem, kind: SIGDN) -> String {
+pub(crate) fn item_name(item: &IShellItem, kind: SIGDN) -> String {
     unsafe {
         match item.GetDisplayName(kind) {
             Ok(p) => {

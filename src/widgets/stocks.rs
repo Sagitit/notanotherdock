@@ -317,7 +317,8 @@ impl Widget for StocksWidget {
         let mut sorted = widths.clone();
         sorted.sort_by(|a, b| b.total_cmp(a));
         let natural: f32 = 2.0 * pad + sorted.iter().take(2).sum::<f32>() + if widths.len() > 1 { gap } else { 0.0 };
-        let w = ctx.width.unwrap_or(natural).clamp(min, max).round();
+        let keep = super::pages::room_for(&widths, ctx.preferred_form.unwrap_or(0) as usize, pad, gap);
+        let w = ctx.width.unwrap_or(natural).max(keep).clamp(min, max).round();
         // As many side by side as fit; if that's not all of them, as many as fit from the one
         // whose turn it is (they take turns every 5 s, and the mouse wheel moves them on).
         let n = self.quotes.len();

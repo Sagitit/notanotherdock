@@ -42,6 +42,10 @@ pub struct Config {
     pub indicator_style: String,
     /// Show the app name above the icon under the mouse.
     pub show_labels: bool,
+    pub show_widget_labels: bool,
+    pub show_status_labels: bool,
+    pub app_label_delay_ms: u32,
+    pub widget_label_delay_ms: u32,
     /// How long the dock's own icon animations take, in milliseconds (lower = snappier).
     pub animation_ms: u32,
     /// Speed of every animation, in % (200 = twice as fast). Scales the ones below too.
@@ -63,6 +67,21 @@ pub struct Config {
     /// Slide the dock off-screen when the mouse isn't on it; push the mouse to the
     /// bottom edge of the screen to bring it back.
     pub auto_hide: bool,
+    pub search_shortcut: String,
+    pub search_limit: u32,
+    pub search_calculator: bool,
+    pub search_units: bool,
+    pub search_custom: bool,
+    pub addon_name: String,
+    pub addon_keyword: String,
+    pub addon_url: String,
+    pub search_apps: bool,
+    pub search_app_icons: bool,
+    pub search_whole_dock: bool,
+    pub search_floating: bool,
+    pub search_settings: bool,
+    pub search_files: bool,
+    pub search_contents: bool,
     /// How long the dock waits after the mouse leaves before hiding, in milliseconds.
     pub auto_hide_delay_ms: u32,
     /// With auto_hide on: only hide when a window is in the dock's way (overlaps it).
@@ -99,6 +118,7 @@ pub struct Config {
     pub status_area: bool,
     /// Show seconds in the clock.
     pub clock_seconds: bool,
+    pub native_tray_menus: bool,
     /// What's playing (any music or video app) on its own glass left of the apps, with the album
     /// art and play/pause, next and previous buttons.
     pub now_playing: bool,
@@ -106,12 +126,15 @@ pub struct Config {
     pub now_playing_controls: bool,
     /// A thin bar under the song showing how far through it is.
     pub now_playing_bar: bool,
+    pub now_playing_volume: bool,
     /// Keep showing it while paused (off: only while something plays).
     pub now_playing_paused: bool,
     /// The playing app's logo on the corner of the album art.
     pub now_playing_app_icon: bool,
     /// Where the widgets sit: "left:music", "right:weather"… (left or right of the apps).
     pub widget_order: Vec<String>,
+    /// Detail level or item count selected by dragging a widget edge.
+    pub widget_forms: std::collections::HashMap<String, u8>,
     /// Widths the widgets were sized to (100%-scale pixels); a widget not listed fits its content.
     pub widget_widths: std::collections::HashMap<String, f32>,
     /// Weather widget: on, the city, and °F instead of °C.
@@ -248,6 +271,10 @@ impl Default for Config {
             indicator_color: "#FFFFFFE0".into(),
             indicator_style: "dot".into(),
             show_labels: true,
+            show_widget_labels: true,
+            show_status_labels: true,
+            app_label_delay_ms: 0,
+            widget_label_delay_ms: 500,
             animation_ms: 140,
             anim_speed: 100.0,
             popup_speed: 100.0,
@@ -258,6 +285,21 @@ impl Default for Config {
             show_running_apps: true,
             hide_in_fullscreen: true,
             auto_hide: false,
+            search_shortcut: "off".into(),
+            search_limit: 6,
+            search_calculator: true,
+            search_units: true,
+            search_custom: true,
+            addon_name: String::new(),
+            addon_keyword: String::new(),
+            addon_url: String::new(),
+            search_apps: true,
+            search_app_icons: true,
+            search_whole_dock: false,
+            search_floating: false,
+            search_settings: true,
+            search_files: true,
+            search_contents: true,
             auto_hide_delay_ms: 400,
             smart_hide: true,
             icon_shape: "squircle".into(),
@@ -273,13 +315,16 @@ impl Default for Config {
             auto_update: true,
             status_area: true,
             clock_seconds: false,
+            native_tray_menus: false,
             now_playing: true,
             now_playing_art: true,
             now_playing_controls: true,
             now_playing_bar: true,
+            now_playing_volume: true,
             now_playing_paused: true,
             now_playing_app_icon: true,
             widget_order: vec!["left:music".into()],
+            widget_forms: Default::default(),
             widget_widths: Default::default(),
             weather: false,
             weather_city: String::new(),
@@ -337,6 +382,17 @@ pub fn config_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_defaults_keep_start_and_bound_result_counts() {
+        let mut c: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(c.search_shortcut, "off");
+        assert_eq!(c.search_limit, 6);
+        c.search_limit = 0;
+        assert_eq!(c.clone().sanitized().search_limit, 1);
+        c.search_limit = u32::MAX;
+        assert_eq!(c.sanitized().search_limit, 15);
+    }
 
     #[test]
     fn save_to_reports_a_blocked_settings_directory() {
@@ -552,10 +608,13 @@ impl Config {
         self.corner_radius = self.corner_radius.max(0.0);
         self.bottom_margin = self.bottom_margin.clamp(0.0, 500.0);
         self.animation_ms = self.animation_ms.clamp(0, 2000);
+        self.search_limit = self.search_limit.clamp(1, 15);
         self.auto_hide_delay_ms = self.auto_hide_delay_ms.clamp(0, 10_000);
         for speed in [&mut self.anim_speed, &mut self.popup_speed, &mut self.lamp_speed, &mut self.preview_speed] {
             *speed = if speed.is_finite() { speed.clamp(25.0, 400.0) } else { 100.0 };
         }
+        self.app_label_delay_ms=self.app_label_delay_ms.min(3000);
+        self.widget_label_delay_ms=self.widget_label_delay_ms.min(3000);
         self.tip_delay_ms = self.tip_delay_ms.min(3000);
         crate::motion::apply(&self);
         crate::settings::set_icon_theme(&self.icon_theme);
@@ -765,7 +824,11 @@ SETTINGS
                      "#0A84FFFF" (blue), "#30D158FF" (green), "#FF9F0AFF" (orange).
   indicator_style    How running apps are marked: "dot" (default), "line" (a short bar)
                      or "none".
-  show_labels        true/false: show app names when hovering.
+  show_labels        Show app names when hovering.
+  show_widget_labels Show widget labels.
+  show_status_labels Show clock, tray and Quick Settings labels.
+  app_label_delay_ms, widget_label_delay_ms
+                     Wait before showing an app or widget label (0 to 3000 ms).
   animation_ms       Dock icon animation length. 80 = snappy, 140 = default, 250 = floaty. 0 = none.
   anim_speed         Speed of every animation in %. 100 = default, 200 = twice as fast, 50 = half.
   popup_speed        Speed of Quick Settings, the calendar and menus opening and closing, in %.
@@ -776,6 +839,13 @@ SETTINGS
   bounce_on_launch   true/false: bounce icons when starting an app.
   show_running_apps  true/false: show open apps that are not pinned.
   hide_in_fullscreen true/false: hide the dock while a game or video is full screen.
+  search_shortcut    off (default), win, alt_space, ctrl_space or ctrl_alt_space.
+  search_limit       Maximum search results, 1 to 15 (default 6).
+  search_whole_dock  Hide the side pills during dock search (default false).
+  search_floating    Float search above the desktop and leave the dock intact (default false).
+  search_app_icons   Show installed icons for app results (default true).
+  search_apps, search_settings, search_files, search_contents
+                     true/false: include apps, Windows settings, indexed names and document text.
   auto_hide          true/false: slide the dock away when you're not using it. Push the mouse
                      to the bottom edge of the screen to bring it back.
                      (Also in the right-click menu: "Auto-hide dock".)
@@ -842,12 +912,15 @@ SETTINGS
                      notifications and the calendar, the network/sound/battery icons for Quick
                      Settings, and tray icons as on the taskbar. Scroll on them to change volume.
                      (Also in the right-click menu: "Show clock and tray".)
+  native_tray_menus  Keep apps' original tray commands and submenus instead of glass menus
+                     (default false).
   clock_seconds      true/false (default false): show seconds in the clock.
   now_playing        true/false (default true): what's playing in any music or video app
                      (Spotify, a browser, Apple Music…) on its own glass left of the apps.
                      Click the song to go to the app.
   now_playing_art    true/false (default true): with the album art.
   now_playing_controls  true/false (default true): with previous, play/pause and next buttons.
+  now_playing_volume Show an output volume slider under the playback buttons (default true).
   now_playing_bar    true/false (default true): a thin bar showing how far through the song it is.
   now_playing_paused true/false (default true): keep showing it while paused (false: only
                      while something plays).
@@ -855,6 +928,7 @@ SETTINGS
   widget_order       Where the widgets sit and in what order, e.g. ["left:music", "right:weather"].
                      left = left of the apps, right = right of them (before the clock).
                      Easier: drag widgets on the dock.
+  widget_forms       The detail level or number of values selected with a resize grip.
   widget_widths      Widths you sized widgets to, e.g. {"music": 260}. Leave a widget out to fit
                      its content. Easier: drag a widget's outer edge.
   weather            true/false (default false): weather widget. weather_city = your city,
@@ -909,4 +983,70 @@ pub fn write_if_changed(path: &Path, text: &str) {
         return;
     }
     let _ = write_atomic(path, text, false);
+}
+impl Config {
+    /// Only geometry, rendering resources and structural dock changes need a new scene.
+    pub fn needs_rebuild(&self, next:&Self)->bool {
+        self.icon_size != next.icon_size
+            || self.magnification != next.magnification
+            || self.magnify_range != next.magnify_range
+            || self.spacing != next.spacing
+            || self.pill_spacing != next.pill_spacing
+            || self.padding != next.padding
+            || self.corner_radius != next.corner_radius
+            || self.bottom_margin != next.bottom_margin
+            || self.background_blur != next.background_blur
+            || self.steady_blur != next.steady_blur
+            || self.show_in_recordings != next.show_in_recordings
+            || self.background_color != next.background_color
+            || self.border_color != next.border_color
+            || self.indicator_color != next.indicator_color
+            || self.indicator_style != next.indicator_style
+            || self.icon_shape != next.icon_shape
+            || self.icon_style != next.icon_style
+            || self.icon_tint != next.icon_tint
+            || self.icon_background != next.icon_background
+            || self.icon_theme != next.icon_theme
+            || self.liquid_blur != next.liquid_blur
+            || self.liquid_vivid != next.liquid_vivid
+            || self.liquid_bend != next.liquid_bend
+            || self.liquid_rim != next.liquid_rim
+            || self.liquid_dark != next.liquid_dark
+            || self.animation_ms != next.animation_ms
+            || self.anim_speed != next.anim_speed
+            || self.reduce_motion != next.reduce_motion
+            || self.bounce_on_launch != next.bounce_on_launch
+            || self.status_area != next.status_area
+            || self.recycle_bin != next.recycle_bin
+            || self.auto_hide != next.auto_hide
+            || self.hide_taskbar != next.hide_taskbar
+    }
+    pub fn widgets_differ(&self, next:&Self)->bool {
+        self.now_playing != next.now_playing
+            || self.now_playing_art != next.now_playing_art
+            || self.now_playing_controls != next.now_playing_controls
+            || self.now_playing_bar != next.now_playing_bar
+            || self.now_playing_volume != next.now_playing_volume
+            || self.now_playing_paused != next.now_playing_paused
+            || self.now_playing_app_icon != next.now_playing_app_icon
+            || self.widget_order != next.widget_order
+            || self.widget_forms != next.widget_forms
+            || self.widget_widths != next.widget_widths
+            || self.weather != next.weather
+            || self.weather_city != next.weather_city
+            || self.weather_fahrenheit != next.weather_fahrenheit
+            || self.resources != next.resources
+            || self.resources_cpu != next.resources_cpu
+            || self.resources_memory != next.resources_memory
+            || self.resources_gpu != next.resources_gpu
+            || self.resources_network != next.resources_network
+            || self.stocks != next.stocks
+            || self.stocks_symbols != next.stocks_symbols
+            || self.battery_hub != next.battery_hub
+            || self.battery_hub_hidden != next.battery_hub_hidden
+            || self.steam_downloads != next.steam_downloads
+            || self.downloads_browsers != next.downloads_browsers
+            || self.codex_usage != next.codex_usage
+            || self.claude_usage != next.claude_usage
+    }
 }

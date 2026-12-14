@@ -30,3 +30,11 @@ Not Another Dock separately keeps a capped local maintenance log in its temporar
 ## Contact
 
 For privacy questions, contact the maintainer, [Sagitit](https://github.com/Sagitit). Please keep personal details out of public GitHub issues.
+
+## Dock search
+
+Search runs on your PC. The dock looks up apps in the Windows shell, matches a built-in list of Windows settings, and queries the Windows Search index for names and document contents. You can disable each source. The dock does not save a query history or include search terms or results in diagnostic reports.
+
+Choosing Win as the shortcut enables a keyboard hook to distinguish a standalone Windows key release from shortcuts. It tracks whether another key was used and does not log keystrokes. Switching to another shortcut or Off removes this search hook.
+
+Calculator and unit conversions run locally. Shortcut add-ons are JSON files stored in the Search add-ons folder. Activating a shortcut opens the configured HTTPS destination in your browser with the search terms in the URL. The site receives those terms and the browser may retain the URL in its history.

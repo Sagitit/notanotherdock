@@ -320,14 +320,16 @@ impl Widget for WeatherWidget {
         let word_w = measure(ctx, &word, Face::Text, size).ceil();
         let extra_text = format!("{range} \u{B7} {}", l.city);
         let extra_w = measure(ctx, &extra_text, Face::Text, 11.5 * s).ceil();
-        let with_word = base + 10.0 * s + word_w.max(extra_w.min(word_w));
+        let with_word = base + 10.0 * s + word_w;
         let full = base + 10.0 * s + word_w.max(extra_w);
         let min = base.ceil();
         let max = (520.0 * s).max(min);
         let natural = if message.is_some() { base } else { full };
-        let w = ctx.width.unwrap_or(natural).clamp(min, max).round();
-        let show_word = message.is_none() && w + 0.5 >= with_word;
-        let show_extra = message.is_none() && w + 0.5 >= full;
+        let requested = ctx.width.unwrap_or(natural).clamp(min, max).round();
+        let (w, level) = if message.is_some() { (requested, 0) }
+            else { weather_size(requested, with_word, full, ctx.preferred_form) };
+        let show_word = level >= 1;
+        let show_extra = level >= 2;
         let alpha = if l.stale { 0.5 } else { 0.96 };
         let (hover, pressed) = (ctx.hover == Some(0), ctx.pressed == Some(0));
         // Its parts: 0 the icon, 1 the temperature, 2 the sky in words, 3 the high/low and city.
@@ -457,4 +459,17 @@ mod tests {
         assert_eq!(place_url("New York"), "https://geocoding-api.open-meteo.com/v1/search?name=New%20York&count=1");
         assert_eq!(place_url("Zürich&x"), "https://geocoding-api.open-meteo.com/v1/search?name=Z%C3%BCrich%26x&count=1");
     }
+}
+
+#[test]
+fn preserved_detail_survives_longer_weather(){
+    assert_eq!(weather_size(120.,150.,190.,Some(1)),(150.,1));
+    assert_eq!(weather_size(120.,90.,115.,Some(1)),(120.,1));
+    assert_eq!(weather_size(120.,150.,190.,None),(120.,0));
+}
+
+fn weather_size(width: f32, word: f32, full: f32, preferred: Option<u8>) -> (f32, u8) {
+    let level = preferred.unwrap_or(if width + 0.5 >= full { 2 } else if width + 0.5 >= word { 1 } else { 0 });
+    let required = match level { 0 => 0.0, 1 => word, _ => full };
+    (width.max(required.ceil()), level)
 }

@@ -39,6 +39,7 @@ pub struct Ctx<'a> {
     pub pressed: Option<usize>,
     /// The width it was sized to (screen pixels); None: as wide as its content needs.
     pub width: Option<f32>,
+    pub preferred_form: Option<u8>,
 }
 
 impl Ctx<'_> {
@@ -298,6 +299,7 @@ pub fn options(id: WidgetId) -> &'static [Opt] {
             Switch { key: "now_playing_art", label: "Album art" },
             Switch { key: "now_playing_app_icon", label: "App logo" },
             Switch { key: "now_playing_controls", label: "Play buttons" },
+            Switch { key: "now_playing_volume", label: "Volume bar" },
             Switch { key: "now_playing_bar", label: "Progress bar" },
             Switch { key: "now_playing_paused", label: "Keep it when paused" },
         ],
@@ -324,6 +326,7 @@ pub fn flag(cfg: &Config, key: &str) -> Option<bool> {
         "now_playing_art" => cfg.now_playing_art,
         "now_playing_app_icon" => cfg.now_playing_app_icon,
         "now_playing_controls" => cfg.now_playing_controls,
+        "now_playing_volume" => cfg.now_playing_volume,
         "now_playing_bar" => cfg.now_playing_bar,
         "now_playing_paused" => cfg.now_playing_paused,
         "weather_fahrenheit" => cfg.weather_fahrenheit,
@@ -341,6 +344,7 @@ pub fn set_flag(cfg: &mut Config, key: &str, v: bool) {
         "now_playing_art" => cfg.now_playing_art = v,
         "now_playing_app_icon" => cfg.now_playing_app_icon = v,
         "now_playing_controls" => cfg.now_playing_controls = v,
+        "now_playing_volume" => cfg.now_playing_volume = v,
         "now_playing_bar" => cfg.now_playing_bar = v,
         "now_playing_paused" => cfg.now_playing_paused = v,
         "weather_fahrenheit" => cfg.weather_fahrenheit = v,

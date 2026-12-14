@@ -144,7 +144,7 @@ impl Paint<'_> {
 /// The hover pill's gap from the glass's edge and its corner radius, for glass with corners
 /// `glass_r` round, `h` tall, and a part `w` wide (pixels): concentric with the glass's corners,
 /// never rounder than a pill.
-fn hover_shape(glass_r: f32, s: f32, h: f32, w: f32) -> (f32, f32) {
+pub(crate) fn hover_shape(glass_r: f32, s: f32, h: f32, w: f32) -> (f32, f32) {
     let gap = (5.0 * s).round();
     let most = ((h - 2.0 * gap) / 2.0).min((w - 2.0 * gap) / 2.0).max(0.0);
     // Exactly concentric: on nearly square glass the pill is nearly square too.

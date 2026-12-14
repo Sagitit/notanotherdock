@@ -70,3 +70,18 @@ mod tests {
         assert_eq!(scrolled(5, 0, 1), 0);
     }
 }
+
+#[test]
+fn a_longer_value_keeps_the_requested_number_of_items(){
+    assert_eq!(room_for(&[40.,75.,62.],2,8.,5.),158.);
+    assert_eq!(room_for(&[40.,75.,62.],0,8.,5.),0.);
+}
+
+/// Reserve the widest set of n values, so scrolling and data refreshes keep n items.
+pub fn room_for(widths: &[f32], n: usize, pad: f32, gap: f32) -> f32 {
+    let n = n.min(widths.len());
+    if n == 0 { return 0.0; }
+    let mut ordered = widths.to_vec();
+    ordered.sort_by(|a,b| b.total_cmp(a));
+    (2.0*pad + ordered[..n].iter().sum::<f32>() + gap*(n-1) as f32).ceil()
+}

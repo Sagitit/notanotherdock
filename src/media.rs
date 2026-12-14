@@ -23,6 +23,9 @@ pub type Art = Arc<(Vec<u8>, u32, u32)>;
 
 #[derive(Clone, Default)]
 pub struct Now {
+    pub source: usize,
+    pub sources: usize,
+    session: Option<GlobalSystemMediaTransportControlsSession>,
     pub title: String,
     pub artist: String,
     /// The app playing it (as Windows names it: "Spotify.exe", a Store app's ID…).
@@ -127,12 +130,49 @@ fn notify() {
 }
 
 /// Reads what's playing now and tells the dock.
+static MANUAL_SOURCE: AtomicBool = AtomicBool::new(false);
+static WHEEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+fn choose_source(n: usize, manual: Option<usize>, current: usize, steps:i32) -> usize {
+    crate::widgets::pages::scrolled(manual.unwrap_or(current), n, steps)
+}
+
+pub fn scroll(steps: i32) {
+    WHEEL.fetch_add(steps, Ordering::Relaxed);
+    static RUNNING:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+    if RUNNING.swap(true,Ordering::AcqRel){return}
+    std::thread::spawn(||loop {
+        look();
+        // Accumulate high-resolution wheel events during the source handoff.
+        std::thread::sleep(std::time::Duration::from_millis(135));
+        RUNNING.store(false,Ordering::Release);
+        if WHEEL.load(Ordering::Acquire)==0 || RUNNING.swap(true,Ordering::AcqRel){break}
+    });
+}
+
 fn look() {
     let Ok(_one) = LOOKING.lock() else { return };
     let manager = MANAGER.lock().ok().and_then(|m| m.clone());
-    let session = manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
+    let system = manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
+    let mut sessions: Vec<_> = manager.and_then(|m|m.GetSessions().ok()).map(|v|v.into_iter().collect()).unwrap_or_default();
+    let playing = |s:&GlobalSystemMediaTransportControlsSession| s.GetPlaybackInfo().and_then(|i|i.PlaybackStatus()).ok()
+        == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+    let active: Vec<_> = sessions.iter().filter(|s|playing(s)).cloned().collect();
+    if !active.is_empty(){ sessions = active; }
+    let index = |s:&GlobalSystemMediaTransportControlsSession| sessions.iter().position(|other|other==s).or_else(||{
+        let id=s.SourceAppUserModelId().ok()?;
+        sessions.iter().position(|other|other.SourceAppUserModelId().ok().as_ref()==Some(&id))
+    });
+    let current_index = system.as_ref().and_then(index).unwrap_or(0);
+    let selected = current().and_then(|n|n.session).as_ref().and_then(index).filter(|_| MANUAL_SOURCE.load(Ordering::Relaxed));
+    let steps = WHEEL.swap(0,Ordering::Relaxed);
+    let source = choose_source(sessions.len(), selected, current_index, steps);
+    MANUAL_SOURCE.store(sessions.len()>1 && (selected.is_some() || steps!=0), Ordering::Relaxed);
+    let session = sessions.get(source).cloned().or(system);
     watch(session.as_ref());
-    let now = session.and_then(|s| read(&s).ok());
+    let now = session.and_then(|s| read(&s).ok()).map(|mut n| {
+        n.source=source; n.sources=sessions.len().max(1); n
+    });
     // A new song (or play/pause): apps (browsers above all) often say how long it is and where it is a moment
     // after its name, without saying they did. Look again shortly (0.4, 1.2 and 4.2 s on).
     let song = now.as_ref().map(|n| format!("{}|{}|{}|{}", n.app, n.title, n.artist, n.playing));
@@ -190,9 +230,8 @@ static LAST_SONG: Mutex<Option<String>> = Mutex::new(None);
 /// Listens to `session`'s song and play/pause changes (and no longer to the one before).
 fn watch(session: Option<&GlobalSystemMediaTransportControlsSession>) {
     let Ok(mut w) = WATCHED.lock() else { return };
-    let id = |s: &GlobalSystemMediaTransportControlsSession| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
     if let (Some(old), Some(new)) = (w.as_ref(), session) {
-        if old.0 == *new || id(&old.0) == id(new) {
+        if old.0 == *new {
             return;
         }
     }
@@ -255,6 +294,9 @@ fn read(s: &GlobalSystemMediaTransportControlsSession) -> Result<Now> {
         }
     };
     Ok(Now {
+        source: 0,
+        sources: 1,
+        session: Some(s.clone()),
         title,
         artist,
         app_icon: app_icon(&app),
@@ -328,7 +370,7 @@ pub enum Button {
 /// Presses one of the playing app's buttons (off the dock's thread: it waits for the app).
 pub fn press(b: Button) {
     std::thread::spawn(move || {
-        let Some(s) = MANAGER.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.GetCurrentSession().ok())) else { return };
+        let Some(s) = current().and_then(|n|n.session) else { return };
         let _ = match b {
             Button::Previous => s.TrySkipPreviousAsync().and_then(|a| a.get()),
             Button::PlayPause => s.TryTogglePlayPauseAsync().and_then(|a| a.get()),
@@ -340,7 +382,7 @@ pub fn press(b: Button) {
 /// Jumps the playing song to `seconds` in (off the dock's thread: it waits for the app).
 pub fn seek(seconds: f64) {
     std::thread::spawn(move || {
-        let Some(s) = MANAGER.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.GetCurrentSession().ok())) else { return };
+        let Some(s) = current().and_then(|n|n.session) else { return };
         // The app counts from where its timeline starts, in 100 ns steps.
         let start = s.GetTimelineProperties().and_then(|t| t.StartTime()).map(|t| t.Duration).unwrap_or(0);
         let _ = s.TryChangePlaybackPositionAsync(start + (seconds * 10_000_000.0) as i64).and_then(|a| a.get());
@@ -358,7 +400,16 @@ pub fn open_player() {
     if now.app.is_empty() || crate::apps::focus_app(&now.app) {
         return;
     }
-    if !now.app.to_ascii_lowercase().ends_with(".exe") {
+    if now.app.to_ascii_lowercase().ends_with(".exe") {
+        if let Some(path) = process_path(&now.app) {
+            let mut pt=POINT::default();
+            unsafe { let _=windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt); }
+            if crate::tray::open_from_tray(&path,pt) { return; }
+            if crate::apps::requires_tray_activation(&path) || !crate::apps::show_hidden(&path) {
+                crate::apps::launch(&path,"");
+            }
+        }
+    } else {
         crate::apps::launch(&format!("shell:AppsFolder\\{}", now.app), "");
     }
 }
@@ -448,5 +499,26 @@ mod tests {
         assert_eq!(icon_source("Spotify.exe"), IconSource::Process("Spotify.exe".into()));
         assert_eq!(icon_source("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), IconSource::Shell("shell:AppsFolder\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into()));
         assert_eq!(icon_source(""), IconSource::None);
+    }
+}
+
+#[test]
+fn selected_player_survives_system_focus_changes_and_wraps() {
+    assert_eq!(choose_source(3,Some(1),0,0),1);
+    assert_eq!(choose_source(3,None,2,1),0);
+    assert_eq!(choose_source(3,Some(0),2,-1),2);
+}
+
+
+#[test]
+#[ignore="Reads live media metadata without sending playback commands"]
+fn live_media_choices(){
+    let manager=GlobalSystemMediaTransportControlsSessionManager::RequestAsync().unwrap().get().unwrap();
+    let sessions=manager.GetSessions().unwrap();
+    println!("{} sessions",sessions.Size().unwrap());
+    for session in sessions{
+        let source=read(&session).unwrap();
+        if source.app.ends_with(".exe") {assert!(process_path(&source.app).is_some());}
+        assert!(source.session.is_some());
     }
 }

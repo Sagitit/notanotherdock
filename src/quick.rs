@@ -837,8 +837,9 @@ impl Quick {
     fn reshape(&mut self) {
         self.finish_edit();
         self.finish_moves();
-        let moved = self.layout();
-        if self.stage.moving() && !moved {
+        let opening = self.stage.moving();
+        self.layout();
+        if opening {
             self.stage.grow(self.hwnd, &self.gfx.compositor, &self.glass(), true);
         } else {
             self.stage.rest(&self.glass());

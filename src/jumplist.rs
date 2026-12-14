@@ -111,6 +111,7 @@ pub fn warm() {
 /// own folder (or the folder above, for apps that start through an updater beside a versioned
 /// folder): another app that happens to use the same file name doesn't count.
 fn belongs(task_path: &str, target: &crate::apps::Target) -> bool {
+    if target.aumid.as_deref().is_some_and(|id|package_task(task_path,id)){return true;}
     let task = task_path.to_lowercase();
     let Some(name) = target.exe_name.as_deref() else { return false };
     if let Some(exe) = target.exe.as_deref() {
@@ -129,7 +130,8 @@ fn belongs(task_path: &str, target: &crate::apps::Target) -> bool {
 
 /// The jump list of the app `target` points at (e.g. Steam), if it has one.
 pub fn for_program(target: &crate::apps::Target) -> Vec<Line> {
-    let Some(exe_name) = target.exe_name.as_deref().filter(|n| !n.is_empty()) else { return Vec::new() };
+    let family = target.aumid.as_deref().and_then(|s| s.split_once('!')).and_then(|(f,_)| f.rsplit_once('_')).map(|(name,_)|name);
+    let Some(exe_name) = family.or(target.exe_name.as_deref()).filter(|n| !n.is_empty()) else { return Vec::new() };
     let needle: Vec<u16> = exe_name.to_lowercase().encode_utf16().collect();
     sync();
     let Ok(cache) = CACHE.lock() else { return Vec::new() };
@@ -292,4 +294,79 @@ unsafe fn load_link(b: &[u8]) -> Option<(Option<Line>, usize)> {
         }
         Some((Some(Line::Task(Task { title, path, args, dir })), pos as usize))
     }
+}
+
+
+#[test]
+fn package_tasks_require_matching_publisher(){
+    let id="Acme.Player_publisher!Player";
+    assert!(package_task(r"C:\Program Files\WindowsApps\Acme.Player_2.1.0.0_x64__publisher\bin\player.exe",id));
+    assert!(!package_task(r"C:\Apps\Acme.Player_2.1.0.0_x64__different\player.exe",id));
+    assert!(!package_task(r"C:\Apps\browser.exe",id));
+}
+
+#[test]
+#[ignore="Checks the local shell's app registrations and destinations"]
+fn shell_menu_probe(){
+    unsafe {
+        let _=CoInitializeEx(None,COINIT_APARTMENTTHREADED);
+        crate::search::refresh_catalog();
+        for (path,name) in [(r"C:\Windows\explorer.exe","File Explorer"),(r"shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude","Claude")]{
+            let target=crate::apps::resolve_target(path);
+            let id=identity(&target,name,&[]).unwrap();
+            let lines=for_program(&target);
+            let docs=destinations(&id);
+            let commands=lines.iter().filter(|l|matches!(l,Line::Task(_))).count();
+            println!("{name} commands {commands} documents {}",docs.len());
+            assert!(commands+docs.len()>0);
+        }
+        CoUninitialize();
+    }
+}
+
+// Package full names carry a version and architecture between the name and publisher ID.
+fn package_task(path:&str, id:&str)->bool{
+    let Some((family,_))=id.split_once('!') else{return false};
+    let Some((name,publisher))=family.rsplit_once('_') else{return false};
+    path.split(['\\','/']).any(|component|{
+        let mut pieces=component.split('_');
+        matches!((pieces.next(),pieces.next(),pieces.next(),pieces.next(),pieces.next(),pieces.next()),
+            (Some(n),Some(version),Some(_),Some(_),Some(p),None)
+            if n.eq_ignore_ascii_case(name) && p.eq_ignore_ascii_case(publisher) && version.split('.').count()==4)
+    })
+}
+
+pub fn identity(target:&crate::apps::Target,name:&str,windows:&[windows::Win32::Foundation::HWND])->Option<String>{
+    windows.iter().find_map(|&h|crate::apps::window_aumid(h))
+        .or_else(||target.aumid.clone())
+        .or_else(||crate::search::catalog_id(name))
+        .or_else(||target.exe.clone())
+}
+
+pub fn destinations(id:&str)->Vec<Task>{
+    let mut out=Vec::new();
+    let mut seen=std::collections::HashSet::new();
+    unsafe{
+        let Ok(list)=CoCreateInstance::<_,IApplicationDocumentLists>(&ApplicationDocumentLists,None,CLSCTX_INPROC_SERVER) else{return out};
+        if list.SetAppID(&HSTRING::from(id)).is_err(){return out}
+        for kind in [ADLT_FREQUENT,ADLT_RECENT]{
+            let Ok(items)=list.GetList::<Common::IObjectArray>(kind,8) else{continue};
+            for idx in 0..items.GetCount().unwrap_or(0).min(8){
+                let item:IShellItem=if let Ok(item)=items.GetAt(idx){item}
+                else if let Ok(link)=items.GetAt::<IShellLinkW>(idx){
+                    let Ok(pidl)=link.GetIDList() else{continue};
+                    let item=SHCreateItemFromIDList(pidl);
+                    CoTaskMemFree(Some(pidl.cast()));
+                    let Ok(item)=item else{continue};
+                    item
+                }else{continue};
+                let title=crate::filedrop::item_name(&item,SIGDN_NORMALDISPLAY);
+                let path=crate::filedrop::item_name(&item,SIGDN_DESKTOPABSOLUTEPARSING);
+                if !path.is_empty() && !title.is_empty() && seen.insert(path.to_lowercase()){
+                    out.push(Task{title,path,args:String::new(),dir:String::new()});
+                }
+            }
+        }
+    }
+    out
 }

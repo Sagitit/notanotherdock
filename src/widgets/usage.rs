@@ -152,7 +152,9 @@ impl Widget for UsageWidget {
         let first = pad + brand + 8.0 * s;
         let label_width = labels.iter().map(|label| measure(ctx, label, Face::Text, label_size)).fold(0.0, f32::max).ceil();
         let value_width = ["99.9%", "100%", "N/A"].iter().map(|value| measure(ctx, value, Face::Bold, value_size)).fold(0.0, f32::max).ceil();
-        let UsageLayout { w, min, max, wide } = layout(ctx.width, first + pad, label_width + value_width, track_gap, s);
+        let mut size = layout(ctx.width, first + pad, label_width + value_width, track_gap, s);
+        if ctx.preferred_form == Some(2) && !size.wide { size = layout(None, first + pad, label_width + value_width, track_gap, s); }
+        let UsageLayout { w, min, max, wide } = size;
         let right = w - pad;
         let wide_track_left = first + label_width + track_gap;
         let wide_track_width = right - value_width - track_gap - wide_track_left;

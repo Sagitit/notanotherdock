@@ -41,6 +41,9 @@ pub struct WidgetSlot {
     /// Each clickable part's [left, right] within the widget.
     pub zones: Vec<[f32; 2]>,
     pub hover: Option<usize>,
+    pub painted_hover: Option<usize>,
+    pub highlight: Option<SpriteVisual>,
+    pub highlight_alpha: f32,
     pub pressed: Option<usize>,
     /// Resting left edge and width, as last given to the compositor.
     pub rest_l: f32,

@@ -322,7 +322,8 @@ impl Widget for ResourcesWidget {
         let full = 2.0 * pad + item_w.iter().sum::<f32>() + gap * (item_w.len().saturating_sub(1)) as f32;
         let min = (2.0 * pad + item_w[0]).ceil();
         let max = (520.0 * s).max(min);
-        let w = ctx.width.unwrap_or(full).clamp(min, max).round();
+        let keep = super::pages::room_for(&item_w, ctx.preferred_form.unwrap_or(0) as usize, pad, gap);
+        let w = ctx.width.unwrap_or(full).max(keep).clamp(min, max).round();
         // As many as fit, in order (from wherever the mouse wheel moved them on to).
         let n = item_w.len();
         let all = super::pages::shown(&item_w, 0, w - 2.0 * pad, gap).len() == n;
