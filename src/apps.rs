@@ -280,6 +280,14 @@ pub fn window_exe(hwnd: HWND) -> String {
     if pid == 0 { String::new() } else { process_info(pid).exe }
 }
 
+pub fn plays_for(pid: u32, app: &str) -> bool {
+    if pid == 0 || app.is_empty() { return false; }
+    let info = process_info(pid);
+    info.packaged_aumid.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(app))
+        || (!info.exe.is_empty() && (info.exe.eq_ignore_ascii_case(app)
+            || file_name(&info.exe).eq_ignore_ascii_case(app)))
+}
+
 fn process_info(pid: u32) -> ProcInfo {
     unsafe {
         let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
@@ -304,11 +312,18 @@ fn process_info(pid: u32) -> ProcInfo {
 }
 
 /// Is this a window the taskbar would show a button for?
+pub fn is_dock_settings(hwnd: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)); }
+    pid == std::process::id() && class_name(hwnd) == "HarborDockSettings"
+}
+
 fn is_app_window(hwnd: HWND, own_pid: u32) -> bool {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() {
             return false;
         }
+        if IsIconic(hwnd).as_bool() && is_dock_settings(hwnd) { return true; }
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         let app_window = ex & WS_EX_APPWINDOW.0 != 0;
         if !app_window {
@@ -629,12 +644,52 @@ pub fn load_icon(path: &str, size: i32) -> Option<(Vec<u8>, u32, u32)> {
         if c.len() > 96 || bytes > 24 << 20 {
             c.clear();
         }
-        c.insert(key, icon.clone());
+        if icon.is_some() { c.insert(key, icon.clone()); }
     });
     icon
 }
 
+fn excel_identity(path: &str) -> bool {
+    matches!(file_name(path).as_str(), "excel.exe" | "excel.lnk" | "microsoft excel.lnk" |
+        "microsoft.office.excel.exe.15" | "microsoft.office.desktop_8wekyb3d8bbwe!excel")
+}
+
+#[test]
+fn recognizes_excel_shortcuts_without_matching_documents() {
+    assert!(excel_identity(r"shell:AppsFolder\Microsoft.Office.EXCEL.EXE.15"));
+    assert!(excel_identity(r"C:\Office\EXCEL.EXE"));
+    assert!(!excel_identity("Excel.xlsx"));
+    assert!(!excel_identity("Not Excel.lnk"));
+}
+
+fn excel_logo(path: &str, size: i32) -> Option<(Vec<u8>, u32, u32)> {
+    let exe = if path.to_ascii_lowercase().ends_with(".lnk") {
+        resolve_target(path).exe.filter(|p| file_name(p) == "excel.exe")
+    } else if file_name(path) == "excel.exe" && std::path::Path::new(path).is_absolute() {
+        Some(path.to_owned())
+    } else { None };
+    let installed = ["ProgramFiles", "ProgramFiles(x86)"].into_iter()
+        .filter_map(std::env::var_os)
+        .map(|base| std::path::PathBuf::from(base).join(r"Microsoft Office\root\Office16\EXCEL.EXE"))
+        .filter(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned());
+    for exe in exe.into_iter().chain(installed) {
+        let mut icon = HICON::default();
+        unsafe {
+            let px = size.clamp(16,256) as u32;
+            if SHDefExtractIconW(&HSTRING::from(exe), 0, 0, Some(&mut icon), None, px | (16 << 16)).is_ok() && !icon.is_invalid() {
+                let result = crate::tray::icon_raw(icon);
+                let _ = DestroyIcon(icon);
+                if result.as_ref().is_some_and(|(data,_,_)| data.chunks_exact(4).any(|p| p[3] > 0)) {
+                    return result;
+                }
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<(Vec<u8>, u32, u32)> {
+    if excel_identity(path) && let Some(logo) = excel_logo(path, size) { return Some(logo); }
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
         let factory: IShellItemImageFactory = item.cast().ok()?;
@@ -655,7 +710,7 @@ unsafe fn bitmap_pixels(hbmp: HBITMAP) -> Option<(Vec<u8>, u32, u32)> {
             return None;
         }
         let (w, h) = (bm.bmWidth as u32, bm.bmHeight.unsigned_abs());
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || w > 4096 || h > 4096 {
             return None;
         }
         let mut info = BITMAPINFO {
@@ -678,6 +733,7 @@ unsafe fn bitmap_pixels(hbmp: HBITMAP) -> Option<(Vec<u8>, u32, u32)> {
             return None;
         }
         // Icons without any alpha are fully opaque.
+        if px.iter().all(|&v| v == 0) { return None; }
         if px.chunks_exact(4).all(|p| p[3] == 0) {
             px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
         }

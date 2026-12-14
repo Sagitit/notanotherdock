@@ -323,8 +323,8 @@ impl Widget for WeatherWidget {
         let with_word = base + 10.0 * s + word_w;
         let full = base + 10.0 * s + word_w.max(extra_w);
         let min = base.ceil();
-        let max = (520.0 * s).max(min);
         let natural = if message.is_some() { base } else { full };
+        let max = natural.ceil().min(520.0 * s).max(min);
         let requested = ctx.width.unwrap_or(natural).clamp(min, max).round();
         let (w, level) = if message.is_some() { (requested, 0) }
             else { weather_size(requested, with_word, full, ctx.preferred_form) };

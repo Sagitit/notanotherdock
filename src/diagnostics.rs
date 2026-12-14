@@ -131,6 +131,10 @@ enum Detail {
     GraphicsError(u32),
     GraphicsRecovery(Recovery),
     Interrupted,
+    Panic,
+    UiStall { ms: u64, recovered: bool },
+    BinSlow,
+    PanelBrightness { write: bool, ok: bool },
 }
 
 impl std::fmt::Display for Detail {
@@ -170,6 +174,11 @@ impl std::fmt::Display for Detail {
                 };
                 write!(f, "graphics recovery {state}")
             }
+            Self::Panic => f.write_str("runtime panic"),
+            Self::UiStall { ms, recovered } => write!(f, "ui {} duration={ms}ms", if recovered { "recovered" } else { "unresponsive" }),
+            Self::BinSlow => f.write_str("recycle-bin slow"),
+            Self::PanelBrightness { write, ok } => write!(f, "panel-brightness {} {}",
+                if write { "write" } else { "read" }, if ok { "succeeded" } else { "unavailable" }),
             Self::Interrupted => f.write_str("previous-session interrupted"),
         }
     }
@@ -527,6 +536,36 @@ pub fn toggle() -> std::io::Result<()> {
     Ok(())
 }
 
+// Older relays reject the entire batch on an unknown detail. Retry only
+// their known subset on a schema rejection, never on transport failure.
+fn legacy_report(report: &str) -> Option<String> {
+    let mut filtered = String::new();
+    let mut has_event = false;
+    let mut changed = false;
+    for line in report.lines() {
+        if let Some((_, event)) = line.split_once("Detail ")
+            && (matches!(event, "runtime panic" | "recycle-bin slow")
+                || event.starts_with("ui ") || event.starts_with("panel-brightness ")) {
+            changed = true;
+            continue;
+        }
+        has_event |= line.starts_with('+');
+        filtered.push_str(line);
+        filtered.push_str("\r\n");
+    }
+    (changed && has_event).then_some(filtered)
+}
+
+#[test]
+fn legacy_retry_keeps_old_events_only() {
+    let original = "title\r\nbuild\r\n\r\n+1 ms  Detail runtime panic\r\n+2 ms  App weather started\r\n";
+    let old = legacy_report(original).unwrap();
+    assert!(old.ends_with("+2 ms  App weather started\r\n"));
+    assert!(!old.contains("panic"));
+    assert!(legacy_report(&old).is_none());
+    assert!(legacy_report("+1 ms  Previous Detail recycle-bin slow\r\n").is_none());
+}
+
 pub fn tick(controller: windows::Win32::Foundation::HWND) {
     let Some(url) = ENDPOINT.filter(|_| delivery_available()) else { return };
     let Ok(mut log) = RECORDING.lock() else { return };
@@ -539,7 +578,14 @@ pub fn tick(controller: windows::Win32::Foundation::HWND) {
         if !RECORDING.lock().is_ok_and(|log| log.session == session && log.delivery == Delivery::Sending) {
             return;
         }
-        let sent = crate::net::post_support_log(url, &report).is_ok();
+        let sent = match crate::net::post_support_log(url, &report) {
+            Ok(()) => true,
+            Err(e) if e == "the server answered 400" => legacy_report(&report).is_some_and(|old| {
+                RECORDING.lock().is_ok_and(|log| log.session == session && log.delivery == Delivery::Sending)
+                    && crate::net::post_support_log(url, &old).is_ok()
+            }),
+            Err(_) => false,
+        };
         if let Ok(mut log) = RECORDING.lock() {
             log.finish_upload(session, sent, Instant::now());
             persist(&mut log, false);
@@ -563,6 +609,53 @@ pub fn shutdown() {
 
 pub fn active() -> bool {
     RECORDING.lock().is_ok_and(|log| log.active)
+}
+
+/// Record only bounded event types. Never collect panic text, paths or stack frames.
+fn checkpoint_event(event: Detail) {
+    if let Ok(mut log) = RECORDING.try_lock() && log.active {
+        log.detail(event);
+        persist(&mut log, false);
+    }
+}
+
+pub fn panel_brightness(write: bool, ok: bool) {
+    if let Ok(mut log) = RECORDING.try_lock() { log.detail(Detail::PanelBrightness { write, ok }); }
+}
+
+pub fn monitor(controller: windows::Win32::Foundation::HWND) {
+    let original = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        checkpoint_event(Detail::Panic);
+        original(info);
+    }));
+    let raw = controller.0 as isize;
+    let _ = std::thread::Builder::new().name("Dock responsiveness".into()).spawn(move || {
+        use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
+        let hwnd = HWND(raw as _);
+        let mut stall = None;
+        let mut bin_reported = false;
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            if !unsafe { IsWindow(hwnd) }.as_bool() { break; }
+            if !active() { stall = None; bin_reported = false; continue; }
+            let slow = crate::filedrop::bin_slow();
+            if slow && !bin_reported { checkpoint_event(Detail::BinSlow); }
+            bin_reported = slow;
+            let start = Instant::now();
+            let ok = unsafe {
+                SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0), SMTO_BLOCK, 5000, None).0 != 0
+            };
+            if ok {
+                if let Some(at) = stall.take() {
+                    checkpoint_event(Detail::UiStall { ms: elapsed_ms(start.saturating_duration_since(at)), recovered: true });
+                }
+            } else if start.elapsed() >= Duration::from_secs(4) && stall.is_none() {
+                stall = Some(start);
+                checkpoint_event(Detail::UiStall { ms: elapsed_ms(start.elapsed()), recovered: false });
+            }
+        }
+    });
 }
 
 pub fn startup(started: Instant, ready: bool) {
@@ -668,6 +761,22 @@ fn windows_build() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_runtime_events_are_opt_in_and_recoverable() {
+        let mut log = Recording::default();
+        log.detail(Detail::Panic);
+        assert!(log.events.is_empty());
+        log.start(Some(26300), None);
+        log.detail(Detail::UiStall { ms: 5000, recovered: false });
+        log.detail(Detail::Panic);
+        let previous = log.checkpoint(false);
+        log.start(Some(26300), None);
+        log.restore(previous);
+        let report = log.report().unwrap();
+        assert!(report.contains("Previous Detail ui unresponsive duration=5000ms"));
+        assert!(report.contains("Previous Detail runtime panic"));
+    }
 
     #[test]
     fn checkpoint_keeps_only_bounded_typed_unsent_details_across_restart() {

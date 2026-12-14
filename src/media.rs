@@ -170,12 +170,17 @@ fn look() {
     MANUAL_SOURCE.store(sessions.len()>1 && (selected.is_some() || steps!=0), Ordering::Relaxed);
     let session = sessions.get(source).cloned().or(system);
     watch(session.as_ref());
-    let now = session.and_then(|s| read(&s).ok()).map(|mut n| {
+    // A player can briefly withhold metadata while toggling playback.
+    // Keep its existing tile until the next event for this same session.
+    let now = session.and_then(|s| {
+        let fresh = read(&s).ok().filter(|n| !n.title.trim().is_empty());
+        fresh.or_else(|| current().filter(|n| n.session.as_ref() == Some(&s)))
+    }).map(|mut n| {
         n.source=source; n.sources=sessions.len().max(1); n
     });
-    // A new song (or play/pause): apps (browsers above all) often say how long it is and where it is a moment
+    // A new song: apps (browsers above all) often say how long it is and where it is a moment
     // after its name, without saying they did. Look again shortly (0.4, 1.2 and 4.2 s on).
-    let song = now.as_ref().map(|n| format!("{}|{}|{}|{}", n.app, n.title, n.artist, n.playing));
+    let song = now.as_ref().map(|n| format!("{}|{}|{}", n.app, n.title, n.artist));
     if let Ok(mut last) = LAST_SONG.lock() {
         if *last != song {
             last.clone_from(&song);

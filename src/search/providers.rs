@@ -51,6 +51,40 @@ fn call(obj: &IDispatch, name: PCWSTR, flags: DISPATCH_FLAGS, args: &mut [VARIAN
     Ok(value)
 }
 
+/// Only the signed-in user's registered OneDrive and synced library roots.
+pub(super) fn sync_roots() -> Vec<String> {
+    use windows::Win32::System::Registry::*;
+    let mut paths = Vec::new();
+    for var in ["OneDriveCommercial", "OneDriveConsumer", "OneDrive"] {
+        if let Ok(path) = std::env::var(var) {
+            paths.push(path);
+        }
+    }
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, w!("Software\\SyncEngines\\Providers\\OneDrive"), 0, KEY_READ, &mut key).is_ok() {
+            for index in 0..128 {
+                let mut name = [0u16; 256];
+                let mut len = name.len() as u32;
+                if RegEnumKeyExW(key, index, PWSTR(name.as_mut_ptr()), &mut len, None, PWSTR::null(), None, None).is_err() {
+                    break;
+                }
+                let mut buf = [0u16; 2048];
+                let mut bytes = (buf.len() * 2) as u32;
+                if RegGetValueW(key, PCWSTR(name.as_ptr()), w!("MountPoint"), RRF_RT_REG_SZ, None,
+                                Some(buf.as_mut_ptr().cast()), Some(&mut bytes)).is_ok() {
+                    paths.push(String::from_utf16_lossy(&buf[..(bytes as usize / 2).saturating_sub(1)]));
+                }
+            }
+            let _ = RegCloseKey(key);
+        }
+    }
+    paths.retain(|p| std::path::Path::new(p).is_absolute() && std::path::Path::new(p).parent().is_some());
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 pub(super) fn files(sql: &str) -> Result<Vec<Item>> {
     let rs: IDispatch = unsafe { CoCreateInstance(&CLSIDFromProgID(w!("ADODB.Recordset"))?, None, CLSCTX_INPROC_SERVER)? };
     let connection = "Provider=Search.CollatorDSO;Extended Properties=\"Application=Windows\";";

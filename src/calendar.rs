@@ -193,6 +193,16 @@ thread_local! {
     static HOOK: Cell<isize> = const { Cell::new(0) };
 }
 
+pub(crate) fn theme_changed() {
+    with(|view| {
+        view.round.retint();
+        if unsafe { IsWindowVisible(view.hwnd) }.as_bool() {
+            view.layout(view.dock_top);
+            view.draw();
+        }
+    });
+}
+
 fn with<R>(f: impl FnOnce(&mut Calendar) -> R) -> Option<R> {
     WIN.with(|w| {
         let mut b = w.try_borrow_mut().ok()?;

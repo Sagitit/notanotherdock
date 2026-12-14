@@ -28,11 +28,18 @@ mod tests {
         assert!(rank(&input, "   ", 6).is_empty());
     }
     #[test]
+    fn work_scope_never_falls_back_to_every_file() {
+        assert!(scoped_sql("budget", true, true, 10, Some(&[])).is_none());
+        let roots = [r"C:\Team's files".into(), r"D:\Sync".into()];
+        let query = scoped_sql("budget", true, false, 10, Some(&roots)).unwrap();
+        assert!(query.contains("(SCOPE='file:C:/Team''s files' OR SCOPE='file:D:/Sync') AND"));
+    }
+    #[test]
     fn index_terms_are_literal() {
-        assert!(sql("'***", true, true).is_none());
-        let q = sql("a'b مرحبا", true, false).unwrap();
+        assert!(sql("'***", true, true, 40).is_none());
+        let q = sql("a'b مرحبا", true, false, 40).unwrap();
         assert!(!q.contains("a'b") && q.contains("مرحبا") && !q.contains("Search.Contents"));
-        assert!(!sql("test", false, true).unwrap().contains("CONTAINS(System.FileName"));
+        assert!(!sql("test", false, true, 40).unwrap().contains("CONTAINS(System.FileName"));
     }
 }
 
@@ -65,7 +72,7 @@ impl Tap {
         false
     }
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Item {
     name: String,
     target: String,
@@ -114,7 +121,19 @@ fn rank(items: &[Item], q: &str, limit: usize) -> Vec<Item> {
         .map(|(_, _, i)| i.clone())
         .collect()
 }
-fn sql(q: &str, names: bool, contents: bool) -> Option<String> {
+fn sql(q: &str, names: bool, contents: bool, limit: u32) -> Option<String> {
+    scoped_sql(q, names, contents, limit, None)
+}
+
+fn scoped_sql(q: &str, names: bool, contents: bool, limit: u32, roots: Option<&[String]>) -> Option<String> {
+    let scope = match roots {
+        None => "SCOPE='file:'".to_string(),
+        Some([]) => return None,
+        Some(paths) => paths.iter().map(|p| {
+            let path = p.replace('\\', "/").replace('\'', "''");
+            format!("SCOPE='file:{path}'")
+        }).collect::<Vec<_>>().join(" OR "),
+    };
     let words = q
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
@@ -136,7 +155,7 @@ fn sql(q: &str, names: bool, contents: bool) -> Option<String> {
         return None;
     }
     Some(format!(
-        "SELECT TOP 40 System.ItemNameDisplay, System.ItemPathDisplay, System.FileAttributes FROM SystemIndex WHERE SCOPE='file:' AND ({}) ORDER BY System.Search.Rank DESC",
+        "SELECT TOP {limit} System.ItemNameDisplay, System.ItemPathDisplay, System.FileAttributes FROM SystemIndex WHERE ({scope}) AND ({}) ORDER BY System.Search.Rank DESC",
         parts.join(" OR ")
     ))
 }
@@ -150,17 +169,22 @@ fn local_providers() {
     providers::com(|| {
         let apps = providers::apps().unwrap();
         assert!(apps.len() > 5);
-        let files = providers::files(&sql("windows", true, true).unwrap()).unwrap();
+        for (names, content) in [(true,true),(true,false),(false,true)] {
+            let start = std::time::Instant::now();
+            let hits = providers::files(&sql("steam", names, content, 12).unwrap()).unwrap();
+            println!("Steam names={names} content={content} {} hits {:?}", hits.len(), start.elapsed());
+        }
+        let files = providers::files(&sql("windows", true, true, 40).unwrap()).unwrap();
         println!("{} apps, {} index hits", apps.len(), files.len());
         assert!(!files.is_empty());
         for (names, contents) in [(true, false), (false, true)] {
-            providers::files(&sql("windows", names, contents).unwrap()).unwrap();
+            providers::files(&sql("windows", names, contents, 40).unwrap()).unwrap();
         }
     });
 }
 
 mod panel;
-pub(crate) use panel::{dismiss, replaced};
+pub(crate) use panel::{dismiss, replaced, theme_changed};
 mod shortcut;
 pub use shortcut::{ID, TOGGLE, configure};
 
@@ -207,7 +231,7 @@ fn installed_sources() {
                 .collect::<Vec<_>>()
         );
         assert!(crate::apps::load_icon(&hit[0].target, 40).is_some());
-        let mut files = providers::files(&sql("wifi", true, true).unwrap()).unwrap();
+        let mut files = providers::files(&sql("wifi", true, true, 40).unwrap()).unwrap();
         entries.append(&mut files);
         assert_eq!(rank(&entries, "wifi", 5)[0].target, "ms-settings:network-wifi");
     });

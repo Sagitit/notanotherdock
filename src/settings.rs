@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 const TIMER_SAVE: usize = 2;
-const TIMER_MINIMIZE:usize=141;
+
 /// Posted once per frame of the display while something moves.
 const WM_APP_FRAME: u32 = WM_APP + 43;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -269,7 +269,7 @@ pub(crate) fn palette(dark: bool, accent: D2D1_COLOR_F) -> Pal {
 /// Dark or light, and the accent colour WinUI uses for that theme.
 pub fn theme() -> (bool, D2D1_COLOR_F) {
     let ui = UISettings::new().ok();
-    let dark = ui.as_ref().and_then(|u| u.GetColorValue(UIColorType::Background).ok()).is_none_or(|c| c.R < 128);
+    let dark = crate::tiles::dark_mode();
     (dark, accent_for(ui.as_ref(), dark))
 }
 
@@ -448,6 +448,14 @@ pub fn diagnostics_changed() {
 }
 
 /// The config file changed (from here, the dock's menu, or an editor): show the new values.
+pub fn theme_changed() {
+    with(|s| {
+        (s.dark, s.accent) = theme();
+        apply_window_theme(s.hwnd, s.dark);
+        s.draw();
+    });
+}
+
 pub fn config_changed() {
     with(|s| {
         if s.dragging.is_some() || s.save_pending {
@@ -490,7 +498,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         let (w, h) = (((1040.0 * dpi) as i32).min(wa.right - wa.left), ((720.0 * dpi) as i32).min(wa.bottom - wa.top));
         let hwnd = CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
             w!("HarborDockSettings"),
             w!("Not Another Dock Settings"),
             WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
@@ -611,7 +619,10 @@ impl View<'_> {
 
             "search_settings" => c.search_settings,
             "search_files" => c.search_files,
+            "search_work" => c.search_work,
             "search_contents" => c.search_contents,
+            "reserve_space" => c.reserve_space,
+            "hover_glide" => c.hover_glide,
             "auto_hide" => c.auto_hide,
             "smart_hide" => c.smart_hide,
             "hide_in_fullscreen" => c.hide_in_fullscreen,
@@ -680,6 +691,7 @@ impl View<'_> {
             "corner_radius" => c.corner_radius,
             "spacing" => c.spacing,
             "pill_spacing" => c.pill_spacing,
+            "horizontal_position" => c.horizontal_position,
             "bottom_margin" => c.bottom_margin,
             "animation_ms" => c.animation_ms as f32,
             "search_limit" => c.search_limit as f32,
@@ -801,13 +813,13 @@ impl View<'_> {
                         row("magnification", "\u{E71E}", "Magnification", "How much the icon under the mouse grows", Slider { min: 1.0, max: 3.0, step: 0.05, unit: "×", decimals: 2 }),
                         row("magnify_range", "\u{E8A9}", "Magnification spread", "How many neighbouring icons grow with it", Slider { min: 1.0, max: 5.0, step: 0.25, unit: " icons", decimals: 2 }),
                         row("icon_style", "\u{E7F7}", "Icon style", "How the tiles are drawn", Choice(crate::gfx::IconStyle::ALL.iter().map(|s| (s.1.to_string(), s.2.to_string())).collect())),
-                        row(
+                        Row { enabled: !freeform, ..row(
                             "icon_theme",
                             "\u{E793}",
                             "Icon theme",
-                            "Draw the icons for light or dark mode, or follow Windows",
+                            "Choose the tile contrast. Freeform keeps the original app icon.",
                             Choice(vec![("auto".into(), "Follow Windows".into()), ("light".into(), "Light".into()), ("dark".into(), "Dark".into())]),
-                        ),
+                        ) },
                         Row {
                             enabled: glyphs,
                             ..row(
@@ -828,7 +840,7 @@ impl View<'_> {
                                 Choice(crate::gfx::IconShape::ALL.iter().map(|s| (s.1.to_string(), s.2.to_string())).collect()),
                             )
                         },
-                        Row { enabled: !freeform, ..row("icon_background", "\u{E771}", "Tile colour", "The colour behind each icon", Choice(choices(&TILES, &self.get_choice("icon_background")))) },
+                        Row { enabled: !freeform, ..row("icon_background", "\u{E771}", "Tile colour", "Override automatic tile colours while keeping the selected shape", Choice(choices(&TILES, &self.get_choice("icon_background")))) },
                         row("show_labels", "\u{E8EC}", "Show app names", "Show the name above the icon under the mouse", Toggle),
                         row("app_label_delay_ms", "\u{E823}", "App label delay", "Wait before showing an app name", Slider { min: 0.0, max: 3000.0, step: 50.0, unit: " ms", decimals: 0 }),
                         row("show_widget_labels", "\u{E823}", "Show widget labels", "Show a label above the widget under the pointer", Toggle),
@@ -919,6 +931,7 @@ impl View<'_> {
                         row("padding", "\u{E740}", "Dock thickness", "Space between the icons and the dock's edge", px(0.0, 30.0)),
                         row("spacing", "\u{E7C4}", "Space between icons", "", px(0.0, 30.0)),
                         row("pill_spacing", "\u{E7C4}", "Space between pills", "Set to 0 to join the dock sections", px(0.0, Config::MAX_PILL_SPACING)),
+                        row("horizontal_position", "\u{E7C2}", "Horizontal position", "Left −100%, centre 0%, right 100%", Slider { min: -100., max: 100., step: 1., unit: "%", decimals: 0 }),
                         row("bottom_margin", "\u{E740}", "Gap below the dock", "Distance from the bottom of the screen", px(0.0, 60.0)),
                     ]),
                 );
@@ -938,6 +951,7 @@ impl View<'_> {
                             enabled: auto,
                             ..row("auto_hide_delay_ms", "\u{E916}", "Hide delay", "How long to wait after the mouse leaves", Slider { min: 0.0, max: 2000.0, step: 50.0, unit: " ms", decimals: 0 })
                         },
+                        Row { enabled: !auto, ..row("reserve_space", "\u{E740}", "Keep maximized windows above the dock", "Reserve screen space when automatic hiding is off", Toggle) },
                         row("hide_in_fullscreen", "\u{E740}", "Hide during full-screen apps", "Games and videos get the whole screen", Toggle),
                     ]),
                 );
@@ -1027,31 +1041,34 @@ impl View<'_> {
                 };
                 Page { cards: vec![hiding, apps, starting, displays, oled], sections: Vec::new() }
             }
-            6 => Page { cards: Vec::new(), sections: vec![
-                Section { header: None, rows: vec![
+            6 => Page { sections: Vec::new(), cards: vec![
+                card("\u{E721}", "Opening and results", None, one(vec![
                     row("search_shortcut", "\u{E765}", "Open dock search", "Win replaces Start when pressed alone", Choice(crate::search::SHORTCUTS.iter().map(|(k,v)| (k.to_string(),v.to_string())).collect())),
                     row("search_limit", "\u{E8FD}", "Maximum results", "Best match appears closest to the dock", Slider { min: 1.0, max: 15.0, step: 1.0, unit: "", decimals: 0 }),
                     row("search_mode", "\u{E7F4}", "Search placement", "Keep side pills, hide them, or float above the desktop", Choice(vec![("dock".into(),"Replace app strip".into()),("whole".into(),"Hide side pills".into()),("floating".into(),"Floating".into())])),
                     row("search_app_icons", "\u{E71D}", "Show app icons", "Use each application's own icon in search results", Toggle),
+                ])),
+                card("\u{E8B7}", "Sources and indexing", None, one(vec![
                     row("search_apps", "\u{E71D}", "Apps", "Installed desktop and Store apps", Toggle),
                     row("search_settings", "\u{E713}", "Windows Settings", "Find settings by name or keyword", Toggle),
                     row("search_index", "\u{E8B7}", "Indexing options", "Choose indexed folders and file types or rebuild the Windows index", Button("Manage")),
                     row("search_catalog", "\u{E72C}", "App index", "Refresh installed apps for dock search", Button("Refresh")),
                     row("search_files", "\u{E8B7}", "Files and folders", "Search names in the Windows index", Toggle),
                     row("search_contents", "\u{E8A5}", "File contents", "Include text from indexed documents", Toggle),
-                ]},
-                Section {header:Some("Add-ons"),rows:vec![
+                ])),
+                card("\u{E710}", "Add-ons", None, one(vec![
                     row("search_calculator", "\u{E8EF}", "Calculator", "Try 12 * (5 + 2). Press Enter to copy the answer.", Toggle),
                     row("search_units", "\u{E8CB}", "Unit converter", "Try 10 km to mi, 72 f to c or 5 kg to lb.", Toggle),
+                    row("search_work", "\u{E753}", "OneDrive and SharePoint", "Type work and a query. Open Microsoft 365 to search online.", Toggle),
                     row("search_custom", "\u{E943}", "Custom shortcuts", "Open a web search only when you choose its result.", Toggle),
                     row("addon_folder", "\u{E8B7}", "Manage add-ons", "Add or remove shortcut JSON files here. Changes apply the next time search opens.", Button("Open folder")),
-                ]},
-                Section {header:Some("Build a search shortcut"),rows:vec![
+                ])),
+                card("\u{E774}", "Build a search shortcut", None, one(vec![
                     row("addon_name", "\u{E8D2}", "Name", "Shown in results", Text("Example: Wikipedia")),
                     row("addon_keyword", "\u{E765}", "Keyword", "Type the keyword and a space before your search.", Text("wiki")),
                     row("addon_url", "\u{E774}", "HTTPS address", "Use {query} where the search text belongs.", Text("https://example.org/?q={query}")),
                     row("addon_create", "\u{E710}", "Create add-on", "Save a shareable JSON file in your add-ons folder.", Button("Create")),
-                ]},
+                ])),
             ]},
             2 => {
                 let reduce = c.reduce_motion;
@@ -1078,6 +1095,7 @@ impl View<'_> {
                                 )
                             },
                             Row { enabled: !reduce, ..row("bounce_on_launch", "\u{E768}", "Bounce when launching an app", "", Toggle) },
+                            row("hover_glide", "\u{E7C2}", "Slide hover highlights", "Move the highlight between adjacent controls and apps", Toggle),
                             row("reduce_motion", "\u{E7B3}", "Reduce motion", "Short fades instead of big moves: pop-ups fade in place, no magic lamp, no bouncing", Toggle),
                         ]),
                     )
@@ -1176,7 +1194,7 @@ impl View<'_> {
                                 sub(c.now_playing, row("now_playing_art", "\u{EB9F}", "Album art", "The cover next to the song", Toggle)),
                                 sub(c.now_playing, row("now_playing_app_icon", "\u{ECAA}", "App logo", "A small logo of the app that's playing, on the cover", Toggle)),
                                 sub(c.now_playing, row("now_playing_controls", "\u{E768}", "Play buttons", "Previous, play/pause and next", Toggle)),
-                                sub(c.now_playing && c.now_playing_controls, row("now_playing_volume", "\u{E767}", "Volume bar", "Adjust output volume under the playback buttons", Toggle)),
+                                sub(c.now_playing && c.now_playing_controls, row("now_playing_volume", "\u{E767}", "Volume bar", "Adjust only the playing app when Windows exposes its audio session", Toggle)),
                                 sub(c.now_playing, row("now_playing_bar", "\u{E9D2}", "Progress bar", "A thin bar showing how far through the song it is", Toggle)),
                                 sub(c.now_playing, row("now_playing_paused", "\u{E769}", "Keep it when paused", "Off: it goes away when the music stops", Toggle)),
                                 sub(c.now_playing, width("width:music")),
@@ -1450,7 +1468,10 @@ impl Settings {
 
             "search_settings" => c.search_settings = v,
             "search_files" => c.search_files = v,
+            "search_work" => c.search_work = v,
             "search_contents" => c.search_contents = v,
+            "reserve_space" => c.reserve_space = v,
+            "hover_glide" => c.hover_glide = v,
             "auto_hide" => c.auto_hide = v,
             "smart_hide" => c.smart_hide = v,
             "hide_in_fullscreen" => c.hide_in_fullscreen = v,
@@ -1534,6 +1555,7 @@ impl Settings {
             "corner_radius" => c.corner_radius = v,
             "spacing" => c.spacing = v,
             "pill_spacing" => c.pill_spacing = v,
+            "horizontal_position" => c.horizontal_position = v,
             "bottom_margin" => c.bottom_margin = v,
             "animation_ms" => c.animation_ms = v as u32,
             "search_limit" => c.search_limit = v as u32,
@@ -1618,6 +1640,9 @@ impl Settings {
     /// Saves the settings. While a slider is dragged (`throttle`): at most every 120 ms, and
     /// without waiting for the disk; letting go saves for good. Nothing changed: no write.
     fn save(&mut self, throttle: bool) {
+        if throttle && self.dragging.is_some() && self.saved_cfg.needs_rebuild(&self.cfg) {
+            return;
+        }
         if throttle && self.last_save.elapsed().as_millis() < 120 {
             if !self.save_pending {
                 self.save_pending = true;
@@ -1758,6 +1783,7 @@ impl Settings {
                     c.spacing = d.spacing;
                     c.pill_spacing = d.pill_spacing;
                     c.padding = d.padding;
+                    c.horizontal_position = d.horizontal_position;
                     c.bottom_margin = d.bottom_margin;
                 }
             },
@@ -1774,11 +1800,13 @@ impl Settings {
                 c.search_floating = d.search_floating;
                 c.search_settings = d.search_settings;
                 c.search_files = d.search_files;
+                c.search_work = d.search_work;
                 c.search_contents = d.search_contents;
                 c.search_limit = d.search_limit;
                 c.search_shortcut = d.search_shortcut;
             }
             1 => {
+                c.reserve_space = d.reserve_space;
                 c.auto_hide = d.auto_hide;
                 c.smart_hide = d.smart_hide;
                 c.auto_hide_delay_ms = d.auto_hide_delay_ms;
@@ -1806,6 +1834,7 @@ impl Settings {
                 c.magic_lamp = d.magic_lamp;
                 c.lamp_style = d.lamp_style.clone();
                 c.bounce_on_launch = d.bounce_on_launch;
+                c.hover_glide = d.hover_glide;
                 c.reduce_motion = d.reduce_motion;
                 c.animation_ms = d.animation_ms;
                 c.anim_speed = d.anim_speed;
@@ -3216,31 +3245,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 };
                 LRESULT(hit as isize)
             }
-            WM_SYSCOMMAND if wp.0 as u32 & 0xfff0 == SC_MINIMIZE && !crate::motion::reduced() => {
-                let dur = crate::motion::ms(210,crate::motion::Kind::Popup);
-                let started=with(|s| -> Result<()> {
-                    use crate::gfx::{v3,ms};
-                    let c=&s.gfx.compositor;
-                    let root=&s.gfx.root;
-                    root.SetCenterPoint(v3(s.w*0.5,s.h,0.))?;
-                    let ease=c.CreateCubicBezierEasingFunction(v2(0.5,0.),v2(0.75,0.55))?;
-                    let a=c.CreateVector3KeyFrameAnimation()?;
-                    a.InsertKeyFrameWithEasingFunction(1.,v3(0.77,0.77,1.),&ease)?;
-                    a.SetDuration(ms(dur))?;
-                    root.StartAnimation(&HSTRING::from("Scale"),&a)?;
-                    let a=c.CreateScalarKeyFrameAnimation()?;
-                    a.InsertKeyFrame(0.2,1.)?;
-                    a.InsertKeyFrame(1.,0.)?;
-                    a.SetDuration(ms(dur))?;
-                    root.StartAnimation(&HSTRING::from("Opacity"),&a)
-                });
-                if matches!(started,Some(Ok(()))) && SetTimer(hwnd,TIMER_MINIMIZE,dur,None)!=0 {LRESULT(0)}
-                else {DefWindowProcW(hwnd,msg,wp,lp)}
-            }
-            WM_TIMER if wp.0==TIMER_MINIMIZE=>{
-                let _=KillTimer(hwnd,TIMER_MINIMIZE);
-                let _=ShowWindow(hwnd,SW_MINIMIZE);
-                LRESULT(0)
+            WM_SYSCOMMAND if wp.0 as u32 & 0xfff0 == SC_MINIMIZE => {
+                if let Some(engine) = crate::ENGINE.with_borrow(Clone::clone) {
+                    crate::snapshot_before_minimize(hwnd);
+                    crate::apps::minimize(&engine, hwnd);
+                    crate::refresh_soon();
+                    LRESULT(0)
+                } else { DefWindowProcW(hwnd, msg, wp, lp) }
             }
             WM_SIZE => {
                 with(|s| {
@@ -3383,9 +3394,9 @@ mod tests {
     /// Every setting the window had before the pages were split into cards.
     const ALL_KEYS: &[&str] = &[
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "icon_background", "indicator_style", "indicator_color",
-        "background", "steady_blur", "show_in_recordings", "background_opacity", "border", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
+        "background", "steady_blur", "show_in_recordings", "background_opacity", "border", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "horizontal_position", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
         "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
-        "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_limit", "search_shortcut",
+        "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
         "window_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "native_tray_menus",
         "tip_delay_ms", "hide_taskbar", "tips", "magic_lamp", "lamp_style", "bounce_on_launch", "reduce_motion", "anim_speed", "animation_ms", "popup_speed", "lamp_speed",
@@ -3449,7 +3460,8 @@ mod tests {
         assert_eq!(titles(0), ["Icons", "Running app mark", "Background", "Shape & spacing"]);
         assert_eq!(titles(1), ["Hiding", "Apps & previews", "Starting", "Displays", "OLED care"]);
         assert_eq!(titles(2), ["Effects", "Speed"]);
-        assert!(titles(3).is_empty() && titles(4).is_empty() && titles(6).is_empty());
+        assert!(titles(3).is_empty() && titles(4).is_empty());
+        assert_eq!(titles(6).len(), 4);
         // One card per widget, in the dock's own order, each with its switch.
         let widgets = v.page(WIDGETS_PAGE).cards;
         assert_eq!(widgets.len(), crate::widgets::WidgetId::ALL.len());
@@ -3500,10 +3512,21 @@ fn hidden_behaviour_tabs() {
             page.layout();
             assert!(page.tabs.is_empty());
             assert_eq!(PAGES[6].1,"Search");
-            assert!(page.placed.iter().any(|p|p.row.key=="search_shortcut"));
-            assert!(page.placed.iter().any(|p|p.row.key=="addon_create"));
-            assert!(page.placed.iter().any(|p|p.row.key=="search_mode"));
+            for (index, key) in ["search_shortcut", "search_files", "search_work", "addon_create"].iter().enumerate() {
+                page.sub = Some(index);
+                page.layout();
+                assert!(page.placed.iter().any(|p|p.row.key==*key));
+            }
+            page.sub = None;
         }
+        page.page = 7;
+        page.layout();
+        let row = page.placed.iter().find(|p|p.row.key=="diagnostics_record").unwrap();
+        let expected = if crate::diagnostics::delivery_available() {
+            "Send diagnostics automatically"
+        } else { "Record diagnostics" };
+        assert_eq!(row.row.title, expected);
+        println!("Diagnostics setting: {expected}");
         assert!(!IsWindowVisible(page.hwnd).as_bool());
         let _=DestroyWindow(page.hwnd);
     }

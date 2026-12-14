@@ -302,7 +302,7 @@ impl Widget for StocksWidget {
                 Ok(())
             })?;
             self.shown.clear();
-            return Ok(Drawn { w, zones: vec![[0.0, w]], min: w, max: (520.0 * s).max(w), form: 0, page: 0 });
+            return Ok(Drawn { w, zones: vec![[0.0, w]], min: w, max: w, form: 0, page: 0 });
         }
         // Each quote: the symbol and price over the change.
         let card = |q: &Quote| {
@@ -312,7 +312,7 @@ impl Widget for StocksWidget {
         let widths: Vec<f32> = self.quotes.iter().map(card).collect();
         let widest = widths.iter().cloned().fold(0.0, f32::max);
         let min = (2.0 * pad + widest).ceil();
-        let max = (520.0 * s).max(min);
+        let max = (2. * pad + widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32).ceil().min(520.0 * s).max(min);
         // Room for two side by side, whichever two are on show.
         let mut sorted = widths.clone();
         sorted.sort_by(|a, b| b.total_cmp(a));

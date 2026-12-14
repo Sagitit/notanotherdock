@@ -37,6 +37,7 @@ mod frames;
 mod notes;
 mod ghost;
 mod overflow;
+mod panel_brightness;
 mod quick;
 mod morph;
 mod motion;
@@ -114,6 +115,11 @@ fn for_each_dock(mut f: impl FnMut(&mut Dock)) {
             docks.iter_mut().for_each(&mut f);
         }
     });
+}
+
+pub fn request_theme_refresh() {
+    let hwnd = controller();
+    if !hwnd.is_invalid() { unsafe { SetTimer(hwnd, TIMER_THEME, 20, None); } }
 }
 
 fn controller() -> HWND {
@@ -259,8 +265,12 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         }
         // Files were recycled or the bin emptied: its picture changes at once (the timer would
         // see it soon too).
+        taskbar::APPBAR_CHANGED => {
+            if wp.0 == 1 { unsafe { SetTimer(controller(), TIMER_REBUILD, 180, None); } }
+            true
+        }
         crate::dock::WM_APP_BIN => {
-            with_dock(hwnd, |d| d.check_bin());
+            with_dock(hwnd, |d| d.bin_updated());
             true
         }
         crate::liquid::WM_APP_LIQUID => {
@@ -473,17 +483,18 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     for_each_dock(|d| d.widgets_changed());
                 },
                 TIMER_CONFIG => {
-                    let cfg = config::Config::load().0;
+                    let (cfg, text) = config::Config::load();
                     search::configure(hwnd, &cfg.search_shortcut);
                     if cfg.status_area {
                         tray::start(hwnd, WM_APP_TRAY);
                     } else {
                         tray::stop();
                     }
-                    for_each_dock(Dock::reload_config);
-                    sync_docks();
+                    for_each_dock(|d| d.apply_config(&cfg, &text));
+                    sync_configured_docks(&cfg);
                     // Not while it stands in for a dock that doesn't work (see `keep_a_dock`).
-                    taskbar::apply(cfg.hide_taskbar && !TASKBAR_LENT.load(Ordering::Relaxed));
+                    let hide = cfg.hide_taskbar && !TASKBAR_LENT.load(Ordering::Relaxed);
+                    if hide != taskbar::is_hidden() { taskbar::apply(hide); }
                     settings::config_changed();
                     setup::config_changed();
                     // OLED care may have been switched on (or off: one more tick puts it back).
@@ -562,7 +573,16 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     for_each_dock(|d| d.rebuild());
                 }
                 TIMER_WALLPAPER => for_each_dock(|d| d.wallpaper_changed()),
-                TIMER_THEME => for_each_dock(|d| d.theme_changed()),
+                TIMER_THEME => {
+                    for_each_dock(|d| d.theme_changed());
+                    quick::theme_changed();
+                    calendar::theme_changed();
+                    overflow::theme_changed();
+                    menu::theme_changed();
+                    search::theme_changed();
+                    settings::theme_changed();
+                    setup::theme_changed();
+                }
                 TIMER_SMART => {
                     SMART_PENDING.store(false, Ordering::Relaxed);
                     for_each_dock(|d| d.update_smart_hide());
@@ -688,7 +708,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             sync_docks();
             LRESULT(0)
         }
-        WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => unsafe {
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => unsafe {
             // A wallpaper slideshow sends these every few minutes (the new picture, then the
             // accent colour that follows it): drawing the whole dock again would flash it.
             let timer = match setting_change(msg, wp, lp) {
@@ -696,7 +716,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 SettingChange::Colours => TIMER_THEME,
                 SettingChange::Other => TIMER_REBUILD,
             };
-            SetTimer(hwnd, timer, 400, None);
+            SetTimer(hwnd, timer, if timer == TIMER_THEME { 45 } else { 400 }, None);
             DefWindowProcW(hwnd, msg, wp, lp)
         },
         media::WM_APP_MEDIA => {
@@ -716,6 +736,8 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         _ if msg != 0 && msg == TASKBAR_CREATED.load(Ordering::Relaxed) => unsafe {
+            for_each_dock(|d| d.reservation.forget());
+            SetTimer(hwnd, TIMER_REBUILD, 700, None);
             // Explorer restarted and brought a fresh taskbar: hide it again once it's settled.
             SetTimer(hwnd, TIMER_TASKBAR, 500, None);
             // And put Not Another Dock's own icon back in its tray.
@@ -737,7 +759,7 @@ enum SettingChange {
 }
 
 fn setting_change(msg: u32, wp: WPARAM, lp: LPARAM) -> SettingChange {
-    if msg == WM_DWMCOLORIZATIONCOLORCHANGED {
+    if msg == WM_DWMCOLORIZATIONCOLORCHANGED || msg == WM_THEMECHANGED {
         return SettingChange::Colours;
     }
     if msg != WM_SETTINGCHANGE {
@@ -788,7 +810,7 @@ fn check_health() {
     }
     // Liquid glass whose screen copy couldn't start again (Windows refused it for a moment):
     // try again.
-    for_each_dock(|d| d.sync_liquid());
+    for_each_dock(|d| d.check_capture());
     keep_a_dock();
     if let Some(reason) = health::take_wanted() {
         REPAIR_FOR_CLOAK.store(reason == CLOAK_TROUBLE, Ordering::Relaxed);
@@ -861,9 +883,12 @@ fn settle_taskbar() {
 
 /// Makes sure there is exactly one dock on each display the settings ask for.
 fn sync_docks() {
-    let (cfg, _) = config::Config::load();
+    sync_configured_docks(&config::Config::load().0);
+}
+
+fn sync_configured_docks(cfg: &config::Config) {
     let displays = list_displays();
-    let wanted: Vec<HMONITOR> = wanted_displays(&cfg, &displays);
+    let wanted: Vec<HMONITOR> = wanted_displays(cfg, &displays);
     let Some(engine) = ENGINE.with(|e| e.borrow().clone()) else { return };
     DOCKS.with(|d| {
         let Ok(mut docks) = d.try_borrow_mut() else {
@@ -875,9 +900,10 @@ fn sync_docks() {
             }
             return;
         };
-        docks.retain(|dock| {
+        docks.retain_mut(|dock| {
             let keep = wanted.contains(&dock.hmon);
             if !keep {
+                dock.reservation.release(dock.hwnd);
                 dock::forget_icon_spots(dock.hwnd);
                 unsafe {
                     crate::widgets::forget_dock(dock.hwnd.0 as isize);
@@ -1009,13 +1035,18 @@ fn watch_config(hwnd_raw: isize) {
         let Ok(handle) = FindFirstChangeNotificationW(&HSTRING::from(dir.as_os_str()), false, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME) else {
             return;
         };
+        // Ignore diagnostic checkpoints and unrelated support files in this directory.
+        let stamp = || std::fs::metadata(config::config_path()).ok().map(|m| (m.modified().ok(), m.len()));
+        let mut last = stamp();
         loop {
             if WaitForSingleObject(handle, INFINITE) != WAIT_OBJECT_0 {
                 break;
             }
-            let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_CONFIG_CHANGED, WPARAM(0), LPARAM(0));
-            if FindNextChangeNotification(handle).is_err() {
-                break;
+            if FindNextChangeNotification(handle).is_err() { break; }
+            let current = stamp();
+            if current != last {
+                last = current;
+                let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_CONFIG_CHANGED, WPARAM(0), LPARAM(0));
             }
         }
     });
@@ -1117,6 +1148,7 @@ fn main() {
             fatal(&format!("Could not start Not Another Dock.\n\n{e}"))
         });
         CONTROLLER_HWND.store(ctl.0 as isize, Ordering::Relaxed);
+        diagnostics::monitor(ctl);
         media::start(ctl);
 
         let engine = gfx::Engine::new().unwrap_or_else(|e| {

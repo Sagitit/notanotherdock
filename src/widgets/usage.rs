@@ -103,7 +103,7 @@ fn layout(width: Option<f32>, chrome: f32, text: f32, track_gap: f32, s: f32) ->
     let min = (chrome + text + 7.0 * s).ceil();
     // Stacked rows share the same horizontal space. Leave 26 DIPs for each progress track.
     let stacked = (chrome + text + 2.0 * track_gap + 26.0 * s).ceil();
-    let max = (248.0 * s).ceil().max(stacked);
+    let max = stacked;
     let w = width.unwrap_or(stacked).round().clamp(min, max);
     UsageLayout { w, min, max, wide: w >= stacked }
 }
@@ -406,6 +406,7 @@ mod tests {
         let wide = layout(Some(137.0), 40.0, 55.0, 8.0, 1.0);
         assert!(!compact.wide);
         assert!(wide.wide);
+        assert_eq!(layout(Some(500.0), 40.0, 55.0, 8.0, 1.0).w, wide.w);
         assert_eq!(layout(Some(1.0), 40.0, 55.0, 8.0, 1.0).w, 102.0);
         assert_eq!(layout(None, 40.0, 55.0, 8.0, 1.0).w, 137.0);
     }

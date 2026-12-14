@@ -17,6 +17,8 @@ The optional Claude Usage widget reads `%LOCALAPPDATA%\HarborDock\claude-usage.j
 
 Support recording starts only when you select **Start** or **Opt in** in **Settings → About → Diagnostics**. It captures the Not Another Dock version, the Windows build when available, and up to 128 recent app events. Each event contains a feature name, relative timing, and an outcome or numeric Windows error code. Covered areas include app and File Explorer launches, Quick Settings, brightness and HDR, power modes, Wi-Fi and Bluetooth, sound and microphones, graphics recovery, settings writes, weather and stocks, and the standalone updater. These details help the maintainer reproduce bugs and tell a missing Windows capability apart from a failed action.
 
+Reports can flag a Rust panic, a slow Recycle Bin query, a window thread unresponsive for five seconds, its recovery time, and whether a laptop brightness operation succeeded. The panic text and file names are excluded.
+
 Support reports also include dock startup time, monitor count, HDR and audio endpoint availability, graphics recovery outcomes, and the duration, HTTP status and fixed failure categories for weather and update requests. No usernames, window titles, paths, URLs, coordinates, city names, device names or IDs, network names, screenshots, clipboard contents, raw errors, widget inputs, quota readings, brightness values, or volume values are included. **Copy support log** lets you inspect a report locally or share it yourself.
 
 The Store build keeps support reports local. In standalone builds configured for delivery, **Opt in** saves your choice across restarts. While running, the dock sends nonempty batches through Cloudflare every five minutes and retries failed uploads with increasing delays. Reports go to a private GitHub repository accessible to the maintainer and authorized collaborators. Cloudflare uses the connecting IP address for rate limits and leaves it out of the GitHub report. See the [Cloudflare privacy policy](https://www.cloudflare.com/privacypolicy/) and [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
@@ -33,7 +35,9 @@ For privacy questions, contact the maintainer, [Sagitit](https://github.com/Sagi
 
 ## Dock search
 
-Search runs on your PC. The dock looks up apps in the Windows shell, matches a built-in list of Windows settings, and queries the Windows Search index for names and document contents. You can disable each source. The dock does not save a query history or include search terms or results in diagnostic reports.
+The dock looks up apps in the Windows shell, matches a built-in list of Windows settings, and queries the Windows Search index for names and document contents. You can disable each source. While search is open, the dock keeps up to 12 recent index queries and their matches in memory for reuse within ten seconds. It writes no search history to disk and excludes search terms and results from diagnostics.
+
+The optional OneDrive and SharePoint shortcut uses the current Windows user's registered sync folders and Windows index for local matches. Choosing the Microsoft 365 result opens your browser with the terms after `work` in the URL. Microsoft receives those terms and the browser may save them in history. The browser handles sign-in and the dock receives no Microsoft 365 credentials or tokens.
 
 Choosing Win as the shortcut enables a keyboard hook to distinguish a standalone Windows key release from shortcuts. It tracks whether another key was used and does not log keystrokes. Switching to another shortcut or Off removes this search hook.
 

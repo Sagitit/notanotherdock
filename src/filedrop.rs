@@ -379,6 +379,45 @@ pub fn unregister(hwnd: HWND) {
 
 /// Whether the Recycle Bin holds anything (None: Windows couldn't say).
 pub fn bin_full() -> Option<bool> {
+    match BIN_STATE.load(std::sync::atomic::Ordering::Acquire) {
+        1 => Some(false), 2 => Some(true), _ => None,
+    }
+}
+
+static BIN_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static BIN_STARTED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+pub fn bin_slow() -> bool {
+    BIN_STARTED.try_lock().is_ok_and(|t| t.is_some_and(|at| at.elapsed().as_secs() >= 5))
+}
+
+static BIN_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A redirected or offline volume can stall the shell indefinitely. Never wait
+/// for it on the window thread, and never queue another request behind it.
+pub fn probe_bin(hwnd: HWND) {
+    use std::sync::atomic::Ordering;
+    if BIN_BUSY.swap(true, Ordering::AcqRel) { return; }
+    let window = hwnd.0 as isize;
+    if std::thread::Builder::new().name("Recycle Bin".into()).spawn(move || {
+        unsafe {
+            use windows::Win32::System::Com::*;
+            let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            if let Ok(mut t) = BIN_STARTED.lock() { *t = Some(std::time::Instant::now()); }
+            if let Some(full) = query_bin() {
+                let value = 1 + u8::from(full);
+                if BIN_STATE.swap(value, Ordering::AcqRel) != value {
+                    let _ = PostMessageW(HWND(window as _), crate::dock::WM_APP_BIN, WPARAM(1), LPARAM(0));
+                }
+            }
+            if let Ok(mut t) = BIN_STARTED.lock() { *t = None; }
+            if init { CoUninitialize(); }
+        }
+        BIN_BUSY.store(false, Ordering::Release);
+    }).is_err() { BIN_BUSY.store(false, Ordering::Release); }
+}
+
+fn query_bin() -> Option<bool> {
     let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
     unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut info) }.ok()?;
     Some(info.i64NumItems > 0)

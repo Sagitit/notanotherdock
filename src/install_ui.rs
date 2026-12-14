@@ -29,9 +29,6 @@ const WM_APP_FRAME: u32 = WM_APP + 60;
 /// The work finished (its result is in `Win::outcome`).
 const WM_APP_DONE: u32 = WM_APP + 61;
 const WM_MOUSELEAVE: u32 = 0x02A3;
-const TIMER_DONE: usize = 1;
-/// The least time the progress shows.
-const MIN_WORKING_MS: u32 = 1200;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -403,11 +400,11 @@ impl Win {
         let (title, sub) = match (&self.view, self.kind) {
             (View::Ask, Kind::Install) => (
                 "Install Not Another Dock".to_string(),
-                "A lightweight dock for Windows 11. It installs just for you, with no admin needed, and you can uninstall it any time from Settings > Apps.".to_string(),
+                "After installation, choose a look and decide whether to keep the Windows taskbar.".to_string(),
             ),
             (View::Ask, Kind::Update) => (
                 format!("Update to version {v}"),
-                "Not Another Dock is already installed. This puts the new version in its place and starts it again. Your settings stay as they are.".to_string(),
+                "The dock will close briefly and reopen with your pinned apps and settings.".to_string(),
             ),
             (View::Ask, Kind::Uninstall) => (
                 "Uninstall Not Another Dock".to_string(),
@@ -483,6 +480,15 @@ impl Win {
                     bottom = card.top - 16.0 * s;
                 }
 
+                if self.view == View::Ask && self.kind != Kind::Uninstall && bottom - top > 146.*s {
+                    let card = rect(left, bottom - 64.*s, right, bottom);
+                    p.fill_rr(card, 8.*s, pal.card, 1.)?;
+                    let label = if self.kind == Kind::Install { "Only for your Windows account" } else { "Update in place" };
+                    p.text(label, &f.body, rect(left+16.*s,card.top+10.*s,right-16.*s,card.top+32.*s),pal.text,1.,false)?;
+                    p.text("%LOCALAPPDATA%\\Programs\\Harbor Dock", &f.caption,
+                        rect(left+16.*s,card.top+34.*s,right-16.*s,bottom-6.*s),pal.text2,1.,false)?;
+                    bottom = card.top - 12.*s;
+                }
                 // A picture of the dock.
                 if bottom - top > 60.0 * s {
                     let hero = rect(left, top, right, bottom.min(top + 240.0 * s));
@@ -654,12 +660,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_APP_DONE => {
-                // Not just a flash: the progress shows for a moment even when the work is quick.
-                let left = with(|w| MIN_WORKING_MS.saturating_sub(w.started.elapsed().as_millis() as u32)).unwrap_or(0);
-                if left > 0 {
-                    SetTimer(hwnd, TIMER_DONE, left, None);
-                    return LRESULT(0);
-                }
                 let shut = with(|w| {
                     let shut = w.on_done();
                     w.paint_now();
@@ -668,11 +668,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if shut == Some(true) {
                     close(hwnd);
                 }
-                LRESULT(0)
-            }
-            WM_TIMER if wp.0 == TIMER_DONE => {
-                let _ = KillTimer(hwnd, TIMER_DONE);
-                let _ = PostMessageW(hwnd, WM_APP_DONE, WPARAM(0), LPARAM(0));
                 LRESULT(0)
             }
             WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
@@ -724,5 +719,26 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
+    }
+}
+
+#[test]
+#[ignore = "Needs Windows composition"]
+fn hidden_install_ui() {
+    unsafe {
+        use windows::Win32::System::Com::*;
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let engine = Engine::new().unwrap();
+        let mut w = create(&engine, Kind::Install, Box::new(|_| panic!("unexpected install"))).unwrap();
+        w.resize();
+        w.ensure_fonts().unwrap();
+        for kind in [Kind::Install,Kind::Update,Kind::Uninstall] {
+            w.kind = kind;
+            w.paint().unwrap();
+            assert!(w.hits.borrow().iter().any(|(_, t)| *t == Target::Primary));
+            assert_eq!(w.hits.borrow().iter().any(|(_, t)| *t == Target::Check), kind == Kind::Uninstall);
+            assert!(!w.delete_settings);
+        }
+        let _ = DestroyWindow(w.hwnd);
     }
 }

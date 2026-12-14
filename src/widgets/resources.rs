@@ -321,7 +321,7 @@ impl Widget for ResourcesWidget {
         let item_w: Vec<f32> = self.items.iter().map(|i| icon_w + 6.0 * s + measure(ctx, i.widest, Face::Bold, size).ceil()).collect();
         let full = 2.0 * pad + item_w.iter().sum::<f32>() + gap * (item_w.len().saturating_sub(1)) as f32;
         let min = (2.0 * pad + item_w[0]).ceil();
-        let max = (520.0 * s).max(min);
+        let max = (full).ceil().min(520.0 * s).max(min);
         let keep = super::pages::room_for(&item_w, ctx.preferred_form.unwrap_or(0) as usize, pad, gap);
         let w = ctx.width.unwrap_or(full).max(keep).clamp(min, max).round();
         // As many as fit, in order (from wherever the mouse wheel moved them on to).

@@ -24,6 +24,10 @@ pub struct Config {
     pub corner_radius: f32,
     /// Gap between the dock and the bottom of the screen (or taskbar).
     pub bottom_margin: f32,
+    /// Position between the left (-100) and right (100) limits on this screen.
+    pub horizontal_position: f32,
+    pub reserve_space: bool,
+    pub hover_glide: bool,
     /// Blur whatever is behind the dock (frosted glass look).
     pub background_blur: bool,
     /// Draw the blur with Not Another Dock's own copy of the screen instead of Windows' blur, which
@@ -82,6 +86,7 @@ pub struct Config {
     pub search_settings: bool,
     pub search_files: bool,
     pub search_contents: bool,
+    pub search_work: bool,
     /// How long the dock waits after the mouse leaves before hiding, in milliseconds.
     pub auto_hide_delay_ms: u32,
     /// With auto_hide on: only hide when a window is in the dock's way (overlaps it).
@@ -262,6 +267,9 @@ impl Default for Config {
             pill_spacing: 10.0,
             padding: 9.0,
             corner_radius: 20.0,
+            horizontal_position: 0.,
+            reserve_space: false,
+            hover_glide: true,
             bottom_margin: 8.0,
             background_blur: true,
             steady_blur: true,
@@ -300,6 +308,7 @@ impl Default for Config {
             search_settings: true,
             search_files: true,
             search_contents: true,
+            search_work: false,
             auto_hide_delay_ms: 400,
             smart_hide: true,
             icon_shape: "squircle".into(),
@@ -608,6 +617,7 @@ impl Config {
         self.corner_radius = self.corner_radius.max(0.0);
         self.bottom_margin = self.bottom_margin.clamp(0.0, 500.0);
         self.animation_ms = self.animation_ms.clamp(0, 2000);
+        self.horizontal_position = self.horizontal_position.clamp(-100., 100.);
         self.search_limit = self.search_limit.clamp(1, 15);
         self.auto_hide_delay_ms = self.auto_hide_delay_ms.clamp(0, 10_000);
         for speed in [&mut self.anim_speed, &mut self.popup_speed, &mut self.lamp_speed, &mut self.preview_speed] {
@@ -844,8 +854,12 @@ SETTINGS
   search_whole_dock  Hide the side pills during dock search (default false).
   search_floating    Float search above the desktop and leave the dock intact (default false).
   search_app_icons   Show installed icons for app results (default true).
+  search_work        Type work followed by a query for OneDrive and SharePoint (default false).
   search_apps, search_settings, search_files, search_contents
                      true/false: include apps, Windows settings, indexed names and document text.
+  horizontal_position  -100 for left, 0 for centre, 100 for right. Values in between are fine.
+  reserve_space      Keep maximized windows above a visible dock (default false).
+  hover_glide        Slide highlights between controls and apps (default true).
   auto_hide          true/false: slide the dock away when you're not using it. Push the mouse
                      to the bottom edge of the screen to bring it back.
                      (Also in the right-click menu: "Auto-hide dock".)
@@ -920,7 +934,7 @@ SETTINGS
                      Click the song to go to the app.
   now_playing_art    true/false (default true): with the album art.
   now_playing_controls  true/false (default true): with previous, play/pause and next buttons.
-  now_playing_volume Show an output volume slider under the playback buttons (default true).
+  now_playing_volume Show the player’s audio session slider when available (default true).
   now_playing_bar    true/false (default true): a thin bar showing how far through the song it is.
   now_playing_paused true/false (default true): keep showing it while paused (false: only
                      while something plays).
@@ -989,11 +1003,11 @@ impl Config {
     pub fn needs_rebuild(&self, next:&Self)->bool {
         self.icon_size != next.icon_size
             || self.magnification != next.magnification
-            || self.magnify_range != next.magnify_range
             || self.spacing != next.spacing
             || self.pill_spacing != next.pill_spacing
             || self.padding != next.padding
             || self.corner_radius != next.corner_radius
+            || self.reserve_space != next.reserve_space
             || self.bottom_margin != next.bottom_margin
             || self.background_blur != next.background_blur
             || self.steady_blur != next.steady_blur
@@ -1017,7 +1031,6 @@ impl Config {
             || self.reduce_motion != next.reduce_motion
             || self.bounce_on_launch != next.bounce_on_launch
             || self.status_area != next.status_area
-            || self.recycle_bin != next.recycle_bin
             || self.auto_hide != next.auto_hide
             || self.hide_taskbar != next.hide_taskbar
     }

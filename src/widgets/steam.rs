@@ -612,7 +612,7 @@ impl Widget for SteamWidget {
         let gap = 10.0 * s;
         let min = (2.0 * pad + icon + gap + status_w + more_w).ceil();
         let natural = 2.0 * pad + icon + gap + name_w.max(90.0 * s) + 8.0 * s + status_w + more_w;
-        let max = (520.0 * s).max(min);
+        let max = (natural).ceil().min(520.0 * s).max(min);
         let w = ctx.width.unwrap_or(natural).clamp(min, max).round();
         let (hover, pressed) = (ctx.hover == Some(0), ctx.pressed == Some(0));
         let frac = match first.phase {

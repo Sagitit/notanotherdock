@@ -22,6 +22,28 @@ pub struct Device {
 /// The device's friendly name ("Speakers (Realtek Audio)").
 const FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
 
+/// Never substitute the system endpoint when a player has no matching session.
+pub fn player_session(app: &str) -> Option<ISimpleAudioVolume> {
+    unsafe {
+        let endpoint = enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+        let manager: IAudioSessionManager2 = endpoint.Activate(CLSCTX_ALL, None).ok()?;
+        let sessions = manager.GetSessionEnumerator().ok()?;
+        let mut inactive = None;
+        for i in 0..sessions.GetCount().ok()? {
+            let Ok(session) = sessions.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+            let Ok(pid) = session.GetProcessId() else { continue };
+            if !crate::apps::plays_for(pid, app) { continue; }
+            let Ok(volume) = session.cast::<ISimpleAudioVolume>() else { continue };
+            match session.GetState() {
+                Ok(state) if state == AudioSessionStateActive => return Some(volume),
+                Ok(state) if state == AudioSessionStateInactive => inactive = Some(volume),
+                _ => {}
+            }
+        }
+        inactive
+    }
+}
+
 fn flow(mic: bool) -> EDataFlow {
     if mic { eCapture } else { eRender }
 }

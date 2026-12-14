@@ -46,6 +46,12 @@ pub struct Gfx {
 impl Engine {
     pub fn new() -> Result<Rc<Engine>> {
         unsafe {
+            // WinRT activation factories are cached for the process. Keep one
+            // apartment alive for that same lifetime, including the gap between
+            // the installer thread exiting and the main UI starting.
+            static COM: std::sync::OnceLock<HRESULT> = std::sync::OnceLock::new();
+            COM.get_or_init(|| windows::Win32::System::Com::CoIncrementMTAUsage()
+                .map_or_else(|error| error.code(), |_| S_OK)).ok()?;
             let queue = CreateDispatcherQueueController(DispatcherQueueOptions {
                 dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
                 threadType: DQTYPE_THREAD_CURRENT,
@@ -620,13 +626,10 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                 // Tile colour: the setting, else what the style calls for. Flat takes it
                 // from the icon: its own edge colour (full-square icons), else a soft tint of its
                 // colour (light, or dark for very light icons).
-                let from_icon = if info.full_bleed || info.badge {
-                    [info.edge[0], info.edge[1], info.edge[2], 1.0]
-                } else if luminance(info.avg) > 0.45 {
-                    mix(info.avg, [0.13, 0.14, 0.16], 0.78)
-                } else {
-                    mix(info.avg, [0.97, 0.97, 0.98], 0.82)
-                };
+                let base = if info.full_bleed || info.badge { info.edge } else { info.avg };
+                let theme_tone = if dark { [0.065, 0.075, 0.095] } else { [0.98, 0.98, 0.99] };
+                let strength = if info.full_bleed || info.badge { 0.22 } else { 0.78 };
+                let from_icon = mix(base, theme_tone, strength);
                 // Monochrome and Material You: their tile and ink in tones of one colour (the
                 // Windows accent colour, the app's own, or none: see `glyph_palette`).
                 let palette = (matches!(style, IconStyle::Mono | IconStyle::Material) && user.is_none()).then(|| {
@@ -644,20 +647,26 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     _ => from_icon,
                 });
                 let shade = |d: f32| color([bg[0] + d, bg[1] + d, bg[2] + d, bg[3]]);
-                let badge_colours = info.badge && user.is_none() && matches!(style, IconStyle::Flat | IconStyle::GlassColor | IconStyle::Clay);
+                let badge_colours = info.badge && user.is_none() && matches!(style, IconStyle::GlassColor | IconStyle::Clay);
                 let fill = match style {
                     // Neumorphism: a solid, matte soft grey, gently convex: a touch lighter to the
                     // top left, darker to the bottom right.
                     IconStyle::Soft => gradient(&[stop(0.0, shade(0.035)), stop(1.0, shade(-0.045))], (l, t), (l + ts, t + ts))?,
                     // Glass colour is lighter at the top and deeper below.
                     IconStyle::GlassColor if badge_colours => {
-                        let c = |v: [f32; 3], d: f32| color([v[0] + d, v[1] + d, v[2] + d, 1.0]);
+                        let c = |v: [f32; 3], d: f32| {
+                            let tone = mix(v, theme_tone, 0.22);
+                            color([tone[0] + d, tone[1] + d, tone[2] + d, 1.])
+                        };
                         gradient(&[stop(0.0, c(info.badge_top, 0.07)), stop(1.0, c(info.badge_bottom, -0.08))], (l, t), (l, t + ts))?
                     }
                     IconStyle::GlassColor => gradient(&[stop(0.0, shade(0.10)), stop(1.0, shade(-0.10))], (l, t), (l, t + ts))?,
                     // Soft 3D clay: the app's colour, a little lighter at the top.
                     IconStyle::Clay if badge_colours => {
-                        let c = |v: [f32; 3], d: f32| color([v[0] + d, v[1] + d, v[2] + d, 1.0]);
+                        let c = |v: [f32; 3], d: f32| {
+                            let tone = mix(v, theme_tone, 0.22);
+                            color([tone[0] + d, tone[1] + d, tone[2] + d, 1.])
+                        };
                         gradient(&[stop(0.0, c(info.badge_top, 0.06)), stop(1.0, c(info.badge_bottom, -0.05))], (l, t), (l, t + ts))?
                     }
                     IconStyle::Clay => gradient(&[stop(0.0, shade(0.07)), stop(1.0, shade(-0.06))], (l, t), (l, t + ts))?,
@@ -787,6 +796,9 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     }
                     _ => pixels,
                 };
+                // A nearly uniform badge may lose its entire mark during background removal.
+                let empty = !std::ptr::eq(source, pixels) && !source.chunks_exact(4).any(|p| p[3] >= 16);
+                let source = if empty { pixels } else { source };
                 let bmp = ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(source.as_ptr() as *const _), w * 4, &props)?;
                 let [bx0, by0, bx1, by1] = info.bbox;
                 let (bw, bh) = (bx1 - bx0, by1 - by0);
@@ -862,13 +874,33 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     }
                     _ => {}
                 }
+                // Keep every foreground pixel inside the same geometry as the tile.
+                let mut clip = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: D2D_RECT_F { left: l, top: t, right: l + ts, bottom: t + ts },
+                    geometricMask: ManuallyDrop::new(Some(geom.clone())),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: 1.,
+                    opacityBrush: ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                ctx.PushLayer(&clip, None::<&ID2D1Layer>);
+                ManuallyDrop::drop(&mut clip.geometricMask);
+                let foreground = (|| -> Result<()> {
                 match (style, square, &glyph) {
+                    _ if empty => centred(ts * shape.content()),
                     (_, _, Some(g)) => glyph_only(g),
                     // Only the glyph of a full-square icon is kept: the tile is its background now.
                     (IconStyle::Mono | IconStyle::Material | IconStyle::Glass | IconStyle::Soft, true, _) => centred(ts * 0.9),
+                    (_, true, _) if user.is_some() => centred(ts * shape.content()),
+                    (IconStyle::Flat, true, _) => centred(ts * shape.content()),
                     (_, true, _) => fill_with_icon(&geom, l, t, ts)?,
                     (_, false, _) => centred(ts * shape.content()),
                 }
+                Ok(())
+                })();
+                ctx.PopLayer();
+                foreground?;
                 // The tile's edges.
                 let lit_edges = |hi: f32, lo: f32, width: f32| -> Result<()> {
                     let hi = gradient(&[stop(0.0, color([1.0, 1.0, 1.0, hi])), stop(0.55, color([1.0, 1.0, 1.0, 0.0]))], (l, t), (l + ts, t + ts))?;
@@ -1071,15 +1103,13 @@ pub struct MusicLook<'a> {
     pub bar: bool,
     /// How wide it was made (None: as wide as the song needs).
     pub width: Option<f32>,
-    /// Zone under the mouse / held down: 0 the song, 1-3 the buttons.
-    pub hover: Option<usize>,
-    pub pressed: Option<usize>,
     /// Light glass: draw dark instead of white.
     pub ink: bool,
 }
 
 /// Where everything on the now-playing island goes, in its own pixels.
 pub struct MusicPlace {
+    pub max: f32,
     pub w: f32,
     /// The narrowest it can be drawn (just the picture and the buttons).
     pub min: f32,
@@ -1109,16 +1139,20 @@ impl Gfx {
         // it was made (narrow: just the picture and the buttons).
         let tx = if a > 0.0 { pad + 4.0 * s + a + 10.0 * s } else { pad + 8.0 * s };
         let buttons = if look.controls { 2.0 * s + 3.0 * 32.0 * s } else { 0.0 };
+        let needed = (measure(look.title, 12.5, true) + 4.0 * s)
+            .max(measure(look.artist, 11.5, false) + 2.0 * s).ceil().max(40.0 * s);
+        let chrome = tx + 6.0 * s + buttons + pad;
+        let max = (chrome + needed).ceil().min(520.0 * s);
         let text_w = match look.width {
             Some(w) => {
-                let room = (w - tx - 6.0 * s - buttons - pad).floor();
+                let room = (w.min(max) - chrome).floor();
                 if room < 40.0 * s { 0.0 } else { room }
             }
-            None => (measure(look.title, 12.5, true) + 4.0 * s).max(measure(look.artist, 11.5, false) + 2.0 * s).ceil().clamp(96.0 * s, 190.0 * s),
+            None => needed.min(190.0 * s),
         };
         let song_right = if text_w > 0.0 { tx + text_w + 6.0 * s } else if a > 0.0 { pad + 4.0 * s + a + 4.0 * s } else { pad + 8.0 * s };
         let min = ((if a > 0.0 { pad + 4.0 * s + a + 4.0 * s } else { pad + 8.0 * s }) + buttons + pad).ceil();
-        let mut zones = vec![[pad, song_right]];
+        let mut zones = vec![[pad, song_right + if look.controls { 2.0 * s } else { 0. }]];
         let mut x = song_right;
         if look.controls {
             x += 2.0 * s;
@@ -1145,7 +1179,7 @@ impl Gfx {
             let bottom = bar.map_or_else(||(h/2.0+18.0*s).round(), |b|b[3]);
             [zones[1][0]+7.0*s, bottom-3.0*s, zones[3][1]-7.0*s, bottom]
         });
-        MusicPlace { w, min, zones, volume_bar, art: [pad + 4.0 * s, art_top, a], text: [tx, song_right - 6.0 * s], mid, bar }
+        MusicPlace { w, min, max: max.max(min), zones, volume_bar, art: [pad + 4.0 * s, art_top, a], text: [tx, song_right - 6.0 * s], mid, bar }
     }
 
     pub fn draw_music(&self, surface: &CompositionDrawingSurface, look: &MusicLook, h: f32, s: f32) -> Result<MusicPlace> {
@@ -1166,29 +1200,6 @@ impl Gfx {
                 let mid = oy + place.mid;
                 // The buttons sit in the middle, top to bottom.
                 let bmid = oy + h / 2.0 - if place.volume_bar.is_some() { 4.0*s } else { 0.0 };
-                // Hover: a soft pill behind the song, a circle behind a button.
-                let works = |i: usize| i == 0 || look.enabled[i - 1];
-                if let Some(i) = look.hover.filter(|&i| works(i)) {
-                    let a = if look.pressed == look.hover { 0.05 } else { 0.09 };
-                    let z = zones[i];
-                    let rect = if i == 0 {
-                        // Around everything the song shows (art, text, bar), with an even margin.
-                        let m = 5.0 * s;
-                        let (top, bottom) = if place.art[2] > 0.0 {
-                            (place.art[1] - m, place.art[1] + place.art[2] + m)
-                        } else {
-                            (place.mid - 19.0 * s, place.bar.map_or(place.mid + 19.0 * s, |b| b[3] + m))
-                        };
-                        let (top, bottom) = (oy + top.max(3.0 * s), oy + bottom.min(h - 3.0 * s));
-                        let left = if place.art[2] > 0.0 { place.art[0] - m } else { z[0] };
-                        let r = 6.0 * s + m;
-                        D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ox + left, top, right: ox + z[1], bottom }, radiusX: r, radiusY: r }
-                    } else {
-                        let (cx, r) = (ox + (z[0] + z[1]) / 2.0, 14.0 * s);
-                        D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: cx - r, top: bmid - r, right: cx + r, bottom: bmid + r }, radiusX: r, radiusY: r }
-                    };
-                    ctx.FillRoundedRectangle(&rect, &brush(a)?);
-                }
                 let format = |family: PCWSTR, size: f32, weight: DWRITE_FONT_WEIGHT, centre: bool| -> Result<IDWriteTextFormat> {
                     let f = self.engine.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
                     f.SetTextAlignment(if centre { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING })?;
@@ -2300,6 +2311,15 @@ impl Rounded {
     }
 
     /// The property set whose "Scale" sizes the corners (see [`Rounded::corner_scale`]).
+    pub fn retint(&self) {
+        let tint = panel_tint(crate::tiles::dark_mode());
+        for (_, brush) in &self.layers {
+            if let Ok(solid) = brush.cast::<CompositionColorBrush>() {
+                let _ = solid.SetColor(tint);
+            }
+        }
+    }
+
     pub fn corners(&self) -> Option<&CompositionPropertySet> {
         self.corners.as_ref()
     }
@@ -2318,9 +2338,12 @@ impl Rounded {
 
     /// Rounds the layers by `r` pixels and outlines them with a `thick` line of `edge`.
     pub fn fit(&mut self, gfx: &Gfx, panel: &ContainerVisual, r: f32, thick: f32, edge: Color) -> Result<()> {
+        self.fit_with_config(&crate::config::Config::load().0, gfx, panel, r, thick, edge)
+    }
+
+    pub fn fit_with_config(&mut self, cfg: &crate::config::Config, gfx: &Gfx, panel: &ContainerVisual, r: f32, thick: f32, edge: Color) -> Result<()> {
         // With the dock in liquid glass, its panels are the same glass: livelier colour behind
         // them, and light along the edge instead of a hairline.
-        let cfg = crate::config::Config::load().0;
         let liquid = cfg.glass().liquid;
         // The dock's own copy of the screen behind this pop-up, bent at its edges like the
         // dock's glass (not Windows' blur, which only hands out an already-blurred picture).
@@ -2338,6 +2361,7 @@ impl Rounded {
         }
         let c = &gfx.compositor;
         self.radius = r;
+        self.retint();
         let corners = self.corners.clone();
         let follow = |nine: &CompositionNineGridBrush| {
             if let Some(p) = &corners {

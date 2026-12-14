@@ -100,6 +100,27 @@ pub(super) fn load() -> Vec<Shortcut> {
         })
         .collect()
 }
+pub(super) fn work_terms(q: &str, enabled: bool) -> Option<&str> {
+    let (key, body) = q.trim().split_once(' ')?;
+    (enabled && key.eq_ignore_ascii_case("work") && !body.trim().is_empty()).then_some(body.trim())
+}
+
+pub(super) fn work_link(q: &str) -> Option<Item> {
+    Shortcut {
+        keyword: "work".into(),
+        name: "Search Microsoft 365".into(),
+        url: "https://m365.cloud.microsoft/search/?q={query}".into(),
+    }.result(q)
+}
+
+#[test]
+fn work_is_explicit_and_encoded() {
+    assert_eq!(work_terms("work budget", false), None);
+    assert_eq!(work_terms("workshop notes", true), None);
+    assert_eq!(work_terms("WORK  notes", true), Some("notes"));
+    assert!(work_link("work a&b #1").unwrap().target.ends_with("?q=a%26b%20%231"));
+}
+
 pub(super) fn result(q: &str, cfg: &Config, custom: &[Shortcut]) -> Option<Item> {
     if cfg.search_calculator {
         if let Some(n) = calculate(q) {

@@ -25,6 +25,8 @@ use crate::{config::Config, morph, textedit::TextEdit};
 use std::sync::mpsc::{self, Receiver, Sender};
 const ROW: f32 = 48.;
 const PAD: f32 = 3.;
+/// Space between the results' glass and the dock in dock placement, so they float above it.
+const GAP: f32 = 8.;
 
 const COLLAPSE: usize = 5;
 const READY: u32 = WM_APP + 1;
@@ -59,7 +61,6 @@ struct DockSearch {
     mouse: Option<isize>,
     popup: bool,
     direction: f32,
-    held_rows: usize,
     stage: morph::Stage,
     backdrop: ContainerVisual,
     owner: HWND,
@@ -88,6 +89,15 @@ thread_local! {static WIN:RefCell<Option<DockSearch>>=const{RefCell::new(None)};
 thread_local! {static REPLACED:std::cell::Cell<HWND>=std::cell::Cell::default();}
 pub(crate) fn replaced(hwnd: HWND) -> bool {
     REPLACED.get() == hwnd
+}
+pub(crate) fn theme_changed() {
+    with(|p| {
+        p.round.retint();
+        if p.open {
+            p.style_results();
+            let _ = p.paint();
+        }
+    });
 }
 pub(crate) fn dismiss() {
     close()
@@ -133,7 +143,6 @@ pub(super) fn toggle() {
         p.custom = if p.cfg.search_custom { addons::load() } else { vec![] };
         p.mouse = None;
         p.wheel = 0;
-        p.held_rows = 0;
         p.advanced = None;
         p.direction = 0.;
         let _ = p.outgoing.SetOpacity(0.);
@@ -229,8 +238,9 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
         bar.bottom = bar.top + (p.bar_h * s).round() as i32;
     }
     let available = if floating { screen.bottom - bar.bottom } else { bar.top - screen.top };
-    p.visible = (((available - 10) as f32 / (ROW * s)) as usize).clamp(1, p.cfg.search_limit as usize);
-    let extent = ((p.visible as f32 * ROW + 2. * PAD) * s).ceil() as i32 + 8;
+    let gap = if floating { 0. } else { GAP };
+    p.visible = (((available - 10) as f32 / (ROW * s) - gap / ROW) as usize).clamp(1, p.cfg.search_limit as usize);
+    let extent = ((p.visible as f32 * ROW + 2. * PAD + gap) * s).ceil() as i32 + 8;
     let room = if floating {
         RECT {
             bottom: bar.bottom + extent,
@@ -255,15 +265,18 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
     let binding = (|| -> Result<()> {
         let size = c.CreateExpressionAnimationWithExpression(&HSTRING::from("Vector2(p.Size.X, Max(0.0, p.Size.Y - field))"))?;
         size.SetReferenceParameter(&HSTRING::from("p"), &p.panel)?;
-        size.SetScalarParameter(&HSTRING::from("field"), if floating { 0. } else { (p.bar_h * s).round() })?;
+        // The field and the gap above it: the results' glass stops short of the dock.
+        size.SetScalarParameter(&HSTRING::from("field"), if floating { 0. } else { ((p.bar_h + GAP) * s).round() })?;
         p.backdrop.StartAnimation(&HSTRING::from("Size"), &size)?;
-        let shape = c.CreateRoundedRectangleGeometry()?;
-        let follow = c.CreateExpressionAnimationWithExpression(&HSTRING::from("p.Size"))?;
-        follow.SetReferenceParameter(&HSTRING::from("p"), &p.panel)?;
-        shape.StartAnimation(&HSTRING::from("Size"), &follow)?;
-        let radius = (p.cfg.corner_radius.min(p.bar_h / 2.)) * s;
-        shape.SetCornerRadius(v2(radius, radius))?;
-        p.panel.SetClip(&c.CreateGeometricClipWithGeometry(&shape)?)
+        // The glass and hairline already share the antialiased nine-grid.
+        // Fade before its caps overlap on the way down to zero height.
+        let fade = c.CreateExpressionAnimationWithExpression(&HSTRING::from(
+            "Clamp(b.Size.Y / threshold, 0.0, 1.0)"
+        ))?;
+        fade.SetReferenceParameter(&HSTRING::from("b"), &p.backdrop)?;
+        fade.SetScalarParameter(&HSTRING::from("threshold"), ROW * s)?;
+        p.backdrop.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
+        p.panel.SetClip(&c.CreateInsetClip()?)
     })();
     if let Err(error) = binding {
         #[cfg(test)]
@@ -274,6 +287,7 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
     p.stage
         .place(p.hwnd, if floating { origin } else { bar }, p.cfg.corner_radius * s, bar, room, s);
     p.join_layers();
+    p.style_results();
     p.resize();
     let _ = p.paint();
 }
@@ -288,9 +302,15 @@ fn close() {
         p.rx = None;
         p.requests = None;
         p.queued.clear();
+        p.pending = false;
         let _ = KillTimer(p.hwnd, QUERY);
+        let _ = p.outgoing.SetOpacity(0.);
+        let _ = p.results.SetOpacity(0.);
         let old = p.stage.panel();
         let height = (p.bar_h * p.s).round() as i32;
+        if p.rows() == 0 {
+            p.join_layers();
+        }
         if !crate::motion::reduced() && old.bottom - old.top > height {
             // First retract just the results. The field then traces the same path as on entry.
             let field = if p.cfg.search_floating {
@@ -379,6 +399,15 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         let cut = c.CreateInsetClip().ok()?;
         let _ = sprite.SetClip(&cut);
         let results = c.CreateContainerVisual().ok()?;
+        // The sprite's own clip moves with its rows. Keep a second viewport
+        // fixed so scrolling can never cover the query field.
+        let viewport = c.CreateInsetClip().ok()?;
+        for edge in ["TopInset", "BottomInset"] {
+            let expression = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("source.{edge}"))).ok()?;
+            expression.SetReferenceParameter(&HSTRING::from("source"), &cut).ok()?;
+            viewport.StartAnimation(&HSTRING::from(edge), &expression).ok()?;
+        }
+        results.SetClip(&viewport).ok()?;
         results.SetRelativeSizeAdjustment(v2(1., 1.)).ok()?;
         let selection = c.CreateSpriteVisual().ok()?;
         selection.SetRelativeOffsetAdjustment(crate::gfx::v3(0., 1., 0.)).ok()?;
@@ -432,7 +461,6 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
             mouse: None,
             popup: false,
             direction: 0.,
-            held_rows: 0,
             stage,
             backdrop,
             owner: HWND::default(),
@@ -546,17 +574,39 @@ impl DockSearch {
                 })
             });
         }
+        let work = self.cfg.search_work;
+        let limit = (self.cfg.search_limit * 2).clamp(8, 30);
         let (names, contents) = (self.cfg.search_files, self.cfg.search_contents);
         if names || contents {
             let (sender, requests) = mpsc::channel::<String>();
             self.tx = Some(sender);
             std::thread::spawn(move || {
                 providers::com(|| {
+                    let roots = work.then(providers::sync_roots);
+                    // Per-open only. Keep a short history for backspace, never persist paths.
+                    let mut recent = std::collections::VecDeque::<(String, std::time::Instant, Vec<Item>)>::new();
                     while let Ok(mut q) = requests.recv() {
                         for newer in requests.try_iter() {
                             q = newer;
                         }
-                        let hits = super::sql(&q, names, contents).map_or(Some(vec![]), |sql| providers::files(&sql).ok());
+                        if q.is_empty() { continue; }
+                        recent.retain(|(_, time, _)| time.elapsed().as_secs() < 10);
+                        let hits = if let Some((_, _, hits)) = recent.iter().find(|(key, _, _)| key == &q) {
+                            Some(hits.clone())
+                        } else {
+                            let query = if let Some(terms) = addons::work_terms(&q, work) {
+                                super::scoped_sql(terms, names, contents, limit, roots.as_deref())
+                            } else {
+                                super::sql(&q, names, contents, limit)
+                            };
+                            let hits = query
+                                .map_or(Some(vec![]), |sql| providers::files(&sql).ok());
+                            if let Some(items) = &hits {
+                                if recent.len() >= 12 { recent.pop_front(); }
+                                recent.push_back((q.clone(), std::time::Instant::now(), items.clone()));
+                            }
+                            hits
+                        };
                         if tx.send(Update::Files(q, hits)).is_err() {
                             break;
                         }
@@ -584,7 +634,7 @@ impl DockSearch {
                     self.loading = false;
                     self.items.extend(apps);
                 }
-                Update::Files(q, hits) if q == self.edit.text() => {
+                Update::Files(q, hits) if self.pending && q == self.edit.text() => {
                     self.pending = false;
                     self.index_failed = hits.is_none();
                     self.files = hits.unwrap_or_default();
@@ -598,43 +648,52 @@ impl DockSearch {
         }
     }
     fn changed(&mut self) {
-        self.held_rows = self.hits.len().max(self.held_rows).min(self.visible);
         self.first = 0;
         self.selected = 0;
         self.advanced = None;
         self.files.clear();
+        let query = self.edit.text();
         self.index_failed = false;
-        self.pending =
-            self.tx.is_some() && !self.edit.text().trim().is_empty() && addons::result(&self.edit.text(), &self.cfg, &self.custom).is_none();
+        self.pending = self.tx.is_some() && !query.trim().is_empty()
+            && (addons::work_terms(&query, self.cfg.search_work).is_some()
+                || addons::result(&query, &self.cfg, &self.custom).is_none());
         unsafe {
             let _ = KillTimer(self.hwnd, QUERY);
             if self.pending {
-                SetTimer(self.hwnd, QUERY, 55, None);
+                let delay = if query.trim().chars().count() < 3 { 55 } else { 24 };
+                SetTimer(self.hwnd, QUERY, delay, None);
+            } else if let Some(tx) = &self.tx {
+                let _ = tx.send(String::new());
             }
         }
         self.refresh();
+    }
+    fn capacity(&self) -> usize {
+        if self.advanced.is_some() { self.visible.min(5) } else { self.visible }
     }
     fn rows(&self) -> usize {
         if self.edit.text().trim().is_empty() {
             0
         } else {
-            self.hits.len().max(1).max(self.held_rows).min(self.visible)
+            self.hits.len().max(1).min(self.capacity())
         }
     }
     fn refresh(&mut self) {
         let selected = self.hits.get(self.selected).filter(|_| self.selected > 0).map(|i| i.target.clone());
         let count = self.items.len();
         self.items.append(&mut self.files);
-        let next = if let Some(addon) = addons::result(&self.edit.text(), &self.cfg, &self.custom) {
+        let query = self.edit.text();
+        let next = if let Some(terms) = addons::work_terms(&query, self.cfg.search_work) {
+            let mut rows: Vec<Item> = addons::work_link(&query).into_iter().collect();
+            rows.extend(super::rank(&self.items[count..], terms, self.cfg.search_limit.saturating_sub(1) as usize));
+            rows
+        } else if let Some(addon) = addons::result(&query, &self.cfg, &self.custom) {
             vec![addon]
         } else {
-            super::rank(&self.items, &self.edit.text(), self.cfg.search_limit as usize)
+            super::rank(&self.items, &query, self.cfg.search_limit as usize)
         };
-        let transition = !self
-            .hits
-            .iter()
-            .map(|i| (&i.target, &i.name))
-            .eq(next.iter().map(|i| (&i.target, &i.name)));
+        // Appending index hits leaves the current results in place.
+        let transition = self.direction != 0. || (!self.hits.is_empty() && !next.starts_with(&self.hits));
         self.hits = next;
         self.files = self.items.split_off(count);
         if let Some(tx) = &self.requests {
@@ -649,18 +708,25 @@ impl DockSearch {
         self.layout(transition);
     }
     fn layout(&mut self, transition: bool) {
-        if !self.pending || self.advanced.is_some() {
-            self.held_rows = 0;
-        }
         let old = self.stage.panel();
-        let cross = transition && !crate::motion::reduced() && old.bottom - old.top > (self.bar_h * self.s).round() as i32;
+        let empty = self.rows() == 0;
+        if empty {
+            // Drop both layers before the field moves. A lingering selection can
+            // otherwise appear in the gap even after the text has gone.
+            let _ = self.outgoing.SetOpacity(0.);
+            let _ = self.results.SetOpacity(0.);
+            let _ = self.content.SetOffset(crate::gfx::v3(0., 0., 0.));
+        } else {
+            let _ = self.results.SetOpacity(1.);
+        }
+        let cross = !empty && transition && !crate::motion::reduced() && old.bottom - old.top > (self.bar_h * self.s).round() as i32;
         if cross {
             std::mem::swap(&mut self.surface, &mut self.spare);
             let _ = self.brush.SetSurface(&self.surface);
             let _ = self.lower_brush.SetSurface(&self.surface);
             let _ = self.transition();
         }
-        let height = (self.s * (self.bar_h + self.result_height())).round() as i32;
+        let height = (self.s * (self.bar_h + self.lift() + self.result_height())).round() as i32;
         if height != old.bottom - old.top {
             let panel = if self.cfg.search_floating {
                 RECT {
@@ -684,7 +750,7 @@ impl DockSearch {
             } else {
                 self.cut.SetBottomInset(self.bar_h * self.s)
             };
-            let dur = crate::motion::ms(220, crate::motion::Kind::Popup);
+            let dur = crate::motion::ms(if empty { 145 } else { 175 }, crate::motion::Kind::Popup);
             unsafe {
                 let _ = KillTimer(self.hwnd, morph::TIMER_SETTLE);
                 SetTimer(self.hwnd, morph::TIMER_SETTLE, dur + 35, None);
@@ -695,6 +761,8 @@ impl DockSearch {
             } else {
                 self.stage.slide(&self.gfx.compositor, &self.glass(), old, dur);
             }
+        } else if empty {
+            self.join_layers();
         } else if cross {
             self.resize();
         }
@@ -738,7 +806,9 @@ impl DockSearch {
         Ok(())
     }
     fn scroll(&mut self) {
-        self.first = self.first.min(self.selected).max((self.selected + 1).saturating_sub(self.visible));
+        self.first = self.first.min(self.selected)
+            .min(self.hits.len().saturating_sub(self.capacity()))
+            .max((self.selected + 1).saturating_sub(self.capacity()));
     }
     fn resize(&mut self) {
         let r = self.stage.panel();
@@ -746,31 +816,37 @@ impl DockSearch {
             Width: r.right - r.left,
             Height: r.bottom - r.top,
         });
-        let _ = (|| -> Result<()> {
+    }
+    fn style_results(&mut self) {
+        let styled = (|| -> Result<()> {
             let c = &self.gfx.compositor;
             let size = v2(((self.width - 12.) * self.s).max(1.), (ROW - 2. * PAD) * self.s);
-            let shape = c.CreateRoundedRectangleGeometry()?;
-            shape.SetSize(size)?;
-            shape.SetCornerRadius(v2(10. * self.s, 10. * self.s))?;
-            self.selection.SetClip(&c.CreateGeometricClipWithGeometry(&shape)?)?;
+            let rounded = |sprite: &SpriteVisual, radius, color| -> Result<()> {
+                let mask = c.CreateMaskBrush()?;
+                mask.SetSource(&c.CreateColorBrushWithColor(color)?)?;
+                mask.SetMask(&self.gfx.rounded_brush(radius, None)?)?;
+                sprite.SetBrush(&mask)
+            };
+            let outer = self.cfg.corner_radius.min(self.bar_h * 0.5);
+            let radius = ((outer - 6.) * self.s).clamp(0., size.Y.min(size.X) * 0.5);
             self.selection.SetSize(size)?;
             let v = if crate::settings::theme().0 { 255 } else { 0 };
-            self.selection.SetBrush(&c.CreateColorBrushWithColor(Color {
+            rounded(&self.selection, radius, Color {
                 R: v,
                 G: v,
                 B: v,
                 A: if v == 0 { 17 } else { 26 },
-            })?)?;
+            })?;
             let kids = self.selection.Children()?;
             kids.RemoveAll()?;
             let mark = c.CreateSpriteVisual()?;
             let accent = crate::settings::theme().1;
-            mark.SetBrush(&c.CreateColorBrushWithColor(Color {
+            rounded(&mark, 1.5 * self.s, Color {
                 A: 255,
                 R: (accent.r * 255.) as u8,
                 G: (accent.g * 255.) as u8,
                 B: (accent.b * 255.) as u8,
-            })?)?;
+            })?;
             mark.SetSize(v2(3. * self.s, 20. * self.s))?;
             mark.SetOffset(crate::gfx::v3(4. * self.s, (size.Y - 20. * self.s) / 2., 0.))?;
             kids.InsertAtTop(&mark)?;
@@ -781,13 +857,17 @@ impl DockSearch {
                     crate::motion::ms(115, crate::motion::Kind::Popup)
                 })?)
         })();
+        if let Err(error) = styled {
+            crate::health::log(&format!("search selection: {error}"));
+        }
         let edge = Color {
             A: 40,
             R: 255,
             G: 255,
             B: 255,
         };
-        let _ = self.round.fit(
+        let _ = self.round.fit_with_config(
+            &self.cfg,
             &self.gfx,
             &self.backdrop,
             self.cfg.corner_radius.min(self.bar_h * 0.5) * self.s,
@@ -796,6 +876,10 @@ impl DockSearch {
         );
     }
 
+    /// The gap between the results and the field, while there are results (dock placement).
+    fn lift(&self) -> f32 {
+        if self.cfg.search_floating || self.rows() == 0 { 0. } else { GAP }
+    }
     fn result_height(&self) -> f32 {
         if self.rows() == 0 { 0. } else { self.rows() as f32 * ROW + 2. * PAD }
     }
@@ -807,7 +891,7 @@ impl DockSearch {
             self.selection.SetOpacity(0.)?;
         } else {
             let i = self.selected.saturating_sub(self.first) as f32;
-            let y = if floating { field + ROW * i + 2. * PAD } else { -field - ROW * (i + 1.) };
+            let y = if floating { field + ROW * i + 2. * PAD } else { -field - self.lift() - ROW * (i + 1.) };
             self.selection.SetOffset(crate::gfx::v3(6. * s, y * s, 0.))?;
             self.selection.SetOpacity(1.)?;
         }
@@ -819,7 +903,9 @@ impl DockSearch {
         let w = self.width;
         let field = self.bar_h;
         let floating = self.cfg.search_floating;
-        let bar = if floating { 0. } else { self.result_height() };
+        // Where the field starts, and where the results end (dock placement: the gap between).
+        let results = self.result_height();
+        let bar = if floating { 0. } else { results + self.lift() };
         let (dark, accent) = crate::settings::theme();
         let ink = if dark { 1. } else { 0. };
         unsafe {
@@ -878,11 +964,11 @@ impl DockSearch {
                     );
                     Ok(())
                 };
-                for (i, item) in self.hits.iter().enumerate().skip(self.first).take(self.visible) {
+                for (i, item) in self.hits.iter().enumerate().skip(self.first).take(self.capacity()) {
                     let y = if floating {
                         field + PAD + ROW * (i - self.first) as f32
                     } else {
-                        bar - PAD - ROW * (i - self.first + 1) as f32
+                        results - PAD - ROW * (i - self.first + 1) as f32
                     };
                     if actions::available(item) {
                         text("\u{E76C}", &icon, rect(w - 40., y, w - 10., ROW), 0.57)?;
@@ -918,6 +1004,15 @@ impl DockSearch {
                     };
                     text(detail, &small, rect(56., y + 25., w - 48., 18.), 0.65)?;
                 }
+                if self.hits.len() > self.capacity() {
+                    let track = results - 24.;
+                    let thumb = (track * self.capacity() as f32 / self.hits.len() as f32).max(12.);
+                    let progress = self.first as f32 / (self.hits.len() - self.capacity()) as f32;
+                    let y = if floating { field + 12. } else { 12. };
+                    let top = y + (track - thumb) * if floating { progress } else { 1. - progress };
+                    ctx.FillRectangle(&rect(w - 10., y, w - 7., track), &brush(0.12)?);
+                    ctx.FillRectangle(&rect(w - 10., top, w - 7., thumb), &brush(0.65)?);
+                }
                 if self.rows() > 0 {
                     if floating {
                         ctx.FillRectangle(&rect(18., field, w - 18., 1.), &brush(0.1)?);
@@ -932,9 +1027,7 @@ impl DockSearch {
                         } else {
                             "No matches"
                         };
-                        if !self.pending || self.held_rows == 0 {
-                            text(status, &title, rect(22., if floating { field } else { bar - ROW }, w - 18., ROW), 0.7)?;
-                        }
+                        text(status, &title, rect(22., if floating { field } else { results - ROW }, w - 18., ROW), 0.7)?;
                     }
                 }
                 text("\u{E721}", &icon, rect(21., bar, 48., field), 0.85)?;
@@ -998,7 +1091,18 @@ impl DockSearch {
         let _ = self.paint();
         true
     }
+    fn scrollbar(&self, lp: LPARAM) -> Option<usize> {
+        let (x, y) = self.stage.xy(lp);
+        if self.hits.len() <= self.capacity() || x / self.s < self.width - 14. { return None; }
+        let top = if self.cfg.search_floating { self.bar_h } else { 0. };
+        let y = y / self.s - top;
+        if !(0. ..self.result_height()).contains(&y) { return None; }
+        let fraction = ((y - 12.) / (self.result_height() - 24.)).clamp(0., 1.);
+        let position = if self.cfg.search_floating { fraction } else { 1. - fraction };
+        Some((position * (self.hits.len() - self.capacity()) as f32).round() as usize)
+    }
     fn row(&self, lp: LPARAM) -> Option<usize> {
+        if self.scrollbar(lp).is_some() { return None; }
         let (_, y) = self.stage.xy(lp);
         row_at(
             if self.cfg.search_floating {
@@ -1011,6 +1115,17 @@ impl DockSearch {
         .map(|i| i + self.first)
         .filter(|i| *i < self.hits.len())
     }
+    fn scroll_animation(&self, old: usize) -> Result<()> {
+        let c = &self.gfx.compositor;
+        let direction = if self.cfg.search_floating { 1. } else { -1. };
+        let dy = (self.first as f32 - old as f32) * direction * ROW * self.s;
+        let a = c.CreateVector3KeyFrameAnimation()?;
+        a.InsertKeyFrame(0., crate::gfx::v3(0., dy, 0.))?;
+        let ease = c.CreateCubicBezierEasingFunction(v2(0.2, 0.75), v2(0.25, 1.))?;
+        a.InsertKeyFrameWithEasingFunction(1., crate::gfx::v3(0., 0., 0.), &ease)?;
+        a.SetDuration(crate::gfx::ms(crate::motion::ms(125, crate::motion::Kind::Popup)))?;
+        self.content.StartAnimation(&HSTRING::from("Offset"), &a)
+    }
     fn step(&mut self, up: bool) {
         let prev = self.selected;
         self.selected = if up {
@@ -1021,7 +1136,14 @@ impl DockSearch {
         if prev != self.selected {
             let first = self.first;
             self.scroll();
-            let _ = if first == self.first { self.highlight() } else { self.paint() };
+            if first == self.first {
+                let _ = self.highlight();
+            } else {
+                if !crate::motion::reduced() {
+                    let _ = self.scroll_animation(first);
+                }
+                let _ = self.paint();
+            }
         }
     }
     fn insert(&mut self, text: &str) {
@@ -1117,6 +1239,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     }
                     p.restore();
                     p.edit = TextEdit::new("");
+                    p.advanced = None;
+                    p.pending = false;
                     p.items.clear();
                     p.files.clear();
                     p.hits.clear();
@@ -1131,12 +1255,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with(|p| p.stage.start(hwnd, &p.gfx.compositor, &p.glass()));
             }
             WM_TIMER if wp.0 == morph::TIMER_SETTLE => {
-                with(|p| p.stage.settle(hwnd));
+                with(|p| {
+                    p.stage.settle(hwnd);
+                    if p.rows() == 0 {
+                        // The results have shrunk away: back to the layers search opens with,
+                        // so closing fades exactly what opening showed.
+                        p.join_layers();
+                    }
+                });
             }
             WM_TIMER if wp.0 == QUERY => {
                 let _ = KillTimer(hwnd, QUERY);
                 with(|p| {
-                    if let Some(tx) = &p.tx {
+                    if p.pending && let Some(tx) = &p.tx {
                         let _ = tx.send(p.edit.text());
                     }
                 });
@@ -1242,12 +1373,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_LBUTTONUP => {
                 if let Some(i) = with(|p| {
+                    if !p.open { return None; }
+                    if let Some(first) = p.scrollbar(lp) {
+                        p.first = first;
+                        p.selected = p.selected.clamp(first, first + p.capacity() - 1);
+                        let _ = p.paint();
+                        return None;
+                    }
                     let (x, y) = p.stage.xy(lp);
                     if x / p.s > p.width - 52.
                         && (if p.cfg.search_floating {
                             y / p.s < p.bar_h
                         } else {
-                            y / p.s >= p.result_height()
+                            y / p.s >= p.result_height() + p.lift()
                         })
                     {
                         return Some(usize::MAX);
@@ -1286,11 +1424,12 @@ fn hidden_panel() {
             bottom: 656,
         };
         p.stage.place(p.hwnd, bar, 14., bar, RECT { top: 100, ..bar }, 1.);
+        p.style_results();
         p.resize();
         p.paint().unwrap();
         p.insert("settings");
         assert_eq!(p.hits.len(), 2);
-        assert_eq!(p.stage.panel().top, 498);
+        assert_eq!(p.stage.panel().top, 490);
         p.key(VK_UP);
         assert_eq!(p.selected, 1);
         p.key(VK_DOWN);
@@ -1312,6 +1451,13 @@ fn hidden_panel() {
         p.insert("=3*(4+5)");
         assert_eq!(p.hits[0].target, "27");
         p.edit.select_all();
+        p.cfg.search_work = true;
+        p.insert("work budget");
+        assert_eq!(p.hits[0].kind, "Shortcut");
+        p.files = vec![Item::new("Budget", "C:/Sync/Budget", "File", "")];
+        p.refresh();
+        assert_eq!(p.hits[1].kind, "File");
+        p.edit.select_all();
         p.insert("1 km to m");
         assert_eq!(p.hits[0].kind, "Conversion");
         p.edit.select_all();
@@ -1322,7 +1468,14 @@ fn hidden_panel() {
         p.key(VK_RIGHT);
         assert_eq!(p.hits[0].kind, "Action");
         assert!(p.hits.iter().any(|i| i.target == "location"));
+        p.hits = (0..8).map(|i| Item::new("test", &i.to_string(), "Action", "")).collect();
+        p.visible = 7;
+        assert_eq!(p.rows(), 5);
+        for _ in 0..7 { p.step(true); }
+        assert_eq!((p.first, p.selected), (3, 7));
+        p.visible = 2;
         p.key(VK_LEFT);
+        assert_eq!(p.first, 0);
         assert_eq!(p.hits[0].target, path);
         p.transition().unwrap();
         let image = crate::apps::load_icon(&path, 40);
@@ -1368,6 +1521,26 @@ fn hidden_panel() {
         p.key(VK_DELETE);
         assert_eq!(p.stage.panel(), floating);
         p.paint().unwrap();
+        p.cfg.search_files = true;
+        p.cfg.search_contents = true;
+        p.cfg.search_apps = false;
+        p.cfg.search_limit = 5;
+        p.start_workers();
+        for query in ["steam", "stea", "steam"] {
+            let start = std::time::Instant::now();
+            p.edit.select_all();
+            p.insert(query);
+            p.tx.as_ref().unwrap().send(query.into()).unwrap();
+            while p.pending && start.elapsed().as_secs() < 5 {
+                p.receive();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(!p.pending && !p.index_failed);
+            println!("{} hits, query through paint request {:?}", p.files.len(), start.elapsed());
+            p.edit.select_all();
+            p.key(VK_DELETE);
+            assert_eq!(p.rows(), 0);
+        }
         assert!(!unsafe { IsWindowVisible(p.hwnd) }.as_bool());
         unsafe {
             let _ = DestroyWindow(p.hwnd);

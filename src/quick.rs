@@ -105,12 +105,13 @@ struct Live {
     paired: Vec<String>,
     /// The displays whose brightness can be set (left to right): which, and how bright 0..1.
     brightness: Vec<(isize, f32)>,
+    internal: Vec<isize>,
 }
 
-static LIVE: Mutex<Live> = Mutex::new(Live { wifi: None, bluetooth: None, network: String::new(), paired: Vec::new(), brightness: Vec::new() });
+static LIVE: Mutex<Live> = Mutex::new(Live { wifi: None, bluetooth: None, network: String::new(), paired: Vec::new(), brightness: Vec::new(), internal: Vec::new() });
 static PANEL: AtomicIsize = AtomicIsize::new(0);
 /// Brightness waiting to be sent to the displays: which display, how bright.
-static BRIGHT_WANT: Mutex<Vec<(isize, f32)>> = Mutex::new(Vec::new());
+static BRIGHT_WANT: Mutex<Vec<(isize, f32, bool)>> = Mutex::new(Vec::new());
 static BRIGHT_BUSY: AtomicBool = AtomicBool::new(false);
 /// Counts the openings of Quick Settings: a slow reading from an earlier one is thrown away.
 static OPENING: AtomicUsize = AtomicUsize::new(0);
@@ -241,9 +242,8 @@ fn refresh_async(displays: Vec<isize>, scope: BrightnessScope) {
     let opening = OPENING.load(Ordering::Relaxed);
     let probe = diagnostics::begin_brightness(scope, displays.len());
     std::thread::spawn(move || {
-        unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-        }
+        use windows::Win32::System::Com::*;
+        let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
         let (wifi, bluetooth) = read_radios();
         let network = read_network();
         let paired = read_paired();
@@ -255,16 +255,24 @@ fn refresh_async(displays: Vec<isize>, scope: BrightnessScope) {
         }
         tell_panel();
         // The monitors are slowest to answer (and only some can).
+        let mut internal = Vec::new();
         let brightness: Vec<(isize, f32)> = displays.into_iter().enumerate().filter_map(|(i, h)| {
             let display = i + 1;
             diagnostics::record_brightness(probe, BrightnessEvent::Reading(display));
             let result = read_brightness(h);
             diagnostics::record_brightness(probe, BrightnessEvent::Result { display, error: result.as_ref().err().copied() });
-            result.ok().map(|level| (h, level))
+            result.ok().or_else(|| {
+                let level = crate::panel_brightness::access(h, None);
+                diagnostics::panel_brightness(false, level.is_some());
+                let level = level?;
+                internal.push(h);
+                Some(level)
+            }).map(|level| (h, level))
         }).collect();
         let sliders = brightness.len();
         // Only for the opening that asked (the settings, or the screens, may differ now).
         let applied = if let Ok(mut l) = LIVE.lock() && OPENING.load(Ordering::Relaxed) == opening {
+            l.internal = internal;
             l.brightness = brightness;
             true
         } else {
@@ -272,6 +280,7 @@ fn refresh_async(displays: Vec<isize>, scope: BrightnessScope) {
         };
         diagnostics::record_brightness(probe, BrightnessEvent::Finished { sliders, applied });
         tell_panel();
+        if init { unsafe { CoUninitialize(); } }
     });
 }
 
@@ -284,9 +293,8 @@ fn switch_radio(wifi: bool, on: bool) {
     }
     std::thread::spawn(move || {
         use windows::Devices::Radios::*;
-        unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-        }
+        use windows::Win32::System::Com::*;
+        let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
         let want = if wifi { RadioKind::WiFi } else { RadioKind::Bluetooth };
         let _ = Radio::RequestAccessAsync().and_then(|a| a.get());
         if let Ok(list) = Radio::GetRadiosAsync().and_then(|a| a.get()) {
@@ -309,28 +317,35 @@ fn switch_radio(wifi: bool, on: bool) {
             l.paired = paired;
         }
         tell_panel();
+        if init { unsafe { CoUninitialize(); } }
     });
 }
 
 /// Asks a monitor for a brightness; while they're busy, only the latest wish for each is kept.
 fn set_brightness(hmon: isize, level: f32) {
-    if let Ok(mut l) = LIVE.lock() {
-        if let Some(b) = l.brightness.iter_mut().find(|b| b.0 == hmon) {
-            b.1 = level;
-        }
-    }
+    let internal = {
+        let Ok(mut live) = LIVE.lock() else { return };
+        let Some(b) = live.brightness.iter_mut().find(|b| b.0 == hmon) else { return };
+        b.1 = level;
+        live.internal.contains(&hmon)
+    };
     if let Ok(mut w) = BRIGHT_WANT.lock() {
         w.retain(|b| b.0 != hmon);
-        w.push((hmon, level));
+        w.push((hmon, level, internal));
     }
     if BRIGHT_BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
     std::thread::spawn(|| {
         use windows::Win32::Devices::Display::*;
+        use windows::Win32::System::Com::*;
+        let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
         loop {
             let next = BRIGHT_WANT.lock().ok().and_then(|mut w| (!w.is_empty()).then(|| w.remove(0)));
-            let Some((hmon, level)) = next else { break };
+            let Some((hmon, level, internal)) = next else { break };
+            if internal {
+                if crate::panel_brightness::access(hmon, Some(level)).is_none() { diagnostics::panel_brightness(true, false); }
+            } else {
             let _ = with_monitor(hmon, |h| unsafe {
                 let (mut lo, mut cur, mut hi) = (0u32, 0u32, 0u32);
                 if GetMonitorBrightness(h, &mut lo, &mut cur, &mut hi) != 0 && hi > lo {
@@ -338,6 +353,7 @@ fn set_brightness(hmon: isize, level: f32) {
                     SetMonitorBrightness(h, v);
                 }
             });
+            }
             // Nothing left: stop, but look once more after saying so (a wish that came just
             // then saw this worker busy and left it to us).
             if BRIGHT_WANT.lock().map_or(true, |w| w.is_empty()) {
@@ -347,6 +363,7 @@ fn set_brightness(hmon: isize, level: f32) {
                 }
             }
         }
+        if init { unsafe { CoUninitialize(); } }
     });
 }
 
@@ -473,6 +490,16 @@ const WM_APP_FRAME: u32 = WM_APP + 2;
 thread_local! {
     static WIN: RefCell<Option<Quick>> = const { RefCell::new(None) };
     static HOOK: Cell<isize> = const { Cell::new(0) };
+}
+
+pub(crate) fn theme_changed() {
+    with(|view| {
+        view.round.retint();
+        if unsafe { IsWindowVisible(view.hwnd) }.as_bool() {
+            view.layout();
+            view.draw();
+        }
+    });
 }
 
 fn with<R>(f: impl FnOnce(&mut Quick) -> R) -> Option<R> {

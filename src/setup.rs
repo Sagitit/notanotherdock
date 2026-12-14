@@ -28,7 +28,7 @@ use windows::core::*;
 /// Posted once per frame of the display while something moves.
 const WM_APP_FRAME: u32 = WM_APP + 44;
 const WM_MOUSELEAVE: u32 = 0x02A3;
-const PAGES: usize = 4;
+const PAGES: usize = 5;
 /// The looks offered on the "Pick a look" page (ids from the settings' backgrounds).
 const LOOKS: [(&str, &str); 6] = [
     ("system", "Match Windows"),
@@ -46,6 +46,7 @@ enum Target {
     Back,
     Skip,
     Look(usize),
+    Position(i8),
     Toggle(&'static str),
     Dot(usize),
     /// A way of starting with Windows (its place in `startup::MODES`).
@@ -175,6 +176,14 @@ pub fn open(engine: &Rc<Engine>) {
 }
 
 /// The config file changed elsewhere (the dock's menu, Settings): show the new values.
+pub fn theme_changed() {
+    with(|s| {
+        (s.dark, s.accent) = theme();
+        apply_window_theme(s.hwnd, s.dark);
+        s.paint_now();
+    });
+}
+
 pub fn config_changed() {
     with(|s| {
         s.cfg = Config::load().0;
@@ -266,6 +275,8 @@ impl Setup {
             "hide_taskbar" => c.hide_taskbar,
             "status_area" => c.status_area,
             "auto_hide" => c.auto_hide,
+            "reserve_space" => c.reserve_space,
+            "hover_glide" => c.hover_glide,
             "window_previews" => c.window_previews,
             "magic_lamp" => c.magic_lamp,
             "bounce_on_launch" => c.bounce_on_launch,
@@ -281,6 +292,8 @@ impl Setup {
             "hide_taskbar" => c.hide_taskbar = v,
             "status_area" => c.status_area = v,
             "auto_hide" => c.auto_hide = v,
+            "reserve_space" => c.reserve_space = v,
+            "hover_glide" => c.hover_glide = v,
             "window_previews" => c.window_previews = v,
             "magic_lamp" => c.magic_lamp = v,
             "bounce_on_launch" => c.bounce_on_launch = v,
@@ -392,6 +405,11 @@ impl Setup {
                 Some(Target::Dot(i)) if i != self.page => self.go(i),
                 Some(Target::Skip) => finished = true,
                 Some(Target::Look(i)) => self.set_look(i),
+                Some(Target::Position(pos)) => {
+                    let mut next = self.cfg.clone();
+                    next.horizontal_position = pos as f32;
+                    self.save_config(next);
+                }
                 Some(Target::Mode(i)) => crate::startup::set_mode(crate::startup::MODES[i].0),
                 Some(Target::Toggle(key)) => {
                     let was = self.get_bool(key);
@@ -501,10 +519,11 @@ impl Setup {
                 let step = if self.page == 0 { "WELCOME".to_string() } else { format!("STEP {} OF {}", self.page, PAGES - 1) };
                 p.text(&step, &f.step, rect(left, 36.0 * s, right, 54.0 * s), pal.accent, a, false)?;
                 let (title, sub) = match self.page {
-                    0 => ("Welcome to Not Another Dock", "Your apps, the clock and your tray icons in one dock at the bottom of the screen. Let's set it up: it takes less than a minute."),
+                    0 => ("Welcome to Not Another Dock", "Choose a look, place your dock and decide how it works with Windows. Changes apply as you go."),
                     1 => ("Pick a look", "How the dock's glass looks. You can change it any time in Settings."),
                     2 => ("Make it your taskbar", "Not Another Dock can stand in for the Windows taskbar."),
-                    _ => ("Final touches", "A few extras. These are all in Settings too."),
+                    3 => ("Place your dock", "Choose where the dock sits along the bottom edge. You can fine-tune its position in Settings."),
+                    _ => ("Ready to go", "Drag a shortcut onto the dock to pin it. Right-click the dock to open Settings."),
                 };
                 p.text(title, &f.title, rect(left, 56.0 * s, right, 100.0 * s), pal.text, a, false)?;
                 let sub_h = p.measure(sub, &f.body, right - left);
@@ -547,12 +566,31 @@ impl Setup {
                     _ => {
                         let cards: &[Card] = if self.page == 2 {
                             &TASKBAR_CARDS
+                        } else if self.page == 3 {
+                            &[
+                                ("hover_glide", "\u{E7C9}", "Animate highlights", "Slide the highlight between nearby controls"),
+                                ("reserve_space", "\u{E8A7}", "Keep windows above the dock", "Applies when the dock stays visible. Turn off auto-hide in the previous step to use it."),
+                            ]
                         } else if cfg!(feature = "store") {
                             &FINAL_CARDS[..2]
                         } else {
                             &FINAL_CARDS
                         };
                         let mut y = top;
+                        if self.page == 3 {
+                            let width = (right - left + 8. * s) / 3.;
+                            for (i, (pos, name)) in [(-100, "Left"), (0, "Center"), (100, "Right")].into_iter().enumerate() {
+                                let x = left + width * i as f32;
+                                let b = rect(x, y, x + width - 8.*s, y + 44.*s);
+                                let target = Target::Position(pos);
+                                let selected = self.cfg.horizontal_position.round() == pos as f32;
+                                let fill = if selected { pal.accent } else if self.hover == Some(target) { pal.ctl_hover } else { pal.ctl };
+                                p.fill_rr(b, 6.*s, fill, a)?;
+                                p.text_c(name, &f.body, b, if selected { on_accent(self.dark) } else { pal.text }, a)?;
+                                add(b, target);
+                            }
+                            y += 64.*s;
+                        }
                         for (key, icon, title, desc) in cards {
                             let card = rect(left, y, right, y + 68.0 * s);
                             let hovered = self.hover == Some(Target::Toggle(key));
@@ -947,5 +985,25 @@ impl Drop for Setup {
     fn drop(&mut self) {
         self.frames.stop();
         let _ = &self.gfx;
+    }
+}
+
+#[test]
+#[ignore = "Needs Windows composition"]
+fn hidden_setup() {
+    unsafe {
+        use windows::Win32::System::Com::*;
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let engine = Engine::new().unwrap();
+        let mut w = create(&engine).unwrap();
+        w.resize();
+        w.ensure_fonts().unwrap();
+        for page in 0..PAGES {
+            w.page = page;
+            w.paint().unwrap();
+            assert!(w.hits.borrow().iter().any(|(_, t)| *t == Target::Next));
+            if page == 3 { assert_eq!(w.hits.borrow().iter().filter(|(_,t)| matches!(t, Target::Position(_))).count(), 3); }
+        }
+        let _ = DestroyWindow(w.hwnd);
     }
 }

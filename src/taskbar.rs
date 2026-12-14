@@ -11,6 +11,47 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
+/// An Explorer appbar reserves only the resting strip, per monitor.
+pub const APPBAR_CHANGED: u32 = WM_APP + 89;
+
+#[derive(Default)]
+pub struct Reservation {
+    registered: bool,
+    area: Option<RECT>,
+}
+
+impl Reservation {
+    pub fn forget(&mut self) { *self = Self::default(); }
+
+    pub fn release(&mut self, hwnd: HWND) {
+        if self.registered {
+            self.forget();
+            let mut data = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd, ..Default::default() };
+            unsafe { SHAppBarMessage(ABM_REMOVE, &mut data); }
+        }
+    }
+
+    pub fn place(&mut self, hwnd: HWND, monitor: RECT, height: i32) -> Option<RECT> {
+        unsafe {
+            let mut data = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd,
+                uCallbackMessage: APPBAR_CHANGED, uEdge: ABE_BOTTOM, rc: monitor, ..Default::default() };
+            if !self.registered {
+                self.registered = SHAppBarMessage(ABM_NEW, &mut data) != 0;
+                if !self.registered { return None; }
+            }
+            data.rc.top = monitor.bottom - height;
+            SHAppBarMessage(ABM_QUERYPOS, &mut data);
+            data.rc.top = data.rc.bottom - height;
+            let proposed = data.rc;
+            if self.area != Some(proposed) {
+                SHAppBarMessage(ABM_SETPOS, &mut data);
+                self.area = Some(data.rc);
+            }
+            self.area
+        }
+    }
+}
+
 /// We are currently hiding the taskbar.
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 /// We switched Windows' taskbar auto-hide on, so we switch it back off when done.

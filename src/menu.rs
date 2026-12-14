@@ -484,6 +484,16 @@ fn default_origin(place: Place, s: f32) -> RECT {
 /// Where and when a press outside last closed the menu.
 static LAST_OUTSIDE: std::sync::Mutex<Option<(i32, i32, std::time::Instant)>> = std::sync::Mutex::new(None);
 
+pub(crate) fn theme_changed() {
+    with(|view| {
+        view.round.retint();
+        if unsafe { IsWindowVisible(view.hwnd) }.as_bool() {
+            view.layout();
+            view.draw();
+        }
+    });
+}
+
 fn with<R>(f: impl FnOnce(&mut Menu) -> R) -> Option<R> {
     WIN.with(|w| {
         let mut b = w.try_borrow_mut().ok()?;

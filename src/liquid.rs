@@ -192,6 +192,8 @@ pub fn on_message(hwnd: HWND) {
 }
 
 pub struct Liquid {
+    ready: bool,
+    initial_blur: std::cell::RefCell<Vec<SpriteVisual>>,
     hwnd: HWND,
     feed: std::rc::Rc<std::cell::RefCell<Feed>>,
     pool: Direct3D11CaptureFramePool,
@@ -288,8 +290,15 @@ impl Liquid {
                 vivid: 1.45,
             }));
             FEEDS.with(|f| f.borrow_mut().push(feed.clone()));
-            Ok(Liquid { hwnd, feed, pool, item, winrt: winrt_device, session: Some(session), stale: false, token, surface, visual, size, visible, _device: device })
+            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session: Some(session), stale: false, token, surface, visual, size, visible, _device: device })
         }
+    }
+
+    /// Keep Windows blur visible until the first successful capture draw.
+    pub fn pending_first_frame(&self) -> bool { !self.ready }
+
+    pub fn hold_blur(&self, blur: SpriteVisual) {
+        self.initial_blur.borrow_mut().push(blur);
     }
 
     /// Stops copying the screen while nobody sees the glass (the dock tucked away or hidden for
@@ -372,8 +381,18 @@ impl Liquid {
         let Ok(mut f) = feed.try_borrow_mut() else { return false };
         f.fresh = false;
         match f.last.as_ref() {
-            Some(frame) => self.draw(&f, frame).is_ok(),
-            None => false,
+            Some(frame) if self.draw(&f, frame).is_ok() => {
+                if !self.ready {
+                    self.ready = true;
+                    for blur in self.initial_blur.get_mut().drain(..) {
+                        if let Ok(parent) = blur.Parent() {
+                            let _ = parent.Children().and_then(|children| children.Remove(&blur));
+                        }
+                    }
+                }
+                true
+            }
+            _ => false,
         }
     }
 
@@ -510,7 +529,9 @@ fn open_pool(device: &IDirect3DDevice, item: &GraphicsCaptureItem, waiting: &Arc
     let token = pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
         if !w.swap(true, Ordering::AcqRel) {
             unsafe {
-                let _ = PostMessageW(HWND(hwnd as *mut _), WM_APP_LIQUID, WPARAM(0), LPARAM(0));
+                if PostMessageW(HWND(hwnd as *mut _), WM_APP_LIQUID, WPARAM(0), LPARAM(0)).is_err() {
+                    w.store(false, Ordering::Release);
+                }
             }
         }
         Ok(())

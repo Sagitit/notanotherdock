@@ -77,6 +77,7 @@ pub trait Widget {
     }
     /// After every update (drawn again or not): keep live parts in step.
     fn sync(&mut self, _ctx: &Ctx) {}
+    fn accepts_point(&self, _zone: usize, _v: f32, _h: f32, _s: f32) -> bool { true }
     fn click(&mut self, zone: usize);
     /// A list to show instead of the click (several downloads, say): its entries, and what
     /// to do with the one picked. `open`: the list is already showing (it's being kept up to

@@ -12,6 +12,10 @@ use windows::core::*;
 #[derive(Default)]
 pub struct MusicWidget {
     now: Now,
+    highlight: Option<SpriteVisual>,
+    zones: Vec<[f32; 2]>,
+    masks: [Option<(f32, bool, CompositionMaskBrush)>; 2],
+    lit: Option<(usize, bool, [f32; 5])>,
     c: Option<Compositor>,
     /// The bar: its box (clipped round) and the fill inside, stretched by the compositor as
     /// the song plays.
@@ -26,7 +30,26 @@ pub struct MusicWidget {
     volume_bar: Option<[f32; 4]>,
     adjusting: Option<f32>,
     output: Option<f32>,
+    session_checked: Option<std::time::Instant>,
+    session: Option<windows::Win32::Media::Audio::ISimpleAudioVolume>,
     volume_tween: Option<(f32, std::time::Instant)>,
+}
+
+fn button_mid(h: f32, s: f32, volume: bool) -> f32 {
+    h * 0.5 - if volume { 4. * s } else { 0. }
+}
+
+fn button_hit(y: f32, h: f32, s: f32, volume: bool) -> bool {
+    (y - button_mid(h, s, volume)).abs() <= 14. * s
+}
+
+#[test]
+fn controls_exclude_padding_and_volume() {
+    for scale in [1., 1.25, 2.] {
+        for (y, hit) in [(4., false), (31., true), (50., false), (65., false)] {
+            assert_eq!(button_hit(y * scale, 70. * scale, scale, true), hit);
+        }
+    }
 }
 
 fn volume_at(b: [f32; 4], x: f32) -> f32 {
@@ -34,6 +57,50 @@ fn volume_at(b: [f32; 4], x: f32) -> f32 {
 }
 
 impl MusicWidget {
+    // Keep a single compositor highlight independent of the artwork and its page animation.
+    fn sync_hover(&mut self, ctx: &Ctx) -> Result<()> {
+        let Some(fill) = &self.highlight else { return Ok(()) };
+        let hovered = ctx.hover.filter(|&i| self.accepts_point(i, ctx.h * 0.5, ctx.h, ctx.s));
+        let Some((i, z)) = hovered.and_then(|i| self.zones.get(i).map(|z| (i, z))) else {
+            if self.lit.take().is_some() {
+                fill.SetImplicitAnimations(None::<&ImplicitAnimationCollection>)?;
+                fill.SetOpacity(0.)?;
+            }
+            return Ok(());
+        };
+        let s = ctx.s;
+        let bounds = if i == 0 {
+            let end = if self.zones.len() == 1 { z[1] + 8. * s } else { z[1] + 2. * s };
+            let (gap, radius) = super::paint::hover_shape(ctx.radius, s, ctx.h, end);
+            [gap, gap, (end - gap * 2.).max(1.), ctx.h - gap * 2., radius]
+        } else {
+            let radius = 14. * s;
+            [(z[0] + z[1]) * 0.5 - radius, button_mid(ctx.h, s, self.volume_bar.is_some()) - radius,
+             radius * 2., radius * 2., radius]
+        };
+        let pressed = ctx.pressed == Some(i);
+        if self.lit == Some((i, pressed, bounds)) { return Ok(()); }
+        let [x, y, width, height, radius] = bounds;
+        let glide = self.lit.is_some_and(|(prev, _, _)| prev != i)
+            && ctx.cfg.hover_glide && ctx.animate();
+        let animations = ctx.gfx.implicit_animations(if glide { ctx.cfg.dock_ms().clamp(100, 210) } else { 0 })?;
+        fill.SetImplicitAnimations(&animations)?;
+        let cached = &mut self.masks[usize::from(i != 0)];
+        if cached.as_ref().is_none_or(|(r, light, _)| *r != radius || *light != ctx.light) {
+            let mask = ctx.c.CreateMaskBrush()?;
+            let ink = if ctx.light { 0 } else { 255 };
+            mask.SetSource(&ctx.c.CreateColorBrushWithColor(color((ink, ink, ink, 23)))?)?;
+            mask.SetMask(&ctx.gfx.rounded_brush(radius, None)?)?;
+            *cached = Some((radius, ctx.light, mask));
+        }
+        if let Some((_, _, mask)) = cached.as_ref() { fill.SetBrush(mask)?; }
+        fill.SetSize(v2(width, height))?;
+        fill.SetOffset(v3(x, y, 0.))?;
+        fill.SetOpacity(if pressed { 0.55 } else { 1. })?;
+        self.lit = Some((i, pressed, bounds));
+        Ok(())
+    }
+
     fn level(&self, cfg: &Config) -> Option<f32> {
         if cfg.now_playing_controls && cfg.now_playing_volume {
             self.adjusting.or(self.output)
@@ -59,7 +126,14 @@ impl MusicWidget {
             if self.adjusting != Some(level) {
                 self.adjusting = Some(level);
                 self.output = Some(level);
-                crate::status::set_volume(level);
+                if let Some(session) = &self.session {
+                    unsafe {
+                        if session.SetMasterVolume(level.clamp(0., 1.), std::ptr::null()).is_err() {
+                            self.session = None;
+                            self.output = None;
+                        }
+                    }
+                }
             }
         }
     }
@@ -152,9 +226,20 @@ impl Widget for MusicWidget {
         if now.title.trim().is_empty() || !(now.playing || cfg.now_playing_paused) {
             return false;
         }
+        if self.now.app != now.app {
+            self.session_checked = None;
+            self.session = None;
+            self.adjusting = None;
+            self.output = None;
+            self.volume_tween = None;
+        }
         self.now = now;
         if cfg.now_playing_volume && cfg.now_playing_controls {
-            let level = crate::status::read().volume.map(|(v, mute)| if mute { 0.0 } else { v });
+            if self.adjusting.is_none() && self.session_checked.is_none_or(|t| t.elapsed().as_millis() >= 1500) {
+                self.session_checked = Some(std::time::Instant::now());
+                self.session = crate::audio::player_session(&self.now.app);
+            }
+            let level = self.session.as_ref().and_then(|v| unsafe { v.GetMasterVolume().ok() });
             if level != self.output && self.adjusting.is_none() {
                 self.volume_tween = self.display_volume(cfg).map(|v| (v, std::time::Instant::now()));
                 self.output = level;
@@ -195,25 +280,30 @@ impl Widget for MusicWidget {
             volume,
             enabled: [n.can_prev, n.can_toggle, n.can_next],
             bar: self.shows_bar(ctx.cfg),
-            hover: ctx.hover,
-            pressed: ctx.pressed,
             width: ctx.width,
             ink: ctx.light,
         };
         let place = ctx.gfx.draw_music(surface, &look, ctx.h, ctx.s)?;
         self.volume_bar = place.volume_bar;
+        self.zones.clone_from(&place.zones);
         let _ = self.place_bar(ctx.c, place.bar, ctx.light);
         Ok(Drawn {
             w: place.w,
             zones: place.zones,
             min: place.min,
-            max: (520.0 * ctx.s).max(place.min),
+            max: place.max,
             form: 0,
             page: self.now.source as u32,
         })
     }
 
     fn attach(&mut self, c: &Compositor, sprite: &SpriteVisual) -> Result<()> {
+        let hover = c.CreateSpriteVisual()?;
+        hover.SetOpacity(0.)?;
+        sprite.Children()?.InsertAtBottom(&hover)?;
+        self.masks = Default::default();
+        self.highlight = Some(hover);
+        self.lit = None;
         let bar_box = c.CreateContainerVisual()?;
         let fill = c.CreateSpriteVisual()?;
         bar_box.Children()?.InsertAtTop(&fill)?;
@@ -230,7 +320,14 @@ impl Widget for MusicWidget {
         self.volume_tween.is_some()
     }
 
-    fn sync(&mut self, _ctx: &Ctx) {
+    fn accepts_point(&self, zone: usize, v: f32, h: f32, s: f32) -> bool {
+        if zone == 0 { return true; }
+        let enabled = [self.now.can_prev, self.now.can_toggle, self.now.can_next];
+        enabled.get(zone - 1) == Some(&true) && button_hit(v, h, s, self.volume_bar.is_some())
+    }
+
+    fn sync(&mut self, ctx: &Ctx) {
+        let _ = self.sync_hover(ctx);
         self.progress();
     }
 
@@ -314,6 +411,59 @@ impl Widget for MusicWidget {
         self.now.at = Some(std::time::Instant::now());
         crate::media::seek(self.now.position);
         self.progress();
+    }
+}
+
+#[test]
+#[ignore = "Needs a Windows compositor"]
+fn hidden_music_hover() {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        use windows::Win32::System::Com::*;
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let engine = crate::gfx::Engine::new().unwrap();
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, w!("STATIC"), w!(""),
+            WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
+        let gfx = crate::gfx::Gfx::new(&engine, hwnd).unwrap();
+        let c = &gfx.compositor;
+        let mut music = MusicWidget::default();
+        music.now.title = "The Red".into();
+        music.now.artist = "Chevelle".into();
+        music.now.can_toggle = true;
+        music.now.can_next = true;
+        let cfg = Config { now_playing_controls: true, now_playing_art: true, ..Default::default() };
+        let sprite = c.CreateSpriteVisual().unwrap();
+        music.attach(c, &sprite).unwrap();
+        let surface = gfx.new_surface(1., 1.).unwrap();
+        for s in [1., 1.25, 2.] {
+            let mut ctx = Ctx { gfx: &gfx, c, cfg: &cfg, h: 70.*s, s, radius: 22.*s,
+                light: false, hover: None, pressed: None, width: Some(520.*s), preferred_form: None };
+            let drawn = music.draw(&ctx, &surface).unwrap();
+            assert!(drawn.w <= drawn.max && drawn.w < 320.*s);
+            assert!(!music.accepts_point(1, 35.*s, ctx.h, s));
+            assert!(music.accepts_point(2, 35.*s, ctx.h, s));
+            let key = music.key(&ctx);
+            let mut centers = vec![];
+            for i in [0, 2, 3, 2, 0] {
+                ctx.hover = Some(i);
+                music.sync_hover(&ctx).unwrap();
+                let (id, _, [x, _, w, _, r]) = music.lit.unwrap();
+                assert_eq!(id, i);
+                if i == 0 { assert_eq!(r, ctx.radius - (5.*s).round()); }
+                centers.push(x + w * 0.5);
+                assert_eq!(music.key(&ctx), key);
+            }
+            assert!(centers[0] < centers[1] && centers[1] < centers[2]);
+            assert_eq!(centers[1], centers[3]);
+            ctx.hover = Some(1);
+            music.sync_hover(&ctx).unwrap();
+            assert!(music.lit.is_none());
+            ctx.hover = None;
+            music.sync_hover(&ctx).unwrap();
+            assert!(music.lit.is_none());
+        }
+        assert!(!IsWindowVisible(hwnd).as_bool());
+        let _ = DestroyWindow(hwnd);
     }
 }
 
