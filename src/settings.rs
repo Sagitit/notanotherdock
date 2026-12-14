@@ -62,15 +62,6 @@ pub(crate) const BACKGROUNDS: [(&str, &str, &str, bool); 8] = [
     ("black", "Solid black", "#000000FF", false),
 ];
 
-/// Tile colours behind icons: (choice, label, setting).
-const TILES: [(&str, &str, &str); 6] = [
-    ("auto", "From each icon", "auto"),
-    ("dark", "Dark", "#2C2C2EFF"),
-    ("light", "Light", "#F2F2F7FF"),
-    ("graphite", "Graphite", "#48484AFF"),
-    ("black", "Black", "#000000FF"),
-    ("frost", "Frosted", "#FFFFFF33"),
-];
 
 /// Colours for the running-app mark: (choice, label, setting).
 const MARK_COLORS: [(&str, &str, &str); 7] = [
@@ -84,7 +75,6 @@ const MARK_COLORS: [(&str, &str, &str); 7] = [
 ];
 
 /// The dock's outline: (choice, label, setting).
-const OUTLINES: [(&str, &str, &str); 3] = [("none", "None", "#FFFFFF00"), ("subtle", "Subtle", "#FFFFFF2E"), ("bright", "Bright", "#FFFFFF73")];
 
 /// Which of `presets` the setting `value` is ("custom" when none).
 fn preset(presets: &[(&str, &str, &str)], value: &str) -> String {
@@ -267,6 +257,15 @@ pub(crate) fn palette(dark: bool, accent: D2D1_COLOR_F) -> Pal {
 }
 
 /// Dark or light, and the accent colour WinUI uses for that theme.
+fn sample_count(style: bool) -> usize {
+    if style { crate::gfx::IconStyle::ALL.len() } else { crate::gfx::IconShape::ALL.len() }
+}
+
+fn settings_theme(cfg: &Config) -> (bool, D2D1_COLOR_F) {
+    let dark = !cfg.glass().light;
+    (dark, accent_for(UISettings::new().ok().as_ref(), dark))
+}
+
 pub fn theme() -> (bool, D2D1_COLOR_F) {
     let ui = UISettings::new().ok();
     let dark = crate::tiles::dark_mode();
@@ -321,6 +320,7 @@ struct Settings {
     gfx: Gfx,
     logo: Option<ID2D1Bitmap1>,
     samples: Vec<ID2D1Bitmap1>,
+    sample_dark: bool,
     tabs: Vec<(usize, &'static str, D2D_RECT_F)>,
     surface: CompositionDrawingSurface,
     _sprite: SpriteVisual,
@@ -388,8 +388,10 @@ thread_local! {
     static WIN: RefCell<Option<Settings>> = const { RefCell::new(None) };
 }
 
-/// Runs `f` on the open settings window. Does nothing if it's closed or already busy
-/// (a message arriving while a menu is open, for instance).
+pub fn snapshot(hwnd: HWND) -> Option<crate::snapshot::Snap> {
+    with(|s| if s.hwnd == hwnd { s.snapshot().ok() } else { None }).flatten()
+}
+
 fn with<R>(f: impl FnOnce(&mut Settings) -> R) -> Option<R> {
     WIN.with(|w| {
         let mut b = w.try_borrow_mut().ok()?;
@@ -450,7 +452,8 @@ pub fn diagnostics_changed() {
 /// The config file changed (from here, the dock's menu, or an editor): show the new values.
 pub fn theme_changed() {
     with(|s| {
-        (s.dark, s.accent) = theme();
+        (s.dark, s.accent) = settings_theme(&s.cfg);
+        let _ = s.prepare_samples();
         apply_window_theme(s.hwnd, s.dark);
         s.draw();
     });
@@ -463,6 +466,9 @@ pub fn config_changed() {
         }
         s.cfg = Config::load().0;
         s.saved_cfg = s.cfg.clone();
+        (s.dark, s.accent) = settings_theme(&s.cfg);
+        apply_window_theme(s.hwnd, s.dark);
+        if s.sample_dark != icon_theme().0 { let _ = s.prepare_samples(); }
         s.startup = crate::dock::startup_enabled();
         s.displays = display_names();
         s.draw();
@@ -512,7 +518,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             None,
         )
         .ok()?;
-        let (dark, accent) = theme();
+        let (dark, accent) = settings_theme(&Config::load().0);
         // Mica: the window's backdrop is the desktop wallpaper, softly blurred and tinted.
         let mica = DWMSBT_MAINWINDOW;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &mica as *const _ as *const _, 4);
@@ -537,6 +543,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             gfx,
             logo: None,
             samples: Vec::new(),
+            sample_dark: false,
             tabs: Vec::new(),
             surface,
             _sprite: sprite,
@@ -691,7 +698,6 @@ impl View<'_> {
             "corner_radius" => c.corner_radius,
             "spacing" => c.spacing,
             "pill_spacing" => c.pill_spacing,
-            "horizontal_position" => c.horizontal_position,
             "bottom_margin" => c.bottom_margin,
             "animation_ms" => c.animation_ms as f32,
             "search_limit" => c.search_limit as f32,
@@ -725,6 +731,7 @@ impl View<'_> {
         let c = &self.cfg;
         match key {
             "search_mode" => if c.search_floating {"floating"} else if c.search_whole_dock {"whole"} else {"dock"}.into(),
+            "dock_edge" => c.dock_edge.key().into(),
             "search_shortcut" => c.search_shortcut.clone(),
             "icon_shape" => crate::gfx::IconShape::from_setting(&c.icon_shape).setting().into(),
             "icon_style" => {
@@ -732,7 +739,6 @@ impl View<'_> {
                 crate::gfx::IconStyle::ALL.iter().find(|s| s.0 == st).map_or("flat", |s| s.1).into()
             }
             "icon_tint" => crate::gfx::IconTint::from_setting(&c.icon_tint).setting().into(),
-            "icon_background" => preset(&TILES, if c.icon_background.trim().is_empty() { "auto" } else { &c.icon_background }),
             "indicator_color" => preset(&MARK_COLORS, &c.indicator_color),
             "lamp_style" => if c.lamp_style.trim().eq_ignore_ascii_case("genie") { "genie".into() } else { "scale".into() },
             "indicator_style" => match c.indicator_style.trim().to_lowercase().as_str() {
@@ -747,9 +753,6 @@ impl View<'_> {
                     if v.starts_with('#') { v.get(..7).unwrap_or(v).to_ascii_uppercase() } else { v.to_ascii_lowercase() }
                 };
                 BACKGROUNDS.iter().find(|b| rgb(b.2) == rgb(&c.background_color)).map_or("custom".into(), |b| b.0.to_string())
-            }
-            "border" => {
-                if crate::config::parse_color(&c.border_color, (255, 255, 255, 0x2E)).3 == 0 { "none".into() } else { preset(&OUTLINES, &c.border_color) }
             }
             "startup_mode" => crate::startup::mode(),
             "icon_theme" => match c.icon_theme.trim().to_ascii_lowercase().as_str() {
@@ -817,7 +820,7 @@ impl View<'_> {
                             "icon_theme",
                             "\u{E793}",
                             "Icon theme",
-                            "Choose the tile contrast. Freeform keeps the original app icon.",
+                            "Set the background for icons with transparent edges. Full tiles keep their colours.",
                             Choice(vec![("auto".into(), "Follow Windows".into()), ("light".into(), "Light".into()), ("dark".into(), "Dark".into())]),
                         ) },
                         Row {
@@ -840,7 +843,6 @@ impl View<'_> {
                                 Choice(crate::gfx::IconShape::ALL.iter().map(|s| (s.1.to_string(), s.2.to_string())).collect()),
                             )
                         },
-                        Row { enabled: !freeform, ..row("icon_background", "\u{E771}", "Tile colour", "Override automatic tile colours while keeping the selected shape", Choice(choices(&TILES, &self.get_choice("icon_background")))) },
                         row("show_labels", "\u{E8EC}", "Show app names", "Show the name above the icon under the mouse", Toggle),
                         row("app_label_delay_ms", "\u{E823}", "App label delay", "Wait before showing an app name", Slider { min: 0.0, max: 3000.0, step: 50.0, unit: " ms", decimals: 0 }),
                         row("show_widget_labels", "\u{E823}", "Show widget labels", "Show a label above the widget under the pointer", Toggle),
@@ -926,16 +928,15 @@ impl View<'_> {
                     "Shape & spacing",
                     None,
                     one(vec![
-                        row("border", "\u{E81E}", "Outline", "The thin line around the dock", Choice(choices(&OUTLINES, &self.get_choice("border")))),
                         row("corner_radius", "\u{E81E}", "Corner roundness", "", px(0.0, 40.0)),
                         row("padding", "\u{E740}", "Dock thickness", "Space between the icons and the dock's edge", px(0.0, 30.0)),
                         row("spacing", "\u{E7C4}", "Space between icons", "", px(0.0, 30.0)),
                         row("pill_spacing", "\u{E7C4}", "Space between pills", "Set to 0 to join the dock sections", px(0.0, Config::MAX_PILL_SPACING)),
-                        row("horizontal_position", "\u{E7C2}", "Horizontal position", "Left −100%, centre 0%, right 100%", Slider { min: -100., max: 100., step: 1., unit: "%", decimals: 0 }),
-                        row("bottom_margin", "\u{E740}", "Gap below the dock", "Distance from the bottom of the screen", px(0.0, 60.0)),
+                        row("dock_edge", "\u{E7C2}", "Dock position", "Left and right stack apps, compact widgets, clock and tray vertically.", Choice(vec![("bottom".into(),"Bottom".into()),("left".into(),"Left".into()),("right".into(),"Right".into())])),
+                        row("bottom_margin", "\u{E740}", "Edge gap", "Distance from the screen edge", px(0.0, 60.0)),
                     ]),
                 );
-                shape.summary = format!("Corners {} · Outline {}", self.shown(&shape.sections, "corner_radius"), self.shown(&shape.sections, "border").to_lowercase());
+                shape.summary = format!("Corners {}", self.shown(&shape.sections, "corner_radius"));
                 Page { cards: vec![icons, mark, background, shape], sections: Vec::new() }
             }
             1 => {
@@ -951,7 +952,7 @@ impl View<'_> {
                             enabled: auto,
                             ..row("auto_hide_delay_ms", "\u{E916}", "Hide delay", "How long to wait after the mouse leaves", Slider { min: 0.0, max: 2000.0, step: 50.0, unit: " ms", decimals: 0 })
                         },
-                        Row { enabled: !auto, ..row("reserve_space", "\u{E740}", "Keep maximized windows above the dock", "Reserve screen space when automatic hiding is off", Toggle) },
+                        row("reserve_space", "\u{E740}", "Keep maximized windows above the dock", "Reserve this edge and turn off automatic hiding", Toggle),
                         row("hide_in_fullscreen", "\u{E740}", "Hide during full-screen apps", "Games and videos get the whole screen", Toggle),
                     ]),
                 );
@@ -1042,15 +1043,15 @@ impl View<'_> {
                 Page { cards: vec![hiding, apps, starting, displays, oled], sections: Vec::new() }
             }
             6 => Page { sections: Vec::new(), cards: vec![
-                card("\u{E721}", "Opening and results", None, one(vec![
+                card("\u{E721}", "General", None, one(vec![
                     row("search_shortcut", "\u{E765}", "Open dock search", "Win replaces Start when pressed alone", Choice(crate::search::SHORTCUTS.iter().map(|(k,v)| (k.to_string(),v.to_string())).collect())),
                     row("search_limit", "\u{E8FD}", "Maximum results", "Best match appears closest to the dock", Slider { min: 1.0, max: 15.0, step: 1.0, unit: "", decimals: 0 }),
                     row("search_mode", "\u{E7F4}", "Search placement", "Keep side pills, hide them, or float above the desktop", Choice(vec![("dock".into(),"Replace app strip".into()),("whole".into(),"Hide side pills".into()),("floating".into(),"Floating".into())])),
                     row("search_app_icons", "\u{E71D}", "Show app icons", "Use each application's own icon in search results", Toggle),
                 ])),
-                card("\u{E8B7}", "Sources and indexing", None, one(vec![
+                card("\u{E8B7}", "Sources", None, one(vec![
                     row("search_apps", "\u{E71D}", "Apps", "Installed desktop and Store apps", Toggle),
-                    row("search_settings", "\u{E713}", "Windows Settings", "Find settings by name or keyword", Toggle),
+                    row("search_settings", "\u{E713}", "Windows Settings", "Find settings and power commands such as restart or shutdown", Toggle),
                     row("search_index", "\u{E8B7}", "Indexing options", "Choose indexed folders and file types or rebuild the Windows index", Button("Manage")),
                     row("search_catalog", "\u{E72C}", "App index", "Refresh installed apps for dock search", Button("Refresh")),
                     row("search_files", "\u{E8B7}", "Files and folders", "Search names in the Windows index", Toggle),
@@ -1063,7 +1064,7 @@ impl View<'_> {
                     row("search_custom", "\u{E943}", "Custom shortcuts", "Open a web search only when you choose its result.", Toggle),
                     row("addon_folder", "\u{E8B7}", "Manage add-ons", "Add or remove shortcut JSON files here. Changes apply the next time search opens.", Button("Open folder")),
                 ])),
-                card("\u{E774}", "Build a search shortcut", None, one(vec![
+                card("\u{E774}", "Shortcuts", None, one(vec![
                     row("addon_name", "\u{E8D2}", "Name", "Shown in results", Text("Example: Wikipedia")),
                     row("addon_keyword", "\u{E765}", "Keyword", "Type the keyword and a space before your search.", Text("wiki")),
                     row("addon_url", "\u{E774}", "HTTPS address", "Use {query} where the search text belongs.", Text("https://example.org/?q={query}")),
@@ -1095,7 +1096,7 @@ impl View<'_> {
                                 )
                             },
                             Row { enabled: !reduce, ..row("bounce_on_launch", "\u{E768}", "Bounce when launching an app", "", Toggle) },
-                            row("hover_glide", "\u{E7C2}", "Slide hover highlights", "Move the highlight between adjacent controls and apps", Toggle),
+                            row("hover_glide", "\u{E7C2}", "Slide hover highlights", "Move the highlight between playback and tray controls", Toggle),
                             row("reduce_motion", "\u{E7B3}", "Reduce motion", "Short fades instead of big moves: pop-ups fade in place, no magic lamp, no bouncing", Toggle),
                         ]),
                     )
@@ -1470,9 +1471,9 @@ impl Settings {
             "search_files" => c.search_files = v,
             "search_work" => c.search_work = v,
             "search_contents" => c.search_contents = v,
-            "reserve_space" => c.reserve_space = v,
+            "reserve_space" => c.set_reserved(v),
             "hover_glide" => c.hover_glide = v,
-            "auto_hide" => c.auto_hide = v,
+            "auto_hide" => c.set_auto_hide(v),
             "smart_hide" => c.smart_hide = v,
             "hide_in_fullscreen" => c.hide_in_fullscreen = v,
             "show_running_apps" => c.show_running_apps = v,
@@ -1555,7 +1556,6 @@ impl Settings {
             "corner_radius" => c.corner_radius = v,
             "spacing" => c.spacing = v,
             "pill_spacing" => c.pill_spacing = v,
-            "horizontal_position" => c.horizontal_position = v,
             "bottom_margin" => c.bottom_margin = v,
             "animation_ms" => c.animation_ms = v as u32,
             "search_limit" => c.search_limit = v as u32,
@@ -1602,16 +1602,16 @@ impl Settings {
                 self.cfg.search_floating = v == "floating";
                 self.cfg.search_whole_dock = v == "whole";
             }
+            "dock_edge" => self.cfg.dock_edge = match v {
+                "left" => crate::config::Edge::Left, "right" => crate::config::Edge::Right,
+                _ => crate::config::Edge::Bottom,
+            },
             "search_shortcut" => self.cfg.search_shortcut = v.into(),
             "icon_shape" => self.cfg.icon_shape = v.into(),
             "icon_style" => self.cfg.select_icon_style(v),
             "icon_tint" => self.cfg.icon_tint = v.into(),
             "indicator_style" => self.cfg.indicator_style = v.into(),
             "lamp_style" => self.cfg.lamp_style = v.into(),
-            "icon_background" => {
-                let Some(t) = TILES.iter().find(|t| t.0 == v) else { return };
-                self.cfg.icon_background = t.2.into();
-            }
             "indicator_color" => {
                 let Some(t) = MARK_COLORS.iter().find(|t| t.0 == v) else { return };
                 self.cfg.indicator_color = t.2.into();
@@ -1620,10 +1620,6 @@ impl Settings {
                 let Some(b) = BACKGROUNDS.iter().find(|b| b.0 == v) else { return };
                 self.cfg.background_color = b.2.into();
                 self.cfg.background_blur = b.3;
-            }
-            "border" => {
-                let Some(t) = OUTLINES.iter().find(|t| t.0 == v) else { return };
-                self.cfg.border_color = t.2.into();
             }
             "display" => self.cfg.display = v.into(),
             "icon_theme" => self.cfg.icon_theme = v.into(),
@@ -1760,7 +1756,6 @@ impl Settings {
                     c.icon_theme = d.icon_theme;
                     c.icon_tint = d.icon_tint;
                     c.icon_shape = d.icon_shape;
-                    c.icon_background = d.icon_background;
                 }
                 1 => {
                     c.indicator_style = d.indicator_style;
@@ -1778,12 +1773,11 @@ impl Settings {
                     c.liquid_dark = d.liquid_dark;
                 }
                 _ => {
-                    c.border_color = d.border_color;
                     c.corner_radius = d.corner_radius;
                     c.spacing = d.spacing;
                     c.pill_spacing = d.pill_spacing;
                     c.padding = d.padding;
-                    c.horizontal_position = d.horizontal_position;
+                    c.dock_edge = d.dock_edge;
                     c.bottom_margin = d.bottom_margin;
                 }
             },
@@ -1961,7 +1955,7 @@ impl Settings {
     fn sample_rect(&self, card: D2D_RECT_F, style: bool, index: usize) -> D2D_RECT_F {
         let s = self.s;
         let left = if style { card.left } else { card.right - 304.0 * s };
-        let width = (card.right - left) / 8.0;
+        let width = (card.right - left) / sample_count(style) as f32;
         let x = left + index as f32 * width;
         let y = if style { card.top + 30.0 * s } else { (card.top + card.bottom) * 0.5 - 18.0 * s };
         rect(x, y, x + width - 4.0 * s, y + if style { 94.0 } else { 36.0 } * s)
@@ -1985,6 +1979,7 @@ impl Settings {
             cfg.icon_shape = shape.into();
             samples.push(IconAppearance::from_config(&cfg).bitmap(&ctx, &image, 22.0 * self.s)?);
         }
+        self.sample_dark = icon_theme().0;
         self.samples = samples;
         Ok(())
     }
@@ -1999,11 +1994,12 @@ impl Settings {
         let mut headers = Vec::new();
         let Some(fonts) = self.fonts.as_ref() else { return };
         self.tabs.clear();
-        if self.page <= 2 && self.query_now().trim().is_empty() {
+        if matches!(self.page, 0..=2 | 6) && self.query_now().trim().is_empty() {
             let cards = self.view().page(self.page).cards;
             let order: &[usize] = match self.page {
                 0 => &[0, 2, 3, 1],
                 1 => &[0, 1, 2, 3, 4],
+                6 => &[0, 1, 2, 3],
                 _ => &[0, 1],
             };
             let mut x = left;
@@ -2100,7 +2096,7 @@ impl Settings {
         if !self.query_now().trim().is_empty() {
             return None;
         }
-        if self.page <= 2 { return None; }
+        if matches!(self.page, 0..=2 | 6) { return None; }
         let k = self.sub?;
         let title = self.view().page(self.page).cards.get(k)?.title;
         let f = self.fonts.as_ref()?;
@@ -2150,7 +2146,7 @@ impl Settings {
             }
             if !self.samples.is_empty() && matches!(p.row.key, "icon_style" | "icon_shape") {
                 let card = shifted(&p.card, -self.scroll + entrance_y);
-                return (0..8).find(|&k| inside(&self.sample_rect(card, p.row.key == "icon_style", k), x, y))
+                return (0..sample_count(p.row.key == "icon_style")).find(|&k| inside(&self.sample_rect(card, p.row.key == "icon_style", k), x, y))
                     .map(|k| Hit::Sample(i, k));
             }
             let mut r = shifted(&p.ctl, -self.scroll + entrance_y);
@@ -2227,7 +2223,7 @@ impl Settings {
         let y = if same && sub.is_none() && self.sub.is_some() { self.parent_scroll } else { 0.0 };
         self.parent_scroll = if same && sub.is_some() && self.sub.is_none() && !searched { self.scroll_to } else if searched { 0.0 } else if sub.is_some() { self.parent_scroll } else { 0.0 };
         self.page = page;
-        self.sub = if page <= 2 { Some(sub.unwrap_or(0)) } else { sub };
+        self.sub = if matches!(page, 0..=2 | 6) { Some(sub.unwrap_or(0)) } else { sub };
         self.slide = slide;
         self.scroll = y;
         self.scroll_to = y;
@@ -2268,7 +2264,7 @@ impl Settings {
 
     /// Back from a card's own page to the page it's on.
     fn back(&mut self) -> bool {
-        if self.sub.is_none() || self.page <= 2 {
+        if self.sub.is_none() || matches!(self.page, 0..=2 | 6) {
             return false;
         }
         self.go(self.page, None, -1.0);
@@ -2751,18 +2747,51 @@ impl Settings {
         }
     }
 
+    // Render locally. PrintWindow cannot service a synchronous request from its own UI thread.
+    fn snapshot(&self) -> Result<crate::snapshot::Snap> {
+        let (w,h) = (self.w.round() as u32,self.h.round() as u32);
+        if w == 0 || h == 0 || w.saturating_mul(h) > 10_000_000 { return Err(Error::from(E_FAIL)); }
+        unsafe {
+            let size = D2D_SIZE_U { width:w, height:h };
+            let ctx = self.gfx.new_icon_context()?;
+            let bitmap = ctx.CreateBitmap(size,None,0,&crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET))?;
+            ctx.SetTarget(&bitmap);
+            ctx.BeginDraw();
+            let result = self.paint_into(ctx.clone(), POINT::default(), true);
+            ctx.EndDraw(None,None)?;
+            ctx.SetTarget(None::<&ID2D1Image>);
+            result?;
+            let cpu = ctx.CreateBitmap(size,None,0,&crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW))?;
+            cpu.CopyFromBitmap(None,&bitmap,None)?;
+            let map = cpu.Map(D2D1_MAP_OPTIONS_READ)?;
+            let mut pixels = Vec::with_capacity((w*h*4) as usize);
+            for y in 0..h {
+                pixels.extend_from_slice(std::slice::from_raw_parts(map.bits.add(y as usize * map.pitch as usize),(w*4) as usize));
+            }
+            cpu.Unmap()?;
+            Ok(crate::snapshot::Snap { pixels,w,h,taken:Instant::now(),inset:(0,0,0,0),dark:self.dark,no_border:true })
+        }
+    }
+
     fn paint(&self) -> Result<()> {
+        let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
+        let mut off = POINT::default();
+        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+        let result = self.paint_into(ctx,off,false);
+        drawing.end()?;
+        result
+    }
+
+    fn paint_into(&self, ctx: ID2D1DeviceContext, off: POINT, opaque: bool) -> Result<()> {
         let s = self.s;
         let accent = if self.dark { rgba(0.94, 0.74, 0.87, 1.0) } else { self.accent };
         let pal = palette(self.dark, accent);
         let Some(f) = self.fonts.as_ref() else { return Ok(()) };
         unsafe {
-            let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
-            let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
             ctx.SetDpi(96.0, 96.0);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
-            ctx.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
+            let bg = if self.dark { 0.12 } else { 0.96 };
+            ctx.Clear(Some(&rgba(bg,bg,bg,if opaque {1.0} else {0.0})));
             let result = (|| -> Result<()> {
                 let brush = |c: D2D1_COLOR_F, a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { a: c.a * a, ..c }, None);
                 let fill_rr = |r: D2D_RECT_F, rad: f32, c: D2D1_COLOR_F, a: f32| -> Result<()> {
@@ -2968,8 +2997,7 @@ impl Settings {
                             else { rect(text_left, card.top, card.right - 310.0*s, card.bottom) };
                         text(&p.row.title, &f.body, title, pal.text, a, lead, true)?;
                         let current = self.get_choice(p.row.key);
-                        let labels = ["Flat", "Glass", "Tinted", "Soft 3D", "Clay", "Mono", "Material", "Freeform"];
-                        for k in 0..8 {
+                        for k in 0..sample_count(style) {
                             let r = self.sample_rect(card, style, k);
                             let key = if style { crate::gfx::IconStyle::ALL[k].1 } else { crate::gfx::IconShape::ALL[k].1 };
                             let selected = key == current;
@@ -2977,14 +3005,14 @@ impl Settings {
                             let hover = self.glow(Hit::Sample(i, k));
                             fill_rr(r, 7.0*s, tint, (if selected { 0.12 } else { 0.04 } + 0.08*hover)*a)?;
                             stroke_rr(r, 7.0*s, tint, if selected { a } else { 0.1*a })?;
-                            let bitmap = &self.samples[if style { k } else { k+8 }];
+                            let bitmap = &self.samples[if style { k } else { k+sample_count(true) }];
                             let half = bitmap.GetPixelSize().width as f32 / 2.0;
                             let cx = (r.left + r.right) / 2.0;
                             let cy = r.top + if style { 35.0 } else { 18.0 } * s;
                             let dst = rect(cx-half, cy-half, cx+half, cy+half);
                             ctx.DrawBitmap(bitmap, Some(&dst), a, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
                             if style {
-                                text(labels[k], &f.caption, rect(r.left, r.bottom-32.0*s, r.right, r.bottom-4.0*s), tint, a, centre, true)?;
+                                text(crate::gfx::IconStyle::ALL[k].2, &f.caption, rect(r.left, r.bottom-32.0*s, r.right, r.bottom-4.0*s), tint, a, centre, true)?;
                             }
                         }
                         continue;
@@ -3130,7 +3158,6 @@ impl Settings {
                 ctx.PopAxisAlignedClip();
                 Ok(())
             })();
-            drawing.end()?;
             result
         }
     }
@@ -3247,6 +3274,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_SYSCOMMAND if wp.0 as u32 & 0xfff0 == SC_MINIMIZE => {
                 if let Some(engine) = crate::ENGINE.with_borrow(Clone::clone) {
+                    crate::for_each_dock(|dock| dock.prepare_settings_minimize(hwnd));
                     crate::snapshot_before_minimize(hwnd);
                     crate::apps::minimize(&engine, hwnd);
                     crate::refresh_soon();
@@ -3355,7 +3383,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
                 // Light/dark theme or accent colour changed.
                 with(|s| {
-                    let (dark, accent) = theme();
+                    let (dark, accent) = settings_theme(&s.cfg);
                     s.dark = dark;
                     s.accent = accent;
                     apply_window_theme(hwnd, dark);
@@ -3393,8 +3421,8 @@ mod tests {
 
     /// Every setting the window had before the pages were split into cards.
     const ALL_KEYS: &[&str] = &[
-        "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "icon_background", "indicator_style", "indicator_color",
-        "background", "steady_blur", "show_in_recordings", "background_opacity", "border", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "horizontal_position", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
+        "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
+        "background", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
         "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
@@ -3505,12 +3533,17 @@ fn hidden_behaviour_tabs() {
         let mut page=create(&engine).unwrap();
         page.resize();
         page.ensure_fonts().unwrap();
+        page.layout();
+        let snap = page.snapshot().unwrap();
+        assert_eq!(snap.pixels.len(), (snap.w*snap.h*4) as usize);
+        assert!(snap.pixels.chunks_exact(4).all(|p|p[3]==255));
+        assert!(crate::apps::is_dock_settings(page.hwnd));
         page.page=6;
         page.sub=None;
         for width in [760.0,1040.0] {
             page.w=width*page.s;
             page.layout();
-            assert!(page.tabs.is_empty());
+            assert_eq!(page.tabs.len(), 4);
             assert_eq!(PAGES[6].1,"Search");
             for (index, key) in ["search_shortcut", "search_files", "search_work", "addon_create"].iter().enumerate() {
                 page.sub = Some(index);
@@ -3528,6 +3561,12 @@ fn hidden_behaviour_tabs() {
         assert_eq!(row.row.title, expected);
         println!("Diagnostics setting: {expected}");
         assert!(!IsWindowVisible(page.hwnd).as_bool());
-        let _=DestroyWindow(page.hwnd);
+        let hwnd = page.hwnd;
+        let _ = SetWindowPos(hwnd, HWND_BOTTOM, -30000,-30000,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
+        WIN.with(|w| *w.borrow_mut() = Some(page));
+        let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        assert!(IsIconic(hwnd).as_bool());
+        assert!(crate::apps::WindowScanner::default().scan_now().iter().any(|w| w.hwnd == hwnd));
+        let _ = DestroyWindow(hwnd);
     }
 }

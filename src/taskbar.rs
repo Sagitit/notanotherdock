@@ -16,40 +16,135 @@ pub const APPBAR_CHANGED: u32 = WM_APP + 89;
 
 #[derive(Default)]
 pub struct Reservation {
-    registered: bool,
+    window: Option<HWND>,
+    edge: crate::config::Edge,
     area: Option<RECT>,
 }
 
-impl Reservation {
-    pub fn forget(&mut self) { *self = Self::default(); }
+extern "system" fn appbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if msg == APPBAR_CHANGED && wp.0 == 1 {
+            let ctl = crate::controller();
+            if !ctl.is_invalid() { SetTimer(ctl, crate::dock::TIMER_REBUILD, 180, None); }
+            return LRESULT(0);
+        }
+        DefWindowProcW(hwnd,msg,wp,lp)
+    }
+}
 
-    pub fn release(&mut self, hwnd: HWND) {
-        if self.registered {
-            self.forget();
+impl Reservation {
+    pub fn edge_changed(&self, edge:crate::config::Edge) -> bool {
+        self.window.is_some() && self.edge != edge
+    }
+
+    pub fn release(&mut self) {
+        self.area = None;
+        if let Some(hwnd) = self.window.take() {
             let mut data = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd, ..Default::default() };
-            unsafe { SHAppBarMessage(ABM_REMOVE, &mut data); }
+            unsafe {
+                crate::tray::appbar_message(ABM_REMOVE, &mut data);
+                let _ = DestroyWindow(hwnd);
+            }
         }
     }
 
-    pub fn place(&mut self, hwnd: HWND, monitor: RECT, height: i32) -> Option<RECT> {
+    // Explorer owns the work area. Give it a fixed, invisible window with exactly
+    // the requested bounds. The visible dock is much deeper for hover and bounce.
+    fn register(&mut self, monitor: RECT) -> Option<HWND> {
+        if let Some(hwnd) = self.window { return Some(hwnd); }
         unsafe {
-            let mut data = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd,
-                uCallbackMessage: APPBAR_CHANGED, uEdge: ABE_BOTTOM, rc: monitor, ..Default::default() };
-            if !self.registered {
-                self.registered = SHAppBarMessage(ABM_NEW, &mut data) != 0;
-                if !self.registered { return None; }
+            let instance = HINSTANCE(windows::Win32::System::LibraryLoader::GetModuleHandleW(None).ok()?.0);
+            let class = w!("HarborDockReservedStrip");
+            RegisterClassW(&WNDCLASSW { hInstance:instance, lpszClassName:class, lpfnWndProc:Some(appbar_proc), ..Default::default() });
+            let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, w!(""), WS_POPUP,
+                monitor.left,monitor.top,1,1,None,None,instance,None).ok()?;
+            let mut data = APPBARDATA { cbSize:size_of::<APPBARDATA>() as u32, hWnd:hwnd, uCallbackMessage:APPBAR_CHANGED, ..Default::default() };
+            if crate::tray::appbar_message(ABM_NEW,&mut data)==0 {
+                crate::health::log("Work area registration failed");
+                let _ = DestroyWindow(hwnd);
+                return None;
             }
-            data.rc.top = monitor.bottom - height;
-            SHAppBarMessage(ABM_QUERYPOS, &mut data);
-            data.rc.top = data.rc.bottom - height;
-            let proposed = data.rc;
-            if self.area != Some(proposed) {
-                SHAppBarMessage(ABM_SETPOS, &mut data);
-                self.area = Some(data.rc);
+            self.window = Some(hwnd);
+            Some(hwnd)
+        }
+    }
+
+    pub fn place(&mut self, monitor: RECT, height: i32, edge: crate::config::Edge) -> Option<RECT> {
+        use crate::config::Edge;
+        if edge != self.edge { self.release(); self.edge = edge; }
+        let hwnd = self.register(monitor)?;
+        let mut data = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd,
+            uCallbackMessage: APPBAR_CHANGED, uEdge: match edge { Edge::Left => ABE_LEFT, Edge::Right => ABE_RIGHT, Edge::Bottom => ABE_BOTTOM }, rc: monitor, ..Default::default() };
+        let size = |r: &mut RECT| match edge {
+            Edge::Left => r.right = r.left + height,
+            Edge::Right => r.left = r.right - height,
+            Edge::Bottom => r.top = r.bottom - height,
+        };
+        unsafe {
+            size(&mut data.rc);
+            if crate::tray::appbar_message(ABM_QUERYPOS, &mut data) == 0 {
+                crate::health::log("Work area query failed");
+                self.release();
+                return None;
+            }
+            size(&mut data.rc);
+            if self.area != Some(data.rc) {
+                if crate::tray::appbar_message(ABM_SETPOS, &mut data) == 0 {
+                    crate::health::log("Work area placement failed");
+                    self.release();
+                    return None;
+                }
+                let r = data.rc;
+                self.area = Some(r);
+                let _ = SetWindowPos(hwnd, HWND_BOTTOM, r.left,r.top,r.right-r.left,r.bottom-r.top, SWP_NOACTIVATE|SWP_NOZORDER);
+                crate::tray::appbar_message(ABM_WINDOWPOSCHANGED,&mut data);
             }
             self.area
         }
     }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) { self.release(); }
+}
+
+#[test]
+#[ignore = "Checks Explorer work areas on an interactive Windows desktop"]
+fn repeated_reservations_reach_explorer() {
+    use crate::config::Edge;
+    use windows::Win32::Graphics::Gdi::*;
+    let state = || unsafe {
+        let monitor = MonitorFromPoint(POINT::default(),MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO { cbSize:size_of::<MONITORINFO>() as u32,..Default::default() };
+        GetMonitorInfoW(monitor,&mut info).unwrap();
+        info
+    };
+    use windows::Win32::UI::HiDpi::*;
+    let previous = unsafe {SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)};
+    struct Host;
+    impl Drop for Host { fn drop(&mut self) { crate::tray::stop(); } }
+    crate::tray::start(HWND::default(), 0);
+    let _host = Host;
+    let before = state();
+    let mut bar = Reservation::default();
+    for edge in [Edge::Bottom, Edge::Bottom, Edge::Left, Edge::Right] {
+        let r = bar.place(before.rcMonitor,32,edge).expect("register appbar");
+        std::thread::sleep(std::time::Duration::from_millis(180));
+        let w = state().rcWork;
+        let matched = match edge {
+            Edge::Bottom => w.bottom <= r.top && w.bottom < before.rcWork.bottom,
+            Edge::Left => w.left >= r.right && w.left > before.rcWork.left,
+            Edge::Right => w.right <= r.left && w.right < before.rcWork.right,
+        };
+        bar.release();
+        assert!(matched,"{edge:?}: originally {:?}, reserved {r:?}, got {w:?}",before.rcWork);
+        for _ in 0..25 {
+            if state().rcWork == before.rcWork { break; }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        assert_eq!(state().rcWork,before.rcWork);
+    }
+    unsafe { let _=SetThreadDpiAwarenessContext(previous); }
 }
 
 /// We are currently hiding the taskbar.
@@ -92,7 +187,7 @@ fn taskbars() -> Vec<HWND> {
 
 fn autohide_state() -> u32 {
     let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, ..Default::default() };
-    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut abd) as u32 }
+    crate::tray::appbar_message(ABM_GETSTATE, &mut abd) as u32
 }
 
 /// False if it didn't take (no taskbar to set it on: Explorer restarting, say).
@@ -106,9 +201,7 @@ fn set_autohide(on: bool) -> bool {
         lParam: LPARAM(new as isize),
         ..Default::default()
     };
-    unsafe {
-        SHAppBarMessage(ABM_SETSTATE, &mut abd);
-    }
+    crate::tray::appbar_message(ABM_SETSTATE, &mut abd);
     // Read back, with the same taskbar still there (without one the state reads as off).
     let took = (autohide_state() & ABS_AUTOHIDE != 0) == on;
     took && unsafe { IsWindow(main).as_bool() } && taskbars().first() == Some(&main)

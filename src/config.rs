@@ -2,6 +2,17 @@
 //! The file is watched while the dock runs: saving it applies changes instantly.
 
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge { #[default] Bottom, Left, Right }
+
+impl Edge {
+    pub fn side(self) -> bool { self != Self::Bottom }
+    pub fn key(self) -> &'static str {
+        match self { Self::Bottom => "bottom", Self::Left => "left", Self::Right => "right" }
+    }
+}
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -24,8 +35,7 @@ pub struct Config {
     pub corner_radius: f32,
     /// Gap between the dock and the bottom of the screen (or taskbar).
     pub bottom_margin: f32,
-    /// Position between the left (-100) and right (100) limits on this screen.
-    pub horizontal_position: f32,
+    pub dock_edge: Edge,
     pub reserve_space: bool,
     pub hover_glide: bool,
     /// Blur whatever is behind the dock (frosted glass look).
@@ -101,8 +111,6 @@ pub struct Config {
     /// Whose colour the "mono" and "material" icons take: "auto" (plain for mono, the Windows
     /// accent for Material You), "plain", "accent" or "app" (each app's own colour).
     pub icon_tint: String,
-    /// Tile colour behind icons when icon_shape isn't "original": "auto" (from each icon) or #RRGGBBAA.
-    pub icon_background: String,
     /// Hide the Windows taskbar completely while Not Another Dock runs (it comes back when you quit).
     pub hide_taskbar: bool,
     /// Rest the mouse on an open app to see a live preview of each of its windows.
@@ -267,7 +275,7 @@ impl Default for Config {
             pill_spacing: 10.0,
             padding: 9.0,
             corner_radius: 20.0,
-            horizontal_position: 0.,
+            dock_edge: Edge::Bottom,
             reserve_space: false,
             hover_glide: true,
             bottom_margin: 8.0,
@@ -275,7 +283,7 @@ impl Default for Config {
             steady_blur: true,
             show_in_recordings: false,
             background_color: "#1C1C1E66".into(),
-            border_color: "#FFFFFF2E".into(),
+            border_color: "#FFFFFF00".into(),
             indicator_color: "#FFFFFFE0".into(),
             indicator_style: "dot".into(),
             show_labels: true,
@@ -314,7 +322,6 @@ impl Default for Config {
             icon_shape: "squircle".into(),
             icon_style: "flat".into(),
             icon_tint: "auto".into(),
-            icon_background: "auto".into(),
             hide_taskbar: false,
             window_previews: true,
             end_task: true,
@@ -494,6 +501,18 @@ mod tests {
     }
 
     #[test]
+    fn reserved_space_survives_switching_modes() {
+        let mut c = Config { auto_hide:true,reserve_space:true,..Default::default() }.sanitized();
+        assert!(c.reserve_space && !c.auto_hide);
+        for _ in 0..3 {
+            c.set_auto_hide(true);
+            assert!(c.auto_hide && !c.reserve_space);
+            c.set_reserved(true);
+            assert!(!c.auto_hide && c.reserve_space);
+        }
+    }
+
+    #[test]
     fn freeform_preserves_the_last_tiled_shape() {
         let mut cfg = Config { icon_shape: "circle".into(), ..Config::default() };
         cfg.select_icon_style("freeform");
@@ -595,7 +614,19 @@ impl Config {
         result
     }
 
+    pub fn set_auto_hide(&mut self, on: bool) {
+        self.auto_hide = on;
+        if on { self.reserve_space = false; }
+    }
+
+    pub fn set_reserved(&mut self, on: bool) {
+        self.reserve_space = on;
+        if on { self.auto_hide = false; }
+    }
+
     fn sanitized(mut self) -> Config {
+        // Earlier menus allowed both flags and silently ignored the reservation.
+        self.set_reserved(self.reserve_space);
         // Older builds could leave a single launcher wrapped in a dock folder.
         for pin in &mut self.pinned {
             while let [member] = pin.folder.as_mut_slice() {
@@ -617,7 +648,6 @@ impl Config {
         self.corner_radius = self.corner_radius.max(0.0);
         self.bottom_margin = self.bottom_margin.clamp(0.0, 500.0);
         self.animation_ms = self.animation_ms.clamp(0, 2000);
-        self.horizontal_position = self.horizontal_position.clamp(-100., 100.);
         self.search_limit = self.search_limit.clamp(1, 15);
         self.auto_hide_delay_ms = self.auto_hide_delay_ms.clamp(0, 10_000);
         for speed in [&mut self.anim_speed, &mut self.popup_speed, &mut self.lamp_speed, &mut self.preview_speed] {
@@ -829,7 +859,7 @@ SETTINGS
                      behind it; while it's on, the dock doesn't show in screenshots/recordings.
                      "acrylic" = strong blur, grey tint and fine grain. "mica" = blurred wallpaper.
                      Both follow Windows' dark or light mode.
-  border_color       Outline colour (#RRGGBBAA). Use #00000000 for no outline.
+  border_color       Separator colour on dark backgrounds (#RRGGBBAA).
   indicator_color    Colour of the mark under running apps, e.g. "#FFFFFFE0" (white),
                      "#0A84FFFF" (blue), "#30D158FF" (green), "#FF9F0AFF" (orange).
   indicator_style    How running apps are marked: "dot" (default), "line" (a short bar)
@@ -857,7 +887,7 @@ SETTINGS
   search_work        Type work followed by a query for OneDrive and SharePoint (default false).
   search_apps, search_settings, search_files, search_contents
                      true/false: include apps, Windows settings, indexed names and document text.
-  horizontal_position  -100 for left, 0 for centre, 100 for right. Values in between are fine.
+  dock_edge          bottom (default), left or right. Side docks stack apps, compact widgets and the tray.
   reserve_space      Keep maximized windows above a visible dock (default false).
   hover_glide        Slide highlights between controls and apps (default true).
   auto_hide          true/false: slide the dock away when you're not using it. Push the mouse
@@ -877,20 +907,17 @@ SETTINGS
                        "teardrop"  round, with one square-ish corner (bottom right)
                        "leaf"      big round corners top-left and bottom-right
                        "original"  each app's own icon, untouched
-                     (Also in the right-click menu: "Icon shape".)
   icon_style         How the icon tiles are drawn (they follow Windows' light or dark mode):
-                       "flat"      smooth tiles in each app's colour (default)
-                       "glass"     liquid glass, clear: logos as white glass on see-through tiles
-                       "glass-color" liquid glass, colour: each app's colours, shiny glass edges
-                       "soft"      neumorphism: tiles raised out of the dock, plain glyphs
-                       "clay"      soft 3D: cushion tiles in each app's colour, puffy logos
+                       "flat"      Filled tiles in each app's colour (default)
+                       "glass"     Clear, with white logos on see-through tiles
+                       "glass-color" Glass, with app colours and shiny edges
+                       "clay"      cushion tiles in each app's colour, puffy logos
                        "mono"      every icon as a glyph on a dark or white tile, its detail kept
                                    as lighter and fainter ink
                        "material"  Material You: flat two-tone glyphs on tiles in tones of the
                                    Windows accent colour (like Android's themed icons)
                        "freeform"  each app's own shape, no tile
-                     (Also in the right-click menu: "Icon style".)
-  icon_theme         "auto" (default): icons drawn for whatever Windows uses, light or dark.
+  icon_theme         "auto" follows Windows for icons without their own background.
                      "light" or "dark": always that way.
   icon_tint         The colour of "mono" and "material" icons (they follow light or dark mode):
                        "auto"      the style's own: plain for mono, Windows accent for material
@@ -898,9 +925,6 @@ SETTINGS
                        "accent"    tones of the Windows accent colour (like tinted phone icons)
                        "app"       each app in tones of its own colour
                      (Also in Settings, Appearance: "Glyph colour".)
-  icon_background    Tile colour behind icons: "auto" picks a colour from each icon,
-                     or set one colour for all, e.g. "#2C2C2EFF" (dark), "#F2F2F7FF" (light),
-                     "#000000FF" (black) or "#FFFFFF33" (see-through frost).
   hide_taskbar       true/false: hide the Windows taskbar while the dock runs. It comes back
                      when you quit the dock or turn this off.
                      (Also in the right-click menu: "Hide Windows taskbar".)
@@ -1007,6 +1031,7 @@ impl Config {
             || self.pill_spacing != next.pill_spacing
             || self.padding != next.padding
             || self.corner_radius != next.corner_radius
+            || self.dock_edge != next.dock_edge
             || self.reserve_space != next.reserve_space
             || self.bottom_margin != next.bottom_margin
             || self.background_blur != next.background_blur
@@ -1019,7 +1044,6 @@ impl Config {
             || self.icon_shape != next.icon_shape
             || self.icon_style != next.icon_style
             || self.icon_tint != next.icon_tint
-            || self.icon_background != next.icon_background
             || self.icon_theme != next.icon_theme
             || self.liquid_blur != next.liquid_blur
             || self.liquid_vivid != next.liquid_vivid

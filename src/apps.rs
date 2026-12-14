@@ -498,19 +498,23 @@ pub fn launch(path: &str, args: &str) {
 
 /// Brings to the front a window of the app `id`: a program's file name ("Spotify.exe") or a
 /// Store app's ID, as Windows' media controls name apps. False if it has none open.
-pub fn focus_app(id: &str) -> bool {
+pub fn player_window(id: &str) -> Option<HWND> {
     let id = id.to_lowercase();
     let found = WindowScanner::default().scan().into_iter().find(|w| {
         w.aumid.as_deref() == Some(id.as_str()) || std::path::Path::new(&w.exe).file_name().is_some_and(|f| f.to_string_lossy() == id)
     });
-    match found {
-        Some(w) => {
-            if unsafe { GetForegroundWindow()==w.hwnd } {
+    found.map(|w|w.hwnd)
+}
+
+pub fn focus_app(id: &str) -> bool {
+    match player_window(id) {
+        Some(hwnd) => {
+            if unsafe { GetForegroundWindow()==hwnd } {
                 if let Some(engine)=crate::ENGINE.with_borrow(Clone::clone){
-                    crate::snapshot_before_minimize(w.hwnd);
-                    minimize(&engine,w.hwnd);
-                } else {unsafe{let _=ShowWindow(w.hwnd,SW_MINIMIZE);}}
-            } else { activate(w.hwnd); }
+                    crate::snapshot_before_minimize(hwnd);
+                    minimize(&engine,hwnd);
+                } else {unsafe{let _=ShowWindow(hwnd,SW_MINIMIZE);}}
+            } else { activate(hwnd); }
             true
         }
         None => false,

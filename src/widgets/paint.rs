@@ -161,6 +161,8 @@ pub fn paint(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, f: impl FnO
         let (d, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
         d.SetDpi(96.0, 96.0);
         d.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+        let fit = ((ctx.h-6.*ctx.s)/w.max(1.)).min(w/ctx.h).clamp(0.01,1.);
+        d.SetTransform(&crate::gfx::upright(ctx.cfg.dock_edge,off.x as f32+w/2.,off.y as f32+ctx.h/2.,fit));
         let p = Paint { d: &d, dwrite: ctx.gfx.dwrite(), ox: off.x as f32, oy: off.y as f32, s: ctx.s, h: ctx.h, r: ctx.radius, ink: if ctx.light { 0.0 } else { 1.0 } };
         let result = f(&p);
         drawing.end()?;

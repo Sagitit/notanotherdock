@@ -154,7 +154,19 @@ pub fn list(item: &Item, cfg: &Config) -> Vec<Item> {
     add("Open file location", "location");
     rows
 }
+pub fn power_command(item: &Item) -> Option<crate::power::Action> {
+    if item.kind != "Power" { return None; }
+    crate::power::Action::from_id(item.target.strip_prefix("power:")?.parse().ok()?)
+}
+
 pub fn run(dock: HWND, item: Item, action: &str) {
+    if item.kind == "Power" {
+        if action == "confirm-power"
+            && let Some(command) = power_command(&item) {
+            command.run();
+        }
+        return;
+    }
     match action {
         "pin" => {
             crate::with_dock(dock, |d| {

@@ -29,6 +29,7 @@ const PAD: f32 = 3.;
 const GAP: f32 = 8.;
 
 const COLLAPSE: usize = 5;
+const BLINK: usize = 6;
 const READY: u32 = WM_APP + 1;
 const HIDE: usize = 1;
 const QUERY: usize = 2;
@@ -42,6 +43,8 @@ struct DockSearch {
     hwnd: HWND,
     gfx: Gfx,
     panel: ContainerVisual,
+    track: SpriteVisual,
+    thumb: SpriteVisual,
     content: SpriteVisual,
     results: ContainerVisual,
     selection: SpriteVisual,
@@ -72,6 +75,7 @@ struct DockSearch {
     edit: TextEdit,
     cfg: Config,
     open: bool,
+    caret_visible: bool,
     items: Vec<Item>,
     files: Vec<Item>,
     hits: Vec<Item>,
@@ -155,6 +159,7 @@ pub(super) fn toggle() {
         let _ = GetWindowDisplayAffinity(dock, &mut affinity);
         let _ = SetWindowDisplayAffinity(p.hwnd, WINDOW_DISPLAY_AFFINITY(affinity));
         p.open = true;
+        p.reset_caret();
 
         p.edit = TextEdit::new("");
         p.high = None;
@@ -297,6 +302,7 @@ fn close() {
             return;
         }
         p.open = false;
+        let _ = KillTimer(p.hwnd,BLINK);
 
         p.tx = None;
         p.rx = None;
@@ -414,6 +420,10 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         selection.SetOpacity(0.).ok()?;
         results.Children().ok()?.InsertAtTop(&selection).ok()?;
         results.Children().ok()?.InsertAtTop(&sprite).ok()?;
+        let track = c.CreateSpriteVisual().ok()?;
+        let thumb = c.CreateSpriteVisual().ok()?;
+        track.Children().ok()?.InsertAtTop(&thumb).ok()?;
+        results.Children().ok()?.InsertAtTop(&track).ok()?;
         panel.Children().ok()?.InsertAtTop(&results).ok()?;
         let lower_brush = c.CreateSurfaceBrushWithSurface(&surface).ok()?;
         let _ = lower_brush.SetStretch(CompositionStretch::None);
@@ -442,6 +452,7 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
             hwnd,
             gfx,
             panel,
+            track, thumb,
             content: sprite,
             results,
             selection,
@@ -472,6 +483,7 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
             edit: TextEdit::new(""),
             cfg: Config::default(),
             open: false,
+            caret_visible: true,
             items: vec![],
             files: vec![],
             hits: vec![],
@@ -630,7 +642,7 @@ impl DockSearch {
                     continue;
                 }
                 Update::Apps(apps) => {
-                    self.items.retain(|i| i.kind != "App");
+                    self.items.retain(|i| !matches!(i.kind, "App" | "Tool"));
                     self.loading = false;
                     self.items.extend(apps);
                 }
@@ -647,7 +659,17 @@ impl DockSearch {
             self.refresh()
         }
     }
+    fn reset_caret(&mut self) {
+        self.caret_visible = true;
+        unsafe {
+            let interval = GetCaretBlinkTime();
+            if interval != u32::MAX && interval > 0 {
+                SetTimer(self.hwnd,BLINK,interval,None);
+            }
+        }
+    }
     fn changed(&mut self) {
+        self.reset_caret();
         self.first = 0;
         self.selected = 0;
         self.advanced = None;
@@ -693,7 +715,7 @@ impl DockSearch {
             super::rank(&self.items, &query, self.cfg.search_limit as usize)
         };
         // Appending index hits leaves the current results in place.
-        let transition = self.direction != 0. || (!self.hits.is_empty() && !next.starts_with(&self.hits));
+        let transition = self.direction != 0. || (!self.hits.is_empty() && self.hits.len() == next.len() && !next.starts_with(&self.hits));
         self.hits = next;
         self.files = self.items.split_off(count);
         if let Some(tx) = &self.requests {
@@ -719,12 +741,13 @@ impl DockSearch {
         } else {
             let _ = self.results.SetOpacity(1.);
         }
-        let cross = !empty && transition && !crate::motion::reduced() && old.bottom - old.top > (self.bar_h * self.s).round() as i32;
+        let cross = (empty || transition) && !crate::motion::reduced() && old.bottom - old.top > (self.bar_h * self.s).round() as i32;
         if cross {
             std::mem::swap(&mut self.surface, &mut self.spare);
             let _ = self.brush.SetSurface(&self.surface);
             let _ = self.lower_brush.SetSurface(&self.surface);
             let _ = self.transition();
+            if empty { let _ = self.results.SetOpacity(0.); }
         }
         let height = (self.s * (self.bar_h + self.lift() + self.result_height())).round() as i32;
         if height != old.bottom - old.top {
@@ -750,7 +773,7 @@ impl DockSearch {
             } else {
                 self.cut.SetBottomInset(self.bar_h * self.s)
             };
-            let dur = crate::motion::ms(if empty { 145 } else { 175 }, crate::motion::Kind::Popup);
+            let dur = crate::motion::ms(if empty { 225 } else { 185 }, crate::motion::Kind::Popup);
             unsafe {
                 let _ = KillTimer(self.hwnd, morph::TIMER_SETTLE);
                 SetTimer(self.hwnd, morph::TIMER_SETTLE, dur + 35, None);
@@ -831,6 +854,9 @@ impl DockSearch {
             let radius = ((outer - 6.) * self.s).clamp(0., size.Y.min(size.X) * 0.5);
             self.selection.SetSize(size)?;
             let v = if crate::settings::theme().0 { 255 } else { 0 };
+            for (visual, alpha) in [(&self.track,31),(&self.thumb,166)] {
+                rounded(visual,1.5*self.s,Color { A:alpha,R:v,G:v,B:v })?;
+            }
             rounded(&self.selection, radius, Color {
                 R: v,
                 G: v,
@@ -908,6 +934,19 @@ impl DockSearch {
         let bar = if floating { 0. } else { results + self.lift() };
         let (dark, accent) = crate::settings::theme();
         let ink = if dark { 1. } else { 0. };
+        // Only rows move during a scroll. The track shares the fixed viewport.
+        let overflow = self.hits.len().saturating_sub(self.capacity());
+        self.track.SetIsVisible(overflow > 0 && self.rows() > 0)?;
+        if overflow > 0 {
+            let length = (results - 24.).max(1.);
+            let thumb = (length * self.capacity() as f32 / self.hits.len() as f32).clamp(12_f32.min(length),length);
+            let progress = self.first.min(overflow) as f32 / overflow as f32;
+            let at = (length-thumb) * if floating {progress} else {1.-progress};
+            self.track.SetSize(v2(3.*s,length*s))?;
+            self.track.SetOffset(crate::gfx::v3((w-10.)*s,(if floating {field+12.} else {12.})*s,0.))?;
+            self.thumb.SetSize(v2(3.*s,thumb*s))?;
+            self.thumb.SetOffset(crate::gfx::v3(0.,at*s,0.))?;
+        }
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
@@ -976,6 +1015,8 @@ impl DockSearch {
                     let glyph = match item.kind {
                         "Calculator" | "Conversion" => "\u{E8EF}",
                         "Shortcut" => "\u{E774}",
+                        "Power" => "\u{E7E8}",
+                        "Tool" => "\u{E912}",
                         "Action" => "\u{E76B}",
                         "App" => "\u{E71D}",
                         "Setting" => "\u{E713}",
@@ -995,6 +1036,10 @@ impl DockSearch {
                     text(&item.name, &title, rect(56., y + 5., w - 48., 22.), 0.98)?;
                     let detail = match item.kind {
                         "File" | "Folder" => &item.target,
+                        "Power" => "Power command · Confirmation required",
+                        "Cancel" => "Go back to results",
+                        "Confirm" => "Select to confirm",
+                        "Tool" => "Windows tool",
                         "Setting" => "Windows Settings",
                         "Calculator" | "Conversion" => "Enter to copy",
                         "Shortcut" => "Open in browser",
@@ -1003,15 +1048,6 @@ impl DockSearch {
                         _ => "Application",
                     };
                     text(detail, &small, rect(56., y + 25., w - 48., 18.), 0.65)?;
-                }
-                if self.hits.len() > self.capacity() {
-                    let track = results - 24.;
-                    let thumb = (track * self.capacity() as f32 / self.hits.len() as f32).max(12.);
-                    let progress = self.first as f32 / (self.hits.len() - self.capacity()) as f32;
-                    let y = if floating { field + 12. } else { 12. };
-                    let top = y + (track - thumb) * if floating { progress } else { 1. - progress };
-                    ctx.FillRectangle(&rect(w - 10., y, w - 7., track), &brush(0.12)?);
-                    ctx.FillRectangle(&rect(w - 10., top, w - 7., thumb), &brush(0.65)?);
                 }
                 if self.rows() > 0 {
                     if floating {
@@ -1059,12 +1095,30 @@ impl DockSearch {
                     ctx.PopAxisAlignedClip();
                     run?;
                 }
-                ctx.FillRectangle(&rect(x + caret, bar + field * 0.5 - 11., x + caret + 1.5, 22.), &color);
+                if self.caret_visible && a==b {
+                    ctx.FillRectangle(&rect(x + caret, bar + field * 0.5 - 11., x + caret + 1.5, 22.), &color);
+                }
                 Ok(())
             })();
             drawing.end()?;
             result
         }
+    }
+    fn confirm_power(&mut self, item: Item, index: usize) {
+        let Some(command) = actions::power_command(&item) else { return };
+        let question = command.question().unwrap_or(match command {
+            crate::power::Action::Sleep => "Put this PC to sleep?",
+            _ => "Lock this PC?",
+        });
+        self.hits = vec![
+            Item::new("Cancel", "cancel", "Cancel", ""),
+            Item::new(question, "confirm-power", "Confirm", ""),
+        ];
+        self.advanced = Some((item,index));
+        self.selected = 0;
+        self.first = 0;
+        self.direction = -1.;
+        self.layout(true);
     }
     fn more(&mut self, index: usize) {
         let Some(item) = self.hits.get(index).filter(|i| actions::available(i)).cloned() else {
@@ -1205,7 +1259,16 @@ fn launch(index: Option<usize>) {
         if !p.open {
             return None;
         }
-        let row = p.hits.get(index.unwrap_or(p.selected))?;
+        let at = index.unwrap_or(p.selected);
+        let row = p.hits.get(at)?;
+        if row.kind == "Power" {
+            p.confirm_power(row.clone(),at);
+            return None;
+        }
+        if row.kind == "Cancel" {
+            p.back();
+            return None;
+        }
         if let Some((source, _)) = &p.advanced {
             return Some((source.clone(), row.target.clone()));
         }
@@ -1264,6 +1327,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     }
                 });
             }
+            WM_TIMER if wp.0 == BLINK => {
+                with(|p| if p.open {
+                    p.caret_visible = !p.caret_visible;
+                    let _ = p.paint();
+                });
+            }
             WM_TIMER if wp.0 == QUERY => {
                 let _ = KillTimer(hwnd, QUERY);
                 with(|p| {
@@ -1288,7 +1357,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         close()
                     }
                 }
-                VK_RETURN => launch(None),
+                VK_RETURN if lp.0 & (1<<30) == 0 => launch(None),
+                VK_RETURN => {},
                 k => {
                     with(|p| {
                         if p.open {
@@ -1427,6 +1497,15 @@ fn hidden_panel() {
         p.style_results();
         p.resize();
         p.paint().unwrap();
+        for query in ["shutdown","restart"] {
+            p.insert(query);
+            assert_eq!(p.hits[0].kind,"Power");
+            p.confirm_power(p.hits[0].clone(),0);
+            assert_eq!(p.hits[p.selected].kind,"Cancel");
+            assert_eq!(p.hits[1].target,"confirm-power");
+            assert!(p.back());
+            p.edit.select_all();
+        }
         p.insert("settings");
         assert_eq!(p.hits.len(), 2);
         assert_eq!(p.stage.panel().top, 490);
@@ -1462,7 +1541,12 @@ fn hidden_panel() {
         assert_eq!(p.hits[0].kind, "Conversion");
         p.edit.select_all();
         p.items = providers::apps().unwrap();
-        let query = p.items.iter().find(|a| a.name.len() > 3).unwrap().name.clone();
+        if std::path::Path::new(&crate::apps::system_program("diskmgmt.msc")).is_file() {
+            p.insert("disk management");
+            assert_eq!(p.hits[0].name,"Disk Management");
+            p.edit.select_all();
+        }
+        let query = p.items.iter().find(|a| a.kind == "App" && a.name.len() > 3).unwrap().name.clone();
         p.insert(&query);
         let path = p.hits[0].target.clone();
         p.key(VK_RIGHT);
@@ -1473,6 +1557,15 @@ fn hidden_panel() {
         assert_eq!(p.rows(), 5);
         for _ in 0..7 { p.step(true); }
         assert_eq!((p.first, p.selected), (3, 7));
+        for floating in [true,false] {
+            p.cfg.search_floating = floating;
+            for first in [0,1,3] {
+                p.first=first;
+                p.paint().unwrap();
+                let y = p.thumb.Offset().unwrap().Y;
+                assert!(y>=0. && y+p.thumb.Size().unwrap().Y<=p.track.Size().unwrap().Y+0.01);
+            }
+        }
         p.visible = 2;
         p.key(VK_LEFT);
         assert_eq!(p.first, 0);

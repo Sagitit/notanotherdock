@@ -306,6 +306,7 @@ impl Overflow {
             let h = ((PAD * 2.0 + CELL * rows as f32 + TIP_H) * s).round() as i32;
             let centre = (self.zone.left + self.zone.right) / 2;
             let x = crate::gfx::fit(centre - w / 2, screen.left + 4, screen.right - w - 4);
+            let x = crate::dock::flyout_x(self.zone,self.dock_top,screen,w,(10.*s) as i32,x);
             let y = self.dock_top - (10.0 * s) as i32 - h;
             let panel = RECT { left: x, top: y, right: x + w, bottom: y + h };
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, panel, s);
@@ -538,7 +539,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if let (Some(key), true) = (key, outside) {
                     crate::tray::set_promoted(&key, true);
                     // Next to the clock where it was dropped.
-                    crate::tray::move_to(&key, pt.x);
+                    let side=crate::config::Config::load().0.dock_edge.side();
+                    crate::tray::move_to(&key, if side { pt.y } else { pt.x },side);
                 } else {
                     with(|o| o.draw());
                 }

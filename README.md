@@ -45,7 +45,7 @@ The clock and tray icons sit on their own glass island. The calendar rises out o
 Now playing (with the app's logo), weather, PC resources, stocks, notifications, your wireless devices' batteries (from BatteryHub), Steam downloads, and [Codex and Claude Code usage](#usage-widgets), on glass beside the apps. Drag them to either side, and drag their edge to resize them: what's inside glides into place, and a widget made too small to show everything scrolls with the mouse wheel.
 
 ### 🎨 Six icon styles
-Flat, Liquid glass, Clay, Monochrome, Material You or Freeform, in light or dark, tinted with your accent colour or each app's own.
+Choose Filled, Clear, Glass, Clay, Mono, Material You or Freeform.
 
 </td>
 <td width="50%" valign="top">
@@ -160,13 +160,13 @@ Installed standalone builds can check for new versions in **Settings > About**. 
 
 **Recycle Bin** (Settings › Dock › Apps & previews, off by default). Adds the Recycle Bin at the end of the dock. Its icon shows whether it's empty or full. Click it to open it, drop files on it to recycle them, or right-click it to empty it (Windows asks first).
 
-**Dock search.** Right-click empty space on the dock and choose **Search**. To open it anywhere, choose a shortcut in **Settings > Search**. Shortcuts start off. Choosing **Win** replaces the Start menu on a solo key release. You can also choose Alt+Space, Ctrl+Space or Ctrl+Alt+Space if available.
+**Dock search.** Choose a shortcut in **Settings › Search**. Shortcuts start off. Choosing **Win** replaces the Start menu on a solo key release. You can also choose Alt+Space, Ctrl+Space or Ctrl+Alt+Space if available. With the Windows settings source on, search for shutdown, restart, sleep, lock or sign out. Confirmation appears in the results with Cancel selected. With apps on, you can also find installed Windows tools such as Disk Management and Event Viewer.
 
-Search replaces the app strip and keeps the side widgets and clock visible. Under **Settings > Search > Opening and results > Search placement**, choose **Hide side pills** to center the same app-strip width and hide the other pills. Choose **Floating** for a separate field with results below it. **Show app icons** is on by default. Apps and Windows settings appear before indexed file, folder and document content matches. Each source can be switched off. The closest result to the field is selected first. Use ↑ and ↓ to move through results and Enter to open. You can also click a result. Esc, clicking away, or repeating the shortcut restores the dock. Set the maximum from 1 to 15 results (default 6). Use the wheel or arrows if the screen is short.
+On the bottom dock, search replaces the app strip and keeps the side widgets and clock visible. Under **Settings > Search > General > Search placement**, choose **Hide side pills** to center the same app-strip width and hide the other pills. Choose **Floating** for a separate field with results below it. **Show app icons** is on by default. Apps and Windows settings appear before indexed file, folder and document content matches. Each source can be switched off. The closest result to the field is selected first. Use ↑ and ↓ to move through results and Enter to open. You can also click a result. Esc, clicking away, or repeating the shortcut restores the dock. Set the maximum from 1 to 15 results (default 6). Use the wheel or arrows if the screen is short.
 
 Right-click an app or press **→** on a selected result to see actions. **←** or **Esc** returns to the results. Use **Ctrl+→** to move the caret when an app is selected. Packaged apps link to their Windows settings. Desktop apps with a known executable offer file properties. Windows handles administrator approval. Uninstall opens Installed apps. Available actions depend on the target Windows provides.
 
-Under **Settings > Search > Sources and indexing**, use **Indexing options** to manage Windows indexing locations and file types. **App index** refreshes the list of installed apps. **Open file location** selects the local file in Explorer or opens the package folder when available.
+Under **Settings > Search > Sources**, use **Indexing options** to manage Windows indexing locations and file types. **App index** refreshes the list of installed apps. **Open file location** selects the local file in Explorer or opens the package folder when available.
 
 **Appearance > Icons** has separate toggles and delays for app and widget labels. **Clock & tray** controls labels for the clock, Quick Settings and tray.
 
@@ -186,15 +186,19 @@ Reopen search and type `docs windows composition`. Choosing the result opens the
 
 **OLED care** (Settings › Behaviour › Screen, off by default). The dock drifts a few pixels every couple of minutes and dims after two minutes without mouse or keyboard input, so nothing stays lit in one place.
 
-**Icon themes.** Choose automatic, light or dark for themed tiles. Freeform uses each app's original artwork.
+**Icon themes.** Choose automatic, light or dark for the space around a logo. Icons with their own solid background keep their colours.
 
-**Icon styles.** Every app icon sits on the same rounded-square tile by default, so the dock looks tidy. Settings › Appearance picks the style (Flat, Liquid glass, Clay, Monochrome, Material You or Freeform), the shape (Rounded square, Circle or Original), light or dark icons, and for Monochrome and Material You a plain, accent or per-app colour.
+**Icon styles.** Choose a style and shape in Settings › Appearance. Freeform uses the original artwork and remembers your shape until you switch back. Mono and Material You also offer a choice of tint.
 
-**Hover.** Turn off **Slide hover highlights** to move the highlight instantly between apps, playback controls and tray buttons.
+**Hover.** Turn off **Slide hover highlights** to move the highlight instantly between playback controls and tray buttons.
+
+**App alerts.** When Windows allows notification access, matching apps get an amber running indicator until their Windows notifications clear. New alerts cause a small hop unless reduced motion is on. The indicator reflects Notification Center and can differ from an app's internal unread count.
 
 **Animations.** Settings › Animations sets the speed of everything at once, or of each part on its own: dock icons, pop-ups, the magic lamp and more. **Reduce motion** swaps big moves for short fades.
 
-**Dock position.** Adjust **Horizontal position** from left to right. The dock leaves room for widgets and the clock. With auto-hide off, enable **Keep maximized windows above the dock** to reserve a strip along the bottom of each dock display. Full-screen apps can still cover it.
+**Dock position.** Choose Bottom, Left or Right. Side docks stack apps, compact widgets, tray icons and the clock vertically. They use floating search and native blur for glass effects. Side widgets size themselves to fit the rail. Use the bottom layout for manual widget widths and hover labels.
+
+**Maximized windows.** Enable **Keep maximized windows above the dock** to reserve the chosen edge. This turns off auto-hide. Switching on auto-hide gives the space back to Windows. Full-screen apps can still cover it.
 
 **Hide Windows taskbar.** Right-click › **Hide Windows taskbar** to hide it while the dock runs. It comes back when you untick it or quit the dock.
 

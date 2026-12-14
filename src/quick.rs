@@ -844,6 +844,7 @@ impl Quick {
             let (w, h) = ((W * s).round().max(1.0) as i32, (self.height() * s).round().max(1.0) as i32);
             let centre = (self.zone.left + self.zone.right) / 2;
             let x = crate::gfx::fit(centre - w / 2, screen.left + margin, screen.right - w - margin);
+            let x = crate::dock::flyout_x(self.zone,self.dock_top,screen,w,(10.*s) as i32,x);
             let panel = RECT { left: x, top: bottom - h, right: x + w, bottom };
             let spare = (SLIDER_H * may_come as f32 * s).round() as i32;
             // And room for the "Add" section to open in without moving the window.

@@ -46,7 +46,7 @@ enum Target {
     Back,
     Skip,
     Look(usize),
-    Position(i8),
+    Position(crate::config::Edge),
     Toggle(&'static str),
     Dot(usize),
     /// A way of starting with Windows (its place in `startup::MODES`).
@@ -59,7 +59,7 @@ type Card = (&'static str, &'static str, &'static str, &'static str);
 const TASKBAR_CARDS: [Card; 4] = [
     ("hide_taskbar", "\u{E7C4}", "Hide the Windows taskbar", "Not Another Dock takes its place. The taskbar comes back when you quit."),
     ("status_area", "\u{E823}", "Clock and tray in the dock", "Time, notifications, tray icons, network, sound and battery at the dock's right end"),
-    ("auto_hide", "\u{E8A0}", "Hide the dock until you need it", "It slides away and comes back when you move the mouse to the bottom of the screen"),
+    ("auto_hide", "\u{E8A0}", "Hide the dock until you need it", "It slides away and comes back when you move the mouse to the dock’s screen edge"),
     ("window_previews", "\u{E8A9}", "Window previews", "Pictures of an app's windows when you point at its icon"),
 ];
 
@@ -291,8 +291,8 @@ impl Setup {
         match key {
             "hide_taskbar" => c.hide_taskbar = v,
             "status_area" => c.status_area = v,
-            "auto_hide" => c.auto_hide = v,
-            "reserve_space" => c.reserve_space = v,
+            "auto_hide" => c.set_auto_hide(v),
+            "reserve_space" => c.set_reserved(v),
             "hover_glide" => c.hover_glide = v,
             "window_previews" => c.window_previews = v,
             "magic_lamp" => c.magic_lamp = v,
@@ -407,7 +407,7 @@ impl Setup {
                 Some(Target::Look(i)) => self.set_look(i),
                 Some(Target::Position(pos)) => {
                     let mut next = self.cfg.clone();
-                    next.horizontal_position = pos as f32;
+                    next.dock_edge = pos;
                     self.save_config(next);
                 }
                 Some(Target::Mode(i)) => crate::startup::set_mode(crate::startup::MODES[i].0),
@@ -522,7 +522,7 @@ impl Setup {
                     0 => ("Welcome to Not Another Dock", "Choose a look, place your dock and decide how it works with Windows. Changes apply as you go."),
                     1 => ("Pick a look", "How the dock's glass looks. You can change it any time in Settings."),
                     2 => ("Make it your taskbar", "Not Another Dock can stand in for the Windows taskbar."),
-                    3 => ("Place your dock", "Choose where the dock sits along the bottom edge. You can fine-tune its position in Settings."),
+                    3 => ("Place your dock", "Choose the bottom, left or right edge for your apps, widgets, clock and tray."),
                     _ => ("Ready to go", "Drag a shortcut onto the dock to pin it. Right-click the dock to open Settings."),
                 };
                 p.text(title, &f.title, rect(left, 56.0 * s, right, 100.0 * s), pal.text, a, false)?;
@@ -569,7 +569,7 @@ impl Setup {
                         } else if self.page == 3 {
                             &[
                                 ("hover_glide", "\u{E7C9}", "Animate highlights", "Slide the highlight between nearby controls"),
-                                ("reserve_space", "\u{E8A7}", "Keep windows above the dock", "Applies when the dock stays visible. Turn off auto-hide in the previous step to use it."),
+                                ("reserve_space", "\u{E8A7}", "Keep windows above the dock", "Reserves space along the dock edge and turns off auto-hide."),
                             ]
                         } else if cfg!(feature = "store") {
                             &FINAL_CARDS[..2]
@@ -579,11 +579,11 @@ impl Setup {
                         let mut y = top;
                         if self.page == 3 {
                             let width = (right - left + 8. * s) / 3.;
-                            for (i, (pos, name)) in [(-100, "Left"), (0, "Center"), (100, "Right")].into_iter().enumerate() {
+                            for (i, (pos, name)) in [(crate::config::Edge::Left, "Left"), (crate::config::Edge::Bottom, "Bottom"), (crate::config::Edge::Right, "Right")].into_iter().enumerate() {
                                 let x = left + width * i as f32;
                                 let b = rect(x, y, x + width - 8.*s, y + 44.*s);
                                 let target = Target::Position(pos);
-                                let selected = self.cfg.horizontal_position.round() == pos as f32;
+                                let selected = self.cfg.dock_edge == pos;
                                 let fill = if selected { pal.accent } else if self.hover == Some(target) { pal.ctl_hover } else { pal.ctl };
                                 p.fill_rr(b, 6.*s, fill, a)?;
                                 p.text_c(name, &f.body, b, if selected { on_accent(self.dark) } else { pal.text }, a)?;

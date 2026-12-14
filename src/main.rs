@@ -73,6 +73,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 const WM_APP_CONFIG_CHANGED: u32 = WM_APP + 1;
+const WM_APP_REFRESH_APPS: u32 = WM_APP + 30;
 /// Another copy was started with --settings: open the settings window.
 const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 20;
 /// Open the setup screen (first run, Settings' "Run setup again", or --setup from another copy).
@@ -132,7 +133,7 @@ pub fn refresh_soon() {
     let c = controller();
     if !c.is_invalid() {
         unsafe {
-            let _ = SetTimer(c, TIMER_REFRESH, 120, None);
+            let _ = PostMessageW(c, WM_APP_REFRESH_APPS, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -265,10 +266,6 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         }
         // Files were recycled or the bin emptied: its picture changes at once (the timer would
         // see it soon too).
-        taskbar::APPBAR_CHANGED => {
-            if wp.0 == 1 { unsafe { SetTimer(controller(), TIMER_REBUILD, 180, None); } }
-            true
-        }
         crate::dock::WM_APP_BIN => {
             with_dock(hwnd, |d| d.bin_updated());
             true
@@ -443,6 +440,11 @@ extern "system" fn lamp_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
 /// Messages for the hidden controller window: things that concern every dock.
 extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_APP_REFRESH_APPS => {
+            // A notification worker cannot install a timer on another thread's window.
+            unsafe { SetTimer(hwnd, TIMER_REFRESH, 120, None); }
+            LRESULT(0)
+        }
         search::TOGGLE | WM_HOTKEY if msg == search::TOGGLE || wp.0 == search::ID as usize => {
             search::toggle();
             return LRESULT(0);
@@ -452,7 +454,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             unsafe {
                 let _ = KillTimer(hwnd, id);
             }
-            if matches!(id, TIMER_CONFIG | TIMER_REBUILD | TIMER_MEDIA | TIMER_WALLPAPER | TIMER_THEME) && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
+            if matches!(id, TIMER_REFRESH | TIMER_CONFIG | TIMER_REBUILD | TIMER_MEDIA | TIMER_WALLPAPER | TIMER_THEME) && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
                 // The context menu pumps messages while borrowing the docks. Keep this
                 // notification pending until the menu releases them.
                 unsafe { SetTimer(hwnd, id, 150, None) };
@@ -546,6 +548,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 },
                 TIMER_HEALTH => unsafe {
                     check_health();
+                    notes::recount();
                     diagnostics::tick(hwnd);
                     SetTimer(hwnd, TIMER_HEALTH, HEALTH_EVERY_MS, None);
                 },
@@ -736,7 +739,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         _ if msg != 0 && msg == TASKBAR_CREATED.load(Ordering::Relaxed) => unsafe {
-            for_each_dock(|d| d.reservation.forget());
+            for_each_dock(|d| d.reservation.release());
             SetTimer(hwnd, TIMER_REBUILD, 700, None);
             // Explorer restarted and brought a fresh taskbar: hide it again once it's settled.
             SetTimer(hwnd, TIMER_TASKBAR, 500, None);
@@ -903,7 +906,7 @@ fn sync_configured_docks(cfg: &config::Config) {
         docks.retain_mut(|dock| {
             let keep = wanted.contains(&dock.hmon);
             if !keep {
-                dock.reservation.release(dock.hwnd);
+                dock.reservation.release();
                 dock::forget_icon_spots(dock.hwnd);
                 unsafe {
                     crate::widgets::forget_dock(dock.hwnd.0 as isize);

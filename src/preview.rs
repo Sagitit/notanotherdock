@@ -260,7 +260,7 @@ impl Preview {
 
         // The popup spans the display's width so the panel can glide along it.
         let (win_x, win_w) = (screen.left, screen.right - screen.left);
-        let win_y = (bottom - h).round() as i32;
+        let win_y = ((bottom - h).round() as i32).max(screen.top+(8.*s) as i32);
         let x = crate::gfx::fit(anchor_x - w / 2.0, screen.left as f32 + 8.0 * s, screen.right as f32 - w - 8.0 * s) - win_x as f32;
         let x = x.round();
 

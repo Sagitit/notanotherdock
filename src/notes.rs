@@ -34,6 +34,22 @@ static RESULT: Mutex<Option<Option<Vec<Note>>>> = Mutex::new(None);
 /// How many notifications are in the notification centre, as last read (for the dot on the
 /// dock's clock).
 static COUNT: AtomicUsize = AtomicUsize::new(0);
+// Only identities and toast IDs are needed for dock indicators.
+static ALERTS: Mutex<Vec<(String,u32)>> = Mutex::new(Vec::new());
+
+pub fn alerts() -> Vec<(String,u32)> {
+    ALERTS.lock().map(|v|v.clone()).unwrap_or_default()
+}
+
+fn update_alerts(mut next: Vec<(String,u32)>) {
+    next.sort_unstable();
+    if let Ok(mut old) = ALERTS.lock() && *old != next {
+        *old = next;
+        drop(old);
+        crate::refresh_soon();
+    }
+}
+
 static COUNTING: AtomicBool = AtomicBool::new(false);
 
 /// How many notifications there are, as last read.
@@ -72,9 +88,20 @@ pub fn recount() {
                     }
                     let l = listener.as_ref().expect("just set");
                     if l.GetAccessStatus()? != UserNotificationListenerAccessStatus::Allowed {
+                        update_alerts(Vec::new());
                         return Ok(0);
                     }
-                    Ok(l.GetNotificationsAsync(NotificationKinds::Toast)?.get()?.Size()? as usize)
+                    let items = l.GetNotificationsAsync(NotificationKinds::Toast)?.get()?;
+                    let total = items.Size()? as usize;
+                    let mut next = Vec::new();
+                    for toast in items {
+                        if let (Ok(app),Ok(id)) = (toast.AppInfo().and_then(|i|i.AppUserModelId()), toast.Id()) {
+                            let app = app.to_string().to_lowercase();
+                            if !app.is_empty() { next.push((app,id)); }
+                        }
+                    }
+                    update_alerts(next);
+                    Ok(total)
                 })();
                 if let Ok(n) = n {
                     COUNT.store(n, Ordering::Relaxed);

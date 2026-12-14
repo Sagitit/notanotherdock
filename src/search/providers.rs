@@ -31,6 +31,24 @@ pub(super) fn apps() -> Result<Vec<Item>> {
             }
         }
     }
+    // The AppsFolder catalog omits many built-in management consoles.
+    for (name, file, aliases) in [
+        ("Disk Management", "diskmgmt.msc", "partitions|disks|create and format hard disk partitions"),
+        ("Computer Management", "compmgmt.msc", "administration"),
+        ("Device Manager", "devmgmt.msc", "drivers|devices"),
+        ("Event Viewer", "eventvwr.msc", "logs"),
+        ("Services", "services.msc", "windows services"),
+        ("Task Scheduler", "taskschd.msc", "scheduled tasks"),
+        ("Local Group Policy Editor", "gpedit.msc", "group policy"),
+        ("System Configuration", "msconfig.exe", "msconfig"),
+        ("System Information", "msinfo32.exe", "msinfo32"),
+        ("Disk Cleanup", "cleanmgr.exe", "cleanmgr"),
+    ] {
+        let path = crate::apps::system_program(file);
+        if std::path::Path::new(&path).is_file() && !out.iter().any(|i| i.name.eq_ignore_ascii_case(name)) {
+            out.push(Item::new(name, &path, "Tool", &format!("{file}|{aliases}")));
+        }
+    }
     out.sort_by_cached_key(|i| i.name.to_lowercase());
     Ok(out)
 }
@@ -107,7 +125,7 @@ pub(super) fn files(sql: &str) -> Result<Vec<Item>> {
 }
 
 pub(super) fn settings() -> Vec<Item> {
-    vec![
+    let mut list = vec![
         Item::new(
             "Display settings",
             "ms-settings:display",
@@ -168,7 +186,18 @@ pub(super) fn settings() -> Vec<Item> {
         Item::new("Sign-in options", "ms-settings:signinoptions", "Setting", "windows hello|pin|password"),
         Item::new("Game Mode", "ms-settings:gaming-gamemode", "Setting", "gaming"),
         Item::new("Troubleshoot", "ms-settings:troubleshoot", "Setting", "troubleshooter"),
-    ]
+    ];
+    for action in crate::power::Action::ALL {
+        let aliases = match action {
+            crate::power::Action::ShutDown => "shutdown|power off|turn off",
+            crate::power::Action::Restart => "reboot",
+            crate::power::Action::SignOut => "log off|logout|signout",
+            crate::power::Action::Lock => "lock pc",
+            crate::power::Action::Sleep => "suspend",
+        };
+        list.push(Item::new(action.label(), &format!("power:{}",action.id()), "Power", aliases));
+    }
+    list
 }
 static CATALOG: std::sync::Mutex<Option<(std::time::Instant, Vec<Item>)>> = std::sync::Mutex::new(None);
 pub(super) fn cached() -> Option<(Vec<Item>, bool)> {

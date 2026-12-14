@@ -25,6 +25,7 @@ pub struct MusicWidget {
     bar: Option<[f32; 4]>,
     /// The fill's colour (white, or black on light glass).
     fill_ink: bool,
+    last_progress: Option<(Option<std::time::Instant>,bool,f64,f64)>,
     /// Where in the song the bar is being dragged to (0 to 1), while it is.
     seeking: Option<f32>,
     volume_bar: Option<[f32; 4]>,
@@ -63,14 +64,16 @@ impl MusicWidget {
         let hovered = ctx.hover.filter(|&i| self.accepts_point(i, ctx.h * 0.5, ctx.h, ctx.s));
         let Some((i, z)) = hovered.and_then(|i| self.zones.get(i).map(|z| (i, z))) else {
             if self.lit.take().is_some() {
-                fill.SetImplicitAnimations(None::<&ImplicitAnimationCollection>)?;
+                let animations = ctx.gfx.implicit_animations(if ctx.animate() {120} else {0})?;
+                fill.SetImplicitAnimations(&animations)?;
+                fill.SetScale(v3(1.,1.,1.))?;
                 fill.SetOpacity(0.)?;
             }
             return Ok(());
         };
         let s = ctx.s;
         let bounds = if i == 0 {
-            let end = if self.zones.len() == 1 { z[1] + 8. * s } else { z[1] + 2. * s };
+            let end = if self.zones.len() == 1 { z[1] + 8. * s } else { z[1] + 4. * s };
             let (gap, radius) = super::paint::hover_shape(ctx.radius, s, ctx.h, end);
             [gap, gap, (end - gap * 2.).max(1.), ctx.h - gap * 2., radius]
         } else {
@@ -83,7 +86,10 @@ impl MusicWidget {
         let [x, y, width, height, radius] = bounds;
         let glide = self.lit.is_some_and(|(prev, _, _)| prev != i)
             && ctx.cfg.hover_glide && ctx.animate();
-        let animations = ctx.gfx.implicit_animations(if glide { ctx.cfg.dock_ms().clamp(100, 210) } else { 0 })?;
+        let animations = ctx.gfx.implicit_animations(if glide { ctx.cfg.dock_ms().clamp(125, 210) } else if ctx.animate() {130} else {0})?;
+        if !glide {
+            for prop in ["Offset","Size","Scale"] { let _ = animations.Remove(&windows::core::HSTRING::from(prop)); }
+        }
         fill.SetImplicitAnimations(&animations)?;
         let cached = &mut self.masks[usize::from(i != 0)];
         if cached.as_ref().is_none_or(|(r, light, _)| *r != radius || *light != ctx.light) {
@@ -97,6 +103,15 @@ impl MusicWidget {
         fill.SetSize(v2(width, height))?;
         fill.SetOffset(v3(x, y, 0.))?;
         fill.SetOpacity(if pressed { 0.55 } else { 1. })?;
+        if i==0 && ctx.animate() && self.lit.is_some_and(|(id,down,_)| id==0 && down!=pressed) {
+            fill.SetCenterPoint(v3(width*0.5,height*0.5,0.))?;
+            let pulse=ctx.c.CreateVector3KeyFrameAnimation()?;
+            pulse.InsertExpressionKeyFrame(0.,&HSTRING::from("this.StartingValue"))?;
+            if !pressed { pulse.InsertKeyFrame(0.52,v3(1.025,1.045,1.))?; }
+            pulse.InsertKeyFrame(1.,if pressed {v3(0.97,0.93,1.)} else {v3(1.,1.,1.)})?;
+            pulse.SetDuration(crate::gfx::ms(if pressed {95} else {235}))?;
+            fill.StartAnimation(&HSTRING::from("Scale"),&pulse)?;
+        }
         self.lit = Some((i, pressed, bounds));
         Ok(())
     }
@@ -152,12 +167,15 @@ impl MusicWidget {
 
     /// Puts the bar's fill where the song is and, while it plays, lets the compositor move it
     /// along to the end by itself (nothing to do here every second).
-    fn progress(&self) {
+    fn progress(&mut self) {
         if self.seeking.is_some() || self.bar.is_none() {
             return;
         }
         let (Some(c), Some(fill)) = (&self.c, &self.fill) else { return };
         let Some((at, left)) = self.now.progress() else { return };
+        let stamp=(self.now.at,self.now.playing,self.now.position,self.now.length);
+        if self.last_progress == Some(stamp) { return; }
+        self.last_progress=Some(stamp);
         let playing = self.now.playing && left > 0.05;
         let blend = if crate::motion::reduced() { 0. } else { 0.16_f32.min(left * 0.5) };
         if blend <= 0. && !playing {
@@ -192,6 +210,7 @@ impl MusicWidget {
         if self.bar == bar && self.fill_ink == ink {
             return Ok(());
         }
+        self.last_progress=None;
         self.bar = bar;
         self.fill_ink = ink;
         let (Some(bar_box), Some(fill)) = (&self.bar_box, &self.fill) else {
@@ -270,6 +289,7 @@ impl Widget for MusicWidget {
         // Without the extras ("- Remastered 2009", "(feat. …)"); the tip has it in full.
         let title = super::names::tidy(&n.title);
         let look = crate::gfx::MusicLook {
+            edge: ctx.cfg.dock_edge,
             title: &title,
             artist: &n.artist,
             playing: n.playing,
@@ -280,7 +300,7 @@ impl Widget for MusicWidget {
             volume,
             enabled: [n.can_prev, n.can_toggle, n.can_next],
             bar: self.shows_bar(ctx.cfg),
-            width: ctx.width,
+            width: if ctx.cfg.dock_edge.side() { Some(ctx.h * if ctx.cfg.now_playing_controls {3.6} else {2.2}) } else {ctx.width},
             ink: ctx.light,
         };
         let place = ctx.gfx.draw_music(surface, &look, ctx.h, ctx.s)?;
@@ -431,7 +451,8 @@ fn hidden_music_hover() {
         music.now.artist = "Chevelle".into();
         music.now.can_toggle = true;
         music.now.can_next = true;
-        let cfg = Config { now_playing_controls: true, now_playing_art: true, ..Default::default() };
+        music.now.length=180.;
+        let cfg = Config { now_playing_controls: true, now_playing_bar:true, now_playing_art: true, ..Default::default() };
         let sprite = c.CreateSpriteVisual().unwrap();
         music.attach(c, &sprite).unwrap();
         let surface = gfx.new_surface(1., 1.).unwrap();
@@ -449,7 +470,11 @@ fn hidden_music_hover() {
                 music.sync_hover(&ctx).unwrap();
                 let (id, _, [x, _, w, _, r]) = music.lit.unwrap();
                 assert_eq!(id, i);
-                if i == 0 { assert_eq!(r, ctx.radius - (5.*s).round()); }
+                if i == 0 {
+                    assert_eq!(r, ctx.radius - (5.*s).round());
+                    let bar = music.bar.unwrap();
+                    assert!(bar[2] < x+w-6.*s && bar[3] < ctx.h-8.*s);
+                }
                 centers.push(x + w * 0.5);
                 assert_eq!(music.key(&ctx), key);
             }

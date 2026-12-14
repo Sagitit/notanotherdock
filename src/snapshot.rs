@@ -543,6 +543,7 @@ impl CaptureQueue {
 /// PrintWindow can wait for the target's UI thread. Keep at most one worker per target
 /// and bound the total so a stalled window can't block Not Another Dock's own UI or spawn workers indefinitely.
 pub fn capture_soon(hwnd: HWND, notify: HWND, msg: u32, purpose: Purpose) {
+    if crate::apps::is_dock_settings(hwnd) { return; }
     let pid = owner_pid(hwnd);
     // A window that has stopped responding would only tie up a worker.
     if pid == 0 || unsafe { IsIconic(hwnd).as_bool() || IsHungAppWindow(hwnd).as_bool() } {
@@ -601,6 +602,9 @@ fn keep_ready(hwnd: HWND, pid: u32, snap: Option<Snap>, seed: bool) -> bool {
 ///
 /// No preview seed is queued: the minimize right after saves this picture at full size.
 pub fn capture_before_minimize(hwnd: HWND, notify: HWND, msg: u32, wait: Duration) -> bool {
+    if crate::apps::is_dock_settings(hwnd) {
+        return keep_ready(hwnd,owner_pid(hwnd),crate::settings::snapshot(hwnd),false);
+    }
     let now = Instant::now();
     // Only a picture taken from now on counts: the window may have changed since the last one.
     let asked = now;

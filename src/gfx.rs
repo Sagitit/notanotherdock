@@ -139,6 +139,19 @@ pub fn fit<T: PartialOrd>(v: T, lo: T, hi: T) -> T {
 }
 
 impl Gfx {
+    pub fn orient_dock(&self, matrix: windows::Foundation::Numerics::Matrix4x4) -> Result<()> {
+        // Keep the auto-hide and drift animations in dock coordinates.
+        let parent = if let Ok(parent) = self.root.Parent() {
+            parent
+        } else {
+            let frame = self.compositor.CreateContainerVisual()?;
+            frame.SetRelativeSizeAdjustment(v2(1.,1.))?;
+            self._target.SetRoot(&frame)?;
+            frame.Children()?.InsertAtTop(&self.root)?;
+            frame
+        };
+        parent.SetTransformMatrix(matrix)
+    }
     pub fn new_icon_context(&self) -> Result<ID2D1DeviceContext> {
         unsafe { self.engine.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE) }
     }
@@ -445,10 +458,7 @@ impl IconAppearance {
     pub fn from_config(cfg: &crate::config::Config) -> Self {
         Self {
             shape: IconShape::from_setting(&cfg.icon_shape),
-            background: match cfg.icon_background.trim() {
-                "" | "auto" => None,
-                c => Some(crate::config::parse_color(c, (44, 44, 46, 255))),
-            },
+            background: None,
             style: cfg.effective_icon_style(),
             tint: IconTint::from_setting(&cfg.icon_tint),
         }
@@ -494,7 +504,7 @@ impl IconAppearance {
     }
 }
 
-fn icon_bitmap_properties(bitmap_options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
+pub(crate) fn icon_bitmap_properties(bitmap_options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
     D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
         dpiX: 96.0, dpiY: 96.0, bitmapOptions: bitmap_options, colorContext: ManuallyDrop::new(None),
@@ -627,8 +637,10 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                 // from the icon: its own edge colour (full-square icons), else a soft tint of its
                 // colour (light, or dark for very light icons).
                 let base = if info.full_bleed || info.badge { info.edge } else { info.avg };
+                // A brand tile already supplies its own background.
+                let dark = if info.full_bleed || info.badge { luminance(info.edge) < 0.55 } else { dark };
                 let theme_tone = if dark { [0.065, 0.075, 0.095] } else { [0.98, 0.98, 0.99] };
-                let strength = if info.full_bleed || info.badge { 0.22 } else { 0.78 };
+                let strength = if info.full_bleed || info.badge { 0.0 } else { 0.78 };
                 let from_icon = mix(base, theme_tone, strength);
                 // Monochrome and Material You: their tile and ink in tones of one colour (the
                 // Windows accent colour, the app's own, or none: see `glyph_palette`).
@@ -790,6 +802,10 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                 });
                 let source: &[u8] = match (style, &glyph) {
                     (_, Some(g)) => &g.px,
+                    (IconStyle::Flat, _) if info.badge || info.full_bleed => {
+                        restyled = restyle_pixels(pixels, w, h, info, style, [bg[0], bg[1], bg[2]], dark);
+                        &restyled
+                    }
                     (IconStyle::Glass | IconStyle::GlassColor | IconStyle::Soft | IconStyle::Clay, _) => {
                         restyled = restyle_pixels(pixels, w, h, info, style, [bg[0], bg[1], bg[2]], dark);
                         &restyled
@@ -893,7 +909,6 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     // Only the glyph of a full-square icon is kept: the tile is its background now.
                     (IconStyle::Mono | IconStyle::Material | IconStyle::Glass | IconStyle::Soft, true, _) => centred(ts * 0.9),
                     (_, true, _) if user.is_some() => centred(ts * shape.content()),
-                    (IconStyle::Flat, true, _) => centred(ts * shape.content()),
                     (_, true, _) => fill_with_icon(&geom, l, t, ts)?,
                     (_, false, _) => centred(ts * shape.content()),
                 }
@@ -1051,6 +1066,7 @@ impl Gfx {
 
 /// What the status area at the dock's right end shows (tray icons, system icons, clock).
 pub struct StatusLook<'a> {
+    pub edge: crate::config::Edge,
     /// Show the "^" button for the icons in the overflow (it comes first).
     pub overflow: bool,
     /// The overflow is open (the arrow points down).
@@ -1086,6 +1102,7 @@ impl Gfx {
 
 /// What the now-playing island shows.
 pub struct MusicLook<'a> {
+    pub edge: crate::config::Edge,
     pub title: &'a str,
     pub artist: &'a str,
     pub playing: bool,
@@ -1128,7 +1145,7 @@ pub struct MusicPlace {
 
 impl Gfx {
     pub fn music_layout(&self, look: &MusicLook, h: f32, s: f32) -> MusicPlace {
-        let a = if look.show_art { (h - 18.0 * s).round().max(16.0 * s) } else { 0.0 };
+        let a = if look.show_art { (h - 22.0 * s).round().max(16.0 * s) } else { 0.0 };
         let art_top = ((h - a) / 2.0).round();
         let pad = 8.0 * s;
         let measure = |t: &str, size: f32, bold: bool| {
@@ -1167,7 +1184,7 @@ impl Gfx {
         let bar = (look.bar && text_w > 0.0).then(|| {
             let bh = (3.0 * s).round().max(2.0);
             let bottom = if a > 0.0 { art_top + a - 1.0 * s } else { (h / 2.0 + 18.0 * s).round() };
-            let right = song_right - 6.0 * s;
+            let right = song_right - 13.0 * s;
             [tx, (bottom - bh).round(), right, (bottom - bh).round() + bh]
         });
         // The text and the buttons sit in the middle of what's above the bar.
@@ -1215,6 +1232,7 @@ impl Gfx {
                 };
                 // The album art (or a note), with rounded corners and a faint edge.
                 let [al, at, a] = place.art;
+                ctx.SetTransform(&upright(look.edge,ox+al+a*0.5,oy+at+a*0.5,1.));
                 if a > 0.0 {
                     let r = D2D_RECT_F { left: ox + al, top: oy + at, right: ox + al + a, bottom: oy + at + a };
                     let round = D2D1_ROUNDED_RECT { rect: r, radiusX: 6.0 * s, radiusY: 6.0 * s };
@@ -1278,6 +1296,7 @@ impl Gfx {
                 // The song and the artist, one above the other.
                 if place.text[1] > place.text[0] {
                     let (left, right) = (ox + place.text[0], ox + place.text[1]);
+                    ctx.SetTransform(&upright(look.edge,(left+right)*0.5,mid,((h-18.*s)/(right-left)).min(1.)));
                     let title_f = format(w!("Segoe UI Variable Display"), 12.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
                     let artist_f = format(w!("Segoe UI Variable Text"), 11.5 * s, DWRITE_FONT_WEIGHT_NORMAL, false)?;
                     let both = !look.artist.is_empty();
@@ -1305,6 +1324,7 @@ impl Gfx {
                         let Some(z) = zones.get(i + 1) else { continue };
                         let ink = brush(if look.enabled[i] { 0.96 } else { 0.3 })?;
                         let cx = ox + (z[0] + z[1]) / 2.0;
+                        ctx.SetTransform(&upright(look.edge,cx,bmid,1.));
                         let shapes: Vec<ID2D1PathGeometry> = match i {
                             0 => vec![tri(cx, cx - 8.5 * s, bmid, 5.8 * s)?, tri(cx + 8.5 * s, cx, bmid, 5.8 * s)?],
                             2 => vec![tri(cx - 8.5 * s, cx, bmid, 5.8 * s)?, tri(cx, cx + 8.5 * s, bmid, 5.8 * s)?],
@@ -1322,6 +1342,7 @@ impl Gfx {
                         }
                     }
                 }
+                ctx.SetTransform(&Matrix3x2::identity());
                 if let (Some(b), Some(level)) = (place.volume_bar, look.volume) {
                     let r = (b[3]-b[1])*0.5;
                     let rect = D2D_RECT_F { left:ox+b[0], top:oy+b[1], right:ox+b[2], bottom:oy+b[3] };
@@ -1424,6 +1445,7 @@ impl Gfx {
                 if look.overflow {
                     let chevron = centred(w!("Segoe Fluent Icons"), 12.0 * s)?;
                     let z = zones[0];
+                    ctx.SetTransform(&upright(look.edge,ox+(z[0]+z[1])*0.5,oy+h*0.5,1.));
                     let g: Vec<u16> = (if look.overflow_open { "\u{E70D}" } else { "\u{E70E}" }).encode_utf16().collect();
                     ctx.DrawText(&g, &chevron, &D2D_RECT_F { left: ox + z[0], top: oy, right: ox + z[1], bottom: oy + h }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
@@ -1473,12 +1495,14 @@ impl Gfx {
                 let sz = zones[first + look.tray.len()];
                 for (k, g) in look.glyphs.iter().enumerate() {
                     let l = sz[0] + SYS_PAD * s + SYS_SLOT * s * k as f32;
+                    ctx.SetTransform(&upright(look.edge,ox+l+SYS_SLOT*s*0.5,oy+h*0.5,1.));
                     let wide: Vec<u16> = g.encode_utf16().collect();
                     ctx.DrawText(&wide, &glyphs, &D2D_RECT_F { left: ox + l, top: oy, right: ox + l + SYS_SLOT * s, bottom: oy + h }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 // Clock: time over date, like the taskbar's.
                 let text = centred(w!("Segoe UI Variable Text"), 12.5 * s)?;
                 let cz = zones[first + look.tray.len() + 1];
+                ctx.SetTransform(&upright(look.edge,ox+(cz[0]+cz[1])*0.5,oy+h*0.5,((h-6.*s)/(cz[1]-cz[0])).min(1.)));
                 let line = 17.0 * s;
                 for (k, t) in [look.time, look.date].iter().enumerate() {
                     let top = h / 2.0 - line + k as f32 * line;
@@ -1574,7 +1598,7 @@ pub enum IconShape {
 
 impl IconShape {
     /// Every shape: what the settings file calls it, and what the menus call it.
-    pub const ALL: [(IconShape, &'static str, &'static str); 8] = [
+    pub const ALL: [(IconShape, &'static str, &'static str); 7] = [
         (IconShape::Squircle, "squircle", "Squircle"),
         (IconShape::Rounded, "rounded", "Rounded square"),
         (IconShape::Square, "square", "Square"),
@@ -1582,7 +1606,6 @@ impl IconShape {
         (IconShape::Hexagon, "hexagon", "Hexagon"),
         (IconShape::Teardrop, "teardrop", "Teardrop"),
         (IconShape::Leaf, "leaf", "Leaf"),
-        (IconShape::Original, "original", "Original icons"),
     ];
 
     pub fn from_setting(s: &str) -> IconShape {
@@ -1807,6 +1830,15 @@ fn squircle(factory: &ID2D1Factory, l: f32, t: f32, size: f32) -> Result<ID2D1Pa
 
 /// The outline of the polygon-based shapes (rounded square, square, hexagon, teardrop, leaf) in
 /// the square at (`l`, `t`) of side `size`.
+// The dock lays out along X. Undo the monitor-edge transform independently
+// around each control so labels remain upright and their centers stay clickable.
+pub fn upright(edge: crate::config::Edge, x:f32, y:f32, scale:f32) -> Matrix3x2 {
+    use crate::config::Edge;
+    if edge == Edge::Bottom { return Matrix3x2::identity(); }
+    let b = if edge==Edge::Left { -scale } else {scale};
+    Matrix3x2 { M11:0., M12:b, M21:scale, M22:0., M31:x-scale*y, M32:y-b*x }
+}
+
 fn shape_outline(factory: &ID2D1Factory, shape: IconShape, l: f32, t: f32, size: f32) -> Result<ID2D1PathGeometry> {
     let (r, b) = (l + size, t + size);
     let square = |radii: [f32; 4]| -> Vec<((f32, f32), f32)> {
@@ -2484,22 +2516,21 @@ pub enum IconStyle {
 
 impl IconStyle {
     /// Every style: (style, its setting, the name shown).
-    pub const ALL: [(IconStyle, &'static str, &'static str); 8] = [
-        (IconStyle::Flat, "flat", "Flat"),
-        (IconStyle::Glass, "glass", "Liquid glass (clear)"),
-        (IconStyle::GlassColor, "glass-color", "Liquid glass (colour)"),
-        (IconStyle::Soft, "soft", "Soft 3D (neumorphism)"),
-        (IconStyle::Clay, "clay", "Soft 3D (clay)"),
-        (IconStyle::Mono, "mono", "Monochrome glyphs"),
+    pub const ALL: [(IconStyle, &'static str, &'static str); 7] = [
+        (IconStyle::Flat, "flat", "Filled"),
+        (IconStyle::Glass, "glass", "Clear"),
+        (IconStyle::GlassColor, "glass-color", "Glass"),
+        (IconStyle::Clay, "clay", "Clay"),
+        (IconStyle::Mono, "mono", "Mono"),
         (IconStyle::Material, "material", "Material You"),
-        (IconStyle::Freeform, "freeform", "Freeform (each app's own shape)"),
+        (IconStyle::Freeform, "freeform", "Freeform"),
     ];
 
     pub fn from_setting(s: &str) -> IconStyle {
         match s.trim().to_lowercase().as_str() {
             "glass" | "liquid" | "liquid glass" | "glassmorphism" | "glass-clear" | "clear glass" => IconStyle::Glass,
             "glass-color" | "glass-colour" | "glass color" | "glass colour" | "colour glass" | "color glass" => IconStyle::GlassColor,
-            "soft" | "neumorphism" | "neumorphic" | "soft 3d" => IconStyle::Soft,
+            "soft" | "neumorphism" | "neumorphic" | "soft 3d" => IconStyle::GlassColor,
             "clay" | "claymorphism" | "soft 3d clay" | "puffy" | "inflated" => IconStyle::Clay,
             "mono" | "monochrome" | "glyph" | "glyphs" => IconStyle::Mono,
             "material" | "material you" | "android" => IconStyle::Material,
@@ -2541,7 +2572,23 @@ fn restyle_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, style: IconStyle, 
         } else {
             edge
         };
-        mask[i] = if cut { a * ((luminance(c) - back).abs() * 3.5).clamp(0.0, 1.0) } else { a };
+        mask[i] = if style == IconStyle::Flat && cut {
+            let t = (((i/w) as f32-by0)/(by1-by0).max(1.)).clamp(0.,1.);
+            let distance = (0..3).map(|k| {
+                let edge = info.badge_top[k]*(1.-t)+info.badge_bottom[k]*t;
+                (c[k]-edge).abs()
+            }).fold(0_f32,f32::max);
+            a * ((distance-0.035)*6.).clamp(0.,1.)
+        } else if cut { a * ((luminance(c) - back).abs() * 3.5).clamp(0.0, 1.0) } else { a };
+    }
+    if style == IconStyle::Flat {
+        // Carry only the mark across the tile, without a second circular plate.
+        let mut out = px.to_vec();
+        for (pixel, (a,k)) in out.chunks_exact_mut(4).zip(alpha.iter().zip(mask.iter())) {
+            let opacity = k / a.max(0.001);
+            for c in pixel { *c = (*c as f32 * opacity).round() as u8; }
+        }
+        return out;
     }
     // Softness in proportion to the visible icon.
     let size = (bx1 - bx0).max(by1 - by0).max(8.0);
@@ -2888,8 +2935,8 @@ mod tests {
         assert_eq!(IconStyle::from_setting("glass"), IconStyle::Glass);
         assert_eq!(IconStyle::from_setting("glass-color"), IconStyle::GlassColor);
         assert_eq!(IconStyle::from_setting("Glass Colour"), IconStyle::GlassColor);
-        assert!(IconStyle::ALL.contains(&(IconStyle::Glass, "glass", "Liquid glass (clear)")));
-        assert!(IconStyle::ALL.contains(&(IconStyle::GlassColor, "glass-color", "Liquid glass (colour)")));
+        assert!(IconStyle::ALL.contains(&(IconStyle::Glass, "glass", "Clear")));
+        assert!(IconStyle::ALL.contains(&(IconStyle::GlassColor, "glass-color", "Glass")));
     }
 
     #[test]
@@ -2969,7 +3016,7 @@ mod clay_tests {
     #[test]
     fn clay_glyph_is_puffy_and_keeps_colour() {
         assert_eq!(IconStyle::from_setting("clay"), IconStyle::Clay);
-        assert_eq!(IconStyle::from_setting("soft"), IconStyle::Soft);
+        assert_eq!(IconStyle::from_setting("soft"), IconStyle::GlassColor);
         let px = plus([200, 60, 60]);
         let info = analyze(&px, 64, 64).unwrap();
         let out = restyle_pixels(&px, 64, 64, &info, IconStyle::Clay, [0.0; 3], true);

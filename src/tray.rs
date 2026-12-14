@@ -201,7 +201,7 @@ fn load_order() {
 
 /// Moves an icon to where it was dropped: before the first icon next to the clock whose middle
 /// is right of `screen_x` (the icons' spots are the ones the dock last drew).
-pub fn move_to(key: &str, screen_x: i32) {
+pub fn move_to(key: &str, coordinate: i32, vertical: bool) {
     let shown = visible();
     let Some(moving) = ICONS.with(|i| i.borrow().iter().find(|t| t.key == key).map(stable_id)) else { return };
     let spots = SPOTS.with(|s| s.borrow().clone());
@@ -211,7 +211,7 @@ pub fn move_to(key: &str, screen_x: i32) {
     let before = shown
         .iter()
         .filter(|t| t.promoted && t.key != key)
-        .find(|t| spots.get(&t.key).is_some_and(|r| screen_x < (r.left + r.right) / 2))
+        .find(|t| spots.get(&t.key).is_some_and(|r| coordinate < if vertical { (r.top+r.bottom)/2 } else { (r.left+r.right)/2 }))
         .and_then(|t| ids.get(&t.key));
     let at = match before {
         Some(id) => order.iter().position(|o| o == id).unwrap_or(order.len()),
@@ -622,7 +622,8 @@ fn announce() {
         let mut class = [0u16; 32];
         let n = unsafe { GetClassNameW(hwnd, &mut class) }.max(0) as usize;
         let class = String::from_utf16_lossy(&class[..n]);
-        if class != "Shell_TrayWnd" && class != "Shell_SecondaryTrayWnd" {
+        // Our own refresh is not an Explorer restart. Do not invalidate our appbars.
+        if class != "Shell_TrayWnd" && class != "Shell_SecondaryTrayWnd" && class != "HarborDockController" {
             unsafe {
                 let _ = PostMessageW(hwnd, msg.0 as u32, WPARAM(0), LPARAM(0));
             }
@@ -641,6 +642,21 @@ fn bring_to_front(hwnd: HWND) {
         if FindWindowW(w!("Shell_TrayWnd"), None).ok() != Some(hwnd) {
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
+    }
+}
+
+/// Our notification host normally comes first. Shell appbar calls made by
+/// this same UI thread must reach Explorer directly, without a forwarded
+/// synchronous round trip back through our own window.
+pub fn appbar_message(op: u32, data: &mut windows::Win32::UI::Shell::APPBARDATA) -> usize {
+    let host = HWND(HOST.with(|h| h.get()) as *mut _);
+    unsafe {
+        if !host.is_invalid() {
+            let _ = SetWindowPos(host, HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        }
+        let result = windows::Win32::UI::Shell::SHAppBarMessage(op,data);
+        if !host.is_invalid() { bring_to_front(host); }
+        result
     }
 }
 

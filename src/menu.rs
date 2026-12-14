@@ -79,6 +79,7 @@ pub enum Place {
     Above { centre_x: i32, bottom: i32 },
     /// Next to a control (screen pixels), at least `min_w` DIPs wide.
     Dropdown { anchor: RECT, min_w: f32 },
+    Side { anchor: RECT, left: bool },
 }
 
 /// What to put after an item's text.
@@ -477,7 +478,7 @@ fn default_origin(place: Place, s: f32) -> RECT {
             let top = bottom + (18.0 * s) as i32;
             RECT { left: centre_x - half, top, right: centre_x + half, bottom: top + 2 * half }
         }
-        Place::Dropdown { anchor, .. } => anchor,
+        Place::Side { anchor, .. } | Place::Dropdown { anchor, .. } => anchor,
     }
 }
 
@@ -511,7 +512,18 @@ pub fn is_open() -> bool {
 /// `owner` is the dock's window (for its DPI).
 pub fn run(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, centre_x: i32, dock_top: i32) -> Option<usize> {
     let s = unsafe { GetDpiForWindow(owner) }.max(96) as f32 / 96.0;
-    run_with(engine, owner, entries, Place::Above { centre_x, bottom: dock_top - (10.0 * s) as i32 }, &mut |_| Reply::Pass)
+    let mut mi=MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32,..Default::default() };
+    let mut at=POINT::default();
+    unsafe {
+        let _=GetCursorPos(&mut at);
+        let _=GetMonitorInfoW(MonitorFromPoint(at,MONITOR_DEFAULTTONEAREST),&mut mi);
+    }
+    let place = if dock_top == mi.rcMonitor.bottom && (at.x-centre_x).abs() < (64.*s) as i32 {
+        let half=(40.*s) as i32;
+        Place::Side { anchor:RECT{left:centre_x-half,right:centre_x+half,top:at.y-8,bottom:at.y+8},
+            left:centre_x<(mi.rcMonitor.left+mi.rcMonitor.right)/2 }
+    } else {Place::Above { centre_x, bottom: dock_top - (10.0 * s) as i32 }};
+    run_with(engine, owner, entries, place, &mut |_| Reply::Pass)
 }
 
 /// Shows a menu beside a box, leaving the box available to dismiss it.
@@ -883,7 +895,7 @@ impl Menu {
         }
         self.rows = rows;
         let min_w = match self.place {
-            Place::Above { .. } => MIN_W,
+            Place::Above { .. } | Place::Side { .. } => MIN_W,
             Place::Dropdown { min_w, .. } => min_w.max(120.0),
         };
         let w = (INSET * 2.0 + self.lead() + widest + TRAIL_W).max(min_w).min(MAX_W.max(min_w));
@@ -898,7 +910,7 @@ impl Menu {
             let s = self.s;
             let anchor = match self.place {
                 Place::Above { centre_x, bottom } => POINT { x: centre_x, y: bottom },
-                Place::Dropdown { anchor, .. } => POINT { x: anchor.left + (anchor.right - anchor.left) / 2, y: anchor.top + (anchor.bottom - anchor.top) / 2 },
+                Place::Side { anchor, .. } | Place::Dropdown { anchor, .. } => POINT { x: anchor.left + (anchor.right - anchor.left) / 2, y: anchor.top + (anchor.bottom - anchor.top) / 2 },
             };
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             if !GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
@@ -916,6 +928,12 @@ impl Menu {
                     let bottom = crate::gfx::fit(bottom, top_edge + 1, bottom_edge);
                     let height = desired.min(bottom - top_edge);
                     (centre_x - pw / 2, bottom - height, height, false)
+                }
+                Place::Side { anchor, left } => {
+                    let height = desired.min(bottom_edge - top_edge);
+                    let y = ((anchor.top+anchor.bottom-height)/2).clamp(top_edge,bottom_edge-height);
+                    let x = if left {anchor.right + margin} else {anchor.left - margin - pw};
+                    (x, y, height, false)
                 }
                 Place::Dropdown { anchor, .. } => {
                     let Some((y, height, below)) = dropdown_vertical(anchor, top_edge, bottom_edge, (4.0 * s).round() as i32, desired) else {
