@@ -328,6 +328,7 @@ struct Settings {
     fonts: Option<Fonts>,
     cfg: Config,
     saved_cfg: Config,
+    revision: String,
     startup: bool,
     displays: Vec<String>,
     page: usize,
@@ -464,7 +465,7 @@ pub fn config_changed() {
         if s.dragging.is_some() || s.save_pending {
             return;
         }
-        s.cfg = Config::load().0;
+        (s.cfg, s.revision) = Config::load();
         s.saved_cfg = s.cfg.clone();
         (s.dark, s.accent) = settings_theme(&s.cfg);
         apply_window_theme(s.hwnd, s.dark);
@@ -537,7 +538,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
         let _ = sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0));
         gfx.root.Children().ok()?.InsertAtTop(&sprite).ok()?;
         let dwrite = gfx.dwrite();
-        let cfg = Config::load().0;
+        let (cfg, revision) = Config::load();
         Some(Settings {
             hwnd,
             gfx,
@@ -549,6 +550,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             _sprite: sprite,
             dwrite,
             fonts: None,
+            revision,
             saved_cfg: cfg.clone(),
             cfg,
             startup: crate::dock::startup_enabled(),
@@ -636,6 +638,7 @@ impl View<'_> {
             "show_running_apps" => c.show_running_apps,
             "drag_to_pin" => c.drag_to_pin,
             "recycle_bin" => c.recycle_bin,
+            "memory_only_previews" => c.memory_only_previews,
             "window_previews" => c.window_previews,
             "end_task" => c.end_task,
             "startup" => self.startup,
@@ -972,6 +975,7 @@ impl View<'_> {
                         row("drag_to_pin", "\u{E718}", "Drag to pin", "Drop a file, shortcut or app from Explorer, the desktop or Start onto the dock to keep it there", Toggle),
                         row("recycle_bin", "\u{E74D}", "Recycle Bin", "At the end of the dock. Drop files on it to recycle them; right-click to empty it", Toggle),
                         row("window_previews", "\u{E890}", "Window previews", "Rest the mouse on an open app to see each of its windows", Toggle),
+                        row("memory_only_previews", "\u{E72E}", "Keep previews in memory only", "Clear saved window images. Minimized previews may be missing after a restart.", Toggle),
                         row("preview_title_size", "\u{E8D2}", "Preview title size", "How big window names are over the previews", Slider { min: 9.0, max: 20.0, step: 1.0, unit: " pt", decimals: 0 }),
                         row("preview_title_bold", "\u{E8DD}", "Bold preview titles", "Window names over the previews in bold", Toggle),
                         row("end_task", "\u{E733}", "End task", "In an open app's right-click menu: ends the app straight away, like the taskbar's", Toggle),
@@ -1340,6 +1344,7 @@ impl View<'_> {
                             let can_send = crate::diagnostics::delivery_available();
                             let report_status = match delivery {
                                 Delivery::Sending => "Sending the support log…",
+                                Delivery::Partial => "Part of the report was sent. Remaining events are queued for retry.",
                                 Delivery::Sent => "Last batch sent to the private GitHub inbox.",
                                 Delivery::Failed => "Delivery could not be confirmed. The dock will retry automatically.",
                                 Delivery::Idle => "Review the report before sharing it.",
@@ -1485,6 +1490,7 @@ impl Settings {
             "show_running_apps" => c.show_running_apps = v,
             "drag_to_pin" => c.drag_to_pin = v,
             "recycle_bin" => c.recycle_bin = v,
+            "memory_only_previews" => c.memory_only_previews = v,
             "window_previews" => c.window_previews = v,
             "end_task" => c.end_task = v,
             "status_area" => c.status_area = v,
@@ -1666,17 +1672,11 @@ impl Settings {
         self.last_save = Instant::now();
         // The first quick save of a drag: remember the file as it was, for the backup.
         if throttle && !self.unsynced {
-            self.committed = std::fs::read_to_string(crate::config::config_path()).ok();
+            self.committed = Some(self.revision.clone());
         }
-        let saved = if throttle {
-            self.cfg.save_quick()
-        } else if self.unsynced {
-            self.cfg.save_after_quick(self.committed.as_deref())
-        } else {
-            self.cfg.save()
-        };
-        match saved {
-            Ok(_) => {
+        match self.cfg.save_checked(&self.revision, !throttle, self.committed.as_deref()) {
+            Ok(revision) => {
+                self.revision = revision;
                 self.saved_cfg = self.cfg.clone();
                 self.unsynced = throttle;
                 if !throttle {
@@ -1684,7 +1684,10 @@ impl Settings {
                 }
             }
             Err(error) if !throttle && self.dragging.is_none() => {
-                self.cfg = self.saved_cfg.clone();
+                (self.cfg, self.revision) = Config::load();
+                self.saved_cfg = self.cfg.clone();
+                self.unsynced = false;
+                self.committed = None;
                 crate::config::report_save_error(self.hwnd, &error);
             }
             Err(_) => {}
@@ -1821,6 +1824,7 @@ impl Settings {
                 c.drag_to_pin = d.drag_to_pin;
                 c.recycle_bin = d.recycle_bin;
                 c.window_previews = d.window_previews;
+                c.memory_only_previews = d.memory_only_previews;
                 c.end_task = d.end_task;
                 c.preview_title_size = d.preview_title_size;
                 c.preview_title_bold = d.preview_title_bold;
@@ -1917,7 +1921,7 @@ impl Settings {
         let mut rc = RECT::default();
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut rc);
-            self.s = GetDpiForWindow(self.hwnd).max(96) as f32 / 96.0;
+            self.s = layout_scale(GetDpiForWindow(self.hwnd).max(96) as f32 / 96.0, rc.right, rc.bottom);
         }
         self.w = (rc.right - rc.left).max(1) as f32;
         self.h = (rc.bottom - rc.top).max(1) as f32;
@@ -3242,6 +3246,19 @@ fn run(hwnd: HWND, action: Action) {
     }
 }
 
+// Keep the sidebar, caption and widest control reachable on short work areas.
+fn layout_scale(dpi: f32, width: i32, height: i32) -> f32 {
+    dpi.min(width.max(1) as f32 / 760.).min(height.max(1) as f32 / 480.).max(0.1)
+}
+
+#[test]
+fn settings_fits_short_work_areas() {
+    for (w,h,dpi) in [(1366,688,2.), (1024,620,1.75), (1920,1040,1.5)] {
+        let scale = layout_scale(dpi,w,h);
+        assert!(scale <= dpi && 760.*scale <= w as f32+0.01 && 480.*scale <= h as f32+0.01);
+    }
+}
+
 fn xy(lp: LPARAM) -> (f32, f32) {
     ((lp.0 & 0xFFFF) as i16 as f32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32)
 }
@@ -3272,7 +3289,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if point.x < 0 || point.x >= client.right || point.y < 0 || point.y >= client.bottom {
                     return DefWindowProcW(hwnd, msg, wp, lp);
                 }
-                let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+                let scale = layout_scale(GetDpiForWindow(hwnd).max(96) as f32 / 96.0, client.right, client.bottom);
                 let x = point.x as f32 / scale;
                 let y = point.y as f32 / scale;
                 let right = client.right as f32 / scale;
@@ -3412,7 +3429,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_GETMINMAXINFO => {
                 let mmi = &mut *(lp.0 as *mut MINMAXINFO);
                 let s = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-                mmi.ptMinTrackSize = POINT { x: (760.0 * s) as i32, y: (480.0 * s) as i32 };
+                use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITORINFO};
+                let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let scale = if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+                    let r = mi.rcWork;
+                    layout_scale(s, r.right-r.left, r.bottom-r.top)
+                } else { s };
+                mmi.ptMinTrackSize = POINT { x: (760.0 * scale) as i32, y: (480.0 * scale) as i32 };
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
@@ -3439,7 +3462,7 @@ mod tests {
         "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
-        "window_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "native_tray_menus",
+        "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "native_tray_menus",
         "tip_delay_ms", "hide_taskbar", "tips", "magic_lamp", "lamp_style", "bounce_on_launch", "reduce_motion", "anim_speed", "animation_ms", "popup_speed", "lamp_speed",
         "preview_speed", "display", "only_this_display_apps", "qs_brightness", "qs_brightness_all", "qs_volume", "qs_mic", "qs_devices", "qs_battery", "qs_tips",
         "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "width:music", "weather",

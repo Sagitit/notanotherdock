@@ -4,6 +4,8 @@
 
 Not Another Dock stores its settings and pinned apps in your Windows user profile. The dock uses Windows APIs to display apps, window previews, and system controls. Not Another Dock does not transmit your pinned apps or window previews.
 
+Window previews and minimize animations can save local recovery images under %TEMP%\HarborDock\snaps. These images may show sensitive window contents. The cache counts minimized windows toward its 64 MiB limit. While running, the dock prunes images older than three days and removes closed-window images on refresh. Cleanup pauses when the dock exits. Turn on **Settings → Dock → Apps & previews → Keep previews in memory only** to clear cached window images and stop saving them. Minimized windows may then lack previews after a restart.
+
 The optional Claude Usage widget reads `%LOCALAPPDATA%\HarborDock\claude-usage.json`. The Claude Code status line helper you configure saves only the 5-hour and 7-day percentages, reset times, and the time the helper wrote the snapshot. Changed readings are written at most once every 15 seconds, and unchanged readings at most once every five minutes while Claude Code is active. A reading without a reset time expires after 15 minutes. The widget reads that file locally. Remove the helper from your Claude Code status line to stop writing the file, or delete the file to clear its contents.
 
 ## Network requests

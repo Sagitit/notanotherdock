@@ -110,9 +110,13 @@ struct Live {
 static LIVE: Mutex<Live> = Mutex::new(Live { wifi: None, bluetooth: None, network: String::new(), paired: Vec::new(), brightness: Vec::new(), internal: Vec::new() });
 static PANEL: AtomicIsize = AtomicIsize::new(0);
 /// Brightness waiting to be sent to the displays: which display, how bright.
-static BRIGHT_WANT: Mutex<Vec<(isize, f32, bool)>> = Mutex::new(Vec::new());
+static BRIGHT_WANT: Mutex<Vec<(isize, f32, bool, usize)>> = Mutex::new(Vec::new());
 static BRIGHT_BUSY: AtomicBool = AtomicBool::new(false);
 /// Counts the openings of Quick Settings: a slow reading from an earlier one is thrown away.
+static RADIO_SERIAL: Mutex<()> = Mutex::new(());
+static RADIO_REQUEST: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static BRIGHTNESS_REV: AtomicUsize = AtomicUsize::new(0);
+static BRIGHTNESS_WRITES: Mutex<Vec<(isize,usize)>> = Mutex::new(Vec::new());
 static OPENING: AtomicUsize = AtomicUsize::new(0);
 
 fn live() -> Live {
@@ -237,8 +241,36 @@ fn all_displays() -> Vec<isize> {
 
 /// Reads everything again on the helper thread, then redraws the panel. `displays`: the
 /// ones whose brightness to read.
+// A reading collected before a slider write must not undo that write.
+// Keep monitor order and the correct internal/external control method.
+fn merge_levels(previous: &Live, levels: &mut Vec<(isize,f32)>, internal: &mut Vec<isize>,
+    writes: &[(isize,usize)], revision: usize, shown: &[isize]) {
+    for &(screen,stamp) in writes {
+        if stamp <= revision || !shown.contains(&screen) { continue; }
+        levels.retain(|v| v.0 != screen);
+        internal.retain(|&v| v != screen);
+        if let Some(&value) = previous.brightness.iter().find(|v| v.0 == screen) {
+            levels.push(value);
+            if previous.internal.contains(&screen) { internal.push(screen); }
+        }
+    }
+    levels.sort_by_key(|v| shown.iter().position(|h| *h == v.0));
+}
+
+#[test]
+fn late_monitor_read_cannot_undo_slider_or_reorder_displays() {
+    let previous = Live { brightness: vec![(1,0.9),(2,0.6)], internal: vec![1], ..Default::default() };
+    let mut levels = vec![(1,0.1),(2,0.5)];
+    let mut internal = vec![];
+    merge_levels(&previous,&mut levels,&mut internal,&[(1,2),(2,1)],1,&[1,2]);
+    assert_eq!(levels,[(1,0.9),(2,0.5)]);
+    assert_eq!(internal,[1]);
+}
+
 fn refresh_async(displays: Vec<isize>, scope: BrightnessScope) {
-    let opening = OPENING.load(Ordering::Relaxed);
+    let opening = OPENING.load(Ordering::Acquire);
+    let radios = RADIO_REQUEST.each_ref().map(|r| r.load(Ordering::Acquire));
+    let revision = BRIGHTNESS_REV.load(Ordering::Acquire);
     let probe = diagnostics::begin_brightness(scope, displays.len());
     std::thread::spawn(move || {
         use windows::Win32::System::Com::*;
@@ -246,16 +278,20 @@ fn refresh_async(displays: Vec<isize>, scope: BrightnessScope) {
         let (wifi, bluetooth) = read_radios();
         let network = read_network();
         let paired = read_paired();
-        if let Ok(mut l) = LIVE.lock() {
-            l.wifi = wifi;
-            l.bluetooth = bluetooth;
-            l.network = network;
-            l.paired = paired;
+        if let Ok(mut l) = LIVE.lock() && OPENING.load(Ordering::Acquire) == opening {
+            if radios[0] & 1 == 0 && radios[0] == RADIO_REQUEST[0].load(Ordering::Acquire) {
+                l.wifi = wifi;
+                l.network = network;
+            }
+            if radios[1] & 1 == 0 && radios[1] == RADIO_REQUEST[1].load(Ordering::Acquire) {
+                l.bluetooth = bluetooth;
+                l.paired = paired;
+            }
         }
         tell_panel();
         // The monitors are slowest to answer (and only some can).
         let mut internal = Vec::new();
-        let brightness: Vec<(isize, f32)> = displays.into_iter().enumerate().filter_map(|(i, h)| {
+        let brightness: Vec<(isize, f32)> = displays.iter().copied().enumerate().filter_map(|(i, h)| {
             let display = i + 1;
             diagnostics::record_brightness(probe, BrightnessEvent::Reading(display));
             let result = read_brightness(h);
@@ -271,6 +307,10 @@ fn refresh_async(displays: Vec<isize>, scope: BrightnessScope) {
         let sliders = brightness.len();
         // Only for the opening that asked (the settings, or the screens, may differ now).
         let applied = if let Ok(mut l) = LIVE.lock() && OPENING.load(Ordering::Relaxed) == opening {
+            let mut brightness = brightness;
+            if let Ok(writes) = BRIGHTNESS_WRITES.lock() {
+                merge_levels(&l,&mut brightness,&mut internal,&writes,revision,&displays);
+            }
             l.internal = internal;
             l.brightness = brightness;
             true
@@ -285,12 +325,18 @@ fn refresh_async(displays: Vec<isize>, scope: BrightnessScope) {
 
 /// Turns Wi-Fi (`wifi`) or Bluetooth on or off.
 fn switch_radio(wifi: bool, on: bool) {
+    let index = usize::from(!wifi);
+    // Odd revisions are pending. A new click supersedes any pending write.
+    let next = |v: usize| v.wrapping_add(2) | 1;
+    let request = next(RADIO_REQUEST[index].try_update(Ordering::AcqRel, Ordering::Acquire, |v| Some(next(v))).unwrap());
     let activity = diagnostics::begin_activity(if wifi { Operation::Wifi } else { Operation::Bluetooth });
     if let Ok(mut l) = LIVE.lock() {
         // Show it switched straight away; the real state follows.
         if wifi { l.wifi = Some(on) } else { l.bluetooth = Some(on) }
     }
     std::thread::spawn(move || {
+        let Ok(_serial) = RADIO_SERIAL.lock() else { return };
+        if RADIO_REQUEST[index].load(Ordering::Acquire) != request { return; }
         use windows::Devices::Radios::*;
         use windows::Win32::System::Com::*;
         let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
@@ -308,12 +354,11 @@ fn switch_radio(wifi: bool, on: bool) {
         let (w, b) = read_radios();
         let confirmed = if wifi { w } else { b };
         diagnostics::finish_activity(activity, confirmed.map_or(Outcome::Unavailable, |state| Outcome::result(state == on)));
-        let (network, paired) = (read_network(), read_paired());
-        if let Ok(mut l) = LIVE.lock() {
-            l.wifi = w;
-            l.bluetooth = b;
-            l.network = network;
-            l.paired = paired;
+        let network = wifi.then(read_network);
+        let paired = (!wifi).then(read_paired);
+        if let Ok(mut l) = LIVE.lock() && RADIO_REQUEST[index].compare_exchange(request, request.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            if let Some(network) = network { l.wifi = w; l.network = network; }
+            if let Some(paired) = paired { l.bluetooth = b; l.paired = paired; }
         }
         tell_panel();
         if init { unsafe { CoUninitialize(); } }
@@ -322,15 +367,20 @@ fn switch_radio(wifi: bool, on: bool) {
 
 /// Asks a monitor for a brightness; while they're busy, only the latest wish for each is kept.
 fn set_brightness(hmon: isize, level: f32) {
-    let internal = {
+    let (internal,revision) = {
         let Ok(mut live) = LIVE.lock() else { return };
         let Some(b) = live.brightness.iter_mut().find(|b| b.0 == hmon) else { return };
         b.1 = level;
-        live.internal.contains(&hmon)
+        let revision = BRIGHTNESS_REV.fetch_add(1,Ordering::AcqRel)+1;
+        if let Ok(mut writes) = BRIGHTNESS_WRITES.lock() {
+            writes.retain(|v| v.0 != hmon);
+            writes.push((hmon,revision));
+        }
+        (live.internal.contains(&hmon),revision)
     };
     if let Ok(mut w) = BRIGHT_WANT.lock() {
         w.retain(|b| b.0 != hmon);
-        w.push((hmon, level, internal));
+        w.push((hmon, level, internal, revision));
     }
     if BRIGHT_BUSY.swap(true, Ordering::AcqRel) {
         return;
@@ -341,18 +391,29 @@ fn set_brightness(hmon: isize, level: f32) {
         let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
         loop {
             let next = BRIGHT_WANT.lock().ok().and_then(|mut w| (!w.is_empty()).then(|| w.remove(0)));
-            let Some((hmon, level, internal)) = next else { break };
-            if internal {
-                if crate::panel_brightness::access(hmon, Some(level)).is_none() { diagnostics::panel_brightness(true, false); }
+            let Some((hmon, level, internal, revision)) = next else { break };
+            let ok = if internal {
+                crate::panel_brightness::access(hmon, Some(level)).is_some()
             } else {
-            let _ = with_monitor(hmon, |h| unsafe {
-                let (mut lo, mut cur, mut hi) = (0u32, 0u32, 0u32);
-                if GetMonitorBrightness(h, &mut lo, &mut cur, &mut hi) != 0 && hi > lo {
-                    let v = lo + ((hi - lo) as f32 * level).round() as u32;
-                    SetMonitorBrightness(h, v);
-                }
-            });
+                with_monitor(hmon, |h| unsafe {
+                    let (mut lo,mut cur,mut hi) = (0,0,0);
+                    if GetMonitorBrightness(h,&mut lo,&mut cur,&mut hi) == 0 || hi <= lo { return false; }
+                    let value = lo + ((hi-lo) as f32 * level.clamp(0.,1.)).round() as u32;
+                    SetMonitorBrightness(h,value) != 0
+                }).unwrap_or(false)
+            };
+            let actual = if ok { Some(level) } else {
+                diagnostics::panel_brightness(true, false);
+                if internal { crate::panel_brightness::access(hmon,None) } else { read_brightness(hmon).ok() }
+            };
+            if let Ok(mut live) = LIVE.lock() && let Ok(mut writes) = BRIGHTNESS_WRITES.lock()
+                && let Some(v) = writes.iter_mut().find(|v| **v == (hmon,revision)) {
+                v.1 = BRIGHTNESS_REV.fetch_add(1,Ordering::AcqRel)+1;
+                if let Some(level) = actual {
+                    if let Some(b) = live.brightness.iter_mut().find(|v| v.0 == hmon) { b.1 = level; }
+                } else { live.brightness.retain(|v| v.0 != hmon); }
             }
+            if !ok { tell_panel(); }
             // Nothing left: stop, but look once more after saying so (a wish that came just
             // then saw this worker busy and left it to us).
             if BRIGHT_WANT.lock().map_or(true, |w| w.is_empty()) {
@@ -600,6 +661,7 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         let shown = c.displays();
         if let Ok(mut l) = LIVE.lock() {
             l.brightness.retain(|b| shown.contains(&b.0));
+            if let Ok(mut writes) = BRIGHTNESS_WRITES.lock() { writes.retain(|v| shown.contains(&v.0)); }
         }
         c.tiles = crate::tiles::chosen();
         c.editing = false;

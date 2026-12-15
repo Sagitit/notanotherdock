@@ -218,68 +218,71 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink() || meta.file_attributes() & 0x400 != 0
 }
 
-fn prune_disk(folder: &Path) {
-    if std::fs::symlink_metadata(folder).map_or(true, |m| is_link(&m) || !m.is_dir()) {
-        return;
-    }
-    let Ok(dir) = std::fs::read_dir(folder) else { return };
-    let mut kept: Vec<(std::time::SystemTime, u64, std::path::PathBuf, isize)> = Vec::new();
-    for f in dir.flatten() {
-        let name = f.file_name().to_string_lossy().to_string();
-        let Ok(meta) = f.metadata() else { continue };
-        if is_link(&meta) || !meta.is_file() {
-            continue;
-        }
-        // Staging files belong to this run's writer while it works. Any other one was left
-        // by an earlier run (`{key}.tmp` by older versions, `{key}.{pid}.tmp` by one that
-        // quit mid-write).
-        if let Some(stem) = name.strip_suffix(".tmp") {
-            if stem.rsplit_once('.').map(|(_, pid)| pid) != Some(&*std::process::id().to_string()) {
-                let _ = std::fs::remove_file(f.path());
-            }
-            continue;
-        }
-        let Some(key) = name.strip_suffix(".bin").and_then(|k| isize::from_str_radix(k, 16).ok()) else { continue };
-        let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        let hwnd = HWND(key as *mut _);
-        if !unsafe { IsWindow(hwnd) }.as_bool() {
-            let _ = std::fs::remove_file(f.path());
-            continue;
-        }
-        // A window that is still minimized keeps its picture however old, and however full
-        // the folder: it is what its restore animation needs after the dock restarts.
-        if unsafe { IsIconic(hwnd) }.as_bool() {
-            continue;
-        }
-        if modified.elapsed().is_ok_and(|age| age > DISK_MAX_AGE) {
-            remove_if_unchanged(&f.path(), modified, meta.len(), key);
-            continue;
-        }
-        kept.push((modified, meta.len(), f.path(), key));
-    }
-    // Over the budget: the oldest go first. Each is checked again just before it goes, with
-    // the writer held off: its window may have been minimized since (a new picture swapped in).
-    let mut total: u64 = kept.iter().map(|k| k.1).sum();
-    kept.sort_unstable();
-    for (modified, len, path, key) in kept {
-        if total <= DISK_BUDGET {
-            break;
-        }
-        if remove_if_unchanged(&path, modified, len, key) {
-            total -= len;
-        }
+static MEMORY_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn memory_only(on: bool) {
+    if MEMORY_ONLY.swap(on, Ordering::AcqRel) != on && on {
+        let _ = std::thread::Builder::new().name("Clear saved previews".into()).spawn(|| prune_disk(&folder()));
     }
 }
 
-/// Deletes a recovery image the tidy-up chose, unless it has changed since (a new picture
-/// swapped in) or its window has been minimized meanwhile: checked with the writer held off.
-fn remove_if_unchanged(path: &Path, modified: std::time::SystemTime, len: u64, key: isize) -> bool {
+fn prune_disk(dir: &Path) {
     let _swap = DISK_SWAP.lock();
-    let unchanged = std::fs::symlink_metadata(path).is_ok_and(|m| m.modified().ok() == Some(modified) && m.len() == len);
-    if !unchanged || unsafe { IsIconic(HWND(key as *mut _)) }.as_bool() {
-        return false;
+    let budget = if MEMORY_ONLY.load(Ordering::Acquire) { 0 } else { DISK_BUDGET };
+    let _ = make_room(dir, None, budget, true);
+}
+
+// Called under DISK_SWAP. Include minimized windows, excluding only the
+// destination being atomically replaced. Never walk through a junction.
+fn make_room(dir: &Path, replacing: Option<&Path>, budget: u64, tidy: bool) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(dir)?;
+    if is_link(&meta) || !meta.is_dir() { return Err(std::io::Error::other("Invalid preview directory")); }
+    let mut kept = Vec::new();
+    let mut total = 0u64;
+    for f in std::fs::read_dir(dir)? {
+        let f = f?;
+        let path = f.path();
+        if replacing == Some(path.as_path()) { continue; }
+        let name = f.file_name().to_string_lossy().into_owned();
+        let meta = f.metadata()?;
+        if is_link(&meta) || !meta.is_file() { continue; }
+        if let Some(stem) = name.strip_suffix(".tmp") {
+            if tidy && stem.rsplit_once('.').map(|(_,pid)|pid) != Some(&*std::process::id().to_string()) {
+                let _ = std::fs::remove_file(path);
+            }
+            continue;
+        }
+        let Some(key) = name.strip_suffix(".bin").and_then(|s| isize::from_str_radix(s,16).ok()) else { continue };
+        let time = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let stale = time.elapsed().is_ok_and(|age| age > DISK_MAX_AGE);
+        if (budget == 0 || stale || (tidy && !unsafe { IsWindow(HWND(key as _)) }.as_bool()))
+            && std::fs::remove_file(&path).is_ok() { continue; }
+        total = total.saturating_add(meta.len());
+        kept.push((time, meta.len(), path));
     }
-    std::fs::remove_file(path).is_ok()
+    if total <= budget { return Ok(()); }
+    kept.sort_unstable();
+    for (_,len,path) in kept {
+        if std::fs::remove_file(path).is_ok() { total -= len; }
+        if total <= budget { return Ok(()); }
+    }
+    Err(std::io::Error::other("Preview storage limit reached"))
+}
+
+#[test]
+fn preview_budget_includes_all_recovery_files() {
+    let dir = std::env::temp_dir().join(format!("dock-limit-{}",std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["1.bin","2.bin","3.bin"] { std::fs::write(dir.join(name),[0;32]).unwrap(); }
+    let old = dir.join("4.bin");
+    let file = std::fs::File::create(&old).unwrap();
+    file.set_modified(std::time::SystemTime::now()-DISK_MAX_AGE-Duration::from_secs(60)).unwrap();
+    drop(file);
+    make_room(&dir,None,64,false).unwrap();
+    assert!(!old.exists());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(),2);
+    make_room(&dir,None,0,false).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
 
 fn folder() -> std::path::PathBuf {
@@ -342,6 +345,7 @@ static WRITER: LazyLock<Option<mpsc::SyncSender<SaveJob>>> = LazyLock::new(|| {
 /// a sharp image still finds a free place in the queue (see `SEED_JOBS`) and some room past
 /// the pixel budget. True when it was queued.
 fn save(hwnd: HWND, pid: u32, snap: Arc<Snap>, full: bool) -> bool {
+    if MEMORY_ONLY.load(Ordering::Acquire) { return false; }
     let Some(writer) = &*WRITER else { return false };
     let bytes = snap.pixels.len();
     let jobs_before = WRITER_JOBS.fetch_add(1, Ordering::AcqRel);
@@ -353,7 +357,7 @@ fn save(hwnd: HWND, pid: u32, snap: Arc<Snap>, full: bool) -> bool {
 
 fn write_snapshot(job: SaveJob) -> std::io::Result<()> {
     let SaveJob { key, pid, snap, full } = &job;
-    if owner_pid(HWND(*key as *mut _)) != *pid {
+    if MEMORY_ONLY.load(Ordering::Acquire) || owner_pid(HWND(*key as *mut _)) != *pid {
         return Ok(());
     }
     store_checkpoint(&folder(), *key, *pid, snap, *full).map(|_| ())
@@ -361,8 +365,12 @@ fn write_snapshot(job: SaveJob) -> std::io::Result<()> {
 
 /// Returns true when a recovery image was written.
 fn store_checkpoint(dir: &Path, key: isize, pid: u32, snap: &Snap, full: bool) -> std::io::Result<bool> {
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| is_link(&m)) {
+        return Err(std::io::Error::other("Invalid preview directory"));
+    }
     let dest = dir.join(format!("{key:x}.bin"));
-    if let Ok(mut file) = std::fs::File::open(&dest) {
+    if let Ok(mut file) = std::fs::File::open(&dest)
+        && file.metadata()?.modified()?.elapsed().is_ok_and(|age| age <= DISK_MAX_AGE) {
         if let Some(size) = read_cache_header(&mut file, pid) {
             // Foreground refreshes already have a recovery image. A full-size minimize only
             // needs to replace it if the pixels or dimensions changed.
@@ -373,7 +381,7 @@ fn store_checkpoint(dir: &Path, key: isize, pid: u32, snap: &Snap, full: bool) -
     }
 
     // Seed a new cache at preview size. A minimize saves the sharp image used to restore it.
-    let smaller = if full { None } else { resized(snap, PREVIEW_EDGE) };
+    let smaller = if full && snap.pixels.len() as u64 + 16 <= DISK_BUDGET { None } else { resized(snap, PREVIEW_EDGE) };
     let frame = smaller.as_ref().unwrap_or(snap);
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!("{key:x}.{}.tmp", std::process::id()));
@@ -399,6 +407,10 @@ fn store_checkpoint(dir: &Path, key: isize, pid: u32, snap: &Snap, full: bool) -
     // Swapped in while the tidy-up isn't deciding what to delete (see `prune_disk`).
     let result = written.and_then(|()| {
         let _swap = DISK_SWAP.lock();
+        if MEMORY_ONLY.load(Ordering::Acquire) { return Err(std::io::Error::other("Memory-only previews")); }
+        let room = DISK_BUDGET.checked_sub(std::fs::metadata(&tmp)?.len())
+            .ok_or_else(|| std::io::Error::other("Oversized preview"))?;
+        make_room(dir, Some(&dest), room, false)?;
         std::fs::rename(&tmp, dest)
     });
     if result.is_err() {
@@ -450,7 +462,9 @@ fn load_recovery(hwnd: HWND, expected_owner: u32, limit: u32, min_edge: u32) -> 
 }
 
 fn open_recovery(hwnd: HWND, expected_owner: u32) -> Option<(std::fs::File, (u32, u32))> {
+    if MEMORY_ONLY.load(Ordering::Acquire) { return None; }
     let mut file = std::fs::File::open(folder().join(format!("{:x}.bin", hwnd.0 as isize))).ok()?;
+    if file.metadata().ok()?.modified().ok()?.elapsed().ok()? > DISK_MAX_AGE { return None; }
     let dimensions = read_cache_header(&mut file, expected_owner)?;
     Some((file, dimensions))
 }

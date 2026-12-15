@@ -33,12 +33,39 @@ const BLINK: usize = 6;
 const READY: u32 = WM_APP + 1;
 const HIDE: usize = 1;
 const QUERY: usize = 2;
+type ArtworkJob = (String, &'static str);
+struct ArtworkRequests {
+    wake: mpsc::SyncSender<()>,
+    latest: std::sync::Arc<std::sync::Mutex<Vec<ArtworkJob>>>,
+}
+
+impl ArtworkRequests {
+    fn replace(&self, jobs: Vec<ArtworkJob>) {
+        if let Ok(mut batch) = self.latest.lock() {
+            *batch = jobs;
+            let _ = self.wake.try_send(());
+        }
+    }
+}
+
+fn icon_size(scale: f32) -> i32 { (32. * scale).ceil().clamp(32.,96.) as i32 }
+
+#[test]
+fn artwork_queue_keeps_only_latest_visible_batch() {
+    let (wake,rx) = mpsc::sync_channel(1);
+    let queue = ArtworkRequests { wake, latest: Default::default() };
+    for n in 0..100 { queue.replace(vec![(n.to_string(),"App")]); }
+    assert_eq!(rx.try_iter().count(),1);
+    assert_eq!(queue.latest.lock().unwrap()[0].0,"99");
+    assert_ne!(icon_size(1.),icon_size(1.5));
+}
+
 type Pixels = (Vec<u8>, u32, u32);
 enum Update {
     Icon(String, Option<Pixels>),
     Apps(Vec<Item>),
     Files(String, Option<Vec<Item>>),
-    Synced(String, Vec<Item>, bool),
+    Synced(String, Vec<Item>, bool, bool),
 }
 struct DockSearch {
     hwnd: HWND,
@@ -85,6 +112,7 @@ struct DockSearch {
     synced_query: String,
     sync_pending: bool,
     sync_found: Option<bool>,
+    partial: bool,
     hits: Vec<Item>,
     rx: Option<Receiver<Update>>,
     tx: Option<Sender<String>>,
@@ -93,8 +121,8 @@ struct DockSearch {
     index_failed: bool,
     high: Option<u16>,
     icons: std::collections::HashMap<String, Option<Pixels>>,
-    requests: Option<Sender<(String, &'static str)>>,
-    queued: std::collections::HashSet<String>,
+    requests: Option<ArtworkRequests>,
+    icon_px: i32,
 }
 thread_local! {static WIN:RefCell<Option<DockSearch>>=const{RefCell::new(None)};}
 thread_local! {static REPLACED:std::cell::Cell<HWND>=std::cell::Cell::default();}
@@ -178,6 +206,7 @@ pub(super) fn toggle() {
         p.first = 0;
         p.index_failed = false;
         p.pending = false;
+        p.s = s;
         p.start_workers();
         let mut mi = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -320,7 +349,7 @@ fn close() {
         p.sync_found = None;
         p.rx = None;
         p.requests = None;
-        p.queued.clear();
+
         // File paths and thumbnails belong to the current search session only.
         p.icons.retain(|path, image| image.is_some() && path.starts_with(crate::apps::APPS_FOLDER));
         p.pending = false;
@@ -507,6 +536,7 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
             synced_query: String::new(),
             sync_pending: false,
             sync_found: None,
+            partial: false,
             hits: vec![],
             rx: None,
             tx: None,
@@ -516,7 +546,7 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
             high: None,
             icons: Default::default(),
             requests: None,
-            queued: Default::default(),
+            icon_px: 0,
         })
     }
 }
@@ -582,18 +612,66 @@ impl DockSearch {
             let _ = PostMessageW(HWND(h as _), READY, WPARAM(0), LPARAM(0));
         };
         if self.cfg.search_app_icons {
-            let size = (32. * self.s).ceil().clamp(32., 96.) as i32;
-            let (ask, requests) = mpsc::channel::<(String, &'static str)>();
-            self.requests = Some(ask);
+            let size = icon_size(self.s);
+            if self.icon_px != size || refresh {
+                self.icons.clear();
+                self.icon_px = size;
+            }
+            let (wake, requests) = mpsc::sync_channel(1);
+            let latest = std::sync::Arc::new(std::sync::Mutex::new(Vec::<ArtworkJob>::new()));
+            self.requests = Some(ArtworkRequests { wake, latest: latest.clone() });
             let replies = tx.clone();
             std::thread::spawn(move || {
                 providers::com(|| {
-                    while let Ok((path, kind)) = requests.recv() {
-                        let pixels = crate::apps::search_icon(&path, kind, size);
-                        if replies.send(Update::Icon(path, pixels)).is_err() {
-                            break;
+                    let mut failed = std::collections::HashMap::<String,std::time::Instant>::new();
+                    let take_latest = || {
+                        let mut batch = latest.lock().unwrap();
+                        let _ = requests.try_recv();
+                        std::mem::take(&mut *batch)
+                    };
+                    let mut jobs = vec![];
+                    let mut retries = vec![];
+                    loop {
+                        if jobs.is_empty() {
+                            let next = if retries.is_empty() {
+                                if requests.recv().is_err() { break; }
+                                true
+                            } else {
+                                match requests.recv_timeout(std::time::Duration::from_millis(350)) {
+                                    Ok(()) => true,
+                                    Err(mpsc::RecvTimeoutError::Timeout) => false,
+                                    Err(_) => break,
+                                }
+                            };
+                            if next {
+                                retries.clear();
+                                jobs = take_latest();
+                            } else { jobs = std::mem::take(&mut retries); }
                         }
-                        notify();
+                        let Some((path,kind)) = jobs.pop() else { continue };
+                        let retry = failed.get(&path).map(|time|time.elapsed());
+                        if retry.is_some_and(|age|age.as_millis() < 300) {
+                            retries.push((path,kind));
+                        } else {
+                            let pixels = crate::apps::search_icon(&path,kind,size);
+                            if pixels.is_none() {
+                                failed.retain(|_,at| at.elapsed().as_secs() < 3);
+                                if retry.is_none() { retries.push((path.clone(),kind)); }
+                                failed.insert(path.clone(),std::time::Instant::now());
+                            } else {
+                                failed.remove(&path);
+                                if replies.send(Update::Icon(path,pixels)).is_err() { break; }
+                                notify();
+                            }
+                        }
+                        match requests.try_recv() {
+                            Ok(()) => {
+                                retries.clear();
+                                jobs = take_latest();
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => break,
+                            Err(_) => {}
+                        }
                     }
                 })
             });
@@ -610,35 +688,39 @@ impl DockSearch {
         }
         let work = self.cfg.search_work;
         let extra = self.cfg.search_sync_folder.clone();
+        let shared = std::sync::Arc::new(std::sync::OnceLock::<Vec<String>>::new());
         let limit = (self.cfg.search_limit * 2).clamp(8, 30);
         let (names, contents) = (self.cfg.search_files, self.cfg.search_contents);
         self.sync_tx = None;
         self.synced.clear();
         self.sync_found = None;
+        self.partial = false;
         if work {
             let (sender, requests) = mpsc::channel::<String>();
             self.sync_tx = Some(sender);
             let results = tx.clone();
             let extra = extra.clone();
+            let shared = shared.clone();
             std::thread::spawn(move || {
-                let roots = providers::sync_roots(&extra);
                 let mut catalog = None;
                 while let Ok(mut q) = requests.recv() {
                     for newer in requests.try_iter() { q = newer; }
                     if q.is_empty() { continue; }
-                    let items = catalog.get_or_insert_with(|| providers::synced_names(&roots, || {
-                        loop {
+                    let roots = shared.get_or_init(|| providers::sync_roots(&extra));
+                    if catalog.is_none() {
+                        catalog = providers::synced_names(roots, || loop {
                             match requests.try_recv() {
                                 Ok(newer) => q = newer,
-                                Err(mpsc::TryRecvError::Empty) => return true,
+                                Err(mpsc::TryRecvError::Empty) => return !q.is_empty(),
                                 Err(mpsc::TryRecvError::Disconnected) => return false,
                             }
-                        }
-                    }));
+                        });
+                    }
+                    let Some((items,partial)) = catalog.as_ref() else { continue };
                     if q.is_empty() { continue; }
                     let terms = addons::work_terms(&q, true).unwrap_or(q.trim());
                     let matches = providers::name_matches(items, terms, limit as usize);
-                    if results.send(Update::Synced(q, matches, !roots.is_empty())).is_err() { break; }
+                    if results.send(Update::Synced(q, matches, !roots.is_empty(), *partial)).is_err() { break; }
                     notify();
                 }
             });
@@ -648,14 +730,14 @@ impl DockSearch {
             self.tx = Some(sender);
             std::thread::spawn(move || {
                 providers::com(|| {
-                    let roots = work.then(|| providers::sync_roots(&extra));
+
                     while let Ok(mut q) = requests.recv() {
                         for newer in requests.try_iter() {
                             q = newer;
                         }
                         if q.is_empty() { continue; }
                         let query = if let Some(terms) = addons::work_terms(&q, work) {
-                            super::scoped_sql(terms, true, contents, limit, roots.as_deref())
+                            super::scoped_sql(terms, true, contents, limit, Some(shared.get_or_init(|| providers::sync_roots(&extra))))
                         } else {
                             super::sql(&q, names, contents, limit)
                         };
@@ -676,7 +758,6 @@ impl DockSearch {
         while let Some(update) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) {
             match update {
                 Update::Icon(path, image) => {
-                    self.queued.remove(&path);
                     if self.icons.len() >= 128 {
                         self.icons.retain(|key, _| self.hits.iter().any(|i| &i.target == key));
                     }
@@ -689,8 +770,9 @@ impl DockSearch {
                     self.loading = false;
                     self.items.extend(apps);
                 }
-                Update::Synced(q, rows, found) if q == self.edit.text() => {
+                Update::Synced(q, rows, found, partial) if q == self.edit.text() => {
                     self.sync_found = Some(found);
+                    self.partial = partial;
                     self.sync_pending = false;
                     self.synced = rows;
                 }
@@ -749,7 +831,7 @@ impl DockSearch {
         }
         unsafe {
             let _ = KillTimer(self.hwnd, QUERY);
-            if let Some(tx) = &self.sync_tx { let _ = tx.send(String::new()); }
+            if !self.sync_pending && let Some(tx) = &self.sync_tx { let _ = tx.send(String::new()); }
             if self.pending || self.sync_pending {
                 let delay = if query.trim().chars().count() < 3 { 55 } else { 24 };
                 SetTimer(self.hwnd, QUERY, delay, None);
@@ -784,7 +866,9 @@ impl DockSearch {
         let query = self.edit.text();
         let next = if let Some(terms) = addons::work_terms(&query, self.cfg.search_work) {
             let mut rows: Vec<Item> = addons::work_link(&query).into_iter().collect();
-            if self.sync_found == Some(false) && let Some(row) = rows.first_mut() {
+            if self.partial && let Some(row) = rows.first_mut() {
+                row.name = "Partial local results · Search Microsoft 365 online".into();
+            } else if self.sync_found == Some(false) && let Some(row) = rows.first_mut() {
                 row.name = "No synced folder found · Search Microsoft 365 online".into();
             }
             rows.extend(super::rank(&self.items[count..], terms, self.cfg.search_limit.saturating_sub(1).max(1) as usize));
@@ -799,13 +883,6 @@ impl DockSearch {
         self.hits = next;
         self.items.truncate(indexed_end);
         self.files = self.items.split_off(count);
-        if let Some(tx) = &self.requests {
-            for item in self.hits.iter().filter(|i| matches!(i.kind, "App" | "Tool" | "File" | "Folder")) {
-                if !self.icons.contains_key(&item.target) && self.queued.insert(item.target.clone()) {
-                    let _ = tx.send((item.target.clone(), item.kind));
-                }
-            }
-        }
         self.selected = selected.and_then(|t| self.hits.iter().position(|i| i.target == t)).unwrap_or(0);
         self.scroll();
         self.layout(transition);
@@ -909,10 +986,19 @@ impl DockSearch {
         self.results.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
         Ok(())
     }
+    fn request_icons(&self) {
+        if let Some(requests) = &self.requests {
+            requests.replace(self.hits.iter().skip(self.first).take(self.capacity()).rev()
+                .filter(|item| matches!(item.kind,"App"|"Tool"|"File"|"Folder") && !self.icons.contains_key(&item.target))
+                .map(|item|(item.target.clone(),item.kind)).collect());
+        }
+    }
+
     fn scroll(&mut self) {
         self.first = self.first.min(self.selected)
             .min(self.hits.len().saturating_sub(self.capacity()))
             .max((self.selected + 1).saturating_sub(self.capacity()));
+        self.request_icons();
     }
     fn resize(&mut self) {
         let r = self.stage.panel();
@@ -1130,6 +1216,12 @@ impl DockSearch {
                         "Action" => self.advanced.as_ref().map_or("", |(app, _)| app.name.as_str()),
                         _ => "Application",
                     };
+                    let coverage;
+                    let detail = if self.partial && self.search_synced() && self.advanced.is_none()
+                        && self.hits.get(self.first).is_some_and(|row| row.target == item.target) && item.kind != "Shortcut" {
+                        coverage = format!("Partial synced search · {detail}");
+                        &coverage
+                    } else { detail };
                     text(detail, &small, rect(56., y + 25., w - 48., 18.), 0.65)?;
                 }
                 if self.rows() > 0 {
@@ -1139,9 +1231,11 @@ impl DockSearch {
                     if self.hits.is_empty() {
                         let status = if self.loading || self.pending || self.sync_pending {
                             "Searching…"
+                        } else if self.partial && self.search_synced() {
+                            "No match in scanned folders · Synced search incomplete"
                         } else if self.index_failed {
                             "Windows Search is unavailable"
-                        } else if !(self.cfg.search_apps || self.cfg.search_settings || self.cfg.search_files || self.cfg.search_contents) {
+                        } else if !(self.cfg.search_apps || self.cfg.search_settings || self.cfg.search_files || self.cfg.search_contents || self.cfg.search_work) {
                             "Choose a search source in Search settings"
                         } else {
                             "No matches"
@@ -1533,6 +1627,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     if !p.open { return None; }
                     if let Some(first) = p.scrollbar(lp) {
                         p.first = first;
+                        p.request_icons();
                         p.selected = p.selected.clamp(first, first + p.capacity() - 1);
                         let _ = p.paint();
                         return None;

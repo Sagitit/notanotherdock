@@ -25,7 +25,7 @@ pub type Art = Arc<(Vec<u8>, u32, u32)>;
 pub struct Now {
     pub source: usize,
     pub sources: usize,
-    session: Option<GlobalSystemMediaTransportControlsSession>,
+    pub(crate) session: Option<GlobalSystemMediaTransportControlsSession>,
     pub title: String,
     pub artist: String,
     /// The app playing it (as Windows names it: "Spotify.exe", a Store app's ID…).
@@ -130,6 +130,14 @@ fn notify() {
 }
 
 /// Reads what's playing now and tells the dock.
+static KEEP_PAUSED: AtomicBool = AtomicBool::new(false);
+
+pub fn keep_paused(enabled: bool) {
+    if KEEP_PAUSED.swap(enabled, Ordering::AcqRel) != enabled && STARTED.load(Ordering::Acquire) {
+        std::thread::spawn(look);
+    }
+}
+
 static MANUAL_SOURCE: AtomicBool = AtomicBool::new(false);
 static WHEEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
@@ -150,6 +158,21 @@ pub fn scroll(steps: i32) {
     });
 }
 
+fn filter_sessions<T: PartialEq>(sessions: &mut Vec<T>, active: &[T], manual: Option<&T>, keep: bool) {
+    if !active.is_empty() {
+        sessions.retain(|s| active.contains(s) || (keep && manual == Some(s)));
+    }
+}
+
+#[test]
+fn selected_paused_player_stays_addressable_while_another_plays() {
+    let mut sessions = vec!["browser","music","video"];
+    filter_sessions(&mut sessions,&["browser"],Some(&"music"),true);
+    assert_eq!(sessions,["browser","music"]);
+    filter_sessions(&mut sessions,&["browser"],Some(&"music"),false);
+    assert_eq!(sessions,["browser"]);
+}
+
 fn look() {
     let Ok(_one) = LOOKING.lock() else { return };
     let manager = MANAGER.lock().ok().and_then(|m| m.clone());
@@ -158,16 +181,17 @@ fn look() {
     let playing = |s:&GlobalSystemMediaTransportControlsSession| s.GetPlaybackInfo().and_then(|i|i.PlaybackStatus()).ok()
         == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
     let active: Vec<_> = sessions.iter().filter(|s|playing(s)).cloned().collect();
-    if !active.is_empty(){ sessions = active; }
+    let manual = current().and_then(|n| n.session).filter(|_| MANUAL_SOURCE.load(Ordering::Relaxed));
+    filter_sessions(&mut sessions,&active,manual.as_ref(),KEEP_PAUSED.load(Ordering::Acquire));
     let index = |s:&GlobalSystemMediaTransportControlsSession| sessions.iter().position(|other|other==s).or_else(||{
         let id=s.SourceAppUserModelId().ok()?;
         sessions.iter().position(|other|other.SourceAppUserModelId().ok().as_ref()==Some(&id))
     });
     let current_index = system.as_ref().and_then(index).unwrap_or(0);
-    let selected = current().and_then(|n|n.session).as_ref().and_then(index).filter(|_| MANUAL_SOURCE.load(Ordering::Relaxed));
+    let selected = manual.as_ref().and_then(|s| sessions.iter().position(|other| other == s));
     let steps = WHEEL.swap(0,Ordering::Relaxed);
     let source = choose_source(sessions.len(), selected, current_index, steps);
-    MANUAL_SOURCE.store(sessions.len()>1 && (selected.is_some() || steps!=0), Ordering::Relaxed);
+    MANUAL_SOURCE.store(selected.is_some() || (sessions.len()>1 && steps!=0), Ordering::Relaxed);
     let session = sessions.get(source).cloned().or(system);
     watch(session.as_ref());
     // A player can briefly withhold metadata while toggling playback.
@@ -373,9 +397,9 @@ pub enum Button {
 }
 
 /// Presses one of the playing app's buttons (off the dock's thread: it waits for the app).
-pub fn press(b: Button) {
+pub fn press(now: &Now, b: Button) {
+    let Some(s) = now.session.clone() else { return };
     std::thread::spawn(move || {
-        let Some(s) = current().and_then(|n|n.session) else { return };
         let _ = match b {
             Button::Previous => s.TrySkipPreviousAsync().and_then(|a| a.get()),
             Button::PlayPause => s.TryTogglePlayPauseAsync().and_then(|a| a.get()),
@@ -385,9 +409,10 @@ pub fn press(b: Button) {
 }
 
 /// Jumps the playing song to `seconds` in (off the dock's thread: it waits for the app).
-pub fn seek(seconds: f64) {
+pub fn seek(now: &Now) {
+    let Some(s) = now.session.clone() else { return };
+    let seconds = now.position;
     std::thread::spawn(move || {
-        let Some(s) = current().and_then(|n|n.session) else { return };
         // The app counts from where its timeline starts, in 100 ns steps.
         let start = s.GetTimelineProperties().and_then(|t| t.StartTime()).map(|t| t.Duration).unwrap_or(0);
         let _ = s.TryChangePlaybackPositionAsync(start + (seconds * 10_000_000.0) as i64).and_then(|a| a.get());
@@ -400,8 +425,7 @@ pub fn seek(seconds: f64) {
 }
 
 /// Brings the playing app to the front (or, a Store app with no window open, opens it).
-pub fn open_player() {
-    let Some(now) = current() else { return };
+pub fn open_player(now: &Now) {
     if now.app.is_empty() || crate::apps::focus_app(&now.app) {
         return;
     }

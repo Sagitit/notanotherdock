@@ -245,7 +245,8 @@ impl Widget for MusicWidget {
         if now.title.trim().is_empty() || !(now.playing || cfg.now_playing_paused) {
             return false;
         }
-        if self.now.app != now.app {
+        if self.now.session != now.session || self.now.title != now.title { self.seeking = None; }
+        if self.now.app != now.app || self.now.session != now.session {
             self.session_checked = None;
             self.session = None;
             self.adjusting = None;
@@ -379,10 +380,10 @@ impl Widget for MusicWidget {
         use crate::media::Button;
         let n = &self.now;
         match zone {
-            0 => crate::media::open_player(),
-            1 if n.can_prev => crate::media::press(Button::Previous),
-            2 if n.can_toggle => crate::media::press(Button::PlayPause),
-            3 if n.can_next => crate::media::press(Button::Next),
+            0 => crate::media::open_player(n),
+            1 if n.can_prev => crate::media::press(n, Button::Previous),
+            2 if n.can_toggle => crate::media::press(n, Button::PlayPause),
+            3 if n.can_next => crate::media::press(n, Button::Next),
             _ => {}
         }
     }
@@ -445,7 +446,7 @@ impl Widget for MusicWidget {
         // Jump there now; the app confirms (or corrects) it a moment later.
         self.now.position = at as f64 * self.now.length;
         self.now.at = Some(std::time::Instant::now());
-        crate::media::seek(self.now.position);
+        crate::media::seek(&self.now);
         self.progress();
     }
 }

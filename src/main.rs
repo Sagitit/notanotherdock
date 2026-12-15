@@ -492,6 +492,8 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 },
                 TIMER_CONFIG => {
                     let (cfg, text) = config::Config::load();
+                    snapshot::memory_only(cfg.memory_only_previews);
+                    media::keep_paused(cfg.now_playing_paused);
                     search::configure(hwnd, &cfg.search_shortcut);
                     if cfg.status_area {
                         tray::start(hwnd, WM_APP_TRAY);
@@ -1158,6 +1160,8 @@ fn main() {
         });
         CONTROLLER_HWND.store(ctl.0 as isize, Ordering::Relaxed);
         diagnostics::monitor(ctl);
+        let cfg = config::Config::load().0;
+        media::keep_paused(cfg.now_playing_paused);
         media::start(ctl);
 
         let engine = gfx::Engine::new().unwrap_or_else(|e| {
@@ -1166,11 +1170,10 @@ fn main() {
             fatal(&format!("Graphics setup failed.\n\n{e}"))
         });
         minanim::prepare(&engine);
-        let cfg = config::Config::load().0;
+        snapshot::memory_only(cfg.memory_only_previews);
         minanim::set_enabled(cfg.lamp());
         minanim::set_genie(cfg.lamp_style.trim().eq_ignore_ascii_case("genie"));
         ENGINE.with(|e| *e.borrow_mut() = Some(engine));
-        let (cfg, _) = config::Config::load(); // creates the settings file on first run
         if cfg.hide_taskbar {
             taskbar::apply(true);
         } else {

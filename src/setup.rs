@@ -105,6 +105,7 @@ struct Setup {
     dwrite: IDWriteFactory,
     fonts: Option<Fonts>,
     cfg: Config,
+    revision: String,
     startup: bool,
     page: usize,
     /// The page sliding in: 0 (just switched) .. 1 (in place), and from which side.
@@ -186,7 +187,7 @@ pub fn theme_changed() {
 
 pub fn config_changed() {
     with(|s| {
-        s.cfg = Config::load().0;
+        (s.cfg, s.revision) = Config::load();
         s.startup = crate::dock::startup_enabled();
         s.paint_now();
     });
@@ -238,6 +239,7 @@ fn create(engine: &Rc<Engine>) -> Option<Setup> {
         let _ = sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0));
         gfx.root.Children().ok()?.InsertAtTop(&sprite).ok()?;
         let dwrite = gfx.dwrite();
+        let (cfg, revision) = Config::load();
         Some(Setup {
             hwnd,
             gfx,
@@ -245,7 +247,7 @@ fn create(engine: &Rc<Engine>) -> Option<Setup> {
             _sprite: sprite,
             dwrite,
             fonts: None,
-            cfg: Config::load().0,
+            cfg, revision,
             startup: crate::dock::startup_enabled(),
             page: 0,
             enter: 1.0,
@@ -323,9 +325,12 @@ impl Setup {
     }
 
     fn save_config(&mut self, next: Config) {
-        match next.save() {
-            Ok(_) => self.cfg = next,
-            Err(error) => crate::config::report_save_error(self.hwnd, &error),
+        match next.save_checked(&self.revision, true, None) {
+            Ok(text) => (self.cfg,self.revision) = (next,text),
+            Err(error) => {
+                (self.cfg,self.revision) = Config::load();
+                crate::config::report_save_error(self.hwnd, &error);
+            }
         }
     }
 

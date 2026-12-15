@@ -34,8 +34,19 @@ const FIRST_CHECK_AFTER: Duration = Duration::from_secs(60);
 const IDLE_BEFORE_SWITCH_MS: u32 = 3 * 60 * 1000;
 const MAX_DOWNLOAD: usize = 64 * 1024 * 1024;
 
-fn publisher_pin() -> Option<[u8; 32]> {
-    parse_sha256(option_env!("DOCK_UPDATE_SIGNER_SHA256")?)
+fn publisher_pin() -> std::result::Result<Option<[u8; 32]>, &'static str> {
+    signing_config(option_env!("DOCK_UPDATE_SIGNER_SHA256"))
+}
+
+fn signing_config(value: Option<&str>) -> std::result::Result<Option<[u8; 32]>, &'static str> {
+    value.map(|s| parse_sha256(s).ok_or("invalid publisher fingerprint")).transpose()
+}
+
+#[test]
+fn bad_signer_is_never_unsigned() {
+    assert_eq!(signing_config(None), Ok(None));
+    for v in ["", "bad", &"g".repeat(64)] { assert!(signing_config(Some(v)).is_err()); }
+    assert_eq!(signing_config(Some(&"ab".repeat(32))), Ok(Some([0xab;32])));
 }
 
 pub(crate) fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
@@ -296,7 +307,7 @@ fn check_and_download(activity: Option<&crate::diagnostics::Activity>) -> std::r
         return Ok(Status::Available(v));
     }
     // No pin until releases are signed: the checksum and file version are the checks then.
-    let pin = publisher_pin();
+    let pin = publisher_pin()?;
     if applied_version() == Some(latest) {
         // Switched to this release before, yet it still says it's older: don't go round again.
         crate::health::log(&format!("update: version {v} was already put in; not again"));
@@ -353,7 +364,7 @@ fn pending() -> Option<(u32, u32, u32)> {
 }
 
 fn pending_file() -> Option<((u32, u32, u32), PathBuf, File)> {
-    let pin = publisher_pin();
+    let pin = publisher_pin().ok()?;
     let mut text = String::new();
     File::open(ready_file()?).ok()?.take(256).read_to_string(&mut text).ok()?;
     let mut lines = text.lines();

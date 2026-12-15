@@ -19,6 +19,7 @@ pub enum Delivery {
     Idle,
     Sending,
     Sent,
+    Partial,
     Failed,
 }
 
@@ -294,6 +295,19 @@ impl Recording {
         Some((self.session, report))
     }
 
+    fn partial_upload(&mut self, session: u64, now: Instant) {
+        if self.session != session || self.delivery != Delivery::Sending { return; }
+        // Put omitted lines at the retry end so intervening activity cannot
+        // immediately evict them from the bounded restart checkpoint.
+        let withheld = std::mem::take(&mut self.in_flight);
+        for line in withheld.into_iter().filter(|line| legacy_omits(&line.text)) {
+            self.push_line(line);
+        }
+        self.finish_upload(session, false, now);
+        self.delivery = Delivery::Partial;
+        self.checkpoint_dirty = true;
+    }
+
     fn finish_upload(&mut self, session: u64, sent: bool, now: Instant) {
         if self.session != session || self.delivery != Delivery::Sending {
             return;
@@ -538,14 +552,19 @@ pub fn toggle() -> std::io::Result<()> {
 
 // Older relays reject the entire batch on an unknown detail. Retry only
 // their known subset on a schema rejection, never on transport failure.
+fn legacy_omits(line: &str) -> bool {
+    line.split_once("Detail ").is_some_and(|(_,event)| {
+        matches!(event, "runtime panic" | "recycle-bin slow")
+            || event.starts_with("ui ") || event.starts_with("panel-brightness ")
+    })
+}
+
 fn legacy_report(report: &str) -> Option<String> {
     let mut filtered = String::new();
     let mut has_event = false;
     let mut changed = false;
     for line in report.lines() {
-        if let Some((_, event)) = line.split_once("Detail ")
-            && (matches!(event, "runtime panic" | "recycle-bin slow")
-                || event.starts_with("ui ") || event.starts_with("panel-brightness ")) {
+        if legacy_omits(line) {
             changed = true;
             continue;
         }
@@ -578,16 +597,19 @@ pub fn tick(controller: windows::Win32::Foundation::HWND) {
         if !RECORDING.lock().is_ok_and(|log| log.session == session && log.delivery == Delivery::Sending) {
             return;
         }
+        let mut legacy = false;
         let sent = match crate::net::post_support_log(url, &report) {
             Ok(()) => true,
             Err(e) if e == "the server answered 400" => legacy_report(&report).is_some_and(|old| {
+                legacy = true;
                 RECORDING.lock().is_ok_and(|log| log.session == session && log.delivery == Delivery::Sending)
                     && crate::net::post_support_log(url, &old).is_ok()
             }),
             Err(_) => false,
         };
         if let Ok(mut log) = RECORDING.lock() {
-            log.finish_upload(session, sent, Instant::now());
+            if sent && legacy { log.partial_upload(session, Instant::now()); }
+            else { log.finish_upload(session, sent, Instant::now()); }
             persist(&mut log, false);
         }
         if controller != 0 {
@@ -937,4 +959,24 @@ mod tests {
         assert!(!report.contains("display 1 –"));
         assert!(report.contains("0xC0262582"));
     }
+}
+
+#[test]
+fn partial_delivery_retries_only_omitted_details_after_restart() {
+    let start = Instant::now();
+    let mut log = Recording::default();
+    log.start(None,Some(start));
+    log.detail(Detail::Panic);
+    log.record_operation(Operation::Settings,Outcome::Succeeded);
+    let (session,report) = log.begin_upload(start + UPLOAD_INTERVAL).unwrap();
+    assert!(!legacy_report(&report).unwrap().contains("runtime panic"));
+    for _ in 0..CHECKPOINT_EVENTS { log.detail(Detail::Interrupted); }
+    log.partial_upload(session,start + UPLOAD_INTERVAL);
+    assert_eq!(log.delivery,Delivery::Partial);
+    let mut restarted = Recording::default();
+    restarted.start(None,Some(start));
+    restarted.restore(log.checkpoint(true));
+    let (_,retry) = restarted.begin_upload(start + UPLOAD_INTERVAL).unwrap();
+    assert!(retry.contains("runtime panic"));
+    assert!(!retry.contains("settings succeeded"));
 }

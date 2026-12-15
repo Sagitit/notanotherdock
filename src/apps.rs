@@ -768,22 +768,40 @@ fn package_logo(path: &str, size: i32) -> Option<IconPixels> {
         .filter(|(pixels,_,_)| pixels.chunks_exact(4).any(|p| p[3] > 0))
 }
 
+// Compare at the returned pixel size. A valid Shell bitmap can still be
+// the generic Windows application or document placeholder.
+pub(crate) fn generic_artwork(image: &IconPixels) -> bool {
+    if image.1 != image.2 || !(16..=256).contains(&image.1) { return false; }
+    thread_local! {
+        static DEFAULTS: std::cell::RefCell<HashMap<u32,Vec<IconPixels>>> = Default::default();
+    }
+    DEFAULTS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.entry(image.1).or_insert_with(|| {
+            [SIID_APPLICATION,SIID_DOCNOASSOC,SIID_DOCASSOC].into_iter()
+                .filter_map(|id|crate::filedrop::stock_icon(id,image.1 as i32)).collect()
+        }).contains(image)
+    })
+}
+
 pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<IconPixels> {
     let link = path.to_ascii_lowercase().ends_with(".lnk").then(|| resolve_target(path));
     let target = link.as_ref().and_then(|t| t.exe.as_deref()).unwrap_or(path);
     let exe = std::path::Path::new(target).is_absolute() && target.to_ascii_lowercase().ends_with(".exe");
     if let Some(app) = office_exe(target).or_else(|| office_exe(path)) {
-        if exe && let Some(i) = extract_exe(target, size) { return Some(i); }
-        if let Some(i) = installed_office(app, size) { return Some(i); }
+        if exe && let Some(i) = extract_exe(target, size).filter(|i| !generic_artwork(i)) { return Some(i); }
+        if let Some(i) = installed_office(app, size).filter(|i| !generic_artwork(i)) { return Some(i); }
     }
-    shell_image(path, size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
-        .or_else(|| shell_image(path, size, SIIGBF_ICONONLY))
-        .or_else(|| shell_image(path, 64, SIIGBF_ICONONLY))
+    let app = exe || path.starts_with(APPS_FOLDER) || link.is_some();
+    let usable = |i: &IconPixels| !app || !generic_artwork(i);
+    shell_image(path, size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).filter(usable)
+        .or_else(|| shell_image(path, size, SIIGBF_ICONONLY).filter(usable))
+        .or_else(|| shell_image(path, 64, SIIGBF_ICONONLY).filter(usable))
         .or_else(|| {
             // Retry with the canonical AppsFolder namespace.
             if let Some(id) = path.strip_prefix(APPS_FOLDER) {
                 let clsid = format!(r"shell:::{{4234d49b-0245-4df3-b780-3893943456e1}}\{id}");
-                return shell_image(&clsid, size, SIIGBF_ICONONLY);
+                return shell_image(&clsid, size, SIIGBF_ICONONLY).filter(usable);
             }
             None
         })
@@ -798,7 +816,8 @@ pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<IconPixels> {
 // Ask for cached thumbnails only, and use the extension's registered icon otherwise.
 pub(crate) fn search_icon(path: &str, kind: &str, size: i32) -> Option<IconPixels> {
     if matches!(kind, "App" | "Tool") {
-        return package_logo(path, size).or_else(|| load_icon_now(path, size));
+        return package_logo(path, size).filter(|i| !generic_artwork(i))
+            .or_else(|| load_icon_now(path, size));
     }
     let folder = kind == "Folder";
     if !folder && kind != "File" { return None; }
@@ -1053,4 +1072,17 @@ pub fn shows_anything(pid: u32) -> bool {
         let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut Find as isize));
     }
     f.found
+}
+
+#[test]
+#[ignore = "Windows stock icon and packaged application icon fixture"]
+fn artwork_fixture_rejects_generic_application_at_two_scales() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/harbor.ico");
+    for size in [32,64] {
+        let generic = crate::filedrop::stock_icon(SIID_APPLICATION,size).unwrap();
+        assert!(generic_artwork(&generic));
+        let custom = extract_exe(&path.to_string_lossy(),size).unwrap();
+        assert!(!generic_artwork(&custom));
+        assert_ne!(generic, custom);
+    }
 }

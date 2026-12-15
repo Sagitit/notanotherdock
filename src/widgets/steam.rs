@@ -183,41 +183,60 @@ fn steam_pid() -> Option<u32> {
 /// so their length says nothing and what's on disk is what's been written. But it sometimes
 /// reserves the whole game up front (a new install, say): then every file is already full
 /// size on disk, and this can't tell (None).
-fn bytes_on_disk(dir: &std::path::Path) -> Option<u64> {
-    let (mut total, mut files, mut sparse) = (0u64, 0u32, 0u32);
-    let whole = tally(dir, &mut total, &mut files, &mut sparse);
-    // Only when every file is sparse: one reserved in full would count as done. An empty or
-    // missing folder, or one that couldn't all be read, can't tell either.
-    (whole && files > 0 && sparse == files).then_some(total)
+#[derive(Default)]
+struct DiskScan {
+    pending: Vec<std::path::PathBuf>,
+    entries: Option<std::fs::ReadDir>,
+    total: u64,
+    files: usize,
+    visited: usize,
 }
 
-/// Adds up `dir`; false if any of it couldn't be read.
-fn tally(dir: &std::path::Path, total: &mut u64, files: &mut u32, sparse: &mut u32) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_SPARSE_FILE, GetCompressedFileSizeW};
-    let Ok(entries) = std::fs::read_dir(dir) else { return false };
-    let mut whole = true;
-    for e in entries {
-        let Ok(e) = e else { return false };
-        let p = e.path();
-        let Ok(meta) = e.metadata() else { return false };
-        if meta.is_dir() {
-            whole &= tally(&p, total, files, sparse);
-        } else {
-            *files += 1;
-            if meta.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE.0 != 0 {
-                *sparse += 1;
+enum ScanStep { Pending, Done(Option<u64>) }
+
+impl DiskScan {
+    // Keep one directory handle between ticks. Never publish a partial count.
+    fn step(&mut self, running: impl Fn() -> bool) -> ScanStep {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::*;
+        let start = std::time::Instant::now();
+        for _ in 0..256 {
+            if !running() || self.visited >= 32768 { return ScanStep::Done(None); }
+            if start.elapsed().as_millis() >= 12 { break; }
+            if self.entries.is_none() {
+                let Some(dir) = self.pending.pop() else {
+                    return ScanStep::Done((self.files > 0).then_some(self.total));
+                };
+                let Ok(entries) = std::fs::read_dir(dir) else { return ScanStep::Done(None) };
+                self.entries = Some(entries);
             }
-            let wide = HSTRING::from(p.as_os_str());
-            let mut high = 0u32;
-            let low = unsafe { GetCompressedFileSizeW(&wide, Some(&mut high)) };
-            if low == u32::MAX {
-                return false;
-            }
-            *total += ((high as u64) << 32) | low as u64;
+            let Some(entry) = self.entries.as_mut().and_then(Iterator::next) else {
+                self.entries = None;
+                continue;
+            };
+            self.visited += 1;
+            let Ok(entry) = entry else { return ScanStep::Done(None) };
+            let Ok(meta) = entry.metadata() else { return ScanStep::Done(None) };
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 { return ScanStep::Done(None); }
+            if meta.is_dir() { self.pending.push(entry.path()); continue; }
+            if meta.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE.0 == 0 { return ScanStep::Done(None); }
+            let mut high = 0;
+            let low = unsafe { GetCompressedFileSizeW(&HSTRING::from(entry.path().as_os_str()), Some(&mut high)) };
+            if low == u32::MAX { return ScanStep::Done(None); }
+            self.files += 1;
+            self.total = self.total.saturating_add(((high as u64)<<32) | low as u64);
         }
+        ScanStep::Pending
     }
-    whole
+}
+
+#[test]
+fn incomplete_disk_scan_is_never_progress() {
+    let mut scan = DiskScan { visited:32768,files:1,total:100,..Default::default() };
+    assert!(matches!(scan.step(|| true), ScanStep::Done(None)));
+    scan.visited = 0;
+    assert!(matches!(scan.step(|| false), ScanStep::Done(None)));
+    assert!(matches!(scan.step(|| true), ScanStep::Done(Some(100))));
 }
 
 /// Everything Steam has written to disk since it started (bytes), or None if Windows won't say.
@@ -310,9 +329,8 @@ struct Watch {
     /// Per game: its name, its library folder and its icon (looked up once).
     games: HashMap<u32, (String, String, Option<Picture>)>,
     steam_icon: Option<Picture>,
-    /// Per game: bytes on disk so far (None: can't tell, see `bytes_on_disk`) and Steam's own
-    /// saved count, and when they were looked at (counting walks every file of the download,
-    /// so not more than every few seconds).
+    scans: HashMap<u32, DiskScan>,
+    /// Last complete estimate per game and download phase.
     disk: HashMap<u32, (std::time::Instant, Phase, (Option<u64>, u64))>,
     /// Per game: done when its download last started (the log's count, and where the bar starts
     /// from), and which Steam had written how much by then.
@@ -324,7 +342,7 @@ struct Watch {
 impl Watch {
     fn new(steam: String) -> Self {
         let steam_icon = crate::apps::load_icon(&format!("{steam}\\steam.exe"), 64).map(Arc::new);
-        Watch { steam, log_at: u64::MAX, partial: String::new(), updates: Updates::default(), games: HashMap::new(), steam_icon, disk: HashMap::new(), base: HashMap::new(), shown: HashMap::new() }
+        Watch { steam, log_at: u64::MAX, partial: String::new(), updates: Updates::default(), games: HashMap::new(), steam_icon, scans: HashMap::new(), disk: HashMap::new(), base: HashMap::new(), shown: HashMap::new() }
     }
 
     /// Reads what Steam has added to its log since the last look.
@@ -392,23 +410,33 @@ impl Watch {
             let total = if a.stage > 0 { a.stage } else { a.total };
             let done = match a.phase {
                 Phase::Downloading | Phase::Preparing => {
-                    // Looked at again every few seconds, and afresh when the stage changes.
-                    let fresh = self.disk.get(&id).filter(|(at, phase, _)| *phase == a.phase && at.elapsed() < std::time::Duration::from_secs(3)).map(|(_, _, b)| *b);
-                    let (on_disk, saved) = fresh.unwrap_or_else(|| {
-                        let on_disk = bytes_on_disk(&std::path::Path::new(&lib).join("steamapps").join("downloading").join(id.to_string()));
-                        // Steam's own count, saved in the game's manifest now and then: only while
-                        // that manifest is about this same download (the same size), not the last one.
-                        let saved = if on_disk.is_some() || a.stage == 0 {
-                            0
-                        } else {
-                            let acf = std::fs::read_to_string(std::path::Path::new(&lib).join("steamapps").join(format!("appmanifest_{id}.acf"))).unwrap_or_default();
-                            let num = |k: &str| field(&acf, k).and_then(|v| v.parse::<u64>().ok());
-                            if num("BytesToStage") == Some(total) { num("BytesStaged").unwrap_or(0) } else { 0 }
-                        };
-                        self.disk.insert(id, (std::time::Instant::now(), a.phase, (on_disk, saved)));
-                        (on_disk, saved)
-                    });
                     let logged = if a.stage > 0 { a.stage_done } else { a.download_done };
+                    let fresh = self.disk.get(&id).filter(|(at,phase,_)| *phase == a.phase
+                        && at.elapsed() < std::time::Duration::from_secs(15)).map(|(_,_,b)| *b);
+                    let (on_disk,saved) = if logged > 0 || lib.is_empty() || !super::dock_shown() {
+                        self.scans.remove(&id);
+                        (None,0)
+                    } else if let Some(value) = fresh { value } else {
+                        let root = std::path::Path::new(&lib).join("steamapps");
+                        let saved = if a.stage > 0 && !self.scans.contains_key(&id) {
+                            let acf = std::fs::read_to_string(root.join(format!("appmanifest_{id}.acf"))).unwrap_or_default();
+                            let num = |k: &str| field(&acf,k).and_then(|v|v.parse::<u64>().ok());
+                            if num("BytesToStage") == Some(total) { num("BytesStaged").unwrap_or(0) } else { 0 }
+                        } else { 0 };
+                        let result = if saved > 0 { ScanStep::Done(None) } else {
+                            self.scans.entry(id).or_insert_with(|| DiskScan {
+                                pending: vec![root.join("downloading").join(id.to_string())], ..Default::default()
+                            }).step(|| WATCH.load(Ordering::Relaxed) && super::dock_shown())
+                        };
+                        match result {
+                            ScanStep::Pending => (None,0),
+                            ScanStep::Done(bytes) => {
+                                self.scans.remove(&id);
+                                self.disk.insert(id,(std::time::Instant::now(),a.phase,(bytes,saved)));
+                                (bytes,saved)
+                            }
+                        }
+                    };
                     // Where it was when this (re)start was first seen (the saved count, if that's
                     // further on: the log's may be old), and what Steam had written by then. It
                     // counts from there again on a new start (resumed after a pause), another
@@ -447,6 +475,7 @@ impl Watch {
             out.push(Download { id, name, phase: a.phase, frac, done, total, icon, badge, speed: 0, app: "Steam".into(), folder: None });
         }
         let active = &self.updates.active;
+        self.scans.retain(|id,_| active.get(id).is_some_and(|a| matches!(a.phase, Phase::Downloading | Phase::Preparing)));
         self.disk.retain(|id, _| active.contains_key(id));
         self.base.retain(|id, _| active.contains_key(id));
         self.shown.retain(|id, _| active.contains_key(id));
@@ -507,6 +536,7 @@ fn start() {
                 }
             }
             if !super::dock_shown() {
+                if let Some(w) = &mut watch { w.scans.clear(); }
                 std::thread::sleep(Duration::from_secs(3));
                 continue;
             }

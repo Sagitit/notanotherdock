@@ -24,7 +24,7 @@ A single 3.2 MB program written in Rust, drawn on the same GPU animation engine 
 <br>
 
 > [!TIP]
-> **New in 1.4.3** — Improved Office and search icons, restored Smart Hide after closing apps, and fitted Quick Settings to smaller displays. [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.3)
+> **New in 1.4.4** — Keep previews in memory only, see when synced search is incomplete, and keep a selected player visible when paused. [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.4)
 
 ## Side docks and search
 
@@ -181,7 +181,7 @@ Under **Settings > Search > Sources**, use **Indexing options** to manage Window
 
 ### Search add-ons
 
-Turn on **Settings > Search > Sources > OneDrive and SharePoint**. Type at least three characters to search synced names alongside regular results. To focus on synced libraries, try `work budget`, `onedrive budget` or `sharepoint budget`. All three search the same locations. The first result opens Microsoft 365 in your browser. Local filenames appear below even when Files and folders and File contents are off. If a synced library is missing, paste its local Explorer path into **Extra sync folder**. The fallback checks up to 50,000 entries for up to five seconds per search session. Use the browser result for documents available only online. These prefixes take priority over custom shortcuts while enabled.
+Turn on **Settings > Search > Sources > OneDrive and SharePoint**. Type at least three characters to search synced names alongside regular results. To focus on synced libraries, try `work budget`, `onedrive budget` or `sharepoint budget`. All three search the same locations. The first result opens Microsoft 365 in your browser. Local filenames appear below even when Files and folders and File contents are off. If a synced library is missing, paste its local Explorer path into **Extra sync folder**. The fallback checks up to 50,000 entries for up to five seconds per search session. Search flags incomplete scans. Clearing the query cancels an unfinished scan. Use the browser result for documents available only online. These prefixes take priority over custom shortcuts while enabled.
 
 Under **Settings > Search > Add-ons**, enable the calculator and converter. Try `=3*(4+5)` or `10 km to mi`. Press Enter to copy the result. The shortcut builder takes a name, keyword and HTTPS URL with a `{query}` placeholder. For example, save this as `docs.json` in **Manage add-ons** or enter the same values in the builder.
 
@@ -265,6 +265,10 @@ If you used the earlier example, replace its `statusLine.command` with the updat
 
 Claude Code provides subscription rate limits after the first response in an eligible session. The helper saves only the 5-hour and 7-day percentages, reset timestamps, and observation time in `%LOCALAPPDATA%\HarborDock\claude-usage.json`. The dock displays the last saved reading and its age. To stop saving readings, remove the helper from your status line. You can also delete the snapshot file. [Claude Code status line data](https://code.claude.com/docs/en/statusline#available-data)
 
+## Window preview storage
+
+**Settings → Dock → Apps & previews → Keep previews in memory only** clears saved window images and disables disk caching. With this option enabled, minimized windows may lack a preview after the dock restarts. Otherwise, the dock limits saved previews to 64 MiB and prunes images older than three days while running.
+
 ## Support diagnostics
 
 For a standalone preview, run `.\packaging\preview.ps1` on Windows. It reads the public diagnostics address from [the Windows build configuration](.github/workflows/windows-build.yml), verifies the opt-in control in Settings and checks the compiled executable. For local-only recording, leave `HARBOR_DIAGNOSTICS_ENDPOINT` unset and use the regular Cargo build above.
@@ -277,7 +281,7 @@ The report includes the dock version, Windows build, recent app events, startup 
 
 The standalone releases are currently unsigned. [Sagitit](https://github.com/Sagitit) maintains the repository, reviews changes, and approves releases. The [Windows build](https://github.com/Sagitit/notanotherdock/actions/workflows/windows-build.yml) produces installer artifacts from this repository for signing.
 
-To enable automatic installation in a signed standalone build, set `DOCK_UPDATE_SIGNER_SHA256` at compile time to the 64-character SHA-256 fingerprint of the expected signing certificate. In GitHub Actions, set it as a repository variable of the same name. The updater checks the file digest, embedded version, Windows Authenticode trust, and exact signer before it stages the installer and again before it runs it. If the signing certificate changes, distribute a new build with the replacement fingerprint through a trusted channel.
+For an unsigned build, omit the signer variable. A malformed fingerprint stops packaging. To enable automatic installation in a signed standalone build, set `DOCK_UPDATE_SIGNER_SHA256` at compile time to the 64-character SHA-256 fingerprint of the expected signing certificate. In GitHub Actions, set it as a repository variable of the same name. The updater checks the file digest, embedded version, Windows Authenticode trust, and exact signer before it stages the installer and again before it runs it. If the signing certificate changes, distribute a new build with the replacement fingerprint through a trusted channel.
 
 See the [privacy policy](PRIVACY.md) for the app's network requests and optional support diagnostics.
 

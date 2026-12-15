@@ -11,6 +11,12 @@ const RT_VERSION: u32 = 16;
 const LANG_EN_US: u32 = 0x0409;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=DOCK_UPDATE_SIGNER_SHA256");
+    if let Some(raw) = std::env::var_os("DOCK_UPDATE_SIGNER_SHA256") {
+        let pin = raw.to_str().expect("Signer fingerprint must be ASCII");
+        assert!(pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid DOCK_UPDATE_SIGNER_SHA256. Omit the variable for unsigned builds.");
+    }
     println!("cargo:rerun-if-changed=assets/harbor.ico");
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {

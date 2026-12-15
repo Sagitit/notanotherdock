@@ -19,7 +19,6 @@ permissions:
 
 env:
   RUST_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
-  DOCK_UPDATE_SIGNER_SHA256: ${{ vars.DOCK_UPDATE_SIGNER_SHA256 }}
   HARBOR_DIAGNOSTICS_ENDPOINT: https://harbor-dock-diagnostics.sagitit.workers.dev/v1/reports
 
 jobs:
@@ -35,6 +34,17 @@ jobs:
         run: |
           "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'not-another-dock-target')" >> $env:GITHUB_ENV
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+
+      - name: Validate the update signing configuration
+        env:
+          SIGNER: ${{ vars.DOCK_UPDATE_SIGNER_SHA256 }}
+        run: |
+          if ($env:SIGNER) {
+            if ($env:SIGNER -cnotmatch '\A[0-9A-Fa-f]{64}\z') { throw 'Invalid signing certificate fingerprint' }
+            "DOCK_UPDATE_SIGNER_SHA256=$env:SIGNER" >> $env:GITHUB_ENV
+          } else {
+            Write-Host 'Unsigned distribution. Update checks use digest and version.'
+          }
 
       - name: Run tests
         run: cargo "+$env:RUST_TOOLCHAIN" test --locked

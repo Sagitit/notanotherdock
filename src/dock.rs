@@ -3342,7 +3342,7 @@ impl Dock {
         }
         let mut next = self.cfg.clone();
         edit(&mut next);
-        match next.save() {
+        match next.save_checked(&self.cfg_text, true, None) {
             Ok(text) => {
                 self.cfg = next;
                 self.cfg_text = text;

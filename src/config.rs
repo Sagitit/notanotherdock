@@ -117,6 +117,7 @@ pub struct Config {
     pub hide_taskbar: bool,
     /// Rest the mouse on an open app to see a live preview of each of its windows.
     pub window_previews: bool,
+    pub memory_only_previews: bool,
     /// "End task" in an open app's right-click menu: ends the app straight away, as the taskbar's does.
     pub end_task: bool,
     /// Magic-lamp effect: minimizing windows funnel into their dock icon and pour back out on restore.
@@ -330,6 +331,7 @@ impl Default for Config {
             icon_tint: "auto".into(),
             hide_taskbar: false,
             window_previews: true,
+            memory_only_previews: false,
             end_task: true,
             magic_lamp: true,
             lamp_style: "scale".into(),
@@ -570,7 +572,7 @@ impl Config {
             Err(error) => {
                 let cfg = backup().map(Config::sanitized).unwrap_or_else(|| Config { pinned: default_pins(), ..Config::default() }.sanitized());
                 let text = if error.kind() == io::ErrorKind::NotFound {
-                    cfg.save().ok().inspect(|_| write_help_file()).unwrap_or_default()
+                    cfg.save_checked("", true, None).ok().inspect(|_| write_help_file()).unwrap_or_default()
                 } else {
                     String::new()
                 };
@@ -579,23 +581,26 @@ impl Config {
         }
     }
 
-    pub fn save(&self) -> io::Result<String> {
-        self.save_to(&config_path(), true)
+    pub fn save_checked(&self, revision: &str, durable: bool, committed: Option<&str>) -> io::Result<String> {
+        self.checked_at(&config_path(), revision, durable, committed)
     }
 
-    /// For a slider being dragged: swaps the new file in like [`Config::save`], but doesn't wait
-    /// for the disk or touch the backup. The save when the slider is let go does both.
-    pub fn save_quick(&self) -> io::Result<String> {
-        self.save_to(&config_path(), false)
+    fn checked_at(&self, path: &Path, revision: &str, durable: bool, committed: Option<&str>) -> io::Result<String> {
+        static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = WRITE.lock().map_err(|_| io::Error::other("Settings writer unavailable"))?;
+        let disk = match std::fs::read_to_string(path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && revision.is_empty() => None,
+            Err(e) => return Err(e),
+        };
+        match may_save(disk.as_deref(), revision) {
+            SaveCheck::ChangedElsewhere => Err(io::Error::other("Settings changed elsewhere. Reloaded the file. Please repeat your change.")),
+            SaveCheck::Broken => Err(io::Error::other("Fix config.json before saving. The file has been preserved.")),
+            SaveCheck::Ok => self.save_with(path, durable, committed),
+        }
     }
 
-    /// The save when a slider is let go: like [`Config::save`], but the backup becomes
-    /// `committed` (the settings file as it was before the quick saves), never a value the
-    /// slider only passed through.
-    pub fn save_after_quick(&self, committed: Option<&str>) -> io::Result<String> {
-        self.save_with(&config_path(), true, committed)
-    }
-
+    #[cfg(test)]
     fn save_to(&self, path: &Path, durable: bool) -> io::Result<String> {
         self.save_with(path, durable, None)
     }
@@ -936,6 +941,7 @@ SETTINGS
   hide_taskbar       true/false: hide the Windows taskbar while the dock runs. It comes back
                      when you quit the dock or turn this off.
                      (Also in the right-click menu: "Hide Windows taskbar".)
+  memory_only_previews  Keep window images in RAM only and clear disk previews (default false).
   window_previews    true/false (default true): rest the mouse on an open app to see a live
                      picture of each of its windows. Click one to switch to it, or its x to
                      close it. (Also in the right-click menu: "Show window previews".)
@@ -1096,4 +1102,19 @@ impl Config {
             || self.codex_usage != next.codex_usage
             || self.claude_usage != next.claude_usage
     }
+}
+
+#[test]
+fn concurrent_or_broken_settings_are_preserved() {
+    let path = std::env::temp_dir().join(format!("dock-conflict-{}.json",std::process::id()));
+    let cfg = Config::default();
+    let old = cfg.checked_at(&path, "", false, None).unwrap();
+    for changed in ["{}", "{broken"] {
+        std::fs::write(&path, changed).unwrap();
+        for durable in [false,true] {
+            assert!(cfg.checked_at(&path,&old,durable,Some(&old)).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(),changed);
+        }
+    }
+    std::fs::remove_file(path).unwrap();
 }

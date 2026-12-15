@@ -249,21 +249,25 @@ pub(super) fn reload() -> Vec<Item> {
 /// Bounded breadth-first fallback for synced folders missing from SystemIndex.
 /// Only directory entries are inspected. Never read document bodies, follow
 /// symlinks or persist names. The worker is scoped to an open search panel.
-pub(super) fn synced_names(roots: &[String], mut keep_going: impl FnMut() -> bool) -> Vec<Item> {
+pub(super) fn synced_names(roots: &[String], mut keep_going: impl FnMut() -> bool) -> Option<(Vec<Item>,bool)> {
     use std::{collections::{HashSet, VecDeque}, path::PathBuf, time::Instant};
     let mut queue: VecDeque<_> = roots.iter().map(PathBuf::from).collect();
     let mut seen = HashSet::new();
     let start = Instant::now();
     let mut out = Vec::new();
+    let mut partial = false;
     while let Some(dir) = queue.pop_front() {
-        if !keep_going() || start.elapsed().as_secs() >= 5 { break; }
+        if !keep_going() { return None; }
+        if start.elapsed().as_secs() >= 5 { partial = true; break; }
         if !seen.insert(dir.clone()) || dir.is_symlink() { continue; }
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            if out.len() >= 50_000 || (out.len() % 128 == 0 && (!keep_going() || start.elapsed().as_secs() >= 5)) {
-                return out;
+        let Ok(entries) = std::fs::read_dir(&dir) else { partial = true; continue };
+        for entry in entries {
+            let Ok(entry) = entry else { partial = true; continue };
+            if out.len().is_multiple_of(128) && !keep_going() { return None; }
+            if out.len() >= 50_000 || start.elapsed().as_secs() >= 5 {
+                return Some((out,true));
             }
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else { partial = true; continue };
             if kind.is_symlink() || !(kind.is_dir() || kind.is_file()) { continue; }
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -272,7 +276,7 @@ pub(super) fn synced_names(roots: &[String], mut keep_going: impl FnMut() -> boo
             if kind.is_dir() { queue.push_back(path); }
         }
     }
-    out
+    Some((out,partial))
 }
 
 pub(super) fn name_matches(items: &[Item], terms: &str, limit: usize) -> Vec<Item> {
@@ -302,17 +306,33 @@ fn installed_search_artwork() {
             assert!(crate::apps::search_icon(path,kind,48).is_some(),"{kind} artwork");
         }
         let catalog = apps().unwrap();
-        let mut checked = 0;
+        let mut checked = [0;4];
         for item in &catalog {
-            if item.kind == "Tool" || item.target.to_ascii_lowercase().contains("microsoft.windows.photos_")
-                || item.target.to_ascii_lowercase().contains("microsoft.windowscalculator_")
-                || crate::apps::office_exe(&item.target).is_some() {
-                let image = crate::apps::search_icon(&item.target,item.kind,48);
-                println!("{}: {:?}", item.name, image.as_ref().map(|i| (i.1, i.2)));
-                assert!(image.is_some(), "missing artwork for {}",item.name);
-                checked += 1;
+            let path = item.target.to_ascii_lowercase();
+            let group = if item.kind == "Tool" { 0 }
+                else if crate::apps::office_exe(&item.target).is_some() { 1 }
+                else if path.contains("microsoft.windows.photos_") { 2 }
+                else if path.contains("microsoft.windowscalculator_") { 3 }
+                else { continue };
+            for size in [32,64] {
+                let image = crate::apps::search_icon(&item.target,item.kind,size)
+                    .unwrap_or_else(|| panic!("missing artwork for {}",item.name));
+                assert!(!crate::apps::generic_artwork(&image),"generic artwork for {}",item.name);
             }
+            checked[group] += 1;
         }
-        assert!(checked > 0);
+        for (name,count) in ["Tools","Office","Photos","Calculator"].into_iter().zip(checked) {
+            if count == 0 { println!("{name} untested (absent from catalog)"); }
+            else { println!("{name} checked {count}"); }
+        }
+        assert!(checked[0] > 0);
     });
+}
+
+#[test]
+fn cancelled_sync_walk_cannot_become_a_cached_empty_result() {
+    let missing = [std::env::temp_dir().join("nad-missing-sync-root-test").to_string_lossy().into_owned()];
+    assert!(synced_names(&missing,||false).is_none());
+    assert!(synced_names(&missing,||true).unwrap().1);
+    assert!(!synced_names(&[],||true).unwrap().1);
 }
