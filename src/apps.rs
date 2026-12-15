@@ -156,6 +156,23 @@ fn resolve_shortcut(path: &str) -> Option<Target> {
     }
 }
 
+// VerQueryValue returns an interior pointer. Resolve it back into the
+// original allocation and decode bytes without assuming u16 alignment.
+fn version_bytes(data: &[u8], address: usize, len: usize) -> Option<&[u8]> {
+    let start = address.checked_sub(data.as_ptr() as usize)?;
+    data.get(start..start.checked_add(len)?)
+}
+
+#[test]
+fn version_metadata_stays_inside_its_buffer() {
+    let data = [0, 1, 2, 3];
+    let base = data.as_ptr() as usize;
+    assert_eq!(version_bytes(&data, base + 1, 2), Some(&data[1..3]));
+    assert!(version_bytes(&data, 0, 4).is_none());
+    assert!(version_bytes(&data, base + 2, 4).is_none());
+    assert!(version_bytes(&data, base + 1, usize::MAX).is_none());
+}
+
 /// A friendly name for a program: its "File description", or else its file name.
 pub fn friendly_name(exe_path: &str) -> String {
     let fallback = || {
@@ -181,13 +198,16 @@ pub fn friendly_name(exe_path: &str) -> String {
         if !VerQueryValueW(data.as_ptr() as *const _, w!("\\VarFileInfo\\Translation"), &mut ptr, &mut len).as_bool() || len < 4 {
             return fallback();
         }
-        let lang = *(ptr as *const u16);
-        let cp = *(ptr as *const u16).add(1);
+        let Some(pair) = version_bytes(&data, ptr as usize, 4) else { return fallback() };
+        let lang = u16::from_le_bytes([pair[0], pair[1]]);
+        let cp = u16::from_le_bytes([pair[2], pair[3]]);
         let key = HSTRING::from(format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", lang, cp));
         if VerQueryValueW(data.as_ptr() as *const _, &key, &mut ptr, &mut len).as_bool() && len > 1 {
-            let slice = std::slice::from_raw_parts(ptr as *const u16, len as usize);
-            let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-            let s = String::from_utf16_lossy(&slice[..end]).trim().to_string();
+            let Some(bytes) = (len as usize).checked_mul(2)
+                .and_then(|n| version_bytes(&data, ptr as usize, n)) else { return fallback() };
+            let words = bytes.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).take_while(|&c| c != 0);
+            let s = char::decode_utf16(words).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect::<String>().trim().to_owned();
             if !s.is_empty() {
                 return s;
             }

@@ -309,6 +309,16 @@ impl Widget for WeatherWidget {
             None
         };
         let icon = l.now.map_or("\u{1F321}\u{FE0F}", |w| describe(w.code, w.is_day).1);
+        if ctx.cfg.dock_edge.side() {
+            self.flow.reset();
+            let value = match message {
+                Some("City not found") => "No city",
+                Some("Can't update") => "Offline",
+                Some(m) => m,
+                None => &temp,
+            };
+            return super::paint::rail_tile(ctx, surface, icon, Face::Emoji, value, 0);
+        }
         let icon_w = 24.0 * s;
         let big = 16.0 * s;
         let main = message.map_or(temp.clone(), |m| m.to_string());

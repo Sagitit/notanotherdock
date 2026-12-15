@@ -78,6 +78,7 @@ struct DockSearch {
     caret_visible: bool,
     items: Vec<Item>,
     files: Vec<Item>,
+    recent: FileHistory,
     hits: Vec<Item>,
     rx: Option<Receiver<Update>>,
     tx: Option<Sender<String>>,
@@ -165,6 +166,7 @@ pub(super) fn toggle() {
         p.high = None;
         p.items = if p.cfg.search_settings { providers::settings() } else { vec![] };
         p.files.clear();
+        p.recent.0.clear();
         p.hits.clear();
         p.selected = 0;
         p.first = 0;
@@ -486,6 +488,7 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
             caret_visible: true,
             items: vec![],
             files: vec![],
+            recent: FileHistory::default(),
             hits: vec![],
             rx: None,
             tx: None,
@@ -595,30 +598,18 @@ impl DockSearch {
             std::thread::spawn(move || {
                 providers::com(|| {
                     let roots = work.then(providers::sync_roots);
-                    // Per-open only. Keep a short history for backspace, never persist paths.
-                    let mut recent = std::collections::VecDeque::<(String, std::time::Instant, Vec<Item>)>::new();
                     while let Ok(mut q) = requests.recv() {
                         for newer in requests.try_iter() {
                             q = newer;
                         }
                         if q.is_empty() { continue; }
-                        recent.retain(|(_, time, _)| time.elapsed().as_secs() < 10);
-                        let hits = if let Some((_, _, hits)) = recent.iter().find(|(key, _, _)| key == &q) {
-                            Some(hits.clone())
+                        let query = if let Some(terms) = addons::work_terms(&q, work) {
+                            super::scoped_sql(terms, names, contents, limit, roots.as_deref())
                         } else {
-                            let query = if let Some(terms) = addons::work_terms(&q, work) {
-                                super::scoped_sql(terms, names, contents, limit, roots.as_deref())
-                            } else {
-                                super::sql(&q, names, contents, limit)
-                            };
-                            let hits = query
-                                .map_or(Some(vec![]), |sql| providers::files(&sql).ok());
-                            if let Some(items) = &hits {
-                                if recent.len() >= 12 { recent.pop_front(); }
-                                recent.push_back((q.clone(), std::time::Instant::now(), items.clone()));
-                            }
-                            hits
+                            super::sql(&q, names, contents, limit)
                         };
+                        let hits = query
+                            .map_or(Some(vec![]), |sql| providers::files(&sql).ok());
                         if tx.send(Update::Files(q, hits)).is_err() {
                             break;
                         }
@@ -650,6 +641,10 @@ impl DockSearch {
                     self.pending = false;
                     self.index_failed = hits.is_none();
                     self.files = hits.unwrap_or_default();
+                    if !self.index_failed {
+                        if self.recent.0.len() >= 12 { self.recent.0.pop_front(); }
+                        self.recent.0.push_back((q, std::time::Instant::now(), self.files.clone()));
+                    }
                 }
                 _ => continue,
             }
@@ -679,6 +674,11 @@ impl DockSearch {
         self.pending = self.tx.is_some() && !query.trim().is_empty()
             && (addons::work_terms(&query, self.cfg.search_work).is_some()
                 || addons::result(&query, &self.cfg, &self.custom).is_none());
+        if self.pending {
+            let (files, exact) = self.recent.lookup(&query, self.cfg.search_work, self.cfg.search_files);
+            self.files = files;
+            self.pending = !exact;
+        }
         unsafe {
             let _ = KillTimer(self.hwnd, QUERY);
             if self.pending {
@@ -714,8 +714,8 @@ impl DockSearch {
         } else {
             super::rank(&self.items, &query, self.cfg.search_limit as usize)
         };
-        // Appending index hits leaves the current results in place.
-        let transition = self.direction != 0. || (!self.hits.is_empty() && self.hits.len() == next.len() && !next.starts_with(&self.hits));
+        // Only navigation changes layers. Typing over a fading list doubles the text.
+        let transition = self.direction != 0.;
         self.hits = next;
         self.files = self.items.split_off(count);
         if let Some(tx) = &self.requests {
@@ -1015,7 +1015,8 @@ impl DockSearch {
                     let glyph = match item.kind {
                         "Calculator" | "Conversion" => "\u{E8EF}",
                         "Shortcut" => "\u{E774}",
-                        "Power" => "\u{E7E8}",
+                        "Power" | "Confirm" => "\u{E7E8}",
+                        "Cancel" => "\u{E72B}",
                         "Tool" => "\u{E912}",
                         "Action" => "\u{E76B}",
                         "App" => "\u{E71D}",
@@ -1306,6 +1307,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     p.pending = false;
                     p.items.clear();
                     p.files.clear();
+                    p.recent.0.clear();
                     p.hits.clear();
                     true
                 }) == Some(true)
@@ -1506,6 +1508,27 @@ fn hidden_panel() {
             assert!(p.back());
             p.edit.select_all();
         }
+        // The recording goes steam -> stea -> steam with an index response
+        // arriving after the synchronous app results. Never drop a row here.
+        let (send, _queries) = mpsc::channel();
+        p.tx = Some(send);
+        let (send, receive) = mpsc::channel();
+        p.rx = Some(receive);
+        p.items.push(Item::new("Steam", "steam.exe", "App", ""));
+        p.insert("steam");
+        send.send(Update::Files("steam".into(), Some(vec![Item::new("steam.txt", "file", "File", "")]))).unwrap();
+        p.receive();
+        let full = p.stage.panel();
+        assert_eq!(p.rows(), 2);
+        p.key(VK_BACK);
+        assert_eq!(p.edit.text(), "stea");
+        assert!(p.pending);
+        assert_eq!(p.stage.panel(), full);
+        p.insert("m");
+        assert!(!p.pending);
+        assert_eq!(p.stage.panel(), full);
+        p.tx = None;
+        p.edit.select_all();
         p.insert("settings");
         assert_eq!(p.hits.len(), 2);
         assert_eq!(p.stage.panel().top, 490);
@@ -1618,12 +1641,14 @@ fn hidden_panel() {
         p.cfg.search_contents = true;
         p.cfg.search_apps = false;
         p.cfg.search_limit = 5;
+        // The synthetic Steam row above must not satisfy the Windows index test.
+        p.recent.0.clear();
         p.start_workers();
         for query in ["steam", "stea", "steam"] {
             let start = std::time::Instant::now();
             p.edit.select_all();
             p.insert(query);
-            p.tx.as_ref().unwrap().send(query.into()).unwrap();
+            if p.pending { p.tx.as_ref().unwrap().send(query.into()).unwrap(); }
             while p.pending && start.elapsed().as_secs() < 5 {
                 p.receive();
                 std::thread::sleep(std::time::Duration::from_millis(1));
@@ -1639,4 +1664,48 @@ fn hidden_panel() {
             let _ = DestroyWindow(p.hwnd);
         }
     })
+}
+
+// Look up previous queries before layout, without a worker round trip. Windows Search
+// uses word prefixes, so deleting a suffix preserves existing matches.
+// Never mix local and work results or infer a new content match.
+#[derive(Default)]
+struct FileHistory(std::collections::VecDeque<(String, std::time::Instant, Vec<Item>)>);
+
+impl FileHistory {
+    fn lookup(&mut self, query: &str, work: bool, names: bool) -> (Vec<Item>, bool) {
+        self.0.retain(|(_, time, _)| time.elapsed().as_secs() < 10);
+        if let Some((_, _, hits)) = self.0.iter().rev().find(|(q, _, _)| q == query) {
+            return (hits.clone(), true);
+        }
+        let scoped = addons::work_terms(query, work);
+        let term = scoped.unwrap_or(query).trim().to_lowercase();
+        if !term.chars().any(char::is_alphanumeric) { return (vec![], false); }
+        let mut rows = vec![];
+        for (q, _, hits) in self.0.iter().rev() {
+            let old = addons::work_terms(q, work);
+            if old.is_some() != scoped.is_some() { continue; }
+            let prev = old.unwrap_or(q).trim().to_lowercase();
+            let broader = prev.starts_with(&term);
+            if !(broader || names && term.starts_with(&prev)) { continue; }
+            let matches: Vec<_> = hits.iter()
+                .filter(|i| broader || i.name.to_lowercase().contains(&term)).cloned().collect();
+            if matches.len() > rows.len() { rows = matches; }
+        }
+        (rows, false)
+    }
+}
+
+#[test]
+fn backspace_reuses_matching_files_without_crossing_scopes() {
+    let mut history = FileHistory::default();
+    let now = std::time::Instant::now();
+    history.0.push_back(("steam".into(), now, vec![Item::new("steam.txt","a","File",""), Item::new("notes","b","File","")]));
+    assert_eq!(history.lookup("steam", true, true).0.len(), 2);
+    let (rows, exact) = history.lookup("stea", true, true);
+    assert_eq!(rows.len(), 2);
+    assert!(history.lookup("steam.t", true, false).0.is_empty());
+    assert!(!exact);
+    assert!(history.lookup("work stea", true, true).0.is_empty());
+    assert!(history.lookup("stee", true, true).0.is_empty());
 }

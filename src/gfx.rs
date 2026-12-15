@@ -297,6 +297,9 @@ impl Gfx {
 
     /// A plain picture (premultiplied BGRA pixels), e.g. a saved snapshot of a window.
     pub fn image_surface(&self, pixels: &[u8], w: u32, h: u32) -> Result<CompositionDrawingSurface> {
+        if !valid_bgra(pixels, w, h) {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        }
         let surface = self.new_surface(w as f32, h as f32)?;
         self.draw_pixels(&surface, pixels, w, h)?;
         Ok(surface)
@@ -305,6 +308,9 @@ impl Gfx {
     /// Draws a picture (top-down, premultiplied BGRA) over a surface of the same size: whatever
     /// shows that surface shows the new picture straight away, mid-animation too.
     pub fn draw_pixels(&self, surface: &CompositionDrawingSurface, pixels: &[u8], w: u32, h: u32) -> Result<()> {
+        if !valid_bgra(pixels, w, h) {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        }
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
@@ -504,6 +510,23 @@ impl IconAppearance {
     }
 }
 
+/// Direct2D receives only a pointer and a u32 stride. Prove that every
+/// scanline is present before passing Rust-owned pixel storage across FFI.
+pub(crate) fn valid_bgra(bytes: &[u8], w: u32, h: u32) -> bool {
+    w > 0 && h > 0 && w.checked_mul(4)
+        .and_then(|stride| (stride as usize).checked_mul(h as usize))
+        .is_some_and(|required| required <= bytes.len())
+}
+
+#[test]
+fn bitmap_input_must_cover_all_rows() {
+    assert!(valid_bgra(&[0; 16], 2, 2));
+    assert!(!valid_bgra(&[0; 15], 2, 2));
+    assert!(!valid_bgra(&[], 0, 2));
+    assert!(!valid_bgra(&[0; 4], (1 << 30) + 1, 1));
+    assert!(!valid_bgra(&[0; 4], 65536, 65536));
+}
+
 pub(crate) fn icon_bitmap_properties(bitmap_options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
     D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
@@ -512,6 +535,9 @@ pub(crate) fn icon_bitmap_properties(bitmap_options: D2D1_BITMAP_OPTIONS) -> D2D
 }
 
 pub(crate) fn draw_icon_image(ctx: &ID2D1DeviceContext, pixels: &[u8], w: u32, h: u32, (x, y): (f32, f32), px: f32) -> Result<()> {
+        if !valid_bgra(pixels, w, h) {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        }
     unsafe {
         let bitmap = ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pixels.as_ptr().cast()), w * 4, &icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE))?;
         let scale = px / w.max(h) as f32;
@@ -1143,8 +1169,54 @@ pub struct MusicPlace {
     pub volume_bar: Option<[f32; 4]>,
 }
 
+// The local x axis runs down the rail. Give the cover, two text lines
+// and each transport control their own vertical space. Widths stay stable
+// across tracks and when the player gains or loses seek support.
+fn rail_music(h: f32, s: f32, art: bool, controls: bool, seek: bool, volume: bool) -> MusicPlace {
+    let pad = 10. * s;
+    let side = if art { (h - 2. * pad).max(1.) } else { 0. };
+    let center = pad + side + if art { 24. } else { 20. } * s;
+    let text_half = ((h - 16. * s) / 2.).max(1.);
+    let end = center + 22. * s;
+    let mut zones = vec![[0., end]];
+    let mut cursor = end;
+    if controls {
+        for _ in 0..3 {
+            zones.push([cursor, cursor + 32. * s]);
+            cursor += 32. * s;
+        }
+    }
+    let w = (cursor + pad).ceil();
+    let track = |from, to| [from, h - 10. * s, to, h - 7. * s];
+    MusicPlace {
+        w, min: w, max: w, zones,
+        art: [pad, (h - side) / 2., side],
+        text: [center - text_half, center + text_half],
+        mid: h / 2. - if seek { 3. * s } else { 0. },
+        bar: seek.then(|| track(pad + 6. * s, end - 6. * s)),
+        volume_bar: (controls && volume).then(|| track(end + 6. * s, cursor - 6. * s)),
+    }
+}
+
+#[test]
+fn rail_music_has_disjoint_controls_and_stable_extent() {
+    for s in [1., 1.25, 2.] {
+        for art in [true, false] {
+            let p = rail_music(70. * s, s, art, true, true, true);
+            assert_eq!(p.w, rail_music(70. * s, s, art, true, false, false).w);
+            assert_eq!(p.zones.len(), 4);
+            assert!(p.zones.windows(2).all(|z| z[0][1] == z[1][0]));
+            assert!(p.bar.unwrap()[2] < p.volume_bar.unwrap()[0]);
+            assert!(p.zones[3][1] < p.w);
+        }
+    }
+}
+
 impl Gfx {
     pub fn music_layout(&self, look: &MusicLook, h: f32, s: f32) -> MusicPlace {
+        if look.edge.side() {
+            return rail_music(h, s, look.show_art, look.controls, look.bar, look.volume.is_some());
+        }
         let a = if look.show_art { (h - 22.0 * s).round().max(16.0 * s) } else { 0.0 };
         let art_top = ((h - a) / 2.0).round();
         let pad = 8.0 * s;
@@ -1237,6 +1309,7 @@ impl Gfx {
                     let r = D2D_RECT_F { left: ox + al, top: oy + at, right: ox + al + a, bottom: oy + at + a };
                     let round = D2D1_ROUNDED_RECT { rect: r, radiusX: 6.0 * s, radiusY: 6.0 * s };
                     let drawn = look.art.is_some_and(|(px, iw, ih)| {
+                        if !valid_bgra(px, *iw, *ih) { return false; }
                         let props = D2D1_BITMAP_PROPERTIES1 {
                             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
                             dpiX: 96.0,
@@ -1283,7 +1356,7 @@ impl Gfx {
                             bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
                             colorContext: ManuallyDrop::new(None),
                         };
-                        if *iw > 0 && *ih > 0 && px.len() >= (iw * ih * 4) as usize {
+                        if valid_bgra(px, *iw, *ih) {
                             if let Ok(bmp) = ctx.CreateBitmap(D2D_SIZE_U { width: *iw, height: *ih }, Some(px.as_ptr() as *const _), iw * 4, &props) {
                                 let k = side / (*iw).max(*ih) as f32;
                                 let (dw, dh) = (*iw as f32 * k, *ih as f32 * k);
@@ -1299,6 +1372,10 @@ impl Gfx {
                     ctx.SetTransform(&upright(look.edge,(left+right)*0.5,mid,((h-18.*s)/(right-left)).min(1.)));
                     let title_f = format(w!("Segoe UI Variable Display"), 12.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
                     let artist_f = format(w!("Segoe UI Variable Text"), 11.5 * s, DWRITE_FONT_WEIGHT_NORMAL, false)?;
+                    if look.edge.side() {
+                        title_f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                        artist_f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                    }
                     let both = !look.artist.is_empty();
                     let title_box = if both { D2D_RECT_F { left, top: mid - 17.0 * s, right, bottom: mid + 0.5 * s } } else { D2D_RECT_F { left, top: mid - 10.0 * s, right, bottom: mid + 10.0 * s } };
                     let t: Vec<u16> = look.title.encode_utf16().collect();
@@ -1381,9 +1458,18 @@ impl Gfx {
             zones.push([x, x + 28.0 * s]);
             x += 28.0 * s;
         }
+        let tray_step = if look.edge.side() { 36. } else { 32. } * s;
         for _ in &look.tray {
-            zones.push([x, x + 32.0 * s]);
-            x += 32.0 * s;
+            zones.push([x, x + tray_step]);
+            x += tray_step;
+        }
+        // Side docks use a single Quick Settings row and a fixed clock cell.
+        // A notification or a different number of digits must not move the dock.
+        if look.edge.side() {
+            zones.push([x, x + 36. * s]);
+            x += 36. * s;
+            zones.push([x, x + 48. * s]);
+            return ((x + 55. * s).ceil(), zones);
         }
         // Network, sound and battery sit close together as one group (~15-wide glyphs in 22-wide
         // slots), with roomy padding so the group stands apart from the tray icons and the clock.
@@ -1419,7 +1505,7 @@ impl Gfx {
                 let v = if look.ink { 0.0 } else { 1.0 };
                 let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a }, None);
                 // Hover highlight (WinUI subtle fill), pill-shaped like the taskbar's.
-                let pill_h = (h - 14.0 * s).min(44.0 * s);
+                let pill_h = if look.edge.side() { h - 8. * s } else { (h - 14.0 * s).min(44.0 * s) };
                 let pill_top = (h - pill_h) / 2.0;
                 // What opened a panel stays lit while it is open, as if still pointed at.
                 let lit = look.lit.filter(|&i| look.hover != Some(i)).and_then(|i| zones.get(i));
@@ -1446,7 +1532,12 @@ impl Gfx {
                     let chevron = centred(w!("Segoe Fluent Icons"), 12.0 * s)?;
                     let z = zones[0];
                     ctx.SetTransform(&upright(look.edge,ox+(z[0]+z[1])*0.5,oy+h*0.5,1.));
-                    let g: Vec<u16> = (if look.overflow_open { "\u{E70D}" } else { "\u{E70E}" }).encode_utf16().collect();
+                    let arrow = match look.edge {
+                        crate::config::Edge::Bottom => if look.overflow_open { "\u{E70D}" } else { "\u{E70E}" },
+                        edge if (edge == crate::config::Edge::Left) != look.overflow_open => "\u{E76C}",
+                        _ => "\u{E76B}",
+                    };
+                    let g: Vec<u16> = arrow.encode_utf16().collect();
                     ctx.DrawText(&g, &chevron, &D2D_RECT_F { left: ox + z[0], top: oy, right: ox + z[1], bottom: oy + h }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 Ok(())
@@ -1490,35 +1581,49 @@ impl Gfx {
                     f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                     Ok(f)
                 };
-                // Network, sound, battery.
-                let glyphs = centred(w!("Segoe Fluent Icons"), 15.0 * s)?;
+                let side = look.edge.side();
                 let sz = zones[first + look.tray.len()];
+                let count = look.glyphs.len().max(1) as f32;
+                let step = if side { ((h - 10. * s) / count).min(26. * s) } else { SYS_SLOT * s };
+                let glyph_size = if side { (step - 3. * s).min(18. * s).max(s) } else { 15. * s };
+                let glyphs = centred(w!("Segoe Fluent Icons"), glyph_size)?;
+                let mid = oy + h * 0.5;
+                let sys_center = ox + (sz[0] + sz[1]) * 0.5;
+                // Rotate the group as a unit so its icons share a horizontal row.
+                ctx.SetTransform(&upright(look.edge, sys_center, mid, 1.));
                 for (k, g) in look.glyphs.iter().enumerate() {
-                    let l = sz[0] + SYS_PAD * s + SYS_SLOT * s * k as f32;
-                    ctx.SetTransform(&upright(look.edge,ox+l+SYS_SLOT*s*0.5,oy+h*0.5,1.));
+                    let left = sys_center + (k as f32 - count * 0.5) * step;
                     let wide: Vec<u16> = g.encode_utf16().collect();
-                    ctx.DrawText(&wide, &glyphs, &D2D_RECT_F { left: ox + l, top: oy, right: ox + l + SYS_SLOT * s, bottom: oy + h }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.DrawText(&wide, &glyphs, &D2D_RECT_F { left, top: oy, right: left + step, bottom: oy + h }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
-                // Clock: time over date, like the taskbar's.
-                let text = centred(w!("Segoe UI Variable Text"), 12.5 * s)?;
                 let cz = zones[first + look.tray.len() + 1];
-                ctx.SetTransform(&upright(look.edge,ox+(cz[0]+cz[1])*0.5,oy+h*0.5,((h-6.*s)/(cz[1]-cz[0])).min(1.)));
-                let line = 17.0 * s;
+                let cx = ox + (cz[0] + cz[1]) * 0.5;
+                ctx.SetTransform(&upright(look.edge, cx, mid, 1.));
                 for (k, t) in [look.time, look.date].iter().enumerate() {
-                    let top = h / 2.0 - line + k as f32 * line;
+                    let (size, width, y) = if side {
+                        let font = if k == 0 { 14. } else { 11.5 } * s;
+                        let room = (h - 10. * s).max(s);
+                        let measured = self.text_size(t, w!("Segoe UI Variable Text"), font).map_or(room, |m| m.0);
+                        (font * (room / measured.max(1.)).min(1.), h, mid + (k as f32 * 17. - 12.) * s)
+                    } else {
+                        (12.5 * s, cz[1] - cz[0], mid + (k as f32 - 0.5) * 17. * s)
+                    };
+                    let text = centred(w!("Segoe UI Variable Text"), size)?;
                     let wide: Vec<u16> = t.encode_utf16().collect();
-                    ctx.DrawText(&wide, &text, &D2D_RECT_F { left: ox + cz[0], top: oy + top, right: ox + cz[1], bottom: oy + top + line }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    let rect = D2D_RECT_F { left: cx - width * 0.5, right: cx + width * 0.5, top: y - 8.5 * s, bottom: y + 8.5 * s };
+                    ctx.DrawText(&wide, &text, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
-                // You have notifications: a small dot just after the time.
                 if look.dot {
-                    let font = 12.5 * s;
-                    let tw = self.text_size(look.time, w!("Segoe UI Variable Text"), font).map(|t| t.0).unwrap_or(40.0 * s);
-                    let r = 3.0 * s;
-                    let x = ox + (cz[0] + cz[1]) / 2.0 + tw / 2.0 + 4.0 * s + r;
-                    let y = oy + h / 2.0 - line / 2.0;
+                    // Reserve space below the date instead of shrinking the time.
+                    let (x, y) = if side {
+                        (cx, mid + 18. * s)
+                    } else {
+                        let tw = self.text_size(look.time, w!("Segoe UI Variable Text"), 12.5 * s).map_or(40. * s, |m| m.0);
+                        (cx + tw * 0.5 + 7. * s, mid - 8.5 * s)
+                    };
                     let (_, accent) = crate::settings::theme();
                     let dot = ctx.CreateSolidColorBrush(&accent, None)?;
-                    ctx.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x, y }, radiusX: r, radiusY: r }, &dot);
+                    ctx.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x, y }, radiusX: 3. * s, radiusY: 3. * s }, &dot);
                 }
                 Ok(())
             })();
@@ -1541,7 +1646,7 @@ impl Gfx {
     /// Draws one tray icon into `surface`, resized to a `size` square.
     pub fn draw_tray_icon(&self, surface: &CompositionDrawingSurface, img: &(Vec<u8>, u32, u32), size: f32) -> Result<()> {
         let (px, iw, ih) = img;
-        if *iw == 0 || *ih == 0 || px.len() < (*iw as usize) * (*ih as usize) * 4 {
+        if !valid_bgra(px, *iw, *ih) {
             return Ok(());
         }
         unsafe {
@@ -1658,10 +1763,8 @@ struct IconInfo {
 }
 
 fn analyze(px: &[u8], w: u32, h: u32) -> Option<IconInfo> {
+    if !valid_bgra(px, w, h) { return None; }
     let (w, h) = (w as usize, h as usize);
-    if px.len() < w * h * 4 || w == 0 || h == 0 {
-        return None;
-    }
     let a = |x: usize, y: usize| px[(y * w + x) * 4 + 3];
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
     let mut sum = [0f64; 3];

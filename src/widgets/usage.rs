@@ -145,6 +145,20 @@ impl Widget for UsageWidget {
         let windows = quota_windows(&self.reading, unix_now());
         let labels: [_; PERIODS.len()] = std::array::from_fn(|i| quota_label(i, windows[i]));
         let selected = compact_page(self.page, &windows);
+        if ctx.cfg.dock_edge.side() {
+            self.wide = false;
+            let value = windows[selected].map_or_else(|| "N/A".into(), |w| percentage(w.used));
+            let period = match labels[selected].as_ref() {
+                "5-hour" => "5h",
+                "Weekly" => "7d",
+                other => other,
+            };
+            let label = format!("{} {}", self.name(), period);
+            let heading = if self.logo.is_some() { period } else { &label };
+            let used = windows[selected].map(|w| w.used as f32 / 100.);
+            return super::paint::rail_card(ctx, surface, heading, Face::Bold, &value, selected,
+                super::paint::Detail::Quota(self.logo.as_ref(), used, usage_accent(ctx.light)));
+        }
         let s = ctx.s;
         let (pad, logo_side, track_gap) = (12.0 * s, 20.0 * s, 8.0 * s);
         let (label_size, value_size) = (11.5 * s, 12.5 * s);

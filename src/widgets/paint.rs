@@ -161,7 +161,7 @@ pub fn paint(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, f: impl FnO
         let (d, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
         d.SetDpi(96.0, 96.0);
         d.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-        let fit = ((ctx.h-6.*ctx.s)/w.max(1.)).min(w/ctx.h).clamp(0.01,1.);
+        let fit = if w == ctx.h { 1. } else { ((ctx.h-6.*ctx.s)/w.max(1.)).min(w/ctx.h).clamp(0.01,1.) };
         d.SetTransform(&crate::gfx::upright(ctx.cfg.dock_edge,off.x as f32+w/2.,off.y as f32+ctx.h/2.,fit));
         let p = Paint { d: &d, dwrite: ctx.gfx.dwrite(), ox: off.x as f32, oy: off.y as f32, s: ctx.s, h: ctx.h, r: ctx.radius, ink: if ctx.light { 0.0 } else { 1.0 } };
         let result = f(&p);
@@ -177,7 +177,7 @@ impl Paint<'_> {
         use windows::Foundation::Numerics::Matrix3x2;
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
         let (pixels, iw, ih) = px;
-        if *iw == 0 || *ih == 0 || pixels.len() < (iw * ih * 4) as usize {
+        if !crate::gfx::valid_bgra(pixels, *iw, *ih) {
             return Ok(());
         }
         let props = D2D1_BITMAP_PROPERTIES1 {
@@ -201,6 +201,65 @@ impl Paint<'_> {
         }
         Ok(())
     }
+}
+
+/// A rail cell uses the full dock thickness. The icon, measurement and
+/// optional third line have independent sizes, even for long numbers.
+pub enum Detail<'a> {
+    Plain,
+    Meter(f32, (f32, f32, f32)),
+    Change(&'a str, (f32, f32, f32)),
+    Quota(Option<&'a (Vec<u8>, u32, u32)>, Option<f32>, (f32, f32, f32)),
+}
+
+pub fn rail_tile(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face: Face,
+                 value: &str, page: usize) -> Result<super::Drawn> {
+    rail_card(ctx, surface, top, face, value, page, Detail::Plain)
+}
+
+pub fn rail_card(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face: Face,
+                 value: &str, page: usize, detail: Detail) -> Result<super::Drawn> {
+    let w = ctx.h;
+    let s = w / 70.;
+    paint(ctx, surface, w, |p| {
+        if ctx.hover == Some(0) { p.hover(0., w, ctx.pressed == Some(0))?; }
+        let line = |text: &str, face, mid: f32, size: f32, alpha, colour| -> Result<()> {
+            let size = size * s;
+            let width = measure(ctx, text, face, size);
+            let fit = ((w - 12. * s) / width.max(1.)).clamp(0.70, 1.);
+            let left = ((w - width * fit) / 2.).max(6. * s);
+            p.text(text, left, mid * s, w - 4. * s, face, size * fit, colour, alpha)?;
+            Ok(())
+        };
+        let ink = p.ink();
+        if let Detail::Change(delta, colour) = detail {
+            line(top, Face::Bold, 16., 13., 0.86, ink)?;
+            line(value, Face::Bold, 34., 16., 1., ink)?;
+            return line(delta, Face::Bold, 52., 13., 1., colour);
+        }
+        let meter = match detail {
+            Detail::Meter(frac, colour) | Detail::Quota(_, Some(frac), colour) => Some((frac, colour)),
+            _ => None,
+        };
+        let top_y = if meter.is_some() { 20. } else { 22. };
+        if let Detail::Quota(Some(logo), _, _) = detail {
+            let size = 12. * s;
+            let tw = measure(ctx, top, Face::Bold, size).min(30. * s);
+            let x = (w - 26. * s - tw) / 2.;
+            p.image(logo, x, (top_y - 10.5) * s, 21. * s, 4. * s)?;
+            p.text(top, x + 26. * s, top_y * s, w - 4. * s, Face::Bold, size, ink, 0.88)?;
+        } else {
+            let size = match face { Face::Emoji => 25., Face::Icon => 21., _ => 14. };
+            line(top, face, top_y, size, 0.96, ink)?;
+        }
+        let value_y = if meter.is_some() { 42. } else { 47. };
+        line(value, Face::Bold, value_y, 18., 1., ink)?;
+        if let Some((frac, colour)) = meter {
+            p.centered_bar(14. * s, 57. * s, 42. * s, frac, colour)?;
+        }
+        Ok(())
+    })?;
+    Ok(super::Drawn { w, zones: vec![[0., w]], min: w, max: w, form: 1, page: page as u32 })
 }
 
 #[cfg(test)]

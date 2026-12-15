@@ -466,10 +466,10 @@ impl Calendar {
             let (w, h) = ((W * s).round() as i32, ((self.nh + H) * s).round() as i32);
             let centre = (self.zone.left + self.zone.right) / 2;
             let x = crate::gfx::fit(centre - w / 2, screen.left + (8.0 * s) as i32, screen.right - w - (8.0 * s) as i32);
-            let x = crate::dock::flyout_x(self.zone,dock_top,screen,w,(10.*s) as i32,x);
             let y = dock_top - (10.0 * s) as i32 - h;
             let most = ((self.height_for(MAX_CARDS + 1) + H) * s).round() as i32;
             let panel = RECT { left: x, top: y, right: x + w, bottom: y + h };
+            let panel = crate::dock::flyout_rect(self.zone, dock_top, screen, (10. * s) as i32, panel);
             let room = RECT { top: panel.bottom - most.max(h), ..panel };
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, room, s);
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });

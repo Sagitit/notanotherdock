@@ -288,6 +288,27 @@ impl Widget for StocksWidget {
         } else {
             None
         };
+        if ctx.cfg.dock_edge.side() {
+            self.flow.reset();
+            self.shown.clear();
+            ROTATE.store(self.quotes.len() > 1, Ordering::Relaxed);
+            if message.is_some() {
+                let value = if self.want == 0 { "Set up" } else if self.stale { "Offline" } else { "…" };
+                return super::paint::rail_tile(ctx, surface, "Stocks", Face::Text, value, 0);
+            }
+            let index = self.turn % self.quotes.len();
+            self.shown.push(index);
+            let q = &self.quotes[index];
+            let colour = match (ctx.light, q.change_pct >= 0.) {
+                (true, true) => (0.02, 0.38, 0.18),
+                (true, false) => (0.75, 0.08, 0.10),
+                (false, true) => (0.42, 0.94, 0.60),
+                (false, false) => (1., 0.58, 0.54),
+            };
+            let delta = if self.stale { "Stale".into() } else { change(q.change_pct) };
+            return super::paint::rail_card(ctx, surface, &q.symbol, Face::Bold, &price(q.price), index,
+                super::paint::Detail::Change(&delta, if self.stale { (0.75, 0.58, 0.32) } else { colour }));
+        }
         if let Some(m) = message {
             ROTATE.store(false, Ordering::Relaxed);
             // No quotes drawn: none can still be moving (or it would redraw every frame).

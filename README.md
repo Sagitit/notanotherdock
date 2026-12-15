@@ -6,7 +6,7 @@
 
 **A fast, glassy dock for Windows 11, with widgets, live previews and a magic-lamp minimize.**
 
-A single 2.5 MB program written in Rust, drawn on the same GPU animation engine as Windows itself.
+A single 3.2 MB program written in Rust, drawn on the same GPU animation engine as Windows itself.
 
 [![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?style=for-the-badge&logo=windows11&logoColor=white)](#getting-started)
 [![Rust](https://img.shields.io/badge/Rust-2024-CE422B?style=for-the-badge&logo=rust&logoColor=white)](#building-from-source)
@@ -24,7 +24,16 @@ A single 2.5 MB program written in Rust, drawn on the same GPU animation engine 
 <br>
 
 > [!TIP]
-> **New in 1.2.3:** group pins into dock folders, adjust the spacing between glass pills, and add optional Codex and Claude Code usage widgets. [Read the full patch notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.2.3).
+> **New in 1.4.1** — Side widgets have larger values and progress bars. Hidden icons open beside their arrow, and backspacing keeps matching files visible. [Try the interactive preview](https://sagitit.github.io/projects/not-another-dock/#new) · [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.1)
+
+## Side docks and search
+
+| Left or right | Search commands |
+| --- | --- |
+| <img src="docs/side-widgets-141.png" width="470" alt="Side widget preview with CPU, stock, download and weather tiles"> | <img src="docs/search-141.png" width="470" alt="Restart confirmation with Cancel selected in the search results"> |
+| Choose **Appearance → Shape & spacing → Dock position**. The tray, clock and widgets move with your apps. | Choose a shortcut in **Settings → Search**. Find Windows tools or type a power command and confirm it in the results. |
+
+These previews use the app’s Windows-rendered controls with sample data.
 
 ## Highlights
 
@@ -44,7 +53,7 @@ The clock and tray icons sit on their own glass island. The calendar rises out o
 ### 🧩 Widgets on the dock
 Now playing (with the app's logo), weather, PC resources, stocks, notifications, your wireless devices' batteries (from BatteryHub), Steam downloads, and [Codex and Claude Code usage](#usage-widgets), on glass beside the apps. Drag them to either side, and drag their edge to resize them: what's inside glides into place, and a widget made too small to show everything scrolls with the mouse wheel.
 
-### 🎨 Six icon styles
+### 🎨 Icon styles
 Choose Filled, Clear, Glass, Clay, Mono, Material You or Freeform.
 
 </td>
@@ -91,7 +100,7 @@ A settings window like Windows 11's own: the speed of every animation, Reduce mo
 <br>
 
 <img src="docs/icon-styles.png" alt="The same dock in six icon styles: Flat, Liquid glass, Clay, Monochrome, Material You and Freeform" width="860">
-<br><sub>The six icon styles</sub>
+<br><sub>Examples from an earlier release</sub>
 
 <br>
 
@@ -125,7 +134,7 @@ Installed standalone builds can check for new versions in **Settings > About**. 
 | **Right-click** an app | App tasks and frequent or recent items when Windows provides them, plus New window, Keep in dock / Unpin and Close. |
 | **Drag** an icon | Drop between icons to reorder them. Drop a pin onto the centre of another pin to group them. Drag an open app left of the divider to keep it, or drag a pinned icon up and off to remove it. |
 | **Drop** a file, shortcut or app on the dock | Pins it where you let go. Dropped on the Recycle Bin, it's recycled. |
-| **Right-click** the dock | Settings, Auto-hide, Start with Windows, Show dock on, Quit. |
+| **Right-click** the dock | Settings, Auto-hide, Start with Windows, Quit. |
 | **Click** the time | The calendar with your notifications. A small dot after the time means you have some. |
 | **Click** network or volume | Quick Settings. Scroll on them to change the volume. |
 | **Click** the **^** button | Hidden tray icons. Drag one onto the dock to keep it next to the clock. |
@@ -156,7 +165,7 @@ Installed standalone builds can check for new versions in **Settings > About**. 
 
 **Dock folders.** Hold one pin over the centre of another to preview their folder, then release to group them. Drag onto an existing folder to add another pin. The translucent folder shows up to four app icons until you click it to open the full grid. Edit the name in the flyout and press Enter. Drag a tile back onto the dock or use **Move to dock** to move it with the keyboard. The pin animates into place, and a folder with one remaining app becomes a regular pin. Choose **Ungroup folder** to bring all its pins back.
 
-**Pill spacing.** Open **Settings → Look → Shape & spacing → Space between pills** to adjust the gaps around the apps, widgets, and clock and tray. Set it to **0** for one continuous dock with faint dividers between sections.
+**Pill spacing.** Open **Settings → Appearance → Shape & spacing → Space between pills** to adjust the gaps around the apps, widgets, and clock and tray. Set it to **0** for one continuous dock with faint dividers between sections.
 
 **Recycle Bin** (Settings › Dock › Apps & previews, off by default). Adds the Recycle Bin at the end of the dock. Its icon shows whether it's empty or full. Click it to open it, drop files on it to recycle them, or right-click it to empty it (Windows asks first).
 
@@ -202,7 +211,7 @@ Reopen search and type `docs windows composition`. Choosing the result opens the
 
 **Hide Windows taskbar.** Right-click › **Hide Windows taskbar** to hide it while the dock runs. It comes back when you untick it or quit the dock.
 
-**Several screens.** Right-click › **Show dock on** › Main display, All displays, or one specific display (numbered left to right). With a dock on every display, tick **Each dock shows only apps on its display**. Each dock then lists just the windows on its screen, and pinned apps always show. Docks appear and disappear by themselves as screens are plugged in or removed.
+**Several screens.** **Settings › Behaviour › Displays** › Main display, All displays, or one specific display (numbered left to right). With a dock on every display, tick **Each dock shows only apps on its display**. Each dock then lists just the windows on its screen, and pinned apps always show. Docks appear and disappear by themselves as screens are plugged in or removed.
 
 </details>
 
@@ -216,7 +225,7 @@ Everything is also in a plain settings file, `%APPDATA%\HarborDock\config.json` 
 
 | | |
 |---|---|
-| 📦 **Size** | ~2.5 MB, a single .exe that installs itself |
+| 📦 **Size** | ~3.2 MB, a single .exe that installs itself |
 | 🧠 **Memory** | ~50 MB, including the live glass and previews |
 | 💤 **Idle CPU** | ~0%. It only wakes up when windows open or close, or you use it. |
 

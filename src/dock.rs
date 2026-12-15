@@ -3840,14 +3840,39 @@ pub fn grip_cursor() -> bool {
     GRIP.with(|g| g.get())
 }
 
-/// Side flyouts use the monitor bottom as their vertical limit. Bottom flyouts
-/// pass the zone's top as the limit instead.
-pub fn flyout_x(zone: RECT, limit:i32, screen:RECT, width:i32, margin:i32, normal:i32) -> i32 {
+/// Side docks pass the monitor bottom as a limit, not an anchor.
+/// Center the panel on the clicked zone, sliding only as far as necessary
+/// to keep it visible. Bottom docks already supply their preferred bounds.
+pub fn flyout_rect(zone: RECT, limit: i32, screen: RECT, margin: i32, normal: RECT) -> RECT {
     if limit != screen.bottom || zone.top == limit { return normal; }
-    let x = if zone.left+zone.right < screen.left+screen.right {
-        zone.right+margin
-    } else { zone.left-width-margin };
-    crate::gfx::fit(x,screen.left+margin,screen.right-width-margin)
+    let w = normal.right - normal.left;
+    let h = normal.bottom - normal.top;
+    let x = if zone.left + zone.right < screen.left + screen.right {
+        zone.right + margin
+    } else {
+        zone.left - w - margin
+    };
+    let y = zone.top + (zone.bottom - zone.top - h) / 2;
+    let left = crate::gfx::fit(x, screen.left + margin, screen.right - w - margin);
+    let top = crate::gfx::fit(y, screen.top + margin, screen.bottom - h - margin);
+    RECT { left, top, right: left + w, bottom: top + h }
+}
+
+#[test]
+fn side_flyouts_follow_the_button_on_both_edges() {
+    let screen = RECT { left: -1920, top: -200, right: 0, bottom: 1240 };
+    let normal = RECT { left: -400, top: 1072, right: -130, bottom: 1230 };
+    for (left, expected) in [(-1916, -1826), (-84, -364)] {
+        let zone = RECT { left, right: left + 80, top: 880, bottom: 912 };
+        let panel = flyout_rect(zone, screen.bottom, screen, 10, normal);
+        assert_eq!(panel.left, expected);
+        assert_eq!(panel.top + panel.bottom, zone.top + zone.bottom);
+        assert_eq!(flyout_rect(zone, zone.top, screen, 10, normal), normal);
+        for (top, expected_y) in [(-198, -190), (1204, 1072)] {
+            let near_edge = RECT { top, bottom: top + 32, ..zone };
+            assert_eq!(flyout_rect(near_edge, screen.bottom, screen, 10, normal).top, expected_y);
+        }
+    }
 }
 
 fn physical_bounds(edge:config::Edge, depth:i32, r:RECT) -> RECT {
@@ -4067,6 +4092,7 @@ impl Dock {
             highlight_alpha: 0.,
             scroll_dir: 0,
             stretch: 0.0,
+            content_width: 0.0,
         })
     }
 
@@ -4121,8 +4147,7 @@ impl Dock {
         let (hover, pressed) = if slot.widget.id() == crate::widgets::WidgetId::Music {
             (None, None)
         } else { (hover, pressed) };
-        let key = format!("{}|{}|{}|{:?}|{:?}|{:?}|{}|{}", slot.widget.key(&ctx), ctx.h, ctx.s, ctx.width, hover, pressed, ctx.light, slot.stretch);
-        let mut grew = false;
+        let key = format!("{}|{}|{}|{:?}|{:?}|{:?}|{}", slot.widget.key(&ctx), ctx.h, ctx.s, ctx.width, hover, pressed, ctx.light);
         if key != slot.drawn {
             let now = std::time::Instant::now();
             // Scrolled on, or resized, while the last change is still coming in: finish it at once.
@@ -4201,17 +4226,21 @@ impl Dock {
                 slot.form = Some(drawn.form);
                 slot.state.min = drawn.min;
                 slot.state.max = drawn.max;
-                // Its glass: as wide as the picture, plus any rubber-band stretch.
-                let glass_w = (drawn.w + slot.stretch).round().max(drawn.min.min(drawn.w)).max(1.0);
-                grew = glass_w != slot.state.w;
-                slot.state.redrawn(glass_w);
-                if let Some(g) = self.g.as_ref() {
-                    let name = slot.width_name();
-                    if slot.gw.is_nan() {
-                        snap(g, &name, &mut slot.gw, glass_w);
-                    } else {
-                        glide_section(&c, g, &name, &mut slot.gw, glass_w, dur);
-                    }
+                slot.content_width = drawn.w;
+            }
+        }
+        // Pulling past a limit changes only the glass. Keep the existing
+        // surface and its transition intact while the compositor resizes it.
+        let glass_w = crate::widgets::slot::elastic_width(slot.content_width, slot.stretch);
+        let grew = slot.content_width > 0. && glass_w != slot.state.w;
+        if grew {
+            slot.state.redrawn(glass_w);
+            if let Some(g) = self.g.as_ref() {
+                let name = slot.width_name();
+                if slot.gw.is_nan() {
+                    snap(g, &name, &mut slot.gw, glass_w);
+                } else {
+                    glide_section(&c, g, &name, &mut slot.gw, glass_w, dur);
                 }
             }
         }
@@ -4408,7 +4437,7 @@ impl Dock {
                 let Some(w) = self.widgets.get(i) else { return true };
                 let width = crate::widgets::slot::resize_width(w0, x - x0, left, w.state.min, w.state.max);
                 // Temporary overshoot never becomes a saved size.
-                let give = crate::widgets::slot::stretch(w0, x - x0, left, w.state.min, w.state.max, 10.0 * m.s).clamp(-4.*m.s,10.*m.s);
+                let give = crate::widgets::slot::stretch(w0, x - x0, left, w.state.min, w.state.max, 10.0 * m.s);
                 let key = w.widget.id().key().to_string();
                 self.cfg.widget_widths.insert(key, width / m.s);
                 self.widgets[i].stretch = give;
@@ -4648,16 +4677,11 @@ impl Dock {
                             }
                         }
                         None if zone == 0 && self.widgets[i].widget.id()==crate::widgets::WidgetId::Music => {
-                            let slot = &self.widgets[i];
-                            let m = self.metrics();
-                            let source = slot.zones[0];
-                            let x = self.layout.widget_left[i];
-                            let mut wr = RECT::default();
-                            let _ = unsafe { GetWindowRect(self.hwnd,&mut wr) };
-                            let origin = self.screen_rect(wr, RECT { left:(x+source[0]) as i32, right:(x+source[1]) as i32,
-                                top:(m.win_h-m.plate_h) as i32,bottom:m.win_h as i32 });
+                            // Use the same published dock icon as the minimize hook,
+                            // including when this widget is on another monitor.
                             if let Some(hwnd) = crate::media::current().and_then(|n| crate::apps::player_window(&n.app))
                                 && unsafe { IsIconic(hwnd).as_bool() }
+                                && let Some(origin) = icon_spot(hwnd)
                                 && crate::minanim::restore(&self.gfx.engine(),hwnd,origin,self.hwnd,self.glass_rect()) {
                                 return true;
                             }
@@ -5282,7 +5306,7 @@ impl Dock {
         let Ok((w, zones)) = self.gfx.draw_status(&st.surface, &look, m.plate_h, s) else { return };
         let _ = st.sprite.SetSize(v2(w, m.plate_h));
         if let Some(z)=st.hover.and_then(|i|zones.get(i)){
-            let h=(m.plate_h-14.*s).min(44.*s);
+            let h=if self.cfg.dock_edge.side() {m.plate_h-8.*s} else {(m.plate_h-14.*s).min(44.*s)};
             let _=st.highlight.SetOffset(v3(z[0]+s,(m.plate_h-h)*0.5,0.));
             let _=st.highlight.SetSize(v2((z[1]-z[0]-2.*s).max(1.),h));
             let _=st.highlight.SetOpacity(if st.pressed==st.hover{0.55}else{1.});
@@ -5309,7 +5333,7 @@ impl Dock {
         let c = self.gfx.compositor.clone();
         let icon_y = m.win_h - m.plate_h;
         for t in &tray {
-            let size = crate::gfx::Gfx::tray_icon_px(t.image.as_deref(), s);
+            let size = if self.cfg.dock_edge.side() { (23. * s).round() } else { crate::gfx::Gfx::tray_icon_px(t.image.as_deref(), s) };
             if !st.icons.contains_key(&t.key) {
                 let Some(piece) = new_tray_piece(&self.gfx, &c, &st.sprite, self.g.as_ref(), size, icon_y + ((m.plate_h - size) / 2.0).round()) else { continue };
                 st.icons.insert(t.key.clone(), piece);

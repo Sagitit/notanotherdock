@@ -603,6 +603,12 @@ impl Widget for SteamWidget {
             Phase::Downloading => super::files::size_text(first.done),
             p => p.label().to_string(),
         };
+        if ctx.cfg.dock_edge.side() {
+            let detail = if known {
+                super::paint::Detail::Meter(first.frac, (0.40, 0.65, 1.0))
+            } else { super::paint::Detail::Plain };
+            return super::paint::rail_card(ctx, surface, "\u{E896}", Face::Icon, &status, 0, detail);
+        }
         let more = if self.downloads.len() > 1 { format!("+{}", self.downloads.len() - 1) } else { String::new() };
         // Room for the size as it grows, so the widget doesn't change width every second.
         let status_w = measure(ctx, &status, Face::Bold, size).ceil().max(if known { 0.0 } else { measure(ctx, "000 MB", Face::Bold, size).ceil() });

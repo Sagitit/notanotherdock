@@ -300,7 +300,7 @@ impl Widget for MusicWidget {
             volume,
             enabled: [n.can_prev, n.can_toggle, n.can_next],
             bar: self.shows_bar(ctx.cfg),
-            width: if ctx.cfg.dock_edge.side() { Some(ctx.h * if ctx.cfg.now_playing_controls {3.6} else {2.2}) } else {ctx.width},
+            width: ctx.width,
             ink: ctx.light,
         };
         let place = ctx.gfx.draw_music(surface, &look, ctx.h, ctx.s)?;
@@ -486,6 +486,29 @@ fn hidden_music_hover() {
             ctx.hover = None;
             music.sync_hover(&ctx).unwrap();
             assert!(music.lit.is_none());
+        }
+        for edge in [crate::config::Edge::Left, crate::config::Edge::Right] {
+            let side_cfg = Config { dock_edge: edge, ..cfg.clone() };
+            for s in [1., 1.25, 2.] {
+                let ctx = Ctx { gfx: &gfx, c, cfg: &side_cfg, h: 70.*s, s, radius: 22.*s,
+                    light: false, hover: Some(2), pressed: None, width: None, preferred_form: None };
+                let drawn = music.draw(&ctx, &surface).unwrap();
+                assert_eq!(drawn.zones.len(), 4);
+                music.sync_hover(&ctx).unwrap();
+                assert_eq!(music.lit.unwrap().0, 2);
+                use super::paint::{rail_card, Face, Detail};
+                let logo = (vec![255u8; 64], 4, 4);
+                for (label, value, detail) in [
+                    ("5h", "92%", Detail::Quota(Some(&logo), Some(0.92), (0.4, 0.7, 1.))),
+                    ("AAPL", "332.67", Detail::Change("−1.77%", (1., 0.5, 0.5))),
+                    ("CPU", "100%", Detail::Meter(1., (1., 1., 1.))),
+                    ("Claude 7d", "N/A", Detail::Plain),
+                ] {
+                    let cell = rail_card(&ctx, &surface, label, Face::Bold, value, 0, detail).unwrap();
+                    assert_eq!(cell.w, ctx.h);
+                    assert_eq!(cell.zones, [[0., ctx.h]]);
+                }
+            }
         }
         assert!(!IsWindowVisible(hwnd).as_bool());
         let _ = DestroyWindow(hwnd);

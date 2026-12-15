@@ -307,6 +307,21 @@ impl Widget for BatteryWidget {
             Some(d) if d.is_empty() => Some("No devices"),
             _ => None,
         };
+        if ctx.cfg.dock_edge.side() {
+            self.flow.reset();
+            self.scrolls = devices.len() > 1;
+            self.first %= devices.len().max(1);
+            self.shown = devices.len().min(1);
+            if let Some(d) = devices.get(self.first) {
+                let value = format!("{}{}%", if d.charging { "+" } else { "" }, d.percent);
+                let colour = if d.charging { (0.24, 0.80, 0.45) } else if d.percent <= 20 {
+                    (1., 0.35, 0.28)
+                } else if ctx.light { (0.08, 0.31, 0.70) } else { (0.55, 0.84, 1.) };
+                return super::paint::rail_card(ctx, surface, glyph(d.kind), Face::Icon, &value, self.first,
+                    super::paint::Detail::Meter(d.percent as f32 / 100., colour));
+            }
+            return super::paint::rail_tile(ctx, surface, "Battery", Face::Text, if self.devices.is_none() { "…" } else { "None" }, 0);
+        }
         // Each device: its icon, (a bolt), its %.
         let bolt = 12.0 * s;
         let widths: Vec<f32> = devices

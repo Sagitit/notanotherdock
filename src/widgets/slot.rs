@@ -66,6 +66,8 @@ pub struct WidgetSlot {
     pub scroll_dir: i32,
     /// How far (px) its edge is pulled past its narrowest or widest (see `stretch`).
     pub stretch: f32,
+    /// Last successful paint, before temporary edge resistance.
+    pub content_width: f32,
 }
 
 impl WidgetSlot {
@@ -268,4 +270,19 @@ mod tests {
         assert_eq!(state.drag_dx, Some(30.0));
         assert_eq!(state.w, 140.0);
     }
+}
+
+// Keep the persisted minimum intact. At most five logical pixels
+// per side come out of the padding, less for a very narrow tile.
+pub fn elastic_width(width: f32, delta: f32) -> f32 {
+    (width + delta.max(-width * 0.12)).round().max(1.)
+}
+
+#[test]
+fn undersizing_has_resistance_and_releases_to_the_minimum() {
+    let delta = stretch(80., -55., false, 80., 160., 10.);
+    assert_eq!(delta, stretch(80., 55., true, 80., 160., 10.));
+    assert!((70. ..80.).contains(&elastic_width(80., delta)));
+    assert_eq!(elastic_width(80., 0.), 80.);
+    assert_eq!(elastic_width(25., -10.), 22.);
 }

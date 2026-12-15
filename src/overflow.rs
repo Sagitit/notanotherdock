@@ -288,7 +288,7 @@ impl Overflow {
         crate::morph::Glass { panel: &self.panel, content: &self.content, brush: &self.brush, round: &self.round }
     }
 
-    /// Sizes the panel for its icons and puts it centred above the "^" button, in a window that
+    /// Sizes the panel for its icons and anchors it to the overflow button, in a window that
     /// also holds the button it grows from. Returns true if the window moved.
     fn layout(&mut self) -> bool {
         unsafe {
@@ -306,9 +306,9 @@ impl Overflow {
             let h = ((PAD * 2.0 + CELL * rows as f32 + TIP_H) * s).round() as i32;
             let centre = (self.zone.left + self.zone.right) / 2;
             let x = crate::gfx::fit(centre - w / 2, screen.left + 4, screen.right - w - 4);
-            let x = crate::dock::flyout_x(self.zone,self.dock_top,screen,w,(10.*s) as i32,x);
             let y = self.dock_top - (10.0 * s) as i32 - h;
             let panel = RECT { left: x, top: y, right: x + w, bottom: y + h };
+            let panel = crate::dock::flyout_rect(self.zone, self.dock_top, screen, (10. * s) as i32, panel);
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, panel, s);
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             let (dark, _) = crate::settings::theme();
@@ -405,6 +405,7 @@ impl Overflow {
                     let bmp = match cache.1.iter().find(|(img, _)| Rc::ptr_eq(img, rc)) {
                         Some((_, b)) => b.clone(),
                         None => {
+                            if !crate::gfx::valid_bgra(px, *iw, *ih) { continue; }
                             let Ok(b) = ctx.CreateBitmap(D2D_SIZE_U { width: *iw, height: *ih }, Some(px.as_ptr() as *const _), iw * 4, &props) else { continue };
                             cache.1.push((rc.clone(), b.clone()));
                             b

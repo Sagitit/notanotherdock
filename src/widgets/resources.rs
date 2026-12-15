@@ -318,6 +318,17 @@ impl Widget for ResourcesWidget {
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
         let s = ctx.s;
         let (pad, gap, icon_w, size) = (14.0 * s, 16.0 * s, 18.0 * s, 13.0 * s);
+        if ctx.cfg.dock_edge.side() {
+            self.flow.reset();
+            self.scrolls = self.items.len() > 1;
+            self.first %= self.items.len().max(1);
+            if let Some(it) = self.items.get(self.first) {
+                let colour = if ctx.light { (0.08, 0.31, 0.70) } else { (0.55, 0.84, 1.) };
+                let detail = it.frac.map_or(super::paint::Detail::Plain, |f| super::paint::Detail::Meter(f, colour));
+                return super::paint::rail_card(ctx, surface, &it.icon.to_string(), Face::Icon, &it.value, self.first, detail);
+            }
+            return super::paint::rail_tile(ctx, surface, "System", Face::Text, "—", 0);
+        }
         let item_w: Vec<f32> = self.items.iter().map(|i| icon_w + 6.0 * s + measure(ctx, i.widest, Face::Bold, size).ceil()).collect();
         let full = 2.0 * pad + item_w.iter().sum::<f32>() + gap * (item_w.len().saturating_sub(1)) as f32;
         let min = (2.0 * pad + item_w[0]).ceil();
