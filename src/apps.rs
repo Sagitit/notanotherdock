@@ -374,7 +374,7 @@ fn is_app_window(hwnd: HWND, own_pid: u32) -> bool {
 
 /// The desktop or the taskbar (clicking these means "no app in front").
 pub fn is_desktop(hwnd: HWND) -> bool {
-    matches!(class_name(hwnd).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+    hwnd == unsafe { GetDesktopWindow() } || matches!(class_name(hwnd).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
 
 /// Where a window really is on screen (without the invisible resize border), or None if
@@ -627,8 +627,7 @@ pub fn foreground_is_fullscreen(monitor: RECT) -> bool {
         if fg.is_invalid() {
             return false;
         }
-        let cls = class_name(fg);
-        if cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" {
+        if is_desktop(fg) {
             return false;
         }
         let mut r = RECT::default();
@@ -673,58 +672,152 @@ pub fn load_icon(path: &str, size: i32) -> Option<(Vec<u8>, u32, u32)> {
     icon
 }
 
-fn excel_identity(path: &str) -> bool {
-    matches!(file_name(path).as_str(), "excel.exe" | "excel.lnk" | "microsoft excel.lnk" |
-        "microsoft.office.excel.exe.15" | "microsoft.office.desktop_8wekyb3d8bbwe!excel")
+pub(crate) fn office_exe(path: &str) -> Option<&'static str> {
+    let name = file_name(path);
+    let id = name.strip_prefix("microsoft.office.desktop_8wekyb3d8bbwe!")
+        .or_else(|| name.strip_prefix("microsoft.office."))
+        .or_else(|| name.strip_suffix(".lnk").map(|v| v.strip_prefix("microsoft ").unwrap_or(v)))
+        .or_else(|| name.strip_suffix(".exe"))?;
+    let id = id.strip_suffix(".15").or_else(|| id.strip_suffix(".16")).unwrap_or(id);
+    Some(match id.strip_suffix(".exe").unwrap_or(id) {
+        "excel" => "EXCEL.EXE",
+        "word" | "winword" => "WINWORD.EXE",
+        "powerpoint" | "powerpnt" => "POWERPNT.EXE",
+        "outlook" => "OUTLOOK.EXE",
+        "onenote" => "ONENOTE.EXE",
+        "access" | "msaccess" => "MSACCESS.EXE",
+        "publisher" | "mspub" => "MSPUB.EXE",
+        "visio" => "VISIO.EXE",
+        "project" | "winproj" => "WINPROJ.EXE",
+        _ => return None,
+    })
 }
 
 #[test]
-fn recognizes_excel_shortcuts_without_matching_documents() {
-    assert!(excel_identity(r"shell:AppsFolder\Microsoft.Office.EXCEL.EXE.15"));
-    assert!(excel_identity(r"C:\Office\EXCEL.EXE"));
-    assert!(!excel_identity("Excel.xlsx"));
-    assert!(!excel_identity("Not Excel.lnk"));
+fn office_shell_ids_shortcuts_and_documents() {
+    for (name, exe) in [
+        (r"shell:AppsFolder\Microsoft.Office.EXCEL.EXE.15","EXCEL.EXE"),
+        (r"shell:AppsFolder\Microsoft.Office.WINWORD.EXE.15","WINWORD.EXE"),
+        ("Microsoft.Office.Desktop_8wekyb3d8bbwe!PowerPoint","POWERPNT.EXE"),
+        ("Microsoft Word.lnk","WINWORD.EXE"), (r"C:\Office\EXCEL.EXE","EXCEL.EXE"),
+    ] { assert_eq!(office_exe(name), Some(exe)); }
+    for name in ["Excel.xlsx","Not Excel.lnk","word.docx","word.exe.pdf"] {
+        assert_eq!(office_exe(name), None);
+    }
 }
 
-fn excel_logo(path: &str, size: i32) -> Option<(Vec<u8>, u32, u32)> {
-    let exe = if path.to_ascii_lowercase().ends_with(".lnk") {
-        resolve_target(path).exe.filter(|p| file_name(p) == "excel.exe")
-    } else if file_name(path) == "excel.exe" && std::path::Path::new(path).is_absolute() {
-        Some(path.to_owned())
-    } else { None };
-    let installed = ["ProgramFiles", "ProgramFiles(x86)"].into_iter()
-        .filter_map(std::env::var_os)
-        .map(|base| std::path::PathBuf::from(base).join(r"Microsoft Office\root\Office16\EXCEL.EXE"))
-        .filter(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned());
-    for exe in exe.into_iter().chain(installed) {
-        let mut icon = HICON::default();
-        unsafe {
-            let px = size.clamp(16,256) as u32;
-            if SHDefExtractIconW(&HSTRING::from(exe), 0, 0, Some(&mut icon), None, px | (16 << 16)).is_ok() && !icon.is_invalid() {
-                let result = crate::tray::icon_raw(icon);
-                let _ = DestroyIcon(icon);
-                if result.as_ref().is_some_and(|(data,_,_)| data.chunks_exact(4).any(|p| p[3] > 0)) {
-                    return result;
-                }
-            }
+type IconPixels = (Vec<u8>, u32, u32);
+
+fn owned_icon(icon: HICON) -> Option<IconPixels> {
+    if icon.is_invalid() { return None; }
+    let result = unsafe { crate::tray::icon_raw(icon) };
+    unsafe { let _ = DestroyIcon(icon); }
+    result.filter(|(data,_,_)| data.chunks_exact(4).any(|p| p[3] != 0))
+}
+
+fn extract_exe(path: &str, size: i32) -> Option<IconPixels> {
+    let mut icon = HICON::default();
+    let px = size.clamp(16, 256) as u32;
+    unsafe {
+        SHDefExtractIconW(&HSTRING::from(path), 0, 0, Some(&mut icon), None, px | (16 << 16)).ok().ok()?;
+    }
+    owned_icon(icon)
+}
+
+fn installed_office(exe: &str, size: i32) -> Option<IconPixels> {
+    use windows::Win32::System::Registry::*;
+    let key = HSTRING::from(format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}"));
+    for view in [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY] {
+        let mut buf = [0u16; 2048];
+        let mut bytes = size_of_val(&buf) as u32;
+        if unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, &key, PCWSTR::null(), RRF_RT_REG_SZ | view,
+            None, Some(buf.as_mut_ptr().cast()), Some(&mut bytes)) }.is_ok() {
+            let path = String::from_utf16_lossy(buf.split(|&c| c == 0).next().unwrap_or_default());
+            let path = path.trim_matches('"');
+            if file_name(path).eq_ignore_ascii_case(exe) && let Some(i) = extract_exe(path,size) { return Some(i); }
+        }
+    }
+    for base in ["ProgramFiles","ProgramFiles(x86)","ProgramW6432"].into_iter().filter_map(std::env::var_os) {
+        for sub in [r"Microsoft Office\root\Office16",r"Microsoft Office\Office16",r"Microsoft Office\Office15"] {
+            let path = std::path::Path::new(&base).join(sub).join(exe);
+            if path.is_file() && let Some(i) = extract_exe(&path.to_string_lossy(),size) { return Some(i); }
         }
     }
     None
 }
 
-pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<(Vec<u8>, u32, u32)> {
-    if excel_identity(path) && let Some(logo) = excel_logo(path, size) { return Some(logo); }
+fn shell_image(path: &str, size: i32, flags: SIIGBF) -> Option<IconPixels> {
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
         let factory: IShellItemImageFactory = item.cast().ok()?;
-        let hbmp = factory
-            .GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
-            .or_else(|_| factory.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY))
-            .ok()?;
+        let hbmp = factory.GetImage(SIZE { cx: size, cy: size }, flags).ok()?;
         let result = bitmap_pixels(hbmp);
         let _ = DeleteObject(HGDIOBJ(hbmp.0));
         result
     }
+}
+
+// Some packages expose their logo through AppInfo even when AppsFolder
+// only returns a generic tile. Decode it on the search worker.
+fn package_logo(path: &str, size: i32) -> Option<IconPixels> {
+    let id = path.strip_prefix(APPS_FOLDER).filter(|id| id.contains('!'))?;
+    let app = windows::ApplicationModel::AppInfo::GetFromAppUserModelId(&HSTRING::from(id)).ok()?;
+    let side = size as f32;
+    let logo = app.DisplayInfo().ok()?.GetLogo(windows::Foundation::Size { Width: side, Height: side }).ok()?;
+    crate::media::decode(&logo.cast().ok()?).ok()
+        .filter(|(pixels,_,_)| pixels.chunks_exact(4).any(|p| p[3] > 0))
+}
+
+pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<IconPixels> {
+    let link = path.to_ascii_lowercase().ends_with(".lnk").then(|| resolve_target(path));
+    let target = link.as_ref().and_then(|t| t.exe.as_deref()).unwrap_or(path);
+    let exe = std::path::Path::new(target).is_absolute() && target.to_ascii_lowercase().ends_with(".exe");
+    if let Some(app) = office_exe(target).or_else(|| office_exe(path)) {
+        if exe && let Some(i) = extract_exe(target, size) { return Some(i); }
+        if let Some(i) = installed_office(app, size) { return Some(i); }
+    }
+    shell_image(path, size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
+        .or_else(|| shell_image(path, size, SIIGBF_ICONONLY))
+        .or_else(|| shell_image(path, 64, SIIGBF_ICONONLY))
+        .or_else(|| {
+            // Retry with the canonical AppsFolder namespace.
+            if let Some(id) = path.strip_prefix(APPS_FOLDER) {
+                let clsid = format!(r"shell:::{{4234d49b-0245-4df3-b780-3893943456e1}}\{id}");
+                return shell_image(&clsid, size, SIIGBF_ICONONLY);
+            }
+            None
+        })
+        .or_else(|| if exe { extract_exe(target, size) } else { None })
+        .or_else(|| {
+            let id = link?.aumid?;
+            shell_image(&format!("{APPS_FOLDER}{id}"), size, SIIGBF_ICONONLY)
+        })
+}
+
+// File results never load an arbitrary shortcut or executable for its icon.
+// Ask for cached thumbnails only, and use the extension's registered icon otherwise.
+pub(crate) fn search_icon(path: &str, kind: &str, size: i32) -> Option<IconPixels> {
+    if matches!(kind, "App" | "Tool") {
+        return package_logo(path, size).or_else(|| load_icon_now(path, size));
+    }
+    let folder = kind == "Folder";
+    if !folder && kind != "File" { return None; }
+    let ext = std::path::Path::new(path).extension().and_then(|v| v.to_str())
+        .filter(|e| e.len() <= 32 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or("").to_ascii_lowercase();
+    if !folder && matches!(ext.as_str(), "png"|"jpg"|"jpeg"|"webp"|"heic"|"gif"|"bmp"|"tiff"|"avif")
+        && path.as_bytes().get(1..3) == Some(b":\\")
+        && let Some(i) = shell_image(path, size, SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY) {
+        return Some(i);
+    }
+    let name = if folder { "folder".into() } else { format!("item.{ext}") };
+    let attr = if folder { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+    let mut info = SHFILEINFOW::default();
+    unsafe {
+        SHGetFileInfoW(&HSTRING::from(name), attr, Some(&mut info), size_of_val(&info) as u32,
+            SHGFI_ICON | SHGFI_USEFILEATTRIBUTES | SHGFI_LARGEICON);
+    }
+    owned_icon(info.hIcon)
 }
 
 unsafe fn bitmap_pixels(hbmp: HBITMAP) -> Option<(Vec<u8>, u32, u32)> {

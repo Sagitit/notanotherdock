@@ -18,7 +18,6 @@ use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, M
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::Composition::ICompositionDrawingSurfaceInterop;
 use windows::UI::Color;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
@@ -296,12 +295,14 @@ impl Overflow {
             let _ = GetMonitorInfoW(MonitorFromRect(&self.zone, MONITOR_DEFAULTTONEAREST), &mut mi);
             let screen = mi.rcMonitor;
             // Scale of the display the dock is on (the window may still be on another one).
-            let probe = WindowFromPoint(POINT { x: (self.zone.left + self.zone.right) / 2, y: (self.zone.top + self.zone.bottom) / 2 });
-            self.s = GetDpiForWindow(probe).max(96) as f32 / 96.0;
-            let s = self.s;
+            let dpi = crate::dock::flyout_dpi(self.zone);
+            let (width, height) = crate::dock::flyout_space(self.zone, self.dock_top, screen, dpi);
             let n = self.icons.len().max(1);
             self.cols = n.min(MAX_COLS);
             let rows = n.div_ceil(self.cols);
+            self.s = dpi.min(width as f32 / (PAD * 2. + CELL * self.cols as f32).max(170.))
+                .min(height as f32 / (PAD * 2. + CELL * rows as f32 + TIP_H));
+            let s = self.s;
             let w = ((PAD * 2.0 + CELL * self.cols as f32) * s).max(170.0 * s).round() as i32;
             let h = ((PAD * 2.0 + CELL * rows as f32 + TIP_H) * s).round() as i32;
             let centre = (self.zone.left + self.zone.right) / 2;

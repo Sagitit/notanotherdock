@@ -306,6 +306,12 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 }
             }
             match id {
+                TIMER_VISIBILITY => {
+                    if !with_dock(hwnd, |d| d.recheck_visibility()) {
+                        unsafe { SetTimer(hwnd, id, 150, None); }
+                    }
+                    true
+                }
                 TIMER_REFRESH => with_dock(hwnd, |d| d.refresh()),
                 TIMER_REGION => with_dock(hwnd, |d| d.on_region_timer()),
                 crate::dock::TIMER_BOUNCE => {

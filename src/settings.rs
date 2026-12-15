@@ -1049,7 +1049,7 @@ impl View<'_> {
                     row("search_shortcut", "\u{E765}", "Open dock search", "Win replaces Start when pressed alone", Choice(crate::search::SHORTCUTS.iter().map(|(k,v)| (k.to_string(),v.to_string())).collect())),
                     row("search_limit", "\u{E8FD}", "Maximum results", "Best match appears closest to the dock", Slider { min: 1.0, max: 15.0, step: 1.0, unit: "", decimals: 0 }),
                     row("search_mode", "\u{E7F4}", "Search placement", "Keep side pills, hide them, or float above the desktop", Choice(vec![("dock".into(),"Replace app strip".into()),("whole".into(),"Hide side pills".into()),("floating".into(),"Floating".into())])),
-                    row("search_app_icons", "\u{E71D}", "Show app icons", "Use each application's own icon in search results", Toggle),
+                    row("search_app_icons", "\u{E71D}", "Show result icons", "Show app, tool and file icons and cached photo previews", Toggle),
                 ])),
                 card("\u{E8B7}", "Sources", None, one(vec![
                     row("search_apps", "\u{E71D}", "Apps", "Installed desktop and Store apps", Toggle),

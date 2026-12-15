@@ -26,7 +26,6 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::Composition::ICompositionDrawingSurfaceInterop;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
@@ -832,12 +831,10 @@ impl Quick {
                 return false;
             }
             let screen = mi.rcMonitor;
-            let probe = WindowFromPoint(POINT { x: (self.zone.left + self.zone.right) / 2, y: (self.zone.top + self.zone.bottom) / 2 });
-            let dpi = GetDpiForWindow(probe).max(96) as f32 / 96.0;
+            let dpi = crate::dock::flyout_dpi(self.zone);
+            let (width, height) = crate::dock::flyout_space(self.zone, self.dock_top, screen, dpi);
             let margin = (8.0 * dpi).round() as i32;
             let bottom = (self.dock_top.min(screen.bottom) - (10.0 * dpi).round() as i32).max(screen.top + 1);
-            let width = (screen.right - screen.left - 2 * margin).max(1);
-            let height = (bottom - screen.top - margin).max(1);
             self.s = panel_scale(dpi, width, height, self.height());
             self.fitted = self.s < dpi;
             let s = self.s;

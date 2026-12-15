@@ -24,7 +24,7 @@ A single 3.2 MB program written in Rust, drawn on the same GPU animation engine 
 <br>
 
 > [!TIP]
-> **New in 1.4.2** — Drag the top or bottom of a side widget to reveal more details. Search can now find synced OneDrive and SharePoint filenames missing from the Windows index. [Try the interactive preview](https://sagitit.github.io/projects/not-another-dock/#new) · [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.2)
+> **New in 1.4.3** — Improved Office and search icons, restored Smart Hide after closing apps, and fitted Quick Settings to smaller displays. [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.3)
 
 ## Side docks and search
 
@@ -171,7 +171,7 @@ Installed standalone builds can check for new versions in **Settings > About**. 
 
 **Dock search.** Choose a shortcut in **Settings › Search**. Shortcuts start off. Choosing **Win** replaces the Start menu on a solo key release. You can also choose Alt+Space, Ctrl+Space or Ctrl+Alt+Space if available. With the Windows settings source on, search for shutdown, restart, sleep, lock or sign out. Confirmation appears in the results with Cancel selected. With apps on, you can also find installed Windows tools such as Disk Management and Event Viewer.
 
-On the bottom dock, search replaces the app strip and keeps the side widgets and clock visible. Under **Settings > Search > General > Search placement**, choose **Hide side pills** to center the same app-strip width and hide the other pills. Choose **Floating** for a separate field with results below it. **Show app icons** is on by default. Apps and Windows settings appear before indexed file, folder and document content matches. Each source can be switched off. The closest result to the field is selected first. Use ↑ and ↓ to move through results and Enter to open. You can also click a result. Esc, clicking away, or repeating the shortcut restores the dock. Set the maximum from 1 to 15 results (default 6). Use the wheel or arrows if the screen is short.
+On the bottom dock, search replaces the app strip and keeps the side widgets and clock visible. Under **Settings > Search > General > Search placement**, choose **Hide side pills** to center the same app-strip width and hide the other pills. Choose **Floating** for a separate field with results below it. **Show result icons** is on by default. Photos use cached Windows thumbnails when available. Other files use their registered type icons. Apps and Windows settings appear before indexed file, folder and document content matches. Each source can be switched off. The closest result to the field is selected first. Use ↑ and ↓ to move through results and Enter to open. You can also click a result. Esc, clicking away, or repeating the shortcut restores the dock. Set the maximum from 1 to 15 results (default 6). Use the wheel or arrows if the screen is short.
 
 Right-click an app or press **→** on a selected result to see actions. **←** or **Esc** returns to the results. Use **Ctrl+→** to move the caret when an app is selected. Packaged apps link to their Windows settings. Desktop apps with a known executable offer file properties. Windows handles administrator approval. Uninstall opens Installed apps. Available actions depend on the target Windows provides.
 

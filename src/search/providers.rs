@@ -292,3 +292,27 @@ fn exact_synced_name_wins_even_at_end_of_library() {
     library.push(Item::new("Budget.xlsx", "Budget.xlsx", "File", ""));
     assert_eq!(name_matches(&library, "budget.xlsx", 10)[0].name, "Budget.xlsx");
 }
+
+#[test]
+#[ignore = "Uses the local Windows Shell and installed apps"]
+fn installed_search_artwork() {
+    com(|| {
+        for (path, kind) in [(r"C:\Missing\sample.xlsx","File"),(r"C:\Missing\sample.docx","File"),
+            (r"C:\Missing\photo.jpg","File"),(r"C:\Missing","Folder")] {
+            assert!(crate::apps::search_icon(path,kind,48).is_some(),"{kind} artwork");
+        }
+        let catalog = apps().unwrap();
+        let mut checked = 0;
+        for item in &catalog {
+            if item.kind == "Tool" || item.target.to_ascii_lowercase().contains("microsoft.windows.photos_")
+                || item.target.to_ascii_lowercase().contains("microsoft.windowscalculator_")
+                || crate::apps::office_exe(&item.target).is_some() {
+                let image = crate::apps::search_icon(&item.target,item.kind,48);
+                println!("{}: {:?}", item.name, image.as_ref().map(|i| (i.1, i.2)));
+                assert!(image.is_some(), "missing artwork for {}",item.name);
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
+    });
+}

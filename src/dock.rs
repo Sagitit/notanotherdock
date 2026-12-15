@@ -60,6 +60,7 @@ pub const TIMER_FRAME_RETRY: usize = 20;
 pub const TIMER_DROP_LEAVE: usize = 21;
 /// Dock timer: return bounced icons to the dock after their animation settles.
 pub const TIMER_BOUNCE: usize = 22;
+pub const TIMER_VISIBILITY: usize = 23;
 /// The Recycle Bin's picture, as an icon "path": BIN_ICON + "full" or "empty".
 const BIN_ICON: &str = "::bin-";
 
@@ -272,6 +273,7 @@ pub struct Dock {
     open_folder: Option<String>,
     /// Auto-hide: the dock has slid off-screen and only a thin strip at the edge listens for the mouse.
     tucked: bool,
+    hide_owner: HWND,
     /// Tucked and the slide away has finished: nobody sees the glass any more.
     stowed: bool,
     /// A return (sliding back up, or showing again after full screen) waiting for the glass's
@@ -395,6 +397,7 @@ impl Dock {
             folder_preview: None,
             open_folder: None,
             tucked: false,
+            hide_owner: HWND::default(),
             stowed: false,
             reveal_slide: false,
             reveal_show: false,
@@ -1208,6 +1211,7 @@ impl Dock {
         let hide = self.cfg.hide_in_fullscreen && apps::foreground_is_fullscreen(self.monitor);
         if hide != self.hidden {
             self.hidden = hide;
+            if hide { unsafe { SetTimer(self.hwnd, TIMER_VISIBILITY, 600, None); } }
             // Widgets reading things in the background pause when no dock is showing.
             crate::widgets::set_dock_shown(self.hwnd.0 as isize, !hide && !self.tucked);
             // Liquid glass starts copying the screen again before the dock shows, and the dock
@@ -1780,7 +1784,7 @@ impl Dock {
         if self.search_bar.is_some() || !self.cfg.auto_hide || self.tucked || self.hovering || self.drag.is_some() || self.preview_visible() || crate::menu::is_open() {
             return;
         }
-        if self.cfg.smart_hide && !self.window_in_the_way() {
+        if self.cfg.smart_hide && !self.window_in_the_way(unsafe { GetForegroundWindow() }) {
             // Smart hide: nothing covers the dock, so it stays.
             return;
         }
@@ -1791,6 +1795,10 @@ impl Dock {
         }
         let m = self.metrics();
         self.tucked = true;
+        if self.cfg.smart_hide {
+            self.hide_owner = unsafe { GetForegroundWindow() };
+            unsafe { SetTimer(self.hwnd, TIMER_VISIBILITY, 600, None); }
+        }
         crate::widgets::set_dock_shown(self.hwnd.0 as isize, false);
         self.reveal_slide = false;
         let rest = self.rest_offset();
@@ -1919,7 +1927,7 @@ impl Dock {
     /// Does the app you're using have a window where the dock sits? Only the active app
     /// counts (like Ubuntu's intellihide), so a maximized window left in the background
     /// doesn't keep the dock hidden.
-    fn window_in_the_way(&self) -> bool {
+    fn window_in_the_way(&self, fg: HWND) -> bool {
         let m = self.metrics();
         let mut wr = RECT::default();
         if unsafe { GetWindowRect(self.hwnd, &mut wr) }.is_err() {
@@ -1927,7 +1935,6 @@ impl Dock {
         }
         // The dock's footprint on screen: the resting background plus the gap below it.
         let dock = self.screen_rect(wr,RECT{left:self.rest.outer_left.round() as i32,top:(m.win_h-m.plate_h) as i32,right:self.rest.outer_right.round() as i32,bottom:self.depth()});
-        let fg = unsafe { GetForegroundWindow() };
         if fg.is_invalid() || apps::is_desktop(fg) || apps::is_transient(fg, true) {
             return false;
         }
@@ -1946,17 +1953,33 @@ impl Dock {
             .any(|r| r.left < dock.right && r.right > dock.left && r.top < dock.bottom && r.bottom > dock.top)
     }
 
+    // Foreground changes can race destruction or be swallowed by a nested menu.
+    // Retry only while a window is hiding the dock, independent of the clock.
+    pub fn recheck_visibility(&mut self) {
+        self.update_fullscreen();
+        self.update_smart_hide();
+        if self.hidden || (self.tucked && self.cfg.auto_hide && self.cfg.smart_hide) {
+            unsafe { SetTimer(self.hwnd, TIMER_VISIBILITY, 600, None); }
+        }
+    }
+
     /// Smart hide: slide away when a window moves into the dock's spot, come back when it leaves.
     pub fn update_smart_hide(&mut self) {
+        self.smart_hide_for(unsafe { GetForegroundWindow() });
+    }
+
+    fn smart_hide_for(&mut self, fg: HWND) {
         if !self.cfg.auto_hide || !self.cfg.smart_hide || self.hovering || self.drag.is_some() {
             return;
         }
-        // A menu or helper window in front (an app's tray menu, say) changes nothing: wait
-        // until a real window takes the front.
-        if apps::is_transient(unsafe { GetForegroundWindow() }, true) {
+        // The desktop and a null foreground also look transient. After close,
+        // preserve a popup's old state only while its owner is still visible.
+        if !fg.is_invalid() && !apps::is_desktop(fg) && apps::is_transient(fg, true)
+            && (!self.tucked || apps::visible_bounds(self.hide_owner).is_some()) {
             return;
         }
-        if self.window_in_the_way() {
+        if self.window_in_the_way(fg) {
+            self.hide_owner = fg;
             if !self.tucked {
                 self.tuck();
             }
@@ -3577,7 +3600,7 @@ impl ItemSpec {
         let target = if crate::folders::is_folder(p) { Target::default() } else { apps::resolve_target(&p.path) };
         let mut icon_paths = vec![p.path.clone()];
         if let Some(exe) = &target.exe && !exe.eq_ignore_ascii_case(&p.path) {
-            if apps::file_name(exe) == "excel.exe" { icon_paths.insert(0, exe.clone()); }
+            if apps::office_exe(exe).is_some() { icon_paths.insert(0, exe.clone()); }
             else { icon_paths.push(exe.clone()); }
         }
         ItemSpec {
@@ -3841,6 +3864,35 @@ pub fn vertical_grip() -> bool { VERTICAL_GRIP.with(|g| g.get()) }
 
 pub fn grip_cursor() -> bool {
     GRIP.with(|g| g.get())
+}
+
+/// Use the clicked monitor even if the dock is transparent or another app
+/// under the pointer is DPI-unaware.
+pub fn flyout_dpi(zone: RECT) -> f32 {
+    let (mut x, mut y) = (96, 96);
+    unsafe {
+        let _ = GetDpiForMonitor(MonitorFromRect(&zone, MONITOR_DEFAULTTONEAREST),
+            MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    }
+    x.max(96) as f32 / 96.
+}
+
+pub fn flyout_space(zone: RECT, limit: i32, screen: RECT, dpi: f32) -> (i32, i32) {
+    let gap = (10. * dpi).ceil() as i32;
+    let width = if limit == screen.bottom && zone.top != limit {
+        (screen.right - zone.right).max(zone.left - screen.left)
+    } else { screen.right - screen.left };
+    ((width - 2 * gap).max(1), (limit.min(screen.bottom) - screen.top - 2 * gap).max(1))
+}
+
+#[test]
+fn flyouts_reserve_both_margins_and_side_rail() {
+    let screen = RECT { left: -800, right: 0, top: -100, bottom: 500 };
+    for left in [-800, -120] {
+        let zone = RECT { left, right: left + 120, top: 320, bottom: 400 };
+        assert_eq!(flyout_space(zone, 500, screen, 2.), (640, 560));
+        assert_eq!(flyout_space(zone, 320, screen, 1.5), (770, 390));
+    }
 }
 
 /// Side docks pass the monitor bottom as a limit, not an anchor.
@@ -5992,6 +6044,16 @@ fn hidden_dock_search_layers(){
         d.cfg.reserve_space=false;
         d.cfg.dock_edge=config::Edge::Bottom;
         d.rebuild();
+        let old = (d.cfg.auto_hide, d.cfg.smart_hide);
+        d.cfg.auto_hide = true;
+        d.cfg.smart_hide = true;
+        for fg in [HWND::default(), GetDesktopWindow(), hwnd] {
+            d.tucked = true;
+            d.hide_owner = HWND::default();
+            d.smart_hide_for(fg);
+            assert!(!d.tucked, "closing the foreground window must release Smart Hide for {fg:?}, hover={} class={}", d.hovering, apps::class_name(fg));
+        }
+        (d.cfg.auto_hide, d.cfg.smart_hide) = old;
         let plate=d.plate.clone().unwrap();
         for enabled in [true,false,true] {
             d.cfg.recycle_bin = enabled;

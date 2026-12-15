@@ -890,7 +890,7 @@ SETTINGS
   search_limit       Maximum search results, 1 to 15 (default 6).
   search_whole_dock  Hide the side pills during dock search (default false).
   search_floating    Float search above the desktop and leave the dock intact (default false).
-  search_app_icons   Show installed icons for app results (default true).
+  search_app_icons   Show app and file icons and cached photo previews (default true).
   search_work        Search synced filenames; work, onedrive or sharepoint followed by a query scopes the results.
   search_sync_folder Optional absolute path to an additional local sync folder.
   search_apps, search_settings, search_files, search_contents

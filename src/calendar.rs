@@ -22,7 +22,6 @@ use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, M
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::WinRT::Composition::ICompositionDrawingSurfaceInterop;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
@@ -460,8 +459,9 @@ impl Calendar {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(MonitorFromRect(&self.zone, MONITOR_DEFAULTTONEAREST), &mut mi);
             let screen = mi.rcMonitor;
-            let probe = WindowFromPoint(POINT { x: (self.zone.left + self.zone.right) / 2, y: (self.zone.top + self.zone.bottom) / 2 });
-            self.s = GetDpiForWindow(probe).max(96) as f32 / 96.0;
+            let dpi = crate::dock::flyout_dpi(self.zone);
+            let (width, height) = crate::dock::flyout_space(self.zone, dock_top, screen, dpi);
+            self.s = dpi.min(width as f32 / W).min(height as f32 / (self.nh + H));
             let s = self.s;
             let (w, h) = ((W * s).round() as i32, ((self.nh + H) * s).round() as i32);
             let centre = (self.zone.left + self.zone.right) / 2;

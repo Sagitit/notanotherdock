@@ -93,7 +93,7 @@ struct DockSearch {
     index_failed: bool,
     high: Option<u16>,
     icons: std::collections::HashMap<String, Option<Pixels>>,
-    requests: Option<Sender<String>>,
+    requests: Option<Sender<(String, &'static str)>>,
     queued: std::collections::HashSet<String>,
 }
 thread_local! {static WIN:RefCell<Option<DockSearch>>=const{RefCell::new(None)};}
@@ -321,6 +321,8 @@ fn close() {
         p.rx = None;
         p.requests = None;
         p.queued.clear();
+        // File paths and thumbnails belong to the current search session only.
+        p.icons.retain(|path, image| image.is_some() && path.starts_with(crate::apps::APPS_FOLDER));
         p.pending = false;
         let _ = KillTimer(p.hwnd, QUERY);
         let _ = p.outgoing.SetOpacity(0.);
@@ -579,14 +581,15 @@ impl DockSearch {
         let notify = move || unsafe {
             let _ = PostMessageW(HWND(h as _), READY, WPARAM(0), LPARAM(0));
         };
-        if self.cfg.search_apps && self.cfg.search_app_icons {
-            let (ask, requests) = mpsc::channel::<String>();
+        if self.cfg.search_app_icons {
+            let size = (32. * self.s).ceil().clamp(32., 96.) as i32;
+            let (ask, requests) = mpsc::channel::<(String, &'static str)>();
             self.requests = Some(ask);
             let replies = tx.clone();
             std::thread::spawn(move || {
                 providers::com(|| {
-                    while let Ok(path) = requests.recv() {
-                        let pixels = crate::apps::load_icon_now(&path, 40);
+                    while let Ok((path, kind)) = requests.recv() {
+                        let pixels = crate::apps::search_icon(&path, kind, size);
                         if replies.send(Update::Icon(path, pixels)).is_err() {
                             break;
                         }
@@ -669,15 +672,16 @@ impl DockSearch {
     }
     fn receive(&mut self) {
         let mut changed = false;
+        let mut artwork_changed = false;
         while let Some(update) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) {
             match update {
                 Update::Icon(path, image) => {
                     self.queued.remove(&path);
                     if self.icons.len() >= 128 {
-                        self.icons.clear();
+                        self.icons.retain(|key, _| self.hits.iter().any(|i| &i.target == key));
                     }
+                    artwork_changed |= image.is_some() && self.hits.iter().any(|i| i.target == path);
                     self.icons.insert(path, image);
-                    let _ = self.paint();
                     continue;
                 }
                 Update::Apps(apps) => {
@@ -705,6 +709,8 @@ impl DockSearch {
         }
         if changed && self.advanced.is_none() && !self.edit.text().is_empty() {
             self.refresh()
+        } else if artwork_changed {
+            let _ = self.paint();
         }
     }
     fn reset_caret(&mut self) {
@@ -794,9 +800,9 @@ impl DockSearch {
         self.items.truncate(indexed_end);
         self.files = self.items.split_off(count);
         if let Some(tx) = &self.requests {
-            for item in self.hits.iter().filter(|i| i.kind == "App") {
+            for item in self.hits.iter().filter(|i| matches!(i.kind, "App" | "Tool" | "File" | "Folder")) {
                 if !self.icons.contains_key(&item.target) && self.queued.insert(item.target.clone()) {
-                    let _ = tx.send(item.target.clone());
+                    let _ = tx.send((item.target.clone(), item.kind));
                 }
             }
         }
@@ -1103,7 +1109,7 @@ impl DockSearch {
                         .icons
                         .get(&item.target)
                         .and_then(Option::as_ref)
-                        .filter(|_| self.cfg.search_app_icons && item.kind == "App");
+                        .filter(|_| self.cfg.search_app_icons && matches!(item.kind, "App" | "Tool" | "File" | "Folder"));
                     if let Some((pixels, iw, ih)) = image {
                         crate::gfx::draw_icon_image(&ctx, pixels, *iw, *ih, (16., y + 10.), 28.)?;
                     } else {
