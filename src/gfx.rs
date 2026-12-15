@@ -1128,6 +1128,7 @@ impl Gfx {
 
 /// What the now-playing island shows.
 pub struct MusicLook<'a> {
+    pub rail_lines: &'a [String],
     pub edge: crate::config::Edge,
     pub title: &'a str,
     pub artist: &'a str,
@@ -1215,7 +1216,15 @@ fn rail_music_has_disjoint_controls_and_stable_extent() {
 impl Gfx {
     pub fn music_layout(&self, look: &MusicLook, h: f32, s: f32) -> MusicPlace {
         if look.edge.side() {
-            return rail_music(h, s, look.show_art, look.controls, look.bar, look.volume.is_some());
+            let mut p = rail_music(h, s, look.show_art, look.controls, look.bar, look.volume.is_some());
+            let extra = look.rail_lines.len() as f32 * 22. * s;
+            p.max += 44. * s;
+            p.w += extra;
+            p.zones[0][1] += extra;
+            for zone in &mut p.zones[1..] { zone[0] += extra; zone[1] += extra; }
+            if let Some(bar) = &mut p.bar { bar[2] += extra; }
+            if let Some(bar) = &mut p.volume_bar { bar[0] += extra; bar[2] += extra; }
+            return p;
         }
         let a = if look.show_art { (h - 22.0 * s).round().max(16.0 * s) } else { 0.0 };
         let art_top = ((h - a) / 2.0).round();
@@ -1385,6 +1394,15 @@ impl Gfx {
                         let r = D2D_RECT_F { left, top: mid + 0.5 * s, right, bottom: mid + 17.0 * s };
                         ctx.DrawText(&t, &artist_f, &r, &brush(0.62)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
+                }
+                for (i, line) in look.rail_lines.iter().enumerate() {
+                    let cx = ox + (place.text[0] + place.text[1]) * 0.5 + (30. + 22. * i as f32) * s;
+                    ctx.SetTransform(&upright(look.edge, cx, mid, 1.));
+                    let font = format(w!("Segoe UI Variable Text"), 11.5 * s, DWRITE_FONT_WEIGHT_NORMAL, false)?;
+                    font.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                    let half = (place.text[1] - place.text[0]) * 0.5;
+                    let rect = D2D_RECT_F { left:cx-half, right:cx+half, top:mid-10.*s, bottom:mid+10.*s };
+                    ctx.DrawText(&line.encode_utf16().collect::<Vec<_>>(), &font, &rect, &brush(0.83)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 // Previous, play/pause, next: solid, softly rounded shapes.
                 if look.controls {

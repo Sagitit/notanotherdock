@@ -317,8 +317,12 @@ impl Widget for BatteryWidget {
                 let colour = if d.charging { (0.24, 0.80, 0.45) } else if d.percent <= 20 {
                     (1., 0.35, 0.28)
                 } else if ctx.light { (0.08, 0.31, 0.70) } else { (0.55, 0.84, 1.) };
-                return super::paint::rail_card(ctx, surface, glyph(d.kind), Face::Icon, &value, self.first,
-                    super::paint::Detail::Meter(d.percent as f32 / 100., colour));
+                let state = if d.charging { "Charging" } else if d.percent <= 20 { "Low" } else { "In use" };
+                let next = &devices[(self.first + 1) % devices.len()];
+                let pct = format!("{}%", next.percent);
+                let second = if devices.len() > 1 { (next.name.as_str(), pct.as_str()) } else { ("Power", state) };
+                return super::paint::rail_details(ctx, surface, glyph(d.kind), Face::Icon, &value, self.first,
+                    super::paint::Detail::Meter(d.percent as f32 / 100., colour), &[("Device", &d.name), second]);
             }
             return super::paint::rail_tile(ctx, surface, "Battery", Face::Text, if self.devices.is_none() { "…" } else { "None" }, 0);
         }

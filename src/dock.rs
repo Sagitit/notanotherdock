@@ -3820,7 +3820,7 @@ enum Held {
     Move { n: u32, dx: f32, left: f32, before: Vec<(crate::widgets::Strip, crate::widgets::WidgetId)> },
     /// Being made wider or narrower: which, and the mouse x and its width at the start.
     /// `left`: the left edge was grabbed (dragging it left makes the widget wider).
-    Resize { i: usize, x0: f32, w0: f32, left: bool },
+    Resize { i: usize, x0: f32, w0: f32, left: bool, scale: f32 },
 }
 
 thread_local! {
@@ -3832,10 +3832,13 @@ thread_local! {
 
 thread_local! {
     /// The mouse is on a widget's edge (or resizing one): the left-right arrows.
+    static VERTICAL_GRIP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static GRIP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether the dock's pointer should be the left-right arrows (WM_SETCURSOR).
+pub fn vertical_grip() -> bool { VERTICAL_GRIP.with(|g| g.get()) }
+
 pub fn grip_cursor() -> bool {
     GRIP.with(|g| g.get())
 }
@@ -4113,7 +4116,7 @@ impl Dock {
         let dur = self.cfg.dock_ms();
         let glide_section = if self.cfg.pill_spacing == 0.0 { glide_firm } else { glide };
         let Some(slot) = self.widgets.get_mut(i) else { return false };
-        let saved = if self.cfg.dock_edge.side() { Some(m.plate_h) } else {
+        let saved = if self.cfg.dock_edge.side() { None } else {
             self.cfg.widget_widths.get(slot.widget.id().key()).map(|w| crate::widgets::px(*w, m.s))
         };
         // No hover highlight while it's being resized.
@@ -4139,7 +4142,9 @@ impl Dock {
             (None,None)
         }else{(hover,pressed)};
         let mut ctx = widget_ctx(&self.gfx, &self.cfg, &m, &c, hover, pressed, saved);
-        if !self.cfg.dock_edge.side() && saved.is_some() && !matches!(self.widget_held, Some(Held::Resize { i: index, .. }) if index == i) {
+        if self.cfg.dock_edge.side() {
+            ctx.preferred_form = Some(self.cfg.side_widget_forms.get(slot.widget.id().key()).copied().unwrap_or(1).clamp(1, 3));
+        } else if saved.is_some() && !matches!(self.widget_held, Some(Held::Resize { i: index, .. }) if index == i) {
             ctx.preferred_form = self.cfg.widget_forms.get(slot.widget.id().key()).copied()
                 .or_else(||slot.form.filter(|&f| f > 0));
         }
@@ -4147,7 +4152,7 @@ impl Dock {
         let (hover, pressed) = if slot.widget.id() == crate::widgets::WidgetId::Music {
             (None, None)
         } else { (hover, pressed) };
-        let key = format!("{}|{}|{}|{:?}|{:?}|{:?}|{}", slot.widget.key(&ctx), ctx.h, ctx.s, ctx.width, hover, pressed, ctx.light);
+        let key = format!("{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}", slot.widget.key(&ctx), ctx.h, ctx.s, ctx.width, ctx.preferred_form, hover, pressed, ctx.light);
         if key != slot.drawn {
             let now = std::time::Instant::now();
             // Scrolled on, or resized, while the last change is still coming in: finish it at once.
@@ -4335,7 +4340,8 @@ impl Dock {
         }
         if let Some((g, left_edge)) = grip {
             if g == i {
-                self.widget_held = Some(Held::Resize { i, x0: x, w0: self.widgets[i].state.w, left: left_edge });
+                self.widget_held = Some(Held::Resize { i, x0: x * self.rail_scale,
+                    w0: self.widgets[i].content_width, left: left_edge, scale: self.rail_scale });
                 crate::widgets::set_resize_held(true);
                 // The hover highlight goes at once.
                 if self.redraw_widget(i) {
@@ -4363,12 +4369,22 @@ impl Dock {
     /// The widget whose outer edge is under (x, y), give or take 6 px, and whether that's its left
     /// edge: dragging it makes the widget wider or narrower.
     fn on_grip(&self, x: f32, y: f32) -> Option<(usize, bool)> {
-        if self.cfg.dock_edge.side() { return None; }
         let m = self.metrics();
         if self.tucked || y < m.win_h - m.plate_h || y > m.win_h {
             return None;
         }
         let reach = 6.0 * m.s;
+        if self.cfg.dock_edge.side() {
+            // Inside the tile wins in narrow gaps where two grips overlap.
+            return self.widgets.iter().enumerate().filter_map(|(i, w)| {
+                let start = *self.layout.widget_left.get(i)?;
+                let end = start + w.state.w;
+                if !start.is_finite() || w.state.max <= w.state.min { return None; }
+                let leading = x < (start + end) * 0.5;
+                let distance = (x - if leading { start } else { end }).abs();
+                (distance <= reach).then_some((i, leading, distance + if x < start || x >= end { reach } else { 0. }))
+            }).min_by(|a,b| a.2.total_cmp(&b.2)).map(|(i, leading, _)| (i, leading));
+        }
         self.widgets.iter().enumerate().find_map(|(i, w)| {
             let left = *self.layout.widget_left.get(i)?;
             if left.is_nan() || w.state.max <= w.state.min {
@@ -4393,6 +4409,7 @@ impl Dock {
         let m = self.metrics();
         match self.widget_held.clone() {
             None => {
+                VERTICAL_GRIP.with(|g| g.set(self.cfg.dock_edge.side()));
                 GRIP.with(|g| g.set(self.on_grip(x, y).is_some()));
                 false
             }
@@ -4432,14 +4449,20 @@ impl Dock {
                 self.widget_move_to(x);
                 true
             }
-            Some(Held::Resize { i, x0, w0, left }) => {
+            Some(Held::Resize { i, x0, w0, left, scale }) => {
                 GRIP.with(|g| g.set(true));
                 let Some(w) = self.widgets.get(i) else { return true };
-                let width = crate::widgets::slot::resize_width(w0, x - x0, left, w.state.min, w.state.max);
+                // Keep the starting scale when growing a crowded dock changes its fit.
+                let delta = (x * self.rail_scale - x0) / scale;
+                let width = crate::widgets::slot::resize_width(w0, delta, left, w.state.min, w.state.max);
                 // Temporary overshoot never becomes a saved size.
-                let give = crate::widgets::slot::stretch(w0, x - x0, left, w.state.min, w.state.max, 10.0 * m.s);
+                let give = crate::widgets::slot::stretch(w0, delta, left, w.state.min, w.state.max, 10.0 * m.s);
                 let key = w.widget.id().key().to_string();
-                self.cfg.widget_widths.insert(key, width / m.s);
+                if self.cfg.dock_edge.side() {
+                    self.cfg.side_widget_forms.insert(key, crate::widgets::slot::side_form(width, w.state.min, w.state.max));
+                } else {
+                    self.cfg.widget_widths.insert(key, width / m.s);
+                }
                 self.widgets[i].stretch = give;
                 if self.redraw_widget(i) {
                     self.relayout_islands();
@@ -4623,7 +4646,7 @@ impl Dock {
                 // Let go: any stretch springs back.
                 if let Some(w) = self.widgets.get_mut(i) {
                     w.stretch = 0.0;
-                    if let Some(form) = w.form {
+                    if !self.cfg.dock_edge.side() && let Some(form) = w.form {
                         self.cfg.widget_forms.insert(w.widget.id().key().into(), form);
                     }
                 }
@@ -4635,7 +4658,9 @@ impl Dock {
                     let width = self.cfg.widget_widths.get(&key).copied();
                     let form = w.form;
                     self.edit_config(|c| {
-                        if let Some(v) = width {
+                        if c.dock_edge.side() {
+                            if let Some(f) = form { c.side_widget_forms.insert(key, f); }
+                        } else if let Some(v) = width {
                             if let Some(f) = form { c.widget_forms.insert(key.clone(), f); }
                             c.widget_widths.insert(key, v);
                         }
@@ -5988,7 +6013,13 @@ fn hidden_dock_search_layers(){
         }
         assert!(!IsWindowVisible(hwnd).as_bool());
         d.cfg.reserve_space=false;
+        d.cfg.resources = true;
+        d.cfg.resources_cpu = true;
+        d.cfg.resources_memory = true;
+        d.cfg.resources_network = true;
+        let original_widths = d.cfg.widget_widths.clone();
         for edge in [config::Edge::Left,config::Edge::Right,config::Edge::Bottom] {
+            d.cfg.side_widget_forms.clear();
             d.cfg.dock_edge=edge;
             d.rebuild();
             assert!(d.built);
@@ -6002,6 +6033,25 @@ fn hidden_dock_search_layers(){
             assert!((x-33.).abs()<1./d.rail_scale && (y-12.).abs()<1./d.rail_scale);
             if edge.side() {
                 assert!(d.rest.widget_left.iter().all(|x|x.is_finite()));
+                d.tucked = false;
+                let i = d.widgets.iter().position(|w| w.widget.id() == crate::widgets::WidgetId::Resources).unwrap();
+                let m = d.metrics();
+                let y = m.win_h - m.plate_h / 2.;
+                let w0 = d.widgets[i].content_width;
+                for leading in [true, false] {
+                    let start = d.layout.widget_left[i] + if leading { 2. } else { w0 - 2. };
+                    assert_eq!(d.on_grip(start, y), Some((i, leading)));
+                    let scale = d.rail_scale;
+                    d.widget_held = Some(Held::Resize { i, x0: start * scale, w0, left: leading, scale });
+                    for (step, form) in [(1., 2), (2., 3), (0., 1)] {
+                        let delta = m.plate_h * 0.52 * step * if leading { -1. } else { 1. };
+                        assert!(d.widget_drag_move((start + delta) * scale / d.rail_scale, y));
+                        assert_eq!(d.widgets[i].form, Some(form));
+                        assert_eq!(d.cfg.widget_widths, original_widths);
+                        assert_eq!(d.widgets[i].zones[0][1], d.widgets[i].content_width);
+                    }
+                    d.widget_held = None;
+                }
             }
         }
         drop(d);

@@ -24,7 +24,7 @@ A single 3.2 MB program written in Rust, drawn on the same GPU animation engine 
 <br>
 
 > [!TIP]
-> **New in 1.4.1** — Side widgets have larger values and progress bars. Hidden icons open beside their arrow, and backspacing keeps matching files visible. [Try the interactive preview](https://sagitit.github.io/projects/not-another-dock/#new) · [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.1)
+> **New in 1.4.2** — Drag the top or bottom of a side widget to reveal more details. Search can now find synced OneDrive and SharePoint filenames missing from the Windows index. [Try the interactive preview](https://sagitit.github.io/projects/not-another-dock/#new) · [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.2)
 
 ## Side docks and search
 
@@ -181,7 +181,7 @@ Under **Settings > Search > Sources**, use **Indexing options** to manage Window
 
 ### Search add-ons
 
-Turn on **Settings > Search > Add-ons > OneDrive and SharePoint** and type `work budget`. The first result opens Microsoft 365 in your browser. Choose your work account there to search online. Other rows show indexed files in OneDrive and synced SharePoint folders registered to your Windows account. Local matches follow the **Files and folders** and **File contents** switches. If you already use a custom shortcut named `work`, the built-in option takes priority while enabled.
+Turn on **Settings > Search > Sources > OneDrive and SharePoint**. Type at least three characters to search synced names alongside regular results. To focus on synced libraries, try `work budget`, `onedrive budget` or `sharepoint budget`. All three search the same locations. The first result opens Microsoft 365 in your browser. Local filenames appear below even when Files and folders and File contents are off. If a synced library is missing, paste its local Explorer path into **Extra sync folder**. The fallback checks up to 50,000 entries for up to five seconds per search session. Use the browser result for documents available only online. These prefixes take priority over custom shortcuts while enabled.
 
 Under **Settings > Search > Add-ons**, enable the calculator and converter. Try `=3*(4+5)` or `10 km to mi`. Press Enter to copy the result. The shortcut builder takes a name, keyword and HTTPS URL with a `{query}` placeholder. For example, save this as `docs.json` in **Manage add-ons** or enter the same values in the builder.
 
@@ -205,7 +205,7 @@ Reopen search and type `docs windows composition`. Choosing the result opens the
 
 **Animations.** Settings › Animations sets the speed of everything at once, or of each part on its own: dock icons, pop-ups, the magic lamp and more. **Reduce motion** swaps big moves for short fades.
 
-**Dock position.** Choose Bottom, Left or Right. Side docks stack apps, compact widgets, tray icons and the clock vertically. They use floating search and native blur for glass effects. Side widgets size themselves to fit the rail. Use the bottom layout for manual widget widths and hover labels.
+**Dock position.** Choose Bottom, Left or Right. Side docks stack apps, widgets, tray icons and the clock vertically. They use floating search and native blur for glass effects. Drag the top or bottom edge of a side widget to show more or fewer details, or choose **Detail** in its widget settings. Available sizes depend on the data. Both sides share detail settings and keep bottom widths separate.
 
 **Maximized windows.** Enable **Keep maximized windows above the dock** to reserve the chosen edge. This turns off auto-hide. Switching on auto-hide gives the space back to Windows. Full-screen apps can still cover it.
 
@@ -267,7 +267,7 @@ Claude Code provides subscription rate limits after the first response in an eli
 
 ## Support diagnostics
 
-For a local standalone build with the same diagnostics controls as the published build, set `HARBOR_DIAGNOSTICS_ENDPOINT` to the public URL in [the Windows build configuration](.github/workflows/windows-build.yml) before running `cargo build --locked --release`. Leave it unset for local-only recording.
+For a standalone preview, run `.\packaging\preview.ps1` on Windows. It reads the public diagnostics address from [the Windows build configuration](.github/workflows/windows-build.yml), verifies the opt-in control in Settings and checks the compiled executable. For local-only recording, leave `HARBOR_DIAGNOSTICS_ENDPOINT` unset and use the regular Cargo build above.
 
 Use **Settings → About → Diagnostics** to opt in. In a standalone build configured for delivery, the dock sends new events to its private GitHub support inbox every five minutes while running, when events are available. Opt-in survives restart. **Turn off** stops recording and clears queued events.
 

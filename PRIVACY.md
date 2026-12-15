@@ -37,7 +37,7 @@ For privacy questions, contact the maintainer, [Sagitit](https://github.com/Sagi
 
 The dock looks up apps in the Windows shell, matches a built-in list of Windows settings, and queries the Windows Search index for names and document contents. You can disable each source. While search is open, the dock keeps up to 12 recent index queries and their matches in memory for reuse within ten seconds. It writes no search history to disk and excludes search terms and results from diagnostics.
 
-The optional OneDrive and SharePoint shortcut uses the current Windows user's registered sync folders and Windows index for local matches. Choosing the Microsoft 365 result opens your browser with the terms after `work` in the URL. Microsoft receives those terms and the browser may save them in history. The browser handles sign-in and the dock receives no Microsoft 365 credentials or tokens.
+Optional OneDrive and SharePoint search uses the Windows index, registered sync folders and any extra local folder you specify. A fallback reads directory entries and keeps names and paths in memory while search is open. It does not read document contents or save a file list to disk. Choosing the Microsoft 365 result sends the search terms to Microsoft through your browser, which may keep them in history. The browser handles sign-in. The dock receives no Microsoft 365 credentials or tokens.
 
 Choosing Win as the shortcut enables a keyboard hook to distinguish a standalone Windows key release from shortcuts. It tracks whether another key was used and does not log keystrokes. Switching to another shortcut or Off removes this search hook.
 

@@ -90,6 +90,10 @@ impl Item {
     }
 }
 fn rank(items: &[Item], q: &str, limit: usize) -> Vec<Item> {
+    rank_candidates(items, q, limit)
+}
+
+fn rank_candidates<'a>(items: impl IntoIterator<Item = &'a Item>, q: &str, limit: usize) -> Vec<Item> {
     let q = q.trim().to_lowercase();
     if q.is_empty() {
         return vec![];

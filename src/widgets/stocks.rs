@@ -274,7 +274,7 @@ impl Widget for StocksWidget {
     }
 
     fn key(&self, _ctx: &Ctx) -> String {
-        let q: Vec<String> = self.quotes.iter().map(|q| format!("{}{}{:.3}", q.symbol, price(q.price), q.change_pct)).collect();
+        let q: Vec<String> = self.quotes.iter().map(|q| format!("{}{}{:.3}{}{}", q.symbol, price(q.price), q.change_pct, q.market_open, q.name)).collect();
         format!("{}|{}|{}|{}", q.join(","), self.stale, self.want, if ROTATE.load(Ordering::Relaxed) { self.turn } else { 0 })
     }
 
@@ -306,8 +306,14 @@ impl Widget for StocksWidget {
                 (false, false) => (1., 0.58, 0.54),
             };
             let delta = if self.stale { "Stale".into() } else { change(q.change_pct) };
-            return super::paint::rail_card(ctx, surface, &q.symbol, Face::Bold, &price(q.price), index,
-                super::paint::Detail::Change(&delta, if self.stale { (0.75, 0.58, 0.32) } else { colour }));
+            let market = if q.market_open { "Open" } else { "Closed" };
+            let next = &self.quotes[(index + 1) % self.quotes.len()];
+            let next_price = price(next.price);
+            let second = if self.quotes.len() > 1 { (next.symbol.as_str(), next_price.as_str()) }
+                         else { ("Company", q.name.as_str()) };
+            return super::paint::rail_details(ctx, surface, &q.symbol, Face::Bold, &price(q.price), index,
+                super::paint::Detail::Change(&delta, if self.stale { (0.75, 0.58, 0.32) } else { colour }),
+                &[("Market", market), second]);
         }
         if let Some(m) = message {
             ROTATE.store(false, Ordering::Relaxed);

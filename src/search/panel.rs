@@ -38,6 +38,7 @@ enum Update {
     Icon(String, Option<Pixels>),
     Apps(Vec<Item>),
     Files(String, Option<Vec<Item>>),
+    Synced(String, Vec<Item>, bool),
 }
 struct DockSearch {
     hwnd: HWND,
@@ -79,6 +80,11 @@ struct DockSearch {
     items: Vec<Item>,
     files: Vec<Item>,
     recent: FileHistory,
+    sync_tx: Option<Sender<String>>,
+    synced: Vec<Item>,
+    synced_query: String,
+    sync_pending: bool,
+    sync_found: Option<bool>,
     hits: Vec<Item>,
     rx: Option<Receiver<Update>>,
     tx: Option<Sender<String>>,
@@ -307,6 +313,11 @@ fn close() {
         let _ = KillTimer(p.hwnd,BLINK);
 
         p.tx = None;
+        p.sync_tx = None;
+        p.synced.clear();
+        p.synced_query.clear();
+        p.sync_pending = false;
+        p.sync_found = None;
         p.rx = None;
         p.requests = None;
         p.queued.clear();
@@ -489,6 +500,11 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
             items: vec![],
             files: vec![],
             recent: FileHistory::default(),
+            sync_tx: None,
+            synced: vec![],
+            synced_query: String::new(),
+            sync_pending: false,
+            sync_found: None,
             hits: vec![],
             rx: None,
             tx: None,
@@ -590,21 +606,53 @@ impl DockSearch {
             });
         }
         let work = self.cfg.search_work;
+        let extra = self.cfg.search_sync_folder.clone();
         let limit = (self.cfg.search_limit * 2).clamp(8, 30);
         let (names, contents) = (self.cfg.search_files, self.cfg.search_contents);
-        if names || contents {
+        self.sync_tx = None;
+        self.synced.clear();
+        self.sync_found = None;
+        if work {
+            let (sender, requests) = mpsc::channel::<String>();
+            self.sync_tx = Some(sender);
+            let results = tx.clone();
+            let extra = extra.clone();
+            std::thread::spawn(move || {
+                let roots = providers::sync_roots(&extra);
+                let mut catalog = None;
+                while let Ok(mut q) = requests.recv() {
+                    for newer in requests.try_iter() { q = newer; }
+                    if q.is_empty() { continue; }
+                    let items = catalog.get_or_insert_with(|| providers::synced_names(&roots, || {
+                        loop {
+                            match requests.try_recv() {
+                                Ok(newer) => q = newer,
+                                Err(mpsc::TryRecvError::Empty) => return true,
+                                Err(mpsc::TryRecvError::Disconnected) => return false,
+                            }
+                        }
+                    }));
+                    if q.is_empty() { continue; }
+                    let terms = addons::work_terms(&q, true).unwrap_or(q.trim());
+                    let matches = providers::name_matches(items, terms, limit as usize);
+                    if results.send(Update::Synced(q, matches, !roots.is_empty())).is_err() { break; }
+                    notify();
+                }
+            });
+        }
+        if names || contents || work {
             let (sender, requests) = mpsc::channel::<String>();
             self.tx = Some(sender);
             std::thread::spawn(move || {
                 providers::com(|| {
-                    let roots = work.then(providers::sync_roots);
+                    let roots = work.then(|| providers::sync_roots(&extra));
                     while let Ok(mut q) = requests.recv() {
                         for newer in requests.try_iter() {
                             q = newer;
                         }
                         if q.is_empty() { continue; }
                         let query = if let Some(terms) = addons::work_terms(&q, work) {
-                            super::scoped_sql(terms, names, contents, limit, roots.as_deref())
+                            super::scoped_sql(terms, true, contents, limit, roots.as_deref())
                         } else {
                             super::sql(&q, names, contents, limit)
                         };
@@ -636,6 +684,11 @@ impl DockSearch {
                     self.items.retain(|i| !matches!(i.kind, "App" | "Tool"));
                     self.loading = false;
                     self.items.extend(apps);
+                }
+                Update::Synced(q, rows, found) if q == self.edit.text() => {
+                    self.sync_found = Some(found);
+                    self.sync_pending = false;
+                    self.synced = rows;
                 }
                 Update::Files(q, hits) if self.pending && q == self.edit.text() => {
                     self.pending = false;
@@ -670,6 +723,15 @@ impl DockSearch {
         self.advanced = None;
         self.files.clear();
         let query = self.edit.text();
+        self.sync_pending = self.search_synced();
+        let scoped = addons::work_terms(&query, self.cfg.search_work);
+        let old = addons::work_terms(&self.synced_query, self.cfg.search_work);
+        if self.sync_pending && scoped.is_some() == old.is_some() {
+            self.synced = providers::name_matches(&self.synced, scoped.unwrap_or(&query), 30);
+        } else {
+            self.synced.clear();
+        }
+        self.synced_query = query.clone();
         self.index_failed = false;
         self.pending = self.tx.is_some() && !query.trim().is_empty()
             && (addons::work_terms(&query, self.cfg.search_work).is_some()
@@ -681,7 +743,8 @@ impl DockSearch {
         }
         unsafe {
             let _ = KillTimer(self.hwnd, QUERY);
-            if self.pending {
+            if let Some(tx) = &self.sync_tx { let _ = tx.send(String::new()); }
+            if self.pending || self.sync_pending {
                 let delay = if query.trim().chars().count() < 3 { 55 } else { 24 };
                 SetTimer(self.hwnd, QUERY, delay, None);
             } else if let Some(tx) = &self.tx {
@@ -689,6 +752,12 @@ impl DockSearch {
             }
         }
         self.refresh();
+    }
+    fn search_synced(&self) -> bool {
+        if self.sync_tx.is_none() { return false; }
+        let q = self.edit.text();
+        addons::work_terms(&q, true).is_some() ||
+            (q.trim().chars().count() >= 3 && addons::result(&q, &self.cfg, &self.custom).is_none())
     }
     fn capacity(&self) -> usize {
         if self.advanced.is_some() { self.visible.min(5) } else { self.visible }
@@ -704,10 +773,15 @@ impl DockSearch {
         let selected = self.hits.get(self.selected).filter(|_| self.selected > 0).map(|i| i.target.clone());
         let count = self.items.len();
         self.items.append(&mut self.files);
+        let indexed_end = self.items.len();
+        self.items.extend(self.synced.iter().cloned());
         let query = self.edit.text();
         let next = if let Some(terms) = addons::work_terms(&query, self.cfg.search_work) {
             let mut rows: Vec<Item> = addons::work_link(&query).into_iter().collect();
-            rows.extend(super::rank(&self.items[count..], terms, self.cfg.search_limit.saturating_sub(1) as usize));
+            if self.sync_found == Some(false) && let Some(row) = rows.first_mut() {
+                row.name = "No synced folder found · Search Microsoft 365 online".into();
+            }
+            rows.extend(super::rank(&self.items[count..], terms, self.cfg.search_limit.saturating_sub(1).max(1) as usize));
             rows
         } else if let Some(addon) = addons::result(&query, &self.cfg, &self.custom) {
             vec![addon]
@@ -717,6 +791,7 @@ impl DockSearch {
         // Only navigation changes layers. Typing over a fading list doubles the text.
         let transition = self.direction != 0.;
         self.hits = next;
+        self.items.truncate(indexed_end);
         self.files = self.items.split_off(count);
         if let Some(tx) = &self.requests {
             for item in self.hits.iter().filter(|i| i.kind == "App") {
@@ -1043,6 +1118,7 @@ impl DockSearch {
                         "Tool" => "Windows tool",
                         "Setting" => "Windows Settings",
                         "Calculator" | "Conversion" => "Enter to copy",
+                        "Shortcut" if addons::work_terms(&self.edit.text(), self.cfg.search_work).is_some() => "Online search · Opens in your browser",
                         "Shortcut" => "Open in browser",
                         "Action" if item.target == "uninstall" => "Manage in Installed apps",
                         "Action" => self.advanced.as_ref().map_or("", |(app, _)| app.name.as_str()),
@@ -1055,7 +1131,7 @@ impl DockSearch {
                         ctx.FillRectangle(&rect(18., field, w - 18., 1.), &brush(0.1)?);
                     }
                     if self.hits.is_empty() {
-                        let status = if self.loading || self.pending {
+                        let status = if self.loading || self.pending || self.sync_pending {
                             "Searching…"
                         } else if self.index_failed {
                             "Windows Search is unavailable"
@@ -1338,6 +1414,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_TIMER if wp.0 == QUERY => {
                 let _ = KillTimer(hwnd, QUERY);
                 with(|p| {
+                    if p.sync_pending && let Some(tx) = &p.sync_tx {
+                        let _ = tx.send(p.edit.text());
+                    }
                     if p.pending && let Some(tx) = &p.tx {
                         let _ = tx.send(p.edit.text());
                     }
@@ -1637,6 +1716,39 @@ fn hidden_panel() {
         p.key(VK_DELETE);
         assert_eq!(p.stage.panel(), floating);
         p.paint().unwrap();
+        // A synced library can be visible in Explorer but absent from SystemIndex.
+        let sync = std::env::temp_dir().join(format!("nad-sync-test-{}", std::process::id()));
+        std::fs::create_dir(&sync).unwrap();
+        let library = sync.join("Shared Documents");
+        std::fs::create_dir(&library).unwrap();
+        let fixture = library.join("NadFixtureBudget.xlsx");
+        std::fs::write(&fixture, []).unwrap();
+        p.cfg.search_sync_folder = sync.to_string_lossy().into_owned();
+        p.cfg.search_work = true;
+        p.cfg.search_files = false;
+        p.cfg.search_contents = false;
+        p.start_workers();
+        for q in ["NadFixtureBudget", "work NadFixtureBudget", "onedrive NadFixtureBudget", "sharepoint NadFixtureBudget"] {
+            p.edit.select_all();
+            p.insert(q);
+            assert!(p.sync_pending);
+            p.sync_tx.as_ref().unwrap().send(q.into()).unwrap();
+            let now = std::time::Instant::now();
+            while p.sync_pending && now.elapsed().as_secs() < 7 {
+                p.receive();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(p.hits.iter().any(|item| item.target == fixture.to_string_lossy()), "{q}");
+        }
+        p.sync_tx = None;
+        p.tx = None;
+        p.edit.select_all();
+        p.key(VK_DELETE);
+        std::fs::remove_file(fixture).unwrap();
+        std::fs::remove_dir(library).unwrap();
+        std::fs::remove_dir(sync).unwrap();
+        p.cfg.search_work = false;
+        p.cfg.search_sync_folder.clear();
         p.cfg.search_files = true;
         p.cfg.search_contents = true;
         p.cfg.search_apps = false;

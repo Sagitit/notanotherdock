@@ -325,7 +325,19 @@ impl Widget for ResourcesWidget {
             if let Some(it) = self.items.get(self.first) {
                 let colour = if ctx.light { (0.08, 0.31, 0.70) } else { (0.55, 0.84, 1.) };
                 let detail = it.frac.map_or(super::paint::Detail::Plain, |f| super::paint::Detail::Meter(f, colour));
-                return super::paint::rail_card(ctx, surface, &it.icon.to_string(), Face::Icon, &it.value, self.first, detail);
+                let label = |item: &Item| match item.icon {
+                    '\u{E950}' => "CPU", '\u{E964}' => "RAM", '\u{E7F4}' => "GPU",
+                    '\u{E896}' => "Down", _ => "Up",
+                };
+                let available = it.frac.map(|v| format!("{:.0}%", 100. * (1. - v))).unwrap_or_default();
+                let mut rows = Vec::new();
+                for offset in 1..self.items.len().min(3) {
+                    let other = &self.items[(self.first + offset) % self.items.len()];
+                    rows.push((label(other), other.value.as_str()));
+                }
+                if rows.is_empty() { rows.push(("Counter", label(it))); }
+                if rows.len() < 2 && it.frac.is_some() { rows.push(("Free", available.as_str())); }
+                return super::paint::rail_details(ctx, surface, &it.icon.to_string(), Face::Icon, &it.value, self.first, detail, &rows);
             }
             return super::paint::rail_tile(ctx, surface, "System", Face::Text, "—", 0);
         }

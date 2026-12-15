@@ -102,7 +102,7 @@ pub(super) fn load() -> Vec<Shortcut> {
 }
 pub(super) fn work_terms(q: &str, enabled: bool) -> Option<&str> {
     let (key, body) = q.trim().split_once(' ')?;
-    (enabled && key.eq_ignore_ascii_case("work") && !body.trim().is_empty()).then_some(body.trim())
+    (enabled && ["work", "onedrive", "sharepoint"].iter().any(|k| key.eq_ignore_ascii_case(k)) && !body.trim().is_empty()).then_some(body.trim())
 }
 
 pub(super) fn work_link(q: &str) -> Option<Item> {
@@ -110,11 +110,14 @@ pub(super) fn work_link(q: &str) -> Option<Item> {
         keyword: "work".into(),
         name: "Search Microsoft 365".into(),
         url: "https://m365.cloud.microsoft/search/?q={query}".into(),
-    }.result(q)
+    }.result(&format!("work {}", work_terms(q, true)?))
 }
 
 #[test]
 fn work_is_explicit_and_encoded() {
+    for prefix in ["work", "OneDrive", "SharePoint"] {
+        assert!(work_link(&format!("{prefix} sales report")).unwrap().target.ends_with("?q=sales%20report"));
+    }
     assert_eq!(work_terms("work budget", false), None);
     assert_eq!(work_terms("workshop notes", true), None);
     assert_eq!(work_terms("WORK  notes", true), Some("notes"));

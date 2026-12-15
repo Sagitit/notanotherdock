@@ -317,7 +317,9 @@ impl Widget for WeatherWidget {
                 Some(m) => m,
                 None => &temp,
             };
-            return super::paint::rail_tile(ctx, surface, icon, Face::Emoji, value, 0);
+            if l.now.is_none() { return super::paint::rail_tile(ctx, surface, icon, Face::Emoji, value, 0); }
+            return super::paint::rail_details(ctx, surface, icon, Face::Emoji, value, 0, super::paint::Detail::Plain,
+                &[(&l.city, &word), ("High / low", &range)]);
         }
         let icon_w = 24.0 * s;
         let big = 16.0 * s;

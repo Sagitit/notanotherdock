@@ -607,7 +607,9 @@ impl Widget for SteamWidget {
             let detail = if known {
                 super::paint::Detail::Meter(first.frac, (0.40, 0.65, 1.0))
             } else { super::paint::Detail::Plain };
-            return super::paint::rail_card(ctx, surface, "\u{E896}", Face::Icon, &status, 0, detail);
+            let rate = if first.speed > 0 { format!("{}/s", super::files::size_text(first.speed)) } else { "Waiting".into() };
+            return super::paint::rail_details(ctx, surface, "\u{E896}", Face::Icon, &status, 0, detail,
+                &[("Download", &first.name), ("Speed", &rate)]);
         }
         let more = if self.downloads.len() > 1 { format!("+{}", self.downloads.len() - 1) } else { String::new() };
         // Room for the size as it grows, so the widget doesn't change width every second.

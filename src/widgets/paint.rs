@@ -161,9 +161,13 @@ pub fn paint(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, f: impl FnO
         let (d, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
         d.SetDpi(96.0, 96.0);
         d.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-        let fit = if w == ctx.h { 1. } else { ((ctx.h-6.*ctx.s)/w.max(1.)).min(w/ctx.h).clamp(0.01,1.) };
-        d.SetTransform(&crate::gfx::upright(ctx.cfg.dock_edge,off.x as f32+w/2.,off.y as f32+ctx.h/2.,fit));
-        let p = Paint { d: &d, dwrite: ctx.gfx.dwrite(), ox: off.x as f32, oy: off.y as f32, s: ctx.s, h: ctx.h, r: ctx.radius, ink: if ctx.light { 0.0 } else { 1.0 } };
+        // The dock rotates the surface. Swap the drawing bounds about its
+        // centre so extra rail height adds rows without scaling the artwork.
+        let side = ctx.cfg.dock_edge.side();
+        let shift = if side { (w - ctx.h) / 2. } else { 0. };
+        d.SetTransform(&crate::gfx::upright(ctx.cfg.dock_edge, off.x as f32 + w/2., off.y as f32 + ctx.h/2., 1.));
+        let p = Paint { d: &d, dwrite: ctx.gfx.dwrite(), ox: off.x as f32 + shift, oy: off.y as f32 - shift,
+            s: ctx.s, h: if side { w } else { ctx.h }, r: ctx.radius, ink: if ctx.light { 0.0 } else { 1.0 } };
         let result = f(&p);
         drawing.end()?;
         result
@@ -219,9 +223,18 @@ pub fn rail_tile(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face
 
 pub fn rail_card(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face: Face,
                  value: &str, page: usize, detail: Detail) -> Result<super::Drawn> {
+    rail_details(ctx, surface, top, face, value, page, detail, &[])
+}
+
+pub fn rail_details(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face: Face,
+                    value: &str, page: usize, detail: Detail, rows: &[(&str, &str)]) -> Result<super::Drawn> {
     let w = ctx.h;
     let s = w / 70.;
-    paint(ctx, surface, w, |p| {
+    let levels = rows.len().min(2);
+    let extra = (ctx.preferred_form.unwrap_or(1).saturating_sub(1) as usize).min(levels);
+    let step = 36. * s;
+    let extent = w + extra as f32 * step;
+    paint(ctx, surface, extent, |p| {
         if ctx.hover == Some(0) { p.hover(0., w, ctx.pressed == Some(0))?; }
         let line = |text: &str, face, mid: f32, size: f32, alpha, colour| -> Result<()> {
             let size = size * s;
@@ -232,6 +245,12 @@ pub fn rail_card(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face
             Ok(())
         };
         let ink = p.ink();
+        for (i, &(label, reading)) in rows.iter().take(extra).enumerate() {
+            let y = 70. + i as f32 * 36.;
+            p.round(11.*s, (y-4.)*s, w-11.*s, (y-3.)*s, 0.5*s, ink, 0.18)?;
+            line(label, Face::Text, y + 5., 11., 0.74, ink)?;
+            line(reading, Face::Bold, y + 19., 13., 0.98, ink)?;
+        }
         if let Detail::Change(delta, colour) = detail {
             line(top, Face::Bold, 16., 13., 0.86, ink)?;
             line(value, Face::Bold, 34., 16., 1., ink)?;
@@ -259,7 +278,8 @@ pub fn rail_card(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face
         }
         Ok(())
     })?;
-    Ok(super::Drawn { w, zones: vec![[0., w]], min: w, max: w, form: 1, page: page as u32 })
+    Ok(super::Drawn { w: extent, zones: vec![[0., extent]], min: w, max: w + levels as f32 * step,
+        form: extra as u8 + 1, page: page as u32 })
 }
 
 #[cfg(test)]

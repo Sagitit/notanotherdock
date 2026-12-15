@@ -286,3 +286,8 @@ fn undersizing_has_resistance_and_releases_to_the_minimum() {
     assert_eq!(elastic_width(80., 0.), 80.);
     assert_eq!(elastic_width(25., -10.), 22.);
 }
+
+pub fn side_form(extent: f32, min: f32, max: f32) -> u8 {
+    if max <= min { return 1; }
+    1 + (2. * (extent - min) / (max - min)).round().clamp(0., 2.) as u8
+}

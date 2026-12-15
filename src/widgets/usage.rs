@@ -138,7 +138,8 @@ impl Widget for UsageWidget {
 
     fn key(&self, _ctx: &Ctx) -> String {
         let used = quota_windows(&self.reading, unix_now()).map(|window| window.map(|window| (window.minutes, window.used)));
-        format!("{:?}|{used:?}", self.page)
+        let minute = if _ctx.cfg.dock_edge.side() && _ctx.preferred_form.unwrap_or(1) > 1 { unix_now() / 60 } else { 0 };
+        format!("{:?}|{used:?}|{minute}", self.page)
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
@@ -156,8 +157,15 @@ impl Widget for UsageWidget {
             let label = format!("{} {}", self.name(), period);
             let heading = if self.logo.is_some() { period } else { &label };
             let used = windows[selected].map(|w| w.used as f32 / 100.);
-            return super::paint::rail_card(ctx, surface, heading, Face::Bold, &value, selected,
-                super::paint::Detail::Quota(self.logo.as_ref(), used, usage_accent(ctx.light)));
+            let reset = windows[selected].and_then(|w| w.resets_at)
+                .map(|t| duration(t.saturating_sub(unix_now()), true)).unwrap_or_else(|| "Unknown".into());
+            let other = 1 - selected;
+            let pct = windows[other].map(|w| percentage(w.used)).unwrap_or_else(|| "N/A".into());
+            let first = if used.is_some() { ("Resets in", reset.as_str()) } else { ("Provider", self.name()) };
+            let second = if windows[other].is_some() { (labels[other].as_ref(), pct.as_str()) }
+                else if used.is_some() { ("Provider", self.name()) } else { ("Status", "No data") };
+            return super::paint::rail_details(ctx, surface, heading, Face::Bold, &value, selected,
+                super::paint::Detail::Quota(self.logo.as_ref(), used, usage_accent(ctx.light)), &[first, second]);
         }
         let s = ctx.s;
         let (pad, logo_side, track_gap) = (12.0 * s, 20.0 * s, 8.0 * s);

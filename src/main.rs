@@ -230,7 +230,7 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         // On a widget's edge: the left-right arrows (drag to make it wider or narrower).
         WM_SETCURSOR if crate::dock::grip_cursor() && (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
             unsafe {
-                if let Ok(c) = LoadCursorW(None, IDC_SIZEWE) {
+                if let Ok(c) = LoadCursorW(None, if crate::dock::vertical_grip() { IDC_SIZENS } else { IDC_SIZEWE }) {
                     SetCursor(c);
                 }
             }

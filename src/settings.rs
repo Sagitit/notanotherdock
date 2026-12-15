@@ -711,6 +711,7 @@ impl View<'_> {
             "preview_speed" => c.preview_speed,
             "padding" => c.padding,
             "background_opacity" => (crate::config::parse_color(&c.background_color, (0, 0, 0, 0x66)).3 as f32 * 100.0 / 255.0).round(),
+            k if k.starts_with("width:") && c.dock_edge.side() => c.side_widget_forms.get(&k[6..]).copied().unwrap_or(1).clamp(1, 3) as f32,
             k if k.starts_with("width:") => c.widget_widths.get(&k[6..]).copied().unwrap_or(WIDTH_AUTO).max(WIDTH_AUTO),
             _ => 0.0,
         }
@@ -721,6 +722,7 @@ impl View<'_> {
             "addon_name" => self.cfg.addon_name.clone(),
             "addon_keyword" => self.cfg.addon_keyword.clone(),
             "addon_url" => self.cfg.addon_url.clone(),
+            "search_sync_folder" => self.cfg.search_sync_folder.clone(),
             "weather_city" => self.cfg.weather_city.clone(),
             "stocks_symbols" => self.cfg.stocks_symbols.clone(),
             _ => String::new(),
@@ -778,7 +780,7 @@ impl View<'_> {
             }
             Kind::Slider { unit, decimals, .. } => {
                 let v = self.get_num(key);
-                if key.starts_with("width:") && v <= WIDTH_AUTO { "Auto".into() } else { format!("{v:.prec$}{unit}", prec = *decimals) }
+                if key.starts_with("width:") && v <= 3. { ["Compact", "Standard", "Expanded"][(v as usize).clamp(1, 3)-1].to_string() } else if key.starts_with("width:") && v <= WIDTH_AUTO { "Auto".into() } else { format!("{v:.prec$}{unit}", prec = *decimals) }
             }
             Kind::Toggle => if self.get_bool(key) { "On" } else { "Off" }.into(),
             Kind::Text(_) => self.get_text(key),
@@ -1054,13 +1056,14 @@ impl View<'_> {
                     row("search_settings", "\u{E713}", "Windows Settings", "Find settings and power commands such as restart or shutdown", Toggle),
                     row("search_index", "\u{E8B7}", "Indexing options", "Choose indexed folders and file types or rebuild the Windows index", Button("Manage")),
                     row("search_catalog", "\u{E72C}", "App index", "Refresh installed apps for dock search", Button("Refresh")),
+                    row("search_work", "\u{E753}", "OneDrive and SharePoint", "Search synced names, or type work budget for synced results and Microsoft 365 online.", Toggle),
+                    row("search_sync_folder", "\u{E8B7}", "Extra sync folder", "Optional. Paste a local folder path from Explorer if a library is missing.", Text("Automatic detection")),
                     row("search_files", "\u{E8B7}", "Files and folders", "Search names in the Windows index", Toggle),
                     row("search_contents", "\u{E8A5}", "File contents", "Include text from indexed documents", Toggle),
                 ])),
                 card("\u{E710}", "Add-ons", None, one(vec![
                     row("search_calculator", "\u{E8EF}", "Calculator", "Try 12 * (5 + 2). Press Enter to copy the answer.", Toggle),
                     row("search_units", "\u{E8CB}", "Unit converter", "Try 10 km to mi, 72 f to c or 5 kg to lb.", Toggle),
-                    row("search_work", "\u{E753}", "OneDrive and SharePoint", "Type work and a query. Open Microsoft 365 to search online.", Toggle),
                     row("search_custom", "\u{E943}", "Custom shortcuts", "Open a web search only when you choose its result.", Toggle),
                     row("addon_folder", "\u{E8B7}", "Manage add-ons", "Add or remove shortcut JSON files here. Changes apply the next time search opens.", Button("Open folder")),
                 ])),
@@ -1176,7 +1179,10 @@ impl View<'_> {
                 }
             }
             5 => {
-                let width = |key: &'static str| row(key, "\u{E9A6}", "Width", "Or drag its outer edge on the dock. All the way left: Auto (fits what it shows)", Slider { min: WIDTH_AUTO, max: 520.0, step: 10.0, unit: " px", decimals: 0 });
+                let width = |key: &'static str| if c.dock_edge.side() {
+                    row(key, "\u{E9A6}", "Detail", "Drag the top or bottom edge to change how much is shown.",
+                        Slider { min: 1., max: 3., step: 1., unit: "", decimals: 0 })
+                } else { row(key, "\u{E9A6}", "Width", "Or drag its outer edge on the dock. All the way left: Auto (fits what it shows)", Slider { min: WIDTH_AUTO, max: 520.0, step: 10.0, unit: " px", decimals: 0 }) };
                 let sub = |on: bool, r: Row| Row { enabled: on, ..r };
                 let widget = |icon: &'static str, id: crate::widgets::WidgetId, switch: &'static str, summary: String, rows: Vec<Row>| Card { summary, ..card(icon, id.title(), Some(switch), one(rows)) };
                 use crate::widgets::WidgetId as W;
@@ -1290,7 +1296,7 @@ impl View<'_> {
                                 "widgets_tips",
                                 "\u{E946}",
                                 "Moving and sizing widgets",
-                                "Drag a widget on the dock to move it to either side of the apps. Drag its outer edge to make it wider or narrower. Right-click it for its options.",
+                                "Drag a widget on the dock to move it to either side of the apps. Drag the outer edge on a bottom dock, or either end on a side dock to change detail. Right-click it for its options.",
                                 Note,
                             ),
                             row(
@@ -1537,11 +1543,15 @@ impl Settings {
         match key {
             // A widget's width (dock pixels at 100%); at the left end, back to fitting what it shows.
             k if k.starts_with("width:") => {
+                if c.dock_edge.side() {
+                    c.side_widget_forms.insert(k[6..].to_string(), v.round().clamp(1., 3.) as u8);
+                } else {
                 c.widget_forms.remove(&k[6..]);
                 if v <= WIDTH_AUTO {
                     c.widget_widths.remove(&k[6..]);
                 } else {
                     c.widget_widths.insert(k[6..].to_string(), v);
+                }
                 }
             }
             "icon_size" => c.icon_size = v,
@@ -1589,6 +1599,7 @@ impl Settings {
             "addon_name" => self.cfg.addon_name = v,
             "addon_keyword" => self.cfg.addon_keyword = v,
             "addon_url" => self.cfg.addon_url = v,
+            "search_sync_folder" => self.cfg.search_sync_folder = v.trim_matches('"').to_string(),
             "weather_city" => self.cfg.weather_city = v,
             "stocks_symbols" => self.cfg.stocks_symbols = v,
             _ => return,
@@ -1795,6 +1806,7 @@ impl Settings {
                 c.search_settings = d.search_settings;
                 c.search_files = d.search_files;
                 c.search_work = d.search_work;
+                c.search_sync_folder = d.search_sync_folder.clone();
                 c.search_contents = d.search_contents;
                 c.search_limit = d.search_limit;
                 c.search_shortcut = d.search_shortcut;
@@ -1870,6 +1882,7 @@ impl Settings {
                 c.claude_usage = d.claude_usage;
                 c.widget_widths = d.widget_widths.clone();
                 c.widget_forms = d.widget_forms.clone();
+                c.side_widget_forms = d.side_widget_forms.clone();
                 c.widget_order = d.widget_order.clone();
                 self.editing = None;
             }
@@ -3059,7 +3072,7 @@ impl Settings {
                         }
                         Kind::Slider { min, max, unit, decimals, .. } => {
                             let v = self.get_num(p.row.key);
-                            let label = if p.row.key.starts_with("width:") && v <= WIDTH_AUTO { "Auto".to_string() } else { format!("{v:.prec$}{unit}", prec = *decimals) };
+                            let label = if p.row.key.starts_with("width:") && v <= 3. { ["Compact", "Standard", "Expanded"][(v as usize).clamp(1, 3)-1].to_string() } else if p.row.key.starts_with("width:") && v <= WIDTH_AUTO { "Auto".to_string() } else { format!("{v:.prec$}{unit}", prec = *decimals) };
                             text(&label, &f.body, rect(ctl.right + 4.0 * s, ctl.top, ctl.right + 90.0 * s, ctl.bottom), pal.text2, a, trail, true)?;
                             let (x0, x1) = (ctl.left + 10.0 * s, ctl.right - 10.0 * s);
                             let frac = ((v - min) / (max - min)).clamp(0.0, 1.0);
@@ -3424,7 +3437,7 @@ mod tests {
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
         "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
-        "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_limit", "search_shortcut",
+        "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
         "window_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "native_tray_menus",
         "tip_delay_ms", "hide_taskbar", "tips", "magic_lamp", "lamp_style", "bounce_on_launch", "reduce_motion", "anim_speed", "animation_ms", "popup_speed", "lamp_speed",
@@ -3545,7 +3558,7 @@ fn hidden_behaviour_tabs() {
             page.layout();
             assert_eq!(page.tabs.len(), 4);
             assert_eq!(PAGES[6].1,"Search");
-            for (index, key) in ["search_shortcut", "search_files", "search_work", "addon_create"].iter().enumerate() {
+            for (index, key) in ["search_shortcut", "search_work", "search_units", "addon_create"].iter().enumerate() {
                 page.sub = Some(index);
                 page.layout();
                 assert!(page.placed.iter().any(|p|p.row.key==*key));

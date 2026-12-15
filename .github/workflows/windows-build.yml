@@ -51,6 +51,11 @@ jobs:
           if ($version.ProductName -ne 'Not Another Dock' -or $version.ProductVersion -ne $app.version -or $version.FileVersion -ne $app.version) {
             throw 'Installer version metadata does not match the Cargo package.'
           }
+          $address = $env:HARBOR_DIAGNOSTICS_ENDPOINT
+          if ($address -notmatch '^https://[a-zA-Z0-9.-]+/v1/reports$' -or
+              ![Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($binary)).Contains($address)) {
+            throw 'The standalone installer is missing the automatic diagnostics address.'
+          }
           Copy-Item -LiteralPath $binary -Destination 'NotAnotherDock.exe'
 
       - name: Upload unsigned installer

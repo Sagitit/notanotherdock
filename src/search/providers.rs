@@ -70,36 +70,65 @@ fn call(obj: &IDispatch, name: PCWSTR, flags: DISPATCH_FLAGS, args: &mut [VARIAN
 }
 
 /// Only the signed-in user's registered OneDrive and synced library roots.
-pub(super) fn sync_roots() -> Vec<String> {
+pub(super) fn sync_roots(extra: &str) -> Vec<String> {
     use windows::Win32::System::Registry::*;
-    let mut paths = Vec::new();
+    let mut paths = vec![extra.to_string()];
     for var in ["OneDriveCommercial", "OneDriveConsumer", "OneDrive"] {
         if let Ok(path) = std::env::var(var) {
             paths.push(path);
         }
     }
-    unsafe {
+    // Office libraries can be registered only under the individual business
+    // account, even when the generic OneDrive environment variables are absent.
+    for (base, field) in [
+        (w!("Software\\SyncEngines\\Providers\\OneDrive"), w!("MountPoint")),
+        (w!("Software\\Microsoft\\OneDrive\\Accounts"), w!("UserFolder")),
+    ] {
         let mut key = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, w!("Software\\SyncEngines\\Providers\\OneDrive"), 0, KEY_READ, &mut key).is_ok() {
-            for index in 0..128 {
-                let mut name = [0u16; 256];
+        // SAFETY: buffers are writable for their stated lengths, counted in
+        // UTF-16 units for names and bytes for registry values.
+        unsafe {
+            if RegOpenKeyExW(HKEY_CURRENT_USER, base, 0, KEY_READ, &mut key).is_err() { continue; }
+            for index in 0..256 {
+                let mut name = [0u16; 1024];
                 let mut len = name.len() as u32;
-                if RegEnumKeyExW(key, index, PWSTR(name.as_mut_ptr()), &mut len, None, PWSTR::null(), None, None).is_err() {
-                    break;
-                }
+                if RegEnumKeyExW(key, index, PWSTR(name.as_mut_ptr()), &mut len, None, PWSTR::null(), None, None).is_err() { break; }
                 let mut buf = [0u16; 2048];
-                let mut bytes = (buf.len() * 2) as u32;
-                if RegGetValueW(key, PCWSTR(name.as_ptr()), w!("MountPoint"), RRF_RT_REG_SZ, None,
+                let mut bytes = size_of_val(&buf) as u32;
+                if RegGetValueW(key, PCWSTR(name.as_ptr()), field, RRF_RT_REG_SZ, None,
                                 Some(buf.as_mut_ptr().cast()), Some(&mut bytes)).is_ok() {
                     paths.push(String::from_utf16_lossy(&buf[..(bytes as usize / 2).saturating_sub(1)]));
                 }
+                if !String::from_utf16_lossy(&name[..len as usize]).starts_with("Business") { continue; }
+                let cache = HSTRING::from(format!("{}\\ScopeIdToMountPointPathCache", String::from_utf16_lossy(&name[..len as usize])));
+                let mut mounts = HKEY::default();
+                if RegOpenKeyExW(key, &cache, 0, KEY_READ, &mut mounts).is_err() { continue; }
+                for i in 0..512 {
+                    let mut n = name.len() as u32;
+                    let mut ty = 0;
+                    bytes = size_of_val(&buf) as u32;
+                    if RegEnumValueW(mounts, i, PWSTR(name.as_mut_ptr()), &mut n, None, Some(&mut ty),
+                        Some(buf.as_mut_ptr().cast()), Some(&mut bytes)).is_err() { break; }
+                    if ty == REG_SZ.0 {
+                        let data = &buf[..bytes as usize / 2];
+                        paths.push(String::from_utf16_lossy(data.split(|&v| v == 0).next().unwrap_or_default()));
+                    }
+                }
+                let _ = RegCloseKey(mounts);
             }
             let _ = RegCloseKey(key);
         }
     }
-    paths.retain(|p| std::path::Path::new(p).is_absolute() && std::path::Path::new(p).parent().is_some());
-    paths.sort();
-    paths.dedup();
+    paths.retain(|p| {
+        use std::path::{Component, Path, Prefix};
+        let path = Path::new(p);
+        path.is_absolute() && path.parent().is_some()
+            && matches!(path.components().next(), Some(Component::Prefix(c)) if matches!(c.kind(), Prefix::Disk(_)))
+            && !path.components().any(|c| c == Component::ParentDir)
+    });
+    paths.retain(|p| std::path::Path::new(p).is_dir());
+    paths.sort_by_key(|p| p.to_lowercase());
+    paths.dedup_by(|a,b| a.eq_ignore_ascii_case(b));
     paths
 }
 
@@ -215,4 +244,51 @@ pub(super) fn reload() -> Vec<Item> {
         *cache = Some((std::time::Instant::now(), entries.clone()));
     }
     entries
+}
+
+/// Bounded breadth-first fallback for synced folders missing from SystemIndex.
+/// Only directory entries are inspected. Never read document bodies, follow
+/// symlinks or persist names. The worker is scoped to an open search panel.
+pub(super) fn synced_names(roots: &[String], mut keep_going: impl FnMut() -> bool) -> Vec<Item> {
+    use std::{collections::{HashSet, VecDeque}, path::PathBuf, time::Instant};
+    let mut queue: VecDeque<_> = roots.iter().map(PathBuf::from).collect();
+    let mut seen = HashSet::new();
+    let start = Instant::now();
+    let mut out = Vec::new();
+    while let Some(dir) = queue.pop_front() {
+        if !keep_going() || start.elapsed().as_secs() >= 5 { break; }
+        if !seen.insert(dir.clone()) || dir.is_symlink() { continue; }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            if out.len() >= 50_000 || (out.len() % 128 == 0 && (!keep_going() || start.elapsed().as_secs() >= 5)) {
+                return out;
+            }
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() || !(kind.is_dir() || kind.is_file()) { continue; }
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("~$") || name.eq_ignore_ascii_case("desktop.ini") { continue; }
+            out.push(Item::new(&name, &path.to_string_lossy(), if kind.is_dir() { "Folder" } else { "File" }, ""));
+            if kind.is_dir() { queue.push_back(path); }
+        }
+    }
+    out
+}
+
+pub(super) fn name_matches(items: &[Item], terms: &str, limit: usize) -> Vec<Item> {
+    let words = terms.to_lowercase();
+    let words: Vec<_> = words.split_whitespace().take(6).collect();
+    if words.is_empty() { return vec![]; }
+    let matching = items.iter().filter(|it| words.iter().all(|word| it.terms.contains(word)));
+    super::rank_candidates(matching, terms, limit)
+}
+
+#[test]
+fn exact_synced_name_wins_even_at_end_of_library() {
+    let mut library: Vec<_> = (0..49999).map(|n| {
+        let name = format!("Budget.xlsx backup {n}");
+        Item::new(&name, &name, "File", "")
+    }).collect();
+    library.push(Item::new("Budget.xlsx", "Budget.xlsx", "File", ""));
+    assert_eq!(name_matches(&library, "budget.xlsx", 10)[0].name, "Budget.xlsx");
 }

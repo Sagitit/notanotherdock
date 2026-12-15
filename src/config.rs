@@ -97,6 +97,8 @@ pub struct Config {
     pub search_files: bool,
     pub search_contents: bool,
     pub search_work: bool,
+    #[serde(default)]
+    pub search_sync_folder: String,
     /// How long the dock waits after the mouse leaves before hiding, in milliseconds.
     pub auto_hide_delay_ms: u32,
     /// With auto_hide on: only hide when a window is in the dock's way (overlaps it).
@@ -148,6 +150,9 @@ pub struct Config {
     pub widget_order: Vec<String>,
     /// Detail level or item count selected by dragging a widget edge.
     pub widget_forms: std::collections::HashMap<String, u8>,
+    /// Independent of bottom widths. Both vertical edges share a detail level.
+    #[serde(default)]
+    pub side_widget_forms: std::collections::HashMap<String, u8>,
     /// Widths the widgets were sized to (100%-scale pixels); a widget not listed fits its content.
     pub widget_widths: std::collections::HashMap<String, f32>,
     /// Weather widget: on, the city, and °F instead of °C.
@@ -317,6 +322,7 @@ impl Default for Config {
             search_files: true,
             search_contents: true,
             search_work: false,
+            search_sync_folder: String::new(),
             auto_hide_delay_ms: 400,
             smart_hide: true,
             icon_shape: "squircle".into(),
@@ -341,6 +347,7 @@ impl Default for Config {
             now_playing_app_icon: true,
             widget_order: vec!["left:music".into()],
             widget_forms: Default::default(),
+            side_widget_forms: Default::default(),
             widget_widths: Default::default(),
             weather: false,
             weather_city: String::new(),
@@ -884,7 +891,8 @@ SETTINGS
   search_whole_dock  Hide the side pills during dock search (default false).
   search_floating    Float search above the desktop and leave the dock intact (default false).
   search_app_icons   Show installed icons for app results (default true).
-  search_work        Type work followed by a query for OneDrive and SharePoint (default false).
+  search_work        Search synced filenames; work, onedrive or sharepoint followed by a query scopes the results.
+  search_sync_folder Optional absolute path to an additional local sync folder.
   search_apps, search_settings, search_files, search_contents
                      true/false: include apps, Windows settings, indexed names and document text.
   dock_edge          bottom (default), left or right. Side docks stack apps, compact widgets and the tray.
@@ -966,6 +974,7 @@ SETTINGS
   widget_order       Where the widgets sit and in what order, e.g. ["left:music", "right:weather"].
                      left = left of the apps, right = right of them (before the clock).
                      Easier: drag widgets on the dock.
+  side_widget_forms  Side dock detail levels: 1 compact, 2 standard, 3 expanded.
   widget_forms       The detail level or number of values selected with a resize grip.
   widget_widths      Widths you sized widgets to, e.g. {"music": 260}. Leave a widget out to fit
                      its content. Easier: drag a widget's outer edge.
@@ -1067,6 +1076,7 @@ impl Config {
             || self.now_playing_paused != next.now_playing_paused
             || self.now_playing_app_icon != next.now_playing_app_icon
             || self.widget_order != next.widget_order
+            || self.side_widget_forms != next.side_widget_forms
             || self.widget_forms != next.widget_forms
             || self.widget_widths != next.widget_widths
             || self.weather != next.weather

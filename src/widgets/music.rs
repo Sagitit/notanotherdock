@@ -278,7 +278,7 @@ impl Widget for MusicWidget {
             self.shows_bar(cfg),
             icon,
             self.now.app,
-            self.now.source,
+            format_args!("{}-{}-{}", self.now.source, self.now.sources, self.now.length as u64),
             self.level(cfg)
         )
     }
@@ -288,7 +288,23 @@ impl Widget for MusicWidget {
         let n = &self.now;
         // Without the extras ("- Remastered 2009", "(feat. …)"); the tip has it in full.
         let title = super::names::tidy(&n.title);
+        let mut lines = Vec::new();
+        if ctx.cfg.dock_edge.side() {
+            let form = ctx.preferred_form.unwrap_or(1);
+            if form >= 2 {
+                let secs = n.length as u64;
+                lines.push(if secs > 0 { format!("{}:{:02}", secs / 60, secs % 60) }
+                    else if n.playing { "Playing".into() } else { "Paused".into() });
+            }
+            if form >= 3 {
+                let app = n.app.split('!').next().unwrap_or("").split('_').next().unwrap_or("");
+                let name = app.trim_end_matches(".exe").rsplit('.').next().unwrap_or("");
+                lines.push(if n.sources > 1 { format!("{} of {}", n.source + 1, n.sources) }
+                    else if name.is_empty() { "1 player".into() } else { name.into() });
+            }
+        }
         let look = crate::gfx::MusicLook {
+            rail_lines: &lines,
             edge: ctx.cfg.dock_edge,
             title: &title,
             artist: &n.artist,
@@ -312,7 +328,7 @@ impl Widget for MusicWidget {
             zones: place.zones,
             min: place.min,
             max: place.max,
-            form: 0,
+            form: if ctx.cfg.dock_edge.side() { 1 + lines.len() as u8 } else { 0 },
             page: self.now.source as u32,
         })
     }
@@ -490,10 +506,18 @@ fn hidden_music_hover() {
         for edge in [crate::config::Edge::Left, crate::config::Edge::Right] {
             let side_cfg = Config { dock_edge: edge, ..cfg.clone() };
             for s in [1., 1.25, 2.] {
-                let ctx = Ctx { gfx: &gfx, c, cfg: &side_cfg, h: 70.*s, s, radius: 22.*s,
+                let mut ctx = Ctx { gfx: &gfx, c, cfg: &side_cfg, h: 70.*s, s, radius: 22.*s,
                     light: false, hover: Some(2), pressed: None, width: None, preferred_form: None };
                 let drawn = music.draw(&ctx, &surface).unwrap();
                 assert_eq!(drawn.zones.len(), 4);
+                for level in [2, 3, 1] {
+                    ctx.preferred_form = Some(level);
+                    let resized = music.draw(&ctx, &surface).unwrap();
+                    assert_eq!(resized.form, level);
+                    assert_eq!(resized.zones.len(), 4);
+                    assert_eq!(resized.w, drawn.w + (level - 1) as f32 * 22. * s);
+                    assert_eq!(resized.zones[0][1], resized.zones[1][0]);
+                }
                 music.sync_hover(&ctx).unwrap();
                 assert_eq!(music.lit.unwrap().0, 2);
                 use super::paint::{rail_card, Face, Detail};
