@@ -1,0 +1,174 @@
+use super::*;
+
+impl DockSearch {
+    pub(super) fn start_workers(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        self.catalog.rx = Some(rx);
+        let cached = self.cfg.search.apps.then(providers::cached).flatten();
+        self.catalog.loading = self.cfg.search.apps && cached.is_none();
+        let refresh = self.cfg.search.apps && cached.as_ref().is_none_or(|(_, fresh)| !fresh);
+        if let Some((apps, _)) = cached {
+            self.catalog.items.extend(apps);
+        }
+        let h = self.hwnd.0 as isize;
+        let notify = move || unsafe {
+            let _ = PostMessageW(HWND(h as _), READY, WPARAM(0), LPARAM(0));
+        };
+        if self.cfg.search.app_icons {
+            self.art.start(icon_size(self.s), refresh, tx.clone(), notify);
+        }
+        if refresh {
+            let sender = tx.clone();
+            std::thread::spawn(move || {
+                providers::com(|| {
+                    if sender.send(Update::Apps(providers::reload())).is_ok() {
+                        notify()
+                    }
+                })
+            });
+        }
+        self.catalog.start_files(&self.cfg.search, &mut self.sync, tx, notify);
+    }
+}
+
+impl SearchArtwork {
+    fn start(&mut self, size: i32, refresh: bool, replies: Sender<Update>, notify: impl Fn() + Send + 'static) {
+        if self.px != size || refresh {
+            self.icons.clear();
+            self.px = size;
+        }
+        let (wake, requests) = mpsc::sync_channel(1);
+        let latest = std::sync::Arc::new(std::sync::Mutex::new(Vec::<ArtworkJob>::new()));
+        self.requests = Some(ArtworkRequests { wake, latest: latest.clone() });
+        std::thread::spawn(move || {
+            providers::com(|| {
+                let mut failed = std::collections::HashMap::<String,std::time::Instant>::new();
+                let take_latest = || {
+                    let mut batch = latest.lock().unwrap();
+                    let _ = requests.try_recv();
+                    std::mem::take(&mut *batch)
+                };
+                let mut jobs = vec![];
+                let mut retries = vec![];
+                loop {
+                    if jobs.is_empty() {
+                        let next = if retries.is_empty() {
+                            if requests.recv().is_err() { break; }
+                            true
+                        } else {
+                            match requests.recv_timeout(std::time::Duration::from_millis(350)) {
+                                Ok(()) => true,
+                                Err(mpsc::RecvTimeoutError::Timeout) => false,
+                                Err(_) => break,
+                            }
+                        };
+                        if next {
+                            retries.clear();
+                            jobs = take_latest();
+                        } else { jobs = std::mem::take(&mut retries); }
+                    }
+                    let Some((path,kind)) = jobs.pop() else { continue };
+                    let retry = failed.get(&path).map(|time|time.elapsed());
+                    if retry.is_some_and(|age|age.as_millis() < 300) {
+                        retries.push((path,kind));
+                    } else {
+                        let pixels = crate::apps::search_icon(&path,kind,size);
+                        if pixels.is_none() {
+                            failed.retain(|_,at| at.elapsed().as_secs() < 3);
+                            if retry.is_none() { retries.push((path.clone(),kind)); }
+                            failed.insert(path.clone(),std::time::Instant::now());
+                        } else {
+                            failed.remove(&path);
+                            if replies.send(Update::Icon(path,pixels)).is_err() { break; }
+                            notify();
+                        }
+                    }
+                    match requests.try_recv() {
+                        Ok(()) => {
+                            retries.clear();
+                            jobs = take_latest();
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => break,
+                        Err(_) => {}
+                    }
+                }
+            })
+        });
+    }
+}
+
+impl SearchCatalog {
+    fn start_files(
+        &mut self,
+        options: &crate::config::SearchConfig,
+        synced: &mut SyncedFiles,
+        tx: Sender<Update>,
+        notify: impl Fn() + Copy + Send + 'static,
+    ) {
+        let work = options.work;
+        let extra = options.sync_folder.clone();
+        let shared = std::sync::Arc::new(std::sync::OnceLock::<Vec<String>>::new());
+        let limit = (options.limit * 2).clamp(8, 30);
+        let (names, contents) = (options.files, options.contents);
+        synced.tx = None;
+        synced.files.clear();
+        synced.found = None;
+        synced.partial = false;
+        if work {
+            let (sender, requests) = mpsc::channel::<String>();
+            synced.tx = Some(sender);
+            let results = tx.clone();
+            let extra = extra.clone();
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                let mut catalog = None;
+                while let Ok(mut q) = requests.recv() {
+                    for newer in requests.try_iter() { q = newer; }
+                    if q.is_empty() { continue; }
+                    let roots = shared.get_or_init(|| providers::sync_roots(&extra));
+                    if catalog.is_none() {
+                        catalog = providers::synced_names(roots, || loop {
+                            match requests.try_recv() {
+                                Ok(newer) => q = newer,
+                                Err(mpsc::TryRecvError::Empty) => return !q.is_empty(),
+                                Err(mpsc::TryRecvError::Disconnected) => return false,
+                            }
+                        });
+                    }
+                    let Some((items,partial)) = catalog.as_ref() else { continue };
+                    if q.is_empty() { continue; }
+                    let terms = addons::work_terms(&q, true).unwrap_or(q.trim());
+                    let matches = providers::name_matches(items, terms, limit as usize);
+                    if results.send(Update::Synced(q, matches, !roots.is_empty(), *partial)).is_err() { break; }
+                    notify();
+                }
+            });
+        }
+        if names || contents || work {
+            let (sender, requests) = mpsc::channel::<String>();
+            self.tx = Some(sender);
+            std::thread::spawn(move || {
+                providers::com(|| {
+
+                    while let Ok(mut q) = requests.recv() {
+                        for newer in requests.try_iter() {
+                            q = newer;
+                        }
+                        if q.is_empty() { continue; }
+                        let query = if let Some(terms) = addons::work_terms(&q, work) {
+                            crate::search::scoped_sql(terms, true, contents, limit, Some(shared.get_or_init(|| providers::sync_roots(&extra))))
+                        } else {
+                            crate::search::sql(&q, names, contents, limit)
+                        };
+                        let hits = query
+                            .map_or(Some(vec![]), |sql| providers::files(&sql).ok());
+                        if tx.send(Update::Files(q, hits)).is_err() {
+                            break;
+                        }
+                        notify();
+                    }
+                })
+            });
+        }
+    }
+}

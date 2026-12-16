@@ -67,9 +67,9 @@ enum Update {
     Files(String, Option<Vec<Item>>),
     Synced(String, Vec<Item>, bool, bool),
 }
-struct DockSearch {
-    hwnd: HWND,
-    gfx: Gfx,
+mod workers;
+
+struct SearchVisuals {
     panel: ContainerVisual,
     track: SpriteVisual,
     thumb: SpriteVisual,
@@ -84,45 +84,101 @@ struct DockSearch {
     lower_brush: CompositionSurfaceBrush,
     outgoing: SpriteVisual,
     spare: CompositionDrawingSurface,
-    bar_h: f32,
-    custom: Vec<addons::Shortcut>,
-    advanced: Option<(Item, usize)>,
-    execute: Option<(HWND, Item, String)>,
-    wheel: i32,
-    mouse: Option<isize>,
-    popup: bool,
-    direction: f32,
-    stage: morph::Stage,
     backdrop: ContainerVisual,
-    owner: HWND,
-    s: f32,
-    width: f32,
-    visible: usize,
-    first: usize,
-    selected: usize,
-    edit: TextEdit,
-    cfg: Config,
-    open: bool,
-    caret_visible: bool,
+}
+
+#[derive(Default)]
+struct SearchCatalog {
+    custom: Vec<addons::Shortcut>,
     items: Vec<Item>,
     files: Vec<Item>,
     recent: FileHistory,
-    sync_tx: Option<Sender<String>>,
-    synced: Vec<Item>,
-    synced_query: String,
-    sync_pending: bool,
-    sync_found: Option<bool>,
-    partial: bool,
-    hits: Vec<Item>,
     rx: Option<Receiver<Update>>,
     tx: Option<Sender<String>>,
     pending: bool,
     loading: bool,
     index_failed: bool,
-    high: Option<u16>,
+}
+
+#[derive(Default)]
+struct SyncedFiles {
+    partial: bool,
+    tx: Option<Sender<String>>,
+    files: Vec<Item>,
+    query: String,
+    pending: bool,
+    found: Option<bool>,
+}
+
+#[derive(Default)]
+struct ResultList {
+    advanced: Option<(Item, usize)>,
+    wheel: i32,
+    mouse: Option<isize>,
+    visible: usize,
+    first: usize,
+    selected: usize,
+    hits: Vec<Item>,
+}
+
+#[derive(Default)]
+struct SearchArtwork {
     icons: std::collections::HashMap<String, Option<Pixels>>,
     requests: Option<ArtworkRequests>,
-    icon_px: i32,
+    px: i32,
+}
+
+struct SearchInput {
+    edit: TextEdit,
+    caret_visible: bool,
+    high: Option<u16>,
+}
+
+impl ResultList {
+    fn capacity(&self) -> usize {
+        if self.advanced.is_some() { self.visible.min(5) } else { self.visible }
+    }
+
+    fn scroll(&mut self) {
+        self.first = self.first.min(self.selected)
+            .min(self.hits.len().saturating_sub(self.capacity()))
+            .max((self.selected + 1).saturating_sub(self.capacity()));
+    }
+
+    fn step(&mut self, up: bool) -> bool {
+        let prev = self.selected;
+        self.selected = if up {
+            (self.selected + 1).min(self.hits.len().saturating_sub(1))
+        } else {
+            self.selected.saturating_sub(1)
+        };
+        if prev == self.selected {
+            return false;
+        }
+        self.scroll();
+        true
+    }
+}
+
+struct DockSearch {
+    hwnd: HWND,
+    gfx: Gfx,
+    bar_h: f32,
+    execute: Option<(HWND, Item, String)>,
+    popup: bool,
+    direction: f32,
+    stage: morph::Stage,
+    owner: HWND,
+    s: f32,
+    width: f32,
+    cfg: Config,
+    open: bool,
+    visuals: SearchVisuals,
+    catalog: SearchCatalog,
+    sync: SyncedFiles,
+    list: ResultList,
+    art: SearchArtwork,
+    input: SearchInput,
 }
 thread_local! {static WIN:RefCell<Option<DockSearch>>=const{RefCell::new(None)};}
 thread_local! {static REPLACED:std::cell::Cell<HWND>=std::cell::Cell::default();}
@@ -131,7 +187,7 @@ pub(crate) fn replaced(hwnd: HWND) -> bool {
 }
 pub(crate) fn theme_changed() {
     with(|p| {
-        p.round.retint();
+        p.visuals.round.retint();
         if p.open {
             p.style_results();
             let _ = p.paint();
@@ -179,13 +235,13 @@ pub(super) fn toggle() {
 
         p.restore();
         p.cfg = cfg;
-        p.custom = if p.cfg.search.custom { addons::load() } else { vec![] };
-        p.mouse = None;
-        p.wheel = 0;
-        p.advanced = None;
+        p.catalog.custom = if p.cfg.search.custom { addons::load() } else { vec![] };
+        p.list.mouse = None;
+        p.list.wheel = 0;
+        p.list.advanced = None;
         p.direction = 0.;
-        let _ = p.outgoing.SetOpacity(0.);
-        let _ = p.content.SetOffset(crate::gfx::v3(0., 0., 0.));
+        let _ = p.visuals.outgoing.SetOpacity(0.);
+        let _ = p.visuals.content.SetOffset(crate::gfx::v3(0., 0., 0.));
         p.owner = dock;
         if !p.cfg.search.floating {
             REPLACED.set(dock);
@@ -196,16 +252,16 @@ pub(super) fn toggle() {
         p.open = true;
         p.reset_caret();
 
-        p.edit = TextEdit::new("");
-        p.high = None;
-        p.items = if p.cfg.search.settings { providers::settings() } else { vec![] };
-        p.files.clear();
-        p.recent.0.clear();
-        p.hits.clear();
-        p.selected = 0;
-        p.first = 0;
-        p.index_failed = false;
-        p.pending = false;
+        p.input.edit = TextEdit::new("");
+        p.input.high = None;
+        p.catalog.items = if p.cfg.search.settings { providers::settings() } else { vec![] };
+        p.catalog.files.clear();
+        p.catalog.recent.0.clear();
+        p.list.hits.clear();
+        p.list.selected = 0;
+        p.list.first = 0;
+        p.catalog.index_failed = false;
+        p.catalog.pending = false;
         p.s = s;
         p.start_workers();
         let mut mi = MONITORINFO {
@@ -219,7 +275,7 @@ pub(super) fn toggle() {
             p.stage.grow(p.hwnd, &p.gfx.compositor, &p.glass(), true);
         } else {
             p.stage.rest(&p.glass());
-            let _ = p.panel.SetOpacity(0.);
+            let _ = p.visuals.panel.SetOpacity(0.);
         }
         p.hwnd
     }) else {
@@ -245,19 +301,19 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
     p.s = s;
     let floating = p.cfg.search.floating;
     let align = if floating { 0. } else { 1. };
-    let _ = p.brush.SetVerticalAlignmentRatio(align);
-    let _ = p.lower_brush.SetVerticalAlignmentRatio(align);
-    let _ = p.selection.SetRelativeOffsetAdjustment(crate::gfx::v3(0., align, 0.));
+    let _ = p.visuals.brush.SetVerticalAlignmentRatio(align);
+    let _ = p.visuals.lower_brush.SetVerticalAlignmentRatio(align);
+    let _ = p.visuals.selection.SetRelativeOffsetAdjustment(crate::gfx::v3(0., align, 0.));
     if floating {
-        let _ = p.lower.StopAnimation(&HSTRING::from("Offset"));
-        let _ = p.lower.SetOffset(crate::gfx::v3(0., 0., 0.));
+        let _ = p.visuals.lower.StopAnimation(&HSTRING::from("Offset"));
+        let _ = p.visuals.lower.SetOffset(crate::gfx::v3(0., 0., 0.));
     } else if let Ok(ex) = p
         .gfx
         .compositor
         .CreateExpressionAnimationWithExpression(&HSTRING::from("Vector3(0, p.Size.Y - this.Target.Size.Y, 0)"))
     {
-        let _ = ex.SetReferenceParameter(&HSTRING::from("p"), &p.panel);
-        let _ = p.lower.StartAnimation(&HSTRING::from("Offset"), &ex);
+        let _ = ex.SetReferenceParameter(&HSTRING::from("p"), &p.visuals.panel);
+        let _ = p.visuals.lower.StartAnimation(&HSTRING::from("Offset"), &ex);
     }
     p.bar_h = (from.bottom - from.top) as f32 / s;
     let width = if floating { (620. * s).round() as i32 } else { from.right - from.left }.clamp(1, (screen.right - screen.left).max(1));
@@ -281,8 +337,8 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
     }
     let available = if floating { screen.bottom - bar.bottom } else { bar.top - screen.top };
     let gap = if floating { 0. } else { GAP };
-    p.visible = (((available - 10) as f32 / (ROW * s) - gap / ROW) as usize).clamp(1, p.cfg.search.limit as usize);
-    let extent = ((p.visible as f32 * ROW + 2. * PAD + gap) * s).ceil() as i32 + 8;
+    p.list.visible = (((available - 10) as f32 / (ROW * s) - gap / ROW) as usize).clamp(1, p.cfg.search.limit as usize);
+    let extent = ((p.list.visible as f32 * ROW + 2. * PAD + gap) * s).ceil() as i32 + 8;
     let room = if floating {
         RECT {
             bottom: bar.bottom + extent,
@@ -306,19 +362,19 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
     let c = &p.gfx.compositor;
     let binding = (|| -> Result<()> {
         let size = c.CreateExpressionAnimationWithExpression(&HSTRING::from("Vector2(p.Size.X, Max(0.0, p.Size.Y - field))"))?;
-        size.SetReferenceParameter(&HSTRING::from("p"), &p.panel)?;
+        size.SetReferenceParameter(&HSTRING::from("p"), &p.visuals.panel)?;
         // The field and the gap above it: the results' glass stops short of the dock.
         size.SetScalarParameter(&HSTRING::from("field"), if floating { 0. } else { ((p.bar_h + GAP) * s).round() })?;
-        p.backdrop.StartAnimation(&HSTRING::from("Size"), &size)?;
+        p.visuals.backdrop.StartAnimation(&HSTRING::from("Size"), &size)?;
         // The glass and hairline already share the antialiased nine-grid.
         // Fade before its caps overlap on the way down to zero height.
         let fade = c.CreateExpressionAnimationWithExpression(&HSTRING::from(
             "Clamp(b.Size.Y / threshold, 0.0, 1.0)"
         ))?;
-        fade.SetReferenceParameter(&HSTRING::from("b"), &p.backdrop)?;
+        fade.SetReferenceParameter(&HSTRING::from("b"), &p.visuals.backdrop)?;
         fade.SetScalarParameter(&HSTRING::from("threshold"), ROW * s)?;
-        p.backdrop.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
-        p.panel.SetClip(&c.CreateInsetClip()?)
+        p.visuals.backdrop.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
+        p.visuals.panel.SetClip(&c.CreateInsetClip()?)
     })();
     if let Err(error) = binding {
         #[cfg(test)]
@@ -341,21 +397,21 @@ fn close() {
         p.open = false;
         let _ = KillTimer(p.hwnd,BLINK);
 
-        p.tx = None;
-        p.sync_tx = None;
-        p.synced.clear();
-        p.synced_query.clear();
-        p.sync_pending = false;
-        p.sync_found = None;
-        p.rx = None;
-        p.requests = None;
+        p.catalog.tx = None;
+        p.sync.tx = None;
+        p.sync.files.clear();
+        p.sync.query.clear();
+        p.sync.pending = false;
+        p.sync.found = None;
+        p.catalog.rx = None;
+        p.art.requests = None;
 
         // File paths and thumbnails belong to the current search session only.
-        p.icons.retain(|path, image| image.is_some() && path.starts_with(crate::apps::APPS_FOLDER));
-        p.pending = false;
+        p.art.icons.retain(|path, image| image.is_some() && path.starts_with(crate::apps::APPS_FOLDER));
+        p.catalog.pending = false;
         let _ = KillTimer(p.hwnd, QUERY);
-        let _ = p.outgoing.SetOpacity(0.);
-        let _ = p.results.SetOpacity(0.);
+        let _ = p.visuals.outgoing.SetOpacity(0.);
+        let _ = p.visuals.results.SetOpacity(0.);
         let old = p.stage.panel();
         let height = (p.bar_h * p.s).round() as i32;
         if p.rows() == 0 {
@@ -495,58 +551,42 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         Some(DockSearch {
             hwnd,
             gfx,
-            panel,
-            track, thumb,
-            content: sprite,
-            results,
-            selection,
-            brush,
-            surface,
-            round,
-            cut,
-            lower,
-            lower_brush,
-            outgoing,
-            spare,
             bar_h: 56.,
-            custom: vec![],
-            advanced: None,
             execute: None,
-            wheel: 0,
-            mouse: None,
             popup: false,
             direction: 0.,
             stage,
-            backdrop,
             owner: HWND::default(),
             s: 1.,
             width: 560.,
-            visible: 6,
-            first: 0,
-            selected: 0,
-            edit: TextEdit::new(""),
             cfg: Config::default(),
             open: false,
-            caret_visible: true,
-            items: vec![],
-            files: vec![],
-            recent: FileHistory::default(),
-            sync_tx: None,
-            synced: vec![],
-            synced_query: String::new(),
-            sync_pending: false,
-            sync_found: None,
-            partial: false,
-            hits: vec![],
-            rx: None,
-            tx: None,
-            pending: false,
-            loading: false,
-            index_failed: false,
-            high: None,
-            icons: Default::default(),
-            requests: None,
-            icon_px: 0,
+            visuals: SearchVisuals {
+                panel,
+                track,
+                thumb,
+                content: sprite,
+                results,
+                selection,
+                brush,
+                surface,
+                round,
+                cut,
+                lower,
+                lower_brush,
+                outgoing,
+                spare,
+                backdrop,
+            },
+            catalog: SearchCatalog::default(),
+            sync: SyncedFiles::default(),
+            list: ResultList { visible: 6, ..Default::default() },
+            art: SearchArtwork::default(),
+            input: SearchInput {
+                edit: TextEdit::new(""),
+                caret_visible: true,
+                high: None,
+            },
         })
     }
 }
@@ -554,10 +594,10 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
 impl DockSearch {
     fn glass(&self) -> morph::Glass<'_> {
         morph::Glass {
-            panel: &self.panel,
-            content: &self.content,
-            brush: &self.brush,
-            round: &self.round,
+            panel: &self.visuals.panel,
+            content: &self.visuals.content,
+            brush: &self.visuals.brush,
+            round: &self.visuals.round,
         }
     }
     fn return_to_dock(&mut self) {
@@ -576,12 +616,12 @@ impl DockSearch {
         }
     }
     fn join_layers(&self) {
-        let _ = self.lower.SetIsVisible(false);
-        let _ = self.outgoing.SetOpacity(0.);
-        let _ = self.results.SetOpacity(1.);
-        let _ = self.selection.SetOpacity(0.);
-        let _ = self.cut.SetBottomInset(0.);
-        let _ = self.cut.SetTopInset(0.);
+        let _ = self.visuals.lower.SetIsVisible(false);
+        let _ = self.visuals.outgoing.SetOpacity(0.);
+        let _ = self.visuals.results.SetOpacity(1.);
+        let _ = self.visuals.selection.SetOpacity(0.);
+        let _ = self.visuals.cut.SetBottomInset(0.);
+        let _ = self.visuals.cut.SetTopInset(0.);
     }
     fn restore(&mut self) {
         let old = REPLACED.replace(HWND::default());
@@ -598,205 +638,51 @@ impl DockSearch {
             }
         }
     }
-    fn start_workers(&mut self) {
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        let cached = self.cfg.search.apps.then(providers::cached).flatten();
-        self.loading = self.cfg.search.apps && cached.is_none();
-        let refresh = self.cfg.search.apps && cached.as_ref().is_none_or(|(_, fresh)| !fresh);
-        if let Some((apps, _)) = cached {
-            self.items.extend(apps);
-        }
-        let h = self.hwnd.0 as isize;
-        let notify = move || unsafe {
-            let _ = PostMessageW(HWND(h as _), READY, WPARAM(0), LPARAM(0));
-        };
-        if self.cfg.search.app_icons {
-            let size = icon_size(self.s);
-            if self.icon_px != size || refresh {
-                self.icons.clear();
-                self.icon_px = size;
-            }
-            let (wake, requests) = mpsc::sync_channel(1);
-            let latest = std::sync::Arc::new(std::sync::Mutex::new(Vec::<ArtworkJob>::new()));
-            self.requests = Some(ArtworkRequests { wake, latest: latest.clone() });
-            let replies = tx.clone();
-            std::thread::spawn(move || {
-                providers::com(|| {
-                    let mut failed = std::collections::HashMap::<String,std::time::Instant>::new();
-                    let take_latest = || {
-                        let mut batch = latest.lock().unwrap();
-                        let _ = requests.try_recv();
-                        std::mem::take(&mut *batch)
-                    };
-                    let mut jobs = vec![];
-                    let mut retries = vec![];
-                    loop {
-                        if jobs.is_empty() {
-                            let next = if retries.is_empty() {
-                                if requests.recv().is_err() { break; }
-                                true
-                            } else {
-                                match requests.recv_timeout(std::time::Duration::from_millis(350)) {
-                                    Ok(()) => true,
-                                    Err(mpsc::RecvTimeoutError::Timeout) => false,
-                                    Err(_) => break,
-                                }
-                            };
-                            if next {
-                                retries.clear();
-                                jobs = take_latest();
-                            } else { jobs = std::mem::take(&mut retries); }
-                        }
-                        let Some((path,kind)) = jobs.pop() else { continue };
-                        let retry = failed.get(&path).map(|time|time.elapsed());
-                        if retry.is_some_and(|age|age.as_millis() < 300) {
-                            retries.push((path,kind));
-                        } else {
-                            let pixels = crate::apps::search_icon(&path,kind,size);
-                            if pixels.is_none() {
-                                failed.retain(|_,at| at.elapsed().as_secs() < 3);
-                                if retry.is_none() { retries.push((path.clone(),kind)); }
-                                failed.insert(path.clone(),std::time::Instant::now());
-                            } else {
-                                failed.remove(&path);
-                                if replies.send(Update::Icon(path,pixels)).is_err() { break; }
-                                notify();
-                            }
-                        }
-                        match requests.try_recv() {
-                            Ok(()) => {
-                                retries.clear();
-                                jobs = take_latest();
-                            }
-                            Err(mpsc::TryRecvError::Disconnected) => break,
-                            Err(_) => {}
-                        }
-                    }
-                })
-            });
-        }
-        if refresh {
-            let sender = tx.clone();
-            std::thread::spawn(move || {
-                providers::com(|| {
-                    if sender.send(Update::Apps(providers::reload())).is_ok() {
-                        notify()
-                    }
-                })
-            });
-        }
-        let work = self.cfg.search.work;
-        let extra = self.cfg.search.sync_folder.clone();
-        let shared = std::sync::Arc::new(std::sync::OnceLock::<Vec<String>>::new());
-        let limit = (self.cfg.search.limit * 2).clamp(8, 30);
-        let (names, contents) = (self.cfg.search.files, self.cfg.search.contents);
-        self.sync_tx = None;
-        self.synced.clear();
-        self.sync_found = None;
-        self.partial = false;
-        if work {
-            let (sender, requests) = mpsc::channel::<String>();
-            self.sync_tx = Some(sender);
-            let results = tx.clone();
-            let extra = extra.clone();
-            let shared = shared.clone();
-            std::thread::spawn(move || {
-                let mut catalog = None;
-                while let Ok(mut q) = requests.recv() {
-                    for newer in requests.try_iter() { q = newer; }
-                    if q.is_empty() { continue; }
-                    let roots = shared.get_or_init(|| providers::sync_roots(&extra));
-                    if catalog.is_none() {
-                        catalog = providers::synced_names(roots, || loop {
-                            match requests.try_recv() {
-                                Ok(newer) => q = newer,
-                                Err(mpsc::TryRecvError::Empty) => return !q.is_empty(),
-                                Err(mpsc::TryRecvError::Disconnected) => return false,
-                            }
-                        });
-                    }
-                    let Some((items,partial)) = catalog.as_ref() else { continue };
-                    if q.is_empty() { continue; }
-                    let terms = addons::work_terms(&q, true).unwrap_or(q.trim());
-                    let matches = providers::name_matches(items, terms, limit as usize);
-                    if results.send(Update::Synced(q, matches, !roots.is_empty(), *partial)).is_err() { break; }
-                    notify();
-                }
-            });
-        }
-        if names || contents || work {
-            let (sender, requests) = mpsc::channel::<String>();
-            self.tx = Some(sender);
-            std::thread::spawn(move || {
-                providers::com(|| {
-
-                    while let Ok(mut q) = requests.recv() {
-                        for newer in requests.try_iter() {
-                            q = newer;
-                        }
-                        if q.is_empty() { continue; }
-                        let query = if let Some(terms) = addons::work_terms(&q, work) {
-                            super::scoped_sql(terms, true, contents, limit, Some(shared.get_or_init(|| providers::sync_roots(&extra))))
-                        } else {
-                            super::sql(&q, names, contents, limit)
-                        };
-                        let hits = query
-                            .map_or(Some(vec![]), |sql| providers::files(&sql).ok());
-                        if tx.send(Update::Files(q, hits)).is_err() {
-                            break;
-                        }
-                        notify();
-                    }
-                })
-            });
-        }
-    }
     fn receive(&mut self) {
         let mut changed = false;
         let mut artwork_changed = false;
-        while let Some(update) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) {
+        while let Some(update) = self.catalog.rx.as_ref().and_then(|r| r.try_recv().ok()) {
             match update {
                 Update::Icon(path, image) => {
-                    if self.icons.len() >= 128 {
-                        self.icons.retain(|key, _| self.hits.iter().any(|i| &i.target == key));
+                    if self.art.icons.len() >= 128 {
+                        self.art.icons.retain(|key, _| self.list.hits.iter().any(|i| &i.target == key));
                     }
-                    artwork_changed |= image.is_some() && self.hits.iter().any(|i| i.target == path);
-                    self.icons.insert(path, image);
+                    artwork_changed |= image.is_some() && self.list.hits.iter().any(|i| i.target == path);
+                    self.art.icons.insert(path, image);
                     continue;
                 }
                 Update::Apps(apps) => {
-                    self.items.retain(|i| !matches!(i.kind, "App" | "Tool"));
-                    self.loading = false;
-                    self.items.extend(apps);
+                    self.catalog.items.retain(|i| !matches!(i.kind, "App" | "Tool"));
+                    self.catalog.loading = false;
+                    self.catalog.items.extend(apps);
                 }
-                Update::Synced(q, rows, found, partial) if q == self.edit.text() => {
-                    self.sync_found = Some(found);
-                    self.partial = partial;
-                    self.sync_pending = false;
-                    self.synced = rows;
+                Update::Synced(q, rows, found, partial) if q == self.input.edit.text() => {
+                    self.sync.found = Some(found);
+                    self.sync.partial = partial;
+                    self.sync.pending = false;
+                    self.sync.files = rows;
                 }
-                Update::Files(q, hits) if self.pending && q == self.edit.text() => {
-                    self.pending = false;
-                    self.index_failed = hits.is_none();
-                    self.files = hits.unwrap_or_default();
-                    if !self.index_failed {
-                        if self.recent.0.len() >= 12 { self.recent.0.pop_front(); }
-                        self.recent.0.push_back((q, std::time::Instant::now(), self.files.clone()));
+                Update::Files(q, hits) if self.catalog.pending && q == self.input.edit.text() => {
+                    self.catalog.pending = false;
+                    self.catalog.index_failed = hits.is_none();
+                    self.catalog.files = hits.unwrap_or_default();
+                    if !self.catalog.index_failed {
+                        if self.catalog.recent.0.len() >= 12 { self.catalog.recent.0.pop_front(); }
+                        self.catalog.recent.0.push_back((q, std::time::Instant::now(), self.catalog.files.clone()));
                     }
                 }
                 _ => continue,
             }
             changed = true;
         }
-        if changed && self.advanced.is_none() && !self.edit.text().is_empty() {
+        if changed && self.list.advanced.is_none() && !self.input.edit.text().is_empty() {
             self.refresh()
         } else if artwork_changed {
             let _ = self.paint();
         }
     }
     fn reset_caret(&mut self) {
-        self.caret_visible = true;
+        self.input.caret_visible = true;
         unsafe {
             let interval = GetCaretBlinkTime();
             if interval != u32::MAX && interval > 0 {
@@ -806,84 +692,81 @@ impl DockSearch {
     }
     fn changed(&mut self) {
         self.reset_caret();
-        self.first = 0;
-        self.selected = 0;
-        self.advanced = None;
-        self.files.clear();
-        let query = self.edit.text();
-        self.sync_pending = self.search_synced();
+        self.list.first = 0;
+        self.list.selected = 0;
+        self.list.advanced = None;
+        self.catalog.files.clear();
+        let query = self.input.edit.text();
+        self.sync.pending = self.search_synced();
         let scoped = addons::work_terms(&query, self.cfg.search.work);
-        let old = addons::work_terms(&self.synced_query, self.cfg.search.work);
-        if self.sync_pending && scoped.is_some() == old.is_some() {
-            self.synced = providers::name_matches(&self.synced, scoped.unwrap_or(&query), 30);
+        let old = addons::work_terms(&self.sync.query, self.cfg.search.work);
+        if self.sync.pending && scoped.is_some() == old.is_some() {
+            self.sync.files = providers::name_matches(&self.sync.files, scoped.unwrap_or(&query), 30);
         } else {
-            self.synced.clear();
+            self.sync.files.clear();
         }
-        self.synced_query = query.clone();
-        self.index_failed = false;
-        self.pending = self.tx.is_some() && !query.trim().is_empty()
+        self.sync.query = query.clone();
+        self.catalog.index_failed = false;
+        self.catalog.pending = self.catalog.tx.is_some() && !query.trim().is_empty()
             && (addons::work_terms(&query, self.cfg.search.work).is_some()
-                || addons::result(&query, &self.cfg.search, &self.custom).is_none());
-        if self.pending {
-            let (files, exact) = self.recent.lookup(&query, self.cfg.search.work, self.cfg.search.files);
-            self.files = files;
-            self.pending = !exact;
+                || addons::result(&query, &self.cfg.search, &self.catalog.custom).is_none());
+        if self.catalog.pending {
+            let (files, exact) = self.catalog.recent.lookup(&query, self.cfg.search.work, self.cfg.search.files);
+            self.catalog.files = files;
+            self.catalog.pending = !exact;
         }
         unsafe {
             let _ = KillTimer(self.hwnd, QUERY);
-            if !self.sync_pending && let Some(tx) = &self.sync_tx { let _ = tx.send(String::new()); }
-            if self.pending || self.sync_pending {
+            if !self.sync.pending && let Some(tx) = &self.sync.tx { let _ = tx.send(String::new()); }
+            if self.catalog.pending || self.sync.pending {
                 let delay = if query.trim().chars().count() < 3 { 55 } else { 24 };
                 SetTimer(self.hwnd, QUERY, delay, None);
-            } else if let Some(tx) = &self.tx {
+            } else if let Some(tx) = &self.catalog.tx {
                 let _ = tx.send(String::new());
             }
         }
         self.refresh();
     }
     fn search_synced(&self) -> bool {
-        if self.sync_tx.is_none() { return false; }
-        let q = self.edit.text();
+        if self.sync.tx.is_none() { return false; }
+        let q = self.input.edit.text();
         addons::work_terms(&q, true).is_some() ||
-            (q.trim().chars().count() >= 3 && addons::result(&q, &self.cfg.search, &self.custom).is_none())
-    }
-    fn capacity(&self) -> usize {
-        if self.advanced.is_some() { self.visible.min(5) } else { self.visible }
+            (q.trim().chars().count() >= 3 && addons::result(&q, &self.cfg.search, &self.catalog.custom).is_none())
     }
     fn rows(&self) -> usize {
-        if self.edit.text().trim().is_empty() {
+        if self.input.edit.text().trim().is_empty() {
             0
         } else {
-            self.hits.len().max(1).min(self.capacity())
+            self.list.hits.len().max(1).min(self.list.capacity())
         }
     }
     fn refresh(&mut self) {
-        let selected = self.hits.get(self.selected).filter(|_| self.selected > 0).map(|i| i.target.clone());
-        let count = self.items.len();
-        self.items.append(&mut self.files);
-        let indexed_end = self.items.len();
-        self.items.extend(self.synced.iter().cloned());
-        let query = self.edit.text();
+        let selected = self.list.hits.get(self.list.selected).filter(|_| self.list.selected > 0).map(|i| i.target.clone());
+        let count = self.catalog.items.len();
+        self.catalog.items.append(&mut self.catalog.files);
+        let indexed_end = self.catalog.items.len();
+        self.catalog.items.extend(self.sync.files.iter().cloned());
+        let query = self.input.edit.text();
         let next = if let Some(terms) = addons::work_terms(&query, self.cfg.search.work) {
             let mut rows: Vec<Item> = addons::work_link(&query).into_iter().collect();
-            if self.partial && let Some(row) = rows.first_mut() {
+            if self.sync.partial && let Some(row) = rows.first_mut() {
                 row.name = "Partial local results · Search Microsoft 365 online".into();
-            } else if self.sync_found == Some(false) && let Some(row) = rows.first_mut() {
+            } else if self.sync.found == Some(false) && let Some(row) = rows.first_mut() {
                 row.name = "No synced folder found · Search Microsoft 365 online".into();
             }
-            rows.extend(super::rank(&self.items[count..], terms, self.cfg.search.limit.saturating_sub(1).max(1) as usize));
+            rows.extend(super::rank(&self.catalog.items[count..], terms, self.cfg.search.limit.saturating_sub(1).max(1) as usize));
             rows
-        } else if let Some(addon) = addons::result(&query, &self.cfg.search, &self.custom) {
+        } else if let Some(addon) = addons::result(&query, &self.cfg.search, &self.catalog.custom) {
             vec![addon]
         } else {
-            super::rank(&self.items, &query, self.cfg.search.limit as usize)
+            super::rank(&self.catalog.items, &query, self.cfg.search.limit as usize)
         };
         // Only navigation changes layers. Typing over a fading list doubles the text.
         let transition = self.direction != 0.;
-        self.hits = next;
-        self.items.truncate(indexed_end);
-        self.files = self.items.split_off(count);
-        self.selected = selected.and_then(|t| self.hits.iter().position(|i| i.target == t)).unwrap_or(0);
+        self.list.hits = next;
+        self.catalog.items.truncate(indexed_end);
+        self.catalog.files = self.catalog.items.split_off(count);
+        self.list.selected = selected.and_then(|t| self.list.hits.iter().position(|i| i.target == t)).unwrap_or(0);
         self.scroll();
         self.layout(transition);
     }
@@ -893,19 +776,19 @@ impl DockSearch {
         if empty {
             // Drop both layers before the field moves. A lingering selection can
             // otherwise appear in the gap even after the text has gone.
-            let _ = self.outgoing.SetOpacity(0.);
-            let _ = self.results.SetOpacity(0.);
-            let _ = self.content.SetOffset(crate::gfx::v3(0., 0., 0.));
+            let _ = self.visuals.outgoing.SetOpacity(0.);
+            let _ = self.visuals.results.SetOpacity(0.);
+            let _ = self.visuals.content.SetOffset(crate::gfx::v3(0., 0., 0.));
         } else {
-            let _ = self.results.SetOpacity(1.);
+            let _ = self.visuals.results.SetOpacity(1.);
         }
         let cross = (empty || transition) && !crate::motion::reduced() && old.bottom - old.top > (self.bar_h * self.s).round() as i32;
         if cross {
-            std::mem::swap(&mut self.surface, &mut self.spare);
-            let _ = self.brush.SetSurface(&self.surface);
-            let _ = self.lower_brush.SetSurface(&self.surface);
+            std::mem::swap(&mut self.visuals.surface, &mut self.visuals.spare);
+            let _ = self.visuals.brush.SetSurface(&self.visuals.surface);
+            let _ = self.visuals.lower_brush.SetSurface(&self.visuals.surface);
             let _ = self.transition();
-            if empty { let _ = self.results.SetOpacity(0.); }
+            if empty { let _ = self.visuals.results.SetOpacity(0.); }
         }
         let height = (self.s * (self.bar_h + self.lift() + self.result_height())).round() as i32;
         if height != old.bottom - old.top {
@@ -924,12 +807,12 @@ impl DockSearch {
             self.resize();
             // As in Quick Settings, the results travel up with the top of the
             // glass, while the search field stays attached to the bottom.
-            let _ = self.lower.SetSize(v2((panel.right - panel.left) as f32, self.bar_h * self.s));
-            let _ = self.lower.SetIsVisible(true);
+            let _ = self.visuals.lower.SetSize(v2((panel.right - panel.left) as f32, self.bar_h * self.s));
+            let _ = self.visuals.lower.SetIsVisible(true);
             let _ = if self.cfg.search.floating {
-                self.cut.SetTopInset(self.bar_h * self.s)
+                self.visuals.cut.SetTopInset(self.bar_h * self.s)
             } else {
-                self.cut.SetBottomInset(self.bar_h * self.s)
+                self.visuals.cut.SetBottomInset(self.bar_h * self.s)
             };
             let dur = crate::motion::ms(if empty { 225 } else { 185 }, crate::motion::Kind::Popup);
             unsafe {
@@ -953,21 +836,21 @@ impl DockSearch {
     fn transition(&self) -> Result<()> {
         use crate::gfx::{ms, v3};
         let c = &self.gfx.compositor;
-        let b = c.CreateSurfaceBrushWithSurface(&self.spare)?;
+        let b = c.CreateSurfaceBrushWithSurface(&self.visuals.spare)?;
         b.SetStretch(CompositionStretch::None)?;
         b.SetVerticalAlignmentRatio(if self.cfg.search.floating { 0. } else { 1. })?;
-        self.outgoing.SetBrush(&b)?;
+        self.visuals.outgoing.SetBrush(&b)?;
         let clip = c.CreateInsetClip()?;
         if self.cfg.search.floating {
             clip.SetTopInset(self.bar_h * self.s)?
         } else {
             clip.SetBottomInset(self.bar_h * self.s)?
         }
-        self.outgoing.SetClip(&clip)?;
+        self.visuals.outgoing.SetClip(&clip)?;
         let dx = self.direction * (self.width * 0.05).min(22.) * self.s;
         let duration = ms(crate::motion::ms(if dx == 0. { 140 } else { 235 }, crate::motion::Kind::Popup));
         let ease = c.CreateCubicBezierEasingFunction(v2(0.22, 0.75), v2(0.3, 1.))?;
-        for (sprite, from, to) in [(&self.outgoing, 0., -dx), (&self.content, dx, 0.)] {
+        for (sprite, from, to) in [(&self.visuals.outgoing, 0., -dx), (&self.visuals.content, dx, 0.)] {
             let a = c.CreateVector3KeyFrameAnimation()?;
             a.InsertKeyFrame(0., v3(from, 0., 0.))?;
             a.InsertKeyFrameWithEasingFunction(1., v3(to, 0., 0.), &ease)?;
@@ -978,31 +861,29 @@ impl DockSearch {
         a.InsertKeyFrame(0., if dx == 0. { 0.64 } else { 1. })?;
         a.InsertKeyFrameWithEasingFunction(1., 0., &ease)?;
         a.SetDuration(duration)?;
-        self.outgoing.StartAnimation(&HSTRING::from("Opacity"), &a)?;
+        self.visuals.outgoing.StartAnimation(&HSTRING::from("Opacity"), &a)?;
         let fade = c.CreateScalarKeyFrameAnimation()?;
         fade.InsertKeyFrame(0., if dx == 0. { 0.42 } else { 0. })?;
         fade.InsertKeyFrameWithEasingFunction(1., 1., &ease)?;
         fade.SetDuration(duration)?;
-        self.results.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
+        self.visuals.results.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
         Ok(())
     }
     fn request_icons(&self) {
-        if let Some(requests) = &self.requests {
-            requests.replace(self.hits.iter().skip(self.first).take(self.capacity()).rev()
-                .filter(|item| matches!(item.kind,"App"|"Tool"|"File"|"Folder") && !self.icons.contains_key(&item.target))
+        if let Some(requests) = &self.art.requests {
+            requests.replace(self.list.hits.iter().skip(self.list.first).take(self.list.capacity()).rev()
+                .filter(|item| matches!(item.kind,"App"|"Tool"|"File"|"Folder") && !self.art.icons.contains_key(&item.target))
                 .map(|item|(item.target.clone(),item.kind)).collect());
         }
     }
 
     fn scroll(&mut self) {
-        self.first = self.first.min(self.selected)
-            .min(self.hits.len().saturating_sub(self.capacity()))
-            .max((self.selected + 1).saturating_sub(self.capacity()));
+        self.list.scroll();
         self.request_icons();
     }
     fn resize(&mut self) {
         let r = self.stage.panel();
-        let _ = self.surface.Resize(SizeInt32 {
+        let _ = self.visuals.surface.Resize(SizeInt32 {
             Width: r.right - r.left,
             Height: r.bottom - r.top,
         });
@@ -1019,18 +900,18 @@ impl DockSearch {
             };
             let outer = self.cfg.layout.corner_radius.min(self.bar_h * 0.5);
             let radius = ((outer - 6.) * self.s).clamp(0., size.Y.min(size.X) * 0.5);
-            self.selection.SetSize(size)?;
+            self.visuals.selection.SetSize(size)?;
             let v = if crate::settings::theme().0 { 255 } else { 0 };
-            for (visual, alpha) in [(&self.track,31),(&self.thumb,166)] {
+            for (visual, alpha) in [(&self.visuals.track,31),(&self.visuals.thumb,166)] {
                 rounded(visual,1.5*self.s,Color { A:alpha,R:v,G:v,B:v })?;
             }
-            rounded(&self.selection, radius, Color {
+            rounded(&self.visuals.selection, radius, Color {
                 R: v,
                 G: v,
                 B: v,
                 A: if v == 0 { 17 } else { 26 },
             })?;
-            let kids = self.selection.Children()?;
+            let kids = self.visuals.selection.Children()?;
             kids.RemoveAll()?;
             let mark = c.CreateSpriteVisual()?;
             let accent = crate::settings::theme().1;
@@ -1043,7 +924,7 @@ impl DockSearch {
             mark.SetSize(v2(3. * self.s, 20. * self.s))?;
             mark.SetOffset(crate::gfx::v3(4. * self.s, (size.Y - 20. * self.s) / 2., 0.))?;
             kids.InsertAtTop(&mark)?;
-            self.selection
+            self.visuals.selection
                 .SetImplicitAnimations(&self.gfx.implicit_animations(if crate::motion::reduced() {
                     0
                 } else {
@@ -1059,10 +940,10 @@ impl DockSearch {
             G: 255,
             B: 255,
         };
-        let _ = self.round.fit_with_config(
+        let _ = self.visuals.round.fit_with_config(
             &self.cfg,
             &self.gfx,
-            &self.backdrop,
+            &self.visuals.backdrop,
             self.cfg.layout.corner_radius.min(self.bar_h * 0.5) * self.s,
             self.s.round(),
             edge,
@@ -1080,13 +961,13 @@ impl DockSearch {
         let s = self.s;
         let field = self.bar_h;
         let floating = self.cfg.search.floating;
-        if self.hits.is_empty() {
-            self.selection.SetOpacity(0.)?;
+        if self.list.hits.is_empty() {
+            self.visuals.selection.SetOpacity(0.)?;
         } else {
-            let i = self.selected.saturating_sub(self.first) as f32;
+            let i = self.list.selected.saturating_sub(self.list.first) as f32;
             let y = if floating { field + ROW * i + 2. * PAD } else { -field - self.lift() - ROW * (i + 1.) };
-            self.selection.SetOffset(crate::gfx::v3(6. * s, y * s, 0.))?;
-            self.selection.SetOpacity(1.)?;
+            self.visuals.selection.SetOffset(crate::gfx::v3(6. * s, y * s, 0.))?;
+            self.visuals.selection.SetOpacity(1.)?;
         }
         Ok(())
     }
@@ -1102,20 +983,20 @@ impl DockSearch {
         let (dark, accent) = crate::settings::theme();
         let ink = if dark { 1. } else { 0. };
         // Only rows move during a scroll. The track shares the fixed viewport.
-        let overflow = self.hits.len().saturating_sub(self.capacity());
-        self.track.SetIsVisible(overflow > 0 && self.rows() > 0)?;
+        let overflow = self.list.hits.len().saturating_sub(self.list.capacity());
+        self.visuals.track.SetIsVisible(overflow > 0 && self.rows() > 0)?;
         if overflow > 0 {
             let length = (results - 24.).max(1.);
-            let thumb = (length * self.capacity() as f32 / self.hits.len() as f32).clamp(12_f32.min(length),length);
-            let progress = self.first.min(overflow) as f32 / overflow as f32;
+            let thumb = (length * self.list.capacity() as f32 / self.list.hits.len() as f32).clamp(12_f32.min(length),length);
+            let progress = self.list.first.min(overflow) as f32 / overflow as f32;
             let at = (length-thumb) * if floating {progress} else {1.-progress};
-            self.track.SetSize(v2(3.*s,length*s))?;
-            self.track.SetOffset(crate::gfx::v3((w-10.)*s,(if floating {field+12.} else {12.})*s,0.))?;
-            self.thumb.SetSize(v2(3.*s,thumb*s))?;
-            self.thumb.SetOffset(crate::gfx::v3(0.,at*s,0.))?;
+            self.visuals.track.SetSize(v2(3.*s,length*s))?;
+            self.visuals.track.SetOffset(crate::gfx::v3((w-10.)*s,(if floating {field+12.} else {12.})*s,0.))?;
+            self.visuals.thumb.SetSize(v2(3.*s,thumb*s))?;
+            self.visuals.thumb.SetOffset(crate::gfx::v3(0.,at*s,0.))?;
         }
         unsafe {
-            let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
+            let interop: ICompositionDrawingSurfaceInterop = self.visuals.surface.cast()?;
             let mut off = POINT::default();
             let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
             ctx.SetDpi(96. * s, 96. * s);
@@ -1170,11 +1051,11 @@ impl DockSearch {
                     );
                     Ok(())
                 };
-                for (i, item) in self.hits.iter().enumerate().skip(self.first).take(self.capacity()) {
+                for (i, item) in self.list.hits.iter().enumerate().skip(self.list.first).take(self.list.capacity()) {
                     let y = if floating {
-                        field + PAD + ROW * (i - self.first) as f32
+                        field + PAD + ROW * (i - self.list.first) as f32
                     } else {
-                        results - PAD - ROW * (i - self.first + 1) as f32
+                        results - PAD - ROW * (i - self.list.first + 1) as f32
                     };
                     if actions::available(item) {
                         text("\u{E76C}", &icon, rect(w - 40., y, w - 10., ROW), 0.57)?;
@@ -1192,7 +1073,7 @@ impl DockSearch {
                         _ => "\u{E8A5}",
                     };
                     let image = self
-                        .icons
+                        .art.icons
                         .get(&item.target)
                         .and_then(Option::as_ref)
                         .filter(|_| self.cfg.search.app_icons && matches!(item.kind, "App" | "Tool" | "File" | "Folder"));
@@ -1210,15 +1091,15 @@ impl DockSearch {
                         "Tool" => "Windows tool",
                         "Setting" => "Windows Settings",
                         "Calculator" | "Conversion" => "Enter to copy",
-                        "Shortcut" if addons::work_terms(&self.edit.text(), self.cfg.search.work).is_some() => "Online search · Opens in your browser",
+                        "Shortcut" if addons::work_terms(&self.input.edit.text(), self.cfg.search.work).is_some() => "Online search · Opens in your browser",
                         "Shortcut" => "Open in browser",
                         "Action" if item.target == "uninstall" => "Manage in Installed apps",
-                        "Action" => self.advanced.as_ref().map_or("", |(app, _)| app.name.as_str()),
+                        "Action" => self.list.advanced.as_ref().map_or("", |(app, _)| app.name.as_str()),
                         _ => "Application",
                     };
                     let coverage;
-                    let detail = if self.partial && self.search_synced() && self.advanced.is_none()
-                        && self.hits.get(self.first).is_some_and(|row| row.target == item.target) && item.kind != "Shortcut" {
+                    let detail = if self.sync.partial && self.search_synced() && self.list.advanced.is_none()
+                        && self.list.hits.get(self.list.first).is_some_and(|row| row.target == item.target) && item.kind != "Shortcut" {
                         coverage = format!("Partial synced search · {detail}");
                         &coverage
                     } else { detail };
@@ -1228,12 +1109,12 @@ impl DockSearch {
                     if floating {
                         ctx.FillRectangle(&rect(18., field, w - 18., 1.), &brush(0.1)?);
                     }
-                    if self.hits.is_empty() {
-                        let status = if self.loading || self.pending || self.sync_pending {
+                    if self.list.hits.is_empty() {
+                        let status = if self.catalog.loading || self.catalog.pending || self.sync.pending {
                             "Searching…"
-                        } else if self.partial && self.search_synced() {
+                        } else if self.sync.partial && self.search_synced() {
                             "No match in scanned folders · Synced search incomplete"
-                        } else if self.index_failed {
+                        } else if self.catalog.index_failed {
                             "Windows Search is unavailable"
                         } else if !(self.cfg.search.apps || self.cfg.search.settings || self.cfg.search.files || self.cfg.search.contents || self.cfg.search.work) {
                             "Choose a search source in Search settings"
@@ -1245,19 +1126,19 @@ impl DockSearch {
                 }
                 text("\u{E721}", &icon, rect(21., bar, 48., field), 0.85)?;
                 text("Esc", &small, rect(w - 43., bar, w - 10., field), 0.6)?;
-                let q = self.edit.text();
+                let q = self.input.edit.text();
                 let measure = |n| -> Result<f32> {
                     if n == 0 {
                         return Ok(0.);
                     }
-                    let l = dw.CreateTextLayout(&self.edit.before(n).encode_utf16().collect::<Vec<_>>(), &input, 100000., field)?;
+                    let l = dw.CreateTextLayout(&self.input.edit.before(n).encode_utf16().collect::<Vec<_>>(), &input, 100000., field)?;
                     let mut m = DWRITE_TEXT_METRICS::default();
                     l.GetMetrics(&mut m)?;
                     Ok(m.widthIncludingTrailingWhitespace)
                 };
-                let caret = measure(self.edit.caret())?;
+                let caret = measure(self.input.edit.caret())?;
                 let x = 56. - (caret - (w - 115.)).max(0.);
-                let (a, b) = self.edit.selection();
+                let (a, b) = self.input.edit.selection();
                 if a != b {
                     ctx.FillRectangle(
                         &rect((x + measure(a)?).max(56.), bar + field * 0.5 - 13., (x + measure(b)?).min(w - 52.), 26.),
@@ -1272,7 +1153,7 @@ impl DockSearch {
                     ctx.PopAxisAlignedClip();
                     run?;
                 }
-                if self.caret_visible && a==b {
+                if self.input.caret_visible && a==b {
                     ctx.FillRectangle(&rect(x + caret, bar + field * 0.5 - 11., x + caret + 1.5, 22.), &color);
                 }
                 Ok(())
@@ -1287,50 +1168,50 @@ impl DockSearch {
             crate::power::Action::Sleep => "Put this PC to sleep?",
             _ => "Lock this PC?",
         });
-        self.hits = vec![
+        self.list.hits = vec![
             Item::new("Cancel", "cancel", "Cancel", ""),
             Item::new(question, "confirm-power", "Confirm", ""),
         ];
-        self.advanced = Some((item,index));
-        self.selected = 0;
-        self.first = 0;
+        self.list.advanced = Some((item,index));
+        self.list.selected = 0;
+        self.list.first = 0;
         self.direction = -1.;
         self.layout(true);
     }
     fn more(&mut self, index: usize) {
-        let Some(item) = self.hits.get(index).filter(|i| actions::available(i)).cloned() else {
+        let Some(item) = self.list.hits.get(index).filter(|i| actions::available(i)).cloned() else {
             return;
         };
-        self.hits = actions::list(&item, &self.cfg);
-        self.advanced = Some((item, index));
-        self.first = 0;
-        self.selected = 0;
+        self.list.hits = actions::list(&item, &self.cfg);
+        self.list.advanced = Some((item, index));
+        self.list.first = 0;
+        self.list.selected = 0;
         self.direction = -1.;
         self.layout(true);
     }
     fn back(&mut self) -> bool {
-        let Some((item, index)) = self.advanced.take() else { return false };
+        let Some((item, index)) = self.list.advanced.take() else { return false };
         self.direction = 1.;
-        self.selected = 0;
+        self.list.selected = 0;
         self.refresh();
-        self.selected = self
-            .hits
+        self.list.selected = self
+            .list.hits
             .iter()
             .position(|i| i.target == item.target)
-            .unwrap_or(index.min(self.hits.len().saturating_sub(1)));
+            .unwrap_or(index.min(self.list.hits.len().saturating_sub(1)));
         self.scroll();
         let _ = self.paint();
         true
     }
     fn scrollbar(&self, lp: LPARAM) -> Option<usize> {
         let (x, y) = self.stage.xy(lp);
-        if self.hits.len() <= self.capacity() || x / self.s < self.width - 14. { return None; }
+        if self.list.hits.len() <= self.list.capacity() || x / self.s < self.width - 14. { return None; }
         let top = if self.cfg.search.floating { self.bar_h } else { 0. };
         let y = y / self.s - top;
         if !(0. ..self.result_height()).contains(&y) { return None; }
         let fraction = ((y - 12.) / (self.result_height() - 24.)).clamp(0., 1.);
         let position = if self.cfg.search.floating { fraction } else { 1. - fraction };
-        Some((position * (self.hits.len() - self.capacity()) as f32).round() as usize)
+        Some((position * (self.list.hits.len() - self.list.capacity()) as f32).round() as usize)
     }
     fn row(&self, lp: LPARAM) -> Option<usize> {
         if self.scrollbar(lp).is_some() { return None; }
@@ -1343,31 +1224,25 @@ impl DockSearch {
             },
             self.rows(),
         )
-        .map(|i| i + self.first)
-        .filter(|i| *i < self.hits.len())
+        .map(|i| i + self.list.first)
+        .filter(|i| *i < self.list.hits.len())
     }
     fn scroll_animation(&self, old: usize) -> Result<()> {
         let c = &self.gfx.compositor;
         let direction = if self.cfg.search.floating { 1. } else { -1. };
-        let dy = (self.first as f32 - old as f32) * direction * ROW * self.s;
+        let dy = (self.list.first as f32 - old as f32) * direction * ROW * self.s;
         let a = c.CreateVector3KeyFrameAnimation()?;
         a.InsertKeyFrame(0., crate::gfx::v3(0., dy, 0.))?;
         let ease = c.CreateCubicBezierEasingFunction(v2(0.2, 0.75), v2(0.25, 1.))?;
         a.InsertKeyFrameWithEasingFunction(1., crate::gfx::v3(0., 0., 0.), &ease)?;
         a.SetDuration(crate::gfx::ms(crate::motion::ms(125, crate::motion::Kind::Popup)))?;
-        self.content.StartAnimation(&HSTRING::from("Offset"), &a)
+        self.visuals.content.StartAnimation(&HSTRING::from("Offset"), &a)
     }
     fn step(&mut self, up: bool) {
-        let prev = self.selected;
-        self.selected = if up {
-            (self.selected + 1).min(self.hits.len().saturating_sub(1))
-        } else {
-            self.selected.saturating_sub(1)
-        };
-        if prev != self.selected {
-            let first = self.first;
-            self.scroll();
-            if first == self.first {
+        let first = self.list.first;
+        if self.list.step(up) {
+            self.request_icons();
+            if first == self.list.first {
                 let _ = self.highlight();
             } else {
                 if !crate::motion::reduced() {
@@ -1378,10 +1253,10 @@ impl DockSearch {
         }
     }
     fn insert(&mut self, text: &str) {
-        let (a, b) = self.edit.selection();
-        let space = 256usize.saturating_sub(self.edit.text().chars().count() - (b - a));
+        let (a, b) = self.input.edit.selection();
+        let space = 256usize.saturating_sub(self.input.edit.text().chars().count() - (b - a));
         if space > 0 {
-            self.edit.insert(&text.chars().take(space).collect::<String>());
+            self.input.edit.insert(&text.chars().take(space).collect::<String>());
             self.changed();
         }
     }
@@ -1390,26 +1265,26 @@ impl DockSearch {
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
         match key {
             VK_UP | VK_DOWN => return self.step((key == VK_UP) != self.cfg.search.floating),
-            VK_LEFT if self.advanced.is_some() => {
+            VK_LEFT if self.list.advanced.is_some() => {
                 self.back();
                 return;
             }
-            VK_RIGHT if !shift && !ctrl && self.hits.get(self.selected).is_some_and(actions::available) => return self.more(self.selected),
-            VK_LEFT => self.edit.left(shift),
-            VK_RIGHT => self.edit.right(shift),
-            VK_HOME => self.edit.home(shift),
-            VK_END => self.edit.end(shift),
+            VK_RIGHT if !shift && !ctrl && self.list.hits.get(self.list.selected).is_some_and(actions::available) => return self.more(self.list.selected),
+            VK_LEFT => self.input.edit.left(shift),
+            VK_RIGHT => self.input.edit.right(shift),
+            VK_HOME => self.input.edit.home(shift),
+            VK_END => self.input.edit.end(shift),
             VK_BACK => {
-                self.edit.backspace();
+                self.input.edit.backspace();
                 return self.changed();
             }
             VK_DELETE => {
-                self.edit.delete();
+                self.input.edit.delete();
                 return self.changed();
             }
-            VK_A if ctrl => self.edit.select_all(),
+            VK_A if ctrl => self.input.edit.select_all(),
             VK_C if ctrl => {
-                let _ = crate::textedit::set_clipboard(self.hwnd, &self.edit.selected());
+                let _ = crate::textedit::set_clipboard(self.hwnd, &self.input.edit.selected());
             }
             VK_V if ctrl => {
                 if let Some(t) = crate::textedit::clipboard_text() {
@@ -1436,8 +1311,8 @@ fn launch(index: Option<usize>) {
         if !p.open {
             return None;
         }
-        let at = index.unwrap_or(p.selected);
-        let row = p.hits.get(at)?;
+        let at = index.unwrap_or(p.list.selected);
+        let row = p.list.hits.get(at)?;
         if row.kind == "Power" {
             p.confirm_power(row.clone(),at);
             return None;
@@ -1446,7 +1321,7 @@ fn launch(index: Option<usize>) {
             p.back();
             return None;
         }
-        if let Some((source, _)) = &p.advanced {
+        if let Some((source, _)) = &p.list.advanced {
             return Some((source.clone(), row.target.clone()));
         }
         if matches!(row.kind, "Calculator" | "Conversion") {
@@ -1478,13 +1353,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         return false;
                     }
                     p.restore();
-                    p.edit = TextEdit::new("");
-                    p.advanced = None;
-                    p.pending = false;
-                    p.items.clear();
-                    p.files.clear();
-                    p.recent.0.clear();
-                    p.hits.clear();
+                    p.input.edit = TextEdit::new("");
+                    p.list.advanced = None;
+                    p.catalog.pending = false;
+                    p.catalog.items.clear();
+                    p.catalog.files.clear();
+                    p.catalog.recent.0.clear();
+                    p.list.hits.clear();
                     true
                 }) == Some(true)
                 {
@@ -1507,18 +1382,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_TIMER if wp.0 == BLINK => {
                 with(|p| if p.open {
-                    p.caret_visible = !p.caret_visible;
+                    p.input.caret_visible = !p.input.caret_visible;
                     let _ = p.paint();
                 });
             }
             WM_TIMER if wp.0 == QUERY => {
                 let _ = KillTimer(hwnd, QUERY);
                 with(|p| {
-                    if p.sync_pending && let Some(tx) = &p.sync_tx {
-                        let _ = tx.send(p.edit.text());
+                    if p.sync.pending && let Some(tx) = &p.sync.tx {
+                        let _ = tx.send(p.input.edit.text());
                     }
-                    if p.pending && let Some(tx) = &p.tx {
-                        let _ = tx.send(p.edit.text());
+                    if p.catalog.pending && let Some(tx) = &p.catalog.tx {
+                        let _ = tx.send(p.input.edit.text());
                     }
                 });
             }
@@ -1555,10 +1430,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     }
                     let code = wp.0 as u16;
                     if (0xd800..=0xdbff).contains(&code) {
-                        p.high = Some(code);
+                        p.input.high = Some(code);
                         return;
                     }
-                    let units = [p.high.take().unwrap_or(0), code];
+                    let units = [p.input.high.take().unwrap_or(0), code];
                     if code >= 32 && code != 127 {
                         p.insert(&String::from_utf16_lossy(&units[usize::from(units[0] == 0)..]));
                     }
@@ -1566,8 +1441,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_MOUSEWHEEL => {
                 with(|p| {
-                    let (steps, rest) = crate::widgets::slot::wheel_steps(p.wheel, (wp.0 >> 16) as i16 as i32);
-                    p.wheel = rest;
+                    let (steps, rest) = crate::widgets::slot::wheel_steps(p.list.wheel, (wp.0 >> 16) as i16 as i32);
+                    p.list.wheel = rest;
                     for _ in 0..steps.unsigned_abs().min(8) {
                         p.step((steps < 0) != p.cfg.search.floating);
                     }
@@ -1575,9 +1450,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_MOUSEMOVE => {
                 with(|p| {
-                    if p.open && !p.popup && p.mouse.replace(lp.0) != Some(lp.0) {
-                        if let Some(i) = p.row(lp).filter(|i| *i != p.selected) {
-                            p.selected = i;
+                    if p.open && !p.popup && p.list.mouse.replace(lp.0) != Some(lp.0) {
+                        if let Some(i) = p.row(lp).filter(|i| *i != p.list.selected) {
+                            p.list.selected = i;
                             let _ = p.highlight();
                         }
                     }
@@ -1586,9 +1461,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_RBUTTONUP => {
                 if let Some((item, rows)) = with(|p| {
                     let i = p.row(lp)?;
-                    let item = p.hits.get(i).filter(|i| actions::available(i) && p.open)?.clone();
+                    let item = p.list.hits.get(i).filter(|i| actions::available(i) && p.open)?.clone();
                     p.popup = true;
-                    p.selected = i;
+                    p.list.selected = i;
                     let _ = p.highlight();
                     Some((item.clone(), actions::list(&item, &p.cfg)))
                 })
@@ -1626,9 +1501,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if let Some(i) = with(|p| {
                     if !p.open { return None; }
                     if let Some(first) = p.scrollbar(lp) {
-                        p.first = first;
+                        p.list.first = first;
                         p.request_icons();
-                        p.selected = p.selected.clamp(first, first + p.capacity() - 1);
+                        p.list.selected = p.list.selected.clamp(first, first + p.list.capacity() - 1);
                         let _ = p.paint();
                         return None;
                     }
@@ -1643,7 +1518,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         return Some(usize::MAX);
                     }
                     let i = p.row(lp)?;
-                    if x / p.s > p.width - 52. && actions::available(&p.hits[i]) {
+                    if x / p.s > p.width - 52. && actions::available(&p.list.hits[i]) {
                         p.more(i);
                         return None;
                     }
@@ -1668,7 +1543,7 @@ fn hidden_panel() {
         let mut p = create(&engine).unwrap();
         p.open = true;
         p.cfg.search.limit = 2;
-        p.items = providers::settings();
+        p.catalog.items = providers::settings();
         let bar = RECT {
             left: 200,
             right: 760,
@@ -1681,105 +1556,105 @@ fn hidden_panel() {
         p.paint().unwrap();
         for query in ["shutdown","restart"] {
             p.insert(query);
-            assert_eq!(p.hits[0].kind,"Power");
-            p.confirm_power(p.hits[0].clone(),0);
-            assert_eq!(p.hits[p.selected].kind,"Cancel");
-            assert_eq!(p.hits[1].target,"confirm-power");
+            assert_eq!(p.list.hits[0].kind,"Power");
+            p.confirm_power(p.list.hits[0].clone(),0);
+            assert_eq!(p.list.hits[p.list.selected].kind,"Cancel");
+            assert_eq!(p.list.hits[1].target,"confirm-power");
             assert!(p.back());
-            p.edit.select_all();
+            p.input.edit.select_all();
         }
         // The recording goes steam -> stea -> steam with an index response
         // arriving after the synchronous app results. Never drop a row here.
         let (send, _queries) = mpsc::channel();
-        p.tx = Some(send);
+        p.catalog.tx = Some(send);
         let (send, receive) = mpsc::channel();
-        p.rx = Some(receive);
-        p.items.push(Item::new("Steam", "steam.exe", "App", ""));
+        p.catalog.rx = Some(receive);
+        p.catalog.items.push(Item::new("Steam", "steam.exe", "App", ""));
         p.insert("steam");
         send.send(Update::Files("steam".into(), Some(vec![Item::new("steam.txt", "file", "File", "")]))).unwrap();
         p.receive();
         let full = p.stage.panel();
         assert_eq!(p.rows(), 2);
         p.key(VK_BACK);
-        assert_eq!(p.edit.text(), "stea");
-        assert!(p.pending);
+        assert_eq!(p.input.edit.text(), "stea");
+        assert!(p.catalog.pending);
         assert_eq!(p.stage.panel(), full);
         p.insert("m");
-        assert!(!p.pending);
+        assert!(!p.catalog.pending);
         assert_eq!(p.stage.panel(), full);
-        p.tx = None;
-        p.edit.select_all();
+        p.catalog.tx = None;
+        p.input.edit.select_all();
         p.insert("settings");
-        assert_eq!(p.hits.len(), 2);
+        assert_eq!(p.list.hits.len(), 2);
         assert_eq!(p.stage.panel().top, 490);
         p.key(VK_UP);
-        assert_eq!(p.selected, 1);
+        assert_eq!(p.list.selected, 1);
         p.key(VK_DOWN);
-        assert_eq!(p.selected, 0);
-        p.edit.select_all();
+        assert_eq!(p.list.selected, 0);
+        p.input.edit.select_all();
         p.insert("bluetooth");
-        assert_eq!(p.hits[0].target, "ms-settings:bluetooth");
+        assert_eq!(p.list.hits[0].target, "ms-settings:bluetooth");
         let (tx, rx) = mpsc::channel();
-        p.rx = Some(rx);
+        p.catalog.rx = Some(rx);
         tx.send(Update::Files("old".into(), Some(vec![Item::new("bluetooth", "old", "File", "")])))
             .unwrap();
         p.receive();
-        assert_eq!(p.hits[0].target, "ms-settings:bluetooth");
-        assert!(p.files.is_empty());
+        assert_eq!(p.list.hits[0].target, "ms-settings:bluetooth");
+        assert!(p.catalog.files.is_empty());
         p.paint().unwrap();
-        p.edit.select_all();
+        p.input.edit.select_all();
         p.key(VK_DELETE);
         assert_eq!(p.stage.panel(), bar);
         p.insert("=3*(4+5)");
-        assert_eq!(p.hits[0].target, "27");
-        p.edit.select_all();
+        assert_eq!(p.list.hits[0].target, "27");
+        p.input.edit.select_all();
         p.cfg.search.work = true;
         p.insert("work budget");
-        assert_eq!(p.hits[0].kind, "Shortcut");
-        p.files = vec![Item::new("Budget", "C:/Sync/Budget", "File", "")];
+        assert_eq!(p.list.hits[0].kind, "Shortcut");
+        p.catalog.files = vec![Item::new("Budget", "C:/Sync/Budget", "File", "")];
         p.refresh();
-        assert_eq!(p.hits[1].kind, "File");
-        p.edit.select_all();
+        assert_eq!(p.list.hits[1].kind, "File");
+        p.input.edit.select_all();
         p.insert("1 km to m");
-        assert_eq!(p.hits[0].kind, "Conversion");
-        p.edit.select_all();
-        p.items = providers::apps().unwrap();
+        assert_eq!(p.list.hits[0].kind, "Conversion");
+        p.input.edit.select_all();
+        p.catalog.items = providers::apps().unwrap();
         if std::path::Path::new(&crate::apps::system_program("diskmgmt.msc")).is_file() {
             p.insert("disk management");
-            assert_eq!(p.hits[0].name,"Disk Management");
-            p.edit.select_all();
+            assert_eq!(p.list.hits[0].name,"Disk Management");
+            p.input.edit.select_all();
         }
-        let query = p.items.iter().find(|a| a.kind == "App" && a.name.len() > 3).unwrap().name.clone();
+        let query = p.catalog.items.iter().find(|a| a.kind == "App" && a.name.len() > 3).unwrap().name.clone();
         p.insert(&query);
-        let path = p.hits[0].target.clone();
+        let path = p.list.hits[0].target.clone();
         p.key(VK_RIGHT);
-        assert_eq!(p.hits[0].kind, "Action");
-        assert!(p.hits.iter().any(|i| i.target == "location"));
-        p.hits = (0..8).map(|i| Item::new("test", &i.to_string(), "Action", "")).collect();
-        p.visible = 7;
+        assert_eq!(p.list.hits[0].kind, "Action");
+        assert!(p.list.hits.iter().any(|i| i.target == "location"));
+        p.list.hits = (0..8).map(|i| Item::new("test", &i.to_string(), "Action", "")).collect();
+        p.list.visible = 7;
         assert_eq!(p.rows(), 5);
         for _ in 0..7 { p.step(true); }
-        assert_eq!((p.first, p.selected), (3, 7));
+        assert_eq!((p.list.first, p.list.selected), (3, 7));
         for floating in [true,false] {
             p.cfg.search.floating = floating;
             for first in [0,1,3] {
-                p.first=first;
+                p.list.first=first;
                 p.paint().unwrap();
-                let y = p.thumb.Offset().unwrap().Y;
-                assert!(y>=0. && y+p.thumb.Size().unwrap().Y<=p.track.Size().unwrap().Y+0.01);
+                let y = p.visuals.thumb.Offset().unwrap().Y;
+                assert!(y>=0. && y+p.visuals.thumb.Size().unwrap().Y<=p.visuals.track.Size().unwrap().Y+0.01);
             }
         }
-        p.visible = 2;
+        p.list.visible = 2;
         p.key(VK_LEFT);
-        assert_eq!(p.first, 0);
-        assert_eq!(p.hits[0].target, path);
+        assert_eq!(p.list.first, 0);
+        assert_eq!(p.list.hits[0].target, path);
         p.transition().unwrap();
         let image = crate::apps::load_icon(&path, 40);
-        p.icons.insert(path, image);
+        p.art.icons.insert(path, image);
         p.paint().unwrap();
         p.cfg.search.app_icons = false;
         p.paint().unwrap();
-        p.edit.select_all();
+        p.input.edit.select_all();
         p.key(VK_DELETE);
         let screen = RECT {
             left: 0,
@@ -1805,15 +1680,15 @@ fn hidden_panel() {
         position(&mut p, source, screen, screen, 1.);
         let floating = p.stage.panel();
         assert_eq!((floating.left, floating.top, floating.right, floating.bottom), (650, 360, 1270, 420));
-        p.items = providers::settings();
+        p.catalog.items = providers::settings();
         p.insert("settings");
         assert_eq!(p.stage.panel().top, floating.top);
         assert_eq!(p.stage.panel().bottom, floating.bottom + 102);
         p.key(VK_DOWN);
-        assert_eq!(p.selected, 1);
+        assert_eq!(p.list.selected, 1);
         p.key(VK_UP);
-        assert_eq!(p.selected, 0);
-        p.edit.select_all();
+        assert_eq!(p.list.selected, 0);
+        p.input.edit.select_all();
         p.key(VK_DELETE);
         assert_eq!(p.stage.panel(), floating);
         p.paint().unwrap();
@@ -1830,20 +1705,20 @@ fn hidden_panel() {
         p.cfg.search.contents = false;
         p.start_workers();
         for q in ["NadFixtureBudget", "work NadFixtureBudget", "onedrive NadFixtureBudget", "sharepoint NadFixtureBudget"] {
-            p.edit.select_all();
+            p.input.edit.select_all();
             p.insert(q);
-            assert!(p.sync_pending);
-            p.sync_tx.as_ref().unwrap().send(q.into()).unwrap();
+            assert!(p.sync.pending);
+            p.sync.tx.as_ref().unwrap().send(q.into()).unwrap();
             let now = std::time::Instant::now();
-            while p.sync_pending && now.elapsed().as_secs() < 7 {
+            while p.sync.pending && now.elapsed().as_secs() < 7 {
                 p.receive();
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            assert!(p.hits.iter().any(|item| item.target == fixture.to_string_lossy()), "{q}");
+            assert!(p.list.hits.iter().any(|item| item.target == fixture.to_string_lossy()), "{q}");
         }
-        p.sync_tx = None;
-        p.tx = None;
-        p.edit.select_all();
+        p.sync.tx = None;
+        p.catalog.tx = None;
+        p.input.edit.select_all();
         p.key(VK_DELETE);
         std::fs::remove_file(fixture).unwrap();
         std::fs::remove_dir(library).unwrap();
@@ -1855,20 +1730,20 @@ fn hidden_panel() {
         p.cfg.search.apps = false;
         p.cfg.search.limit = 5;
         // The synthetic Steam row above must not satisfy the Windows index test.
-        p.recent.0.clear();
+        p.catalog.recent.0.clear();
         p.start_workers();
         for query in ["steam", "stea", "steam"] {
             let start = std::time::Instant::now();
-            p.edit.select_all();
+            p.input.edit.select_all();
             p.insert(query);
-            if p.pending { p.tx.as_ref().unwrap().send(query.into()).unwrap(); }
-            while p.pending && start.elapsed().as_secs() < 5 {
+            if p.catalog.pending { p.catalog.tx.as_ref().unwrap().send(query.into()).unwrap(); }
+            while p.catalog.pending && start.elapsed().as_secs() < 5 {
                 p.receive();
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            assert!(!p.pending && !p.index_failed);
-            println!("{} hits, query through paint request {:?}", p.files.len(), start.elapsed());
-            p.edit.select_all();
+            assert!(!p.catalog.pending && !p.catalog.index_failed);
+            println!("{} hits, query through paint request {:?}", p.catalog.files.len(), start.elapsed());
+            p.input.edit.select_all();
             p.key(VK_DELETE);
             assert_eq!(p.rows(), 0);
         }
@@ -1921,4 +1796,24 @@ fn backspace_reuses_matching_files_without_crossing_scopes() {
     assert!(!exact);
     assert!(history.lookup("work stea", true, true).0.is_empty());
     assert!(history.lookup("stee", true, true).0.is_empty());
+}
+
+#[test]
+fn result_selection_stays_visible_and_actions_use_five_rows() {
+    let mut list = ResultList {
+        visible: 7,
+        hits: (0..9).map(|i| Item::new("app", &i.to_string(), "App", "")).collect(),
+        ..Default::default()
+    };
+    assert_eq!(list.capacity(), 7);
+    for _ in 0..12 { list.step(true); }
+    assert_eq!((list.first, list.selected), (2, 8));
+    list.advanced = Some((list.hits[0].clone(), 0));
+    list.scroll();
+    assert_eq!(list.capacity(), 5);
+    assert_eq!((list.first, list.selected), (4, 8));
+    for _ in 0..12 { list.step(false); }
+    assert_eq!((list.first, list.selected), (0, 0));
+    list.hits.clear();
+    assert!(!list.step(true));
 }
