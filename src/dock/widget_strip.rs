@@ -1,0 +1,964 @@
+use super::*;
+
+impl Dock {
+    /// What the widgets show changed (or the settings did): bring the ones that should show,
+    /// in their places, and take the rest away.
+    pub fn widgets_changed(&mut self) {
+        // Mid-move or mid-resize: only what they show changes now; the rest when let go.
+        if matches!(self.strip.held, Some(Held::Move { .. } | Held::Resize { .. })) {
+            for i in 0..self.strip.slots.len() {
+                self.strip.slots[i].widget.update(&self.cfg.widgets);
+                self.redraw_widget(i);
+            }
+            self.pin_moving();
+            return;
+        }
+        crate::widgets::steam::keep_watching(self.cfg.widgets.steam_downloads, self.cfg.widgets.downloads_browsers);
+        // A press or a slider drag in progress carries over (by widget, as places may shift).
+        let held_id = match &self.strip.held {
+            Some(Held::Press { i, .. } | Held::Slider(i)) => self.strip.slots.get(*i).map(|w| w.widget.id()),
+            _ => None,
+        };
+        let order = crate::widgets::order(&self.cfg);
+        let mut old = std::mem::take(&mut self.strip.slots);
+        let mut changed = false;
+        for (strip, id) in order {
+            let mut slot = match old.iter().position(|w| w.widget.id() == id) {
+                Some(i) => {
+                    let mut slot = old.remove(i);
+                    if !slot.widget.update(&self.cfg.widgets) {
+                        self.drop_slot(&slot);
+                        changed = true;
+                        continue;
+                    }
+                    slot
+                }
+                None => {
+                    let Some(mut widget) = crate::widgets::make(id) else { continue };
+                    if !widget.update(&self.cfg.widgets) {
+                        continue;
+                    }
+                    let Ok(slot) = self.make_slot(widget, strip) else { continue };
+                    changed = true;
+                    slot
+                }
+            };
+            if slot.strip != strip {
+                slot.strip = strip;
+                changed = true;
+            }
+            self.strip.slots.push(slot);
+        }
+        for slot in old {
+            self.drop_slot(&slot);
+            changed = true;
+        }
+        let now = held_id.and_then(|id| self.strip.slots.iter().position(|w| w.widget.id() == id));
+        self.strip.held = match (self.strip.held.take(), now) {
+            (Some(Held::Press { x0, dx, .. }), Some(i)) => Some(Held::Press { i, x0, dx }),
+            (Some(Held::Slider(_)), Some(i)) => Some(Held::Slider(i)),
+            (held, _) => {
+                if held.is_some() {
+                    crate::widgets::set_resize_held(false);
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                }
+                None
+            }
+        };
+        for i in 0..self.strip.slots.len() {
+            changed |= self.redraw_widget(i);
+        }
+        if changed {
+            self.relayout_islands();
+        }
+    }
+
+    /// A new widget's background or separator, and its picture (they fade in).
+    fn make_slot(&mut self, mut widget: Box<dyn crate::widgets::Widget>, strip: crate::widgets::Strip) -> Result<crate::widgets::slot::WidgetSlot> {
+        let m = self.metrics();
+        let c = self.gfx.compositor.clone();
+        let g = self.visuals.g.clone().ok_or_else(|| Error::from(E_FAIL))?;
+        let n = self.strip.slot_seq;
+        self.strip.slot_seq += 1;
+        let mid = self.win_w / 2.0;
+        for (k, v) in [("L", mid), ("M", 0.0), ("W", 1.0)] {
+            g.InsertScalar(&HSTRING::from(format!("W{n}{k}")), v)?;
+        }
+        let offset = format!("Vector3({}, {}, 0)", crate::widgets::slot::WidgetSlot::left_expr(n), m.win_h - m.plate_h);
+        let island = if self.cfg.layout.pill_spacing == 0.0 {
+            g.InsertScalar(&HSTRING::from(format!("W{n}J")), 0.0)?;
+            self.pill_separator(&g, &format!("g.W{n}W * g.W{n}J"))?
+        } else {
+            self.glass()?
+        };
+        bind(&c, &island, "Size", &format!("Vector2(g.W{n}W, {})", m.plate_h), &[("g", &g)])?;
+        bind(&c, &island, "Offset", &offset, &[("g", &g)])?;
+        // Its picture, and the one before (the ghost) while a new one slides or fades in over it.
+        let surface = self.gfx.new_surface(1.0, m.plate_h)?;
+        let spare = self.gfx.new_surface(1.0, m.plate_h)?;
+        let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
+        let spare_brush = c.CreateSurfaceBrushWithSurface(&spare)?;
+        // Drawn at their own size, centred across (in glass gliding wider or narrower, or
+        // stretched past its limits, the picture stays in the middle and isn't squeezed).
+        for b in [&brush, &spare_brush] {
+            b.SetStretch(CompositionStretch::None)?;
+            b.SetHorizontalAlignmentRatio(0.5)?;
+            b.SetVerticalAlignmentRatio(0.0)?;
+        }
+        let sprite = c.CreateSpriteVisual()?;
+        sprite.SetBrush(&brush)?;
+        sprite.SetSize(v2(1.0, m.plate_h))?;
+        bind(&c, &sprite, "Offset", &offset, &[("g", &g)])?;
+        // As wide as its glass (which glides), so the picture never shows outside it.
+        bind(&c, &sprite, "Size", &format!("Vector2(g.W{n}W, {})", m.plate_h), &[("g", &g)])?;
+        let ghost = c.CreateSpriteVisual()?;
+        ghost.SetBrush(&spare_brush)?;
+        ghost.SetSize(v2(1.0, m.plate_h))?;
+        bind(&c, &ghost, "Offset", &offset, &[("g", &g)])?;
+        bind(&c, &ghost, "Size", &format!("Vector2(g.W{n}W, {})", m.plate_h), &[("g", &g)])?;
+        let fx = c.CreatePropertySet()?;
+        fx.InsertScalar(&HSTRING::from("P"), 1.0)?;
+        fx.InsertScalar(&HSTRING::from("D"), 0.0)?;
+        bind(&c, &sprite, "Opacity", TAKEOVER_IN, &[("f", &fx)])?;
+        bind(&c, &ghost, "Opacity", TAKEOVER_OUT, &[("f", &fx)])?;
+        bind_takeover(&c, &brush, &spare_brush, &fx,self.cfg.layout.dock_edge.side())?;
+        widget.attach(&c, &sprite)?;
+        // Single-zone pills keep the hover fill separate from changing text and page transitions.
+        let highlight = if matches!(widget.id(),crate::widgets::WidgetId::Music | crate::widgets::WidgetId::Stocks) {
+            None
+        } else {
+            let fill=c.CreateSpriteVisual()?;
+            let v=if self.cfg.glass().light {0}else{255};
+            fill.SetBrush(&c.CreateColorBrushWithColor(windows::UI::Color{A:23,R:v,G:v,B:v})?)?;
+            fill.SetOpacity(0.)?;
+            sprite.Children()?.InsertAtBottom(&fill)?;
+            Some(fill)
+        };
+        if let Some(label) = &self.tooltip.label {
+            self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&island, label)?;
+            self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&ghost, label)?;
+            self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&sprite, label)?;
+        }
+        // Comes in softly.
+        let mut fx_until = None;
+        if self.cfg.dock_ms() > 0 {
+            let d = self.cfg.dock_ms().max(180);
+            let fade = c.CreateScalarKeyFrameAnimation()?;
+            fade.InsertKeyFrame(0.0, 0.0)?;
+            fade.InsertKeyFrame(1.0, 1.0)?;
+            fade.SetDuration(ms(d))?;
+            island.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
+            fx.StartAnimation(&HSTRING::from("P"), &fade)?;
+            fx_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(d as u64));
+        }
+        Ok(crate::widgets::slot::WidgetSlot {
+            widget,
+            strip,
+            n,
+            island,
+            sprite,
+            surface,
+            drawn: String::new(),
+            state: crate::widgets::slot::SlotState { drag_dx: None, w: 0.0, min: 0.0, max: 0.0 },
+            zones: Vec::new(),
+            hover: None,
+            pressed: None,
+            rest_l: f32::NAN,
+            gw: f32::NAN,
+            form: None,
+            page: None,
+            ghost,
+            spare,
+            brush,
+            spare_brush,
+            fx,
+            fx_until,
+            painted_hover: None,
+            highlight,
+            highlight_alpha: 0.,
+            scroll_dir: 0,
+            stretch: 0.0,
+            content_width: 0.0,
+        })
+    }
+
+    pub(super) fn drop_slot(&self, slot: &crate::widgets::slot::WidgetSlot) {
+        if let Ok(children) = self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children() {
+            let _ = children.Remove(&slot.island);
+            let _ = children.Remove(&slot.ghost);
+            let _ = children.Remove(&slot.sprite);
+        }
+    }
+
+    /// Draws widget `i` again (only if what it shows changed) and keeps its live parts in
+    /// step. True if its width changed (the dock lays itself out again around it).
+    pub(super) fn redraw_widget(&mut self, i: usize) -> bool {
+        let m = self.metrics();
+        let c = self.gfx.compositor.clone();
+        let resizing = matches!(self.strip.held, Some(Held::Resize { .. }));
+        let dur = self.cfg.dock_ms();
+        let glide_section = if self.cfg.layout.pill_spacing == 0.0 { glide_firm } else { glide };
+        let Some(slot) = self.strip.slots.get_mut(i) else { return false };
+        let saved = if self.cfg.layout.dock_edge.side() { None } else {
+            self.cfg.widgets.widget_widths.get(slot.widget.id().key()).map(|w| crate::widgets::px(*w, m.s))
+        };
+        // No hover highlight while it's being resized.
+        let (hover, pressed) = if resizing { (None, None) } else { (slot.hover, slot.pressed) };
+        if resizing {
+            crate::widgets::mark_resizing();
+        }
+        let (hover,pressed)=if let Some(fill)=&slot.highlight{
+            let alpha=if hover.is_none(){0.}else if hover==pressed{0.55}else{1.};
+            if slot.highlight_alpha!=alpha{
+                slot.highlight_alpha=alpha;
+                let run=||->Result<()>{
+                    if dur==0 || crate::motion::reduced(){return fill.SetOpacity(alpha)}
+                    let a=c.CreateScalarKeyFrameAnimation()?;
+                    a.InsertExpressionKeyFrame(0.,&HSTRING::from("this.StartingValue"))?;
+                    a.InsertKeyFrameWithEasingFunction(1.,alpha,&c.CreateCubicBezierEasingFunction(v2(0.32,0.05),v2(0.28,1.))?)?;
+                    a.SetDuration(ms((dur*2).clamp(180,500)))?;
+                    fill.StartAnimation(&HSTRING::from("Opacity"),&a)
+                };
+                if run().is_err(){let _=fill.SetOpacity(alpha);}
+                slot.painted_hover=hover;
+            }
+            (None,None)
+        }else{(hover,pressed)};
+        let mut ctx = widget_ctx(&self.gfx, &self.cfg, &m, &c, hover, pressed, saved);
+        if self.cfg.layout.dock_edge.side() {
+            ctx.preferred_form = Some(self.cfg.widgets.side_widget_forms.get(slot.widget.id().key()).copied().unwrap_or(1).clamp(1, 3));
+        } else if saved.is_some() && !matches!(self.strip.held, Some(Held::Resize { i: index, .. }) if index == i) {
+            ctx.preferred_form = self.cfg.widgets.widget_forms.get(slot.widget.id().key()).copied()
+                .or_else(||slot.form.filter(|&f| f > 0));
+        }
+        // Music hover moves a visual in sync(), without swapping drawing surfaces.
+        let (hover, pressed) = if slot.widget.id() == crate::widgets::WidgetId::Music {
+            (None, None)
+        } else { (hover, pressed) };
+        let key = format!("{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}", slot.widget.key(&ctx), ctx.h, ctx.s, ctx.width, ctx.preferred_form, hover, pressed, ctx.light);
+        if key != slot.drawn {
+            let now = std::time::Instant::now();
+            // Scrolled on, or resized, while the last change is still coming in: finish it at once.
+            if resizing && slot.fx_until.is_some_and(|t| t > now) {
+                let _ = slot.fx.StopAnimation(&HSTRING::from("P"));
+                let _ = slot.fx.InsertScalar(&HSTRING::from("P"), 1.0);
+                slot.fx_until = None;
+            }
+            // Mid-change, the spare surface is still showing the picture going: draw over this one.
+            let same_player = slot.widget.id() == crate::widgets::WidgetId::Music
+                && slot.page.is_some() && slot.scroll_dir == 0 && !resizing;
+            let busy = same_player || slot.fx_until.is_some_and(|t| t > now);
+            let target = if busy { slot.surface.clone() } else { slot.spare.clone() };
+            if let Ok(drawn) = slot.widget.draw(&ctx, &target) {
+                slot.drawn = key;
+                // The new picture takes over: it shows on the widget, the last on the ghost.
+                if !busy {
+                    // Whatever came before is over (even if the compositor ran late).
+                    let _ = slot.fx.StopAnimation(&HSTRING::from("P"));
+                    let _ = slot.fx.InsertScalar(&HSTRING::from("P"), 1.0);
+                    std::mem::swap(&mut slot.surface, &mut slot.spare);
+                    std::mem::swap(&mut slot.brush, &mut slot.spare_brush);
+                    let _ = slot.sprite.SetBrush(&slot.brush);
+                    let _ = slot.ghost.SetBrush(&slot.spare_brush);
+                    let _ = bind_takeover(&c, &slot.brush, &slot.spare_brush, &slot.fx,self.cfg.layout.dock_edge.side());
+                }
+                if let Some(fill)=&slot.highlight{
+                    let (gap,r)=crate::widgets::paint::hover_shape(ctx.radius,ctx.s,ctx.h,drawn.w);
+                    let size=v2((drawn.w-2.*gap).max(0.),(ctx.h-2.*gap).max(0.));
+                    let _=fill.SetOffset(v3(gap,gap,0.));
+                    let _=fill.SetSize(size);
+                    if let Ok(shape)=c.CreateRoundedRectangleGeometry(){
+                        let _=shape.SetSize(size);
+                        let _=shape.SetCornerRadius(v2(r,r));
+                        if let Ok(clip)=c.CreateGeometricClipWithGeometry(&shape){let _=fill.SetClip(&clip);}
+                    }
+                }
+                slot.zones = drawn.zones;
+                // Other items on show slide in (up when scrolled on); made wider or narrower, the
+                // new layout crossfades rather than popping. Its own contents changing (a price
+                // ticking, a battery starting to charge) just draws.
+                let motion = if self.cfg.dock_ms() == 0 {
+                    crate::widgets::slot::Motion::Off
+                } else if crate::motion::reduced() {
+                    crate::widgets::slot::Motion::Reduced
+                } else {
+                    crate::widgets::slot::Motion::Full
+                };
+                let before = slot.form.zip(slot.page);
+                let highlight = slot.highlight.is_none() && slot.painted_hover != hover && before == Some((drawn.form, drawn.page));
+                if slot.highlight.is_none(){slot.painted_hover = hover;}
+                let how = if highlight && !busy && !resizing && motion != crate::widgets::slot::Motion::Off && !slot.widget.moving() {
+                    crate::widgets::slot::Change::Fade
+                } else if busy || slot.widget.moving() { crate::widgets::slot::Change::Still } else { crate::widgets::slot::change(before, (drawn.form, drawn.page), resizing, slot.scroll_dir, motion) };
+                if slot.page != Some(drawn.page) { slot.scroll_dir = 0; }
+                let (dist, dur_ms) = match how {
+                    crate::widgets::slot::Change::Slide(dir) => (dir as f32 * ctx.h * 0.52, 330 * self.cfg.dock_ms() / 140),
+                    crate::widgets::slot::Change::Fade => (0.0, if highlight { 360 } else if resizing { 160 } else { 260 } * self.cfg.dock_ms() / 140),
+                    crate::widgets::slot::Change::Still => (0.0, 0),
+                };
+                if dur_ms > 0 {
+                    let go = || -> Result<()> {
+                        slot.fx.InsertScalar(&HSTRING::from("D"), dist)?;
+                        let a = c.CreateScalarKeyFrameAnimation()?;
+                        a.InsertKeyFrame(0.0, 0.0)?;
+                        // Quick to leave, settling softly (like a flick coming to rest).
+                        a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &c.CreateCubicBezierEasingFunction(v2(0.22, 0.55), v2(0.28, 1.0))?)?;
+                        a.SetDuration(ms(dur_ms))?;
+                        slot.fx.StartAnimation(&HSTRING::from("P"), &a)
+                    };
+                    if go().is_ok() {
+                        slot.fx_until = Some(now + std::time::Duration::from_millis(dur_ms as u64));
+                    }
+                }
+                slot.page = Some(drawn.page);
+                slot.form = Some(drawn.form);
+                slot.state.min = drawn.min;
+                slot.state.max = drawn.max;
+                slot.content_width = drawn.w;
+            }
+        }
+        // Pulling past a limit changes only the glass. Keep the existing
+        // surface and its transition intact while the compositor resizes it.
+        let glass_w = crate::widgets::slot::elastic_width(slot.content_width, slot.stretch);
+        let grew = slot.content_width > 0. && glass_w != slot.state.w;
+        if grew {
+            slot.state.redrawn(glass_w);
+            if let Some(g) = self.visuals.g.as_ref() {
+                let name = slot.width_name();
+                if slot.gw.is_nan() {
+                    snap(g, &name, &mut slot.gw, glass_w);
+                } else {
+                    glide_section(&c, g, &name, &mut slot.gw, glass_w, dur);
+                }
+            }
+        }
+        slot.widget.sync(&ctx);
+        if slot.widget.moving() {
+            self.strip.flow_frames.start(self.hwnd, WM_APP_WIDGET_FRAME);
+        }
+        grew
+    }
+
+    /// A frame of widgets' parts moving (see `WM_APP_WIDGET_FRAME`).
+    pub fn on_flow_frame(&mut self, generation: usize) {
+        if !self.strip.flow_frames.arrived(self.hwnd, WM_APP_WIDGET_FRAME, generation) {
+            return;
+        }
+        let mut grew = false;
+        for i in 0..self.strip.slots.len() {
+            if self.strip.slots[i].widget.moving() {
+                self.strip.slots[i].drawn.clear();
+                grew |= self.redraw_widget(i);
+            }
+        }
+        if grew {
+            self.relayout_islands();
+        }
+        if !self.strip.slots.iter().any(|w| w.widget.moving()) {
+            self.strip.flow_frames.stop();
+        }
+    }
+
+    /// An island came, went or changed width: lay the dock out again around it.
+    pub(super) fn relayout_islands(&mut self) {
+        self.fit_rail();
+        self.rest = self.compute(None);
+        let mouse = self.pointer.hovering.then_some(self.pointer.mouse.0);
+        self.apply(mouse);
+        if !self.pointer.hovering {
+            self.set_rest_region();
+        } else {
+            self.set_hover_region();
+        }
+    }
+
+    /// The widget and part under (x, y), dock-window pixels.
+    pub(super) fn widget_at(&self, x: f32, y: f32) -> Option<(usize, Option<usize>)> {
+        let m = self.metrics();
+        if y < m.win_h - m.plate_h || y > m.win_h {
+            return None;
+        }
+        self.strip.slots.iter().enumerate().find_map(|(i, w)| {
+            let left = *self.layout.widget_left.get(i)?;
+            (!left.is_nan() && x >= left && x < left + w.state.w).then(|| {
+                let s = widget_scale(&self.cfg, &m);
+                let zone = w.zone_at(x - left).filter(|&z| w.widget.accepts_point(z, y - (m.win_h - m.plate_h), m.plate_h, s));
+                (i, zone)
+            })
+        })
+    }
+
+    pub(super) fn update_widget_hover(&mut self, x: f32, y: f32) {
+        let under = if self.pointer.hovering { self.widget_at(x, y) } else { None };
+        let mut grew = false;
+        for i in 0..self.strip.slots.len() {
+            let zone = under.filter(|u| u.0 == i).and_then(|u| u.1);
+            let w = &mut self.strip.slots[i];
+            if w.hover != zone {
+                w.hover = zone;
+                if w.pressed != zone {
+                    w.pressed = None;
+                }
+                grew |= self.redraw_widget(i);
+            }
+        }
+        if grew {
+            self.relayout_islands();
+        }
+    }
+
+    /// Left button pressed on a widget: by its outer edge, resize it; on a slider, let the
+    /// widget take the drag; anywhere else, show the part pressed (a click, or a move once the
+    /// mouse goes 6 px). False if not on one.
+    pub(super) fn widget_press(&mut self, x: f32, y: f32) -> bool {
+        // The grip extends past the pill. Use exactly the same hit test as the cursor.
+        let grip = self.on_grip(x,y);
+        let Some((i, zone)) = grip.map(|(i,_)|(i,None)).or_else(||self.widget_at(x, y)) else { return false };
+        let m = self.metrics();
+        let c = self.gfx.compositor.clone();
+        let s = widget_ctx(&self.gfx, &self.cfg, &m, &c, None, None, None).s;
+        let left = self.layout.widget_left[i];
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+        if let Some((g, left_edge)) = grip {
+            if g == i {
+                self.strip.held = Some(Held::Resize { i, x0: x * self.rail_scale,
+                    w0: self.strip.slots[i].content_width, left: left_edge, scale: self.rail_scale });
+                crate::widgets::set_resize_held(true);
+                // The hover highlight goes at once.
+                if self.redraw_widget(i) {
+                    self.relayout_islands();
+                }
+                if let Some(l) = &self.tooltip.label {
+                    let _ = l.SetOpacity(0.0);
+                }
+                return true;
+            }
+        }
+        if self.strip.slots[i].widget.on_press(x - left, y - (m.win_h - m.plate_h), s) {
+            self.strip.held = Some(Held::Slider(i));
+            self.redraw_widget(i);
+            return true;
+        }
+        self.strip.held = Some(Held::Press { i, x0: x, dx: x - left });
+        self.strip.slots[i].pressed = zone;
+        if self.redraw_widget(i) {
+            self.relayout_islands();
+        }
+        true
+    }
+
+    /// The widget whose outer edge is under (x, y), give or take 6 px, and whether that's its left
+    /// edge: dragging it makes the widget wider or narrower.
+    pub(super) fn on_grip(&self, x: f32, y: f32) -> Option<(usize, bool)> {
+        let m = self.metrics();
+        if self.visibility.tucked || y < m.win_h - m.plate_h || y > m.win_h {
+            return None;
+        }
+        let reach = 6.0 * m.s;
+        if self.cfg.layout.dock_edge.side() {
+            // Inside the tile wins in narrow gaps where two grips overlap.
+            return self.strip.slots.iter().enumerate().filter_map(|(i, w)| {
+                let start = *self.layout.widget_left.get(i)?;
+                let end = start + w.state.w;
+                if !start.is_finite() || w.state.max <= w.state.min { return None; }
+                let leading = x < (start + end) * 0.5;
+                let distance = (x - if leading { start } else { end }).abs();
+                (distance <= reach).then_some((i, leading, distance + if x < start || x >= end { reach } else { 0. }))
+            }).min_by(|a,b| a.2.total_cmp(&b.2)).map(|(i, leading, _)| (i, leading));
+        }
+        self.strip.slots.iter().enumerate().find_map(|(i, w)| {
+            let left = *self.layout.widget_left.get(i)?;
+            if left.is_nan() || w.state.max <= w.state.min {
+                return None;
+            }
+            // Only its outer edge (away from the apps): the edge you hold follows the mouse. Its
+            // inner edge stays by the apps, so pulling it would move the other side instead.
+            let outer_left = w.strip == crate::widgets::Strip::Left;
+            if outer_left && (x - left).abs() <= reach {
+                Some((i, true))
+            } else if !outer_left && (x - (left + w.state.w)).abs() <= reach {
+                Some((i, false))
+            } else {
+                None
+            }
+        })
+    }
+
+    /// The mouse moved with a widget held. True while the widget has the mouse (moving,
+    /// resizing, or its slider).
+    pub(super) fn widget_drag_move(&mut self, x: f32, y: f32) -> bool {
+        let m = self.metrics();
+        match self.strip.held.clone() {
+            None => {
+                VERTICAL_GRIP.with(|g| g.set(self.cfg.layout.dock_edge.side()));
+                GRIP.with(|g| g.set(self.on_grip(x, y).is_some()));
+                false
+            }
+            Some(Held::Slider(i)) => {
+                // Kept up to date: if the drag loses the mouse, it ends here.
+                self.pointer.mouse = (x, y);
+                let left = self.layout.widget_left.get(i).copied().unwrap_or(0.0);
+                if let Some(w) = self.strip.slots.get_mut(i) {
+                    w.widget.on_drag(x - left);
+                    self.redraw_widget(i);
+                }
+                true
+            }
+            Some(Held::Press { i, x0, dx }) => {
+                if (x - x0).abs() < 6.0 * m.s || i >= self.strip.slots.len() {
+                    return false;
+                }
+                // Picked up: it lifts and follows the mouse.
+                let before: Vec<_> = self.strip.slots.iter().map(|w| (w.strip, w.widget.id())).collect();
+                self.strip.slots[i].pressed = None;
+                self.strip.slots[i].hover = None;
+                self.redraw_widget(i);
+                self.lift_widget(i, true);
+                if let Some(l) = &self.tooltip.label {
+                    let _ = l.SetOpacity(0.0);
+                }
+                self.strip.held = Some(Held::Move { n: self.strip.slots[i].n, dx, left: x - dx, before });
+                self.set_hover_region();
+                self.widget_move_to(x);
+                true
+            }
+            Some(Held::Move { .. }) => {
+                if unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } as u16 & 0x8000 != 0 {
+                    self.cancel_widget_move();
+                    return true;
+                }
+                self.widget_move_to(x);
+                true
+            }
+            Some(Held::Resize { i, x0, w0, left, scale }) => {
+                GRIP.with(|g| g.set(true));
+                let Some(w) = self.strip.slots.get(i) else { return true };
+                // Keep the starting scale when growing a crowded dock changes its fit.
+                let delta = (x * self.rail_scale - x0) / scale;
+                let width = crate::widgets::slot::resize_width(w0, delta, left, w.state.min, w.state.max);
+                // Temporary overshoot never becomes a saved size.
+                let give = crate::widgets::slot::stretch(w0, delta, left, w.state.min, w.state.max, 10.0 * m.s);
+                let key = w.widget.id().key().to_string();
+                if self.cfg.layout.dock_edge.side() {
+                    self.cfg.widgets.side_widget_forms.insert(key, crate::widgets::slot::side_form(width, w.state.min, w.state.max));
+                } else {
+                    self.cfg.widgets.widget_widths.insert(key, width / m.s);
+                }
+                self.strip.slots[i].stretch = give;
+                if self.redraw_widget(i) {
+                    self.relayout_islands();
+                }
+                true
+            }
+        }
+    }
+
+    /// The widget being moved goes with the mouse; the others make room where it would land.
+    fn widget_move_to(&mut self, x: f32) {
+        let Some(Held::Move { n, dx, before, .. }) = self.strip.held.clone() else { return };
+        let left = x - dx;
+        self.strip.held = Some(Held::Move { n, dx, left, before });
+        let Some(i) = self.strip.slots.iter().position(|w| w.n == n) else { return };
+        let centres = |strip: crate::widgets::Strip| -> Vec<f32> {
+            self.strip.slots
+                .iter()
+                .enumerate()
+                .filter(|(k, w)| *k != i && w.strip == strip)
+                .filter_map(|(k, w)| self.layout.widget_left.get(k).filter(|l| !l.is_nan()).map(|l| l + w.state.w / 2.0))
+                .collect()
+        };
+        let (strip, at) = crate::widgets::slot::drop_target(
+            &centres(crate::widgets::Strip::Left),
+            &centres(crate::widgets::Strip::Right),
+            self.rest.left,
+            self.rest.right,
+            left + self.strip.slots[i].state.w / 2.0,
+        );
+        // Where it would go in the whole list: after the `at`th of its new side.
+        let slot = self.strip.slots.remove(i);
+        let same: Vec<usize> = (0..self.strip.slots.len()).filter(|&k| self.strip.slots[k].strip == strip).collect();
+        let to = match same.get(at) {
+            Some(&k) => k,
+            None => same.last().map_or(self.strip.slots.len(), |&k| k + 1),
+        };
+        let moved = to != i || slot.strip != strip;
+        self.strip.slots.insert(to, slot);
+        self.strip.slots[to].strip = strip;
+        if moved {
+            self.relayout_islands();
+        } else {
+            self.pin_moving();
+        }
+    }
+
+    /// Keeps the widget being moved under the mouse (the layout would put it in its place).
+    pub(super) fn pin_moving(&mut self) {
+        let Some(Held::Move { n, left, .. }) = self.strip.held else { return };
+        let Some(g) = self.visuals.g.clone() else { return };
+        if let Some(w) = self.strip.slots.iter_mut().find(|w| w.n == n) {
+            let _ = w.island.SetIsVisible(self.cfg.layout.pill_spacing != 0.0);
+            let _ = w.sprite.SetIsVisible(true);
+            snap(&g, &w.left_name(), &mut w.rest_l, left.round());
+            set(&g, &w.mag_name(), 0.0);
+        }
+    }
+
+    /// See `widget_wide_until`.
+    pub(super) fn widget_wide(&self) -> bool {
+        matches!(self.strip.held, Some(Held::Move { .. })) || self.strip.wide_until.is_some_and(|t| std::time::Instant::now() < t)
+    }
+
+    /// A widget was let go: it may still be gliding in from past the dock's ends. The window stays
+    /// wide until it's there, then fits the dock again.
+    fn widget_landing(&mut self) {
+        let (_, total) = dock_spring();
+        let wait = (total * self.cfg.dock_ms() as f32 / 140.0).round() as u64 + 60;
+        self.strip.wide_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(wait));
+        unsafe {
+            SetTimer(self.hwnd, TIMER_REGION, wait as u32 + 20, None);
+        }
+    }
+
+    /// Lifts a widget a little (picked up) or puts it back down.
+    fn lift_widget(&mut self, i: usize, up: bool) {
+        let m = self.metrics();
+        let Some(w) = self.strip.slots.get(i) else { return };
+        let k = if up { 1.06 } else { 1.0 };
+        let centre = v3(w.state.w / 2.0, m.plate_h / 2.0, 0.0);
+        let c = self.gfx.compositor.clone();
+        // Picked up: it goes above the other widgets, so it passes over them, not under.
+        if up {
+            if let (Some(label), Ok(kids)) = (&self.tooltip.label, self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()) {
+                for v in [w.island.cast::<Visual>(), w.ghost.cast::<Visual>(), w.sprite.cast::<Visual>()].into_iter().flatten() {
+                    let _ = kids.Remove(&v);
+                    let _ = kids.InsertBelow(&v, label);
+                }
+            }
+        }
+        // It grows a little as it lifts and settles back as it's put down, on the dock's spring.
+        let (frames, total) = dock_spring();
+        let dur = (total * self.cfg.dock_ms() as f32 / 140.0).round().max(1.0) as u32;
+        for v in [w.island.cast::<Visual>(), w.ghost.cast::<Visual>(), w.sprite.cast::<Visual>()].into_iter().flatten() {
+            let _ = v.SetCenterPoint(centre);
+            let run = || -> Result<()> {
+                if self.cfg.dock_ms() == 0 || crate::motion::reduced() {
+                    return Err(Error::from(E_FAIL));
+                }
+                let linear = c.CreateLinearEasingFunction()?;
+                let a = c.CreateVector3KeyFrameAnimation()?;
+                for &(t, x) in frames.iter().skip(1) {
+                    a.InsertExpressionKeyFrameWithEasingFunction(t, &HSTRING::from(format!("this.StartingValue + (Vector3({k}, {k}, 1) - this.StartingValue) * {x:.5}")), &linear)?;
+                }
+                a.SetDuration(ms(dur))?;
+                v.StartAnimation(&HSTRING::from("Scale"), &a)
+            };
+            if run().is_err() {
+                let _ = v.SetScale(v3(k, k, 1.0));
+            }
+        }
+    }
+
+    /// Puts the widgets back as they were before the move began.
+    fn cancel_widget_move(&mut self) {
+        let Some(Held::Move { n, before, .. }) = self.strip.held.take() else { return };
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        self.reorder_widgets(&before);
+        if let Some(i) = self.strip.slots.iter().position(|w| w.n == n) {
+            self.lift_widget(i, false);
+        }
+        self.widget_landing();
+        self.relayout_islands();
+        self.widgets_changed();
+    }
+
+    fn reorder_widgets(&mut self, order: &[(crate::widgets::Strip, crate::widgets::WidgetId)]) {
+        let mut old = std::mem::take(&mut self.strip.slots);
+        for (strip, id) in order {
+            if let Some(k) = old.iter().position(|w| w.widget.id() == *id) {
+                let mut w = old.remove(k);
+                w.strip = *strip;
+                self.strip.slots.push(w);
+            }
+        }
+        self.strip.slots.extend(old);
+    }
+
+    /// Left button released: a move or a resize ends (and is saved); a click if it's still on
+    /// the part it was pressed on.
+    pub(super) fn widget_release(&mut self, x: f32, y: f32) -> bool {
+        let Some(held) = self.strip.held.take() else { return false };
+        crate::widgets::set_resize_held(false);
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        match held {
+            Held::Slider(i) => {
+                let left = self.layout.widget_left.get(i).copied().unwrap_or(0.0);
+                if let Some(w) = self.strip.slots.get_mut(i) {
+                    w.widget.on_release(x - left);
+                    self.redraw_widget(i);
+                }
+            }
+            Held::Move { n, before, .. } => {
+                let m = self.metrics();
+                // Let go well away from the dock: nothing moves.
+                if y < m.win_h - 2.0 * m.plate_h || x < 0.0 || x > self.win_w {
+                    self.strip.held = Some(Held::Move { n, dx: 0.0, left: 0.0, before });
+                    self.cancel_widget_move();
+                    return true;
+                }
+                if let Some(i) = self.strip.slots.iter().position(|w| w.n == n) {
+                    self.lift_widget(i, false);
+                }
+                self.widget_landing();
+                let order: Vec<_> = self.strip.slots.iter().map(|w| (w.strip, w.widget.id())).collect();
+                if order != before {
+                    // Widgets switched off keep their places for when they come back.
+                    let entries = crate::widgets::merge_order(&self.cfg.widgets.widget_order, &order);
+                    self.edit_config(|c| c.widgets.widget_order = entries);
+                }
+                self.relayout_islands();
+                self.widgets_changed();
+            }
+            Held::Resize { i, .. } => {
+                GRIP.with(|g| g.set(false));
+                // Let go: any stretch springs back.
+                if let Some(w) = self.strip.slots.get_mut(i) {
+                    w.stretch = 0.0;
+                    if !self.cfg.layout.dock_edge.side() && let Some(form) = w.form {
+                        self.cfg.widgets.widget_forms.insert(w.widget.id().key().into(), form);
+                    }
+                }
+                if self.redraw_widget(i) {
+                    self.relayout_islands();
+                }
+                if let Some(w) = self.strip.slots.get(i) {
+                    let key = w.widget.id().key().to_string();
+                    let width = self.cfg.widgets.widget_widths.get(&key).copied();
+                    let form = w.form;
+                    self.edit_config(|c| {
+                        if c.layout.dock_edge.side() {
+                            if let Some(f) = form { c.widgets.side_widget_forms.insert(key, f); }
+                        } else if let Some(v) = width {
+                            if let Some(f) = form { c.widgets.widget_forms.insert(key.clone(), f); }
+                            c.widgets.widget_widths.insert(key, v);
+                        }
+                    });
+                }
+                self.widgets_changed();
+            }
+            Held::Press { i, .. } => {
+                if i >= self.strip.slots.len() {
+                    return true;
+                }
+                let pressed = self.strip.slots[i].pressed.take();
+                if self.redraw_widget(i) {
+                    self.relayout_islands();
+                }
+                if let Some(zone) = pressed.filter(|&z| self.widget_at(x, y) == Some((i, Some(z)))) {
+                    match self.strip.slots[i].widget.list(false) {
+                        // A small list over the widget (several downloads, say): open the one picked.
+                        Some(entries) => {
+                            let mut wr = RECT::default();
+                            unsafe {
+                                let _ = GetWindowRect(self.hwnd, &mut wr);
+                            }
+                            let centre = wr.left + (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32;
+                            // Kept up to date while open.
+                            LIST_WIDGET.with(|l| l.set(Some(i)));
+                            unsafe {
+                                SetTimer(self.hwnd, TIMER_LIST, 1000, None);
+                            }
+                            let picked = self.run_menu(entries, Some(centre), None);
+                            unsafe {
+                                let _ = KillTimer(self.hwnd, TIMER_LIST);
+                            }
+                            LIST_WIDGET.with(|l| l.set(None));
+                            if let Some(id) = picked {
+                                if let Some(w) = self.strip.slots.get_mut(i) {
+                                    w.widget.picked(id);
+                                }
+                            }
+                        }
+                        None if zone == 0 && self.strip.slots[i].widget.id()==crate::widgets::WidgetId::Music => {
+                            // Use the same published dock icon as the minimize hook,
+                            // including when this widget is on another monitor.
+                            if let Some(hwnd) = crate::media::current().and_then(|n| crate::apps::player_window(&n.app))
+                                && unsafe { IsIconic(hwnd).as_bool() }
+                                && let Some(origin) = icon_spot(hwnd)
+                                && crate::minanim::restore(&self.gfx.engine(),hwnd,origin,self.hwnd,self.glass_rect()) {
+                                return true;
+                            }
+                            self.strip.slots[i].widget.click(zone);
+                        }
+                        None => self.strip.slots[i].widget.click(zone),
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// The mouse was taken away (another window, a menu): a move is undone, a resize kept.
+    pub(super) fn widget_lost_mouse(&mut self) {
+        match self.strip.held {
+            Some(Held::Move { .. }) => self.cancel_widget_move(),
+            // A slider drag ends where the mouse last was, like letting go.
+            Some(Held::Resize { .. } | Held::Slider(_)) => {
+                let (x, y) = self.pointer.mouse;
+                self.widget_release(x, y);
+            }
+            // A press that lost the mouse is no click (and mustn't turn into a move later).
+            Some(Held::Press { i, .. }) => {
+                self.strip.held = None;
+                if i < self.strip.slots.len() {
+                    self.strip.slots[i].pressed = None;
+                    self.redraw_widget(i);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Right-click on a widget: its menu. True if there was one under the mouse.
+    pub(super) fn widget_menu(&mut self, x: f32, y: f32) -> bool {
+        let Some((i, _)) = self.widget_at(x, y) else { return false };
+        let id = self.strip.slots[i].widget.id();
+        let left = self.layout.widget_left[i];
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        let centre = wr.left + (left + self.strip.slots[i].state.w / 2.0) as i32;
+        let entries = self.widget_menu_entries(id);
+        let strip = self.strip.slots[i].strip;
+        MENU_WIDGET.with(|m| m.set(Some(id)));
+        let picked = self.run_menu(entries, Some(centre), Some(Dock::widget_option_picked));
+        MENU_WIDGET.with(|m| m.set(None));
+        match picked {
+            Some(1) => crate::settings::open_widget(&self.gfx.engine(), id),
+            Some(2) => {
+                if self.edit_config(|c| crate::widgets::set_enabled(c, id, false)) {
+                    self.widgets_changed();
+                }
+            }
+            Some(k @ 100..300) => {
+                // Ids are 100 + its place in WidgetId::ALL, so a menu refreshed meanwhile still means it.
+                let Some(&new) = crate::widgets::WidgetId::ALL.get(k - 100) else { return true };
+                if crate::widgets::enabled(&self.cfg, new) {
+                    return true;
+                }
+                let is = |e: &String, w: crate::widgets::WidgetId| e.split_once(':').map_or(e.as_str(), |p| p.1).trim().eq_ignore_ascii_case(w.key());
+                let showing: Vec<_> = self.strip.slots.iter().map(|w| (w.strip, w.widget.id())).collect();
+                if self.edit_config(|c| {
+                    // Switched on elsewhere since the menu opened (the file as it is now): left
+                    // where it was put.
+                    if crate::widgets::enabled(c, new) {
+                        return;
+                    }
+                    // A widget showing with no saved place (switched on in Settings) gets one,
+                    // so "after the one clicked" means where it really is. Places already
+                    // saved are kept as the file has them (they may be newer than the dock).
+                    if showing.iter().any(|(_, w)| !c.widgets.widget_order.iter().any(|e| is(e, *w))) {
+                        let name = |e: &String| e.split_once(':').map_or(e.as_str(), |p| p.1).trim().to_ascii_lowercase();
+                        let saved: Vec<String> = c.widgets.widget_order.iter().map(name).collect();
+                        let merged = crate::widgets::merge_order(&c.widgets.widget_order, &showing);
+                        c.widgets.widget_order.extend(merged.into_iter().filter(|e| !saved.contains(&name(e))));
+                    }
+                    crate::widgets::set_enabled(c, new, true);
+                    c.widgets.widget_order.retain(|e| !is(e, new));
+                    // It goes right after the widget clicked, on that widget's side in the file.
+                    let at = c.widgets.widget_order.iter().position(|e| is(e, id));
+                    let side = match at.and_then(|p| c.widgets.widget_order[p].split_once(':')) {
+                        Some((s, _)) if s.trim().eq_ignore_ascii_case("right") => "right",
+                        Some(_) => "left",
+                        None if strip == crate::widgets::Strip::Right => "right",
+                        None => "left",
+                    };
+                    let at = at.map_or(c.widgets.widget_order.len(), |p| p + 1);
+                    c.widgets.widget_order.insert(at, format!("{side}:{}", new.key()));
+                }) {
+                    self.widgets_changed();
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Widgets that are off (the menu's "Add widget" list; each id is 100 + its place in
+    /// `WidgetId::ALL`).
+    fn widgets_off(&self) -> Vec<crate::widgets::WidgetId> {
+        crate::widgets::WidgetId::ALL.into_iter().filter(|w| !crate::widgets::enabled(&self.cfg, *w)).collect()
+    }
+
+    /// A widget's right-click menu: its name, its own settings (ids from 300, in the order of
+    /// `widgets::options`), then more settings, remove, and widgets to add.
+    fn widget_menu_entries(&self, id: crate::widgets::WidgetId) -> Vec<crate::menu::Entry> {
+        use crate::menu::Entry;
+        use crate::widgets::Opt;
+        let mut entries = vec![Entry::Header(id.title().to_string())];
+        let opts = crate::widgets::options(id);
+        for (k, o) in opts.iter().enumerate() {
+            let at = 300 + k;
+            entries.push(match *o {
+                Opt::Switch { key, label } => Entry::switch(at, label, crate::widgets::flag(&self.cfg, key).unwrap_or(false)),
+                Opt::Choice { key, label, value } => Entry::tick(at, label, crate::widgets::flag(&self.cfg, key) == Some(value)),
+                Opt::Text { key, hint, glyph } => Entry::field(at, &crate::widgets::text(&self.cfg, key).unwrap_or_default(), hint, Some(glyph)),
+            });
+        }
+        if !opts.is_empty() {
+            entries.push(Entry::Separator);
+        }
+        entries.push(Entry::item(1, "More settings\u{2026}", Some('\u{E713}')));
+        entries.push(Entry::item(2, "Remove widget", Some('\u{E711}')));
+        let off = self.widgets_off();
+        if !off.is_empty() {
+            entries.push(Entry::Separator);
+            entries.push(Entry::Group {
+                text: "Add widget".into(),
+                glyph: Some('\u{E710}'),
+                entries: off.iter().map(|w| Entry::item(100 + crate::widgets::WidgetId::ALL.iter().position(|a| a == w).unwrap_or(0), w.title(), None)).collect(),
+            });
+        }
+        entries
+    }
+
+    /// One of the open widget menu's own settings was clicked (or a text box's Enter pressed):
+    /// saved at once, and the menu stays open showing it.
+    fn widget_option_picked(d: &mut Dock, at: usize) -> Option<Vec<crate::menu::Entry>> {
+        use crate::widgets::Opt;
+        let id = MENU_WIDGET.with(|m| m.get())?;
+        let opt = *crate::widgets::options(id).get(at.checked_sub(300)?)?;
+        let saved = match opt {
+            Opt::Switch { key, .. } => {
+                let now = crate::widgets::flag(&d.cfg, key).unwrap_or(false);
+                d.edit_config(|c| crate::widgets::set_flag(c, key, !now))
+            }
+            Opt::Choice { key, value, .. } => d.edit_config(|c| crate::widgets::set_flag(c, key, value)),
+            Opt::Text { key, .. } => {
+                let typed = crate::menu::take_typed()?;
+                d.edit_config(|c| crate::widgets::set_text(c, key, &typed))
+            }
+        };
+        if saved {
+            d.widgets_changed();
+        }
+        Some(d.widget_menu_entries(id))
+    }
+
+    /// The label over a widget's part: its identity, its text, and where it goes (centre x).
+    pub(super) fn widget_tip(&self, i: usize, zone: usize) -> Option<(String, String, f32)> {
+        let w = self.strip.slots.get(i)?;
+        let z = w.zones.get(zone)?;
+        let tip = w.widget.tip(zone);
+        let left = *self.layout.widget_left.get(i)?;
+        Some((format!("widget:{}{zone}:{tip}", w.widget.id().key()), tip, left + (z[0] + z[1]) / 2.0))
+    }
+}
