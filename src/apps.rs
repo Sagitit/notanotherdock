@@ -497,6 +497,10 @@ pub fn system_program(name: &str) -> String {
 /// some apps (Steam…) and handles messages meanwhile, which the dock, busy waiting, would miss
 /// (it then thought the mouse was still on it).
 pub fn launch(path: &str, args: &str) {
+    launch_with_success(path, args, || {});
+}
+
+pub(crate) fn launch_with_success(path: &str, args: &str, success: impl FnOnce() + Send + 'static) {
     use crate::diagnostics::{self, Operation, Outcome};
     let explorer = std::path::Path::new(path).file_name()
         .is_some_and(|name| name.eq_ignore_ascii_case("explorer.exe"));
@@ -513,6 +517,7 @@ pub fn launch(path: &str, args: &str) {
         if com {
             CoUninitialize();
         }
+        if result > 32 { success(); }
     });
 }
 
@@ -812,13 +817,55 @@ pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<IconPixels> {
         })
 }
 
-// File results never load an arbitrary shortcut or executable for its icon.
-// Ask for cached thumbnails only, and use the extension's registered icon otherwise.
+// Some package logos put a small glyph inside a much larger transparent
+// canvas. Crop once in the search worker, before the bitmap enters the cache.
+fn trim_search_artwork(image: IconPixels) -> IconPixels {
+    let (pixels, w, h) = image;
+    if !crate::gfx::valid_bgra(&pixels, w, h) { return (pixels, w, h); }
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    let stride = w as usize * 4;
+    for (y, row) in pixels.chunks_exact(stride).take(h as usize).enumerate() {
+        for (x, pixel) in row.chunks_exact(4).enumerate() {
+            if pixel[3] <= 8 { continue; }
+            left = left.min(x as u32);
+            right = right.max(x as u32 + 1);
+            top = top.min(y as u32);
+            bottom = y as u32 + 1;
+        }
+    }
+    if left >= right || (left == 0 && top == 0 && right == w && bottom == h) {
+        return (pixels, w, h);
+    }
+    let mut cropped = Vec::with_capacity(((right - left) * 4) as usize * (bottom - top) as usize);
+    for row in pixels[top as usize * stride..bottom as usize * stride].chunks_exact(stride) {
+        cropped.extend_from_slice(&row[left as usize * 4..right as usize * 4]);
+    }
+    (cropped, right - left, bottom - top)
+}
+
+#[test]
+fn search_artwork_removes_padding_without_stretching_or_clipping() {
+    let mut padded = vec![0; 10 * 8 * 4];
+    for (x, y) in [(3, 2), (4, 2), (6, 3)] {
+        padded[(y * 10 + x) * 4 + 3] = 255;
+    }
+    let (pixels, w, h) = trim_search_artwork((padded, 10, 8));
+    assert_eq!((w, h), (4, 2));
+    assert_eq!(pixels[3], 255);
+    assert_eq!(pixels[31], 255);
+    for image in [(vec![0; 16], 2, 2), (vec![255; 16], 2, 2), (vec![], 3, 3)] {
+        assert_eq!(trim_search_artwork(image.clone()), image);
+    }
+}
+
 pub(crate) fn search_icon(path: &str, kind: &str, size: i32) -> Option<IconPixels> {
     if matches!(kind, "App" | "Tool") {
         return package_logo(path, size).filter(|i| !generic_artwork(i))
-            .or_else(|| load_icon_now(path, size));
+            .or_else(|| load_icon_now(path, size))
+            .map(trim_search_artwork);
     }
+    // For file results, never load a shortcut or executable as artwork.
+    // Use cached thumbnails or the extension's registered icon.
     let folder = kind == "Folder";
     if !folder && kind != "File" { return None; }
     let ext = std::path::Path::new(path).extension().and_then(|v| v.to_str())

@@ -94,6 +94,14 @@ fn rank(items: &[Item], q: &str, limit: usize) -> Vec<Item> {
 }
 
 fn rank_candidates<'a>(items: impl IntoIterator<Item = &'a Item>, q: &str, limit: usize) -> Vec<Item> {
+    ranked(items, q, limit, None)
+}
+
+fn personalized(items: &[Item], q: &str, limit: usize, history: &learning::History, now: u64) -> Vec<Item> {
+    ranked(items, q, limit, Some((history, now)))
+}
+
+fn ranked<'a>(items: impl IntoIterator<Item = &'a Item>, q: &str, limit: usize, usage: Option<(&learning::History, u64)>) -> Vec<Item> {
     let q = q.trim().to_lowercase();
     if q.is_empty() {
         return vec![];
@@ -114,15 +122,18 @@ fn rank_candidates<'a>(items: impl IntoIterator<Item = &'a Item>, q: &str, limit
         } else {
             3
         };
-        hits.push((score, file, item));
+        // Personalization only breaks ties. Exact matches and file relevance stay intact.
+        let boost = usage.filter(|_| score != 0 || file)
+            .map_or(0, |(h, now)| h.score(item, if score == 1 { q.len() } else { 0 }, now));
+        hits.push((score, file, std::cmp::Reverse(boost), item));
     }
     // Stable order keeps Windows Search relevance for equally ranked files.
-    hits.sort_by_key(|(score, file, _)| (*file, *score));
+    hits.sort_by_key(|(score, file, boost, _)| (*file, *score, *boost));
     let mut seen = std::collections::HashSet::new();
     hits.into_iter()
-        .filter(|(_, _, i)| seen.insert(i.target.to_lowercase()))
+        .filter(|(_, _, _, i)| seen.insert(i.target.to_lowercase()))
         .take(limit)
-        .map(|(_, _, i)| i.clone())
+        .map(|(_, _, _, i)| i.clone())
         .collect()
 }
 fn sql(q: &str, names: bool, contents: bool, limit: u32) -> Option<String> {
@@ -165,6 +176,7 @@ fn scoped_sql(q: &str, names: bool, contents: bool, limit: u32, roots: Option<&[
 }
 
 mod actions;
+pub(crate) mod learning;
 pub(crate) mod addons;
 mod providers;
 #[test]
@@ -242,6 +254,7 @@ fn installed_sources() {
 }
 pub fn warm() {
     std::thread::spawn(|| {
+        let _ = learning::snapshot();
         providers::com(|| {
             providers::reload();
         })

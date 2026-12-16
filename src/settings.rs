@@ -716,6 +716,9 @@ impl View<'_> {
             "search_calculator" => c.search.calculator,
             "search_units" => c.search.units,
             "search_custom" => c.search.custom,
+            "search_learning" => c.search.learning,
+            "search_file_learning" => c.search.file_learning,
+            "search_frequent" => c.search.frequent,
             "search_apps" => c.search.apps,
             "search_app_icons" => c.search.app_icons,
 
@@ -981,6 +984,9 @@ impl Settings {
             "search_calculator" => c.search.calculator = v,
             "search_units" => c.search.units = v,
             "search_custom" => c.search.custom = v,
+            "search_learning" => c.search.learning = v,
+            "search_file_learning" => c.search.file_learning = v,
+            "search_frequent" => c.search.frequent = v,
             "search_apps" => c.search.apps = v,
             "search_app_icons" => c.search.app_icons = v,
 
@@ -1265,25 +1271,7 @@ impl Settings {
                     c.layout.bottom_margin = d.layout.bottom_margin;
                 }
             },
-            6 => {
-                c.search.calculator = d.search.calculator;
-                c.search.units = d.search.units;
-                c.search.custom = d.search.custom;
-                c.search.addon_name = d.search.addon_name;
-                c.search.addon_keyword = d.search.addon_keyword;
-                c.search.addon_url = d.search.addon_url;
-                c.search.apps = d.search.apps;
-                c.search.app_icons = d.search.app_icons;
-                c.search.whole_dock = d.search.whole_dock;
-                c.search.floating = d.search.floating;
-                c.search.settings = d.search.settings;
-                c.search.files = d.search.files;
-                c.search.work = d.search.work;
-                c.search.sync_folder = d.search.sync_folder.clone();
-                c.search.contents = d.search.contents;
-                c.search.limit = d.search.limit;
-                c.search.shortcut = d.search.shortcut;
-            }
+            6 => c.search = d.search,
             1 => {
                 c.layout.reserve_space = d.layout.reserve_space;
                 c.behavior.auto_hide = d.behavior.auto_hide;
@@ -2670,6 +2658,16 @@ fn run(hwnd: HWND, action: Action) {
             }
         }
         Action::Button("search_index") => crate::apps::launch(&crate::apps::system_program("control.exe"),"/name Microsoft.IndexingOptions"),
+        Action::Button(key @ ("search_reset_learning" | "search_reset_files")) => {
+            let files = key == "search_reset_files";
+            let question = if files { w!("Clear file and folder history on this PC? Your files will stay untouched.") }
+                else { w!("Clear frequently used apps and reset learned app rankings on this PC?") };
+            if unsafe { MessageBoxW(hwnd, question, w!("Search"), MB_YESNO | MB_ICONQUESTION) } == IDYES
+                && let Err(error) = crate::search::learning::reset(files) {
+                let message = HSTRING::from(format!("Could not clear search usage.\n\n{error}"));
+                unsafe { MessageBoxW(hwnd, &message, w!("Search"), MB_OK | MB_ICONWARNING); }
+            }
+        }
         Action::Button("search_catalog") => crate::search::warm(),
         Action::Button("addon_folder") => crate::search::addons::folder(),
         Action::Button("addon_create") => {
@@ -2930,6 +2928,7 @@ mod tests {
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
         "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
+        "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
         "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "native_tray_menus",

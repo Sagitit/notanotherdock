@@ -5,9 +5,9 @@ use crate::{
 };
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{ERROR_CANCELLED, HWND},
         System::Com::CoTaskMemFree,
-        UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL},
+        UI::{Shell::*, WindowsAndMessaging::{self as wm, SW_SHOWNORMAL}},
     },
     core::*,
 };
@@ -132,13 +132,74 @@ fn settings_uri(target: &str) -> Option<String> {
     }
     Some(format!("ms-settings:appsfeatures-app?{family}"))
 }
+// AppsFolder entries can support elevation without exposing an executable.
+// Query the canonical verb, never a translated label or a guessed package path.
+struct ShellMenu(wm::HMENU);
+
+impl Drop for ShellMenu {
+    fn drop(&mut self) {
+        unsafe { let _ = wm::DestroyMenu(self.0); }
+    }
+}
+
+struct AdminVerb {
+    context: IContextMenu,
+    _menu: ShellMenu,
+    offset: u32,
+}
+
+impl AdminVerb {
+    fn for_app(item: &Item) -> Option<Self> {
+        if item.kind != "App" || !item.target.starts_with(apps::APPS_FOLDER) {
+            return None;
+        }
+        unsafe {
+            let shell: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(&item.target), None).ok()?;
+            let context: IContextMenu = shell.BindToHandler(None, &BHID_SFUIObject).ok()?;
+            let menu = ShellMenu(wm::CreatePopupMenu().ok()?);
+            context.QueryContextMenu(menu.0, 0, 1, 0x7fff, CMF_NORMAL).ok()?;
+            for pos in 0..wm::GetMenuItemCount(menu.0) {
+                let id = wm::GetMenuItemID(menu.0, pos);
+                if !(1..=0x7fff).contains(&id) { continue; }
+                let state = wm::GetMenuState(menu.0, id, wm::MF_BYCOMMAND);
+                if state & (wm::MF_DISABLED.0 | wm::MF_GRAYED.0) != 0 { continue; }
+                let offset = id - 1;
+                let mut buf = [0u16; 128];
+                if context.GetCommandString(offset as usize, GCS_VERBW, None,
+                    PSTR(buf.as_mut_ptr().cast()), buf.len() as u32).is_err() { continue; }
+                let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                if String::from_utf16_lossy(&buf[..len]).eq_ignore_ascii_case("runas") {
+                    return Some(Self { context, _menu: menu, offset });
+                }
+            }
+        }
+        None
+    }
+
+    fn invoke(&self, owner: HWND) -> Result<()> {
+        // InvokeCommand takes a zero-based command offset in the low word.
+        let info = CMINVOKECOMMANDINFO {
+            cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32,
+            hwnd: owner,
+            lpVerb: PCSTR(self.offset as usize as *const u8),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        unsafe { self.context.InvokeCommand(&info) }
+    }
+}
+
+fn is_executable(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+}
+
 pub fn list(item: &Item, cfg: &Config) -> Vec<Item> {
     let mut rows = vec![];
     let mut add = |name: &str, key: &str| rows.push(Item::new(name, key, "Action", ""));
     add("Open", "open");
     if item.kind == "App" {
         let executable = path(item);
-        if executable.as_ref().is_some_and(|p| p.to_lowercase().ends_with(".exe")) {
+        if executable.as_deref().is_some_and(is_executable) || AdminVerb::for_app(item).is_some() {
             add("Run as administrator", "admin")
         }
         if !cfg.pinned.iter().any(|p| p.path.eq_ignore_ascii_case(&item.target)) {
@@ -159,7 +220,7 @@ pub fn power_command(item: &Item) -> Option<crate::power::Action> {
     crate::power::Action::from_id(item.target.strip_prefix("power:")?.parse().ok()?)
 }
 
-pub fn run(dock: HWND, item: Item, action: &str) {
+pub fn run(dock: HWND, item: Item, action: &str, choice: Option<super::learning::Choice>) {
     if item.kind == "Power" {
         if action == "confirm-power"
             && let Some(command) = power_command(&item) {
@@ -184,17 +245,30 @@ pub fn run(dock: HWND, item: Item, action: &str) {
                 }
             });
         }
-        "admin" => {
-            if let Some(p) = path(&item).filter(|p| p.to_lowercase().ends_with(".exe")) {
+        "admin" if item.kind == "App" => {
+            let result = if let Some(p) = path(&item).filter(|p| is_executable(p)) {
+                let file = HSTRING::from(p);
+                let mut info = SHELLEXECUTEINFOW {
+                    cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+                    hwnd: dock,
+                    lpVerb: w!("runas"),
+                    lpFile: PCWSTR(file.as_ptr()),
+                    nShow: SW_SHOWNORMAL.0,
+                    ..Default::default()
+                };
+                unsafe { ShellExecuteExW(&mut info) }
+            } else if let Some(verb) = AdminVerb::for_app(&item) {
+                verb.invoke(dock)
+            } else {
+                Err(windows::Win32::Foundation::E_FAIL.into())
+            };
+            if result.is_ok() && let Some(choice) = choice {
+                std::thread::spawn(move || choice.save(&item));
+            }
+            if let Err(error) = result && error.code() != ERROR_CANCELLED.to_hresult() {
                 unsafe {
-                    ShellExecuteW(
-                        HWND::default(),
-                        w!("runas"),
-                        &HSTRING::from(p),
-                        PCWSTR::null(),
-                        PCWSTR::null(),
-                        SW_SHOWNORMAL,
-                    );
+                    let _ = wm::MessageBoxW(dock, w!("Windows could not start this app as administrator."),
+                        w!("Run as administrator"), wm::MB_OK | wm::MB_ICONWARNING);
                 }
             }
         }
@@ -216,7 +290,14 @@ pub fn run(dock: HWND, item: Item, action: &str) {
             }
         }
         "uninstall" => apps::launch("ms-settings:appsfeatures", ""),
-        "open" => apps::launch(&item.target, ""),
+        "open" => {
+            if let Some(choice) = choice {
+                let target = item.target.clone();
+                apps::launch_with_success(&target, "", move || choice.save(&item));
+            } else {
+                apps::launch(&item.target, "");
+            }
+        }
         _ => {}
     }
 }
@@ -247,4 +328,34 @@ fn actions_follow_target() {
     let rows = list(&app, &Config::default());
     assert!(rows.iter().any(|i| i.target == "admin"));
     assert_eq!(list(&Item::new("Notes", r"C:\notes.txt", "File", ""), &Config::default()).len(), 2);
+}
+
+#[test]
+#[ignore = "Requires the Windows Terminal and Settings AppsFolder registrations"]
+fn packaged_search_uses_shell_actions_and_visible_artwork() {
+    super::providers::com(|| {
+        let catalog = super::providers::apps().unwrap();
+        for (id, admin) in [
+            ("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", true),
+            ("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", false),
+        ] {
+            let target = format!("{}{id}", apps::APPS_FOLDER);
+            let app = catalog.iter().find(|a| a.target.eq_ignore_ascii_case(&target)).unwrap();
+            let rows = list(app, &Config::default());
+            assert_eq!(rows.iter().any(|row| row.target == "admin"), admin, "{id}");
+            for size in [32, 40, 48, 64] {
+                let (pixels, w, h) = apps::search_icon(&app.target, "App", size).unwrap();
+                let mut left = w;
+                let mut right = 0;
+                for (i, p) in pixels.chunks_exact(4).enumerate() {
+                    if p[3] > 12 {
+                        let x = i as u32 % w;
+                        left = left.min(x);
+                        right = right.max(x + 1);
+                    }
+                }
+                assert!(right.saturating_sub(left) * 10 >= w * 9, "{id} at {size}: {w}x{h}");
+            }
+        }
+    });
 }

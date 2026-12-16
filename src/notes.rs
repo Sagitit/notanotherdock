@@ -42,23 +42,30 @@ struct Toast {
     time: i64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Alert {
+    #[default]
+    Quiet,
+    History,
+    Pending,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Alerts {
-    pub revision: u64,
-    // Some(revision) until the app is viewed, then None until the toast disappears.
-    entries: std::collections::BTreeMap<Toast, Option<u64>>,
+    initialized: bool,
+    entries: std::collections::BTreeMap<Toast, Alert>,
 }
 
 impl Alerts {
     fn update(&mut self, next: Vec<Toast>) -> bool {
-        if self.revision != 0 && self.entries.len() == next.len() && next.iter().all(|key| self.entries.contains_key(key)) {
+        if self.initialized && self.entries.len() == next.len() && next.iter().all(|key| self.entries.contains_key(key)) {
             return false;
         }
-        self.revision += 1;
         // The first successful read is history, even if it is empty.
-        let arrival = if self.revision == 1 { 0 } else { self.revision };
+        let arrival = if self.initialized { Alert::Pending } else { Alert::History };
+        self.initialized = true;
         self.entries = next.into_iter().map(|key| {
-            let state = self.entries.get(&key).copied().unwrap_or(Some(arrival));
+            let state = self.entries.get(&key).copied().unwrap_or(arrival);
             (key, state)
         }).collect();
         true
@@ -67,25 +74,21 @@ impl Alerts {
     fn acknowledge(&mut self, apps: &[&str]) {
         for (toast, state) in &mut self.entries {
             if apps.iter().any(|app| app.eq_ignore_ascii_case(&toast.app)) {
-                *state = None;
+                *state = Alert::Quiet;
             }
         }
     }
 
-    /// Return (show amber, bounce). Each dock tracks its own last rendered revision.
-    pub fn indicator(&self, apps: &[&str], since: u64) -> (bool, bool) {
-        let latest = self.entries.iter().filter_map(|(toast, state)| {
-            state.filter(|_| apps.iter().any(|app| app.eq_ignore_ascii_case(&toast.app)))
-        }).max();
-        (latest.is_some(), latest.is_some_and(|r| r > since))
+    // New alerts take precedence over older notifications from the same app.
+    pub fn indicator(&self, apps: &[&str]) -> Alert {
+        self.entries.iter()
+            .filter(|(toast, _)| apps.iter().any(|app| app.eq_ignore_ascii_case(&toast.app)))
+            .map(|(_, state)| *state)
+            .max().unwrap_or_default()
     }
 }
 
 static ALERTS: std::sync::LazyLock<Mutex<Alerts>> = std::sync::LazyLock::new(Default::default);
-
-pub(crate) fn alert_revision() -> u64 {
-    ALERTS.lock().map(|a| a.revision).unwrap_or_default()
-}
 
 #[cfg(test)]
 pub(crate) fn simulate_alert(app: Option<&str>) {
@@ -291,16 +294,16 @@ mod alert_tests {
         let a = toast("one", 1, 10);
         let b = toast("two", 1, 10);
         alerts.update(vec![a.clone(), b.clone()]);
-        let initial = alerts.revision;
-        assert_eq!(alerts.indicator(&["ONE"], initial), (true, false));
+        assert_eq!(alerts.indicator(&["ONE"]), Alert::History);
         alerts.acknowledge(&["one"]);
         assert!(!alerts.update(vec![b.clone(), a.clone()]));
-        assert_eq!(alerts.indicator(&["one"], initial), (false, false));
-        assert_eq!(alerts.indicator(&["two"], initial), (true, false));
+        assert_eq!(alerts.indicator(&["one"]), Alert::Quiet);
+        assert_eq!(alerts.indicator(&["two"]), Alert::History);
         alerts.update(vec![a, b, toast("one", 2, 12)]);
-        assert_eq!(alerts.indicator(&["one"], initial), (true, true));
-        assert_eq!(alerts.indicator(&["one"], alerts.revision), (true, false));
-        assert_eq!(alerts.indicator(&["two"], initial), (true, false));
+        assert_eq!(alerts.indicator(&["one"]), Alert::Pending);
+        alerts.update(vec![toast("one", 1, 10), toast("two", 1, 10), toast("one", 2, 12)]);
+        assert_eq!(alerts.indicator(&["one"]), Alert::Pending);
+        assert_eq!(alerts.indicator(&["two"]), Alert::History);
     }
 
     #[test]
@@ -308,14 +311,12 @@ mod alert_tests {
         let mut alerts = Alerts::default();
         alerts.update(vec![toast("mail", 1, 10)]);
         alerts.acknowledge(&["mail"]);
-        let before = alerts.revision;
         alerts.update(vec![toast("mail", 1, 11)]);
-        assert_eq!(alerts.indicator(&["mail"], before), (true, true));
+        assert_eq!(alerts.indicator(&["mail"]), Alert::Pending);
         alerts.acknowledge(&["mail"]);
         alerts.update(vec![]);
-        let before = alerts.revision;
         alerts.update(vec![toast("mail", 1, 11)]);
-        assert_eq!(alerts.indicator(&["mail"], before), (true, true));
+        assert_eq!(alerts.indicator(&["mail"]), Alert::Pending);
     }
 }
 
@@ -326,9 +327,8 @@ fn startup_history_is_quiet_but_first_new_toast_jumps() {
         let mut alerts = Alerts::default();
         let toast = |id| Toast { app: "mail".into(), id, time: 100 };
         alerts.update(if existing { vec![toast(1)] } else { vec![] });
-        assert_eq!(alerts.indicator(&["mail"], 0), (existing, false));
-        let before = alerts.revision;
+        assert_eq!(alerts.indicator(&["mail"]), if existing { Alert::History } else { Alert::Quiet });
         alerts.update(vec![toast(2)]);
-        assert_eq!(alerts.indicator(&["mail"], before), (true, true));
+        assert_eq!(alerts.indicator(&["mail"]), Alert::Pending);
     }
 }

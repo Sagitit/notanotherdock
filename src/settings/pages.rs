@@ -526,6 +526,11 @@ impl View<'_> {
                 row("search_limit", "\u{E8FD}", "Maximum results", "Best match appears closest to the dock", Slider { min: 1.0, max: 15.0, step: 1.0, unit: "", decimals: 0 }),
                 row("search_mode", "\u{E7F4}", "Search placement", "Keep side pills, hide them, or float above the desktop", Choice(vec![("dock".into(),"Replace app strip".into()),("whole".into(),"Hide side pills".into()),("floating".into(),"Floating".into())])),
                 row("search_app_icons", "\u{E71D}", "Show result icons", "Show app, tool and file icons and cached photo previews", Toggle),
+                row("search_learning", "\u{E9D9}", "Learn from app launches", "Prioritize apps opened from Search. Scores stay on this PC.", Toggle),
+                row("search_file_learning", "\u{E8B7}", "Learn from files and folders", "Remember local paths opened from Search, encrypted for your Windows account", Toggle),
+                row("search_frequent", "\u{E823}", "Show frequent items", "Show up to five items from enabled learning sources before you type", Toggle),
+                row("search_reset_learning", "\u{E74D}", "Clear app history", "Reset app rankings", Button("Clear")),
+                row("search_reset_files", "\u{E74D}", "Clear file and folder history", "Forget saved paths and rankings without deleting your files", Button("Clear")),
             ])),
             card("\u{E8B7}", "Sources", None, one(vec![
                 row("search_apps", "\u{E71D}", "Apps", "Installed desktop and Store apps", Toggle),

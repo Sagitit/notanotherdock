@@ -20,7 +20,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
-use super::{Item, actions, addons, providers};
+use super::{Item, actions, addons, learning, providers};
 use crate::{config::Config, morph, textedit::TextEdit};
 use std::sync::mpsc::{self, Receiver, Sender};
 const ROW: f32 = 48.;
@@ -64,6 +64,7 @@ type Pixels = (Vec<u8>, u32, u32);
 enum Update {
     Icon(String, Option<Pixels>),
     Apps(Vec<Item>),
+    LearnedFiles(std::sync::Arc<learning::History>, Vec<Item>),
     Files(String, Option<Vec<Item>>),
     Synced(String, Vec<Item>, bool, bool),
 }
@@ -89,6 +90,8 @@ struct SearchVisuals {
 
 #[derive(Default)]
 struct SearchCatalog {
+    frequent_files: Vec<Item>,
+    usage: Option<std::sync::Arc<learning::History>>,
     custom: Vec<addons::Shortcut>,
     items: Vec<Item>,
     files: Vec<Item>,
@@ -164,7 +167,7 @@ struct DockSearch {
     hwnd: HWND,
     gfx: Gfx,
     bar_h: f32,
-    execute: Option<(HWND, Item, String)>,
+    execute: Option<(HWND, Item, String, Option<learning::Choice>)>,
     popup: bool,
     direction: f32,
     stage: morph::Stage,
@@ -263,7 +266,10 @@ pub(super) fn toggle() {
         p.catalog.index_failed = false;
         p.catalog.pending = false;
         p.s = s;
+        p.catalog.frequent_files.clear();
+        p.catalog.usage = (p.cfg.search.apps && p.cfg.search.learning).then(learning::snapshot);
         p.start_workers();
+        p.list.hits = p.suggestions();
         let mut mi = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -271,6 +277,7 @@ pub(super) fn toggle() {
         let _ = GetMonitorInfoW(MonitorFromRect(&from, MONITOR_DEFAULTTONEAREST), &mut mi);
         let floating = p.cfg.search.floating;
         position(p, from, mi.rcWork, mi.rcMonitor, s);
+        p.request_icons();
         if floating {
             p.stage.grow(p.hwnd, &p.gfx.compositor, &p.glass(), true);
         } else {
@@ -382,8 +389,11 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
         #[cfg(not(test))]
         crate::health::log(&format!("search clipping: {error}"));
     }
+    let mut panel = bar;
+    let extra = ((p.result_height() + p.lift()) * s).round() as i32;
+    if floating { panel.bottom += extra; } else { panel.top -= extra; }
     p.stage
-        .place(p.hwnd, if floating { origin } else { bar }, p.cfg.layout.corner_radius * s, bar, room, s);
+        .place(p.hwnd, if floating { origin } else { bar }, p.cfg.layout.corner_radius * s, panel, room, s);
     p.join_layers();
     p.style_results();
     p.resize();
@@ -651,6 +661,12 @@ impl DockSearch {
                     self.art.icons.insert(path, image);
                     continue;
                 }
+                Update::LearnedFiles(history, paths) => {
+                    if let Some(usage) = &mut self.catalog.usage {
+                        std::sync::Arc::make_mut(usage).merge(&history);
+                    } else { self.catalog.usage = Some(history); }
+                    self.catalog.frequent_files = paths;
+                }
                 Update::Apps(apps) => {
                     self.catalog.items.retain(|i| !matches!(i.kind, "App" | "Tool"));
                     self.catalog.loading = false;
@@ -675,7 +691,8 @@ impl DockSearch {
             }
             changed = true;
         }
-        if changed && self.list.advanced.is_none() && !self.input.edit.text().is_empty() {
+        let suggest = self.catalog.usage.is_some() && self.cfg.search.frequent;
+        if changed && self.list.advanced.is_none() && (suggest || !self.input.edit.text().is_empty()) {
             self.refresh()
         } else if artwork_changed {
             let _ = self.paint();
@@ -733,8 +750,17 @@ impl DockSearch {
         addons::work_terms(&q, true).is_some() ||
             (q.trim().chars().count() >= 3 && addons::result(&q, &self.cfg.search, &self.catalog.custom).is_none())
     }
+    fn suggestions(&self) -> Vec<Item> {
+        if !self.cfg.search.frequent { return vec![]; }
+        self.catalog.usage.as_ref().map_or_else(Vec::new, |history| {
+            let cfg = &self.cfg.search;
+            let apps = if cfg.apps && cfg.learning { &self.catalog.items[..] } else { &[] };
+            let paths = if cfg.files && cfg.file_learning { &self.catalog.frequent_files[..] } else { &[] };
+            history.suggestions(apps, paths, cfg.limit as usize, learning::hour())
+        })
+    }
     fn rows(&self) -> usize {
-        if self.input.edit.text().trim().is_empty() {
+        if self.list.hits.is_empty() && self.input.edit.text().trim().is_empty() {
             0
         } else {
             self.list.hits.len().max(1).min(self.list.capacity())
@@ -747,17 +773,22 @@ impl DockSearch {
         let indexed_end = self.catalog.items.len();
         self.catalog.items.extend(self.sync.files.iter().cloned());
         let query = self.input.edit.text();
-        let next = if let Some(terms) = addons::work_terms(&query, self.cfg.search.work) {
+        let next = if query.trim().is_empty() {
+            self.suggestions()
+        } else if let Some(terms) = addons::work_terms(&query, self.cfg.search.work) {
             let mut rows: Vec<Item> = addons::work_link(&query).into_iter().collect();
             if self.sync.partial && let Some(row) = rows.first_mut() {
                 row.name = "Partial local results · Search Microsoft 365 online".into();
             } else if self.sync.found == Some(false) && let Some(row) = rows.first_mut() {
                 row.name = "No synced folder found · Search Microsoft 365 online".into();
             }
-            rows.extend(super::rank(&self.catalog.items[count..], terms, self.cfg.search.limit.saturating_sub(1).max(1) as usize));
+            let usage = self.catalog.usage.as_deref().map(|h| (h, learning::hour()));
+            rows.extend(super::ranked(&self.catalog.items[count..], terms, self.cfg.search.limit.saturating_sub(1).max(1) as usize, usage));
             rows
         } else if let Some(addon) = addons::result(&query, &self.cfg.search, &self.catalog.custom) {
             vec![addon]
+        } else if let Some(history) = &self.catalog.usage {
+            super::personalized(&self.catalog.items, &query, self.cfg.search.limit as usize, history, learning::hour())
         } else {
             super::rank(&self.catalog.items, &query, self.cfg.search.limit as usize)
         };
@@ -1030,6 +1061,8 @@ impl DockSearch {
                 let title = format(14., ui, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
                 let small = format(12., ui, DWRITE_FONT_WEIGHT_NORMAL)?;
                 let icon = format(18., w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL)?;
+                let result_icon = format(24., w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL)?;
+                result_icon.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                 let input = format(18., ui, DWRITE_FONT_WEIGHT_NORMAL)?;
                 for f in [&title, &small] {
                     f.SetTrimming(
@@ -1051,6 +1084,7 @@ impl DockSearch {
                     );
                     Ok(())
                 };
+                let q = self.input.edit.text();
                 for (i, item) in self.list.hits.iter().enumerate().skip(self.list.first).take(self.list.capacity()) {
                     let y = if floating {
                         field + PAD + ROW * (i - self.list.first) as f32
@@ -1080,10 +1114,11 @@ impl DockSearch {
                     if let Some((pixels, iw, ih)) = image {
                         crate::gfx::draw_icon_image(&ctx, pixels, *iw, *ih, (16., y + 10.), 28.)?;
                     } else {
-                        text(glyph, &icon, rect(21., y, 50., ROW), 0.83)?;
+                        text(glyph, &result_icon, rect(16., y, 44., ROW), 0.83)?;
                     }
                     text(&item.name, &title, rect(56., y + 5., w - 48., 22.), 0.98)?;
                     let detail = match item.kind {
+                        "App" | "Tool" if q.trim().is_empty() => "Frequently used",
                         "File" | "Folder" => &item.target,
                         "Power" => "Power command · Confirmation required",
                         "Cancel" => "Go back to results",
@@ -1091,7 +1126,7 @@ impl DockSearch {
                         "Tool" => "Windows tool",
                         "Setting" => "Windows Settings",
                         "Calculator" | "Conversion" => "Enter to copy",
-                        "Shortcut" if addons::work_terms(&self.input.edit.text(), self.cfg.search.work).is_some() => "Online search · Opens in your browser",
+                        "Shortcut" if addons::work_terms(&q, self.cfg.search.work).is_some() => "Online search · Opens in your browser",
                         "Shortcut" => "Open in browser",
                         "Action" if item.target == "uninstall" => "Manage in Installed apps",
                         "Action" => self.list.advanced.as_ref().map_or("", |(app, _)| app.name.as_str()),
@@ -1126,7 +1161,6 @@ impl DockSearch {
                 }
                 text("\u{E721}", &icon, rect(21., bar, 48., field), 0.85)?;
                 text("Esc", &small, rect(w - 43., bar, w - 10., field), 0.6)?;
-                let q = self.input.edit.text();
                 let measure = |n| -> Result<f32> {
                     if n == 0 {
                         return Ok(0.);
@@ -1298,12 +1332,16 @@ impl DockSearch {
     }
 }
 fn execute() {
-    if let Some((dock, item, key)) = with(|p| p.execute.take()).flatten() {
-        actions::run(dock, item, &key)
+    if let Some((dock, item, key, choice)) = with(|p| p.execute.take()).flatten() {
+        actions::run(dock, item, &key, choice)
     }
 }
 fn schedule(item: Item, key: String) {
-    with(|p| p.execute = Some((p.owner, item, key)));
+    with(|p| {
+        let choice = (learning::enabled(&item, &p.cfg.search) && matches!(key.as_str(), "open" | "admin"))
+            .then(|| learning::Choice::new(&item, &p.input.edit.text()));
+        p.execute = Some((p.owner, item, key, choice));
+    });
     close();
 }
 fn launch(index: Option<usize>) {
@@ -1816,4 +1854,65 @@ fn result_selection_stays_visible_and_actions_use_five_rows() {
     assert_eq!((list.first, list.selected), (0, 0));
     list.hits.clear();
     assert!(!list.step(true));
+}
+
+#[test]
+#[ignore = "Uses the Windows compositor without showing the panel"]
+fn hidden_frequent_apps() {
+    super::providers::com(|| {
+        let engine = Engine::new().unwrap();
+        let mut p = create(&engine).unwrap();
+        p.open = true;
+        p.cfg.search.limit = 2;
+        let source = RECT { left: 480, top: 980, right: 930, bottom: 1050 };
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        p.catalog.items = ["Teams", "Terminal", "Text editor"].map(|n| Item::new(n, n, "App", "")).to_vec();
+        let mut h = learning::History::default();
+        for i in [0, 1, 2, 1] { h.record(&p.catalog.items[i], 2, learning::hour()); }
+        p.catalog.usage = Some(std::sync::Arc::new(h));
+        for floating in [false, true] {
+            p.cfg.search.floating = floating;
+            p.list.hits = p.suggestions();
+            position(&mut p, source, screen, screen, 1.);
+            let initial = p.stage.panel();
+            assert_eq!(p.rows(), 2);
+            assert_eq!(p.list.hits[0].name, "Terminal");
+            assert_eq!(initial.bottom - initial.top, if floating { 162 } else { 180 });
+            p.paint().unwrap();
+            p.more(0);
+            assert!(p.back());
+            p.insert("team");
+            assert_eq!(p.list.hits[0].name, "Teams");
+            p.input.edit.select_all();
+            p.key(VK_DELETE);
+            assert_eq!(p.stage.panel(), initial);
+            assert_eq!(p.list.hits[0].name, "Terminal");
+            p.cfg.search.frequent = false;
+            p.refresh();
+            assert_eq!(p.rows(), 0);
+            p.cfg.search.frequent = true;
+        }
+        p.cfg.search.apps = false;
+        assert!(p.suggestions().is_empty());
+        p.cfg.search.learning = false;
+        p.cfg.search.file_learning = true;
+        let root = std::env::current_dir().unwrap();
+        let folder = Item::new("Project", root.to_str().unwrap(), "Folder", "");
+        let mut h = learning::History::default();
+        h.record(&folder, 0, learning::hour());
+        p.catalog.usage = Some(std::sync::Arc::new(h));
+        p.catalog.frequent_files = vec![folder];
+        for floating in [false, true] {
+            p.cfg.search.floating = floating;
+            p.list.hits = p.suggestions();
+            position(&mut p, source, screen, screen, 1.);
+            assert_eq!(p.rows(), 1);
+            assert_eq!(p.list.hits[0].kind, "Folder");
+            p.paint().unwrap();
+        }
+        p.cfg.search.files = false;
+        assert!(p.suggestions().is_empty());
+        assert!(!unsafe { IsWindowVisible(p.hwnd) }.as_bool());
+        unsafe { let _ = DestroyWindow(p.hwnd); }
+    });
 }

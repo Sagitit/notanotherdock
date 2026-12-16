@@ -145,11 +145,19 @@ impl SearchCatalog {
             });
         }
         if names || contents || work {
+            let learn = options.file_learning;
+            let frequent = if names && options.frequent { options.limit as usize } else { 0 };
             let (sender, requests) = mpsc::channel::<String>();
             self.tx = Some(sender);
             std::thread::spawn(move || {
+                if learn {
+                    let (history, paths) = learning::file_history(frequent);
+                    if !history.is_empty() {
+                        if tx.send(Update::LearnedFiles(history, paths)).is_err() { return; }
+                        notify();
+                    }
+                }
                 providers::com(|| {
-
                     while let Ok(mut q) = requests.recv() {
                         for newer in requests.try_iter() {
                             q = newer;

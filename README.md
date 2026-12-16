@@ -24,7 +24,7 @@ A single 3.2 MB program written in Rust, drawn on the same GPU animation engine 
 <br>
 
 > [!TIP]
-> **New in 1.4.5** — New notifications make the app icon bounce. Opening the app clears its amber indicator without dismissing the notification. [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.5)
+> **New in 1.4.6** — App icons keep bouncing until you open the app or dismiss the alert. Search now shows larger icons and offers Run as administrator for supported apps, including Windows Terminal. [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.6)
 
 ## Side docks and search
 
@@ -175,6 +175,8 @@ On the bottom dock, search replaces the app strip and keeps the side widgets and
 
 Right-click an app or press **→** on a selected result to see actions. **←** or **Esc** returns to the results. Use **Ctrl+→** to move the caret when an app is selected. Packaged apps link to their Windows settings. Desktop apps with a known executable offer file properties. Windows handles administrator approval. Uninstall opens Installed apps. Available actions depend on the target Windows provides.
 
+Search learns from apps you open through it. For local files and folders, turn on **Settings > Search > General > Learn from files and folders**. Each type of history has its own switch and clear button. **Show frequent items** displays up to five suggestions before you type, within your result limit. File suggestions require the **Files and folders** source. Recent choices carry more weight, and exact matches keep priority.
+
 Under **Settings > Search > Sources**, use **Indexing options** to manage Windows indexing locations and file types. **App index** refreshes the list of installed apps. **Open file location** selects the local file in Explorer or opens the package folder when available.
 
 **Appearance > Icons** has separate toggles and delays for app and widget labels. **Clock & tray** controls labels for the clock, Quick Settings and tray.
@@ -201,7 +203,7 @@ Reopen search and type `docs windows composition`. Choosing the result opens the
 
 **Hover.** Turn off **Slide hover highlights** to move the highlight instantly between playback controls and tray buttons.
 
-**App alerts.** When Windows allows notification access, a new notification for a background app turns its running indicator amber and makes its icon bounce. Bringing the app to the foreground clears the amber indicator without dismissing anything in Notification Center. A new notification can alert you again. Reduce motion disables the bounce. Existing notifications can show amber at startup without bouncing.
+**App alerts.** When Windows allows notification access, a new notification for a background app turns its running indicator amber and keeps its icon bouncing until the app comes to the foreground or the notification is dismissed. Bringing the app to the foreground clears the amber indicator without dismissing anything in Notification Center. A new notification can alert you again. Reduce motion disables the bounce. Existing notifications can show amber at startup without bouncing.
 
 **Animations.** Settings › Animations sets the speed of everything at once, or of each part on its own: dock icons, pop-ups, the magic lamp and more. **Reduce motion** swaps big moves for short fades.
 

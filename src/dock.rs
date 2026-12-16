@@ -164,7 +164,8 @@ pub struct Item {
     /// How many windows the marks show now.
     mark_count: usize,
     normal_mark: CompositionColorBrush,
-    alerting: bool,
+    alert: crate::notes::Alert,
+    looping: bool,
     fresh: bool,
     /// Live values the compositor reads every frame (see `bind_item`):
     /// R = resting centre x, C = magnified centre x, S = magnified scale,
@@ -333,7 +334,6 @@ struct DockPointer {
 }
 
 struct AppWindows {
-    alert_revision: u64,
     names: HashMap<String, String>,
     scanner: WindowScanner,
     /// App windows from the last scan, for smart hide's "is a window in the way?" check.
@@ -451,7 +451,6 @@ impl Dock {
             },
             pointer: DockPointer::default(),
             windows: AppWindows {
-                alert_revision: crate::notes::alert_revision(),
                 names: HashMap::new(),
                 scanner: WindowScanner::default(),
                 handles: Vec::new(),
@@ -947,7 +946,8 @@ impl Dock {
             marks,
             mark_count: 0,
             normal_mark: brush,
-            alerting: false,
+            alert: crate::notes::Alert::Quiet,
+            looping: false,
             fresh: true,
         })
     }
@@ -1104,14 +1104,14 @@ impl Dock {
             }
         }
         let alerts = crate::notes::alerts(&focused);
-        let mut jumps = Vec::new();
         let mut old: HashMap<String, Item> = self.items.drain(..).map(|i| (i.key.clone(), i)).collect();
         let mut items = Vec::with_capacity(specs.len());
         for (spec, windows) in specs.into_iter().zip(win_lists) {
             let ids: Vec<_> = spec.target.aumid.as_deref().into_iter()
                 .chain(wins.iter().filter(|w| windows.contains(&w.hwnd)).filter_map(|w| w.aumid.as_deref()))
                 .collect();
-            let (pending, new_alert) = alerts.indicator(&ids, self.windows.alert_revision);
+            let alert = alerts.indicator(&ids);
+            let pending = alert != crate::notes::Alert::Quiet;
             let item = match old.remove(&spec.key) {
                 Some(mut it) => {
                     if let Some(paths) = spec.pin_index.and_then(|i| self.cfg.pinned.get(i))
@@ -1134,7 +1134,7 @@ impl Dock {
             };
             let mut item = item;
             item.windows = windows;
-            if pending != item.alerting {
+            if pending != (item.alert != crate::notes::Alert::Quiet) {
                 let ink = if pending {
                     self.gfx.compositor.CreateColorBrushWithColor(color((255,146,37,255))).ok()
                 } else {
@@ -1142,12 +1142,9 @@ impl Dock {
                 };
                 if let Some(brush) = ink {
                     for mark in &item.marks { let _ = mark.SetBrush(&brush); }
-                    item.alerting = pending;
                 }
             }
-            if new_alert && !self.indicator_hidden() {
-                jumps.push(items.len());
-            }
+            item.alert = alert;
             let open = item.windows.len().max(usize::from(pending));
             self.layout_marks(&mut item, open);
             let _ = item.dot.SetOpacity(if open == 0 || self.indicator_hidden() { 0.0 } else { 1.0 });
@@ -1160,7 +1157,6 @@ impl Dock {
             }
         }
         self.items = items;
-        self.windows.alert_revision = alerts.revision;
         match bin_now {
             Some(full) => self.show_bin_state(full),
             None => self.bin_full = None,
@@ -1179,7 +1175,7 @@ impl Dock {
         self.update_smart_hide();
         self.sync_preview();
         self.publish_icon_spots();
-        for index in jumps { self.animate_bounce(index); }
+        self.sync_alert_bounces();
     }
 
     /// Records where each open window's icon sits (see icon_spot).
@@ -1270,6 +1266,7 @@ impl Dock {
                     let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 }
             }
+            self.sync_alert_bounces();
         }
     }
 
@@ -1778,6 +1775,7 @@ impl Dock {
             let alpha=if opening{0.}else{1.};
             if crate::morph::fade_search(&self.gfx.compositor,layer,alpha).is_err(){let _=layer.SetOpacity(alpha);}
         }
+        self.sync_alert_bounces();
         if !opening{self.schedule_tuck();}
         self.set_rest_region();
     }
@@ -1830,6 +1828,7 @@ impl Dock {
         }
         let m = self.metrics();
         self.visibility.tucked = true;
+        self.sync_alert_bounces();
         if self.cfg.behavior.smart_hide {
             self.visibility.hide_owner = unsafe { GetForegroundWindow() };
             unsafe { SetTimer(self.hwnd, TIMER_VISIBILITY, 600, None); }
@@ -1867,6 +1866,7 @@ impl Dock {
         crate::widgets::set_dock_shown(self.hwnd.0 as isize, !self.visibility.hidden);
         self.visibility.stowed = false;
         self.sync_liquid();
+        self.sync_alert_bounces();
         self.set_rest_region();
         // Back from a pause, the glass still shows the screen as it was: rise once it has a
         // current picture (a frame or two; at most a moment).
@@ -1893,6 +1893,7 @@ impl Dock {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
         }
+        self.sync_alert_bounces();
     }
 
     // ---------------------------------------------------------------- OLED care
@@ -2751,7 +2752,7 @@ impl Dock {
         }
         let it = &self.items[i];
         apps::launch(&it.launch, &it.args);
-        if self.cfg.bounces() { self.animate_bounce(i); }
+        if self.cfg.bounces() { self.animate_bounce(i, false); }
     }
 
     /// Click behaviour for app icons:
@@ -2854,23 +2855,41 @@ impl Dock {
         apps::activate(hwnd);
     }
 
-    fn animate_bounce(&mut self, i: usize) {
+    // Keep the compositor loop separate from the launch timer. A pending alert
+    // must never hold the dock open or replay after the app gains focus.
+    fn sync_alert_bounces(&mut self) {
+        let visible = !self.cfg.animation.reduce_motion && !self.indicator_hidden()
+            && !self.visibility.hidden && !self.visibility.tucked
+            && !self.visibility.reveal_show && self.search.bar.is_none();
+        for i in 0..self.items.len() {
+            let item = &mut self.items[i];
+            let repeat = visible && item.alert == crate::notes::Alert::Pending;
+            if repeat != item.looping {
+                item.end_bounce();
+                if repeat {
+                    self.animate_bounce(i, true);
+                }
+            }
+        }
+    }
+
+    fn animate_bounce(&mut self, i: usize, repeat: bool) {
         if self.cfg.animation.reduce_motion || self.visibility.hidden || self.visibility.tucked {
             return;
         }
         let base = self.metrics().base;
         let it = &mut self.items[i];
         let now = std::time::Instant::now();
-        if it.bounce_until.is_some_and(|end| now < end) {
+        if it.looping || it.bounce_until.is_some_and(|end| now < end) {
             return;
         }
         let started = (|| -> Result<()> {
             if self.cfg.layout.dock_edge.side() {
-                return bounce_axis(&self.gfx.compositor,&it.sprite,base,it.sprite_rest,&mut it.bounce_until,now,true);
+                return bounce_axis(&self.gfx.compositor,&it.sprite,base,it.sprite_rest,&mut it.bounce_until,now,true,repeat);
             }
             let overlay = BounceWindow::new(&self.gfx, &it.slot, &it.sprite)?;
             overlay.sprite.SetOffset(it.sprite_rest)?;
-            start_bounce(&self.gfx.compositor, &overlay.sprite, base, it.sprite_rest, &mut it.bounce_until, std::time::Instant::now())?;
+            bounce_axis(&self.gfx.compositor, &overlay.sprite, base, it.sprite_rest, &mut it.bounce_until, now, false, repeat)?;
             it.sprite.SetIsVisible(false)?;
             unsafe { let _ = ShowWindow(overlay.hwnd, SW_SHOWNOACTIVATE); }
             it.bounce_window = Some(overlay);
@@ -2879,9 +2898,13 @@ impl Dock {
         if started.is_err() {
             // A compositor/window setup failure still allows the normal dock animation.
             it.end_bounce();
-            let _ = bounce_axis(&self.gfx.compositor, &it.sprite, base, it.sprite_rest, &mut it.bounce_until, std::time::Instant::now(),self.cfg.layout.dock_edge.side());
+            if bounce_axis(&self.gfx.compositor, &it.sprite, base, it.sprite_rest, &mut it.bounce_until, now, self.cfg.layout.dock_edge.side(), repeat).is_err() {
+                it.end_bounce();
+                return;
+            }
         }
-        self.on_bounce_timer();
+        it.looping = repeat;
+        if !repeat { self.on_bounce_timer(); }
     }
 
     pub fn on_bounce_timer(&mut self) {
@@ -3513,6 +3536,13 @@ impl Drop for BounceWindow {
 
 impl Item {
     fn end_bounce(&mut self) {
+        if self.bounce_window.is_none() && (self.looping || self.bounce_until.is_some()) {
+            let _ = self.sprite.StopAnimation(&HSTRING::from("Offset"));
+            let _ = self.sprite.StopAnimation(&HSTRING::from("Scale"));
+            let _ = self.sprite.SetOffset(self.sprite_rest);
+            let _ = self.sprite.SetScale(v3(1., 1., 1.));
+        }
+        self.looping = false;
         self.bounce_until = None;
         if let Some(overlay) = self.bounce_window.take() {
             let _ = self.sprite.SetIsVisible(true);
@@ -3527,11 +3557,12 @@ fn bounce_settle_delay(end: std::time::Instant, now: std::time::Instant) -> Opti
     (end > now).then(|| end.duration_since(now).as_millis() as u32 + 1)
 }
 
+#[cfg(test)]
 fn start_bounce(c: &Compositor, sprite: &SpriteVisual, base: f32, rest: Vector3, until: &mut Option<std::time::Instant>, now: std::time::Instant) -> Result<()> {
-    bounce_axis(c,sprite,base,rest,until,now,false)
+    bounce_axis(c,sprite,base,rest,until,now,false,false)
 }
 
-fn bounce_axis(c: &Compositor, sprite: &SpriteVisual, base: f32, rest: Vector3, until: &mut Option<std::time::Instant>, now: std::time::Instant, side:bool) -> Result<()> {
+fn bounce_axis(c: &Compositor, sprite: &SpriteVisual, base: f32, rest: Vector3, until: &mut Option<std::time::Instant>, now: std::time::Instant, side: bool, repeat: bool) -> Result<()> {
     // Rapid clicks leave the current bounce playing. The clock allows a new bounce as soon as
     // the previous sequence is due to finish, regardless of when the compositor retires it.
     if until.is_some_and(|end| now < end) {
@@ -3549,12 +3580,17 @@ fn bounce_axis(c: &Compositor, sprite: &SpriteVisual, base: f32, rest: Vector3, 
         up.InsertKeyFrameWithEasingFunction(t, if side {v3(rest.X+y*0.58,rest.Y,rest.Z)} else {v3(rest.X, rest.Y + y, rest.Z)}, &linear)?;
         squash.InsertKeyFrameWithEasingFunction(t, v3(sx, sy, 1.0), &linear)?;
     }
-    for (prop, a) in [(HSTRING::from("Offset"), &up), (HSTRING::from("Scale"), &squash)] {
+    for a in [&up, &squash] {
         a.SetDuration(ms(duration))?;
+        if repeat { a.SetIterationBehavior(AnimationIterationBehavior::Forever)?; }
         a.SetStopBehavior(AnimationStopBehavior::SetToFinalValue)?;
-        sprite.StartAnimation(&prop, a)?;
     }
-    *until = Some(now + std::time::Duration::from_millis(u64::from(duration)));
+    sprite.StartAnimation(&HSTRING::from("Offset"), &up)?;
+    if let Err(error) = sprite.StartAnimation(&HSTRING::from("Scale"), &squash) {
+        let _ = sprite.StopAnimation(&HSTRING::from("Offset"));
+        return Err(error);
+    }
+    *until = (!repeat).then(|| now + std::time::Duration::from_millis(u64::from(duration)));
     Ok(())
 }
 
@@ -4267,24 +4303,46 @@ fn offscreen_notification_bounce_and_acknowledgment() {
         d.visibility.tucked = false;
         crate::notes::simulate_alert(None);
         d.refresh();
-        assert!(!d.items[0].alerting);
+        assert_eq!(d.items[0].alert, crate::notes::Alert::Quiet);
+        assert!(!d.items[0].looping);
         crate::notes::simulate_alert(Some("test.alert"));
         d.refresh();
-        assert!(d.items[0].alerting);
-        assert!(d.items[0].bounce_until.is_some());
-        d.items[0].end_bounce();
+        assert_eq!(d.items[0].alert, crate::notes::Alert::Pending);
+        assert!(d.items[0].looping);
+        let overlay = d.items[0].bounce_window.as_ref().map(|w| w.hwnd);
+        std::thread::sleep(std::time::Duration::from_millis(1400));
+        d.on_bounce_timer();
         d.refresh();
+        assert!(d.items[0].looping);
+        assert_eq!(d.items[0].bounce_window.as_ref().map(|w| w.hwnd), overlay);
+        d.cfg.behavior.auto_hide = true;
+        d.cfg.behavior.smart_hide = false;
+        d.pointer.hovering = false;
+        d.tuck();
+        assert!(d.visibility.tucked && !d.items[0].looping);
+        d.untuck();
+        assert!(d.items[0].looping);
         assert!(d.items[0].bounce_until.is_none());
         crate::notes::alerts(&["test.alert"]);
         d.refresh();
-        assert!(!d.items[0].alerting);
+        assert_eq!(d.items[0].alert, crate::notes::Alert::Quiet);
+        assert!(!d.items[0].looping);
+        assert!(d.items[0].bounce_window.is_none());
         assert_eq!(d.items[0].mark_count, 0);
         crate::notes::simulate_alert(None);
+        crate::notes::simulate_alert(Some("test.alert"));
+        d.refresh();
+        assert!(d.items[0].looping);
+        crate::notes::simulate_alert(None);
+        d.refresh();
+        assert!(!d.items[0].looping);
+        assert_eq!(d.items[0].alert, crate::notes::Alert::Quiet);
         d.cfg.animation.reduce_motion = true;
         crate::notes::simulate_alert(Some("test.alert"));
         d.refresh();
-        assert!(d.items[0].alerting);
+        assert_eq!(d.items[0].alert, crate::notes::Alert::Pending);
         assert!(d.items[0].bounce_until.is_none());
+        assert!(!d.items[0].looping);
         crate::notes::simulate_alert(None);
         drop(d);
         let _ = DestroyWindow(hwnd);

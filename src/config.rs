@@ -444,6 +444,10 @@ fn write_safely(path: &Path, text: &str, committed: Option<&str>) -> io::Result<
 /// Writes `text` to a new file of its own (never one someone else made), then swaps it in.
 /// `durable`: wait until it is on the disk first.
 pub fn write_atomic(path: &Path, text: &str, durable: bool) -> io::Result<()> {
+    write_atomic_bytes(path, text.as_bytes(), durable)
+}
+
+pub(crate) fn write_atomic_bytes(path: &Path, bytes: &[u8], durable: bool) -> io::Result<()> {
     use std::io::Write;
     let mut staging = path.as_os_str().to_os_string();
     static NEXT_FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -451,7 +455,7 @@ pub fn write_atomic(path: &Path, text: &str, durable: bool) -> io::Result<()> {
     staging.push(format!(".{}.{sequence}.tmp", std::process::id()));
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&staging)?;
     let written = (|| {
-        file.write_all(text.as_bytes())?;
+        file.write_all(bytes)?;
         if durable { file.sync_all() } else { Ok(()) }
     })();
     drop(file);
@@ -606,6 +610,9 @@ SETTINGS
   show_running_apps  true/false: show open apps that are not pinned.
   hide_in_fullscreen true/false: hide the dock while a game or video is full screen.
   search_shortcut    off (default), win, alt_space, ctrl_space or ctrl_alt_space.
+  search_learning    Learn app rankings from successful Search launches on this PC.
+  search_file_learning    Learn from files and folders opened in Search (off by default).
+  search_frequent    Show up to five frequent items before typing.
   search_limit       Maximum search results, 1 to 15 (default 6).
   search_whole_dock  Hide the side pills during dock search (default false).
   search_floating    Float search above the desktop and leave the dock intact (default false).

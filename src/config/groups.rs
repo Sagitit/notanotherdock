@@ -227,6 +227,12 @@ impl Default for BehaviorConfig {
 pub struct SearchConfig {
     #[serde(rename = "search_shortcut")]
     pub shortcut: String,
+    #[serde(rename = "search_learning")]
+    pub learning: bool,
+    #[serde(rename = "search_file_learning")]
+    pub file_learning: bool,
+    #[serde(rename = "search_frequent")]
+    pub frequent: bool,
     #[serde(rename = "search_limit")]
     pub limit: u32,
     #[serde(rename = "search_calculator")]
@@ -263,6 +269,9 @@ impl Default for SearchConfig {
     fn default() -> Self {
         Self {
             shortcut: "off".into(),
+            learning: true,
+            file_learning: false,
+            frequent: true,
             limit: 6,
             calculator: true,
             units: true,
