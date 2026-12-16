@@ -4,7 +4,7 @@
 //! everything takes half as long. "Reduce motion" swaps the big moves (pop-ups growing out of
 //! the dock, the magic lamp, bouncing icons) for short fades.
 
-use crate::config::Config;
+use crate::config::AnimationConfig;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 #[derive(Clone, Copy)]
@@ -24,7 +24,7 @@ static PREVIEW: AtomicU32 = AtomicU32::new(100);
 static REDUCE: AtomicBool = AtomicBool::new(false);
 
 /// Takes the speeds from the settings (called whenever they're loaded).
-pub fn apply(cfg: &Config) {
+pub fn apply(cfg: &AnimationConfig) {
     OVERALL.store(cfg.anim_speed.round() as u32, Relaxed);
     POPUP.store(cfg.popup_speed.round() as u32, Relaxed);
     LAMP.store(cfg.lamp_speed.round() as u32, Relaxed);

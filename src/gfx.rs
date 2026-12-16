@@ -463,10 +463,10 @@ pub struct IconAppearance {
 impl IconAppearance {
     pub fn from_config(cfg: &crate::config::Config) -> Self {
         Self {
-            shape: IconShape::from_setting(&cfg.icon_shape),
+            shape: IconShape::from_setting(&cfg.appearance.icon_shape),
             background: None,
             style: cfg.effective_icon_style(),
-            tint: IconTint::from_setting(&cfg.icon_tint),
+            tint: IconTint::from_setting(&cfg.appearance.icon_tint),
         }
     }
 
@@ -2501,14 +2501,14 @@ impl Rounded {
         // The dock's own copy of the screen behind this pop-up, bent at its edges like the
         // dock's glass (not Windows' blur, which only hands out an already-blurred picture).
         let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(gfx.hwnd) }.max(96) as f32 / 96.0;
-        let reach = (cfg.liquid_bend * scale).round().max(0.0);
+        let reach = (cfg.appearance.liquid_bend * scale).round().max(0.0);
         let area = if liquid { crate::liquid::area(&gfx.compositor, gfx.hwnd, reach as i32) } else { None };
         if area.is_some() {
             // It may have moved or opened: bring its copy up to date.
             crate::liquid::refresh();
         }
         let lens_key = area.as_ref().map(|a| std::rc::Rc::as_ptr(a) as usize).unwrap_or(0);
-        let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, cfg.liquid_rim.round() as u32, lens_key);
+        let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, cfg.appearance.liquid_rim.round() as u32, lens_key);
         if self.look == Some(look) {
             return Ok(());
         }
@@ -2545,7 +2545,7 @@ impl Rounded {
         }
         if liquid {
             // The same light as the dock's glass (sized by this panel's own scale: `thick`).
-            self.border = liquid_rim_with(gfx, panel, r, thick, cfg.liquid_rim / 100.0, &follow)?;
+            self.border = liquid_rim_with(gfx, panel, r, thick, cfg.appearance.liquid_rim / 100.0, &follow)?;
         } else {
             let border = c.CreateSpriteVisual()?;
             let line = gfx.rounded_brush(r, Some((thick, edge)))?;

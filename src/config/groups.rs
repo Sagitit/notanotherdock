@@ -1,0 +1,428 @@
+use super::Edge;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct LayoutConfig {
+    /// Icon size at rest, in pixels (at 100% display scaling).
+    pub icon_size: f32,
+    /// How big the icon under the mouse grows (1.0 = no magnification).
+    pub magnification: f32,
+    /// How many neighbouring icons are affected by magnification.
+    pub magnify_range: f32,
+    /// Space between icons.
+    pub spacing: f32,
+    /// Space between the apps, widgets, and clock and tray pills, at 100% scaling.
+    pub pill_spacing: f32,
+    /// Space between icons and the edge of the dock background.
+    pub padding: f32,
+    /// Roundness of the dock background corners.
+    pub corner_radius: f32,
+    /// Gap between the dock and the bottom of the screen (or taskbar).
+    pub bottom_margin: f32,
+    pub dock_edge: Edge,
+    pub reserve_space: bool,
+    /// Which display(s) get a dock: "main", "all", or a display number ("1" = leftmost).
+    pub display: String,
+    /// With docks on several displays: each dock only shows apps whose windows are on its display.
+    pub only_this_display_apps: bool,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        Self {
+            icon_size: 52.0,
+            magnification: 1.75,
+            magnify_range: 2.5,
+            spacing: 8.0,
+            pill_spacing: 10.0,
+            padding: 9.0,
+            corner_radius: 20.0,
+            bottom_margin: 8.0,
+            dock_edge: Edge::Bottom,
+            reserve_space: false,
+            display: "main".into(),
+            only_this_display_apps: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct AppearanceConfig {
+    /// Blur whatever is behind the dock (frosted glass look).
+    pub background_blur: bool,
+    /// Draw the blur with Not Another Dock's own copy of the screen instead of Windows' blur, which
+    /// can flicker to see-through on some graphics cards. Hides the dock from screenshots.
+    pub steady_blur: bool,
+    /// Dock background colour as #RRGGBBAA (AA = opacity, 00 to FF).
+    pub background_color: String,
+    /// Thin outline around the dock, #RRGGBBAA.
+    pub border_color: String,
+    /// Colour of the "app is running" dot, #RRGGBBAA.
+    pub indicator_color: String,
+    /// How running apps are marked: "dot" (default), "line" (a short bar) or "none".
+    pub indicator_style: String,
+    /// Give every app icon the same outline: "squircle", "rounded", "square", "circle",
+    /// "hexagon", "teardrop", "leaf" or "original".
+    pub icon_shape: String,
+    /// How icon tiles are drawn: "flat", "glass", "glass-color", "soft", "clay", "mono",
+    /// "material" or "freeform".
+    pub icon_style: String,
+    /// Whose colour the "mono" and "material" icons take: "auto" (plain for mono, the Windows
+    /// accent for Material You), "plain", "accent" or "app" (each app's own colour).
+    pub icon_tint: String,
+    /// Icons drawn for "light" or "dark", or "auto" (whatever Windows uses).
+    pub icon_theme: String,
+    /// Liquid glass: blur (px), colour boost (1 = as is), how far its edges bend (px), rim
+    /// brightness and darkness (both 0-100 %).
+    pub liquid_blur: f32,
+    pub liquid_vivid: f32,
+    pub liquid_bend: f32,
+    pub liquid_rim: f32,
+    pub liquid_dark: f32,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            background_blur: true,
+            steady_blur: true,
+            background_color: "#1C1C1E66".into(),
+            border_color: "#FFFFFF00".into(),
+            indicator_color: "#FFFFFFE0".into(),
+            indicator_style: "dot".into(),
+            icon_shape: "squircle".into(),
+            icon_style: "flat".into(),
+            icon_tint: "auto".into(),
+            icon_theme: "auto".into(),
+            liquid_blur: 1.6,
+            liquid_vivid: 1.45,
+            liquid_bend: 12.0,
+            liquid_rim: 43.0,
+            liquid_dark: 12.0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct LabelsConfig {
+    /// Show the app name above the icon under the mouse.
+    pub show_labels: bool,
+    pub show_widget_labels: bool,
+    pub show_status_labels: bool,
+    pub app_label_delay_ms: u32,
+    pub widget_label_delay_ms: u32,
+    /// How long the mouse rests on the clock or a tray icon before its label shows, in ms.
+    pub tip_delay_ms: u32,
+}
+
+impl Default for LabelsConfig {
+    fn default() -> Self {
+        Self {
+            show_labels: true,
+            show_widget_labels: true,
+            show_status_labels: true,
+            app_label_delay_ms: 0,
+            widget_label_delay_ms: 500,
+            tip_delay_ms: 500,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct AnimationConfig {
+    pub hover_glide: bool,
+    /// How long the dock's own icon animations take, in milliseconds (lower = snappier).
+    pub animation_ms: u32,
+    /// Speed of every animation, in % (200 = twice as fast). Scales the ones below too.
+    pub anim_speed: f32,
+    /// Speed of pop-ups (Quick Settings, calendar, menus) opening and closing, in %.
+    pub popup_speed: f32,
+    /// Speed of the magic-lamp minimize, in %.
+    pub lamp_speed: f32,
+    /// Speed of window previews, in %.
+    pub preview_speed: f32,
+    /// Short fades instead of big moves: pop-ups fade in place, no magic lamp, no bouncing.
+    pub reduce_motion: bool,
+    /// Bounce the icon when an app is launching.
+    pub bounce_on_launch: bool,
+    /// Magic-lamp effect: minimizing windows funnel into their dock icon and pour back out on restore.
+    pub magic_lamp: bool,
+    /// How the magic lamp looks: "scale" (the window shrinks straight into its icon) or "genie"
+    /// (it bends into a funnel and pours in).
+    pub lamp_style: String,
+}
+
+impl Default for AnimationConfig {
+    fn default() -> Self {
+        Self {
+            hover_glide: true,
+            animation_ms: 140,
+            anim_speed: 100.0,
+            popup_speed: 100.0,
+            lamp_speed: 100.0,
+            preview_speed: 100.0,
+            reduce_motion: false,
+            bounce_on_launch: true,
+            magic_lamp: true,
+            lamp_style: "scale".into(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct BehaviorConfig {
+    /// With steady blur or liquid glass: copy the screen just above the dock instead of behind
+    /// it, so the dock needn't hide and shows in screenshots and recordings.
+    pub show_in_recordings: bool,
+    /// Also show open apps that are not pinned (after a divider).
+    pub show_running_apps: bool,
+    /// Hide the dock while a full-screen app (game, video) is in front.
+    pub hide_in_fullscreen: bool,
+    /// Slide the dock off-screen when the mouse isn't on it; push the mouse to the
+    /// bottom edge of the screen to bring it back.
+    pub auto_hide: bool,
+    /// How long the dock waits after the mouse leaves before hiding, in milliseconds.
+    pub auto_hide_delay_ms: u32,
+    /// With auto_hide on: only hide when a window is in the dock's way (overlaps it).
+    /// When nothing covers the dock, it stays visible.
+    pub smart_hide: bool,
+    /// Hide the Windows taskbar completely while Not Another Dock runs (it comes back when you quit).
+    pub hide_taskbar: bool,
+    /// OLED care: the dock drifts a few pixels now and then and dims while you're away, so its
+    /// still picture doesn't burn into an OLED screen.
+    pub oled_care: bool,
+    /// Download new versions in the background and switch to them when the PC is idle.
+    pub auto_update: bool,
+    /// Drag a file, shortcut or app from Explorer, the desktop or Start onto the dock to pin it.
+    pub drag_to_pin: bool,
+    /// A Recycle Bin at the end of the dock: click to open it, drop files on it to recycle them.
+    pub recycle_bin: bool,
+}
+
+impl Default for BehaviorConfig {
+    fn default() -> Self {
+        Self {
+            show_in_recordings: false,
+            show_running_apps: true,
+            hide_in_fullscreen: true,
+            auto_hide: false,
+            auto_hide_delay_ms: 400,
+            smart_hide: true,
+            hide_taskbar: false,
+            oled_care: false,
+            auto_update: true,
+            drag_to_pin: true,
+            recycle_bin: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct SearchConfig {
+    #[serde(rename = "search_shortcut")]
+    pub shortcut: String,
+    #[serde(rename = "search_limit")]
+    pub limit: u32,
+    #[serde(rename = "search_calculator")]
+    pub calculator: bool,
+    #[serde(rename = "search_units")]
+    pub units: bool,
+    #[serde(rename = "search_custom")]
+    pub custom: bool,
+    pub addon_name: String,
+    pub addon_keyword: String,
+    pub addon_url: String,
+    #[serde(rename = "search_apps")]
+    pub apps: bool,
+    #[serde(rename = "search_app_icons")]
+    pub app_icons: bool,
+    #[serde(rename = "search_whole_dock")]
+    pub whole_dock: bool,
+    #[serde(rename = "search_floating")]
+    pub floating: bool,
+    #[serde(rename = "search_settings")]
+    pub settings: bool,
+    #[serde(rename = "search_files")]
+    pub files: bool,
+    #[serde(rename = "search_contents")]
+    pub contents: bool,
+    #[serde(rename = "search_work")]
+    pub work: bool,
+    #[serde(default)]
+    #[serde(rename = "search_sync_folder")]
+    pub sync_folder: String,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            shortcut: "off".into(),
+            limit: 6,
+            calculator: true,
+            units: true,
+            custom: true,
+            addon_name: String::new(),
+            addon_keyword: String::new(),
+            addon_url: String::new(),
+            apps: true,
+            app_icons: true,
+            whole_dock: false,
+            floating: false,
+            settings: true,
+            files: true,
+            contents: true,
+            work: false,
+            sync_folder: String::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct PreviewsConfig {
+    /// Rest the mouse on an open app to see a live preview of each of its windows.
+    pub window_previews: bool,
+    pub memory_only_previews: bool,
+    /// "End task" in an open app's right-click menu: ends the app straight away, as the taskbar's does.
+    pub end_task: bool,
+    /// Window titles over the previews: size in points, and bold.
+    pub preview_title_size: f32,
+    pub preview_title_bold: bool,
+}
+
+impl Default for PreviewsConfig {
+    fn default() -> Self {
+        Self {
+            window_previews: true,
+            memory_only_previews: false,
+            end_task: true,
+            preview_title_size: 14.0,
+            preview_title_bold: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct StatusConfig {
+    /// Clock, date, tray icons and network/sound/battery at the dock's right end.
+    pub status_area: bool,
+    /// Show seconds in the clock.
+    pub clock_seconds: bool,
+    pub native_tray_menus: bool,
+    /// What Quick Settings shows: brightness sliders (for every display, or only the one it
+    /// opens on), the volume and microphone sliders, the buttons for choosing the speakers and
+    /// microphone, and the battery.
+    pub qs_brightness: bool,
+    pub qs_brightness_all: bool,
+    pub qs_volume: bool,
+    pub qs_mic: bool,
+    pub qs_devices: bool,
+    pub qs_battery: bool,
+}
+
+impl Default for StatusConfig {
+    fn default() -> Self {
+        Self {
+            status_area: true,
+            clock_seconds: false,
+            native_tray_menus: false,
+            qs_brightness: true,
+            qs_brightness_all: true,
+            qs_volume: true,
+            qs_mic: true,
+            qs_devices: true,
+            qs_battery: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct WidgetsConfig {
+    /// What's playing (any music or video app) on its own glass left of the apps, with the album
+    /// art and play/pause, next and previous buttons.
+    pub now_playing: bool,
+    pub now_playing_art: bool,
+    pub now_playing_controls: bool,
+    /// A thin bar under the song showing how far through it is.
+    pub now_playing_bar: bool,
+    pub now_playing_volume: bool,
+    /// Keep showing it while paused (off: only while something plays).
+    pub now_playing_paused: bool,
+    /// The playing app's logo on the corner of the album art.
+    pub now_playing_app_icon: bool,
+    /// Where the widgets sit: "left:music", "right:weather"… (left or right of the apps).
+    pub widget_order: Vec<String>,
+    /// Detail level or item count selected by dragging a widget edge.
+    pub widget_forms: std::collections::HashMap<String, u8>,
+    /// Independent of bottom widths. Both vertical edges share a detail level.
+    #[serde(default)]
+    pub side_widget_forms: std::collections::HashMap<String, u8>,
+    /// Widths the widgets were sized to (100%-scale pixels); a widget not listed fits its content.
+    pub widget_widths: std::collections::HashMap<String, f32>,
+    /// Weather widget: on, the city, and °F instead of °C.
+    pub weather: bool,
+    pub weather_city: String,
+    pub weather_fahrenheit: bool,
+    /// Resources widget: on, and what it shows.
+    pub resources: bool,
+    pub resources_cpu: bool,
+    pub resources_memory: bool,
+    pub resources_gpu: bool,
+    pub resources_network: bool,
+    /// Stocks widget: on, and the symbols it follows ("AAPL, MSFT").
+    pub stocks: bool,
+    pub stocks_symbols: String,
+    /// BatteryHub widget (wireless devices' batteries) and Steam downloads widget.
+    pub battery_hub: bool,
+    /// The BatteryHub widget also shows devices you hid in BatteryHub (say, to keep them out of
+    /// its taskbar widget).
+    pub battery_hub_hidden: bool,
+    pub steam_downloads: bool,
+    /// The downloads widget also shows browser downloads (from the Downloads folder).
+    pub downloads_browsers: bool,
+    /// Quota widgets for Codex CLI and Claude Code (off until enabled).
+    pub codex_usage: bool,
+    pub claude_usage: bool,
+}
+
+impl Default for WidgetsConfig {
+    fn default() -> Self {
+        Self {
+            now_playing: true,
+            now_playing_art: true,
+            now_playing_controls: true,
+            now_playing_bar: true,
+            now_playing_volume: true,
+            now_playing_paused: true,
+            now_playing_app_icon: true,
+            widget_order: vec!["left:music".into()],
+            widget_forms: Default::default(),
+            side_widget_forms: Default::default(),
+            widget_widths: Default::default(),
+            weather: false,
+            weather_city: String::new(),
+            weather_fahrenheit: false,
+            resources: false,
+            resources_cpu: true,
+            resources_memory: true,
+            resources_gpu: false,
+            resources_network: false,
+            stocks: false,
+            stocks_symbols: "AAPL, MSFT".into(),
+            battery_hub: false,
+            battery_hub_hidden: true,
+            steam_downloads: false,
+            downloads_browsers: true,
+            codex_usage: false,
+            claude_usage: false,
+        }
+    }
+}

@@ -617,71 +617,71 @@ impl View<'_> {
     fn get_bool(&self, key: &str) -> bool {
         let c = &self.cfg;
         match key {
-            "show_widget_labels" => c.show_widget_labels,
-            "show_status_labels" => c.show_status_labels,
-            "show_labels" => c.show_labels,
-            "search_calculator" => c.search_calculator,
-            "search_units" => c.search_units,
-            "search_custom" => c.search_custom,
-            "search_apps" => c.search_apps,
-            "search_app_icons" => c.search_app_icons,
+            "show_widget_labels" => c.labels.show_widget_labels,
+            "show_status_labels" => c.labels.show_status_labels,
+            "show_labels" => c.labels.show_labels,
+            "search_calculator" => c.search.calculator,
+            "search_units" => c.search.units,
+            "search_custom" => c.search.custom,
+            "search_apps" => c.search.apps,
+            "search_app_icons" => c.search.app_icons,
 
-            "search_settings" => c.search_settings,
-            "search_files" => c.search_files,
-            "search_work" => c.search_work,
-            "search_contents" => c.search_contents,
-            "reserve_space" => c.reserve_space,
-            "hover_glide" => c.hover_glide,
-            "auto_hide" => c.auto_hide,
-            "smart_hide" => c.smart_hide,
-            "hide_in_fullscreen" => c.hide_in_fullscreen,
-            "show_running_apps" => c.show_running_apps,
-            "drag_to_pin" => c.drag_to_pin,
-            "recycle_bin" => c.recycle_bin,
-            "memory_only_previews" => c.memory_only_previews,
-            "window_previews" => c.window_previews,
-            "end_task" => c.end_task,
+            "search_settings" => c.search.settings,
+            "search_files" => c.search.files,
+            "search_work" => c.search.work,
+            "search_contents" => c.search.contents,
+            "reserve_space" => c.layout.reserve_space,
+            "hover_glide" => c.animation.hover_glide,
+            "auto_hide" => c.behavior.auto_hide,
+            "smart_hide" => c.behavior.smart_hide,
+            "hide_in_fullscreen" => c.behavior.hide_in_fullscreen,
+            "show_running_apps" => c.behavior.show_running_apps,
+            "drag_to_pin" => c.behavior.drag_to_pin,
+            "recycle_bin" => c.behavior.recycle_bin,
+            "memory_only_previews" => c.previews.memory_only_previews,
+            "window_previews" => c.previews.window_previews,
+            "end_task" => c.previews.end_task,
             "startup" => self.startup,
-            "status_area" => c.status_area,
-            "clock_seconds" => c.clock_seconds,
-            "native_tray_menus" => c.native_tray_menus,
-            "now_playing" => c.now_playing,
-            "now_playing_art" => c.now_playing_art,
-            "now_playing_controls" => c.now_playing_controls,
-            "now_playing_bar" => c.now_playing_bar,
-            "now_playing_volume" => c.now_playing_volume,
-            "steady_blur" => c.steady_blur,
-            "show_in_recordings" => c.show_in_recordings,
-            "now_playing_paused" => c.now_playing_paused,
-            "now_playing_app_icon" => c.now_playing_app_icon,
-            "weather" => c.weather,
-            "weather_fahrenheit" => c.weather_fahrenheit,
-            "resources" => c.resources,
-            "resources_cpu" => c.resources_cpu,
-            "resources_memory" => c.resources_memory,
-            "resources_gpu" => c.resources_gpu,
-            "resources_network" => c.resources_network,
-            "stocks" => c.stocks,
-            "battery_hub" => c.battery_hub,
-            "battery_hub_hidden" => c.battery_hub_hidden,
-            "steam_downloads" => c.steam_downloads,
-            "downloads_browsers" => c.downloads_browsers,
-            "codex_usage" => c.codex_usage,
-            "claude_usage" => c.claude_usage,
-            "preview_title_bold" => c.preview_title_bold,
-            "hide_taskbar" => c.hide_taskbar,
-            "magic_lamp" => c.magic_lamp,
-            "oled_care" => c.oled_care,
-            "auto_update" => c.auto_update,
-            "bounce_on_launch" => c.bounce_on_launch,
-            "only_this_display_apps" => c.only_this_display_apps,
-            "qs_brightness" => c.qs_brightness,
-            "qs_brightness_all" => c.qs_brightness_all,
-            "qs_volume" => c.qs_volume,
-            "qs_mic" => c.qs_mic,
-            "qs_devices" => c.qs_devices,
-            "qs_battery" => c.qs_battery,
-            "reduce_motion" => c.reduce_motion,
+            "status_area" => c.status.status_area,
+            "clock_seconds" => c.status.clock_seconds,
+            "native_tray_menus" => c.status.native_tray_menus,
+            "now_playing" => c.widgets.now_playing,
+            "now_playing_art" => c.widgets.now_playing_art,
+            "now_playing_controls" => c.widgets.now_playing_controls,
+            "now_playing_bar" => c.widgets.now_playing_bar,
+            "now_playing_volume" => c.widgets.now_playing_volume,
+            "steady_blur" => c.appearance.steady_blur,
+            "show_in_recordings" => c.behavior.show_in_recordings,
+            "now_playing_paused" => c.widgets.now_playing_paused,
+            "now_playing_app_icon" => c.widgets.now_playing_app_icon,
+            "weather" => c.widgets.weather,
+            "weather_fahrenheit" => c.widgets.weather_fahrenheit,
+            "resources" => c.widgets.resources,
+            "resources_cpu" => c.widgets.resources_cpu,
+            "resources_memory" => c.widgets.resources_memory,
+            "resources_gpu" => c.widgets.resources_gpu,
+            "resources_network" => c.widgets.resources_network,
+            "stocks" => c.widgets.stocks,
+            "battery_hub" => c.widgets.battery_hub,
+            "battery_hub_hidden" => c.widgets.battery_hub_hidden,
+            "steam_downloads" => c.widgets.steam_downloads,
+            "downloads_browsers" => c.widgets.downloads_browsers,
+            "codex_usage" => c.widgets.codex_usage,
+            "claude_usage" => c.widgets.claude_usage,
+            "preview_title_bold" => c.previews.preview_title_bold,
+            "hide_taskbar" => c.behavior.hide_taskbar,
+            "magic_lamp" => c.animation.magic_lamp,
+            "oled_care" => c.behavior.oled_care,
+            "auto_update" => c.behavior.auto_update,
+            "bounce_on_launch" => c.animation.bounce_on_launch,
+            "only_this_display_apps" => c.layout.only_this_display_apps,
+            "qs_brightness" => c.status.qs_brightness,
+            "qs_brightness_all" => c.status.qs_brightness_all,
+            "qs_volume" => c.status.qs_volume,
+            "qs_mic" => c.status.qs_mic,
+            "qs_devices" => c.status.qs_devices,
+            "qs_battery" => c.status.qs_battery,
+            "reduce_motion" => c.animation.reduce_motion,
             _ => false,
         }
     }
@@ -689,45 +689,45 @@ impl View<'_> {
     fn get_num(&self, key: &str) -> f32 {
         let c = &self.cfg;
         match key {
-            "icon_size" => c.icon_size,
-            "preview_title_size" => c.preview_title_size,
-            "liquid_blur" => c.liquid_blur,
-            "liquid_vivid" => c.liquid_vivid,
-            "liquid_bend" => c.liquid_bend,
-            "liquid_rim" => c.liquid_rim,
-            "liquid_dark" => c.liquid_dark,
-            "magnification" => c.magnification,
-            "magnify_range" => c.magnify_range,
-            "corner_radius" => c.corner_radius,
-            "spacing" => c.spacing,
-            "pill_spacing" => c.pill_spacing,
-            "bottom_margin" => c.bottom_margin,
-            "animation_ms" => c.animation_ms as f32,
-            "search_limit" => c.search_limit as f32,
-            "auto_hide_delay_ms" => c.auto_hide_delay_ms as f32,
-            "app_label_delay_ms" => c.app_label_delay_ms as f32,
-            "widget_label_delay_ms" => c.widget_label_delay_ms as f32,
-            "tip_delay_ms" => c.tip_delay_ms as f32,
-            "anim_speed" => c.anim_speed,
-            "popup_speed" => c.popup_speed,
-            "lamp_speed" => c.lamp_speed,
-            "preview_speed" => c.preview_speed,
-            "padding" => c.padding,
-            "background_opacity" => (crate::config::parse_color(&c.background_color, (0, 0, 0, 0x66)).3 as f32 * 100.0 / 255.0).round(),
-            k if k.starts_with("width:") && c.dock_edge.side() => c.side_widget_forms.get(&k[6..]).copied().unwrap_or(1).clamp(1, 3) as f32,
-            k if k.starts_with("width:") => c.widget_widths.get(&k[6..]).copied().unwrap_or(WIDTH_AUTO).max(WIDTH_AUTO),
+            "icon_size" => c.layout.icon_size,
+            "preview_title_size" => c.previews.preview_title_size,
+            "liquid_blur" => c.appearance.liquid_blur,
+            "liquid_vivid" => c.appearance.liquid_vivid,
+            "liquid_bend" => c.appearance.liquid_bend,
+            "liquid_rim" => c.appearance.liquid_rim,
+            "liquid_dark" => c.appearance.liquid_dark,
+            "magnification" => c.layout.magnification,
+            "magnify_range" => c.layout.magnify_range,
+            "corner_radius" => c.layout.corner_radius,
+            "spacing" => c.layout.spacing,
+            "pill_spacing" => c.layout.pill_spacing,
+            "bottom_margin" => c.layout.bottom_margin,
+            "animation_ms" => c.animation.animation_ms as f32,
+            "search_limit" => c.search.limit as f32,
+            "auto_hide_delay_ms" => c.behavior.auto_hide_delay_ms as f32,
+            "app_label_delay_ms" => c.labels.app_label_delay_ms as f32,
+            "widget_label_delay_ms" => c.labels.widget_label_delay_ms as f32,
+            "tip_delay_ms" => c.labels.tip_delay_ms as f32,
+            "anim_speed" => c.animation.anim_speed,
+            "popup_speed" => c.animation.popup_speed,
+            "lamp_speed" => c.animation.lamp_speed,
+            "preview_speed" => c.animation.preview_speed,
+            "padding" => c.layout.padding,
+            "background_opacity" => (crate::config::parse_color(&c.appearance.background_color, (0, 0, 0, 0x66)).3 as f32 * 100.0 / 255.0).round(),
+            k if k.starts_with("width:") && c.layout.dock_edge.side() => c.widgets.side_widget_forms.get(&k[6..]).copied().unwrap_or(1).clamp(1, 3) as f32,
+            k if k.starts_with("width:") => c.widgets.widget_widths.get(&k[6..]).copied().unwrap_or(WIDTH_AUTO).max(WIDTH_AUTO),
             _ => 0.0,
         }
     }
 
     fn get_text(&self, key: &str) -> String {
         match key {
-            "addon_name" => self.cfg.addon_name.clone(),
-            "addon_keyword" => self.cfg.addon_keyword.clone(),
-            "addon_url" => self.cfg.addon_url.clone(),
-            "search_sync_folder" => self.cfg.search_sync_folder.clone(),
-            "weather_city" => self.cfg.weather_city.clone(),
-            "stocks_symbols" => self.cfg.stocks_symbols.clone(),
+            "addon_name" => self.cfg.search.addon_name.clone(),
+            "addon_keyword" => self.cfg.search.addon_keyword.clone(),
+            "addon_url" => self.cfg.search.addon_url.clone(),
+            "search_sync_folder" => self.cfg.search.sync_folder.clone(),
+            "weather_city" => self.cfg.widgets.weather_city.clone(),
+            "stocks_symbols" => self.cfg.widgets.stocks_symbols.clone(),
             _ => String::new(),
         }
     }
@@ -735,18 +735,18 @@ impl View<'_> {
     fn get_choice(&self, key: &str) -> String {
         let c = &self.cfg;
         match key {
-            "search_mode" => if c.search_floating {"floating"} else if c.search_whole_dock {"whole"} else {"dock"}.into(),
-            "dock_edge" => c.dock_edge.key().into(),
-            "search_shortcut" => c.search_shortcut.clone(),
-            "icon_shape" => crate::gfx::IconShape::from_setting(&c.icon_shape).setting().into(),
+            "search_mode" => if c.search.floating {"floating"} else if c.search.whole_dock {"whole"} else {"dock"}.into(),
+            "dock_edge" => c.layout.dock_edge.key().into(),
+            "search_shortcut" => c.search.shortcut.clone(),
+            "icon_shape" => crate::gfx::IconShape::from_setting(&c.appearance.icon_shape).setting().into(),
             "icon_style" => {
                 let st = c.effective_icon_style();
                 crate::gfx::IconStyle::ALL.iter().find(|s| s.0 == st).map_or("flat", |s| s.1).into()
             }
-            "icon_tint" => crate::gfx::IconTint::from_setting(&c.icon_tint).setting().into(),
-            "indicator_color" => preset(&MARK_COLORS, &c.indicator_color),
-            "lamp_style" => if c.lamp_style.trim().eq_ignore_ascii_case("genie") { "genie".into() } else { "scale".into() },
-            "indicator_style" => match c.indicator_style.trim().to_lowercase().as_str() {
+            "icon_tint" => crate::gfx::IconTint::from_setting(&c.appearance.icon_tint).setting().into(),
+            "indicator_color" => preset(&MARK_COLORS, &c.appearance.indicator_color),
+            "lamp_style" => if c.animation.lamp_style.trim().eq_ignore_ascii_case("genie") { "genie".into() } else { "scale".into() },
+            "indicator_style" => match c.appearance.indicator_style.trim().to_lowercase().as_str() {
                 "line" | "bar" => "line".into(),
                 "none" | "off" | "hidden" => "none".into(),
                 _ => "dot".into(),
@@ -757,16 +757,16 @@ impl View<'_> {
                     let v = v.trim();
                     if v.starts_with('#') { v.get(..7).unwrap_or(v).to_ascii_uppercase() } else { v.to_ascii_lowercase() }
                 };
-                BACKGROUNDS.iter().find(|b| rgb(b.2) == rgb(&c.background_color)).map_or("custom".into(), |b| b.0.to_string())
+                BACKGROUNDS.iter().find(|b| rgb(b.2) == rgb(&c.appearance.background_color)).map_or("custom".into(), |b| b.0.to_string())
             }
             "startup_mode" => crate::startup::mode(),
-            "icon_theme" => match c.icon_theme.trim().to_ascii_lowercase().as_str() {
+            "icon_theme" => match c.appearance.icon_theme.trim().to_ascii_lowercase().as_str() {
                 "light" => "light".into(),
                 "dark" => "dark".into(),
                 _ => "auto".into(),
             },
             "display" => {
-                let d = c.display.trim().to_lowercase();
+                let d = c.layout.display.trim().to_lowercase();
                 if d == "all" || d.parse::<usize>().is_ok_and(|n| n >= 1 && n <= self.displays.len()) { d } else { "main".into() }
             }
             _ => String::new(),
@@ -893,15 +893,15 @@ impl View<'_> {
                     rows: vec![
                         row("background", "\u{E771}", "Dock background", "Glass blurs what's behind the dock. Acrylic is frosted like Windows' menus, Mica shows your wallpaper softly. Liquid glass bends what's behind it", Choice(backgrounds)),
                         Row {
-                            enabled: c.background_blur && self.get_choice("background") != "liquid",
+                            enabled: c.appearance.background_blur && self.get_choice("background") != "liquid",
                             ..row("steady_blur", "\u{E7B3}", "Steady blur", "Not Another Dock draws the blur itself, so it never flickers to see-through", Toggle)
                         },
                         Row {
-                            enabled: self.get_choice("background") == "liquid" || (c.background_blur && c.steady_blur),
+                            enabled: self.get_choice("background") == "liquid" || (c.appearance.background_blur && c.appearance.steady_blur),
                             ..row("show_in_recordings", "\u{E714}", "Show the dock in recordings", "Steady blur and Liquid glass hide the dock from screenshots and recordings. On: the dock shows, and its glass shows what's just above it", Toggle)
                         },
                         Row {
-                            enabled: c.background_color.trim().starts_with('#'),
+                            enabled: c.appearance.background_color.trim().starts_with('#'),
                             ..row(
                                 "background_opacity",
                                 "\u{E706}",
@@ -945,7 +945,7 @@ impl View<'_> {
                 Page { cards: vec![icons, mark, background, shape], sections: Vec::new() }
             }
             1 => {
-                let auto = c.auto_hide;
+                let auto = c.behavior.auto_hide;
                 let mut hiding = card(
                     "\u{E7C4}",
                     "Hiding",
@@ -961,7 +961,7 @@ impl View<'_> {
                         row("hide_in_fullscreen", "\u{E740}", "Hide during full-screen apps", "Games and videos get the whole screen", Toggle),
                     ]),
                 );
-                hiding.summary = match (auto, c.smart_hide) {
+                hiding.summary = match (auto, c.behavior.smart_hide) {
                     (false, _) => "Always shown".into(),
                     (true, true) => "Hides when a window is in the way".into(),
                     (true, false) => "Hides when the mouse leaves".into(),
@@ -981,7 +981,7 @@ impl View<'_> {
                         row("end_task", "\u{E733}", "End task", "In an open app's right-click menu: ends the app straight away, like the taskbar's", Toggle),
                     ]),
                 );
-                apps.summary = Self::list(&[(c.show_running_apps, "Open apps shown"), (c.window_previews, "Window previews")], "Pinned apps only");
+                apps.summary = Self::list(&[(c.behavior.show_running_apps, "Open apps shown"), (c.previews.window_previews, "Window previews")], "Pinned apps only");
                 let mut starting = card(
                     "\u{E7E8}",
                     "Starting",
@@ -1079,10 +1079,10 @@ impl View<'_> {
                 ])),
             ]},
             2 => {
-                let reduce = c.reduce_motion;
+                let reduce = c.animation.reduce_motion;
                 let speed = Slider { min: 50.0, max: 200.0, step: 5.0, unit: " %", decimals: 0 };
                 let effects = Card {
-                    summary: if reduce { "Reduced motion".into() } else { Self::list(&[(c.magic_lamp, "Magic lamp"), (c.bounce_on_launch, "Bounce")], "No effects") },
+                    summary: if reduce { "Reduced motion".into() } else { Self::list(&[(c.animation.magic_lamp, "Magic lamp"), (c.animation.bounce_on_launch, "Bounce")], "No effects") },
                     ..card(
                         "\u{E945}",
                         "Effects",
@@ -1093,7 +1093,7 @@ impl View<'_> {
                                 ..row("magic_lamp", "\u{E945}", "Magic-lamp minimize", "Windows pour into their dock icon when minimized, and back out when restored", Toggle)
                             },
                             Row {
-                                enabled: !reduce && c.magic_lamp,
+                                enabled: !reduce && c.animation.magic_lamp,
                                 ..row(
                                     "lamp_style",
                                     "\u{E945}",
@@ -1116,7 +1116,7 @@ impl View<'_> {
                         row("anim_speed", "\u{EC4A}", "Overall speed", "Every animation at once. Higher is faster: 200 % takes half the time", speed.clone()),
                         row("animation_ms", "\u{E916}", "Dock icons", "How long icons take to grow, slide and settle. Lower is snappier, 0 turns it off", Slider { min: 0.0, max: 400.0, step: 10.0, unit: " ms", decimals: 0 }),
                         row("popup_speed", "\u{E8A7}", "Pop-ups", "Quick Settings, the calendar and menus opening and closing", speed.clone()),
-                        Row { enabled: !reduce && c.magic_lamp, ..row("lamp_speed", "\u{E945}", "Magic lamp", "Windows minimizing into the dock and coming back", speed.clone()) },
+                        Row { enabled: !reduce && c.animation.magic_lamp, ..row("lamp_speed", "\u{E945}", "Magic lamp", "Windows minimizing into the dock and coming back", speed.clone()) },
                         row("preview_speed", "\u{E890}", "Window previews", "Previews opening, closing and gliding between apps", speed),
                     ]),
                 );
@@ -1150,8 +1150,8 @@ impl View<'_> {
                 ],
             },
             4 => {
-                let bright = c.qs_brightness;
-                let sound = c.qs_volume || c.qs_mic;
+                let bright = c.status.qs_brightness;
+                let sound = c.status.qs_volume || c.status.qs_mic;
                 Page {
                     cards: Vec::new(),
                     sections: vec![
@@ -1183,16 +1183,16 @@ impl View<'_> {
                 }
             }
             5 => {
-                let width = |key: &'static str| if c.dock_edge.side() {
+                let width = |key: &'static str| if c.layout.dock_edge.side() {
                     row(key, "\u{E9A6}", "Detail", "Drag the top or bottom edge to change how much is shown.",
                         Slider { min: 1., max: 3., step: 1., unit: "", decimals: 0 })
                 } else { row(key, "\u{E9A6}", "Width", "Or drag its outer edge on the dock. All the way left: Auto (fits what it shows)", Slider { min: WIDTH_AUTO, max: 520.0, step: 10.0, unit: " px", decimals: 0 }) };
                 let sub = |on: bool, r: Row| Row { enabled: on, ..r };
                 let widget = |icon: &'static str, id: crate::widgets::WidgetId, switch: &'static str, summary: String, rows: Vec<Row>| Card { summary, ..card(icon, id.title(), Some(switch), one(rows)) };
                 use crate::widgets::WidgetId as W;
-                let city = c.weather_city.trim();
-                let unit = if c.weather_fahrenheit { "°F" } else { "°C" };
-                let symbols = c.stocks_symbols.trim();
+                let city = c.widgets.weather_city.trim();
+                let unit = if c.widgets.weather_fahrenheit { "°F" } else { "°C" };
+                let symbols = c.widgets.stocks_symbols.trim();
                 Page {
                     cards: vec![
                         widget(
@@ -1202,13 +1202,13 @@ impl View<'_> {
                             "The song from any music app".into(),
                             vec![
                                 row("now_playing", "\u{E8D6}", "Show what's playing", "The song from any music app (Spotify, a browser, Apple Music…) on the dock", Toggle),
-                                sub(c.now_playing, row("now_playing_art", "\u{EB9F}", "Album art", "The cover next to the song", Toggle)),
-                                sub(c.now_playing, row("now_playing_app_icon", "\u{ECAA}", "App logo", "A small logo of the app that's playing, on the cover", Toggle)),
-                                sub(c.now_playing, row("now_playing_controls", "\u{E768}", "Play buttons", "Previous, play/pause and next", Toggle)),
-                                sub(c.now_playing && c.now_playing_controls, row("now_playing_volume", "\u{E767}", "Volume bar", "Adjust only the playing app when Windows exposes its audio session", Toggle)),
-                                sub(c.now_playing, row("now_playing_bar", "\u{E9D2}", "Progress bar", "A thin bar showing how far through the song it is", Toggle)),
-                                sub(c.now_playing, row("now_playing_paused", "\u{E769}", "Keep it when paused", "Off: it goes away when the music stops", Toggle)),
-                                sub(c.now_playing, width("width:music")),
+                                sub(c.widgets.now_playing, row("now_playing_art", "\u{EB9F}", "Album art", "The cover next to the song", Toggle)),
+                                sub(c.widgets.now_playing, row("now_playing_app_icon", "\u{ECAA}", "App logo", "A small logo of the app that's playing, on the cover", Toggle)),
+                                sub(c.widgets.now_playing, row("now_playing_controls", "\u{E768}", "Play buttons", "Previous, play/pause and next", Toggle)),
+                                sub(c.widgets.now_playing && c.widgets.now_playing_controls, row("now_playing_volume", "\u{E767}", "Volume bar", "Adjust only the playing app when Windows exposes its audio session", Toggle)),
+                                sub(c.widgets.now_playing, row("now_playing_bar", "\u{E9D2}", "Progress bar", "A thin bar showing how far through the song it is", Toggle)),
+                                sub(c.widgets.now_playing, row("now_playing_paused", "\u{E769}", "Keep it when paused", "Off: it goes away when the music stops", Toggle)),
+                                sub(c.widgets.now_playing, width("width:music")),
                             ],
                         ),
                         widget(
@@ -1218,23 +1218,23 @@ impl View<'_> {
                             format!("{} · {unit}", if city.is_empty() { "Where you are" } else { city }),
                             vec![
                                 row("weather", "\u{E9CA}", "Show the weather", "The temperature and sky where you are", Toggle),
-                                sub(c.weather, row("weather_city", "\u{E707}", "City", "Where to show the weather for", Text("Type a city, like London"))),
-                                sub(c.weather, row("weather_fahrenheit", "\u{E9CA}", "Fahrenheit", "Off: Celsius", Toggle)),
-                                sub(c.weather, width("width:weather")),
+                                sub(c.widgets.weather, row("weather_city", "\u{E707}", "City", "Where to show the weather for", Text("Type a city, like London"))),
+                                sub(c.widgets.weather, row("weather_fahrenheit", "\u{E9CA}", "Fahrenheit", "Off: Celsius", Toggle)),
+                                sub(c.widgets.weather, width("width:weather")),
                             ],
                         ),
                         widget(
                             "\u{E9D9}",
                             W::Resources,
                             "resources",
-                            Self::list(&[(c.resources_cpu, "Processor"), (c.resources_memory, "Memory"), (c.resources_gpu, "Graphics"), (c.resources_network, "Network")], "Nothing chosen"),
+                            Self::list(&[(c.widgets.resources_cpu, "Processor"), (c.widgets.resources_memory, "Memory"), (c.widgets.resources_gpu, "Graphics"), (c.widgets.resources_network, "Network")], "Nothing chosen"),
                             vec![
                                 row("resources", "\u{E9D9}", "Show resources", "How busy your PC is", Toggle),
-                                sub(c.resources, row("resources_cpu", "\u{E950}", "Processor", "CPU use", Toggle)),
-                                sub(c.resources, row("resources_memory", "\u{E964}", "Memory", "How much memory is in use", Toggle)),
-                                sub(c.resources, row("resources_gpu", "\u{E7F4}", "Graphics", "GPU use", Toggle)),
-                                sub(c.resources, row("resources_network", "\u{E839}", "Network", "Download and upload speed", Toggle)),
-                                sub(c.resources, width("width:resources")),
+                                sub(c.widgets.resources, row("resources_cpu", "\u{E950}", "Processor", "CPU use", Toggle)),
+                                sub(c.widgets.resources, row("resources_memory", "\u{E964}", "Memory", "How much memory is in use", Toggle)),
+                                sub(c.widgets.resources, row("resources_gpu", "\u{E7F4}", "Graphics", "GPU use", Toggle)),
+                                sub(c.widgets.resources, row("resources_network", "\u{E839}", "Network", "Download and upload speed", Toggle)),
+                                sub(c.widgets.resources, width("width:resources")),
                             ],
                         ),
                         widget(
@@ -1244,8 +1244,8 @@ impl View<'_> {
                             if symbols.is_empty() { "No symbols yet".into() } else { symbols.to_string() },
                             vec![
                                 row("stocks", "\u{E9D2}", "Show stocks", "Prices and how much they moved today", Toggle),
-                                sub(c.stocks, row("stocks_symbols", "\u{E8EC}", "Symbols", "Separated by commas", Text("AAPL, MSFT"))),
-                                sub(c.stocks, width("width:stocks")),
+                                sub(c.widgets.stocks, row("stocks_symbols", "\u{E8EC}", "Symbols", "Separated by commas", Text("AAPL, MSFT"))),
+                                sub(c.widgets.stocks, width("width:stocks")),
                             ],
                         ),
                         widget(
@@ -1255,8 +1255,8 @@ impl View<'_> {
                             "Your wireless devices, from the BatteryHub app".into(),
                             vec![
                                 row("battery_hub", "\u{E83F}", "Show device batteries", "Your wireless keyboard, mouse, headset and controller, from the BatteryHub app", Toggle),
-                                sub(c.battery_hub, row("battery_hub_hidden", "\u{E7B3}", "Include devices hidden in BatteryHub", "Show them here even if BatteryHub keeps them out of the taskbar", Toggle)),
-                                sub(c.battery_hub, width("width:battery")),
+                                sub(c.widgets.battery_hub, row("battery_hub_hidden", "\u{E7B3}", "Include devices hidden in BatteryHub", "Show them here even if BatteryHub keeps them out of the taskbar", Toggle)),
+                                sub(c.widgets.battery_hub, width("width:battery")),
                             ],
                         ),
                         widget(
@@ -1266,8 +1266,8 @@ impl View<'_> {
                             "Only while something downloads".into(),
                             vec![
                                 row("steam_downloads", "\u{E896}", "Show downloads", "Only while Steam or a browser downloads something", Toggle),
-                                sub(c.steam_downloads, row("downloads_browsers", "\u{E774}", "Browser downloads", "Files coming into your Downloads folder. Off: Steam only", Toggle)),
-                                sub(c.steam_downloads, width("width:steam")),
+                                sub(c.widgets.steam_downloads, row("downloads_browsers", "\u{E774}", "Browser downloads", "Files coming into your Downloads folder. Off: Steam only", Toggle)),
+                                sub(c.widgets.steam_downloads, width("width:steam")),
                             ],
                         ),
                         widget(
@@ -1278,7 +1278,7 @@ impl View<'_> {
                             vec![
                                 row("codex_usage", "\u{E943}", "Show Codex usage", "Reads usage windows from your signed-in Codex CLI", Toggle),
                                 row("codex_usage_setup", "\u{E897}", "Codex CLI setup", "Install Codex CLI and sign in with ChatGPT", Button("Open guide")),
-                                sub(c.codex_usage, width("width:codex_usage")),
+                                sub(c.widgets.codex_usage, width("width:codex_usage")),
                             ],
                         ),
                         widget(
@@ -1289,7 +1289,7 @@ impl View<'_> {
                             vec![
                                 row("claude_usage", "\u{E9D9}", "Show Claude usage", "Reads the usage the Claude app saves on this PC, or your Claude Code status line", Toggle),
                                 row("claude_usage_setup", "\u{E897}", "Claude Code setup", "Configure the optional local status line helper", Button("Open guide")),
-                                sub(c.claude_usage, width("width:claude_usage")),
+                                sub(c.widgets.claude_usage, width("width:claude_usage")),
                             ],
                         ),
                     ],
@@ -1469,70 +1469,70 @@ impl Settings {
     fn set_bool(&mut self, key: &str, v: bool) {
         let c = &mut self.cfg;
         match key {
-            "show_widget_labels" => c.show_widget_labels = v,
-            "show_status_labels" => c.show_status_labels = v,
-            "show_labels" => c.show_labels = v,
-            "search_calculator" => c.search_calculator = v,
-            "search_units" => c.search_units = v,
-            "search_custom" => c.search_custom = v,
-            "search_apps" => c.search_apps = v,
-            "search_app_icons" => c.search_app_icons = v,
+            "show_widget_labels" => c.labels.show_widget_labels = v,
+            "show_status_labels" => c.labels.show_status_labels = v,
+            "show_labels" => c.labels.show_labels = v,
+            "search_calculator" => c.search.calculator = v,
+            "search_units" => c.search.units = v,
+            "search_custom" => c.search.custom = v,
+            "search_apps" => c.search.apps = v,
+            "search_app_icons" => c.search.app_icons = v,
 
-            "search_settings" => c.search_settings = v,
-            "search_files" => c.search_files = v,
-            "search_work" => c.search_work = v,
-            "search_contents" => c.search_contents = v,
+            "search_settings" => c.search.settings = v,
+            "search_files" => c.search.files = v,
+            "search_work" => c.search.work = v,
+            "search_contents" => c.search.contents = v,
             "reserve_space" => c.set_reserved(v),
-            "hover_glide" => c.hover_glide = v,
+            "hover_glide" => c.animation.hover_glide = v,
             "auto_hide" => c.set_auto_hide(v),
-            "smart_hide" => c.smart_hide = v,
-            "hide_in_fullscreen" => c.hide_in_fullscreen = v,
-            "show_running_apps" => c.show_running_apps = v,
-            "drag_to_pin" => c.drag_to_pin = v,
-            "recycle_bin" => c.recycle_bin = v,
-            "memory_only_previews" => c.memory_only_previews = v,
-            "window_previews" => c.window_previews = v,
-            "end_task" => c.end_task = v,
-            "status_area" => c.status_area = v,
-            "clock_seconds" => c.clock_seconds = v,
-            "native_tray_menus" => c.native_tray_menus = v,
-            "now_playing" => c.now_playing = v,
-            "now_playing_art" => c.now_playing_art = v,
-            "now_playing_controls" => c.now_playing_controls = v,
-            "now_playing_bar" => c.now_playing_bar = v,
-            "now_playing_volume" => c.now_playing_volume = v,
-            "steady_blur" => c.steady_blur = v,
-            "show_in_recordings" => c.show_in_recordings = v,
-            "now_playing_paused" => c.now_playing_paused = v,
-            "now_playing_app_icon" => c.now_playing_app_icon = v,
-            "weather" => c.weather = v,
-            "weather_fahrenheit" => c.weather_fahrenheit = v,
-            "resources" => c.resources = v,
-            "resources_cpu" => c.resources_cpu = v,
-            "resources_memory" => c.resources_memory = v,
-            "resources_gpu" => c.resources_gpu = v,
-            "resources_network" => c.resources_network = v,
-            "stocks" => c.stocks = v,
-            "battery_hub" => c.battery_hub = v,
-            "battery_hub_hidden" => c.battery_hub_hidden = v,
-            "steam_downloads" => c.steam_downloads = v,
-            "downloads_browsers" => c.downloads_browsers = v,
-            "codex_usage" => c.codex_usage = v,
-            "claude_usage" => c.claude_usage = v,
-            "preview_title_bold" => c.preview_title_bold = v,
-            "hide_taskbar" => c.hide_taskbar = v,
-            "magic_lamp" => c.magic_lamp = v,
-            "oled_care" => c.oled_care = v,
-            "auto_update" => c.auto_update = v,
-            "bounce_on_launch" => c.bounce_on_launch = v,
-            "only_this_display_apps" => c.only_this_display_apps = v,
-            "reduce_motion" => c.reduce_motion = v,
-            "qs_brightness" => c.qs_brightness = v,
-            "qs_brightness_all" => c.qs_brightness_all = v,
-            "qs_volume" => c.qs_volume = v,
-            "qs_mic" => c.qs_mic = v,
-            "qs_devices" => c.qs_devices = v,
-            "qs_battery" => c.qs_battery = v,
+            "smart_hide" => c.behavior.smart_hide = v,
+            "hide_in_fullscreen" => c.behavior.hide_in_fullscreen = v,
+            "show_running_apps" => c.behavior.show_running_apps = v,
+            "drag_to_pin" => c.behavior.drag_to_pin = v,
+            "recycle_bin" => c.behavior.recycle_bin = v,
+            "memory_only_previews" => c.previews.memory_only_previews = v,
+            "window_previews" => c.previews.window_previews = v,
+            "end_task" => c.previews.end_task = v,
+            "status_area" => c.status.status_area = v,
+            "clock_seconds" => c.status.clock_seconds = v,
+            "native_tray_menus" => c.status.native_tray_menus = v,
+            "now_playing" => c.widgets.now_playing = v,
+            "now_playing_art" => c.widgets.now_playing_art = v,
+            "now_playing_controls" => c.widgets.now_playing_controls = v,
+            "now_playing_bar" => c.widgets.now_playing_bar = v,
+            "now_playing_volume" => c.widgets.now_playing_volume = v,
+            "steady_blur" => c.appearance.steady_blur = v,
+            "show_in_recordings" => c.behavior.show_in_recordings = v,
+            "now_playing_paused" => c.widgets.now_playing_paused = v,
+            "now_playing_app_icon" => c.widgets.now_playing_app_icon = v,
+            "weather" => c.widgets.weather = v,
+            "weather_fahrenheit" => c.widgets.weather_fahrenheit = v,
+            "resources" => c.widgets.resources = v,
+            "resources_cpu" => c.widgets.resources_cpu = v,
+            "resources_memory" => c.widgets.resources_memory = v,
+            "resources_gpu" => c.widgets.resources_gpu = v,
+            "resources_network" => c.widgets.resources_network = v,
+            "stocks" => c.widgets.stocks = v,
+            "battery_hub" => c.widgets.battery_hub = v,
+            "battery_hub_hidden" => c.widgets.battery_hub_hidden = v,
+            "steam_downloads" => c.widgets.steam_downloads = v,
+            "downloads_browsers" => c.widgets.downloads_browsers = v,
+            "codex_usage" => c.widgets.codex_usage = v,
+            "claude_usage" => c.widgets.claude_usage = v,
+            "preview_title_bold" => c.previews.preview_title_bold = v,
+            "hide_taskbar" => c.behavior.hide_taskbar = v,
+            "magic_lamp" => c.animation.magic_lamp = v,
+            "oled_care" => c.behavior.oled_care = v,
+            "auto_update" => c.behavior.auto_update = v,
+            "bounce_on_launch" => c.animation.bounce_on_launch = v,
+            "only_this_display_apps" => c.layout.only_this_display_apps = v,
+            "reduce_motion" => c.animation.reduce_motion = v,
+            "qs_brightness" => c.status.qs_brightness = v,
+            "qs_brightness_all" => c.status.qs_brightness_all = v,
+            "qs_volume" => c.status.qs_volume = v,
+            "qs_mic" => c.status.qs_mic = v,
+            "qs_devices" => c.status.qs_devices = v,
+            "qs_battery" => c.status.qs_battery = v,
             "startup" => {
                 crate::dock::set_startup(v);
                 // As it is now (unchanged if the last change is still being made).
@@ -1549,46 +1549,46 @@ impl Settings {
         match key {
             // A widget's width (dock pixels at 100%); at the left end, back to fitting what it shows.
             k if k.starts_with("width:") => {
-                if c.dock_edge.side() {
-                    c.side_widget_forms.insert(k[6..].to_string(), v.round().clamp(1., 3.) as u8);
+                if c.layout.dock_edge.side() {
+                    c.widgets.side_widget_forms.insert(k[6..].to_string(), v.round().clamp(1., 3.) as u8);
                 } else {
-                c.widget_forms.remove(&k[6..]);
+                c.widgets.widget_forms.remove(&k[6..]);
                 if v <= WIDTH_AUTO {
-                    c.widget_widths.remove(&k[6..]);
+                    c.widgets.widget_widths.remove(&k[6..]);
                 } else {
-                    c.widget_widths.insert(k[6..].to_string(), v);
+                    c.widgets.widget_widths.insert(k[6..].to_string(), v);
                 }
                 }
             }
-            "icon_size" => c.icon_size = v,
-            "preview_title_size" => c.preview_title_size = v,
-            "liquid_blur" => c.liquid_blur = v,
-            "liquid_vivid" => c.liquid_vivid = v,
-            "liquid_bend" => c.liquid_bend = v,
-            "liquid_rim" => c.liquid_rim = v,
-            "liquid_dark" => c.liquid_dark = v,
-            "magnification" => c.magnification = v,
-            "magnify_range" => c.magnify_range = v,
-            "corner_radius" => c.corner_radius = v,
-            "spacing" => c.spacing = v,
-            "pill_spacing" => c.pill_spacing = v,
-            "bottom_margin" => c.bottom_margin = v,
-            "animation_ms" => c.animation_ms = v as u32,
-            "search_limit" => c.search_limit = v as u32,
-            "auto_hide_delay_ms" => c.auto_hide_delay_ms = v as u32,
-            "app_label_delay_ms" => c.app_label_delay_ms = v as u32,
-            "widget_label_delay_ms" => c.widget_label_delay_ms = v as u32,
-            "tip_delay_ms" => c.tip_delay_ms = v as u32,
-            "anim_speed" => c.anim_speed = v,
-            "popup_speed" => c.popup_speed = v,
-            "lamp_speed" => c.lamp_speed = v,
-            "preview_speed" => c.preview_speed = v,
-            "padding" => c.padding = v,
+            "icon_size" => c.layout.icon_size = v,
+            "preview_title_size" => c.previews.preview_title_size = v,
+            "liquid_blur" => c.appearance.liquid_blur = v,
+            "liquid_vivid" => c.appearance.liquid_vivid = v,
+            "liquid_bend" => c.appearance.liquid_bend = v,
+            "liquid_rim" => c.appearance.liquid_rim = v,
+            "liquid_dark" => c.appearance.liquid_dark = v,
+            "magnification" => c.layout.magnification = v,
+            "magnify_range" => c.layout.magnify_range = v,
+            "corner_radius" => c.layout.corner_radius = v,
+            "spacing" => c.layout.spacing = v,
+            "pill_spacing" => c.layout.pill_spacing = v,
+            "bottom_margin" => c.layout.bottom_margin = v,
+            "animation_ms" => c.animation.animation_ms = v as u32,
+            "search_limit" => c.search.limit = v as u32,
+            "auto_hide_delay_ms" => c.behavior.auto_hide_delay_ms = v as u32,
+            "app_label_delay_ms" => c.labels.app_label_delay_ms = v as u32,
+            "widget_label_delay_ms" => c.labels.widget_label_delay_ms = v as u32,
+            "tip_delay_ms" => c.labels.tip_delay_ms = v as u32,
+            "anim_speed" => c.animation.anim_speed = v,
+            "popup_speed" => c.animation.popup_speed = v,
+            "lamp_speed" => c.animation.lamp_speed = v,
+            "preview_speed" => c.animation.preview_speed = v,
+            "padding" => c.layout.padding = v,
             "background_opacity" => {
                 // Only for a colour background (the system and liquid ones have their own).
-                let (r, g, b, _) = crate::config::parse_color(&c.background_color, (0x1C, 0x1C, 0x1E, 0x66));
-                if c.background_color.trim().starts_with('#') {
-                    c.background_color = format!("#{r:02X}{g:02X}{b:02X}{:02X}", (v.clamp(0.0, 100.0) * 2.55).round() as u8);
+                let (r, g, b, _) = crate::config::parse_color(&c.appearance.background_color, (0x1C, 0x1C, 0x1E, 0x66));
+                if c.appearance.background_color.trim().starts_with('#') {
+                    c.appearance.background_color = format!("#{r:02X}{g:02X}{b:02X}{:02X}", (v.clamp(0.0, 100.0) * 2.55).round() as u8);
                 }
             }
             _ => {}
@@ -1602,12 +1602,12 @@ impl Settings {
         }
         let v = v.trim().to_string();
         match key {
-            "addon_name" => self.cfg.addon_name = v,
-            "addon_keyword" => self.cfg.addon_keyword = v,
-            "addon_url" => self.cfg.addon_url = v,
-            "search_sync_folder" => self.cfg.search_sync_folder = v.trim_matches('"').to_string(),
-            "weather_city" => self.cfg.weather_city = v,
-            "stocks_symbols" => self.cfg.stocks_symbols = v,
+            "addon_name" => self.cfg.search.addon_name = v,
+            "addon_keyword" => self.cfg.search.addon_keyword = v,
+            "addon_url" => self.cfg.search.addon_url = v,
+            "search_sync_folder" => self.cfg.search.sync_folder = v.trim_matches('"').to_string(),
+            "weather_city" => self.cfg.widgets.weather_city = v,
+            "stocks_symbols" => self.cfg.widgets.stocks_symbols = v,
             _ => return,
         }
         self.save(false);
@@ -1616,30 +1616,30 @@ impl Settings {
     fn set_choice(&mut self, key: &str, v: &str) {
         match key {
             "search_mode" => {
-                self.cfg.search_floating = v == "floating";
-                self.cfg.search_whole_dock = v == "whole";
+                self.cfg.search.floating = v == "floating";
+                self.cfg.search.whole_dock = v == "whole";
             }
-            "dock_edge" => self.cfg.dock_edge = match v {
+            "dock_edge" => self.cfg.layout.dock_edge = match v {
                 "left" => crate::config::Edge::Left, "right" => crate::config::Edge::Right,
                 _ => crate::config::Edge::Bottom,
             },
-            "search_shortcut" => self.cfg.search_shortcut = v.into(),
-            "icon_shape" => self.cfg.icon_shape = v.into(),
+            "search_shortcut" => self.cfg.search.shortcut = v.into(),
+            "icon_shape" => self.cfg.appearance.icon_shape = v.into(),
             "icon_style" => self.cfg.select_icon_style(v),
-            "icon_tint" => self.cfg.icon_tint = v.into(),
-            "indicator_style" => self.cfg.indicator_style = v.into(),
-            "lamp_style" => self.cfg.lamp_style = v.into(),
+            "icon_tint" => self.cfg.appearance.icon_tint = v.into(),
+            "indicator_style" => self.cfg.appearance.indicator_style = v.into(),
+            "lamp_style" => self.cfg.animation.lamp_style = v.into(),
             "indicator_color" => {
                 let Some(t) = MARK_COLORS.iter().find(|t| t.0 == v) else { return };
-                self.cfg.indicator_color = t.2.into();
+                self.cfg.appearance.indicator_color = t.2.into();
             }
             "background" => {
                 let Some(b) = BACKGROUNDS.iter().find(|b| b.0 == v) else { return };
-                self.cfg.background_color = b.2.into();
-                self.cfg.background_blur = b.3;
+                self.cfg.appearance.background_color = b.2.into();
+                self.cfg.appearance.background_blur = b.3;
             }
-            "display" => self.cfg.display = v.into(),
-            "icon_theme" => self.cfg.icon_theme = v.into(),
+            "display" => self.cfg.layout.display = v.into(),
+            "icon_theme" => self.cfg.appearance.icon_theme = v.into(),
             "startup_mode" => {
                 // Not in the settings file: it's how Windows starts the dock (see `startup`).
                 crate::startup::set_mode(v);
@@ -1759,135 +1759,135 @@ impl Settings {
         match self.page {
             0 => match self.sub.unwrap_or(0) {
                 0 => {
-                    c.show_labels = d.show_labels;
-                    c.show_widget_labels=d.show_widget_labels;
-                    c.app_label_delay_ms=d.app_label_delay_ms;
-                    c.widget_label_delay_ms=d.widget_label_delay_ms;
-                    c.icon_size = d.icon_size;
-                    c.magnification = d.magnification;
-                    c.magnify_range = d.magnify_range;
-                    c.icon_style = d.icon_style;
-                    c.icon_theme = d.icon_theme;
-                    c.icon_tint = d.icon_tint;
-                    c.icon_shape = d.icon_shape;
+                    c.labels.show_labels = d.labels.show_labels;
+                    c.labels.show_widget_labels=d.labels.show_widget_labels;
+                    c.labels.app_label_delay_ms=d.labels.app_label_delay_ms;
+                    c.labels.widget_label_delay_ms=d.labels.widget_label_delay_ms;
+                    c.layout.icon_size = d.layout.icon_size;
+                    c.layout.magnification = d.layout.magnification;
+                    c.layout.magnify_range = d.layout.magnify_range;
+                    c.appearance.icon_style = d.appearance.icon_style;
+                    c.appearance.icon_theme = d.appearance.icon_theme;
+                    c.appearance.icon_tint = d.appearance.icon_tint;
+                    c.appearance.icon_shape = d.appearance.icon_shape;
                 }
                 1 => {
-                    c.indicator_style = d.indicator_style;
-                    c.indicator_color = d.indicator_color;
+                    c.appearance.indicator_style = d.appearance.indicator_style;
+                    c.appearance.indicator_color = d.appearance.indicator_color;
                 }
                 2 => {
-                    c.background_color = d.background_color;
-                    c.background_blur = d.background_blur;
-                    c.steady_blur = d.steady_blur;
-                    c.show_in_recordings = d.show_in_recordings;
-                    c.liquid_blur = d.liquid_blur;
-                    c.liquid_vivid = d.liquid_vivid;
-                    c.liquid_bend = d.liquid_bend;
-                    c.liquid_rim = d.liquid_rim;
-                    c.liquid_dark = d.liquid_dark;
+                    c.appearance.background_color = d.appearance.background_color;
+                    c.appearance.background_blur = d.appearance.background_blur;
+                    c.appearance.steady_blur = d.appearance.steady_blur;
+                    c.behavior.show_in_recordings = d.behavior.show_in_recordings;
+                    c.appearance.liquid_blur = d.appearance.liquid_blur;
+                    c.appearance.liquid_vivid = d.appearance.liquid_vivid;
+                    c.appearance.liquid_bend = d.appearance.liquid_bend;
+                    c.appearance.liquid_rim = d.appearance.liquid_rim;
+                    c.appearance.liquid_dark = d.appearance.liquid_dark;
                 }
                 _ => {
-                    c.corner_radius = d.corner_radius;
-                    c.spacing = d.spacing;
-                    c.pill_spacing = d.pill_spacing;
-                    c.padding = d.padding;
-                    c.dock_edge = d.dock_edge;
-                    c.bottom_margin = d.bottom_margin;
+                    c.layout.corner_radius = d.layout.corner_radius;
+                    c.layout.spacing = d.layout.spacing;
+                    c.layout.pill_spacing = d.layout.pill_spacing;
+                    c.layout.padding = d.layout.padding;
+                    c.layout.dock_edge = d.layout.dock_edge;
+                    c.layout.bottom_margin = d.layout.bottom_margin;
                 }
             },
             6 => {
-                c.search_calculator = d.search_calculator;
-                c.search_units = d.search_units;
-                c.search_custom = d.search_custom;
-                c.addon_name = d.addon_name;
-                c.addon_keyword = d.addon_keyword;
-                c.addon_url = d.addon_url;
-                c.search_apps = d.search_apps;
-                c.search_app_icons = d.search_app_icons;
-                c.search_whole_dock = d.search_whole_dock;
-                c.search_floating = d.search_floating;
-                c.search_settings = d.search_settings;
-                c.search_files = d.search_files;
-                c.search_work = d.search_work;
-                c.search_sync_folder = d.search_sync_folder.clone();
-                c.search_contents = d.search_contents;
-                c.search_limit = d.search_limit;
-                c.search_shortcut = d.search_shortcut;
+                c.search.calculator = d.search.calculator;
+                c.search.units = d.search.units;
+                c.search.custom = d.search.custom;
+                c.search.addon_name = d.search.addon_name;
+                c.search.addon_keyword = d.search.addon_keyword;
+                c.search.addon_url = d.search.addon_url;
+                c.search.apps = d.search.apps;
+                c.search.app_icons = d.search.app_icons;
+                c.search.whole_dock = d.search.whole_dock;
+                c.search.floating = d.search.floating;
+                c.search.settings = d.search.settings;
+                c.search.files = d.search.files;
+                c.search.work = d.search.work;
+                c.search.sync_folder = d.search.sync_folder.clone();
+                c.search.contents = d.search.contents;
+                c.search.limit = d.search.limit;
+                c.search.shortcut = d.search.shortcut;
             }
             1 => {
-                c.reserve_space = d.reserve_space;
-                c.auto_hide = d.auto_hide;
-                c.smart_hide = d.smart_hide;
-                c.auto_hide_delay_ms = d.auto_hide_delay_ms;
-                c.hide_in_fullscreen = d.hide_in_fullscreen;
-                c.show_running_apps = d.show_running_apps;
-                c.drag_to_pin = d.drag_to_pin;
-                c.recycle_bin = d.recycle_bin;
-                c.window_previews = d.window_previews;
-                c.memory_only_previews = d.memory_only_previews;
-                c.end_task = d.end_task;
-                c.preview_title_size = d.preview_title_size;
-                c.preview_title_bold = d.preview_title_bold;
-                c.oled_care = d.oled_care;
-                c.display = d.display.clone();
-                c.only_this_display_apps = d.only_this_display_apps;
+                c.layout.reserve_space = d.layout.reserve_space;
+                c.behavior.auto_hide = d.behavior.auto_hide;
+                c.behavior.smart_hide = d.behavior.smart_hide;
+                c.behavior.auto_hide_delay_ms = d.behavior.auto_hide_delay_ms;
+                c.behavior.hide_in_fullscreen = d.behavior.hide_in_fullscreen;
+                c.behavior.show_running_apps = d.behavior.show_running_apps;
+                c.behavior.drag_to_pin = d.behavior.drag_to_pin;
+                c.behavior.recycle_bin = d.behavior.recycle_bin;
+                c.previews.window_previews = d.previews.window_previews;
+                c.previews.memory_only_previews = d.previews.memory_only_previews;
+                c.previews.end_task = d.previews.end_task;
+                c.previews.preview_title_size = d.previews.preview_title_size;
+                c.previews.preview_title_bold = d.previews.preview_title_bold;
+                c.behavior.oled_care = d.behavior.oled_care;
+                c.layout.display = d.layout.display.clone();
+                c.layout.only_this_display_apps = d.layout.only_this_display_apps;
             }
             3 => {
-                c.status_area = d.status_area;
-                c.clock_seconds = d.clock_seconds;
-                c.native_tray_menus = d.native_tray_menus;
-                c.show_status_labels=d.show_status_labels;
-                c.tip_delay_ms = d.tip_delay_ms;
-                c.hide_taskbar = d.hide_taskbar;
+                c.status.status_area = d.status.status_area;
+                c.status.clock_seconds = d.status.clock_seconds;
+                c.status.native_tray_menus = d.status.native_tray_menus;
+                c.labels.show_status_labels=d.labels.show_status_labels;
+                c.labels.tip_delay_ms = d.labels.tip_delay_ms;
+                c.behavior.hide_taskbar = d.behavior.hide_taskbar;
             }
             2 => {
-                c.magic_lamp = d.magic_lamp;
-                c.lamp_style = d.lamp_style.clone();
-                c.bounce_on_launch = d.bounce_on_launch;
-                c.hover_glide = d.hover_glide;
-                c.reduce_motion = d.reduce_motion;
-                c.animation_ms = d.animation_ms;
-                c.anim_speed = d.anim_speed;
-                c.popup_speed = d.popup_speed;
-                c.lamp_speed = d.lamp_speed;
-                c.preview_speed = d.preview_speed;
+                c.animation.magic_lamp = d.animation.magic_lamp;
+                c.animation.lamp_style = d.animation.lamp_style.clone();
+                c.animation.bounce_on_launch = d.animation.bounce_on_launch;
+                c.animation.hover_glide = d.animation.hover_glide;
+                c.animation.reduce_motion = d.animation.reduce_motion;
+                c.animation.animation_ms = d.animation.animation_ms;
+                c.animation.anim_speed = d.animation.anim_speed;
+                c.animation.popup_speed = d.animation.popup_speed;
+                c.animation.lamp_speed = d.animation.lamp_speed;
+                c.animation.preview_speed = d.animation.preview_speed;
             }
             4 => {
-                c.qs_brightness = d.qs_brightness;
-                c.qs_brightness_all = d.qs_brightness_all;
-                c.qs_volume = d.qs_volume;
-                c.qs_mic = d.qs_mic;
-                c.qs_devices = d.qs_devices;
-                c.qs_battery = d.qs_battery;
+                c.status.qs_brightness = d.status.qs_brightness;
+                c.status.qs_brightness_all = d.status.qs_brightness_all;
+                c.status.qs_volume = d.status.qs_volume;
+                c.status.qs_mic = d.status.qs_mic;
+                c.status.qs_devices = d.status.qs_devices;
+                c.status.qs_battery = d.status.qs_battery;
             }
             5 => {
-                c.now_playing = d.now_playing;
-                c.now_playing_art = d.now_playing_art;
-                c.now_playing_controls = d.now_playing_controls;
-                c.now_playing_bar = d.now_playing_bar;
-                c.now_playing_volume = d.now_playing_volume;
-                c.now_playing_paused = d.now_playing_paused;
-                c.now_playing_app_icon = d.now_playing_app_icon;
-                c.weather = d.weather;
-                c.weather_city = d.weather_city.clone();
-                c.weather_fahrenheit = d.weather_fahrenheit;
-                c.resources = d.resources;
-                c.resources_cpu = d.resources_cpu;
-                c.resources_memory = d.resources_memory;
-                c.resources_gpu = d.resources_gpu;
-                c.resources_network = d.resources_network;
-                c.stocks = d.stocks;
-                c.stocks_symbols = d.stocks_symbols.clone();
-                c.battery_hub = d.battery_hub;
-                c.battery_hub_hidden = d.battery_hub_hidden;
-                c.steam_downloads = d.steam_downloads;
-                c.downloads_browsers = d.downloads_browsers;
-                c.codex_usage = d.codex_usage;
-                c.claude_usage = d.claude_usage;
-                c.widget_widths = d.widget_widths.clone();
-                c.widget_forms = d.widget_forms.clone();
-                c.side_widget_forms = d.side_widget_forms.clone();
-                c.widget_order = d.widget_order.clone();
+                c.widgets.now_playing = d.widgets.now_playing;
+                c.widgets.now_playing_art = d.widgets.now_playing_art;
+                c.widgets.now_playing_controls = d.widgets.now_playing_controls;
+                c.widgets.now_playing_bar = d.widgets.now_playing_bar;
+                c.widgets.now_playing_volume = d.widgets.now_playing_volume;
+                c.widgets.now_playing_paused = d.widgets.now_playing_paused;
+                c.widgets.now_playing_app_icon = d.widgets.now_playing_app_icon;
+                c.widgets.weather = d.widgets.weather;
+                c.widgets.weather_city = d.widgets.weather_city.clone();
+                c.widgets.weather_fahrenheit = d.widgets.weather_fahrenheit;
+                c.widgets.resources = d.widgets.resources;
+                c.widgets.resources_cpu = d.widgets.resources_cpu;
+                c.widgets.resources_memory = d.widgets.resources_memory;
+                c.widgets.resources_gpu = d.widgets.resources_gpu;
+                c.widgets.resources_network = d.widgets.resources_network;
+                c.widgets.stocks = d.widgets.stocks;
+                c.widgets.stocks_symbols = d.widgets.stocks_symbols.clone();
+                c.widgets.battery_hub = d.widgets.battery_hub;
+                c.widgets.battery_hub_hidden = d.widgets.battery_hub_hidden;
+                c.widgets.steam_downloads = d.widgets.steam_downloads;
+                c.widgets.downloads_browsers = d.widgets.downloads_browsers;
+                c.widgets.codex_usage = d.widgets.codex_usage;
+                c.widgets.claude_usage = d.widgets.claude_usage;
+                c.widgets.widget_widths = d.widgets.widget_widths.clone();
+                c.widgets.widget_forms = d.widgets.widget_forms.clone();
+                c.widgets.side_widget_forms = d.widgets.side_widget_forms.clone();
+                c.widgets.widget_order = d.widgets.widget_order.clone();
                 self.editing = None;
             }
             _ => return,
@@ -1993,7 +1993,7 @@ impl Settings {
         }
         cfg.select_icon_style("flat");
         for (_, shape, _) in IconShape::ALL {
-            cfg.icon_shape = shape.into();
+            cfg.appearance.icon_shape = shape.into();
             samples.push(IconAppearance::from_config(&cfg).bitmap(&ctx, &image, 22.0 * self.s)?);
         }
         self.sample_dark = icon_theme().0;
@@ -2293,7 +2293,7 @@ impl Settings {
     fn enter_page(&mut self) {
         self.tab_fade = false;
         self.entered = None;
-        if self.cfg.animation_ms > 0 && !self.cfg.reduce_motion {
+        if self.cfg.animation.animation_ms > 0 && !self.cfg.animation.reduce_motion {
             self.entered = Some(Instant::now());
             self.start_anim();
         }
@@ -3203,7 +3203,7 @@ fn run(hwnd: HWND, action: Action) {
         Action::Button("search_catalog") => crate::search::warm(),
         Action::Button("addon_folder") => crate::search::addons::folder(),
         Action::Button("addon_create") => {
-            if let Some(cfg)=with(|s|{s.commit_text(); s.cfg.clone()}) {crate::search::addons::create(hwnd,&cfg);}
+            if let Some(cfg)=with(|s|{s.commit_text(); s.cfg.search.clone()}) {crate::search::addons::create(hwnd,&cfg);}
         }
         Action::Button("open_file") => crate::apps::launch(&crate::apps::system_program("notepad.exe"), &format!("\"{}\"", crate::config::config_path().display())),
         Action::Button("setup") => crate::open_setup(),
@@ -3473,7 +3473,7 @@ mod tests {
     ];
 
     fn liquid() -> Config {
-        Config { background_color: "liquid".into(), ..Config::default() }
+        Config { appearance: crate::config::AppearanceConfig { background_color: "liquid".into(), ..Default::default() }, ..Config::default() }
     }
 
     #[test]

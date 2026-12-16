@@ -91,7 +91,7 @@ fn log_with(line: impl FnOnce() -> String) {
 /// `centre_x`. `owner` is the window it was clicked in (for its DPI).
 pub fn right_click(engine: &Rc<Engine>, owner: HWND, key: &str, at: POINT, centre_x: i32, dock_top: i32) {
     let pid = crate::tray::owner_pid(key);
-    if pid == std::process::id() || crate::config::Config::load().0.native_tray_menus {
+    if pid == std::process::id() || crate::config::Config::load().0.status.native_tray_menus {
         // Forward the native request untouched, including delayed submenus and owner-drawn items.
         PENDING.with(|p| p.borrow_mut().take());
         crate::tray::click(key, crate::tray::Click::Right, at);

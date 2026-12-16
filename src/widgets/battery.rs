@@ -5,7 +5,7 @@
 
 use super::paint::{Face, measure, paint};
 use super::{Ctx, Drawn, Widget, WidgetId};
-use crate::config::Config;
+use crate::config::WidgetsConfig;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -283,7 +283,7 @@ impl Widget for BatteryWidget {
         WidgetId::Battery
     }
 
-    fn update(&mut self, cfg: &Config) -> bool {
+    fn update(&mut self, cfg: &WidgetsConfig) -> bool {
         start();
         if let Some(d) = DEVICES.lock().ok().and_then(|d| d.clone()) {
             self.devices = Some(on_show(&d, cfg.battery_hub_hidden));
@@ -307,7 +307,7 @@ impl Widget for BatteryWidget {
             Some(d) if d.is_empty() => Some("No devices"),
             _ => None,
         };
-        if ctx.cfg.dock_edge.side() {
+        if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
             self.scrolls = devices.len() > 1;
             self.first %= devices.len().max(1);

@@ -131,7 +131,7 @@ pub fn init(ctl: HWND) {
 }
 
 fn auto_on() -> bool {
-    crate::config::Config::load().0.auto_update
+    crate::config::Config::load().0.behavior.auto_update
 }
 
 /// What Settings says about updates.

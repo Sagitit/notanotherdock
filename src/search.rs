@@ -278,11 +278,11 @@ mod revisions {
     fn settings_that_do_not_rebuild() {
         let base = crate::config::Config::default();
         let mut next = base.clone();
-        next.search_limit = 12;
-        next.popup_speed = 175.;
-        next.now_playing_bar = false;
+        next.search.limit = 12;
+        next.animation.popup_speed = 175.;
+        next.widgets.now_playing_bar = false;
         assert!(!base.needs_rebuild(&next));
-        next.icon_size += 1.;
+        next.layout.icon_size += 1.;
         assert!(base.needs_rebuild(&next));
     }
 }

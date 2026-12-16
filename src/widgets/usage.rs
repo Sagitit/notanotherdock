@@ -4,7 +4,7 @@ use super::paint::{Face, measure, paint};
 use super::usage_data::UsageWindow;
 use super::usage_source::{Provider, Reading, unix_now};
 use super::{Ctx, Drawn, Widget, WidgetId};
-use crate::config::Config;
+use crate::config::WidgetsConfig;
 use crate::menu::Entry;
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
@@ -131,14 +131,14 @@ impl Widget for UsageWidget {
         }
     }
 
-    fn update(&mut self, _cfg: &Config) -> bool {
+    fn update(&mut self, _cfg: &WidgetsConfig) -> bool {
         self.reading = self.source.lock().unwrap_or_else(|e| e.into_inner()).clone();
         true
     }
 
     fn key(&self, _ctx: &Ctx) -> String {
         let used = quota_windows(&self.reading, unix_now()).map(|window| window.map(|window| (window.minutes, window.used)));
-        let minute = if _ctx.cfg.dock_edge.side() && _ctx.preferred_form.unwrap_or(1) > 1 { unix_now() / 60 } else { 0 };
+        let minute = if _ctx.cfg.layout.dock_edge.side() && _ctx.preferred_form.unwrap_or(1) > 1 { unix_now() / 60 } else { 0 };
         format!("{:?}|{used:?}|{minute}", self.page)
     }
 
@@ -146,7 +146,7 @@ impl Widget for UsageWidget {
         let windows = quota_windows(&self.reading, unix_now());
         let labels: [_; PERIODS.len()] = std::array::from_fn(|i| quota_label(i, windows[i]));
         let selected = compact_page(self.page, &windows);
-        if ctx.cfg.dock_edge.side() {
+        if ctx.cfg.layout.dock_edge.side() {
             self.wide = false;
             let value = windows[selected].map_or_else(|| "N/A".into(), |w| percentage(w.used));
             let period = match labels[selected].as_ref() {

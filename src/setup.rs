@@ -274,14 +274,14 @@ impl Setup {
     fn get_bool(&self, key: &str) -> bool {
         let c = &self.cfg;
         match key {
-            "hide_taskbar" => c.hide_taskbar,
-            "status_area" => c.status_area,
-            "auto_hide" => c.auto_hide,
-            "reserve_space" => c.reserve_space,
-            "hover_glide" => c.hover_glide,
-            "window_previews" => c.window_previews,
-            "magic_lamp" => c.magic_lamp,
-            "bounce_on_launch" => c.bounce_on_launch,
+            "hide_taskbar" => c.behavior.hide_taskbar,
+            "status_area" => c.status.status_area,
+            "auto_hide" => c.behavior.auto_hide,
+            "reserve_space" => c.layout.reserve_space,
+            "hover_glide" => c.animation.hover_glide,
+            "window_previews" => c.previews.window_previews,
+            "magic_lamp" => c.animation.magic_lamp,
+            "bounce_on_launch" => c.animation.bounce_on_launch,
             "startup" => self.startup,
             _ => false,
         }
@@ -291,14 +291,14 @@ impl Setup {
         let mut next = self.cfg.clone();
         let c = &mut next;
         match key {
-            "hide_taskbar" => c.hide_taskbar = v,
-            "status_area" => c.status_area = v,
+            "hide_taskbar" => c.behavior.hide_taskbar = v,
+            "status_area" => c.status.status_area = v,
             "auto_hide" => c.set_auto_hide(v),
             "reserve_space" => c.set_reserved(v),
-            "hover_glide" => c.hover_glide = v,
-            "window_previews" => c.window_previews = v,
-            "magic_lamp" => c.magic_lamp = v,
-            "bounce_on_launch" => c.bounce_on_launch = v,
+            "hover_glide" => c.animation.hover_glide = v,
+            "window_previews" => c.previews.window_previews = v,
+            "magic_lamp" => c.animation.magic_lamp = v,
+            "bounce_on_launch" => c.animation.bounce_on_launch = v,
             "startup" => {
                 crate::dock::set_startup(v);
                 // As it is now (unchanged if the last change is still being made).
@@ -312,15 +312,15 @@ impl Setup {
 
     /// The look (background) chosen now, as an index into LOOKS.
     fn look(&self) -> Option<usize> {
-        let id = BACKGROUNDS.iter().find(|b| b.2.eq_ignore_ascii_case(self.cfg.background_color.trim())).map(|b| b.0)?;
+        let id = BACKGROUNDS.iter().find(|b| b.2.eq_ignore_ascii_case(self.cfg.appearance.background_color.trim())).map(|b| b.0)?;
         LOOKS.iter().position(|l| l.0 == id)
     }
 
     fn set_look(&mut self, i: usize) {
         let Some(b) = BACKGROUNDS.iter().find(|b| b.0 == LOOKS[i].0) else { return };
         let mut next = self.cfg.clone();
-        next.background_color = b.2.into();
-        next.background_blur = b.3;
+        next.appearance.background_color = b.2.into();
+        next.appearance.background_blur = b.3;
         self.save_config(next);
     }
 
@@ -412,7 +412,7 @@ impl Setup {
                 Some(Target::Look(i)) => self.set_look(i),
                 Some(Target::Position(pos)) => {
                     let mut next = self.cfg.clone();
-                    next.dock_edge = pos;
+                    next.layout.dock_edge = pos;
                     self.save_config(next);
                 }
                 Some(Target::Mode(i)) => crate::startup::set_mode(crate::startup::MODES[i].0),
@@ -588,7 +588,7 @@ impl Setup {
                                 let x = left + width * i as f32;
                                 let b = rect(x, y, x + width - 8.*s, y + 44.*s);
                                 let target = Target::Position(pos);
-                                let selected = self.cfg.dock_edge == pos;
+                                let selected = self.cfg.layout.dock_edge == pos;
                                 let fill = if selected { pal.accent } else if self.hover == Some(target) { pal.ctl_hover } else { pal.ctl };
                                 p.fill_rr(b, 6.*s, fill, a)?;
                                 p.text_c(name, &f.body, b, if selected { on_accent(self.dark) } else { pal.text }, a)?;

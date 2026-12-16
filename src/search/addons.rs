@@ -1,6 +1,6 @@
 //! Local providers plus keyword shortcuts. JSON never contains executable code.
 use super::Item;
-use crate::config::{self, Config};
+use crate::config::{self, SearchConfig};
 use serde::{Deserialize, Serialize};
 use windows::{
     Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
@@ -59,7 +59,7 @@ impl Shortcut {
         Some(Item::new(&format!("{} · {}", self.name, body.trim()), &url, "Shortcut", ""))
     }
 }
-pub fn create(hwnd: HWND, cfg: &Config) {
+pub fn create(hwnd: HWND, cfg: &SearchConfig) {
     use std::io::Write;
     let entry = Shortcut {
         name: cfg.addon_name.clone(),
@@ -124,13 +124,13 @@ fn work_is_explicit_and_encoded() {
     assert!(work_link("work a&b #1").unwrap().target.ends_with("?q=a%26b%20%231"));
 }
 
-pub(super) fn result(q: &str, cfg: &Config, custom: &[Shortcut]) -> Option<Item> {
-    if cfg.search_calculator {
+pub(super) fn result(q: &str, cfg: &SearchConfig, custom: &[Shortcut]) -> Option<Item> {
+    if cfg.calculator {
         if let Some(n) = calculate(q) {
             return Some(Item::new(&n, &n, "Calculator", ""));
         }
     }
-    if cfg.search_units {
+    if cfg.units {
         if let Some(n) = convert(q) {
             return Some(Item::new(&n, &n, "Conversion", ""));
         }

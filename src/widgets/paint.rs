@@ -163,9 +163,9 @@ pub fn paint(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, f: impl FnO
         d.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
         // The dock rotates the surface. Swap the drawing bounds about its
         // centre so extra rail height adds rows without scaling the artwork.
-        let side = ctx.cfg.dock_edge.side();
+        let side = ctx.cfg.layout.dock_edge.side();
         let shift = if side { (w - ctx.h) / 2. } else { 0. };
-        d.SetTransform(&crate::gfx::upright(ctx.cfg.dock_edge, off.x as f32 + w/2., off.y as f32 + ctx.h/2., 1.));
+        d.SetTransform(&crate::gfx::upright(ctx.cfg.layout.dock_edge, off.x as f32 + w/2., off.y as f32 + ctx.h/2., 1.));
         let p = Paint { d: &d, dwrite: ctx.gfx.dwrite(), ox: off.x as f32 + shift, oy: off.y as f32 - shift,
             s: ctx.s, h: if side { w } else { ctx.h }, r: ctx.radius, ink: if ctx.light { 0.0 } else { 1.0 } };
         let result = f(&p);

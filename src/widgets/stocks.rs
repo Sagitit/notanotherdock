@@ -5,7 +5,7 @@
 
 use super::paint::{Face, measure, paint};
 use super::{Ctx, Drawn, Widget, WidgetId};
-use crate::config::Config;
+use crate::config::WidgetsConfig;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -254,7 +254,7 @@ impl Widget for StocksWidget {
         WidgetId::Stocks
     }
 
-    fn update(&mut self, cfg: &Config) -> bool {
+    fn update(&mut self, cfg: &WidgetsConfig) -> bool {
         start();
         let want = symbols(&cfg.stocks_symbols);
         self.want = want.len();
@@ -288,7 +288,7 @@ impl Widget for StocksWidget {
         } else {
             None
         };
-        if ctx.cfg.dock_edge.side() {
+        if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
             self.shown.clear();
             ROTATE.store(self.quotes.len() > 1, Ordering::Relaxed);

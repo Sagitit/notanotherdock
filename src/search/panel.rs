@@ -179,7 +179,7 @@ pub(super) fn toggle() {
 
         p.restore();
         p.cfg = cfg;
-        p.custom = if p.cfg.search_custom { addons::load() } else { vec![] };
+        p.custom = if p.cfg.search.custom { addons::load() } else { vec![] };
         p.mouse = None;
         p.wheel = 0;
         p.advanced = None;
@@ -187,7 +187,7 @@ pub(super) fn toggle() {
         let _ = p.outgoing.SetOpacity(0.);
         let _ = p.content.SetOffset(crate::gfx::v3(0., 0., 0.));
         p.owner = dock;
-        if !p.cfg.search_floating {
+        if !p.cfg.search.floating {
             REPLACED.set(dock);
         }
         let mut affinity = 0;
@@ -198,7 +198,7 @@ pub(super) fn toggle() {
 
         p.edit = TextEdit::new("");
         p.high = None;
-        p.items = if p.cfg.search_settings { providers::settings() } else { vec![] };
+        p.items = if p.cfg.search.settings { providers::settings() } else { vec![] };
         p.files.clear();
         p.recent.0.clear();
         p.hits.clear();
@@ -213,7 +213,7 @@ pub(super) fn toggle() {
             ..Default::default()
         };
         let _ = GetMonitorInfoW(MonitorFromRect(&from, MONITOR_DEFAULTTONEAREST), &mut mi);
-        let floating = p.cfg.search_floating;
+        let floating = p.cfg.search.floating;
         position(p, from, mi.rcWork, mi.rcMonitor, s);
         if floating {
             p.stage.grow(p.hwnd, &p.gfx.compositor, &p.glass(), true);
@@ -227,7 +227,7 @@ pub(super) fn toggle() {
     };
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
-        if with(|p| p.open && !p.cfg.search_floating) == Some(true) {
+        if with(|p| p.open && !p.cfg.search.floating) == Some(true) {
             // Wake the compositor before starting both halves of the crossfade on the same frame.
             let _ = DwmFlush();
             with(|p| {
@@ -243,7 +243,7 @@ pub(super) fn toggle() {
 }
 fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32) {
     p.s = s;
-    let floating = p.cfg.search_floating;
+    let floating = p.cfg.search.floating;
     let align = if floating { 0. } else { 1. };
     let _ = p.brush.SetVerticalAlignmentRatio(align);
     let _ = p.lower_brush.SetVerticalAlignmentRatio(align);
@@ -262,7 +262,7 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
     p.bar_h = (from.bottom - from.top) as f32 / s;
     let width = if floating { (620. * s).round() as i32 } else { from.right - from.left }.clamp(1, (screen.right - screen.left).max(1));
     p.width = width as f32 / s;
-    let centre = if floating || p.cfg.search_whole_dock {
+    let centre = if floating || p.cfg.search.whole_dock {
         monitor.left + monitor.right
     } else {
         from.left + from.right
@@ -281,7 +281,7 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
     }
     let available = if floating { screen.bottom - bar.bottom } else { bar.top - screen.top };
     let gap = if floating { 0. } else { GAP };
-    p.visible = (((available - 10) as f32 / (ROW * s) - gap / ROW) as usize).clamp(1, p.cfg.search_limit as usize);
+    p.visible = (((available - 10) as f32 / (ROW * s) - gap / ROW) as usize).clamp(1, p.cfg.search.limit as usize);
     let extent = ((p.visible as f32 * ROW + 2. * PAD + gap) * s).ceil() as i32 + 8;
     let room = if floating {
         RECT {
@@ -327,7 +327,7 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
         crate::health::log(&format!("search clipping: {error}"));
     }
     p.stage
-        .place(p.hwnd, if floating { origin } else { bar }, p.cfg.corner_radius * s, bar, room, s);
+        .place(p.hwnd, if floating { origin } else { bar }, p.cfg.layout.corner_radius * s, bar, room, s);
     p.join_layers();
     p.style_results();
     p.resize();
@@ -363,7 +363,7 @@ fn close() {
         }
         if !crate::motion::reduced() && old.bottom - old.top > height {
             // First retract just the results. The field then traces the same path as on entry.
-            let field = if p.cfg.search_floating {
+            let field = if p.cfg.search.floating {
                 RECT {
                     bottom: old.top + height,
                     ..old
@@ -561,7 +561,7 @@ impl DockSearch {
         }
     }
     fn return_to_dock(&mut self) {
-        if self.cfg.search_floating {
+        if self.cfg.search.floating {
             self.stage.grow(self.hwnd, &self.gfx.compositor, &self.glass(), false);
         } else {
             unsafe {
@@ -601,9 +601,9 @@ impl DockSearch {
     fn start_workers(&mut self) {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
-        let cached = self.cfg.search_apps.then(providers::cached).flatten();
-        self.loading = self.cfg.search_apps && cached.is_none();
-        let refresh = self.cfg.search_apps && cached.as_ref().is_none_or(|(_, fresh)| !fresh);
+        let cached = self.cfg.search.apps.then(providers::cached).flatten();
+        self.loading = self.cfg.search.apps && cached.is_none();
+        let refresh = self.cfg.search.apps && cached.as_ref().is_none_or(|(_, fresh)| !fresh);
         if let Some((apps, _)) = cached {
             self.items.extend(apps);
         }
@@ -611,7 +611,7 @@ impl DockSearch {
         let notify = move || unsafe {
             let _ = PostMessageW(HWND(h as _), READY, WPARAM(0), LPARAM(0));
         };
-        if self.cfg.search_app_icons {
+        if self.cfg.search.app_icons {
             let size = icon_size(self.s);
             if self.icon_px != size || refresh {
                 self.icons.clear();
@@ -686,11 +686,11 @@ impl DockSearch {
                 })
             });
         }
-        let work = self.cfg.search_work;
-        let extra = self.cfg.search_sync_folder.clone();
+        let work = self.cfg.search.work;
+        let extra = self.cfg.search.sync_folder.clone();
         let shared = std::sync::Arc::new(std::sync::OnceLock::<Vec<String>>::new());
-        let limit = (self.cfg.search_limit * 2).clamp(8, 30);
-        let (names, contents) = (self.cfg.search_files, self.cfg.search_contents);
+        let limit = (self.cfg.search.limit * 2).clamp(8, 30);
+        let (names, contents) = (self.cfg.search.files, self.cfg.search.contents);
         self.sync_tx = None;
         self.synced.clear();
         self.sync_found = None;
@@ -812,8 +812,8 @@ impl DockSearch {
         self.files.clear();
         let query = self.edit.text();
         self.sync_pending = self.search_synced();
-        let scoped = addons::work_terms(&query, self.cfg.search_work);
-        let old = addons::work_terms(&self.synced_query, self.cfg.search_work);
+        let scoped = addons::work_terms(&query, self.cfg.search.work);
+        let old = addons::work_terms(&self.synced_query, self.cfg.search.work);
         if self.sync_pending && scoped.is_some() == old.is_some() {
             self.synced = providers::name_matches(&self.synced, scoped.unwrap_or(&query), 30);
         } else {
@@ -822,10 +822,10 @@ impl DockSearch {
         self.synced_query = query.clone();
         self.index_failed = false;
         self.pending = self.tx.is_some() && !query.trim().is_empty()
-            && (addons::work_terms(&query, self.cfg.search_work).is_some()
-                || addons::result(&query, &self.cfg, &self.custom).is_none());
+            && (addons::work_terms(&query, self.cfg.search.work).is_some()
+                || addons::result(&query, &self.cfg.search, &self.custom).is_none());
         if self.pending {
-            let (files, exact) = self.recent.lookup(&query, self.cfg.search_work, self.cfg.search_files);
+            let (files, exact) = self.recent.lookup(&query, self.cfg.search.work, self.cfg.search.files);
             self.files = files;
             self.pending = !exact;
         }
@@ -845,7 +845,7 @@ impl DockSearch {
         if self.sync_tx.is_none() { return false; }
         let q = self.edit.text();
         addons::work_terms(&q, true).is_some() ||
-            (q.trim().chars().count() >= 3 && addons::result(&q, &self.cfg, &self.custom).is_none())
+            (q.trim().chars().count() >= 3 && addons::result(&q, &self.cfg.search, &self.custom).is_none())
     }
     fn capacity(&self) -> usize {
         if self.advanced.is_some() { self.visible.min(5) } else { self.visible }
@@ -864,19 +864,19 @@ impl DockSearch {
         let indexed_end = self.items.len();
         self.items.extend(self.synced.iter().cloned());
         let query = self.edit.text();
-        let next = if let Some(terms) = addons::work_terms(&query, self.cfg.search_work) {
+        let next = if let Some(terms) = addons::work_terms(&query, self.cfg.search.work) {
             let mut rows: Vec<Item> = addons::work_link(&query).into_iter().collect();
             if self.partial && let Some(row) = rows.first_mut() {
                 row.name = "Partial local results · Search Microsoft 365 online".into();
             } else if self.sync_found == Some(false) && let Some(row) = rows.first_mut() {
                 row.name = "No synced folder found · Search Microsoft 365 online".into();
             }
-            rows.extend(super::rank(&self.items[count..], terms, self.cfg.search_limit.saturating_sub(1).max(1) as usize));
+            rows.extend(super::rank(&self.items[count..], terms, self.cfg.search.limit.saturating_sub(1).max(1) as usize));
             rows
-        } else if let Some(addon) = addons::result(&query, &self.cfg, &self.custom) {
+        } else if let Some(addon) = addons::result(&query, &self.cfg.search, &self.custom) {
             vec![addon]
         } else {
-            super::rank(&self.items, &query, self.cfg.search_limit as usize)
+            super::rank(&self.items, &query, self.cfg.search.limit as usize)
         };
         // Only navigation changes layers. Typing over a fading list doubles the text.
         let transition = self.direction != 0.;
@@ -909,7 +909,7 @@ impl DockSearch {
         }
         let height = (self.s * (self.bar_h + self.lift() + self.result_height())).round() as i32;
         if height != old.bottom - old.top {
-            let panel = if self.cfg.search_floating {
+            let panel = if self.cfg.search.floating {
                 RECT {
                     bottom: old.top + height,
                     ..old
@@ -926,7 +926,7 @@ impl DockSearch {
             // glass, while the search field stays attached to the bottom.
             let _ = self.lower.SetSize(v2((panel.right - panel.left) as f32, self.bar_h * self.s));
             let _ = self.lower.SetIsVisible(true);
-            let _ = if self.cfg.search_floating {
+            let _ = if self.cfg.search.floating {
                 self.cut.SetTopInset(self.bar_h * self.s)
             } else {
                 self.cut.SetBottomInset(self.bar_h * self.s)
@@ -955,10 +955,10 @@ impl DockSearch {
         let c = &self.gfx.compositor;
         let b = c.CreateSurfaceBrushWithSurface(&self.spare)?;
         b.SetStretch(CompositionStretch::None)?;
-        b.SetVerticalAlignmentRatio(if self.cfg.search_floating { 0. } else { 1. })?;
+        b.SetVerticalAlignmentRatio(if self.cfg.search.floating { 0. } else { 1. })?;
         self.outgoing.SetBrush(&b)?;
         let clip = c.CreateInsetClip()?;
-        if self.cfg.search_floating {
+        if self.cfg.search.floating {
             clip.SetTopInset(self.bar_h * self.s)?
         } else {
             clip.SetBottomInset(self.bar_h * self.s)?
@@ -1017,7 +1017,7 @@ impl DockSearch {
                 mask.SetMask(&self.gfx.rounded_brush(radius, None)?)?;
                 sprite.SetBrush(&mask)
             };
-            let outer = self.cfg.corner_radius.min(self.bar_h * 0.5);
+            let outer = self.cfg.layout.corner_radius.min(self.bar_h * 0.5);
             let radius = ((outer - 6.) * self.s).clamp(0., size.Y.min(size.X) * 0.5);
             self.selection.SetSize(size)?;
             let v = if crate::settings::theme().0 { 255 } else { 0 };
@@ -1063,7 +1063,7 @@ impl DockSearch {
             &self.cfg,
             &self.gfx,
             &self.backdrop,
-            self.cfg.corner_radius.min(self.bar_h * 0.5) * self.s,
+            self.cfg.layout.corner_radius.min(self.bar_h * 0.5) * self.s,
             self.s.round(),
             edge,
         );
@@ -1071,7 +1071,7 @@ impl DockSearch {
 
     /// The gap between the results and the field, while there are results (dock placement).
     fn lift(&self) -> f32 {
-        if self.cfg.search_floating || self.rows() == 0 { 0. } else { GAP }
+        if self.cfg.search.floating || self.rows() == 0 { 0. } else { GAP }
     }
     fn result_height(&self) -> f32 {
         if self.rows() == 0 { 0. } else { self.rows() as f32 * ROW + 2. * PAD }
@@ -1079,7 +1079,7 @@ impl DockSearch {
     fn highlight(&self) -> Result<()> {
         let s = self.s;
         let field = self.bar_h;
-        let floating = self.cfg.search_floating;
+        let floating = self.cfg.search.floating;
         if self.hits.is_empty() {
             self.selection.SetOpacity(0.)?;
         } else {
@@ -1095,7 +1095,7 @@ impl DockSearch {
         let s = self.s;
         let w = self.width;
         let field = self.bar_h;
-        let floating = self.cfg.search_floating;
+        let floating = self.cfg.search.floating;
         // Where the field starts, and where the results end (dock placement: the gap between).
         let results = self.result_height();
         let bar = if floating { 0. } else { results + self.lift() };
@@ -1195,7 +1195,7 @@ impl DockSearch {
                         .icons
                         .get(&item.target)
                         .and_then(Option::as_ref)
-                        .filter(|_| self.cfg.search_app_icons && matches!(item.kind, "App" | "Tool" | "File" | "Folder"));
+                        .filter(|_| self.cfg.search.app_icons && matches!(item.kind, "App" | "Tool" | "File" | "Folder"));
                     if let Some((pixels, iw, ih)) = image {
                         crate::gfx::draw_icon_image(&ctx, pixels, *iw, *ih, (16., y + 10.), 28.)?;
                     } else {
@@ -1210,7 +1210,7 @@ impl DockSearch {
                         "Tool" => "Windows tool",
                         "Setting" => "Windows Settings",
                         "Calculator" | "Conversion" => "Enter to copy",
-                        "Shortcut" if addons::work_terms(&self.edit.text(), self.cfg.search_work).is_some() => "Online search · Opens in your browser",
+                        "Shortcut" if addons::work_terms(&self.edit.text(), self.cfg.search.work).is_some() => "Online search · Opens in your browser",
                         "Shortcut" => "Open in browser",
                         "Action" if item.target == "uninstall" => "Manage in Installed apps",
                         "Action" => self.advanced.as_ref().map_or("", |(app, _)| app.name.as_str()),
@@ -1235,7 +1235,7 @@ impl DockSearch {
                             "No match in scanned folders · Synced search incomplete"
                         } else if self.index_failed {
                             "Windows Search is unavailable"
-                        } else if !(self.cfg.search_apps || self.cfg.search_settings || self.cfg.search_files || self.cfg.search_contents || self.cfg.search_work) {
+                        } else if !(self.cfg.search.apps || self.cfg.search.settings || self.cfg.search.files || self.cfg.search.contents || self.cfg.search.work) {
                             "Choose a search source in Search settings"
                         } else {
                             "No matches"
@@ -1325,18 +1325,18 @@ impl DockSearch {
     fn scrollbar(&self, lp: LPARAM) -> Option<usize> {
         let (x, y) = self.stage.xy(lp);
         if self.hits.len() <= self.capacity() || x / self.s < self.width - 14. { return None; }
-        let top = if self.cfg.search_floating { self.bar_h } else { 0. };
+        let top = if self.cfg.search.floating { self.bar_h } else { 0. };
         let y = y / self.s - top;
         if !(0. ..self.result_height()).contains(&y) { return None; }
         let fraction = ((y - 12.) / (self.result_height() - 24.)).clamp(0., 1.);
-        let position = if self.cfg.search_floating { fraction } else { 1. - fraction };
+        let position = if self.cfg.search.floating { fraction } else { 1. - fraction };
         Some((position * (self.hits.len() - self.capacity()) as f32).round() as usize)
     }
     fn row(&self, lp: LPARAM) -> Option<usize> {
         if self.scrollbar(lp).is_some() { return None; }
         let (_, y) = self.stage.xy(lp);
         row_at(
-            if self.cfg.search_floating {
+            if self.cfg.search.floating {
                 y / self.s - self.bar_h - PAD
             } else {
                 self.result_height() - PAD - y / self.s
@@ -1348,7 +1348,7 @@ impl DockSearch {
     }
     fn scroll_animation(&self, old: usize) -> Result<()> {
         let c = &self.gfx.compositor;
-        let direction = if self.cfg.search_floating { 1. } else { -1. };
+        let direction = if self.cfg.search.floating { 1. } else { -1. };
         let dy = (self.first as f32 - old as f32) * direction * ROW * self.s;
         let a = c.CreateVector3KeyFrameAnimation()?;
         a.InsertKeyFrame(0., crate::gfx::v3(0., dy, 0.))?;
@@ -1389,7 +1389,7 @@ impl DockSearch {
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
         match key {
-            VK_UP | VK_DOWN => return self.step((key == VK_UP) != self.cfg.search_floating),
+            VK_UP | VK_DOWN => return self.step((key == VK_UP) != self.cfg.search.floating),
             VK_LEFT if self.advanced.is_some() => {
                 self.back();
                 return;
@@ -1569,7 +1569,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     let (steps, rest) = crate::widgets::slot::wheel_steps(p.wheel, (wp.0 >> 16) as i16 as i32);
                     p.wheel = rest;
                     for _ in 0..steps.unsigned_abs().min(8) {
-                        p.step((steps < 0) != p.cfg.search_floating);
+                        p.step((steps < 0) != p.cfg.search.floating);
                     }
                 });
             }
@@ -1634,7 +1634,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     }
                     let (x, y) = p.stage.xy(lp);
                     if x / p.s > p.width - 52.
-                        && (if p.cfg.search_floating {
+                        && (if p.cfg.search.floating {
                             y / p.s < p.bar_h
                         } else {
                             y / p.s >= p.result_height() + p.lift()
@@ -1667,7 +1667,7 @@ fn hidden_panel() {
         let engine = Engine::new().unwrap();
         let mut p = create(&engine).unwrap();
         p.open = true;
-        p.cfg.search_limit = 2;
+        p.cfg.search.limit = 2;
         p.items = providers::settings();
         let bar = RECT {
             left: 200,
@@ -1733,7 +1733,7 @@ fn hidden_panel() {
         p.insert("=3*(4+5)");
         assert_eq!(p.hits[0].target, "27");
         p.edit.select_all();
-        p.cfg.search_work = true;
+        p.cfg.search.work = true;
         p.insert("work budget");
         assert_eq!(p.hits[0].kind, "Shortcut");
         p.files = vec![Item::new("Budget", "C:/Sync/Budget", "File", "")];
@@ -1761,7 +1761,7 @@ fn hidden_panel() {
         for _ in 0..7 { p.step(true); }
         assert_eq!((p.first, p.selected), (3, 7));
         for floating in [true,false] {
-            p.cfg.search_floating = floating;
+            p.cfg.search.floating = floating;
             for first in [0,1,3] {
                 p.first=first;
                 p.paint().unwrap();
@@ -1777,7 +1777,7 @@ fn hidden_panel() {
         let image = crate::apps::load_icon(&path, 40);
         p.icons.insert(path, image);
         p.paint().unwrap();
-        p.cfg.search_app_icons = false;
+        p.cfg.search.app_icons = false;
         p.paint().unwrap();
         p.edit.select_all();
         p.key(VK_DELETE);
@@ -1793,15 +1793,15 @@ fn hidden_panel() {
             right: 930,
             bottom: 1050,
         };
-        assert!(!p.cfg.search_floating && !p.cfg.search_whole_dock);
+        assert!(!p.cfg.search.floating && !p.cfg.search.whole_dock);
         position(&mut p, source, screen, screen, 1.);
         assert_eq!(p.stage.panel(), source);
-        p.cfg.search_whole_dock = true;
+        p.cfg.search.whole_dock = true;
         position(&mut p, source, screen, screen, 1.);
         let whole = p.stage.panel();
         assert_eq!((whole.left, whole.right, whole.top, whole.bottom), (735, 1185, 980, 1050));
-        p.cfg.search_floating = true;
-        p.cfg.search_whole_dock = false;
+        p.cfg.search.floating = true;
+        p.cfg.search.whole_dock = false;
         position(&mut p, source, screen, screen, 1.);
         let floating = p.stage.panel();
         assert_eq!((floating.left, floating.top, floating.right, floating.bottom), (650, 360, 1270, 420));
@@ -1824,10 +1824,10 @@ fn hidden_panel() {
         std::fs::create_dir(&library).unwrap();
         let fixture = library.join("NadFixtureBudget.xlsx");
         std::fs::write(&fixture, []).unwrap();
-        p.cfg.search_sync_folder = sync.to_string_lossy().into_owned();
-        p.cfg.search_work = true;
-        p.cfg.search_files = false;
-        p.cfg.search_contents = false;
+        p.cfg.search.sync_folder = sync.to_string_lossy().into_owned();
+        p.cfg.search.work = true;
+        p.cfg.search.files = false;
+        p.cfg.search.contents = false;
         p.start_workers();
         for q in ["NadFixtureBudget", "work NadFixtureBudget", "onedrive NadFixtureBudget", "sharepoint NadFixtureBudget"] {
             p.edit.select_all();
@@ -1848,12 +1848,12 @@ fn hidden_panel() {
         std::fs::remove_file(fixture).unwrap();
         std::fs::remove_dir(library).unwrap();
         std::fs::remove_dir(sync).unwrap();
-        p.cfg.search_work = false;
-        p.cfg.search_sync_folder.clear();
-        p.cfg.search_files = true;
-        p.cfg.search_contents = true;
-        p.cfg.search_apps = false;
-        p.cfg.search_limit = 5;
+        p.cfg.search.work = false;
+        p.cfg.search.sync_folder.clear();
+        p.cfg.search.files = true;
+        p.cfg.search.contents = true;
+        p.cfg.search.apps = false;
+        p.cfg.search.limit = 5;
         // The synthetic Steam row above must not satisfy the Windows index test.
         p.recent.0.clear();
         p.start_workers();

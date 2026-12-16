@@ -492,10 +492,10 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 },
                 TIMER_CONFIG => {
                     let (cfg, text) = config::Config::load();
-                    snapshot::memory_only(cfg.memory_only_previews);
-                    media::keep_paused(cfg.now_playing_paused);
-                    search::configure(hwnd, &cfg.search_shortcut);
-                    if cfg.status_area {
+                    snapshot::memory_only(cfg.previews.memory_only_previews);
+                    media::keep_paused(cfg.widgets.now_playing_paused);
+                    search::configure(hwnd, &cfg.search.shortcut);
+                    if cfg.status.status_area {
                         tray::start(hwnd, WM_APP_TRAY);
                     } else {
                         tray::stop();
@@ -503,7 +503,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     for_each_dock(|d| d.apply_config(&cfg, &text));
                     sync_configured_docks(&cfg);
                     // Not while it stands in for a dock that doesn't work (see `keep_a_dock`).
-                    let hide = cfg.hide_taskbar && !TASKBAR_LENT.load(Ordering::Relaxed);
+                    let hide = cfg.behavior.hide_taskbar && !TASKBAR_LENT.load(Ordering::Relaxed);
                     if hide != taskbar::is_hidden() { taskbar::apply(hide); }
                     settings::config_changed();
                     setup::config_changed();
@@ -886,7 +886,7 @@ pub fn sample_diagnostic_capabilities() {
 fn settle_taskbar() {
     if TASKBAR_LENT.swap(false, Ordering::Relaxed) {
         health::log("dock working again");
-        if config::Config::load().0.hide_taskbar {
+        if config::Config::load().0.behavior.hide_taskbar {
             taskbar::apply(true);
         }
     }
@@ -1161,7 +1161,7 @@ fn main() {
         CONTROLLER_HWND.store(ctl.0 as isize, Ordering::Relaxed);
         diagnostics::monitor(ctl);
         let cfg = config::Config::load().0;
-        media::keep_paused(cfg.now_playing_paused);
+        media::keep_paused(cfg.widgets.now_playing_paused);
         media::start(ctl);
 
         let engine = gfx::Engine::new().unwrap_or_else(|e| {
@@ -1170,25 +1170,25 @@ fn main() {
             fatal(&format!("Graphics setup failed.\n\n{e}"))
         });
         minanim::prepare(&engine);
-        snapshot::memory_only(cfg.memory_only_previews);
+        snapshot::memory_only(cfg.previews.memory_only_previews);
         minanim::set_enabled(cfg.lamp());
-        minanim::set_genie(cfg.lamp_style.trim().eq_ignore_ascii_case("genie"));
+        minanim::set_genie(cfg.animation.lamp_style.trim().eq_ignore_ascii_case("genie"));
         ENGINE.with(|e| *e.borrow_mut() = Some(engine));
-        if cfg.hide_taskbar {
+        if cfg.behavior.hide_taskbar {
             taskbar::apply(true);
         } else {
             taskbar::ensure_visible();
         }
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
         SetTimer(ctl, TIMER_OLED, 500, None);
-        if cfg.status_area {
+        if cfg.status.status_area {
             // Show the tray icons in the dock: apps now tell the dock about them too.
             tray::start(ctl, WM_APP_TRAY);
         }
         // The apps' jump lists, read ahead in the background for the dock's menus.
         jumplist::warm();
         search::warm(); // Shared by search and shell jump-list identity resolution.
-        search::configure(ctl, &cfg.search_shortcut);
+        search::configure(ctl, &cfg.search.shortcut);
         // Not Another Dock's own tray icon: click it for Settings.
         trayicon::add(ctl, WM_APP_OWN_TRAY);
         if !config::config_dir().join("tray-icon-placed").exists() {

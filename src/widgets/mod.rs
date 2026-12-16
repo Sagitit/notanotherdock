@@ -17,7 +17,7 @@ mod usage_data;
 mod usage_source;
 pub mod weather;
 
-use crate::config::Config;
+use crate::config::{Config, WidgetsConfig};
 use crate::gfx::Gfx;
 use windows::UI::Composition::{CompositionDrawingSurface, Compositor, SpriteVisual};
 use windows::core::Result;
@@ -67,7 +67,7 @@ pub struct Drawn {
 pub trait Widget {
     fn id(&self) -> WidgetId;
     /// Reads what it shows (from data gathered elsewhere). False: it shouldn't show now.
-    fn update(&mut self, cfg: &Config) -> bool;
+    fn update(&mut self, cfg: &WidgetsConfig) -> bool;
     /// Text that changes when its picture would.
     fn key(&self, ctx: &Ctx) -> String;
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn>;
@@ -247,27 +247,27 @@ pub enum Strip {
 /// Switches a widget on or off (its setting).
 pub fn set_enabled(cfg: &mut Config, id: WidgetId, on: bool) {
     match id {
-        WidgetId::Music => cfg.now_playing = on,
-        WidgetId::Weather => cfg.weather = on,
-        WidgetId::Resources => cfg.resources = on,
-        WidgetId::Stocks => cfg.stocks = on,
-        WidgetId::Battery => cfg.battery_hub = on,
-        WidgetId::Steam => cfg.steam_downloads = on,
-        WidgetId::CodexUsage => cfg.codex_usage = on,
-        WidgetId::ClaudeUsage => cfg.claude_usage = on,
+        WidgetId::Music => cfg.widgets.now_playing = on,
+        WidgetId::Weather => cfg.widgets.weather = on,
+        WidgetId::Resources => cfg.widgets.resources = on,
+        WidgetId::Stocks => cfg.widgets.stocks = on,
+        WidgetId::Battery => cfg.widgets.battery_hub = on,
+        WidgetId::Steam => cfg.widgets.steam_downloads = on,
+        WidgetId::CodexUsage => cfg.widgets.codex_usage = on,
+        WidgetId::ClaudeUsage => cfg.widgets.claude_usage = on,
     }
 }
 
 pub fn enabled(cfg: &Config, id: WidgetId) -> bool {
     match id {
-        WidgetId::Music => cfg.now_playing,
-        WidgetId::Weather => cfg.weather,
-        WidgetId::Resources => cfg.resources,
-        WidgetId::Stocks => cfg.stocks,
-        WidgetId::Battery => cfg.battery_hub,
-        WidgetId::Steam => cfg.steam_downloads,
-        WidgetId::CodexUsage => cfg.codex_usage,
-        WidgetId::ClaudeUsage => cfg.claude_usage,
+        WidgetId::Music => cfg.widgets.now_playing,
+        WidgetId::Weather => cfg.widgets.weather,
+        WidgetId::Resources => cfg.widgets.resources,
+        WidgetId::Stocks => cfg.widgets.stocks,
+        WidgetId::Battery => cfg.widgets.battery_hub,
+        WidgetId::Steam => cfg.widgets.steam_downloads,
+        WidgetId::CodexUsage => cfg.widgets.codex_usage,
+        WidgetId::ClaudeUsage => cfg.widgets.claude_usage,
     }
 }
 
@@ -324,36 +324,36 @@ pub fn options(id: WidgetId) -> &'static [Opt] {
 /// An on/off setting a widget's menu shows, by its name in config.json.
 pub fn flag(cfg: &Config, key: &str) -> Option<bool> {
     Some(match key {
-        "now_playing_art" => cfg.now_playing_art,
-        "now_playing_app_icon" => cfg.now_playing_app_icon,
-        "now_playing_controls" => cfg.now_playing_controls,
-        "now_playing_volume" => cfg.now_playing_volume,
-        "now_playing_bar" => cfg.now_playing_bar,
-        "now_playing_paused" => cfg.now_playing_paused,
-        "weather_fahrenheit" => cfg.weather_fahrenheit,
-        "resources_cpu" => cfg.resources_cpu,
-        "resources_memory" => cfg.resources_memory,
-        "resources_gpu" => cfg.resources_gpu,
-        "resources_network" => cfg.resources_network,
-        "downloads_browsers" => cfg.downloads_browsers,
+        "now_playing_art" => cfg.widgets.now_playing_art,
+        "now_playing_app_icon" => cfg.widgets.now_playing_app_icon,
+        "now_playing_controls" => cfg.widgets.now_playing_controls,
+        "now_playing_volume" => cfg.widgets.now_playing_volume,
+        "now_playing_bar" => cfg.widgets.now_playing_bar,
+        "now_playing_paused" => cfg.widgets.now_playing_paused,
+        "weather_fahrenheit" => cfg.widgets.weather_fahrenheit,
+        "resources_cpu" => cfg.widgets.resources_cpu,
+        "resources_memory" => cfg.widgets.resources_memory,
+        "resources_gpu" => cfg.widgets.resources_gpu,
+        "resources_network" => cfg.widgets.resources_network,
+        "downloads_browsers" => cfg.widgets.downloads_browsers,
         _ => return None,
     })
 }
 
 pub fn set_flag(cfg: &mut Config, key: &str, v: bool) {
     match key {
-        "now_playing_art" => cfg.now_playing_art = v,
-        "now_playing_app_icon" => cfg.now_playing_app_icon = v,
-        "now_playing_controls" => cfg.now_playing_controls = v,
-        "now_playing_volume" => cfg.now_playing_volume = v,
-        "now_playing_bar" => cfg.now_playing_bar = v,
-        "now_playing_paused" => cfg.now_playing_paused = v,
-        "weather_fahrenheit" => cfg.weather_fahrenheit = v,
-        "resources_cpu" => cfg.resources_cpu = v,
-        "resources_memory" => cfg.resources_memory = v,
-        "resources_gpu" => cfg.resources_gpu = v,
-        "resources_network" => cfg.resources_network = v,
-        "downloads_browsers" => cfg.downloads_browsers = v,
+        "now_playing_art" => cfg.widgets.now_playing_art = v,
+        "now_playing_app_icon" => cfg.widgets.now_playing_app_icon = v,
+        "now_playing_controls" => cfg.widgets.now_playing_controls = v,
+        "now_playing_volume" => cfg.widgets.now_playing_volume = v,
+        "now_playing_bar" => cfg.widgets.now_playing_bar = v,
+        "now_playing_paused" => cfg.widgets.now_playing_paused = v,
+        "weather_fahrenheit" => cfg.widgets.weather_fahrenheit = v,
+        "resources_cpu" => cfg.widgets.resources_cpu = v,
+        "resources_memory" => cfg.widgets.resources_memory = v,
+        "resources_gpu" => cfg.widgets.resources_gpu = v,
+        "resources_network" => cfg.widgets.resources_network = v,
+        "downloads_browsers" => cfg.widgets.downloads_browsers = v,
         _ => {}
     }
 }
@@ -361,16 +361,16 @@ pub fn set_flag(cfg: &mut Config, key: &str, v: bool) {
 /// A typed-in setting a widget's menu shows.
 pub fn text(cfg: &Config, key: &str) -> Option<String> {
     match key {
-        "weather_city" => Some(cfg.weather_city.clone()),
-        "stocks_symbols" => Some(cfg.stocks_symbols.clone()),
+        "weather_city" => Some(cfg.widgets.weather_city.clone()),
+        "stocks_symbols" => Some(cfg.widgets.stocks_symbols.clone()),
         _ => None,
     }
 }
 
 pub fn set_text(cfg: &mut Config, key: &str, v: &str) {
     match key {
-        "weather_city" => cfg.weather_city = v.trim().to_string(),
-        "stocks_symbols" => cfg.stocks_symbols = v.trim().to_string(),
+        "weather_city" => cfg.widgets.weather_city = v.trim().to_string(),
+        "stocks_symbols" => cfg.widgets.stocks_symbols = v.trim().to_string(),
         _ => {}
     }
 }
@@ -379,7 +379,7 @@ pub fn set_text(cfg: &mut Config, key: &str, v: &str) {
 /// know and repeats; a widget switched on but not placed yet goes at the end of the left side.
 pub fn order(cfg: &Config) -> Vec<(Strip, WidgetId)> {
     let mut out: Vec<(Strip, WidgetId)> = Vec::new();
-    for entry in &cfg.widget_order {
+    for entry in &cfg.widgets.widget_order {
         let (side, name) = entry.split_once(':').unwrap_or(("left", entry.as_str()));
         let strip = if side.trim().eq_ignore_ascii_case("right") { Strip::Right } else { Strip::Left };
         let Some(id) = WidgetId::from_key(name) else { continue };
@@ -529,11 +529,11 @@ mod tests {
     #[test]
     fn order_entries_round_trip() {
         let mut c = Config::default();
-        c.weather = true;
-        c.stocks = true;
+        c.widgets.weather = true;
+        c.widgets.stocks = true;
         let want = vec![(Strip::Right, WidgetId::Weather), (Strip::Left, WidgetId::Music), (Strip::Right, WidgetId::Stocks)];
-        c.widget_order = order_entries(&want);
-        assert_eq!(c.widget_order[0], "right:weather");
+        c.widgets.widget_order = order_entries(&want);
+        assert_eq!(c.widgets.widget_order[0], "right:weather");
         assert_eq!(order(&c), want);
     }
 
@@ -545,15 +545,15 @@ mod tests {
     #[test]
     fn order_skips_unknown_and_duplicates() {
         let mut c = Config::default();
-        c.weather = true;
-        c.widget_order = vec!["left:music".into(), "right:bogus".into(), "right:weather".into(), "left:weather".into()];
+        c.widgets.weather = true;
+        c.widgets.widget_order = vec!["left:music".into(), "right:bogus".into(), "right:weather".into(), "left:weather".into()];
         assert_eq!(order(&c), vec![(Strip::Left, WidgetId::Music), (Strip::Right, WidgetId::Weather)]);
     }
 
     #[test]
     fn order_appends_newly_enabled_left() {
         let mut c = Config::default();
-        c.stocks = true;
+        c.widgets.stocks = true;
         assert_eq!(order(&c), vec![(Strip::Left, WidgetId::Music), (Strip::Left, WidgetId::Stocks)]);
     }
 
@@ -599,7 +599,7 @@ mod tests {
     #[test]
     fn order_drops_disabled() {
         let mut c = Config::default();
-        c.now_playing = false;
+        c.widgets.now_playing = false;
         assert!(order(&c).is_empty());
     }
 

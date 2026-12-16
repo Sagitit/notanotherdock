@@ -3,7 +3,7 @@
 
 use super::paint::{Face, measure, paint};
 use super::{Ctx, Drawn, Widget, WidgetId};
-use crate::config::Config;
+use crate::config::WidgetsConfig;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -283,7 +283,7 @@ impl Widget for ResourcesWidget {
         WidgetId::Resources
     }
 
-    fn update(&mut self, cfg: &Config) -> bool {
+    fn update(&mut self, cfg: &WidgetsConfig) -> bool {
         self.shown = Shown { cpu: cfg.resources_cpu, memory: cfg.resources_memory, gpu: cfg.resources_gpu, network: cfg.resources_network };
         start();
         self.usage = USAGE.lock().ok().and_then(|u| u.clone());
@@ -318,7 +318,7 @@ impl Widget for ResourcesWidget {
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
         let s = ctx.s;
         let (pad, gap, icon_w, size) = (14.0 * s, 16.0 * s, 18.0 * s, 13.0 * s);
-        if ctx.cfg.dock_edge.side() {
+        if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
             self.scrolls = self.items.len() > 1;
             self.first %= self.items.len().max(1);

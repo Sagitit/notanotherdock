@@ -16,201 +16,31 @@ impl Edge {
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(default)]
+mod groups;
+pub use groups::*;
+
+/// Group settings in memory while keeping the original flat config.json keys.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Config {
-    /// Icon size at rest, in pixels (at 100% display scaling).
-    pub icon_size: f32,
-    /// How big the icon under the mouse grows (1.0 = no magnification).
-    pub magnification: f32,
-    /// How many neighbouring icons are affected by magnification.
-    pub magnify_range: f32,
-    /// Space between icons.
-    pub spacing: f32,
-    /// Space between the apps, widgets, and clock and tray pills, at 100% scaling.
-    pub pill_spacing: f32,
-    /// Space between icons and the edge of the dock background.
-    pub padding: f32,
-    /// Roundness of the dock background corners.
-    pub corner_radius: f32,
-    /// Gap between the dock and the bottom of the screen (or taskbar).
-    pub bottom_margin: f32,
-    pub dock_edge: Edge,
-    pub reserve_space: bool,
-    pub hover_glide: bool,
-    /// Blur whatever is behind the dock (frosted glass look).
-    pub background_blur: bool,
-    /// Draw the blur with Not Another Dock's own copy of the screen instead of Windows' blur, which
-    /// can flicker to see-through on some graphics cards. Hides the dock from screenshots.
-    pub steady_blur: bool,
-    /// With steady blur or liquid glass: copy the screen just above the dock instead of behind
-    /// it, so the dock needn't hide and shows in screenshots and recordings.
-    pub show_in_recordings: bool,
-    /// Dock background colour as #RRGGBBAA (AA = opacity, 00 to FF).
-    pub background_color: String,
-    /// Thin outline around the dock, #RRGGBBAA.
-    pub border_color: String,
-    /// Colour of the "app is running" dot, #RRGGBBAA.
-    pub indicator_color: String,
-    /// How running apps are marked: "dot" (default), "line" (a short bar) or "none".
-    pub indicator_style: String,
-    /// Show the app name above the icon under the mouse.
-    pub show_labels: bool,
-    pub show_widget_labels: bool,
-    pub show_status_labels: bool,
-    pub app_label_delay_ms: u32,
-    pub widget_label_delay_ms: u32,
-    /// How long the dock's own icon animations take, in milliseconds (lower = snappier).
-    pub animation_ms: u32,
-    /// Speed of every animation, in % (200 = twice as fast). Scales the ones below too.
-    pub anim_speed: f32,
-    /// Speed of pop-ups (Quick Settings, calendar, menus) opening and closing, in %.
-    pub popup_speed: f32,
-    /// Speed of the magic-lamp minimize, in %.
-    pub lamp_speed: f32,
-    /// Speed of window previews, in %.
-    pub preview_speed: f32,
-    /// Short fades instead of big moves: pop-ups fade in place, no magic lamp, no bouncing.
-    pub reduce_motion: bool,
-    /// Bounce the icon when an app is launching.
-    pub bounce_on_launch: bool,
-    /// Also show open apps that are not pinned (after a divider).
-    pub show_running_apps: bool,
-    /// Hide the dock while a full-screen app (game, video) is in front.
-    pub hide_in_fullscreen: bool,
-    /// Slide the dock off-screen when the mouse isn't on it; push the mouse to the
-    /// bottom edge of the screen to bring it back.
-    pub auto_hide: bool,
-    pub search_shortcut: String,
-    pub search_limit: u32,
-    pub search_calculator: bool,
-    pub search_units: bool,
-    pub search_custom: bool,
-    pub addon_name: String,
-    pub addon_keyword: String,
-    pub addon_url: String,
-    pub search_apps: bool,
-    pub search_app_icons: bool,
-    pub search_whole_dock: bool,
-    pub search_floating: bool,
-    pub search_settings: bool,
-    pub search_files: bool,
-    pub search_contents: bool,
-    pub search_work: bool,
+    #[serde(flatten)]
+    pub layout: LayoutConfig,
+    #[serde(flatten)]
+    pub appearance: AppearanceConfig,
+    #[serde(flatten)]
+    pub labels: LabelsConfig,
+    #[serde(flatten)]
+    pub animation: AnimationConfig,
+    #[serde(flatten)]
+    pub behavior: BehaviorConfig,
+    #[serde(flatten)]
+    pub search: SearchConfig,
+    #[serde(flatten)]
+    pub previews: PreviewsConfig,
+    #[serde(flatten)]
+    pub status: StatusConfig,
+    #[serde(flatten)]
+    pub widgets: WidgetsConfig,
     #[serde(default)]
-    pub search_sync_folder: String,
-    /// How long the dock waits after the mouse leaves before hiding, in milliseconds.
-    pub auto_hide_delay_ms: u32,
-    /// With auto_hide on: only hide when a window is in the dock's way (overlaps it).
-    /// When nothing covers the dock, it stays visible.
-    pub smart_hide: bool,
-    /// Give every app icon the same outline: "squircle", "rounded", "square", "circle",
-    /// "hexagon", "teardrop", "leaf" or "original".
-    pub icon_shape: String,
-    /// How icon tiles are drawn: "flat", "glass", "glass-color", "soft", "clay", "mono",
-    /// "material" or "freeform".
-    pub icon_style: String,
-    /// Whose colour the "mono" and "material" icons take: "auto" (plain for mono, the Windows
-    /// accent for Material You), "plain", "accent" or "app" (each app's own colour).
-    pub icon_tint: String,
-    /// Hide the Windows taskbar completely while Not Another Dock runs (it comes back when you quit).
-    pub hide_taskbar: bool,
-    /// Rest the mouse on an open app to see a live preview of each of its windows.
-    pub window_previews: bool,
-    pub memory_only_previews: bool,
-    /// "End task" in an open app's right-click menu: ends the app straight away, as the taskbar's does.
-    pub end_task: bool,
-    /// Magic-lamp effect: minimizing windows funnel into their dock icon and pour back out on restore.
-    pub magic_lamp: bool,
-    /// How the magic lamp looks: "scale" (the window shrinks straight into its icon) or "genie"
-    /// (it bends into a funnel and pours in).
-    pub lamp_style: String,
-    /// OLED care: the dock drifts a few pixels now and then and dims while you're away, so its
-    /// still picture doesn't burn into an OLED screen.
-    pub oled_care: bool,
-    /// Download new versions in the background and switch to them when the PC is idle.
-    pub auto_update: bool,
-    /// Clock, date, tray icons and network/sound/battery at the dock's right end.
-    pub status_area: bool,
-    /// Show seconds in the clock.
-    pub clock_seconds: bool,
-    pub native_tray_menus: bool,
-    /// What's playing (any music or video app) on its own glass left of the apps, with the album
-    /// art and play/pause, next and previous buttons.
-    pub now_playing: bool,
-    pub now_playing_art: bool,
-    pub now_playing_controls: bool,
-    /// A thin bar under the song showing how far through it is.
-    pub now_playing_bar: bool,
-    pub now_playing_volume: bool,
-    /// Keep showing it while paused (off: only while something plays).
-    pub now_playing_paused: bool,
-    /// The playing app's logo on the corner of the album art.
-    pub now_playing_app_icon: bool,
-    /// Where the widgets sit: "left:music", "right:weather"… (left or right of the apps).
-    pub widget_order: Vec<String>,
-    /// Detail level or item count selected by dragging a widget edge.
-    pub widget_forms: std::collections::HashMap<String, u8>,
-    /// Independent of bottom widths. Both vertical edges share a detail level.
-    #[serde(default)]
-    pub side_widget_forms: std::collections::HashMap<String, u8>,
-    /// Widths the widgets were sized to (100%-scale pixels); a widget not listed fits its content.
-    pub widget_widths: std::collections::HashMap<String, f32>,
-    /// Weather widget: on, the city, and °F instead of °C.
-    pub weather: bool,
-    pub weather_city: String,
-    pub weather_fahrenheit: bool,
-    /// Resources widget: on, and what it shows.
-    pub resources: bool,
-    pub resources_cpu: bool,
-    pub resources_memory: bool,
-    pub resources_gpu: bool,
-    pub resources_network: bool,
-    /// Stocks widget: on, and the symbols it follows ("AAPL, MSFT").
-    pub stocks: bool,
-    pub stocks_symbols: String,
-    /// BatteryHub widget (wireless devices' batteries) and Steam downloads widget.
-    pub battery_hub: bool,
-    /// The BatteryHub widget also shows devices you hid in BatteryHub (say, to keep them out of
-    /// its taskbar widget).
-    pub battery_hub_hidden: bool,
-    pub steam_downloads: bool,
-    /// The downloads widget also shows browser downloads (from the Downloads folder).
-    pub downloads_browsers: bool,
-    /// Quota widgets for Codex CLI and Claude Code (off until enabled).
-    pub codex_usage: bool,
-    pub claude_usage: bool,
-    /// How long the mouse rests on the clock or a tray icon before its label shows, in ms.
-    pub tip_delay_ms: u32,
-    /// Icons drawn for "light" or "dark", or "auto" (whatever Windows uses).
-    pub icon_theme: String,
-    /// What Quick Settings shows: brightness sliders (for every display, or only the one it
-    /// opens on), the volume and microphone sliders, the buttons for choosing the speakers and
-    /// microphone, and the battery.
-    pub qs_brightness: bool,
-    pub qs_brightness_all: bool,
-    pub qs_volume: bool,
-    pub qs_mic: bool,
-    pub qs_devices: bool,
-    pub qs_battery: bool,
-    /// Window titles over the previews: size in points, and bold.
-    pub preview_title_size: f32,
-    pub preview_title_bold: bool,
-    /// Liquid glass: blur (px), colour boost (1 = as is), how far its edges bend (px), rim
-    /// brightness and darkness (both 0-100 %).
-    pub liquid_blur: f32,
-    pub liquid_vivid: f32,
-    pub liquid_bend: f32,
-    pub liquid_rim: f32,
-    pub liquid_dark: f32,
-    /// Which display(s) get a dock: "main", "all", or a display number ("1" = leftmost).
-    pub display: String,
-    /// With docks on several displays: each dock only shows apps whose windows are on its display.
-    pub only_this_display_apps: bool,
-    /// Drag a file, shortcut or app from Explorer, the desktop or Start onto the dock to pin it.
-    pub drag_to_pin: bool,
-    /// A Recycle Bin at the end of the dock: click to open it, drop files on it to recycle them.
-    pub recycle_bin: bool,
     /// Your pinned apps, in order.
     pub pinned: Vec<PinnedApp>,
 }
@@ -263,132 +93,12 @@ fn an_existing_single_icon_folder_loads_as_a_regular_pin() {
 #[test]
 fn pill_spacing_preserves_the_default_for_existing_configurations() {
     let legacy: Config = serde_json::from_str(r#"{"spacing":18.0}"#).unwrap();
-    assert_eq!(legacy.spacing, 18.0);
-    assert_eq!(legacy.pill_spacing, 10.0);
+    assert_eq!(legacy.layout.spacing, 18.0);
+    assert_eq!(legacy.layout.pill_spacing, 10.0);
 
     let updated: Config = serde_json::from_str(r#"{"spacing":18.0,"pill_spacing":24.0}"#).unwrap();
-    assert_eq!(updated.spacing, 18.0);
+    assert_eq!(updated.layout.spacing, 18.0);
     assert_eq!(serde_json::to_value(updated).unwrap()["pill_spacing"], 24.0);
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Config {
-            icon_size: 52.0,
-            magnification: 1.75,
-            magnify_range: 2.5,
-            spacing: 8.0,
-            pill_spacing: 10.0,
-            padding: 9.0,
-            corner_radius: 20.0,
-            dock_edge: Edge::Bottom,
-            reserve_space: false,
-            hover_glide: true,
-            bottom_margin: 8.0,
-            background_blur: true,
-            steady_blur: true,
-            show_in_recordings: false,
-            background_color: "#1C1C1E66".into(),
-            border_color: "#FFFFFF00".into(),
-            indicator_color: "#FFFFFFE0".into(),
-            indicator_style: "dot".into(),
-            show_labels: true,
-            show_widget_labels: true,
-            show_status_labels: true,
-            app_label_delay_ms: 0,
-            widget_label_delay_ms: 500,
-            animation_ms: 140,
-            anim_speed: 100.0,
-            popup_speed: 100.0,
-            lamp_speed: 100.0,
-            preview_speed: 100.0,
-            reduce_motion: false,
-            bounce_on_launch: true,
-            show_running_apps: true,
-            hide_in_fullscreen: true,
-            auto_hide: false,
-            search_shortcut: "off".into(),
-            search_limit: 6,
-            search_calculator: true,
-            search_units: true,
-            search_custom: true,
-            addon_name: String::new(),
-            addon_keyword: String::new(),
-            addon_url: String::new(),
-            search_apps: true,
-            search_app_icons: true,
-            search_whole_dock: false,
-            search_floating: false,
-            search_settings: true,
-            search_files: true,
-            search_contents: true,
-            search_work: false,
-            search_sync_folder: String::new(),
-            auto_hide_delay_ms: 400,
-            smart_hide: true,
-            icon_shape: "squircle".into(),
-            icon_style: "flat".into(),
-            icon_tint: "auto".into(),
-            hide_taskbar: false,
-            window_previews: true,
-            memory_only_previews: false,
-            end_task: true,
-            magic_lamp: true,
-            lamp_style: "scale".into(),
-            oled_care: false,
-            auto_update: true,
-            status_area: true,
-            clock_seconds: false,
-            native_tray_menus: false,
-            now_playing: true,
-            now_playing_art: true,
-            now_playing_controls: true,
-            now_playing_bar: true,
-            now_playing_volume: true,
-            now_playing_paused: true,
-            now_playing_app_icon: true,
-            widget_order: vec!["left:music".into()],
-            widget_forms: Default::default(),
-            side_widget_forms: Default::default(),
-            widget_widths: Default::default(),
-            weather: false,
-            weather_city: String::new(),
-            weather_fahrenheit: false,
-            resources: false,
-            resources_cpu: true,
-            resources_memory: true,
-            resources_gpu: false,
-            resources_network: false,
-            stocks: false,
-            stocks_symbols: "AAPL, MSFT".into(),
-            battery_hub: false,
-            battery_hub_hidden: true,
-            steam_downloads: false,
-            downloads_browsers: true,
-            codex_usage: false,
-            claude_usage: false,
-            tip_delay_ms: 500,
-            icon_theme: "auto".into(),
-            qs_brightness: true,
-            qs_brightness_all: true,
-            qs_volume: true,
-            qs_mic: true,
-            qs_devices: true,
-            qs_battery: true,
-            preview_title_size: 14.0,
-            preview_title_bold: true,
-            liquid_blur: 1.6,
-            liquid_vivid: 1.45,
-            liquid_bend: 12.0,
-            liquid_rim: 43.0,
-            liquid_dark: 12.0,
-            display: "main".into(),
-            only_this_display_apps: false,
-            drag_to_pin: true,
-            recycle_bin: false,
-            pinned: Vec::new(),
-        }
-    }
 }
 
 pub fn config_dir() -> PathBuf {
@@ -406,17 +116,21 @@ pub fn config_path() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    fn with_icon_size(icon_size: f32) -> Config {
+        Config { layout: LayoutConfig { icon_size, ..Default::default() }, ..Default::default() }
+    }
+
     use super::*;
 
     #[test]
     fn search_defaults_keep_start_and_bound_result_counts() {
         let mut c: Config = serde_json::from_str("{}").unwrap();
-        assert_eq!(c.search_shortcut, "off");
-        assert_eq!(c.search_limit, 6);
-        c.search_limit = 0;
-        assert_eq!(c.clone().sanitized().search_limit, 1);
-        c.search_limit = u32::MAX;
-        assert_eq!(c.sanitized().search_limit, 15);
+        assert_eq!(c.search.shortcut, "off");
+        assert_eq!(c.search.limit, 6);
+        c.search.limit = 0;
+        assert_eq!(c.clone().sanitized().search.limit, 1);
+        c.search.limit = u32::MAX;
+        assert_eq!(c.sanitized().search.limit, 15);
     }
 
     #[test]
@@ -434,9 +148,9 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = std::env::temp_dir().join(format!("harbor-config-replace-{}", std::process::id()));
         let path = dir.join("config.json");
-        let first = Config { icon_size: 64.0, ..Config::default() };
-        let second = Config { icon_size: 68.0, ..Config::default() };
-        let third = Config { icon_size: 78.0, ..Config::default() };
+        let first = with_icon_size(64.0);
+        let second = with_icon_size(68.0);
+        let third = with_icon_size(78.0);
         let original = first.save_to(&path, true).unwrap();
         let last = second.save_to(&path, true).unwrap();
         let backup = path.with_extension("json.bak");
@@ -456,16 +170,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("harbor-config-drag-{}", std::process::id()));
         let path = dir.join("config.json");
         let backup = path.with_extension("json.bak");
-        let before = Config { icon_size: 64.0, ..Config::default() }.save_to(&path, true).unwrap();
+        let before = with_icon_size(64.0).save_to(&path, true).unwrap();
         // Quick saves while dragging, then the save on release.
-        Config { icon_size: 70.0, ..Config::default() }.save_to(&path, false).unwrap();
-        Config { icon_size: 76.0, ..Config::default() }.save_to(&path, false).unwrap();
-        let after = Config { icon_size: 80.0, ..Config::default() }.save_with(&path, true, Some(&before)).unwrap();
+        with_icon_size(70.0).save_to(&path, false).unwrap();
+        with_icon_size(76.0).save_to(&path, false).unwrap();
+        let after = with_icon_size(80.0).save_with(&path, true, Some(&before)).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), before);
         // Let go where the last quick save was: still backed up from before the drag.
-        Config { icon_size: 90.0, ..Config::default() }.save_to(&path, false).unwrap();
-        let again = Config { icon_size: 90.0, ..Config::default() }.save_with(&path, true, Some(&after)).unwrap();
+        with_icon_size(90.0).save_to(&path, false).unwrap();
+        let again = with_icon_size(90.0).save_with(&path, true, Some(&after)).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), again);
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), after);
         std::fs::remove_file(path).unwrap();
@@ -486,49 +200,49 @@ mod tests {
     #[test]
     fn drag_to_pin_is_on_and_the_recycle_bin_off_unless_chosen() {
         let d = Config::default();
-        assert!(d.drag_to_pin);
-        assert!(!d.recycle_bin);
+        assert!(d.behavior.drag_to_pin);
+        assert!(!d.behavior.recycle_bin);
         let cfg: Config = serde_json::from_str("{\"drag_to_pin\": false, \"recycle_bin\": true}").unwrap();
-        assert!(!cfg.drag_to_pin);
-        assert!(cfg.recycle_bin);
+        assert!(!cfg.behavior.drag_to_pin);
+        assert!(cfg.behavior.recycle_bin);
     }
 
     #[test]
     fn batteryhub_shows_devices_hidden_there_unless_turned_off() {
-        assert!(Config::default().battery_hub_hidden);
+        assert!(Config::default().widgets.battery_hub_hidden);
         let cfg: Config = serde_json::from_str("{\"battery_hub_hidden\": false}").unwrap();
-        assert!(!cfg.battery_hub_hidden);
+        assert!(!cfg.widgets.battery_hub_hidden);
     }
 
     #[test]
     fn choosing_a_tiled_style_replaces_a_legacy_original_shape() {
-        let mut cfg = Config { icon_shape: "original".into(), ..Config::default() };
+        let mut cfg = Config { appearance: AppearanceConfig { icon_shape: "original".into(), ..Default::default() }, ..Config::default() };
         assert_eq!(cfg.effective_icon_style(), crate::gfx::IconStyle::Freeform);
         cfg.select_icon_style("mono");
         assert_eq!(cfg.effective_icon_style(), crate::gfx::IconStyle::Mono);
-        assert_eq!(cfg.icon_shape, "squircle");
+        assert_eq!(cfg.appearance.icon_shape, "squircle");
     }
 
     #[test]
     fn reserved_space_survives_switching_modes() {
-        let mut c = Config { auto_hide:true,reserve_space:true,..Default::default() }.sanitized();
-        assert!(c.reserve_space && !c.auto_hide);
+        let mut c = Config { behavior: BehaviorConfig { auto_hide: true, ..Default::default() }, layout: LayoutConfig { reserve_space: true, ..Default::default() }, ..Default::default() }.sanitized();
+        assert!(c.layout.reserve_space && !c.behavior.auto_hide);
         for _ in 0..3 {
             c.set_auto_hide(true);
-            assert!(c.auto_hide && !c.reserve_space);
+            assert!(c.behavior.auto_hide && !c.layout.reserve_space);
             c.set_reserved(true);
-            assert!(!c.auto_hide && c.reserve_space);
+            assert!(!c.behavior.auto_hide && c.layout.reserve_space);
         }
     }
 
     #[test]
     fn freeform_preserves_the_last_tiled_shape() {
-        let mut cfg = Config { icon_shape: "circle".into(), ..Config::default() };
+        let mut cfg = Config { appearance: AppearanceConfig { icon_shape: "circle".into(), ..Default::default() }, ..Config::default() };
         cfg.select_icon_style("freeform");
         assert_eq!(cfg.effective_icon_style(), crate::gfx::IconStyle::Freeform);
         cfg.select_icon_style("glass");
         assert_eq!(cfg.effective_icon_style(), crate::gfx::IconStyle::Glass);
-        assert_eq!(cfg.icon_shape, "circle");
+        assert_eq!(cfg.appearance.icon_shape, "circle");
     }
 }
 
@@ -537,21 +251,21 @@ impl Config {
 
     pub fn effective_icon_style(&self) -> crate::gfx::IconStyle {
         use crate::gfx::{IconShape, IconStyle};
-        if IconShape::from_setting(&self.icon_shape) == IconShape::Original {
+        if IconShape::from_setting(&self.appearance.icon_shape) == IconShape::Original {
             IconStyle::Freeform
         } else {
-            IconStyle::from_setting(&self.icon_style)
+            IconStyle::from_setting(&self.appearance.icon_style)
         }
     }
 
     pub fn select_icon_style(&mut self, style: &str) {
         use crate::gfx::{IconShape, IconStyle};
-        if IconShape::from_setting(&self.icon_shape) == IconShape::Original
+        if IconShape::from_setting(&self.appearance.icon_shape) == IconShape::Original
             && IconStyle::from_setting(style) != IconStyle::Freeform
         {
-            self.icon_shape = IconShape::Squircle.setting().into();
+            self.appearance.icon_shape = IconShape::Squircle.setting().into();
         }
-        self.icon_style = style.into();
+        self.appearance.icon_style = style.into();
     }
 
     /// Loads the config, creating a default one (seeded from the taskbar's pins) on first run.
@@ -627,65 +341,65 @@ impl Config {
     }
 
     pub fn set_auto_hide(&mut self, on: bool) {
-        self.auto_hide = on;
-        if on { self.reserve_space = false; }
+        self.behavior.auto_hide = on;
+        if on { self.layout.reserve_space = false; }
     }
 
     pub fn set_reserved(&mut self, on: bool) {
-        self.reserve_space = on;
-        if on { self.auto_hide = false; }
+        self.layout.reserve_space = on;
+        if on { self.behavior.auto_hide = false; }
     }
 
     fn sanitized(mut self) -> Config {
         // Earlier menus allowed both flags and silently ignored the reservation.
-        self.set_reserved(self.reserve_space);
+        self.set_reserved(self.layout.reserve_space);
         // Older builds could leave a single launcher wrapped in a dock folder.
         for pin in &mut self.pinned {
             while let [member] = pin.folder.as_mut_slice() {
                 *pin = std::mem::take(member);
             }
         }
-        self.icon_size = self.icon_size.clamp(16.0, 256.0);
-        self.preview_title_size = self.preview_title_size.clamp(9.0, 20.0);
-        self.liquid_blur = self.liquid_blur.clamp(0.0, 12.0);
-        self.liquid_vivid = self.liquid_vivid.clamp(0.5, 2.5);
-        self.liquid_bend = self.liquid_bend.clamp(0.0, 40.0);
-        self.liquid_rim = self.liquid_rim.clamp(0.0, 100.0);
-        self.liquid_dark = self.liquid_dark.clamp(0.0, 80.0);
-        self.magnification = self.magnification.clamp(1.0, 4.0);
-        self.magnify_range = self.magnify_range.clamp(0.5, 10.0);
-        self.spacing = self.spacing.clamp(0.0, 100.0);
-        self.pill_spacing = self.pill_spacing.clamp(0.0, Config::MAX_PILL_SPACING);
-        self.padding = self.padding.clamp(0.0, 100.0);
-        self.corner_radius = self.corner_radius.max(0.0);
-        self.bottom_margin = self.bottom_margin.clamp(0.0, 500.0);
-        self.animation_ms = self.animation_ms.clamp(0, 2000);
-        self.search_limit = self.search_limit.clamp(1, 15);
-        self.auto_hide_delay_ms = self.auto_hide_delay_ms.clamp(0, 10_000);
-        for speed in [&mut self.anim_speed, &mut self.popup_speed, &mut self.lamp_speed, &mut self.preview_speed] {
+        self.layout.icon_size = self.layout.icon_size.clamp(16.0, 256.0);
+        self.previews.preview_title_size = self.previews.preview_title_size.clamp(9.0, 20.0);
+        self.appearance.liquid_blur = self.appearance.liquid_blur.clamp(0.0, 12.0);
+        self.appearance.liquid_vivid = self.appearance.liquid_vivid.clamp(0.5, 2.5);
+        self.appearance.liquid_bend = self.appearance.liquid_bend.clamp(0.0, 40.0);
+        self.appearance.liquid_rim = self.appearance.liquid_rim.clamp(0.0, 100.0);
+        self.appearance.liquid_dark = self.appearance.liquid_dark.clamp(0.0, 80.0);
+        self.layout.magnification = self.layout.magnification.clamp(1.0, 4.0);
+        self.layout.magnify_range = self.layout.magnify_range.clamp(0.5, 10.0);
+        self.layout.spacing = self.layout.spacing.clamp(0.0, 100.0);
+        self.layout.pill_spacing = self.layout.pill_spacing.clamp(0.0, Config::MAX_PILL_SPACING);
+        self.layout.padding = self.layout.padding.clamp(0.0, 100.0);
+        self.layout.corner_radius = self.layout.corner_radius.max(0.0);
+        self.layout.bottom_margin = self.layout.bottom_margin.clamp(0.0, 500.0);
+        self.animation.animation_ms = self.animation.animation_ms.clamp(0, 2000);
+        self.search.limit = self.search.limit.clamp(1, 15);
+        self.behavior.auto_hide_delay_ms = self.behavior.auto_hide_delay_ms.clamp(0, 10_000);
+        for speed in [&mut self.animation.anim_speed, &mut self.animation.popup_speed, &mut self.animation.lamp_speed, &mut self.animation.preview_speed] {
             *speed = if speed.is_finite() { speed.clamp(25.0, 400.0) } else { 100.0 };
         }
-        self.app_label_delay_ms=self.app_label_delay_ms.min(3000);
-        self.widget_label_delay_ms=self.widget_label_delay_ms.min(3000);
-        self.tip_delay_ms = self.tip_delay_ms.min(3000);
-        crate::motion::apply(&self);
-        crate::settings::set_icon_theme(&self.icon_theme);
+        self.labels.app_label_delay_ms=self.labels.app_label_delay_ms.min(3000);
+        self.labels.widget_label_delay_ms=self.labels.widget_label_delay_ms.min(3000);
+        self.labels.tip_delay_ms = self.labels.tip_delay_ms.min(3000);
+        crate::motion::apply(&self.animation);
+        crate::settings::set_icon_theme(&self.appearance.icon_theme);
         self
     }
 
     /// How long the dock's icon animations take, with the overall speed (0 = none).
     pub fn dock_ms(&self) -> u32 {
-        crate::motion::scaled(self.animation_ms as f32, self.anim_speed, 100.0).round() as u32
+        crate::motion::scaled(self.animation.animation_ms as f32, self.animation.anim_speed, 100.0).round() as u32
     }
 
     /// Whether app icons bounce on launch.
     pub fn bounces(&self) -> bool {
-        self.bounce_on_launch && !self.reduce_motion
+        self.animation.bounce_on_launch && !self.animation.reduce_motion
     }
 
     /// The magic-lamp minimize (off with Reduce motion: windows just shrink into their icon).
     pub fn lamp(&self) -> bool {
-        self.magic_lamp && !self.reduce_motion
+        self.animation.magic_lamp && !self.animation.reduce_motion
     }
 }
 
@@ -794,19 +508,19 @@ pub const LIGHT_GLASS: (u8, u8, u8, u8) = (242, 242, 247, 153);
 
 impl Config {
     pub fn glass(&self) -> Glass {
-        let border = parse_color(&self.border_color, (255, 255, 255, 46));
-        let (tint, liquid) = match self.background_color.trim().to_lowercase().as_str() {
+        let border = parse_color(&self.appearance.border_color, (255, 255, 255, 46));
+        let (tint, liquid) = match self.appearance.background_color.trim().to_lowercase().as_str() {
             "system" => (if crate::tiles::dark_mode() { DARK_GLASS } else { LIGHT_GLASS }, false),
-            "liquid" => ((16, 16, 20, (self.liquid_dark * 2.55).round() as u8), true),
+            "liquid" => ((16, 16, 20, (self.appearance.liquid_dark * 2.55).round() as u8), true),
             "acrylic" => (if crate::tiles::dark_mode() { (44, 44, 44, 190) } else { (249, 249, 249, 185) }, false),
             "mica" => (if crate::tiles::dark_mode() { (32, 32, 32, 190) } else { (243, 243, 243, 140) }, false),
             c => (parse_color(c, DARK_GLASS), false),
         };
         let (r, g, b, a) = tint;
         let light = a >= 96 && 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32 > 160.0;
-        let kind = self.background_color.trim().to_lowercase();
+        let kind = self.appearance.background_color.trim().to_lowercase();
         let (grain, mica) = (kind == "acrylic", kind == "mica");
-        Glass { tint, border, blur: (self.background_blur || liquid || grain) && !mica, liquid, grain, mica, light }
+        Glass { tint, border, blur: (self.appearance.background_blur || liquid || grain) && !mica, liquid, grain, mica, light }
     }
 }
 
@@ -1040,67 +754,27 @@ pub fn write_if_changed(path: &Path, text: &str) {
 impl Config {
     /// Only geometry, rendering resources and structural dock changes need a new scene.
     pub fn needs_rebuild(&self, next:&Self)->bool {
-        self.icon_size != next.icon_size
-            || self.magnification != next.magnification
-            || self.spacing != next.spacing
-            || self.pill_spacing != next.pill_spacing
-            || self.padding != next.padding
-            || self.corner_radius != next.corner_radius
-            || self.dock_edge != next.dock_edge
-            || self.reserve_space != next.reserve_space
-            || self.bottom_margin != next.bottom_margin
-            || self.background_blur != next.background_blur
-            || self.steady_blur != next.steady_blur
-            || self.show_in_recordings != next.show_in_recordings
-            || self.background_color != next.background_color
-            || self.border_color != next.border_color
-            || self.indicator_color != next.indicator_color
-            || self.indicator_style != next.indicator_style
-            || self.icon_shape != next.icon_shape
-            || self.icon_style != next.icon_style
-            || self.icon_tint != next.icon_tint
-            || self.icon_theme != next.icon_theme
-            || self.liquid_blur != next.liquid_blur
-            || self.liquid_vivid != next.liquid_vivid
-            || self.liquid_bend != next.liquid_bend
-            || self.liquid_rim != next.liquid_rim
-            || self.liquid_dark != next.liquid_dark
-            || self.animation_ms != next.animation_ms
-            || self.anim_speed != next.anim_speed
-            || self.reduce_motion != next.reduce_motion
-            || self.bounce_on_launch != next.bounce_on_launch
-            || self.status_area != next.status_area
-            || self.auto_hide != next.auto_hide
-            || self.hide_taskbar != next.hide_taskbar
+        self.layout.icon_size != next.layout.icon_size
+            || self.layout.magnification != next.layout.magnification
+            || self.layout.spacing != next.layout.spacing
+            || self.layout.pill_spacing != next.layout.pill_spacing
+            || self.layout.padding != next.layout.padding
+            || self.layout.corner_radius != next.layout.corner_radius
+            || self.layout.dock_edge != next.layout.dock_edge
+            || self.layout.reserve_space != next.layout.reserve_space
+            || self.layout.bottom_margin != next.layout.bottom_margin
+            || self.appearance != next.appearance
+            || self.behavior.show_in_recordings != next.behavior.show_in_recordings
+            || self.animation.animation_ms != next.animation.animation_ms
+            || self.animation.anim_speed != next.animation.anim_speed
+            || self.animation.reduce_motion != next.animation.reduce_motion
+            || self.animation.bounce_on_launch != next.animation.bounce_on_launch
+            || self.status.status_area != next.status.status_area
+            || self.behavior.auto_hide != next.behavior.auto_hide
+            || self.behavior.hide_taskbar != next.behavior.hide_taskbar
     }
     pub fn widgets_differ(&self, next:&Self)->bool {
-        self.now_playing != next.now_playing
-            || self.now_playing_art != next.now_playing_art
-            || self.now_playing_controls != next.now_playing_controls
-            || self.now_playing_bar != next.now_playing_bar
-            || self.now_playing_volume != next.now_playing_volume
-            || self.now_playing_paused != next.now_playing_paused
-            || self.now_playing_app_icon != next.now_playing_app_icon
-            || self.widget_order != next.widget_order
-            || self.side_widget_forms != next.side_widget_forms
-            || self.widget_forms != next.widget_forms
-            || self.widget_widths != next.widget_widths
-            || self.weather != next.weather
-            || self.weather_city != next.weather_city
-            || self.weather_fahrenheit != next.weather_fahrenheit
-            || self.resources != next.resources
-            || self.resources_cpu != next.resources_cpu
-            || self.resources_memory != next.resources_memory
-            || self.resources_gpu != next.resources_gpu
-            || self.resources_network != next.resources_network
-            || self.stocks != next.stocks
-            || self.stocks_symbols != next.stocks_symbols
-            || self.battery_hub != next.battery_hub
-            || self.battery_hub_hidden != next.battery_hub_hidden
-            || self.steam_downloads != next.steam_downloads
-            || self.downloads_browsers != next.downloads_browsers
-            || self.codex_usage != next.codex_usage
-            || self.claude_usage != next.claude_usage
+        self.widgets != next.widgets
     }
 }
 
@@ -1117,4 +791,44 @@ fn concurrent_or_broken_settings_are_preserved() {
         }
     }
     std::fs::remove_file(path).unwrap();
+}
+
+
+#[cfg(test)]
+mod compatibility {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn missing_keys_keep_legacy_defaults() {
+        let old: Value = serde_json::from_str(include_str!("config/defaults-1.4.4.json")).unwrap();
+        let sparse: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(sparse, Config::default());
+        let saved: Value = serde_json::from_str(&serde_json::to_string(&sparse).unwrap()).unwrap();
+        for (key, value) in old.as_object().unwrap() {
+            assert_eq!(saved.get(key), Some(value), "{key}");
+        }
+    }
+
+    #[test]
+    fn legacy_customizations_round_trip_without_nesting() {
+        let old = json!({
+            "icon_size": 44.0, "dock_edge": "left", "auto_hide": true,
+            "background_color": "liquid", "show_labels": false, "anim_speed": 125.0,
+            "search_limit": 5, "search_shortcut": "win", "search_sync_folder": "D:\\Docs",
+            "window_previews": false, "weather_city": "Amman", "side_widget_forms": {"weather": 2},
+            "qs_volume": false, "display": "second", "liquid_blur": 2.0,
+            "pinned": [{"name":"Tools","path":"","folder":[
+                {"name":"One","path":"one.exe","args":"--test"},{"name":"Two","path":"two.exe"}
+            ]}]
+        });
+        let cfg: Config = serde_json::from_str(&old.to_string()).unwrap();
+        let saved = serde_json::to_value(&cfg).unwrap();
+        for (key, value) in old.as_object().unwrap() {
+            assert_eq!(saved.get(key), Some(value), "{key}");
+        }
+        assert_eq!(serde_json::from_value::<Config>(saved).unwrap(), cfg);
+        assert!(serde_json::from_str::<Config>(r#"{"search_limit":"bad"}"#).is_err());
+        assert!(serde_json::from_str::<Config>(r#"{"search_limit":2,"search_limit":3}"#).is_err());
+    }
 }

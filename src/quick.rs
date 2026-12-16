@@ -509,7 +509,7 @@ struct Opts {
 impl Opts {
     fn load() -> Opts {
         let c = crate::config::Config::load().0;
-        Opts { brightness: c.qs_brightness, brightness_all: c.qs_brightness_all, volume: c.qs_volume, mic: c.qs_mic, devices: c.qs_devices, battery: c.qs_battery }
+        Opts { brightness: c.status.qs_brightness, brightness_all: c.status.qs_brightness_all, volume: c.status.qs_volume, mic: c.status.qs_mic, devices: c.status.qs_devices, battery: c.status.qs_battery }
     }
 
     fn brightness_scope(self) -> BrightnessScope {

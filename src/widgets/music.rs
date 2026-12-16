@@ -3,6 +3,8 @@
 //! (dragged to jump, in apps that allow it). Shows while something plays.
 
 use super::{Ctx, Drawn, Widget, WidgetId};
+use crate::config::WidgetsConfig;
+#[cfg(test)]
 use crate::config::Config;
 use crate::gfx::{color, v2, v3};
 use crate::media::Now;
@@ -85,7 +87,7 @@ impl MusicWidget {
         if self.lit == Some((i, pressed, bounds)) { return Ok(()); }
         let [x, y, width, height, radius] = bounds;
         let glide = self.lit.is_some_and(|(prev, _, _)| prev != i)
-            && ctx.cfg.hover_glide && ctx.animate();
+            && ctx.cfg.animation.hover_glide && ctx.animate();
         let animations = ctx.gfx.implicit_animations(if glide { ctx.cfg.dock_ms().clamp(125, 210) } else if ctx.animate() {130} else {0})?;
         if !glide {
             for prop in ["Offset","Size","Scale"] { let _ = animations.Remove(&windows::core::HSTRING::from(prop)); }
@@ -116,14 +118,14 @@ impl MusicWidget {
         Ok(())
     }
 
-    fn level(&self, cfg: &Config) -> Option<f32> {
+    fn level(&self, cfg: &WidgetsConfig) -> Option<f32> {
         if cfg.now_playing_controls && cfg.now_playing_volume {
             self.adjusting.or(self.output)
         } else {
             None
         }
     }
-    fn display_volume(&mut self, cfg: &Config) -> Option<f32> {
+    fn display_volume(&mut self, cfg: &WidgetsConfig) -> Option<f32> {
         let target = self.level(cfg);
         if let (Some((from, time)), Some(to)) = (self.volume_tween, target) {
             let t = (time.elapsed().as_secs_f32() * 1000. / crate::motion::ms(125, crate::motion::Kind::Popup).max(1) as f32).min(1.);
@@ -230,7 +232,7 @@ impl MusicWidget {
         bar_box.SetIsVisible(true)
     }
 
-    fn shows_bar(&self, cfg: &Config) -> bool {
+    fn shows_bar(&self, cfg: &WidgetsConfig) -> bool {
         cfg.now_playing_bar && self.now.length >= 1.0
     }
 }
@@ -240,7 +242,7 @@ impl Widget for MusicWidget {
         WidgetId::Music
     }
 
-    fn update(&mut self, cfg: &Config) -> bool {
+    fn update(&mut self, cfg: &WidgetsConfig) -> bool {
         let Some(now) = crate::media::current() else { return false };
         if now.title.trim().is_empty() || !(now.playing || cfg.now_playing_paused) {
             return false;
@@ -269,7 +271,7 @@ impl Widget for MusicWidget {
     }
 
     fn key(&self, ctx: &Ctx) -> String {
-        let cfg = ctx.cfg;
+        let cfg = &ctx.cfg.widgets;
         let icon = cfg.now_playing_app_icon && self.now.app_icon.is_some();
         format!(
             "{}|{}|{}|{}|{}|{}|{}|{:?}",
@@ -285,12 +287,12 @@ impl Widget for MusicWidget {
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
-        let volume = self.display_volume(ctx.cfg);
+        let volume = self.display_volume(&ctx.cfg.widgets);
         let n = &self.now;
         // Without the extras ("- Remastered 2009", "(feat. …)"); the tip has it in full.
         let title = super::names::tidy(&n.title);
         let mut lines = Vec::new();
-        if ctx.cfg.dock_edge.side() {
+        if ctx.cfg.layout.dock_edge.side() {
             let form = ctx.preferred_form.unwrap_or(1);
             if form >= 2 {
                 let secs = n.length as u64;
@@ -306,17 +308,17 @@ impl Widget for MusicWidget {
         }
         let look = crate::gfx::MusicLook {
             rail_lines: &lines,
-            edge: ctx.cfg.dock_edge,
+            edge: ctx.cfg.layout.dock_edge,
             title: &title,
             artist: &n.artist,
             playing: n.playing,
             art: n.art.as_deref(),
-            show_art: ctx.cfg.now_playing_art,
-            app_icon: if ctx.cfg.now_playing_app_icon { n.app_icon.as_deref() } else { None },
-            controls: ctx.cfg.now_playing_controls,
+            show_art: ctx.cfg.widgets.now_playing_art,
+            app_icon: if ctx.cfg.widgets.now_playing_app_icon { n.app_icon.as_deref() } else { None },
+            controls: ctx.cfg.widgets.now_playing_controls,
             volume,
             enabled: [n.can_prev, n.can_toggle, n.can_next],
-            bar: self.shows_bar(ctx.cfg),
+            bar: self.shows_bar(&ctx.cfg.widgets),
             width: ctx.width,
             ink: ctx.light,
         };
@@ -329,7 +331,7 @@ impl Widget for MusicWidget {
             zones: place.zones,
             min: place.min,
             max: place.max,
-            form: if ctx.cfg.dock_edge.side() { 1 + lines.len() as u8 } else { 0 },
+            form: if ctx.cfg.layout.dock_edge.side() { 1 + lines.len() as u8 } else { 0 },
             page: self.now.source as u32,
         })
     }
@@ -469,7 +471,7 @@ fn hidden_music_hover() {
         music.now.can_toggle = true;
         music.now.can_next = true;
         music.now.length=180.;
-        let cfg = Config { now_playing_controls: true, now_playing_bar:true, now_playing_art: true, ..Default::default() };
+        let cfg = Config { widgets: WidgetsConfig { now_playing_controls: true, now_playing_bar:true, now_playing_art: true, ..Default::default() }, ..Default::default() };
         let sprite = c.CreateSpriteVisual().unwrap();
         music.attach(c, &sprite).unwrap();
         let surface = gfx.new_surface(1., 1.).unwrap();
@@ -505,7 +507,7 @@ fn hidden_music_hover() {
             assert!(music.lit.is_none());
         }
         for edge in [crate::config::Edge::Left, crate::config::Edge::Right] {
-            let side_cfg = Config { dock_edge: edge, ..cfg.clone() };
+            let side_cfg = Config { layout: crate::config::LayoutConfig { dock_edge: edge, ..cfg.layout.clone() }, ..cfg.clone() };
             for s in [1., 1.25, 2.] {
                 let mut ctx = Ctx { gfx: &gfx, c, cfg: &side_cfg, h: 70.*s, s, radius: 22.*s,
                     light: false, hover: Some(2), pressed: None, width: None, preferred_form: None };

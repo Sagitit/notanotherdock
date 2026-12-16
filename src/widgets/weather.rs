@@ -4,7 +4,7 @@
 
 use super::paint::{Face, measure, paint};
 use super::{Ctx, Drawn, Widget, WidgetId};
-use crate::config::Config;
+use crate::config::WidgetsConfig;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -261,7 +261,7 @@ impl Widget for WeatherWidget {
         WidgetId::Weather
     }
 
-    fn update(&mut self, cfg: &Config) -> bool {
+    fn update(&mut self, cfg: &WidgetsConfig) -> bool {
         start();
         let want = (cfg.weather_city.trim().to_string(), cfg.weather_fahrenheit);
         let look = with_state(|st| {
@@ -309,7 +309,7 @@ impl Widget for WeatherWidget {
             None
         };
         let icon = l.now.map_or("\u{1F321}\u{FE0F}", |w| describe(w.code, w.is_day).1);
-        if ctx.cfg.dock_edge.side() {
+        if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
             let value = match message {
                 Some("City not found") => "No city",

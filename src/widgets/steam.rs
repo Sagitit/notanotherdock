@@ -8,7 +8,7 @@
 
 use super::paint::{Face, fit, measure, paint};
 use super::{Ctx, Drawn, Widget, WidgetId};
-use crate::config::Config;
+use crate::config::WidgetsConfig;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -609,7 +609,7 @@ impl Widget for SteamWidget {
         WidgetId::Steam
     }
 
-    fn update(&mut self, _cfg: &Config) -> bool {
+    fn update(&mut self, _cfg: &WidgetsConfig) -> bool {
         if let Ok(d) = DOWNLOADS.lock() {
             self.downloads = d.clone();
         }
@@ -633,7 +633,7 @@ impl Widget for SteamWidget {
             Phase::Downloading => super::files::size_text(first.done),
             p => p.label().to_string(),
         };
-        if ctx.cfg.dock_edge.side() {
+        if ctx.cfg.layout.dock_edge.side() {
             let detail = if known {
                 super::paint::Detail::Meter(first.frac, (0.40, 0.65, 1.0))
             } else { super::paint::Detail::Plain };
