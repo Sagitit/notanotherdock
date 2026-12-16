@@ -164,7 +164,7 @@ pub struct Item {
     /// How many windows the marks show now.
     mark_count: usize,
     normal_mark: CompositionColorBrush,
-    alerts: Vec<u32>,
+    alerting: bool,
     fresh: bool,
     /// Live values the compositor reads every frame (see `bind_item`):
     /// R = resting centre x, C = magnified centre x, S = magnified scale,
@@ -253,6 +253,7 @@ pub struct Dock {
     /// The status-area label the mouse is resting on, and since when (it shows after a wait).
     tip_wait: Option<(String, std::time::Instant)>,
     items: Vec<Item>,
+    alert_revision: u64,
     icon_cache: HashMap<String, CompositionDrawingSurface>,
     icon_cache_px: f32,
     /// Icon shape + tile colour the cache was drawn with.
@@ -381,6 +382,7 @@ impl Dock {
             label_for: None,
             tip_wait: None,
             items: Vec::new(),
+            alert_revision: crate::notes::alert_revision(),
             icon_cache: HashMap::new(),
             icon_cache_px: 0.0,
             icon_cache_style: String::new(),
@@ -921,7 +923,7 @@ impl Dock {
             marks,
             mark_count: 0,
             normal_mark: brush,
-            alerts: Vec::new(),
+            alerting: false,
             fresh: true,
         })
     }
@@ -996,6 +998,9 @@ impl Dock {
             return;
         }
         let mut wins = if force { self.scanner.scan_now() } else { self.scanner.scan() };
+        // Resolve focus before display filtering so every dock acknowledges the same app.
+        let fg = unsafe { GetForegroundWindow() };
+        let active = wins.iter().find(|w| w.hwnd == fg && !unsafe { IsIconic(fg) }.as_bool()).cloned();
         self.app_windows = wins.iter().map(|w| w.hwnd).collect();
         crate::snapshot::keep_only(&self.app_windows);
         crate::minanim::forget_gone();
@@ -1066,16 +1071,23 @@ impl Dock {
         }
         win_lists.resize(specs.len(), Vec::new());
 
-        let alerts = crate::notes::alerts();
+        let mut focused = Vec::new();
+        if let Some(w) = &active {
+            focused.extend(w.aumid.as_deref());
+            // Match the same single pinned slot used for the foreground window.
+            if let Some(spec) = specs.iter().find(|s| target_matches(&s.target, w)) {
+                focused.extend(spec.target.aumid.as_deref());
+            }
+        }
+        let alerts = crate::notes::alerts(&focused);
+        let mut jumps = Vec::new();
         let mut old: HashMap<String, Item> = self.items.drain(..).map(|i| (i.key.clone(), i)).collect();
         let mut items = Vec::with_capacity(specs.len());
         for (spec, windows) in specs.into_iter().zip(win_lists) {
-            let app = spec.target.aumid.as_deref();
-            let pending: Vec<u32> = alerts.iter().filter_map(|(id,toast)| {
-                (app.is_some_and(|a|a.eq_ignore_ascii_case(id)) ||
-                    wins.iter().any(|w| windows.contains(&w.hwnd) && w.aumid.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(id))))
-                    .then_some(*toast)
-            }).collect();
+            let ids: Vec<_> = spec.target.aumid.as_deref().into_iter()
+                .chain(wins.iter().filter(|w| windows.contains(&w.hwnd)).filter_map(|w| w.aumid.as_deref()))
+                .collect();
+            let (pending, new_alert) = alerts.indicator(&ids, self.alert_revision);
             let item = match old.remove(&spec.key) {
                 Some(mut it) => {
                     if let Some(paths) = spec.pin_index.and_then(|i| self.cfg.pinned.get(i))
@@ -1098,24 +1110,21 @@ impl Dock {
             };
             let mut item = item;
             item.windows = windows;
-            let new_alert = pending.iter().any(|id| !item.alerts.contains(id));
-            if pending.is_empty() != item.alerts.is_empty() {
-                let ink = if pending.is_empty() {Some(item.normal_mark.clone())} else {
+            if pending != item.alerting {
+                let ink = if pending {
                     self.gfx.compositor.CreateColorBrushWithColor(color((255,146,37,255))).ok()
+                } else {
+                    Some(item.normal_mark.clone())
                 };
-                if let Some(brush) = ink { for mark in &item.marks { let _ = mark.SetBrush(&brush); } }
+                if let Some(brush) = ink {
+                    for mark in &item.marks { let _ = mark.SetBrush(&brush); }
+                    item.alerting = pending;
+                }
             }
-            if new_alert && !item.fresh && !crate::motion::reduced() && !self.indicator_hidden()
-                && item.bounce_until.is_none() && let Ok(hop) = self.gfx.compositor.CreateVector3KeyFrameAnimation() {
-                let base = item.sprite_rest;
-                let _ = hop.InsertKeyFrame(0.,base);
-                let _ = hop.InsertKeyFrame(0.42,v3(base.X,base.Y - 10.*self.scale,base.Z));
-                let _ = hop.InsertKeyFrame(1.,base);
-                let _ = hop.SetDuration(ms(420));
-                let _ = item.sprite.StartAnimation(&HSTRING::from("Offset"),&hop);
+            if new_alert && !self.indicator_hidden() {
+                jumps.push(items.len());
             }
-            item.alerts = pending;
-            let open = item.windows.len().max(usize::from(!item.alerts.is_empty()));
+            let open = item.windows.len().max(usize::from(pending));
             self.layout_marks(&mut item, open);
             let _ = item.dot.SetOpacity(if open == 0 || self.indicator_hidden() { 0.0 } else { 1.0 });
             items.push(item);
@@ -1127,6 +1136,7 @@ impl Dock {
             }
         }
         self.items = items;
+        self.alert_revision = alerts.revision;
         match bin_now {
             Some(full) => self.show_bin_state(full),
             None => self.bin_full = None,
@@ -1145,6 +1155,7 @@ impl Dock {
         self.update_smart_hide();
         self.sync_preview();
         self.publish_icon_spots();
+        for index in jumps { self.animate_bounce(index); }
     }
 
     /// Records where each open window's icon sits (see icon_spot).
@@ -2716,7 +2727,7 @@ impl Dock {
         }
         let it = &self.items[i];
         apps::launch(&it.launch, &it.args);
-        self.bounce(i);
+        if self.cfg.bounces() { self.animate_bounce(i); }
     }
 
     /// Click behaviour for app icons:
@@ -2819,8 +2830,8 @@ impl Dock {
         apps::activate(hwnd);
     }
 
-    fn bounce(&mut self, i: usize) {
-        if !self.cfg.bounces() || self.hidden || self.tucked {
+    fn animate_bounce(&mut self, i: usize) {
+        if self.cfg.animation.reduce_motion || self.hidden || self.tucked {
             return;
         }
         let base = self.metrics().base;
@@ -6118,5 +6129,52 @@ fn hidden_dock_search_layers(){
         }
         drop(d);
         let _=DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+#[ignore = "requires a Windows desktop compositor"]
+fn offscreen_notification_bounce_and_acknowledgment() {
+    unsafe {
+        use windows::Win32::System::Com::*;
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let engine = crate::gfx::Engine::new().unwrap();
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+            w!("STATIC"), w!(""), WS_POPUP, -30000, -30000, 1, 1, None, None, None, None).unwrap();
+        let gfx = Gfx::new(&engine, hwnd).unwrap();
+        let mut d = Dock::new(hwnd, gfx, MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY));
+        d.cfg.pinned = vec![PinnedApp {
+            name: "Test".into(), path: format!("{APPS_FOLDER}Test.Alert"), ..Default::default()
+        }];
+        d.cfg.behavior.hide_in_fullscreen = false;
+        d.cfg.behavior.auto_hide = false;
+        d.cfg.animation.reduce_motion = false;
+        d.cfg.animation.bounce_on_launch = false;
+        d.cfg.appearance.indicator_style = "dot".into();
+        d.hidden = false;
+        d.tucked = false;
+        crate::notes::simulate_alert(None);
+        d.refresh();
+        assert!(!d.items[0].alerting);
+        crate::notes::simulate_alert(Some("test.alert"));
+        d.refresh();
+        assert!(d.items[0].alerting);
+        assert!(d.items[0].bounce_until.is_some());
+        d.items[0].end_bounce();
+        d.refresh();
+        assert!(d.items[0].bounce_until.is_none());
+        crate::notes::alerts(&["test.alert"]);
+        d.refresh();
+        assert!(!d.items[0].alerting);
+        assert_eq!(d.items[0].mark_count, 0);
+        crate::notes::simulate_alert(None);
+        d.cfg.animation.reduce_motion = true;
+        crate::notes::simulate_alert(Some("test.alert"));
+        d.refresh();
+        assert!(d.items[0].alerting);
+        assert!(d.items[0].bounce_until.is_none());
+        crate::notes::simulate_alert(None);
+        drop(d);
+        let _ = DestroyWindow(hwnd);
     }
 }

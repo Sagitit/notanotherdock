@@ -34,18 +34,73 @@ static RESULT: Mutex<Option<Option<Vec<Note>>>> = Mutex::new(None);
 /// How many notifications are in the notification centre, as last read (for the dot on the
 /// dock's clock).
 static COUNT: AtomicUsize = AtomicUsize::new(0);
-// Only identities and toast IDs are needed for dock indicators.
-static ALERTS: Mutex<Vec<(String,u32)>> = Mutex::new(Vec::new());
-
-pub fn alerts() -> Vec<(String,u32)> {
-    ALERTS.lock().map(|v|v.clone()).unwrap_or_default()
+// Keep only identity and arrival time. Windows can replace a toast under the same ID.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Toast {
+    app: String,
+    id: u32,
+    time: i64,
 }
 
-fn update_alerts(mut next: Vec<(String,u32)>) {
-    next.sort_unstable();
-    if let Ok(mut old) = ALERTS.lock() && *old != next {
-        *old = next;
-        drop(old);
+#[derive(Clone, Default)]
+pub(crate) struct Alerts {
+    pub revision: u64,
+    // Some(revision) until the app is viewed, then None until the toast disappears.
+    entries: std::collections::BTreeMap<Toast, Option<u64>>,
+}
+
+impl Alerts {
+    fn update(&mut self, next: Vec<Toast>) -> bool {
+        if self.revision != 0 && self.entries.len() == next.len() && next.iter().all(|key| self.entries.contains_key(key)) {
+            return false;
+        }
+        self.revision += 1;
+        // The first successful read is history, even if it is empty.
+        let arrival = if self.revision == 1 { 0 } else { self.revision };
+        self.entries = next.into_iter().map(|key| {
+            let state = self.entries.get(&key).copied().unwrap_or(Some(arrival));
+            (key, state)
+        }).collect();
+        true
+    }
+
+    fn acknowledge(&mut self, apps: &[&str]) {
+        for (toast, state) in &mut self.entries {
+            if apps.iter().any(|app| app.eq_ignore_ascii_case(&toast.app)) {
+                *state = None;
+            }
+        }
+    }
+
+    /// Return (show amber, bounce). Each dock tracks its own last rendered revision.
+    pub fn indicator(&self, apps: &[&str], since: u64) -> (bool, bool) {
+        let latest = self.entries.iter().filter_map(|(toast, state)| {
+            state.filter(|_| apps.iter().any(|app| app.eq_ignore_ascii_case(&toast.app)))
+        }).max();
+        (latest.is_some(), latest.is_some_and(|r| r > since))
+    }
+}
+
+static ALERTS: std::sync::LazyLock<Mutex<Alerts>> = std::sync::LazyLock::new(Default::default);
+
+pub(crate) fn alert_revision() -> u64 {
+    ALERTS.lock().map(|a| a.revision).unwrap_or_default()
+}
+
+#[cfg(test)]
+pub(crate) fn simulate_alert(app: Option<&str>) {
+    update_alerts(app.into_iter().map(|app| Toast { app: app.into(), id: 1, time: 1 }).collect());
+}
+
+pub(crate) fn alerts(foreground: &[&str]) -> Alerts {
+    let Ok(mut alerts) = ALERTS.lock() else { return Alerts::default() };
+    alerts.acknowledge(foreground);
+    alerts.clone()
+}
+
+fn update_alerts(next: Vec<Toast>) {
+    if let Ok(mut alerts) = ALERTS.lock() && alerts.update(next) {
+        drop(alerts);
         crate::refresh_soon();
     }
 }
@@ -97,7 +152,10 @@ pub fn recount() {
                     for toast in items {
                         if let (Ok(app),Ok(id)) = (toast.AppInfo().and_then(|i|i.AppUserModelId()), toast.Id()) {
                             let app = app.to_string().to_lowercase();
-                            if !app.is_empty() { next.push((app,id)); }
+                            if !app.is_empty() {
+                                let time = toast.CreationTime().map(|t| t.UniversalTime).unwrap_or(0);
+                                next.push(Toast { app, id, time });
+                            }
                         }
                     }
                     update_alerts(next);
@@ -218,3 +276,59 @@ pub fn open(note: &Note) {
     }
 }
 
+
+#[cfg(test)]
+mod alert_tests {
+    use super::*;
+
+    fn toast(app: &str, id: u32, time: i64) -> Toast {
+        Toast { app: app.into(), id, time }
+    }
+
+    #[test]
+    fn focus_acknowledges_only_this_app_until_a_new_notification() {
+        let mut alerts = Alerts::default();
+        let a = toast("one", 1, 10);
+        let b = toast("two", 1, 10);
+        alerts.update(vec![a.clone(), b.clone()]);
+        let initial = alerts.revision;
+        assert_eq!(alerts.indicator(&["ONE"], initial), (true, false));
+        alerts.acknowledge(&["one"]);
+        assert!(!alerts.update(vec![b.clone(), a.clone()]));
+        assert_eq!(alerts.indicator(&["one"], initial), (false, false));
+        assert_eq!(alerts.indicator(&["two"], initial), (true, false));
+        alerts.update(vec![a, b, toast("one", 2, 12)]);
+        assert_eq!(alerts.indicator(&["one"], initial), (true, true));
+        assert_eq!(alerts.indicator(&["one"], alerts.revision), (true, false));
+        assert_eq!(alerts.indicator(&["two"], initial), (true, false));
+    }
+
+    #[test]
+    fn replaced_and_reused_toasts_can_bounce_again() {
+        let mut alerts = Alerts::default();
+        alerts.update(vec![toast("mail", 1, 10)]);
+        alerts.acknowledge(&["mail"]);
+        let before = alerts.revision;
+        alerts.update(vec![toast("mail", 1, 11)]);
+        assert_eq!(alerts.indicator(&["mail"], before), (true, true));
+        alerts.acknowledge(&["mail"]);
+        alerts.update(vec![]);
+        let before = alerts.revision;
+        alerts.update(vec![toast("mail", 1, 11)]);
+        assert_eq!(alerts.indicator(&["mail"], before), (true, true));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn startup_history_is_quiet_but_first_new_toast_jumps() {
+    for existing in [false, true] {
+        let mut alerts = Alerts::default();
+        let toast = |id| Toast { app: "mail".into(), id, time: 100 };
+        alerts.update(if existing { vec![toast(1)] } else { vec![] });
+        assert_eq!(alerts.indicator(&["mail"], 0), (existing, false));
+        let before = alerts.revision;
+        alerts.update(vec![toast(2)]);
+        assert_eq!(alerts.indicator(&["mail"], before), (true, true));
+    }
+}

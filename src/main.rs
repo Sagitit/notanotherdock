@@ -1197,6 +1197,7 @@ fn main() {
         // Keep a fresh picture of the window in front from the start (not only once another
         // window comes to the front): the magic lamp starts from it.
         SetTimer(ctl, TIMER_SNAP, 700, None);
+        notes::recount();
         sync_docks();
         // No dock could be made: not without a taskbar too (and try again).
         keep_a_dock();

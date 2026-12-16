@@ -24,7 +24,7 @@ A single 3.2 MB program written in Rust, drawn on the same GPU animation engine 
 <br>
 
 > [!TIP]
-> **New in 1.4.4** — Keep previews in memory only, see when synced search is incomplete, and keep a selected player visible when paused. [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.4)
+> **New in 1.4.5** — New notifications make the app icon bounce. Opening the app clears its amber indicator without dismissing the notification. [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.5)
 
 ## Side docks and search
 
@@ -201,7 +201,7 @@ Reopen search and type `docs windows composition`. Choosing the result opens the
 
 **Hover.** Turn off **Slide hover highlights** to move the highlight instantly between playback controls and tray buttons.
 
-**App alerts.** When Windows allows notification access, matching apps get an amber running indicator until their Windows notifications clear. New alerts cause a small hop unless reduced motion is on. The indicator reflects Notification Center and can differ from an app's internal unread count.
+**App alerts.** When Windows allows notification access, a new notification for a background app turns its running indicator amber and makes its icon bounce. Bringing the app to the foreground clears the amber indicator without dismissing anything in Notification Center. A new notification can alert you again. Reduce motion disables the bounce. Existing notifications can show amber at startup without bouncing.
 
 **Animations.** Settings › Animations sets the speed of everything at once, or of each part on its own: dock icons, pop-ups, the magic lamp and more. **Reduce motion** swaps big moves for short fades.
 
