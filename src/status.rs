@@ -9,8 +9,6 @@ use windows::Win32::Media::Audio::*;
 use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Power::*;
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::*;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -279,8 +277,5 @@ pub fn change_volume(delta: f32) {
 
 /// Opens a Windows page or panel by its address, e.g. "ms-actioncenter:".
 pub fn open(uri: &str) {
-    let wide: Vec<u16> = uri.encode_utf16().chain(Some(0)).collect();
-    unsafe {
-        ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL);
-    }
+    crate::apps::launch(uri, "");
 }

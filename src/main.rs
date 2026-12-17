@@ -186,6 +186,23 @@ pub fn snap_soon() {
     }
 }
 
+fn foreground_snapshot_target(fg: HWND, monitor: RECT) -> bool {
+    // The desktop and taskbars have no minimize target. Capturing them also
+    // displaces the last real window from the full-resolution preview cache.
+    if fg.is_invalid() || apps::is_desktop(fg) {
+        return false;
+    }
+    unsafe {
+        !IsIconic(fg).as_bool() && (IsZoomed(fg).as_bool() || !apps::foreground_is_fullscreen(monitor))
+    }
+}
+
+#[test]
+fn desktop_never_needs_a_minimize_snapshot() {
+    assert!(!foreground_snapshot_target(unsafe { GetDesktopWindow() }, RECT::default()));
+    assert!(!foreground_snapshot_target(HWND::default(), RECT::default()));
+}
+
 pub fn request_window_snapshot(hwnd: HWND) {
     snapshot::capture_soon(hwnd, controller(), WM_APP_SNAP_READY, snapshot::Purpose::Preview);
 }
@@ -523,7 +540,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     // Taken every time, even with nobody at the mouse or keyboard: a video or a
                     // progress bar changes by itself. An unchanged picture costs no redraw (the
                     // cover skips identical pixels).
-                    if !IsIconic(fg).as_bool() && (IsZoomed(fg).as_bool() || !apps::foreground_is_fullscreen(mi.rcMonitor)) {
+                    if foreground_snapshot_target(fg, mi.rcMonitor) {
                         // With the fresh picture, the minimize cover waits ready over it.
                         // Taken on a thread of its own (see WM_APP_SNAP_READY).
                         snapshot::capture_soon(fg, hwnd, WM_APP_SNAP_READY, snapshot::Purpose::Foreground);

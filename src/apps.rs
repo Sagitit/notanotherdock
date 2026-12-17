@@ -501,23 +501,57 @@ pub fn launch(path: &str, args: &str) {
 }
 
 pub(crate) fn launch_with_success(path: &str, args: &str, success: impl FnOnce() + Send + 'static) {
+    launch_in(path, args, "", success);
+}
+
+// Use the desktop's existing Explorer instance so Windows attributes launched
+// processes to the shell. Resolve it per launch in case Explorer restarted.
+unsafe fn desktop_shell() -> Result<IShellDispatch2> {
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let empty = VARIANT::default();
+        let mut hwnd = 0;
+        let desktop = windows.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?;
+        let browser: IShellBrowser = desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
+        let background: IDispatch = browser.QueryActiveShellView()?.GetItemObject(SVGIO_BACKGROUND)?;
+        let folder: IShellFolderViewDual = background.cast()?;
+        folder.Application()?.cast()
+    }
+}
+
+fn open_target(path: &str, args: &str, dir: &str, com: bool) -> std::result::Result<(), u32> {
+    unsafe {
+        if com && let Ok(shell) = desktop_shell() {
+            let _ = CoAllowSetForegroundWindow(&shell, None);
+            let optional = |s: &str| if s.is_empty() { VARIANT::default() } else { VARIANT::from(s) };
+            // Never replay a dispatched request. An ambiguous COM error could
+            // otherwise start a second copy or repeat a user prompt.
+            return shell.ShellExecute(&BSTR::from(path), &optional(args), &optional(dir),
+                &VARIANT::from("open"), &VARIANT::from(SW_SHOWNORMAL.0))
+                .map_err(|e| e.code().0 as u32);
+        }
+        // No desktop shell (e.g. Explorer is restarting). Retain direct launch.
+        let file = HSTRING::from(path);
+        let params = HSTRING::from(args);
+        let cwd = HSTRING::from(dir);
+        let optional = |s: &HSTRING| if s.is_empty() { PCWSTR::null() } else { PCWSTR(s.as_ptr()) };
+        let result = ShellExecuteW(None, w!("open"), &file, optional(&params), optional(&cwd), SW_SHOWNORMAL).0 as usize;
+        if result > 32 { Ok(()) } else { Err(result as u32) }
+    }
+}
+
+pub(crate) fn launch_in(path: &str, args: &str, dir: &str, success: impl FnOnce() + Send + 'static) {
     use crate::diagnostics::{self, Operation, Outcome};
     let explorer = std::path::Path::new(path).file_name()
         .is_some_and(|name| name.eq_ignore_ascii_case("explorer.exe"));
     let activity = diagnostics::begin_activity(if explorer { Operation::ExplorerLaunch } else { Operation::AppLaunch });
-    let (path, args) = (path.to_string(), args.to_string());
+    let (path, args, dir) = (path.to_owned(), args.to_owned(), dir.to_owned());
     std::thread::spawn(move || unsafe {
-        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-        let file = HSTRING::from(path.as_str());
-        let params = HSTRING::from(args.as_str());
-        let params_ptr = if args.is_empty() { PCWSTR::null() } else { PCWSTR(params.as_ptr()) };
-        let result = ShellExecuteW(HWND::default(), w!("open"), &file, params_ptr, PCWSTR::null(), SW_SHOWNORMAL).0 as usize;
-        diagnostics::finish_activity(activity, if result > 32 { Outcome::Succeeded } else { Outcome::WindowsError(result as u32) });
-        if com {
-            CoUninitialize();
-        }
-        if result > 32 { success(); }
+        let result = open_target(&path, &args, &dir, com);
+        diagnostics::finish_activity(activity, result.map_or_else(Outcome::WindowsError, |_| Outcome::Succeeded));
+        if com { CoUninitialize(); }
+        if result.is_ok() { success(); }
     });
 }
 
@@ -801,12 +835,28 @@ pub(crate) fn generic_artwork(image: &IconPixels) -> bool {
     })
 }
 
+fn prefer_embedded_icon(target: &str) -> bool {
+    is_explorer(target) || office_exe(target).is_some()
+}
+
+#[test]
+fn explorer_uses_its_embedded_icon_before_the_shell_cache() {
+    assert!(prefer_embedded_icon(r"C:\Windows\Explorer.EXE"));
+    assert!(prefer_embedded_icon(r"C:\Office\WINWORD.EXE"));
+    assert!(!prefer_embedded_icon(r"C:\Tools\OtherExplorer.exe"));
+}
+
 pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<IconPixels> {
     let link = path.to_ascii_lowercase().ends_with(".lnk").then(|| resolve_target(path));
     let target = link.as_ref().and_then(|t| t.exe.as_deref()).unwrap_or(path);
     let exe = std::path::Path::new(target).is_absolute() && target.to_ascii_lowercase().ends_with(".exe");
+    // Explorer can return a generic document while the shell icon cache is
+    // starting up. Keep custom shortcut artwork and prefer the EXE for direct pins.
+    if exe && (prefer_embedded_icon(path) || office_exe(target).is_some())
+        && let Some(i) = extract_exe(target, size).filter(|i| !generic_artwork(i)) {
+        return Some(i);
+    }
     if let Some(app) = office_exe(target).or_else(|| office_exe(path)) {
-        if exe && let Some(i) = extract_exe(target, size).filter(|i| !generic_artwork(i)) { return Some(i); }
         if let Some(i) = installed_office(app, size).filter(|i| !generic_artwork(i)) { return Some(i); }
     }
     let app = exe || path.starts_with(APPS_FOLDER) || link.is_some();
@@ -1144,5 +1194,55 @@ fn artwork_fixture_rejects_generic_application_at_two_scales() {
         let custom = extract_exe(&path.to_string_lossy(),size).unwrap();
         assert!(!generic_artwork(&custom));
         assert_ne!(generic, custom);
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "helper for desktop_launch, invoked by the test executable"]
+    fn launch_probe() {
+        use windows::Win32::System::Diagnostics::ToolHelp::*;
+        let Some(marker) = std::env::args().skip_while(|s| s != "--skip").nth(1) else { return };
+        assert!(marker.starts_with("Harbor launch ") && marker.ends_with(".txt"));
+        assert_eq!(std::path::Path::new(&marker).components().count(), 1);
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).unwrap();
+            let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            Process32FirstW(snap, &mut entry).unwrap();
+            while entry.th32ProcessID != std::process::id() {
+                Process32NextW(snap, &mut entry).unwrap();
+            }
+            let _ = CloseHandle(snap);
+            use std::io::Write;
+            let mut out = std::fs::File::create_new(std::env::temp_dir().join(marker)).unwrap();
+            write!(out, "{}", entry.th32ParentProcessID).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a running Windows Explorer desktop"]
+    fn desktop_launch() {
+        let marker = format!("Harbor launch {}.txt", std::process::id());
+        let file = std::env::temp_dir().join(&marker);
+        assert!(!file.exists());
+        let args = format!(r#"--ignored --exact apps::launch_tests::launch_probe --skip "{marker}""#);
+        let (tx, rx) = std::sync::mpsc::channel();
+        launch_with_success(std::env::current_exe().unwrap().to_str().unwrap(), &args, move || tx.send(()).unwrap());
+        rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        for _ in 0..100 {
+            if let Some(parent) = std::fs::read_to_string(&file).ok().and_then(|s| s.parse::<u32>().ok()) {
+                std::fs::remove_file(file).unwrap();
+                let mut explorer = 0;
+                unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut explorer)); }
+                eprintln!("launcher {} parent {parent} desktop {explorer}", std::process::id());
+                assert_eq!(parent, explorer);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("launch probe did not report its parent");
     }
 }

@@ -155,17 +155,7 @@ pub fn for_program(target: &crate::apps::Target) -> Vec<Line> {
 
 /// Runs a task, as Windows would from the taskbar.
 pub fn run(t: &Task) {
-    let dir = if t.dir.is_empty() { None } else { Some(HSTRING::from(t.dir.as_str())) };
-    unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &HSTRING::from(t.path.as_str()),
-            &HSTRING::from(t.args.as_str()),
-            dir.as_ref().map(|d| PCWSTR(d.as_ptr())).unwrap_or(PCWSTR::null()),
-            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        );
-    }
+    crate::apps::launch_in(&t.path, &t.args, &t.dir, || {});
 }
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
