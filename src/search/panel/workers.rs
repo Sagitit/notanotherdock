@@ -72,10 +72,11 @@ impl SearchArtwork {
                     if retry.is_some_and(|age|age.as_millis() < 300) {
                         retries.push((path,kind));
                     } else {
-                        let pixels = crate::apps::search_icon(&path,kind,size);
+                        let pixels = crate::apps::search_icon(&path,kind,size).filter(crate::apps::visible_icon);
                         if pixels.is_none() {
                             failed.retain(|_,at| at.elapsed().as_secs() < 3);
                             if retry.is_none() { retries.push((path.clone(),kind)); }
+                            else { crate::diagnostics::fault(crate::diagnostics::Fault::SearchIcon); }
                             failed.insert(path.clone(),std::time::Instant::now());
                         } else {
                             failed.remove(&path);
@@ -169,7 +170,7 @@ impl SearchCatalog {
                             crate::search::sql(&q, names, contents, limit)
                         };
                         let hits = query
-                            .map_or(Some(vec![]), |sql| providers::files(&sql).ok());
+                            .map_or(Some(vec![]), |sql| providers::files(&sql).inspect_err(|_| { crate::diagnostics::fault(crate::diagnostics::Fault::SearchIndex); }).ok());
                         if tx.send(Update::Files(q, hits)).is_err() {
                             break;
                         }

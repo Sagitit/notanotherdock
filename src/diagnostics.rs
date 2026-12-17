@@ -6,6 +6,10 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
+mod health;
+pub use health::{Fault, fault};
+use health::Memory;
+
 const MAX_EVENTS: usize = 128;
 const CHECKPOINT_EVENTS: usize = 16;
 const CHECKPOINT_BYTES: u64 = 8 * 1024;
@@ -132,7 +136,11 @@ enum Detail {
     GraphicsError(u32),
     GraphicsRecovery(Recovery),
     Interrupted,
+    InterruptedRun([u8; 16]),
     Panic,
+    PanicSite { site: u32, line: u32, column: u32, ui: bool },
+    Memory(Memory),
+    Fault(Fault),
     UiStall { ms: u64, recovered: bool },
     BinSlow,
     PanelBrightness { write: bool, ok: bool },
@@ -175,6 +183,10 @@ impl std::fmt::Display for Detail {
                 };
                 write!(f, "graphics recovery {state}")
             }
+            Self::InterruptedRun(id) => write!(f, "previous-session interrupted session={:032x}", u128::from_be_bytes(id)),
+            Self::PanicSite { site, line, column, ui } => write!(f, "runtime panic site={site:08x} line={line} column={column} thread={}", if ui { "ui" } else { "worker" }),
+            Self::Memory(value) => write!(f, "{value}"),
+            Self::Fault(kind) => write!(f, "fault {}", kind.label()),
             Self::Panic => f.write_str("runtime panic"),
             Self::UiStall { ms, recovered } => write!(f, "ui {} duration={ms}ms", if recovered { "recovered" } else { "unresponsive" }),
             Self::BinSlow => f.write_str("recycle-bin slow"),
@@ -205,7 +217,7 @@ struct Line { text: String, breadcrumb: Option<Breadcrumb> }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Checkpoint { clean: bool, repair: bool, events: Vec<Breadcrumb> }
+struct Checkpoint { #[serde(default)] run: Option<[u8;16]>, clean: bool, repair: bool, events: Vec<Breadcrumb> }
 
 fn elapsed_ms(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
@@ -260,8 +272,15 @@ struct Recording {
     active: bool,
     next_upload: Option<Instant>,
     failed_uploads: u32,
+    urgent_at: Option<Instant>,
+    last_upload: Option<Instant>,
     delivery: Delivery,
     session: u64,
+    run: Option<[u8;16]>,
+    maintainer: bool,
+    sampled: Option<Instant>,
+    baseline: Option<(Instant, Memory)>,
+    faults: std::collections::HashMap<Fault, Instant>,
     probes: u64,
     started: Option<Instant>,
     windows_build: Option<u32>,
@@ -276,6 +295,9 @@ impl Recording {
     fn start(&mut self, windows_build: Option<u32>, automatic_start: Option<Instant>) {
         *self = Self {
             active: true,
+            run: unsafe { windows::Win32::System::Com::CoCreateGuid() }.ok().map(|g| g.to_u128().to_be_bytes()),
+            maintainer: std::env::var_os("LOCALAPPDATA").is_some_and(|dir|
+                std::path::PathBuf::from(dir).join("HarborDock").join("diagnostics-maintainer").is_file()),
             next_upload: automatic_start.map(|now| now + UPLOAD_INTERVAL),
             session: self.session.wrapping_add(1),
             started: Some(automatic_start.unwrap_or_else(Instant::now)),
@@ -285,10 +307,20 @@ impl Recording {
     }
 
     fn begin_upload(&mut self, now: Instant) -> Option<(u64, String)> {
-        if now < self.next_upload? || self.delivery == Delivery::Sending || self.events.is_empty() {
+        let normal = self.next_upload?;
+        let urgent = self.failed_uploads == 0
+            && self.urgent_at.is_some_and(|due| now >= due)
+            && self.last_upload.is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(60));
+        if (now < normal && !urgent) || self.delivery == Delivery::Sending || self.events.is_empty() {
             return None;
         }
+        if self.events.len() < MAX_EVENTS && !self.events.back().is_some_and(|line| line.text.contains("Detail memory ")) && let Some(value) = Memory::sample() {
+            // An upload snapshot must not displace a crash breadcrumb.
+            self.push(format!("Detail {value}"));
+        }
         let report = self.report()?;
+        self.urgent_at = None;
+        self.last_upload = Some(now);
         self.in_flight = std::mem::take(&mut self.events);
         self.last_report = Some(report.clone());
         self.delivery = Delivery::Sending;
@@ -379,6 +411,17 @@ impl Recording {
     }
 
     fn push_breadcrumb(&mut self, breadcrumb: Breadcrumb, previous: bool) {
+        // Group nearby failures. Unsupported hardware is an ordinary probe result.
+        if self.next_upload.is_some() && matches!(breadcrumb.event,
+            BreadcrumbEvent::App(_, Outcome::Failed | Outcome::WindowsError(_) | Outcome::RecoveryNeeded)
+            | BreadcrumbEvent::Detail(Detail::Fault(_) | Detail::Panic | Detail::PanicSite { .. }
+                | Detail::UiStall { recovered: false, .. } | Detail::GraphicsError(_)
+                | Detail::Startup { ready: false, .. } | Detail::Interrupted | Detail::InterruptedRun(_)
+                | Detail::BinSlow | Detail::Step(_) | Detail::GraphicsRecovery(Recovery::Failed)
+                | Detail::PanelBrightness { write: true, ok: false }))
+        {
+            self.urgent_at.get_or_insert_with(|| Instant::now() + Duration::from_secs(10));
+        }
         let prefix = if previous { "Previous " } else { "" };
         self.push_line(Line {
             text: format!("+{} ms  {prefix}{}", breadcrumb.ms, breadcrumb.event),
@@ -398,7 +441,7 @@ impl Recording {
         let mut events: Vec<_> = self.in_flight.iter().chain(&self.events).rev()
             .filter_map(|line| line.breadcrumb).take(CHECKPOINT_EVENTS).collect();
         events.reverse();
-        Checkpoint { clean, repair: self.repair, events }
+        Checkpoint { run: self.run, clean, repair: self.repair, events }
     }
 
     fn restore(&mut self, checkpoint: Checkpoint) {
@@ -406,7 +449,7 @@ impl Recording {
             self.push_breadcrumb(entry, true);
         }
         if !checkpoint.clean {
-            self.detail(Detail::Interrupted);
+            self.detail(checkpoint.run.map_or(Detail::Interrupted, Detail::InterruptedRun));
         }
         self.repair = checkpoint.repair;
     }
@@ -447,7 +490,12 @@ impl Recording {
             return self.last_report.clone();
         }
         let build = self.windows_build.map_or_else(|| "unavailable".to_string(), |n| n.to_string());
-        let mut text = format!("Not Another Dock {} support log\r\nWindows build {build}\r\n\r\n", env!("CARGO_PKG_VERSION"));
+        let mut text = format!("Not Another Dock {} support log\r\nWindows build {build}\r\n", env!("CARGO_PKG_VERSION"));
+        if let Some(id) = self.run {
+            let source = if self.maintainer { "maintainer" } else { "standard" };
+            text.push_str(&format!("Session {:032x} source={source}\r\n", u128::from_be_bytes(id)));
+        }
+        text.push_str("\r\n");
         if self.events.is_empty() {
             text.push_str("Reproduce the issue in Not Another Dock while recording to collect app diagnostics.\r\n");
         } else {
@@ -519,6 +567,8 @@ pub fn resume() {
         if let Some(previous) = read_checkpoint(&checkpoint_path()) {
             log.restore(previous);
         }
+        // Capture short-lived sessions before the normal five-minute cadence.
+        log.next_upload = Some(Instant::now() + Duration::from_secs(30));
         log.checkpoint_dirty = true;
         persist(&mut log, false);
     } else if delivery_available() {
@@ -553,7 +603,9 @@ pub fn toggle() -> std::io::Result<()> {
 // Older relays reject the entire batch on an unknown detail. Retry only
 // their known subset on a schema rejection, never on transport failure.
 fn legacy_omits(line: &str) -> bool {
-    line.split_once("Detail ").is_some_and(|(_,event)| {
+    line.starts_with("Session ") || line.split_once("Detail ").is_some_and(|(_,event)| {
+        ["runtime panic ", "memory ", "user-report ", "fault ", "previous-session interrupted session="]
+            .iter().any(|prefix| event.starts_with(prefix)) ||
         matches!(event, "runtime panic" | "recycle-bin slow")
             || event.starts_with("ui ") || event.starts_with("panel-brightness ")
     })
@@ -636,6 +688,10 @@ pub fn active() -> bool {
 /// Record only bounded event types. Never collect panic text, paths or stack frames.
 fn checkpoint_event(event: Detail) {
     if let Ok(mut log) = RECORDING.try_lock() && log.active {
+        if matches!(event, Detail::Panic | Detail::PanicSite { .. } | Detail::UiStall { .. })
+            && let Some(value) = Memory::sample() {
+            log.detail(Detail::Memory(value));
+        }
         log.detail(event);
         persist(&mut log, false);
     }
@@ -645,12 +701,18 @@ pub fn panel_brightness(write: bool, ok: bool) {
     if let Ok(mut log) = RECORDING.try_lock() { log.detail(Detail::PanelBrightness { write, ok }); }
 }
 
-pub fn monitor(controller: windows::Win32::Foundation::HWND) {
+pub fn install_panic_hook() {
+    let ui = std::thread::current().id();
     let original = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        checkpoint_event(Detail::Panic);
+        checkpoint_event(info.location().map_or(Detail::Panic, |at| Detail::PanicSite {
+            site: health::site(at.file()), line: at.line(), column: at.column(), ui: std::thread::current().id() == ui,
+        }));
         original(info);
     }));
+}
+
+pub fn monitor(controller: windows::Win32::Foundation::HWND) {
     let raw = controller.0 as isize;
     let _ = std::thread::Builder::new().name("Dock responsiveness".into()).spawn(move || {
         use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
@@ -661,6 +723,7 @@ pub fn monitor(controller: windows::Win32::Foundation::HWND) {
             std::thread::sleep(Duration::from_secs(5));
             if !unsafe { IsWindow(hwnd) }.as_bool() { break; }
             if !active() { stall = None; bin_reported = false; continue; }
+            if let Ok(mut log) = RECORDING.try_lock() { log.sample_memory(Instant::now()); }
             let slow = crate::filedrop::bin_slow();
             if slow && !bin_reported { checkpoint_event(Detail::BinSlow); }
             bin_reported = slow;
@@ -675,6 +738,10 @@ pub fn monitor(controller: windows::Win32::Foundation::HWND) {
             } else if start.elapsed() >= Duration::from_secs(4) && stall.is_none() {
                 stall = Some(start);
                 checkpoint_event(Detail::UiStall { ms: elapsed_ms(start.elapsed()), recovered: false });
+            }
+            if stall.is_some() {
+                // The controller timer cannot deliver while its message loop is stuck.
+                tick(hwnd);
             }
         }
     });
@@ -783,6 +850,22 @@ fn windows_build() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_rotate_session_and_link_interrupted_run() {
+        let mut log = Recording::default();
+        log.start(None, None);
+        log.detail(Detail::Panic);
+        let report = log.report().unwrap();
+        let session = report.lines().find_map(|s| s.strip_prefix("Session ")).unwrap();
+        assert_eq!(session.split_whitespace().next().unwrap().len(), 32);
+        let previous = log.checkpoint(false);
+        log.start(None, None);
+        log.restore(previous);
+        let next = log.report().unwrap();
+        assert!(!next.contains(&format!("Session {session}")));
+        assert!(next.contains(&format!("interrupted session={}", &session[..32])));
+    }
 
     #[test]
     fn fixed_runtime_events_are_opt_in_and_recoverable() {

@@ -255,14 +255,14 @@ impl Liquid {
             // Otherwise the dock is left out of the capture: it would see its own glass.
             SetWindowDisplayAffinity(hwnd, if shown { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE })?;
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let _ = GetMonitorInfoW(monitor, &mut mi);
+            GetMonitorInfoW(monitor, &mut mi).ok()?;
             let item: GraphicsCaptureItem = factory_interop()?.CreateForMonitor(monitor)?;
             let waiting = Arc::new(AtomicBool::new(false));
             let (pool, token) = open_pool(&winrt_device, &item, &waiting, hwnd.0 as isize)?;
             let session = start_session(&pool, &item)?;
 
             let mut wr = RECT::default();
-            let _ = GetWindowRect(hwnd, &mut wr);
+            GetWindowRect(hwnd, &mut wr)?;
             let size = ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
             let surface = device.CreateDrawingSurface(
                 windows::Foundation::Size { Width: size.0 as f32, Height: size.1 as f32 },

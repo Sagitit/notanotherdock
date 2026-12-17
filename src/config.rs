@@ -278,12 +278,14 @@ impl Config {
                 Ok(cfg) => (cfg.sanitized(), text),
                 // A typo in the file must not kill the dock: keep defaults but don't overwrite the file.
                 // Damaged (say, by a power cut): the copy from the save before, else defaults.
-                Err(_) => match backup() {
-                    Some(cfg) => (cfg.sanitized(), text),
-                    None => (Config { pinned: default_pins(), ..Config::default() }.sanitized(), text),
-                },
+                Err(_) => {
+                    crate::diagnostics::fault(crate::diagnostics::Fault::SettingsInvalid);
+                    let cfg = backup().unwrap_or_else(|| Config { pinned: default_pins(), ..Config::default() });
+                    (cfg.sanitized(), text)
+                }
             },
             Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound { crate::diagnostics::fault(crate::diagnostics::Fault::SettingsRead); }
                 let cfg = backup().map(Config::sanitized).unwrap_or_else(|| Config { pinned: default_pins(), ..Config::default() }.sanitized());
                 let text = if error.kind() == io::ErrorKind::NotFound {
                     cfg.save_checked("", true, None).ok().inspect(|_| write_help_file()).unwrap_or_default()
@@ -297,6 +299,7 @@ impl Config {
 
     pub fn save_checked(&self, revision: &str, durable: bool, committed: Option<&str>) -> io::Result<String> {
         self.checked_at(&config_path(), revision, durable, committed)
+            .inspect_err(|_| { crate::diagnostics::fault(crate::diagnostics::Fault::SettingsSave); })
     }
 
     fn checked_at(&self, path: &Path, revision: &str, durable: bool, committed: Option<&str>) -> io::Result<String> {
@@ -308,7 +311,10 @@ impl Config {
             Err(e) => return Err(e),
         };
         match may_save(disk.as_deref(), revision) {
-            SaveCheck::ChangedElsewhere => Err(io::Error::other("Settings changed elsewhere. Reloaded the file. Please repeat your change.")),
+            SaveCheck::ChangedElsewhere => {
+                crate::diagnostics::fault(crate::diagnostics::Fault::SettingsConflict);
+                Err(io::Error::other("Settings changed elsewhere. Reloaded the file. Please repeat your change."))
+            }
             SaveCheck::Broken => Err(io::Error::other("Fix config.json before saving. The file has been preserved.")),
             SaveCheck::Ok => self.save_with(path, durable, committed),
         }
@@ -662,7 +668,7 @@ SETTINGS
   hide_taskbar       true/false: hide the Windows taskbar while the dock runs. It comes back
                      when you quit the dock or turn this off.
                      (Also in the right-click menu: "Hide Windows taskbar".)
-  memory_only_previews  Keep window images in RAM only and clear disk previews (default false).
+  memory_only_previews  Keep window images in RAM only and clear disk previews (default true).
   window_previews    true/false (default true): rest the mouse on an open app to see a live
                      picture of each of its windows. Click one to switch to it, or its x to
                      close it. (Also in the right-click menu: "Show window previews".)
@@ -807,12 +813,21 @@ mod compatibility {
     use serde_json::{Value, json};
 
     #[test]
+    fn previews_default_to_memory_and_preserve_explicit_disk_choice() {
+        assert!(Config::default().previews.memory_only_previews);
+        assert!(serde_json::from_str::<Config>("{}").unwrap().previews.memory_only_previews);
+        let saved = r#"{"memory_only_previews":false}"#;
+        assert!(!serde_json::from_str::<Config>(saved).unwrap().previews.memory_only_previews);
+    }
+
+    #[test]
     fn missing_keys_keep_legacy_defaults() {
         let old: Value = serde_json::from_str(include_str!("config/defaults-1.4.4.json")).unwrap();
         let sparse: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(sparse, Config::default());
         let saved: Value = serde_json::from_str(&serde_json::to_string(&sparse).unwrap()).unwrap();
         for (key, value) in old.as_object().unwrap() {
+            if key == "memory_only_previews" { continue; } // Deliberate privacy default change.
             assert_eq!(saved.get(key), Some(value), "{key}");
         }
     }

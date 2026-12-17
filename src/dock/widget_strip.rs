@@ -104,7 +104,7 @@ impl Dock {
         // stretched past its limits, the picture stays in the middle and isn't squeezed).
         for b in [&brush, &spare_brush] {
             b.SetStretch(CompositionStretch::None)?;
-            b.SetHorizontalAlignmentRatio(0.5)?;
+            b.SetHorizontalAlignmentRatio(if self.cfg.layout.dock_edge.side() { 0.0 } else { 0.5 })?;
             b.SetVerticalAlignmentRatio(0.0)?;
         }
         let sprite = c.CreateSpriteVisual()?;
@@ -321,7 +321,12 @@ impl Dock {
         }
         // Pulling past a limit changes only the glass. Keep the existing
         // surface and its transition intact while the compositor resizes it.
-        let glass_w = crate::widgets::slot::elastic_width(slot.content_width, slot.stretch);
+        // The rail's content comes in rows. Only the content snaps during a drag.
+        let extent = match self.strip.held {
+            Some(Held::Resize { i: index, extent, .. }) if i == index && self.cfg.layout.dock_edge.side() => extent,
+            _ => slot.content_width,
+        };
+        let glass_w = crate::widgets::slot::elastic_width(extent, slot.stretch);
         let grew = slot.content_width > 0. && glass_w != slot.state.w;
         if grew {
             slot.state.redrawn(glass_w);
@@ -426,7 +431,9 @@ impl Dock {
         if let Some((g, left_edge)) = grip {
             if g == i {
                 self.strip.held = Some(Held::Resize { i, x0: x * self.rail_scale,
-                    w0: self.strip.slots[i].content_width, left: left_edge, scale: self.rail_scale });
+                    w0: self.strip.slots[i].content_width, left: left_edge, scale: self.rail_scale,
+                    extent: self.strip.slots[i].content_width,
+                    anchor: (left + if left_edge { self.strip.slots[i].state.w } else { 0. }) * self.rail_scale });
                 crate::widgets::set_resize_held(true);
                 // The hover highlight goes at once.
                 if self.redraw_widget(i) {
@@ -534,7 +541,7 @@ impl Dock {
                 self.widget_move_to(x);
                 true
             }
-            Some(Held::Resize { i, x0, w0, left, scale }) => {
+            Some(Held::Resize { i, x0, w0, left, scale, .. }) => {
                 GRIP.with(|g| g.set(true));
                 let Some(w) = self.strip.slots.get(i) else { return true };
                 // Keep the starting scale when growing a crowded dock changes its fit.
@@ -544,6 +551,7 @@ impl Dock {
                 let give = crate::widgets::slot::stretch(w0, delta, left, w.state.min, w.state.max, 10.0 * m.s);
                 let key = w.widget.id().key().to_string();
                 if self.cfg.layout.dock_edge.side() {
+                    if let Some(Held::Resize { extent, .. }) = &mut self.strip.held { *extent = width; }
                     self.cfg.widgets.side_widget_forms.insert(key, crate::widgets::slot::side_form(width, w.state.min, w.state.max));
                 } else {
                     self.cfg.widgets.widget_widths.insert(key, width / m.s);
@@ -735,7 +743,7 @@ impl Dock {
                         self.cfg.widgets.widget_forms.insert(w.widget.id().key().into(), form);
                     }
                 }
-                if self.redraw_widget(i) {
+                if self.redraw_widget(i) || self.cfg.layout.dock_edge.side() {
                     self.relayout_islands();
                 }
                 if let Some(w) = self.strip.slots.get(i) {

@@ -55,6 +55,7 @@ pub fn configure(hwnd: HWND, key: &str) {
         RegisterHotKey(hwnd, ID, mods | MOD_NOREPEAT, VK_SPACE.0 as u32).is_err()
     });
     if failed {
+        crate::diagnostics::fault(crate::diagnostics::Fault::SettingsApply);
         unsafe {
             MessageBoxW(
                 hwnd,

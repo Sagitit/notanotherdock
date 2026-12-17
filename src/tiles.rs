@@ -228,19 +228,23 @@ fn reported_hdr(flags: u32, active_color_mode: Option<u32>) -> Option<HdrState> 
 
 /// Every screen that's on, as (adapter, target), from Windows' display setup.
 fn targets() -> Vec<(LUID, u32)> {
-    unsafe {
+    // Displays can change between the size query and the actual enumeration.
+    for _ in 0..3 {
         let (mut np, mut nm) = (0u32, 0u32);
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).is_err() {
+        if unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) }.is_err()
+            || np == 0 || nm == 0 {
             return Vec::new();
         }
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
         let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
-        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None).is_err() {
-            return Vec::new();
-        }
+        let status = unsafe { QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(),
+            &mut nm, modes.as_mut_ptr(), None) };
+        if status == ERROR_INSUFFICIENT_BUFFER { continue; }
+        if status.is_err() { return Vec::new(); }
         paths.truncate(np as usize);
-        paths.iter().filter(|p| p.targetInfo.targetAvailable.as_bool()).map(|p| (p.targetInfo.adapterId, p.targetInfo.id)).collect()
+        return paths.iter().filter(|p| p.targetInfo.targetAvailable.as_bool()).map(|p| (p.targetInfo.adapterId, p.targetInfo.id)).collect();
     }
+    Vec::new()
 }
 
 /// The current HDR state and the matching setter, if this screen supports HDR.

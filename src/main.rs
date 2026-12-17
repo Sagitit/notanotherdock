@@ -662,6 +662,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_ENDSESSION if wp.0 != 0 => {
+            diagnostics::shutdown();
             // Signing out or shutting down (the power button can do it): Windows ends the dock
             // without its usual way out, so give the taskbar back now.
             taskbar::apply(false);
@@ -1102,6 +1103,7 @@ fn main() {
             return;
         }
         let started = std::time::Instant::now();
+        diagnostics::install_panic_hook();
         diagnostics::resume();
         // Started at sign-in: loaded now, shown as soon as Explorer's taskbar is there.
         startup::wait_for_shell();

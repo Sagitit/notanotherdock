@@ -491,7 +491,12 @@ impl Dock {
     pub fn rebuild(&mut self) {
         crate::status::SECONDS.store(self.cfg.status.clock_seconds, std::sync::atomic::Ordering::Relaxed);
         crate::preview::set_title_style(self.cfg.previews.preview_title_size, self.cfg.previews.preview_title_bold);
-        self.place_window();
+        if !self.place_window() {
+            self.reservation.release();
+            self.built = false;
+            crate::health::log("Display or work area unavailable during dock placement");
+            return;
+        }
         self.built = match self.build_scene() {
             Ok(()) => true,
             Err(e) => {
@@ -584,24 +589,24 @@ impl Dock {
         }
     }
 
-    fn place_window(&mut self) {
+    fn place_window(&mut self) -> bool {
         unsafe {
             let mut mon = self.hmon;
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             if !GetMonitorInfoW(mon, &mut mi).as_bool() {
                 // Display went away; fall back to the main one until the docks are re-synced.
                 mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-                let _ = GetMonitorInfoW(mon, &mut mi);
+                if !GetMonitorInfoW(mon, &mut mi).as_bool() { return false; }
             }
             let (mut dx, mut dy) = (96u32, 96u32);
-            let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_err() || dx == 0 { dx = 96; }
             self.scale = dx as f32 / 96.0;
             self.monitor = mi.rcMonitor;
             let m = self.metrics();
             let edge = self.cfg.layout.dock_edge;
             if self.reservation.edge_changed(edge) {
                 self.reservation.release();
-                let _ = GetMonitorInfoW(mon, &mut mi);
+                if !GetMonitorInfoW(mon, &mut mi).as_bool() { return false; }
             }
             let mut work = mi.rcWork;
             if self.cfg.layout.reserve_space && !self.cfg.behavior.auto_hide {
@@ -611,7 +616,7 @@ impl Dock {
                 }
             } else {
                 self.reservation.release();
-                let _ = GetMonitorInfoW(mon, &mut mi);
+                if !GetMonitorInfoW(mon, &mut mi).as_bool() { return false; }
                 work = mi.rcWork;
             }
             let depth = self.depth();
@@ -622,7 +627,7 @@ impl Dock {
             };
             self.rail_scale = 1.;
             self.win_w = if edge.side() {h} else {w} as f32;
-            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+            w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE).is_ok()
         }
     }
 
@@ -812,14 +817,16 @@ impl Dock {
                 Some(state) => crate::filedrop::bin_icon(state == "full", request),
                 None => apps::load_icon(p, request),
             };
-            if let Some(image) = loaded {
+            if let Some(image) = loaded.filter(apps::visible_icon) {
                 let appearance = crate::gfx::IconAppearance::from_config(&self.cfg);
                 if let Ok(s) = appearance.surface(&self.gfx, &image, px) {
                     self.icons.insert(p.clone(), s.clone());
                     return Some(s);
                 }
+                crate::diagnostics::fault(crate::diagnostics::Fault::IconRender);
             }
         }
+        crate::diagnostics::fault(crate::diagnostics::Fault::DockPlaceholder);
         self.gfx.placeholder_surface(px).ok()
     }
 
@@ -829,7 +836,9 @@ impl Dock {
         if let Some(surface) = self.icons.surfaces.get(&key) { return Some(surface.clone()); }
         let pictures: Vec<_> = paths.iter().map(|path| apps::load_icon(path, 256)).collect();
         let appearance = crate::gfx::IconAppearance::from_config(&self.cfg);
-        let surface = self.gfx.folder_surface(self.icons.px, &pictures, appearance).ok()?;
+        if pictures.iter().any(Option::is_none) { crate::diagnostics::fault(crate::diagnostics::Fault::FolderIcon); }
+        let surface = self.gfx.folder_surface(self.icons.px, &pictures, appearance)
+            .inspect_err(|_| { crate::diagnostics::fault(crate::diagnostics::Fault::FolderIcon); }).ok()?;
         self.icons.insert(key, surface.clone());
         Some(surface)
     }
@@ -1065,6 +1074,7 @@ impl Dock {
             }
             extra_windows.entry(key).or_default().push(w.hwnd);
         }
+        self.windows.names.retain(|key, _| extra_windows.contains_key(key));
         // Keep the existing order of running apps; newcomers go to the end.
         let prev_order: Vec<String> = self.items.iter().filter(|i| i.pin_index.is_none()).map(|i| i.key.clone()).collect();
         extra.sort_by_key(|(k, _)| prev_order.iter().position(|p| p == k).unwrap_or(usize::MAX));
@@ -1384,6 +1394,22 @@ impl Dock {
         let right_w: f32 = placed_r.iter().map(|p| p.w + pill_gap).sum();
         let start = side + left_w + m.pad;
         let end = self.win_w - m.pad - side - right_w - status_gap - extra - total_rest.max(m.base);
+        // Hold the opposite edge in screen pixels, including when dragging an
+        // inner grip or when the rail scales to fit a short display.
+        let mut center = center;
+        if self.cfg.layout.dock_edge.side()
+            && let Some(Held::Resize { i, left, anchor, .. }) = self.strip.held
+            && let Some(slot) = self.strip.slots.get(i)
+        {
+            let id = slot.widget.id();
+            let offset = match slot.strip {
+                crate::widgets::Strip::Left => placed_l.iter().find(|p| p.id == id).map(|p| -side - p.x - p.w),
+                crate::widgets::Strip::Right => placed_r.iter().find(|p| p.id == id).map(|p| total_rest.max(m.base) + side + p.x),
+            };
+            if let Some(offset) = offset {
+                center = anchor / self.rail_scale - offset - if left { slot.state.w } else { 0. };
+            }
+        }
         let x0 = if start <= end {center.clamp(start,end)} else {center};
         let mut rest_start = Vec::with_capacity(n);
         let mut x = 0.0;
@@ -2446,6 +2472,10 @@ impl Dock {
 
     pub fn on_left_up(&mut self, x: f32, y: f32) {
         let (x,y) = self.local(x,y);
+        // A fast release can land beyond the last delivered mouse move.
+        if self.cfg.layout.dock_edge.side() && matches!(self.strip.held, Some(Held::Resize { .. })) {
+            self.widget_drag_move(x, y);
+        }
         if self.tray_drag_drop(x, y) {
             return;
         }
@@ -3391,8 +3421,12 @@ impl Dock {
         let on_disk = std::fs::read_to_string(config::config_path()).ok();
         match config::may_save(on_disk.as_deref(), &self.cfg_text) {
             config::SaveCheck::Ok => {}
-            config::SaveCheck::ChangedElsewhere => return false,
+            config::SaveCheck::ChangedElsewhere => {
+                crate::diagnostics::fault(crate::diagnostics::Fault::SettingsConflict);
+                return false;
+            }
             config::SaveCheck::Broken => {
+                crate::diagnostics::fault(crate::diagnostics::Fault::SettingsInvalid);
                 let error = std::io::Error::other("config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again.");
                 config::report_save_error(self.hwnd, &error);
                 return false;
@@ -3437,6 +3471,7 @@ impl Dock {
         crate::preview::set_title_style(cfg.previews.preview_title_size, cfg.previews.preview_title_bold);
         if before.needs_rebuild(cfg) {
             self.rebuild();
+            if !self.built { crate::diagnostics::fault(crate::diagnostics::Fault::SettingsApply); }
             return;
         }
         let bin_changed = before.behavior.recycle_bin != cfg.behavior.recycle_bin;
@@ -3914,7 +3949,7 @@ enum Held {
     Move { n: u32, dx: f32, left: f32, before: Vec<(crate::widgets::Strip, crate::widgets::WidgetId)> },
     /// Being made wider or narrower: which, and the mouse x and its width at the start.
     /// `left`: the left edge was grabbed (dragging it left makes the widget wider).
-    Resize { i: usize, x0: f32, w0: f32, left: bool, scale: f32 },
+    Resize { i: usize, x0: f32, w0: f32, left: bool, scale: f32, extent: f32, anchor: f32 },
 }
 
 thread_local! {
@@ -4263,10 +4298,15 @@ fn hidden_dock_search_layers(){
                     let start = d.layout.widget_left[i] + if leading { 2. } else { w0 - 2. };
                     assert_eq!(d.on_grip(start, y), Some((i, leading)));
                     let scale = d.rail_scale;
-                    d.strip.held = Some(Held::Resize { i, x0: start * scale, w0, left: leading, scale });
-                    for (step, form) in [(1., 2), (2., 3), (0., 1)] {
+                    d.strip.held = Some(Held::Resize { i, x0: start * scale, w0, left: leading, scale, extent: w0, anchor: (d.layout.widget_left[i] + if leading { w0 } else { 0. }) * scale });
+                    for (step, form) in [(0.1, 1), (0.2, 1), (1., 2), (2., 3), (0.1, 1), (1.8, 3), (0., 1)] {
                         let delta = m.plate_h * 0.52 * step * if leading { -1. } else { 1. };
                         assert!(d.widget_drag_move((start + delta) * scale / d.rail_scale, y));
+                        let slot = &d.strip.slots[i];
+                        let expected = (w0 + delta.abs()).min(slot.state.max);
+                        assert!((slot.state.w - expected).abs() < 1., "extent {} expected {expected}", slot.state.w);
+                        let grip = d.layout.widget_left[i] + if leading { 2. } else { slot.state.w - 2. };
+                        assert!((grip - start - delta).abs() < 2., "grip {grip} start {start} delta {delta}");
                         assert_eq!(d.strip.slots[i].form, Some(form));
                         assert_eq!(d.cfg.widgets.widget_widths, original_widths);
                         assert_eq!(d.strip.slots[i].zones[0][1], d.strip.slots[i].content_width);

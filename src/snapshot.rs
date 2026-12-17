@@ -680,8 +680,8 @@ unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
                 fr = wr;
             }
         }
-        let (ww, wh) = (wr.right - wr.left, wr.bottom - wr.top);
-        let (cw, ch) = (fr.right - fr.left, fr.bottom - fr.top);
+        let (ww, wh) = (wr.right.checked_sub(wr.left)?, wr.bottom.checked_sub(wr.top)?);
+        let (cw, ch) = (fr.right.checked_sub(fr.left)?, fr.bottom.checked_sub(fr.top)?);
         // Minimized windows sit far off-screen with a tiny size: nothing worth keeping.
         if cw < 80 || ch < 60 || ww <= 0 || wh <= 0 || wr.left <= -30000 {
             return None;
@@ -693,10 +693,12 @@ unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
         let (tw, th) = (tw as i32, th as i32);
 
         let screen = GetDC(HWND::default());
+        if screen.is_invalid() { return None; }
         let full_dc = CreateCompatibleDC(screen);
+        if full_dc.is_invalid() { ReleaseDC(HWND::default(), screen); return None; }
         let full = CreateCompatibleBitmap(screen, ww, wh);
-        let old_full = SelectObject(full_dc, full);
-        let ok = if from_screen {
+        let old_full = if full.is_invalid() { HGDIOBJ::default() } else { SelectObject(full_dc, full) };
+        let ok = !old_full.is_invalid() && if from_screen {
             BitBlt(full_dc, 0, 0, ww, wh, screen, wr.left, wr.top, SRCCOPY).is_ok()
         } else {
             // PW_RENDERFULLCONTENT (2): also captures GPU-drawn content (browsers, modern apps).
@@ -717,7 +719,7 @@ unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
             ..Default::default()
         };
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let small = ok.then(|| CreateDIBSection(small_dc, &bi, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0).ok()).flatten();
+        let small = (ok && !small_dc.is_invalid()).then(|| CreateDIBSection(small_dc, &bi, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0).ok()).flatten();
         let mut result = None;
         if let Some(small) = small {
             let old_small = SelectObject(small_dc, small);
@@ -727,9 +729,10 @@ unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
             // size: only the top-left part of the bitmap is filled.
             let s = if from_screen { 1.0 } else { picture_scale(hwnd) };
             let at = |v: i32| (v as f32 * s).round() as i32;
-            let _ = StretchBlt(small_dc, 0, 0, tw, th, full_dc, at(cx), at(cy), at(cw), at(ch), SRCCOPY);
-            let _ = GdiFlush();
-            if !bits.is_null() {
+            // Do not expose pixels if GDI failed to select, copy or finish the bitmap.
+            if !old_small.is_invalid() && !bits.is_null()
+                && StretchBlt(small_dc, 0, 0, tw, th, full_dc, at(cx), at(cy), at(cw), at(ch), SRCCOPY).as_bool()
+                && GdiFlush().as_bool() {
                 let len = (tw * th * 4) as usize;
                 let mut pixels = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
                 // GDI leaves alpha at 0; make it opaque. Also reject blank (nearly all black) pictures
@@ -765,12 +768,12 @@ unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
                     result = Some(Snap { pixels, w: tw as u32, h: th as u32, taken: std::time::Instant::now(), inset, dark: is_dark(hwnd), no_border: !from_screen });
                 }
             }
-            SelectObject(small_dc, old_small);
+            if !old_small.is_invalid() { SelectObject(small_dc, old_small); }
             let _ = DeleteObject(small);
         }
-        SelectObject(full_dc, old_full);
-        let _ = DeleteObject(full);
-        let _ = DeleteDC(small_dc);
+        if !old_full.is_invalid() { SelectObject(full_dc, old_full); }
+        if !full.is_invalid() { let _ = DeleteObject(full); }
+        if !small_dc.is_invalid() { let _ = DeleteDC(small_dc); }
         let _ = DeleteDC(full_dc);
         ReleaseDC(HWND::default(), screen);
         result

@@ -664,7 +664,7 @@ pub fn load_icon(path: &str, size: i32) -> Option<(Vec<u8>, u32, u32)> {
     if let Some(hit) = ICONS.with(|c| c.borrow().get(&key).cloned()) {
         return hit;
     }
-    let icon = load_icon_now(path, size);
+    let icon = load_icon_now(path, size).filter(visible_icon);
     ICONS.with(|c| {
         let mut c = c.borrow_mut();
         // At most 96 icons and 24 MiB of pixels.
@@ -712,6 +712,18 @@ fn office_shell_ids_shortcuts_and_documents() {
 }
 
 type IconPixels = (Vec<u8>, u32, u32);
+
+pub(crate) fn visible_icon((bytes, w, h): &IconPixels) -> bool {
+    crate::gfx::valid_bgra(bytes, *w, *h)
+        && bytes.chunks_exact(4).take(*w as usize * *h as usize).any(|pixel| pixel[3] != 0)
+}
+
+#[test]
+fn icon_alpha_must_be_visible_inside_the_declared_bounds() {
+    assert!(!visible_icon(&(vec![255, 255, 255, 0, 0, 0, 0, 255], 1, 1)));
+    assert!(!visible_icon(&(vec![255; 4], 1, 2)));
+    assert!(visible_icon(&(vec![0, 0, 0, 255], 1, 1)));
+}
 
 fn owned_icon(icon: HICON) -> Option<IconPixels> {
     if icon.is_invalid() { return None; }
@@ -798,7 +810,7 @@ pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<IconPixels> {
         if let Some(i) = installed_office(app, size).filter(|i| !generic_artwork(i)) { return Some(i); }
     }
     let app = exe || path.starts_with(APPS_FOLDER) || link.is_some();
-    let usable = |i: &IconPixels| !app || !generic_artwork(i);
+    let usable = |i: &IconPixels| visible_icon(i) && (!app || !generic_artwork(i));
     shell_image(path, size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).filter(usable)
         .or_else(|| shell_image(path, size, SIIGBF_ICONONLY).filter(usable))
         .or_else(|| shell_image(path, 64, SIIGBF_ICONONLY).filter(usable))
@@ -910,9 +922,10 @@ unsafe fn bitmap_pixels(hbmp: HBITMAP) -> Option<(Vec<u8>, u32, u32)> {
         };
         let mut px = vec![0u8; (w * h * 4) as usize];
         let hdc = GetDC(HWND::default());
+        if hdc.is_invalid() { return None; }
         let lines = GetDIBits(hdc, hbmp, 0, h, Some(px.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS);
         ReleaseDC(HWND::default(), hdc);
-        if lines == 0 {
+        if lines != h as i32 {
             return None;
         }
         // Icons without any alpha are fully opaque.

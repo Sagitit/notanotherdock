@@ -309,7 +309,7 @@ impl Default for PreviewsConfig {
     fn default() -> Self {
         Self {
             window_previews: true,
-            memory_only_previews: false,
+            memory_only_previews: true,
             end_task: true,
             preview_title_size: 14.0,
             preview_title_bold: true,

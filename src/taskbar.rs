@@ -32,6 +32,22 @@ extern "system" fn appbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
+fn valid_strip(m: RECT, r: RECT) -> bool {
+    r.left >= m.left && r.top >= m.top && r.right <= m.right && r.bottom <= m.bottom
+        && r.right.checked_sub(r.left).is_some_and(|w| w > 0)
+        && r.bottom.checked_sub(r.top).is_some_and(|h| h > 0)
+}
+
+#[test]
+fn strip_stays_on_its_monitor_with_negative_coordinates() {
+    let monitor = RECT { left: -1920, right: 0, top: -100, bottom: 980 };
+    let strip = RECT { left: -1920, right: -1860, ..monitor };
+    assert!(valid_strip(monitor, strip));
+    assert!(!valid_strip(monitor, RECT { right: 1, ..strip }));
+    assert!(!valid_strip(monitor, RECT { right: -1920, ..strip }));
+    assert!(!valid_strip(monitor, RECT::default()));
+}
+
 impl Reservation {
     pub fn edge_changed(&self, edge:crate::config::Edge) -> bool {
         self.window.is_some() && self.edge != edge
@@ -71,23 +87,30 @@ impl Reservation {
 
     pub fn place(&mut self, monitor: RECT, height: i32, edge: crate::config::Edge) -> Option<RECT> {
         use crate::config::Edge;
+        if height <= 0 || !valid_strip(monitor, monitor) {
+            self.release();
+            return None;
+        }
         if edge != self.edge { self.release(); self.edge = edge; }
         let hwnd = self.register(monitor)?;
         let mut data = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd,
             uCallbackMessage: APPBAR_CHANGED, uEdge: match edge { Edge::Left => ABE_LEFT, Edge::Right => ABE_RIGHT, Edge::Bottom => ABE_BOTTOM }, rc: monitor, ..Default::default() };
-        let size = |r: &mut RECT| match edge {
-            Edge::Left => r.right = r.left + height,
-            Edge::Right => r.left = r.right - height,
-            Edge::Bottom => r.top = r.bottom - height,
+        let size = |r: &mut RECT| {
+            match edge {
+                Edge::Left => r.right = r.left.saturating_add(height),
+                Edge::Right => r.left = r.right.saturating_sub(height),
+                Edge::Bottom => r.top = r.bottom.saturating_sub(height),
+            }
+            valid_strip(monitor, *r)
         };
         unsafe {
-            size(&mut data.rc);
+            if !size(&mut data.rc) { self.release(); return None; }
             if crate::tray::appbar_message(ABM_QUERYPOS, &mut data) == 0 {
                 crate::health::log("Work area query failed");
                 self.release();
                 return None;
             }
-            size(&mut data.rc);
+            if !size(&mut data.rc) { self.release(); return None; }
             if self.area != Some(data.rc) {
                 if crate::tray::appbar_message(ABM_SETPOS, &mut data) == 0 {
                     crate::health::log("Work area placement failed");
@@ -95,8 +118,12 @@ impl Reservation {
                     return None;
                 }
                 let r = data.rc;
+                if !valid_strip(monitor, r) || SetWindowPos(hwnd, HWND_BOTTOM, r.left, r.top,
+                    r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER).is_err() {
+                    self.release();
+                    return None;
+                }
                 self.area = Some(r);
-                let _ = SetWindowPos(hwnd, HWND_BOTTOM, r.left,r.top,r.right-r.left,r.bottom-r.top, SWP_NOACTIVATE|SWP_NOZORDER);
                 crate::tray::appbar_message(ABM_WINDOWPOSCHANGED,&mut data);
             }
             self.area

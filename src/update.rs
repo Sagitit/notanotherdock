@@ -1,7 +1,7 @@
 //! Online updates. The installed copy asks GitHub for the latest release when it starts and every
 //! few hours, downloads a newer HarborDock.exe in the background, checks it against the SHA-256
-//! GitHub lists for it and its file version (and, in builds made with a publisher pin, the
-//! publisher's signature), then switches when nobody is using the PC (a few minutes without
+//! GitHub lists, a required Minisign signature, and its file version (plus any pinned
+//! Authenticode publisher), then switches when nobody is using the PC (a few minutes without
 //! mouse or keyboard, and nothing full-screen), or else the next time Not Another Dock starts.
 //!
 //! The switch is the installer's own update: the downloaded program is started with `--update`,
@@ -32,6 +32,8 @@ const ASSETS: [&str; 2] = ["NotAnotherDock.exe", "HarborDock.exe"];
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(60);
 const IDLE_BEFORE_SWITCH_MS: u32 = 3 * 60 * 1000;
+const MAX_SIGNATURE: usize = 1024;
+const UPDATE_KEY: &str = include_str!("../packaging/signing/update.pub");
 const MAX_DOWNLOAD: usize = 64 * 1024 * 1024;
 
 fn publisher_pin() -> std::result::Result<Option<[u8; 32]>, &'static str> {
@@ -306,7 +308,7 @@ fn check_and_download(activity: Option<&crate::diagnostics::Activity>) -> std::r
     if !crate::install::is_installed_copy() {
         return Ok(Status::Available(v));
     }
-    // No pin until releases are signed: the checksum and file version are the checks then.
+    // Optional Authenticode pin is additional to the mandatory Minisign key.
     let pin = publisher_pin()?;
     if applied_version() == Some(latest) {
         // Switched to this release before, yet it still says it's older: don't go round again.
@@ -325,6 +327,12 @@ fn check_and_download(activity: Option<&crate::diagnostics::Activity>) -> std::r
     let url = asset["browser_download_url"].as_str().ok_or_else(|| manifest("the release has no download link"))?;
     // GitHub lists each file's SHA-256: the download must match it exactly.
     let want = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).and_then(parse_sha256).ok_or_else(|| manifest("the release lists no valid checksum"))?;
+    let signature_url = signature_url(&release, asset).ok_or_else(|| {
+        diagnostics::step_issue(activity, StepIssue::UpdateVerification);
+        "missing or ambiguous Minisign update signature".to_string()
+    })?;
+    let signature = crate::net::get_tracked(signature_url, MAX_SIGNATURE, "application/octet-stream", activity, NetworkStep::UpdateInstaller)?;
+    let signature = std::str::from_utf8(&signature).map_err(|_| manifest("invalid update signature encoding"))?;
     set_status(Status::Downloading(v.clone()));
     crate::health::log(&format!("update: downloading version {v}"));
     let dir = update_dir().ok_or_else(unavailable_storage)?;
@@ -334,9 +342,9 @@ fn check_and_download(activity: Option<&crate::diagnostics::Activity>) -> std::r
     let downloaded = crate::net::get_into_tracked(url, MAX_DOWNLOAD, "application/octet-stream", &mut staging, activity, NetworkStep::UpdateInstaller);
     drop(staging);
     let staged = downloaded.and_then(|_| {
-        if verified_update(&part, latest, want, pin, false).is_none() {
+        if verified_update(&part, latest, want, signature, pin, false).is_none() {
             diagnostics::step_issue(activity, StepIssue::UpdateVerification);
-            return Err("the installer did not match its checksum, version, or publisher signature".into());
+            return Err("the installer failed signature, checksum or version verification".into());
         }
         std::fs::rename(&part, &file).map_err(storage)
     });
@@ -345,7 +353,7 @@ fn check_and_download(activity: Option<&crate::diagnostics::Activity>) -> std::r
         return Err(error);
     }
     let ready = ready_file().ok_or_else(unavailable_storage)?;
-    std::fs::write(&ready, format!("{v}\n{}\n", hex_sha256(want))).map_err(storage)?;
+    crate::config::write_atomic(&ready, &format!("{v}\n{}\n{signature}", hex_sha256(want)), true).map_err(storage)?;
     crate::health::log(&format!("update: version {v} downloaded and checked"));
     Ok(Status::Ready(v))
 }
@@ -366,15 +374,13 @@ fn pending() -> Option<(u32, u32, u32)> {
 fn pending_file() -> Option<((u32, u32, u32), PathBuf, File)> {
     let pin = publisher_pin().ok()?;
     let mut text = String::new();
-    File::open(ready_file()?).ok()?.take(256).read_to_string(&mut text).ok()?;
-    let mut lines = text.lines();
-    let v = parse_version(lines.next()?)?;
-    let want = parse_sha256(lines.next()?)?;
+    File::open(ready_file()?).ok()?.take((MAX_SIGNATURE + 256) as u64).read_to_string(&mut text).ok()?;
+    let (v, want, signature) = parse_ready(&text)?;
     if v <= version() {
         return None;
     }
     let file = update_dir()?.join(format!("HarborDock-{}.exe", show(v)));
-    let checked = verified_update(&file, v, want, pin, true)?;
+    let checked = verified_update(&file, v, want, signature, pin, true)?;
     Some((v, file, checked))
 }
 
@@ -460,13 +466,47 @@ pub fn run_update(me: &Path, target: &Path) {
     }
 }
 
-fn verified_update(path: &Path, version: (u32, u32, u32), checksum: [u8; 32], pin: Option<[u8; 32]>, cached_only: bool) -> Option<File> {
+fn signature_url<'a>(release: &'a serde_json::Value, installer: &serde_json::Value) -> Option<&'a str> {
+    let expected = format!("{}.minisig", installer["name"].as_str()?);
+    let mut matches = release["assets"].as_array()?.iter()
+        .filter(|a| a["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&expected)));
+    let url = matches.next()?["browser_download_url"].as_str()?;
+    matches.next().is_none().then_some(url)
+}
+
+fn parse_ready(text: &str) -> Option<((u32, u32, u32), [u8; 32], &str)> {
+    let mut fields = text.splitn(3, '\n');
+    let v = parse_version(fields.next()?)?;
+    let digest = parse_sha256(fields.next()?)?;
+    let signature = fields.next()?;
+    if signature.is_empty() || signature.len() > MAX_SIGNATURE { return None; }
+    Some((v, digest, signature))
+}
+
+fn verify_minisign(mut input: impl Read, signature: &str) -> Option<()> {
+    if signature.len() > MAX_SIGNATURE || signature.lines().count() != 4 { return None; }
+    let key = minisign_verify::PublicKey::decode(UPDATE_KEY).ok()?;
+    let signature = minisign_verify::Signature::decode(signature).ok()?;
+    if signature.trusted_comment() != "Not Another Dock Windows update" { return None; }
+    let mut verifier = key.verify_stream(&signature).ok()?;
+    let mut buffer = [0u8; 32 * 1024];
+    loop {
+        let n = input.read(&mut buffer).ok()?;
+        if n == 0 { break; }
+        verifier.update(&buffer[..n]);
+    }
+    verifier.finalize().ok()
+}
+
+fn verified_update(path: &Path, version: (u32, u32, u32), checksum: [u8; 32], signature: &str, pin: Option<[u8; 32]>, cached_only: bool) -> Option<File> {
     // Hold this handle through process creation so the verified executable cannot be replaced.
     let mut file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(path).ok()?;
     let size = file.metadata().ok()?.len();
     if size == 0 || size > MAX_DOWNLOAD as u64 || sha256(&mut file)? != checksum {
         return None;
     }
+    file.rewind().ok()?;
+    verify_minisign(&mut file, signature)?;
     file.rewind().ok()?;
     let path = HSTRING::from(path.as_os_str());
     let handle = HANDLE(file.as_raw_handle());
@@ -556,6 +596,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn updates_require_one_matching_signature_and_signed_ready_metadata() {
+        use serde_json::json;
+        let exe = json!({"name":"NotAnotherDock.exe"});
+        let sig = json!({"name":"NotAnotherDock.exe.minisig", "browser_download_url":"https://example.org/sig"});
+        assert!(signature_url(&json!({"assets":[exe]}), &exe).is_none());
+        assert!(signature_url(&json!({"assets":[sig, sig]}), &exe).is_none());
+        assert_eq!(signature_url(&json!({"assets":[exe, sig]}), &exe), Some("https://example.org/sig"));
+        let old = format!("1.4.7\n{}\n", "00".repeat(32));
+        assert!(parse_ready(&old).is_none());
+        assert!(parse_ready(&(old + &"X".repeat(MAX_SIGNATURE + 1))).is_none());
+        assert!(minisign_verify::PublicKey::decode(UPDATE_KEY).is_ok());
+        for bad in ["", "x\ny\nz\nw", "unsigned"] {
+            assert!(verify_minisign(&b"installer"[..], bad).is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local installer and its detached signature"]
+    fn local_minisign_release_gate() {
+        let path = PathBuf::from(std::env::var_os("DOCK_SIGNED_TEST_FIXTURE").unwrap());
+        let signature = std::fs::read_to_string(path.with_extension("exe.minisig")).unwrap();
+        let digest = sha256(File::open(&path).unwrap()).unwrap();
+        let ready = format!("{}\n{}\n{signature}", show(version()), hex_sha256(digest));
+        let (v, hash, sig) = parse_ready(&ready).unwrap();
+        for cached in [false, true] {
+            assert!(verified_update(&path, v, hash, sig, None, cached).is_some());
+            assert!(verified_update(&path, v, hash, "", None, cached).is_none());
+            assert!(verified_update(&path, v, [0; 32], sig, None, cached).is_none());
+            assert!(verified_update(&path, (v.0 + 1, v.1, v.2), hash, sig, None, cached).is_none());
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[0] ^= 1;
+        assert!(verify_minisign(&bytes[..], sig).is_none());
+    }
+
+    #[test]
     fn an_leftover_partial_download_does_not_block_the_next_attempt() {
         let id = unsafe { windows::Win32::System::Com::CoCreateGuid() }.unwrap();
         let dir = std::env::temp_dir().join(format!("dock-update-{id:?}"));
@@ -574,14 +650,15 @@ mod tests {
     #[ignore = "requires a trusted Authenticode-signed PE fixture and its signer fingerprint"]
     fn verifies_the_expected_publisher_and_signed_file_version() {
         let path = PathBuf::from(std::env::var_os("DOCK_SIGNED_TEST_FIXTURE").unwrap());
+        let signature = std::fs::read_to_string(path.with_extension("exe.minisig")).unwrap();
         let pin = parse_sha256(&std::env::var("DOCK_SIGNED_TEST_PIN").unwrap()).unwrap();
         let digest = sha256(File::open(&path).unwrap()).unwrap();
         let version = file_version(&HSTRING::from(path.as_os_str())).unwrap();
-        assert!(verified_update(&path, version, digest, Some(pin), false).is_some());
-        assert!(verified_update(&path, version, digest, Some(pin), true).is_some());
-        assert!(verified_update(&path, version, digest, Some([0; 32]), true).is_none());
-        assert!(verified_update(&path, version, [0; 32], Some(pin), true).is_none());
-        assert!(verified_update(&path, (version.0 + 1, version.1, version.2), digest, Some(pin), true).is_none());
+        assert!(verified_update(&path, version, digest, &signature, Some(pin), false).is_some());
+        assert!(verified_update(&path, version, digest, &signature, Some(pin), true).is_some());
+        assert!(verified_update(&path, version, digest, &signature, Some([0; 32]), true).is_none());
+        assert!(verified_update(&path, version, [0; 32], &signature, Some(pin), true).is_none());
+        assert!(verified_update(&path, (version.0 + 1, version.1, version.2), digest, &signature, Some(pin), true).is_none());
     }
 
     #[test]

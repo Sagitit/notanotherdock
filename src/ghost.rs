@@ -79,7 +79,9 @@ impl Ghost {
     fn render(&self) {
         unsafe {
             let screen = GetDC(None);
+            if screen.is_invalid() { return; }
             let dc = CreateCompatibleDC(screen);
+            if dc.is_invalid() { ReleaseDC(None, screen); return; }
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -94,7 +96,14 @@ impl Ghost {
             };
             let mut bits = std::ptr::null_mut();
             if let Ok(bmp) = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-                std::ptr::copy_nonoverlapping(self.pixels.as_ptr(), bits as *mut u8, (self.w * self.h * 4) as usize);
+                if bits.is_null() {
+                    let _ = DeleteObject(bmp);
+                    let _ = DeleteDC(dc);
+                    ReleaseDC(None, screen);
+                    return;
+                }
+                // The constructor verifies the exact BGRA byte count.
+                std::ptr::copy_nonoverlapping(self.pixels.as_ptr(), bits as *mut u8, self.pixels.len());
                 let old = SelectObject(dc, bmp);
                 let at = POINT { x: (self.pos.0 - self.w as f32 / 2.0).round() as i32, y: (self.pos.1 - self.h as f32 / 2.0).round() as i32 };
                 let size = SIZE { cx: self.w, cy: self.h };
@@ -116,13 +125,12 @@ fn pt(p: POINT) -> (f32, f32) {
 /// Picks up the picture (premultiplied BGRA) at `home`, under the mouse at `at`.
 pub fn show(img: &(Vec<u8>, u32, u32), home: POINT, at: POINT) {
     let (px, w, h) = img;
+    if !crate::gfx::valid_bgra(px, *w, *h) || *h > i32::MAX as u32 { return; }
+    let len = *w as usize * *h as usize * 4;
     let (w, h) = (*w as i32, *h as i32);
-    if w == 0 || h == 0 || px.len() < (w * h * 4) as usize {
-        return;
-    }
     hide();
     let Some(hwnd) = window(w, h) else { return };
-    let g = Ghost { hwnd, pixels: px[..(w * h * 4) as usize].to_vec(), w, h, pos: pt(at), alpha: 0.0, home: pt(home), motion: Motion::Pick { start: Instant::now() } };
+    let g = Ghost { hwnd, pixels: px[..len].to_vec(), w, h, pos: pt(at), alpha: 0.0, home: pt(home), motion: Motion::Pick { start: Instant::now() } };
     g.render();
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);

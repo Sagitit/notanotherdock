@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - 'src/**'
+      - 'packaging/signing/update.pub'
       - 'assets/**'
       - 'docs/claude-usage-statusline.ps1'
       - '.cargo/**'
@@ -43,7 +44,7 @@ jobs:
             if ($env:SIGNER -cnotmatch '\A[0-9A-Fa-f]{64}\z') { throw 'Invalid signing certificate fingerprint' }
             "DOCK_UPDATE_SIGNER_SHA256=$env:SIGNER" >> $env:GITHUB_ENV
           } else {
-            Write-Host 'Unsigned distribution. Update checks use digest and version.'
+            Write-Host 'Updates require Minisign, digest and version. No additional Authenticode pin.'
           }
 
       - name: Run tests

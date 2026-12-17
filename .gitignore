@@ -1,2 +1,6 @@
 /target
+/packaging/signing/target
+*.key
+*.dpapi
+*.dockkey
 /dist/*.exe

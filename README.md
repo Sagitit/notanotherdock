@@ -24,7 +24,7 @@ A single 3.2 MB program written in Rust, drawn on the same GPU animation engine 
 <br>
 
 > [!TIP]
-> **New in 1.4.6** — App icons keep bouncing until you open the app or dismiss the alert. Search now shows larger icons and offers Run as administrator for supported apps, including Windows Terminal. [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.6)
+> **New in 1.4.7** — Standalone updates require a Minisign signature. New installations keep previews in memory by default. Side-dock widgets follow the pointer during resizing. [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.7)
 
 ## Side docks and search
 
@@ -117,7 +117,7 @@ A settings window like Windows 11's own: the speed of every animation, Reduce mo
 2. Double-click it and choose **Install**. It goes in your own apps folder (no admin needed) and starts. Choose **Just run it** to run it without installing.
 3. Right-click the dock and choose **Start with Windows** to keep it. In **Settings > Behaviour > How it starts** pick **Normal** (with your other startup apps), **Early** (before them, without their wait) or **Service** (a small Windows service starts the dock the moment you sign in, before anything else). Service asks for your OK in a Windows prompt.
 
-Installed standalone builds can check for new versions in **Settings > About**. With **Automatic updates** on, the dock downloads a new release, checks it against the SHA-256 checksum GitHub lists and its version, and installs it when you're away from the PC or the next time the dock starts. Releases are unsigned for now, so the checksum from GitHub is the check; builds made with a publisher pin also require the publisher's signature. Store builds get updates through Microsoft Store. To uninstall, open **Settings > Apps > Installed apps**, find Not Another Dock and choose **Uninstall**.
+Installed standalone builds can check for new versions in **Settings > About**. With **Automatic updates** on, the dock downloads a new release, verifies the detached Minisign signature with an embedded public key, checks the GitHub SHA-256 digest and embedded version, and installs it when you're away from the PC or the next time the dock starts. Missing or invalid signatures prevent installation. Versions through the original v1.4.6 release lack this check. Install the first protected version from a trusted source. Store builds get updates through Microsoft Store. To uninstall, open **Settings > Apps > Installed apps**, find Not Another Dock and choose **Uninstall**.
 
 > [!NOTE]
 > Windows may warn about unsigned standalone installers. If Defender reports a threat, leave the flagged file quarantined while it is investigated.
@@ -269,21 +269,21 @@ Claude Code provides subscription rate limits after the first response in an eli
 
 ## Window preview storage
 
-**Settings → Dock → Apps & previews → Keep previews in memory only** clears saved window images and disables disk caching. With this option enabled, minimized windows may lack a preview after the dock restarts. Otherwise, the dock limits saved previews to 64 MiB and prunes images older than three days while running.
+New configurations keep previews in memory by default. Existing saved choices are preserved. Turning on **Settings → Dock → Apps & previews → Keep previews in memory only** clears saved window images and disables disk caching. With this option enabled, minimized windows may lack a preview after the dock restarts. Otherwise, the dock limits saved previews to 64 MiB and prunes images older than three days while running.
 
 ## Support diagnostics
 
 For a standalone preview, run `.\packaging\preview.ps1` on Windows. It reads the public diagnostics address from [the Windows build configuration](.github/workflows/windows-build.yml), verifies the opt-in control in Settings and checks the compiled executable. For local-only recording, leave `HARBOR_DIAGNOSTICS_ENDPOINT` unset and use the regular Cargo build above.
 
-Use **Settings → About → Diagnostics** to opt in. In a standalone build configured for delivery, the dock sends new events to its private GitHub support inbox every five minutes while running, when events are available. Opt-in survives restart. **Turn off** stops recording and clears queued events.
+Use **Settings → About → Diagnostics** to opt in. In a standalone build configured for delivery, the dock sends an initial batch about 30 seconds after restart and then sends new events to its private GitHub support inbox about every five minutes. Detected failures automatically queue an earlier report with recent events. Opt-in survives restart. **Turn off** stops recording and clears queued events.
 
-The report includes the dock version, Windows build, recent app events, startup and request timings, HTTP status, fixed failure categories, numeric Windows errors, graphics recovery, monitor count, and HDR and audio availability. Automatic recording can recover up to 16 unsent events from the previous session. Use **Copy support log** to inspect it. The Store build and standalone builds without a delivery endpoint offer local recording and manual copying. See the [privacy policy](PRIVACY.md) for the fields and controls.
+The report includes the dock version, Windows build, recent app events, startup and request timings, HTTP status, fixed failure categories, numeric Windows errors, graphics recovery, monitor count, and HDR and audio availability. Each recording has a random session ID. Memory and handle counts, numeric panic locations, icon failures, search errors and settings failures help narrow down problems. Automatic recording can recover up to 16 unsent events from the previous session. Use **Copy support log** to inspect it. The Store build and standalone builds without a delivery endpoint offer local recording and manual copying. See the [privacy policy](PRIVACY.md) for the fields and controls.
 
 ## Code signing policy
 
-The standalone releases are currently unsigned. [Sagitit](https://github.com/Sagitit) maintains the repository, reviews changes, and approves releases. The [Windows build](https://github.com/Sagitit/notanotherdock/actions/workflows/windows-build.yml) produces installer artifacts from this repository for signing.
+Standalone updates require a detached Ed25519 signature. This does not supply a Windows Authenticode certificate or remove SmartScreen warnings. [Sagitit](https://github.com/Sagitit) maintains the repository, reviews changes, and approves releases. The [Windows build](https://github.com/Sagitit/notanotherdock/actions/workflows/windows-build.yml) produces installer artifacts from this repository for signing.
 
-For an unsigned build, omit the signer variable. A malformed fingerprint stops packaging. To enable automatic installation in a signed standalone build, set `DOCK_UPDATE_SIGNER_SHA256` at compile time to the 64-character SHA-256 fingerprint of the expected signing certificate. In GitHub Actions, set it as a repository variable of the same name. The updater checks the file digest, embedded version, Windows Authenticode trust, and exact signer before it stages the installer and again before it runs it. If the signing certificate changes, distribute a new build with the replacement fingerprint through a trusted channel.
+See [release signing](packaging/signing/README.md) for staging, key protection and verification. For an additional Authenticode requirement, set `DOCK_UPDATE_SIGNER_SHA256` at compile time to the 64-character SHA-256 fingerprint of the expected signing certificate. In GitHub Actions, set it as a repository variable of the same name. The updater checks the file digest, embedded version, Windows Authenticode trust, and exact signer before it stages the installer and again before it runs it. If the signing certificate changes, distribute a new build with the replacement fingerprint through a trusted channel.
 
 See the [privacy policy](PRIVACY.md) for the app's network requests and optional support diagnostics.
 

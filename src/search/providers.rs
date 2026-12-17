@@ -238,6 +238,7 @@ pub(super) fn cached() -> Option<(Vec<Item>, bool)> {
 }
 pub(super) fn reload() -> Vec<Item> {
     let Ok(entries) = apps() else {
+        crate::diagnostics::fault(crate::diagnostics::Fault::SearchApps);
         return cached().map(|c| c.0).unwrap_or_default();
     };
     if let Ok(mut cache) = CATALOG.lock() {

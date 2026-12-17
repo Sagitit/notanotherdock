@@ -594,8 +594,8 @@ impl View<'_> {
                             Delivery::Idle => "Review the report before sharing it.",
                         };
                         let (description, button) = match (can_send, recording) {
-                            (true, true) => ("Uploads new events in the background. Stays on after restart until you turn it off.", "Turn off"),
-                            (true, false) => ("After opt-in, the dock sends app and Windows versions, app events and error codes to its private GitHub inbox every five minutes when new events are available.", "Opt in"),
+                            (true, true) => ("Automatically reports detected problems, memory usage and a random session ID. Stays on until you turn it off.", "Turn off"),
+                            (true, false) => ("Send versions, events, memory, errors, crash locations and a random session ID to a private GitHub inbox. No screenshots or typed text.", "Opt in"),
                             (false, true) => ("Recording. Reproduce the issue in Not Another Dock.", "Stop"),
                             (false, false) => ("Start a local support log. It is cleared when Not Another Dock quits.", "Start"),
                         };

@@ -1,0 +1,15 @@
+[package]
+name = "dock-sign"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+aes-gcm = { version = "0.10.3", features = ["zeroize"] }
+argon2 = { version = "0.5.3", features = ["zeroize"] }
+getrandom = "0.4"
+rpassword = "7.5"
+minisign = "=0.11.0"
+minisign-verify = "=0.3.2"
+windows = { version = "=0.58.0", features = ["Win32_Security_Cryptography"] }
+zeroize = "1"

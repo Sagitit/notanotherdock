@@ -118,6 +118,20 @@ fn ask_again(key: &str, owner: HWND) {
     }
 }
 
+// Apps can delete and immediately re-add an icon in response to TaskbarCreated.
+// Keep the retry throttle through that exchange, even if a sweep lands between messages.
+fn sweep_icons() -> bool {
+    ICONS.with(|i| {
+        let mut icons = i.borrow_mut();
+        let before = icons.len();
+        icons.retain(|t| unsafe { IsWindow(t.owner) }.as_bool());
+        let present = |key: &String| icons.iter().any(|t| &t.key == key);
+        ASKED.with(|a| a.borrow_mut().retain(|key, (_, last)| last.elapsed().as_secs() < 10 || present(key)));
+        CHOSEN.with(|c| c.borrow_mut().retain(|key, _| present(key)));
+        before != icons.len()
+    })
+}
+
 /// Opens the tray window. `notify`/`msg` are posted whenever the icons change.
 pub fn start(notify: HWND, msg: u32) {
     NOTIFY.with(|n| n.set((notify.0 as isize, msg)));
@@ -756,9 +770,7 @@ extern "system" fn host_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     return LRESULT(0);
                 }
                 LAST_SWEEP.with(|l| l.set(Some(now)));
-                let before = ICONS.with(|i| i.borrow().len());
-                ICONS.with(|i| i.borrow_mut().retain(|t| unsafe { IsWindow(t.owner) }.as_bool()));
-                if ICONS.with(|i| i.borrow().len()) != before {
+                if sweep_icons() {
                     notify();
                 }
             }
@@ -871,6 +883,7 @@ unsafe fn on_icon_message(b: &[u8]) -> (bool, bool) {
                 if flags & NIF_ICON != 0 {
                     if let Some(h) = field(20) {
                         t.image = unsafe { icon_pixels(HICON(handle(h) as *mut _), &t.exe) }.map(Rc::new);
+                        if h != 0 && t.image.is_none() { crate::diagnostics::fault(crate::diagnostics::Fault::TrayIcon); }
                     }
                 }
                 if flags & NIF_TIP != 0 {
@@ -1144,6 +1157,29 @@ pub fn append_capped(path: &std::path::Path, line: &str, create: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleted_icons_release_per_window_state() {
+        for uid in 1..=512u32 {
+            let key = format!("0:{uid}");
+            let old = std::time::Instant::now() - std::time::Duration::from_secs(11);
+            ASKED.with(|a| a.borrow_mut().insert(key.clone(), (3, old)));
+            CHOSEN.with(|c| c.borrow_mut().insert(key.clone(), true));
+            ICONS.with(|i| i.borrow_mut().push(TrayIcon {
+                key, owner: HWND::default(), uid, callback: 0, version: 0,
+                tip: String::new(), hidden: false, image: None, guid: None,
+                exe: String::new(), promoted: true,
+            }));
+            let msg = [0x3475_3423, NIM_DELETE, 16, 0, uid, 0].map(u32::to_le_bytes).concat();
+            unsafe { on_icon_message(&msg); }
+        }
+        assert_eq!(ICONS.with(|i| i.borrow().len()), 0);
+        ASKED.with(|a| a.borrow_mut().insert("recent".into(), (1, std::time::Instant::now())));
+        assert!(!sweep_icons());
+        assert_eq!(ASKED.with(|a| a.borrow().len()), 1);
+        assert!(ASKED.with(|a| a.borrow().contains_key("recent")));
+        assert_eq!(CHOSEN.with(|c| c.borrow().len()), 0);
+    }
 
     #[test]
     fn bitchord_clicks_send_awt_activation_and_context_menu() {
