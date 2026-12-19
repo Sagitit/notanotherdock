@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-/// The Claude desktop app checks usage every 15 minutes, so a reading has to outlive that gap.
+/// How long a reading of unknown length and no reset time stays on screen.
 const MAX_AGE_WITHOUT_RESET: u64 = 20 * 60;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,7 +85,10 @@ fn snapshot(observed_at: u64, windows: impl Iterator<Item = UsageWindow>) -> Opt
 
 impl Snapshot {
     pub fn expires_at(&self, window: &UsageWindow) -> u64 {
-        window.resets_at.unwrap_or(self.observed_at.saturating_add(MAX_AGE_WITHOUT_RESET))
+        // Without a reset time, a reading stays (with its age) until its window must have reset
+        // since: the Claude desktop app may not check again for hours.
+        let lasts = window.minutes.map_or(MAX_AGE_WITHOUT_RESET, |minutes| minutes.saturating_mul(60));
+        window.resets_at.unwrap_or(self.observed_at.saturating_add(lasts))
     }
 
     pub fn active(&self, now: u64) -> impl Iterator<Item = &UsageWindow> {
@@ -219,10 +222,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_without_reset_expires_without_inventing_a_reset_time() {
-        let payload = br#"{"observed_at":1000,"rate_limits":{"five_hour":{"used_percentage":42}}}"#;
+    fn a_reading_without_reset_stays_until_its_window_must_have_reset() {
+        let payload = br#"{"observed_at":1000,"rate_limits":{"five_hour":{"used_percentage":42},"seven_day":{"used_percentage":7}}}"#;
         let snapshot = claude_snapshot(payload, 1000).unwrap();
-        assert_eq!(snapshot.active(2199).next().unwrap().resets_at, None);
-        assert_eq!(snapshot.active(2200).count(), 0);
+        assert_eq!(snapshot.active(1000 + 5 * 3600 - 1).next().unwrap().resets_at, None);
+        assert_eq!(snapshot.active(1000 + 5 * 3600).map(|w| w.minutes).collect::<Vec<_>>(), vec![Some(10_080)]);
+        assert_eq!(snapshot.active(1000 + 7 * 86_400).count(), 0);
+        let unknown = Snapshot { observed_at: 1000, windows: vec![UsageWindow { minutes: None, used: 1.0, resets_at: None }] };
+        assert_eq!(unknown.active(1000 + 20 * 60).count(), 0);
     }
 }
