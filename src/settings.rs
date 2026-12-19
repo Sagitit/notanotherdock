@@ -767,6 +767,7 @@ impl View<'_> {
             "downloads_browsers" => c.widgets.downloads_browsers,
             "codex_usage" => c.widgets.codex_usage,
             "claude_usage" => c.widgets.claude_usage,
+            "claude_usage_signin" => c.widgets.claude_usage_signin,
             "preview_title_bold" => c.previews.preview_title_bold,
             "hide_taskbar" => c.behavior.hide_taskbar,
             "magic_lamp" => c.animation.magic_lamp,
@@ -1034,6 +1035,7 @@ impl Settings {
             "downloads_browsers" => c.widgets.downloads_browsers = v,
             "codex_usage" => c.widgets.codex_usage = v,
             "claude_usage" => c.widgets.claude_usage = v,
+            "claude_usage_signin" => c.widgets.claude_usage_signin = v,
             "preview_title_bold" => c.previews.preview_title_bold = v,
             "hide_taskbar" => c.behavior.hide_taskbar = v,
             "magic_lamp" => c.animation.magic_lamp = v,
@@ -1345,6 +1347,7 @@ impl Settings {
                 c.widgets.downloads_browsers = d.widgets.downloads_browsers;
                 c.widgets.codex_usage = d.widgets.codex_usage;
                 c.widgets.claude_usage = d.widgets.claude_usage;
+                c.widgets.claude_usage_signin = d.widgets.claude_usage_signin;
                 c.widgets.widget_widths = d.widgets.widget_widths.clone();
                 c.widgets.widget_forms = d.widgets.widget_forms.clone();
                 c.widgets.side_widget_forms = d.widgets.side_widget_forms.clone();
@@ -3034,7 +3037,7 @@ mod tests {
         "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "width:music", "weather",
         "weather_city", "weather_fahrenheit", "width:weather", "resources", "resources_cpu", "resources_memory", "resources_gpu", "resources_network",
         "width:resources", "stocks", "stocks_symbols", "width:stocks", "battery_hub", "battery_hub_hidden", "width:battery", "steam_downloads", "downloads_browsers", "width:steam", "codex_usage",
-        "codex_usage_setup", "width:codex_usage", "claude_usage", "claude_usage_setup", "width:claude_usage", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
+        "codex_usage_setup", "width:codex_usage", "claude_usage", "claude_usage_signin", "claude_usage_setup", "width:claude_usage", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
         "diagnostics_copy", "diagnostics_discard", "setup", "open_file", "quit",
     ];
 

@@ -54,6 +54,64 @@ pub(super) fn claude_desktop_snapshot(json: &[u8], now: u64) -> Option<Snapshot>
     snapshot(observed_at, windows)
 }
 
+/// Claude's reply about the signed-in plan (`api/oauth/usage`): the 5-hour and 7-day windows,
+/// each a percentage used and a reset time. A window it leaves empty is skipped.
+pub(super) fn claude_api_snapshot(json: &[u8], observed_at: u64) -> Option<Snapshot> {
+    let reply: Value = serde_json::from_slice(json).ok()?;
+    let windows = [("five_hour", 300), ("seven_day", 10_080)].into_iter().filter_map(|(name, minutes)| {
+        let window = reply.get(name)?;
+        let reset = window["resets_at"].as_str().and_then(unix_from_rfc3339).map_or(Value::Null, Value::from);
+        usage_window(&window["utilization"], &reset, Some(minutes))
+    });
+    snapshot(observed_at, windows)
+}
+
+/// Seconds since 1970 for an RFC 3339 time such as `2026-11-23T03:00:00.5+03:00`.
+fn unix_from_rfc3339(text: &str) -> Option<u64> {
+    let digits = |from: usize, to: usize| -> Option<i64> {
+        let part = text.get(from..to)?;
+        part.bytes().all(|b| b.is_ascii_digit()).then(|| part.parse().ok())?
+    };
+    let b = text.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let (year, month, day) = (digits(0, 4)?, digits(5, 7)?, digits(8, 10)?);
+    let (hour, minute, second) = (digits(11, 13)?, digits(14, 16)?, digits(17, 19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let mut rest = &text[19..];
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let end = fraction.bytes().position(|b| !b.is_ascii_digit()).unwrap_or(fraction.len());
+        if end == 0 {
+            return None;
+        }
+        rest = &fraction[end..];
+    }
+    let offset = match rest.as_bytes() {
+        [b'Z' | b'z'] => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            let hours: i64 = rest.get(1..3)?.parse().ok()?;
+            let minutes: i64 = rest.get(4..6)?.parse().ok()?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let total = hours * 3600 + minutes * 60;
+            if *sign == b'+' { total } else { -total }
+        }
+        _ => return None,
+    };
+    // Days from 1970-01-01 to the date (Howard Hinnant's days_from_civil).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second - offset).ok()
+}
+
 /// The newer of two readings (`first` if they're as old). A window with no reset time borrows
 /// the other reading's while that time is still ahead: the window hasn't reset since.
 pub(super) fn newest(first: Option<Snapshot>, second: Option<Snapshot>, now: u64) -> Option<Snapshot> {
@@ -170,6 +228,40 @@ mod tests {
         assert_eq!(claude_desktop_snapshot(br#"{"version":3,"samples":[{"t":1000000,"u":{"fh":1}}]}"#, 1_300), None);
         assert_eq!(claude_desktop_snapshot(br#"{"version":2,"samples":[{"t":9000000,"u":{"fh":1}}]}"#, 1_300), None);
         assert_eq!(claude_desktop_snapshot(br#"{"version":2,"samples":[{"t":1000000,"u":{"fh":101}}]}"#, 1_300), None);
+    }
+
+    #[test]
+    fn reads_claude_plan_usage_with_reset_times() {
+        let reply = br#"{
+            "five_hour": {"utilization": 0.0, "resets_at": "2026-11-23T03:00:00Z"},
+            "seven_day": {"utilization": 32.5, "resets_at": "2026-11-29T06:00:00.123456+03:00"},
+            "seven_day_opus": {"utilization": 90, "resets_at": null}
+        }"#;
+        assert_eq!(claude_api_snapshot(reply, 1_000), Some(Snapshot {
+            observed_at: 1_000,
+            windows: vec![
+                UsageWindow { minutes: Some(300), used: 0.0, resets_at: Some(1_795_402_800) },
+                UsageWindow { minutes: Some(10_080), used: 32.5, resets_at: Some(1_795_921_200) },
+            ],
+        }));
+        // An empty window is left out; a bad reset time is dropped, not guessed.
+        let partial = br#"{"five_hour": null, "seven_day": {"utilization": 24, "resets_at": "soon"}}"#;
+        assert_eq!(claude_api_snapshot(partial, 1_000), Some(Snapshot {
+            observed_at: 1_000,
+            windows: vec![UsageWindow { minutes: Some(10_080), used: 24.0, resets_at: None }],
+        }));
+        assert_eq!(claude_api_snapshot(br#"{"five_hour": {"utilization": 120}}"#, 1_000), None);
+        assert_eq!(claude_api_snapshot(b"not json", 1_000), None);
+    }
+
+    #[test]
+    fn rfc3339_times_become_unix_seconds() {
+        assert_eq!(unix_from_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(unix_from_rfc3339("2000-02-29T12:00:00Z"), Some(951_825_600));
+        assert_eq!(unix_from_rfc3339("2026-11-23T03:00:00-01:30"), Some(1_795_408_200));
+        assert_eq!(unix_from_rfc3339("2026-11-23T03:00:00"), None);
+        assert_eq!(unix_from_rfc3339("2026-13-23T03:00:00Z"), None);
+        assert_eq!(unix_from_rfc3339("2026-11-23T03:00:00.Z"), None);
     }
 
     #[test]

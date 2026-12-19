@@ -490,9 +490,10 @@ impl View<'_> {
                     "\u{E9D9}",
                     W::ClaudeUsage,
                     "claude_usage",
-                    "Rate limits from the Claude Code status line".into(),
+                    "Rate limits for the Claude plan signed in on this PC".into(),
                     vec![
-                        row("claude_usage", "\u{E9D9}", "Show Claude usage", "Reads the usage the Claude app saves on this PC, or your Claude Code status line", Toggle),
+                        row("claude_usage", "\u{E9D9}", "Show Claude usage", "Reads your plan's usage from Claude, the Claude app or your Claude Code status line", Toggle),
+                        sub(c.widgets.claude_usage, row("claude_usage_signin", "\u{E72E}", "Ask Claude with your sign-in", "Uses the Claude Code sign-in on this PC to ask Anthropic every 5 minutes. Off: local readings only", Toggle)),
                         row("claude_usage_setup", "\u{E897}", "Claude Code setup", "Configure the optional local status line helper", Button("Open guide")),
                         sub(c.widgets.claude_usage, width("width:claude_usage")),
                     ],

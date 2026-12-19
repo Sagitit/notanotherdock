@@ -14,6 +14,7 @@ impl Dock {
             return;
         }
         crate::widgets::steam::keep_watching(self.cfg.widgets.steam_downloads, self.cfg.widgets.downloads_browsers);
+        crate::widgets::usage_source::use_claude_signin(self.cfg.widgets.claude_usage_signin);
         // A press or a slider drag in progress carries over (by widget, as places may shift).
         let held_id = match &self.strip.held {
             Some(Held::Press { i, .. } | Held::Slider(i)) => self.strip.slots.get(*i).map(|w| w.widget.id()),

@@ -60,7 +60,7 @@ pub fn get(url: &str, max: usize, accept: &str) -> std::result::Result<Vec<u8>, 
 }
 
 pub fn get_into(url: &str, max: usize, accept: &str, out: impl Write) -> std::result::Result<(), String> {
-    request(url, max, accept, None, out, &mut Trace::default())
+    request(url, max, accept, "", None, out, &mut Trace::default())
 }
 
 pub fn get_tracked(url: &str, max: usize, accept: &str, activity: Option<&crate::diagnostics::Activity>, step: crate::diagnostics::NetworkStep) -> std::result::Result<Vec<u8>, String> {
@@ -75,7 +75,7 @@ pub fn get_into_tracked(url: &str, max: usize, accept: &str, out: impl Write, ac
     }
     let mut trace = Trace::default();
     let started = Instant::now();
-    let result = request(url, max, accept, None, out, &mut trace);
+    let result = request(url, max, accept, "", None, out, &mut trace);
     crate::diagnostics::record_network(activity, step, started.elapsed(), trace.status, trace.failure);
     result
 }
@@ -84,10 +84,22 @@ pub fn post_support_log(url: &str, report: &str) -> std::result::Result<(), Stri
     if report.len() > 24 * 1024 {
         return Err("support log is too big".into());
     }
-    request(url, 0, "", Some(report.as_bytes()), std::io::sink(), &mut Trace::default())
+    request(url, 0, "", "", Some(report.as_bytes()), std::io::sink(), &mut Trace::default())
 }
 
-fn request(url: &str, max: usize, accept: &str, body: Option<&[u8]>, mut out: impl Write, trace: &mut Trace) -> std::result::Result<(), String> {
+/// A GET that carries extra request headers (each line ending in "\r\n"), such as a sign-in.
+/// It never follows a redirect, so the headers reach only `url`'s server. On failure, the
+/// HTTP status if the server answered.
+pub fn get_signed(url: &str, max: usize, accept: &str, headers: &str) -> std::result::Result<Vec<u8>, Option<u16>> {
+    let mut bytes = Vec::new();
+    let mut trace = Trace::default();
+    match request(url, max, accept, headers, None, &mut bytes, &mut trace) {
+        Ok(()) => Ok(bytes),
+        Err(_) => Err(trace.status),
+    }
+}
+
+fn request(url: &str, max: usize, accept: &str, extra: &str, body: Option<&[u8]>, mut out: impl Write, trace: &mut Trace) -> std::result::Result<(), String> {
     let wurl: Vec<u16> = url.encode_utf16().collect();
     let mut host = vec![0u16; 256];
     let mut path = vec![0u16; 2048];
@@ -138,7 +150,11 @@ fn request(url: &str, max: usize, accept: &str, body: Option<&[u8]>, mut out: im
             WinHttpSendRequest(request.0, Some(&headers), Some(body.as_ptr().cast()), size, size, 0).map_err(|error| trace.windows(Phase::Send, error))?;
             201
         } else {
-            let headers: Vec<u16> = format!("Accept: {accept}\r\n").encode_utf16().collect();
+            if !extra.is_empty() {
+                let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
+                WinHttpSetOption(Some(request.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&policy)).map_err(|error| trace.windows(Phase::Open, error))?;
+            }
+            let headers: Vec<u16> = format!("Accept: {accept}\r\n{extra}").encode_utf16().collect();
             WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0).map_err(|error| trace.windows(Phase::Send, error))?;
             200
         };

@@ -1,6 +1,6 @@
 //! Opt-in quota readers shared by all monitors. The dock only keeps the parsed readings.
 
-use super::usage_data::{Snapshot, claude_desktop_snapshot, claude_snapshot, codex_snapshot, newest};
+use super::usage_data::{Snapshot, claude_api_snapshot, claude_desktop_snapshot, claude_snapshot, codex_snapshot, newest};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -9,6 +9,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::HANDLE;
@@ -40,6 +41,19 @@ const SNAPSHOT_LIMIT: u64 = 8 * 1024;
 /// The Claude desktop app's usage history (a few hundred small samples).
 const DESKTOP_LIMIT: u64 = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Claude Code's sign-in file (a few kilobytes).
+const CREDENTIALS_LIMIT: u64 = 1024 * 1024;
+const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+/// How often to ask Claude about the plan, and how long to wait after it says no.
+const CLAUDE_ASK_EVERY: Duration = Duration::from_secs(5 * 60);
+const CLAUDE_ASK_AFTER_REFUSAL: Duration = Duration::from_secs(15 * 60);
+
+/// Whether the Claude widget may ask Claude for the plan's usage with Claude Code's sign-in.
+static CLAUDE_SIGNIN: AtomicBool = AtomicBool::new(true);
+
+pub fn use_claude_signin(on: bool) {
+    CLAUDE_SIGNIN.store(on, Ordering::Relaxed);
+}
 
 pub(super) fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
@@ -72,11 +86,12 @@ fn watch(provider: Provider, interest: Weak<Shared>) {
     }
     let mut next = Instant::now();
     let mut visible_windows = 0;
+    let mut asked = ClaudeAsked::default();
     while interest.strong_count() > 0 {
         if Instant::now() >= next && super::dock_shown() {
             let result = match provider {
                 Provider::Codex => read_codex(&interest),
-                Provider::Claude => read_claude(),
+                Provider::Claude => read_claude(&mut asked),
             };
             let Some(shared) = interest.upgrade() else { return };
             if !super::dock_shown() {
@@ -111,9 +126,17 @@ fn watch(provider: Provider, interest: Weak<Shared>) {
     }
 }
 
-/// Claude's usage from the newer of two local readings: the one the Claude Code status line
-/// saves (with reset times), and the one the Claude desktop app keeps for itself.
-fn read_claude() -> Reading {
+/// The last answer Claude gave about the plan, and when to ask again.
+#[derive(Default)]
+struct ClaudeAsked {
+    next: Option<Instant>,
+    reading: Option<Snapshot>,
+}
+
+/// Claude's usage from the newest of three readings: Claude's own answer for the Claude Code
+/// sign-in on this PC (with reset times), the one the Claude Code status line saves, and the
+/// one the Claude desktop app keeps for itself.
+fn read_claude(asked: &mut ClaudeAsked) -> Reading {
     let now = unix_now();
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute());
     let (status_line, missing) = match local.as_ref().map(|base| read_small(&base.join("HarborDock").join("claude-usage.json"), SNAPSHOT_LIMIT)) {
@@ -121,11 +144,64 @@ fn read_claude() -> Reading {
         Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => (None, true),
         _ => (None, false),
     };
-    match newest(status_line, read_claude_desktop(local.as_deref(), now), now) {
+    let signed_in = ask_claude(asked, now);
+    let local_reading = newest(status_line, read_claude_desktop(local.as_deref(), now), now);
+    match newest(signed_in, local_reading, now) {
         Some(snapshot) => Reading::Ready(snapshot),
         None if missing => Reading::MissingSnapshot,
         None => Reading::Unavailable,
     }
+}
+
+/// Asks Claude for the plan's usage with Claude Code's sign-in, at most every five minutes. The
+/// token is read, sent only to Anthropic, and never saved, logged, renewed or changed.
+fn ask_claude(asked: &mut ClaudeAsked, now: u64) -> Option<Snapshot> {
+    if !CLAUDE_SIGNIN.load(Ordering::Relaxed) {
+        *asked = ClaudeAsked::default();
+        return None;
+    }
+    if asked.next.is_none_or(|next| Instant::now() >= next) {
+        let (reading, wait) = match claude_token(now) {
+            Some(token) => match crate::net::get_signed(
+                CLAUDE_USAGE_URL,
+                64 * 1024,
+                "application/json",
+                &format!("Authorization: Bearer {token}\r\nanthropic-beta: oauth-2025-04-20\r\n"),
+            ) {
+                Ok(bytes) => (claude_api_snapshot(&bytes, now), CLAUDE_ASK_EVERY),
+                // Signed out, or no plan usage for this sign-in: stop showing the old answer.
+                Err(Some(401 | 403)) => (None, CLAUDE_ASK_AFTER_REFUSAL),
+                Err(Some(429)) => (asked.reading.take(), CLAUDE_ASK_AFTER_REFUSAL),
+                // Offline or a passing error: the last answer stays until its windows reset.
+                Err(_) => (asked.reading.take(), CLAUDE_ASK_EVERY),
+            },
+            None => (None, CLAUDE_ASK_EVERY),
+        };
+        asked.reading = reading;
+        asked.next = Some(Instant::now() + wait);
+    }
+    asked.reading.clone()
+}
+
+/// Claude Code's current sign-in token on this PC, if it has one that hasn't expired. Claude
+/// Code renews it itself when it's used.
+fn claude_token(now: u64) -> Option<String> {
+    let folder = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("USERPROFILE")?).join(".claude"),
+    };
+    if !folder.is_absolute() {
+        return None;
+    }
+    let bytes = read_small(&folder.join(".credentials.json"), CREDENTIALS_LIMIT).ok()?;
+    let credentials: Value = serde_json::from_slice(&bytes).ok()?;
+    let oauth = &credentials["claudeAiOauth"];
+    if oauth["expiresAt"].as_u64().is_some_and(|ms| ms / 1000 <= now) {
+        return None;
+    }
+    let token = oauth["accessToken"].as_str()?;
+    // Only a plain token goes into the request's headers.
+    (!token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic())).then(|| token.to_string())
 }
 
 /// The newest reading the Claude desktop app saved, from any of its installs: %LOCALAPPDATA%\
