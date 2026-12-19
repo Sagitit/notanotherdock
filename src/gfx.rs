@@ -2391,7 +2391,7 @@ fn create_d3d_device() -> Result<ID3D11Device> {
 pub struct Rounded {
     layers: Vec<(SpriteVisual, CompositionBrush)>,
     border: Vec<SpriteVisual>,
-    look: Option<(f32, f32, (u8, u8, u8, u8), bool, u32, usize)>,
+    look: Option<(f32, f32, (u8, u8, u8, u8), bool, u32, usize, (u8, u8, u8, u8))>,
     /// "Scale": how big the corners are against the radius fitted (1: as fitted). Every corner
     /// piece follows it, so a panel growing out of a rounder shape can start with its corners.
     corners: Option<CompositionPropertySet>,
@@ -2465,7 +2465,10 @@ impl Rounded {
 
     /// The property set whose "Scale" sizes the corners (see [`Rounded::corner_scale`]).
     pub fn retint(&self) {
-        let tint = panel_tint(crate::tiles::dark_mode());
+        self.retint_with(panel_tint(crate::tiles::dark_mode()));
+    }
+
+    fn retint_with(&self, tint: Color) {
         for (_, brush) in &self.layers {
             if let Ok(solid) = brush.cast::<CompositionColorBrush>() {
                 let _ = solid.SetColor(tint);
@@ -2508,13 +2511,16 @@ impl Rounded {
             crate::liquid::refresh();
         }
         let lens_key = area.as_ref().map(|a| std::rc::Rc::as_ptr(a) as usize).unwrap_or(0);
-        let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, cfg.appearance.liquid_rim.round() as u32, lens_key);
+        // The tint follows the dock's glass type, so a switch in Settings (dark to acrylic, say)
+        // reaches a pop-up that was made under the old one.
+        let tint = panel_tint_for(cfg, crate::tiles::dark_mode());
+        let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, cfg.appearance.liquid_rim.round() as u32, lens_key, (tint.A, tint.R, tint.G, tint.B));
         if self.look == Some(look) {
             return Ok(());
         }
         let c = &gfx.compositor;
         self.radius = r;
-        self.retint();
+        self.retint_with(tint);
         let corners = self.corners.clone();
         let follow = |nine: &CompositionNineGridBrush| {
             if let Some(p) = &corners {
@@ -2600,13 +2606,24 @@ fn liquid_rim_with(gfx: &Gfx, panel: &ContainerVisual, r: f32, s: f32, rim: f32,
     Ok(layers)
 }
 
+const LIGHT_PANEL: Color = Color { A: 170, R: 243, G: 243, B: 243 };
+
 /// The tint of the glass panels that rise out of the dock (menus, calendar, Quick Settings):
 /// in dark mode the dock's own background colour, so they look like the same glass.
+
 pub fn panel_tint(dark: bool) -> Color {
     if !dark {
-        return Color { A: 170, R: 243, G: 243, B: 243 };
+        return LIGHT_PANEL;
     }
-    let look = crate::config::Config::load().0.glass();
+    panel_tint_for(&crate::config::Config::load().0, true)
+}
+
+/// [`panel_tint`] for the dock's glass as `cfg` sets it.
+pub fn panel_tint_for(cfg: &crate::config::Config, dark: bool) -> Color {
+    if !dark {
+        return LIGHT_PANEL;
+    }
+    let look = cfg.glass();
     // Light or nearly clear dock glass: the panels keep the dark glass, so their text reads.
     let (r, g, b, a) = if look.light { crate::config::DARK_GLASS } else { look.tint };
     let a = a.max(102);
