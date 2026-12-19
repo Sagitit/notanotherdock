@@ -8,9 +8,9 @@ A free, open-source dock for Windows 11. Keep apps, widgets and system controls 
 
 **[Download for Windows 11](https://github.com/Sagitit/notanotherdock/releases/latest/download/NotAnotherDock.exe)** &nbsp; · &nbsp; [Release notes](https://github.com/Sagitit/notanotherdock/releases/latest) &nbsp; · &nbsp; [User guide](GUIDE.md)
 
-[![Dock icons magnify as the pointer moves across them. Watch the silent trailer.](docs/tour/dock.jpg)](https://sagitit.github.io/projects/not-another-dock/#trailer)
+[![Dock icons magnify as the pointer moves across them. Watch the silent trailer.](docs/tour/dock.jpg)](https://sagitit.github.io/projects/not-another-dock/media/trailer.mp4)
 
-[▶ Watch the silent trailer](https://sagitit.github.io/projects/not-another-dock/#trailer) &nbsp; · &nbsp; [Try the interactive dock](https://sagitit.github.io/projects/not-another-dock/#glass) &nbsp; · &nbsp; [Tour Settings](https://sagitit.github.io/projects/not-another-dock/#settings)
+[▶ Watch the silent trailer](https://sagitit.github.io/projects/not-another-dock/media/trailer.mp4) &nbsp; · &nbsp; [Try the interactive dock](https://sagitit.github.io/projects/not-another-dock/#glass) &nbsp; · &nbsp; [Tour Settings](https://sagitit.github.io/projects/not-another-dock/media/settings.mp4)
 
 </div>
 
