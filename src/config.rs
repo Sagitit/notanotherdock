@@ -732,6 +732,8 @@ SETTINGS
   steam_downloads    true/false (default false): downloads widget (shows while a game
                      downloads or updates, or a browser downloads a file).
   downloads_browsers true/false (default true): browser downloads in it too.
+  claude_usage_signin true/false (default true): the Claude usage widget asks Anthropic for
+                     your plan's usage with the Claude Code sign-in on this PC.
   tip_delay_ms      How long to rest the mouse on the clock or a tray icon before its label
                      shows, in ms. 500 = default, 0 = straight away.
   qs_brightness      true/false: brightness sliders in Quick Settings (for screens that allow it).

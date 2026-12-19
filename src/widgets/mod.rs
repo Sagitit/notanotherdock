@@ -14,7 +14,7 @@ pub mod steam;
 pub mod stocks;
 pub(crate) mod usage;
 mod usage_data;
-mod usage_source;
+pub(crate) mod usage_source;
 pub mod weather;
 
 use crate::config::{Config, WidgetsConfig};
@@ -317,7 +317,8 @@ pub fn options(id: WidgetId) -> &'static [Opt] {
         ],
         WidgetId::Stocks => &[Text { key: "stocks_symbols", hint: "Symbols, like AAPL, MSFT", glyph: '\u{E8EC}' }],
         WidgetId::Steam => &[Switch { key: "downloads_browsers", label: "Browser downloads" }],
-        WidgetId::Battery | WidgetId::CodexUsage | WidgetId::ClaudeUsage => &[],
+        WidgetId::ClaudeUsage => &[Switch { key: "claude_usage_signin", label: "Ask Claude with your sign-in" }],
+        WidgetId::Battery | WidgetId::CodexUsage => &[],
     }
 }
 
@@ -336,6 +337,7 @@ pub fn flag(cfg: &Config, key: &str) -> Option<bool> {
         "resources_gpu" => cfg.widgets.resources_gpu,
         "resources_network" => cfg.widgets.resources_network,
         "downloads_browsers" => cfg.widgets.downloads_browsers,
+        "claude_usage_signin" => cfg.widgets.claude_usage_signin,
         _ => return None,
     })
 }
@@ -354,6 +356,7 @@ pub fn set_flag(cfg: &mut Config, key: &str, v: bool) {
         "resources_gpu" => cfg.widgets.resources_gpu = v,
         "resources_network" => cfg.widgets.resources_network = v,
         "downloads_browsers" => cfg.widgets.downloads_browsers = v,
+        "claude_usage_signin" => cfg.widgets.claude_usage_signin = v,
         _ => {}
     }
 }

@@ -400,6 +400,8 @@ pub struct WidgetsConfig {
     /// Quota widgets for Codex CLI and Claude Code (off until enabled).
     pub codex_usage: bool,
     pub claude_usage: bool,
+    /// The Claude widget asks Claude for the plan's usage with Claude Code's sign-in on this PC.
+    pub claude_usage_signin: bool,
 }
 
 impl Default for WidgetsConfig {
@@ -432,6 +434,7 @@ impl Default for WidgetsConfig {
             downloads_browsers: true,
             codex_usage: false,
             claude_usage: false,
+            claude_usage_signin: true,
         }
     }
 }
