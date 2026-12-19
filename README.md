@@ -1,319 +1,45 @@
 <div align="center">
 
-<img src="assets/icon-256.png" width="112" alt="Not Another Dock icon">
+<img src="assets/icon-256.png" alt="" width="84">
 
 # Not Another Dock
 
-**A fast, glassy dock for Windows 11, with widgets, live previews and a magic-lamp minimize.**
+A free, open-source dock for Windows 11. Keep apps, widgets and system controls on the left, right or bottom of your screen.
 
-A single 3.2 MB program written in Rust, drawn on the same GPU animation engine as Windows itself.
+**[Download for Windows 11](https://github.com/Sagitit/notanotherdock/releases/latest/download/NotAnotherDock.exe)** &nbsp; · &nbsp; [Release notes](https://github.com/Sagitit/notanotherdock/releases/latest) &nbsp; · &nbsp; [User guide](GUIDE.md)
 
-[![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?style=for-the-badge&logo=windows11&logoColor=white)](#getting-started)
-[![Rust](https://img.shields.io/badge/Rust-2024-CE422B?style=for-the-badge&logo=rust&logoColor=white)](#building-from-source)
-[![Version](https://img.shields.io/github/v/release/Sagitit/notanotherdock?style=for-the-badge&label=version&color=8A63D2)](https://github.com/Sagitit/notanotherdock/releases/latest)
-[![Download](https://img.shields.io/badge/Download-NotAnotherDock.exe-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Sagitit/notanotherdock/releases/latest)
+[![Dock icons magnify as the pointer moves across them. Watch the silent trailer.](docs/tour/dock.jpg)](https://sagitit.github.io/projects/not-another-dock/#trailer)
 
-<br>
-
-<img src="docs/dock.png" alt="Not Another Dock at the bottom of the screen: battery, stocks, resources and weather widgets, the apps and a Recycle Bin, then the clock and tray on a glass island" width="960">
-
-<sub><b>Widgets</b> · <b>apps</b> · <b>Recycle Bin</b> · <b>clock and tray</b>, each on its own piece of glass</sub>
-
-</div>
-
-<br>
-
-> [!TIP]
-> **New in 1.4.7** — Standalone updates require a Minisign signature. New installations keep previews in memory by default. Side-dock widgets follow the pointer during resizing. [Release notes](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.7)
-
-## Side docks and search
-
-| Left or right | Search commands |
-| --- | --- |
-| <img src="docs/side-widgets-141.png" width="470" alt="Side widget preview with CPU, stock, download and weather tiles"> | <img src="docs/search-141.png" width="470" alt="Restart confirmation with Cancel selected in the search results"> |
-| Choose **Appearance → Shape & spacing → Dock position**. The tray, clock and widgets move with your apps. | Choose a shortcut in **Settings → Search**. Find Windows tools or type a power command and confirm it in the results. |
-
-These previews use the app’s Windows-rendered controls with sample data.
-
-## Highlights
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-### 🪟 Live window previews
-Rest the mouse on an open app to see a live picture of each of its windows. Click one to switch to it, or its × to close it.
-
-### 🧞 Magic-lamp minimize
-A minimizing window bends into a funnel and pours into its dock icon, then pours back out when you click it.
-
-### 🕒 Clock, tray and calendar
-The clock and tray icons sit on their own glass island. The calendar rises out of the dock with your notifications on top: swipe one away or clear them all.
-
-### 🧩 Widgets on the dock
-Now playing (with the app's logo), weather, PC resources, stocks, notifications, your wireless devices' batteries (from BatteryHub), Steam downloads, and [Codex and Claude Code usage](#usage-widgets), on glass beside the apps. Drag them to either side, and drag their edge to resize them: what's inside glides into place, and a widget made too small to show everything scrolls with the mouse wheel.
-
-### 🎨 Icon styles
-Choose Filled, Clear, Glass, Clay, Mono, Material You or Freeform.
-
-</td>
-<td width="50%" valign="top">
-
-### 📌 Drag to pin, and a Recycle Bin
-Drop a file, shortcut or app from Explorer, the desktop or Start onto the dock to keep it there. Turn on the Recycle Bin to get one at the end of the dock: drop files on it, or right-click it to empty it.
-
-### ⚡ Quick Settings
-Wi-Fi, Bluetooth, volume, microphone, brightness for each screen, HDR, dark mode, night light, casting and more, one click from the dock. Pick your speakers or mic right there, and drag the tiles into your own order.
-
-### ✨ Glass everywhere
-Menus, tray menus (even Discord's), previews and panels are frosted glass that rises from the dock. Animations run at your screen's full refresh rate: 240 Hz on a 240 Hz monitor.
-
-### 🖥️ Built for real setups
-Auto-hide that only gets out of the way when a window needs the room, a dock on every screen, and OLED care.
-
-### 🎛️ Settings for everything
-A settings window like Windows 11's own: the speed of every animation, Reduce motion, which sliders Quick Settings shows, and much more. Changes apply instantly.
-
-</td>
-</tr>
-</table>
-
-## See it in action
-
-<div align="center">
-
-<img src="docs/widgets.png" alt="Four widgets on glass: BatteryHub with a mouse at 40% and a keyboard at 73%, stocks for AAPL and MSFT, CPU and memory use with bars, and the weather" width="845">
-<br><sub>Widgets: BatteryHub, stocks, resources and weather. Drag an edge to resize: the contents glide, and past the smallest or largest size the glass stretches like a rubber band</sub>
-
-<br>
-
-<a href="docs/dock.mp4"><img src="docs/dock.gif" alt="The mouse gliding along the dock, icons growing under it" width="720"></a>
-<br><sub>Icons grow under the mouse (<a href="docs/dock.mp4">MP4</a>)</sub>
-
-<br>
-
-<a href="docs/quick-settings.mp4"><img src="docs/quick-settings.gif" alt="Quick Settings opening from the dock, then tiles being dragged into a new order" width="380"></a>
-&nbsp;&nbsp;
-<img src="docs/quick-settings.png" alt="Quick Settings with tiles, a brightness slider for each screen, volume and microphone" width="330">
-<br><sub>Quick Settings: open it, then drag tiles around in edit mode (<a href="docs/quick-settings.mp4">MP4</a>)</sub>
-
-<br>
-
-<img src="docs/icon-styles.png" alt="The same dock in six icon styles: Flat, Liquid glass, Clay, Monochrome, Material You and Freeform" width="860">
-<br><sub>Examples from an earlier release</sub>
-
-<br>
-
-<img src="docs/menu.png" alt="A glass right-click menu rising from the dock" width="420">
-&nbsp;
-<img src="docs/settings.png" alt="The Animations page of the settings window, with speed sliders" width="420">
-<br><sub>Glass menus, and the settings window</sub>
+[▶ Watch the silent trailer](https://sagitit.github.io/projects/not-another-dock/#trailer) &nbsp; · &nbsp; [Try the interactive dock](https://sagitit.github.io/projects/not-another-dock/#glass) &nbsp; · &nbsp; [Tour Settings](https://sagitit.github.io/projects/not-another-dock/#settings)
 
 </div>
 
 ## Getting started
 
-1. Download **NotAnotherDock.exe** from the [latest release](https://github.com/Sagitit/notanotherdock/releases/latest).
-2. Double-click it and choose **Install**. It goes in your own apps folder (no admin needed) and starts. Choose **Just run it** to run it without installing.
-3. Right-click the dock and choose **Start with Windows** to keep it. In **Settings > Behaviour > How it starts** pick **Normal** (with your other startup apps), **Early** (before them, without their wait) or **Service** (a small Windows service starts the dock the moment you sign in, before anything else). Service asks for your OK in a Windows prompt.
+1. Open **NotAnotherDock.exe**. Choose **Install** or **Just run it** to try it first.
+2. Drag apps, files or folders onto the dock. Drop one pin onto another to group them.
+3. Right-click the dock to open **Settings**. Choose **Profiles** to try Compact, Focus or Left rail.
 
-Installed standalone builds can check for new versions in **Settings > About**. With **Automatic updates** on, the dock downloads a new release, verifies the detached Minisign signature with an embedded public key, checks the GitHub SHA-256 digest and embedded version, and installs it when you're away from the PC or the next time the dock starts. Missing or invalid signatures prevent installation. Versions through the original v1.4.6 release lack this check. Install the first protected version from a trusted source. Store builds get updates through Microsoft Store. To uninstall, open **Settings > Apps > Installed apps**, find Not Another Dock and choose **Uninstall**.
+The standalone build uses Minisign for updates. It lacks a Windows Authenticode certificate, so SmartScreen may show an unknown publisher warning. [Installation and updates](GUIDE.md#getting-started)
 
-> [!NOTE]
-> Windows may warn about unsigned standalone installers. If Defender reports a threat, leave the flagged file quarantined while it is investigated.
+## Inside the dock
 
-> [!TIP]
-> Set the Windows taskbar to auto-hide, or right-click the dock and choose **Hide Windows taskbar**, so only the dock shows.
+| [Profiles](GUIDE.md#desktop-profiles-and-backups) | [Search](GUIDE.md#dock-search) | [Appearance](GUIDE.md#customizing) |
+| --- | --- | --- |
+| [![Layout presets and backups](docs/tour/profiles.png)](docs/tour/profiles.png) | [![Search shortcut, placement and learning controls](docs/tour/search.png)](docs/tour/search.png) | [![Icon styles, shapes and magnification](docs/tour/appearance.png)](docs/tour/appearance.png) |
+| Save layouts, switch presets and back up pins. | Find apps, files and settings with a shortcut you choose. | Change icon shapes, size and magnification. |
 
-## Using it
+*Captured on Windows 11 with [version 1.4.9](https://github.com/Sagitit/notanotherdock/releases/tag/v1.4.9). Select a screenshot to enlarge it.*
 
-| Do this | And this happens |
-|---|---|
-| **Click** an app | Opens it, brings it to the front, or minimizes it. With several windows, each click shows the next one. |
-| **Middle-click** an app | Opens a new window. |
-| **Right-click** an app | App tasks and frequent or recent items when Windows provides them, plus New window, Keep in dock / Unpin and Close. |
-| **Drag** an icon | Drop between icons to reorder them. Drop a pin onto the centre of another pin to group them. Drag an open app left of the divider to keep it, or drag a pinned icon up and off to remove it. |
-| **Drop** a file, shortcut or app on the dock | Pins it where you let go. Dropped on the Recycle Bin, it's recycled. |
-| **Right-click** the dock | Settings, Auto-hide, Start with Windows, Quit. |
-| **Click** the time | The calendar with your notifications. A small dot after the time means you have some. |
-| **Click** network or volume | Quick Settings. Scroll on them to change the volume. |
-| **Click** the **^** button | Hidden tray icons. Drag one onto the dock to keep it next to the clock. |
-| **Right-click** a tray icon | The app's own menu, as glass. |
-| **Drag** a widget | Moves it to either side of the apps. Drag its outer edge to resize it; right-click it for its options. |
-| **Scroll** on a small widget | Shows its other items, sliding up or down. |
-
-<details>
-<summary><b>Everything it can do</b></summary>
-
-<br>
-
-**Window previews.** Rest the mouse on an open app and a live picture of each of its windows pops up above it. A minimized window uses its last available picture. Click a picture to switch to that window, or its × to close it. Turn off with "Show window previews" in the right-click menu.
-
-**Magic-lamp minimize.** A minimizing window bends into a funnel and pours into its dock icon; click the icon and it pours back out. While it's on, Windows' own animations stay on for maximizing, opening and closing windows; Windows' minimize animation is only switched off for a moment around each minimize the dock sees coming (a dock icon click, a minimize button, Win+D, Win+M or Win+Down), so the two never play on top of each other. Turn off with "Magic-lamp minimize effect" to use Windows' own minimize animation.
-
-**Clock and tray.** The clock and tray sit beside the apps on a separate glass island. It shows the tray icons you chose to show in Windows' taskbar settings. The rest wait behind the ^ button, in a small popup like Windows' (click, right-click and tooltips go to the app). Drag an icon out of the popup onto the dock to keep it next to the clock, or drag one off the island to hide it again; Windows' taskbar settings follow. Right-click a tray icon and its app's menu opens as a glass menu. This works for apps that use Windows' standard menus and for apps such as Discord that draw their own; Steam's can't be read, so it keeps its own look. To get each app's original menu with all its commands and submenus instead, turn on **Use original tray menus** under **Clock & tray**.
-
-**Laptop brightness.** If the display does not support DDC/CI, the dock tries the built-in panel brightness controls exposed by the Windows display driver.
-
-**Quick Settings.** The network, volume and battery icons open the dock's own Quick Settings: buttons for Wi-Fi, Bluetooth, mute, HDR, dark mode, night light, screen snip, project, cast, accessibility and live captions (the pencil picks which ones show; right-click one for its settings page), sliders for brightness (one per screen, when the monitor allows it), volume and the microphone, and the battery. The arrow next to the volume or microphone slider picks which speakers or microphone to use. Click the pencil to add or take away tiles, and drag a tile to move it. Settings › Quick Settings picks which sliders show. Right-click the icons for settings.
-
-**Calendar and notifications.** The time and date open the dock's own calendar, which rises out of the dock with your notifications on top. Click a notification to open its app. Dismiss it with the × that appears on hover or by swiping it to the right, or use Clear all. The arrows, the mouse wheel or the arrow keys change the month, and the bell opens Windows' notification centre. Right-click the time for date/time settings, Task Manager and Show desktop. Panels close when you click their icon again or click elsewhere. Turn the whole island off with "Show clock and tray".
-
-**Widgets** (Settings › Widgets). Now playing shows the song, its cover with the playing app's logo, and the play buttons. Scroll over the widget to switch between playing sources. Click the song to bring the player forward. Drag the bar below the controls to adjust the player's audio session. The bar hides when Windows can't match the player to a session on the default output. Use Quick Settings for system volume. Turn it off under **Widgets > Now playing**. **Weather** shows the temperature and sky for your city (from Open-Meteo, no account needed). **Resources** shows CPU, memory, graphics and network use; click it for Task Manager. **Stocks** shows prices and today's change for the symbols you choose (from Yahoo Finance), taking turns when they don't all fit. **Notifications** shows how many are waiting and the newest app's logo. **BatteryHub** shows the battery of each wireless keyboard, mouse or headset the BatteryHub app tracks. **Steam downloads** appears only while Steam downloads or updates a game, with its progress. Drag a widget to move it to either side of the apps, drag its outer edge to resize it, and right-click it to remove it or open its settings. While you resize, the glass follows the mouse and what's inside glides to its new place: items that now fit fade in, and items that no longer fit fade out. After you resize, the widget can grow to keep the chosen weather details or number of values visible as they change. Past its smallest or largest size the glass stretches a little, like a rubber band, and springs back when you let go. A widget too small to show everything shows as many items as fit; scroll on it to see the others (stocks also take turns by themselves). BatteryHub can include devices you hid from the taskbar in BatteryHub.
-
-**Drag to pin** (Settings › Dock › Apps & previews, on by default). Drag a file, folder, shortcut or app from Explorer, the desktop or Start onto the dock. The icons make room, and it's pinned where you let go.
-
-**Missing apps.** After repeated checks over at least two minutes, the dock hides missing app pins and remembers their launch arguments and folder positions. They return automatically when the app is detected again. Right-click the dock and choose **Restore missing pins** to bring them back sooner.
-
-**Dock folders.** Hold one pin over the centre of another to preview their folder, then release to group them. Drag onto an existing folder to add another pin. The translucent folder shows up to four app icons until you click it to open the full grid. Edit the name in the flyout and press Enter. Drag a tile back onto the dock or use **Move to dock** to move it with the keyboard. The pin animates into place, and a folder with one remaining app becomes a regular pin. Choose **Ungroup folder** to bring all its pins back.
-
-**Pill spacing.** Open **Settings → Appearance → Shape & spacing → Space between pills** to adjust the gaps around the apps, widgets, and clock and tray. Set it to **0** for one continuous dock with faint dividers between sections.
-
-**Recycle Bin** (Settings › Dock › Apps & previews, off by default). Adds the Recycle Bin at the end of the dock. Its icon shows whether it's empty or full. Click it to open it, drop files on it to recycle them, or right-click it to empty it (Windows asks first).
-
-**Dock search.** Choose a shortcut in **Settings › Search**. Shortcuts start off. Choosing **Win** replaces the Start menu on a solo key release. You can also choose Alt+Space, Ctrl+Space or Ctrl+Alt+Space if available. With the Windows settings source on, search for shutdown, restart, sleep, lock or sign out. Confirmation appears in the results with Cancel selected. With apps on, you can also find installed Windows tools such as Disk Management and Event Viewer.
-
-On the bottom dock, search replaces the app strip and keeps the side widgets and clock visible. Under **Settings > Search > General > Search placement**, choose **Hide side pills** to center the same app-strip width and hide the other pills. Choose **Floating** for a separate field with results below it. **Show result icons** is on by default. Photos use cached Windows thumbnails when available. Other files use their registered type icons. Apps and Windows settings appear before indexed file, folder and document content matches. Each source can be switched off. The closest result to the field is selected first. Use ↑ and ↓ to move through results and Enter to open. You can also click a result. Esc, clicking away, or repeating the shortcut restores the dock. Set the maximum from 1 to 15 results (default 6). Use the wheel or arrows if the screen is short.
-
-Right-click an app or press **→** on a selected result to see actions. **←** or **Esc** returns to the results. Use **Ctrl+→** to move the caret when an app is selected. Packaged apps link to their Windows settings. Desktop apps with a known executable offer file properties. Windows handles administrator approval. Uninstall opens Installed apps. Available actions depend on the target Windows provides.
-
-Search learns from apps you open through it. For local files and folders, turn on **Settings > Search > General > Learn from files and folders**. Each type of history has its own switch and clear button. **Show frequent items** displays up to five suggestions before you type, within your result limit. File suggestions require the **Files and folders** source. Recent choices carry more weight, and exact matches keep priority.
-
-Under **Settings > Search > Sources**, use **Indexing options** to manage Windows indexing locations and file types. **App index** refreshes the list of installed apps. **Open file location** selects the local file in Explorer or opens the package folder when available.
-
-**Appearance > Icons** has separate toggles and delays for app and widget labels. **Clock & tray** controls labels for the clock, Quick Settings and tray.
-
-### Search add-ons
-
-Turn on **Settings > Search > Sources > OneDrive and SharePoint**. Type at least three characters to search synced names alongside regular results. To focus on synced libraries, try `work budget`, `onedrive budget` or `sharepoint budget`. All three search the same locations. The first result opens Microsoft 365 in your browser. Local filenames appear below even when Files and folders and File contents are off. If a synced library is missing, paste its local Explorer path into **Extra sync folder**. The fallback checks up to 50,000 entries for up to five seconds per search session. Search flags incomplete scans. Clearing the query cancels an unfinished scan. Use the browser result for documents available only online. These prefixes take priority over custom shortcuts while enabled.
-
-Under **Settings > Search > Add-ons**, enable the calculator and converter. Try `=3*(4+5)` or `10 km to mi`. Press Enter to copy the result. The shortcut builder takes a name, keyword and HTTPS URL with a `{query}` placeholder. For example, save this as `docs.json` in **Manage add-ons** or enter the same values in the builder.
-
-```json
-{"name":"Microsoft Learn","keyword":"docs","url":"https://learn.microsoft.com/search/?terms={query}"}
-```
-
-Reopen search and type `docs windows composition`. Choosing the result opens the URL in your browser. To share the shortcut, share its JSON file. Check the destination before adding a shortcut. Remove the file to disable it.
-
-**Auto-hide.** The dock slides off-screen once the mouse leaves it. Push the mouse to the bottom edge of the screen, under the dock, to bring it back. With **smart hide** (on by default) it only hides when a window is in its way, such as a maximized app. Turn that off with "Only hide when a window is in the way" to always hide.
-
-**OLED care** (Settings › Behaviour › Screen, off by default). The dock drifts a few pixels every couple of minutes and dims after two minutes without mouse or keyboard input, so nothing stays lit in one place.
-
-**Icon themes.** Choose automatic, light or dark for the space around a logo. Icons with their own solid background keep their colours.
-
-**Icon styles.** Choose a style and shape in Settings › Appearance. Freeform uses the original artwork and remembers your shape until you switch back. Mono and Material You also offer a choice of tint.
-
-**Hover.** Turn off **Slide hover highlights** to move the highlight instantly between playback controls and tray buttons.
-
-**App alerts.** When Windows allows notification access, a new notification for a background app turns its running indicator amber and keeps its icon bouncing until the app comes to the foreground or the notification is dismissed. Bringing the app to the foreground clears the amber indicator without dismissing anything in Notification Center. A new notification can alert you again. Reduce motion disables the bounce. Existing notifications can show amber at startup without bouncing.
-
-**Animations.** Settings › Animations sets the speed of everything at once, or of each part on its own: dock icons, pop-ups, the magic lamp and more. **Reduce motion** swaps big moves for short fades.
-
-**Dock position.** Choose Bottom, Left or Right. Side docks stack apps, widgets, tray icons and the clock vertically. They use floating search and native blur for glass effects. Drag the top or bottom edge of a side widget to show more or fewer details, or choose **Detail** in its widget settings. Available sizes depend on the data. Both sides share detail settings and keep bottom widths separate.
-
-**Maximized windows.** Enable **Keep maximized windows above the dock** to reserve the chosen edge. This turns off auto-hide. Switching on auto-hide gives the space back to Windows. Full-screen apps can still cover it.
-
-**Hide Windows taskbar.** Right-click › **Hide Windows taskbar** to hide it while the dock runs. It comes back when you untick it or quit the dock.
-
-**Several screens.** **Settings › Behaviour › Displays** › Main display, All displays, or one specific display (numbered left to right). With a dock on every display, tick **Each dock shows only apps on its display**. Each dock then lists just the windows on its screen, and pinned apps always show. Docks appear and disappear by themselves as screens are plugged in or removed.
-
-</details>
-
-## Customizing
-
-### Desktop profiles and backups
-
-Open **Settings → Profiles**. Use **Save a profile** to name a desktop setup and **Switch profile** to return to it. A profile is a manual snapshot of the layout, appearance, widgets, pins, clock area, app visibility and hiding preferences. Save it again to keep later edits. Switching preserves search preferences, Windows taskbar ownership and update settings. Profiles do not switch automatically with Windows virtual desktops.
-
-**Compact** uses smaller icons along the bottom. **Focus** hides the dock until you reach the bottom edge. **Left rail** keeps the dock visible on the left. These presets preserve the pin order.
-
-**Back up now** creates a dated settings copy. **Restore backup** opens that collection. Before a profile, preset, import or restore changes settings, the dock saves a recovery copy. Standalone backups and profiles are in the Backups and Profiles folders under `%APPDATA%\HarborDock`. The Store build uses `%LOCALAPPDATA%\HarborDock.Store`.
-
-Use **Export settings** and **Import settings** for full settings and pins. Import also accepts a complete config.json. Exports can contain personal paths, widget preferences and launch arguments. Keep them private and import only files you trust. Installed apps, shortcut files, search history and Windows startup registration are separate.
-
-### Keyboard controls
-
-In Settings, **Ctrl+F** focuses search, **Ctrl+Page Up/Down** switches pages and **Ctrl+Tab** switches sections. **Tab** and **Shift+Tab** move through available controls. Use **Enter** or **Space** to activate a control and the left and right arrows to adjust sliders. In setup, Tab moves through choices, Enter selects and the left and right arrows change pages.
-
-Right-click the dock and choose **Settings…**. The settings window follows Windows 11's own Settings app: Mica, light and dark themes, your accent colour. It has pages for appearance, behaviour, the clock and tray, animations, displays and Quick Settings, and every change applies instantly.
-
-Everything is also in a plain settings file, `%APPDATA%\HarborDock\config.json` (About › Settings file). See `HOW-TO-CUSTOMIZE.txt` in the same folder for an explanation of each setting.
-
-## Light on your PC
-
-| | |
-|---|---|
-| 📦 **Size** | ~3.2 MB, a single .exe that installs itself |
-| 🧠 **Memory** | ~50 MB, including the live glass and previews |
-| 💤 **Idle CPU** | ~0%. It only wakes up when windows open or close, or you use it. |
+- **Windows** — Hover over an app to preview its windows. Click a preview to switch, or close it directly.
+- **Widgets** — Resize media controls, weather, resource monitors and [usage widgets](GUIDE.md#usage-widgets) beside your apps.
+- **Quick Settings** — Click the volume icon to change audio devices, adjust brightness or rearrange tiles.
+- **Displays** — Show a dock on each monitor, reserve space for maximized windows or let the dock hide when a window needs room.
 
 ## Building from source
 
-You need [Rust](https://rustup.rs) (GNU toolchain). From this folder:
+With the [Rust GNU toolchain](https://rustup.rs) on Windows, run `cargo build --release`. The executable is written to `target\release\not-another-dock.exe`. [Build notes](GUIDE.md#building-from-source)
 
-```powershell
-cargo build --release
-```
+## Support
 
-The program is written to `target\release\not-another-dock.exe`. If the build fails with long-path errors, pick a short build folder first:
-
-```powershell
-$env:CARGO_TARGET_DIR = "C:\hd-build"
-cargo build --release
-```
-
-## Usage widgets
-
-Turn on **Codex Usage** or **Claude Usage** in **Settings → Widgets**. Select **Open guide** in the widget's settings for local setup instructions. A wide widget shows the 5-hour percentage above the weekly percentage. Drag its outer edge to change its width, and scroll over a compact widget to switch windows. Click the widget for reset countdowns and the age of the last reading. An em dash means that window has no current reading. The widget uses the provider's desktop app icon when Windows can find it.
-
-**Codex Usage.** Install a current Codex CLI and sign in to it with ChatGPT. The dock finds `codex.exe` through your Windows `PATH` or a standard global npm installation. Restart the dock after installing the CLI or changing `PATH`. While the dock is visible, Not Another Dock runs the Codex app server over local stdio to request quota information about every five minutes. [Codex App Server rate limits](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
-
-**Claude Usage.** **Open guide** also saves the [PowerShell status line helper](docs/claude-usage-statusline.ps1) under `%USERPROFILE%\.not-another-dock\usage` and provides the correct path to use in an example `statusLine` entry. If you already have a status line, keep your existing command. A PowerShell status line can call the helper in the same script with `-StatusLineJson $json -SnapshotOnly` after reading Claude Code's stdin into `$json`.
-
-```json
-{
-  "statusLine": {
-    "type": "command",
-    "command": "powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"C:\\Users\\you\\.not-another-dock\\usage\\claude-usage-statusline.ps1\""
-  }
-}
-```
-
-If you used the earlier example, replace its `statusLine.command` with the updated command. `RemoteSigned` applies to the PowerShell process started by the status line command. If your organization uses Group Policy to block the helper, ask your administrator about a permitted status line helper.
-
-Claude Code provides subscription rate limits after the first response in an eligible session. The helper saves only the 5-hour and 7-day percentages, reset timestamps, and observation time in `%LOCALAPPDATA%\HarborDock\claude-usage.json`. The dock displays the last saved reading and its age. To stop saving readings, remove the helper from your status line. You can also delete the snapshot file. [Claude Code status line data](https://code.claude.com/docs/en/statusline#available-data)
-
-## Window preview storage
-
-New configurations keep previews in memory by default. Existing saved choices are preserved. Turning on **Settings → Dock → Apps & previews → Keep previews in memory only** clears saved window images and disables disk caching. With this option enabled, minimized windows may lack a preview after the dock restarts. Otherwise, the dock limits saved previews to 64 MiB and prunes images older than three days while running.
-
-## Support diagnostics
-
-For a standalone preview, run `.\packaging\preview.ps1` on Windows. It reads the public diagnostics address from [the Windows build configuration](.github/workflows/windows-build.yml), verifies the opt-in control in Settings and checks the compiled executable. For local-only recording, leave `HARBOR_DIAGNOSTICS_ENDPOINT` unset and use the regular Cargo build above.
-
-Use **Settings → About → Diagnostics** to opt in. In a standalone build configured for delivery, the dock sends an initial batch about 30 seconds after restart and then sends new events to its private GitHub support inbox about every five minutes. Detected failures automatically queue an earlier report with recent events. Opt-in survives restart. **Turn off** stops recording and clears queued events.
-
-The report includes the dock version, Windows build, recent app events, startup and request timings, HTTP status, fixed failure categories, numeric Windows errors, graphics recovery, monitor count, and HDR and audio availability. Each recording has a random session ID. Memory and handle counts, numeric panic locations, icon failures, search errors and settings failures help narrow down problems. Automatic recording can recover up to 16 unsent events from the previous session. Use **Copy support log** to inspect it. The Store build and standalone builds without a delivery endpoint offer local recording and manual copying. See the [privacy policy](PRIVACY.md) for the fields and controls.
-
-## Code signing policy
-
-Standalone updates require a detached Ed25519 signature. This does not supply a Windows Authenticode certificate or remove SmartScreen warnings. [Sagitit](https://github.com/Sagitit) maintains the repository, reviews changes, and approves releases. The [Windows build](https://github.com/Sagitit/notanotherdock/actions/workflows/windows-build.yml) produces installer artifacts from this repository for signing.
-
-See [release signing](packaging/signing/README.md) for staging, key protection and verification. For an additional Authenticode requirement, set `DOCK_UPDATE_SIGNER_SHA256` at compile time to the 64-character SHA-256 fingerprint of the expected signing certificate. In GitHub Actions, set it as a repository variable of the same name. The updater checks the file digest, embedded version, Windows Authenticode trust, and exact signer before it stages the installer and again before it runs it. If the signing certificate changes, distribute a new build with the replacement fingerprint through a trusted channel.
-
-See the [privacy policy](PRIVACY.md) for the app's network requests and optional support diagnostics.
-
-## Known limits
-
-- The dock supports the bottom, left and right edges. The top edge is unavailable.
-- Jump lists show the items apps add themselves; Windows' own recent-files lists aren't read yet.
-- Steam's tray menu keeps its own look (Steam turns off the accessibility interface needed to read it).
-
-## Credits
-
-Built with the help of AI ([Claude Code](https://claude.com/claude-code), reviewed by [Codex](https://github.com/openai/codex)). Found a bug? [Open an issue](https://github.com/Sagitit/notanotherdock/issues).
-
-<div align="center">
-<br>
-<sub>Made for Windows 11 · Rust + Windows Composition</sub>
-</div>
+[Report a bug](https://github.com/Sagitit/notanotherdock/issues) · [Known limits](GUIDE.md#known-limits) · [Optional diagnostics](GUIDE.md#support-diagnostics) · [Privacy](PRIVACY.md) · [Signing](GUIDE.md#code-signing-policy) · [Apache 2.0](LICENSE) · [Credits](GUIDE.md#credits)
