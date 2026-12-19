@@ -1,6 +1,7 @@
 use serde_json::Value;
 
-const MAX_AGE_WITHOUT_RESET: u64 = 15 * 60;
+/// The Claude desktop app checks usage every 15 minutes, so a reading has to outlive that gap.
+const MAX_AGE_WITHOUT_RESET: u64 = 20 * 60;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct UsageWindow {
@@ -221,7 +222,7 @@ mod tests {
     fn a_reading_without_reset_expires_without_inventing_a_reset_time() {
         let payload = br#"{"observed_at":1000,"rate_limits":{"five_hour":{"used_percentage":42}}}"#;
         let snapshot = claude_snapshot(payload, 1000).unwrap();
-        assert_eq!(snapshot.active(1899).next().unwrap().resets_at, None);
-        assert_eq!(snapshot.active(1900).count(), 0);
+        assert_eq!(snapshot.active(2199).next().unwrap().resets_at, None);
+        assert_eq!(snapshot.active(2200).count(), 0);
     }
 }
