@@ -168,9 +168,18 @@ fn dock_running() -> bool {
 }
 
 /// Installs or updates without asking (an update downloaded by `update`).
-pub(crate) fn install_quietly(me: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn install_quietly(me: &Path, target: &Path) -> std::io::Result<PathBuf> {
     one_at_a_time();
-    install(me, target)
+    let rollback = target.with_extension(format!("exe.{}.rollback", std::process::id()));
+    let mut previous = std::fs::File::open(target)?;
+    let mut backup = std::fs::File::create_new(&rollback)?;
+    let result = std::io::copy(&mut previous, &mut backup).and_then(|_| backup.sync_all());
+    drop((previous, backup));
+    if let Err(error) = result.and_then(|_| install(me,target)) {
+        let _ = std::fs::remove_file(&rollback);
+        return Err(error);
+    }
+    Ok(rollback)
 }
 
 fn install(me: &Path, target: &Path) -> std::io::Result<()> {

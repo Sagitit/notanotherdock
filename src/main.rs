@@ -11,6 +11,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod apps;
+mod artwork;
+mod pin_cleanup;
 mod audio;
 mod config;
 mod diagnostics;
@@ -426,6 +428,15 @@ extern "system" fn preview_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             with_preview_dock(hwnd, |d| d.on_preview_click(x, y))
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        preview::WM_APP_PREVIEW_FRAME => {
+            // A nested message loop can borrow the dock while the only queued frame arrives.
+            // Resume from elapsed time when the owner is available again.
+            if !with_preview_dock(hwnd, |d| d.on_preview_frame(wp.0))
+                && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
+                unsafe { SetTimer(hwnd, preview::TIMER_RESUME_FADE, 30, None); }
+            }
+            true
+        }
         WM_TIMER => with_preview_dock(hwnd, |d| d.on_preview_window_timer(wp.0)),
         _ => false,
     };
@@ -727,6 +738,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             settings::config_changed();
             LRESULT(0)
         }
+        update::WM_APP_READY => LRESULT(isize::from(dock_works() == Some(true))),
         install::WM_APP_QUIT => unsafe {
             // A newer copy is being installed, or Not Another Dock uninstalled: end the usual way
             // (the taskbar comes back).
@@ -1255,6 +1267,7 @@ fn main() {
             SetWinEventHook(lo, hi, None, Some(win_event), 0, 0, flags);
         }
         watch_config(ctl.0 as isize);
+        pin_cleanup::start();
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {

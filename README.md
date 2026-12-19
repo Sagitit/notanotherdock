@@ -163,6 +163,8 @@ Installed standalone builds can check for new versions in **Settings > About**. 
 
 **Drag to pin** (Settings › Dock › Apps & previews, on by default). Drag a file, folder, shortcut or app from Explorer, the desktop or Start onto the dock. The icons make room, and it's pinned where you let go.
 
+**Missing apps.** After repeated checks over at least two minutes, the dock hides missing app pins and remembers their launch arguments and folder positions. They return automatically when the app is detected again. Right-click the dock and choose **Restore missing pins** to bring them back sooner.
+
 **Dock folders.** Hold one pin over the centre of another to preview their folder, then release to group them. Drag onto an existing folder to add another pin. The translucent folder shows up to four app icons until you click it to open the full grid. Edit the name in the flyout and press Enter. Drag a tile back onto the dock or use **Move to dock** to move it with the keyboard. The pin animates into place, and a folder with one remaining app becomes a regular pin. Choose **Ungroup folder** to bring all its pins back.
 
 **Pill spacing.** Open **Settings → Appearance → Shape & spacing → Space between pills** to adjust the gaps around the apps, widgets, and clock and tray. Set it to **0** for one continuous dock with faint dividers between sections.
@@ -218,6 +220,20 @@ Reopen search and type `docs windows composition`. Choosing the result opens the
 </details>
 
 ## Customizing
+
+### Desktop profiles and backups
+
+Open **Settings → Profiles**. Use **Save a profile** to name a desktop setup and **Switch profile** to return to it. A profile is a manual snapshot of the layout, appearance, widgets, pins, clock area, app visibility and hiding preferences. Save it again to keep later edits. Switching preserves search preferences, Windows taskbar ownership and update settings. Profiles do not switch automatically with Windows virtual desktops.
+
+**Compact** uses smaller icons along the bottom. **Focus** hides the dock until you reach the bottom edge. **Left rail** keeps the dock visible on the left. These presets preserve the pin order.
+
+**Back up now** creates a dated settings copy. **Restore backup** opens that collection. Before a profile, preset, import or restore changes settings, the dock saves a recovery copy. Standalone backups and profiles are in the Backups and Profiles folders under `%APPDATA%\HarborDock`. The Store build uses `%LOCALAPPDATA%\HarborDock.Store`.
+
+Use **Export settings** and **Import settings** for full settings and pins. Import also accepts a complete config.json. Exports can contain personal paths, widget preferences and launch arguments. Keep them private and import only files you trust. Installed apps, shortcut files, search history and Windows startup registration are separate.
+
+### Keyboard controls
+
+In Settings, **Ctrl+F** focuses search, **Ctrl+Page Up/Down** switches pages and **Ctrl+Tab** switches sections. **Tab** and **Shift+Tab** move through available controls. Use **Enter** or **Space** to activate a control and the left and right arrows to adjust sliders. In setup, Tab moves through choices, Enter selects and the left and right arrows change pages.
 
 Right-click the dock and choose **Settings…**. The settings window follows Windows 11's own Settings app: Mica, light and dark themes, your accent colour. It has pages for appearance, behaviour, the clock and tray, animations, displays and Quick Settings, and every change applies instantly.
 
@@ -289,7 +305,7 @@ See the [privacy policy](PRIVACY.md) for the app's network requests and optional
 
 ## Known limits
 
-- The dock sits on the bottom edge only.
+- The dock supports the bottom, left and right edges. The top edge is unavailable.
 - Jump lists show the items apps add themselves; Windows' own recent-files lists aren't read yet.
 - Steam's tray menu keeps its own look (Steam turns off the accessibility interface needed to read it).
 

@@ -40,6 +40,7 @@ pub fn file_name(path: &str) -> String {
 #[derive(Clone, Debug)]
 pub struct WinInfo {
     pub hwnd: HWND,
+    pub pid: u32,
     pub exe: String,           // lowercase
     pub aumid: Option<String>, // lowercase
     pub packaged: bool,        // a Store/packaged app: launch it through shell:AppsFolder
@@ -62,6 +63,12 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+pub(crate) fn known_folder_path(id: &GUID) -> Option<std::path::PathBuf> {
+    let raw = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None) }.ok()?;
+    let path = pwstr_take(raw);
+    (!path.is_empty()).then(|| path.into())
+}
+
 fn pwstr_take(p: PWSTR) -> String {
     if p.is_null() {
         return String::new();
@@ -81,9 +88,9 @@ pub fn resolve_target(path: &str) -> Target {
     if p.to_lowercase().ends_with(".lnk") {
         // Each dock asks on every refresh: read a shortcut again only when the file changed.
         thread_local! {
-            static SHORTCUTS: std::cell::RefCell<HashMap<String, (Option<std::time::SystemTime>, Target)>> = std::cell::RefCell::new(HashMap::new());
+            static SHORTCUTS: std::cell::RefCell<HashMap<String, (Option<FileStamp>, Target)>> = std::cell::RefCell::new(HashMap::new());
         }
-        let stamp = std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let stamp = file_stamp(p);
         if let Some(t) = SHORTCUTS.with(|s| s.borrow().get(p).filter(|(when, _)| stamp.is_some() && *when == stamp).map(|(_, t)| t.clone())) {
             return t;
         }
@@ -112,6 +119,26 @@ fn expand_env(p: &str) -> String {
         return p.to_string();
     }
     String::from_utf16_lossy(&buf[..(n as usize).saturating_sub(1)])
+}
+
+// Squirrel shortcuts commonly pass a quoted executable name containing spaces.
+// Split only the option we need, preserving its quoted value.
+fn process_start_name(args: &str) -> Option<String> {
+    let mut rest = args.trim_start();
+    while !rest.is_empty() {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let option = &rest[..end];
+        rest = rest[end..].trim_start();
+        if option.eq_ignore_ascii_case("--processStart") {
+            let value = if let Some(quoted) = rest.strip_prefix('"') {
+                quoted.split_once('"')?.0
+            } else {
+                rest.split_whitespace().next()?
+            };
+            return (!value.is_empty()).then(|| file_name(value));
+        }
+    }
+    None
 }
 
 fn resolve_shortcut(path: &str) -> Option<Target> {
@@ -143,14 +170,7 @@ fn resolve_shortcut(path: &str) -> Option<Target> {
         if link.GetArguments(&mut args).is_ok() {
             let len = args.iter().position(|&c| c == 0).unwrap_or(0);
             let args = String::from_utf16_lossy(&args[..len]);
-            let mut parts = args.split_whitespace();
-            while let Some(a) = parts.next() {
-                if a.eq_ignore_ascii_case("--processStart") {
-                    if let Some(n) = parts.next() {
-                        exe_name = Some(n.trim_matches('"').to_lowercase());
-                    }
-                }
-            }
+            if let Some(name) = process_start_name(&args) { exe_name = Some(name); }
         }
         Some(Target { exe, aumid, exe_name })
     }
@@ -262,6 +282,14 @@ pub fn requires_tray_activation(exe: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn squirrel_process_start_preserves_quoted_names() {
+        assert_eq!(process_start_name(r#"--processStart "My App.exe" --other"#).as_deref(), Some("my app.exe"));
+        assert_eq!(process_start_name("--other value --PROCESSSTART Discord.exe").as_deref(), Some("discord.exe"));
+        assert_eq!(process_start_name(r#"--processStart "unfinished"#), None);
+        assert_eq!(process_start_name("--processStart"), None);
+    }
 
     #[test]
     fn explorer_groups_folders_and_transfers_but_ignores_shell_helpers() {
@@ -444,7 +472,8 @@ impl WindowScanner {
             let _ = EnumWindows(Some(collect), LPARAM(&mut hwnds as *mut _ as isize));
         }
         let own_pid = std::process::id();
-        let mut seen_pids = Vec::new();
+        // Process IDs can be reused between scans. Share successful queries only within one scan.
+        self.procs.clear();
         let mut out = Vec::new();
         for hwnd in hwnds {
             if !is_app_window(hwnd, own_pid) {
@@ -453,11 +482,11 @@ impl WindowScanner {
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
             let mut info = self.proc_cached(pid);
-            seen_pids.push(pid);
+
             if info.exe.to_lowercase().ends_with("\\applicationframehost.exe") {
                 if let Some(app_pid) = hosted_core_window_pid(hwnd, pid) {
                     info = self.proc_cached(app_pid);
-                    seen_pids.push(app_pid);
+
                 }
             }
             if !app_window_class(&info.exe, &class_name(hwnd)) {
@@ -467,7 +496,7 @@ impl WindowScanner {
             let packaged = info.packaged_aumid.is_some();
             let aumid_raw = info.packaged_aumid.clone().or(prop_aumid);
             out.push(WinInfo {
-                hwnd,
+                hwnd, pid,
                 exe: info.exe.to_lowercase(),
                 aumid: aumid_raw.as_ref().map(|s| s.to_lowercase()),
                 packaged,
@@ -475,12 +504,15 @@ impl WindowScanner {
                 exe_raw: info.exe.clone(),
             });
         }
-        self.procs.retain(|pid, _| seen_pids.contains(pid));
+
         out
     }
 
     fn proc_cached(&mut self, pid: u32) -> ProcInfo {
-        self.procs.entry(pid).or_insert_with(|| process_info(pid)).clone()
+        if let Some(info) = self.procs.get(&pid) { return info.clone(); }
+        let info = process_info(pid);
+        if !info.exe.is_empty() || info.packaged_aumid.is_some() { self.procs.insert(pid, info.clone()); }
+        info
     }
 }
 
@@ -686,27 +718,69 @@ pub fn foreground_is_fullscreen(monitor: RECT) -> bool {
     }
 }
 
+type FileStamp = (std::time::SystemTime, u64, Option<std::time::SystemTime>);
+pub(crate) type IconStamp = (Option<FileStamp>, Option<FileStamp>, Option<FileStamp>);
+
+fn file_stamp(path: &str) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len(), meta.created().ok()))
+}
+
+pub(crate) fn icon_stamp(path: &str) -> IconStamp {
+    if !std::path::Path::new(path).is_absolute() { return (None, None, None); }
+    let (target, resource) = if path.to_ascii_lowercase().ends_with(".lnk") {
+        (resolve_target(path).exe.as_deref().and_then(file_stamp),
+         shortcut_resource(path).as_ref().and_then(|(file, _)| file_stamp(file)))
+    } else { (None, None) };
+    (file_stamp(path), target, resource)
+}
+
 // Icons, as top-down, premultiplied BGRA pixels.
 thread_local! {
     /// Icons already read, by (path, size): asking the shell again is slow, and the dock
     /// rebuilds itself after each settings change.
-    static ICONS: std::cell::RefCell<HashMap<(String, i32), Option<(Vec<u8>, u32, u32)>>> = std::cell::RefCell::new(HashMap::new());
+    static ICONS: std::cell::RefCell<HashMap<(String, i32), (IconStamp, IconPixels)>> = std::cell::RefCell::new(HashMap::new());
+}
+
+#[test]
+#[ignore = "Requires a running temporary installer with an embedded icon"]
+fn temporary_installer_uses_embedded_artwork() {
+    let installer = WindowScanner::default().scan_now().into_iter()
+        .find(|w| file_name(&w.exe) == "setup.tmp").expect("open a setup.tmp installer");
+    let path = &installer.exe_raw;
+    let embedded = extract_exe(path, 256).expect("installer icon");
+    assert!(visible_icon(&embedded));
+    assert!(load_running_icon(path, 256).as_ref() == Some(&embedded));
+}
+
+pub(crate) fn load_running_icon(path: &str, size: i32) -> Option<IconPixels> {
+    // Inno Setup runs a PE named setup.tmp. The shell returns a document icon
+    // for .tmp, so read resources first only for a known running program.
+    let image = std::path::Path::new(path);
+    if image.is_absolute() && image.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+        && let Some(icon) = extract_exe(path, size).filter(visible_icon) {
+        return Some(icon);
+    }
+    load_icon(path, size)
 }
 
 pub fn load_icon(path: &str, size: i32) -> Option<(Vec<u8>, u32, u32)> {
     let key = (path.to_lowercase(), size);
-    if let Some(hit) = ICONS.with(|c| c.borrow().get(&key).cloned()) {
-        return hit;
+    let stamp = icon_stamp(path);
+    if stamp.0.is_some() && let Some(hit) = ICONS.with(|c| {
+        c.borrow().get(&key).filter(|(v, _)| v == &stamp).map(|(_, image)| image.clone())
+    }) {
+        return Some(hit);
     }
     let icon = load_icon_now(path, size).filter(visible_icon);
     ICONS.with(|c| {
         let mut c = c.borrow_mut();
         // At most 96 icons and 24 MiB of pixels.
-        let bytes: usize = c.values().flatten().map(|(p, _, _)| p.len()).sum();
+        let bytes: usize = c.values().map(|(_, (p, _, _))| p.len()).sum();
         if c.len() > 96 || bytes > 24 << 20 {
             c.clear();
         }
-        if icon.is_some() { c.insert(key, icon.clone()); }
+        if stamp.0.is_some() && let Some(image) = &icon { c.insert(key, (stamp, image.clone())); }
     });
     icon
 }
@@ -745,7 +819,7 @@ fn office_shell_ids_shortcuts_and_documents() {
     }
 }
 
-type IconPixels = (Vec<u8>, u32, u32);
+pub(crate) type IconPixels = (Vec<u8>, u32, u32);
 
 pub(crate) fn visible_icon((bytes, w, h): &IconPixels) -> bool {
     crate::gfx::valid_bgra(bytes, *w, *h)
@@ -767,10 +841,14 @@ fn owned_icon(icon: HICON) -> Option<IconPixels> {
 }
 
 fn extract_exe(path: &str, size: i32) -> Option<IconPixels> {
+    extract_resource(path, 0, size)
+}
+
+fn extract_resource(path: &str, index: i32, size: i32) -> Option<IconPixels> {
     let mut icon = HICON::default();
     let px = size.clamp(16, 256) as u32;
     unsafe {
-        SHDefExtractIconW(&HSTRING::from(path), 0, 0, Some(&mut icon), None, px | (16 << 16)).ok().ok()?;
+        SHDefExtractIconW(&HSTRING::from(path), index, 0, Some(&mut icon), None, px | (16 << 16)).ok().ok()?;
     }
     owned_icon(icon)
 }
@@ -835,25 +913,126 @@ pub(crate) fn generic_artwork(image: &IconPixels) -> bool {
     })
 }
 
-fn prefer_embedded_icon(target: &str) -> bool {
-    is_explorer(target) || office_exe(target).is_some()
+fn shortcut_resource(path: &str) -> Option<(String, i32)> {
+    thread_local! {
+        static RESOURCES: std::cell::RefCell<HashMap<String, (FileStamp, Option<(String, i32)>)>> = Default::default();
+    }
+    let stamp = file_stamp(path);
+    if let Some(resource) = RESOURCES.with(|cache| cache.borrow().get(path)
+        .filter(|(old, _)| Some(*old) == stamp).map(|(_, resource)| resource.clone())) {
+        return resource;
+    }
+    let resource = read_shortcut_resource(path)?;
+    if let Some(stamp) = stamp {
+        RESOURCES.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() >= 256 { cache.clear(); }
+            cache.insert(path.to_owned(), (stamp, resource.clone()));
+        });
+    }
+    resource
+}
+
+fn read_shortcut_resource(path: &str) -> Option<Option<(String, i32)>> {
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        file.Load(&HSTRING::from(path), STGM_READ).ok()?;
+        let mut buf = [0; 1024];
+        let mut index = 0;
+        link.GetIconLocation(&mut buf, &mut index).ok()?;
+        let len = buf.iter().position(|&c| c == 0)?;
+        Some((len > 0).then(|| (expand_env(&String::from_utf16_lossy(&buf[..len])), index)))
+    }
+}
+
+#[test]
+fn changed_shortcut_uses_its_new_custom_icon() {
+    let path = std::env::temp_dir().join(format!("hd-logo-{}.lnk", std::process::id()));
+    assert!(!path.exists());
+    let root = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    let target = root.join("explorer.exe");
+    let other = root.join("System32/cmd.exe");
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+        let file: IPersistFile = link.cast().unwrap();
+        link.SetPath(&HSTRING::from(target.as_os_str())).unwrap();
+        for resource in [&target, &other] {
+            link.SetIconLocation(&HSTRING::from(resource.as_os_str()), 0).unwrap();
+            file.Save(&HSTRING::from(path.as_os_str()), true).unwrap();
+            let pixels = load_icon(path.to_str().unwrap(), 64).unwrap();
+            assert!(pixels == extract_exe(resource.to_str().unwrap(), 64).unwrap());
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn shortcut_stamp_tracks_custom_icon_resource() {
+    let base = std::env::temp_dir().join(format!("hd-resource-{}", std::process::id()));
+    let link_path = base.with_extension("lnk");
+    let resource = base.with_extension("ico");
+    std::fs::write(&resource, b"first").unwrap();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+        link.SetPath(&HSTRING::from(r"C:\Windows\explorer.exe")).unwrap();
+        link.SetIconLocation(&HSTRING::from(resource.as_os_str()), 0).unwrap();
+        link.cast::<IPersistFile>().unwrap().Save(&HSTRING::from(link_path.as_os_str()), true).unwrap();
+    }
+    let before = icon_stamp(link_path.to_str().unwrap());
+    std::fs::write(&resource, b"updated resource").unwrap();
+    assert_ne!(before, icon_stamp(link_path.to_str().unwrap()));
+    std::fs::remove_file(link_path).unwrap();
+    std::fs::remove_file(resource).unwrap();
 }
 
 #[test]
 fn explorer_uses_its_embedded_icon_before_the_shell_cache() {
-    assert!(prefer_embedded_icon(r"C:\Windows\Explorer.EXE"));
-    assert!(prefer_embedded_icon(r"C:\Office\WINWORD.EXE"));
-    assert!(!prefer_embedded_icon(r"C:\Tools\OtherExplorer.exe"));
+    let path = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+    let path = path.to_str().unwrap();
+    assert!(load_icon_now(path, 64).unwrap() == extract_exe(path, 64).unwrap());
+}
+
+// The shell sometimes centers a legacy icon in a translucent document frame.
+// Ignore that frame when deciding whether to request a native-size bitmap.
+fn undersized_artwork((pixels, w, h): &IconPixels) -> bool {
+    if *w <= 32 || *h <= 32 || !crate::gfx::valid_bgra(pixels, *w, *h) { return false; }
+    let mut ink = false;
+    for (i, px) in pixels.chunks_exact(4).take(*w as usize * *h as usize).enumerate() {
+        if px[3] < 96 { continue; }
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        if x < w / 4 || x >= w - w / 4 || y < h / 4 || y >= h - h / 4 { return false; }
+        ink = true;
+    }
+    ink
+}
+
+#[test]
+fn shell_frame_does_not_count_as_full_size_artwork() {
+    let mut image = (vec![0; 128 * 128 * 4], 128, 128);
+    for x in 0..128 { image.0[x * 4 + 3] = 77; }
+    assert!(!undersized_artwork(&image));
+    image.0[(64 * 128 + 64) * 4 + 3] = 255;
+    assert!(undersized_artwork(&image));
+    image.0[(64 * 128 + 12) * 4 + 3] = 255;
+    assert!(!undersized_artwork(&image));
 }
 
 pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<IconPixels> {
     let link = path.to_ascii_lowercase().ends_with(".lnk").then(|| resolve_target(path));
     let target = link.as_ref().and_then(|t| t.exe.as_deref()).unwrap_or(path);
     let exe = std::path::Path::new(target).is_absolute() && target.to_ascii_lowercase().ends_with(".exe");
-    // Explorer can return a generic document while the shell icon cache is
-    // starting up. Keep custom shortcut artwork and prefer the EXE for direct pins.
-    if exe && (prefer_embedded_icon(path) || office_exe(target).is_some())
-        && let Some(i) = extract_exe(target, size).filter(|i| !generic_artwork(i)) {
+    // Shell images can outlive a replacement at the same path. Respect an
+    // explicit shortcut icon before using the target's current resources.
+    let custom = link.as_ref().and_then(|_| shortcut_resource(path));
+    if let Some((file, index)) = &custom
+        && let Some(i) = extract_resource(file, *index, size).filter(visible_icon).filter(|i| !generic_artwork(i)) {
+        return Some(i);
+    }
+    if exe && custom.is_none() && link.as_ref().is_none_or(|t| t.aumid.is_none())
+        && let Some(i) = extract_exe(target, size).filter(visible_icon).filter(|i| !generic_artwork(i)) {
         return Some(i);
     }
     if let Some(app) = office_exe(target).or_else(|| office_exe(path)) {
@@ -864,6 +1043,18 @@ pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<IconPixels> {
     shell_image(path, size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).filter(usable)
         .or_else(|| shell_image(path, size, SIIGBF_ICONONLY).filter(usable))
         .or_else(|| shell_image(path, 64, SIIGBF_ICONONLY).filter(usable))
+        .map(|image| {
+            if app && undersized_artwork(&image) {
+                // Preserve custom shortcut icons. For direct executables the
+                // resource extractor can scale the original without a frame.
+                if exe && link.is_none()
+                    && let Some(icon) = extract_exe(target, size).filter(usable).filter(|i| !undersized_artwork(i)) {
+                    return icon;
+                }
+                return shell_image(path, 32, SIIGBF_ICONONLY).filter(usable).unwrap_or(image);
+            }
+            image
+        })
         .or_else(|| {
             // Retry with the canonical AppsFolder namespace.
             if let Some(id) = path.strip_prefix(APPS_FOLDER) {

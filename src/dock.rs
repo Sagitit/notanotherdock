@@ -62,7 +62,7 @@ pub const TIMER_DROP_LEAVE: usize = 21;
 pub const TIMER_BOUNCE: usize = 22;
 pub const TIMER_VISIBILITY: usize = 23;
 /// The Recycle Bin's picture, as an icon "path": BIN_ICON + "full" or "empty".
-const BIN_ICON: &str = "::bin-";
+pub(crate) const BIN_ICON: &str = "::bin-";
 
 fn bin_icon_key(full: bool) -> String {
     format!("{BIN_ICON}{}", if full { "full" } else { "empty" })
@@ -156,6 +156,7 @@ pub struct Item {
     slot: ContainerVisual,
     sprite: SpriteVisual,
     sprite_rest: Vector3,
+    artwork: Option<CompositionDrawingSurface>,
     bounce_until: Option<std::time::Instant>,
     bounce_window: Option<BounceWindow>,
     /// The running-app mark: a group of up to three dots or bars (`marks`), one per window.
@@ -255,6 +256,7 @@ struct DockTooltip {
 
 #[derive(Default)]
 struct IconCache {
+    sources: HashMap<(String, bool), (crate::artwork::Ticket, bool)>,
     surfaces: HashMap<String, CompositionDrawingSurface>,
     px: f32,
     /// Icon shape + tile colour the cache was drawn with.
@@ -262,6 +264,19 @@ struct IconCache {
 }
 
 impl IconCache {
+    fn source(&mut self, path: &str, running: bool) -> (u64, Option<std::sync::Arc<apps::IconPixels>>) {
+        use std::collections::hash_map::Entry;
+        let (ticket, live) = match self.sources.entry((path.to_owned(), running)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let Some(ticket) = crate::artwork::request(path, running) else { return (0, None) };
+                entry.insert((ticket, true))
+            }
+        };
+        *live = true;
+        ticket.read()
+    }
+
     fn prepare(&mut self, px: f32, style: String) {
         if (px - self.px).abs() > 0.5 || style != self.style {
             self.surfaces.clear();
@@ -804,39 +819,38 @@ impl Dock {
         matches!(self.cfg.appearance.indicator_style.trim().to_lowercase().as_str(), "none" | "off" | "hidden")
     }
 
-    fn icon_surface(&mut self, paths: &[String]) -> Option<CompositionDrawingSurface> {
+    fn icon_surface(&mut self, paths: &[String], running: bool) -> Option<CompositionDrawingSurface> {
         let px = self.icons.px;
+        let mut pending = false;
         for p in paths {
-            if let Some(s) = self.icons.surfaces.get(p) {
-                return Some(s.clone());
+            let (revision, image) = self.icons.source(p, running);
+            pending |= revision == 0;
+            let Some(image) = image else { continue };
+            let key = format!("icon:{revision}");
+            if let Some(s) = self.icons.surfaces.get(&key) { return Some(s.clone()); }
+            let appearance = crate::gfx::IconAppearance::from_config(&self.cfg);
+            if let Ok(s) = appearance.surface(&self.gfx, &image, px) {
+                self.icons.insert(key, s.clone());
+                return Some(s);
             }
-            // Always the largest picture (256 px), shrunk with care when drawn: asked for an
-            // odd size, Windows often stretches up a smaller one, which looks soft magnified.
-            let request = if px > 0.0 { 256 } else { 32 };
-            let loaded = match p.strip_prefix(BIN_ICON) {
-                Some(state) => crate::filedrop::bin_icon(state == "full", request),
-                None => apps::load_icon(p, request),
-            };
-            if let Some(image) = loaded.filter(apps::visible_icon) {
-                let appearance = crate::gfx::IconAppearance::from_config(&self.cfg);
-                if let Ok(s) = appearance.surface(&self.gfx, &image, px) {
-                    self.icons.insert(p.clone(), s.clone());
-                    return Some(s);
-                }
-                crate::diagnostics::fault(crate::diagnostics::Fault::IconRender);
-            }
+            crate::diagnostics::fault(crate::diagnostics::Fault::IconRender);
         }
-        crate::diagnostics::fault(crate::diagnostics::Fault::DockPlaceholder);
-        self.gfx.placeholder_surface(px).ok()
+        if let Some(s) = self.icons.surfaces.get("placeholder") { return Some(s.clone()); }
+        if !pending { crate::diagnostics::fault(crate::diagnostics::Fault::DockPlaceholder); }
+        let surface = self.gfx.placeholder_surface(px).ok()?;
+        self.icons.insert("placeholder".into(), surface.clone());
+        Some(surface)
     }
 
     fn folder_surface(&mut self, paths: &[String]) -> Option<CompositionDrawingSurface> {
         let (dark, accent) = crate::settings::icon_theme();
-        let key = format!("folder:{dark}:{}:{}:{}:{paths:?}", accent.r.to_bits(), accent.g.to_bits(), accent.b.to_bits());
+        let images: Vec<_> = paths.iter().map(|p| self.icons.source(p, false)).collect();
+        let revisions: Vec<_> = images.iter().map(|(v, _)| *v).collect();
+        let key = format!("folder:{dark}:{}:{}:{}:{revisions:?}", accent.r.to_bits(), accent.g.to_bits(), accent.b.to_bits());
         if let Some(surface) = self.icons.surfaces.get(&key) { return Some(surface.clone()); }
-        let pictures: Vec<_> = paths.iter().map(|path| apps::load_icon(path, 256)).collect();
+        let pictures: Vec<_> = images.iter().map(|(_, image)| image.as_deref().cloned()).collect();
         let appearance = crate::gfx::IconAppearance::from_config(&self.cfg);
-        if pictures.iter().any(Option::is_none) { crate::diagnostics::fault(crate::diagnostics::Fault::FolderIcon); }
+        if images.iter().any(|(v, image)| *v != 0 && image.is_none()) { crate::diagnostics::fault(crate::diagnostics::Fault::FolderIcon); }
         let surface = self.gfx.folder_surface(self.icons.px, &pictures, appearance)
             .inspect_err(|_| { crate::diagnostics::fault(crate::diagnostics::Fault::FolderIcon); }).ok()?;
         self.icons.insert(key, surface.clone());
@@ -864,24 +878,23 @@ impl Dock {
         }
     }
 
-    fn make_item(&mut self, spec: ItemSpec) -> Result<Item> {
-        let m = self.metrics();
-        let c = self.gfx.compositor.clone();
-        let slot = c.CreateContainerVisual()?;
-        slot.SetSize(v2(m.base, m.base))?;
-        slot.SetCenterPoint(v3(m.base / 2.0, m.base, 0.0))?;
-        let sprite = c.CreateSpriteVisual()?;
-        sprite.SetSize(v2(m.base, m.base))?;
-        let mut sprite_rest = v3(0.0, 0.0, 0.0);
+    fn item_art(&mut self, spec: &ItemSpec) -> Option<CompositionDrawingSurface> {
         let folder_paths = spec.pin_index.and_then(|i| self.cfg.pinned.get(i))
             .filter(|p| crate::folders::is_folder(p))
             .map(|p| if self.pointer.open_folder.as_ref() == Some(&spec.key) { Vec::new() } else { crate::folders::thumbnail_paths(p, None) });
-        let surface = match folder_paths {
+        match folder_paths {
             Some(paths) => self.folder_surface(&paths),
-            None => self.icon_surface(&spec.icon_paths),
-        };
+            None => self.icon_surface(&spec.icon_paths, spec.pin_index.is_none() && !spec.bin),
+        }
+    }
+
+    fn paint_icon(&self, sprite: &SpriteVisual, surface: Option<&CompositionDrawingSurface>) -> Result<Vector3> {
+        let m = self.metrics();
+        let c = &self.gfx.compositor;
+        sprite.SetSize(v2(m.base, m.base))?;
+        let mut sprite_rest = v3(0.0, 0.0, 0.0);
         if let Some(surface) = surface {
-            sprite.SetBrush(&c.CreateSurfaceBrushWithSurface(&surface)?)?;
+            sprite.SetBrush(&c.CreateSurfaceBrushWithSurface(surface)?)?;
             // A picture with a margin for its shadows (soft 3D) overhangs the icon's spot by it.
             let px = self.icons.px;
             let size = surface.Size().map(|s| s.Width).unwrap_or(px);
@@ -896,6 +909,18 @@ impl Dock {
             sprite.SetTransformMatrix(axis_matrix(self.cfg.layout.dock_edge,sprite.Size()?.X,true))?;
         }
         sprite.SetOffset(sprite_rest)?;
+        Ok(sprite_rest)
+    }
+
+    fn make_item(&mut self, spec: ItemSpec) -> Result<Item> {
+        let m = self.metrics();
+        let c = self.gfx.compositor.clone();
+        let slot = c.CreateContainerVisual()?;
+        slot.SetSize(v2(m.base, m.base))?;
+        slot.SetCenterPoint(v3(m.base / 2.0, m.base, 0.0))?;
+        let sprite = c.CreateSpriteVisual()?;
+        let artwork = self.item_art(&spec);
+        let sprite_rest = self.paint_icon(&sprite, artwork.as_ref())?;
         slot.Children()?.InsertAtTop(&sprite)?;
         // The running-app mark: up to three dots (or bars), one per open window, centred under
         // the icon (see `layout_marks`). The group sits at the icon's centre line.
@@ -949,6 +974,7 @@ impl Dock {
             slot,
             sprite,
             sprite_rest,
+            artwork,
             bounce_until: None,
             bounce_window: None,
             dot,
@@ -1061,14 +1087,14 @@ impl Dock {
         let mut extra: Vec<(String, WinInfo)> = Vec::new();
         let mut extra_windows: HashMap<String, Vec<HWND>> = HashMap::new();
         for w in &wins {
-            if let Some(i) = specs.iter().position(|s| target_matches(&s.target, w)) {
+            if let Some(i) = matching_pin(specs.iter().map(|s| &s.target), w) {
                 win_lists[i].push(w.hwnd);
                 continue;
             }
             if !self.cfg.behavior.show_running_apps && !apps::is_dock_settings(w.hwnd) {
                 continue;
             }
-            let key = format!("run:{}", w.aumid.clone().unwrap_or_else(|| w.exe.clone()));
+            let key = running_key(w);
             if !extra_windows.contains_key(&key) {
                 extra.push((key.clone(), w.clone()));
             }
@@ -1109,13 +1135,14 @@ impl Dock {
         if let Some(w) = &active {
             focused.extend(w.aumid.as_deref());
             // Match the same single pinned slot used for the foreground window.
-            if let Some(spec) = specs.iter().find(|s| target_matches(&s.target, w)) {
+            if let Some(spec) = matching_pin(specs.iter().map(|s| &s.target), w).and_then(|i| specs.get(i)) {
                 focused.extend(spec.target.aumid.as_deref());
             }
         }
         let alerts = crate::notes::alerts(&focused);
         let mut old: HashMap<String, Item> = self.items.drain(..).map(|i| (i.key.clone(), i)).collect();
         let mut items = Vec::with_capacity(specs.len());
+        for (_, live) in self.icons.sources.values_mut() { *live = false; }
         for (spec, windows) in specs.into_iter().zip(win_lists) {
             let ids: Vec<_> = spec.target.aumid.as_deref().into_iter()
                 .chain(wins.iter().filter(|w| windows.contains(&w.hwnd)).filter_map(|w| w.aumid.as_deref()))
@@ -1124,15 +1151,13 @@ impl Dock {
             let pending = alert != crate::notes::Alert::Quiet;
             let item = match old.remove(&spec.key) {
                 Some(mut it) => {
-                    if let Some(paths) = spec.pin_index.and_then(|i| self.cfg.pinned.get(i))
-                        .filter(|p| crate::folders::is_folder(p))
-                        .map(|p| if self.pointer.open_folder.as_ref() == Some(&spec.key) { Vec::new() } else { crate::folders::thumbnail_paths(p, None) }) {
-                        if let Some(surface) = self.folder_surface(&paths) {
-                            if let Ok(brush) = self.gfx.compositor.CreateSurfaceBrushWithSurface(&surface) {
-                                let _ = it.sprite.SetBrush(&brush);
-                            }
-                        }
+                    let art = self.item_art(&spec);
+                    if art != it.artwork && let Ok(rest) = self.paint_icon(&it.sprite, art.as_ref()) {
+                        it.sprite_rest = rest;
+                        it.artwork = art;
                     }
+                    it.launch = spec.launch;
+                    it.args = spec.args;
                     it.pin_index = spec.pin_index;
                     it.name = spec.name;
                     it
@@ -1167,6 +1192,7 @@ impl Dock {
             }
         }
         self.items = items;
+        self.icons.sources.retain(|_, (_, live)| *live);
         match bin_now {
             Some(full) => self.show_bin_state(full),
             None => self.bin_full = None,
@@ -2423,6 +2449,12 @@ impl Dock {
         }
     }
 
+    pub fn on_preview_frame(&mut self, generation: usize) {
+        if let Some(p) = self.preview.as_mut() {
+            p.on_frame(generation);
+        }
+    }
+
     pub fn on_preview_window_timer(&mut self, id: usize) {
         if let Some(p) = self.preview.as_mut() {
             p.on_timer(id);
@@ -2727,9 +2759,9 @@ impl Dock {
         }
         self.bin_full = Some(full);
         let Some(i) = self.items.iter().position(|it| it.bin) else { return };
-        if let Some(surface) = self.icon_surface(&[bin_icon_key(full)]) {
+        if let Some(surface) = self.icon_surface(&[bin_icon_key(full)], false) {
             if let Ok(brush) = self.gfx.compositor.CreateSurfaceBrushWithSurface(&surface) {
-                let _ = self.items[i].sprite.SetBrush(&brush);
+                if self.items[i].sprite.SetBrush(&brush).is_ok() { self.items[i].artwork = Some(surface); }
             }
         }
     }
@@ -2799,9 +2831,9 @@ impl Dock {
         }).collect();
         if windows.is_empty() && item.pin_index.is_some() {
             // The window list can lag a minimize or show event. Check before starting a copy.
-            let target = apps::resolve_target(&item.launch);
+            let targets: Vec<_> = self.cfg.pinned.iter().map(|pin| apps::resolve_target(&pin.path)).collect();
             windows.extend(WindowScanner::default().scan_now().into_iter().filter(|w| {
-                target_matches(&target, w) && !apps::is_explorer_transfer(w.hwnd)
+                matching_pin(targets.iter(), w) == item.pin_index && !apps::is_explorer_transfer(w.hwnd)
             }).map(|w| w.hwnd));
         }
         if windows.is_empty() {
@@ -2818,6 +2850,11 @@ impl Dock {
                 }
                 let opened_from_tray = crate::tray::open_from_tray(&exe, at);
                 if apps::requires_tray_activation(&exe) {
+                    if !opened_from_tray {
+                        unsafe {
+                            MessageBoxW(self.hwnd, w!("BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings."), w!("Couldn’t reopen BitChord"), MB_OK | MB_ICONINFORMATION);
+                        }
+                    }
                     return;
                 }
                 if opened_from_tray {
@@ -2839,17 +2876,14 @@ impl Dock {
             return;
         }
         let fg = unsafe { GetForegroundWindow() };
-        // Windows doesn't let the dock bring back or minimize a window that runs as
-        // administrator (Task Manager does). Starting the app again does: it shows its window.
-        if !windows.contains(&fg) && unsafe { IsIconic(windows[0]) }.as_bool() && !apps::is_dock_settings(windows[0]) && apps::is_admin_window(windows[0]) {
-            let it = &self.items[i];
-            apps::launch(&it.launch, &it.args);
-            return;
-        }
         // A minimized window can still be the one "in front": that one comes back.
         if windows.contains(&fg) && !unsafe { IsIconic(fg) }.as_bool() {
             if windows.len() > 1 {
                 self.bring_back(*windows.last().unwrap());
+            } else if apps::is_admin_window(fg) {
+                // An elevated window handles its own system command. A lower integrity
+                // dock cannot reliably capture or minimize it with ShowWindow.
+                unsafe { let _ = PostMessageW(fg, WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0)); }
             } else {
                 // Keep its last look for the previews while it's minimized.
                 crate::snapshot_before_minimize(fg);
@@ -2872,6 +2906,12 @@ impl Dock {
 
     /// Switches to a window; a minimized one pours back out of its icon (magic lamp).
     fn bring_back(&self, hwnd: HWND) {
+        if apps::is_admin_window(hwnd) {
+            // Ask Windows to switch to this exact window. Launching again can open
+            // a second instance and lose the user's current session.
+            unsafe { SwitchToThisWindow(hwnd, true); }
+            return;
+        }
         if unsafe { IsIconic(hwnd) }.as_bool() {
             if let Some(r) = self.icon_rect_for(hwnd) {
                 if crate::minanim::restore(&self.gfx.engine(), hwnd, r, self.hwnd, self.glass_rect()) {
@@ -3204,6 +3244,7 @@ impl Dock {
         const TASK0: usize = 1000;
         const BIN_EMPTY: usize = 24;
         const BIN_HIDE: usize = 25;
+        const RESTORE_PINS: usize = 26;
 
         /// The dock's own menu (right-click on empty space), showing the current settings.
         fn dock_entries(d: &Dock) -> Vec<crate::menu::Entry> {
@@ -3211,6 +3252,9 @@ impl Dock {
             let mut e = Vec::new();
             e.push(Entry::item(CUSTOMIZE, "Settings", Some('\u{E713}')));
             e.push(Entry::Separator);
+            if !d.cfg.recovered_pins.is_empty() {
+                e.push(Entry::item(RESTORE_PINS, "Restore missing pins", None));
+            }
             e.push(Entry::switch(AUTOHIDE, "Auto-hide dock", d.cfg.behavior.auto_hide));
             e.push(Entry::switch(SMART, "Only when a window is in the way", d.cfg.behavior.smart_hide).enabled(d.cfg.behavior.auto_hide).indented());
             e.push(Entry::switch(HIDE_TASKBAR, "Hide Windows taskbar", d.cfg.behavior.hide_taskbar));
@@ -3375,6 +3419,9 @@ impl Dock {
         };
         match (cmd, item) {
             (k, Some(_)) if k >= TASK0 && k - TASK0 < tasks.len() => crate::jumplist::run(&tasks[k - TASK0]),
+            (RESTORE_PINS, None) => {
+                if self.edit_config(crate::pin_cleanup::restore_all) { self.refresh(); }
+            }
             (OPEN, Some(i)) => self.launch(i),
             (BIN_EMPTY, Some(_)) => crate::filedrop::empty_bin(self.hwnd),
             (BIN_HIDE, Some(_)) => {
@@ -3732,17 +3779,36 @@ fn drop_gap(items: &[Item], l: &Layout, x: f32) -> usize {
     crate::filedrop::drop_slot(&centres, x)
 }
 
-fn target_matches(t: &Target, w: &WinInfo) -> bool {
-    if let (Some(a), Some(b)) = (&t.aumid, &w.aumid) {
-        if a == b {
-            return true;
+fn running_key(w: &WinInfo) -> String {
+    match w.aumid.as_deref().filter(|id| !id.is_empty()) {
+        Some(id) => format!("run:{id}"),
+        None if !w.exe.is_empty() => format!("run:{}", w.exe),
+        None if w.pid != 0 => format!("unknown:{}", w.pid),
+        None => format!("unknown-window:{:?}", w.hwnd),
+    }
+}
+
+// A weak match must never shadow another pin's exact identity.
+fn matching_pin<'a>(targets: impl Iterator<Item=&'a Target>, w: &WinInfo) -> Option<usize> {
+    let mut exact = None;
+    let mut fallback = None;
+    let mut ambiguous = false;
+    let name = apps::file_name(&w.exe);
+    for (i, target) in targets.enumerate() {
+        if let (Some(a), Some(b)) = (&target.aumid, &w.aumid) {
+            if !a.is_empty() && a == b { return Some(i); }
+            // Distinct explicit app IDs identify separate apps even when they
+            // share a host executable (for example browser-installed apps).
+            if !a.is_empty() && !b.is_empty() { continue; }
+        }
+        if !w.exe.is_empty() && target.exe.as_ref() == Some(&w.exe) {
+            exact.get_or_insert(i);
+        }
+        if !name.is_empty() && name != "update.exe" && target.exe_name.as_ref() == Some(&name) {
+            ambiguous |= fallback.replace(i).is_some();
         }
     }
-    if t.exe.as_ref().is_some_and(|e| !e.is_empty() && *e == w.exe) {
-        return true;
-    }
-    // Same program file name: covers apps launched through an updater or kept in versioned folders.
-    t.exe_name.as_ref().is_some_and(|n| !n.is_empty() && n != "update.exe" && *n == apps::file_name(&w.exe))
+    exact.or(if ambiguous { None } else { fallback })
 }
 
 // ---------------------------------------------------------------- live values
@@ -4386,5 +4452,126 @@ fn offscreen_notification_bounce_and_acknowledgment() {
         crate::notes::simulate_alert(None);
         drop(d);
         let _ = DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+fn review_exact_pin_beats_filename() {
+    let mut w = WinInfo { pid: 10, hwnd: HWND::default(), exe:r"c:\b\tool.exe".into(), exe_raw:String::new(), aumid:None, aumid_raw:None, packaged:false };
+    let pins = [r"C:\A\tool.exe", r"C:\B\tool.exe"].map(apps::resolve_target);
+    assert_eq!(matching_pin(pins.iter(), &w), Some(1));
+    w.exe = r"c:\c\tool.exe".into();
+    assert_eq!(matching_pin(pins.iter(), &w), None);
+    w.exe.clear();
+    let first = running_key(&w);
+    w.pid += 1;
+    assert_ne!(first, running_key(&w));
+    w.exe = "resolved.exe".into();
+    assert_eq!(running_key(&w), "run:resolved.exe");
+}
+
+#[test]
+fn matching_pin_respects_distinct_explicit_app_ids() {
+    let w = WinInfo { pid: 10, hwnd: HWND::default(), exe: r"c:\browser\browser.exe".into(), exe_raw: String::new(), aumid: Some("app.b".into()), aumid_raw: None, packaged: false };
+    let shared = |id: &str| Target { exe: Some(w.exe.clone()), exe_name: Some("browser.exe".into()), aumid: Some(id.into()) };
+    assert_eq!(matching_pin([shared("app.a")].iter(), &w), None);
+    assert_eq!(matching_pin([shared("app.a"), shared("app.b")].iter(), &w), Some(1));
+    let no_id = Target { aumid: None, ..shared("app.a") };
+    assert_eq!(matching_pin([no_id].iter(), &w), Some(0));
+}
+
+#[test]
+#[ignore = "Requires a running elevated pinned window selected by HARBOR_TEST_WINDOW_PID"]
+fn pinned_elevated_window_switches_without_launching() {
+    let pid: u32 = std::env::var("HARBOR_TEST_WINDOW_PID").unwrap().parse().unwrap();
+    unsafe {
+        use windows::Win32::System::Com::*;
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let engine = crate::gfx::Engine::new().unwrap();
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, w!("STATIC"), w!(""),
+            WS_POPUP, -30000, -30000, 1, 1, None, None, None, None).unwrap();
+        let gfx = Gfx::new(&engine, hwnd).unwrap();
+        let mut d = Dock::new(hwnd, gfx, MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY));
+        d.refresh_windows(true);
+        let wins = WindowScanner::default().scan_now();
+        let target = wins.iter().find(|w| w.pid == pid).expect("No visible target").hwnd;
+        let i = d.items.iter().position(|it| it.pin_index.is_some() && it.windows == [target]).expect("Expected a matching pin");
+        assert!(apps::is_admin_window(target), "The selected window is not elevated");
+        d.items[i].launch.clear();
+        let wait = |condition: &dyn Fn() -> bool| {
+            for _ in 0..40 {
+                if condition() {return;}
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            panic!("Window state did not change");
+        };
+        if GetForegroundWindow() != target || IsIconic(target).as_bool() {
+            d.activate_or_launch(i);
+            wait(&|| GetForegroundWindow() == target && !IsIconic(target).as_bool());
+        }
+        d.activate_or_launch(i);
+        wait(&|| IsIconic(target).as_bool());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        d.refresh_windows(true);
+        assert_eq!(d.items[i].windows, [target]);
+        d.items[i].launch.clear();
+        d.activate_or_launch(i);
+        wait(&|| !IsIconic(target).as_bool() && GetForegroundWindow() == target);
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+#[ignore = "Needs interactive Windows composition"]
+fn review_pin_args_follow_edits() {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None,windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        let engine=crate::gfx::Engine::new().unwrap();
+        let hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOREDIRECTIONBITMAP,w!("STATIC"),w!(""),WS_POPUP,-30000,-30000,1,1,None,None,None,None).unwrap();
+        let gfx=Gfx::new(&engine,hwnd).unwrap();
+        let mut d=Dock::new(hwnd,gfx,MonitorFromPoint(POINT::default(),MONITOR_DEFAULTTOPRIMARY));
+        let mut cfg=d.cfg.clone();
+        cfg.pinned=vec![PinnedApp {path:std::env::current_exe().unwrap().to_string_lossy().into_owned(),args:"first".into(),..Default::default()}];
+        d.apply_config(&cfg,"a");
+        assert_eq!(d.items[0].args,"first");
+        cfg.pinned[0].args="second".into();
+        d.apply_config(&cfg,"b");
+        assert_eq!(d.items[0].args,"second");
+        cfg.pinned.push(cfg.pinned[0].clone());
+        cfg.pinned[1].args = "third".into();
+        d.apply_config(&cfg, "c");
+        cfg.pinned.swap(0, 1);
+        d.apply_config(&cfg, "d");
+        assert_eq!((&*d.items[0].args, &*d.items[1].args), ("third", "second"));
+
+        let dir = std::env::temp_dir().join(format!("hd-art-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("demo.exe");
+        let root = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        std::fs::copy(root.join("explorer.exe"), &file).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        cfg.pinned.truncate(1);
+        cfg.pinned[0].path = path.clone();
+        d.apply_config(&cfg, "e");
+        let ticket = d.icons.sources[&(path.clone(), false)].0.clone();
+        let wait = |previous| {
+            for _ in 0..150 {
+                let (revision, pixels) = ticket.read();
+                if revision != previous && pixels.is_some() { return revision; }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            panic!("No new artwork for the replaced executable after revision {previous}");
+        };
+        let first = wait(0);
+        d.refresh();
+        let sprite = d.items[0].sprite.clone();
+        let brush = sprite.Brush().unwrap();
+        std::fs::copy(root.join("System32/cmd.exe"), &file).unwrap();
+        wait(first);
+        d.refresh();
+        assert!(sprite == d.items[0].sprite);
+        assert!(sprite.Brush().unwrap() != brush);
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

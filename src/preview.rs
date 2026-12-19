@@ -21,11 +21,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 /// Popup timers.
-const TIMER_FADE: usize = 1;
+pub const WM_APP_PREVIEW_FRAME: u32 = WM_APP + 2;
 const TIMER_HIDE: usize = 2;
 const TIMER_REGION: usize = 3;
 /// Shown see-through a frame ago: it starts growing (see `Stage::start` in morph.rs for why).
 const TIMER_POP: usize = 4;
+pub const TIMER_RESUME_FADE: usize = 5;
 
 /// Motion (ms), close to WinUI's: flyouts open in ~250 ms with a strong ease-out.
 fn open_ms() -> u32 {
@@ -45,6 +46,30 @@ fn glide_ms() -> u32 {
 }
 fn fade_ms() -> u32 {
     crate::motion::ms(140, crate::motion::Kind::Preview)
+}
+
+fn picture_fade(elapsed_ms: f32, delay_ms: f32, duration_ms: f32) -> f32 {
+    let k = ((elapsed_ms - delay_ms) / duration_ms.max(1.0)).clamp(0.0, 1.0);
+    1.0 - (1.0 - k).powi(3)
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::picture_fade;
+
+    #[test]
+    fn picture_fade_uses_elapsed_time_at_each_refresh_rate() {
+        let expected = picture_fade(100.0, 20.0, 140.0);
+        for hz in [60, 90, 120, 144, 165, 240] {
+            let frame = (0.1 * hz as f32).round() as u32;
+            let elapsed = frame as f32 * 1000.0 / hz as f32;
+            // Some rates cannot sample exactly at 100 ms; allow half a frame.
+            let tolerance = 3.0 * (500.0 / hz as f32) / 140.0;
+            assert!((picture_fade(elapsed, 20.0, 140.0) - expected).abs() <= tolerance);
+            assert_eq!(picture_fade(0.0, 20.0, 140.0), 0.0);
+            assert_eq!(picture_fade(160.0, 20.0, 140.0), 1.0);
+        }
+    }
 }
 
 struct Tile {
@@ -91,6 +116,7 @@ pub struct Preview {
     /// Pictures fade in from this moment (after a delay while the panel moves).
     fade_from: Option<Instant>,
     fade_delay_ms: u32,
+    frames: crate::frames::FrameClock,
     ease: CubicBezierEasingFunction,
     glide: ImplicitAnimationCollection,
     /// Still growing until then: clicks wait (what's drawn isn't where it will be).
@@ -193,6 +219,7 @@ impl Preview {
                 tracking: false,
                 fade_from: None,
                 fade_delay_ms: 0,
+                frames: crate::frames::FrameClock::new(),
                 ease,
                 glide,
                 growing_until: None,
@@ -409,7 +436,13 @@ impl Preview {
     /// Popup timers (sent to the popup window).
     pub fn on_timer(&mut self, id: usize) {
         match id {
-            TIMER_FADE => self.step_pictures(),
+            TIMER_RESUME_FADE => {
+                unsafe { let _ = KillTimer(self.hwnd, id); }
+                if self.fade_from.is_some() {
+                    self.frames.stop();
+                    self.frames.start(self.hwnd, WM_APP_PREVIEW_FRAME);
+                }
+            }
             TIMER_POP => {
                 unsafe {
                     let _ = KillTimer(self.hwnd, TIMER_POP);
@@ -458,28 +491,20 @@ impl Preview {
         self.fade_from = Some(Instant::now());
         self.fade_delay_ms = delay_ms;
         self.place_pictures(0);
-        unsafe {
-            SetTimer(self.hwnd, TIMER_FADE, 15, None);
-        }
+        self.frames.start(self.hwnd, WM_APP_PREVIEW_FRAME);
     }
 
-    fn step_pictures(&mut self) {
+    pub fn on_frame(&mut self, generation: usize) {
+        if !self.frames.arrived(self.hwnd, WM_APP_PREVIEW_FRAME, generation) { return; }
         let Some(t0) = self.fade_from else {
-            unsafe {
-                let _ = KillTimer(self.hwnd, TIMER_FADE);
-            }
+            self.frames.stop();
             return;
         };
-        let t = t0.elapsed().as_millis() as f32 - self.fade_delay_ms as f32;
-        let k = (t / fade_ms() as f32).clamp(0.0, 1.0);
-        // Ease out.
-        let k = 1.0 - (1.0 - k).powi(3);
+        let k = picture_fade(t0.elapsed().as_secs_f32() * 1000.0, self.fade_delay_ms as f32, fade_ms() as f32);
         self.place_pictures((k * 255.0).round() as u8);
         if k >= 1.0 {
             self.fade_from = None;
-            unsafe {
-                let _ = KillTimer(self.hwnd, TIMER_FADE);
-            }
+            self.frames.stop();
         }
     }
 
@@ -522,10 +547,9 @@ impl Preview {
     }
 
     fn clear_thumbs(&mut self) {
+        unsafe { let _ = KillTimer(self.hwnd, TIMER_RESUME_FADE); }
         self.fade_from = None;
-        unsafe {
-            let _ = KillTimer(self.hwnd, TIMER_FADE);
-        }
+        self.frames.stop();
         for t in self.tiles.drain(..) {
             if let Some(id) = t.thumb {
                 let _ = unsafe { DwmUnregisterThumbnail(id) };

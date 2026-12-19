@@ -112,6 +112,7 @@ struct Setup {
     enter: f32,
     forward: bool,
     hover: Option<Target>,
+    focus: Option<Target>,
     pressed: Option<Target>,
     /// Where each clickable thing was drawn (filled in while painting).
     hits: RefCell<Vec<(D2D_RECT_F, Target)>>,
@@ -253,6 +254,7 @@ fn create(engine: &Rc<Engine>) -> Option<Setup> {
             enter: 1.0,
             forward: true,
             hover: None,
+            focus: None,
             pressed: None,
             hits: RefCell::new(Vec::new()),
             knobs: Vec::new(),
@@ -389,6 +391,7 @@ impl Setup {
     }
 
     fn on_down(&mut self, x: f32, y: f32) {
+        self.focus = None;
         self.pressed = self.hit(x, y);
         self.paint_now();
     }
@@ -432,6 +435,25 @@ impl Setup {
     }
 
     fn on_key(&mut self, vk: u16) -> bool {
+        if vk == VK_TAB.0 {
+            let reverse = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+            let mut targets: Vec<_> = self.hits.borrow().iter().map(|(_, t)| *t)
+                .filter(|t| !matches!(t, Target::Dot(_))).collect();
+            if reverse { targets.reverse(); }
+            self.focus = targets.iter().cycle().take(targets.len() + 1)
+                .skip_while(|t| Some(**t) != self.focus).nth(1).copied()
+                .or_else(|| targets.first().copied());
+            self.paint_now();
+            return false;
+        }
+        if matches!(VIRTUAL_KEY(vk), VK_SPACE | VK_RETURN) && let Some(target) = self.focus {
+            let area = self.hits.borrow().iter().find(|(_, t)| *t == target).map(|(r, _)| *r);
+            if let Some(r) = area {
+                self.pressed = Some(target);
+                return self.on_up((r.left + r.right) / 2., (r.top + r.bottom) / 2.);
+            }
+            return false;
+        }
         if vk == VK_RETURN.0 || vk == VK_RIGHT.0 {
             if self.page + 1 < PAGES {
                 self.go(self.page + 1);
@@ -447,7 +469,9 @@ impl Setup {
     fn go(&mut self, page: usize) {
         self.forward = page > self.page;
         self.page = page;
-        self.enter = 0.0;
+        self.enter = if self.cfg.animation.reduce_motion { 1.0 } else { 0.0 };
+        self.focus = None;
+        self.pressed = None;
         self.hover = None;
         self.start_anim();
     }
@@ -459,9 +483,9 @@ impl Setup {
     /// One animation frame: the page slides in, knobs slide.
     fn tick(&mut self) {
         let now = Instant::now();
-        let dt = self.anim_last.map_or(1000.0 / 240.0, |t| now.duration_since(t).as_secs_f32() * 1000.0).min(50.0);
+        let dt = self.anim_last.map_or(1000.0 / 240.0, |t| now.duration_since(t).as_secs_f32() * 1000.0);
         self.anim_last = Some(now);
-        let k = 1.0 - (1.0f32 - 0.22).powf(dt / 15.625);
+        let k = if self.cfg.animation.reduce_motion { 1.0 } else { 1.0 - (1.0f32 - 0.22).powf(dt / 15.625) };
         let mut busy = false;
         let mut ease = |v: &mut f32, target: f32, snap: f32| {
             let d = target - *v;
@@ -680,6 +704,10 @@ impl Setup {
                     let back = rect(next.left - 8.0 * s - 110.0 * s, next.top, next.left - 8.0 * s, next.bottom);
                     p.button(back, "Back", self.hover == Some(Target::Back), self.pressed == Some(Target::Back), false)?;
                     hits.push((back, Target::Back));
+                }
+                if let Some((area, _)) = hits.iter().find(|(_, t)| Some(*t) == self.focus) {
+                    let r = rect(area.left-3.*s, area.top-3.*s, area.right+3.*s, area.bottom+3.*s);
+                    p.stroke_rr(r, 8.*s, pal.accent, 1., 2.*s)?;
                 }
                 Ok(())
             })();
@@ -934,6 +962,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_KEYDOWN => {
+                if lp.0 & (1 << 30) != 0 && matches!(VIRTUAL_KEY(wp.0 as u16), VK_RETURN | VK_SPACE) {
+                    return LRESULT(0);
+                }
                 if wp.0 as u16 == VK_ESCAPE.0 {
                     finish(hwnd);
                 } else if with(|s| s.on_key(wp.0 as u16)) == Some(true) {
@@ -1007,6 +1038,10 @@ fn hidden_setup() {
             w.page = page;
             w.paint().unwrap();
             assert!(w.hits.borrow().iter().any(|(_, t)| *t == Target::Next));
+            w.focus = None;
+            assert!(!w.on_key(VK_TAB.0));
+            assert!(w.focus.is_some());
+            w.paint().unwrap();
             if page == 3 { assert_eq!(w.hits.borrow().iter().filter(|(_,t)| matches!(t, Target::Position(_))).count(), 3); }
         }
         let _ = DestroyWindow(w.hwnd);

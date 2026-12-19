@@ -4,6 +4,7 @@
 //! engine as the dock. Every change is saved to config.json at once and the dock applies it live.
 
 use crate::config::Config;
+mod library;
 use crate::gfx::{Engine, Gfx, v2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -39,7 +40,7 @@ const ENTER_STAGGER_MS: f32 = 24.0;
 /// How long a setting found by search stays lit (it fades over the second half).
 const FLASH_MS: f32 = 1600.0;
 
-const PAGES: [(&str, &str); 8] = [
+const PAGES: [(&str, &str); 9] = [
     ("\u{E771}", "Appearance"),
     ("\u{E713}", "Behaviour"),
     ("\u{E945}", "Animations"),
@@ -47,6 +48,7 @@ const PAGES: [(&str, &str); 8] = [
     ("\u{E9E9}", "Quick Settings"),
     ("\u{ECA5}", "Widgets"),
     ("\u{E721}", "Search"),
+    ("\u{E8B7}", "Profiles"),
     ("\u{E946}", "About"),
 ];
 
@@ -424,6 +426,7 @@ struct Navigation {
 
 #[derive(Default)]
 struct SettingsInput {
+    focus: Option<(usize, &'static str)>,
     hover: Option<Hit>,
     pressed: Option<Hit>,
     dragging: Option<usize>,
@@ -1210,7 +1213,7 @@ impl Settings {
         }
         sections.extend(page.sections);
         // Every page of settings ends with a way back to how they started.
-        if self.navigation.page < PAGES.len() - 1 {
+        if self.navigation.page < 7 {
             sections.push(Section {
                 header: None,
                 rows: vec![row("reset", "\u{E777}", "Reset this page", "Put the settings on this page back to how they started", Kind::Button("Reset"))],
@@ -1369,7 +1372,7 @@ impl Settings {
 
     fn nav_rect(&self, i: usize) -> D2D_RECT_F {
         let s = self.s;
-        let stride = ((self.h / s - 190.0) / (PAGES.len() - 1) as f32).clamp(39.0, 46.0);
+        let stride = ((self.h / s - 190.0) / (PAGES.len() - 1) as f32).clamp(34.0, 46.0);
         let mut top = (130.0 + i as f32 * stride) * s;
         if i == PAGES.len() - 1 { top = top.max(self.h - 58.0 * s); }
         rect(14.0 * s, top, (NAV_W - 14.0) * s, top + 42.0_f32.min(stride-1.) * s)
@@ -1683,6 +1686,7 @@ impl Settings {
     /// Shows page `page`, or its card `sub`'s own page, coming in from `slide` (see
     /// [`Settings::slide`]). Back from a card's page, the page is scrolled where it was.
     fn go(&mut self, page: usize, sub: Option<usize>, slide: f32) {
+        self.input.focus = None;
         self.commit_text();
         // A slider or the scroll bar held: let go of it first (its row is about to go).
         if self.input.dragging.take().is_some() || self.input.bar_drag.take().is_some() {
@@ -1859,6 +1863,7 @@ impl Settings {
 
     /// A click in the search box: type there, the caret at the end.
     fn click_search(&mut self, x: f32) {
+        self.input.focus = None;
         if !matches!(self.input.editing, Some(("search", _))) {
             self.commit_text();
             let mut t = crate::textedit::TextEdit::new(&self.navigation.query);
@@ -1959,9 +1964,83 @@ impl Settings {
         true
     }
 
-    /// A key (WM_KEYDOWN) while a text box has the caret: arrows, Home, End, Delete.
+    fn focus_next(&mut self, reverse: bool) {
+        self.commit_text();
+        self.layout();
+        let mut rows: Vec<_> = self.rows.placed.iter().enumerate()
+            .filter(|(_, p)| p.row.enabled && !matches!(p.row.kind, Kind::Note))
+            .map(|(i,p)| (i,p.row.key)).collect();
+        if reverse { rows.reverse(); }
+        let next = self.input.focus.and_then(|f| rows.iter().position(|p| *p == f)).map_or(0, |i| i+1);
+        self.input.focus = rows.get(next).or_else(||rows.first()).copied();
+        if let Some((i,_)) = self.input.focus {
+            let r = self.rows.placed[i].card;
+            let top = if self.rows.tabs.is_empty() { 32. } else { 120. };
+            let y = self.navigation.scroll.max(r.bottom + 15.*self.s - self.h)
+                .min(r.top - top*self.s).clamp(0.,self.navigation.max_scroll);
+            self.navigation.scroll = y;
+            self.navigation.scroll_to = y;
+        }
+        self.draw();
+    }
+
+    fn keyboard_activate(&mut self) -> Option<Action> {
+        let (i, key) = self.input.focus?;
+        let p = self.rows.placed.get(i)?;
+        if !p.row.enabled || p.row.key != key { return None; }
+        match p.row.kind {
+            Kind::Text(_) => {
+                self.click_text(i, p.ctl.right);
+                self.draw();
+                None
+            }
+            Kind::Open{..} | Kind::Jump{..} => self.activate(Some(Hit::Open(i))),
+            _ => self.activate(Some(Hit::Row(i))),
+        }
+    }
+
     fn on_key(&mut self, vk: u16) -> bool {
         let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+        if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+            match VIRTUAL_KEY(vk) {
+                VK_F => {
+                    self.click_search(self.search_rect().right);
+                    if let Some((_, t)) = &mut self.input.editing { t.select_all(); }
+                    self.draw();
+                    return true;
+                }
+                VK_NEXT | VK_PRIOR => {
+                    let delta = if vk == VK_NEXT.0 { 1 } else { PAGES.len() - 1 };
+                    self.commit_text();
+                    self.go((self.navigation.page + delta) % PAGES.len(), None, 0.);
+                    self.draw();
+                    return true;
+                }
+                VK_TAB if !self.rows.tabs.is_empty() => {
+                    let tabs = &self.rows.tabs;
+                    let i = tabs.iter().position(|(n,_,_)| Some(*n)==self.navigation.sub).unwrap_or(0);
+                    let next = (i + if extend {tabs.len()-1} else {1}) % tabs.len();
+                    self.go(self.navigation.page, Some(tabs[next].0), 0.);
+                    self.draw();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if vk == VK_TAB.0 {
+            self.focus_next(extend);
+            return true;
+        }
+        if self.input.editing.is_none() && matches!(VIRTUAL_KEY(vk), VK_LEFT | VK_RIGHT)
+            && let Some((i, key)) = self.input.focus
+            && let Some(p) = self.rows.placed.get(i).filter(|p| p.row.key == key && p.row.enabled)
+            && let Kind::Slider {min, max, step, ..} = p.row.kind {
+            let delta = if vk == VK_LEFT.0 { -step } else { step };
+            self.set_num(key, (self.get_num(key)+delta).clamp(min,max));
+            self.save(false);
+            self.draw();
+            return true;
+        }
         let Some((key, t)) = self.input.editing.as_mut() else { return false };
         let searching = *key == "search";
         match VIRTUAL_KEY(vk) {
@@ -1985,6 +2064,7 @@ impl Settings {
     }
 
     fn on_down(&mut self, x: f32, y: f32) {
+        self.input.focus = None;
         // The scroll bar: grab it where it was pressed, or (on the track) jump there.
         if y >= 28.0 * self.s && self.on_bar_strip(x) {
             if let Some((top, bar, _)) = self.bar() {
@@ -2036,8 +2116,12 @@ impl Settings {
             self.draw();
             return None;
         }
+        self.activate(pressed.filter(|v| Some(*v) == self.hit(x, y)))
+    }
+
+    fn activate(&mut self, pressed: Option<Hit>) -> Option<Action> {
         let mut action = None;
-        if pressed.is_some() && pressed == self.hit(x, y) {
+        if pressed.is_some() {
             match pressed {
                 Some(Hit::Caption(index)) => unsafe {
                     let command = match index {
@@ -2136,9 +2220,9 @@ impl Settings {
         // Eases by time, not frames, so it feels the same at any refresh rate: each 1/64 s
         // closes 28% of the gap.
         let now = Instant::now();
-        let dt = self.motion.anim_last.map_or(1000.0 / 240.0, |t| now.duration_since(t).as_secs_f32() * 1000.0).min(50.0);
+        let dt = self.motion.anim_last.map_or(1000.0 / 240.0, |t| now.duration_since(t).as_secs_f32() * 1000.0);
         self.motion.anim_last = Some(now);
-        let k = 1.0 - (1.0f32 - 0.28).powf(dt / 15.625);
+        let k = if self.document.cfg.animation.reduce_motion { 1.0 } else { 1.0 - (1.0f32 - 0.28).powf(dt / 15.625) };
         let mut busy = false;
         let mut ease = |v: &mut f32, target: f32, snap: f32| {
             let d = target - *v;
@@ -2333,7 +2417,7 @@ impl Settings {
                         }
                     }
                     let value = self.query_now();
-                    let (shown, colour) = if value.is_empty() && typing.is_none() { ("Find a setting".to_string(), pal.text2) } else { (value, pal.text) };
+                    let (shown, colour) = if value.is_empty() && typing.is_none() { ("Find  ·  Ctrl+F".to_string(), pal.text2) } else { (value, pal.text) };
                     fmt.SetTextAlignment(lead)?;
                     fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -2457,6 +2541,9 @@ impl Settings {
                         fill_rr(card, 4.0 * s, pal.subtle, g * 0.7 * ea)?;
                     }
                     if link { stroke_rr(card, 7.0 * s, pal.card_stroke, ea)?; }
+                    if self.input.focus == Some((i,p.row.key)) && p.row.enabled {
+                        stroke_rr(card, 6.0*s, pal.accent, ea)?;
+                    }
                     // Just found by search: lit up in the accent colour, then fading.
                     if let Some(lit) = self.navigation.flash.filter(|f| f.0 == p.row.key).map(|f| 1.0 - ((f.1.elapsed().as_secs_f32() * 1000.0 - FLASH_MS / 2.0) / (FLASH_MS / 2.0)).clamp(0.0, 1.0)) {
                         fill_rr(card, 4.0 * s, pal.accent, 0.14 * lit * ea)?;
@@ -2674,6 +2761,8 @@ fn run(hwnd: HWND, action: Action) {
             if let Some(cfg)=with(|s|{s.commit_text(); s.document.cfg.search.clone()}) {crate::search::addons::create(hwnd,&cfg);}
         }
         Action::Button("open_file") => crate::apps::launch(&crate::apps::system_program("notepad.exe"), &format!("\"{}\"", crate::config::config_path().display())),
+        Action::Button(key @ ("save_profile" | "load_profile" | "preset_compact" | "preset_focus" |
+            "preset_side" | "back_up" | "recover_backup" | "export_settings" | "import_settings")) => library::run(hwnd, key),
         Action::Button("setup") => crate::open_setup(),
         Action::Button("check_update") => crate::update::check_now(),
         Action::Button("codex_usage_setup") => crate::widgets::usage::open_setup(crate::widgets::WidgetId::CodexUsage),
@@ -2815,6 +2904,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_CHAR => {
+                if matches!(wp.0, 13 | 32) && with(|s| s.input.editing.is_none() && s.input.focus.is_some()) == Some(true) {
+                    if lp.0 & (1 << 30) == 0 && let Some(Some(action)) = with(Settings::keyboard_activate) {
+                        run(hwnd, action);
+                    }
+                    return LRESULT(0);
+                }
                 if with(|s| s.on_char(wp.0 as u32)) == Some(true) {
                     return LRESULT(0);
                 }
@@ -2925,6 +3020,8 @@ mod tests {
 
     /// Every setting the window had before the pages were split into cards.
     const ALL_KEYS: &[&str] = &[
+        "save_profile", "load_profile", "preset_compact", "preset_focus", "preset_side",
+        "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
         "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
@@ -3058,6 +3155,15 @@ fn hidden_behaviour_tabs() {
             page.navigation.sub = None;
         }
         page.navigation.page = 7;
+        page.layout();
+        assert!(page.rows.placed.iter().any(|p|p.row.key=="save_profile"));
+        assert!(page.rows.placed.iter().any(|p|p.row.key=="import_settings"));
+        page.focus_next(false);
+        assert!(matches!(page.keyboard_activate(), Some(Action::Button("save_profile"))));
+        page.focus_next(true);
+        assert!(matches!(page.keyboard_activate(), Some(Action::Button("import_settings"))));
+        for i in 1..PAGES.len() {assert!(page.nav_rect(i-1).bottom <= page.nav_rect(i).top);}
+        page.navigation.page = 8;
         page.layout();
         let row = page.rows.placed.iter().find(|p|p.row.key=="diagnostics_record").unwrap();
         let expected = if crate::diagnostics::delivery_available() {

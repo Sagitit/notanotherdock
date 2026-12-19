@@ -176,6 +176,14 @@ fn scoped_sql(q: &str, names: bool, contents: bool, limit: u32, roots: Option<&[
 }
 
 mod actions;
+pub(crate) fn desktop_target(target: &str) -> Option<String> {
+    actions::path(&Item::new("", target, "App", ""))
+}
+pub(crate) fn desktop_catalog() -> Option<std::collections::HashSet<String>> {
+    let ids: std::collections::HashSet<_> = providers::apps().ok()?.into_iter()
+        .filter(|i| i.kind == "App").map(|i| i.target.to_lowercase()).collect();
+    (!ids.is_empty()).then_some(ids)
+}
 pub(crate) mod learning;
 pub(crate) mod addons;
 mod providers;

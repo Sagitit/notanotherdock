@@ -245,33 +245,36 @@ fn noted() -> bool {
     note_path().is_some_and(|p| p.exists())
 }
 
-fn set_note(on: bool) {
-    let Some(p) = note_path() else { return };
-    if on {
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&p, "");
-    } else {
-        let _ = std::fs::remove_file(&p);
+fn clear_note() {
+    if let Some(p) = note_path() { let _ = std::fs::remove_file(p); }
+}
+
+fn claim_autohide(already: bool, marker: Option<&std::path::Path>, enable: impl FnOnce() -> bool) -> Option<bool> {
+    if already { return Some(marker.is_some_and(|p| p.is_file())); }
+    let path = marker?;
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    crate::config::write_atomic(path, "1", true).ok()?;
+    if enable() { Some(true) } else {
+        let _ = std::fs::remove_file(path);
+        None
     }
+}
+
+#[test]
+fn marker_required_before_changing_autohide() {
+    assert_eq!(claim_autohide(false, None, || panic!()), None);
+    assert_eq!(claim_autohide(true, None, || panic!()), Some(false));
+    let p = std::env::temp_dir().join(format!("hd-marker-{}",std::process::id()));
+    assert_eq!(claim_autohide(false, Some(&p), || { assert!(p.is_file()); false }), None);
+    assert!(!p.exists());
 }
 
 /// Hide or show the taskbar to match the setting. Safe to call repeatedly.
 pub fn apply(hide: bool) {
     if hide {
-        if autohide_state() & ABS_AUTOHIDE == 0 {
-            if !set_autohide(true) {
-                return;
-            }
-            WE_SET_AUTOHIDE.store(true, Ordering::Relaxed);
-            set_note(true);
-        } else if noted() {
-            // Already on, from a copy of ours that ended without switching it back off. (Without
-            // the note it may be the user's own setting: leave it alone.)
-            WE_SET_AUTOHIDE.store(true, Ordering::Relaxed);
-            set_note(true);
-        }
+        let Some(owned) = claim_autohide(autohide_state() & ABS_AUTOHIDE != 0,
+             note_path().as_deref(), || set_autohide(true) || autohide_state() & ABS_AUTOHIDE != 0) else { return };
+        WE_SET_AUTOHIDE.store(owned, Ordering::Relaxed);
         HIDDEN.store(true, Ordering::Relaxed);
         rehide();
     } else if HIDDEN.swap(false, Ordering::Relaxed) {
@@ -283,7 +286,7 @@ pub fn apply(hide: bool) {
         if WE_SET_AUTOHIDE.swap(false, Ordering::Relaxed) || noted() {
             // The note stays until it really is off.
             if set_autohide(false) {
-                set_note(false);
+                clear_note();
             }
         }
     }
@@ -301,7 +304,7 @@ pub fn ensure_visible() {
     }
     // And auto-hide, if it was ours.
     if noted() && set_autohide(false) {
-        set_note(false);
+                clear_note();
     }
 }
 

@@ -182,7 +182,7 @@ struct Lamp {
     /// their first moments back, so new pictures of them are only used once they look like this
     /// again, and the effect's last frame stays over them until then (see `TIMER_DONE`).
     maxed_look: Option<Arc<snapshot::Snap>>,
-    /// The window coming back maximized has drawn itself as it should look.
+    /// A compatible fresh frame has been installed for the handoff.
     settled: Cell<bool>,
     /// Since when the effect's end has been waiting for that.
     settle_wait: Cell<Option<Instant>>,
@@ -190,23 +190,81 @@ struct Lamp {
 
 /// How long the effect's last frame may wait over a window coming back maximized for it to
 /// draw itself at its full size.
-const SETTLE_MAX_MS: u128 = 600;
+// A scaled preview is useful while moving, but should never obscure a ready window
+// for another half second. Give a late redraw one capture interval at most.
+const SETTLE_MAX_MS: u128 = 120;
+const UPSCALED_WAIT_MS: u128 = 55;
 
-/// Roughly the same picture: the same size, and on a grid of points, little difference in
-/// brightness on average. (A window drawn at its un-maximized size is far off.)
-fn looks_like(a: &snapshot::Snap, b: &snapshot::Snap) -> bool {
-    if a.w != b.w || a.h != b.h || a.w < 8 || a.h < 8 {
-        return false;
+#[test]
+#[ignore = "Needs Windows composition"]
+fn hidden_restore_upgrades_final_sprite() {
+    unsafe {
+        use windows::Win32::System::Com::*;
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let engine = Engine::new().unwrap();
+        let _ = RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(crate::lamp_wndproc),
+            hInstance: HINSTANCE(GetModuleHandleW(None).unwrap().0),
+            lpszClassName: w!("HarborDockLamp"),
+            ..Default::default()
+        });
+        let lamp = Lamp::new(&engine).unwrap();
+        let win = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let small = lamp.gfx.image_surface(&vec![255;960*540*4], 960, 540).unwrap();
+        let sprite = lamp.framed_picture(&small, 0., 0., 1920., 1080.).unwrap();
+        let old = sprite.Brush().unwrap();
+        *lamp.sharp.borrow_mut() = Some(sprite.clone());
+        let snap = snapshot::Snap {
+            w:1920, h:1080, pixels:vec![255;1920*1080*4], taken:Instant::now(),
+            inset:(0,0,0,0), dark:false, no_border:false,
+        };
+        lamp.replace_final_image(&snap,win).unwrap();
+        assert!(old != sprite.Brush().unwrap());
+        let brush: CompositionSurfaceBrush = sprite.Brush().unwrap().cast().unwrap();
+        let surface: CompositionDrawingSurface = brush.Surface().unwrap().cast().unwrap();
+        assert_eq!(surface.Size().unwrap().Width, 1920.);
+        assert_eq!(small.Size().unwrap().Width, 960.);
+        assert!(!IsWindowVisible(lamp.hwnd).as_bool());
+        let _ = DestroyWindow(lamp.hwnd);
     }
-    let (w, h) = (a.w as usize, a.h as usize);
+}
+
+fn same_shape(w: u32, h: u32, other: &snapshot::Snap) -> bool {
+    if w.min(h).min(other.w).min(other.h) < 8 { return false; }
+    let a = w as u64 * other.h as u64;
+    let b = h as u64 * other.w as u64;
+    a.abs_diff(b) <= a.max(b) / 100
+}
+
+#[test]
+fn restore_accepts_a_sharper_capture_of_the_same_window() {
+    let frame = |w:u32,h:u32,shade:u8| snapshot::Snap {
+        w,h,pixels:vec![shade; (w*h*4) as usize],taken:Instant::now(),
+        inset:(0,0,0,0),dark:false,no_border:false,
+    };
+    let preview = frame(960,540,180);
+    assert!(looks_like(&preview,&frame(1920,1080,180)));
+    assert!(looks_like(&preview,&frame(1920,1079,180)));
+    assert!(!looks_like(&preview,&frame(1920,1080,0)));
+    assert!(!looks_like(&preview,&frame(1280,1024,180)));
+}
+
+/// Compare corresponding points even if the cached frame is a thumbnail.
+fn looks_like(a: &snapshot::Snap, b: &snapshot::Snap) -> bool {
+    if !same_shape(a.w, a.h, b) { return false; }
     let (cols, rows) = (64, 36);
     let mut sum = 0.0f32;
     for gy in 0..rows {
         for gx in 0..cols {
-            let (x, y) = ((gx * 2 + 1) * w / (cols * 2), (gy * 2 + 1) * h / (rows * 2));
-            let i = (y * w + x) * 4;
-            let luma = |p: &[u8]| 0.11 * p[i] as f32 + 0.59 * p[i + 1] as f32 + 0.3 * p[i + 2] as f32;
-            sum += (luma(&a.pixels) - luma(&b.pixels)).abs();
+            let luma = |frame: &snapshot::Snap| {
+                let (w, h) = (frame.w as usize, frame.h as usize);
+                let x = (gx * 2 + 1) * w / (cols * 2);
+                let y = (gy * 2 + 1) * h / (rows * 2);
+                let i = (y * w + x) * 4;
+                let p = &frame.pixels;
+                0.11 * p[i] as f32 + 0.59 * p[i+1] as f32 + 0.3 * p[i+2] as f32
+            };
+            sum += (luma(a) - luma(b)).abs();
         }
     }
     sum / ((cols * rows) as f32) < 10.0
@@ -863,23 +921,11 @@ pub fn on_timer(hwnd: HWND, id: usize) {
         let again = LAMP.with(|l| {
             let l = l.try_borrow().ok()?;
             let lamp = l.as_ref()?;
-            let (target, picture, w, h, win, since) = lamp.live.as_ref()?;
+            let (target, _, _, _, _, since) = lamp.live.as_ref()?;
             let since = (*since)?;
-            // The window as it is now, drawn over the picture the strips (and the last sharp
-            // frame) show. A picture of another size (the window changed size) can't go there.
-            // A window coming back maximized that still draws itself at its old size: keep the
-            // picture from when it went until it looks like that again.
-            if let Some(snap) = snapshot::get(*target).filter(|s| s.taken >= since && s.w == *w && s.h == *h) {
-                let usable = match &lamp.maxed_look {
-                    Some(look) => lamp.settled.get() || looks_like(look, &snap),
-                    None => true,
-                };
-                if usable {
-                    lamp.settled.set(true);
-                    let _ = lamp.gfx.draw_pixels(picture, &lamp.shaped(&snap, *win), *w, *h);
-                }
-            }
-            let again = since.elapsed().as_millis() < FRESH_FOR_MS || (lamp.maxed_look.is_some() && !lamp.settled.get());
+            lamp.refresh_restore(since);
+            if lamp.settled.get() { return Some(false); }
+            let again = since.elapsed().as_millis() < FRESH_FOR_MS || lamp.maxed_look.is_some();
             if again {
                 crate::request_window_snapshot(*target);
             }
@@ -905,30 +951,20 @@ pub fn on_timer(hwnd: HWND, id: usize) {
             let wait = LAMP.with(|l| {
                 let l = l.try_borrow().ok()?;
                 let lamp = l.as_ref()?;
-                let look = lamp.maxed_look.as_ref()?;
-                if lamp.settled.get() {
-                    return None;
-                }
+                if lamp.settled.get() { return None; }
                 let started = lamp.settle_wait.get().unwrap_or_else(Instant::now);
                 lamp.settle_wait.set(Some(started));
-                if started.elapsed().as_millis() >= SETTLE_MAX_MS {
-                    log(&format!("restore: window not drawn at its full size after {:?}, handing over anyway", started.elapsed()));
-                    return None;
-                }
-                let (target, picture, w, h, win, since) = lamp.live.as_ref()?;
-                let since = (*since).unwrap_or(started);
-                if let Some(snap) = snapshot::get(*target).filter(|s| s.taken >= since && s.w == *w && s.h == *h && looks_like(look, s)) {
-                    lamp.settled.set(true);
-                    let _ = lamp.gfx.draw_pixels(picture, &lamp.shaped(&snap, *win), *w, *h);
-                    log(&format!("restore: window drawn at its full size after waiting {:?}", started.elapsed()));
-                    return None;
-                }
-                crate::request_window_snapshot(*target);
+                let (target, _, _, _, _, since) = lamp.live.as_ref()?;
+                lamp.refresh_restore(since.unwrap_or(started));
+                lamp.maxed_look.as_ref()?;
+                let limit = if lamp.upscaled() { UPSCALED_WAIT_MS } else { SETTLE_MAX_MS };
+                if lamp.settled.get() || started.elapsed().as_millis() >= limit { return None; }
+                if started.elapsed().as_millis() < 5 { crate::request_window_snapshot(*target); }
                 Some(())
             });
             if wait.is_some() {
                 unsafe {
-                    SetTimer(hwnd, TIMER_DONE, 40, None);
+                    SetTimer(hwnd, TIMER_DONE, 15, None);
                 }
                 return;
             }
@@ -950,7 +986,7 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 if let Ok(fade) = lamp.gfx.compositor.CreateScalarKeyFrameAnimation() {
                     let _ = fade.InsertKeyFrame(0.0, 1.0);
                     let _ = fade.InsertKeyFrame(1.0, 0.0);
-                    let _ = fade.SetDuration(ms(handoff_ms()));
+                    let _ = fade.SetDuration(ms(if lamp.upscaled() { handoff_ms().min(40) } else { handoff_ms() }));
                     let _ = lamp.gfx.root.StartAnimation(&HSTRING::from("Opacity"), &fade);
                 }
             });
@@ -1263,6 +1299,37 @@ impl Lamp {
         }
         self.early = self.pending.take();
         true
+    }
+
+    fn upscaled(&self) -> bool {
+        self.live.as_ref().is_some_and(|(_, _, w, h, win, _)| {
+            win.right - win.left > *w as i32 + 2 || win.bottom - win.top > *h as i32 + 2
+        })
+    }
+
+    fn refresh_restore(&self, since: Instant) {
+        let Some((target, picture, w, h, win, _)) = &self.live else { return };
+        if self.settled.get() { return; }
+        let Some(snap) = snapshot::get(*target).filter(|s| s.taken >= since) else { return };
+        if snap.w < *w || snap.h < *h || !same_shape(*w, *h, &snap) { return; }
+        if self.maxed_look.as_ref().is_some_and(|old| !looks_like(old, &snap)) { return; }
+        let updated = if (snap.w, snap.h) == (*w, *h) {
+            self.gfx.draw_pixels(picture, &self.shaped(&snap, *win), *w, *h)
+        } else {
+            // The moving strips use source-pixel coordinates. Only replace the final
+            // sprite's brush, so a sharper image cannot shift the strip geometry.
+            self.replace_final_image(&snap, *win)
+        };
+        self.settled.set(updated.is_ok());
+    }
+
+    fn replace_final_image(&self, snap: &snapshot::Snap, win: RECT) -> Result<()> {
+        let sharp = self.sharp.borrow();
+        let sprite = sharp.as_ref().ok_or_else(|| Error::from(E_FAIL))?;
+        let surface = self.picture(snap, win)?;
+        let brush = self.gfx.compositor.CreateSurfaceBrushWithSurface(&surface)?;
+        brush.SetStretch(CompositionStretch::Fill)?;
+        sprite.SetBrush(&brush)
     }
 
     /// A restore's end: its last frame, exactly over the window and pixel for pixel, is what the

@@ -437,33 +437,104 @@ pub fn switch_at_start() -> bool {
     false
 }
 
-/// "HarborDock.exe --update", run by `switch_now`: this downloaded copy replaces the installed one
-/// without asking, and starts it.
-pub fn run_update(me: &Path, target: &Path) {
-    let release = show(version());
-    crate::health::log(&format!("update: putting version {release} in"));
-    match crate::install::install_quietly(me, target) {
-        Ok(()) => {
-            if let Some(f) = applied_file() {
-                let _ = std::fs::write(f, &release);
+pub const WM_APP_READY: u32 = WM_APP + 117;
+
+#[derive(Debug, PartialEq)]
+enum Relaunch { Ready, Exited, Unconfirmed }
+
+fn launch_and_wait(target: &Path) -> Relaunch {
+    let Ok(mut child) = std::process::Command::new(target).arg("--skip-update").spawn() else {
+        return Relaunch::Exited;
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(Some(_)) = child.try_wait() { return Relaunch::Exited; }
+        unsafe {
+            if let Ok(hwnd) = FindWindowW(w!("HarborDockController"), None) {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                let mut ready = 0;
+                if pid == child.id() && SendMessageTimeoutW(hwnd, WM_APP_READY, WPARAM(0),
+                    LPARAM(0), SMTO_ABORTIFHUNG, 300, Some(&mut ready)).0 != 0 && ready == 1 {
+                    return Relaunch::Ready;
+                }
             }
-            if let Some(f) = ready_file() {
-                let _ = std::fs::remove_file(f);
-            }
-            let _ = std::process::Command::new(target).spawn();
         }
-        Err(e) => {
-            crate::health::log(&format!("update: couldn't put it in: {e}"));
-            // Not tried again at every start (it downloads again later), and the dock that was
-            // there starts as usual, without trying again now.
-            if let Some(f) = ready_file() {
-                let _ = std::fs::remove_file(f);
+        if Instant::now() >= deadline { return Relaunch::Unconfirmed; }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn confirm_swap(target:&Path, backup:&Path, mut start:impl FnMut(&Path)->Relaunch) -> std::io::Result<()> {
+    match start(target) {
+        Relaunch::Ready => {
+            let _ = std::fs::remove_file(backup);
+            Ok(())
+        }
+        Relaunch::Unconfirmed => Err(std::io::Error::other("Replacement still running without readiness. Previous executable retained.")),
+        Relaunch::Exited => {
+            // Windows can keep the image mapped briefly after process exit.
+            for attempt in 0..=20 {
+                match std::fs::rename(backup, target) {
+                    Ok(()) => break,
+                    Err(e) if attempt == 20 => return Err(e),
+                    Err(_) => std::thread::sleep(Duration::from_millis(250)),
+                }
             }
-            if target.is_file() {
-                let _ = std::process::Command::new(target).arg("--skip-update").spawn();
-            }
+            let message = if start(target) == Relaunch::Ready {
+                "Replacement exited. Restored previous dock."
+            } else { "Previous executable restored but startup unconfirmed." };
+            Err(std::io::Error::other(message))
         }
     }
+}
+
+pub fn run_update(me: &Path, target: &Path) {
+    let release = show(version());
+    let result = match crate::install::install_quietly(me,target) {
+        Ok(backup) => confirm_swap(target,&backup,launch_and_wait),
+        Err(e) => {
+            if target.is_file() && unsafe { FindWindowW(w!("HarborDockController"),None) }.is_err() {
+                let _ = launch_and_wait(target);
+            }
+            Err(e)
+        }
+    };
+    // A failed package must not immediately trigger another switch.
+    if let Some(f) = ready_file() { let _ = std::fs::remove_file(f); }
+    match result {
+        Ok(()) => {
+            if let Some(f) = applied_file() { let _ = std::fs::write(f, release); }
+        }
+        Err(e) => crate::health::log(&format!("update: {e}")),
+    }
+}
+
+#[test]
+fn update_relaunch_recovery_uses_only_temporary_files() {
+    let dir=std::env::temp_dir().join(format!("hd-rollback-{}",std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let target=dir.join("replacement");
+    let previous=dir.join("previous");
+    std::fs::write(&target,"new").unwrap();
+    std::fs::write(&previous,"old").unwrap();
+    assert!(confirm_swap(&target,&previous, |_| Relaunch::Unconfirmed).is_err());
+    assert!(previous.exists());
+    let mut calls=0;
+    let result=confirm_swap(&target,&previous, |path| {
+        calls+=1;
+        if calls==1 {Relaunch::Exited} else {
+            assert_eq!(std::fs::read_to_string(path).unwrap(),"old");
+            Relaunch::Ready
+        }
+    });
+    assert!(result.is_err());
+    assert_eq!(calls,2);
+    std::fs::write(&previous,"old").unwrap();
+    confirm_swap(&target,&previous, |_| Relaunch::Ready).unwrap();
+    assert!(!previous.exists());
+    std::fs::remove_file(target).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
 
 fn signature_url<'a>(release: &'a serde_json::Value, installer: &serde_json::Value) -> Option<&'a str> {

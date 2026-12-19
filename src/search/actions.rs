@@ -12,7 +12,7 @@ use windows::{
     core::*,
 };
 
-fn path(item: &Item) -> Option<String> {
+pub(super) fn path(item: &Item) -> Option<String> {
     let id = item.target.strip_prefix(apps::APPS_FOLDER).unwrap_or(&item.target);
     if std::path::Path::new(id).is_absolute() {
         return Some(id.into());

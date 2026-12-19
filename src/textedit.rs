@@ -30,6 +30,11 @@ impl TextEdit {
         (self.caret.min(self.anchor), self.caret.max(self.anchor))
     }
 
+    pub fn copy_selection(&self, write: impl FnOnce(&str)) {
+        let text = self.selected();
+        if !text.is_empty() { write(&text); }
+    }
+
     pub fn selected(&self) -> String {
         let (a, b) = self.selection();
         self.chars[a..b].iter().collect()

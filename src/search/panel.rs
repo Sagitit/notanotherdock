@@ -28,7 +28,6 @@ const PAD: f32 = 3.;
 /// Space between the results' glass and the dock in dock placement, so they float above it.
 const GAP: f32 = 8.;
 
-const COLLAPSE: usize = 5;
 const BLINK: usize = 6;
 const READY: u32 = WM_APP + 1;
 const HIDE: usize = 1;
@@ -75,6 +74,7 @@ struct SearchVisuals {
     track: SpriteVisual,
     thumb: SpriteVisual,
     content: SpriteVisual,
+    caret: SpriteVisual,
     results: ContainerVisual,
     selection: SpriteVisual,
     brush: CompositionSurfaceBrush,
@@ -234,7 +234,6 @@ pub(super) fn toggle() {
     }
     let Some(hwnd) = with(|p| unsafe {
         let _ = KillTimer(p.hwnd, HIDE);
-        let _ = KillTimer(p.hwnd, COLLAPSE);
 
         p.restore();
         p.cfg = cfg;
@@ -311,6 +310,7 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
     let _ = p.visuals.brush.SetVerticalAlignmentRatio(align);
     let _ = p.visuals.lower_brush.SetVerticalAlignmentRatio(align);
     let _ = p.visuals.selection.SetRelativeOffsetAdjustment(crate::gfx::v3(0., align, 0.));
+    let _ = p.visuals.caret.SetRelativeOffsetAdjustment(crate::gfx::v3(0., align, 0.));
     if floating {
         let _ = p.visuals.lower.StopAnimation(&HSTRING::from("Offset"));
         let _ = p.visuals.lower.SetOffset(crate::gfx::v3(0., 0., 0.));
@@ -420,34 +420,6 @@ fn close() {
         p.art.icons.retain(|path, image| image.is_some() && path.starts_with(crate::apps::APPS_FOLDER));
         p.catalog.pending = false;
         let _ = KillTimer(p.hwnd, QUERY);
-        let _ = p.visuals.outgoing.SetOpacity(0.);
-        let _ = p.visuals.results.SetOpacity(0.);
-        let old = p.stage.panel();
-        let height = (p.bar_h * p.s).round() as i32;
-        if p.rows() == 0 {
-            p.join_layers();
-        }
-        if !crate::motion::reduced() && old.bottom - old.top > height {
-            // First retract just the results. The field then traces the same path as on entry.
-            let field = if p.cfg.search.floating {
-                RECT {
-                    bottom: old.top + height,
-                    ..old
-                }
-            } else {
-                RECT {
-                    top: old.bottom - height,
-                    ..old
-                }
-            };
-            let dur = crate::motion::ms(145, crate::motion::Kind::Popup);
-            let _ = KillTimer(p.hwnd, morph::TIMER_SETTLE);
-            p.stage.set_panel(field);
-            p.stage.slide(&p.gfx.compositor, &p.glass(), old, dur);
-            if SetTimer(p.hwnd, COLLAPSE, dur, None) != 0 {
-                return;
-            }
-        }
         p.return_to_dock();
     });
 }
@@ -479,6 +451,7 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         .ok()?;
         // No frame or shadow from Windows: the panel draws its own glass, which moves as it opens.
         let on = BOOL(1);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &on as *const _ as *const _, 4);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as *const _, 4);
         let no_round = DWMWCP_DONOTROUND;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &no_round as *const _ as *const _, 4);
@@ -542,6 +515,8 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         let lower = c.CreateSpriteVisual().ok()?;
         let _ = lower.SetBrush(&lower_brush);
         let _ = lower.SetIsVisible(false);
+        let caret = c.CreateSpriteVisual().ok()?;
+        caret.SetIsVisible(false).ok()?;
         if let Ok(ex) = c.CreateExpressionAnimationWithExpression(&HSTRING::from("Vector3(0, p.Size.Y - this.Target.Size.Y, 0)")) {
             let _ = ex.SetReferenceParameter(&HSTRING::from("p"), &panel);
             let _ = lower.StartAnimation(&HSTRING::from("Offset"), &ex);
@@ -550,8 +525,10 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         if let Ok(ex) = c.CreateExpressionAnimationWithExpression(&HSTRING::from("s.Opacity")) {
             let _ = ex.SetReferenceParameter(&HSTRING::from("s"), &sprite);
             let _ = lower.StartAnimation(&HSTRING::from("Opacity"), &ex);
+            let _ = caret.StartAnimation(&HSTRING::from("Opacity"), &ex);
         }
         panel.Children().ok()?.InsertAtTop(&lower).ok()?;
+        panel.Children().ok()?.InsertAtTop(&caret).ok()?;
 
         gfx.root.Children().ok()?.InsertAtTop(&panel).ok()?;
         let mut stage = crate::morph::Stage::new(&c).ok()?;
@@ -576,6 +553,7 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
                 track,
                 thumb,
                 content: sprite,
+                caret,
                 results,
                 selection,
                 brush,
@@ -611,15 +589,19 @@ impl DockSearch {
         }
     }
     fn return_to_dock(&mut self) {
-        if self.cfg.search.floating {
-            self.stage.grow(self.hwnd, &self.gfx.compositor, &self.glass(), false);
-        } else {
-            unsafe {
-                let _ = DwmFlush();
-            }
+        // Fade the complete panel in place, even during a category slide or a floating open.
+        let offset = HSTRING::from("Offset");
+        let _ = self.visuals.outgoing.SetOpacity(0.);
+        let _ = self.visuals.content.StopAnimation(&offset);
+        let _ = self.visuals.content.SetOffset(crate::gfx::v3(0., 0., 0.));
+        let _ = self.visuals.panel.StopAnimation(&offset);
+        let _ = self.visuals.panel.StopAnimation(&HSTRING::from("Size"));
+        let _ = self.visuals.brush.StopAnimation(&offset);
+        if !self.cfg.search.floating {
+            unsafe { let _ = DwmFlush(); }
             self.restore();
-            self.stage.dock_field(self.hwnd, &self.gfx.compositor, &self.glass(), false);
         }
+        self.stage.dock_field(self.hwnd, &self.gfx.compositor, &self.glass(), false);
         let delay = morph::search_ms();
         unsafe {
             SetTimer(self.hwnd, HIDE, delay + 16, None);
@@ -697,6 +679,15 @@ impl DockSearch {
         } else if artwork_changed {
             let _ = self.paint();
         }
+    }
+    // Repainting the shared text surface on every blink can shift glyphs by a pixel.
+    fn blink(&mut self) -> Result<()> {
+        self.input.caret_visible = !self.input.caret_visible;
+        self.update_caret_visibility()
+    }
+    fn update_caret_visibility(&self) -> Result<()> {
+        let (a, b) = self.input.edit.selection();
+        self.visuals.caret.SetIsVisible(self.input.caret_visible && a == b)
     }
     fn reset_caret(&mut self) {
         self.input.caret_visible = true;
@@ -946,13 +937,16 @@ impl DockSearch {
             kids.RemoveAll()?;
             let mark = c.CreateSpriteVisual()?;
             let accent = crate::settings::theme().1;
-            rounded(&mark, 1.5 * self.s, Color {
+            let accent = Color {
                 A: 255,
                 R: (accent.r * 255.) as u8,
                 G: (accent.g * 255.) as u8,
                 B: (accent.b * 255.) as u8,
-            })?;
+            };
+            rounded(&mark, 1.5 * self.s, accent)?;
             mark.SetSize(v2(3. * self.s, 20. * self.s))?;
+            self.visuals.caret.SetBrush(&c.CreateColorBrushWithColor(accent)?)?;
+            self.visuals.caret.SetSize(v2(1.5 * self.s, 22. * self.s))?;
             mark.SetOffset(crate::gfx::v3(4. * self.s, (size.Y - 20. * self.s) / 2., 0.))?;
             kids.InsertAtTop(&mark)?;
             self.visuals.selection
@@ -1011,7 +1005,7 @@ impl DockSearch {
         // Where the field starts, and where the results end (dock placement: the gap between).
         let results = self.result_height();
         let bar = if floating { 0. } else { results + self.lift() };
-        let (dark, accent) = crate::settings::theme();
+        let dark = crate::settings::theme().0;
         let ink = if dark { 1. } else { 0. };
         // Only rows move during a scroll. The track shares the fixed viewport.
         let overflow = self.list.hits.len().saturating_sub(self.list.capacity());
@@ -1036,7 +1030,6 @@ impl DockSearch {
             let result = (|| -> Result<()> {
                 let dw = self.gfx.dwrite();
                 let brush = |a| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink, g: ink, b: ink, a }, None);
-                let color = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { a: 1., ..accent }, None)?;
                 let rect = |left, top, right, h| D2D_RECT_F {
                     left,
                     top,
@@ -1187,10 +1180,9 @@ impl DockSearch {
                     ctx.PopAxisAlignedClip();
                     run?;
                 }
-                if self.input.caret_visible && a==b {
-                    ctx.FillRectangle(&rect(x + caret, bar + field * 0.5 - 11., x + caret + 1.5, 22.), &color);
-                }
-                Ok(())
+                let center = if floating { field * 0.5 } else { -field * 0.5 };
+                self.visuals.caret.SetOffset(crate::gfx::v3((x + caret) * s, (center - 11.) * s, 0.))?;
+                self.update_caret_visibility()
             })();
             drawing.end()?;
             result
@@ -1318,7 +1310,7 @@ impl DockSearch {
             }
             VK_A if ctrl => self.input.edit.select_all(),
             VK_C if ctrl => {
-                let _ = crate::textedit::set_clipboard(self.hwnd, &self.input.edit.selected());
+                self.input.edit.copy_selection(|s| { let _ = crate::textedit::set_clipboard(self.hwnd, s); });
             }
             VK_V if ctrl => {
                 if let Some(t) = crate::textedit::clipboard_text() {
@@ -1376,14 +1368,6 @@ fn launch(index: Option<usize>) {
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_TIMER if wp.0 == COLLAPSE => {
-                let _ = KillTimer(hwnd, COLLAPSE);
-                with(|p| {
-                    if !p.open {
-                        p.return_to_dock()
-                    }
-                });
-            }
             WM_TIMER if wp.0 == HIDE => {
                 let _ = KillTimer(hwnd, HIDE);
                 if with(|p| {
@@ -1420,8 +1404,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_TIMER if wp.0 == BLINK => {
                 with(|p| if p.open {
-                    p.input.caret_visible = !p.input.caret_visible;
-                    let _ = p.paint();
+                    let _ = p.blink();
                 });
             }
             WM_TIMER if wp.0 == QUERY => {
@@ -1837,6 +1820,17 @@ fn backspace_reuses_matching_files_without_crossing_scopes() {
 }
 
 #[test]
+fn empty_selection_keeps_clipboard_formats() {
+    let mut edit = TextEdit::new("hello");
+    let mut old = ("text".to_owned(), Some(vec![1, 2, 3]));
+    edit.copy_selection(|s| old = (s.into(), None));
+    assert_eq!(old, ("text".into(), Some(vec![1, 2, 3])));
+    edit.select_all();
+    edit.copy_selection(|s| old = (s.into(), None));
+    assert_eq!(old, ("hello".into(), None));
+}
+
+#[test]
 fn result_selection_stays_visible_and_actions_use_five_rows() {
     let mut list = ResultList {
         visible: 7,
@@ -1879,11 +1873,27 @@ fn hidden_frequent_apps() {
             assert_eq!(p.list.hits[0].name, "Terminal");
             assert_eq!(initial.bottom - initial.top, if floating { 162 } else { 180 });
             p.paint().unwrap();
+            assert!(p.visuals.caret.IsVisible().unwrap());
+            assert_eq!(p.visuals.caret.Offset().unwrap().Y, if floating { 19. } else { -46. });
+            // A full paint would reset the scrollbar visibility.
+            let visible = p.visuals.track.IsVisible().unwrap();
+            p.visuals.track.SetIsVisible(!visible).unwrap();
+            p.blink().unwrap();
+            assert!(!p.visuals.caret.IsVisible().unwrap());
+            assert_eq!(p.visuals.track.IsVisible().unwrap(), !visible);
+            p.visuals.track.SetIsVisible(visible).unwrap();
+            p.blink().unwrap();
+            assert!(p.visuals.caret.IsVisible().unwrap());
             p.more(0);
             assert!(p.back());
             p.insert("team");
             assert_eq!(p.list.hits[0].name, "Teams");
             p.input.edit.select_all();
+            p.paint().unwrap();
+            for _ in 0..2 {
+                p.blink().unwrap();
+                assert!(!p.visuals.caret.IsVisible().unwrap());
+            }
             p.key(VK_DELETE);
             assert_eq!(p.stage.panel(), initial);
             assert_eq!(p.list.hits[0].name, "Terminal");
@@ -1909,6 +1919,17 @@ fn hidden_frequent_apps() {
             assert_eq!(p.rows(), 1);
             assert_eq!(p.list.hits[0].kind, "Folder");
             p.paint().unwrap();
+            let before = p.stage.panel();
+            p.stage.rest(&p.glass());
+            p.direction = 1.;
+            p.transition().unwrap();
+            p.open = false;
+            p.return_to_dock();
+            assert_eq!(p.stage.panel(), before);
+            assert_eq!(p.visuals.content.Offset().unwrap().X, 0.);
+            assert_eq!(p.visuals.panel.Offset().unwrap().X, p.stage.base().0);
+            unsafe { let _ = KillTimer(p.hwnd, HIDE); }
+            p.open = true;
         }
         p.cfg.search.files = false;
         assert!(p.suggestions().is_empty());

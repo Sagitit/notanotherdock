@@ -23,6 +23,7 @@ impl View<'_> {
             4 => self.quick_settings_page(),
             5 => self.widgets_page(),
             6 => self.search_page(),
+            7 => self.profiles_page(),
             _ => self.about_page(),
         }
     }
@@ -554,6 +555,26 @@ impl View<'_> {
                 row("addon_url", "\u{E774}", "HTTPS address", "Use {query} where the search text belongs.", Text("https://example.org/?q={query}")),
                 row("addon_create", "\u{E710}", "Create add-on", "Save a shareable JSON file in your add-ons folder.", Button("Create")),
             ])),
+        ]}
+    }
+
+    fn profiles_page(&self) -> Page {
+        Page { cards: Vec::new(), sections: vec![
+            Section { header: Some("Desktop profiles"), rows: vec![
+                row("save_profile", "\u{E74E}", "Save a profile", "Name this layout, appearance, widget setup and set of pins", Button("Save as")),
+                row("load_profile", "\u{E8E5}", "Switch profile", "Keep your current search, privacy and Windows taskbar settings", Button("Choose")),
+            ]},
+            Section { header: Some("Layout presets"), rows: vec![
+                row("preset_compact", "\u{E8A0}", "Compact", "Bottom edge, small icons and close spacing", Button("Apply")),
+                row("preset_focus", "\u{E7B3}", "Focus", "Hide the bottom dock until you reach the edge", Button("Apply")),
+                row("preset_side", "\u{E700}", "Left rail", "Keep the dock visible along the left edge", Button("Apply")),
+            ]},
+            Section { header: Some("Settings and pins"), rows: vec![
+                row("back_up", "\u{E74E}", "Back up now", "Keep a dated copy on this PC", Button("Back up")),
+                row("recover_backup", "\u{E777}", "Restore backup", "A backup is also made before applying any profile, preset or import", Button("Restore")),
+                row("export_settings", "\u{E898}", "Export settings", "Includes personal paths and launch arguments. Keep the file private.", Button("Export")),
+                row("import_settings", "\u{E896}", "Import settings", "Choose a trusted export or a full config.json", Button("Import")),
+            ]},
         ]}
     }
 

@@ -43,6 +43,10 @@ pub struct Config {
     #[serde(default)]
     /// Your pinned apps, in order.
     pub pinned: Vec<PinnedApp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovered_pins: Vec<crate::pin_cleanup::Archived>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_missing: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -356,7 +360,15 @@ impl Config {
         if on { self.behavior.auto_hide = false; }
     }
 
-    fn sanitized(mut self) -> Config {
+    fn sanitized(self) -> Config {
+        let cfg = self.normalized();
+        crate::motion::apply(&cfg.animation);
+        crate::settings::set_icon_theme(&cfg.appearance.icon_theme);
+        cfg
+    }
+
+    // Validating a file in the picker must not apply it before confirmation.
+    pub(crate) fn normalized(mut self) -> Config {
         // Earlier menus allowed both flags and silently ignored the reservation.
         self.set_reserved(self.layout.reserve_space);
         // Older builds could leave a single launcher wrapped in a dock folder.
@@ -388,8 +400,6 @@ impl Config {
         self.labels.app_label_delay_ms=self.labels.app_label_delay_ms.min(3000);
         self.labels.widget_label_delay_ms=self.labels.widget_label_delay_ms.min(3000);
         self.labels.tip_delay_ms = self.labels.tip_delay_ms.min(3000);
-        crate::motion::apply(&self.animation);
-        crate::settings::set_icon_theme(&self.appearance.icon_theme);
         self
     }
 

@@ -74,12 +74,67 @@ impl Now {
 
 static NOW: Mutex<Option<Now>> = Mutex::new(None);
 static NOTIFY: AtomicIsize = AtomicIsize::new(0);
-static STARTED: AtomicBool = AtomicBool::new(false);
-/// Windows' list of playing apps, and the one we're listening to (with its two event tokens).
-static MANAGER: Mutex<Option<GlobalSystemMediaTransportControlsSessionManager>> = Mutex::new(None);
-static WATCHED: Mutex<Option<(GlobalSystemMediaTransportControlsSession, [EventRegistrationToken; 3])>> = Mutex::new(None);
-/// One look at a time (Windows' events come on several threads).
-static LOOKING: Mutex<()> = Mutex::new(());
+static REFRESH: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>> = std::sync::OnceLock::new();
+type Session = GlobalSystemMediaTransportControlsSession;
+type Manager = GlobalSystemMediaTransportControlsSessionManager;
+type Watch = (Session, [EventRegistrationToken; 3]);
+
+fn refresh_queue() -> (std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>) {
+    // A wakeup reads the player's latest state, so one pending wakeup is enough.
+    std::sync::mpsc::sync_channel(1)
+}
+
+fn request_refresh() {
+    if let Some(tx) = REFRESH.get() { let _ = tx.try_send(()); }
+}
+
+#[test]
+fn event_burst_leaves_one_refresh_for_the_final_song() {
+    use std::sync::{Arc, atomic::AtomicUsize};
+    let (tx, rx) = refresh_queue();
+    let song = Arc::new(AtomicUsize::new(0));
+    let state = song.clone();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        blocked.recv().unwrap();
+        rx.recv().unwrap();
+        assert!(rx.try_recv().is_err());
+        state.load(Ordering::Acquire)
+    });
+    for i in 1..=10_000 {
+        song.store(i, Ordering::Release);
+        assert_eq!(tx.try_send(()).is_ok(), i == 1);
+    }
+    release.send(()).unwrap();
+    assert_eq!(reader.join().unwrap(), 10_000);
+}
+
+// Release every acquired token if a later registration fails.
+fn subscribe<const N: usize, T>(mut add: impl FnMut(usize) -> Result<T>, mut remove: impl FnMut(usize,T)) -> Result<[T;N]> {
+    let mut tokens = Vec::with_capacity(N);
+    for i in 0..N {
+        match add(i) {
+            Ok(t) => tokens.push(t),
+            Err(e) => {
+                for (n,t) in tokens.into_iter().enumerate() { remove(n,t); }
+                return Err(e)
+            }
+        }
+    }
+    tokens.try_into().map_err(|_| Error::from(E_FAIL))
+}
+
+#[test]
+fn failed_media_registration_unwinds_each_token() {
+    for fail in 0..3 {
+        let mut released=vec![];
+        let r=subscribe::<3,_>(|i| if i==fail {Err(Error::from(E_FAIL))} else {Ok(i)}, |_, t| released.push(t));
+        assert!(r.is_err());
+        assert_eq!(released,(0..fail).collect::<Vec<_>>());
+    }
+    assert_eq!(subscribe::<3,_>(Ok,|_,_|panic!()).unwrap(),[0,1,2]);
+}
+
 /// The art last read, which song it's for, and when that song was first seen (its art is read
 /// again for a few seconds after that, then kept).
 static ART: Mutex<Option<(String, Art, std::time::Instant)>> = Mutex::new(None);
@@ -92,27 +147,68 @@ pub fn current() -> Option<Now> {
 /// Starts listening (once); `notify` gets `WM_APP_MEDIA` when something changes.
 pub fn start(notify: HWND) {
     NOTIFY.store(notify.0 as isize, Ordering::Relaxed);
-    if STARTED.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    std::thread::spawn(|| {
-        let _ = (|| -> Result<()> {
-            let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.get()?;
-            manager.CurrentSessionChanged(&TypedEventHandler::new(|_, _| {
-                look();
-                Ok(())
-            }))?;
-            manager.SessionsChanged(&TypedEventHandler::new(|_, _| {
-                look();
-                Ok(())
-            }))?;
-            if let Ok(mut m) = MANAGER.lock() {
-                *m = Some(manager);
-            }
-            look();
-            Ok(())
-        })();
+    REFRESH.get_or_init(|| {
+        let (tx, rx) = refresh_queue();
+        std::thread::spawn(move || media_worker(rx));
+        tx
     });
+    request_refresh();
+}
+
+fn connect() -> Result<Manager> {
+    let m = Manager::RequestAsync()?.get()?;
+    let _tokens = subscribe::<2,_>(|i| match i {
+        0 => m.CurrentSessionChanged(&TypedEventHandler::new(|_,_| { request_refresh(); Ok(()) })),
+        _ => m.SessionsChanged(&TypedEventHandler::new(|_,_| { request_refresh(); Ok(()) })),
+    }, |i, t| {
+        if i == 0 { let _ = m.RemoveCurrentSessionChanged(t); }
+        else { let _ = m.RemoveSessionsChanged(t); }
+    })?;
+    Ok(m)
+}
+
+fn media_worker(rx: std::sync::mpsc::Receiver<()>) {
+    use std::time::{Duration,Instant};
+    use windows::Win32::System::Com::*;
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let mut delay=1;
+    let manager=loop {
+        if let Ok(m)=connect() {break m;}
+        std::thread::sleep(Duration::from_secs(delay));
+        delay=(delay*2).min(60);
+    };
+    let mut watched=None;
+    let mut song=None;
+    let mut retries=std::collections::VecDeque::new();
+    let mut subscription_delay=1;
+    let mut poll_until=Instant::now();
+    loop {
+        let subscribed=look(&manager,&mut watched);
+        let now=Instant::now();
+        let state=current();
+        let next=state.as_ref().map(|n| (n.app.clone(),n.title.clone(),n.artist.clone()));
+        if song!=next {
+            song=next;
+            retries.clear();
+            if song.is_some() {
+                retries.extend([400,1200,4200].map(|ms| now+Duration::from_millis(ms)));
+                poll_until=now+Duration::from_secs(600);
+            }
+        }
+        while retries.front().is_some_and(|t| *t<=now) {retries.pop_front();}
+        let mut wait=retries.front().map(|t| *t-now);
+        if !subscribed {
+            let backoff=Duration::from_secs(subscription_delay);
+            wait=Some(wait.map_or(backoff,|d| d.min(backoff)));
+            subscription_delay=(subscription_delay*2).min(60);
+        } else {subscription_delay=1;}
+        if now<poll_until && state.is_some_and(|n| n.playing && n.length<1.0) {
+            wait=Some(wait.unwrap_or(Duration::from_secs(2)).min(Duration::from_secs(2)));
+        }
+        if let Some(timeout)=wait {
+            if matches!(rx.recv_timeout(timeout),Err(std::sync::mpsc::RecvTimeoutError::Disconnected)){break;}
+        } else if rx.recv().is_err(){break;}
+    }
 }
 
 /// Something a widget shows changed (from another thread): the docks draw their widgets again.
@@ -133,8 +229,8 @@ fn notify() {
 static KEEP_PAUSED: AtomicBool = AtomicBool::new(false);
 
 pub fn keep_paused(enabled: bool) {
-    if KEEP_PAUSED.swap(enabled, Ordering::AcqRel) != enabled && STARTED.load(Ordering::Acquire) {
-        std::thread::spawn(look);
+    if KEEP_PAUSED.swap(enabled, Ordering::AcqRel) != enabled {
+        request_refresh();
     }
 }
 
@@ -147,15 +243,7 @@ fn choose_source(n: usize, manual: Option<usize>, current: usize, steps:i32) -> 
 
 pub fn scroll(steps: i32) {
     WHEEL.fetch_add(steps, Ordering::Relaxed);
-    static RUNNING:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
-    if RUNNING.swap(true,Ordering::AcqRel){return}
-    std::thread::spawn(||loop {
-        look();
-        // Accumulate high-resolution wheel events during the source handoff.
-        std::thread::sleep(std::time::Duration::from_millis(135));
-        RUNNING.store(false,Ordering::Release);
-        if WHEEL.load(Ordering::Acquire)==0 || RUNNING.swap(true,Ordering::AcqRel){break}
-    });
+    request_refresh();
 }
 
 fn filter_sessions<T: PartialEq>(sessions: &mut Vec<T>, active: &[T], manual: Option<&T>, keep: bool) {
@@ -173,11 +261,9 @@ fn selected_paused_player_stays_addressable_while_another_plays() {
     assert_eq!(sessions,["browser"]);
 }
 
-fn look() {
-    let Ok(_one) = LOOKING.lock() else { return };
-    let manager = MANAGER.lock().ok().and_then(|m| m.clone());
-    let system = manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
-    let mut sessions: Vec<_> = manager.and_then(|m|m.GetSessions().ok()).map(|v|v.into_iter().collect()).unwrap_or_default();
+fn look(manager: &Manager, watched: &mut Option<Watch>) -> bool {
+    let system = manager.GetCurrentSession().ok();
+    let mut sessions: Vec<_> = manager.GetSessions().ok().map(|v|v.into_iter().collect()).unwrap_or_default();
     let playing = |s:&GlobalSystemMediaTransportControlsSession| s.GetPlaybackInfo().and_then(|i|i.PlaybackStatus()).ok()
         == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
     let active: Vec<_> = sessions.iter().filter(|s|playing(s)).cloned().collect();
@@ -193,7 +279,7 @@ fn look() {
     let source = choose_source(sessions.len(), selected, current_index, steps);
     MANUAL_SOURCE.store(selected.is_some() || (sessions.len()>1 && steps!=0), Ordering::Relaxed);
     let session = sessions.get(source).cloned().or(system);
-    watch(session.as_ref());
+    let subscribed=watch(watched,session.as_ref()).is_ok();
     // A player can briefly withhold metadata while toggling playback.
     // Keep its existing tile until the next event for this same session.
     let now = session.and_then(|s| {
@@ -202,22 +288,6 @@ fn look() {
     }).map(|mut n| {
         n.source=source; n.sources=sessions.len().max(1); n
     });
-    // A new song: apps (browsers above all) often say how long it is and where it is a moment
-    // after its name, without saying they did. Look again shortly (0.4, 1.2 and 4.2 s on).
-    let song = now.as_ref().map(|n| format!("{}|{}|{}", n.app, n.title, n.artist));
-    if let Ok(mut last) = LAST_SONG.lock() {
-        if *last != song {
-            last.clone_from(&song);
-            if song.is_some() {
-                std::thread::spawn(|| {
-                    for wait in [400, 800, 3000] {
-                        std::thread::sleep(std::time::Duration::from_millis(wait));
-                        look();
-                    }
-                });
-            }
-        }
-    }
     let mut now = now;
     if let Ok(mut n) = NOW.lock() {
         // Some apps (Zen, Firefox) go back to saying a song is 0 s long, e.g. after pause and
@@ -235,58 +305,30 @@ fn look() {
         n.clone_from(&now);
     }
     notify();
-    // Playing, but the app hasn't said how long the song is: ask again every 2 s until it does.
-    if now.as_ref().is_some_and(|n| n.playing && n.length < 1.0) && !ASKING.swap(true, Ordering::Relaxed) {
-        std::thread::spawn(|| {
-            for _ in 0..300 {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                if !current().is_some_and(|n| n.playing && n.length < 1.0) {
-                    break;
-                }
-                look();
-            }
-            ASKING.store(false, Ordering::Relaxed);
-        });
-    }
+    subscribed
 }
 
-/// Asking every 2 s for a song's length (see `look`).
-static ASKING: AtomicBool = AtomicBool::new(false);
+fn remove_token(s: &Session, i: usize, t: EventRegistrationToken) {
+    let _ = match i {
+        0 => s.RemoveMediaPropertiesChanged(t),
+        1 => s.RemovePlaybackInfoChanged(t),
+        _ => s.RemoveTimelinePropertiesChanged(t),
+    };
+}
 
-/// The song last seen (app, title, artist, playing), to notice a new one.
-static LAST_SONG: Mutex<Option<String>> = Mutex::new(None);
-
-/// Listens to `session`'s song and play/pause changes (and no longer to the one before).
-fn watch(session: Option<&GlobalSystemMediaTransportControlsSession>) {
-    let Ok(mut w) = WATCHED.lock() else { return };
-    if let (Some(old), Some(new)) = (w.as_ref(), session) {
-        if old.0 == *new {
-            return;
-        }
+fn watch(w: &mut Option<Watch>, session: Option<&Session>) -> Result<()> {
+    if w.as_ref().map(|x| &x.0) == session {return Ok(());}
+    if let Some((old,tokens))=w.take() {
+        for (i,t) in tokens.into_iter().enumerate() {remove_token(&old,i,t);}
     }
-    if let Some((old, [a, b, c])) = w.take() {
-        let _ = old.RemoveMediaPropertiesChanged(a);
-        let _ = old.RemovePlaybackInfoChanged(b);
-        let _ = old.RemoveTimelinePropertiesChanged(c);
-    }
-    let Some(s) = session else { return };
-    let a = s.MediaPropertiesChanged(&TypedEventHandler::new(|_, _| {
-        // Off this thread: Windows waits for its event to be handled.
-        std::thread::spawn(look);
-        Ok(())
-    }));
-    let b = s.PlaybackInfoChanged(&TypedEventHandler::new(|_, _| {
-        std::thread::spawn(look);
-        Ok(())
-    }));
-    // Moved through the song (a seek, or the app saying where it is now).
-    let c = s.TimelinePropertiesChanged(&TypedEventHandler::new(|_, _| {
-        std::thread::spawn(look);
-        Ok(())
-    }));
-    if let (Ok(a), Ok(b), Ok(c)) = (a, b, c) {
-        *w = Some((s.clone(), [a, b, c]));
-    }
+    let Some(s)=session else {return Ok(())};
+    let tokens=subscribe(|i| match i {
+        0 => s.MediaPropertiesChanged(&TypedEventHandler::new(|_,_| {request_refresh(); Ok(())})),
+        1 => s.PlaybackInfoChanged(&TypedEventHandler::new(|_,_| {request_refresh(); Ok(())})),
+        _ => s.TimelinePropertiesChanged(&TypedEventHandler::new(|_,_| {request_refresh(); Ok(())})),
+    },|i,t|remove_token(s,i,t))?;
+    *w=Some((s.clone(),tokens));
+    Ok(())
 }
 
 fn read(s: &GlobalSystemMediaTransportControlsSession) -> Result<Now> {
@@ -419,7 +461,7 @@ pub fn seek(now: &Now) {
         // Read where the song really is, so the bar goes back if the app didn't move it.
         for wait in [500, 1500] {
             std::thread::sleep(std::time::Duration::from_millis(wait));
-            look();
+            request_refresh();
         }
     });
 }

@@ -14,45 +14,83 @@ thread_local! {
     static TAP:RefCell<super::Tap>=RefCell::default();
 }
 
+fn change(active: &mut String, key: &str, mut bind: impl FnMut(&str) -> bool) -> bool {
+    if active == key {
+        return true;
+    }
+    if bind(key) {
+        *active = key.into();
+        true
+    } else {
+        if !bind(active) {
+            *active = "off".into();
+        }
+        false
+    }
+}
+
+#[test]
+fn failed_registration_can_retry_the_same_key() {
+    let mut active = "alt_space".to_string();
+    let mut calls = vec![];
+    assert!(!change(&mut active, "ctrl_space", |key| {
+        calls.push(key.to_owned());
+        key == "alt_space"
+    }));
+    assert_eq!(calls, ["ctrl_space", "alt_space"]);
+    assert_eq!(active, "alt_space");
+    assert!(change(&mut active, "ctrl_space", |_| true));
+    assert_eq!(active, "ctrl_space");
+}
+
 pub fn configure(hwnd: HWND, key: &str) {
     let failed = ACTIVE.with_borrow_mut(|(active, thread)| unsafe {
-        if active == key {
-            return false;
-        }
-        if *thread != 0 {
-            let _ = PostThreadMessageW(*thread, WM_QUIT, WPARAM(0), LPARAM(0));
-            *thread = 0;
-        } else if active != "off" {
-            let _ = UnregisterHotKey(hwnd, ID);
-        }
-        *active = key.into();
-        let mods = match key {
-            "win" => {
-                // A busy graphics or settings thread must never delay keyboard input.
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let Ok(module) = GetModuleHandleW(None) else { return };
-                    let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), HINSTANCE(module.0), 0) else {
-                        return;
-                    };
-                    let mut msg = MSG::default();
-                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-                    if tx.send(GetCurrentThreadId()).is_ok() {
-                        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-                            DispatchMessageW(&msg);
-                        }
-                    }
-                    let _ = UnhookWindowsHookEx(hook);
-                });
-                *thread = rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap_or_default();
-                return *thread == 0;
+        let mut registered = active != "off";
+        !change(active, key, |key| {
+            if *thread != 0 {
+                let _ = PostThreadMessageW(*thread, WM_QUIT, WPARAM(0), LPARAM(0));
+                *thread = 0;
+            } else if registered {
+                let _ = UnregisterHotKey(hwnd, ID);
             }
-            "alt_space" => MOD_ALT,
-            "ctrl_space" => MOD_CONTROL,
-            "ctrl_alt_space" => MOD_CONTROL | MOD_ALT,
-            _ => return false,
-        };
-        RegisterHotKey(hwnd, ID, mods | MOD_NOREPEAT, VK_SPACE.0 as u32).is_err()
+            registered = false;
+            let mods = match key {
+                "win" => {
+                    // A busy graphics or settings thread must never delay keyboard input.
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let Ok(module) = GetModuleHandleW(None) else {
+                            return;
+                        };
+                        let Ok(hook) = SetWindowsHookExW(
+                            WH_KEYBOARD_LL,
+                            Some(keyboard),
+                            HINSTANCE(module.0),
+                            0,
+                        ) else {
+                            return;
+                        };
+                        let mut msg = MSG::default();
+                        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                        if tx.send(GetCurrentThreadId()).is_ok() {
+                            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                                DispatchMessageW(&msg);
+                            }
+                        }
+                        let _ = UnhookWindowsHookEx(hook);
+                    });
+                    *thread = rx
+                        .recv_timeout(std::time::Duration::from_secs(1))
+                        .unwrap_or_default();
+                    return *thread != 0;
+                }
+                "alt_space" => MOD_ALT,
+                "ctrl_space" => MOD_CONTROL,
+                "ctrl_alt_space" => MOD_CONTROL | MOD_ALT,
+                _ => return true,
+            };
+            RegisterHotKey(hwnd, ID, mods | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok()
+        })
     });
     if failed {
         crate::diagnostics::fault(crate::diagnostics::Fault::SettingsApply);
@@ -74,7 +112,11 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
             let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
             let win = matches!(event.vkCode, 91 | 92);
             if !event.flags.contains(LLKHF_INJECTED) {
-                let modified = win && down && [VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|v| GetAsyncKeyState(v.0 as i32) < 0);
+                let modified = win
+                    && down
+                    && [VK_CONTROL, VK_MENU, VK_SHIFT]
+                        .iter()
+                        .any(|v| GetAsyncKeyState(v.0 as i32) < 0);
                 if TAP.with_borrow_mut(|tap| tap.event(event.vkCode, down, modified)) {
                     // The original Win down goes through so every chord is native. For a
                     // tap, precede its release with an unassigned virtual key to mask Start.

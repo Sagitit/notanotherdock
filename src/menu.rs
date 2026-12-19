@@ -44,6 +44,10 @@ const TIMER_HIDE: usize = 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Posted once per screen frame while something in the menu moves (see `crate::frames`).
 const WM_APP_FRAME: u32 = WM_APP + 1;
+
+fn eased_value(value: f32, target: f32, rate: f32, seconds: f32) -> f32 {
+    value + (target - value) * (1.0 - (-seconds.max(0.0) * rate).exp())
+}
 /// A group's items coming in as it unfolds: how long each takes, and how much later each starts.
 fn unfold_ms() -> f32 {
     crate::motion::msf(220.0, crate::motion::Kind::Popup)
@@ -1675,11 +1679,11 @@ impl Menu {
     /// One screen frame of the menu's animations.
     fn tick(&mut self) {
         let now = std::time::Instant::now();
-        let dt = self.last_frame.map(|t| (now - t).as_secs_f32()).unwrap_or(1.0 / 60.0).clamp(0.001, 0.05);
+        let dt = self.last_frame.map(|t| now.saturating_duration_since(t).as_secs_f32()).unwrap_or(0.0);
         self.last_frame = Some(now);
         let mut busy = false;
         let mut ease = |v: &mut f32, target: f32, rate: f32| {
-            *v += (target - *v) * (1.0 - (-dt * rate).exp());
+            *v = eased_value(*v, target, rate, dt);
             if (target - *v).abs() < 0.01 {
                 *v = target;
             } else {
@@ -2068,6 +2072,24 @@ unsafe extern "system" fn dismiss_soon(_: HWND, _: u32, id: usize, _: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_easing_follows_elapsed_time_across_refresh_rates_and_stalls() {
+        for hz in [60, 90, 120, 144, 165, 240] {
+            for rate in [14.0, 16.0, 18.0, 30.0] {
+                let mut value = 0.0;
+                for _ in 0..hz {
+                    value = eased_value(value, 1.0, rate, 1.0 / hz as f32);
+                }
+                let expected = eased_value(0.0, 1.0, rate, 1.0);
+                assert!((value - expected).abs() < 0.00001, "{hz} Hz rate {rate}: {value} vs {expected}");
+                let stalled = eased_value(eased_value(0.0, 1.0, rate, 0.02), 1.0, rate, 0.18);
+                let continuous = eased_value(0.0, 1.0, rate, 0.2);
+                assert!((stalled - continuous).abs() < 0.00001);
+            }
+        }
+        assert_eq!(eased_value(0.3, 1.0, 30.0, 0.0), 0.3);
+    }
 
     #[test]
     fn dropdown_flips_above_its_trigger_when_the_lower_space_is_too_short() {
