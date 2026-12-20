@@ -693,9 +693,12 @@ pub fn is_transient(h: HWND, strict: bool) -> bool {
 }
 
 pub fn foreground_is_fullscreen(monitor: RECT) -> bool {
+    is_fullscreen(unsafe { GetForegroundWindow() }, monitor)
+}
+
+pub fn is_fullscreen(fg: HWND, monitor: RECT) -> bool {
     unsafe {
-        let fg = GetForegroundWindow();
-        if fg.is_invalid() {
+        if fg.is_invalid() || IsIconic(fg).as_bool() {
             return false;
         }
         if is_desktop(fg) {
@@ -1031,6 +1034,9 @@ pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<IconPixels> {
         && let Some(i) = extract_resource(file, *index, size).filter(visible_icon).filter(|i| !generic_artwork(i)) {
         return Some(i);
     }
+    if let Some(logo) = package_logo(path, size).filter(visible_icon).filter(|i| !generic_artwork(i)) {
+        return Some(trim_search_artwork(logo));
+    }
     if exe && custom.is_none() && link.as_ref().is_none_or(|t| t.aumid.is_none())
         && let Some(i) = extract_exe(target, size).filter(visible_icon).filter(|i| !generic_artwork(i)) {
         return Some(i);
@@ -1063,11 +1069,13 @@ pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<IconPixels> {
             }
             None
         })
-        .or_else(|| if exe { extract_exe(target, size) } else { None })
         .or_else(|| {
-            let id = link?.aumid?;
-            shell_image(&format!("{APPS_FOLDER}{id}"), size, SIIGBF_ICONONLY)
+            let id = link.as_ref()?.aumid.as_deref()?;
+            let app = format!("{APPS_FOLDER}{id}");
+            package_logo(&app, size).filter(usable)
+                .or_else(|| shell_image(&app, size, SIIGBF_ICONONLY).filter(usable))
         })
+        .or_else(|| if exe { extract_exe(target, size).filter(usable) } else { None })
 }
 
 // Some package logos put a small glyph inside a much larger transparent
@@ -1113,9 +1121,7 @@ fn search_artwork_removes_padding_without_stretching_or_clipping() {
 
 pub(crate) fn search_icon(path: &str, kind: &str, size: i32) -> Option<IconPixels> {
     if matches!(kind, "App" | "Tool") {
-        return package_logo(path, size).filter(|i| !generic_artwork(i))
-            .or_else(|| load_icon_now(path, size))
-            .map(trim_search_artwork);
+        return load_icon_now(path, size).map(trim_search_artwork);
     }
     // For file results, never load a shortcut or executable as artwork.
     // Use cached thumbnails or the extension's registered icon.

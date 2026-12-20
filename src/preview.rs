@@ -388,7 +388,7 @@ impl Preview {
             // (Still going away: it turns round from where it is. Reduce motion: no growing.)
             let closing = self.closing_until.is_some_and(|t| Instant::now() < t);
             if !closing {
-                let k = if crate::motion::reduced() { 1.0 } else { 0.35 };
+                let k = if self.fade_only() { 1.0 } else { 0.35 };
                 let _ = self.panel.SetScale(v3(k, k, 1.0));
                 let _ = self.panel.SetOpacity(0.0);
             }
@@ -584,8 +584,13 @@ impl Preview {
         }
     }
 
-    /// Springs out of the icon (from small, just above it), or shrinks back towards it as it
-    /// fades, from wherever it is now.
+    fn fade_only(&self) -> bool {
+        // Minimized pictures are sprites inside the panel. Scaling the parent
+        // resamples their text for the entire spring animation.
+        crate::motion::reduced() || self.tiles.iter().any(|t| unsafe { IsIconic(t.hwnd).as_bool() })
+    }
+
+    /// Springs out of the icon or shrinks back towards it as it fades.
     fn pop(&self, open: bool) {
         let c = &self.gfx.compositor;
         let run = || -> Result<()> {
@@ -593,7 +598,7 @@ impl Preview {
             let a = c.CreateVector3KeyFrameAnimation()?;
             let fade = c.CreateScalarKeyFrameAnimation()?;
             // Reduce motion: it only fades, where it is.
-            let still = crate::motion::reduced();
+            let still = self.fade_only();
             if open && still {
                 a.InsertKeyFrame(1.0, v3(1.0, 1.0, 1.0))?;
                 a.SetDuration(ms(1))?;

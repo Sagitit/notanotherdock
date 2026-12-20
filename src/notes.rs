@@ -30,6 +30,52 @@ pub struct Note {
 /// What a background read left for the calendar to pick up: None until it's done, Some(None)
 /// when Windows doesn't allow reading them.
 static RESULT: Mutex<Option<Option<Vec<Note>>>> = Mutex::new(None);
+static READ_VERSION: AtomicUsize = AtomicUsize::new(0);
+
+enum CalendarJob {
+    Read { window: isize, message: u32, version: usize },
+    Remove(Vec<u32>),
+}
+
+// Keep slow listener calls off the UI thread. A reopen must read after all
+// preceding dismissals, and a pending read must never put dismissed cards back.
+fn enqueue(job: CalendarJob) {
+    use std::sync::{LazyLock, mpsc};
+    static QUEUE: LazyLock<mpsc::Sender<CalendarJob>> = LazyLock::new(|| {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            use windows::Win32::System::Com::*;
+            let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+            for job in rx {
+                match job {
+                    CalendarJob::Read { window, message, version } => {
+                        let notes = read().ok().flatten();
+                        if let Ok(mut result) = RESULT.lock() {
+                            if version != READ_VERSION.load(Ordering::Acquire) { continue; }
+                            if let Some(list) = &notes { COUNT.store(list.len(), Ordering::Relaxed); }
+                            *result = Some(notes);
+                        }
+                        unsafe { let _ = PostMessageW(HWND(window as *mut _), message, WPARAM(0), LPARAM(0)); }
+                    }
+                    CalendarJob::Remove(ids) => {
+                        if let Ok(listener) = UserNotificationListener::Current() {
+                            for id in ids { let _ = listener.RemoveNotification(id); }
+                        }
+                    }
+                }
+            }
+            if initialized { unsafe { CoUninitialize(); } }
+        });
+        tx
+    });
+    let _ = QUEUE.send(job);
+}
+
+fn invalidate_read() -> usize {
+    let version = READ_VERSION.fetch_add(1, Ordering::AcqRel) + 1;
+    if let Ok(mut result) = RESULT.lock() { *result = None; }
+    version
+}
 
 /// How many notifications are in the notification centre, as last read (for the dot on the
 /// dock's clock).
@@ -176,19 +222,7 @@ pub fn recount() {
 /// Reads the notifications in the background, then posts `msg` to `hwnd`; the result is in
 /// [`take`].
 pub fn fetch(hwnd: HWND, msg: u32) {
-    let h = hwnd.0 as isize;
-    std::thread::spawn(move || {
-        unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-        }
-        let notes = read().ok().flatten();
-        if let Ok(mut r) = RESULT.lock() {
-            *r = Some(notes);
-        }
-        unsafe {
-            let _ = PostMessageW(HWND(h as *mut _), msg, WPARAM(0), LPARAM(0));
-        }
-    });
+    enqueue(CalendarJob::Read { window: hwnd.0 as isize, message: msg, version: invalidate_read() });
 }
 
 /// The finished read, if there is one.
@@ -210,7 +244,6 @@ fn read() -> Result<Option<Vec<Note>>> {
     }
     // Newest first.
     notes.sort_by(|a, b| b.0.cmp(&a.0));
-    COUNT.store(notes.len(), Ordering::Relaxed);
     Ok(Some(notes.into_iter().map(|(_, n)| n).collect()))
 }
 
@@ -253,22 +286,14 @@ fn when(universal: i64) -> String {
 
 /// Takes one notification out of the notification centre.
 pub fn dismiss(id: u32) {
-    let _ = COUNT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1)));
-    if let Ok(l) = UserNotificationListener::Current() {
-        let _ = l.RemoveNotification(id);
-    }
+    clear_all(&[id]);
 }
 
-/// Empties the notification centre: takes each of these out (Windows' own "clear all" call
-/// can leave them behind), then asks it to clear anything else.
+/// Only remove the notifications present when clicked. New arrivals may be queued behind them.
 pub fn clear_all(ids: &[u32]) {
-    COUNT.store(0, Ordering::Relaxed);
-    if let Ok(l) = UserNotificationListener::Current() {
-        for &id in ids {
-            let _ = l.RemoveNotification(id);
-        }
-        let _ = l.ClearNotifications();
-    }
+    invalidate_read();
+    let _ = COUNT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(ids.len())));
+    enqueue(CalendarJob::Remove(ids.to_vec()));
 }
 
 /// Opens the app a notification came from (and takes the notification away, as Windows does).

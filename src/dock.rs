@@ -88,12 +88,28 @@ pub static CONTROLLER_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::
 thread_local! {
     /// Where each open window's app icon sits on screen, per dock: kept ready so Windows can be
     /// told at any moment (even mid-click, while a dock is busy) where a window minimizes to.
-    static ICON_SPOTS: std::cell::RefCell<HashMap<isize, Vec<(isize, RECT)>>> = std::cell::RefCell::new(HashMap::new());
+    static ICON_SPOTS: std::cell::RefCell<HashMap<isize, DockSpots>> = std::cell::RefCell::new(HashMap::new());
+}
+
+struct DockSpots {
+    glass: RECT,
+    icons: Vec<(isize, RECT)>,
 }
 
 /// The dock icon a window minimizes into, if any dock shows its app.
 pub fn icon_spot(hwnd: HWND) -> Option<RECT> {
-    ICON_SPOTS.with(|s| s.borrow().values().flatten().find(|(h, _)| *h == hwnd.0 as isize).map(|(_, r)| *r))
+    restore_spot(hwnd).map(|(icon, _, _)| icon)
+}
+
+fn restore_spot(hwnd: HWND) -> Option<(RECT, HWND, RECT)> {
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    ICON_SPOTS.with(|spots| {
+        spots.borrow().iter().find_map(|(&dock, spots)| {
+            let &(_, rect) = spots.icons.iter().find(|(window, _)| *window == hwnd.0 as isize)?;
+            (unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) } == monitor)
+                .then_some((rect, HWND(dock as *mut _), spots.glass))
+        })
+    })
 }
 
 /// Every dock window (one per display it's on).
@@ -297,6 +313,7 @@ impl IconCache {
 #[derive(Default)]
 struct DockVisibility {
     hidden: bool,
+    fullscreen_owner: HWND,
     /// Auto-hide: the dock has slid off-screen and only a thin strip at the edge listens for the mouse.
     tucked: bool,
     hide_owner: HWND,
@@ -1222,6 +1239,7 @@ impl Dock {
             .flat_map(|it| it.windows.iter())
             .filter_map(|&w| self.icon_rect_for(w).map(|r| (w.0 as isize, r)))
             .collect();
+        let spots = DockSpots { glass: self.glass_rect(), icons: spots };
         ICON_SPOTS.with(|s| s.borrow_mut().insert(self.hwnd.0 as isize, spots));
     }
 
@@ -1240,10 +1258,9 @@ impl Dock {
             })
             .clone();
         let mut icon_paths = Vec::new();
-        if w.packaged {
-            icon_paths.extend(shell_path);
-        }
-        icon_paths.push(w.exe_raw.clone());
+        // Browser apps can share one executable but register distinct shell icons.
+        icon_paths.extend(shell_path);
+        if !w.exe_raw.is_empty() { icon_paths.push(w.exe_raw.clone()); }
         ItemSpec {
             key,
             name,
@@ -1275,7 +1292,20 @@ impl Dock {
     }
 
     fn update_fullscreen(&mut self) {
-        let hide = self.cfg.behavior.hide_in_fullscreen && apps::foreground_is_fullscreen(self.monitor);
+        let fg = unsafe { GetForegroundWindow() };
+        let previous = self.visibility.fullscreen_owner;
+        self.visibility.fullscreen_owner = if !self.cfg.behavior.hide_in_fullscreen {
+            HWND::default()
+        } else if apps::is_fullscreen(fg, self.monitor) {
+            fg
+        } else if !previous.is_invalid()
+            && unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) } != self.hmon
+            && apps::is_fullscreen(previous, self.monitor) {
+            previous
+        } else {
+            HWND::default()
+        };
+        let hide = !self.visibility.fullscreen_owner.is_invalid();
         if hide != self.visibility.hidden {
             self.visibility.hidden = hide;
             if hide { unsafe { SetTimer(self.hwnd, TIMER_VISIBILITY, 600, None); } }
@@ -2064,6 +2094,12 @@ impl Dock {
         // preserve a popup's old state only while its owner is still visible.
         if !fg.is_invalid() && !apps::is_desktop(fg) && apps::is_transient(fg, true)
             && (!self.visibility.tucked || apps::visible_bounds(self.visibility.hide_owner).is_some()) {
+            return;
+        }
+        // Focus on another screen doesn't uncover the window over this dock.
+        if self.visibility.tucked && !fg.is_invalid() && !apps::is_desktop(fg)
+            && unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) } != self.hmon
+            && self.window_in_the_way(self.visibility.hide_owner) {
             return;
         }
         if self.window_in_the_way(fg) {
@@ -2913,8 +2949,8 @@ impl Dock {
             return;
         }
         if unsafe { IsIconic(hwnd) }.as_bool() {
-            if let Some(r) = self.icon_rect_for(hwnd) {
-                if crate::minanim::restore(&self.gfx.engine(), hwnd, r, self.hwnd, self.glass_rect()) {
+            if let Some((r, dock, glass)) = restore_spot(hwnd) {
+                if crate::minanim::restore(&self.gfx.engine(), hwnd, r, dock, glass) {
                     return;
                 }
             } else {
@@ -3753,8 +3789,7 @@ impl ItemSpec {
         let target = if crate::folders::is_folder(p) { Target::default() } else { apps::resolve_target(&p.path) };
         let mut icon_paths = vec![p.path.clone()];
         if let Some(exe) = &target.exe && !exe.eq_ignore_ascii_case(&p.path) {
-            if apps::office_exe(exe).is_some() { icon_paths.insert(0, exe.clone()); }
-            else { icon_paths.push(exe.clone()); }
+            icon_paths.push(exe.clone());
         }
         ItemSpec {
             // Keyed by path (not position) so a reordered icon keeps its visual and glides.
@@ -4275,6 +4310,35 @@ fn next_second() -> u32 {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_millis()).unwrap_or(0);
     1000 - ms + 15
 }
+#[test]
+#[ignore = "Requires two connected displays"]
+fn minimize_targets_the_windows_own_display() {
+    let displays = list_displays();
+    assert!(displays.len() >= 2);
+    unsafe {
+        for screen in &displays {
+            let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""),
+                WS_POPUP, screen.rect.left + 100, screen.rect.top + 100, 80, 80, None, None, None, None).unwrap();
+            ICON_SPOTS.with(|spots| {
+                let mut spots = spots.borrow_mut();
+                for display in &displays {
+                    spots.insert(display.hmon.0 as isize, DockSpots {
+                        glass: display.rect,
+                        icons: vec![(hwnd.0 as isize, display.rect)],
+                    });
+                }
+            });
+            assert_eq!(icon_spot(hwnd), Some(screen.rect));
+            let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+            assert!(IsIconic(hwnd).as_bool());
+            assert_eq!(icon_spot(hwnd), Some(screen.rect));
+            assert_eq!(restore_spot(hwnd).unwrap().2, screen.rect);
+            ICON_SPOTS.with(|spots| spots.borrow_mut().clear());
+            DestroyWindow(hwnd).unwrap();
+        }
+    }
+}
+
 #[test]
 #[ignore="Needs interactive Windows composition"]
 fn hidden_dock_search_layers(){

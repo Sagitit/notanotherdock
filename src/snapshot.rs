@@ -63,6 +63,11 @@ struct FrameCache {
 }
 
 impl FrameCache {
+    fn animation(&self, key: isize, pid: u32) -> Option<Arc<Snap>> {
+        let (frame, full) = self.get_full(key, pid)?;
+        (full && frame.taken.elapsed() < Duration::from_secs(3)).then_some(frame)
+    }
+
     fn get(&self, key: isize, pid: u32) -> Option<Arc<Snap>> {
         self.frames.get(&key).filter(|c| c.pid == pid).map(|c| c.frame.clone())
     }
@@ -165,16 +170,9 @@ fn load_preview(hwnd: HWND, pid: u32) -> Option<Arc<Snap>> {
     Some(SNAPS.with(|s| s.borrow_mut().insert(hwnd.0 as isize, pid, snap, false)))
 }
 
-/// An explicit restore can borrow a sharper recovery image for the animation. It does not
-/// promote the minimized window back into the resident cache.
-pub fn get_for_restore(hwnd: HWND) -> Option<Arc<Snap>> {
-    let pid = owner_pid(hwnd);
-    let current = cached(hwnd, pid);
-    if current.as_ref().is_some_and(|frame| edge(frame) > PREVIEW_EDGE) {
-        return current;
-    }
-    let min_edge = current.as_ref().map_or(0, |frame| edge(frame));
-    load_recovery(hwnd, pid, ANIMATION_EDGE, min_edge).map(Arc::new).or(current)
+/// Recovery images are for previews. A stale frame would flash over the live app.
+pub fn animation_frame(hwnd: HWND) -> Option<Arc<Snap>> {
+    SNAPS.with(|cache| cache.borrow().animation(hwnd.0 as isize, owner_pid(hwnd)))
 }
 
 fn cached(hwnd: HWND, pid: u32) -> Option<Arc<Snap>> {
@@ -498,12 +496,9 @@ fn read_frame_pixels(file: &mut (impl Read + Seek), w: u32, h: u32, limit: u32) 
 pub fn minimized(hwnd: HWND) {
     let pid = owner_pid(hwnd);
     if let Some((s, full)) = SNAPS.with(|c| c.borrow().get_full(hwnd.0 as isize, pid)) {
-        let queued = save(hwnd, pid, s, full);
-        // A sharp image the busy writer couldn't take stays sharp in memory for the restore
-        // (until the next capture shrinks it, as for any other window).
-        if queued || !full {
-            SNAPS.with(|s| s.borrow_mut().demote(hwnd.0 as isize, pid));
-        }
+        // Keep the one sharp capture until the next large capture replaces it.
+        // Saving a copy shouldn't turn an immediate restore into an enlarged preview.
+        save(hwnd, pid, s, full);
     }
 }
 
@@ -846,6 +841,21 @@ fn guess_inset(hwnd: HWND) -> (i32, i32, i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animations_never_enlarge_thumbnails_or_replay_old_frames() {
+        let mut cache = FrameCache::default();
+        cache.insert(1, 1, Arc::new(frame(1200, 600, 0)), true);
+        assert_eq!(cache.preview(1, 1).unwrap().w, PREVIEW_EDGE);
+        assert_eq!(cache.animation(1, 1).unwrap().w, 1200);
+        cache.demote(1, 1);
+        assert!(cache.animation(1, 1).is_none());
+        let mut old = frame(800, 600, 0);
+        old.taken -= Duration::from_secs(4);
+        cache.insert(2, 1, Arc::new(old), true);
+        assert!(cache.animation(2, 1).is_none());
+        assert!(cache.preview(2, 1).is_some());
+    }
 
     #[test]
     fn four_hd_frames_and_one_4k_frame_keep_one_bounded_animation_image() {

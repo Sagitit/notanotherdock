@@ -301,6 +301,10 @@ pub fn close() {
             return None;
         }
         c.open = false;
+        c.finish_fx();
+        c.back = None;
+        c.drag = None;
+        c.frames.stop();
         c.stage.grow(c.hwnd, &c.gfx.compositor, &c.glass(), false);
         Some(c.hwnd)
     })
@@ -444,6 +448,36 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
     }
 }
 
+#[test]
+#[ignore = "Requires a Windows desktop compositor"]
+fn dismissal_keeps_calendar_anchored() {
+    use windows::Win32::System::Com::*;
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let engine = Engine::new().unwrap();
+    let mut calendar = create(&engine).unwrap();
+    calendar.zone = RECT { left: 500, top: 900, right: 600, bottom: 950 };
+    calendar.from = calendar.zone;
+    calendar.dock_top = 900;
+    calendar.open = true;
+    calendar.notes = (1..=4).map(|id| crate::notes::Note { id, ..Default::default() }).collect();
+    calendar.refit();
+    let bottom = calendar.stage.panel().bottom;
+    calendar.leave(vec![1, 2, 3, 4]);
+    let halfway = (calendar.nh + calendar.height_for(0)) / 2.0;
+    calendar.nh = halfway;
+    calendar.set_visible_height(halfway);
+    calendar.paint().unwrap();
+    let offset = calendar.brush.Offset().unwrap().Y;
+    assert!(offset > 0.0);
+    assert!((calendar.panel.Size().unwrap().Y + offset - calendar.win_h).abs() < 1.0);
+    calendar.finish_fx();
+    calendar.frames.stop();
+    assert!(calendar.notes.is_empty());
+    assert_eq!(calendar.stage.panel().bottom, bottom);
+    assert_eq!(calendar.brush.Offset().unwrap().Y, 0.0);
+    unsafe { DestroyWindow(calendar.hwnd).unwrap(); }
+}
+
 impl Calendar {
     /// The layers that move as it opens and closes.
     fn glass(&self) -> crate::morph::Glass<'_> {
@@ -505,6 +539,9 @@ impl Calendar {
         let (bx, by) = self.stage.base();
         let _ = self.panel.SetOffset(v3(bx, by + top, 0.0));
         let _ = self.panel.SetSize(v2(wf, ph));
+        // The brush is bottom-aligned for the opening morph. While shrinking,
+        // keep the top of the drawing at the top of the moving panel.
+        let _ = self.brush.SetOffset(v2(0.0, top));
     }
 
     /// How many notification cards show, and how many more there are.
@@ -772,7 +809,7 @@ impl Calendar {
     /// Picks up a finished read of your notifications, resizing the panel to fit.
     fn on_notes(&mut self) {
         let Some(result) = crate::notes::take() else { return };
-        self.finish_fx();
+        if self.fx.is_some() || self.drag.is_some() { return; }
         match result {
             Some(list) => {
                 self.notes = list;
