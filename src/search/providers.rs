@@ -250,9 +250,9 @@ pub(super) fn reload() -> Vec<Item> {
 /// Bounded breadth-first fallback for synced folders missing from SystemIndex.
 /// Only directory entries are inspected. Never read document bodies, follow
 /// symlinks or persist names. The worker is scoped to an open search panel.
-pub(super) fn synced_names(roots: &[String], mut keep_going: impl FnMut() -> bool) -> Option<(Vec<Item>,bool)> {
+pub(super) fn synced_names(roots: &[String], excluded: &super::Exclusions, mut keep_going: impl FnMut() -> bool) -> Option<(Vec<Item>,bool)> {
     use std::{collections::{HashSet, VecDeque}, path::PathBuf, time::Instant};
-    let mut queue: VecDeque<_> = roots.iter().map(PathBuf::from).collect();
+    let mut queue: VecDeque<_> = roots.iter().filter(|p| !excluded.contains(p)).map(PathBuf::from).collect();
     let mut seen = HashSet::new();
     let start = Instant::now();
     let mut out = Vec::new();
@@ -271,6 +271,7 @@ pub(super) fn synced_names(roots: &[String], mut keep_going: impl FnMut() -> boo
             let Ok(kind) = entry.file_type() else { partial = true; continue };
             if kind.is_symlink() || !(kind.is_dir() || kind.is_file()) { continue; }
             let path = entry.path();
+            if kind.is_dir() && excluded.contains(&path.to_string_lossy()) { continue; }
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with("~$") || name.eq_ignore_ascii_case("desktop.ini") { continue; }
             out.push(Item::new(&name, &path.to_string_lossy(), if kind.is_dir() { "Folder" } else { "File" }, ""));
@@ -286,6 +287,23 @@ pub(super) fn name_matches(items: &[Item], terms: &str, limit: usize) -> Vec<Ite
     if words.is_empty() { return vec![]; }
     let matching = items.iter().filter(|it| words.iter().all(|word| it.terms.contains(word)));
     super::rank_candidates(matching, terms, limit)
+}
+
+#[test]
+fn excluded_sync_tree_is_skipped_even_as_a_separate_root() {
+    let dir = std::env::temp_dir().join(format!("dock-sync-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let archive = dir.join("Archived");
+    std::fs::create_dir(&archive).unwrap();
+    std::fs::write(archive.join("hidden.txt"), "").unwrap();
+    std::fs::create_dir(dir.join("Archived projects")).unwrap();
+    let roots = [dir.display().to_string(), archive.display().to_string()];
+    let excluded = super::Exclusions::new(&roots[1..]);
+    let (items, partial) = synced_names(&roots, &excluded, || true).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!partial);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].name, "Archived projects");
 }
 
 #[test]
@@ -333,7 +351,8 @@ fn installed_search_artwork() {
 #[test]
 fn cancelled_sync_walk_cannot_become_a_cached_empty_result() {
     let missing = [std::env::temp_dir().join("nad-missing-sync-root-test").to_string_lossy().into_owned()];
-    assert!(synced_names(&missing,||false).is_none());
-    assert!(synced_names(&missing,||true).unwrap().1);
-    assert!(!synced_names(&[],||true).unwrap().1);
+    let excluded = super::Exclusions::default();
+    assert!(synced_names(&missing,&excluded,||false).is_none());
+    assert!(synced_names(&missing,&excluded,||true).unwrap().1);
+    assert!(!synced_names(&[],&excluded,||true).unwrap().1);
 }

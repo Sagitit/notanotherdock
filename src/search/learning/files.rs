@@ -73,14 +73,14 @@ pub(super) fn save(h: &History) {
     }
 }
 
-pub(in crate::search) fn file_history(limit: usize) -> (Arc<History>, Vec<Item>) {
+pub(in crate::search) fn file_history(limit: usize, excluded: &crate::search::Exclusions) -> (Arc<History>, Vec<Item>) {
     let history = STORE.lock().map(|h| h.clone()).unwrap_or_default();
-    let rows = verified(&history, limit, hour());
+    let rows = verified(&history, limit, hour(), excluded);
     (history, rows)
 }
 
 // Run on the index worker. Check only as many candidates as needed for the list.
-fn verified(h: &History, limit: usize, now: u64) -> Vec<Item> {
+fn verified(h: &History, limit: usize, now: u64, excluded: &crate::search::Exclusions) -> Vec<Item> {
     if limit == 0 {
         return vec![];
     }
@@ -105,7 +105,7 @@ fn verified(h: &History, limit: usize, now: u64) -> Vec<Item> {
     candidates
         .into_iter()
         .filter_map(|(_, path, dir)| {
-            if !local(path) {
+            if excluded.contains(path) || !local(path) {
                 return None;
             }
             let p = std::path::Path::new(path);
@@ -177,11 +177,11 @@ fn isolated_history_worker() {
         Choice::new(&app, "te").save(&app);
         Choice::new(&folder, "te").save(&folder);
     } else {
-        assert_eq!(file_history(5).1.len(), 1);
+        assert_eq!(file_history(5, &Default::default()).1.len(), 1);
         let pending = Choice::new(&folder, "te");
         reset(true).unwrap();
         pending.save(&folder);
-        assert!(file_history(5).1.is_empty());
+        assert!(file_history(5, &Default::default()).1.is_empty());
         assert_eq!(snapshot().0.len(), 1);
         reset(false).unwrap();
         assert!(root.exists());
@@ -204,8 +204,11 @@ fn encrypted_files_round_trip_and_skip_missing_targets() {
     let data = protect(&plain, true).unwrap();
     assert!(!data.windows(10).any(|w| w == b"Cargo.toml"));
     let restored: History = serde_json::from_slice(&protect(&data, false).unwrap()).unwrap();
-    assert_eq!(verified(&restored, 5, 21).len(), 2);
-    assert_eq!(verified(&restored, 1, 21).len(), 1);
-    assert!(verified(&restored, 5, 21 + MAX_AGE).is_empty());
+    let none = crate::search::Exclusions::default();
+    assert_eq!(verified(&restored, 5, 21, &none).len(), 2);
+    assert_eq!(verified(&restored, 1, 21, &none).len(), 1);
+    assert!(verified(&restored, 5, 21 + MAX_AGE, &none).is_empty());
+    let excluded = crate::search::Exclusions::new(&[root.to_string_lossy().into_owned()]);
+    assert!(verified(&restored, 5, 21, &excluded).is_empty());
     assert!(!local(r"\\server\share\secret"));
 }

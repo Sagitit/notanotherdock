@@ -107,6 +107,7 @@ impl SearchCatalog {
         notify: impl Fn() + Copy + Send + 'static,
     ) {
         let work = options.work;
+        let excluded = crate::search::Exclusions::new(&options.excluded_folders);
         let extra = options.sync_folder.clone();
         let shared = std::sync::Arc::new(std::sync::OnceLock::<Vec<String>>::new());
         let limit = (options.limit * 2).clamp(8, 30);
@@ -121,6 +122,7 @@ impl SearchCatalog {
             let results = tx.clone();
             let extra = extra.clone();
             let shared = shared.clone();
+            let excluded = excluded.clone();
             std::thread::spawn(move || {
                 let mut catalog = None;
                 while let Ok(mut q) = requests.recv() {
@@ -128,7 +130,7 @@ impl SearchCatalog {
                     if q.is_empty() { continue; }
                     let roots = shared.get_or_init(|| providers::sync_roots(&extra));
                     if catalog.is_none() {
-                        catalog = providers::synced_names(roots, || loop {
+                        catalog = providers::synced_names(roots, &excluded, || loop {
                             match requests.try_recv() {
                                 Ok(newer) => q = newer,
                                 Err(mpsc::TryRecvError::Empty) => return !q.is_empty(),
@@ -152,7 +154,7 @@ impl SearchCatalog {
             self.tx = Some(sender);
             std::thread::spawn(move || {
                 if learn {
-                    let (history, paths) = learning::file_history(frequent);
+                    let (history, paths) = learning::file_history(frequent, &excluded);
                     if !history.is_empty() {
                         if tx.send(Update::LearnedFiles(history, paths)).is_err() { return; }
                         notify();
@@ -164,13 +166,15 @@ impl SearchCatalog {
                             q = newer;
                         }
                         if q.is_empty() { continue; }
-                        let query = if let Some(terms) = addons::work_terms(&q, work) {
-                            crate::search::scoped_sql(terms, true, contents, limit, Some(shared.get_or_init(|| providers::sync_roots(&extra))))
+                        let (terms, roots) = if let Some(terms) = addons::work_terms(&q, work) {
+                            (terms, Some(shared.get_or_init(|| providers::sync_roots(&extra)).as_slice()))
                         } else {
-                            crate::search::sql(&q, names, contents, limit)
+                            (q.as_str(), None)
                         };
-                        let hits = query
+                        let query = crate::search::index_query(terms, names || roots.is_some(), contents, limit, roots, &excluded);
+                        let mut hits = query
                             .map_or(Some(vec![]), |sql| providers::files(&sql).inspect_err(|_| { crate::diagnostics::fault(crate::diagnostics::Fault::SearchIndex); }).ok());
+                        if let Some(rows) = &mut hits { rows.retain(|row| !excluded.contains(&row.target)); }
                         if tx.send(Update::Files(q, hits)).is_err() {
                             break;
                         }

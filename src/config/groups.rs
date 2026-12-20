@@ -263,6 +263,8 @@ pub struct SearchConfig {
     #[serde(default)]
     #[serde(rename = "search_sync_folder")]
     pub sync_folder: String,
+    #[serde(rename = "search_excluded_folders")]
+    pub excluded_folders: Vec<String>,
 }
 
 impl Default for SearchConfig {
@@ -288,6 +290,7 @@ impl Default for SearchConfig {
             contents: true,
             work: false,
             sync_folder: String::new(),
+            excluded_folders: Vec::new(),
         }
     }
 }

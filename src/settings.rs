@@ -2188,6 +2188,11 @@ impl Settings {
                                 action = Some(Action::Choose { key, options, current: self.get_choice(key), anchor: screen_box, min_w });
                             }
                         }
+                        Kind::Button(_) if key == "remove_exclusion" => {
+                            let path = &self.rows.placed[i].row.desc;
+                            self.document.cfg.search.excluded_folders.retain(|folder| folder != path);
+                            self.save(false);
+                        }
                         Kind::Button(_) => action = Some(Action::Button(key)),
                         _ => {}
                     }
@@ -2747,6 +2752,23 @@ fn run(hwnd: HWND, action: Action) {
                 });
             }
         }
+        Action::Button("search_excluded_folders") => match library::excluded_folder(hwnd) {
+            Ok(Some(folder)) if folder.is_absolute() => {
+                with(|s| {
+                    let path = folder.to_string_lossy();
+                    let folders = &mut s.document.cfg.search.excluded_folders;
+                    if !folders.iter().any(|p| p.to_lowercase() == path.to_lowercase()) {
+                        folders.push(path.into_owned());
+                        s.save(false);
+                        s.draw();
+                    }
+                });
+            }
+            Err(error) => unsafe {
+                MessageBoxW(hwnd, &HSTRING::from(error.to_string()), w!("Excluded folders"), MB_OK | MB_ICONWARNING);
+            },
+            _ => {}
+        },
         Action::Button("search_index") => crate::apps::launch(&crate::apps::system_program("control.exe"),"/name Microsoft.IndexingOptions"),
         Action::Button(key @ ("search_reset_learning" | "search_reset_files")) => {
             let files = key == "search_reset_files";
@@ -3028,7 +3050,7 @@ mod tests {
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
         "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
-        "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files",
+        "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
         "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "native_tray_menus",
@@ -3094,7 +3116,7 @@ mod tests {
         assert_eq!(titles(1), ["Hiding", "Apps & previews", "Starting", "Displays", "OLED care"]);
         assert_eq!(titles(2), ["Effects", "Speed"]);
         assert!(titles(3).is_empty() && titles(4).is_empty());
-        assert_eq!(titles(6).len(), 4);
+        assert_eq!(titles(6), ["General", "Sources", "Excluded folders", "Add-ons", "Shortcuts"]);
         // One card per widget, in the dock's own order, each with its switch.
         let widgets = v.page(WIDGETS_PAGE).cards;
         assert_eq!(widgets.len(), crate::widgets::WidgetId::ALL.len());

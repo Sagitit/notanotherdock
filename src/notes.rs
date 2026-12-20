@@ -81,7 +81,7 @@ fn invalidate_read() -> usize {
 /// dock's clock).
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 // Keep only identity and arrival time. Windows can replace a toast under the same ID.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 struct Toast {
     app: String,
     id: u32,
@@ -103,6 +103,24 @@ pub(crate) struct Alerts {
 }
 
 impl Alerts {
+    fn restore(&mut self, path: &std::path::Path) {
+        if let Ok(data) = std::fs::read(path)
+            && let Ok(saved) = serde_json::from_slice::<Vec<Toast>>(&data) {
+            // The first Windows read will discard missing or replaced toasts.
+            self.entries = saved.into_iter().map(|key| (key, Alert::Pending)).collect();
+        }
+    }
+
+    fn save(&self, path: &std::path::Path) {
+        let pending: Vec<_> = self.entries.iter()
+            .filter_map(|(key, state)| (*state == Alert::Pending).then_some(key)).collect();
+        if pending.is_empty() {
+            let _ = std::fs::remove_file(path);
+        } else if let Ok(json) = serde_json::to_string(&pending) {
+            let _ = crate::config::write_atomic(path, &json, false);
+        }
+    }
+
     fn update(&mut self, next: Vec<Toast>) -> bool {
         if self.initialized && self.entries.len() == next.len() && next.iter().all(|key| self.entries.contains_key(key)) {
             return false;
@@ -117,12 +135,15 @@ impl Alerts {
         true
     }
 
-    fn acknowledge(&mut self, apps: &[&str]) {
+    fn acknowledge(&mut self, apps: &[&str]) -> bool {
+        let mut changed = false;
         for (toast, state) in &mut self.entries {
             if apps.iter().any(|app| app.eq_ignore_ascii_case(&toast.app)) {
+                changed |= *state == Alert::Pending;
                 *state = Alert::Quiet;
             }
         }
+        changed
     }
 
     // New alerts take precedence over older notifications from the same app.
@@ -135,6 +156,8 @@ impl Alerts {
 }
 
 static ALERTS: std::sync::LazyLock<Mutex<Alerts>> = std::sync::LazyLock::new(Default::default);
+static PENDING_PATH: std::sync::LazyLock<std::path::PathBuf> =
+    std::sync::LazyLock::new(|| crate::config::config_dir().join("pending-alerts.json"));
 
 #[cfg(test)]
 pub(crate) fn simulate_alert(app: Option<&str>) {
@@ -143,12 +166,17 @@ pub(crate) fn simulate_alert(app: Option<&str>) {
 
 pub(crate) fn alerts(foreground: &[&str]) -> Alerts {
     let Ok(mut alerts) = ALERTS.lock() else { return Alerts::default() };
-    alerts.acknowledge(foreground);
+    if alerts.acknowledge(foreground) && !cfg!(test) {
+        alerts.save(&PENDING_PATH);
+    }
     alerts.clone()
 }
 
 fn update_alerts(next: Vec<Toast>) {
-    if let Ok(mut alerts) = ALERTS.lock() && alerts.update(next) {
+    if let Ok(mut alerts) = ALERTS.lock() {
+        if !alerts.initialized && !cfg!(test) { alerts.restore(&PENDING_PATH); }
+        if !alerts.update(next) { return; }
+        if !cfg!(test) { alerts.save(&PENDING_PATH); }
         drop(alerts);
         crate::refresh_soon();
     }
@@ -311,6 +339,27 @@ mod alert_tests {
 
     fn toast(app: &str, id: u32, time: i64) -> Toast {
         Toast { app: app.into(), id, time }
+    }
+
+    #[test]
+    fn restart_resumes_only_unacknowledged_surviving_toasts() {
+        let path = std::env::temp_dir().join(format!("dock-alerts-{}.json", std::process::id()));
+        let mut before = Alerts::default();
+        let old = toast("old", 1, 1);
+        let mail = toast("mail", 2, 2);
+        before.update(vec![old.clone()]);
+        before.update(vec![old.clone(), mail.clone(), toast("removed", 3, 3), toast("changed", 4, 4)]);
+        before.save(&path);
+        let mut after = Alerts::default();
+        after.restore(&path);
+        after.update(vec![old, mail, toast("changed", 4, 5)]);
+        assert_eq!(after.indicator(&["mail"]), Alert::Pending);
+        assert_eq!(after.indicator(&["removed"]), Alert::Quiet);
+        assert_eq!(after.indicator(&["old"]), Alert::History);
+        assert_eq!(after.indicator(&["changed"]), Alert::History);
+        assert!(after.acknowledge(&["mail"]));
+        after.save(&path);
+        assert!(!path.exists());
     }
 
     #[test]

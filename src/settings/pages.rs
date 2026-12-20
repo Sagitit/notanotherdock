@@ -522,6 +522,12 @@ impl View<'_> {
     }
 
     fn search_page(&self) -> Page {
+        let mut exclusions = vec![row("search_excluded_folders", "\u{E8B7}", "Exclude a folder",
+            "Hide the folder and its contents from search and frequent items.", Button("Add folder"))];
+        for path in &self.cfg.search.excluded_folders {
+            let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
+            exclusions.push(row("remove_exclusion", "\u{E8B7}", name, path, Button("Remove")));
+        }
         Page { sections: Vec::new(), cards: vec![
             card("\u{E721}", "General", None, one(vec![
                 row("search_shortcut", "\u{E765}", "Open dock search", "Win replaces Start when pressed alone", Choice(crate::search::SHORTCUTS.iter().map(|(k,v)| (k.to_string(),v.to_string())).collect())),
@@ -544,6 +550,7 @@ impl View<'_> {
                 row("search_files", "\u{E8B7}", "Files and folders", "Search names in the Windows index", Toggle),
                 row("search_contents", "\u{E8A5}", "File contents", "Include text from indexed documents", Toggle),
             ])),
+            card("\u{E8B7}", "Excluded folders", None, one(exclusions)),
             card("\u{E710}", "Add-ons", None, one(vec![
                 row("search_calculator", "\u{E8EF}", "Calculator", "Try 12 * (5 + 2). Press Enter to copy the answer.", Toggle),
                 row("search_units", "\u{E8CB}", "Unit converter", "Try 10 km to mi, 72 f to c or 5 kg to lb.", Toggle),
