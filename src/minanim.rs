@@ -296,6 +296,36 @@ fn restore_accepts_a_sharper_capture_of_the_same_window() {
     assert!(!looks_like(&preview,&frame(1280,1024,180)));
 }
 
+// GPU-backed apps can return a solid background before their first paint.
+// Ignore the outer border and look for detail inside the window.
+fn has_content(snap: &snapshot::Snap) -> bool {
+    let (w, h) = (snap.w as usize, snap.h as usize);
+    if w < 8 || h < 8 { return false; }
+    let center = (h / 2 * w + w / 2) * 4;
+    let reference = &snap.pixels[center..center + 3];
+    for y in (3..h - 3).step_by((h / 160).max(1)) {
+        for x in (3..w - 3).step_by((w / 240).max(1)) {
+            let pixel = (y * w + x) * 4;
+            if (0..3).any(|i| snap.pixels[pixel + i].abs_diff(reference[i]) > 12) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn a_dark_unpainted_window_is_not_ready_for_restore() {
+    let mut snap = snapshot::Snap {
+        w: 80, h: 60, pixels: vec![26; 80 * 60 * 4], taken: Instant::now(),
+        inset: (0, 0, 0, 0), dark: true, no_border: false,
+    };
+    snap.pixels[..80 * 4].fill(255);
+    assert!(!has_content(&snap));
+    snap.pixels[80 * 10 * 4..80 * 11 * 4].fill(220);
+    assert!(has_content(&snap));
+}
+
 /// Compare corresponding points even if the cached frame is a thumbnail.
 fn looks_like(a: &snapshot::Snap, b: &snapshot::Snap) -> bool {
     if !same_shape(a.w, a.h, b) { return false; }
@@ -504,6 +534,7 @@ pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> boo
     let snap = snapshot::animation_frame(target).filter(|snap| {
         let visible = visible_part(snap, win);
         visible.right - visible.left <= snap.w as i32 + 2 && visible.bottom - visible.top <= snap.h as i32 + 2
+            && has_content(snap)
     });
     // What's behind the window's spot (and its shadow), before anything changes there.
     let area = cover_area(win);
@@ -511,7 +542,7 @@ pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> boo
     // it's clicked again quickly): the picture would be of the effect, and would stay up as a
     // second, frozen window while this one pours out.
     let playing = LAMP.with(|l| l.try_borrow().ok().is_some_and(|l| l.as_ref().is_some_and(|lamp| lamp.busy())));
-    let behind = if playing { None } else { snapshot::screen(area) };
+    let behind = if playing { None } else { snapshot::screen(area, dock) };
     let Some(snap) = snap else {
         let Some(behind) = behind else { return false };
         return LAMP.with(|l| {
@@ -989,13 +1020,16 @@ pub fn on_timer(hwnd: HWND, id: usize) {
             let Ok(mut slot) = l.try_borrow_mut() else { return };
             let Some(lamp) = slot.as_mut() else { return };
             let Some((target, icon, since)) = lamp.awaiting_frame else { return };
-            if let Some(snap) = snapshot::animation_frame(target).filter(|s| s.taken >= since)
+            if let Some(snap) = snapshot::animation_frame(target).filter(|s| s.taken >= since && has_content(s))
                 && let Some(win) = frame_rect(target)
                 && unsafe { MonitorFromRect(&win, MONITOR_DEFAULTTONEAREST) == MonitorFromRect(&icon, MONITOR_DEFAULTTONEAREST) }
                 && let Ok(picture) = lamp.run(&snap, win, icon, false, None) {
                 lamp.awaiting_frame = None;
-                lamp.live = Some((target, picture, snap.w, snap.h, win, Some(since)));
-                lamp.settled.set(true);
+                lamp.live = Some((target, picture, snap.w, snap.h, win, Some(Instant::now())));
+                lamp.settled.set(false);
+                lamp.settle_wait.set(None);
+                crate::request_window_snapshot(target);
+                unsafe { SetTimer(hwnd, TIMER_FRESH, 30, None); }
                 lamp.maxed_look = None;
                 lamp.last = Some((target.0 as isize, false, Instant::now()));
                 log("restore: animated new window capture");
@@ -1410,7 +1444,7 @@ impl Lamp {
     fn refresh_restore(&self, since: Instant) {
         let Some((target, picture, w, h, win, _)) = &self.live else { return };
         if self.settled.get() { return; }
-        let Some(snap) = snapshot::get(*target).filter(|s| s.taken >= since) else { return };
+        let Some(snap) = snapshot::get(*target).filter(|s| s.taken >= since && has_content(s)) else { return };
         if snap.w < *w || snap.h < *h || !same_shape(*w, *h, &snap) { return; }
         if self.maxed_look.as_ref().is_some_and(|old| !looks_like(old, &snap)) { return; }
         let updated = if (snap.w, snap.h) == (*w, *h) {

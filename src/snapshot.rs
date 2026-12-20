@@ -504,8 +504,23 @@ pub fn minimized(hwnd: HWND) {
 
 /// What's on the screen in `area`, as it is now (top-down BGRA, opaque).
 /// Used only for a temporary compositor backdrop.
-pub fn screen(area: RECT) -> Option<Snap> {
-    unsafe { grab(GetDesktopWindow(), Some(area)) }
+pub fn screen(area: RECT, dock: HWND) -> Option<Snap> {
+    unsafe {
+        // The live dock slides independently above the restore cover. Capturing
+        // its pixels here would leave a second, stationary dock behind it.
+        let mut bounds = RECT::default();
+        let mut affinity = 0;
+        let exclude = GetWindowRect(dock, &mut bounds).is_ok()
+            && bounds.left < area.right && bounds.right > area.left
+            && bounds.top < area.bottom && bounds.bottom > area.top
+            && GetWindowDisplayAffinity(dock, &mut affinity).is_ok()
+            && affinity == WDA_NONE.0
+            && SetWindowDisplayAffinity(dock, WDA_EXCLUDEFROMCAPTURE).is_ok();
+        if exclude { let _ = DwmFlush(); }
+        let frame = grab(GetDesktopWindow(), Some(area));
+        if exclude { let _ = SetWindowDisplayAffinity(dock, WDA_NONE); }
+        frame
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -841,6 +856,42 @@ fn guess_inset(hwnd: HWND) -> (i32, i32, i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Requires an interactive Windows desktop"]
+    fn backdrop_omits_the_live_dock_and_restores_capture() {
+        use windows::core::w;
+        use windows::Win32::System::Com::*;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let engine = crate::gfx::Engine::new().unwrap();
+            let dock = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"), w!(""), WS_POPUP, 230, 230, 160, 90, None, None, None, None).unwrap();
+            let gfx = crate::gfx::Gfx::new(&engine, dock).unwrap();
+            let sprite = gfx.compositor.CreateSpriteVisual().unwrap();
+            let color = windows::UI::Color { A: 255, R: 240, G: 40, B: 170 };
+            sprite.SetBrush(&gfx.compositor.CreateColorBrushWithColor(color).unwrap()).unwrap();
+            sprite.SetSize(crate::gfx::v2(160., 90.)).unwrap();
+            gfx.root.Children().unwrap().InsertAtTop(&sprite).unwrap();
+            let _ = ShowWindow(dock, SW_SHOWNOACTIVATE);
+            let mut msg = MSG::default();
+            for _ in 0..5 {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+                DwmFlush().unwrap();
+            }
+            let area = RECT { left: 230, top: 230, right: 390, bottom: 320 };
+            let center = |frame: Snap| frame.pixels[(45 * 160 + 80) * 4..][..3].to_vec();
+            let before = center(grab(GetDesktopWindow(), Some(area)).unwrap());
+            let behind = center(screen(area, dock).unwrap());
+            DwmFlush().unwrap();
+            let after = center(grab(GetDesktopWindow(), Some(area)).unwrap());
+            DestroyWindow(dock).unwrap();
+            assert_eq!(before, after);
+            assert_ne!(before, behind);
+        }
+    }
 
     #[test]
     fn animations_never_enlarge_thumbnails_or_replay_old_frames() {

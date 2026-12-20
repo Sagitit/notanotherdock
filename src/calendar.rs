@@ -335,7 +335,8 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         c.from_r = from_r;
         c.open = true;
         c.dock_top = dock_top;
-        c.nh = c.notes_height();
+        // Reserve the height already known from the clock's notification count.
+        c.nh = c.height_for(crate::notes::count().max(c.notes.len()));
         c.layout(dock_top);
         crate::notes::fetch(c.hwnd, WM_APP_NOTES);
         c.draw();
@@ -403,7 +404,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
         let brush = c.CreateSurfaceBrushWithSurface(&surface).ok()?;
         let _ = brush.SetStretch(CompositionStretch::None);
         let _ = brush.SetHorizontalAlignmentRatio(0.0);
-        let _ = brush.SetVerticalAlignmentRatio(1.0);
+        let _ = brush.SetVerticalAlignmentRatio(0.0);
         let sprite = c.CreateSpriteVisual().ok()?;
         let _ = sprite.SetBrush(&brush);
         let _ = sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0));
@@ -459,17 +460,21 @@ fn dismissal_keeps_calendar_anchored() {
     calendar.from = calendar.zone;
     calendar.dock_top = 900;
     calendar.open = true;
+    calendar.layout(calendar.dock_top);
+    let frame = calendar.stage.frame();
     calendar.notes = (1..=4).map(|id| crate::notes::Note { id, ..Default::default() }).collect();
     calendar.refit();
+    assert_eq!(calendar.stage.frame(), frame);
     let bottom = calendar.stage.panel().bottom;
     calendar.leave(vec![1, 2, 3, 4]);
     let halfway = (calendar.nh + calendar.height_for(0)) / 2.0;
     calendar.nh = halfway;
     calendar.set_visible_height(halfway);
     calendar.paint().unwrap();
-    let offset = calendar.brush.Offset().unwrap().Y;
+    let offset = calendar.panel.Offset().unwrap().Y - calendar.stage.base().1;
     assert!(offset > 0.0);
     assert!((calendar.panel.Size().unwrap().Y + offset - calendar.win_h).abs() < 1.0);
+    assert_eq!(calendar.brush.VerticalAlignmentRatio().unwrap(), 0.0);
     calendar.finish_fx();
     calendar.frames.stop();
     assert!(calendar.notes.is_empty());
@@ -519,8 +524,8 @@ impl Calendar {
     /// after it opened), it grows on to the new size from where it is; otherwise it's put there.
     fn reshape(&mut self) {
         let opening = self.stage.moving();
-        self.layout(self.dock_top);
-        if opening {
+        let moved = self.layout(self.dock_top);
+        if opening && !moved {
             self.stage.grow(self.hwnd, &self.gfx.compositor, &self.glass(), true);
         } else {
             self.stage.rest(&self.glass());
@@ -539,9 +544,6 @@ impl Calendar {
         let (bx, by) = self.stage.base();
         let _ = self.panel.SetOffset(v3(bx, by + top, 0.0));
         let _ = self.panel.SetSize(v2(wf, ph));
-        // The brush is bottom-aligned for the opening morph. While shrinking,
-        // keep the top of the drawing at the top of the moving panel.
-        let _ = self.brush.SetOffset(v2(0.0, top));
     }
 
     /// How many notification cards show, and how many more there are.
