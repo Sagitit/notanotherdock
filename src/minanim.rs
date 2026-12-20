@@ -251,7 +251,7 @@ fn restore_animates_without_cached_pixels() {
         let _ = ShowWindow(target, SW_SHOWMINNOACTIVE);
         let icon = RECT { left: 280, top: 460, right: 320, bottom: 500 };
         assert!(snapshot::animation_frame(target).is_none());
-        assert!(restore(&engine, target, icon, HWND_TOPMOST, RECT::default()));
+        assert!(restore(&engine, target, icon, HWND_TOPMOST));
         let started = Instant::now();
         let mut animated = false;
         while started.elapsed().as_secs() < 3 {
@@ -457,11 +457,6 @@ pub fn play(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
     }
 }
 
-/// Brings a minimized window back from the dock: the effect pours it out of its icon first,
-/// and the real window takes over the moment the effect ends. Returns false (and does
-/// nothing) when there's no effect to play, so the caller restores it the plain way.
-/// The window comes back under a cover straight away (see `bring_back_early`), so the picture
-/// that pours out is kept up to date; `dock` is the dock window and `glass` where its glass is.
 /// Puts an effect window (always-on-top) just under the docks, so a dock never vanishes under
 /// it: a minimizing window flows into its icon from behind the dock, and the still pictures
 /// before and after the effect (as big as a maximized window) leave the dock showing.
@@ -491,7 +486,8 @@ fn under_docks(hwnd: HWND) {
     }
 }
 
-pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, glass: RECT) -> bool {
+/// Animate from the target display's icon. Return false for a plain restore.
+pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> bool {
     if !ENABLED.load(Ordering::Relaxed) || !unsafe { IsIconic(target) }.as_bool() {
         return false;
     }
@@ -524,7 +520,7 @@ pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, glass:
             lamp.clear_standby();
             lamp.pending = Some(target);
             lamp.awaiting_frame = Some((target, icon, Instant::now()));
-            if !lamp.bring_back_early(engine, behind, area, dock, glass) {
+            if !lamp.bring_back_early(engine, behind, area, dock) {
                 lamp.pending = None;
                 lamp.drop_backdrop();
                 return false;
@@ -537,7 +533,7 @@ pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, glass:
     let ok = start(engine, target, &snap, win, icon, false);
     let early = ok
         && behind.is_some_and(|b| {
-            LAMP.with(|l| l.try_borrow_mut().ok().and_then(|mut l| l.as_mut().map(|lamp| lamp.bring_back_early(engine, b, area, dock, glass))).unwrap_or(false))
+            LAMP.with(|l| l.try_borrow_mut().ok().and_then(|mut l| l.as_mut().map(|lamp| lamp.bring_back_early(engine, b, area, dock))).unwrap_or(false))
         });
     log(&format!(
         "restore: effect ready in {:?}, picture {}x{} for window {}x{}, window back early: {early}",
@@ -1346,8 +1342,9 @@ impl Lamp {
     /// be with what's there now (`behind`, a picture of `area`), bring the real window back under
     /// that cover straight away, and keep taking new pictures of it for the effect. So the window
     /// that pours out is the window as it is now, and it has the keyboard from the click on.
-    /// The dock's glass (`glass`) stays a hole: the dock is above the cover and draws itself.
-    fn bring_back_early(&mut self, engine: &Rc<Engine>, behind: snapshot::Snap, area: RECT, dock: HWND, glass: RECT) -> bool {
+    /// Keep the backdrop opaque under the dock. Smart Hide can slide the dock
+    /// away mid-restore, exposing the real window through any transparent cutout.
+    fn bring_back_early(&mut self, engine: &Rc<Engine>, behind: snapshot::Snap, area: RECT, dock: HWND) -> bool {
         if self.pending.is_none() {
             return false;
         }
@@ -1355,17 +1352,11 @@ impl Lamp {
         if w as i32 != area.right - area.left || h as i32 != area.bottom - area.top {
             return false;
         }
-        let mut px = behind.pixels;
-        let (x0, x1) = ((glass.left - area.left).clamp(0, w as i32) as usize, (glass.right - area.left).clamp(0, w as i32) as usize);
-        let (y0, y1) = ((glass.top - area.top).clamp(0, h as i32) as usize, (glass.bottom - area.top).clamp(0, h as i32) as usize);
-        for y in y0..y1 {
-            px[(y * w + x0) * 4..(y * w + x1) * 4].fill(0);
-        }
         let (lamp, t0) = (self.hwnd.0 as isize, Instant::now());
         let Some((bd, gfx)) = self.backdrop(engine) else { return false };
         let bd = *bd;
         let shown = (|| -> Result<()> {
-            let picture = gfx.image_surface(&px, w as u32, h as u32)?;
+            let picture = gfx.image_surface(&behind.pixels, w as u32, h as u32)?;
             let brush = gfx.compositor.CreateSurfaceBrushWithSurface(&picture)?;
             let sprite = gfx.compositor.CreateSpriteVisual()?;
             sprite.SetBrush(&brush)?;

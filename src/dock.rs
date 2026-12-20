@@ -88,26 +88,21 @@ pub static CONTROLLER_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::
 thread_local! {
     /// Where each open window's app icon sits on screen, per dock: kept ready so Windows can be
     /// told at any moment (even mid-click, while a dock is busy) where a window minimizes to.
-    static ICON_SPOTS: std::cell::RefCell<HashMap<isize, DockSpots>> = std::cell::RefCell::new(HashMap::new());
-}
-
-struct DockSpots {
-    glass: RECT,
-    icons: Vec<(isize, RECT)>,
+    static ICON_SPOTS: std::cell::RefCell<HashMap<isize, Vec<(isize, RECT)>>> = std::cell::RefCell::new(HashMap::new());
 }
 
 /// The dock icon a window minimizes into, if any dock shows its app.
 pub fn icon_spot(hwnd: HWND) -> Option<RECT> {
-    restore_spot(hwnd).map(|(icon, _, _)| icon)
+    restore_spot(hwnd).map(|(icon, _)| icon)
 }
 
-fn restore_spot(hwnd: HWND) -> Option<(RECT, HWND, RECT)> {
+fn restore_spot(hwnd: HWND) -> Option<(RECT, HWND)> {
     let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     ICON_SPOTS.with(|spots| {
         spots.borrow().iter().find_map(|(&dock, spots)| {
-            let &(_, rect) = spots.icons.iter().find(|(window, _)| *window == hwnd.0 as isize)?;
+            let &(_, rect) = spots.iter().find(|(window, _)| *window == hwnd.0 as isize)?;
             (unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) } == monitor)
-                .then_some((rect, HWND(dock as *mut _), spots.glass))
+                .then_some((rect, HWND(dock as *mut _)))
         })
     })
 }
@@ -1239,7 +1234,6 @@ impl Dock {
             .flat_map(|it| it.windows.iter())
             .filter_map(|&w| self.icon_rect_for(w).map(|r| (w.0 as isize, r)))
             .collect();
-        let spots = DockSpots { glass: self.glass_rect(), icons: spots };
         ICON_SPOTS.with(|s| s.borrow_mut().insert(self.hwnd.0 as isize, spots));
     }
 
@@ -2949,8 +2943,8 @@ impl Dock {
             return;
         }
         if unsafe { IsIconic(hwnd) }.as_bool() {
-            if let Some((r, dock, glass)) = restore_spot(hwnd) {
-                if crate::minanim::restore(&self.gfx.engine(), hwnd, r, dock, glass) {
+            if let Some((r, dock)) = restore_spot(hwnd) {
+                if crate::minanim::restore(&self.gfx.engine(), hwnd, r, dock) {
                     return;
                 }
             } else {
@@ -4322,17 +4316,14 @@ fn minimize_targets_the_windows_own_display() {
             ICON_SPOTS.with(|spots| {
                 let mut spots = spots.borrow_mut();
                 for display in &displays {
-                    spots.insert(display.hmon.0 as isize, DockSpots {
-                        glass: display.rect,
-                        icons: vec![(hwnd.0 as isize, display.rect)],
-                    });
+                    spots.insert(display.hmon.0 as isize, vec![(hwnd.0 as isize, display.rect)]);
                 }
             });
             assert_eq!(icon_spot(hwnd), Some(screen.rect));
             let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
             assert!(IsIconic(hwnd).as_bool());
             assert_eq!(icon_spot(hwnd), Some(screen.rect));
-            assert_eq!(restore_spot(hwnd).unwrap().2, screen.rect);
+            assert_eq!(restore_spot(hwnd).unwrap().1.0, screen.hmon.0);
             ICON_SPOTS.with(|spots| spots.borrow_mut().clear());
             DestroyWindow(hwnd).unwrap();
         }
