@@ -471,41 +471,38 @@ impl WindowScanner {
         unsafe {
             let _ = EnumWindows(Some(collect), LPARAM(&mut hwnds as *mut _ as isize));
         }
-        let own_pid = std::process::id();
-        // Process IDs can be reused between scans. Share successful queries only within one scan.
         self.procs.clear();
-        let mut out = Vec::new();
-        for hwnd in hwnds {
-            if !is_app_window(hwnd, own_pid) {
-                continue;
-            }
-            let mut pid = 0u32;
-            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-            let mut info = self.proc_cached(pid);
+        hwnds.into_iter().filter_map(|hwnd| self.inspect(hwnd)).collect()
+    }
 
-            if info.exe.to_lowercase().ends_with("\\applicationframehost.exe") {
-                if let Some(app_pid) = hosted_core_window_pid(hwnd, pid) {
-                    info = self.proc_cached(app_pid);
-
-                }
-            }
-            if !app_window_class(&info.exe, &class_name(hwnd)) {
-                continue;
-            }
-            let prop_aumid = window_aumid(hwnd);
-            let packaged = info.packaged_aumid.is_some();
-            let aumid_raw = info.packaged_aumid.clone().or(prop_aumid);
-            out.push(WinInfo {
-                hwnd, pid,
-                exe: info.exe.to_lowercase(),
-                aumid: aumid_raw.as_ref().map(|s| s.to_lowercase()),
-                packaged,
-                aumid_raw,
-                exe_raw: info.exe.clone(),
-            });
+    pub(crate) fn inspect(&mut self, hwnd: HWND) -> Option<WinInfo> {
+        if !is_app_window(hwnd, std::process::id()) {
+            return None;
         }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        let mut info = self.proc_cached(pid);
 
-        out
+        if info.exe.to_lowercase().ends_with("\\applicationframehost.exe") {
+            if let Some(app_pid) = hosted_core_window_pid(hwnd, pid) {
+                info = self.proc_cached(app_pid);
+
+            }
+        }
+        if !app_window_class(&info.exe, &class_name(hwnd)) {
+            return None;
+        }
+        let prop_aumid = window_aumid(hwnd);
+        let packaged = info.packaged_aumid.is_some();
+        let aumid_raw = info.packaged_aumid.clone().or(prop_aumid);
+        Some(WinInfo {
+            hwnd, pid,
+            exe: info.exe.to_lowercase(),
+            aumid: aumid_raw.as_ref().map(|s| s.to_lowercase()),
+            packaged,
+            aumid_raw,
+            exe_raw: info.exe.clone(),
+        })
     }
 
     fn proc_cached(&mut self, pid: u32) -> ProcInfo {

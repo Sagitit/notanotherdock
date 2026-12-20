@@ -91,6 +91,84 @@ thread_local! {
     static ICON_SPOTS: std::cell::RefCell<HashMap<isize, Vec<(isize, RECT)>>> = std::cell::RefCell::new(HashMap::new());
 }
 
+struct PendingLaunch {
+    target: Target,
+    monitor: HMONITOR,
+    started: std::time::Instant,
+}
+
+thread_local! {
+    static LAUNCHES: std::cell::RefCell<Vec<PendingLaunch>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn expect_launch(path: &str, monitor: HMONITOR) {
+    if unsafe { GetSystemMetrics(SM_CMONITORS) } < 2 { return; }
+    let target = apps::resolve_target(path);
+    LAUNCHES.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        queue.retain(|p| p.started.elapsed().as_secs() < 8);
+        queue.push(PendingLaunch { target, monitor, started: std::time::Instant::now() });
+    });
+}
+
+// Explorer can start a different process or activate a single-instance app.
+// Consume the request before moving the window, which can trigger more events.
+pub(crate) fn route_launch(hwnd: HWND) {
+    if !LAUNCHES.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        queue.retain(|p| p.started.elapsed().as_secs() < 8);
+        !queue.is_empty()
+    }) { return; }
+    if unsafe { IsIconic(hwnd) }.as_bool() || apps::is_explorer_transfer(hwnd) { return; }
+    let Some(w) = WindowScanner::default().inspect(hwnd) else { return };
+    let monitor = LAUNCHES.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        let index = matching_pin(queue.iter().map(|p| &p.target), &w)?;
+        Some(queue.remove(index).monitor)
+    });
+    if let Some(monitor) = monitor {
+        move_to_display(hwnd, monitor);
+    }
+}
+
+fn move_to_display(hwnd: HWND, dest: HMONITOR) {
+    unsafe {
+        let source = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if source == dest || apps::is_admin_window(hwnd) { return; }
+        let mut from = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut to = from;
+        if !GetMonitorInfoW(source, &mut from).as_bool() || !GetMonitorInfoW(dest, &mut to).as_bool() { return; }
+        let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        if GetWindowPlacement(hwnd, &mut wp).is_err() { return; }
+        // WINDOWPLACEMENT uses workspace coordinates. Move the normal rectangle
+        // before restore so Windows never shows it on the previous screen.
+        let r = wp.rcNormalPosition;
+        let width = (to.rcWork.right - to.rcWork.left).max(1);
+        let height = (to.rcWork.bottom - to.rcWork.top).max(1);
+        let w = (r.right - r.left).clamp(1, width);
+        let h = (r.bottom - r.top).clamp(1, height);
+        let left = to.rcMonitor.left + (r.left - from.rcMonitor.left).clamp(0, width - w);
+        let top = to.rcMonitor.top + (r.top - from.rcMonitor.top).clamp(0, height - h);
+        wp.rcNormalPosition = RECT { left, top, right: left + w, bottom: top + h };
+        wp.ptMaxPosition = POINT { x: -1, y: -1 };
+        if IsIconic(hwnd).as_bool() {
+            wp.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+        }
+        if IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+            // A maximized window keeps its own position independently of rcNormalPosition.
+            let mut bounds = RECT::default();
+            if GetWindowRect(hwnd, &mut bounds).is_err() { return; }
+            let dx = (from.rcWork.left - bounds.left).max(0);
+            let dy = (from.rcWork.top - bounds.top).max(0);
+            let _ = SetWindowPos(hwnd, None, to.rcWork.left - dx, to.rcWork.top - dy,
+                width + dx + (bounds.right - from.rcWork.right).max(0),
+                height + dy + (bounds.bottom - from.rcWork.bottom).max(0),
+                SWP_NOACTIVATE | SWP_NOZORDER);
+        }
+        let _ = SetWindowPlacement(hwnd, &wp);
+    }
+}
+
 /// The dock icon a window minimizes into, if any dock shows its app.
 pub fn icon_spot(hwnd: HWND) -> Option<RECT> {
     restore_spot(hwnd).map(|(icon, _)| icon)
@@ -2843,6 +2921,7 @@ impl Dock {
             return;
         }
         let it = &self.items[i];
+        expect_launch(&it.launch, self.hmon);
         apps::launch(&it.launch, &it.args);
         if self.cfg.bounces() { self.animate_bounce(i, false); }
     }
@@ -2871,6 +2950,7 @@ impl Dock {
             // there, instead of starting a second copy.
             let exe = self.items[i].launch.clone();
             if apps::can_restore_from_tray(&exe) && apps::is_running(&exe) {
+                expect_launch(&exe, self.hmon);
                 if apps::restore_minimized(&exe) {
                     return;
                 }
@@ -2905,6 +2985,12 @@ impl Dock {
             self.launch(i);
             return;
         }
+        let local = |h: HWND| unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) } == self.hmon;
+        if !windows.iter().copied().any(local) {
+            self.bring_back(windows[0]);
+            return;
+        }
+        windows.retain(|&h| local(h));
         let fg = unsafe { GetForegroundWindow() };
         // A minimized window can still be the one "in front": that one comes back.
         if windows.contains(&fg) && !unsafe { IsIconic(fg) }.as_bool() {
@@ -2942,8 +3028,13 @@ impl Dock {
             unsafe { SwitchToThisWindow(hwnd, true); }
             return;
         }
+        move_to_display(hwnd, self.hmon);
         if unsafe { IsIconic(hwnd) }.as_bool() {
-            if let Some((r, dock)) = restore_spot(hwnd) {
+            let local = || {
+                (unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) } == self.hmon)
+                    .then(|| self.icon_rect_for(hwnd).map(|r| (r, self.hwnd))).flatten()
+            };
+            if let Some((r, dock)) = local().or_else(|| restore_spot(hwnd)) {
                 if crate::minanim::restore(&self.gfx.engine(), hwnd, r, dock) {
                     return;
                 }
@@ -3096,6 +3187,7 @@ impl Dock {
                 let member = (action - MEMBER) / 2;
                 if (action - MEMBER) % 2 == 0 {
                     if let Some(pin) = folder.folder.get(member).filter(|pin| !crate::folders::is_folder(pin)) {
+                        expect_launch(&pin.path, self.hmon);
                         apps::launch(&pin.path, &pin.args);
                     }
                     false
@@ -4327,6 +4419,69 @@ fn minimize_targets_the_windows_own_display() {
             ICON_SPOTS.with(|spots| spots.borrow_mut().clear());
             DestroyWindow(hwnd).unwrap();
         }
+    }
+}
+
+#[test]
+#[ignore = "Needs two interactive displays"]
+fn dock_click_moves_window_before_restore() {
+    let displays = list_displays();
+    assert!(displays.len() >= 2);
+    unsafe {
+        for (src, dst) in [(&displays[0], &displays[1]), (&displays[1], &displays[0])] {
+            for (zoom, minimized) in [(false,false), (false,true), (true,false), (true,true)] {
+                let hwnd = CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"), w!("Dock placement test"),
+                    WS_OVERLAPPEDWINDOW, src.rect.left + 100, src.rect.top + 100, 400, 300, None, None, None, None).unwrap();
+                let _ = ShowWindow(hwnd, if zoom { SW_SHOWMAXIMIZED } else { SW_SHOWNOACTIVATE });
+                if minimized { let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE); }
+                move_to_display(hwnd, dst.hmon);
+                let stayed_minimized = IsIconic(hwnd).as_bool();
+                let before = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                if minimized { let _ = ShowWindow(hwnd, SW_RESTORE); }
+                let after = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let maximized = IsZoomed(hwnd).as_bool();
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                let minimized_on = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                DestroyWindow(hwnd).unwrap();
+                assert_eq!(minimized_on, dst.hmon);
+                assert_eq!((stayed_minimized, before, after, maximized), (minimized, dst.hmon, dst.hmon, zoom),
+                    "zoom={zoom} minimized={minimized}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "Needs two interactive displays"]
+fn launch_routes_only_the_matching_window_once() {
+    unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, w, l) }
+    }
+    let displays = list_displays();
+    assert!(displays.len() >= 2);
+    unsafe {
+        let class = w!("HarborDockSettings");
+        let instance = HINSTANCE(windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap().0);
+        assert_ne!(RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(proc), lpszClassName: class, hInstance: instance, ..Default::default()
+        }), 0);
+        let src = &displays[0];
+        let dst = &displays[1];
+        let hwnd = CreateWindowExW(WS_EX_APPWINDOW, class, w!("Dock launch test"), WS_OVERLAPPEDWINDOW,
+            src.rect.left + 60, src.rect.top + 60, 360, 260, None, None, instance, None).unwrap();
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        expect_launch("unrelated.exe", dst.hmon);
+        route_launch(hwnd);
+        assert_eq!(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), src.hmon);
+        expect_launch(&std::env::current_exe().unwrap().to_string_lossy(), dst.hmon);
+        route_launch(hwnd);
+        assert_eq!(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), dst.hmon);
+        move_to_display(hwnd, src.hmon);
+        route_launch(hwnd);
+        assert_eq!(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), src.hmon);
+        LAUNCHES.with(|queue| queue.borrow_mut().clear());
+        DestroyWindow(hwnd).unwrap();
+        UnregisterClassW(class, instance).unwrap();
     }
 }
 

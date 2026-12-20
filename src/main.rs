@@ -1014,6 +1014,9 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
             SetTimer(controller(), TIMER_TASKBAR, 30, None);
             return;
         }
+        if event == EVENT_OBJECT_SHOW || event == EVENT_SYSTEM_FOREGROUND || event == EVENT_OBJECT_UNCLOAKED {
+            dock::route_launch(hwnd);
+        }
         if event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_DESTROY || event == EVENT_OBJECT_CLOAKED {
             // A minimize cover waiting over it would be wrong now.
             minanim::stand_down(hwnd, false);
