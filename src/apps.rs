@@ -471,41 +471,38 @@ impl WindowScanner {
         unsafe {
             let _ = EnumWindows(Some(collect), LPARAM(&mut hwnds as *mut _ as isize));
         }
-        let own_pid = std::process::id();
-        // Process IDs can be reused between scans. Share successful queries only within one scan.
         self.procs.clear();
-        let mut out = Vec::new();
-        for hwnd in hwnds {
-            if !is_app_window(hwnd, own_pid) {
-                continue;
-            }
-            let mut pid = 0u32;
-            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-            let mut info = self.proc_cached(pid);
+        hwnds.into_iter().filter_map(|hwnd| self.inspect(hwnd)).collect()
+    }
 
-            if info.exe.to_lowercase().ends_with("\\applicationframehost.exe") {
-                if let Some(app_pid) = hosted_core_window_pid(hwnd, pid) {
-                    info = self.proc_cached(app_pid);
-
-                }
-            }
-            if !app_window_class(&info.exe, &class_name(hwnd)) {
-                continue;
-            }
-            let prop_aumid = window_aumid(hwnd);
-            let packaged = info.packaged_aumid.is_some();
-            let aumid_raw = info.packaged_aumid.clone().or(prop_aumid);
-            out.push(WinInfo {
-                hwnd, pid,
-                exe: info.exe.to_lowercase(),
-                aumid: aumid_raw.as_ref().map(|s| s.to_lowercase()),
-                packaged,
-                aumid_raw,
-                exe_raw: info.exe.clone(),
-            });
+    pub(crate) fn inspect(&mut self, hwnd: HWND) -> Option<WinInfo> {
+        if !is_app_window(hwnd, std::process::id()) {
+            return None;
         }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        let mut info = self.proc_cached(pid);
 
-        out
+        if info.exe.to_lowercase().ends_with("\\applicationframehost.exe") {
+            if let Some(app_pid) = hosted_core_window_pid(hwnd, pid) {
+                info = self.proc_cached(app_pid);
+
+            }
+        }
+        if !app_window_class(&info.exe, &class_name(hwnd)) {
+            return None;
+        }
+        let prop_aumid = window_aumid(hwnd);
+        let packaged = info.packaged_aumid.is_some();
+        let aumid_raw = info.packaged_aumid.clone().or(prop_aumid);
+        Some(WinInfo {
+            hwnd, pid,
+            exe: info.exe.to_lowercase(),
+            aumid: aumid_raw.as_ref().map(|s| s.to_lowercase()),
+            packaged,
+            aumid_raw,
+            exe_raw: info.exe.clone(),
+        })
     }
 
     fn proc_cached(&mut self, pid: u32) -> ProcInfo {
@@ -693,9 +690,12 @@ pub fn is_transient(h: HWND, strict: bool) -> bool {
 }
 
 pub fn foreground_is_fullscreen(monitor: RECT) -> bool {
+    is_fullscreen(unsafe { GetForegroundWindow() }, monitor)
+}
+
+pub fn is_fullscreen(fg: HWND, monitor: RECT) -> bool {
     unsafe {
-        let fg = GetForegroundWindow();
-        if fg.is_invalid() {
+        if fg.is_invalid() || IsIconic(fg).as_bool() {
             return false;
         }
         if is_desktop(fg) {
@@ -1031,6 +1031,9 @@ pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<IconPixels> {
         && let Some(i) = extract_resource(file, *index, size).filter(visible_icon).filter(|i| !generic_artwork(i)) {
         return Some(i);
     }
+    if let Some(logo) = package_logo(path, size).filter(visible_icon).filter(|i| !generic_artwork(i)) {
+        return Some(trim_search_artwork(logo));
+    }
     if exe && custom.is_none() && link.as_ref().is_none_or(|t| t.aumid.is_none())
         && let Some(i) = extract_exe(target, size).filter(visible_icon).filter(|i| !generic_artwork(i)) {
         return Some(i);
@@ -1063,11 +1066,13 @@ pub(crate) fn load_icon_now(path: &str, size: i32) -> Option<IconPixels> {
             }
             None
         })
-        .or_else(|| if exe { extract_exe(target, size) } else { None })
         .or_else(|| {
-            let id = link?.aumid?;
-            shell_image(&format!("{APPS_FOLDER}{id}"), size, SIIGBF_ICONONLY)
+            let id = link.as_ref()?.aumid.as_deref()?;
+            let app = format!("{APPS_FOLDER}{id}");
+            package_logo(&app, size).filter(usable)
+                .or_else(|| shell_image(&app, size, SIIGBF_ICONONLY).filter(usable))
         })
+        .or_else(|| if exe { extract_exe(target, size).filter(usable) } else { None })
 }
 
 // Some package logos put a small glyph inside a much larger transparent
@@ -1113,9 +1118,7 @@ fn search_artwork_removes_padding_without_stretching_or_clipping() {
 
 pub(crate) fn search_icon(path: &str, kind: &str, size: i32) -> Option<IconPixels> {
     if matches!(kind, "App" | "Tool") {
-        return package_logo(path, size).filter(|i| !generic_artwork(i))
-            .or_else(|| load_icon_now(path, size))
-            .map(trim_search_artwork);
+        return load_icon_now(path, size).map(trim_search_artwork);
     }
     // For file results, never load a shortcut or executable as artwork.
     // Use cached thumbnails or the extension's registered icon.

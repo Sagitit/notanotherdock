@@ -800,8 +800,8 @@ impl Dock {
                             // including when this widget is on another monitor.
                             if let Some(hwnd) = crate::media::current().and_then(|n| crate::apps::player_window(&n.app))
                                 && unsafe { IsIconic(hwnd).as_bool() }
-                                && let Some(origin) = icon_spot(hwnd)
-                                && crate::minanim::restore(&self.gfx.engine(),hwnd,origin,self.hwnd,self.glass_rect()) {
+                                && let Some((origin, dock)) = restore_spot(hwnd)
+                                && crate::minanim::restore(&self.gfx.engine(), hwnd, origin, dock) {
                                 return true;
                             }
                             self.strip.slots[i].widget.click(zone);

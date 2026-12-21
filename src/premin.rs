@@ -108,7 +108,7 @@ pub fn start() {
 /// button as minimize.
 unsafe fn hit_test(pt: POINT) -> Option<u32> {
     unsafe {
-        let ask = |w: HWND| -> Option<u32> {
+        let ask = |w: HWND, pt: POINT| -> Option<u32> {
             let lp = ((pt.y as u32 & 0xFFFF) << 16) | (pt.x as u32 & 0xFFFF);
             let mut hit = 0usize;
             // A busy window may take a while to answer, but it can't minimize before it has
@@ -118,13 +118,26 @@ unsafe fn hit_test(pt: POINT) -> Option<u32> {
         };
         let under = WindowFromPoint(pt);
         let root = GetAncestor(under, GA_ROOT);
-        let own = ask(under);
+        let own = ask(under, pt);
         let caption = |hit: Option<u32>| matches!(hit, Some(HTMINBUTTON | HTMAXBUTTON | HTCLOSE | HTCAPTION));
         // An answer from a title bar window of the app's own (File Explorer) stands as it is.
         if under != root && caption(own) {
             return own;
         }
-        let hit = if under == root { own } else { ask(root) };
+        let hit = if under == root { own } else { ask(root, pt) };
+        // Electron can draw minimize as client content but still exposes maximize
+        // for Windows Snap Layouts. Verify that neighbor before suppressing a zoom.
+        if hit == Some(HTCLIENT) && crate::apps::class_name(root) == "Chrome_WidgetWin_1" {
+            use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+            let mut frame = RECT::default();
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(root);
+            if DwmGetWindowAttribute(root, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut _,
+                std::mem::size_of::<RECT>() as u32).is_ok()
+                && let Some(neighbor) = maximize_neighbor(frame, pt, dpi)
+                && ask(root, neighbor) == Some(HTMAXBUTTON) {
+                return Some(HTMINBUTTON);
+            }
+        }
         if caption(hit) {
             let mut info = TITLEBARINFOEX { cbSize: std::mem::size_of::<TITLEBARINFOEX>() as u32, ..Default::default() };
             let ok = SendMessageTimeoutW(root, WM_GETTITLEBARINFOEX, WPARAM(0), LPARAM(&mut info as *mut _ as isize), SMTO_ABORTIFHUNG, 300, None);
@@ -136,6 +149,15 @@ unsafe fn hit_test(pt: POINT) -> Option<u32> {
         }
         hit
     }
+}
+
+// Three 46 DIP caption buttons, measured from the visible right edge.
+fn maximize_neighbor(frame: RECT, pt: POINT, dpi: u32) -> Option<POINT> {
+    let scale = |dip: i32| (dip * dpi as i32 + 48) / 96;
+    let x = frame.right - pt.x;
+    let y = pt.y - frame.top;
+    (x > scale(92) && x <= scale(138) && (0..scale(40)).contains(&y))
+        .then_some(POINT { x: frame.right - scale(69), y: pt.y })
 }
 
 /// Which of the minimize, maximize and close buttons a window's title bar draws at `pt`, from
@@ -176,6 +198,32 @@ mod tests {
         let rects = [RECT { left: 18, top: 81, right: 582, bottom: 118 }, RECT::default(), rect(403, 463), rect(463, 522), RECT::default(), rect(522, 582)];
         // Maximize greyed out, the help button and the reserved slot not there.
         (rects, [0x100000, 0x8000, 0, 0x1, 0x8000, 0])
+    }
+
+    #[test]
+    fn custom_minimize_checks_the_adjacent_snap_button() {
+        for (left, dpi) in [(1920, 96), (-2560, 144), (0, 192)] {
+            let frame = RECT { left, top: -80, right: left + 1353, bottom: 776 };
+            let at = |x: i32, y: i32| POINT {
+                x: frame.right - (x * dpi + 48) / 96, y: frame.top + (y * dpi + 48) / 96,
+            };
+            assert_eq!(maximize_neighbor(frame, at(115, 17), dpi as u32), Some(at(69, 17)));
+            for pt in [at(23, 17), at(69, 17), at(150, 17), at(115, 45)] {
+                assert_eq!(maximize_neighbor(frame, pt, dpi as u32), None);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires a visible Electron window with custom caption buttons"]
+    fn live_custom_caption() {
+        let coord = |name| std::env::var(name).unwrap().parse::<i32>().unwrap();
+        let pt = POINT { x: coord("DOCK_TEST_MIN_X"), y: coord("DOCK_TEST_MIN_Y") };
+        unsafe {
+            assert_eq!(hit_test(pt), Some(HTMINBUTTON));
+            assert_eq!(hit_test(POINT { x: pt.x + 46, ..pt }), Some(HTMAXBUTTON));
+            assert_ne!(hit_test(POINT { x: pt.x + 92, ..pt }), Some(HTMINBUTTON));
+        }
     }
 
     #[test]

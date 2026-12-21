@@ -190,9 +190,12 @@ impl Stage {
     pub fn place(&mut self, hwnd: HWND, from: RECT, from_r: f32, panel: RECT, room: RECT, s: f32) -> bool {
         // Room round it for the spring's give past the panel's size (about 3% of how far it
         // travels: more for tall menus).
-        let big = (panel.right - panel.left).max(panel.bottom - panel.top) as f32;
+        // Padding belongs to the reserved room. Changing it when notifications
+        // arrive moves the host window and restarts the opening from the clock.
+        let room = union(room, panel);
+        let big = (room.right - room.left).max(room.bottom - room.top) as f32;
         let pad = (24.0 * s).max(big * 0.06).round() as i32;
-        let frame = on_screen(frame_for(from, union(room, panel), pad));
+        let frame = on_screen(frame_for(from, room, pad));
         let moved = frame != self.frame;
         self.frame = frame;
         self.panel = panel;

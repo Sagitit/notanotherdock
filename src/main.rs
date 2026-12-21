@@ -750,6 +750,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => unsafe {
+            if msg == WM_DISPLAYCHANGE { quick::warm_brightness(); }
             // A wallpaper slideshow sends these every few minutes (the new picture, then the
             // accent colour that follows it): drawing the whole dock again would flash it.
             let timer = match setting_change(msg, wp, lp) {
@@ -1013,6 +1014,9 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
             SetTimer(controller(), TIMER_TASKBAR, 30, None);
             return;
         }
+        if event == EVENT_OBJECT_SHOW || event == EVENT_SYSTEM_FOREGROUND || event == EVENT_OBJECT_UNCLOAKED {
+            dock::route_launch(hwnd);
+        }
         if event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_DESTROY || event == EVENT_OBJECT_CLOAKED {
             // A minimize cover waiting over it would be wrong now.
             minanim::stand_down(hwnd, false);
@@ -1039,16 +1043,12 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
             // some apps vanish within milliseconds, so the effect has to be up at once.
             let spot = (dock::icon_spot(hwnd), ENGINE.with(|e| e.borrow().clone()));
             let played = match &spot {
-                (Some(r), Some(engine)) => minanim::play(engine, hwnd, *r, false),
+                (Some(r), Some(engine)) => minanim::play(engine, hwnd, *r),
                 _ => false,
             };
             if !played {
-                // Keep a picture for the preview when the window is still drawable. Start any
-                // fallback animation from its previous frame without waiting on the target app.
+                // Keep a picture for the preview without replaying an old capture.
                 request_window_snapshot(hwnd);
-                if let (Some(r), Some(engine)) = spot {
-                    minanim::play(&engine, hwnd, r, true);
-                }
             }
             snapshot::minimized(hwnd);
         }
@@ -1229,6 +1229,7 @@ fn main() {
         // window comes to the front): the magic lamp starts from it.
         SetTimer(ctl, TIMER_SNAP, 700, None);
         notes::recount();
+        quick::warm_brightness();
         sync_docks();
         // No dock could be made: not without a taskbar too (and try again).
         keep_a_dock();

@@ -53,8 +53,13 @@ impl Job {
         };
         let seconds = if image.is_none() { 30 } else if self.path.starts_with(apps::APPS_FOLDER) { 300 } else { 1800 };
         self.last = Some(Instant::now() + Duration::from_secs(seconds));
+        let unchanged = self.revision.as_ref() == Some(&before);
         self.revision = Some(before);
         let mut current = source.current.lock().unwrap_or_else(|e| e.into_inner());
+        // A temporary shell failure shouldn't replace a working icon with a placeholder.
+        if unchanged && image.is_none() && current.1.is_some() {
+            return false;
+        }
         if current.0 != 0 && current.1.as_deref() == image.as_ref() {
             return false;
         }
@@ -111,6 +116,15 @@ static WORKER: LazyLock<mpsc::SyncSender<Job>> = LazyLock::new(|| {
 });
 
 pub fn request(path: &str, running: bool) -> Option<Ticket> {
+    // All docks use the same source pixels, then render at their own DPI.
+    static SOURCES: LazyLock<Mutex<std::collections::HashMap<(String, bool), Weak<Source>>>> =
+        LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    let key = (path.to_owned(), running);
+    let mut sources = SOURCES.lock().ok()?;
+    if let Some(ticket) = sources.get(&key).and_then(Weak::upgrade) {
+        return Some(ticket);
+    }
+    sources.retain(|_, source| source.strong_count() > 0);
     let ticket = Arc::new(Source::default());
     WORKER
         .try_send(Job {
@@ -121,6 +135,7 @@ pub fn request(path: &str, running: bool) -> Option<Ticket> {
             last: None,
         })
         .ok()?;
+    sources.insert(key, Arc::downgrade(&ticket));
     Some(ticket)
 }
 
@@ -153,6 +168,10 @@ fn slow_provider_does_not_block_reads_or_publish_stale_art() {
     assert!(j.process(|_, _| Some((vec![255; 4], 1, 1))));
     let v = ticket.read().0;
     assert!(!j.process(|_, _| panic!()));
+    j.last = None;
+    assert!(!j.process(|_, _| None));
+    assert_eq!(ticket.read().0, v);
+    assert!(ticket.read().1.is_some());
     std::fs::write(&path, "new").unwrap();
     assert!(j.process(|_, _| Some((vec![128; 4], 1, 1))));
     assert_ne!(v, ticket.read().0);

@@ -219,6 +219,20 @@ fn picker(
     folder: Option<&Path>,
 ) -> windows::core::Result<Option<PathBuf>> {
     let dialog = make_dialog(save, title, folder)?;
+    dialog_path(hwnd, &dialog)
+}
+
+pub(super) fn excluded_folder(hwnd: HWND) -> windows::core::Result<Option<PathBuf>> {
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)?;
+        dialog.SetTitle(w!("Exclude folder from dock search"))?;
+        dialog.SetOkButtonLabel(w!("Exclude folder"))?;
+        dialog_path(hwnd, &dialog.cast()?)
+    }
+}
+
+fn dialog_path(hwnd: HWND, dialog: &IFileDialog) -> windows::core::Result<Option<PathBuf>> {
     unsafe {
         if let Err(e) = dialog.Show(hwnd) {
             if e.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0) {

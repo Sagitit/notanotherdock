@@ -56,6 +56,7 @@ const TIMER_MINIMIZE: usize = 5;
 const MINIMIZE_AFTER_MS: u32 = 40;
 /// A cover shown on a minimize-button click, checked: did the window go?
 const TIMER_UNSHOW: usize = 6;
+const TIMER_RESTORE_FRAME: usize = 7;
 const UNSHOW_MS: u32 = 300;
 /// How long after the window is back new pictures of it are still taken (the effect is
 /// mostly opened out by then).
@@ -148,6 +149,8 @@ fn ease(t: f32) -> f32 {
 }
 
 struct Lamp {
+    /// Restore under the backdrop until a new full-size picture arrives.
+    awaiting_frame: Option<(HWND, RECT, Instant)>,
     hwnd: HWND,
     gfx: Gfx,
     /// Last run (window, minimizing?, when): Windows asks twice per minimize.
@@ -229,6 +232,50 @@ fn hidden_restore_upgrades_final_sprite() {
     }
 }
 
+#[test]
+#[ignore = "Restores a temporary test window on an interactive Windows desktop"]
+fn restore_animates_without_cached_pixels() {
+    unsafe {
+        use windows::Win32::System::Com::*;
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let engine = Engine::new().unwrap();
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(crate::lamp_wndproc),
+            hInstance: HINSTANCE(GetModuleHandleW(None).unwrap().0),
+            lpszClassName: w!("HarborDockLamp"),
+            ..Default::default()
+        });
+        prepare(&engine);
+        let target = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("Restore test"),
+            WS_POPUP | WS_BORDER, 120, 120, 400, 240, None, None, None, None).unwrap();
+        let _ = ShowWindow(target, SW_SHOWMINNOACTIVE);
+        let icon = RECT { left: 280, top: 460, right: 320, bottom: 500 };
+        assert!(snapshot::animation_frame(target).is_none());
+        assert!(restore(&engine, target, icon, HWND_TOPMOST));
+        let started = Instant::now();
+        let mut animated = false;
+        while started.elapsed().as_secs() < 3 {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+            while snapshot::take_ready().is_some() {}
+            let busy = LAMP.with(|slot| {
+                let slot = slot.borrow();
+                let lamp = slot.as_ref().unwrap();
+                animated |= lamp.live.as_ref().is_some_and(|live| live.0 == target)
+                    && IsWindowVisible(lamp.hwnd).as_bool();
+                lamp.busy()
+            });
+            if !busy { break; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let restored = !IsIconic(target).as_bool();
+        DestroyWindow(target).unwrap();
+        assert!(restored && animated && !covering());
+    }
+}
+
 fn same_shape(w: u32, h: u32, other: &snapshot::Snap) -> bool {
     if w.min(h).min(other.w).min(other.h) < 8 { return false; }
     let a = w as u64 * other.h as u64;
@@ -247,6 +294,36 @@ fn restore_accepts_a_sharper_capture_of_the_same_window() {
     assert!(looks_like(&preview,&frame(1920,1079,180)));
     assert!(!looks_like(&preview,&frame(1920,1080,0)));
     assert!(!looks_like(&preview,&frame(1280,1024,180)));
+}
+
+// GPU-backed apps can return a solid background before their first paint.
+// Ignore the outer border and look for detail inside the window.
+fn has_content(snap: &snapshot::Snap) -> bool {
+    let (w, h) = (snap.w as usize, snap.h as usize);
+    if w < 8 || h < 8 { return false; }
+    let center = (h / 2 * w + w / 2) * 4;
+    let reference = &snap.pixels[center..center + 3];
+    for y in (3..h - 3).step_by((h / 160).max(1)) {
+        for x in (3..w - 3).step_by((w / 240).max(1)) {
+            let pixel = (y * w + x) * 4;
+            if (0..3).any(|i| snap.pixels[pixel + i].abs_diff(reference[i]) > 12) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn a_dark_unpainted_window_is_not_ready_for_restore() {
+    let mut snap = snapshot::Snap {
+        w: 80, h: 60, pixels: vec![26; 80 * 60 * 4], taken: Instant::now(),
+        inset: (0, 0, 0, 0), dark: true, no_border: false,
+    };
+    snap.pixels[..80 * 4].fill(255);
+    assert!(!has_content(&snap));
+    snap.pixels[80 * 10 * 4..80 * 11 * 4].fill(220);
+    assert!(has_content(&snap));
 }
 
 /// Compare corresponding points even if the cached frame is a thumbnail.
@@ -360,14 +437,11 @@ const QUIET_MS: u64 = 1500;
 /// into the icon. Restores that Windows starts itself (Alt+Tab etc.) just appear: the window
 /// is already on screen by then, so the effect can't stand in for it.
 /// Returns false only when there's no recent picture to play it with.
-/// With `any_age`, an older picture will do (better than the window just vanishing), unless
-/// Windows' own shrink is playing this minimize (it wasn't switched off for it): two effects at
-/// once, one of them from an old picture, would be worse than Windows' alone.
-pub fn play(engine: &Rc<Engine>, target: HWND, icon: RECT, any_age: bool) -> bool {
+pub fn play(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
     if !ENABLED.load(Ordering::Relaxed) {
         return true;
     }
-    if any_age && windows_animation() {
+    if windows_animation() {
         // A cover shown for it that didn't fit any more (too old) goes away too, instead of
         // staying on the screen over whatever comes next.
         LAMP.with(|l| {
@@ -403,18 +477,16 @@ pub fn play(engine: &Rc<Engine>, target: HWND, icon: RECT, any_age: bool) -> boo
         }
         // The dock keeps a fresh picture of the window in front. Without a recent one, say so:
         // the caller then tries to take one now.
-        let Some(snap) = snapshot::get(target).filter(|s| any_age || snapshot::freshness(target, s).as_millis() < 3000) else { return false };
+        let Some(snap) = snapshot::animation_frame(target) else {
+            stand_down_all();
+            return false;
+        };
         start(engine, target, &snap, win, icon, true);
         log(&format!("minimize: effect ready in {:?}, picture {}x{} for window {}x{}", t0.elapsed(), snap.w, snap.h, win.right - win.left, win.bottom - win.top));
         true
     }
 }
 
-/// Brings a minimized window back from the dock: the effect pours it out of its icon first,
-/// and the real window takes over the moment the effect ends. Returns false (and does
-/// nothing) when there's no effect to play, so the caller restores it the plain way.
-/// The window comes back under a cover straight away (see `bring_back_early`), so the picture
-/// that pours out is kept up to date; `dock` is the dock window and `glass` where its glass is.
 /// Puts an effect window (always-on-top) just under the docks, so a dock never vanishes under
 /// it: a minimizing window flows into its icon from behind the dock, and the still pictures
 /// before and after the effect (as big as a maximized window) leave the dock showing.
@@ -444,7 +516,8 @@ fn under_docks(hwnd: HWND) {
     }
 }
 
-pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, glass: RECT) -> bool {
+/// Animate from the target display's icon. Return false for a plain restore.
+pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> bool {
     if !ENABLED.load(Ordering::Relaxed) || !unsafe { IsIconic(target) }.as_bool() {
         return false;
     }
@@ -457,21 +530,41 @@ pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, glass:
         return true;
     }
     let t0 = Instant::now();
-    let (Some(win), Some(snap)) = (restored_rect(target), snapshot::get_for_restore(target)) else {
-        log(&format!("restore: no picture of the window ({})", restored_rect(target).is_some()));
-        return false;
-    };
+    let Some(win) = restored_rect(target) else { return false };
+    let snap = snapshot::animation_frame(target).filter(|snap| {
+        let visible = visible_part(snap, win);
+        visible.right - visible.left <= snap.w as i32 + 2 && visible.bottom - visible.top <= snap.h as i32 + 2
+            && has_content(snap)
+    });
     // What's behind the window's spot (and its shadow), before anything changes there.
     let area = cover_area(win);
     // Not while an effect is still on the screen (the window still pouring into its icon, when
     // it's clicked again quickly): the picture would be of the effect, and would stay up as a
     // second, frozen window while this one pours out.
     let playing = LAMP.with(|l| l.try_borrow().ok().is_some_and(|l| l.as_ref().is_some_and(|lamp| lamp.busy())));
-    let behind = if playing { None } else { snapshot::screen(area) };
+    let behind = if playing { None } else { snapshot::screen(area, dock) };
+    let Some(snap) = snap else {
+        let Some(behind) = behind else { return false };
+        return LAMP.with(|l| {
+            let Ok(mut slot) = l.try_borrow_mut() else { return false };
+            let Some(lamp) = slot.as_mut() else { return false };
+            lamp.clear_standby();
+            lamp.pending = Some(target);
+            lamp.awaiting_frame = Some((target, icon, Instant::now()));
+            if !lamp.bring_back_early(engine, behind, area, dock) {
+                lamp.pending = None;
+                lamp.drop_backdrop();
+                return false;
+            }
+            // Also release the cover if the compositor never acknowledges it.
+            unsafe { SetTimer(lamp.hwnd, TIMER_RESTORE_FRAME, 350, None); }
+            true
+        });
+    };
     let ok = start(engine, target, &snap, win, icon, false);
     let early = ok
         && behind.is_some_and(|b| {
-            LAMP.with(|l| l.try_borrow_mut().ok().and_then(|mut l| l.as_mut().map(|lamp| lamp.bring_back_early(engine, b, area, dock, glass))).unwrap_or(false))
+            LAMP.with(|l| l.try_borrow_mut().ok().and_then(|mut l| l.as_mut().map(|lamp| lamp.bring_back_early(engine, b, area, dock))).unwrap_or(false))
         });
     log(&format!(
         "restore: effect ready in {:?}, picture {}x{} for window {}x{}, window back early: {early}",
@@ -502,7 +595,7 @@ fn cover_area(win: RECT) -> RECT {
 /// A restore's window is hidden under the backdrop: a picture of the screen taken now would be
 /// of the backdrop, not the window.
 pub fn covering() -> bool {
-    LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().map(|lamp| lamp.live.as_ref().is_some_and(|v| v.5.is_some()) || lamp.early.is_some())).unwrap_or(false))
+    LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().map(|lamp| lamp.live.as_ref().is_some_and(|v| v.5.is_some()) || lamp.early.is_some() || lamp.awaiting_frame.is_some())).unwrap_or(false))
 }
 
 /// Posted to the effect window: build the strips for the minimize that was just covered.
@@ -589,7 +682,7 @@ pub fn stand_by(engine: &Rc<Engine>, target: HWND) {
     }
     let usable = unsafe { !IsIconic(target).as_bool() && IsWindowVisible(target).as_bool() && (GetWindowLongW(target, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) == 0 };
     let spot = crate::dock::icon_spot(target);
-    let snap = snapshot::get(target).filter(|s| snapshot::freshness(target, s).as_millis() < 1000);
+    let snap = snapshot::animation_frame(target).filter(|s| snapshot::freshness(target, s).as_millis() < 1000);
     let (true, Some(place), Some(icon), Some(snap)) = (usable, place_now(target), spot, snap) else {
         log(&format!("stand by: no (usable {usable}, icon {}, picture {})", spot.is_some(), snapshot::get(target).map(|s| format!("{:?} old", s.taken.elapsed())).unwrap_or("none".into())));
         return stand_down_all();
@@ -673,7 +766,7 @@ pub fn before_minimize(engine: &Rc<Engine>, hwnd: HWND) -> Option<bool> {
         return Some(true);
     }
     // A foreground capture runs every two seconds. Use a recent frame without waiting.
-    let snap = snapshot::get(hwnd).filter(|s| snapshot::freshness(hwnd, s).as_millis() < 3000);
+    let snap = snapshot::animation_frame(hwnd);
     let (Some(place), Some(icon), Some(snap)) = (place_now(hwnd), crate::dock::icon_spot(hwnd), snap) else { return Some(false) };
     if unsafe { IsIconic(hwnd) }.as_bool() || !start(engine, hwnd, &snap, place, icon, true) {
         return Some(false);
@@ -694,10 +787,12 @@ fn waiting_cover_shown(hwnd: HWND) -> bool {
     LAMP.with(|l| {
         let Ok(mut l) = l.try_borrow_mut() else { return false };
         let Some(lamp) = l.as_mut() else { return false };
-        let fits = lamp.standby.as_ref().is_some_and(|s| s.target == hwnd.0 as isize && place_now(hwnd) == Some(s.place) && crate::dock::icon_spot(hwnd) == Some(s.icon));
+        let fits = lamp.standby.as_ref().is_some_and(|s| s.target == hwnd.0 as isize
+            && s.snap.taken.elapsed().as_millis() < 3000
+            && place_now(hwnd) == Some(s.place) && crate::dock::icon_spot(hwnd) == Some(s.icon));
         if fits {
             // A newer picture of it (the dock takes one just before): paint it in first.
-            let newer = snapshot::get(hwnd).filter(|n| lamp.standby.as_ref().is_some_and(|s| n.taken > s.snap.taken && n.w == s.snap.w && n.h == s.snap.h && n.inset == s.snap.inset));
+            let newer = snapshot::animation_frame(hwnd).filter(|n| lamp.standby.as_ref().is_some_and(|s| n.taken > s.snap.taken && n.w == s.snap.w && n.h == s.snap.h && n.inset == s.snap.inset));
             if let Some(n) = newer {
                 let win = lamp.standby.as_ref().map(|s| s.win).unwrap_or_default();
                 let pixels = lamp.shaped(&n, win);
@@ -871,6 +966,9 @@ fn bring_back_now() {
         let mut l = l.try_borrow_mut().ok()?;
         let lamp = l.as_mut()?;
         let w = lamp.early.take()?;
+        if let Some((_, _, since)) = lamp.awaiting_frame.as_mut() {
+            *since = Instant::now();
+        }
         if let Some(live) = lamp.live.as_mut() {
             live.5 = Some(Instant::now());
         }
@@ -878,6 +976,13 @@ fn bring_back_now() {
     });
     if let Some(w) = w {
         restore_now(w);
+        LAMP.with(|l| {
+            let Ok(slot) = l.try_borrow() else { return };
+            if let Some(lamp) = slot.as_ref().filter(|lamp| lamp.awaiting_frame.is_some()) {
+                crate::request_window_snapshot(w);
+                unsafe { SetTimer(lamp.hwnd, TIMER_RESTORE_FRAME, 15, None); }
+            }
+        });
     }
 }
 
@@ -907,6 +1012,35 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 let _ = ShowWindow(w, SW_MINIMIZE);
             }
         }
+        return;
+    }
+    if id == TIMER_RESTORE_FRAME {
+        bring_back_now();
+        LAMP.with(|l| {
+            let Ok(mut slot) = l.try_borrow_mut() else { return };
+            let Some(lamp) = slot.as_mut() else { return };
+            let Some((target, icon, since)) = lamp.awaiting_frame else { return };
+            if let Some(snap) = snapshot::animation_frame(target).filter(|s| s.taken >= since && has_content(s))
+                && let Some(win) = frame_rect(target)
+                && unsafe { MonitorFromRect(&win, MONITOR_DEFAULTTONEAREST) == MonitorFromRect(&icon, MONITOR_DEFAULTTONEAREST) }
+                && let Ok(picture) = lamp.run(&snap, win, icon, false, None) {
+                lamp.awaiting_frame = None;
+                lamp.live = Some((target, picture, snap.w, snap.h, win, Some(Instant::now())));
+                lamp.settled.set(false);
+                lamp.settle_wait.set(None);
+                crate::request_window_snapshot(target);
+                unsafe { SetTimer(hwnd, TIMER_FRESH, 30, None); }
+                lamp.maxed_look = None;
+                lamp.last = Some((target.0 as isize, false, Instant::now()));
+                log("restore: animated new window capture");
+            } else if since.elapsed().as_millis() < 180 && !unsafe { IsIconic(target) }.as_bool() {
+                crate::request_window_snapshot(target);
+                unsafe { SetTimer(hwnd, TIMER_RESTORE_FRAME, 15, None); }
+            } else {
+                lamp.drop_backdrop();
+                log("restore: fresh capture unavailable");
+            }
+        });
         return;
     }
     if id == TIMER_EARLY {
@@ -1059,6 +1193,7 @@ impl Lamp {
     fn new(engine: &Rc<Engine>) -> Option<Lamp> {
         let (hwnd, gfx) = Self::make_window(engine)?;
         Some(Lamp {
+            awaiting_frame: None,
             hwnd,
             gfx,
             last: None,
@@ -1113,7 +1248,7 @@ impl Lamp {
 
     /// Playing something (not just a cover waiting, invisible).
     fn busy(&self) -> bool {
-        (unsafe { IsWindowVisible(self.hwnd) }.as_bool() && self.standby.is_none()) || self.queued.is_some() || self.pending.is_some() || self.early.is_some() || self.live.is_some()
+        (unsafe { IsWindowVisible(self.hwnd) }.as_bool() && self.standby.is_none()) || self.queued.is_some() || self.pending.is_some() || self.early.is_some() || self.live.is_some() || self.awaiting_frame.is_some()
     }
 
     /// Puts a waiting cover away, and makes the effect window visible again for what comes next.
@@ -1150,7 +1285,7 @@ impl Lamp {
     /// `target` is minimizing from `place` into `icon`: if the cover waiting is for just that,
     /// show it (the strips follow, as after `cover`). Otherwise leaves it for `start` to clear.
     fn take_standby(&mut self, target: HWND, place: RECT, icon: RECT) -> bool {
-        let fits = self.standby.as_ref().is_some_and(|s| s.target == target.0 as isize && s.place == place && s.icon == icon && snapshot::freshness(target, &s.snap).as_millis() < 5000);
+        let fits = self.standby.as_ref().is_some_and(|s| s.target == target.0 as isize && s.place == place && s.icon == icon && snapshot::freshness(target, &s.snap).as_millis() < 3000);
         if !fits {
             log(&match self.standby.as_ref() {
                 None => "minimize: no cover waiting".to_string(),
@@ -1222,8 +1357,10 @@ impl Lamp {
     /// That showed an old picture of the screen while the window poured out: windows that
     /// were there vanished, or ones long gone came back.
     fn drop_backdrop(&mut self) {
+        self.awaiting_frame = None;
         self.live = None;
         unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_RESTORE_FRAME);
             let _ = KillTimer(self.hwnd, TIMER_EARLY);
             let _ = KillTimer(self.hwnd, TIMER_FRESH);
         }
@@ -1239,8 +1376,9 @@ impl Lamp {
     /// be with what's there now (`behind`, a picture of `area`), bring the real window back under
     /// that cover straight away, and keep taking new pictures of it for the effect. So the window
     /// that pours out is the window as it is now, and it has the keyboard from the click on.
-    /// The dock's glass (`glass`) stays a hole: the dock is above the cover and draws itself.
-    fn bring_back_early(&mut self, engine: &Rc<Engine>, behind: snapshot::Snap, area: RECT, dock: HWND, glass: RECT) -> bool {
+    /// Keep the backdrop opaque under the dock. Smart Hide can slide the dock
+    /// away mid-restore, exposing the real window through any transparent cutout.
+    fn bring_back_early(&mut self, engine: &Rc<Engine>, behind: snapshot::Snap, area: RECT, dock: HWND) -> bool {
         if self.pending.is_none() {
             return false;
         }
@@ -1248,17 +1386,11 @@ impl Lamp {
         if w as i32 != area.right - area.left || h as i32 != area.bottom - area.top {
             return false;
         }
-        let mut px = behind.pixels;
-        let (x0, x1) = ((glass.left - area.left).clamp(0, w as i32) as usize, (glass.right - area.left).clamp(0, w as i32) as usize);
-        let (y0, y1) = ((glass.top - area.top).clamp(0, h as i32) as usize, (glass.bottom - area.top).clamp(0, h as i32) as usize);
-        for y in y0..y1 {
-            px[(y * w + x0) * 4..(y * w + x1) * 4].fill(0);
-        }
         let (lamp, t0) = (self.hwnd.0 as isize, Instant::now());
         let Some((bd, gfx)) = self.backdrop(engine) else { return false };
         let bd = *bd;
         let shown = (|| -> Result<()> {
-            let picture = gfx.image_surface(&px, w as u32, h as u32)?;
+            let picture = gfx.image_surface(&behind.pixels, w as u32, h as u32)?;
             let brush = gfx.compositor.CreateSurfaceBrushWithSurface(&picture)?;
             let sprite = gfx.compositor.CreateSpriteVisual()?;
             sprite.SetBrush(&brush)?;
@@ -1278,7 +1410,9 @@ impl Lamp {
             // Under the dock and the effect (which sits just under the dock), so the dock stays
             // live and the window pours out over the cover; over everything else.
             let _ = SetWindowPos(bd, dock, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-            let _ = SetWindowPos(bd, HWND(lamp as *mut _), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+            if IsWindowVisible(HWND(lamp as *mut _)).as_bool() {
+                let _ = SetWindowPos(bd, HWND(lamp as *mut _), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+            }
         }
         // The window comes back under the cover only once the cover is on the screen: once the
         // graphics have taken it (then a screen refresh more). A fixed wait wasn't always enough:
@@ -1310,7 +1444,7 @@ impl Lamp {
     fn refresh_restore(&self, since: Instant) {
         let Some((target, picture, w, h, win, _)) = &self.live else { return };
         if self.settled.get() { return; }
-        let Some(snap) = snapshot::get(*target).filter(|s| s.taken >= since) else { return };
+        let Some(snap) = snapshot::get(*target).filter(|s| s.taken >= since && has_content(s)) else { return };
         if snap.w < *w || snap.h < *h || !same_shape(*w, *h, &snap) { return; }
         if self.maxed_look.as_ref().is_some_and(|old| !looks_like(old, &snap)) { return; }
         let updated = if (snap.w, snap.h) == (*w, *h) {
@@ -1742,16 +1876,18 @@ fn restored_rect(hwnd: HWND) -> Option<RECT> {
     unsafe {
         let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         GetWindowPlacement(hwnd, &mut wp).ok()?;
-        let mon = MonitorFromRect(&wp.rcNormalPosition, MONITOR_DEFAULTTONEAREST);
+        // A maximized window can move displays without moving its normal rectangle.
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(mon, &mut mi);
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() { return None; }
         if wp.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0 {
             return Some(mi.rcWork);
         }
         // The saved position is relative to the work area, not the screen.
         let (dx, dy) = (mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
         let r = wp.rcNormalPosition;
-        Some(RECT { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy })
+        let restored = RECT { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy };
+        (MonitorFromRect(&restored, MONITOR_DEFAULTTONEAREST) == mon).then_some(restored)
     }
 }
 

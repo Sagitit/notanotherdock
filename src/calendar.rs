@@ -301,6 +301,10 @@ pub fn close() {
             return None;
         }
         c.open = false;
+        c.finish_fx();
+        c.back = None;
+        c.drag = None;
+        c.frames.stop();
         c.stage.grow(c.hwnd, &c.gfx.compositor, &c.glass(), false);
         Some(c.hwnd)
     })
@@ -331,7 +335,8 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         c.from_r = from_r;
         c.open = true;
         c.dock_top = dock_top;
-        c.nh = c.notes_height();
+        // Reserve the height already known from the clock's notification count.
+        c.nh = c.height_for(crate::notes::count().max(c.notes.len()));
         c.layout(dock_top);
         crate::notes::fetch(c.hwnd, WM_APP_NOTES);
         c.draw();
@@ -399,7 +404,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
         let brush = c.CreateSurfaceBrushWithSurface(&surface).ok()?;
         let _ = brush.SetStretch(CompositionStretch::None);
         let _ = brush.SetHorizontalAlignmentRatio(0.0);
-        let _ = brush.SetVerticalAlignmentRatio(1.0);
+        let _ = brush.SetVerticalAlignmentRatio(0.0);
         let sprite = c.CreateSpriteVisual().ok()?;
         let _ = sprite.SetBrush(&brush);
         let _ = sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0));
@@ -444,6 +449,40 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
     }
 }
 
+#[test]
+#[ignore = "Requires a Windows desktop compositor"]
+fn dismissal_keeps_calendar_anchored() {
+    use windows::Win32::System::Com::*;
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let engine = Engine::new().unwrap();
+    let mut calendar = create(&engine).unwrap();
+    calendar.zone = RECT { left: 500, top: 900, right: 600, bottom: 950 };
+    calendar.from = calendar.zone;
+    calendar.dock_top = 900;
+    calendar.open = true;
+    calendar.layout(calendar.dock_top);
+    let frame = calendar.stage.frame();
+    calendar.notes = (1..=4).map(|id| crate::notes::Note { id, ..Default::default() }).collect();
+    calendar.refit();
+    assert_eq!(calendar.stage.frame(), frame);
+    let bottom = calendar.stage.panel().bottom;
+    calendar.leave(vec![1, 2, 3, 4]);
+    let halfway = (calendar.nh + calendar.height_for(0)) / 2.0;
+    calendar.nh = halfway;
+    calendar.set_visible_height(halfway);
+    calendar.paint().unwrap();
+    let offset = calendar.panel.Offset().unwrap().Y - calendar.stage.base().1;
+    assert!(offset > 0.0);
+    assert!((calendar.panel.Size().unwrap().Y + offset - calendar.win_h).abs() < 1.0);
+    assert_eq!(calendar.brush.VerticalAlignmentRatio().unwrap(), 0.0);
+    calendar.finish_fx();
+    calendar.frames.stop();
+    assert!(calendar.notes.is_empty());
+    assert_eq!(calendar.stage.panel().bottom, bottom);
+    assert_eq!(calendar.brush.Offset().unwrap().Y, 0.0);
+    unsafe { DestroyWindow(calendar.hwnd).unwrap(); }
+}
+
 impl Calendar {
     /// The layers that move as it opens and closes.
     fn glass(&self) -> crate::morph::Glass<'_> {
@@ -485,8 +524,8 @@ impl Calendar {
     /// after it opened), it grows on to the new size from where it is; otherwise it's put there.
     fn reshape(&mut self) {
         let opening = self.stage.moving();
-        self.layout(self.dock_top);
-        if opening {
+        let moved = self.layout(self.dock_top);
+        if opening && !moved {
             self.stage.grow(self.hwnd, &self.gfx.compositor, &self.glass(), true);
         } else {
             self.stage.rest(&self.glass());
@@ -772,7 +811,7 @@ impl Calendar {
     /// Picks up a finished read of your notifications, resizing the panel to fit.
     fn on_notes(&mut self) {
         let Some(result) = crate::notes::take() else { return };
-        self.finish_fx();
+        if self.fx.is_some() || self.drag.is_some() { return; }
         match result {
             Some(list) => {
                 self.notes = list;

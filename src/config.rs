@@ -635,6 +635,7 @@ SETTINGS
   search_app_icons   Show app and file icons and cached photo previews (default true).
   search_work        Search synced filenames; work, onedrive or sharepoint followed by a query scopes the results.
   search_sync_folder Optional absolute path to an additional local sync folder.
+  search_excluded_folders  List of folder paths to omit from dock search, including their contents.
   search_apps, search_settings, search_files, search_contents
                      true/false: include apps, Windows settings, indexed names and document text.
   dock_edge          bottom (default), left or right. Side docks stack apps, compact widgets and the tray.

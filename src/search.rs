@@ -136,11 +136,34 @@ fn ranked<'a>(items: impl IntoIterator<Item = &'a Item>, q: &str, limit: usize, 
         .map(|(_, _, _, i)| i.clone())
         .collect()
 }
+#[derive(Clone, Default)]
+struct Exclusions(Vec<std::path::PathBuf>);
+
+impl Exclusions {
+    fn new(folders: &[String]) -> Self {
+        Self(folders.iter().map(|p| std::path::PathBuf::from(p.to_lowercase()))
+            .filter(|path| path.is_absolute()).collect())
+    }
+
+    fn contains(&self, path: &str) -> bool {
+        if self.0.is_empty() { return false; }
+        let lower = path.to_lowercase();
+        let path = std::path::Path::new(&lower);
+        self.0.iter().any(|folder| path.starts_with(folder))
+    }
+}
+
+#[cfg(test)]
 fn sql(q: &str, names: bool, contents: bool, limit: u32) -> Option<String> {
     scoped_sql(q, names, contents, limit, None)
 }
 
+#[cfg(test)]
 fn scoped_sql(q: &str, names: bool, contents: bool, limit: u32, roots: Option<&[String]>) -> Option<String> {
+    index_query(q, names, contents, limit, roots, &Exclusions::default())
+}
+
+fn index_query(q: &str, names: bool, contents: bool, limit: u32, roots: Option<&[String]>, excluded: &Exclusions) -> Option<String> {
     let scope = match roots {
         None => "SCOPE='file:'".to_string(),
         Some([]) => return None,
@@ -169,10 +192,28 @@ fn scoped_sql(q: &str, names: bool, contents: bool, limit: u32, roots: Option<&[
     if parts.is_empty() {
         return None;
     }
+    // Apply before TOP so excluded results don't crowd out eligible matches.
+    let mut exclusions = String::new();
+    for folder in &excluded.0 {
+        let path = folder.to_string_lossy().replace('\'', "''");
+        let url = path.replace('\\', "/");
+        exclusions.push_str(&format!(" AND NOT (SCOPE='file:{url}' OR System.ItemPathDisplay='{path}')"));
+    }
     Some(format!(
-        "SELECT TOP {limit} System.ItemNameDisplay, System.ItemPathDisplay, System.FileAttributes FROM SystemIndex WHERE ({scope}) AND ({}) ORDER BY System.Search.Rank DESC",
+        "SELECT TOP {limit} System.ItemNameDisplay, System.ItemPathDisplay, System.FileAttributes FROM SystemIndex WHERE ({scope}) AND ({}){exclusions} ORDER BY System.Search.Rank DESC",
         parts.join(" OR ")
     ))
+}
+
+#[test]
+fn excluded_folder_boundaries_and_index_scope() {
+    let excluded = Exclusions::new(&[r"D:\Team's files\Archived\".into(), r"\\server\Share\Old".into()]);
+    assert!(excluded.contains("d:/team's files/ARCHIVED"));
+    assert!(excluded.contains(r"D:\Team's files\Archived\2025\file.xlsx"));
+    assert!(excluded.contains(r"\\SERVER\share\old\file.txt"));
+    assert!(!excluded.contains(r"D:\Team's files\Archived projects\file.xlsx"));
+    let sql = index_query("budget", true, true, 8, None, &excluded).unwrap();
+    assert!(sql.contains("NOT (SCOPE='file:d:/team''s files/archived/"));
 }
 
 mod actions;
@@ -187,6 +228,17 @@ pub(crate) fn desktop_catalog() -> Option<std::collections::HashSet<String>> {
 pub(crate) mod learning;
 pub(crate) mod addons;
 mod providers;
+#[test]
+#[ignore = "Requires Windows Search"]
+fn index_accepts_exclusions() {
+    providers::com(|| {
+        let excluded = Exclusions::new(&[r"C:\Windows\Temp".into()]);
+        let query = index_query("windows", true, true, 12, None, &excluded).unwrap();
+        let hits = providers::files(&query).unwrap();
+        assert!(hits.iter().all(|row| !excluded.contains(&row.target)));
+    });
+}
+
 #[test]
 #[ignore = "Requires an interactive Windows profile with indexing enabled"]
 fn local_providers() {

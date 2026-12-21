@@ -107,6 +107,26 @@ struct Live {
     internal: Vec<isize>,
 }
 
+impl Live {
+    fn update_displays(&mut self, displays: &[isize], brightness: Vec<(isize, f32)>, internal: Vec<isize>) {
+        self.internal.retain(|h| !displays.contains(h));
+        self.internal.extend(internal);
+        self.brightness.retain(|(h, _)| !displays.contains(h));
+        self.brightness.extend(brightness);
+    }
+}
+
+#[test]
+fn opening_on_another_display_keeps_the_first_slider_ready() {
+    let mut live = Live::default();
+    live.update_displays(&[1], vec![(1, 0.75)], vec![1]);
+    live.update_displays(&[2], vec![(2, 0.5)], vec![]);
+    assert_eq!(live.brightness, [(1, 0.75), (2, 0.5)]);
+    assert_eq!(live.internal, [1]);
+    live.update_displays(&[2], vec![], vec![]);
+    assert_eq!(live.brightness, [(1, 0.75)]);
+}
+
 static LIVE: Mutex<Live> = Mutex::new(Live { wifi: None, bluetooth: None, network: String::new(), paired: Vec::new(), brightness: Vec::new(), internal: Vec::new() });
 static PANEL: AtomicIsize = AtomicIsize::new(0);
 /// Brightness waiting to be sent to the displays: which display, how bright.
@@ -270,8 +290,7 @@ fn late_monitor_read_cannot_undo_slider_or_reorder_displays() {
 fn refresh_async(displays: Vec<isize>, scope: BrightnessScope) {
     let opening = OPENING.load(Ordering::Acquire);
     let radios = RADIO_REQUEST.each_ref().map(|r| r.load(Ordering::Acquire));
-    let revision = BRIGHTNESS_REV.load(Ordering::Acquire);
-    let probe = diagnostics::begin_brightness(scope, displays.len());
+    refresh_brightness(displays, scope, opening);
     std::thread::spawn(move || {
         use windows::Win32::System::Com::*;
         let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
@@ -289,7 +308,28 @@ fn refresh_async(displays: Vec<isize>, scope: BrightnessScope) {
             }
         }
         tell_panel();
-        // The monitors are slowest to answer (and only some can).
+        if init { unsafe { CoUninitialize(); } }
+    });
+}
+
+/// Probe before the first click, including displays the panel may open on later.
+pub fn warm_brightness() {
+    let opening = OPENING.fetch_add(1, Ordering::AcqRel) + 1;
+    if let Ok(mut live) = LIVE.lock() {
+        live.brightness.clear();
+        live.internal.clear();
+    }
+    if Opts::load().brightness {
+        refresh_brightness(all_displays(), BrightnessScope::AllDisplays, opening);
+    }
+}
+
+fn refresh_brightness(displays: Vec<isize>, scope: BrightnessScope, opening: usize) {
+    let revision = BRIGHTNESS_REV.load(Ordering::Acquire);
+    let probe = diagnostics::begin_brightness(scope, displays.len());
+    std::thread::spawn(move || {
+        use windows::Win32::System::Com::*;
+        let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
         let mut internal = Vec::new();
         let brightness: Vec<(isize, f32)> = displays.iter().copied().enumerate().filter_map(|(i, h)| {
             let display = i + 1;
@@ -311,8 +351,7 @@ fn refresh_async(displays: Vec<isize>, scope: BrightnessScope) {
             if let Ok(writes) = BRIGHTNESS_WRITES.lock() {
                 merge_levels(&l,&mut brightness,&mut internal,&writes,revision,&displays);
             }
-            l.internal = internal;
-            l.brightness = brightness;
+            l.update_displays(&displays, brightness, internal);
             true
         } else {
             false
@@ -659,10 +698,6 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         diagnostics::record_operation(Operation::Microphone, Outcome::availability(c.mic.is_some()));
         // Only the displays it shows now (the setting, or the screens, may have changed).
         let shown = c.displays();
-        if let Ok(mut l) = LIVE.lock() {
-            l.brightness.retain(|b| shown.contains(&b.0));
-            if let Ok(mut writes) = BRIGHTNESS_WRITES.lock() { writes.retain(|v| shown.contains(&v.0)); }
-        }
         c.tiles = crate::tiles::chosen();
         c.editing = false;
         c.drag = None;
@@ -870,7 +905,8 @@ impl Quick {
     /// The sliders it shows: brightness for each display that allows it, volume, microphone.
     fn wanted_sliders(&self) -> Vec<Slider> {
         let shown = self.displays();
-        let mut v: Vec<Slider> = live().brightness.iter().filter(|b| shown.contains(&b.0)).map(|b| Slider::Brightness(b.0)).collect();
+        let levels = live().brightness;
+        let mut v: Vec<Slider> = shown.into_iter().filter(|h| levels.iter().any(|b| b.0 == *h)).map(Slider::Brightness).collect();
         if self.opts.volume {
             v.push(Slider::Volume);
         }
