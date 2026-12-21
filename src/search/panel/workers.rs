@@ -110,7 +110,7 @@ impl SearchCatalog {
         let excluded = crate::search::Exclusions::new(&options.excluded_folders);
         let extra = options.sync_folder.clone();
         let shared = std::sync::Arc::new(std::sync::OnceLock::<Vec<String>>::new());
-        let limit = (options.limit * 2).clamp(8, 30);
+        let limit = crate::search::SCROLLBACK as u32;
         let (names, contents) = (options.files, options.contents);
         synced.tx = None;
         synced.files.clear();

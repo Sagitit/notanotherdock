@@ -774,14 +774,14 @@ impl DockSearch {
                 row.name = "No synced folder found · Search Microsoft 365 online".into();
             }
             let usage = self.catalog.usage.as_deref().map(|h| (h, learning::hour()));
-            rows.extend(super::ranked(&self.catalog.items[count..], terms, self.cfg.search.limit.saturating_sub(1).max(1) as usize, usage));
+            rows.extend(super::ranked(&self.catalog.items[count..], terms, super::SCROLLBACK - 1, usage));
             rows
         } else if let Some(addon) = addons::result(&query, &self.cfg.search, &self.catalog.custom) {
             vec![addon]
         } else if let Some(history) = &self.catalog.usage {
-            super::personalized(&self.catalog.items, &query, self.cfg.search.limit as usize, history, learning::hour())
+            super::personalized(&self.catalog.items, &query, super::SCROLLBACK, history, learning::hour())
         } else {
-            super::rank(&self.catalog.items, &query, self.cfg.search.limit as usize)
+            super::rank(&self.catalog.items, &query, super::SCROLLBACK)
         };
         // Only navigation changes layers. Typing over a fading list doubles the text.
         let transition = self.direction != 0.;
@@ -1606,7 +1606,9 @@ fn hidden_panel() {
         p.catalog.tx = None;
         p.input.edit.select_all();
         p.insert("settings");
-        assert_eq!(p.list.hits.len(), 2);
+        // The limit sets the visible rows. More matches stay reachable by scrolling.
+        assert!(p.list.hits.len() > 2);
+        assert_eq!(p.rows(), 2);
         assert_eq!(p.stage.panel().top, 490);
         p.key(VK_UP);
         assert_eq!(p.list.selected, 1);
