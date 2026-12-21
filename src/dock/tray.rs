@@ -279,7 +279,7 @@ impl Dock {
         let value=if self.cfg.glass().light {0}else{255};
         let mask=c.CreateMaskBrush()?;
         mask.SetSource(&c.CreateColorBrushWithColor(windows::UI::Color{A:21,R:value,G:value,B:value})?)?;
-        mask.SetMask(&self.gfx.rounded_brush(6.*widget_scale(&self.cfg,&m),None)?)?;
+        mask.SetMask(&self.gfx.rounded_brush(self.status_highlight_r(),None)?)?;
         highlight.SetBrush(&mask)?;
         highlight.SetOpacity(0.)?;
         let fade=self.gfx.implicit_animations(if crate::motion::reduced(){0}else{self.cfg.dock_ms()})?;
@@ -318,6 +318,20 @@ impl Dock {
         Ok(())
     }
 
+    /// Corner radius of the status area's hover and open highlights. On a side dock the
+    /// highlight at either end of the pill (the arrow, the clock) sits 4 px inside the glass, so
+    /// its corners follow the glass's own, 4 px tighter, instead of a small fixed 6 px.
+    pub(super) fn status_highlight_r(&self) -> f32 {
+        let m = self.metrics();
+        let s = widget_scale(&self.cfg, &m).max(m.s);
+        if !self.cfg.layout.dock_edge.side() {
+            return 6. * s;
+        }
+        let glass = (self.cfg.layout.corner_radius * m.s).min(m.plate_h / 2.);
+        let pill_h = m.plate_h - 8. * s;
+        (glass - 4. * s).clamp(6. * s, pill_h / 2.)
+    }
+
     /// Width the status area takes in the row (0 when it's off).
     pub(super) fn status_width(&self) -> f32 {
         self.status.as_ref().map_or(0.0, |s| s.width)
@@ -334,6 +348,7 @@ impl Dock {
         let glyphs = self.sys.glyphs();
         let overflow_open = crate::overflow::is_open();
         let lit = self.lit_zone(overflow as usize + tray.len());
+        let highlight_r = self.status_highlight_r();
         let Some(st) = self.status.as_mut() else { return };
         st.lit = lit;
         let look = crate::gfx::StatusLook {
@@ -344,6 +359,7 @@ impl Dock {
             glyphs,
             battery: self.sys.battery,
             stack: self.cfg.status.stack_status_icons,
+            highlight_r,
             time: &self.sys.time,
             date: &self.sys.date,
             dot: crate::notes::count() > 0,

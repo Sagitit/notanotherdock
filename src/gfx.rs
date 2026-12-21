@@ -1112,6 +1112,8 @@ pub struct StatusLook<'a> {
     pub battery: Option<(u8, bool)>,
     /// On a side dock: the network, sound and battery icons one above the other.
     pub stack: bool,
+    /// Corner radius of the hover and open highlights.
+    pub highlight_r: f32,
     pub time: &'a str,
     pub date: &'a str,
     /// Zone under the mouse (tray icons first, then the system icons, then the clock).
@@ -1606,8 +1608,8 @@ impl Gfx {
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F { left: ox + z[0] + 1.0 * s, top: oy + pill_top, right: ox + z[1] - 1.0 * s, bottom: oy + pill_top + pill_h },
-                            radiusX: 6.0 * s,
-                            radiusY: 6.0 * s,
+                            radiusX: look.highlight_r,
+                            radiusY: look.highlight_r,
                         },
                         &brush(0.08)?,
                     );
