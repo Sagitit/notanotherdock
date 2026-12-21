@@ -235,6 +235,22 @@ fn lparam_point(lp: LPARAM) -> (f32, f32) {
     (x, y)
 }
 
+#[test]
+fn status_timer_survives_another_docks_menu() {
+    unsafe {
+        let hwnd = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!(""), WINDOW_STYLE::default(),
+            0, 0, 0, 0, HWND_MESSAGE, None, None, None).unwrap();
+        assert_ne!(SetTimer(hwnd, TIMER_STATUS, 1000, None), 0);
+        DOCKS.with(|docks| {
+            let _menu = docks.borrow_mut();
+            dock_wndproc(hwnd, WM_TIMER, WPARAM(TIMER_STATUS), LPARAM(0));
+        });
+        let pending = KillTimer(hwnd, TIMER_STATUS);
+        DestroyWindow(hwnd).unwrap();
+        assert!(pending.is_ok(), "a busy dock must not lose its next clock tick");
+    }
+}
+
 /// Messages for a dock window: mouse input and that dock's own timers.
 extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // Only the side islands receive mouse events while search owns the app strip.
@@ -349,7 +365,13 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 TIMER_AUTOHIDE => with_dock(hwnd, |d| d.tuck()),
                 TIMER_PREVIEW => with_dock(hwnd, |d| d.on_preview_timer()),
                 TIMER_PREVIEW_HIDE => with_dock(hwnd, |d| d.on_preview_hide_timer()),
-                TIMER_STATUS => with_dock(hwnd, |d| d.on_status_timer()),
+                TIMER_STATUS => {
+                    // A menu on another monitor borrows all docks, but only ticks its own clock.
+                    if !with_dock(hwnd, Dock::on_status_timer) {
+                        unsafe { SetTimer(hwnd, id, 150, None); }
+                    }
+                    true
+                }
                 TIMER_TIP => with_dock(hwnd, |d| d.on_tip_timer()),
                 crate::dock::TIMER_FRAME_RETRY => {
                     if let Some(generation) = FRAME_RETRY.with(|r| r.borrow_mut().remove(&(hwnd.0 as isize))) {
