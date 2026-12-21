@@ -354,7 +354,7 @@ impl Dock {
         // The clock and tray grow and shrink with the dock (sized for the default 52 px icons).
         let s = widget_scale(&self.cfg,&m);
         // A crowded side rail is shrunk by the compositor: draw at the size it is shown at.
-        let density = if self.cfg.layout.dock_edge.side() { self.rail_scale.clamp(0.25, 1.) } else { 1. };
+        let density = if self.cfg.layout.dock_edge.side() { self.rail_scale.clamp(0.05, 1.) } else { 1. };
         let Ok((w, zones)) = self.gfx.draw_status(&st.surface, &look, m.plate_h, s, density) else { return };
         let (sw, sh) = crate::gfx::status_surface_size(w, m.plate_h, density);
         let _ = st.sprite.SetSize(v2(sw, sh));
