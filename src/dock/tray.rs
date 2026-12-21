@@ -731,7 +731,13 @@ impl Dock {
             return;
         }
         let slide = self.cfg.animation.hover_glide && !crate::motion::reduced() && st.hover.is_some() && zone.is_some();
-        if let Ok(animations) = self.gfx.implicit_animations(if slide { self.cfg.dock_ms() } else { 0 }) {
+        if let Ok(animations) = self.gfx.implicit_animations(if crate::motion::reduced() { 0 } else { self.cfg.dock_ms() }) {
+            // Coming or going, it fades in place; only between two zones does it glide.
+            if !slide {
+                for prop in ["Offset", "Size", "Scale"] {
+                    let _ = animations.Remove(&HSTRING::from(prop));
+                }
+            }
             let _ = st.highlight.SetImplicitAnimations(&animations);
         }
         st.hover = zone;

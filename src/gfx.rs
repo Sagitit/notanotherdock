@@ -1542,10 +1542,11 @@ pub fn status_highlight(side: bool, zones: &[[f32; 2]], i: usize, w: f32, end_r:
     [l, r.max(l + 1.), end_r.min((r - l) / 2.).max(0.)]
 }
 
-/// Length of a side dock's arrow zone: tall enough for a highlight with the glass's full curve
-/// at both ends and a straight part between them.
-fn side_arrow_len(end_r: f32, s: f32) -> f32 {
-    (2. * end_r + 8. * s).max(40. * s)
+/// A side dock's arrow zone: tall enough for a highlight with the glass's full curve at both
+/// ends and a straight part between them. The next zone starts where it ends: over a gap
+/// between zones nothing is pointed at, and the highlight would blink out instead of gliding.
+fn side_arrow_zone(end_r: f32, s: f32) -> [f32; 2] {
+    [4. * s, 4. * s + (2. * end_r + 8. * s).max(40. * s)]
 }
 
 /// Length of one stacked network/sound/battery row on a side dock, in DIPs.
@@ -1561,9 +1562,9 @@ impl Gfx {
         let mut zones = Vec::new();
         let mut x = 6.0 * s;
         if look.overflow && look.edge.side() {
-            let len = side_arrow_len(look.end_r, s);
-            zones.push([4. * s, 4. * s + len]);
-            x = len + 6. * s;
+            let arrow = side_arrow_zone(look.end_r, s);
+            zones.push(arrow);
+            x = arrow[1];
         } else if look.overflow {
             zones.push([x, x + 28.0 * s]);
             x += 28.0 * s;
@@ -3564,9 +3565,8 @@ mod status_highlight_tests {
     #[test]
     fn side_end_highlights_are_whole_and_centred() {
         for (end_r, s) in [(16., 1.), (28., 1.), (0., 1.), (20., 1.25)] {
-            let len = side_arrow_len(end_r, s);
-            let arrow = [4. * s, 4. * s + len];
-            let start = len + 6. * s;
+            let arrow = side_arrow_zone(end_r, s);
+            let start = arrow[1];
             let zones = [arrow, [start, start + 36. * s], [start + 36. * s, start + 98. * s]];
             let w = start + 104. * s;
             for i in [0, 2] {
