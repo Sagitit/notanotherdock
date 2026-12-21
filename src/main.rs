@@ -1329,7 +1329,6 @@ fn main() {
         search::configure(ctl, "off");
         trayicon::remove(ctl);
         DOCKS.with(|d| d.borrow_mut().clear());
-        desktop_icons::release();
         tray::stop();
         // Always give the taskbar back on the way out.
         taskbar::apply(false);
