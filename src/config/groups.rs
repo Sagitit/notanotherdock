@@ -57,6 +57,8 @@ pub struct AppearanceConfig {
     pub steady_blur: bool,
     /// Dock background colour as #RRGGBBAA (AA = opacity, 00 to FF).
     pub background_color: String,
+    /// Empty preserves the original preset for older configurations.
+    pub glass_theme: String,
     /// Thin outline around the dock, #RRGGBBAA.
     pub border_color: String,
     /// Colour of the "app is running" dot, #RRGGBBAA.
@@ -89,6 +91,7 @@ impl Default for AppearanceConfig {
             background_blur: true,
             steady_blur: true,
             background_color: "#1C1C1E66".into(),
+            glass_theme: String::new(),
             border_color: "#FFFFFF00".into(),
             indicator_color: "#FFFFFFE0".into(),
             indicator_style: "dot".into(),

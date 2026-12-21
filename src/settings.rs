@@ -61,7 +61,7 @@ pub(crate) const BACKGROUNDS: [(&str, &str, &str, bool); 8] = [
     ("dark", "Dark glass", "#1C1C1E66", true),
     ("light", "Light glass", "#F2F2F799", true),
     ("clear", "Clear glass", "#FFFFFF14", true),
-    ("black", "Solid black", "#000000FF", false),
+    ("black", "Solid", "#000000FF", false),
 ];
 
 
@@ -844,7 +844,7 @@ impl View<'_> {
             "lamp_speed" => c.animation.lamp_speed,
             "preview_speed" => c.animation.preview_speed,
             "padding" => c.layout.padding,
-            "background_opacity" => (crate::config::parse_color(&c.appearance.background_color, (0, 0, 0, 0x66)).3 as f32 * 100.0 / 255.0).round(),
+            "background_opacity" => (c.glass().tint.3 as f32 * 100.0 / 255.0).round(),
             k if k.starts_with("width:") && c.layout.dock_edge.side() => c.widgets.side_widget_forms.get(&k[6..]).copied().unwrap_or(1).clamp(1, 3) as f32,
             k if k.starts_with("width:") => c.widgets.widget_widths.get(&k[6..]).copied().unwrap_or(WIDTH_AUTO).max(WIDTH_AUTO),
             _ => 0.0,
@@ -888,9 +888,14 @@ impl View<'_> {
                     let v = v.trim();
                     if v.starts_with('#') { v.get(..7).unwrap_or(v).to_ascii_uppercase() } else { v.to_ascii_lowercase() }
                 };
-                BACKGROUNDS.iter().find(|b| rgb(b.2) == rgb(&c.appearance.background_color)).map_or("custom".into(), |b| b.0.to_string())
+                match BACKGROUNDS.iter().find(|b| rgb(b.2) == rgb(&c.appearance.background_color)).map(|b| b.0) {
+                    Some("dark" | "light") => "system",
+                    Some(id) => id,
+                    None => "custom",
+                }.into()
             }
             "startup_mode" => crate::startup::mode(),
+            "glass_theme" => c.glass_mode().into(),
             "icon_theme" => match c.appearance.icon_theme.trim().to_ascii_lowercase().as_str() {
                 "light" => "light".into(),
                 "dark" => "dark".into(),
@@ -1133,7 +1138,10 @@ impl Settings {
             "preview_speed" => c.animation.preview_speed = v,
             "padding" => c.layout.padding = v,
             "background_opacity" => {
-                // Only for a colour background (the system and liquid ones have their own).
+                if c.appearance.background_color.eq_ignore_ascii_case("system") {
+                    c.appearance.glass_theme = c.glass_mode().into();
+                    c.appearance.background_color = "#1C1C1E66".into();
+                }
                 let (r, g, b, _) = crate::config::parse_color(&c.appearance.background_color, (0x1C, 0x1C, 0x1E, 0x66));
                 if c.appearance.background_color.trim().starts_with('#') {
                     c.appearance.background_color = format!("#{r:02X}{g:02X}{b:02X}{:02X}", (v.clamp(0.0, 100.0) * 2.55).round() as u8);
@@ -1183,10 +1191,12 @@ impl Settings {
             }
             "background" => {
                 let Some(b) = BACKGROUNDS.iter().find(|b| b.0 == v) else { return };
+                self.document.cfg.appearance.glass_theme = self.document.cfg.glass_mode().into();
                 self.document.cfg.appearance.background_color = b.2.into();
                 self.document.cfg.appearance.background_blur = b.3;
             }
             "display" => self.document.cfg.layout.display = v.into(),
+            "glass_theme" => self.document.cfg.appearance.glass_theme = v.into(),
             "icon_theme" => self.document.cfg.appearance.icon_theme = v.into(),
             "startup_mode" => {
                 // Not in the settings file: it's how Windows starts the dock (see `startup`).
@@ -1288,6 +1298,7 @@ impl Settings {
                     c.appearance.indicator_color = d.appearance.indicator_color;
                 }
                 2 => {
+                    c.appearance.glass_theme = d.appearance.glass_theme;
                     c.appearance.background_color = d.appearance.background_color;
                     c.appearance.background_blur = d.appearance.background_blur;
                     c.appearance.steady_blur = d.appearance.steady_blur;
@@ -3089,7 +3100,7 @@ mod tests {
         "save_profile", "load_profile", "preset_compact", "preset_focus", "preset_side",
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
-        "background", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
+        "background", "glass_theme", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
         "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
@@ -3106,6 +3117,21 @@ mod tests {
 
     fn liquid() -> Config {
         Config { appearance: crate::config::AppearanceConfig { background_color: "liquid".into(), ..Default::default() }, ..Config::default() }
+    }
+
+    #[test]
+    fn old_glass_presets_keep_their_mode_and_opacity() {
+        for (color, mode, alpha) in [("#1C1C1E66", "dark", 102), ("#F2F2F799", "light", 153)] {
+            let mut cfg = Config::default();
+            cfg.appearance.background_color = color.into();
+            let v = View { cfg: &cfg, startup: false, displays: &[] };
+            assert_eq!(v.get_choice("background"), "system");
+            assert_eq!(v.get_choice("glass_theme"), mode);
+            assert_eq!(cfg.glass().tint.3, alpha);
+            cfg.appearance.glass_theme = "auto".into();
+            assert_eq!(cfg.glass().tint.3, alpha);
+            assert_eq!(cfg.glass().light, !crate::tiles::dark_mode());
+        }
     }
 
     #[test]

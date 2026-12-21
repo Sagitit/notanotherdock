@@ -523,23 +523,72 @@ pub struct Glass {
     pub light: bool,
 }
 
+#[test]
+fn glass_modes_are_independent_of_material_and_icons() {
+    let mut cfg = Config::default();
+    cfg.appearance.icon_theme = "dark".into();
+    for material in ["system", "acrylic", "mica", "liquid", "#FFFFFF14", "#000000FF"] {
+        cfg.appearance.background_color = material.into();
+        for mode in ["light", "dark", "auto"] {
+            cfg.appearance.glass_theme = mode.into();
+            let g = cfg.glass();
+            assert_eq!(g.light, mode == "light" || (mode == "auto" && !crate::tiles::dark_mode()), "{material} {mode}");
+            assert_eq!((g.grain, g.mica, g.liquid), (material == "acrylic", material == "mica", material == "liquid"));
+            assert_eq!(cfg.appearance.icon_theme, "dark");
+        }
+    }
+}
+
 pub const DARK_GLASS: (u8, u8, u8, u8) = (28, 28, 30, 102);
 pub const LIGHT_GLASS: (u8, u8, u8, u8) = (242, 242, 247, 153);
 
 impl Config {
+    pub fn glass_mode(&self) -> &'static str {
+        match self.appearance.glass_theme.trim().to_ascii_lowercase().as_str() {
+            "light" => "light",
+            "dark" => "dark",
+            "auto" => "auto",
+            _ => match self.appearance.background_color.trim().to_ascii_lowercase().as_str() {
+                "system" | "acrylic" | "mica" => "auto",
+                s if s.starts_with("#f2f2f7") || (s.starts_with("#ffffff") && parse_color(s, DARK_GLASS).3 >= 96) => "light",
+                _ => "dark",
+            },
+        }
+    }
+
     pub fn glass(&self) -> Glass {
+        let dark = match self.glass_mode() {
+            "light" => false,
+            "dark" => true,
+            _ => crate::tiles::dark_mode(),
+        };
         let border = parse_color(&self.appearance.border_color, (255, 255, 255, 46));
-        let (tint, liquid) = match self.appearance.background_color.trim().to_lowercase().as_str() {
-            "system" => (if crate::tiles::dark_mode() { DARK_GLASS } else { LIGHT_GLASS }, false),
-            "liquid" => ((16, 16, 20, (self.appearance.liquid_dark * 2.55).round() as u8), true),
-            "acrylic" => (if crate::tiles::dark_mode() { (44, 44, 44, 190) } else { (249, 249, 249, 185) }, false),
-            "mica" => (if crate::tiles::dark_mode() { (32, 32, 32, 190) } else { (243, 243, 243, 140) }, false),
-            c => (parse_color(c, DARK_GLASS), false),
+        let kind = self.appearance.background_color.trim().to_ascii_lowercase();
+        let (tint, liquid) = match kind.as_str() {
+            "system" => (if dark { DARK_GLASS } else { LIGHT_GLASS }, false),
+            "liquid" => {
+                let a = (self.appearance.liquid_dark * 2.55).round() as u8;
+                (if dark { (16, 16, 20, a) } else { (242, 242, 247, a) }, true)
+            }
+            "acrylic" => (if dark { (44, 44, 44, 190) } else { (249, 249, 249, 185) }, false),
+            "mica" => (if dark { (32, 32, 32, 190) } else { (243, 243, 243, 140) }, false),
+            c => {
+                let original = parse_color(c, DARK_GLASS);
+                let a = original.3;
+                let tint = match c.get(..7).unwrap_or(c) {
+                    "#1c1c1e" | "#f2f2f7" => if dark { (28, 28, 30, a) } else { (242, 242, 247, a) },
+                    "#000000" if !dark => (255, 255, 255, a),
+                    "#ffffff" if dark && !self.appearance.glass_theme.is_empty() => (0, 0, 0, a),
+                    _ => original,
+                };
+                (tint, false)
+            }
         };
         let (r, g, b, a) = tint;
         let light = a >= 96 && 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32 > 160.0;
-        let kind = self.appearance.background_color.trim().to_lowercase();
         let (grain, mica) = (kind == "acrylic", kind == "mica");
+        let preset = matches!(kind.get(..7), Some("#ffffff" | "#000000" | "#1c1c1e" | "#f2f2f7"));
+        let light = if liquid || (preset && !self.appearance.glass_theme.is_empty()) { !dark } else { light };
         Glass { tint, border, blur: (self.appearance.background_blur || liquid || grain) && !mica, liquid, grain, mica, light }
     }
 }
@@ -604,7 +653,7 @@ SETTINGS
                      Liquid glass copies the screen behind the dock live, so it bends what's
                      behind it; while it's on, the dock doesn't show in screenshots/recordings.
                      "acrylic" = strong blur, grey tint and fine grain. "mica" = blurred wallpaper.
-                     Both follow Windows' dark or light mode.
+  glass_theme        "auto" follows Windows app mode. "light" and "dark" set the dock independently.
   border_color       Separator colour on dark backgrounds (#RRGGBBAA).
   indicator_color    Colour of the mark under running apps, e.g. "#FFFFFFE0" (white),
                      "#0A84FFFF" (blue), "#30D158FF" (green), "#FF9F0AFF" (orange).

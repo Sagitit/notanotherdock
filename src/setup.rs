@@ -321,6 +321,7 @@ impl Setup {
     fn set_look(&mut self, i: usize) {
         let Some(b) = BACKGROUNDS.iter().find(|b| b.0 == LOOKS[i].0) else { return };
         let mut next = self.cfg.clone();
+        next.appearance.glass_theme.clear();
         next.appearance.background_color = b.2.into();
         next.appearance.background_blur = b.3;
         self.save_config(next);

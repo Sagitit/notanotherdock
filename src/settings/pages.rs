@@ -30,7 +30,7 @@ impl View<'_> {
 
     fn appearance_page(&self) -> Page {
         let c = self.cfg;
-        let mut backgrounds: Vec<(String, String)> = BACKGROUNDS.iter().map(|b| (b.0.to_string(), b.1.to_string())).collect();
+        let mut backgrounds: Vec<(String, String)> = BACKGROUNDS.iter().filter(|b| !matches!(b.0, "light" | "dark")).map(|b| (b.0.to_string(), b.1.to_string())).collect();
         if self.get_choice("background") == "custom" {
             backgrounds.push(("custom".into(), "Custom".into()));
         }
@@ -115,7 +115,12 @@ impl View<'_> {
         let mut background = vec![Section {
             header: None,
             rows: vec![
-                row("background", "\u{E771}", "Dock background", "Glass, Acrylic and Mica match Windows light or dark mode. Acrylic adds frost, Mica uses your wallpaper, and Liquid glass bends the view behind the dock.", Choice(backgrounds)),
+                row("background", "\u{E771}", "Glass type", "Acrylic adds frost, Mica uses your wallpaper, and Liquid glass bends the view behind the dock.", Choice(backgrounds)),
+                Row {
+                    enabled: self.get_choice("background") != "custom",
+                    ..row("glass_theme", "\u{E793}", "Color mode", "Choose the dock color independently of icon colors. Follow Windows uses your app mode.",
+                        Choice(vec![("auto".into(), "Follow Windows".into()), ("light".into(), "Light".into()), ("dark".into(), "Dark".into())]))
+                },
                 Row {
                     enabled: c.appearance.background_blur && self.get_choice("background") != "liquid",
                     ..row("steady_blur", "\u{E7B3}", "Steady blur", "Not Another Dock draws the blur itself, so it never flickers to see-through", Toggle)
@@ -125,7 +130,7 @@ impl View<'_> {
                     ..row("show_in_recordings", "\u{E714}", "Show the dock in recordings", "Steady blur and Liquid glass hide the dock from screenshots and recordings. On: the dock shows, and its glass shows what's just above it", Toggle)
                 },
                 Row {
-                    enabled: c.appearance.background_color.trim().starts_with('#'),
+                    enabled: self.get_choice("background") == "system" || c.appearance.background_color.trim().starts_with('#'),
                     ..row(
                         "background_opacity",
                         "\u{E706}",
@@ -145,7 +150,7 @@ impl View<'_> {
                     row("liquid_bend", "\u{E7AD}", "Edge bending", "How strongly the glass bends what's behind its edges", Slider { min: 0.0, max: 40.0, step: 1.0, unit: " px", decimals: 0 }),
                     row("liquid_blur", "\u{E7B3}", "Blur", "0 = crystal clear", Slider { min: 0.0, max: 12.0, step: 0.2, unit: " px", decimals: 1 }),
                     row("liquid_vivid", "\u{E790}", "Colour boost", "How vivid things behind the glass look (1 = as they are)", Slider { min: 0.5, max: 2.5, step: 0.05, unit: "×", decimals: 2 }),
-                    row("liquid_dark", "\u{E706}", "Darkness", "Darken the glass so the clock and icons stand out", Slider { min: 0.0, max: 80.0, step: 1.0, unit: " %", decimals: 0 }),
+                    row("liquid_dark", "\u{E706}", "Tint strength", "Adjust how much of the selected color shows through the glass", Slider { min: 0.0, max: 80.0, step: 1.0, unit: " %", decimals: 0 }),
                     row("liquid_rim", "\u{E7E6}", "Edge highlight", "How bright the light along the glass edge is", pct),
                 ],
             });

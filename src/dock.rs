@@ -4571,6 +4571,12 @@ fn hidden_dock_search_layers(){
         }
         assert!(!IsWindowVisible(hwnd).as_bool());
         d.cfg.layout.reserve_space=false;
+        // Leave room on both sides for the full grip travel. The live desktop
+        // may already fill the rail and clamp a drag at the monitor boundary.
+        d.cfg.pinned.truncate(1);
+        d.cfg.behavior.show_running_apps = false;
+        d.cfg.status.status_area = false;
+        d.cfg.widgets = Default::default();
         d.cfg.widgets.resources = true;
         d.cfg.widgets.resources_cpu = true;
         d.cfg.widgets.resources_memory = true;
