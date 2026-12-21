@@ -330,6 +330,9 @@ pub struct StatusConfig {
     pub status_area: bool,
     /// Show seconds in the clock.
     pub clock_seconds: bool,
+    /// On a side dock, stack the network, sound and battery icons one above the other
+    /// (bigger) instead of side by side in one row.
+    pub stack_status_icons: bool,
     pub native_tray_menus: bool,
     /// What Quick Settings shows: brightness sliders (for every display, or only the one it
     /// opens on), the volume and microphone sliders, the buttons for choosing the speakers and
@@ -347,6 +350,7 @@ impl Default for StatusConfig {
         Self {
             status_area: true,
             clock_seconds: false,
+            stack_status_icons: false,
             native_tray_menus: false,
             qs_brightness: true,
             qs_brightness_all: true,

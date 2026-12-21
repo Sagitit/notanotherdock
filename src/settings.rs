@@ -774,6 +774,7 @@ impl View<'_> {
             "startup" => self.startup,
             "status_area" => c.status.status_area,
             "clock_seconds" => c.status.clock_seconds,
+            "stack_status_icons" => c.status.stack_status_icons,
             "native_tray_menus" => c.status.native_tray_menus,
             "now_playing" => c.widgets.now_playing,
             "now_playing_art" => c.widgets.now_playing_art,
@@ -1047,6 +1048,7 @@ impl Settings {
             "end_task" => c.previews.end_task = v,
             "status_area" => c.status.status_area = v,
             "clock_seconds" => c.status.clock_seconds = v,
+            "stack_status_icons" => c.status.stack_status_icons = v,
             "native_tray_menus" => c.status.native_tray_menus = v,
             "now_playing" => c.widgets.now_playing = v,
             "now_playing_art" => c.widgets.now_playing_art = v,
@@ -1350,6 +1352,7 @@ impl Settings {
             3 => {
                 c.status.status_area = d.status.status_area;
                 c.status.clock_seconds = d.status.clock_seconds;
+                c.status.stack_status_icons = d.status.stack_status_icons;
                 c.status.native_tray_menus = d.status.native_tray_menus;
                 c.labels.show_status_labels=d.labels.show_status_labels;
                 c.labels.tip_delay_ms = d.labels.tip_delay_ms;
@@ -3168,7 +3171,7 @@ mod tests {
         "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
-        "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "native_tray_menus",
+        "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "stack_status_icons", "native_tray_menus",
         "tip_delay_ms", "hide_taskbar", "tips", "magic_lamp", "lamp_style", "bounce_on_launch", "reduce_motion", "anim_speed", "animation_ms", "popup_speed", "lamp_speed",
         "preview_speed", "display", "only_this_display_apps", "qs_brightness", "qs_brightness_all", "qs_volume", "qs_mic", "qs_devices", "qs_battery", "qs_tips",
         "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "width:music", "weather",

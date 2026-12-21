@@ -3893,7 +3893,8 @@ impl Dock {
         let apps = bin_changed || before.pinned != cfg.pinned || before.behavior.show_running_apps != cfg.behavior.show_running_apps
             || before.layout.only_this_display_apps != cfg.layout.only_this_display_apps;
         let widgets = before.widgets_differ(cfg);
-        let clock = before.status.clock_seconds != cfg.status.clock_seconds;
+        let clock = before.status.clock_seconds != cfg.status.clock_seconds
+            || before.status.stack_status_icons != cfg.status.stack_status_icons;
         let visibility = before.behavior.smart_hide != cfg.behavior.smart_hide || before.behavior.auto_hide_delay_ms != cfg.behavior.auto_hide_delay_ms
             || before.behavior.hide_in_fullscreen != cfg.behavior.hide_in_fullscreen;
         if clock {

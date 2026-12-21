@@ -1110,6 +1110,8 @@ pub struct StatusLook<'a> {
     /// The battery's charge and whether it is plugged in (its glyph is the last one): it is
     /// drawn in colour, green, amber when low and red when nearly empty.
     pub battery: Option<(u8, bool)>,
+    /// On a side dock: the network, sound and battery icons one above the other.
+    pub stack: bool,
     pub time: &'a str,
     pub date: &'a str,
     /// Zone under the mouse (tray icons first, then the system icons, then the clock).
@@ -1499,6 +1501,9 @@ pub fn battery_colour(pct: u8, plugged: bool, ink: bool) -> D2D1_COLOR_F {
     rgb(if ink { light_glass } else { dark_glass })
 }
 
+/// Length of one stacked network/sound/battery row on a side dock, in DIPs.
+const SIDE_STACK_ROW: f32 = 28.0;
+
 /// Width of one network/sound/battery glyph slot, and the system zone's padding, in DIPs.
 const SYS_SLOT: f32 = 22.0;
 const SYS_PAD: f32 = 10.0;
@@ -1521,8 +1526,10 @@ impl Gfx {
         // A notification or a different number of digits must not move the dock.
         if look.edge.side() {
             // Room above and below the icons' row so it doesn't crowd the arrow or the clock.
-            zones.push([x, x + 42. * s]);
-            x += 42. * s;
+            // Stacked, each icon gets a row of its own.
+            let sys_w = if look.stack { SIDE_STACK_ROW * s * look.glyphs.len().max(1) as f32 + 12. * s } else { 42. * s };
+            zones.push([x, x + sys_w]);
+            x += sys_w;
             zones.push([x, x + 50. * s]);
             return ((x + 56. * s).ceil(), zones);
         }
@@ -1649,8 +1656,9 @@ impl Gfx {
                 let count = look.glyphs.len().max(1) as f32;
                 // Across a side rail the icons share one row: keep a clear gap between them
                 // (glyphs a few pixels smaller than their slots) rather than filling the row.
-                let step = if side { ((h - 12. * s) / count).min(24. * s) } else { SYS_SLOT * s };
-                let glyph_size = if side { (step - 5.5 * s).min(16. * s).max(s) } else { 15. * s };
+                let stacked = side && look.stack;
+                let step = if stacked { SIDE_STACK_ROW * s } else if side { ((h - 12. * s) / count).min(24. * s) } else { SYS_SLOT * s };
+                let glyph_size = if stacked { 19. * s } else if side { (step - 4.5 * s).min(17. * s).max(s) } else { 15. * s };
                 let glyphs = centred(w!("Segoe Fluent Icons"), glyph_size)?;
                 let mid = oy + h * 0.5;
                 let sys_center = ox + (sz[0] + sz[1]) * 0.5;
@@ -1659,7 +1667,14 @@ impl Gfx {
                 let last = look.glyphs.len().saturating_sub(1);
                 for (k, g) in look.glyphs.iter().enumerate() {
                     let left = sys_center + (k as f32 - count * 0.5) * step;
-                    let rect = D2D_RECT_F { left, top: oy, right: left + step, bottom: oy + h };
+                    let rect = if stacked {
+                        // Its own row along the rail: turned upright about its own centre.
+                        let c = left + step * 0.5;
+                        ctx.SetTransform(&upright(look.edge, c, mid, 1.));
+                        D2D_RECT_F { left, top: mid - step * 0.5, right: left + step, bottom: mid + step * 0.5 }
+                    } else {
+                        D2D_RECT_F { left, top: oy, right: left + step, bottom: oy + h }
+                    };
                     let wide: Vec<u16> = g.encode_utf16().collect();
                     match look.battery.filter(|_| k == last) {
                         Some((pct, plugged)) => {
@@ -1680,7 +1695,7 @@ impl Gfx {
                 for (k, t) in [look.time, look.date].iter().enumerate() {
                     let (size, width, y) = if side {
                         let font = if k == 0 { 14. } else { 11.5 } * s;
-                        let room = (h - 6. * s).max(s);
+                        let room = (h - 4. * s).max(s);
                         let measured = self.text_size(t, w!("Segoe UI Variable Text"), font).map_or(room, |m| m.0);
                         (font * (room / measured.max(1.)).min(1.), h, mid + (k as f32 * 17. - 12.) * s)
                     } else {

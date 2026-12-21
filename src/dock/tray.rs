@@ -343,6 +343,7 @@ impl Dock {
             tray: tray.iter().map(|t| t.image.as_deref()).collect(),
             glyphs,
             battery: self.sys.battery,
+            stack: self.cfg.status.stack_status_icons,
             time: &self.sys.time,
             date: &self.sys.date,
             dot: crate::notes::count() > 0,
@@ -353,10 +354,15 @@ impl Dock {
         let look_dot = look.dot;
         // The clock and tray grow and shrink with the dock (sized for the default 52 px icons).
         let s = widget_scale(&self.cfg,&m);
-        // A crowded side rail is shrunk by the compositor: draw at the size it is shown at.
-        let density = if self.cfg.layout.dock_edge.side() { self.rail_scale.clamp(0.05, 1.) } else { 1. };
-        let Ok((w, zones)) = self.gfx.draw_status(&st.surface, &look, m.plate_h, s, density) else { return };
-        let (sw, sh) = crate::gfx::status_surface_size(w, m.plate_h, density);
+        // A crowded side rail is shrunk by the compositor. Tray icons (bitmaps) are drawn at
+        // the size they are shown at; the text and glyphs at exactly twice that, so the
+        // compositor's shrink is a clean 2:1 that smooths their edges (1:1 looked pixelated,
+        // an uneven ratio looked blurry).
+        let side = self.cfg.layout.dock_edge.side();
+        let density = if side { self.rail_scale.clamp(0.05, 1.) } else { 1. };
+        let text_density = if side { 2. * density } else { 1. };
+        let Ok((w, zones)) = self.gfx.draw_status(&st.surface, &look, m.plate_h, s, text_density) else { return };
+        let (sw, sh) = crate::gfx::status_surface_size(w, m.plate_h, text_density);
         let _ = st.sprite.SetSize(v2(sw, sh));
         if let Some(z)=st.hover.and_then(|i|zones.get(i)){
             let h=if self.cfg.layout.dock_edge.side() {m.plate_h-8.*s} else {(m.plate_h-14.*s).min(44.*s)};
@@ -367,10 +373,10 @@ impl Dock {
         // The system icons and the clock: drawn again only when what they show changes.
         let (tail_left, tail_w) = crate::gfx::Gfx::status_tail_span(&look, &zones);
         let tail_zones: Vec<[f32; 2]> = zones.iter().map(|z| [z[0] - tail_left, z[1] - tail_left]).collect();
-        let tail_now = format!("{}|{}|{:?}|{:?}|{}|{}|{s}|{density}|{:?}", look.time, look.date, look.glyphs, look.battery, look.dot, look.ink, &tail_zones[look.overflow as usize + look.tray.len()..]);
-        if tail_now != st.tail_drawn && self.gfx.draw_status_tail(&st.tail_surface, &look, &zones, m.plate_h, s, density).is_ok() {
+        let tail_now = format!("{}|{}|{:?}|{:?}|{}|{}|{s}|{text_density}|{:?}", look.time, look.date, look.glyphs, look.battery, look.dot, look.ink, &tail_zones[look.overflow as usize + look.tray.len()..]);
+        if tail_now != st.tail_drawn && self.gfx.draw_status_tail(&st.tail_surface, &look, &zones, m.plate_h, s, text_density).is_ok() {
             st.tail_drawn = tail_now;
-            let (tw, th) = crate::gfx::status_surface_size(tail_w, m.plate_h, density);
+            let (tw, th) = crate::gfx::status_surface_size(tail_w, m.plate_h, text_density);
             let _ = st.tail.SetSize(v2(tw, th));
         }
         drop(look);
