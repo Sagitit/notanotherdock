@@ -537,6 +537,33 @@ struct Drag {
     remove: bool,
 }
 
+/// Does this dock stand over the desktop's icons? A side dock does, unless its space is reserved
+/// or it auto-hides: that one is off the screen until the mouse asks for it, so icons may use
+/// its column. (With Smart Hide it stays up whenever the desktop shows.)
+fn keeps_desktop_clear(cfg: &Config) -> bool {
+    cfg.layout.dock_edge.side() && !cfg.layout.reserve_space
+        && (!cfg.behavior.auto_hide || cfg.behavior.smart_hide)
+}
+
+#[test]
+fn only_a_dock_that_stays_up_moves_desktop_icons() {
+    let mut cfg = Config::default();
+    cfg.layout.reserve_space = false;
+    cfg.behavior.auto_hide = false;
+    cfg.layout.dock_edge = config::Edge::Bottom;
+    assert!(!keeps_desktop_clear(&cfg));
+    for edge in [config::Edge::Left, config::Edge::Right] {
+        cfg.layout.dock_edge = edge;
+        for (auto_hide, smart_hide, clear) in [(false, false, true), (false, true, true), (true, false, false), (true, true, true)] {
+            (cfg.behavior.auto_hide, cfg.behavior.smart_hide) = (auto_hide, smart_hide);
+            assert_eq!(keeps_desktop_clear(&cfg), clear, "auto-hide {auto_hide}, smart hide {smart_hide}");
+        }
+        (cfg.behavior.auto_hide, cfg.layout.reserve_space) = (false, true);
+        assert!(!keeps_desktop_clear(&cfg));
+        cfg.layout.reserve_space = false;
+    }
+}
+
 /// Waits between the quick looks after an icon is dropped on the desktop (ms).
 const DESKTOP_SOON: [u32; 3] = [60, 150, 400];
 
@@ -1417,8 +1444,7 @@ impl Dock {
 
     fn schedule_desktop_icons(&mut self) {
         if cfg!(test) || self.previewing_layout || self.visuals.live.is_some() { return; }
-        let rail = (self.cfg.layout.dock_edge.side() && !self.cfg.layout.reserve_space && self.built)
-            .then(|| self.glass_rect());
+        let rail = (self.built && keeps_desktop_clear(&self.cfg)).then(|| self.glass_rect());
         if rail == self.desktop_rail { return; }
         self.desktop_rail = rail;
         // Hears icons being dropped on the desktop (the minimize button watcher's mouse hook).
@@ -1441,7 +1467,9 @@ impl Dock {
     /// after (a file saved to the desktop, an icon dragged under the dock).
     pub fn make_room_on_desktop(&self) {
         let Some(rail) = self.desktop_rail else { return };
-        if !self.previewing_layout && self.visuals.live.is_none() {
+        // Slid away (Smart Hide) or behind a full-screen app, it covers nothing.
+        let away = self.visibility.tucked || self.visibility.hidden;
+        if !away && !self.previewing_layout && self.visuals.live.is_none() {
             crate::desktop_icons::make_room(rail);
         }
         let left = self.desktop_soon.get();
@@ -2366,6 +2394,7 @@ impl Dock {
             self.untuck();
             self.set_rest_region();
         }
+        self.schedule_desktop_icons();
     }
 
     /// While magnified, the input/drawing area grows to fit the enlarged icons.
@@ -3583,6 +3612,7 @@ impl Dock {
                     } else if !d.pointer.hovering {
                         d.schedule_tuck();
                     }
+                    d.schedule_desktop_icons();
                 }
                 HIDE_TASKBAR => {
                     if d.edit_config(|cfg| cfg.behavior.hide_taskbar = !cfg.behavior.hide_taskbar) {
@@ -3965,7 +3995,7 @@ impl Dock {
                 animate_layout_value(&self.gfx.compositor, &item.props, "A", 0.82, 1.0, self.cfg.dock_ms());
             }
         }
-        if visibility { self.update_fullscreen(); self.update_smart_hide(); }
+        if visibility { self.update_fullscreen(); self.update_smart_hide(); self.schedule_desktop_icons(); }
     }
 
 }

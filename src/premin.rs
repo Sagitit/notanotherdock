@@ -63,6 +63,11 @@ pub fn current(hwnd: HWND, taken: Instant) -> bool {
     FRAMES.lock().is_ok_and(|frames| frames.current(hwnd.0 as isize, taken))
 }
 
+/// Was this window's last press on one that can show another tab since its older pictures?
+pub fn pressed_tabbed(hwnd: HWND) -> bool {
+    FRAMES.lock().is_ok_and(|frames| frames.press.is_some_and(|(target, _, strict)| strict && target == hwnd.0 as isize))
+}
+
 fn ready_target() -> Option<isize> {
     FRAMES.try_lock().ok()?.ready()
 }

@@ -41,6 +41,9 @@ pub struct Snap {
     /// Its outermost pixels are a copy of the ones just inside: Windows' thin border line along
     /// the window's edge isn't in the picture (see `grab`).
     pub no_border: bool,
+    /// The effect draws the window's drop shadow under it. (Not under a see-through placeholder:
+    /// the shadow is nearly black behind the window, and would show through as a dark box.)
+    pub shadow: bool,
 }
 
 /// Does the window ask Windows for a dark title bar and frame (dark mode)?
@@ -457,7 +460,7 @@ fn load_recovery(hwnd: HWND, expected_owner: u32, limit: u32, min_edge: u32) -> 
     }
     let (pixels, w, h) = read_frame_pixels(&mut file, w, h, limit).ok()?;
     let old = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(3600)).unwrap_or_else(std::time::Instant::now);
-    Some(Snap { pixels, w, h, taken: old, inset: guess_inset(hwnd), dark: is_dark(hwnd), no_border: true })
+    Some(Snap { pixels, w, h, taken: old, inset: guess_inset(hwnd), dark: is_dark(hwnd), no_border: true, shadow: true })
 }
 
 fn open_recovery(hwnd: HWND, expected_owner: u32) -> Option<(std::fs::File, (u32, u32))> {
@@ -629,6 +632,10 @@ pub fn capture_soon(hwnd: HWND, notify: HWND, msg: u32, purpose: Purpose) {
         let hwnd = HWND(h as *mut _);
         let started = std::time::Instant::now();
         let mut snap = (owner_pid(hwnd) == pid).then(|| unsafe { grab(hwnd, None) }).flatten();
+        // Gone while it was being copied: what came back may be anything.
+        if unsafe { IsIconic(hwnd) }.as_bool() {
+            snap = None;
+        }
         if let Some(s) = &mut snap {
             s.taken = started;
         }
@@ -662,15 +669,30 @@ pub fn take_ready() -> Option<(HWND, Purpose, bool)> {
         }
         return Some((hwnd, Purpose::Preview, false));
     }
+    // One that was already running at a press may show the tab before: the preview needs another.
+    if snap.as_ref().is_some_and(|s| !crate::premin::current(hwnd, s.taken))
+        && owner_pid(hwnd) == pid && !unsafe { IsIconic(hwnd) }.as_bool() {
+        crate::request_window_snapshot(hwnd);
+    }
     Some((hwnd, purpose, keep_ready(hwnd, pid, snap, true)))
+}
+
+/// A picture that comes in after a later one doesn't replace it.
+fn newer(cached: Option<Instant>, taken: Instant) -> bool {
+    cached.is_none_or(|at| taken >= at)
 }
 
 /// `seed`: also queue it as the window's preview-size recovery image if it has none yet.
 fn keep_ready(hwnd: HWND, pid: u32, snap: Option<Snap>, seed: bool) -> bool {
-    let Some(frame) = snap.filter(|_| owner_pid(hwnd) == pid && !unsafe { IsIconic(hwnd) }.as_bool()) else { return false };
+    // (Every picture here was finished while the window was still up: see `capture_soon`.)
+    let Some(frame) = snap.filter(|_| owner_pid(hwnd) == pid) else { return false };
+    if !newer(cached(hwnd, pid).map(|c| c.taken), frame.taken) { return false; }
     let frame = Arc::new(frame);
-    if seed {
-        save(hwnd, pid, frame.clone(), false);
+    // The window minimized before its picture was handed in: `minimized` has saved an older one
+    // (of another tab, perhaps), so this one takes its place on disk too.
+    let late = unsafe { IsIconic(hwnd) }.as_bool();
+    if seed || late {
+        save(hwnd, pid, frame.clone(), late);
     }
     keep(hwnd, pid, frame);
     true
@@ -831,7 +853,7 @@ unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
                 // was turned down every time, and the effect kept playing an old picture of
                 // the window (another page) instead.
                 if from_screen || lit > pixels.len() / 4 / 4 {
-                    result = Some(Snap { pixels, w: tw as u32, h: th as u32, taken: std::time::Instant::now(), inset, dark: is_dark(hwnd), no_border: !from_screen });
+                    result = Some(Snap { pixels, w: tw as u32, h: th as u32, taken: std::time::Instant::now(), inset, dark: is_dark(hwnd), no_border: !from_screen, shadow: true });
                 }
             }
             if !old_small.is_invalid() { SelectObject(small_dc, old_small); }
@@ -891,7 +913,7 @@ fn resized(s: &Snap, limit: u32) -> Option<Snap> {
         let from = y * s.h as usize / h as usize * stride;
         sample_row(&s.pixels[from..from + stride], target);
     }
-    Some(Snap { pixels, w, h, taken: s.taken, inset: s.inset, dark: s.dark, no_border: s.no_border })
+    Some(Snap { pixels, w, h, taken: s.taken, inset: s.inset, dark: s.dark, no_border: s.no_border, shadow: s.shadow })
 }
 
 /// The invisible resize borders of a window that can't be asked (minimized): Windows' sizing
@@ -972,6 +994,14 @@ mod tests {
     }
 
     #[test]
+    fn a_late_picture_never_replaces_a_later_one() {
+        let first = Instant::now();
+        let second = first + Duration::from_millis(20);
+        assert!(newer(None, first) && newer(Some(first), second) && newer(Some(first), first));
+        assert!(!newer(Some(second), first));
+    }
+
+    #[test]
     fn animations_never_enlarge_thumbnails_or_replay_old_frames() {
         let mut cache = FrameCache::default();
         cache.insert(1, 1, Arc::new(frame(1200, 600, 0)), true);
@@ -1041,6 +1071,7 @@ mod tests {
             inset: (0, 0, 0, 0),
             dark: false,
             no_border: true,
+            shadow: true,
         }
     }
 

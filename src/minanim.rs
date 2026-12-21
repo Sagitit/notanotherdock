@@ -233,7 +233,7 @@ fn hidden_restore_upgrades_final_sprite() {
         *lamp.sharp.borrow_mut() = Some(sprite.clone());
         let snap = snapshot::Snap {
             w:1920, h:1080, pixels:vec![255;1920*1080*4], taken:Instant::now(),
-            inset:(0,0,0,0), dark:false, no_border:false,
+            inset:(0,0,0,0), dark:false, no_border:false, shadow:true,
         };
         lamp.replace_final_image(&snap,win).unwrap();
         assert!(old != sprite.Brush().unwrap());
@@ -356,7 +356,7 @@ fn same_shape(w: u32, h: u32, other: &snapshot::Snap) -> bool {
 fn restore_accepts_a_sharper_capture_of_the_same_window() {
     let frame = |w:u32,h:u32,shade:u8| snapshot::Snap {
         w,h,pixels:vec![shade; (w*h*4) as usize],taken:Instant::now(),
-        inset:(0,0,0,0),dark:false,no_border:false,
+        inset:(0,0,0,0),dark:false,no_border:false,shadow:true,
     };
     let preview = frame(960,540,180);
     assert!(looks_like(&preview,&frame(1920,1080,180)));
@@ -387,7 +387,7 @@ fn has_content(snap: &snapshot::Snap) -> bool {
 fn a_dark_unpainted_window_is_not_ready_for_restore() {
     let mut snap = snapshot::Snap {
         w: 80, h: 60, pixels: vec![26; 80 * 60 * 4], taken: Instant::now(),
-        inset: (0, 0, 0, 0), dark: true, no_border: false,
+        inset: (0, 0, 0, 0), dark: true, no_border: false, shadow: true,
     };
     snap.pixels[..80 * 4].fill(255);
     assert!(!has_content(&snap));
@@ -550,6 +550,13 @@ fn play_minimized(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
         .filter(|s| crate::premin::current(target, s.taken) && has_content(s)) else {
         // A fast click or a capture-protected app can leave us without usable
         // pixels. Animate a translucent frame without caching it as a preview.
+        // Not over another window's own picture still on its way: Win+M and Win+D minimize
+        // every window at once, and only the one in front has a fresh picture.
+        let playing = LAMP.with(|l| l.try_borrow().ok().is_some_and(|l| l.as_ref().is_some_and(|lamp| lamp.busy() && other_minimize(lamp.last, target.0 as isize))));
+        if playing {
+            log("minimize: another window's effect is playing, no placeholder");
+            return false;
+        }
         start(engine, target, &outline(win), win, icon, true);
         return false;
     };
@@ -558,6 +565,22 @@ fn play_minimized(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
     started
 }
 
+/// Was the last effect another window's minimize?
+fn other_minimize(last: Option<(isize, bool, Instant)>, target: isize) -> bool {
+    last.is_some_and(|(window, minimizing, _)| minimizing && window != target)
+}
+
+#[test]
+fn placeholders_only_give_way_to_another_windows_minimize() {
+    let now = Instant::now();
+    assert!(other_minimize(Some((1, true, now)), 2));
+    assert!(!other_minimize(Some((1, true, now)), 1));
+    assert!(!other_minimize(Some((1, false, now)), 2));
+    assert!(!other_minimize(None, 2));
+}
+
+/// Stands in for a window without a usable picture: its outline, see-through inside, and with no
+/// shadow (behind a see-through picture that would be a dark box).
 fn outline(win: RECT) -> Arc<snapshot::Snap> {
     let w = (win.right - win.left).clamp(32, 960) as u32;
     let h = (win.bottom - win.top).clamp(32, 640) as u32;
@@ -573,7 +596,7 @@ fn outline(win: RECT) -> Arc<snapshot::Snap> {
         }
     }
     Arc::new(snapshot::Snap { w, h, pixels, taken: Instant::now(), inset: (0, 0, 0, 0),
-        dark: true, no_border: false })
+        dark: true, no_border: false, shadow: false })
 }
 
 /// Puts an effect window (always-on-top) just under the docks, so a dock never vanishes under
@@ -802,6 +825,10 @@ pub fn stand_by(engine: &Rc<Engine>, target: HWND, pressed: Option<Arc<snapshot:
             return;
         }
         let win = visible_part(&snap, place);
+        // The waiting cover shows a later picture (copied at the press): keep that one.
+        if lamp.standby.as_ref().is_some_and(|s| s.target == target.0 as isize && s.place == place && s.icon == icon && s.snap.taken > snap.taken) {
+            return;
+        }
         // The same window in the same place: only the picture is new. Paint it over the old one
         // in place: a cover that's rebuilt is blank for a moment (until the graphics card has
         // drawn it), and a minimize just then would show what's behind for a frame.
@@ -1666,8 +1693,9 @@ impl Lamp {
     /// window): `m` larger than the window on every side, to be shown `off` lower than the
     /// window. Drawn at half size (it's all blur) and stretched. Returns the picture, its size
     /// in pixels, `m` and `off`.
-    fn shadow_picture(&self, win: RECT, ww: f32, wh: f32, dark: bool) -> Result<Option<Shadow>> {
-        if !Self::framed(win) {
+    fn shadow_picture(&self, snap: &snapshot::Snap, win: RECT, ww: f32, wh: f32) -> Result<Option<Shadow>> {
+        let dark = snap.dark;
+        if !snap.shadow || !Self::framed(win) {
             return Ok(None);
         }
         let s = self.scale();
@@ -1871,7 +1899,7 @@ impl Lamp {
         let (x, y, w, h) = ((win.left - bx) as f32, (win.top - by) as f32, (win.right - win.left) as f32, (win.bottom - win.top) as f32);
         let shadow_box = self.gfx.compositor.CreateContainerVisual()?;
         kids.InsertAtTop(&shadow_box)?;
-        if let Some((spic, _, _, m, off)) = self.shadow_picture(win, w, h, snap.dark)? {
+        if let Some((spic, _, _, m, off)) = self.shadow_picture(snap, win, w, h)? {
             shadow_box.Children()?.InsertAtTop(&self.framed_picture(&spic, x - m, y - m + off, w + 2.0 * m, h + 2.0 * m)?)?;
         }
         *self.shade.borrow_mut() = Some(shadow_box);
@@ -1924,7 +1952,7 @@ impl Lamp {
         // it bends and shrinks into the icon with the window, and grows back out with it.
         let shadow_box = c.CreateContainerVisual()?;
         kids.InsertAtTop(&shadow_box)?;
-        if let Some((spic, sw, sh, m, off)) = self.shadow_picture(win, ww, wh, snap.dark)? {
+        if let Some((spic, sw, sh, m, off)) = self.shadow_picture(snap, win, ww, wh)? {
             let (kw, kh) = (iw / ww, ih / wh);
             let from = (wx - m, wy - m + off, ww + 2.0 * m, wh + 2.0 * m);
             let to = (ix - m * kw, iy + (off - m) * kh, (ww + 2.0 * m) * kw, (wh + 2.0 * m) * kh);

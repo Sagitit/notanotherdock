@@ -2419,7 +2419,7 @@ impl Settings {
                 pixels.extend_from_slice(std::slice::from_raw_parts(map.bits.add(y as usize * map.pitch as usize),(w*4) as usize));
             }
             cpu.Unmap()?;
-            Ok(crate::snapshot::Snap { pixels,w,h,taken:Instant::now(),inset:(0,0,0,0),dark:self.dark,no_border:true })
+            Ok(crate::snapshot::Snap { pixels,w,h,taken:Instant::now(),inset:(0,0,0,0),dark:self.dark,no_border:true,shadow:true })
         }
     }
 

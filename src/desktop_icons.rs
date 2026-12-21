@@ -143,7 +143,8 @@ fn desktop_moves_only_overlaps_into_free_cells_on_this_screen() {
     let right = RECT { left: -68, right: -8, ..rail };
     assert_eq!(layout(right, work, grid, 48, &[row(-76)]), vec![(0, row(-152))]);
     // The icon would fit in the last column, but its label cell would cross the screen's edge.
-    let wide = RECT { left: -296, right: -100, ..rail };
+    // (The rail is the whole column, as in use: a short one would leave the row below free.)
+    let wide = column(RECT { left: -296, right: -100, ..rail }, work);
     assert_eq!(layout(wide, work, grid, 48, &[row(-304)]), vec![(0, row(-76))]);
     assert!(layout(wide, RECT { right: -20, ..work }, grid, 48, &[row(-304)]).is_empty());
     let full = RECT { bottom: 98, ..work };

@@ -741,8 +741,8 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_APP_SNAP_READY => {
             while let Some((w, purpose, got)) = snapshot::take_ready() {
                 let foreground = unsafe { GetForegroundWindow() } == w;
-                let for_cover = purpose == snapshot::Purpose::PreMinimize
-                    || (purpose == snapshot::Purpose::Foreground && foreground);
+                let for_cover = !unsafe { IsIconic(w) }.as_bool() && (purpose == snapshot::Purpose::PreMinimize
+                    || (purpose == snapshot::Purpose::Foreground && foreground));
                 if for_cover {
                     if let Some(engine) = ENGINE.with(|e| e.borrow().clone()).filter(|_| got) {
                         minanim::stand_by(&engine, w, None);
@@ -772,6 +772,9 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     && let Some((_, dock)) = dock::restore_spot(w)
                     && let Some(frame) = snapshot::pressed_frame(w, dock) {
                     minanim::stand_by(&engine, w, Some(frame));
+                    // The screen copy is for the effect only. The preview needs a picture from
+                    // now too, or it keeps the tab that was open before.
+                    if premin::pressed_tabbed(w) { request_window_snapshot(w); }
                 } else {
                     minanim::log("minimize button: no screen copy at the press, asking the window for a picture");
                     snapshot::capture_soon(w, hwnd, WM_APP_SNAP_READY, snapshot::Purpose::PreMinimize);
