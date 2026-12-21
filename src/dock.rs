@@ -1868,14 +1868,17 @@ impl Dock {
             }
         }
         self.pin_moving();
+        // The clock and tray are small and crisp: on whole screen pixels, also on a shrunken rail.
+        let density = self.status_density();
+        let sharp = |x: f32| if live { x } else { crate::gfx::whole_pixel(x, density) };
         if let Some(st) = self.status.as_mut() {
             if st.tl.is_nan() {
-                snap(&g, "TL", &mut st.tl, align(rest.status_left));
+                snap(&g, "TL", &mut st.tl, sharp(rest.status_left));
             } else {
-                glide_section(&c, &g, "TL", &mut st.tl, align(rest.status_left), dur);
+                glide_section(&c, &g, "TL", &mut st.tl, sharp(rest.status_left), dur);
             }
             if mouse.is_some() {
-                set(&g, "TM", l.status_left - align(rest.status_left));
+                set(&g, "TM", sharp(l.status_left) - sharp(rest.status_left));
             }
         }
         let (left,right)=self.search.bar.filter(|_|self.search.whole).map(|(l,r)|(l as f32,r as f32)).unwrap_or_else(||rest.plate_edges(joined));
@@ -4565,7 +4568,7 @@ const STATUS_LEFT: &str = "(g.TL + g.H * g.TM)";
 struct TrayPiece {
     visual: SpriteVisual,
     surface: CompositionDrawingSurface,
-    /// Its own live values: X, its left edge in the island.
+    /// Its own live values: X, its left edge in the island, and Y, its top.
     props: CompositionPropertySet,
     x: f32,
     /// The picture it was drawn from, and at what size.
@@ -4573,15 +4576,19 @@ struct TrayPiece {
     size: f32,
     /// The pixels it was drawn at (smaller than `size` on a shrunken side rail).
     px: f32,
+    /// Its size in the dock, which the rail's scale turns into exactly `px`, and the pill height
+    /// it was centred in.
+    shown: f32,
+    plate_h: f32,
     /// Not placed yet: it appears where it belongs instead of sliding in from nowhere.
     fresh: bool,
     /// Hidden while dragged (the ghost under the mouse stands in for it).
     hidden: bool,
 }
 
-/// A tray icon's piece on the island, just above its back layer `base`, at height `y` in the
-/// dock window; its left edge follows its own X (see `Dock::place_tray_icons`).
-fn new_tray_piece(gfx: &Gfx, c: &Compositor, base: &SpriteVisual, g: Option<&CompositionPropertySet>, size: f32, y: f32) -> Option<TrayPiece> {
+/// A tray icon's piece on the island, just above its back layer `base`; its place follows its
+/// own X (see `Dock::place_tray_icons`) and Y (see `Dock::redraw_status`).
+fn new_tray_piece(gfx: &Gfx, c: &Compositor, base: &SpriteVisual, g: Option<&CompositionPropertySet>, size: f32) -> Option<TrayPiece> {
     let g = g?;
     let make = || -> Result<TrayPiece> {
         let surface = gfx.new_surface(size, size)?;
@@ -4590,14 +4597,15 @@ fn new_tray_piece(gfx: &Gfx, c: &Compositor, base: &SpriteVisual, g: Option<&Com
         visual.SetSize(v2(size, size))?;
         let props = c.CreatePropertySet()?;
         props.InsertScalar(&HSTRING::from("X"), 0.0)?;
-        let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3({STATUS_LEFT} + p.X * g.SideScale, g.Top + {y} * g.SideHeight, 0)")))?;
+        props.InsertScalar(&HSTRING::from("Y"), 0.0)?;
+        let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3({STATUS_LEFT} + p.X * g.SideScale, g.Top + g.TY + p.Y * g.SideHeight, 0)")))?;
         ex.SetReferenceParameter(&HSTRING::from("g"), g)?;
         ex.SetReferenceParameter(&HSTRING::from("p"), &props)?;
         visual.StartAnimation(&HSTRING::from("Offset"), &ex)?;
         // Not shown until it has been placed.
         visual.SetOpacity(0.0)?;
         base.Parent()?.Children()?.InsertAbove(&visual, base)?;
-        Ok(TrayPiece { visual, surface, props, x: 0.0, img: None, size: 0.0, px: 0.0, fresh: true, hidden: false })
+        Ok(TrayPiece { visual, surface, props, x: 0.0, img: None, size: 0.0, px: 0.0, shown: 0.0, plate_h: 0.0, fresh: true, hidden: false })
     };
     make().ok()
 }

@@ -1490,6 +1490,12 @@ pub fn status_surface_size(w: f32, h: f32, density: f32) -> (f32, f32) {
     (pw as f32 / density, ph as f32 / density)
 }
 
+/// The place nearest to `v` that lands on a whole screen pixel when shown at `density`. Between
+/// two pixels a picture is blended across both, which blurs it even at its exact size.
+pub fn whole_pixel(v: f32, density: f32) -> f32 {
+    (v * density).round() / density
+}
+
 /// The battery's charge colour (Windows' success, caution and critical colours): green while
 /// charging or above 20%, amber at 20% or less, red at 10% or less. Darker on light glass.
 pub fn battery_colour(pct: u8, plugged: bool, ink: bool) -> D2D1_COLOR_F {
@@ -3561,6 +3567,16 @@ mod sheet {
 #[cfg(test)]
 mod status_highlight_tests {
     use super::*;
+
+    #[test]
+    fn whole_pixels_at_any_scale() {
+        for density in [1., 0.97, 0.8333, 0.61] {
+            for v in [0., 7., 412.5, 903.25] {
+                let p = whole_pixel(v, density) * density;
+                assert!((p - p.round()).abs() < 0.001 && (p - v * density).abs() < 0.501);
+            }
+        }
+    }
 
     #[test]
     fn side_end_highlights_are_whole_and_centred() {
