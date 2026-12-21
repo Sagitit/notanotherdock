@@ -1112,8 +1112,9 @@ pub struct StatusLook<'a> {
     pub battery: Option<(u8, bool)>,
     /// On a side dock: the network, sound and battery icons one above the other.
     pub stack: bool,
-    /// Corner radius of the hover and open highlights.
-    pub highlight_r: f32,
+    /// Side dock: the corner radius of the glass 4 px in (where the highlights sit), so the
+    /// highlights at the pill's ends follow its curve there.
+    pub end_r: f32,
     pub time: &'a str,
     pub date: &'a str,
     /// Zone under the mouse (tray icons first, then the system icons, then the clock).
@@ -1525,6 +1526,16 @@ pub fn side_clock_split(time: &str) -> Option<(&str, &str)> {
     (!mark.is_empty() && !mark.chars().any(|c| c.is_ascii_digit()) && main.chars().any(|c| c.is_ascii_digit())).then_some((main.trim_end(), mark))
 }
 
+/// Where the hover or open highlight of zone `i` goes along the status area ([left, right]). On
+/// a side dock the first and last zones' highlights reach 4 px from the pill's ends, as they
+/// sit 4 px from its sides, so they can share its curve there.
+pub fn status_highlight_span(side: bool, zones: &[[f32; 2]], i: usize, w: f32, s: f32) -> [f32; 2] {
+    let z = zones[i];
+    let l = if side && i == 0 { 4. * s } else { z[0] + s };
+    let r = if side && i + 1 == zones.len() { w - 4. * s } else { z[1] - s };
+    [l, r.max(l + 1.)]
+}
+
 /// Length of one stacked network/sound/battery row on a side dock, in DIPs.
 const SIDE_STACK_ROW: f32 = 28.0;
 
@@ -1603,16 +1614,33 @@ impl Gfx {
                 let pill_h = if look.edge.side() { h - 8. * s } else { (h - 14.0 * s).min(44.0 * s) };
                 let pill_top = (h - pill_h) / 2.0;
                 // What opened a panel stays lit while it is open, as if still pointed at.
-                let lit = look.lit.filter(|&i| look.hover != Some(i)).and_then(|i| zones.get(i));
-                if let Some(z) = lit {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: ox + z[0] + 1.0 * s, top: oy + pill_top, right: ox + z[1] - 1.0 * s, bottom: oy + pill_top + pill_h },
-                            radiusX: look.highlight_r,
-                            radiusY: look.highlight_r,
-                        },
-                        &brush(0.08)?,
-                    );
+                let lit = look.lit.filter(|&i| look.hover != Some(i)).filter(|&i| i < zones.len());
+                if let Some(i) = lit {
+                    let [l, r] = status_highlight_span(look.edge.side(), &zones, i, w, s);
+                    let round = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F { left: ox + l, top: oy + pill_top, right: ox + r, bottom: oy + pill_top + pill_h },
+                        radiusX: 6.0 * s,
+                        radiusY: 6.0 * s,
+                    };
+                    if look.edge.side() {
+                        // At the pill's ends the highlight's outer corners follow the glass: the
+                        // highlight cut to the glass's shape 4 px in.
+                        let factory = ctx.GetFactory()?;
+                        let inner = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F { left: ox + 4. * s, top: oy + 4. * s, right: ox + w - 4. * s, bottom: oy + h - 4. * s },
+                            radiusX: look.end_r,
+                            radiusY: look.end_r,
+                        };
+                        let a = factory.CreateRoundedRectangleGeometry(&round)?;
+                        let b = factory.CreateRoundedRectangleGeometry(&inner)?;
+                        let both = factory.CreatePathGeometry()?;
+                        let sink = both.Open()?;
+                        a.CombineWithGeometry(&b, D2D1_COMBINE_MODE_INTERSECT, None, 0.25, &sink)?;
+                        sink.Close()?;
+                        ctx.FillGeometry(&both, &brush(0.08)?, None::<&ID2D1Brush>);
+                    } else {
+                        ctx.FillRoundedRectangle(&round, &brush(0.08)?);
+                    }
                 }
                 let white = brush(0.96)?;
                 let centred = |family: PCWSTR, size: f32| -> Result<IDWriteTextFormat> {

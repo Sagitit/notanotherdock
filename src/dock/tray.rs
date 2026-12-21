@@ -279,7 +279,7 @@ impl Dock {
         let value=if self.cfg.glass().light {0}else{255};
         let mask=c.CreateMaskBrush()?;
         mask.SetSource(&c.CreateColorBrushWithColor(windows::UI::Color{A:21,R:value,G:value,B:value})?)?;
-        mask.SetMask(&self.gfx.rounded_brush(self.status_highlight_r(),None)?)?;
+        mask.SetMask(&self.gfx.rounded_brush(6.*widget_scale(&self.cfg,&m).max(m.s),None)?)?;
         highlight.SetBrush(&mask)?;
         highlight.SetOpacity(0.)?;
         let fade=self.gfx.implicit_animations(if crate::motion::reduced(){0}else{self.cfg.dock_ms()})?;
@@ -318,18 +318,14 @@ impl Dock {
         Ok(())
     }
 
-    /// Corner radius of the status area's hover and open highlights. On a side dock the
-    /// highlight at either end of the pill (the arrow, the clock) sits 4 px inside the glass, so
-    /// its corners follow the glass's own, 4 px tighter, instead of a small fixed 6 px.
-    pub(super) fn status_highlight_r(&self) -> f32 {
+    /// The status glass's corner radius 4 px in, where its highlights sit: the highlights at the
+    /// pill's ends (the arrow, the clock) are cut to it, so their outer corners follow the glass
+    /// while their inner ones stay a small 6 px.
+    pub(super) fn status_end_r(&self) -> f32 {
         let m = self.metrics();
         let s = widget_scale(&self.cfg, &m).max(m.s);
-        if !self.cfg.layout.dock_edge.side() {
-            return 6. * s;
-        }
         let glass = (self.cfg.layout.corner_radius * m.s).min(m.plate_h / 2.);
-        let pill_h = m.plate_h - 8. * s;
-        (glass - 4. * s).clamp(6. * s, pill_h / 2.)
+        (glass - 4. * s).max(0.)
     }
 
     /// Width the status area takes in the row (0 when it's off).
@@ -348,7 +344,7 @@ impl Dock {
         let glyphs = self.sys.glyphs();
         let overflow_open = crate::overflow::is_open();
         let lit = self.lit_zone(overflow as usize + tray.len());
-        let highlight_r = self.status_highlight_r();
+        let end_r = self.status_end_r();
         let Some(st) = self.status.as_mut() else { return };
         st.lit = lit;
         let look = crate::gfx::StatusLook {
@@ -359,7 +355,7 @@ impl Dock {
             glyphs,
             battery: self.sys.battery,
             stack: self.cfg.status.stack_status_icons,
-            highlight_r,
+            end_r,
             time: &self.sys.time,
             date: &self.sys.date,
             dot: crate::notes::count() > 0,
@@ -379,10 +375,24 @@ impl Dock {
         let Ok((w, zones)) = self.gfx.draw_status(&st.surface, &look, m.plate_h, s, text_density) else { return };
         let (sw, sh) = crate::gfx::status_surface_size(w, m.plate_h, text_density);
         let _ = st.sprite.SetSize(v2(sw, sh));
-        if let Some(z)=st.hover.and_then(|i|zones.get(i)){
-            let h=if self.cfg.layout.dock_edge.side() {m.plate_h-8.*s} else {(m.plate_h-14.*s).min(44.*s)};
-            let _=st.highlight.SetOffset(v3(z[0]+s,(m.plate_h-h)*0.5,0.));
-            let _=st.highlight.SetSize(v2((z[1]-z[0]-2.*s).max(1.),h));
+        if let Some(i)=st.hover.filter(|&i|i<zones.len()){
+            let side=self.cfg.layout.dock_edge.side();
+            let h=if side {m.plate_h-8.*s} else {(m.plate_h-14.*s).min(44.*s)};
+            let [l,r]=crate::gfx::status_highlight_span(side,&zones,i,w,s);
+            let top=(m.plate_h-h)*0.5;
+            let _=st.highlight.SetOffset(v3(l,top,0.));
+            let _=st.highlight.SetSize(v2(r-l,h));
+            // On a side dock, cut to the glass's shape 4 px in (see `status_end_r`), in the
+            // highlight's own coordinates.
+            let clip = side.then(|| -> windows::core::Result<CompositionGeometricClip> {
+                let c=&self.gfx.compositor;
+                let shape=c.CreateRoundedRectangleGeometry()?;
+                shape.SetOffset(v2(4.*s-l,4.*s-top))?;
+                shape.SetSize(v2((w-8.*s).max(1.),(m.plate_h-8.*s).max(1.)))?;
+                shape.SetCornerRadius(v2(end_r,end_r))?;
+                c.CreateGeometricClipWithGeometry(&shape)
+            }).and_then(|r|r.ok()).and_then(|c|c.cast::<CompositionClip>().ok());
+            let _=st.highlight.SetClip(clip.as_ref());
             let _=st.highlight.SetOpacity(if st.pressed==st.hover{0.55}else{1.});
         }else{let _=st.highlight.SetOpacity(0.);}
         // The system icons and the clock: drawn again only when what they show changes.
