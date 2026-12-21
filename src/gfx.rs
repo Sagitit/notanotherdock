@@ -248,15 +248,17 @@ impl Gfx {
                 format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                 let glyph_format = text_format(w!("Segoe Fluent Icons"), 10.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
                 glyph_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-                let text = brush(1.0, 1.0, 1.0, 1.0)?;
-                let secondary = brush(1.0, 1.0, 1.0, 0.786)?;
+                let dark = crate::tiles::dark_mode();
+                let ink = preview_ink(dark, false);
+                let text = brush(ink, ink, ink, 1.0)?;
+                let secondary = brush(ink, ink, ink, 0.786)?;
 
                 for (i, t) in tiles.iter().enumerate() {
                     let [l, top, r, b] = t.rect;
                     let hovered = hover == Some(i);
                     if hovered {
                         // SubtleFillColorSecondary, ControlCornerRadius-ish.
-                        ctx.FillRoundedRectangle(&rr(l, top, r, b, 6.0 * s), &brush(1.0, 1.0, 1.0, 0.0605)?);
+                        ctx.FillRoundedRectangle(&rr(l, top, r, b, 6.0 * s), &brush(ink, ink, ink, 0.0605)?);
                     }
                     // Same gap on both sides (room for the × on the right), so the title stays
                     // centred and doesn't shift when the × appears.
@@ -277,12 +279,13 @@ impl Gfx {
                             // Windows 11 caption close button red.
                             ctx.FillRoundedRectangle(&rr(cl, ct, cr, cb, 4.0 * s), &brush(0.769, 0.169, 0.110, 1.0)?);
                         }
+                        let close = preview_ink(dark, hover_close);
                         let glyph: Vec<u16> = "\u{E8BB}".encode_utf16().collect();
                         ctx.DrawText(
                             &glyph,
                             &glyph_format,
                             &D2D_RECT_F { left: ox + cl, top: oy + ct, right: ox + cr, bottom: oy + cb },
-                            if hover_close { &text } else { &secondary },
+                            &brush(close, close, close, if hover_close { 1.0 } else { 0.786 })?,
                             D2D1_DRAW_TEXT_OPTIONS_NONE,
                             DWRITE_MEASURING_MODE_NATURAL,
                         );
@@ -665,7 +668,10 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                 let base = if info.full_bleed || info.badge { info.edge } else { info.avg };
                 // A brand tile already supplies its own background.
                 let dark = if info.full_bleed || info.badge { luminance(info.edge) < 0.55 } else { dark };
-                let theme_tone = if dark { [0.065, 0.075, 0.095] } else { [0.98, 0.98, 0.99] };
+                let tile_dark = if style == IconStyle::Flat && !info.full_bleed && !info.badge {
+                    flat_tile_dark(base, dark)
+                } else { dark };
+                let theme_tone = if tile_dark { [0.065, 0.075, 0.095] } else { [0.98, 0.98, 0.99] };
                 let strength = if info.full_bleed || info.badge { 0.0 } else { 0.78 };
                 let from_icon = mix(base, theme_tone, strength);
                 // Monochrome and Material You: their tile and ink in tones of one colour (the
@@ -1778,6 +1784,18 @@ struct IconInfo {
     avg: [f32; 3],
     /// Average colour along the edges of the visible area.
     edge: [f32; 3],
+}
+
+// Only the highlighted close button has its own red background.
+fn preview_ink(dark: bool, on_red: bool) -> f32 {
+    if dark || on_red { 1.0 } else { 0.0 }
+}
+
+// Windows can supply a white or black glyph regardless of the panel theme.
+fn flat_tile_dark(avg: [f32; 3], dark: bool) -> bool {
+    if avg.iter().all(|&c| c >= 0.8) { true }
+    else if avg.iter().all(|&c| c <= 0.2) { false }
+    else { dark }
 }
 
 fn analyze(px: &[u8], w: u32, h: u32) -> Option<IconInfo> {
@@ -3067,6 +3085,22 @@ mod tests_support {
 mod tests {
     use super::tests_support::*;
     use super::*;
+
+    #[test]
+    fn preview_contrast_follows_panel_and_close_highlight() {
+        assert_eq!(preview_ink(false, false), 0.0);
+        assert_eq!(preview_ink(true, false), 1.0);
+        assert_eq!(preview_ink(false, true), 1.0);
+    }
+
+    #[test]
+    fn flat_icon_contrast_preserves_monochrome_marks() {
+        for dark in [false, true] {
+            assert!(flat_tile_dark([1.0; 3], dark));
+            assert!(!flat_tile_dark([0.0; 3], dark));
+            assert_eq!(flat_tile_dark([0.2, 0.5, 0.9], dark), dark);
+        }
+    }
 
     #[test]
     fn from_setting_glass() {
