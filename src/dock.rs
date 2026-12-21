@@ -2605,10 +2605,12 @@ impl Dock {
         // Just above the top of the magnified icons.
         let bottom = wr.top as f32 + (m.win_h - m.pad - m.base * m.mag - 4.0 * m.s).max(0.0);
         // A side dock's window is wider than its glass (room for magnified icons): measure from
-        // the glass, or the preview opens far from the dock.
+        // the glass, or the preview opens far from the dock. Stay clear of the magnified icon
+        // under the pointer though: a preview over it takes the hover away and closes again.
         let glass = self.glass_rect();
+        let reach = (m.base * (m.mag - 1.0)).max(0.0).ceil() as i32 + (4.0 * m.s) as i32;
         let (anchor,bottom) = if self.cfg.layout.dock_edge.side() {
-            let x = if self.cfg.layout.dock_edge == config::Edge::Left {glass.right} else {glass.left};
+            let x = if self.cfg.layout.dock_edge == config::Edge::Left {(glass.right + reach).min(wr.right)} else {(glass.left - reach).max(wr.left)};
             (x as f32, (wr.top as f32+self.layout.centers[i]*self.rail_scale+80.*m.s).clamp(self.monitor.top as f32+160.*m.s,self.monitor.bottom as f32))
         } else { (anchor,bottom) };
         let icon = it.sprite.Brush().ok();
@@ -2616,8 +2618,8 @@ impl Dock {
         if let Some(p) = self.preview.as_mut() {
             let mut screen = self.monitor;
             match self.cfg.layout.dock_edge {
-                config::Edge::Left => screen.left = glass.right,
-                config::Edge::Right => screen.right = glass.left,
+                config::Edge::Left => screen.left = anchor as i32,
+                config::Edge::Right => screen.right = anchor as i32,
                 _ => {}
             }
             p.show(&key, &windows, icon, anchor, bottom, screen, m.s);

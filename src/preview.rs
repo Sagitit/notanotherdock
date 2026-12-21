@@ -593,9 +593,9 @@ impl Preview {
     }
 
     fn fade_only(&self) -> bool {
-        // Minimized pictures are sprites inside the panel. Scaling the parent
-        // resamples their text for the entire spring animation.
-        crate::motion::reduced() || self.tiles.iter().any(|t| unsafe { IsIconic(t.hwnd).as_bool() })
+        // Minimized windows' pictures spring open with the rest: their text is only
+        // resampled while the panel grows, and lands sharp at full size.
+        crate::motion::reduced()
     }
 
     /// Springs out of the icon or shrinks back towards it as it fades.
