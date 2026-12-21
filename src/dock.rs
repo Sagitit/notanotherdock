@@ -1381,12 +1381,18 @@ impl Dock {
             None => self.bin_full = None,
         }
         self.fit_rail();
+        let was = (self.rest.outer_left, self.rest.outer_right);
         self.rest = self.compute(None);
         let mouse = self.pointer.hovering.then_some(self.pointer.mouse.0);
         self.apply(mouse);
         if self.pointer.hovering {
             self.update_label();
             self.set_hover_region();
+        } else if was.0 < self.rest.outer_left - 0.5 || was.1 > self.rest.outer_right + 0.5 {
+            // An app left and the glass shrinks: cut the window down only once it has, or the
+            // ends of the dock are clipped while they glide in.
+            self.set_rest_region_over(Some(was));
+            unsafe { SetTimer(self.hwnd, TIMER_REGION, return_ms(self.cfg.dock_ms()), None); }
         } else {
             self.set_rest_region();
         }
@@ -2081,8 +2087,19 @@ impl Dock {
     }
 
     fn set_rest_region(&self) {
+        self.set_rest_region_over(None);
+    }
+
+    /// Like `set_rest_region`, also keeping `span` (outer left and right edges, dock pixels)
+    /// inside, so glass still gliding in from there isn't cut off.
+    fn set_rest_region_over(&self, span: Option<(f32, f32)>) {
         let m = self.metrics();
-        let l = &self.rest;
+        let mut l = self.rest.clone();
+        if let Some((a, b)) = span {
+            l.outer_left = l.outer_left.min(a);
+            l.outer_right = l.outer_right.max(b);
+        }
+        let l = &l;
         let bottom = (m.win_h + self.margin_px()) as i32;
         // A few pixels of room around the glass: its outline sits on its very edge, and a region
         // cut exactly there shaves the line off (only the rounded corners would be left). The

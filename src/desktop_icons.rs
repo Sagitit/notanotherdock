@@ -94,6 +94,9 @@ fn layout(rail: RECT, work: RECT, step: POINT, size: i32, positions: &[POINT]) -
 
 /// The side dock's whole column, top to bottom of the screen: its widgets and status sit above
 /// and below the icons, and the dock grows as apps open.
+/// The work areas last set, and how Explorer reported them straight after.
+static FENCED: std::sync::Mutex<Option<(Vec<RECT>, Vec<RECT>)>> = std::sync::Mutex::new(None);
+
 /// The docks' columns, one per display, that desktop icons are kept out of.
 static RAILS: std::sync::Mutex<Vec<RECT>> = std::sync::Mutex::new(Vec::new());
 
@@ -204,19 +207,30 @@ fn fence(rail: Option<RECT>) -> Result<()> {
         let have = WriteProcessMemory(process, mem.1, (&count as *const i32).cast(), 4, None).is_ok()
             && send(LVM_GETNUMBEROFWORKAREAS, 0, mem.1 as isize).is_some()
             && ReadProcessMemory(process, mem.1, (&mut count as *mut i32).cast(), 4, None).is_ok();
-        if have && count as usize == want.len() {
-            let mut now = vec![RECT::default(); want.len()];
-            if send(LVM_GETWORKAREAS, now.len(), mem.1 as isize).is_some()
-                && ReadProcessMemory(process, mem.1, now.as_mut_ptr().cast(), std::mem::size_of_val(now.as_slice()), None).is_ok()
-                && now == want
-            {
-                return Ok(());
-            }
+        let read = |n: usize| -> Option<Vec<RECT>> {
+            let mut now = vec![RECT::default(); n];
+            (send(LVM_GETWORKAREAS, n, mem.1 as isize).is_some()
+                && ReadProcessMemory(process, mem.1, now.as_mut_ptr().cast(), std::mem::size_of_val(now.as_slice()), None).is_ok())
+                .then_some(now)
+        };
+        // Explorer can hand back the areas a little differently from how they were set: what it
+        // said right after the last set counts as already fenced.
+        if have && count as usize == want.len()
+            && let Some(now) = read(want.len())
+            && (now == want || FENCED.lock().is_ok_and(|f| f.as_ref().is_some_and(|(w, seen)| *w == want && *seen == now)))
+        {
+            return Ok(());
         }
         crate::health::log(&format!("desktop icons: fencing off the dock's column ({} areas, had {count})", want.len()));
         WriteProcessMemory(process, mem.1, want.as_ptr().cast(), std::mem::size_of_val(want.as_slice()), None)?;
         if send(LVM_SETWORKAREAS, want.len(), mem.1 as isize).is_none() {
             return Err(windows::core::Error::from_win32());
+        }
+        if let (Some(seen), Ok(mut f)) = (read(want.len()), FENCED.lock()) {
+            if seen != want {
+                crate::health::log(&format!("desktop icons: Explorer keeps {seen:?} for {want:?}"));
+            }
+            *f = Some((want, seen));
         }
         Ok(())
     }
