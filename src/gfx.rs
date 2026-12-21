@@ -1526,14 +1526,26 @@ pub fn side_clock_split(time: &str) -> Option<(&str, &str)> {
     (!mark.is_empty() && !mark.chars().any(|c| c.is_ascii_digit()) && main.chars().any(|c| c.is_ascii_digit())).then_some((main.trim_end(), mark))
 }
 
-/// Where the hover or open highlight of zone `i` goes along the status area ([left, right]). On
-/// a side dock the first and last zones' highlights reach 4 px from the pill's ends, as they
-/// sit 4 px from its sides, so they can share its curve there.
-pub fn status_highlight_span(side: bool, zones: &[[f32; 2]], i: usize, w: f32, s: f32) -> [f32; 2] {
+/// The hover or open highlight of zone `i`: where it goes along the status area and its corner
+/// radius, as [left, right, radius]. On a side dock the end zones' highlights sit 4 px inside
+/// the glass all round and take its curve (`end_r`) on all four corners, centred on what they
+/// show; the others keep a small 6 px.
+pub fn status_highlight(side: bool, zones: &[[f32; 2]], i: usize, w: f32, end_r: f32, s: f32) -> [f32; 3] {
     let z = zones[i];
-    let l = if side && i == 0 { 4. * s } else { z[0] + s };
-    let r = if side && i + 1 == zones.len() { w - 4. * s } else { z[1] - s };
-    [l, r.max(l + 1.)]
+    let [l, r] = if side && i == 0 {
+        [4. * s, z[0] + z[1] - 4. * s]
+    } else if side && i + 1 == zones.len() {
+        [z[0] + z[1] - (w - 4. * s), w - 4. * s]
+    } else {
+        return [z[0] + s, (z[1] - s).max(z[0] + s + 1.), 6. * s];
+    };
+    [l, r.max(l + 1.), end_r.min((r - l) / 2.).max(0.)]
+}
+
+/// Length of a side dock's arrow zone: tall enough for a highlight with the glass's full curve
+/// at both ends and a straight part between them.
+fn side_arrow_len(end_r: f32, s: f32) -> f32 {
+    (2. * end_r + 8. * s).max(40. * s)
 }
 
 /// Length of one stacked network/sound/battery row on a side dock, in DIPs.
@@ -1548,7 +1560,11 @@ impl Gfx {
     pub fn status_layout(&self, look: &StatusLook, s: f32) -> (f32, Vec<[f32; 2]>) {
         let mut zones = Vec::new();
         let mut x = 6.0 * s;
-        if look.overflow {
+        if look.overflow && look.edge.side() {
+            let len = side_arrow_len(look.end_r, s);
+            zones.push([4. * s, 4. * s + len]);
+            x = len + 6. * s;
+        } else if look.overflow {
             zones.push([x, x + 28.0 * s]);
             x += 28.0 * s;
         }
@@ -1616,31 +1632,15 @@ impl Gfx {
                 // What opened a panel stays lit while it is open, as if still pointed at.
                 let lit = look.lit.filter(|&i| look.hover != Some(i)).filter(|&i| i < zones.len());
                 if let Some(i) = lit {
-                    let [l, r] = status_highlight_span(look.edge.side(), &zones, i, w, s);
-                    let round = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F { left: ox + l, top: oy + pill_top, right: ox + r, bottom: oy + pill_top + pill_h },
-                        radiusX: 6.0 * s,
-                        radiusY: 6.0 * s,
-                    };
-                    if look.edge.side() {
-                        // At the pill's ends the highlight's outer corners follow the glass: the
-                        // highlight cut to the glass's shape 4 px in.
-                        let factory = ctx.GetFactory()?;
-                        let inner = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: ox + 4. * s, top: oy + 4. * s, right: ox + w - 4. * s, bottom: oy + h - 4. * s },
-                            radiusX: look.end_r,
-                            radiusY: look.end_r,
-                        };
-                        let a = factory.CreateRoundedRectangleGeometry(&round)?;
-                        let b = factory.CreateRoundedRectangleGeometry(&inner)?;
-                        let both = factory.CreatePathGeometry()?;
-                        let sink = both.Open()?;
-                        a.CombineWithGeometry(&b, D2D1_COMBINE_MODE_INTERSECT, None, 0.25, &sink)?;
-                        sink.Close()?;
-                        ctx.FillGeometry(&both, &brush(0.08)?, None::<&ID2D1Brush>);
-                    } else {
-                        ctx.FillRoundedRectangle(&round, &brush(0.08)?);
-                    }
+                    let [l, r, radius] = status_highlight(look.edge.side(), &zones, i, w, look.end_r, s);
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F { left: ox + l, top: oy + pill_top, right: ox + r, bottom: oy + pill_top + pill_h },
+                            radiusX: radius,
+                            radiusY: radius,
+                        },
+                        &brush(0.08)?,
+                    );
                 }
                 let white = brush(0.96)?;
                 let centred = |family: PCWSTR, size: f32| -> Result<IDWriteTextFormat> {
@@ -3554,5 +3554,29 @@ mod sheet {
         }
         file.extend_from_slice(&px[..(w * h * 4) as usize]);
         file
+    }
+}
+
+#[cfg(test)]
+mod status_highlight_tests {
+    use super::*;
+
+    #[test]
+    fn side_end_highlights_are_whole_and_centred() {
+        for (end_r, s) in [(16., 1.), (28., 1.), (0., 1.), (20., 1.25)] {
+            let len = side_arrow_len(end_r, s);
+            let arrow = [4. * s, 4. * s + len];
+            let start = len + 6. * s;
+            let zones = [arrow, [start, start + 36. * s], [start + 36. * s, start + 98. * s]];
+            let w = start + 104. * s;
+            for i in [0, 2] {
+                let [l, r, radius] = status_highlight(true, &zones, i, w, end_r, s);
+                assert!((l + r - zones[i][0] - zones[i][1]).abs() < 0.01);
+                assert!(radius == end_r && r - l >= 2. * end_r);
+            }
+            assert!((status_highlight(true, &zones, 0, w, end_r, s)[0] - 4. * s).abs() < 0.01);
+            assert!((status_highlight(true, &zones, 2, w, end_r, s)[1] - (w - 4. * s)).abs() < 0.01);
+            assert_eq!(status_highlight(true, &zones, 1, w, end_r, s)[2], 6. * s);
+        }
     }
 }

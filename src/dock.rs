@@ -4515,6 +4515,8 @@ mod widget_strip;
 /// icons come, go or are dragged around. Each is drawn again only when what it shows changes.
 pub struct StatusArea {
     highlight:SpriteVisual,
+    /// The corner radius its mask was last drawn with.
+    highlight_r: f32,
     sprite: SpriteVisual,
     surface: CompositionDrawingSurface,
     /// The network, sound and battery icons and the clock, and what they were last drawn with.
