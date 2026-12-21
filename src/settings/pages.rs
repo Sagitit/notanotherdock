@@ -115,7 +115,7 @@ impl View<'_> {
         let mut background = vec![Section {
             header: None,
             rows: vec![
-                row("background", "\u{E771}", "Dock background", "Glass blurs what's behind the dock. Acrylic is frosted like Windows' menus, Mica shows your wallpaper softly. Liquid glass bends what's behind it", Choice(backgrounds)),
+                row("background", "\u{E771}", "Dock background", "Glass, Acrylic and Mica match Windows light or dark mode. Acrylic adds frost, Mica uses your wallpaper, and Liquid glass bends the view behind the dock.", Choice(backgrounds)),
                 Row {
                     enabled: c.appearance.background_blur && self.get_choice("background") != "liquid",
                     ..row("steady_blur", "\u{E7B3}", "Steady blur", "Not Another Dock draws the blur itself, so it never flickers to see-through", Toggle)

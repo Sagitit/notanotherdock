@@ -1,4 +1,4 @@
-//! The settings window, in the style of Windows 11's own Settings app (WinUI 3): a Mica window
+//! The settings window, in the style of Windows 11's own Settings app (WinUI 3): a window with a live backdrop
 //! with a navigation pane, pages of setting cards, toggle switches, sliders and drop-downs, in
 //! the system's light or dark theme and accent colour. It is drawn with the same composition
 //! engine as the dock. Every change is saved to config.json at once and the dock applies it live.
@@ -54,7 +54,7 @@ const PAGES: [(&str, &str); 9] = [
 
 /// Dock background presets: id, name, colour, blur.
 pub(crate) const BACKGROUNDS: [(&str, &str, &str, bool); 8] = [
-    ("system", "Follow Windows", "system", true),
+    ("system", "Glass", "system", true),
     ("liquid", "Liquid glass", "liquid", true),
     ("acrylic", "Acrylic", "acrylic", true),
     ("mica", "Mica", "mica", false),
@@ -258,16 +258,11 @@ pub(crate) fn palette(dark: bool, accent: D2D1_COLOR_F) -> Pal {
     }
 }
 
-/// Dark or light, and the accent colour WinUI uses for that theme.
 fn sample_count(style: bool) -> usize {
     if style { crate::gfx::IconStyle::ALL.len() } else { crate::gfx::IconShape::ALL.len() }
 }
 
-fn settings_theme(cfg: &Config) -> (bool, D2D1_COLOR_F) {
-    let dark = !cfg.glass().light;
-    (dark, accent_for(UISettings::new().ok().as_ref(), dark))
-}
-
+/// Windows app mode and its accent colour are independent of dock glass.
 pub fn theme() -> (bool, D2D1_COLOR_F) {
     let ui = UISettings::new().ok();
     let dark = crate::tiles::dark_mode();
@@ -481,6 +476,7 @@ struct Settings {
     h: f32,
     s: f32,
     dark: bool,
+    backdrop: SettingsBackdrop,
     accent: D2D1_COLOR_F,
     document: SettingsDocument,
     navigation: Navigation,
@@ -558,7 +554,7 @@ pub fn diagnostics_changed() {
 /// The config file changed (from here, the dock's menu, or an editor): show the new values.
 pub fn theme_changed() {
     with(|s| {
-        (s.dark, s.accent) = settings_theme(&s.document.cfg);
+        (s.dark, s.accent) = theme();
         let _ = s.prepare_samples();
         apply_window_theme(s.hwnd, s.dark);
         s.draw();
@@ -572,7 +568,7 @@ pub fn config_changed() {
         }
         (s.document.cfg, s.document.revision) = Config::load();
         s.document.saved_cfg = s.document.cfg.clone();
-        (s.dark, s.accent) = settings_theme(&s.document.cfg);
+        (s.dark, s.accent) = theme();
         apply_window_theme(s.hwnd, s.dark);
         if s.art.sample_dark != icon_theme().0 { let _ = s.prepare_samples(); }
         s.startup = crate::dock::startup_enabled();
@@ -624,10 +620,9 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             None,
         )
         .ok()?;
-        let (dark, accent) = settings_theme(&Config::load().0);
-        // Mica: the window's backdrop is the desktop wallpaper, softly blurred and tinted.
-        let mica = DWMSBT_MAINWINDOW;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &mica as *const _ as *const _, 4);
+        let (dark, accent) = theme();
+        let (cfg, revision) = Config::load();
+        let backdrop = SettingsBackdrop::apply(hwnd, &cfg, dark);
         let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
         apply_window_theme(hwnd, dark);
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0,
@@ -643,8 +638,8 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
         let _ = sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0));
         gfx.root.Children().ok()?.InsertAtTop(&sprite).ok()?;
         let dwrite = gfx.dwrite();
-        let (cfg, revision) = Config::load();
         Some(Settings {
+            backdrop,
             hwnd,
             gfx,
             startup: crate::dock::startup_enabled(),
@@ -687,6 +682,42 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 fonts: None,
             },
         })
+    }
+}
+
+struct SettingsBackdrop {
+    material: DWM_SYSTEMBACKDROP_TYPE,
+    available: bool,
+    surface: D2D1_COLOR_F,
+    sidebar_alpha: f32,
+}
+
+impl SettingsBackdrop {
+    fn new(cfg: &Config, dark: bool) -> Self {
+        let glass = cfg.glass();
+        let material = if glass.mica { DWMSBT_MAINWINDOW }
+            else if glass.blur { DWMSBT_TRANSIENTWINDOW }
+            else { DWMSBT_NONE };
+        let (r, g, b, a) = glass.tint;
+        // A fixed dock tint must not invert the Windows app palette. Retain
+        // its opacity and use a neutral surface when the two disagree.
+        let rgb = if glass.light == dark {
+            if dark { [0.10, 0.10, 0.12] } else { [0.96, 0.96, 0.97] }
+        } else { [r, g, b].map(|v| v as f32 / 255.0) };
+        let opacity = if material == DWMSBT_NONE { 1.0 }
+            else if glass.mica { 0.12 }
+            else if glass.grain { 0.22 }
+            else { (a as f32 / 255.0).clamp(0.12, 0.90) };
+        Self { material, available: true, surface: rgba(rgb[0], rgb[1], rgb[2], opacity),
+            sidebar_alpha: if material == DWMSBT_NONE { 1.0 } else { opacity * 0.75 } }
+    }
+
+    fn apply(hwnd: HWND, cfg: &Config, dark: bool) -> Self {
+        let mut next = Self::new(cfg, dark);
+        if unsafe { DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &next.material as *const _ as *const _, 4) }.is_err() {
+            next.available = false;
+        }
+        next
     }
 }
 
@@ -1480,7 +1511,7 @@ impl Settings {
             let order: &[usize] = match self.navigation.page {
                 0 => &[0, 2, 3, 1],
                 1 => &[0, 1, 2, 3, 4],
-                6 => &[0, 1, 2, 3],
+                6 => &[0, 1, 2, 3, 4],
                 _ => &[0, 1],
             };
             let mut x = left;
@@ -2297,6 +2328,16 @@ impl Settings {
     // ------------------------------------------------------------------ drawing
 
     fn draw(&mut self) {
+        let next = SettingsBackdrop::new(&self.document.cfg, self.dark);
+        if next.material != self.backdrop.material {
+            self.backdrop = SettingsBackdrop::apply(self.hwnd, &self.document.cfg, self.dark);
+        } else {
+            self.backdrop = SettingsBackdrop { available: self.backdrop.available, ..next };
+        }
+        if !self.backdrop.available {
+            self.backdrop.surface.a = 1.0;
+            self.backdrop.sidebar_alpha = 1.0;
+        }
         if self.ensure_fonts().is_err() {
             return;
         }
@@ -2387,7 +2428,7 @@ impl Settings {
                 let trail = DWRITE_TEXT_ALIGNMENT_TRAILING;
 
                 let [r, g, b] = sidebar_rgb(self.dark).map(|channel| channel as f32 / 255.0);
-                fill_rr(rect(0.0, 0.0, NAV_W * s, self.h), 0.0, rgba(r, g, b, 1.0), 1.0)?;
+                fill_rr(rect(0.0, 0.0, NAV_W * s, self.h), 0.0, rgba(r, g, b, self.backdrop.sidebar_alpha), 1.0)?;
                 if let Some(logo) = &self.art.logo {
                     let dest = rect(20.0 * s, 27.0 * s, 48.0 * s, 55.0 * s);
                     ctx.DrawBitmap(logo, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
@@ -2456,7 +2497,7 @@ impl Settings {
                 // Main settings surface.
                 let nav_w = NAV_W * s;
                 let layer = rect(nav_w, 0.0, self.w + 16.0 * s, self.h + 16.0 * s);
-                let surface = if self.dark { rgba(0.115, 0.105, 0.125, 0.93) } else { pal.layer };
+                let surface = self.backdrop.surface;
                 fill_rr(layer, 0.0, surface, 1.0)?;
                 fill_rr(rect(nav_w, 0.0, nav_w + s, self.h), 0.0, pal.text, 0.09)?;
                 let maximize = if IsZoomed(self.hwnd).as_bool() { "\u{E923}" } else { "\u{E922}" };
@@ -2998,10 +3039,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
                 LRESULT(0)
             }
-            WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
                 // Light/dark theme or accent colour changed.
                 with(|s| {
-                    let (dark, accent) = settings_theme(&s.document.cfg);
+                    let (dark, accent) = theme();
                     s.dark = dark;
                     s.accent = accent;
                     apply_window_theme(hwnd, dark);
@@ -3158,6 +3199,19 @@ fn hidden_behaviour_tabs() {
         let _=CoInitializeEx(None,COINIT_APARTMENTTHREADED);
         let engine=Engine::new().unwrap();
         let mut page=create(&engine).unwrap();
+        assert_eq!(page.dark, crate::tiles::dark_mode(), "Settings must open in Windows app mode");
+        let original = page.document.cfg.appearance.clone();
+        for (preset, expected) in [("acrylic", DWMSBT_TRANSIENTWINDOW), ("mica", DWMSBT_MAINWINDOW), ("black", DWMSBT_NONE)] {
+            let b = BACKGROUNDS.iter().find(|b| b.0 == preset).unwrap();
+            page.document.cfg.appearance.background_color = b.2.into();
+            page.document.cfg.appearance.background_blur = b.3;
+            page.draw();
+            let mut actual = DWMSBT_AUTO;
+            DwmGetWindowAttribute(page.hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &mut actual as *mut _ as *mut _, 4).unwrap();
+            assert_eq!(actual, expected, "{preset}");
+            assert_eq!(page.dark, crate::tiles::dark_mode());
+        }
+        page.document.cfg.appearance = original;
         page.resize();
         page.ensure_fonts().unwrap();
         page.layout();
@@ -3170,9 +3224,9 @@ fn hidden_behaviour_tabs() {
         for width in [760.0,1040.0] {
             page.w=width*page.s;
             page.layout();
-            assert_eq!(page.rows.tabs.len(), 4);
+            assert_eq!(page.rows.tabs.len(), 5);
             assert_eq!(PAGES[6].1,"Search");
-            for (index, key) in ["search_shortcut", "search_work", "search_units", "addon_create"].iter().enumerate() {
+            for (index, key) in ["search_shortcut", "search_work", "search_excluded_folders", "search_units", "addon_create"].iter().enumerate() {
                 page.navigation.sub = Some(index);
                 page.layout();
                 assert!(page.rows.placed.iter().any(|p|p.row.key==*key));
@@ -3200,6 +3254,9 @@ fn hidden_behaviour_tabs() {
         let hwnd = page.hwnd;
         let _ = SetWindowPos(hwnd, HWND_BOTTOM, -30000,-30000,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
         WIN.with(|w| *w.borrow_mut() = Some(page));
+        with(|s| s.dark = !crate::tiles::dark_mode());
+        theme_changed();
+        with(|s| assert_eq!(s.dark, crate::tiles::dark_mode())).unwrap();
         let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
         assert!(IsIconic(hwnd).as_bool());
         assert!(crate::apps::WindowScanner::default().scan_now().iter().any(|w| w.hwnd == hwnd));
