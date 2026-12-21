@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         rev: [e2940e0, 12e56a5]
-        mode: [plain, pageheap]
+        mode: [wind]
     env:
       CARGO_PROFILE_RELEASE_STRIP: none
       CARGO_PROFILE_RELEASE_DEBUG: 1
@@ -50,7 +50,7 @@ jobs:
           Set-ItemProperty $w DumpFolder 'D:\out'
           Set-ItemProperty $w DumpType 2 -Type DWord
       - name: Drive
-        run: python .crashhunt\drive.py D:\run\dockhunt.exe 20 ${{ matrix.mode }} D:\out
+        run: python .crashhunt\wind.py D:\run\dockhunt.exe D:\out
       - name: Collect
         if: always()
         run: |
