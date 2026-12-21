@@ -164,7 +164,7 @@ fn ease(t: f32) -> f32 {
 
 struct Lamp {
     /// Restore under the backdrop until a new full-size picture arrives.
-    awaiting_frame: Option<(HWND, RECT, Instant)>,
+    awaiting_frame: Option<(HWND, RECT, HMONITOR, Instant)>,
     hwnd: HWND,
     gfx: Gfx,
     /// Last run (window, minimizing?, when): Windows asks twice per minimize.
@@ -313,8 +313,10 @@ fn restore_animates_without_cached_pixels() {
             ..Default::default()
         });
         prepare(&engine);
+        let displays = crate::dock::list_displays();
+        let src = displays.iter().find(|d| !d.primary).unwrap_or(&displays[0]);
         let target = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("Restore test"),
-            WS_POPUP | WS_BORDER, 120, 120, 400, 240, None, None, None, None).unwrap();
+            WS_POPUP | WS_BORDER, src.rect.left + 120, src.rect.top + 120, 400, 240, None, None, None, None).unwrap();
         let _ = ShowWindow(target, SW_SHOWMINNOACTIVE);
         let icon = RECT { left: 280, top: 460, right: 320, bottom: 500 };
         assert!(snapshot::animation_frame(target).is_none());
@@ -337,7 +339,7 @@ fn restore_animates_without_cached_pixels() {
             if !busy { break; }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let restored = !IsIconic(target).as_bool();
+        let restored = !IsIconic(target).as_bool() && MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST) == src.hmon;
         DestroyWindow(target).unwrap();
         assert!(restored && animated && !covering());
     }
@@ -559,7 +561,7 @@ fn play_minimized(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
 fn outline(win: RECT) -> Arc<snapshot::Snap> {
     let w = (win.right - win.left).clamp(32, 960) as u32;
     let h = (win.bottom - win.top).clamp(32, 640) as u32;
-    let mut pixels = [32u8, 26, 22, 84].repeat((w * h) as usize);
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
     for row in pixels.chunks_exact_mut(w as usize * 4) {
         row[..4].copy_from_slice(&[168, 163, 158, 190]);
         row[(w as usize - 1) * 4..].copy_from_slice(&[168, 163, 158, 190]);
@@ -637,7 +639,8 @@ pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> boo
             let Some(lamp) = slot.as_mut() else { return false };
             lamp.clear_standby();
             lamp.pending = Some(target);
-            lamp.awaiting_frame = Some((target, icon, Instant::now()));
+            let destination = unsafe { MonitorFromRect(&win, MONITOR_DEFAULTTONEAREST) };
+            lamp.awaiting_frame = Some((target, icon, destination, Instant::now()));
             if !lamp.bring_back_early(engine, behind, area, dock) {
                 lamp.pending = None;
                 lamp.drop_backdrop();
@@ -761,13 +764,15 @@ fn place_now(hwnd: HWND) -> Option<RECT> {
 /// and leave it over the window, invisible (and see-through to the mouse). Windows only says a
 /// window is minimizing after it has started to go, a screen refresh too late to build the cover
 /// then without a flash of what's behind; a cover that's ready only has to be made visible.
-pub fn stand_by(engine: &Rc<Engine>, target: HWND) {
+pub fn stand_by(engine: &Rc<Engine>, target: HWND, pressed: Option<Arc<snapshot::Snap>>) {
     if !ENABLED.load(Ordering::Relaxed) {
         return stand_down_all();
     }
     let usable = unsafe { !IsIconic(target).as_bool() && IsWindowVisible(target).as_bool() && (GetWindowLongW(target, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) == 0 };
     let spot = crate::dock::icon_spot(target);
-    let snap = snapshot::animation_frame(target).filter(|s| snapshot::freshness(target, s).as_millis() < 1000);
+    let snap = pressed.or_else(|| snapshot::animation_frame(target))
+        .filter(|s| snapshot::freshness(target, s).as_millis() < 1000 && crate::premin::current(target, s.taken));
+    if snap.is_none() { return; }
     let (true, Some(place), Some(icon), Some(snap)) = (usable, place_now(target), spot, snap) else {
         log(&format!("stand by: no (usable {usable}, icon {}, picture {})", spot.is_some(), snapshot::get(target).map(|s| format!("{:?} old", s.taken.elapsed())).unwrap_or("none".into())));
         return stand_down_all();
@@ -1054,7 +1059,7 @@ fn bring_back_now() {
         let mut l = l.try_borrow_mut().ok()?;
         let lamp = l.as_mut()?;
         let w = lamp.early.take()?;
-        if let Some((_, _, since)) = lamp.awaiting_frame.as_mut() {
+        if let Some((_, _, _, since)) = lamp.awaiting_frame.as_mut() {
             *since = Instant::now();
         }
         if let Some(live) = lamp.live.as_mut() {
@@ -1107,10 +1112,10 @@ pub fn on_timer(hwnd: HWND, id: usize) {
         LAMP.with(|l| {
             let Ok(mut slot) = l.try_borrow_mut() else { return };
             let Some(lamp) = slot.as_mut() else { return };
-            let Some((target, icon, since)) = lamp.awaiting_frame else { return };
+            let Some((target, icon, destination, since)) = lamp.awaiting_frame else { return };
             if let Some(snap) = snapshot::animation_frame(target).filter(|s| s.taken >= since && has_content(s))
                 && let Some(win) = frame_rect(target)
-                && unsafe { MonitorFromRect(&win, MONITOR_DEFAULTTONEAREST) == MonitorFromRect(&icon, MONITOR_DEFAULTTONEAREST) }
+                && unsafe { MonitorFromRect(&win, MONITOR_DEFAULTTONEAREST) == destination }
                 && let Ok(picture) = lamp.run(&snap, win, icon, false, None) {
                 lamp.awaiting_frame = None;
                 lamp.live = Some((target, picture, snap.w, snap.h, win, Some(Instant::now())));

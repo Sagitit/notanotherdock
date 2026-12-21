@@ -503,6 +503,51 @@ pub fn minimized(hwnd: HWND) {
     }
 }
 
+/// A title-bar press can race a GPU app repainting for PrintWindow. Copy the
+/// unobstructed, composited frame directly into the temporary animation only.
+/// Never put screen pixels in the preview cache or write them to disk.
+pub fn pressed_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
+    unsafe {
+        if GetForegroundWindow() != hwnd || IsIconic(hwnd).as_bool() { return None; }
+        let mut affinity = 0;
+        if GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok() && affinity != WDA_NONE.0 { return None; }
+        let mut wr = RECT::default();
+        GetWindowRect(hwnd, &mut wr).ok()?;
+        let mut area = RECT::default();
+        DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut area as *mut _ as *mut _,
+            std::mem::size_of::<RECT>() as u32).ok()?;
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() { return None; }
+        if area.left < mi.rcMonitor.left || area.right > mi.rcMonitor.right
+            || area.top < mi.rcMonitor.top || area.bottom > mi.rcMonitor.bottom { return None; }
+        // Avoid drawing floating menus or other windows into the animation.
+        let mut above = hwnd;
+        for depth in 0..=256 {
+            if depth == 256 { return None; }
+            let Ok(next) = GetWindow(above, GW_HWNDPREV) else { break };
+            if next.is_invalid() { break; }
+            above = next;
+            if above == dock || !IsWindowVisible(above).as_bool() || IsIconic(above).as_bool() { continue; }
+            let mut other = RECT::default();
+            if GetWindowRect(above, &mut other).is_err() || other.left >= area.right || other.right <= area.left
+                || other.top >= area.bottom || other.bottom <= area.top { continue; }
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(above, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4).is_ok()
+                && cloaked != 0 { continue; }
+            let mut alpha = 255u8;
+            if GetLayeredWindowAttributes(above, None, Some(&mut alpha), None).is_ok() && alpha == 0 { continue; }
+            return None;
+        }
+        let mut frame = screen(area, dock)?;
+        let mut after = RECT::default();
+        GetWindowRect(hwnd, &mut after).ok()?;
+        if GetForegroundWindow() != hwnd || IsIconic(hwnd).as_bool() || wr != after { return None; }
+        frame.inset = (area.left-wr.left, area.top-wr.top, wr.right-area.right, wr.bottom-area.bottom);
+        frame.dark = is_dark(hwnd);
+        Some(Arc::new(frame))
+    }
+}
+
 /// What's on the screen in `area`, as it is now (top-down BGRA, opaque).
 /// Used only for a temporary compositor backdrop.
 pub fn screen(area: RECT, dock: HWND) -> Option<Snap> {
@@ -865,6 +910,28 @@ fn guess_inset(hwnd: HWND) -> (i32, i32, i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Needs an interactive foreground window"]
+    fn press_copies_visible_pixels_without_caching_or_overlay() {
+        use windows::core::w;
+        unsafe {
+            let target = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("Title bar capture test"),
+                WS_POPUP | WS_BORDER, 360, 290, 440, 260, None, None, None, None).unwrap();
+            let _ = ShowWindow(target, SW_SHOW);
+            crate::apps::activate(target);
+            DwmFlush().unwrap();
+            let visible = pressed_frame(target, HWND::default());
+            let overlay = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                w!("STATIC"), w!(""), WS_POPUP | WS_VISIBLE, 400, 300, 100, 100, None, None, None, None).unwrap();
+            let obscured = pressed_frame(target, HWND::default());
+            DestroyWindow(overlay).unwrap();
+            let cached = animation_frame(target);
+            DestroyWindow(target).unwrap();
+            assert!(visible.is_some());
+            assert!(obscured.is_none() && cached.is_none());
+        }
+    }
 
     #[test]
     #[ignore = "Requires an interactive Windows desktop"]

@@ -172,21 +172,20 @@ fn move_to_display(hwnd: HWND, dest: HMONITOR) {
 
 /// The dock icon a window minimizes into, if any dock shows its app.
 pub fn icon_spot(hwnd: HWND) -> Option<RECT> {
-    // Minimize can cross displays when the user chose one dock. Restore
-    // still requires a local icon after moving to the clicked display.
-    restore_spot(hwnd).map(|(icon, _)| icon).or_else(|| ICON_SPOTS.with(|spots| {
-        let docks = spots.borrow();
-        if docks.len() != 1 { return None; }
-        docks.values().next()?.iter().find(|(w, _)| *w == hwnd.0 as isize).map(|(_, r)| *r)
-    }))
+    restore_spot(hwnd).map(|(icon, _)| icon)
 }
 
-fn restore_spot(hwnd: HWND) -> Option<(RECT, HWND)> {
+fn single_dock() -> bool {
+    ICON_SPOTS.with(|spots| spots.borrow().len() == 1)
+}
+
+pub(crate) fn restore_spot(hwnd: HWND) -> Option<(RECT, HWND)> {
     let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     ICON_SPOTS.with(|spots| {
-        spots.borrow().iter().find_map(|(&dock, spots)| {
+        let docks = spots.borrow();
+        docks.iter().find_map(|(&dock, spots)| {
             let &(_, rect) = spots.iter().find(|(window, _)| *window == hwnd.0 as isize)?;
-            (unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) } == monitor)
+            (docks.len() == 1 || unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) } == monitor)
                 .then_some((rect, HWND(dock as *mut _)))
         })
     })
@@ -3100,7 +3099,9 @@ impl Dock {
             self.launch(i);
             return;
         }
-        let local = |h: HWND| unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) } == self.hmon;
+        // A single dock controls windows on every display without relocating them.
+        let shared = single_dock();
+        let local = |h: HWND| shared || unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) } == self.hmon;
         if !windows.iter().copied().any(local) {
             self.bring_back(windows[0]);
             return;
@@ -3143,7 +3144,7 @@ impl Dock {
             unsafe { SwitchToThisWindow(hwnd, true); }
             return;
         }
-        move_to_display(hwnd, self.hmon);
+        if !single_dock() { move_to_display(hwnd, self.hmon); }
         if unsafe { IsIconic(hwnd) }.as_bool() {
             let local = || {
                 (unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) } == self.hmon)
@@ -4667,10 +4668,11 @@ fn minimize_targets_the_windows_own_display() {
                 docks.insert(other.hmon.0 as isize, vec![(hwnd.0 as isize, icon)]);
             });
             assert_eq!(icon_spot(hwnd), Some(icon));
-            assert!(restore_spot(hwnd).is_none());
+            assert_eq!(restore_spot(hwnd).unwrap().1.0, other.hmon.0);
             assert!(icon_spot(HWND::default()).is_none());
             let _ = ShowWindow(hwnd, SW_RESTORE);
             assert_eq!(icon_spot(hwnd), Some(icon));
+            assert_eq!(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), screen.hmon);
             ICON_SPOTS.with(|spots| spots.borrow_mut().clear());
             DestroyWindow(hwnd).unwrap();
         }

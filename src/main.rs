@@ -724,7 +724,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     || (purpose == snapshot::Purpose::Foreground && foreground);
                 if for_cover {
                     if let Some(engine) = ENGINE.with(|e| e.borrow().clone()).filter(|_| got) {
-                        minanim::stand_by(&engine, w);
+                        minanim::stand_by(&engine, w, None);
                     } else {
                         minanim::stand_down(w, false);
                     }
@@ -736,7 +736,14 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // Refresh even an existing cover: the active tab may have changed.
             let w = HWND(wp.0 as *mut _);
             if minanim::enabled() && unsafe { IsWindow(w).as_bool() && !IsIconic(w).as_bool() } {
-                snapshot::capture_soon(w, hwnd, WM_APP_SNAP_READY, snapshot::Purpose::PreMinimize);
+                let engine = ENGINE.with(|e| e.borrow().clone());
+                if let Some(engine) = engine
+                    && let Some((_, dock)) = dock::restore_spot(w)
+                    && let Some(frame) = snapshot::pressed_frame(w, dock) {
+                    minanim::stand_by(&engine, w, Some(frame));
+                } else {
+                    snapshot::capture_soon(w, hwnd, WM_APP_SNAP_READY, snapshot::Purpose::PreMinimize);
+                }
             }
             LRESULT(0)
         }
