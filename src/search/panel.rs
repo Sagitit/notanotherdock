@@ -25,6 +25,8 @@ use crate::{config::Config, morph, textedit::TextEdit};
 use std::sync::mpsc::{self, Receiver, Sender};
 const ROW: f32 = 48.;
 const PAD: f32 = 3.;
+/// Rows drawn beyond each edge of the visible results, for scrolling.
+const OVERSCAN: usize = 6;
 /// Space between the results' glass and the dock in dock placement, so they float above it.
 const GAP: f32 = 8.;
 
@@ -80,6 +82,13 @@ fn scroll_easing_reaches_its_ends() {
     assert!(mid > 0.8 && mid < 1.);
 }
 
+struct RowFormats<'a> {
+    title: &'a IDWriteTextFormat,
+    small: &'a IDWriteTextFormat,
+    icon: &'a IDWriteTextFormat,
+    glyph: &'a IDWriteTextFormat,
+}
+
 type Pixels = (Vec<u8>, u32, u32);
 enum Update {
     Icon(String, Option<Pixels>),
@@ -106,11 +115,12 @@ struct SearchVisuals {
     lower_brush: CompositionSurfaceBrush,
     outgoing: SpriteVisual,
     spare: CompositionDrawingSurface,
-    /// The frame before a scroll. It fills the rows that slide away.
-    glide: SpriteVisual,
-    glide_brush: CompositionSurfaceBrush,
-    glide_clip: InsetClip,
-    glide_surface: CompositionDrawingSurface,
+    /// The rows just outside the visible ones. They follow the rows' offset, so
+    /// a scroll slides real rows into view instead of an empty band.
+    overscan: SpriteVisual,
+    overscan_clip: InsetClip,
+    overscan_surface: CompositionDrawingSurface,
+    overscan_size: std::cell::Cell<(i32, i32)>,
     backdrop: ContainerVisual,
 }
 
@@ -530,18 +540,21 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         selection.SetRelativeOffsetAdjustment(crate::gfx::v3(0., 1., 0.)).ok()?;
         selection.SetOpacity(0.).ok()?;
         results.Children().ok()?.InsertAtTop(&selection).ok()?;
-        let glide_surface = gfx.new_surface(1., 1.).ok()?;
-        let glide_brush = c.CreateSurfaceBrushWithSurface(&glide_surface).ok()?;
-        glide_brush.SetStretch(CompositionStretch::None).ok()?;
-        glide_brush.SetHorizontalAlignmentRatio(0.).ok()?;
-        glide_brush.SetVerticalAlignmentRatio(1.).ok()?;
-        let glide = c.CreateSpriteVisual().ok()?;
-        glide.SetBrush(&glide_brush).ok()?;
-        glide.SetRelativeSizeAdjustment(v2(1., 1.)).ok()?;
-        glide.SetOpacity(0.).ok()?;
-        let glide_clip = c.CreateInsetClip().ok()?;
-        glide.SetClip(&glide_clip).ok()?;
-        results.Children().ok()?.InsertAtTop(&glide).ok()?;
+        let overscan_surface = gfx.new_surface(1., 1.).ok()?;
+        let overscan_brush = c.CreateSurfaceBrushWithSurface(&overscan_surface).ok()?;
+        overscan_brush.SetStretch(CompositionStretch::None).ok()?;
+        overscan_brush.SetHorizontalAlignmentRatio(0.).ok()?;
+        overscan_brush.SetVerticalAlignmentRatio(0.).ok()?;
+        let overscan = c.CreateSpriteVisual().ok()?;
+        overscan.SetBrush(&overscan_brush).ok()?;
+        // Its own view stays still while the rows move, so the extra rows can only
+        // appear where results are shown, never over the query field.
+        let overscan_view = c.CreateContainerVisual().ok()?;
+        overscan_view.SetRelativeSizeAdjustment(v2(1., 1.)).ok()?;
+        let overscan_clip = c.CreateInsetClip().ok()?;
+        overscan_view.SetClip(&overscan_clip).ok()?;
+        overscan_view.Children().ok()?.InsertAtTop(&overscan).ok()?;
+        results.Children().ok()?.InsertAtTop(&overscan_view).ok()?;
         results.Children().ok()?.InsertAtTop(&sprite).ok()?;
         let track = c.CreateSpriteVisual().ok()?;
         let thumb = c.CreateSpriteVisual().ok()?;
@@ -604,10 +617,10 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
                 lower_brush,
                 outgoing,
                 spare,
-                glide,
-                glide_brush,
-                glide_clip,
-                glide_surface,
+                overscan,
+                overscan_clip,
+                overscan_surface,
+                overscan_size: Default::default(),
                 backdrop,
             },
             catalog: SearchCatalog::default(),
@@ -655,8 +668,6 @@ impl DockSearch {
     }
     fn stop_sliding(&mut self) {
         self.sliding = None;
-        let _ = self.visuals.glide.StopAnimation(&HSTRING::from("Offset"));
-        let _ = self.visuals.glide.SetOpacity(0.);
     }
     fn join_layers(&self) {
         let _ = self.visuals.lower.SetIsVisible(false);
@@ -946,7 +957,11 @@ impl DockSearch {
     }
     fn request_icons(&self) {
         if let Some(requests) = &self.art.requests {
-            requests.replace(self.list.hits.iter().skip(self.list.first).take(self.list.capacity()).rev()
+            // The worker takes jobs from the end: visible rows first, then the rows a scroll reveals next.
+            let (first, last) = (self.list.first, self.list.first + self.list.capacity());
+            let near = (first.saturating_sub(OVERSCAN)..first).chain(last..last + OVERSCAN);
+            let order = near.chain((first..last).rev());
+            requests.replace(order.filter_map(|i| self.list.hits.get(i))
                 .filter(|item| matches!(item.kind,"App"|"Tool"|"File"|"Folder") && !self.art.icons.contains_key(&item.target))
                 .map(|item|(item.target.clone(),item.kind)).collect());
         }
@@ -1131,60 +1146,9 @@ impl DockSearch {
                     Ok(())
                 };
                 let q = self.input.edit.text();
-                for (i, item) in self.list.hits.iter().enumerate().skip(self.list.first).take(self.list.capacity()) {
-                    let y = if floating {
-                        field + PAD + ROW * (i - self.list.first) as f32
-                    } else {
-                        results - PAD - ROW * (i - self.list.first + 1) as f32
-                    };
-                    if actions::available(item) {
-                        text("\u{E76C}", &icon, rect(w - 40., y, w - 10., ROW), 0.57)?;
-                    }
-                    let glyph = match item.kind {
-                        "Calculator" | "Conversion" => "\u{E8EF}",
-                        "Shortcut" => "\u{E774}",
-                        "Power" | "Confirm" => "\u{E7E8}",
-                        "Cancel" => "\u{E72B}",
-                        "Tool" => "\u{E912}",
-                        "Action" => "\u{E76B}",
-                        "App" => "\u{E71D}",
-                        "Setting" => "\u{E713}",
-                        "Folder" => "\u{E8B7}",
-                        _ => "\u{E8A5}",
-                    };
-                    let image = self
-                        .art.icons
-                        .get(&item.target)
-                        .and_then(Option::as_ref)
-                        .filter(|_| self.cfg.search.app_icons && matches!(item.kind, "App" | "Tool" | "File" | "Folder"));
-                    if let Some((pixels, iw, ih)) = image {
-                        crate::gfx::draw_icon_image(&ctx, pixels, *iw, *ih, (16., y + 10.), 28.)?;
-                    } else {
-                        text(glyph, &result_icon, rect(16., y, 44., ROW), 0.83)?;
-                    }
-                    text(&item.name, &title, rect(56., y + 5., w - 48., 22.), 0.98)?;
-                    let detail = match item.kind {
-                        "App" | "Tool" if q.trim().is_empty() => "Frequently used",
-                        "File" | "Folder" => &item.target,
-                        "Power" => "Power command · Confirmation required",
-                        "Cancel" => "Go back to results",
-                        "Confirm" => "Select to confirm",
-                        "Tool" => "Windows tool",
-                        "Setting" => "Windows Settings",
-                        "Calculator" | "Conversion" => "Enter to copy",
-                        "Shortcut" if addons::work_terms(&q, self.cfg.search.work).is_some() => "Online search · Opens in your browser",
-                        "Shortcut" => "Open in browser",
-                        "Action" if item.target == "uninstall" => "Manage in Installed apps",
-                        "Action" => self.list.advanced.as_ref().map_or("", |(app, _)| app.name.as_str()),
-                        _ => "Application",
-                    };
-                    let coverage;
-                    let detail = if self.sync.partial && self.search_synced() && self.list.advanced.is_none()
-                        && self.list.hits.get(self.list.first).is_some_and(|row| row.target == item.target) && item.kind != "Shortcut" {
-                        coverage = format!("Partial synced search · {detail}");
-                        &coverage
-                    } else { detail };
-                    text(detail, &small, rect(56., y + 25., w - 48., 18.), 0.65)?;
+                let formats = RowFormats { title: &title, small: &small, icon: &icon, glyph: &result_icon };
+                for i in self.list.first..(self.list.first + self.list.capacity()).min(self.list.hits.len()) {
+                    self.draw_row(&ctx, &formats, i, self.row_top(i as f32 - self.list.first as f32), ink)?;
                 }
                 if self.rows() > 0 {
                     if floating {
@@ -1236,6 +1200,158 @@ impl DockSearch {
                 let center = if floating { field * 0.5 } else { -field * 0.5 };
                 self.visuals.caret.SetOffset(crate::gfx::v3((x + caret) * s, (center - 11.) * s, 0.))?;
                 self.update_caret_visibility()
+            })();
+            drawing.end()?;
+            result?;
+        }
+        self.paint_overscan(ink)
+    }
+    /// The top of the row drawn `offset` rows past the first visible one, in DIPs.
+    fn row_top(&self, offset: f32) -> f32 {
+        if self.cfg.search.floating {
+            self.bar_h + PAD + ROW * offset
+        } else {
+            self.result_height() - PAD - ROW * (offset + 1.)
+        }
+    }
+    fn row_formats(&self) -> Result<(IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat)> {
+        let dw = self.gfx.dwrite();
+        let format = |size, font, weight| -> Result<IDWriteTextFormat> {
+            let f = unsafe { dw.CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))? };
+            unsafe {
+                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            }
+            Ok(f)
+        };
+        let ui = w!("Segoe UI Variable Text");
+        let title = format(14., ui, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+        let small = format(12., ui, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let icon = format(18., w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL)?;
+        let glyph = format(24., w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL)?;
+        unsafe {
+            glyph.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            for f in [&title, &small] {
+                f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &dw.CreateEllipsisTrimmingSign(f)?)?;
+            }
+        }
+        Ok((title, small, icon, glyph))
+    }
+    /// Draws result row `i` with its top at `y`.
+    fn draw_row(&self, ctx: &ID2D1DeviceContext, f: &RowFormats, i: usize, y: f32, ink: f32) -> Result<()> {
+        let Some(item) = self.list.hits.get(i) else { return Ok(()) };
+        let w = self.width;
+        let q = self.input.edit.text();
+        let rect = |left, top, right, h| D2D_RECT_F { left, top, right, bottom: top + h };
+        let text = |t: &str, format: &IDWriteTextFormat, r: D2D_RECT_F, a: f32| -> Result<()> {
+            unsafe {
+                let brush = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink, g: ink, b: ink, a }, None)?;
+                ctx.DrawText(&t.encode_utf16().collect::<Vec<_>>(), format, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            }
+            Ok(())
+        };
+    if actions::available(item) {
+        text("\u{E76C}", f.icon, rect(w - 40., y, w - 10., ROW), 0.57)?;
+    }
+    let glyph = match item.kind {
+        "Calculator" | "Conversion" => "\u{E8EF}",
+        "Shortcut" => "\u{E774}",
+        "Power" | "Confirm" => "\u{E7E8}",
+        "Cancel" => "\u{E72B}",
+        "Tool" => "\u{E912}",
+        "Action" => "\u{E76B}",
+        "App" => "\u{E71D}",
+        "Setting" => "\u{E713}",
+        "Folder" => "\u{E8B7}",
+        _ => "\u{E8A5}",
+    };
+    let image = self
+        .art.icons
+        .get(&item.target)
+        .and_then(Option::as_ref)
+        .filter(|_| self.cfg.search.app_icons && matches!(item.kind, "App" | "Tool" | "File" | "Folder"));
+    if let Some((pixels, iw, ih)) = image {
+        crate::gfx::draw_icon_image(ctx, pixels, *iw, *ih, (16., y + 10.), 28.)?;
+    } else {
+        text(glyph, f.glyph, rect(16., y, 44., ROW), 0.83)?;
+    }
+    text(&item.name, f.title, rect(56., y + 5., w - 48., 22.), 0.98)?;
+    let detail = match item.kind {
+        "App" | "Tool" if q.trim().is_empty() => "Frequently used",
+        "File" | "Folder" => &item.target,
+        "Power" => "Power command · Confirmation required",
+        "Cancel" => "Go back to results",
+        "Confirm" => "Select to confirm",
+        "Tool" => "Windows tool",
+        "Setting" => "Windows Settings",
+        "Calculator" | "Conversion" => "Enter to copy",
+        "Shortcut" if addons::work_terms(&q, self.cfg.search.work).is_some() => "Online search · Opens in your browser",
+        "Shortcut" => "Open in browser",
+        "Action" if item.target == "uninstall" => "Manage in Installed apps",
+        "Action" => self.list.advanced.as_ref().map_or("", |(app, _)| app.name.as_str()),
+        _ => "Application",
+    };
+    let coverage;
+    let detail = if self.sync.partial && self.search_synced() && self.list.advanced.is_none()
+        && self.list.hits.get(self.list.first).is_some_and(|row| row.target == item.target) && item.kind != "Shortcut" {
+        coverage = format!("Partial synced search · {detail}");
+        &coverage
+    } else { detail };
+    text(detail, f.small, rect(56., y + 25., w - 48., 18.), 0.65)?;
+        Ok(())
+    }
+    /// Draws the rows just beyond each visible edge onto their own layer, and lines
+    /// that layer up with the rows wherever they slide.
+    fn paint_overscan(&self, ink: f32) -> Result<()> {
+        let s = self.s;
+        let v = &self.visuals;
+        let panel = self.stage.panel();
+        let rows = self.rows();
+        let reach = OVERSCAN as f32 * ROW;
+        let width = (panel.right - panel.left).max(1);
+        let content = self.bar_h + self.lift() + self.result_height();
+        let height = ((content + 2. * reach) * s).ceil() as i32;
+        if v.overscan_size.get() != (width, height) {
+            v.overscan_surface.Resize(SizeInt32 { Width: width, Height: height })?;
+            v.overscan_size.set((width, height));
+        }
+        v.overscan.SetSize(v2(width as f32, height as f32))?;
+        // Like the rows, the layer hangs from the field's edge of the panel, so it
+        // stays lined up while the panel grows or shrinks.
+        let floating = self.cfg.search.floating;
+        let (anchor, top) = if floating { (0., -reach) } else { (1., -(content + reach)) };
+        v.overscan.SetRelativeOffsetAdjustment(crate::gfx::v3(0., anchor, 0.))?;
+        let follow = self.gfx.compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("c.Offset + Vector3(0, {}, 0)", top * s)))?;
+        follow.SetReferenceParameter(&HSTRING::from("c"), &v.content)?;
+        v.overscan.StartAnimation(&HSTRING::from("Offset"), &follow)?;
+        // Only the band where rows show, fixed while the rows move.
+        if floating {
+            v.overscan_clip.SetTopInset(self.bar_h * s)?;
+            v.overscan_clip.SetBottomInset(0.)?;
+        } else {
+            v.overscan_clip.SetTopInset(0.)?;
+            v.overscan_clip.SetBottomInset((self.bar_h + self.lift()) * s)?;
+        }
+        let (title, small, icon, glyph) = self.row_formats()?;
+        let formats = RowFormats { title: &title, small: &small, icon: &icon, glyph: &glyph };
+        unsafe {
+            let interop: ICompositionDrawingSurfaceInterop = v.overscan_surface.cast()?;
+            let mut off = POINT::default();
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            ctx.SetDpi(96. * s, 96. * s);
+            ctx.SetTransform(&Matrix3x2::translation(off.x as f32 / s, off.y as f32 / s + reach));
+            ctx.Clear(Some(&D2D1_COLOR_F::default()));
+            let result = (|| -> Result<()> {
+                if rows == 0 { return Ok(()); }
+                let first = self.list.first;
+                let last = first + self.list.capacity();
+                for i in first.saturating_sub(OVERSCAN)..first {
+                    self.draw_row(&ctx, &formats, i, self.row_top(i as f32 - first as f32), ink)?;
+                }
+                for i in last..last + OVERSCAN {
+                    self.draw_row(&ctx, &formats, i, self.row_top(i as f32 - first as f32), ink)?;
+                }
+                Ok(())
             })();
             drawing.end()?;
             result
@@ -1306,16 +1422,8 @@ impl DockSearch {
         .map(|i| i + self.list.first)
         .filter(|i| *i < self.list.hits.len())
     }
-    /// The y range, in the panel's DIPs, of result row `index` when `first` is the top row.
-    fn row_y(&self, index: usize, first: usize) -> f32 {
-        if self.cfg.search.floating {
-            self.bar_h + PAD + ROW * (index - first) as f32
-        } else {
-            self.result_height() - PAD - ROW * (index - first + 1) as f32
-        }
-    }
-    /// Slides the rows from where `old` left them. The previous frame stays
-    /// under the rows that leave, so the list never shows a blank band.
+    /// Slides the rows from where `old` left them. The rows around the visible
+    /// ones are drawn too, so whatever slides into view is a real row.
     fn scroll_animation(&mut self, old: usize) -> Result<()> {
         const MS: u32 = 125;
         let (x1, y1, x2, y2) = (0.2, 0.75, 0.25, 1.);
@@ -1327,46 +1435,16 @@ impl DockSearch {
             let t = start.elapsed().as_secs_f32() * 1000. / duration as f32;
             from * (1. - cubic_bezier(t, x1, y1, x2, y2))
         });
-        let from = shift + carried;
-        let v = &mut self.visuals;
-        std::mem::swap(&mut v.surface, &mut v.glide_surface);
-        v.brush.SetSurface(&v.surface)?;
-        v.lower_brush.SetSurface(&v.surface)?;
-        v.glide_brush.SetSurface(&v.glide_surface)?;
-        self.resize();
+        let reach = OVERSCAN as f32 * ROW * self.s;
+        let from = (shift + carried).clamp(-reach, reach);
         self.paint()?;
-        // Show only the old rows that are no longer in view.
-        let capacity = self.list.capacity();
-        let leaving = (old..old + capacity).filter(|i| *i < self.list.first || *i >= self.list.first + capacity);
-        let (top, bottom) = leaving.fold((f32::MAX, f32::MIN), |(top, bottom), i| {
-            let y = self.row_y(i, old);
-            (top.min(y), bottom.max(y + ROW))
-        });
-        let height = (self.stage.panel().bottom - self.stage.panel().top) as f32;
-        let v = &self.visuals;
-        if top < bottom {
-            v.glide_clip.SetTopInset((top * self.s).max(0.))?;
-            v.glide_clip.SetBottomInset((height - bottom * self.s).max(0.))?;
-        } else {
-            v.glide_clip.SetBottomInset(height)?;
-        }
         let c = &self.gfx.compositor;
         let ease = c.CreateCubicBezierEasingFunction(v2(x1, y1), v2(x2, y2))?;
-        let offset = HSTRING::from("Offset");
-        for (sprite, start, end) in [(&v.content, from, 0.), (&v.glide, carried, -shift)] {
-            let a = c.CreateVector3KeyFrameAnimation()?;
-            a.InsertKeyFrame(0., crate::gfx::v3(0., start, 0.))?;
-            a.InsertKeyFrameWithEasingFunction(1., crate::gfx::v3(0., end, 0.), &ease)?;
-            a.SetDuration(crate::gfx::ms(duration))?;
-            sprite.StartAnimation(&offset, &a)?;
-        }
-        let fade = c.CreateScalarKeyFrameAnimation()?;
-        fade.InsertKeyFrame(0., 1.)?;
-        fade.InsertKeyFrame(0.99, 1.)?;
-        fade.InsertKeyFrame(1., 0.)?;
-        fade.SetDuration(crate::gfx::ms(duration))?;
-        v.glide.SetOpacity(1.)?;
-        v.glide.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
+        let a = c.CreateVector3KeyFrameAnimation()?;
+        a.InsertKeyFrame(0., crate::gfx::v3(0., from, 0.))?;
+        a.InsertKeyFrameWithEasingFunction(1., crate::gfx::v3(0., 0., 0.), &ease)?;
+        a.SetDuration(crate::gfx::ms(duration))?;
+        self.visuals.content.StartAnimation(&HSTRING::from("Offset"), &a)?;
         self.sliding = Some((std::time::Instant::now(), from));
         Ok(())
     }
