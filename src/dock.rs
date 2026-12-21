@@ -413,6 +413,22 @@ struct DockVisibility {
     reveal_show: bool,
 }
 
+// Use the frontmost local app when another display has focus, even after an edge reveal.
+fn smart_hide_target(fg: HWND, windows: &[HWND], local: impl Fn(HWND) -> bool) -> HWND {
+    if local(fg) { return fg; }
+    windows.iter().copied().find(|&h| local(h)).unwrap_or(fg)
+}
+
+#[test]
+fn smart_hide_tracks_the_front_app_on_each_display() {
+    let (a, b, behind) = (HWND(1 as _), HWND(2 as _), HWND(3 as _));
+    let windows = [a, b, behind];
+    assert_eq!(smart_hide_target(a, &windows, |h| h != a), b);
+    assert_eq!(smart_hide_target(behind, &windows, |h| h != a), behind);
+    assert_eq!(smart_hide_target(a, &windows, |h| h == behind), behind);
+    assert_eq!(smart_hide_target(a, &windows, |_| false), a);
+}
+
 struct OledCare {
     /// OLED care: how far along its slow drift the dock is (one step every couple of minutes),
     /// when it last moved, and whether it's dimmed because you're away.
@@ -2061,9 +2077,9 @@ impl Dock {
         if self.search.bar.is_some() || !self.cfg.behavior.auto_hide || self.visibility.tucked || self.pointer.hovering || self.pointer.drag.is_some() || self.preview_visible() || crate::menu::is_open() {
             return;
         }
-        if self.cfg.behavior.smart_hide && !self.window_in_the_way(unsafe { GetForegroundWindow() }) {
-            // Smart hide: nothing covers the dock, so it stays.
-            return;
+        if self.cfg.behavior.smart_hide {
+            let Some(owner) = self.smart_hide_owner(unsafe { GetForegroundWindow() }) else { return };
+            self.visibility.hide_owner = owner;
         }
         if let Some(delay) = self.items.iter().filter_map(|item| item.bounce_until).max()
             .and_then(|end| bounce_settle_delay(end, std::time::Instant::now())) {
@@ -2074,7 +2090,6 @@ impl Dock {
         self.visibility.tucked = true;
         self.sync_alert_bounces();
         if self.cfg.behavior.smart_hide {
-            self.visibility.hide_owner = unsafe { GetForegroundWindow() };
             unsafe { SetTimer(self.hwnd, TIMER_VISIBILITY, 600, None); }
         }
         crate::widgets::set_dock_shown(self.hwnd.0 as isize, false);
@@ -2204,9 +2219,19 @@ impl Dock {
         self.gfx.root.StartAnimation(&HSTRING::from("Opacity"), &anim)
     }
 
-    /// Does the app you're using have a window where the dock sits? Only the active app
-    /// counts (like Ubuntu's intellihide), so a maximized window left in the background
-    /// doesn't keep the dock hidden.
+    fn smart_hide_owner(&self, fg: HWND) -> Option<HWND> {
+        if fg.is_invalid() || apps::is_desktop(fg) || apps::is_transient(fg, true) {
+            return None;
+        }
+        // handles keeps EnumWindows order. Skip minimized windows and other virtual desktops.
+        let owner = smart_hide_target(fg, &self.windows.handles, |h| unsafe {
+            MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == self.hmon
+                && (h == fg || (!IsIconic(h).as_bool() && !apps::is_transient(h, true)))
+        });
+        self.window_in_the_way(owner).then_some(owner)
+    }
+
+    /// Only the active app on this display counts, not maximized apps behind it.
     fn window_in_the_way(&self, fg: HWND) -> bool {
         let m = self.metrics();
         let mut wr = RECT::default();
@@ -2215,9 +2240,6 @@ impl Dock {
         }
         // The dock's footprint on screen: the resting background plus the gap below it.
         let dock = self.screen_rect(wr,RECT{left:self.rest.outer_left.round() as i32,top:(m.win_h-m.plate_h) as i32,right:self.rest.outer_right.round() as i32,bottom:self.depth()});
-        if fg.is_invalid() || apps::is_desktop(fg) || apps::is_transient(fg, true) {
-            return false;
-        }
         let pid_of = |h: HWND| {
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
@@ -2258,14 +2280,8 @@ impl Dock {
             && (!self.visibility.tucked || apps::visible_bounds(self.visibility.hide_owner).is_some()) {
             return;
         }
-        // Focus on another screen doesn't uncover the window over this dock.
-        if self.visibility.tucked && !fg.is_invalid() && !apps::is_desktop(fg)
-            && unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) } != self.hmon
-            && self.window_in_the_way(self.visibility.hide_owner) {
-            return;
-        }
-        if self.window_in_the_way(fg) {
-            self.visibility.hide_owner = fg;
+        if let Some(owner) = self.smart_hide_owner(fg) {
+            self.visibility.hide_owner = owner;
             if !self.visibility.tucked {
                 self.tuck();
             }
