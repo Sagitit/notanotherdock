@@ -59,6 +59,27 @@ fn artwork_queue_keeps_only_latest_visible_batch() {
     assert_ne!(icon_size(1.),icon_size(1.5));
 }
 
+/// CSS-style cubic-bezier easing at time `t` (0 to 1), as Composition applies it.
+fn cubic_bezier(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    let at = |u: f32, a: f32, b: f32| 3. * a * u * (1. - u).powi(2) + 3. * b * u * u * (1. - u) + u.powi(3);
+    let (mut lo, mut hi) = (0_f32, 1_f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.;
+        if at(mid, x1, x2) < t { lo = mid } else { hi = mid }
+    }
+    at((lo + hi) / 2., y1, y2)
+}
+
+#[test]
+fn scroll_easing_reaches_its_ends() {
+    assert!(cubic_bezier(0., 0.2, 0.75, 0.25, 1.).abs() < 1e-3);
+    assert!((cubic_bezier(1., 0.2, 0.75, 0.25, 1.) - 1.).abs() < 1e-3);
+    assert!((cubic_bezier(0.5, 0.42, 0., 0.58, 1.) - 0.5).abs() < 1e-3);
+    let mid = cubic_bezier(0.5, 0.2, 0.75, 0.25, 1.);
+    assert!(mid > 0.8 && mid < 1.);
+}
+
 type Pixels = (Vec<u8>, u32, u32);
 enum Update {
     Icon(String, Option<Pixels>),
@@ -85,6 +106,11 @@ struct SearchVisuals {
     lower_brush: CompositionSurfaceBrush,
     outgoing: SpriteVisual,
     spare: CompositionDrawingSurface,
+    /// The frame before a scroll. It fills the rows that slide away.
+    glide: SpriteVisual,
+    glide_brush: CompositionSurfaceBrush,
+    glide_clip: InsetClip,
+    glide_surface: CompositionDrawingSurface,
     backdrop: ContainerVisual,
 }
 
@@ -182,6 +208,8 @@ struct DockSearch {
     list: ResultList,
     art: SearchArtwork,
     input: SearchInput,
+    /// When the current scroll slide started and how far it began, in pixels.
+    sliding: Option<(std::time::Instant, f32)>,
 }
 thread_local! {static WIN:RefCell<Option<DockSearch>>=const{RefCell::new(None)};}
 thread_local! {static REPLACED:std::cell::Cell<HWND>=std::cell::Cell::default();}
@@ -502,6 +530,18 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         selection.SetRelativeOffsetAdjustment(crate::gfx::v3(0., 1., 0.)).ok()?;
         selection.SetOpacity(0.).ok()?;
         results.Children().ok()?.InsertAtTop(&selection).ok()?;
+        let glide_surface = gfx.new_surface(1., 1.).ok()?;
+        let glide_brush = c.CreateSurfaceBrushWithSurface(&glide_surface).ok()?;
+        glide_brush.SetStretch(CompositionStretch::None).ok()?;
+        glide_brush.SetHorizontalAlignmentRatio(0.).ok()?;
+        glide_brush.SetVerticalAlignmentRatio(1.).ok()?;
+        let glide = c.CreateSpriteVisual().ok()?;
+        glide.SetBrush(&glide_brush).ok()?;
+        glide.SetRelativeSizeAdjustment(v2(1., 1.)).ok()?;
+        glide.SetOpacity(0.).ok()?;
+        let glide_clip = c.CreateInsetClip().ok()?;
+        glide.SetClip(&glide_clip).ok()?;
+        results.Children().ok()?.InsertAtTop(&glide).ok()?;
         results.Children().ok()?.InsertAtTop(&sprite).ok()?;
         let track = c.CreateSpriteVisual().ok()?;
         let thumb = c.CreateSpriteVisual().ok()?;
@@ -564,6 +604,10 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
                 lower_brush,
                 outgoing,
                 spare,
+                glide,
+                glide_brush,
+                glide_clip,
+                glide_surface,
                 backdrop,
             },
             catalog: SearchCatalog::default(),
@@ -575,6 +619,7 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
                 caret_visible: true,
                 high: None,
             },
+            sliding: None,
         })
     }
 }
@@ -594,6 +639,7 @@ impl DockSearch {
         let _ = self.visuals.outgoing.SetOpacity(0.);
         let _ = self.visuals.content.StopAnimation(&offset);
         let _ = self.visuals.content.SetOffset(crate::gfx::v3(0., 0., 0.));
+        self.stop_sliding();
         let _ = self.visuals.panel.StopAnimation(&offset);
         let _ = self.visuals.panel.StopAnimation(&HSTRING::from("Size"));
         let _ = self.visuals.brush.StopAnimation(&offset);
@@ -606,6 +652,11 @@ impl DockSearch {
         unsafe {
             SetTimer(self.hwnd, HIDE, delay + 16, None);
         }
+    }
+    fn stop_sliding(&mut self) {
+        self.sliding = None;
+        let _ = self.visuals.glide.StopAnimation(&HSTRING::from("Offset"));
+        let _ = self.visuals.glide.SetOpacity(0.);
     }
     fn join_layers(&self) {
         let _ = self.visuals.lower.SetIsVisible(false);
@@ -793,6 +844,8 @@ impl DockSearch {
         self.layout(transition);
     }
     fn layout(&mut self, transition: bool) {
+        // New results replace the rows a scroll was sliding away.
+        self.stop_sliding();
         let old = self.stage.panel();
         let empty = self.rows() == 0;
         if empty {
@@ -1253,27 +1306,85 @@ impl DockSearch {
         .map(|i| i + self.list.first)
         .filter(|i| *i < self.list.hits.len())
     }
-    fn scroll_animation(&self, old: usize) -> Result<()> {
-        let c = &self.gfx.compositor;
+    /// The y range, in the panel's DIPs, of result row `index` when `first` is the top row.
+    fn row_y(&self, index: usize, first: usize) -> f32 {
+        if self.cfg.search.floating {
+            self.bar_h + PAD + ROW * (index - first) as f32
+        } else {
+            self.result_height() - PAD - ROW * (index - first + 1) as f32
+        }
+    }
+    /// Slides the rows from where `old` left them. The previous frame stays
+    /// under the rows that leave, so the list never shows a blank band.
+    fn scroll_animation(&mut self, old: usize) -> Result<()> {
+        const MS: u32 = 125;
+        let (x1, y1, x2, y2) = (0.2, 0.75, 0.25, 1.);
         let direction = if self.cfg.search.floating { 1. } else { -1. };
-        let dy = (self.list.first as f32 - old as f32) * direction * ROW * self.s;
-        let a = c.CreateVector3KeyFrameAnimation()?;
-        a.InsertKeyFrame(0., crate::gfx::v3(0., dy, 0.))?;
-        let ease = c.CreateCubicBezierEasingFunction(v2(0.2, 0.75), v2(0.25, 1.))?;
-        a.InsertKeyFrameWithEasingFunction(1., crate::gfx::v3(0., 0., 0.), &ease)?;
-        a.SetDuration(crate::gfx::ms(crate::motion::ms(125, crate::motion::Kind::Popup)))?;
-        self.visuals.content.StartAnimation(&HSTRING::from("Offset"), &a)
+        let shift = (self.list.first as f32 - old as f32) * direction * ROW * self.s;
+        let duration = crate::motion::ms(MS, crate::motion::Kind::Popup).max(1);
+        // A wheel that keeps turning continues from where the rows are now.
+        let carried = self.sliding.map_or(0., |(start, from)| {
+            let t = start.elapsed().as_secs_f32() * 1000. / duration as f32;
+            from * (1. - cubic_bezier(t, x1, y1, x2, y2))
+        });
+        let from = shift + carried;
+        let v = &mut self.visuals;
+        std::mem::swap(&mut v.surface, &mut v.glide_surface);
+        v.brush.SetSurface(&v.surface)?;
+        v.lower_brush.SetSurface(&v.surface)?;
+        v.glide_brush.SetSurface(&v.glide_surface)?;
+        self.resize();
+        self.paint()?;
+        // Show only the old rows that are no longer in view.
+        let capacity = self.list.capacity();
+        let leaving = (old..old + capacity).filter(|i| *i < self.list.first || *i >= self.list.first + capacity);
+        let (top, bottom) = leaving.fold((f32::MAX, f32::MIN), |(top, bottom), i| {
+            let y = self.row_y(i, old);
+            (top.min(y), bottom.max(y + ROW))
+        });
+        let height = (self.stage.panel().bottom - self.stage.panel().top) as f32;
+        let v = &self.visuals;
+        if top < bottom {
+            v.glide_clip.SetTopInset((top * self.s).max(0.))?;
+            v.glide_clip.SetBottomInset((height - bottom * self.s).max(0.))?;
+        } else {
+            v.glide_clip.SetBottomInset(height)?;
+        }
+        let c = &self.gfx.compositor;
+        let ease = c.CreateCubicBezierEasingFunction(v2(x1, y1), v2(x2, y2))?;
+        let offset = HSTRING::from("Offset");
+        for (sprite, start, end) in [(&v.content, from, 0.), (&v.glide, carried, -shift)] {
+            let a = c.CreateVector3KeyFrameAnimation()?;
+            a.InsertKeyFrame(0., crate::gfx::v3(0., start, 0.))?;
+            a.InsertKeyFrameWithEasingFunction(1., crate::gfx::v3(0., end, 0.), &ease)?;
+            a.SetDuration(crate::gfx::ms(duration))?;
+            sprite.StartAnimation(&offset, &a)?;
+        }
+        let fade = c.CreateScalarKeyFrameAnimation()?;
+        fade.InsertKeyFrame(0., 1.)?;
+        fade.InsertKeyFrame(0.99, 1.)?;
+        fade.InsertKeyFrame(1., 0.)?;
+        fade.SetDuration(crate::gfx::ms(duration))?;
+        v.glide.SetOpacity(1.)?;
+        v.glide.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
+        self.sliding = Some((std::time::Instant::now(), from));
+        Ok(())
     }
     fn step(&mut self, up: bool) {
+        self.steps(up, 1);
+    }
+    /// Moves the selection `count` rows and scrolls with one slide.
+    fn steps(&mut self, up: bool, count: usize) {
         let first = self.list.first;
-        if self.list.step(up) {
+        let mut moved = false;
+        for _ in 0..count {
+            moved |= self.list.step(up);
+        }
+        if moved {
             self.request_icons();
             if first == self.list.first {
                 let _ = self.highlight();
-            } else {
-                if !crate::motion::reduced() {
-                    let _ = self.scroll_animation(first);
-                }
+            } else if crate::motion::reduced() || self.scroll_animation(first).is_err() {
                 let _ = self.paint();
             }
         }
@@ -1464,9 +1575,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with(|p| {
                     let (steps, rest) = crate::widgets::slot::wheel_steps(p.list.wheel, (wp.0 >> 16) as i16 as i32);
                     p.list.wheel = rest;
-                    for _ in 0..steps.unsigned_abs().min(8) {
-                        p.step((steps < 0) != p.cfg.search.floating);
-                    }
+                    p.steps((steps < 0) != p.cfg.search.floating, steps.unsigned_abs().min(8) as usize);
                 });
             }
             WM_MOUSEMOVE => {
