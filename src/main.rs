@@ -533,7 +533,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     }
                     let (cfg, text) = config::Config::load();
                     if settings::set_panel_mode(cfg.glass_mode()) { request_theme_refresh(); }
-                    snapshot::memory_only(cfg.previews.memory_only_previews);
+                    snapshot::configure(&cfg);
                     media::keep_paused(cfg.widgets.now_playing_paused);
                     search::configure(hwnd, &cfg.search.shortcut);
                     if cfg.status.status_area {
@@ -1211,7 +1211,7 @@ fn main() {
             fatal(&format!("Graphics setup failed.\n\n{e}"))
         });
         minanim::prepare(&engine);
-        snapshot::memory_only(cfg.previews.memory_only_previews);
+        snapshot::configure(&cfg);
         minanim::set_enabled(cfg.lamp());
         minanim::set_genie(cfg.animation.lamp_style.trim().eq_ignore_ascii_case("genie"));
         ENGINE.with(|e| *e.borrow_mut() = Some(engine));

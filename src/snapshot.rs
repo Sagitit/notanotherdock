@@ -219,7 +219,30 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
 
 static MEMORY_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn memory_only(on: bool) {
+static CAPTURE_WINDOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+fn needs_window_snapshots(cfg: &crate::config::Config) -> bool {
+    cfg.previews.window_previews || cfg.lamp()
+}
+
+#[test]
+fn skip_unused_window_snapshots_even_with_reduce_motion() {
+    let mut cfg = crate::config::Config::default();
+    cfg.previews.window_previews = false;
+    cfg.animation.magic_lamp = true;
+    cfg.animation.reduce_motion = true;
+    assert!(!needs_window_snapshots(&cfg));
+    cfg.animation.reduce_motion = false;
+    assert!(needs_window_snapshots(&cfg));
+    cfg.animation.magic_lamp = false;
+    assert!(!needs_window_snapshots(&cfg));
+    cfg.previews.window_previews = true;
+    assert!(needs_window_snapshots(&cfg));
+}
+
+pub fn configure(cfg: &crate::config::Config) {
+    CAPTURE_WINDOWS.store(needs_window_snapshots(cfg), Ordering::Relaxed);
+    let on = cfg.previews.memory_only_previews;
     if MEMORY_ONLY.swap(on, Ordering::AcqRel) != on && on {
         let _ = std::thread::Builder::new().name("Clear saved previews".into()).spawn(|| prune_disk(&folder()));
     }
@@ -568,7 +591,7 @@ impl CaptureQueue {
 /// PrintWindow can wait for the target's UI thread. Keep at most one worker per target
 /// and bound the total so a stalled window can't block Not Another Dock's own UI or spawn workers indefinitely.
 pub fn capture_soon(hwnd: HWND, notify: HWND, msg: u32, purpose: Purpose) {
-    if crate::apps::is_dock_settings(hwnd) { return; }
+    if !CAPTURE_WINDOWS.load(Ordering::Relaxed) || crate::apps::is_dock_settings(hwnd) { return; }
     let pid = owner_pid(hwnd);
     // A window that has stopped responding would only tie up a worker.
     if pid == 0 || unsafe { IsIconic(hwnd).as_bool() || IsHungAppWindow(hwnd).as_bool() } {
@@ -635,6 +658,8 @@ fn keep_ready(hwnd: HWND, pid: u32, snap: Option<Snap>, seed: bool) -> bool {
 ///
 /// No preview seed is queued: the minimize right after saves this picture at full size.
 pub fn capture_before_minimize(hwnd: HWND, notify: HWND, msg: u32, wait: Duration) -> bool {
+    // Do not wait for a capture that will never be queued.
+    if !CAPTURE_WINDOWS.load(Ordering::Relaxed) { return false; }
     if crate::apps::is_dock_settings(hwnd) {
         return keep_ready(hwnd,owner_pid(hwnd),crate::settings::snapshot(hwnd),false);
     }
