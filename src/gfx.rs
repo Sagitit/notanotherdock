@@ -248,15 +248,17 @@ impl Gfx {
                 format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                 let glyph_format = text_format(w!("Segoe Fluent Icons"), 10.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
                 glyph_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-                let text = brush(1.0, 1.0, 1.0, 1.0)?;
-                let secondary = brush(1.0, 1.0, 1.0, 0.786)?;
+                let dark = crate::tiles::dark_mode();
+                let ink = preview_ink(dark, false);
+                let text = brush(ink, ink, ink, 1.0)?;
+                let secondary = brush(ink, ink, ink, 0.786)?;
 
                 for (i, t) in tiles.iter().enumerate() {
                     let [l, top, r, b] = t.rect;
                     let hovered = hover == Some(i);
                     if hovered {
                         // SubtleFillColorSecondary, ControlCornerRadius-ish.
-                        ctx.FillRoundedRectangle(&rr(l, top, r, b, 6.0 * s), &brush(1.0, 1.0, 1.0, 0.0605)?);
+                        ctx.FillRoundedRectangle(&rr(l, top, r, b, 6.0 * s), &brush(ink, ink, ink, 0.0605)?);
                     }
                     // Same gap on both sides (room for the × on the right), so the title stays
                     // centred and doesn't shift when the × appears.
@@ -277,12 +279,13 @@ impl Gfx {
                             // Windows 11 caption close button red.
                             ctx.FillRoundedRectangle(&rr(cl, ct, cr, cb, 4.0 * s), &brush(0.769, 0.169, 0.110, 1.0)?);
                         }
+                        let close = preview_ink(dark, hover_close);
                         let glyph: Vec<u16> = "\u{E8BB}".encode_utf16().collect();
                         ctx.DrawText(
                             &glyph,
                             &glyph_format,
                             &D2D_RECT_F { left: ox + cl, top: oy + ct, right: ox + cr, bottom: oy + cb },
-                            if hover_close { &text } else { &secondary },
+                            &brush(close, close, close, if hover_close { 1.0 } else { 0.786 })?,
                             D2D1_DRAW_TEXT_OPTIONS_NONE,
                             DWRITE_MEASURING_MODE_NATURAL,
                         );
@@ -665,7 +668,10 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                 let base = if info.full_bleed || info.badge { info.edge } else { info.avg };
                 // A brand tile already supplies its own background.
                 let dark = if info.full_bleed || info.badge { luminance(info.edge) < 0.55 } else { dark };
-                let theme_tone = if dark { [0.065, 0.075, 0.095] } else { [0.98, 0.98, 0.99] };
+                let tile_dark = if style == IconStyle::Flat && !info.full_bleed && !info.badge {
+                    flat_tile_dark(base, dark)
+                } else { dark };
+                let theme_tone = if tile_dark { [0.065, 0.075, 0.095] } else { [0.98, 0.98, 0.99] };
                 let strength = if info.full_bleed || info.badge { 0.0 } else { 0.78 };
                 let from_icon = mix(base, theme_tone, strength);
                 // Monochrome and Material You: their tile and ink in tones of one colour (the
@@ -1780,6 +1786,18 @@ struct IconInfo {
     edge: [f32; 3],
 }
 
+// Only the highlighted close button has its own red background.
+fn preview_ink(dark: bool, on_red: bool) -> f32 {
+    if dark || on_red { 1.0 } else { 0.0 }
+}
+
+// Windows can supply a white or black glyph regardless of the panel theme.
+fn flat_tile_dark(avg: [f32; 3], dark: bool) -> bool {
+    if avg.iter().all(|&c| c >= 0.8) { true }
+    else if avg.iter().all(|&c| c <= 0.2) { false }
+    else { dark }
+}
+
 fn analyze(px: &[u8], w: u32, h: u32) -> Option<IconInfo> {
     if !valid_bgra(px, w, h) { return None; }
     let (w, h) = (w as usize, h as usize);
@@ -2391,7 +2409,7 @@ fn create_d3d_device() -> Result<ID3D11Device> {
 pub struct Rounded {
     layers: Vec<(SpriteVisual, CompositionBrush)>,
     border: Vec<SpriteVisual>,
-    look: Option<(f32, f32, (u8, u8, u8, u8), bool, u32, usize)>,
+    look: Option<(f32, f32, (u8, u8, u8, u8), bool, u32, usize, (u8, u8, u8, u8))>,
     /// "Scale": how big the corners are against the radius fitted (1: as fitted). Every corner
     /// piece follows it, so a panel growing out of a rounder shape can start with its corners.
     corners: Option<CompositionPropertySet>,
@@ -2465,7 +2483,10 @@ impl Rounded {
 
     /// The property set whose "Scale" sizes the corners (see [`Rounded::corner_scale`]).
     pub fn retint(&self) {
-        let tint = panel_tint(crate::tiles::dark_mode());
+        self.retint_with(panel_tint(crate::tiles::dark_mode()));
+    }
+
+    fn retint_with(&self, tint: Color) {
         for (_, brush) in &self.layers {
             if let Ok(solid) = brush.cast::<CompositionColorBrush>() {
                 let _ = solid.SetColor(tint);
@@ -2508,13 +2529,16 @@ impl Rounded {
             crate::liquid::refresh();
         }
         let lens_key = area.as_ref().map(|a| std::rc::Rc::as_ptr(a) as usize).unwrap_or(0);
-        let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, cfg.appearance.liquid_rim.round() as u32, lens_key);
+        // The tint follows the dock's glass type, so a switch in Settings (dark to acrylic, say)
+        // reaches a pop-up that was made under the old one.
+        let tint = panel_tint_for(cfg, crate::tiles::dark_mode());
+        let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, cfg.appearance.liquid_rim.round() as u32, lens_key, (tint.A, tint.R, tint.G, tint.B));
         if self.look == Some(look) {
             return Ok(());
         }
         let c = &gfx.compositor;
         self.radius = r;
-        self.retint();
+        self.retint_with(tint);
         let corners = self.corners.clone();
         let follow = |nine: &CompositionNineGridBrush| {
             if let Some(p) = &corners {
@@ -2600,13 +2624,24 @@ fn liquid_rim_with(gfx: &Gfx, panel: &ContainerVisual, r: f32, s: f32, rim: f32,
     Ok(layers)
 }
 
+const LIGHT_PANEL: Color = Color { A: 170, R: 243, G: 243, B: 243 };
+
 /// The tint of the glass panels that rise out of the dock (menus, calendar, Quick Settings):
 /// in dark mode the dock's own background colour, so they look like the same glass.
+
 pub fn panel_tint(dark: bool) -> Color {
     if !dark {
-        return Color { A: 170, R: 243, G: 243, B: 243 };
+        return LIGHT_PANEL;
     }
-    let look = crate::config::Config::load().0.glass();
+    panel_tint_for(&crate::config::Config::load().0, true)
+}
+
+/// [`panel_tint`] for the dock's glass as `cfg` sets it.
+pub fn panel_tint_for(cfg: &crate::config::Config, dark: bool) -> Color {
+    if !dark {
+        return LIGHT_PANEL;
+    }
+    let look = cfg.glass();
     // Light or nearly clear dock glass: the panels keep the dark glass, so their text reads.
     let (r, g, b, a) = if look.light { crate::config::DARK_GLASS } else { look.tint };
     let a = a.max(102);
@@ -3050,6 +3085,22 @@ mod tests_support {
 mod tests {
     use super::tests_support::*;
     use super::*;
+
+    #[test]
+    fn preview_contrast_follows_panel_and_close_highlight() {
+        assert_eq!(preview_ink(false, false), 0.0);
+        assert_eq!(preview_ink(true, false), 1.0);
+        assert_eq!(preview_ink(false, true), 1.0);
+    }
+
+    #[test]
+    fn flat_icon_contrast_preserves_monochrome_marks() {
+        for dark in [false, true] {
+            assert!(flat_tile_dark([1.0; 3], dark));
+            assert!(!flat_tile_dark([0.0; 3], dark));
+            assert_eq!(flat_tile_dark([0.2, 0.5, 0.9], dark), dark);
+        }
+    }
 
     #[test]
     fn from_setting_glass() {

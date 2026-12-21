@@ -596,6 +596,11 @@ impl Dock {
     pub fn rebuild(&mut self) {
         crate::status::SECONDS.store(self.cfg.status.clock_seconds, std::sync::atomic::Ordering::Relaxed);
         crate::preview::set_title_style(self.cfg.previews.preview_title_size, self.cfg.previews.preview_title_bold);
+        // The window-preview panel keeps the glass it was made with: a closed one is made
+        // again on the next hover, so a new glass type (or theme) reaches it too.
+        if self.preview.as_ref().is_some_and(|p| !p.visible()) {
+            self.preview = None;
+        }
         if !self.place_window() {
             self.reservation.release();
             self.built = false;
