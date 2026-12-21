@@ -212,6 +212,7 @@ fn fence(rail: Option<RECT>) -> Result<()> {
                 return Ok(());
             }
         }
+        crate::health::log(&format!("desktop icons: fencing off the dock's column ({} areas, had {count})", want.len()));
         WriteProcessMemory(process, mem.1, want.as_ptr().cast(), std::mem::size_of_val(want.as_slice()), None)?;
         if send(LVM_SETWORKAREAS, want.len(), mem.1 as isize).is_none() {
             return Err(windows::core::Error::from_win32());

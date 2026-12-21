@@ -483,6 +483,8 @@ pub struct Dock {
     win_w: f32,
     rail_scale: f32,
     desktop_rail: Option<RECT>,
+    /// Quick looks left after an icon was dropped on the desktop.
+    desktop_soon: std::cell::Cell<u8>,
     monitor: RECT,
     items: Vec<Item>,
     /// Windows' colours as the dock was last drawn with them (see `theme_key`).
@@ -535,6 +537,9 @@ struct Drag {
     remove: bool,
 }
 
+/// Waits between the quick looks after an icon is dropped on the desktop (ms).
+const DESKTOP_SOON: [u32; 3] = [60, 150, 400];
+
 impl Dock {
     pub fn new(hwnd: HWND, gfx: Gfx, hmon: HMONITOR) -> Dock {
         let (cfg, cfg_text) = Config::load();
@@ -551,6 +556,7 @@ impl Dock {
             win_w: 0.0,
             rail_scale: 1.,
             desktop_rail: None,
+            desktop_soon: std::cell::Cell::new(0),
             monitor: RECT::default(),
             items: Vec::new(),
             built_theme: String::new(),
@@ -1418,7 +1424,10 @@ impl Dock {
     /// it down first).
     pub fn make_room_soon(&self) {
         if self.desktop_rail.is_some() {
-            unsafe { SetTimer(self.hwnd, TIMER_DESKTOP_ICONS, 120, None); }
+            // Explorer puts the icon down at its own pace: look straight away, then a few
+            // more times, so one dropped behind the dock is barely seen there.
+            self.desktop_soon.set(DESKTOP_SOON.len() as u8);
+            unsafe { SetTimer(self.hwnd, TIMER_DESKTOP_ICONS, 30, None); }
         }
     }
 
@@ -1432,7 +1441,12 @@ impl Dock {
         if !self.previewing_layout && self.visuals.live.is_none() {
             crate::desktop_icons::make_room(rail);
         }
-        unsafe { SetTimer(self.hwnd, TIMER_DESKTOP_ICONS, 3000, None); }
+        let left = self.desktop_soon.get();
+        let next = match left {
+            0 => 3000,
+            n => { self.desktop_soon.set(n - 1); DESKTOP_SOON[DESKTOP_SOON.len() - n as usize] }
+        };
+        unsafe { SetTimer(self.hwnd, TIMER_DESKTOP_ICONS, next, None); }
     }
 
     fn running_spec(&mut self, key: String, w: &WinInfo) -> ItemSpec {
@@ -2625,7 +2639,10 @@ impl Dock {
                 config::Edge::Right => screen.right = anchor as i32,
                 _ => {}
             }
-            p.show(&key, &windows, icon, anchor, bottom, screen, m.s);
+            // A side dock's preview grows out of the icon's side, not from below it.
+            let from_y = self.cfg.layout.dock_edge.side()
+                .then(|| wr.top as f32 + self.layout.centers.get(i).copied().unwrap_or(0.0) * self.rail_scale);
+            p.show(&key, &windows, icon, anchor, bottom, from_y, screen, m.s);
         }
         self.update_label();
     }

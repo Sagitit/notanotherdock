@@ -238,7 +238,7 @@ impl Preview {
     /// Shows the popup for one app's windows, centred above `anchor_x` with its bottom at
     /// `bottom` (screen pixels), kept inside `screen`. If it's already open for another app,
     /// it glides over. `icon` stands in for minimized windows, which have no live picture.
-    pub fn show(&mut self, key: &str, windows: &[HWND], icon: Option<CompositionBrush>, anchor_x: f32, bottom: f32, screen: RECT, scale: f32) {
+    pub fn show(&mut self, key: &str, windows: &[HWND], icon: Option<CompositionBrush>, anchor_x: f32, bottom: f32, from_y: Option<f32>, screen: RECT, scale: f32) {
         let was_open = self.visible();
         self.clear_thumbs();
         unsafe {
@@ -385,7 +385,12 @@ impl Preview {
             let _ = self.panel.SetImplicitAnimations(None::<&ImplicitAnimationCollection>);
             let _ = self.panel.SetOffset(v3(x, 0.0, 0.0));
             let _ = self.panel.SetSize(v2(w, h));
-            let _ = self.panel.SetCenterPoint(v3(w / 2.0, h, 0.0));
+            // Grows out of the icon: from below it, or beside it for a side dock.
+            let centre = match from_y {
+                Some(y) => v3((anchor_x - win_x as f32 - x).clamp(0.0, w), (y - win_y as f32).clamp(0.0, h), 0.0),
+                None => v3(w / 2.0, h, 0.0),
+            };
+            let _ = self.panel.SetCenterPoint(centre);
             let _ = self.layers[1 - new].root.SetOpacity(0.0);
             let _ = self.layers[new].root.SetOpacity(1.0);
             // (Still going away: it turns round from where it is. Reduce motion: no growing.)
