@@ -19,23 +19,32 @@ use crate::minanim::{LAMP_HWND, WM_APP_LAMP_PRESHOWN};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Sender, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-// A browser tab can change without changing the HWND or its geometry. The
-// press is the earliest acceptable frame for this minimize, including when
-// an older background capture completes after the press.
+// A browser tab can change without changing the HWND or its geometry. For a
+// tabbed window the press is the earliest acceptable frame for this minimize,
+// including when an older background capture completes after the press.
+// Other windows (Outlook, Office) may use a frame from just before the press:
+// they often can't be copied in the moment between press and release, and a
+// frame a moment old beats animating no picture at all.
 #[derive(Default)]
 struct CaptionFrames {
-    press: Option<(isize, Instant)>,
+    /// Window, when, and whether only a frame from after the press will do.
+    press: Option<(isize, Instant, bool)>,
     cover: Option<(isize, Instant)>,
 }
 
+/// How old a frame from before the press may be for a window without tabs: covers one round of
+/// the two-second foreground capture.
+const UNTABBED_GRACE: Duration = Duration::from_millis(2500);
+
 impl CaptionFrames {
     fn current(&self, window: isize, taken: Instant) -> bool {
-        self.press.is_none_or(|(target, at)| target != window || taken >= at)
+        self.press.is_none_or(|(target, at, strict)| target != window || taken >= at
+            || (!strict && at.duration_since(taken) <= UNTABBED_GRACE))
     }
 
     fn ready(&self) -> Option<isize> {
@@ -94,7 +103,7 @@ pub fn start() {
                 let root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
                 if root.is_invalid() { continue; }
                 if let Ok(mut frames) = FRAMES.lock() {
-                    frames.press = Some((root.0 as isize, pressed));
+                    frames.press = Some((root.0 as isize, pressed, tabbed(&crate::apps::class_name(root))));
                 }
                 crate::premin_pressed(root);
                 crate::minanim::quiet_windows_animation();
@@ -130,6 +139,12 @@ pub fn start() {
             let _ = UnhookWindowsHookEx(k);
         }
     });
+}
+
+/// Windows that can switch what they show (tabs) without changing their HWND or size.
+fn tabbed(class: &str) -> bool {
+    ["Chrome_WidgetWin_1", "MozillaWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "CabinetWClass"]
+        .iter().any(|c| class.eq_ignore_ascii_case(c))
 }
 
 /// What the window at `pt` says is there (HTMINBUTTON for its minimize button...). The window
@@ -240,12 +255,26 @@ mod tests {
         let press = before + std::time::Duration::from_millis(750);
         let mut frames = CaptionFrames { cover: Some((42, before)), ..Default::default() };
         assert_eq!(frames.ready(), Some(42));
-        frames.press = Some((42, press));
+        frames.press = Some((42, press, true));
         assert_eq!(frames.ready(), None);
         assert!(!frames.current(42, before));
         assert!(frames.current(43, before));
         frames.cover = Some((42, press + std::time::Duration::from_millis(5)));
         assert_eq!(frames.ready(), Some(42));
+    }
+
+    #[test]
+    fn untabbed_windows_accept_a_frame_from_just_before_the_press() {
+        let before = Instant::now();
+        let press = before + Duration::from_millis(600);
+        let mut frames = CaptionFrames { cover: Some((7, before)), press: Some((7, press, false)) };
+        assert!(frames.current(7, before));
+        assert_eq!(frames.ready(), Some(7));
+        assert!(!frames.current(7, press - UNTABBED_GRACE - Duration::from_millis(1)));
+        frames.press = Some((7, press, true));
+        assert!(!frames.current(7, before));
+        assert!(tabbed("Chrome_WidgetWin_1") && tabbed("CabinetWClass"));
+        assert!(!tabbed("rctrl_renwnd32") && !tabbed("OpusApp"));
     }
 
     #[test]

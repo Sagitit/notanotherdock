@@ -742,6 +742,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     && let Some(frame) = snapshot::pressed_frame(w, dock) {
                     minanim::stand_by(&engine, w, Some(frame));
                 } else {
+                    minanim::log("minimize button: no screen copy at the press, asking the window for a picture");
                     snapshot::capture_soon(w, hwnd, WM_APP_SNAP_READY, snapshot::Purpose::PreMinimize);
                 }
             }
