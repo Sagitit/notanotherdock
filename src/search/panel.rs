@@ -1066,7 +1066,11 @@ impl DockSearch {
         } else {
             let i = self.list.selected.saturating_sub(self.list.first) as f32;
             let y = if floating { field + ROW * i + 2. * PAD } else { -field - self.lift() - ROW * (i + 1.) };
-            // It stays inside the glass; only the rows slide.
+            // It stays inside the glass; only the rows slide. With more results
+            // than rows, it stops short of the scrollbar instead of running under it.
+            let scrollbar = self.list.hits.len() > self.list.capacity();
+            let width = self.width - if scrollbar { 26. } else { 12. };
+            self.visuals.selection.SetSize(v2((width * s).max(1.), (ROW - 2. * PAD) * s))?;
             self.visuals.selection.SetOffset(crate::gfx::v3(6. * s, y * s, 0.))?;
             self.visuals.selection.SetOpacity(1.)?;
         }
