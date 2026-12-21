@@ -685,7 +685,8 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     glyph_palette(style, hue, dark)
                 });
                 let bg = user.unwrap_or(match (style, &palette) {
-                    (IconStyle::Glass, _) => if dark { [1.0, 1.0, 1.0, 0.10] } else { [1.0, 1.0, 1.0, 0.30] },
+                    // Clear glass always has white lettering, even on a light desktop.
+                    (IconStyle::Glass, _) => if dark { [1.0, 1.0, 1.0, 0.10] } else { [0.08, 0.09, 0.12, 0.48] },
                     (IconStyle::Soft, _) => if dark { [0.20, 0.21, 0.24, 1.0] } else { [0.90, 0.91, 0.94, 1.0] },
                     (_, Some(p)) => mix(p.tile[0], p.tile[1], 0.5),
                     _ => from_icon,
@@ -2706,6 +2707,10 @@ fn restyle_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, style: IconStyle, 
     let (w, h) = (w as usize, h as usize);
     let n = w * h;
     let cut = info.full_bleed || info.badge;
+    // Keep the stylized relief, but give unplated monochrome marks readable ink.
+    let light_surface = luminance(surface) > 0.5;
+    let reverse_ink = !cut && matches!(style, IconStyle::GlassColor | IconStyle::Clay | IconStyle::Soft)
+        && if light_surface { info.avg.iter().all(|&v| v >= 0.8) } else { info.avg.iter().all(|&v| v <= 0.2) };
     let edge = luminance(info.edge);
     let mut col = vec![[0.0f32; 3]; n];
     let mut alpha = vec![0.0f32; n];
@@ -2718,7 +2723,7 @@ fn restyle_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, style: IconStyle, 
             continue;
         }
         let c = [(p[2] as f32 / 255.0 / a).min(1.0), (p[1] as f32 / 255.0 / a).min(1.0), (p[0] as f32 / 255.0 / a).min(1.0)];
-        col[i] = c;
+        col[i] = if reverse_ink { c.map(|v| 1.0 - v) } else { c };
         alpha[i] = a;
         // A badge's background may fade from top to bottom (Steam's): compare with it at this
         // height, or part of the fade would count as glyph.
@@ -3109,6 +3114,20 @@ mod tests {
         assert_eq!(IconStyle::from_setting("Glass Colour"), IconStyle::GlassColor);
         assert!(IconStyle::ALL.contains(&(IconStyle::Glass, "glass", "Clear")));
         assert!(IconStyle::ALL.contains(&(IconStyle::GlassColor, "glass-color", "Glass")));
+    }
+
+    #[test]
+    fn stylized_monochrome_marks_contrast_with_their_tiles() {
+        for (dark, value) in [(false, 255), (true, 0)] {
+            let px = plus([value; 3]);
+            let info = analyze(&px, 64, 64).unwrap();
+            for style in [IconStyle::GlassColor, IconStyle::Soft, IconStyle::Clay] {
+                let surface = if dark { [0.1; 3] } else { [0.95; 3] };
+                let out = restyle_pixels(&px, 64, 64, &info, style, surface, dark);
+                let (c, a) = at(&out, 32, 32);
+                assert!(a > 0.5 && (luminance(c) - luminance(surface)).abs() > 0.4, "{style:?} {dark} {c:?}");
+            }
+        }
     }
 
     #[test]

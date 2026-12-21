@@ -307,6 +307,7 @@ struct Metrics {
 
 #[derive(Default)]
 struct DockVisuals {
+    assembling: bool,
     scene: Option<ContainerVisual>,
     app_layer: Option<ContainerVisual>,
     anims: Option<ImplicitAnimationCollection>,
@@ -573,8 +574,9 @@ impl Dock {
         let pad = (self.cfg.layout.padding * s).round();
         let mag = self.cfg.layout.magnification;
         let icon_px = (base * mag).ceil();
+        // Reserve the largest icon shadow so restyling never changes window geometry.
         let bounce_room = if self.cfg.bounces() {
-            icon_px * crate::motion::BOUNCE_HEIGHT + crate::gfx::tile_spill(icon_px, self.cfg.effective_icon_style()) + 2.0 * s
+            icon_px * crate::motion::BOUNCE_HEIGHT + crate::gfx::tile_spill(icon_px, IconStyle::Soft) + 2.0 * s
         } else {
             0.0
         };
@@ -607,6 +609,7 @@ impl Dock {
             crate::health::log("Display or work area unavailable during dock placement");
             return;
         }
+        self.visuals.assembling = true;
         self.built = match self.build_scene() {
             Ok(()) => true,
             Err(e) => {
@@ -615,6 +618,7 @@ impl Dock {
             }
         };
         self.refresh();
+        self.visuals.assembling = false;
         unsafe {
             // The Recycle Bin's picture follows it filling and emptying (it's looked at now and then).
             if self.cfg.behavior.recycle_bin {
@@ -741,6 +745,21 @@ impl Dock {
         }
     }
 
+    fn prepare_icons(&mut self) {
+        let m = self.metrics();
+        let icon_px = (m.base * m.mag).ceil();
+        // Icons are drawn again when their look changes (the styles follow light or dark mode too).
+        let (dark, accent) = crate::settings::icon_theme();
+        let accent_key = if matches!(self.cfg.effective_icon_style(), IconStyle::Mono | IconStyle::Material) {
+            [accent.r.to_bits(), accent.g.to_bits(), accent.b.to_bits()]
+        } else {
+            [0; 3]
+        };
+        let icon_style = format!("{}|{}|{}|{dark}|{accent_key:?}", self.cfg.appearance.icon_shape.trim().to_lowercase(), self.cfg.appearance.icon_style.trim().to_lowercase(), self.cfg.appearance.icon_tint.trim().to_lowercase());
+        self.icons.prepare(icon_px, icon_style);
+        self.built_theme = self.theme_key();
+    }
+
     fn build_scene(&mut self) -> Result<()> {
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
@@ -779,17 +798,7 @@ impl Dock {
         self.items.clear();
         self.tooltip.label_for = None;
         self.pointer.hovering = false;
-        let icon_px = (m.base * m.mag).ceil();
-        // Icons are drawn again when their look changes (the styles follow light or dark mode too).
-        let (dark, accent) = crate::settings::icon_theme();
-        let accent_key = if matches!(self.cfg.effective_icon_style(), IconStyle::Mono | IconStyle::Material) {
-            [accent.r.to_bits(), accent.g.to_bits(), accent.b.to_bits()]
-        } else {
-            [0; 3]
-        };
-        let icon_style = format!("{}|{}|{}|{dark}|{accent_key:?}", self.cfg.appearance.icon_shape.trim().to_lowercase(), self.cfg.appearance.icon_style.trim().to_lowercase(), self.cfg.appearance.icon_tint.trim().to_lowercase());
-        self.icons.prepare(icon_px, icon_style);
-        self.built_theme = self.theme_key();
+        self.prepare_icons();
         let anims = self.gfx.implicit_animations(self.cfg.dock_ms())?;
         let label_anims = self.gfx.implicit_animations(self.cfg.dock_ms())?;
         for k in ["Offset", "Scale", "Size"] {
@@ -1653,7 +1662,8 @@ impl Dock {
         let Some(g) = self.visuals.g.clone() else { return };
         let c = self.gfx.compositor.clone();
         // Resizing a widget: everything follows the mouse exactly (see `glide`).
-        let dur = self.cfg.dock_ms();
+        // A replacement scene has no previous positions to animate from.
+        let dur = if self.visuals.assembling { 0 } else { self.cfg.dock_ms() };
         let anims = self.visuals.anims.clone();
         let drag = self.pointer.drag.filter(|d| d.active);
         let previewing_folder = self.pointer.folder_preview.is_some();
@@ -1684,18 +1694,20 @@ impl Dock {
                 continue;
             }
             if it.fresh {
-                // New icon: appear in place, growing from nothing.
+                // Grow from inside the previous plate and follow its edges without overshoot.
                 it.fresh = false;
-                snap(p, "R", &mut it.r, rest.centers[i]);
+                let inset = (m.base * 0.5).min(((self.visuals.pr - self.visuals.pl) * 0.5).max(0.0));
+                let lo = self.visuals.pl + inset;
+                let start = rest.centers[i].clamp(lo, (self.visuals.pr - inset).max(lo));
+                snap(p, "R", &mut it.r, start);
                 set(p, "C", l.centers[i] - rest.centers[i]);
-                glide(&c, p, "A", &mut it.appear, 1.0, dur);
+                glide_firm(&c, p, "A", &mut it.appear, 1.0, dur);
                 if let Some(a) = &anims {
                     let _ = it.slot.SetImplicitAnimations(a);
                     let _ = it.dot.SetImplicitAnimations(a);
                 }
-            } else {
-                glide(&c, p, "R", &mut it.r, rest.centers[i], dur);
             }
+            glide_firm(&c, p, "R", &mut it.r, rest.centers[i], dur);
             if mouse.is_some() {
                 set(p, "C", l.centers[i] - rest.centers[i]);
                 set(p, "S", l.scales[i]);
@@ -1715,7 +1727,7 @@ impl Dock {
             match (at, rest_at) {
                 (Some(x), Some(rx)) => {
                     if *visible {
-                        glide(&c, &g, r_name, sr, rx, dur);
+                        glide_firm(&c, &g, r_name, sr, rx, dur);
                     } else {
                         snap(&g, r_name, sr, rx);
                     }
@@ -3636,14 +3648,22 @@ impl Dock {
         if text == self.cfg_text {
             return;
         }
-        let before = std::mem::replace(&mut self.cfg, cfg.clone());
+        let mut before = std::mem::replace(&mut self.cfg, cfg.clone());
         self.cfg_text = text.to_owned();
         let cfg = &self.cfg;
         crate::motion::apply(&cfg.animation);
         crate::minanim::set_enabled(cfg.lamp());
         crate::minanim::set_genie(cfg.animation.lamp_style.trim().eq_ignore_ascii_case("genie"));
         crate::preview::set_title_style(cfg.previews.preview_title_size, cfg.previews.preview_title_bold);
-        if before.needs_rebuild(cfg) {
+        // Repaint existing sprites without tearing down widgets, plate or hover state.
+        let icons_changed = before.appearance != cfg.appearance;
+        if icons_changed {
+            before.appearance.icon_shape.clone_from(&cfg.appearance.icon_shape);
+            before.appearance.icon_style.clone_from(&cfg.appearance.icon_style);
+            before.appearance.icon_tint.clone_from(&cfg.appearance.icon_tint);
+            before.appearance.icon_theme.clone_from(&cfg.appearance.icon_theme);
+        }
+        if before.needs_rebuild(cfg) || !self.built {
             self.rebuild();
             if !self.built { crate::diagnostics::fault(crate::diagnostics::Fault::SettingsApply); }
             return;
@@ -3673,7 +3693,8 @@ impl Dock {
         }
         if widgets { self.widgets_changed(); }
         self.update_label();
-        if apps { self.refresh(); } else if position { self.relayout_islands(); }
+        if icons_changed { self.prepare_icons(); }
+        if apps || icons_changed { self.refresh(); } else if position { self.relayout_islands(); }
         if visibility { self.update_fullscreen(); self.update_smart_hide(); }
     }
 
@@ -4749,6 +4770,16 @@ fn review_pin_args_follow_edits() {
         cfg.pinned=vec![PinnedApp {path:std::env::current_exe().unwrap().to_string_lossy().into_owned(),args:"first".into(),..Default::default()}];
         d.apply_config(&cfg,"a");
         assert_eq!(d.items[0].args,"first");
+        let plate = d.visuals.plate.clone().unwrap();
+        let slot = d.items[0].slot.clone();
+        let bounds = (d.visuals.pl, d.visuals.pr, d.metrics().win_h);
+        for style in ["flat", "glass", "soft", "mono", "material", "clay", "glass-color"] {
+            cfg.appearance.icon_style = style.into();
+            d.apply_config(&cfg, style);
+            assert!(d.visuals.plate.as_ref() == Some(&plate), "replaced plate for {style}");
+            assert!(d.items[0].slot == slot, "replayed entrance for {style}");
+            assert_eq!((d.visuals.pl, d.visuals.pr, d.metrics().win_h), bounds);
+        }
         cfg.pinned[0].args="second".into();
         d.apply_config(&cfg,"b");
         assert_eq!(d.items[0].args,"second");

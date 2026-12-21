@@ -144,7 +144,7 @@ impl Dock {
         }
         // Comes in softly.
         let mut fx_until = None;
-        if self.cfg.dock_ms() > 0 {
+        if !self.visuals.assembling && self.cfg.dock_ms() > 0 {
             let d = self.cfg.dock_ms().max(180);
             let fade = c.CreateScalarKeyFrameAnimation()?;
             fade.InsertKeyFrame(0.0, 0.0)?;
