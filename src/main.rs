@@ -173,6 +173,8 @@ const TIMER_WALLPAPER: usize = 45;
 const TIMER_THEME: usize = 46;
 // A file-watcher notification must not postpone a local edit by 250 ms.
 const TIMER_SETTINGS: usize = 47;
+/// Controller timer: a desktop icon drop arrived while the docks were busy (a menu open).
+const TIMER_DESKTOP_RELEASED: usize = 48;
 /// Health checks in a row that found a dock hidden by Windows.
 static CLOAKED_CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The dock window seen hidden by Windows on the last health check (0: none).
@@ -539,6 +541,10 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             match id {
                 TIMER_REFRESH => for_each_dock(|d| d.refresh()),
+                TIMER_DESKTOP_RELEASED => unsafe {
+                    let _ = KillTimer(hwnd, TIMER_DESKTOP_RELEASED);
+                    let _ = PostMessageW(hwnd, WM_APP_DESKTOP_RELEASED, WPARAM(0), LPARAM(0));
+                },
                 TIMER_MEDIA => unsafe {
                     let _ = KillTimer(hwnd, TIMER_MEDIA);
                     for_each_dock(|d| d.widgets_changed());
@@ -748,8 +754,13 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_APP_DESKTOP_RELEASED => {
-            // An icon may have been dropped behind a side dock: move it out right away.
-            for_each_dock(|d| d.make_room_soon());
+            // An icon may have been dropped behind a side dock: move it out right away (or as
+            // soon as a menu holding the docks closes).
+            if DOCKS.with(|d| d.try_borrow_mut().is_err()) {
+                unsafe { SetTimer(hwnd, TIMER_DESKTOP_RELEASED, 200, None); }
+            } else {
+                for_each_dock(|d| d.make_room_soon());
+            }
             LRESULT(0)
         }
         WM_APP_PREMIN_PRESSED => {

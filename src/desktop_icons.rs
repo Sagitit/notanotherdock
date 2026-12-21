@@ -18,6 +18,16 @@ pub fn make_room(rail: RECT) {
     }
     // Explorer is out of process. Never wait on it from the dock UI.
     std::thread::spawn(move || unsafe {
+        // Free for the next request even if a look at Explorer panics; then take any request
+        // that came in as this one finished.
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                BUSY.store(false, Ordering::Release);
+                if let Some(next) = AGAIN.lock().ok().and_then(|mut a| a.take()) { make_room(next); }
+            }
+        }
+        let _done = Done;
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
             let mut rail = rail;
             loop {
@@ -31,7 +41,6 @@ pub fn make_room(rail: RECT) {
             }
             CoUninitialize();
         }
-        BUSY.store(false, Ordering::Release);
     });
 }
 

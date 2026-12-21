@@ -78,6 +78,22 @@ static EARLY_UP: Mutex<Option<(POINT, Instant)>> = Mutex::new(None);
 /// let go, the docks check at once that nothing was dropped behind a side dock.
 static DESKTOP_PRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A press on the desktop's icons has been looked at (off the hook's thread). If the button was
+/// already let go (a quick click on a busy computer), the release has passed: check now rather
+/// than leave the flag for some later, unrelated release.
+fn desktop_pressed() {
+    let released = || EARLY_UP.lock().ok().and_then(|mut u| u.take()).is_some();
+    if released() {
+        crate::desktop_released();
+        return;
+    }
+    DESKTOP_PRESS.store(true, Ordering::Release);
+    // Let go between the look above and the flag going up: the hook missed it, take it here.
+    if released() && DESKTOP_PRESS.swap(false, Ordering::AcqRel) {
+        crate::desktop_released();
+    }
+}
+
 /// The desktop's icon view: Explorer's list view inside the desktop's shell view.
 unsafe fn is_desktop_icons(hwnd: HWND) -> bool {
     unsafe {
@@ -108,7 +124,7 @@ pub fn start() {
         while let Ok((pressed, pt)) = rx.recv() {
             unsafe {
                 if is_desktop_icons(WindowFromPoint(pt)) {
-                    DESKTOP_PRESS.store(true, Ordering::Release);
+                    desktop_pressed();
                     continue;
                 }
                 let t0 = Instant::now();
