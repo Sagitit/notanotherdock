@@ -1107,6 +1107,9 @@ pub struct StatusLook<'a> {
     pub tray: Vec<Option<&'a (Vec<u8>, u32, u32)>>,
     /// Segoe Fluent Icons glyphs: network, sound, battery.
     pub glyphs: Vec<String>,
+    /// The battery's charge and whether it is plugged in (its glyph is the last one): it is
+    /// drawn in colour, green, amber when low and red when nearly empty.
+    pub battery: Option<(u8, bool)>,
     pub time: &'a str,
     pub date: &'a str,
     /// Zone under the mouse (tray icons first, then the system icons, then the clock).
@@ -1470,6 +1473,32 @@ impl Gfx {
     }
 }
 
+/// The surface size, in pixels, for a `w` by `h` piece of the status area drawn at `density`.
+pub fn status_surface_px(w: f32, h: f32, density: f32) -> (i32, i32) {
+    (((w * density).ceil() as i32).max(1), ((h * density).ceil() as i32).max(1))
+}
+
+/// The size to give the visual showing such a surface, so the compositor shows it pixel for
+/// pixel (no resampling, which is what blurs the text).
+pub fn status_surface_size(w: f32, h: f32, density: f32) -> (f32, f32) {
+    let (pw, ph) = status_surface_px(w, h, density);
+    (pw as f32 / density, ph as f32 / density)
+}
+
+/// The battery's charge colour (Windows' success, caution and critical colours): green while
+/// charging or above 20%, amber at 20% or less, red at 10% or less. Darker on light glass.
+pub fn battery_colour(pct: u8, plugged: bool, ink: bool) -> D2D1_COLOR_F {
+    let rgb = |c: u32| D2D1_COLOR_F { r: ((c >> 16) & 255) as f32 / 255., g: ((c >> 8) & 255) as f32 / 255., b: (c & 255) as f32 / 255., a: 1.0 };
+    let (dark_glass, light_glass) = if plugged || pct > 20 {
+        (0x6CCB5F, 0x0F7B0F)
+    } else if pct > 10 {
+        (0xFCE100, 0x9D5D00)
+    } else {
+        (0xFF99A4, 0xC42B1C)
+    };
+    rgb(if ink { light_glass } else { dark_glass })
+}
+
 /// Width of one network/sound/battery glyph slot, and the system zone's padding, in DIPs.
 const SYS_SLOT: f32 = 22.0;
 const SYS_PAD: f32 = 10.0;
@@ -1491,10 +1520,11 @@ impl Gfx {
         // Side docks use a single Quick Settings row and a fixed clock cell.
         // A notification or a different number of digits must not move the dock.
         if look.edge.side() {
-            zones.push([x, x + 36. * s]);
-            x += 36. * s;
-            zones.push([x, x + 48. * s]);
-            return ((x + 55. * s).ceil(), zones);
+            // Room above and below the icons' row so it doesn't crowd the arrow or the clock.
+            zones.push([x, x + 42. * s]);
+            x += 42. * s;
+            zones.push([x, x + 50. * s]);
+            return ((x + 56. * s).ceil(), zones);
         }
         // Network, sound and battery sit close together as one group (~15-wide glyphs in 22-wide
         // slots), with roomy padding so the group stands apart from the tray icons and the clock.
@@ -1516,17 +1546,23 @@ impl Gfx {
     /// highlight and the overflow button. The tray icons and the system icons with the clock
     /// are pieces of their own (`draw_tray_icon`, `draw_status_tail`), so they can slide when
     /// icons come, go or are moved. Returns its width and zones.
-    pub fn draw_status(&self, surface: &CompositionDrawingSurface, look: &StatusLook, h: f32, s: f32) -> Result<(f32, Vec<[f32; 2]>)> {
+    ///
+    /// `density` is how many screen pixels one dock pixel ends up as (below 1 on a side rail
+    /// the compositor shrinks to fit the screen): the surface is drawn at that size, so the
+    /// compositor shows it pixel for pixel instead of resampling it. Size the visual with
+    /// `status_surface_size`.
+    pub fn draw_status(&self, surface: &CompositionDrawingSurface, look: &StatusLook, h: f32, s: f32, density: f32) -> Result<(f32, Vec<[f32; 2]>)> {
         let (w, zones) = self.status_layout(look, s);
         unsafe {
-            surface.Resize(SizeInt32 { Width: w as i32, Height: h.ceil() as i32 })?;
+            let (pw, ph) = status_surface_px(w, h, density);
+            surface.Resize(SizeInt32 { Width: pw, Height: ph })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
             let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
-            ctx.SetDpi(96.0, 96.0);
+            ctx.SetDpi(96.0 * density, 96.0 * density);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = (|| -> Result<()> {
-                let (ox, oy) = (off.x as f32, off.y as f32);
+                let (ox, oy) = (off.x as f32 / density, off.y as f32 / density);
                 let v = if look.ink { 0.0 } else { 1.0 };
                 let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a }, None);
                 // Hover highlight (WinUI subtle fill), pill-shaped like the taskbar's.
@@ -1584,11 +1620,12 @@ impl Gfx {
 
     /// Draws the network, sound and battery icons and the clock into `surface` (resizing it to
     /// fit): the piece of the status area from `status_tail_span`.
-    pub fn draw_status_tail(&self, surface: &CompositionDrawingSurface, look: &StatusLook, zones: &[[f32; 2]], h: f32, s: f32) -> Result<()> {
+    /// `density` as for `draw_status`.
+    pub fn draw_status_tail(&self, surface: &CompositionDrawingSurface, look: &StatusLook, zones: &[[f32; 2]], h: f32, s: f32, density: f32) -> Result<()> {
         let (left, w) = Self::status_tail_span(look, zones);
         unsafe {
-            let density = if look.edge.side() { 2.0 } else { 1.0 };
-            surface.Resize(SizeInt32 { Width: (w*density) as i32, Height: (h*density).ceil() as i32 })?;
+            let (pw, ph) = status_surface_px(w, h, density);
+            surface.Resize(SizeInt32 { Width: pw, Height: ph })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
             let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
@@ -1610,17 +1647,32 @@ impl Gfx {
                 let side = look.edge.side();
                 let sz = zones[first + look.tray.len()];
                 let count = look.glyphs.len().max(1) as f32;
-                let step = if side { ((h - 10. * s) / count).min(26. * s) } else { SYS_SLOT * s };
-                let glyph_size = if side { (step - 3. * s).min(18. * s).max(s) } else { 15. * s };
+                // Across a side rail the icons share one row: keep a clear gap between them
+                // (glyphs a few pixels smaller than their slots) rather than filling the row.
+                let step = if side { ((h - 12. * s) / count).min(24. * s) } else { SYS_SLOT * s };
+                let glyph_size = if side { (step - 5.5 * s).min(16. * s).max(s) } else { 15. * s };
                 let glyphs = centred(w!("Segoe Fluent Icons"), glyph_size)?;
                 let mid = oy + h * 0.5;
                 let sys_center = ox + (sz[0] + sz[1]) * 0.5;
                 // Rotate the group as a unit so its icons share a horizontal row.
                 ctx.SetTransform(&upright(look.edge, sys_center, mid, 1.));
+                let last = look.glyphs.len().saturating_sub(1);
                 for (k, g) in look.glyphs.iter().enumerate() {
                     let left = sys_center + (k as f32 - count * 0.5) * step;
+                    let rect = D2D_RECT_F { left, top: oy, right: left + step, bottom: oy + h };
                     let wide: Vec<u16> = g.encode_utf16().collect();
-                    ctx.DrawText(&wide, &glyphs, &D2D_RECT_F { left, top: oy, right: left + step, bottom: oy + h }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    match look.battery.filter(|_| k == last) {
+                        Some((pct, plugged)) => {
+                            // The battery in colour: its glyph (frame and charge) in the charge's
+                            // colour, then the empty frame (with the plug's bolt) over it in
+                            // white, so only the charge inside is coloured.
+                            let fill = ctx.CreateSolidColorBrush(&battery_colour(pct, plugged, look.ink), None)?;
+                            ctx.DrawText(&wide, &glyphs, &rect, &fill, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            let frame: Vec<u16> = (if plugged { "\u{EBAB}" } else { "\u{EBA0}" }).encode_utf16().collect();
+                            ctx.DrawText(&frame, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                        }
+                        None => ctx.DrawText(&wide, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL),
+                    }
                 }
                 let cz = zones[first + look.tray.len() + 1];
                 let cx = ox + (cz[0] + cz[1]) * 0.5;

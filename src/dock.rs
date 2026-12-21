@@ -4565,6 +4565,8 @@ struct TrayPiece {
     /// The picture it was drawn from, and at what size.
     img: Option<Rc<(Vec<u8>, u32, u32)>>,
     size: f32,
+    /// The pixels it was drawn at (smaller than `size` on a shrunken side rail).
+    px: f32,
     /// Not placed yet: it appears where it belongs instead of sliding in from nowhere.
     fresh: bool,
     /// Hidden while dragged (the ghost under the mouse stands in for it).
@@ -4589,7 +4591,7 @@ fn new_tray_piece(gfx: &Gfx, c: &Compositor, base: &SpriteVisual, g: Option<&Com
         // Not shown until it has been placed.
         visual.SetOpacity(0.0)?;
         base.Parent()?.Children()?.InsertAbove(&visual, base)?;
-        Ok(TrayPiece { visual, surface, props, x: 0.0, img: None, size: 0.0, fresh: true, hidden: false })
+        Ok(TrayPiece { visual, surface, props, x: 0.0, img: None, size: 0.0, px: 0.0, fresh: true, hidden: false })
     };
     make().ok()
 }

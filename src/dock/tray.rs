@@ -263,11 +263,10 @@ impl Dock {
         bind(&c, &sprite, "Offset", &offset, &[("g", &g)])?;
         let tail_surface = self.gfx.new_surface(1.0, m.plate_h)?;
         let tail = c.CreateSpriteVisual()?;
+        // Drawn at the side rail's scale and stretched back to dock size, which the rail's
+        // scale undoes: shown pixel for pixel (see `Gfx::draw_status`).
         let tail_brush = c.CreateSurfaceBrushWithSurface(&tail_surface)?;
-        if self.cfg.layout.dock_edge.side() {
-            tail_brush.SetStretch(CompositionStretch::Fill)?;
-            tail_brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::MagLinearMinLinearMipLinear)?;
-        }
+        tail_brush.SetStretch(CompositionStretch::Fill)?;
         tail.SetBrush(&tail_brush)?;
         tail.SetSize(v2(1.0, m.plate_h))?;
         bind(&c, &tail, "Offset", &format!("Vector3({STATUS_LEFT} + g.TX * g.SideScale, g.Top, 0)"), &[("g", &g)])?;
@@ -343,6 +342,7 @@ impl Dock {
             overflow_open,
             tray: tray.iter().map(|t| t.image.as_deref()).collect(),
             glyphs,
+            battery: self.sys.battery,
             time: &self.sys.time,
             date: &self.sys.date,
             dot: crate::notes::count() > 0,
@@ -353,8 +353,11 @@ impl Dock {
         let look_dot = look.dot;
         // The clock and tray grow and shrink with the dock (sized for the default 52 px icons).
         let s = widget_scale(&self.cfg,&m);
-        let Ok((w, zones)) = self.gfx.draw_status(&st.surface, &look, m.plate_h, s) else { return };
-        let _ = st.sprite.SetSize(v2(w, m.plate_h));
+        // A crowded side rail is shrunk by the compositor: draw at the size it is shown at.
+        let density = if self.cfg.layout.dock_edge.side() { self.rail_scale.clamp(0.25, 1.) } else { 1. };
+        let Ok((w, zones)) = self.gfx.draw_status(&st.surface, &look, m.plate_h, s, density) else { return };
+        let (sw, sh) = crate::gfx::status_surface_size(w, m.plate_h, density);
+        let _ = st.sprite.SetSize(v2(sw, sh));
         if let Some(z)=st.hover.and_then(|i|zones.get(i)){
             let h=if self.cfg.layout.dock_edge.side() {m.plate_h-8.*s} else {(m.plate_h-14.*s).min(44.*s)};
             let _=st.highlight.SetOffset(v3(z[0]+s,(m.plate_h-h)*0.5,0.));
@@ -364,10 +367,11 @@ impl Dock {
         // The system icons and the clock: drawn again only when what they show changes.
         let (tail_left, tail_w) = crate::gfx::Gfx::status_tail_span(&look, &zones);
         let tail_zones: Vec<[f32; 2]> = zones.iter().map(|z| [z[0] - tail_left, z[1] - tail_left]).collect();
-        let tail_now = format!("{}|{}|{:?}|{}|{}|{s}|{:?}", look.time, look.date, look.glyphs, look.dot, look.ink, &tail_zones[look.overflow as usize + look.tray.len()..]);
-        if tail_now != st.tail_drawn && self.gfx.draw_status_tail(&st.tail_surface, &look, &zones, m.plate_h, s).is_ok() {
+        let tail_now = format!("{}|{}|{:?}|{:?}|{}|{}|{s}|{density}|{:?}", look.time, look.date, look.glyphs, look.battery, look.dot, look.ink, &tail_zones[look.overflow as usize + look.tray.len()..]);
+        if tail_now != st.tail_drawn && self.gfx.draw_status_tail(&st.tail_surface, &look, &zones, m.plate_h, s, density).is_ok() {
             st.tail_drawn = tail_now;
-            let _ = st.tail.SetSize(v2(tail_w, m.plate_h));
+            let (tw, th) = crate::gfx::status_surface_size(tail_w, m.plate_h, density);
+            let _ = st.tail.SetSize(v2(tw, th));
         }
         drop(look);
         // The tray icons: a piece each, drawn again only when its picture changes.
@@ -393,10 +397,13 @@ impl Dock {
                 (None, None) => true,
                 _ => false,
             };
-            if !same || (p.size - size).abs() > 0.1 {
+            // Like the clock, drawn at the size the side rail is shown at.
+            let px = (size * density).round().max(1.);
+            if !same || (p.size - size).abs() > 0.1 || (p.px - px).abs() > 0.1 {
                 if let Some(img) = &t.image {
-                    let _ = self.gfx.draw_tray_icon(&p.surface, img, size);
+                    let _ = self.gfx.draw_tray_icon(&p.surface, img, px);
                 }
+                p.px = px;
                 let _ = p.visual.SetSize(v2(size, size));
                 let _ = p.visual.SetTransformMatrix(axis_matrix(self.cfg.layout.dock_edge,size,true));
                 p.img = t.image.clone();
