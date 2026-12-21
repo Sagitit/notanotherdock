@@ -546,7 +546,7 @@ fn play_minimized(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
         log(&format!("minimize: waiting cover shown in {:?}", t0.elapsed()));
         return true;
     }
-    let Some(snap) = snapshot::animation_frame(target)
+    let Some(snap) = snapshot::minimize_frame(target)
         .filter(|s| crate::premin::current(target, s.taken) && has_content(s)) else {
         // A fast click or a capture-protected app can leave us without usable
         // pixels. Animate a translucent frame without caching it as a preview.
@@ -901,7 +901,7 @@ pub fn before_minimize(engine: &Rc<Engine>, hwnd: HWND) -> Option<bool> {
         return Some(true);
     }
     // A foreground capture runs every two seconds. Use a recent frame without waiting.
-    let snap = snapshot::animation_frame(hwnd).filter(|s| has_content(s));
+    let snap = snapshot::minimize_frame(hwnd).filter(|s| has_content(s));
     let (Some(place), Some(icon), Some(snap)) = (place_now(hwnd), crate::dock::icon_spot(hwnd), snap) else { return Some(false) };
     if unsafe { IsIconic(hwnd) }.as_bool() || !start(engine, hwnd, &snap, place, icon, true) {
         return Some(false);
@@ -1082,6 +1082,17 @@ pub fn release_windows_animation() {
 /// to put it back.
 fn held_marker() -> std::path::PathBuf {
     std::env::temp_dir().join("HarborDock").join("windows-animation-held")
+}
+
+/// Win+D is about to bring the windows back, or minimize one the effect has no picture of:
+/// that's for Windows' own animation, which may still be off for the minimize before. Any thread.
+pub fn let_windows_animate() {
+    if !HELD.load(Ordering::Relaxed) || !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    QUIET.fetch_add(1, Ordering::AcqRel);
+    set_windows_animation(true);
+    log("windows animation: left on for this one");
 }
 
 /// Makes the effect window ahead of time, so it's ready the first time a window minimizes.

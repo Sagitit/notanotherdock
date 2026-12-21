@@ -405,6 +405,29 @@ pub fn is_desktop(hwnd: HWND) -> bool {
     hwnd == unsafe { GetDesktopWindow() } || matches!(class_name(hwnd).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
 
+/// Is everything minimized, with only the desktop left (as after Win+D)? `front`: the window in
+/// front.
+pub fn desktop_showing(front: HWND) -> bool {
+    unsafe extern "system" fn look(hwnd: HWND, up: LPARAM) -> BOOL {
+        unsafe {
+            let can_minimize = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_MINIMIZEBOX.0 != 0;
+            if can_minimize && !IsIconic(hwnd).as_bool() && is_app_window(hwnd, std::process::id()) {
+                *(up.0 as *mut bool) = true;
+                return FALSE;
+            }
+            TRUE
+        }
+    }
+    if !front.is_invalid() && !matches!(class_name(front).as_str(), "Progman" | "WorkerW") {
+        return false;
+    }
+    let mut up = false;
+    unsafe {
+        let _ = EnumWindows(Some(look), LPARAM(&mut up as *mut bool as isize));
+    }
+    !up
+}
+
 /// Where a window really is on screen (without the invisible resize border), or None if
 /// it is minimized, hidden or cloaked (e.g. on another virtual desktop).
 pub fn visible_bounds(hwnd: HWND) -> Option<RECT> {

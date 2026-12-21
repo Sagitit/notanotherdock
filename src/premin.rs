@@ -378,7 +378,9 @@ mod tests {
 }
 
 /// Win+D (show the desktop), Win+M (minimize all) and Win+Down (minimize) are about to minimize
-/// windows: Windows' own animation keeps out of it.
+/// windows: Windows' own animation keeps out of it, if the effect has a picture of the window in
+/// front to play. Win+D with the desktop showing brings the windows back: the effect can't play
+/// that (they're on the screen before anyone hears of it), so Windows animates it.
 unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_DOWN, VK_LWIN, VK_RWIN};
@@ -386,7 +388,13 @@ unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
             let vk = (*(lp.0 as *const KBDLLHOOKSTRUCT)).vkCode;
             let win = GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
             if win && (vk == b'D' as u32 || vk == b'M' as u32 || vk == VK_DOWN.0 as u32) {
-                crate::minanim::quiet_windows_animation();
+                let front = GetForegroundWindow();
+                let back = vk == b'D' as u32 && crate::apps::desktop_showing(front);
+                if !back && crate::snapshot::can_play(front) {
+                    crate::minanim::quiet_windows_animation();
+                } else {
+                    crate::minanim::let_windows_animate();
+                }
             }
         }
         CallNextHookEx(None, code, wp, lp)

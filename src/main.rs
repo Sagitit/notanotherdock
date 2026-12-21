@@ -200,6 +200,17 @@ pub fn premin_pressed(hwnd: HWND) {
     }
 }
 
+/// How soon after a window comes back from being minimized its picture is taken.
+const BACK_SNAP_MS: u32 = 250;
+thread_local! {
+    /// When a window last came back from being minimized.
+    static LAST_BACK: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn just_back() -> bool {
+    LAST_BACK.with(|b| b.get()).is_some_and(|t| t.elapsed().as_millis() < 600)
+}
+
 /// Takes a picture of the window in front soon (see TIMER_SNAP), instead of at the next round.
 pub fn snap_soon() {
     unsafe {
@@ -597,7 +608,8 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     // With the magic lamp on, keep the picture fresh: a minimize then starts
                     // straight away instead of waiting on a slow read of the screen.
                     if minanim::enabled() {
-                        SetTimer(hwnd, TIMER_SNAP, 2000, None);
+                        // (Just back from being minimized, it may not have finished drawing.)
+                        SetTimer(hwnd, TIMER_SNAP, if just_back() { 700 } else { 2000 }, None);
                     }
                 },
                 TIMER_OLED => unsafe {
@@ -1105,9 +1117,15 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
             }
             snapshot::minimized(hwnd);
         }
+        if event == EVENT_SYSTEM_MINIMIZEEND {
+            snapshot::restored(hwnd);
+            LAST_BACK.with(|b| b.set(Some(std::time::Instant::now())));
+            SetTimer(controller(), TIMER_SNAP, BACK_SNAP_MS, None);
+        }
         if event == EVENT_SYSTEM_FOREGROUND {
             // Once it has settled in front, save how it looks for minimized-window previews.
-            SetTimer(controller(), TIMER_SNAP, 700, None);
+            // One that has just come back may be minimized again at once (Win+D twice): sooner.
+            SetTimer(controller(), TIMER_SNAP, if just_back() { BACK_SNAP_MS } else { 700 }, None);
         }
         if event != EVENT_OBJECT_DESTROY && event != EVENT_SYSTEM_FOREGROUND {
             if hwnd.is_invalid() || GetAncestor(hwnd, GA_ROOT) != hwnd {
@@ -1313,7 +1331,7 @@ fn main() {
         let ranges = [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
-            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE),
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
             (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),

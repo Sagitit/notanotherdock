@@ -58,7 +58,14 @@ struct Cached {
     /// The capture as taken: neither shrunk to a thumbnail since nor read back from disk. Only
     /// such a picture may replace the sharp recovery image on disk.
     full: bool,
+    /// How long the window has been minimized since the picture was taken (a window that isn't
+    /// on the screen doesn't change what it showed), and since when it is now.
+    away: Duration,
+    left: Option<Instant>,
 }
+
+/// How long a window may have been on the screen since its picture, for the effect to play it.
+const ANIMATION_AGE: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 struct FrameCache {
@@ -68,7 +75,27 @@ struct FrameCache {
 impl FrameCache {
     fn animation(&self, key: isize, pid: u32) -> Option<Arc<Snap>> {
         let (frame, full) = self.get_full(key, pid)?;
-        (full && frame.taken.elapsed() < Duration::from_secs(3)).then_some(frame)
+        (full && frame.taken.elapsed() < ANIMATION_AGE).then_some(frame)
+    }
+
+    /// The picture for a minimize. Unlike `animation`, the time the window spent minimized
+    /// doesn't count: minimized and brought back a few times quickly (Win+D over and over), it's
+    /// never in front long enough for a new one.
+    fn minimizing(&self, key: isize, pid: u32) -> Option<Arc<Snap>> {
+        let c = self.frames.get(&key).filter(|c| c.pid == pid && c.full)?;
+        (c.shown_for() < ANIMATION_AGE).then(|| c.frame.clone())
+    }
+
+    fn left(&mut self, key: isize, pid: u32) {
+        if let Some(c) = self.frames.get_mut(&key).filter(|c| c.pid == pid) {
+            c.left.get_or_insert_with(Instant::now);
+        }
+    }
+
+    fn back(&mut self, key: isize, pid: u32) {
+        if let Some(c) = self.frames.get_mut(&key).filter(|c| c.pid == pid) {
+            c.away += c.left.take().map_or(Duration::ZERO, |t| t.elapsed());
+        }
     }
 
     fn get(&self, key: isize, pid: u32) -> Option<Arc<Snap>> {
@@ -113,7 +140,7 @@ impl FrameCache {
                 }
             }
         }
-        self.frames.insert(key, Cached { pid, frame: frame.clone(), full: capture });
+        self.frames.insert(key, Cached { pid, frame: frame.clone(), full: capture, away: Duration::ZERO, left: None });
         let mut bytes = self.pixel_bytes();
         if bytes > CACHE_PIXEL_BUDGET {
             let mut older: Vec<_> = self.frames.iter()
@@ -135,6 +162,11 @@ impl FrameCache {
 }
 
 impl Cached {
+    /// How long the window has been on the screen since the picture was taken.
+    fn shown_for(&self) -> Duration {
+        self.frame.taken.elapsed().saturating_sub(self.away + self.left.map_or(Duration::ZERO, |t| t.elapsed()))
+    }
+
     /// Down to a thumbnail (a small window's picture already is one, and stays full).
     fn shrink(&mut self) {
         if let Some(thumb) = resized(&self.frame, PREVIEW_EDGE) {
@@ -177,6 +209,37 @@ fn load_preview(hwnd: HWND, pid: u32) -> Option<Arc<Snap>> {
 pub fn animation_frame(hwnd: HWND) -> Option<Arc<Snap>> {
     SNAPS.with(|cache| cache.borrow().animation(hwnd.0 as isize, owner_pid(hwnd)))
         .filter(|frame| crate::premin::current(hwnd, frame.taken))
+}
+
+/// The picture to minimize `hwnd` with (see `FrameCache::minimizing`).
+pub fn minimize_frame(hwnd: HWND) -> Option<Arc<Snap>> {
+    SNAPS.with(|cache| cache.borrow().minimizing(hwnd.0 as isize, owner_pid(hwnd)))
+        .filter(|frame| crate::premin::current(hwnd, frame.taken))
+}
+
+/// Until when each window on the screen has a picture to minimize with. Read by the keyboard
+/// watcher (see `can_play`), which can't look in the cache: that's the main thread's.
+static PLAYABLE: Mutex<Vec<(isize, Instant)>> = Mutex::new(Vec::new());
+
+fn publish_playable() {
+    let now = Instant::now();
+    let list = SNAPS.with(|s| s.borrow().frames.iter()
+        .filter(|(_, c)| c.full && c.left.is_none())
+        .map(|(&h, c)| (h, now + ANIMATION_AGE.saturating_sub(c.shown_for())))
+        .collect());
+    if let Ok(mut p) = PLAYABLE.lock() { *p = list; }
+}
+
+/// Would the effect have a picture of `hwnd` if it minimized now? Any thread, never waits.
+pub fn can_play(hwnd: HWND) -> bool {
+    PLAYABLE.try_lock().is_ok_and(|p| p.iter().any(|&(h, until)| h == hwnd.0 as isize && Instant::now() < until))
+}
+
+/// `hwnd` has come back from being minimized.
+pub fn restored(hwnd: HWND) {
+    let pid = owner_pid(hwnd);
+    SNAPS.with(|s| s.borrow_mut().back(hwnd.0 as isize, pid));
+    publish_playable();
 }
 
 fn cached(hwnd: HWND, pid: u32) -> Option<Arc<Snap>> {
@@ -504,6 +567,8 @@ pub fn minimized(hwnd: HWND) {
         // Saving a copy shouldn't turn an immediate restore into an enlarged preview.
         save(hwnd, pid, s, full);
     }
+    SNAPS.with(|s| s.borrow_mut().left(hwnd.0 as isize, pid));
+    publish_playable();
 }
 
 /// A title-bar press can race a GPU app repainting for PrintWindow. Copy the
@@ -747,7 +812,12 @@ pub fn capture_before_minimize(hwnd: HWND, notify: HWND, msg: u32, wait: Duratio
 }
 
 fn keep(hwnd: HWND, pid: u32, snap: Arc<Snap>) {
-    SNAPS.with(|s| s.borrow_mut().insert(hwnd.0 as isize, pid, snap, true));
+    SNAPS.with(|s| {
+        let mut s = s.borrow_mut();
+        s.insert(hwnd.0 as isize, pid, snap, true);
+        if unsafe { IsIconic(hwnd) }.as_bool() { s.left(hwnd.0 as isize, pid); }
+    });
+    publish_playable();
 }
 
 unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
@@ -1014,6 +1084,29 @@ mod tests {
         cache.insert(2, 1, Arc::new(old), true);
         assert!(cache.animation(2, 1).is_none());
         assert!(cache.preview(2, 1).is_some());
+    }
+
+    #[test]
+    fn time_spent_minimized_does_not_age_the_minimize_picture() {
+        let mut cache = FrameCache::default();
+        let mut old = frame(800, 600, 0);
+        old.taken -= Duration::from_secs(10);
+        cache.insert(1, 1, Arc::new(old), true);
+        assert!(cache.minimizing(1, 1).is_none());
+        // Taken 10 seconds ago, but the window was minimized for 8 of them.
+        cache.frames.get_mut(&1).unwrap().away = Duration::from_secs(8);
+        assert!(cache.minimizing(1, 1).is_some() && cache.animation(1, 1).is_none());
+        cache.frames.get_mut(&1).unwrap().away = Duration::from_secs(6);
+        assert!(cache.minimizing(1, 1).is_none());
+        // Minimized 9 seconds ago and still away; then back.
+        let c = cache.frames.get_mut(&1).unwrap();
+        (c.away, c.left) = (Duration::ZERO, Instant::now().checked_sub(Duration::from_secs(9)));
+        assert!(cache.minimizing(1, 1).is_some());
+        cache.back(1, 1);
+        assert!(cache.minimizing(1, 1).is_some() && cache.frames[&1].left.is_none());
+        cache.demote(1, 1);
+        cache.frames.get_mut(&1).unwrap().full = false;
+        assert!(cache.minimizing(1, 1).is_none());
     }
 
     #[test]
