@@ -350,7 +350,7 @@ impl Default for StatusConfig {
         Self {
             status_area: true,
             clock_seconds: false,
-            stack_status_icons: false,
+            stack_status_icons: true,
             native_tray_menus: false,
             qs_brightness: true,
             qs_brightness_all: true,

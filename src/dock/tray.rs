@@ -391,7 +391,8 @@ impl Dock {
         });
         let c = self.gfx.compositor.clone();
         for t in &tray {
-            let size = if self.cfg.layout.dock_edge.side() { (23. * s).round() } else { crate::gfx::Gfx::tray_icon_px(t.image.as_deref(), s) };
+            // Taskbar size on every edge (a side dock's used to be 23 px, bigger than the rest).
+            let size = crate::gfx::Gfx::tray_icon_px(t.image.as_deref(), s);
             if !st.icons.contains_key(&t.key) {
                 let Some(piece) = new_tray_piece(&self.gfx, &c, &st.sprite, self.visuals.g.as_ref(), size, ((m.plate_h - size) / 2.0).round()) else { continue };
                 st.icons.insert(t.key.clone(), piece);

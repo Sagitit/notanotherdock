@@ -754,7 +754,7 @@ SETTINGS
   native_tray_menus  Keep apps' original tray commands and submenus instead of glass menus
                      (default false).
   clock_seconds      true/false (default false): show seconds in the clock.
-  stack_status_icons true/false (default false): on a side dock, stack the network, sound and
+  stack_status_icons true/false (default true): on a side dock, stack the network, sound and
                      battery icons one above the other, bigger, instead of in one row.
   now_playing        true/false (default true): what's playing in any music or video app
                      (Spotify, a browser, Apple Music…) on its own glass left of the apps.

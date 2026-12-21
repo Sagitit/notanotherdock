@@ -1501,6 +1501,18 @@ pub fn battery_colour(pct: u8, plugged: bool, ink: bool) -> D2D1_COLOR_F {
     rgb(if ink { light_glass } else { dark_glass })
 }
 
+/// Crisp small text for the status area: grid-fitted (GDI-classic) greyscale, so a stem lands
+/// on whole pixels as solid white instead of two half-grey ones. The clock and the icons are
+/// small enough that natural (unhinted) rendering looked soft on screen.
+unsafe fn crisp_text(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory) {
+    unsafe {
+        ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        if let Ok(p) = dwrite.CreateCustomRenderingParams(1.8, 1.0, 0.0, DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_GDI_CLASSIC) {
+            ctx.SetTextRenderingParams(&p);
+        }
+    }
+}
+
 /// A side dock's clock "12:53:53 PM" as ("12:53:53", "PM"): the marker after the last space,
 /// when it has no digits (AM/PM in any language). None for a 24-hour clock.
 pub fn side_clock_split(time: &str) -> Option<(&str, &str)> {
@@ -1576,6 +1588,7 @@ impl Gfx {
             let mut off = POINT::default();
             let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
             ctx.SetDpi(96.0 * density, 96.0 * density);
+            crisp_text(&ctx, &self.engine.dwrite);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = (|| -> Result<()> {
                 let (ox, oy) = (off.x as f32 / density, off.y as f32 / density);
@@ -1646,13 +1659,14 @@ impl Gfx {
             let mut off = POINT::default();
             let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
             ctx.SetDpi(96.0*density, 96.0*density);
+            crisp_text(&ctx, &self.engine.dwrite);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = (|| -> Result<()> {
                 // Zones are in status-area units; this piece starts at `left`.
                 let (ox, oy) = (off.x as f32 / density - left, off.y as f32 / density);
                 let first = look.overflow as usize;
                 let v = if look.ink { 0.0 } else { 1.0 };
-                let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 0.96 }, None)?;
+                let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 1.0 }, None)?;
                 let centred = |family: PCWSTR, size: f32| -> Result<IDWriteTextFormat> {
                     let f = self.engine.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
                     f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
@@ -1692,11 +1706,11 @@ impl Gfx {
                             // colour, then the empty frame (with the plug's bolt) over it in
                             // white, so only the charge inside is coloured.
                             let fill = ctx.CreateSolidColorBrush(&battery_colour(pct, plugged, look.ink), None)?;
-                            ctx.DrawText(&wide, &glyphs, &rect, &fill, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            ctx.DrawText(&wide, &glyphs, &rect, &fill, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_GDI_CLASSIC);
                             let frame: Vec<u16> = (if plugged { "\u{EBAB}" } else { "\u{EBA0}" }).encode_utf16().collect();
-                            ctx.DrawText(&frame, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            ctx.DrawText(&frame, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_GDI_CLASSIC);
                         }
-                        None => ctx.DrawText(&wide, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL),
+                        None => ctx.DrawText(&wide, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_GDI_CLASSIC),
                     }
                 }
                 let cz = zones[first + look.tray.len() + 1];
@@ -1722,7 +1736,7 @@ impl Gfx {
                     let text = centred(w!("Segoe UI Variable Text"), size)?;
                     let wide: Vec<u16> = t.encode_utf16().collect();
                     let rect = D2D_RECT_F { left: cx - width * 0.5, right: cx + width * 0.5, top: y - 8.5 * s, bottom: y + 8.5 * s };
-                    ctx.DrawText(&wide, &text, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.DrawText(&wide, &text, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_GDI_CLASSIC);
                 }
                 if look.dot {
                     // Reserve space below the date instead of shrinking the time.
