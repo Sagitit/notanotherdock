@@ -977,5 +977,19 @@ impl Dock {
             }
         }
         crate::tray::set_spots(spots);
+        // On a side, this dock is the taskbar apps should open their flyouts beside.
+        let bar = match self.cfg.layout.dock_edge {
+            config::Edge::Bottom => None,
+            edge => {
+                let thick = (m.plate_h + self.margin_px() + 4. * m.s).ceil() as i32;
+                let mon = self.monitor;
+                Some(if edge == config::Edge::Left {
+                    (windows::Win32::UI::Shell::ABE_LEFT, RECT { right: mon.left + thick, ..mon })
+                } else {
+                    (windows::Win32::UI::Shell::ABE_RIGHT, RECT { left: mon.right - thick, ..mon })
+                })
+            }
+        };
+        crate::tray::set_side_bar(bar);
     }
 }
