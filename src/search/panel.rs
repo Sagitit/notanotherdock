@@ -112,6 +112,8 @@ struct SearchVisuals {
     round: crate::gfx::Rounded,
     cut: InsetClip,
     lower: SpriteVisual,
+    /// The line under the floating field. It stays put while the rows slide.
+    divider: SpriteVisual,
     lower_brush: CompositionSurfaceBrush,
     outgoing: SpriteVisual,
     spare: CompositionDrawingSurface,
@@ -561,6 +563,9 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         track.Children().ok()?.InsertAtTop(&thumb).ok()?;
         results.Children().ok()?.InsertAtTop(&track).ok()?;
         panel.Children().ok()?.InsertAtTop(&results).ok()?;
+        let divider = c.CreateSpriteVisual().ok()?;
+        divider.SetIsVisible(false).ok()?;
+        panel.Children().ok()?.InsertAtTop(&divider).ok()?;
         let lower_brush = c.CreateSurfaceBrushWithSurface(&surface).ok()?;
         let _ = lower_brush.SetStretch(CompositionStretch::None);
         let _ = lower_brush.SetHorizontalAlignmentRatio(0.0);
@@ -579,6 +584,7 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
             let _ = ex.SetReferenceParameter(&HSTRING::from("s"), &sprite);
             let _ = lower.StartAnimation(&HSTRING::from("Opacity"), &ex);
             let _ = caret.StartAnimation(&HSTRING::from("Opacity"), &ex);
+            let _ = divider.StartAnimation(&HSTRING::from("Opacity"), &ex);
         }
         panel.Children().ok()?.InsertAtTop(&lower).ok()?;
         panel.Children().ok()?.InsertAtTop(&caret).ok()?;
@@ -614,6 +620,7 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
                 round,
                 cut,
                 lower,
+                divider,
                 lower_brush,
                 outgoing,
                 spare,
@@ -1059,17 +1066,23 @@ impl DockSearch {
         } else {
             let i = self.list.selected.saturating_sub(self.list.first) as f32;
             let y = if floating { field + ROW * i + 2. * PAD } else { -field - self.lift() - ROW * (i + 1.) };
-            // The highlight rides with its row while the rows slide.
-            let c = &self.gfx.compositor;
-            let follow = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3({}, {} + c.Offset.Y, 0)", 6. * s, y * s)))?;
-            follow.SetReferenceParameter(&HSTRING::from("c"), &self.visuals.content)?;
-            self.visuals.selection.StartAnimation(&HSTRING::from("Offset"), &follow)?;
+            // It stays inside the glass; only the rows slide.
+            self.visuals.selection.SetOffset(crate::gfx::v3(6. * s, y * s, 0.))?;
             self.visuals.selection.SetOpacity(1.)?;
         }
         Ok(())
     }
     fn paint(&self) -> Result<()> {
         self.highlight()?;
+        let line = self.cfg.search.floating && self.rows() > 0;
+        self.visuals.divider.SetIsVisible(line)?;
+        if line {
+            let ink = if crate::settings::theme().0 { 255 } else { 0 };
+            let color = Color { A: 26, R: ink, G: ink, B: ink };
+            self.visuals.divider.SetBrush(&self.gfx.compositor.CreateColorBrushWithColor(color)?)?;
+            self.visuals.divider.SetSize(v2((self.width - 36.) * self.s, self.s.round().max(1.)))?;
+            self.visuals.divider.SetOffset(crate::gfx::v3(18. * self.s, self.bar_h * self.s, 0.))?;
+        }
         let s = self.s;
         let w = self.width;
         let field = self.bar_h;
@@ -1155,9 +1168,6 @@ impl DockSearch {
                     self.draw_row(&ctx, &formats, i, self.row_top(i as f32 - self.list.first as f32), ink)?;
                 }
                 if self.rows() > 0 {
-                    if floating {
-                        ctx.FillRectangle(&rect(18., field, w - 18., 1.), &brush(0.1)?);
-                    }
                     if self.list.hits.is_empty() {
                         let status = if self.catalog.loading || self.catalog.pending || self.sync.pending {
                             "Searching…"
