@@ -479,59 +479,25 @@ pub fn set_side_bar(bar: Option<(u32, RECT)>) {
     }
 }
 
-/// After a click on a tray icon on a side dock: for a moment, any window of that app that
-/// appears over the dock (OneDrive's flyout, a menu) is slid out beside it. Some apps place
-/// their flyout from the click point as if the taskbar were at the bottom, whatever they are
-/// told about where it is.
-fn keep_clear_of_side_bar(owner: HWND) {
-    let Some((edge, bar)) = SIDE_BAR.with(|s| s.get()) else { return };
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(owner, Some(&mut pid)) };
-    if pid == 0 || pid == std::process::id() {
-        return;
-    }
-    // What the app already shows is left where it is.
-    let before: Vec<isize> = app_windows(pid).into_iter().map(|(h, _)| h).collect();
-    std::thread::spawn(move || {
-        let left = edge == windows::Win32::UI::Shell::ABE_LEFT;
-        let gap = 8;
-        let start = std::time::Instant::now();
-        // Flyouts slide in and may place themselves again as they settle: keep watching.
-        while start.elapsed() < std::time::Duration::from_millis(1500) {
-            for (h, r) in app_windows(pid) {
-                if before.contains(&h) || r.right <= bar.left || r.left >= bar.right || r.bottom <= bar.top || r.top >= bar.bottom {
-                    continue;
-                }
-                let x = if left { bar.right + gap } else { bar.left - gap - (r.right - r.left) };
-                trace(|| format!("flyout {h:x} of pid {pid} at {},{},{},{} over the side dock: moved to x={x}", r.left, r.top, r.right, r.bottom));
-                unsafe {
-                    let _ = SetWindowPos(HWND(h as *mut _), None, x, r.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(30));
+/// Where to tell an app its icon was clicked, on a side dock. Apps such as OneDrive open their
+/// flyout centred above that point (as if the taskbar were at the bottom), whatever they are
+/// told about the taskbar's edge, so a point on the dock opens it over the dock. The point is
+/// moved out beside the dock by half a typical flyout's width (OneDrive's is 360 px at 100%),
+/// so the flyout opens next to the dock. (Moving the flyout after it opened made OneDrive's
+/// stop opening.)
+fn side_anchor(at: POINT) -> POINT {
+    let Some((edge, bar)) = SIDE_BAR.with(|s| s.get()) else { return at };
+    let scale = unsafe {
+        let mon = windows::Win32::Graphics::Gdi::MonitorFromRect(&bar, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST);
+        let (mut dx, mut dy) = (96u32, 96u32);
+        if windows::Win32::UI::HiDpi::GetDpiForMonitor(mon, windows::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_err() || dx == 0 {
+            dx = 96;
         }
-    });
-}
-
-/// The visible top-level windows of process `pid`, with their rects.
-fn app_windows(pid: u32) -> Vec<(isize, RECT)> {
-    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
-        let (pid, out) = unsafe { &mut *(l.0 as *mut (u32, Vec<(isize, RECT)>)) };
-        let mut p = 0u32;
-        unsafe {
-            GetWindowThreadProcessId(h, Some(&mut p));
-            let mut r = RECT::default();
-            if p == *pid && IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() && r.right > r.left {
-                out.push((h.0 as isize, r));
-            }
-        }
-        TRUE
-    }
-    let mut found: (u32, Vec<(isize, RECT)>) = (pid, Vec::new());
-    unsafe {
-        let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize));
-    }
-    found.1
+        dx as f32 / 96.0
+    };
+    let half = (188.0 * scale).round() as i32;
+    let x = if edge == windows::Win32::UI::Shell::ABE_LEFT { bar.right + half } else { bar.left - half };
+    POINT { x, y: at.y.clamp(bar.top, bar.bottom) }
 }
 
 /// SHAppBarMessage(ABM_GETTASKBARPOS) from an app, while a side dock stands in for the
@@ -619,6 +585,8 @@ pub fn open_from_tray(exe: &str, at: POINT) -> bool {
 /// Sends an icon's app the messages the taskbar sends when its icon is clicked.
 /// `at` is the icon's centre on screen (where the app opens its menu or window).
 pub fn click(key: &str, kind: Click, at: POINT) {
+    // On a side dock, a point beside it, where the app's flyout won't cover it.
+    let at = if matches!(kind, Click::Left | Click::Open) { side_anchor(at) } else { at };
     let Some((owner, uid, callback, version, app_managed)) = ICONS.with(|i| i.borrow().iter().find(|t| t.key == key)
         .map(|t| (t.owner, t.uid, t.callback, t.version, crate::apps::requires_tray_activation(&t.exe)))) else {
         return;
@@ -656,9 +624,6 @@ pub fn click(key: &str, kind: Click, at: POINT) {
             };
             let _ = SendNotifyMessageW(owner, callback, w, l);
         };
-        if kind != Click::Hover {
-            keep_clear_of_side_bar(owner);
-        }
         if app_managed && matches!(kind, Click::Left | Click::Open) {
             let exe = crate::apps::window_exe(owner);
             if crate::apps::restore_minimized(&exe) {
