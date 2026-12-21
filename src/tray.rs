@@ -479,27 +479,6 @@ pub fn set_side_bar(bar: Option<(u32, RECT)>) {
     }
 }
 
-/// Where to tell an app its icon was clicked, on a side dock. Apps such as OneDrive open their
-/// flyout centred above that point (as if the taskbar were at the bottom), whatever they are
-/// told about the taskbar's edge, so a point on the dock opens it over the dock. The point is
-/// moved out beside the dock by half a typical flyout's width (OneDrive's is 360 px at 100%),
-/// so the flyout opens next to the dock. (Moving the flyout after it opened made OneDrive's
-/// stop opening.)
-fn side_anchor(at: POINT) -> POINT {
-    let Some((edge, bar)) = SIDE_BAR.with(|s| s.get()) else { return at };
-    let scale = unsafe {
-        let mon = windows::Win32::Graphics::Gdi::MonitorFromRect(&bar, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST);
-        let (mut dx, mut dy) = (96u32, 96u32);
-        if windows::Win32::UI::HiDpi::GetDpiForMonitor(mon, windows::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_err() || dx == 0 {
-            dx = 96;
-        }
-        dx as f32 / 96.0
-    };
-    let half = (188.0 * scale).round() as i32;
-    let x = if edge == windows::Win32::UI::Shell::ABE_LEFT { bar.right + half } else { bar.left - half };
-    POINT { x, y: at.y.clamp(bar.top, bar.bottom) }
-}
-
 /// SHAppBarMessage(ABM_GETTASKBARPOS) from an app, while a side dock stands in for the
 /// taskbar: the answer goes back in the shared memory the app's shell32 handed over (an
 /// APPBARDATA3264: uEdge at 12, rc at 16), as Explorer writes it.
@@ -585,8 +564,6 @@ pub fn open_from_tray(exe: &str, at: POINT) -> bool {
 /// Sends an icon's app the messages the taskbar sends when its icon is clicked.
 /// `at` is the icon's centre on screen (where the app opens its menu or window).
 pub fn click(key: &str, kind: Click, at: POINT) {
-    // On a side dock, a point beside it, where the app's flyout won't cover it.
-    let at = if matches!(kind, Click::Left | Click::Open) { side_anchor(at) } else { at };
     let Some((owner, uid, callback, version, app_managed)) = ICONS.with(|i| i.borrow().iter().find(|t| t.key == key)
         .map(|t| (t.owner, t.uid, t.callback, t.version, crate::apps::requires_tray_activation(&t.exe)))) else {
         return;
