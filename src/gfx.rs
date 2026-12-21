@@ -1501,6 +1501,13 @@ pub fn battery_colour(pct: u8, plugged: bool, ink: bool) -> D2D1_COLOR_F {
     rgb(if ink { light_glass } else { dark_glass })
 }
 
+/// A side dock's clock "12:53:53 PM" as ("12:53:53", "PM"): the marker after the last space,
+/// when it has no digits (AM/PM in any language). None for a 24-hour clock.
+pub fn side_clock_split(time: &str) -> Option<(&str, &str)> {
+    let (main, mark) = time.trim().rsplit_once(' ')?;
+    (!mark.is_empty() && !mark.chars().any(|c| c.is_ascii_digit()) && main.chars().any(|c| c.is_ascii_digit())).then_some((main.trim_end(), mark))
+}
+
 /// Length of one stacked network/sound/battery row on a side dock, in DIPs.
 const SIDE_STACK_ROW: f32 = 28.0;
 
@@ -1530,8 +1537,10 @@ impl Gfx {
             let sys_w = if look.stack { SIDE_STACK_ROW * s * look.glyphs.len().max(1) as f32 + 12. * s } else { 42. * s };
             zones.push([x, x + sys_w]);
             x += sys_w;
-            zones.push([x, x + 50. * s]);
-            return ((x + 56. * s).ceil(), zones);
+            // With an AM/PM marker the clock takes three lines (see `side_clock_lines`).
+            let clock = if side_clock_split(look.time).is_some() { 62. } else { 50. } * s;
+            zones.push([x, x + clock]);
+            return ((x + clock + 6. * s).ceil(), zones);
         }
         // Network, sound and battery sit close together as one group (~15-wide glyphs in 22-wide
         // slots), with roomy padding so the group stands apart from the tray icons and the clock.
@@ -1658,7 +1667,8 @@ impl Gfx {
                 // (glyphs a few pixels smaller than their slots) rather than filling the row.
                 let stacked = side && look.stack;
                 let step = if stacked { SIDE_STACK_ROW * s } else if side { ((h - 12. * s) / count).min(24. * s) } else { SYS_SLOT * s };
-                let glyph_size = if stacked { 19. * s } else if side { (step - 4.5 * s).min(17. * s).max(s) } else { 15. * s };
+                // Windows' taskbar draws these at 16 px (at 100%).
+                let glyph_size = if stacked { 18. * s } else if side { (step - 4.5 * s).min(17. * s).max(s) } else { 16. * s };
                 let glyphs = centred(w!("Segoe Fluent Icons"), glyph_size)?;
                 let mid = oy + h * 0.5;
                 let sys_center = ox + (sz[0] + sz[1]) * 0.5;
@@ -1692,14 +1702,22 @@ impl Gfx {
                 let cz = zones[first + look.tray.len() + 1];
                 let cx = ox + (cz[0] + cz[1]) * 0.5;
                 ctx.SetTransform(&upright(look.edge, cx, mid, 1.));
-                for (k, t) in [look.time, look.date].iter().enumerate() {
+                // Across a side rail "12:53:53 PM" would have to shrink to fit: the time keeps
+                // its size and the AM/PM marker gets a small line of its own under it.
+                let split = side.then(|| side_clock_split(look.time)).flatten();
+                let lines: Vec<(&str, f32, f32)> = match (side, split) {
+                    (true, Some((time, mark))) => vec![(time, 15., -17.), (mark, 10.5, -3.), (look.date, 11.5, 10.)],
+                    (true, None) => vec![(look.time, 15., -12.), (look.date, 11.5, 5.)],
+                    _ => vec![(look.time, 12.5, -8.5), (look.date, 12.5, 8.5)],
+                };
+                for (t, font, dy) in lines {
                     let (size, width, y) = if side {
-                        let font = if k == 0 { 14. } else { 11.5 } * s;
+                        let font = font * s;
                         let room = (h - 4. * s).max(s);
                         let measured = self.text_size(t, w!("Segoe UI Variable Text"), font).map_or(room, |m| m.0);
-                        (font * (room / measured.max(1.)).min(1.), h, mid + (k as f32 * 17. - 12.) * s)
+                        (font * (room / measured.max(1.)).min(1.), h, mid + dy * s)
                     } else {
-                        (12.5 * s, cz[1] - cz[0], mid + (k as f32 - 0.5) * 17. * s)
+                        (font * s, cz[1] - cz[0], mid + dy * s)
                     };
                     let text = centred(w!("Segoe UI Variable Text"), size)?;
                     let wide: Vec<u16> = t.encode_utf16().collect();
@@ -1709,7 +1727,7 @@ impl Gfx {
                 if look.dot {
                     // Reserve space below the date instead of shrinking the time.
                     let (x, y) = if side {
-                        (cx, mid + 18. * s)
+                        (cx, mid + if split.is_some() { 24. } else { 18. } * s)
                     } else {
                         let tw = self.text_size(look.time, w!("Segoe UI Variable Text"), 12.5 * s).map_or(40. * s, |m| m.0);
                         (cx + tw * 0.5 + 7. * s, mid - 8.5 * s)

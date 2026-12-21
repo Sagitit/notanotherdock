@@ -353,14 +353,13 @@ impl Dock {
         };
         let look_dot = look.dot;
         // The clock and tray grow and shrink with the dock (sized for the default 52 px icons).
-        let s = widget_scale(&self.cfg,&m);
-        // A crowded side rail is shrunk by the compositor. Tray icons (bitmaps) are drawn at
-        // the size they are shown at; the text and glyphs at exactly twice that, so the
-        // compositor's shrink is a clean 2:1 that smooths their edges (1:1 looked pixelated,
-        // an uneven ratio looked blurry).
+        // Never smaller than Windows' own taskbar draws them, even on a small dock.
+        let s = widget_scale(&self.cfg,&m).max(m.s);
+        // A crowded side rail is shrunk by the compositor: draw at the size it is shown at, so
+        // it is shown pixel for pixel (drawing bigger and letting it shrink looks soft).
         let side = self.cfg.layout.dock_edge.side();
         let density = if side { self.rail_scale.clamp(0.05, 1.) } else { 1. };
-        let text_density = if side { 2. * density } else { 1. };
+        let text_density = density;
         let Ok((w, zones)) = self.gfx.draw_status(&st.surface, &look, m.plate_h, s, text_density) else { return };
         let (sw, sh) = crate::gfx::status_surface_size(w, m.plate_h, text_density);
         let _ = st.sprite.SetSize(v2(sw, sh));
