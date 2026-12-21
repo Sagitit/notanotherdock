@@ -149,6 +149,8 @@ pub fn refresh_soon() {
 /// Posted to the controller by the minimize-button watcher (from its own thread): the minimize
 /// button of the window in WPARAM is held down, and no cover is waiting over it.
 pub const WM_APP_PREMIN_PRESSED: u32 = WM_APP + 23;
+/// Posted to the controller when the mouse is let go after a press on the desktop's icons.
+pub const WM_APP_DESKTOP_RELEASED: u32 = WM_APP + 118;
 /// Sent to the controller window: a click on Not Another Dock's own tray icon.
 const WM_APP_OWN_TRAY: u32 = WM_APP + 24;
 /// Posted to the controller window: open the dock's menu for a click on that icon.
@@ -183,6 +185,13 @@ static TASKBAR_LENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 static OWN_TRAY_TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The minimize button of `hwnd` was just pressed (see `WM_APP_PREMIN_PRESSED`).
+/// The mouse was let go after pressing on the desktop's icons (any thread; see `premin`).
+pub fn desktop_released() {
+    unsafe {
+        let _ = PostMessageW(controller(), WM_APP_DESKTOP_RELEASED, WPARAM(0), LPARAM(0));
+    }
+}
+
 pub fn premin_pressed(hwnd: HWND) {
     unsafe {
         let _ = PostMessageW(controller(), WM_APP_PREMIN_PRESSED, WPARAM(hwnd.0 as usize), LPARAM(0));
@@ -736,6 +745,11 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     }
                 }
             }
+            LRESULT(0)
+        }
+        WM_APP_DESKTOP_RELEASED => {
+            // An icon may have been dropped behind a side dock: move it out right away.
+            for_each_dock(|d| d.make_room_soon());
             LRESULT(0)
         }
         WM_APP_PREMIN_PRESSED => {

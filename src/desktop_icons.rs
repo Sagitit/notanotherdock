@@ -5,23 +5,33 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
 
-/// One look at Explorer at a time: the dock asks again every few seconds.
+/// One look at Explorer at a time. A request while one runs (an icon dropped during a routine
+/// check) is kept and runs right after it.
 static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static AGAIN: std::sync::Mutex<Option<RECT>> = std::sync::Mutex::new(None);
 
 pub fn make_room(rail: RECT) {
     use std::sync::atomic::Ordering;
-    if BUSY.swap(true, Ordering::AcqRel) { return; }
+    if BUSY.swap(true, Ordering::AcqRel) {
+        if let Ok(mut again) = AGAIN.lock() { *again = Some(rail); }
+        return;
+    }
     // Explorer is out of process. Never wait on it from the dock UI.
     std::thread::spawn(move || unsafe {
-        struct Done;
-        impl Drop for Done { fn drop(&mut self) { BUSY.store(false, Ordering::Release); } }
-        let _done = Done;
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
-            if let Err(e) = arrange(rail, true) {
-                crate::health::log(&format!("desktop icons: couldn't make room for the dock: {e}"));
+            let mut rail = rail;
+            loop {
+                if let Err(e) = arrange(rail, true) {
+                    crate::health::log(&format!("desktop icons: couldn't make room for the dock: {e}"));
+                }
+                match AGAIN.lock().ok().and_then(|mut a| a.take()) {
+                    Some(next) => rail = next,
+                    None => break,
+                }
             }
             CoUninitialize();
         }
+        BUSY.store(false, Ordering::Release);
     });
 }
 

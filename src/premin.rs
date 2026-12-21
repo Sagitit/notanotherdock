@@ -74,6 +74,21 @@ static ASK: Mutex<Option<Sender<(Instant, POINT)>>> = Mutex::new(None);
 /// Let go before the press had been looked at (a busy computer): where, and when.
 static EARLY_UP: Mutex<Option<(POINT, Instant)>> = Mutex::new(None);
 
+/// A left press landed on the desktop's icons (an icon may be being dragged): when the button is
+/// let go, the docks check at once that nothing was dropped behind a side dock.
+static DESKTOP_PRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The desktop's icon view: Explorer's list view inside the desktop's shell view.
+unsafe fn is_desktop_icons(hwnd: HWND) -> bool {
+    unsafe {
+        let parent = GetParent(hwnd).unwrap_or_default();
+        let root = GetAncestor(hwnd, GA_ROOT);
+        crate::apps::class_name(hwnd) == "SysListView32"
+            && crate::apps::class_name(parent) == "SHELLDLL_DefView"
+            && matches!(crate::apps::class_name(root).as_str(), "Progman" | "WorkerW")
+    }
+}
+
 /// How far the mouse may move between press and release, in pixels, for it to still count as
 /// a click on the button (a caption button is about this wide).
 const SLOP: i32 = 24;
@@ -92,6 +107,10 @@ pub fn start() {
     std::thread::spawn(move || {
         while let Ok((pressed, pt)) = rx.recv() {
             unsafe {
+                if is_desktop_icons(WindowFromPoint(pt)) {
+                    DESKTOP_PRESS.store(true, Ordering::Release);
+                    continue;
+                }
                 let t0 = Instant::now();
                 let hit = hit_test(pt);
                 if t0.elapsed().as_millis() > 30 {
@@ -384,6 +403,9 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
                         }
                     }
                 } else {
+                    if DESKTOP_PRESS.swap(false, Ordering::AcqRel) {
+                        crate::desktop_released();
+                    }
                     let down = DOWN.try_lock().ok().and_then(|mut d| d.take());
                     match down {
                         Some((h, at, when)) => {

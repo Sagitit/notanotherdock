@@ -1409,7 +1409,17 @@ impl Dock {
             .then(|| self.glass_rect());
         if rail == self.desktop_rail { return; }
         self.desktop_rail = rail;
+        // Hears icons being dropped on the desktop (the minimize button watcher's mouse hook).
+        if rail.is_some() { crate::premin::start(); }
         unsafe { SetTimer(self.hwnd, TIMER_DESKTOP_ICONS, 750, None); }
+    }
+
+    /// Right after an icon may have been dropped on the desktop (Explorer needs a moment to put
+    /// it down first).
+    pub fn make_room_soon(&self) {
+        if self.desktop_rail.is_some() {
+            unsafe { SetTimer(self.hwnd, TIMER_DESKTOP_ICONS, 120, None); }
+        }
     }
 
     /// Keeps desktop icons out from behind a side dock: when it moves, and every few seconds
