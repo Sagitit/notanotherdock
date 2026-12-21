@@ -667,19 +667,34 @@ pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> boo
     ok
 }
 
-/// The window's spot with room for its shadow, kept on its display.
+/// The window's spot with room for its shadow, kept on the displays it touches. A window
+/// spread over two displays needs both halves covered, or the half on the other display shows
+/// up before the effect plays.
 fn cover_area(win: RECT) -> RECT {
-    let m = shadow_reach(win);
+    let screens: Vec<RECT> = crate::dock::list_displays().iter().map(|d| d.rect).collect();
+    clip_to_screens(win, shadow_reach(win), &screens)
+}
+
+fn clip_to_screens(win: RECT, m: i32, screens: &[RECT]) -> RECT {
     let r = RECT { left: win.left - m, top: win.top - m, right: win.right + m, bottom: win.bottom + m };
-    unsafe {
-        let mon = MonitorFromRect(&win, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
-            return r;
-        }
-        let d = mi.rcMonitor;
-        RECT { left: r.left.max(d.left), top: r.top.max(d.top), right: r.right.min(d.right), bottom: r.bottom.min(d.bottom) }
-    }
+    let touched = screens.iter().filter(|d| d.left < win.right && d.right > win.left && d.top < win.bottom && d.bottom > win.top);
+    let Some(d) = touched.copied().reduce(|a, b| RECT {
+        left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom),
+    }) else { return r };
+    RECT { left: r.left.max(d.left), top: r.top.max(d.top), right: r.right.min(d.right), bottom: r.bottom.min(d.bottom) }
+}
+
+#[test]
+fn restore_cover_spans_every_display_the_window_touches() {
+    let left = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+    let right = RECT { left: 1920, top: 0, right: 3000, bottom: 1920 };
+    let screens = [left, right];
+    let alone = RECT { left: 100, top: 100, right: 900, bottom: 700 };
+    assert_eq!(clip_to_screens(alone, 20, &screens), RECT { left: 80, top: 80, right: 920, bottom: 720 });
+    let edge = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+    assert_eq!(clip_to_screens(edge, 20, &screens), RECT { left: 0, top: 0, right: 820, bottom: 620 });
+    let split = RECT { left: 1500, top: 100, right: 2500, bottom: 900 };
+    assert_eq!(clip_to_screens(split, 20, &screens), RECT { left: 1480, top: 80, right: 2520, bottom: 920 });
 }
 
 /// A restore's window is hidden under the backdrop: a picture of the screen taken now would be
