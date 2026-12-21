@@ -1059,7 +1059,11 @@ impl DockSearch {
         } else {
             let i = self.list.selected.saturating_sub(self.list.first) as f32;
             let y = if floating { field + ROW * i + 2. * PAD } else { -field - self.lift() - ROW * (i + 1.) };
-            self.visuals.selection.SetOffset(crate::gfx::v3(6. * s, y * s, 0.))?;
+            // The highlight rides with its row while the rows slide.
+            let c = &self.gfx.compositor;
+            let follow = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3({}, {} + c.Offset.Y, 0)", 6. * s, y * s)))?;
+            follow.SetReferenceParameter(&HSTRING::from("c"), &self.visuals.content)?;
+            self.visuals.selection.StartAnimation(&HSTRING::from("Offset"), &follow)?;
             self.visuals.selection.SetOpacity(1.)?;
         }
         Ok(())
@@ -1425,7 +1429,7 @@ impl DockSearch {
     /// Slides the rows from where `old` left them. The rows around the visible
     /// ones are drawn too, so whatever slides into view is a real row.
     fn scroll_animation(&mut self, old: usize) -> Result<()> {
-        const MS: u32 = 125;
+        const MS: u32 = 150;
         let (x1, y1, x2, y2) = (0.2, 0.75, 0.25, 1.);
         let direction = if self.cfg.search.floating { 1. } else { -1. };
         let shift = (self.list.first as f32 - old as f32) * direction * ROW * self.s;
