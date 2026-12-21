@@ -1425,7 +1425,10 @@ impl Dock {
     /// Keeps desktop icons out from behind a side dock: when it moves, and every few seconds
     /// after (a file saved to the desktop, an icon dragged under the dock).
     pub fn make_room_on_desktop(&self) {
-        let Some(rail) = self.desktop_rail else { return };
+        let Some(rail) = self.desktop_rail else {
+            crate::desktop_icons::forget(self.hmon);
+            return;
+        };
         if !self.previewing_layout && self.visuals.live.is_none() {
             crate::desktop_icons::make_room(rail);
         }

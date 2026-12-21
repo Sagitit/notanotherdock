@@ -31,6 +31,9 @@ pub fn make_room(rail: RECT) {
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
             let mut rail = rail;
             loop {
+                if let Err(e) = fence(Some(rail)) {
+                    crate::health::log(&format!("desktop icons: couldn't fence off the dock: {e}"));
+                }
                 if let Err(e) = arrange(rail, true) {
                     crate::health::log(&format!("desktop icons: couldn't make room for the dock: {e}"));
                 }
@@ -90,6 +93,133 @@ fn layout(rail: RECT, work: RECT, step: POINT, size: i32, positions: &[POINT]) -
 
 /// The side dock's whole column, top to bottom of the screen: its widgets and status sit above
 /// and below the icons, and the dock grows as apps open.
+/// The docks' columns, one per display, that desktop icons are kept out of.
+static RAILS: std::sync::Mutex<Vec<RECT>> = std::sync::Mutex::new(Vec::new());
+
+/// A dock on `monitor` no longer sits on a side (or reserves its space now): icons may use
+/// its old column again.
+pub fn forget(monitor: HMONITOR) {
+    let had = RAILS.lock().map(|mut r| {
+        let n = r.len();
+        r.retain(|x| unsafe { MonitorFromRect(x, MONITOR_DEFAULTTONEAREST) } != monitor);
+        n != r.len()
+    }).unwrap_or(false);
+    if !had { return; }
+    std::thread::spawn(|| unsafe {
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
+            let _ = fence(None);
+            CoUninitialize();
+        }
+    });
+}
+
+/// Hands Explorer's desktop its usual work areas back (the dock is closing).
+pub fn release() {
+    if let Ok(mut r) = RAILS.lock() { if r.is_empty() { return; } r.clear(); }
+    unsafe {
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
+            let _ = fence(None);
+            CoUninitialize();
+        }
+    }
+}
+
+/// Each display's work area, less any dock column on it.
+fn fenced(works: &[RECT], rails: &[RECT]) -> Vec<RECT> {
+    works.iter().map(|&w| {
+        let mut a = w;
+        for r in rails {
+            if r.top >= w.bottom || r.bottom <= w.top || r.right <= w.left || r.left >= w.right { continue; }
+            // A column against the left edge pushes the area's left side in, else its right.
+            if r.left - w.left <= w.right - r.right { a.left = a.left.max(r.right); } else { a.right = a.right.min(r.left); }
+        }
+        if a.right - a.left < 64 { w } else { a }
+    }).collect()
+}
+
+/// Sets the desktop list view's work areas so that Explorer itself keeps icons out of the
+/// docks' columns: they snap into the areas, and Align and Auto arrange stay out of the
+/// column. Explorer puts its own areas back when the screen or taskbar changes, so the dock's
+/// regular check sets them again. `None` gives the plain work areas back.
+fn fence(rail: Option<RECT>) -> Result<()> {
+    use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
+    use windows::Win32::System::Memory::*;
+    use windows::Win32::System::Threading::*;
+    use windows::Win32::UI::Controls::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let rails: Vec<RECT> = match RAILS.lock() {
+            Ok(mut all) => {
+                if let Some(rail) = rail {
+                    let on = MonitorFromRect(&rail, MONITOR_DEFAULTTONEAREST);
+                    all.retain(|r| MonitorFromRect(r, MONITOR_DEFAULTTONEAREST) != on);
+                    all.push(rail);
+                }
+                all.clone()
+            }
+            Err(_) => vec![],
+        };
+        let def_view = crate::apps::desktop_view()?.GetWindow()?;
+        let list = FindWindowExW(def_view, None, windows::core::w!("SysListView32"), None)?;
+        let mut origin = POINT::default();
+        ClientToScreen(list, &mut origin).ok()?;
+        unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if unsafe { GetMonitorInfoW(m, &mut mi) }.as_bool() {
+                unsafe { (*(out.0 as *mut Vec<RECT>)).push(mi.rcWork) };
+            }
+            TRUE
+        }
+        let mut works: Vec<RECT> = vec![];
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut works as *mut _ as isize));
+        let want: Vec<RECT> = fenced(&works, &rails).into_iter()
+            .map(|r| RECT { left: r.left - origin.x, top: r.top - origin.y, right: r.right - origin.x, bottom: r.bottom - origin.y })
+            .collect();
+        if want.is_empty() || want.len() > LV_MAX_WORKAREAS as usize { return Ok(()); }
+
+        // The list view lives in Explorer: its RECTs have to be in Explorer's memory.
+        let mut pid = 0;
+        GetWindowThreadProcessId(list, Some(&mut pid));
+        let process = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, false, pid)?;
+        struct Shared(HANDLE, *mut core::ffi::c_void);
+        impl Drop for Shared {
+            fn drop(&mut self) {
+                unsafe {
+                    if !self.1.is_null() { let _ = VirtualFreeEx(self.0, self.1, 0, MEM_RELEASE); }
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+        let bytes = std::mem::size_of::<RECT>() * LV_MAX_WORKAREAS as usize;
+        let mem = Shared(process, VirtualAllocEx(process, None, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if mem.1.is_null() { return Err(windows::core::Error::from_win32()); }
+        let send = |msg: u32, w: usize, l: isize| -> Option<usize> {
+            let mut out = 0usize;
+            let ok = SendMessageTimeoutW(list, msg, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000, Some(&mut out));
+            (ok.0 != 0).then_some(out)
+        };
+        // Leave it alone when it's already right: setting the areas lays icons out again.
+        let mut count = 0i32;
+        let have = WriteProcessMemory(process, mem.1, (&count as *const i32).cast(), 4, None).is_ok()
+            && send(LVM_GETNUMBEROFWORKAREAS, 0, mem.1 as isize).is_some()
+            && ReadProcessMemory(process, mem.1, (&mut count as *mut i32).cast(), 4, None).is_ok();
+        if have && count as usize == want.len() {
+            let mut now = vec![RECT::default(); want.len()];
+            if send(LVM_GETWORKAREAS, now.len(), mem.1 as isize).is_some()
+                && ReadProcessMemory(process, mem.1, now.as_mut_ptr().cast(), std::mem::size_of_val(now.as_slice()), None).is_ok()
+                && now == want
+            {
+                return Ok(());
+            }
+        }
+        WriteProcessMemory(process, mem.1, want.as_ptr().cast(), std::mem::size_of_val(want.as_slice()), None)?;
+        if send(LVM_SETWORKAREAS, want.len(), mem.1 as isize).is_none() {
+            return Err(windows::core::Error::from_win32());
+        }
+        Ok(())
+    }
+}
+
 fn column(rail: RECT, work: RECT) -> RECT {
     RECT { top: work.top, bottom: work.bottom, ..rail }
 }
@@ -128,6 +258,17 @@ fn arrange(rail: RECT, apply: bool) -> Result<()> {
         }
         Ok(())
     }
+}
+
+#[test]
+fn icons_are_fenced_out_of_a_docks_column_only() {
+    let r = |l, t, rr, b| RECT { left: l, top: t, right: rr, bottom: b };
+    let works = [r(0, 0, 1920, 1040), r(1920, 0, 3840, 1080)];
+    // A left dock on the first display, a right dock on the second.
+    let got = fenced(&works, &[r(0, 300, 90, 700), r(3760, 200, 3840, 800)]);
+    assert_eq!(got, vec![r(90, 0, 1920, 1040), r(1920, 0, 3760, 1080)]);
+    // No dock: the areas stay as they are.
+    assert_eq!(fenced(&works, &[]), works.to_vec());
 }
 
 #[test]
