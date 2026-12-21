@@ -406,6 +406,9 @@ impl Dock {
         let Some(st) = self.status.as_mut() else { return };
         if (w - st.width).abs() > 0.5 {
             st.width = w;
+            // During a rebuild the apps and widgets aren't in place yet.
+            // refresh_windows publishes one region once all three are ready.
+            if self.visuals.assembling { return; }
             // The resting layout too: the visible area is cut from it, and an old one would cut
             // the section off (no clock, a square end) until the next full refresh.
             self.fit_rail();
@@ -423,7 +426,7 @@ impl Dock {
     /// others make room for it where it would land (`tray_gap`) and it stays hidden; a new
     /// icon, or one let go, fades in where it belongs.
     fn place_tray_icons(&mut self) {
-        let dur = self.cfg.dock_ms();
+        let dur = if self.visuals.assembling { 0 } else { self.cfg.dock_ms() };
         let c = self.gfx.compositor.clone();
         let Some(st) = self.status.as_mut() else { return };
         let first = st.overflow as usize;
@@ -924,7 +927,7 @@ impl Dock {
     }
 
     /// Tells the tray where each icon is on screen (apps may ask, to place popups).
-    fn publish_tray_spots(&self) {
+    pub(super) fn publish_tray_spots(&self) {
         let Some(st) = self.status.as_ref() else { return };
         let m = self.metrics();
         let mut wr = RECT::default();

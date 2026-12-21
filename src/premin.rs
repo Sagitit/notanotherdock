@@ -15,7 +15,7 @@
 //! never hold them up: a left press is only passed on, and what's under it is asked (which
 //! button?) on yet another thread.
 
-use crate::minanim::{LAMP_HWND, STANDBY_TARGET, WM_APP_LAMP_PRESHOWN};
+use crate::minanim::{LAMP_HWND, WM_APP_LAMP_PRESHOWN};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Sender, channel};
@@ -24,10 +24,44 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+// A browser tab can change without changing the HWND or its geometry. The
+// press is the earliest acceptable frame for this minimize, including when
+// an older background capture completes after the press.
+#[derive(Default)]
+struct CaptionFrames {
+    press: Option<(isize, Instant)>,
+    cover: Option<(isize, Instant)>,
+}
+
+impl CaptionFrames {
+    fn current(&self, window: isize, taken: Instant) -> bool {
+        self.press.is_none_or(|(target, at)| target != window || taken >= at)
+    }
+
+    fn ready(&self) -> Option<isize> {
+        let (target, taken) = self.cover?;
+        (self.current(target, taken) && taken.elapsed().as_secs() < 3).then_some(target)
+    }
+}
+
+static FRAMES: Mutex<CaptionFrames> = Mutex::new(CaptionFrames { press: None, cover: None });
+
+pub fn publish_cover(cover: Option<(isize, Instant)>) {
+    if let Ok(mut frames) = FRAMES.lock() { frames.cover = cover; }
+}
+
+pub fn current(hwnd: HWND, taken: Instant) -> bool {
+    FRAMES.lock().is_ok_and(|frames| frames.current(hwnd.0 as isize, taken))
+}
+
+fn ready_target() -> Option<isize> {
+    FRAMES.try_lock().ok()?.ready()
+}
+
 /// The waiting window's minimize button is held down: which window, where, and since when.
 static DOWN: Mutex<Option<(isize, POINT, Instant)>> = Mutex::new(None);
 /// Where presses go to be looked at (off the watcher's thread).
-static ASK: Mutex<Option<Sender<(isize, POINT)>>> = Mutex::new(None);
+static ASK: Mutex<Option<Sender<(Instant, POINT)>>> = Mutex::new(None);
 /// Let go before the press had been looked at (a busy computer): where, and when.
 static EARLY_UP: Mutex<Option<(POINT, Instant)>> = Mutex::new(None);
 
@@ -40,14 +74,14 @@ pub fn start() {
     if ASK.lock().map(|a| a.is_some()).unwrap_or(true) {
         return;
     }
-    let (tx, rx) = channel::<(isize, POINT)>();
+    let (tx, rx) = channel::<(Instant, POINT)>();
     if let Ok(mut a) = ASK.lock() {
         *a = Some(tx);
     }
     // Asks what's under a press: a minimize button? Then a minimize is coming: Windows' own
     // animation keeps out of it, and the cover waiting over the window gets ready to show.
     std::thread::spawn(move || {
-        while let Ok((target, pt)) = rx.recv() {
+        while let Ok((pressed, pt)) = rx.recv() {
             unsafe {
                 let t0 = Instant::now();
                 let hit = hit_test(pt);
@@ -57,20 +91,20 @@ pub fn start() {
                 if hit != Some(HTMINBUTTON) {
                     continue;
                 }
-                crate::minanim::quiet_windows_animation();
                 let root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
-                // No cover waiting over this one (it wasn't the window in front): have one built
-                // now, before the button is let go.
-                if root.0 as isize != target && !root.is_invalid() {
-                    crate::premin_pressed(root);
+                if root.is_invalid() { continue; }
+                if let Ok(mut frames) = FRAMES.lock() {
+                    frames.press = Some((root.0 as isize, pressed));
                 }
+                crate::premin_pressed(root);
+                crate::minanim::quiet_windows_animation();
                 // Already let go (the look took longer than the click): if it was on the button,
                 // the window is about to go: show its cover now, if it's the one waiting.
                 let up = EARLY_UP.lock().ok().and_then(|mut u| u.take());
                 if let Some((at, when)) = up {
                     let lamp = LAMP_HWND.load(Ordering::Relaxed);
                     let on_button = (at.x - pt.x).abs() <= SLOP && (at.y - pt.y).abs() <= SLOP && when.elapsed().as_millis() < 500;
-                    if on_button && lamp != 0 && root.0 as isize == STANDBY_TARGET.load(Ordering::Relaxed) {
+                    if on_button && lamp != 0 && ready_target() == Some(root.0 as isize) {
                         preshow(root.0 as isize, lamp);
                     }
                     continue;
@@ -201,6 +235,20 @@ mod tests {
     }
 
     #[test]
+    fn caption_press_rejects_the_previous_tab_even_with_a_ready_cover() {
+        let before = Instant::now();
+        let press = before + std::time::Duration::from_millis(750);
+        let mut frames = CaptionFrames { cover: Some((42, before)), ..Default::default() };
+        assert_eq!(frames.ready(), Some(42));
+        frames.press = Some((42, press));
+        assert_eq!(frames.ready(), None);
+        assert!(!frames.current(42, before));
+        assert!(frames.current(43, before));
+        frames.cover = Some((42, press + std::time::Duration::from_millis(5)));
+        assert_eq!(frames.ready(), Some(42));
+    }
+
+    #[test]
     fn custom_minimize_checks_the_adjacent_snap_button() {
         for (left, dpi) in [(1920, 96), (-2560, 144), (0, 192)] {
             let frame = RECT { left, top: -80, right: left + 1353, bottom: 776 };
@@ -294,8 +342,6 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
             let m = wp.0 as u32;
             if m == WM_LBUTTONDOWN || m == WM_LBUTTONUP {
                 let pt = (*(lp.0 as *const MSLLHOOKSTRUCT)).pt;
-                // (Read again at the let-go: a cover may have been built since the press.)
-                let target = STANDBY_TARGET.load(Ordering::Relaxed);
                 if m == WM_LBUTTONDOWN {
                     if let Ok(mut d) = DOWN.try_lock() {
                         *d = None;
@@ -305,7 +351,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
                     }
                     if let Ok(a) = ASK.try_lock() {
                         if let Some(tx) = a.as_ref() {
-                            let _ = tx.send((target, pt));
+                            let _ = tx.send((Instant::now(), pt));
                         }
                     }
                 } else {
@@ -314,7 +360,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
                         Some((h, at, when)) => {
                             let lamp = LAMP_HWND.load(Ordering::Relaxed);
                             // Let go on the button it was pressed on: the window is about to minimize.
-                            if h == target && lamp != 0 && (pt.x - at.x).abs() <= SLOP && (pt.y - at.y).abs() <= SLOP && when.elapsed().as_secs() < 5 {
+                            if ready_target() == Some(h) && lamp != 0 && (pt.x - at.x).abs() <= SLOP && (pt.y - at.y).abs() <= SLOP && when.elapsed().as_secs() < 5 {
                                 preshow(h, lamp);
                             }
                         }

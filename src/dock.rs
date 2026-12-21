@@ -308,6 +308,8 @@ struct Metrics {
 #[derive(Default)]
 struct DockVisuals {
     assembling: bool,
+    #[cfg(test)]
+    region_updates: std::cell::Cell<usize>,
     scene: Option<ContainerVisual>,
     app_layer: Option<ContainerVisual>,
     anims: Option<ImplicitAnimationCollection>,
@@ -457,6 +459,7 @@ pub struct Dock {
     pub hwnd: HWND,
     cfg: Config,
     cfg_text: String,
+    previewing_layout: bool,
     gfx: Gfx,
     scale: f32,
     win_w: f32,
@@ -523,6 +526,7 @@ impl Dock {
             hwnd,
             cfg,
             cfg_text,
+            previewing_layout: false,
             gfx,
             scale: 1.0,
             win_w: 0.0,
@@ -620,6 +624,8 @@ impl Dock {
         };
         self.refresh();
         self.visuals.assembling = false;
+        self.publish_tray_spots();
+        if self.previewing_layout { return; }
         unsafe {
             // The Recycle Bin's picture follows it filling and emptying (it's looked at now and then).
             if self.cfg.behavior.recycle_bin {
@@ -727,7 +733,10 @@ impl Dock {
             let mut work = mi.rcWork;
             if self.cfg.layout.reserve_space && !self.cfg.behavior.auto_hide {
                 let height = (m.plate_h + self.margin_px() + 4. * m.s).ceil() as i32;
-                if let Some(area) = self.reservation.place(self.monitor, height, edge) {
+                // Don't resize maximized windows for every frame of a slider drag.
+                let area = if self.previewing_layout { self.reservation.current_area() }
+                    else { self.reservation.place(self.monitor, height, edge) };
+                if let Some(area) = area {
                     work = area;
                 }
             } else {
@@ -774,7 +783,9 @@ impl Dock {
 
     fn prepare_icons(&mut self) {
         let m = self.metrics();
-        let icon_px = (m.base * m.mag).ceil();
+        let icon_px = if self.previewing_layout && self.icons.px > 0.0 {
+            self.icons.px
+        } else { (m.base * m.mag).ceil() };
         // Icons are drawn again when their look changes (the styles follow light or dark mode too).
         let (dark, accent) = crate::settings::icon_theme();
         let accent_key = if matches!(self.cfg.effective_icon_style(), IconStyle::Mono | IconStyle::Material) {
@@ -1947,6 +1958,8 @@ impl Dock {
     /// so a rounded one would chop the glass's smooth corners. (Only the few clear pixels in each
     /// corner take clicks they otherwise wouldn't.)
     fn install_region(&self, region: HRGN) {
+        #[cfg(test)]
+        self.visuals.region_updates.set(self.visuals.region_updates.get() + 1);
         unsafe {
             let old = CreateRectRgn(0,0,0,0);
             let same = GetWindowRgn(self.hwnd, old).0 > 0 && EqualRgn(old, region).as_bool();
@@ -3671,12 +3684,22 @@ impl Dock {
         self.apply_config(&cfg, &text);
     }
 
+    pub fn preview_settings(&mut self, cfg: &Config) {
+        if self.cfg == *cfg || self.dragging() { return; }
+        self.previewing_layout |= self.cfg.needs_rebuild(cfg);
+        self.apply_values(cfg, false);
+    }
+
     pub fn apply_config(&mut self, cfg: &Config, text: &str) {
-        if text == self.cfg_text {
-            return;
-        }
-        let mut before = std::mem::replace(&mut self.cfg, cfg.clone());
+        // Reconcile even when the slider returned to the original file value.
+        let finish_layout = std::mem::take(&mut self.previewing_layout);
+        if !finish_layout && text == self.cfg_text && self.cfg == *cfg { return; }
         self.cfg_text = text.to_owned();
+        self.apply_values(cfg, finish_layout);
+    }
+
+    fn apply_values(&mut self, cfg: &Config, finish_layout: bool) {
+        let mut before = std::mem::replace(&mut self.cfg, cfg.clone());
         let cfg = &self.cfg;
         crate::motion::apply(&cfg.animation);
         crate::minanim::set_enabled(cfg.lamp());
@@ -3690,7 +3713,7 @@ impl Dock {
             before.appearance.icon_tint.clone_from(&cfg.appearance.icon_tint);
             before.appearance.icon_theme.clone_from(&cfg.appearance.icon_theme);
         }
-        if before.needs_rebuild(cfg) || !self.built {
+        if finish_layout || before.needs_rebuild(cfg) || !self.built {
             self.rebuild();
             if !self.built { crate::diagnostics::fault(crate::diagnostics::Fault::SettingsApply); }
             return;
@@ -4808,8 +4831,30 @@ fn review_pin_args_follow_edits() {
         let mut d=Dock::new(hwnd,gfx,MonitorFromPoint(POINT::default(),MONITOR_DEFAULTTOPRIMARY));
         let mut cfg=d.cfg.clone();
         cfg.pinned=vec![PinnedApp {path:std::env::current_exe().unwrap().to_string_lossy().into_owned(),args:"first".into(),..Default::default()}];
+        cfg.status.status_area = true;
         d.apply_config(&cfg,"a");
         assert_eq!(d.items[0].args,"first");
+        let original = d.metrics().base;
+        let px = d.icons.px;
+        let mut preview = cfg.clone();
+        let start = std::time::Instant::now();
+        for n in 1..=10 {
+            preview.layout.icon_size = cfg.layout.icon_size + n as f32;
+            d.visuals.region_updates.set(0);
+            d.preview_settings(&preview);
+            assert_eq!(d.visuals.region_updates.get(), 1, "only expose the complete dock");
+            assert_eq!(d.icons.px, px);
+            assert!(d.metrics().base > original);
+            assert_eq!(d.items[0].slot.Size().unwrap().X, d.metrics().base);
+        }
+        eprintln!("10 slider frames {:?}", start.elapsed());
+        preview.appearance.background_color = "#1C1C1E44".into();
+        d.visuals.region_updates.set(0);
+        d.preview_settings(&preview);
+        assert_eq!(d.visuals.region_updates.get(), 1, "opacity must keep both side panels");
+        d.apply_config(&cfg, "a");
+        assert_eq!(d.metrics().base, original);
+        assert!(!d.previewing_layout);
         let plate = d.visuals.plate.clone().unwrap();
         let slot = d.items[0].slot.clone();
         d.cfg.animation.animation_ms = 140;

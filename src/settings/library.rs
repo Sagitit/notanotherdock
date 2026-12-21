@@ -268,7 +268,7 @@ pub(super) fn run(hwnd: HWND, key: &str) {
 fn manage(hwnd: HWND, key: &str) -> io::Result<Option<String>> {
     let Some(result) = super::with(|s| {
         s.commit_text();
-        s.document.save(false, false)?;
+        s.document.save()?;
         Ok::<_, io::Error>((s.document.cfg.clone(), s.document.revision.clone()))
     }) else {
         return Ok(None);

@@ -173,6 +173,7 @@ fn load_preview(hwnd: HWND, pid: u32) -> Option<Arc<Snap>> {
 /// Recovery images are for previews. A stale frame would flash over the live app.
 pub fn animation_frame(hwnd: HWND) -> Option<Arc<Snap>> {
     SNAPS.with(|cache| cache.borrow().animation(hwnd.0 as isize, owner_pid(hwnd)))
+        .filter(|frame| crate::premin::current(hwnd, frame.taken))
 }
 
 fn cached(hwnd: HWND, pid: u32) -> Option<Arc<Snap>> {
@@ -606,6 +607,14 @@ pub fn take_ready() -> Option<(HWND, Purpose, bool)> {
         (h, pid, snap, purpose)
     };
     let hwnd = HWND(h as *mut _);
+    if purpose == Purpose::PreMinimize && snap.as_ref().is_some_and(|s| !crate::premin::current(hwnd, s.taken)) {
+        // An earlier in-flight capture was promoted to PreMinimize. Retry
+        // once its worker slot is free, without blocking the input thread.
+        if owner_pid(hwnd) == pid && !unsafe { IsIconic(hwnd) }.as_bool() {
+            crate::premin_pressed(hwnd);
+        }
+        return Some((hwnd, Purpose::Preview, false));
+    }
     Some((hwnd, purpose, keep_ready(hwnd, pid, snap, true)))
 }
 

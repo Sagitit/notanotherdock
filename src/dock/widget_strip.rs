@@ -71,7 +71,7 @@ impl Dock {
         for i in 0..self.strip.slots.len() {
             changed |= self.redraw_widget(i);
         }
-        if changed {
+        if changed && !self.visuals.assembling {
             self.relayout_islands();
         }
     }

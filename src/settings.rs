@@ -27,7 +27,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
-const TIMER_SAVE: usize = 2;
 
 /// Posted once per frame of the display while something moves.
 const WM_APP_FRAME: u32 = WM_APP + 43;
@@ -332,88 +331,63 @@ struct SettingsDocument {
     cfg: Config,
     saved_cfg: Config,
     revision: String,
-    last_save: Instant,
-    save_pending: bool,
-    /// The last save was a quick one (while dragging) that may not have reached the disk.
-    unsynced: bool,
-    /// The settings file as it was before this drag's quick saves (it becomes the backup).
-    committed: Option<String>,
-}
-
-#[derive(Debug, PartialEq)]
-enum SaveAction {
-    Schedule,
-    Done,
 }
 
 impl SettingsDocument {
     fn new(cfg: Config, revision: String) -> Self {
-        Self {
-            saved_cfg: cfg.clone(),
-            cfg,
-            revision,
-            last_save: Instant::now(),
-            save_pending: false,
-            unsynced: false,
-            committed: None,
-        }
+        Self { saved_cfg: cfg.clone(), cfg, revision }
     }
 
-    // Dragging may issue quick writes. Releasing must still make the last write durable.
-    fn save(&mut self, throttle: bool, dragging: bool) -> std::io::Result<SaveAction> {
-        if throttle && dragging && self.saved_cfg.needs_rebuild(&self.cfg) {
-            return Ok(SaveAction::Done);
-        }
-        if throttle && self.last_save.elapsed().as_millis() < 120 {
-            if self.save_pending {
-                return Ok(SaveAction::Done);
-            }
-            self.save_pending = true;
-            return Ok(SaveAction::Schedule);
-        }
-        self.save_pending = false;
-        if self.cfg == self.saved_cfg && (throttle || !self.unsynced) {
-            return Ok(SaveAction::Done);
-        }
-        self.last_save = Instant::now();
-        if throttle && !self.unsynced {
-            self.committed = Some(self.revision.clone());
-        }
-        match self.cfg.save_checked(&self.revision, !throttle, self.committed.as_deref()) {
-            Ok(revision) => {
-                self.revision = revision;
-                self.saved_cfg = self.cfg.clone();
-                self.unsynced = throttle;
-                if !throttle {
-                    self.committed = None;
+    fn save(&mut self) -> std::io::Result<()> {
+        if self.cfg != self.saved_cfg {
+            match self.cfg.save_checked(&self.revision, true, None) {
+                Ok(revision) => self.revision = revision,
+                Err(error) => {
+                    let (cfg, revision) = Config::load();
+                    *self = Self::new(cfg, revision);
+                    return Err(error);
                 }
             }
-            Err(error) if !throttle && !dragging => {
-                (self.cfg, self.revision) = Config::load();
-                self.saved_cfg = self.cfg.clone();
-                self.unsynced = false;
-                self.committed = None;
-                return Err(error);
-            }
-            Err(_) => {}
+            self.saved_cfg = self.cfg.clone();
         }
-        Ok(SaveAction::Done)
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SliderMotion {
+    key: &'static str,
+    value: f32,
+    target: f32,
+    step: f32,
+}
+
+impl SliderMotion {
+    fn advance(&mut self, dt_ms: f32, reduced: bool) -> bool {
+        let delta = self.target - self.value;
+        if reduced || delta.abs() <= self.step * 0.1 {
+            self.value = self.target;
+            return false;
+        }
+        self.value += delta * (1.0 - (-dt_ms / 24.0).exp());
+        true
     }
 }
 
 #[test]
-fn slider_schedules_one_save_and_defers_rebuilds_until_release() {
-    let mut doc = SettingsDocument::new(Config::default(), String::new());
-    doc.last_save = Instant::now() + std::time::Duration::from_secs(60);
-    doc.cfg.layout.icon_size += 1.0;
-    assert_eq!(doc.save(true, true).unwrap(), SaveAction::Done);
-    assert!(!doc.save_pending);
-    doc.cfg = doc.saved_cfg.clone();
-    assert_eq!(doc.save(true, true).unwrap(), SaveAction::Schedule);
-    assert_eq!(doc.save(true, true).unwrap(), SaveAction::Done);
-    assert!(doc.save_pending);
-    assert_eq!(doc.save(false, false).unwrap(), SaveAction::Done);
-    assert!(!doc.save_pending);
+fn slider_follows_drag_reverses_and_settles_exactly() {
+    let mut slider = SliderMotion { key: "icon_size", value: 32., target: 80., step: 1. };
+    assert!(slider.advance(16., false));
+    let middle = slider.value;
+    assert!(middle > 32. && middle < 80.);
+    slider.target = 40.;
+    assert!(slider.advance(16., false));
+    assert!(slider.value < middle && slider.value > 40.);
+    for _ in 0..24 { slider.advance(8., false); }
+    assert_eq!(slider.value, 40.);
+    slider.target = 56.;
+    assert!(!slider.advance(1., true));
+    assert_eq!(slider.value, 56.);
 }
 
 struct Navigation {
@@ -450,6 +424,7 @@ struct SettingsInput {
 }
 
 struct SettingsMotion {
+    slider: Option<SliderMotion>,
     /// Toggle knobs mid-slide: key and position 0 (off) .. 1 (on).
     knobs: Vec<(&'static str, f32)>,
     /// Hover highlights fading in or out: what, and how lit (0..1).
@@ -578,9 +553,14 @@ pub fn theme_changed() {
     });
 }
 
+pub fn preview_active() -> bool {
+    WIN.with(|w| w.try_borrow().map_or(true, |w| w.as_ref().is_some_and(|s|
+        s.input.dragging.is_some() || s.motion.slider.is_some())))
+}
+
 pub fn config_changed() {
     with(|s| {
-        if s.input.dragging.is_some() || s.document.save_pending {
+        if s.input.dragging.is_some() || s.motion.slider.is_some() {
             return;
         }
         (s.document.cfg, s.document.revision) = Config::load();
@@ -681,6 +661,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             },
             input: SettingsInput::default(),
             motion: SettingsMotion {
+                slider: None,
                 knobs: Vec::new(),
                 glows: Vec::new(),
                 entered: None,
@@ -1113,11 +1094,21 @@ impl Settings {
             }
             _ => return,
         }
-        self.save(false);
+        self.save();
     }
 
-    fn set_num(&mut self, key: &str, v: f32) {
-        let c = &mut self.document.cfg;
+    fn set_num(&mut self, key: &'static str, target: f32, step: f32) {
+        let value = self.slider_value(key);
+        Self::write_num(&mut self.document.cfg, key, target);
+        self.motion.slider = Some(SliderMotion { key, value, target, step });
+        self.start_anim();
+    }
+
+    fn slider_value(&self, key: &str) -> f32 {
+        self.motion.slider.filter(|s| s.key == key).map_or_else(|| self.get_num(key), |s| s.value)
+    }
+
+    fn write_num(c: &mut Config, key: &str, v: f32) {
         match key {
             // A widget's width (dock pixels at 100%); at the left end, back to fitting what it shows.
             k if k.starts_with("width:") => {
@@ -1185,7 +1176,7 @@ impl Settings {
             "stocks_symbols" => self.document.cfg.widgets.stocks_symbols = v,
             _ => return,
         }
-        self.save(false);
+        self.save();
     }
 
     fn set_choice(&mut self, key: &str, v: &str) {
@@ -1224,15 +1215,15 @@ impl Settings {
             }
             _ => return,
         }
-        self.save(false);
+        self.save();
     }
 
-    fn save(&mut self, throttle: bool) {
-        match self.document.save(throttle, self.input.dragging.is_some()) {
-            Ok(SaveAction::Schedule) => unsafe { SetTimer(self.hwnd, TIMER_SAVE, 130, None); },
-            Ok(SaveAction::Done) => {}
-            Err(error) => crate::config::report_save_error(self.hwnd, &error),
+    fn save(&mut self) {
+        if let Err(error) = self.document.save() {
+            self.motion.slider = None;
+            crate::config::report_save_error(self.hwnd, &error);
         }
+        crate::apply_settings_soon();
     }
 
     // ------------------------------------------------------------------ pages
@@ -1417,7 +1408,7 @@ impl Settings {
             }
             _ => return,
         }
-        self.save(false);
+        self.save();
         self.enter_page();
     }
 
@@ -1724,8 +1715,6 @@ impl Settings {
         }
         if let Some(i) = self.input.dragging {
             self.slide_to(i, x);
-            self.save(true);
-            self.draw();
             return;
         }
         if let Some(grab) = self.input.bar_drag {
@@ -1769,7 +1758,7 @@ impl Settings {
             unsafe {
                 let _ = ReleaseCapture();
             }
-            self.save(false);
+            self.save();
         }
         // From search results there's no page scroll to come back to.
         let searched = !self.navigation.query.is_empty();
@@ -2112,8 +2101,8 @@ impl Settings {
             && let Some(p) = self.rows.placed.get(i).filter(|p| p.row.key == key && p.row.enabled)
             && let Kind::Slider {min, max, step, ..} = p.row.kind {
             let delta = if vk == VK_LEFT.0 { -step } else { step };
-            self.set_num(key, (self.get_num(key)+delta).clamp(min,max));
-            self.save(false);
+            self.set_num(key, (self.get_num(key)+delta).clamp(min,max), step);
+            self.save();
             self.draw();
             return true;
         }
@@ -2187,7 +2176,7 @@ impl Settings {
             unsafe {
                 let _ = ReleaseCapture();
             }
-            self.save(false);
+            self.save();
             self.input.hover = self.hit(x, y);
             self.draw();
             return None;
@@ -2264,7 +2253,7 @@ impl Settings {
                         Kind::Button(_) if key == "remove_exclusion" => {
                             let path = &self.rows.placed[i].row.desc;
                             self.document.cfg.search.excluded_folders.retain(|folder| folder != path);
-                            self.save(false);
+                            self.save();
                         }
                         Kind::Button(_) => action = Some(Action::Button(key)),
                         _ => {}
@@ -2284,7 +2273,7 @@ impl Settings {
         let frac = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
         let v = ((min + frac * (max - min)) / step).round() * step;
         let key = p.row.key;
-        self.set_num(key, v.clamp(min, max));
+        self.set_num(key, v.clamp(min, max), step);
     }
 
     fn on_wheel(&mut self, delta: i16) {
@@ -2305,6 +2294,17 @@ impl Settings {
         self.motion.anim_last = Some(now);
         let k = if self.document.cfg.animation.reduce_motion { 1.0 } else { 1.0 - (1.0f32 - 0.28).powf(dt / 15.625) };
         let mut busy = false;
+        if let Some(mut slider) = self.motion.slider {
+            busy = slider.advance(dt, self.document.cfg.animation.reduce_motion);
+            self.motion.slider = busy.then_some(slider);
+            if busy || self.input.dragging.is_some() {
+                let mut preview = self.document.cfg.clone();
+                Self::write_num(&mut preview, slider.key, slider.value);
+                crate::for_each_dock(|dock| dock.preview_settings(&preview));
+            } else {
+                crate::apply_settings_soon();
+            }
+        }
         let mut ease = |v: &mut f32, target: f32, snap: f32| {
             let d = target - *v;
             if d.abs() < snap {
@@ -2727,7 +2727,7 @@ impl Settings {
                             }
                         }
                         Kind::Slider { min, max, unit, decimals, .. } => {
-                            let v = self.get_num(p.row.key);
+                            let v = self.slider_value(p.row.key);
                             let label = if p.row.key.starts_with("width:") && v <= 3. { ["Compact", "Standard", "Expanded"][(v as usize).clamp(1, 3)-1].to_string() } else if p.row.key.starts_with("width:") && v <= WIDTH_AUTO { "Auto".to_string() } else { format!("{v:.prec$}{unit}", prec = *decimals) };
                             text(&label, &f.body, rect(ctl.right + 4.0 * s, ctl.top, ctl.right + 90.0 * s, ctl.bottom), pal.text2, a, trail, true)?;
                             let (x0, x1) = (ctl.left + 10.0 * s, ctl.right - 10.0 * s);
@@ -2858,7 +2858,7 @@ fn run(hwnd: HWND, action: Action) {
                     let folders = &mut s.document.cfg.search.excluded_folders;
                     if !folders.iter().any(|p| p.to_lowercase() == path.to_lowercase()) {
                         folders.push(path.into_owned());
-                        s.save(false);
+                        s.save();
                         s.draw();
                     }
                 });
@@ -3036,6 +3036,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with(|s| s.on_down(x, y));
                 LRESULT(0)
             }
+            WM_CAPTURECHANGED => {
+                with(|s| {
+                    s.input.bar_drag = None;
+                    if s.input.dragging.take().is_some() {
+                        s.input.pressed = None;
+                        s.save();
+                        s.draw();
+                    }
+                });
+                LRESULT(0)
+            }
             WM_LBUTTONUP => {
                 let (x, y) = xy(lp);
                 if let Some(action) = with(|s| s.on_up(x, y)).flatten() {
@@ -3098,21 +3109,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 });
                 LRESULT(0)
             }
-            WM_TIMER => {
-                match wp.0 {
-                    TIMER_SAVE => {
-                        let _ = KillTimer(hwnd, TIMER_SAVE);
-                        with(|s| {
-                            if s.document.save_pending {
-                                let dragging = s.input.dragging.is_some();
-                                s.save(dragging);
-                            }
-                        });
-                    }
-                    _ => {}
-                }
-                LRESULT(0)
-            }
             WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
                 // Light/dark theme or accent colour changed.
                 with(|s| {
@@ -3143,7 +3139,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_ERASEBKGND => LRESULT(1),
             WM_DESTROY => {
-                with(|s| s.commit_text());
+                with(|s| {
+                    s.commit_text();
+                    if s.input.dragging.take().is_some() { s.save(); }
+                });
+                crate::apply_settings_soon();
                 crate::refresh_soon();
                 let old = WIN.with(|w| w.try_borrow_mut().ok().and_then(|mut w| w.take()));
                 drop(old);
@@ -3304,6 +3304,23 @@ fn hidden_behaviour_tabs() {
         page.resize();
         page.ensure_fonts().unwrap();
         page.layout();
+        let original_cfg = page.document.cfg.clone();
+        let original_revision = page.document.revision.clone();
+        page.document.cfg.animation.reduce_motion = false;
+        page.document.cfg.layout.icon_size = 32.;
+        page.set_num("icon_size", 80., 1.);
+        page.tick();
+        let first = page.slider_value("icon_size");
+        assert!(first > 32. && first < 80.);
+        page.set_num("icon_size", 64., 1.);
+        assert_eq!(page.slider_value("icon_size"), first);
+        assert_eq!(page.get_num("icon_size"), 64.);
+        page.document.cfg.animation.reduce_motion = true;
+        page.tick();
+        assert_eq!(page.slider_value("icon_size"), 64.);
+        assert_eq!(page.document.revision, original_revision);
+        assert!(page.document.saved_cfg == original_cfg);
+        page.document.cfg = original_cfg;
         let snap = page.snapshot().unwrap();
         assert_eq!(snap.pixels.len(), (snap.w*snap.h*4) as usize);
         assert!(snap.pixels.chunks_exact(4).all(|p|p[3]==255));

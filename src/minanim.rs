@@ -603,9 +603,7 @@ pub const WM_APP_LAMP_BUILD: u32 = WM_APP + 41;
 /// Posted to the effect window by the minimize-button watcher (see `premin`): it has just shown
 /// the waiting cover for the window in WPARAM.
 pub const WM_APP_LAMP_PRESHOWN: u32 = WM_APP + 42;
-/// The window a cover is waiting over (0: none), and the effect window, for the minimize-button
-/// watcher, which runs on a thread of its own.
-pub static STANDBY_TARGET: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// Effect window for the minimize-button watcher.
 pub static LAMP_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// Posted to the effect window when the graphics have taken the cover a window coming back
@@ -705,6 +703,7 @@ pub fn stand_by(engine: &Rc<Engine>, target: HWND) {
             // Nothing in the window changed: the cover already shows this picture.
             if lamp.standby.as_ref().is_some_and(|s| s.snap.pixels == snap.pixels) {
                 if let Some(s) = lamp.standby.as_mut() {
+                    crate::premin::publish_cover(Some((s.target, snap.taken)));
                     s.snap = snap;
                 }
                 return;
@@ -713,6 +712,7 @@ pub fn stand_by(engine: &Rc<Engine>, target: HWND) {
             let painted = lamp.standby.as_ref().is_some_and(|s| lamp.gfx.draw_pixels(&s.picture, &pixels, snap.w, snap.h).is_ok());
             if painted {
                 if let Some(s) = lamp.standby.as_mut() {
+                    crate::premin::publish_cover(Some((s.target, snap.taken)));
                     s.snap = snap;
                 }
                 return;
@@ -723,8 +723,9 @@ pub fn stand_by(engine: &Rc<Engine>, target: HWND) {
         }
         match lamp.cover(&snap, win, icon) {
             Ok(picture) => {
+                let taken = snap.taken;
                 lamp.standby = Some(Standby { target: target.0 as isize, place, icon, snap, win, picture, made: Instant::now() });
-                STANDBY_TARGET.store(target.0 as isize, Ordering::Relaxed);
+                crate::premin::publish_cover(Some((target.0 as isize, taken)));
             }
             Err(e) => {
                 log(&format!("waiting cover failed: {e:?}"));
@@ -788,7 +789,7 @@ fn waiting_cover_shown(hwnd: HWND) -> bool {
         let Ok(mut l) = l.try_borrow_mut() else { return false };
         let Some(lamp) = l.as_mut() else { return false };
         let fits = lamp.standby.as_ref().is_some_and(|s| s.target == hwnd.0 as isize
-            && s.snap.taken.elapsed().as_millis() < 3000
+            && crate::premin::current(hwnd, s.snap.taken) && s.snap.taken.elapsed().as_millis() < 3000
             && place_now(hwnd) == Some(s.place) && crate::dock::icon_spot(hwnd) == Some(s.icon));
         if fits {
             // A newer picture of it (the dock takes one just before): paint it in first.
@@ -1258,7 +1259,7 @@ impl Lamp {
     /// there for a screen refresh, until its new content arrives: a copy of the window that was
     /// in front, out of place, as another window starts coming back.
     fn clear_standby(&mut self) {
-        STANDBY_TARGET.store(0, Ordering::Relaxed);
+        crate::premin::publish_cover(None);
         if self.standby.take().is_some() {
             *self.shade.borrow_mut() = None;
             match Self::make_window(&self.gfx.engine()) {
@@ -1285,7 +1286,7 @@ impl Lamp {
     /// `target` is minimizing from `place` into `icon`: if the cover waiting is for just that,
     /// show it (the strips follow, as after `cover`). Otherwise leaves it for `start` to clear.
     fn take_standby(&mut self, target: HWND, place: RECT, icon: RECT) -> bool {
-        let fits = self.standby.as_ref().is_some_and(|s| s.target == target.0 as isize && s.place == place && s.icon == icon && snapshot::freshness(target, &s.snap).as_millis() < 3000);
+        let fits = self.standby.as_ref().is_some_and(|s| s.target == target.0 as isize && s.place == place && s.icon == icon && crate::premin::current(target, s.snap.taken) && snapshot::freshness(target, &s.snap).as_millis() < 3000);
         if !fits {
             log(&match self.standby.as_ref() {
                 None => "minimize: no cover waiting".to_string(),
@@ -1300,7 +1301,7 @@ impl Lamp {
             return false;
         }
         let Some(s) = self.standby.take() else { return false };
-        STANDBY_TARGET.store(0, Ordering::Relaxed);
+        crate::premin::publish_cover(None);
         log(&format!("minimize: cover built {:?} ago", s.made.elapsed()));
         unsafe {
             let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA);

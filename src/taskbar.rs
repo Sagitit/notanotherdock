@@ -49,6 +49,8 @@ fn strip_stays_on_its_monitor_with_negative_coordinates() {
 }
 
 impl Reservation {
+    pub fn current_area(&self) -> Option<RECT> { self.area }
+
     pub fn edge_changed(&self, edge:crate::config::Edge) -> bool {
         self.window.is_some() && self.edge != edge
     }

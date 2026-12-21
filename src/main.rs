@@ -120,6 +120,11 @@ fn for_each_dock(mut f: impl FnMut(&mut Dock)) {
     });
 }
 
+pub fn apply_settings_soon() {
+    let hwnd = controller();
+    if !hwnd.is_invalid() { unsafe { SetTimer(hwnd, TIMER_SETTINGS, 1, None); } }
+}
+
 pub fn request_theme_refresh() {
     let hwnd = controller();
     if !hwnd.is_invalid() { unsafe { SetTimer(hwnd, TIMER_THEME, 20, None); } }
@@ -163,6 +168,8 @@ const TIMER_WALLPAPER: usize = 45;
 /// Controller timer: Windows' colours changed (the accent follows the wallpaper, say): the docks
 /// are drawn again only if their look uses what changed.
 const TIMER_THEME: usize = 46;
+// A file-watcher notification must not postpone a local edit by 250 ms.
+const TIMER_SETTINGS: usize = 47;
 /// Health checks in a row that found a dock hidden by Windows.
 static CLOAKED_CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The dock window seen hidden by Windows on the last health check (0: none).
@@ -488,6 +495,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             unsafe {
                 let _ = KillTimer(hwnd, id);
             }
+            let id = if id == TIMER_SETTINGS { TIMER_CONFIG } else { id };
             if matches!(id, TIMER_REFRESH | TIMER_CONFIG | TIMER_REBUILD | TIMER_MEDIA | TIMER_WALLPAPER | TIMER_THEME) && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
                 // The context menu pumps messages while borrowing the docks. Keep this
                 // notification pending until the menu releases them.
@@ -519,6 +527,10 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     for_each_dock(|d| d.widgets_changed());
                 },
                 TIMER_CONFIG => {
+                    if settings::preview_active() {
+                        unsafe { SetTimer(hwnd, TIMER_CONFIG, 100, None); }
+                        return LRESULT(0);
+                    }
                     let (cfg, text) = config::Config::load();
                     if settings::set_panel_mode(cfg.glass_mode()) { request_theme_refresh(); }
                     snapshot::memory_only(cfg.previews.memory_only_previews);
@@ -719,11 +731,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_APP_PREMIN_PRESSED => {
-            // A minimize button is held down on a window with no cover waiting (it wasn't the
-            // window in front: a click on another window, a recorder's toolbar, a menu had the
-            // focus). Take its picture and build the cover now, while the button is still down:
-            // otherwise the window would start to go, Windows' own fade showing, before a cover
-            // could be built.
+            // Refresh even an existing cover: the active tab may have changed.
             let w = HWND(wp.0 as *mut _);
             if minanim::enabled() && unsafe { IsWindow(w).as_bool() && !IsIconic(w).as_bool() } {
                 snapshot::capture_soon(w, hwnd, WM_APP_SNAP_READY, snapshot::Purpose::PreMinimize);
