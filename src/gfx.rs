@@ -1501,14 +1501,17 @@ pub fn battery_colour(pct: u8, plugged: bool, ink: bool) -> D2D1_COLOR_F {
     rgb(if ink { light_glass } else { dark_glass })
 }
 
-/// Crisp small text for the status area: grid-fitted (GDI-classic) greyscale, so a stem lands
-/// on whole pixels as solid white instead of two half-grey ones. The clock and the icons are
-/// small enough that natural (unhinted) rendering looked soft on screen.
+/// Small text for the status area, as Windows' taskbar clock draws it: natural (symmetric)
+/// greyscale smoothing so the font keeps its shape, but grid-fitted vertically and with extra
+/// greyscale contrast, so strokes come out solid white rather than half-grey. (GDI-classic
+/// rendering was crisp but made Segoe UI Variable thin and spindly.)
 unsafe fn crisp_text(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory) {
     unsafe {
         ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        if let Ok(p) = dwrite.CreateCustomRenderingParams(1.8, 1.0, 0.0, DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_GDI_CLASSIC) {
-            ctx.SetTextRenderingParams(&p);
+        if let Ok(f2) = dwrite.cast::<IDWriteFactory2>() {
+            if let Ok(p) = f2.CreateCustomRenderingParams(1.8, 1.0, 1.0, 0.0, DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_GRID_FIT_MODE_ENABLED) {
+                ctx.SetTextRenderingParams(&p);
+            }
         }
     }
 }
@@ -1706,11 +1709,11 @@ impl Gfx {
                             // colour, then the empty frame (with the plug's bolt) over it in
                             // white, so only the charge inside is coloured.
                             let fill = ctx.CreateSolidColorBrush(&battery_colour(pct, plugged, look.ink), None)?;
-                            ctx.DrawText(&wide, &glyphs, &rect, &fill, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_GDI_CLASSIC);
+                            ctx.DrawText(&wide, &glyphs, &rect, &fill, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                             let frame: Vec<u16> = (if plugged { "\u{EBAB}" } else { "\u{EBA0}" }).encode_utf16().collect();
-                            ctx.DrawText(&frame, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_GDI_CLASSIC);
+                            ctx.DrawText(&frame, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                         }
-                        None => ctx.DrawText(&wide, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_GDI_CLASSIC),
+                        None => ctx.DrawText(&wide, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL),
                     }
                 }
                 let cz = zones[first + look.tray.len() + 1];
@@ -1736,7 +1739,7 @@ impl Gfx {
                     let text = centred(w!("Segoe UI Variable Text"), size)?;
                     let wide: Vec<u16> = t.encode_utf16().collect();
                     let rect = D2D_RECT_F { left: cx - width * 0.5, right: cx + width * 0.5, top: y - 8.5 * s, bottom: y + 8.5 * s };
-                    ctx.DrawText(&wide, &text, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_GDI_CLASSIC);
+                    ctx.DrawText(&wide, &text, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 if look.dot {
                     // Reserve space below the date instead of shrinking the time.
