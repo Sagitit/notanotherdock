@@ -1412,10 +1412,14 @@ impl Dock {
         unsafe { SetTimer(self.hwnd, TIMER_DESKTOP_ICONS, 750, None); }
     }
 
+    /// Keeps desktop icons out from behind a side dock: when it moves, and every few seconds
+    /// after (a file saved to the desktop, an icon dragged under the dock).
     pub fn make_room_on_desktop(&self) {
-        if let Some(rail) = self.desktop_rail && !self.previewing_layout && self.visuals.live.is_none() {
+        let Some(rail) = self.desktop_rail else { return };
+        if !self.previewing_layout && self.visuals.live.is_none() {
             crate::desktop_icons::make_room(rail);
         }
+        unsafe { SetTimer(self.hwnd, TIMER_DESKTOP_ICONS, 3000, None); }
     }
 
     fn running_spec(&mut self, key: String, w: &WinInfo) -> ItemSpec {

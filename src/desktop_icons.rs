@@ -5,9 +5,17 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
 
+/// One look at Explorer at a time: the dock asks again every few seconds.
+static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn make_room(rail: RECT) {
+    use std::sync::atomic::Ordering;
+    if BUSY.swap(true, Ordering::AcqRel) { return; }
     // Explorer is out of process. Never wait on it from the dock UI.
     std::thread::spawn(move || unsafe {
+        struct Done;
+        impl Drop for Done { fn drop(&mut self) { BUSY.store(false, Ordering::Release); } }
+        let _done = Done;
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
             if let Err(e) = arrange(rail, true) {
                 crate::health::log(&format!("desktop icons: couldn't make room for the dock: {e}"));
@@ -61,6 +69,12 @@ fn layout(rail: RECT, work: RECT, step: POINT, size: i32, positions: &[POINT]) -
     moves
 }
 
+/// The side dock's whole column, top to bottom of the screen: its widgets and status sit above
+/// and below the icons, and the dock grows as apps open.
+fn column(rail: RECT, work: RECT) -> RECT {
+    RECT { top: work.top, bottom: work.bottom, ..rail }
+}
+
 fn arrange(rail: RECT, apply: bool) -> Result<()> {
     unsafe {
         let desktop = crate::apps::desktop_view()?;
@@ -83,7 +97,7 @@ fn arrange(rail: RECT, apply: bool) -> Result<()> {
             positions.push(POINT { x: p.x + origin.x, y: p.y + origin.y });
             items.push(item);
         }
-        let moves = layout(rail, mi.rcWork, step, size, &positions);
+        let moves = layout(column(rail, mi.rcWork), mi.rcWork, step, size, &positions);
         #[cfg(test)]
         println!("auto-arrange={} spacing={step:?} count={} overlaps to move={}",
             flags & FWF_AUTOARRANGE.0 as u32 != 0, positions.len(), moves.len());
@@ -113,6 +127,18 @@ fn desktop_moves_only_overlaps_into_free_cells_on_this_screen() {
     assert!(layout(wide, RECT { right: -20, ..work }, grid, 48, &[row(-304)]).is_empty());
     let full = RECT { bottom: 98, ..work };
     assert!(layout(rail, full, grid, 48, &[row(-304), row(-228), row(-152), row(-76)]).is_empty());
+}
+
+#[test]
+fn nothing_may_sit_anywhere_in_the_docks_column() {
+    let work = RECT { left: 0, top: 0, right: 760, bottom: 980 };
+    let grid = POINT { x: 76, y: 98 };
+    // A short dock in the middle of a left edge; icons above and below it are in its column.
+    let rail = column(RECT { left: 8, top: 400, right: 74, bottom: 600 }, work);
+    assert_eq!((rail.top, rail.bottom, rail.left, rail.right), (0, 980, 8, 74));
+    let moves = layout(rail, work, grid, 48, &[POINT { x: 0, y: 0 }, POINT { x: 0, y: 882 }, POINT { x: 76, y: 0 }]);
+    // The second column is clear of the glass: left alone, and the first row's icon goes past it.
+    assert_eq!(moves, vec![(0, POINT { x: 152, y: 0 }), (1, POINT { x: 76, y: 882 })]);
 }
 
 #[test]
