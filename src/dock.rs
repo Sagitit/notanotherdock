@@ -1615,6 +1615,7 @@ impl Dock {
         matrix.M21 *= scale;
         matrix.M41 = if self.cfg.layout.dock_edge==config::Edge::Left {depth*scale} else {depth*(1.-scale)};
         if self.gfx.orient_dock(matrix).is_ok() {
+            crate::health::log(&format!("side dock: rail scale {:.3} -> {scale:.3}", self.rail_scale));
             self.rail_scale = scale;
             self.win_w = physical/scale;
         }

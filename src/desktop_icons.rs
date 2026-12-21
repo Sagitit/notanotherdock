@@ -31,11 +31,12 @@ pub fn make_room(rail: RECT) {
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
             let mut rail = rail;
             loop {
-                if let Err(e) = fence(Some(rail)) {
-                    crate::health::log(&format!("desktop icons: couldn't fence off the dock: {e}"));
-                }
+                // An icon just dropped behind the dock comes out first; the fence can wait.
                 if let Err(e) = arrange(rail, true) {
                     crate::health::log(&format!("desktop icons: couldn't make room for the dock: {e}"));
+                }
+                if let Err(e) = fence(Some(rail)) {
+                    crate::health::log(&format!("desktop icons: couldn't fence off the dock: {e}"));
                 }
                 match AGAIN.lock().ok().and_then(|mut a| a.take()) {
                     Some(next) => rail = next,
@@ -226,6 +227,7 @@ fn column(rail: RECT, work: RECT) -> RECT {
 }
 
 fn arrange(rail: RECT, apply: bool) -> Result<()> {
+    let started = std::time::Instant::now();
     unsafe {
         let desktop = crate::apps::desktop_view()?;
         let view: IFolderView2 = desktop.cast()?;
@@ -256,6 +258,7 @@ fn arrange(rail: RECT, apply: bool) -> Result<()> {
             let points: Vec<_> = moves.iter().map(|(_, p)| POINT { x: p.x-origin.x, y: p.y-origin.y }).collect();
             view.SelectAndPositionItems(ids.len() as u32, ids.as_ptr(), Some(points.as_ptr()),
                 (SVSI_POSITIONITEM.0 | SVSI_NOTAKEFOCUS.0) as u32)?;
+            crate::health::log(&format!("desktop icons: moved {} out from behind the dock ({} ms)", ids.len(), started.elapsed().as_millis()));
         }
         Ok(())
     }
