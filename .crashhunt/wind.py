@@ -23,7 +23,7 @@ u.SetCursorPos(900, 700); u.mouse_event(0, 1, 1, 0, 0)
 u.SetForegroundWindow(H(wins[2])); time.sleep(4)
 def lamp(): return "".join(open(f, errors="replace").read() for f in glob.glob(out + "/**/harbor-lamp.log", recursive=True))
 def key(k, up): u.keybd_event(k, 0, 2 if up else 0, 0)
-for gap in (3.5, 1.6, .8):
+for gap in (3.5, 1.2, .8, .5):
     print(f"######## one press every {gap} s", flush=True)
     for i in range(10):
         before = len(lamp()); fg0 = text(u.GetClassNameW, u.GetForegroundWindow() or 0)

@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rev: [e2940e0, 12e56a5]
+        rev: [a20e32c]
         mode: [wind]
     env:
       CARGO_PROFILE_RELEASE_STRIP: none
@@ -26,6 +26,8 @@ jobs:
           git worktree add D:\src ${{ matrix.rev }}
           cd D:\src
           cargo "+$env:TC" build --locked --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$env:TC" test --locked --release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           mkdir D:\run | Out-Null
           copy D:\t\release\not-another-dock.exe D:\run\dockhunt.exe
