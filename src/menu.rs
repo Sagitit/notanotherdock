@@ -282,6 +282,16 @@ fn scroll_to_row(offset: f32, row: &Row, viewport: f32, content: f32) -> f32 {
     }
 }
 
+/// A side menu's window top: the menu as it opens (`shown` tall, folded) centred on the
+/// pointer, in a window `height` tall that keeps room below it for a group to unfold. Centring
+/// the whole window put the visible menu far below the icon, since the panel sits at its top.
+fn side_top(anchor: RECT, shown: i32, height: i32, top: i32, bottom: i32) -> i32 {
+    let centre = (anchor.top + anchor.bottom) / 2;
+    let y = (centre - shown / 2).clamp(top, (bottom - shown).max(top));
+    // Room below for a group to open into; near the screen's bottom, rise to make it.
+    if y + height <= bottom { y } else { (bottom - height).max(top) }
+}
+
 fn dropdown_vertical(anchor: RECT, top: i32, bottom: i32, gap: i32, desired: i32) -> Option<(i32, i32, bool)> {
     let below = (anchor.bottom + gap).max(top);
     let above = (anchor.top - gap).min(bottom);
@@ -935,9 +945,11 @@ impl Menu {
                 }
                 Place::Side { anchor, left } => {
                     let height = desired.min(bottom_edge - top_edge);
-                    let y = ((anchor.top+anchor.bottom-height)/2).clamp(top_edge,bottom_edge-height);
+                    let shown = ((settled * s).round() as i32).clamp(1, height);
+                    let y = side_top(anchor, shown, height, top_edge, bottom_edge);
                     let x = if left {anchor.right + margin} else {anchor.left - margin - pw};
-                    (x, y, height, false)
+                    // Drop down: the window keeps room below for a group to open into.
+                    (x, y, height, true)
                 }
                 Place::Dropdown { anchor, .. } => {
                     let Some((y, height, below)) = dropdown_vertical(anchor, top_edge, bottom_edge, (4.0 * s).round() as i32, desired) else {
@@ -2105,6 +2117,16 @@ mod tests {
         let (y, h, below) = dropdown_vertical(anchor, 8, 230, 4, 316).unwrap();
         assert!(below);
         assert_eq!((y, h), (96, 134));
+    }
+
+    #[test]
+    fn side_menu_opens_beside_the_pointer() {
+        let at = |y: i32| RECT { left: 0, right: 60, top: y - 10, bottom: y + 10 };
+        // Near the top: the visible menu starts beside the icon, not far below it.
+        assert_eq!(side_top(at(195), 300, 700, 8, 1032), 45);
+        assert_eq!(side_top(at(60), 300, 700, 8, 1032), 8);
+        // Near the bottom: it rises so a group can still unfold below.
+        assert_eq!(side_top(at(900), 300, 700, 8, 1032), 332);
     }
 
     #[test]
