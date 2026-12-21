@@ -781,6 +781,14 @@ extern "system" fn host_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 return LRESULT(0);
             }
             let (kind, data, len) = unsafe { ((*cds).dwData, (*cds).lpData as *const u8, (*cds).cbData as usize) };
+            if kind != 1 {
+                let sender = HWND(wp.0 as *mut _);
+                let mut pid = 0u32;
+                unsafe { GetWindowThreadProcessId(sender, Some(&mut pid)) };
+                let op = if kind == 0 && !data.is_null() { unsafe { read_u32(std::slice::from_raw_parts(data, len), 40) } } else { None };
+                trace(|| format!("copydata kind={kind} len={len} op={op:?} from pid {pid} ({}) side_bar={:?}", crate::apps::window_exe(sender),
+                    SIDE_BAR.with(|s| s.get()).map(|(e, r)| (e, r.left, r.top, r.right, r.bottom))));
+            }
             let (added, refuse) = if kind == 1 && !data.is_null() { unsafe { on_icon_message(std::slice::from_raw_parts(data, len)) } } else { (false, false) };
             if kind == 0 && !data.is_null() {
                 if let Some(r) = unsafe { taskbar_pos_answer(std::slice::from_raw_parts(data, len)) } {
@@ -1196,7 +1204,7 @@ pub fn promote_own(uid: u32) -> bool {
 /// Notes what the tray host sees, when HARBOR_TRAY_LOG names a file (for testing). The line is
 /// only put together (and the owner's program looked up) when the log is on, and the file
 /// stops growing at `LOG_CAP`.
-fn trace(line: impl FnOnce() -> String) {
+pub(crate) fn trace(line: impl FnOnce() -> String) {
     static PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     if let Some(path) = PATH.get_or_init(|| std::env::var("HARBOR_TRAY_LOG").ok()) {
         append_capped(std::path::Path::new(path), &line(), true);

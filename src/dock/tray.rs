@@ -997,5 +997,13 @@ impl Dock {
             }
         };
         crate::tray::set_side_bar(bar);
+        crate::tray::trace(|| format!("status: edge={:?} dpi_scale={} m.s={} plate_h={} rail_scale={} win={},{},{},{} spots={:?}",
+            self.cfg.layout.dock_edge, self.scale, m.s, m.plate_h, self.rail_scale, wr.left, wr.top, wr.right, wr.bottom,
+            spots_log(&st.tray_keys, &st.zones)));
     }
+}
+
+/// Tray keys and their zones, for the tray log.
+fn spots_log(keys: &[String], zones: &[[f32; 2]]) -> String {
+    format!("{} keys, zones {:?}", keys.len(), zones)
 }
