@@ -1390,6 +1390,7 @@ impl Dock {
         self.publish_icon_spots();
         self.schedule_desktop_icons();
         self.sync_alert_bounces();
+        self.sharpen_status();
     }
 
     /// Records where each open window's icon sits (see icon_spot).
@@ -4532,6 +4533,8 @@ pub struct StatusArea {
     /// they open for it).
     tray_gap: Option<usize>,
     width: f32,
+    /// The rail scale it was last drawn at (see `sharpen_status`).
+    density: f32,
     /// Each zone's [left, right] within the area: the overflow button (if shown), tray icons,
     /// then system icons, then the clock.
     zones: Vec<[f32; 2]>,

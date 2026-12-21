@@ -299,6 +299,7 @@ impl Dock {
             icons: HashMap::new(),
             tray_gap: None,
             width: 0.0,
+            density: 0.0,
             zones: Vec::new(),
             overflow: false,
             tray_keys: Vec::new(),
@@ -333,6 +334,21 @@ impl Dock {
         self.status.as_ref().map_or(0.0, |s| s.width)
     }
 
+    /// The scale the status area is shown at, which it is drawn at too: below 1 on a crowded
+    /// side rail, which the compositor shrinks to fit the screen.
+    fn status_density(&self) -> f32 {
+        if self.cfg.layout.dock_edge.side() { self.rail_scale.clamp(0.05, 1.) } else { 1. }
+    }
+
+    /// Draws the status area again if the side rail's scale changed since it was drawn (an app
+    /// or widget came, went or changed size): stretched to the new scale, it looks soft.
+    pub(super) fn sharpen_status(&mut self) {
+        let density = self.status_density();
+        if self.status.as_ref().is_some_and(|st| st.density != density) {
+            self.redraw_status();
+        }
+    }
+
     /// Redraws the status area; if its width changed, the dock re-lays itself out around it.
     pub fn redraw_status(&mut self) {
         if self.visuals.live.is_some() { return; }
@@ -345,6 +361,9 @@ impl Dock {
         let overflow_open = crate::overflow::is_open();
         let lit = self.lit_zone(overflow as usize + tray.len());
         let end_r = self.status_end_r();
+        // A crowded side rail is shrunk by the compositor: draw at the size it is shown at, so
+        // it is shown pixel for pixel (drawing bigger and letting it shrink looks soft).
+        let density = self.status_density();
         let Some(st) = self.status.as_mut() else { return };
         st.lit = lit;
         let look = crate::gfx::StatusLook {
@@ -367,14 +386,11 @@ impl Dock {
         // The clock and tray grow and shrink with the dock (sized for the default 52 px icons).
         // Never smaller than Windows' own taskbar draws them, even on a small dock.
         let s = widget_scale(&self.cfg,&m).max(m.s);
-        // A crowded side rail is shrunk by the compositor: draw at the size it is shown at, so
-        // it is shown pixel for pixel (drawing bigger and letting it shrink looks soft).
-        let side = self.cfg.layout.dock_edge.side();
-        let density = if side { self.rail_scale.clamp(0.05, 1.) } else { 1. };
         let text_density = density;
         let Ok((w, zones)) = self.gfx.draw_status(&st.surface, &look, m.plate_h, s, text_density) else { return };
         let (sw, sh) = crate::gfx::status_surface_size(w, m.plate_h, text_density);
         let _ = st.sprite.SetSize(v2(sw, sh));
+        st.density = density;
         if let Some(i)=st.hover.filter(|&i|i<zones.len()){
             let side=self.cfg.layout.dock_edge.side();
             let h=if side {m.plate_h-8.*s} else {(m.plate_h-14.*s).min(44.*s)};
@@ -470,6 +486,9 @@ impl Dock {
             if !self.pointer.hovering {
                 self.set_rest_region();
             }
+            // Its own new width can change the rail's scale. The width is settled now, so this
+            // draws at most once more.
+            self.sharpen_status();
         }
         self.publish_tray_spots();
     }
