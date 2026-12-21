@@ -38,6 +38,19 @@ pub fn picture(monitor: RECT) -> Option<Picture> {
     .flatten()
 }
 
+/// Warm a wallpaper-only fallback without blocking Settings or the minimize click.
+pub fn preload(monitor: RECT) -> std::sync::Arc<std::sync::OnceLock<Picture>> {
+    let result = std::sync::Arc::new(std::sync::OnceLock::new());
+    let ready = result.clone();
+    let _ = std::thread::Builder::new().name("Settings wallpaper".into()).spawn(move || unsafe {
+        if CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() {
+            if let Ok(p) = read(monitor) { let _ = ready.set(p); }
+            CoUninitialize();
+        }
+    });
+    result
+}
+
 fn read(monitor: RECT) -> Result<Picture> {
     unsafe {
         let wall: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;

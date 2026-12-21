@@ -262,10 +262,23 @@ fn sample_count(style: bool) -> usize {
     if style { crate::gfx::IconStyle::ALL.len() } else { crate::gfx::IconShape::ALL.len() }
 }
 
-/// Windows app mode and its accent colour are independent of dock glass.
+// Only the live configuration changes UI colors. Profile reads have no side effects.
+thread_local! {
+    static PANEL_DARK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn set_panel_mode(mode: &str) -> bool {
+    let next = match mode { "light" => Some(false), "dark" => Some(true), _ => None };
+    PANEL_DARK.replace(next) != next
+}
+
+pub fn panel_dark() -> bool {
+    PANEL_DARK.get().unwrap_or_else(crate::tiles::dark_mode)
+}
+
 pub fn theme() -> (bool, D2D1_COLOR_F) {
     let ui = UISettings::new().ok();
-    let dark = crate::tiles::dark_mode();
+    let dark = panel_dark();
     (dark, accent_for(ui.as_ref(), dark))
 }
 
@@ -291,7 +304,10 @@ pub fn set_icon_theme(v: &str) {
 /// Like [`theme`], for drawing the dock's icons: light or dark as the "icon_theme" setting says.
 pub fn icon_theme() -> (bool, D2D1_COLOR_F) {
     match ICON_THEME.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => theme(),
+        0 => {
+            let dark = crate::tiles::dark_mode();
+            (dark, accent_for(UISettings::new().ok().as_ref(), dark))
+        }
         n => (n == 2, accent_for(UISettings::new().ok().as_ref(), n == 2)),
     }
 }
@@ -477,6 +493,7 @@ struct Settings {
     s: f32,
     dark: bool,
     backdrop: SettingsBackdrop,
+    wallpaper: Option<(RECT, std::sync::Arc<std::sync::OnceLock<crate::mica::Picture>>)>,
     accent: D2D1_COLOR_F,
     document: SettingsDocument,
     navigation: Navigation,
@@ -623,7 +640,6 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
         let (dark, accent) = theme();
         let (cfg, revision) = Config::load();
         let backdrop = SettingsBackdrop::apply(hwnd, &cfg, dark);
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
         apply_window_theme(hwnd, dark);
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
@@ -640,6 +656,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
         let dwrite = gfx.dwrite();
         Some(Settings {
             backdrop,
+            wallpaper: None,
             hwnd,
             gfx,
             startup: crate::dock::startup_enabled(),
@@ -705,8 +722,8 @@ impl SettingsBackdrop {
             if dark { [0.10, 0.10, 0.12] } else { [0.96, 0.96, 0.97] }
         } else { [r, g, b].map(|v| v as f32 / 255.0) };
         let opacity = if material == DWMSBT_NONE { 1.0 }
-            else if glass.mica { 0.12 }
-            else if glass.grain { 0.22 }
+            else if glass.mica { 0.08 }
+            else if glass.grain { 0.04 }
             else { (a as f32 / 255.0).clamp(0.12, 0.90) };
         Self { material, available: true, surface: rgba(rgb[0], rgb[1], rgb[2], opacity),
             sidebar_alpha: if material == DWMSBT_NONE { 1.0 } else { opacity * 0.75 } }
@@ -714,8 +731,10 @@ impl SettingsBackdrop {
 
     fn apply(hwnd: HWND, cfg: &Config, dark: bool) -> Self {
         let mut next = Self::new(cfg, dark);
-        if unsafe { DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &next.material as *const _ as *const _, 4) }.is_err() {
-            next.available = false;
+        unsafe {
+            let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+            next.available = DwmExtendFrameIntoClientArea(hwnd, &margins).is_ok()
+                && DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &next.material as *const _ as *const _, 4).is_ok();
         }
         next
     }
@@ -1423,7 +1442,19 @@ impl Settings {
         rect(14.0 * s, top, (NAV_W - 14.0) * s, top + 42.0_f32.min(stride-1.) * s)
     }
 
+    fn warm_wallpaper(&mut self) {
+        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+        unsafe {
+            let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
+                && self.wallpaper.as_ref().is_none_or(|(r, _)| *r != info.rcMonitor) {
+                self.wallpaper = Some((info.rcMonitor, crate::mica::preload(info.rcMonitor)));
+            }
+        }
+    }
+
     fn resize(&mut self) {
+        self.warm_wallpaper();
         let mut rc = RECT::default();
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut rc);
@@ -2411,6 +2442,22 @@ impl Settings {
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
             let bg = if self.dark { 0.12 } else { 0.96 };
             ctx.Clear(Some(&rgba(bg,bg,bg,if opaque {1.0} else {0.0})));
+            // DWM supplies the live material outside the drawing surface. Approximate
+            // it in the animation from wallpaper only, never other windows' pixels.
+            if opaque && self.backdrop.available && self.backdrop.material != DWMSBT_NONE
+                && let Some((monitor, ready)) = &self.wallpaper
+                && let Some(pic) = ready.get()
+                && let Ok(bitmap) = ctx.CreateBitmap(D2D_SIZE_U { width: pic.w, height: pic.h },
+                    Some(pic.pixels.as_ptr().cast()), pic.w * 4, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE))
+            {
+                let mut origin = POINT::default();
+                if windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut origin).as_bool() {
+                    let area = rect((monitor.left-origin.x) as f32, (monitor.top-origin.y) as f32,
+                        (monitor.right-origin.x) as f32, (monitor.bottom-origin.y) as f32);
+                    let amount = if self.backdrop.material == DWMSBT_MAINWINDOW { 0.16 } else { 0.40 };
+                    ctx.DrawBitmap(&bitmap, Some(&area), amount, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                }
+            }
             let result = (|| -> Result<()> {
                 let brush = |c: D2D1_COLOR_F, a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { a: c.a * a, ..c }, None);
                 let fill_rr = |r: D2D_RECT_F, rad: f32, c: D2D1_COLOR_F, a: f32| -> Result<()> {
@@ -2945,9 +2992,25 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     LRESULT(0)
                 } else { DefWindowProcW(hwnd, msg, wp, lp) }
             }
+            WM_EXITSIZEMOVE => {
+                with(|s| s.warm_wallpaper());
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_DWMCOMPOSITIONCHANGED | WM_ACTIVATE if msg != WM_ACTIVATE || wp.0 & 0xffff != 0 => {
+                let result = DefWindowProcW(hwnd, msg, wp, lp);
+                if !IsIconic(hwnd).as_bool() {
+                    with(|s| {
+                        s.backdrop.material = DWMSBT_AUTO;
+                        s.draw();
+                    });
+                }
+                result
+            }
             WM_SIZE => {
                 with(|s| {
                     if wp.0==SIZE_MINIMIZED as usize {
+                        // DWM can drop the frame while minimized. Force reapplication on restore.
+                        s.backdrop.material = DWMSBT_AUTO;
                         let _=s.gfx.root.SetScale(crate::gfx::v3(1.,1.,1.));
                         let _=s.gfx.root.SetOpacity(1.);
                         return;
@@ -3280,11 +3343,22 @@ fn hidden_behaviour_tabs() {
         let hwnd = page.hwnd;
         let _ = SetWindowPos(hwnd, HWND_BOTTOM, -30000,-30000,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
         WIN.with(|w| *w.borrow_mut() = Some(page));
-        with(|s| s.dark = !crate::tiles::dark_mode());
-        theme_changed();
-        with(|s| assert_eq!(s.dark, crate::tiles::dark_mode())).unwrap();
+        let icon_dark = icon_theme().0;
+        for (mode, dark) in [("light", false), ("dark", true), ("auto", crate::tiles::dark_mode())] {
+            set_panel_mode(mode);
+            theme_changed();
+            with(|s| assert_eq!(s.dark, dark)).unwrap();
+            assert_eq!(icon_theme().0, icon_dark);
+        }
+        let expected = with(|s| s.backdrop.material).unwrap();
         let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
         assert!(IsIconic(hwnd).as_bool());
+        let none = DWMSBT_NONE;
+        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &none as *const _ as *const _, 4).unwrap();
+        let _ = SendMessageW(hwnd, WM_SIZE, WPARAM(SIZE_RESTORED as usize), LPARAM(0));
+        let mut actual = DWMSBT_AUTO;
+        DwmGetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &mut actual as *mut _ as *mut _, 4).unwrap();
+        assert_eq!(actual, expected, "restored backdrop");
         assert!(crate::apps::WindowScanner::default().scan_now().iter().any(|w| w.hwnd == hwnd));
         let _ = DestroyWindow(hwnd);
     }

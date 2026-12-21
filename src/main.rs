@@ -520,6 +520,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 },
                 TIMER_CONFIG => {
                     let (cfg, text) = config::Config::load();
+                    if settings::set_panel_mode(cfg.glass_mode()) { request_theme_refresh(); }
                     snapshot::memory_only(cfg.previews.memory_only_previews);
                     media::keep_paused(cfg.widgets.now_playing_paused);
                     search::configure(hwnd, &cfg.search.shortcut);
@@ -1192,6 +1193,7 @@ fn main() {
         CONTROLLER_HWND.store(ctl.0 as isize, Ordering::Relaxed);
         diagnostics::monitor(ctl);
         let cfg = config::Config::load().0;
+        settings::set_panel_mode(cfg.glass_mode());
         media::keep_paused(cfg.widgets.now_playing_paused);
         media::start(ctl);
 

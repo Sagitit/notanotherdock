@@ -570,8 +570,8 @@ impl Config {
                 let a = (self.appearance.liquid_dark * 2.55).round() as u8;
                 (if dark { (16, 16, 20, a) } else { (242, 242, 247, a) }, true)
             }
-            "acrylic" => (if dark { (44, 44, 44, 190) } else { (249, 249, 249, 185) }, false),
-            "mica" => (if dark { (32, 32, 32, 190) } else { (243, 243, 243, 140) }, false),
+            "acrylic" => (if dark { (44, 44, 44, 140) } else { (249, 249, 249, 150) }, false),
+            "mica" => (if dark { (32, 32, 32, 215) } else { (243, 243, 243, 210) }, false),
             c => {
                 let original = parse_color(c, DARK_GLASS);
                 let a = original.3;

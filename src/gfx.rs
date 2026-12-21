@@ -248,7 +248,7 @@ impl Gfx {
                 format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                 let glyph_format = text_format(w!("Segoe Fluent Icons"), 10.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
                 glyph_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-                let dark = crate::tiles::dark_mode();
+                let dark = crate::settings::panel_dark();
                 let ink = preview_ink(dark, false);
                 let text = brush(ink, ink, ink, 1.0)?;
                 let secondary = brush(ink, ink, ink, 0.786)?;
@@ -2484,7 +2484,7 @@ impl Rounded {
 
     /// The property set whose "Scale" sizes the corners (see [`Rounded::corner_scale`]).
     pub fn retint(&self) {
-        self.retint_with(panel_tint(crate::tiles::dark_mode()));
+        self.retint_with(panel_tint(crate::settings::panel_dark()));
     }
 
     fn retint_with(&self, tint: Color) {
@@ -2532,7 +2532,7 @@ impl Rounded {
         let lens_key = area.as_ref().map(|a| std::rc::Rc::as_ptr(a) as usize).unwrap_or(0);
         // The tint follows the dock's glass type, so a switch in Settings (dark to acrylic, say)
         // reaches a pop-up that was made under the old one.
-        let tint = panel_tint_for(cfg, crate::tiles::dark_mode());
+        let tint = panel_tint_for(cfg, crate::settings::panel_dark());
         let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, cfg.appearance.liquid_rim.round() as u32, lens_key, (tint.A, tint.R, tint.G, tint.B));
         if self.look == Some(look) {
             return Ok(());

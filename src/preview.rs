@@ -96,6 +96,7 @@ pub struct Preview {
     pub hwnd: HWND,
     gfx: Gfx,
     panel: ContainerVisual,
+    round: crate::gfx::Rounded,
     layers: [Layer; 2],
     current: usize,
     tiles: Vec<Tile>,
@@ -150,7 +151,7 @@ impl Preview {
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &no_round as *const _ as *const _, 4);
             let gfx = Gfx::new(&dock_gfx.engine(), hwnd).ok()?;
             let c = gfx.compositor.clone();
-            let build = || -> Result<(ContainerVisual, [Layer; 2], CubicBezierEasingFunction, ImplicitAnimationCollection)> {
+            let build = || -> Result<(ContainerVisual, crate::gfx::Rounded, [Layer; 2], CubicBezierEasingFunction, ImplicitAnimationCollection)> {
                 // WinUI's "decelerate" curve: quick start, long soft landing.
                 let ease = c.CreateCubicBezierEasingFunction(v2(0.1, 0.9), v2(0.2, 1.0))?;
                 let glide = c.CreateImplicitAnimationCollection()?;
@@ -176,9 +177,9 @@ impl Preview {
                     blur.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
                     panel.Children()?.InsertAtTop(&blur)?;
                 }
-                // Dark acrylic tint, like WinUI's flyout background in dark mode.
+                // Keep the tint in sync with the title and button colors.
                 let tint = c.CreateSpriteVisual()?;
-                tint.SetBrush(&c.CreateColorBrushWithColor(crate::gfx::panel_tint(true))?)?;
+                tint.SetBrush(&c.CreateColorBrushWithColor(crate::gfx::panel_tint(crate::settings::panel_dark()))?)?;
                 tint.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
                 panel.Children()?.InsertAtTop(&tint)?;
                 let mut layers = Vec::new();
@@ -194,16 +195,18 @@ impl Preview {
                     layers.push(Layer { root, text, surface });
                 }
                 // Smooth rounded corners and a hairline border on top of everything.
-                crate::gfx::Rounded::new(&panel).fit(&gfx, &panel, r, 1.0, windows::UI::Color { A: 0x2A, R: 255, G: 255, B: 255 })?;
+                let mut round = crate::gfx::Rounded::new(&panel);
+                round.fit(&gfx, &panel, r, 1.0, windows::UI::Color { A: 0x2A, R: 255, G: 255, B: 255 })?;
                 gfx.root.Children()?.InsertAtTop(&panel)?;
                 let mut it = layers.into_iter();
-                Ok((panel, [it.next().unwrap(), it.next().unwrap()], ease, glide))
+                Ok((panel, round, [it.next().unwrap(), it.next().unwrap()], ease, glide))
             };
-            let (panel, layers, ease, glide) = build().ok()?;
+            let (panel, round, layers, ease, glide) = build().ok()?;
             Some(Preview {
                 hwnd,
                 gfx,
                 panel,
+                round,
                 layers,
                 current: 0,
                 tiles: Vec::new(),
@@ -558,6 +561,11 @@ impl Preview {
     }
 
     // ------------------------------------------------------------ drawing & motion
+
+    pub fn theme_changed(&self) {
+        self.round.retint();
+        if self.visible() { self.redraw(); }
+    }
 
     fn redraw(&self) {
         let tiles: Vec<CardTile> = self.tiles.iter().map(|t| CardTile { rect: t.rect, close: t.close, title: t.title.clone() }).collect();

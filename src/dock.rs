@@ -565,6 +565,7 @@ impl Dock {
         };
         config::write_help_file();
         dock.rebuild();
+        let _ = dock.animate_open();
         dock
     }
 
@@ -651,6 +652,7 @@ impl Dock {
     /// message it sends). Widgets read the colours each time they're drawn, so they're simply
     /// drawn again, and Mica's picture follows the wallpaper.
     pub fn theme_changed(&mut self) {
+        if let Some(preview) = &self.preview { preview.theme_changed(); }
         if self.theme_key() != self.built_theme {
             self.rebuild();
         } else {
@@ -743,6 +745,31 @@ impl Dock {
             self.win_w = if edge.side() {h} else {w} as f32;
             w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE).is_ok()
         }
+    }
+
+    // Animate the completed layout as one unit. All three islands stay inside
+    // the final window region and share one scale, even on a rotated rail.
+    fn animate_open(&self) -> Result<()> {
+        let duration = self.cfg.dock_ms();
+        if !self.built || duration == 0 || self.visibility.hidden { return Ok(()); }
+        let root = &self.gfx.root;
+        let c = &self.gfx.compositor;
+        let ease = c.CreateCubicBezierEasingFunction(v2(0.19, 0.78), v2(0.26, 1.0))?;
+        let fade = c.CreateScalarKeyFrameAnimation()?;
+        fade.InsertKeyFrame(0.0, 0.0)?;
+        fade.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease)?;
+        fade.SetDuration(ms(duration.min(200)))?;
+        root.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
+        if !self.cfg.animation.reduce_motion {
+            let m = self.metrics();
+            root.SetCenterPoint(v3((self.rest.outer_left + self.rest.outer_right) * 0.5, m.win_h, 0.0))?;
+            let scale = c.CreateVector3KeyFrameAnimation()?;
+            scale.InsertKeyFrame(0.0, v3(0.72, 0.72, 1.0))?;
+            scale.InsertKeyFrameWithEasingFunction(1.0, v3(1.0, 1.0, 1.0), &ease)?;
+            scale.SetDuration(ms(duration.saturating_mul(2)))?;
+            root.StartAnimation(&HSTRING::from("Scale"), &scale)?;
+        }
+        Ok(())
     }
 
     fn prepare_icons(&mut self) {
@@ -3251,8 +3278,8 @@ impl Dock {
                             // cannot supply the starting position for this drop.
                             let x = x - (self.layout.centers[i] - rest_x);
                             snap(&item.props, "A", &mut item.appear, 1.0);
-                            animate_folder_drop(&c, &item.props, "R", x, rest_x, duration);
-                            animate_folder_drop(&c, &item.props, "Y", y, rest_y, duration);
+                            animate_layout_value(&c, &item.props, "R", x, rest_x, duration);
+                            animate_layout_value(&c, &item.props, "Y", y, rest_y, duration);
                         }
                     }
                 }
@@ -3695,6 +3722,13 @@ impl Dock {
         self.update_label();
         if icons_changed { self.prepare_icons(); }
         if apps || icons_changed { self.refresh(); } else if position { self.relayout_islands(); }
+        if icons_changed && !apps && !self.cfg.animation.reduce_motion && self.cfg.dock_ms() > 0 {
+            // A style refresh changes the artwork in its slot. Keep the plate,
+            // running dots and neighboring panels at their settled positions.
+            for item in &self.items {
+                animate_layout_value(&self.gfx.compositor, &item.props, "A", 0.82, 1.0, self.cfg.dock_ms());
+            }
+        }
         if visibility { self.update_fullscreen(); self.update_smart_hide(); }
     }
 
@@ -3998,7 +4032,7 @@ fn snap(p: &CompositionPropertySet, name: &str, last: &mut f32, v: f32) {
     *last = v;
 }
 
-fn animate_folder_drop(c: &Compositor, props: &CompositionPropertySet, name: &str, start: f32, end: f32, duration: u32) {
+fn animate_layout_value(c: &Compositor, props: &CompositionPropertySet, name: &str, start: f32, end: f32, duration: u32) {
     let run = || -> Result<()> {
         let animation = c.CreateScalarKeyFrameAnimation()?;
         let ease = c.CreateCubicBezierEasingFunction(v2(0.2, 0.75), v2(0.25, 1.0))?;
@@ -4778,6 +4812,12 @@ fn review_pin_args_follow_edits() {
         assert_eq!(d.items[0].args,"first");
         let plate = d.visuals.plate.clone().unwrap();
         let slot = d.items[0].slot.clone();
+        d.cfg.animation.animation_ms = 140;
+        d.cfg.animation.reduce_motion = false;
+        d.visibility.hidden = false;
+        d.animate_open().unwrap();
+        assert_eq!(d.gfx.root.CenterPoint().unwrap().Y, d.metrics().win_h);
+        cfg.animation = d.cfg.animation.clone();
         let bounds = (d.visuals.pl, d.visuals.pr, d.metrics().win_h);
         for style in ["flat", "glass", "soft", "mono", "material", "clay", "glass-color"] {
             cfg.appearance.icon_style = style.into();

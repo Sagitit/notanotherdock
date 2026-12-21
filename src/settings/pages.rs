@@ -118,7 +118,7 @@ impl View<'_> {
                 row("background", "\u{E771}", "Glass type", "Acrylic adds frost, Mica uses your wallpaper, and Liquid glass bends the view behind the dock.", Choice(backgrounds)),
                 Row {
                     enabled: self.get_choice("background") != "custom",
-                    ..row("glass_theme", "\u{E793}", "Color mode", "Choose the dock color independently of icon colors. Follow Windows uses your app mode.",
+                    ..row("glass_theme", "\u{E793}", "Color mode", "Applies to the dock, Settings and popups. Icons have their own theme.",
                         Choice(vec![("auto".into(), "Follow Windows".into()), ("light".into(), "Light".into()), ("dark".into(), "Dark".into())]))
                 },
                 Row {
