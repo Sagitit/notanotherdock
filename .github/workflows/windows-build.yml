@@ -10,9 +10,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rev: [a20e32c]
-        mode: [wind]
+        include:
+          - { rev: e2940e0, mode: pageheap, n: 1 }
+          - { rev: e2940e0, mode: plain, n: 1 }
+          - { rev: a20e32c, mode: pageheap, n: 1 }
+          - { rev: a20e32c, mode: plain, n: 1 }
     env:
+      HARD: 1
       CARGO_PROFILE_RELEASE_STRIP: none
       CARGO_PROFILE_RELEASE_DEBUG: 1
       CARGO_TARGET_DIR: D:\t
@@ -27,8 +31,6 @@ jobs:
           cd D:\src
           cargo "+$env:TC" build --locked --release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:TC" test --locked --release
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           mkdir D:\run | Out-Null
           copy D:\t\release\not-another-dock.exe D:\run\dockhunt.exe
       - name: Set up
@@ -38,6 +40,7 @@ jobs:
           Set-Content "$d\run-without-installing.txt" 'D:\run\dockhunt.exe'
           Set-Content "$d\setup-done" '1' -NoNewline
           python -m pip -q install pillow
+          1..60 | % { Set-Content "$env:USERPROFILE\Desktop\note $_.txt" $_ }
           Get-Process explorer,dwm -ErrorAction SilentlyContinue | Format-Table Name,Id,SessionId
           if (!(Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep 8 }
           if ('${{ matrix.mode }}' -eq 'pageheap') {
@@ -52,7 +55,7 @@ jobs:
           Set-ItemProperty $w DumpFolder 'D:\out'
           Set-ItemProperty $w DumpType 2 -Type DWord
       - name: Drive
-        run: python .crashhunt\wind.py D:\run\dockhunt.exe D:\out
+        run: python .crashhunt\drive.py D:\run\dockhunt.exe 25 ${{ matrix.mode }} D:\out
       - name: Collect
         if: always()
         run: |
