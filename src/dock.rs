@@ -305,8 +305,20 @@ struct Metrics {
     win_h: f32,
 }
 
+#[derive(Clone, Copy)]
+struct LiveLayout {
+    original: Metrics,
+    widget_scale: f32,
+    depth: i32,
+    radius: f32,
+}
+
 #[derive(Default)]
 struct DockVisuals {
+    live: Option<LiveLayout>,
+    tint: Option<CompositionColorBrush>,
+    clips: std::cell::RefCell<Vec<windows::core::Weak<RectangleClip>>>,
+    mask: Option<CompositionNineGridBrush>,
     assembling: bool,
     #[cfg(test)]
     region_updates: std::cell::Cell<usize>,
@@ -575,8 +587,10 @@ impl Dock {
 
     fn metrics(&self) -> Metrics {
         let s = self.scale;
-        let base = (self.cfg.layout.icon_size * s).round();
-        let pad = (self.cfg.layout.padding * s).round();
+        // Keep subpixel motion while dragging. Resting artwork uses pixel-aligned sizes.
+        let px = |v: f32| if self.visuals.live.is_some() { v * s } else { (v * s).round() };
+        let base = px(self.cfg.layout.icon_size);
+        let pad = px(self.cfg.layout.padding);
         let mag = self.cfg.layout.magnification;
         let icon_px = (base * mag).ceil();
         // Reserve the largest icon shadow so restyling never changes window geometry.
@@ -588,11 +602,13 @@ impl Dock {
         Metrics {
             s,
             base,
-            gap: (self.cfg.layout.spacing * s).round(),
+            gap: px(self.cfg.layout.spacing),
             pad,
             plate_h: base + pad * 2.0,
             mag,
-            win_h: (pad + base * mag + (52.0 * s).max(bounce_room)).ceil(),
+            win_h: self.visuals.live.map_or_else(
+                || (pad + base * mag + (52.0 * s).max(bounce_room)).ceil(),
+                |live| live.depth as f32 - self.margin_px()),
         }
     }
 
@@ -601,6 +617,7 @@ impl Dock {
     /// Re-reads screen geometry and rebuilds every visual. Used at start-up and after
     /// settings, resolution or scaling changes.
     pub fn rebuild(&mut self) {
+        self.visuals.live = None;
         crate::status::SECONDS.store(self.cfg.status.clock_seconds, std::sync::atomic::Ordering::Relaxed);
         crate::preview::set_title_style(self.cfg.previews.preview_title_size, self.cfg.previews.preview_title_bold);
         // The window-preview panel keeps the glass it was made with: a closed one is made
@@ -863,13 +880,24 @@ impl Dock {
         self.visuals.sep2_visible = false;
 
         // Dock background ("plate"): blurred backdrop + tint, rounded.
+        let radius = self.corner_px(&m);
+        self.visuals.clips.get_mut().clear();
+        self.visuals.mask = Some(self.gfx.rounded_brush(radius, None)?);
+        self.visuals.tint = Some(c.CreateColorBrushWithColor(color(self.cfg.glass().tint))?);
+        self.visuals.g = Some(g.clone());
+        let (_, dot_d, dot_y) = self.rows();
+        for (key, value) in [("Top", m.win_h - m.plate_h), ("Height", m.plate_h),
+            ("Zoom", 1.), ("SideScale", 1.), ("SideHeight", 1.),
+            ("DotY", dot_y + (dot_d / 2.).round()), ("SepY", (m.win_h - m.plate_h / 2. - (m.base * 0.62).round() / 2.).round())] {
+            g.InsertScalar(&HSTRING::from(key), value)?;
+        }
         let plate = self.glass()?;
         plate.SetOffset(v3(mid, m.win_h - m.plate_h, 0.0))?;
         plate.SetSize(v2(0.0, m.plate_h))?;
         let left = "(g.L + g.H * g.ML)";
         let right = "(g.R + g.H * g.MR)";
-        bind(&c, &plate, "Offset", &format!("Vector3({left}, {}, 0)", m.win_h - m.plate_h), &[("g", &g)])?;
-        bind(&c, &plate, "Size", &format!("Vector2({right} - {left}, {})", m.plate_h), &[("g", &g)])?;
+        bind(&c, &plate, "Offset", &format!("Vector3({left}, g.Top, 0)"), &[("g", &g)])?;
+        bind(&c, &plate, "Size", &format!("Vector2({right} - {left}, g.Height)"), &[("g", &g)])?;
         let border_col = self.cfg.glass().border;
         // The whole dock slides down/up as one piece for auto-hide.
         self.visibility.tucked = false;
@@ -897,8 +925,7 @@ impl Dock {
         let sep_size = v2(m.s.max(1.0).round(), (m.base * 0.62).round());
         sep.SetSize(sep_size)?;
         sep.SetOpacity(0.0)?;
-        let sep_y = (m.win_h - m.plate_h / 2.0 - sep_size.Y / 2.0).round();
-        bind(&c, &sep, "Offset", &format!("Vector3(g.SR + g.H * g.SC - {}, {sep_y}, 0)", sep_size.X / 2.0), &[("g", &g)])?;
+        bind(&c, &sep, "Offset", &format!("Vector3(g.SR + g.H * g.SC - {}, g.SepY, 0)", sep_size.X / 2.0), &[("g", &g)])?;
         sep.SetImplicitAnimations(&anims)?;
         apps.Children()?.InsertAtTop(&sep)?;
         // The same line before the Recycle Bin.
@@ -906,7 +933,7 @@ impl Dock {
         sep2.SetBrush(&c.CreateColorBrushWithColor(color(sep_col))?)?;
         sep2.SetSize(sep_size)?;
         sep2.SetOpacity(0.0)?;
-        bind(&c, &sep2, "Offset", &format!("Vector3(g.SR2 + g.H * g.SC2 - {}, {sep_y}, 0)", sep_size.X / 2.0), &[("g", &g)])?;
+        bind(&c, &sep2, "Offset", &format!("Vector3(g.SR2 + g.H * g.SC2 - {}, g.SepY, 0)", sep_size.X / 2.0), &[("g", &g)])?;
         sep2.SetImplicitAnimations(&anims)?;
         apps.Children()?.InsertAtTop(&sep2)?;
         self.visuals.bin_separator = Some(sep2);
@@ -919,7 +946,7 @@ impl Dock {
         if self.cfg.glass().liquid {
             // In liquid glass the name label is a drop of the same glass: it follows the label
             // as it moves and fades, and the label draws only its text on top.
-            let drop = self.glass_r((13.0 * m.s).floor())?;
+            let drop = self.glass_r((13.0 * m.s).floor(), false)?;
             for (prop, expr) in [("Offset", "l.Offset"), ("Size", "l.Size"), ("Opacity", "l.Opacity")] {
                 let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
                 ex.SetReferenceParameter(&HSTRING::from("l"), &label)?;
@@ -935,7 +962,6 @@ impl Dock {
         self.tooltip.label_surface = Some(label_surface);
         self.visuals.anims = Some(anims);
         self.tooltip.label_anims = Some(label_anims);
-        self.visuals.g = Some(g);
         if self.cfg.status.status_area {
             let _ = self.make_status();
         }
@@ -1087,7 +1113,7 @@ impl Dock {
         children.InsertAtTop(&dot)?;
 
         // Position and size are formulas the compositor evaluates each frame.
-        let (icon_y, dot_d, dot_y) = self.rows();
+        let (icon_y, _, _) = self.rows();
         let g = self.visuals.g.clone().ok_or_else(|| Error::from(E_FAIL))?;
         let props = c.CreatePropertySet()?;
         for (k, v) in [("R", self.win_w / 2.0), ("C", 0.0), ("S", 1.0), ("Y", icon_y), ("Lift", 0.0), ("A", 0.0)] {
@@ -1095,11 +1121,11 @@ impl Dock {
         }
         // C: how far magnifying moves it from its resting centre R (so a change of layout glides, hovered or not).
         let x = "(p.R + g.H * p.C)";
-        let k = "(p.A * (1 + g.H * (p.S - 1) + p.Lift))";
+        let k = "(g.Zoom * p.A * (1 + g.H * (p.S - 1) + p.Lift))";
         let refs: [(&str, &CompositionPropertySet); 2] = [("p", &props), ("g", &g)];
         bind(&c, &slot, "Offset", &format!("Vector3({x} - {}, p.Y, 0)", m.base / 2.0), &refs)?;
         bind(&c, &slot, "Scale", &format!("Vector3({k}, {k}, 1)"), &refs)?;
-        bind(&c, &dot, "Offset", &format!("Vector3({x}, {}, 0)", dot_y + (dot_d / 2.0).round()), &refs)?;
+        bind(&c, &dot, "Offset", &format!("Vector3({x}, g.DotY, 0)"), &refs)?;
         Ok(Item {
             props,
             r: f32::NAN,
@@ -1191,6 +1217,7 @@ impl Dock {
     }
 
     fn refresh_windows(&mut self, force: bool) {
+        if self.visuals.live.is_some() { return; }
         if self.pointer.drag.is_some() {
             // Don't reshuffle icons under the user's mouse; try again shortly.
             unsafe {
@@ -1548,7 +1575,8 @@ impl Dock {
         // The status area (clock, tray) follows the apps at the right end.
         // The apps stay centred on the screen; the status island sits to their right
         // (shifted left only if it wouldn't fit).
-        let extra = self.status_width();
+        let ratio = self.visuals.live.map_or(1., |live| widget_scale(&self.cfg, &m) / live.widget_scale);
+        let extra = self.status_width() * ratio;
         let pill_gap = crate::widgets::px(self.cfg.layout.pill_spacing, m.s);
         let status_gap = if extra > 0.0 { pill_gap } else { 0.0 };
         let side = self.side_pad(&m);
@@ -1558,7 +1586,7 @@ impl Dock {
             self.strip.slots
                 .iter()
                 .filter(|w| w.strip == strip)
-                .map(|w| crate::widgets::StripItem { id: w.widget.id(), want: w.state.w, min: w.state.w })
+                .map(|w| crate::widgets::StripItem { id: w.widget.id(), want: w.state.w * ratio, min: w.state.w * ratio })
                 .collect()
         };
         let (placed_l, placed_r, shift) = crate::widgets::fit(
@@ -1569,7 +1597,8 @@ impl Dock {
             pill_gap,
             self.win_w - 2.0 * m.pad,
         );
-        let center = ((self.win_w - total_rest.max(m.base)) / 2.0 + shift).round();
+        let center = (self.win_w - total_rest.max(m.base)) / 2.0 + shift;
+        let center = if self.visuals.live.is_some() { center } else { center.round() };
         let left_w: f32 = placed_l.iter().map(|p| p.w + pill_gap).sum();
         let right_w: f32 = placed_r.iter().map(|p| p.w + pill_gap).sum();
         let start = side + left_w + m.pad;
@@ -1696,12 +1725,14 @@ impl Dock {
         let l = self.compute(mouse);
         let rest = if mouse.is_some() { self.compute(None) } else { l.clone() };
         let m = self.metrics();
-        let (icon_y, _, _) = self.rows();
+        let (mut icon_y, _, _) = self.rows();
+        // The sprite scales around the bottom center of its original slot.
+        if let Some(live) = self.visuals.live { icon_y += m.base - live.original.base; }
         let Some(g) = self.visuals.g.clone() else { return };
         let c = self.gfx.compositor.clone();
         // Resizing a widget: everything follows the mouse exactly (see `glide`).
         // A replacement scene has no previous positions to animate from.
-        let dur = if self.visuals.assembling { 0 } else { self.cfg.dock_ms() };
+        let dur = if self.visuals.assembling || self.visuals.live.is_some() { 0 } else { self.cfg.dock_ms() };
         let anims = self.visuals.anims.clone();
         let drag = self.pointer.drag.filter(|d| d.active);
         let previewing_folder = self.pointer.folder_preview.is_some();
@@ -1785,6 +1816,8 @@ impl Dock {
         let joined = self.cfg.layout.pill_spacing == 0.0;
         // In the joined layout, the section edges and the shared plate settle on the same curve.
         let glide_section = if joined { glide_firm } else { glide };
+        let live = self.visuals.live.is_some();
+        let align = |x: f32| if live { x } else { x.round() };
         for (i, w) in self.strip.slots.iter_mut().enumerate() {
             let (Some(&rest_l), Some(&mag_l)) = (rest.widget_left.get(i), l.widget_left.get(i)) else { continue };
             // No room for it on the screen: hidden until there is.
@@ -1801,28 +1834,28 @@ impl Dock {
                 set(&g, &format!("W{}J", w.n), if inner_right { 1.0 } else { 0.0 });
             }
             if w.rest_l.is_nan() {
-                snap(&g, &w.left_name(), &mut w.rest_l, rest_l.round());
+                snap(&g, &w.left_name(), &mut w.rest_l, align(rest_l));
             } else {
-                glide_section(&c, &g, &w.left_name(), &mut w.rest_l, rest_l.round(), dur);
+                glide_section(&c, &g, &w.left_name(), &mut w.rest_l, align(rest_l), dur);
             }
             if mouse.is_some() {
-                set(&g, &w.mag_name(), mag_l - rest_l.round());
+                set(&g, &w.mag_name(), mag_l - align(rest_l));
             }
         }
         self.pin_moving();
         if let Some(st) = self.status.as_mut() {
             if st.tl.is_nan() {
-                snap(&g, "TL", &mut st.tl, rest.status_left.round());
+                snap(&g, "TL", &mut st.tl, align(rest.status_left));
             } else {
-                glide_section(&c, &g, "TL", &mut st.tl, rest.status_left.round(), dur);
+                glide_section(&c, &g, "TL", &mut st.tl, align(rest.status_left), dur);
             }
             if mouse.is_some() {
-                set(&g, "TM", l.status_left - rest.status_left.round());
+                set(&g, "TM", l.status_left - align(rest.status_left));
             }
         }
         let (left,right)=self.search.bar.filter(|_|self.search.whole).map(|(l,r)|(l as f32,r as f32)).unwrap_or_else(||rest.plate_edges(joined));
-        glide_firm(&c, &g, "L", &mut self.visuals.pl, left.round(), dur);
-        glide_firm(&c, &g, "R", &mut self.visuals.pr, right.round(), dur);
+        glide_firm(&c, &g, "L", &mut self.visuals.pl, align(left), dur);
+        glide_firm(&c, &g, "R", &mut self.visuals.pr, align(right), dur);
         if mouse.is_some() {
             let (mag_left, mag_right) = l.plate_edges(joined);
             set(&g, "ML", mag_left - left.round());
@@ -3684,14 +3717,115 @@ impl Dock {
         self.apply_config(&cfg, &text);
     }
 
-    pub fn preview_settings(&mut self, cfg: &Config) {
+    // Keep the existing composition tree and its artwork through the drag.
+    // Only resize the host once if it needs room for the largest slider value.
+    fn preview_layout(&mut self, cfg: &Config) -> Result<()> {
+        let g = self.visuals.g.clone().ok_or_else(|| Error::from(E_FAIL))?;
+        let old = self.metrics();
+        let mut live = self.visuals.live.unwrap_or(LiveLayout {
+            original: old, widget_scale: widget_scale(&self.cfg, &old),
+            depth: self.depth(), radius: self.corner_px(&old),
+        });
+        if self.visuals.live.is_none() {
+            // Maximum icon (96), two 30px pads, 60px edge gap and drift.
+            let depth = live.depth.max((220. * old.s).ceil() as i32);
+            if depth > live.depth {
+                unsafe {
+                    let mut rect = RECT::default();
+                    GetWindowRect(self.hwnd, &mut rect)?;
+                    SetWindowPos(self.hwnd, HWND::default(), rect.left, rect.bottom - depth,
+                        rect.right - rect.left, depth, SWP_NOACTIVATE | SWP_NOZORDER)?;
+                }
+                live.depth = depth;
+            }
+        }
+        self.visuals.live = Some(live);
+        self.cfg.clone_from(cfg);
+        let m = self.metrics();
+        let ratio = widget_scale(cfg, &m) / live.widget_scale;
+        let height = m.plate_h / live.original.plate_h;
+        let radius = self.corner_px(&m);
+        let (_, dot_d, dot_y) = self.rows();
+        for (key, value) in [("Top", m.win_h - m.plate_h), ("Height", m.plate_h),
+            ("Zoom", m.base / live.original.base), ("SideScale", ratio), ("SideHeight", height),
+            ("DotY", dot_y + (dot_d / 2.).round()),
+            ("SepY", m.win_h - m.plate_h / 2. - (live.original.base * 0.62).round() / 2.)] {
+            g.InsertScalar(&HSTRING::from(key), value)?;
+        }
+        if radius != live.radius && let Some(mask) = &self.visuals.mask {
+            let next = self.gfx.rounded_brush(radius, None)?;
+            mask.SetSource(&next.Source()?)?;
+            mask.SetInsets(radius.ceil().max(1.) + 1.)?;
+            for clip in self.visuals.clips.borrow().iter().filter_map(|c| c.upgrade()) {
+                let r = v2(radius, radius);
+                clip.SetTopLeftRadius(r)?;
+                clip.SetTopRightRadius(r)?;
+                clip.SetBottomLeftRadius(r)?;
+                clip.SetBottomRightRadius(r)?;
+            }
+            live.radius = radius;
+            self.visuals.live = Some(live);
+        }
+        if let Some(tint) = &self.visuals.tint { tint.SetColor(color(cfg.glass().tint))?; }
+        let scale = v3(ratio, height, 1.);
+        for w in &self.strip.slots {
+            w.sprite.SetScale(scale)?;
+            w.ghost.SetScale(scale)?;
+        }
+        if let Some(st) = &self.status {
+            st.sprite.SetScale(scale)?;
+            st.tail.SetScale(scale)?;
+            for p in st.icons.values() { p.visual.SetScale(scale)?; }
+        }
+        self.rest = self.compute(None);
+        self.apply(None);
+        self.set_rest_region();
+        Ok(())
+    }
+
+    pub fn preview_settings(&mut self, cfg: &Config, key: &str) {
         if self.cfg == *cfg || self.dragging() { return; }
         self.previewing_layout |= self.cfg.needs_rebuild(cfg);
-        self.apply_values(cfg, false);
+        if self.visuals.live.is_none() && self.built {
+            match key {
+                // These affect the next interaction, not the resting layout.
+                "magnification" | "animation_ms" | "anim_speed" => {
+                    crate::motion::apply(&cfg.animation);
+                    return;
+                }
+                "background_opacity" | "liquid_dark" => {
+                    if let Some(tint) = &self.visuals.tint
+                        && tint.SetColor(color(cfg.glass().tint)).is_ok() {
+                        self.cfg.clone_from(cfg);
+                        return;
+                    }
+                }
+                "liquid_blur" | "liquid_vivid" => {
+                    if let Some(liquid) = self.visuals.liquid.as_mut() {
+                        liquid.set_look(cfg.appearance.liquid_blur, cfg.appearance.liquid_vivid);
+                        liquid.redraw();
+                        self.cfg.clone_from(cfg);
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let geometry = matches!(key, "icon_size" | "padding" | "spacing" | "pill_spacing"
+            | "bottom_margin" | "corner_radius" | "background_opacity" | "liquid_dark");
+        if geometry && self.built && !cfg.layout.dock_edge.side()
+            && (cfg.layout.pill_spacing == 0.) == (self.cfg.layout.pill_spacing == 0.) {
+            if self.preview_layout(cfg).is_ok() { return; }
+            self.rebuild();
+            return;
+        }
+        let finish = self.visuals.live.take().is_some();
+        self.apply_values(cfg, finish);
     }
 
     pub fn apply_config(&mut self, cfg: &Config, text: &str) {
         // Reconcile even when the slider returned to the original file value.
+        self.visuals.live = None;
         let finish_layout = std::mem::take(&mut self.previewing_layout);
         if !finish_layout && text == self.cfg_text && self.cfg == *cfg { return; }
         self.cfg_text = text.to_owned();
@@ -4422,7 +4556,7 @@ fn new_tray_piece(gfx: &Gfx, c: &Compositor, base: &SpriteVisual, g: Option<&Com
         visual.SetSize(v2(size, size))?;
         let props = c.CreatePropertySet()?;
         props.InsertScalar(&HSTRING::from("X"), 0.0)?;
-        let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3({STATUS_LEFT} + p.X, {y}, 0)")))?;
+        let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3({STATUS_LEFT} + p.X * g.SideScale, g.Top + {y} * g.SideHeight, 0)")))?;
         ex.SetReferenceParameter(&HSTRING::from("g"), g)?;
         ex.SetReferenceParameter(&HSTRING::from("p"), &props)?;
         visual.StartAnimation(&HSTRING::from("Offset"), &ex)?;
@@ -4830,6 +4964,36 @@ fn review_pin_args_follow_edits() {
         let gfx=Gfx::new(&engine,hwnd).unwrap();
         let mut d=Dock::new(hwnd,gfx,MonitorFromPoint(POINT::default(),MONITOR_DEFAULTTOPRIMARY));
         let mut cfg=d.cfg.clone();
+        if !cfg.layout.dock_edge.side() && !d.items.is_empty() {
+            let start = std::time::Instant::now();
+            let plate = d.visuals.plate.clone();
+            let count = d.items.len();
+            let mut sample = cfg.clone();
+            let mut frames = Vec::new();
+            for i in 0..120 {
+                let t = std::time::Instant::now();
+                sample.layout.icon_size = 64. + 32. * (i as f32 * 0.16).sin();
+                d.preview_settings(&sample, "icon_size");
+                assert!(d.visuals.plate == plate && d.items.len() == count);
+                let half = d.metrics().base * 0.5;
+                for &center in &d.rest.centers {
+                    assert!(center - half >= d.rest.left - 0.01 && center + half <= d.rest.right + 0.01);
+                }
+                frames.push(t.elapsed());
+            }
+            frames.sort();
+            eprintln!("{count} icons, 120 preview frames {:?}, p95 {:?}", start.elapsed(), frames[113]);
+            sample.layout.spacing = 16.5;
+            d.preview_settings(&sample, "spacing");
+            sample.layout.corner_radius = 3.;
+            d.preview_settings(&sample, "corner_radius");
+            sample.layout.padding = 3.;
+            d.preview_settings(&sample, "padding");
+            assert!(d.visuals.plate == plate);
+            d.apply_config(&cfg, "reset");
+            assert!(d.visuals.live.is_none());
+        }
+        cfg.layout.dock_edge = config::Edge::Bottom;
         cfg.pinned=vec![PinnedApp {path:std::env::current_exe().unwrap().to_string_lossy().into_owned(),args:"first".into(),..Default::default()}];
         cfg.status.status_area = true;
         d.apply_config(&cfg,"a");
@@ -4837,24 +5001,35 @@ fn review_pin_args_follow_edits() {
         let original = d.metrics().base;
         let px = d.icons.px;
         let mut preview = cfg.clone();
+        let slot_before = d.items[0].slot.clone();
+        let plate_before = d.visuals.plate.clone();
         let start = std::time::Instant::now();
         for n in 1..=10 {
             preview.layout.icon_size = cfg.layout.icon_size + n as f32;
             d.visuals.region_updates.set(0);
-            d.preview_settings(&preview);
+            d.preview_settings(&preview, "icon_size");
             assert_eq!(d.visuals.region_updates.get(), 1, "only expose the complete dock");
             assert_eq!(d.icons.px, px);
             assert!(d.metrics().base > original);
-            assert_eq!(d.items[0].slot.Size().unwrap().X, d.metrics().base);
+            assert!(d.items[0].slot == slot_before);
+            assert!(d.visuals.plate == plate_before);
+            assert_eq!(d.items[0].slot.Size().unwrap().X, original);
+            assert!(d.rest.left < d.rest.centers[0] && d.rest.centers[0] < d.rest.right);
         }
         eprintln!("10 slider frames {:?}", start.elapsed());
         preview.appearance.background_color = "#1C1C1E44".into();
         d.visuals.region_updates.set(0);
-        d.preview_settings(&preview);
+        d.preview_settings(&preview, "background_opacity");
         assert_eq!(d.visuals.region_updates.get(), 1, "opacity must keep both side panels");
         d.apply_config(&cfg, "a");
         assert_eq!(d.metrics().base, original);
         assert!(!d.previewing_layout);
+        d.visuals.region_updates.set(0);
+        preview = cfg.clone();
+        preview.appearance.background_color = "#1C1C1E77".into();
+        d.preview_settings(&preview, "background_opacity");
+        assert_eq!(d.visuals.region_updates.get(), 0);
+        d.apply_config(&cfg, "a");
         let plate = d.visuals.plate.clone().unwrap();
         let slot = d.items[0].slot.clone();
         d.cfg.animation.animation_ms = 140;

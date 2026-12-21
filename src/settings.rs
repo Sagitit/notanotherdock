@@ -2300,7 +2300,7 @@ impl Settings {
             if busy || self.input.dragging.is_some() {
                 let mut preview = self.document.cfg.clone();
                 Self::write_num(&mut preview, slider.key, slider.value);
-                crate::for_each_dock(|dock| dock.preview_settings(&preview));
+                crate::for_each_dock(|dock| dock.preview_settings(&preview, slider.key));
             } else {
                 crate::apply_settings_soon();
             }

@@ -4,6 +4,7 @@ impl Dock {
     /// What the widgets show changed (or the settings did): bring the ones that should show,
     /// in their places, and take the rest away.
     pub fn widgets_changed(&mut self) {
+        if self.visuals.live.is_some() { return; }
         // Mid-move or mid-resize: only what they show changes now; the rest when let go.
         if matches!(self.strip.held, Some(Held::Move { .. } | Held::Resize { .. })) {
             for i in 0..self.strip.slots.len() {
@@ -87,14 +88,14 @@ impl Dock {
         for (k, v) in [("L", mid), ("M", 0.0), ("W", 1.0)] {
             g.InsertScalar(&HSTRING::from(format!("W{n}{k}")), v)?;
         }
-        let offset = format!("Vector3({}, {}, 0)", crate::widgets::slot::WidgetSlot::left_expr(n), m.win_h - m.plate_h);
+        let offset = format!("Vector3({}, g.Top, 0)", crate::widgets::slot::WidgetSlot::left_expr(n));
         let island = if self.cfg.layout.pill_spacing == 0.0 {
             g.InsertScalar(&HSTRING::from(format!("W{n}J")), 0.0)?;
             self.pill_separator(&g, &format!("g.W{n}W * g.W{n}J"))?
         } else {
             self.glass()?
         };
-        bind(&c, &island, "Size", &format!("Vector2(g.W{n}W, {})", m.plate_h), &[("g", &g)])?;
+        bind(&c, &island, "Size", &format!("Vector2(g.W{n}W * g.SideScale, g.Height)"), &[("g", &g)])?;
         bind(&c, &island, "Offset", &offset, &[("g", &g)])?;
         // Its picture, and the one before (the ghost) while a new one slides or fades in over it.
         let surface = self.gfx.new_surface(1.0, m.plate_h)?;

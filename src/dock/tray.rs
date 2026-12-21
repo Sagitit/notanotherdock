@@ -4,7 +4,7 @@ impl Dock {
     /// A piece of dock glass: blurred backdrop, tint and hairline border, rounded; it follows
     /// its own size. The apps' plate and the clock-and-tray island are both made of it.
     pub(super) fn glass(&self) -> Result<ContainerVisual> {
-        self.glass_r(self.corner_px(&self.metrics()))
+        self.glass_r(self.corner_px(&self.metrics()), true)
     }
 
     /// In the joined dock, mark an internal boundary with a short line that fades at both ends.
@@ -30,13 +30,16 @@ impl Dock {
     }
 
     /// A piece of dock glass with corners of radius `r`.
-    pub(super) fn glass_r(&self, r: f32) -> Result<ContainerVisual> {
+    pub(super) fn glass_r(&self, r: f32, shared: bool) -> Result<ContainerVisual> {
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
         let plate = c.CreateContainerVisual()?;
         // Windows draws rounded clips and shapes with jagged corners here, so every layer is
         // cut by a smooth rounded shape drawn by Direct2D and stretched to fit (a nine-grid).
-        let mask: CompositionBrush = self.gfx.rounded_brush(r, None)?.cast()?;
+        let mask: CompositionBrush = match &self.visuals.mask {
+            Some(brush) if shared => brush.cast()?,
+            _ => self.gfx.rounded_brush(r, None)?.cast()?,
+        };
         let look = self.cfg.glass();
         if let Some(capture) = self.visuals.liquid.as_ref().filter(|l| l.pending_first_frame()) {
             let fallback = || -> Result<()> {
@@ -68,6 +71,11 @@ impl Dock {
                     ex.SetReferenceParameter(&HSTRING::from("p"), &plate)?;
                     clip.StartAnimation(&HSTRING::from(prop), &ex)?;
                 }
+                if shared && let Ok(weak) = clip.downgrade() {
+                    let mut clips = self.visuals.clips.borrow_mut();
+                    clips.retain(|c| c.upgrade().is_some());
+                    clips.push(weak);
+                }
                 blur.SetClip(&clip)?;
                 blur.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
                 plate.Children()?.InsertAtTop(&blur)?;
@@ -75,7 +83,11 @@ impl Dock {
         }
         let tint = c.CreateSpriteVisual()?;
         let tint_brush = c.CreateMaskBrush()?;
-        tint_brush.SetSource(&c.CreateColorBrushWithColor(color(look.tint))?)?;
+        if shared && let Some(brush) = &self.visuals.tint {
+            tint_brush.SetSource(brush)?;
+        } else {
+            tint_brush.SetSource(&c.CreateColorBrushWithColor(color(look.tint))?)?;
+        }
         tint_brush.SetMask(&mask)?;
         tint.SetBrush(&tint_brush)?;
         tint.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
@@ -237,12 +249,12 @@ impl Dock {
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
         let g = self.visuals.g.clone().ok_or_else(|| Error::from(E_FAIL))?;
-        let offset = format!("Vector3({STATUS_LEFT}, {}, 0)", m.win_h - m.plate_h);
+        let offset = format!("Vector3({STATUS_LEFT}, g.Top, 0)");
         g.InsertScalar(&HSTRING::from("TW"), 1.0)?;
         g.InsertScalar(&HSTRING::from("TX"), 0.0)?;
         // The status area keeps its own layout as its content changes width.
         let island = if self.cfg.layout.pill_spacing == 0.0 { self.pill_separator(&g, "0.0")? } else { self.glass()? };
-        bind(&c, &island, "Size", &format!("Vector2(g.TW, {})", m.plate_h), &[("g", &g)])?;
+        bind(&c, &island, "Size", "Vector2(g.TW * g.SideScale, g.Height)", &[("g", &g)])?;
         bind(&c, &island, "Offset", &offset, &[("g", &g)])?;
         let surface = self.gfx.new_surface(1.0, m.plate_h)?;
         let sprite = c.CreateSpriteVisual()?;
@@ -253,7 +265,7 @@ impl Dock {
         let tail = c.CreateSpriteVisual()?;
         tail.SetBrush(&c.CreateSurfaceBrushWithSurface(&tail_surface)?)?;
         tail.SetSize(v2(1.0, m.plate_h))?;
-        bind(&c, &tail, "Offset", &format!("Vector3({STATUS_LEFT} + g.TX, {}, 0)", m.win_h - m.plate_h), &[("g", &g)])?;
+        bind(&c, &tail, "Offset", &format!("Vector3({STATUS_LEFT} + g.TX * g.SideScale, g.Top, 0)"), &[("g", &g)])?;
         if let Some(label) = &self.tooltip.label {
             self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&island, label)?;
             self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&sprite, label)?;
@@ -309,6 +321,7 @@ impl Dock {
 
     /// Redraws the status area; if its width changed, the dock re-lays itself out around it.
     pub fn redraw_status(&mut self) {
+        if self.visuals.live.is_some() { return; }
         let m = self.metrics();
         // Like the taskbar: icons Windows shows next to the clock are here, the rest behind "^".
         let all = crate::tray::visible();
@@ -363,11 +376,10 @@ impl Dock {
             keep
         });
         let c = self.gfx.compositor.clone();
-        let icon_y = m.win_h - m.plate_h;
         for t in &tray {
             let size = if self.cfg.layout.dock_edge.side() { (23. * s).round() } else { crate::gfx::Gfx::tray_icon_px(t.image.as_deref(), s) };
             if !st.icons.contains_key(&t.key) {
-                let Some(piece) = new_tray_piece(&self.gfx, &c, &st.sprite, self.visuals.g.as_ref(), size, icon_y + ((m.plate_h - size) / 2.0).round()) else { continue };
+                let Some(piece) = new_tray_piece(&self.gfx, &c, &st.sprite, self.visuals.g.as_ref(), size, ((m.plate_h - size) / 2.0).round()) else { continue };
                 st.icons.insert(t.key.clone(), piece);
             }
             let Some(p) = st.icons.get_mut(&t.key) else { continue };
