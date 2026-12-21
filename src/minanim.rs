@@ -94,11 +94,25 @@ fn shadow_reach(win: RECT) -> i32 {
 type Shadow = (CompositionDrawingSurface, u32, u32, f32, f32);
 type ShadowMade = RefCell<Option<((i32, i32, bool, u32), Shadow)>>;
 
-/// Where a genie's strips head: the window's top, how far the funnel reaches, and which way.
+/// Run the same funnel along rows for a bottom dock or columns for a side dock.
 struct Path {
-    wy: f32,
+    side: bool,
+    origin: f32,
     span: f32,
     minimizing: bool,
+}
+
+impl Path {
+    fn new(side: bool, minimizing: bool, window: (f32, f32), icon: (f32, f32)) -> Self {
+        let (a, b) = window;
+        let (c, d) = icon;
+        let (origin, span) = if c + d < a + b { (b, (d - b).min(-1.0)) } else { (a, (c - a).max(1.0)) };
+        Self { side, origin, span, minimizing }
+    }
+
+    fn axes(&self, x: f32, y: f32) -> (f32, f32) {
+        if self.side { (y, x) } else { (x, y) }
+    }
 }
 
 /// The error function (Abramowitz and Stegun 7.1.26, good to about 1e-7): how much of a
@@ -229,6 +243,59 @@ fn hidden_restore_upgrades_final_sprite() {
         assert_eq!(small.Size().unwrap().Width, 960.);
         assert!(!IsWindowVisible(lamp.hwnd).as_bool());
         let _ = DestroyWindow(lamp.hwnd);
+    }
+}
+
+#[test]
+fn side_funnel_runs_from_far_edge_to_near_side_of_icon() {
+    for (icon, origin, end) in [((10., 50.), 900., 50.), ((950., 990.), 100., 950.)] {
+        let path = Path::new(true, true, (100., 900.), icon);
+        assert_eq!(path.origin, origin);
+        assert_eq!(path.origin + path.span, end);
+        assert_eq!(path.axes(5., 6.), (6., 5.));
+    }
+}
+
+#[test]
+#[ignore = "Requires two displays and interactive Windows composition"]
+fn cross_display_minimize_without_capture() {
+    unsafe {
+        use windows::Win32::System::Com::*;
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let displays = crate::dock::list_displays();
+        let src = displays.iter().find(|d| !d.primary).unwrap().rect;
+        let dst = displays.iter().find(|d| d.primary).unwrap().rect;
+        let engine = Engine::new().unwrap();
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(crate::lamp_wndproc),
+            hInstance: HINSTANCE(GetModuleHandleW(None).unwrap().0),
+            lpszClassName: w!("HarborDockLamp"),
+            ..Default::default()
+        });
+        prepare(&engine);
+        for (style, edge, x) in [("scale", crate::config::Edge::Left, dst.left + 8),
+            ("genie", crate::config::Edge::Right, dst.right - 48)] {
+            set_style(style, edge);
+            let target = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("Minimize test"),
+                WS_POPUP, src.left + 100, src.top + 100, 400, 240, None, None, None, None).unwrap();
+            let _ = ShowWindow(target, SW_SHOWMINNOACTIVE);
+            let icon = RECT { left: x, top: dst.top + 120, right: x + 40, bottom: dst.top + 160 };
+            assert!(!play_minimized(&engine, target, icon));
+            LAMP.with(|slot| assert!(slot.borrow().as_ref().unwrap().queued.is_some()));
+            on_build();
+            LAMP.with(|slot| {
+                let slot = slot.borrow();
+                let lamp = slot.as_ref().unwrap();
+                let mut r = RECT::default();
+                GetWindowRect(lamp.hwnd, &mut r).unwrap();
+                assert!(lamp.busy() && lamp.gfx.root.Children().unwrap().Count().unwrap() > 1);
+                assert!(r.left <= icon.left && r.right >= icon.right);
+                assert!(r.left <= src.left + 100 && r.right >= src.left + 500);
+            });
+            assert!(snapshot::animation_frame(target).is_none());
+            DestroyWindow(target).unwrap();
+        }
+        set_style("scale", crate::config::Edge::Bottom);
     }
 }
 
@@ -367,10 +434,12 @@ thread_local! {
 static ENABLED: AtomicBool = AtomicBool::new(true);
 /// The genie (bending into a funnel) rather than a plain shrink into the icon ("lamp_style").
 static GENIE: AtomicBool = AtomicBool::new(false);
+static SIDE: AtomicBool = AtomicBool::new(false);
 
 /// Genie or plain shrink (the "lamp_style" setting).
-pub fn set_genie(on: bool) {
-    GENIE.store(on, Ordering::Relaxed);
+pub fn set_style(style: &str, edge: crate::config::Edge) {
+    GENIE.store(style.trim().eq_ignore_ascii_case("genie"), Ordering::Relaxed);
+    SIDE.store(edge.side(), Ordering::Relaxed);
 }
 
 fn genie() -> bool {
@@ -436,7 +505,7 @@ const QUIET_MS: u64 = 1500;
 /// `target` has just minimized (its app's dock icon is at `icon`): pour its last picture
 /// into the icon. Restores that Windows starts itself (Alt+Tab etc.) just appear: the window
 /// is already on screen by then, so the effect can't stand in for it.
-/// Returns false only when there's no recent picture to play it with.
+/// Returns false when the caller should still request a preview.
 pub fn play(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
     if !ENABLED.load(Ordering::Relaxed) {
         return true;
@@ -454,37 +523,55 @@ pub fn play(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
         });
         return true;
     }
-    unsafe {
-        // Only for a window that really is minimizing.
-        if !IsIconic(target).as_bool() {
-            return true;
-        }
-        let Some(win) = restored_rect(target) else { return true };
-        log(&format!("minimize starts, windows animation on: {}", windows_animation()));
-        // Already running for this window.
-        let recent = LAMP.with(|l| {
-            l.borrow().as_ref().and_then(|l| l.last).is_some_and(|(h, m, t)| h == target.0 as isize && m && t.elapsed().as_millis() < 400)
-        });
-        if recent {
-            return true;
-        }
-        let t0 = Instant::now();
-        // The cover is already built and waiting over the window: just make it visible.
-        let ready = LAMP.with(|l| l.try_borrow_mut().ok().and_then(|mut l| l.as_mut().map(|lamp| lamp.take_standby(target, win, icon))).unwrap_or(false));
-        if ready {
-            log(&format!("minimize: waiting cover shown in {:?}", t0.elapsed()));
-            return true;
-        }
-        // The dock keeps a fresh picture of the window in front. Without a recent one, say so:
-        // the caller then tries to take one now.
-        let Some(snap) = snapshot::animation_frame(target) else {
-            stand_down_all();
-            return false;
-        };
-        start(engine, target, &snap, win, icon, true);
-        log(&format!("minimize: effect ready in {:?}, picture {}x{} for window {}x{}", t0.elapsed(), snap.w, snap.h, win.right - win.left, win.bottom - win.top));
-        true
+    play_minimized(engine, target, icon)
+}
+
+fn play_minimized(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
+    if !unsafe { IsIconic(target) }.as_bool() { return true; }
+    let Some(win) = restored_rect(target) else { return true };
+    log(&format!("minimize starts, windows animation on: {}", windows_animation()));
+    // Already running for this window.
+    let recent = LAMP.with(|l| {
+        l.borrow().as_ref().and_then(|l| l.last).is_some_and(|(h, m, t)| h == target.0 as isize && m && t.elapsed().as_millis() < 400)
+    });
+    if recent {
+        return true;
     }
+    let t0 = Instant::now();
+    // The cover is already built and waiting over the window: just make it visible.
+    let ready = LAMP.with(|l| l.try_borrow_mut().ok().and_then(|mut l| l.as_mut().map(|lamp| lamp.take_standby(target, win, icon))).unwrap_or(false));
+    if ready {
+        log(&format!("minimize: waiting cover shown in {:?}", t0.elapsed()));
+        return true;
+    }
+    let Some(snap) = snapshot::animation_frame(target)
+        .filter(|s| crate::premin::current(target, s.taken) && has_content(s)) else {
+        // A fast click or a capture-protected app can leave us without usable
+        // pixels. Animate a translucent frame without caching it as a preview.
+        start(engine, target, &outline(win), win, icon, true);
+        return false;
+    };
+    let started = start(engine, target, &snap, win, icon, true);
+    log(&format!("minimize: effect ready in {:?}, picture {}x{} for window {}x{}", t0.elapsed(), snap.w, snap.h, win.right - win.left, win.bottom - win.top));
+    started
+}
+
+fn outline(win: RECT) -> Arc<snapshot::Snap> {
+    let w = (win.right - win.left).clamp(32, 960) as u32;
+    let h = (win.bottom - win.top).clamp(32, 640) as u32;
+    let mut pixels = [32u8, 26, 22, 84].repeat((w * h) as usize);
+    for row in pixels.chunks_exact_mut(w as usize * 4) {
+        row[..4].copy_from_slice(&[168, 163, 158, 190]);
+        row[(w as usize - 1) * 4..].copy_from_slice(&[168, 163, 158, 190]);
+    }
+    let stride = w as usize * 4;
+    for offset in [0, pixels.len() - stride] {
+        for pixel in pixels[offset..offset + stride].chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[168, 163, 158, 190]);
+        }
+    }
+    Arc::new(snapshot::Snap { w, h, pixels, taken: Instant::now(), inset: (0, 0, 0, 0),
+        dark: true, no_border: false })
 }
 
 /// Puts an effect window (always-on-top) just under the docks, so a dock never vanishes under
@@ -767,7 +854,7 @@ pub fn before_minimize(engine: &Rc<Engine>, hwnd: HWND) -> Option<bool> {
         return Some(true);
     }
     // A foreground capture runs every two seconds. Use a recent frame without waiting.
-    let snap = snapshot::animation_frame(hwnd);
+    let snap = snapshot::animation_frame(hwnd).filter(|s| has_content(s));
     let (Some(place), Some(icon), Some(snap)) = (place_now(hwnd), crate::dock::icon_spot(hwnd), snap) else { return Some(false) };
     if unsafe { IsIconic(hwnd) }.as_bool() || !start(engine, hwnd, &snap, place, icon, true) {
         return Some(false);
@@ -1641,7 +1728,12 @@ impl Lamp {
     #[allow(clippy::too_many_arguments)]
     fn strips(&self, kids: &VisualCollection, picture: &CompositionDrawingSurface, pw: u32, ph: u32, n: usize, from: (f32, f32, f32, f32), to: (f32, f32, f32, f32), path: &Path, linear: &LinearEasingFunction, overlap: f32) -> Result<()> {
         let c = &self.gfx.compositor;
-        let ((fx, fy, fw, fh), (tx, ty, tw, th)) = (from, to);
+        let (fx, fy) = path.axes(from.0, from.1);
+        let (fw, fh) = path.axes(from.2, from.3);
+        let (tx, ty) = path.axes(to.0, to.1);
+        let (tw, th) = path.axes(to.2, to.3);
+        let (pw, ph) = if path.side { (ph, pw) } else { (pw, ph) };
+        let n = n.min(ph as usize);
         let (fcx, tcx) = (fx + fw / 2.0, tx + tw / 2.0);
         // The progress at each key frame, worked out once for all the strips.
         let progress: Vec<f32> = (0..=STEPS).map(|s| s as f32 / STEPS as f32).map(|t| match (genie(), path.minimizing) {
@@ -1663,7 +1755,8 @@ impl Lamp {
             brush.SetStretch(CompositionStretch::None)?;
             brush.SetHorizontalAlignmentRatio(0.0)?;
             brush.SetVerticalAlignmentRatio(0.0)?;
-            brush.SetOffset(v2(0.0, -(r0 as f32)))?;
+            let (ox, oy) = path.axes(0.0, -(r0 as f32));
+            brush.SetOffset(v2(ox, oy))?;
             let strip = c.CreateSpriteVisual()?;
             strip.SetBrush(&brush)?;
             // Soft edges: the funnel's sides come out smooth, not stepped.
@@ -1688,13 +1781,16 @@ impl Lamp {
                 let h = hs + (he - hs) * slide;
                 // How close the strip is to the icon, shaped into a genie funnel: the top part
                 // stays square, then the sides curve in (S-shaped) to the icon's width.
-                let f = ((y + h / 2.0 - path.wy) / path.span).clamp(0.0, 1.0);
+                let f = ((y + h / 2.0 - path.origin) / path.span).clamp(0.0, 1.0);
                 let g = ((f - NECK_FROM) / (1.0 - NECK_FROM)).clamp(0.0, 1.0);
                 let k = if genie { bend * g * g * g * (g * (g * 6.0 - 15.0) + 10.0) } else { p };
                 let w = fw + (tw - fw) * k;
                 let cx = fcx + (tcx - fcx) * k;
                 let shown = rows + (overlap * rows / h.max(0.05)).min(rows);
-                (v3(cx - w / 2.0, y, 0.0), v3(w / pw as f32, h / rows, 1.0), v2(pw as f32, shown))
+                let (x, y) = path.axes(cx - w / 2.0, y);
+                let (sx, sy) = path.axes(w / pw as f32, h / rows);
+                let (width, height) = path.axes(pw as f32, shown);
+                (v3(x, y, 0.0), v3(sx, sy, 1.0), v2(width, height))
             };
             let offset = c.CreateVector3KeyFrameAnimation()?;
             let size = c.CreateVector3KeyFrameAnimation()?;
@@ -1774,8 +1870,12 @@ impl Lamp {
         let (bx, by, bw, bh) = bounds(win, icon);
         let (wx, wy, ww, wh) = ((win.left - bx) as f32, (win.top - by) as f32, (win.right - win.left) as f32, (win.bottom - win.top) as f32);
         let (ix, iy, iw, ih) = ((icon.left - bx) as f32, (icon.top - by) as f32, (icon.right - icon.left) as f32, (icon.bottom - icon.top) as f32);
-        // How far the funnel reaches: from the window's top down to the icon's top.
-        let span = (iy - wy).max(1.0);
+        let side = genie() && SIDE.load(Ordering::Relaxed);
+        let path = if side {
+            Path::new(true, minimizing, (wx, wx + ww), (ix, ix + iw))
+        } else {
+            Path::new(false, minimizing, (wy, wy + wh), (iy, iy + ih))
+        };
 
         let kids = self.gfx.root.Children()?;
         kids.RemoveAll()?;
@@ -1800,7 +1900,6 @@ impl Lamp {
             Some(p) => p,
             None => self.picture(snap, win)?,
         };
-        let path = Path { wy, span, minimizing };
         // The window's shadow, in strips of its own that take the same paths as the window's:
         // it bends and shrinks into the icon with the window, and grows back out with it.
         let shadow_box = c.CreateContainerVisual()?;
@@ -1813,7 +1912,8 @@ impl Lamp {
             self.strips(&shadow_box.Children()?, &spic, sw, sh, n, from, to, &path, &linear, 0.0)?;
         }
         *self.shade.borrow_mut() = Some(shadow_box);
-        let n = ((wh / STRIP_PX) as usize).clamp(24, MAX_STRIPS).min(snap.h as usize).max(1);
+        let length = if side { ww } else { wh };
+        let n = ((length / STRIP_PX) as usize).clamp(24, MAX_STRIPS);
         self.strips(&kids, &picture, snap.w, snap.h, n, (wx, wy, ww, wh), (ix, iy, iw, ih), &path, &linear, 1.0)?;
         if !minimizing {
             // The strips overlap a pixel and sit at in-between positions (no seams while they

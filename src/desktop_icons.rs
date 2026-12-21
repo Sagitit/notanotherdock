@@ -1,0 +1,117 @@
+//! Leave room for a side dock without reserving space in maximized windows.
+use windows::core::{Interface, Result};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::UI::Shell::*;
+
+pub fn make_room(rail: RECT) {
+    // Explorer is out of process. Never wait on it from the dock UI.
+    std::thread::spawn(move || unsafe {
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
+            let _ = arrange(rail, true);
+            CoUninitialize();
+        }
+    });
+}
+
+struct Item(*mut Common::ITEMIDLIST);
+
+impl Drop for Item {
+    fn drop(&mut self) {
+        unsafe { CoTaskMemFree(Some(self.0.cast())) }
+    }
+}
+
+fn layout(rail: RECT, work: RECT, step: POINT, size: i32, positions: &[POINT]) -> Vec<(usize, POINT)> {
+    let (dx, dy) = (step.x, step.y);
+    if size <= 0 || dx < size || dy < size || rail.left >= rail.right || rail.top >= rail.bottom { return vec![]; }
+    // Explorer reports the top left of the grid cell, including its label.
+    let overlaps = |p: POINT| p.x < rail.right && p.x + dx > rail.left
+        && p.y < rail.bottom && p.y + dy > rail.top;
+    let inside = |p: POINT| p.x >= work.left && p.x + size <= work.right
+        && p.y >= work.top && p.y + size <= work.bottom;
+    let mut occupied = positions.to_vec();
+    let mut moves = vec![];
+    for (i, &p) in positions.iter().enumerate() {
+        if !inside(p) || !overlaps(p) { continue; }
+        // Keep the original row if possible, using this monitor's existing grid.
+        let cols = (work.right - work.left) / dx;
+        let rows = (work.bottom - work.top) / dy;
+        let mut best = None;
+        for y in -rows..=rows {
+            for x in -cols..=cols {
+                let q = POINT { x: p.x + x * dx, y: p.y + y * dy };
+                if !inside(q) || overlaps(q) || q.y + dy > work.bottom || q.x + dx > work.right { continue; }
+                let score = (y.abs(), x.abs());
+                if best.is_some_and(|(s, _)| s <= score) { continue; }
+                if occupied.iter().any(|r| (r.x-q.x).abs() < dx-1 && (r.y-q.y).abs() < dy-1) { continue; }
+                best = Some((score, q));
+            }
+        }
+        if let Some((_, q)) = best {
+            occupied[i] = q;
+            moves.push((i, q));
+        }
+    }
+    moves
+}
+
+fn arrange(rail: RECT, apply: bool) -> Result<()> {
+    unsafe {
+        let desktop = crate::apps::desktop_view()?;
+        let view: IFolderView2 = desktop.cast()?;
+        let flags = view.GetCurrentFolderFlags()?;
+        if apply && flags & (FWF_AUTOARRANGE.0 | FWF_NOICONS.0) as u32 != 0 { return Ok(()); }
+        let mut origin = POINT::default();
+        ClientToScreen(desktop.GetWindow()?, &mut origin).ok()?;
+        let mut step = POINT::default();
+        view.GetSpacing(&mut step)?;
+        let mut size = 0;
+        view.GetViewModeAndIconSize(&mut FOLDERVIEWMODE::default(), &mut size)?;
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(MonitorFromRect(&rail, MONITOR_DEFAULTTONULL), &mut mi).ok()?;
+        let mut items = vec![];
+        let mut positions = vec![];
+        for index in 0..view.ItemCount(SVGIO_ALLVIEW)? {
+            let item = Item(view.Item(index)?);
+            let p = view.GetItemPosition(item.0)?;
+            positions.push(POINT { x: p.x + origin.x, y: p.y + origin.y });
+            items.push(item);
+        }
+        let moves = layout(rail, mi.rcWork, step, size, &positions);
+        #[cfg(test)]
+        println!("auto-arrange={} spacing={step:?} count={} overlaps to move={}",
+            flags & FWF_AUTOARRANGE.0 as u32 != 0, positions.len(), moves.len());
+        if apply && !moves.is_empty() {
+            let ids: Vec<_> = moves.iter().map(|(i, _)| items[*i].0.cast_const()).collect();
+            let points: Vec<_> = moves.iter().map(|(_, p)| POINT { x: p.x-origin.x, y: p.y-origin.y }).collect();
+            view.SelectAndPositionItems(ids.len() as u32, ids.as_ptr(), Some(points.as_ptr()),
+                (SVSI_POSITIONITEM.0 | SVSI_NOTAKEFOCUS.0) as u32)?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn desktop_moves_only_overlaps_into_free_cells_on_this_screen() {
+    let work = RECT { left: -304, top: 0, right: 0, bottom: 196 };
+    let rail = RECT { left: -296, top: 8, right: -239, bottom: 94 };
+    let grid = POINT { x: 76, y: 98 };
+    let row = |x| POINT { x, y: 0 };
+    let positions = [row(-304), row(-228), POINT { x: -304, y: 98 }, row(0)];
+    assert_eq!(layout(rail, work, grid, 48, &positions), vec![(0, row(-152))]);
+    let right = RECT { left: -68, right: -8, ..rail };
+    assert_eq!(layout(right, work, grid, 48, &[row(-76)]), vec![(0, row(-152))]);
+    let full = RECT { bottom: 98, ..work };
+    assert!(layout(rail, full, grid, 48, &[row(-304), row(-228), row(-152), row(-76)]).is_empty());
+}
+
+#[test]
+#[ignore = "Read-only Explorer grid inspection"]
+fn desktop_grid() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        arrange(RECT { left: 8, top: 28, right: 74, bottom: 1052 }, false).unwrap();
+    }
+}

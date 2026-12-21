@@ -1587,15 +1587,16 @@ impl Gfx {
     pub fn draw_status_tail(&self, surface: &CompositionDrawingSurface, look: &StatusLook, zones: &[[f32; 2]], h: f32, s: f32) -> Result<()> {
         let (left, w) = Self::status_tail_span(look, zones);
         unsafe {
-            surface.Resize(SizeInt32 { Width: w as i32, Height: h.ceil() as i32 })?;
+            let density = if look.edge.side() { 2.0 } else { 1.0 };
+            surface.Resize(SizeInt32 { Width: (w*density) as i32, Height: (h*density).ceil() as i32 })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
             let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
-            ctx.SetDpi(96.0, 96.0);
+            ctx.SetDpi(96.0*density, 96.0*density);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = (|| -> Result<()> {
                 // Zones are in status-area units; this piece starts at `left`.
-                let (ox, oy) = (off.x as f32 - left, off.y as f32);
+                let (ox, oy) = (off.x as f32 / density - left, off.y as f32 / density);
                 let first = look.overflow as usize;
                 let v = if look.ink { 0.0 } else { 1.0 };
                 let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 0.96 }, None)?;
@@ -1627,7 +1628,7 @@ impl Gfx {
                 for (k, t) in [look.time, look.date].iter().enumerate() {
                     let (size, width, y) = if side {
                         let font = if k == 0 { 14. } else { 11.5 } * s;
-                        let room = (h - 10. * s).max(s);
+                        let room = (h - 6. * s).max(s);
                         let measured = self.text_size(t, w!("Segoe UI Variable Text"), font).map_or(room, |m| m.0);
                         (font * (room / measured.max(1.)).min(1.), h, mid + (k as f32 * 17. - 12.) * s)
                     } else {

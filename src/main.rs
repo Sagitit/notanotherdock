@@ -17,6 +17,7 @@ mod audio;
 mod config;
 mod diagnostics;
 mod dock;
+mod desktop_icons;
 mod gfx;
 mod health;
 mod install;
@@ -339,6 +340,7 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     true
                 }
                 TIMER_REFRESH => with_dock(hwnd, |d| d.refresh()),
+                crate::dock::TIMER_DESKTOP_ICONS => with_dock(hwnd, |d| d.make_room_on_desktop()),
                 TIMER_REGION => with_dock(hwnd, |d| d.on_region_timer()),
                 crate::dock::TIMER_BOUNCE => {
                     if !with_dock(hwnd, |d| d.on_bounce_timer()) {
@@ -1213,7 +1215,7 @@ fn main() {
         minanim::prepare(&engine);
         snapshot::memory_only(cfg.previews.memory_only_previews);
         minanim::set_enabled(cfg.lamp());
-        minanim::set_genie(cfg.animation.lamp_style.trim().eq_ignore_ascii_case("genie"));
+        minanim::set_style(&cfg.animation.lamp_style, cfg.layout.dock_edge);
         ENGINE.with(|e| *e.borrow_mut() = Some(engine));
         if cfg.behavior.hide_taskbar {
             taskbar::apply(true);

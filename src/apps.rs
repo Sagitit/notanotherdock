@@ -535,14 +535,20 @@ pub(crate) fn launch_with_success(path: &str, args: &str, success: impl FnOnce()
 
 // Use the desktop's existing Explorer instance so Windows attributes launched
 // processes to the shell. Resolve it per launch in case Explorer restarted.
-unsafe fn desktop_shell() -> Result<IShellDispatch2> {
+pub(crate) unsafe fn desktop_view() -> Result<IShellView> {
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
         let empty = VARIANT::default();
         let mut hwnd = 0;
         let desktop = windows.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?;
         let browser: IShellBrowser = desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
-        let background: IDispatch = browser.QueryActiveShellView()?.GetItemObject(SVGIO_BACKGROUND)?;
+        browser.QueryActiveShellView()
+    }
+}
+
+unsafe fn desktop_shell() -> Result<IShellDispatch2> {
+    unsafe {
+        let background: IDispatch = desktop_view()?.GetItemObject(SVGIO_BACKGROUND)?;
         let folder: IShellFolderViewDual = background.cast()?;
         folder.Application()?.cast()
     }
@@ -641,7 +647,7 @@ pub fn minimize(engine: &std::rc::Rc<crate::gfx::Engine>, hwnd: HWND) {
     // The minimize effect's cover goes up first, so there's no frame without the window.
     // (None: the effect minimizes it itself, once its cover is on the screen.)
     let cover = crate::minanim::before_minimize(engine, hwnd);
-    if cover != Some(false) {
+    if cover != Some(false) || crate::dock::icon_spot(hwnd).is_some() {
         crate::minanim::quiet_windows_animation();
     }
     let Some(shown) = cover else { return };
