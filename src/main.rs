@@ -340,7 +340,13 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     true
                 }
                 TIMER_REFRESH => with_dock(hwnd, |d| d.refresh()),
-                crate::dock::TIMER_DESKTOP_ICONS => with_dock(hwnd, |d| d.make_room_on_desktop()),
+                crate::dock::TIMER_DESKTOP_ICONS => {
+                    // (Busy, a menu open: try again shortly.)
+                    if !with_dock(hwnd, |d| d.make_room_on_desktop()) {
+                        unsafe { SetTimer(hwnd, id, 500, None); }
+                    }
+                    true
+                }
                 TIMER_REGION => with_dock(hwnd, |d| d.on_region_timer()),
                 crate::dock::TIMER_BOUNCE => {
                     if !with_dock(hwnd, |d| d.on_bounce_timer()) {

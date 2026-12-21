@@ -9,7 +9,9 @@ pub fn make_room(rail: RECT) {
     // Explorer is out of process. Never wait on it from the dock UI.
     std::thread::spawn(move || unsafe {
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
-            let _ = arrange(rail, true);
+            if let Err(e) = arrange(rail, true) {
+                crate::health::log(&format!("desktop icons: couldn't make room for the dock: {e}"));
+            }
             CoUninitialize();
         }
     });
@@ -42,6 +44,8 @@ fn layout(rail: RECT, work: RECT, step: POINT, size: i32, positions: &[POINT]) -
         for y in -rows..=rows {
             for x in -cols..=cols {
                 let q = POINT { x: p.x + x * dx, y: p.y + y * dy };
+                // A target needs its whole cell (icon and label) on this screen, or the label
+                // would be cut off or spill onto the next display.
                 if !inside(q) || overlaps(q) || q.y + dy > work.bottom || q.x + dx > work.right { continue; }
                 let score = (y.abs(), x.abs());
                 if best.is_some_and(|(s, _)| s <= score) { continue; }
@@ -103,6 +107,10 @@ fn desktop_moves_only_overlaps_into_free_cells_on_this_screen() {
     assert_eq!(layout(rail, work, grid, 48, &positions), vec![(0, row(-152))]);
     let right = RECT { left: -68, right: -8, ..rail };
     assert_eq!(layout(right, work, grid, 48, &[row(-76)]), vec![(0, row(-152))]);
+    // The icon would fit in the last column, but its label cell would cross the screen's edge.
+    let wide = RECT { left: -296, right: -100, ..rail };
+    assert_eq!(layout(wide, work, grid, 48, &[row(-304)]), vec![(0, row(-76))]);
+    assert!(layout(wide, RECT { right: -20, ..work }, grid, 48, &[row(-304)]).is_empty());
     let full = RECT { bottom: 98, ..work };
     assert!(layout(rail, full, grid, 48, &[row(-304), row(-228), row(-152), row(-76)]).is_empty());
 }

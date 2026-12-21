@@ -528,9 +528,6 @@ pub fn pressed_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
             if next.is_invalid() { break; }
             above = next;
             if above == dock || !IsWindowVisible(above).as_bool() || IsIconic(above).as_bool() { continue; }
-            // Hovering a caption button shows its tooltip ("Minimize" in Office apps) just as
-            // the press lands. It goes away with the window, so don't let it cost the frame.
-            if is_tooltip(above) { continue; }
             let mut other = RECT::default();
             if GetWindowRect(above, &mut other).is_err() || other.left >= area.right || other.right <= area.left
                 || other.top >= area.bottom || other.bottom <= area.top { continue; }
@@ -551,16 +548,6 @@ pub fn pressed_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
         frame.dark = is_dark(hwnd);
         Some(Arc::new(frame))
     }
-}
-
-/// A hover tip: the common-controls tooltip, or a small click-through popup an app floats over
-/// its own caption buttons.
-fn is_tooltip(hwnd: HWND) -> bool {
-    tooltip_class(&crate::apps::class_name(hwnd))
-}
-
-fn tooltip_class(class: &str) -> bool {
-    class.eq_ignore_ascii_case("tooltips_class32") || class.eq_ignore_ascii_case("tooltips_class")
 }
 
 /// What's on the screen in `area`, as it is now (top-down BGRA, opaque).
@@ -925,14 +912,6 @@ fn guess_inset(hwnd: HWND) -> (i32, i32, i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn caption_tooltips_do_not_block_the_pressed_frame() {
-        assert!(tooltip_class("tooltips_class32"));
-        assert!(tooltip_class("TOOLTIPS_CLASS32"));
-        assert!(!tooltip_class("rctrl_renwnd32"));
-        assert!(!tooltip_class("#32768"));
-    }
 
     #[test]
     #[ignore = "Needs an interactive foreground window"]
