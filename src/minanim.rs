@@ -1965,7 +1965,14 @@ impl Lamp {
         }
         // Fade the last bit as it disappears into the icon (or appears out of it).
         let fade = c.CreateScalarKeyFrameAnimation()?;
-        if minimizing {
+        if minimizing && SIDE.load(Ordering::Relaxed) {
+            // A side dock's glass covers the icon from the side: a picture still showing when it
+            // reaches the glass leaves a sliver peeking out beside the dock. Be gone by then.
+            fade.InsertKeyFrame(0.0, 1.0)?;
+            fade.InsertKeyFrame(0.7, 1.0)?;
+            fade.InsertKeyFrame(0.9, 0.0)?;
+            fade.InsertKeyFrame(1.0, 0.0)?;
+        } else if minimizing {
             fade.InsertKeyFrame(0.0, 1.0)?;
             fade.InsertKeyFrame(0.85, 1.0)?;
             fade.InsertKeyFrame(1.0, 0.0)?;
