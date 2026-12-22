@@ -35,7 +35,7 @@ def make(n, at, q):
     while not h: time.sleep(.2); h = u.FindWindowW(None, n)
     return h
 X = 890
-wins = {"plain": make("EdgePlain", "900x560+440+120", "0")}
+wins = {"plain": make("EdgePlain", "900x560+440+120", "0"), "big": make("EdgeBig", "1500x760+200+20", "0")}
 open("p.html", "w").write("<title>EdgeWeb</title><body style='background:#15151f;color:#dde;font:16px Segoe UI'>" + "<p>Every row of this page flows into its icon, and there are many of them.</p>" * 200)
 edge = next(p for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Google\Chrome\Application\chrome.exe") if os.path.exists(p))
 subprocess.Popen([edge, "--app=file:///" + os.path.abspath("p.html").replace("\\", "/"), "--no-first-run", r"--user-data-dir=D:\edge", "--window-position=440,120", "--window-size=900,590"])
@@ -74,6 +74,17 @@ def one(h, r, press):
     first = lambda f: next((round((a - t0) * 1000) for a, v in fr if f(v)), None)
     moved = lambda a, b, n=6: (lambda v: sum(abs(v[y] - was[y]) > 45 for y in range(a, b)) >= n)
     return dict(any=first(moved(0, len(was))), under=first(moved(under, len(was))), top=first(moved(10, 40, 12)), mid=first(moved(mid - 10, mid + 10)), end=round(fr[-1][0] * 0) ), t0
+def film(name, x):
+    from PIL import Image
+    import base64, io
+    u.SetCursorPos(x, 985); time.sleep(.9); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.07); u.mouse_event(4, 0, 0, 0, 0); t0 = time.time(); f = []
+    while time.time() - t0 < .85:
+        g = sc.grab({"left": 160, "top": 0, "width": 1600, "height": 1060}); f.append((time.time() - t0, g))
+    time.sleep(1.5); f = f[:24]; m = Image.new("RGB", (4 * 480, 6 * 318))
+    for i, (t, g) in enumerate(f): m.paste(Image.frombytes("RGB", g.size, g.bgra, "raw", "BGRX").resize((480, 318)), (i % 4 * 480, i // 4 * 318))
+    b = io.BytesIO(); m.save(b, "JPEG", quality=70); d = base64.b64encode(b.getvalue()).decode()
+    print("FILMT", name, [round(t * 1000) for t, _ in f])
+    for i in range(0, len(d), 3000): print("FILM", name, d[i:i + 3000], flush=True)
 def iconic(h): return bool(u.IsIconic(H(h)))
 med = lambda v: sorted(v)[len(v) // 2] if v else None
 def show(name, rows):
@@ -86,8 +97,9 @@ for a in sys.argv[1:]:
     open(cfgd + r"\run-without-installing.txt", "w").write(exe); open(cfgd + r"\setup-done", "w").write("1")
     out = rf"D:\out\{name}"; os.makedirs(out)
     p = subprocess.Popen([exe], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LAMP_LOG="1")); time.sleep(12)
-    for kind in ("plain", "web"):
-        for k, h in wins.items(): u.ShowWindow(H(h), 9 if k == kind else 0)
+    for kind in ("plain", "web", "big"):
+        for k, h in wins.items(): u.ShowWindow(H(h), 9 if k == kind or (kind == 'big' and k == 'web') else 0)
+        u.SetWindowPos(H(wins['web']), 0, *((200, 20, 1500, 790) if kind == 'big' else (440, 120, 900, 590)), 4)
         h = wins[kind]; u.SetForegroundWindow(H(h)); time.sleep(4); r = rect(h); spot = None; marks = []
         for x in range(872, 960, 12):
             click(x, 985); time.sleep(1.5)
@@ -104,7 +116,9 @@ for a in sys.argv[1:]:
             time.sleep(.5 if i % 2 else 2.5)
             go("icon away", spot, 985)
             if not iconic(h): print("not away", i)
-        go("icon back", spot, 985)
+        if kind == "big":
+            time.sleep(2.5); film(f"{name}-back", spot)
+        else: go("icon back", spot, 985)
         for i in range(8):
             time.sleep(1); u.SetForegroundWindow(H(h)); go("button away", r.right - 115, r.top + 15)
             if not iconic(h): print("not away by its button", i); continue

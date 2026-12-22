@@ -15,7 +15,7 @@ jobs:
         run: |
           rustup toolchain install $env:TC --profile minimal
           mkdir D:\run | Out-Null
-          foreach ($v in @(@('v1412','v1.4.12'), @('main','27d06e0'), @('genie','HEAD'))) {
+          foreach ($v in @(@('genie','25249c74dac88c309c1248c98f58861db7b29aff'), @('fix','HEAD'))) {
             git worktree add --detach "D:\$($v[0])" $v[1]; if ($LASTEXITCODE) { exit 1 }
             python .film\stamp.py "D:\$($v[0])"
             Push-Location "D:\$($v[0])"
@@ -32,4 +32,4 @@ jobs:
       - name: Measure
         run: |
           python -m pip -q install pillow mss
-          python .film\delay.py v1412=D:\run\v1412.exe main=D:\run\main.exe genie=D:\run\genie.exe genieheap=D:\run\genieheap.exe mainheap=D:\run\mainheap.exe
+          python .film\delay.py genie=D:\run\genie.exe fix=D:\run\fix.exe fixheap=D:\run\fixheap.exe
