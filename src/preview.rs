@@ -3,7 +3,8 @@
 //!
 //! Look and motion follow WinUI 3 flyouts: an acrylic (frosted, blurred) panel with a hairline
 //! border and 8 px corners that scales up and fades in. Moving to another app makes the panel
-//! glide and resize to its new spot while the contents cross-fade.
+//! glide and resize to its new spot while the contents cross-fade. Pointing from one picture to
+//! the next slides the highlight over and fades the × and the title's brightness.
 //!
 //! The pictures are DWM thumbnails: Windows itself draws the live window image into our popup
 //! (the same thing the taskbar does). They can't ride on our animations, so they fade in once
@@ -48,6 +49,19 @@ fn fade_ms() -> u32 {
     crate::motion::ms(140, crate::motion::Kind::Preview)
 }
 
+/// The highlight sliding to another picture, and what fades with it.
+fn hover_ms() -> u32 {
+    crate::motion::ms(180, crate::motion::Kind::Preview)
+}
+/// A title's opacity while its window isn't pointed at.
+const TITLE_REST: f32 = 0.786;
+
+/// Does the highlight slide over to the next picture (rather than fade in there)? Only while it
+/// can still be seen on the last one: `left_ms` ago the mouse left that one (0 = still on it).
+fn slides(left_ms: Option<u32>, fade_ms: u32, glides: bool) -> bool {
+    glides && left_ms.is_some_and(|t| t < fade_ms)
+}
+
 fn picture_fade(elapsed_ms: f32, delay_ms: f32, duration_ms: f32) -> f32 {
     let k = ((elapsed_ms - delay_ms) / duration_ms.max(1.0)).clamp(0.0, 1.0);
     1.0 - (1.0 - k).powi(3)
@@ -55,7 +69,17 @@ fn picture_fade(elapsed_ms: f32, delay_ms: f32, duration_ms: f32) -> f32 {
 
 #[cfg(test)]
 mod fade_tests {
-    use super::picture_fade;
+    use super::{picture_fade, slides};
+
+    #[test]
+    fn highlight_slides_only_while_still_seen_and_when_allowed() {
+        assert!(slides(Some(0), 180, true));
+        // Over the gap between two pictures and on to the next.
+        assert!(slides(Some(30), 180, true));
+        assert!(!slides(Some(180), 180, true));
+        assert!(!slides(None, 180, true));
+        assert!(!slides(Some(0), 180, false));
+    }
 
     #[test]
     fn picture_fade_uses_elapsed_time_at_each_refresh_rate() {
@@ -82,14 +106,29 @@ struct Tile {
     /// Where the live picture goes, in panel pixels.
     picture: [f32; 4],
     thumb: Option<isize>,
+    look: Option<TileLook>,
+}
+
+/// The parts of a tile that change as the mouse comes and goes; they fade by themselves.
+struct TileLook {
+    title: SpriteVisual,
+    close: SpriteVisual,
+    /// The × on red, while the mouse is on it.
+    close_red: SpriteVisual,
 }
 
 /// One set of contents (titles, highlight, icons). Two of them take turns so that switching
 /// apps can cross-fade.
 struct Layer {
     root: ContainerVisual,
-    text: SpriteVisual,
-    surface: CompositionDrawingSurface,
+    /// Behind the window pointed at.
+    highlight: SpriteVisual,
+    highlight_mask: CompositionMaskBrush,
+    highlight_color: CompositionColorBrush,
+    /// All the titles, each shown by its tile's own visual.
+    titles: CompositionDrawingSurface,
+    /// The × as it is, and on red.
+    close: [CompositionDrawingSurface; 2],
 }
 
 pub struct Preview {
@@ -113,6 +152,8 @@ pub struct Preview {
     pub windows: Vec<HWND>,
     hover: Option<usize>,
     hover_close: bool,
+    /// When the mouse left the last picture it was on.
+    unhovered: Option<Instant>,
     tracking: bool,
     /// Pictures fade in from this moment (after a delay while the panel moves).
     fade_from: Option<Instant>,
@@ -187,12 +228,17 @@ impl Preview {
                     let root = c.CreateContainerVisual()?;
                     root.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
                     root.SetOpacity(0.0)?;
-                    let surface = gfx.new_surface(10.0, 10.0)?;
-                    let text = c.CreateSpriteVisual()?;
-                    text.SetBrush(&c.CreateSurfaceBrushWithSurface(&surface)?)?;
-                    root.Children()?.InsertAtTop(&text)?;
+                    let highlight = c.CreateSpriteVisual()?;
+                    let highlight_color = c.CreateColorBrush()?;
+                    let highlight_mask = c.CreateMaskBrush()?;
+                    highlight_mask.SetSource(&highlight_color)?;
+                    highlight.SetBrush(&highlight_mask)?;
+                    highlight.SetOpacity(0.0)?;
+                    root.Children()?.InsertAtTop(&highlight)?;
                     panel.Children()?.InsertAtTop(&root)?;
-                    layers.push(Layer { root, text, surface });
+                    let titles = gfx.new_surface(10.0, 10.0)?;
+                    let close = [gfx.new_surface(10.0, 10.0)?, gfx.new_surface(10.0, 10.0)?];
+                    layers.push(Layer { root, highlight, highlight_mask, highlight_color, titles, close });
                 }
                 // Smooth rounded corners and a hairline border on top of everything.
                 let mut round = crate::gfx::Rounded::new(&panel);
@@ -210,7 +256,7 @@ impl Preview {
                 layers,
                 current: 0,
                 tiles: Vec::new(),
-                scale: 1.0,
+                scale: 0.0,
                 panel_x: 0.0,
                 panel_size: (0.0, 0.0),
                 win_x: 0,
@@ -219,6 +265,7 @@ impl Preview {
                 windows: Vec::new(),
                 hover: None,
                 hover_close: false,
+                unhovered: None,
                 tracking: false,
                 fade_from: None,
                 fade_delay_ms: 0,
@@ -245,6 +292,13 @@ impl Preview {
             let _ = KillTimer(self.hwnd, TIMER_HIDE);
         }
         let s = scale;
+        if s != self.scale {
+            for layer in &self.layers {
+                if let Ok(mask) = self.gfx.rounded_brush(6.0 * s, None) {
+                    let _ = layer.highlight_mask.SetMask(&mask);
+                }
+            }
+        }
         self.scale = s;
         let n = windows.len().max(1) as f32;
         // Sizes at 100% scaling. Every picture is the same height and as wide as its window's
@@ -298,11 +352,11 @@ impl Preview {
         let old = self.current;
         let new = if was_open { 1 - old } else { old };
         let layer = &self.layers[new];
-        let _ = layer.root.Children().map(|k| {
-            let _ = k.RemoveAll();
-            let _ = k.InsertAtTop(&layer.text);
-        });
-        let _ = layer.text.SetSize(v2(w, h));
+        self.clear_layer(new);
+        let _ = layer.highlight.SetImplicitAnimations(None::<&ImplicitAnimationCollection>);
+        let _ = layer.highlight.StopAnimation(&HSTRING::from("Opacity"));
+        let _ = layer.highlight.SetOpacity(0.0);
+        let fades = self.hover_animations(false);
         let mut left = pad;
         for (i, &hwnd) in windows.iter().enumerate() {
             let box_w = box_ws[i];
@@ -337,12 +391,14 @@ impl Preview {
                     let _ = layer.root.Children().map(|k| k.InsertAtTop(&sprite));
                 }
             }
-            self.tiles.push(Tile { hwnd, title: window_title(hwnd), rect, close, picture, thumb: None });
+            let look = self.tile_look(layer, (w, h), rect, close, fades.as_ref()).ok();
+            self.tiles.push(Tile { hwnd, title: window_title(hwnd), rect, close, picture, thumb: None, look });
             left += tile_w + gap;
         }
 
         self.hover = None;
         self.hover_close = false;
+        self.unhovered = None;
         self.key = Some(key.to_string());
         self.windows = windows.to_vec();
         let old_x = self.panel_x;
@@ -545,12 +601,12 @@ impl Preview {
         }
     }
 
-    /// Empties a layer (but for its text) so the pictures it held are freed.
+    /// Empties a layer (but for its highlight) so the pictures it held are freed.
     fn clear_layer(&self, i: usize) {
         let layer = &self.layers[i];
         let _ = layer.root.Children().map(|k| {
             let _ = k.RemoveAll();
-            let _ = k.InsertAtTop(&layer.text);
+            let _ = k.InsertAtTop(&layer.highlight);
         });
     }
 
@@ -572,10 +628,83 @@ impl Preview {
         if self.visible() { self.redraw(); }
     }
 
+    /// Draws the titles and × buttons, and colours the highlight.
     fn redraw(&self) {
         let tiles: Vec<CardTile> = self.tiles.iter().map(|t| CardTile { rect: t.rect, close: t.close, title: t.title.clone() }).collect();
         let layer = &self.layers[self.current];
-        let _ = self.gfx.draw_preview_card(&layer.surface, self.panel_size.0, self.panel_size.1, self.scale, &tiles, self.hover, self.hover_close);
+        // SubtleFillColorSecondary.
+        let ink = if crate::settings::panel_dark() { 255 } else { 0 };
+        let _ = layer.highlight_color.SetColor(windows::UI::Color { A: 15, R: ink, G: ink, B: ink });
+        let _ = self.gfx.draw_preview_titles(&layer.titles, self.panel_size.0, self.panel_size.1, self.scale, &tiles);
+        for (surface, red) in layer.close.iter().zip([false, true]) {
+            let _ = self.gfx.draw_preview_close(surface, self.scale, red);
+        }
+    }
+
+    /// How things move as the mouse goes over the pictures: fading, and `slide`: gliding too.
+    fn hover_animations(&self, slide: bool) -> Option<ImplicitAnimationCollection> {
+        let animations = self.gfx.implicit_animations(hover_ms()).ok()?;
+        if !slide {
+            for key in ["Offset", "Size", "Scale"] {
+                let _ = animations.Remove(&HSTRING::from(key));
+            }
+        }
+        Some(animations)
+    }
+
+    /// A tile's title and × buttons, added to `layer` (`panel` big), not pointed at yet.
+    fn tile_look(&self, layer: &Layer, panel: (f32, f32), rect: [f32; 4], close: [f32; 4], fades: Option<&ImplicitAnimationCollection>) -> Result<TileLook> {
+        let c = &self.gfx.compositor;
+        let add = |surface: &CompositionDrawingSurface, opacity: f32| -> Result<SpriteVisual> {
+            let v = c.CreateSpriteVisual()?;
+            v.SetBrush(&c.CreateSurfaceBrushWithSurface(surface)?)?;
+            v.SetOpacity(opacity)?;
+            v.SetImplicitAnimations(fades)?;
+            layer.root.Children()?.InsertAtTop(&v)?;
+            Ok(v)
+        };
+        // The whole panel's titles, cut down to this one: each letter stays on its own pixel.
+        let title = add(&layer.titles, TITLE_REST)?;
+        title.SetSize(v2(panel.0, panel.1))?;
+        title.SetClip(&c.CreateInsetClipWithInsets(rect[0], rect[1], panel.0 - rect[2], panel.1 - rect[3])?)?;
+        let button = |surface: &CompositionDrawingSurface| -> Result<SpriteVisual> {
+            let v = add(surface, 0.0)?;
+            let side = crate::gfx::preview_close_px(self.scale) as f32;
+            v.SetSize(v2(side, side))?;
+            v.SetOffset(v3(close[0].round(), close[1].round(), 0.0))?;
+            Ok(v)
+        };
+        Ok(TileLook { title, close: button(&layer.close[0])?, close_red: button(&layer.close[1])? })
+    }
+
+    /// The mouse is on window `hover` now (and on its ×), or on none.
+    fn set_hover(&mut self, hover: Option<usize>, close: bool) {
+        let was = self.hover;
+        if hover == was && close == self.hover_close {
+            return;
+        }
+        self.hover = hover;
+        self.hover_close = close;
+        for (i, t) in self.tiles.iter().enumerate() {
+            let Some(look) = &t.look else { continue };
+            let on = hover == Some(i);
+            let _ = look.title.SetOpacity(if on { 1.0 } else { TITLE_REST });
+            let _ = look.close.SetOpacity(if on && !close { 1.0 } else { 0.0 });
+            let _ = look.close_red.SetOpacity(if on && close { 1.0 } else { 0.0 });
+        }
+        if hover == was {
+            return;
+        }
+        let left_ms = if was.is_some() { Some(0) } else { self.unhovered.map(|t| t.elapsed().as_millis() as u32) };
+        self.unhovered = was.map(|_| Instant::now());
+        let highlight = &self.layers[self.current].highlight;
+        let _ = highlight.SetImplicitAnimations(self.hover_animations(slides(left_ms, hover_ms(), crate::motion::hover_glides())).as_ref());
+        if let Some(t) = hover.and_then(|i| self.tiles.get(i)) {
+            let [l, top, r, b] = t.rect.map(f32::round);
+            let _ = highlight.SetOffset(v3(l, top, 0.0));
+            let _ = highlight.SetSize(v2(r - l, b - top));
+        }
+        let _ = highlight.SetOpacity(if hover.is_some() { 1.0 } else { 0.0 });
     }
 
     fn fade(&self, v: &ContainerVisual, from: f32, to: f32, duration: u32, delay: u32) {
@@ -675,20 +804,12 @@ impl Preview {
         let inside = |r: &[f32; 4]| x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
         let hover = self.tiles.iter().position(|t| inside(&t.rect));
         let close = hover.is_some_and(|i| inside(&self.tiles[i].close));
-        if hover != self.hover || close != self.hover_close {
-            self.hover = hover;
-            self.hover_close = close;
-            self.redraw();
-        }
+        self.set_hover(hover, close);
     }
 
     pub fn on_mouse_leave(&mut self) {
         self.tracking = false;
-        if self.hover.is_some() {
-            self.hover = None;
-            self.hover_close = false;
-            self.redraw();
-        }
+        self.set_hover(None, false);
     }
 
     /// What a click at (x, y) means.

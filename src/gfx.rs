@@ -213,86 +213,77 @@ impl Gfx {
         self.engine.dwrite.clone()
     }
 
-    /// Draws the contents of the window-preview panel (the acrylic panel itself is made of
-    /// composition visuals): a highlight behind the hovered window, each window's title, and a
-    /// WinUI-style close button on the hovered one. The live pictures are laid on top by Windows.
-    pub fn draw_preview_card(&self, surface: &CompositionDrawingSurface, w: f32, h: f32, s: f32, tiles: &[CardTile], hover: Option<usize>, hover_close: bool) -> Result<()> {
+    /// Draws the titles in the window-preview panel, each centred along the top of its window's
+    /// tile. (The panel, the highlight behind the window pointed at and its × are composition
+    /// visuals; the live pictures are laid on top by Windows.)
+    pub fn draw_preview_titles(&self, surface: &CompositionDrawingSurface, w: f32, h: f32, s: f32, tiles: &[CardTile]) -> Result<()> {
+        // WinUI type ramp: "Caption"/"Body" in Segoe UI Variable.
+        let (title_pt, title_bold) = crate::preview::title_style();
+        self.draw_preview_part(surface, (w.ceil() as i32, h.ceil() as i32), |ctx, (ox, oy)| unsafe {
+            let format = self.preview_text(w!("Segoe UI Variable Text"), title_pt * s, if title_bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL })?;
+            let ellipsis = self.engine.dwrite.CreateEllipsisTrimmingSign(&format)?;
+            format.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, &ellipsis)?;
+            let ink = preview_ink(crate::settings::panel_dark(), false);
+            let text = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink, g: ink, b: ink, a: 1.0 }, None)?;
+            for t in tiles {
+                let [l, _, r, _] = t.rect;
+                // Same gap on both sides (room for the × on the right), so the title stays
+                // centred and doesn't shift when the × appears.
+                let side = r - t.close[0] + 4.0 * s;
+                let wide: Vec<u16> = t.title.encode_utf16().collect();
+                ctx.DrawText(
+                    &wide,
+                    &format,
+                    // A pixel up: the line box has more room under the letters than over them.
+                    &D2D_RECT_F { left: ox + l + side, top: oy + t.close[1] - s, right: ox + r - side, bottom: oy + t.close[3] - s },
+                    &text,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+            Ok(())
+        })
+    }
+
+    /// Draws a window preview's × button (`preview_close_px` big): plain, or on Windows 11's
+    /// caption close button `red`.
+    pub fn draw_preview_close(&self, surface: &CompositionDrawingSurface, s: f32, red: bool) -> Result<()> {
+        let px = preview_close_px(s);
+        self.draw_preview_part(surface, (px, px), |ctx, (ox, oy)| unsafe {
+            let brush = |r: f32, g: f32, b: f32, a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None);
+            let rect = D2D_RECT_F { left: ox, top: oy, right: ox + px as f32, bottom: oy + px as f32 };
+            if red {
+                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush(0.769, 0.169, 0.110, 1.0)?);
+            }
+            let format = self.preview_text(w!("Segoe Fluent Icons"), 10.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
+            let ink = preview_ink(crate::settings::panel_dark(), red);
+            let glyph: Vec<u16> = "\u{E8BB}".encode_utf16().collect();
+            ctx.DrawText(&glyph, &format, &rect, &brush(ink, ink, ink, if red { 1.0 } else { 0.786 })?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            Ok(())
+        })
+    }
+
+    /// One line of text, centred both ways.
+    fn preview_text(&self, family: PCWSTR, size: f32, weight: DWRITE_FONT_WEIGHT) -> Result<IDWriteTextFormat> {
         unsafe {
-            surface.Resize(SizeInt32 { Width: w.ceil() as i32, Height: h.ceil() as i32 })?;
+            let f = self.engine.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            Ok(f)
+        }
+    }
+
+    /// Makes `surface` `size` big and draws on it from empty; `draw` gets where its corner is.
+    fn draw_preview_part(&self, surface: &CompositionDrawingSurface, size: (i32, i32), draw: impl FnOnce(&ID2D1DeviceContext, (f32, f32)) -> Result<()>) -> Result<()> {
+        unsafe {
+            surface.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
             let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-            let result = (|| -> Result<()> {
-                let (ox, oy) = (off.x as f32, off.y as f32);
-                let brush = |r: f32, g: f32, b: f32, a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None);
-                let rr = |l: f32, t: f32, r: f32, b: f32, rad: f32| D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F { left: ox + l, top: oy + t, right: ox + r, bottom: oy + b },
-                    radiusX: rad,
-                    radiusY: rad,
-                };
-                let text_format = |family: PCWSTR, size: f32, weight: DWRITE_FONT_WEIGHT| -> Result<IDWriteTextFormat> {
-                    let f = self.engine.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
-                    f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                    f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                    Ok(f)
-                };
-                // WinUI type ramp: "Caption"/"Body" in Segoe UI Variable.
-                let (title_pt, title_bold) = crate::preview::title_style();
-                let format = text_format(w!("Segoe UI Variable Text"), title_pt * s, if title_bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL })?;
-                format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                let ellipsis = self.engine.dwrite.CreateEllipsisTrimmingSign(&format)?;
-                format.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, &ellipsis)?;
-                // Titles sit centred along the top of each window's picture.
-                format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-                let glyph_format = text_format(w!("Segoe Fluent Icons"), 10.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
-                glyph_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-                let dark = crate::settings::panel_dark();
-                let ink = preview_ink(dark, false);
-                let text = brush(ink, ink, ink, 1.0)?;
-                let secondary = brush(ink, ink, ink, 0.786)?;
-
-                for (i, t) in tiles.iter().enumerate() {
-                    let [l, top, r, b] = t.rect;
-                    let hovered = hover == Some(i);
-                    if hovered {
-                        // SubtleFillColorSecondary, ControlCornerRadius-ish.
-                        ctx.FillRoundedRectangle(&rr(l, top, r, b, 6.0 * s), &brush(ink, ink, ink, 0.0605)?);
-                    }
-                    // Same gap on both sides (room for the × on the right), so the title stays
-                    // centred and doesn't shift when the × appears.
-                    let side = r - t.close[0] + 4.0 * s;
-                    let wide: Vec<u16> = t.title.encode_utf16().collect();
-                    ctx.DrawText(
-                        &wide,
-                        &format,
-                        // A pixel up: the line box has more room under the letters than over them.
-                        &D2D_RECT_F { left: ox + l + side, top: oy + t.close[1] - s, right: ox + r - side, bottom: oy + t.close[3] - s },
-                        if hovered { &text } else { &secondary },
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                    if hovered {
-                        let [cl, ct, cr, cb] = t.close;
-                        if hover_close {
-                            // Windows 11 caption close button red.
-                            ctx.FillRoundedRectangle(&rr(cl, ct, cr, cb, 4.0 * s), &brush(0.769, 0.169, 0.110, 1.0)?);
-                        }
-                        let close = preview_ink(dark, hover_close);
-                        let glyph: Vec<u16> = "\u{E8BB}".encode_utf16().collect();
-                        ctx.DrawText(
-                            &glyph,
-                            &glyph_format,
-                            &D2D_RECT_F { left: ox + cl, top: oy + ct, right: ox + cr, bottom: oy + cb },
-                            &brush(close, close, close, if hover_close { 1.0 } else { 0.786 })?,
-                            D2D1_DRAW_TEXT_OPTIONS_NONE,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        );
-                    }
-                }
-                Ok(())
-            })();
+            let result = draw(&ctx, (off.x as f32, off.y as f32));
             drawing.end()?;
             result
         }
@@ -1836,6 +1827,11 @@ impl Gfx {
         }
         Ok(())
     }
+}
+
+/// How big a preview's × button is, in whole pixels at scale `s`.
+pub fn preview_close_px(s: f32) -> i32 {
+    (28.0 * s).round() as i32
 }
 
 /// One window in the preview card, in card pixels: [left, top, right, bottom].
