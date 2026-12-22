@@ -522,7 +522,7 @@ impl Recording {
                 }
             }
         }
-        let mut add = |detail| self.push_breadcrumb(Breadcrumb { ms: previous.uptime, event: BreadcrumbEvent::Detail(detail) }, true);
+        let mut add = |detail| self.push_breadcrumb(Breadcrumb { ms: previous.at(), event: BreadcrumbEvent::Detail(detail) }, true);
         if let Some(crash) = crash { add(Detail::Crash(crash)); }
         add(Detail::Ended { end, run: previous.id, uptime: previous.uptime });
         if end.unexpected() { self.detail(Detail::InterruptedRun(previous.id)); }

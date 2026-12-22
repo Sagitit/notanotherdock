@@ -102,6 +102,8 @@ struct Run {
     /// The last sign of life, as a Windows file time, and how long the dock had run by then.
     seen: AtomicU64,
     uptime: AtomicU64,
+    /// How long the dock had run when this recording began.
+    began: AtomicU64,
     ended: AtomicU32,
     stalled: AtomicU32,
     crashed: AtomicU32,
@@ -143,6 +145,7 @@ pub(super) struct Previous {
     pub(super) uptime: u64,
     pub(super) text: Option<String>,
     pub(super) crash: Option<Crash>,
+    began: u64,
     pid: u32,
     created: u64,
     seen: u64,
@@ -151,6 +154,11 @@ pub(super) struct Previous {
 }
 
 impl Previous {
+    /// When it ended, on the clock its events use.
+    pub(super) fn at(&self) -> u64 {
+        self.uptime.saturating_sub(self.began)
+    }
+
     /// How it ended, going by its own notes and, failing those, by Windows' log. `None` while
     /// only that log could still tell.
     pub(super) fn end(&self, logged: bool, booted: u64) -> Option<End> {
@@ -200,7 +208,7 @@ fn read(path: &std::path::Path) -> Option<Previous> {
     let text = run.texts[slot].get(..run.lengths[slot].load(Relaxed) as usize)
         .and_then(|t| std::str::from_utf8(t).ok()).filter(|t| !t.is_empty()).map(str::to_string);
     Some(Previous {
-        id, text, crash, uptime: run.uptime.load(Relaxed), pid: run.pid.load(Relaxed), created: run.created.load(Relaxed),
+        id, text, crash, uptime: run.uptime.load(Relaxed), began: run.began.load(Relaxed), pid: run.pid.load(Relaxed), created: run.created.load(Relaxed),
         seen: run.seen.load(Relaxed), ended: run.ended.load(Relaxed), stalled: run.stalled.load(Relaxed) != 0,
     })
 }
@@ -230,7 +238,8 @@ pub(super) fn open(id: Option<[u8; 16]>) -> Option<Previous> {
         for (word, part) in run.id.iter().zip(id.unwrap_or_default().chunks_exact(4)) {
             word.store(u32::from_le_bytes([part[0], part[1], part[2], part[3]]), Relaxed);
         }
-        STARTED.store(unsafe { GetTickCount64() }, Relaxed);
+        run.began.store(uptime(), Relaxed);
+        run.uptime.store(uptime(), Relaxed);
         run.seen.store(now(), Relaxed);
         run.magic.store(MAGIC, Release);
         find_modules();
@@ -283,7 +292,8 @@ pub(super) fn ending(end: End) {
     let _ = run.ended.compare_exchange(RUNNING, end, Relaxed, Relaxed);
 }
 
-fn uptime() -> u64 {
+/// How long the dock has run, also from before diagnostics were turned on.
+pub(super) fn uptime() -> u64 {
     unsafe { GetTickCount64() }.saturating_sub(STARTED.load(Relaxed))
 }
 
@@ -379,6 +389,7 @@ unsafe extern "system" fn last_look(info: *const EXCEPTION_POINTERS) -> i32 {
 /// Watches for crashes. Notes nothing unless diagnostics are on (there's no file then).
 pub(super) fn watch() {
     unsafe {
+        STARTED.store(GetTickCount64(), Relaxed);
         AddVectoredExceptionHandler(1, Some(first_look));
         let before = SetUnhandledExceptionFilter(Some(last_look));
         PREVIOUS_FILTER.store(before.map_or(0, |f| f as usize), Relaxed);
@@ -466,8 +477,10 @@ mod tests {
 
     #[test]
     fn each_way_of_ending_is_told_apart() {
-        let run = Previous { id: [1; 16], uptime: 5, text: None, crash: None, pid: 1, created: 1, seen: 100 * REBOOT_WITHIN, ended: RUNNING, stalled: false };
+        let run = Previous { id: [1; 16], uptime: 5, began: 2, text: None, crash: None, pid: 1, created: 1, seen: 100 * REBOOT_WITHIN, ended: RUNNING, stalled: false };
         let long_ago = run.seen - 1;
+        // Turned on 2 ms into the run: its events count from there, its uptime does not.
+        assert_eq!((run.uptime, run.at()), (5, 3));
         assert_eq!(run.end(false, long_ago), None);
         assert_eq!(run.end(true, long_ago), Some(End::Crash));
         assert_eq!(run.end(false, run.seen + 1), Some(End::Shutdown));

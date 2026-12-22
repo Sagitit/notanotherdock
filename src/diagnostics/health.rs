@@ -51,7 +51,7 @@ impl Recording {
         if !self.active || self.sampled.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(60)) { return; }
         self.sampled = Some(now);
         let Some(mut sample) = Memory::sample() else { return };
-        sample.uptime = self.started.map(|at| elapsed_ms(at.elapsed()));
+        sample.uptime = Some(crash::uptime());
         // Idle docks only queue a baseline, significant growth and an hourly reading.
         // Active batches also include a fresh reading before upload.
         if self.baseline.is_none_or(|(at, old)| sample.grew(old) || now.saturating_duration_since(at) >= Duration::from_secs(3600)) {

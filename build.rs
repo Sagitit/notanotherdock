@@ -10,6 +10,9 @@ const RT_GROUP_ICON: u32 = 14;
 const RT_VERSION: u32 = 16;
 const LANG_EN_US: u32 = 0x0409;
 
+/// Everything that ends up in the program. Changes elsewhere (the docs, say) make no difference to it.
+const SOURCES: [&str; 8] = ["src", "assets", "packaging/signing", "docs/claude-usage-statusline.ps1", ".cargo", "Cargo.toml", "Cargo.lock", "build.rs"];
+
 /// The commit being built, and whether the code differs from it: diagnostics name them, so a
 /// report from a test build can be matched to its code.
 fn note_commit() {
@@ -17,7 +20,7 @@ fn note_commit() {
         .filter(|out| out.status.success()).and_then(|out| String::from_utf8(out.stdout).ok());
     let commit = git(&["rev-parse", "HEAD"]).map(|c| c.trim().to_string())
         .filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or_else(|| "0".repeat(40));
-    let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_none_or(|changes| !changes.trim().is_empty());
+    let dirty = git(&[&["status", "--porcelain", "--untracked-files=no", "--"][..], &SOURCES[..]].concat()).is_none_or(|changes| !changes.trim().is_empty());
     println!("cargo:rustc-env=DOCK_BUILD_COMMIT={commit}");
     println!("cargo:rustc-env=DOCK_BUILD_DIRTY={}", u8::from(dirty));
     for file in ["HEAD", "logs/HEAD", "index"] {
@@ -25,8 +28,10 @@ fn note_commit() {
             println!("cargo:rerun-if-changed={}", path.trim());
         }
     }
-    println!("cargo:rerun-if-changed=src");
-    println!("cargo:rerun-if-changed=Cargo.toml");
+    // The same list: a change that counts always runs this again.
+    for source in SOURCES {
+        println!("cargo:rerun-if-changed={source}");
+    }
 }
 
 fn main() {
