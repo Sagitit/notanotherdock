@@ -69,6 +69,20 @@ fn mapped(rect: [f32; 4], full: (f32, f32), now: (f32, f32)) -> [f32; 4] {
     [rect[0] * k, rect[1], rect[2] * k, (now.1 - (full.1 - rect[3])).max(rect[1])]
 }
 
+/// The tile under (x, y) in the popup, and whether that's its ×, with the panel `now` (x, y,
+/// width, height): as it's drawn then, on the way too. `tiles`: each one's place and its ×'s in
+/// the panel `full` big.
+fn tile_at(tiles: impl Iterator<Item = ([f32; 4], [f32; 4])>, full: (f32, f32), now: [f32; 4], (x, y): (f32, f32)) -> Option<(usize, bool)> {
+    let (x, y) = (x - now[0], y - now[1]);
+    let inside = |r: [f32; 4]| x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
+    tiles.enumerate().find_map(|(i, (rect, close))| {
+        let tile = mapped(rect, full, (now[2], now[3]));
+        // The × keeps its distance to the tile's right edge.
+        let dx = tile[2] - rect[2];
+        inside(tile).then(|| (i, inside([close[0] + dx, close[1], close[2] + dx, close[3]])))
+    })
+}
+
 /// How far a glide is after `t` (0 to 1): the panel's way and shape, and the pictures' cross-fade
 /// (over a little sooner).
 fn glide_steps(t: f32) -> (f32, f32) {
@@ -88,7 +102,22 @@ fn picture_fade(elapsed_ms: f32, delay_ms: f32, duration_ms: f32) -> f32 {
 
 #[cfg(test)]
 mod fade_tests {
-    use super::{between, glide_steps, mapped, picture_fade, slides};
+    use super::{between, glide_steps, mapped, picture_fade, slides, tile_at};
+
+    #[test]
+    fn the_mouse_hits_the_tile_drawn_under_it_during_a_glide() {
+        // Two windows in a panel 400 wide, gliding in from the right and still 200 wide.
+        let tiles = [([8.0, 8.0, 198.0, 192.0], [166.0, 10.0, 194.0, 38.0]), ([202.0, 8.0, 392.0, 192.0], [360.0, 10.0, 388.0, 38.0])];
+        let hit = |now, at| tile_at(tiles.into_iter(), (400.0, 200.0), now, at);
+        let (settled, moving) = ([100.0, 50.0, 400.0, 200.0], [300.0, 80.0, 200.0, 170.0]);
+        assert_eq!(hit(settled, (150.0, 100.0)), Some((0, false)));
+        assert_eq!(hit(settled, (475.0, 75.0)), Some((1, true)));
+        // The same spot is on the second window once settled, but on the first one now.
+        assert_eq!(hit(settled, (350.0, 150.0)), Some((1, false)));
+        assert_eq!(hit(moving, (350.0, 150.0)), Some((0, false)));
+        assert_eq!(hit(moving, (480.0, 105.0)), Some((1, true)));
+        assert_eq!(hit(moving, (150.0, 100.0)), None);
+    }
 
     #[test]
     fn a_changing_panel_stays_on_the_dock_and_holds_its_pictures() {
@@ -232,6 +261,8 @@ pub struct Preview {
     /// When the mouse left the last picture it was on.
     unhovered: Option<Instant>,
     tracking: bool,
+    /// Where it last was in the popup.
+    mouse: (f32, f32),
     /// Pictures fade in from this moment (after a delay while the panel moves).
     fade_from: Option<Instant>,
     fade_delay_ms: u32,
@@ -339,6 +370,7 @@ impl Preview {
                 hover_close: false,
                 unhovered: None,
                 tracking: false,
+                mouse: (0.0, 0.0),
                 fade_from: None,
                 fade_delay_ms: 0,
                 frames: crate::frames::FrameClock::new(),
@@ -669,6 +701,10 @@ impl Preview {
             self.glide = None;
             self.drop_outgoing();
             let _ = self.panel.SetCenterPoint(v3(self.centre.0, self.centre.1, 0.0));
+            // The pictures may have moved under a mouse that lies still.
+            if self.tracking {
+                self.hover_under_mouse();
+            }
         } else if let Some(out) = &self.outgoing {
             // (The old pictures stay a little longer, so the panel never looks empty.)
             let left = 1.0 - k * k;
@@ -933,11 +969,17 @@ impl Preview {
                 let _ = TrackMouseEvent(&mut tme);
             }
         }
-        let (x, y) = (x - self.panel_at.0, y - self.panel_at.1);
-        let inside = |r: &[f32; 4]| x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
-        let hover = self.tiles.iter().position(|t| inside(&t.rect));
-        let close = hover.is_some_and(|i| inside(&self.tiles[i].close));
-        self.set_hover(hover, close);
+        self.mouse = (x, y);
+        self.hover_under_mouse();
+    }
+
+    fn hit(&self, at: (f32, f32)) -> Option<(usize, bool)> {
+        tile_at(self.tiles.iter().map(|t| (t.rect, t.close)), self.panel_size, self.now, at)
+    }
+
+    fn hover_under_mouse(&mut self) {
+        let hit = self.hit(self.mouse);
+        self.set_hover(hit.map(|h| h.0), hit.is_some_and(|h| h.1));
     }
 
     pub fn on_mouse_leave(&mut self) {
@@ -950,11 +992,13 @@ impl Preview {
         if self.growing_until.is_some_and(|t| Instant::now() < t) {
             return PreviewClick::Nothing;
         }
-        let (x, y) = (x - self.panel_at.0, y - self.panel_at.1);
-        let inside = |r: &[f32; 4]| x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
-        match self.tiles.iter().find(|t| inside(&t.rect)) {
-            Some(t) if inside(&t.close) => PreviewClick::Close(t.hwnd),
-            Some(t) => PreviewClick::Open(t.hwnd),
+        // Gliding to another app: the last app's pictures are still the ones to be seen.
+        if self.glide.is_some() && self.shown.live < 0.5 {
+            return PreviewClick::Nothing;
+        }
+        match self.hit((x, y)).map(|(i, close)| (self.tiles[i].hwnd, close)) {
+            Some((hwnd, true)) => PreviewClick::Close(hwnd),
+            Some((hwnd, false)) => PreviewClick::Open(hwnd),
             None => PreviewClick::Nothing,
         }
     }
