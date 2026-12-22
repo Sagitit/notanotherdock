@@ -22,6 +22,7 @@ static POPUP: AtomicU32 = AtomicU32::new(100);
 static LAMP: AtomicU32 = AtomicU32::new(100);
 static PREVIEW: AtomicU32 = AtomicU32::new(100);
 static REDUCE: AtomicBool = AtomicBool::new(false);
+static HOVER_GLIDE: AtomicBool = AtomicBool::new(true);
 
 /// Takes the speeds from the settings (called whenever they're loaded).
 pub fn apply(cfg: &AnimationConfig) {
@@ -30,6 +31,12 @@ pub fn apply(cfg: &AnimationConfig) {
     LAMP.store(cfg.lamp_speed.round() as u32, Relaxed);
     PREVIEW.store(cfg.preview_speed.round() as u32, Relaxed);
     REDUCE.store(cfg.reduce_motion, Relaxed);
+    HOVER_GLIDE.store(cfg.hover_glide, Relaxed);
+}
+
+/// Highlights slide from one thing to the next ("Slide hover highlights"), rather than fade in place.
+pub fn hover_glides() -> bool {
+    HOVER_GLIDE.load(Relaxed) && !reduced()
 }
 
 /// Big moves are swapped for short fades.
