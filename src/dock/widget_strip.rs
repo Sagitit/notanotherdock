@@ -106,6 +106,10 @@ impl Dock {
         // stretched past its limits, the picture stays in the middle and isn't squeezed).
         for b in [&brush, &spare_brush] {
             b.SetStretch(CompositionStretch::None)?;
+            if self.cfg.layout.dock_edge.side() && widget.id() != crate::widgets::WidgetId::Music {
+                b.SetScale(v2(0.5, 0.5))?;
+                b.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::MagLinearMinLinearMipLinear)?;
+            }
             b.SetHorizontalAlignmentRatio(if self.cfg.layout.dock_edge.side() { 0.0 } else { 0.5 })?;
             b.SetVerticalAlignmentRatio(0.0)?;
         }
@@ -372,6 +376,8 @@ impl Dock {
     pub(super) fn relayout_islands(&mut self) {
         self.fit_rail();
         self.rest = self.compute(None);
+        self.publish_icon_spots();
+        self.schedule_desktop_icons();
         let mouse = self.pointer.hovering.then_some(self.pointer.mouse.0);
         self.apply(mouse);
         if !self.pointer.hovering {

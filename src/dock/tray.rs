@@ -263,7 +263,12 @@ impl Dock {
         bind(&c, &sprite, "Offset", &offset, &[("g", &g)])?;
         let tail_surface = self.gfx.new_surface(1.0, m.plate_h)?;
         let tail = c.CreateSpriteVisual()?;
-        tail.SetBrush(&c.CreateSurfaceBrushWithSurface(&tail_surface)?)?;
+        let tail_brush = c.CreateSurfaceBrushWithSurface(&tail_surface)?;
+        if self.cfg.layout.dock_edge.side() {
+            tail_brush.SetStretch(CompositionStretch::Fill)?;
+            tail_brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::MagLinearMinLinearMipLinear)?;
+        }
+        tail.SetBrush(&tail_brush)?;
         tail.SetSize(v2(1.0, m.plate_h))?;
         bind(&c, &tail, "Offset", &format!("Vector3({STATUS_LEFT} + g.TX * g.SideScale, g.Top, 0)"), &[("g", &g)])?;
         if let Some(label) = &self.tooltip.label {

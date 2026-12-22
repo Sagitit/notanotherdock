@@ -17,6 +17,7 @@ mod audio;
 mod config;
 mod diagnostics;
 mod dock;
+mod desktop_icons;
 mod gfx;
 mod health;
 mod install;
@@ -339,6 +340,7 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     true
                 }
                 TIMER_REFRESH => with_dock(hwnd, |d| d.refresh()),
+                crate::dock::TIMER_DESKTOP_ICONS => with_dock(hwnd, |d| d.make_room_on_desktop()),
                 TIMER_REGION => with_dock(hwnd, |d| d.on_region_timer()),
                 crate::dock::TIMER_BOUNCE => {
                     if !with_dock(hwnd, |d| d.on_bounce_timer()) {
@@ -722,7 +724,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     || (purpose == snapshot::Purpose::Foreground && foreground);
                 if for_cover {
                     if let Some(engine) = ENGINE.with(|e| e.borrow().clone()).filter(|_| got) {
-                        minanim::stand_by(&engine, w);
+                        minanim::stand_by(&engine, w, None);
                     } else {
                         minanim::stand_down(w, false);
                     }
@@ -734,7 +736,14 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // Refresh even an existing cover: the active tab may have changed.
             let w = HWND(wp.0 as *mut _);
             if minanim::enabled() && unsafe { IsWindow(w).as_bool() && !IsIconic(w).as_bool() } {
-                snapshot::capture_soon(w, hwnd, WM_APP_SNAP_READY, snapshot::Purpose::PreMinimize);
+                let engine = ENGINE.with(|e| e.borrow().clone());
+                if let Some(engine) = engine
+                    && let Some((_, dock)) = dock::restore_spot(w)
+                    && let Some(frame) = snapshot::pressed_frame(w, dock) {
+                    minanim::stand_by(&engine, w, Some(frame));
+                } else {
+                    snapshot::capture_soon(w, hwnd, WM_APP_SNAP_READY, snapshot::Purpose::PreMinimize);
+                }
             }
             LRESULT(0)
         }
@@ -1213,7 +1222,7 @@ fn main() {
         minanim::prepare(&engine);
         snapshot::memory_only(cfg.previews.memory_only_previews);
         minanim::set_enabled(cfg.lamp());
-        minanim::set_genie(cfg.animation.lamp_style.trim().eq_ignore_ascii_case("genie"));
+        minanim::set_style(&cfg.animation.lamp_style, cfg.layout.dock_edge);
         ENGINE.with(|e| *e.borrow_mut() = Some(engine));
         if cfg.behavior.hide_taskbar {
             taskbar::apply(true);

@@ -61,6 +61,7 @@ pub const TIMER_DROP_LEAVE: usize = 21;
 /// Dock timer: return bounced icons to the dock after their animation settles.
 pub const TIMER_BOUNCE: usize = 22;
 pub const TIMER_VISIBILITY: usize = 23;
+pub const TIMER_DESKTOP_ICONS: usize = 24;
 /// The Recycle Bin's picture, as an icon "path": BIN_ICON + "full" or "empty".
 pub(crate) const BIN_ICON: &str = "::bin-";
 
@@ -174,12 +175,17 @@ pub fn icon_spot(hwnd: HWND) -> Option<RECT> {
     restore_spot(hwnd).map(|(icon, _)| icon)
 }
 
-fn restore_spot(hwnd: HWND) -> Option<(RECT, HWND)> {
+fn single_dock() -> bool {
+    ICON_SPOTS.with(|spots| spots.borrow().len() == 1)
+}
+
+pub(crate) fn restore_spot(hwnd: HWND) -> Option<(RECT, HWND)> {
     let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     ICON_SPOTS.with(|spots| {
-        spots.borrow().iter().find_map(|(&dock, spots)| {
+        let docks = spots.borrow();
+        docks.iter().find_map(|(&dock, spots)| {
             let &(_, rect) = spots.iter().find(|(window, _)| *window == hwnd.0 as isize)?;
-            (unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) } == monitor)
+            (docks.len() == 1 || unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) } == monitor)
                 .then_some((rect, HWND(dock as *mut _)))
         })
     })
@@ -476,6 +482,7 @@ pub struct Dock {
     scale: f32,
     win_w: f32,
     rail_scale: f32,
+    desktop_rail: Option<RECT>,
     monitor: RECT,
     items: Vec<Item>,
     /// Windows' colours as the dock was last drawn with them (see `theme_key`).
@@ -543,6 +550,7 @@ impl Dock {
             scale: 1.0,
             win_w: 0.0,
             rail_scale: 1.,
+            desktop_rail: None,
             monitor: RECT::default(),
             items: Vec::new(),
             built_theme: String::new(),
@@ -1380,6 +1388,7 @@ impl Dock {
         self.update_smart_hide();
         self.sync_preview();
         self.publish_icon_spots();
+        self.schedule_desktop_icons();
         self.sync_alert_bounces();
     }
 
@@ -1392,6 +1401,21 @@ impl Dock {
             .filter_map(|&w| self.icon_rect_for(w).map(|r| (w.0 as isize, r)))
             .collect();
         ICON_SPOTS.with(|s| s.borrow_mut().insert(self.hwnd.0 as isize, spots));
+    }
+
+    fn schedule_desktop_icons(&mut self) {
+        if cfg!(test) || self.previewing_layout || self.visuals.live.is_some() { return; }
+        let rail = (self.cfg.layout.dock_edge.side() && !self.cfg.layout.reserve_space && self.built)
+            .then(|| self.glass_rect());
+        if rail == self.desktop_rail { return; }
+        self.desktop_rail = rail;
+        unsafe { SetTimer(self.hwnd, TIMER_DESKTOP_ICONS, 750, None); }
+    }
+
+    pub fn make_room_on_desktop(&self) {
+        if let Some(rail) = self.desktop_rail && !self.previewing_layout && self.visuals.live.is_none() {
+            crate::desktop_icons::make_room(rail);
+        }
     }
 
     fn running_spec(&mut self, key: String, w: &WinInfo) -> ItemSpec {
@@ -3075,7 +3099,9 @@ impl Dock {
             self.launch(i);
             return;
         }
-        let local = |h: HWND| unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) } == self.hmon;
+        // A single dock controls windows on every display without relocating them.
+        let shared = single_dock();
+        let local = |h: HWND| shared || unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) } == self.hmon;
         if !windows.iter().copied().any(local) {
             self.bring_back(windows[0]);
             return;
@@ -3118,7 +3144,7 @@ impl Dock {
             unsafe { SwitchToThisWindow(hwnd, true); }
             return;
         }
-        move_to_display(hwnd, self.hmon);
+        if !single_dock() { move_to_display(hwnd, self.hmon); }
         if unsafe { IsIconic(hwnd) }.as_bool() {
             let local = || {
                 (unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) } == self.hmon)
@@ -3837,7 +3863,7 @@ impl Dock {
         let cfg = &self.cfg;
         crate::motion::apply(&cfg.animation);
         crate::minanim::set_enabled(cfg.lamp());
-        crate::minanim::set_genie(cfg.animation.lamp_style.trim().eq_ignore_ascii_case("genie"));
+        crate::minanim::set_style(&cfg.animation.lamp_style, cfg.layout.dock_edge);
         crate::preview::set_title_style(cfg.previews.preview_title_size, cfg.previews.preview_title_bold);
         // Repaint existing sprites without tearing down widgets, plate or hover state.
         let icons_changed = before.appearance != cfg.appearance;
@@ -4633,6 +4659,20 @@ fn minimize_targets_the_windows_own_display() {
             assert!(IsIconic(hwnd).as_bool());
             assert_eq!(icon_spot(hwnd), Some(screen.rect));
             assert_eq!(restore_spot(hwnd).unwrap().1.0, screen.hmon.0);
+            let other = displays.iter().find(|d| d.hmon != screen.hmon).unwrap();
+            let icon = RECT { left: other.rect.left + 8, right: other.rect.left + 52,
+                top: other.rect.top + 120, bottom: other.rect.top + 164 };
+            ICON_SPOTS.with(|spots| {
+                let mut docks = spots.borrow_mut();
+                docks.clear();
+                docks.insert(other.hmon.0 as isize, vec![(hwnd.0 as isize, icon)]);
+            });
+            assert_eq!(icon_spot(hwnd), Some(icon));
+            assert_eq!(restore_spot(hwnd).unwrap().1.0, other.hmon.0);
+            assert!(icon_spot(HWND::default()).is_none());
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            assert_eq!(icon_spot(hwnd), Some(icon));
+            assert_eq!(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), screen.hmon);
             ICON_SPOTS.with(|spots| spots.borrow_mut().clear());
             DestroyWindow(hwnd).unwrap();
         }

@@ -155,18 +155,22 @@ pub(crate) fn hover_shape(glass_r: f32, s: f32, h: f32, w: f32) -> (f32, f32) {
 /// Draws a widget `w` wide (sizing its surface), clear first; `f` paints it.
 pub fn paint(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, f: impl FnOnce(&Paint) -> Result<()>) -> Result<()> {
     unsafe {
-        surface.Resize(SizeInt32 { Width: w.ceil().max(1.0) as i32, Height: ctx.h.ceil() as i32 })?;
+        // A crowded side rail is scaled again by the compositor. Rasterize
+        // glyphs at double resolution before that fractional transform.
+        let side = ctx.cfg.layout.dock_edge.side();
+        let density = if side { 2.0 } else { 1.0 };
+        surface.Resize(SizeInt32 { Width: (w*density).ceil().max(1.0) as i32, Height: (ctx.h*density).ceil() as i32 })?;
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut off = POINT::default();
         let (d, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
-        d.SetDpi(96.0, 96.0);
+        d.SetDpi(96.0*density, 96.0*density);
         d.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
         // The dock rotates the surface. Swap the drawing bounds about its
         // centre so extra rail height adds rows without scaling the artwork.
-        let side = ctx.cfg.layout.dock_edge.side();
+        let (x, y) = (off.x as f32 / density, off.y as f32 / density);
         let shift = if side { (w - ctx.h) / 2. } else { 0. };
-        d.SetTransform(&crate::gfx::upright(ctx.cfg.layout.dock_edge, off.x as f32 + w/2., off.y as f32 + ctx.h/2., 1.));
-        let p = Paint { d: &d, dwrite: ctx.gfx.dwrite(), ox: off.x as f32 + shift, oy: off.y as f32 - shift,
+        d.SetTransform(&crate::gfx::upright(ctx.cfg.layout.dock_edge, x + w/2., y + ctx.h/2., 1.));
+        let p = Paint { d: &d, dwrite: ctx.gfx.dwrite(), ox: x + shift, oy: y - shift,
             s: ctx.s, h: if side { w } else { ctx.h }, r: ctx.radius, ink: if ctx.light { 0.0 } else { 1.0 } };
         let result = f(&p);
         drawing.end()?;
@@ -248,8 +252,8 @@ pub fn rail_details(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, f
         for (i, &(label, reading)) in rows.iter().take(extra).enumerate() {
             let y = 70. + i as f32 * 36.;
             p.round(11.*s, (y-4.)*s, w-11.*s, (y-3.)*s, 0.5*s, ink, 0.18)?;
-            line(label, Face::Text, y + 5., 11., 0.74, ink)?;
-            line(reading, Face::Bold, y + 19., 13., 0.98, ink)?;
+            line(label, Face::Bold, y + 5., 12.5, 0.91, ink)?;
+            line(reading, Face::Bold, y + 20., 14., 1., ink)?;
         }
         if let Detail::Change(delta, colour) = detail {
             line(top, Face::Bold, 16., 13., 0.86, ink)?;
