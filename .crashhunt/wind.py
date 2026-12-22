@@ -57,3 +57,4 @@ for gap in (3.5, 1.2, .8, .5):
         print(f"-- press {i}: from {fg0!r}, minimized now {[u.IsIconic(H(h)) for h in wins]}, front {text(u.GetClassNameW, u.GetForegroundWindow() or 0)!r}, effect seen {shown} looks, windows animation {sorted(an)}, dock alive {dock.poll() is None}")
         print("\n".join("     " + l for l in lamp()[before:].splitlines() if "shadow" not in l), flush=True)
     time.sleep(3)
+# round 2
