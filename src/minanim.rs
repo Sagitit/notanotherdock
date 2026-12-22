@@ -305,6 +305,8 @@ struct Lamp {
     /// Coming back with other windows (Win+D): one of them has a backdrop that hides the whole
     /// display, for all of them.
     wide: Cell<bool>,
+    /// With them, its window only comes back once the effects have played (see `bring_back_desktop`).
+    late: Cell<bool>,
     /// Its last frame is up, and waits for the other windows' since then (see `all_out`).
     out: Cell<Option<Instant>>,
 }
@@ -762,7 +764,7 @@ thread_local! {
     static WERE_OPEN: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     /// When Win+D last started to put the windows away.
     static GOING: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// The pictures they went with, for coming back soon after. Dropped after `KEEP_PICTURES_MS`.
+    /// The pictures they went with, for coming back soon after. Dropped after `keep_pictures_ms`.
     static PICTURES: RefCell<Vec<(isize, Arc<snapshot::Snap>)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -794,7 +796,18 @@ const BACK_MS: u128 = 300;
 /// How long an effect waits for the other windows Win+D puts away or brings back.
 const TOGETHER_MS: u128 = 150;
 const ALL_OUT_MS: u128 = 600;
-const KEEP_PICTURES_MS: u32 = 10_000;
+/// How long the pictures of the windows Win+D put away are kept: for a look at the desktop, and back.
+/// Large ones (many windows on 4K displays) only for a quick return.
+fn keep_pictures_ms(bytes: usize) -> u32 {
+    if bytes <= 96 * 1024 * 1024 { 120_000 } else { 10_000 }
+}
+
+#[test]
+fn large_pictures_are_not_kept_for_long() {
+    let window = |w: usize, h: usize| w * h * 4;
+    assert_eq!(keep_pictures_ms(4 * window(2560, 1440)), 120_000);
+    assert_eq!(keep_pictures_ms(4 * window(3840, 2160)), 10_000);
+}
 /// The covers for a Win+D had this long to get on the screen, should nobody say that they have.
 const COVERS_UP_MS: u32 = 120;
 
@@ -1098,9 +1111,10 @@ fn covers_are_up() {
         }));
     }
     // One picture per window is a lot to hold on to.
+    let kept = PICTURES.with_borrow(|p| p.iter().map(|(_, s)| s.pixels.len()).sum());
     in_slot(0, || LAMP.with(|l| {
         if let Some(lamp) = l.try_borrow().ok().as_ref().and_then(|l| l.as_ref()) {
-            unsafe { SetTimer(lamp.hwnd, TIMER_FORGET, KEEP_PICTURES_MS, None); }
+            unsafe { SetTimer(lamp.hwnd, TIMER_FORGET, keep_pictures_ms(kept), None); }
         }
     }));
 }
@@ -1133,9 +1147,15 @@ fn bring_back_desktop(engine: &Rc<Engine>) {
     let tops: Vec<HWND> = PUT_AWAY.with(|p| p.take()).into_iter().map(|w| HWND(w as *mut _))
         .filter(|&w| unsafe { IsIconic(w) }.as_bool()).take(SLOTS).collect();
     let all: Vec<isize> = tops.iter().map(|w| w.0 as isize).collect();
+    // Several windows drawing themselves again, and the new pictures of them, keep the graphics
+    // card so busy that the effects stutter. With a picture of each, the effects play first, and
+    // the windows come back under their last frames.
+    let late = tops.len() > 1 && tops.iter().all(|&w| restored_rect(w).is_some_and(|win| restore_picture(w, win).is_some()));
     quiet_windows_animation();
     WAITING.with(|w| w.replace(all.clone()));
-    ASKED.with(|a| a.replace(Some((all, Instant::now()))));
+    // (Their time starts once Windows is asked for them.)
+    let from = Instant::now() + std::time::Duration::from_millis(if late { duration_ms() as u64 } else { 0 });
+    ASKED.with(|a| a.replace(Some((all, from))));
     // What's behind the windows, a picture for each display, before any effect shows. Not while
     // one still does: it would be in the picture.
     let playing = (0..SLOTS).any(|slot| in_slot(slot, || LAMP.with(|l| l.try_borrow().is_ok_and(|l| l.as_ref().is_some_and(|lamp| lamp.busy())))));
@@ -1162,7 +1182,7 @@ fn bring_back_desktop(engine: &Rc<Engine>) {
                 Some(Some((snap, area))) => Share::Display(snap, area),
             };
             let first = matches!(share, Share::Display(..));
-            let done = in_slot(slot, || restore_as(engine, w, icon, dock, share));
+            let done = in_slot(slot, || restore_as(engine, w, icon, dock, share, late));
             // The picture went with it: the windows in front take their own.
             if first && !done { behind.retain(|(d, _)| *d != display(w)); }
             done
@@ -1264,10 +1284,20 @@ fn whole_display(target: HWND) -> RECT {
 
 /// Animate from the target display's icon. Return false for a plain restore.
 pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> bool {
-    restore_as(engine, target, icon, dock, Share::Own)
+    restore_as(engine, target, icon, dock, Share::Own, false)
 }
 
-fn restore_as(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, share: Share) -> bool {
+/// A picture sharp enough for `target` to come back with.
+fn restore_picture(target: HWND, win: RECT) -> Option<Arc<snapshot::Snap>> {
+    snapshot::animation_frame(target).or_else(|| kept_picture(target)).filter(|snap| {
+        let visible = visible_part(snap, win);
+        visible.right - visible.left <= snap.w as i32 + 2 && visible.bottom - visible.top <= snap.h as i32 + 2
+            && has_content(snap)
+    })
+}
+
+/// `late`: the window comes back when the effect has played (it needs a picture for that).
+fn restore_as(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, share: Share, late: bool) -> bool {
     if !ENABLED.load(Ordering::Relaxed) || !unsafe { IsIconic(target) }.as_bool() {
         return false;
     }
@@ -1281,11 +1311,7 @@ fn restore_as(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, share: 
     }
     let t0 = Instant::now();
     let Some(win) = restored_rect(target) else { return false };
-    let snap = snapshot::animation_frame(target).or_else(|| kept_picture(target)).filter(|snap| {
-        let visible = visible_part(snap, win);
-        visible.right - visible.left <= snap.w as i32 + 2 && visible.bottom - visible.top <= snap.h as i32 + 2
-            && has_content(snap)
-    });
+    let snap = restore_picture(target, win);
     let wide = !matches!(share, Share::Own);
     let cover = match share {
         Share::Under => Some(None),
@@ -1311,7 +1337,7 @@ fn restore_as(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, share: 
             lamp.pending = Some(target);
             let destination = unsafe { MonitorFromRect(&win, MONITOR_DEFAULTTONEAREST) };
             lamp.awaiting_frame = Some((target, icon, destination, Instant::now()));
-            if !lamp.bring_back_early(engine, cover, dock) {
+            if !lamp.bring_back_early(engine, cover, dock, false) {
                 lamp.pending = None;
                 lamp.drop_backdrop();
                 return false;
@@ -1326,8 +1352,9 @@ fn restore_as(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, share: 
     let early = ok
         && cover.is_some_and(|b| {
             LAMP.with(|l| l.try_borrow_mut().ok().and_then(|mut l| l.as_mut().map(|lamp| {
-                let early = lamp.bring_back_early(engine, b, dock);
+                let early = lamp.bring_back_early(engine, b, dock, late);
                 lamp.wide.set(early && wide);
+                lamp.late.set(early && late);
                 early
             })).unwrap_or(false))
         });
@@ -1882,8 +1909,11 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 lamp.live = Some((target, picture, snap.w, snap.h, win, Some(Instant::now())));
                 lamp.settled.set(false);
                 lamp.settle_wait.set(None);
-                crate::request_window_snapshot(target);
-                unsafe { SetTimer(hwnd, TIMER_FRESH, 30, None); }
+                // (Several at once: not while they move, see `bring_back_desktop`.)
+                if !lamp.wide.get() {
+                    crate::request_window_snapshot(target);
+                    unsafe { SetTimer(hwnd, TIMER_FRESH, 30, None); }
+                }
                 lamp.maxed_look = None;
                 lamp.last = Some((target.0 as isize, false, Instant::now()));
                 log("restore: animated new window capture");
@@ -1961,10 +1991,12 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 lamp.settle_wait.set(Some(started));
                 let (target, _, _, _, _, since) = lamp.live.as_ref()?;
                 lamp.refresh_restore(since.unwrap_or(started));
-                lamp.maxed_look.as_ref()?;
-                let limit = if lamp.upscaled() { UPSCALED_WAIT_MS } else { SETTLE_MAX_MS };
+                let late = lamp.late.get();
+                if !late { lamp.maxed_look.as_ref()?; }
+                // It has only just come back, and has yet to draw itself.
+                let limit = if late { hold_ms() as u128 } else if lamp.upscaled() { UPSCALED_WAIT_MS } else { SETTLE_MAX_MS };
                 if lamp.settled.get() || started.elapsed().as_millis() >= limit { return None; }
-                if started.elapsed().as_millis() < 5 { crate::request_window_snapshot(*target); }
+                if late || started.elapsed().as_millis() < 5 { crate::request_window_snapshot(*target); }
                 Some(())
             });
             if wait.is_some() {
@@ -2145,6 +2177,7 @@ impl Lamp {
             settled: Cell::new(false),
             settle_wait: Cell::new(None),
             wide: Cell::new(false),
+            late: Cell::new(false),
             out: Cell::new(None),
         })
     }
@@ -2296,6 +2329,7 @@ impl Lamp {
         self.awaiting_frame = None;
         self.live = None;
         self.wide.set(false);
+        self.late.set(false);
         self.out.set(None);
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_RESTORE_FRAME);
@@ -2317,12 +2351,18 @@ impl Lamp {
     /// Keep the backdrop opaque under the dock. Smart Hide can slide the dock
     /// away mid-restore, exposing the real window through any transparent cutout.
     /// (`None`: another effect's backdrop covers it, see `Share`.)
-    fn bring_back_early(&mut self, engine: &Rc<Engine>, cover: Option<(snapshot::Snap, RECT)>, dock: HWND) -> bool {
+    /// `late`: only once the effect has played.
+    fn bring_back_early(&mut self, engine: &Rc<Engine>, cover: Option<(snapshot::Snap, RECT)>, dock: HWND, late: bool) -> bool {
         if self.pending.is_none() {
             return false;
         }
         if let Some((behind, area)) = cover && !self.put_backdrop(engine, behind, area, dock) {
             return false;
+        }
+        if late {
+            // The end of the effect brings it back (see `TIMER_DONE`).
+            self.early = self.pending.take();
+            return true;
         }
         let (lamp, t0) = (self.hwnd.0 as isize, Instant::now());
         // The window comes back under the cover only once the cover is on the screen: once the
