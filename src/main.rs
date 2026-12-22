@@ -177,6 +177,8 @@ const TIMER_THEME: usize = 46;
 const TIMER_SETTINGS: usize = 47;
 /// Controller timer: a desktop icon drop arrived while the docks were busy (a menu open).
 const TIMER_DESKTOP_RELEASED: usize = 48;
+/// Win+D was pressed while windows were still on their way.
+const TIMER_SHOW_DESKTOP: usize = 49;
 /// Health checks in a row that found a dock hidden by Windows.
 static CLOAKED_CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The dock window seen hidden by Windows on the last health check (0: none).
@@ -577,6 +579,11 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             match id {
                 TIMER_REFRESH => for_each_dock(|d| d.refresh()),
+                TIMER_SHOW_DESKTOP => {
+                    if ENGINE.with(|e| e.borrow().clone()).is_some_and(|engine| minanim::presses_due(&engine)) {
+                        unsafe { SetTimer(hwnd, TIMER_SHOW_DESKTOP, 15, None); }
+                    }
+                }
                 TIMER_DESKTOP_RELEASED => unsafe {
                     let _ = KillTimer(hwnd, TIMER_DESKTOP_RELEASED);
                     let _ = PostMessageW(hwnd, WM_APP_DESKTOP_RELEASED, WPARAM(0), LPARAM(0));
@@ -806,7 +813,9 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_APP_SHOW_DESKTOP => {
             if let Some(engine) = ENGINE.with(|e| e.borrow().clone()) {
-                minanim::show_desktop(&engine);
+                if minanim::show_desktop(&engine) {
+                    unsafe { SetTimer(hwnd, TIMER_SHOW_DESKTOP, 15, None); }
+                }
             }
             LRESULT(0)
         }
@@ -814,6 +823,8 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // Refresh even an existing cover: the active tab may have changed.
             let w = HWND(wp.0 as *mut _);
             if minanim::enabled() && unsafe { IsWindow(w).as_bool() && !IsIconic(w).as_bool() } {
+                // Nothing to play (an app protected from capture): Windows' own animation does it.
+                if snapshot::get(w).is_none() { minanim::let_windows_animate(); }
                 let engine = ENGINE.with(|e| e.borrow().clone());
                 if let Some(engine) = engine
                     && let Some((_, dock)) = dock::restore_spot(w)
@@ -1154,7 +1165,7 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
         }
         if event == EVENT_SYSTEM_MINIMIZEEND {
             snapshot::restored(hwnd);
-            minanim::window_back();
+            minanim::window_back(hwnd);
             LAST_BACK.with(|b| b.set(Some(std::time::Instant::now())));
             SetTimer(controller(), TIMER_SNAP, BACK_SNAP_MS, None);
         }

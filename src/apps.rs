@@ -692,7 +692,7 @@ pub fn minimize(engine: &std::rc::Rc<crate::gfx::Engine>, hwnd: HWND) {
     // The minimize effect's cover goes up first, so there's no frame without the window.
     // (None: the effect minimizes it itself, once its cover is on the screen.)
     let cover = crate::minanim::before_minimize(engine, hwnd);
-    if cover != Some(false) || crate::dock::icon_spot(hwnd).is_some() {
+    if cover != Some(false) || (crate::dock::icon_spot(hwnd).is_some() && crate::snapshot::get(hwnd).is_some()) {
         crate::minanim::quiet_windows_animation();
     }
     let Some(shown) = cover else { return };

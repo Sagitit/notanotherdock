@@ -145,8 +145,8 @@ pub fn start() {
                 if let Ok(mut frames) = FRAMES.lock() {
                     frames.press = Some((root.0 as isize, pressed, tabbed(&crate::apps::class_name(root))));
                 }
-                crate::premin_pressed(root);
                 crate::minanim::quiet_windows_animation();
+                crate::premin_pressed(root);
                 // Already let go (the look took longer than the click): if it was on the button,
                 // the window is about to go: show its cover now, if it's the one waiting.
                 let up = EARLY_UP.lock().ok().and_then(|mut u| u.take());

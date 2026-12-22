@@ -61,8 +61,6 @@ const TIMER_RESTORE_FRAME: usize = 7;
 const TIMER_COVERS_UP: usize = 8;
 const TIMER_GONE: usize = 9;
 const TIMER_FORGET: usize = 10;
-/// Win+D was pressed again while the windows were still going.
-const TIMER_AGAIN: usize = 11;
 const UNSHOW_MS: u32 = 300;
 /// How long after the window is back new pictures of it are still taken (the effect is
 /// mostly opened out by then).
@@ -598,16 +596,21 @@ fn play_minimized(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
     }
     let Some(snap) = snapshot::minimize_frame(target)
         .filter(|s| crate::premin::current(target, s.taken) && has_content(s)) else {
-        // A fast click or a capture-protected app can leave us without usable
-        // pixels. Animate a translucent frame without caching it as a preview.
         // Not over another window's own picture still on its way: Win+M and Win+D minimize
         // every window at once, and only the one in front has a fresh picture.
         let playing = LAMP.with(|l| l.try_borrow().ok().is_some_and(|l| l.as_ref().is_some_and(|lamp| lamp.busy() && other_minimize(lamp.last, target.0 as isize))));
         if playing {
-            log("minimize: another window's effect is playing, no placeholder");
+            log("minimize: another window's effect is playing");
             return false;
         }
-        start(engine, target, &outline(win), win, icon, true);
+        // A fast click can leave us without a new picture. For the moment it shows, shrinking, an
+        // older one does. Without any (an app protected from capture), no effect.
+        let older = snapshot::get(target).filter(|s| has_content(s) && same_shape((win.right - win.left) as u32, (win.bottom - win.top) as u32, s));
+        log(&match &older {
+            Some(s) => format!("minimize: no new picture, one {:?} old plays", s.taken.elapsed()),
+            None => "minimize: no picture at all, no effect".into(),
+        });
+        if let Some(s) = older { start(engine, target, &s, win, icon, true); }
         return false;
     };
     let started = start(engine, target, &snap, win, icon, true);
@@ -621,32 +624,12 @@ fn other_minimize(last: Option<(isize, bool, Instant)>, target: isize) -> bool {
 }
 
 #[test]
-fn placeholders_only_give_way_to_another_windows_minimize() {
+fn older_pictures_only_give_way_to_another_windows_minimize() {
     let now = Instant::now();
     assert!(other_minimize(Some((1, true, now)), 2));
     assert!(!other_minimize(Some((1, true, now)), 1));
     assert!(!other_minimize(Some((1, false, now)), 2));
     assert!(!other_minimize(None, 2));
-}
-
-/// Stands in for a window without a usable picture: its outline, see-through inside, and with no
-/// shadow (behind a see-through picture that would be a dark box).
-fn outline(win: RECT) -> Arc<snapshot::Snap> {
-    let w = (win.right - win.left).clamp(32, 960) as u32;
-    let h = (win.bottom - win.top).clamp(32, 640) as u32;
-    let mut pixels = vec![0u8; (w * h * 4) as usize];
-    for row in pixels.chunks_exact_mut(w as usize * 4) {
-        row[..4].copy_from_slice(&[168, 163, 158, 190]);
-        row[(w as usize - 1) * 4..].copy_from_slice(&[168, 163, 158, 190]);
-    }
-    let stride = w as usize * 4;
-    for offset in [0, pixels.len() - stride] {
-        for pixel in pixels[offset..offset + stride].chunks_exact_mut(4) {
-            pixel.copy_from_slice(&[168, 163, 158, 190]);
-        }
-    }
-    Arc::new(snapshot::Snap { w, h, pixels, taken: Instant::now(), inset: (0, 0, 0, 0),
-        dark: true, no_border: false, shadow: false })
 }
 
 /// Puts an effect window (always-on-top) just under the docks, so a dock never vanishes under
@@ -686,6 +669,7 @@ thread_local! {
     static ASKED: RefCell<Option<(Vec<isize>, Instant)>> = const { RefCell::new(None) };
     /// The windows that could be seen when Win+D put them away, the one in front first.
     static PUT_AWAY: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    static PRESSES: Cell<Presses> = const { Cell::new(Presses { turn: false, since: None }) };
     /// All windows that were open then.
     static WERE_OPEN: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     /// When Win+D last started to put the windows away.
@@ -700,6 +684,8 @@ const REVEAL_MS: u32 = 120;
 const TOGGLE_DESKTOP: usize = 407;
 /// How long Windows gets to put the windows away or bring them back after Win+D.
 const DESKTOP_MS: u128 = 700;
+/// After this (it takes about 30), the dock brings them back itself.
+const BACK_MS: u128 = 300;
 /// How long an effect waits for the other windows Win+D puts away or brings back.
 const TOGETHER_MS: u128 = 150;
 const ALL_OUT_MS: u128 = 600;
@@ -707,58 +693,113 @@ const KEEP_PICTURES_MS: u32 = 10_000;
 /// The covers for a Win+D had this long to get on the screen, should nobody say that they have.
 const COVERS_UP_MS: u32 = 120;
 
-/// A window came back from being minimized: the desktop Win+D left is no more.
-pub fn window_back() {
+/// `hwnd` came back from being minimized: the desktop Win+D left is no more. (Heard of late, it may
+/// have gone again with the next press.)
+pub fn window_back(hwnd: HWND) {
+    if unsafe { IsIconic(hwnd) }.as_bool() || GOING.with(|g| g.get()).is_some_and(|t| t.elapsed().as_millis() < DESKTOP_MS) { return; }
     PUT_AWAY.with_borrow_mut(|w| w.clear());
 }
 
-#[derive(Debug, PartialEq)]
-enum Again { No, Wait, BringBack }
-
-/// What a press of Win+D means after one that put windows away. They go one after another, and
-/// one may be slow or stay: with a window still open, that's no reason to put them away again.
-/// `gone`: for each of those windows, has it gone (empty once one came back)? `open`: the windows
-/// open now, `before`: those open at that press, `since` milliseconds ago.
-fn pressed_again(gone: &[bool], open: &[isize], before: &[isize], since: u128) -> Again {
-    if gone.is_empty() || open.iter().any(|w| !before.contains(w)) { return Again::No; }
-    if since < DESKTOP_MS && gone.contains(&false) { return Again::Wait; }
-    if gone.contains(&true) { Again::BringBack } else { Again::No }
+/// Does a press of Win+D after one that put windows away bring them back? A window that stayed
+/// open is no reason to put them all away again. `gone`: for each of those windows, has it gone
+/// (empty once one came back)? `open`: the windows open now, `before`: those open at that press.
+fn bring_back(gone: &[bool], open: &[isize], before: &[isize]) -> bool {
+    gone.contains(&true) && open.iter().all(|w| before.contains(w))
 }
 
 #[test]
-fn a_window_still_going_does_not_make_the_next_press_put_them_away_again() {
-    assert_eq!(pressed_again(&[true, false], &[2], &[1, 2], 100), Again::Wait);
-    assert_eq!(pressed_again(&[true, false], &[2], &[1, 2], DESKTOP_MS), Again::BringBack);
-    assert_eq!(pressed_again(&[true, true], &[], &[1, 2], 100), Again::BringBack);
+fn a_window_that_stays_does_not_make_the_next_press_put_them_away_again() {
+    assert!(bring_back(&[true, false], &[2], &[1, 2]));
+    assert!(bring_back(&[true, true], &[], &[1, 2]));
     // Opened since: that one is to go too. And one came back, or none ever went.
-    assert_eq!(pressed_again(&[true, true], &[3], &[1, 2], 100), Again::No);
-    assert_eq!(pressed_again(&[], &[2], &[1, 2], 5000), Again::No);
-    assert_eq!(pressed_again(&[false, false], &[1, 2], &[1, 2], 5000), Again::No);
+    assert!(!bring_back(&[true, true], &[3], &[1, 2]));
+    assert!(!bring_back(&[], &[2], &[1, 2]));
+    assert!(!bring_back(&[false, false], &[1, 2], &[1, 2]));
 }
 
-/// Win+D, which the keyboard watcher kept from Windows (see `premin`).
-pub fn show_desktop(engine: &Rc<Engine>) {
+/// Win+D pressed while windows are still on their way: started in the middle, the other way would
+/// cut their effects short, hide windows that are coming back, and have no pictures to play with.
+/// It waits until they have arrived.
+#[derive(Default, Clone, Copy)]
+struct Presses {
+    /// Go the other way then? Every other press takes the one before it back.
+    turn: bool,
+    since: Option<Instant>,
+}
+
+/// However long that takes, a press isn't kept waiting for longer.
+const PRESS_WAIT_MS: u128 = 2500;
+
+impl Presses {
+    fn add(&mut self, now: Instant) {
+        self.turn = !self.turn;
+        self.since.get_or_insert(now);
+    }
+
+    /// What to do now: `None`, wait on. Otherwise whether to go the other way.
+    fn due(&mut self, on_their_way: bool, now: Instant) -> Option<bool> {
+        if on_their_way && self.since.is_some_and(|t| now.duration_since(t).as_millis() < PRESS_WAIT_MS) { return None; }
+        Some(std::mem::take(self).turn)
+    }
+}
+
+#[test]
+fn presses_while_windows_are_on_their_way_count_once_they_arrived() {
+    let (mut p, t0) = (Presses::default(), Instant::now());
+    p.add(t0);
+    assert_eq!(p.due(true, t0), None);
+    assert_eq!(p.due(false, t0), Some(true));
+    // Twice: there and back again is where they are.
+    p.add(t0);
+    p.add(t0);
+    assert_eq!(p.due(false, t0), Some(false));
+    for _ in 0..3 { p.add(t0); }
+    assert_eq!(p.due(true, t0 + std::time::Duration::from_millis(3000)), Some(true));
+    assert_eq!(p.due(false, t0), Some(false));
+}
+
+fn on_their_way() -> bool {
+    let effects = (0..SLOTS).any(|slot| in_slot(slot, || LAMP.with(|l| l.try_borrow().map_or(true, |l| l.as_ref().is_some_and(|lamp| lamp.busy())))));
+    let going = GOING.with(|g| g.get()).is_some_and(|t| t.elapsed().as_millis() < DESKTOP_MS)
+        && PUT_AWAY.with_borrow(|p| p.iter().any(|&w| !crate::apps::put_away(HWND(w as *mut _))));
+    let coming = ASKED.with_borrow(|a| a.as_ref().map(|a| a.0.clone())).is_some_and(|w| w.into_iter().any(|w| still_coming(HWND(w as *mut _))));
+    effects || going || coming || WAITING.with_borrow(|w| !w.is_empty())
+}
+
+/// Win+D, which the keyboard watcher kept from Windows (see `premin`). True: call `presses_due`
+/// in a moment.
+pub fn show_desktop(engine: &Rc<Engine>) -> bool {
+    PRESSES.with(|p| {
+        let mut presses = p.get();
+        presses.add(Instant::now());
+        p.set(presses);
+    });
+    presses_due(engine)
+}
+
+/// Carries out the presses, unless windows are still on their way: then true.
+pub fn presses_due(engine: &Rc<Engine>) -> bool {
+    let on_their_way = on_their_way();
+    let due = PRESSES.with(|p| {
+        let mut presses = p.get();
+        let due = presses.due(on_their_way, Instant::now());
+        p.set(presses);
+        due
+    });
+    match due {
+        None => return true,
+        Some(false) => return false,
+        Some(true) if on_their_way => log("show desktop: windows still on their way, not waiting any longer"),
+        Some(true) => {}
+    }
     let gone: Vec<bool> = PUT_AWAY.with_borrow(|p| p.iter().map(|&w| crate::apps::put_away(HWND(w as *mut _))).collect());
     let open: Vec<isize> = crate::apps::open_windows().iter().map(|w| w.0 as isize).collect();
-    let since = GOING.with(|g| g.get()).map_or(u128::MAX, |t| t.elapsed().as_millis());
-    match pressed_again(&gone, &open, &WERE_OPEN.with_borrow(|w| w.clone()), since) {
-        Again::Wait => {
-            log("show desktop: pressed again while windows are going");
-            in_slot(0, || LAMP.with(|l| {
-                if let Some(lamp) = l.try_borrow().ok().as_ref().and_then(|l| l.as_ref()) {
-                    unsafe { SetTimer(lamp.hwnd, TIMER_AGAIN, 30, None); }
-                }
-            }));
-            return;
-        }
-        Again::BringBack => return bring_back_desktop(engine),
-        Again::No => {}
-    }
-    if crate::apps::desktop_showing(unsafe { GetForegroundWindow() }) {
+    if WERE_OPEN.with_borrow(|before| bring_back(&gone, &open, before)) || crate::apps::desktop_showing(unsafe { GetForegroundWindow() }) {
         bring_back_desktop(engine);
     } else {
         put_away_desktop(engine);
     }
+    false
 }
 
 /// The windows that can be seen, the one in front first, of those with an icon to go to (not
@@ -1053,7 +1094,7 @@ fn toggle_desktop() {
     std::thread::spawn(move || unsafe {
         let target = HWND(front as *mut _);
         let t0 = Instant::now();
-        while asked && t0.elapsed().as_millis() < DESKTOP_MS {
+        while asked && t0.elapsed().as_millis() < BACK_MS {
             if !IsIconic(target).as_bool() {
                 log(&format!("show desktop: window back after {:?}", t0.elapsed()));
                 return;
@@ -1061,6 +1102,7 @@ fn toggle_desktop() {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         log(&format!("show desktop: window not brought back (asked: {asked}), restoring {} alone", windows.len()));
+        quiet_windows_animation();
         for &w in windows.iter().rev() {
             let _ = ShowWindowAsync(HWND(w as *mut _), SW_RESTORE);
         }
@@ -1654,11 +1696,6 @@ pub fn on_timer(hwnd: HWND, id: usize) {
     }
     if id == TIMER_COVERS_UP { return covers_are_up(); }
     if id == TIMER_GONE { return play_when_gone(hwnd); }
-    if id == TIMER_AGAIN {
-        let engine = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().map(|lamp| lamp.gfx.engine())));
-        if let Some(engine) = engine { show_desktop(&engine); }
-        return;
-    }
     if id == TIMER_FORGET {
         PICTURES.with(|p| p.take());
         return;
