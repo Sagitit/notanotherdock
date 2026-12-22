@@ -33,25 +33,34 @@ u.FindWindowW.restype = H; win = None
 while not win: time.sleep(.2); win = u.FindWindowW(None, "Film")
 cfgd = os.environ["APPDATA"] + r"\HarborDock"; os.makedirs(cfgd, exist_ok=True)
 base = json.load(open(r".film\config.json"))
+EP = C.WINFUNCTYPE(C.c_bool, H, H)
+def windows():
+    v = []; u.EnumWindows(EP(lambda h, _: v.append(h) or True), None); r = []
+    for h in v:
+        b = C.create_unicode_buffer(200); u.GetClassNameW(H(h), b, 200); w = W.RECT(); u.GetWindowRect(H(h), C.byref(w))
+        if u.IsWindowVisible(H(h)): r.append((h, b.value, (w.left, w.top, w.right, w.bottom)))
+    return r
+for h, c, r in windows():
+    if "CASCADIA" in c or "Console" in c: u.ShowWindow(H(h), 0)
 def key(k, up): u.keybd_event(k, 0, 2 if up else 0, 0)
 def win_d(): key(0x5B, 0); time.sleep(.06); key(0x44, 0); key(0x44, 1); key(0x5B, 1)
 def lamp(out): return "".join(open(f, errors="replace").read() for f in glob.glob(out + "/**/harbor-lamp.log", recursive=True))
 def shoot(name, secs):
     fr = []; t0 = time.time(); threading.Timer(.15, win_d).start()
-    while time.time() - t0 < secs: fr.append((time.time() - t0, ImageGrab.grab().convert("RGB").resize((1280, 720), Image.BILINEAR)))
-    f = imageio_ffmpeg.get_ffmpeg_exe(); p = subprocess.Popen([f, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "1280x720", "-r", "30", "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23", "o.mp4"], stdin=subprocess.PIPE)
+    while time.time() - t0 < secs: fr.append((time.time() - t0, ImageGrab.grab(include_layered_windows=True).convert("RGB")))
+    f = imageio_ffmpeg.get_ffmpeg_exe(); p = subprocess.Popen([f, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "1920x1080", "-r", "30", "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "25", "o.mp4"], stdin=subprocess.PIPE)
     [p.stdin.write(i.tobytes()) for _, i in fr]; p.stdin.close(); p.wait()
     print(f"FILM {name} " + " ".join(f"{t*1000:.0f}" for t, _ in fr)); d = base64.b64encode(open("o.mp4", "rb").read()).decode()
     for i in range(0, len(d), 6000): print(f"B64 {name} {d[i:i+6000]}")
     print(name, "minimized", u.IsIconic(H(win)), flush=True)
 only = os.environ.get("ONLY", "").split()
 for tag, dock in (("old", sys.argv[1]), ("new", sys.argv[2])):
-    for edge in ("bottom", "left"):
+    for edge in ("left", "bottom"):
         for speed in (25, 100):
-            json.dump(dict(base, dock_edge=edge, lamp_speed=speed, anim_speed=speed), open(cfgd + r"\config.json", "w"))
+            json.dump(dict(base, dock_edge=edge, hide_taskbar=False, lamp_speed=speed, anim_speed=speed), open(cfgd + r"\config.json", "w"))
             open(cfgd + r"\run-without-installing.txt", "w").write(dock); open(cfgd + r"\setup-done", "w").write("1")
             out = rf"D:\out\{tag}{edge}{speed}"; os.makedirs(out); u.ShowWindow(H(win), 9)
-            p = subprocess.Popen([dock], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LAMP_LOG="1")); time.sleep(8)
+            p = subprocess.Popen([dock], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LAMP_LOG="1")); time.sleep(8); print("windows", [w[1:] for w in windows()], flush=True)
             for sc, box in {"normal": (560, 150, 940, 640), "far": (60, 40, 700, 420), "max": None}.items():
                 if edge == "left" and sc != "normal": continue
                 u.ShowWindow(H(win), 9); time.sleep(.5)
