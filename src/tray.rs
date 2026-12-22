@@ -167,6 +167,9 @@ pub fn start(notify: HWND, msg: u32) {
             return;
         };
         HOST.with(|h| h.set(hwnd.0 as isize));
+        // The strip may have been set before this window was made (the tray turned off and on
+        // again): `set_side_bar` only moves it when the strip changes.
+        place_host();
         bring_to_front(hwnd);
         // Often: apps look for the taskbar window by name and use the first one found, and
         // Windows' own taskbar steps in front of ours now and then (right after the dock asks apps
@@ -469,11 +472,16 @@ pub fn set_side_bar(bar: Option<(u32, RECT)>) {
     if SIDE_BAR.with(|s| s.replace(bar)) == bar {
         return;
     }
+    place_host();
+}
+
+/// Moves the hidden tray window onto the side dock's strip (nowhere without one).
+fn place_host() {
     let host = HWND(HOST.with(|h| h.get()) as *mut _);
     if host.is_invalid() {
         return;
     }
-    let r = bar.map_or(RECT::default(), |(_, r)| r);
+    let r = SIDE_BAR.with(|s| s.get()).map_or(RECT::default(), |(_, r)| r);
     unsafe {
         let _ = SetWindowPos(host, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
     }
