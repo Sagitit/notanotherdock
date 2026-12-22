@@ -26,7 +26,28 @@ use windows::core::*;
 
 /// Strips are about this many pixels tall: thinner = smoother curve.
 const STRIP_PX: f32 = 2.0;
+/// The shadow's, which is all blur.
+const SHADOW_STRIP_PX: f32 = 6.0;
+/// The most strips moving at once, whatever the number of windows: Windows' compositor works out
+/// every one of them for every frame, and Win+D can bring back eight windows together.
 const MAX_STRIPS: usize = 540;
+const MAX_SHADOW_STRIPS: usize = 192;
+
+/// How many strips a window (or its shadow) this long gets, with `windows` playing together.
+fn strip_count(length: f32, each: f32, most: usize, windows: usize) -> usize {
+    ((length / each) as usize).min(most / windows.max(1)).max(24)
+}
+
+#[test]
+fn windows_playing_together_share_the_strips() {
+    assert_eq!(strip_count(1080.0, STRIP_PX, MAX_STRIPS, 1), 540);
+    assert_eq!(strip_count(600.0, STRIP_PX, MAX_STRIPS, 1), 300);
+    for windows in 1..=SLOTS {
+        assert!(windows * strip_count(1080.0, STRIP_PX, MAX_STRIPS, windows) <= MAX_STRIPS);
+        assert!(windows * strip_count(1080.0, SHADOW_STRIP_PX, MAX_SHADOW_STRIPS, windows) <= MAX_SHADOW_STRIPS);
+    }
+    assert_eq!(strip_count(10.0, STRIP_PX, MAX_STRIPS, 8), 24);
+}
 /// Length of the whole effect.
 fn duration_ms() -> u32 {
     crate::motion::ms(if genie() { 480 } else { 300 }, crate::motion::Kind::Lamp)
@@ -2469,11 +2490,12 @@ impl Lamp {
             // a slightly shifted copy of it.
             let (ys, ye) = (fy + r0 as f32 * fh / ph as f32, ty + r0 as f32 * th / ph as f32);
             let (hs, he) = (rows * fh / ph as f32, rows * th / ph as f32);
-            // Where the strip is and how wide, at time t, and how many rows of the picture it
-            // shows: the overlap is more of the picture below its own rows (the next strip's first
+            // The overlap is more of the picture below the strip's own rows (the next strip's first
             // ones), not its rows stretched taller, which would leave the whole picture slightly
             // soft.
-            let at = |t: f32| -> (windows::Foundation::Numerics::Vector3, windows::Foundation::Numerics::Vector3, windows::Foundation::Numerics::Vector2) {
+            let shown = rows + (overlap * rows / hs.max(0.05)).min(rows);
+            // Where the strip is and how wide, at time t.
+            let at = |t: f32| -> (windows::Foundation::Numerics::Vector3, windows::Foundation::Numerics::Vector3) {
                 let (y, h, cx, w) = match &path.genie {
                     Some(g) => {
                         let p = g.place(ys, ys + hs, (fcx, fw), (tcx, tw), t);
@@ -2485,27 +2507,24 @@ impl Lamp {
                         (ys + (ye - ys) * p, hs + (he - hs) * p, fcx + (tcx - fcx) * p, fw + (tw - fw) * p)
                     }
                 };
-                let shown = rows + (overlap * rows / h.max(0.05)).min(rows);
                 let (x, y) = path.axes(cx - w / 2.0, y);
                 let (sx, sy) = path.axes(w / pw as f32, h / rows);
-                let (width, height) = path.axes(pw as f32, shown);
-                (v3(x, y, 0.0), v3(sx, sy, 1.0), v2(width, height))
+                (v3(x, y, 0.0), v3(sx, sy, 1.0))
             };
             let offset = c.CreateVector3KeyFrameAnimation()?;
             let size = c.CreateVector3KeyFrameAnimation()?;
-            let extent = c.CreateVector2KeyFrameAnimation()?;
             for s in 0..=steps {
                 let t = s as f32 / steps as f32;
-                let (o, z, e) = at(t);
+                let (o, z) = at(t);
                 offset.InsertKeyFrameWithEasingFunction(t, o, linear)?;
                 size.InsertKeyFrameWithEasingFunction(t, z, linear)?;
-                extent.InsertKeyFrameWithEasingFunction(t, e, linear)?;
             }
-            let (o, z, e) = at(0.0);
+            let (o, z) = at(0.0);
             strip.SetOffset(o)?;
-            strip.SetSize(e)?;
+            let (width, height) = path.axes(pw as f32, shown);
+            strip.SetSize(v2(width, height))?;
             strip.SetScale(z)?;
-            for (prop, anim) in [("Offset", offset.cast::<CompositionAnimation>()?), ("Scale", size.cast::<CompositionAnimation>()?), ("Size", extent.cast::<CompositionAnimation>()?)] {
+            for (prop, anim) in [("Offset", offset.cast::<CompositionAnimation>()?), ("Scale", size.cast::<CompositionAnimation>()?)] {
                 anim.cast::<KeyFrameAnimation>()?.SetDuration(ms(duration_ms()))?;
                 strip.StartAnimation(&HSTRING::from(prop), &anim)?;
             }
@@ -2568,6 +2587,7 @@ impl Lamp {
         let (ix, iy, iw, ih) = ((icon.left - bx) as f32, (icon.top - by) as f32, (icon.right - icon.left) as f32, (icon.bottom - icon.top) as f32);
         let side = genie() && SIDE.load(Ordering::Relaxed);
         let along = |x: f32, y: f32| if side { x } else { y };
+        let windows = 1 + LAMPS.with(|l| l.iter().filter(|l| l.try_borrow().is_ok_and(|l| l.as_ref().is_some_and(|lamp| lamp.hwnd != self.hwnd && lamp.busy()))).count());
         let (from, to) = (along(wx, wy), along(ix, iy));
         let path = Path {
             side,
@@ -2612,7 +2632,7 @@ impl Lamp {
         *self.shade.borrow_mut() = Some(shadow_box);
         let length = if side { ww } else { wh };
         // (Nothing bends in the plain shrink: it's one piece, which leaves room to move many windows.)
-        let n = if genie() { ((length / STRIP_PX) as usize).clamp(24, MAX_STRIPS) } else { 1 };
+        let n = if genie() { strip_count(length, STRIP_PX, MAX_STRIPS, windows) } else { 1 };
         self.strips(&kids, &picture, snap.w, snap.h, n, (wx, wy, ww, wh), (ix, iy, iw, ih), &path, &linear, 1.0)?;
         if !minimizing {
             // The strips overlap a pixel and sit at in-between positions (no seams while they
