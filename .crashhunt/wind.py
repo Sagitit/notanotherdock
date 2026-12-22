@@ -25,7 +25,7 @@ u.EnumDisplayMonitors(None, None, C.WINFUNCTYPE(C.c_int, C.c_void_p, C.c_void_p,
 print("displays", mons, flush=True)
 two = [m for m in mons if m[:2] != (0, 0)]
 if two:
-    u.MoveWindow(H(wins[1]), two[0][0] + 200, two[0][1] + 150, 900, 600, 1); u.MoveWindow(H(wins[0]), 330, 60, 560, 380, 1)
+    u.MoveWindow(H(wins[1]), two[0][0] + 200, two[0][1] + 150, 900, 600, 1); u.MoveWindow(H(wins[0]), 560, 260, 420, 420, 1)
 X0, Y0 = min(m[0] for m in mons), min(m[1] for m in mons); X1, Y1 = max(m[2] for m in mons), max(m[3] for m in mons); FW = 256 * (X1 - X0) // 1024 if not two else 420; FH = FW * (Y1 - Y0) // (X1 - X0)
 dock = subprocess.Popen([exe], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LAMP_LOG="1")); time.sleep(6)
 u.SetCursorPos(900, 700); u.mouse_event(0, 1, 1, 0, 0)
@@ -42,13 +42,14 @@ def film(name):
     for i in range(0, len(d), 4000): print(f"B64 {name} {d[i:i+4000]}")
     sys.stdout.flush()
 QUICK = .1
-for name in ("away", "back", "straddle", "sback", "away3", "back3", "awaymax", "backmax", "away2", "back2"):
+for name in ("away", "back", "straddle", "sback", "away3", "back3", "late", "lback", "awaymax", "backmax", "away2", "back2"):
     if name == "straddle": u.MoveWindow(H(wins[2]), 700, 60, 616, 479, 1); time.sleep(4)
     if name == "away3": u.MoveWindow(H(wins[2]), 320, 90, 616, 479, 1); time.sleep(4)
+    if name == "lback": time.sleep(13)
     if name == "awaymax": [u.ShowWindow(H(w), 3) for w in wins[1:]]; u.SetForegroundWindow(H(wins[2])); time.sleep(4)
     if name == "away2": u.ShowWindow(H(wins[2]), 9); time.sleep(4)
     th = threading.Thread(target=film, args=(name,)); th.start(); time.sleep(.05)
-    key(0x5B, 0); key(0x44, 0); key(0x44, 1); key(0x5B, 1); th.join(); time.sleep(QUICK if two else 2.5 if "2" not in name else 6); print(name, [u.IsIconic(H(h)) for h in wins]); print('\n'.join('     ' + l for l in lamp().splitlines()[-14:] if 'shadow' not in l), flush=True)
+    key(0x5B, 0); key(0x44, 0); key(0x44, 1); key(0x5B, 1); th.join(); time.sleep(QUICK if two else 2.5 if "2" not in name else 6); print(name, [u.IsIconic(H(h)) for h in wins]); print('\n'.join('     ' + l for l in lamp().splitlines()[-34:] if 'shadow' not in l), flush=True)
 if two: [u.ShowWindow(H(w), 3) for w in wins[1:]]; u.SetForegroundWindow(H(wins[2])); time.sleep(4)
 for gap in (3.5, 1.2, .8, .5):
     print(f"######## one press every {gap} s", flush=True)
