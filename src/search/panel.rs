@@ -112,6 +112,8 @@ struct SearchVisuals {
     surface: CompositionDrawingSurface,
     round: crate::gfx::Rounded,
     cut: InsetClip,
+    /// The results' glass, inside its edge line. Rows are cut to it, corners included.
+    shape: CompositionRoundedRectangleGeometry,
     lower: SpriteVisual,
     /// The line under the floating field. It stays put while the rows slide.
     divider: SpriteVisual,
@@ -577,7 +579,12 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         let thumb = c.CreateSpriteVisual().ok()?;
         track.Children().ok()?.InsertAtTop(&thumb).ok()?;
         results.Children().ok()?.InsertAtTop(&track).ok()?;
-        panel.Children().ok()?.InsertAtTop(&results).ok()?;
+        let rounded = c.CreateContainerVisual().ok()?;
+        rounded.SetRelativeSizeAdjustment(v2(1., 1.)).ok()?;
+        let shape = c.CreateRoundedRectangleGeometry().ok()?;
+        rounded.SetClip(&c.CreateGeometricClipWithGeometry(&shape).ok()?).ok()?;
+        rounded.Children().ok()?.InsertAtTop(&results).ok()?;
+        panel.Children().ok()?.InsertAtTop(&rounded).ok()?;
         let divider = c.CreateSpriteVisual().ok()?;
         divider.SetIsVisible(false).ok()?;
         panel.Children().ok()?.InsertAtTop(&divider).ok()?;
@@ -634,6 +641,7 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
                 surface,
                 round,
                 cut,
+                shape,
                 lower,
                 divider,
                 lower_brush,
@@ -705,7 +713,8 @@ impl DockSearch {
         let _ = if self.cfg.search.floating {
             self.visuals.cut.SetTopInset(field)
         } else {
-            self.visuals.cut.SetBottomInset(field)
+            // The rows end with their glass, not in the gap above the dock.
+            self.visuals.cut.SetBottomInset((field + self.lift() * self.s).round())
         };
     }
     fn join_layers(&self) {
@@ -1024,6 +1033,18 @@ impl DockSearch {
                 sprite.SetBrush(&mask)
             };
             let outer = self.cfg.layout.corner_radius.min(self.bar_h * 0.5);
+            // Follows the panel as it grows, and stops above the field once that is split off.
+            let line = self.s.round();
+            let inside = c.CreateExpressionAnimationWithExpression(&HSTRING::from(
+                "Vector2(Max(0.0, p.Size.X - 2.0 * line), Max(0.0, p.Size.Y - cut.BottomInset - 2.0 * line))"
+            ))?;
+            inside.SetReferenceParameter(&HSTRING::from("p"), &self.visuals.panel)?;
+            inside.SetReferenceParameter(&HSTRING::from("cut"), &self.visuals.cut)?;
+            inside.SetScalarParameter(&HSTRING::from("line"), line)?;
+            let shape = &self.visuals.shape;
+            shape.SetOffset(v2(line, line))?;
+            shape.SetCornerRadius(v2(1., 1.) * (outer * self.s - line).max(0.))?;
+            shape.StartAnimation(&HSTRING::from("Size"), &inside)?;
             let radius = ((outer - 6.) * self.s).clamp(0., size.Y.min(size.X) * 0.5);
             self.visuals.selection.SetSize(size)?;
             let v = if crate::settings::theme().0 { 255 } else { 0 };
@@ -2159,7 +2180,7 @@ fn hidden_scroll_keeps_the_field_still() {
                 } else {
                     (cut.BottomInset().unwrap(), cut.TopInset().unwrap())
                 };
-                assert_eq!((field, other), (p.bar_h, 0.));
+                assert_eq!((field, other), (p.bar_h + p.lift(), 0.));
                 assert!(p.visuals.lower.IsVisible().unwrap());
                 assert_eq!(p.visuals.lower.Size().unwrap().Y, p.bar_h);
             }
