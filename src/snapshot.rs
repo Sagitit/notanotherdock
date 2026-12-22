@@ -1072,7 +1072,7 @@ fn resized(s: &Snap, limit: u32) -> Option<Snap> {
 
 /// The invisible resize borders of a window that can't be asked (minimized): Windows' sizing
 /// border plus padding on the left, right and bottom, none at the top.
-fn guess_inset(hwnd: HWND) -> (i32, i32, i32, i32) {
+pub fn guess_inset(hwnd: HWND) -> (i32, i32, i32, i32) {
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;

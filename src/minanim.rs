@@ -138,6 +138,40 @@ const SHADE_LOOK: (f32, f32) = (3.0, 19.0);
 /// How wide a strip of it (screen pixels; `snapshot::screen` takes nothing under 80 by 60).
 const SHADE_LOOK_WIDE: i32 = 80;
 
+/// The strip under the middle of `win`'s bottom edge where its shadow is looked at, and what
+/// `behind`, a picture of `area`, shows there.
+fn cut_under(behind: &snapshot::Snap, area: RECT, win: RECT, s: f32) -> Option<(RECT, Vec<u8>)> {
+    let left = (win.left + win.right - SHADE_LOOK_WIDE) / 2;
+    let strip = RECT {
+        left, right: left + SHADE_LOOK_WIDE,
+        top: win.bottom + (SHADE_LOOK.0 * s) as i32, bottom: win.bottom + (SHADE_LOOK.1 * s) as i32,
+    };
+    if strip.left < area.left || strip.right > area.right || strip.top < area.top || strip.bottom > area.bottom { return None; }
+    let row = |y: i32| {
+        let at = ((y - area.top) as usize * behind.w as usize + (strip.left - area.left) as usize) * 4;
+        behind.pixels[at..at + SHADE_LOOK_WIDE as usize * 4].iter().copied()
+    };
+    Some((strip, (strip.top..strip.bottom).flat_map(row).collect()))
+}
+
+#[test]
+fn the_strip_under_a_window_is_cut_from_the_right_place() {
+    // A picture whose pixels say where they are.
+    let area = RECT { left: -100, top: 50, right: 200, bottom: 250 };
+    let pixels = (0..200u8).flat_map(|y| (0..300u32).flat_map(move |x| [x as u8, (x >> 8) as u8, y, 255])).collect();
+    let behind = snapshot::Snap {
+        pixels, w: 300, h: 200, taken: Instant::now(), inset: (0, 0, 0, 0), dark: true, no_border: true, shadow: true,
+    };
+    let win = RECT { left: 0, top: 60, right: 180, bottom: 200 };
+    let (strip, cut) = cut_under(&behind, area, win, 1.25).unwrap();
+    assert_eq!(strip, RECT { left: 50, top: 203, right: 130, bottom: 223 });
+    assert_eq!(cut.len(), 80 * 20 * 4);
+    assert_eq!(cut[..4], [150, 0, 153, 255]);
+    assert_eq!(cut[cut.len() - 4..], [229, 0, 172, 255]);
+    // It reaches past the picture.
+    assert!(cut_under(&behind, area, RECT { bottom: 235, ..win }, 1.25).is_none());
+}
+
 /// Whether the shadow under a window, `lit` of the light left at each distance (pixels at 100%
 /// scale), is that of the window being used. `None`: it's neither one's.
 fn looks_active(dark: bool, lit: &[(f32, f32)]) -> Option<bool> {
@@ -2347,22 +2381,21 @@ impl Lamp {
         true
     }
 
-    /// The part of `behind`, a picture of `area`, just under the middle of the window coming back.
+    /// The part of `behind`, a picture of `area`, just under the window coming back.
     fn strip_under(&self, behind: &snapshot::Snap, area: RECT) -> Option<(HWND, f32, RECT, Vec<u8>)> {
-        let (target, _, _, _, win, _) = self.live.as_ref()?;
-        if !Self::framed(*win) { return None; }
-        let s = shadow_scale(*win);
-        let middle = (win.left + win.right) / 2;
-        let strip = RECT {
-            left: middle - SHADE_LOOK_WIDE / 2, right: middle + SHADE_LOOK_WIDE / 2,
-            top: win.bottom + (SHADE_LOOK.0 * s) as i32, bottom: win.bottom + (SHADE_LOOK.1 * s) as i32,
+        let (target, win) = match &self.live {
+            Some((target, _, _, _, win, _)) => (*target, *win),
+            // Without a picture of it yet, it's only known where it will be.
+            None => {
+                let target = self.pending?;
+                let (r, (left, top, right, bottom)) = (restored_rect(target)?, snapshot::guess_inset(target));
+                (target, RECT { left: r.left + left, top: r.top + top, right: r.right - right, bottom: r.bottom - bottom })
+            }
         };
-        if strip.left < area.left || strip.right > area.right || strip.top < area.top || strip.bottom > area.bottom { return None; }
-        let row = |y: i32| {
-            let at = (((y - area.top) as usize) * behind.w as usize + (strip.left - area.left) as usize) * 4;
-            behind.pixels[at..at + SHADE_LOOK_WIDE as usize * 4].iter().copied()
-        };
-        Some((*target, s, strip, (strip.top..strip.bottom).flat_map(row).collect()))
+        if !Self::framed(win) { return None; }
+        let s = shadow_scale(win);
+        let (strip, pixels) = cut_under(behind, area, win, s)?;
+        Some((target, s, strip, pixels))
     }
 
     /// The effect windows of the other slots, and theirs of the backdrop.
