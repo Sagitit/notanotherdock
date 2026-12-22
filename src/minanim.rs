@@ -135,6 +135,8 @@ impl Shade {
 
 /// Where a window's shadow is looked at, under its bottom edge (pixels at 100% scale).
 const SHADE_LOOK: (f32, f32) = (3.0, 19.0);
+/// How wide a strip of it (screen pixels; `snapshot::screen` takes nothing under 80 by 60).
+const SHADE_LOOK_WIDE: i32 = 80;
 
 /// Whether the shadow under a window, `lit` of the light left at each distance (pixels at 100%
 /// scale), is that of the window being used. `None`: it's neither one's.
@@ -1747,12 +1749,13 @@ fn look_at_shadow() {
     })) else { return };
     // Only the window in use says whether it has that window's shadow.
     if unsafe { GetForegroundWindow() } != target || unsafe { IsIconic(target) }.as_bool() { return; }
-    let Some(now) = snapshot::screen(strip, HWND::default()) else { return };
+    let area = RECT { top: strip.top.min(strip.bottom - 60), ..strip };
+    let Some(now) = snapshot::screen(area, HWND::default()) else { return };
     let light = |row: &[u8]| row.chunks_exact(4).map(|p| p[0] as u32 + p[1] as u32 + p[2] as u32).sum::<u32>() as f32;
-    let row = (now.w * 4) as usize;
-    if now.pixels.len() != before.len() || row == 0 { return; }
+    let row = SHADE_LOOK_WIDE as usize * 4;
+    let Some(skip) = now.pixels.len().checked_sub(before.len()).filter(|_| now.w as i32 == SHADE_LOOK_WIDE) else { return };
     // (Too dark a spot says nothing.)
-    let lit: Vec<(f32, f32)> = now.pixels.chunks_exact(row).zip(before.chunks_exact(row)).enumerate()
+    let lit: Vec<(f32, f32)> = now.pixels[skip..].chunks_exact(row).zip(before.chunks_exact(row)).enumerate()
         .filter(|(_, (_, before))| light(before) > now.w as f32 * 60.0)
         .map(|(y, (now, before))| ((SHADE_LOOK.0 * s).floor() / s + (y as f32 + 0.5) / s, light(now) / light(before))).collect();
     let seen = looks_active(snapshot::is_dark(target), &lit);
@@ -2351,13 +2354,13 @@ impl Lamp {
         let s = shadow_scale(*win);
         let middle = (win.left + win.right) / 2;
         let strip = RECT {
-            left: middle - 32, right: middle + 32,
+            left: middle - SHADE_LOOK_WIDE / 2, right: middle + SHADE_LOOK_WIDE / 2,
             top: win.bottom + (SHADE_LOOK.0 * s) as i32, bottom: win.bottom + (SHADE_LOOK.1 * s) as i32,
         };
         if strip.left < area.left || strip.right > area.right || strip.top < area.top || strip.bottom > area.bottom { return None; }
         let row = |y: i32| {
             let at = (((y - area.top) as usize) * behind.w as usize + (strip.left - area.left) as usize) * 4;
-            behind.pixels[at..at + 64 * 4].iter().copied()
+            behind.pixels[at..at + SHADE_LOOK_WIDE as usize * 4].iter().copied()
         };
         Some((*target, s, strip, (strip.top..strip.bottom).flat_map(row).collect()))
     }

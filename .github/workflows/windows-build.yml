@@ -16,7 +16,7 @@ jobs:
           rustup toolchain install $env:TC --profile minimal
           mkdir D:\run | Out-Null
           git config user.name ci; git config user.email ci@example.invalid
-          foreach ($v in @(@('old','96196ea'), @('new','HEAD'))) {
+          foreach ($v in @(,@('new','HEAD'))) {
             git worktree add --detach "D:\$($v[0])" $v[1]
             git -C "D:\$($v[0])" merge --no-edit b197380; if ($LASTEXITCODE) { exit 1 }
             Push-Location "D:\$($v[0])"
@@ -29,4 +29,4 @@ jobs:
       - name: Follow
         run: |
           python -m pip -q install pillow mss
-          python .film\edge.py old=D:\run\dockold.exe new=D:\run\docknew.exe
+          python .film\edge.py new=D:\run\docknew.exe
