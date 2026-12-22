@@ -578,7 +578,10 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 return LRESULT(0);
             }
             match id {
-                TIMER_REFRESH => for_each_dock(|d| d.refresh()),
+                TIMER_REFRESH => {
+                    for_each_dock(|d| d.refresh());
+                    settings::icons_changed();
+                }
                 TIMER_SHOW_DESKTOP => {
                     if ENGINE.with(|e| e.borrow().clone()).is_some_and(|engine| minanim::presses_due(&engine)) {
                         unsafe { SetTimer(hwnd, TIMER_SHOW_DESKTOP, 15, None); }

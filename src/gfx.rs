@@ -2642,6 +2642,55 @@ fn icon_hue(px: &[u8]) -> Option<(f32, f32)> {
     (chroma > 0.04).then(|| (chroma, y.atan2(x)))
 }
 
+/// How well an icon shows the differences between the icon styles, for the previews in settings.
+/// Best is a loose logo in several clear colours: a tile of its own hides what a style does to
+/// tiles, a picture hides what it does to logos, and a grey icon hides what it does to colours.
+/// None when there's nothing to draw.
+pub fn example_score(image: &(Vec<u8>, u32, u32)) -> Option<f32> {
+    let (px, w, h) = image;
+    let info = analyze(px, *w, *h)?;
+    let kind = if info.picture { 0.0 } else if info.plain_back() { 1.0 } else { 2.0 };
+    let [l, t, r, b] = info.bbox;
+    let small = if (r - l).max(b - t) < 40.0 { 1.5 } else { 0.0 };
+    let (mut x, mut y, mut chroma, mut colourful, mut solid) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for p in px.chunks_exact(4).step_by(3) {
+        let a = p[3] as f32 / 255.0;
+        if a < 0.5 { continue; }
+        let c = oklch([p[2] as f32 / 255.0 / a, p[1] as f32 / 255.0 / a, p[0] as f32 / 255.0 / a]);
+        solid += 1.0;
+        if c[1] > 0.06 {
+            colourful += 1.0;
+            chroma += c[1];
+            x += c[1] * c[2].cos();
+            y += c[1] * c[2].sin();
+        }
+    }
+    if solid == 0.0 { return None; }
+    // Hues that point different ways cancel out.
+    let variety = if chroma > 0.0 { 1.0 - x.hypot(y) / chroma } else { 0.0 };
+    let share = colourful / solid;
+    Some(kind - small + (share * 2.0).min(1.0) + variety * share)
+}
+
+/// An icon at half its size when it's larger than `most` pixels, and again until it isn't.
+pub fn shrink_to(image: &(Vec<u8>, u32, u32), most: u32) -> (Vec<u8>, u32, u32) {
+    let (mut px, mut w, mut h) = image.clone();
+    while w.max(h) > most && w >= 2 && h >= 2 && w % 2 == 0 && h % 2 == 0 && valid_bgra(&px, w, h) {
+        let (nw, nh, row) = (w as usize / 2, h as usize / 2, w as usize * 4);
+        let mut out = Vec::with_capacity(nw * nh * 4);
+        for y in 0..nh {
+            for x in 0..nw {
+                let i = y * 2 * row + x * 8;
+                for k in i..i + 4 {
+                    out.push(((px[k] as u32 + px[k + 4] as u32 + px[k + row] as u32 + px[k + row + 4] as u32 + 2) / 4) as u8);
+                }
+            }
+        }
+        (px, w, h) = (out, nw as u32, nh as u32);
+    }
+    (px, w, h)
+}
+
 /// Whose colour the monochrome and Material You glyphs and tiles take.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum IconTint {
@@ -3993,6 +4042,26 @@ mod any_icon_tests {
         let g = glyph_pixels(&px, 64, 64, &info, [[1.0; 3]; 2], false, true, None);
         assert!(at(&g.px, 32, 32).1 > 0.6 && at(&g.px, 6, 6).1 < 0.1);
         assert_eq!(g.bbox, [20.0, 20.0, 44.0, 44.0]);
+    }
+
+    #[test]
+    fn style_previews_prefer_a_loose_colourful_logo() {
+        let disc = |c: fn(i32) -> [u8; 4]| (icon(move |x, y| if (x - 32).pow(2) + (y - 32).pow(2) < 24 * 24 && (x - y).abs() > 3 { c(x) } else { [0; 4] }), 64, 64);
+        let colours = disc(|x| if x < 25 { [40, 60, 230, 255] } else if x < 38 { [60, 200, 60, 255] } else { [230, 120, 40, 255] });
+        let one = disc(|_| [230, 120, 40, 255]);
+        let grey = disc(|_| [120, 120, 120, 255]);
+        let tile = (icon(|x, y| if (x - 32).pow(2) + (y - 32).pow(2) < 15 * 15 { [255; 4] } else { [230, 120, 40, 255] }), 64, 64);
+        let score = |i| example_score(i).unwrap();
+        assert!(score(&colours) > score(&one));
+        assert!(score(&one) > score(&grey));
+        assert!(score(&one) > score(&tile), "{} {}", score(&one), score(&tile));
+        assert!(example_score(&(vec![0; 64 * 64 * 4], 64, 64)).is_none());
+        // Half the size keeps the look, and small or odd-sized icons are left as they are.
+        let (px, w, h) = shrink_to(&one, 32);
+        assert_eq!((px.len(), w, h), (32 * 32 * 4, 32, 32));
+        assert_eq!(px[(16 * 32 + 10) * 4..][..4], [40, 120, 230, 255]);
+        assert_eq!(shrink_to(&one, 64), one);
+        assert_eq!(shrink_to(&(vec![9; 65 * 65 * 4], 65, 65), 64).1, 65);
     }
 
     #[test]
