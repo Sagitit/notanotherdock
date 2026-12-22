@@ -25,8 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 /// Strips are about this many pixels tall: thinner = smoother curve.
-const STRIP_PX: f32 = 3.0;
-const MAX_STRIPS: usize = 360;
+const STRIP_PX: f32 = 2.0;
+const MAX_STRIPS: usize = 540;
 /// Length of the whole effect.
 fn duration_ms() -> u32 {
     crate::motion::ms(if genie() { 480 } else { 300 }, crate::motion::Kind::Lamp)
@@ -2606,7 +2606,7 @@ impl Lamp {
             let (kw, kh) = (iw / ww, ih / wh);
             let from = (wx - m, wy - m + off, ww + 2.0 * m, wh + 2.0 * m);
             let to = (ix - m * kw, iy + (off - m) * kh, (ww + 2.0 * m) * kw, (wh + 2.0 * m) * kh);
-            let n = if genie() { ((from.3 / 12.0) as usize).clamp(16, 96).min(sh as usize).max(1) } else { 1 };
+            let n = if genie() { (((if side { from.2 } else { from.3 }) / 6.0) as usize).clamp(16, 192).min((if side { sw } else { sh }) as usize).max(1) } else { 1 };
             self.strips(&shadow_box.Children()?, &spic, sw, sh, n, from, to, &path, &linear, 0.0)?;
         }
         *self.shade.borrow_mut() = Some(shadow_box);

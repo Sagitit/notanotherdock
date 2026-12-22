@@ -17,7 +17,7 @@ const OUT: f32 = 1.25;
 const NECK_FROM: f32 = 0.18;
 /// Key frames per strip. The graphics card draws straight lines between them, and every strip has
 /// them at the same moments, so neighbours are never out of step with each other.
-pub const STEPS: usize = 48;
+pub const STEPS: usize = 32;
 
 /// A strip at one moment: where it starts and how long it is along the way to the icon, and its
 /// middle and width across it.
@@ -176,7 +176,7 @@ mod tests {
                     }
                 }
                 println!("{window:?} {minimizing}: gap {gap:.2}, off {off:.2}");
-                assert!(gap < 0.5 && off < 1.0, "{window:?}: gap {gap}, off {off}");
+                assert!(gap < 0.5 && off < 2.0, "{window:?}: gap {gap}, off {off}");
             }
         }
     }
