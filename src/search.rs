@@ -43,6 +43,10 @@ mod tests {
     }
 }
 
+/// How many typed-query results Search keeps. The result setting only sets how
+/// many rows are visible at once; the rest are reached by scrolling.
+pub(crate) const SCROLLBACK: usize = 40;
+
 pub const SHORTCUTS: &[(&str, &str)] = &[
     ("off", "Off"),
     ("win", "Win"),

@@ -537,7 +537,7 @@ impl View<'_> {
         Page { sections: Vec::new(), cards: vec![
             card("\u{E721}", "General", None, one(vec![
                 row("search_shortcut", "\u{E765}", "Open dock search", "Win replaces Start when pressed alone", Choice(crate::search::SHORTCUTS.iter().map(|(k,v)| (k.to_string(),v.to_string())).collect())),
-                row("search_limit", "\u{E8FD}", "Maximum results", "Best match appears closest to the dock", Slider { min: 1.0, max: 15.0, step: 1.0, unit: "", decimals: 0 }),
+                row("search_limit", "\u{E8FD}", "Visible results", "Scroll for more. Best match appears closest to the dock", Slider { min: 1.0, max: 15.0, step: 1.0, unit: "", decimals: 0 }),
                 row("search_mode", "\u{E7F4}", "Search placement", "Keep side pills, hide them, or float above the desktop", Choice(vec![("dock".into(),"Replace app strip".into()),("whole".into(),"Hide side pills".into()),("floating".into(),"Floating".into())])),
                 row("search_app_icons", "\u{E71D}", "Show result icons", "Show app, tool and file icons and cached photo previews", Toggle),
                 row("search_learning", "\u{E9D9}", "Learn from app launches", "Prioritize apps opened from Search. Scores stay on this PC.", Toggle),

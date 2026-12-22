@@ -678,7 +678,7 @@ SETTINGS
   search_learning    Learn app rankings from successful Search launches on this PC.
   search_file_learning    Learn from files and folders opened in Search (off by default).
   search_frequent    Show up to five frequent items before typing.
-  search_limit       Maximum search results, 1 to 15 (default 6).
+  search_limit       Search results visible at once, 1 to 15 (default 6); more scroll.
   search_whole_dock  Hide the side pills during dock search (default false).
   search_floating    Float search above the desktop and leave the dock intact (default false).
   search_app_icons   Show app and file icons and cached photo previews (default true).
