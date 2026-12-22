@@ -2647,7 +2647,7 @@ impl Lamp {
             None => self.shrink(&kids, &picture, snap.w, snap.h, whole, icon_box, minimizing, &linear)?,
         }
         if !minimizing {
-            // The pieces overlap a pixel and sit at in-between positions (no seams while they
+            // The pieces overlap and sit at in-between positions (no seams while they
             // move), which leaves the opened-out window slightly soft. On the very last frame a
             // single picture, exactly over the window and pixel for pixel, takes their place,
             // so the hand-over to the window itself is sharp to sharp.
