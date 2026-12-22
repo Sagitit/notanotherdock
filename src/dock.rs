@@ -483,6 +483,8 @@ pub struct Dock {
     win_w: f32,
     rail_scale: f32,
     desktop_rail: Option<RECT>,
+    /// Quick looks left after an icon was dropped on the desktop.
+    desktop_soon: std::cell::Cell<u8>,
     monitor: RECT,
     items: Vec<Item>,
     /// Windows' colours as the dock was last drawn with them (see `theme_key`).
@@ -535,6 +537,36 @@ struct Drag {
     remove: bool,
 }
 
+/// Does this dock stand over the desktop's icons? A side dock does, unless its space is reserved
+/// or it auto-hides: that one is off the screen until the mouse asks for it, so icons may use
+/// its column. (With Smart Hide it stays up whenever the desktop shows.)
+fn keeps_desktop_clear(cfg: &Config) -> bool {
+    cfg.layout.dock_edge.side() && !cfg.layout.reserve_space
+        && (!cfg.behavior.auto_hide || cfg.behavior.smart_hide)
+}
+
+#[test]
+fn only_a_dock_that_stays_up_moves_desktop_icons() {
+    let mut cfg = Config::default();
+    cfg.layout.reserve_space = false;
+    cfg.behavior.auto_hide = false;
+    cfg.layout.dock_edge = config::Edge::Bottom;
+    assert!(!keeps_desktop_clear(&cfg));
+    for edge in [config::Edge::Left, config::Edge::Right] {
+        cfg.layout.dock_edge = edge;
+        for (auto_hide, smart_hide, clear) in [(false, false, true), (false, true, true), (true, false, false), (true, true, true)] {
+            (cfg.behavior.auto_hide, cfg.behavior.smart_hide) = (auto_hide, smart_hide);
+            assert_eq!(keeps_desktop_clear(&cfg), clear, "auto-hide {auto_hide}, smart hide {smart_hide}");
+        }
+        (cfg.behavior.auto_hide, cfg.layout.reserve_space) = (false, true);
+        assert!(!keeps_desktop_clear(&cfg));
+        cfg.layout.reserve_space = false;
+    }
+}
+
+/// Waits between the quick looks after an icon is dropped on the desktop (ms).
+const DESKTOP_SOON: [u32; 3] = [60, 150, 400];
+
 impl Dock {
     pub fn new(hwnd: HWND, gfx: Gfx, hmon: HMONITOR) -> Dock {
         let (cfg, cfg_text) = Config::load();
@@ -551,6 +583,7 @@ impl Dock {
             win_w: 0.0,
             rail_scale: 1.,
             desktop_rail: None,
+            desktop_soon: std::cell::Cell::new(0),
             monitor: RECT::default(),
             items: Vec::new(),
             built_theme: String::new(),
@@ -1375,12 +1408,18 @@ impl Dock {
             None => self.bin_full = None,
         }
         self.fit_rail();
+        let was = (self.rest.outer_left, self.rest.outer_right);
         self.rest = self.compute(None);
         let mouse = self.pointer.hovering.then_some(self.pointer.mouse.0);
         self.apply(mouse);
         if self.pointer.hovering {
             self.update_label();
             self.set_hover_region();
+        } else if was.0 < self.rest.outer_left - 0.5 || was.1 > self.rest.outer_right + 0.5 {
+            // An app left and the glass shrinks: cut the window down only once it has, or the
+            // ends of the dock are clipped while they glide in.
+            self.set_rest_region_over(Some(was));
+            unsafe { SetTimer(self.hwnd, TIMER_REGION, return_ms(self.cfg.dock_ms()), None); }
         } else {
             self.set_rest_region();
         }
@@ -1405,17 +1444,40 @@ impl Dock {
 
     fn schedule_desktop_icons(&mut self) {
         if cfg!(test) || self.previewing_layout || self.visuals.live.is_some() { return; }
-        let rail = (self.cfg.layout.dock_edge.side() && !self.cfg.layout.reserve_space && self.built)
-            .then(|| self.glass_rect());
+        let rail = (self.built && keeps_desktop_clear(&self.cfg)).then(|| self.glass_rect());
         if rail == self.desktop_rail { return; }
         self.desktop_rail = rail;
+        // Hears icons being dropped on the desktop (the minimize button watcher's mouse hook).
+        if rail.is_some() { crate::premin::start(); }
         unsafe { SetTimer(self.hwnd, TIMER_DESKTOP_ICONS, 750, None); }
     }
 
+    /// Right after an icon may have been dropped on the desktop (Explorer needs a moment to put
+    /// it down first).
+    pub fn make_room_soon(&self) {
+        if self.desktop_rail.is_some() {
+            // Explorer puts the icon down at its own pace: look straight away, then a few
+            // more times, so one dropped behind the dock is barely seen there.
+            self.desktop_soon.set(DESKTOP_SOON.len() as u8);
+            unsafe { SetTimer(self.hwnd, TIMER_DESKTOP_ICONS, 30, None); }
+        }
+    }
+
+    /// Keeps desktop icons out from behind a side dock: when it moves, and every few seconds
+    /// after (a file saved to the desktop, an icon dragged under the dock).
     pub fn make_room_on_desktop(&self) {
-        if let Some(rail) = self.desktop_rail && !self.previewing_layout && self.visuals.live.is_none() {
+        let Some(rail) = self.desktop_rail else { return };
+        // Slid away (Smart Hide) or behind a full-screen app, it covers nothing.
+        let away = self.visibility.tucked || self.visibility.hidden;
+        if !away && !self.previewing_layout && self.visuals.live.is_none() {
             crate::desktop_icons::make_room(rail);
         }
+        let left = self.desktop_soon.get();
+        let next = match left {
+            0 => 3000,
+            n => { self.desktop_soon.set(n - 1); DESKTOP_SOON[DESKTOP_SOON.len() - n as usize] }
+        };
+        unsafe { SetTimer(self.hwnd, TIMER_DESKTOP_ICONS, next, None); }
     }
 
     fn running_spec(&mut self, key: String, w: &WinInfo) -> ItemSpec {
@@ -2049,8 +2111,19 @@ impl Dock {
     }
 
     fn set_rest_region(&self) {
+        self.set_rest_region_over(None);
+    }
+
+    /// Like `set_rest_region`, also keeping `span` (outer left and right edges, dock pixels)
+    /// inside, so glass still gliding in from there isn't cut off.
+    fn set_rest_region_over(&self, span: Option<(f32, f32)>) {
         let m = self.metrics();
-        let l = &self.rest;
+        let mut l = self.rest.clone();
+        if let Some((a, b)) = span {
+            l.outer_left = l.outer_left.min(a);
+            l.outer_right = l.outer_right.max(b);
+        }
+        let l = &l;
         let bottom = (m.win_h + self.margin_px()) as i32;
         // A few pixels of room around the glass: its outline sits on its very edge, and a region
         // cut exactly there shaves the line off (only the rounded corners would be left). The
@@ -2321,6 +2394,7 @@ impl Dock {
             self.untuck();
             self.set_rest_region();
         }
+        self.schedule_desktop_icons();
     }
 
     /// While magnified, the input/drawing area grows to fit the enlarged icons.
@@ -2590,8 +2664,13 @@ impl Dock {
         let anchor = wr.left as f32 + self.layout.centers.get(i).copied().unwrap_or(0.0);
         // Just above the top of the magnified icons.
         let bottom = wr.top as f32 + (m.win_h - m.pad - m.base * m.mag - 4.0 * m.s).max(0.0);
+        // A side dock's window is wider than its glass (room for magnified icons): measure from
+        // the glass, or the preview opens far from the dock. Stay clear of the magnified icon
+        // under the pointer though: a preview over it takes the hover away and closes again.
+        let glass = self.glass_rect();
+        let reach = (m.base * (m.mag - 1.0)).max(0.0).ceil() as i32 + (4.0 * m.s) as i32;
         let (anchor,bottom) = if self.cfg.layout.dock_edge.side() {
-            let x = if self.cfg.layout.dock_edge == config::Edge::Left {wr.right} else {wr.left};
+            let x = if self.cfg.layout.dock_edge == config::Edge::Left {(glass.right + reach).min(wr.right)} else {(glass.left - reach).max(wr.left)};
             (x as f32, (wr.top as f32+self.layout.centers[i]*self.rail_scale+80.*m.s).clamp(self.monitor.top as f32+160.*m.s,self.monitor.bottom as f32))
         } else { (anchor,bottom) };
         let icon = it.sprite.Brush().ok();
@@ -2599,11 +2678,14 @@ impl Dock {
         if let Some(p) = self.preview.as_mut() {
             let mut screen = self.monitor;
             match self.cfg.layout.dock_edge {
-                config::Edge::Left => screen.left = wr.right,
-                config::Edge::Right => screen.right = wr.left,
+                config::Edge::Left => screen.left = anchor as i32,
+                config::Edge::Right => screen.right = anchor as i32,
                 _ => {}
             }
-            p.show(&key, &windows, icon, anchor, bottom, screen, m.s);
+            // A side dock's preview grows out of the icon's side, not from below it.
+            let from_y = self.cfg.layout.dock_edge.side()
+                .then(|| wr.top as f32 + self.layout.centers.get(i).copied().unwrap_or(0.0) * self.rail_scale);
+            p.show(&key, &windows, icon, anchor, bottom, from_y, screen, m.s);
         }
         self.update_label();
     }
@@ -3530,6 +3612,7 @@ impl Dock {
                     } else if !d.pointer.hovering {
                         d.schedule_tuck();
                     }
+                    d.schedule_desktop_icons();
                 }
                 HIDE_TASKBAR => {
                     if d.edit_config(|cfg| cfg.behavior.hide_taskbar = !cfg.behavior.hide_taskbar) {
@@ -3912,7 +3995,7 @@ impl Dock {
                 animate_layout_value(&self.gfx.compositor, &item.props, "A", 0.82, 1.0, self.cfg.dock_ms());
             }
         }
-        if visibility { self.update_fullscreen(); self.update_smart_hide(); }
+        if visibility { self.update_fullscreen(); self.update_smart_hide(); self.schedule_desktop_icons(); }
     }
 
 }

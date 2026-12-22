@@ -366,7 +366,7 @@ pub fn is_dock_settings(hwnd: HWND) -> bool {
     pid == std::process::id() && class_name(hwnd) == "HarborDockSettings"
 }
 
-fn is_app_window(hwnd: HWND, own_pid: u32) -> bool {
+pub fn is_app_window(hwnd: HWND, own_pid: u32) -> bool {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() {
             return false;
@@ -403,6 +403,51 @@ fn is_app_window(hwnd: HWND, own_pid: u32) -> bool {
 /// The desktop or the taskbar (clicking these means "no app in front").
 pub fn is_desktop(hwnd: HWND) -> bool {
     hwnd == unsafe { GetDesktopWindow() } || matches!(class_name(hwnd).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+/// The windows Win+D would put away with the display each is on, topmost first.
+pub fn open_windows() -> Vec<HWND> {
+    unsafe extern "system" fn look(hwnd: HWND, tops: LPARAM) -> BOOL {
+        unsafe {
+            let tops = &mut *(tops.0 as *mut Vec<HWND>);
+            let can_minimize = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_MINIMIZEBOX.0 != 0;
+            if can_minimize && !IsIconic(hwnd).as_bool() && is_app_window(hwnd, std::process::id()) {
+                tops.push(hwnd);
+            }
+            TRUE
+        }
+    }
+    let mut tops: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(look), LPARAM(&mut tops as *mut _ as isize));
+    }
+    tops
+}
+
+/// Has Win+D put `hwnd` away? A window that can't be minimized (one with a dialog open) stays, and
+/// the desktop comes up over it.
+pub fn put_away(hwnd: HWND) -> bool {
+    unsafe {
+        if IsIconic(hwnd).as_bool() { return true; }
+        let mut above = hwnd;
+        for _ in 0..512 {
+            above = GetWindow(above, GW_HWNDPREV).unwrap_or_default();
+            if above.is_invalid() { break; }
+            if matches!(class_name(above).as_str(), "Progman" | "WorkerW") && visible_bounds(above).is_some_and(|d| {
+                visible_bounds(hwnd).is_some_and(|w| d.left < w.right && d.right > w.left && d.top < w.bottom && d.bottom > w.top)
+            }) { return true; }
+        }
+        false
+    }
+}
+
+/// Is everything minimized, with only the desktop left (as after Win+D)? `front`: the window in
+/// front.
+pub fn desktop_showing(front: HWND) -> bool {
+    if !front.is_invalid() && !matches!(class_name(front).as_str(), "Progman" | "WorkerW") {
+        return false;
+    }
+    open_windows().is_empty()
 }
 
 /// Where a window really is on screen (without the invisible resize border), or None if
@@ -647,7 +692,7 @@ pub fn minimize(engine: &std::rc::Rc<crate::gfx::Engine>, hwnd: HWND) {
     // The minimize effect's cover goes up first, so there's no frame without the window.
     // (None: the effect minimizes it itself, once its cover is on the screen.)
     let cover = crate::minanim::before_minimize(engine, hwnd);
-    if cover != Some(false) || crate::dock::icon_spot(hwnd).is_some() {
+    if cover != Some(false) || (crate::dock::icon_spot(hwnd).is_some() && crate::snapshot::get(hwnd).is_some()) {
         crate::minanim::quiet_windows_animation();
     }
     let Some(shown) = cover else { return };

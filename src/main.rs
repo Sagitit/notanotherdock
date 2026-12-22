@@ -149,6 +149,10 @@ pub fn refresh_soon() {
 /// Posted to the controller by the minimize-button watcher (from its own thread): the minimize
 /// button of the window in WPARAM is held down, and no cover is waiting over it.
 pub const WM_APP_PREMIN_PRESSED: u32 = WM_APP + 23;
+/// Posted to the controller when the mouse is let go after a press on the desktop's icons.
+pub const WM_APP_DESKTOP_RELEASED: u32 = WM_APP + 118;
+/// Win+D, to be carried out by the dock (see `premin`).
+const WM_APP_SHOW_DESKTOP: u32 = WM_APP + 119;
 /// Sent to the controller window: a click on Not Another Dock's own tray icon.
 const WM_APP_OWN_TRAY: u32 = WM_APP + 24;
 /// Posted to the controller window: open the dock's menu for a click on that icon.
@@ -171,6 +175,10 @@ const TIMER_WALLPAPER: usize = 45;
 const TIMER_THEME: usize = 46;
 // A file-watcher notification must not postpone a local edit by 250 ms.
 const TIMER_SETTINGS: usize = 47;
+/// Controller timer: a desktop icon drop arrived while the docks were busy (a menu open).
+const TIMER_DESKTOP_RELEASED: usize = 48;
+/// Win+D was pressed while windows were still on their way.
+const TIMER_SHOW_DESKTOP: usize = 49;
 /// Health checks in a row that found a dock hidden by Windows.
 static CLOAKED_CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The dock window seen hidden by Windows on the last health check (0: none).
@@ -183,10 +191,41 @@ static TASKBAR_LENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 static OWN_TRAY_TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The minimize button of `hwnd` was just pressed (see `WM_APP_PREMIN_PRESSED`).
+/// The mouse was let go after pressing on the desktop's icons (any thread; see `premin`).
+pub fn desktop_released() {
+    unsafe {
+        let _ = PostMessageW(controller(), WM_APP_DESKTOP_RELEASED, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Win+D was pressed. False if the docks can't see to it.
+pub fn show_desktop() -> bool {
+    let c = controller();
+    unsafe { !IsHungAppWindow(c).as_bool() && PostMessageW(c, WM_APP_SHOW_DESKTOP, WPARAM(0), LPARAM(0)).is_ok() }
+}
+
+/// The Win key went down: it may become Win+D.
+pub fn show_desktop_soon() {
+    unsafe {
+        let _ = PostMessageW(controller(), WM_APP_SHOW_DESKTOP, WPARAM(1), LPARAM(0));
+    }
+}
+
 pub fn premin_pressed(hwnd: HWND) {
     unsafe {
         let _ = PostMessageW(controller(), WM_APP_PREMIN_PRESSED, WPARAM(hwnd.0 as usize), LPARAM(0));
     }
+}
+
+/// How soon after a window comes back from being minimized its picture is taken.
+const BACK_SNAP_MS: u32 = 250;
+thread_local! {
+    /// When a window last came back from being minimized.
+    static LAST_BACK: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn just_back() -> bool {
+    LAST_BACK.with(|b| b.get()).is_some_and(|t| t.elapsed().as_millis() < 600)
 }
 
 /// Takes a picture of the window in front soon (see TIMER_SNAP), instead of at the next round.
@@ -221,6 +260,12 @@ pub fn request_window_snapshot(hwnd: HWND) {
 /// previews (waiting a moment for it; a window that doesn't answer keeps its older picture).
 pub fn snapshot_before_minimize(hwnd: HWND) {
     snapshot::capture_before_minimize(hwnd, controller(), WM_APP_SNAP_READY, std::time::Duration::from_millis(250));
+}
+
+/// Pictures of `windows` as they are now, of those that give one soon enough (see
+/// `snapshot::capture_now`).
+pub fn capture_windows_now(windows: &[HWND]) -> Vec<(HWND, std::sync::Arc<snapshot::Snap>)> {
+    snapshot::capture_now(windows, controller(), WM_APP_SNAP_READY, std::time::Duration::from_millis(150))
 }
 
 /// Opens the setup screen once the current message is handled (from Settings).
@@ -340,7 +385,13 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     true
                 }
                 TIMER_REFRESH => with_dock(hwnd, |d| d.refresh()),
-                crate::dock::TIMER_DESKTOP_ICONS => with_dock(hwnd, |d| d.make_room_on_desktop()),
+                crate::dock::TIMER_DESKTOP_ICONS => {
+                    // (Busy, a menu open: try again shortly.)
+                    if !with_dock(hwnd, |d| d.make_room_on_desktop()) {
+                        unsafe { SetTimer(hwnd, id, 500, None); }
+                    }
+                    true
+                }
                 TIMER_REGION => with_dock(hwnd, |d| d.on_region_timer()),
                 crate::dock::TIMER_BOUNCE => {
                     if !with_dock(hwnd, |d| d.on_bounce_timer()) {
@@ -459,7 +510,7 @@ extern "system" fn preview_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 extern "system" fn lamp_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER => {
-            minanim::on_timer(hwnd, wp.0);
+            minanim::for_window(hwnd, || minanim::on_timer(hwnd, wp.0));
             LRESULT(0)
         }
         minanim::WM_APP_LAMP_PRESHOWN => {
@@ -467,7 +518,11 @@ extern "system" fn lamp_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             LRESULT(0)
         }
         minanim::WM_APP_LAMP_BUILD => {
-            minanim::on_build();
+            minanim::for_window(hwnd, minanim::on_build);
+            LRESULT(0)
+        }
+        minanim::WM_APP_LAMP_COVERS_UP => {
+            minanim::on_covers_up(hwnd);
             LRESULT(0)
         }
         minanim::WM_APP_LAMP_COMMITTED => {
@@ -524,6 +579,15 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             match id {
                 TIMER_REFRESH => for_each_dock(|d| d.refresh()),
+                TIMER_SHOW_DESKTOP => {
+                    if ENGINE.with(|e| e.borrow().clone()).is_some_and(|engine| minanim::presses_due(&engine)) {
+                        unsafe { SetTimer(hwnd, TIMER_SHOW_DESKTOP, 15, None); }
+                    }
+                }
+                TIMER_DESKTOP_RELEASED => unsafe {
+                    let _ = KillTimer(hwnd, TIMER_DESKTOP_RELEASED);
+                    let _ = PostMessageW(hwnd, WM_APP_DESKTOP_RELEASED, WPARAM(0), LPARAM(0));
+                },
                 TIMER_MEDIA => unsafe {
                     let _ = KillTimer(hwnd, TIMER_MEDIA);
                     for_each_dock(|d| d.widgets_changed());
@@ -576,7 +640,8 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     // With the magic lamp on, keep the picture fresh: a minimize then starts
                     // straight away instead of waiting on a slow read of the screen.
                     if minanim::enabled() {
-                        SetTimer(hwnd, TIMER_SNAP, 2000, None);
+                        // (Just back from being minimized, it may not have finished drawing.)
+                        SetTimer(hwnd, TIMER_SNAP, if just_back() { 700 } else { 2000 }, None);
                     }
                 },
                 TIMER_OLED => unsafe {
@@ -720,8 +785,8 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_APP_SNAP_READY => {
             while let Some((w, purpose, got)) = snapshot::take_ready() {
                 let foreground = unsafe { GetForegroundWindow() } == w;
-                let for_cover = purpose == snapshot::Purpose::PreMinimize
-                    || (purpose == snapshot::Purpose::Foreground && foreground);
+                let for_cover = !unsafe { IsIconic(w) }.as_bool() && (purpose == snapshot::Purpose::PreMinimize
+                    || (purpose == snapshot::Purpose::Foreground && foreground));
                 if for_cover {
                     if let Some(engine) = ENGINE.with(|e| e.borrow().clone()).filter(|_| got) {
                         minanim::stand_by(&engine, w, None);
@@ -732,16 +797,44 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             LRESULT(0)
         }
+        WM_APP_DESKTOP_RELEASED => {
+            // An icon may have been dropped behind a side dock: move it out right away (or as
+            // soon as a menu holding the docks closes).
+            if DOCKS.with(|d| d.try_borrow_mut().is_err()) {
+                unsafe { SetTimer(hwnd, TIMER_DESKTOP_RELEASED, 200, None); }
+            } else {
+                for_each_dock(|d| d.make_room_soon());
+            }
+            LRESULT(0)
+        }
+        WM_APP_SHOW_DESKTOP if wp.0 == 1 => {
+            minanim::pictures_soon();
+            LRESULT(0)
+        }
+        WM_APP_SHOW_DESKTOP => {
+            if let Some(engine) = ENGINE.with(|e| e.borrow().clone()) {
+                if minanim::show_desktop(&engine) {
+                    unsafe { SetTimer(hwnd, TIMER_SHOW_DESKTOP, 15, None); }
+                }
+            }
+            LRESULT(0)
+        }
         WM_APP_PREMIN_PRESSED => {
             // Refresh even an existing cover: the active tab may have changed.
             let w = HWND(wp.0 as *mut _);
             if minanim::enabled() && unsafe { IsWindow(w).as_bool() && !IsIconic(w).as_bool() } {
+                // Nothing to play (an app protected from capture): Windows' own animation does it.
+                if snapshot::get(w).is_none() { minanim::let_windows_animate(); }
                 let engine = ENGINE.with(|e| e.borrow().clone());
                 if let Some(engine) = engine
                     && let Some((_, dock)) = dock::restore_spot(w)
                     && let Some(frame) = snapshot::pressed_frame(w, dock) {
                     minanim::stand_by(&engine, w, Some(frame));
+                    // The screen copy is for the effect only. The preview needs a picture from
+                    // now too, or it keeps the tab that was open before.
+                    if premin::pressed_tabbed(w) { request_window_snapshot(w); }
                 } else {
+                    minanim::log("minimize button: no screen copy at the press, asking the window for a picture");
                     snapshot::capture_soon(w, hwnd, WM_APP_SNAP_READY, snapshot::Purpose::PreMinimize);
                 }
             }
@@ -1070,9 +1163,16 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
             }
             snapshot::minimized(hwnd);
         }
+        if event == EVENT_SYSTEM_MINIMIZEEND {
+            snapshot::restored(hwnd);
+            minanim::window_back(hwnd);
+            LAST_BACK.with(|b| b.set(Some(std::time::Instant::now())));
+            SetTimer(controller(), TIMER_SNAP, BACK_SNAP_MS, None);
+        }
         if event == EVENT_SYSTEM_FOREGROUND {
             // Once it has settled in front, save how it looks for minimized-window previews.
-            SetTimer(controller(), TIMER_SNAP, 700, None);
+            // One that has just come back may be minimized again at once (Win+D twice): sooner.
+            SetTimer(controller(), TIMER_SNAP, if just_back() { BACK_SNAP_MS } else { 700 }, None);
         }
         if event != EVENT_OBJECT_DESTROY && event != EVENT_SYSTEM_FOREGROUND {
             if hwnd.is_invalid() || GetAncestor(hwnd, GA_ROOT) != hwnd {
@@ -1278,7 +1378,7 @@ fn main() {
         let ranges = [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
-            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE),
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
             (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),

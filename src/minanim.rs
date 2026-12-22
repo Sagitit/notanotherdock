@@ -57,6 +57,10 @@ const MINIMIZE_AFTER_MS: u32 = 40;
 /// A cover shown on a minimize-button click, checked: did the window go?
 const TIMER_UNSHOW: usize = 6;
 const TIMER_RESTORE_FRAME: usize = 7;
+/// Win+D: the covers are on the screen; a covered window may have gone; the pictures are old.
+const TIMER_COVERS_UP: usize = 8;
+const TIMER_GONE: usize = 9;
+const TIMER_FORGET: usize = 10;
 const UNSHOW_MS: u32 = 300;
 /// How long after the window is back new pictures of it are still taken (the effect is
 /// mostly opened out by then).
@@ -203,6 +207,11 @@ struct Lamp {
     settled: Cell<bool>,
     /// Since when the effect's end has been waiting for that.
     settle_wait: Cell<Option<Instant>>,
+    /// Coming back with other windows (Win+D): one of them has a backdrop that hides the whole
+    /// display, for all of them.
+    wide: Cell<bool>,
+    /// Its last frame is up, and waits for the other windows' since then (see `all_out`).
+    out: Cell<Option<Instant>>,
 }
 
 /// How long the effect's last frame may wait over a window coming back maximized for it to
@@ -233,7 +242,7 @@ fn hidden_restore_upgrades_final_sprite() {
         *lamp.sharp.borrow_mut() = Some(sprite.clone());
         let snap = snapshot::Snap {
             w:1920, h:1080, pixels:vec![255;1920*1080*4], taken:Instant::now(),
-            inset:(0,0,0,0), dark:false, no_border:false,
+            inset:(0,0,0,0), dark:false, no_border:false, shadow:true,
         };
         lamp.replace_final_image(&snap,win).unwrap();
         assert!(old != sprite.Brush().unwrap());
@@ -356,7 +365,7 @@ fn same_shape(w: u32, h: u32, other: &snapshot::Snap) -> bool {
 fn restore_accepts_a_sharper_capture_of_the_same_window() {
     let frame = |w:u32,h:u32,shade:u8| snapshot::Snap {
         w,h,pixels:vec![shade; (w*h*4) as usize],taken:Instant::now(),
-        inset:(0,0,0,0),dark:false,no_border:false,
+        inset:(0,0,0,0),dark:false,no_border:false,shadow:true,
     };
     let preview = frame(960,540,180);
     assert!(looks_like(&preview,&frame(1920,1080,180)));
@@ -387,7 +396,7 @@ fn has_content(snap: &snapshot::Snap) -> bool {
 fn a_dark_unpainted_window_is_not_ready_for_restore() {
     let mut snap = snapshot::Snap {
         w: 80, h: 60, pixels: vec![26; 80 * 60 * 4], taken: Instant::now(),
-        inset: (0, 0, 0, 0), dark: true, no_border: false,
+        inset: (0, 0, 0, 0), dark: true, no_border: false, shadow: true,
     };
     snap.pixels[..80 * 4].fill(255);
     assert!(!has_content(&snap));
@@ -429,8 +438,43 @@ struct Standby {
     made: Instant,
 }
 
+/// Win+D animates every window that can be seen, all at once: an effect each, up to this many
+/// (the ones in front). The window in front has the first, and the others follow in the order they
+/// lie over each other. Everything else uses the first.
+const SLOTS: usize = 8;
+
 thread_local! {
-    static LAMP: RefCell<Option<Lamp>> = const { RefCell::new(None) };
+    static LAMPS: [RefCell<Option<Lamp>>; SLOTS] = const { [const { RefCell::new(None) }; SLOTS] };
+    static SLOT: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The effect being worked with (see `in_slot`).
+struct Current;
+static LAMP: Current = Current;
+
+impl Current {
+    fn with<R>(&self, f: impl FnOnce(&RefCell<Option<Lamp>>) -> R) -> R {
+        let slot = SLOT.with(|s| s.get());
+        LAMPS.with(|l| f(&l[slot]))
+    }
+}
+
+/// Runs `f` with `LAMP` being the effect in `slot`.
+fn in_slot<R>(slot: usize, f: impl FnOnce() -> R) -> R {
+    let before = SLOT.with(|s| s.replace(slot));
+    let result = f();
+    SLOT.with(|s| s.set(before));
+    result
+}
+
+fn first_slot() -> bool {
+    SLOT.with(|s| s.get()) == 0
+}
+
+/// Runs `f` for the effect that `hwnd` is the window of.
+pub fn for_window<R>(hwnd: HWND, f: impl FnOnce() -> R) -> R {
+    let slot = LAMPS.with(|l| l.iter().position(|l| l.try_borrow().is_ok_and(|l| l.as_ref().is_some_and(|lamp| lamp.hwnd == hwnd))));
+    in_slot(slot.unwrap_or(0), f)
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
@@ -512,6 +556,10 @@ pub fn play(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
     if !ENABLED.load(Ordering::Relaxed) {
         return true;
     }
+    // Win+D's own effects see to it.
+    if GOING.with(|g| g.get()).is_some_and(|t| t.elapsed().as_millis() < DESKTOP_MS) {
+        return true;
+    }
     if windows_animation() {
         // A cover shown for it that didn't fit any more (too old) goes away too, instead of
         // staying on the screen over whatever comes next.
@@ -546,11 +594,26 @@ fn play_minimized(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
         log(&format!("minimize: waiting cover shown in {:?}", t0.elapsed()));
         return true;
     }
-    let Some(snap) = snapshot::animation_frame(target)
+    let Some(snap) = snapshot::minimize_frame(target)
         .filter(|s| crate::premin::current(target, s.taken) && has_content(s)) else {
-        // A fast click or a capture-protected app can leave us without usable
-        // pixels. Animate a translucent frame without caching it as a preview.
-        start(engine, target, &outline(win), win, icon, true);
+        // Not over another window's own picture still on its way: Win+M and Win+D minimize
+        // every window at once, and only the one in front has a fresh picture.
+        let playing = LAMP.with(|l| l.try_borrow().ok().is_some_and(|l| l.as_ref().is_some_and(|lamp| lamp.busy() && other_minimize(lamp.last, target.0 as isize))));
+        if playing {
+            log("minimize: another window's effect is playing");
+            return false;
+        }
+        // A fast click can leave us without a new picture. For the moment it shows, shrinking, an
+        // older one does. Without any (an app protected from capture), no effect.
+        let older = snapshot::get(target).filter(|s| has_content(s) && {
+            let shown = visible_part(s, win);
+            same_shape((shown.right - shown.left).max(0) as u32, (shown.bottom - shown.top).max(0) as u32, s)
+        });
+        log(&match &older {
+            Some(s) => format!("minimize: no new picture, one {:?} old plays", s.taken.elapsed()),
+            None => format!("minimize: no picture that fits, no effect (has one: {})", snapshot::get(target).is_some()),
+        });
+        if let Some(s) = older { start(engine, target, &s, win, icon, true); }
         return false;
     };
     let started = start(engine, target, &snap, win, icon, true);
@@ -558,22 +621,18 @@ fn play_minimized(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
     started
 }
 
-fn outline(win: RECT) -> Arc<snapshot::Snap> {
-    let w = (win.right - win.left).clamp(32, 960) as u32;
-    let h = (win.bottom - win.top).clamp(32, 640) as u32;
-    let mut pixels = vec![0u8; (w * h * 4) as usize];
-    for row in pixels.chunks_exact_mut(w as usize * 4) {
-        row[..4].copy_from_slice(&[168, 163, 158, 190]);
-        row[(w as usize - 1) * 4..].copy_from_slice(&[168, 163, 158, 190]);
-    }
-    let stride = w as usize * 4;
-    for offset in [0, pixels.len() - stride] {
-        for pixel in pixels[offset..offset + stride].chunks_exact_mut(4) {
-            pixel.copy_from_slice(&[168, 163, 158, 190]);
-        }
-    }
-    Arc::new(snapshot::Snap { w, h, pixels, taken: Instant::now(), inset: (0, 0, 0, 0),
-        dark: true, no_border: false })
+/// Was the last effect another window's minimize?
+fn other_minimize(last: Option<(isize, bool, Instant)>, target: isize) -> bool {
+    last.is_some_and(|(window, minimizing, _)| minimizing && window != target)
+}
+
+#[test]
+fn older_pictures_only_give_way_to_another_windows_minimize() {
+    let now = Instant::now();
+    assert!(other_minimize(Some((1, true, now)), 2));
+    assert!(!other_minimize(Some((1, true, now)), 1));
+    assert!(!other_minimize(Some((1, false, now)), 2));
+    assert!(!other_minimize(None, 2));
 }
 
 /// Puts an effect window (always-on-top) just under the docks, so a dock never vanishes under
@@ -605,8 +664,500 @@ fn under_docks(hwnd: HWND) {
     }
 }
 
+thread_local! {
+    /// Windows whose covers go up for their return from Win+D. When the last one is up, Windows
+    /// is asked to bring them all back.
+    static WAITING: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    /// The windows being brought back, and since when (Windows does it a moment after it's asked).
+    static ASKED: RefCell<Option<(Vec<isize>, Instant)>> = const { RefCell::new(None) };
+    /// The windows that could be seen when Win+D put them away, the one in front first.
+    static PUT_AWAY: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    static PRESSES: Cell<Presses> = const { Cell::new(Presses { turn: false, since: None }) };
+    /// All windows that were open then.
+    static WERE_OPEN: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    /// When Win+D last started to put the windows away.
+    static GOING: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The pictures they went with, for coming back soon after. Dropped after `KEEP_PICTURES_MS`.
+    static PICTURES: RefCell<Vec<(isize, Arc<snapshot::Snap>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// How long the cover takes to fade off the other windows.
+const REVEAL_MS: u32 = 120;
+/// The taskbar's command for Win+D.
+const TOGGLE_DESKTOP: usize = 407;
+/// How long Windows gets to put the windows away or bring them back after Win+D.
+const DESKTOP_MS: u128 = 700;
+/// After this (it takes about 30), the dock brings them back itself.
+const BACK_MS: u128 = 300;
+/// How long an effect waits for the other windows Win+D puts away or brings back.
+const TOGETHER_MS: u128 = 150;
+const ALL_OUT_MS: u128 = 600;
+const KEEP_PICTURES_MS: u32 = 10_000;
+/// The covers for a Win+D had this long to get on the screen, should nobody say that they have.
+const COVERS_UP_MS: u32 = 120;
+
+/// `hwnd` came back from being minimized: the desktop Win+D left is no more. (Heard of late, it may
+/// have gone again with the next press.)
+pub fn window_back(hwnd: HWND) {
+    if unsafe { IsIconic(hwnd) }.as_bool() || GOING.with(|g| g.get()).is_some_and(|t| t.elapsed().as_millis() < DESKTOP_MS) { return; }
+    PUT_AWAY.with_borrow_mut(|w| w.clear());
+}
+
+/// Does a press of Win+D after one that put windows away bring them back? A window that stayed
+/// open is no reason to put them all away again. `gone`: for each of those windows, has it gone
+/// (empty once one came back)? `open`: the windows open now, `before`: those open at that press.
+fn bring_back(gone: &[bool], open: &[isize], before: &[isize]) -> bool {
+    gone.contains(&true) && open.iter().all(|w| before.contains(w))
+}
+
+#[test]
+fn a_window_that_stays_does_not_make_the_next_press_put_them_away_again() {
+    assert!(bring_back(&[true, false], &[2], &[1, 2]));
+    assert!(bring_back(&[true, true], &[], &[1, 2]));
+    // Opened since: that one is to go too. And one came back, or none ever went.
+    assert!(!bring_back(&[true, true], &[3], &[1, 2]));
+    assert!(!bring_back(&[], &[2], &[1, 2]));
+    assert!(!bring_back(&[false, false], &[1, 2], &[1, 2]));
+}
+
+/// Win+D pressed while windows are still on their way: started in the middle, the other way would
+/// cut their effects short, hide windows that are coming back, and have no pictures to play with.
+/// It waits until they have arrived.
+#[derive(Default, Clone, Copy)]
+struct Presses {
+    /// Go the other way then? Every other press takes the one before it back.
+    turn: bool,
+    since: Option<Instant>,
+}
+
+/// However long that takes, a press isn't kept waiting for longer.
+const PRESS_WAIT_MS: u128 = 2500;
+
+impl Presses {
+    fn add(&mut self, now: Instant) {
+        self.turn = !self.turn;
+        self.since.get_or_insert(now);
+    }
+
+    /// What to do now: `None`, wait on. Otherwise whether to go the other way.
+    fn due(&mut self, on_their_way: bool, now: Instant) -> Option<bool> {
+        if on_their_way && self.since.is_some_and(|t| now.duration_since(t).as_millis() < PRESS_WAIT_MS) { return None; }
+        Some(std::mem::take(self).turn)
+    }
+}
+
+#[test]
+fn presses_while_windows_are_on_their_way_count_once_they_arrived() {
+    let (mut p, t0) = (Presses::default(), Instant::now());
+    p.add(t0);
+    assert_eq!(p.due(true, t0), None);
+    assert_eq!(p.due(false, t0), Some(true));
+    // Twice: there and back again is where they are.
+    p.add(t0);
+    p.add(t0);
+    assert_eq!(p.due(false, t0), Some(false));
+    for _ in 0..3 { p.add(t0); }
+    assert_eq!(p.due(true, t0 + std::time::Duration::from_millis(3000)), Some(true));
+    assert_eq!(p.due(false, t0), Some(false));
+}
+
+fn on_their_way() -> bool {
+    let effects = (0..SLOTS).any(|slot| in_slot(slot, || LAMP.with(|l| l.try_borrow().map_or(true, |l| l.as_ref().is_some_and(|lamp| lamp.busy())))));
+    let going = GOING.with(|g| g.get()).is_some_and(|t| t.elapsed().as_millis() < DESKTOP_MS)
+        && PUT_AWAY.with_borrow(|p| p.iter().any(|&w| !crate::apps::put_away(HWND(w as *mut _))));
+    let coming = ASKED.with_borrow(|a| a.as_ref().map(|a| a.0.clone())).is_some_and(|w| w.into_iter().any(|w| still_coming(HWND(w as *mut _))));
+    effects || going || coming || WAITING.with_borrow(|w| !w.is_empty())
+}
+
+/// Win+D, which the keyboard watcher kept from Windows (see `premin`). True: call `presses_due`
+/// in a moment.
+pub fn show_desktop(engine: &Rc<Engine>) -> bool {
+    PRESSES.with(|p| {
+        let mut presses = p.get();
+        presses.add(Instant::now());
+        p.set(presses);
+    });
+    presses_due(engine)
+}
+
+/// Carries out the presses, unless windows are still on their way: then true.
+pub fn presses_due(engine: &Rc<Engine>) -> bool {
+    let on_their_way = on_their_way();
+    let due = PRESSES.with(|p| {
+        let mut presses = p.get();
+        let due = presses.due(on_their_way, Instant::now());
+        p.set(presses);
+        due
+    });
+    match due {
+        None => return true,
+        Some(false) => return false,
+        Some(true) if on_their_way => log("show desktop: windows still on their way, not waiting any longer"),
+        Some(true) => {}
+    }
+    let gone: Vec<bool> = PUT_AWAY.with_borrow(|p| p.iter().map(|&w| crate::apps::put_away(HWND(w as *mut _))).collect());
+    let open: Vec<isize> = crate::apps::open_windows().iter().map(|w| w.0 as isize).collect();
+    if WERE_OPEN.with_borrow(|before| bring_back(&gone, &open, before)) || crate::apps::desktop_showing(unsafe { GetForegroundWindow() }) {
+        bring_back_desktop(engine);
+    } else {
+        put_away_desktop(engine);
+    }
+    false
+}
+
+/// The windows that can be seen, the one in front first, of those with an icon to go to (not
+/// small helper windows, a screen recorder's).
+fn seen_windows() -> Vec<HWND> {
+    let mut above: Vec<RECT> = Vec::new();
+    let mut seen: Vec<HWND> = Vec::new();
+    for w in crate::apps::open_windows() {
+        let Some(area) = crate::apps::visible_bounds(w) else { continue };
+        if crate::apps::put_away(w) { continue; }
+        if seen.len() < SLOTS && shows(area, &above) && crate::dock::restore_spot(w).is_some() { seen.push(w); }
+        above.push(area);
+    }
+    seen
+}
+
+/// The Win key went down. Should it become Win+D, the windows behind others have to be asked for
+/// their pictures, which takes them a moment: ask now.
+pub fn pictures_soon() {
+    if !ENABLED.load(Ordering::Relaxed) { return; }
+    for w in seen_windows() {
+        if snapshot::minimize_frame(w).is_none() { crate::request_window_snapshot(w); }
+    }
+}
+
+/// Every window that can be seen goes into its icon. Left to Windows, a window is gone before
+/// its cover can be up (browsers), and flashes back as the effect starts. So the covers go up
+/// first, then Windows is asked to put them all away, and the effects play once they went.
+fn put_away_desktop(engine: &Rc<Engine>) {
+    let tops = seen_windows();
+    WERE_OPEN.with(|w| w.replace(crate::apps::open_windows().iter().map(|w| w.0 as isize).collect()));
+    let t0 = Instant::now();
+    quiet_windows_animation();
+    // Still coming back from the last one: the effects are in the way of a new picture.
+    let playing = (0..SLOTS).any(|slot| in_slot(slot, || LAMP.with(|l| l.try_borrow().is_ok_and(|l| l.as_ref().is_some_and(|lamp| lamp.busy())))));
+    // All pictures first: a cover would get into the next one.
+    let waiting = tops.first().is_some_and(|&w| waiting_cover_fits(w));
+    let mut snaps: Vec<Option<Arc<snapshot::Snap>>> = tops.iter().enumerate().map(|(slot, &w)| {
+        if slot == 0 && waiting { return None; }
+        let (_, dock) = crate::dock::restore_spot(w)?;
+        snapshot::minimize_frame(w).filter(|s| has_content(s))
+            .or_else(|| snapshot::screen_frame(w, dock))
+            .or_else(|| if playing { kept_picture(w) } else { None })
+            .filter(|s| has_content(s))
+    }).collect();
+    // Something lies over the rest: ask the windows themselves, which takes longer.
+    let ask: Vec<HWND> = (0..tops.len()).filter(|&i| snaps[i].is_none() && !(i == 0 && waiting)).map(|i| tops[i]).collect();
+    if !ask.is_empty() {
+        let taken = crate::capture_windows_now(&ask);
+        log(&format!("show desktop: {} of {} covered windows gave a picture, {:?} so far", taken.len(), ask.len(), t0.elapsed()));
+        for (i, &w) in tops.iter().enumerate().filter(|(_, w)| ask.contains(w)) {
+            snaps[i] = taken.iter().find(|(t, _)| *t == w).map(|(_, s)| s.clone())
+                // Too slow. For a window behind another, an older picture will do.
+                .or_else(|| if i > 0 { kept_picture(w).or_else(|| snapshot::get(w)) } else { None })
+                .filter(|s| has_content(s));
+            if snaps[i].is_none() { log(&format!("show desktop: no picture of a {} window", crate::apps::class_name(w))); }
+        }
+    }
+    // The one in front first: the others' covers go under it (see `Lamp::show_at`), and would hide
+    // its window before it's covered.
+    let ready: Vec<_> = snaps.into_iter().enumerate().filter_map(|(slot, snap)| {
+        if snap.is_none() && !(slot == 0 && waiting) { return None; }
+        let w = tops[slot];
+        Some((slot, w, place_now(w)?, crate::dock::restore_spot(w)?.0, snap))
+    }).collect();
+    let mut pictures = Vec::new();
+    let mut first = None;
+    let mut covered = 0;
+    for (slot, w, place, icon, snap) in ready {
+        let up = in_slot(slot, || put_up(engine, w, place, icon, snap));
+        if let Some((lamp, snap)) = up {
+            first.get_or_insert((slot, lamp));
+            pictures.push((w.0 as isize, snap));
+            covered += 1;
+        }
+    }
+    log(&format!("show desktop: {covered} of {} covers put up in {:?}", tops.len(), t0.elapsed()));
+    PICTURES.with(|p| p.replace(pictures));
+    PUT_AWAY.with(|p| p.replace(tops.iter().map(|w| w.0 as isize).collect()));
+    GOING.with(|g| g.set(Some(Instant::now())));
+    let Some((slot, lamp)) = first else {
+        let_windows_animate();
+        ask_taskbar();
+        return;
+    };
+    unsafe { SetTimer(lamp, TIMER_COVERS_UP, COVERS_UP_MS, None); }
+    // The effects share one compositor: this waits for every cover.
+    let raw = lamp.0 as isize;
+    in_slot(slot, || LAMP.with(|l| {
+        let Ok(l) = l.try_borrow() else { return };
+        let Some(lamp) = l.as_ref() else { return };
+        let _ = lamp.gfx.compositor.RequestCommitAsync().and_then(|op| {
+            op.SetCompleted(&windows::Foundation::AsyncActionCompletedHandler::new(move |_, _| {
+                unsafe { let _ = PostMessageW(HWND(raw as *mut _), WM_APP_LAMP_COVERS_UP, WPARAM(0), LPARAM(0)); }
+                Ok(())
+            }))
+        });
+    }));
+}
+
+/// Can any of `area` be seen past the windows `above` it?
+fn shows(area: RECT, above: &[RECT]) -> bool {
+    if area.left >= area.right || area.top >= area.bottom { return false; }
+    let Some((o, rest)) = above.split_first() else { return true };
+    if o.left >= area.right || o.right <= area.left || o.top >= area.bottom || o.bottom <= area.top { return shows(area, rest); }
+    // What sticks out on each side of it.
+    let (top, bottom) = (area.top.max(o.top), area.bottom.min(o.bottom));
+    [RECT { bottom: o.top, ..area }, RECT { top: o.bottom, ..area },
+        RECT { top, bottom, right: o.left, ..area }, RECT { top, bottom, left: o.right, ..area }]
+        .into_iter().any(|part| shows(part, rest))
+}
+
+#[test]
+fn a_window_shows_unless_the_ones_above_hide_all_of_it() {
+    let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+    let area = rect(100, 100, 500, 400);
+    assert!(shows(area, &[]));
+    assert!(shows(area, &[rect(600, 100, 900, 400)]));
+    assert!(!shows(area, &[rect(0, 0, 1920, 1080)]));
+    assert!(!shows(area, &[area]));
+    assert!(shows(area, &[rect(101, 100, 500, 400)]));
+    // Two that hide it together, and the same two with a gap between them.
+    assert!(!shows(area, &[rect(0, 0, 300, 500), rect(300, 0, 600, 500)]));
+    assert!(shows(area, &[rect(0, 0, 300, 500), rect(301, 0, 600, 500)]));
+    assert!(shows(area, &[rect(200, 200, 300, 300), rect(0, 0, 600, 390)]));
+}
+
+fn kept_picture(target: HWND) -> Option<Arc<snapshot::Snap>> {
+    PICTURES.with_borrow(|p| p.iter().find(|(w, _)| *w == target.0 as isize).map(|(_, s)| s.clone()))
+}
+
+/// Covers `target`, which is about to be put away, with its picture (`None`: with the cover that
+/// is waiting over it). The strips follow once it has gone.
+fn put_up(engine: &Rc<Engine>, target: HWND, place: RECT, icon: RECT, snap: Option<Arc<snapshot::Snap>>) -> Option<(HWND, Arc<snapshot::Snap>)> {
+    if snap.is_none() && !waiting_cover_shown(target) { return None; }
+    let (earlier, up) = LAMP.with(|l| {
+        let Ok(mut l) = l.try_borrow_mut() else { return (None, None) };
+        if l.is_none() {
+            *l = Lamp::new(engine);
+        }
+        let Some(lamp) = l.as_mut() else { return (None, None) };
+        let Some(snap) = snap else {
+            let up = lamp.standby.take().map(|s| {
+                crate::premin::publish_cover(None);
+                lamp.last = Some((target.0 as isize, true, Instant::now()));
+                lamp.queued = Some((s.snap.clone(), s.win, s.icon, s.picture));
+                (lamp.hwnd, s.snap)
+            });
+            return (None, up);
+        };
+        lamp.clear_standby();
+        let earlier = lamp.pending.take().or(lamp.early.take());
+        lamp.drop_backdrop();
+        let win = visible_part(&snap, place);
+        let up = match lamp.cover(&snap, win, icon) {
+            Ok(picture) => {
+                lamp.last = Some((target.0 as isize, true, Instant::now()));
+                lamp.queued = Some((snap.clone(), win, icon, picture));
+                Some((lamp.hwnd, snap))
+            }
+            Err(e) => {
+                log(&format!("show desktop: cover failed: {e:?}"));
+                None
+            }
+        };
+        (earlier, up)
+    });
+    if let Some(w) = earlier { restore_now(w); }
+    up
+}
+
+/// Posted to an effect window: the graphics have taken the covers for Win+D.
+pub const WM_APP_LAMP_COVERS_UP: u32 = WM_APP + 44;
+
+pub fn on_covers_up(lamp: HWND) {
+    // A screen refresh more for them to be on the screen.
+    unsafe { SetTimer(lamp, TIMER_COVERS_UP, 17, None); }
+}
+
+/// The covers are on the screen: the windows can go.
+fn covers_are_up() {
+    GOING.with(|g| g.set(Some(Instant::now())));
+    quiet_windows_animation();
+    ask_taskbar();
+    for slot in 0..SLOTS {
+        in_slot(slot, || LAMP.with(|l| {
+            if let Some(lamp) = l.try_borrow().ok().as_ref().and_then(|l| l.as_ref()).filter(|lamp| lamp.queued.is_some()) {
+                unsafe { SetTimer(lamp.hwnd, TIMER_GONE, 10, None); }
+            }
+        }));
+    }
+    // One picture per window is a lot to hold on to.
+    in_slot(0, || LAMP.with(|l| {
+        if let Some(lamp) = l.try_borrow().ok().as_ref().and_then(|l| l.as_ref()) {
+            unsafe { SetTimer(lamp.hwnd, TIMER_FORGET, KEEP_PICTURES_MS, None); }
+        }
+    }));
+}
+
+/// Plays the effect under whose cover a window was put away, once it's gone.
+fn play_when_gone(lamp: HWND) {
+    let target = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().filter(|lamp| lamp.queued.is_some()).and_then(|lamp| lamp.last)));
+    let Some((target, ..)) = target else { return };
+    let gone = |w: isize| crate::apps::put_away(HWND(w as *mut _));
+    let since = GOING.with(|g| g.get()).map_or(u128::MAX, |t| t.elapsed().as_millis());
+    // They go one after another: all set off together, unless one takes its time.
+    if gone(target) && (since > TOGETHER_MS || PUT_AWAY.with_borrow(|all| all.iter().all(|&w| gone(w)))) {
+        on_build();
+    } else if since < DESKTOP_MS {
+        unsafe { SetTimer(lamp, TIMER_GONE, 10, None); }
+    } else {
+        log("show desktop: window didn't go, cover put away");
+        LAMP.with(|l| {
+            if let Some(lamp) = l.try_borrow_mut().ok().as_mut().and_then(|l| l.as_mut()) { lamp.queued = None; }
+        });
+        unsafe { SetTimer(lamp, TIMER_HIDE, 10, None); }
+    }
+}
+
+/// Win+D with the desktop showing: the windows it put away pour out of their icons as Windows
+/// brings them all back under the effects' covers.
+fn bring_back_desktop(engine: &Rc<Engine>) {
+    // Pressed again before Windows got to it.
+    if ASKED.with_borrow(|a| a.as_ref().is_some_and(|(w, _)| w.iter().any(|&w| still_coming(HWND(w as *mut _))))) { return; }
+    let tops: Vec<HWND> = PUT_AWAY.with(|p| p.take()).into_iter().map(|w| HWND(w as *mut _))
+        .filter(|&w| unsafe { IsIconic(w) }.as_bool()).take(SLOTS).collect();
+    let all: Vec<isize> = tops.iter().map(|w| w.0 as isize).collect();
+    quiet_windows_animation();
+    WAITING.with(|w| w.replace(all.clone()));
+    ASKED.with(|a| a.replace(Some((all, Instant::now()))));
+    // What's behind the windows, a picture for each display, before any effect shows. Not while
+    // one still does: it would be in the picture.
+    let playing = (0..SLOTS).any(|slot| in_slot(slot, || LAMP.with(|l| l.try_borrow().is_ok_and(|l| l.as_ref().is_some_and(|lamp| lamp.busy())))));
+    let display = |w: HWND| unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) };
+    let mut behind: Vec<(HMONITOR, Option<(snapshot::Snap, RECT)>)> = Vec::new();
+    if !playing && (tops.len() > 1 || tops.iter().any(|&w| others_coming_back(w))) {
+        for &w in &tops {
+            if behind.iter().any(|(d, _)| *d == display(w)) { continue; }
+            let Some((_, dock)) = crate::dock::restore_spot(w) else { continue };
+            // The whole display, and what its windows cover of the next one.
+            let area = tops.iter().filter(|&&t| display(t) == display(w)).filter_map(|&t| restored_rect(t))
+                .fold(whole_display(w), |a, win| union(a, cover_area(win)));
+            if let Some(snap) = snapshot::screen(area, dock) { behind.push((display(w), Some((snap, area)))); }
+        }
+    }
+    let mut plain = tops.len();
+    // From the back to the front, so that each effect goes over the ones behind it.
+    for (slot, &w) in tops.iter().enumerate().rev() {
+        let mut shared = behind.iter_mut().find(|(d, _)| *d == display(w)).map(|(_, b)| b);
+        let share = match shared.as_mut() {
+            None => Share::Own,
+            Some(b) => b.take().map_or(Share::Under, |(snap, area)| Share::Display(snap, area)),
+        };
+        let spot = crate::dock::restore_spot(w);
+        if spot.is_some_and(|(icon, dock)| in_slot(slot, || restore_as(engine, w, icon, dock, share))) {
+            plain -= 1;
+        } else {
+            WAITING.with_borrow_mut(|v| v.retain(|&v| v != w.0 as isize));
+        }
+    }
+    if plain == tops.len() {
+        // No icons or no way to cover them: Windows brings them back its own way.
+        let_windows_animate();
+        toggle_desktop();
+    } else if WAITING.with_borrow(|w| w.is_empty()) {
+        toggle_desktop();
+    }
+}
+
+/// Is `target` to come back with the others, and hasn't yet?
+fn still_coming(target: HWND) -> bool {
+    ASKED.with_borrow(|a| a.as_ref().is_some_and(|(w, at)| w.contains(&(target.0 as isize)) && at.elapsed().as_millis() < DESKTOP_MS))
+        && unsafe { IsIconic(target) }.as_bool()
+}
+
+/// What IShellDispatch4::ToggleDesktop sends. That goes to the first window of the taskbar's
+/// name, which is the dock's own while it has a tray (see `tray`).
+fn ask_taskbar() -> bool {
+    crate::tray::windows_taskbar()
+        .is_some_and(|bar| unsafe { PostMessageW(bar, WM_COMMAND, WPARAM(TOGGLE_DESKTOP), LPARAM(0)) }.is_ok())
+}
+
+/// Asks Windows to bring the windows back. Should that leave them minimized (Windows had nothing
+/// to bring back), the ones in `ASKED` come back by themselves.
+fn toggle_desktop() {
+    let asked = ask_taskbar();
+    let windows = ASKED.with_borrow_mut(|a| a.as_mut().map(|(w, at)| {
+        *at = Instant::now();
+        w.clone()
+    })).unwrap_or_default();
+    let Some(&front) = windows.first() else { return };
+    std::thread::spawn(move || unsafe {
+        let target = HWND(front as *mut _);
+        let t0 = Instant::now();
+        while asked && t0.elapsed().as_millis() < BACK_MS {
+            if !IsIconic(target).as_bool() {
+                log(&format!("show desktop: window back after {:?}", t0.elapsed()));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        log(&format!("show desktop: window not brought back (asked: {asked}), restoring {} alone", windows.len()));
+        quiet_windows_animation();
+        for &w in windows.iter().rev() {
+            let _ = ShowWindowAsync(HWND(w as *mut _), SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(target);
+    });
+}
+
+/// Would other windows come back on `target`'s display along with it?
+fn others_coming_back(target: HWND) -> bool {
+    unsafe extern "system" fn look(hwnd: HWND, found: LPARAM) -> BOOL {
+        let found = unsafe { &mut *(found.0 as *mut (HWND, bool)) };
+        unsafe {
+            if hwnd != found.0 && IsIconic(hwnd).as_bool() && crate::apps::is_app_window(hwnd, std::process::id())
+                && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(found.0, MONITOR_DEFAULTTONEAREST) {
+                found.1 = true;
+            }
+        }
+        BOOL::from(!found.1)
+    }
+    let mut found = (target, false);
+    unsafe { let _ = EnumWindows(Some(look), LPARAM(&mut found as *mut _ as isize)); }
+    found.1
+}
+
+/// What hides the windows while the effect of one coming back plays.
+enum Share {
+    /// A backdrop of its own, for its spot.
+    Own,
+    /// A backdrop of its own that hides the whole display, for the others too: what was there,
+    /// and where.
+    Display(snapshot::Snap, RECT),
+    /// Another one's backdrop.
+    Under,
+}
+
+fn union(a: RECT, b: RECT) -> RECT {
+    RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
+}
+
+/// The whole display `target` is on.
+fn whole_display(target: HWND) -> RECT {
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let _ = unsafe { GetMonitorInfoW(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST), &mut mi) };
+    mi.rcMonitor
+}
+
 /// Animate from the target display's icon. Return false for a plain restore.
 pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> bool {
+    restore_as(engine, target, icon, dock, Share::Own)
+}
+
+fn restore_as(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, share: Share) -> bool {
     if !ENABLED.load(Ordering::Relaxed) || !unsafe { IsIconic(target) }.as_bool() {
         return false;
     }
@@ -620,32 +1171,42 @@ pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> boo
     }
     let t0 = Instant::now();
     let Some(win) = restored_rect(target) else { return false };
-    let snap = snapshot::animation_frame(target).filter(|snap| {
+    let snap = snapshot::animation_frame(target).or_else(|| kept_picture(target)).filter(|snap| {
         let visible = visible_part(snap, win);
         visible.right - visible.left <= snap.w as i32 + 2 && visible.bottom - visible.top <= snap.h as i32 + 2
             && has_content(snap)
     });
-    // What's behind the window's spot (and its shadow), before anything changes there.
-    let area = cover_area(win);
-    // Not while an effect is still on the screen (the window still pouring into its icon, when
-    // it's clicked again quickly): the picture would be of the effect, and would stay up as a
-    // second, frozen window while this one pours out.
-    let playing = LAMP.with(|l| l.try_borrow().ok().is_some_and(|l| l.as_ref().is_some_and(|lamp| lamp.busy())));
-    let behind = if playing { None } else { snapshot::screen(area, dock) };
+    let wide = !matches!(share, Share::Own);
+    let cover = match share {
+        Share::Under => Some(None),
+        Share::Display(behind, area) => Some(Some((behind, area))),
+        // What's behind the window's spot (and its shadow), before anything changes there.
+        // Not while an effect is still on the screen (the window still pouring into its icon, when
+        // it's clicked again quickly): the picture would be of the effect, and would stay up as a
+        // second, frozen window while this one pours out.
+        Share::Own => {
+            let area = cover_area(win);
+            let playing = LAMP.with(|l| l.try_borrow().ok().is_some_and(|l| l.as_ref().is_some_and(|lamp| lamp.busy())));
+            if playing { None } else { snapshot::screen(area, dock).map(|b| Some((b, area))) }
+        }
+    };
     let Some(snap) = snap else {
-        let Some(behind) = behind else { return false };
+        let Some(cover) = cover else { return false };
         return LAMP.with(|l| {
             let Ok(mut slot) = l.try_borrow_mut() else { return false };
+            if slot.is_none() { *slot = Lamp::new(engine); }
             let Some(lamp) = slot.as_mut() else { return false };
             lamp.clear_standby();
+            lamp.drop_backdrop();
             lamp.pending = Some(target);
             let destination = unsafe { MonitorFromRect(&win, MONITOR_DEFAULTTONEAREST) };
             lamp.awaiting_frame = Some((target, icon, destination, Instant::now()));
-            if !lamp.bring_back_early(engine, behind, area, dock) {
+            if !lamp.bring_back_early(engine, cover, dock) {
                 lamp.pending = None;
                 lamp.drop_backdrop();
                 return false;
             }
+            lamp.wide.set(wide);
             // Also release the cover if the compositor never acknowledges it.
             unsafe { SetTimer(lamp.hwnd, TIMER_RESTORE_FRAME, 350, None); }
             true
@@ -653,8 +1214,12 @@ pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> boo
     };
     let ok = start(engine, target, &snap, win, icon, false);
     let early = ok
-        && behind.is_some_and(|b| {
-            LAMP.with(|l| l.try_borrow_mut().ok().and_then(|mut l| l.as_mut().map(|lamp| lamp.bring_back_early(engine, b, area, dock))).unwrap_or(false))
+        && cover.is_some_and(|b| {
+            LAMP.with(|l| l.try_borrow_mut().ok().and_then(|mut l| l.as_mut().map(|lamp| {
+                let early = lamp.bring_back_early(engine, b, dock);
+                lamp.wide.set(early && wide);
+                early
+            })).unwrap_or(false))
         });
     log(&format!(
         "restore: effect ready in {:?}, picture {}x{} for window {}x{}, window back early: {early}",
@@ -667,19 +1232,34 @@ pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> boo
     ok
 }
 
-/// The window's spot with room for its shadow, kept on its display.
+/// The window's spot with room for its shadow, kept on the displays it touches. A window
+/// spread over two displays needs both halves covered, or the half on the other display shows
+/// up before the effect plays.
 fn cover_area(win: RECT) -> RECT {
-    let m = shadow_reach(win);
+    let screens: Vec<RECT> = crate::dock::list_displays().iter().map(|d| d.rect).collect();
+    clip_to_screens(win, shadow_reach(win), &screens)
+}
+
+fn clip_to_screens(win: RECT, m: i32, screens: &[RECT]) -> RECT {
     let r = RECT { left: win.left - m, top: win.top - m, right: win.right + m, bottom: win.bottom + m };
-    unsafe {
-        let mon = MonitorFromRect(&win, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
-            return r;
-        }
-        let d = mi.rcMonitor;
-        RECT { left: r.left.max(d.left), top: r.top.max(d.top), right: r.right.min(d.right), bottom: r.bottom.min(d.bottom) }
-    }
+    let touched = screens.iter().filter(|d| d.left < win.right && d.right > win.left && d.top < win.bottom && d.bottom > win.top);
+    let Some(d) = touched.copied().reduce(|a, b| RECT {
+        left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom),
+    }) else { return r };
+    RECT { left: r.left.max(d.left), top: r.top.max(d.top), right: r.right.min(d.right), bottom: r.bottom.min(d.bottom) }
+}
+
+#[test]
+fn restore_cover_spans_every_display_the_window_touches() {
+    let left = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+    let right = RECT { left: 1920, top: 0, right: 3000, bottom: 1920 };
+    let screens = [left, right];
+    let alone = RECT { left: 100, top: 100, right: 900, bottom: 700 };
+    assert_eq!(clip_to_screens(alone, 20, &screens), RECT { left: 80, top: 80, right: 920, bottom: 720 });
+    let edge = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+    assert_eq!(clip_to_screens(edge, 20, &screens), RECT { left: 0, top: 0, right: 820, bottom: 620 });
+    let split = RECT { left: 1500, top: 100, right: 2500, bottom: 900 };
+    assert_eq!(clip_to_screens(split, 20, &screens), RECT { left: 1480, top: 80, right: 2520, bottom: 920 });
 }
 
 /// A restore's window is hidden under the backdrop: a picture of the screen taken now would be
@@ -787,6 +1367,10 @@ pub fn stand_by(engine: &Rc<Engine>, target: HWND, pressed: Option<Arc<snapshot:
             return;
         }
         let win = visible_part(&snap, place);
+        // The waiting cover shows a later picture (copied at the press): keep that one.
+        if lamp.standby.as_ref().is_some_and(|s| s.target == target.0 as isize && s.place == place && s.icon == icon && s.snap.taken > snap.taken) {
+            return;
+        }
         // The same window in the same place: only the picture is new. Paint it over the old one
         // in place: a cover that's rebuilt is blank for a moment (until the graphics card has
         // drawn it), and a minimize just then would show what's behind for a frame.
@@ -859,7 +1443,7 @@ pub fn before_minimize(engine: &Rc<Engine>, hwnd: HWND) -> Option<bool> {
         return Some(true);
     }
     // A foreground capture runs every two seconds. Use a recent frame without waiting.
-    let snap = snapshot::animation_frame(hwnd).filter(|s| has_content(s));
+    let snap = snapshot::minimize_frame(hwnd).filter(|s| has_content(s));
     let (Some(place), Some(icon), Some(snap)) = (place_now(hwnd), crate::dock::icon_spot(hwnd), snap) else { return Some(false) };
     if unsafe { IsIconic(hwnd) }.as_bool() || !start(engine, hwnd, &snap, place, icon, true) {
         return Some(false);
@@ -875,14 +1459,19 @@ pub fn before_minimize(engine: &Rc<Engine>, hwnd: HWND) -> Option<bool> {
     None
 }
 
+/// Is there a cover waiting for `hwnd` that fits?
+fn waiting_cover_fits(hwnd: HWND) -> bool {
+    LAMP.with(|l| l.try_borrow().is_ok_and(|l| l.as_ref().and_then(|lamp| lamp.standby.as_ref()).is_some_and(|s| s.target == hwnd.0 as isize
+        && crate::premin::current(hwnd, s.snap.taken) && s.snap.taken.elapsed().as_millis() < 3000
+        && place_now(hwnd) == Some(s.place) && crate::dock::icon_spot(hwnd) == Some(s.icon))))
+}
+
 /// Shows the cover waiting for `hwnd`, if there's one that fits.
 fn waiting_cover_shown(hwnd: HWND) -> bool {
+    let fits = waiting_cover_fits(hwnd);
     LAMP.with(|l| {
         let Ok(mut l) = l.try_borrow_mut() else { return false };
         let Some(lamp) = l.as_mut() else { return false };
-        let fits = lamp.standby.as_ref().is_some_and(|s| s.target == hwnd.0 as isize
-            && crate::premin::current(hwnd, s.snap.taken) && s.snap.taken.elapsed().as_millis() < 3000
-            && place_now(hwnd) == Some(s.place) && crate::dock::icon_spot(hwnd) == Some(s.icon));
         if fits {
             // A newer picture of it (the dock takes one just before): paint it in first.
             let newer = snapshot::animation_frame(hwnd).filter(|n| lamp.standby.as_ref().is_some_and(|s| n.taken > s.snap.taken && n.w == s.snap.w && n.h == s.snap.h && n.inset == s.snap.inset));
@@ -896,10 +1485,12 @@ fn waiting_cover_shown(hwnd: HWND) -> bool {
                 }
             }
             unsafe {
-                let _ = SetLayeredWindowAttributes(lamp.hwnd, COLORREF(0), 255, LWA_ALPHA);
                 let _ = SetWindowPos(lamp.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
             under_docks(lamp.hwnd);
+            unsafe {
+                let _ = SetLayeredWindowAttributes(lamp.hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
         }
         fits
     })
@@ -990,6 +1581,16 @@ fn start(engine: &Rc<Engine>, target: HWND, snap: &Arc<snapshot::Snap>, win: REC
 /// Restores a window straight into place, without Windows' own zoom animation (the effect
 /// has just shown it coming out of the icon).
 fn restore_now(hwnd: HWND) {
+    let raw = hwnd.0 as isize;
+    if WAITING.with_borrow(|w| w.contains(&raw)) {
+        WAITING.with_borrow_mut(|w| w.retain(|&w| w != raw));
+        // The others' covers aren't all up yet: the last one asks for them all.
+        if WAITING.with_borrow(|w| w.is_empty()) {
+            quiet_windows_animation();
+            toggle_desktop();
+        }
+        return;
+    }
     unsafe {
         let mut ai = ANIMATIONINFO { cbSize: std::mem::size_of::<ANIMATIONINFO>() as u32, iMinAnimate: 0 };
         let got = SystemParametersInfoW(SPI_GETANIMATION, ai.cbSize, Some(&mut ai as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok();
@@ -1042,6 +1643,17 @@ fn held_marker() -> std::path::PathBuf {
     std::env::temp_dir().join("HarborDock").join("windows-animation-held")
 }
 
+/// Win+D is about to bring the windows back, or minimize one the effect has no picture of:
+/// that's for Windows' own animation, which may still be off for the minimize before. Any thread.
+pub fn let_windows_animate() {
+    if !HELD.load(Ordering::Relaxed) || !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    QUIET.fetch_add(1, Ordering::AcqRel);
+    set_windows_animation(true);
+    log("windows animation: left on for this one");
+}
+
 /// Makes the effect window ahead of time, so it's ready the first time a window minimizes.
 pub fn prepare(engine: &Rc<Engine>) {
     LAMP.with(|l| {
@@ -1085,6 +1697,12 @@ pub fn on_timer(hwnd: HWND, id: usize) {
     unsafe {
         let _ = KillTimer(hwnd, id);
     }
+    if id == TIMER_COVERS_UP { return covers_are_up(); }
+    if id == TIMER_GONE { return play_when_gone(hwnd); }
+    if id == TIMER_FORGET {
+        PICTURES.with(|p| p.take());
+        return;
+    }
     if id == TIMER_UNSHOW {
         LAMP.with(|l| {
             if let Some(lamp) = l.try_borrow().ok().as_ref().and_then(|l| l.as_ref()) {
@@ -1109,6 +1727,10 @@ pub fn on_timer(hwnd: HWND, id: usize) {
     }
     if id == TIMER_RESTORE_FRAME {
         bring_back_now();
+        if !pictures_in() {
+            unsafe { SetTimer(hwnd, TIMER_RESTORE_FRAME, 10, None); }
+            return;
+        }
         LAMP.with(|l| {
             let Ok(mut slot) = l.try_borrow_mut() else { return };
             let Some(lamp) = slot.as_mut() else { return };
@@ -1126,12 +1748,22 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 lamp.maxed_look = None;
                 lamp.last = Some((target.0 as isize, false, Instant::now()));
                 log("restore: animated new window capture");
-            } else if since.elapsed().as_millis() < 180 && !unsafe { IsIconic(target) }.as_bool() {
+            } else if still_coming(target) {
+                // Windows is bringing it back with the others: its time starts when it's there.
+                lamp.awaiting_frame = Some((target, icon, destination, Instant::now()));
+                unsafe { SetTimer(hwnd, TIMER_RESTORE_FRAME, 15, None); }
+            } else if since.elapsed().as_millis() < if lamp.wide.get() { TOGETHER_MS * 3 } else { 180 } && !unsafe { IsIconic(target) }.as_bool() {
                 crate::request_window_snapshot(target);
                 unsafe { SetTimer(hwnd, TIMER_RESTORE_FRAME, 15, None); }
             } else {
-                lamp.drop_backdrop();
                 log("restore: fresh capture unavailable");
+                if lamp.wide.get() {
+                    // The others' effects still need the backdrop.
+                    lamp.awaiting_frame = None;
+                    unsafe { SetTimer(hwnd, TIMER_DONE, 10, None); }
+                } else {
+                    lamp.drop_backdrop();
+                }
             }
         });
         return;
@@ -1170,8 +1802,15 @@ pub fn on_timer(hwnd: HWND, id: usize) {
         // effect's last frame (a picture of it as it is now). The backdrop and the effect's
         // shadow go at once (the window has its own), and the last frame fades over the window.
         // (Fading the backdrop too would let what's behind show through halfway.)
-        if covering() {
+        let wide = LAMP.with(|l| l.try_borrow().is_ok_and(|l| l.as_ref().is_some_and(|lamp| lamp.wide.get())));
+        if wide || covering() {
             bring_back_now();
+            // Not back yet: the last frame stays until it is.
+            let target = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().and_then(|lamp| lamp.live.as_ref().map(|v| v.0))));
+            if target.is_some_and(still_coming) {
+                unsafe { SetTimer(hwnd, TIMER_DONE, 15, None); }
+                return;
+            }
             // A window coming back maximized may still be drawing itself at its un-maximized
             // size (browsers do, for a moment): the last frame (how it looked when it went)
             // stays over it until it has drawn itself as it should, for a while at most.
@@ -1195,9 +1834,20 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 }
                 return;
             }
+            if wide && !all_out() {
+                unsafe { SetTimer(hwnd, TIMER_DONE, 15, None); }
+                return;
+            }
+            let behind = wide && behind_another();
+            let mut reveal = 0;
             LAMP.with(|l| {
                 let Ok(l) = l.try_borrow() else { return };
                 let Some(lamp) = l.as_ref() else { return };
+                // Other windows came back under the cover too: it fades to show them, with the
+                // last frame still over this window, before that goes.
+                // (The effects end a few milliseconds apart.)
+                if lamp.wide.get() { reveal = REVEAL_MS; }
+                let hold = if reveal > 0 && !behind { reveal + 30 } else { reveal };
                 lamp.show_sharp();
                 if let Some(s) = lamp.shade.borrow().as_ref() {
                     let _ = s.StopAnimation(&HSTRING::from("Opacity"));
@@ -1208,18 +1858,29 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 // frame the effect's leaves; hiding the window itself would land a frame apart.
                 if let Some((_, g)) = &lamp.backdrop {
                     let _ = g.root.StopAnimation(&HSTRING::from("Opacity"));
-                    let _ = g.root.SetOpacity(0.0);
+                    let shown = reveal > 0 && g.compositor.CreateScalarKeyFrameAnimation().and_then(|fade| {
+                        fade.InsertKeyFrame(0.0, 1.0)?;
+                        fade.InsertKeyFrame(1.0, 0.0)?;
+                        fade.SetDuration(ms(reveal))?;
+                        g.root.StartAnimation(&HSTRING::from("Opacity"), &fade)
+                    }).is_ok();
+                    if !shown { let _ = g.root.SetOpacity(0.0); }
                 }
                 if let Ok(fade) = lamp.gfx.compositor.CreateScalarKeyFrameAnimation() {
+                    let out = if lamp.upscaled() { handoff_ms().min(40) } else { handoff_ms() };
                     let _ = fade.InsertKeyFrame(0.0, 1.0);
+                    // Fading, a window behind another would show through that one's fading last
+                    // frame, over the real one: it goes at once, before the ones in front.
+                    let out = if behind { 1 } else { out };
+                    if hold > 0 { let _ = fade.InsertKeyFrame(hold as f32 / (hold + out) as f32, 1.0); }
                     let _ = fade.InsertKeyFrame(1.0, 0.0);
-                    let _ = fade.SetDuration(ms(if lamp.upscaled() { handoff_ms().min(40) } else { handoff_ms() }));
+                    let _ = fade.SetDuration(ms(hold + out));
                     let _ = lamp.gfx.root.StartAnimation(&HSTRING::from("Opacity"), &fade);
                 }
             });
             unsafe {
                 let _ = KillTimer(hwnd, TIMER_FRESH);
-                SetTimer(hwnd, TIMER_HIDE, handoff_ms() + 40, None);
+                SetTimer(hwnd, TIMER_HIDE, reveal + handoff_ms() + if wide { 70 } else { 40 }, None);
             }
             return;
         }
@@ -1282,6 +1943,47 @@ pub fn on_timer(hwnd: HWND, id: usize) {
     crate::snap_soon();
 }
 
+/// Windows that Win+D brings back set off together, once there's a new picture of each. True also
+/// when that takes too long, and for a window that comes back alone.
+fn pictures_in() -> bool {
+    let waiting = |lamp: &Lamp| lamp.awaiting_frame.as_ref().filter(|_| lamp.wide.get()).map(|&(w, _, _, since)| (w, since));
+    let Some((mine, since)) = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().and_then(waiting))) else { return true };
+    let all: Vec<_> = (0..SLOTS).filter_map(|slot| in_slot(slot, || LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().and_then(waiting))))).collect();
+    if still_coming(mine) || since.elapsed().as_millis() >= TOGETHER_MS { return true; }
+    let mut complete = true;
+    for (w, since) in all {
+        if still_coming(w) {
+            complete = false;
+        } else if snapshot::animation_frame(w).is_none_or(|s| s.taken < since || !has_content(&s)) {
+            crate::request_window_snapshot(w);
+            complete = false;
+        }
+    }
+    complete
+}
+
+/// Does this window lie behind another that comes back with it?
+fn behind_another() -> bool {
+    let place = |lamp: &Lamp| lamp.live.as_ref().filter(|_| lamp.wide.get()).map(|l| l.4);
+    let look = |slot| in_slot(slot, || LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().and_then(place))));
+    let mine = SLOT.with(|s| s.get());
+    look(mine).is_some_and(|a| (0..mine).filter_map(look)
+        .any(|b| a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top))
+}
+
+/// This window's last frame is up. Are the last frames of all windows that Win+D brings back?
+/// They leave together: the backdrop hides every window until it goes.
+fn all_out() -> bool {
+    let first = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().map(|lamp| {
+        let at = lamp.out.get();
+        lamp.out.set(at.or(Some(Instant::now())));
+        at.unwrap_or_else(Instant::now)
+    })));
+    first.is_none_or(|at| at.elapsed().as_millis() >= ALL_OUT_MS)
+        || (0..SLOTS).all(|slot| in_slot(slot, || LAMP.with(|l| l.try_borrow().ok()
+            .is_none_or(|l| l.as_ref().is_none_or(|lamp| !lamp.wide.get() || lamp.out.get().is_some())))))
+}
+
 impl Lamp {
     fn new(engine: &Rc<Engine>) -> Option<Lamp> {
         let (hwnd, gfx) = Self::make_window(engine)?;
@@ -1303,6 +2005,8 @@ impl Lamp {
             maxed_look: None,
             settled: Cell::new(false),
             settle_wait: Cell::new(None),
+            wide: Cell::new(false),
+            out: Cell::new(None),
         })
     }
 
@@ -1334,14 +2038,14 @@ impl Lamp {
             // Layered and see-through to the mouse: it can wait over a window, invisible (see
             // `stand_by`), and be made visible in an instant.
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-            LAMP_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+            if first_slot() { LAMP_HWND.store(hwnd.0 as isize, Ordering::Relaxed); }
             Some((hwnd, gfx))
         }
     }
 
     /// Playing something (not just a cover waiting, invisible).
     fn busy(&self) -> bool {
-        (unsafe { IsWindowVisible(self.hwnd) }.as_bool() && self.standby.is_none()) || self.queued.is_some() || self.pending.is_some() || self.early.is_some() || self.live.is_some() || self.awaiting_frame.is_some()
+        (unsafe { IsWindowVisible(self.hwnd) }.as_bool() && self.standby.is_none()) || self.queued.is_some() || self.pending.is_some() || self.early.is_some() || self.live.is_some() || self.awaiting_frame.is_some() || self.wide.get()
     }
 
     /// Puts a waiting cover away, and makes the effect window visible again for what comes next.
@@ -1351,7 +2055,7 @@ impl Lamp {
     /// there for a screen refresh, until its new content arrives: a copy of the window that was
     /// in front, out of place, as another window starts coming back.
     fn clear_standby(&mut self) {
-        crate::premin::publish_cover(None);
+        if first_slot() { crate::premin::publish_cover(None); }
         if self.standby.take().is_some() {
             *self.shade.borrow_mut() = None;
             match Self::make_window(&self.gfx.engine()) {
@@ -1452,6 +2156,8 @@ impl Lamp {
     fn drop_backdrop(&mut self) {
         self.awaiting_frame = None;
         self.live = None;
+        self.wide.set(false);
+        self.out.set(None);
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_RESTORE_FRAME);
             let _ = KillTimer(self.hwnd, TIMER_EARLY);
@@ -1471,15 +2177,42 @@ impl Lamp {
     /// that pours out is the window as it is now, and it has the keyboard from the click on.
     /// Keep the backdrop opaque under the dock. Smart Hide can slide the dock
     /// away mid-restore, exposing the real window through any transparent cutout.
-    fn bring_back_early(&mut self, engine: &Rc<Engine>, behind: snapshot::Snap, area: RECT, dock: HWND) -> bool {
+    /// (`None`: another effect's backdrop covers it, see `Share`.)
+    fn bring_back_early(&mut self, engine: &Rc<Engine>, cover: Option<(snapshot::Snap, RECT)>, dock: HWND) -> bool {
         if self.pending.is_none() {
             return false;
         }
+        if let Some((behind, area)) = cover && !self.put_backdrop(engine, behind, area, dock) {
+            return false;
+        }
+        let (lamp, t0) = (self.hwnd.0 as isize, Instant::now());
+        // The window comes back under the cover only once the cover is on the screen: once the
+        // graphics have taken it (then a screen refresh more). A fixed wait wasn't always enough:
+        // with the graphics card busy (a big browser window), the window showed by itself for a
+        // moment, then vanished under the cover as that arrived late, then poured out.
+        let waiting = self.gfx.compositor.RequestCommitAsync().and_then(|op| {
+            op.SetCompleted(&windows::Foundation::AsyncActionCompletedHandler::new(move |_, _| {
+                unsafe {
+                    let _ = PostMessageW(HWND(lamp as *mut _), WM_APP_LAMP_COMMITTED, WPARAM(t0.elapsed().as_millis() as usize), LPARAM(0));
+                }
+                Ok(())
+            }))
+        });
+        if waiting.is_err() {
+            unsafe {
+                SetTimer(self.hwnd, TIMER_EARLY, 34, None);
+            }
+        }
+        self.early = self.pending.take();
+        true
+    }
+
+    /// Hides `area` behind `behind`, a picture of it.
+    fn put_backdrop(&mut self, engine: &Rc<Engine>, behind: snapshot::Snap, area: RECT, dock: HWND) -> bool {
         let (w, h) = (behind.w as usize, behind.h as usize);
         if w as i32 != area.right - area.left || h as i32 != area.bottom - area.top {
             return false;
         }
-        let (lamp, t0) = (self.hwnd.0 as isize, Instant::now());
         let Some((bd, gfx)) = self.backdrop(engine) else { return false };
         let bd = *bd;
         let shown = (|| -> Result<()> {
@@ -1503,29 +2236,43 @@ impl Lamp {
             // Under the dock and the effect (which sits just under the dock), so the dock stays
             // live and the window pours out over the cover; over everything else.
             let _ = SetWindowPos(bd, dock, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-            if IsWindowVisible(HWND(lamp as *mut _)).as_bool() {
-                let _ = SetWindowPos(bd, HWND(lamp as *mut _), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-            }
         }
-        // The window comes back under the cover only once the cover is on the screen: once the
-        // graphics have taken it (then a screen refresh more). A fixed wait wasn't always enough:
-        // with the graphics card busy (a big browser window), the window showed by itself for a
-        // moment, then vanished under the cover as that arrived late, then poured out.
-        let waiting = gfx.compositor.RequestCommitAsync().and_then(|op| {
-            op.SetCompleted(&windows::Foundation::AsyncActionCompletedHandler::new(move |_, _| {
-                unsafe {
-                    let _ = PostMessageW(HWND(lamp as *mut _), WM_APP_LAMP_COMMITTED, WPARAM(t0.elapsed().as_millis() as usize), LPARAM(0));
-                }
-                Ok(())
-            }))
-        });
-        if waiting.is_err() {
-            unsafe {
-                SetTimer(HWND(lamp as *mut _), TIMER_EARLY, 34, None);
-            }
-        }
-        self.early = self.pending.take();
+        self.backdrops_under();
         true
+    }
+
+    /// The effect windows of the other slots, and theirs of the backdrop.
+    fn others(&self) -> Vec<(usize, HWND, Option<HWND>)> {
+        (0..SLOTS).filter_map(|slot| in_slot(slot, || LAMP.with(|l| {
+            // (This one is being worked with, so can't be looked at.)
+            let l = l.try_borrow().ok()?;
+            let lamp = l.as_ref().filter(|lamp| lamp.hwnd != self.hwnd)?;
+            Some((slot, lamp.hwnd, lamp.backdrop.as_ref().map(|b| b.0)))
+        }))).collect()
+    }
+
+    /// Shows the effect window over the windows, just under the docks and the effects of windows
+    /// in front of this one.
+    fn show_at(&self, (x, y, w, h): (i32, i32, i32, i32)) {
+        let mine = SLOT.with(|s| s.get());
+        let front = self.others().into_iter().filter(|&(slot, w, _)| slot < mine && unsafe { IsWindowVisible(w) }.as_bool()).last();
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, front.map_or(HWND_TOPMOST, |f| f.1), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        if front.is_none() { under_docks(self.hwnd); }
+    }
+
+    /// Every backdrop goes under every effect.
+    fn backdrops_under(&self) {
+        let others = self.others();
+        let mut lamps: Vec<(usize, HWND)> = others.iter().map(|&(slot, w, _)| (slot, w)).collect();
+        lamps.push((SLOT.with(|s| s.get()), self.hwnd));
+        let Some((_, last)) = lamps.into_iter().filter(|l| unsafe { IsWindowVisible(l.1) }.as_bool()).max_by_key(|l| l.0) else { return };
+        for bd in others.iter().filter_map(|o| o.2).chain(self.backdrop.as_ref().map(|b| b.0)) {
+            unsafe {
+                let _ = SetWindowPos(bd, last, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+            }
+        }
     }
 
     fn upscaled(&self) -> bool {
@@ -1651,8 +2398,9 @@ impl Lamp {
     /// window): `m` larger than the window on every side, to be shown `off` lower than the
     /// window. Drawn at half size (it's all blur) and stretched. Returns the picture, its size
     /// in pixels, `m` and `off`.
-    fn shadow_picture(&self, win: RECT, ww: f32, wh: f32, dark: bool) -> Result<Option<Shadow>> {
-        if !Self::framed(win) {
+    fn shadow_picture(&self, snap: &snapshot::Snap, win: RECT, ww: f32, wh: f32) -> Result<Option<Shadow>> {
+        let dark = snap.dark;
+        if !snap.shadow || !Self::framed(win) {
             return Ok(None);
         }
         let s = self.scale();
@@ -1856,16 +2604,13 @@ impl Lamp {
         let (x, y, w, h) = ((win.left - bx) as f32, (win.top - by) as f32, (win.right - win.left) as f32, (win.bottom - win.top) as f32);
         let shadow_box = self.gfx.compositor.CreateContainerVisual()?;
         kids.InsertAtTop(&shadow_box)?;
-        if let Some((spic, _, _, m, off)) = self.shadow_picture(win, w, h, snap.dark)? {
+        if let Some((spic, _, _, m, off)) = self.shadow_picture(snap, win, w, h)? {
             shadow_box.Children()?.InsertAtTop(&self.framed_picture(&spic, x - m, y - m + off, w + 2.0 * m, h + 2.0 * m)?)?;
         }
         *self.shade.borrow_mut() = Some(shadow_box);
         *self.sharp.borrow_mut() = None;
         kids.InsertAtTop(&self.framed_picture(&picture, x, y, w, h)?)?;
-        unsafe {
-            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, bx, by, bw, bh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
-        under_docks(self.hwnd);
+        self.show_at((bx, by, bw, bh));
         Ok(picture)
     }
 
@@ -1909,16 +2654,17 @@ impl Lamp {
         // it bends and shrinks into the icon with the window, and grows back out with it.
         let shadow_box = c.CreateContainerVisual()?;
         kids.InsertAtTop(&shadow_box)?;
-        if let Some((spic, sw, sh, m, off)) = self.shadow_picture(win, ww, wh, snap.dark)? {
+        if let Some((spic, sw, sh, m, off)) = self.shadow_picture(snap, win, ww, wh)? {
             let (kw, kh) = (iw / ww, ih / wh);
             let from = (wx - m, wy - m + off, ww + 2.0 * m, wh + 2.0 * m);
             let to = (ix - m * kw, iy + (off - m) * kh, (ww + 2.0 * m) * kw, (wh + 2.0 * m) * kh);
-            let n = ((from.3 / 12.0) as usize).clamp(16, 96).min(sh as usize).max(1);
+            let n = if genie() { ((from.3 / 12.0) as usize).clamp(16, 96).min(sh as usize).max(1) } else { 1 };
             self.strips(&shadow_box.Children()?, &spic, sw, sh, n, from, to, &path, &linear, 0.0)?;
         }
         *self.shade.borrow_mut() = Some(shadow_box);
         let length = if side { ww } else { wh };
-        let n = ((length / STRIP_PX) as usize).clamp(24, MAX_STRIPS);
+        // (Nothing bends in the plain shrink: it's one piece, which leaves room to move many windows.)
+        let n = if genie() { ((length / STRIP_PX) as usize).clamp(24, MAX_STRIPS) } else { 1 };
         self.strips(&kids, &picture, snap.w, snap.h, n, (wx, wy, ww, wh), (ix, iy, iw, ih), &path, &linear, 1.0)?;
         if !minimizing {
             // The strips overlap a pixel and sit at in-between positions (no seams while they
@@ -1938,19 +2684,19 @@ impl Lamp {
         } else {
             *self.sharp.borrow_mut() = None;
         }
-        unsafe {
-            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, bx, by, bw, bh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
-        under_docks(self.hwnd);
-        // The restore cover stays under the effect.
-        if let Some((bd, _)) = self.backdrop.as_ref() {
-            unsafe {
-                let _ = SetWindowPos(*bd, self.hwnd, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-            }
-        }
+        self.show_at((bx, by, bw, bh));
+        // The restore covers stay under the effects.
+        self.backdrops_under();
         // Fade the last bit as it disappears into the icon (or appears out of it).
         let fade = c.CreateScalarKeyFrameAnimation()?;
-        if minimizing {
+        if minimizing && SIDE.load(Ordering::Relaxed) {
+            // A side dock's glass covers the icon from the side: a picture still showing when it
+            // reaches the glass leaves a sliver peeking out beside the dock. Be gone by then.
+            fade.InsertKeyFrame(0.0, 1.0)?;
+            fade.InsertKeyFrame(0.7, 1.0)?;
+            fade.InsertKeyFrame(0.9, 0.0)?;
+            fade.InsertKeyFrame(1.0, 0.0)?;
+        } else if minimizing {
             fade.InsertKeyFrame(0.0, 1.0)?;
             fade.InsertKeyFrame(0.85, 1.0)?;
             fade.InsertKeyFrame(1.0, 0.0)?;

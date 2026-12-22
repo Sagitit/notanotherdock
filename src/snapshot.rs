@@ -41,6 +41,9 @@ pub struct Snap {
     /// Its outermost pixels are a copy of the ones just inside: Windows' thin border line along
     /// the window's edge isn't in the picture (see `grab`).
     pub no_border: bool,
+    /// The effect draws the window's drop shadow under it. (Not under a see-through placeholder:
+    /// the shadow is nearly black behind the window, and would show through as a dark box.)
+    pub shadow: bool,
 }
 
 /// Does the window ask Windows for a dark title bar and frame (dark mode)?
@@ -55,7 +58,14 @@ struct Cached {
     /// The capture as taken: neither shrunk to a thumbnail since nor read back from disk. Only
     /// such a picture may replace the sharp recovery image on disk.
     full: bool,
+    /// How long the window has been minimized since the picture was taken (a window that isn't
+    /// on the screen doesn't change what it showed), and since when it is now.
+    away: Duration,
+    left: Option<Instant>,
 }
+
+/// How long a window may have been on the screen since its picture, for the effect to play it.
+const ANIMATION_AGE: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 struct FrameCache {
@@ -65,7 +75,27 @@ struct FrameCache {
 impl FrameCache {
     fn animation(&self, key: isize, pid: u32) -> Option<Arc<Snap>> {
         let (frame, full) = self.get_full(key, pid)?;
-        (full && frame.taken.elapsed() < Duration::from_secs(3)).then_some(frame)
+        (full && frame.taken.elapsed() < ANIMATION_AGE).then_some(frame)
+    }
+
+    /// The picture for a minimize. Unlike `animation`, the time the window spent minimized
+    /// doesn't count: minimized and brought back a few times quickly (Win+D over and over), it's
+    /// never in front long enough for a new one.
+    fn minimizing(&self, key: isize, pid: u32) -> Option<Arc<Snap>> {
+        let c = self.frames.get(&key).filter(|c| c.pid == pid && c.full)?;
+        (c.shown_for() < ANIMATION_AGE).then(|| c.frame.clone())
+    }
+
+    fn left(&mut self, key: isize, pid: u32) {
+        if let Some(c) = self.frames.get_mut(&key).filter(|c| c.pid == pid) {
+            c.left.get_or_insert_with(Instant::now);
+        }
+    }
+
+    fn back(&mut self, key: isize, pid: u32) {
+        if let Some(c) = self.frames.get_mut(&key).filter(|c| c.pid == pid) {
+            c.away += c.left.take().map_or(Duration::ZERO, |t| t.elapsed());
+        }
     }
 
     fn get(&self, key: isize, pid: u32) -> Option<Arc<Snap>> {
@@ -110,7 +140,7 @@ impl FrameCache {
                 }
             }
         }
-        self.frames.insert(key, Cached { pid, frame: frame.clone(), full: capture });
+        self.frames.insert(key, Cached { pid, frame: frame.clone(), full: capture, away: Duration::ZERO, left: None });
         let mut bytes = self.pixel_bytes();
         if bytes > CACHE_PIXEL_BUDGET {
             let mut older: Vec<_> = self.frames.iter()
@@ -132,6 +162,11 @@ impl FrameCache {
 }
 
 impl Cached {
+    /// How long the window has been on the screen since the picture was taken.
+    fn shown_for(&self) -> Duration {
+        self.frame.taken.elapsed().saturating_sub(self.away + self.left.map_or(Duration::ZERO, |t| t.elapsed()))
+    }
+
     /// Down to a thumbnail (a small window's picture already is one, and stays full).
     fn shrink(&mut self) {
         if let Some(thumb) = resized(&self.frame, PREVIEW_EDGE) {
@@ -174,6 +209,37 @@ fn load_preview(hwnd: HWND, pid: u32) -> Option<Arc<Snap>> {
 pub fn animation_frame(hwnd: HWND) -> Option<Arc<Snap>> {
     SNAPS.with(|cache| cache.borrow().animation(hwnd.0 as isize, owner_pid(hwnd)))
         .filter(|frame| crate::premin::current(hwnd, frame.taken))
+}
+
+/// The picture to minimize `hwnd` with (see `FrameCache::minimizing`).
+pub fn minimize_frame(hwnd: HWND) -> Option<Arc<Snap>> {
+    SNAPS.with(|cache| cache.borrow().minimizing(hwnd.0 as isize, owner_pid(hwnd)))
+        .filter(|frame| crate::premin::current(hwnd, frame.taken))
+}
+
+/// Until when each window on the screen has a picture to minimize with. Read by the keyboard
+/// watcher (see `can_play`), which can't look in the cache: that's the main thread's.
+static PLAYABLE: Mutex<Vec<(isize, Instant)>> = Mutex::new(Vec::new());
+
+fn publish_playable() {
+    let now = Instant::now();
+    let list = SNAPS.with(|s| s.borrow().frames.iter()
+        .filter(|(_, c)| c.full && c.left.is_none())
+        .map(|(&h, c)| (h, now + ANIMATION_AGE.saturating_sub(c.shown_for())))
+        .collect());
+    if let Ok(mut p) = PLAYABLE.lock() { *p = list; }
+}
+
+/// Would the effect have a picture of `hwnd` if it minimized now? Any thread, never waits.
+pub fn can_play(hwnd: HWND) -> bool {
+    PLAYABLE.try_lock().is_ok_and(|p| p.iter().any(|&(h, until)| h == hwnd.0 as isize && Instant::now() < until))
+}
+
+/// `hwnd` has come back from being minimized.
+pub fn restored(hwnd: HWND) {
+    let pid = owner_pid(hwnd);
+    SNAPS.with(|s| s.borrow_mut().back(hwnd.0 as isize, pid));
+    publish_playable();
 }
 
 fn cached(hwnd: HWND, pid: u32) -> Option<Arc<Snap>> {
@@ -457,7 +523,7 @@ fn load_recovery(hwnd: HWND, expected_owner: u32, limit: u32, min_edge: u32) -> 
     }
     let (pixels, w, h) = read_frame_pixels(&mut file, w, h, limit).ok()?;
     let old = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(3600)).unwrap_or_else(std::time::Instant::now);
-    Some(Snap { pixels, w, h, taken: old, inset: guess_inset(hwnd), dark: is_dark(hwnd), no_border: true })
+    Some(Snap { pixels, w, h, taken: old, inset: guess_inset(hwnd), dark: is_dark(hwnd), no_border: true, shadow: true })
 }
 
 fn open_recovery(hwnd: HWND, expected_owner: u32) -> Option<(std::fs::File, (u32, u32))> {
@@ -501,14 +567,41 @@ pub fn minimized(hwnd: HWND) {
         // Saving a copy shouldn't turn an immediate restore into an enlarged preview.
         save(hwnd, pid, s, full);
     }
+    SNAPS.with(|s| s.borrow_mut().left(hwnd.0 as isize, pid));
+    publish_playable();
 }
 
 /// A title-bar press can race a GPU app repainting for PrintWindow. Copy the
 /// unobstructed, composited frame directly into the temporary animation only.
 /// Never put screen pixels in the preview cache or write them to disk.
 pub fn pressed_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
+    let front = || unsafe { GetForegroundWindow() } == hwnd;
+    if !front() { return None; }
+    screen_frame(hwnd, dock).filter(|_| front())
+}
+
+/// Do the displays, which never overlap, show all of `area`?
+fn on_displays(area: RECT, displays: &[RECT]) -> bool {
+    let size = |r: &RECT| i64::from((r.right - r.left).max(0)) * i64::from((r.bottom - r.top).max(0));
+    let shown: i64 = displays.iter().map(|d| size(&RECT { left: area.left.max(d.left), top: area.top.max(d.top),
+        right: area.right.min(d.right), bottom: area.bottom.min(d.bottom) })).sum();
+    shown == size(&area)
+}
+
+#[test]
+fn a_window_across_two_displays_shows_whole_only_without_a_gap() {
+    let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+    let displays = [rect(0, 0, 1920, 1080), rect(1920, 0, 3840, 900)];
+    assert!(on_displays(rect(100, 100, 900, 700), &displays));
+    assert!(on_displays(rect(1500, 100, 2500, 900), &displays));
+    assert!(!on_displays(rect(1500, 100, 2500, 901), &displays));
+    assert!(!on_displays(rect(-1, 100, 900, 700), &displays));
+}
+
+/// A copy of `hwnd` off the screen, if it shows all of it.
+pub fn screen_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
     unsafe {
-        if GetForegroundWindow() != hwnd || IsIconic(hwnd).as_bool() { return None; }
+        if IsIconic(hwnd).as_bool() { return None; }
         let mut affinity = 0;
         if GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok() && affinity != WDA_NONE.0 { return None; }
         let mut wr = RECT::default();
@@ -516,10 +609,9 @@ pub fn pressed_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
         let mut area = RECT::default();
         DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut area as *mut _ as *mut _,
             std::mem::size_of::<RECT>() as u32).ok()?;
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() { return None; }
-        if area.left < mi.rcMonitor.left || area.right > mi.rcMonitor.right
-            || area.top < mi.rcMonitor.top || area.bottom > mi.rcMonitor.bottom { return None; }
+        // All of it on the screen: it may be spread over two displays.
+        let displays: Vec<RECT> = crate::dock::list_displays().iter().map(|d| d.rect).collect();
+        if !on_displays(area, &displays) { return None; }
         // Avoid drawing floating menus or other windows into the animation.
         let mut above = hwnd;
         for depth in 0..=256 {
@@ -529,19 +621,24 @@ pub fn pressed_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
             above = next;
             if above == dock || !IsWindowVisible(above).as_bool() || IsIconic(above).as_bool() { continue; }
             let mut other = RECT::default();
-            if GetWindowRect(above, &mut other).is_err() || other.left >= area.right || other.right <= area.left
+            // What it shows: a maximized window's invisible borders reach onto the next display.
+            let shown = DwmGetWindowAttribute(above, DWMWA_EXTENDED_FRAME_BOUNDS, &mut other as *mut _ as *mut _,
+                std::mem::size_of::<RECT>() as u32).is_ok() || GetWindowRect(above, &mut other).is_ok();
+            if !shown || other.left >= area.right || other.right <= area.left
                 || other.top >= area.bottom || other.bottom <= area.top { continue; }
             let mut cloaked = 0u32;
             if DwmGetWindowAttribute(above, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4).is_ok()
                 && cloaked != 0 { continue; }
             let mut alpha = 255u8;
             if GetLayeredWindowAttributes(above, None, Some(&mut alpha), None).is_ok() && alpha == 0 { continue; }
+            crate::minanim::log(&format!("screen copy blocked by a {} window",
+                crate::apps::class_name(above)));
             return None;
         }
         let mut frame = screen(area, dock)?;
         let mut after = RECT::default();
         GetWindowRect(hwnd, &mut after).ok()?;
-        if GetForegroundWindow() != hwnd || IsIconic(hwnd).as_bool() || wr != after { return None; }
+        if IsIconic(hwnd).as_bool() || wr != after { return None; }
         frame.inset = (area.left-wr.left, area.top-wr.top, wr.right-area.right, wr.bottom-area.bottom);
         frame.dark = is_dark(hwnd);
         Some(Arc::new(frame))
@@ -585,13 +682,13 @@ struct CaptureQueue {
 }
 
 static CAPTURES: LazyLock<Mutex<CaptureQueue>> = LazyLock::new(|| Mutex::new(CaptureQueue::default()));
-const CAPTURE_LIMIT: usize = 2;
+const CAPTURE_LIMIT: usize = 4;
 /// A capture still running after this is stuck on a window that stopped responding. It keeps
 /// its window from getting a second worker, but no longer takes up one of the shared slots...
 const CAPTURE_STALL: Duration = Duration::from_secs(2);
 /// ...up to this many workers in all, stuck ones included: each holds a thread and the window's
 /// bitmap until its window answers.
-const CAPTURE_THREADS: usize = 4;
+const CAPTURE_THREADS: usize = 6;
 
 impl CaptureQueue {
     fn begin(&mut self, window: isize, purpose: Purpose) -> bool {
@@ -627,6 +724,10 @@ pub fn capture_soon(hwnd: HWND, notify: HWND, msg: u32, purpose: Purpose) {
         let hwnd = HWND(h as *mut _);
         let started = std::time::Instant::now();
         let mut snap = (owner_pid(hwnd) == pid).then(|| unsafe { grab(hwnd, None) }).flatten();
+        // Gone while it was being copied: what came back may be anything.
+        if unsafe { IsIconic(hwnd) }.as_bool() {
+            snap = None;
+        }
         if let Some(s) = &mut snap {
             s.taken = started;
         }
@@ -660,15 +761,30 @@ pub fn take_ready() -> Option<(HWND, Purpose, bool)> {
         }
         return Some((hwnd, Purpose::Preview, false));
     }
+    // One that was already running at a press may show the tab before: the preview needs another.
+    if snap.as_ref().is_some_and(|s| !crate::premin::current(hwnd, s.taken))
+        && owner_pid(hwnd) == pid && !unsafe { IsIconic(hwnd) }.as_bool() {
+        crate::request_window_snapshot(hwnd);
+    }
     Some((hwnd, purpose, keep_ready(hwnd, pid, snap, true)))
+}
+
+/// A picture that comes in after a later one doesn't replace it.
+fn newer(cached: Option<Instant>, taken: Instant) -> bool {
+    cached.is_none_or(|at| taken >= at)
 }
 
 /// `seed`: also queue it as the window's preview-size recovery image if it has none yet.
 fn keep_ready(hwnd: HWND, pid: u32, snap: Option<Snap>, seed: bool) -> bool {
-    let Some(frame) = snap.filter(|_| owner_pid(hwnd) == pid && !unsafe { IsIconic(hwnd) }.as_bool()) else { return false };
+    // (Every picture here was finished while the window was still up: see `capture_soon`.)
+    let Some(frame) = snap.filter(|_| owner_pid(hwnd) == pid) else { return false };
+    if !newer(cached(hwnd, pid).map(|c| c.taken), frame.taken) { return false; }
     let frame = Arc::new(frame);
-    if seed {
-        save(hwnd, pid, frame.clone(), false);
+    // The window minimized before its picture was handed in: `minimized` has saved an older one
+    // (of another tab, perhaps), so this one takes its place on disk too.
+    let late = unsafe { IsIconic(hwnd) }.as_bool();
+    if seed || late {
+        save(hwnd, pid, frame.clone(), late);
     }
     keep(hwnd, pid, frame);
     true
@@ -722,8 +838,45 @@ pub fn capture_before_minimize(hwnd: HWND, notify: HWND, msg: u32, wait: Duratio
     }
 }
 
+/// Pictures of several windows, a few at a time, waiting at most `wait` for them all. Main thread.
+pub fn capture_now(windows: &[HWND], notify: HWND, msg: u32, wait: Duration) -> Vec<(HWND, Arc<Snap>)> {
+    let until = Instant::now() + wait;
+    let mut left = windows.to_vec();
+    let mut taken = Vec::new();
+    loop {
+        left.retain(|&hwnd| {
+            let h = hwnd.0 as isize;
+            if crate::apps::is_dock_settings(hwnd) {
+                if keep_ready(hwnd, owner_pid(hwnd), crate::settings::snapshot(hwnd), false) {
+                    taken.extend(cached(hwnd, owner_pid(hwnd)).map(|s| (hwnd, s)));
+                }
+                return false;
+            }
+            let done = CAPTURES.lock().ok().and_then(|mut pending| {
+                let i = pending.ready.iter().position(|(k, ..)| *k == h)?;
+                pending.in_flight.remove(&h);
+                pending.ready.remove(i)
+            });
+            let Some((_, pid, snap, _)) = done else {
+                // (Does nothing while one is under way, or as many as may run at once.)
+                capture_soon(hwnd, notify, msg, Purpose::Preview);
+                return true;
+            };
+            if keep_ready(hwnd, pid, snap, false) { taken.extend(cached(hwnd, pid).map(|s| (hwnd, s))); }
+            false
+        });
+        if left.is_empty() || Instant::now() >= until { return taken; }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
 fn keep(hwnd: HWND, pid: u32, snap: Arc<Snap>) {
-    SNAPS.with(|s| s.borrow_mut().insert(hwnd.0 as isize, pid, snap, true));
+    SNAPS.with(|s| {
+        let mut s = s.borrow_mut();
+        s.insert(hwnd.0 as isize, pid, snap, true);
+        if unsafe { IsIconic(hwnd) }.as_bool() { s.left(hwnd.0 as isize, pid); }
+    });
+    publish_playable();
 }
 
 unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
@@ -829,7 +982,7 @@ unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
                 // was turned down every time, and the effect kept playing an old picture of
                 // the window (another page) instead.
                 if from_screen || lit > pixels.len() / 4 / 4 {
-                    result = Some(Snap { pixels, w: tw as u32, h: th as u32, taken: std::time::Instant::now(), inset, dark: is_dark(hwnd), no_border: !from_screen });
+                    result = Some(Snap { pixels, w: tw as u32, h: th as u32, taken: std::time::Instant::now(), inset, dark: is_dark(hwnd), no_border: !from_screen, shadow: true });
                 }
             }
             if !old_small.is_invalid() { SelectObject(small_dc, old_small); }
@@ -889,7 +1042,7 @@ fn resized(s: &Snap, limit: u32) -> Option<Snap> {
         let from = y * s.h as usize / h as usize * stride;
         sample_row(&s.pixels[from..from + stride], target);
     }
-    Some(Snap { pixels, w, h, taken: s.taken, inset: s.inset, dark: s.dark, no_border: s.no_border })
+    Some(Snap { pixels, w, h, taken: s.taken, inset: s.inset, dark: s.dark, no_border: s.no_border, shadow: s.shadow })
 }
 
 /// The invisible resize borders of a window that can't be asked (minimized): Windows' sizing
@@ -970,6 +1123,14 @@ mod tests {
     }
 
     #[test]
+    fn a_late_picture_never_replaces_a_later_one() {
+        let first = Instant::now();
+        let second = first + Duration::from_millis(20);
+        assert!(newer(None, first) && newer(Some(first), second) && newer(Some(first), first));
+        assert!(!newer(Some(second), first));
+    }
+
+    #[test]
     fn animations_never_enlarge_thumbnails_or_replay_old_frames() {
         let mut cache = FrameCache::default();
         cache.insert(1, 1, Arc::new(frame(1200, 600, 0)), true);
@@ -982,6 +1143,29 @@ mod tests {
         cache.insert(2, 1, Arc::new(old), true);
         assert!(cache.animation(2, 1).is_none());
         assert!(cache.preview(2, 1).is_some());
+    }
+
+    #[test]
+    fn time_spent_minimized_does_not_age_the_minimize_picture() {
+        let mut cache = FrameCache::default();
+        let mut old = frame(800, 600, 0);
+        old.taken -= Duration::from_secs(10);
+        cache.insert(1, 1, Arc::new(old), true);
+        assert!(cache.minimizing(1, 1).is_none());
+        // Taken 10 seconds ago, but the window was minimized for 8 of them.
+        cache.frames.get_mut(&1).unwrap().away = Duration::from_secs(8);
+        assert!(cache.minimizing(1, 1).is_some() && cache.animation(1, 1).is_none());
+        cache.frames.get_mut(&1).unwrap().away = Duration::from_secs(6);
+        assert!(cache.minimizing(1, 1).is_none());
+        // Minimized 9 seconds ago and still away; then back.
+        let c = cache.frames.get_mut(&1).unwrap();
+        (c.away, c.left) = (Duration::ZERO, Instant::now().checked_sub(Duration::from_secs(9)));
+        assert!(cache.minimizing(1, 1).is_some());
+        cache.back(1, 1);
+        assert!(cache.minimizing(1, 1).is_some() && cache.frames[&1].left.is_none());
+        cache.demote(1, 1);
+        cache.frames.get_mut(&1).unwrap().full = false;
+        assert!(cache.minimizing(1, 1).is_none());
     }
 
     #[test]
@@ -1039,6 +1223,7 @@ mod tests {
             inset: (0, 0, 0, 0),
             dark: false,
             no_border: true,
+            shadow: true,
         }
     }
 
@@ -1089,9 +1274,11 @@ mod tests {
         assert!(!queue.begin(1, Purpose::PreMinimize));
         assert!(queue.in_flight[&1].0 == Purpose::PreMinimize);
         assert!(queue.begin(2, Purpose::Foreground));
-        assert!(!queue.begin(3, Purpose::Foreground));
-        queue.in_flight.remove(&1);
         assert!(queue.begin(3, Purpose::Foreground));
+        assert!(queue.begin(4, Purpose::Foreground));
+        assert!(!queue.begin(5, Purpose::Foreground));
+        queue.in_flight.remove(&1);
+        assert!(queue.begin(5, Purpose::Foreground));
     }
 
     #[test]
@@ -1142,9 +1329,10 @@ mod tests {
         let long_ago = Instant::now().checked_sub(CAPTURE_STALL * 2).unwrap();
         queue.in_flight.insert(1, (Purpose::Foreground, long_ago));
         queue.in_flight.insert(2, (Purpose::Foreground, long_ago));
-        assert!(queue.begin(3, Purpose::Foreground));
-        assert!(queue.begin(4, Purpose::Foreground));
-        assert!(!queue.begin(5, Purpose::Foreground));
+        for key in 3..3 + CAPTURE_LIMIT as isize {
+            assert!(queue.begin(key, Purpose::Foreground));
+        }
+        assert!(!queue.begin(99, Purpose::Foreground));
         // The stalled window still gets no second worker.
         assert!(!queue.begin(1, Purpose::Foreground));
     }

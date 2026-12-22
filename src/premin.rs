@@ -19,23 +19,32 @@ use crate::minanim::{LAMP_HWND, WM_APP_LAMP_PRESHOWN};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Sender, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-// A browser tab can change without changing the HWND or its geometry. The
-// press is the earliest acceptable frame for this minimize, including when
-// an older background capture completes after the press.
+// A browser tab can change without changing the HWND or its geometry. For a
+// tabbed window the press is the earliest acceptable frame for this minimize,
+// including when an older background capture completes after the press.
+// Other windows (Outlook, Office) may use a frame from just before the press:
+// they often can't be copied in the moment between press and release, and a
+// frame a moment old beats animating no picture at all.
 #[derive(Default)]
 struct CaptionFrames {
-    press: Option<(isize, Instant)>,
+    /// Window, when, and whether only a frame from after the press will do.
+    press: Option<(isize, Instant, bool)>,
     cover: Option<(isize, Instant)>,
 }
 
+/// How old a frame from before the press may be for a window without tabs: covers one round of
+/// the two-second foreground capture.
+const UNTABBED_GRACE: Duration = Duration::from_millis(2500);
+
 impl CaptionFrames {
     fn current(&self, window: isize, taken: Instant) -> bool {
-        self.press.is_none_or(|(target, at)| target != window || taken >= at)
+        self.press.is_none_or(|(target, at, strict)| target != window || taken >= at
+            || (!strict && at.duration_since(taken) <= UNTABBED_GRACE))
     }
 
     fn ready(&self) -> Option<isize> {
@@ -54,6 +63,11 @@ pub fn current(hwnd: HWND, taken: Instant) -> bool {
     FRAMES.lock().is_ok_and(|frames| frames.current(hwnd.0 as isize, taken))
 }
 
+/// Was this window's last press on one that can show another tab since its older pictures?
+pub fn pressed_tabbed(hwnd: HWND) -> bool {
+    FRAMES.lock().is_ok_and(|frames| frames.press.is_some_and(|(target, _, strict)| strict && target == hwnd.0 as isize))
+}
+
 fn ready_target() -> Option<isize> {
     FRAMES.try_lock().ok()?.ready()
 }
@@ -64,6 +78,37 @@ static DOWN: Mutex<Option<(isize, POINT, Instant)>> = Mutex::new(None);
 static ASK: Mutex<Option<Sender<(Instant, POINT)>>> = Mutex::new(None);
 /// Let go before the press had been looked at (a busy computer): where, and when.
 static EARLY_UP: Mutex<Option<(POINT, Instant)>> = Mutex::new(None);
+
+/// A left press landed on the desktop's icons (an icon may be being dragged): when the button is
+/// let go, the docks check at once that nothing was dropped behind a side dock.
+static DESKTOP_PRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A press on the desktop's icons has been looked at (off the hook's thread). If the button was
+/// already let go (a quick click on a busy computer), the release has passed: check now rather
+/// than leave the flag for some later, unrelated release.
+fn desktop_pressed() {
+    let released = || EARLY_UP.lock().ok().and_then(|mut u| u.take()).is_some();
+    if released() {
+        crate::desktop_released();
+        return;
+    }
+    DESKTOP_PRESS.store(true, Ordering::Release);
+    // Let go between the look above and the flag going up: the hook missed it, take it here.
+    if released() && DESKTOP_PRESS.swap(false, Ordering::AcqRel) {
+        crate::desktop_released();
+    }
+}
+
+/// The desktop's icon view: Explorer's list view inside the desktop's shell view.
+unsafe fn is_desktop_icons(hwnd: HWND) -> bool {
+    unsafe {
+        let parent = GetParent(hwnd).unwrap_or_default();
+        let root = GetAncestor(hwnd, GA_ROOT);
+        crate::apps::class_name(hwnd) == "SysListView32"
+            && crate::apps::class_name(parent) == "SHELLDLL_DefView"
+            && matches!(crate::apps::class_name(root).as_str(), "Progman" | "WorkerW")
+    }
+}
 
 /// How far the mouse may move between press and release, in pixels, for it to still count as
 /// a click on the button (a caption button is about this wide).
@@ -83,6 +128,10 @@ pub fn start() {
     std::thread::spawn(move || {
         while let Ok((pressed, pt)) = rx.recv() {
             unsafe {
+                if is_desktop_icons(WindowFromPoint(pt)) {
+                    desktop_pressed();
+                    continue;
+                }
                 let t0 = Instant::now();
                 let hit = hit_test(pt);
                 if t0.elapsed().as_millis() > 30 {
@@ -94,10 +143,10 @@ pub fn start() {
                 let root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
                 if root.is_invalid() { continue; }
                 if let Ok(mut frames) = FRAMES.lock() {
-                    frames.press = Some((root.0 as isize, pressed));
+                    frames.press = Some((root.0 as isize, pressed, tabbed(&crate::apps::class_name(root))));
                 }
-                crate::premin_pressed(root);
                 crate::minanim::quiet_windows_animation();
+                crate::premin_pressed(root);
                 // Already let go (the look took longer than the click): if it was on the button,
                 // the window is about to go: show its cover now, if it's the one waiting.
                 let up = EARLY_UP.lock().ok().and_then(|mut u| u.take());
@@ -130,6 +179,12 @@ pub fn start() {
             let _ = UnhookWindowsHookEx(k);
         }
     });
+}
+
+/// Windows that can switch what they show (tabs) without changing their HWND or size.
+fn tabbed(class: &str) -> bool {
+    ["Chrome_WidgetWin_1", "MozillaWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "CabinetWClass"]
+        .iter().any(|c| class.eq_ignore_ascii_case(c))
 }
 
 /// What the window at `pt` says is there (HTMINBUTTON for its minimize button...). The window
@@ -240,12 +295,26 @@ mod tests {
         let press = before + std::time::Duration::from_millis(750);
         let mut frames = CaptionFrames { cover: Some((42, before)), ..Default::default() };
         assert_eq!(frames.ready(), Some(42));
-        frames.press = Some((42, press));
+        frames.press = Some((42, press, true));
         assert_eq!(frames.ready(), None);
         assert!(!frames.current(42, before));
         assert!(frames.current(43, before));
         frames.cover = Some((42, press + std::time::Duration::from_millis(5)));
         assert_eq!(frames.ready(), Some(42));
+    }
+
+    #[test]
+    fn untabbed_windows_accept_a_frame_from_just_before_the_press() {
+        let before = Instant::now();
+        let press = before + Duration::from_millis(600);
+        let mut frames = CaptionFrames { cover: Some((7, before)), press: Some((7, press, false)) };
+        assert!(frames.current(7, before));
+        assert_eq!(frames.ready(), Some(7));
+        assert!(!frames.current(7, press - UNTABBED_GRACE - Duration::from_millis(1)));
+        frames.press = Some((7, press, true));
+        assert!(!frames.current(7, before));
+        assert!(tabbed("Chrome_WidgetWin_1") && tabbed("CabinetWClass"));
+        assert!(!tabbed("rctrl_renwnd32") && !tabbed("OpusApp"));
     }
 
     #[test]
@@ -308,16 +377,105 @@ mod tests {
     }
 }
 
-/// Win+D (show the desktop), Win+M (minimize all) and Win+Down (minimize) are about to minimize
-/// windows: Windows' own animation keeps out of it.
+/// A Win+D the dock carries out itself: Windows never hears of the D, held down (repeats) or let
+/// go, nor of a Win let go with nothing pressed in between (it would open Start).
+#[derive(Default)]
+struct Taken {
+    /// When the D was last heard. A held key repeats well within `HELD_KEY`.
+    d: Option<Instant>,
+    win: bool,
+}
+
+const HELD_KEY: Duration = Duration::from_millis(1200);
+
+impl Taken {
+    fn take(&mut self, now: Instant) {
+        *self = Taken { d: Some(now), win: true };
+    }
+
+    /// Is this D press or release part of the one taken?
+    fn d_event(&mut self, down: bool, now: Instant) -> bool {
+        let ours = self.d.is_some_and(|at| now.duration_since(at) < HELD_KEY);
+        self.d = (down && ours).then_some(now);
+        ours
+    }
+
+    /// Is this the release of the Win key held for it?
+    fn win_event(&mut self, down: bool) -> bool {
+        std::mem::take(&mut self.win) && !down
+    }
+}
+
+#[test]
+fn a_taken_show_desktop_press_is_hidden_from_windows_to_the_end() {
+    let (mut taken, t0) = (Taken::default(), Instant::now());
+    let at = |ms| t0 + Duration::from_millis(ms);
+    assert!(!taken.d_event(true, t0) && !taken.win_event(false));
+    taken.take(t0);
+    assert!(taken.d_event(true, at(500)) && taken.d_event(true, at(530)));
+    assert!(taken.d_event(false, at(560)));
+    // The next press is a new one, and only the Win key's release is still to come.
+    assert!(!taken.d_event(true, at(700)));
+    assert!(taken.win_event(false) && !taken.win_event(false));
+    // A release that was never heard doesn't eat a letter typed later.
+    taken.take(t0);
+    assert!(!taken.d_event(true, at(1300)));
+    assert!(!taken.win_event(true) && !taken.win_event(false));
+}
+
+thread_local! {
+    static TAKEN: std::cell::RefCell<Taken> = std::cell::RefCell::default();
+}
+
+/// Win+M (minimize all) and Win+Down (minimize) are about to minimize windows: Windows' own
+/// animation keeps out of it, if the effect has a picture of the window in front to play.
+///
+/// Win+D the dock carries out itself: by the time anyone hears from Windows that a window goes or
+/// comes back it has happened, too late to cover it. The dock takes the key, and asks Windows for
+/// what it does once its covers are up (`minanim::show_desktop`).
 unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_DOWN, VK_LWIN, VK_RWIN};
-        if code >= 0 && (wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        // The others watching the keyboard still hear of a key kept from Windows (the dock's own
+        // Win key search would take Win+D for a tap of Win).
+        let keep = || {
+            CallNextHookEx(None, code, wp, lp);
+            LRESULT(1)
+        };
+        if code >= 0 {
+            let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
             let vk = (*(lp.0 as *const KBDLLHOOKSTRUCT)).vkCode;
-            let win = GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
-            if win && (vk == b'D' as u32 || vk == b'M' as u32 || vk == VK_DOWN.0 as u32) {
-                crate::minanim::quiet_windows_animation();
+            let held = |k: VIRTUAL_KEY| GetAsyncKeyState(k.0 as i32) < 0;
+            if vk == VK_D.0 as u32 && TAKEN.with_borrow_mut(|t| t.d_event(down, Instant::now())) {
+                return keep();
+            }
+            if (vk == VK_LWIN.0 as u32 || vk == VK_RWIN.0 as u32) && TAKEN.with_borrow_mut(|t| t.win_event(down)) {
+                // An unassigned key before its release, as in `search::shortcut`.
+                let key = |vk, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwFlags: flags, ..Default::default() } } };
+                let sequence = [key(0xe8, KEYBD_EVENT_FLAGS(0)), key(0xe8, KEYEVENTF_KEYUP),
+                    key(vk as u16, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP)];
+                if SendInput(&sequence, std::mem::size_of::<INPUT>() as i32) == 3 {
+                    return keep();
+                }
+            }
+            let win = held(VK_LWIN) || held(VK_RWIN);
+            // The first press (it's not held yet): a D may follow.
+            if down && !win && (vk == VK_LWIN.0 as u32 || vk == VK_RWIN.0 as u32) && crate::minanim::enabled() {
+                crate::show_desktop_soon();
+            }
+            if down && win && [VK_D, VK_M, VK_DOWN].iter().any(|k| k.0 as u32 == vk) {
+                // With Ctrl it's a new virtual desktop.
+                let desktop = vk == VK_D.0 as u32 && ![VK_CONTROL, VK_SHIFT, VK_MENU].into_iter().any(held);
+                if desktop && crate::minanim::enabled() && crate::show_desktop() {
+                    TAKEN.with_borrow_mut(|t| t.take(Instant::now()));
+                    return keep();
+                }
+                if crate::snapshot::can_play(GetForegroundWindow()) {
+                    crate::minanim::quiet_windows_animation();
+                } else {
+                    crate::minanim::let_windows_animate();
+                }
             }
         }
         CallNextHookEx(None, code, wp, lp)
@@ -355,6 +513,9 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
                         }
                     }
                 } else {
+                    if DESKTOP_PRESS.swap(false, Ordering::AcqRel) {
+                        crate::desktop_released();
+                    }
                     let down = DOWN.try_lock().ok().and_then(|mut d| d.take());
                     match down {
                         Some((h, at, when)) => {
