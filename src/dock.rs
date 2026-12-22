@@ -486,6 +486,12 @@ struct AppWindows {
 struct SearchLayout {
     bar: Option<(i32,i32)>,
     whole: bool,
+    /// The side pills were squashed into the dock for this search (not just faded).
+    squash: bool,
+    /// Search is opening or closing right now: the plate's edges keep pace with the pills.
+    turning: bool,
+    /// What the side pills follow, kept alive for as long as they do.
+    ties: std::cell::RefCell<Vec<[CompositionPropertySet; 2]>>,
 }
 
 pub struct Dock {
@@ -948,11 +954,14 @@ impl Dock {
             ("DotY", dot_y + (dot_d / 2.).round()), ("SepY", (m.win_h - m.plate_h / 2. - (m.base * 0.62).round() / 2.).round())] {
             g.InsertScalar(&HSTRING::from(key), value)?;
         }
+        // Search with the side pills hidden: how far they have gone into the dock, and the
+        // plate's give as they land (see `dock/squash.rs`).
+        squash::reset(&g, self.search.bar.is_some() && self.search.squash)?;
         let plate = self.glass()?;
         plate.SetOffset(v3(mid, m.win_h - m.plate_h, 0.0))?;
         plate.SetSize(v2(0.0, m.plate_h))?;
-        let left = "(g.L + g.H * g.ML)";
-        let right = "(g.R + g.H * g.MR)";
+        let left = "(g.L + g.H * g.ML - g.BL)";
+        let right = "(g.R + g.H * g.MR + g.BR)";
         bind(&c, &plate, "Offset", &format!("Vector3({left}, g.Top, 0)"), &[("g", &g)])?;
         bind(&c, &plate, "Size", &format!("Vector2({right} - {left}, g.Height)"), &[("g", &g)])?;
         let border_col = self.cfg.glass().border;
@@ -971,7 +980,7 @@ impl Dock {
         root.Children()?.InsertAtTop(&scene)?;
         scene.Children()?.InsertAtTop(&apps)?;
         if self.search.bar.is_some(){
-            if self.search.whole{scene.SetOpacity(0.)?}else{apps.SetOpacity(0.)?}
+            if self.search.whole && !self.search.squash{scene.SetOpacity(0.)?}else{apps.SetOpacity(0.)?}
         }
         self.visuals.scene=Some(scene.clone());
         self.visuals.app_layer=Some(apps.clone());
@@ -1960,15 +1969,22 @@ impl Dock {
             }
         }
         let (left,right)=self.search.bar.filter(|_|self.search.whole).map(|(l,r)|(l as f32,r as f32)).unwrap_or_else(||rest.plate_edges(joined));
-        glide_firm(&c, &g, "L", &mut self.visuals.pl, align(left), dur);
-        glide_firm(&c, &g, "R", &mut self.visuals.pr, align(right), dur);
+        if self.search.turning {
+            let (ms, curve) = squash::pace(self.search.bar.is_some());
+            glide_eased(&c, &g, "L", &mut self.visuals.pl, align(left), ms, curve);
+            glide_eased(&c, &g, "R", &mut self.visuals.pr, align(right), ms, curve);
+        } else {
+            glide_firm(&c, &g, "L", &mut self.visuals.pl, align(left), dur);
+            glide_firm(&c, &g, "R", &mut self.visuals.pr, align(right), dur);
+        }
         if mouse.is_some() {
             let (mag_left, mag_right) = l.plate_edges(joined);
             set(&g, "ML", mag_left - left.round());
             set(&g, "MR", mag_right - right.round());
         }
         self.layout = l;
-
+        // Pills that came, moved or resized while search is open stay inside the dock.
+        if self.search.bar.is_some() { self.follow_squash(); }
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<usize> {
@@ -2107,24 +2123,34 @@ impl Dock {
         }
     }
 
-    // Keep the plate in place. Fade just the foreground.
+    // Keep the plate in place. Fade just the foreground. The side pills, if search hides them,
+    // are squashed into the plate, and come back out of it.
     pub(crate) fn search_visible(&mut self, bar: Option<RECT>) {
         let opening=bar.is_some();
         let whole=if opening{self.cfg.search.whole_dock}else{self.search.whole};
+        let squash=if opening{
+            whole && self.cfg.dock_ms()>0 && !crate::motion::reduced() && !self.cfg.layout.dock_edge.side()
+        }else{self.search.squash};
+        let last=self.search.bar;
         self.search.whole=opening && whole;
+        self.search.squash=squash;
         self.search.bar=bar.map(|r|{
             let mut wr=RECT::default();
             unsafe{let _=GetWindowRect(self.hwnd,&mut wr);}
             let x=wr.left+self.rest_offset().X.round() as i32;
             (r.left-x,r.right-x)
         });
+        self.search.turning=squash;
         if opening{self.hide_preview();self.on_mouse_leave();self.untuck();}
         self.apply(None);
-        let layer=if whole{&self.visuals.scene}else{&self.visuals.app_layer};
+        self.search.turning=false;
+        if squash && let Some(bar)=self.search.bar.or(last){self.squash_pills(bar,opening);}
+        let layer=if whole && !squash{&self.visuals.scene}else{&self.visuals.app_layer};
         if let Some(layer)=layer{
             let alpha=if opening{0.}else{1.};
             if crate::morph::fade_search(&self.gfx.compositor,layer,alpha).is_err(){let _=layer.SetOpacity(alpha);}
         }
+        if !opening{self.search.squash=false;}
         self.sync_alert_bounces();
         if !opening{self.schedule_tuck();}
         self.set_rest_region();
@@ -4607,6 +4633,7 @@ fn widget_ctx<'a>(gfx: &'a Gfx, cfg: &'a Config, m: &Metrics, c: &'a Compositor,
     crate::widgets::Ctx { gfx, c, cfg, h: m.plate_h, s: widget_scale(cfg, m), radius: (cfg.layout.corner_radius * m.s).min(m.plate_h / 2.0), light: cfg.glass().light, hover, pressed, width, preferred_form: None }
 }
 
+mod squash;
 mod widget_strip;
 
 // -------------------------------------------------------------------- status area
@@ -4617,6 +4644,7 @@ mod widget_strip;
 /// clock are pieces of their own that slide to their places, like the apps' icons, when tray
 /// icons come, go or are dragged around. Each is drawn again only when what it shows changes.
 pub struct StatusArea {
+    island: ContainerVisual,
     highlight:SpriteVisual,
     /// The corner radius its mask was last drawn with.
     highlight_r: f32,
