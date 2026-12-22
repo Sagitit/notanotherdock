@@ -37,14 +37,14 @@ def watch(p):
     gaps = [(y - x) * 1000 for x, y in zip(fr, fr[1:]) if .15 < x < .8]
     return len(gaps) / .65, max(gaps), cpu(procs) - a, cpu([p]) - d
 med = lambda v: sorted(v)[len(v) // 2]
-exes = [a.split("=") for a in sys.argv[1:]]
+exes = [a.split("=") for a in sys.argv[1:]]; exes = [(e[0], e[1], e[2] if len(e) > 2 else "") for e in exes]
 for rnd in range(2):
-    for name, exe in exes:
+    for name, exe, most in exes:
         for style in (("genie", "scale") if name == "main" else ("genie",)):
             json.dump(dict(base, lamp_style=style, hide_taskbar=False), open(cfgd + r"\config.json", "w"))
             open(cfgd + r"\run-without-installing.txt", "w").write(exe); open(cfgd + r"\setup-done", "w").write("1")
             out = rf"D:\out\{name}{style}{rnd}"; os.makedirs(out)
-            p = subprocess.Popen([exe], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LAMP_LOG="1")); time.sleep(7); ph = k32.OpenProcess(0x1000, False, p.pid)
+            p = subprocess.Popen([exe], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LAMP_LOG="1", FILM_MOST=most)); time.sleep(7); ph = k32.OpenProcess(0x1000, False, p.pid)
             for n in (1, 3, 6):
                 for i, h in enumerate(wins): u.ShowWindow(H(h), 4 if i < n else 0)
                 u.SetForegroundWindow(H(wins[n - 1])); u.SetCursorPos(1915, 5); time.sleep(3); res = {"away": [], "back": []}
