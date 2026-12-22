@@ -276,10 +276,13 @@ impl Dock {
         tail.SetBrush(&tail_brush)?;
         tail.SetSize(v2(1.0, m.plate_h))?;
         bind(&c, &tail, "Offset", &format!("Vector3({STATUS_LEFT} + g.TX * g.SideScale, g.Top + g.TY, 0)"), &[("g", &g)])?;
+        let pod = c.CreateContainerVisual()?;
         if let Some(label) = &self.tooltip.label {
+            let pod_parts = pod.Children()?;
+            pod_parts.InsertAtTop(&sprite)?;
+            pod_parts.InsertAtTop(&tail)?;
             self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&island, label)?;
-            self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&sprite, label)?;
-            self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&tail, label)?;
+            self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&pod, label)?;
         }
         let highlight=c.CreateSpriteVisual()?;
         let value=if self.cfg.glass().light {0}else{255};
@@ -294,6 +297,7 @@ impl Dock {
         sprite.Children()?.InsertAtBottom(&highlight)?;
         self.status = Some(StatusArea {
             island,
+            pod,
             highlight,
             highlight_r: 6.*widget_scale(&self.cfg,&m).max(m.s),
             sprite,
@@ -431,21 +435,19 @@ impl Dock {
         st.icons.retain(|key, p| {
             let keep = tray.iter().any(|t| t.key == *key);
             if !keep {
-                if let Ok(children) = self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children() {
+                if let Ok(children) = st.pod.Children() {
                     let _ = children.Remove(&p.visual);
                 }
             }
             keep
         });
         let c = self.gfx.compositor.clone();
-        let mut added = false;
         for t in &tray {
             // Taskbar size on every edge (a side dock's used to be 23 px, bigger than the rest).
             let size = crate::gfx::Gfx::tray_icon_px(t.image.as_deref(), s);
             if !st.icons.contains_key(&t.key) {
                 let Some(piece) = new_tray_piece(&self.gfx, &c, &st.sprite, self.visuals.g.as_ref(), size) else { continue };
                 st.icons.insert(t.key.clone(), piece);
-                added = true;
             }
             let Some(p) = st.icons.get_mut(&t.key) else { continue };
             let same = match (&p.img, &t.image) {
@@ -467,10 +469,7 @@ impl Dock {
             let shown = px / density;
             if (p.shown - shown).abs() > 0.001 || p.plate_h != m.plate_h {
                 let _ = p.visual.SetSize(v2(shown, shown));
-                // (A bottom dock's icons need no turning, and search may be squashing them.)
-                if self.cfg.layout.dock_edge.side() {
-                    let _ = p.visual.SetTransformMatrix(axis_matrix(self.cfg.layout.dock_edge,shown,true));
-                }
+                let _ = p.visual.SetTransformMatrix(axis_matrix(self.cfg.layout.dock_edge,shown,true));
                 set(&p.props, "Y", crate::gfx::whole_pixel((m.plate_h - shown) / 2., density));
                 p.shown = shown;
                 p.plate_h = m.plate_h;
@@ -494,7 +493,6 @@ impl Dock {
             }
         }
         self.place_tray_icons();
-        if added { self.follow_squash(); }
         let Some(st) = self.status.as_mut() else { return };
         if (w - st.width).abs() > 0.5 {
             st.width = w;

@@ -488,10 +488,10 @@ struct SearchLayout {
     whole: bool,
     /// The side pills were squashed into the dock for this search (not just faded).
     squash: bool,
-    /// Search is opening or closing right now: the plate's edges keep pace with the pills.
-    turning: bool,
+    /// When the pills are in (or out again) and everything has settled.
+    until: Option<std::time::Instant>,
     /// What the side pills follow, kept alive for as long as they do.
-    ties: std::cell::RefCell<Vec<[CompositionPropertySet; 2]>>,
+    ties: std::cell::RefCell<Vec<squash::Tie>>,
 }
 
 pub struct Dock {
@@ -960,10 +960,9 @@ impl Dock {
         let plate = self.glass()?;
         plate.SetOffset(v3(mid, m.win_h - m.plate_h, 0.0))?;
         plate.SetSize(v2(0.0, m.plate_h))?;
-        let left = "(g.L + g.H * g.ML - g.BL)";
-        let right = "(g.R + g.H * g.MR + g.BR)";
-        bind(&c, &plate, "Offset", &format!("Vector3({left}, g.Top, 0)"), &[("g", &g)])?;
-        bind(&c, &plate, "Size", &format!("Vector2({right} - {left}, g.Height)"), &[("g", &g)])?;
+        let [left, right, top, height] = squash::plate_exprs();
+        bind(&c, &plate, "Offset", &format!("Vector3({left}, {top}, 0)"), &[("g", &g)])?;
+        bind(&c, &plate, "Size", &format!("Vector2(Max({right} - {left}, 0), {height})"), &[("g", &g)])?;
         let border_col = self.cfg.glass().border;
         // The whole dock slides down/up as one piece for auto-hide.
         self.visibility.tucked = false;
@@ -1968,15 +1967,9 @@ impl Dock {
                 set(&g, "TM", sharp(l.status_left) - sharp(rest.status_left));
             }
         }
-        let (left,right)=self.search.bar.filter(|_|self.search.whole).map(|(l,r)|(l as f32,r as f32)).unwrap_or_else(||rest.plate_edges(joined));
-        if self.search.turning {
-            let (ms, curve) = squash::pace(self.search.bar.is_some());
-            glide_eased(&c, &g, "L", &mut self.visuals.pl, align(left), ms, curve);
-            glide_eased(&c, &g, "R", &mut self.visuals.pr, align(right), ms, curve);
-        } else {
-            glide_firm(&c, &g, "L", &mut self.visuals.pl, align(left), dur);
-            glide_firm(&c, &g, "R", &mut self.visuals.pr, align(right), dur);
-        }
+        let (left,right)=self.search.bar.filter(|_|self.search.whole && !self.search.squash).map(|(l,r)|(l as f32,r as f32)).unwrap_or_else(||rest.plate_edges(joined));
+        glide_firm(&c, &g, "L", &mut self.visuals.pl, align(left), dur);
+        glide_firm(&c, &g, "R", &mut self.visuals.pr, align(right), dur);
         if mouse.is_some() {
             let (mag_left, mag_right) = l.plate_edges(joined);
             set(&g, "ML", mag_left - left.round());
@@ -2140,10 +2133,8 @@ impl Dock {
             let x=wr.left+self.rest_offset().X.round() as i32;
             (r.left-x,r.right-x)
         });
-        self.search.turning=squash;
         if opening{self.hide_preview();self.on_mouse_leave();self.untuck();}
         self.apply(None);
-        self.search.turning=false;
         if squash && let Some(bar)=self.search.bar.or(last){self.squash_pills(bar,opening);}
         let layer=if whole && !squash{&self.visuals.scene}else{&self.visuals.app_layer};
         if let Some(layer)=layer{
@@ -2181,11 +2172,21 @@ impl Dock {
         let (left,right)=if let Some((x,y))=self.search.bar{
             (left.min(x-pad as i32),right.max(y+pad as i32))
         }else{(left,right)};
+        // On their way into the dock or out of it, the pills and the dock's ends go a little past
+        // all this.
+        let (left, top, right, below) = match self.squash_left() {
+            Some(ms) if !self.visibility.tucked => {
+                unsafe { SetTimer(self.hwnd, TIMER_REGION, ms + 20, None); }
+                let room = (16.0 * m.s).ceil() as i32;
+                (left - room, (top - room).max(0), right + room, (room / 2).min(self.margin_px() as i32))
+            }
+            _ => (left, top, right, 0),
+        };
         let area = if self.visibility.tucked {
             let strip = (3.0 * m.s).round().max(2.0) as i32 + self.margin_px() as i32;
             RECT { left: l.outer_left.round() as i32, top: bottom - strip, right: l.outer_right.round() as i32, bottom }
         } else {
-            RECT { left, top, right, bottom: if self.cfg.behavior.auto_hide { bottom } else { m.win_h as i32 } }
+            RECT { left, top, right, bottom: if self.cfg.behavior.auto_hide { bottom } else { m.win_h as i32 + below } }
         };
         unsafe {
             let area = self.physical(area);
@@ -4645,6 +4646,8 @@ mod widget_strip;
 /// icons come, go or are dragged around. Each is drawn again only when what it shows changes.
 pub struct StatusArea {
     island: ContainerVisual,
+    /// Everything on the glass, so search can move, cut and fade it as one.
+    pod: ContainerVisual,
     highlight:SpriteVisual,
     /// The corner radius its mask was last drawn with.
     highlight_r: f32,
