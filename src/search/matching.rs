@@ -60,9 +60,11 @@ impl Word {
         if name.len() < typed.len().min(4) || name.len() + usize::from(self.slack) < typed.len() {
             return None;
         }
-        // So few letters say little: the word has to be nearly complete, or only its last letter off.
-        if typed.len() <= 4 && name.len() > reach && !(typed.len() == 4 && typed[..3] == name[..3]) {
-            return None;
+        // Up to four letters say little, so they have to stand for a whole word. The start of a
+        // longer one is only a loose guess, and only if nothing but the last letter is off.
+        let loose = typed.len() == 4 && typed[..3] == name[..3];
+        if typed.len() <= 4 && name.len() > reach {
+            return loose.then_some(2);
         }
         // People rarely miss the first letter. In a short word another one means another word.
         if typed.len() < 6 && typed[0] != name[0] && !(name.len() > 1 && typed[0] == name[1] && typed[1] == name[0]) {
@@ -87,10 +89,10 @@ impl Word {
             before = last;
             last = row;
         }
-        // Three letters have to stand for the whole word, not for the start of one.
-        let end = if typed.len() == 3 { width } else { 0 };
-        last[end..=width].iter().copied().min()
-            .filter(|&n| n <= self.slack && (n < 2 || typed[0] == name[0]))
+        if typed.len() <= 4 {
+            return if last[width] <= self.slack { Some(last[width]) } else { loose.then_some(2) };
+        }
+        last[..=width].iter().copied().min().filter(|&n| n <= self.slack && (n < 2 || typed[0] == name[0]))
     }
 }
 
@@ -177,8 +179,9 @@ impl Typed {
             }
             let near = self.guesses(word, file).then(|| {
                 let long = word.letters.len() > 3;
-                tokens(terms).filter(|_| long).filter_map(|t| word.edits(t)).min().or_else(|| {
-                    parts.get_or_insert_with(|| name_words(name)).iter().filter_map(|t| word.edits(t)).min()
+                tokens(terms).filter(|_| long).filter_map(|t| word.edits(t)).min().filter(|&n| n < 2).or_else(|| {
+                    let parts = parts.get_or_insert_with(|| name_words(name)).iter().map(String::as_str);
+                    parts.chain(tokens(terms).filter(|_| long)).filter_map(|t| word.edits(t)).min()
                 })
             }).flatten();
             if let Some(n) = near {
@@ -299,7 +302,7 @@ mod tests {
     }
     #[test]
     fn a_wrong_last_letter_still_finds_a_half_typed_app() {
-        assert_eq!(edits("chrd", "Google Chrome"), Some(1));
+        assert_eq!(edits("chrd", "Google Chrome"), Some(2));
         assert_eq!(edits("nite", "Notepad"), None);
     }
     #[test]

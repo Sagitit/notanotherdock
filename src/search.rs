@@ -34,17 +34,22 @@ mod tests {
         Item::new(name, &format!("C:/{name}"), "File", "")
     }
     #[test]
-    fn typos_come_after_names_and_before_text_inside_files() {
+    fn a_close_guess_stays_above_files_that_arrive_later() {
         let app = |n: &str| Item::new(n, n, "App", "");
         let mut guess = file("Excel costs.xlsx");
         guess.guess = true;
         let mut items = vec![guess, app("Excel"), app("Word"), file("inside only.pdf"), file("exel list.txt")];
         // The typed spelling exists as a file name, so guessed files stay away.
-        assert_eq!(names(&items, "exel"), ["exel list.txt", "Excel", "inside only.pdf"]);
+        assert_eq!(names(&items, "exel"), ["Excel", "exel list.txt", "inside only.pdf"]);
         items.remove(4);
         assert_eq!(names(&items, "exel"), ["Excel", "Excel costs.xlsx", "inside only.pdf"]);
         items.push(app("Exel Viewer"));
         assert_eq!(names(&items, "exel"), ["Exel Viewer", "inside only.pdf"]);
+    }
+    #[test]
+    fn a_loose_guess_follows_files_with_the_name() {
+        let items = [file("plan.docx"), Item::new("Media Player", "player", "App", ""), file("inside only.pdf")];
+        assert_eq!(names(&items, "plan"), ["plan.docx", "Media Player", "inside only.pdf"]);
     }
     #[test]
     fn a_full_page_of_text_matches_does_not_bury_the_app() {
@@ -62,9 +67,9 @@ mod tests {
         assert_eq!(names(&items, "calcolator"), ["Calculator", "Old Calculator"]);
     }
     #[test]
-    fn initials_follow_names_but_beat_text_inside_files() {
+    fn initials_beat_files() {
         let items = [file("inside only.pdf"), file("vsc.txt"), Item::new("Visual Studio Code", "code", "App", "")];
-        assert_eq!(names(&items, "vsc"), ["vsc.txt", "Visual Studio Code", "inside only.pdf"]);
+        assert_eq!(names(&items, "vsc"), ["Visual Studio Code", "vsc.txt", "inside only.pdf"]);
     }
     #[test]
     fn guessed_rows_are_marked_and_dropped_when_nothing_fits() {
@@ -151,6 +156,8 @@ struct Item {
     terms: String,
     /// Fits only by initials or with a typo. Such a file must still resemble the query to be shown.
     guess: bool,
+    /// Left over from the last query to fill the list until the files for this one arrive.
+    held: bool,
 }
 impl Item {
     fn new(name: &str, target: &str, kind: &'static str, aliases: &str) -> Self {
@@ -160,6 +167,7 @@ impl Item {
             kind,
             terms: format!("{name} {aliases}").to_lowercase(),
             guess: false,
+            held: false,
         }
     }
 }
@@ -194,29 +202,30 @@ fn ranked<'a>(items: impl IntoIterator<Item = &'a Item>, q: &str, limit: usize, 
             None => continue,
             fit => fit,
         };
-        // Names that fit as typed come first, then guesses. Text inside files comes last:
+        // Apps and settings are known at once and files arrive later. Close guesses go above
+        // every file, so the row next to the field stays put. Text inside files comes last:
         // on a PC with source code almost any slip turns up in some file.
         let (group, level, literal) = match fit {
-            Some(Fit::Literal(level)) => (u8::from(file), level, true),
-            Some(Fit::Initials) => (2, 0, false),
-            None => (4, 0, true),
+            Some(Fit::Literal(level)) => (if file { 3 } else { 0 }, level, true),
+            Some(Fit::Initials) => (1, 0, false),
+            None => (6, 0, true),
             Some(Fit::Typo { edits, lead }) => {
                 closest = closest.min(edits);
-                (3, edits * 2 + u8::from(!lead), false)
+                (if file { 5 } else if edits < 2 { 2 } else { 4 }, edits * 2 + u8::from(!lead), false)
             }
         };
         named |= group == 0 && typed.starts_a_word(&item.terms);
-        named_file |= group == 1;
+        named_file |= group == 3;
         // Personalization only breaks ties. Exact matches and file relevance stay intact.
         let boost = usage.filter(|_| fit != Some(Fit::Literal(0)) || file)
             .map_or(0, |(h, now)| h.score(item, if fit == Some(Fit::Literal(1)) { prefix } else { 0 }, now));
         // Among equal guesses the shorter name is the closer one.
-        let length = if group == 3 { item.name.len() } else { 0 };
-        hits.push(((group, group == 3 && file, level, std::cmp::Reverse(boost), length), literal, item));
+        let length = if matches!(fit, Some(Fit::Typo { .. })) { item.name.len() } else { 0 };
+        hits.push(((group, level, std::cmp::Reverse(boost), length), literal, item));
     }
     // A word that really names something wasn't a typo. Otherwise only the closest guesses help.
-    hits.retain(|((group, file, level, ..), ..)| {
-        *group != 3 || level / 2 == closest && !named && !(*file && named_file)
+    hits.retain(|((group, level, ..), ..)| {
+        !matches!(group, 2 | 4 | 5) || level / 2 == closest && !named && !(*group == 5 && named_file)
     });
     // Stable order keeps Windows Search relevance for equally ranked files.
     hits.sort_by_key(|(key, ..)| *key);

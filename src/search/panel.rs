@@ -35,6 +35,9 @@ const BLINK: usize = 6;
 const READY: u32 = WM_APP + 1;
 const HIDE: usize = 1;
 const QUERY: usize = 2;
+const SHRINK: usize = 9;
+/// How long typing has to rest before the list gives up unused height.
+const SHRINK_MS: u32 = 600;
 type ArtworkJob = (String, &'static str);
 struct ArtworkRequests {
     wake: mpsc::SyncSender<()>,
@@ -159,6 +162,10 @@ struct ResultList {
     wheel: i32,
     mouse: Option<isize>,
     visible: usize,
+    /// Rows of height kept while typing. See `DockSearch::slots`.
+    tall: usize,
+    /// Files of the last query, shown until the ones for this query arrive.
+    held: Vec<Item>,
     first: usize,
     selected: usize,
     hits: Vec<Item>,
@@ -401,6 +408,7 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
     let available = if floating { screen.bottom - bar.bottom } else { bar.top - screen.top };
     let gap = if floating { 0. } else { GAP };
     p.list.visible = (((available - 10) as f32 / (ROW * s) - gap / ROW) as usize).clamp(1, p.cfg.search.limit as usize);
+    p.list.tall = p.rows();
     let extent = ((p.list.visible as f32 * ROW + 2. * PAD + gap) * s).ceil() as i32 + 8;
     let room = if floating {
         RECT {
@@ -475,7 +483,9 @@ fn close() {
         // File paths and thumbnails belong to the current search session only.
         p.art.icons.retain(|path, image| image.is_some() && path.starts_with(crate::apps::APPS_FOLDER));
         p.catalog.pending = false;
+        p.list.held.clear();
         let _ = KillTimer(p.hwnd, QUERY);
+        let _ = KillTimer(p.hwnd, SHRINK);
         p.return_to_dock();
     });
 }
@@ -751,6 +761,7 @@ impl DockSearch {
                 }
                 Update::Files(q, hits, more) if self.catalog.pending && q == self.input.edit.text() => {
                     self.catalog.pending = more;
+                    self.list.held.clear();
                     self.catalog.index_failed = hits.is_none();
                     self.catalog.files = hits.unwrap_or_default();
                     if !self.catalog.index_failed && !more {
@@ -793,11 +804,14 @@ impl DockSearch {
         self.list.selected = 0;
         self.list.advanced = None;
         self.catalog.files.clear();
+        let shown: Vec<_> = self.list.hits.iter().filter(|i| matches!(i.kind, "File" | "Folder")).take(self.list.visible).cloned().collect();
+        self.list.held.clear();
         let query = self.input.edit.text();
         self.sync.pending = self.search_synced();
         let scoped = addons::work_terms(&query, self.cfg.search.work);
         let old = addons::work_terms(&self.sync.query, self.cfg.search.work);
-        if self.sync.pending && scoped.is_some() == old.is_some() {
+        let same_scope = scoped.is_some() == old.is_some();
+        if self.sync.pending && same_scope {
             self.sync.files = providers::name_matches(&self.sync.files, scoped.unwrap_or(&query), 30);
         } else {
             self.sync.files.clear();
@@ -812,6 +826,7 @@ impl DockSearch {
             self.catalog.files = files;
             self.catalog.pending = !exact;
         }
+        if self.catalog.pending && same_scope { self.list.held = shown; }
         unsafe {
             let _ = KillTimer(self.hwnd, QUERY);
             if !self.sync.pending && let Some(tx) = &self.sync.tx { let _ = tx.send(String::new()); }
@@ -846,6 +861,29 @@ impl DockSearch {
             self.list.hits.len().max(1).min(self.list.capacity())
         }
     }
+    /// Rows of height the list takes. While typing it only grows, so it doesn't jump
+    /// with every letter. `settle_height` gives the rest back once typing stops.
+    fn slots(&self) -> usize {
+        let rows = self.rows();
+        if rows == 0 || self.list.advanced.is_some() { rows } else { rows.max(self.list.tall.min(self.list.capacity())) }
+    }
+    fn hold_height(&mut self) {
+        let rows = self.rows();
+        self.list.tall = if rows == 0 || self.list.advanced.is_some() { 0 } else { self.list.tall.max(rows) };
+        unsafe {
+            let _ = KillTimer(self.hwnd, SHRINK);
+            if self.list.tall > rows { SetTimer(self.hwnd, SHRINK, SHRINK_MS, None); }
+        }
+    }
+    fn settle_height(&mut self) {
+        // More rows may still come. The timer keeps running until they have.
+        if self.open && (self.catalog.pending || self.sync.pending) { return; }
+        unsafe { let _ = KillTimer(self.hwnd, SHRINK); }
+        if self.open && self.slots() > self.rows() {
+            self.list.tall = self.rows();
+            self.layout(false);
+        }
+    }
     fn refresh(&mut self) {
         let selected = self.list.hits.get(self.list.selected).filter(|_| self.list.selected > 0).map(|i| i.target.clone());
         let count = self.catalog.items.len();
@@ -872,6 +910,14 @@ impl DockSearch {
         } else {
             super::rank(&self.catalog.items, &query, super::SCROLLBACK)
         };
+        // The last files stay until the new ones arrive, so the list doesn't empty on every letter.
+        let mut next = next;
+        for item in &self.list.held {
+            if next.len() >= self.list.visible { break; }
+            if !next.iter().any(|i| i.target.eq_ignore_ascii_case(&item.target)) {
+                next.push(Item { held: true, ..item.clone() });
+            }
+        }
         // Only navigation changes layers. Typing over a fading list doubles the text.
         let transition = self.direction != 0.;
         self.list.hits = next;
@@ -884,6 +930,7 @@ impl DockSearch {
     fn layout(&mut self, transition: bool) {
         // New results replace the rows a scroll was sliding away.
         self.stop_sliding();
+        self.hold_height();
         let old = self.stage.panel();
         let empty = self.rows() == 0;
         if empty {
@@ -1075,7 +1122,7 @@ impl DockSearch {
         if self.cfg.search.floating || self.rows() == 0 { 0. } else { GAP }
     }
     fn result_height(&self) -> f32 {
-        if self.rows() == 0 { 0. } else { self.rows() as f32 * ROW + 2. * PAD }
+        if self.rows() == 0 { 0. } else { self.slots() as f32 * ROW + 2. * PAD }
     }
     fn highlight(&self) -> Result<()> {
         let s = self.s;
@@ -1412,7 +1459,7 @@ impl DockSearch {
         self.layout(true);
     }
     fn more(&mut self, index: usize) {
-        let Some(item) = self.list.hits.get(index).filter(|i| actions::available(i)).cloned() else {
+        let Some(item) = self.list.hits.get(index).filter(|i| !i.held && actions::available(i)).cloned() else {
             return;
         };
         self.list.hits = actions::list(&item, &self.cfg);
@@ -1575,6 +1622,8 @@ fn launch(index: Option<usize>) {
         }
         let at = index.unwrap_or(p.list.selected);
         let row = p.list.hits.get(at)?;
+        // Nothing for this query yet: Enter must not open the last query's file.
+        if row.held && index.is_none() && at == 0 { return None; }
         if row.kind == "Power" {
             p.confirm_power(row.clone(),at);
             return None;
@@ -1638,6 +1687,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with(|p| if p.open {
                     let _ = p.blink();
                 });
+            }
+            WM_TIMER if wp.0 == SHRINK => {
+                with(|p| p.settle_height());
             }
             WM_TIMER if wp.0 == QUERY => {
                 let _ = KillTimer(hwnd, QUERY);
@@ -1839,8 +1891,7 @@ fn hidden_panel() {
         p.insert("m");
         assert!(!p.catalog.pending);
         assert_eq!(p.stage.panel(), full);
-        // A typo shows the app at once. It stays first when files with the typed word in their
-        // text arrive, but a file that is really named that goes above it.
+        // A typo shows the app at once, and it stays first when files arrive.
         p.catalog.items.push(Item::new("Excel", "excel.exe", "App", ""));
         p.input.edit.select_all();
         p.insert("exel");
@@ -1855,7 +1906,7 @@ fn hidden_panel() {
         send.send(Update::Files("exel".into(), Some(vec![Item::new("exel.txt", "file", "File", "")]), false)).unwrap();
         p.receive();
         assert!(!p.catalog.pending);
-        assert_eq!((p.list.hits[0].name.as_str(), p.list.selected), ("exel.txt", 0));
+        assert_eq!((p.list.hits[0].name.as_str(), p.list.hits[1].name.as_str(), p.list.selected), ("Excel", "exel.txt", 0));
         p.catalog.tx = None;
         p.input.edit.select_all();
         p.insert("settings");
@@ -2130,6 +2181,66 @@ fn result_selection_stays_visible_and_actions_use_five_rows() {
     assert_eq!((list.first, list.selected), (0, 0));
     list.hits.clear();
     assert!(!list.step(true));
+}
+
+#[test]
+#[ignore = "Uses the Windows compositor without showing the panel"]
+fn hidden_typing_keeps_the_list_still() {
+    super::providers::com(|| {
+        let engine = Engine::new().unwrap();
+        let mut p = create(&engine).unwrap();
+        p.open = true;
+        p.cfg.search.limit = 5;
+        p.catalog.items = ["Task Manager", "Task Scheduler"].map(|n| Item::new(n, n, "App", "")).into();
+        let files = |from: u32| Some((from..from + 5).map(|i| Item::new(&format!("code{i}.js"), &format!("C:/code{i}.js"), "File", "")).collect());
+        for floating in [false, true] {
+            p.cfg.search.floating = floating;
+            p.input.edit = TextEdit::new("");
+            p.list.hits.clear();
+            p.catalog.files.clear();
+            p.catalog.recent.0.clear();
+            let (send, _queries) = mpsc::channel();
+            p.catalog.tx = Some(send);
+            let (send, receive) = mpsc::channel();
+            p.catalog.rx = Some(receive);
+            let source = RECT { left: 480, top: 980, right: 930, bottom: 1050 };
+            let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+            position(&mut p, source, screen, screen, 1.);
+            p.insert("tak");
+            send.send(Update::Files("tak".into(), files(0), false)).unwrap();
+            p.receive();
+            let full = p.stage.panel();
+            assert_eq!((p.rows(), p.slots()), (5, 5));
+            // The last files fill in until the new ones are here, under the same first row.
+            p.insert(" man");
+            assert_eq!((p.list.hits[0].name.as_str(), p.rows(), p.stage.panel()), ("Task Manager", 5, full));
+            assert!(p.list.hits[1..].iter().all(|i| i.held));
+            send.send(Update::Files("tak man".into(), files(10).map(|f: Vec<Item>| f[..1].to_vec()), false)).unwrap();
+            p.receive();
+            assert_eq!((p.list.hits[0].name.as_str(), p.rows(), p.stage.panel()), ("Task Manager", 2, full));
+            assert!(p.list.hits.iter().all(|i| !i.held));
+            p.settle_height();
+            assert_eq!(p.slots(), 2);
+            assert_ne!(p.stage.panel(), full);
+            // Nothing fits any more: no row to open by accident, and no shrinking before the answer.
+            let before = p.stage.panel();
+            p.insert("xyz");
+            assert!(p.catalog.pending && p.list.hits.iter().all(|i| i.held));
+            p.settle_height();
+            assert_eq!(p.stage.panel(), before);
+            send.send(Update::Files("tak manxyz".into(), Some(vec![]), false)).unwrap();
+            p.receive();
+            assert_eq!((p.list.hits.len(), p.stage.panel()), (0, before));
+            p.settle_height();
+            assert_eq!(p.slots(), 1);
+            p.input.edit.select_all();
+            p.key(VK_DELETE);
+            assert_eq!((p.rows(), p.slots()), (0, 0));
+        }
+        unsafe {
+            let _ = DestroyWindow(p.hwnd);
+        }
+    });
 }
 
 #[test]
