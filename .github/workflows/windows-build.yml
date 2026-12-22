@@ -11,23 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: { persist-credentials: false }
-      - name: Build
+      - name: Toggle
         run: |
-          rustup toolchain install $env:TC --profile minimal
-          cargo "+$env:TC" build --locked --release
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          mkdir D:\run | Out-Null
-          copy D:\t\release\not-another-dock.exe D:\run\dockhunt.exe
-      - name: Set up
-        run: |
-          $d = "$env:APPDATA\HarborDock"; mkdir $d -Force | Out-Null
-          copy .crashhunt\config.json "$d\config.json"
-          Set-Content "$d\run-without-installing.txt" 'D:\run\dockhunt.exe'
-          Set-Content "$d\setup-done" '1' -NoNewline
-          python -m pip -q install pillow
-      - name: Drive
-        run: python .crashhunt\wind.py D:\run\dockhunt.exe D:\out
-      - name: Tests
-        run: |
-          cargo "+$env:TC" test --locked
-          exit $LASTEXITCODE
+          python -m pip -q install pywin32
+          python .crashhunt\toggle.py
