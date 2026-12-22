@@ -687,13 +687,22 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                     flat_tile_dark(base, dark)
                 } else { dark };
                 // Coloured glass puts a loose logo on nearly plain white or black glass, as phones do.
-                let strength = if info.full_bleed || info.badge { 0.0 } else if style == IconStyle::GlassColor { 0.94 } else { 0.78 };
+                let strength = if info.full_bleed || info.badge { 0.0 } else {
+                    match style { IconStyle::GlassColor => 0.94, IconStyle::Clay => 0.74, _ => 0.78 }
+                };
                 let theme_tone = if info.plain_back() || info.picture || tile_dark != dark {
                     if tile_dark { [0.065, 0.075, 0.095] } else { [0.98, 0.98, 0.99] }
                 } else {
                     readable_tone(pixels, base, tile_dark, strength)
                 };
                 let from_icon = mix(base, theme_tone, strength);
+                let from_icon = match (style, from_icon) {
+                    (IconStyle::Clay, [r, g, b, a]) => {
+                        let [r, g, b] = clay_tone([r, g, b]);
+                        [r, g, b, a]
+                    }
+                    _ => from_icon,
+                };
                 // Monochrome and Material You: their tile and ink in tones of one colour (the
                 // Windows accent colour, the app's own, or none: see `glyph_palette`).
                 let palette = (matches!(style, IconStyle::Mono | IconStyle::Material) && user.is_none()).then(|| {
@@ -721,6 +730,7 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                     let c = |v: [f32; 3], d: f32| {
                         // A badge's colour is toned down a little in the shaped styles.
                         let v = mix(v, theme_tone, if info.badge && style != IconStyle::Flat { 0.22 } else { 0.0 });
+                        let v = if style == IconStyle::Clay { clay_tone([v[0], v[1], v[2]]) } else { [v[0], v[1], v[2]] };
                         color([v[0] + d, v[1] + d, v[2] + d, 1.0])
                     };
                     gradient(&[stop(0.0, c(own[0], first)), stop(1.0, c(own[1], last))], place(ends[0]), place(ends[1]))
@@ -825,10 +835,10 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                     ManuallyDrop::drop(&mut layer.geometricMask);
                     let result = (|| -> Result<()> {
                         // Shade up from the bottom edge, in a deeper tone of the tile's colour.
-                        let d = |v: f32| v * 0.35;
-                        blurred(&frame, [d(bg[0]), d(bg[1]), d(bg[2]), 0.60], ts * 0.07, -ts * 0.015, -ts * 0.06)?;
+                        let d = |v: f32| v * 0.42;
+                        blurred(&frame, [d(bg[0]), d(bg[1]), d(bg[2]), 0.62], ts * 0.08, -ts * 0.025, -ts * 0.07)?;
                         // Light down from the top edge: soft and wide, matte (no shine).
-                        blurred(&frame, [1.0, 1.0, 1.0, 0.32], ts * 0.07, ts * 0.015, ts * 0.05)?;
+                        blurred(&frame, [1.0, 1.0, 1.0, 0.14 + 0.32 * luminance([bg[0], bg[1], bg[2]])], ts * 0.075, ts * 0.025, ts * 0.055)?;
                         Ok(())
                     })();
                     ctx.PopLayer();
@@ -3488,9 +3498,54 @@ fn soft_pixels(col: &[[f32; 3]], mask: &[f32], w: usize, h: usize, size: f32, da
     out
 }
 
+/// A colour as clay has it: no pure black or white, which would look like shiny plastic.
+/// Real colours stay as strong as they are.
+fn clay_tone(c: [f32; 3]) -> [f32; 3] {
+    let lift = 0.15 * (1.0 - c[0].max(c[1]).max(c[2]));
+    c.map(|v| (v + lift) * 0.97)
+}
+
+/// A shape with its outer corners rounded off. Parts too thin for that stay as they are.
+fn soften(mask: &[f32], w: usize, h: usize, size: f32) -> Vec<f32> {
+    let r = (size * 0.035).round() as usize;
+    if r == 0 { return mask.to_vec(); }
+    let wide = blur(&blur(mask, w, h, r), w, h, r);
+    // The blur climbs from 0 to 1 over about 4r pixels: back to an edge a pixel or two soft.
+    let k = r as f32 * 1.5;
+    let round: Vec<f32> = mask.iter().zip(&wide).map(|(m, v)| m.min(((v - 0.44) * k + 0.5).clamp(0.0, 1.0))).collect();
+    // Small lettering is all corners.
+    if round.iter().sum::<f32>() < 0.94 * mask.iter().sum::<f32>() { return mask.to_vec(); }
+    // What went is a corner if it's small, and a thin part of the shape if it's long.
+    let mut gone: Vec<bool> = mask.iter().zip(&round).map(|(m, v)| m - v > 0.3).collect();
+    let mut thin = vec![0.0f32; mask.len()];
+    let mut part = Vec::new();
+    for start in 0..gone.len() {
+        if !gone[start] { continue; }
+        gone[start] = false;
+        part.clear();
+        part.push(start);
+        let (mut x0, mut x1, mut y0, mut y1) = (w, 0, h, 0);
+        let mut next = 0;
+        while next < part.len() {
+            let (x, y) = (part[next] % w, part[next] / w);
+            next += 1;
+            (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+            for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+                if nx < w && ny < h && std::mem::take(&mut gone[ny * w + nx]) { part.push(ny * w + nx); }
+            }
+        }
+        if (x1 - x0).max(y1 - y0) > r * 5 / 2 {
+            for &i in &part { thin[i] = 1.0; }
+        }
+    }
+    let keep = spread_min_max(&thin, w, h, 2, true);
+    mask.iter().zip(&round).zip(&keep).map(|((m, v), k)| if *k > 0.0 { *m } else { *v }).collect()
+}
+
 /// Soft 3D (clay): the glyph inflated like a soft cushion of clay, lit from above (a little from the
-/// left). A wide blur of the glyph is its height, so it bulges most in the middle of each stroke:
-/// - faces turned to the light are lighter (matte: no shine);
+/// left). Its corners are rounded off, and wide blurs of it are its height, so it bulges most in the
+/// middle of each stroke:
+/// - faces turned to the light are lighter (matte: no shine, least of all on dark clay);
 /// - those turned away are shaded in a deeper tone of its own colour (a full-square icon's glyph
 ///   picks up some of the tile's colour, `back`, there, as light bounces off the tile);
 /// - its edges, where it curves down onto the tile, a little darker all round.
@@ -3500,45 +3555,53 @@ fn soft_pixels(col: &[[f32; 3]], mask: &[f32], w: usize, h: usize, size: f32, da
 fn clay_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usize, size: f32, cut: bool, back: [f32; 3]) -> Vec<u8> {
     let n = w * h;
     let px = |f: f32| (size * f).round().max(1.0) as usize;
+    let shape = soften(if cut { mask } else { alpha }, w, h, size);
     // Big enough to still show once the icon is shrunk to dock size.
-    let (rp, rsh, drop) = (px(0.075), px(0.05), px(0.05));
-    let height = blur(&blur(mask, w, h, rp), w, h, rp);
-    let shadow = blur(&blur(mask, w, h, rsh), w, h, rsh);
-    // Undo the blur's spreading, so the steepest slope is about 1, then puff it up.
-    let k = (2 * rp + 1) as f32 / 2.0 * 1.8;
+    let (rim, dome, rsh, drop) = (px(0.045), px(0.11), px(0.055), px(0.055));
+    let near = blur(&blur(&shape, w, h, rim), w, h, rim);
+    let far = blur(&blur(&shape, w, h, dome), w, h, dome);
+    let shadow = blur(&blur(&shape, w, h, rsh), w, h, rsh);
     let norm = |x: f32, y: f32, z: f32| {
         let len = (x * x + y * y + z * z).sqrt();
         (x / len, y / len, z / len)
     };
-    let (lx, ly, lz) = norm(-0.35, -0.9, 1.0);
+    // Undo the blur's spreading, so the steepest slope of each is about 1, then puff it up.
+    let slope = |x: usize, y: usize| {
+        let of = |map: &[f32], r: usize, much: f32| {
+            let k = (2 * r + 1) as f32 / 2.0 * much;
+            ((map[y * w + (x + 1).min(w - 1)] - map[y * w + x.saturating_sub(1)]) * k, (map[(y + 1).min(h - 1) * w + x] - map[y.saturating_sub(1) * w + x]) * k)
+        };
+        let (a, b) = (of(&near, rim, 0.9), of(&far, dome, 1.0));
+        (a.0 + b.0, a.1 + b.1)
+    };
+    let (lx, ly, lz) = norm(-0.45, -0.85, 1.0);
     let mix3 = |a: [f32; 3], b: [f32; 3], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-    let shade = [back[0] * 0.30, back[1] * 0.30, back[2] * 0.30];
+    let shade = [back[0] * 0.35, back[1] * 0.35, back[2] * 0.35];
     let mut out = vec![0u8; n * 4];
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
-            let m = mask[i];
-            let g = if cut { m } else { alpha[i] };
+            let g = shape[i];
             let s = if y >= drop { shadow[(y - drop) * w + x] } else { 0.0 };
             let sa = s * 0.55 * (1.0 - g);
             if g <= 0.0 && sa <= 0.0 {
                 continue;
             }
-            let gx = (height[y * w + (x + 1).min(w - 1)] - height[y * w + x.saturating_sub(1)]) * k;
-            let gy = (height[(y + 1).min(h - 1) * w + x] - height[y.saturating_sub(1) * w + x]) * k;
+            let (gx, gy) = slope(x, y);
             let (nx, ny, nz) = norm(-gx, -gy, 1.0);
             // How much more (or less) this spot faces the light than a flat one.
             let lit = nx * lx + ny * ly + nz * lz - lz;
-            let mut c = col[i];
+            let mut c = clay_tone(col[i]);
             if lit > 0.0 {
-                c = mix3(c, [1.0; 3], (lit * 1.6).min(0.45) * m);
+                let most = 0.14 + 0.30 * luminance(c);
+                c = mix3(c, [1.0; 3], most * (lit * 3.0).min(1.0) * g);
             } else {
-                let deep = mix3([c[0] * 0.55, c[1] * 0.55, c[2] * 0.55], back, if cut { 0.35 } else { 0.0 });
-                c = mix3(c, deep, ((-lit) * 1.8).min(1.0) * m);
+                let deep = mix3(c.map(|v| v * 0.55), back, if cut { 0.25 } else { 0.0 });
+                c = mix3(c, deep, ((-lit) * 1.5).min(0.9) * g);
             }
             // Darker where it curves down onto the tile.
-            let edge = (1.0 - height[i] * 1.6).clamp(0.0, 1.0) * m;
-            c = mix3(c, [c[0] * 0.7, c[1] * 0.7, c[2] * 0.7], edge * 0.5);
+            let edge = (1.0 - near[i] * 1.5).clamp(0.0, 1.0) * g;
+            c = mix3(c, c.map(|v| v * 0.7), edge * 0.35);
             // Glyph over its shadow, which shows only outside it.
             let a = g + sa * (1.0 - g);
             if a <= 0.0 {
@@ -3906,6 +3969,24 @@ mod soft_tests {
 mod clay_tests {
     use super::tests_support::*;
     use super::*;
+
+    #[test]
+    fn clay_is_matte_with_round_corners() {
+        // Black clay is charcoal all over: no shine, no holes of pure black.
+        let px = plus([0, 0, 0]);
+        let info = analyze(&px, 64, 64).unwrap();
+        let out = restyle_pixels(&px, 64, 64, &info, IconStyle::Clay, [0.9; 3], false);
+        for (x, y) in [(32, 32), (32, 14), (14, 32), (50, 32), (32, 50)] {
+            let (c, a) = at(&out, x, y);
+            assert!(a > 0.9 && (0.05..0.4).contains(&luminance(c)), "{x} {y} {c:?}");
+        }
+        // A square loses its corners but not its sides, and a thin line stays whole.
+        let on = |x: usize, y: usize| (30..90).contains(&x) && (30..90).contains(&y) || (30..90).contains(&x) && (96..98).contains(&y);
+        let mask: Vec<f32> = (0..120 * 120).map(|i| if on(i % 120, i / 120) { 1.0 } else { 0.0 }).collect();
+        let out = soften(&mask, 120, 120, 120.0);
+        assert!(out[30 * 120 + 30] < 0.1 && out[89 * 120 + 89] < 0.1);
+        assert!(out[60 * 120 + 30] > 0.9 && out[96 * 120 + 60] > 0.9 && out[96 * 120 + 31] > 0.9);
+    }
 
     #[test]
     fn clay_glyph_is_puffy_and_keeps_colour() {
