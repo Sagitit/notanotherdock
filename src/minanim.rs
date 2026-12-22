@@ -717,18 +717,20 @@ fn put_away_desktop(engine: &Rc<Engine>) {
     let tops = crate::apps::top_windows();
     let t0 = Instant::now();
     quiet_windows_animation();
-    // All pictures first: a cover would get into the next one.
-    let ready: Vec<_> = tops.iter().take(SLOTS).enumerate().filter_map(|(slot, &w)| {
+    // Still coming back from the last one: the effects are in the way of a new picture.
+    let playing = (0..SLOTS).any(|slot| in_slot(slot, || LAMP.with(|l| l.try_borrow().is_ok_and(|l| l.as_ref().is_some_and(|lamp| lamp.busy())))));
+    // All pictures first: a cover would get into the next one. Last, the one waiting over the
+    // window in front is shown.
+    let mut ready: Vec<_> = tops.iter().take(SLOTS).enumerate().rev().filter_map(|(slot, &w)| {
         let (icon, dock) = crate::dock::restore_spot(w)?;
         let place = place_now(w)?;
-        let waiting = slot == 0 && waiting_cover_shown(w);
-        let snap = if waiting { None } else {
-            let playing = in_slot(slot, || LAMP.with(|l| l.try_borrow().is_ok_and(|l| l.as_ref().is_some_and(|lamp| lamp.busy()))));
+        let snap = if slot == 0 && waiting_cover_shown(w) { None } else {
             let kept = || if playing { kept_picture(w) } else { None };
             Some(snapshot::minimize_frame(w).or_else(|| snapshot::screen_frame(w, dock)).or_else(kept).filter(|s| has_content(s))?)
         };
         Some((slot, w, place, icon, snap))
     }).collect();
+    ready.reverse();
     let mut pictures = Vec::new();
     let mut first = None;
     let mut covered = 0;
