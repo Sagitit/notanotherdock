@@ -253,6 +253,12 @@ pub fn snapshot_before_minimize(hwnd: HWND) {
     snapshot::capture_before_minimize(hwnd, controller(), WM_APP_SNAP_READY, std::time::Duration::from_millis(250));
 }
 
+/// Pictures of `windows` as they are now, of those that give one soon enough (see
+/// `snapshot::capture_now`).
+pub fn capture_windows_now(windows: &[HWND]) -> Vec<(HWND, std::sync::Arc<snapshot::Snap>)> {
+    snapshot::capture_now(windows, controller(), WM_APP_SNAP_READY, std::time::Duration::from_millis(150))
+}
+
 /// Opens the setup screen once the current message is handled (from Settings).
 pub fn open_setup() {
     unsafe {

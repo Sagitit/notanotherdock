@@ -838,6 +838,38 @@ pub fn capture_before_minimize(hwnd: HWND, notify: HWND, msg: u32, wait: Duratio
     }
 }
 
+/// Pictures of several windows, a few at a time, waiting at most `wait` for them all. Main thread.
+pub fn capture_now(windows: &[HWND], notify: HWND, msg: u32, wait: Duration) -> Vec<(HWND, Arc<Snap>)> {
+    let until = Instant::now() + wait;
+    let mut left = windows.to_vec();
+    let mut taken = Vec::new();
+    loop {
+        left.retain(|&hwnd| {
+            let h = hwnd.0 as isize;
+            if crate::apps::is_dock_settings(hwnd) {
+                if keep_ready(hwnd, owner_pid(hwnd), crate::settings::snapshot(hwnd), false) {
+                    taken.extend(cached(hwnd, owner_pid(hwnd)).map(|s| (hwnd, s)));
+                }
+                return false;
+            }
+            let done = CAPTURES.lock().ok().and_then(|mut pending| {
+                let i = pending.ready.iter().position(|(k, ..)| *k == h)?;
+                pending.in_flight.remove(&h);
+                pending.ready.remove(i)
+            });
+            let Some((_, pid, snap, _)) = done else {
+                // (Does nothing while one is under way, or as many as may run at once.)
+                capture_soon(hwnd, notify, msg, Purpose::Preview);
+                return true;
+            };
+            if keep_ready(hwnd, pid, snap, false) { taken.extend(cached(hwnd, pid).map(|s| (hwnd, s))); }
+            false
+        });
+        if left.is_empty() || Instant::now() >= until { return taken; }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
 fn keep(hwnd: HWND, pid: u32, snap: Arc<Snap>) {
     SNAPS.with(|s| {
         let mut s = s.borrow_mut();

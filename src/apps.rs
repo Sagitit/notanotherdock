@@ -406,18 +406,18 @@ pub fn is_desktop(hwnd: HWND) -> bool {
 }
 
 /// The windows Win+D would put away with the display each is on, topmost first.
-pub fn open_windows() -> Vec<(HWND, HMONITOR)> {
+pub fn open_windows() -> Vec<HWND> {
     unsafe extern "system" fn look(hwnd: HWND, tops: LPARAM) -> BOOL {
         unsafe {
-            let tops = &mut *(tops.0 as *mut Vec<(HWND, HMONITOR)>);
+            let tops = &mut *(tops.0 as *mut Vec<HWND>);
             let can_minimize = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_MINIMIZEBOX.0 != 0;
             if can_minimize && !IsIconic(hwnd).as_bool() && is_app_window(hwnd, std::process::id()) {
-                tops.push((hwnd, MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)));
+                tops.push(hwnd);
             }
             TRUE
         }
     }
-    let mut tops: Vec<(HWND, HMONITOR)> = Vec::new();
+    let mut tops: Vec<HWND> = Vec::new();
     unsafe {
         let _ = EnumWindows(Some(look), LPARAM(&mut tops as *mut _ as isize));
     }
