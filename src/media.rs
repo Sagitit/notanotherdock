@@ -4,6 +4,9 @@
 //!
 //! Nothing is asked over and over: Windows tells us when the playing app, the song or play/pause
 //! changes (on threads of its own), the new state is kept here, and the dock is told to show it.
+//!
+//! Play/pause and the song's position are read only inside those notices (see `Heard`): read at
+//! any other moment, Windows can be replacing them, and that crashed the dock.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,6 +46,8 @@ pub struct Now {
     pub position: f64,
     pub length: f64,
     pub at: Option<std::time::Instant>,
+    /// Where the app's own count starts (100 ns steps): `position` is counted from there.
+    pub(crate) origin: i64,
 }
 
 impl Now {
@@ -77,7 +82,62 @@ static NOTIFY: AtomicIsize = AtomicIsize::new(0);
 static REFRESH: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>> = std::sync::OnceLock::new();
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
-type Watch = (Session, [EventRegistrationToken; 3]);
+
+/// What a player last said about play/pause and its position.
+///
+/// `GetPlaybackInfo` and `GetTimelineProperties` hand out an object Windows keeps, and Windows
+/// swaps it for a new one without a lock. Asking from another thread at that moment frees it
+/// twice (heap corruption, 0xc0000374). The thread that swaps it also calls our handlers, so
+/// they read it there and leave the values here for everyone else.
+#[derive(Default)]
+struct Heard {
+    playback: Option<Playback>,
+    timeline: Option<Timeline>,
+}
+
+#[derive(Clone, Copy)]
+struct Playback {
+    playing: bool,
+    can_prev: bool,
+    can_next: bool,
+    can_seek: bool,
+    can_toggle: bool,
+}
+
+/// In 100 ns steps, as the app gave them; `said` is when it did.
+#[derive(Clone, Copy)]
+struct Timeline {
+    start: i64,
+    end: i64,
+    position: i64,
+    said: i64,
+}
+
+/// A player being listened to.
+struct Watch {
+    session: Session,
+    tokens: [EventRegistrationToken; 3],
+    heard: Arc<Mutex<Heard>>,
+    /// It's the one on the dock: its song and position matter, not only whether it plays.
+    shown: Arc<AtomicBool>,
+}
+
+impl Watch {
+    fn playback(&self) -> Option<Playback> {
+        self.heard.lock().ok()?.playback
+    }
+    fn timeline(&self) -> Option<Timeline> {
+        self.heard.lock().ok()?.timeline
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        for (i, t) in self.tokens.into_iter().enumerate() {
+            remove_token(&self.session, i, t);
+        }
+    }
+}
 
 fn refresh_queue() -> (std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>) {
     // A wakeup reads the player's latest state, so one pending wakeup is enough.
@@ -177,7 +237,7 @@ fn media_worker(rx: std::sync::mpsc::Receiver<()>) {
         std::thread::sleep(Duration::from_secs(delay));
         delay=(delay*2).min(60);
     };
-    let mut watched=None;
+    let mut watched=Vec::new();
     let mut song=None;
     let mut retries=std::collections::VecDeque::new();
     let mut subscription_delay=1;
@@ -261,11 +321,12 @@ fn selected_paused_player_stays_addressable_while_another_plays() {
     assert_eq!(sessions,["browser"]);
 }
 
-fn look(manager: &Manager, watched: &mut Option<Watch>) -> bool {
+fn look(manager: &Manager, watched: &mut Vec<Watch>) -> bool {
     let system = manager.GetCurrentSession().ok();
     let mut sessions: Vec<_> = manager.GetSessions().ok().map(|v|v.into_iter().collect()).unwrap_or_default();
-    let playing = |s:&GlobalSystemMediaTransportControlsSession| s.GetPlaybackInfo().and_then(|i|i.PlaybackStatus()).ok()
-        == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+    // Windows' "current" player is an object of its own, also when it's one of the listed ones.
+    let subscribed = watch(watched, sessions.iter().chain(system.as_ref().filter(|_| sessions.is_empty())));
+    let playing = |s:&Session| watched.iter().find(|w|w.session==*s).and_then(Watch::playback).is_some_and(|p|p.playing);
     let active: Vec<_> = sessions.iter().filter(|s|playing(s)).cloned().collect();
     let manual = current().and_then(|n| n.session).filter(|_| MANUAL_SOURCE.load(Ordering::Relaxed));
     filter_sessions(&mut sessions,&active,manual.as_ref(),KEEP_PAUSED.load(Ordering::Acquire));
@@ -279,11 +340,13 @@ fn look(manager: &Manager, watched: &mut Option<Watch>) -> bool {
     let source = choose_source(sessions.len(), selected, current_index, steps);
     MANUAL_SOURCE.store(selected.is_some() || (sessions.len()>1 && steps!=0), Ordering::Relaxed);
     let session = sessions.get(source).cloned().or(system);
-    let subscribed=watch(watched,session.as_ref()).is_ok();
+    for w in watched.iter() {
+        w.shown.store(session.as_ref() == Some(&w.session), Ordering::Release);
+    }
     // A player can briefly withhold metadata while toggling playback.
     // Keep its existing tile until the next event for this same session.
     let now = session.and_then(|s| {
-        let fresh = read(&s).ok().filter(|n| !n.title.trim().is_empty());
+        let fresh = watched.iter().find(|w| w.session == s).and_then(|w| read(w).ok()).filter(|n| !n.title.trim().is_empty());
         fresh.or_else(|| current().filter(|n| n.session.as_ref() == Some(&s)))
     }).map(|mut n| {
         n.source=source; n.sources=sessions.len().max(1); n
@@ -316,30 +379,91 @@ fn remove_token(s: &Session, i: usize, t: EventRegistrationToken) {
     };
 }
 
-fn watch(w: &mut Option<Watch>, session: Option<&Session>) -> Result<()> {
-    if w.as_ref().map(|x| &x.0) == session {return Ok(());}
-    if let Some((old,tokens))=w.take() {
-        for (i,t) in tokens.into_iter().enumerate() {remove_token(&old,i,t);}
+/// Listens to these players and stops listening to the others. False if one couldn't be.
+fn watch<'a>(watched: &mut Vec<Watch>, sessions: impl Iterator<Item = &'a Session>) -> bool {
+    let sessions: Vec<_> = sessions.collect();
+    watched.retain(|w| sessions.contains(&&w.session));
+    let mut all = true;
+    for s in sessions {
+        if !watched.iter().any(|w| w.session == *s) {
+            match listen(s) {
+                Ok(w) => watched.push(w),
+                Err(_) => all = false,
+            }
+        }
     }
-    let Some(s)=session else {return Ok(())};
-    let tokens=subscribe(|i| match i {
-        0 => s.MediaPropertiesChanged(&TypedEventHandler::new(|_,_| {request_refresh(); Ok(())})),
-        1 => s.PlaybackInfoChanged(&TypedEventHandler::new(|_,_| {request_refresh(); Ok(())})),
-        _ => s.TimelinePropertiesChanged(&TypedEventHandler::new(|_,_| {request_refresh(); Ok(())})),
-    },|i,t|remove_token(s,i,t))?;
-    *w=Some((s.clone(),tokens));
-    Ok(())
+    all
 }
 
-fn read(s: &GlobalSystemMediaTransportControlsSession) -> Result<Now> {
-    let props = s.TryGetMediaPropertiesAsync()?.get()?;
+fn listen(s: &Session) -> Result<Watch> {
+    let heard = Arc::new(Mutex::new(Heard::default()));
+    let shown = Arc::new(AtomicBool::new(false));
+    let tokens = subscribe(|i| {
+        let (heard, shown) = (heard.clone(), shown.clone());
+        match i {
+            0 => s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                if shown.load(Ordering::Acquire) { request_refresh(); }
+                Ok(())
+            })),
+            1 => s.PlaybackInfoChanged(&TypedEventHandler::new(move |s: &Option<Session>, _| {
+                if let Some(p) = s.as_ref().and_then(|s| playback(s).ok()) {
+                    if let Ok(mut h) = heard.lock() { h.playback = Some(p); }
+                }
+                request_refresh();
+                Ok(())
+            })),
+            _ => s.TimelinePropertiesChanged(&TypedEventHandler::new(move |s: &Option<Session>, _| {
+                if let Some(t) = s.as_ref().and_then(|s| timeline(s).ok()) {
+                    if let Ok(mut h) = heard.lock() { h.timeline = Some(t); }
+                }
+                if shown.load(Ordering::Acquire) { request_refresh(); }
+                Ok(())
+            })),
+        }
+    }, |i, t| remove_token(s, i, t))?;
+    // A paused player may say nothing for hours, so what it said before now is asked for here,
+    // once per player. What a notice brought meanwhile is newer and stays.
+    let (p, t) = (playback(s).ok(), timeline(s).ok());
+    if let Ok(mut h) = heard.lock() {
+        h.playback = h.playback.or(p);
+        h.timeline = h.timeline.or(t);
+    }
+    Ok(Watch { session: s.clone(), tokens, heard, shown })
+}
+
+/// Only for `listen` and its handlers (see `Heard`).
+fn playback(s: &Session) -> Result<Playback> {
     let info = s.GetPlaybackInfo()?;
-    let controls = info.Controls()?;
+    let c = info.Controls()?;
+    Ok(Playback {
+        playing: info.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
+        can_prev: c.IsPreviousEnabled().unwrap_or(false),
+        can_next: c.IsNextEnabled().unwrap_or(false),
+        can_seek: c.IsPlaybackPositionEnabled().unwrap_or(false),
+        can_toggle: c.IsPlayPauseToggleEnabled().unwrap_or(false) || c.IsPlayEnabled().unwrap_or(false) || c.IsPauseEnabled().unwrap_or(false),
+    })
+}
+
+/// Only for `listen` and its handlers (see `Heard`).
+fn timeline(s: &Session) -> Result<Timeline> {
+    let t = s.GetTimelineProperties()?;
+    Ok(Timeline {
+        start: t.StartTime()?.Duration,
+        end: t.EndTime()?.Duration,
+        position: t.Position()?.Duration,
+        said: t.LastUpdatedTime()?.UniversalTime,
+    })
+}
+
+fn read(w: &Watch) -> Result<Now> {
+    let s = &w.session;
+    let props = s.TryGetMediaPropertiesAsync()?.get()?;
+    let info = w.playback().ok_or_else(|| Error::from(E_FAIL))?;
     let title = props.Title()?.to_string();
     let artist = props.Artist()?.to_string();
     let app = s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
-    let playing = info.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-    let (position, length) = timeline(s, playing).unwrap_or((0.0, 0.0));
+    let said = w.timeline();
+    let (position, length) = said.map_or((0.0, 0.0), |t| t.at(system_time(), info.playing));
     // The art. Apps often change the song's name first and its cover a moment later, so for a
     // few seconds after a song starts it's read again each look; then it's kept.
     let song = format!("{app}|{title}|{artist}");
@@ -372,39 +496,55 @@ fn read(s: &GlobalSystemMediaTransportControlsSession) -> Result<Now> {
         artist,
         app_icon: app_icon(&app),
         app,
-        playing,
-        can_prev: controls.IsPreviousEnabled().unwrap_or(false),
-        can_next: controls.IsNextEnabled().unwrap_or(false),
-        can_seek: controls.IsPlaybackPositionEnabled().unwrap_or(false),
-        can_toggle: controls.IsPlayPauseToggleEnabled().unwrap_or(false) || controls.IsPlayEnabled().unwrap_or(false) || controls.IsPauseEnabled().unwrap_or(false),
+        playing: info.playing,
+        can_prev: info.can_prev,
+        can_next: info.can_next,
+        can_seek: info.can_seek,
+        can_toggle: info.can_toggle,
         art,
         position,
         length,
         at: Some(std::time::Instant::now()),
+        origin: said.map_or(0, |t| t.start),
     })
 }
 
-/// Where the song is now and how long it is, in seconds. Apps say where it was when they last
-/// said so: if it's playing, it has moved on since.
-fn timeline(s: &GlobalSystemMediaTransportControlsSession, playing: bool) -> Result<(f64, f64)> {
-    let t = s.GetTimelineProperties()?;
-    let secs = |d: i64| d as f64 / 10_000_000.0;
-    let start = secs(t.StartTime()?.Duration);
-    let length = secs(t.EndTime()?.Duration) - start;
-    if length < 1.0 {
-        return Ok((0.0, 0.0));
-    }
-    let mut pos = secs(t.Position()?.Duration) - start;
-    let said = t.LastUpdatedTime()?.UniversalTime;
-    if playing && said > 0 {
-        let now = unsafe { windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime() };
-        let now = ((now.dwHighDateTime as i64) << 32) | now.dwLowDateTime as i64;
-        let since = secs(now - said);
-        if (0.0..length).contains(&since) {
-            pos += since;
+fn system_time() -> i64 {
+    let now = unsafe { windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime() };
+    ((now.dwHighDateTime as i64) << 32) | now.dwLowDateTime as i64
+}
+
+impl Timeline {
+    /// Where the song is at `now` and how long it is, in seconds. Apps say where it was when
+    /// they last said so: if it's playing, it has moved on since.
+    fn at(&self, now: i64, playing: bool) -> (f64, f64) {
+        let secs = |d: i64| d as f64 / 10_000_000.0;
+        let length = secs(self.end) - secs(self.start);
+        if length < 1.0 {
+            return (0.0, 0.0);
         }
+        let mut pos = secs(self.position) - secs(self.start);
+        if playing && self.said > 0 {
+            let since = secs(now - self.said);
+            if (0.0..length).contains(&since) {
+                pos += since;
+            }
+        }
+        (pos.clamp(0.0, length), length)
     }
-    Ok((pos.clamp(0.0, length), length))
+}
+
+#[test]
+fn a_song_moves_on_from_where_its_app_last_said_it_was() {
+    const S: i64 = 10_000_000;
+    let t = Timeline { start: 5 * S, end: 205 * S, position: 15 * S, said: 1000 * S };
+    assert_eq!(t.at(1030 * S, true), (40.0, 200.0));
+    assert_eq!(t.at(1030 * S, false), (10.0, 200.0));
+    // Said longer ago than the song lasts, or never: where it was then.
+    assert_eq!(t.at(1300 * S, true), (10.0, 200.0));
+    assert_eq!(Timeline { said: 0, ..t }.at(1030 * S, true), (10.0, 200.0));
+    // No length: the app doesn't say.
+    assert_eq!(Timeline { end: 5 * S, ..t }.at(1030 * S, true), (0.0, 0.0));
 }
 
 /// The album art as small BGRA pixels (at most 160 px a side; it's drawn small).
@@ -453,11 +593,10 @@ pub fn press(now: &Now, b: Button) {
 /// Jumps the playing song to `seconds` in (off the dock's thread: it waits for the app).
 pub fn seek(now: &Now) {
     let Some(s) = now.session.clone() else { return };
-    let seconds = now.position;
+    // The app counts from where its timeline starts, in 100 ns steps.
+    let to = now.origin + (now.position * 10_000_000.0) as i64;
     std::thread::spawn(move || {
-        // The app counts from where its timeline starts, in 100 ns steps.
-        let start = s.GetTimelineProperties().and_then(|t| t.StartTime()).map(|t| t.Duration).unwrap_or(0);
-        let _ = s.TryChangePlaybackPositionAsync(start + (seconds * 10_000_000.0) as i64).and_then(|a| a.get());
+        let _ = s.TryChangePlaybackPositionAsync(to).and_then(|a| a.get());
         // Read where the song really is, so the bar goes back if the app didn't move it.
         for wait in [500, 1500] {
             std::thread::sleep(std::time::Duration::from_millis(wait));
@@ -588,8 +727,26 @@ fn live_media_choices(){
     let sessions=manager.GetSessions().unwrap();
     println!("{} sessions",sessions.Size().unwrap());
     for session in sessions{
-        let source=read(&session).unwrap();
+        let source=read(&listen(&session).unwrap()).unwrap();
         if source.app.ends_with(".exe") {assert!(process_path(&source.app).is_some());}
         assert!(source.session.is_some());
     }
+}
+
+#[test]
+#[ignore="Needs a player that keeps changing song, position and play/pause"]
+fn live_player_is_followed(){
+    start(HWND::default());
+    let mut seen=Vec::new();
+    for _ in 0..100 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if let Some(n)=current() {seen.push((n.title,n.playing,n.position as i64,n.length as i64,n.sources));}
+    }
+    seen.dedup();
+    println!("{seen:?}");
+    let kinds=|f:fn(&(String,bool,i64,i64,usize))->String| seen.iter().map(f).collect::<std::collections::HashSet<_>>().len();
+    assert!(kinds(|n|n.0.clone())>1,"the song never changed");
+    assert!(kinds(|n|n.1.to_string())==2,"play/pause never changed");
+    assert!(kinds(|n|n.2.to_string())>5,"the position never moved");
+    assert!(seen.iter().all(|n|n.3>0),"the length was missing");
 }
