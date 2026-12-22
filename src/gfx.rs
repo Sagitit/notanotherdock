@@ -2988,7 +2988,7 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 4] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, 1.0]
 }
 
-fn create_d3d_device() -> Result<ID3D11Device> {
+pub(crate) fn create_d3d_device() -> Result<ID3D11Device> {
     unsafe {
         for driver in [D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE] {
             let mut device = None;

@@ -93,6 +93,32 @@ struct RowFormats<'a> {
     glyph: &'a IDWriteTextFormat,
 }
 
+/// Draws one line of text in screen pixels, so it lands on the same ones every time. `r` is
+/// in DIPs, `format` is sized in pixels. With a display scale set, Windows rounds the line's
+/// height together with the spot in memory it draws at. That spot differs each time, so at
+/// 125 % names moved a pixel up or down whenever the list was redrawn.
+unsafe fn draw_line(ctx: &ID2D1DeviceContext, dw: &IDWriteFactory, s: f32, text: &str, format: &IDWriteTextFormat, r: D2D_RECT_F, brush: &ID2D1SolidColorBrush) -> Result<()> {
+    unsafe {
+        let layout = dw.CreateTextLayout(&text.encode_utf16().collect::<Vec<_>>(), format, ((r.right - r.left) * s).max(0.), ((r.bottom - r.top) * s).max(0.))?;
+        let mut size = DWRITE_TEXT_METRICS::default();
+        layout.GetMetrics(&mut size)?;
+        let mut line = [DWRITE_LINE_METRICS::default()];
+        let mut lines = 0;
+        layout.GetLineMetrics(Some(&mut line), &mut lines)?;
+        // Just past a whole pixel, well away from where rounding could go either way.
+        let baseline = size.top + line[0].baseline;
+        let top = (r.top * s + baseline - 0.02).round() + 0.25 - baseline;
+        let mut place = Matrix3x2::default();
+        ctx.GetTransform(&mut place);
+        ctx.SetDpi(96., 96.);
+        ctx.SetTransform(&Matrix3x2::translation((place.M31 * s).round(), (place.M32 * s).round()));
+        ctx.DrawTextLayout(D2D_POINT_2F { x: r.left * s, y: top }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        ctx.SetDpi(96. * s, 96. * s);
+        ctx.SetTransform(&place);
+        Ok(())
+    }
+}
+
 type Pixels = (Vec<u8>, u32, u32);
 enum Update {
     Icon(String, Option<Pixels>),
@@ -828,10 +854,18 @@ impl DockSearch {
     fn changed(&mut self) {
         self.reset_caret();
         self.list.first = 0;
-        self.list.selected = 0;
+        if self.list.selected != 0 {
+            self.list.selected = 0;
+            // The rows change at once, so the highlight does too instead of gliding over them.
+            let glide = self.visuals.selection.ImplicitAnimations().ok();
+            let _ = self.visuals.selection.SetImplicitAnimations(None);
+            let _ = self.highlight();
+            let _ = self.visuals.selection.SetImplicitAnimations(glide.as_ref());
+        }
         self.list.advanced = None;
         self.catalog.files.clear();
-        let shown: Vec<_> = self.list.hits.iter().filter(|i| matches!(i.kind, "File" | "Folder")).take(self.list.visible).cloned().collect();
+        // Only files that were in view. One from further down would flash up for a moment.
+        let shown: Vec<_> = self.list.hits.iter().take(self.list.visible).filter(|i| matches!(i.kind, "File" | "Folder")).cloned().collect();
         self.list.held.clear();
         let query = self.input.edit.text();
         self.sync.pending = self.search_synced();
@@ -942,9 +976,11 @@ impl DockSearch {
         for item in &self.list.held {
             if next.len() >= self.list.visible { break; }
             if !next.iter().any(|i| i.target.eq_ignore_ascii_case(&item.target)) {
-                next.push(Item { held: true, ..item.clone() });
+                next.push(Item { held: true, fit: super::LEFT_OVER, ..item.clone() });
             }
         }
+        let shown: Vec<_> = self.list.hits.iter().take(self.list.visible).map(|i| i.target.clone()).collect();
+        super::keep_places(&mut next, &shown);
         // Only navigation changes layers. Typing over a fading list doubles the text.
         let transition = self.direction != 0.;
         self.list.hits = next;
@@ -1234,7 +1270,7 @@ impl DockSearch {
                         weight,
                         DWRITE_FONT_STYLE_NORMAL,
                         DWRITE_FONT_STRETCH_NORMAL,
-                        size,
+                        size * s,
                         w!("en-us"),
                     )?;
                     f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -1258,14 +1294,7 @@ impl DockSearch {
                     )?;
                 }
                 let text = |t: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, a: f32| -> Result<()> {
-                    ctx.DrawText(
-                        &t.encode_utf16().collect::<Vec<_>>(),
-                        f,
-                        &r,
-                        &brush(a)?,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
+                    draw_line(&ctx, &dw, s, t, f, r, &brush(a)?)?;
                     Ok(())
                 };
                 let q = self.input.edit.text();
@@ -1295,10 +1324,10 @@ impl DockSearch {
                     if n == 0 {
                         return Ok(0.);
                     }
-                    let l = dw.CreateTextLayout(&self.input.edit.before(n).encode_utf16().collect::<Vec<_>>(), &input, 100000., field)?;
+                    let l = dw.CreateTextLayout(&self.input.edit.before(n).encode_utf16().collect::<Vec<_>>(), &input, 100000., field * s)?;
                     let mut m = DWRITE_TEXT_METRICS::default();
                     l.GetMetrics(&mut m)?;
-                    Ok(m.widthIncludingTrailingWhitespace)
+                    Ok(m.widthIncludingTrailingWhitespace / s)
                 };
                 let caret = measure(self.input.edit.caret())?;
                 let x = 56. - (caret - (w - 115.)).max(0.);
@@ -1337,7 +1366,7 @@ impl DockSearch {
     fn row_formats(&self) -> Result<(IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat)> {
         let dw = self.gfx.dwrite();
         let format = |size, font, weight| -> Result<IDWriteTextFormat> {
-            let f = unsafe { dw.CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))? };
+            let f = unsafe { dw.CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!("en-us"))? };
             unsafe {
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -1366,9 +1395,8 @@ impl DockSearch {
         let text = |t: &str, format: &IDWriteTextFormat, r: D2D_RECT_F, a: f32| -> Result<()> {
             unsafe {
                 let brush = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink, g: ink, b: ink, a }, None)?;
-                ctx.DrawText(&t.encode_utf16().collect::<Vec<_>>(), format, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                draw_line(ctx, &self.gfx.dwrite(), self.s, t, format, r, &brush)
             }
-            Ok(())
         };
     if actions::available(item) {
         text("\u{E76C}", f.icon, rect(w - 40., y, w - 10., ROW), 0.57)?;
@@ -2268,6 +2296,63 @@ fn hidden_scroll_keeps_the_field_still() {
 }
 
 #[test]
+#[ignore = "Draws with Direct2D"]
+fn hidden_text_stays_on_its_pixels() {
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+    unsafe {
+        let dxgi: IDXGIDevice = crate::gfx::create_d3d_device().unwrap().cast().unwrap();
+        let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).unwrap();
+        let ctx = factory.CreateDevice(&dxgi).unwrap().CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).unwrap();
+        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+        let size = D2D_SIZE_U { width: 128, height: 1200 };
+        let bitmap = |options| {
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.,
+                dpiY: 96.,
+                bitmapOptions: options,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            ctx.CreateBitmap(size, None, 0, &props).unwrap()
+        };
+        let target = bitmap(D2D1_BITMAP_OPTIONS_TARGET);
+        let copy = bitmap(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW);
+        ctx.SetTarget(&target);
+        let mut moved = vec![];
+        for (points, weight, box_top, box_height) in [(14., DWRITE_FONT_WEIGHT_SEMI_BOLD, 5., 22.), (12., DWRITE_FONT_WEIGHT_NORMAL, 25., 18.)] {
+            for s in [1., 1.25, 1.5, 1.75, 2.] {
+                let format = dw.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, points * s, w!("en-us")).unwrap();
+                format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).unwrap();
+                format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER).unwrap();
+                ctx.SetDpi(96. * s, 96. * s);
+                // Where the text's top pixel row is in each result row, for every spot Windows may draw at.
+                let mut first: Option<Vec<usize>> = None;
+                for spot in (0..600).step_by(7) {
+                    ctx.BeginDraw();
+                    ctx.SetTransform(&Matrix3x2::translation(0., spot as f32 / s));
+                    ctx.Clear(Some(&D2D1_COLOR_F::default()));
+                    let brush = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1., g: 1., b: 1., a: 1. }, None).unwrap();
+                    for row in 0..5 {
+                        let top = PAD + ROW * row as f32 + box_top;
+                        draw_line(&ctx, &dw, s, "Start", &format, D2D_RECT_F { left: 4., top, right: 60., bottom: top + box_height }, &brush).unwrap();
+                    }
+                    ctx.EndDraw(None, None).unwrap();
+                    copy.CopyFromBitmap(None, &target, None).unwrap();
+                    let map = copy.Map(D2D1_MAP_OPTIONS_READ).unwrap();
+                    let inked = |y: usize| std::slice::from_raw_parts(map.bits.add(y * map.pitch as usize), 512).iter().any(|v| *v > 40);
+                    let tops: Vec<_> = (spot..1200).filter(|y| inked(*y) && (*y == 0 || !inked(*y - 1))).map(|y| y - spot).collect();
+                    copy.Unmap().unwrap();
+                    assert!(tops.len() >= 5);
+                    if *first.get_or_insert_with(|| tops.clone()) != tops { moved.push((points, s, spot)); }
+                }
+            }
+        }
+        assert!(moved.is_empty(), "text moved: {moved:?}");
+    }
+}
+
+#[test]
 #[ignore = "Uses the Windows compositor without showing the panel"]
 fn hidden_typing_keeps_the_list_still() {
     super::providers::com(|| {
@@ -2297,7 +2382,7 @@ fn hidden_typing_keeps_the_list_still() {
             assert_eq!((p.rows(), p.slots()), (5, 5));
             // The last files fill in until the new ones are here, under the same first row.
             p.insert(" man");
-            assert_eq!((p.list.hits[0].name.as_str(), p.rows(), p.stage.panel()), ("Task Manager", 5, full));
+            assert_eq!((p.list.hits[0].name.as_str(), p.rows(), p.stage.panel()), ("Task Manager", 4, full));
             assert!(p.list.hits[1..].iter().all(|i| i.held));
             send.send(Update::Files("tak man".into(), files(10).map(|f: Vec<Item>| f[..1].to_vec()), false)).unwrap();
             p.receive();
