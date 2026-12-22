@@ -679,7 +679,7 @@ thread_local! {
     static WERE_OPEN: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     /// When Win+D last started to put the windows away.
     static GOING: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// The pictures they went with, for coming back soon after. Dropped after `KEEP_PICTURES_MS`.
+    /// The pictures they went with, for coming back soon after. Dropped after `keep_pictures_ms`.
     static PICTURES: RefCell<Vec<(isize, Arc<snapshot::Snap>)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -694,8 +694,18 @@ const BACK_MS: u128 = 300;
 /// How long an effect waits for the other windows Win+D puts away or brings back.
 const TOGETHER_MS: u128 = 150;
 const ALL_OUT_MS: u128 = 600;
-/// (A look at the desktop, and back.)
-const KEEP_PICTURES_MS: u32 = 120_000;
+/// How long the pictures of the windows Win+D put away are kept: for a look at the desktop, and back.
+/// Large ones (many windows on 4K displays) only for a quick return.
+fn keep_pictures_ms(bytes: usize) -> u32 {
+    if bytes <= 96 * 1024 * 1024 { 120_000 } else { 10_000 }
+}
+
+#[test]
+fn large_pictures_are_not_kept_for_long() {
+    let window = |w: usize, h: usize| w * h * 4;
+    assert_eq!(keep_pictures_ms(4 * window(2560, 1440)), 120_000);
+    assert_eq!(keep_pictures_ms(4 * window(3840, 2160)), 10_000);
+}
 /// The covers for a Win+D had this long to get on the screen, should nobody say that they have.
 const COVERS_UP_MS: u32 = 120;
 
@@ -998,9 +1008,10 @@ fn covers_are_up() {
         }));
     }
     // One picture per window is a lot to hold on to.
+    let kept = PICTURES.with_borrow(|p| p.iter().map(|(_, s)| s.pixels.len()).sum());
     in_slot(0, || LAMP.with(|l| {
         if let Some(lamp) = l.try_borrow().ok().as_ref().and_then(|l| l.as_ref()) {
-            unsafe { SetTimer(lamp.hwnd, TIMER_FORGET, KEEP_PICTURES_MS, None); }
+            unsafe { SetTimer(lamp.hwnd, TIMER_FORGET, keep_pictures_ms(kept), None); }
         }
     }));
 }
