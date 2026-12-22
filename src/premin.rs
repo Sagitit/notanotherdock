@@ -377,19 +377,114 @@ mod tests {
     }
 }
 
+/// The window that was in front when Win+D last put them all away.
+static PUT_AWAY: Mutex<Option<isize>> = Mutex::new(None);
+
+/// A window came back from being minimized: the desktop Win+D left is no more.
+pub fn window_back() {
+    if let Ok(mut w) = PUT_AWAY.lock() { *w = None; }
+}
+
+/// A Win+D the dock carries out itself: Windows never hears of the D, held down (repeats) or let
+/// go, nor of a Win let go with nothing pressed in between (it would open Start).
+#[derive(Default)]
+struct Taken {
+    /// When the D was last heard. A held key repeats well within `HELD_KEY`.
+    d: Option<Instant>,
+    win: bool,
+}
+
+const HELD_KEY: Duration = Duration::from_millis(1200);
+
+impl Taken {
+    fn take(&mut self, now: Instant) {
+        *self = Taken { d: Some(now), win: true };
+    }
+
+    /// Is this D press or release part of the one taken?
+    fn d_event(&mut self, down: bool, now: Instant) -> bool {
+        let ours = self.d.is_some_and(|at| now.duration_since(at) < HELD_KEY);
+        self.d = (down && ours).then_some(now);
+        ours
+    }
+
+    /// Is this the release of the Win key held for it?
+    fn win_event(&mut self, down: bool) -> bool {
+        std::mem::take(&mut self.win) && !down
+    }
+}
+
+#[test]
+fn a_taken_show_desktop_press_is_hidden_from_windows_to_the_end() {
+    let (mut taken, t0) = (Taken::default(), Instant::now());
+    let at = |ms| t0 + Duration::from_millis(ms);
+    assert!(!taken.d_event(true, t0) && !taken.win_event(false));
+    taken.take(t0);
+    assert!(taken.d_event(true, at(500)) && taken.d_event(true, at(530)));
+    assert!(taken.d_event(false, at(560)));
+    // The next press is a new one, and only the Win key's release is still to come.
+    assert!(!taken.d_event(true, at(700)));
+    assert!(taken.win_event(false) && !taken.win_event(false));
+    // A release that was never heard doesn't eat a letter typed later.
+    taken.take(t0);
+    assert!(!taken.d_event(true, at(1300)));
+    assert!(!taken.win_event(true) && !taken.win_event(false));
+}
+
+thread_local! {
+    static TAKEN: std::cell::RefCell<Taken> = std::cell::RefCell::default();
+}
+
+/// Hands Win+D's "bring the windows back" to the dock, if the effect can play it.
+fn bring_back() -> bool {
+    let Some(w) = PUT_AWAY.try_lock().ok().and_then(|w| *w) else { return false };
+    crate::minanim::enabled() && unsafe { IsIconic(HWND(w as *mut _)) }.as_bool() && crate::desktop_back(w)
+}
+
 /// Win+D (show the desktop), Win+M (minimize all) and Win+Down (minimize) are about to minimize
 /// windows: Windows' own animation keeps out of it, if the effect has a picture of the window in
-/// front to play. Win+D with the desktop showing brings the windows back: the effect can't play
-/// that (they're on the screen before anyone hears of it), so Windows animates it.
+/// front to play. Win+D with the desktop showing brings the windows back: by the time anyone
+/// hears of that from Windows they're on the screen, so the dock takes the key and asks Windows
+/// for it once its cover is up (`minanim::restore_desktop`). If it can't, Windows animates it.
 unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_DOWN, VK_LWIN, VK_RWIN};
-        if code >= 0 && (wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        // The others watching the keyboard still hear of a key kept from Windows (the dock's own
+        // Win key search would take Win+D for a tap of Win).
+        let keep = || {
+            CallNextHookEx(None, code, wp, lp);
+            LRESULT(1)
+        };
+        if code >= 0 {
+            let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
             let vk = (*(lp.0 as *const KBDLLHOOKSTRUCT)).vkCode;
-            let win = GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
-            if win && (vk == b'D' as u32 || vk == b'M' as u32 || vk == VK_DOWN.0 as u32) {
+            let held = |k: VIRTUAL_KEY| GetAsyncKeyState(k.0 as i32) < 0;
+            if vk == VK_D.0 as u32 && TAKEN.with_borrow_mut(|t| t.d_event(down, Instant::now())) {
+                return keep();
+            }
+            if (vk == VK_LWIN.0 as u32 || vk == VK_RWIN.0 as u32) && TAKEN.with_borrow_mut(|t| t.win_event(down)) {
+                // An unassigned key before its release, as in `search::shortcut`.
+                let key = |vk, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwFlags: flags, ..Default::default() } } };
+                let sequence = [key(0xe8, KEYBD_EVENT_FLAGS(0)), key(0xe8, KEYEVENTF_KEYUP),
+                    key(vk as u16, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP)];
+                if SendInput(&sequence, std::mem::size_of::<INPUT>() as i32) == 3 {
+                    return keep();
+                }
+            }
+            let win = held(VK_LWIN) || held(VK_RWIN);
+            if down && win && [VK_D, VK_M, VK_DOWN].iter().any(|k| k.0 as u32 == vk) {
                 let front = GetForegroundWindow();
-                let back = vk == b'D' as u32 && crate::apps::desktop_showing(front);
+                // With Ctrl it's a new virtual desktop.
+                let desktop = vk == VK_D.0 as u32 && ![VK_CONTROL, VK_SHIFT, VK_MENU].into_iter().any(held);
+                let back = desktop && crate::apps::desktop_showing(front);
+                if back && bring_back() {
+                    TAKEN.with_borrow_mut(|t| t.take(Instant::now()));
+                    return keep();
+                }
+                if desktop && !back && let Ok(mut w) = PUT_AWAY.try_lock() {
+                    *w = crate::apps::top_window().map(|h| h.0 as isize);
+                }
                 if !back && crate::snapshot::can_play(front) {
                     crate::minanim::quiet_windows_animation();
                 } else {

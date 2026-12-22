@@ -203,6 +203,8 @@ struct Lamp {
     settled: Cell<bool>,
     /// Since when the effect's end has been waiting for that.
     settle_wait: Cell<Option<Instant>>,
+    /// The cover hides the whole display: other windows come back under it as well (Win+D).
+    wide: Cell<bool>,
 }
 
 /// How long the effect's last frame may wait over a window coming back maximized for it to
@@ -628,6 +630,92 @@ fn under_docks(hwnd: HWND) {
     }
 }
 
+thread_local! {
+    /// The window whose return brings back every window Win+D put away, not just itself.
+    static WHOLE_DESKTOP: Cell<Option<isize>> = const { Cell::new(None) };
+    /// When Windows was last asked to bring every window back. It does so a moment later.
+    static ASKED: Cell<Option<(isize, Instant)>> = const { Cell::new(None) };
+}
+
+/// How long the cover takes to fade off the other windows.
+const REVEAL_MS: u32 = 120;
+/// How long Windows gets to bring the windows back after Win+D.
+const DESKTOP_BACK_MS: u64 = 700;
+
+/// Win+D with the desktop showing: `target`, the window that was in front, pours out of its icon
+/// as Windows brings them all back under the effect's cover.
+pub fn restore_desktop(engine: &Rc<Engine>, target: HWND, spot: Option<(RECT, HWND)>) {
+    // Pressed again before Windows got to it.
+    if still_coming(target) { return; }
+    WHOLE_DESKTOP.with(|w| w.set(Some(target.0 as isize)));
+    quiet_windows_animation();
+    if spot.is_some_and(|(icon, dock)| restore(engine, target, icon, dock)) {
+        return;
+    }
+    // No icon or no way to cover it: Windows brings them back its own way.
+    WHOLE_DESKTOP.with(|w| w.set(None));
+    let_windows_animate();
+    toggle_desktop(target);
+}
+
+/// Has Windows been asked to bring `target` back with the others, and not done it yet?
+fn still_coming(target: HWND) -> bool {
+    ASKED.with(|a| a.get()).is_some_and(|(w, at)| w == target.0 as isize && (at.elapsed().as_millis() as u64) < DESKTOP_BACK_MS)
+        && unsafe { IsIconic(target) }.as_bool()
+}
+
+/// Asks Windows for what Win+D does. Should that leave `target` minimized (Windows had nothing to
+/// bring back), it comes back by itself.
+fn toggle_desktop(target: HWND) {
+    let raw = target.0 as isize;
+    ASKED.with(|a| a.set(Some((raw, Instant::now()))));
+    // Explorer may take its time to answer: not on the docks' thread.
+    std::thread::spawn(move || unsafe {
+        use windows::Win32::System::Com::*;
+        use windows::Win32::UI::Shell::{IShellDispatch4, Shell};
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let asked = CoCreateInstance::<_, IShellDispatch4>(&Shell, None, CLSCTX_INPROC_SERVER).and_then(|shell| shell.ToggleDesktop());
+        if com { CoUninitialize(); }
+        let target = HWND(raw as *mut _);
+        let t0 = Instant::now();
+        while asked.is_ok() && (t0.elapsed().as_millis() as u64) < DESKTOP_BACK_MS {
+            if !IsIconic(target).as_bool() {
+                log(&format!("show desktop: window back after {:?}", t0.elapsed()));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        log(&format!("show desktop: window not brought back ({asked:?}), restoring it alone"));
+        let _ = ShowWindowAsync(target, SW_RESTORE);
+        let _ = SetForegroundWindow(target);
+    });
+}
+
+/// Would other windows come back on `target`'s display along with it?
+fn others_coming_back(target: HWND) -> bool {
+    unsafe extern "system" fn look(hwnd: HWND, found: LPARAM) -> BOOL {
+        let found = unsafe { &mut *(found.0 as *mut (HWND, bool)) };
+        unsafe {
+            if hwnd != found.0 && IsIconic(hwnd).as_bool() && crate::apps::is_app_window(hwnd, std::process::id())
+                && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(found.0, MONITOR_DEFAULTTONEAREST) {
+                found.1 = true;
+            }
+        }
+        BOOL::from(!found.1)
+    }
+    let mut found = (target, false);
+    unsafe { let _ = EnumWindows(Some(look), LPARAM(&mut found as *mut _ as isize)); }
+    found.1
+}
+
+/// `area` grown to the whole display `target` is on.
+fn whole_display(target: HWND, area: RECT) -> RECT {
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST), &mut mi) }.as_bool() { return area; }
+    let m = mi.rcMonitor;
+    RECT { left: area.left.min(m.left), top: area.top.min(m.top), right: area.right.max(m.right), bottom: area.bottom.max(m.bottom) }
+}
+
 /// Animate from the target display's icon. Return false for a plain restore.
 pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> bool {
     if !ENABLED.load(Ordering::Relaxed) || !unsafe { IsIconic(target) }.as_bool() {
@@ -649,7 +737,11 @@ pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> boo
             && has_content(snap)
     });
     // What's behind the window's spot (and its shadow), before anything changes there.
-    let area = cover_area(win);
+    let mut area = cover_area(win);
+    // Win+D brings the other windows back too. Covered to the end of the effect, they don't
+    // stand around with a hole in them where this one's cover is.
+    let wide = WHOLE_DESKTOP.with(|w| w.get()) == Some(target.0 as isize) && others_coming_back(target);
+    if wide { area = whole_display(target, area); }
     // Not while an effect is still on the screen (the window still pouring into its icon, when
     // it's clicked again quickly): the picture would be of the effect, and would stay up as a
     // second, frozen window while this one pours out.
@@ -669,6 +761,7 @@ pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> boo
                 lamp.drop_backdrop();
                 return false;
             }
+            lamp.wide.set(wide);
             // Also release the cover if the compositor never acknowledges it.
             unsafe { SetTimer(lamp.hwnd, TIMER_RESTORE_FRAME, 350, None); }
             true
@@ -677,7 +770,11 @@ pub fn restore(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND) -> boo
     let ok = start(engine, target, &snap, win, icon, false);
     let early = ok
         && behind.is_some_and(|b| {
-            LAMP.with(|l| l.try_borrow_mut().ok().and_then(|mut l| l.as_mut().map(|lamp| lamp.bring_back_early(engine, b, area, dock))).unwrap_or(false))
+            LAMP.with(|l| l.try_borrow_mut().ok().and_then(|mut l| l.as_mut().map(|lamp| {
+                let early = lamp.bring_back_early(engine, b, area, dock);
+                lamp.wide.set(early && wide);
+                early
+            })).unwrap_or(false))
         });
     log(&format!(
         "restore: effect ready in {:?}, picture {}x{} for window {}x{}, window back early: {early}",
@@ -1032,6 +1129,12 @@ fn start(engine: &Rc<Engine>, target: HWND, snap: &Arc<snapshot::Snap>, win: REC
 /// Restores a window straight into place, without Windows' own zoom animation (the effect
 /// has just shown it coming out of the icon).
 fn restore_now(hwnd: HWND) {
+    if WHOLE_DESKTOP.with(|w| w.get()) == Some(hwnd.0 as isize) {
+        WHOLE_DESKTOP.with(|w| w.set(None));
+        quiet_windows_animation();
+        toggle_desktop(hwnd);
+        return;
+    }
     unsafe {
         let mut ai = ANIMATIONINFO { cbSize: std::mem::size_of::<ANIMATIONINFO>() as u32, iMinAnimate: 0 };
         let got = SystemParametersInfoW(SPI_GETANIMATION, ai.cbSize, Some(&mut ai as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok();
@@ -1179,6 +1282,10 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 lamp.maxed_look = None;
                 lamp.last = Some((target.0 as isize, false, Instant::now()));
                 log("restore: animated new window capture");
+            } else if still_coming(target) {
+                // Windows is bringing it back with the others: its time starts when it's there.
+                lamp.awaiting_frame = Some((target, icon, destination, Instant::now()));
+                unsafe { SetTimer(hwnd, TIMER_RESTORE_FRAME, 15, None); }
             } else if since.elapsed().as_millis() < 180 && !unsafe { IsIconic(target) }.as_bool() {
                 crate::request_window_snapshot(target);
                 unsafe { SetTimer(hwnd, TIMER_RESTORE_FRAME, 15, None); }
@@ -1225,6 +1332,12 @@ pub fn on_timer(hwnd: HWND, id: usize) {
         // (Fading the backdrop too would let what's behind show through halfway.)
         if covering() {
             bring_back_now();
+            // Not back yet: the last frame stays until it is.
+            let target = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().and_then(|lamp| lamp.live.as_ref().map(|v| v.0))));
+            if target.is_some_and(still_coming) {
+                unsafe { SetTimer(hwnd, TIMER_DONE, 15, None); }
+                return;
+            }
             // A window coming back maximized may still be drawing itself at its un-maximized
             // size (browsers do, for a moment): the last frame (how it looked when it went)
             // stays over it until it has drawn itself as it should, for a while at most.
@@ -1248,9 +1361,13 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 }
                 return;
             }
+            let mut reveal = 0;
             LAMP.with(|l| {
                 let Ok(l) = l.try_borrow() else { return };
                 let Some(lamp) = l.as_ref() else { return };
+                // Other windows came back under the cover too: it fades to show them, with the
+                // last frame still over this window, before that goes.
+                if lamp.wide.get() { reveal = REVEAL_MS; }
                 lamp.show_sharp();
                 if let Some(s) = lamp.shade.borrow().as_ref() {
                     let _ = s.StopAnimation(&HSTRING::from("Opacity"));
@@ -1261,18 +1378,26 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 // frame the effect's leaves; hiding the window itself would land a frame apart.
                 if let Some((_, g)) = &lamp.backdrop {
                     let _ = g.root.StopAnimation(&HSTRING::from("Opacity"));
-                    let _ = g.root.SetOpacity(0.0);
+                    let shown = reveal > 0 && g.compositor.CreateScalarKeyFrameAnimation().and_then(|fade| {
+                        fade.InsertKeyFrame(0.0, 1.0)?;
+                        fade.InsertKeyFrame(1.0, 0.0)?;
+                        fade.SetDuration(ms(reveal))?;
+                        g.root.StartAnimation(&HSTRING::from("Opacity"), &fade)
+                    }).is_ok();
+                    if !shown { let _ = g.root.SetOpacity(0.0); }
                 }
                 if let Ok(fade) = lamp.gfx.compositor.CreateScalarKeyFrameAnimation() {
+                    let out = if lamp.upscaled() { handoff_ms().min(40) } else { handoff_ms() };
                     let _ = fade.InsertKeyFrame(0.0, 1.0);
+                    if reveal > 0 { let _ = fade.InsertKeyFrame(reveal as f32 / (reveal + out) as f32, 1.0); }
                     let _ = fade.InsertKeyFrame(1.0, 0.0);
-                    let _ = fade.SetDuration(ms(if lamp.upscaled() { handoff_ms().min(40) } else { handoff_ms() }));
+                    let _ = fade.SetDuration(ms(reveal + out));
                     let _ = lamp.gfx.root.StartAnimation(&HSTRING::from("Opacity"), &fade);
                 }
             });
             unsafe {
                 let _ = KillTimer(hwnd, TIMER_FRESH);
-                SetTimer(hwnd, TIMER_HIDE, handoff_ms() + 40, None);
+                SetTimer(hwnd, TIMER_HIDE, reveal + handoff_ms() + 40, None);
             }
             return;
         }
@@ -1356,6 +1481,7 @@ impl Lamp {
             maxed_look: None,
             settled: Cell::new(false),
             settle_wait: Cell::new(None),
+            wide: Cell::new(false),
         })
     }
 
@@ -1505,6 +1631,7 @@ impl Lamp {
     fn drop_backdrop(&mut self) {
         self.awaiting_frame = None;
         self.live = None;
+        self.wide.set(false);
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_RESTORE_FRAME);
             let _ = KillTimer(self.hwnd, TIMER_EARLY);

@@ -151,6 +151,8 @@ pub fn refresh_soon() {
 pub const WM_APP_PREMIN_PRESSED: u32 = WM_APP + 23;
 /// Posted to the controller when the mouse is let go after a press on the desktop's icons.
 pub const WM_APP_DESKTOP_RELEASED: u32 = WM_APP + 118;
+/// Win+D is to bring the windows back; WPARAM: the one that was in front (see `premin`).
+const WM_APP_DESKTOP_BACK: u32 = WM_APP + 119;
 /// Sent to the controller window: a click on Not Another Dock's own tray icon.
 const WM_APP_OWN_TRAY: u32 = WM_APP + 24;
 /// Posted to the controller window: open the dock's menu for a click on that icon.
@@ -192,6 +194,11 @@ pub fn desktop_released() {
     unsafe {
         let _ = PostMessageW(controller(), WM_APP_DESKTOP_RELEASED, WPARAM(0), LPARAM(0));
     }
+}
+
+/// Win+D with the desktop showing. False if the docks can't be told.
+pub fn desktop_back(front: isize) -> bool {
+    unsafe { PostMessageW(controller(), WM_APP_DESKTOP_BACK, WPARAM(front as usize), LPARAM(0)) }.is_ok()
 }
 
 pub fn premin_pressed(hwnd: HWND) {
@@ -775,6 +782,13 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             LRESULT(0)
         }
+        WM_APP_DESKTOP_BACK => {
+            let w = HWND(wp.0 as *mut _);
+            if let Some(engine) = ENGINE.with(|e| e.borrow().clone()) {
+                minanim::restore_desktop(&engine, w, dock::restore_spot(w));
+            }
+            LRESULT(0)
+        }
         WM_APP_PREMIN_PRESSED => {
             // Refresh even an existing cover: the active tab may have changed.
             let w = HWND(wp.0 as *mut _);
@@ -1119,6 +1133,7 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
         }
         if event == EVENT_SYSTEM_MINIMIZEEND {
             snapshot::restored(hwnd);
+            premin::window_back();
             LAST_BACK.with(|b| b.set(Some(std::time::Instant::now())));
             SetTimer(controller(), TIMER_SNAP, BACK_SNAP_MS, None);
         }
