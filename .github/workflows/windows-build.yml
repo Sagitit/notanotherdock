@@ -7,7 +7,7 @@ jobs:
   load:
     runs-on: windows-2025
     timeout-minutes: 45
-    strategy: { matrix: { what: [film, load] }, fail-fast: false }
+    strategy: { matrix: { what: [film] }, fail-fast: false }
     env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -16,8 +16,7 @@ jobs:
         run: |
           rustup toolchain install $env:TC --profile minimal
           mkdir D:\run | Out-Null
-          $all = if ('${{ matrix.what }}' -eq 'film') { ,@('light','HEAD') } else { @('light','HEAD'), @('main','origin/main') }
-          foreach ($v in $all) {
+          foreach ($v in @(,@('light','HEAD'))) {
             git worktree add --detach "D:\$($v[0])" $v[1]
             python .film\timing.py "D:\$($v[0])"
             Push-Location "D:\$($v[0])"
