@@ -604,7 +604,10 @@ pub fn screen_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
             above = next;
             if above == dock || !IsWindowVisible(above).as_bool() || IsIconic(above).as_bool() { continue; }
             let mut other = RECT::default();
-            if GetWindowRect(above, &mut other).is_err() || other.left >= area.right || other.right <= area.left
+            // What it shows: a maximized window's invisible borders reach onto the next display.
+            let shown = DwmGetWindowAttribute(above, DWMWA_EXTENDED_FRAME_BOUNDS, &mut other as *mut _ as *mut _,
+                std::mem::size_of::<RECT>() as u32).is_ok() || GetWindowRect(above, &mut other).is_ok();
+            if !shown || other.left >= area.right || other.right <= area.left
                 || other.top >= area.bottom || other.bottom <= area.top { continue; }
             let mut cloaked = 0u32;
             if DwmGetWindowAttribute(above, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4).is_ok()
