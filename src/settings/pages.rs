@@ -306,7 +306,7 @@ impl View<'_> {
                         )
                     },
                     Row { enabled: !reduce, ..row("bounce_on_launch", "\u{E768}", "Bounce when launching an app", "", Toggle) },
-                    row("hover_glide", "\u{E7C2}", "Slide hover highlights", "Move the highlight between playback and tray controls", Toggle),
+                    row("hover_glide", "\u{E7C2}", "Slide hover highlights", "Move the highlight between window previews, playback and tray controls", Toggle),
                     row("reduce_motion", "\u{E7B3}", "Reduce motion", "Short fades instead of big moves: pop-ups fade in place, no magic lamp, no bouncing", Toggle),
                 ]),
             )

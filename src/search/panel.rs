@@ -1653,6 +1653,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     true
                 }) == Some(true)
                 {
+                    // Windows next brings up whatever is behind search. With no app open, that's
+                    // the taskbar if Windows has shown it again, and it would cover the dock.
+                    if GetForegroundWindow() == hwnd {
+                        crate::taskbar::rehide();
+                    }
                     let _ = ShowWindow(hwnd, SW_HIDE);
                     execute();
                 }

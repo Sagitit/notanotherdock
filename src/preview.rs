@@ -3,11 +3,12 @@
 //!
 //! Look and motion follow WinUI 3 flyouts: an acrylic (frosted, blurred) panel with a hairline
 //! border and 8 px corners that scales up and fades in. Moving to another app makes the panel
-//! glide and resize to its new spot while the contents cross-fade.
+//! glide and take its new shape, standing on the dock all the while, as the contents cross-fade. Pointing from one picture to
+//! the next slides the highlight over and fades the × and the title's brightness.
 //!
 //! The pictures are DWM thumbnails: Windows itself draws the live window image into our popup
-//! (the same thing the taskbar does). They can't ride on our animations, so they fade in once
-//! the panel has settled.
+//! (the same thing the taskbar does). They can't ride on our animations: as the popup opens they
+//! fade in once the panel has settled, and as it glides both are moved together, frame by frame.
 
 use crate::gfx::{CardTile, Gfx, ms, v2, v3};
 use std::time::Instant;
@@ -42,10 +43,56 @@ fn pop_spring() -> &'static (Vec<(f32, f32)>, f32) {
     S.get_or_init(|| crate::morph::spring(0.78, 340.0))
 }
 fn glide_ms() -> u32 {
-    crate::motion::ms(260, crate::motion::Kind::Preview)
+    crate::motion::ms(300, crate::motion::Kind::Preview)
 }
 fn fade_ms() -> u32 {
     crate::motion::ms(140, crate::motion::Kind::Preview)
+}
+
+/// The highlight sliding to another picture, and what fades with it.
+fn hover_ms() -> u32 {
+    crate::motion::ms(180, crate::motion::Kind::Preview)
+}
+/// A title's opacity while its window isn't pointed at.
+const TITLE_REST: f32 = 0.786;
+
+/// Does the highlight slide over to the next picture (rather than fade in there)? Only while it
+/// can still be seen on the last one: `left_ms` ago the mouse left that one (0 = still on it).
+fn slides(left_ms: Option<u32>, fade_ms: u32, glides: bool) -> bool {
+    glides && left_ms.is_some_and(|t| t < fade_ms)
+}
+
+/// `rect` (left, top, right, bottom) of a panel `full` big, while the panel is `now` big: titles
+/// stay along the top, pictures keep their distance to every side.
+fn mapped(rect: [f32; 4], full: (f32, f32), now: (f32, f32)) -> [f32; 4] {
+    let k = now.0 / full.0.max(1.0);
+    [rect[0] * k, rect[1], rect[2] * k, (now.1 - (full.1 - rect[3])).max(rect[1])]
+}
+
+/// The tile under (x, y) in the popup, and whether that's its ×, with the panel `now` (x, y,
+/// width, height): as it's drawn then, on the way too. `tiles`: each one's place and its ×'s in
+/// the panel `full` big.
+fn tile_at(tiles: impl Iterator<Item = ([f32; 4], [f32; 4])>, full: (f32, f32), now: [f32; 4], (x, y): (f32, f32)) -> Option<(usize, bool)> {
+    let (x, y) = (x - now[0], y - now[1]);
+    let inside = |r: [f32; 4]| x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
+    tiles.enumerate().find_map(|(i, (rect, close))| {
+        let tile = mapped(rect, full, (now[2], now[3]));
+        // The × keeps its distance to the tile's right edge.
+        let dx = tile[2] - rect[2];
+        inside(tile).then(|| (i, inside([close[0] + dx, close[1], close[2] + dx, close[3]])))
+    })
+}
+
+/// How far a glide is after `t` (0 to 1): the panel's way and shape, and the pictures' cross-fade
+/// (over a little sooner).
+fn glide_steps(t: f32) -> (f32, f32) {
+    let way = 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3);
+    let f = (t / 0.8).clamp(0.0, 1.0);
+    (way, f * f * (3.0 - 2.0 * f))
+}
+
+fn between(from: [f32; 4], to: [f32; 4], k: f32) -> [f32; 4] {
+    std::array::from_fn(|i| from[i] + (to[i] - from[i]) * k)
 }
 
 fn picture_fade(elapsed_ms: f32, delay_ms: f32, duration_ms: f32) -> f32 {
@@ -55,7 +102,55 @@ fn picture_fade(elapsed_ms: f32, delay_ms: f32, duration_ms: f32) -> f32 {
 
 #[cfg(test)]
 mod fade_tests {
-    use super::picture_fade;
+    use super::{between, glide_steps, mapped, picture_fade, slides, tile_at};
+
+    #[test]
+    fn the_mouse_hits_the_tile_drawn_under_it_during_a_glide() {
+        // Two windows in a panel 400 wide, gliding in from the right and still 200 wide.
+        let tiles = [([8.0, 8.0, 198.0, 192.0], [166.0, 10.0, 194.0, 38.0]), ([202.0, 8.0, 392.0, 192.0], [360.0, 10.0, 388.0, 38.0])];
+        let hit = |now, at| tile_at(tiles.into_iter(), (400.0, 200.0), now, at);
+        let (settled, moving) = ([100.0, 50.0, 400.0, 200.0], [300.0, 80.0, 200.0, 170.0]);
+        assert_eq!(hit(settled, (150.0, 100.0)), Some((0, false)));
+        assert_eq!(hit(settled, (475.0, 75.0)), Some((1, true)));
+        // The same spot is on the second window once settled, but on the first one now.
+        assert_eq!(hit(settled, (350.0, 150.0)), Some((1, false)));
+        assert_eq!(hit(moving, (350.0, 150.0)), Some((0, false)));
+        assert_eq!(hit(moving, (480.0, 105.0)), Some((1, true)));
+        assert_eq!(hit(moving, (150.0, 100.0)), None);
+    }
+
+    #[test]
+    fn a_changing_panel_stays_on_the_dock_and_holds_its_pictures() {
+        // A wide window's preview (x, y, width, height) to a tall one's; both end at y = 316.
+        let (wide, tall) = ([40.0, 110.0, 272.0, 206.0], [130.0, 0.0, 152.0, 316.0]);
+        let picture = [16.0, 40.0, 256.0, 190.0];
+        assert_eq!(mapped(picture, (272.0, 206.0), (272.0, 206.0)), picture);
+        for i in 0..=20 {
+            let (k, _) = glide_steps(i as f32 / 20.0);
+            let [_, y, w, h] = between(wide, tall, k);
+            assert!((y + h - 316.0).abs() < 0.01);
+            let [l, t, r, b] = mapped(picture, (272.0, 206.0), (w, h));
+            assert!(l > 0.0 && r > l && r < w && t == 40.0 && (h - b - 16.0).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn a_glide_starts_and_ends_exactly() {
+        assert_eq!(glide_steps(0.0), (0.0, 0.0));
+        assert_eq!(glide_steps(1.0), (1.0, 1.0));
+        assert_eq!(glide_steps(2.0), (1.0, 1.0));
+        assert_eq!(between([1.0; 4], [3.0; 4], 1.0), [3.0; 4]);
+    }
+
+    #[test]
+    fn highlight_slides_only_while_still_seen_and_when_allowed() {
+        assert!(slides(Some(0), 180, true));
+        // Over the gap between two pictures and on to the next.
+        assert!(slides(Some(30), 180, true));
+        assert!(!slides(Some(180), 180, true));
+        assert!(!slides(None, 180, true));
+        assert!(!slides(Some(0), 180, false));
+    }
 
     #[test]
     fn picture_fade_uses_elapsed_time_at_each_refresh_rate() {
@@ -82,14 +177,55 @@ struct Tile {
     /// Where the live picture goes, in panel pixels.
     picture: [f32; 4],
     thumb: Option<isize>,
+    /// Stands in for the live picture of a minimized window, and its full size.
+    still: Option<(SpriteVisual, f32, f32)>,
+    look: Option<TileLook>,
+}
+
+/// The parts of a tile that change as the mouse comes and goes; they fade by themselves.
+struct TileLook {
+    title: SpriteVisual,
+    close: SpriteVisual,
+    /// The × on red, while the mouse is on it.
+    close_red: SpriteVisual,
 }
 
 /// One set of contents (titles, highlight, icons). Two of them take turns so that switching
 /// apps can cross-fade.
 struct Layer {
     root: ContainerVisual,
-    text: SpriteVisual,
-    surface: CompositionDrawingSurface,
+    /// Behind the window pointed at.
+    highlight: SpriteVisual,
+    highlight_mask: CompositionMaskBrush,
+    highlight_color: CompositionColorBrush,
+    /// All the titles, each shown by its tile's own visual.
+    titles: CompositionDrawingSurface,
+    /// The × as it is, and on red.
+    close: [CompositionDrawingSurface; 2],
+}
+
+/// How visible a set of contents is, 0 to 1.
+#[derive(Clone, Copy)]
+struct Shown {
+    live: f32,
+    still: f32,
+    /// The titles, × and highlight.
+    text: f32,
+}
+
+/// The last app's contents, fading out as the panel glides to the next one's.
+struct Outgoing {
+    tiles: Vec<Tile>,
+    size: (f32, f32),
+    layer: usize,
+    shown: Shown,
+}
+
+/// The panel on its way from an older place (x, y, width, height).
+struct Glide {
+    from: [f32; 4],
+    start: Instant,
+    ms: f32,
 }
 
 pub struct Preview {
@@ -98,28 +234,39 @@ pub struct Preview {
     panel: ContainerVisual,
     round: crate::gfx::Rounded,
     layers: [Layer; 2],
+    /// The minimized windows' pictures.
+    stills: ContainerVisual,
     current: usize,
     tiles: Vec<Tile>,
+    shown: Shown,
+    outgoing: Option<Outgoing>,
+    glide: Option<Glide>,
     scale: f32,
-    /// Panel position (x within the popup) and size.
-    panel_x: f32,
+    /// Where the panel goes (within the popup) and its size.
+    panel_at: (f32, f32),
     panel_size: (f32, f32),
-    /// The popup window spans the display's width; only the panel takes the mouse.
-    win_x: i32,
-    win_w: i32,
+    /// Where it is now: x, y, width, height.
+    now: [f32; 4],
+    /// The point it grows from and shrinks back to, within the panel.
+    centre: (f32, f32),
+    /// The popup window's corner. It has room for the panel wherever it glides; only the panel
+    /// takes the mouse.
+    win: (i32, i32),
     /// Which dock item the popup belongs to (None = hidden or closing).
     pub key: Option<String>,
     /// The windows it shows, to notice when they change.
     pub windows: Vec<HWND>,
     hover: Option<usize>,
     hover_close: bool,
+    /// When the mouse left the last picture it was on.
+    unhovered: Option<Instant>,
     tracking: bool,
+    /// Where it last was in the popup.
+    mouse: (f32, f32),
     /// Pictures fade in from this moment (after a delay while the panel moves).
     fade_from: Option<Instant>,
     fade_delay_ms: u32,
     frames: crate::frames::FrameClock,
-    ease: CubicBezierEasingFunction,
-    glide: ImplicitAnimationCollection,
     /// Still growing until then: clicks wait (what's drawn isn't where it will be).
     growing_until: Option<Instant>,
     /// Still shrinking away until then: opened again before, it turns round from there.
@@ -151,22 +298,7 @@ impl Preview {
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &no_round as *const _ as *const _, 4);
             let gfx = Gfx::new(&dock_gfx.engine(), hwnd).ok()?;
             let c = gfx.compositor.clone();
-            let build = || -> Result<(ContainerVisual, crate::gfx::Rounded, [Layer; 2], CubicBezierEasingFunction, ImplicitAnimationCollection)> {
-                // WinUI's "decelerate" curve: quick start, long soft landing.
-                let ease = c.CreateCubicBezierEasingFunction(v2(0.1, 0.9), v2(0.2, 1.0))?;
-                let glide = c.CreateImplicitAnimationCollection()?;
-                let fin = HSTRING::from("this.FinalValue");
-                let off = c.CreateVector3KeyFrameAnimation()?;
-                off.InsertExpressionKeyFrameWithEasingFunction(1.0, &fin, &ease)?;
-                off.SetDuration(ms(glide_ms()))?;
-                off.SetTarget(&HSTRING::from("Offset"))?;
-                glide.Insert(&HSTRING::from("Offset"), &off)?;
-                let size = c.CreateVector2KeyFrameAnimation()?;
-                size.InsertExpressionKeyFrameWithEasingFunction(1.0, &fin, &ease)?;
-                size.SetDuration(ms(glide_ms()))?;
-                size.SetTarget(&HSTRING::from("Size"))?;
-                glide.Insert(&HSTRING::from("Size"), &size)?;
-
+            let build = || -> Result<(ContainerVisual, crate::gfx::Rounded, [Layer; 2], ContainerVisual)> {
                 // The panel: acrylic = blurred backdrop + tint, rounded, with a hairline border.
                 let panel = c.CreateContainerVisual()?;
                 panel.SetOpacity(0.0)?;
@@ -182,49 +314,66 @@ impl Preview {
                 tint.SetBrush(&c.CreateColorBrushWithColor(crate::gfx::panel_tint(crate::settings::panel_dark()))?)?;
                 tint.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
                 panel.Children()?.InsertAtTop(&tint)?;
+                // Contents of another size than the panel's now are cut at its edges.
+                let contents = c.CreateContainerVisual()?;
+                contents.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+                contents.SetClip(&c.CreateInsetClip()?)?;
+                panel.Children()?.InsertAtTop(&contents)?;
                 let mut layers = Vec::new();
                 for _ in 0..2 {
                     let root = c.CreateContainerVisual()?;
                     root.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
                     root.SetOpacity(0.0)?;
-                    let surface = gfx.new_surface(10.0, 10.0)?;
-                    let text = c.CreateSpriteVisual()?;
-                    text.SetBrush(&c.CreateSurfaceBrushWithSurface(&surface)?)?;
-                    root.Children()?.InsertAtTop(&text)?;
-                    panel.Children()?.InsertAtTop(&root)?;
-                    layers.push(Layer { root, text, surface });
+                    let highlight = c.CreateSpriteVisual()?;
+                    let highlight_color = c.CreateColorBrush()?;
+                    let highlight_mask = c.CreateMaskBrush()?;
+                    highlight_mask.SetSource(&highlight_color)?;
+                    highlight.SetBrush(&highlight_mask)?;
+                    highlight.SetOpacity(0.0)?;
+                    root.Children()?.InsertAtTop(&highlight)?;
+                    contents.Children()?.InsertAtTop(&root)?;
+                    let titles = gfx.new_surface(10.0, 10.0)?;
+                    let close = [gfx.new_surface(10.0, 10.0)?, gfx.new_surface(10.0, 10.0)?];
+                    layers.push(Layer { root, highlight, highlight_mask, highlight_color, titles, close });
                 }
+                let stills = c.CreateContainerVisual()?;
+                contents.Children()?.InsertAtTop(&stills)?;
                 // Smooth rounded corners and a hairline border on top of everything.
                 let mut round = crate::gfx::Rounded::new(&panel);
                 round.fit(&gfx, &panel, r, 1.0, windows::UI::Color { A: 0x2A, R: 255, G: 255, B: 255 })?;
                 gfx.root.Children()?.InsertAtTop(&panel)?;
                 let mut it = layers.into_iter();
-                Ok((panel, round, [it.next().unwrap(), it.next().unwrap()], ease, glide))
+                Ok((panel, round, [it.next().unwrap(), it.next().unwrap()], stills))
             };
-            let (panel, round, layers, ease, glide) = build().ok()?;
+            let (panel, round, layers, stills) = build().ok()?;
             Some(Preview {
                 hwnd,
                 gfx,
                 panel,
                 round,
                 layers,
+                stills,
                 current: 0,
                 tiles: Vec::new(),
-                scale: 1.0,
-                panel_x: 0.0,
+                shown: Shown { live: 0.0, still: 0.0, text: 0.0 },
+                outgoing: None,
+                glide: None,
+                scale: 0.0,
+                panel_at: (0.0, 0.0),
                 panel_size: (0.0, 0.0),
-                win_x: 0,
-                win_w: 0,
+                now: [0.0; 4],
+                centre: (0.0, 0.0),
+                win: (0, 0),
                 key: None,
                 windows: Vec::new(),
                 hover: None,
                 hover_close: false,
+                unhovered: None,
                 tracking: false,
+                mouse: (0.0, 0.0),
                 fade_from: None,
                 fade_delay_ms: 0,
                 frames: crate::frames::FrameClock::new(),
-                ease,
-                glide,
                 growing_until: None,
                 closing_until: None,
             })
@@ -240,11 +389,26 @@ impl Preview {
     /// it glides over. `icon` stands in for minimized windows, which have no live picture.
     pub fn show(&mut self, key: &str, windows: &[HWND], icon: Option<CompositionBrush>, anchor_x: f32, bottom: f32, from_y: Option<f32>, screen: RECT, scale: f32) {
         let was_open = self.visible();
+        // Already open: what it showed fades out as the panel glides over.
+        self.drop_outgoing();
+        let outgoing = was_open.then(|| Outgoing { tiles: std::mem::take(&mut self.tiles), size: self.panel_size, layer: self.current, shown: self.shown });
         self.clear_thumbs();
+        self.outgoing = outgoing;
+        if !was_open {
+            // (Opened again before it was gone: its last pictures are still there.)
+            let _ = self.stills.Children().map(|k| k.RemoveAll());
+        }
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_HIDE);
         }
         let s = scale;
+        if s != self.scale {
+            for layer in &self.layers {
+                if let Ok(mask) = self.gfx.rounded_brush(6.0 * s, None) {
+                    let _ = layer.highlight_mask.SetMask(&mask);
+                }
+            }
+        }
         self.scale = s;
         let n = windows.len().max(1) as f32;
         // Sizes at 100% scaling. Every picture is the same height and as wide as its window's
@@ -288,9 +452,15 @@ impl Preview {
         let w = needed(&box_ws).min(room.max(box_ws.first().copied().unwrap_or(min_box) + inner * 2.0 + pad * 2.0)).ceil();
         let h = (tile_h + pad * 2.0).ceil();
 
-        // The popup spans the display's width so the panel can glide along it.
+        // The popup spans the display's width so the panel can glide along it, and is as tall as
+        // any panel gets (beside a side dock: as the display), so it can grow and glide upwards.
         let (win_x, win_w) = (screen.left, screen.right - screen.left);
-        let win_y = ((bottom - h).round() as i32).max(screen.top+(8.*s) as i32);
+        let panel_top = ((bottom - h).round() as i32).max(screen.top+(8.*s) as i32);
+        let tallest = (title_h + 260.0 * s + inner + pad * 2.0).ceil();
+        let (win_y, win_end) = if from_y.is_some() { (screen.top, screen.bottom) } else { (((bottom - tallest).round() as i32).max(screen.top), 0) };
+        let win_y = win_y.min(panel_top);
+        let win_h = win_end.max(panel_top + h as i32) - win_y;
+        let y = (panel_top - win_y) as f32;
         let x = crate::gfx::fit(anchor_x - w / 2.0, screen.left as f32 + 8.0 * s, screen.right as f32 - w - 8.0 * s) - win_x as f32;
         let x = x.round();
 
@@ -298,11 +468,11 @@ impl Preview {
         let old = self.current;
         let new = if was_open { 1 - old } else { old };
         let layer = &self.layers[new];
-        let _ = layer.root.Children().map(|k| {
-            let _ = k.RemoveAll();
-            let _ = k.InsertAtTop(&layer.text);
-        });
-        let _ = layer.text.SetSize(v2(w, h));
+        self.clear_layer(new);
+        let _ = layer.highlight.SetImplicitAnimations(None::<&ImplicitAnimationCollection>);
+        let _ = layer.highlight.StopAnimation(&HSTRING::from("Opacity"));
+        let _ = layer.highlight.SetOpacity(0.0);
+        let fades = self.hover_animations(false);
         let mut left = pad;
         for (i, &hwnd) in windows.iter().enumerate() {
             let box_w = box_ws[i];
@@ -313,6 +483,7 @@ impl Preview {
             let close = [rect[2] - 4.0 * s - cs, pad + (title_h - cs) / 2.0, rect[2] - 4.0 * s, pad + (title_h + cs) / 2.0];
             let picture = [left + inner, pad + title_h, left + inner + box_w, pad + title_h + box_h];
             let snap = if unsafe { IsIconic(hwnd).as_bool() } { crate::snapshot::get_preview(hwnd) } else { None };
+            let mut still = None;
             if let Some(snap) = snap {
                 // Minimized: Windows has no live picture, so show how it looked last.
                 if let (Ok(surface), Ok(sprite)) = (self.gfx.image_surface(&snap.pixels, snap.w, snap.h), c.CreateSpriteVisual()) {
@@ -323,76 +494,69 @@ impl Preview {
                         let _ = brush.SetStretch(CompositionStretch::Fill);
                         let _ = sprite.SetBrush(&brush);
                     }
-                    let _ = sprite.SetSize(v2(dw, dh));
-                    let _ = sprite.SetOffset(v3((picture[0] + (box_w - dw) / 2.0).round(), (picture[1] + (box_h - dh) / 2.0).round(), 0.0));
-                    let _ = layer.root.Children().map(|k| k.InsertAtTop(&sprite));
+                    still = Some((sprite, dw, dh));
                 }
             } else if unsafe { IsIconic(hwnd).as_bool() } {
                 // Minimized and never seen: show the app's icon instead of a picture.
                 if let (Some(brush), Ok(sprite)) = (icon.as_ref(), c.CreateSpriteVisual()) {
                     let sz = (box_h * 0.45).min(64.0 * s);
                     let _ = sprite.SetBrush(brush);
-                    let _ = sprite.SetSize(v2(sz, sz));
-                    let _ = sprite.SetOffset(v3(picture[0] + (box_w - sz) / 2.0, picture[1] + (box_h - sz) / 2.0, 0.0));
-                    let _ = layer.root.Children().map(|k| k.InsertAtTop(&sprite));
+                    still = Some((sprite, sz, sz));
                 }
             }
-            self.tiles.push(Tile { hwnd, title: window_title(hwnd), rect, close, picture, thumb: None });
+            if let Some((sprite, ..)) = &still {
+                let _ = sprite.SetOpacity(0.0);
+                let _ = self.stills.Children().map(|k| k.InsertAtTop(sprite));
+            }
+            let look = self.tile_look(layer, (w, h), rect, close, fades.as_ref()).ok();
+            self.tiles.push(Tile { hwnd, title: window_title(hwnd), rect, close, picture, thumb: None, still, look });
             left += tile_w + gap;
         }
 
         self.hover = None;
         self.hover_close = false;
+        self.unhovered = None;
         self.key = Some(key.to_string());
         self.windows = windows.to_vec();
-        let old_x = self.panel_x;
-        let old_w = self.panel_size.0;
-        self.panel_x = x;
+        self.panel_at = (x, y);
         self.panel_size = (w, h);
+        // The icon: below the panel, or beside it for a side dock.
+        self.centre = match from_y {
+            Some(y) => ((anchor_x - win_x as f32 - x).clamp(0.0, w), (y - panel_top as f32).clamp(0.0, h)),
+            None => (w / 2.0, h),
+        };
         self.current = new;
         self.redraw();
 
         unsafe {
-            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, win_x, win_y, win_w, h as i32, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, win_x, win_y, win_w, win_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             crate::liquid::refresh();
         }
-        self.win_x = win_x;
-        self.win_w = win_w;
+        let old_win = std::mem::replace(&mut self.win, (win_x, win_y));
+        self.fade_from = None;
 
         if was_open {
-            // Glide from the old spot to the new one; the contents cross-fade. (At today's
-            // speed: it may have been changed in Settings since the glide was made.)
-            for key in ["Offset", "Size"] {
-                if let Ok(a) = self.glide.Lookup(&HSTRING::from(key)).and_then(|a| a.cast::<KeyFrameAnimation>()) {
-                    let _ = a.SetDuration(ms(glide_ms()));
-                }
-            }
-            let _ = self.panel.SetImplicitAnimations(&self.glide);
-            let _ = self.panel.SetOffset(v3(x, 0.0, 0.0));
-            let _ = self.panel.SetSize(v2(w, h));
-            self.fade(&self.layers[old].root.clone(), 1.0, 0.0, fade_ms() / 2, 0);
-            self.fade(&self.layers[new].root.clone(), 0.0, 1.0, fade_ms(), glide_ms() / 3);
+            // Glide from where it is to the new spot and shape; the contents cross-fade. (Reduce
+            // motion: only the fade, in the new spot.)
+            let [ox, oy, ow, oh] = self.now;
+            let from = [ox + (old_win.0 - win_x) as f32, oy + (old_win.1 - win_y) as f32, ow, oh];
             // Mouse area: both spots while moving, then just the new one.
-            let l = old_x.min(x);
-            let r = (old_x + old_w).max(x + w);
-            self.set_region(l, r);
+            self.set_region([from[0].min(x), from[1].min(y), (from[0] + ow).max(x + w), (from[1] + oh).max(y + h)]);
+            self.register_pictures();
+            let ms = glide_ms();
             unsafe {
-                SetTimer(self.hwnd, TIMER_REGION, glide_ms() + 20, None);
+                SetTimer(self.hwnd, TIMER_REGION, ms + 20, None);
             }
-            self.start_pictures(glide_ms() * 2 / 3);
+            self.glide = Some(Glide { from: if crate::motion::reduced() { [x, y, w, h] } else { from }, start: Instant::now(), ms: ms as f32 });
+            self.step_glide(0.0);
+            self.frames.start(self.hwnd, WM_APP_PREVIEW_FRAME);
         } else {
             // Open: appear in place, growing from just below the icon and fading in.
-            let _ = self.panel.SetImplicitAnimations(None::<&ImplicitAnimationCollection>);
-            let _ = self.panel.SetOffset(v3(x, 0.0, 0.0));
-            let _ = self.panel.SetSize(v2(w, h));
-            // Grows out of the icon: from below it, or beside it for a side dock.
-            let centre = match from_y {
-                Some(y) => v3((anchor_x - win_x as f32 - x).clamp(0.0, w), (y - win_y as f32).clamp(0.0, h), 0.0),
-                None => v3(w / 2.0, h, 0.0),
-            };
-            let _ = self.panel.SetCenterPoint(centre);
+            self.place_panel([x, y, w, h]);
+            let _ = self.panel.SetCenterPoint(v3(self.centre.0, self.centre.1, 0.0));
             let _ = self.layers[1 - new].root.SetOpacity(0.0);
-            let _ = self.layers[new].root.SetOpacity(1.0);
+            self.shown = Shown { live: 0.0, still: 1.0, text: 1.0 };
+            self.show_layer(new, 1.0);
             // (Still going away: it turns round from where it is. Reduce motion: no growing.)
             let closing = self.closing_until.is_some_and(|t| Instant::now() < t);
             if !closing {
@@ -412,12 +576,16 @@ impl Preview {
             }
             // (A little wider while it springs: it gives a touch past its size.)
             let give = (w * 0.03).ceil();
-            self.set_region(x - give, x + w + give);
+            self.set_region([x - give, y, x + w + give, y + h]);
             unsafe {
                 SetTimer(self.hwnd, TIMER_REGION, open_ms() + 20, None);
             }
             // The live pictures once it has nearly finished growing (they don't shrink with it).
-            self.start_pictures(open_ms() * 3 / 5);
+            self.register_pictures();
+            self.fade_from = Some(Instant::now());
+            self.fade_delay_ms = open_ms() * 3 / 5;
+            self.place(&self.tiles, self.panel_size, self.shown);
+            self.frames.start(self.hwnd, WM_APP_PREVIEW_FRAME);
         }
     }
 
@@ -446,7 +614,7 @@ impl Preview {
         match id {
             TIMER_RESUME_FADE => {
                 unsafe { let _ = KillTimer(self.hwnd, id); }
-                if self.fade_from.is_some() {
+                if self.fade_from.is_some() || self.glide.is_some() {
                     self.frames.stop();
                     self.frames.start(self.hwnd, WM_APP_PREVIEW_FRAME);
                 }
@@ -468,6 +636,7 @@ impl Preview {
                     // Let go of the minimized windows' pictures until it opens again.
                     self.clear_layer(0);
                     self.clear_layer(1);
+                    let _ = self.stills.Children().map(|k| k.RemoveAll());
                 }
             },
             TIMER_REGION => {
@@ -475,7 +644,9 @@ impl Preview {
                     let _ = KillTimer(self.hwnd, TIMER_REGION);
                 }
                 if self.visible() {
-                    self.set_region(self.panel_x, self.panel_x + self.panel_size.0);
+                    self.step_glide(1.0);
+                    let ((x, y), (w, h)) = (self.panel_at, self.panel_size);
+                    self.set_region([x, y, x + w, y + h]);
                     // The layer that faded out is done: let go of its pictures.
                     self.clear_layer(1 - self.current);
                 }
@@ -486,8 +657,8 @@ impl Preview {
 
     // ------------------------------------------------------------ live pictures
 
-    /// Registers the live pictures (invisible) and fades them in after `delay_ms`.
-    fn start_pictures(&mut self, delay_ms: u32) {
+    /// Asks Windows for the live pictures (they show once placed).
+    fn register_pictures(&mut self) {
         for t in &mut self.tiles {
             if unsafe { IsIconic(t.hwnd).as_bool() } {
                 continue;
@@ -496,45 +667,102 @@ impl Preview {
                 t.thumb = Some(id);
             }
         }
-        self.fade_from = Some(Instant::now());
-        self.fade_delay_ms = delay_ms;
-        self.place_pictures(0);
-        self.frames.start(self.hwnd, WM_APP_PREVIEW_FRAME);
     }
 
     pub fn on_frame(&mut self, generation: usize) {
         if !self.frames.arrived(self.hwnd, WM_APP_PREVIEW_FRAME, generation) { return; }
-        let Some(t0) = self.fade_from else {
-            self.frames.stop();
-            return;
-        };
-        let k = picture_fade(t0.elapsed().as_secs_f32() * 1000.0, self.fade_delay_ms as f32, fade_ms() as f32);
-        self.place_pictures((k * 255.0).round() as u8);
-        if k >= 1.0 {
-            self.fade_from = None;
+        if let Some(g) = &self.glide {
+            let t = g.start.elapsed().as_secs_f32() * 1000.0 / g.ms.max(1.0);
+            self.step_glide(t);
+        } else if let Some(t0) = self.fade_from {
+            let k = picture_fade(t0.elapsed().as_secs_f32() * 1000.0, self.fade_delay_ms as f32, fade_ms() as f32);
+            self.shown.live = k;
+            self.place(&self.tiles, self.panel_size, self.shown);
+            if k >= 1.0 {
+                self.fade_from = None;
+            }
+        }
+        if self.glide.is_none() && self.fade_from.is_none() {
             self.frames.stop();
         }
     }
 
-    fn place_pictures(&self, opacity: u8) {
-        let (px, s) = (self.panel_x, self.scale);
-        for t in &self.tiles {
-            let Some(id) = t.thumb else { continue };
-            let [l, top, r, b] = t.picture;
+    /// Moves the panel and everything in it to `t` (0 to 1) of its glide; at 1 it's over.
+    fn step_glide(&mut self, t: f32) {
+        let Some(g) = &self.glide else { return };
+        let ((x, y), (w, h)) = (self.panel_at, self.panel_size);
+        let (way, k) = glide_steps(t);
+        self.place_panel(between(g.from, [x, y, w, h], way));
+        // One title goes before the other comes: two over each other can't be read.
+        self.shown = Shown { live: k, still: k, text: (k * 2.0 - 1.0).max(0.0) };
+        self.show_layer(self.current, self.shown.text);
+        self.place(&self.tiles, self.panel_size, self.shown);
+        if t >= 1.0 {
+            self.glide = None;
+            self.drop_outgoing();
+            let _ = self.panel.SetCenterPoint(v3(self.centre.0, self.centre.1, 0.0));
+            // The pictures may have moved under a mouse that lies still.
+            if self.tracking {
+                self.hover_under_mouse();
+            }
+        } else if let Some(out) = &self.outgoing {
+            // (The old pictures stay a little longer, so the panel never looks empty.)
+            let left = 1.0 - k * k;
+            let shown = Shown { live: out.shown.live * left, still: out.shown.still * left, text: out.shown.text * (1.0 - k * 2.0).max(0.0) };
+            self.show_layer(out.layer, shown.text);
+            self.place(&out.tiles, out.size, shown);
+        }
+    }
+
+    fn place_panel(&mut self, now: [f32; 4]) {
+        self.now = now;
+        let _ = self.panel.SetOffset(v3(now[0], now[1], 0.0));
+        let _ = self.panel.SetSize(v2(now[2], now[3]));
+    }
+
+    fn show_layer(&self, i: usize, opacity: f32) {
+        let _ = self.layers[i].root.SetOpacity(opacity);
+    }
+
+    /// Puts the titles and pictures of a panel `full` big where they are in the panel as it is now.
+    fn place(&self, tiles: &[Tile], full: (f32, f32), shown: Shown) {
+        let [px, py, pw, ph] = self.now;
+        for t in tiles {
+            let tile = mapped(t.rect, full, (pw, ph));
+            if let Some(look) = &t.look {
+                let shift = (tile[0] + tile[2] - t.rect[0] - t.rect[2]) / 2.0;
+                let _ = look.title.SetOffset(v3(shift, 0.0, 0.0));
+                for v in [&look.close, &look.close_red] {
+                    let _ = v.SetOffset(v3(t.close[0].round() + tile[2] - t.rect[2], t.close[1].round(), 0.0));
+                }
+            }
+            let [l, top, r, b] = mapped(t.picture, full, (pw, ph));
             let (bw, bh) = (r - l, b - top);
+            // As big as fits, in the middle.
+            let fit = |w: f32, h: f32| {
+                let k = (bw / w).min(bh / h).min(1.0);
+                (l + (bw - w * k) / 2.0, top + (bh - h * k) / 2.0, w * k, h * k)
+            };
+            if let Some((sprite, w, h)) = &t.still {
+                let (x, y, w, h) = fit(*w, *h);
+                let still = self.glide.is_none();
+                let (x, y) = if still { (x.round(), y.round()) } else { (x, y) };
+                let _ = sprite.SetOffset(v3(x, y, 0.0));
+                let _ = sprite.SetSize(v2(w, h));
+                let _ = sprite.SetOpacity(shown.still);
+            }
+            let Some(id) = t.thumb else { continue };
             let src = unsafe { DwmQueryThumbnailSourceSize(id) }.unwrap_or(SIZE { cx: 16, cy: 10 });
             // Just the window as you see it: without the invisible resize borders around it.
             let visible = visible_part(t.hwnd, src);
-            let (sw, sh) = ((visible.right - visible.left).max(1) as f32, (visible.bottom - visible.top).max(1) as f32);
-            let k = (bw / sw).min(bh / sh).min(1.0);
-            let (dw, dh) = (sw * k, sh * k);
-            let x = px + l + (bw - dw) / 2.0;
-            // Slide up a few pixels as it fades in.
-            let rise = (1.0 - opacity as f32 / 255.0) * 6.0 * s;
-            let y = top + (bh - dh) / 2.0 + rise;
+            let (x, y, w, h) = fit((visible.right - visible.left).max(1) as f32, (visible.bottom - visible.top).max(1) as f32);
+            // Slide up a few pixels as it fades in (gliding, it moves with the panel).
+            let rise = if self.glide.is_some() { 0.0 } else { (1.0 - shown.live) * 6.0 * self.scale };
+            let (x, y) = (px + x, py + y + rise);
+            let opacity = (shown.live * 255.0).round() as u8;
             let props = DWM_THUMBNAIL_PROPERTIES {
-                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE| DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
-                rcDestination: RECT { left: x.round() as i32, top: y.round() as i32, right: (x + dw).round() as i32, bottom: (y + dh).round() as i32 },
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
+                rcDestination: RECT { left: x.round() as i32, top: y.round() as i32, right: (x + w).round() as i32, bottom: (y + h).round() as i32 },
                 rcSource: visible,
                 opacity,
                 fVisible: if opacity > 0 { TRUE } else { FALSE },
@@ -545,23 +773,39 @@ impl Preview {
         }
     }
 
-    /// Empties a layer (but for its text) so the pictures it held are freed.
+    /// Empties a layer (but for its highlight) so the pictures it held are freed.
     fn clear_layer(&self, i: usize) {
         let layer = &self.layers[i];
         let _ = layer.root.Children().map(|k| {
             let _ = k.RemoveAll();
-            let _ = k.InsertAtTop(&layer.text);
+            let _ = k.InsertAtTop(&layer.highlight);
         });
     }
 
     fn clear_thumbs(&mut self) {
         unsafe { let _ = KillTimer(self.hwnd, TIMER_RESUME_FADE); }
         self.fade_from = None;
+        self.glide = None;
         self.frames.stop();
-        for t in self.tiles.drain(..) {
-            if let Some(id) = t.thumb {
-                let _ = unsafe { DwmUnregisterThumbnail(id) };
-            }
+        self.drop_outgoing();
+        let tiles = std::mem::take(&mut self.tiles);
+        // (The minimized windows' pictures stay while the popup fades away; see TIMER_HIDE.)
+        Self::unregister(&tiles);
+    }
+
+    fn unregister(tiles: &[Tile]) {
+        for id in tiles.iter().filter_map(|t| t.thumb) {
+            let _ = unsafe { DwmUnregisterThumbnail(id) };
+        }
+    }
+
+    /// Lets go of the last app's contents.
+    fn drop_outgoing(&mut self) {
+        let Some(out) = self.outgoing.take() else { return };
+        self.show_layer(out.layer, 0.0);
+        Self::unregister(&out.tiles);
+        for (sprite, ..) in out.tiles.iter().filter_map(|t| t.still.as_ref()) {
+            let _ = self.stills.Children().map(|k| k.Remove(sprite));
         }
     }
 
@@ -572,29 +816,83 @@ impl Preview {
         if self.visible() { self.redraw(); }
     }
 
+    /// Draws the titles and × buttons, and colours the highlight.
     fn redraw(&self) {
         let tiles: Vec<CardTile> = self.tiles.iter().map(|t| CardTile { rect: t.rect, close: t.close, title: t.title.clone() }).collect();
         let layer = &self.layers[self.current];
-        let _ = self.gfx.draw_preview_card(&layer.surface, self.panel_size.0, self.panel_size.1, self.scale, &tiles, self.hover, self.hover_close);
+        // SubtleFillColorSecondary.
+        let ink = if crate::settings::panel_dark() { 255 } else { 0 };
+        let _ = layer.highlight_color.SetColor(windows::UI::Color { A: 15, R: ink, G: ink, B: ink });
+        let _ = self.gfx.draw_preview_titles(&layer.titles, self.panel_size.0, self.panel_size.1, self.scale, &tiles);
+        for (surface, red) in layer.close.iter().zip([false, true]) {
+            let _ = self.gfx.draw_preview_close(surface, self.scale, red);
+        }
     }
 
-    fn fade(&self, v: &ContainerVisual, from: f32, to: f32, duration: u32, delay: u32) {
-        let c = &self.gfx.compositor;
-        let run = || -> Result<()> {
-            let a = c.CreateScalarKeyFrameAnimation()?;
-            a.InsertKeyFrame(0.0, from)?;
-            a.InsertKeyFrameWithEasingFunction(1.0, to, &self.ease)?;
-            a.SetDuration(ms(duration.max(1)))?;
-            if delay > 0 {
-                a.SetDelayTime(ms(delay))?;
-                a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+    /// How things move as the mouse goes over the pictures: fading, and `slide`: gliding too.
+    fn hover_animations(&self, slide: bool) -> Option<ImplicitAnimationCollection> {
+        let animations = self.gfx.implicit_animations(hover_ms()).ok()?;
+        if !slide {
+            for key in ["Offset", "Size", "Scale"] {
+                let _ = animations.Remove(&HSTRING::from(key));
             }
-            v.StartAnimation(&HSTRING::from("Opacity"), &a)?;
-            Ok(())
-        };
-        if run().is_err() {
-            let _ = v.SetOpacity(to);
         }
+        Some(animations)
+    }
+
+    /// A tile's title and × buttons, added to `layer` (`panel` big), not pointed at yet.
+    fn tile_look(&self, layer: &Layer, panel: (f32, f32), rect: [f32; 4], close: [f32; 4], fades: Option<&ImplicitAnimationCollection>) -> Result<TileLook> {
+        let c = &self.gfx.compositor;
+        let add = |surface: &CompositionDrawingSurface, opacity: f32| -> Result<SpriteVisual> {
+            let v = c.CreateSpriteVisual()?;
+            v.SetBrush(&c.CreateSurfaceBrushWithSurface(surface)?)?;
+            v.SetOpacity(opacity)?;
+            v.SetImplicitAnimations(fades)?;
+            layer.root.Children()?.InsertAtTop(&v)?;
+            Ok(v)
+        };
+        // The whole panel's titles, cut down to this one: each letter stays on its own pixel.
+        let title = add(&layer.titles, TITLE_REST)?;
+        title.SetSize(v2(panel.0, panel.1))?;
+        title.SetClip(&c.CreateInsetClipWithInsets(rect[0], rect[1], panel.0 - rect[2], panel.1 - rect[3])?)?;
+        let button = |surface: &CompositionDrawingSurface| -> Result<SpriteVisual> {
+            let v = add(surface, 0.0)?;
+            let side = crate::gfx::preview_close_px(self.scale) as f32;
+            v.SetSize(v2(side, side))?;
+            v.SetOffset(v3(close[0].round(), close[1].round(), 0.0))?;
+            Ok(v)
+        };
+        Ok(TileLook { title, close: button(&layer.close[0])?, close_red: button(&layer.close[1])? })
+    }
+
+    /// The mouse is on window `hover` now (and on its ×), or on none.
+    fn set_hover(&mut self, hover: Option<usize>, close: bool) {
+        let was = self.hover;
+        if hover == was && close == self.hover_close {
+            return;
+        }
+        self.hover = hover;
+        self.hover_close = close;
+        for (i, t) in self.tiles.iter().enumerate() {
+            let Some(look) = &t.look else { continue };
+            let on = hover == Some(i);
+            let _ = look.title.SetOpacity(if on { 1.0 } else { TITLE_REST });
+            let _ = look.close.SetOpacity(if on && !close { 1.0 } else { 0.0 });
+            let _ = look.close_red.SetOpacity(if on && close { 1.0 } else { 0.0 });
+        }
+        if hover == was {
+            return;
+        }
+        let left_ms = if was.is_some() { Some(0) } else { self.unhovered.map(|t| t.elapsed().as_millis() as u32) };
+        self.unhovered = was.map(|_| Instant::now());
+        let highlight = &self.layers[self.current].highlight;
+        let _ = highlight.SetImplicitAnimations(self.hover_animations(slides(left_ms, hover_ms(), crate::motion::hover_glides())).as_ref());
+        if let Some(t) = hover.and_then(|i| self.tiles.get(i)) {
+            let [l, top, r, b] = t.rect.map(f32::round);
+            let _ = highlight.SetOffset(v3(l, top, 0.0));
+            let _ = highlight.SetSize(v2(r - l, b - top));
+        }
+        let _ = highlight.SetOpacity(if hover.is_some() { 1.0 } else { 0.0 });
     }
 
     fn fade_only(&self) -> bool {
@@ -647,10 +945,10 @@ impl Preview {
         }
     }
 
-    /// Only the panel (from `left` to `right`, popup pixels) takes the mouse.
-    fn set_region(&self, left: f32, right: f32) {
+    /// Only the panel (`area`: left, top, right, bottom in the popup) takes the mouse.
+    fn set_region(&self, area: [f32; 4]) {
         unsafe {
-            let rgn = CreateRectRgn(left.floor() as i32, 0, right.ceil() as i32, self.panel_size.1.ceil() as i32);
+            let rgn = CreateRectRgn(area[0].floor() as i32, area[1].floor() as i32, area[2].ceil() as i32, area[3].ceil() as i32);
             SetWindowRgn(self.hwnd, rgn, true);
         }
     }
@@ -671,24 +969,22 @@ impl Preview {
                 let _ = TrackMouseEvent(&mut tme);
             }
         }
-        let x = x - self.panel_x;
-        let inside = |r: &[f32; 4]| x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
-        let hover = self.tiles.iter().position(|t| inside(&t.rect));
-        let close = hover.is_some_and(|i| inside(&self.tiles[i].close));
-        if hover != self.hover || close != self.hover_close {
-            self.hover = hover;
-            self.hover_close = close;
-            self.redraw();
-        }
+        self.mouse = (x, y);
+        self.hover_under_mouse();
+    }
+
+    fn hit(&self, at: (f32, f32)) -> Option<(usize, bool)> {
+        tile_at(self.tiles.iter().map(|t| (t.rect, t.close)), self.panel_size, self.now, at)
+    }
+
+    fn hover_under_mouse(&mut self) {
+        let hit = self.hit(self.mouse);
+        self.set_hover(hit.map(|h| h.0), hit.is_some_and(|h| h.1));
     }
 
     pub fn on_mouse_leave(&mut self) {
         self.tracking = false;
-        if self.hover.is_some() {
-            self.hover = None;
-            self.hover_close = false;
-            self.redraw();
-        }
+        self.set_hover(None, false);
     }
 
     /// What a click at (x, y) means.
@@ -696,11 +992,13 @@ impl Preview {
         if self.growing_until.is_some_and(|t| Instant::now() < t) {
             return PreviewClick::Nothing;
         }
-        let x = x - self.panel_x;
-        let inside = |r: &[f32; 4]| x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
-        match self.tiles.iter().find(|t| inside(&t.rect)) {
-            Some(t) if inside(&t.close) => PreviewClick::Close(t.hwnd),
-            Some(t) => PreviewClick::Open(t.hwnd),
+        // Gliding to another app: the last app's pictures are still the ones to be seen.
+        if self.glide.is_some() && self.shown.live < 0.5 {
+            return PreviewClick::Nothing;
+        }
+        match self.hit((x, y)).map(|(i, close)| (self.tiles[i].hwnd, close)) {
+            Some((hwnd, true)) => PreviewClick::Close(hwnd),
+            Some((hwnd, false)) => PreviewClick::Open(hwnd),
             None => PreviewClick::Nothing,
         }
     }
@@ -716,8 +1014,8 @@ impl Preview {
             if GetCursorPos(&mut p).is_err() || GetWindowRect(self.hwnd, &mut r).is_err() {
                 return false;
             }
-            let l = r.left + self.panel_x as i32;
-            p.x >= l && p.x < l + self.panel_size.0 as i32 && p.y >= r.top && p.y < r.bottom
+            let (l, t) = (r.left + self.panel_at.0 as i32, r.top + self.panel_at.1 as i32);
+            p.x >= l && p.x < l + self.panel_size.0 as i32 && p.y >= t && p.y < t + self.panel_size.1 as i32
         }
     }
 }
