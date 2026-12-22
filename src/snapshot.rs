@@ -575,8 +575,15 @@ pub fn minimized(hwnd: HWND) {
 /// unobstructed, composited frame directly into the temporary animation only.
 /// Never put screen pixels in the preview cache or write them to disk.
 pub fn pressed_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
+    let front = || unsafe { GetForegroundWindow() } == hwnd;
+    if !front() { return None; }
+    screen_frame(hwnd, dock).filter(|_| front())
+}
+
+/// A copy of `hwnd` off the screen, if it shows all of it.
+pub fn screen_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
     unsafe {
-        if GetForegroundWindow() != hwnd || IsIconic(hwnd).as_bool() { return None; }
+        if IsIconic(hwnd).as_bool() { return None; }
         let mut affinity = 0;
         if GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok() && affinity != WDA_NONE.0 { return None; }
         let mut wr = RECT::default();
@@ -604,14 +611,14 @@ pub fn pressed_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
                 && cloaked != 0 { continue; }
             let mut alpha = 255u8;
             if GetLayeredWindowAttributes(above, None, Some(&mut alpha), None).is_ok() && alpha == 0 { continue; }
-            crate::minanim::log(&format!("minimize button: screen copy blocked by a {} window",
+            crate::minanim::log(&format!("screen copy blocked by a {} window",
                 crate::apps::class_name(above)));
             return None;
         }
         let mut frame = screen(area, dock)?;
         let mut after = RECT::default();
         GetWindowRect(hwnd, &mut after).ok()?;
-        if GetForegroundWindow() != hwnd || IsIconic(hwnd).as_bool() || wr != after { return None; }
+        if IsIconic(hwnd).as_bool() || wr != after { return None; }
         frame.inset = (area.left-wr.left, area.top-wr.top, wr.right-area.right, wr.bottom-area.bottom);
         frame.dark = is_dark(hwnd);
         Some(Arc::new(frame))

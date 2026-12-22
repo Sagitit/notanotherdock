@@ -151,8 +151,8 @@ pub fn refresh_soon() {
 pub const WM_APP_PREMIN_PRESSED: u32 = WM_APP + 23;
 /// Posted to the controller when the mouse is let go after a press on the desktop's icons.
 pub const WM_APP_DESKTOP_RELEASED: u32 = WM_APP + 118;
-/// Win+D is to bring the windows back; WPARAM: the one that was in front (see `premin`).
-const WM_APP_DESKTOP_BACK: u32 = WM_APP + 119;
+/// Win+D, to be carried out by the dock (see `premin`).
+const WM_APP_SHOW_DESKTOP: u32 = WM_APP + 119;
 /// Sent to the controller window: a click on Not Another Dock's own tray icon.
 const WM_APP_OWN_TRAY: u32 = WM_APP + 24;
 /// Posted to the controller window: open the dock's menu for a click on that icon.
@@ -196,9 +196,10 @@ pub fn desktop_released() {
     }
 }
 
-/// Win+D with the desktop showing. False if the docks can't be told.
-pub fn desktop_back(front: isize) -> bool {
-    unsafe { PostMessageW(controller(), WM_APP_DESKTOP_BACK, WPARAM(front as usize), LPARAM(0)) }.is_ok()
+/// Win+D was pressed. False if the docks can't see to it.
+pub fn show_desktop() -> bool {
+    let c = controller();
+    unsafe { !IsHungAppWindow(c).as_bool() && PostMessageW(c, WM_APP_SHOW_DESKTOP, WPARAM(0), LPARAM(0)).is_ok() }
 }
 
 pub fn premin_pressed(hwnd: HWND) {
@@ -494,7 +495,7 @@ extern "system" fn preview_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 extern "system" fn lamp_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER => {
-            minanim::on_timer(hwnd, wp.0);
+            minanim::for_window(hwnd, || minanim::on_timer(hwnd, wp.0));
             LRESULT(0)
         }
         minanim::WM_APP_LAMP_PRESHOWN => {
@@ -502,7 +503,11 @@ extern "system" fn lamp_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             LRESULT(0)
         }
         minanim::WM_APP_LAMP_BUILD => {
-            minanim::on_build();
+            minanim::for_window(hwnd, minanim::on_build);
+            LRESULT(0)
+        }
+        minanim::WM_APP_LAMP_COVERS_UP => {
+            minanim::on_covers_up(hwnd);
             LRESULT(0)
         }
         minanim::WM_APP_LAMP_COMMITTED => {
@@ -782,10 +787,9 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             LRESULT(0)
         }
-        WM_APP_DESKTOP_BACK => {
-            let w = HWND(wp.0 as *mut _);
+        WM_APP_SHOW_DESKTOP => {
             if let Some(engine) = ENGINE.with(|e| e.borrow().clone()) {
-                minanim::restore_desktop(&engine, w, dock::restore_spot(w));
+                minanim::show_desktop(&engine);
             }
             LRESULT(0)
         }
@@ -1133,7 +1137,7 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
         }
         if event == EVENT_SYSTEM_MINIMIZEEND {
             snapshot::restored(hwnd);
-            premin::window_back();
+            minanim::window_back();
             LAST_BACK.with(|b| b.set(Some(std::time::Instant::now())));
             SetTimer(controller(), TIMER_SNAP, BACK_SNAP_MS, None);
         }

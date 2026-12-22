@@ -377,14 +377,6 @@ mod tests {
     }
 }
 
-/// The window that was in front when Win+D last put them all away.
-static PUT_AWAY: Mutex<Option<isize>> = Mutex::new(None);
-
-/// A window came back from being minimized: the desktop Win+D left is no more.
-pub fn window_back() {
-    if let Ok(mut w) = PUT_AWAY.lock() { *w = None; }
-}
-
 /// A Win+D the dock carries out itself: Windows never hears of the D, held down (repeats) or let
 /// go, nor of a Win let go with nothing pressed in between (it would open Start).
 #[derive(Default)]
@@ -435,17 +427,12 @@ thread_local! {
     static TAKEN: std::cell::RefCell<Taken> = std::cell::RefCell::default();
 }
 
-/// Hands Win+D's "bring the windows back" to the dock, if the effect can play it.
-fn bring_back() -> bool {
-    let Some(w) = PUT_AWAY.try_lock().ok().and_then(|w| *w) else { return false };
-    crate::minanim::enabled() && unsafe { IsIconic(HWND(w as *mut _)) }.as_bool() && crate::desktop_back(w)
-}
-
-/// Win+D (show the desktop), Win+M (minimize all) and Win+Down (minimize) are about to minimize
-/// windows: Windows' own animation keeps out of it, if the effect has a picture of the window in
-/// front to play. Win+D with the desktop showing brings the windows back: by the time anyone
-/// hears of that from Windows they're on the screen, so the dock takes the key and asks Windows
-/// for it once its cover is up (`minanim::restore_desktop`). If it can't, Windows animates it.
+/// Win+M (minimize all) and Win+Down (minimize) are about to minimize windows: Windows' own
+/// animation keeps out of it, if the effect has a picture of the window in front to play.
+///
+/// Win+D the dock carries out itself: by the time anyone hears from Windows that a window goes or
+/// comes back it has happened, too late to cover it. The dock takes the key, and asks Windows for
+/// what it does once its covers are up (`minanim::show_desktop`).
 unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -474,18 +461,13 @@ unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             let win = held(VK_LWIN) || held(VK_RWIN);
             if down && win && [VK_D, VK_M, VK_DOWN].iter().any(|k| k.0 as u32 == vk) {
-                let front = GetForegroundWindow();
                 // With Ctrl it's a new virtual desktop.
                 let desktop = vk == VK_D.0 as u32 && ![VK_CONTROL, VK_SHIFT, VK_MENU].into_iter().any(held);
-                let back = desktop && crate::apps::desktop_showing(front);
-                if back && bring_back() {
+                if desktop && crate::minanim::enabled() && crate::show_desktop() {
                     TAKEN.with_borrow_mut(|t| t.take(Instant::now()));
                     return keep();
                 }
-                if desktop && !back && let Ok(mut w) = PUT_AWAY.try_lock() {
-                    *w = crate::apps::top_window().map(|h| h.0 as isize);
-                }
-                if !back && crate::snapshot::can_play(front) {
+                if crate::snapshot::can_play(GetForegroundWindow()) {
                     crate::minanim::quiet_windows_animation();
                 } else {
                     crate::minanim::let_windows_animate();
