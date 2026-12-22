@@ -2209,7 +2209,8 @@ fn analyze(px: &[u8], w: u32, h: u32) -> Option<IconInfo> {
 
     // A picture with straight sides is a tile of its own even without a plain background. The
     // middle of each side has to be solid, which leaves out folders, discs and documents.
-    let picture = !full_bleed && !badge && coverage >= 0.90 && (0.9..=1.11).contains(&aspect) && {
+    // An icon of a few pixels has no sides to look at.
+    let picture = !full_bleed && !badge && bw.min(bh) >= 8 && coverage >= 0.90 && (0.9..=1.11).contains(&aspect) && {
         let depth = ((bw.min(bh) as f32) * 0.03).ceil() as usize;
         let (sx, sy) = (bw / 5, bh / 5);
         let across = (x0 + sx..x1 - sx).flat_map(|x| [(x, y0 + depth), (x, y1 - 1 - depth)]);
@@ -3754,6 +3755,23 @@ mod any_icon_tests {
         // Two separate parts are both the icon.
         let parts = icon(|x, y| if y == 60 && (10..50).contains(&x) { [220, 60, 40, 255] } else { plain(x, y) });
         assert_eq!(analyze(&parts, 64, 64).unwrap().bbox, [10.0, 12.0, 50.0, 61.0]);
+    }
+
+    #[test]
+    fn icons_of_a_few_pixels_are_handled() {
+        use IconStyle::*;
+        for (w, h) in (1..=10u32).flat_map(|w| (1..=10u32).map(move |h| (w, h))) {
+            for busy in [false, true] {
+                let px: Vec<u8> = (0..w * h).flat_map(|i| if busy && i % 3 == 0 { [20, 200, 90, 255] } else { [200, 60, 40, 255] }).collect();
+                let Some(art) = IconArt::new(&px, w, h) else { continue };
+                assert!(valid_bgra(&art.px, art.w, art.h));
+                assert_eq!(art.px.len(), (art.w * art.h * 4) as usize);
+                glyph_pixels(&art.px, art.w, art.h, &art.info, [[0.2; 3], [0.9; 3]], true, true, art.full.as_deref());
+                for style in [Glass, GlassColor, Clay, Soft] {
+                    restyle_pixels(&art.px, art.w, art.h, &art.info, style, [0.1; 3], true);
+                }
+            }
+        }
     }
 
     #[test]
