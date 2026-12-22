@@ -49,13 +49,13 @@ for name in ("away", "back", "straddle", "sback", "away3", "back3", "late", "lba
     if name == "awaymax": [u.ShowWindow(H(w), 3) for w in wins[1:]]; u.SetForegroundWindow(H(wins[2])); time.sleep(4)
     if name == "away2": u.ShowWindow(H(wins[2]), 9); time.sleep(4)
     th = threading.Thread(target=film, args=(name,)); th.start(); time.sleep(.05)
-    key(0x5B, 0); key(0x44, 0); key(0x44, 1); key(0x5B, 1); th.join(); time.sleep(QUICK if two else 2.5 if "2" not in name else 6); print(name, [u.IsIconic(H(h)) for h in wins]); print('\n'.join('     ' + l for l in lamp().splitlines()[-34:] if 'shadow' not in l), flush=True)
+    key(0x5B, 0); time.sleep(.08); key(0x44, 0); key(0x44, 1); key(0x5B, 1); th.join(); time.sleep(QUICK if two else 2.5 if "2" not in name else 6); print(name, [u.IsIconic(H(h)) for h in wins]); print('\n'.join('     ' + l for l in lamp().splitlines()[-34:] if 'shadow' not in l), flush=True)
 if two: [u.ShowWindow(H(w), 3) for w in wins[1:]]; u.SetForegroundWindow(H(wins[2])); time.sleep(4)
 for gap in (3.5, 1.2, .8, .5):
     print(f"######## one press every {gap} s", flush=True)
     for i in range(10):
         before = len(lamp()); fg0 = text(u.GetClassNameW, u.GetForegroundWindow() or 0)
-        key(0x5B, 0); key(0x44, 0); key(0x44, 1); key(0x5B, 1); t = time.time(); shown = 0; an = set()
+        key(0x5B, 0); time.sleep(.08); key(0x44, 0); key(0x44, 1); key(0x5B, 1); t = time.time(); shown = 0; an = set()
         while time.time() - t < gap:
             shown += bool(find(GetWindowTextW="Not Another Dock minimize effect")); an.add(anim()); time.sleep(.02)
         print(f"-- press {i}: from {fg0!r}, minimized now {[u.IsIconic(H(h)) for h in wins]}, front {text(u.GetClassNameW, u.GetForegroundWindow() or 0)!r}, effect seen {shown} looks, windows animation {sorted(an)}, dock alive {dock.poll() is None}")
