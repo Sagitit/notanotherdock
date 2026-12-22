@@ -764,10 +764,7 @@ impl DockSearch {
         }
         let suggest = self.catalog.usage.is_some() && self.cfg.search.frequent;
         if changed && self.list.advanced.is_none() && (suggest || !self.input.edit.text().is_empty()) {
-            // Files with the typed word only in their text can arrive above a guessed app.
-            // The guess keeps the highlight then, so Enter still opens what was highlighted.
-            let guess = self.list.hits.first().filter(|i| self.list.selected == 0 && i.guess).map(|i| i.target.clone());
-            self.refresh_keeping(guess)
+            self.refresh()
         } else if artwork_changed {
             let _ = self.paint();
         }
@@ -850,9 +847,6 @@ impl DockSearch {
         }
     }
     fn refresh(&mut self) {
-        self.refresh_keeping(None)
-    }
-    fn refresh_keeping(&mut self, guess: Option<String>) {
         let selected = self.list.hits.get(self.list.selected).filter(|_| self.list.selected > 0).map(|i| i.target.clone());
         let count = self.catalog.items.len();
         self.catalog.items.append(&mut self.catalog.files);
@@ -883,12 +877,7 @@ impl DockSearch {
         self.list.hits = next;
         self.catalog.items.truncate(indexed_end);
         self.catalog.files = self.catalog.items.split_off(count);
-        self.list.selected = selected.and_then(|t| self.list.hits.iter().position(|i| i.target == t))
-            .or_else(|| {
-                let guess = guess.filter(|_| self.list.hits.first().is_some_and(|i| !providers::any_named(std::slice::from_ref(i), &query)))?;
-                self.list.hits.iter().take(self.list.capacity()).position(|i| i.target == guess)
-            })
-            .unwrap_or(0);
+        self.list.selected = selected.and_then(|t| self.list.hits.iter().position(|i| i.target == t)).unwrap_or(0);
         self.scroll();
         self.layout(transition);
     }
@@ -1850,8 +1839,8 @@ fn hidden_panel() {
         p.insert("m");
         assert!(!p.catalog.pending);
         assert_eq!(p.stage.panel(), full);
-        // A typo shows the app at once. Files that contain the typed word go above it when
-        // the index answers. The app keeps the highlight unless a file is really named that.
+        // A typo shows the app at once. It stays first when files with the typed word in their
+        // text arrive, but a file that is really named that goes above it.
         p.catalog.items.push(Item::new("Excel", "excel.exe", "App", ""));
         p.input.edit.select_all();
         p.insert("exel");
@@ -1859,8 +1848,8 @@ fn hidden_panel() {
         send.send(Update::Files("exel".into(), Some(vec![Item::new("notes.txt", "notes", "File", "")]), true)).unwrap();
         p.receive();
         assert!(p.catalog.pending);
-        assert_eq!(p.list.hits.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["notes.txt", "Excel"]);
-        assert_eq!(p.list.selected, 1);
+        assert_eq!(p.list.hits.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Excel", "notes.txt"]);
+        assert_eq!(p.list.selected, 0);
         p.input.edit.select_all();
         p.insert("exel");
         send.send(Update::Files("exel".into(), Some(vec![Item::new("exel.txt", "file", "File", "")]), false)).unwrap();

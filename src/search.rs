@@ -34,17 +34,27 @@ mod tests {
         Item::new(name, &format!("C:/{name}"), "File", "")
     }
     #[test]
-    fn typos_come_after_everything_that_fits_as_typed() {
+    fn typos_come_after_names_and_before_text_inside_files() {
         let app = |n: &str| Item::new(n, n, "App", "");
         let mut guess = file("Excel costs.xlsx");
         guess.guess = true;
         let mut items = vec![guess, app("Excel"), app("Word"), file("inside only.pdf"), file("exel list.txt")];
         // The typed spelling exists as a file name, so guessed files stay away.
-        assert_eq!(names(&items, "exel"), ["exel list.txt", "inside only.pdf", "Excel"]);
+        assert_eq!(names(&items, "exel"), ["exel list.txt", "Excel", "inside only.pdf"]);
         items.remove(4);
-        assert_eq!(names(&items, "exel"), ["inside only.pdf", "Excel", "Excel costs.xlsx"]);
+        assert_eq!(names(&items, "exel"), ["Excel", "Excel costs.xlsx", "inside only.pdf"]);
         items.push(app("Exel Viewer"));
         assert_eq!(names(&items, "exel"), ["Exel Viewer", "inside only.pdf"]);
+    }
+    #[test]
+    fn a_full_page_of_text_matches_does_not_bury_the_app() {
+        let mut items: Vec<_> = (0..40).map(|n| file(&format!("generated {n}.js"))).collect();
+        items.extend(["Task Manager", "Zen Browser", "Google Chrome", "Magazine"].map(|n| Item::new(n, n, "App", "")));
+        for (q, app) in [("tak manager", "Task Manager"), ("chrd", "Google Chrome")] {
+            assert_eq!(names(&items, q)[0], app, "{q}");
+        }
+        // Letters in the middle of another name don't prove the spelling right.
+        assert_eq!(names(&items, "zin")[..2], ["Magazine", "Zen Browser"]);
     }
     #[test]
     fn only_the_closest_typos_are_kept() {
@@ -177,35 +187,36 @@ fn ranked<'a>(items: impl IntoIterator<Item = &'a Item>, q: &str, limit: usize, 
     let (mut closest, mut named, mut named_file) = (u8::MAX, false, false);
     for item in items {
         let file = matches!(item.kind, "File" | "Folder");
-        let fit = match typed.fit(&item.name, &item.terms) {
+        let fit = match typed.fit(&item.name, &item.terms, file) {
             // The index also returns files for the text inside them.
             None | Some(Fit::Typo { .. } | Fit::Initials) if file && !item.guess => None,
             None | Some(Fit::Initials) if file => continue,
             None => continue,
             fit => fit,
         };
-        // Everything that fits as typed comes before a guess.
+        // Names that fit as typed come first, then guesses. Text inside files comes last:
+        // on a PC with source code almost any slip turns up in some file.
         let (group, level, literal) = match fit {
             Some(Fit::Literal(level)) => (u8::from(file), level, true),
             Some(Fit::Initials) => (2, 0, false),
-            None => (3, 0, true),
+            None => (4, 0, true),
             Some(Fit::Typo { edits, lead }) => {
                 closest = closest.min(edits);
-                (4, edits * 2 + u8::from(!lead), false)
+                (3, edits * 2 + u8::from(!lead), false)
             }
         };
-        named |= group == 0;
+        named |= group == 0 && typed.starts_a_word(&item.terms);
         named_file |= group == 1;
         // Personalization only breaks ties. Exact matches and file relevance stay intact.
         let boost = usage.filter(|_| fit != Some(Fit::Literal(0)) || file)
             .map_or(0, |(h, now)| h.score(item, if fit == Some(Fit::Literal(1)) { prefix } else { 0 }, now));
         // Among equal guesses the shorter name is the closer one.
-        let length = if group == 4 { item.name.len() } else { 0 };
-        hits.push(((group, group == 4 && file, level, std::cmp::Reverse(boost), length), literal, item));
+        let length = if group == 3 { item.name.len() } else { 0 };
+        hits.push(((group, group == 3 && file, level, std::cmp::Reverse(boost), length), literal, item));
     }
     // A word that really names something wasn't a typo. Otherwise only the closest guesses help.
     hits.retain(|((group, file, level, ..), ..)| {
-        *group != 4 || level / 2 == closest && !named && !(*file && named_file)
+        *group != 3 || level / 2 == closest && !named && !(*file && named_file)
     });
     // Stable order keeps Windows Search relevance for equally ranked files.
     hits.sort_by_key(|(key, ..)| *key);
@@ -464,6 +475,15 @@ mod revisions {
         assert_eq!(addons::calculate("123"), None);
         assert_eq!(addons::convert("2 km to m").as_deref(), Some("2000 m"));
         assert_eq!(addons::convert("12 kg to m"), None);
+        // Missing spaces, a stray number before the target and common spellings.
+        for q in ["10 lb to kg", "10lb to kg", "10lb to 4 kg", "10 pounds in kgs", "10LB  into kg"] {
+            assert_eq!(addons::convert(q).as_deref(), Some("4.5359237 kg"), "{q}");
+        }
+        assert_eq!(addons::convert("5 in in cm").as_deref(), Some("12.7 cm"));
+        assert_eq!(addons::convert("-40f to c").as_deref(), Some("-40 c"));
+        for q in ["10 lb", "lb to kg", "10 days to kg", "10 to kg", "10 lb to 4", "10 lb to kg please"] {
+            assert_eq!(addons::convert(q), None, "{q}");
+        }
     }
     #[test]
     fn settings_that_do_not_rebuild() {

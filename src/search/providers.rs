@@ -289,7 +289,7 @@ pub(super) fn synced_names(roots: &[String], excluded: &super::Exclusions, mut k
 /// Whether any of these files carries the typed words in its name, not only in its text.
 pub(super) fn any_named(items: &[Item], terms: &str) -> bool {
     let typed = super::matching::Typed::new(terms);
-    items.iter().any(|i| matches!(typed.fit(&i.name, &i.terms), Some(super::matching::Fit::Literal(_))))
+    items.iter().any(|i| matches!(typed.fit(&i.name, &i.terms, true), Some(super::matching::Fit::Literal(_))))
 }
 
 /// Names that fit as typed. If there are none, the closest ones with a typo.
@@ -300,7 +300,7 @@ pub(super) fn name_matches(items: &[Item], terms: &str, limit: usize) -> Vec<Ite
     let mut similar = vec![];
     let mut closest = u8::MAX;
     for item in items {
-        match typed.fit(&item.name, &item.terms) {
+        match typed.fit(&item.name, &item.terms, true) {
             Some(Fit::Literal(_)) => literal.push(item),
             Some(Fit::Typo { edits, .. }) if literal.is_empty() && edits <= closest => {
                 if edits < closest { similar.clear(); }

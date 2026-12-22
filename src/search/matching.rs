@@ -1,4 +1,4 @@
-//! Decides how a name fits what was typed: as written, by initials, or with a typo.
+//! Decides how a name fits what was typed: as written, by the starts of its words, or with a typo.
 //! Pure text comparison on this PC. Nothing here reads files or goes online.
 
 /// How well one result fits. The caller decides the order between them.
@@ -33,8 +33,8 @@ impl Word {
         let letters: Vec<_> = text.chars().collect();
         let slack = match letters.len() {
             _ if letters.iter().any(|c| c.is_numeric()) => 0,
-            4..=7 => 1,
-            8..=LONGEST => 2,
+            3..=6 => 1,
+            7..=LONGEST => 2,
             _ => 0,
         };
         Self { text: text.into(), letters, slack }
@@ -57,8 +57,11 @@ impl Word {
             length += 1;
         }
         let name = &buffer[..length];
-        // Four letters say little, so only near-complete words count. Shorter names say less.
-        if name.len() < 4 || name.len() + usize::from(self.slack) < typed.len() || typed.len() == 4 && name.len() > reach {
+        if name.len() < typed.len().min(4) || name.len() + usize::from(self.slack) < typed.len() {
+            return None;
+        }
+        // So few letters say little: the word has to be nearly complete, or only its last letter off.
+        if typed.len() <= 4 && name.len() > reach && !(typed.len() == 4 && typed[..3] == name[..3]) {
             return None;
         }
         // People rarely miss the first letter. In a short word another one means another word.
@@ -84,7 +87,10 @@ impl Word {
             before = last;
             last = row;
         }
-        last[..=width].iter().copied().min().filter(|&n| n <= self.slack)
+        // Three letters have to stand for the whole word, not for the start of one.
+        let end = if typed.len() == 3 { width } else { 0 };
+        last[end..=width].iter().copied().min()
+            .filter(|&n| n <= self.slack && (n < 2 || typed[0] == name[0]))
     }
 }
 
@@ -93,21 +99,19 @@ fn tokens(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty())
 }
 
-/// First letters of a name's words, counting the capitals in names such as PowerPoint.
-fn initials(name: &str) -> String {
-    let mut last = ' ';
-    let mut out = String::new();
-    for c in name.chars() {
-        if c.is_alphabetic() && (!last.is_alphanumeric() || c.is_uppercase() && last.is_lowercase()) {
-            out.extend(c.to_lowercase());
-        }
-        last = c;
+/// Whether `typed` runs the starts of neighbouring words together, such as "vsc" or "tasman".
+fn runs_together(typed: &str, words: &[String], used: usize) -> bool {
+    if typed.is_empty() {
+        return used > 1;
     }
-    out
+    let Some((word, rest)) = words.split_first() else { return false };
+    let shared = typed.chars().zip(word.chars()).take_while(|(a, b)| a == b).count();
+    typed.char_indices().map(|(i, c)| i + c.len_utf8()).take(shared)
+        .any(|end| runs_together(&typed[end..], rest, used + 1))
 }
 
-/// The parts of names such as PowerPoint, in lower case.
-fn inner_words(name: &str) -> Vec<String> {
+/// The words of a name in lower case, with names such as PowerPoint split at the capitals.
+fn name_words(name: &str) -> Vec<String> {
     let mut last = ' ';
     let mut spaced = String::new();
     for c in name.chars() {
@@ -116,9 +120,6 @@ fn inner_words(name: &str) -> Vec<String> {
         }
         spaced.push(c);
         last = c;
-    }
-    if spaced.len() == name.len() {
-        return vec![];
     }
     tokens(&spaced.to_lowercase()).map(String::from).collect()
 }
@@ -132,8 +133,19 @@ impl Typed {
         Self { text, joined, words }
     }
 
-    /// `terms` holds the name and its aliases in lower case.
-    pub(super) fn fit(&self, name: &str, terms: &str) -> Option<Fit> {
+    /// Three letters alone resemble too many file names to guess from. Apps are few.
+    fn guesses(&self, word: &Word, file: bool) -> bool {
+        word.slack > 0 && !(file && word.letters.len() < 4 && self.words.len() == 1)
+    }
+
+    /// Whether a word of the name or its aliases starts with the first typed word. Letters
+    /// in the middle of a word are too weak a sign that the spelling was right.
+    pub(super) fn starts_a_word(&self, terms: &str) -> bool {
+        self.words.first().is_none_or(|w| tokens(terms).any(|t| t.starts_with(&w.text)))
+    }
+
+    /// `terms` holds the name and its aliases in lower case. Files don't match by initials.
+    pub(super) fn fit(&self, name: &str, terms: &str, file: bool) -> Option<Fit> {
         if self.text.is_empty() {
             return None;
         }
@@ -154,19 +166,23 @@ impl Typed {
         }
         let mut edits = 0;
         let mut short = false;
-        let mut inner = None;
+        let mut parts = None;
         for word in &self.words {
             if terms.contains(&word.text) {
                 continue;
             }
-            let near = tokens(terms).filter_map(|t| word.edits(t)).min().or_else(|| {
-                if word.slack == 0 { return None; }
-                inner.get_or_insert_with(|| inner_words(name)).iter().filter_map(|t| word.edits(t)).min()
-            });
+            if !file && word.stands_for(parts.get_or_insert_with(|| name_words(name))) {
+                short = true;
+                continue;
+            }
+            let near = self.guesses(word, file).then(|| {
+                let long = word.letters.len() > 3;
+                tokens(terms).filter(|_| long).filter_map(|t| word.edits(t)).min().or_else(|| {
+                    parts.get_or_insert_with(|| name_words(name)).iter().filter_map(|t| word.edits(t)).min()
+                })
+            }).flatten();
             if let Some(n) = near {
                 edits += n;
-            } else if word.stands_for(name) {
-                short = true;
             } else {
                 return self.joins(terms).then_some(Fit::Literal(3));
             }
@@ -189,7 +205,7 @@ impl Typed {
     /// Word starts for a wider look in the Windows index, which can't match typos itself.
     /// A name has to begin a word with one start from every group. None if no word may be guessed.
     pub(super) fn index_groups(&self) -> Option<Vec<Vec<String>>> {
-        self.words.iter().any(|w| w.slack > 0).then(|| {
+        self.words.iter().any(|w| self.guesses(w, true)).then(|| {
             self.words.iter().take(6).map(|word| {
                 if word.slack == 0 {
                     return vec![word.text.clone()];
@@ -198,7 +214,7 @@ impl Typed {
                 // As typed, first two swapped, second and third swapped, first or second letter extra.
                 let mut starts: Vec<String> = [
                     vec![c[0], c[1]], vec![c[1], c[0], c[2]], vec![c[0], c[2], c[1]],
-                    vec![c[1], c[2], c[3]], vec![c[0], c[2], c[3]],
+                    c[1..].iter().copied().take(3).collect(), [c[0]].into_iter().chain(c[2..].iter().copied().take(2)).collect(),
                 ].into_iter().map(String::from_iter).collect();
                 starts.sort();
                 starts.dedup();
@@ -209,12 +225,13 @@ impl Typed {
 }
 
 impl Word {
-    fn stands_for(&self, name: &str) -> bool {
-        if !(2..=6).contains(&self.letters.len()) || !self.letters.iter().all(|c| c.is_alphabetic()) {
+    fn stands_for(&self, parts: &[String]) -> bool {
+        if !(2..=8).contains(&self.letters.len()) || !self.letters.iter().all(|c| c.is_alphabetic()) {
             return false;
         }
-        let initials = initials(name);
-        initials.starts_with(&self.text) || self.letters.len() > 2 && initials.contains(&self.text)
+        // Two letters have to be the first ones of the name.
+        let last = if self.letters.len() == 2 { 1 } else { parts.len() };
+        (0..last.min(parts.len())).any(|i| runs_together(&self.text, &parts[i..], 0))
     }
 }
 
@@ -222,7 +239,10 @@ impl Word {
 mod tests {
     use super::*;
     fn fit(q: &str, name: &str) -> Option<Fit> {
-        Typed::new(q).fit(name, &name.to_lowercase())
+        Typed::new(q).fit(name, &name.to_lowercase(), false)
+    }
+    fn fit_file(q: &str, name: &str) -> Option<Fit> {
+        Typed::new(q).fit(name, &name.to_lowercase(), true)
     }
     fn edits(q: &str, name: &str) -> Option<u8> {
         match fit(q, name) {
@@ -244,7 +264,11 @@ mod tests {
     #[test]
     fn long_words_allow_two() {
         assert_eq!(edits("calcualtro", "Calculator"), Some(2));
-        assert_eq!(edits("fierfix", "Firefox"), None);
+        assert_eq!(edits("fierfix", "Firefox"), Some(2));
+        assert_eq!(edits("exsel", "Excel"), Some(1));
+        assert_eq!(edits("exsell", "Excel"), None);
+        // Two slips with another first letter is another word.
+        assert_eq!(edits("meeting", "Sound settings"), None);
     }
     #[test]
     fn a_typo_in_a_half_typed_word_still_fits() {
@@ -254,11 +278,36 @@ mod tests {
     #[test]
     fn short_words_and_numbers_are_taken_as_typed() {
         for (q, name) in [
-            ("wrd", "Word"), ("pamt", "Panther notes"), ("cord", "Word"), ("nite", "Notepad"),
-            ("form", "For you"), ("budget 2025", "Budget 2026"), ("report v12", "Report v13"), ("***", "Word"), ("", "Word"),
+            ("wd", "Word"), ("zin", "Zendesk"), ("cord", "Word"), ("wrd", "Lord"), ("form", "For you"), ("budget 2025", "Budget 2026"), ("report v12", "Report v13"), ("***", "Word"), ("", "Word"),
         ] {
             assert_eq!(fit(q, name), None, "{q} for {name}");
         }
+    }
+    #[test]
+    fn three_letters_may_miss_one_in_a_short_app_name() {
+        for (q, name) in [("tak manager", "Task Manager"), ("zin", "Zen Browser"), ("wrd", "Word"), ("tsak manger", "Task Manager")] {
+            assert!(edits(q, name).is_some(), "{q} for {name}");
+        }
+        for (q, name) in [("doc", "Shut down"), ("tax", "Text size"), ("may", "Maps")] {
+            assert_eq!(fit(q, name), None, "{q} for {name}");
+        }
+        // Aliases are too many to guess at with three letters.
+        assert_eq!(Typed::new("zin").fit("Date and time", "date and time time zone|clock", false), None);
+        // A file needs a second word to back it up.
+        assert_eq!(fit_file("zin", "zen garden.jpg"), None);
+        assert!(matches!(fit_file("tak list", "Task list.docx"), Some(Fit::Typo { .. })));
+    }
+    #[test]
+    fn a_wrong_last_letter_still_finds_a_half_typed_app() {
+        assert_eq!(edits("chrd", "Google Chrome"), Some(1));
+        assert_eq!(edits("nite", "Notepad"), None);
+    }
+    #[test]
+    fn starts_of_words_run_together() {
+        for (q, name) in [("chrd", "Chrome Remote Desktop"), ("tasman", "Task Manager"), ("viscode", "Visual Studio Code")] {
+            assert_eq!(fit(q, name), Some(Fit::Initials), "{q} for {name}");
+        }
+        assert_eq!(fit("tmk", "Task Manager"), None);
     }
     #[test]
     fn text_as_written_is_never_called_a_typo() {

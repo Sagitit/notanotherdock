@@ -223,9 +223,17 @@ pub(super) fn calculate(q: &str) -> Option<String> {
 }
 pub(super) fn convert(q: &str) -> Option<String> {
     let q = q.to_lowercase();
-    let parts = q.split_whitespace().collect::<Vec<_>>();
-    let [value, from, "to", to] = parts.as_slice() else { return None };
-    let value = value.parse::<f64>().ok()?;
+    // "10lb" as well as "10 lb".
+    let q = q.trim();
+    let digits = q.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+')))?;
+    let value = q[..digits].parse::<f64>().ok()?;
+    let parts = q[digits..].split_whitespace().collect::<Vec<_>>();
+    let (from, to) = match parts.as_slice() {
+        [from, "to" | "in" | "into", to] => (from, to),
+        // A number before the target means nothing here: "10lb to 4 kg".
+        [from, "to" | "in" | "into", stray, to] if stray.parse::<f64>().is_ok() => (from, to),
+        _ => return None,
+    };
     let unit = |name: &str| {
         Some(match name {
             "mm" => (0, 0.001, 0.),
@@ -235,9 +243,9 @@ pub(super) fn convert(q: &str) -> Option<String> {
             "mi" => (0, 1609.344, 0.),
             "ft" => (0, 0.3048, 0.),
             "in" => (0, 0.0254, 0.),
-            "kg" => (1, 1., 0.),
+            "kg" | "kgs" | "kilo" | "kilos" => (1, 1., 0.),
             "g" => (1, 0.001, 0.),
-            "lb" | "lbs" => (1, 0.45359237, 0.),
+            "lb" | "lbs" | "pound" | "pounds" => (1, 0.45359237, 0.),
             "oz" => (1, 0.028349523125, 0.),
             "c" => (2, 1., 0.),
             "f" => (2, 5. / 9., 32.),
@@ -250,6 +258,7 @@ pub(super) fn convert(q: &str) -> Option<String> {
     if a != b {
         return None;
     }
+    let to = match *to { "kgs" | "kilo" | "kilos" => "kg", "pound" | "pounds" => "lb", other => other };
     Some(format!("{} {to}", number((value - offset) * scale / target + bias)?))
 }
 
