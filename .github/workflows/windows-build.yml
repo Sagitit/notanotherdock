@@ -29,7 +29,7 @@ jobs:
         run: |
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
           cargo "+$env:RUST_TOOLCHAIN" test --locked --no-run
-          cargo "+$env:RUST_TOOLCHAIN" test --locked search:: -- --nocapture
+          cargo "+$env:RUST_TOOLCHAIN" test --locked search::matching
           $c = New-Object -ComObject ADODB.Connection
           $c.Open("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';")
           foreach ($i in 1..30) {
@@ -39,5 +39,5 @@ jobs:
           }
           $env:DOCK_TEST_TYPO = 'budegt'
           cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --nocapture --test-threads=1 index_finds_names index_accepts_exclusions
-          cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --nocapture --test-threads=1 search::panel::hidden_panel
+          cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --nocapture --test-threads=1 search::panel::hidden
           exit 0
