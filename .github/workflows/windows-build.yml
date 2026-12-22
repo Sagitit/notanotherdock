@@ -15,7 +15,7 @@ jobs:
           cargo "+$env:TC" test --locked --no-run
           cargo "+$env:TC" test --locked search::
           Install-WindowsFeature Search-Service | Out-Null
-          Start-Service WSearch; Start-Sleep 15
+          Set-Service WSearch -StartupType Automatic; Start-Service WSearch; Start-Sleep 15
           cargo "+$env:TC" test --locked -- --ignored --nocapture --test-threads=1 search::panel::hidden
           exit 0
   film:

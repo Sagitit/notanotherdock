@@ -4,6 +4,9 @@ from PIL import ImageGrab, Image, ImageChops
 u = C.WinDLL("user32"); u.SetProcessDpiAwarenessContext(C.c_void_p(-4))
 exe, out = sys.argv[1:3]; os.makedirs(out, exist_ok=True)
 u.SetCursorPos(5, 5)
+sh = subprocess.run(['powershell', '-c', '(New-Object -ComObject Shell.Application).MinimizeAll()'])
+u.GetForegroundWindow.restype = C.c_void_p; time.sleep(1)
+b = subprocess.Popen(['notepad.exe']); time.sleep(3); u.MoveWindow(C.c_void_p(u.GetForegroundWindow()), 40, 20, 300, 200, 1)
 W, H = u.GetSystemMetrics(0), u.GetSystemMetrics(1); print("screen", W, H)
 dock = subprocess.Popen([exe], env=dict(os.environ, TEMP=out, TMP=out)); time.sleep(9)
 def key(k, *mods):
@@ -17,7 +20,7 @@ def dump(name, img):
     for i in range(0, len(d), 4000): print(f"B64 {name} {d[i:i+4000]}")
     sys.stdout.flush()
 def film(name, steps, tail=1.6):
-    key(0x20, 0x12); time.sleep(1.2)
+    bg = grab(); key(0x5B); time.sleep(1.2)
     fr, log, stop = [], [], []
     def run():
         t0 = time.time()
@@ -30,7 +33,6 @@ def film(name, steps, tail=1.6):
         log.append(text); time.sleep(gap)
     time.sleep(tail); stop.append(1); th.join()
     key(0x1B); time.sleep(.3); key(0x1B); time.sleep(1.2)
-    bg = grab()
     # Top of the panel in every frame: first row that differs from the empty desktop.
     tops = []
     x0, x1 = W // 2 - 60, W // 2 + 60
@@ -48,4 +50,4 @@ film("warm", [(c, g) for c in "tak man"])
 film("tak", [(c, g) for c in "tak manh<<<<ma"])
 film("none", [(c, g) for c in "taskqqq<<<<"])
 film("zin", [(c, .3) for c in "zin<<<big ch"])
-print("alive", dock.poll() is None)
+grab().save(out + "/x.png"); dump("last", grab()); print("alive", dock.poll() is None)
