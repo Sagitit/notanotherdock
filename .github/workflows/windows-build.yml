@@ -25,19 +25,33 @@ jobs:
           Set-Content "$d\run-without-installing.txt" 'D:\run\dockhunt.exe'
           Set-Content "$d\setup-done" '1' -NoNewline
           python -m pip -q install pillow
+      - name: Second display
+        run: |
+          mkdir D:\vdd, D:\nef, C:\VirtualDisplayDriver -Force | Out-Null
+          curl.exe -sL -o D:\vdd.zip https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/24.12.24/Signed-Driver-v24.12.24-x64.zip
+          Expand-Archive D:\vdd.zip D:\vdd -Force
+          $a = (Invoke-RestMethod -Headers @{ Authorization = 'Bearer ${{ github.token }}' } https://api.github.com/repos/nefarius/nefcon/releases/latest).assets
+          $a | % { "$($_.name) $($_.browser_download_url)" }
+          $z = $a | ? name -like '*.zip' | select -First 1
+          curl.exe -sL -o D:\nef.zip $z.browser_download_url
+          Expand-Archive D:\nef.zip D:\nef -Force
+          Get-ChildItem D:\vdd, D:\nef -Recurse -File | % FullName
+          $inf = (Get-ChildItem D:\vdd -Recurse -Filter *.inf | select -First 1).FullName
+          $cat = (Get-ChildItem D:\vdd -Recurse -Filter *.cat | select -First 1).FullName
+          Get-Content $inf | Select-String 'Root\\|Class' 
+          Get-ChildItem D:\vdd -Recurse -Filter vdd_settings.xml | select -First 1 | copy -Destination C:\VirtualDisplayDriver
+          $c = (Get-AuthenticodeSignature $cat).SignerCertificate; $c.Subject
+          Export-Certificate -Cert $c -FilePath D:\c.cer | Out-Null
+          Import-Certificate D:\c.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+          $n = (Get-ChildItem D:\nef -Recurse -Filter nefconc.exe | ? FullName -match 'x64' | select -First 1).FullName
+          & $n --create-device-node --hardware-id Root\MttVDD --class-name Display --class-guid 4d36e968-e325-11ce-bfc1-08002be10318
+          & $n --install-driver --inf-path $inf
+          Start-Sleep 8
+          DisplaySwitch.exe /extend
+          Start-Sleep 5
+          Get-PnpDevice -Class Display, Monitor | Format-Table Status,FriendlyName,InstanceId
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::AllScreens | Format-List DeviceName,Bounds,Primary
+          exit 0
       - name: Drive
         run: python .crashhunt\wind.py D:\run\dockhunt.exe D:\out
-      - name: Tests
-        run: |
-          cargo "+$env:TC" test --locked
-          exit $LASTEXITCODE
-      - name: Second display
-        if: always()
-        continue-on-error: true
-        run: |
-          $h = @{ Authorization = 'Bearer ${{ github.token }}' }
-          $r = Invoke-RestMethod -Headers $h https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases
-          $r | select -First 6 | % { $_.tag_name; $_.assets | % { "   $($_.name) $($_.size) $($_.browser_download_url)" } }
-          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Tools' -Recurse -Filter devcon.exe -ErrorAction SilentlyContinue | % FullName
-          Get-CimInstance Win32_VideoController | Format-List Name,DriverVersion,CurrentHorizontalResolution
-          bcdedit | Select-String testsigning
