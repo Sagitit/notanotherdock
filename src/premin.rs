@@ -460,6 +460,10 @@ unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 }
             }
             let win = held(VK_LWIN) || held(VK_RWIN);
+            // The first press (it's not held yet): a D may follow.
+            if down && !win && (vk == VK_LWIN.0 as u32 || vk == VK_RWIN.0 as u32) && crate::minanim::enabled() {
+                crate::show_desktop_soon();
+            }
             if down && win && [VK_D, VK_M, VK_DOWN].iter().any(|k| k.0 as u32 == vk) {
                 // With Ctrl it's a new virtual desktop.
                 let desktop = vk == VK_D.0 as u32 && ![VK_CONTROL, VK_SHIFT, VK_MENU].into_iter().any(held);

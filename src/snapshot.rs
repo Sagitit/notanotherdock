@@ -682,13 +682,13 @@ struct CaptureQueue {
 }
 
 static CAPTURES: LazyLock<Mutex<CaptureQueue>> = LazyLock::new(|| Mutex::new(CaptureQueue::default()));
-const CAPTURE_LIMIT: usize = 2;
+const CAPTURE_LIMIT: usize = 4;
 /// A capture still running after this is stuck on a window that stopped responding. It keeps
 /// its window from getting a second worker, but no longer takes up one of the shared slots...
 const CAPTURE_STALL: Duration = Duration::from_secs(2);
 /// ...up to this many workers in all, stuck ones included: each holds a thread and the window's
 /// bitmap until its window answers.
-const CAPTURE_THREADS: usize = 4;
+const CAPTURE_THREADS: usize = 6;
 
 impl CaptureQueue {
     fn begin(&mut self, window: isize, purpose: Purpose) -> bool {
@@ -1274,9 +1274,11 @@ mod tests {
         assert!(!queue.begin(1, Purpose::PreMinimize));
         assert!(queue.in_flight[&1].0 == Purpose::PreMinimize);
         assert!(queue.begin(2, Purpose::Foreground));
-        assert!(!queue.begin(3, Purpose::Foreground));
-        queue.in_flight.remove(&1);
         assert!(queue.begin(3, Purpose::Foreground));
+        assert!(queue.begin(4, Purpose::Foreground));
+        assert!(!queue.begin(5, Purpose::Foreground));
+        queue.in_flight.remove(&1);
+        assert!(queue.begin(5, Purpose::Foreground));
     }
 
     #[test]

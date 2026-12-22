@@ -717,18 +717,33 @@ pub fn show_desktop(engine: &Rc<Engine>) {
     }
 }
 
+/// The windows that can be seen, the one in front first, of those with an icon to go to (not
+/// small helper windows, a screen recorder's).
+fn seen_windows() -> Vec<HWND> {
+    let mut above: Vec<RECT> = Vec::new();
+    let mut seen: Vec<HWND> = Vec::new();
+    for w in crate::apps::open_windows() {
+        let Some(area) = crate::apps::visible_bounds(w) else { continue };
+        if seen.len() < SLOTS && shows(area, &above) && crate::dock::restore_spot(w).is_some() { seen.push(w); }
+        above.push(area);
+    }
+    seen
+}
+
+/// The Win key went down. Should it become Win+D, the windows behind others have to be asked for
+/// their pictures, which takes them a moment: ask now.
+pub fn pictures_soon() {
+    if !ENABLED.load(Ordering::Relaxed) { return; }
+    for w in seen_windows() {
+        if snapshot::minimize_frame(w).is_none() { crate::request_window_snapshot(w); }
+    }
+}
+
 /// Every window that can be seen goes into its icon. Left to Windows, a window is gone before
 /// its cover can be up (browsers), and flashes back as the effect starts. So the covers go up
 /// first, then Windows is asked to put them all away, and the effects play once they went.
 fn put_away_desktop(engine: &Rc<Engine>) {
-    // Only those with an icon to go to: not small helper windows (a screen recorder's).
-    let mut above: Vec<RECT> = Vec::new();
-    let mut tops: Vec<HWND> = Vec::new();
-    for w in crate::apps::open_windows() {
-        let Some(area) = crate::apps::visible_bounds(w) else { continue };
-        if tops.len() < SLOTS && shows(area, &above) && crate::dock::restore_spot(w).is_some() { tops.push(w); }
-        above.push(area);
-    }
+    let tops = seen_windows();
     let t0 = Instant::now();
     quiet_windows_animation();
     // Still coming back from the last one: the effects are in the way of a new picture.
@@ -756,8 +771,9 @@ fn put_away_desktop(engine: &Rc<Engine>) {
             if snaps[i].is_none() { log(&format!("show desktop: no picture of a {} window", crate::apps::class_name(w))); }
         }
     }
-    // From the back to the front, so that each cover goes over the ones behind it.
-    let ready: Vec<_> = snaps.into_iter().enumerate().rev().filter_map(|(slot, snap)| {
+    // The one in front first: the others' covers go under it (see `Lamp::show_at`), and would hide
+    // its window before it's covered.
+    let ready: Vec<_> = snaps.into_iter().enumerate().filter_map(|(slot, snap)| {
         if snap.is_none() && !(slot == 0 && waiting) { return None; }
         let w = tops[slot];
         Some((slot, w, place_now(w)?, crate::dock::restore_spot(w)?.0, snap))
@@ -1620,6 +1636,10 @@ pub fn on_timer(hwnd: HWND, id: usize) {
     }
     if id == TIMER_RESTORE_FRAME {
         bring_back_now();
+        if !pictures_in() {
+            unsafe { SetTimer(hwnd, TIMER_RESTORE_FRAME, 10, None); }
+            return;
+        }
         LAMP.with(|l| {
             let Ok(mut slot) = l.try_borrow_mut() else { return };
             let Some(lamp) = slot.as_mut() else { return };
@@ -1727,13 +1747,16 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 unsafe { SetTimer(hwnd, TIMER_DONE, 15, None); }
                 return;
             }
+            let behind = wide && behind_another();
             let mut reveal = 0;
             LAMP.with(|l| {
                 let Ok(l) = l.try_borrow() else { return };
                 let Some(lamp) = l.as_ref() else { return };
                 // Other windows came back under the cover too: it fades to show them, with the
                 // last frame still over this window, before that goes.
+                // (The effects end a few milliseconds apart.)
                 if lamp.wide.get() { reveal = REVEAL_MS; }
+                let hold = if reveal > 0 && !behind { reveal + 30 } else { reveal };
                 lamp.show_sharp();
                 if let Some(s) = lamp.shade.borrow().as_ref() {
                     let _ = s.StopAnimation(&HSTRING::from("Opacity"));
@@ -1755,15 +1778,18 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 if let Ok(fade) = lamp.gfx.compositor.CreateScalarKeyFrameAnimation() {
                     let out = if lamp.upscaled() { handoff_ms().min(40) } else { handoff_ms() };
                     let _ = fade.InsertKeyFrame(0.0, 1.0);
-                    if reveal > 0 { let _ = fade.InsertKeyFrame(reveal as f32 / (reveal + out) as f32, 1.0); }
+                    // Fading, a window behind another would show through that one's fading last
+                    // frame, over the real one: it goes at once, before the ones in front.
+                    let out = if behind { 1 } else { out };
+                    if hold > 0 { let _ = fade.InsertKeyFrame(hold as f32 / (hold + out) as f32, 1.0); }
                     let _ = fade.InsertKeyFrame(1.0, 0.0);
-                    let _ = fade.SetDuration(ms(reveal + out));
+                    let _ = fade.SetDuration(ms(hold + out));
                     let _ = lamp.gfx.root.StartAnimation(&HSTRING::from("Opacity"), &fade);
                 }
             });
             unsafe {
                 let _ = KillTimer(hwnd, TIMER_FRESH);
-                SetTimer(hwnd, TIMER_HIDE, reveal + handoff_ms() + 40, None);
+                SetTimer(hwnd, TIMER_HIDE, reveal + handoff_ms() + if wide { 70 } else { 40 }, None);
             }
             return;
         }
@@ -1824,6 +1850,34 @@ pub fn on_timer(hwnd: HWND, id: usize) {
     // The window now in front (the one just brought back, or the next one after a minimize):
     // a fresh picture of it now, so its minimize cover is ready straight away.
     crate::snap_soon();
+}
+
+/// Windows that Win+D brings back set off together, once there's a new picture of each. True also
+/// when that takes too long, and for a window that comes back alone.
+fn pictures_in() -> bool {
+    let waiting = |lamp: &Lamp| lamp.awaiting_frame.as_ref().filter(|_| lamp.wide.get()).map(|&(w, _, _, since)| (w, since));
+    let Some((mine, since)) = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().and_then(waiting))) else { return true };
+    let all: Vec<_> = (0..SLOTS).filter_map(|slot| in_slot(slot, || LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().and_then(waiting))))).collect();
+    if still_coming(mine) || since.elapsed().as_millis() >= TOGETHER_MS { return true; }
+    let mut complete = true;
+    for (w, since) in all {
+        if still_coming(w) {
+            complete = false;
+        } else if snapshot::animation_frame(w).is_none_or(|s| s.taken < since || !has_content(&s)) {
+            crate::request_window_snapshot(w);
+            complete = false;
+        }
+    }
+    complete
+}
+
+/// Does this window lie behind another that comes back with it?
+fn behind_another() -> bool {
+    let place = |lamp: &Lamp| lamp.live.as_ref().filter(|_| lamp.wide.get()).map(|l| l.4);
+    let look = |slot| in_slot(slot, || LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().and_then(place))));
+    let mine = SLOT.with(|s| s.get());
+    look(mine).is_some_and(|a| (0..mine).filter_map(look)
+        .any(|b| a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top))
 }
 
 /// This window's last frame is up. Are the last frames of all windows that Win+D brings back?

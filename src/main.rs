@@ -202,6 +202,13 @@ pub fn show_desktop() -> bool {
     unsafe { !IsHungAppWindow(c).as_bool() && PostMessageW(c, WM_APP_SHOW_DESKTOP, WPARAM(0), LPARAM(0)).is_ok() }
 }
 
+/// The Win key went down: it may become Win+D.
+pub fn show_desktop_soon() {
+    unsafe {
+        let _ = PostMessageW(controller(), WM_APP_SHOW_DESKTOP, WPARAM(1), LPARAM(0));
+    }
+}
+
 pub fn premin_pressed(hwnd: HWND) {
     unsafe {
         let _ = PostMessageW(controller(), WM_APP_PREMIN_PRESSED, WPARAM(hwnd.0 as usize), LPARAM(0));
@@ -791,6 +798,10 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             } else {
                 for_each_dock(|d| d.make_room_soon());
             }
+            LRESULT(0)
+        }
+        WM_APP_SHOW_DESKTOP if wp.0 == 1 => {
+            minanim::pictures_soon();
             LRESULT(0)
         }
         WM_APP_SHOW_DESKTOP => {
