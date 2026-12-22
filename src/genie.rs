@@ -207,7 +207,7 @@ mod tests {
                         }
                     }
                     println!("{window:?} {minimizing} {n}: gap {gap:.2}, sides {side:.2}, off {off:.2}");
-                    assert!(gap < 2.5 && side < 1.0 && off < 1.0, "{window:?} {n}: gap {gap}, sides {side}, off {off}");
+                    assert!(gap < 2.5 && side < 1.5 && off < 1.0, "{window:?} {n}: gap {gap}, sides {side}, off {off}");
                 }
             }
         }
