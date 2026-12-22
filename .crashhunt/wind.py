@@ -52,9 +52,9 @@ for name in ("away", "back", "burst2", "burst3", "back3"):
     key(0x5B, 0); time.sleep(.08); [(key(0x44, 0), key(0x44, 1), time.sleep(.13)) for _ in range(int(name[5:] or 1) if name[:5] == 'burst' else 1)]; key(0x5B, 1); th.join(); time.sleep(QUICK if two else 2.5 if "2" not in name else 6); print(name, [u.IsIconic(H(h)) for h in wins]); print('\n'.join('     ' + l for l in lamp().splitlines()[-34:] if 'shadow' not in l), flush=True)
 
 import random
-random.seed(3); state = 0; bad = 0
+random.seed(8); state = 0; bad = 0
 print("######## bursts", flush=True)
-for i in range(40):
+for i in range(12):
     n = random.randint(1, 9); g = random.choice([.03, .07, .13, .2, .3]); before = len(lamp()); seen = set(); hid = 0
     for _ in range(n):
         key(0x5B, 0); key(0x44, 0); key(0x44, 1); key(0x5B, 1); t = time.time()
@@ -78,4 +78,12 @@ for round in range(3):
     th = threading.Thread(target=film, args=(f"click{round}",)); th.start(); time.sleep(.1)
     u.mouse_event(2, 0, 0, 0, 0); time.sleep(.03); u.mouse_event(4, 0, 0, 0, 0); th.join()
     print(f"-- background click {round}: minimized {u.IsIconic(H(wins[0]))}"); print("\n".join("     " + l for l in lamp()[before:].splitlines() if "shadow" not in l), flush=True)
+    u.ShowWindow(H(wins[0]), 9); time.sleep(1)
+
+for round in range(3):
+    u.SetForegroundWindow(H(wins[2])); time.sleep(6); before = len(lamp())
+    a = (C.c_uint * 2)(8, 0); u.SystemParametersInfoW(0x49, 8, a, 0)
+    th = threading.Thread(target=film, args=(f"old{round}",)); th.start(); time.sleep(.1)
+    u.ShowWindowAsync(H(wins[0]), 6); th.join()
+    print(f"-- old picture {round}: minimized {u.IsIconic(H(wins[0]))}"); print("\n".join("     " + l for l in lamp()[before:].splitlines() if "shadow" not in l), flush=True)
     u.ShowWindow(H(wins[0]), 9); time.sleep(1)
