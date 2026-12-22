@@ -46,7 +46,8 @@ for name in ("away", "back", "away3", "back3", "awaymax", "backmax", "away2", "b
     if name == "awaymax": [u.ShowWindow(H(w), 3) for w in wins[1:]]; u.SetForegroundWindow(H(wins[2])); time.sleep(4)
     if name == "away2": u.ShowWindow(H(wins[2]), 9); time.sleep(4)
     th = threading.Thread(target=film, args=(name,)); th.start(); time.sleep(.05)
-    key(0x5B, 0); key(0x44, 0); key(0x44, 1); key(0x5B, 1); th.join(); time.sleep(QUICK if two else 2.5 if "2" not in name else 6); print(name, [u.IsIconic(H(h)) for h in wins])
+    key(0x5B, 0); key(0x44, 0); key(0x44, 1); key(0x5B, 1); th.join(); time.sleep(QUICK if two else 2.5 if "2" not in name else 6); print(name, [u.IsIconic(H(h)) for h in wins]); print('\n'.join('     ' + l for l in lamp().splitlines()[-14:] if 'shadow' not in l), flush=True)
+if two: [u.ShowWindow(H(w), 3) for w in wins[1:]]; u.SetForegroundWindow(H(wins[2])); time.sleep(4)
 for gap in (3.5, 1.2, .8, .5):
     print(f"######## one press every {gap} s", flush=True)
     for i in range(10):
