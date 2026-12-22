@@ -34,9 +34,11 @@ def film(name):
     print(f"FILM {name} " + " ".join(f"{t*1000:.0f}" for t, _ in pick)); d = base64.b64encode(b.getvalue()).decode()
     for i in range(0, len(d), 4000): print(f"B64 {name} {d[i:i+4000]}")
     sys.stdout.flush()
-for name in ("away", "back", "away2", "back2"):
+for name in ("away", "back", "awaymax", "backmax", "away2", "back2"):
+    if name == "awaymax": u.ShowWindow(H(wins[2]), 3); time.sleep(4)
+    if name == "away2": u.ShowWindow(H(wins[2]), 9); time.sleep(4)
     th = threading.Thread(target=film, args=(name,)); th.start(); time.sleep(.05)
-    key(0x5B, 0); key(0x44, 0); key(0x44, 1); key(0x5B, 1); th.join(); time.sleep(2.5 if "2" not in name else 6)
+    key(0x5B, 0); key(0x44, 0); key(0x44, 1); key(0x5B, 1); th.join(); time.sleep(2.5 if "2" not in name else 6); print(name, [u.IsIconic(H(h)) for h in wins])
 for gap in (3.5, 1.2, .8, .5):
     print(f"######## one press every {gap} s", flush=True)
     for i in range(10):
