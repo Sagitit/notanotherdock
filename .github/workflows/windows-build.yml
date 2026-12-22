@@ -1,16 +1,32 @@
-# TEMPORARY: measures Windows' shadows on this branch only. Put back before review.
+# TEMPORARY: follows the shadow on this branch only. Put back before review.
 name: Windows build
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  shade:
-    runs-on: ${{ matrix.os }}
-    strategy: { matrix: { os: [windows-2025, windows-11-arm] }, fail-fast: false }
-    timeout-minutes: 10
+  edge:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false }
-      - run: |
-          python -m pip -q install pillow
-          python .film\shadow.py
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Build
+        run: |
+          rustup toolchain install $env:TC --profile minimal
+          mkdir D:\run | Out-Null
+          git config user.name ci; git config user.email ci@example.invalid
+          foreach ($v in @(@('old','96196ea'), @('new','HEAD'))) {
+            git worktree add --detach "D:\$($v[0])" $v[1]
+            git -C "D:\$($v[0])" merge --no-edit b197380; if ($LASTEXITCODE) { exit 1 }
+            Push-Location "D:\$($v[0])"
+            if ($v[0] -eq 'new') { cargo "+$env:TC" test --locked minanim; if ($LASTEXITCODE) { exit 1 } }
+            cargo "+$env:TC" build --locked --release
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            copy D:\t\release\not-another-dock.exe "D:\run\dock$($v[0]).exe"
+            Pop-Location
+          }
+      - name: Follow
+        run: |
+          python -m pip -q install pillow mss
+          python .film\edge.py old=D:\run\dockold.exe new=D:\run\docknew.exe

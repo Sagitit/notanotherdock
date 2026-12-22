@@ -47,7 +47,7 @@ pub struct Snap {
 }
 
 /// Does the window ask Windows for a dark title bar and frame (dark mode)?
-fn is_dark(hwnd: HWND) -> bool {
+pub fn is_dark(hwnd: HWND) -> bool {
     let mut on = BOOL(0);
     unsafe { DwmGetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &mut on as *mut _ as *mut _, std::mem::size_of::<BOOL>() as u32) }.is_ok() && on.as_bool()
 }

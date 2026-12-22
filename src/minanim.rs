@@ -81,42 +81,122 @@ const TIMER_RESTORE_FRAME: usize = 7;
 const TIMER_COVERS_UP: usize = 8;
 const TIMER_GONE: usize = 9;
 const TIMER_FORGET: usize = 10;
+/// A window is back, and the effect gone: time to look at its shadow.
+const TIMER_SHADE: usize = 11;
 const UNSHOW_MS: u32 = 300;
 /// How long after the window is back new pictures of it are still taken (the effect is
 /// mostly opened out by then).
 const FRESH_FOR_MS: u128 = 340;
-/// The drop shadow drawn under the window during the effect: Windows 11's own (an active
-/// window's), measured off the screen, so nothing changes when the window takes over from the
-/// effect or hands over to it. It's two blurred boxes a little inside the window's edges: a
-/// near one all round, and a softer far one that falls lower. Sizes in pixels at 100% scale.
-const SHADOW_INSET: f32 = 7.6;
-const SHADOW_NEAR_BLUR: f32 = 16.7;
-const SHADOW_FAR_BLUR: f32 = 21.6;
-const SHADOW_FAR_DROP: f32 = 38.7;
-/// How dark the near and far boxes are: dark-mode windows get a darker shadow.
-const SHADOW_LIGHT: (f32, f32) = (0.327, 0.253);
-const SHADOW_DARK: (f32, f32) = (0.795, 0.51);
+/// The drop shadow drawn under the window during the effect: Windows 11's own, measured off the
+/// screen, so nothing changes when the window takes over from the effect or hands over to it.
+/// It's two blurred boxes a little inside the window's edges: a near one all round, and a softer
+/// far one that falls lower. Sizes in pixels at 100% scale. The window being used has a deeper
+/// shadow than the others, and a dark-mode window a darker one.
+#[derive(Clone, Copy)]
+struct Shade {
+    inset: f32,
+    near_blur: f32,
+    far_blur: f32,
+    far_drop: f32,
+    /// How dark the near and far boxes are.
+    near: f32,
+    far: f32,
+}
+
+impl Shade {
+    fn of(dark: bool, active: bool) -> Self {
+        let (near, far) = match (active, dark) {
+            (true, false) => (0.327, 0.253),
+            (true, true) => (0.795, 0.51),
+            (false, false) => (0.68, 0.193),
+            (false, true) => (1.73, 0.38),
+        };
+        if active {
+            Shade { inset: 7.6, near_blur: 16.7, far_blur: 21.6, far_drop: 38.7, near, far }
+        } else {
+            Shade { inset: 14.3, near_blur: 11.6, far_blur: 24.4, far_drop: 41.4, near, far }
+        }
+    }
+
+    /// How far it reaches above the window and below it (three blurs out, it's gone).
+    fn above(self) -> f32 {
+        (3.0 * self.near_blur - self.inset).max(3.0 * self.far_blur - self.inset - self.far_drop)
+    }
+    fn below(self) -> f32 {
+        self.far_drop + 3.0 * self.far_blur - self.inset
+    }
+
+    /// How much light is left `d` under the middle of the window's bottom edge.
+    fn left_below(self, d: f32) -> f32 {
+        let dark = |d: f32, blur: f32, dark: f32| (dark * 0.5 * (1.0 - erf(d / (blur * std::f32::consts::SQRT_2)))).min(1.0);
+        (1.0 - dark(d + self.inset, self.near_blur, self.near)) * (1.0 - dark(d + self.inset - self.far_drop, self.far_blur, self.far))
+    }
+}
+
+/// Where a window's shadow is looked at, under its bottom edge (pixels at 100% scale).
+const SHADE_LOOK: (f32, f32) = (3.0, 19.0);
+
+/// Whether the shadow under a window, `lit` of the light left at each distance (pixels at 100%
+/// scale), is that of the window being used. `None`: it's neither one's.
+fn looks_active(dark: bool, lit: &[(f32, f32)]) -> Option<bool> {
+    if lit.is_empty() { return None; }
+    let off = |active| lit.iter().map(|&(d, l)| (Shade::of(dark, active).left_below(d) - l).abs()).sum::<f32>() / lit.len() as f32;
+    let (active, other) = (off(true), off(false));
+    (active.min(other) < 0.05 && active.max(other) > 2.0 * active.min(other)).then_some(active < other)
+}
+
+#[test]
+fn a_windows_shadow_tells_whether_it_is_the_one_in_use() {
+    // Measured on Windows 11 26100, a white screen behind: 4, 8 and 16 pixels under the window.
+    let seen = |v: [f32; 3]| [4.5, 8.5, 16.5].into_iter().zip(v.map(|v| v / 255.0)).collect::<Vec<_>>();
+    assert_eq!(looks_active(true, &seen([113.0, 124.0, 147.0])), Some(true));
+    assert_eq!(looks_active(true, &seen([159.0, 173.0, 190.0])), Some(false));
+    assert_eq!(looks_active(false, &seen([182.0, 188.0, 201.0])), Some(true));
+    assert_eq!(looks_active(false, &seen([207.0, 213.0, 222.0])), Some(false));
+    // No shadow, and another window behind it.
+    assert_eq!(looks_active(true, &seen([255.0, 255.0, 255.0])), None);
+    assert_eq!(looks_active(true, &seen([20.0, 20.0, 20.0])), None);
+    assert_eq!(looks_active(true, &[]), None);
+}
+
+thread_local! {
+    /// Windows that keep the lighter shadow even while they're used (some apps draw their own
+    /// title bar and never tell Windows), seen when they came back.
+    static ALWAYS_LIGHTER: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Will `target` have the deeper shadow of the window in use? The windows that go or come back
+/// together have a slot each, the front one the first.
+fn is_front(target: HWND) -> bool {
+    SLOT.with(|s| s.get()) == 0 && !ALWAYS_LIGHTER.with_borrow(|w| w.contains(&(target.0 as isize)))
+}
+
 /// Windows' thin border line along a window's edge (the picture of the window doesn't have
 /// it): a see-through grey, this much of it over whatever is behind the window (its shadow,
 /// the wallpaper), not over the window itself. Measured the same on light and dark windows.
 const BORDER_ALPHA: f32 = 0.43;
 const BORDER_GREY: f32 = 116.0;
 
-/// How far a window's shadow reaches past its edges (screen pixels, with a little room).
-fn shadow_reach(win: RECT) -> i32 {
+/// The scale of the display `win` is on.
+fn shadow_scale(win: RECT) -> f32 {
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     let (mut dx, mut dy) = (96u32, 96u32);
     unsafe {
         let _ = GetDpiForMonitor(MonitorFromRect(&win, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
     }
-    let s = dx.max(96) as f32 / 96.0;
-    ((SHADOW_FAR_DROP + 3.0 * SHADOW_FAR_BLUR - SHADOW_INSET) * s).ceil() as i32 + 8
+    dx.max(96) as f32 / 96.0
+}
+
+/// How far a window's shadow reaches past its edges (screen pixels, with a little room).
+fn shadow_reach(win: RECT) -> i32 {
+    let s = shadow_scale(win);
+    (Shade::of(true, true).below().max(Shade::of(true, false).below()) * s).ceil() as i32 + 8
 }
 
 /// A shadow picture: the picture, its size in pixels, how much larger than the window it is on
 /// every side and how much lower it sits (see `Lamp::shadow_picture`).
 type Shadow = (CompositionDrawingSurface, u32, u32, f32, f32);
-type ShadowMade = RefCell<Option<((i32, i32, bool, u32), Shadow)>>;
+type ShadowMade = RefCell<Option<((i32, i32, bool, bool, u32), Shadow)>>;
 
 /// The error function (Abramowitz and Stegun 7.1.26, good to about 1e-7): how much of a
 /// blurred edge has been crossed.
@@ -159,6 +239,11 @@ struct Lamp {
     /// The last shadow picture drawn, for a window of that size (width, height, dark, scale):
     /// a minimize's cover and its pieces use the same one, and windows keep their size.
     shadow_made: ShadowMade,
+    /// Its window is the one in use, with the deeper shadow (see `is_front`).
+    front: Cell<bool>,
+    /// What was under the bottom edge of the window coming back (the window, its scale, where,
+    /// the picture), to see its shadow by once it's there.
+    under_edge: RefCell<Option<(HWND, f32, RECT, Vec<u8>)>>,
     /// The still picture of what's behind a window coming back (see `bring_back_early`).
     backdrop: Option<(HWND, Gfx)>,
     /// A window to bring back as soon as the backdrop covers its spot.
@@ -647,6 +732,22 @@ thread_local! {
 
 /// How long the cover takes to fade off the other windows.
 const REVEAL_MS: u32 = 120;
+/// The same for a window that comes back alone.
+const OWN_REVEAL_MS: u32 = 80;
+
+/// Fades `visual` out in `over` milliseconds (0: at once).
+fn fade_away(c: &Compositor, visual: &ContainerVisual, over: u32) {
+    let _ = visual.StopAnimation(&HSTRING::from("Opacity"));
+    let fading = over > 0 && (|| -> Result<()> {
+        let fade = c.CreateScalarKeyFrameAnimation()?;
+        let linear = c.CreateLinearEasingFunction()?;
+        fade.InsertKeyFrame(0.0, 1.0)?;
+        fade.InsertKeyFrameWithEasingFunction(1.0, 0.0, &linear)?;
+        fade.SetDuration(ms(over))?;
+        visual.StartAnimation(&HSTRING::from("Opacity"), &fade)
+    })().is_ok();
+    if !fading { let _ = visual.SetOpacity(0.0); }
+}
 /// The taskbar's command for Win+D.
 const TOGGLE_DESKTOP: usize = 407;
 /// How long Windows gets to put the windows away or bring them back after Win+D.
@@ -921,6 +1022,7 @@ fn put_up(engine: &Rc<Engine>, target: HWND, place: RECT, icon: RECT, snap: Opti
         let earlier = lamp.pending.take().or(lamp.early.take());
         lamp.drop_backdrop();
         let win = visible_part(&snap, place);
+        lamp.front.set(is_front(target));
         let up = match lamp.cover(&snap, win, icon) {
             Ok(picture) => {
                 lamp.last = Some((target.0 as isize, true, Instant::now()));
@@ -1368,6 +1470,7 @@ pub fn stand_by(engine: &Rc<Engine>, target: HWND, pressed: Option<Arc<snapshot:
         unsafe {
             let _ = SetLayeredWindowAttributes(lamp.hwnd, COLORREF(0), 0, LWA_ALPHA);
         }
+        lamp.front.set(is_front(target));
         match lamp.cover(&snap, win, icon) {
             Ok(picture) => {
                 let taken = snap.taken;
@@ -1508,6 +1611,7 @@ fn start(engine: &Rc<Engine>, target: HWND, snap: &Arc<snapshot::Snap>, win: REC
         let earlier = lamp.pending.take().or(lamp.early.take());
         lamp.drop_backdrop();
         lamp.last = Some((target.0 as isize, minimizing, Instant::now()));
+        lamp.front.set(is_front(target));
         let ok = if minimizing {
             // Some apps (browsers) vanish a few milliseconds after saying they're minimizing,
             // sooner than the pieces can be built. So first put up a plain picture of the window
@@ -1635,6 +1739,30 @@ pub fn prepare(engine: &Rc<Engine>) {
     });
 }
 
+/// A window has come back: which shadow does it have? (See `ALWAYS_LIGHTER`.)
+fn look_at_shadow() {
+    let Some((target, s, strip, before)) = LAMP.with(|l| l.try_borrow().ok().and_then(|l| {
+        l.as_ref().filter(|lamp| !lamp.busy()).and_then(|lamp| lamp.under_edge.borrow_mut().take())
+    })) else { return };
+    // Only the window in use says whether it has that window's shadow.
+    if unsafe { GetForegroundWindow() } != target || unsafe { IsIconic(target) }.as_bool() { return; }
+    let Some(now) = snapshot::screen(strip, HWND::default()) else { return };
+    let light = |row: &[u8]| row.chunks_exact(4).map(|p| p[0] as u32 + p[1] as u32 + p[2] as u32).sum::<u32>() as f32;
+    let row = (now.w * 4) as usize;
+    if now.pixels.len() != before.len() || row == 0 { return; }
+    // (Too dark a spot says nothing.)
+    let lit: Vec<(f32, f32)> = now.pixels.chunks_exact(row).zip(before.chunks_exact(row)).enumerate()
+        .filter(|(_, (_, before))| light(before) > now.w as f32 * 60.0)
+        .map(|(y, (now, before))| ((SHADE_LOOK.0 * s).floor() / s + (y as f32 + 0.5) / s, light(now) / light(before))).collect();
+    let seen = looks_active(snapshot::is_dark(target), &lit);
+    log(&format!("restore: the window's shadow is {}", match seen { Some(true) => "the deeper one", Some(false) => "the lighter one", None => "unclear" }));
+    let Some(active) = seen else { return };
+    ALWAYS_LIGHTER.with_borrow_mut(|w| {
+        w.retain(|&w| w != target.0 as isize && unsafe { IsWindow(HWND(w as *mut _)) }.as_bool());
+        if !active { w.push(target.0 as isize); }
+    });
+}
+
 /// The window waiting under the backdrop comes back (if it hasn't yet), and new pictures of
 /// it start counting from now.
 fn bring_back_now() {
@@ -1670,6 +1798,7 @@ pub fn on_timer(hwnd: HWND, id: usize) {
     }
     if id == TIMER_COVERS_UP { return covers_are_up(); }
     if id == TIMER_GONE { return play_when_gone(hwnd); }
+    if id == TIMER_SHADE { return look_at_shadow(); }
     if id == TIMER_FORGET {
         PICTURES.with(|p| p.take());
         return;
@@ -1706,6 +1835,7 @@ pub fn on_timer(hwnd: HWND, id: usize) {
             let Ok(mut slot) = l.try_borrow_mut() else { return };
             let Some(lamp) = slot.as_mut() else { return };
             let Some((target, icon, destination, since)) = lamp.awaiting_frame else { return };
+            lamp.front.set(is_front(target));
             if let Some(snap) = snapshot::animation_frame(target).filter(|s| s.taken >= since && has_content(s))
                 && let Some(win) = frame_rect(target)
                 && unsafe { MonitorFromRect(&win, MONITOR_DEFAULTTONEAREST) == destination }
@@ -1818,24 +1948,20 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 // last frame still over this window, before that goes.
                 // (The effects end a few milliseconds apart.)
                 if lamp.wide.get() { reveal = REVEAL_MS; }
-                let hold = if reveal > 0 && !behind { reveal + 30 } else { reveal };
+                // Alone, the cover fades as well, quickly: the window's own shadow takes over from the
+                // effect's bit by bit, should they differ.
+                let own = !lamp.wide.get() && lamp.backdrop.is_some();
+                if own { reveal = OWN_REVEAL_MS; }
+                let hold = if reveal > 0 && !behind && !own { reveal + 30 } else { reveal };
                 lamp.show_sharp();
                 if let Some(s) = lamp.shade.borrow().as_ref() {
-                    let _ = s.StopAnimation(&HSTRING::from("Opacity"));
-                    let _ = s.SetOpacity(0.0);
+                    fade_away(&lamp.gfx.compositor, s, reveal);
                 }
-                // Made see-through in the same graphics update as the effect's shadow goes (the
-                // windows share one compositor), so the window's own shadow shows in the very
-                // frame the effect's leaves; hiding the window itself would land a frame apart.
+                // The effect's shadow and the cover go in the same graphics update (the windows
+                // share one compositor), so the window's own shadow comes as the effect's leaves:
+                // without the one or the other, the edges would light up for a moment.
                 if let Some((_, g)) = &lamp.backdrop {
-                    let _ = g.root.StopAnimation(&HSTRING::from("Opacity"));
-                    let shown = reveal > 0 && g.compositor.CreateScalarKeyFrameAnimation().and_then(|fade| {
-                        fade.InsertKeyFrame(0.0, 1.0)?;
-                        fade.InsertKeyFrame(1.0, 0.0)?;
-                        fade.SetDuration(ms(reveal))?;
-                        g.root.StartAnimation(&HSTRING::from("Opacity"), &fade)
-                    }).is_ok();
-                    if !shown { let _ = g.root.SetOpacity(0.0); }
+                    fade_away(&g.compositor, &g.root, reveal);
                 }
                 if let Ok(fade) = lamp.gfx.compositor.CreateScalarKeyFrameAnimation() {
                     let out = if lamp.upscaled() { handoff_ms().min(40) } else { handoff_ms() };
@@ -1909,6 +2035,7 @@ pub fn on_timer(hwnd: HWND, id: usize) {
             }
         }
     });
+    unsafe { SetTimer(hwnd, TIMER_SHADE, 60, None); }
     // The window now in front (the one just brought back, or the next one after a minimize):
     // a fresh picture of it now, so its minimize cover is ready straight away.
     crate::snap_soon();
@@ -1968,6 +2095,8 @@ impl Lamp {
             shade: RefCell::new(None),
             sharp: RefCell::new(None),
             shadow_made: RefCell::new(None),
+            front: Cell::new(true),
+            under_edge: RefCell::new(None),
             backdrop: None,
             early: None,
             live: None,
@@ -2209,7 +2338,26 @@ impl Lamp {
             let _ = SetWindowPos(bd, dock, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
         }
         self.backdrops_under();
+        *self.under_edge.borrow_mut() = self.strip_under(&behind, area);
         true
+    }
+
+    /// The part of `behind`, a picture of `area`, just under the middle of the window coming back.
+    fn strip_under(&self, behind: &snapshot::Snap, area: RECT) -> Option<(HWND, f32, RECT, Vec<u8>)> {
+        let (target, _, _, _, win, _) = self.live.as_ref()?;
+        if !Self::framed(*win) { return None; }
+        let s = shadow_scale(*win);
+        let middle = (win.left + win.right) / 2;
+        let strip = RECT {
+            left: middle - 32, right: middle + 32,
+            top: win.bottom + (SHADE_LOOK.0 * s) as i32, bottom: win.bottom + (SHADE_LOOK.1 * s) as i32,
+        };
+        if strip.left < area.left || strip.right > area.right || strip.top < area.top || strip.bottom > area.bottom { return None; }
+        let row = |y: i32| {
+            let at = (((y - area.top) as usize) * behind.w as usize + (strip.left - area.left) as usize) * 4;
+            behind.pixels[at..at + 64 * 4].iter().copied()
+        };
+        Some((*target, s, strip, (strip.top..strip.bottom).flat_map(row).collect()))
     }
 
     /// The effect windows of the other slots, and theirs of the backdrop.
@@ -2375,17 +2523,16 @@ impl Lamp {
             return Ok(None);
         }
         let s = self.scale();
-        let key = (ww.round() as i32, wh.round() as i32, dark, s.to_bits());
+        let active = self.front.get();
+        let key = (ww.round() as i32, wh.round() as i32, dark, active, s.to_bits());
         if let Some((k, made)) = self.shadow_made.borrow().as_ref() {
             if *k == key {
                 return Ok(Some(made.clone()));
             }
         }
         let t0 = Instant::now();
-        let (near, far) = if dark { SHADOW_DARK } else { SHADOW_LIGHT };
-        // How far the shadow reaches above the window and below it (three blurs out, it's gone).
-        let above = (3.0 * SHADOW_NEAR_BLUR - SHADOW_INSET) * s;
-        let below = (SHADOW_FAR_DROP + 3.0 * SHADOW_FAR_BLUR - SHADOW_INSET) * s;
+        let shade = Shade::of(dark, active);
+        let (above, below) = (shade.above() * s, shade.below() * s);
         let (m, off) = (((above + below) / 2.0).ceil(), ((below - above) / 2.0).round());
         // (Any coarser and stretching it back up darkens it next to the window's sides.)
         let down = 2.0;
@@ -2394,20 +2541,20 @@ impl Lamp {
         // picture is stretched to exactly its full size: each of its pixels is a hair under
         // `down` wide.)
         let (left, top) = (m, m - off);
-        let inset = SHADOW_INSET * s;
+        let inset = shade.inset * s;
         let (step_x, step_y) = ((ww + 2.0 * m) / w as f32, (wh + 2.0 * m) / h as f32);
         let (bl, br) = (left + inset, (left + ww - inset).max(left + inset + 1.0));
         let (bt, bb) = (top + inset, (top + wh - inset).max(top + inset + 1.0));
-        let drop = SHADOW_FAR_DROP * s;
+        let drop = shade.far_drop * s;
         // How dark a box's shadow is at a distance from it (negative: inside): it fades with the
         // distance from the box, so round its corners too, as Windows' does (a blurred box's
         // corners would come out much lighter). Looked up, in quarter pixels.
         let table = |blur: f32, dark: f32| -> (Vec<f32>, f32) {
             let reach = 4.0 * blur * s;
             let k = 1.0 / (blur * s * std::f32::consts::SQRT_2);
-            ((0..=(8.0 * reach) as usize).map(|i| dark * 0.5 * (1.0 - erf((i as f32 / 4.0 - reach) * k))).collect(), reach)
+            ((0..=(8.0 * reach) as usize).map(|i| (dark * 0.5 * (1.0 - erf((i as f32 / 4.0 - reach) * k))).min(1.0)).collect(), reach)
         };
-        let ((near_t, near_r), (far_t, far_r)) = (table(SHADOW_NEAR_BLUR, near), table(SHADOW_FAR_BLUR, far));
+        let ((near_t, near_r), (far_t, far_r)) = (table(shade.near_blur, shade.near), table(shade.far_blur, shade.far));
         let at = |t: &[f32], reach: f32, dist: f32| -> f32 {
             // (A float turned into a whole number stops at 0: no check needed below it.)
             let i = ((dist + reach) * 4.0 + 0.5) as usize;
