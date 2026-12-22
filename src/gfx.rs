@@ -390,8 +390,8 @@ impl Gfx {
     /// either as-is or on a uniform tile so every app has the same outline.
     pub fn icon_surface(&self, pixels: &[u8], w: u32, h: u32, px: f32, shape: IconShape, tile: Option<(u8, u8, u8, u8)>, style: IconStyle, tint: IconTint) -> Result<CompositionDrawingSurface> {
         if shape != IconShape::Original && style != IconStyle::Freeform {
-            if let Some(info) = analyze(pixels, w, h) {
-                return self.tiled_icon(pixels, w, h, px, shape, tile, style, tint, &info);
+            if let Some(art) = IconArt::new(pixels, w, h) {
+                return self.tiled_icon(&art, px, shape, tile, style, tint);
             }
         }
         let surface = self.new_surface(px, px)?;
@@ -410,7 +410,7 @@ impl Gfx {
     /// The tile look: a rounded-square (or round) tile in a colour taken from the icon, drawn
     /// in one of the styles (flat, glass, soft 3D…). Icons that already fill a square are
     /// trimmed to the tile; others sit centred on it.
-    fn tiled_icon(&self, pixels: &[u8], w: u32, h: u32, px: f32, shape: IconShape, tile: Option<(u8, u8, u8, u8)>, style: IconStyle, tint: IconTint, info: &IconInfo) -> Result<CompositionDrawingSurface> {
+    fn tiled_icon(&self, art: &IconArt, px: f32, shape: IconShape, tile: Option<(u8, u8, u8, u8)>, style: IconStyle, tint: IconTint) -> Result<CompositionDrawingSurface> {
         let spill = tile_spill(px, style);
         let surface = self.new_surface(px + spill * 2.0, px + spill * 2.0)?;
         let (dark, accent) = crate::settings::icon_theme();
@@ -421,7 +421,7 @@ impl Gfx {
             let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-            let result = draw_tile(&ctx, (off.x as f32, off.y as f32), pixels, w, h, px, shape, tile, style, tint, info, dark, accent);
+            let result = draw_tile(&ctx, (off.x as f32, off.y as f32), art, px, shape, tile, style, tint, dark, accent);
             drawing.end()?;
             result?;
         }
@@ -496,10 +496,10 @@ impl IconAppearance {
     pub fn paint_tile(self, ctx: &ID2D1DeviceContext, image: &(Vec<u8>, u32, u32), origin: (f32, f32), px: f32) -> Result<bool> {
         if self.shape == IconShape::Original || self.style == IconStyle::Freeform { return Ok(false); }
         let (pixels, w, h) = image;
-        let Some(info) = analyze(pixels, *w, *h) else { return Ok(false) };
+        let Some(art) = IconArt::new(pixels, *w, *h) else { return Ok(false) };
         let (dark, accent) = crate::settings::icon_theme();
         let spill = tile_spill(px, self.style);
-        draw_tile(ctx, (origin.0 - spill, origin.1 - spill), pixels, *w, *h, px, self.shape, self.background, self.style, self.tint, &info, dark, [accent.r, accent.g, accent.b])?;
+        draw_tile(ctx, (origin.0 - spill, origin.1 - spill), &art, px, self.shape, self.background, self.style, self.tint, dark, [accent.r, accent.g, accent.b])?;
         Ok(true)
     }
 }
@@ -618,10 +618,23 @@ pub(crate) fn tile_spill(px: f32, style: IconStyle) -> f32 {
     (px * if matches!(style, IconStyle::Soft | IconStyle::Clay) { 0.12 } else { 0.0 }).round()
 }
 
+/// The share of the tile a loose icon's longer side takes. A long, flat logo may be wider than a
+/// square one, or it would look much smaller than its neighbours.
+fn loose_size(shape: IconShape, w: f32, h: f32) -> f32 {
+    let long = w.max(h) / w.min(h).max(1.0);
+    shape.content() * (1.0 + 0.16 * (long - 1.25).clamp(0.0, 1.0))
+}
+
+/// The tint of a clear glass tile (red, green, blue, opacity), in dark and light mode.
+const CLEAR_DARK: [f32; 4] = [0.04, 0.04, 0.05, 0.22];
+const CLEAR_LIGHT: [f32; 4] = [0.26, 0.26, 0.28, 0.36];
+
 /// Draws a tiled icon (see `Gfx::tiled_icon`) with its picture's top-left corner at `origin`,
 /// in Windows' `dark` or light mode with its `accent` colour.
 #[allow(clippy::too_many_arguments)]
-fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32, h: u32, px: f32, shape: IconShape, tile: Option<(u8, u8, u8, u8)>, style: IconStyle, tint: IconTint, info: &IconInfo, dark: bool, accent: [f32; 3]) -> Result<()> {
+fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f32, shape: IconShape, tile: Option<(u8, u8, u8, u8)>, style: IconStyle, tint: IconTint, dark: bool, accent: [f32; 3]) -> Result<()> {
+    let IconArt { px: pixels, w, h, info, full } = art;
+    let (w, h) = (*w, *h);
     let spill = tile_spill(px, style);
     unsafe {
             {
@@ -657,14 +670,30 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                 // from the icon: its own edge colour (full-square icons), else a soft tint of its
                 // colour (light, or dark for very light icons).
                 let base = if info.full_bleed || info.badge { info.edge } else { info.avg };
-                // A brand tile already supplies its own background.
-                let dark = if info.full_bleed || info.badge { luminance(info.edge) < 0.55 } else { dark };
+                // In the coloured styles a brand tile already supplies its own background. The
+                // others leave it out, so their tiles all follow the theme.
+                let own_back = matches!(style, IconStyle::Flat | IconStyle::GlassColor | IconStyle::Clay) && info.plain_back();
+                let dark = if own_back { luminance(info.edge) < 0.55 } else { dark };
                 let tile_dark = if style == IconStyle::Flat && !info.full_bleed && !info.badge {
                     flat_tile_dark(base, dark)
                 } else { dark };
-                let theme_tone = if tile_dark { [0.065, 0.075, 0.095] } else { [0.98, 0.98, 0.99] };
-                let strength = if info.full_bleed || info.badge { 0.0 } else { 0.78 };
+                // Coloured glass puts a loose logo on nearly plain white or black glass, as phones do.
+                let strength = if info.full_bleed || info.badge { 0.0 } else {
+                    match style { IconStyle::GlassColor => 0.94, IconStyle::Clay => 0.74, _ => 0.78 }
+                };
+                let theme_tone = if info.plain_back() || info.picture || tile_dark != dark {
+                    if tile_dark { [0.065, 0.075, 0.095] } else { [0.98, 0.98, 0.99] }
+                } else {
+                    readable_tone(pixels, base, tile_dark, strength)
+                };
                 let from_icon = mix(base, theme_tone, strength);
+                let from_icon = match (style, from_icon) {
+                    (IconStyle::Clay, [r, g, b, a]) => {
+                        let [r, g, b] = clay_tone([r, g, b]);
+                        [r, g, b, a]
+                    }
+                    _ => from_icon,
+                };
                 // Monochrome and Material You: their tile and ink in tones of one colour (the
                 // Windows accent colour, the app's own, or none: see `glyph_palette`).
                 let palette = (matches!(style, IconStyle::Mono | IconStyle::Material) && user.is_none()).then(|| {
@@ -676,41 +705,40 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     glyph_palette(style, hue, dark)
                 });
                 let bg = user.unwrap_or(match (style, &palette) {
-                    // Clear glass always has white lettering, even on a light desktop.
-                    (IconStyle::Glass, _) => if dark { [1.0, 1.0, 1.0, 0.10] } else { [0.08, 0.09, 0.12, 0.48] },
+                    // Clear glass always has white symbols, so it's dimmed just enough for them to
+                    // read. What's behind it shows through.
+                    (IconStyle::Glass, _) => if dark { CLEAR_DARK } else { CLEAR_LIGHT },
                     (IconStyle::Soft, _) => if dark { [0.20, 0.21, 0.24, 1.0] } else { [0.90, 0.91, 0.94, 1.0] },
                     (_, Some(p)) => mix(p.tile[0], p.tile[1], 0.5),
                     _ => from_icon,
                 });
                 let shade = |d: f32| color([bg[0] + d, bg[1] + d, bg[2] + d, bg[3]]);
-                let badge_colours = info.badge && user.is_none() && matches!(style, IconStyle::GlassColor | IconStyle::Clay);
+                let own_colours = info.plain_back() && user.is_none() && matches!(style, IconStyle::GlassColor | IconStyle::Clay);
+                // The icon's own background, continued across the whole tile.
+                let (own, ends) = info.back_gradient();
+                let place = |p: (f32, f32)| (l + ts * p.0, t + ts * p.1);
+                let own_fill = |(first, last): (f32, f32)| {
+                    let c = |v: [f32; 3], d: f32| {
+                        // A badge's colour is toned down a little in the shaped styles.
+                        let v = mix(v, theme_tone, if info.badge && style != IconStyle::Flat { 0.22 } else { 0.0 });
+                        let v = if style == IconStyle::Clay { clay_tone([v[0], v[1], v[2]]) } else { [v[0], v[1], v[2]] };
+                        color([v[0] + d, v[1] + d, v[2] + d, 1.0])
+                    };
+                    gradient(&[stop(0.0, c(own[0], first)), stop(1.0, c(own[1], last))], place(ends[0]), place(ends[1]))
+                };
                 let fill = match style {
                     // Neumorphism: a solid, matte soft grey, gently convex: a touch lighter to the
                     // top left, darker to the bottom right.
                     IconStyle::Soft => gradient(&[stop(0.0, shade(0.035)), stop(1.0, shade(-0.045))], (l, t), (l + ts, t + ts))?,
                     // Glass colour is lighter at the top and deeper below.
-                    IconStyle::GlassColor if badge_colours => {
-                        let c = |v: [f32; 3], d: f32| {
-                            let tone = mix(v, theme_tone, 0.22);
-                            color([tone[0] + d, tone[1] + d, tone[2] + d, 1.])
-                        };
-                        gradient(&[stop(0.0, c(info.badge_top, 0.07)), stop(1.0, c(info.badge_bottom, -0.08))], (l, t), (l, t + ts))?
+                    IconStyle::GlassColor if own_colours => own_fill(if info.badge { (0.07, -0.08) } else { (0.10, -0.10) })?,
+                    IconStyle::GlassColor => {
+                        let (top, low) = if luminance([bg[0], bg[1], bg[2]]) > 0.5 { (0.02, -0.07) } else { (0.10, -0.03) };
+                        gradient(&[stop(0.0, shade(top)), stop(1.0, shade(low))], (l, t), (l, t + ts))?
                     }
-                    IconStyle::GlassColor => gradient(&[stop(0.0, shade(0.10)), stop(1.0, shade(-0.10))], (l, t), (l, t + ts))?,
                     // Soft 3D clay: the app's colour, a little lighter at the top.
-                    IconStyle::Clay if badge_colours => {
-                        let c = |v: [f32; 3], d: f32| {
-                            let tone = mix(v, theme_tone, 0.22);
-                            color([tone[0] + d, tone[1] + d, tone[2] + d, 1.])
-                        };
-                        gradient(&[stop(0.0, c(info.badge_top, 0.06)), stop(1.0, c(info.badge_bottom, -0.05))], (l, t), (l, t + ts))?
-                    }
+                    IconStyle::Clay if own_colours => own_fill(if info.badge { (0.06, -0.05) } else { (0.07, -0.06) })?,
                     IconStyle::Clay => gradient(&[stop(0.0, shade(0.07)), stop(1.0, shade(-0.06))], (l, t), (l, t + ts))?,
-                    _ if badge_colours => {
-                        // Continue the badge's own top-to-bottom colours across the whole tile.
-                        let c = |v: [f32; 3]| color([v[0], v[1], v[2], 1.0]);
-                        gradient(&[stop(0.0, c(info.badge_top)), stop(1.0, c(info.badge_bottom))], (l, t), (l, t + ts))?
-                    }
                     // Monochrome: lit softly from above.
                     // Material You: one flat tone.
                     IconStyle::Mono | IconStyle::Material if palette.is_some() => {
@@ -719,6 +747,11 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     }
                     IconStyle::Mono => if dark { gradient(&[stop(0.0, shade(0.08)), stop(1.0, shade(-0.05))], (l, t), (l, t + ts))? } else { gradient(&[stop(0.0, shade(0.03)), stop(1.0, shade(-0.06))], (l, t), (l, t + ts))? },
                     IconStyle::Glass | IconStyle::Material => gradient(&[stop(0.0, shade(0.02)), stop(1.0, shade(-0.02))], (l, t), (l, t + ts))?,
+                    IconStyle::Flat if info.plain_back() && user.is_none() => {
+                        // A plain colour is lit from above. One with a gradient has its own light.
+                        let d = 0.05 * (1.0 - (info.slope() / 0.15).min(1.0));
+                        own_fill((d, -d))?
+                    }
                     _ => gradient(&[stop(0.0, shade(0.05)), stop(1.0, shade(-0.05))], (l, t), (l, t + ts))?,
                 };
                 if style == IconStyle::Soft {
@@ -770,7 +803,7 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     blurred(&geom, [d(bg[0]), d(bg[1]), d(bg[2]), if dark { 0.75 } else { 0.45 }], ts * 0.045, 0.0, ts * 0.05)?;
                 }
                 ctx.FillGeometry(&geom, &fill, None::<&ID2D1Brush>);
-                if style == IconStyle::Clay {
+                let cushion = || -> Result<()> {
                     // Its soft, rounded edges: light gathering inside the top edge and shade inside
                     // the bottom one (blurred shadows of everything outside the tile, kept inside it).
                     let around = factory.CreateRectangleGeometry(&D2D_RECT_F { left: l - ts, top: t - ts, right: l + ts * 2.0, bottom: t + ts * 2.0 })?;
@@ -793,15 +826,15 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     ManuallyDrop::drop(&mut layer.geometricMask);
                     let result = (|| -> Result<()> {
                         // Shade up from the bottom edge, in a deeper tone of the tile's colour.
-                        let d = |v: f32| v * 0.35;
-                        blurred(&frame, [d(bg[0]), d(bg[1]), d(bg[2]), 0.60], ts * 0.07, -ts * 0.015, -ts * 0.06)?;
+                        let d = |v: f32| v * 0.42;
+                        blurred(&frame, [d(bg[0]), d(bg[1]), d(bg[2]), 0.62], ts * 0.08, -ts * 0.025, -ts * 0.07)?;
                         // Light down from the top edge: soft and wide, matte (no shine).
-                        blurred(&frame, [1.0, 1.0, 1.0, 0.32], ts * 0.07, ts * 0.015, ts * 0.05)?;
+                        blurred(&frame, [1.0, 1.0, 1.0, 0.14 + 0.32 * luminance([bg[0], bg[1], bg[2]])], ts * 0.075, ts * 0.025, ts * 0.055)?;
                         Ok(())
                     })();
                     ctx.PopLayer();
-                    result?;
-                }
+                    result
+                };
 
                 let props = D2D1_BITMAP_PROPERTIES1 {
                     pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
@@ -822,12 +855,24 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                 let restyled;
                 let glyph = matches!(style, IconStyle::Mono | IconStyle::Material).then(|| {
                     let light_ink = luminance(ink[0]) > seen;
-                    glyph_pixels(pixels, w, h, info, ink, style == IconStyle::Material, light_ink)
+                    glyph_pixels(pixels, w, h, info, ink, style == IconStyle::Material, light_ink, full.as_deref())
                 });
+                let covers = match &glyph {
+                    Some(g) => g.covers,
+                    None => info.picture && user.is_none(),
+                };
                 let source: &[u8] = match (style, &glyph) {
                     (_, Some(g)) => &g.px,
                     (IconStyle::Flat, _) if info.badge || info.full_bleed => {
                         restyled = restyle_pixels(pixels, w, h, info, style, [bg[0], bg[1], bg[2]], dark);
+                        &restyled
+                    }
+                    // A picture fills the tile as it is, under the style's own light.
+                    (IconStyle::Flat | IconStyle::GlassColor | IconStyle::Clay, _) if covers => full.as_deref().unwrap_or(pixels),
+                    (IconStyle::Glass, _) if covers => {
+                        // Clear glass etched with the picture: its light parts whiter.
+                        let white = [[1.0; 3]; 2];
+                        restyled = picture_glyph(full.as_deref().unwrap_or(pixels), w as usize, info, white, true).px;
                         &restyled
                     }
                     (IconStyle::Glass | IconStyle::GlassColor | IconStyle::Soft | IconStyle::Clay, _) => {
@@ -837,14 +882,15 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     _ => pixels,
                 };
                 // A nearly uniform badge may lose its entire mark during background removal.
-                let empty = !std::ptr::eq(source, pixels) && !source.chunks_exact(4).any(|p| p[3] >= 16);
+                let empty = !std::ptr::eq(source, pixels.as_slice()) && !source.chunks_exact(4).any(|p| p[3] >= 16);
                 let source = if empty { pixels } else { source };
                 let bmp = ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(source.as_ptr() as *const _), w * 4, &props)?;
                 let [bx0, by0, bx1, by1] = info.bbox;
                 let (bw, bh) = (bx1 - bx0, by1 - by0);
                 let square = info.full_bleed || info.badge;
                 let fill_with_icon = |g: &ID2D1Geometry, gl: f32, gt: f32, gs: f32| -> Result<()> {
-                    let s = if info.full_bleed { (gs / bw).max(gs / bh) } else { (gs / bw).min(gs / bh) * 1.02 };
+                    let s = if info.full_bleed || covers { (gs / bw).max(gs / bh) } else { (gs / bw).min(gs / bh) * 1.02 };
+                    let s = if covers { s * 1.02 } else { s };
                     let (dx, dy) = (gl + (gs - bw * s) / 2.0 - bx0 * s, gt + (gs - bh * s) / 2.0 - by0 * s);
                     let brush = ctx.CreateBitmapBrush(
                         &bmp,
@@ -858,19 +904,29 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     ctx.FillGeometry(g, &brush, None::<&ID2D1Brush>);
                     Ok(())
                 };
-                let centred = |content: f32| {
-                    let s = (content / bw).min(content / bh);
-                    let (dw, dh) = (bw * s, bh * s);
-                    let (x, y) = (l + (ts - dw) / 2.0, t + (ts - dh) / 2.0);
+                // Draws the picture so that `part` of it is centred at `size` pixels. What lies
+                // around that part (a shadow) is drawn too.
+                let centred = |part: [f32; 4], size: f32| {
+                    let [pl, pt, pr, pb] = part;
+                    let s = size / (pr - pl).max(pb - pt).max(1.0);
+                    let (x, y) = (l + ts / 2.0 - (pl + pr) / 2.0 * s, t + ts / 2.0 - (pt + pb) / 2.0 * s);
                     ctx.DrawBitmap(
                         &bmp,
-                        Some(&D2D_RECT_F { left: x, top: y, right: x + dw, bottom: y + dh }),
+                        Some(&D2D_RECT_F { left: x, top: y, right: x + w as f32 * s, bottom: y + h as f32 * s }),
                         1.0,
                         D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                        Some(&D2D_RECT_F { left: bx0, top: by0, right: bx1, bottom: by1 }),
+                        None,
                         None,
                     );
                 };
+                let content = loose_size(shape, bw, bh) * ts;
+                // A brand tile's mark keeps clear of the tile's edge, in shapes with little room
+                // at their corners above all.
+                let snug = info.mark.filter(|_| matches!(style, IconStyle::Flat | IconStyle::GlassColor | IconStyle::Clay | IconStyle::Glass)).and_then(|m| {
+                    let most = shape.content() / 0.70 * 0.80 * ts;
+                    let span = (m[2] - m[0]).max(m[3] - m[1]);
+                    (span * ts / bw.max(bh) > most).then_some((m, most))
+                });
                 // Monochrome and Material You: the glyph alone, sized by eye rather than by its
                 // box (a solid, square-ish glyph looks bigger than a thin, spiky one of the same
                 // size), so every icon reads about as big.
@@ -880,38 +936,31 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                     let long = gw.max(gh) / gw.min(gh);
                     let room = ts * shape.content() / 0.70;
                     let size = room * (0.64 + 0.08 * (long.min(2.0) - 1.0)) * (1.0 - (g.fill - 0.5).max(0.0) * 0.35);
-                    let s = size / gw.max(gh);
-                    let (dw, dh) = (gw * s, gh * s);
-                    let (x, y) = (l + (ts - dw) / 2.0, t + (ts - dh) / 2.0);
-                    ctx.DrawBitmap(
-                        &bmp,
-                        Some(&D2D_RECT_F { left: x, top: y, right: x + dw, bottom: y + dh }),
-                        1.0,
-                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                        Some(&D2D_RECT_F { left: gx0, top: gy0, right: gx1, bottom: gy1 }),
-                        None,
-                    );
+                    centred(g.bbox, size);
                 };
 
                 let line = (px / 128.0).max(1.0);
-                // The tile's own light, under the icon.
+                // A soft light across the top of a coloured glass tile.
+                let glow = || -> Result<()> {
+                    let light = gradient(&[stop(0.0, color([1.0, 1.0, 1.0, 0.16])), stop(0.5, color([1.0, 1.0, 1.0, 0.0]))], (l, t), (l, t + ts))?;
+                    ctx.FillGeometry(&geom, &light, None::<&ID2D1Brush>);
+                    Ok(())
+                };
+                // The tile's own light, under the icon (over a picture, which hides the tile).
                 match style {
                     IconStyle::Glass => {
                         // Clear glass: a sheen across the top and light gathering along the bottom.
                         let sheen = gradient(
-                            &[stop(0.0, color([1.0, 1.0, 1.0, if dark { 0.30 } else { 0.50 }])), stop(0.45, color([1.0, 1.0, 1.0, 0.03])), stop(1.0, color([1.0, 1.0, 1.0, 0.0]))],
+                            &[stop(0.0, color([1.0, 1.0, 1.0, if dark { 0.16 } else { 0.24 }])), stop(0.45, color([1.0, 1.0, 1.0, 0.03])), stop(1.0, color([1.0, 1.0, 1.0, 0.0]))],
                             (l, t),
                             (l, t + ts),
                         )?;
                         ctx.FillGeometry(&geom, &sheen, None::<&ID2D1Brush>);
-                        let pool = gradient(&[stop(0.7, color([1.0, 1.0, 1.0, 0.0])), stop(1.0, color([1.0, 1.0, 1.0, if dark { 0.18 } else { 0.30 }]))], (l, t), (l, t + ts))?;
+                        let pool = gradient(&[stop(0.7, color([1.0, 1.0, 1.0, 0.0])), stop(1.0, color([1.0, 1.0, 1.0, if dark { 0.10 } else { 0.16 }]))], (l, t), (l, t + ts))?;
                         ctx.FillGeometry(&geom, &pool, None::<&ID2D1Brush>);
                     }
-                    IconStyle::GlassColor => {
-                        // A soft light across the top of the coloured tile.
-                        let light = gradient(&[stop(0.0, color([1.0, 1.0, 1.0, 0.16])), stop(0.5, color([1.0, 1.0, 1.0, 0.0]))], (l, t), (l, t + ts))?;
-                        ctx.FillGeometry(&geom, &light, None::<&ID2D1Brush>);
-                    }
+                    IconStyle::GlassColor if !covers => glow()?,
+                    IconStyle::Clay if !covers => cushion()?,
                     _ => {}
                 }
                 // Keep every foreground pixel inside the same geometry as the tile.
@@ -928,18 +977,25 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), pixels: &[u8], w: u32
                 ManuallyDrop::drop(&mut clip.geometricMask);
                 let foreground = (|| -> Result<()> {
                 match (style, square, &glyph) {
-                    _ if empty => centred(ts * shape.content()),
+                    _ if empty => centred(info.bbox, content),
+                    _ if covers => fill_with_icon(&geom, l, t, ts)?,
                     (_, _, Some(g)) => glyph_only(g),
                     // Only the glyph of a full-square icon is kept: the tile is its background now.
-                    (IconStyle::Mono | IconStyle::Material | IconStyle::Glass | IconStyle::Soft, true, _) => centred(ts * 0.9),
-                    (_, true, _) if user.is_some() => centred(ts * shape.content()),
+                    (IconStyle::Mono | IconStyle::Material | IconStyle::Glass | IconStyle::Soft, true, _) if snug.is_none() => centred(info.bbox, ts * 0.9),
+                    (_, true, _) if user.is_some() => centred(info.bbox, content),
+                    (_, true, _) if let Some((mark, size)) = snug => centred(mark, size),
                     (_, true, _) => fill_with_icon(&geom, l, t, ts)?,
-                    (_, false, _) => centred(ts * shape.content()),
+                    (_, false, _) => centred(info.bbox, content),
                 }
                 Ok(())
                 })();
                 ctx.PopLayer();
                 foreground?;
+                match style {
+                    IconStyle::GlassColor if covers => glow()?,
+                    IconStyle::Clay if covers => cushion()?,
+                    _ => {}
+                }
                 // The tile's edges.
                 let lit_edges = |hi: f32, lo: f32, width: f32| -> Result<()> {
                     let hi = gradient(&[stop(0.0, color([1.0, 1.0, 1.0, hi])), stop(0.55, color([1.0, 1.0, 1.0, 0.0]))], (l, t), (l + ts, t + ts))?;
@@ -1914,13 +1970,55 @@ struct IconInfo {
     /// A solid disc or rounded shape with one colour all round its outline: that colour
     /// becomes the tile and the shape melts into it.
     badge: bool,
-    /// A badge's outline colour at its top and bottom (for the tile's gradient).
-    badge_top: [f32; 3],
-    badge_bottom: [f32; 3],
+    /// The icon is a tile of its own (a filled square, rounded or not) without a plain
+    /// background, such as a photo or a game's cover: it fills the dock's tile as it is.
+    picture: bool,
+    /// The background colour fitted along its outline: at its top left corner, and how much it
+    /// changes from left to right and from top to bottom.
+    back: [[f32; 3]; 3],
+    /// Where the mark on a plain background is, unless it runs off the icon's edge.
+    mark: Option<[f32; 4]>,
     /// Average colour of the visible pixels, 0..1 RGB.
     avg: [f32; 3],
     /// Average colour along the edges of the visible area.
     edge: [f32; 3],
+}
+
+impl IconInfo {
+    /// Its plain background covers the whole tile, and only the mark on it is drawn.
+    fn plain_back(&self) -> bool {
+        self.full_bleed || self.badge
+    }
+
+    /// The fitted background colour at (`x`, `y`) in pixels.
+    fn back_at(&self, x: f32, y: f32) -> [f32; 3] {
+        let [l, t, r, b] = self.bbox;
+        let (u, v) = (((x - l) / (r - l).max(1.0)).clamp(0.0, 1.0), ((y - t) / (b - t).max(1.0)).clamp(0.0, 1.0));
+        std::array::from_fn(|k| (self.back[0][k] + self.back[1][k] * u + self.back[2][k] * v).clamp(0.0, 1.0))
+    }
+
+    /// How much the background changes across the icon.
+    fn slope(&self) -> f32 {
+        (0..3).map(|k| self.back[1][k].hypot(self.back[2][k])).fold(0.0, f32::max)
+    }
+
+    /// The fitted background as a gradient: its two end colours, and where it starts and ends
+    /// in the unit square.
+    fn back_gradient(&self) -> ([[f32; 3]; 2], [(f32, f32); 2]) {
+        // Follow the channel that changes most. Slight drifts sideways count as top to bottom.
+        let k = (0..3).max_by(|&a, &b| {
+            let size = |k: usize| self.back[1][k].hypot(self.back[2][k]);
+            size(a).total_cmp(&size(b))
+        }).unwrap_or(0);
+        let (mut dx, mut dy) = (self.back[1][k], self.back[2][k]);
+        if dx.abs() < 0.10 { (dx, dy) = (0.0, 1.0); }
+        let len = dx.hypot(dy).max(1e-6);
+        let (dx, dy) = (dx / len, dy / len);
+        let reach = (dx.abs() + dy.abs()) / 2.0;
+        let ends = [(0.5 - dx * reach, 0.5 - dy * reach), (0.5 + dx * reach, 0.5 + dy * reach)];
+        let colours = ends.map(|(u, v)| std::array::from_fn(|k| (self.back[0][k] + self.back[1][k] * u + self.back[2][k] * v).clamp(0.0, 1.0)));
+        (colours, ends)
+    }
 }
 
 // Only the highlighted close button has its own red background.
@@ -1935,22 +2033,65 @@ fn flat_tile_dark(avg: [f32; 3], dark: bool) -> bool {
     else { dark }
 }
 
+/// Below which alpha a dark pixel of an icon belongs to a shadow painted into it; 0 without one.
+/// A shadow fades out. Faint parts of the logo itself are all about as faint as each other.
+fn shadow_below(px: &[u8]) -> f32 {
+    let limit = px.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0) as f32 * 0.6;
+    let mut counts = [0u32; 16];
+    for p in px.chunks_exact(4) {
+        if p[3] > 20 && painted_shadow(p, limit) { counts[p[3] as usize / 16] += 1; }
+    }
+    let most = counts.windows(2).map(|c| c[0] + c[1]).max().unwrap_or(0);
+    if most as f32 > counts.iter().sum::<u32>() as f32 * 0.6 { 0.0 } else { limit }
+}
+
+/// A dark pixel (premultiplied BGRA) fainter than `below` (see `shadow_below`).
+fn painted_shadow(p: &[u8], below: f32) -> bool {
+    let a = p[3] as f32;
+    a < below && p[..3].iter().all(|&c| c as f32 <= a * 0.15)
+}
+
+/// The first and last (exclusive) filled line, leaving out a stray speck or two that a gap
+/// separates from the rest of the icon.
+fn extent(lines: &[usize]) -> Option<(usize, usize)> {
+    let total: usize = lines.iter().sum();
+    let skip = |line: &mut dyn Iterator<Item = usize>| -> Option<usize> {
+        let (mut seen, mut start) = (0, None);
+        for i in line {
+            if lines[i] > 0 {
+                start = start.or(Some(i));
+                seen += lines[i];
+            } else if seen * 500 <= total {
+                start = None;
+                seen = 0;
+            }
+            if seen * 500 > total { break; }
+        }
+        start
+    };
+    Some((skip(&mut (0..lines.len()))?, skip(&mut (0..lines.len()).rev())? + 1))
+}
+
 fn analyze(px: &[u8], w: u32, h: u32) -> Option<IconInfo> {
     if !valid_bgra(px, w, h) { return None; }
     let (w, h) = (w as usize, h as usize);
     let a = |x: usize, y: usize| px[(y * w + x) * 4 + 3];
-    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    let top_alpha = (0..w * h).map(|i| px[i * 4 + 3]).max().unwrap_or(0);
+    // What counts as solid. Icons that are see-through all over have no fully solid pixels.
+    let firm = (top_alpha as f32 * 0.78) as u8;
+    let shadow = shadow_below(px);
+    let (mut rows, mut cols) = (vec![0usize; h], vec![0usize; w]);
     let mut sum = [0f64; 3];
     let mut wsum = 0f64;
     for y in 0..h {
         for x in 0..w {
             let i = (y * w + x) * 4;
             let al = px[i + 3];
-            if al > 20 {
-                x0 = x0.min(x);
-                y0 = y0.min(y);
-                x1 = x1.max(x + 1);
-                y1 = y1.max(y + 1);
+            // A faint dark pixel belongs to a shadow painted into the icon. It would push the
+            // icon off centre and make it smaller.
+            if al > 20 && !painted_shadow(&px[i..i + 4], shadow) {
+                rows[y] += 1;
+                cols[x] += 1;
                 // Premultiplied BGRA: summing the raw channels weights each pixel by its alpha.
                 sum[0] += px[i + 2] as f64;
                 sum[1] += px[i + 1] as f64;
@@ -1959,7 +2100,8 @@ fn analyze(px: &[u8], w: u32, h: u32) -> Option<IconInfo> {
             }
         }
     }
-    if x1 <= x0 || y1 <= y0 || wsum == 0.0 {
+    let ((x0, x1), (y0, y1)) = (extent(&cols)?, extent(&rows)?);
+    if wsum == 0.0 {
         return None;
     }
     let (bw, bh) = (x1 - x0, y1 - y0);
@@ -1969,7 +2111,7 @@ fn analyze(px: &[u8], w: u32, h: u32) -> Option<IconInfo> {
     let ring = ((bw.min(bh) as f32) * 0.06).ceil().max(1.0) as usize;
     for y in y0..y1 {
         for x in x0..x1 {
-            if a(x, y) >= 200 {
+            if a(x, y) >= firm {
                 solid += 1;
                 let on_edge = x < x0 + ring || x >= x1 - ring || y < y0 + ring || y >= y1 - ring;
                 if on_edge {
@@ -1997,50 +2139,66 @@ fn analyze(px: &[u8], w: u32, h: u32) -> Option<IconInfo> {
         [px[i + 2] as f32 / al, px[i + 1] as f32 / al, px[i] as f32 / al]
     };
     let inset = ((bw.min(bh) as f32) * 0.04).ceil().max(2.0) as usize;
-    // Outline samples: (height 0..1 within the icon, colour).
-    let mut outline: Vec<(f32, [f32; 3])> = Vec::new();
-    let yf = |y: usize| (y - y0) as f32 / (bh.max(2) - 1) as f32;
+    // Outline samples: (place 0..1 across and down the icon, colour).
+    let mut outline: Vec<([f32; 2], [f32; 3])> = Vec::new();
+    let at = |x: usize, y: usize| [(x - x0) as f32 / (bw.max(2) - 1) as f32, (y - y0) as f32 / (bh.max(2) - 1) as f32];
     for y in y0..y1 {
-        if let (Some(l), Some(r)) = ((x0..x1).find(|&x| a(x, y) >= 200), (x0..x1).rev().find(|&x| a(x, y) >= 200)) {
+        if let (Some(l), Some(r)) = ((x0..x1).find(|&x| a(x, y) >= firm), (x0..x1).rev().find(|&x| a(x, y) >= firm)) {
             if r >= l + inset * 2 {
-                outline.push((yf(y), rgb(l + inset, y)));
-                outline.push((yf(y), rgb(r - inset, y)));
+                outline.push((at(l + inset, y), rgb(l + inset, y)));
+                outline.push((at(r - inset, y), rgb(r - inset, y)));
             }
         }
     }
     for x in x0..x1 {
-        if let (Some(t), Some(b)) = ((y0..y1).find(|&y| a(x, y) >= 200), (y0..y1).rev().find(|&y| a(x, y) >= 200)) {
+        if let (Some(t), Some(b)) = ((y0..y1).find(|&y| a(x, y) >= firm), (y0..y1).rev().find(|&y| a(x, y) >= firm)) {
             if b >= t + inset * 2 {
-                outline.push((yf(t + inset), rgb(x, t + inset)));
-                outline.push((yf(b - inset), rgb(x, b - inset)));
+                outline.push((at(x, t + inset), rgb(x, t + inset)));
+                outline.push((at(x, b - inset), rgb(x, b - inset)));
             }
         }
     }
-    // Fit colour = top + (bottom - top) * height, so badges with a top-to-bottom gradient
-    // (like Steam's) still count as one colour, and the tile gets the same gradient.
-    // Fitted twice: the second time without samples far off the first fit, so a bit of logo
-    // touching the outline (Steam's arm) doesn't spoil it.
-    let fit = |pts: &[&(f32, [f32; 3])]| {
+    // Fit colour = corner + across * x + down * y, so badges with a gradient still count as one
+    // colour, and the tile gets the same gradient. Fitted twice: the second time without samples
+    // far off the first fit, so a bit of logo touching the outline doesn't spoil it.
+    let fit = |pts: &[&([f32; 2], [f32; 3])], slanted: bool| -> [[f32; 3]; 3] {
         let n = pts.len().max(1) as f32;
-        let my = pts.iter().map(|o| o.0).sum::<f32>() / n;
-        let vy = pts.iter().map(|o| (o.0 - my).powi(2)).sum::<f32>().max(1e-6);
-        let (mut top, mut bottom) = ([0f32; 3], [0f32; 3]);
+        let mean = |f: &dyn Fn(&([f32; 2], [f32; 3])) -> f32| pts.iter().map(|o| f(o)).sum::<f32>() / n;
+        let (mx, my) = (mean(&|o| o.0[0]), mean(&|o| o.0[1]));
+        let (xx, yy, xy) = (mean(&|o| (o.0[0] - mx).powi(2)), mean(&|o| (o.0[1] - my).powi(2)), mean(&|o| (o.0[0] - mx) * (o.0[1] - my)));
+        let mut out = [[0.0f32; 3]; 3];
         for k in 0..3 {
-            let mc = pts.iter().map(|o| o.1[k]).sum::<f32>() / n;
-            let slope = pts.iter().map(|o| (o.0 - my) * (o.1[k] - mc)).sum::<f32>() / vy;
-            top[k] = (mc - slope * my).clamp(0.0, 1.0);
-            bottom[k] = (mc + slope * (1.0 - my)).clamp(0.0, 1.0);
+            let mc = mean(&|o| o.1[k]);
+            let (cx, cy) = (mean(&|o| (o.0[0] - mx) * (o.1[k] - mc)), mean(&|o| (o.0[1] - my) * (o.1[k] - mc)));
+            let (gx, gy) = if slanted {
+                let det = (xx * yy - xy * xy).max(1e-6);
+                ((cx * yy - cy * xy) / det, (cy * xx - cx * xy) / det)
+            } else {
+                (0.0, cy / yy.max(1e-6))
+            };
+            out[0][k] = mc - gx * mx - gy * my;
+            out[1][k] = gx;
+            out[2][k] = gy;
         }
-        (top, bottom)
+        out
     };
-    let off = |o: &(f32, [f32; 3]), top: [f32; 3], bottom: [f32; 3]| {
-        (0..3).map(|k| (o.1[k] - (top[k] + (bottom[k] - top[k]) * o.0)).powi(2)).sum::<f32>().sqrt()
+    let off = |o: &([f32; 2], [f32; 3]), f: &[[f32; 3]; 3]| {
+        (0..3).map(|k| (o.1[k] - (f[0][k] + f[1][k] * o.0[0] + f[2][k] * o.0[1])).powi(2)).sum::<f32>().sqrt()
     };
-    let all: Vec<&(f32, [f32; 3])> = outline.iter().collect();
-    let (t1, b1) = fit(&all);
-    let near: Vec<&(f32, [f32; 3])> = outline.iter().filter(|o| off(o, t1, b1) < 0.2).collect();
-    let (top, bottom) = fit(if near.len() > 16 { &near } else { &all });
-    let on_fit = outline.iter().filter(|o| off(o, top, bottom) < 0.1).count() as f32 / outline.len().max(1) as f32;
+    let all: Vec<&([f32; 2], [f32; 3])> = outline.iter().collect();
+    let try_fit = |slanted: bool, most: f32| {
+        let first = fit(&all, slanted);
+        let near: Vec<&([f32; 2], [f32; 3])> = outline.iter().filter(|o| off(o, &first) < 0.2).collect();
+        let back = fit(if near.len() > 16 { &near } else { &all }, slanted);
+        let on_fit = outline.iter().filter(|o| off(o, &back) < most).count() as f32 / outline.len().max(1) as f32;
+        (back, on_fit)
+    };
+    let (mut back, mut on_fit) = try_fit(false, 0.1);
+    if on_fit < 0.85 {
+        // A slanted gradient has to match closely: an icon in shades of one colour nearly does.
+        let slanted = try_fit(true, 0.05);
+        if slanted.1 >= 0.92 { (back, on_fit) = slanted; }
+    }
     // A solid square only fills the tile if it has a plain background round its edge (Zen,
     // Claude). A square-ish picture such as the File Explorer folder is shown whole instead,
     // or it would look zoomed in and cut off.
@@ -2055,7 +2213,7 @@ fn analyze(px: &[u8], w: u32, h: u32) -> Option<IconInfo> {
             let (dx, dy) = ((x as f32 + 0.5 - cx) / rx, (y as f32 + 0.5 - cy) / ry);
             if dx * dx + dy * dy <= 0.92 * 0.92 {
                 inside += 1;
-                if a(x, y) >= 200 {
+                if a(x, y) >= firm {
                     filled += 1;
                 }
             }
@@ -2064,23 +2222,209 @@ fn analyze(px: &[u8], w: u32, h: u32) -> Option<IconInfo> {
     let ellipse_fill = filled as f32 / inside.max(1) as f32;
     let badge = !full_bleed && outline.len() > 16 && ellipse_fill >= 0.985 && on_fit >= 0.85 && (0.8..=1.25).contains(&aspect);
 
+    // A picture with straight sides is a tile of its own even without a plain background. The
+    // middle of each side has to be solid, which leaves out folders, discs and documents.
+    // An icon of a few pixels has no sides to look at.
+    let picture = !full_bleed && !badge && bw.min(bh) >= 8 && coverage >= 0.90 && (0.9..=1.11).contains(&aspect) && {
+        let depth = ((bw.min(bh) as f32) * 0.03).ceil() as usize;
+        let (sx, sy) = (bw / 5, bh / 5);
+        let across = (x0 + sx..x1 - sx).flat_map(|x| [(x, y0 + depth), (x, y1 - 1 - depth)]);
+        let down = (y0 + sy..y1 - sy).flat_map(|y| [(x0 + depth, y), (x1 - 1 - depth, y)]);
+        let sides: Vec<bool> = across.chain(down).map(|(x, y)| a(x, y) >= firm).collect();
+        sides.iter().filter(|&&on| on).count() * 100 >= sides.len() * 97
+    };
+
     let edge = if badge {
-        [(top[0] + bottom[0]) / 2.0, (top[1] + bottom[1]) / 2.0, (top[2] + bottom[2]) / 2.0]
+        std::array::from_fn(|k| (back[0][k] + (back[1][k] + back[2][k]) / 2.0).clamp(0.0, 1.0))
     } else if ecount > 0.0 {
         [(esum[0] / ecount) as f32, (esum[1] / ecount) as f32, (esum[2] / ecount) as f32]
     } else {
         avg
     };
-    Some(IconInfo {
+    let mut info = IconInfo {
         bbox: [x0 as f32, y0 as f32, x1 as f32, y1 as f32],
         full_bleed,
         badge,
-        badge_top: top,
-        badge_bottom: bottom,
+        picture,
+        back,
+        mark: None,
         avg,
         edge,
-    })
+    };
+    // Where the mark is, if the background runs all the way round it.
+    if info.plain_back() && on_fit >= 0.96 {
+        let (mut rows, mut cols) = (vec![0usize; h], vec![0usize; w]);
+        let margin = (inset / 2).max(1);
+        let firm_at = |x: usize, y: usize| a(x, y) >= firm;
+        for y in y0 + margin..y1 - margin {
+            for x in x0 + margin..x1 - margin {
+                // Skip the soft outline of a disc or a rounded square.
+                let inner = firm_at(x - margin, y - margin) && firm_at(x + margin, y - margin) && firm_at(x - margin, y + margin) && firm_at(x + margin, y + margin);
+                if inner && apart(rgb(x, y), info.back_at(x as f32, y as f32)) > 0.12 {
+                    rows[y] += 1;
+                    cols[x] += 1;
+                }
+            }
+        }
+        if let (Some((l, r)), Some((t, b))) = (extent(&cols), extent(&rows)) {
+            info.mark = Some([l as f32, t as f32, r as f32, b as f32]);
+        }
+    }
+    Some(info)
 }
+
+/// How far a colour stands out from a background colour.
+fn apart(c: [f32; 3], back: [f32; 3]) -> f32 {
+    let dist = (0..3).map(|k| (c[k] - back[k]).powi(2)).sum::<f32>().sqrt();
+    (luminance(c) - luminance(back)).abs().max(0.5 * dist)
+}
+
+/// An icon made ready for the tile styles, whatever size and shape it came in.
+struct IconArt {
+    px: Vec<u8>,
+    w: u32,
+    h: u32,
+    info: IconInfo,
+    /// A `picture` with its rounded corners filled in, so that it covers any tile shape.
+    full: Option<Vec<u8>>,
+}
+
+impl IconArt {
+    fn new(pixels: &[u8], w: u32, h: u32) -> Option<IconArt> {
+        let mut info = analyze(pixels, w, h)?;
+        let (mut px, mut w, mut h) = (pixels[..w as usize * h as usize * 4].to_vec(), w, h);
+        // An icon that is see-through all over nearly vanishes on its tile.
+        let top = px.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0) as f32;
+        if top < 200.0 {
+            let gain = (225.0 / top.max(1.0)).min(4.0);
+            for v in &mut px { *v = (*v as f32 * gain).min(255.0) as u8; }
+        }
+        // An old 16 or 32 pixel icon has too few pixels to restyle.
+        let size = |i: &IconInfo| (i.bbox[2] - i.bbox[0]).max(i.bbox[3] - i.bbox[1]);
+        if size(&info) < 96.0 {
+            let k = (128.0 / size(&info)).ceil().min(8.0) as u32;
+            if w.max(h) * k <= 1024 {
+                px = enlarge(&px, w, h, k);
+                (w, h) = (w * k, h * k);
+                info = analyze(&px, w, h)?;
+            }
+        }
+        // Room around a loose icon for the shadow its style casts, which would otherwise end in
+        // a straight line where the picture does.
+        if !info.plain_back() && !info.picture {
+            let room = (size(&info) * 0.18).ceil();
+            let [l, t, r, b] = info.bbox;
+            let short = (room - l.min(t).min(w as f32 - r).min(h as f32 - b)).max(0.0) as u32;
+            if short > 0 {
+                let (nw, nh) = (w + short * 2, h + short * 2);
+                let mut wide = vec![0u8; (nw * nh * 4) as usize];
+                for (y, row) in px.chunks_exact(w as usize * 4).enumerate() {
+                    let at = ((y as u32 + short) * nw + short) as usize * 4;
+                    wide[at..at + row.len()].copy_from_slice(row);
+                }
+                (px, w, h) = (wide, nw, nh);
+                info.bbox = info.bbox.map(|v| v + short as f32);
+            }
+        }
+        let full = info.picture.then(|| fill_corners(&px, w, &info));
+        Some(IconArt { px, w, h, info, full })
+    }
+}
+
+/// A small icon `k` times as big, its colours blended smoothly and its outline kept sharp.
+fn enlarge(px: &[u8], w: u32, h: u32, k: u32) -> Vec<u8> {
+    let (w, h, k) = (w as usize, h as usize, k as usize);
+    let sharpen = px.chunks_exact(4).any(|p| p[3] >= 230);
+    // The Mitchell filter: smooth, without visible ringing.
+    let weight = |d: f32| {
+        let d = d.abs();
+        if d < 1.0 { (7.0 * d * d * d - 12.0 * d * d + 16.0 / 3.0) / 6.0 }
+        else if d < 2.0 { (-7.0 / 3.0 * d * d * d + 12.0 * d * d - 20.0 * d + 32.0 / 3.0) / 6.0 }
+        else { 0.0 }
+    };
+    let steps = |n: usize| -> Vec<[(usize, f32); 4]> {
+        (0..n * k).map(|i| {
+            let at = (i as f32 + 0.5) / k as f32 - 0.5;
+            let first = at.floor() as isize - 1;
+            std::array::from_fn(|j| {
+                let p = first + j as isize;
+                (p.clamp(0, n as isize - 1) as usize, weight(at - p as f32))
+            })
+        }).collect()
+    };
+    let (xs, ys) = (steps(w), steps(h));
+    let mut wide = vec![[0.0f32; 4]; w * k * h];
+    for y in 0..h {
+        for (x, from) in xs.iter().enumerate() {
+            wide[y * w * k + x] = std::array::from_fn(|c| from.iter().map(|&(p, m)| px[(y * w + p) * 4 + c] as f32 * m).sum());
+        }
+    }
+    let mut out = Vec::with_capacity(w * h * k * k * 4);
+    for from in &ys {
+        for x in 0..w * k {
+            let v: [f32; 4] = std::array::from_fn(|c| from.iter().map(|&(p, m)| wide[p * w * k + x][c] * m).sum());
+            let a = (v[3] / 255.0).clamp(0.0, 1.0);
+            let to = if sharpen { ((a - 0.5) * (k as f32 * 0.6).max(1.0) + 0.5).clamp(0.0, 1.0) } else { a };
+            let gain = if a > 0.004 { to / a } else { 0.0 };
+            for c in &v[..3] { out.push((c * gain).clamp(0.0, to * 255.0).round() as u8); }
+            out.push((to * 255.0).round() as u8);
+        }
+    }
+    out
+}
+
+/// Fills the see-through corners inside a picture's box with the nearest colour towards its
+/// middle.
+fn fill_corners(px: &[u8], w: u32, info: &IconInfo) -> Vec<u8> {
+    let w = w as usize;
+    let mut out = px.to_vec();
+    let [l, t, r, b] = info.bbox;
+    let (cx, cy) = ((l + r) / 2.0, (t + b) / 2.0);
+    for y in t as usize..b as usize {
+        for x in l as usize..r as usize {
+            let i = (y * w + x) * 4;
+            if px[i + 3] >= 250 { continue; }
+            let (dx, dy) = (cx - x as f32, cy - y as f32);
+            let steps = dx.abs().max(dy.abs()).max(1.0);
+            let hit = (1..steps as usize).find_map(|s| {
+                let f = s as f32 / steps;
+                let j = ((y as f32 + dy * f) as usize * w + (x as f32 + dx * f) as usize) * 4;
+                (px[j + 3] >= 250).then_some(j)
+            });
+            if let Some(j) = hit { out[i..i + 4].copy_from_slice(&px[j..j + 4]); }
+        }
+    }
+    out
+}
+
+/// The tile's tone for a loose icon in colour `base`: the theme's own, or a lighter grey in dark
+/// mode for an icon that is too dark to read on it (navy on black). Pale icons on a light tile
+/// carry their own outline or shading, and a darker tile only makes them look dirty.
+fn readable_tone(px: &[u8], base: [f32; 3], dark: bool, strength: f32) -> [f32; 3] {
+    if !dark { return [0.98, 0.98, 0.99]; }
+    let usual = [0.065, 0.075, 0.095];
+    let light = |c: [f32; 3]| luminance(c.map(|v| v.clamp(0.0, 1.0).powf(2.2))) + 0.05;
+    let seen: Vec<f32> = px.chunks_exact(4).step_by(7).filter(|p| p[3] >= 128).map(|p| {
+        let a = p[3] as f32;
+        light([p[2] as f32 / a, p[1] as f32 / a, p[0] as f32 / a])
+    }).collect();
+    let reads = |tone: [f32; 3]| {
+        let m = mix(base, tone, strength);
+        let tile = light([m[0], m[1], m[2]]);
+        seen.iter().filter(|&&c| c.max(tile) / c.min(tile) >= 1.7).count() as f32 / seen.len().max(1) as f32
+    };
+    let (mut best, mut score) = (usual, reads(usual));
+    // A black or white mark has its tile or its ink reversed instead.
+    let plain = base.iter().all(|&c| c <= 0.2) || base.iter().all(|&c| c >= 0.8);
+    if plain || score >= 0.7 { return usual; }
+    for v in [0.20, 0.30, 0.40] {
+        let tone = [v, v + 0.01, v + 0.03];
+        let s = reads(tone);
+        if s > score + 0.12 { (best, score) = (tone, s); }
+    }
+    best
+}
+
 
 /// A squircle is a square with smooth, continuously curved corners.
 fn squircle(factory: &ID2D1Factory, l: f32, t: f32, size: f32) -> Result<ID2D1PathGeometry> {
@@ -2331,6 +2675,8 @@ struct Glyph {
     px: Vec<u8>,
     bbox: [f32; 4],
     fill: f32,
+    /// It covers the whole tile (a picture in shades of the ink).
+    covers: bool,
 }
 
 /// An icon turned into a one-colour glyph, in `ink` (top, bottom):
@@ -2340,14 +2686,17 @@ struct Glyph {
 /// - any other icon: its own shape, its inner detail kept as stronger and fainter ink by how
 ///   light each part is (`light_ink`: lighter parts stronger, as greyscale shows them on a dark
 ///   tile; else darker parts stronger). `two_tone` (Material You): just two strengths, with a
-///   thin gap cut where two parts meet, as Android's themed icons are drawn.
-fn glyph_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, ink: [[f32; 3]; 2], two_tone: bool, light_ink: bool) -> Glyph {
+///   thin gap cut where two parts meet, as Android's themed icons are drawn;
+/// - a picture (`full`, its corners filled in) without such a plate: all of it, in shades.
+fn glyph_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, ink: [[f32; 3]; 2], two_tone: bool, light_ink: bool, full: Option<&[u8]>) -> Glyph {
     let (w, h) = (w as usize, h as usize);
     let n = (w * h).min(px.len() / 4);
     let mut col = vec![[0.0f32; 3]; w * h];
     let mut alpha = vec![0.0f32; w * h];
+    let shadow = shadow_below(px);
     for i in 0..n {
         let p = &px[i * 4..i * 4 + 4];
+        if painted_shadow(p, shadow) { continue; }
         let a = p[3] as f32 / 255.0;
         if a > 0.0 {
             alpha[i] = a;
@@ -2357,8 +2706,6 @@ fn glyph_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, ink: [[f32; 3]; 2], 
     let [_, by0, _, by1] = info.bbox;
     let size = (info.bbox[2] - info.bbox[0]).max(by1 - by0).max(8.0);
     let dist = |a: [f32; 3], b: [f32; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
-    // How far a colour stands out from a background colour.
-    let apart = |c: [f32; 3], back: [f32; 3]| (luminance(c) - luminance(back)).abs().max(0.5 * dist(c, back));
 
     // How far inside its solid outline each pixel is: under 0.9 or so, within a few pixels.
     let solid_mask: Vec<f32> = alpha.iter().map(|&a| if a >= 0.9 { 1.0 } else { 0.0 }).collect();
@@ -2399,7 +2746,10 @@ fn glyph_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, ink: [[f32; 3]; 2], 
             }
         }
     }
-    let cut = info.full_bleed || info.badge || plate.is_some();
+    let cut = info.plain_back() || plate.is_some();
+    if let Some(full) = full.filter(|_| !cut) {
+        return picture_glyph(full, w, info, ink, light_ink);
+    }
 
     // How light the icon's solid parts range (ignoring the darkest and lightest few, such as
     // a thin outline), so its tones can be spread over it.
@@ -2429,6 +2779,20 @@ fn glyph_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, ink: [[f32; 3]; 2], 
         Vec::new()
     };
 
+    // An even share of stronger and fainter ink, whichever way the icon's own tones lean:
+    // otherwise a mostly dark icon nearly vanishes on a dark tile.
+    let ease = if spread {
+        let (mut sum, mut n) = (0.0f32, 0.0f32);
+        for i in (0..w * h).filter(|&i| alpha[i] > 0.5) {
+            let t = ((luminance(col[i]) - lo) / (hi - lo)).clamp(0.0, 1.0);
+            sum += if light_ink { t } else { 1.0 - t };
+            n += 1.0;
+        }
+        let mean = (sum / n.max(1.0)).clamp(0.02, 0.98);
+        (0.45f32.ln() / mean.ln()).clamp(0.35, 1.0)
+    } else { 1.0 };
+    let gain = if cut { mark_gain(&col, &alpha, &rim, w, |x, y| plate.unwrap_or_else(|| info.back_at(x, y))) } else { 1.0 };
+
     let mut ks = vec![0.0f32; w * h];
     for i in 0..w * h {
         let a = alpha[i];
@@ -2436,31 +2800,21 @@ fn glyph_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, ink: [[f32; 3]; 2], 
             continue;
         }
         let y = i / w;
-        let f = ((y as f32 - by0) / (by1 - by0).max(1.0)).clamp(0.0, 1.0);
         let k = if cut {
-            let back = match plate {
-                Some(p) => p,
-                // A badge's background may fade from top to bottom (Steam's): compare with it
-                // at this height, or part of the fade would count as glyph.
-                None if info.badge => {
-                    let (t, b) = (info.badge_top, info.badge_bottom);
-                    [t[0] + (b[0] - t[0]) * f, t[1] + (b[1] - t[1]) * f, t[2] + (b[2] - t[2]) * f]
-                }
-                None => info.edge,
-            };
+            let back = plate.unwrap_or_else(|| info.back_at((i % w) as f32, y as f32));
             // Ignoring slight differences: the last trace of a fading background; and the edge of
             // its background (a bevelled lip, a shadow round it).
             let lip = ((rim[i] - 0.93) / 0.06).clamp(0.0, 1.0);
-            let (floor, gain) = if plate.is_some() { (0.12, 3.2) } else { (0.10, 3.8) };
-            a * lip * ((apart(col[i], back) - floor) * gain).clamp(0.0, 1.0)
+            let (floor, slope) = if plate.is_some() { (0.12, 3.2) } else { (0.10, 3.8) };
+            a * lip * ((apart(col[i], back) * gain - floor) * slope).clamp(0.0, 1.0)
         } else if spread {
             let t = ((luminance(col[i]) - lo) / (hi - lo)).clamp(0.0, 1.0);
-            let v = if light_ink { t } else { 1.0 - t };
+            let v = (if light_ink { t } else { 1.0 - t }).powf(ease);
             let strength = if two_tone {
                 let s = ((v - 0.35) / 0.3).clamp(0.0, 1.0);
                 0.45 + 0.55 * s * s * (3.0 - 2.0 * s)
             } else {
-                0.28 + 0.72 * v.powf(0.85)
+                0.34 + 0.66 * v.powf(0.85)
             };
             let gap = seams.get(i).copied().unwrap_or(0.0);
             a * strength * (1.0 - 0.9 * gap)
@@ -2503,10 +2857,43 @@ fn glyph_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, ink: [[f32; 3]; 2], 
     }
     if gx1 <= gx0 || gy1 <= gy0 {
         // Nothing stood out: the icon's whole shape, then.
-        return Glyph { px: out, bbox: info.bbox, fill: 0.6 };
+        return Glyph { px: out, bbox: info.bbox, fill: 0.6, covers: false };
     }
     let area = ((gx1 - gx0) * (gy1 - gy0)) as f32;
-    Glyph { px: out, bbox: [gx0 as f32, gy0 as f32, gx1 as f32, gy1 as f32], fill: (sum / area).min(1.0) }
+    Glyph { px: out, bbox: [gx0 as f32, gy0 as f32, gx1 as f32, gy1 as f32], fill: (sum / area).min(1.0), covers: false }
+}
+
+/// How much to amplify a mark that hardly stands out from its background (black on near black):
+/// 1 for most icons.
+fn mark_gain(col: &[[f32; 3]], alpha: &[f32], rim: &[f32], w: usize, back: impl Fn(f32, f32) -> [f32; 3]) -> f32 {
+    let mut far: Vec<f32> = (0..col.len()).filter(|&i| alpha[i] > 0.9 && rim[i] > 0.98)
+        .map(|i| apart(col[i], back((i % w) as f32, (i / w) as f32))).collect();
+    if far.is_empty() { return 1.0; }
+    far.sort_by(f32::total_cmp);
+    let peak = far[far.len() * 98 / 100];
+    // Below that it is noise, not a mark.
+    if peak < 0.03 { 1.0 } else { (0.36 / peak).max(1.0) }
+}
+
+/// A picture in shades of the ink, covering the tile.
+fn picture_glyph(full: &[u8], w: usize, info: &IconInfo, ink: [[f32; 3]; 2], light_ink: bool) -> Glyph {
+    let lum = |p: &[u8]| luminance([p[2] as f32 / 255.0, p[1] as f32 / 255.0, p[0] as f32 / 255.0]);
+    let mut sorted: Vec<f32> = full.chunks_exact(4).step_by(5).filter(|p| p[3] >= 250).map(lum).collect();
+    sorted.sort_by(f32::total_cmp);
+    let pick = |share: usize| sorted.get(sorted.len() * share / 100).copied().unwrap_or(0.5);
+    let (lo, hi) = (pick(3), pick(97));
+    let [_, top, _, bottom] = info.bbox;
+    let mut px = vec![0u8; full.len()];
+    for (i, (out, p)) in px.chunks_exact_mut(4).zip(full.chunks_exact(4)).enumerate() {
+        if p[3] < 128 { continue; }
+        let t = ((lum(p) - lo) / (hi - lo).max(0.05)).clamp(0.0, 1.0);
+        let k = 0.08 + 0.84 * if light_ink { t } else { 1.0 - t };
+        let f = (((i / w) as f32 - top) / (bottom - top).max(1.0)).clamp(0.0, 1.0);
+        let c = mix(ink[0], ink[1], f);
+        for j in 0..3 { out[j] = (c[2 - j] * k * 255.0).round() as u8; }
+        out[3] = (k * 255.0).round() as u8;
+    }
+    Glyph { px, bbox: info.bbox, fill: 1.0, covers: true }
 }
 
 /// Blend colour `a` toward `b` by `t` (0..1); returns RGBA with full opacity.
@@ -2842,18 +3229,20 @@ impl IconStyle {
 fn restyle_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, style: IconStyle, surface: [f32; 3], dark: bool) -> Vec<u8> {
     let (w, h) = (w as usize, h as usize);
     let n = w * h;
-    let cut = info.full_bleed || info.badge;
+    let cut = info.plain_back();
     // Keep the stylized relief, but give unplated monochrome marks readable ink.
     let light_surface = luminance(surface) > 0.5;
     let reverse_ink = !cut && matches!(style, IconStyle::GlassColor | IconStyle::Clay | IconStyle::Soft)
         && if light_surface { info.avg.iter().all(|&v| v >= 0.8) } else { info.avg.iter().all(|&v| v <= 0.2) };
-    let edge = luminance(info.edge);
     let mut col = vec![[0.0f32; 3]; n];
     let mut alpha = vec![0.0f32; n];
     let mut mask = vec![0.0f32; n];
     let [bx0, by0, bx1, by1] = info.bbox;
+    // These styles cast a shadow of their own.
+    let shadow = shadow_below(px);
     for i in 0..n.min(px.len() / 4) {
         let p = &px[i * 4..i * 4 + 4];
+        if painted_shadow(p, shadow) { continue; }
         let a = p[3] as f32 / 255.0;
         if a <= 0.0 {
             continue;
@@ -2861,22 +3250,28 @@ fn restyle_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, style: IconStyle, 
         let c = [(p[2] as f32 / 255.0 / a).min(1.0), (p[1] as f32 / 255.0 / a).min(1.0), (p[0] as f32 / 255.0 / a).min(1.0)];
         col[i] = if reverse_ink { c.map(|v| 1.0 - v) } else { c };
         alpha[i] = a;
-        // A badge's background may fade from top to bottom (Steam's): compare with it at this
-        // height, or part of the fade would count as glyph.
-        let back = if info.badge {
-            let f = (((i / w) as f32 - by0) / (by1 - by0).max(1.0)).clamp(0.0, 1.0);
-            luminance(info.badge_top) + (luminance(info.badge_bottom) - luminance(info.badge_top)) * f
-        } else {
-            edge
-        };
-        mask[i] = if style == IconStyle::Flat && cut {
-            let t = (((i/w) as f32-by0)/(by1-by0).max(1.)).clamp(0.,1.);
-            let distance = (0..3).map(|k| {
-                let edge = info.badge_top[k]*(1.-t)+info.badge_bottom[k]*t;
-                (c[k]-edge).abs()
-            }).fold(0_f32,f32::max);
-            a * ((distance-0.035)*6.).clamp(0.,1.)
-        } else if cut { a * ((luminance(c) - back).abs() * 3.5).clamp(0.0, 1.0) } else { a };
+        mask[i] = a;
+    }
+    if cut {
+        // Keep the mark alone, compared with the background's own colour at each spot.
+        let size = (bx1 - bx0).max(by1 - by0).max(8.0);
+        let solid: Vec<f32> = alpha.iter().map(|&a| if a >= 0.9 { 1.0 } else { 0.0 }).collect();
+        let rim = blur(&solid, w, h, ((size * 0.02).round() as usize).max(1));
+        let gain = mark_gain(&col, &alpha, &rim, w, |x, y| info.back_at(x, y));
+        for i in 0..n {
+            if alpha[i] <= 0.0 { continue; }
+            let back = info.back_at((i % w) as f32, (i / w) as f32);
+            // The soft outline of a disc isn't part of a mark that stays clear of it.
+            let lip = if info.mark.is_some() { ((rim[i] - 0.90) / 0.08).clamp(0.0, 1.0) } else { 1.0 };
+            mask[i] = alpha[i] * lip * if style == IconStyle::Flat {
+                let distance = (0..3).map(|k| (col[i][k] - back[k]).abs()).fold(0.0f32, f32::max);
+                ((distance - 0.035) * 6.0).clamp(0.0, 1.0)
+            } else {
+                // White on clear glass, even a trace of the background would show.
+                let trace = if style == IconStyle::Glass { 0.07 } else { 0.02 };
+                ((apart(col[i], back) * gain - trace) * 3.6).clamp(0.0, 1.0)
+            };
+        }
     }
     if style == IconStyle::Flat {
         // Carry only the mark across the tile, without a second circular plate.
@@ -2895,21 +3290,22 @@ fn restyle_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, style: IconStyle, 
     if style == IconStyle::Clay {
         return clay_pixels(&col, &alpha, &mask, w, h, size, cut, surface);
     }
-    glass_pixels(&col, &alpha, &mask, w, h, size, by0, by1 - by0, cut, style == IconStyle::GlassColor, dark)
+    glass_pixels(&col, &alpha, &mask, w, h, size, by0, by1 - by0, cut, style == IconStyle::GlassColor, dark, luminance(surface))
 }
 
 /// Liquid glass rebuilt from the glyph (`mask`, from `restyle_pixels`), lit from the
 /// top left. A lightly blurred copy of the glyph gives the crisp bright edge where its sides
 /// face the light; a softer one its gentle curve; a much softer one, dropped a little, the
 /// shadow it casts, so it floats.
-/// - clear (`colour` false): the glyph alone, as nearly white glass with a hint of its colour;
-///   never shaded dark, it only gets clearer where it curves away;
+/// - clear (`colour` false): the glyph alone, as white glass without its colours; never shaded
+///   dark, it only gets clearer where it's darker or curves away;
 /// - colour: the glyph keeps its colours as coloured glass (a full-square icon loses its
 ///   background, which the tile, in that colour, stands in for), with bright rims and a shadow.
-/// `top` and `tall`: where the visible icon starts and how tall it is (pixels).
+/// `top` and `tall`: where the visible icon starts and how tall it is (pixels). `surface`: how
+/// light the tile is.
 /// Premultiplied BGRA.
 #[allow(clippy::too_many_arguments)]
-fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usize, size: f32, top: f32, tall: f32, cut: bool, colour: bool, dark: bool) -> Vec<u8> {
+fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usize, size: f32, top: f32, tall: f32, cut: bool, colour: bool, dark: bool, surface: f32) -> Vec<u8> {
     let n = w * h;
     // Coloured glass needs bolder rims and shadow to read once the icon is shrunk to the dock.
     let k = |clear: f32, coloured: f32| (size * if colour { coloured } else { clear }).round().max(1.0) as usize;
@@ -2952,6 +3348,14 @@ fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usiz
         (false, true) => 0.40,
         (false, false) => 0.30,
     };
+    // Clear glass has no colours to tell an icon's parts apart, so its darker parts are clearer.
+    let (lo, hi) = {
+        let mut lums: Vec<f32> = (0..n).step_by(3).filter(|&i| mask[i] > 0.5).map(|i| luminance(col[i])).collect();
+        lums.sort_by(f32::total_cmp);
+        let pick = |share: usize| lums.get(lums.len() * share / 100).copied().unwrap_or(0.0);
+        (pick(5), pick(95))
+    };
+    let detail = !colour && !cut && hi - lo > 0.15;
     let mut out = vec![0u8; n * 4];
     for y in 0..h {
         for x in 0..w {
@@ -2980,12 +3384,19 @@ fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usiz
                 let gxc = (crisp[y * w + (x + 1).min(w - 1)] - crisp[y * w + x.saturating_sub(1)]) * kc;
                 let gyc = (crisp[(y + 1).min(h - 1) * w + x] - crisp[y.saturating_sub(1) * w + x]) * kc;
                 let side = (gxc.abs() - gyc.abs()).max(0.0).min(1.0) * m;
-                let mut c = mix3(col[i], white, 0.24 * (1.0 - t));
+                let mut c = mix3(col[i], white, 0.14 * (1.0 - t));
                 c = mix3(c, white, (curve.max(0.0) * 0.35).min(0.35) * m);
                 c = mix3(c, white, glow);
                 c = [c[0] * (1.0 - 0.22 * side), c[1] * (1.0 - 0.22 * side), c[2] * (1.0 - 0.22 * side)];
                 c = mix3(c, white, spec.max(edge * m * 0.3) * 0.9);
-                let mut a = g * if cut { 0.95 - 0.3 * t } else { 1.0 - 0.12 * t };
+                // The light may not wash a dark mark out of a lighter tile.
+                let (own, now) = (luminance(col[i]), luminance(c));
+                let gap = surface - own;
+                let most = own + gap * (0.34 - 0.2 * gap + 0.14 * face.clamp(0.0, 1.0));
+                if gap > 0.15 && now > most {
+                    c = mix3(c, col[i], (now - most) / (now - own).max(1e-4));
+                }
+                let mut a = g * if cut { 0.97 - 0.12 * t } else { 1.0 - 0.12 * t };
                 a += spec * 0.8 * (1.0 - a);
                 // Over its chromatic shadow, which shows only outside the glyph.
                 let sa = s * shade * (1.0 - g);
@@ -2997,10 +3408,13 @@ fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usiz
                 let under = sa * (1.0 - a);
                 ([(c[0] * a + st[0] * under) / total, (c[1] * a + st[1] * under) / total, (c[2] * a + st[2] * under) / total], total)
             } else {
-                let mut c = mix3(col[i], white, 0.85);
-                c = mix3(c, white, (curve.max(0.0) * 0.5).min(1.0) * m);
-                c = mix3(c, white, hl.max(rim));
-                let mut a = m * if dark { 0.82 } else { 0.9 };
+                let c = white;
+                let mut a = m * 0.94;
+                if detail {
+                    let t = ((luminance(col[i]) - lo) / (hi - lo)).clamp(0.0, 1.0);
+                    a *= 0.45 + 0.55 * t;
+                }
+                a += rim * 0.5 * (1.0 - a);
                 a *= 1.0 - 0.22 * (-curve).clamp(0.0, 1.0);
                 a += hl * (1.0 - a);
                 // Over its shadow (black), which shows only outside the glyph.
@@ -3080,9 +3494,54 @@ fn soft_pixels(col: &[[f32; 3]], mask: &[f32], w: usize, h: usize, size: f32, da
     out
 }
 
+/// A colour as clay has it: no pure black or white, which would look like shiny plastic.
+/// Real colours stay as strong as they are.
+fn clay_tone(c: [f32; 3]) -> [f32; 3] {
+    let lift = 0.15 * (1.0 - c[0].max(c[1]).max(c[2]));
+    c.map(|v| (v + lift) * 0.97)
+}
+
+/// A shape with its outer corners rounded off. Parts too thin for that stay as they are.
+fn soften(mask: &[f32], w: usize, h: usize, size: f32) -> Vec<f32> {
+    let r = (size * 0.035).round() as usize;
+    if r == 0 { return mask.to_vec(); }
+    let wide = blur(&blur(mask, w, h, r), w, h, r);
+    // The blur climbs from 0 to 1 over about 4r pixels: back to an edge a pixel or two soft.
+    let k = r as f32 * 1.5;
+    let round: Vec<f32> = mask.iter().zip(&wide).map(|(m, v)| m.min(((v - 0.44) * k + 0.5).clamp(0.0, 1.0))).collect();
+    // Small lettering is all corners.
+    if round.iter().sum::<f32>() < 0.94 * mask.iter().sum::<f32>() { return mask.to_vec(); }
+    // What went is a corner if it's small, and a thin part of the shape if it's long.
+    let mut gone: Vec<bool> = mask.iter().zip(&round).map(|(m, v)| m - v > 0.3).collect();
+    let mut thin = vec![0.0f32; mask.len()];
+    let mut part = Vec::new();
+    for start in 0..gone.len() {
+        if !gone[start] { continue; }
+        gone[start] = false;
+        part.clear();
+        part.push(start);
+        let (mut x0, mut x1, mut y0, mut y1) = (w, 0, h, 0);
+        let mut next = 0;
+        while next < part.len() {
+            let (x, y) = (part[next] % w, part[next] / w);
+            next += 1;
+            (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+            for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+                if nx < w && ny < h && std::mem::take(&mut gone[ny * w + nx]) { part.push(ny * w + nx); }
+            }
+        }
+        if (x1 - x0).max(y1 - y0) > r * 5 / 2 {
+            for &i in &part { thin[i] = 1.0; }
+        }
+    }
+    let keep = spread_min_max(&thin, w, h, 2, true);
+    mask.iter().zip(&round).zip(&keep).map(|((m, v), k)| if *k > 0.0 { *m } else { *v }).collect()
+}
+
 /// Soft 3D (clay): the glyph inflated like a soft cushion of clay, lit from above (a little from the
-/// left). A wide blur of the glyph is its height, so it bulges most in the middle of each stroke:
-/// - faces turned to the light are lighter (matte: no shine);
+/// left). Its corners are rounded off, and wide blurs of it are its height, so it bulges most in the
+/// middle of each stroke:
+/// - faces turned to the light are lighter (matte: no shine, least of all on dark clay);
 /// - those turned away are shaded in a deeper tone of its own colour (a full-square icon's glyph
 ///   picks up some of the tile's colour, `back`, there, as light bounces off the tile);
 /// - its edges, where it curves down onto the tile, a little darker all round.
@@ -3092,45 +3551,53 @@ fn soft_pixels(col: &[[f32; 3]], mask: &[f32], w: usize, h: usize, size: f32, da
 fn clay_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usize, size: f32, cut: bool, back: [f32; 3]) -> Vec<u8> {
     let n = w * h;
     let px = |f: f32| (size * f).round().max(1.0) as usize;
+    let shape = soften(if cut { mask } else { alpha }, w, h, size);
     // Big enough to still show once the icon is shrunk to dock size.
-    let (rp, rsh, drop) = (px(0.075), px(0.05), px(0.05));
-    let height = blur(&blur(mask, w, h, rp), w, h, rp);
-    let shadow = blur(&blur(mask, w, h, rsh), w, h, rsh);
-    // Undo the blur's spreading, so the steepest slope is about 1, then puff it up.
-    let k = (2 * rp + 1) as f32 / 2.0 * 1.8;
+    let (rim, dome, rsh, drop) = (px(0.045), px(0.11), px(0.055), px(0.055));
+    let near = blur(&blur(&shape, w, h, rim), w, h, rim);
+    let far = blur(&blur(&shape, w, h, dome), w, h, dome);
+    let shadow = blur(&blur(&shape, w, h, rsh), w, h, rsh);
     let norm = |x: f32, y: f32, z: f32| {
         let len = (x * x + y * y + z * z).sqrt();
         (x / len, y / len, z / len)
     };
-    let (lx, ly, lz) = norm(-0.35, -0.9, 1.0);
+    // Undo the blur's spreading, so the steepest slope of each is about 1, then puff it up.
+    let slope = |x: usize, y: usize| {
+        let of = |map: &[f32], r: usize, much: f32| {
+            let k = (2 * r + 1) as f32 / 2.0 * much;
+            ((map[y * w + (x + 1).min(w - 1)] - map[y * w + x.saturating_sub(1)]) * k, (map[(y + 1).min(h - 1) * w + x] - map[y.saturating_sub(1) * w + x]) * k)
+        };
+        let (a, b) = (of(&near, rim, 0.9), of(&far, dome, 1.0));
+        (a.0 + b.0, a.1 + b.1)
+    };
+    let (lx, ly, lz) = norm(-0.45, -0.85, 1.0);
     let mix3 = |a: [f32; 3], b: [f32; 3], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-    let shade = [back[0] * 0.30, back[1] * 0.30, back[2] * 0.30];
+    let shade = [back[0] * 0.35, back[1] * 0.35, back[2] * 0.35];
     let mut out = vec![0u8; n * 4];
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
-            let m = mask[i];
-            let g = if cut { m } else { alpha[i] };
+            let g = shape[i];
             let s = if y >= drop { shadow[(y - drop) * w + x] } else { 0.0 };
             let sa = s * 0.55 * (1.0 - g);
             if g <= 0.0 && sa <= 0.0 {
                 continue;
             }
-            let gx = (height[y * w + (x + 1).min(w - 1)] - height[y * w + x.saturating_sub(1)]) * k;
-            let gy = (height[(y + 1).min(h - 1) * w + x] - height[y.saturating_sub(1) * w + x]) * k;
+            let (gx, gy) = slope(x, y);
             let (nx, ny, nz) = norm(-gx, -gy, 1.0);
             // How much more (or less) this spot faces the light than a flat one.
             let lit = nx * lx + ny * ly + nz * lz - lz;
-            let mut c = col[i];
+            let mut c = clay_tone(col[i]);
             if lit > 0.0 {
-                c = mix3(c, [1.0; 3], (lit * 1.6).min(0.45) * m);
+                let most = 0.14 + 0.30 * luminance(c);
+                c = mix3(c, [1.0; 3], most * (lit * 3.0).min(1.0) * g);
             } else {
-                let deep = mix3([c[0] * 0.55, c[1] * 0.55, c[2] * 0.55], back, if cut { 0.35 } else { 0.0 });
-                c = mix3(c, deep, ((-lit) * 1.8).min(1.0) * m);
+                let deep = mix3(c.map(|v| v * 0.55), back, if cut { 0.25 } else { 0.0 });
+                c = mix3(c, deep, ((-lit) * 1.5).min(0.9) * g);
             }
             // Darker where it curves down onto the tile.
-            let edge = (1.0 - height[i] * 1.6).clamp(0.0, 1.0) * m;
-            c = mix3(c, [c[0] * 0.7, c[1] * 0.7, c[2] * 0.7], edge * 0.5);
+            let edge = (1.0 - near[i] * 1.5).clamp(0.0, 1.0) * g;
+            c = mix3(c, c.map(|v| v * 0.7), edge * 0.35);
             // Glyph over its shadow, which shows only outside it.
             let a = g + sa * (1.0 - g);
             if a <= 0.0 {
@@ -3280,6 +3747,18 @@ mod tests {
     }
 
     #[test]
+    fn clear_glass_has_no_colour_and_a_see_through_tile() {
+        for c in [[255, 0, 0], [30, 60, 220], [0, 0, 0]] {
+            let px = plus(c);
+            let info = analyze(&px, 64, 64).unwrap();
+            let out = restyle_pixels(&px, 64, 64, &info, IconStyle::Glass, [0.3; 3], true);
+            assert!(out.chunks_exact(4).all(|p| p[0].abs_diff(p[1]) <= 1 && p[1].abs_diff(p[2]) <= 1), "{c:?}");
+            assert!(at(&out, 32, 32).1 > 0.85, "{c:?}");
+        }
+        assert!(CLEAR_DARK[3] < 0.4 && CLEAR_LIGHT[3] < 0.4);
+    }
+
+    #[test]
     fn clear_glass_casts_shadow() {
         let px = plus([0, 0, 0]);
         let info = analyze(&px, 64, 64).unwrap();
@@ -3313,6 +3792,153 @@ mod tests {
     }
 }
 
+/// The styles have to suit any app's icon, however it was drawn.
+#[cfg(test)]
+mod any_icon_tests {
+    use super::tests_support::*;
+    use super::*;
+
+    /// A 64×64 icon: the colour (red, green, blue, alpha) at each (x, y).
+    fn icon(at: impl Fn(i32, i32) -> [u8; 4]) -> Vec<u8> {
+        let mut px = Vec::with_capacity(64 * 64 * 4);
+        for y in 0..64 {
+            for x in 0..64 {
+                let [r, g, b, a] = at(x, y);
+                let m = |c: u8| (c as u32 * a as u32 / 255) as u8;
+                px.extend_from_slice(&[m(b), m(g), m(r), a]);
+            }
+        }
+        px
+    }
+
+    fn rounded(x: i32, y: i32, r: i32) -> bool {
+        let d = |v: i32| (r - v).max(v - (63 - r)).max(0);
+        d(x) * d(x) + d(y) * d(y) <= r * r
+    }
+
+    /// A busy picture: no plain colour round its edge.
+    fn scene(x: i32, y: i32) -> [u8; 4] {
+        [if (x / 9) % 2 == 0 { 230 } else { 20 }, if (y / 7) % 2 == 0 { 200 } else { 40 }, (x * 4) as u8, 255]
+    }
+
+    #[test]
+    fn specks_and_painted_shadows_do_not_move_the_icon() {
+        let plain = |x: i32, y: i32| if (16..40).contains(&x) && (12..36).contains(&y) { [220, 60, 40, 255] } else { [0; 4] };
+        let bbox = analyze(&icon(plain), 64, 64).unwrap().bbox;
+        assert_eq!(bbox, [16.0, 12.0, 40.0, 36.0]);
+        let speck = icon(|x, y| if (x, y) == (62, 1) { [0, 0, 0, 255] } else { plain(x, y) });
+        assert_eq!(analyze(&speck, 64, 64).unwrap().bbox, bbox);
+        let shadow = icon(|x, y| if plain(x, y)[3] == 0 && (14..46).contains(&x) && (16..48).contains(&y) { [0, 0, 0, (150 - (x + y - 30) * 2).max(0) as u8] } else { plain(x, y) });
+        assert_eq!(analyze(&shadow, 64, 64).unwrap().bbox, bbox);
+        // Parts drawn in a fainter black are the icon, not its shadow.
+        let faint = icon(|x, y| if (44..52).contains(&x) && (12..36).contains(&y) { [0, 0, 0, 80] } else { plain(x, y) });
+        assert_eq!(analyze(&faint, 64, 64).unwrap().bbox, [16.0, 12.0, 52.0, 36.0]);
+        // Two separate parts are both the icon.
+        let parts = icon(|x, y| if y == 60 && (10..50).contains(&x) { [220, 60, 40, 255] } else { plain(x, y) });
+        assert_eq!(analyze(&parts, 64, 64).unwrap().bbox, [10.0, 12.0, 50.0, 61.0]);
+    }
+
+    #[test]
+    fn icons_of_a_few_pixels_are_handled() {
+        use IconStyle::*;
+        for (w, h) in (1..=10u32).flat_map(|w| (1..=10u32).map(move |h| (w, h))) {
+            for busy in [false, true] {
+                let px: Vec<u8> = (0..w * h).flat_map(|i| if busy && i % 3 == 0 { [20, 200, 90, 255] } else { [200, 60, 40, 255] }).collect();
+                let Some(art) = IconArt::new(&px, w, h) else { continue };
+                assert!(valid_bgra(&art.px, art.w, art.h));
+                assert_eq!(art.px.len(), (art.w * art.h * 4) as usize);
+                glyph_pixels(&art.px, art.w, art.h, &art.info, [[0.2; 3], [0.9; 3]], true, true, art.full.as_deref());
+                for style in [Glass, GlassColor, Clay, Soft] {
+                    restyle_pixels(&art.px, art.w, art.h, &art.info, style, [0.1; 3], true);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_fills_the_tile_but_a_folder_does_not() {
+        for r in [0, 12] {
+            let px = icon(|x, y| if rounded(x, y, r) { scene(x, y) } else { [0; 4] });
+            let art = IconArt::new(&px, 64, 64).unwrap();
+            assert!(art.info.picture, "corner radius {r}");
+            assert!(art.full.unwrap().chunks_exact(4).all(|p| p[3] == 255), "corner radius {r}");
+        }
+        // A tab along half of the top, like a folder's.
+        let folder = icon(|x, y| if y >= 8 || x < 28 { scene(x, y) } else { [0; 4] });
+        assert!(!analyze(&folder, 64, 64).unwrap().picture);
+        let disc = icon(|x, y| if (x - 32).pow(2) + (y - 32).pow(2) < 900 { scene(x, y) } else { [0; 4] });
+        assert!(!analyze(&disc, 64, 64).unwrap().picture);
+    }
+
+    #[test]
+    fn a_slanted_gradient_is_a_plain_background() {
+        let px = icon(|x, y| {
+            if !rounded(x, y, 12) { return [0; 4]; }
+            if (24..40).contains(&x) && (20..44).contains(&y) { return [255; 4]; }
+            let t = (x + y) as f32 / 126.0;
+            [(250.0 - 100.0 * t) as u8, (120.0 - 90.0 * t) as u8, (40.0 + 180.0 * t) as u8, 255]
+        });
+        let info = analyze(&px, 64, 64).unwrap();
+        assert!(info.plain_back());
+        assert_eq!(info.mark, Some([24.0, 20.0, 40.0, 44.0]));
+        let (_, [from, to]) = info.back_gradient();
+        assert!(from.0 < 0.2 && from.1 < 0.2 && to.0 > 0.8 && to.1 > 0.8, "{from:?} {to:?}");
+        // Four flat shades of one colour, as some logos have, are not a background.
+        let shades = icon(|x, y| if rounded(x, y, 4) { [20, if x < 32 { 100 } else { 160 }, if y < 32 { 60 } else { 110 }, 255] } else { [0; 4] });
+        assert!(!analyze(&shades, 64, 64).unwrap().plain_back());
+    }
+
+    #[test]
+    fn a_black_mark_on_a_near_black_tile_still_reads() {
+        let px = icon(|x, y| if (20..44).contains(&x) && (20..44).contains(&y) { [0, 0, 0, 255] } else { [22, 22, 24, 255] });
+        let info = analyze(&px, 64, 64).unwrap();
+        let g = glyph_pixels(&px, 64, 64, &info, [[1.0; 3]; 2], false, true, None);
+        assert!(at(&g.px, 32, 32).1 > 0.6 && at(&g.px, 6, 6).1 < 0.1);
+        assert_eq!(g.bbox, [20.0, 20.0, 44.0, 44.0]);
+    }
+
+    #[test]
+    fn small_and_faint_icons_are_made_up_for() {
+        let px: Vec<u8> = (0..16 * 16).flat_map(|i| if (3..13).contains(&(i % 16)) && (3..13).contains(&(i / 16)) { [30, 90, 220, 255] } else { [0; 4] }).collect();
+        let art = IconArt::new(&px, 16, 16).unwrap();
+        let size = art.info.bbox[2] - art.info.bbox[0];
+        assert!(size >= 78.0 && (art.info.bbox[0] + size / 2.0 - art.w as f32 / 2.0).abs() < 2.0, "{:?} in {}", art.info.bbox, art.w);
+        let faint = icon(|x, _| if (10..50).contains(&x) { [80, 90, 240, 80] } else { [0; 4] });
+        let art = IconArt::new(&faint, 64, 64).unwrap();
+        assert!(art.px.chunks_exact(4).any(|p| p[3] > 200));
+    }
+
+    #[test]
+    fn a_loose_icon_has_room_for_its_shadow() {
+        let art = IconArt::new(&vec![0u8; 0], 0, 0);
+        assert!(art.is_none());
+        let px = icon(|x, y| if x >= y { [200, 40, 40, 255] } else { [0; 4] });
+        let IconArt { w, h, info, .. } = IconArt::new(&px, 64, 64).unwrap();
+        let [l, t, r, b] = info.bbox;
+        let room = (r - l) * 0.17;
+        assert!(l >= room && t >= room && w as f32 - r >= room && h as f32 - b >= room);
+    }
+
+    #[test]
+    fn tile_tone_only_moves_for_icons_that_would_be_lost() {
+        let of = |c: [u8; 3], dark| readable_tone(&plus(c), c.map(|v| v as f32 / 255.0), dark, 0.78);
+        assert!(luminance(of([0, 0, 170], true)) > 0.15);
+        assert_eq!(of([40, 150, 240], true), [0.065, 0.075, 0.095]);
+        assert_eq!(of([40, 150, 240], false), [0.98, 0.98, 0.99]);
+        assert_eq!(of([240, 225, 140], false), [0.98, 0.98, 0.99]);
+    }
+
+    #[test]
+    fn coloured_glass_keeps_a_thin_dark_mark_dark() {
+        let px = icon(|x, y| if y % 12 < 4 && (12..52).contains(&x) && (12..52).contains(&y) { [10, 10, 10, 255] } else { [30, 215, 96, 255] });
+        let info = analyze(&px, 64, 64).unwrap();
+        let green = [0.12, 0.84, 0.38];
+        let out = restyle_pixels(&px, 64, 64, &info, IconStyle::GlassColor, green, true);
+        let (c, a) = at(&out, 32, 25);
+        assert!(a > 0.6 && luminance(green) - luminance(c) > 0.25, "{c:?} {a}");
+    }
+}
+
 #[cfg(test)]
 mod soft_tests {
     use super::tests_support::*;
@@ -3339,6 +3965,24 @@ mod soft_tests {
 mod clay_tests {
     use super::tests_support::*;
     use super::*;
+
+    #[test]
+    fn clay_is_matte_with_round_corners() {
+        // Black clay is charcoal all over: no shine, no holes of pure black.
+        let px = plus([0, 0, 0]);
+        let info = analyze(&px, 64, 64).unwrap();
+        let out = restyle_pixels(&px, 64, 64, &info, IconStyle::Clay, [0.9; 3], false);
+        for (x, y) in [(32, 32), (32, 14), (14, 32), (50, 32), (32, 50)] {
+            let (c, a) = at(&out, x, y);
+            assert!(a > 0.9 && (0.05..0.4).contains(&luminance(c)), "{x} {y} {c:?}");
+        }
+        // A square loses its corners but not its sides, and a thin line stays whole.
+        let on = |x: usize, y: usize| (30..90).contains(&x) && (30..90).contains(&y) || (30..90).contains(&x) && (96..98).contains(&y);
+        let mask: Vec<f32> = (0..120 * 120).map(|i| if on(i % 120, i / 120) { 1.0 } else { 0.0 }).collect();
+        let out = soften(&mask, 120, 120, 120.0);
+        assert!(out[30 * 120 + 30] < 0.1 && out[89 * 120 + 89] < 0.1);
+        assert!(out[60 * 120 + 30] > 0.9 && out[96 * 120 + 60] > 0.9 && out[96 * 120 + 31] > 0.9);
+    }
 
     #[test]
     fn clay_glyph_is_puffy_and_keeps_colour() {
@@ -3386,16 +4030,16 @@ mod mono_tests {
         let info = analyze(&px, 64, 64).unwrap();
         let ink = [[0.98; 3], [0.82; 3]];
         // On a dark tile the light part gets the strongest ink, the dark part faint.
-        let g = glyph_pixels(&px, 64, 64, &info, ink, false, true);
+        let g = glyph_pixels(&px, 64, 64, &info, ink, false, true, None);
         let (light, la) = at(&g.px, 32, 32);
         let (_, da) = at(&g.px, 32, 18);
         assert!(la > 0.9 && da < 0.45 && da > 0.2, "tones {la} {da}");
         assert!(luminance(light) > 0.7, "ink {light:?}");
         // On a light tile the other way round.
-        let g = glyph_pixels(&px, 64, 64, &info, ink, false, false);
+        let g = glyph_pixels(&px, 64, 64, &info, ink, false, false, None);
         assert!(at(&g.px, 32, 18).1 > 0.9 && at(&g.px, 32, 32).1 < 0.45);
         // Fading a little toward the bottom.
-        let g = glyph_pixels(&px, 64, 64, &info, ink, false, true);
+        let g = glyph_pixels(&px, 64, 64, &info, ink, false, true, None);
         assert!(luminance(at(&g.px, 32, 50).0) < luminance(at(&g.px, 32, 30).0));
         // Its box is the plus's.
         assert_eq!(g.bbox, [12.0, 12.0, 52.0, 52.0]);
@@ -3405,7 +4049,7 @@ mod mono_tests {
     fn material_is_two_tone_with_a_gap_between_parts() {
         let px = two_part_plus();
         let info = analyze(&px, 64, 64).unwrap();
-        let g = glyph_pixels(&px, 64, 64, &info, [[0.9; 3]; 2], true, true);
+        let g = glyph_pixels(&px, 64, 64, &info, [[0.9; 3]; 2], true, true, None);
         let (_, la) = at(&g.px, 32, 34);
         let (_, da) = at(&g.px, 32, 16);
         assert!(la > 0.95 && (0.4..0.55).contains(&da), "tones {la} {da}");
@@ -3524,8 +4168,8 @@ mod sheet {
                     if style == IconStyle::Freeform {
                         continue;
                     }
-                    let info = analyze(pixels, *w, *h).unwrap();
-                    draw_tile(&ctx, (x, top), pixels, *w, *h, px, shape, None, style, tint, &info, dark, accent).unwrap();
+                    let art = IconArt::new(pixels, *w, *h).unwrap();
+                    draw_tile(&ctx, (x, top), &art, px, shape, None, style, tint, dark, accent).unwrap();
                 }
             }
             ctx.EndDraw(None, None).unwrap();
