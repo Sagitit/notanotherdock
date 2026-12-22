@@ -963,6 +963,7 @@ impl Dock {
         let [left, right, top, height] = squash::plate_exprs();
         bind(&c, &plate, "Offset", &format!("Vector3({left}, {top}, 0)"), &[("g", &g)])?;
         bind(&c, &plate, "Size", &format!("Vector2(Max({right} - {left}, 0), {height})"), &[("g", &g)])?;
+        squash::cut_plate(&c, &plate.cast()?, &g)?;
         let border_col = self.cfg.glass().border;
         // The whole dock slides down/up as one piece for auto-hide.
         self.visibility.tucked = false;

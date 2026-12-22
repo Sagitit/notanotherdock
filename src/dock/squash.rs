@@ -5,6 +5,10 @@
 //! carries on from wherever the pills are. What the pills show is never squeezed: it slides
 //! in with them, and fades and is cut off at the dock's end. A pill the plate has touched is
 //! part of it: the plate then goes on to the pill's far end, and the pill's own glass is hidden.
+//!
+//! In between, the two hang together like drops: both reach a little past the line where they
+//! meet and are cut off there, so their round ends show only in part. The less they reach, the
+//! deeper the notch between them, until they let go. Nothing appears or goes at once.
 
 use super::*;
 
@@ -17,7 +21,8 @@ fn raw_ends() -> [String; 2] {
 }
 
 /// The plate's left and right edges, and its top and height (expressions): as laid out, and
-/// what search does to them on top. (NL/NR: the far ends of the pills it has taken in.)
+/// what search does to them on top. (NL/NR: how far it goes over the pills it has taken in,
+/// or towards the next one.)
 pub(super) fn plate_exprs() -> [String; 4] {
     let [l, r] = raw_ends();
     [
@@ -31,13 +36,20 @@ pub(super) fn plate_exprs() -> [String; 4] {
 /// "No pill taken in", for NL and NR.
 const FAR: f32 = 1e6;
 
+/// Cuts the plate off where a pill hangs on to it.
+pub(super) fn cut_plate(c: &Compositor, plate: &Visual, g: &CompositionPropertySet) -> Result<()> {
+    cut_ends(c, plate, "g.CL", "g.CR", &[("g", g)])
+}
+
 /// The live values, for a newly built dock (`gone`: search is open with the pills inside).
 pub(super) fn reset(g: &CompositionPropertySet, gone: bool) -> Result<()> {
     // EL/ER: the apps' ends at rest. FL/FR: how far those go to fit the search field, and
     // GL/GR: how far the plate's do (they differ in the joined dock).
     // DL/DR: how far each side's outermost edge travels.
     // KL/KR/KV: the plate's wobble as the pills land, at each end and up and down.
-    for k in ["EL", "ER", "FL", "FR", "GL", "GR", "DL", "DR", "KL", "KR", "KV"] {
+    // ST: how much further than at rest pills hang together (0 to 1). CL/CR: how much of the
+    // plate's ends is cut off, where a pill hangs on to it.
+    for k in ["EL", "ER", "FL", "FR", "GL", "GR", "DL", "DR", "KL", "KR", "KV", "ST", "CL", "CR"] {
         g.InsertScalar(&HSTRING::from(k), 0.0)?;
     }
     g.InsertScalar(&HSTRING::from("NL"), FAR)?;
@@ -81,27 +93,41 @@ fn cut(c: &Compositor, v: &Visual, edge: &str, left_side: bool, g: &CompositionP
     v.SetClip(&clip)
 }
 
-impl Pill<'_> {
-    /// Where its far end is once the plate has touched it, and out of the way until then
-    /// (an expression; `x.X` is how far it has moved).
-    fn far(&self) -> String {
-        let [l, r] = raw_ends();
-        let Pill { left, width, .. } = self;
-        if self.left_side {
-            format!("((g.Q > 0) && ({l} <= {left} + {width} + x.X)) ? {left} + x.X : {FAR}")
-        } else {
-            format!("((g.Q > 0) && ({r} >= {left} + x.X)) ? {left} + {width} + x.X : -{FAR}")
-        }
-    }
+/// How far pills hang together, in pixels.
+struct Neck {
+    /// The glass's corner radius.
+    round: f32,
+    /// The gap between pills at rest, and how much further they reach for each other (`ST` 1).
+    gap: f32,
+    stretch: f32,
+}
 
-    /// Ties the pill's glass and what it shows to `Q`. `shown`: each visual, and the opacity
-    /// it has of its own (an expression of `f`).
-    fn tie(&self, c: &Compositor, g: &CompositionPropertySet, glass: &Visual, shown: &[(Visual, &str, Option<&CompositionPropertySet>)], joined: bool) -> Result<Tie> {
+/// The insets of a clip that cuts nothing.
+const OPEN: f32 = -20.0;
+
+/// Cuts `v` off at its left and right by those expressions' values, if more than 0.
+fn cut_ends(c: &Compositor, v: &Visual, left: &str, right: &str, refs: &[(&str, &CompositionPropertySet)]) -> Result<()> {
+    let clip = c.CreateInsetClip()?;
+    for (side, by) in [("LeftInset", left), ("RightInset", right)] {
+        bind(c, &clip, side, &format!("{by} > 0 ? {by} : {OPEN}"), refs)?;
+    }
+    clip.SetTopInset(OPEN)?;
+    clip.SetBottomInset(OPEN)?;
+    v.SetClip(&clip)
+}
+
+impl Pill<'_> {
+    /// Ties what the pill shows to `Q`: each visual, and the opacity it has of its own (an
+    /// expression of `f`). Returns the pill's live values: M, how far it has moved, X, the
+    /// same with the plate's wobble, and A, how much of it shows.
+    fn tie(&self, c: &Compositor, g: &CompositionPropertySet, shown: &[(Visual, &str, Option<&CompositionPropertySet>)], joined: bool) -> Result<Tie> {
         let left_side = self.left_side;
         let x = c.CreatePropertySet()?;
-        x.InsertScalar(&HSTRING::from("X"), 0.0)?;
-        x.InsertScalar(&HSTRING::from("A"), 1.0)?;
-        bind(c, &x, "X", if left_side { "g.Q * g.DL" } else { "-g.Q * g.DR" }, &[("g", g)])?;
+        for (k, v) in [("M", 0.0), ("X", 0.0), ("A", 1.0)] {
+            x.InsertScalar(&HSTRING::from(k), v)?;
+        }
+        bind(c, &x, "M", if left_side { "g.Q * g.DL" } else { "-g.Q * g.DR" }, &[("g", g)])?;
+        bind(c, &x, "X", if left_side { "x.M - g.KL" } else { "x.M + g.KR" }, &[("g", g), ("x", &x)])?;
         // Seen until the glass is taken in, and gone before it's over the search field.
         bind(c, &x, "A", "1 - Clamp((g.Q - 0.2) / 0.5, 0, 1)", &[("g", g)])?;
         // The apps' end the pill goes into. (In the joined dock ML/MR belong to the outer ends.)
@@ -111,26 +137,70 @@ impl Pill<'_> {
             (false, false) => "(g.ER + g.Q * g.FR + g.H * g.MR)",
             (false, true) => "(g.ER + g.Q * g.FR)",
         };
-        let slide = "Matrix4x4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x.X, 0, 0, 1)";
         for (v, own, f) in shown {
-            bind(c, v, "TransformMatrix", slide, &[("x", &x)])?;
+            bind(c, v, "TransformMatrix", SLIDE, &[("x", &x)])?;
             cut(c, v, edge, left_side, g, &x)?;
             let mut refs = vec![("x", &x)];
             if let Some(f) = f { refs.push(("f", *f)); }
             bind(c, v, "Opacity", &format!("({own}) * x.A"), &refs)?;
         }
-        bind(c, glass, "TransformMatrix", slide, &[("x", &x)])?;
-        if joined {
-            // Only a line between two parts of the one plate.
-            bind(c, glass, "Opacity", "x.A", &[("x", &x)])?;
-        } else {
-            x.InsertScalar(&HSTRING::from("F"), if left_side { FAR } else { -FAR })?;
-            bind(c, &x, "F", &self.far(), &[("g", g), ("x", &x)])?;
-            bind(c, glass, "Opacity", &format!("Abs(x.F) < {} ? 0 : 1", FAR / 2.0), &[("x", &x)])?;
-        }
         Ok(x)
     }
+
+    /// Works out how the pill meets the plate: `x` is its live values and `inner` those of the
+    /// next one towards the apps.
+    fn meet(&self, c: &Compositor, g: &CompositionPropertySet, x: &Tie, inner: Option<&Tie>, neck: &Neck) -> Result<()> {
+        let Pill { left, width, left_side } = *self;
+        let [raw_l, raw_r] = raw_ends();
+        // Expressions for the left side, or the right one.
+        let on = |l: String, r: String| if left_side { l } else { r };
+        // Taken in once this far inside the plate, when each reaches this far past the line.
+        let deep = neck.round * 0.7;
+        let most = neck.round - deep / 2.0;
+        let mut refs = vec![("g", g), ("x", x)];
+        if let Some(p) = inner { refs.push(("p", p)); }
+        for (k, expr) in [
+            // F: its far end. P: the end of the dock it meets. G: the gap between the two.
+            ("F", on(format!("{left} + x.M"), format!("{left} + {width} + x.M"))),
+            ("P", match inner {
+                Some(_) => on(format!("Min({raw_l}, p.F)"), format!("Max({raw_r}, p.F)")),
+                None => on(raw_l, raw_r),
+            }),
+            ("G", on(format!("x.P - {left} - {width} - x.M"), format!("{left} + x.M - x.P"))),
+            // T: 1 once the plate has taken it in. E: how far both reach past the line.
+            ("T", format!("((g.Q > 0) && (x.G < -{deep})) ? 1 : 0")),
+            ("E", format!("((Max(g.Q, g.ST) > 0) && (x.T < 1)) ? {most} * (1 - Clamp((x.G + {deep}) / ({} + g.ST * {}), 0, 1)) : 0", neck.gap + deep, neck.stretch)),
+            // O: where the line is, outwards from P (on a whole pixel, so both end there cleanly).
+            ("O", on("x.P - Floor(x.P - x.G * 0.5 - g.KL) - g.KL".into(), "Floor(x.P + x.G * 0.5 + g.KR) - x.P - g.KR".into())),
+            // C: what's cut off this one, and D: off the end it meets.
+            ("C", "(x.E > x.G * 0.5) ? Max(x.E - x.G + x.O, 0) : 0".into()),
+            ("D", "(x.E > x.G * 0.5) ? Max(x.E - x.O, 0) : 0".into()),
+        ] {
+            x.InsertScalar(&HSTRING::from(k), 0.0)?;
+            bind(c, x, k, &expr, &refs)?;
+        }
+        Ok(())
+    }
+
+    /// Ties the pill's glass to its live values, and to those of the next one outwards.
+    fn tie_glass(&self, c: &Compositor, g: &CompositionPropertySet, glass: &Visual, x: &Tie, outer: Option<&Tie>) -> Result<()> {
+        let Pill { left, width, left_side } = *self;
+        let (mut reach, mut cut_off) = ("0", "0");
+        let mut refs = vec![("g", g), ("x", x)];
+        if let Some(n) = outer {
+            (reach, cut_off) = ("n.E", "n.D");
+            refs.push(("n", n));
+        }
+        let from = if left_side { reach } else { "x.E" };
+        bind(c, glass, "Offset", &format!("Vector3({left} + x.X - {from}, g.Top - g.KV, 0)"), &refs)?;
+        bind(c, glass, "Size", &format!("Vector2({width} + x.E + {reach}, g.Height + 2 * g.KV)"), &refs)?;
+        let (l, r) = if left_side { (cut_off, "x.C") } else { ("x.C", cut_off) };
+        cut_ends(c, glass, l, r, &refs)?;
+        bind(c, glass, "Opacity", "1 - x.T", &[("x", x)])
+    }
 }
+
+const SLIDE: &str = "Matrix4x4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x.X, 0, 0, 1)";
 
 impl Dock {
     /// Ties the side pills to `Q`, and to where they and the dock's ends are now.
@@ -146,30 +216,59 @@ impl Dock {
             ("DL", dl), ("DR", dr)] {
             g.InsertScalar(&HSTRING::from(k), v)?;
         }
-        // (Each with the side it's on.)
-        let mut ties: Vec<(bool, Tie)> = Vec::new();
-        for w in &self.strip.slots {
-            let (left, width) = (crate::widgets::slot::WidgetSlot::left_expr(w.n), format!("g.W{}W", w.n));
-            let pill = Pill { left: &left, width: &width, left_side: w.strip == crate::widgets::Strip::Left };
-            let shown = [(w.sprite.cast()?, TAKEOVER_IN, Some(&w.fx)), (w.ghost.cast()?, TAKEOVER_OUT, Some(&w.fx))];
-            ties.push((pill.left_side, pill.tie(c, g, &w.island.cast()?, &shown, joined)?));
-        }
-        if let Some(st) = &self.status {
-            let m = self.metrics();
-            st.pod.SetSize(v2(self.win_w, m.win_h))?;
-            let pill = Pill { left: STATUS_LEFT, width: "g.TW", left_side: false };
-            ties.push((false, pill.tie(c, g, &st.island.cast()?, &[(st.pod.cast()?, "1", None)], joined)?));
-        }
-        if !joined {
-            // The plate goes as far as the furthest pill it has taken in, on each side.
-            for (name, left_side, pick, none) in [("NL", true, "Min", FAR), ("NR", false, "Max", -FAR)] {
-                let side: Vec<_> = ties.iter().filter(|t| t.0 == left_side).enumerate().map(|(i, t)| (format!("x{i}"), &t.1)).collect();
-                let furthest = side.iter().fold(format!("{none}"), |e, (x, _)| format!("{pick}({e}, {x}.F)"));
-                let refs: Vec<_> = side.iter().map(|(x, t)| (x.as_str(), *t)).collect();
-                bind(c, g, name, &furthest, &refs)?;
+        let m = self.metrics();
+        let neck = Neck { round: self.corner_px(&m), gap: (crate::widgets::px(self.cfg.layout.pill_spacing, m.s) - 1.0).max(0.5), stretch: 40.0 * m.s };
+        let mut ties: Vec<Tie> = Vec::new();
+        for left_side in [true, false] {
+            // This side's pills, from the apps outwards. (One there's no room for isn't shown.)
+            let mut slots: Vec<_> = self.strip.slots.iter().enumerate()
+                .filter(|(_, w)| (w.strip == crate::widgets::Strip::Left) == left_side)
+                .filter_map(|(i, w)| self.rest.widget_left.get(i).filter(|l| !l.is_nan()).map(|l| (*l, w)))
+                .collect();
+            slots.sort_by(|a, b| if left_side { b.0.total_cmp(&a.0) } else { a.0.total_cmp(&b.0) });
+            let mut side: Vec<(String, String, Visual, Tie)> = Vec::new();
+            for (_, w) in slots {
+                let (left, width) = (crate::widgets::slot::WidgetSlot::left_expr(w.n), format!("(g.W{}W * g.SideScale)", w.n));
+                let shown = [(w.sprite.cast()?, TAKEOVER_IN, Some(&w.fx)), (w.ghost.cast()?, TAKEOVER_OUT, Some(&w.fx))];
+                let x = Pill { left: &left, width: &width, left_side }.tie(c, g, &shown, joined)?;
+                side.push((left, width, w.island.cast()?, x));
             }
+            if !left_side && let Some(st) = &self.status {
+                st.pod.SetSize(v2(self.win_w, m.win_h))?;
+                let (left, width) = (STATUS_LEFT.to_string(), "(g.TW * g.SideScale)".to_string());
+                let x = Pill { left: &left, width: &width, left_side }.tie(c, g, &[(st.pod.cast()?, "1", None)], joined)?;
+                side.push((left, width, st.island.cast()?, x));
+            }
+            if joined {
+                // Only lines between two parts of the one plate.
+                for (_, _, line, x) in &side {
+                    bind(c, line, "TransformMatrix", SLIDE, &[("x", x)])?;
+                    bind(c, line, "Opacity", "x.A", &[("x", x)])?;
+                }
+            } else {
+                for (i, (left, width, _, x)) in side.iter().enumerate() {
+                    let inner = i.checked_sub(1).map(|i| &side[i].3);
+                    Pill { left, width, left_side }.meet(c, g, x, inner, &neck)?;
+                }
+                for (i, (left, width, glass, x)) in side.iter().enumerate() {
+                    Pill { left, width, left_side }.tie_glass(c, g, glass, x, side.get(i + 1).map(|p| &p.3))?;
+                }
+                // The plate goes to the far end of the last pill it has taken in, and reaches
+                // for the next one.
+                let (end, cut_off, sign, none) = if left_side { ("NL", "CL", "-", FAR) } else { ("NR", "CR", "+", -FAR) };
+                let (mut to, mut by) = (side.last().map_or(format!("{none}"), |_| format!("x{}.F", side.len() - 1)), "0".to_string());
+                for i in (0..side.len()).rev() {
+                    to = format!("(x{i}.T > 0 ? {to} : x{i}.P {sign} x{i}.E)");
+                    by = format!("(x{i}.T > 0 ? {by} : x{i}.D)");
+                }
+                let names: Vec<_> = (0..side.len()).map(|i| format!("x{i}")).collect();
+                let refs: Vec<_> = names.iter().zip(&side).map(|(n, p)| (n.as_str(), &p.3)).collect();
+                bind(c, g, end, &to, &refs)?;
+                bind(c, g, cut_off, &by, &refs)?;
+            }
+            ties.extend(side.into_iter().map(|p| p.3));
         }
-        self.search.ties.replace(ties.into_iter().map(|t| t.1).collect());
+        self.search.ties.replace(ties);
         Ok(())
     }
 
@@ -216,7 +315,7 @@ fn play(c: &Compositor, g: &CompositionPropertySet, opening: bool, turning: bool
     // The way: Q.
     let way: &[Stop] = if !opening {
         // Thrown out, a touch too far, and back.
-        &[(0.55, -0.02, ((0.1, 0.5), (0.35, 1.0))), (0.9, 0.0, SOFT)]
+        &[(0.55, -0.01, ((0.1, 0.5), (0.35, 1.0))), (0.9, 0.0, SOFT)]
     } else if turning {
         &[(0.56, 1.0, ((0.5, 0.0), (0.85, 0.6)))]
     } else {
@@ -249,7 +348,17 @@ fn play(c: &Compositor, g: &CompositionPropertySet, opening: bool, turning: bool
     run("Q", way, 1.0)?;
     run("KL", ends, s * left)?;
     run("KR", ends, s * right)?;
-    run("KV", tall, s * left.max(right))
+    run("KV", tall, s * left.max(right))?;
+    // Going in, they catch on to each other early. Coming out, they hang on until they're
+    // nearly in place, and let go slowly.
+    let hang: &[Stop] = if opening && turning {
+        &[(0.32, 0.8, SOFT), (0.6, 0.0, SOFT)]
+    } else if opening {
+        &[(0.17, 0.0, SOFT), (0.32, 0.8, SOFT), (0.6, 0.0, SOFT)]
+    } else {
+        &[(0.06, 1.0, SOFT), (0.3, 1.0, SOFT), (0.8, 0.0, SOFT)]
+    };
+    run("ST", hang, 1.0)
 }
 
 #[test]
