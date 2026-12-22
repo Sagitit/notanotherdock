@@ -738,7 +738,7 @@ fn a_window_still_going_does_not_make_the_next_press_put_them_away_again() {
 
 /// Win+D, which the keyboard watcher kept from Windows (see `premin`).
 pub fn show_desktop(engine: &Rc<Engine>) {
-    let gone: Vec<bool> = PUT_AWAY.with_borrow(|p| p.iter().map(|&w| unsafe { IsIconic(HWND(w as *mut _)) }.as_bool()).collect());
+    let gone: Vec<bool> = PUT_AWAY.with_borrow(|p| p.iter().map(|&w| crate::apps::put_away(HWND(w as *mut _))).collect());
     let open: Vec<isize> = crate::apps::open_windows().iter().map(|w| w.0 as isize).collect();
     let since = GOING.with(|g| g.get()).map_or(u128::MAX, |t| t.elapsed().as_millis());
     match pressed_again(&gone, &open, &WERE_OPEN.with_borrow(|w| w.clone()), since) {
@@ -768,6 +768,7 @@ fn seen_windows() -> Vec<HWND> {
     let mut seen: Vec<HWND> = Vec::new();
     for w in crate::apps::open_windows() {
         let Some(area) = crate::apps::visible_bounds(w) else { continue };
+        if crate::apps::put_away(w) { continue; }
         if seen.len() < SLOTS && shows(area, &above) && crate::dock::restore_spot(w).is_some() { seen.push(w); }
         above.push(area);
     }
@@ -961,7 +962,7 @@ fn covers_are_up() {
 fn play_when_gone(lamp: HWND) {
     let target = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().filter(|lamp| lamp.queued.is_some()).and_then(|lamp| lamp.last)));
     let Some((target, ..)) = target else { return };
-    let gone = |w: isize| unsafe { IsIconic(HWND(w as *mut _)) }.as_bool();
+    let gone = |w: isize| crate::apps::put_away(HWND(w as *mut _));
     let since = GOING.with(|g| g.get()).map_or(u128::MAX, |t| t.elapsed().as_millis());
     // They go one after another: all set off together, unless one takes its time.
     if gone(target) && (since > TOGETHER_MS || PUT_AWAY.with_borrow(|all| all.iter().all(|&w| gone(w)))) {

@@ -424,6 +424,23 @@ pub fn open_windows() -> Vec<HWND> {
     tops
 }
 
+/// Has Win+D put `hwnd` away? A window that can't be minimized (one with a dialog open) stays, and
+/// the desktop comes up over it.
+pub fn put_away(hwnd: HWND) -> bool {
+    unsafe {
+        if IsIconic(hwnd).as_bool() { return true; }
+        let mut above = hwnd;
+        for _ in 0..512 {
+            above = GetWindow(above, GW_HWNDPREV).unwrap_or_default();
+            if above.is_invalid() { break; }
+            if matches!(class_name(above).as_str(), "Progman" | "WorkerW") && visible_bounds(above).is_some_and(|d| {
+                visible_bounds(hwnd).is_some_and(|w| d.left < w.right && d.right > w.left && d.top < w.bottom && d.bottom > w.top)
+            }) { return true; }
+        }
+        false
+    }
+}
+
 /// Is everything minimized, with only the desktop left (as after Win+D)? `front`: the window in
 /// front.
 pub fn desktop_showing(front: HWND) -> bool {
