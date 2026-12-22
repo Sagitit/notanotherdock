@@ -300,6 +300,8 @@ struct Lamp {
     maxed_look: Option<Arc<snapshot::Snap>>,
     /// A compatible fresh frame has been installed for the handoff.
     settled: Cell<bool>,
+    /// A window coming back set off with an enlarged preview, and no sharp picture is in yet.
+    soft: Cell<bool>,
     /// Since when the effect's end has been waiting for that.
     settle_wait: Cell<Option<Instant>>,
     /// Coming back with other windows (Win+D): one of them has a backdrop that hides the whole
@@ -1311,7 +1313,16 @@ fn restore_as(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, share: 
     }
     let t0 = Instant::now();
     let Some(win) = restored_rect(target) else { return false };
-    let snap = restore_picture(target, win);
+    let mut snap = restore_picture(target, win);
+    // By itself, it sets off at once, as it looked when it went, soft. A new picture of it takes
+    // that one's place on the way. (Waiting for the new one took longer than a tenth of a second.)
+    let soft = snap.is_none() && !late && matches!(share, Share::Own);
+    if soft {
+        snap = snapshot::last_look(target, |look| {
+            let at = visible_part(look, win);
+            ((at.right - at.left) as u32, (at.bottom - at.top) as u32)
+        }).filter(|s| has_content(s)).map(Arc::new);
+    }
     let wide = !matches!(share, Share::Own);
     let cover = match share {
         Share::Under => Some(None),
@@ -1326,6 +1337,9 @@ fn restore_as(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, share: 
             if playing { None } else { snapshot::screen(area, dock).map(|b| Some((b, area))) }
         }
     };
+    // (Not without a cover: the window would come back at the very end, so nothing sharp before.)
+    if soft && cover.is_none() { snap = None; }
+    let soft = soft && snap.is_some();
     let Some(snap) = snap else {
         let Some(cover) = cover else { return false };
         return LAMP.with(|l| {
@@ -1355,6 +1369,11 @@ fn restore_as(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, share: 
                 let early = lamp.bring_back_early(engine, b, dock, late);
                 lamp.wide.set(early && wide);
                 lamp.late.set(early && late);
+                if soft {
+                    // It may look different by now: nothing to compare the new picture with.
+                    lamp.maxed_look = None;
+                    lamp.soft.set(early);
+                }
                 early
             })).unwrap_or(false))
         });
@@ -1696,6 +1715,7 @@ fn start(engine: &Rc<Engine>, target: HWND, snap: &Arc<snapshot::Snap>, win: REC
                     lamp.live = Some((target, picture, snap.w, snap.h, win, None));
                     lamp.maxed_look = (!Lamp::framed(win)).then(|| snap.clone());
                     lamp.settled.set(false);
+                    lamp.soft.set(false);
                     lamp.settle_wait.set(None);
                     true
                 }
@@ -1908,6 +1928,7 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 lamp.awaiting_frame = None;
                 lamp.live = Some((target, picture, snap.w, snap.h, win, Some(Instant::now())));
                 lamp.settled.set(false);
+                lamp.soft.set(false);
                 lamp.settle_wait.set(None);
                 // (Several at once: not while they move, see `bring_back_desktop`.)
                 if !lamp.wide.get() {
@@ -1940,8 +1961,9 @@ pub fn on_timer(hwnd: HWND, id: usize) {
     if id == TIMER_EARLY {
         // The backdrop is on the screen: the window comes back under it now.
         bring_back_now();
+        let soft = LAMP.with(|l| l.try_borrow().is_ok_and(|l| l.as_ref().is_some_and(|lamp| lamp.soft.get())));
         unsafe {
-            SetTimer(hwnd, TIMER_FRESH, 30, None);
+            SetTimer(hwnd, TIMER_FRESH, if soft { 10 } else { 30 }, None);
         }
         return;
     }
@@ -1952,16 +1974,16 @@ pub fn on_timer(hwnd: HWND, id: usize) {
             let (target, _, _, _, _, since) = lamp.live.as_ref()?;
             let since = (*since)?;
             lamp.refresh_restore(since);
-            if lamp.settled.get() { return Some(false); }
+            if lamp.settled.get() { return Some(0); }
             let again = since.elapsed().as_millis() < FRESH_FOR_MS || lamp.maxed_look.is_some();
             if again {
                 crate::request_window_snapshot(*target);
             }
-            Some(again)
+            Some(if again { if lamp.soft.get() { 15 } else { 70 } } else { 0 })
         });
-        if again == Some(true) {
+        if let Some(next) = again.filter(|&next| next > 0) {
             unsafe {
-                SetTimer(hwnd, TIMER_FRESH, 70, None);
+                SetTimer(hwnd, TIMER_FRESH, next, None);
             }
         }
         return;
@@ -2175,6 +2197,7 @@ impl Lamp {
             defer_min: None,
             maxed_look: None,
             settled: Cell::new(false),
+            soft: Cell::new(false),
             settle_wait: Cell::new(None),
             wide: Cell::new(false),
             late: Cell::new(false),
@@ -2491,7 +2514,9 @@ impl Lamp {
             // sprite's brush, so a sharper image cannot shift the piece geometry.
             self.replace_final_image(&snap, *win)
         };
-        self.settled.set(updated.is_ok());
+        // The first one after a soft picture may be from before the window has drawn itself again:
+        // one more follows.
+        self.settled.set(updated.is_ok() && !self.soft.replace(false));
     }
 
     fn replace_final_image(&self, snap: &snapshot::Snap, win: RECT) -> Result<()> {

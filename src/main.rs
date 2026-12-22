@@ -257,6 +257,11 @@ pub fn request_window_snapshot(hwnd: HWND) {
     snapshot::capture_soon(hwnd, controller(), WM_APP_SNAP_READY, snapshot::Purpose::Preview);
 }
 
+/// The icon of `hwnd`, the window in front, is being clicked (see `snapshot::before_click`).
+pub fn snapshot_before_click(hwnd: HWND) {
+    snapshot::before_click(hwnd, controller(), WM_APP_SNAP_READY);
+}
+
 /// The dock is about to minimize `hwnd`: its picture as it is right now, for the effect and the
 /// previews (waiting a moment for it; a window that doesn't answer keeps its older picture).
 pub fn snapshot_before_minimize(hwnd: HWND) {
