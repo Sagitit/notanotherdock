@@ -447,10 +447,101 @@ struct PageLayout {
     headers: Vec<(&'static str, f32)>,
 }
 
+/// The app whose icon the icon style and shape previews show: one of the dock's pinned apps.
+#[derive(Default)]
+struct Example {
+    pins: Vec<ExamplePin>,
+    /// The chosen app and the revision of its icon. None: the dock's own icon.
+    shown: Option<(String, u64)>,
+}
+
+struct ExamplePin {
+    path: String,
+    /// The same icon the docks draw, kept up to date while this window is open.
+    ticket: Option<crate::artwork::Ticket>,
+    /// 0 until the icon is loaded.
+    revision: u64,
+    score: Option<f32>,
+}
+
+/// The apps to choose the previews' icon from: the pinned ones, or the ones in the dock's
+/// folders if there are no others.
+fn example_paths(pins: &[crate::config::PinnedApp]) -> Vec<String> {
+    let apps = |pins: &[crate::config::PinnedApp]| -> Vec<String> {
+        pins.iter().filter(|p| !crate::folders::is_folder(p) && !p.path.is_empty()).map(|p| p.path.clone()).collect()
+    };
+    let top = apps(pins);
+    if top.is_empty() { pins.iter().flat_map(|p| apps(&p.folder)).collect() } else { top }
+}
+
+/// The icon to preview on, out of (revision, score) in the dock's order: the best one, the first
+/// of equals. While some are still loading, `current` stays.
+fn choose_example(pins: &[(u64, Option<f32>)], current: Option<usize>) -> Option<usize> {
+    if pins.iter().any(|p| p.0 == 0) { return current.filter(|&i| pins[i].1.is_some()); }
+    let mut best: Option<(usize, f32)> = None;
+    for (i, score) in pins.iter().enumerate().filter_map(|(i, p)| Some((i, p.1?))) {
+        if best.is_none_or(|b| score > b.1) { best = Some((i, score)); }
+    }
+    best.map(|b| b.0)
+}
+
+impl Example {
+    /// Follows the dock's pinned apps and their icons. True if the previews need drawing again.
+    fn update(&mut self, pinned: &[crate::config::PinnedApp]) -> bool {
+        let paths = example_paths(pinned);
+        if !self.pins.iter().map(|p| &p.path).eq(paths.iter()) {
+            let mut old = std::mem::take(&mut self.pins);
+            self.pins = paths.into_iter().map(|path| match old.iter().position(|p| p.path == path) {
+                Some(i) => old.swap_remove(i),
+                None => ExamplePin { path, ticket: None, revision: 0, score: None },
+            }).collect();
+        }
+        for pin in &mut self.pins {
+            if pin.ticket.is_none() { pin.ticket = crate::artwork::request(&pin.path, false); }
+            let Some((revision, image)) = pin.ticket.as_ref().map(|t| t.read()) else { continue };
+            if revision != pin.revision {
+                pin.revision = revision;
+                pin.score = image.and_then(|i| crate::gfx::example_score(&crate::gfx::shrink_to(&i, 128)));
+            }
+        }
+        let current = self.shown.as_ref().and_then(|(path, _)| self.pins.iter().position(|p| p.path == *path));
+        let list: Vec<_> = self.pins.iter().map(|p| (p.revision, p.score)).collect();
+        let shown = choose_example(&list, current).map(|i| (self.pins[i].path.clone(), self.pins[i].revision));
+        let changed = shown != self.shown;
+        self.shown = shown;
+        changed
+    }
+
+    fn image(&self) -> Option<crate::apps::IconPixels> {
+        let (path, _) = self.shown.as_ref()?;
+        let image = self.pins.iter().find(|p| p.path == *path)?.ticket.as_ref()?.read().1?;
+        Some(crate::gfx::shrink_to(&image, 128))
+    }
+}
+
+#[test]
+fn style_previews_use_the_best_icon_in_the_dock() {
+    use crate::config::PinnedApp;
+    let app = |path: &str| PinnedApp { path: path.into(), ..PinnedApp::default() };
+    let folder = PinnedApp { path: "dock:folder:1".into(), folder: vec![app("c.exe")], ..PinnedApp::default() };
+    assert_eq!(example_paths(&[app("a.exe"), folder.clone(), app("b.exe")]), ["a.exe", "b.exe"]);
+    assert_eq!(example_paths(&[folder]), ["c.exe"]);
+    assert!(example_paths(&[]).is_empty());
+    // The best one, the first of equals, never one without an icon.
+    assert_eq!(choose_example(&[(1, Some(1.0)), (2, Some(3.0)), (3, Some(3.0)), (4, None)], None), Some(1));
+    // It doesn't jump about while icons load.
+    assert_eq!(choose_example(&[(1, Some(1.0)), (0, None)], None), None);
+    assert_eq!(choose_example(&[(1, Some(1.0)), (0, None)], Some(0)), Some(0));
+    // An empty dock keeps the dock's own icon.
+    assert_eq!(choose_example(&[], None), None);
+    assert_eq!(choose_example(&[(1, None)], Some(0)), None);
+}
+
 struct SettingsArtwork {
     logo: Option<ID2D1Bitmap1>,
     samples: Vec<ID2D1Bitmap1>,
     sample_dark: bool,
+    example: Example,
     surface: CompositionDrawingSurface,
     _sprite: SpriteVisual,
     dwrite: IDWriteFactory,
@@ -553,6 +644,16 @@ pub fn theme_changed() {
     });
 }
 
+/// An app's icon may have loaded or changed: the previews show one of them.
+pub fn icons_changed() {
+    with(|s| {
+        if s.art.example.update(&s.document.cfg.pinned) {
+            let _ = s.prepare_samples();
+            s.draw();
+        }
+    });
+}
+
 pub fn preview_active() -> bool {
     WIN.with(|w| w.try_borrow().map_or(true, |w| w.as_ref().is_some_and(|s|
         s.input.dragging.is_some() || s.motion.slider.is_some())))
@@ -567,7 +668,7 @@ pub fn config_changed() {
         s.document.saved_cfg = s.document.cfg.clone();
         (s.dark, s.accent) = theme();
         apply_window_theme(s.hwnd, s.dark);
-        if s.art.sample_dark != icon_theme().0 { let _ = s.prepare_samples(); }
+        if s.art.example.update(&s.document.cfg.pinned) || s.art.sample_dark != icon_theme().0 { let _ = s.prepare_samples(); }
         s.startup = crate::dock::startup_enabled();
         s.displays = display_names();
         s.draw();
@@ -674,6 +775,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 logo: None,
                 samples: Vec::new(),
                 sample_dark: false,
+                example: Example::default(),
                 surface,
                 _sprite: sprite,
                 dwrite,
@@ -1517,6 +1619,9 @@ impl Settings {
         let mut cfg = Config::default();
         cfg.select_icon_style("freeform");
         self.art.logo = Some(IconAppearance::from_config(&cfg).bitmap(&ctx, &image, 28.0 * self.s)?);
+        // The previews show an app from the dock, so they look like the real thing.
+        self.art.example.update(&self.document.cfg.pinned);
+        let image = self.art.example.image().unwrap_or(image);
         let mut samples = Vec::new();
         for (_, style, _) in IconStyle::ALL {
             cfg.select_icon_style(style);

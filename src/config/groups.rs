@@ -68,8 +68,8 @@ pub struct AppearanceConfig {
     /// Give every app icon the same outline: "squircle", "rounded", "square", "circle",
     /// "hexagon", "teardrop", "leaf" or "original".
     pub icon_shape: String,
-    /// How icon tiles are drawn: "flat", "glass", "glass-color", "soft", "clay", "mono",
-    /// "material" or "freeform".
+    /// How icon tiles are drawn: "flat", "glass", "glass-color", "soft", "clay", "raised",
+    /// "mono", "material" or "freeform".
     pub icon_style: String,
     /// Whose colour the "mono" and "material" icons take: "auto" (plain for mono, the Windows
     /// accent for Material You), "plain", "accent" or "app" (each app's own colour).

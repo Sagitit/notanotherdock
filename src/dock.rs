@@ -5194,7 +5194,7 @@ fn review_pin_args_follow_edits() {
         assert_eq!(d.gfx.root.CenterPoint().unwrap().Y, d.metrics().win_h);
         cfg.animation = d.cfg.animation.clone();
         let bounds = (d.visuals.pl, d.visuals.pr, d.metrics().win_h);
-        for style in ["flat", "glass", "soft", "mono", "material", "clay", "glass-color"] {
+        for style in ["flat", "glass", "soft", "mono", "material", "clay", "raised", "glass-color"] {
             cfg.appearance.icon_style = style.into();
             d.apply_config(&cfg, style);
             assert!(d.visuals.plate.as_ref() == Some(&plate), "replaced plate for {style}");
