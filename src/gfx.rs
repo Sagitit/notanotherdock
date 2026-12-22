@@ -634,6 +634,10 @@ fn loose_size(shape: IconShape, w: f32, h: f32) -> f32 {
     shape.content() * (1.0 + 0.16 * (long - 1.25).clamp(0.0, 1.0))
 }
 
+/// The tint of a clear glass tile (red, green, blue, opacity), in dark and light mode.
+const CLEAR_DARK: [f32; 4] = [0.04, 0.04, 0.05, 0.22];
+const CLEAR_LIGHT: [f32; 4] = [0.26, 0.26, 0.28, 0.36];
+
 /// Draws a tiled icon (see `Gfx::tiled_icon`) with its picture's top-left corner at `origin`,
 /// in Windows' `dark` or light mode with its `accent` colour.
 #[allow(clippy::too_many_arguments)]
@@ -682,7 +686,8 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                 let tile_dark = if style == IconStyle::Flat && !info.full_bleed && !info.badge {
                     flat_tile_dark(base, dark)
                 } else { dark };
-                let strength = if info.full_bleed || info.badge { 0.0 } else { 0.78 };
+                // Coloured glass puts a loose logo on nearly plain white or black glass, as phones do.
+                let strength = if info.full_bleed || info.badge { 0.0 } else if style == IconStyle::GlassColor { 0.94 } else { 0.78 };
                 let theme_tone = if info.plain_back() || info.picture || tile_dark != dark {
                     if tile_dark { [0.065, 0.075, 0.095] } else { [0.98, 0.98, 0.99] }
                 } else {
@@ -700,8 +705,9 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                     glyph_palette(style, hue, dark)
                 });
                 let bg = user.unwrap_or(match (style, &palette) {
-                    // Clear glass always has white lettering, even on a light desktop.
-                    (IconStyle::Glass, _) => if dark { [1.0, 1.0, 1.0, 0.10] } else { [0.08, 0.09, 0.12, 0.48] },
+                    // Clear glass always has white symbols, so it's dimmed just enough for them to
+                    // read. What's behind it shows through.
+                    (IconStyle::Glass, _) => if dark { CLEAR_DARK } else { CLEAR_LIGHT },
                     (IconStyle::Soft, _) => if dark { [0.20, 0.21, 0.24, 1.0] } else { [0.90, 0.91, 0.94, 1.0] },
                     (_, Some(p)) => mix(p.tile[0], p.tile[1], 0.5),
                     _ => from_icon,
@@ -725,7 +731,10 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                     IconStyle::Soft => gradient(&[stop(0.0, shade(0.035)), stop(1.0, shade(-0.045))], (l, t), (l + ts, t + ts))?,
                     // Glass colour is lighter at the top and deeper below.
                     IconStyle::GlassColor if own_colours => own_fill(if info.badge { (0.07, -0.08) } else { (0.10, -0.10) })?,
-                    IconStyle::GlassColor => gradient(&[stop(0.0, shade(0.10)), stop(1.0, shade(-0.10))], (l, t), (l, t + ts))?,
+                    IconStyle::GlassColor => {
+                        let (top, low) = if luminance([bg[0], bg[1], bg[2]]) > 0.5 { (0.02, -0.07) } else { (0.10, -0.03) };
+                        gradient(&[stop(0.0, shade(top)), stop(1.0, shade(low))], (l, t), (l, t + ts))?
+                    }
                     // Soft 3D clay: the app's colour, a little lighter at the top.
                     IconStyle::Clay if own_colours => own_fill(if info.badge { (0.06, -0.05) } else { (0.07, -0.06) })?,
                     IconStyle::Clay => gradient(&[stop(0.0, shade(0.07)), stop(1.0, shade(-0.06))], (l, t), (l, t + ts))?,
@@ -941,12 +950,12 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                     IconStyle::Glass => {
                         // Clear glass: a sheen across the top and light gathering along the bottom.
                         let sheen = gradient(
-                            &[stop(0.0, color([1.0, 1.0, 1.0, if dark { 0.30 } else { 0.50 }])), stop(0.45, color([1.0, 1.0, 1.0, 0.03])), stop(1.0, color([1.0, 1.0, 1.0, 0.0]))],
+                            &[stop(0.0, color([1.0, 1.0, 1.0, if dark { 0.16 } else { 0.24 }])), stop(0.45, color([1.0, 1.0, 1.0, 0.03])), stop(1.0, color([1.0, 1.0, 1.0, 0.0]))],
                             (l, t),
                             (l, t + ts),
                         )?;
                         ctx.FillGeometry(&geom, &sheen, None::<&ID2D1Brush>);
-                        let pool = gradient(&[stop(0.7, color([1.0, 1.0, 1.0, 0.0])), stop(1.0, color([1.0, 1.0, 1.0, if dark { 0.18 } else { 0.30 }]))], (l, t), (l, t + ts))?;
+                        let pool = gradient(&[stop(0.7, color([1.0, 1.0, 1.0, 0.0])), stop(1.0, color([1.0, 1.0, 1.0, if dark { 0.10 } else { 0.16 }]))], (l, t), (l, t + ts))?;
                         ctx.FillGeometry(&geom, &pool, None::<&ID2D1Brush>);
                     }
                     IconStyle::GlassColor if !covers => glow()?,
@@ -3252,7 +3261,9 @@ fn restyle_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, style: IconStyle, 
                 let distance = (0..3).map(|k| (col[i][k] - back[k]).abs()).fold(0.0f32, f32::max);
                 ((distance - 0.035) * 6.0).clamp(0.0, 1.0)
             } else {
-                ((apart(col[i], back) * gain - 0.02) * 3.6).clamp(0.0, 1.0)
+                // White on clear glass, even a trace of the background would show.
+                let trace = if style == IconStyle::Glass { 0.07 } else { 0.02 };
+                ((apart(col[i], back) * gain - trace) * 3.6).clamp(0.0, 1.0)
             };
         }
     }
@@ -3280,8 +3291,8 @@ fn restyle_pixels(px: &[u8], w: u32, h: u32, info: &IconInfo, style: IconStyle, 
 /// top left. A lightly blurred copy of the glyph gives the crisp bright edge where its sides
 /// face the light; a softer one its gentle curve; a much softer one, dropped a little, the
 /// shadow it casts, so it floats.
-/// - clear (`colour` false): the glyph alone, as nearly white glass with a hint of its colour;
-///   never shaded dark, it only gets clearer where it curves away;
+/// - clear (`colour` false): the glyph alone, as white glass without its colours; never shaded
+///   dark, it only gets clearer where it's darker or curves away;
 /// - colour: the glyph keeps its colours as coloured glass (a full-square icon loses its
 ///   background, which the tile, in that colour, stands in for), with bright rims and a shadow.
 /// `top` and `tall`: where the visible icon starts and how tall it is (pixels). `surface`: how
@@ -3338,7 +3349,7 @@ fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usiz
         let pick = |share: usize| lums.get(lums.len() * share / 100).copied().unwrap_or(0.0);
         (pick(5), pick(95))
     };
-    let detail = !colour && hi - lo > 0.15;
+    let detail = !colour && !cut && hi - lo > 0.15;
     let mut out = vec![0u8; n * 4];
     for y in 0..h {
         for x in 0..w {
@@ -3367,7 +3378,7 @@ fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usiz
                 let gxc = (crisp[y * w + (x + 1).min(w - 1)] - crisp[y * w + x.saturating_sub(1)]) * kc;
                 let gyc = (crisp[(y + 1).min(h - 1) * w + x] - crisp[y.saturating_sub(1) * w + x]) * kc;
                 let side = (gxc.abs() - gyc.abs()).max(0.0).min(1.0) * m;
-                let mut c = mix3(col[i], white, 0.24 * (1.0 - t));
+                let mut c = mix3(col[i], white, 0.14 * (1.0 - t));
                 c = mix3(c, white, (curve.max(0.0) * 0.35).min(0.35) * m);
                 c = mix3(c, white, glow);
                 c = [c[0] * (1.0 - 0.22 * side), c[1] * (1.0 - 0.22 * side), c[2] * (1.0 - 0.22 * side)];
@@ -3375,11 +3386,11 @@ fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usiz
                 // The light may not wash a dark mark out of a lighter tile.
                 let (own, now) = (luminance(col[i]), luminance(c));
                 let gap = surface - own;
-                let most = own + gap * (0.65 - 0.4 * gap + 0.2 * face.clamp(0.0, 1.0));
+                let most = own + gap * (0.34 - 0.2 * gap + 0.14 * face.clamp(0.0, 1.0));
                 if gap > 0.15 && now > most {
                     c = mix3(c, col[i], (now - most) / (now - own).max(1e-4));
                 }
-                let mut a = g * if cut { 0.95 - 0.3 * t } else { 1.0 - 0.12 * t };
+                let mut a = g * if cut { 0.97 - 0.12 * t } else { 1.0 - 0.12 * t };
                 a += spec * 0.8 * (1.0 - a);
                 // Over its chromatic shadow, which shows only outside the glyph.
                 let sa = s * shade * (1.0 - g);
@@ -3391,14 +3402,13 @@ fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usiz
                 let under = sa * (1.0 - a);
                 ([(c[0] * a + st[0] * under) / total, (c[1] * a + st[1] * under) / total, (c[2] * a + st[2] * under) / total], total)
             } else {
-                let mut c = mix3(col[i], white, 0.85);
-                c = mix3(c, white, (curve.max(0.0) * 0.5).min(1.0) * m);
-                c = mix3(c, white, hl.max(rim));
-                let mut a = m * if dark { 0.82 } else { 0.9 };
+                let c = white;
+                let mut a = m * 0.94;
                 if detail {
                     let t = ((luminance(col[i]) - lo) / (hi - lo)).clamp(0.0, 1.0);
-                    a *= 0.48 + 0.52 * t;
+                    a *= 0.45 + 0.55 * t;
                 }
+                a += rim * 0.5 * (1.0 - a);
                 a *= 1.0 - 0.22 * (-curve).clamp(0.0, 1.0);
                 a += hl * (1.0 - a);
                 // Over its shadow (black), which shows only outside the glyph.
@@ -3675,6 +3685,18 @@ mod tests {
             assert!(luminance(c) > 0.8, "centre luminance {} (dark {dark})", luminance(c));
             assert!(a > 0.5, "centre alpha {a}");
         }
+    }
+
+    #[test]
+    fn clear_glass_has_no_colour_and_a_see_through_tile() {
+        for c in [[255, 0, 0], [30, 60, 220], [0, 0, 0]] {
+            let px = plus(c);
+            let info = analyze(&px, 64, 64).unwrap();
+            let out = restyle_pixels(&px, 64, 64, &info, IconStyle::Glass, [0.3; 3], true);
+            assert!(out.chunks_exact(4).all(|p| p[0].abs_diff(p[1]) <= 1 && p[1].abs_diff(p[2]) <= 1), "{c:?}");
+            assert!(at(&out, 32, 32).1 > 0.85, "{c:?}");
+        }
+        assert!(CLEAR_DARK[3] < 0.4 && CLEAR_LIGHT[3] < 0.4);
     }
 
     #[test]
