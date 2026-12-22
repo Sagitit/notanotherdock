@@ -95,7 +95,8 @@ enum Update {
     Icon(String, Option<Pixels>),
     Apps(Vec<Item>),
     LearnedFiles(std::sync::Arc<learning::History>, Vec<Item>),
-    Files(String, Option<Vec<Item>>),
+    /// True while a wider look for typos is still running.
+    Files(String, Option<Vec<Item>>, bool),
     Synced(String, Vec<Item>, bool, bool),
 }
 mod workers;
@@ -748,11 +749,11 @@ impl DockSearch {
                     self.sync.pending = false;
                     self.sync.files = rows;
                 }
-                Update::Files(q, hits) if self.catalog.pending && q == self.input.edit.text() => {
-                    self.catalog.pending = false;
+                Update::Files(q, hits, more) if self.catalog.pending && q == self.input.edit.text() => {
+                    self.catalog.pending = more;
                     self.catalog.index_failed = hits.is_none();
                     self.catalog.files = hits.unwrap_or_default();
-                    if !self.catalog.index_failed {
+                    if !self.catalog.index_failed && !more {
                         if self.catalog.recent.0.len() >= 12 { self.catalog.recent.0.pop_front(); }
                         self.catalog.recent.0.push_back((q, std::time::Instant::now(), self.catalog.files.clone()));
                     }
@@ -763,7 +764,10 @@ impl DockSearch {
         }
         let suggest = self.catalog.usage.is_some() && self.cfg.search.frequent;
         if changed && self.list.advanced.is_none() && (suggest || !self.input.edit.text().is_empty()) {
-            self.refresh()
+            // Files with the typed word only in their text can arrive above a guessed app.
+            // The guess keeps the highlight then, so Enter still opens what was highlighted.
+            let guess = self.list.hits.first().filter(|i| self.list.selected == 0 && i.guess).map(|i| i.target.clone());
+            self.refresh_keeping(guess)
         } else if artwork_changed {
             let _ = self.paint();
         }
@@ -846,6 +850,9 @@ impl DockSearch {
         }
     }
     fn refresh(&mut self) {
+        self.refresh_keeping(None)
+    }
+    fn refresh_keeping(&mut self, guess: Option<String>) {
         let selected = self.list.hits.get(self.list.selected).filter(|_| self.list.selected > 0).map(|i| i.target.clone());
         let count = self.catalog.items.len();
         self.catalog.items.append(&mut self.catalog.files);
@@ -876,7 +883,12 @@ impl DockSearch {
         self.list.hits = next;
         self.catalog.items.truncate(indexed_end);
         self.catalog.files = self.catalog.items.split_off(count);
-        self.list.selected = selected.and_then(|t| self.list.hits.iter().position(|i| i.target == t)).unwrap_or(0);
+        self.list.selected = selected.and_then(|t| self.list.hits.iter().position(|i| i.target == t))
+            .or_else(|| {
+                let guess = guess.filter(|_| self.list.hits.first().is_some_and(|i| !providers::any_named(std::slice::from_ref(i), &query)))?;
+                self.list.hits.iter().take(self.list.capacity()).position(|i| i.target == guess)
+            })
+            .unwrap_or(0);
         self.scroll();
         self.layout(transition);
     }
@@ -1826,7 +1838,7 @@ fn hidden_panel() {
         p.catalog.rx = Some(receive);
         p.catalog.items.push(Item::new("Steam", "steam.exe", "App", ""));
         p.insert("steam");
-        send.send(Update::Files("steam".into(), Some(vec![Item::new("steam.txt", "file", "File", "")]))).unwrap();
+        send.send(Update::Files("steam".into(), Some(vec![Item::new("steam.txt", "file", "File", "")]), false)).unwrap();
         p.receive();
         let full = p.stage.panel();
         assert_eq!(p.rows(), 2);
@@ -1837,6 +1849,23 @@ fn hidden_panel() {
         p.insert("m");
         assert!(!p.catalog.pending);
         assert_eq!(p.stage.panel(), full);
+        // A typo shows the app at once. Files that contain the typed word go above it when
+        // the index answers. The app keeps the highlight unless a file is really named that.
+        p.catalog.items.push(Item::new("Excel", "excel.exe", "App", ""));
+        p.input.edit.select_all();
+        p.insert("exel");
+        assert_eq!(p.list.hits[0].name, "Excel");
+        send.send(Update::Files("exel".into(), Some(vec![Item::new("notes.txt", "notes", "File", "")]), true)).unwrap();
+        p.receive();
+        assert!(p.catalog.pending);
+        assert_eq!(p.list.hits.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["notes.txt", "Excel"]);
+        assert_eq!(p.list.selected, 1);
+        p.input.edit.select_all();
+        p.insert("exel");
+        send.send(Update::Files("exel".into(), Some(vec![Item::new("exel.txt", "file", "File", "")]), false)).unwrap();
+        p.receive();
+        assert!(!p.catalog.pending);
+        assert_eq!((p.list.hits[0].name.as_str(), p.list.selected), ("exel.txt", 0));
         p.catalog.tx = None;
         p.input.edit.select_all();
         p.insert("settings");
@@ -1853,7 +1882,7 @@ fn hidden_panel() {
         assert_eq!(p.list.hits[0].target, "ms-settings:bluetooth");
         let (tx, rx) = mpsc::channel();
         p.catalog.rx = Some(rx);
-        tx.send(Update::Files("old".into(), Some(vec![Item::new("bluetooth", "old", "File", "")])))
+        tx.send(Update::Files("old".into(), Some(vec![Item::new("bluetooth", "old", "File", "")]), false))
             .unwrap();
         p.receive();
         assert_eq!(p.list.hits[0].target, "ms-settings:bluetooth");

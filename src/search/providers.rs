@@ -281,12 +281,35 @@ pub(super) fn synced_names(roots: &[String], excluded: &super::Exclusions, mut k
     Some((out,partial))
 }
 
+/// Whether any of these files carries the typed words in its name, not only in its text.
+pub(super) fn any_named(items: &[Item], terms: &str) -> bool {
+    let typed = super::matching::Typed::new(terms);
+    items.iter().any(|i| matches!(typed.fit(&i.name, &i.terms), Some(super::matching::Fit::Literal(_))))
+}
+
+/// Names that fit as typed. If there are none, the closest ones with a typo.
 pub(super) fn name_matches(items: &[Item], terms: &str, limit: usize) -> Vec<Item> {
-    let words = terms.to_lowercase();
-    let words: Vec<_> = words.split_whitespace().take(6).collect();
-    if words.is_empty() { return vec![]; }
-    let matching = items.iter().filter(|it| words.iter().all(|word| it.terms.contains(word)));
-    super::rank_candidates(matching, terms, limit)
+    use super::matching::{Fit, Typed};
+    let typed = Typed::new(terms);
+    let mut literal = vec![];
+    let mut similar = vec![];
+    let mut closest = u8::MAX;
+    for item in items {
+        match typed.fit(&item.name, &item.terms) {
+            Some(Fit::Literal(_)) => literal.push(item),
+            Some(Fit::Typo { edits, .. }) if literal.is_empty() && edits <= closest => {
+                if edits < closest { similar.clear(); }
+                closest = edits;
+                similar.push(Item { guess: true, ..item.clone() });
+            }
+            _ => {}
+        }
+    }
+    if literal.is_empty() {
+        super::rank(&similar, terms, limit)
+    } else {
+        super::rank_candidates(literal, terms, limit)
+    }
 }
 
 #[test]
@@ -314,6 +337,15 @@ fn exact_synced_name_wins_even_at_end_of_library() {
     }).collect();
     library.push(Item::new("Budget.xlsx", "Budget.xlsx", "File", ""));
     assert_eq!(name_matches(&library, "budget.xlsx", 10)[0].name, "Budget.xlsx");
+}
+
+#[test]
+fn synced_names_fall_back_to_typos() {
+    let library = ["Budget 2026.xlsx", "Holiday plan.docx"].map(|n| Item::new(n, n, "File", ""));
+    let found = |q| name_matches(&library, q, 10).into_iter().map(|i| (i.name, i.guess)).collect::<Vec<_>>();
+    assert_eq!(found("budegt"), [("Budget 2026.xlsx".to_string(), true)]);
+    assert_eq!(found("budget"), [("Budget 2026.xlsx".to_string(), false)]);
+    assert!(found("invoice").is_empty());
 }
 
 #[test]

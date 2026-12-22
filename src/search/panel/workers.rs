@@ -161,7 +161,8 @@ impl SearchCatalog {
                     }
                 }
                 providers::com(|| {
-                    while let Ok(mut q) = requests.recv() {
+                    let mut waiting = None;
+                    while let Some(mut q) = waiting.take().or_else(|| requests.recv().ok()) {
                         for newer in requests.try_iter() {
                             q = newer;
                         }
@@ -175,7 +176,24 @@ impl SearchCatalog {
                         let mut hits = query
                             .map_or(Some(vec![]), |sql| providers::files(&sql).inspect_err(|_| { crate::diagnostics::fault(crate::diagnostics::Fault::SearchIndex); }).ok());
                         if let Some(rows) = &mut hits { rows.retain(|row| !excluded.contains(&row.target)); }
-                        if tx.send(Update::Files(q, hits)).is_err() {
+                        // Nothing carries the name as typed: look wider and compare for typos.
+                        let similar = hits.as_ref()
+                            .filter(|rows| (names || roots.is_some()) && !providers::any_named(rows, terms))
+                            .and_then(|_| crate::search::similar_query(terms, roots, &excluded));
+                        if let Some(sql) = similar {
+                            // Show what there is first. A newer query makes the wider look pointless.
+                            if tx.send(Update::Files(q.clone(), hits.clone(), true)).is_err() { break; }
+                            notify();
+                            waiting = requests.try_iter().last();
+                            if waiting.is_some() { continue; }
+                            let mut rows = providers::files(&sql)
+                                .inspect_err(|_| { crate::diagnostics::fault(crate::diagnostics::Fault::SearchIndex); })
+                                .unwrap_or_default();
+                            rows.retain(|row| !excluded.contains(&row.target));
+                            let rows = providers::name_matches(&rows, terms, limit as usize);
+                            if let Some(hits) = &mut hits { hits.extend(rows); }
+                        }
+                        if tx.send(Update::Files(q, hits, false)).is_err() {
                             break;
                         }
                         notify();
