@@ -1329,9 +1329,10 @@ mod tests {
         let long_ago = Instant::now().checked_sub(CAPTURE_STALL * 2).unwrap();
         queue.in_flight.insert(1, (Purpose::Foreground, long_ago));
         queue.in_flight.insert(2, (Purpose::Foreground, long_ago));
-        assert!(queue.begin(3, Purpose::Foreground));
-        assert!(queue.begin(4, Purpose::Foreground));
-        assert!(!queue.begin(5, Purpose::Foreground));
+        for key in 3..3 + CAPTURE_LIMIT as isize {
+            assert!(queue.begin(key, Purpose::Foreground));
+        }
+        assert!(!queue.begin(99, Purpose::Foreground));
         // The stalled window still gets no second worker.
         assert!(!queue.begin(1, Purpose::Foreground));
     }

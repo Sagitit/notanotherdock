@@ -61,6 +61,8 @@ const TIMER_RESTORE_FRAME: usize = 7;
 const TIMER_COVERS_UP: usize = 8;
 const TIMER_GONE: usize = 9;
 const TIMER_FORGET: usize = 10;
+/// Win+D was pressed again while the windows were still going.
+const TIMER_AGAIN: usize = 11;
 const UNSHOW_MS: u32 = 300;
 /// How long after the window is back new pictures of it are still taken (the effect is
 /// mostly opened out by then).
@@ -684,6 +686,8 @@ thread_local! {
     static ASKED: RefCell<Option<(Vec<isize>, Instant)>> = const { RefCell::new(None) };
     /// The windows that could be seen when Win+D put them away, the one in front first.
     static PUT_AWAY: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    /// All windows that were open then.
+    static WERE_OPEN: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     /// When Win+D last started to put the windows away.
     static GOING: Cell<Option<Instant>> = const { Cell::new(None) };
     /// The pictures they went with, for coming back soon after. Dropped after `KEEP_PICTURES_MS`.
@@ -708,8 +712,48 @@ pub fn window_back() {
     PUT_AWAY.with_borrow_mut(|w| w.clear());
 }
 
+#[derive(Debug, PartialEq)]
+enum Again { No, Wait, BringBack }
+
+/// What a press of Win+D means after one that put windows away. They go one after another, and
+/// one may be slow or stay: with a window still open, that's no reason to put them away again.
+/// `gone`: for each of those windows, has it gone (empty once one came back)? `open`: the windows
+/// open now, `before`: those open at that press, `since` milliseconds ago.
+fn pressed_again(gone: &[bool], open: &[isize], before: &[isize], since: u128) -> Again {
+    if gone.is_empty() || open.iter().any(|w| !before.contains(w)) { return Again::No; }
+    if since < DESKTOP_MS && gone.contains(&false) { return Again::Wait; }
+    if gone.contains(&true) { Again::BringBack } else { Again::No }
+}
+
+#[test]
+fn a_window_still_going_does_not_make_the_next_press_put_them_away_again() {
+    assert_eq!(pressed_again(&[true, false], &[2], &[1, 2], 100), Again::Wait);
+    assert_eq!(pressed_again(&[true, false], &[2], &[1, 2], DESKTOP_MS), Again::BringBack);
+    assert_eq!(pressed_again(&[true, true], &[], &[1, 2], 100), Again::BringBack);
+    // Opened since: that one is to go too. And one came back, or none ever went.
+    assert_eq!(pressed_again(&[true, true], &[3], &[1, 2], 100), Again::No);
+    assert_eq!(pressed_again(&[], &[2], &[1, 2], 5000), Again::No);
+    assert_eq!(pressed_again(&[false, false], &[1, 2], &[1, 2], 5000), Again::No);
+}
+
 /// Win+D, which the keyboard watcher kept from Windows (see `premin`).
 pub fn show_desktop(engine: &Rc<Engine>) {
+    let gone: Vec<bool> = PUT_AWAY.with_borrow(|p| p.iter().map(|&w| unsafe { IsIconic(HWND(w as *mut _)) }.as_bool()).collect());
+    let open: Vec<isize> = crate::apps::open_windows().iter().map(|w| w.0 as isize).collect();
+    let since = GOING.with(|g| g.get()).map_or(u128::MAX, |t| t.elapsed().as_millis());
+    match pressed_again(&gone, &open, &WERE_OPEN.with_borrow(|w| w.clone()), since) {
+        Again::Wait => {
+            log("show desktop: pressed again while windows are going");
+            in_slot(0, || LAMP.with(|l| {
+                if let Some(lamp) = l.try_borrow().ok().as_ref().and_then(|l| l.as_ref()) {
+                    unsafe { SetTimer(lamp.hwnd, TIMER_AGAIN, 30, None); }
+                }
+            }));
+            return;
+        }
+        Again::BringBack => return bring_back_desktop(engine),
+        Again::No => {}
+    }
     if crate::apps::desktop_showing(unsafe { GetForegroundWindow() }) {
         bring_back_desktop(engine);
     } else {
@@ -744,6 +788,7 @@ pub fn pictures_soon() {
 /// first, then Windows is asked to put them all away, and the effects play once they went.
 fn put_away_desktop(engine: &Rc<Engine>) {
     let tops = seen_windows();
+    WERE_OPEN.with(|w| w.replace(crate::apps::open_windows().iter().map(|w| w.0 as isize).collect()));
     let t0 = Instant::now();
     quiet_windows_animation();
     // Still coming back from the last one: the effects are in the way of a new picture.
@@ -1608,6 +1653,11 @@ pub fn on_timer(hwnd: HWND, id: usize) {
     }
     if id == TIMER_COVERS_UP { return covers_are_up(); }
     if id == TIMER_GONE { return play_when_gone(hwnd); }
+    if id == TIMER_AGAIN {
+        let engine = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().map(|lamp| lamp.gfx.engine())));
+        if let Some(engine) = engine { show_desktop(&engine); }
+        return;
+    }
     if id == TIMER_FORGET {
         PICTURES.with(|p| p.take());
         return;
