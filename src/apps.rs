@@ -405,15 +405,14 @@ pub fn is_desktop(hwnd: HWND) -> bool {
     hwnd == unsafe { GetDesktopWindow() } || matches!(class_name(hwnd).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
 
-/// The topmost window on each display that Win+D would put away, topmost of all first.
-pub fn top_windows() -> Vec<HWND> {
+/// The windows Win+D would put away with the display each is on, topmost first.
+pub fn open_windows() -> Vec<(HWND, HMONITOR)> {
     unsafe extern "system" fn look(hwnd: HWND, tops: LPARAM) -> BOOL {
         unsafe {
             let tops = &mut *(tops.0 as *mut Vec<(HWND, HMONITOR)>);
             let can_minimize = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_MINIMIZEBOX.0 != 0;
             if can_minimize && !IsIconic(hwnd).as_bool() && is_app_window(hwnd, std::process::id()) {
-                let display = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                if !tops.iter().any(|t| t.1 == display) { tops.push((hwnd, display)); }
+                tops.push((hwnd, MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)));
             }
             TRUE
         }
@@ -422,7 +421,7 @@ pub fn top_windows() -> Vec<HWND> {
     unsafe {
         let _ = EnumWindows(Some(look), LPARAM(&mut tops as *mut _ as isize));
     }
-    tops.into_iter().map(|t| t.0).collect()
+    tops
 }
 
 /// Is everything minimized, with only the desktop left (as after Win+D)? `front`: the window in
@@ -431,7 +430,7 @@ pub fn desktop_showing(front: HWND) -> bool {
     if !front.is_invalid() && !matches!(class_name(front).as_str(), "Progman" | "WorkerW") {
         return false;
     }
-    top_windows().is_empty()
+    open_windows().is_empty()
 }
 
 /// Where a window really is on screen (without the invisible resize border), or None if

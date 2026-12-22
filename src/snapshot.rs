@@ -580,6 +580,24 @@ pub fn pressed_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
     screen_frame(hwnd, dock).filter(|_| front())
 }
 
+/// Do the displays, which never overlap, show all of `area`?
+fn on_displays(area: RECT, displays: &[RECT]) -> bool {
+    let size = |r: &RECT| i64::from((r.right - r.left).max(0)) * i64::from((r.bottom - r.top).max(0));
+    let shown: i64 = displays.iter().map(|d| size(&RECT { left: area.left.max(d.left), top: area.top.max(d.top),
+        right: area.right.min(d.right), bottom: area.bottom.min(d.bottom) })).sum();
+    shown == size(&area)
+}
+
+#[test]
+fn a_window_across_two_displays_shows_whole_only_without_a_gap() {
+    let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+    let displays = [rect(0, 0, 1920, 1080), rect(1920, 0, 3840, 900)];
+    assert!(on_displays(rect(100, 100, 900, 700), &displays));
+    assert!(on_displays(rect(1500, 100, 2500, 900), &displays));
+    assert!(!on_displays(rect(1500, 100, 2500, 901), &displays));
+    assert!(!on_displays(rect(-1, 100, 900, 700), &displays));
+}
+
 /// A copy of `hwnd` off the screen, if it shows all of it.
 pub fn screen_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
     unsafe {
@@ -591,10 +609,9 @@ pub fn screen_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
         let mut area = RECT::default();
         DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut area as *mut _ as *mut _,
             std::mem::size_of::<RECT>() as u32).ok()?;
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() { return None; }
-        if area.left < mi.rcMonitor.left || area.right > mi.rcMonitor.right
-            || area.top < mi.rcMonitor.top || area.bottom > mi.rcMonitor.bottom { return None; }
+        // All of it on the screen: it may be spread over two displays.
+        let displays: Vec<RECT> = crate::dock::list_displays().iter().map(|d| d.rect).collect();
+        if !on_displays(area, &displays) { return None; }
         // Avoid drawing floating menus or other windows into the animation.
         let mut above = hwnd;
         for depth in 0..=256 {

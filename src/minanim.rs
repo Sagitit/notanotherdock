@@ -714,7 +714,13 @@ pub fn show_desktop(engine: &Rc<Engine>) {
 /// its cover can be up (browsers), and flashes back as the effect starts. So the covers go up
 /// first, then Windows is asked to put them all away, and each effect plays once its window went.
 fn put_away_desktop(engine: &Rc<Engine>) {
-    let tops = crate::apps::top_windows();
+    // The top one of each display that has an icon to go to: a small helper window without one
+    // (a screen recorder's) mustn't leave the app under it without its effect.
+    let mut tops: Vec<(HWND, HMONITOR)> = Vec::new();
+    for (w, display) in crate::apps::open_windows() {
+        if !tops.iter().any(|t| t.1 == display) && crate::dock::restore_spot(w).is_some() { tops.push((w, display)); }
+    }
+    let tops: Vec<HWND> = tops.into_iter().map(|t| t.0).collect();
     let t0 = Instant::now();
     quiet_windows_animation();
     // Still coming back from the last one: the effects are in the way of a new picture.
@@ -726,7 +732,17 @@ fn put_away_desktop(engine: &Rc<Engine>) {
         let place = place_now(w)?;
         let snap = if slot == 0 && waiting_cover_shown(w) { None } else {
             let kept = || if playing { kept_picture(w) } else { None };
-            Some(snapshot::minimize_frame(w).or_else(|| snapshot::screen_frame(w, dock)).or_else(kept).filter(|s| has_content(s))?)
+            let snap = snapshot::minimize_frame(w).filter(|s| has_content(s))
+                .or_else(|| snapshot::screen_frame(w, dock))
+                .or_else(kept)
+                // Something lies over it: ask the window itself, which takes longer.
+                .or_else(|| {
+                    crate::snapshot_before_minimize(w);
+                    snapshot::minimize_frame(w)
+                })
+                .filter(|s| has_content(s));
+            if snap.is_none() { log(&format!("show desktop: no picture of a {} window", crate::apps::class_name(w))); }
+            Some(snap?)
         };
         Some((slot, w, place, icon, snap))
     }).collect();
