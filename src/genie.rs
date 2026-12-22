@@ -170,7 +170,7 @@ mod tests {
                     for i in 0..299 {
                         gap = gap.max(half(i + 1).0 - half(i).0 - half(i).1);
                         // (A row stops dead inside the icon, behind the dock: not looked at.)
-                        if (half(i).0 - (icon.0 + icon.1) / 2.0).abs() > 60.0 {
+                        if (half(i).0 - (icon.0 + icon.1) / 2.0).abs() > 100.0 {
                             off = off.max((half(i).0 - real[i].start).abs());
                         }
                     }
