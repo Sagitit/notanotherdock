@@ -712,6 +712,7 @@ SETTINGS
                        "glass"     Clear, with white logos on see-through tiles
                        "glass-color" Glass, with app colours and shiny edges
                        "clay"      cushion tiles in each app's colour, puffy logos
+                       "raised"    chunky tiles with a thick lower edge, raised logos
                        "mono"      every icon as a glyph on a dark or white tile, its detail kept
                                    as lighter and fainter ink
                        "material"  Material You: flat two-tone glyphs on tiles in tones of the
