@@ -639,6 +639,8 @@ thread_local! {
 
 /// How long the cover takes to fade off the other windows.
 const REVEAL_MS: u32 = 120;
+/// The taskbar's command for Win+D.
+const TOGGLE_DESKTOP: usize = 407;
 /// How long Windows gets to bring the windows back after Win+D.
 const DESKTOP_BACK_MS: u64 = 700;
 
@@ -669,23 +671,21 @@ fn still_coming(target: HWND) -> bool {
 fn toggle_desktop(target: HWND) {
     let raw = target.0 as isize;
     ASKED.with(|a| a.set(Some((raw, Instant::now()))));
-    // Explorer may take its time to answer: not on the docks' thread.
+    // What IShellDispatch4::ToggleDesktop sends. That goes to the first window of the taskbar's
+    // name, which is the dock's own while it has a tray (see `tray`).
+    let asked = crate::tray::windows_taskbar()
+        .is_some_and(|bar| unsafe { PostMessageW(bar, WM_COMMAND, WPARAM(TOGGLE_DESKTOP), LPARAM(0)) }.is_ok());
     std::thread::spawn(move || unsafe {
-        use windows::Win32::System::Com::*;
-        use windows::Win32::UI::Shell::{IShellDispatch4, Shell};
-        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-        let asked = CoCreateInstance::<_, IShellDispatch4>(&Shell, None, CLSCTX_INPROC_SERVER).and_then(|shell| shell.ToggleDesktop());
-        if com { CoUninitialize(); }
         let target = HWND(raw as *mut _);
         let t0 = Instant::now();
-        while asked.is_ok() && (t0.elapsed().as_millis() as u64) < DESKTOP_BACK_MS {
+        while asked && (t0.elapsed().as_millis() as u64) < DESKTOP_BACK_MS {
             if !IsIconic(target).as_bool() {
                 log(&format!("show desktop: window back after {:?}", t0.elapsed()));
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        log(&format!("show desktop: window not brought back ({asked:?}), restoring it alone"));
+        log(&format!("show desktop: window not brought back (asked: {asked}), restoring it alone"));
         let _ = ShowWindowAsync(target, SW_RESTORE);
         let _ = SetForegroundWindow(target);
     });
