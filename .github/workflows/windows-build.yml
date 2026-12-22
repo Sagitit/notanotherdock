@@ -1,43 +1,103 @@
 name: Windows build
+
 on:
   workflow_dispatch:
+    inputs:
+      desktop_tests:
+        type: boolean
+        description: Run offscreen tests on an interactive Windows runner
+        default: false
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'packaging/signing/update.pub'
+      - 'assets/**'
+      - 'docs/claude-usage-statusline.ps1'
+      - '.cargo/**'
+      - '.github/workflows/windows-build.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+
 permissions:
   contents: read
+
 env:
   RUST_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+  HARBOR_DIAGNOSTICS_ENDPOINT: https://harbor-dock-diagnostics.sagitit.workers.dev/v1/reports
+
 jobs:
-  search:
+  build:
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Index
-        shell: pwsh
+
+      - name: Install Rust GNU toolchain
         run: |
-          Get-Service WSearch -ErrorAction SilentlyContinue | Format-List Name,Status,StartType
-          Get-WindowsFeature Search-Service | Format-List Name,InstallState
-          Install-WindowsFeature Search-Service | Format-List
-          $d = "$env:USERPROFILE\Documents\nad"; mkdir $d | Out-Null
-          1..3000 | % { [IO.File]::WriteAllText("$d\Bulletin draft $_.txt", "x") }
-          1..5 | % { [IO.File]::WriteAllText("$d\Budget sample $_.txt", "x") }
-          Set-Service WSearch -StartupType Automatic; Start-Service WSearch
-          Get-Service WSearch | Format-List Name,Status
-      - name: Tests
+          "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'not-another-dock-target')" >> $env:GITHUB_ENV
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+
+      - name: Validate the update signing configuration
+        env:
+          SIGNER: ${{ vars.DOCK_UPDATE_SIGNER_SHA256 }}
+        run: |
+          if ($env:SIGNER) {
+            if ($env:SIGNER -cnotmatch '\A[0-9A-Fa-f]{64}\z') { throw 'Invalid signing certificate fingerprint' }
+            "DOCK_UPDATE_SIGNER_SHA256=$env:SIGNER" >> $env:GITHUB_ENV
+          } else {
+            Write-Host 'Updates require Minisign, digest and version. No additional Authenticode pin.'
+          }
+
+      - name: Run tests
+        run: cargo "+$env:RUST_TOOLCHAIN" test --locked
+
+      - name: Run Store tests
+        run: cargo "+$env:RUST_TOOLCHAIN" test --locked --features store
+
+      - name: Build and check installer
+        run: |
+          cargo "+$env:RUST_TOOLCHAIN" build --locked --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $manifest = cargo "+$env:RUST_TOOLCHAIN" metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $app = $manifest.packages | Where-Object name -eq 'not-another-dock'
+          $binary = Join-Path $env:CARGO_TARGET_DIR 'release\not-another-dock.exe'
+          $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
+          if ($version.ProductName -ne 'Not Another Dock' -or $version.ProductVersion -ne $app.version -or $version.FileVersion -ne $app.version) {
+            throw 'Installer version metadata does not match the Cargo package.'
+          }
+          $address = $env:HARBOR_DIAGNOSTICS_ENDPOINT
+          if ($address -notmatch '^https://[a-zA-Z0-9.-]+/v1/reports$' -or
+              ![Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($binary)).Contains($address)) {
+            throw 'The standalone installer is missing the automatic diagnostics address.'
+          }
+          Copy-Item -LiteralPath $binary -Destination 'NotAnotherDock.exe'
+
+      - name: Upload unsigned installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-not-another-dock
+          path: NotAnotherDock.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  desktop:
+    if: github.event_name == 'workflow_dispatch' && inputs.desktop_tests && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, interactive]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Exercise offscreen UI
         shell: pwsh
         run: |
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
-          cargo "+$env:RUST_TOOLCHAIN" test --locked --no-run
-          cargo "+$env:RUST_TOOLCHAIN" test --locked search:: -- --skip hidden
-          $c = New-Object -ComObject ADODB.Connection
-          $c.Open("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';")
-          foreach ($i in 1..30) {
-            $r = $c.Execute("SELECT System.ItemNameDisplay FROM SystemIndex WHERE CONTAINS(System.FileName, '`"budget*`"')")
-            $n = 0; while (-not $r.EOF) { $n++; $r.MoveNext() }
-            Write-Host "indexed budget files $n"; if ($n -ge 5) { break }; Start-Sleep 5
-          }
-          $env:DOCK_TEST_TYPO = 'budegt'
-          cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --nocapture --test-threads=1 index_finds_names index_accepts_exclusions
-          cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --nocapture --test-threads=1 search::panel::hidden
-          exit 0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --test-threads=1 hidden_install_ui hidden_setup offscreen_notification_bounce hidden_dock_search_layers hidden_music_hover hidden_dropdown folder_grid_hit_testing compact_edit_mode_keeps hdr_support_controls the_power_mode_tile search::panel::hidden review_pin_args_follow_edits
