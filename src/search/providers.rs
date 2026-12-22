@@ -133,6 +133,11 @@ pub(super) fn sync_roots(extra: &str) -> Vec<String> {
 }
 
 pub(super) fn files(sql: &str) -> Result<Vec<Item>> {
+    files_while(sql, || true)
+}
+
+/// Stops between rows once `keep_going` says no. The rows so far are returned.
+pub(super) fn files_while(sql: &str, mut keep_going: impl FnMut() -> bool) -> Result<Vec<Item>> {
     let rs: IDispatch = unsafe { CoCreateInstance(&CLSIDFromProgID(w!("ADODB.Recordset"))?, None, CLSCTX_INPROC_SERVER)? };
     let connection = "Provider=Search.CollatorDSO;Extended Properties=\"Application=Windows\";";
     call(&rs, w!("Open"), DISPATCH_METHOD, &mut [connection.into(), sql.into()])?;
@@ -141,7 +146,7 @@ pub(super) fn files(sql: &str) -> Result<Vec<Item>> {
     let (name, path, attributes) = (field(0)?, field(1)?, field(2)?);
     let read = |f: &IDispatch| call(f, w!("Value"), DISPATCH_PROPERTYGET, &mut []);
     let mut out = vec![];
-    while !bool::try_from(&call(&rs, w!("EOF"), DISPATCH_PROPERTYGET, &mut [])?)? {
+    while keep_going() && !bool::try_from(&call(&rs, w!("EOF"), DISPATCH_PROPERTYGET, &mut [])?)? {
         let target = read(&path)?.to_string();
         let title = read(&name)?.to_string();
         if std::path::Path::new(&target).is_absolute() && !title.is_empty() {

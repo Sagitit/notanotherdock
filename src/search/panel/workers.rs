@@ -184,11 +184,15 @@ impl SearchCatalog {
                             // Show what there is first. A newer query makes the wider look pointless.
                             if tx.send(Update::Files(q.clone(), hits.clone(), true)).is_err() { break; }
                             notify();
-                            waiting = requests.try_iter().last();
-                            if waiting.is_some() { continue; }
-                            let mut rows = providers::files(&sql)
+                            let mut current = || {
+                                if let Some(newer) = requests.try_iter().last() { waiting = Some(newer); }
+                                waiting.is_none()
+                            };
+                            if !current() { continue; }
+                            let mut rows = providers::files_while(&sql, &mut current)
                                 .inspect_err(|_| { crate::diagnostics::fault(crate::diagnostics::Fault::SearchIndex); })
                                 .unwrap_or_default();
+                            if !current() { continue; }
                             rows.retain(|row| !excluded.contains(&row.target));
                             let rows = providers::name_matches(&rows, terms, limit as usize);
                             if let Some(hits) = &mut hits { hits.extend(rows); }

@@ -349,6 +349,11 @@ fn index_finds_names_with_a_typo() {
             println!("{typed}: {} as typed in {first:?}, {} compared in {looked:?}, {} found", as_typed.len(), wide.len(), found.len());
             assert!(as_typed.is_empty() && !found.is_empty());
         }
+        // Typing on gives up the wider look instead of reading every row.
+        let mut rows = 0;
+        let query = similar_query(&typed, None, &none).unwrap();
+        let some = providers::files_while(&query, || { rows += 1; rows <= 2 }).unwrap();
+        assert!(rows <= 3 && some.len() <= 2);
     });
 }
 
