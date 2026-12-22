@@ -695,6 +695,19 @@ impl DockSearch {
             let _ = self.visuals.content.SetOffset(crate::gfx::v3(0., 0., 0.));
         }
     }
+    /// Shows the field on its own layer and cuts it out of the rows, so the rows can
+    /// move without it.
+    fn split_layers(&self) {
+        let panel = self.stage.panel();
+        let field = self.bar_h * self.s;
+        let _ = self.visuals.lower.SetSize(v2((panel.right - panel.left) as f32, field));
+        let _ = self.visuals.lower.SetIsVisible(true);
+        let _ = if self.cfg.search.floating {
+            self.visuals.cut.SetTopInset(field)
+        } else {
+            self.visuals.cut.SetBottomInset(field)
+        };
+    }
     fn join_layers(&self) {
         let _ = self.visuals.lower.SetIsVisible(false);
         let _ = self.visuals.outgoing.SetOpacity(0.);
@@ -919,13 +932,7 @@ impl DockSearch {
             self.resize();
             // As in Quick Settings, the results travel up with the top of the
             // glass, while the search field stays attached to the bottom.
-            let _ = self.visuals.lower.SetSize(v2((panel.right - panel.left) as f32, self.bar_h * self.s));
-            let _ = self.visuals.lower.SetIsVisible(true);
-            let _ = if self.cfg.search.floating {
-                self.visuals.cut.SetTopInset(self.bar_h * self.s)
-            } else {
-                self.visuals.cut.SetBottomInset(self.bar_h * self.s)
-            };
+            self.split_layers();
             let dur = crate::motion::ms(if empty { 225 } else { 185 }, crate::motion::Kind::Popup);
             unsafe {
                 let _ = KillTimer(self.hwnd, morph::TIMER_SETTLE);
@@ -939,8 +946,10 @@ impl DockSearch {
             }
         } else if empty {
             self.join_layers();
-        } else if cross {
-            self.resize();
+        } else {
+            // Search opens with the layers joined. New results can fill the same height.
+            self.split_layers();
+            if cross { self.resize(); }
         }
         self.direction = 0.;
         let _ = self.paint();
@@ -1474,6 +1483,8 @@ impl DockSearch {
         });
         let reach = OVERSCAN as f32 * ROW * self.s;
         let from = (shift + carried).clamp(-reach, reach);
+        // Nothing has changed the list yet if it scrolls right after opening.
+        self.split_layers();
         self.paint()?;
         let c = &self.gfx.compositor;
         let ease = c.CreateCubicBezierEasingFunction(v2(x1, y1), v2(x2, y2))?;
@@ -2111,6 +2122,47 @@ fn result_selection_stays_visible_and_actions_use_five_rows() {
     assert_eq!((list.first, list.selected), (0, 0));
     list.hits.clear();
     assert!(!list.step(true));
+}
+
+#[test]
+#[ignore = "Uses the Windows compositor without showing the panel"]
+fn hidden_scroll_keeps_the_field_still() {
+    super::providers::com(|| {
+        let engine = Engine::new().unwrap();
+        let mut p = create(&engine).unwrap();
+        p.open = true;
+        p.cfg.search.limit = 2;
+        let source = RECT { left: 480, top: 980, right: 930, bottom: 1050 };
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let items: Vec<_> = (0..6).map(|i| Item::new(&format!("Test {i}"), &format!("test{i}"), "App", "")).collect();
+        for floating in [false, true] {
+            for typed in [false, true] {
+                p.cfg.search.floating = floating;
+                p.input.edit = TextEdit::new("");
+                p.list.first = 0;
+                p.list.selected = 0;
+                p.catalog.items = items.clone();
+                // Opens with a full list. The results typed next fill the same height.
+                p.list.hits = if typed { items[..2].to_vec() } else { items.clone() };
+                position(&mut p, source, screen, screen, 1.);
+                let panel = p.stage.panel();
+                if typed { p.insert("test"); }
+                assert_eq!(p.stage.panel(), panel);
+                assert!(p.list.hits.len() > 2);
+                assert!(p.list.wheel(true, 1, None));
+                p.scroll_animation(0).unwrap();
+                let cut = &p.visuals.cut;
+                let (field, other) = if floating {
+                    (cut.TopInset().unwrap(), cut.BottomInset().unwrap())
+                } else {
+                    (cut.BottomInset().unwrap(), cut.TopInset().unwrap())
+                };
+                assert_eq!((field, other), (p.bar_h, 0.));
+                assert!(p.visuals.lower.IsVisible().unwrap());
+                assert_eq!(p.visuals.lower.Size().unwrap().Y, p.bar_h);
+            }
+        }
+    });
 }
 
 #[test]
