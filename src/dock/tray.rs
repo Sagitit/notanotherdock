@@ -127,8 +127,8 @@ impl Dock {
         let patch = c.CreateVisualSurface()?;
         patch.SetSourceVisual(&liquid.visual)?;
         for (prop, expr) in [
-            ("SourceOffset", format!("Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41 - {reach}, w.Offset.Y + p.Offset.Y - {reach})")),
-            ("SourceSize", format!("Vector2(p.Size.X + {}, p.Size.Y + {})", 2.0 * reach, 2.0 * reach)),
+            ("SourceOffset", format!("Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41 - {reach} * p.TransformMatrix._11, w.Offset.Y + p.Offset.Y + p.TransformMatrix._42 - {reach} * p.TransformMatrix._22)")),
+            ("SourceSize", format!("Vector2((p.Size.X + {}) * p.TransformMatrix._11, (p.Size.Y + {}) * p.TransformMatrix._22)", 2.0 * reach, 2.0 * reach)),
         ] {
             let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
             ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
@@ -217,12 +217,15 @@ impl Dock {
     }
 
     /// A piece of glass filled with the part of `source` (laid out like the dock window)
-    /// behind it, following the piece as it grows and slides.
+    /// behind it, following the piece as it grows, slides and is squashed (see `squash.rs`).
     fn copy_body(&self, plate: &ContainerVisual, mask: &CompositionBrush, source: &Visual) -> Result<()> {
         let c = &self.gfx.compositor;
         let patch = c.CreateVisualSurface()?;
         patch.SetSourceVisual(source)?;
-        for (prop, expr) in [("SourceOffset", "Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41, w.Offset.Y + p.Offset.Y)"), ("SourceSize", "p.Size")] {
+        for (prop, expr) in [
+            ("SourceOffset", "Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41, w.Offset.Y + p.Offset.Y + p.TransformMatrix._42)"),
+            ("SourceSize", "Vector2(p.Size.X * p.TransformMatrix._11, p.Size.Y * p.TransformMatrix._22)"),
+        ] {
             let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
             ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
             ex.SetReferenceParameter(&HSTRING::from("w"), &self.gfx.root)?;
