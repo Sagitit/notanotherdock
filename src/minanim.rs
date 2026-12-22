@@ -5,10 +5,10 @@
 //! moment it minimizes, and lets the compositor move them. Windows' own minimize animation is
 //! switched off for a moment around each minimize the dock sees coming (it would play on top,
 //! and can't be switched off per window); see `quiet_windows_animation`.
-//! Each strip's path is worked out up front from one progress value P (0 = window, 1 = inside the icon) and handed over as keyframes:
-//!   - first the window bends: rows near the icon narrow towards the icon's width,
-//!   - then it slides down into the icon, each row narrowing more the closer it gets.
+//! Each strip's path is worked out up front (see `genie`) and handed over as keyframes: the window
+//! stretches into a funnel down to the icon, and runs through it row by row.
 
+use crate::genie::{self, Genie};
 use crate::gfx::{Engine, Gfx, ms, v2, v3};
 use crate::snapshot;
 use std::cell::{Cell, RefCell};
@@ -31,10 +31,6 @@ const MAX_STRIPS: usize = 360;
 fn duration_ms() -> u32 {
     crate::motion::ms(if genie() { 480 } else { 300 }, crate::motion::Kind::Lamp)
 }
-/// Share of the effect spent bending before the slide starts.
-const BEND: f32 = 0.35;
-/// Share of the way down (window top to icon) before the sides start curving in.
-const NECK_FROM: f32 = 0.3;
 /// After a restore: how long the effect's last frame takes to fade into the real window.
 fn handoff_ms() -> u32 {
     crate::motion::ms(110, crate::motion::Kind::Lamp)
@@ -98,22 +94,15 @@ fn shadow_reach(win: RECT) -> i32 {
 type Shadow = (CompositionDrawingSurface, u32, u32, f32, f32);
 type ShadowMade = RefCell<Option<((i32, i32, bool, u32), Shadow)>>;
 
-/// Run the same funnel along rows for a bottom dock or columns for a side dock.
+/// Which way the strips lie: rows for a bottom dock, columns for a side dock's genie.
 struct Path {
     side: bool,
-    origin: f32,
-    span: f32,
     minimizing: bool,
+    /// The genie's movement; none: the plain shrink.
+    genie: Option<Genie>,
 }
 
 impl Path {
-    fn new(side: bool, minimizing: bool, window: (f32, f32), icon: (f32, f32)) -> Self {
-        let (a, b) = window;
-        let (c, d) = icon;
-        let (origin, span) = if c + d < a + b { (b, (d - b).min(-1.0)) } else { (a, (c - a).max(1.0)) };
-        Self { side, origin, span, minimizing }
-    }
-
     fn axes(&self, x: f32, y: f32) -> (f32, f32) {
         if self.side { (y, x) } else { (x, y) }
     }
@@ -126,37 +115,12 @@ fn erf(x: f32) -> f32 {
     let y = 1.0 - (((((1.061_405_4 * t - 1.453_152) * t) + 1.421_413_7) * t - 0.284_496_74) * t + 0.254_829_6) * t * (-x * x).exp();
     if x >= 0.0 { y } else { -y }
 }
-/// Keyframes per strip path (the compositor draws straight lines between them).
+/// Keyframes of the plain shrink (the compositor draws straight lines between them).
 const STEPS: usize = 20;
-
-/// Ease-in-out timing (cubic bezier 0.45, 0, 0.55, 1): how far along the effect is at time t.
-/// Where a restore is at time t: out of the icon at once (ease-out), with the last straightening
-/// of the bend squeezed into the tail, so it doesn't sit there visibly bent.
-fn restore_path(t: f32) -> f32 {
-    const C: f32 = 0.12;
-    let x = 1.0 - ease_out(t);
-    if x <= C { x * BEND / C } else { BEND + (x - C) * (1.0 - BEND) / (1.0 - C) }
-}
 
 /// The plain shrink's timing (cubic bezier 0.4, 0, 0.2, 1): quick to start, gentle to land.
 fn scale_ease(t: f32) -> f32 {
     let (x1, y1, x2, y2) = (0.4f32, 0.0f32, 0.2f32, 1.0f32);
-    let bez = |a: f32, b: f32, u: f32| 3.0 * a * u * (1.0 - u) * (1.0 - u) + 3.0 * b * u * u * (1.0 - u) + u * u * u;
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    for _ in 0..24 {
-        let mid = (lo + hi) / 2.0;
-        if bez(x1, x2, mid) < t { lo = mid } else { hi = mid }
-    }
-    bez(y1, y2, (lo + hi) / 2.0)
-}
-
-/// Ease-out timing for restoring: it leaves the icon at once and settles gently into place.
-fn ease_out(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
-}
-
-fn ease(t: f32) -> f32 {
-    let (x1, y1, x2, y2) = (0.45f32, 0.0f32, 0.55f32, 1.0f32);
     let bez = |a: f32, b: f32, u: f32| 3.0 * a * u * (1.0 - u) * (1.0 - u) + 3.0 * b * u * u * (1.0 - u) + u * u * u;
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
     for _ in 0..24 {
@@ -252,16 +216,6 @@ fn hidden_restore_upgrades_final_sprite() {
         assert_eq!(small.Size().unwrap().Width, 960.);
         assert!(!IsWindowVisible(lamp.hwnd).as_bool());
         let _ = DestroyWindow(lamp.hwnd);
-    }
-}
-
-#[test]
-fn side_funnel_runs_from_far_edge_to_near_side_of_icon() {
-    for (icon, origin, end) in [((10., 50.), 900., 50.), ((950., 990.), 100., 950.)] {
-        let path = Path::new(true, true, (100., 900.), icon);
-        assert_eq!(path.origin, origin);
-        assert_eq!(path.origin + path.span, end);
-        assert_eq!(path.axes(5., 6.), (6., 5.));
     }
 }
 
@@ -2488,15 +2442,7 @@ impl Lamp {
         let (pw, ph) = if path.side { (ph, pw) } else { (pw, ph) };
         let n = n.min(ph as usize);
         let (fcx, tcx) = (fx + fw / 2.0, tx + tw / 2.0);
-        // The progress at each key frame, worked out once for all the strips.
-        let progress: Vec<f32> = (0..=STEPS).map(|s| s as f32 / STEPS as f32).map(|t| match (genie(), path.minimizing) {
-            (true, true) => ease(t),
-            (true, false) => restore_path(t),
-            // Plain shrink: quick to start, gentle to land, both ways.
-            (false, true) => scale_ease(t),
-            (false, false) => 1.0 - scale_ease(t),
-        }).collect();
-        let genie = genie();
+        let steps = if path.genie.is_some() { genie::STEPS } else { STEPS };
         for i in 0..n {
             // This strip's rows of the picture: the shared picture, shifted up so they show.
             // Each strip keeps its rows' own size and is only scaled, which is cheap for the
@@ -2523,22 +2469,22 @@ impl Lamp {
             // a slightly shifted copy of it.
             let (ys, ye) = (fy + r0 as f32 * fh / ph as f32, ty + r0 as f32 * th / ph as f32);
             let (hs, he) = (rows * fh / ph as f32, rows * th / ph as f32);
-            // Where the strip is and how wide, at progress p (0 = window, 1 = inside the icon),
-            // and how many rows of the picture it shows: the overlap is more of the picture
-            // below its own rows (the next strip's first ones), not its rows stretched taller,
-            // which would leave the whole picture slightly soft.
-            let at = |p: f32| -> (windows::Foundation::Numerics::Vector3, windows::Foundation::Numerics::Vector3, windows::Foundation::Numerics::Vector2) {
-                // (Plain shrink: no bending, every strip moves as one picture into the icon.)
-                let (bend, slide) = if genie { ((p / BEND).clamp(0.0, 1.0), ((p - BEND) / (1.0 - BEND)).clamp(0.0, 1.0)) } else { (0.0, p) };
-                let y = ys + (ye - ys) * slide;
-                let h = hs + (he - hs) * slide;
-                // How close the strip is to the icon, shaped into a genie funnel: the top part
-                // stays square, then the sides curve in (S-shaped) to the icon's width.
-                let f = ((y + h / 2.0 - path.origin) / path.span).clamp(0.0, 1.0);
-                let g = ((f - NECK_FROM) / (1.0 - NECK_FROM)).clamp(0.0, 1.0);
-                let k = if genie { bend * g * g * g * (g * (g * 6.0 - 15.0) + 10.0) } else { p };
-                let w = fw + (tw - fw) * k;
-                let cx = fcx + (tcx - fcx) * k;
+            // Where the strip is and how wide, at time t, and how many rows of the picture it
+            // shows: the overlap is more of the picture below its own rows (the next strip's first
+            // ones), not its rows stretched taller, which would leave the whole picture slightly
+            // soft.
+            let at = |t: f32| -> (windows::Foundation::Numerics::Vector3, windows::Foundation::Numerics::Vector3, windows::Foundation::Numerics::Vector2) {
+                let (y, h, cx, w) = match &path.genie {
+                    Some(g) => {
+                        let p = g.place(ys, ys + hs, (fcx, fw), (tcx, tw), t);
+                        (p.start, p.length, p.middle, p.width)
+                    }
+                    None => {
+                        // Every strip moves as one picture: quick to start, gentle to land, both ways.
+                        let p = if path.minimizing { scale_ease(t) } else { 1.0 - scale_ease(t) };
+                        (ys + (ye - ys) * p, hs + (he - hs) * p, fcx + (tcx - fcx) * p, fw + (tw - fw) * p)
+                    }
+                };
                 let shown = rows + (overlap * rows / h.max(0.05)).min(rows);
                 let (x, y) = path.axes(cx - w / 2.0, y);
                 let (sx, sy) = path.axes(w / pw as f32, h / rows);
@@ -2548,14 +2494,14 @@ impl Lamp {
             let offset = c.CreateVector3KeyFrameAnimation()?;
             let size = c.CreateVector3KeyFrameAnimation()?;
             let extent = c.CreateVector2KeyFrameAnimation()?;
-            for s in 0..=STEPS {
-                let t = s as f32 / STEPS as f32;
-                let (o, z, e) = at(progress[s]);
+            for s in 0..=steps {
+                let t = s as f32 / steps as f32;
+                let (o, z, e) = at(t);
                 offset.InsertKeyFrameWithEasingFunction(t, o, linear)?;
                 size.InsertKeyFrameWithEasingFunction(t, z, linear)?;
                 extent.InsertKeyFrameWithEasingFunction(t, e, linear)?;
             }
-            let (o, z, e) = at(if path.minimizing { 0.0 } else { 1.0 });
+            let (o, z, e) = at(0.0);
             strip.SetOffset(o)?;
             strip.SetSize(e)?;
             strip.SetScale(z)?;
@@ -2621,10 +2567,12 @@ impl Lamp {
         let (wx, wy, ww, wh) = ((win.left - bx) as f32, (win.top - by) as f32, (win.right - win.left) as f32, (win.bottom - win.top) as f32);
         let (ix, iy, iw, ih) = ((icon.left - bx) as f32, (icon.top - by) as f32, (icon.right - icon.left) as f32, (icon.bottom - icon.top) as f32);
         let side = genie() && SIDE.load(Ordering::Relaxed);
-        let path = if side {
-            Path::new(true, minimizing, (wx, wx + ww), (ix, ix + iw))
-        } else {
-            Path::new(false, minimizing, (wy, wy + wh), (iy, iy + ih))
+        let along = |x: f32, y: f32| if side { x } else { y };
+        let (from, to) = (along(wx, wy), along(ix, iy));
+        let path = Path {
+            side,
+            minimizing,
+            genie: genie().then(|| Genie::new(minimizing, (from, from + along(ww, wh)), (to, to + along(iw, ih)))),
         };
 
         let kids = self.gfx.root.Children()?;
@@ -2689,7 +2637,12 @@ impl Lamp {
         self.backdrops_under();
         // Fade the last bit as it disappears into the icon (or appears out of it).
         let fade = c.CreateScalarKeyFrameAnimation()?;
-        if minimizing && SIDE.load(Ordering::Relaxed) {
+        if minimizing && genie() {
+            // The last rows are as narrow as the icon when they get there, and still moving.
+            fade.InsertKeyFrame(0.0, 1.0)?;
+            fade.InsertKeyFrame(0.92, 1.0)?;
+            fade.InsertKeyFrame(1.0, 0.0)?;
+        } else if minimizing && SIDE.load(Ordering::Relaxed) {
             // A side dock's glass covers the icon from the side: a picture still showing when it
             // reaches the glass leaves a sliver peeking out beside the dock. Be gone by then.
             fade.InsertKeyFrame(0.0, 1.0)?;

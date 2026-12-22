@@ -18,6 +18,7 @@ mod config;
 mod diagnostics;
 mod dock;
 mod desktop_icons;
+mod genie;
 mod gfx;
 mod health;
 mod install;
