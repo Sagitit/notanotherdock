@@ -6,13 +6,18 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
+mod build;
+mod crash;
 mod health;
+pub use crash::End;
 pub use health::{Fault, fault};
 use health::Memory;
 
 const MAX_EVENTS: usize = 128;
 const CHECKPOINT_EVENTS: usize = 16;
-const CHECKPOINT_BYTES: u64 = 8 * 1024;
+const CHECKPOINT_BYTES: u64 = 16 * 1024;
+/// How many of the latest events are kept for a run that ends badly, sent already or not.
+const TRAIL_EVENTS: usize = 24;
 const UPLOAD_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const ENDPOINT: Option<&str> = option_env!("HARBOR_DIAGNOSTICS_ENDPOINT");
 pub const WM_APP_DELIVERY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 83;
@@ -144,6 +149,10 @@ enum Detail {
     UiStall { ms: u64, recovered: bool },
     BinSlow,
     PanelBrightness { write: bool, ok: bool },
+    Window { restored: bool },
+    Build(build::Build),
+    Ended { end: End, run: [u8; 16], uptime: u64 },
+    Crash(crash::Crash),
 }
 
 impl std::fmt::Display for Detail {
@@ -193,6 +202,10 @@ impl std::fmt::Display for Detail {
             Self::PanelBrightness { write, ok } => write!(f, "panel-brightness {} {}",
                 if write { "write" } else { "read" }, if ok { "succeeded" } else { "unavailable" }),
             Self::Interrupted => f.write_str("previous-session interrupted"),
+            Self::Window { restored } => f.write_str(if restored { "window restored" } else { "window minimized" }),
+            Self::Build(build) => write!(f, "{build}"),
+            Self::Ended { end, run, uptime } => write!(f, "ended {} session={:032x} uptime-ms={uptime}", end.label(), u128::from_be_bytes(run)),
+            Self::Crash(crash) => write!(f, "{crash}"),
         }
     }
 }
@@ -217,7 +230,12 @@ struct Line { text: String, breadcrumb: Option<Breadcrumb> }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Checkpoint { #[serde(default)] run: Option<[u8;16]>, clean: bool, repair: bool, events: Vec<Breadcrumb> }
+struct Checkpoint {
+    #[serde(default)] run: Option<[u8;16]>, clean: bool, repair: bool, events: Vec<Breadcrumb>,
+    /// The latest events, sent already or not. Only for a run that ended badly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] trail: Vec<Breadcrumb>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] build: Option<Breadcrumb>,
+}
 
 fn elapsed_ms(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
@@ -286,6 +304,9 @@ struct Recording {
     windows_build: Option<u32>,
     events: VecDeque<Line>,
     in_flight: VecDeque<Line>,
+    trail: VecDeque<Breadcrumb>,
+    switches: Option<(u16, u16)>,
+    build: Option<Breadcrumb>,
     last_report: Option<String>,
     checkpoint_dirty: bool,
     repair: bool,
@@ -407,7 +428,43 @@ impl Recording {
 
     fn record_breadcrumb(&mut self, event: BreadcrumbEvent) {
         let ms = self.started.map_or(0, |start| elapsed_ms(start.elapsed()));
+        self.note(event);
         self.push_breadcrumb(Breadcrumb { ms, event }, false);
+        self.mirror();
+    }
+
+    /// Keeps an event in the last moments only: it is sent if this run ends badly.
+    fn note(&mut self, event: BreadcrumbEvent) {
+        if !self.active || self.next_upload.is_none() { return; }
+        let ms = self.started.map_or(0, |start| elapsed_ms(start.elapsed()));
+        if self.trail.len() == TRAIL_EVENTS { self.trail.pop_front(); }
+        self.trail.push_back(Breadcrumb { ms, event });
+    }
+
+    /// Saves the last moments where a crash can't take them.
+    fn mirror(&self) {
+        if self.next_upload.is_none() { return; }
+        let last = Checkpoint { trail: self.trail.iter().copied().collect(), build: self.build, ..self.checkpoint(false) };
+        if let Ok(text) = serde_json::to_string(&last) { crash::save(&text); }
+    }
+
+    /// A window went down or came back. Several at once (Win+D) count as one.
+    fn window(&mut self, restored: bool) {
+        let now = self.started.map_or(0, |start| elapsed_ms(start.elapsed()));
+        if self.trail.back().is_some_and(|last| now.saturating_sub(last.ms) < 1000
+            && matches!(last.event, BreadcrumbEvent::Detail(Detail::Window { restored: r }) if r == restored)) { return; }
+        self.note(BreadcrumbEvent::Detail(Detail::Window { restored }));
+        self.mirror();
+    }
+
+    /// Records the build and its switches, at first and whenever a switch changes.
+    fn describe(&mut self, id: u64) {
+        let Some(switches) = self.switches else { return };
+        let build = Detail::Build(build::Build::current(id, switches));
+        if !self.active || self.build.is_some_and(|b| b.event.to_string() == BreadcrumbEvent::Detail(build).to_string()) { return; }
+        let ms = self.started.map_or(0, |start| elapsed_ms(start.elapsed()));
+        self.build = Some(Breadcrumb { ms, event: BreadcrumbEvent::Detail(build) });
+        self.detail(build);
     }
 
     fn push_breadcrumb(&mut self, breadcrumb: Breadcrumb, previous: bool) {
@@ -417,7 +474,7 @@ impl Recording {
             | BreadcrumbEvent::Detail(Detail::Fault(_) | Detail::Panic | Detail::PanicSite { .. }
                 | Detail::UiStall { recovered: false, .. } | Detail::GraphicsError(_)
                 | Detail::Startup { ready: false, .. } | Detail::Interrupted | Detail::InterruptedRun(_)
-                | Detail::BinSlow | Detail::Step(_) | Detail::GraphicsRecovery(Recovery::Failed)
+                | Detail::BinSlow | Detail::Step(_) | Detail::Crash(_) | Detail::GraphicsRecovery(Recovery::Failed)
                 | Detail::PanelBrightness { write: true, ok: false }))
         {
             self.urgent_at.get_or_insert_with(|| Instant::now() + Duration::from_secs(10));
@@ -441,7 +498,7 @@ impl Recording {
         let mut events: Vec<_> = self.in_flight.iter().chain(&self.events).rev()
             .filter_map(|line| line.breadcrumb).take(CHECKPOINT_EVENTS).collect();
         events.reverse();
-        Checkpoint { run: self.run, clean, repair: self.repair, events }
+        Checkpoint { run: self.run, clean, repair: self.repair, events, trail: Vec::new(), build: None }
     }
 
     fn restore(&mut self, checkpoint: Checkpoint) {
@@ -452,6 +509,24 @@ impl Recording {
             self.detail(checkpoint.run.map_or(Detail::Interrupted, Detail::InterruptedRun));
         }
         self.repair = checkpoint.repair;
+    }
+
+    /// Adds how the last run ended and, if that was unexpected, what led up to it.
+    fn restore_end(&mut self, previous: &crash::Previous, end: End, crash: Option<crash::Crash>, last: &Checkpoint) {
+        if end.unexpected() {
+            // Those not sent yet are here already.
+            let known: std::collections::HashSet<String> = self.events.iter().map(|line| line.text.clone()).collect();
+            for entry in last.build.iter().chain(last.trail.iter().rev().take(TRAIL_EVENTS).rev()) {
+                if !known.contains(&format!("+{} ms  Previous {}", entry.ms, entry.event)) {
+                    self.push_breadcrumb(*entry, true);
+                }
+            }
+        }
+        let mut add = |detail| self.push_breadcrumb(Breadcrumb { ms: previous.uptime, event: BreadcrumbEvent::Detail(detail) }, true);
+        if let Some(crash) = crash { add(Detail::Crash(crash)); }
+        add(Detail::Ended { end, run: previous.id, uptime: previous.uptime });
+        if end.unexpected() { self.detail(Detail::InterruptedRun(previous.id)); }
+        self.mirror();
     }
 
     fn begin_brightness(&mut self, scope: BrightnessScope, displays: usize) -> Option<Probe> {
@@ -544,6 +619,7 @@ fn persist(log: &mut Recording, clean: bool) {
         && crate::config::write_atomic(&checkpoint_path(), &text, false).is_ok()
     {
         log.checkpoint_dirty = false;
+        log.mirror();
     }
 }
 
@@ -564,8 +640,13 @@ fn save_consent(path: &std::path::Path, enabled: bool) -> std::io::Result<()> {
 pub fn resume() {
     if delivery_available() && consent_path().is_file() && let Ok(mut log) = RECORDING.lock() {
         log.start(windows_build(), Some(Instant::now()));
-        if let Some(previous) = read_checkpoint(&checkpoint_path()) {
-            log.restore(previous);
+        let saved = read_checkpoint(&checkpoint_path());
+        // An older version may have run since: then its notes are the latest, not these.
+        let previous = crash::open(log.run).filter(|p| saved.as_ref().is_none_or(|s| s.run == Some(p.id)));
+        if let Some(previous) = previous {
+            restore_run(&mut log, previous, saved);
+        } else if let Some(saved) = saved {
+            log.restore(saved);
         }
         // Capture short-lived sessions before the normal five-minute cadence.
         log.next_upload = Some(Instant::now() + Duration::from_secs(30));
@@ -573,7 +654,38 @@ pub fn resume() {
         persist(&mut log, false);
     } else if delivery_available() {
         let _ = save_consent(&checkpoint_path(), false);
+        crash::forget();
     }
+}
+
+/// Brings back what the last run left: its unsent events, how it ended and, if that was
+/// unexpected, its last moments.
+fn restore_run(log: &mut Recording, previous: crash::Previous, saved: Option<Checkpoint>) {
+    let mut last = previous.text.as_deref().and_then(|text| serde_json::from_str::<Checkpoint>(text).ok())
+        .or(saved).unwrap_or(Checkpoint { run: None, clean: true, repair: false, events: vec![], trail: vec![], build: None });
+    // `restore_end` says how it ended.
+    last.clean = true;
+    let (trail, build) = (std::mem::take(&mut last.trail), last.build.take());
+    log.restore(last);
+    let last = Checkpoint { run: None, clean: true, repair: false, events: vec![], trail, build };
+    let booted = crash::booted();
+    if let Some(end) = previous.end(false, booted).filter(|end| *end != End::Freeze) {
+        log.restore_end(&previous, end, previous.crash, &last);
+        return;
+    }
+    // Only Windows' log can still tell a crash. It may be writing it at this moment.
+    let session = log.session;
+    let _ = std::thread::Builder::new().name("Last run".into()).spawn(move || {
+        let logged = [0, 5, 10].into_iter().find_map(|wait| {
+            std::thread::sleep(Duration::from_secs(wait));
+            crash::windows_log(&previous)
+        });
+        let end = previous.end(logged.is_some(), booted).unwrap_or(End::Unknown);
+        if let Ok(mut log) = RECORDING.lock() && log.active && log.session == session {
+            log.restore_end(&previous, end, logged, &last);
+            persist(&mut log, false);
+        }
+    });
 }
 
 pub fn toggle() -> std::io::Result<()> {
@@ -585,11 +697,16 @@ pub fn toggle() -> std::io::Result<()> {
         }
         save_consent(&consent_path(), enabled)?;
         if enabled {
+            let switches = log.switches;
             log.start(windows_build(), Some(Instant::now()));
+            log.switches = switches;
+            crash::forget();
+            let _ = crash::open(log.run);
             log.checkpoint_dirty = true;
             persist(&mut log, false);
         } else {
             log.discard();
+            crash::forget();
             save_consent(&checkpoint_path(), false)?;
         }
     } else if log.active {
@@ -604,7 +721,8 @@ pub fn toggle() -> std::io::Result<()> {
 // their known subset on a schema rejection, never on transport failure.
 fn legacy_omits(line: &str) -> bool {
     line.starts_with("Session ") || line.split_once("Detail ").is_some_and(|(_,event)| {
-        ["runtime panic ", "memory ", "user-report ", "fault ", "previous-session interrupted session="]
+        ["runtime panic ", "memory ", "user-report ", "fault ", "previous-session interrupted session=",
+            "build ", "ended ", "crash ", "window "]
             .iter().any(|prefix| event.starts_with(prefix)) ||
         matches!(event, "runtime panic" | "recycle-bin slow")
             || event.starts_with("ui ") || event.starts_with("panel-brightness ")
@@ -673,9 +791,10 @@ pub fn tick(controller: windows::Win32::Foundation::HWND) {
     }
 }
 
-pub fn shutdown() {
+pub fn shutdown(end: End) {
     if let Ok(mut log) = RECORDING.lock() {
         persist(&mut log, true);
+        crash::ending(end);
         // The delivery thread can still finish, but must not rewrite a clean checkpoint.
         log.discard();
     }
@@ -701,13 +820,31 @@ pub fn panel_brightness(write: bool, ok: bool) {
     if let Ok(mut log) = RECORDING.try_lock() { log.detail(Detail::PanelBrightness { write, ok }); }
 }
 
-pub fn install_panic_hook() {
+/// A window was minimized, or came back.
+pub fn window(restored: bool) {
+    if let Ok(mut log) = RECORDING.try_lock() { log.window(restored); }
+}
+
+/// Which effects and widgets are on: for the report's line about the build.
+pub fn configured(cfg: &crate::config::Config) {
+    let switches = build::switches(cfg);
+    if let Ok(mut log) = RECORDING.lock() { log.switches = Some(switches); }
+}
+
+/// Notes crashes and panics for the next start.
+pub fn install_crash_notes() {
+    crash::watch();
+    install_panic_hook();
+}
+
+fn install_panic_hook() {
     let ui = std::thread::current().id();
     let original = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         checkpoint_event(info.location().map_or(Detail::Panic, |at| Detail::PanicSite {
             site: health::site(at.file()), line: at.line(), column: at.column(), ui: std::thread::current().id() == ui,
         }));
+        crash::panicked();
         original(info);
     }));
 }
@@ -719,11 +856,21 @@ pub fn monitor(controller: windows::Win32::Foundation::HWND) {
         let hwnd = HWND(raw as _);
         let mut stall = None;
         let mut bin_reported = false;
+        if active() {
+            let id = build::program_id();
+            if let Ok(mut log) = RECORDING.lock() { log.describe(id); }
+        }
         loop {
             std::thread::sleep(Duration::from_secs(5));
             if !unsafe { IsWindow(hwnd) }.as_bool() { break; }
             if !active() { stall = None; bin_reported = false; continue; }
-            if let Ok(mut log) = RECORDING.try_lock() { log.sample_memory(Instant::now()); }
+            let id = build::program_id();
+            if let Ok(mut log) = RECORDING.try_lock() && log.active {
+                crash::alive();
+                crash::stalled(stall.is_some());
+                log.describe(id);
+                log.sample_memory(Instant::now());
+            }
             let slow = crate::filedrop::bin_slow();
             if slow && !bin_reported { checkpoint_event(Detail::BinSlow); }
             bin_reported = slow;
@@ -737,6 +884,7 @@ pub fn monitor(controller: windows::Win32::Foundation::HWND) {
                 }
             } else if start.elapsed() >= Duration::from_secs(4) && stall.is_none() {
                 stall = Some(start);
+                if let Ok(_log) = RECORDING.try_lock() { crash::stalled(true); }
                 checkpoint_event(Detail::UiStall { ms: elapsed_ms(start.elapsed()), recovered: false });
             }
             if stall.is_some() {

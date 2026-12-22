@@ -87,6 +87,8 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// "Restart Not Another Dock" was picked: on the way out, start a fresh copy.
 pub static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Asked to make way for another copy (an update or an installer), or to be uninstalled.
+static REPLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A smart-hide check is already scheduled (so window moves don't keep postponing it).
 static SMART_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Broadcast when Explorer (and so the taskbar) restarts.
@@ -623,6 +625,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         return LRESULT(0);
                     }
                     let (cfg, text) = config::Config::load();
+                    diagnostics::configured(&cfg);
                     if settings::set_panel_mode(cfg.glass_mode()) { request_theme_refresh(); }
                     snapshot::configure(&cfg);
                     media::keep_paused(cfg.widgets.now_playing_paused);
@@ -795,7 +798,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_ENDSESSION if wp.0 != 0 => {
-            diagnostics::shutdown();
+            diagnostics::shutdown(diagnostics::End::Shutdown);
             // Signing out or shutting down (the power button can do it): Windows ends the dock
             // without its usual way out, so give the taskbar back now.
             taskbar::apply(false);
@@ -878,6 +881,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         install::WM_APP_QUIT => unsafe {
             // A newer copy is being installed, or Not Another Dock uninstalled: end the usual way
             // (the taskbar comes back).
+            REPLACED.store(true, Ordering::Relaxed);
             PostQuitMessage(0);
             LRESULT(0)
         },
@@ -1187,10 +1191,12 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
                 request_window_snapshot(hwnd);
             }
             snapshot::minimized(hwnd);
+            diagnostics::window(false);
         }
         if event == EVENT_SYSTEM_MINIMIZEEND {
             snapshot::restored(hwnd);
             minanim::window_back(hwnd);
+            diagnostics::window(true);
             LAST_BACK.with(|b| b.set(Some(std::time::Instant::now())));
             SetTimer(controller(), TIMER_SNAP, BACK_SNAP_MS, None);
         }
@@ -1275,7 +1281,7 @@ fn main() {
             return;
         }
         let started = std::time::Instant::now();
-        diagnostics::install_panic_hook();
+        diagnostics::install_crash_notes();
         diagnostics::resume();
         // Started at sign-in: loaded now, shown as soon as Explorer's taskbar is there.
         startup::wait_for_shell();
@@ -1333,8 +1339,9 @@ fn main() {
             fatal(&format!("Could not start Not Another Dock.\n\n{e}"))
         });
         CONTROLLER_HWND.store(ctl.0 as isize, Ordering::Relaxed);
-        diagnostics::monitor(ctl);
         let cfg = config::Config::load().0;
+        diagnostics::configured(&cfg);
+        diagnostics::monitor(ctl);
         settings::set_panel_mode(cfg.glass_mode());
         media::keep_paused(cfg.widgets.now_playing_paused);
         media::start(ctl);
@@ -1426,7 +1433,7 @@ fn main() {
         // Always give the taskbar back on the way out.
         taskbar::apply(false);
         minanim::release_windows_animation();
-        diagnostics::shutdown();
+        diagnostics::shutdown(if REPLACED.load(Ordering::Relaxed) { diagnostics::End::Replaced } else { diagnostics::End::Quit });
         if RESTART.load(Ordering::Relaxed) {
             // Let go of the one-copy lock first, so the new copy doesn't think we're still running.
             if let Ok(m) = &_mutex {

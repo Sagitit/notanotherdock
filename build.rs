@@ -10,7 +10,27 @@ const RT_GROUP_ICON: u32 = 14;
 const RT_VERSION: u32 = 16;
 const LANG_EN_US: u32 = 0x0409;
 
+/// The commit being built, and whether the code differs from it: diagnostics name them, so a
+/// report from a test build can be matched to its code.
+fn note_commit() {
+    let git = |args: &[&str]| std::process::Command::new("git").args(args).output().ok()
+        .filter(|out| out.status.success()).and_then(|out| String::from_utf8(out.stdout).ok());
+    let commit = git(&["rev-parse", "HEAD"]).map(|c| c.trim().to_string())
+        .filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or_else(|| "0".repeat(40));
+    let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_none_or(|changes| !changes.trim().is_empty());
+    println!("cargo:rustc-env=DOCK_BUILD_COMMIT={commit}");
+    println!("cargo:rustc-env=DOCK_BUILD_DIRTY={}", u8::from(dirty));
+    for file in ["HEAD", "logs/HEAD", "index"] {
+        if let Some(path) = git(&["rev-parse", "--git-path", file]) && std::path::Path::new(path.trim()).exists() {
+            println!("cargo:rerun-if-changed={}", path.trim());
+        }
+    }
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+}
+
 fn main() {
+    note_commit();
     println!("cargo:rerun-if-env-changed=DOCK_UPDATE_SIGNER_SHA256");
     if let Some(raw) = std::env::var_os("DOCK_UPDATE_SIGNER_SHA256") {
         let pin = raw.to_str().expect("Signer fingerprint must be ASCII");
