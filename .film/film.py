@@ -9,6 +9,17 @@ u.GetForegroundWindow.restype = C.c_void_p; time.sleep(1)
 b = subprocess.Popen(['notepad.exe']); time.sleep(3); u.MoveWindow(C.c_void_p(u.GetForegroundWindow()), 40, 20, 300, 200, 1)
 W, H = u.GetSystemMetrics(0), u.GetSystemMetrics(1); print("screen", W, H)
 dock = subprocess.Popen([exe], env=dict(os.environ, TEMP=out, TMP=out)); time.sleep(9)
+def state(tag):
+    v = []; EP = C.WINFUNCTYPE(C.c_bool, C.c_void_p, C.c_void_p)
+    u.EnumWindows(EP(lambda h, _: v.append(h) or True), None)
+    for h in v:
+        pid = C.c_ulong(); u.GetWindowThreadProcessId(C.c_void_p(h), C.byref(pid))
+        if pid.value != dock.pid: continue
+        c, t = C.create_unicode_buffer(100), C.create_unicode_buffer(100); u.GetClassNameW(C.c_void_p(h), c, 100); u.GetWindowTextW(C.c_void_p(h), t, 100)
+        r = (C.c_long * 4)(); u.GetWindowRect(C.c_void_p(h), r); print("WIN", tag, c.value, repr(t.value), u.IsWindowVisible(C.c_void_p(h)), list(r), flush=True)
+    import glob
+    for f in glob.glob(os.environ["APPDATA"] + "/HarborDock/*.log") + glob.glob(out + "/**/*.log", recursive=True) + glob.glob(os.environ["LOCALAPPDATA"] + "/HarborDock/*.log"): print("LOG", f, open(f, errors="replace").read()[-1500:])
+    print("FILES", os.listdir(os.environ["APPDATA"] + "/HarborDock"))
 def key(k, *mods):
     for m in mods: u.keybd_event(m, 0, 0, 0)
     u.keybd_event(k, 0, 0, 0); u.keybd_event(k, 0, 2, 0)
@@ -20,7 +31,7 @@ def dump(name, img):
     for i in range(0, len(d), 4000): print(f"B64 {name} {d[i:i+4000]}")
     sys.stdout.flush()
 def film(name, steps, tail=1.6):
-    bg = grab(); key(0x5B); time.sleep(1.2)
+    bg = grab(); u.keybd_event(0x5B, 0, 0, 0); time.sleep(.08); u.keybd_event(0x5B, 0, 2, 0); time.sleep(1.2)
     fr, log, stop = [], [], []
     def run():
         t0 = time.time()
@@ -46,6 +57,7 @@ def film(name, steps, tail=1.6):
     for i, (t, n, f) in enumerate(pick): sheet.paste(f.crop((W // 2 - cw // 2, top, W // 2 + cw // 2, H)).resize((cw // 2, 210)), (i % 5 * (cw // 2), i // 5 * 210))
     dump(name, sheet)
 g = .22
+state("start"); u.keybd_event(0x5B, 0, 0, 0); time.sleep(.08); u.keybd_event(0x5B, 0, 2, 0); time.sleep(1.2); state("open"); dump("open", grab()); key(0x1B); time.sleep(1)
 film("warm", [(c, g) for c in "tak man"])
 film("tak", [(c, g) for c in "tak manh<<<<ma"])
 film("none", [(c, g) for c in "taskqqq<<<<"])

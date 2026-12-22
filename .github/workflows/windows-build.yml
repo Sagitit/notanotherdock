@@ -3,21 +3,6 @@ on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  tests:
-    runs-on: windows-2025
-    timeout-minutes: 20
-    env: { TC: 1.100.1-x86_64-pc-windows-gnu }
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false }
-      - run: |
-          rustup toolchain install $env:TC --profile minimal
-          cargo "+$env:TC" test --locked --no-run
-          cargo "+$env:TC" test --locked search::
-          Install-WindowsFeature Search-Service | Out-Null
-          Set-Service WSearch -StartupType Automatic; Start-Service WSearch; Start-Sleep 15
-          cargo "+$env:TC" test --locked -- --ignored --nocapture --test-threads=1 search::panel::hidden
-          exit 0
   film:
     strategy: { fail-fast: false, matrix: { include: [ { n: old, ref: 5c6846cc8d98b96e12d67bfb8dc8dcf83dc58dd3 }, { n: new, ref: 1162ec462c50f1c6326023ad6387ea217676f7c6 } ] } }
     runs-on: windows-2025
@@ -35,7 +20,11 @@ jobs:
           1..60 | % { [IO.File]::WriteAllText("$d\generated $_.txt", "tak manager tak manh zin zinc big choir filler $_") }
           1..4 | % { [IO.File]::WriteAllText("$d\Checker big choice $_.txt", "x") }
           Set-Service WSearch -StartupType Automatic; Start-Service WSearch
+      - uses: actions/cache@v4
+        id: exe
+        with: { path: 'D:\run', key: 'film-${{ matrix.ref }}' }
       - name: Build
+        if: steps.exe.outputs.cache-hit != 'true'
         working-directory: app
         run: |
           rustup toolchain install $env:TC --profile minimal
