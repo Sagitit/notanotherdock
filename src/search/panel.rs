@@ -1809,6 +1809,8 @@ fn hidden_panel() {
         let mut p = create(&engine).unwrap();
         p.open = true;
         p.cfg.search.limit = 2;
+        // `position` sets this from the limit when search opens.
+        p.list.visible = 2;
         p.catalog.items = providers::settings();
         let bar = RECT {
             left: 200,
