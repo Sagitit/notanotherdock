@@ -735,13 +735,14 @@ const REVEAL_MS: u32 = 120;
 /// The same for a window that comes back alone.
 const OWN_REVEAL_MS: u32 = 80;
 
-/// Fades `visual` out in `over` milliseconds (0: at once).
-fn fade_away(c: &Compositor, visual: &ContainerVisual, over: u32) {
+/// Fades `visual` out in `over` milliseconds (0: at once), with this much of it left halfway.
+fn fade_away(c: &Compositor, visual: &ContainerVisual, over: u32, halfway: f32) {
     let _ = visual.StopAnimation(&HSTRING::from("Opacity"));
     let fading = over > 0 && (|| -> Result<()> {
         let fade = c.CreateScalarKeyFrameAnimation()?;
         let linear = c.CreateLinearEasingFunction()?;
         fade.InsertKeyFrame(0.0, 1.0)?;
+        fade.InsertKeyFrameWithEasingFunction(0.5, halfway, &linear)?;
         fade.InsertKeyFrameWithEasingFunction(1.0, 0.0, &linear)?;
         fade.SetDuration(ms(over))?;
         visual.StartAnimation(&HSTRING::from("Opacity"), &fade)
@@ -1955,13 +1956,14 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                 let hold = if reveal > 0 && !behind && !own { reveal + 30 } else { reveal };
                 lamp.show_sharp();
                 if let Some(s) = lamp.shade.borrow().as_ref() {
-                    fade_away(&lamp.gfx.compositor, s, reveal);
+                    // (Two halves of a shadow are lighter than a whole one: a bit more than half.)
+                    fade_away(&lamp.gfx.compositor, s, reveal, 0.64);
                 }
                 // The effect's shadow and the cover go in the same graphics update (the windows
                 // share one compositor), so the window's own shadow comes as the effect's leaves:
                 // without the one or the other, the edges would light up for a moment.
                 if let Some((_, g)) = &lamp.backdrop {
-                    fade_away(&g.compositor, &g.root, reveal);
+                    fade_away(&g.compositor, &g.root, reveal, 0.5);
                 }
                 if let Ok(fade) = lamp.gfx.compositor.CreateScalarKeyFrameAnimation() {
                     let out = if lamp.upscaled() { handoff_ms().min(40) } else { handoff_ms() };

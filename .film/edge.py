@@ -3,6 +3,9 @@ import base64, ctypes as C, ctypes.wintypes as W, glob, io, json, os, subprocess
 import mss
 from PIL import Image
 u = C.WinDLL("user32"); H = C.c_void_p; u.SetProcessDpiAwarenessContext(H(-4)); u.FindWindowW.restype = H; u.GetForegroundWindow.restype = H
+class DM(C.Structure):
+    _fields_ = [("name", C.c_wchar * 32), ("v", C.c_ushort * 4), ("fields", C.c_uint), ("u", C.c_int * 4), ("c", C.c_short * 5), ("form", C.c_wchar * 32), ("lp", C.c_ushort), ("bpp", C.c_uint), ("w", C.c_uint), ("h", C.c_uint), ("rest", C.c_uint * 10)]
+dm = DM(); dm.v[2] = C.sizeof(DM); u.EnumDisplaySettingsW(None, -1, C.byref(dm)); dm.w, dm.h, dm.fields = 1920, 1080, 0x180000; print("resolution", u.ChangeDisplaySettingsW(C.byref(dm), 1)); time.sleep(2)
 u.SystemParametersInfoW(0x103F, 0, H(1), 3); u.SystemParametersInfoW(0x1025, 0, H(1), 3)
 wall = Image.new("RGB", (1920, 1080), "#c8d2f0"); wall.save(r"D:\wall.bmp"); u.SystemParametersInfoW(20, 0, r"D:\wall.bmp", 3)
 EP = C.WINFUNCTYPE(C.c_bool, H, H)
@@ -59,9 +62,11 @@ for a in sys.argv[1:]:
         h = wins[kind]; u.SetForegroundWindow(H(h)); time.sleep(3); r = rect(h); spot = None
         for x in range(860, 1060, 12):
             click(x, 985); time.sleep(1.2)
+            f = u.GetForegroundWindow(); b = C.create_unicode_buffer(99); u.GetClassNameW(H(f), b, 99); print("probe", x, b.value)
             if u.IsIconic(H(h)): spot = x; break
         print("EDGE", name, kind, "icon at", spot)
         if spot is None: continue
+        im = sc.grab({"left": 600, "top": 880, "width": 720, "height": 200}); b = io.BytesIO(); Image.frombytes("RGB", im.size, im.rgb).save(b, "JPEG"); print("PIC", name, kind, base64.b64encode(b.getvalue()).decode())
         for i in range(3):
             follow(f"{name} {kind} back{i}", h, r, lambda: click(spot, 985)); time.sleep(2.5)
             follow(f"{name} {kind} away{i}", h, r, lambda: click(spot, 985)); time.sleep(1.5)
