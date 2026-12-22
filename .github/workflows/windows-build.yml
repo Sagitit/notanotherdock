@@ -32,4 +32,4 @@ jobs:
       - name: Measure
         run: |
           python -m pip -q install pillow mss
-          python .film\delay.py genie=D:\run\genie.exe fix=D:\run\fix.exe fixheap=D:\run\fixheap.exe
+          python .film\delay.py genie=D:\run\genie.exe fix=D:\run\fix.exe

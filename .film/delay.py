@@ -97,11 +97,12 @@ for a in sys.argv[1:]:
     open(cfgd + r"\run-without-installing.txt", "w").write(exe); open(cfgd + r"\setup-done", "w").write("1")
     out = rf"D:\out\{name}"; os.makedirs(out)
     p = subprocess.Popen([exe], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LAMP_LOG="1")); time.sleep(12)
-    for kind in ("plain", "web", "big"):
+    for kind in ("web", "big"):
         for k, h in wins.items(): u.ShowWindow(H(h), 9 if k == kind or (kind == 'big' and k == 'web') else 0)
         u.SetWindowPos(H(wins['web']), 0, *((200, 20, 1500, 790) if kind == 'big' else (440, 120, 900, 590)), 4)
         h = wins[kind]; u.SetForegroundWindow(H(h)); time.sleep(4); r = rect(h); spot = None; marks = []
-        for x in range(872, 960, 12):
+        for x in range(860, 1000, 12):
+            u.SetForegroundWindow(H(h)); time.sleep(.6)
             click(x, 985); time.sleep(1.5)
             if iconic(h): spot = x; break
         print("DELAY", name, kind, "icon at", spot, (r.left, r.top, r.right, r.bottom), flush=True)
