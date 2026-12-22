@@ -1051,13 +1051,20 @@ fn bring_back_desktop(engine: &Rc<Engine>) {
     let mut plain = tops.len();
     // From the back to the front, so that each effect goes over the ones behind it.
     for (slot, &w) in tops.iter().enumerate().rev() {
-        let mut shared = behind.iter_mut().find(|(d, _)| *d == display(w)).map(|(_, b)| b);
-        let share = match shared.as_mut() {
-            None => Share::Own,
-            Some(b) => b.take().map_or(Share::Under, |(snap, area)| Share::Display(snap, area)),
-        };
-        let spot = crate::dock::restore_spot(w);
-        if spot.is_some_and(|(icon, dock)| in_slot(slot, || restore_as(engine, w, icon, dock, share))) {
+        // Looked up before the display's picture is taken: a window whose icon is gone needs none.
+        let done = crate::dock::restore_spot(w).is_some_and(|(icon, dock)| {
+            let share = match behind.iter_mut().find(|(d, _)| *d == display(w)).map(|(_, b)| b.take()) {
+                None => Share::Own,
+                Some(None) => Share::Under,
+                Some(Some((snap, area))) => Share::Display(snap, area),
+            };
+            let first = matches!(share, Share::Display(..));
+            let done = in_slot(slot, || restore_as(engine, w, icon, dock, share));
+            // The picture went with it: the windows in front take their own.
+            if first && !done { behind.retain(|(d, _)| *d != display(w)); }
+            done
+        });
+        if done {
             plain -= 1;
         } else {
             WAITING.with_borrow_mut(|v| v.retain(|&v| v != w.0 as isize));
