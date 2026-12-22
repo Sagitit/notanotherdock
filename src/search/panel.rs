@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dwm::*;
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
 use windows::Win32::System::WinRT::Composition::ICompositionDrawingSurfaceInterop;
@@ -198,6 +198,20 @@ impl ResultList {
             return false;
         }
         self.scroll();
+        true
+    }
+
+    /// Scrolls the list itself by `count` rows. The highlight sits on the row under the
+    /// pointer (`slot` rows from the first visible one), or stays on its row while in view.
+    fn wheel(&mut self, up: bool, count: usize, slot: Option<usize>) -> bool {
+        let old = self.first;
+        let end = self.hits.len().saturating_sub(self.capacity());
+        self.first = if up { (old + count).min(end) } else { old.saturating_sub(count) };
+        if self.first == old {
+            return false;
+        }
+        let last = (self.first + self.capacity()).min(self.hits.len()) - 1;
+        self.selected = slot.map_or(self.selected, |i| self.first + i).clamp(self.first, last);
         true
     }
 }
@@ -1472,22 +1486,27 @@ impl DockSearch {
         Ok(())
     }
     fn step(&mut self, up: bool) {
-        self.steps(up, 1);
-    }
-    /// Moves the selection `count` rows and scrolls with one slide.
-    fn steps(&mut self, up: bool, count: usize) {
         let first = self.list.first;
-        let mut moved = false;
-        for _ in 0..count {
-            moved |= self.list.step(up);
+        if self.list.step(up) {
+            self.moved(first);
         }
-        if moved {
-            self.request_icons();
-            if first == self.list.first {
-                let _ = self.highlight();
-            } else if crate::motion::reduced() || self.scroll_animation(first).is_err() {
-                let _ = self.paint();
-            }
+    }
+    /// Scrolls the results with the wheel, wherever the pointer or highlight is.
+    fn wheel(&mut self, up: bool, count: usize, pointer: LPARAM) {
+        let first = self.list.first;
+        let inside = (0. ..self.width).contains(&(self.stage.xy(pointer).0 / self.s));
+        let slot = self.row(pointer).filter(|_| inside).map(|i| i - first);
+        if self.list.wheel(up, count, slot) {
+            self.moved(first);
+        }
+    }
+    /// Shows a new selection, with a slide if the list left row `first`.
+    fn moved(&mut self, first: usize) {
+        self.request_icons();
+        if first == self.list.first {
+            let _ = self.highlight();
+        } else if crate::motion::reduced() || self.scroll_animation(first).is_err() {
+            let _ = self.paint();
         }
     }
     fn insert(&mut self, text: &str) {
@@ -1673,10 +1692,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 });
             }
             WM_MOUSEWHEEL => {
+                // Wheel messages carry screen coordinates, unlike the other mouse messages.
+                let mut at = POINT { x: lp.0 as i16 as i32, y: (lp.0 >> 16) as i16 as i32 };
+                let _ = ScreenToClient(hwnd, &mut at);
+                let pointer = LPARAM(((at.y as u16 as isize) << 16) | at.x as u16 as isize);
                 with(|p| {
+                    if !p.open || p.popup { return; }
                     let (steps, rest) = crate::widgets::slot::wheel_steps(p.list.wheel, (wp.0 >> 16) as i16 as i32);
                     p.list.wheel = rest;
-                    p.steps((steps < 0) != p.cfg.search.floating, (steps.unsigned_abs() as usize).min(OVERSCAN));
+                    p.wheel((steps < 0) != p.cfg.search.floating, (steps.unsigned_abs() as usize).min(OVERSCAN), pointer);
                 });
             }
             WM_MOUSEMOVE => {
@@ -2040,6 +2064,33 @@ fn empty_selection_keeps_clipboard_formats() {
     edit.select_all();
     edit.copy_selection(|s| old = (s.into(), None));
     assert_eq!(old, ("hello".into(), None));
+}
+
+#[test]
+fn wheel_scrolls_the_list_and_keeps_the_highlight_under_the_pointer() {
+    let mut list = ResultList {
+        visible: 5,
+        hits: (0..12).map(|i| Item::new("app", &i.to_string(), "App", "")).collect(),
+        ..Default::default()
+    };
+    // The first notch scrolls, though the highlight is nowhere near the edge.
+    list.selected = 1;
+    assert!(list.wheel(true, 1, Some(1)));
+    assert_eq!((list.first, list.selected), (1, 2));
+    assert!(list.wheel(true, 3, Some(1)));
+    assert_eq!((list.first, list.selected), (4, 5));
+    // Away from the rows, it keeps its row until that row scrolls out of view.
+    assert!(list.wheel(false, 1, None));
+    assert_eq!((list.first, list.selected), (3, 5));
+    assert!(list.wheel(true, 8, None));
+    assert_eq!((list.first, list.selected), (7, 7));
+    assert!(!list.wheel(true, 1, Some(0)));
+    assert_eq!((list.first, list.selected), (7, 7));
+    list.hits.truncate(3);
+    list.first = 0;
+    assert!(!list.wheel(true, 1, Some(0)));
+    list.hits.clear();
+    assert!(!list.wheel(true, 1, None));
 }
 
 #[test]
