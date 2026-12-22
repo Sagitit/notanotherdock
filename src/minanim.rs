@@ -461,6 +461,8 @@ fn restore_accepts_a_sharper_capture_of_the_same_window() {
     assert!(looks_like(&preview,&frame(1920,1079,180)));
     assert!(!looks_like(&preview,&frame(1920,1080,0)));
     assert!(!looks_like(&preview,&frame(1280,1024,180)));
+    assert_eq!(difference(&preview,&frame(960,540,180)), Some(0.0));
+    assert!(difference(&preview,&frame(1280,1024,180)).is_none());
 }
 
 // GPU-backed apps can return a solid background before their first paint.
@@ -495,7 +497,12 @@ fn a_dark_unpainted_window_is_not_ready_for_restore() {
 
 /// Compare corresponding points even if the cached frame is a thumbnail.
 fn looks_like(a: &snapshot::Snap, b: &snapshot::Snap) -> bool {
-    if !same_shape(a.w, a.h, b) { return false; }
+    difference(a, b).is_some_and(|d| d < 10.0)
+}
+
+/// How much two pictures differ in brightness, on average (of 255). None: in shape too.
+fn difference(a: &snapshot::Snap, b: &snapshot::Snap) -> Option<f32> {
+    if !same_shape(a.w, a.h, b) { return None; }
     let (cols, rows) = (64, 36);
     let mut sum = 0.0f32;
     for gy in 0..rows {
@@ -511,7 +518,7 @@ fn looks_like(a: &snapshot::Snap, b: &snapshot::Snap) -> bool {
             sum += (luma(a) - luma(b)).abs();
         }
     }
-    sum / ((cols * rows) as f32) < 10.0
+    Some(sum / ((cols * rows) as f32))
 }
 
 /// A minimize cover made ready before the minimize: for which window, the window's place and
@@ -681,6 +688,12 @@ fn play_minimized(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
     let ready = LAMP.with(|l| l.try_borrow_mut().ok().and_then(|mut l| l.as_mut().map(|lamp| lamp.take_standby(target, win, icon))).unwrap_or(false));
     if ready {
         log(&format!("minimize: waiting cover shown in {:?}", t0.elapsed()));
+        // The cover may be a copy of the screen, which isn't kept. If the picture that is kept, from
+        // before the press, shows the same (no other tab since), the window can come back with it.
+        let shown = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().and_then(|lamp| lamp.queued.as_ref().map(|q| q.0.clone()))));
+        if let Some(shown) = shown {
+            snapshot::confirm_last_look(target, |kept| difference(kept, &shown).is_some_and(|d| d < 2.0));
+        }
         return true;
     }
     let Some(snap) = snapshot::minimize_frame(target)

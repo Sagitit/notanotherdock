@@ -62,6 +62,8 @@ struct Cached {
     /// on the screen doesn't change what it showed), and since when it is now.
     away: Duration,
     left: Option<Instant>,
+    /// From before the press that minimized the window, but seen to still be how it looked then.
+    confirmed: bool,
 }
 
 /// How long a window may have been on the screen since its picture, for the effect to play it.
@@ -88,9 +90,10 @@ impl FrameCache {
 
     /// How a minimized window looked when it went, however long ago that was, in whatever size is
     /// still kept.
-    fn last_look(&self, key: isize, pid: u32) -> Option<Arc<Snap>> {
+    /// Also: whether that has been confirmed.
+    fn last_look(&self, key: isize, pid: u32) -> Option<(Arc<Snap>, bool)> {
         let c = self.frames.get(&key).filter(|c| c.pid == pid && c.left.is_some())?;
-        (c.shown_for() < ANIMATION_AGE).then(|| c.frame.clone())
+        (c.shown_for() < ANIMATION_AGE).then(|| (c.frame.clone(), c.confirmed))
     }
 
     fn left(&mut self, key: isize, pid: u32) {
@@ -101,6 +104,7 @@ impl FrameCache {
 
     fn back(&mut self, key: isize, pid: u32) {
         if let Some(c) = self.frames.get_mut(&key).filter(|c| c.pid == pid) {
+            c.confirmed = false;
             c.away += c.left.take().map_or(Duration::ZERO, |t| t.elapsed());
         }
     }
@@ -147,7 +151,7 @@ impl FrameCache {
                 }
             }
         }
-        self.frames.insert(key, Cached { pid, frame: frame.clone(), full: capture, away: Duration::ZERO, left: None });
+        self.frames.insert(key, Cached { pid, frame: frame.clone(), full: capture, away: Duration::ZERO, left: None, confirmed: false });
         let mut bytes = self.pixel_bytes();
         if bytes > CACHE_PIXEL_BUDGET {
             let mut older: Vec<_> = self.frames.iter()
@@ -228,11 +232,21 @@ pub fn minimize_frame(hwnd: HWND) -> Option<Arc<Snap>> {
 /// it takes up on the screen, given this one). Made from a preview, so soft: enough to
 /// set off with until there's a sharp one.
 pub fn last_look(hwnd: HWND, size: impl Fn(&Snap) -> (u32, u32)) -> Option<Snap> {
-    let look = SNAPS.with(|cache| cache.borrow().last_look(hwnd.0 as isize, owner_pid(hwnd)))
-        .filter(|frame| crate::premin::current(hwnd, frame.taken))?;
+    let (look, _) = SNAPS.with(|cache| cache.borrow().last_look(hwnd.0 as isize, owner_pid(hwnd)))
+        .filter(|(frame, confirmed)| *confirmed || crate::premin::current(hwnd, frame.taken))?;
     let (w, h) = size(&look);
     let (w, h) = fit_dimensions(w, h, ANIMATION_EDGE);
     enlarged(&look, w, h)
+}
+
+/// `hwnd` is being minimized: is the picture kept of it `right`?
+pub fn confirm_last_look(hwnd: HWND, right: impl Fn(&Snap) -> bool) {
+    let pid = owner_pid(hwnd);
+    SNAPS.with(|cache| {
+        if let Some(c) = cache.borrow_mut().frames.get_mut(&(hwnd.0 as isize)).filter(|c| c.pid == pid) {
+            c.confirmed = right(&c.frame);
+        }
+    });
 }
 
 /// `s` drawn larger, `w` by `h`, smoothly. None if that isn't its shape (the window goes to
@@ -1280,7 +1294,7 @@ mod tests {
         cache.frames.get_mut(&1).unwrap().left = Instant::now().checked_sub(Duration::from_secs(59));
         cache.demote(1, 1);
         assert!(cache.minimizing(1, 1).is_none());
-        assert_eq!(cache.last_look(1, 1).map(|s| s.w), Some(PREVIEW_EDGE));
+        assert_eq!(cache.last_look(1, 1).map(|(s, _)| s.w), Some(PREVIEW_EDGE));
         assert!(cache.last_look(1, 2).is_none());
         // It went 10 seconds after the picture: it may have looked different by then.
         cache.frames.get_mut(&1).unwrap().left = Instant::now().checked_sub(Duration::from_secs(50));
