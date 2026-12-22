@@ -590,11 +590,25 @@ pub fn press(now: &Now, b: Button) {
     });
 }
 
+/// The point `now` asks for, as the app counts it. `now` can be a while old (its bar was being
+/// dragged), so what `latest` says about where the same player starts goes first.
+fn seek_target(now: &Now, latest: Option<Now>) -> i64 {
+    let origin = latest.filter(|l| l.session == now.session).map_or(now.origin, |l| l.origin);
+    origin + (now.position * 10_000_000.0) as i64
+}
+
+#[test]
+fn a_jump_is_counted_from_where_the_player_starts_now() {
+    let dragged = Now { position: 1.5, origin: 50_000_000, ..Default::default() };
+    assert_eq!(seek_target(&dragged, None), 65_000_000);
+    assert_eq!(seek_target(&dragged, Some(Now { origin: 90_000_000, ..Default::default() })), 105_000_000);
+}
+
 /// Jumps the playing song to `seconds` in (off the dock's thread: it waits for the app).
 pub fn seek(now: &Now) {
     let Some(s) = now.session.clone() else { return };
     // The app counts from where its timeline starts, in 100 ns steps.
-    let to = now.origin + (now.position * 10_000_000.0) as i64;
+    let to = seek_target(now, current());
     std::thread::spawn(move || {
         let _ = s.TryChangePlaybackPositionAsync(to).and_then(|a| a.get());
         // Read where the song really is, so the bar goes back if the app didn't move it.
