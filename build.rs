@@ -20,7 +20,7 @@ fn note_commit() {
         .filter(|out| out.status.success()).and_then(|out| String::from_utf8(out.stdout).ok());
     let commit = git(&["rev-parse", "HEAD"]).map(|c| c.trim().to_string())
         .filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or_else(|| "0".repeat(40));
-    let dirty = git(&[&["status", "--porcelain", "--untracked-files=no", "--"][..], &SOURCES[..]].concat()).is_none_or(|changes| !changes.trim().is_empty());
+    let dirty = git(&[&["status", "--porcelain", "--untracked-files=normal", "--"][..], &SOURCES[..]].concat()).is_none_or(|changes| !changes.trim().is_empty());
     println!("cargo:rustc-env=DOCK_BUILD_COMMIT={commit}");
     println!("cargo:rustc-env=DOCK_BUILD_DIRTY={}", u8::from(dirty));
     for file in ["HEAD", "logs/HEAD", "index"] {

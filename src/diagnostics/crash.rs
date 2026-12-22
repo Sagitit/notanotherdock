@@ -536,6 +536,25 @@ mod tests {
     }
 
     #[test]
+    fn the_build_is_named_once_however_long_the_run() {
+        let mut log = Recording::default();
+        log.start(None, Some(Instant::now()));
+        log.switches = Some((1, 1));
+        log.describe(9);
+        // Enough to push it out of the unsent events, but not out of the last moments.
+        for code in 0..CHECKPOINT_EVENTS as u32 + 1 { log.detail(Detail::GraphicsError(code)); }
+        let last = Checkpoint { trail: log.trail.iter().copied().collect(), build: log.build, ..log.checkpoint(false) };
+        assert!(!last.events.iter().any(|e| matches!(e.event, BreadcrumbEvent::Detail(Detail::Build(_)))));
+        let previous = Previous { id: [1; 16], uptime: 5, began: 0, text: None, crash: None, pid: 1, created: 1, seen: 1, ended: RUNNING, stalled: false };
+        let mut next = Recording::default();
+        next.start(None, Some(Instant::now()));
+        next.restore_end(&previous, End::Unknown, None, &last);
+        let report = next.report().unwrap();
+        assert_eq!(report.matches("Previous Detail build version=").count(), 1, "{report}");
+        assert_eq!(report.matches("Previous Detail graphics error=").count(), CHECKPOINT_EVENTS + 1, "{report}");
+    }
+
+    #[test]
     fn longest_crash_line_fits_and_names_nothing_else() {
         let crash = Crash::new(5, Frame::new(99, u32::MAX), &[Frame::new(OTHER, 7); 50]);
         let text = crash.to_string();

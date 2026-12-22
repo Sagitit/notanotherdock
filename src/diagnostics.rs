@@ -515,9 +515,9 @@ impl Recording {
     fn restore_end(&mut self, previous: &crash::Previous, end: End, crash: Option<crash::Crash>, last: &Checkpoint) {
         if end.unexpected() {
             // Those not sent yet are here already.
-            let known: std::collections::HashSet<String> = self.events.iter().map(|line| line.text.clone()).collect();
+            let mut known: std::collections::HashSet<String> = self.events.iter().map(|line| line.text.clone()).collect();
             for entry in last.build.iter().chain(last.trail.iter().rev().take(TRAIL_EVENTS).rev()) {
-                if !known.contains(&format!("+{} ms  Previous {}", entry.ms, entry.event)) {
+                if known.insert(format!("+{} ms  Previous {}", entry.ms, entry.event)) {
                     self.push_breadcrumb(*entry, true);
                 }
             }
