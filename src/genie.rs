@@ -1,4 +1,4 @@
-//! The genie's movement, as plain arithmetic: where each strip of a window is at any moment of
+//! The genie's movement, as plain arithmetic: where every row of a window is at any moment of
 //! being poured into its dock icon (or back out of it).
 //!
 //! First the edge nearest the icon reaches down to it, stretching the window into a funnel; the
@@ -15,18 +15,48 @@ const GATHER: f32 = 1.9;
 const OUT: f32 = 1.25;
 /// Share of the way to the icon before the funnel's sides start curving in.
 const NECK_FROM: f32 = 0.18;
-/// Key frames per strip. The graphics card draws straight lines between them, and every strip has
+/// Key frames per piece. The graphics card draws straight lines between them, and every piece has
 /// them at the same moments, so neighbours are never out of step with each other.
-pub const STEPS: usize = 32;
+pub const STEPS: usize = 48;
 
-/// A strip at one moment: where it starts and how long it is along the way to the icon, and its
-/// middle and width across it.
+/// A line across the window at one moment: where it is along the way to the icon, and its middle
+/// and width across it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Place {
-    pub start: f32,
-    pub length: f32,
+pub struct Line {
+    pub at: f32,
     pub middle: f32,
     pub width: f32,
+}
+
+/// How a piece of the picture, `across` by `rows` pixels, is laid between two lines: a rectangle
+/// drawn as a slanted piece of the funnel, so that a few of them make smooth sides. These are the
+/// moving numbers of a perspective transform. For a point x across and y along the piece, with
+/// d = 1 + lean * y: across = (x * wide + y * slant + left) / d, along = (y * long + top) / d.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fold {
+    pub wide: f32,
+    pub slant: f32,
+    pub left: f32,
+    pub long: f32,
+    pub top: f32,
+    pub lean: f32,
+}
+
+impl Fold {
+    pub fn between(first: Line, last: Line, across: f32, rows: f32) -> Fold {
+        let narrower = first.width / last.width;
+        let left = |l: Line| l.middle - l.width / 2.0;
+        // Never quite flat: rows that have arrived lie on top of each other.
+        let end = last.at.max(first.at + 0.01);
+        Fold {
+            wide: first.width / across,
+            slant: (left(last) * narrower - left(first)) / rows,
+            left: left(first),
+            long: (end * narrower - first.at) / rows,
+            top: first.at,
+            lean: (narrower - 1.0) / rows,
+        }
+    }
 }
 
 /// A window and its icon, seen along the way from one to the other. Every pair is (from, to) in
@@ -83,19 +113,14 @@ impl Genie {
         if y > arrived { y + (arrived - y) * formed } else { y }
     }
 
-    /// Where the strip is that lies from `a` to `b` in the window, at time `t`. `from` and `to`:
-    /// its middle and width across the way, in the window and in the icon.
-    pub fn place(&self, a: f32, b: f32, from: (f32, f32), to: (f32, f32), t: f32) -> Place {
+    /// Where the line at `row` in the window is at time `t`. `from` and `to`: its middle and width
+    /// across the way, in the window and in the icon.
+    pub fn line(&self, row: f32, from: (f32, f32), to: (f32, f32), t: f32) -> Line {
         let p = self.progress(t);
-        let (a, b) = (self.along((a - self.far) * self.toward, p), self.along((b - self.far) * self.toward, p));
-        let neck = (((a + b) / 2.0 / self.reach - NECK_FROM) / (1.0 - NECK_FROM)).clamp(0.0, 1.0);
+        let along = self.along((row - self.far) * self.toward, p);
+        let neck = ((along / self.reach - NECK_FROM) / (1.0 - NECK_FROM)).clamp(0.0, 1.0);
         let k = smooth(p / REACH) * neck * neck * neck * (neck * (neck * 6.0 - 15.0) + 10.0);
-        Place {
-            start: self.far + self.toward * a,
-            length: (b - a).abs().max(0.01),
-            middle: from.0 + (to.0 - from.0) * k,
-            width: from.1 + (to.1 - from.1) * k,
-        }
+        Line { at: self.far + self.toward * along, middle: from.0 + (to.0 - from.0) * k, width: from.1 + (to.1 - from.1) * k }
     }
 }
 
@@ -105,15 +130,19 @@ mod tests {
 
     const ACROSS: ((f32, f32), (f32, f32)) = ((800.0, 1200.0), (1000.0, 46.0));
 
-    fn rows(g: &Genie, window: (f32, f32), t: f32) -> Vec<Place> {
-        let n = 300;
-        let at = |i: usize| window.0 + (window.1 - window.0) * i as f32 / n as f32;
-        (0..n).map(|i| g.place(at(i), at(i + 1), ACROSS.0, ACROSS.1, t)).collect()
-    }
-
-    /// Below, above/left, far away, maximized, and lying over the icon.
+    /// Below, to the left, far away, maximized, and lying over the icon.
     const CASES: [((f32, f32), (f32, f32)); 5] =
         [((110.0, 670.0), (837.0, 883.0)), ((420.0, 1320.0), (17.0, 63.0)), ((40.0, 420.0), (837.0, 883.0)), ((0.0, 828.0), (837.0, 883.0)), ((0.0, 900.0), (837.0, 883.0))];
+
+    fn lines(g: &Genie, window: (f32, f32), n: usize, t: f32) -> Vec<Line> {
+        (0..=n).map(|i| g.line(window.0 + (window.1 - window.0) * i as f32 / n as f32, ACROSS.0, ACROSS.1, t)).collect()
+    }
+
+    /// Where a fold puts the row `y`: along, left and right.
+    fn put(f: &Fold, across: f32, y: f32) -> [f32; 3] {
+        let d = 1.0 + f.lean * y;
+        [(y * f.long + f.top) / d, (y * f.slant + f.left) / d, (across * f.wide + y * f.slant + f.left) / d]
+    }
 
     #[test]
     fn starts_as_the_window_and_ends_in_the_icon() {
@@ -121,26 +150,21 @@ mod tests {
             for minimizing in [true, false] {
                 let g = Genie::new(minimizing, window, icon);
                 for (t, area, width) in [(0.0, window, 1200.0), (1.0, icon, 46.0)] {
-                    let rows = rows(&g, window, if minimizing { t } else { 1.0 - t });
-                    let (first, last) = (rows[0], rows[299]);
-                    assert!((first.start - area.0).abs() < 0.05 && (last.start + last.length - area.1).abs() < 0.05, "{window:?} {area:?} {first:?} {last:?}");
-                    // The far edge arrives last, as wide as the funnel's mouth.
-                    assert!(rows.iter().all(|r| (r.width - width).abs() < 1.0));
+                    let lines = lines(&g, window, 64, if minimizing { t } else { 1.0 - t });
+                    assert!((lines[0].at - area.0).abs() < 0.05 && (lines[64].at - area.1).abs() < 0.05, "{window:?} {area:?} {lines:?}");
+                    assert!(lines.iter().all(|l| (l.width - width).abs() < 1.0));
+                    assert!(lines.windows(2).all(|l| l[1].at >= l[0].at));
                 }
             }
         }
     }
 
     #[test]
-    fn strips_stay_together_and_in_order_all_the_way() {
-        for (window, icon) in CASES {
-            let g = Genie::new(true, window, icon);
-            for t in 0..=200 {
-                for pair in rows(&g, window, t as f32 / 200.0).windows(2) {
-                    let gap = pair[1].start - pair[0].start - pair[0].length;
-                    assert!(gap.abs() < 0.06, "{window:?} at {t}: {gap}");
-                }
-            }
+    fn a_fold_runs_from_one_line_to_the_other() {
+        let (a, b) = (Line { at: 300.0, middle: 500.0, width: 400.0 }, Line { at: 330.0, middle: 540.0, width: 250.0 });
+        let f = Fold::between(a, b, 1200.0, 20.0);
+        for (got, want) in put(&f, 1200.0, 0.0).into_iter().chain(put(&f, 1200.0, 20.0)).zip([300.0, 300.0, 700.0, 330.0, 415.0, 665.0]) {
+            assert!((got - want).abs() < 0.01, "{got} {want}");
         }
     }
 
@@ -155,28 +179,36 @@ mod tests {
         }
     }
 
-    /// Between key frames the graphics card moves everything in a straight line: that mustn't open
-    /// gaps between strips, or stray visibly from the path.
+    /// Between key frames the graphics card moves a fold's numbers in straight lines: neighbours
+    /// mustn't come apart, or stray visibly from the path.
     #[test]
-    fn straight_lines_between_key_frames_are_close_enough() {
+    fn folds_stay_together_between_key_frames() {
         for (window, icon) in CASES {
             for minimizing in [true, false] {
-                let g = Genie::new(minimizing, window, icon);
-                let (mut gap, mut off) = (0.0f32, 0.0f32);
-                for s in 0..STEPS {
-                    let (a, b) = (s as f32 / STEPS as f32, (s + 1) as f32 / STEPS as f32);
-                    let (now, next, real) = (rows(&g, window, a), rows(&g, window, b), rows(&g, window, (a + b) / 2.0));
-                    let half = |i: usize| ((now[i].start + next[i].start) / 2.0, (now[i].length + next[i].length) / 2.0);
-                    for i in 0..299 {
-                        gap = gap.max(half(i + 1).0 - half(i).0 - half(i).1);
-                        // (A row stops dead inside the icon, behind the dock: not looked at.)
-                        if (half(i).0 - (icon.0 + icon.1) / 2.0).abs() > 100.0 {
-                            off = off.max((half(i).0 - real[i].start).abs());
+                for n in [24, 32, 64] {
+                    let g = Genie::new(minimizing, window, icon);
+                    let rows = (window.1 - window.0) / n as f32;
+                    let folds = |t: f32| lines(&g, window, n, t).windows(2).map(|l| Fold::between(l[0], l[1], 1200.0, rows)).collect::<Vec<_>>();
+                    let (mut gap, mut side, mut off) = (0.0f32, 0.0f32, 0.0f32);
+                    for s in 0..STEPS {
+                        let (a, b) = (s as f32 / STEPS as f32, (s + 1) as f32 / STEPS as f32);
+                        let half: Vec<Fold> = folds(a).into_iter().zip(folds(b)).map(|(a, b)| Fold {
+                            wide: (a.wide + b.wide) / 2.0, slant: (a.slant + b.slant) / 2.0, left: (a.left + b.left) / 2.0,
+                            long: (a.long + b.long) / 2.0, top: (a.top + b.top) / 2.0, lean: (a.lean + b.lean) / 2.0,
+                        }).collect();
+                        let real = lines(&g, window, n, (a + b) / 2.0);
+                        for i in 0..n - 1 {
+                            // (Rows stop dead inside the icon, behind the dock: not looked at.)
+                            if (real[i].at - (icon.0 + icon.1) / 2.0).abs() < 100.0 { continue; }
+                            let (end, start) = (put(&half[i], 1200.0, rows), put(&half[i + 1], 1200.0, 0.0));
+                            gap = gap.max(start[0] - end[0]);
+                            side = side.max((start[1] - end[1]).abs()).max((start[2] - end[2]).abs());
+                            off = off.max((start[0] - real[i + 1].at).abs());
                         }
                     }
+                    println!("{window:?} {minimizing} {n}: gap {gap:.2}, sides {side:.2}, off {off:.2}");
+                    assert!(gap < 2.5 && side < 1.0 && off < 1.0, "{window:?} {n}: gap {gap}, sides {side}, off {off}");
                 }
-                println!("{window:?} {minimizing}: gap {gap:.2}, off {off:.2}");
-                assert!(gap < 0.5 && off < 2.0, "{window:?}: gap {gap}, off {off}");
             }
         }
     }

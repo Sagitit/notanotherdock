@@ -1,14 +1,14 @@
 //! The "magic lamp" minimize effect: a minimizing window
 //! narrows into a funnel and pours into its app's dock icon; restoring plays it backwards.
 //!
-//! How: the dock keeps a recent picture of the window, cuts it into thin horizontal strips the
+//! How: the dock keeps a recent picture of the window, cuts it into slanted pieces the
 //! moment it minimizes, and lets the compositor move them. Windows' own minimize animation is
 //! switched off for a moment around each minimize the dock sees coming (it would play on top,
 //! and can't be switched off per window); see `quiet_windows_animation`.
-//! Each strip's path is worked out up front (see `genie`) and handed over as keyframes: the window
+//! Each piece's path is worked out up front (see `genie`) and handed over as keyframes: the window
 //! stretches into a funnel down to the icon, and runs through it row by row.
 
-use crate::genie::{self, Genie};
+use crate::genie::{self, Fold, Genie};
 use crate::gfx::{Engine, Gfx, ms, v2, v3};
 use crate::snapshot;
 use std::cell::{Cell, RefCell};
@@ -24,30 +24,33 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
-/// Strips are about this many pixels tall: thinner = smoother curve.
-const STRIP_PX: f32 = 2.0;
-/// The shadow's, which is all blur.
-const SHADOW_STRIP_PX: f32 = 6.0;
-/// The most strips moving at once, whatever the number of windows: Windows' compositor works out
+/// The genie cuts the window into slanted pieces about this many pixels long, and its shadow (all
+/// blur) into longer ones: shorter = smoother curve.
+const PIECE_PX: f32 = 16.0;
+const SHADOW_PIECE_PX: f32 = 24.0;
+/// The most pieces moving at once, whatever the number of windows: Windows' compositor works out
 /// every one of them for every frame, and Win+D can bring back eight windows together.
-const MAX_STRIPS: usize = 540;
-const MAX_SHADOW_STRIPS: usize = 192;
+const MAX_PIECES: usize = 256;
+const MAX_SHADOW_PIECES: usize = 96;
+/// How far (pixels) a piece reaches under the next one, so no seams show between them.
+const OVERLAP: f32 = 3.0;
 
-/// How many strips a window (or its shadow) this long gets, with `windows` playing together.
-fn strip_count(length: f32, each: f32, most: usize, windows: usize) -> usize {
-    ((length / each) as usize).min(most / windows.max(1)).max(24)
+/// How many pieces a window (or its shadow) this long is cut into, with `windows` playing together.
+fn piece_count(length: f32, each: f32, most: usize, windows: usize) -> usize {
+    ((length / each) as usize).min(most / windows.max(1)).max(12)
 }
 
 #[test]
-fn windows_playing_together_share_the_strips() {
-    assert_eq!(strip_count(1080.0, STRIP_PX, MAX_STRIPS, 1), 540);
-    assert_eq!(strip_count(600.0, STRIP_PX, MAX_STRIPS, 1), 300);
+fn windows_playing_together_share_the_pieces() {
+    assert_eq!(piece_count(1080.0, PIECE_PX, MAX_PIECES, 1), 67);
+    assert_eq!(piece_count(100.0, PIECE_PX, MAX_PIECES, 8), 12);
     for windows in 1..=SLOTS {
-        assert!(windows * strip_count(1080.0, STRIP_PX, MAX_STRIPS, windows) <= MAX_STRIPS);
-        assert!(windows * strip_count(1080.0, SHADOW_STRIP_PX, MAX_SHADOW_STRIPS, windows) <= MAX_SHADOW_STRIPS);
+        assert!(windows * piece_count(2160.0, PIECE_PX, MAX_PIECES, windows) <= MAX_PIECES);
+        assert!(windows * piece_count(2160.0, SHADOW_PIECE_PX, MAX_SHADOW_PIECES, windows) <= MAX_SHADOW_PIECES);
+        assert!(piece_count(1080.0, PIECE_PX, MAX_PIECES, windows) >= 24);
     }
-    assert_eq!(strip_count(10.0, STRIP_PX, MAX_STRIPS, 8), 24);
 }
+
 /// Length of the whole effect.
 fn duration_ms() -> u32 {
     crate::motion::ms(if genie() { 480 } else { 300 }, crate::motion::Kind::Lamp)
@@ -115,20 +118,6 @@ fn shadow_reach(win: RECT) -> i32 {
 type Shadow = (CompositionDrawingSurface, u32, u32, f32, f32);
 type ShadowMade = RefCell<Option<((i32, i32, bool, u32), Shadow)>>;
 
-/// Which way the strips lie: rows for a bottom dock, columns for a side dock's genie.
-struct Path {
-    side: bool,
-    minimizing: bool,
-    /// The genie's movement; none: the plain shrink.
-    genie: Option<Genie>,
-}
-
-impl Path {
-    fn axes(&self, x: f32, y: f32) -> (f32, f32) {
-        if self.side { (y, x) } else { (x, y) }
-    }
-}
-
 /// The error function (Abramowitz and Stegun 7.1.26, good to about 1e-7): how much of a
 /// blurred edge has been crossed.
 fn erf(x: f32) -> f32 {
@@ -160,7 +149,7 @@ struct Lamp {
     last: Option<(isize, bool, Instant)>,
     /// A minimized window the effect is pouring back out: it's restored when the effect ends.
     pending: Option<HWND>,
-    /// A minimize that's covered by its plain picture, waiting for its strips.
+    /// A minimize that's covered by its plain picture, waiting for its pieces.
     queued: Option<(Arc<snapshot::Snap>, RECT, RECT, CompositionDrawingSurface)>,
     /// The drop shadow drawn under the effect: switched off once the real window (with its
     /// own) is back under it, so the two never stack.
@@ -168,13 +157,13 @@ struct Lamp {
     /// A restore's last frame: one picture exactly over the window (see `run`).
     sharp: RefCell<Option<SpriteVisual>>,
     /// The last shadow picture drawn, for a window of that size (width, height, dark, scale):
-    /// a minimize's cover and its strips use the same one, and windows keep their size.
+    /// a minimize's cover and its pieces use the same one, and windows keep their size.
     shadow_made: ShadowMade,
     /// The still picture of what's behind a window coming back (see `bring_back_early`).
     backdrop: Option<(HWND, Gfx)>,
     /// A window to bring back as soon as the backdrop covers its spot.
     early: Option<HWND>,
-    /// The restore playing now: its window, the picture the strips show (redrawn in place
+    /// The restore playing now: its window, the picture the pieces show (redrawn in place
     /// with new pictures of the window), the picture's size, the window's place, and when
     /// the window came back.
     live: Option<(HWND, CompositionDrawingSurface, u32, u32, RECT, Option<Instant>)>,
@@ -910,7 +899,7 @@ fn kept_picture(target: HWND) -> Option<Arc<snapshot::Snap>> {
 }
 
 /// Covers `target`, which is about to be put away, with its picture (`None`: with the cover that
-/// is waiting over it). The strips follow once it has gone.
+/// is waiting over it). The pieces follow once it has gone.
 fn put_up(engine: &Rc<Engine>, target: HWND, place: RECT, icon: RECT, snap: Option<Arc<snapshot::Snap>>) -> Option<(HWND, Arc<snapshot::Snap>)> {
     if snap.is_none() && !waiting_cover_shown(target) { return None; }
     let (earlier, up) = LAMP.with(|l| {
@@ -1243,7 +1232,7 @@ pub fn covering() -> bool {
     LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().map(|lamp| lamp.live.as_ref().is_some_and(|v| v.5.is_some()) || lamp.early.is_some() || lamp.awaiting_frame.is_some())).unwrap_or(false))
 }
 
-/// Posted to the effect window: build the strips for the minimize that was just covered.
+/// Posted to the effect window: build the pieces for the minimize that was just covered.
 pub const WM_APP_LAMP_BUILD: u32 = WM_APP + 41;
 /// Posted to the effect window by the minimize-button watcher (see `premin`): it has just shown
 /// the waiting cover for the window in WPARAM.
@@ -1273,7 +1262,7 @@ pub fn on_preshown(lamp: HWND) {
     }
 }
 
-/// The strips for a minimize whose plain picture is up: build them and start the effect.
+/// The pieces for a minimize whose plain picture is up: build them and start the effect.
 pub fn on_build() {
     LAMP.with(|l| {
         let Ok(mut l) = l.try_borrow_mut() else { return };
@@ -1514,8 +1503,8 @@ fn start(engine: &Rc<Engine>, target: HWND, snap: &Arc<snapshot::Snap>, win: REC
         lamp.last = Some((target.0 as isize, minimizing, Instant::now()));
         let ok = if minimizing {
             // Some apps (browsers) vanish a few milliseconds after saying they're minimizing,
-            // sooner than the strips can be built. So first put up a plain picture of the window
-            // exactly where it was (about a millisecond), and build the strips a moment later.
+            // sooner than the pieces can be built. So first put up a plain picture of the window
+            // exactly where it was (about a millisecond), and build the pieces a moment later.
             match lamp.cover(snap, win, icon) {
                 Ok(picture) => {
                     lamp.queued = Some((snap.clone(), win, icon, picture));
@@ -2055,7 +2044,7 @@ impl Lamp {
     }
 
     /// `target` is minimizing from `place` into `icon`: if the cover waiting is for just that,
-    /// show it (the strips follow, as after `cover`). Otherwise leaves it for `start` to clear.
+    /// show it (the pieces follow, as after `cover`). Otherwise leaves it for `start` to clear.
     fn take_standby(&mut self, target: HWND, place: RECT, icon: RECT) -> bool {
         let fits = self.standby.as_ref().is_some_and(|s| s.target == target.0 as isize && s.place == place && s.icon == icon && crate::premin::current(target, s.snap.taken) && snapshot::freshness(target, &s.snap).as_millis() < 3000);
         if !fits {
@@ -2265,8 +2254,8 @@ impl Lamp {
         let updated = if (snap.w, snap.h) == (*w, *h) {
             self.gfx.draw_pixels(picture, &self.shaped(&snap, *win), *w, *h)
         } else {
-            // The moving strips use source-pixel coordinates. Only replace the final
-            // sprite's brush, so a sharper image cannot shift the strip geometry.
+            // The moving pieces use source-pixel coordinates. Only replace the final
+            // sprite's brush, so a sharper image cannot shift the piece geometry.
             self.replace_final_image(&snap, *win)
         };
         self.settled.set(updated.is_ok());
@@ -2450,92 +2439,115 @@ impl Lamp {
         Ok(Some(made))
     }
 
-    /// Cuts `picture` (`pw` by `ph` pixels) into `n` strips across and sends each along its own
-    /// path between the boxes `from` and `to` (x, y, width, height): the genie. Strips are
-    /// `overlap` pixels taller than their share, so no seams show between them.
+    /// Moves `picture` (`pw` by `ph` pixels) between the boxes `from` and `to` (x, y, width,
+    /// height) in one piece: the plain shrink.
     #[allow(clippy::too_many_arguments)]
-    fn strips(&self, kids: &VisualCollection, picture: &CompositionDrawingSurface, pw: u32, ph: u32, n: usize, from: (f32, f32, f32, f32), to: (f32, f32, f32, f32), path: &Path, linear: &LinearEasingFunction, overlap: f32) -> Result<()> {
+    fn shrink(&self, kids: &VisualCollection, picture: &CompositionDrawingSurface, pw: u32, ph: u32, from: (f32, f32, f32, f32), to: (f32, f32, f32, f32), minimizing: bool, linear: &LinearEasingFunction) -> Result<()> {
         let c = &self.gfx.compositor;
-        let (fx, fy) = path.axes(from.0, from.1);
-        let (fw, fh) = path.axes(from.2, from.3);
-        let (tx, ty) = path.axes(to.0, to.1);
-        let (tw, th) = path.axes(to.2, to.3);
-        let (pw, ph) = if path.side { (ph, pw) } else { (pw, ph) };
-        let n = n.min(ph as usize);
-        let (fcx, tcx) = (fx + fw / 2.0, tx + tw / 2.0);
-        let steps = if path.genie.is_some() { genie::STEPS } else { STEPS };
+        let (pw, ph) = (pw as f32, ph as f32);
+        let sprite = self.framed_picture(picture, from.0, from.1, pw, ph)?;
+        sprite.SetBorderMode(CompositionBorderMode::Soft)?;
+        // Quick to start, gentle to land, both ways.
+        let at = |t: f32| {
+            let p = if minimizing { scale_ease(t) } else { 1.0 - scale_ease(t) };
+            let mix = |a: f32, b: f32| a + (b - a) * p;
+            (v3(mix(from.0, to.0), mix(from.1, to.1), 0.0), v3(mix(from.2, to.2) / pw, mix(from.3, to.3) / ph, 1.0))
+        };
+        let (offset, scale) = (c.CreateVector3KeyFrameAnimation()?, c.CreateVector3KeyFrameAnimation()?);
+        for s in 0..=STEPS {
+            let t = s as f32 / STEPS as f32;
+            let (o, z) = at(t);
+            offset.InsertKeyFrameWithEasingFunction(t, o, linear)?;
+            scale.InsertKeyFrameWithEasingFunction(t, z, linear)?;
+        }
+        let (o, z) = at(0.0);
+        sprite.SetOffset(o)?;
+        sprite.SetScale(z)?;
+        for (prop, anim) in [("Offset", offset), ("Scale", scale)] {
+            anim.SetDuration(ms(duration_ms()))?;
+            sprite.StartAnimation(&HSTRING::from(prop), &anim)?;
+        }
+        kids.InsertAtTop(&sprite)
+    }
+
+    /// Cuts `picture` (`pw` by `ph` pixels) into `n` pieces, rows for a bottom dock or columns for
+    /// one at the side, and folds each into its part of the funnel all the way between the boxes
+    /// `from` and `to` (x, y, width, height). Every piece reaches `overlap` pixels under the next.
+    #[allow(clippy::too_many_arguments)]
+    fn pour(&self, kids: &VisualCollection, picture: &CompositionDrawingSurface, pw: u32, ph: u32, n: usize, from: (f32, f32, f32, f32), to: (f32, f32, f32, f32), genie: &Genie, side: bool, linear: &LinearEasingFunction, overlap: f32) -> Result<()> {
+        use windows::Foundation::Numerics::Matrix4x4;
+        let c = &self.gfx.compositor;
+        let axes = |x: f32, y: f32| if side { (y, x) } else { (x, y) };
+        let (fx, fy) = axes(from.0, from.1);
+        let (fw, fh) = axes(from.2, from.3);
+        let tx = axes(to.0, to.1).0;
+        let tw = axes(to.2, to.3).0;
+        let (pw, ph) = if side { (ph, pw) } else { (pw, ph) };
+        let n = n.min(ph as usize).max(1);
+        // The lines between the pieces: whole rows of the picture, and where they are at each key
+        // frame. Neighbours share theirs, so the pieces together are the picture.
+        let rows: Vec<usize> = (0..=n).map(|i| i * ph as usize / n).collect();
+        let lines: Vec<Vec<genie::Line>> = rows
+            .iter()
+            .map(|&r| {
+                let y = fy + r as f32 * fh / ph as f32;
+                (0..=genie::STEPS).map(|s| genie.line(y, (fx + fw / 2.0, fw), (tx + tw / 2.0, tw), s as f32 / genie::STEPS as f32)).collect()
+            })
+            .collect();
+        // The numbers of a fold that move, in the transform (which counts rows down, not across).
+        let names: [&HSTRING; 6] = if side {
+            [h!("TransformMatrix._22"), h!("TransformMatrix._12"), h!("TransformMatrix._42"), h!("TransformMatrix._11"), h!("TransformMatrix._41"), h!("TransformMatrix._14")]
+        } else {
+            [h!("TransformMatrix._11"), h!("TransformMatrix._21"), h!("TransformMatrix._41"), h!("TransformMatrix._22"), h!("TransformMatrix._42"), h!("TransformMatrix._24")]
+        };
         for i in 0..n {
-            // This strip's rows of the picture: the shared picture, shifted up so they show.
-            // Each strip keeps its rows' own size and is only scaled, which is cheap for the
-            // graphics card: nothing is redrawn while the effect plays.
-            let r0 = (i * ph as usize) / n;
-            let r1 = (((i + 1) * ph as usize) / n).max(r0 + 1).min(ph as usize);
-            let rows = (r1 - r0) as f32;
+            // This piece's rows of the picture: the shared picture, shifted so they show. Nothing
+            // is redrawn while the effect plays.
+            let count = (rows[i + 1] - rows[i]) as f32;
             let brush = c.CreateSurfaceBrushWithSurface(picture)?;
             brush.SetStretch(CompositionStretch::None)?;
             brush.SetHorizontalAlignmentRatio(0.0)?;
             brush.SetVerticalAlignmentRatio(0.0)?;
-            let (ox, oy) = path.axes(0.0, -(r0 as f32));
+            let (ox, oy) = axes(0.0, -(rows[i] as f32));
             brush.SetOffset(v2(ox, oy))?;
-            let strip = c.CreateSpriteVisual()?;
-            strip.SetBrush(&brush)?;
-            // Soft edges: the funnel's sides come out smooth, not stepped.
-            strip.SetBorderMode(CompositionBorderMode::Soft)?;
-
-            // The bottom strip has none below it to overlap: taller, it would stick out a pixel
-            // past the window's bottom edge.
-            let overlap = if i + 1 == n { 0.0 } else { overlap };
-            // Exactly where its own rows of the picture belong in the boxes (strips can hold a
-            // row more or less than their neighbours): the strips together are the picture, not
-            // a slightly shifted copy of it.
-            let (ys, ye) = (fy + r0 as f32 * fh / ph as f32, ty + r0 as f32 * th / ph as f32);
-            let (hs, he) = (rows * fh / ph as f32, rows * th / ph as f32);
-            // The overlap is more of the picture below the strip's own rows (the next strip's first
-            // ones), not its rows stretched taller, which would leave the whole picture slightly
-            // soft.
-            let shown = rows + (overlap * rows / hs.max(0.05)).min(rows);
-            // Where the strip is and how wide, at time t.
-            let at = |t: f32| -> (windows::Foundation::Numerics::Vector3, windows::Foundation::Numerics::Vector3) {
-                let (y, h, cx, w) = match &path.genie {
-                    Some(g) => {
-                        let p = g.place(ys, ys + hs, (fcx, fw), (tcx, tw), t);
-                        (p.start, p.length, p.middle, p.width)
-                    }
-                    None => {
-                        // Every strip moves as one picture: quick to start, gentle to land, both ways.
-                        let p = if path.minimizing { scale_ease(t) } else { 1.0 - scale_ease(t) };
-                        (ys + (ye - ys) * p, hs + (he - hs) * p, fcx + (tcx - fcx) * p, fw + (tw - fw) * p)
-                    }
-                };
-                let (x, y) = path.axes(cx - w / 2.0, y);
-                let (sx, sy) = path.axes(w / pw as f32, h / rows);
-                (v3(x, y, 0.0), v3(sx, sy, 1.0))
-            };
-            let offset = c.CreateVector3KeyFrameAnimation()?;
-            let size = c.CreateVector3KeyFrameAnimation()?;
-            for s in 0..=steps {
-                let t = s as f32 / steps as f32;
-                let (o, z) = at(t);
-                offset.InsertKeyFrameWithEasingFunction(t, o, linear)?;
-                size.InsertKeyFrameWithEasingFunction(t, z, linear)?;
+            let piece = c.CreateSpriteVisual()?;
+            piece.SetBrush(&brush)?;
+            // Soft edges: the funnel's sides come out smooth. Without an overlap (the shadow, whose
+            // own edges are see-through) they'd leave faint lines between the pieces.
+            piece.SetBorderMode(if overlap > 0.0 { CompositionBorderMode::Soft } else { CompositionBorderMode::Hard })?;
+            // The last piece has none after it to reach under.
+            let more = if i + 1 == n { 0.0 } else { (overlap * ph as f32 / fh).min(count) };
+            let (w, h) = axes(pw as f32, count + more);
+            piece.SetSize(v2(w, h))?;
+            let folds: Vec<[f32; 6]> = lines[i]
+                .iter()
+                .zip(&lines[i + 1])
+                .map(|(a, b)| Fold::between(*a, *b, pw as f32, count))
+                .map(|f| [f.wide, f.slant, f.left, f.long, f.top, f.lean])
+                .collect();
+            let [wide, slant, left, long, top, lean] = folds[0];
+            let still = Matrix4x4 { M33: 1.0, M44: 1.0, ..Default::default() };
+            piece.SetTransformMatrix(if side {
+                Matrix4x4 { M22: wide, M12: slant, M42: left, M11: long, M41: top, M14: lean, ..still }
+            } else {
+                Matrix4x4 { M11: wide, M21: slant, M41: left, M22: long, M42: top, M24: lean, ..still }
+            })?;
+            for (k, name) in names.into_iter().enumerate() {
+                let anim = c.CreateScalarKeyFrameAnimation()?;
+                for (s, fold) in folds.iter().enumerate() {
+                    anim.InsertKeyFrameWithEasingFunction(s as f32 / genie::STEPS as f32, fold[k], linear)?;
+                }
+                anim.SetDuration(ms(duration_ms()))?;
+                piece.StartAnimation(name, &anim)?;
             }
-            let (o, z) = at(0.0);
-            strip.SetOffset(o)?;
-            let (width, height) = path.axes(pw as f32, shown);
-            strip.SetSize(v2(width, height))?;
-            strip.SetScale(z)?;
-            for (prop, anim) in [("Offset", offset.cast::<CompositionAnimation>()?), ("Scale", size.cast::<CompositionAnimation>()?)] {
-                anim.cast::<KeyFrameAnimation>()?.SetDuration(ms(duration_ms()))?;
-                strip.StartAnimation(&HSTRING::from(prop), &anim)?;
-            }
-            kids.InsertAtTop(&strip)?;
+            kids.InsertAtTop(&piece)?;
         }
         Ok(())
     }
 
     /// The window's picture for the graphics card, with Windows 11's rounded corners cut into
     /// it (smooth-edged) when the window has them: every part of the effect, the still cover,
-    /// the bending strips and the last sharp frame, then has the same corners.
+    /// the bending pieces and the last sharp frame, then has the same corners.
     fn picture(&self, snap: &snapshot::Snap, win: RECT) -> Result<CompositionDrawingSurface> {
         self.gfx.image_surface(&self.shaped(snap, win), snap.w, snap.h)
     }
@@ -2553,7 +2565,7 @@ impl Lamp {
     }
 
     /// Shows the window's picture, still, exactly where the window was (the first frame of a
-    /// minimize, up before the window itself disappears). Returns the picture for the strips.
+    /// minimize, up before the window itself disappears). Returns the picture for the pieces.
     fn cover(&self, snap: &snapshot::Snap, win: RECT, icon: RECT) -> Result<CompositionDrawingSurface> {
         let (bx, by, bw, bh) = bounds(win, icon);
         let kids = self.gfx.root.Children()?;
@@ -2589,17 +2601,13 @@ impl Lamp {
         let along = |x: f32, y: f32| if side { x } else { y };
         let windows = 1 + LAMPS.with(|l| l.iter().filter(|l| l.try_borrow().is_ok_and(|l| l.as_ref().is_some_and(|lamp| lamp.hwnd != self.hwnd && lamp.busy()))).count());
         let (from, to) = (along(wx, wy), along(ix, iy));
-        let path = Path {
-            side,
-            minimizing,
-            genie: genie().then(|| Genie::new(minimizing, (from, from + along(ww, wh)), (to, to + along(iw, ih)))),
-        };
+        let funnel = genie().then(|| Genie::new(minimizing, (from, from + along(ww, wh)), (to, to + along(iw, ih))));
 
         let kids = self.gfx.root.Children()?;
         kids.RemoveAll()?;
         let linear = c.CreateLinearEasingFunction()?;
         // The plain shrink fades into the icon over its last quarter (and out of it, restoring):
-        // all of it at once, so rows the strips overlap don't show as bands.
+        // all of it at once, so rows the pieces overlap don't show as bands.
         let _ = self.gfx.root.StopAnimation(&HSTRING::from("Opacity"));
         self.gfx.root.SetOpacity(1.0)?;
         if !genie() {
@@ -2613,12 +2621,12 @@ impl Lamp {
             self.gfx.root.SetOpacity(if minimizing { 1.0 } else { 0.0 })?;
             self.gfx.root.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
         }
-        // The picture goes to the graphics card once; each strip shows its own rows of it.
+        // The picture goes to the graphics card once; each piece shows its own rows of it.
         let picture = match picture {
             Some(p) => p,
             None => self.picture(snap, win)?,
         };
-        // The window's shadow, in strips of its own that take the same paths as the window's:
+        // The window's shadow, in pieces of its own that take the same paths as the window's:
         // it bends and shrinks into the icon with the window, and grows back out with it.
         let shadow_box = c.CreateContainerVisual()?;
         kids.InsertAtTop(&shadow_box)?;
@@ -2626,16 +2634,20 @@ impl Lamp {
             let (kw, kh) = (iw / ww, ih / wh);
             let from = (wx - m, wy - m + off, ww + 2.0 * m, wh + 2.0 * m);
             let to = (ix - m * kw, iy + (off - m) * kh, (ww + 2.0 * m) * kw, (wh + 2.0 * m) * kh);
-            let n = if genie() { (((if side { from.2 } else { from.3 }) / 6.0) as usize).clamp(16, 192).min((if side { sw } else { sh }) as usize).max(1) } else { 1 };
-            self.strips(&shadow_box.Children()?, &spic, sw, sh, n, from, to, &path, &linear, 0.0)?;
+            let under = shadow_box.Children()?;
+            match &funnel {
+                Some(g) => self.pour(&under, &spic, sw, sh, piece_count(along(from.2, from.3), SHADOW_PIECE_PX, MAX_SHADOW_PIECES, windows), from, to, g, side, &linear, 0.0)?,
+                None => self.shrink(&under, &spic, sw, sh, from, to, minimizing, &linear)?,
+            }
         }
         *self.shade.borrow_mut() = Some(shadow_box);
-        let length = if side { ww } else { wh };
-        // (Nothing bends in the plain shrink: it's one piece, which leaves room to move many windows.)
-        let n = if genie() { strip_count(length, STRIP_PX, MAX_STRIPS, windows) } else { 1 };
-        self.strips(&kids, &picture, snap.w, snap.h, n, (wx, wy, ww, wh), (ix, iy, iw, ih), &path, &linear, 1.0)?;
+        let (whole, icon_box) = ((wx, wy, ww, wh), (ix, iy, iw, ih));
+        match &funnel {
+            Some(g) => self.pour(&kids, &picture, snap.w, snap.h, piece_count(along(ww, wh), PIECE_PX, MAX_PIECES, windows), whole, icon_box, g, side, &linear, OVERLAP)?,
+            None => self.shrink(&kids, &picture, snap.w, snap.h, whole, icon_box, minimizing, &linear)?,
+        }
         if !minimizing {
-            // The strips overlap a pixel and sit at in-between positions (no seams while they
+            // The pieces overlap a pixel and sit at in-between positions (no seams while they
             // move), which leaves the opened-out window slightly soft. On the very last frame a
             // single picture, exactly over the window and pixel for pixel, takes their place,
             // so the hand-over to the window itself is sharp to sharp.
