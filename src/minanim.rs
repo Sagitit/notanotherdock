@@ -605,10 +605,13 @@ fn play_minimized(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
         }
         // A fast click can leave us without a new picture. For the moment it shows, shrinking, an
         // older one does. Without any (an app protected from capture), no effect.
-        let older = snapshot::get(target).filter(|s| has_content(s) && same_shape((win.right - win.left) as u32, (win.bottom - win.top) as u32, s));
+        let older = snapshot::get(target).filter(|s| has_content(s) && {
+            let shown = visible_part(s, win);
+            same_shape((shown.right - shown.left).max(0) as u32, (shown.bottom - shown.top).max(0) as u32, s)
+        });
         log(&match &older {
             Some(s) => format!("minimize: no new picture, one {:?} old plays", s.taken.elapsed()),
-            None => "minimize: no picture at all, no effect".into(),
+            None => format!("minimize: no picture that fits, no effect (has one: {})", snapshot::get(target).is_some()),
         });
         if let Some(s) = older { start(engine, target, &s, win, icon, true); }
         return false;
