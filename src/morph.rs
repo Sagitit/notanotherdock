@@ -305,8 +305,7 @@ impl Stage {
         self.waiting.set(false);
         self.opened.set(open.then(Instant::now));
         if open{
-            self.rest(g);
-            let _=g.panel.SetOpacity(0.);
+            self.hold(g);
             self.clip_to(hwnd,self.panel);
         }
         let alpha=if open{1.}else{0.};
@@ -324,8 +323,16 @@ impl Stage {
 
     /// Puts the panel straight in place, open, with nothing moving.
     pub fn rest(&self, g: &Glass) {
+        let _ = g.panel.StopAnimation(&HSTRING::from("Opacity"));
+        let _ = g.panel.SetOpacity(1.0);
+        self.hold(g);
+    }
+
+    /// Like [`Stage::rest`], but however see-through the panel is now, it stays (and carries on
+    /// if it's fading).
+    pub fn hold(&self, g: &Glass) {
         self.jumped.set(false);
-        for p in ["Offset", "Size", "Opacity"] {
+        for p in ["Offset", "Size"] {
             let _ = g.panel.StopAnimation(&HSTRING::from(p));
         }
         let _ = g.content.StopAnimation(&HSTRING::from("Opacity"));
@@ -337,7 +344,6 @@ impl Stage {
         let (bx, by) = self.base();
         let _ = g.panel.SetOffset(v3(bx, by, 0.0));
         let _ = g.panel.SetSize(v2((self.panel.right - self.panel.left) as f32, (self.panel.bottom - self.panel.top) as f32));
-        let _ = g.panel.SetOpacity(1.0);
         let _ = g.content.SetOpacity(1.0);
         let _ = g.brush.SetOffset(v2(0.0, 0.0));
     }

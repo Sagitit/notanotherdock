@@ -127,8 +127,8 @@ impl Dock {
         let patch = c.CreateVisualSurface()?;
         patch.SetSourceVisual(&liquid.visual)?;
         for (prop, expr) in [
-            ("SourceOffset", format!("Vector2(w.Offset.X + p.Offset.X - {reach}, w.Offset.Y + p.Offset.Y - {reach})")),
-            ("SourceSize", format!("Vector2(p.Size.X + {}, p.Size.Y + {})", 2.0 * reach, 2.0 * reach)),
+            ("SourceOffset", format!("Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41 - {reach} * p.TransformMatrix._11, w.Offset.Y + p.Offset.Y + p.TransformMatrix._42 - {reach} * p.TransformMatrix._22)")),
+            ("SourceSize", format!("Vector2((p.Size.X + {}) * p.TransformMatrix._11, (p.Size.Y + {}) * p.TransformMatrix._22)", 2.0 * reach, 2.0 * reach)),
         ] {
             let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
             ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
@@ -217,12 +217,15 @@ impl Dock {
     }
 
     /// A piece of glass filled with the part of `source` (laid out like the dock window)
-    /// behind it, following the piece as it grows and slides.
+    /// behind it, following the piece as it grows, slides and is squashed (see `squash.rs`).
     fn copy_body(&self, plate: &ContainerVisual, mask: &CompositionBrush, source: &Visual) -> Result<()> {
         let c = &self.gfx.compositor;
         let patch = c.CreateVisualSurface()?;
         patch.SetSourceVisual(source)?;
-        for (prop, expr) in [("SourceOffset", "Vector2(w.Offset.X + p.Offset.X, w.Offset.Y + p.Offset.Y)"), ("SourceSize", "p.Size")] {
+        for (prop, expr) in [
+            ("SourceOffset", "Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41, w.Offset.Y + p.Offset.Y + p.TransformMatrix._42)"),
+            ("SourceSize", "Vector2(p.Size.X * p.TransformMatrix._11, p.Size.Y * p.TransformMatrix._22)"),
+        ] {
             let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
             ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
             ex.SetReferenceParameter(&HSTRING::from("w"), &self.gfx.root)?;
@@ -273,10 +276,13 @@ impl Dock {
         tail.SetBrush(&tail_brush)?;
         tail.SetSize(v2(1.0, m.plate_h))?;
         bind(&c, &tail, "Offset", &format!("Vector3({STATUS_LEFT} + g.TX * g.SideScale, g.Top + g.TY, 0)"), &[("g", &g)])?;
+        let pod = c.CreateContainerVisual()?;
         if let Some(label) = &self.tooltip.label {
+            let pod_parts = pod.Children()?;
+            pod_parts.InsertAtTop(&sprite)?;
+            pod_parts.InsertAtTop(&tail)?;
             self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&island, label)?;
-            self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&sprite, label)?;
-            self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&tail, label)?;
+            self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&pod, label)?;
         }
         let highlight=c.CreateSpriteVisual()?;
         let value=if self.cfg.glass().light {0}else{255};
@@ -290,6 +296,8 @@ impl Dock {
         highlight.SetImplicitAnimations(&fade)?;
         sprite.Children()?.InsertAtBottom(&highlight)?;
         self.status = Some(StatusArea {
+            island,
+            pod,
             highlight,
             highlight_r: 6.*widget_scale(&self.cfg,&m).max(m.s),
             sprite,
@@ -427,7 +435,7 @@ impl Dock {
         st.icons.retain(|key, p| {
             let keep = tray.iter().any(|t| t.key == *key);
             if !keep {
-                if let Ok(children) = self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children() {
+                if let Ok(children) = st.pod.Children() {
                     let _ = children.Remove(&p.visual);
                 }
             }

@@ -345,8 +345,13 @@ pub(super) fn toggle() {
         if floating {
             p.stage.grow(p.hwnd, &p.gfx.compositor, &p.glass(), true);
         } else {
-            p.stage.rest(&p.glass());
-            let _ = p.visuals.panel.SetOpacity(0.);
+            // Opened again while still fading out, the field comes back from where it is.
+            if IsWindowVisible(p.hwnd).as_bool() {
+                p.stage.hold(&p.glass());
+            } else {
+                p.stage.rest(&p.glass());
+                let _ = p.visuals.panel.SetOpacity(0.);
+            }
         }
         p.hwnd
     }) else {
