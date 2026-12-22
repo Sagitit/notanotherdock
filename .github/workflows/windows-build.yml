@@ -5,7 +5,8 @@ permissions:
   contents: read
 jobs:
   shade:
-    runs-on: windows-2025
+    runs-on: ${{ matrix.os }}
+    strategy: { matrix: { os: [windows-2025, windows-11-arm] }, fail-fast: false }
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

@@ -4,6 +4,10 @@ from PIL import ImageGrab
 u,d=ctypes.windll.user32,ctypes.windll.dwmapi
 u.SetProcessDPIAware()
 print('SHADE build',sys.getwindowsversion(),platform.version(),flush=True)
+for a in (0x1025,0x103F):
+    print('SHADE spi',hex(a),u.SystemParametersInfoW(a,0,ctypes.c_void_p(1),3),flush=True)
+k=winreg.CreateKey(winreg.HKEY_CURRENT_USER,r'Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects'); winreg.SetValueEx(k,'VisualFXSetting',0,winreg.REG_DWORD,1)
+x=ctypes.c_int(); u.SystemParametersInfoW(0x1024,0,ctypes.byref(x),0); print('SHADE dropshadow',x.value,flush=True)
 def reg(n,v):
     k=winreg.CreateKey(winreg.HKEY_CURRENT_USER,r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize')
     winreg.SetValueEx(k,n,0,winreg.REG_DWORD,v)
