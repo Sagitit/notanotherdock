@@ -25,8 +25,9 @@ use crate::{config::Config, morph, textedit::TextEdit};
 use std::sync::mpsc::{self, Receiver, Sender};
 const ROW: f32 = 48.;
 const PAD: f32 = 3.;
-/// Rows drawn beyond each edge of the visible results, for scrolling.
-const OVERSCAN: usize = 6;
+/// Rows drawn beyond each edge of the visible results, for scrolling. Also the most
+/// one wheel event moves, so the slide always starts from the rows it left.
+const OVERSCAN: usize = 8;
 /// Space between the results' glass and the dock in dock placement, so they float above it.
 const GAP: f32 = 8.;
 
@@ -674,7 +675,11 @@ impl DockSearch {
         }
     }
     fn stop_sliding(&mut self) {
-        self.sliding = None;
+        // Without a scroll, the offset may belong to a category slide. Leave that running.
+        if self.sliding.take().is_some() {
+            let _ = self.visuals.content.StopAnimation(&HSTRING::from("Offset"));
+            let _ = self.visuals.content.SetOffset(crate::gfx::v3(0., 0., 0.));
+        }
     }
     fn join_layers(&self) {
         let _ = self.visuals.lower.SetIsVisible(false);
@@ -1671,7 +1676,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with(|p| {
                     let (steps, rest) = crate::widgets::slot::wheel_steps(p.list.wheel, (wp.0 >> 16) as i16 as i32);
                     p.list.wheel = rest;
-                    p.steps((steps < 0) != p.cfg.search.floating, steps.unsigned_abs().min(8) as usize);
+                    p.steps((steps < 0) != p.cfg.search.floating, (steps.unsigned_abs() as usize).min(OVERSCAN));
                 });
             }
             WM_MOUSEMOVE => {
