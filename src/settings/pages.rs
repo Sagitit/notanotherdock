@@ -337,6 +337,7 @@ impl View<'_> {
                         row("status_area", "\u{E823}", "Show clock and tray icons", "Time, date, tray icons, network, sound and battery at the right end of the dock", Toggle),
                         row("native_tray_menus", "\u{E8FD}", "Use original tray menus", "Show all commands and submenus provided by each app. Turn off for glass menus.", Toggle),
                         row("clock_seconds", "\u{E916}", "Show seconds", "The clock shows seconds too", Toggle),
+                        row("stack_status_icons", "\u{E8A9}", "Stack network, sound and battery", "On a side dock, one above the other and bigger, instead of side by side", Toggle),
                         row("show_status_labels", "\u{E823}", "Show clock and tray labels", "Include Quick Settings and hidden icons", Toggle),
                         row("tip_delay_ms", "\u{E823}", "Label delay", "How long to rest the mouse on the clock or a tray icon before its label shows", Slider { min: 0.0, max: 2000.0, step: 50.0, unit: " ms", decimals: 0 }),
                         row("hide_taskbar", "\u{E7C4}", "Hide the Windows taskbar", "It comes back when you quit Not Another Dock", Toggle),

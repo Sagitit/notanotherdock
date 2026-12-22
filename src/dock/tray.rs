@@ -252,6 +252,9 @@ impl Dock {
         let offset = format!("Vector3({STATUS_LEFT}, g.Top, 0)");
         g.InsertScalar(&HSTRING::from("TW"), 1.0)?;
         g.InsertScalar(&HSTRING::from("TX"), 0.0)?;
+        // How far the pictures move across the rail to land on whole screen pixels.
+        g.InsertScalar(&HSTRING::from("TY"), 0.0)?;
+        let picture_offset = format!("Vector3({STATUS_LEFT}, g.Top + g.TY, 0)");
         // The status area keeps its own layout as its content changes width.
         let island = if self.cfg.layout.pill_spacing == 0.0 { self.pill_separator(&g, "0.0")? } else { self.glass()? };
         bind(&c, &island, "Size", "Vector2(g.TW * g.SideScale, g.Height)", &[("g", &g)])?;
@@ -260,17 +263,16 @@ impl Dock {
         let sprite = c.CreateSpriteVisual()?;
         sprite.SetBrush(&c.CreateSurfaceBrushWithSurface(&surface)?)?;
         sprite.SetSize(v2(1.0, m.plate_h))?;
-        bind(&c, &sprite, "Offset", &offset, &[("g", &g)])?;
+        bind(&c, &sprite, "Offset", &picture_offset, &[("g", &g)])?;
         let tail_surface = self.gfx.new_surface(1.0, m.plate_h)?;
         let tail = c.CreateSpriteVisual()?;
+        // Drawn at the side rail's scale and stretched back to dock size, which the rail's
+        // scale undoes: shown pixel for pixel (see `Gfx::draw_status`).
         let tail_brush = c.CreateSurfaceBrushWithSurface(&tail_surface)?;
-        if self.cfg.layout.dock_edge.side() {
-            tail_brush.SetStretch(CompositionStretch::Fill)?;
-            tail_brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::MagLinearMinLinearMipLinear)?;
-        }
+        tail_brush.SetStretch(CompositionStretch::Fill)?;
         tail.SetBrush(&tail_brush)?;
         tail.SetSize(v2(1.0, m.plate_h))?;
-        bind(&c, &tail, "Offset", &format!("Vector3({STATUS_LEFT} + g.TX * g.SideScale, g.Top, 0)"), &[("g", &g)])?;
+        bind(&c, &tail, "Offset", &format!("Vector3({STATUS_LEFT} + g.TX * g.SideScale, g.Top + g.TY, 0)"), &[("g", &g)])?;
         if let Some(label) = &self.tooltip.label {
             self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&island, label)?;
             self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&sprite, label)?;
@@ -280,7 +282,7 @@ impl Dock {
         let value=if self.cfg.glass().light {0}else{255};
         let mask=c.CreateMaskBrush()?;
         mask.SetSource(&c.CreateColorBrushWithColor(windows::UI::Color{A:21,R:value,G:value,B:value})?)?;
-        mask.SetMask(&self.gfx.rounded_brush(6.*widget_scale(&self.cfg,&m),None)?)?;
+        mask.SetMask(&self.gfx.rounded_brush(6.*widget_scale(&self.cfg,&m).max(m.s),None)?)?;
         highlight.SetBrush(&mask)?;
         highlight.SetOpacity(0.)?;
         let fade=self.gfx.implicit_animations(if crate::motion::reduced(){0}else{self.cfg.dock_ms()})?;
@@ -289,6 +291,7 @@ impl Dock {
         sprite.Children()?.InsertAtBottom(&highlight)?;
         self.status = Some(StatusArea {
             highlight,
+            highlight_r: 6.*widget_scale(&self.cfg,&m).max(m.s),
             sprite,
             surface,
             tail,
@@ -299,6 +302,7 @@ impl Dock {
             icons: HashMap::new(),
             tray_gap: None,
             width: 0.0,
+            density: 0.0,
             zones: Vec::new(),
             overflow: false,
             tray_keys: Vec::new(),
@@ -319,9 +323,33 @@ impl Dock {
         Ok(())
     }
 
+    /// The status glass's corner radius 4 px in, where the highlights at the pill's ends (the
+    /// arrow, the clock) sit: they take it on all their corners.
+    pub(super) fn status_end_r(&self) -> f32 {
+        let m = self.metrics();
+        let s = widget_scale(&self.cfg, &m).max(m.s);
+        let glass = (self.cfg.layout.corner_radius * m.s).min(m.plate_h / 2.);
+        (glass - 4. * s).max(0.)
+    }
+
     /// Width the status area takes in the row (0 when it's off).
     pub(super) fn status_width(&self) -> f32 {
         self.status.as_ref().map_or(0.0, |s| s.width)
+    }
+
+    /// The scale the status area is shown at, which it is drawn at too: below 1 on a crowded
+    /// side rail, which the compositor shrinks to fit the screen.
+    pub(super) fn status_density(&self) -> f32 {
+        if self.cfg.layout.dock_edge.side() { self.rail_scale.clamp(0.05, 1.) } else { 1. }
+    }
+
+    /// Draws the status area again if the side rail's scale changed since it was drawn (an app
+    /// or widget came, went or changed size): stretched to the new scale, it looks soft.
+    pub(super) fn sharpen_status(&mut self) {
+        let density = self.status_density();
+        if self.status.as_ref().is_some_and(|st| st.density != density) {
+            self.redraw_status();
+        }
     }
 
     /// Redraws the status area; if its width changed, the dock re-lays itself out around it.
@@ -335,6 +363,13 @@ impl Dock {
         let glyphs = self.sys.glyphs();
         let overflow_open = crate::overflow::is_open();
         let lit = self.lit_zone(overflow as usize + tray.len());
+        let end_r = self.status_end_r();
+        // A crowded side rail is shrunk by the compositor: draw at the size it is shown at, so
+        // it is shown pixel for pixel (drawing bigger and letting it shrink looks soft).
+        let density = self.status_density();
+        // The rail is shrunk towards the screen edge, so whole pixels count from there.
+        let reach = self.depth() as f32 - (m.win_h - m.plate_h);
+        let across = if self.cfg.layout.dock_edge.side() { reach - crate::gfx::whole_pixel(reach, density) } else { 0. };
         let Some(st) = self.status.as_mut() else { return };
         st.lit = lit;
         let look = crate::gfx::StatusLook {
@@ -343,6 +378,9 @@ impl Dock {
             overflow_open,
             tray: tray.iter().map(|t| t.image.as_deref()).collect(),
             glyphs,
+            battery: self.sys.battery,
+            stack: self.cfg.status.stack_status_icons,
+            end_r,
             time: &self.sys.time,
             date: &self.sys.date,
             dot: crate::notes::count() > 0,
@@ -352,22 +390,37 @@ impl Dock {
         };
         let look_dot = look.dot;
         // The clock and tray grow and shrink with the dock (sized for the default 52 px icons).
-        let s = widget_scale(&self.cfg,&m);
-        let Ok((w, zones)) = self.gfx.draw_status(&st.surface, &look, m.plate_h, s) else { return };
-        let _ = st.sprite.SetSize(v2(w, m.plate_h));
-        if let Some(z)=st.hover.and_then(|i|zones.get(i)){
-            let h=if self.cfg.layout.dock_edge.side() {m.plate_h-8.*s} else {(m.plate_h-14.*s).min(44.*s)};
-            let _=st.highlight.SetOffset(v3(z[0]+s,(m.plate_h-h)*0.5,0.));
-            let _=st.highlight.SetSize(v2((z[1]-z[0]-2.*s).max(1.),h));
+        // Never smaller than Windows' own taskbar draws them, even on a small dock.
+        let s = widget_scale(&self.cfg,&m).max(m.s);
+        let text_density = density;
+        let Ok((w, zones)) = self.gfx.draw_status(&st.surface, &look, m.plate_h, s, text_density) else { return };
+        let (sw, sh) = crate::gfx::status_surface_size(w, m.plate_h, text_density);
+        let _ = st.sprite.SetSize(v2(sw, sh));
+        st.density = density;
+        if let Some(i)=st.hover.filter(|&i|i<zones.len()){
+            let side=self.cfg.layout.dock_edge.side();
+            let h=if side {m.plate_h-8.*s} else {(m.plate_h-14.*s).min(44.*s)};
+            let [l,r,radius]=crate::gfx::status_highlight(side,&zones,i,w,end_r,s);
+            // Its corners change with the zone: a new mask only then.
+            if (st.highlight_r-radius).abs()>0.01 {
+                let shaped=||->Result<()> {
+                    let mask:CompositionMaskBrush=st.highlight.Brush()?.cast()?;
+                    mask.SetMask(&self.gfx.rounded_brush(radius,None)?)
+                };
+                if shaped().is_ok() {st.highlight_r=radius;}
+            }
+            let _=st.highlight.SetOffset(v3(l,(m.plate_h-h)*0.5,0.));
+            let _=st.highlight.SetSize(v2(r-l,h));
             let _=st.highlight.SetOpacity(if st.pressed==st.hover{0.55}else{1.});
         }else{let _=st.highlight.SetOpacity(0.);}
         // The system icons and the clock: drawn again only when what they show changes.
         let (tail_left, tail_w) = crate::gfx::Gfx::status_tail_span(&look, &zones);
         let tail_zones: Vec<[f32; 2]> = zones.iter().map(|z| [z[0] - tail_left, z[1] - tail_left]).collect();
-        let tail_now = format!("{}|{}|{:?}|{}|{}|{s}|{:?}", look.time, look.date, look.glyphs, look.dot, look.ink, &tail_zones[look.overflow as usize + look.tray.len()..]);
-        if tail_now != st.tail_drawn && self.gfx.draw_status_tail(&st.tail_surface, &look, &zones, m.plate_h, s).is_ok() {
+        let tail_now = format!("{}|{}|{:?}|{:?}|{}|{}|{s}|{text_density}|{:?}", look.time, look.date, look.glyphs, look.battery, look.dot, look.ink, &tail_zones[look.overflow as usize + look.tray.len()..]);
+        if tail_now != st.tail_drawn && self.gfx.draw_status_tail(&st.tail_surface, &look, &zones, m.plate_h, s, text_density).is_ok() {
             st.tail_drawn = tail_now;
-            let _ = st.tail.SetSize(v2(tail_w, m.plate_h));
+            let (tw, th) = crate::gfx::status_surface_size(tail_w, m.plate_h, text_density);
+            let _ = st.tail.SetSize(v2(tw, th));
         }
         drop(look);
         // The tray icons: a piece each, drawn again only when its picture changes.
@@ -382,9 +435,10 @@ impl Dock {
         });
         let c = self.gfx.compositor.clone();
         for t in &tray {
-            let size = if self.cfg.layout.dock_edge.side() { (23. * s).round() } else { crate::gfx::Gfx::tray_icon_px(t.image.as_deref(), s) };
+            // Taskbar size on every edge (a side dock's used to be 23 px, bigger than the rest).
+            let size = crate::gfx::Gfx::tray_icon_px(t.image.as_deref(), s);
             if !st.icons.contains_key(&t.key) {
-                let Some(piece) = new_tray_piece(&self.gfx, &c, &st.sprite, self.visuals.g.as_ref(), size, ((m.plate_h - size) / 2.0).round()) else { continue };
+                let Some(piece) = new_tray_piece(&self.gfx, &c, &st.sprite, self.visuals.g.as_ref(), size) else { continue };
                 st.icons.insert(t.key.clone(), piece);
             }
             let Some(p) = st.icons.get_mut(&t.key) else { continue };
@@ -393,14 +447,24 @@ impl Dock {
                 (None, None) => true,
                 _ => false,
             };
-            if !same || (p.size - size).abs() > 0.1 {
+            // Like the clock, drawn at the size the side rail is shown at.
+            let px = (size * density).round().max(1.);
+            if !same || (p.size - size).abs() > 0.1 || (p.px - px).abs() > 0.1 {
                 if let Some(img) = &t.image {
-                    let _ = self.gfx.draw_tray_icon(&p.surface, img, size);
+                    let _ = self.gfx.draw_tray_icon(&p.surface, img, px);
                 }
-                let _ = p.visual.SetSize(v2(size, size));
-                let _ = p.visual.SetTransformMatrix(axis_matrix(self.cfg.layout.dock_edge,size,true));
+                p.px = px;
                 p.img = t.image.clone();
                 p.size = size;
+            }
+            // Shown at exactly the pixels it was drawn at, on whole ones.
+            let shown = px / density;
+            if (p.shown - shown).abs() > 0.001 || p.plate_h != m.plate_h {
+                let _ = p.visual.SetSize(v2(shown, shown));
+                let _ = p.visual.SetTransformMatrix(axis_matrix(self.cfg.layout.dock_edge,shown,true));
+                set(&p.props, "Y", crate::gfx::whole_pixel((m.plate_h - shown) / 2., density));
+                p.shown = shown;
+                p.plate_h = m.plate_h;
             }
         }
         st.overflow = overflow;
@@ -411,7 +475,8 @@ impl Dock {
         // The glass and the clock end slide to their new places with the icons.
         let dur = self.cfg.dock_ms();
         if let Some(g) = self.visuals.g.as_ref() {
-            for (name, last, v) in [("TW", &mut st.tw, w), ("TX", &mut st.tx, tail_left)] {
+            set(g, "TY", across);
+            for (name, last, v) in [("TW", &mut st.tw, w), ("TX", &mut st.tx, crate::gfx::whole_pixel(tail_left, density))] {
                 if last.is_nan() {
                     snap(g, name, last, v);
                 } else {
@@ -435,6 +500,9 @@ impl Dock {
             if !self.pointer.hovering {
                 self.set_rest_region();
             }
+            // Its own new width can change the rail's scale. The width is settled now, so this
+            // draws at most once more.
+            self.sharpen_status();
         }
         self.publish_tray_spots();
     }
@@ -445,6 +513,7 @@ impl Dock {
     fn place_tray_icons(&mut self) {
         let dur = if self.visuals.assembling { 0 } else { self.cfg.dock_ms() };
         let c = self.gfx.compositor.clone();
+        let density = self.status_density();
         let Some(st) = self.status.as_mut() else { return };
         let first = st.overflow as usize;
         let dragged = st.tray_drag.as_ref().filter(|d| d.2).map(|d| d.0.clone());
@@ -455,7 +524,7 @@ impl Dock {
         }
         for (j, key) in order.into_iter().enumerate() {
             let (Some(z), Some(p)) = (st.zones.get(first + j), st.icons.get_mut(key)) else { continue };
-            let x = (z[0] + (z[1] - z[0] - p.size) / 2.0).round();
+            let x = crate::gfx::whole_pixel(z[0] + (z[1] - z[0] - p.shown) / 2.0, density);
             if dragged.as_ref() == Some(key) {
                 if !p.hidden {
                     let _ = p.visual.StopAnimation(&HSTRING::from("Opacity"));
@@ -696,7 +765,13 @@ impl Dock {
             return;
         }
         let slide = self.cfg.animation.hover_glide && !crate::motion::reduced() && st.hover.is_some() && zone.is_some();
-        if let Ok(animations) = self.gfx.implicit_animations(if slide { self.cfg.dock_ms() } else { 0 }) {
+        if let Ok(animations) = self.gfx.implicit_animations(if crate::motion::reduced() { 0 } else { self.cfg.dock_ms() }) {
+            // Coming or going, it fades in place; only between two zones does it glide.
+            if !slide {
+                for prop in ["Offset", "Size", "Scale"] {
+                    let _ = animations.Remove(&HSTRING::from(prop));
+                }
+            }
             let _ = st.highlight.SetImplicitAnimations(&animations);
         }
         st.hover = zone;
@@ -970,5 +1045,27 @@ impl Dock {
             }
         }
         crate::tray::set_spots(spots);
+        // On a side, this dock is the taskbar apps should open their flyouts beside.
+        let bar = match self.cfg.layout.dock_edge {
+            config::Edge::Bottom => None,
+            edge => {
+                let thick = (m.plate_h + self.margin_px() + 4. * m.s).ceil() as i32;
+                let mon = self.monitor;
+                Some(if edge == config::Edge::Left {
+                    (windows::Win32::UI::Shell::ABE_LEFT, RECT { right: mon.left + thick, ..mon })
+                } else {
+                    (windows::Win32::UI::Shell::ABE_RIGHT, RECT { left: mon.right - thick, ..mon })
+                })
+            }
+        };
+        crate::tray::set_side_bar(bar);
+        crate::tray::trace(|| format!("status: edge={:?} dpi_scale={} m.s={} plate_h={} rail_scale={} win={},{},{},{} spots={:?}",
+            self.cfg.layout.dock_edge, self.scale, m.s, m.plate_h, self.rail_scale, wr.left, wr.top, wr.right, wr.bottom,
+            spots_log(&st.tray_keys, &st.zones)));
     }
+}
+
+/// Tray keys and their zones, for the tray log.
+fn spots_log(keys: &[String], zones: &[[f32; 2]]) -> String {
+    format!("{} keys, zones {:?}", keys.len(), zones)
 }

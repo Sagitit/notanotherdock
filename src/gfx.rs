@@ -1107,6 +1107,14 @@ pub struct StatusLook<'a> {
     pub tray: Vec<Option<&'a (Vec<u8>, u32, u32)>>,
     /// Segoe Fluent Icons glyphs: network, sound, battery.
     pub glyphs: Vec<String>,
+    /// The battery's charge and whether it is plugged in (its glyph is the last one): it is
+    /// drawn in colour, green, amber when low and red when nearly empty.
+    pub battery: Option<(u8, bool)>,
+    /// On a side dock: the network, sound and battery icons one above the other.
+    pub stack: bool,
+    /// Side dock: the corner radius of the glass 4 px in (where the highlights sit), so the
+    /// highlights at the pill's ends follow its curve there.
+    pub end_r: f32,
     pub time: &'a str,
     pub date: &'a str,
     /// Zone under the mouse (tray icons first, then the system icons, then the clock).
@@ -1470,6 +1478,86 @@ impl Gfx {
     }
 }
 
+/// The surface size, in pixels, for a `w` by `h` piece of the status area drawn at `density`.
+pub fn status_surface_px(w: f32, h: f32, density: f32) -> (i32, i32) {
+    (((w * density).ceil() as i32).max(1), ((h * density).ceil() as i32).max(1))
+}
+
+/// The size to give the visual showing such a surface, so the compositor shows it pixel for
+/// pixel (no resampling, which is what blurs the text).
+pub fn status_surface_size(w: f32, h: f32, density: f32) -> (f32, f32) {
+    let (pw, ph) = status_surface_px(w, h, density);
+    (pw as f32 / density, ph as f32 / density)
+}
+
+/// The place nearest to `v` that lands on a whole screen pixel when shown at `density`. Between
+/// two pixels a picture is blended across both, which blurs it even at its exact size.
+pub fn whole_pixel(v: f32, density: f32) -> f32 {
+    (v * density).round() / density
+}
+
+/// The battery's charge colour (Windows' success, caution and critical colours): green while
+/// charging or above 20%, amber at 20% or less, red at 10% or less. Darker on light glass.
+pub fn battery_colour(pct: u8, plugged: bool, ink: bool) -> D2D1_COLOR_F {
+    let rgb = |c: u32| D2D1_COLOR_F { r: ((c >> 16) & 255) as f32 / 255., g: ((c >> 8) & 255) as f32 / 255., b: (c & 255) as f32 / 255., a: 1.0 };
+    let (dark_glass, light_glass) = if plugged || pct > 20 {
+        (0x6CCB5F, 0x0F7B0F)
+    } else if pct > 10 {
+        (0xFCE100, 0x9D5D00)
+    } else {
+        (0xFF99A4, 0xC42B1C)
+    };
+    rgb(if ink { light_glass } else { dark_glass })
+}
+
+/// Small text for the status area, as Windows' taskbar clock draws it: natural (symmetric)
+/// greyscale smoothing so the font keeps its shape, but grid-fitted vertically and with extra
+/// greyscale contrast, so strokes come out solid white rather than half-grey. (GDI-classic
+/// rendering was crisp but made Segoe UI Variable thin and spindly.)
+unsafe fn crisp_text(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory) {
+    unsafe {
+        ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        if let Ok(f2) = dwrite.cast::<IDWriteFactory2>() {
+            if let Ok(p) = f2.CreateCustomRenderingParams(1.8, 1.0, 1.0, 0.0, DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_GRID_FIT_MODE_ENABLED) {
+                ctx.SetTextRenderingParams(&p);
+            }
+        }
+    }
+}
+
+/// A side dock's clock "12:53:53 PM" as ("12:53:53", "PM"): the marker after the last space,
+/// when it has no digits (AM/PM in any language). None for a 24-hour clock.
+pub fn side_clock_split(time: &str) -> Option<(&str, &str)> {
+    let (main, mark) = time.trim().rsplit_once(' ')?;
+    (!mark.is_empty() && !mark.chars().any(|c| c.is_ascii_digit()) && main.chars().any(|c| c.is_ascii_digit())).then_some((main.trim_end(), mark))
+}
+
+/// The hover or open highlight of zone `i`: where it goes along the status area and its corner
+/// radius, as [left, right, radius]. On a side dock the end zones' highlights sit 4 px inside
+/// the glass all round and take its curve (`end_r`) on all four corners, centred on what they
+/// show; the others keep a small 6 px.
+pub fn status_highlight(side: bool, zones: &[[f32; 2]], i: usize, w: f32, end_r: f32, s: f32) -> [f32; 3] {
+    let z = zones[i];
+    let [l, r] = if side && i == 0 {
+        [4. * s, z[0] + z[1] - 4. * s]
+    } else if side && i + 1 == zones.len() {
+        [z[0] + z[1] - (w - 4. * s), w - 4. * s]
+    } else {
+        return [z[0] + s, (z[1] - s).max(z[0] + s + 1.), 6. * s];
+    };
+    [l, r.max(l + 1.), end_r.min((r - l) / 2.).max(0.)]
+}
+
+/// A side dock's arrow zone: tall enough for a highlight with the glass's full curve at both
+/// ends and a straight part between them. The next zone starts where it ends: over a gap
+/// between zones nothing is pointed at, and the highlight would blink out instead of gliding.
+fn side_arrow_zone(end_r: f32, s: f32) -> [f32; 2] {
+    [4. * s, 4. * s + (2. * end_r + 8. * s).max(40. * s)]
+}
+
+/// Length of one stacked network/sound/battery row on a side dock, in DIPs.
+const SIDE_STACK_ROW: f32 = 28.0;
+
 /// Width of one network/sound/battery glyph slot, and the system zone's padding, in DIPs.
 const SYS_SLOT: f32 = 22.0;
 const SYS_PAD: f32 = 10.0;
@@ -1479,7 +1567,11 @@ impl Gfx {
     pub fn status_layout(&self, look: &StatusLook, s: f32) -> (f32, Vec<[f32; 2]>) {
         let mut zones = Vec::new();
         let mut x = 6.0 * s;
-        if look.overflow {
+        if look.overflow && look.edge.side() {
+            let arrow = side_arrow_zone(look.end_r, s);
+            zones.push(arrow);
+            x = arrow[1];
+        } else if look.overflow {
             zones.push([x, x + 28.0 * s]);
             x += 28.0 * s;
         }
@@ -1491,10 +1583,15 @@ impl Gfx {
         // Side docks use a single Quick Settings row and a fixed clock cell.
         // A notification or a different number of digits must not move the dock.
         if look.edge.side() {
-            zones.push([x, x + 36. * s]);
-            x += 36. * s;
-            zones.push([x, x + 48. * s]);
-            return ((x + 55. * s).ceil(), zones);
+            // Room above and below the icons' row so it doesn't crowd the arrow or the clock.
+            // Stacked, each icon gets a row of its own.
+            let sys_w = if look.stack { SIDE_STACK_ROW * s * look.glyphs.len().max(1) as f32 + 12. * s } else { 42. * s };
+            zones.push([x, x + sys_w]);
+            x += sys_w;
+            // With an AM/PM marker the clock takes three lines (see `side_clock_lines`).
+            let clock = if side_clock_split(look.time).is_some() { 62. } else { 50. } * s;
+            zones.push([x, x + clock]);
+            return ((x + clock + 6. * s).ceil(), zones);
         }
         // Network, sound and battery sit close together as one group (~15-wide glyphs in 22-wide
         // slots), with roomy padding so the group stands apart from the tray icons and the clock.
@@ -1516,30 +1613,38 @@ impl Gfx {
     /// highlight and the overflow button. The tray icons and the system icons with the clock
     /// are pieces of their own (`draw_tray_icon`, `draw_status_tail`), so they can slide when
     /// icons come, go or are moved. Returns its width and zones.
-    pub fn draw_status(&self, surface: &CompositionDrawingSurface, look: &StatusLook, h: f32, s: f32) -> Result<(f32, Vec<[f32; 2]>)> {
+    ///
+    /// `density` is how many screen pixels one dock pixel ends up as (below 1 on a side rail
+    /// the compositor shrinks to fit the screen): the surface is drawn at that size, so the
+    /// compositor shows it pixel for pixel instead of resampling it. Size the visual with
+    /// `status_surface_size`.
+    pub fn draw_status(&self, surface: &CompositionDrawingSurface, look: &StatusLook, h: f32, s: f32, density: f32) -> Result<(f32, Vec<[f32; 2]>)> {
         let (w, zones) = self.status_layout(look, s);
         unsafe {
-            surface.Resize(SizeInt32 { Width: w as i32, Height: h.ceil() as i32 })?;
+            let (pw, ph) = status_surface_px(w, h, density);
+            surface.Resize(SizeInt32 { Width: pw, Height: ph })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
             let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
-            ctx.SetDpi(96.0, 96.0);
+            ctx.SetDpi(96.0 * density, 96.0 * density);
+            crisp_text(&ctx, &self.engine.dwrite);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = (|| -> Result<()> {
-                let (ox, oy) = (off.x as f32, off.y as f32);
+                let (ox, oy) = (off.x as f32 / density, off.y as f32 / density);
                 let v = if look.ink { 0.0 } else { 1.0 };
                 let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a }, None);
                 // Hover highlight (WinUI subtle fill), pill-shaped like the taskbar's.
                 let pill_h = if look.edge.side() { h - 8. * s } else { (h - 14.0 * s).min(44.0 * s) };
                 let pill_top = (h - pill_h) / 2.0;
                 // What opened a panel stays lit while it is open, as if still pointed at.
-                let lit = look.lit.filter(|&i| look.hover != Some(i)).and_then(|i| zones.get(i));
-                if let Some(z) = lit {
+                let lit = look.lit.filter(|&i| look.hover != Some(i)).filter(|&i| i < zones.len());
+                if let Some(i) = lit {
+                    let [l, r, radius] = status_highlight(look.edge.side(), &zones, i, w, look.end_r, s);
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: ox + z[0] + 1.0 * s, top: oy + pill_top, right: ox + z[1] - 1.0 * s, bottom: oy + pill_top + pill_h },
-                            radiusX: 6.0 * s,
-                            radiusY: 6.0 * s,
+                            rect: D2D_RECT_F { left: ox + l, top: oy + pill_top, right: ox + r, bottom: oy + pill_top + pill_h },
+                            radiusX: radius,
+                            radiusY: radius,
                         },
                         &brush(0.08)?,
                     );
@@ -1584,22 +1689,24 @@ impl Gfx {
 
     /// Draws the network, sound and battery icons and the clock into `surface` (resizing it to
     /// fit): the piece of the status area from `status_tail_span`.
-    pub fn draw_status_tail(&self, surface: &CompositionDrawingSurface, look: &StatusLook, zones: &[[f32; 2]], h: f32, s: f32) -> Result<()> {
+    /// `density` as for `draw_status`.
+    pub fn draw_status_tail(&self, surface: &CompositionDrawingSurface, look: &StatusLook, zones: &[[f32; 2]], h: f32, s: f32, density: f32) -> Result<()> {
         let (left, w) = Self::status_tail_span(look, zones);
         unsafe {
-            let density = if look.edge.side() { 2.0 } else { 1.0 };
-            surface.Resize(SizeInt32 { Width: (w*density) as i32, Height: (h*density).ceil() as i32 })?;
+            let (pw, ph) = status_surface_px(w, h, density);
+            surface.Resize(SizeInt32 { Width: pw, Height: ph })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
             let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
             ctx.SetDpi(96.0*density, 96.0*density);
+            crisp_text(&ctx, &self.engine.dwrite);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = (|| -> Result<()> {
                 // Zones are in status-area units; this piece starts at `left`.
                 let (ox, oy) = (off.x as f32 / density - left, off.y as f32 / density);
                 let first = look.overflow as usize;
                 let v = if look.ink { 0.0 } else { 1.0 };
-                let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 0.96 }, None)?;
+                let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 1.0 }, None)?;
                 let centred = |family: PCWSTR, size: f32| -> Result<IDWriteTextFormat> {
                     let f = self.engine.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
                     f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
@@ -1610,29 +1717,61 @@ impl Gfx {
                 let side = look.edge.side();
                 let sz = zones[first + look.tray.len()];
                 let count = look.glyphs.len().max(1) as f32;
-                let step = if side { ((h - 10. * s) / count).min(26. * s) } else { SYS_SLOT * s };
-                let glyph_size = if side { (step - 3. * s).min(18. * s).max(s) } else { 15. * s };
+                // Across a side rail the icons share one row: keep a clear gap between them
+                // (glyphs a few pixels smaller than their slots) rather than filling the row.
+                let stacked = side && look.stack;
+                let step = if stacked { SIDE_STACK_ROW * s } else if side { ((h - 12. * s) / count).min(24. * s) } else { SYS_SLOT * s };
+                // Windows' taskbar draws these at 16 px (at 100%).
+                let glyph_size = if stacked { 18. * s } else if side { (step - 4.5 * s).min(17. * s).max(s) } else { 16. * s };
                 let glyphs = centred(w!("Segoe Fluent Icons"), glyph_size)?;
                 let mid = oy + h * 0.5;
                 let sys_center = ox + (sz[0] + sz[1]) * 0.5;
                 // Rotate the group as a unit so its icons share a horizontal row.
                 ctx.SetTransform(&upright(look.edge, sys_center, mid, 1.));
+                let last = look.glyphs.len().saturating_sub(1);
                 for (k, g) in look.glyphs.iter().enumerate() {
                     let left = sys_center + (k as f32 - count * 0.5) * step;
+                    let rect = if stacked {
+                        // Its own row along the rail: turned upright about its own centre.
+                        let c = left + step * 0.5;
+                        ctx.SetTransform(&upright(look.edge, c, mid, 1.));
+                        D2D_RECT_F { left, top: mid - step * 0.5, right: left + step, bottom: mid + step * 0.5 }
+                    } else {
+                        D2D_RECT_F { left, top: oy, right: left + step, bottom: oy + h }
+                    };
                     let wide: Vec<u16> = g.encode_utf16().collect();
-                    ctx.DrawText(&wide, &glyphs, &D2D_RECT_F { left, top: oy, right: left + step, bottom: oy + h }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    match look.battery.filter(|_| k == last) {
+                        Some((pct, plugged)) => {
+                            // The battery in colour: its glyph (frame and charge) in the charge's
+                            // colour, then the empty frame (with the plug's bolt) over it in
+                            // white, so only the charge inside is coloured.
+                            let fill = ctx.CreateSolidColorBrush(&battery_colour(pct, plugged, look.ink), None)?;
+                            ctx.DrawText(&wide, &glyphs, &rect, &fill, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            let frame: Vec<u16> = (if plugged { "\u{EBAB}" } else { "\u{EBA0}" }).encode_utf16().collect();
+                            ctx.DrawText(&frame, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                        }
+                        None => ctx.DrawText(&wide, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL),
+                    }
                 }
                 let cz = zones[first + look.tray.len() + 1];
                 let cx = ox + (cz[0] + cz[1]) * 0.5;
                 ctx.SetTransform(&upright(look.edge, cx, mid, 1.));
-                for (k, t) in [look.time, look.date].iter().enumerate() {
+                // Across a side rail "12:53:53 PM" would have to shrink to fit: the time keeps
+                // its size and the AM/PM marker gets a small line of its own under it.
+                let split = side.then(|| side_clock_split(look.time)).flatten();
+                let lines: Vec<(&str, f32, f32)> = match (side, split) {
+                    (true, Some((time, mark))) => vec![(time, 15., -17.), (mark, 10.5, -3.), (look.date, 11.5, 10.)],
+                    (true, None) => vec![(look.time, 15., -12.), (look.date, 11.5, 5.)],
+                    _ => vec![(look.time, 12.5, -8.5), (look.date, 12.5, 8.5)],
+                };
+                for (t, font, dy) in lines {
                     let (size, width, y) = if side {
-                        let font = if k == 0 { 14. } else { 11.5 } * s;
-                        let room = (h - 6. * s).max(s);
+                        let font = font * s;
+                        let room = (h - 4. * s).max(s);
                         let measured = self.text_size(t, w!("Segoe UI Variable Text"), font).map_or(room, |m| m.0);
-                        (font * (room / measured.max(1.)).min(1.), h, mid + (k as f32 * 17. - 12.) * s)
+                        (font * (room / measured.max(1.)).min(1.), h, mid + dy * s)
                     } else {
-                        (12.5 * s, cz[1] - cz[0], mid + (k as f32 - 0.5) * 17. * s)
+                        (font * s, cz[1] - cz[0], mid + dy * s)
                     };
                     let text = centred(w!("Segoe UI Variable Text"), size)?;
                     let wide: Vec<u16> = t.encode_utf16().collect();
@@ -1642,7 +1781,7 @@ impl Gfx {
                 if look.dot {
                     // Reserve space below the date instead of shrinking the time.
                     let (x, y) = if side {
-                        (cx, mid + 18. * s)
+                        (cx, mid + if split.is_some() { 24. } else { 18. } * s)
                     } else {
                         let tw = self.text_size(look.time, w!("Segoe UI Variable Text"), 12.5 * s).map_or(40. * s, |m| m.0);
                         (cx + tw * 0.5 + 7. * s, mid - 8.5 * s)
@@ -3422,5 +3561,38 @@ mod sheet {
         }
         file.extend_from_slice(&px[..(w * h * 4) as usize]);
         file
+    }
+}
+
+#[cfg(test)]
+mod status_highlight_tests {
+    use super::*;
+
+    #[test]
+    fn whole_pixels_at_any_scale() {
+        for density in [1., 0.97, 0.8333, 0.61] {
+            for v in [0., 7., 412.5, 903.25] {
+                let p = whole_pixel(v, density) * density;
+                assert!((p - p.round()).abs() < 0.001 && (p - v * density).abs() < 0.501);
+            }
+        }
+    }
+
+    #[test]
+    fn side_end_highlights_are_whole_and_centred() {
+        for (end_r, s) in [(16., 1.), (28., 1.), (0., 1.), (20., 1.25)] {
+            let arrow = side_arrow_zone(end_r, s);
+            let start = arrow[1];
+            let zones = [arrow, [start, start + 36. * s], [start + 36. * s, start + 98. * s]];
+            let w = start + 104. * s;
+            for i in [0, 2] {
+                let [l, r, radius] = status_highlight(true, &zones, i, w, end_r, s);
+                assert!((l + r - zones[i][0] - zones[i][1]).abs() < 0.01);
+                assert!(radius == end_r && r - l >= 2. * end_r);
+            }
+            assert!((status_highlight(true, &zones, 0, w, end_r, s)[0] - 4. * s).abs() < 0.01);
+            assert!((status_highlight(true, &zones, 2, w, end_r, s)[1] - (w - 4. * s)).abs() < 0.01);
+            assert_eq!(status_highlight(true, &zones, 1, w, end_r, s)[2], 6. * s);
+        }
     }
 }

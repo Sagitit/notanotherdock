@@ -69,6 +69,9 @@ thread_local! {
     static NOTIFY: Cell<(isize, u32)> = const { Cell::new((0, 0)) };
     /// Where each icon is on screen (published by the dock), for apps that ask.
     static SPOTS: RefCell<HashMap<String, RECT>> = RefCell::new(HashMap::new());
+    /// A side dock standing in for the taskbar: its edge (ABE_LEFT/ABE_RIGHT) and strip on
+    /// screen, told to apps that ask where the taskbar is. None: Windows' own taskbar answers.
+    static SIDE_BAR: Cell<Option<(u32, RECT)>> = const { Cell::new(None) };
     /// Where you dragged icons Windows has no entry for yet (true = next to the clock).
     static CHOSEN: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
     /// The order you dragged the icons into (stable ids, see `stable_id`).
@@ -164,6 +167,9 @@ pub fn start(notify: HWND, msg: u32) {
             return;
         };
         HOST.with(|h| h.set(hwnd.0 as isize));
+        // The strip may have been set before this window was made (the tray turned off and on
+        // again): `set_side_bar` only moves it when the strip changes.
+        place_host();
         bring_to_front(hwnd);
         // Often: apps look for the taskbar window by name and use the first one found, and
         // Windows' own taskbar steps in front of ours now and then (right after the dock asks apps
@@ -457,6 +463,66 @@ fn guid_text(g: &[u8]) -> String {
     format!("{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{tail}}}", u32le(0), u16le(4), u16le(6), g[8], g[9])
 }
 
+/// The dock with the tray stands on a side of the screen (`Some((edge, strip))`) or at the
+/// bottom (None). Apps that open a flyout from their tray icon (OneDrive, Teams...) ask where
+/// the taskbar is to decide which way to open it: told it's at the bottom, they open upwards
+/// from the icon, over a side dock. The hidden tray window takes the strip's place too, for
+/// apps that measure the taskbar's window instead.
+pub fn set_side_bar(bar: Option<(u32, RECT)>) {
+    if SIDE_BAR.with(|s| s.replace(bar)) == bar {
+        return;
+    }
+    place_host();
+}
+
+/// Moves the hidden tray window onto the side dock's strip (nowhere without one).
+fn place_host() {
+    let host = HWND(HOST.with(|h| h.get()) as *mut _);
+    if host.is_invalid() {
+        return;
+    }
+    let r = SIDE_BAR.with(|s| s.get()).map_or(RECT::default(), |(_, r)| r);
+    unsafe {
+        let _ = SetWindowPos(host, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
+    }
+}
+
+/// SHAppBarMessage(ABM_GETTASKBARPOS) from an app, while a side dock stands in for the
+/// taskbar: the answer goes back in the shared memory the app's shell32 handed over (an
+/// APPBARDATA3264: uEdge at 12, rc at 16), as Explorer writes it.
+unsafe fn taskbar_pos_answer(b: &[u8]) -> Option<LRESULT> {
+    const ABM_GETTASKBARPOS: u32 = 5;
+    let (edge, rc) = SIDE_BAR.with(|s| s.get())?;
+    // APPBARMSGDATA3264: the 40-byte APPBARDATA3264, dwMessage, padding, hSharedMemory (64-bit),
+    // dwSourceProcessId.
+    if read_u32(b, 40)? != ABM_GETTASKBARPOS {
+        return None;
+    }
+    let shared = u64::from_le_bytes(b.get(48..56)?.try_into().ok()?);
+    let pid = read_u32(b, 56)?;
+    if shared == 0 || pid == 0 {
+        return None;
+    }
+    unsafe {
+        let out = windows::Win32::UI::Shell::SHLockShared(HANDLE(shared as usize as *mut _), pid) as *mut u8;
+        if out.is_null() {
+            return None;
+        }
+        // Only an APPBARDATA3264 the app's shell32 sized itself.
+        if std::ptr::read_unaligned(out as *const u32) < 40 {
+            let _ = windows::Win32::UI::Shell::SHUnlockShared(out as *const _);
+            return None;
+        }
+        std::ptr::write_unaligned(out.add(12) as *mut u32, edge);
+        for (i, v) in [rc.left, rc.top, rc.right, rc.bottom].into_iter().enumerate() {
+            std::ptr::write_unaligned(out.add(16 + 4 * i) as *mut i32, v);
+        }
+        let _ = windows::Win32::UI::Shell::SHUnlockShared(out as *const _);
+    }
+    trace(|| format!("taskbar position asked: side dock {edge} {},{},{},{}", rc.left, rc.top, rc.right, rc.bottom));
+    Some(LRESULT(1))
+}
+
 /// The dock tells us where it drew each icon (screen pixels).
 pub fn set_spots(spots: Vec<(String, RECT)>) {
     SPOTS.with(|s| {
@@ -723,7 +789,20 @@ extern "system" fn host_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 return LRESULT(0);
             }
             let (kind, data, len) = unsafe { ((*cds).dwData, (*cds).lpData as *const u8, (*cds).cbData as usize) };
+            if kind != 1 {
+                let sender = HWND(wp.0 as *mut _);
+                let mut pid = 0u32;
+                unsafe { GetWindowThreadProcessId(sender, Some(&mut pid)) };
+                let op = if kind == 0 && !data.is_null() { unsafe { read_u32(std::slice::from_raw_parts(data, len), 40) } } else { None };
+                trace(|| format!("copydata kind={kind} len={len} op={op:?} from pid {pid} ({}) side_bar={:?}", crate::apps::window_exe(sender),
+                    SIDE_BAR.with(|s| s.get()).map(|(e, r)| (e, r.left, r.top, r.right, r.bottom))));
+            }
             let (added, refuse) = if kind == 1 && !data.is_null() { unsafe { on_icon_message(std::slice::from_raw_parts(data, len)) } } else { (false, false) };
+            if kind == 0 && !data.is_null() {
+                if let Some(r) = unsafe { taskbar_pos_answer(std::slice::from_raw_parts(data, len)) } {
+                    return r;
+                }
+            }
             if kind == 3 && !data.is_null() {
                 if let Some(r) = unsafe { icon_rect_answer(std::slice::from_raw_parts(data, len)) } {
                     return r;
@@ -1133,7 +1212,7 @@ pub fn promote_own(uid: u32) -> bool {
 /// Notes what the tray host sees, when HARBOR_TRAY_LOG names a file (for testing). The line is
 /// only put together (and the owner's program looked up) when the log is on, and the file
 /// stops growing at `LOG_CAP`.
-fn trace(line: impl FnOnce() -> String) {
+pub(crate) fn trace(line: impl FnOnce() -> String) {
     static PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     if let Some(path) = PATH.get_or_init(|| std::env::var("HARBOR_TRAY_LOG").ok()) {
         append_capped(std::path::Path::new(path), &line(), true);

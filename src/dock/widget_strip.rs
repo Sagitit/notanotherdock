@@ -385,6 +385,7 @@ impl Dock {
         } else {
             self.set_hover_region();
         }
+        self.sharpen_status();
     }
 
     /// The widget and part under (x, y), dock-window pixels.
