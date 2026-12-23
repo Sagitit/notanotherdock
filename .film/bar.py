@@ -74,6 +74,10 @@ for x in (1752, 1745, 1760, 1738, 1768):
     if h and u.IsWindowVisible(H(h)): quick = x; break
     at(900, 700); down()
 print("SAME quick at", quick); pic("bar-quick", R)
+q = W.RECT(); u.GetWindowRect(H(u.FindWindowW("HarborDockQuickSettings", None)), C.byref(q)); print("SAME quick window", q.left, q.top, q.right, q.bottom)
+at(q.left + 180, q.top + 40); pic("quick-hover", R); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.3); pic("quick-held", R); u.SetCursorPos(q.left + 180, q.top + 700); time.sleep(.2); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.3)
+if not u.IsWindowVisible(H(u.FindWindowW("HarborDockQuickSettings", None))): at(quick or 1752, 12); down()
+at(q.left + 360 - 114, q.bottom - 24); pic("quick-pencil", R)
 at(900, 700); down(); time.sleep(.5)
 u.SetWindowPos(H(nw), None, 500, 8, 800, 500, 0x10); time.sleep(1.5); pic("bar-frost", (0, 0, 1920, 130))
 u.SetWindowPos(H(nw), None, 500, 200, 800, 500, 0x10); time.sleep(1.5); pic("bar-frost-gone", (0, 0, 1920, 130))
@@ -81,8 +85,8 @@ open("full.py", "w").write("import tkinter as tk\nr = tk.Tk(); r.attributes('-fu
 f = subprocess.Popen([sys.executable, "full.py"], creationflags=0x08000000); time.sleep(3.2); print("SAME bar in full screen", bar()); pic("bar-full", (0, 0, 1920, 130)); f.wait(); time.sleep(2); print("SAME bar after", bar())
 u.ShowWindow(H(nw), 6); time.sleep(2); pic("bar-desktop", (0, 0, 640, 130))
 pic("bar-all"); 
-json.dump(dict(base, **dict(liquid, glass_theme="dark")), open(cfgd + r"\config.json", "w")); time.sleep(3); at(28, 12); down(); at(80, 60); pic("bar-dark", L); at(900, 700); down()
-at(quick or 1752, 12); down(); time.sleep(.6); pic("bar-quick-dark", R); at(900, 700); down()
+json.dump(dict(base, **dict(liquid, glass_theme="dark")), open(cfgd + r"\config.json", "w")); time.sleep(3); at(28, 12); down(); at(80, 60); pic("bar-dark", L); at(900, 700); down(); u.ShowWindow(H(nw), 9); u.SetWindowPos(H(nw), None, 500, 8, 800, 500, 0x10); time.sleep(1.5); pic("bar-frost-dark", (0, 0, 1920, 130)); u.ShowWindow(H(nw), 6); time.sleep(1); at(900, 700); down()
+at(quick or 1752, 12); down(); time.sleep(.6); pic("bar-quick-dark", R); at(1850, 12); time.sleep(.2); down(); at(1800, 400); pic("bar-clock-dark", R); at(900, 700); down()
 # The dock's own menu and panels in the same look.
 u.SetCursorPos(560, 1040); time.sleep(.6); u.mouse_event(8, 0, 0, 0, 0); u.mouse_event(16, 0, 0, 0, 0); time.sleep(1.2); pic("dock-menu", (200, 500, 1000, 1080)); at(900, 300); down()
 json.dump(dict(base, **dict(liquid, background_color="acrylic")), open(cfgd + r"\config.json", "w")); time.sleep(4); print("SAME acrylic: bar", bar(), "work", work())

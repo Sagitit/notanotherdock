@@ -484,6 +484,10 @@ struct Quick {
     from_r: f32,
     dwrite: IDWriteFactory,
     hover: Option<Hit>,
+    /// What the mouse is held down on (shown in the soft look).
+    pressed: Option<Hit>,
+    /// The soft look that goes with liquid glass: round tiles, thick sliders.
+    soft: bool,
     /// The slider being dragged.
     sliding: Option<Slider>,
     tracking: bool,
@@ -816,6 +820,8 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             from_r: 0.0,
             dwrite,
             hover: None,
+            pressed: None,
+            soft: false,
             sliding: None,
             tracking: false,
             zone: RECT::default(),
@@ -953,7 +959,8 @@ impl Quick {
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            let _ = self.round.fit(&self.gfx, &self.panel, crate::settings::panel_round(RADIUS) * s, s.max(1.0).round(), edge);
+            self.soft = crate::settings::soft_look();
+            let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 26.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
             moved
         }
     }
@@ -1283,8 +1290,21 @@ impl Quick {
         }
     }
 
+    /// The thick slider of the soft look: its icon sits inside, at the left.
+    fn capsule(&self, sl: Slider) -> D2D_RECT_F {
+        let (icon, track) = (self.rect(Hit::Icon(sl)), self.rect(Hit::Track(sl)));
+        let (cy, h) = ((track.top + track.bottom) / 2.0, 15.0 * self.s);
+        D2D_RECT_F { left: SIDE * self.s, top: cy - h, right: track.right.max(icon.right), bottom: cy + h }
+    }
+
     /// The level the mouse at x points to on a slider's track.
     fn level_at(&self, sl: Slider, x: f32) -> f32 {
+        if self.soft {
+            // The level is where its fill ends, which at nothing is a circle around the icon.
+            let r = self.capsule(sl);
+            let start = r.left + (r.bottom - r.top);
+            return ((x - start) / (r.right - start)).clamp(0.0, 1.0);
+        }
         let r = self.rect(Hit::Track(sl));
         let pad = 10.0 * self.s;
         ((x - r.left - pad) / (r.right - r.left - pad * 2.0)).clamp(0.0, 1.0)
@@ -1316,6 +1336,10 @@ impl Quick {
     fn paint(&self) -> Result<()> {
         let s = self.s;
         let (dark, accent) = crate::settings::theme();
+        let soft = self.soft;
+        let accent = if soft { crate::settings::soft_accent(dark) } else { accent };
+        // How round the tiles and buttons are.
+        let (tile_r, button_r) = if soft { (TILE_H / 2.0 * s, 18.0 * s) } else { (4.0 * s, 4.0 * s) };
         let ink = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
         let l = live();
         let muted = self.volume.is_some_and(|(_, m)| m);
@@ -1329,7 +1353,7 @@ impl Quick {
             let result = (|| -> Result<()> {
                 let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a }, None);
                 let accent_b = ctx.CreateSolidColorBrush(&accent, None)?;
-                let on_accent = ctx.CreateSolidColorBrush(&if dark { D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }, None)?;
+                let on_accent = ctx.CreateSolidColorBrush(&if dark && !soft { D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }, None)?;
                 let text = |txt: &str, r: D2D_RECT_F, size: f32, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush, font: PCWSTR| -> Result<()> {
                     let fmt = self.dwrite.CreateTextFormat(font, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, w!("en-us"))?;
                     fmt.SetTextAlignment(align)?;
@@ -1344,6 +1368,18 @@ impl Quick {
                 let ui = w!("Segoe UI Variable Text");
                 let icons = w!("Segoe Fluent Icons");
                 let hover_fill = brush(if dark { 0.08 } else { 0.05 })?;
+                // The soft look's tiles and buttons: white glass, a little brighter under the
+                // mouse and less so held down.
+                let white = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a }, None);
+                let glass = |r: D2D_RECT_F, hit: Hit| -> Result<()> {
+                    let (rest, lit, held) = if dark { (0.12, 0.19, 0.07) } else { (0.5, 0.72, 0.34) };
+                    let a = if self.pressed == Some(hit) { held } else if self.hover == Some(hit) { lit } else { rest };
+                    let round = ((r.bottom - r.top) / 2.0).min((r.right - r.left) / 2.0);
+                    ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round }, &white(a)?);
+                    let edge = D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 };
+                    ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, radiusX: round, radiusY: round }, &white(if dark { 0.1 } else { 0.5 })?, 1.0, None);
+                    Ok(())
+                };
 
                 // Drawn see-through (`k`: 0 to 1) as a whole: what's fading in or out.
                 let faded = |k: f32, draw: &mut dyn FnMut() -> Result<()>| -> Result<()> {
@@ -1413,11 +1449,11 @@ impl Quick {
                         None => rects.iter().find(|x| x.0 == tile).map_or_else(|| self.rect(hit), |x| x.1),
                     };
                     if lifted.is_some() {
-                        let sh = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left, top: r.top + 4.0 * s, right: r.right, bottom: r.bottom + 4.0 * s }, radiusX: 5.0 * s, radiusY: 5.0 * s };
+                        let sh = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left, top: r.top + 4.0 * s, right: r.right, bottom: r.bottom + 4.0 * s }, radiusX: tile_r + 1.0 * s, radiusY: tile_r + 1.0 * s };
                         ctx.FillRoundedRectangle(&sh, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.28 }, None)?);
                         // Solid underneath, so the tiles it passes over don't show through.
                         let base = if dark { D2D1_COLOR_F { r: 0.17, g: 0.17, b: 0.18, a: 0.97 } } else { D2D1_COLOR_F { r: 0.95, g: 0.95, b: 0.96, a: 0.97 } };
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 4.0 * s, radiusY: 4.0 * s }, &ctx.CreateSolidColorBrush(&base, None)?);
+                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: tile_r, radiusY: tile_r }, &ctx.CreateSolidColorBrush(&base, None)?);
                     }
                     let shown = |draw: &mut dyn FnMut() -> Result<()>| -> Result<()> { if spare { in_add(draw) } else { draw() } };
                     shown(&mut || {
@@ -1441,13 +1477,15 @@ impl Quick {
                         Tile::DarkMode => (tile.glyph(), tile.label().into(), Some(crate::tiles::dark_mode())),
                         _ => (tile.glyph(), tile.label().into(), Some(false)),
                     };
-                    let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: 4.0 * s, radiusY: 4.0 * s };
+                    let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: tile_r, radiusY: tile_r };
                     // A tile that's on loses its colour while you choose tiles.
                     let lit = if state == Some(true) { 1.0 - et } else { 0.0 };
                     let on = lit > 0.5;
                     let state = if et > 0.5 { Some(false) } else { state };
                     let hovered = self.hover == Some(hit);
-                    if lit < 1.0 {
+                    if lit < 1.0 && soft {
+                        glass(r, hit)?;
+                    } else if lit < 1.0 {
                         ctx.FillRoundedRectangle(&rr, &brush(if hovered && lit == 0.0 { 0.12 } else { 0.06 })?);
                         let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, ..rr };
                         ctx.DrawRoundedRectangle(&edge, &brush(0.08)?, 1.0, None);
@@ -1462,7 +1500,13 @@ impl Quick {
                         fill.SetOpacity(lit);
                         ctx.FillRoundedRectangle(&rr, &fill);
                         fill.SetOpacity(1.0);
-                        if hovered {
+                        if soft {
+                            if self.pressed == Some(hit) {
+                                ctx.FillRoundedRectangle(&rr, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.16 }, None)?);
+                            } else if hovered {
+                                ctx.FillRoundedRectangle(&rr, &white(0.12)?);
+                            }
+                        } else if hovered {
                             ctx.FillRoundedRectangle(&rr, &brush(0.12)?);
                         }
                     }
@@ -1505,7 +1549,7 @@ impl Quick {
                 // Sliders.
                 for &sl in &self.sliders {
                     let icon_r = self.rect(Hit::Icon(sl));
-                    if self.hover == Some(Hit::Icon(sl)) {
+                    if self.hover == Some(Hit::Icon(sl)) && !soft {
                         ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: icon_r, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
                     }
                     let v = self.value(sl);
@@ -1518,17 +1562,39 @@ impl Quick {
                         Slider::Volume if v < 0.67 => "\u{E994}",
                         Slider::Volume => "\u{E995}",
                     };
-                    text(glyph, icon_r, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons)?;
+                    let dim = (sl == Slider::Volume && muted) || (sl == Slider::Mic && self.mic.is_some_and(|(_, m)| m));
+                    let tr = self.rect(Hit::Track(sl));
+                    let mut icon_ink = brush(0.9)?;
+                    let mut icon_r = icon_r;
+                    if soft {
+                        let bar = self.capsule(sl);
+                        let h = bar.bottom - bar.top;
+                        let round = |r: D2D_RECT_F| D2D1_ROUNDED_RECT { rect: r, radiusX: h / 2.0, radiusY: h / 2.0 };
+                        let active = self.sliding == Some(sl) || self.hover == Some(Hit::Track(sl));
+                        ctx.FillRoundedRectangle(&round(bar), &brush(if active { 0.17 } else { 0.13 })?);
+                        let end = bar.left + h + (bar.right - bar.left - h) * v;
+                        // The end of the fill has a soft shadow on what's left of the slider.
+                        for (grow, a) in [(1.6, 0.05), (0.8, 0.08)] {
+                            let right = (end + grow * s).min(bar.right);
+                            ctx.FillRoundedRectangle(&round(D2D_RECT_F { right, ..bar }), &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a }, None)?);
+                        }
+                        ctx.FillRoundedRectangle(&round(D2D_RECT_F { right: end, ..bar }), &ctx.CreateSolidColorBrush(&if dim { D2D1_COLOR_F { r: 0.78, g: 0.79, b: 0.82, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }, None)?);
+                        icon_r = D2D_RECT_F { right: bar.left + h, ..bar };
+                        let hot = self.hover == Some(Hit::Icon(sl));
+                        icon_ink = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.16, g: 0.17, b: 0.2, a: if self.pressed == Some(Hit::Icon(sl)) { 0.5 } else if hot { 1.0 } else { 0.8 } }, None)?;
+                    }
+                    text(glyph, icon_r, if soft { 15.0 } else { 16.0 }, DWRITE_TEXT_ALIGNMENT_CENTER, &icon_ink.cast()?, icons)?;
                     // With more than one display, a small number says which one (left to right).
                     if let Slider::Brightness(_) = sl {
                         let screens: Vec<Slider> = self.sliders.iter().copied().filter(|x| matches!(x, Slider::Brightness(_))).collect();
                         let i = screens.iter().position(|&x| x == sl).unwrap_or(0);
                         if screens.len() > 1 {
                             let br = D2D_RECT_F { left: icon_r.right - 13.0 * s, top: icon_r.bottom - 15.0 * s, right: icon_r.right + 1.0 * s, bottom: icon_r.bottom - 3.0 * s };
-                            text(&format!("{}", i + 1), br, 9.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, ui)?;
+                            let br = if soft { D2D_RECT_F { left: br.left + 2.0 * s, right: br.right + 2.0 * s, ..br } } else { br };
+                            text(&format!("{}", i + 1), br, 9.0, DWRITE_TEXT_ALIGNMENT_CENTER, &icon_ink.cast()?, ui)?;
                         }
                     }
-                    let tr = self.rect(Hit::Track(sl));
+                    if !soft {
                     let pad = 10.0 * s;
                     let (x0, x1) = (tr.left + pad, tr.right - pad);
                     let cy = (tr.top + tr.bottom) / 2.0;
@@ -1537,7 +1603,6 @@ impl Quick {
                         ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: a, top: cy - 2.0 * s, right: b, bottom: cy + 2.0 * s }, radiusX: 2.0 * s, radiusY: 2.0 * s }, br);
                     };
                     line(x0, x1, &brush(if dark { 0.35 } else { 0.3 })?.cast()?);
-                    let dim = (sl == Slider::Volume && muted) || (sl == Slider::Mic && self.mic.is_some_and(|(_, m)| m));
                     if dim {
                         line(x0, xv, &brush(0.55)?.cast()?);
                     } else {
@@ -1555,13 +1620,14 @@ impl Quick {
                     } else {
                         ctx.FillEllipse(&dot, &accent_b);
                     }
+                    }
                     let end = W - SIDE - self.arrow_room();
                     let pr = D2D_RECT_F { left: tr.right, top: tr.top, right: end * s, bottom: tr.bottom };
                     text(&format!("{}", (v * 100.0).round()), pr, 12.0, DWRITE_TEXT_ALIGNMENT_TRAILING, &brush(0.8)?.cast()?, ui)?;
                     if self.devices_for(sl) {
                         let dr = self.rect(Hit::Devices(sl));
                         if self.hover == Some(Hit::Devices(sl)) {
-                            ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dr, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
+                            ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dr, radiusX: button_r.min(14.0 * s), radiusY: button_r.min(14.0 * s) }, &hover_fill);
                         }
                         text("\u{E76C}", dr, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons)?;
                     }
@@ -1570,12 +1636,21 @@ impl Quick {
                 // Footer: battery, editing the tiles, settings and power actions.
                 let fy = self.foot_y() * s;
                 let footer = D2D_RECT_F { left: 0.0, top: fy, right: W * s, bottom: self.height() * s };
-                ctx.FillRectangle(&footer, &brush(if dark { 0.04 } else { 0.03 })?);
-                ctx.FillRectangle(&D2D_RECT_F { left: 0.0, top: fy, right: W * s, bottom: fy + 1.0 }, &brush(0.08)?);
+                if soft {
+                    // No strip: the buttons are round glass of their own.
+                    for hit in [Hit::Edit, Hit::Settings, Hit::Power] {
+                        let r = self.rect(hit);
+                        let by = 2.0 * s;
+                        glass(D2D_RECT_F { left: r.left + by, top: r.top + by, right: r.right - by, bottom: r.bottom - by }, hit)?;
+                    }
+                } else {
+                    ctx.FillRectangle(&footer, &brush(if dark { 0.04 } else { 0.03 })?);
+                    ctx.FillRectangle(&D2D_RECT_F { left: 0.0, top: fy, right: W * s, bottom: fy + 1.0 }, &brush(0.08)?);
+                }
                 if let Some((pct, plugged)) = crate::status::battery_now().filter(|_| self.opts.battery) {
                     let br = self.rect(Hit::Battery);
                     if self.hover == Some(Hit::Battery) {
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: br, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
+                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: br, radiusX: button_r, radiusY: button_r }, &hover_fill);
                     }
                     let step = ((pct as u32 + 5) / 10).min(10);
                     let glyph = char::from_u32(if plugged { 0xEBAB } else { 0xEBA0 } + step).unwrap_or('\u{EBA0}').to_string();
@@ -1583,7 +1658,7 @@ impl Quick {
                     text(&format!("{pct}%"), D2D_RECT_F { left: br.left + 34.0 * s, ..br }, 12.0, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.9)?.cast()?, ui)?;
                 }
                 let er = self.rect(Hit::Edit);
-                if self.hover == Some(Hit::Edit) {
+                if self.hover == Some(Hit::Edit) && !soft {
                     ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: er, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
                 }
                 // The pencil turns and shrinks away as the tick turns and grows in (and back).
@@ -1605,12 +1680,12 @@ impl Quick {
                 }
                 ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
                 let gr = self.rect(Hit::Settings);
-                if self.hover == Some(Hit::Settings) {
+                if self.hover == Some(Hit::Settings) && !soft {
                     ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: gr, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
                 }
                 text("\u{E713}", gr, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons)?;
                 let pr = self.rect(Hit::Power);
-                if self.hover == Some(Hit::Power) {
+                if self.hover == Some(Hit::Power) && !soft {
                     ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: pr, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
                 }
                 text("\u{E7E8}", pr, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons)?;
@@ -1641,12 +1716,19 @@ impl Quick {
         let h = self.hit(x, y);
         if h != self.hover {
             self.hover = h;
+            // Moved off what it was held down on.
+            self.pressed = self.pressed.filter(|&p| h == Some(p));
             self.draw();
         }
     }
 
     fn on_down(&mut self, x: f32, y: f32) {
-        match self.hit(x, y) {
+        let hit = self.hit(x, y);
+        self.pressed = hit.filter(|h| !matches!(h, Hit::Track(_)));
+        if self.soft && self.pressed.is_some() {
+            self.draw();
+        }
+        match hit {
             Some(Hit::Track(sl)) => {
                 self.sliding = Some(sl);
                 unsafe {
@@ -2049,6 +2131,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_MOUSELEAVE => {
                 with(|c| {
                     c.tracking = false;
+                    c.pressed = None;
                     if c.sliding.is_none() {
                         c.hover = None;
                         c.draw();
@@ -2064,6 +2147,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_LBUTTONUP | WM_RBUTTONUP => {
+                with(|c| {
+                    if c.pressed.take().is_some() && c.soft {
+                        c.draw();
+                    }
+                });
                 let (x, y) = with(|c| c.stage.xy(lp)).unwrap_or_default();
                 let was_sliding = with(|c| c.sliding.take().is_some()).unwrap_or(false);
                 if was_sliding {

@@ -89,7 +89,7 @@ struct Bar {
     pill: SpriteVisual,
     pill_brush: CompositionColorBrush,
     glide: ImplicitAnimationCollection,
-    frost: ContainerVisual,
+    frost: [SpriteVisual; 2],
     frost_tint: CompositionColorBrush,
     shown: Words,
     parts: Vec<(Part, D2D_RECT_F)>,
@@ -229,17 +229,18 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
     let c = gfx.compositor.clone();
     let glide = gfx.implicit_animations(if crate::motion::reduced() { 0 } else { 180 })?;
 
-    let frost = c.CreateContainerVisual()?;
-    frost.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-    frost.SetOpacity(0.0)?;
-    frost.SetImplicitAnimations(&glide)?;
     let frost_tint = c.CreateColorBrush()?;
-    for brush in [c.CreateHostBackdropBrush()?.cast::<CompositionBrush>()?, frost_tint.cast()?] {
+    // The blur and the tint fade one by one: put together in a layer that fades, the blur has
+    // nothing to blur and comes out black.
+    let frost_layer = |brush: &CompositionBrush| -> Result<SpriteVisual> {
         let layer = c.CreateSpriteVisual()?;
         layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-        layer.SetBrush(&brush)?;
-        frost.Children()?.InsertAtTop(&layer)?;
-    }
+        layer.SetBrush(brush)?;
+        layer.SetOpacity(0.0)?;
+        layer.SetImplicitAnimations(&glide)?;
+        Ok(layer)
+    };
+    let frost = [frost_layer(&c.CreateHostBackdropBrush()?.cast()?)?, frost_layer(&frost_tint.cast()?)?];
 
     let pill = c.CreateSpriteVisual()?;
     pill.SetOpacity(0.0)?;
@@ -254,7 +255,9 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
     text.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
     text.SetBrush(&brush)?;
     let layers = gfx.root.Children()?;
-    layers.InsertAtTop(&frost)?;
+    for layer in &frost {
+        layers.InsertAtTop(layer)?;
+    }
     layers.InsertAtTop(&pill)?;
     layers.InsertAtTop(&text)?;
 
@@ -363,7 +366,9 @@ impl Bar {
     fn cover(&mut self, covered: bool) {
         if covered != self.covered {
             self.covered = covered;
-            let _ = self.frost.SetOpacity(if covered { 1.0 } else { 0.0 });
+            for layer in &self.frost {
+                let _ = layer.SetOpacity(if covered { 1.0 } else { 0.0 });
+            }
         }
     }
 

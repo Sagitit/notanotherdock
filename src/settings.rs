@@ -605,7 +605,12 @@ pub fn soft_accent(dark: bool) -> D2D1_COLOR_F {
 /// How round the corners of a panel that opens from the dock are: `usual`, or rounder while the
 /// dock is liquid glass.
 pub fn panel_round(usual: f32) -> f32 {
-    if Config::load().0.glass().liquid { 22.0 } else { usual }
+    if soft_look() { 22.0 } else { usual }
+}
+
+/// The dock is liquid glass: panels that open from it have the soft look too.
+pub fn soft_look() -> bool {
+    Config::load().0.glass().liquid
 }
 
 /// The About page.

@@ -173,6 +173,8 @@ struct Calendar {
     month: u32,
     selected: Option<Date>,
     hover: Option<Hit>,
+    /// The soft look that goes with liquid glass.
+    soft: bool,
     tracking: bool,
     /// The clock on screen: clicks there toggle the panel.
     zone: RECT,
@@ -439,6 +441,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
             month: t.m,
             selected: None,
             hover: None,
+            soft: false,
             tracking: false,
             zone: RECT::default(),
             s: 1.0,
@@ -523,7 +526,8 @@ impl Calendar {
             self.win_h = h as f32;
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            let _ = self.round.fit(&self.gfx, &self.panel, crate::settings::panel_round(RADIUS) * s, s.max(1.0).round(), edge);
+            self.soft = crate::settings::soft_look();
+            let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 26.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
             moved
         }
     }
@@ -880,6 +884,8 @@ impl Calendar {
         let s = self.s;
         let (w, _) = (W * s, H * s);
         let (dark, accent) = crate::settings::theme();
+        let soft = self.soft;
+        let accent = if soft { crate::settings::soft_accent(dark) } else { accent };
         let ink = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
         let t = today();
         let days = grid(self.year, self.month);
@@ -905,11 +911,31 @@ impl Calendar {
                 let nrow = |l: f32, top: f32, r: f32, h: f32| D2D_RECT_F { left: l * s, top: top * s, right: r * s, bottom: (top + h) * s };
                 // The calendar part sits below the notifications.
                 let row = |l: f32, top: f32, r: f32, h: f32| nrow(l, self.nh + top, r, h);
+                let white = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a }, None);
+                // The soft look has the month on a card of white glass instead of lines across,
+                // and round glass behind the buttons at the bottom.
+                if soft {
+                    let card = |r: D2D_RECT_F, round: f32, a: f32| -> Result<()> {
+                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round * s, radiusY: round * s }, &white(a)?);
+                        let edge = D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 };
+                        ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, radiusX: round * s, radiusY: round * s }, &white(if dark { 0.08 } else { 0.4 })?, 1.0, None);
+                        Ok(())
+                    };
+                    let a = if dark { 0.08 } else { 0.36 };
+                    card(row(8.0, MONTH_Y - 2.0, W - 8.0, FOOT_Y - MONTH_Y - 4.0), 18.0, a)?;
+                    for hit in [Hit::Notifications, Hit::Settings] {
+                        if self.hover != Some(hit) {
+                            card(self.button(hit), 18.0, a)?;
+                        }
+                    }
+                }
                 // Hover highlight.
                 if let Some(hv) = self.hover {
                     if !matches!(hv, Hit::Day(_) | Hit::Note(_) | Hit::Dismiss(_)) {
                         let r = self.button(hv);
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush(if dark { 0.08 } else { 0.05 })?);
+                        let round = if soft { (r.bottom - r.top) / 2.0 } else { 4.0 * s };
+                        let fill = if soft { white(if dark { 0.16 } else { 0.6 })? } else { brush(if dark { 0.08 } else { 0.05 })? };
+                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round }, &fill);
                     }
                 }
                 // Text cut off with "…" when it doesn't fit.
@@ -951,8 +977,13 @@ impl Calendar {
                         }
                         let b = |a: f32| brush(a * fade);
                         let hot = !fading && matches!(self.hover, Some(Hit::Note(k)) | Some(Hit::Dismiss(k)) if k == i);
-                        let card = D2D1_ROUNDED_RECT { rect: r, radiusX: 6.0 * s, radiusY: 6.0 * s };
-                        ctx.FillRoundedRectangle(&card, &b(if hot { if dark { 0.11 } else { 0.08 } } else if dark { 0.06 } else { 0.04 })?);
+                        let round = if soft { 18.0 } else { 6.0 } * s;
+                        let card = D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round };
+                        if soft {
+                            ctx.FillRoundedRectangle(&card, &white(if dark { if hot { 0.15 } else { 0.08 } } else if hot { 0.6 } else { 0.4 } * fade)?);
+                        } else {
+                            ctx.FillRoundedRectangle(&card, &b(if hot { if dark { 0.11 } else { 0.08 } } else if dark { 0.06 } else { 0.04 })?);
+                        }
                         let (l, rr, t) = (r.left + 10.0 * s, r.right - 10.0 * s, r.top);
                         let line_at = |dy: f32, h: f32, right: f32| D2D_RECT_F { left: l, top: t + dy * s, right, bottom: t + (dy + h) * s };
                         // App and time (the time makes room for × on hover).
@@ -961,7 +992,7 @@ impl Calendar {
                         if hot {
                             let x = self.button(Hit::Dismiss(i));
                             if self.hover == Some(Hit::Dismiss(i)) {
-                                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: x, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush(if dark { 0.1 } else { 0.07 })?);
+                                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: x, radiusX: if soft { 13.0 } else { 4.0 } * s, radiusY: if soft { 13.0 } else { 4.0 } * s }, &brush(if dark { 0.1 } else { 0.07 })?);
                             }
                             text("\u{E711}", x, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
                         } else {
@@ -998,11 +1029,15 @@ impl Calendar {
                     }
                     ctx.PopAxisAlignedClip();
                 }
-                ctx.FillRectangle(&nrow(0.0, self.nh - 1.0, W, 1.0 / s), &brush(if dark { 0.09 } else { 0.08 })?);
+                if !soft {
+                    ctx.FillRectangle(&nrow(0.0, self.nh - 1.0, W, 1.0 / s), &brush(if dark { 0.09 } else { 0.08 })?);
+                }
                 // Today's date, in full.
                 text(&format(t, "dddd, d MMMM"), row(SIDE, TITLE_Y, W - SIDE, 36.0), 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.95)?.cast()?, ui)?;
                 let line = brush(if dark { 0.09 } else { 0.08 })?;
-                ctx.FillRectangle(&row(0.0, MONTH_Y - 2.0, W, 1.0 / s), &line);
+                if !soft {
+                    ctx.FillRectangle(&row(0.0, MONTH_Y - 2.0, W, 1.0 / s), &line);
+                }
                 // The month on show, and arrows to the previous and next.
                 let shown = Date { y: self.year, m: self.month, d: 1 };
                 text(&format(shown, "MMMM yyyy"), row(SIDE, MONTH_Y, W - SIDE - 80.0, 40.0), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.95)?.cast()?, ui)?;
@@ -1016,7 +1051,7 @@ impl Calendar {
                 }
                 // The days.
                 let accent_brush = ctx.CreateSolidColorBrush(&accent, None)?;
-                let on_accent = ctx.CreateSolidColorBrush(&if dark { D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }, None)?;
+                let on_accent = ctx.CreateSolidColorBrush(&if dark && !soft { D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }, None)?;
                 for (i, d) in days.iter().enumerate() {
                     let r = self.cell(i);
                     let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
@@ -1035,7 +1070,9 @@ impl Calendar {
                     text(&d.d.to_string(), r, 14.0, if is_today { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL }, DWRITE_TEXT_ALIGNMENT_CENTER, &b, ui)?;
                 }
                 // Footer: Windows' notifications, and date & time settings.
-                ctx.FillRectangle(&row(0.0, FOOT_Y - 8.0, W, 1.0 / s), &line);
+                if !soft {
+                    ctx.FillRectangle(&row(0.0, FOOT_Y - 8.0, W, 1.0 / s), &line);
+                }
                 let nb = self.button(Hit::Notifications);
                 text("\u{EA8F}", D2D_RECT_F { left: nb.left + 8.0 * s, top: nb.top, right: nb.left + 28.0 * s, bottom: nb.bottom }, 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
                 text("Notifications", D2D_RECT_F { left: nb.left + 34.0 * s, ..nb }, 13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.9)?.cast()?, ui)?;
