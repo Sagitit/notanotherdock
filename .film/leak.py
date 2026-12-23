@@ -4,7 +4,10 @@ def stat(pid):
     t = subprocess.check_output(["powershell", "-c", f"$p=Get-Process -Id {pid}; \"$($p.HandleCount) $($p.Threads.Count) $([math]::Round($p.PrivateMemorySize64/1e6,1))\""], text=True).strip()
     return t
 def conf(**m):
-    json.dump(dict(base, **dict(liquid, **m)), open(cfgd + r"\config.json.tmp", "w")); os.replace(cfgd + r"\config.json.tmp", cfgd + r"\config.json")
+    json.dump(dict(base, **dict(liquid, **m)), open(cfgd + r"\config.json.tmp", "w")); 
+    for _ in range(40):
+        try: os.replace(cfgd + r"\config.json.tmp", cfgd + r"\config.json"); return
+        except PermissionError: time.sleep(.05)
 open("full.py", "w").write("import tkinter as tk,sys\nr = tk.Tk(); r.attributes('-fullscreen', True); r.after(1200, r.destroy); r.mainloop()")
 def full(i): subprocess.Popen([sys.executable, "full.py"], creationflags=0x08000000).wait(); time.sleep(.8)
 def glass(i): conf(background_color="acrylic"); time.sleep(.9); conf(); time.sleep(1.1)
