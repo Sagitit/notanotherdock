@@ -1087,6 +1087,13 @@ fn sync_docks() {
     sync_configured_docks(&config::Config::load().0);
 }
 
+/// The same in a second, when Windows has settled which displays there are.
+pub fn sync_soon() {
+    unsafe {
+        SetTimer(controller(), TIMER_SYNC, 1000, None);
+    }
+}
+
 fn sync_configured_docks(cfg: &config::Config) {
     let displays = list_displays();
     let wanted: Vec<HMONITOR> = wanted_displays(cfg, &displays);

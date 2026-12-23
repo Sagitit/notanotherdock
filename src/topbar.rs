@@ -183,7 +183,13 @@ pub fn sync(engine: &Rc<Engine>, cfg: &Config, docks: &[HMONITOR]) {
             if !bars.iter().any(|b| b.hmon == *mon) {
                 match create(engine, *mon) {
                     Ok(bar) => bars.push(bar),
-                    Err(e) => crate::health::log(&format!("top bar couldn't be made: {}", e.message())),
+                    Err(e) => {
+                        crate::health::log(&format!("top bar couldn't be made: {}", e.message()));
+                        // The display went just now (asleep, unplugged): look again which there are.
+                        if !has_info(*mon) {
+                            crate::sync_soon();
+                        }
+                    }
                 }
             }
         }
@@ -285,6 +291,11 @@ pub fn look() {
 /// window may stick out).
 fn reaches(w: &RECT, bar: &RECT) -> bool {
     w.left < bar.right && w.right > bar.left && w.bottom > bar.top && w.top < bar.bottom - 2
+}
+
+fn has_info(mon: HMONITOR) -> bool {
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool()
 }
 
 fn create(engine: &Rc<Engine>, mon: HMONITOR) -> Result<Bar> {
