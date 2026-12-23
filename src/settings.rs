@@ -1630,9 +1630,23 @@ impl Settings {
         }
     }
 
+    /// Where the rows sit: their left edge and width. In a wide window the soft look keeps them centred.
+    fn column(&self) -> (f32, f32) {
+        let s = self.s;
+        let left = NAV_W * s + 40.0 * s;
+        let room = self.w - left - 40.0 * s;
+        if !self.soft() {
+            return (left, room.clamp(240.0 * s, 1000.0 * s));
+        }
+        let width = room.clamp(240.0 * s, 760.0 * s);
+        (left + ((room - width) * 0.5).max(0.0).round(), width)
+    }
+
     fn reset_rect(&self) -> D2D_RECT_F {
         let s = self.s;
-        rect(self.w - 164.0 * s, 30.0 * s, self.w - 40.0 * s, 66.0 * s)
+        let (left, width) = self.column();
+        let right = if self.soft() { left + width } else { self.w - 40.0 * s };
+        rect(right - 124.0 * s, 30.0 * s, right, 66.0 * s)
     }
 
     fn sample_rect(&self, card: D2D_RECT_F, style: bool, index: usize) -> D2D_RECT_F {
@@ -1675,8 +1689,7 @@ impl Settings {
         let s = self.s;
         let soft = self.soft();
         let sections = self.sections();
-        let left = NAV_W * s + 40.0 * s;
-        let card_w = (self.w - left - 40.0 * s).clamp(240.0 * s, 1000.0 * s);
+        let (left, card_w) = self.column();
         let mut y = 28.0 * s + 40.0 * s + 20.0 * s;
         let mut placed = Vec::new();
         let mut headers = Vec::new();
@@ -1832,7 +1845,7 @@ impl Settings {
             if y < 117.0 * s { return None; }
         }
         if let Some((_, parent_w)) = self.rows.crumb {
-            let left = NAV_W * s + 40.0 * s;
+            let left = self.column().0;
             let back = shifted(&rect(left, 28.0 * s, left + 48.0 * s + parent_w, 68.0 * s), -self.navigation.scroll + self.entrance(0).0);
             if inside(&back, x, y) && self.entrance_x(0).abs() < 1.0 {
                 return Some(Hit::Back);
@@ -2791,7 +2804,7 @@ impl Settings {
                 }
                 ctx.PushAxisAlignedClip(&rect(nav_w + 1.0, if soft { 0.0 } else { 28.0 * s }, self.w, self.h), D2D1_ANTIALIAS_MODE_ALIASED);
                 let dy = -self.navigation.scroll;
-                let left = nav_w + 40.0 * s;
+                let left = self.column().0;
                 let (ty0, ta) = self.entrance(0);
                 // Sliding in sideways (a card's page opening, or back from one).
                 let slide_to = |i: usize| ctx.SetTransform(&Matrix3x2::translation(off.x as f32 + self.entrance_x(i), off.y as f32));
