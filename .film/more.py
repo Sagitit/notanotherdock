@@ -12,10 +12,10 @@ x, y = mid("Dock"); at(x, y); down(); at(60, 271); down(); time.sleep(.6); pic("
 x, y = mid("Hidden"); at(x, y); down(); time.sleep(.5); pic("hidden-icons", (x - 310, 0, x + 310, 300)); at(x, 66); right(); pic("hidden-menu", (x - 310, 0, x + 310, 500)); key(27); away()
 # Power button: each press goes on to the next.
 x, y = mid("Controls"); at(x, y); down(); q = rect("HarborDockQuickSettings"); print("Z STAT quick", q)
-for i in range(4): at(q[0] + 275, 237); down(); time.sleep(.6); pic(f"power-{i}", (q[0], 0, 1920, 420))
-at(q[0] + 200, 376); down(); time.sleep(.5); pic("quick-edit", (q[0] - 60, 0, 1920, 760)); key(27); away()
+for i in range(4): at(q[0] + 316, 237); down(); time.sleep(.6); pic(f"power-{i}", (q[0], 0, 1920, 420))
+at(q[0] + 200, 376); down(); time.sleep(.5); pic("quick-edit", (q[0] - 60, 0, 1920, 760)); key(27); away(); away()
 x, y = mid("Search"); at(x, y); down(); time.sleep(.5)
 for ch in "PAINT": key(ord(ch))
-time.sleep(2); pic("search", (500, 100, 1420, 900)); key(27); key(27); away()
+time.sleep(2); pic("search"); key(27); key(27); away()
 subprocess.Popen([r"C:\Windows\System32\notepad.exe"]); time.sleep(3); x, y = mid("App"); at(x, y); down(); pic("app-menu", (0, 0, 620, 420)); key(27); x, y = mid("Windows"); at(x, y); down(); pic("windows-menu", (0, 0, 620, 420)); key(27)
 stop(p); logs(out)

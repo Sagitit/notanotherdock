@@ -14,7 +14,7 @@ conf(**look(now_playing=False, stocks=False, codex_usage=False)); pic("whole-dar
 w = [n for n in parts() if n.startswith("Widget")]
 drag(mid(w[0]), mid(w[-1]), lambda: pic("dragging-widget", (900, 0, 1920, 60))); print("Z STAT widgets", w, "->", [n for n in parts() if n.startswith("Widget")])
 t = [n for n in parts() if n.startswith("Tray")]; print("Z STAT tray", t)
-pic("tray-0", (1200, 0, 1920, 60))
+time.sleep(25); t = [n for n in parts() if n.startswith("Tray")]; print("Z STAT tray later", t); pic("tray-0", (1200, 0, 1920, 60))
 if len(t) > 1: drag(mid(t[0]), mid(t[-1]), lambda: pic("dragging-tray", (1200, 0, 1920, 60))); pic("tray-1", (1200, 0, 1920, 60))
 if t:
     x, y = mid(t[0]); drag((x, y), (x - 20, y + 90), lambda: pic("dragging-out", (1200, 0, 1920, 160))); print("Z STAT tray after", [n for n in parts() if n.startswith("Tray")]); pic("tray-2", (1200, 0, 1920, 60))
