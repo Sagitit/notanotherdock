@@ -26,7 +26,7 @@ The standalone build uses Minisign for updates. It lacks a Windows Authenticode 
 
 | Genie minimize | Search that forgives typos |
 | --- | --- |
-| [![A window stretches down to its dock icon, pours into it and comes back out](docs/tour/genie.gif)](https://sagitit.github.io/projects/not-another-dock/#new) | [![Typing taskman in the dock finds Task Manager](docs/tour/search-typo.png)](GUIDE.md#dock-search) |
+| [![A window stretches down to its dock icon, pours into it and comes back out](docs/tour/genie.gif)](https://sagitit.github.io/projects/not-another-dock/#new) | [![Typing wekend in the dock finds an app called Weekend Plans](docs/tour/search-typo.png)](GUIDE.md#dock-search) |
 | Windows stretch down to their icon and pour in. *Shown in slow motion.* | `taskman` finds Task Manager, `exel` finds Excel and `vsc` finds Visual Studio Code. |
 
 - **Icons** — Try **Raised**, a new style with chunky tiles. **Clear** is now see-through glass, and the styles suit far more apps.
@@ -42,7 +42,7 @@ The standalone build uses Minisign for updates. It lacks a Windows Authenticode 
 | [![Layout presets and backups](docs/tour/profiles.png)](docs/tour/profiles.png) | [![Search shortcut, placement and learning controls](docs/tour/search.png)](docs/tour/search.png) | [![Eight icon styles, shapes and magnification](docs/tour/appearance.png)](docs/tour/appearance.png) |
 | Save layouts, switch presets and back up pins. | Find apps, files and settings with a shortcut you choose. | Pick from eight icon styles, then set the shape, size and magnification. |
 
-*Select a screenshot to enlarge it. Profiles and Search were captured with version 1.4.9, the rest with 1.5.0.*
+*Select a screenshot to enlarge it. Profiles and Search were captured with version 1.4.9, the rest with 1.5.0. The apps in the pictures are made up.*
 
 - **Windows** — Hover over an app to preview its windows. Click a preview to switch, or close it directly.
 - **Widgets** — Resize media controls, weather, resource monitors and [usage widgets](GUIDE.md#usage-widgets) beside your apps.
