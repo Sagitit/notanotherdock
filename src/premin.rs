@@ -282,8 +282,8 @@ unsafe fn hit_test(pt: POINT) -> (Option<u32>, bool) {
 }
 
 /// Is `pt` where a window that draws its own title bar most likely has its minimize button? Some
-/// (BitChord) say nothing about any of their three buttons, only where their title bar begins:
-/// right beside them. True once a click there has minimized the window.
+/// (BitChord, Discord) say nothing about any of their three buttons, only where their title bar is.
+/// True once a click there has minimized the window.
 unsafe fn likely_minimize(root: HWND, pt: POINT, ask: &dyn Fn(HWND, POINT) -> Option<u32>) -> Option<bool> {
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
     unsafe {
@@ -291,8 +291,15 @@ unsafe fn likely_minimize(root: HWND, pt: POINT, ask: &dyn Fn(HWND, POINT) -> Op
         let mut frame = RECT::default();
         DwmGetWindowAttribute(root, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).ok()?;
         let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(root);
-        let [close, maximize, bar] = beside_minimize(frame, pt, dpi)?;
-        if ask(root, close) != Some(HTCLIENT) || ask(root, maximize) != Some(HTCLIENT) || ask(root, bar) != Some(HTCAPTION) {
+        let [close, maximize] = beside_minimize(frame, pt, dpi)?;
+        if ask(root, close) != Some(HTCLIENT) || ask(root, maximize) != Some(HTCLIENT) {
+            return None;
+        }
+        // The title bar begins right beside the buttons, or beside a few more of the app's own (Discord).
+        if ![50, 100, 150, 250].iter().any(|dip| {
+            let x = pt.x - (dip * dpi as i32 + 48) / 96;
+            x > frame.left && ask(root, POINT { x, y: pt.y }) == Some(HTCAPTION)
+        }) {
             return None;
         }
         let at = POINT { x: frame.right - pt.x, y: pt.y - frame.top };
@@ -300,13 +307,13 @@ unsafe fn likely_minimize(root: HWND, pt: POINT, ask: &dyn Fn(HWND, POINT) -> Op
     }
 }
 
-/// The close and maximize buttons and the title bar beside a minimize button at `pt`, if that's
-/// where it would be: the third of three buttons, 44 to 46 DIP wide.
-fn beside_minimize(frame: RECT, pt: POINT, dpi: u32) -> Option<[POINT; 3]> {
+/// The close and maximize buttons beside a minimize button at `pt`, if that's where it would be:
+/// the third of three buttons, 44 to 46 DIP wide.
+fn beside_minimize(frame: RECT, pt: POINT, dpi: u32) -> Option<[POINT; 2]> {
     let scale = |dip: i32| (dip * dpi as i32 + 48) / 96;
     let x = frame.right - pt.x;
     (x > scale(88) && x <= scale(138) && (0..scale(40)).contains(&(pt.y - frame.top)))
-        .then(|| [frame.right - scale(22), pt.x + scale(45), pt.x - scale(50)].map(|x| POINT { x, y: pt.y }))
+        .then(|| [frame.right - scale(22), pt.x + scale(45)].map(|x| POINT { x, y: pt.y }))
 }
 
 // Three 46 DIP caption buttons, measured from the visible right edge.
@@ -401,12 +408,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unnamed_minimize_button_is_looked_for_beside_the_title_bar() {
+    fn an_unnamed_minimize_button_is_looked_for_beside_the_others() {
         // BitChord at 125 %: its button is 110 to 165 pixels from the right.
         let frame = RECT { left: 418, top: 113, right: 2021, bottom: 1141 };
         let at = |x: i32, y: i32| POINT { x: frame.right - x, y: frame.top + y };
         for x in [111, 137, 164] {
-            assert_eq!(beside_minimize(frame, at(x, 20), 120), Some([at(28, 20), at(x - 56, 20), at(x + 63, 20)]));
+            assert_eq!(beside_minimize(frame, at(x, 20), 120), Some([at(28, 20), at(x - 56, 20)]));
         }
         for pt in [at(55, 20), at(108, 20), at(180, 20), at(137, 60), at(137, -5)] {
             assert_eq!(beside_minimize(frame, pt, 120), None);
