@@ -74,6 +74,39 @@ fn ready_target() -> Option<isize> {
 
 /// The waiting window's minimize button is held down: which window, where, and since when.
 static DOWN: Mutex<Option<(isize, POINT, Instant)>> = Mutex::new(None);
+
+/// Presses where an app that says nothing about its buttons most likely has its minimize button
+/// (see `likely_minimize`): the last one, and those that did minimize their window. Where: from
+/// the window's top right corner.
+#[derive(Default)]
+struct Unnamed {
+    pressed: Option<(isize, POINT, Instant)>,
+    known: Vec<(isize, POINT)>,
+}
+
+static UNNAMED: Mutex<Unnamed> = Mutex::new(Unnamed { pressed: None, known: Vec::new() });
+
+impl Unnamed {
+    /// Such a press. True when one there has minimized the window before.
+    fn press(&mut self, window: isize, at: POINT, now: Instant) -> bool {
+        self.pressed = Some((window, at, now));
+        self.known.iter().any(|(w, p)| *w == window && (p.x - at.x).abs() <= SLOP && (p.y - at.y).abs() <= SLOP)
+    }
+
+    fn minimized(&mut self, window: isize, now: Instant) {
+        let Some((w, at, when)) = self.pressed.take() else { return };
+        if w != window || now.duration_since(when) > Duration::from_secs(1) { return; }
+        self.known.retain(|(w, _)| *w != window);
+        self.known.push((window, at));
+        // (Windows come and go.)
+        if self.known.len() > 16 { self.known.remove(0); }
+    }
+}
+
+/// `hwnd` has started to minimize.
+pub fn minimized(hwnd: HWND) {
+    if let Ok(mut u) = UNNAMED.lock() { u.minimized(hwnd.0 as isize, Instant::now()); }
+}
 /// Where presses go to be looked at (off the watcher's thread).
 static ASK: Mutex<Option<Sender<(Instant, POINT)>>> = Mutex::new(None);
 /// Let go before the press had been looked at (a busy computer): where, and when.
@@ -133,7 +166,7 @@ pub fn start() {
                     continue;
                 }
                 let t0 = Instant::now();
-                let hit = hit_test(pt);
+                let (hit, sure) = hit_test(pt);
                 if t0.elapsed().as_millis() > 30 {
                     crate::minanim::log(&format!("minimize button watcher: press looked at in {:?} ({hit:?})", t0.elapsed()));
                 }
@@ -147,6 +180,9 @@ pub fn start() {
                 }
                 crate::minanim::quiet_windows_animation();
                 crate::premin_pressed(root);
+                // Only likely the button: the cover is ready for when the window goes, but isn't shown
+                // before (it would hide what the click does instead).
+                if !sure { continue; }
                 // Already let go (the look took longer than the click): if it was on the button,
                 // the window is about to go: show its cover now, if it's the one waiting.
                 let up = EARLY_UP.lock().ok().and_then(|mut u| u.take());
@@ -195,7 +231,9 @@ fn tabbed(class: &str) -> bool {
 /// that wins: on some Windows builds the hit test still uses the old, narrower button sizes, so
 /// the left part of the minimize button reads as title bar, and the left part of the maximize
 /// button as minimize.
-unsafe fn hit_test(pt: POINT) -> Option<u32> {
+///
+/// Also: whether that's certain.
+unsafe fn hit_test(pt: POINT) -> (Option<u32>, bool) {
     unsafe {
         let ask = |w: HWND, pt: POINT| -> Option<u32> {
             let lp = ((pt.y as u32 & 0xFFFF) << 16) | (pt.x as u32 & 0xFFFF);
@@ -211,7 +249,7 @@ unsafe fn hit_test(pt: POINT) -> Option<u32> {
         let caption = |hit: Option<u32>| matches!(hit, Some(HTMINBUTTON | HTMAXBUTTON | HTCLOSE | HTCAPTION));
         // An answer from a title bar window of the app's own (File Explorer) stands as it is.
         if under != root && caption(own) {
-            return own;
+            return (own, true);
         }
         let hit = if under == root { own } else { ask(root, pt) };
         // Electron can draw minimize as client content but still exposes maximize
@@ -224,20 +262,51 @@ unsafe fn hit_test(pt: POINT) -> Option<u32> {
                 std::mem::size_of::<RECT>() as u32).is_ok()
                 && let Some(neighbor) = maximize_neighbor(frame, pt, dpi)
                 && ask(root, neighbor) == Some(HTMAXBUTTON) {
-                return Some(HTMINBUTTON);
+                return (Some(HTMINBUTTON), true);
             }
+        }
+        if hit == Some(HTCLIENT) && let Some(known) = likely_minimize(root, pt, &ask) {
+            return (Some(HTMINBUTTON), known);
         }
         if caption(hit) {
             let mut info = TITLEBARINFOEX { cbSize: std::mem::size_of::<TITLEBARINFOEX>() as u32, ..Default::default() };
             let ok = SendMessageTimeoutW(root, WM_GETTITLEBARINFOEX, WPARAM(0), LPARAM(&mut info as *mut _ as isize), SMTO_ABORTIFHUNG, 300, None);
             if ok.0 != 0 {
                 if let Some(drawn) = drawn_button(&info.rgrect, &info.rgstate, pt) {
-                    return Some(drawn);
+                    return (Some(drawn), true);
                 }
             }
         }
-        hit
+        (hit, true)
     }
+}
+
+/// Is `pt` where a window that draws its own title bar most likely has its minimize button? Some
+/// (BitChord) say nothing about any of their three buttons, only where their title bar begins:
+/// right beside them. True once a click there has minimized the window.
+unsafe fn likely_minimize(root: HWND, pt: POINT, ask: &dyn Fn(HWND, POINT) -> Option<u32>) -> Option<bool> {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    unsafe {
+        if GetWindowLongPtrW(root, GWL_STYLE) as u32 & WS_MINIMIZEBOX.0 == 0 { return None; }
+        let mut frame = RECT::default();
+        DwmGetWindowAttribute(root, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).ok()?;
+        let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(root);
+        let [close, maximize, bar] = beside_minimize(frame, pt, dpi)?;
+        if ask(root, close) != Some(HTCLIENT) || ask(root, maximize) != Some(HTCLIENT) || ask(root, bar) != Some(HTCAPTION) {
+            return None;
+        }
+        let at = POINT { x: frame.right - pt.x, y: pt.y - frame.top };
+        Some(UNNAMED.lock().is_ok_and(|mut u| u.press(root.0 as isize, at, Instant::now())))
+    }
+}
+
+/// The close and maximize buttons and the title bar beside a minimize button at `pt`, if that's
+/// where it would be: the third of three buttons, 44 to 46 DIP wide.
+fn beside_minimize(frame: RECT, pt: POINT, dpi: u32) -> Option<[POINT; 3]> {
+    let scale = |dip: i32| (dip * dpi as i32 + 48) / 96;
+    let x = frame.right - pt.x;
+    (x > scale(88) && x <= scale(138) && (0..scale(40)).contains(&(pt.y - frame.top)))
+        .then(|| [22, 67, 146].map(|dip| POINT { x: frame.right - scale(dip), y: pt.y }))
 }
 
 // Three 46 DIP caption buttons, measured from the visible right edge.
@@ -332,14 +401,43 @@ mod tests {
     }
 
     #[test]
+    fn an_unnamed_minimize_button_is_looked_for_beside_the_title_bar() {
+        // BitChord at 125 %: its button is 110 to 165 pixels from the right.
+        let frame = RECT { left: 418, top: 113, right: 2021, bottom: 1141 };
+        let at = |x: i32, y: i32| POINT { x: frame.right - x, y: frame.top + y };
+        for x in [111, 137, 164] {
+            assert_eq!(beside_minimize(frame, at(x, 20), 120), Some([at(28, 20), at(84, 20), at(183, 20)]));
+        }
+        for pt in [at(55, 20), at(108, 20), at(180, 20), at(137, 60), at(137, -5)] {
+            assert_eq!(beside_minimize(frame, pt, 120), None);
+        }
+    }
+
+    #[test]
+    fn an_unnamed_button_is_known_once_it_has_minimized_its_window() {
+        let (mut u, t0) = (Unnamed::default(), Instant::now());
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let button = POINT { x: 137, y: 20 };
+        assert!(!u.press(7, button, t0));
+        // It did something else, and the window went later, some other way.
+        u.minimized(7, at(1500));
+        assert!(!u.press(7, button, at(2000)));
+        u.minimized(8, at(2100));
+        assert!(!u.press(7, button, at(3000)));
+        u.minimized(7, at(3100));
+        assert!(u.press(7, POINT { x: 125, y: 30 }, at(4000)));
+        assert!(!u.press(7, POINT { x: 100, y: 20 }, at(4100)) && !u.press(8, button, at(4200)));
+    }
+
+    #[test]
     #[ignore = "Requires a visible Electron window with custom caption buttons"]
     fn live_custom_caption() {
         let coord = |name| std::env::var(name).unwrap().parse::<i32>().unwrap();
         let pt = POINT { x: coord("DOCK_TEST_MIN_X"), y: coord("DOCK_TEST_MIN_Y") };
         unsafe {
-            assert_eq!(hit_test(pt), Some(HTMINBUTTON));
-            assert_eq!(hit_test(POINT { x: pt.x + 46, ..pt }), Some(HTMAXBUTTON));
-            assert_ne!(hit_test(POINT { x: pt.x + 92, ..pt }), Some(HTMINBUTTON));
+            assert_eq!(hit_test(pt).0, Some(HTMINBUTTON));
+            assert_eq!(hit_test(POINT { x: pt.x + 46, ..pt }).0, Some(HTMAXBUTTON));
+            assert_ne!(hit_test(POINT { x: pt.x + 92, ..pt }).0, Some(HTMINBUTTON));
         }
     }
 
