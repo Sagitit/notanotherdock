@@ -754,6 +754,9 @@ impl Dock {
     /// The wallpaper changed: only Mica's blurred picture follows it (the other looks see the
     /// screen behind them as it is). The new picture takes the old one's place.
     pub fn wallpaper_changed(&mut self) {
+        if let Some(l) = &self.visuals.liquid {
+            l.wallpaper_changed();
+        }
         let Some(holder) = self.visuals.mica.clone() else { return };
         let swap = || -> Result<()> {
             let fresh = self.make_mica()?;

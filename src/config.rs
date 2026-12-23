@@ -250,6 +250,21 @@ mod tests {
     }
 }
 
+impl AppearanceConfig {
+    /// Liquid glass's own sliders are where they started.
+    pub fn liquid_as_made(&self) -> bool {
+        let mut made = self.clone();
+        made.reset_liquid();
+        made == *self
+    }
+
+    /// Puts liquid glass's own sliders back to where they started, and nothing else.
+    pub fn reset_liquid(&mut self) {
+        let AppearanceConfig { liquid_bend, liquid_blur, liquid_vivid, liquid_dark, liquid_rim, .. } = Self::default();
+        *self = AppearanceConfig { liquid_bend, liquid_blur, liquid_vivid, liquid_dark, liquid_rim, ..self.clone() };
+    }
+}
+
 impl Config {
     pub const MAX_PILL_SPACING: f32 = 40.0;
 

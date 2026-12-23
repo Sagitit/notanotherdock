@@ -5,10 +5,10 @@
 use super::*;
 
 /// How far a grouped row's words and controls stay from the group's edge.
-pub(super) const INSET: f32 = 14.0;
+pub(super) const INSET: f32 = 15.0;
 /// The gap between a group of rows and the next.
 pub(super) const GROUP_GAP: f32 = 16.0;
-const GROUP_ROUND: f32 = 12.0;
+const GROUP_ROUND: f32 = 14.0;
 /// The tabs' bar: its top and bottom.
 pub(super) const TABS: (f32, f32) = (78.0, 108.0);
 const WHITE: D2D1_COLOR_F = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
@@ -40,6 +40,15 @@ pub(super) fn caption_rect(index: usize, s: f32) -> D2D_RECT_F {
     let x = [40.0, 62.0, 18.0][index] * s;
     let y = 16.0 * s;
     rect(x, y, x + 22.0 * s, y + 22.0 * s)
+}
+
+/// The room the two arrows beside the title take.
+pub(super) const ARROWS: f32 = 82.0;
+
+/// The back arrow beside the title, or the `forward` one.
+pub(super) fn arrow_rect(forward: bool, left: f32, s: f32) -> D2D_RECT_F {
+    let x = left + if forward { 34.0 * s } else { 0.0 };
+    rect(x, 32.0 * s, x + 34.0 * s, 64.0 * s)
 }
 
 /// Draws with one context, at one display scale.
@@ -166,7 +175,7 @@ impl Pen<'_> {
     }
 
     /// A row's part of its group's background (`first` and `last` of the group have its round
-    /// corners), with a thin line above it.
+    /// corners).
     pub fn row(&self, card: D2D_RECT_F, first: bool, last: bool, lit: f32, a: f32) -> Result<()> {
         let s = self.s;
         let out = 2.0 * GROUP_ROUND * s;
@@ -175,11 +184,7 @@ impl Pen<'_> {
         let ground = if self.dark { rgba(1.0, 1.0, 1.0, 0.06) } else { rgba(0.0, 0.0, 0.04, 0.045) };
         let done = self.fill(whole, GROUP_ROUND * s, ground, a).and_then(|_| if lit > 0.0 { self.fill(whole, GROUP_ROUND * s, self.pal.text, 0.05 * lit * a) } else { Ok(()) });
         unsafe { self.ctx.PopAxisAlignedClip() };
-        done?;
-        if !first {
-            self.fill(rect(card.left + INSET * s, card.top, card.right - INSET * s, card.top + s.max(1.0).round()), 0.0, self.pal.text, 0.08 * a)?;
-        }
-        Ok(())
+        done
     }
 
     /// A switch in `ctl`, `t` of the way from off to on (`held`: how far its knob has swollen).
@@ -206,7 +211,7 @@ impl Pen<'_> {
     /// A box that opens a list: rounded, with two small arrows on a coloured dot.
     pub fn list_box(&self, ctl: D2D_RECT_F, lit: f32, held: bool, a: f32) -> Result<()> {
         let s = self.s;
-        self.button(ctl, lit, held, a)?;
+        self.raised(ctl, lit, held, a)?;
         let (x, y, r) = (ctl.right - 14.0 * s, (ctl.top + ctl.bottom) / 2.0, 9.0 * s);
         self.fill(rect(x - r, y - r, x + r, y + r), r, self.pal.accent, a)?;
         for way in [-1.0, 1.0] {
@@ -217,9 +222,87 @@ impl Pen<'_> {
         Ok(())
     }
 
-    pub fn button(&self, r: D2D_RECT_F, lit: f32, held: bool, a: f32) -> Result<()> {
-        let rest = if self.dark { 0.12 } else { 0.07 };
-        self.fill(r, 99.0 * self.s, self.pal.text, (rest + 0.04 * lit + if held { 0.06 } else { 0.0 }) * a)
+    /// A button's body: white and a little above the page.
+    pub fn raised(&self, r: D2D_RECT_F, lit: f32, held: bool, a: f32) -> Result<()> {
+        let s = self.s;
+        if self.dark {
+            return self.fill(r, 99.0 * s, WHITE, (0.13 + 0.04 * lit + if held { 0.06 } else { 0.0 }) * a);
+        }
+        for (grow, down, dim) in [(1.4, 1.0, 0.035), (0.6, 0.5, 0.07)] {
+            let (g, d) = (grow * s, down * s);
+            self.fill(rect(r.left - g, r.top - g + d, r.right + g, r.bottom + g + d), 99.0 * s, rgba(0.0, 0.0, 0.0, 1.0), dim * a)?;
+        }
+        self.fill(r, 99.0 * s, WHITE, a)?;
+        self.fill(r, 99.0 * s, self.pal.text, (0.03 * lit + if held { 0.07 } else { 0.0 }) * a)
+    }
+
+    /// One of the arrows beside the title: faint when it leads nowhere. `lit`: 1 under the mouse,
+    /// 2 held.
+    pub fn arrow(&self, r: D2D_RECT_F, forward: bool, there: bool, lit: f32, a: f32) -> Result<()> {
+        let s = self.s;
+        if there && lit > 0.0 {
+            self.fill(rect(r.left + 2.0 * s, r.top + 2.0 * s, r.right - 2.0 * s, r.bottom - 2.0 * s), 99.0 * s, self.pal.text, 0.06 * lit * a)?;
+        }
+        let way = if forward { 1.0 } else { -1.0 };
+        let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        self.sign(&[(x - way * 2.4 * s, y - 5.0 * s), (x + way * 2.6 * s, y), (x - way * 2.4 * s, y + 5.0 * s)], 1.6 * s, self.pal.text, if there { 0.8 } else { 0.25 } * a)
+    }
+
+    /// A small picture of glass type `kind`: a dock over a wallpaper.
+    pub fn glass_picture(&self, kind: &str, r: D2D_RECT_F, on: bool, lit: f32, held: bool, a: f32) -> Result<()> {
+        let s = self.s;
+        let g = if held { -1.5 * s } else { 0.0 };
+        let r = rect(r.left - g, r.top - g, r.right + g, r.bottom + g);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let round = 10.0 * s;
+        let stops: Vec<D2D1_GRADIENT_STOP> = [(0.0, 0xB4D4E8), (0.34, 0xB4D4E8), (0.35, 0x648FB3), (0.52, 0x648FB3), (0.53, 0xE3BB70), (0.70, 0xE3BB70), (0.71, 0xC47B45), (1.0, 0xC47B45)]
+            .map(|(position, c)| D2D1_GRADIENT_STOP { position, color: hex(c) })
+            .into();
+        unsafe {
+            // (The plain way: the newer one wants colour spaces too.)
+            let plain: ID2D1RenderTarget = self.ctx.cast()?;
+            let stops = plain.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            // Leaning a little, like a landscape.
+            let (dx, dy) = (0.174, 0.985);
+            let half = (w * dx + h * dy) / 2.0;
+            let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F { x: x - dx * half, y: y - dy * half },
+                endPoint: D2D_POINT_2F { x: x + dx * half, y: y + dy * half },
+            };
+            let look = D2D1_BRUSH_PROPERTIES { opacity: a, transform: windows::Foundation::Numerics::Matrix3x2::identity() };
+            let brush = self.ctx.CreateLinearGradientBrush(&line, Some(&look), &stops)?;
+            self.ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round }, &brush);
+        }
+        // The dock, with four apps.
+        let app = h * 0.17;
+        let pad = app * 0.42;
+        let gap = app * 0.36;
+        let wide = 4.0 * app + 3.0 * gap + 2.0 * pad + app * 0.9;
+        let x = (r.left + r.right - wide) / 2.0;
+        let dock = rect(x, r.bottom - h * 0.11 - app - 2.0 * pad, x + wide, r.bottom - h * 0.11);
+        let (body, solid) = match kind {
+            "liquid" => (WHITE, 0.36),
+            "clear" => (WHITE, 0.14),
+            "acrylic" => (hex(0x35303A), 0.84),
+            "mica" => (hex(0x2E2E36), 1.0),
+            "black" => (hex(0x000000), 1.0),
+            _ => (hex(0x2B2A2E), 0.62),
+        };
+        self.fill(dock, app * 0.6, body, solid * a)?;
+        if matches!(kind, "liquid" | "clear") {
+            self.line(dock, app * 0.6, s, WHITE, if kind == "liquid" { 0.9 } else { 0.35 } * a)?;
+        }
+        for i in 0..4 {
+            let left = x + (wide - 4.0 * app - 3.0 * gap) / 2.0 + i as f32 * (app + gap);
+            self.fill(rect(left, dock.top + pad, left + app, dock.top + pad + app), app * 0.28, WHITE, 0.93 * a)?;
+        }
+        self.line(r, round, s.max(1.0), self.pal.text, (0.08 + 0.1 * lit) * a)?;
+        if on {
+            let o = 4.5 * s;
+            self.line(rect(r.left - o, r.top - o, r.right + o, r.bottom + o), round + o, 3.0 * s, self.pal.accent, a)?;
+        }
+        Ok(())
     }
 }
 

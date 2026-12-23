@@ -3075,21 +3075,32 @@ pub fn bend(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSu
         // Glass that bends evenly, without the colours, is better than a dock without glass.
         crate::health::log(&format!("liquid glass bends plainly: {}", e.message()));
         let plain = c.CreateMaskBrush()?;
-        plain.SetSource(&stretched(c, patch, depth, 0.0, band)?)?;
+        plain.SetSource(&stretched(c, piece, patch, depth, 0.0, band)?)?;
         plain.SetMask(mask)?;
         plain.cast()
     })
 }
 
-/// `patch`, a picture of a piece less `from` pixels all round, stretched near its edges to end
+/// `patch`, a picture of `piece` less `from` pixels all round, stretched near its edges to end
 /// only `to` pixels inside it. The stretch is in a band `band` wide inside the piece.
-fn stretched(c: &Compositor, patch: &CompositionVisualSurface, from: f32, to: f32, band: f32) -> Result<CompositionNineGridBrush> {
+fn stretched(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, from: f32, to: f32, band: f32) -> Result<CompositionNineGridBrush> {
     let picture = c.CreateSurfaceBrushWithSurface(patch)?;
     picture.SetStretch(CompositionStretch::Fill)?;
     let grid = c.CreateNineGridBrush()?;
     grid.SetSource(&picture)?;
-    grid.SetInsets(band - from)?;
-    grid.SetInsetScales((band - to) / (band - from))?;
+    // Windows measures the insets on the picture as filled out to the size it's drawn at, not on
+    // the picture itself, so they depend on the size of the piece. (Taken as plain pixels of the
+    // picture, the middle would be stretched too: a short pill would show a smear of a few rows.)
+    for (sides, axis) in [(["Left", "Right"], "X"), (["Top", "Bottom"], "Y")] {
+        let inset = format!("({} * Max(p.Size.{axis} - {}, 1) / Max(p.Size.{axis} - {}, 1))", band - from, 2.0 * to, 2.0 * from);
+        for side in sides {
+            for (prop, expr) in [("Inset", inset.clone()), ("InsetScale", format!("{} / {inset}", band - to))] {
+                let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
+                ex.SetReferenceParameter(&HSTRING::from("p"), piece)?;
+                grid.StartAnimation(&HSTRING::from(format!("{side}{prop}")), &ex)?;
+            }
+        }
+    }
     Ok(grid)
 }
 
@@ -3100,7 +3111,7 @@ fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurfac
         let sprite = c.CreateSpriteVisual()?;
         // One pixel more all round than the next step takes: its soft outermost pixels would
         // draw a dark line along the rim.
-        sprite.SetBrush(&stretched(c, from, depth, inside - 1.0, band)?)?;
+        sprite.SetBrush(&stretched(c, piece, from, depth, inside - 1.0, band)?)?;
         let next = c.CreateVisualSurface()?;
         next.SetSourceVisual(&sprite)?;
         next.SetSourceOffset(Vector2 { X: 1.0, Y: 1.0 })?;
@@ -3113,7 +3124,7 @@ fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurfac
     };
     let half = step(patch, depth, first.0, first.1)?;
     let most = step(&half, first.0, second.0, second.1)?;
-    let color = |k: f32| -> Result<CompositionBrush> { stretched(c, &most, second.0, 0.0, rim.1 * k)?.cast() };
+    let color = |k: f32| -> Result<CompositionBrush> { stretched(c, piece, &most, second.0, 0.0, rim.1 * k)?.cast() };
     crate::effects::split_masked(c, &[color(1.0 + FRINGE)?, color(1.0)?, color(1.0 - FRINGE)?], mask)?.cast()
 }
 

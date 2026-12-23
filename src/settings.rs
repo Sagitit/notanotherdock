@@ -33,6 +33,9 @@ use windows::core::*;
 const WM_APP_FRAME: u32 = WM_APP + 43;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const NAV_W: f32 = 214.0;
+/// Between the pictures of the glass types, and the room for the name under each.
+const PICTURE_GAP: f32 = 12.0;
+const PICTURE_NAME: f32 = 32.0;
 /// A page coming in: how long each card takes to slide up and fade in, and how much later each
 /// card starts than the one above it.
 const ENTER_MS: f32 = 340.0;
@@ -170,6 +173,9 @@ enum Hit {
     Open(usize),
     /// The back arrow or the page's name in the title, on a card's own page.
     Back,
+    /// The soft look's two arrows beside the title: the page before this one, and the one after.
+    Past,
+    Future,
     /// The search box.
     Search,
 }
@@ -260,6 +266,11 @@ pub(crate) fn palette(dark: bool, accent: D2D1_COLOR_F) -> Pal {
             accent,
         }
     }
+}
+
+/// The pages whose cards are tabs along the top.
+fn has_tabs(page: usize) -> bool {
+    matches!(page, 0..=2 | 6)
 }
 
 fn sample_count(style: bool) -> usize {
@@ -408,6 +419,9 @@ struct Navigation {
     scroll_to: f32,
     max_scroll: f32,
     content_h: f32,
+    /// The pages (and cards) shown before this one, and those gone back from.
+    past: Vec<(usize, Option<usize>)>,
+    future: Vec<(usize, Option<usize>)>,
     /// What's typed in the search box (the page shows what it finds while there's any).
     query: String,
     /// A setting just found by search, lit up for a moment: its key and since when.
@@ -749,6 +763,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
         .ok()?;
         let (dark, accent) = theme();
         let (cfg, revision) = Config::load();
+        let first_tab = if cfg.glass().liquid { 2 } else { 0 };
         let backdrop = SettingsBackdrop::apply(hwnd, &cfg, dark);
         apply_window_theme(hwnd, dark);
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0,
@@ -779,13 +794,15 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             document: SettingsDocument::new(cfg, revision),
             navigation: Navigation {
                 page: 0,
-                sub: Some(0),
+                sub: Some(first_tab),
                 parent_scroll: 0.0,
                 slide: 0.0,
                 scroll: 0.0,
                 scroll_to: 0.0,
                 max_scroll: 0.0,
                 content_h: 0.0,
+                past: Vec::new(),
+                future: Vec::new(),
                 query: String::new(),
                 flash: None,
             },
@@ -1630,10 +1647,10 @@ impl Settings {
         self.art.fonts = Some(Fonts {
             scale: s,
             soft,
-            body: mk(text, DWRITE_FONT_WEIGHT_NORMAL, 14.0)?,
-            caption: mk(text, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
-            title: mk(w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, if soft { 22.0 } else { 28.0 })?,
-            section: mk(text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0)?,
+            body: mk(text, DWRITE_FONT_WEIGHT_NORMAL, if soft { 14.5 } else { 14.0 })?,
+            caption: mk(text, DWRITE_FONT_WEIGHT_NORMAL, if soft { 12.5 } else { 12.0 })?,
+            title: mk(w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, if soft { 20.0 } else { 28.0 })?,
+            section: mk(text, DWRITE_FONT_WEIGHT_SEMI_BOLD, if soft { 14.5 } else { 14.0 })?,
             nav_icon: mk(icons, DWRITE_FONT_WEIGHT_NORMAL, 16.0)?,
             card_icon: mk(icons, DWRITE_FONT_WEIGHT_NORMAL, 20.0)?,
             chevron: mk(icons, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
@@ -1681,6 +1698,25 @@ impl Settings {
         rect(x, y, x + width - 4.0 * s, y + if style { 94.0 } else { 36.0 } * s)
     }
 
+    /// The soft look's pictures of the glass types on a card `width` wide: how many side by side,
+    /// how high each is, and how many rows of them.
+    fn picture_grid(&self, width: f32, count: usize) -> (usize, f32, usize) {
+        let s = self.s;
+        let across = if width < 600.0 * s { 3 } else { count.max(4) };
+        let w = (width - 24.0 * s + PICTURE_GAP * s) / across as f32 - PICTURE_GAP * s;
+        (across, (w * 0.62).round(), count.div_ceil(across))
+    }
+
+    /// Picture `k` of `count` on `card` (its name goes below it).
+    fn picture_rect(&self, card: D2D_RECT_F, count: usize, k: usize) -> D2D_RECT_F {
+        let s = self.s;
+        let (across, h, _) = self.picture_grid(card.right - card.left, count);
+        let step = (card.right - card.left - 24.0 * s + PICTURE_GAP * s) / across as f32;
+        let x = card.left + 12.0 * s + (k % across) as f32 * step;
+        let y = card.top + 12.0 * s + (k / across) as f32 * (h + PICTURE_NAME * s);
+        rect(x, y, x + step - PICTURE_GAP * s, y + h)
+    }
+
     fn prepare_samples(&mut self) -> Result<()> {
         use crate::gfx::{IconAppearance, IconShape, IconStyle};
         let ctx = self.gfx.new_icon_context()?;
@@ -1717,9 +1753,11 @@ impl Settings {
         let mut headers = Vec::new();
         let Some(fonts) = self.art.fonts.as_ref() else { return };
         self.rows.tabs.clear();
-        if matches!(self.navigation.page, 0..=2 | 6) && self.query_now().trim().is_empty() {
+        if has_tabs(self.navigation.page) && self.query_now().trim().is_empty() {
             let cards = self.view().page(self.navigation.page).cards;
             let order: &[usize] = match self.navigation.page {
+                // The soft look starts with its pictures of each glass type.
+                0 if soft => &[2, 0, 3, 1],
                 0 => &[0, 2, 3, 1],
                 1 => &[0, 1, 2, 3, 4],
                 6 => &[0, 1, 2, 3, 4],
@@ -1729,7 +1767,11 @@ impl Settings {
             let total: f32 = order.iter().map(|&i| self.text_width(cards[i].title, &fonts.body) + 4.0*s).sum();
             let gap = ((card_w - total) / (order.len()-1) as f32).clamp(6.0*s, 22.0*s);
             for &index in order {
-                let title = if self.navigation.page == 0 && index == 1 { "Running apps" } else { cards[index].title };
+                let title = match (self.navigation.page, index) {
+                    (0, 1) => "Running apps",
+                    (0, 3) if soft => "Shape",
+                    _ => cards[index].title,
+                };
                 let width = self.text_width(title, &fonts.body) + 4.0 * s;
                 self.rows.tabs.push((index, title, rect(x, 76.0 * s, x + width, 116.0 * s)));
                 x += width + gap;
@@ -1749,7 +1791,7 @@ impl Settings {
         for (k, sec) in sections.into_iter().enumerate() {
             if let Some(hd) = sec.header {
                 if k > 0 {
-                    y += 18.0 * s;
+                    y += if soft { 4.0 } else { 18.0 } * s;
                 }
                 headers.push((hd, y));
                 y += 28.0 * s;
@@ -1778,10 +1820,15 @@ impl Settings {
                 let title_h = self.measure(&r.title, &fonts.body, text_w);
                 let desc_h = if r.desc.is_empty() { 0.0 } else { self.measure(&r.desc, &fonts.caption, text_w) };
                 let text_h = title_h + if desc_h > 0.0 { desc_h + s } else { 0.0 };
-                let card_h = if picker && r.key == "icon_style" { (if soft { 148.0 } else { 138.0 }) * s } else { (text_h + 20.0 * s).max(if soft { 48.0 } else { 56.0 } * s).round() };
+                let pictures = soft && r.key == "background" && matches!(r.kind, Kind::Choice(_));
+                let card_h = if let (true, Kind::Choice(options)) = (pictures, &r.kind) {
+                    let (_, pic, rows) = self.picture_grid(card_w, options.len());
+                    (rows as f32 * (pic + PICTURE_NAME * s) + 12.0 * s).round()
+                } else if picker && r.key == "icon_style" { (if soft { 148.0 } else { 138.0 }) * s } else { (text_h + if soft { 24.0 } else { 20.0 } * s).max(if soft { 52.0 } else { 56.0 } * s).round() };
                 let card = rect(left, y, left + card_w, y + card_h);
                 let (cy, xr) = (y + card_h / 2.0, card.right - 16.0 * s);
                 let ctl = match r.kind {
+                    Kind::Choice(_) if pictures => rect(card.left + soft::INSET * s, card.top, xr, card.bottom),
                     Kind::Toggle => rect(xr - 110.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Slider { .. } => rect(xr - 300.0 * s, cy - 16.0 * s, xr - 90.0 * s, cy + 16.0 * s),
                     Kind::Choice(_) if soft => rect((xr - ctl_w).round(), cy - 14.0 * s, xr, cy + 14.0 * s),
@@ -1836,7 +1883,7 @@ impl Settings {
         if !self.query_now().trim().is_empty() {
             return None;
         }
-        if matches!(self.navigation.page, 0..=2 | 6) { return None; }
+        if has_tabs(self.navigation.page) { return None; }
         let k = self.navigation.sub?;
         let title = self.view().page(self.navigation.page).cards.get(k)?.title;
         let f = self.art.fonts.as_ref()?;
@@ -1864,10 +1911,18 @@ impl Settings {
             for &(index, _, tab) in &self.rows.tabs {
                 if inside(&shifted(&tab, dy), x, y) { return Some(Hit::Tab(index)); }
             }
-            if y < 117.0 * s { return None; }
+            if y < 117.0 * s && !(self.soft() && y < 70.0 * s) { return None; }
+        }
+        if self.soft() {
+            let dy = self.entrance(0).0 - if self.rows.tabs.is_empty() { self.navigation.scroll } else { 0.0 };
+            for (hit, there) in [(Hit::Past, &self.navigation.past), (Hit::Future, &self.navigation.future)] {
+                if !there.is_empty() && inside(&shifted(&soft::arrow_rect(hit == Hit::Future, self.column().0, s), dy), x, y) {
+                    return Some(hit);
+                }
+            }
         }
         if let Some((_, parent_w)) = self.rows.crumb {
-            let left = self.column().0;
+            let left = self.column().0 + if self.soft() { soft::ARROWS * s } else { 0.0 };
             let back = shifted(&rect(left, 28.0 * s, left + 48.0 * s + parent_w, 68.0 * s), -self.navigation.scroll + self.entrance(0).0);
             if inside(&back, x, y) && self.entrance_x(0).abs() < 1.0 {
                 return Some(Hit::Back);
@@ -1887,6 +1942,13 @@ impl Settings {
                     return Some(Hit::Row(i));
                 }
                 return inside(&shifted(&p.card, -self.navigation.scroll + entrance_y), x, y).then_some(Hit::Open(i));
+            }
+            if let (true, "background", Kind::Choice(options)) = (self.soft(), p.row.key, &p.row.kind) {
+                let card = shifted(&p.card, -self.navigation.scroll + entrance_y);
+                return (0..options.len()).find(|&k| {
+                    let r = self.picture_rect(card, options.len(), k);
+                    inside(&rect(r.left, r.top, r.right, r.bottom + (PICTURE_NAME - 6.0) * s), x, y)
+                }).map(|k| Hit::Sample(i, k));
             }
             if !self.art.samples.is_empty() && matches!(p.row.key, "icon_style" | "icon_shape") {
                 let card = shifted(&p.card, -self.navigation.scroll + entrance_y);
@@ -1950,6 +2012,32 @@ impl Settings {
     /// Shows page `page`, or its card `sub`'s own page, coming in from `slide` (see
     /// [`Settings::slide`]). Back from a card's page, the page is scrolled where it was.
     fn go(&mut self, page: usize, sub: Option<usize>, slide: f32) {
+        let from = (self.navigation.page, self.navigation.sub);
+        self.show(page, sub, slide);
+        // (The tabs of one page count as one place.)
+        if from.0 != page || (!has_tabs(page) && from.1 != self.navigation.sub) {
+            self.navigation.past.push(from);
+            self.navigation.future.clear();
+        }
+    }
+
+    /// To the page before this one, or (`forward`) back again. False if there's none.
+    fn travel(&mut self, forward: bool) -> bool {
+        let n = &mut self.navigation;
+        let here = (n.page, n.sub);
+        let Some((page, sub)) = (if forward { n.future.pop() } else { n.past.pop() }) else { return false };
+        if forward { n.past.push(here) } else { n.future.push(here) }
+        self.show(page, sub, if forward { 1.0 } else { -1.0 });
+        self.draw();
+        true
+    }
+
+    /// The card a page with tabs opens on: the first tab.
+    fn first_tab(&self, page: usize) -> usize {
+        if page == 0 && self.soft() { 2 } else { 0 }
+    }
+
+    fn show(&mut self, page: usize, sub: Option<usize>, slide: f32) {
         self.input.focus = None;
         self.commit_text();
         // A slider or the scroll bar held: let go of it first (its row is about to go).
@@ -1966,7 +2054,7 @@ impl Settings {
         let y = if same && sub.is_none() && self.navigation.sub.is_some() { self.navigation.parent_scroll } else { 0.0 };
         self.navigation.parent_scroll = if same && sub.is_some() && self.navigation.sub.is_none() && !searched { self.navigation.scroll_to } else if searched { 0.0 } else if sub.is_some() { self.navigation.parent_scroll } else { 0.0 };
         self.navigation.page = page;
-        self.navigation.sub = if matches!(page, 0..=2 | 6) { Some(sub.unwrap_or(0)) } else { sub };
+        self.navigation.sub = if has_tabs(page) { Some(sub.unwrap_or(self.first_tab(page))) } else { sub };
         self.navigation.slide = slide;
         self.navigation.scroll = y;
         self.navigation.scroll_to = y;
@@ -2007,7 +2095,7 @@ impl Settings {
 
     /// Back from a card's own page to the page it's on.
     fn back(&mut self) -> bool {
-        if self.navigation.sub.is_none() || matches!(self.navigation.page, 0..=2 | 6) {
+        if self.navigation.sub.is_none() || has_tabs(self.navigation.page) {
             return false;
         }
         self.go(self.navigation.page, None, -1.0);
@@ -2411,6 +2499,13 @@ impl Settings {
                 Some(Hit::Reset) => action = Some(Action::Button("reset")),
                 Some(Hit::Sample(i, index)) => {
                     let key = self.rows.placed[i].row.key;
+                    if let ("background", Kind::Choice(options)) = (key, &self.rows.placed[i].row.kind) {
+                        if let Some(value) = options.get(index).map(|o| o.0.clone()) {
+                            self.set_choice(key, &value);
+                        }
+                        self.draw();
+                        return None;
+                    }
                     let value = if key == "icon_style" { crate::gfx::IconStyle::ALL[index].1 } else { crate::gfx::IconShape::ALL[index].1 };
                     self.set_choice(key, value);
                 }
@@ -2420,6 +2515,9 @@ impl Settings {
                     _ => {}
                 },
                 Some(Hit::Search) => {}
+                Some(hit @ (Hit::Past | Hit::Future)) => {
+                    self.travel(hit == Hit::Future);
+                }
                 Some(Hit::Back) => {
                     self.back();
                 }
@@ -2833,23 +2931,32 @@ impl Settings {
                 slide_to(0);
                 let title_y = ty0 + if self.rows.tabs.is_empty() { dy } else { 0.0 };
                 let (t0, t1) = (28.0 * s + title_y, 68.0 * s + title_y);
+                if soft {
+                    let arrow = |forward: bool, there: bool, hit: Hit| {
+                        let lit = if self.input.pressed == Some(hit) { 2.0 } else { self.glow(hit) };
+                        pen.arrow(shifted(&soft::arrow_rect(forward, left, s), title_y), forward, there, lit, ta)
+                    };
+                    let (a, b) = (soft::arrow_rect(false, left, s), soft::arrow_rect(true, left, s));
+                    pen.raised(shifted(&rect(a.left, a.top, b.right, b.bottom), title_y), 0.0, false, ta)?;
+                    arrow(false, !self.navigation.past.is_empty(), Hit::Past)?;
+                    arrow(true, !self.navigation.future.is_empty(), Hit::Future)?;
+                }
+                let title_left = left + if soft { soft::ARROWS * s } else { 0.0 };
                 match self.rows.crumb {
                     // On a card's own page: a back arrow, then "Page › Card".
                     Some((child, parent_w)) => {
                         let lit = self.glow(Hit::Back);
                         let arrow = rect(left, t0 + 2.0 * s, left + 36.0 * s, t1 - 2.0 * s);
                         if soft {
-                            pen.button(rect(left, t0 + 4.0 * s, left + 32.0 * s, t1 - 4.0 * s), lit, self.input.pressed == Some(Hit::Back), ta)?;
+                            // (The two arrows are there already.)
                         } else if lit > 0.0 {
                             let c = if self.input.pressed == Some(Hit::Back) { pal.subtle_press } else { pal.subtle };
                             fill_rr(arrow, 4.0 * s, c, lit * ta)?;
                         }
-                        if soft {
-                            text("\u{E76B}", &f.chevron, rect(left, t0 + 4.0 * s, left + 32.0 * s, t1 - 4.0 * s), pal.text, ta, centre, true)?;
-                        } else {
+                        if !soft {
                             text("\u{E72B}", &f.nav_icon, arrow, pal.text, ta, centre, true)?;
                         }
-                        let x = left + 48.0 * s;
+                        let x = if soft { title_left } else { left + 48.0 * s };
                         text(PAGES[self.navigation.page].1, &f.title, rect(x, t0, x + parent_w + 4.0 * s, t1), if lit > 0.5 { pal.text } else { pal.text2 }, ta, lead, true)?;
                         let x = x + parent_w;
                         text("\u{E76C}", &f.nav_icon, rect(x + 6.0 * s, t0 + 4.0 * s, x + 34.0 * s, t1), pal.text2, ta, centre, true)?;
@@ -2857,7 +2964,7 @@ impl Settings {
                     }
                     None => {
                         let title = if self.query_now().trim().is_empty() { PAGES[self.navigation.page].1 } else { "Search results" };
-                        text(title, &f.title, rect(left, t0, self.w, t1), pal.text, ta, lead, true)?
+                        text(title, &f.title, rect(title_left, t0, self.w, t1), pal.text, ta, lead, true)?
                     }
                 }
                 if !self.rows.tabs.is_empty() {
@@ -2900,7 +3007,7 @@ impl Settings {
                     let below = self.rows.placed.iter().position(|p| p.card.top > *y).unwrap_or(self.rows.placed.len());
                     slide_to(below + 1);
                     let (hy, ha) = self.entrance(below + 1);
-                    text(hd, &f.section, rect(left, y + dy + hy, self.w, y + 20.0 * s + dy + hy), pal.text, ha, lead, false)?;
+                    text(hd, &f.section, rect(left + if soft { soft::INSET * s } else { 0.0 }, y + dy + hy, self.w, y + 20.0 * s + dy + hy), pal.text, ha, lead, false)?;
                 }
                 for (i, p) in self.rows.placed.iter().enumerate() {
                     let (ey, ea) = self.entrance(i + 1);
@@ -2939,6 +3046,16 @@ impl Settings {
                     }
                     if link {
                         text(p.row.icon, &f.card_icon, rect(card.left + 14.0*s, card.top, card.left + 44.0*s, card.bottom), pal.text, a, centre, true)?;
+                    }
+                    if let (true, "background", Kind::Choice(options)) = (soft, p.row.key, &p.row.kind) {
+                        let current = self.get_choice(p.row.key);
+                        for (k, (value, name)) in options.iter().enumerate() {
+                            let r = self.picture_rect(card, options.len(), k);
+                            let held = self.input.pressed == Some(Hit::Sample(i, k));
+                            pen.glass_picture(value, r, *value == current, self.glow(Hit::Sample(i, k)), held, a)?;
+                            text(name, &f.caption, rect(r.left - 6.0 * s, r.bottom + 5.0 * s, r.right + 6.0 * s, r.bottom + 24.0 * s), pal.text, a, centre, true)?;
+                        }
+                        continue;
                     }
                     let text_left = card.left + if link { 58.0 } else if soft { soft::INSET } else { 2.0 } * s;
                     if !self.art.samples.is_empty() && matches!(p.row.kind, Kind::Choice(_)) && matches!(p.row.key, "icon_style" | "icon_shape") {
@@ -3101,7 +3218,7 @@ impl Settings {
                         }
                         Kind::Button(label) => {
                             if soft {
-                                pen.button(ctl, g, pressed, a)?;
+                                pen.raised(ctl, g, pressed, a)?;
                                 text(label, &f.body, ctl, pal.text, a, centre, true)?;
                                 continue;
                             }
@@ -3220,6 +3337,13 @@ fn run(hwnd: HWND, action: Action) {
                 };
                 unsafe { MessageBoxW(hwnd, message, w!("Not Another Dock Diagnostics"), flags) };
             }
+        }
+        Action::Button("liquid_reset") => {
+            with(|s| {
+                s.document.cfg.appearance.reset_liquid();
+                s.save();
+                s.draw();
+            });
         }
         Action::Button("quit") => unsafe { PostQuitMessage(0) },
         Action::Button("reset") => {
@@ -3396,7 +3520,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             // The mouse's back button.
             WM_XBUTTONUP => {
                 if ((wp.0 >> 16) & 0xFFFF) as u16 == XBUTTON1 {
-                    with(|s| s.back());
+                    with(|s| if s.soft() { s.travel(false) } else { s.back() });
+                } else {
+                    with(|s| s.soft() && s.travel(true));
                 }
                 LRESULT(1)
             }
@@ -3473,7 +3599,7 @@ mod tests {
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "glass_theme", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
-        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "top_bar", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
+        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_reset", "top_bar", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
@@ -3521,6 +3647,11 @@ mod tests {
         let mut sorted = seen.clone();
         sorted.sort();
         let mut want = ALL_KEYS.to_vec();
+        // (These two are for the other glass types.)
+        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity"));
+        let other = Config::default();
+        let background = View { cfg: &other, startup: true, displays: &[] }.page(0).cards.swap_remove(2);
+        assert!(["steady_blur", "background_opacity"].iter().all(|key| background.sections[0].rows.iter().any(|r| r.key == *key)));
         if cfg!(feature = "store") {
             want.retain(|key| !matches!(*key, "startup" | "startup_mode" | "startup_tips" | "auto_update" | "check_update"));
             want.extend(["store_startup", "store_updates"]);

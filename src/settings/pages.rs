@@ -127,7 +127,7 @@ impl View<'_> {
                 },
                 Row {
                     enabled: self.get_choice("background") == "liquid" || (c.appearance.background_blur && c.appearance.steady_blur),
-                    ..row("show_in_recordings", "\u{E714}", "Show the dock in recordings", "Steady blur and Liquid glass hide the dock from screenshots and recordings. On: the dock shows, and its glass shows what's just above it", Toggle)
+                    ..row("show_in_recordings", "\u{E714}", "Show the dock in recordings", "Steady blur and Liquid glass hide the dock from screenshots and recordings. On: the dock shows, and its glass shows your wallpaper", Toggle)
                 },
                 Row {
                     enabled: self.get_choice("background") == "system" || c.appearance.background_color.trim().starts_with('#'),
@@ -141,20 +141,33 @@ impl View<'_> {
                 },
             ],
         }];
-        // Fine-tuning for liquid glass, while it's the chosen background.
+        // Liquid glass: its pictures first, then its sliders with their own way back, then the
+        // rest. What only the other glass types use is left out.
         if self.get_choice("background") == "liquid" {
             let pct = Slider { min: 0.0, max: 100.0, step: 1.0, unit: " %", decimals: 0 };
+            let mut rest = std::mem::take(&mut background[0].rows);
+            rest.retain(|r| !matches!(r.key, "steady_blur" | "background_opacity"));
+            let mut types = rest.remove(0);
+            if let Choice(options) = &mut types.kind {
+                options.sort_by_key(|o| o.0 != "liquid");
+            }
+            background[0].rows.push(types);
             background.push(Section {
                 header: Some("Liquid glass"),
                 rows: vec![
                     row("liquid_bend", "\u{E7AD}", "Edge bending", "How strongly the glass bends what's behind its edges", Slider { min: 0.0, max: 40.0, step: 1.0, unit: " px", decimals: 0 }),
                     row("liquid_blur", "\u{E7B3}", "Blur", "0 = crystal clear", Slider { min: 0.0, max: 12.0, step: 0.2, unit: " px", decimals: 1 }),
+                    row("liquid_dark", "\u{E706}", "Tint strength", "More tint makes names easier to read", Slider { min: 0.0, max: 80.0, step: 1.0, unit: " %", decimals: 0 }),
+                    row("liquid_rim", "\u{E7E6}", "Edge highlight", "How bright the light along the edge is", pct),
                     row("liquid_vivid", "\u{E790}", "Colour boost", "How vivid things behind the glass look (1 = as they are)", Slider { min: 0.5, max: 2.5, step: 0.05, unit: "×", decimals: 2 }),
-                    row("liquid_dark", "\u{E706}", "Tint strength", "Adjust how much of the selected color shows through the glass", Slider { min: 0.0, max: 80.0, step: 1.0, unit: " %", decimals: 0 }),
-                    row("liquid_rim", "\u{E7E6}", "Edge highlight", "How bright the light along the glass edge is", pct),
-                    row("top_bar", "\u{E737}", "Top bar", "A slim bar along the top of the screen, with menus, status and the clock", Toggle),
+                    Row {
+                        enabled: !c.appearance.liquid_as_made(),
+                        ..row("liquid_reset", "\u{E777}", "Reset Liquid glass", "Puts only the five sliders above back to how they started", Button("Reset"))
+                    },
                 ],
             });
+            rest.insert(1, row("top_bar", "\u{E737}", "Top bar", "A slim bar along the top of the screen, with menus, widgets, status and the clock", Toggle));
+            background.push(Section { header: None, rows: rest });
         }
         let mut background = card("\u{E771}", "Background", None, background);
         background.summary = self.shown(&background.sections, "background");
