@@ -5,6 +5,7 @@
 
 use crate::config::Config;
 mod library;
+mod soft;
 use crate::gfx::{Engine, Gfx, v2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -153,6 +154,8 @@ struct Placed {
     ctl: D2D_RECT_F,
     title_h: f32,
     desc_h: f32,
+    /// First and last of its group of rows.
+    ends: (bool, bool),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -179,6 +182,8 @@ enum Action {
 
 struct Fonts {
     scale: f32,
+    /// Made for liquid glass's look (see `soft`).
+    soft: bool,
     body: IDWriteTextFormat,
     caption: IDWriteTextFormat,
     title: IDWriteTextFormat,
@@ -808,6 +813,10 @@ impl SettingsBackdrop {
             else if glass.mica { 0.08 }
             else if glass.grain { 0.04 }
             else { (a as f32 / 255.0).clamp(0.12, 0.90) };
+        if glass.liquid {
+            let (surface, sidebar_alpha) = soft::surface(dark);
+            return Self { material, available: true, surface, sidebar_alpha };
+        }
         Self { material, available: true, surface: rgba(rgb[0], rgb[1], rgb[2], opacity),
             sidebar_alpha: if material == DWMSBT_NONE { 1.0 } else { opacity * 0.75 } }
     }
@@ -1519,19 +1528,34 @@ impl Settings {
 
     // ------------------------------------------------------------------ layout
 
+    /// The dock is liquid glass: this window has its softer look (see `soft`).
+    fn soft(&self) -> bool {
+        self.document.cfg.glass().liquid
+    }
+
     /// The search box, above the pages.
     fn search_rect(&self) -> D2D_RECT_F {
         let s = self.s;
+        if self.soft() {
+            return rect(12.0 * s, 52.0 * s, (NAV_W - 12.0) * s, 82.0 * s);
+        }
         rect(14.0 * s, 80.0 * s, (NAV_W - 14.0) * s, 114.0 * s)
     }
 
     fn caption_rect(&self, index: usize) -> D2D_RECT_F {
+        if self.soft() {
+            return soft::caption_rect(index, self.s);
+        }
         let right = self.w - (2 - index) as f32 * 42.0 * self.s;
         rect(right - 42.0 * self.s, 0.0, right, 28.0 * self.s)
     }
 
     fn nav_rect(&self, i: usize) -> D2D_RECT_F {
         let s = self.s;
+        if self.soft() {
+            let top = (96.0 + i as f32 * 36.0) * s;
+            return rect(12.0 * s, top, (NAV_W - 12.0) * s, top + 34.0 * s);
+        }
         let stride = ((self.h / s - 190.0) / (PAGES.len() - 1) as f32).clamp(34.0, 46.0);
         let mut top = (130.0 + i as f32 * stride) * s;
         if i == PAGES.len() - 1 { top = top.max(self.h - 58.0 * s); }
@@ -1562,7 +1586,8 @@ impl Settings {
     }
 
     fn ensure_fonts(&mut self) -> Result<()> {
-        if self.art.fonts.as_ref().is_some_and(|f| f.scale == self.s) {
+        let soft = self.soft();
+        if self.art.fonts.as_ref().is_some_and(|f| f.scale == self.s && f.soft == soft) {
             return Ok(());
         }
         let s = self.s;
@@ -1575,9 +1600,10 @@ impl Settings {
         let icons = w!("Segoe Fluent Icons");
         self.art.fonts = Some(Fonts {
             scale: s,
+            soft,
             body: mk(text, DWRITE_FONT_WEIGHT_NORMAL, 14.0)?,
             caption: mk(text, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
-            title: mk(w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, 28.0)?,
+            title: mk(w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, if soft { 22.0 } else { 28.0 })?,
             section: mk(text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0)?,
             nav_icon: mk(icons, DWRITE_FONT_WEIGHT_NORMAL, 16.0)?,
             card_icon: mk(icons, DWRITE_FONT_WEIGHT_NORMAL, 20.0)?,
@@ -1604,8 +1630,9 @@ impl Settings {
 
     fn sample_rect(&self, card: D2D_RECT_F, style: bool, index: usize) -> D2D_RECT_F {
         let s = self.s;
-        let left = if style { card.left } else { card.right - 304.0 * s };
-        let width = (card.right - left) / sample_count(style) as f32;
+        let inset = if self.soft() { soft::INSET * s } else { 0.0 };
+        let left = if style { card.left + inset } else { card.right - 304.0 * s };
+        let width = (card.right - if style { inset } else { 0.0 } - left) / sample_count(style) as f32;
         let x = left + index as f32 * width;
         let y = if style { card.top + 30.0 * s } else { (card.top + card.bottom) * 0.5 - 18.0 * s };
         rect(x, y, x + width - 4.0 * s, y + if style { 94.0 } else { 36.0 } * s)
@@ -1639,6 +1666,7 @@ impl Settings {
 
     fn layout(&mut self) {
         let s = self.s;
+        let soft = self.soft();
         let sections = self.sections();
         let left = NAV_W * s + 40.0 * s;
         let card_w = (self.w - left - 40.0 * s).clamp(240.0 * s, 1000.0 * s);
@@ -1664,6 +1692,13 @@ impl Settings {
                 self.rows.tabs.push((index, title, rect(x, 76.0 * s, x + width, 116.0 * s)));
                 x += width + gap;
             }
+            if soft {
+                // One bar, shared equally.
+                let each = card_w / self.rows.tabs.len() as f32;
+                for (i, tab) in self.rows.tabs.iter_mut().enumerate() {
+                    tab.2 = rect(left + i as f32 * each, soft::TABS.0 * s, left + (i + 1) as f32 * each, soft::TABS.1 * s);
+                }
+            }
             y = 134.0 * s;
         }
         for (k, sec) in sections.into_iter().enumerate() {
@@ -1674,7 +1709,8 @@ impl Settings {
                 headers.push((hd, y));
                 y += 28.0 * s;
             }
-            for r in sec.rows {
+            let count = sec.rows.len();
+            for (n, r) in sec.rows.into_iter().enumerate() {
                 let ctl_w = match r.kind {
                     Kind::Toggle => 110.0,
                     Kind::Slider { .. } => 300.0,
@@ -1687,17 +1723,24 @@ impl Settings {
                 } * s;
                 let picker = !self.art.samples.is_empty() && matches!(r.kind, Kind::Choice(_));
                 let ctl_w = if picker && r.key == "icon_shape" { 304.0 * s } else { ctl_w };
-                let inset = if matches!(r.kind, Kind::Jump { .. } | Kind::Open { .. }) { 58.0 } else { 8.0 };
+                let inset = if matches!(r.kind, Kind::Jump { .. } | Kind::Open { .. }) { 58.0 } else if soft { soft::INSET + 4.0 } else { 8.0 };
                 let text_w = card_w - inset * s - 16.0 * s - ctl_w - if ctl_w > 0.0 { 24.0 * s } else { 0.0 };
                 let title_h = self.measure(&r.title, &fonts.body, text_w);
                 let desc_h = if r.desc.is_empty() { 0.0 } else { self.measure(&r.desc, &fonts.caption, text_w) };
                 let text_h = title_h + if desc_h > 0.0 { desc_h + s } else { 0.0 };
-                let card_h = if picker && r.key == "icon_style" { 138.0 * s } else { (text_h + 20.0 * s).max(56.0 * s).round() };
+                let card_h = if picker && r.key == "icon_style" { 138.0 * s } else { (text_h + 20.0 * s).max(if soft { 48.0 } else { 56.0 } * s).round() };
                 let card = rect(left, y, left + card_w, y + card_h);
                 let (cy, xr) = (y + card_h / 2.0, card.right - 16.0 * s);
                 let ctl = match r.kind {
                     Kind::Toggle => rect(xr - 110.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Slider { .. } => rect(xr - 300.0 * s, cy - 16.0 * s, xr - 90.0 * s, cy + 16.0 * s),
+                    Kind::Choice(ref options) if soft => {
+                        // As wide as what's picked needs.
+                        let picked = self.get_choice(r.key);
+                        let label = options.iter().find(|o| o.0 == picked).map_or(&picked, |o| &o.1);
+                        let width = (self.text_width(label, &fonts.body) + 46.0 * s).clamp(84.0 * s, 240.0 * s);
+                        rect((xr - width).round(), cy - 14.0 * s, xr, cy + 14.0 * s)
+                    }
                     Kind::Choice(_) => rect(xr - 240.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Text(_) => rect(xr - 240.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Button(_) => rect(xr - 120.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
@@ -1705,8 +1748,8 @@ impl Settings {
                     Kind::Open { switch, .. } => if switch { rect(xr - 138.0 * s, cy - 16.0 * s, xr - 28.0 * s, cy + 16.0 * s) } else { rect(xr - 28.0 * s, cy, xr - 28.0 * s, cy) },
                     Kind::Jump { .. } => rect(xr - 28.0 * s, cy, xr - 28.0 * s, cy),
                 };
-                placed.push(Placed { row: r, card, ctl, title_h, desc_h });
-                y += card_h + 4.0 * s;
+                placed.push(Placed { row: r, card, ctl, title_h, desc_h, ends: (n == 0, n + 1 == count) });
+                y += card_h + if !soft { 4.0 } else if n + 1 == count { soft::GROUP_GAP } else { 0.0 } * s;
             }
         }
         self.rows.placed = placed;
@@ -1758,7 +1801,11 @@ impl Settings {
 
     fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let s = self.s;
-        if y < 28.0 * s {
+        if self.soft() {
+            if let Some(i) = (0..3).find(|&i| inside(&self.caption_rect(i), x, y)) {
+                return Some(Hit::Caption(i));
+            }
+        } else if y < 28.0 * s {
             return (0..3).find(|&i| inside(&self.caption_rect(i), x, y)).map(Hit::Caption);
         }
         if x < NAV_W * s {
@@ -2542,7 +2589,8 @@ impl Settings {
 
     fn paint_into(&self, ctx: ID2D1DeviceContext, off: POINT, opaque: bool) -> Result<()> {
         let s = self.s;
-        let accent = if self.dark { rgba(0.94, 0.74, 0.87, 1.0) } else { self.accent };
+        let soft = self.soft();
+        let accent = if soft { soft::accent(self.dark) } else if self.dark { rgba(0.94, 0.74, 0.87, 1.0) } else { self.accent };
         let pal = palette(self.dark, accent);
         let Some(f) = self.art.fonts.as_ref() else { return Ok(()) };
         unsafe {
@@ -2589,17 +2637,21 @@ impl Settings {
                     ctx.DrawText(&wide(t), fmt, &r, &brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     Ok(())
                 };
+                let pen = soft::Pen { ctx: &ctx, s, dark: self.dark, pal: &pal };
+                let white = rgba(1.0, 1.0, 1.0, 1.0);
                 let lead = DWRITE_TEXT_ALIGNMENT_LEADING;
                 let centre = DWRITE_TEXT_ALIGNMENT_CENTER;
                 let trail = DWRITE_TEXT_ALIGNMENT_TRAILING;
 
                 let [r, g, b] = sidebar_rgb(self.dark).map(|channel| channel as f32 / 255.0);
                 fill_rr(rect(0.0, 0.0, NAV_W * s, self.h), 0.0, rgba(r, g, b, self.backdrop.sidebar_alpha), 1.0)?;
-                if let Some(logo) = &self.art.logo {
+                if let Some(logo) = self.art.logo.as_ref().filter(|_| !soft) {
                     let dest = rect(20.0 * s, 27.0 * s, 48.0 * s, 55.0 * s);
                     ctx.DrawBitmap(logo, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
                 }
-                text("Not Another Dock", &f.section, rect(58.0 * s, 20.0 * s, 212.0 * s, 62.0 * s), pal.text, 1.0, lead, true)?;
+                if !soft {
+                    text("Not Another Dock", &f.section, rect(58.0 * s, 20.0 * s, 212.0 * s, 62.0 * s), pal.text, 1.0, lead, true)?;
+                }
                 // The search box, like Windows Settings' "Find a setting".
                 {
                     let r = self.search_rect();
@@ -2607,14 +2659,18 @@ impl Settings {
                         Some(("search", t)) => Some(t),
                         _ => None,
                     };
-                    let field = if self.dark { rgba(0.0, 0.0, 0.0, 0.16) } else { pal.ctl };
-                    fill_rr(r, 7.0 * s, field, 1.0)?;
-                    if typing.is_none() {
-                        fill_rr(r, 4.0 * s, pal.subtle, self.glow(Hit::Search) * 0.6)?;
-                    }
-                    stroke_rr(r, 7.0 * s, pal.ctl_stroke, 1.0)?;
-                    if typing.is_some() {
-                        fill_rr(rect(r.left + 1.0 * s, r.bottom - 2.0 * s, r.right - 1.0 * s, r.bottom), 1.0 * s, pal.accent, 1.0)?;
+                    if soft {
+                        pen.field(r, 15.0 * s, typing.is_some(), 1.0)?;
+                    } else {
+                        let field = if self.dark { rgba(0.0, 0.0, 0.0, 0.16) } else { pal.ctl };
+                        fill_rr(r, 7.0 * s, field, 1.0)?;
+                        if typing.is_none() {
+                            fill_rr(r, 4.0 * s, pal.subtle, self.glow(Hit::Search) * 0.6)?;
+                        }
+                        stroke_rr(r, 7.0 * s, pal.ctl_stroke, 1.0)?;
+                        if typing.is_some() {
+                            fill_rr(rect(r.left + 1.0 * s, r.bottom - 2.0 * s, r.right - 1.0 * s, r.bottom), 1.0 * s, pal.accent, 1.0)?;
+                        }
                     }
                     text("\u{E721}", &f.chevron, rect(r.left, r.top, r.left + 34.0 * s, r.bottom), pal.text2, 1.0, centre, true)?;
                     let inner = rect(r.left + 32.0 * s, r.top + 2.0 * s, r.right - 12.0 * s, r.bottom - 2.0 * s);
@@ -2632,7 +2688,7 @@ impl Settings {
                         }
                     }
                     let value = self.query_now();
-                    let (shown, colour) = if value.is_empty() && typing.is_none() { ("Find  ·  Ctrl+F".to_string(), pal.text2) } else { (value, pal.text) };
+                    let (shown, colour) = if value.is_empty() && typing.is_none() { (if soft { "Search" } else { "Find  ·  Ctrl+F" }.to_string(), pal.text2) } else { (value, pal.text) };
                     fmt.SetTextAlignment(lead)?;
                     fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -2646,6 +2702,13 @@ impl Settings {
                 // Navigation pane, straight on the Mica.
                 for (i, (icon, name)) in PAGES.iter().enumerate() {
                     let r = self.nav_rect(i);
+                    if soft {
+                        let active = self.navigation.page == i;
+                        let tile = pen.page(i, r, active, self.glow(Hit::Nav(i)))?;
+                        text(icon, &f.chevron, tile, white, 1.0, centre, true)?;
+                        text(name, &f.body, rect(r.left + 38.0 * s, r.top, r.right, r.bottom), if active { white } else { pal.text }, 1.0, lead, true)?;
+                        continue;
+                    }
                     // The hover highlight fades in and out; the page on show keeps it.
                     let lit = if i == self.navigation.page { 1.0 } else { self.glow(Hit::Nav(i)) };
                     if lit > 0.0 {
@@ -2665,9 +2728,19 @@ impl Settings {
                 let layer = rect(nav_w, 0.0, self.w + 16.0 * s, self.h + 16.0 * s);
                 let surface = self.backdrop.surface;
                 fill_rr(layer, 0.0, surface, 1.0)?;
-                fill_rr(rect(nav_w, 0.0, nav_w + s, self.h), 0.0, pal.text, 0.09)?;
+                if soft {
+                    pen.sidebar_edge(nav_w, self.h)?;
+                } else {
+                    fill_rr(rect(nav_w, 0.0, nav_w + s, self.h), 0.0, pal.text, 0.09)?;
+                }
                 let maximize = if IsZoomed(self.hwnd).as_bool() { "\u{E923}" } else { "\u{E922}" };
                 for (index, glyph) in ["\u{E921}", maximize, "\u{E8BB}"].iter().enumerate() {
+                    if soft {
+                        // The mouse over one shows the signs on all three.
+                        let lit = (0..3).map(|i| self.glow(Hit::Caption(i))).fold(0.0, f32::max);
+                        pen.caption(index, self.input.pressed == Some(Hit::Caption(index)), lit, IsZoomed(self.hwnd).as_bool())?;
+                        continue;
+                    }
                     let bounds = self.caption_rect(index);
                     let hover = self.glow(Hit::Caption(index));
                     let bg = if index == 2 { rgba(0.78, 0.13, 0.2, 1.0) } else { pal.subtle };
@@ -2675,7 +2748,7 @@ impl Settings {
                     let ink = if index == 2 && hover > 0.5 { rgba(1.0, 1.0, 1.0, 1.0) } else { pal.text2 };
                     text(glyph, &f.chevron, bounds, ink, 1.0, centre, true)?;
                 }
-                ctx.PushAxisAlignedClip(&rect(nav_w + 1.0, 28.0 * s, self.w, self.h), D2D1_ANTIALIAS_MODE_ALIASED);
+                ctx.PushAxisAlignedClip(&rect(nav_w + 1.0, if soft { 0.0 } else { 28.0 * s }, self.w, self.h), D2D1_ANTIALIAS_MODE_ALIASED);
                 let dy = -self.navigation.scroll;
                 let left = nav_w + 40.0 * s;
                 let (ty0, ta) = self.entrance(0);
@@ -2689,11 +2762,17 @@ impl Settings {
                     Some((child, parent_w)) => {
                         let lit = self.glow(Hit::Back);
                         let arrow = rect(left, t0 + 2.0 * s, left + 36.0 * s, t1 - 2.0 * s);
-                        if lit > 0.0 {
+                        if soft {
+                            pen.button(rect(left, t0 + 4.0 * s, left + 32.0 * s, t1 - 4.0 * s), lit, self.input.pressed == Some(Hit::Back), ta)?;
+                        } else if lit > 0.0 {
                             let c = if self.input.pressed == Some(Hit::Back) { pal.subtle_press } else { pal.subtle };
                             fill_rr(arrow, 4.0 * s, c, lit * ta)?;
                         }
-                        text("\u{E72B}", &f.nav_icon, arrow, pal.text, ta, centre, true)?;
+                        if soft {
+                            text("\u{E76B}", &f.chevron, rect(left, t0 + 4.0 * s, left + 32.0 * s, t1 - 4.0 * s), pal.text, ta, centre, true)?;
+                        } else {
+                            text("\u{E72B}", &f.nav_icon, arrow, pal.text, ta, centre, true)?;
+                        }
                         let x = left + 48.0 * s;
                         text(PAGES[self.navigation.page].1, &f.title, rect(x, t0, x + parent_w + 4.0 * s, t1), if lit > 0.5 { pal.text } else { pal.text2 }, ta, lead, true)?;
                         let x = x + parent_w;
@@ -2713,11 +2792,23 @@ impl Settings {
                     let label = if self.navigation.page == 0 { "Reset section" } else { "Reset page" };
                     text(label, &f.caption, rect(reset.left+32.0*s, reset.top, reset.right, reset.bottom), pal.text2, ta, lead, true)?;
                     let base = 116.0*s + offset;
-                    fill_rr(rect(left, base-s, self.w-40.0*s, base), 0.0, pal.text, 0.10*ta)?;
+                    if soft {
+                        let ends = (self.rows.tabs.first(), self.rows.tabs.last());
+                        let on = self.rows.tabs.iter().find(|t| Some(t.0) == self.navigation.sub);
+                        if let ((Some(a), Some(b)), Some(on)) = (ends, on) {
+                            pen.tabs(shifted(&rect(a.2.left, a.2.top, b.2.right, a.2.bottom), offset), shifted(&on.2, offset), ta)?;
+                        }
+                    } else {
+                        fill_rr(rect(left, base-s, self.w-40.0*s, base), 0.0, pal.text, 0.10*ta)?;
+                    }
                     for &(index, title, tab) in &self.rows.tabs {
                         let tab = shifted(&tab, offset);
                         let active = Some(index) == self.navigation.sub;
                         let tint = if active { pal.accent } else if self.input.hover == Some(Hit::Tab(index)) { pal.text } else { pal.text2 };
+                        if soft {
+                            text(title, &f.body, tab, if active { pal.text } else { tint }, ta, centre, true)?;
+                            continue;
+                        }
                         text(title, &f.body, tab, tint, ta, lead, true)?;
                         if active {
                             fill_rr(rect(tab.left, base-2.0*s, tab.right, base), s, pal.accent, ta)?;
@@ -2743,19 +2834,24 @@ impl Settings {
                     }
                     let a = if p.row.enabled { 1.0 } else { 0.4 } * ea;
                     let link = matches!(p.row.kind, Kind::Open { .. } | Kind::Jump { .. });
-                    if link {
+                    if soft {
+                        let lit = if link { self.glow(Hit::Open(i)) + if self.input.pressed == Some(Hit::Open(i)) { 0.8 } else { 0.0 } } else { 0.0 };
+                        pen.row(card, p.ends.0, p.ends.1, lit, ea)?;
+                    } else if link {
                         fill_rr(card, 7.0 * s, pal.card, ea)?;
                     } else if i > 0 {
                         fill_rr(rect(card.left, card.top, card.right, card.top + s), 0.0, pal.text, 0.09 * ea)?;
                     }
                     // Cards you can use light up softly under the mouse.
                     let g = if p.row.enabled && !matches!(p.row.kind, Kind::Note) { self.glow(Hit::Row(i)).max(self.glow(Hit::Open(i))) } else { 0.0 };
-                    if self.input.pressed == Some(Hit::Open(i)) {
+                    if soft {
+                        // (Lit with its background, above.)
+                    } else if self.input.pressed == Some(Hit::Open(i)) {
                         fill_rr(card, 4.0 * s, pal.subtle_press, ea)?;
                     } else if g > 0.0 {
                         fill_rr(card, 4.0 * s, pal.subtle, g * 0.7 * ea)?;
                     }
-                    if link { stroke_rr(card, 7.0 * s, pal.card_stroke, ea)?; }
+                    if link && !soft { stroke_rr(card, 7.0 * s, pal.card_stroke, ea)?; }
                     if self.input.focus == Some((i,p.row.key)) && p.row.enabled {
                         stroke_rr(card, 6.0*s, pal.accent, ea)?;
                     }
@@ -2767,7 +2863,7 @@ impl Settings {
                     if link {
                         text(p.row.icon, &f.card_icon, rect(card.left + 14.0*s, card.top, card.left + 44.0*s, card.bottom), pal.text, a, centre, true)?;
                     }
-                    let text_left = card.left + if link { 58.0 } else { 2.0 } * s;
+                    let text_left = card.left + if link { 58.0 } else if soft { soft::INSET } else { 2.0 } * s;
                     if !self.art.samples.is_empty() && matches!(p.row.kind, Kind::Choice(_)) && matches!(p.row.key, "icon_style" | "icon_shape") {
                         let style = p.row.key == "icon_style";
                         let title = if style { rect(text_left, card.top, card.right, card.top + 22.0*s) }
@@ -2810,6 +2906,9 @@ impl Settings {
                         text("\u{E76C}", &f.chevron, rect(card.right - 40.0 * s, card.top, card.right - 16.0 * s, card.bottom), pal.text2, a, centre, true)?;
                     }
                     match &p.row.kind {
+                        Kind::Toggle | Kind::Open { switch: true, .. } if soft => {
+                            pen.switch(ctl, self.knob(p.row.key), pressed, a)?;
+                        }
                         Kind::Toggle | Kind::Open { switch: true, .. } => {
                             let on = self.get_bool(p.row.key);
                             let t = self.knob(p.row.key);
@@ -2841,6 +2940,10 @@ impl Settings {
                             let (x0, x1) = (ctl.left + 10.0 * s, ctl.right - 10.0 * s);
                             let frac = ((v - min) / (max - min)).clamp(0.0, 1.0);
                             let tx = x0 + frac * (x1 - x0);
+                            if soft {
+                                pen.slider(x0, x1, cy, frac, self.input.dragging == Some(i), a)?;
+                                continue;
+                            }
                             fill_rr(rect(x0, cy - 2.0 * s, x1, cy + 2.0 * s), 2.0 * s, pal.strong, a)?;
                             fill_rr(rect(x0, cy - 2.0 * s, tx, cy + 2.0 * s), 2.0 * s, pal.accent, a)?;
                             let radius = (7.5 + g) * s;
@@ -2848,13 +2951,17 @@ impl Settings {
                             circle(tx, cy, radius, pal.text, a)?;
                         }
                         Kind::Choice(options) => {
-                            if pressed {
-                                fill_rr(ctl, 4.0 * s, pal.ctl_press, a)?;
+                            if soft {
+                                pen.list_box(ctl, g, pressed, a)?;
                             } else {
-                                fill_rr(ctl, 4.0 * s, pal.ctl, a)?;
-                                fill_rr(ctl, 4.0 * s, pal.subtle, g * 0.6 * a)?;
+                                if pressed {
+                                    fill_rr(ctl, 4.0 * s, pal.ctl_press, a)?;
+                                } else {
+                                    fill_rr(ctl, 4.0 * s, pal.ctl, a)?;
+                                    fill_rr(ctl, 4.0 * s, pal.subtle, g * 0.6 * a)?;
+                                }
+                                stroke_rr(ctl, 4.0 * s, pal.ctl_stroke, a)?;
                             }
-                            stroke_rr(ctl, 4.0 * s, pal.ctl_stroke, a)?;
                             let cur = self.get_choice(p.row.key);
                             let label = options.iter().find(|o| o.0 == cur).map_or(cur.clone(), |o| o.1.clone());
                             // On one line, cut short with "…" if it doesn't fit.
@@ -2865,22 +2972,29 @@ impl Settings {
                             let sign = self.art.dwrite.CreateEllipsisTrimmingSign(fmt).ok();
                             let cut = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
                             fmt.SetTrimming(&cut, sign.as_ref())?;
-                            ctx.DrawText(&wide(&label), fmt, &rect(ctl.left + 12.0 * s, ctl.top, ctl.right - 36.0 * s, ctl.bottom), &brush(pal.text, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                            ctx.DrawText(&wide(&label), fmt, &rect(ctl.left + 12.0 * s, ctl.top, ctl.right - if soft { 26.0 } else { 36.0 } * s, ctl.bottom), &brush(pal.text, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                             let none = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_NONE, delimiter: 0, delimiterCount: 0 };
                             fmt.SetTrimming(&none, None::<&IDWriteInlineObject>)?;
+                            if soft {
+                                continue;
+                            }
                             // The chevron dips while pressed, as if the list is about to drop.
                             let dip = if pressed { 2.0 * s } else { 0.0 };
                             text("\u{E70D}", &f.chevron, rect(ctl.right - 36.0 * s, ctl.top + dip, ctl.right - 8.0 * s, ctl.bottom + dip), pal.text2, a, centre, true)?;
                         }
                         Kind::Text(placeholder) => {
                             let editing = self.input.editing.as_ref().filter(|e| e.0 == p.row.key).map(|e| &e.1);
-                            fill_rr(ctl, 4.0 * s, pal.ctl, a)?;
-                            if editing.is_none() {
-                                fill_rr(ctl, 4.0 * s, pal.subtle, g * 0.6 * a)?;
+                            if soft {
+                                pen.field(ctl, 8.0 * s, editing.is_some(), a)?;
+                            } else {
+                                fill_rr(ctl, 4.0 * s, pal.ctl, a)?;
+                                if editing.is_none() {
+                                    fill_rr(ctl, 4.0 * s, pal.subtle, g * 0.6 * a)?;
+                                }
+                                stroke_rr(ctl, 4.0 * s, pal.ctl_stroke, a)?;
                             }
-                            stroke_rr(ctl, 4.0 * s, pal.ctl_stroke, a)?;
                             // Typing in it: an accent line along the bottom, like Windows' own boxes.
-                            if editing.is_some() {
+                            if editing.is_some() && !soft {
                                 fill_rr(rect(ctl.left + 1.0 * s, ctl.bottom - 2.0 * s, ctl.right - 1.0 * s, ctl.bottom), 1.0 * s, pal.accent, a)?;
                             }
                             let (_, shift) = self.text_view(i);
@@ -2908,6 +3022,11 @@ impl Settings {
                             ctx.PopAxisAlignedClip();
                         }
                         Kind::Button(label) => {
+                            if soft {
+                                pen.button(ctl, g, pressed, a)?;
+                                text(label, &f.body, ctl, pal.text, a, centre, true)?;
+                                continue;
+                            }
                             if pressed {
                                 fill_rr(ctl, 4.0 * s, pal.ctl_press, a)?;
                             } else {
@@ -3084,6 +3203,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let right = client.right as f32 / scale;
                 let hit = if y < 5.0 && !IsZoomed(hwnd).as_bool() {
                     if x < 8.0 { HTTOPLEFT } else if x > right - 8.0 { HTTOPRIGHT } else { HTTOP }
+                } else if with(|s| s.soft()) == Some(true) {
+                    let button = (0..3).any(|i| inside(&soft::caption_rect(i, 1.0), x, y));
+                    if !button && ((x < NAV_W && y < 50.0) || y < 28.0) { HTCAPTION } else { HTCLIENT }
                 } else if (x < NAV_W && y < 76.0) || (y < 28.0 && x < right - 126.0) {
                     HTCAPTION
                 } else {

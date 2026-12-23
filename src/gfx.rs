@@ -3091,12 +3091,14 @@ fn squeezed(c: &Compositor, patch: &CompositionVisualSurface, from: f32, to: f32
 fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, reach: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
     let (outer, rim) = bend_steps(band, reach);
     let gentle = c.CreateSpriteVisual()?;
-    gentle.SetBrush(&squeezed(c, patch, reach, outer, band)?)?;
+    // One pixel more all round than the next step takes: its soft outermost pixels would draw
+    // a dark line along the rim.
+    gentle.SetBrush(&squeezed(c, patch, reach, outer + 1.0, band)?)?;
     let half = c.CreateVisualSurface()?;
     half.SetSourceVisual(&gentle)?;
-    let size = HSTRING::from(format!("Vector2(p.Size.X + {0}, p.Size.Y + {0})", 2.0 * outer));
-    for (target, prop) in [(gentle.cast::<CompositionObject>()?, "Size"), (half.cast()?, "SourceSize")] {
-        let ex = c.CreateExpressionAnimationWithExpression(&size)?;
+    half.SetSourceOffset(Vector2 { X: 1.0, Y: 1.0 })?;
+    for (target, prop, around) in [(gentle.cast::<CompositionObject>()?, "Size", outer + 1.0), (half.cast()?, "SourceSize", outer)] {
+        let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector2(p.Size.X + {0}, p.Size.Y + {0})", 2.0 * around)))?;
         ex.SetReferenceParameter(&HSTRING::from("p"), piece)?;
         target.StartAnimation(&HSTRING::from(prop), &ex)?;
     }

@@ -36,7 +36,7 @@ def send(name, img):
     b = io.BytesIO(); img.save(b, "JPEG", quality=93, subsampling=0); t = base64.b64encode(b.getvalue()).decode()
     for i in range(0, len(t), 4000): print("PIC", name, t[i:i + 4000], flush=True)
 def logs(out):
-    for f in glob.glob(cfgd + r"\**\*.log", recursive=True) + glob.glob(out + r"\*.log"): print("LOG", f, open(f, errors="replace").read()[-1500:])
+    for f in glob.glob(cfgd + r"\**\*.log", recursive=True) + glob.glob(out + r"\*.log"): print("LOG", f, open(f, errors="replace").read()[-3500:])
 def sweep(x, y): 
     for i in range(12): u.SetCursorPos(x - 60 + 5 * i, y); time.sleep(.02)
     time.sleep(.9)
@@ -74,12 +74,13 @@ go(); r.mainloop()''')
             dwm.DwmFlush(); n += 1
         return (times(dp) - a) / secs / 10, (times(p.pid) - b) / secs / 10, n / secs
     strong = dict(background_color="liquid", liquid_bend=28.0, liquid_blur=0.6, liquid_rim=80.0, liquid_dark=9.0)
-    for turn in range(4):
+    for turn in range(3):
         for which in (("before", "after") if turn % 2 == 0 else ("after", "before")):
             p = start(which, r"D:\out\cost", **strong); idle = measure(p, 4); hov = measure(p, 6, True); u.SetCursorPos(960, 300); time.sleep(1.5)
             w = subprocess.Popen([sys.executable, "w.py"], creationflags=0x08000000); time.sleep(3); mov = measure(p, 8); w.kill()
             for what, v in (("idle", idle), ("pointer moving", hov), ("moving window behind", mov)): res.setdefault((what, which), []).append(v)
             stop(p)
+    logs(r"D:\out\cost")
     for key, v in sorted(res.items()):
         m = [sorted(x)[len(x) // 2] for x in zip(*v)]
         print(f"COST {key}: Windows' drawing {m[0]:.1f}% of a core, dock {m[1]:.1f}%, {m[2]:.0f} frames/s; all {[tuple(round(y, 1) for y in x) for x in v]}", flush=True)

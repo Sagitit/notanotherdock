@@ -205,8 +205,7 @@ pub fn split_masked(c: &Compositor, colors: &[CompositionBrush; 3], mask: &Compo
                 // Rows are what comes in (red, green, blue, opacity, always), columns what goes out.
                 let mut m = vec![0.0; 20];
                 m[i * 5] = 1.0;
-                // A third of the opacity each: a soft edge stays in step with its colours.
-                m[15] = 1.0 / 3.0;
+                m[15] = 1.0;
                 let one: IGraphicsEffect = Effect {
                     name: Mutex::new(HSTRING::from(format!("only_{name}"))),
                     id: COLOR_MATRIX,

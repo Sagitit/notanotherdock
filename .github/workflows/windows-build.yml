@@ -16,7 +16,9 @@ jobs:
         run: |
           rustup toolchain install $env:TC --profile minimal
           foreach ($which in 'before', 'after') {
+            if ($which -eq 'before') { Remove-Item src\settings\soft.rs }
             git checkout -q $(if ($which -eq 'before') { '6238849fcef99a220453bd1611939399339d5b72' } else { $env:GITHUB_SHA }) -- src
+            if ($which -eq 'after' -and '${{ matrix.what }}' -eq 'cost') { python .film\stats.py }
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
             cargo "+$env:TC" build --locked --release
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -28,3 +30,22 @@ jobs:
         run: |
           python -m pip -q install pillow
           python .film\look.py ${{ matrix.what }}
+  settings:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: |
+          rustup toolchain install $env:TC --profile minimal
+          foreach ($which in 'after', 'before') {
+            if ($which -eq 'before') { Remove-Item src\settings\soft.rs; git checkout -q 6238849fcef99a220453bd1611939399339d5b72 -- src }
+            Get-Content .film\settings_test.rs | Add-Content src\settings.rs
+            (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
+            $env:FILM_OUT = "D:\film\$which"; mkdir $env:FILM_OUT -Force | Out-Null
+            cargo "+$env:TC" test --locked film_settings -- --nocapture
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          python -m pip -q install pillow
+          python .film\settings.py
