@@ -347,7 +347,9 @@ impl Widget for WeatherWidget {
 
     fn key(&self, _ctx: &Ctx) -> String {
         let l = &self.look;
-        format!("{}|{:?}|{}|{}|{}", l.city, l.now, l.stale, l.unknown, l.fahrenheit)
+        let look = _ctx.cfg.widget_look();
+        let hint = look.and(l.now).and_then(|n| crate::cards::win::next_change(n.code, &l.ahead.hours));
+        format!("{}|{:?}|{}|{}|{}|{hint:?}|{}", l.city, l.now, l.stale, l.unknown, l.fahrenheit, look.map_or(0, crate::cards::win::chips::face))
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
@@ -378,6 +380,16 @@ impl Widget for WeatherWidget {
             if l.now.is_none() { return super::paint::rail_tile(ctx, surface, icon, Face::Emoji, value, 0); }
             return super::paint::rail_details(ctx, surface, icon, Face::Emoji, value, 0, super::paint::Detail::Plain,
                 &[(&l.city, &word), ("High / low", &range)]);
+        }
+        if let (Some(look), Some(now), None) = (ctx.cfg.widget_look(), l.now, message) {
+            use crate::cards::win::{chips, next_change};
+            let chip = chips::Chip::Weather {
+                code: now.code, day: now.is_day, temp: temp.clone(), word: word.clone(), old: l.stale,
+                range: format!("High {:.0}\u{B0}, low {:.0}\u{B0}", now.high, now.low),
+                hint: next_change(now.code, &l.ahead.hours),
+            };
+            let turn = chips::Turn { first: &mut 0, drawn_first: &mut 0, flow: &mut self.flow };
+            return chips::draw(ctx, surface, look, &[chip], turn).map(|s| s.drawn);
         }
         let icon_w = 24.0 * s;
         let big = 16.0 * s;

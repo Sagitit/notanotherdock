@@ -234,7 +234,7 @@ impl Dock {
             }
             (None,None)
         }else{(hover,pressed)};
-        let mut ctx = widget_ctx(&self.gfx, &self.cfg, &m, &c, hover, pressed, saved);
+        let mut ctx = widget_ctx(&self.gfx, &self.cfg, &m, &c, slot.widget.id(), hover, pressed, saved);
         if self.cfg.layout.dock_edge.side() {
             ctx.preferred_form = Some(self.cfg.widgets.side_widget_forms.get(slot.widget.id().key()).copied().unwrap_or(1).clamp(1, 3));
         } else if saved.is_some() && !matches!(self.strip.held, Some(Held::Resize { i: index, .. }) if index == i) {
@@ -245,7 +245,7 @@ impl Dock {
         let (hover, pressed) = if slot.widget.id() == crate::widgets::WidgetId::Music {
             (None, None)
         } else { (hover, pressed) };
-        let key = format!("{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}", slot.widget.key(&ctx), ctx.h, ctx.s, ctx.width, ctx.preferred_form, hover, pressed, ctx.light);
+        let key = format!("{:?}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}", self.cfg.widget_look(), slot.widget.key(&ctx), ctx.h, ctx.s, ctx.width, ctx.preferred_form, hover, pressed, ctx.light);
         if key != slot.drawn {
             let now = std::time::Instant::now();
             // Scrolled on, or resized, while the last change is still coming in: finish it at once.
@@ -437,7 +437,7 @@ impl Dock {
         let Some((i, zone)) = grip.map(|(i,_)|(i,None)).or_else(||self.widget_at(x, y)) else { return false };
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
-        let s = widget_ctx(&self.gfx, &self.cfg, &m, &c, None, None, None).s;
+        let s = widget_ctx(&self.gfx, &self.cfg, &m, &c, crate::widgets::WidgetId::Music, None, None, None).s;
         let left = self.layout.widget_left[i];
         unsafe {
             SetCapture(self.hwnd);
@@ -784,6 +784,9 @@ impl Dock {
                     self.relayout_islands();
                 }
                 if let Some(zone) = pressed.filter(|&z| self.widget_at(x, y) == Some((i, Some(z)))) {
+                    if self.open_panel(i, zone) {
+                        return true;
+                    }
                     match self.strip.slots[i].widget.list(false) {
                         // A small list over the widget (several downloads, say): open the one picked.
                         Some(entries) => {
@@ -808,23 +811,88 @@ impl Dock {
                                 }
                             }
                         }
-                        None if zone == 0 && self.strip.slots[i].widget.id()==crate::widgets::WidgetId::Music => {
-                            // Use the same published dock icon as the minimize hook,
-                            // including when this widget is on another monitor.
-                            if let Some(hwnd) = crate::media::current().and_then(|n| crate::apps::player_window(&n.app))
-                                && unsafe { IsIconic(hwnd).as_bool() }
-                                && let Some((origin, dock)) = restore_spot(hwnd)
-                                && crate::minanim::restore(&self.gfx.engine(), hwnd, origin, dock) {
-                                return true;
-                            }
-                            self.strip.slots[i].widget.click(zone);
-                        }
-                        None => self.strip.slots[i].widget.click(zone),
+                        None => self.click_widget(i, zone),
                     }
                 }
             }
         }
         true
+    }
+
+    /// Does what a click on widget `i` does: opens its app or page.
+    fn click_widget(&mut self, i: usize, zone: usize) {
+        let Some(slot) = self.strip.slots.get_mut(i) else { return };
+        // Use the same published dock icon as the minimize hook,
+        // including when this widget is on another monitor.
+        if zone == 0 && slot.widget.id() == crate::widgets::WidgetId::Music
+            && let Some(hwnd) = crate::media::current().and_then(|n| crate::apps::player_window(&n.app))
+            && unsafe { IsIconic(hwnd).as_bool() }
+            && let Some((origin, dock)) = restore_spot(hwnd)
+            && crate::minanim::restore(&self.gfx.engine(), hwnd, origin, dock) {
+            return;
+        }
+        slot.widget.click(zone);
+    }
+
+    /// What widget `i`'s panel shows now. None: it has none (see `Panel::new`).
+    pub(super) fn panel_entries(&self, i: usize) -> Option<Vec<crate::menu::Entry>> {
+        let look = self.cfg.widget_look()?;
+        let picked = PANEL_PICK.get().unwrap_or(0);
+        crate::cards::win::Panel::new(look, self.strip.slots.get(i)?.widget.as_ref(), picked).map(crate::menu::Entry::panel)
+    }
+
+    /// Opens widget `i`'s panel over it, in the chosen style. False: there's none to open (liquid
+    /// glass, a widget still to be set up, or a button on it was clicked).
+    fn open_panel(&mut self, i: usize, zone: usize) -> bool {
+        use crate::widgets::{OPEN, WidgetId};
+        let Some(slot) = self.strip.slots.get(i) else { return false };
+        let id = slot.widget.id();
+        if slot.widget.brief().setup || (id == WidgetId::Music && zone != 0) {
+            return false;
+        }
+        PANEL_PICK.set(Some(slot.widget.item(zone)));
+        let Some(entries) = self.panel_entries(i) else {
+            PANEL_PICK.set(None);
+            return false;
+        };
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        let centre = wr.left + (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32;
+        LIST_WIDGET.with(|l| l.set(Some(i)));
+        unsafe {
+            SetTimer(self.hwnd, TIMER_LIST, 1000, None);
+        }
+        let picked = self.run_menu(entries, Some(centre), Some(Dock::panel_pressed));
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_LIST);
+        }
+        LIST_WIDGET.with(|l| l.set(None));
+        PANEL_PICK.set(None);
+        // (The widgets may have changed places meanwhile.)
+        let Some(i) = self.strip.slots.iter().position(|s| s.widget.id() == id) else { return true };
+        match picked {
+            Some(crate::cards::win::SETTINGS) => crate::settings::open_widget(&self.gfx.engine(), id),
+            Some(OPEN) => self.click_widget(i, 0),
+            Some(k) => self.strip.slots[i].widget.picked(k),
+            None => {}
+        }
+        true
+    }
+
+    /// Something in an open panel that keeps it open: play and skip, or another stock.
+    fn panel_pressed(&mut self, id: usize) -> Option<Vec<crate::menu::Entry>> {
+        use crate::cards::win::{PICK, PICKS, play_part};
+        let i = LIST_WIDGET.with(|l| l.get())?;
+        if let Some(part) = play_part(id) {
+            self.strip.slots.get_mut(i)?.widget.click(part);
+        } else if (PICK..PICK + PICKS).contains(&id) {
+            PANEL_PICK.set(Some(id - PICK));
+        } else {
+            return None;
+        }
+        self.panel_entries(i)
     }
 
     /// The mouse was taken away (another window, a menu): a move is undone, a resize kept.

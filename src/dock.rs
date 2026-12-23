@@ -3684,7 +3684,10 @@ impl Dock {
                 let cfg = self.cfg.clone();
                 let Some(w) = self.strip.slots.get_mut(i) else { return Reply::Handled };
                 w.widget.update(&cfg.widgets);
-                let entries = w.widget.list(true);
+                let entries = match PANEL_PICK.get() {
+                    Some(_) => self.panel_entries(i),
+                    None => self.strip.slots[i].widget.list(true),
+                };
                 // The widget under the list too.
                 if self.redraw_widget(i) {
                     self.relayout_islands();
@@ -4682,6 +4685,8 @@ thread_local! {
     /// The widget whose right-click menu is open.
     static MENU_WIDGET: std::cell::Cell<Option<crate::widgets::WidgetId>> = const { std::cell::Cell::new(None) };
     /// The widget whose list is open (by its place), kept up to date by `TIMER_LIST`.
+    /// The widget whose list shows (`LIST_WIDGET`) shows as a whole panel, this item large.
+    static PANEL_PICK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static LIST_WIDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
@@ -4820,8 +4825,8 @@ fn widget_scale(cfg: &Config, m: &Metrics) -> f32 {
     m.s * ((cfg.layout.icon_size + 2. * cfg.layout.padding) / 70.).clamp(0.6, 1.4)
 }
 
-fn widget_ctx<'a>(gfx: &'a Gfx, cfg: &'a Config, m: &Metrics, c: &'a Compositor, hover: Option<usize>, pressed: Option<usize>, width: Option<f32>) -> crate::widgets::Ctx<'a> {
-    crate::widgets::Ctx { gfx, c, cfg, h: m.plate_h, s: widget_scale(cfg, m), radius: (cfg.layout.corner_radius * m.s).min(m.plate_h / 2.0), light: cfg.glass().light, hover, pressed, width, preferred_form: None }
+fn widget_ctx<'a>(gfx: &'a Gfx, cfg: &'a Config, m: &Metrics, c: &'a Compositor, id: crate::widgets::WidgetId, hover: Option<usize>, pressed: Option<usize>, width: Option<f32>) -> crate::widgets::Ctx<'a> {
+    crate::widgets::Ctx { gfx, c, cfg, id, h: m.plate_h, s: widget_scale(cfg, m), radius: (cfg.layout.corner_radius * m.s).min(m.plate_h / 2.0), light: cfg.glass().light && !crate::cards::win::chips::on_colour(cfg, id), hover, pressed, width, preferred_form: None }
 }
 
 mod squash;

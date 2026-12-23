@@ -641,6 +641,17 @@ impl Widget for SteamWidget {
             return super::paint::rail_details(ctx, surface, "\u{E896}", Face::Icon, &status, 0, detail,
                 &[("Download", &first.name), ("Speed", &rate)]);
         }
+        if let Some(look) = ctx.cfg.widget_look() {
+            use crate::cards::win::chips;
+            let chip = chips::Chip::Load {
+                pic: first.icon.clone(), badge: first.badge.clone(), name: names(&first).swap_remove(0), value: status,
+                detail: if first.speed > 0 { format!("{}/s", super::files::size_text(first.speed)) } else { String::new() },
+                full: (known || first.phase != Phase::Downloading).then_some(match first.phase { Phase::Downloading => first.frac, Phase::Preparing => 0.0, _ => 1.0 }),
+                more: self.downloads.len() - 1,
+            };
+            let turn = chips::Turn { first: &mut 0, drawn_first: &mut 0, flow: &mut Default::default() };
+            return chips::draw(ctx, surface, look, &[chip], turn).map(|s| s.drawn);
+        }
         let more = if self.downloads.len() > 1 { format!("+{}", self.downloads.len() - 1) } else { String::new() };
         // Room for the size as it grows, so the widget doesn't change width every second.
         let status_w = measure(ctx, &status, Face::Bold, size).ceil().max(if known { 0.0 } else { measure(ctx, "000 MB", Face::Bold, size).ceil() });

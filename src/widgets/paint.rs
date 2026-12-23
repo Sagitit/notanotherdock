@@ -83,6 +83,35 @@ impl Paint<'_> {
         (self.ink, self.ink, self.ink)
     }
 
+    /// Draws with the cards' pen, in DIPs from the widget's top left.
+    pub fn pen(&self, dark: bool, accent: D2D1_COLOR_F, f: impl FnOnce(&crate::cards::Pen) -> Result<()>) -> Result<()> {
+        use windows::Foundation::Numerics::Matrix3x2;
+        unsafe {
+            let mut was = Matrix3x2::default();
+            self.d.GetTransform(&mut was);
+            self.d.SetTransform(&(Matrix3x2::translation(self.ox, self.oy) * was));
+            let drawn = f(&crate::cards::Pen { ctx: self.d, dwrite: &self.dwrite, s: self.s, dark, accent });
+            self.d.SetTransform(&was);
+            drawn
+        }
+    }
+
+    /// The colours a widget on a side dock stands on (see `chips::backdrop`), in from the glass's
+    /// edge like the highlight.
+    fn backdrop(&self, w: f32, (top, bottom): (crate::cards::Rgb, crate::cards::Rgb)) -> Result<()> {
+        let (gap, radius) = hover_shape(self.r, self.s, w.min(self.h), w);
+        let (l, t, r, b) = (self.ox + gap, self.oy + gap, self.ox + w - gap, self.oy + self.h - gap);
+        unsafe {
+            let stop = |position: f32, c: crate::cards::Rgb| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: 1.0 } };
+            let plain: ID2D1RenderTarget = self.d.cast()?;
+            let stops = plain.CreateGradientStopCollection(&[stop(0.0, top), stop(1.0, bottom)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: l, y: t }, endPoint: D2D_POINT_2F { x: r, y: b } };
+            let brush = self.d.CreateLinearGradientBrush(&line, None, &stops)?;
+            self.d.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: l, top: t, right: r, bottom: b }, radiusX: radius, radiusY: radius }, &brush);
+        }
+        Ok(())
+    }
+
     /// Text from `x`, centred on `mid` top to bottom, clipped at `right`. Returns its width.
     pub fn text(&self, t: &str, x: f32, mid: f32, right: f32, face: Face, size: f32, colour: (f32, f32, f32), a: f32) -> Result<f32> {
         let f = format(&self.dwrite, face, size)?;
@@ -239,6 +268,9 @@ pub fn rail_details(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, f
     let step = 36. * s;
     let extent = w + extra as f32 * step;
     paint(ctx, surface, extent, |p| {
+        if let Some(c) = ctx.cfg.widget_look().and_then(|l| crate::cards::win::chips::backdrop(l, ctx.id, None)) {
+            p.backdrop(w, c)?;
+        }
         if ctx.hover == Some(0) { p.hover(0., w, ctx.pressed == Some(0))?; }
         let line = |text: &str, face, mid: f32, size: f32, alpha, colour| -> Result<()> {
             let size = size * s;

@@ -371,6 +371,8 @@ impl Default for StatusConfig {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct WidgetsConfig {
+    /// How the widgets look: "board", "flyouts" or "tiles".
+    pub widget_style: String,
     /// What's playing (any music or video app) on its own glass left of the apps, with the album
     /// art and play/pause, next and previous buttons.
     pub now_playing: bool,
@@ -423,6 +425,7 @@ pub struct WidgetsConfig {
 impl Default for WidgetsConfig {
     fn default() -> Self {
         Self {
+            widget_style: "board".into(),
             now_playing: true,
             now_playing_art: true,
             now_playing_controls: true,

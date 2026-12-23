@@ -353,6 +353,7 @@ impl Widget for MusicWidget {
             bar: self.shows_bar(&ctx.cfg.widgets),
             width: ctx.width,
             ink: ctx.light,
+            behind: ctx.cfg.widget_look().and_then(|l| crate::cards::win::chips::backdrop(l, WidgetId::Music, n.art.as_deref().map(crate::cards::win::tint))).map(|c| (c, ctx.radius)),
         };
         let place = ctx.gfx.draw_music(surface, &look, ctx.h, ctx.s)?;
         self.volume_bar = place.volume_bar;
@@ -540,7 +541,7 @@ fn hidden_music_hover() {
         music.attach(c, &sprite).unwrap();
         let surface = gfx.new_surface(1., 1.).unwrap();
         for s in [1., 1.25, 2.] {
-            let mut ctx = Ctx { gfx: &gfx, c, cfg: &cfg, h: 70.*s, s, radius: 22.*s,
+            let mut ctx = Ctx { gfx: &gfx, c, cfg: &cfg, id: WidgetId::Music, h: 70.*s, s, radius: 22.*s,
                 light: false, hover: None, pressed: None, width: Some(520.*s), preferred_form: None };
             let drawn = music.draw(&ctx, &surface).unwrap();
             assert!(drawn.w <= drawn.max && drawn.w < 320.*s);
@@ -573,7 +574,7 @@ fn hidden_music_hover() {
         for edge in [crate::config::Edge::Left, crate::config::Edge::Right] {
             let side_cfg = Config { layout: crate::config::LayoutConfig { dock_edge: edge, ..cfg.layout.clone() }, ..cfg.clone() };
             for s in [1., 1.25, 2.] {
-                let mut ctx = Ctx { gfx: &gfx, c, cfg: &side_cfg, h: 70.*s, s, radius: 22.*s,
+                let mut ctx = Ctx { gfx: &gfx, c, cfg: &side_cfg, id: WidgetId::Music, h: 70.*s, s, radius: 22.*s,
                     light: false, hover: Some(2), pressed: None, width: None, preferred_form: None };
                 let drawn = music.draw(&ctx, &surface).unwrap();
                 assert_eq!(drawn.zones.len(), 4);

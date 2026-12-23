@@ -7,6 +7,20 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Edge { #[default] Bottom, Left, Right }
 
+/// How the dock's widgets and what they open look (not with liquid glass, which has its own look).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WidgetStyle { #[default] Board, Flyouts, Tiles }
+
+impl WidgetStyle {
+    pub const ALL: [(Self, &'static str, &'static str); 3] = [(Self::Board, "board", "Board"), (Self::Flyouts, "flyouts", "Flyouts"), (Self::Tiles, "tiles", "Tiles")];
+    pub fn key(self) -> &'static str {
+        Self::ALL.iter().find(|s| s.0 == self).map_or("board", |s| s.1)
+    }
+    pub fn from_key(key: &str) -> Self {
+        Self::ALL.iter().find(|s| s.1.eq_ignore_ascii_case(key.trim())).map_or(Self::Board, |s| s.0)
+    }
+}
+
 impl Edge {
     pub fn side(self) -> bool { self != Self::Bottom }
     pub fn key(self) -> &'static str {
@@ -582,6 +596,11 @@ impl Config {
     /// The tray icons show somewhere: in the dock or in the bar along the top.
     pub fn shows_tray(&self) -> bool {
         self.status.status_area || self.bar()
+    }
+
+    /// The style of the dock's widgets. None: liquid glass, which keeps its own.
+    pub fn widget_look(&self) -> Option<WidgetStyle> {
+        (!self.glass().liquid).then(|| WidgetStyle::from_key(&self.widgets.widget_style))
     }
 
     pub fn glass(&self) -> Glass {
