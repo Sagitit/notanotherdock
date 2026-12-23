@@ -132,6 +132,28 @@ pub enum Entry {
     Tile { id: usize, drag_id: usize, name: String, path: String, appearance: IconAppearance, drop_area: RECT },
 }
 
+/// "Hide the dock automatically" as a title: "Hide the Dock Automatically".
+pub fn title_case(text: &str) -> String {
+    const SMALL: [&str; 11] = ["a", "an", "and", "at", "from", "in", "of", "on", "or", "the", "to"];
+    let mut words = text.split(' ').enumerate().map(|(i, w)| {
+        if i > 0 && SMALL.contains(&w) {
+            return w.to_string();
+        }
+        let mut c = w.chars();
+        c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+    });
+    let first = words.next().unwrap_or_default();
+    words.fold(first, |a, w| a + " " + &w)
+}
+
+#[test]
+fn menu_items_become_titles() {
+    let cases = [("Hide the dock automatically", "Hide the Dock Automatically"), ("Keep in the dock", "Keep in the Dock"), ("Choose a Wi-Fi network…", "Choose a Wi-Fi Network…"), ("", ""), ("Close all 3 Notepad windows", "Close All 3 Notepad Windows")];
+    for (from, to) in cases {
+        assert_eq!(title_case(from), to);
+    }
+}
+
 /// A picture for a `Rich` item, as premultiplied BGRA pixels.
 pub type Pic = std::sync::Arc<(Vec<u8>, u32, u32)>;
 

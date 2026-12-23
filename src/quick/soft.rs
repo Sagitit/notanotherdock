@@ -259,7 +259,7 @@ impl Quick {
     /// A button's name, what it says about itself, and whether it's on (None: there's no such
     /// thing here).
     fn about(&self, tile: Tile, l: &Live) -> (String, String, Option<bool>) {
-        let name = tile.label().to_string();
+        let name = crate::menu::title_case(tile.label());
         let say = |on: Option<bool>| match on {
             Some(true) => "On".to_string(),
             Some(false) => "Off".to_string(),
@@ -488,7 +488,7 @@ impl Quick {
             cells.extend(spares.iter().enumerate().map(|(i, &t)| (Hit::Spare(i), t)));
             let top = self.add_y();
             in_add(&mut || {
-                let title = if spares.is_empty() { "Every control is shown" } else { "Add a control" };
+                let title = if spares.is_empty() { "Every Control Is Shown" } else { "Add a Control" };
                 pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (W - SIDE) * s, bottom: top + (ADD_H - 4.0) * s }, NAME, 0.92)
             })?;
         }
@@ -511,11 +511,11 @@ impl Quick {
                     // Solid underneath, so what it passes over doesn't show through.
                     pen.fill(r, 99.0 * s, hex(0x6A6A70, 0.92))?;
                 }
-                pen.alpha.set(if spare { et * et } else { 1.0 });
+                pen.alpha.set(if spare { ((et - 0.5) * 2.0).max(0.0) } else { 1.0 });
                 self.soft_tile(&pen, tile, r, hit, &l, et, spare)?;
                 if spare {
                     let name = D2D_RECT_F { left: r.left - 6.0 * s, top: r.bottom + 1.0 * s, right: r.right + 6.0 * s, bottom: r.bottom + (NAME_H + 1.0) * s };
-                    pen.loose(tile.label(), name, SMALL, 0.9)?;
+                    pen.loose(&crate::menu::title_case(tile.label()), name, SMALL, 0.9)?;
                 }
                 if pop > 0.05 {
                     // A small badge: − takes the button away, + adds it.

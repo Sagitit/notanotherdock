@@ -171,7 +171,7 @@ impl Stretch {
     /// The pointer's width, held back more and more past the smallest and the largest.
     fn shown(&self) -> f32 {
         let (least, most) = self.sizes.iter().fold((f32::MAX, 0f32), |(a, b), w| (a.min(*w), b.max(*w)));
-        let past = |d: f32| 14.0 * d / (d + 40.0);
+        let past = |d: f32| 5.0 * d / (d + 40.0);
         if self.wide < least { least - past(least - self.wide) } else if self.wide > most { most + past(self.wide - most) } else { self.wide }
     }
 }
@@ -185,7 +185,7 @@ fn a_widget_dragged_by_its_edge_takes_the_nearest_size() {
     };
     assert_eq!([at(5.0), at(30.0), at(-80.0)], [(1, 65.0), (0, 40.0), (2, 150.0)]);
     // Past the ends it gives only a little.
-    assert_eq!([at(100.0), at(-400.0)], [(0, 26.0), (2, 192.0)]);
+    assert_eq!([at(100.0), at(-400.0)], [(0, 32.0), (2, 184.0)]);
     let mut same = Stretch { left: false, from: 70.0, wide: 70.0, sizes: [35.0, 70.0, 70.0], was: 2, now: 2 };
     same.to(3.0);
     assert_eq!(same.now, 2);
@@ -1556,6 +1556,7 @@ fn network_menu(traffic: &mut Traffic) -> Vec<Entry> {
 fn dock_menu() -> Vec<Entry> {
     let mut e = vec![
         Entry::item(ABOUT, "About Not Another Dock", None),
+        Entry::Separator,
         Entry::item(SETTINGS, "Dock settings…", None),
         Entry::Separator,
         Entry::switch(AUTO_HIDE, "Hide the dock automatically", Config::load().0.behavior.auto_hide),
@@ -1617,6 +1618,19 @@ fn windows_menu(front: HWND) -> (Vec<Entry>, Vec<HWND>) {
     (e, list)
 }
 
+/// The bar's own menu items as titles ("Dock Settings…"), like the rest of what it shows.
+/// (Not the names of your windows, networks and songs.)
+fn titled(mut entries: Vec<Entry>) -> Vec<Entry> {
+    for e in &mut entries {
+        if let Entry::Item { id, text, .. } = e
+            && *id < WINDOW
+        {
+            *text = crate::menu::title_case(text);
+        }
+    }
+    entries
+}
+
 /// Shows `part`'s menu and does what's picked. Waits meanwhile, so nothing here may be borrowed.
 fn run_menu(hwnd: HWND, part: Part, second: bool) {
     if crate::menu::is_running() {
@@ -1661,7 +1675,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
     let mut resized = None;
     // It belongs to its button in the bar (which is how the next one knows to glide on from it).
     crate::menu::grow_from(anchor);
-    let picked = crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
+    let mut answer = |ev: Event| match ev {
         Event::Toggled(AUTO_HIDE) => {
             crate::toggle_auto_hide();
             Reply::Keep(dock_menu())
@@ -1692,13 +1706,17 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
             Reply::Keep(if second { size_menu(id) } else { widget_menu(id) })
         }
         _ => Reply::Pass,
+    };
+    let picked = crate::menu::run_with(&engine, hwnd, titled(entries), place, &mut |ev| match answer(ev) {
+        Reply::Keep(e) => Reply::Keep(titled(e)),
+        other => other,
     });
     if let Some(a) = picked.and_then(|k| k.checked_sub(POWER)).filter(|k| *k < WINDOW - POWER).and_then(Action::from_id) {
         // The ones that close your apps ask once more, and only a fresh click answers.
         let sure = a.question().is_none_or(|q| {
             crate::menu::careful();
             crate::menu::grow_from(anchor);
-            let ask = vec![Entry::Header(q.into()), Entry::item(1, a.label(), None), Entry::item(2, "Cancel", None)];
+            let ask = titled(vec![Entry::Header(q.into()), Entry::item(1, a.label(), None), Entry::item(2, "Cancel", None)]);
             crate::menu::run_with(&engine, hwnd, ask, place, &mut |_| Reply::Pass) == Some(1)
         });
         if sure {

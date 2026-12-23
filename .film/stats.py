@@ -29,3 +29,5 @@ sub("src/notes.rs", ("fn read() -> Result<Option<Vec<Note>>> {", '''fn read() ->
 
 sub("src/media.rs", ("pub fn current() -> Option<Now> {", "pub fn current() -> Option<Now> {\n    if !cfg!(test) && std::path::Path::new(\"D:\\\\song.txt\").exists() { let art = (0..96 * 96).flat_map(|i| { let (x, y) = (i % 96, i / 96); [(60 + y) as u8, (40 + x / 2) as u8, (230 - y) as u8, 255u8] }).collect::<Vec<u8>>(); let mut now = Now::default(); now.title = \"Midnight Drive\".into(); now.artist = \"The Quiet Hours\".into(); now.playing = true; now.can_prev = true; now.can_next = true; now.can_toggle = true; now.art = Some(Arc::new((art, 96u32, 96u32))); return Some(now); }"))
 sub("src/quick/soft.rs", ("        let r = button(Hit::Edit)?;", '        let r = button(Hit::Edit)?;\n        { let p = self.stage.panel(); let _ = std::fs::write("D:\\\\edit.txt", format!("{} {}", p.left + ((r.left + r.right) / 2.0) as i32, p.top + ((r.top + r.bottom) / 2.0) as i32)); }'))
+
+sub("src/topbar.rs", ("const STEP_EVERY_S: u64 = 120", "const STEP_EVERY_S: u64 = 2"), ("const DIM_AFTER_MS: u32 = 120_000", "const DIM_AFTER_MS: u32 = 6_000"))

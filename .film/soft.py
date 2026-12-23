@@ -29,8 +29,8 @@ if b:
 away(); time.sleep(.6)
 x, y = mid("Clock"); u.SetCursorPos(x, y); time.sleep(.5); film("nc-open", [(.1, click)], R, .9, 5); u.SetCursorPos(1300, 700); time.sleep(.6); pic("nc-dark", R)
 u.SetCursorPos(1920 - 200, 90); time.sleep(.5); pic("nc-hover", R)
-u.SetCursorPos(1920 - 16 - 344 + 4, 48); time.sleep(.4); film("nc-dismiss", [(.1, click)], R, .9, 5)
-time.sleep(.5); u.SetCursorPos(1920 - 16 - 10, 25 + 28); time.sleep(.4); film("nc-clear", [(.1, click)], R, 1.2, 5); time.sleep(.5); pic("nc-empty", R)
+u.SetCursorPos(1920 - 16 - 344 + 4, 85); time.sleep(.4); film("nc-dismiss", [(.1, click)], R, .9, 5)
+time.sleep(.5); u.SetCursorPos(1896, 62); time.sleep(.4); film("nc-clear", [(.1, click)], R, 1.2, 5); time.sleep(.5); pic("nc-empty", R)
 u.SetCursorPos(1300, 700); film("nc-close", [(.1, click)], R, .7, 5)
 time.sleep(1); print("Z STAT parts", parts())
 # The bar by itself: a widget dragged wider and narrower.
@@ -54,4 +54,13 @@ x, y = mid("Clock"); at(x, y); down(); time.sleep(1); u.SetCursorPos(1300, 700);
 D = (460, 960, 1460, 1080)
 for f in (True, False):
     conf(**look("dark", liquid_follow=f, liquid_rim=90.0)); u.SetCursorPos(960, 700); time.sleep(1); g = ImageGrab.grab(D); u.SetCursorPos(860, 1030); time.sleep(.8); h = ImageGrab.grab(D); send(f"follow-{f}", h); print("Z STAT follow", f, sum(ImageChops.difference(g, h).convert("L").histogram()[12:]))
+# OLED care: the bar drifts and dims while nobody's there, and wakes with the mouse.
+conf(**look("dark", oled_care=True)); T = (1100, 0, 1920, 36); rows = []
+at(300, 700); down(); t0 = time.time()
+while time.time() - t0 < 14: rows.append(ImageGrab.grab(T)); time.sleep(1.5)
+u.mouse_event(1, 3, 3, 0, 0); time.sleep(1.2); rows.append(ImageGrab.grab(T)); stack("oled", rows)
+# The menus' wording.
+for n in ("Dock", "App", "Window"):
+    k = [x for x in parts() if x.startswith(n)]
+    if k: at(*mid(k[0])); down(); time.sleep(1); pic("menu-" + n, (0, 0, 700, 460)); away(); time.sleep(.5)
 stop(p); logs(out)

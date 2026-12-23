@@ -1573,7 +1573,8 @@ impl Quick {
                 let clipped = self.edit_anim.is_some();
                 let in_add = |draw: &mut dyn FnMut() -> Result<()>| -> Result<()> {
                     if !clipped || self.soft {
-                        return faded(et, draw);
+                        // (Loose pieces: the sliders have made room by then.)
+                        return faded(if self.soft { ((et - 0.5) * 2.0).max(0.0) } else { et }, draw);
                     }
                     ctx.PushAxisAlignedClip(&opened, D2D1_ANTIALIAS_MODE_ALIASED);
                     let done = faded(et, draw);
