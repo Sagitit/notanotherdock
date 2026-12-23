@@ -1,31 +1,32 @@
 from common import *
 liquid = dict(background_color="liquid", liquid_bend=23.0, liquid_blur=1.0, liquid_rim=65.0, liquid_dark=9.0, glass_theme="light", show_in_recordings=True, top_bar=True, magnification=1.25)
-out = r"D:\out\look"; p = start("after", out, **liquid); print("SAME bar", bar()); time.sleep(6)
-pic("bar", (0, 0, 1920, 60)); pic("dock", (300, 900, 1620, 1080)); pic("all")
-shots = []
-for i in range(12): shots.append(ImageGrab.grab((0, 0, 1920, 40))); time.sleep(.5)
-box = [ImageChops.difference(a, b).getbbox() for a, b in zip(shots, shots[1:])]; print("SAME bar changes", box)
-send("bar-a", shots[0].crop((1200, 0, 1920, 40)).resize((1440, 80))); send("bar-b", shots[4].crop((1200, 0, 1920, 40)).resize((1440, 80)))
-quick = None; R = (1200, 0, 1920, 900)
-def shown(): h = u.FindWindowW("HarborDockQuickSettings", None); return bool(h and u.IsWindowVisible(H(h)))
-for x in range(1800, 1500, -9):
-    at(x, 12); down(); time.sleep(.4)
-    if shown(): quick = x; break
-    at(700, 600); down()
-print("SAME quick at", quick); at(700, 300) ; pic("quick", R)
-q = W.RECT(); u.GetWindowRect(H(u.FindWindowW("HarborDockQuickSettings", None)), C.byref(q)); print("SAME quick window", q.left, q.top, q.right, q.bottom)
-def find():  # The panel's left and top, from where the window says its panel is.
-    return (q.left, q.top)
-json.dump([q.left, q.top, q.right, q.bottom], open("q.json", "w"))
-for fx, fy, n in ((.3, 60, "quick-hover"), (.18, 200, "quick-hover2")):
-    at(int(q.left + (q.right - q.left) * fx), q.top + fy); pic(n, R)
-at(700, 600); down()
-# Each widget in the bar, clicked.
-for i, x in enumerate(range(quick - 60, quick - 420, -60)):
-    at(x, 12); time.sleep(.4); down(); pic(f"widget{i}", (1000, 0, 1920, 500)); at(700, 600); down()
-json.dump(dict(base, **dict(liquid, glass_theme="dark")), open(cfgd + r"\config.json", "w")); time.sleep(4)
-at(quick, 12); down(); time.sleep(.6); at(700, 300); pic("quick-dark", R)
-for y in range(q.bottom - 20, q.top + 300, -12):  # "Edit Controls"
-    pass
-stop(p); logs(out)
-p = start("after", out, **dict(liquid, background_color="acrylic")); pic("acrylic-all"); print("SAME acrylic bar", bar()); stop(p)
+out = r"D:\out\look"; p = start("after", out, **liquid); print("SAME bar", bar()); 
+def bars(): h = u.FindWindowW("Shell_TrayWnd", None); r = W.RECT(); u.GetWindowRect(H(h), C.byref(r)); c = C.create_unicode_buffer(60); return h, bool(u.IsWindowVisible(H(h))), r.top, r.bottom, r.right
+def every():
+    got = []
+    def one(h, _):
+        b = C.create_unicode_buffer(60); u.GetClassNameW(H(h), b, 60)
+        if "TrayWnd" in b.value: r = W.RECT(); u.GetWindowRect(H(h), C.byref(r)); got.append((h, bool(u.IsWindowVisible(H(h))), r.left, r.top, r.right, r.bottom))
+        return True
+    u.EnumWindows(EP(one), None); return got
+for i in range(8): print("SAME taskbars", i, every(), flush=True); time.sleep(2)
+pic("rest")
+import tkinter
+open("t.py", "w").write("""import tkinter as tk
+r = tk.Tk(); r.geometry('900x800+500+80'); r.configure(bg='#fdf6e3')
+t = tk.Text(r, font=('Segoe UI', 15), bg='#fdf6e3', fg='#222'); t.pack(fill='both', expand=True)
+for i in range(40): t.insert('end', f'{i}: a line of text to see through the glass, number {i * 37}\\n')
+r.mainloop()""")
+t = subprocess.Popen([sys.executable, "t.py"], creationflags=0x08000000); time.sleep(3)
+at(1694, 14); down(); time.sleep(1); pic("search")
+def key(v): u.keybd_event(v, 0, 0, 0); u.keybd_event(v, 0, 2, 0); time.sleep(.12)
+for ch in "PAINT": key(ord(ch))
+time.sleep(2); pic("search-typed"); print("SAME taskbars after search", every())
+key(27); key(27); time.sleep(.6); at(300, 600); down()
+at(1729, 14); down(); time.sleep(.4); at(300, 300); pic("quick-over"); q = W.RECT(); u.GetWindowRect(H(u.FindWindowW("HarborDockQuickSettings", None)), C.byref(q))
+at(q.left + 165, 376); down(); pic("quick-edit", (1400, 0, 1920, 900))
+at(300, 600); down(); t.kill()
+json.dump(dict(base, **dict(liquid, glass_theme="dark")), open(cfgd + r"\config.json", "w")); time.sleep(4); at(1694, 14); down(); time.sleep(1)
+for ch in "PAINT": key(ord(ch))
+time.sleep(2); pic("search-dark"); key(27); key(27); print("SAME taskbars end", every()); stop(p); logs(out)
+p = start("after", out, **liquid); print("SAME second start", every()); pic("second"); stop(p)
