@@ -263,10 +263,11 @@ impl Moving {
 
     /// Where it is, how much of it and of its words there is, `t` of the way (0-1).
     fn at(&self, t: f32) -> (f32, f32, f32) {
-        let eased = 1.0 - (1.0 - t).powi(3);
+        // Off gently as well as in: a sudden start of something this small looks like a jump.
+        let eased = t * t * (3.0 - 2.0 * t);
         let go = |(a, b): (f32, f32), t: f32| a + (b - a) * t;
         // What leaves is gone before the rest has closed up; what comes waits for its room.
-        let whole = if self.whole.1 < self.whole.0 { go(self.whole, (eased * 1.4).min(1.0)) } else { go(self.whole, ((eased - 0.25) / 0.75).max(0.0)) };
+        let whole = if self.whole.1 < self.whole.0 { go(self.whole, (eased * 1.5).min(1.0)) } else { go(self.whole, ((eased - 0.25) / 0.75).max(0.0)) };
         (go(self.left, eased), whole, go(self.words, eased))
     }
 }
@@ -1161,7 +1162,7 @@ impl Bar {
 
     /// How far into a change it is (0-1).
     fn along(&self) -> f32 {
-        let lasts = crate::motion::msf(280.0, crate::motion::Kind::Popup).max(1.0);
+        let lasts = crate::motion::msf(340.0, crate::motion::Kind::Popup).max(1.0);
         self.changing.map_or(1.0, |since| (since.elapsed().as_secs_f32() * 1000.0 / lasts).min(1.0))
     }
 

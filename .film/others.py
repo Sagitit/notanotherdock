@@ -4,7 +4,7 @@ CL = {"quick": "HarborDockQuickSettings", "calendar": "HarborDockCalendar"}
 def seen(n):
     h = u.FindWindowW(CL[n], None); return h and u.IsWindowVisible(H(h))
 for th in ("dark", "light"):
-  for which in ("before", "after"):
+  for which in ("after", "before"):
     p = start(which, rf"D:\out\o{which}{th}", **dict(background_color="acrylic", theme=th, glass_theme=th, show_in_recordings=True)); time.sleep(3)
     shot_ = ImageGrab.grab((0, 900, 1920, 1080)); got[which, th, "dock"] = shot_
     for n in CL:

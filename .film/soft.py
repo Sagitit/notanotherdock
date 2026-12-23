@@ -30,7 +30,7 @@ away(); time.sleep(.6)
 x, y = mid("Clock"); u.SetCursorPos(x, y); time.sleep(.5); film("nc-open", [(.1, click)], R, .9, 5); u.SetCursorPos(1300, 700); time.sleep(.6); pic("nc-dark", R)
 u.SetCursorPos(1920 - 200, 90); time.sleep(.5); pic("nc-hover", R)
 u.SetCursorPos(1920 - 16 - 344 + 4, 85); time.sleep(.4); film("nc-dismiss", [(.1, click)], R, .9, 5)
-time.sleep(.5); u.SetCursorPos(1896, 62); time.sleep(.4); film("nc-clear", [(.1, click)], R, 1.2, 5); time.sleep(.5); pic("nc-empty", R)
+time.sleep(.5); u.SetCursorPos(1896, 62); time.sleep(.4); film("nc-clear", [(.1, click)], (1300, 0, 1920, 34), 1.2, 2); time.sleep(.5); pic("nc-empty", R)
 u.SetCursorPos(1300, 700); film("nc-close", [(.1, click)], R, .7, 5)
 time.sleep(1); print("Z STAT parts", parts())
 # The bar by itself: a widget dragged wider and narrower.
