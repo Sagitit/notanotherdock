@@ -48,6 +48,9 @@ pub struct Now {
     pub at: Option<std::time::Instant>,
     /// Where the app's own count starts (100 ns steps): `position` is counted from there.
     pub(crate) origin: i64,
+    /// What the app last said, and that it's still about the song before (see `Timeline::left_over`).
+    timeline: Option<Timeline>,
+    left_over: bool,
 }
 
 impl Now {
@@ -60,6 +63,29 @@ impl Now {
         let moved = if self.playing { self.at.map_or(0.0, |t| t.elapsed().as_secs_f64()) } else { 0.0 };
         let pos = (self.position + moved).clamp(0.0, self.length);
         Some(((pos / self.length) as f32, (self.length - pos) as f32))
+    }
+
+    /// Fills in what the app doesn't say, or says wrong, from what showed before (`old`).
+    fn follow(&mut self, old: &Now, now: i64) {
+        let same = self.app == old.app && self.title == old.title && self.artist == old.artist;
+        self.left_over = self.app == old.app && self.timeline.zip(old.timeline).is_some_and(|(new, before)| {
+            new.left_over(&before, now, old.playing) || same && new == before
+        }) && (!same || old.left_over);
+        // Some apps (Zen, Firefox) go back to saying a song is 0 s long, e.g. after pause and
+        // play: keep what they said before for the same song, moved on to where it is now.
+        if same && (self.length < 1.0 || self.left_over) {
+            if let Some((at, _)) = old.progress() {
+                self.length = old.length;
+                self.position = at as f64 * old.length;
+                self.at = Some(std::time::Instant::now());
+            }
+        } else if self.left_over {
+            // The next song has only just started. How long it is, the app will say in a moment
+            // (BitChord sometimes never does: then the last one's length has to do).
+            self.position = 0.0;
+        }
+        // Dragging the bar would jump to a point worked out from the other song's length.
+        self.can_seek &= !self.left_over;
     }
 
     /// What the dock draws, as text (it's drawn again only when this changes).
@@ -105,7 +131,7 @@ struct Playback {
 }
 
 /// In 100 ns steps, as the app gave them; `said` is when it did.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Timeline {
     start: i64,
     end: i64,
@@ -353,17 +379,8 @@ fn look(manager: &Manager, watched: &mut Vec<Watch>) -> bool {
     });
     let mut now = now;
     if let Ok(mut n) = NOW.lock() {
-        // Some apps (Zen, Firefox) go back to saying a song is 0 s long, e.g. after pause and
-        // play: keep what they said before for the same song, moved on to where it is now.
         if let (Some(new), Some(old)) = (now.as_mut(), n.as_ref()) {
-            let same = new.app == old.app && new.title == old.title && new.artist == old.artist;
-            if same && new.length < 1.0 {
-                if let Some((at, _)) = old.progress() {
-                    new.length = old.length;
-                    new.position = at as f64 * old.length;
-                    new.at = Some(std::time::Instant::now());
-                }
-            }
+            new.follow(old, system_time());
         }
         n.clone_from(&now);
     }
@@ -506,6 +523,8 @@ fn read(w: &Watch) -> Result<Now> {
         length,
         at: Some(std::time::Instant::now()),
         origin: said.map_or(0, |t| t.start),
+        timeline: said,
+        left_over: false,
     })
 }
 
@@ -515,6 +534,15 @@ fn system_time() -> i64 {
 }
 
 impl Timeline {
+    /// After a song that ended by itself, an app can go on giving that song's length and end, for
+    /// a moment or for all of the next one. `before` is what it said last. Only near the end
+    /// (songs can overlap by some seconds): in a long mix the title changes and this stays right.
+    fn left_over(&self, before: &Timeline, now: i64, playing: bool) -> bool {
+        const OVERLAP: f64 = 15.0;
+        let (pos, length) = self.at(now, playing);
+        length >= 1.0 && (self.start, self.end) == (before.start, before.end) && pos + OVERLAP >= length
+    }
+
     /// Where the song is at `now` and how long it is, in seconds. Apps say where it was when
     /// they last said so: if it's playing, it has moved on since.
     fn at(&self, now: i64, playing: bool) -> (f64, f64) {
@@ -532,6 +560,39 @@ impl Timeline {
         }
         (pos.clamp(0.0, length), length)
     }
+}
+
+#[test]
+fn the_end_of_the_last_song_is_not_where_the_next_one_is() {
+    const S: i64 = 10_000_000;
+    let song = |title: &str, end: i64, position: i64, said: i64, now: i64| {
+        let t = Timeline { start: 0, end: end * S, position: position * S, said: said * S };
+        let (position, length) = t.at(now * S, true);
+        Now { app: "player".into(), title: title.into(), playing: true, can_seek: true, length, position,
+            at: Some(std::time::Instant::now()), timeline: Some(t), ..Default::default() }
+    };
+    let after = |mut new: Now, old: &Now, now: i64| { new.follow(old, now * S); new };
+    // As BitChord does: the next song starts 4 s early, with nothing new said about where it is.
+    let first = song("one", 260, 215, 1000, 1041);
+    let mut next = after(song("two", 260, 215, 1000, 1041), &first, 1041);
+    assert!(next.left_over && !next.can_seek && next.position == 0.0);
+    // Much later, still the same: it carries on from where it was.
+    next.position = 60.0;
+    let again = after(song("two", 260, 215, 1000, 1101), &next, 1101);
+    assert!(again.left_over && (again.position - 60.0).abs() < 1.0);
+    // After a pause it says the last song's very end: not believed either.
+    let paused = after(song("two", 260, 260, 1110, 1110), &again, 1110);
+    assert!(paused.left_over && (paused.position - 60.0).abs() < 1.0);
+    // It says where the song really is, and that's what counts, to its end.
+    let right = after(song("two", 326, 61, 1111, 1111), &paused, 1111);
+    assert!(!right.left_over && right.can_seek && right.position == 61.0 && right.length == 326.0);
+    let end = after(song("two", 326, 61, 1111, 1370), &right, 1370);
+    assert!(!end.left_over && end.position == 320.0);
+    // Skipped to the next, and a mix whose title changes half-way: as the app says.
+    let skipped = after(song("three", 326, 0, 1371, 1371), &end, 1371);
+    assert!(!skipped.left_over && skipped.position == 0.0);
+    let mix = after(song("four", 326, 0, 1371, 1471), &skipped, 1471);
+    assert!(!mix.left_over && mix.position == 100.0);
 }
 
 #[test]
