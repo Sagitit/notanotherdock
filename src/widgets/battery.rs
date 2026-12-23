@@ -406,6 +406,27 @@ impl Widget for BatteryWidget {
         true
     }
 
+    fn brief(&self) -> super::Brief {
+        use crate::symbols::Symbol;
+        // The one that runs out first.
+        let low = self.devices.iter().flatten().min_by_key(|d| d.percent);
+        super::Brief {
+            symbol: Some(if low.is_some_and(|d| d.charging) { Symbol::Charging } else { Symbol::Battery }),
+            text: low.map_or(String::new(), |d| format!("{}%", d.percent)),
+            ..Default::default()
+        }
+    }
+
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
+        use crate::menu::Entry;
+        let devices = self.devices.iter().flatten();
+        let mut e: Vec<Entry> = devices.map(|d| Entry::Meter { title: d.name.clone(), detail: format!("{}%{}", d.percent, if d.charging { " \u{B7} charging" } else { "" }), fraction: d.percent as f32 / 100.0 }).collect();
+        if e.is_empty() {
+            e.push(Entry::Label(if self.devices.is_none() { "Loading\u{2026}" } else { "No wireless devices lately" }.into()));
+        }
+        (e, Some("Open BatteryHub"))
+    }
+
     fn click(&mut self, _zone: usize) {
         if let Ok(dir) = std::env::var("LOCALAPPDATA") {
             let exe = format!("{dir}\\Programs\\BatteryHub\\BatteryHub.exe");

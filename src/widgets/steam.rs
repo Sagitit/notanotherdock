@@ -705,6 +705,22 @@ impl Widget for SteamWidget {
         Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: 0, page: 0 })
     }
 
+    fn brief(&self) -> super::Brief {
+        let first = self.downloads.first();
+        let known = first.is_some_and(|d| d.total > 0 && matches!(d.phase, Phase::Downloading));
+        let text = match first {
+            Some(d) if known => format!("{:.0}%", (d.frac * 100.0).floor()),
+            Some(d) if matches!(d.phase, Phase::Downloading) => super::files::size_text(d.done),
+            Some(d) => d.phase.label().into(),
+            None => String::new(),
+        };
+        super::Brief { symbol: Some(crate::symbols::Symbol::Download), text, room: if known { "100%" } else { "" }, ..Default::default() }
+    }
+
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
+        (self.list(true).unwrap_or_default(), None)
+    }
+
     fn click(&mut self, _zone: usize) {
         if let Some(id) = self.downloads.first().map(|d| d.id as usize) {
             self.picked(id);

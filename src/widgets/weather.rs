@@ -98,14 +98,6 @@ struct State {
     unknown: bool,
 }
 
-/// The temperature now, in a few letters, while the weather widget is on.
-pub fn short() -> Option<String> {
-    if WANTED.load(Ordering::Relaxed) == 0 {
-        return None;
-    }
-    with_state(|st| st.now.as_ref().map(|w| format!("{}°", w.temp.round() as i32))).flatten()
-}
-
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static WANTED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -384,6 +376,41 @@ impl Widget for WeatherWidget {
             Ok(())
         })?;
         Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: if show_extra { 2 } else if show_word { 1 } else { 0 }, page: 0 })
+    }
+
+    fn brief(&self) -> super::Brief {
+        use crate::symbols::Symbol;
+        let symbol = match self.look.now {
+            Some(w) => match w.code {
+                0 | 1 if !w.is_day => Symbol::Moon,
+                0 => Symbol::Sun,
+                1 | 2 if w.is_day => Symbol::CloudSun,
+                45 | 48 => Symbol::Fog,
+                51..=67 | 80..=82 => Symbol::Rain,
+                71..=77 | 85 | 86 => Symbol::Snow,
+                95..=99 => Symbol::Storm,
+                _ => Symbol::Cloud,
+            },
+            None => Symbol::CloudSun,
+        };
+        super::Brief { symbol: Some(symbol), text: self.words().0, setup: self.look.city.is_empty() || self.look.unknown, ..Default::default() }
+    }
+
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
+        use crate::menu::Entry;
+        let mut e = vec![Entry::Header(self.look.city.clone())];
+        match self.look.now {
+            Some(w) => {
+                let (temp, word, _) = self.words();
+                e.push(Entry::Label(format!("{temp}  \u{B7}  {word}")));
+                e.push(Entry::Label(format!("High {:.0}\u{B0}  \u{B7}  Low {:.0}\u{B0}", w.high, w.low)));
+                if self.look.stale {
+                    e.push(Entry::Label("Couldn't update just now".into()));
+                }
+            }
+            None => e.push(Entry::Label("Waiting for the weather\u{2026}".into())),
+        }
+        (e, Some("Open the forecast"))
     }
 
     fn click(&mut self, _zone: usize) {

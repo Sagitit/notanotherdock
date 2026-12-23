@@ -1033,7 +1033,7 @@ impl Dock {
         self.tooltip.label_surface = Some(label_surface);
         self.visuals.anims = Some(anims);
         self.tooltip.label_anims = Some(label_anims);
-        if self.cfg.status.status_area {
+        if self.cfg.status.status_area && !self.cfg.bar() {
             let _ = self.make_status();
         }
         self.widgets_changed();
@@ -3709,7 +3709,9 @@ impl Dock {
             e.push(Entry::switch(HIDE_TASKBAR, "Hide Windows taskbar", d.cfg.behavior.hide_taskbar));
             e.push(Entry::switch(PREVIEWS, "Window previews", d.cfg.previews.window_previews));
             e.push(Entry::switch(LAMP, "Magic-lamp minimize", d.cfg.animation.magic_lamp));
-            e.push(Entry::switch(STATUS, "Clock and tray", d.cfg.status.status_area));
+            if !d.cfg.bar() {
+                e.push(Entry::switch(STATUS, "Clock and tray", d.cfg.status.status_area));
+            }
             if cfg!(feature = "store") {
                 e.push(Entry::item(STARTUP, "Windows startup settings", Some('\u{E7E8}')));
             } else {
@@ -4915,7 +4917,7 @@ fn show_desktop() {
 }
 
 /// Milliseconds until just after the next whole second, so a clock showing seconds ticks on time.
-fn next_second() -> u32 {
+pub fn next_second() -> u32 {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_millis()).unwrap_or(0);
     1000 - ms + 15
 }

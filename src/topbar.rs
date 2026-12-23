@@ -6,10 +6,12 @@
 //! Every display with a dock gets one. Windows keeps other windows below it (it reserves its
 //! strip, like a taskbar), and it goes away while something is full screen.
 
-use crate::config::Config;
+use crate::config::{Config, WidgetsConfig};
 use crate::gfx::{Engine, Gfx, color, v2, v3};
 use crate::menu::{Entry, Event, Place, Reply};
 use crate::power::Action;
+use crate::symbols::Symbol;
+use crate::widgets::{Brief, NEXT, OPEN, PLAY_PAUSE, PREVIOUS, Widget, WidgetId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Foundation::Numerics::Matrix3x2;
@@ -36,6 +38,10 @@ const SIDE: f32 = 8.0;
 const FONT: f32 = 13.0;
 /// The longest an app's name gets before it's cut short.
 const NAME_MOST: f32 = 260.0;
+/// The same for a widget's text (a song and its artist).
+const WIDGET_MOST: f32 = 210.0;
+/// How big the symbols are.
+const MARK: f32 = 17.0;
 
 /// Open the menu in wparam (posted, so one that's still up can finish first).
 const WM_APP_MENU: u32 = WM_APP + 70;
@@ -47,7 +53,11 @@ enum Part {
     Dock,
     App,
     Windows,
-    Weather,
+    Widget(WidgetId),
+    /// One of the tray icons Windows shows next to the clock (its place among them).
+    Tray(usize),
+    /// The arrow for the other tray icons.
+    Hidden,
     Network,
     Search,
     Controls,
@@ -59,7 +69,22 @@ impl Part {
     const MENUS: [Part; 3] = [Part::Dock, Part::App, Part::Windows];
 
     fn has_menu(self) -> bool {
-        Self::MENUS.contains(&self)
+        Self::MENUS.contains(&self) || matches!(self, Part::Widget(_))
+    }
+
+    /// As a number, to send in a message, and back.
+    fn code(self) -> usize {
+        match self {
+            Part::Widget(id) => 10 + WidgetId::ALL.iter().position(|w| *w == id).unwrap_or(0),
+            _ => Self::MENUS.iter().position(|p| *p == self).unwrap_or(0),
+        }
+    }
+
+    fn from_code(code: usize) -> Option<Part> {
+        match code {
+            10.. => WidgetId::ALL.get(code - 10).map(|id| Part::Widget(*id)),
+            _ => Self::MENUS.get(code).copied(),
+        }
     }
 }
 
@@ -67,12 +92,27 @@ impl Part {
 #[derive(Clone, PartialEq, Default)]
 struct Words {
     app: String,
-    weather: Option<String>,
-    /// Network, and the battery if there is one (Segoe Fluent Icons).
-    status: String,
+    widgets: Vec<(WidgetId, Brief)>,
+    tray: Vec<TrayIcon>,
+    /// Some tray icons are behind the arrow.
+    hidden: bool,
+    network: Option<Symbol>,
+    battery: Option<(u8, bool)>,
     clock: String,
     /// Dark letters (for a light wallpaper) instead of white.
     ink: bool,
+}
+
+#[derive(Clone)]
+struct TrayIcon {
+    key: String,
+    image: Option<Rc<(Vec<u8>, u32, u32)>>,
+}
+
+impl PartialEq for TrayIcon {
+    fn eq(&self, o: &TrayIcon) -> bool {
+        self.key == o.key && self.image.as_ref().map(Rc::as_ptr) == o.image.as_ref().map(Rc::as_ptr)
+    }
 }
 
 struct Bar {
@@ -85,6 +125,7 @@ struct Bar {
     /// Size in pixels.
     size: (i32, i32),
     surface: CompositionDrawingSurface,
+    drawn_size: (i32, i32),
     /// Behind the text: the pill under the mouse or an open menu, and the frost.
     pill: SpriteVisual,
     pill_brush: CompositionColorBrush,
@@ -106,6 +147,10 @@ struct Bar {
 
 thread_local! {
     static BARS: RefCell<Vec<Bar>> = const { RefCell::new(Vec::new()) };
+    /// The widgets the bars show (every bar the same), and how they looked when last asked.
+    static WIDGETS: RefCell<Vec<Box<dyn Widget>>> = const { RefCell::new(Vec::new()) };
+    static BRIEFS: RefCell<Vec<(WidgetId, Brief)>> = const { RefCell::new(Vec::new()) };
+    static WIDGET_CFG: RefCell<WidgetsConfig> = RefCell::default();
     /// The app window last in front (not one of the dock's own menus or panels), if any.
     static FRONT: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
@@ -144,7 +189,46 @@ pub fn sync(engine: &Rc<Engine>, cfg: &Config, docks: &[HMONITOR]) {
         }
         bars.iter_mut().for_each(Bar::place);
     });
+    bring_widgets(cfg);
     look();
+}
+
+/// Has the widgets that are switched on, in their order on the dock, while there's a bar.
+fn bring_widgets(cfg: &Config) {
+    WIDGET_CFG.with(|c| *c.borrow_mut() = cfg.widgets.clone());
+    let on = BARS.with(|b| b.try_borrow().is_ok_and(|b| !b.is_empty()));
+    WIDGETS.with(|w| {
+        let Ok(mut w) = w.try_borrow_mut() else { return };
+        let mut old = std::mem::take(&mut *w);
+        if on {
+            for (_, id) in crate::widgets::order(cfg) {
+                let kept = old.iter().position(|o| o.id() == id).map(|i| old.remove(i));
+                w.extend(kept.or_else(|| crate::widgets::make(id)));
+            }
+        }
+    });
+    freshen();
+}
+
+/// What a widget shows changed (another song, say).
+pub fn widgets_changed() {
+    freshen();
+    each(Bar::refresh);
+}
+
+/// Asks the widgets what they show now (those with nothing to show are left out).
+fn freshen() {
+    let now = WIDGETS.with(|w| {
+        let mut w = w.try_borrow_mut().ok()?;
+        WIDGET_CFG.with(|c| Some(w.iter_mut().filter_map(|w| w.update(&c.borrow()).then(|| (w.id(), w.brief()))).collect()))
+    });
+    if let Some(now) = now {
+        BRIEFS.with(|b| *b.borrow_mut() = now);
+    }
+}
+
+fn widget<R>(id: WidgetId, f: impl FnOnce(&mut dyn Widget) -> R) -> Option<R> {
+    WIDGETS.with(|w| w.try_borrow_mut().ok()?.iter_mut().find(|w| w.id() == id).map(|w| f(w.as_mut())))
 }
 
 /// On the way out: gives the strip back.
@@ -269,6 +353,7 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         s: 0.0,
         size: (0, 0),
         surface,
+        drawn_size: (0, 0),
         pill,
         pill_brush,
         glide,
@@ -378,15 +463,18 @@ impl Bar {
 
     fn words(&self) -> Words {
         let now = crate::status::read();
-        let glyphs = now.glyphs();
-        let mut status = glyphs.first().cloned().unwrap_or_default();
-        if now.battery.is_some() && let Some(battery) = glyphs.last() {
-            status.push_str(battery);
-        }
+        let icons = crate::tray::visible();
         Words {
             app: front_name(),
-            weather: crate::widgets::weather::short(),
-            status,
+            widgets: BRIEFS.with(|b| b.borrow().clone()),
+            hidden: icons.iter().any(|t| !t.promoted),
+            tray: icons.into_iter().filter(|t| t.promoted).map(|t| TrayIcon { key: t.key, image: t.image }).collect(),
+            network: Some(match now.net {
+                crate::status::Net::Wifi => Symbol::Wifi,
+                crate::status::Net::Wired => Symbol::Wired,
+                crate::status::Net::Offline => Symbol::WifiOff,
+            }),
+            battery: now.battery,
             clock: format!("{}   {}", short_date(), now.time),
             // On the frost the theme decides, over the wallpaper what's behind it.
             ink: if self.covered { !crate::settings::panel_dark() } else { self.wallpaper.get().is_some_and(light_on_top) },
@@ -399,6 +487,7 @@ impl Bar {
         let shut = match self.open {
             Some(Part::Controls | Part::Network) => !crate::quick::is_open(),
             Some(Part::Clock) => !crate::calendar::is_open(),
+            Some(Part::Hidden) => !crate::overflow::is_open(),
             _ => false,
         };
         if shut {
@@ -409,7 +498,10 @@ impl Bar {
         if words != self.shown && self.size.1 > 0 {
             self.shown = words;
             match self.draw() {
-                Ok(()) => self.light(),
+                Ok(()) => {
+                    self.light();
+                    self.tell_spots();
+                }
                 Err(e) => crate::health::log(&format!("top bar couldn't draw: {}", e.message())),
             }
         }
@@ -417,7 +509,16 @@ impl Bar {
 
     fn part_at(&self, x: f32) -> Option<Part> {
         // The whole height counts: the mouse thrown against the top edge still hits.
-        self.parts.iter().find(|(p, r)| *p != Part::Weather && x >= r.left && x < r.right).map(|(p, _)| *p)
+        self.parts.iter().find(|(_, r)| x >= r.left && x < r.right).map(|(p, _)| *p)
+    }
+
+    /// Tells the tray where its icons are (apps ask, to open their own panels beside them).
+    fn tell_spots(&self) {
+        let mut spots: Vec<(String, RECT)> = self.shown.tray.iter().enumerate().filter_map(|(i, t)| Some((t.key.clone(), self.rect_of(Part::Tray(i))?))).collect();
+        if let Some(arrow) = self.rect_of(Part::Hidden) {
+            spots.extend(crate::tray::visible().into_iter().filter(|t| !t.promoted).map(|t| (t.key, arrow)));
+        }
+        crate::tray::set_spots(spots);
     }
 
     fn rect_of(&self, part: Part) -> Option<RECT> {
@@ -453,19 +554,38 @@ impl Bar {
     fn draw(&mut self) -> Result<()> {
         let (s, (w, h)) = (self.s, self.size);
         let dwrite = self.gfx.dwrite();
-        let line = |text: &str, family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32, most: f32| -> Result<(IDWriteTextLayout, f32)> {
-            unsafe {
-                let f = dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, w!("en-us"))?;
-                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &dwrite.CreateEllipsisTrimmingSign(&f)?)?;
-                let layout = dwrite.CreateTextLayout(&crate::apps::wide(text).split_last().map_or(vec![], |t| t.1.to_vec()), &f, most * s, h as f32)?;
+        let line = |text: &str, weight: DWRITE_FONT_WEIGHT, most: f32| -> Result<(IDWriteTextLayout, f32)> {
+            let layout = |text: &str, most: f32| -> Result<IDWriteTextLayout> {
+                unsafe {
+                    let f = dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, FONT * s, w!("en-us"))?;
+                    f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                    f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                    f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &dwrite.CreateEllipsisTrimmingSign(&f)?)?;
+                    dwrite.CreateTextLayout(&text.encode_utf16().collect::<Vec<u16>>(), &f, most * s, h as f32)
+                }
+            };
+            let width = |l: &IDWriteTextLayout| -> Result<f32> {
                 let mut m = DWRITE_TEXT_METRICS::default();
-                layout.GetMetrics(&mut m)?;
-                Ok((layout, m.widthIncludingTrailingWhitespace.min(most * s)))
+                unsafe { l.GetMetrics(&mut m)? };
+                Ok(m.widthIncludingTrailingWhitespace)
+            };
+            let l = layout(text, most)?;
+            // Every digit takes the room of a 0 (a 1 is narrower in this font): a clock counting
+            // seconds would push everything beside it to and fro.
+            let digits: Vec<(u32, char)> = text.encode_utf16().enumerate().filter_map(|(i, c)| Some((i as u32, char::from_u32(c as u32)?))).filter(|(_, c)| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                let zero = width(&layout("0", most)?)?;
+                let spaced: IDWriteTextLayout1 = l.cast()?;
+                for (i, c) in digits {
+                    let spare = (zero - width(&layout(&c.to_string(), most)?)?) * 0.5;
+                    if spare != 0.0 {
+                        unsafe { spaced.SetCharacterSpacing(spare, spare, 0.0, DWRITE_TEXT_RANGE { startPosition: i, length: 1 })? };
+                    }
+                }
             }
+            let w = width(&l)?.min(most * s);
+            Ok((l, w))
         };
-        let (words, icons) = (w!("Segoe UI Variable Text"), w!("Segoe Fluent Icons"));
         let top = ((h as f32 - PILL * s) * 0.5).round();
         let pill = |left: f32, width: f32| D2D_RECT_F { left, top, right: left + width, bottom: top + (PILL * s).round() };
         let mut parts = Vec::new();
@@ -478,7 +598,7 @@ impl Bar {
         x = mark.right;
         let pad = (10.0 * s).round();
         for (part, text, weight) in [(Part::App, self.shown.app.as_str(), DWRITE_FONT_WEIGHT_BOLD), (Part::Windows, "Window", DWRITE_FONT_WEIGHT_MEDIUM)] {
-            let (layout, width) = line(text, words, weight, FONT, NAME_MOST)?;
+            let (layout, width) = line(text, weight, NAME_MOST)?;
             let r = pill(x, width.ceil() + 2.0 * pad);
             lines.push((layout, r.left + pad));
             parts.push((part, r));
@@ -486,33 +606,69 @@ impl Bar {
         }
         let left_end = x;
 
-        // From the right: the clock, then the rest.
+        // From the right: the clock, then the rest. What doesn't fit on a narrow display is left out.
         let mut x = w as f32 - (SIDE * s).round();
-        let mut from_right = |part: Part, text: &str, family: PCWSTR, size: f32, pad: f32| -> Result<()> {
-            let (layout, width) = line(text, family, DWRITE_FONT_WEIGHT_MEDIUM, size, 400.0)?;
-            let pad = (pad * s).round();
-            let r = pill(x - width.ceil() - 2.0 * pad, width.ceil() + 2.0 * pad);
-            // On a very narrow display the left side goes first.
+        let pad = (9.0 * s).round();
+        let mut from_right = |part: Part, content: f32| -> Option<D2D_RECT_F> {
+            let r = pill(x - content.ceil() - 2.0 * pad, content.ceil() + 2.0 * pad);
             if r.left < left_end {
-                return Ok(());
+                return None;
             }
-            lines.push((layout, r.left + pad));
             parts.push((part, r));
             x = r.left;
-            Ok(())
+            Some(D2D_RECT_F { left: r.left + pad, right: r.right - pad, ..r })
         };
-        from_right(Part::Clock, &self.shown.clock, words, FONT, 10.0)?;
-        // (Its two switches are drawn below; the text is only the room for them.)
-        from_right(Part::Controls, "\u{2003}\u{2002}", words, FONT, 9.0)?;
-        from_right(Part::Search, "\u{E721}", icons, 14.0, 10.0)?;
-        // The icons of the network and the battery stand a little apart.
-        let status: String = self.shown.status.chars().flat_map(|c| [c, '\u{2009}']).collect();
-        from_right(Part::Network, status.trim_end(), icons, 15.0, 10.0)?;
-        if let Some(weather) = &self.shown.weather {
-            from_right(Part::Weather, weather, words, FONT, 10.0)?;
+        let mark_w = (MARK * s).round();
+        let mut symbols: Vec<(Symbol, D2D_RECT_F)> = Vec::new();
+        let mut pics: Vec<(Vec<u8>, u32, u32, D2D_RECT_F, f32)> = Vec::new();
+        let mut rings: Vec<(f32, D2D_RECT_F)> = Vec::new();
+        let (clock, width) = line(&self.shown.clock, DWRITE_FONT_WEIGHT_MEDIUM, 400.0)?;
+        if let Some(r) = from_right(Part::Clock, width) {
+            lines.push((clock, r.left));
+        }
+        let controls = from_right(Part::Controls, mark_w);
+        if let Some(r) = from_right(Part::Search, mark_w) {
+            symbols.push((Symbol::Search, r));
+        }
+        if let Some((percent, plugged)) = self.shown.battery {
+            let (text, width) = line(&format!("{percent}%"), DWRITE_FONT_WEIGHT_MEDIUM, 60.0)?;
+            if let Some(r) = from_right(Part::Controls, mark_w + 5.0 * s + width) {
+                symbols.push((if plugged { Symbol::Charging } else { Symbol::Battery }, D2D_RECT_F { left: r.right - mark_w, ..r }));
+                lines.push((text, r.left));
+            }
+        }
+        if let Some(net) = self.shown.network && let Some(r) = from_right(Part::Network, mark_w) {
+            symbols.push((net, r));
+        }
+        if self.shown.hidden && let Some(r) = from_right(Part::Hidden, (12.0 * s).round()) {
+            symbols.push((Symbol::Down, D2D_RECT_F { left: r.left - 1.0, right: r.right + 1.0, ..r }));
+        }
+        for (i, icon) in self.shown.tray.iter().enumerate().rev() {
+            if let Some(image) = &icon.image && let Some(r) = from_right(Part::Tray(i), (16.0 * s).round()) {
+                pics.push((image.0.clone(), image.1, image.2, r, 0.0));
+            }
+        }
+        for (id, b) in self.shown.widgets.iter().rev() {
+            let gap = if b.text.is_empty() { 0.0 } else { (6.0 * s).round() };
+            let (text, mut width) = line(&b.text, DWRITE_FONT_WEIGHT_MEDIUM, WIDGET_MOST)?;
+            if !b.room.is_empty() {
+                width = width.max(line(b.room, DWRITE_FONT_WEIGHT_MEDIUM, WIDGET_MOST)?.1);
+            }
+            let Some(r) = from_right(Part::Widget(*id), mark_w + gap + width) else { continue };
+            let icon = D2D_RECT_F { right: r.left + mark_w, ..r };
+            match (&b.pic, b.ring, b.symbol) {
+                (Some(p), ..) => pics.push((p.0.clone(), p.1, p.2, icon, 4.5 * s)),
+                (_, Some(full), _) => rings.push((full, icon)),
+                (_, _, Some(symbol)) => symbols.push((symbol, icon)),
+                _ => {}
+            }
+            lines.push((text, icon.right + gap));
         }
 
-        self.surface.Resize(SizeInt32 { Width: w, Height: h })?;
+        if self.drawn_size != (w, h) {
+            self.surface.Resize(SizeInt32 { Width: w, Height: h })?;
+            self.drawn_size = (w, h);
+        }
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
@@ -534,16 +690,29 @@ impl Bar {
                 for (l, t, w, h, r) in [(2.0, 15.5, 20.0, 4.6, 2.3), (3.4, 9.0, 4.8, 4.8, 1.5), (9.0, 5.0, 6.0, 8.8, 1.8), (15.8, 9.0, 4.8, 4.8, 1.5)] {
                     ctx.FillRoundedRectangle(&round(mx + l * k, my + t * k, w * k, h * k, r * k), &brush);
                 }
+                let ink: ID2D1Brush = brush.cast()?;
+                for (symbol, r) in &symbols {
+                    let size = if *symbol == Symbol::Down { 13.0 } else { MARK };
+                    crate::symbols::draw(&ctx, *symbol, *r, size * s, &ink)?;
+                }
+                for (pixels, w, h, r, round) in pics {
+                    let side = (r.right - r.left).round();
+                    crate::menu::picture(&ctx, &std::sync::Arc::new((pixels, w, h)), r.left, ((r.top + r.bottom - side) * 0.5).round(), side, round)?;
+                }
+                for (full, r) in &rings {
+                    ring(&ctx, *full, r, s, &ink)?;
+                }
                 // Quick Settings: two switches, one off and one on.
-                if let Some((_, r)) = parts.iter().find(|(p, _)| *p == Part::Controls) {
-                    let (w, h_, line) = (16.0 * s, 6.0 * s, 1.3 * s);
+                if let Some(r) = controls {
+                    let (w, h_, line) = (17.0 * s, 6.6 * s, 1.4 * s);
                     let (l, mid) = ((r.left + r.right - w) * 0.5, h as f32 * 0.5);
-                    for (t, on) in [(mid - h_ - 1.2 * s, false), (mid + 1.2 * s, true)] {
-                        ctx.DrawRoundedRectangle(&round(l + line * 0.5, t + line * 0.5, w - line, h_ - line, (h_ - line) * 0.5), &brush, line, None);
-                        let x = if on { l + w - h_ * 0.5 } else { l + h_ * 0.5 };
-                        let knob = D2D1_ELLIPSE { point: D2D_POINT_2F { x, y: t + h_ * 0.5 }, radiusX: h_ * 0.5, radiusY: h_ * 0.5 };
-                        ctx.FillEllipse(&knob, &brush);
-                    }
+                    // The one that's off is an outline, the one that's on is filled.
+                    let (off, on) = (mid - h_ - 1.1 * s, mid + 1.1 * s);
+                    ctx.DrawRoundedRectangle(&round(l + line * 0.5, off + line * 0.5, w - line, h_ - line, (h_ - line) * 0.5), &brush, line, None);
+                    let knob = |x: f32, t: f32, r: f32| D2D1_ELLIPSE { point: D2D_POINT_2F { x, y: t + h_ * 0.5 }, radiusX: r, radiusY: r };
+                    ctx.FillEllipse(&knob(l + h_ * 0.5, off, h_ * 0.5), &brush);
+                    ctx.DrawRoundedRectangle(&round(l + line * 0.5, on + line * 0.5, w - line, h_ - line, (h_ - line) * 0.5), &brush, line, None);
+                    ctx.FillEllipse(&knob(l + w - h_ * 0.5, on, h_ * 0.5), &brush);
                 }
                 Ok(())
             })();
@@ -554,6 +723,35 @@ impl Bar {
         self.parts = parts;
         Ok(())
     }
+}
+
+/// A ring in the middle of `r`, `full` of it (0-1) solid and the rest faint.
+fn ring(ctx: &ID2D1DeviceContext, full: f32, r: &D2D_RECT_F, s: f32, ink: &ID2D1Brush) -> Result<()> {
+    let (x, y, radius, line) = ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5, 6.4 * s, 2.6 * s);
+    unsafe {
+        ink.SetOpacity(0.32);
+        ctx.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x, y }, radiusX: radius, radiusY: radius }, ink, line, None);
+        ink.SetOpacity(1.0);
+        if full >= 0.995 {
+            ctx.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x, y }, radiusX: radius, radiusY: radius }, ink, line, None);
+        } else if full > 0.005 {
+            let shape = ctx.GetFactory()?.CreatePathGeometry()?;
+            let sink = shape.Open()?;
+            let (sin, cos) = (full * std::f32::consts::TAU).sin_cos();
+            sink.BeginFigure(D2D_POINT_2F { x, y: y - radius }, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: D2D_POINT_2F { x: x + radius * sin, y: y - radius * cos },
+                size: D2D_SIZE_F { width: radius, height: radius },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: if full > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            ctx.DrawGeometry(&shape, ink, line, None);
+        }
+    }
+    Ok(())
 }
 
 /// Whether the top of the wallpaper is so light that white letters would be hard to read.
@@ -658,6 +856,18 @@ const MINIMIZE: usize = 11;
 const ZOOM: usize = 12;
 const POWER: usize = 100;
 const WINDOW: usize = 1000;
+const WIDGET_SETTINGS: usize = usize::MAX - 1;
+
+/// What a widget knows, and what can be done with it.
+fn widget_menu(id: WidgetId) -> Vec<Entry> {
+    let (mut e, open) = widget(id, |w| w.details()).unwrap_or_default();
+    e.push(Entry::Separator);
+    if let Some(open) = open {
+        e.push(Entry::item(OPEN, open, None));
+    }
+    e.push(Entry::item(WIDGET_SETTINGS, &format!("{} settings…", id.title()), None));
+    e
+}
 
 fn dock_menu() -> Vec<Entry> {
     let mut e = vec![
@@ -729,7 +939,7 @@ fn run_menu(hwnd: HWND, part: Part) {
         // One is still finishing: this comes back round once it has.
         crate::menu::dismiss();
         unsafe {
-            let _ = PostMessageW(hwnd, WM_APP_MENU, WPARAM(part as usize), LPARAM(0));
+            let _ = PostMessageW(hwnd, WM_APP_MENU, WPARAM(part.code()), LPARAM(0));
         }
         return;
     }
@@ -745,13 +955,24 @@ fn run_menu(hwnd: HWND, part: Part) {
     let (entries, list) = match part {
         Part::Dock => (dock_menu(), vec![]),
         Part::App => (app_menu(front), vec![]),
+        Part::Widget(id) => (widget_menu(id), vec![]),
         _ => windows_menu(front),
     };
-    let place = Place::Dropdown { anchor, min_w: 210.0 };
+    let place = Place::Dropdown { anchor, min_w: if part == Part::Widget(WidgetId::Music) { 290.0 } else { 210.0 } };
     let picked = crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
         Event::Toggled(AUTO_HIDE) => {
             crate::toggle_auto_hide();
             Reply::Keep(dock_menu())
+        }
+        Event::Toggled(k @ (PREVIOUS | PLAY_PAUSE | NEXT)) if part == Part::Widget(WidgetId::Music) => {
+            let zone = if k == PREVIOUS { 1 } else if k == PLAY_PAUSE { 2 } else { 3 };
+            widget(WidgetId::Music, |w| w.click(zone));
+            Reply::Keep(widget_menu(WidgetId::Music))
+        }
+        // The song moves on and the numbers change while their menu is open.
+        Event::Timer(TIMER_TICK) if let Part::Widget(id) = part => {
+            tick(hwnd);
+            Reply::Keep(widget_menu(id))
         }
         _ => Reply::Pass,
     });
@@ -770,6 +991,19 @@ fn run_menu(hwnd: HWND, part: Part) {
         b.open = None;
         b.light();
     });
+    if let Part::Widget(id) = part {
+        match picked {
+            Some(OPEN) => {
+                widget(id, |w| w.click(0));
+            }
+            Some(WIDGET_SETTINGS) => crate::settings::open_widget(&engine, id),
+            Some(k) => {
+                widget(id, |w| w.picked(k));
+            }
+            None => {}
+        }
+        return;
+    }
     match picked {
         Some(ABOUT) => crate::settings::open_on(&engine, crate::settings::ABOUT_PAGE, None),
         Some(SETTINGS) => crate::settings::open(&engine),
@@ -810,13 +1044,15 @@ fn press(hwnd: HWND, part: Part) {
     let Some((zone, r)) = with(hwnd, |b| b.rect_of(part).map(|z| (z, PILL * b.s * 0.5))).flatten() else { return };
     let Some(engine) = with(hwnd, |b| b.gfx.engine()) else { return };
     match part {
-        Part::Dock | Part::App | Part::Windows => {
+        // Not set up yet (no city chosen): straight to where that's done.
+        Part::Widget(id) if BRIEFS.with(|b| b.borrow().iter().any(|(w, b)| *w == id && b.setup)) => crate::settings::open_widget(&engine, id),
+        Part::Dock | Part::App | Part::Windows | Part::Widget(_) => {
             let same = with(hwnd, |b| b.open == Some(part)).unwrap_or(false);
             if same && crate::menu::is_open() {
                 crate::menu::dismiss();
             } else if !crate::menu::just_closed_by_press_in(zone) {
                 unsafe {
-                    let _ = PostMessageW(hwnd, WM_APP_MENU, WPARAM(part as usize), LPARAM(0));
+                    let _ = PostMessageW(hwnd, WM_APP_MENU, WPARAM(part.code()), LPARAM(0));
                 }
             }
         }
@@ -829,8 +1065,47 @@ fn press(hwnd: HWND, part: Part) {
             crate::calendar::toggle(&engine, zone, zone.bottom, zone, r);
             lit_while(hwnd, part, crate::calendar::is_open());
         }
-        Part::Weather => {}
+        Part::Hidden => {
+            crate::overflow::toggle(&engine, zone, zone.bottom, zone, r);
+            lit_while(hwnd, part, crate::overflow::is_open());
+        }
+        Part::Tray(_) => tray_click(hwnd, part, crate::tray::Click::Left),
     }
+}
+
+/// Passes a click on a tray icon to its app.
+fn tray_click(hwnd: HWND, part: Part, click: crate::tray::Click) {
+    let Part::Tray(i) = part else { return };
+    let Some((key, zone, engine)) = with(hwnd, |b| Some((b.shown.tray.get(i)?.key.clone(), b.rect_of(part)?, b.gfx.engine()))).flatten() else { return };
+    let at = POINT { x: (zone.left + zone.right) / 2, y: (zone.top + zone.bottom) / 2 };
+    if click == crate::tray::Click::Right {
+        crate::traymenu::right_click(&engine, hwnd, &key, at, at.x, zone.bottom);
+    } else {
+        crate::tray::click(&key, click, at);
+    }
+}
+
+/// The wheel over a widget goes to its next item, elsewhere on the right it's the volume.
+fn wheel(hwnd: HWND, part: Part, delta: i32) {
+    match part {
+        Part::Widget(id) => {
+            if widget(id, |w| w.scroll(-delta.signum())).unwrap_or(false) {
+                widgets_changed();
+            }
+        }
+        Part::Controls | Part::Network => {
+            crate::status::change_volume(delta as f32 / 120.0 * 0.02);
+            with(hwnd, Bar::refresh);
+        }
+        _ => {}
+    }
+}
+
+/// Once a second, just after the clock moves on.
+fn tick(hwnd: HWND) {
+    unsafe { SetTimer(hwnd, TIMER_TICK, crate::dock::next_second(), None) };
+    freshen();
+    look();
 }
 
 fn lit_while(hwnd: HWND, part: Part, open: bool) {
@@ -841,21 +1116,26 @@ fn lit_while(hwnd: HWND, part: Part, open: bool) {
 }
 
 fn hovered(hwnd: HWND, part: Option<Part>) {
+    let mut entered = None;
     let switch = with(hwnd, |b| {
         if b.hover == part {
             return false;
         }
         b.hover = part;
+        entered = part;
         // With a menu open, pointing at another title opens that one.
         let other = part.is_some_and(|p| p.has_menu() && b.open.is_some_and(|o| o.has_menu() && o != p));
         b.light();
         other
     })
     .unwrap_or(false);
+    if let Some(part @ Part::Tray(_)) = entered {
+        tray_click(hwnd, part, crate::tray::Click::Hover);
+    }
     if switch && crate::menu::is_open() && let Some(p) = part {
         crate::menu::dismiss();
         unsafe {
-            let _ = PostMessageW(hwnd, WM_APP_MENU, WPARAM(p as usize), LPARAM(0));
+            let _ = PostMessageW(hwnd, WM_APP_MENU, WPARAM(p.code()), LPARAM(0));
         }
     }
 }
@@ -885,14 +1165,30 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_APP_MENU => {
-            if let Some(part) = Part::MENUS.into_iter().find(|p| *p as usize == wp.0) {
+            if let Some(part) = Part::from_code(wp.0) {
                 run_menu(hwnd, part);
             }
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_RBUTTONUP => {
+            match at() {
+                Some(part @ Part::Tray(_)) => tray_click(hwnd, part, crate::tray::Click::Right),
+                Some(part) if part.has_menu() => press(hwnd, part),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            // (The wheel's place is on the screen, not in the window.)
+            let x = (lp.0 & 0xFFFF) as u16 as i16 as i32;
+            if let Some(part) = with(hwnd, |b| b.part_at((x - b.monitor.left) as f32)).flatten() {
+                wheel(hwnd, part, ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as i32);
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wp.0 == TIMER_TICK => {
-            look();
+            tick(hwnd);
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },

@@ -424,6 +424,22 @@ impl Widget for MusicWidget {
         true
     }
 
+    fn brief(&self) -> super::Brief {
+        let n = &self.now;
+        let text = if n.artist.is_empty() { n.title.clone() } else { format!("{} \u{2013} {}", n.title, n.artist) };
+        super::Brief { symbol: Some(crate::symbols::Symbol::Music), pic: n.art.clone().or_else(|| n.app_icon.clone()), text, ..Default::default() }
+    }
+
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
+        use crate::menu::Entry;
+        use crate::symbols::Symbol;
+        let n = &self.now;
+        let song = Entry::Rich { id: super::OPEN, pic: n.art.clone().or_else(|| n.app_icon.clone()), badge: None, title: n.title.clone(), detail: n.artist.clone(), frac: n.progress().map(|p| p.0) };
+        let play = if n.playing { Symbol::Pause } else { Symbol::Play };
+        let buttons = [(super::PREVIOUS, Symbol::Back, n.can_prev), (super::PLAY_PAUSE, play, n.can_toggle), (super::NEXT, Symbol::Forward, n.can_next)];
+        (std::iter::once(song).chain(buttons.map(|(id, symbol, enabled)| Entry::Button { id, symbol, enabled })).collect(), None)
+    }
+
     fn click(&mut self, zone: usize) {
         use crate::media::Button;
         let n = &self.now;

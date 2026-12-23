@@ -556,6 +556,17 @@ impl Config {
         }
     }
 
+    /// The bar along the top is on. It shows the widgets, the clock and the tray icons, so the
+    /// dock doesn't.
+    pub fn bar(&self) -> bool {
+        self.appearance.top_bar && self.glass().liquid
+    }
+
+    /// The tray icons show somewhere: in the dock or in the bar along the top.
+    pub fn shows_tray(&self) -> bool {
+        self.status.status_area || self.bar()
+    }
+
     pub fn glass(&self) -> Glass {
         let dark = match self.glass_mode() {
             "light" => false,

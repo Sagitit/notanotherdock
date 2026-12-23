@@ -62,6 +62,36 @@ pub struct Drawn {
     pub page: u32,
 }
 
+/// A widget as it stands in the bar along the top: a small picture and a few letters.
+#[derive(Clone, Default)]
+pub struct Brief {
+    pub symbol: Option<crate::symbols::Symbol>,
+    /// A picture instead (the album art).
+    pub pic: Option<std::sync::Arc<(Vec<u8>, u32, u32)>>,
+    /// A ring filled this far instead (0-1).
+    pub ring: Option<f32>,
+    pub text: String,
+    /// The longest its text gets while it counts: that much room is kept, so nothing beside it
+    /// moves.
+    pub room: &'static str,
+    /// It needs setting up first (no city chosen): a click goes to its settings.
+    pub setup: bool,
+}
+
+impl PartialEq for Brief {
+    fn eq(&self, o: &Brief) -> bool {
+        let pic = |b: &Brief| b.pic.as_ref().map(std::sync::Arc::as_ptr);
+        (self.symbol, self.ring, &self.text, self.room, self.setup, pic(self)) == (o.symbol, o.ring, &o.text, o.room, o.setup, pic(o))
+    }
+}
+
+/// Seen on the bar and in its menu for what's playing.
+pub const PREVIOUS: usize = usize::MAX - 10;
+pub const PLAY_PAUSE: usize = usize::MAX - 11;
+pub const NEXT: usize = usize::MAX - 12;
+/// Do what a click on the widget does.
+pub const OPEN: usize = usize::MAX - 13;
+
 /// One kind of widget: what it shows and what it does. Its place on the dock, glass, hover
 /// and dragging are the slot's (see `slot`).
 pub trait Widget {
@@ -86,6 +116,10 @@ pub trait Widget {
     fn leaving(&mut self) {}
     fn accepts_point(&self, _zone: usize, _v: f32, _h: f32, _s: f32) -> bool { true }
     fn click(&mut self, zone: usize);
+    /// How it looks in the bar along the top (see `topbar`).
+    fn brief(&self) -> Brief;
+    /// What its menu there says, and what the click it offers is called.
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>);
     /// A list to show instead of the click (several downloads, say): its entries, and what
     /// to do with the one picked. `open`: the list is already showing (it's being kept up to
     /// date), so it stays even if there's just one thing left in it.

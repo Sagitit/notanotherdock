@@ -411,6 +411,39 @@ impl Widget for ResourcesWidget {
         true
     }
 
+    fn brief(&self) -> super::Brief {
+        let u = self.usage.as_ref();
+        // One number is enough up here: the processor's, or the first one that's switched on.
+        let value = match u {
+            None => 0.0,
+            Some(u) if self.shown.cpu || !(self.shown.memory || self.shown.gpu) => u.cpu,
+            Some(u) if self.shown.memory => u.mem,
+            Some(u) => u.gpu.unwrap_or(0.0),
+        };
+        super::Brief { symbol: Some(crate::symbols::Symbol::Processor), text: if u.is_some() { format!("{value:.0}%") } else { "\u{2013}".into() }, room: "100%", ..Default::default() }
+    }
+
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
+        use crate::menu::Entry;
+        let mut e = Vec::new();
+        if let Some(u) = &self.usage {
+            let mut add = |title: &str, detail: String, percent: f32| e.push(Entry::Meter { title: title.into(), detail, fraction: percent / 100.0 });
+            if self.shown.cpu {
+                add("Processor", format!("{:.0}% in use", u.cpu), u.cpu);
+            }
+            if self.shown.memory {
+                add("Memory", format!("{:.1} of {:.0} GB", u.mem_used_gb, u.mem_total_gb), u.mem);
+            }
+            if self.shown.gpu && let Some(g) = u.gpu {
+                add("Graphics", format!("{g:.0}% in use"), g);
+            }
+            if self.shown.network {
+                e.push(Entry::Label(format!("\u{2193} {}   \u{2191} {}", speed(u.down_bps), speed(u.up_bps))));
+            }
+        }
+        (e, Some("Open Task Manager"))
+    }
+
     fn click(&mut self, _zone: usize) {
         crate::apps::launch(&crate::apps::system_program("taskmgr.exe"), "");
     }

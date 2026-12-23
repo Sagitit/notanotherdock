@@ -57,6 +57,7 @@ mod tray;
 mod traymenu;
 mod snapshot;
 mod startup;
+mod symbols;
 mod taskbar;
 mod textedit;
 mod topbar;
@@ -626,6 +627,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 TIMER_MEDIA => unsafe {
                     let _ = KillTimer(hwnd, TIMER_MEDIA);
                     for_each_dock(|d| d.widgets_changed());
+                    topbar::widgets_changed();
                 },
                 TIMER_CONFIG => {
                     if settings::preview_active() {
@@ -638,7 +640,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     snapshot::configure(&cfg);
                     media::keep_paused(cfg.widgets.now_playing_paused);
                     search::configure(hwnd, &cfg.search.shortcut);
-                    if cfg.status.status_area {
+                    if cfg.shows_tray() {
                         tray::start(hwnd, WM_APP_TRAY);
                     } else {
                         tray::stop();
@@ -922,6 +924,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 unsafe { SetTimer(hwnd, TIMER_MEDIA, 150, None) };
             } else {
                 for_each_dock(|d| d.widgets_changed());
+                    topbar::widgets_changed();
             }
             LRESULT(0)
         }
@@ -1414,7 +1417,7 @@ fn main() {
         }
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
         SetTimer(ctl, TIMER_OLED, 500, None);
-        if cfg.status.status_area {
+        if cfg.shows_tray() {
             // Show the tray icons in the dock: apps now tell the dock about them too.
             tray::start(ctl, WM_APP_TRAY);
         }

@@ -156,11 +156,8 @@ struct Feed {
     retired: Option<Direct3D11CaptureFramePool>,
     /// A newer frame than the dock's own copy was drawn from.
     fresh: bool,
-    /// What was behind the glass when it last redrew itself: the area (display pixels) and its
-    /// picture (see `Feed::differs`).
-    seen: std::cell::RefCell<(RECT, Vec<u8>)>,
-    /// Where the dock window was at the last frame: moved or resized, it needs a new copy.
-    dock_at: std::cell::Cell<RECT>,
+    /// What's behind each piece of glass, by window (see `Probe`).
+    probes: std::collections::HashMap<isize, Probe>,
     /// The display's top-left corner on screen (capture pixels start there).
     origin: POINT,
     /// The display's area on screen.
@@ -171,100 +168,202 @@ struct Feed {
     vivid: f32,
 }
 
-impl Feed {
-    /// Whether anything changed on screen in `frame` where a piece of glass takes its picture
-    /// from. (Always, before Windows 11 24H2: older Windows doesn't say what changed.)
-    fn stirred(&self, frame: &Frame) -> bool {
-        let mut dock = RECT::default();
-        let _ = unsafe { GetWindowRect(HWND(self.hwnd as *mut _), &mut dock) };
-        if self.dock_at.replace(dock) != dock {
-            self.seen.take();
-            return true;
-        }
-        let Ok(changed) = frame.DirtyRegions() else { return true };
-        // The blur draws in what's just outside.
-        let soft = (self.blur * self.s * 3.0).ceil() as i32 + 1;
-        let mut glass = Vec::new();
-        let mut add = |hwnd: HWND, reach: i32| unsafe {
-            let mut wr = RECT::default();
-            if GetWindowRect(hwnd, &mut wr).is_ok() {
-                let size = (wr.right - wr.left + 2 * reach, wr.bottom - wr.top + 2 * reach);
-                let at = source(wr, reach, size, self.monitor);
-                let (x, y) = (at.x - self.origin.x, at.y - self.origin.y);
-                glass.push(RECT { left: x - soft, top: y - soft, right: x + size.0 + soft, bottom: y + size.1 + soft });
-            }
-        };
-        add(HWND(self.hwnd as *mut _), 0);
-        AREAS.with(|a| a.borrow().values().for_each(|a| add(a.hwnd, a.reach)));
-        let near: Vec<RECT> = changed.into_iter().map(|c| RECT { left: c.X, top: c.Y, right: c.X + c.Width, bottom: c.Y + c.Height })
-            .filter(|c| glass.iter().any(|g| overlap(g, c))).collect();
-        let Some(all) = near.iter().copied().reduce(|a, b| union(&a, &b)) else { return false };
-        // All of it on one piece's own window: perhaps only that glass itself. Look.
-        if glass.iter().any(|g| within(&all, g)) && let Ok(differs) = self.differs(frame, all) {
-            return differs;
-        }
-        // The glass is about to show something newer than what was compared last.
-        self.seen.take();
-        true
+/// How often the glass looks for something new behind it, at most. The compositor redraws every
+/// bent layer for each new picture, so following a 240 Hz screen would cost four times as much.
+const PACE: std::time::Duration = std::time::Duration::from_millis(15);
+const TIMER_PROBE: usize = 0x4C51;
+/// Compared at an eighth of the size (three halvings), averaged by the graphics card.
+const SHRINK: u32 = 3;
+
+/// Tells whether the picture behind one piece of glass really changed. Windows also hands over a
+/// frame when only the glass itself was redrawn, though it's left out of the picture: drawing the
+/// glass for that would bring on the next one, without end. The graphics card shrinks what's
+/// behind, and the small copy is read once it's ready, so nothing ever waits for the card.
+#[derive(Default)]
+struct Probe {
+    /// The part of the display behind this piece (display pixels, clipped to it).
+    area: RECT,
+    /// The full-size copy (it halves itself) and the small one that can be read.
+    copies: Option<(ID3D11Texture2D, ID3D11ShaderResourceView, ID3D11Texture2D)>,
+    seen: Vec<u8>,
+    /// The small copy is on its way, since then.
+    asked: Option<std::time::Instant>,
+    last: Option<std::time::Instant>,
+    /// Something may have changed since the last look.
+    due: bool,
+}
+
+impl Probe {
+    fn small(&self) -> (usize, usize) {
+        let side = |v: i32| ((v as u32 >> SHRINK).max(1)) as usize;
+        (side(self.area.right - self.area.left), side(self.area.bottom - self.area.top))
     }
 
-    /// Whether the screen in `area` (display pixels) looks different from the last time this was
-    /// asked. The area grows to take in the one before, so the two can be compared.
-    fn differs(&self, frame: &Frame, area: RECT) -> Result<bool> {
-        let mut seen = self.seen.borrow_mut();
-        let area = if overlap(&seen.0, &area) { union(&seen.0, &area) } else { area };
-        let size = frame.ContentSize()?;
-        let area = RECT { left: area.left.max(0), top: area.top.max(0), right: area.right.min(size.Width), bottom: area.bottom.min(size.Height) };
-        let (w, h) = (area.right - area.left, area.bottom - area.top);
-        if w <= 0 || h <= 0 {
-            return Ok(false);
-        }
+    /// Starts a look at `screen`.
+    fn ask(&mut self, device: &ID3D11Device, screen: &ID3D11Texture2D) -> Result<()> {
+        let (w, h) = ((self.area.right - self.area.left) as u32, (self.area.bottom - self.area.top) as u32);
         unsafe {
-            let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
-            let screen: ID3D11Texture2D = access.GetInterface()?;
-            let device = screen.GetDevice()?;
-            let ctx = device.GetImmediateContext()?;
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: w as u32,
-                Height: h as u32,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                Usage: D3D11_USAGE_STAGING,
-                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                ..Default::default()
-            };
-            let mut copy = None;
-            device.CreateTexture2D(&desc, None, Some(&mut copy))?;
-            let copy = copy.ok_or_else(|| Error::from(E_FAIL))?;
-            let part = D3D11_BOX { left: area.left as u32, top: area.top as u32, front: 0, right: area.right as u32, bottom: area.bottom as u32, back: 1 };
-            ctx.CopySubresourceRegion(&copy, 0, 0, 0, 0, &screen, 0, Some(&part));
-            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-            ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-            let row = w as usize * 4;
-            let mut now = Vec::with_capacity(row * h as usize);
-            for y in 0..h as usize {
-                now.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), row));
+            if self.copies.is_none() {
+                let texture = |desc: D3D11_TEXTURE2D_DESC| -> Result<ID3D11Texture2D> {
+                    let mut t = None;
+                    device.CreateTexture2D(&desc, None, Some(&mut t))?;
+                    t.ok_or_else(|| Error::from(E_FAIL))
+                };
+                let base = D3D11_TEXTURE2D_DESC {
+                    Width: w,
+                    Height: h,
+                    // All of them, however small the piece is.
+                    MipLevels: 0,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+                };
+                let full = texture(base)?;
+                let (sw, sh) = self.small();
+                let small = texture(D3D11_TEXTURE2D_DESC { Width: sw as u32, Height: sh as u32, MipLevels: 1, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..base })?;
+                let mut view = None;
+                device.CreateShaderResourceView(&full, None, Some(&mut view))?;
+                self.copies = Some((full, view.ok_or_else(|| Error::from(E_FAIL))?, small));
             }
-            ctx.Unmap(&copy, 0);
-            let differs = seen.0 != area || seen.1 != now;
-            *seen = (area, now);
-            Ok(differs)
+            let Some((full, view, small)) = &self.copies else { return Ok(()) };
+            let ctx = device.GetImmediateContext()?;
+            let a = &self.area;
+            let part = D3D11_BOX { left: a.left as u32, top: a.top as u32, front: 0, right: a.right as u32, bottom: a.bottom as u32, back: 1 };
+            ctx.CopySubresourceRegion(full, 0, 0, 0, 0, screen, 0, Some(&part));
+            ctx.GenerateMips(view);
+            ctx.CopySubresourceRegion(small, 0, 0, 0, 0, full, SHRINK.min(w.max(h).ilog2()), None);
+            ctx.Flush();
         }
+        self.asked = Some(std::time::Instant::now());
+        self.last = self.asked;
+        self.due = false;
+        Ok(())
+    }
+
+    /// What the look found: whether the picture differs from the one before, or `None` while
+    /// the graphics card is still at it.
+    fn answer(&mut self, device: &ID3D11Device) -> Option<bool> {
+        let asked = self.asked?;
+        let (w, h) = self.small();
+        let read = (|| -> Result<Vec<u8>> {
+            let Some((_, _, small)) = &self.copies else { return Err(Error::from(E_FAIL)) };
+            unsafe {
+                let ctx = device.GetImmediateContext()?;
+                let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+                ctx.Map(small, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut map))?;
+                let mut now = Vec::with_capacity(w * h * 4);
+                for y in 0..h {
+                    now.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w * 4));
+                }
+                ctx.Unmap(small, 0);
+                Ok(now)
+            }
+        })();
+        match read {
+            Ok(now) => {
+                self.asked = None;
+                let differs = self.seen != now;
+                self.seen = now;
+                Some(differs)
+            }
+            Err(e) if e.code() == windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING && asked.elapsed().as_millis() < 500 => None,
+            Err(_) => {
+                self.asked = None;
+                self.copies = None;
+                Some(true)
+            }
+        }
+    }
+}
+
+impl Feed {
+    /// The pieces of glass on this display, and the part of it each one shows (display pixels).
+    fn pieces(&self) -> Vec<(isize, RECT)> {
+        // The blur draws in what's just outside.
+        let soft = (self.blur * self.s * 3.0).ceil() as i32 + 1;
+        let m = self.monitor;
+        let display = RECT { left: 0, top: 0, right: m.right - m.left, bottom: m.bottom - m.top };
+        let part = |hwnd: isize, reach: i32| {
+            let mut wr = RECT::default();
+            unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut wr) }.ok()?;
+            let size = (wr.right - wr.left + 2 * reach, wr.bottom - wr.top + 2 * reach);
+            let at = source(wr, reach, size, m);
+            let (x, y) = (at.x - self.origin.x, at.y - self.origin.y);
+            let r = RECT { left: x - soft, top: y - soft, right: x + size.0 + soft, bottom: y + size.1 + soft };
+            overlap(&r, &display).then(|| (hwnd, RECT { left: r.left.max(0), top: r.top.max(0), right: r.right.min(display.right), bottom: r.bottom.min(display.bottom) }))
+        };
+        let mut all: Vec<_> = part(self.hwnd, 0).into_iter().collect();
+        AREAS.with(|a| {
+            let a = a.borrow();
+            all.extend(a.values().filter(|a| unsafe { IsWindowVisible(a.hwnd) }.as_bool()).filter_map(|a| part(a.hwnd.0 as isize, a.reach)));
+        });
+        all
+    }
+
+    /// Marks the pieces `frame` may have changed something behind. (All of them before Windows 11
+    /// 24H2: older Windows doesn't say what changed.)
+    fn touched(&mut self, frame: &Frame) {
+        let changed = frame.DirtyRegions().map(|d| d.into_iter().map(|c| RECT { left: c.X, top: c.Y, right: c.X + c.Width, bottom: c.Y + c.Height }).collect::<Vec<_>>());
+        for p in self.probes.values_mut() {
+            p.due |= changed.as_ref().map_or(true, |c| c.iter().any(|c| overlap(c, &p.area)));
+        }
+    }
+
+    /// Looks behind the glass: which pieces (by window) show something out of date now.
+    fn probe(&mut self) -> Vec<isize> {
+        let pieces = self.pieces();
+        self.probes.retain(|h, _| pieces.iter().any(|(p, _)| p == h));
+        let Some(device) = D3D_DEVICE.with(|d| d.borrow().clone()) else { return Vec::new() };
+        let screen = self.last.as_ref().and_then(|f| {
+            let access: IDirect3DDxgiInterfaceAccess = f.Surface().ok()?.cast().ok()?;
+            unsafe { access.GetInterface::<ID3D11Texture2D>() }.ok()
+        });
+        let mut changed = Vec::new();
+        let mut waiting = false;
+        for (hwnd, area) in pieces {
+            let p = self.probes.entry(hwnd).or_default();
+            if p.area != area {
+                // Moved, resized or new: drawn at once, and compared from there on.
+                if (p.area.right - p.area.left, p.area.bottom - p.area.top) != (area.right - area.left, area.bottom - area.top) {
+                    p.copies = None;
+                }
+                *p = Probe { area, copies: p.copies.take(), last: p.last, due: true, ..Default::default() };
+                changed.push(hwnd);
+            }
+            let first = p.seen.is_empty();
+            if p.answer(&device) == Some(true) && !first {
+                changed.push(hwnd);
+            }
+            if p.due && p.asked.is_none() && p.last.is_none_or(|l| l.elapsed() >= PACE)
+                && let Some(screen) = &screen && p.ask(&device, screen).is_err()
+            {
+                p.copies = None;
+                p.due = false;
+                changed.push(hwnd);
+            }
+            waiting |= p.asked.is_some() || p.due;
+        }
+        if waiting && self.last.is_some() {
+            // Back for the answer.
+            unsafe { SetTimer(HWND(self.hwnd as *mut _), TIMER_PROBE, 10, Some(probe_again)) };
+        }
+        changed
+    }
+}
+
+unsafe extern "system" fn probe_again(hwnd: HWND, _: u32, id: usize, _: u32) {
+    unsafe {
+        let _ = KillTimer(hwnd, id);
+        let _ = PostMessageW(hwnd, WM_APP_LIQUID, WPARAM(0), LPARAM(0));
     }
 }
 
 fn overlap(a: &RECT, b: &RECT) -> bool {
     a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
-}
-
-fn within(inner: &RECT, outer: &RECT) -> bool {
-    inner.left >= outer.left && inner.right <= outer.right && inner.top >= outer.top && inner.bottom <= outer.bottom
-}
-
-fn union(a: &RECT, b: &RECT) -> RECT {
-    RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
 }
 
 thread_local! {
@@ -277,25 +376,23 @@ pub fn on_message(hwnd: HWND) {
     let Some(feed) = FEEDS.with(|f| f.borrow().iter().find(|f| f.borrow().hwnd == hwnd.0 as isize).cloned()) else { return };
     let Ok(mut f) = feed.try_borrow_mut() else { return };
     f.waiting.store(false, Ordering::Release);
-    let (mut got, mut stirred) = (false, false);
     while let Ok(frame) = f.pool.TryGetNextFrame() {
-        // Windows also hands over a frame when only the glass itself was redrawn, though it's left
-        // out of the picture: drawing the glass for it would bring on the next one, without end.
-        if f.last.is_none() || f.retired.is_some() || f.stirred(&frame) {
-            f.fresh = true;
-            stirred = true;
+        // The first one after a start or a pause: all of the glass needs it.
+        if f.last.is_none() || f.retired.is_some() {
+            f.probes.clear();
         }
+        f.touched(&frame);
         f.last = Some(frame);
-        got = true;
-    }
-    if got {
         // The kept frame now comes from the current pool: the one from before the pause can go.
         if let Some(old) = f.retired.take() {
             let _ = old.Close();
         }
     }
-    if stirred || !got || AREAS.with(|a| a.borrow().values().any(|a| a.wanted.get())) {
-        let _ = draw_areas(&f);
+    let changed = f.probe();
+    let dock = f.hwnd;
+    f.fresh |= f.last.is_some() && changed.contains(&dock);
+    if !changed.is_empty() || AREAS.with(|a| a.borrow().values().any(|a| a.wanted.get())) {
+        let _ = draw_areas(&f, &changed);
     }
 }
 
@@ -359,7 +456,8 @@ impl Liquid {
             // HARBOR_LIQUID_TEST=1 (for checking the look in screenshots) does the same as
             // "show in recordings".
             let shown = visible || std::env::var("HARBOR_LIQUID_TEST").is_ok_and(|v| v == "1");
-            set_visible(shown);            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            set_visible(shown);
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
             // Otherwise the dock is left out of the capture: it would see its own glass.
             SetWindowDisplayAffinity(hwnd, if shown { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE })?;
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -391,8 +489,7 @@ impl Liquid {
                 last: None,
                 retired: None,
                 fresh: false,
-                seen: Default::default(),
-                dock_at: Default::default(),
+                probes: Default::default(),
                 origin: POINT { x: mi.rcMonitor.left, y: mi.rcMonitor.top },
                 monitor: mi.rcMonitor,
                 s,
@@ -523,8 +620,9 @@ impl Liquid {
     }
 }
 
-/// Draws the copies behind the open pop-ups on this feed's display.
-fn draw_areas(f: &Feed) -> Result<()> {
+/// Draws the copies behind the open pop-ups on this feed's display: those in `changed`, and the
+/// ones that asked.
+fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
     let Some(frame) = f.last.as_ref() else { return Ok(()) };
     let areas: Vec<std::rc::Rc<Area>> = AREAS.with(|a| a.borrow().values().cloned().collect());
     for a in areas {
@@ -538,7 +636,7 @@ fn draw_areas(f: &Feed) -> Result<()> {
             if cx < m.left || cx >= m.right || cy < m.top || cy >= m.bottom {
                 continue;
             }
-            if !a.wanted.replace(false) && !IsWindowVisible(a.hwnd).as_bool() {
+            if !a.wanted.replace(false) && !changed.contains(&(a.hwnd.0 as isize)) {
                 continue;
             }
             let r = a.reach;
@@ -661,6 +759,8 @@ fn start_session(pool: &Direct3D11CaptureFramePool, item: &GraphicsCaptureItem) 
     let _ = session.SetIsCursorCaptureEnabled(false);
     // No yellow frame around the screen (Windows 11).
     let _ = session.SetIsBorderRequired(false);
+    // Newer Windows then hands over no more frames than the glass will look at.
+    let _ = session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: PACE.as_micros() as i64 * 10 });
     session.StartCapture()?;
     Ok(session)
 }
@@ -683,12 +783,10 @@ fn set_u32(e: &ID2D1Effect, index: u32, v: u32) -> Result<()> {
 }
 
 #[test]
-fn areas_touch_and_hold_each_other() {
+fn areas_touch_each_other() {
     let glass = RECT { left: 100, top: 900, right: 700, bottom: 1000 };
     let at = |left, top, w, h| RECT { left, top, right: left + w, bottom: top + h };
-    assert!(overlap(&glass, &at(690, 950, 50, 10)) && !within(&at(690, 950, 50, 10), &glass));
-    assert!(within(&at(100, 900, 600, 100), &glass));
+    assert!(overlap(&glass, &at(690, 950, 50, 10)));
     assert!(!overlap(&glass, &at(700, 900, 50, 50)) && !overlap(&glass, &at(0, 0, 1920, 900)));
     assert!(!overlap(&RECT::default(), &glass));
-    assert_eq!(union(&glass, &at(50, 950, 10, 100)), at(50, 900, 650, 150));
 }

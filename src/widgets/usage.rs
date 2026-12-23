@@ -236,6 +236,16 @@ impl Widget for UsageWidget {
         true
     }
 
+    fn brief(&self) -> super::Brief {
+        let windows = quota_windows(&self.reading, unix_now());
+        let used = windows[compact_page(self.page, &windows)].map(|w| w.used);
+        super::Brief { ring: Some(used.unwrap_or(0.0) as f32 / 100.0), text: used.map_or("\u{2013}".into(), |u| format!("{u:.0}%")), room: "100%", ..Default::default() }
+    }
+
+    fn details(&self) -> (Vec<Entry>, Option<&'static str>) {
+        (self.list(true).unwrap_or_default(), None)
+    }
+
     fn click(&mut self, _zone: usize) {}
 
     fn list(&self, _open: bool) -> Option<Vec<Entry>> {

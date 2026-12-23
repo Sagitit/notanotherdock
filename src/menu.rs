@@ -119,6 +119,8 @@ pub enum Entry {
     /// A read-only usage window with a determinate progress bar.
     Meter { title: String, detail: String, fraction: f32 },
     /// A launch tile in a dock folder. Dragging it out reports a separate action.
+    /// A round button with only a symbol, up to three in a row (play and skip). The menu stays.
+    Button { id: usize, symbol: crate::symbols::Symbol, enabled: bool },
     Tile { id: usize, drag_id: usize, name: String, path: String, appearance: IconAppearance, drop_area: RECT },
 }
 
@@ -129,6 +131,7 @@ pub type Pic = std::sync::Arc<(Vec<u8>, u32, u32)>;
 const RICH_H: f32 = 52.0;
 const TILE_H: f32 = 72.0;
 const TILE_COLS: usize = 3;
+const BUTTON_H: f32 = 44.0;
 
 #[derive(Default)]
 struct FolderIcons {
@@ -137,7 +140,7 @@ struct FolderIcons {
 }
 
 /// Draws `px` fitted in the square at (l, t), `side` across, with rounded corners (pixels).
-fn picture(ctx: &ID2D1DeviceContext, px: &Pic, l: f32, t: f32, side: f32, radius: f32) -> Result<()> {
+pub fn picture(ctx: &ID2D1DeviceContext, px: &Pic, l: f32, t: f32, side: f32, radius: f32) -> Result<()> {
     use std::mem::ManuallyDrop;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     let (pixels, iw, ih) = &**px;
@@ -865,13 +868,14 @@ impl Menu {
         let mut tallest_group: f32 = 0.0;
         let mut tile_index = 0;
         for (i, e) in self.entries.iter().enumerate() {
-            if matches!(e, Entry::Tile { .. }) {
+            if let Entry::Tile { .. } | Entry::Button { .. } = e {
                 let col = tile_index % TILE_COLS;
+                let h = if matches!(e, Entry::Button { .. }) { BUTTON_H } else { TILE_H };
                 if col == 0 {
-                    y += TILE_H;
-                    settled += TILE_H;
+                    y += h;
+                    settled += h;
                 }
-                rows.push(Row { at: (i, None), top: y - TILE_H, h: TILE_H, column: Some(col) });
+                rows.push(Row { at: (i, None), top: y - h, h, column: Some(col) });
                 tile_index += 1;
                 widest = widest.max(235.0);
                 continue;
@@ -920,7 +924,7 @@ impl Menu {
                 Entry::Meter { title, detail, .. } => widest = widest.max(self.text_width(title, DWRITE_FONT_WEIGHT_SEMI_BOLD).max(self.text_width(detail, DWRITE_FONT_WEIGHT_NORMAL)).max(174.0)),
                 // Room for a city or a few stock symbols.
                 Entry::Field { text, hint, .. } => widest = widest.max(self.text_width(text, DWRITE_FONT_WEIGHT_NORMAL).max(self.text_width(hint, DWRITE_FONT_WEIGHT_NORMAL)).max(150.0)),
-                Entry::Tile { .. } => unreachable!("tiles were laid out above"),
+                Entry::Button { .. } | Entry::Tile { .. } => unreachable!("tiles were laid out above"),
             }
         }
         self.rows = rows;
@@ -1139,6 +1143,7 @@ impl Menu {
             Entry::Group { .. } => true,
             Entry::Field { .. } => true,
             Entry::Rich { .. } | Entry::Tile { .. } => true,
+            Entry::Button { enabled, .. } => *enabled,
             _ => false,
         })
     }
@@ -1407,6 +1412,11 @@ impl Menu {
                                 ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right, ..bg }, radiusX: radius, radiusY: radius }, &tinted(accent, 1.0)?);
                             }
                         }
+                        Entry::Button { symbol, enabled, .. } => {
+                            let (left, right) = row.bounds(w);
+                            let r = D2D_RECT_F { left: left * s, top: row.top * s, right: right * s, bottom: (row.top + row.h) * s };
+                            crate::symbols::draw(&ctx, *symbol, r, 24.0 * s, &brush(if *enabled { 0.92 } else { 0.3 })?.cast()?)?;
+                        }
                         Entry::Tile { id, name, path, drag_id, appearance, .. } => {
                             let (left, right) = row.bounds(w);
                             let (mid, top) = ((left + right) / 2.0, row.top);
@@ -1577,6 +1587,7 @@ impl Menu {
                 None
             }
             Entry::Item { id, enabled: true, mark, .. } => Some((*id, *mark != Mark::None)),
+            Entry::Button { id, enabled: true, .. } => Some((*id, true)),
             Entry::Rich { id, .. } | Entry::Tile { id, .. } => Some((*id, false)),
             Entry::Group { .. } => {
                 // Each carries on from where it is, if clicked again while still moving.

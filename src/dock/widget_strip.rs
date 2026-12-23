@@ -21,7 +21,8 @@ impl Dock {
             Some(Held::Press { i, .. } | Held::Slider(i)) => self.strip.slots.get(*i).map(|w| w.widget.id()),
             _ => None,
         };
-        let order = crate::widgets::order(&self.cfg);
+        // With the bar along the top, that's where they are.
+        let order = if self.cfg.bar() { Vec::new() } else { crate::widgets::order(&self.cfg) };
         let mut old = std::mem::take(&mut self.strip.slots);
         let mut changed = false;
         for (strip, id) in order {

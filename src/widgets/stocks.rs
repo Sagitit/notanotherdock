@@ -415,6 +415,24 @@ impl Widget for StocksWidget {
         true
     }
 
+    fn brief(&self) -> super::Brief {
+        // The first of your symbols; the rest are a click away.
+        let text = self.quotes.first().map_or(String::new(), |q| format!("{} {}", q.symbol, change(q.change_pct)));
+        super::Brief { symbol: Some(crate::symbols::Symbol::Stocks), text, setup: self.want == 0, ..Default::default() }
+    }
+
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
+        use crate::menu::Entry;
+        let mut e = vec![Entry::Header("Stocks".into())];
+        e.extend(self.quotes.iter().map(|q| Entry::Label(format!("{}   {}   {}", q.symbol, price(q.price), change(q.change_pct)))));
+        if self.quotes.is_empty() {
+            e.push(Entry::Label("Waiting for prices\u{2026}".into()));
+        } else if self.stale {
+            e.push(Entry::Label("Couldn't update just now".into()));
+        }
+        (e, None)
+    }
+
     fn click(&mut self, zone: usize) {
         match self.shown.get(zone).and_then(|&k| self.quotes.get(k)) {
             Some(q) => crate::apps::launch(&format!("https://finance.yahoo.com/quote/{}", q.symbol.replace('^', "%5E")), ""),
