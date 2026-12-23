@@ -79,6 +79,9 @@ pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
     if let Some(a) = AREAS.with(|a| a.borrow().get(&(hwnd.0 as isize)).cloned()) {
         return Some(a);
     }
+    if FEEDS.with(|f| f.borrow().is_empty()) {
+        return None;
+    }
     let device = DEVICE.with(|d| d.borrow().clone())?;
     let surface = device
         .CreateDrawingSurface(windows::Foundation::Size { Width: 1.0, Height: 1.0 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)
@@ -550,7 +553,7 @@ impl Liquid {
         unsafe {
             // One graphics device for every dock's capture and every pop-up's copy: a pop-up on
             // another display draws from that display's frames, which must be on its device.
-            let shared = DEVICE.with(|d| d.borrow().clone()).zip(WINRT_DEVICE.with(|d| d.borrow().clone()));
+            let shared = DEVICE.with(|d| d.borrow().clone()).zip(WINRT_DEVICE.with(|d| d.borrow().clone())).filter(|_| lost().is_none());
             let (device, winrt_device) = match shared {
                 Some(shared) => shared,
                 None => {
@@ -884,9 +887,9 @@ impl Drop for Liquid {
         FEEDS.with(|f| f.borrow_mut().retain(|f| f.try_borrow().map(|f| f.hwnd != me).unwrap_or(true)));
         if FEEDS.with(|f| f.borrow().is_empty()) {
             // Liquid glass is off: the pop-ups go back to Windows' blur, and to screenshots.
-            DEVICE.with(|d| *d.borrow_mut() = None);
-            WINRT_DEVICE.with(|d| *d.borrow_mut() = None);
-            D3D_DEVICE.with(|d| *d.borrow_mut() = None);
+            // The graphics device is kept for next time: a graphics driver may hold on to hundreds
+            // of handles and tens of megabytes for every one made, also after it's let go, and
+            // displays waking up or a setting changed starts liquid glass afresh.
             for (k, _) in AREAS.with(|a| std::mem::take(&mut *a.borrow_mut())) {
                 unsafe {
                     let _ = SetWindowDisplayAffinity(HWND(k as *mut _), WDA_NONE);
