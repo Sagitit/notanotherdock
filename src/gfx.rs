@@ -3293,8 +3293,8 @@ impl Rounded {
             let _ = panel.Children()?.Remove(&old);
         }
         if liquid {
-            // The same light as the dock's glass (sized by this panel's own scale: `thick`).
-            self.border = liquid_rim_with(gfx, panel, r, thick, cfg.appearance.liquid_rim / 100.0, &follow)?;
+            // (Sized by this panel's own scale: `thick`.)
+            self.border = soft_edge(gfx, &panel.Children()?, r, thick, cfg.appearance.liquid_rim / 100.0, &follow)?;
         } else {
             let border = c.CreateSpriteVisual()?;
             let line = gfx.rounded_brush(r, Some((thick, edge)))?;
@@ -3484,36 +3484,43 @@ impl Shards {
         // The edge: bright along the top and the bottom, faint down the sides, with a soft light
         // just inside it.
         let rim = f32::from_bits(self.look.2) / 100.0;
-        for (thick, peak) in [(3.0 * s, 46.0), (s.max(1.0), 215.0)] {
-            let light = c.CreateLinearGradientBrush()?;
-            light.SetStartPoint(v2(0.0, 0.0))?;
-            light.SetEndPoint(v2(0.0, 1.0))?;
-            for (at, a) in [(0.0, 1.0), (0.16, 0.42), (0.5, 0.2), (0.84, 0.42), (1.0, 0.95)] {
-                let a = (a * peak * rim.sqrt()).round() as u8;
-                light.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: a, R: 255, G: 255, B: 255 })?)?;
-            }
-            let ring = c.CreateMaskBrush()?;
-            ring.SetSource(&gfx.rounded_brush(r, Some((thick, Color { A: 255, R: 255, G: 255, B: 255 })))?)?;
-            ring.SetMask(&light)?;
-            let layer = c.CreateSpriteVisual()?;
-            layer.SetBrush(&ring)?;
-            layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-            kids.InsertAtTop(&layer)?;
-        }
+        soft_edge(gfx, &kids, r, s, rim, &|_| {})?;
         // (Not yet as asked: `show` sets the rest.)
         Ok(MadeShard { holder, tint, shown: Shard { alpha: -1.0, ..*piece } })
     }
+}
+
+/// The edge of a loose piece of liquid glass, a menu or a panel: bright along the top and the
+/// bottom, faint down the sides, never gone, with a soft light just inside it.
+fn soft_edge(gfx: &Gfx, on: &VisualCollection, r: f32, s: f32, rim: f32, each: &dyn Fn(&CompositionNineGridBrush)) -> Result<Vec<SpriteVisual>> {
+    let c = &gfx.compositor;
+    let mut layers = Vec::new();
+    for (thick, peak) in [(3.0 * s, 46.0), (s.max(1.0), 215.0)] {
+        let light = c.CreateLinearGradientBrush()?;
+        light.SetStartPoint(v2(0.0, 0.0))?;
+        light.SetEndPoint(v2(0.0, 1.0))?;
+        for (at, a) in [(0.0, 1.0), (0.16, 0.42), (0.5, 0.2), (0.84, 0.42), (1.0, 0.95)] {
+            let a = (a * peak * rim.sqrt()).round() as u8;
+            light.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: a, R: 255, G: 255, B: 255 })?)?;
+        }
+        let ring = gfx.rounded_brush(r, Some((thick, Color { A: 255, R: 255, G: 255, B: 255 })))?;
+        each(&ring);
+        let brush = c.CreateMaskBrush()?;
+        brush.SetSource(&ring)?;
+        brush.SetMask(&light)?;
+        let layer = c.CreateSpriteVisual()?;
+        layer.SetBrush(&brush)?;
+        layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        on.InsertAtTop(&layer)?;
+        layers.push(layer);
+    }
+    Ok(layers)
 }
 
 /// Liquid glass's light, like light bending through a thick slab of glass: the edge catches it
 /// brightly at the top-left and bottom-right corners and dimly elsewhere, with a soft lit band
 /// just inside the rim. `rim` is how bright (0 to 1); `s` the display scale. Returns its layers.
 pub fn liquid_rim(gfx: &Gfx, panel: &ContainerVisual, r: f32, s: f32, rim: f32) -> Result<Vec<SpriteVisual>> {
-    liquid_rim_with(gfx, panel, r, s, rim, &|_| {})
-}
-
-/// [`liquid_rim`], handing each rounded piece to `each` (to make its corners follow something).
-fn liquid_rim_with(gfx: &Gfx, panel: &ContainerVisual, r: f32, s: f32, rim: f32, each: &dyn Fn(&CompositionNineGridBrush)) -> Result<Vec<SpriteVisual>> {
     let c = &gfx.compositor;
     // How much light each part of the edge gets: corner to corner, across the glass.
     let light = |peak: f32| -> Result<CompositionLinearGradientBrush> {
@@ -3534,7 +3541,6 @@ fn liquid_rim_with(gfx: &Gfx, panel: &ContainerVisual, r: f32, s: f32, rim: f32,
         let layer = c.CreateSpriteVisual()?;
         let brush = c.CreateMaskBrush()?;
         let ring = gfx.rounded_brush(r, Some((thick, white)))?;
-        each(&ring);
         brush.SetSource(&ring)?;
         brush.SetMask(&light(peak)?)?;
         layer.SetBrush(&brush)?;

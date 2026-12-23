@@ -1385,7 +1385,7 @@ impl Quick {
             let (icon, track) = (|b: D2D_RECT_F| soft::level_icon(b), |b: D2D_RECT_F| soft::track(b));
             let bar = |sl: Slider| soft::bar(soft::card(self.sliders.iter().position(|&x| x == sl).unwrap_or(0), self.sliders_y()), self.devices_for(sl));
             return self.scaled(match hit {
-                Hit::Tile(i) => soft::tile(self.visible_tiles().take_while(|&(index, _)| index < i).count()),
+                Hit::Tile(i) => soft::tile(self.visible_tiles().take_while(|&(index, _)| index < i).count(), self.visible_tiles().count()),
                 Hit::Spare(i) => soft::spare(i, self.spares_y() + ADD_H),
                 Hit::Icon(sl) => icon(bar(sl).0),
                 Hit::Track(sl) => track(bar(sl).0),
@@ -2113,6 +2113,7 @@ fn power_mode_menu() {
     });
     let mut entries = vec![Entry::Label(format!("Power mode · {}", current.supply.label()))];
     entries.extend(Mode::ALL.iter().enumerate().map(|(i, &mode)| Entry::tick(i + 1, mode.label(), mode == current.mode)));
+    if crate::settings::soft_look() { entries = crate::menu::titled(entries, |_| true); }
     let picked = crate::menu::drop_down(&engine, hwnd, entries, button, 220.0);
     if let Some(mode) = picked.and_then(|id| id.checked_sub(1)).and_then(|i| Mode::ALL.get(i).copied())
         && mode != current.mode {
@@ -2225,6 +2226,7 @@ fn device_menu(mic: bool) {
     }
     entries.push(Entry::Separator);
     entries.push(Entry::item(SETTINGS, "Sound settings", Some('\u{E713}')));
+    if crate::settings::soft_look() { entries = crate::menu::titled(entries, |id| id == SETTINGS); }
     crate::menu::grow_from(button);
     LAST_DEVICE_MENU.with(|l| l.set(Some(mic)));
     let picked = crate::menu::run(&engine, hwnd, entries, (button.left + button.right) / 2, button.top + (4.0 * s) as i32);

@@ -27,8 +27,9 @@ pub enum Card {
     Rings(Vec<Ring>),
     /// How the PC is connected: lit while it is.
     Link { symbol: Symbol, title: String, detail: String, on: bool },
-    /// A number over time (each point 0-1).
-    Graph { symbol: Symbol, title: String, value: String, detail: String, points: Vec<f32>, color: Rgb },
+    /// A number over time (each point 0-1). `room` is the longest `value` to keep room for; `top` is
+    /// what the top of the chart stands for, and `shown` the same as it's drawn, on its way there.
+    Graph { symbol: Symbol, title: String, value: String, room: &'static str, detail: String, points: Vec<f32>, top: f32, shown: f32, color: Rgb },
     /// How much of an allowance is used.
     Dial { title: String, detail: String, value: String, full: f32 },
     Song { pic: Option<crate::menu::Pic>, title: String, artist: String, at: Option<(f32, String, String)> },
@@ -112,7 +113,7 @@ impl Card {
             Card::Quote { symbol, name, price, change, up, points, before } => pen.quote(r, [symbol, name, price, change], *up, points, *before, grown),
             Card::Rings(rings) => pen.rings(rings, r, grown),
             Card::Link { symbol, title, detail, on } => pen.link(r, *symbol, title, detail, *on, grown),
-            Card::Graph { symbol, title, value, detail, points, color } => pen.graph(r, *symbol, [title, value, detail], points, *color, grown),
+            Card::Graph { symbol, title, value, room, detail, points, shown, color, .. } => pen.graph(r, *symbol, [title, value, detail], room, points, *shown, *color, grown),
             Card::Dial { title, detail, value, full } => pen.dial(r, [title, detail, value], *full, grown),
             Card::Song { pic, title, artist, at } => pen.song(r, pic.as_ref(), title, artist, at.as_ref()),
         }
@@ -155,6 +156,17 @@ fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb {
 fn warmth(t: f32) -> Rgb {
     let (cool, mild, warm) = ((0.42, 0.80, 0.98), (0.98, 0.85, 0.35), (0.99, 0.58, 0.20));
     if t < 0.5 { blend(cool, mild, t * 2.0) } else { blend(mild, warm, t * 2.0 - 1.0) }
+}
+
+/// What the top of a chart of a share (0-1) that's mostly small stands for, so the line uses its
+/// height: a little above the highest shown, and never less than 30%.
+pub fn top_of(points: &[f32]) -> f32 {
+    points.iter().rev().take(60).fold(0.0f32, |a, p| a.max(*p)).mul_add(1.25, 0.0).clamp(0.3, 1.0)
+}
+
+#[test]
+fn a_quiet_chart_is_drawn_larger() {
+    assert_eq!([top_of(&[]), top_of(&[0.02, 0.1]), top_of(&[0.4, 0.1]), top_of(&[0.95])], [0.3, 0.3, 0.5, 1.0]);
 }
 
 /// Where a chart's `points` are drawn in `r`, with `also` (the line it's compared to) in reach.
@@ -225,6 +237,18 @@ impl Pen<'_> {
         Ok(())
     }
 
+    /// How wide `t` is (as [`Self::text`] writes it).
+    fn width(&self, t: &str, size: f32, weight: i32) -> Result<f32> {
+        unsafe {
+            let family = if size > 19.0 { w!("Segoe UI Variable Display") } else { w!("Segoe UI Variable Text") };
+            let f = self.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!("en-us"))?;
+            let layout = self.dwrite.CreateTextLayout(&t.encode_utf16().collect::<Vec<u16>>(), &f, 9999.0, 99.0)?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut m)?;
+            Ok(m.widthIncludingTrailingWhitespace / self.s)
+        }
+    }
+
     fn symbol(&self, symbol: Symbol, r: D2D_RECT_F, size: f32, c: Rgb, a: f32) -> Result<()> {
         crate::symbols::draw(self.ctx, symbol, self.px(r), size * self.s, &self.brush(c, a)?.cast()?)
     }
@@ -272,7 +296,7 @@ impl Pen<'_> {
     }
 
     /// A line through `points` in `c`, with its colour fading out below it down to `foot`.
-    fn curve(&self, points: &[D2D_POINT_2F], foot: f32, c: Rgb, width: f32) -> Result<()> {
+    fn curve(&self, points: &[D2D_POINT_2F], foot: f32, c: Rgb, width: f32, a: f32) -> Result<()> {
         let (Some(first), Some(last)) = (points.first(), points.last()) else { return Ok(()) };
         if points.len() < 2 {
             return Ok(());
@@ -294,8 +318,8 @@ impl Pen<'_> {
                 sink.Close()?;
                 Ok(shape)
             };
-            self.ctx.FillGeometry(&shape(true)?, &self.gradient((0.0, top), (0.0, foot), &[(0.0, c, 0.34), (1.0, c, 0.0)])?, None);
-            self.ctx.DrawGeometry(&shape(false)?, &self.brush(c, 1.0)?, width * self.s, &self.round_line()?);
+            self.ctx.FillGeometry(&shape(true)?, &self.gradient((0.0, top), (0.0, foot), &[(0.0, c, 0.34 * a), (1.0, c, 0.0)])?, None);
+            self.ctx.DrawGeometry(&shape(false)?, &self.brush(c, a)?, width * self.s, &self.round_line()?);
         }
         Ok(())
     }
@@ -430,7 +454,7 @@ impl Pen<'_> {
                 // It's drawn from left to right as the panel opens.
                 self.ctx.PushAxisAlignedClip(&self.px(rect(area.left - 2.0, r.top, mix(area.left, area.right, grown) + 2.0, r.bottom)), D2D1_ANTIALIAS_MODE_ALIASED);
             }
-            let drawn = self.curve(&line, r.bottom - 6.0, c, 1.6);
+            let drawn = self.curve(&line, r.bottom - 6.0, c, 1.6, 1.0);
             unsafe { self.ctx.PopAxisAlignedClip() };
             drawn?;
         }
@@ -457,20 +481,27 @@ impl Pen<'_> {
         Ok(())
     }
 
-    fn graph(&self, r: D2D_RECT_F, symbol: Symbol, [title, value, detail]: [&String; 3], points: &[f32], c: Rgb, grown: f32) -> Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn graph(&self, r: D2D_RECT_F, symbol: Symbol, [title, value, detail]: [&String; 3], room: &str, points: &[f32], top: f32, c: Rgb, grown: f32) -> Result<()> {
         let (l, rt, ink) = (r.left + 12.0, r.right - 12.0, self.ink());
         let tile = rect(l, r.top + 8.0, l + 22.0, r.top + 30.0);
         self.fill(tile, 6.5, &self.brush(c, 1.0)?.cast()?);
         self.symbol(symbol, tile, 14.0, WHITE, 1.0)?;
         self.text(title, rect(l + 30.0, r.top + 8.0, l + 120.0, r.top + 30.0), 13.0, 600, -1, ink, 0.95)?;
-        self.text(value, rect(l, r.top + 32.0, l + 70.0, r.top + 58.0), 21.0, 600, -1, ink, 0.95)?;
+        // (The chart starts after the longest number, so it stays where it is.)
+        let wide = self.width(room, 21.0, 600)?.max(self.width(value, 21.0, 600)?).ceil() + 2.0;
+        self.text(value, rect(l, r.top + 32.0, l + wide, r.top + 58.0), 21.0, 600, -1, ink, 0.95)?;
         self.text(detail, rect(l + 120.0, r.top + 8.0, rt, r.top + 26.0), 11.0, 400, 1, ink, 0.62)?;
-        let area = rect(l + 76.0, r.top + 32.0, rt, r.bottom - 8.0);
+        let area = rect(l + wide.max(54.0) + 12.0, r.top + 32.0, rt, r.bottom - 8.0);
         // Always the last minute, the newest at the right: a new one fills up from there.
         let step = (area.right - area.left) / 59.0;
-        let line: Vec<_> = points.iter().rev().take(60).enumerate().map(|(i, p)| D2D_POINT_2F { x: area.right - i as f32 * step, y: mix(area.bottom, area.top, p.clamp(0.0, 1.0) * grown) }).collect();
+        let line: Vec<_> = points.iter().rev().take(60).enumerate().map(|(i, p)| D2D_POINT_2F { x: area.right - i as f32 * step, y: mix(area.bottom, area.top, (p / top.max(0.001)).clamp(0.0, 1.0) * grown) }).collect();
         self.fill(rect(area.left, area.bottom - 1.0 / self.s, area.right, area.bottom), 0.0, &self.brush(ink, 0.16)?.cast()?);
-        self.curve(&line, area.bottom, c, 1.6)
+        // Before the first number there's no telling: that one is carried back, faintly.
+        if let Some(first) = line.last().filter(|p| p.x > area.left + 0.5) {
+            self.curve(&[D2D_POINT_2F { x: area.left, y: first.y }, *first], area.bottom, c, 1.6, 0.5)?;
+        }
+        self.curve(&line, area.bottom, c, 1.6, 1.0)
     }
 
     fn link(&self, r: D2D_RECT_F, symbol: Symbol, title: &str, detail: &str, on: bool, grown: f32) -> Result<()> {

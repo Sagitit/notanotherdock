@@ -949,7 +949,7 @@ impl Dock {
                 entries: off.iter().map(|w| Entry::item(100 + crate::widgets::WidgetId::ALL.iter().position(|a| a == w).unwrap_or(0), w.title(), None)).collect(),
             });
         }
-        entries
+        if self.cfg.glass().liquid { crate::menu::titled(entries, |_| true) } else { entries }
     }
 
     /// One of the open widget menu's own settings was clicked (or a text box's Enter pressed):

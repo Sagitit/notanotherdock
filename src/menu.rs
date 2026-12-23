@@ -146,9 +146,25 @@ pub enum Entry {
     Tile { id: usize, drag_id: usize, name: String, path: String, appearance: IconAppearance, drop_area: RECT },
 }
 
+/// Items that go by [`title_case`] with liquid glass: those whose id is `ours` (not the names of
+/// apps, files and windows).
+pub fn titled(mut entries: Vec<Entry>, ours: impl Fn(usize) -> bool + Copy) -> Vec<Entry> {
+    for e in &mut entries {
+        match e {
+            Entry::Item { id, text, .. } if ours(*id) => *text = title_case(text),
+            Entry::Group { text, entries, .. } => {
+                *text = title_case(text);
+                *entries = titled(std::mem::take(entries), ours);
+            }
+            _ => {}
+        }
+    }
+    entries
+}
+
 /// "Hide the dock automatically" as a title: "Hide the Dock Automatically".
 pub fn title_case(text: &str) -> String {
-    const SMALL: [&str; 11] = ["a", "an", "and", "at", "from", "in", "of", "on", "or", "the", "to"];
+    const SMALL: [&str; 14] = ["a", "an", "and", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with"];
     let mut words = text.split(' ').enumerate().map(|(i, w)| {
         if i > 0 && SMALL.contains(&w) {
             return w.to_string();
@@ -2019,7 +2035,16 @@ impl Menu {
     fn replace(&mut self, entries: Vec<Entry>) {
         let old = self.marks();
         let at = self.hover.and_then(|h| self.rows.get(h)).map(|r| r.at);
-        self.entries = entries;
+        let before = std::mem::replace(&mut self.entries, entries);
+        // A chart's scale glides from what it was.
+        for (new, old) in self.entries.iter_mut().zip(&before) {
+            use crate::cards::Card::Graph;
+            if let (Entry::Card { card: Graph { title, shown, .. }, .. }, Entry::Card { card: Graph { title: t, shown: was, .. }, .. }) = (new, old)
+                && title == t
+            {
+                *shown = *was;
+            }
+        }
         for (id, mark) in self.marks() {
             match (old.iter().find(|o| o.0 == id).map(|o| o.1), mark) {
                 (Some(Mark::Switch(a)), Mark::Switch(b)) if a != b => {
@@ -2071,6 +2096,14 @@ impl Menu {
                 busy = true;
             }
         };
+        for e in &mut self.entries {
+            if let Entry::Card { card: crate::cards::Card::Graph { top, shown, .. }, .. } = e {
+                // (By share: the scale can be anything.)
+                let mut share = *shown / top.max(1e-6);
+                ease(&mut share, 1.0, 9.0);
+                *shown = share * *top;
+            }
+        }
         let lit = self.hover.and_then(|h| self.rows.get(h)).filter(|r| !self.soft || r.column.is_some()).map(|r| r.at);
         if let Some(at) = lit {
             if !self.glows.iter().any(|g| g.0 == at) {
