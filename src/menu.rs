@@ -135,6 +135,17 @@ pub enum Entry {
 /// A picture for a `Rich` item, as premultiplied BGRA pixels.
 pub type Pic = std::sync::Arc<(Vec<u8>, u32, u32)>;
 
+/// The contents of the menu before, fading out when another of the bar's menus follows it.
+struct Contents {
+    surface: CompositionDrawingSurface,
+    content: SpriteVisual,
+    brush: CompositionSurfaceBrush,
+    sized: (i32, i32),
+}
+
+/// How much room below the bar its menus' window has at least (DIPs): most of them fit, so the
+/// window rarely grows on the way from one to the next.
+const HANG_ROOM: f32 = 420.0;
 /// How tall a `Rich` item is (DIPs).
 const RICH_H: f32 = 52.0;
 const TILE_H: f32 = 72.0;
@@ -399,6 +410,12 @@ struct Menu {
     /// The panel's contents, and their picture.
     content: SpriteVisual,
     brush: CompositionSurfaceBrush,
+    /// The size of their picture (pixels).
+    sized: (i32, i32),
+    /// The contents of the bar's menu before this one, on their way out.
+    last: Contents,
+    /// How far down the window of the bar's menus reaches (screen pixels), while one shows.
+    deep: i32,
     /// Where the window and panel are, and the panel growing out of what was clicked.
     stage: crate::morph::Stage,
     /// What was clicked, on screen: the menu grows out of it.
@@ -469,6 +486,8 @@ thread_local! {
     static DONE: Cell<Option<Option<usize>>> = const { Cell::new(None) };
     /// Set when a switch or tick is clicked, for `run_with` to offer its caller.
     static TOGGLED: Cell<Option<usize>> = const { Cell::new(None) };
+    /// The menu ended for another of the bar's menus to follow: it still shows (see [`hand_over`]).
+    static HANDED: Cell<bool> = const { Cell::new(false) };
     /// `run_with` is waiting (a menu is up).
     static RUNNING: Cell<bool> = const { Cell::new(false) };
     /// What the next menu grows out of (screen pixels), if its caller knows better than `run`.
@@ -608,6 +627,16 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
     let from = ORIGIN.with(|o| o.take()).unwrap_or_else(|| default_origin(place, s));
     let careful = CAREFUL.with(|c| c.replace(false));
     let hwnd = with(|m| {
+        // Another of the bar's menus is showing, or just going: its glass glides on to this one.
+        let showing = m.open || unsafe { IsWindowVisible(m.hwnd) }.as_bool();
+        let follows = showing && m.stage.hangs() && crate::topbar::holds(from);
+        if follows {
+            m.swap_contents();
+        } else {
+            m.stage.aim(from);
+            m.deep = 0;
+        }
+        m.open = false;
         m.s = s;
         m.from = from;
         m.entries = entries;
@@ -633,14 +662,26 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
         m.shown_px = (-1, -1);
         m.region = (-1, -1, -1);
         if !m.layout() {
+            unsafe {
+                let _ = ShowWindow(m.hwnd, SW_HIDE);
+            }
             return None;
+        }
+        // Hanging, the contents ride in the middle of the glass as its width changes.
+        for b in [&m.brush, &m.last.brush] {
+            let _ = b.SetHorizontalAlignmentRatio(if m.stage.hangs() { 0.5 } else { 0.0 });
         }
         m.open = true;
         m.draw();
         unsafe {
             let _ = KillTimer(m.hwnd, TIMER_HIDE);
         }
-        m.stage.grow(m.hwnd, &m.gfx.compositor, &m.glass(), true);
+        if follows && m.stage.glide(m.hwnd, &m.gfx.compositor, &m.glass()) {
+            m.blend();
+        } else {
+            let _ = m.last.content.SetIsVisible(false);
+            m.stage.grow(m.hwnd, &m.gfx.compositor, &m.glass(), true);
+        }
         if m.entries.iter().any(|e| matches!(e, Entry::Card { .. })) {
             m.start_anim();
         }
@@ -714,6 +755,37 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
         *m.folder_icons.get_mut() = FolderIcons::default();
     });
     picked
+}
+
+/// `run_with` is waiting on a menu.
+pub fn is_running() -> bool {
+    RUNNING.with(|r| r.get())
+}
+
+/// Ends the bar's menu that's open (`run_with` returns None) for another of the bar's to follow:
+/// it goes on showing, and the next one glides on from it. Without a next one, call [`let_go`].
+pub fn hand_over() {
+    if !is_running() {
+        return;
+    }
+    if with(|m| m.open && m.stage.hangs()).unwrap_or(false) {
+        HANDED.with(|h| h.set(true));
+        DONE.with(|d| d.set(Some(None)));
+    } else {
+        finish(None);
+    }
+}
+
+/// The menu that just returned was handed over (asked once).
+pub fn handed_over() -> bool {
+    HANDED.with(|h| h.take())
+}
+
+/// No menu follows the one handed over after all: it closes.
+pub fn let_go() {
+    if !is_running() {
+        finish(None);
+    }
 }
 
 /// Closes the menu that's open, as a press outside it does.
@@ -802,6 +874,19 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
         let _ = sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0));
         panel.Children().ok()?.InsertAtTop(&sprite).ok()?;
         gfx.root.Children().ok()?.InsertAtTop(&panel).ok()?;
+        let last = {
+            let surface = gfx.new_surface(1.0, 1.0).ok()?;
+            let brush = c.CreateSurfaceBrushWithSurface(&surface).ok()?;
+            let _ = brush.SetStretch(CompositionStretch::None);
+            let _ = brush.SetHorizontalAlignmentRatio(0.5);
+            let _ = brush.SetVerticalAlignmentRatio(0.0);
+            let content = c.CreateSpriteVisual().ok()?;
+            let _ = content.SetBrush(&brush);
+            let _ = content.SetRelativeSizeAdjustment(v2(1.0, 1.0));
+            let _ = content.SetIsVisible(false);
+            panel.Children().ok()?.InsertAtTop(&content).ok()?;
+            Contents { surface, content, brush, sized: (1, 1) }
+        };
         let stage = crate::morph::Stage::new(&c).ok()?;
         let dwrite = gfx.dwrite();
         Some(Menu {
@@ -812,6 +897,9 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
             surface,
             content: sprite,
             brush,
+            sized: (1, 1),
+            last,
+            deep: 0,
             stage,
             from: RECT::default(),
             dwrite,
@@ -852,6 +940,40 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
 }
 
 impl Menu {
+    /// Another menu follows this one: its contents stay on, to fade, and the new ones are drawn
+    /// on the other layer.
+    fn swap_contents(&mut self) {
+        std::mem::swap(&mut self.surface, &mut self.last.surface);
+        std::mem::swap(&mut self.content, &mut self.last.content);
+        std::mem::swap(&mut self.brush, &mut self.last.brush);
+        std::mem::swap(&mut self.sized, &mut self.last.sized);
+    }
+
+    /// The contents of the menu before fade out while this one's fade in.
+    fn blend(&self) {
+        let c = &self.gfx.compositor;
+        let opacity = HSTRING::from("Opacity");
+        let _ = self.last.content.SetIsVisible(true);
+        let _ = self.content.SetIsVisible(true);
+        let _ = self.content.StopAnimation(&opacity);
+        let _ = self.content.SetOpacity(0.0);
+        let fade = |v: &SpriteVisual, to: f32, wait: u32, dur: u32| -> Result<()> {
+            let quick = |t: u32| crate::motion::ms(t, crate::motion::Kind::Popup).max(1);
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertExpressionKeyFrame(0.0, &HSTRING::from("this.StartingValue"))?;
+            a.InsertKeyFrame(1.0, to)?;
+            a.SetDuration(crate::gfx::ms(quick(dur)))?;
+            a.SetDelayTime(crate::gfx::ms(quick(wait)))?;
+            v.StartAnimation(&opacity, &a)
+        };
+        if fade(&self.last.content, 0.0, 0, 90).is_err() {
+            let _ = self.last.content.SetOpacity(0.0);
+        }
+        if fade(&self.content, 1.0, 40, 130).is_err() {
+            let _ = self.content.SetOpacity(1.0);
+        }
+    }
+
     fn entry(&self, at: (usize, Option<usize>)) -> Option<&Entry> {
         let top = self.entries.get(at.0)?;
         match (top, at.1) {
@@ -1023,8 +1145,17 @@ impl Menu {
             self.w = pw as f32 / s;
             self.room = ph as f32 / s;
             let room = RECT { left: x, top: y, right: x + pw, bottom: y + ph };
-            let moved = self.stage.place(self.hwnd, self.from, 0.0, room, room, s);
-            if (self.win.2, self.win.3) != (pw, ph) {
+            // One of the bar's menus may be followed by any other: its window spans the display, so
+            // the glass can glide along the bar without the window moving.
+            let reach = if self.stage.hangs() {
+                self.deep = self.deep.max(room.bottom).max(y + (HANG_ROOM * s) as i32).min(bottom_edge);
+                RECT { left: mi.rcMonitor.left, top: y, right: mi.rcMonitor.right, bottom: self.deep }
+            } else {
+                room
+            };
+            let moved = self.stage.place(self.hwnd, if self.stage.hangs() { room } else { self.from }, 0.0, room, reach, s);
+            if self.sized != (pw, ph) {
+                self.sized = (pw, ph);
                 let _ = self.surface.Resize(SizeInt32 { Width: pw, Height: ph });
             }
             if self.win != (x, y, pw, ph) || moved {
@@ -1130,7 +1261,10 @@ impl Menu {
             let (x, y) = (self.win.0, self.win.1);
             self.stage.set_panel(RECT { left: x, top: y + top, right: x + pw, bottom: y + top + h });
             // Moving it ends the grow it may still be in (only a group clicked straight away).
-            if self.open {
+            // (One hanging from the bar glides to its new size instead, except for a group's own
+            // steps.)
+            let still = self.unfolding.is_none() && self.folding.is_empty();
+            if self.open && !(still && self.stage.glide(self.hwnd, &self.gfx.compositor, &self.glass())) {
                 self.stage.rest(&self.glass());
             }
         }
@@ -1228,7 +1362,8 @@ impl Menu {
     }
 
     fn draw(&self) {
-        if self.open { let _ = self.paint(); }
+        // (Handed over, it has no entries left, but what it showed is still fading.)
+        if self.open && !self.entries.is_empty() { let _ = self.paint(); }
     }
 
     fn paint(&self) -> Result<()> {

@@ -1,5 +1,8 @@
 //! Pop-ups grow out of what was clicked and shrink back into it.
 //!
+//! Those of the bar at the top of the screen hang from it instead: they come in whole, just under
+//! it, and glide on, changing shape, when another of the bar's menus follows ([`Stage::glide`]).
+//!
 //! The glass (blur, tint, outline) starts as the clicked shape, its size and its rounded
 //! corners, and stretches to the panel on a curve that settles with a slight give. The contents
 //! stay still on the screen (the glass uncovers them, never squashes them) and fade in early
@@ -132,11 +135,72 @@ fn inside(r: RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+/// A panel on its way in its window (left, top, width, height), on a spring that carries on at
+/// the speed it had when it's sent somewhere else halfway.
+#[derive(Clone, Copy)]
+struct Flight {
+    from: [f32; 4],
+    speed: [f32; 4],
+    to: [f32; 4],
+    since: Instant,
+    /// How much slower than normal.
+    pace: f32,
+}
+
+impl Flight {
+    const DAMPING: f32 = 0.9;
+    const PERIOD_MS: f32 = 330.0;
+
+    fn still(at: [f32; 4]) -> Flight {
+        Flight { from: at, speed: [0.0; 4], to: at, since: Instant::now(), pace: 1.0 }
+    }
+
+    /// Where it is `t` ms on, and how fast it's going (pixels per ms).
+    fn at(&self, t: f32) -> ([f32; 4], [f32; 4]) {
+        let w = std::f32::consts::TAU / (Self::PERIOD_MS * self.pace.max(0.01));
+        let (zw, wd) = (Self::DAMPING * w, w * (1.0 - Self::DAMPING * Self::DAMPING).sqrt());
+        let (fade, sin, cos) = ((-zw * t).exp(), (wd * t).sin(), (wd * t).cos());
+        let (mut place, mut speed) = ([0.0; 4], [0.0; 4]);
+        for i in 0..4 {
+            let a = self.from[i] - self.to[i];
+            let b = (self.speed[i] + zw * a) / wd;
+            place[i] = self.to[i] + fade * (a * cos + b * sin);
+            speed[i] = fade * ((b * wd - zw * a) * cos - (a * wd + zw * b) * sin);
+        }
+        (place, speed)
+    }
+
+    /// How long until nobody can see it move any more (ms).
+    fn lasts(&self) -> f32 {
+        let mut t = 0.0;
+        while t < 2000.0 * self.pace {
+            let (p, v) = self.at(t);
+            if (0..4).all(|i| (p[i] - self.to[i]).abs() < 0.4 && v[i].abs() < 0.02) {
+                break;
+            }
+            t += 8.0;
+        }
+        t
+    }
+
+    fn now(&self) -> ([f32; 4], [f32; 4]) {
+        self.at(self.since.elapsed().as_secs_f32() * 1000.0)
+    }
+}
+
+fn ltwh(r: RECT) -> [f32; 4] {
+    [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32]
+}
+
 /// Where a pop-up's window and panel are, and its grow and shrink.
 pub struct Stage {
     pub dock_search: bool,
     pub rise:bool,
     search_return:CubicBezierEasingFunction,
+    /// It hangs from the bar at the top of the screen (see [`Stage::aim`]).
+    hang: bool,
+    /// Where the panel is in the window, or on its way to (only kept up when hanging).
+    flight: Cell<Flight>,
     /// The window on screen.
     frame: RECT,
     /// The panel on screen, open.
@@ -165,6 +229,8 @@ impl Stage {
             dock_search: false,
             rise:false,
             search_return:c.CreateCubicBezierEasingFunction(v2(0.7,0.),v2(0.8,0.1))?,
+            hang: false,
+            flight: Cell::new(Flight::still([0.0; 4])),
             frame: RECT::default(),
             panel: RECT::default(),
             from: RECT::default(),
@@ -182,6 +248,17 @@ impl Stage {
         })
     }
 
+    /// It's about to open from `from`: hanging, if that's in the bar at the top of the screen.
+    pub fn aim(&mut self, from: RECT) {
+        if self.opened.get().is_none() {
+            self.hang = crate::topbar::holds(from);
+        }
+    }
+
+    pub fn hangs(&self) -> bool {
+        self.hang
+    }
+
     /// Puts the window where it holds `from` (the shape clicked, its corners `from_r` pixels
     /// round, or 0 for the panel's own) and `room` (all the space the panel may take while
     /// open), with the panel itself at `panel` (screen pixels; `s` is the display scale).
@@ -194,9 +271,14 @@ impl Stage {
         // arrive moves the host window and restarts the opening from the clock.
         let room = union(room, panel);
         let big = (room.right - room.left).max(room.bottom - room.top) as f32;
-        let pad = (24.0 * s).max(big * 0.06).round() as i32;
+        self.aim(from);
+        let pad = (24.0 * s).max(if self.hang { 0.0 } else { big * 0.06 }).round() as i32;
         let frame = on_screen(frame_for(from, room, pad));
-        let moved = frame != self.frame;
+        // (Hanging, a window that only got taller has nothing in it out of place.)
+        let moved = if self.hang { (frame.left, frame.top) != (self.frame.left, self.frame.top) } else { frame != self.frame };
+        if frame != self.frame {
+            self.clipped.set(Some(RECT { left: -1, top: -1, right: -1, bottom: -1 }));
+        }
         self.frame = frame;
         self.panel = panel;
         self.from = from;
@@ -206,7 +288,6 @@ impl Stage {
         }
         if moved {
             self.jumped.set(true);
-            self.clipped.set(Some(RECT { left: -1, top: -1, right: -1, bottom: -1 }));
         }
         if self.opened.get().is_some() && !self.moving() {
             self.clip(hwnd, Some(self.local(self.panel)));
@@ -257,7 +338,8 @@ impl Stage {
 
     /// Still growing.
     pub fn moving(&self) -> bool {
-        self.opened.get().is_some_and(|t| t.elapsed().as_millis() < open_ms() as u128)
+        let lasts = if self.hang { (self.flight.get().lasts() as u32).max(open_ms()) } else { open_ms() };
+        self.opened.get().is_some_and(|t| t.elapsed().as_millis() < lasts as u128)
     }
 
     /// A mouse message's position, in the panel's pixels.
@@ -325,6 +407,8 @@ impl Stage {
     pub fn rest(&self, g: &Glass) {
         let _ = g.panel.StopAnimation(&HSTRING::from("Opacity"));
         let _ = g.panel.SetOpacity(1.0);
+        let _ = g.panel.StopAnimation(&HSTRING::from(SCALE));
+        let _ = g.panel.SetScale(v3(1.0, 1.0, 1.0));
         self.hold(g);
     }
 
@@ -341,6 +425,7 @@ impl Stage {
             let _ = p.StopAnimation(&HSTRING::from(SCALE));
             let _ = p.InsertScalar(&HSTRING::from(SCALE), 1.0);
         }
+        self.flight.set(Flight::still(ltwh(self.local(self.panel))));
         let (bx, by) = self.base();
         let _ = g.panel.SetOffset(v3(bx, by, 0.0));
         let _ = g.panel.SetSize(v2((self.panel.right - self.panel.left) as f32, (self.panel.bottom - self.panel.top) as f32));
@@ -375,10 +460,127 @@ impl Stage {
         }
     }
 
+    /// Comes in just under the bar, whole: a touch smaller at first, its contents with it. Goes
+    /// the same way.
+    fn drop(&self, hwnd: HWND, c: &Compositor, g: &Glass, open: bool) {
+        const SMALL: f32 = 0.93;
+        let still = crate::motion::reduced();
+        let small = if still { 1.0 } else { SMALL };
+        let fresh = self.jumped.replace(false) || !unsafe { IsWindowVisible(hwnd) }.as_bool();
+        let middle = |r: RECT| v3((r.right - r.left) as f32 / 2.0, 0.0, 0.0);
+        if fresh {
+            self.rest(g);
+            let _ = g.panel.SetCenterPoint(middle(self.panel));
+            let _ = g.panel.SetScale(v3(small, small, 1.0));
+            let _ = g.panel.SetOpacity(0.0);
+        }
+        if open && !fresh && self.waiting.get() {
+            self.hold(g);
+            let _ = g.panel.SetCenterPoint(middle(self.panel));
+            return;
+        }
+        unsafe {
+            let _ = KillTimer(hwnd, TIMER_START);
+            let _ = KillTimer(hwnd, TIMER_SETTLE);
+        }
+        self.opened.set(open.then(Instant::now));
+        self.clip(hwnd, None);
+        self.waiting.set(open && fresh);
+        if open && fresh {
+            // (A frame later, like `grow`.)
+            unsafe { SetTimer(hwnd, TIMER_START, START_AFTER_MS, None) };
+            return;
+        }
+        if open {
+            self.hold(g);
+            unsafe { SetTimer(hwnd, TIMER_SETTLE, open_ms() + 20, None) };
+        }
+        let _ = g.panel.SetCenterPoint(middle(self.panel));
+        if self.appear(c, g, if open { 1.0 } else { small }, if open { 1.0 } else { 0.0 }).is_err() && open {
+            self.rest(g);
+        }
+    }
+
+    /// The panel's size and how solid it is, from what they are now to `scale` and `alpha`.
+    fn appear(&self, c: &Compositor, g: &Glass, scale: f32, alpha: f32) -> Result<()> {
+        let coming = alpha > 0.0;
+        let start = HSTRING::from("this.StartingValue");
+        let soft = c.CreateCubicBezierEasingFunction(v2(0.2, 0.0), v2(0.4, 1.0))?;
+        let a = c.CreateVector3KeyFrameAnimation()?;
+        a.InsertExpressionKeyFrame(0.0, &start)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, v3(scale, scale, 1.0), if coming { &self.open_ease } else { &self.close_ease })?;
+        a.SetDuration(ms(if coming { open_ms() * 3 / 4 } else { close_ms() }))?;
+        g.panel.StartAnimation(&HSTRING::from(SCALE), &a)?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertExpressionKeyFrame(0.0, &start)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, alpha, &soft)?;
+        a.SetDuration(ms(if coming { open_ms() * 2 / 5 } else { close_ms() * 4 / 5 }))?;
+        g.panel.StartAnimation(&HSTRING::from("Opacity"), &a)
+    }
+
+    /// Hanging and showing, the glass glides from wherever it is to where the panel is now, and
+    /// changes shape on the way. Sent on halfway, it carries on without a stop. False if it
+    /// can't (nothing is showing, or the window went elsewhere): then it has to open anew.
+    pub fn glide(&self, hwnd: HWND, c: &Compositor, g: &Glass) -> bool {
+        if !self.hang || self.jumped.get() || !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return false;
+        }
+        if self.waiting.get() {
+            // Not to be seen yet: it opens in the new place.
+            self.drop(hwnd, c, g, true);
+            return true;
+        }
+        let going = self.opened.get().is_none();
+        let (from, speed) = self.flight.get().now();
+        let to = self.local(self.panel);
+        let flight = Flight { from, speed, to: ltwh(to), since: Instant::now(), pace: pace() };
+        self.opened.set(Some(flight.since));
+        self.clip(hwnd, None);
+        let lasts = if crate::motion::reduced() { 0.0 } else { flight.lasts() };
+        if lasts <= 0.0 {
+            self.hold(g);
+        } else {
+            self.flight.set(flight);
+        }
+        unsafe { SetTimer(hwnd, TIMER_SETTLE, (lasts as u32).max(open_ms()) + 20, None) };
+        let run = || -> Result<()> {
+            if going {
+                self.appear(c, g, 1.0, 1.0)?;
+            }
+            if lasts <= 0.0 {
+                return Ok(());
+            }
+            // The compositor's own steps along the way: closer than a frame of most displays.
+            let (offset, size) = (c.CreateVector3KeyFrameAnimation()?, c.CreateVector2KeyFrameAnimation()?);
+            let linear = c.CreateLinearEasingFunction()?;
+            let start = HSTRING::from("this.StartingValue");
+            offset.InsertExpressionKeyFrame(0.0, &start)?;
+            size.InsertExpressionKeyFrame(0.0, &start)?;
+            let steps = (lasts / 10.0).ceil().clamp(1.0, 90.0) as usize;
+            for i in 1..=steps {
+                let t = i as f32 / steps as f32;
+                let p = if i == steps { flight.to } else { flight.at(lasts * t).0 };
+                offset.InsertKeyFrameWithEasingFunction(t, v3(p[0], p[1], 0.0), &linear)?;
+                size.InsertKeyFrameWithEasingFunction(t, v2(p[2].max(1.0), p[3].max(1.0)), &linear)?;
+            }
+            offset.SetDuration(ms(lasts as u32))?;
+            size.SetDuration(ms(lasts as u32))?;
+            g.panel.StartAnimation(&HSTRING::from("Offset"), &offset)?;
+            g.panel.StartAnimation(&HSTRING::from("Size"), &size)
+        };
+        if run().is_err() {
+            self.rest(g);
+        }
+        true
+    }
+
     /// Grows the glass out of the clicked shape (`open`), or shrinks it back in. A window not
     /// showing yet (or moved since) starts right at the shape; one showing carries on, or turns
     /// round, from where it is.
     pub fn grow(&self, hwnd: HWND, c: &Compositor, g: &Glass, open: bool) {
+        if self.hang {
+            return self.drop(hwnd, c, g, open);
+        }
         let to = self.local(self.panel);
         // With Reduce motion it doesn't grow at all: it fades in and out where it is.
         let still = crate::motion::reduced();
@@ -559,6 +761,23 @@ mod tests {
         // Firm enough not to wobble: never past the end.
         let (frames, _) = spring(1.0, 300.0);
         assert!(frames.iter().all(|f| f.1 <= 1.0001));
+    }
+
+    #[test]
+    fn a_glide_sent_elsewhere_halfway_carries_on_without_a_jump_or_a_stop() {
+        let first = Flight { to: [500.0, 0.0, 300.0, 400.0], pace: 1.0, ..Flight::still([100.0, 0.0, 200.0, 100.0]) };
+        assert_eq!(first.at(0.0).0, first.from);
+        let (place, speed) = first.at(80.0);
+        assert!(place[0] > 150.0 && place[0] < 500.0 && speed[0] > 0.5, "{place:?} {speed:?}");
+        let on = Flight { from: place, speed, to: [900.0, 0.0, 250.0, 200.0], ..first };
+        let (next, _) = on.at(1.0);
+        assert!((next[0] - place[0] - speed[0]).abs() < 0.2);
+        // It lands, soon, and hardly past the end.
+        let lasts = on.lasts();
+        assert!(lasts > 150.0 && lasts < 700.0, "{lasts}");
+        assert!((0..100).all(|i| on.at(lasts * i as f32 / 99.0).0[0] < 910.0));
+        assert!((on.at(lasts).0[0] - 900.0).abs() < 0.5);
+        assert_eq!(Flight::still([1.0; 4]).lasts(), 0.0);
     }
 
     #[test]

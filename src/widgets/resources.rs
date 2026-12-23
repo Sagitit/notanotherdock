@@ -145,7 +145,7 @@ impl Sampler {
 }
 
 /// Bytes received and sent so far by the PC's real network adapters.
-fn network_bytes() -> Option<(u64, u64)> {
+pub fn network_bytes() -> Option<(u64, u64)> {
     use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
     unsafe {
         let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();

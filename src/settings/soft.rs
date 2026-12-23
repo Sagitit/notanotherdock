@@ -193,21 +193,15 @@ impl Pen<'_> {
                 unsafe { self.ctx.PopLayer() };
                 bent?;
             }
-            // A breath of white, light falling in from above and a little shade at the bottom.
-            self.fill(r, round, WHITE, if self.dark { 0.07 } else { 0.10 })?;
-            let gloss = self.shade((cx, r.top), (cx, r.bottom), &[(0.0, 1.0, 0.34), (0.42, 1.0, 0.04), (0.62, 0.0, 0.0), (1.0, 0.0, 0.16)], 1.0)?;
+            // A breath of white, a little more where the light falls in from above.
+            self.fill(r, round, WHITE, if self.dark { 0.08 } else { 0.10 })?;
+            let gloss = self.shade((cx, r.top), (cx, r.bottom), &[(0.0, 1.0, 0.14), (0.5, 1.0, 0.0), (1.0, 1.0, 0.05)], 1.0)?;
             unsafe { self.ctx.FillRoundedRectangle(&capsule(r, round), &gloss) };
             Ok(())
         })();
         unsafe { self.ctx.PopLayer() };
         inside?;
-        // The edge: a dark hair outside (so it shows on a white page) and light catching the
-        // rim, most at the top left and the bottom right.
-        let h = 0.5 * s;
-        self.line(rect(r.left - s, r.top - s, r.right + s, r.bottom + s), round + s, s, rgba(0.0, 0.0, 0.0, 1.0), if self.dark { 0.34 } else { 0.13 } * shown)?;
-        let light = self.shade((r.left, r.top), (r.left + (r.right - r.left) * 0.55, r.bottom + (r.right - r.left) * 0.25), &[(0.0, 1.0, 1.0), (0.3, 1.0, 0.3), (0.62, 1.0, 0.18), (1.0, 1.0, 0.9)], shown)?;
-        unsafe { self.ctx.DrawRoundedRectangle(&capsule(rect(r.left + h, r.top + h, r.right - h, r.bottom - h), round - h), &light, 1.5 * s, None) };
-        Ok(())
+        self.edge(r, shown)
     }
 
     /// One of the round window buttons. `lit`: the mouse is over any of them.
@@ -275,23 +269,38 @@ impl Pen<'_> {
         self.fill(bar, 99.0 * self.s, self.pal.text, if self.dark { 0.09 } else { 0.065 } * a)
     }
 
-    /// The raised pill on the tab on show, `glass` of the way to a drop of glass.
+    /// The raised pill on the tab on show, `glass` of the way to a drop of clear glass: a little
+    /// bigger than the bar, light, with a soft shadow and a fine bright edge. The tabs' names are
+    /// drawn over it, so they never move.
     pub fn tab_pill(&self, on: D2D_RECT_F, glass: f32, a: f32) -> Result<()> {
         let s = self.s;
-        let a = a * (1.0 - glass);
-        if a <= 0.0 {
-            return Ok(());
+        let g = (4.0 * glass - 2.0) * s;
+        let r = rect(on.left - g, on.top - g, on.right + g, on.bottom + g);
+        let round = 99.0 * s;
+        self.fill(rect(r.left, r.top + s, r.right, r.bottom + s), round, rgba(0.0, 0.0, 0.0, 1.0), 0.10 * (1.0 - glass) * a)?;
+        if glass > 0.0 {
+            self.shadow(r, [(3.5, 3.0, 0.03), (1.8, 2.0, 0.05), (0.6, 1.0, 0.07)], glass * a)?;
+            // The page itself first, so neither the shadow nor the bar's edge shows through.
+            self.fill(r, round, D2D1_COLOR_F { a: 1.0, ..surface(self.dark).0 }, glass * a)?;
         }
-        let on = rect(on.left + 2.0 * s, on.top + 2.0 * s, on.right - 2.0 * s, on.bottom - 2.0 * s);
-        self.fill(rect(on.left, on.top + s, on.right, on.bottom + s), 99.0 * s, rgba(0.0, 0.0, 0.0, 1.0), 0.10 * a)?;
-        self.fill(on, 99.0 * s, if self.dark { rgba(1.0, 1.0, 1.0, 0.22) } else { WHITE }, a)
+        self.fill(r, round, if self.dark { rgba(1.0, 1.0, 1.0, 0.22) } else { WHITE }, a)?;
+        if glass > 0.0 {
+            self.edge(r, glass * a)?;
+        }
+        Ok(())
     }
 
-    /// The pill as glass, swelling past the bar. `below` draws the bar and the tabs' names.
-    pub fn tab_lens(&self, on: D2D_RECT_F, glass: f32, a: f32, below: &dyn Fn() -> Result<()>) -> Result<()> {
-        let s = self.s;
-        let g = (5.0 * glass - 2.0) * s;
-        self.lens(rect(on.left - g, on.top - g, on.right + g, on.bottom + g), glass, (1.14, 1.2), a, below)
+    /// The fine edge of clear glass: light caught along the top, a little back from the bottom.
+    fn edge(&self, r: D2D_RECT_F, a: f32) -> Result<()> {
+        let (s, cx) = (self.s, (r.left + r.right) / 2.0);
+        self.line(rect(r.left - s, r.top - s, r.right + s, r.bottom + s), 99.0 * s, s, rgba(0.0, 0.0, 0.0, 1.0), if self.dark { 0.22 } else { 0.10 } * a)?;
+        let (top, side, bottom) = if self.dark { (0.50, 0.14, 0.28) } else { (1.0, 0.7, 0.9) };
+        let light = self.shade((cx, r.top), (cx, r.bottom), &[(0.0, 1.0, top), (0.4, 1.0, side), (0.7, 1.0, side), (1.0, 1.0, bottom)], a)?;
+        let h = 0.5 * s;
+        let inner = rect(r.left + h, r.top + h, r.right - h, r.bottom - h);
+        let round = (inner.bottom - inner.top).min(inner.right - inner.left) / 2.0;
+        unsafe { self.ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: inner, radiusX: round, radiusY: round }, &light, s, None) };
+        Ok(())
     }
 
     /// A row's part of its group's background (`first` and `last` of the group have its round
@@ -391,12 +400,12 @@ impl Pen<'_> {
     /// A small picture of glass type `kind`: a dock over a wallpaper. `real` is the one made
     /// from the person's own wallpaper and apps (until then, a drawn one).
     #[allow(clippy::too_many_arguments)]
-    pub fn glass_picture(&self, kind: &str, real: Option<&ID2D1Bitmap1>, r: D2D_RECT_F, on: bool, lit: f32, held: bool, a: f32) -> Result<()> {
+    pub fn glass_picture(&self, kind: &str, real: Option<&ID2D1Bitmap1>, r: D2D_RECT_F, on: bool, lit: f32, held: bool, round: f32, a: f32) -> Result<()> {
         let s = self.s;
         let g = if held { -1.5 * s } else { 0.0 };
         let r = rect(r.left - g, r.top - g, r.right + g, r.bottom + g);
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let round = 10.0 * s;
+        let round = round * s;
         let outline = || -> Result<()> {
             self.line(r, round, s.max(1.0), self.pal.text, (0.08 + 0.1 * lit) * a)?;
             if on {

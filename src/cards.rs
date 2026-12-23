@@ -25,6 +25,8 @@ pub enum Card {
     Quote { symbol: String, name: String, price: String, change: String, up: bool, points: Vec<f32>, before: f32 },
     /// Up to four beside each other.
     Rings(Vec<Ring>),
+    /// How the PC is connected: lit while it is.
+    Link { symbol: Symbol, title: String, detail: String, on: bool },
     /// A number over time (each point 0-1).
     Graph { symbol: Symbol, title: String, value: String, detail: String, points: Vec<f32>, color: Rgb },
     /// How much of an allowance is used.
@@ -81,6 +83,7 @@ impl Card {
             }
             Card::Quote { .. } => 48.0,
             Card::Rings(_) => 104.0,
+            Card::Link { .. } => 58.0,
             Card::Graph { .. } => 68.0,
             Card::Dial { .. } => 62.0,
             Card::Song { at, .. } => if at.is_some() { 112.0 } else { 82.0 },
@@ -108,6 +111,7 @@ impl Card {
             Card::Weather(w) => pen.weather(w, r, grown, if crate::motion::reduced() { 0.0 } else { seconds }),
             Card::Quote { symbol, name, price, change, up, points, before } => pen.quote(r, [symbol, name, price, change], *up, points, *before, grown),
             Card::Rings(rings) => pen.rings(rings, r, grown),
+            Card::Link { symbol, title, detail, on } => pen.link(r, *symbol, title, detail, *on, grown),
             Card::Graph { symbol, title, value, detail, points, color } => pen.graph(r, *symbol, [title, value, detail], points, *color, grown),
             Card::Dial { title, detail, value, full } => pen.dial(r, [title, detail, value], *full, grown),
             Card::Song { pic, title, artist, at } => pen.song(r, pic.as_ref(), title, artist, at.as_ref()),
@@ -467,6 +471,18 @@ impl Pen<'_> {
         let line: Vec<_> = points.iter().rev().take(60).enumerate().map(|(i, p)| D2D_POINT_2F { x: area.right - i as f32 * step, y: mix(area.bottom, area.top, p.clamp(0.0, 1.0) * grown) }).collect();
         self.fill(rect(area.left, area.bottom - 1.0 / self.s, area.right, area.bottom), 0.0, &self.brush(ink, 0.16)?.cast()?);
         self.curve(&line, area.bottom, c, 1.6)
+    }
+
+    fn link(&self, r: D2D_RECT_F, symbol: Symbol, title: &str, detail: &str, on: bool, grown: f32) -> Result<()> {
+        let (x, y) = (r.left + 31.0, (r.top + r.bottom) / 2.0);
+        let half = 19.0 * mix(0.8, 1.0, grown);
+        let dot = rect(x - half, y - half, x + half, y + half);
+        let c = if on { (self.accent.r, self.accent.g, self.accent.b) } else { self.ink() };
+        self.fill(dot, half, &self.brush(c, if on { 1.0 } else { 0.14 })?.cast()?);
+        self.symbol(symbol, dot, 20.0, if on { WHITE } else { self.ink() }, if on { 1.0 } else { 0.75 })?;
+        let l = x + 30.0;
+        self.text(title, rect(l, y - 19.0, r.right - 12.0, y), 13.5, 600, -1, self.ink(), 0.95)?;
+        self.text(detail, rect(l, y + 1.0, r.right - 12.0, y + 18.0), 11.5, 400, -1, self.ink(), 0.62)
     }
 
     fn dial(&self, r: D2D_RECT_F, [title, detail, value]: [&String; 3], full: f32, grown: f32) -> Result<()> {

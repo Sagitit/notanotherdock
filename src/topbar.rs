@@ -71,7 +71,7 @@ enum Part {
 
 impl Part {
     /// The ones with a menu: with one open, pointing at another opens that instead.
-    const MENUS: [Part; 3] = [Part::Dock, Part::App, Part::Windows];
+    const MENUS: [Part; 4] = [Part::Dock, Part::App, Part::Windows, Part::Network];
 
     fn has_menu(self) -> bool {
         Self::MENUS.contains(&self) || matches!(self, Part::Widget(_))
@@ -204,6 +204,16 @@ fn each(f: impl FnMut(&mut Bar)) {
             bars.iter_mut().for_each(f);
         }
     });
+}
+
+/// `r`, on screen, is a spot on one of the bars.
+pub fn holds(r: RECT) -> bool {
+    let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    let on = |b: &Bar| {
+        let mut at = RECT::default();
+        unsafe { GetWindowRect(b.hwnd, &mut at) }.is_ok() && x >= at.left && x < at.right && y >= at.top && y < at.bottom
+    };
+    BARS.with(|b| b.try_borrow().is_ok_and(|b| b.iter().any(on)))
 }
 
 /// Makes, moves and removes bars so the displays in `docks` have one while liquid glass is on.
@@ -606,7 +616,7 @@ impl Bar {
     fn refresh(&mut self) {
         // The panel it opened may have closed.
         let shut = match self.open {
-            Some(Part::Controls | Part::Network) => !crate::quick::is_open(),
+            Some(Part::Controls) => !crate::quick::is_open(),
             Some(Part::Clock | Part::Bell) => !crate::calendar::is_open(),
             Some(Part::Hidden) => !crate::overflow::is_open(),
             _ => false,
@@ -1090,6 +1100,9 @@ const CLOSE: usize = 9;
 const CLOSE_ALL: usize = 10;
 const MINIMIZE: usize = 11;
 const ZOOM: usize = 12;
+const WIFI: usize = 13;
+const WIFI_PICK: usize = 14;
+const NETWORK_SETTINGS: usize = 15;
 const POWER: usize = 100;
 const WINDOW: usize = 1000;
 const WIDGET_SETTINGS: usize = usize::MAX - 1;
@@ -1117,6 +1130,95 @@ fn widget_menu(id: WidgetId) -> Vec<Entry> {
         e.push(Entry::item(OPEN, open, None));
     }
     e.push(Entry::item(WIDGET_SETTINGS, &format!("{} settings…", id.title()), None));
+    e
+}
+
+/// What's been downloaded and uploaded while the network's panel is open.
+#[derive(Default)]
+struct Traffic {
+    last: Option<(u64, u64, std::time::Instant)>,
+    /// Now, in bytes a second: down, up.
+    now: (f64, f64),
+    down: Vec<f64>,
+}
+
+impl Traffic {
+    /// Reads the counters again (at most about twice a second: other things ask too).
+    fn read(&mut self) {
+        let Some((down, up)) = crate::widgets::resources::network_bytes() else { return };
+        if let Some((d, u, at)) = self.last {
+            let gone = at.elapsed().as_secs_f64();
+            if gone < 0.4 {
+                return;
+            }
+            self.now = (down.saturating_sub(d) as f64 / gone, up.saturating_sub(u) as f64 / gone);
+            self.down.push(self.now.0);
+            if self.down.len() > 60 {
+                self.down.remove(0);
+            }
+        }
+        self.last = Some((down, up, std::time::Instant::now()));
+    }
+}
+
+/// "1 Gbps", "866 Mbps".
+fn link_words(bits: u64) -> String {
+    let mbps = bits as f64 / 1e6;
+    if mbps < 1000.0 {
+        return format!("{mbps:.0} Mbps");
+    }
+    let gbps = format!("{:.1}", mbps / 1000.0);
+    format!("{} Gbps", gbps.strip_suffix(".0").unwrap_or(&gbps))
+}
+
+/// The network's panel: how you're online, how busy it is, Wi-Fi if the PC has it.
+fn network_menu(traffic: &mut Traffic) -> Vec<Entry> {
+    use crate::cards::Card;
+    use crate::status::Net;
+    use crate::widgets::resources::speed;
+    let net = crate::status::read().net;
+    let (wifi, name) = crate::quick::network_state();
+    let title = match net {
+        Net::Wifi if !name.is_empty() && name != "Ethernet" => name,
+        Net::Wifi => "Wi-Fi".into(),
+        Net::Wired => "Ethernet cable".into(),
+        Net::Offline => "No internet".into(),
+    };
+    let detail = match (net, crate::status::link_speed()) {
+        (Net::Offline, _) => "Not connected to a network".into(),
+        (_, Some(bits)) => format!("Connected  \u{B7}  {}", link_words(bits)),
+        _ => "Connected".into(),
+    };
+    let symbol = match net {
+        Net::Wifi => Symbol::Wifi,
+        Net::Wired => Symbol::Wired,
+        Net::Offline => Symbol::WifiOff,
+    };
+    let mut e = vec![Entry::Card { id: None, card: Card::Link { symbol, title, detail, on: net != Net::Offline } }];
+    if net != Net::Offline {
+        traffic.read();
+        // (Never so tall that a trickle looks like a flood.)
+        let most = traffic.down.iter().copied().fold(100_000.0, f64::max);
+        e.push(Entry::Card {
+            id: None,
+            card: Card::Graph {
+                symbol: Symbol::Download,
+                title: "Download".into(),
+                value: speed(traffic.now.0),
+                detail: format!("Upload {}", speed(traffic.now.1)),
+                points: traffic.down.iter().map(|v| (v / most) as f32).collect(),
+                color: crate::cards::green(crate::settings::panel_dark()),
+            },
+        });
+    }
+    e.push(Entry::Separator);
+    if let Some(on) = wifi {
+        e.push(Entry::switch(WIFI, "Wi-Fi", on));
+        if on {
+            e.push(Entry::item(WIFI_PICK, "Choose a Wi-Fi network…", None));
+        }
+    }
+    e.push(Entry::item(NETWORK_SETTINGS, "Network settings…", None));
     e
 }
 
@@ -1186,9 +1288,9 @@ fn windows_menu(front: HWND) -> (Vec<Entry>, Vec<HWND>) {
 
 /// Shows `part`'s menu and does what's picked. Waits meanwhile, so nothing here may be borrowed.
 fn run_menu(hwnd: HWND, part: Part, second: bool) {
-    if crate::menu::is_open() {
-        // One is still finishing: this comes back round once it has.
-        crate::menu::dismiss();
+    if crate::menu::is_running() {
+        // One is still up: this comes back round once it has let go.
+        crate::menu::hand_over();
         unsafe {
             let _ = PostMessageW(hwnd, WM_APP_MENU, WPARAM(part.code()), LPARAM(second as isize));
         }
@@ -1200,10 +1302,20 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         b.rect_of(part).map(|r| (b.gfx.engine(), r))
     })
     .flatten() else {
+        crate::menu::let_go();
+        with(hwnd, |b| {
+            b.open = None;
+            b.light();
+        });
         return;
     };
     let front = FRONT.with(|f| f.get());
+    let mut traffic = Traffic::default();
     let (entries, list) = match part {
+        Part::Network => {
+            crate::quick::read_network_for(hwnd, TIMER_TICK);
+            (network_menu(&mut traffic), vec![])
+        }
         Part::Dock => (dock_menu(), vec![]),
         Part::App => (app_menu(front), vec![]),
         Part::Widget(id) if second => (size_menu(id), vec![]),
@@ -1212,7 +1324,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
     };
     // A widget's panel hangs centred under it, a menu from its title's left edge.
     let place = match part {
-        Part::Widget(_) => Place::Below { centre_x: (anchor.left + anchor.right) / 2, top: anchor.bottom + (anchor.bottom - anchor.top) / 3 },
+        Part::Widget(_) | Part::Network => Place::Below { centre_x: (anchor.left + anchor.right) / 2, top: anchor.bottom + (anchor.bottom - anchor.top) / 3 },
         _ => Place::Dropdown { anchor, min_w: 210.0 },
     };
     let mut resized = None;
@@ -1234,6 +1346,14 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
             resized = Some(*size);
             Reply::Keep(size_menu(id))
         }
+        Event::Toggled(WIFI) if part == Part::Network => {
+            crate::quick::set_wifi(!crate::quick::network_state().0.unwrap_or(false));
+            Reply::Keep(network_menu(&mut traffic))
+        }
+        Event::Timer(TIMER_TICK) if part == Part::Network => {
+            tick(hwnd);
+            Reply::Keep(network_menu(&mut traffic))
+        }
         Event::Timer(TIMER_TICK) if let Part::Widget(id) = part => {
             tick(hwnd);
             Reply::Keep(if second { size_menu(id) } else { widget_menu(id) })
@@ -1251,10 +1371,13 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
             a.run();
         }
     }
-    with(hwnd, |b| {
-        b.open = None;
-        b.light();
-    });
+    // (Handed over, the next one lights its own part in a moment.)
+    if !crate::menu::handed_over() {
+        with(hwnd, |b| {
+            b.open = None;
+            b.light();
+        });
+    }
     if let Part::Widget(id) = part {
         if let Some(size) = resized {
             crate::edit_config(|c| {
@@ -1281,6 +1404,8 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
             crate::RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
             PostQuitMessage(0)
         },
+        Some(WIFI_PICK) => crate::tiles::open_page("ms-availablenetworks:"),
+        Some(NETWORK_SETTINGS) => crate::tiles::open_page("ms-settings:network-status"),
         Some(QUIT_DOCK) => unsafe { PostQuitMessage(0) },
         Some(NEW_WINDOW) if front.is_invalid() => crate::apps::launch("explorer.exe", ""),
         Some(NEW_WINDOW) => {
@@ -1316,7 +1441,7 @@ fn press(hwnd: HWND, part: Part) {
     match part {
         // Not set up yet (no city chosen): straight to where that's done.
         Part::Widget(id) if BRIEFS.with(|b| b.borrow().iter().any(|(w, b)| *w == id && b.setup)) => crate::settings::open_widget(&engine, id),
-        Part::Dock | Part::App | Part::Windows | Part::Widget(_) => {
+        Part::Dock | Part::App | Part::Windows | Part::Network | Part::Widget(_) => {
             let same = with(hwnd, |b| b.open == Some(part)).unwrap_or(false);
             if same && crate::menu::is_open() {
                 crate::menu::dismiss();
@@ -1327,7 +1452,7 @@ fn press(hwnd: HWND, part: Part) {
             }
         }
         Part::Search => crate::search::toggle(),
-        Part::Network | Part::Controls => {
+        Part::Controls => {
             crate::quick::toggle(&engine, zone, zone.bottom, zone, r);
             lit_while(hwnd, part, crate::quick::is_open());
         }
@@ -1438,7 +1563,7 @@ fn hovered(hwnd: HWND, part: Option<Part>) {
         tray_click(hwnd, part, crate::tray::Click::Hover);
     }
     if switch && crate::menu::is_open() && let Some(p) = part {
-        crate::menu::dismiss();
+        crate::menu::hand_over();
         unsafe {
             let _ = PostMessageW(hwnd, WM_APP_MENU, WPARAM(p.code()), LPARAM(0));
         }

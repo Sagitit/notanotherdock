@@ -724,6 +724,11 @@ fn with<R>(f: impl FnOnce(&mut Settings) -> R) -> Option<R> {
     })
 }
 
+/// The card a page with tabs opens on: the first tab.
+fn first_tab(page: usize) -> usize {
+    if page == 0 { 2 } else { 0 }
+}
+
 /// The Widgets page.
 pub const WIDGETS_PAGE: usize = 5;
 
@@ -879,7 +884,6 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
         .ok()?;
         let (dark, accent) = theme();
         let (cfg, revision) = Config::load();
-        let first_tab = if cfg.glass().liquid { 2 } else { 0 };
         let backdrop = SettingsBackdrop::apply(hwnd, &cfg, dark);
         apply_window_theme(hwnd, dark);
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0,
@@ -910,7 +914,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             document: SettingsDocument::new(cfg, revision),
             navigation: Navigation {
                 page: 0,
-                sub: Some(first_tab),
+                sub: Some(first_tab(0)),
                 parent_scroll: 0.0,
                 slide: 0.0,
                 scroll: 0.0,
@@ -1833,21 +1837,27 @@ impl Settings {
         rect(x, y, x + width - 4.0 * s, y + if style { 94.0 } else { 36.0 } * s)
     }
 
-    /// The soft look's pictures of the glass types on a card `width` wide: how many side by side,
+    /// The pictures of the glass types on a card `width` wide: how many side by side,
     /// how high each is, and how many rows of them.
     fn picture_grid(&self, width: f32, count: usize) -> (usize, f32, usize) {
         let s = self.s;
         let across = if width < 600.0 * s { 3 } else { count.max(4) };
-        let w = (width - 24.0 * s + PICTURE_GAP * s) / across as f32 - PICTURE_GAP * s;
+        let w = (width - 2.0 * self.picture_inset() + PICTURE_GAP * s) / across as f32 - PICTURE_GAP * s;
         (across, (w * 0.62).round(), count.div_ceil(across))
+    }
+
+    /// How far in from their card's sides the pictures are: with no card drawn round them, only
+    /// the room for the ring round the one that's on.
+    fn picture_inset(&self) -> f32 {
+        if self.soft() { 12.0 * self.s } else { 5.0 * self.s }
     }
 
     /// Picture `k` of `count` on `card` (its name goes below it).
     fn picture_rect(&self, card: D2D_RECT_F, count: usize, k: usize) -> D2D_RECT_F {
         let s = self.s;
         let (across, h, _) = self.picture_grid(card.right - card.left, count);
-        let step = (card.right - card.left - 24.0 * s + PICTURE_GAP * s) / across as f32;
-        let x = card.left + 12.0 * s + (k % across) as f32 * step;
+        let step = (card.right - card.left - 2.0 * self.picture_inset() + PICTURE_GAP * s) / across as f32;
+        let x = card.left + self.picture_inset() + (k % across) as f32 * step;
         let y = card.top + 12.0 * s + (k / across) as f32 * (h + PICTURE_NAME * s);
         rect(x, y, x + step - PICTURE_GAP * s, y + h)
     }
@@ -1856,10 +1866,6 @@ impl Settings {
     /// for as long as none of that (or their size, the colours, the icons' look) changes.
     fn prepare_pictures(&mut self) -> Result<()> {
         use crate::gfx::IconAppearance;
-        if !self.soft() {
-            self.art.pictures = Pictures::default();
-            return Ok(());
-        }
         let Some((card, kinds)) = self.rows.placed.iter().find_map(|p| match &p.row.kind {
             Kind::Choice(options) if p.row.key == "background" => Some((p.card, options.iter().map(|o| o.0.clone()).collect::<Vec<_>>())),
             _ => None,
@@ -1979,10 +1985,9 @@ impl Settings {
         if has_tabs(self.navigation.page) && self.query_now().trim().is_empty() {
             let cards = self.view().page(self.navigation.page).cards;
             let order: &[usize] = match self.navigation.page {
-                // The soft look starts with its pictures of each glass type.
+                // It starts with the pictures of each glass type.
                 0 if soft && cards.len() > 4 => &[2, 4, 0, 3, 1],
-                0 if soft => &[2, 0, 3, 1],
-                0 => &[0, 2, 3, 1],
+                0 => &[2, 0, 3, 1],
                 1 => &[0, 1, 2, 3, 4],
                 6 => &[0, 1, 2, 3, 4],
                 _ => &[0, 1],
@@ -2044,7 +2049,7 @@ impl Settings {
                 let title_h = self.measure(&r.title, &fonts.body, text_w);
                 let desc_h = if r.desc.is_empty() { 0.0 } else { self.measure(&r.desc, &fonts.caption, text_w) };
                 let text_h = title_h + if desc_h > 0.0 { desc_h + s } else { 0.0 };
-                let pictures = soft && r.key == "background" && matches!(r.kind, Kind::Choice(_));
+                let pictures = r.key == "background" && matches!(r.kind, Kind::Choice(_));
                 let card_h = if let (true, Kind::Choice(options)) = (pictures, &r.kind) {
                     let (_, pic, rows) = self.picture_grid(card_w, options.len());
                     (rows as f32 * (pic + PICTURE_NAME * s) + 12.0 * s).round()
@@ -2052,7 +2057,7 @@ impl Settings {
                 let card = rect(left, y, left + card_w, y + card_h);
                 let (cy, xr) = (y + card_h / 2.0, card.right - 16.0 * s);
                 let ctl = match r.kind {
-                    Kind::Choice(_) if pictures => rect(card.left + soft::INSET * s, card.top, xr, card.bottom),
+                    Kind::Choice(_) if pictures => rect(card.left + inset * s, card.top, xr, card.bottom),
                     Kind::Toggle => rect(xr - 110.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Slider { .. } => rect(xr - 300.0 * s, cy - 16.0 * s, xr - 90.0 * s, cy + 16.0 * s),
                     Kind::Choice(_) if soft => rect((xr - ctl_w).round(), cy - 14.0 * s, xr, cy + 14.0 * s),
@@ -2167,7 +2172,7 @@ impl Settings {
                 }
                 return inside(&shifted(&p.card, -self.navigation.scroll + entrance_y), x, y).then_some(Hit::Open(i));
             }
-            if let (true, "background", Kind::Choice(options)) = (self.soft(), p.row.key, &p.row.kind) {
+            if let ("background", Kind::Choice(options)) = (p.row.key, &p.row.kind) {
                 let card = shifted(&p.card, -self.navigation.scroll + entrance_y);
                 return (0..options.len()).find(|&k| {
                     let r = self.picture_rect(card, options.len(), k);
@@ -2269,11 +2274,6 @@ impl Settings {
         true
     }
 
-    /// The card a page with tabs opens on: the first tab.
-    fn first_tab(&self, page: usize) -> usize {
-        if page == 0 && self.soft() { 2 } else { 0 }
-    }
-
     fn show(&mut self, page: usize, sub: Option<usize>, slide: f32) {
         self.input.focus = None;
         self.commit_text();
@@ -2297,7 +2297,7 @@ impl Settings {
         let y = if same && sub.is_none() && self.navigation.sub.is_some() { self.navigation.parent_scroll } else { 0.0 };
         self.navigation.parent_scroll = if same && sub.is_some() && self.navigation.sub.is_none() && !searched { self.navigation.scroll_to } else if searched { 0.0 } else if sub.is_some() { self.navigation.parent_scroll } else { 0.0 };
         self.navigation.page = page;
-        self.navigation.sub = if has_tabs(page) { Some(sub.unwrap_or(self.first_tab(page))) } else { sub };
+        self.navigation.sub = if has_tabs(page) { Some(sub.unwrap_or(first_tab(page))) } else { sub };
         self.navigation.slide = slide;
         self.navigation.scroll = y;
         self.navigation.scroll_to = y;
@@ -3446,12 +3446,6 @@ impl Settings {
                             pen.tab_bar(bar, ta)?;
                             pen.tab_pill(on, glass, ta)?;
                             names()?;
-                            if glass > 0.0 {
-                                pen.tab_lens(on, glass, ta, &|| {
-                                    pen.tab_bar(bar, ta)?;
-                                    names()
-                                })?;
-                            }
                         }
                         _ => {
                             fill_rr(rect(left, base-s, self.w-40.0*s, base), 0.0, pal.text, 0.10*ta)?;
@@ -3510,7 +3504,7 @@ impl Settings {
                     if link {
                         text(p.row.icon, &f.card_icon, rect(card.left + 14.0*s, card.top, card.left + 44.0*s, card.bottom), pal.text, a, centre, true)?;
                     }
-                    if let (true, "background", Kind::Choice(options)) = (soft, p.row.key, &p.row.kind) {
+                    if let ("background", Kind::Choice(options)) = (p.row.key, &p.row.kind) {
                         let current = self.get_choice(p.row.key);
                         for (k, (value, name)) in options.iter().enumerate() {
                             let r = self.picture_rect(card, options.len(), k);
@@ -3519,7 +3513,7 @@ impl Settings {
                             }
                             let held = self.input.pressed == Some(Hit::Sample(i, k));
                             let real = self.art.pictures.made.as_ref().and_then(|m| m.1.get(k));
-                            pen.glass_picture(value, real, r, *value == current, self.glow(Hit::Sample(i, k)), held, a)?;
+                            pen.glass_picture(value, real, r, *value == current, self.glow(Hit::Sample(i, k)), held, if soft { 10.0 } else { 6.0 }, a)?;
                             text(name, &f.caption, rect(r.left - 6.0 * s, r.bottom + 5.0 * s, r.right + 6.0 * s, r.bottom + 24.0 * s), pal.text, a, centre, true)?;
                         }
                         continue;

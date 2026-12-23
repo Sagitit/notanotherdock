@@ -186,6 +186,36 @@ fn read_network() -> String {
     }
 }
 
+/// Wi-Fi on or off (None: the PC has none) and the name of the network, as last read.
+pub fn network_state() -> (Option<bool>, String) {
+    let l = live();
+    (l.wifi, l.network)
+}
+
+/// Turns Wi-Fi on or off.
+pub fn set_wifi(on: bool) {
+    switch_radio(true, on);
+}
+
+/// Reads [`network_state`] afresh on a helper thread, then sends `owner` its timer `timer`.
+pub fn read_network_for(owner: HWND, timer: usize) {
+    let owner = owner.0 as isize;
+    let revision = RADIO_REQUEST[0].load(Ordering::Acquire);
+    std::thread::spawn(move || {
+        use windows::Win32::System::Com::*;
+        let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+        let (wifi, network) = (read_radios().0, read_network());
+        if let Ok(mut l) = LIVE.lock() && revision & 1 == 0 && revision == RADIO_REQUEST[0].load(Ordering::Acquire) {
+            l.wifi = wifi;
+            l.network = network;
+        }
+        unsafe {
+            let _ = PostMessageW(HWND(owner as *mut _), WM_TIMER, WPARAM(timer), LPARAM(0));
+            if init { CoUninitialize(); }
+        }
+    });
+}
+
 /// The names of the Bluetooth devices connected now (classic and low-energy).
 fn read_paired() -> Vec<String> {
     use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};

@@ -179,6 +179,18 @@ fn network() -> Net {
     net
 }
 
+/// How fast the connection to the internet can go (bits a second), if it says.
+pub fn link_speed() -> Option<u64> {
+    unsafe {
+        let mut index = 0u32;
+        if GetBestInterface(u32::from_ne_bytes([8, 8, 8, 8]), &mut index) != 0 {
+            return None;
+        }
+        let mut row = MIB_IF_ROW2 { InterfaceIndex: index, ..Default::default() };
+        GetIfEntry2(&mut row).is_ok().then_some(row.ReceiveLinkSpeed).filter(|v| (1_000_000..1_000_000_000_000).contains(v))
+    }
+}
+
 fn network_now() -> Net {
     unsafe {
         let mut index = 0u32;
