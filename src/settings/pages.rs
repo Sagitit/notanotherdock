@@ -574,7 +574,11 @@ impl View<'_> {
                         "widgets_tips",
                         "\u{E946}",
                         "Moving and sizing widgets",
-                        "Drag a widget on the dock to move it to either side of the apps. Drag the outer edge on a bottom dock, or either end on a side dock to change detail. Right-click it for its options.",
+                        if c.bar() {
+                            "Drag a widget along the top bar to move it. Click it for its details, right-click it for its size and options."
+                        } else {
+                            "Drag a widget on the dock to move it to either side of the apps. Drag the outer edge on a bottom dock, or either end on a side dock to change detail. Right-click it for its options."
+                        },
                         Note,
                     ),
                     row(

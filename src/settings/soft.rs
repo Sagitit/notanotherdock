@@ -154,6 +154,7 @@ impl Pen<'_> {
     /// it, where it lies: it's shown again inside the drop, magnified by `zoom` (across, down)
     /// about the middle and bent harder along the rim, with light on the edge and a shadow.
     pub fn lens(&self, r: D2D_RECT_F, glass: f32, zoom: (f32, f32), a: f32, below: &dyn Fn() -> Result<()>) -> Result<()> {
+        const RINGS: usize = 6;
         let s = self.s;
         let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         let round = (r.bottom - r.top).min(r.right - r.left) / 2.0;
@@ -161,15 +162,14 @@ impl Pen<'_> {
         self.shadow(r, [(4.0, 3.5, 0.035), (2.2, 2.4, 0.05), (0.8, 1.4, 0.08)], shown)?;
         let capsule = |r: D2D_RECT_F, round: f32| D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round };
         let bounds = rect(r.left - 1.0, r.top - 1.0, r.right + 1.0, r.bottom + 1.0);
-        let rim = 5.0 * s;
-        let (outer, ring): (ID2D1Geometry, ID2D1Geometry) = unsafe {
-            let factory = self.ctx.GetFactory()?;
-            let outer: ID2D1Geometry = factory.CreateRoundedRectangleGeometry(&capsule(r, round))?.cast()?;
-            let inner: ID2D1Geometry = factory
-                .CreateRoundedRectangleGeometry(&capsule(rect(r.left + rim, r.top + rim, r.right - rim, r.bottom - rim), (round - rim).max(0.0)))?
-                .cast()?;
-            let ring = factory.CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &[Some(outer.clone()), Some(inner)])?.cast()?;
-            (outer, ring)
+        // Towards the rim it bends more and more, in steps too small to see.
+        let factory = unsafe { self.ctx.GetFactory()? };
+        let outer: ID2D1Geometry = unsafe { factory.CreateRoundedRectangleGeometry(&capsule(r, round))?.cast()? };
+        let ring = |rim: f32| -> Result<ID2D1Geometry> {
+            unsafe {
+                let inner = factory.CreateRoundedRectangleGeometry(&capsule(rect(r.left + rim, r.top + rim, r.right - rim, r.bottom - rim), (round - rim).max(0.0)))?;
+                factory.CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &[Some(outer.clone()), Some(inner.cast()?)])?.cast()
+            }
         };
         let mut before = Matrix3x2::identity();
         unsafe { self.ctx.GetTransform(&mut before) };
@@ -182,13 +182,17 @@ impl Pen<'_> {
             unsafe { self.ctx.SetTransform(&before) };
             done
         };
-        self.push_mask(bounds, outer, shown);
+        self.push_mask(bounds, outer.clone(), shown);
         let inside = (|| -> Result<()> {
             see(zoom.0, zoom.1)?;
-            self.push_mask(bounds, ring, 1.0);
-            let bent = see(zoom.0 * 1.3, zoom.1 * 1.3);
-            unsafe { self.ctx.PopLayer() };
-            bent?;
+            for i in 1..=RINGS {
+                let t = i as f32 / RINGS as f32;
+                self.push_mask(bounds, ring((8.0 * (1.0 - t) + 1.2) * s)?, 1.0);
+                let more = 1.0 + 0.6 * t * t;
+                let bent = see(zoom.0 * more, zoom.1 * more);
+                unsafe { self.ctx.PopLayer() };
+                bent?;
+            }
             // A breath of white, light falling in from above and a little shade at the bottom.
             self.fill(r, round, WHITE, if self.dark { 0.07 } else { 0.10 })?;
             let gloss = self.shade((cx, r.top), (cx, r.bottom), &[(0.0, 1.0, 0.34), (0.42, 1.0, 0.04), (0.62, 0.0, 0.0), (1.0, 0.0, 0.16)], 1.0)?;
