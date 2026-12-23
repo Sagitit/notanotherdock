@@ -46,6 +46,12 @@ fn block(look: Look) -> bool {
     look != Look::Flyouts
 }
 
+/// How dark a layer goes on the glass so that words straight on it can be read over anything
+/// (blocks have their own colours; light glass is light enough).
+pub fn veil(ctx: &Ctx) -> Option<f32> {
+    (ctx.cfg.widget_look() == Some(Look::Flyouts) && !ctx.light && !ctx.cfg.layout.dock_edge.side()).then_some(0.32)
+}
+
 /// How wide (DIPs) at its narrowest and with everything.
 fn widths(ctx: &Ctx, look: Look, c: &Chip, first: bool) -> (f32, f32) {
     let m = |t: &str, face: Face, size: f32| (measure(ctx, t, face, size * ctx.s) / ctx.s).ceil() + 2.0;
@@ -163,6 +169,9 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
         }
         p.pen(!ctx.light, accent, |pen| {
             let sheet = Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true };
+            if let Some(dark) = veil(ctx) {
+                sheet.fill(rect(0.0, 0.0, w / s, p.h / s), ctx.radius / s, (0.0, 0.0, 0.0), dark)?;
+            }
             for part in &parts {
                 let k = part.id as usize;
                 let (Some(c), Some(&cw)) = (chips.get(k), each.get(k)) else { continue };
@@ -242,7 +251,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
         }
         (Look::Board, Chip::Reading { symbol, value, points, .. }) => {
             s.card(r)?;
-            s.minute(points, rect(l, mid - 2.0, rt, r.bottom), reading_colour(*symbol))?;
+            s.minute(*symbol, points, rect(l, mid - 2.0, rt, r.bottom), reading_colour(*symbol))?;
             let y = r.top + 15.0;
             s.quiet(short(*symbol), line(l + 8.0, y), 12.0, -1)?;
             s.text(value, rect(l + 30.0, y - 10.0, rt - 8.0, y + 10.0), 13.0, 600, 1, s.ink(), 0.97)
@@ -250,7 +259,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
         (_, Chip::Reading { symbol, value, full, points }) => {
             s.tile(r, BLUE, BLUE_FULL, full.unwrap_or(0.0))?;
             if full.is_none() {
-                s.minute(points, rect(l, r.top + 16.0, rt, r.bottom), (0.16, 0.54, 0.87))?;
+                s.minute(*symbol, points, rect(l, r.top + 16.0, rt, r.bottom), (0.12, 0.49, 0.81))?;
             }
             s.text(short(*symbol), line(l + 7.0, r.top + 14.0), 12.0, 400, -1, WHITE, 1.0)?;
             s.text(value, line(l + 7.0, r.bottom - 15.0), 16.0, 600, -1, WHITE, 1.0)
@@ -261,7 +270,13 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             s.text(change, line(l + 8.0, r.bottom - 15.0), 16.0, 600, -1, WHITE, 1.0)
         }
         (_, Chip::Quote { symbol, change, up, points, old }) => {
-            let c = if *old { s.ink() } else { up_down(*up, s.dark()) };
+            // (Brighter than in a panel, for the dock's thinner glass.)
+            let c = match (*old, *up, s.dark()) {
+                (true, ..) => s.ink(),
+                (_, true, true) => (0.54, 0.89, 0.49),
+                (_, false, true) => (1.0, 0.72, 0.75),
+                (_, up, dark) => up_down(up, dark),
+            };
             let mut l = l;
             if look == Look::Board {
                 s.card(r)?;
@@ -454,7 +469,7 @@ fn busy(f: f32) -> Option<Rgb> {
 
 impl Pen<'_> {
     /// Draws at `a` of full strength.
-    fn faded(&self, a: f32, draw: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
+    pub(super) fn faded(&self, a: f32, draw: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
         if a >= 0.995 {
             return draw(self);
         }

@@ -1269,6 +1269,10 @@ pub struct MusicLook<'a> {
     pub ink: bool,
     /// The colours it stands on (across), and how round its glass is.
     pub behind: Option<((crate::cards::Rgb, crate::cards::Rgb), f32)>,
+    /// How dark a layer lies on the glass, and how round the glass is.
+    pub veil: Option<(f32, f32)>,
+    /// The buttons are Windows' own symbols.
+    pub symbols: bool,
 }
 
 /// Where everything on the now-playing island goes, in its own pixels.
@@ -1431,6 +1435,12 @@ impl Gfx {
                     }
                     Ok(f)
                 };
+                if let Some((dark, r)) = look.veil {
+                    ctx.SetTransform(&Matrix3x2::identity());
+                    let area = D2D_RECT_F { left: ox, top: oy, right: ox + place.w, bottom: oy + h };
+                    let ink = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: dark }, None)?;
+                    ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: area, radiusX: r, radiusY: r }, &ink);
+                }
                 if let Some(((from, to), radius)) = look.behind {
                     let (gap, r) = crate::widgets::paint::hover_shape(radius, s, h, place.w);
                     let area = D2D_RECT_F { left: ox + gap, top: oy + gap, right: ox + place.w - gap, bottom: oy + h - gap };
@@ -1550,6 +1560,13 @@ impl Gfx {
                         let ink = brush(if look.enabled[i] { 0.96 } else { 0.3 })?;
                         let cx = ox + (z[0] + z[1]) / 2.0;
                         ctx.SetTransform(&upright(look.edge,cx,bmid,1.));
+                        if look.symbols {
+                            let sign: Vec<u16> = ["\u{F8AC}", if look.playing { "\u{F8AE}" } else { "\u{F5B0}" }, "\u{F8AD}"][i].encode_utf16().collect();
+                            let font = format(w!("Segoe Fluent Icons"), 16.0 * s, DWRITE_FONT_WEIGHT_NORMAL, true)?;
+                            let r = D2D_RECT_F { left: cx - 14.0 * s, top: bmid - 14.0 * s, right: cx + 14.0 * s, bottom: bmid + 14.0 * s };
+                            ctx.DrawText(&sign, &font, &r, &ink, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            continue;
+                        }
                         let shapes: Vec<ID2D1PathGeometry> = match i {
                             0 => vec![tri(cx, cx - 8.5 * s, bmid, 5.8 * s)?, tri(cx + 8.5 * s, cx, bmid, 5.8 * s)?],
                             2 => vec![tri(cx - 8.5 * s, cx, bmid, 5.8 * s)?, tri(cx, cx + 8.5 * s, bmid, 5.8 * s)?],

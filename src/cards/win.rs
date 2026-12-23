@@ -119,6 +119,14 @@ pub fn next_change(code: u32, hours: &[Ahead]) -> Option<String> {
     Some(if wet(code) { format!("{} until {}", what(code), h.name) } else { format!("{} from {}", what(h.code), h.name) })
 }
 
+/// What the top of a chart stands for: enough above the highest point to see what's going on. A
+/// peak loses its say over its last seconds, so the scale eases back instead of jumping.
+fn top_of(points: &[f32]) -> f32 {
+    let old = 60usize.saturating_sub(points.len());
+    let peak = points.iter().enumerate().map(|(i, v)| v * ((old + i + 1) as f32 / 6.0).min(1.0)).fold(0.0, f32::max);
+    (1.25 * peak).clamp(0.3, 1.0)
+}
+
 /// How far something coming in has got after `seconds`, in Windows' curve for it (0, 0, 0, 1).
 pub fn enter(seconds: f32, takes: f32) -> f32 {
     let u = (seconds / takes).clamp(0.0, 1.0).cbrt();
@@ -362,6 +370,8 @@ fn verdict(l: &Limit) -> Option<&'static str> {
         "Used up until it resets"
     } else if gone > 0.02 && l.full / gone > 1.0 && l.full > 0.1 {
         "On track to run out before it resets"
+    } else if l.full > 0.75 || (gone > 0.02 && l.full / gone >= 0.8 && l.full > 0.1) {
+        "Just about on pace"
     } else {
         "Well within your limit"
     })
@@ -499,12 +509,18 @@ impl Sheet<'_> {
         drawn
     }
 
-    /// The last minute, the newest at the right (each point 0-1).
-    fn minute(&self, points: &[f32], r: D2D_RECT_F, c: Rgb) -> Result<()> {
+    /// The last minute, the newest at the right (each point 0-1). Until there's a whole minute,
+    /// the first reading goes on to the left edge, fainter.
+    fn minute(&self, symbol: Symbol, points: &[f32], r: D2D_RECT_F, c: Rgb) -> Result<()> {
         let Some(p) = self.pen else { return Ok(()) };
+        let points = &points[points.len().saturating_sub(60)..];
+        let most = if matches!(symbol, Symbol::Processor | Symbol::Graphics) { top_of(points) } else { 1.0 };
         let r = self.down(r);
         let step = (r.right - r.left) / 59.0;
-        let line: Vec<_> = points.iter().rev().take(60).enumerate().map(|(i, v)| D2D_POINT_2F { x: r.right - i as f32 * step, y: mix(r.bottom - 1.0, r.top, v.clamp(0.0, 1.0) * self.grown) }).collect();
+        let line: Vec<_> = points.iter().rev().take(60).enumerate().map(|(i, v)| D2D_POINT_2F { x: r.right - i as f32 * step, y: mix(r.bottom - 1.0, r.top, (v / most).clamp(0.0, 1.0) * self.grown) }).collect();
+        if let Some(first) = line.last().filter(|q| q.x > r.left + 1.0) {
+            p.faded(0.5, |p| p.curve(&[D2D_POINT_2F { x: r.left, y: first.y }, *first], r.bottom, c, 1.4))?;
+        }
         p.curve(&line, r.bottom, c, 1.4)
     }
 
@@ -731,7 +747,11 @@ impl Panel {
             Content::Nothing => "\u{E946}",
         };
         s.icon(glyph, rect(l, 8.0, l + 16.0, 40.0), 16.0, s.ink(), 0.92)?;
-        s.body(&self.title, rect(l + 28.0, 8.0, r - 40.0, 40.0), 14.0, 600, -1)?;
+        let note = self.note.as_ref().filter(|_| !matches!(self.content, Content::Nothing));
+        s.body(&self.title, rect(l + 28.0, 8.0, r - if note.is_some() { 182.0 } else { 40.0 }, 40.0), 14.0, 600, -1)?;
+        if let Some(note) = note {
+            s.quiet(note, rect(r - 180.0, 8.0, r - 32.0, 40.0), 12.0, 1)?;
+        }
         s.small_button(SETTINGS, "\u{E713}", r - 24.0, 8.0)?;
         let mut y = 48.0;
         match &self.content {
@@ -838,7 +858,7 @@ impl Panel {
                     s.body(&g.title, rect(x + 38.0, y + 11.0, card.right - 8.0, y + 31.0), 14.0, 400, -1)?;
                     s.body(&g.value, rect(x + 12.0, y + 32.0, card.right - 8.0, y + 62.0), 28.0, 600, -1)?;
                     s.quiet(&g.detail, rect(x + 12.0, y + 62.0, card.right - 8.0, y + 79.0), 12.0, -1)?;
-                    s.minute(&g.points, rect(x + 1.0, y + 82.0, card.right - 1.0, card.bottom - 3.0), c)?;
+                    s.minute(g.symbol, &g.points, rect(x + 1.0, y + 82.0, card.right - 1.0, card.bottom - 3.0), c)?;
                     s.outline(card, 4.0, c, 0.62, 1.0)?;
                     if i % 2 == 1 || wide {
                         y += 124.0;
@@ -914,7 +934,7 @@ impl Panel {
                     y = card.bottom + 4.0;
                 }
                 if all.iter().any(|g| g.gone.is_some()) {
-                    s.quiet("The upright line is how much of the time has passed.", rect(l + 4.0, y, r, y + 20.0), 12.0, -1)?;
+                    s.quiet("The upright line is how much of the time has passed.", rect(l, y, r, y + 20.0), 12.0, -1)?;
                     y += 24.0;
                 }
             }
@@ -940,7 +960,7 @@ impl Panel {
                 }
             }
         }
-        if let Some(note) = &self.note {
+        if let (Some(note), Content::Nothing) = (&self.note, &self.content) {
             s.quiet(note, rect(l + 4.0, y, r, y + 20.0), 12.0, -1)?;
             y += 24.0;
         }
@@ -1055,8 +1075,8 @@ impl Panel {
                     s.turn(i, r, |s| {
                         s.tile(r, BLUE, BLUE_FULL, g.full.unwrap_or(0.0))?;
                         if g.full.is_none() {
-                            // (Quiet enough to read the words over it.)
-                            s.minute(&g.points, rect(r.left, r.top + 50.0, r.right, r.bottom), (0.16, 0.54, 0.87))?;
+                            // (Between the title and the numbers.)
+                            s.minute(g.symbol, &g.points, rect(r.left, r.top + 36.0, r.right, r.bottom - 66.0), (0.55, 0.80, 1.0))?;
                         }
                         s.icon(icon(g.symbol), rect(r.left + 8.0, r.top + 9.0, r.left + 31.0, r.top + 31.0), 17.0, WHITE, 1.0)?;
                         s.text(&g.title, rect(r.left + 38.0, r.top + 9.0, r.right - 6.0, r.top + 31.0), 14.0, 400, -1, WHITE, 1.0)?;
@@ -1074,9 +1094,9 @@ impl Panel {
                     let r = at(0, row, 4, 0.94);
                     s.turn(i, r, |s| {
                         s.tile(r, if q.up { RISE } else { FALL }, WHITE, 0.0)?;
-                        s.text(&q.symbol, rect(r.left + 8.0, r.top + 15.0, r.left + 118.0, r.top + 37.0), 14.0, 600, -1, WHITE, 1.0)?;
-                        s.text(&q.name, rect(r.left + 8.0, r.top + 37.0, r.left + 118.0, r.top + 55.0), 12.0, 400, -1, WHITE, 0.95)?;
-                        s.chart(&q.points, None, rect(r.left + 124.0, r.top + 19.0, r.right - 108.0, r.bottom - 20.0), r.bottom - 14.0, WHITE)?;
+                        s.text(&q.symbol, rect(r.left + 8.0, r.top + 15.0, r.left + 138.0, r.top + 37.0), 14.0, 600, -1, WHITE, 1.0)?;
+                        s.text(&q.name, rect(r.left + 8.0, r.top + 37.0, r.left + 138.0, r.top + 55.0), 12.0, 400, -1, WHITE, 0.95)?;
+                        s.chart(&q.points, None, rect(r.left + 144.0, r.top + 19.0, r.right - 96.0, r.bottom - 20.0), r.bottom - 14.0, WHITE)?;
                         s.text(&q.change, rect(r.right - 104.0, r.top + 13.0, r.right - 8.0, r.top + 38.0), 18.0, 600, 1, WHITE, 1.0)?;
                         s.text(&q.price, rect(r.right - 104.0, r.top + 38.0, r.right - 8.0, r.top + 56.0), 12.0, 400, 1, WHITE, 0.95)
                     })?;
@@ -1142,7 +1162,8 @@ impl Panel {
         // What it offers, in two low tiles.
         let y = PAD + row * (SIDE + GAP);
         let (l, r) = (PAD, s.w - PAD);
-        let split = if self.open.is_some() { (l + r) / 2.0 } else { l - GAP / 2.0 };
+        let note = self.note.as_ref().filter(|_| !matches!(self.content, Content::Nothing));
+        let split = if self.open.is_some() || note.is_some() { (l + r) / 2.0 } else { l - GAP / 2.0 };
         let quiet = |s: &mut Sheet, area: D2D_RECT_F, glyph: &str, words: &str, id: usize| -> Result<()> {
             s.fill(area, 3.0, s.ink(), 0.09)?;
             s.icon(glyph, rect(area.left + 8.0, area.top, area.left + 28.0, area.bottom), 14.0, s.ink(), 0.9)?;
@@ -1154,8 +1175,11 @@ impl Panel {
             quiet(s, rect(l, y, split - GAP / 2.0, y + 34.0), "\u{E8A7}", open, OPEN)?;
         }
         quiet(s, rect(split + GAP / 2.0, y, r, y + 34.0), "\u{E713}", "Settings", SETTINGS)?;
+        if let (Some(note), None) = (note, &self.open) {
+            s.quiet(note, rect(l + 8.0, y, split - GAP, y + 34.0), 12.0, -1)?;
+        }
         let mut y = y + 34.0;
-        if let (Some(note), false) = (&self.note, matches!(self.content, Content::Nothing)) {
+        if let (Some(note), Some(_)) = (note, &self.open) {
             s.quiet(note, rect(l + 4.0, y + 4.0, r, y + 22.0), 12.0, -1)?;
             y += 20.0;
         }
@@ -1195,7 +1219,19 @@ mod tests {
         let l = |full, gone| Limit { title: String::new(), detail: String::new(), value: String::new(), full, gone, clay: true };
         assert_eq!(verdict(&l(0.34, Some(0.6))), Some("Well within your limit"));
         assert_eq!(verdict(&l(0.81, Some(0.6))), Some("On track to run out before it resets"));
+        assert_eq!(verdict(&l(0.5, Some(0.6))), Some("Just about on pace"));
+        assert_eq!(verdict(&l(0.76, Some(0.99))), Some("Just about on pace"));
         assert_eq!(verdict(&l(0.81, None)), None);
+    }
+
+    #[test]
+    fn a_quiet_minute_still_shows_and_a_peak_eases_out() {
+        assert_eq!(top_of(&[]), 0.3);
+        assert_eq!(top_of(&[0.05; 60]), 0.3);
+        assert_eq!(top_of(&[0.9; 60]), 1.0);
+        let mut p = [0.1; 60];
+        let tops: Vec<f32> = (0..6).map(|i| { p = [0.1; 60]; p[i] = 0.6; top_of(&p) }).collect();
+        assert!(tops.windows(2).all(|t| t[0] <= t[1]) && tops[5] == 0.75);
     }
 
     #[test]
