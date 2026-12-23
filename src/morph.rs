@@ -199,6 +199,12 @@ pub struct Stage {
     search_return:CubicBezierEasingFunction,
     /// It hangs from the bar at the top of the screen (see [`Stage::aim`]).
     hang: bool,
+    /// Its glass is loose pieces, so it comes in whole wherever it opens from.
+    pub loose: bool,
+    /// Hanging, it slides in from the side of the screen instead.
+    pub side: bool,
+    /// Where it's sliding to, once it has set off.
+    slid: Cell<Option<(f32, f32)>>,
     /// Where the panel is in the window, or on its way to (only kept up when hanging).
     flight: Cell<Flight>,
     /// The window on screen.
@@ -230,6 +236,9 @@ impl Stage {
             rise:false,
             search_return:c.CreateCubicBezierEasingFunction(v2(0.7,0.),v2(0.8,0.1))?,
             hang: false,
+            loose: false,
+            side: false,
+            slid: Cell::new(None),
             flight: Cell::new(Flight::still([0.0; 4])),
             frame: RECT::default(),
             panel: RECT::default(),
@@ -251,7 +260,7 @@ impl Stage {
     /// It's about to open from `from`: hanging, if that's in the bar at the top of the screen.
     pub fn aim(&mut self, from: RECT) {
         if self.opened.get().is_none() {
-            self.hang = crate::topbar::holds(from);
+            self.hang = self.loose || crate::topbar::holds(from);
         }
     }
 
@@ -471,7 +480,12 @@ impl Stage {
         let still = crate::motion::reduced();
         let small = if still { 1.0 } else { SMALL };
         let fresh = self.jumped.replace(false) || !unsafe { IsWindowVisible(hwnd) }.as_bool();
-        let middle = |r: RECT| v3((r.right - r.left) as f32 / 2.0, 0.0, 0.0);
+        if self.side && !still {
+            return self.sweep(hwnd, c, g, open, fresh);
+        }
+        // (From the side of what it belongs to.)
+        let above = self.panel.bottom <= self.from.top;
+        let middle = |r: RECT| v3((r.right - r.left) as f32 / 2.0, if above { (r.bottom - r.top) as f32 } else { 0.0 }, 0.0);
         if fresh {
             self.rest(g);
             let _ = g.panel.SetCenterPoint(middle(self.panel));
@@ -501,6 +515,61 @@ impl Stage {
         }
         let _ = g.panel.SetCenterPoint(middle(self.panel));
         if self.appear(c, g, if open { 1.0 } else { small }, if open { 1.0 } else { 0.0 }).is_err() && open {
+            self.rest(g);
+        }
+    }
+
+    /// Comes in from the side of the screen the panel is near, and goes back out there.
+    fn sweep(&self, hwnd: HWND, c: &Compositor, g: &Glass, open: bool, fresh: bool) {
+        let (bx, by) = self.base();
+        let out = bx + (self.frame.right - self.panel.left) as f32;
+        let size = v2((self.panel.right - self.panel.left) as f32, (self.panel.bottom - self.panel.top) as f32);
+        if fresh {
+            self.rest(g);
+            self.slid.set(None);
+            let _ = g.panel.SetOffset(v3(out, by, 0.0));
+            // (Not to be seen until it sets off.)
+            let _ = g.panel.SetOpacity(0.0);
+        }
+        if open && (self.waiting.get() || self.slid.get() == Some((bx, by))) {
+            // On its way there already: at most it got longer.
+            let _ = g.panel.SetSize(size);
+            return;
+        }
+        unsafe {
+            let _ = KillTimer(hwnd, TIMER_START);
+            let _ = KillTimer(hwnd, TIMER_SETTLE);
+        }
+        self.opened.set(open.then(Instant::now));
+        self.clip(hwnd, None);
+        self.waiting.set(open && fresh);
+        if open && fresh {
+            unsafe { SetTimer(hwnd, TIMER_START, START_AFTER_MS, None) };
+            return;
+        }
+        self.slid.set(open.then_some((bx, by)));
+        let run = || -> Result<()> {
+            let start = HSTRING::from("this.StartingValue");
+            let a = c.CreateVector3KeyFrameAnimation()?;
+            a.InsertExpressionKeyFrame(0.0, &start)?;
+            if open {
+                g.panel.SetSize(size)?;
+                g.panel.SetOpacity(1.0)?;
+                // A spring with no give: quick to come, soft to land.
+                let (steps, lasts) = spring(1.0, 420.0);
+                let linear = c.CreateLinearEasingFunction()?;
+                for &(t, x) in steps.iter().skip(1) {
+                    a.InsertExpressionKeyFrameWithEasingFunction(t, &HSTRING::from(format!("this.StartingValue + (Vector3({bx}, {by}, 0) - this.StartingValue) * {x:.5}")), &linear)?;
+                }
+                a.SetDuration(ms((lasts * pace()) as u32))?;
+                unsafe { SetTimer(hwnd, TIMER_SETTLE, (lasts * pace()) as u32 + 20, None) };
+            } else {
+                a.InsertKeyFrameWithEasingFunction(1.0, v3(out, by, 0.0), &self.close_ease)?;
+                a.SetDuration(ms(close_ms()))?;
+            }
+            g.panel.StartAnimation(&HSTRING::from("Offset"), &a)
+        };
+        if run().is_err() && open {
             self.rest(g);
         }
     }

@@ -121,18 +121,19 @@ fn by_app(notes: Vec<Note>) -> Vec<Note> {
     notes
 }
 
-/// Where cards `high` tall start when stacked under the heading, `same` apart when from one app
-/// and `other` apart otherwise (DIPs).
-fn stack<'a>(apps: impl Iterator<Item = &'a str>, high: f32, same: f32, other: f32) -> Vec<f32> {
+/// Where cards (each its app, and how tall) start when stacked under the heading, `same` apart
+/// when from one app and `other` apart otherwise (DIPs).
+fn stack<'a>(cards: impl Iterator<Item = (&'a str, f32)>, same: f32, other: f32) -> Vec<f32> {
     let mut top = NOTE_HEAD;
     let mut last = None;
-    apps.map(|app| {
-        if let Some(last) = last.replace(app) {
-            top += high + if last == app { same } else { other };
-        }
-        top
-    })
-    .collect()
+    cards
+        .map(|(app, high)| {
+            if let Some((last, tall)) = last.replace((app, high)) {
+                top += tall + if last == app { same } else { other };
+            }
+            top
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -151,8 +152,8 @@ mod stacking_tests {
 
     #[test]
     fn one_apps_cards_sit_closer_than_two_apps_cards() {
-        assert_eq!(stack(["a", "a", "b"].into_iter(), 70.0, 6.0, 12.0), [NOTE_HEAD, NOTE_HEAD + 76.0, NOTE_HEAD + 158.0]);
-        assert!(stack(std::iter::empty(), 70.0, 6.0, 12.0).is_empty());
+        assert_eq!(stack([("a", 70.0), ("a", 50.0), ("b", 70.0)].into_iter(), 6.0, 12.0), [NOTE_HEAD, NOTE_HEAD + 76.0, NOTE_HEAD + 138.0]);
+        assert!(stack(std::iter::empty(), 6.0, 12.0).is_empty());
     }
 }
 
@@ -176,6 +177,8 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// What [`Calendar::on_click`] says for the dock's own Settings, on the widgets.
+const WIDGETS: &str = "widgets";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
@@ -189,6 +192,9 @@ enum Hit {
     Dismiss(usize),
     /// "N more" (opens Windows' notification centre), or the note that reading is turned off.
     More,
+    /// The soft look's buttons at the bottom: the widgets' settings, and closing the panel.
+    Widgets,
+    Close,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -232,6 +238,10 @@ struct Calendar {
     hover: Option<Hit>,
     /// The soft look that goes with liquid glass.
     soft: bool,
+    /// Its glass: a piece for every card and button.
+    shards: RefCell<crate::gfx::Shards>,
+    /// How many lines of text each notification takes there (by its id and words).
+    lines: RefCell<std::collections::HashMap<(u32, String), usize>>,
     tracking: bool,
     /// The clock on screen: clicks there toggle the panel.
     zone: RECT,
@@ -476,6 +486,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
         let mut stage = crate::morph::Stage::new(&c).ok()?;
         stage.rise=true;
         let dwrite = gfx.dwrite();
+        let shards = RefCell::new(crate::gfx::Shards::new(&c, &panel).ok()?);
         let round = crate::gfx::Rounded::new(&panel);
         let t = today();
         Some(Calendar {
@@ -501,6 +512,8 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
             selected: None,
             hover: None,
             soft: false,
+            shards,
+            lines: RefCell::default(),
             tracking: false,
             zone: RECT::default(),
             s: 1.0,
@@ -575,8 +588,14 @@ impl Calendar {
             let y = dock_top - (10.0 * s) as i32 - h;
             let most = ((self.height_for(MAX_CARDS + 1) + month_h) * s).round() as i32;
             let panel = RECT { left: x, top: y, right: x + w, bottom: y + h };
-            let panel = crate::dock::flyout_rect(self.zone, dock_top, screen, (10. * s) as i32, panel);
+            let mut panel = crate::dock::flyout_rect(self.zone, dock_top, screen, (10. * s) as i32, panel);
             self.down = crate::dock::opens_down(self.zone, dock_top, screen);
+            self.stage.loose = self.soft;
+            self.stage.side = self.soft && self.down;
+            if self.stage.side {
+                // From the bar it comes in at the screen's side, and stays by it.
+                (panel.left, panel.right) = (screen.right - w, screen.right);
+            }
             let room = if self.down {
                 RECT { bottom: panel.top + most.max(h), ..panel }
             } else {
@@ -587,7 +606,13 @@ impl Calendar {
             self.win_h = h as f32;
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 26.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
+            let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 1.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
+            self.round.bare(self.soft);
+            if self.soft {
+                self.shards.get_mut().dress(&self.gfx, &crate::config::Config::load().0, s);
+            } else {
+                self.shards.get_mut().clear();
+            }
             moved
         }
     }
@@ -638,17 +663,17 @@ impl Calendar {
         if self.soft { (SIDE, soft::W - 2.0 * SIDE) } else { (SIDE - 6.0, W - 2.0 * SIDE + 12.0) }
     }
 
-    fn card_h(&self) -> f32 {
-        if self.soft { soft::CARD_H } else { CARD_H }
+    fn card_h(&self, note: &Note) -> f32 {
+        if self.soft { soft::card_h(self.lines_of(note)) } else { CARD_H }
     }
 
     /// Where each of these notes' cards starts, stacked from the top (DIPs).
     fn tops<'a>(&self, notes: impl Iterator<Item = &'a Note>) -> Vec<f32> {
         if self.soft {
             // Cards from one app sit closer together.
-            stack(notes.map(app_key), soft::CARD_H, soft::SAME_APP_GAP, soft::GAP)
+            stack(notes.map(|n| (app_key(n), self.card_h(n))), soft::SAME_APP_GAP, soft::GAP)
         } else {
-            stack(notes.map(app_key), CARD_H, CARD_GAP, CARD_GAP)
+            stack(notes.map(|n| (app_key(n), CARD_H)), CARD_GAP, CARD_GAP)
         }
     }
 
@@ -661,7 +686,7 @@ impl Calendar {
     fn height_of(&self, notes: &[&Note]) -> f32 {
         let tops = self.tops(notes.iter().copied().take(MAX_CARDS));
         match tops.last() {
-            Some(last) if self.notes_allowed => last + self.card_h() + if notes.len() > MAX_CARDS { MORE_H } else { 0.0 } + NOTE_PAD,
+            Some(last) if self.notes_allowed => last + notes.get(tops.len() - 1).map_or(CARD_H, |n| self.card_h(n)) + if notes.len() > MAX_CARDS { MORE_H } else { 0.0 } + NOTE_PAD,
             _ => self.height_for(0),
         }
     }
@@ -673,17 +698,18 @@ impl Calendar {
         if !self.notes_allowed || n == 0 {
             return NOTE_HEAD + if self.soft { soft::EMPTY_H } else { EMPTY_H } + NOTE_PAD;
         }
-        let gap = if self.soft { soft::GAP } else { CARD_GAP };
-        NOTE_HEAD + n as f32 * (self.card_h() + gap) - gap + if more > 0 { MORE_H } else { 0.0 } + NOTE_PAD
+        let (gap, high) = if self.soft { (soft::GAP, soft::card_h(2)) } else { (CARD_GAP, CARD_H) };
+        NOTE_HEAD + n as f32 * (high + gap) - gap + if more > 0 { MORE_H } else { 0.0 } + NOTE_PAD
     }
 
     fn cell(&self, i: usize) -> D2D_RECT_F {
         let s = self.s;
         let (col, row) = ((i % 7) as f32, (i / 7) as f32);
         let (left, grid) = if self.soft { (soft::GRID_X, soft::GRID_Y) } else { (SIDE, GRID_Y) };
-        let l = (left + col * CELL) * s;
-        let t = (self.nh + grid + row * CELL) * s;
-        D2D_RECT_F { left: l, top: t, right: l + CELL * s, bottom: t + CELL * s }
+        let (w, h) = if self.soft { (soft::CELL_W, soft::CELL_H) } else { (CELL, CELL) };
+        let l = (left + col * w) * s;
+        let t = (self.nh + grid + row * h) * s;
+        D2D_RECT_F { left: l, top: t, right: l + w * s, bottom: t + h * s }
     }
 
     fn button(&self, hit: Hit) -> D2D_RECT_F {
@@ -695,7 +721,7 @@ impl Calendar {
         }
         let card = |i: usize| (SIDE - 6.0, NOTE_HEAD + i as f32 * (CARD_H + CARD_GAP), W - 2.0 * SIDE + 12.0);
         match hit {
-            Hit::Note(i) => self.card_rect(NOTE_HEAD + i as f32 * (CARD_H + CARD_GAP)),
+            Hit::Note(i) => self.card_rect(NOTE_HEAD + i as f32 * (CARD_H + CARD_GAP), CARD_H),
             Hit::Prev => r(W - SIDE - 72.0, top + MONTH_Y + 4.0, 32.0, 32.0),
             Hit::Next => r(W - SIDE - 36.0, top + MONTH_Y + 4.0, 32.0, 32.0),
             Hit::Notifications => r(SIDE - 4.0, top + FOOT_Y, 140.0, 36.0),
@@ -711,14 +737,16 @@ impl Calendar {
                 let t = if self.notes_allowed && n > 0 { NOTE_HEAD + n as f32 * (CARD_H + CARD_GAP) - CARD_GAP + 2.0 } else { NOTE_HEAD };
                 r(SIDE - 6.0, t, W - 2.0 * SIDE + 12.0, if n > 0 { MORE_H - 4.0 } else { EMPTY_H })
             }
+            // (Only the soft look has these.)
+            Hit::Widgets | Hit::Close => r(0.0, 0.0, 0.0, 0.0),
         }
     }
 
     /// A card whose top is at `t` DIPs.
-    fn card_rect(&self, t: f32) -> D2D_RECT_F {
+    fn card_rect(&self, t: f32, high: f32) -> D2D_RECT_F {
         let s = self.s;
         let (l, w) = self.card_span();
-        D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + self.card_h()) * s }
+        D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + high) * s }
     }
 
     /// Where the leaving animation is: how far each part has gone.
@@ -744,7 +772,7 @@ impl Calendar {
             return (0..self.cards().0)
                 .map(|i| {
                     let dx = self.swipe_dx(self.notes[i].id);
-                    (i, shift(self.card_rect(tops[i]), dx), swipe_fade(dx, card_w))
+                    (i, shift(self.card_rect(tops[i], self.card_h(&self.notes[i])), dx), swipe_fade(dx, card_w))
                 })
                 .collect();
         };
@@ -760,7 +788,7 @@ impl Calendar {
                     // Slides off to the right and fades (carrying on from where a swipe let go).
                     let p = ((t - gone as f32 * stagger_ms()) / out_ms()).clamp(0.0, 1.0);
                     let dx = lerp(fx.from_dx, card_w + 24.0 * s, ease_out(p));
-                    v.push((i, shift(self.card_rect(tops[i]), dx), swipe_fade(fx.from_dx, card_w) * (1.0 - p)));
+                    v.push((i, shift(self.card_rect(tops[i], self.card_h(note)), dx), swipe_fade(fx.from_dx, card_w) * (1.0 - p)));
                     gone += 1;
                 }
             } else {
@@ -768,7 +796,7 @@ impl Calendar {
                     // Moves up into the gap; one coming up from below fades in.
                     let from = tops[i.min(MAX_CARDS)];
                     let a = if i >= MAX_CARDS { q } else { 1.0 };
-                    v.push((i, self.card_rect(lerp(from, after[kept], q)), a));
+                    v.push((i, self.card_rect(lerp(from, after[kept], q), self.card_h(note)), a));
                 }
                 kept += 1;
             }
@@ -906,7 +934,12 @@ impl Calendar {
 
     /// What's clickable right now.
     fn hits(&self) -> Vec<Hit> {
-        let mut v = vec![Hit::Prev, Hit::Next, Hit::Notifications, Hit::Settings];
+        let mut v = vec![Hit::Prev, Hit::Next, Hit::Settings];
+        if self.soft {
+            v.extend([Hit::Widgets, Hit::Close]);
+        } else {
+            v.push(Hit::Notifications);
+        }
         let (n, more) = self.cards();
         let n = if self.fx.is_some() { 0 } else { n };
         if self.notes_allowed && n > 0 {
@@ -1220,6 +1253,8 @@ impl Calendar {
                     return Some("");
                 }
             }
+            Hit::Widgets => return Some(WIDGETS),
+            Hit::Close => return Some(""),
             Hit::More => return Some(if self.notes_allowed { "ms-actioncenter:" } else { "ms-settings:privacy-notifications" }),
         }
         None
@@ -1245,10 +1280,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
-                with(|c| {
+                let off = with(|c| {
                     let (x, y) = c.stage.xy(lp);
-                    c.on_press(x, y)
+                    c.on_press(x, y);
+                    c.soft && c.hit(x, y).is_none() && !c.shards.borrow().hold(x, y)
                 });
+                // Between the pieces of glass there's only the desktop.
+                if off == Some(true) {
+                    close();
+                }
                 LRESULT(0)
             }
             WM_CAPTURECHANGED => {
@@ -1267,8 +1307,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     return LRESULT(0);
                 }
                 if let Some(Some(uri)) = with(|c| c.on_click(x, y)) {
+                    let engine = with(|c| c.gfx.engine());
                     close();
-                    if !uri.is_empty() {
+                    if uri == WIDGETS {
+                        if let Some(engine) = engine {
+                            crate::settings::open_on(&engine, crate::settings::WIDGETS_PAGE, None);
+                        }
+                    } else if !uri.is_empty() {
                         crate::status::open(uri);
                     }
                 }

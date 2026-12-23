@@ -1,31 +1,44 @@
-//! How Quick Settings looks while the dock is liquid glass: a grid of round glass buttons, the
-//! first two as wide ones with their name and state beside what's playing, thick sliders on
-//! cards of their own, and a small row of buttons at the bottom. (The other glass types keep the
-//! Windows 11 look, drawn in `quick.rs`.)
+//! How Quick Settings looks while the dock is liquid glass: nothing behind it, only separate
+//! pieces of glass floating over the screen. Round buttons and wide ones with their name and
+//! state, what's playing, a slider on a card each, and a small row of buttons at the bottom. (The
+//! other glass types keep the Windows 11 look, drawn in `quick.rs`.)
 
 use super::*;
+use crate::gfx::Shard;
 use crate::power::Mode;
 use crate::symbols::{self, Symbol};
 
-/// Layout, in DIPs: a grid of round cells, four across.
-pub(super) const W: f32 = 324.0;
+/// Layout, in DIPs: a grid of round cells, four across. (Beside the screen's edge the right
+/// margin is a little narrower.)
+const GRID: f32 = 292.0;
+pub(super) const W: f32 = SIDE + GRID + 12.0;
+pub(super) const TOP: f32 = 8.0;
 pub(super) const CELL: f32 = 64.0;
 const GAP: f32 = 12.0;
 pub(super) const STEP: f32 = CELL + GAP;
-/// The first cells are wide: two cells and the gap between them.
+/// Wide buttons take two cells and the gap between them. The first two are beside what's playing.
 const WIDE: usize = 2;
 const WIDE_W: f32 = CELL * 2.0 + GAP;
 /// While choosing, the buttons you can add have their names below them.
 const NAME_H: f32 = 18.0;
-pub(super) const CARD_H: f32 = 66.0;
+pub(super) const CARD_H: f32 = 64.0;
 pub(super) const CARD_STEP: f32 = CARD_H + GAP;
-pub(super) const FOOT_H: f32 = 48.0;
-const CARD_ROUND: f32 = 24.0;
-const BAR_H: f32 = 26.0;
+pub(super) const FOOT_H: f32 = 36.0;
+const PILL_H: f32 = 24.0;
+/// Who used the camera or the microphone, above everything.
+pub(super) const HEAD_H: f32 = PILL_H + 6.0;
+const PLAY_ROUND: f32 = 31.0;
+const CARD_ROUND: f32 = 26.0;
+/// A slider's line: how thick, how far down its card, and how far beyond its ends still counts.
+const LINE: f32 = 4.0;
+const LINE_Y: f32 = 41.5;
+const LINE_MORE: f32 = 8.0;
 
-/// How many rows of the grid `n` buttons take. What's playing always has the first two.
+/// How many rows of the grid `n` buttons take. What's playing always has the first two. Then come
+/// a wide one and two round ones, two round ones and a wide one, and rows of four.
 pub(super) fn rows(n: usize) -> f32 {
-    (WIDE + n.saturating_sub(WIDE).div_ceil(4)) as f32
+    let m = n.saturating_sub(WIDE);
+    (WIDE + usize::from(m > 0) + usize::from(m > 3) + m.saturating_sub(6).div_ceil(4)) as f32
 }
 
 /// How tall the buttons you can add are, all together.
@@ -39,54 +52,82 @@ fn at(l: f32, t: f32, w: f32, h: f32) -> D2D_RECT_F {
 
 /// Button `i`, counted from the first one shown.
 pub(super) fn tile(i: usize) -> D2D_RECT_F {
-    if i < WIDE {
-        return at(SIDE, TILE_Y + i as f32 * STEP, WIDE_W, CELL);
-    }
-    let k = i - WIDE;
-    at(SIDE + (k % 4) as f32 * STEP, TILE_Y + (WIDE + k / 4) as f32 * STEP, CELL, CELL)
+    let (col, row, wide) = match i {
+        0 | 1 => (0, i, true),
+        2 => (0, 2, true),
+        3 | 4 => (i - 1, 2, false),
+        5 | 6 => (i - 5, 3, false),
+        7 => (2, 3, true),
+        _ => ((i - 8) % 4, 4 + (i - 8) / 4, false),
+    };
+    at(SIDE + col as f32 * STEP, TOP + row as f32 * STEP, if wide { WIDE_W } else { CELL }, CELL)
 }
 
 pub(super) fn spare(i: usize, top: f32) -> D2D_RECT_F {
     at(SIDE + (i % 4) as f32 * STEP, top + (i / 4) as f32 * (STEP + NAME_H), CELL, CELL)
 }
 
-/// What's playing: beside the wide buttons.
+/// What's playing: beside the first two buttons.
 pub(super) fn playing() -> D2D_RECT_F {
-    at(SIDE + 2.0 * STEP, TILE_Y, WIDE_W, CELL + STEP)
+    at(SIDE + 2.0 * STEP, TOP, WIDE_W, CELL + STEP)
 }
 
 /// Its buttons: previous, play or pause, next.
 pub(super) fn play_button(i: usize) -> D2D_RECT_F {
     let card = playing();
-    let w = (WIDE_W - 16.0) / 3.0;
-    at(card.left + 8.0 + i as f32 * w, card.bottom - 46.0, w, 38.0)
+    at(card.left + 10.0 + i as f32 * 40.0, card.top + 93.0, 40.0, 36.0)
 }
 
 /// Slider `i`'s card, with the first one's top at `top`.
 pub(super) fn card(i: usize, top: f32) -> D2D_RECT_F {
-    at(SIDE, top + i as f32 * CARD_STEP, W - SIDE * 2.0, CARD_H)
+    at(SIDE, top + i as f32 * CARD_STEP, GRID, CARD_H)
 }
 
-/// The slider on `card` (`more`: there's a button beside it), and that button.
+/// The slider's line on `card` (`more`: there's a button beside it), and that button.
 pub(super) fn bar(card: D2D_RECT_F, more: bool) -> (D2D_RECT_F, D2D_RECT_F) {
-    let (l, r, t) = (card.left + 14.0, card.right - 14.0, card.top + 29.0);
-    let right = if more { r - BAR_H - 10.0 } else { r };
-    (at(l, t, right - l, BAR_H), at(r - BAR_H, t, BAR_H, BAR_H))
+    let to = if more { 213.5 } else { 254.0 };
+    let line = D2D_RECT_F { left: card.left + 37.0, right: card.left + to, top: card.top + LINE_Y - LINE / 2.0, bottom: card.top + LINE_Y + LINE / 2.0 };
+    (line, at(card.left + 252.0, card.top + LINE_Y - 13.0, 26.0, 26.0))
+}
+
+/// The symbol in front of a slider's line.
+pub(super) fn level_icon(line: D2D_RECT_F) -> D2D_RECT_F {
+    at(line.left - 26.0, line.top + LINE / 2.0 - 12.0, 18.0, 24.0)
+}
+
+/// Where a click sets the slider with this line.
+pub(super) fn track(line: D2D_RECT_F) -> D2D_RECT_F {
+    D2D_RECT_F { left: line.left - LINE_MORE, right: line.right + LINE_MORE, top: line.top - 11.0, bottom: line.bottom + 11.0 }
+}
+
+/// The line in what [`track`] gives, both in pixels.
+pub(super) fn line_in(track: D2D_RECT_F, s: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left: track.left + LINE_MORE * s, right: track.right - LINE_MORE * s, top: track.top + 11.0 * s, bottom: track.bottom - 11.0 * s }
 }
 
 /// The bottom row, centred: the battery (if there's one), choosing buttons, settings, power.
 pub(super) fn foot(which: Hit, top: f32, battery: bool) -> D2D_RECT_F {
-    const H: f32 = 30.0;
-    let b = if battery { 72.0 } else { 0.0 };
-    let all = b + 108.0 + 8.0 + H + 8.0 + H;
-    let x = (W - all) / 2.0;
+    let b = if battery { 68.0 } else { 0.0 };
+    let all = b + 104.0 + 8.0 + PILL_H + 8.0 + PILL_H;
+    let x = SIDE + (GRID - all) / 2.0;
     let (l, w) = match which {
-        Hit::Battery => (x, 64.0),
-        Hit::Edit => (x + b, 108.0),
-        Hit::Settings => (x + b + 116.0, H),
-        _ => (x + b + 116.0 + H + 8.0, H),
+        Hit::Battery => (x, 60.0),
+        Hit::Edit => (x + b, 104.0),
+        Hit::Settings => (x + b + 112.0, PILL_H),
+        _ => (x + b + 112.0 + PILL_H + 8.0, PILL_H),
     };
-    at(l, top + 2.0, w, H)
+    at(l, top + 4.0, w, PILL_H)
+}
+
+/// Who used the camera or the microphone just now. (It's above the rest, which starts at [`TOP`]
+/// below it.)
+pub(super) fn recent(used: Option<&crate::recent::Used>) -> D2D_RECT_F {
+    let w = used.map_or(0.0, |u| (recent_words(u).chars().count() as f32 * 7.0 + 44.0).min(GRID));
+    at(SIDE + (GRID - w) / 2.0, TOP - HEAD_H, w, PILL_H)
+}
+
+fn recent_words(used: &crate::recent::Used) -> String {
+    format!("{} {}", used.app, if used.now { "now" } else { "recently" })
 }
 
 fn symbol(tile: Tile) -> Option<Symbol> {
@@ -139,7 +180,12 @@ struct Pen<'a> {
     ctx: &'a ID2D1DeviceContext,
     write: &'a IDWriteFactory,
     s: f32,
-    dark: bool,
+    /// How far down it all goes (pixels).
+    lift: f32,
+    /// How strong the glass asked for next is.
+    alpha: std::cell::Cell<f32>,
+    /// The glass asked for so far: it's not drawn here but laid behind the picture.
+    pieces: RefCell<Vec<Shard>>,
 }
 
 #[derive(Clone, Copy)]
@@ -154,9 +200,9 @@ impl Pen<'_> {
         unsafe { self.ctx.CreateSolidColorBrush(&c, None) }
     }
 
-    /// The colour of words and symbols on the glass.
+    /// The colour of words and symbols on the glass: light in both themes, the glass is clear.
     fn ink(&self, a: f32) -> D2D1_COLOR_F {
-        if self.dark { hex(0xFFFFFF, a) } else { hex(0x000000, a) }
+        hex(0xFFFFFF, a)
     }
 
     fn fill(&self, r: D2D_RECT_F, round: f32, c: D2D1_COLOR_F) -> Result<()> {
@@ -165,14 +211,22 @@ impl Pen<'_> {
         Ok(())
     }
 
-    /// A piece of glass a little brighter than the panel, with a fine light along its edge.
+    /// A piece of clear glass, a little dark so that white words stand out on it.
     fn glass(&self, r: D2D_RECT_F, round: f32, hovered: bool, held: bool) -> Result<()> {
-        // (In the light theme thin too, or the cards turn the panel into a white sheet.)
-        let (rest, lit, down) = if self.dark { (0.13, 0.2, 0.08) } else { (0.26, 0.4, 0.18) };
-        self.fill(r, round, hex(0xFFFFFF, if held { down } else if hovered { lit } else { rest }))?;
-        let r = grown(r, -0.5);
-        let round = round.min((r.bottom - r.top) / 2.0);
-        unsafe { self.ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round }, &self.brush(hex(0xFFFFFF, if self.dark { 0.12 } else { 0.55 }))?, 1.0, None) };
+        let moved = D2D_RECT_F { top: r.top + self.lift, bottom: r.bottom + self.lift, ..r };
+        self.pieces.borrow_mut().push(Shard { alpha: self.alpha.get(), ..Shard::new(moved, round, Color { A: 66, R: 36, G: 35, B: 36 }) });
+        match (hovered, held) {
+            (_, true) => self.fill(r, round, hex(0xFFFFFF, 0.18)),
+            (true, _) => self.fill(r, round, hex(0xFFFFFF, 0.08)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Words on the desktop itself, with a soft shadow.
+    fn loose(&self, t: &str, r: D2D_RECT_F, look: Type, a: f32) -> Result<()> {
+        for (dy, c) in [(1.4, hex(0x000000, 0.14)), (0.7, hex(0x000000, 0.28)), (0.0, hex(0xFFFFFF, a))] {
+            self.text(t, D2D_RECT_F { top: r.top + dy * self.s, bottom: r.bottom + dy * self.s, ..r }, look, c)?;
+        }
         Ok(())
     }
 
@@ -236,7 +290,7 @@ impl Quick {
                 let on = Some(crate::tiles::dark_mode());
                 (name, say(on), on)
             }
-            _ => (name, "Open".into(), Some(false)),
+            _ => (name, String::new(), Some(false)),
         }
     }
 
@@ -264,18 +318,23 @@ impl Quick {
         // Gliding between a wide place and a round one, it's drawn as what it's nearer to.
         if r.right - r.left > h * 1.55 {
             pen.glass(r, h, hovered, held)?;
-            let dot = D2D_RECT_F { left: r.left + 11.0 * s, top: r.top + 11.0 * s, right: r.left + h - 11.0 * s, bottom: r.bottom - 11.0 * s };
-            pen.fill(dot, h, if on { hex(if hue == 0x1C1C1E { 0x0A7AFF } else { hue }, 1.0) } else { pen.ink(0.12) })?;
-            sign(dot, 23.0, if on { hex(0xFFFFFF, 1.0) } else { pen.ink(dim) })?;
-            let (x, cy) = (dot.right + 9.0 * s, (r.top + r.bottom) / 2.0);
+            let dot = D2D_RECT_F { left: r.left + 14.0 * s, top: r.top + 14.0 * s, right: r.left + h - 14.0 * s, bottom: r.bottom - 14.0 * s };
+            pen.fill(dot, h, hex(0xFFFFFF, if on { 1.0 } else { 0.2 }))?;
+            sign(dot, 21.0, if on { hex(hue, 1.0) } else { pen.ink(dim) })?;
+            let (x, cy) = (r.left + 57.0 * s, (r.top + r.bottom) / 2.0);
             let right = r.right - 12.0 * s;
-            pen.text(&name, D2D_RECT_F { left: x, top: cy - 17.0 * s, right, bottom: cy }, NAME, pen.ink(0.92))?;
-            pen.text(&detail, D2D_RECT_F { left: x, top: cy, right, bottom: cy + 16.0 * s }, DETAIL, pen.ink(0.6))
+            // (What only opens something has no state to tell.)
+            if detail.is_empty() {
+                return pen.text(&name, D2D_RECT_F { left: x, top: r.top, right, bottom: r.bottom }, NAME, pen.ink(0.95));
+            }
+            pen.text(&name, D2D_RECT_F { left: x, top: cy - 16.0 * s, right, bottom: cy + 1.0 * s }, NAME, pen.ink(0.95))?;
+            pen.text(&detail, D2D_RECT_F { left: x, top: cy + 1.0 * s, right, bottom: cy + 17.0 * s }, DETAIL, pen.ink(0.85))
         } else {
+            // (The theme is always one or the other: neither is "on".)
+            let on = on && tile != Tile::DarkMode;
+            pen.glass(r, h, hovered && !on, held && !on)?;
             if on {
                 pen.fill(r, h, hex(0xFFFFFF, if held { 0.78 } else if hovered { 1.0 } else { 0.95 }))?;
-            } else {
-                pen.glass(r, h, hovered, held)?;
             }
             let c = if on { hex(hue, 1.0) } else { pen.ink(dim) };
             match mode.filter(|_| !spare && t < 0.5) {
@@ -285,7 +344,7 @@ impl Quick {
                     let word = D2D_RECT_F { left: r.left + 2.0 * s, right: r.right - 2.0 * s, top: r.top + 37.0 * s, bottom: r.top + 51.0 * s };
                     pen.text(mode.short_label(), word, Type { size: 9.0, bold: true, centred: true }, c)
                 }
-                None => sign(r, 27.0, c),
+                None => sign(r, 26.0, c),
             }
         }
     }
@@ -293,9 +352,9 @@ impl Quick {
     fn soft_playing(&self, pen: &Pen) -> Result<()> {
         let s = self.s;
         let card = self.scaled(playing());
-        pen.glass(card, CARD_ROUND * s, self.hover == Some(Hit::Playing), self.pressed == Some(Hit::Playing))?;
+        pen.glass(card, PLAY_ROUND * s, self.hover == Some(Hit::Playing), self.pressed == Some(Hit::Playing))?;
         let now = self.now.as_ref();
-        let art = D2D_RECT_F { left: card.left + 14.0 * s, top: card.top + 13.0 * s, right: card.left + 54.0 * s, bottom: card.top + 53.0 * s };
+        let art = D2D_RECT_F { left: card.left + 15.0 * s, top: card.top + 14.0 * s, right: card.left + 55.0 * s, bottom: card.top + 54.0 * s };
         match now.and_then(|n| n.art.as_ref().or(n.app_icon.as_ref())) {
             Some(pic) => crate::menu::picture(pen.ctx, pic, art.left, art.top, art.right - art.left, 9.0 * s)?,
             None => {
@@ -303,13 +362,13 @@ impl Quick {
                 pen.symbol(Symbol::Music, art, 22.0, pen.ink(0.45))?;
             }
         }
-        let line = |top: f32, h: f32| D2D_RECT_F { left: card.left + 14.0 * s, top: card.top + top * s, right: card.right - 12.0 * s, bottom: card.top + (top + h) * s };
+        let line = |top: f32, h: f32| D2D_RECT_F { left: card.left + 15.0 * s, top: card.top + top * s, right: card.right - 13.0 * s, bottom: card.top + (top + h) * s };
         match now {
             Some(n) => {
-                pen.text(&n.title, line(58.0, 17.0), NAME, pen.ink(0.92))?;
-                pen.text(&n.artist, line(74.0, 16.0), DETAIL, pen.ink(0.6))?;
+                pen.text(&n.title, line(62.0, 17.0), NAME, pen.ink(0.95))?;
+                pen.text(&n.artist, line(78.0, 16.0), DETAIL, pen.ink(0.8))?;
             }
-            None => pen.text("Not playing", line(62.0, 20.0), NAME, pen.ink(0.6))?,
+            None => pen.text("Not Playing", line(70.0, 20.0), NAME, pen.ink(0.95))?,
         }
         let playing = now.is_some_and(|n| n.playing);
         let can = now.map_or([false; 3], |n| [n.can_prev, n.can_toggle, n.can_next]);
@@ -317,9 +376,9 @@ impl Quick {
             let r = self.scaled(play_button(i));
             let hit = Hit::Media(i);
             if can[i] && self.hover == Some(hit) {
-                pen.fill(grown(r, -2.0 * s), 99.0 * s, pen.ink(if self.pressed == Some(hit) { 0.16 } else { 0.08 }))?;
+                pen.fill(grown(r, -2.0 * s), 99.0 * s, pen.ink(if self.pressed == Some(hit) { 0.22 } else { 0.12 }))?;
             }
-            pen.symbol(sign, r, if i == 1 { 25.0 } else { 22.0 }, pen.ink(if can[i] { 0.9 } else { 0.28 }))?;
+            pen.symbol(sign, r, if i == 1 { 25.0 } else { 22.0 }, pen.ink(if can[i] { 0.95 } else if i == 1 { 0.75 } else { 0.42 }))?;
         }
         Ok(())
     }
@@ -340,38 +399,51 @@ impl Quick {
             Slider::Volume => "Sound".into(),
             Slider::Mic => "Microphone".into(),
         };
-        let head = D2D_RECT_F { left: card.left + 15.0 * s, top: card.top + 7.0 * s, right: card.right - 15.0 * s, bottom: card.top + 26.0 * s };
-        pen.text(&title, head, NAME, pen.ink(0.92))?;
-        let bar = self.capsule(sl);
-        let h = bar.bottom - bar.top;
+        pen.text(&title, D2D_RECT_F { left: card.left + 16.0 * s, top: card.top + 9.0 * s, right: card.right - 16.0 * s, bottom: card.top + 27.0 * s }, NAME, pen.ink(0.95))?;
+        let line = self.line(sl);
+        let h = line.bottom - line.top;
+        let end = line.left + (line.right - line.left) * v;
+        pen.fill(line, h, hex(0xFFFFFF, 0.24))?;
+        pen.fill(D2D_RECT_F { right: end.max(line.left + h * 0.5), ..line }, h, hex(0xFFFFFF, if muted { 0.5 } else { 1.0 }))?;
+        // The knob is only there for the pointer.
         if self.sliding == Some(sl) || self.hover == Some(Hit::Track(sl)) {
-            // How much, while you're at it.
-            pen.text(&format!("{} %", (v * 100.0).round()), D2D_RECT_F { left: bar.right - 44.0 * s, right: bar.right, ..head }, Type { centred: true, ..DETAIL }, pen.ink(0.6))?;
+            let (w, tall, cy) = if self.sliding == Some(sl) { (24.0, 18.0, (line.top + line.bottom) / 2.0) } else { (20.0, 14.0, (line.top + line.bottom) / 2.0) };
+            let x = end.clamp(line.left + 4.0 * s, line.right - 4.0 * s);
+            let knob = D2D_RECT_F { left: x - w * 0.5 * s, right: x + w * 0.5 * s, top: cy - tall * 0.5 * s, bottom: cy + tall * 0.5 * s };
+            pen.fill(grown(D2D_RECT_F { top: knob.top + s, bottom: knob.bottom + s, ..knob }, 0.8 * s), 99.0 * s, hex(0x000000, 0.18))?;
+            pen.fill(knob, 99.0 * s, hex(0xFFFFFF, 1.0))?;
         }
-        pen.fill(bar, h, hex(0x000000, if pen.dark { 0.3 } else { 0.16 }))?;
-        let end = bar.left + h + (bar.right - bar.left - h) * v;
-        for (grow, a) in [(1.6, 0.05), (0.8, 0.08)] {
-            pen.fill(D2D_RECT_F { right: (end + grow * s).min(bar.right), ..bar }, h, hex(0x000000, a))?;
-        }
-        pen.fill(D2D_RECT_F { right: end, ..bar }, h, if muted { hex(0xC7C9D1, 1.0) } else { hex(0xFFFFFF, 1.0) })?;
-        let sign = match sl {
-            Slider::Brightness(_) => Symbol::Sun,
-            Slider::Mic if muted => Symbol::MicOff,
-            Slider::Mic => Symbol::Mic,
-            Slider::Volume if muted || v <= 0.001 => Symbol::Muted,
-            Slider::Volume if v < 0.5 => Symbol::Quiet,
-            Slider::Volume => Symbol::Loud,
+        // Less at one end, more at the other.
+        let (less, more) = match sl {
+            Slider::Brightness(_) => (Symbol::Sun, Symbol::Sun),
+            Slider::Mic => (if muted { Symbol::MicOff } else { Symbol::Mic }, Symbol::Mic),
+            Slider::Volume => (if muted || v <= 0.001 { Symbol::Muted } else { Symbol::Quiet }, Symbol::Loud),
         };
-        let icon = D2D_RECT_F { left: bar.left + 2.0 * s, right: bar.left + 2.0 * s + h, ..bar };
-        let a = if self.pressed == Some(Hit::Icon(sl)) { 0.45 } else if self.hover == Some(Hit::Icon(sl)) { 0.95 } else { 0.68 };
-        pen.symbol(sign, icon, 17.0, hex(0x1C1C1E, a))?;
+        let a = if self.pressed == Some(Hit::Icon(sl)) { 0.6 } else { 1.0 };
+        pen.symbol(less, self.rect(Hit::Icon(sl)), 14.0, pen.ink(a))?;
+        let far = line.right + if self.devices_for(sl) { 17.5 } else { 13.6 } * s;
+        pen.symbol(more, D2D_RECT_F { left: far - 10.0 * s, right: far + 10.0 * s, ..self.rect(Hit::Icon(sl)) }, 18.0, pen.ink(1.0))?;
         if self.devices_for(sl) {
             let hit = Hit::Devices(sl);
             let r = self.rect(hit);
-            pen.glass(r, h, self.hover == Some(hit), self.pressed == Some(hit))?;
-            pen.symbol(if sl == Slider::Mic { Symbol::Mic } else { Symbol::Headphones }, r, 16.0, pen.ink(0.85))?;
+            pen.fill(r, 99.0 * s, hex(0xFFFFFF, if self.pressed == Some(hit) { 0.36 } else if self.hover == Some(hit) { 0.28 } else { 0.18 }))?;
+            pen.symbol(if sl == Slider::Mic { Symbol::Mic } else { Symbol::Headphones }, r, 15.0, pen.ink(0.95))?;
         }
         Ok(())
+    }
+
+    /// Who used the camera or the microphone just now.
+    fn soft_recent(&self, pen: &Pen) -> Result<()> {
+        let Some(used) = &self.recent else { return Ok(()) };
+        let s = self.s;
+        let hit = Hit::Recent;
+        let r = self.rect(hit);
+        pen.glass(r, 99.0 * s, self.hover == Some(hit), self.pressed == Some(hit))?;
+        let dot = D2D_RECT_F { left: r.left + 10.0 * s, top: r.top + 4.0 * s, right: r.left + 26.0 * s, bottom: r.top + 20.0 * s };
+        let (colour, sign) = if used.camera { (0x34C759, Symbol::Camera) } else { (0xFF9500, Symbol::Mic) };
+        pen.fill(dot, 99.0 * s, hex(colour, 1.0))?;
+        pen.symbol(sign, dot, 10.0, pen.ink(1.0))?;
+        pen.text(&recent_words(used), D2D_RECT_F { left: dot.right + 4.0 * s, right: r.right - 6.0 * s, ..r }, NAME, pen.ink(0.95))
     }
 
     fn soft_foot(&self, pen: &Pen, t: f32) -> Result<()> {
@@ -383,24 +455,32 @@ impl Quick {
         };
         if let Some((pct, plugged)) = self.battery() {
             let r = button(Hit::Battery)?;
-            pen.symbol(if plugged { Symbol::Charging } else { Symbol::Battery }, D2D_RECT_F { right: r.left + 28.0 * s, left: r.left + 4.0 * s, ..r }, 18.0, pen.ink(0.85))?;
-            pen.text(&format!("{pct}%"), D2D_RECT_F { left: r.left + 29.0 * s, right: r.right - 4.0 * s, ..r }, DETAIL, pen.ink(0.9))?;
+            pen.symbol(if plugged { Symbol::Charging } else { Symbol::Battery }, D2D_RECT_F { right: r.left + 26.0 * s, left: r.left + 6.0 * s, ..r }, 16.0, pen.ink(0.85))?;
+            pen.text(&format!("{pct}%"), D2D_RECT_F { left: r.left + 28.0 * s, right: r.right - 4.0 * s, ..r }, DETAIL, pen.ink(0.9))?;
         }
         let r = button(Hit::Edit)?;
-        let look = Type { size: 12.5, bold: true, centred: true };
+        let look = Type { size: 13.0, bold: false, centred: true };
         let words = |t: &str, a: f32| if a > 0.0 { pen.text(t, r, look, pen.ink(0.9 * a)) } else { Ok(()) };
         words("Edit Controls", (1.0 - t * 2.0).max(0.0))?;
         words("Done", (t * 2.0 - 1.0).max(0.0))?;
-        pen.symbol(Symbol::Gear, button(Hit::Settings)?, 17.0, pen.ink(0.9))?;
-        pen.symbol(Symbol::Power, button(Hit::Power)?, 17.0, pen.ink(0.9))
+        pen.symbol(Symbol::Gear, button(Hit::Settings)?, 14.0, pen.ink(0.9))?;
+        pen.symbol(Symbol::Power, button(Hit::Power)?, 14.0, pen.ink(0.9))
     }
 
     /// Draws the whole panel. `et`: how far into choosing buttons; `in_add` draws what belongs to
     /// the "Add" part, as far as that has opened.
-    pub(super) fn paint_soft(&self, ctx: &ID2D1DeviceContext, dark: bool, et: f32, in_add: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>) -> Result<()> {
+    pub(super) fn paint_soft(&self, ctx: &ID2D1DeviceContext, et: f32, in_add: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>) -> Result<()> {
         let s = self.s;
         let l = live();
-        let pen = Pen { ctx, write: &self.dwrite, s, dark };
+        let lift = self.lift();
+        let pen = Pen { ctx, write: &self.dwrite, s, lift, alpha: std::cell::Cell::new(1.0), pieces: RefCell::default() };
+        unsafe {
+            let mut m = Matrix3x2::identity();
+            ctx.GetTransform(&mut m);
+            m.M32 += lift;
+            ctx.SetTransform(&m);
+        }
+        self.soft_recent(&pen)?;
         self.soft_playing(&pen)?;
         let mut cells: Vec<(Hit, Tile)> = self.visible_tiles().map(|(i, tile)| (Hit::Tile(i), tile)).collect();
         if et > 0.0 {
@@ -409,7 +489,7 @@ impl Quick {
             let top = self.add_y();
             in_add(&mut || {
                 let title = if spares.is_empty() { "Every control is shown" } else { "Add a control" };
-                pen.text(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (W - SIDE) * s, bottom: top + (ADD_H - 4.0) * s }, NAME, pen.ink(0.6))
+                pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (W - SIDE) * s, bottom: top + (ADD_H - 4.0) * s }, NAME, 0.92)
             })?;
         }
         let rects = self.tile_rects();
@@ -429,12 +509,13 @@ impl Quick {
                     let down = D2D_RECT_F { top: r.top + 4.0 * s, bottom: r.bottom + 4.0 * s, ..r };
                     pen.fill(grown(down, s), 99.0 * s, hex(0x000000, 0.25))?;
                     // Solid underneath, so what it passes over doesn't show through.
-                    pen.fill(r, 99.0 * s, hex(if dark { 0x3A3B40 } else { 0xE9EDF3 }, 0.97))?;
+                    pen.fill(r, 99.0 * s, hex(0x6A6A70, 0.92))?;
                 }
+                pen.alpha.set(if spare { et * et } else { 1.0 });
                 self.soft_tile(&pen, tile, r, hit, &l, et, spare)?;
                 if spare {
                     let name = D2D_RECT_F { left: r.left - 6.0 * s, top: r.bottom + 1.0 * s, right: r.right + 6.0 * s, bottom: r.bottom + (NAME_H + 1.0) * s };
-                    pen.text(tile.label(), name, SMALL, pen.ink(0.75))?;
+                    pen.loose(tile.label(), name, SMALL, 0.9)?;
                 }
                 if pop > 0.05 {
                     // A small badge: − takes the button away, + adds it.
@@ -447,15 +528,18 @@ impl Quick {
             };
             if spare { in_add(&mut draw)? } else { draw()? }
         }
+        pen.alpha.set(1.0);
         for (i, &sl) in self.sliders.iter().enumerate() {
             self.soft_slider(&pen, i, sl)?;
         }
-        self.soft_foot(&pen, et)
+        self.soft_foot(&pen, et)?;
+        self.shards.borrow_mut().show(&self.gfx, &self.panel, &pen.pieces.into_inner());
+        Ok(())
     }
 
     pub(super) fn scaled(&self, r: D2D_RECT_F) -> D2D_RECT_F {
-        let s = self.s;
-        D2D_RECT_F { left: r.left * s, top: r.top * s, right: r.right * s, bottom: r.bottom * s }
+        let (s, down) = (self.s, self.head());
+        D2D_RECT_F { left: r.left * s, top: (r.top + down) * s, right: r.right * s, bottom: (r.bottom + down) * s }
     }
 }
 
@@ -490,10 +574,10 @@ fn the_grid_keeps_everything_apart_and_inside() {
     for n in 0..=crate::tiles::ALL.len() {
         let mut all: Vec<D2D_RECT_F> = (0..n).map(tile).collect();
         all.push(playing());
-        let bottom = TILE_Y + rows(n) * STEP;
+        let bottom = TOP + rows(n) * STEP;
         all.push(card(0, bottom));
         for (i, a) in all.iter().enumerate() {
-            assert!(a.left >= SIDE - 0.1 && a.right <= W - SIDE + 0.1);
+            assert!(a.left >= SIDE - 0.1 && a.right <= SIDE + GRID + 0.1);
             assert!(all[i + 1..].iter().all(|b| apart(a, b)), "{n} buttons");
         }
     }
@@ -504,6 +588,6 @@ fn the_grid_keeps_everything_apart_and_inside() {
         if battery {
             row.insert(0, foot(Hit::Battery, 0.0, battery));
         }
-        assert!(row.windows(2).all(|w| w[0].right <= w[1].left) && row[0].left >= SIDE && row[row.len() - 1].right <= W - SIDE);
+        assert!(row.windows(2).all(|w| w[0].right <= w[1].left) && row[0].left >= SIDE && row[row.len() - 1].right <= SIDE + GRID);
     }
 }

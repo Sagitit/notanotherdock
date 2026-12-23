@@ -1,29 +1,50 @@
-//! How the calendar panel looks while the dock is liquid glass, to go with Quick Settings (see
-//! `quick/soft.rs`): your notifications as separate rounded cards, the month on a card of its
-//! own, and round glass buttons. (The other glass types keep the look drawn in `calendar.rs`.)
+//! How the calendar panel looks while the dock is liquid glass: nothing behind it, only separate
+//! pieces of glass floating over the screen. A heading, a card for each notification, the month on
+//! a card of its own, and two small buttons at the bottom. (The other glass types keep the look
+//! drawn in `calendar.rs`.)
 
 use super::*;
+use crate::gfx::{Shard, faded};
 use crate::symbols::{self, Symbol};
 
-/// Layout, in DIPs. As wide as Quick Settings, with the same margins and corners.
-pub(super) const W: f32 = 324.0;
-pub(super) const CARD_H: f32 = 76.0;
+/// Layout, in DIPs.
+const CARD_W: f32 = 344.0;
+pub(super) const W: f32 = CARD_W + 2.0 * SIDE;
 /// Between cards of different apps, and of one app.
-pub(super) const GAP: f32 = 12.0;
-pub(super) const SAME_APP_GAP: f32 = 6.0;
-pub(super) const EMPTY_H: f32 = 88.0;
-const NOTE_ROUND: f32 = 16.0;
-const CARD_ROUND: f32 = 24.0;
+pub(super) const GAP: f32 = 10.0;
+pub(super) const SAME_APP_GAP: f32 = 8.0;
+pub(super) const EMPTY_H: f32 = 44.0;
+const ROUND: f32 = 20.0;
+/// The middle of the heading's line, and of the small round button at its end.
+const HEAD_Y: f32 = 25.0;
+const SMALL: f32 = 20.0;
+/// On a notification's card: the app's icon, and the words beside it.
+const ICON: f32 = 34.0;
+const ICON_X: f32 = 13.0;
+const TEXT_X: f32 = 57.0;
+const PAD: (f32, f32) = (11.0, 12.0);
+const TITLE_H: f32 = 17.0;
+const LINE_H: f32 = 16.0;
+const MOST_LINES: usize = 2;
 /// The month's card and the buttons under it, placed from where the notifications end.
-const DATE_Y: f32 = 10.0;
-const MONTH_Y: f32 = 46.0;
-const DAYS_Y: f32 = 84.0;
-pub(super) const GRID_Y: f32 = 108.0;
-pub(super) const GRID_X: f32 = (W - 7.0 * CELL) / 2.0;
-const MONTH_CARD_H: f32 = GRID_Y + 6.0 * CELL + 8.0;
-const FOOT_Y: f32 = MONTH_CARD_H + GAP;
-const FOOT_H: f32 = 34.0;
+const MONTH_CARD_Y: f32 = 4.0;
+const DATE_Y: f32 = MONTH_CARD_Y + 10.0;
+const MONTH_Y: f32 = MONTH_CARD_Y + 40.0;
+const DAYS_Y: f32 = MONTH_CARD_Y + 72.0;
+pub(super) const GRID_Y: f32 = MONTH_CARD_Y + 94.0;
+pub(super) const CELL_W: f32 = 44.0;
+pub(super) const CELL_H: f32 = 36.0;
+pub(super) const GRID_X: f32 = (W - 7.0 * CELL_W) / 2.0;
+const MONTH_CARD_H: f32 = GRID_Y - MONTH_CARD_Y + 6.0 * CELL_H + 8.0;
+const FOOT_Y: f32 = MONTH_CARD_Y + MONTH_CARD_H + 16.0;
+const FOOT_H: f32 = 24.0;
+const FOOT_W: f32 = 100.0;
 pub(super) const MONTH_H: f32 = FOOT_Y + FOOT_H + 14.0;
+
+/// How tall a notification's card is with `lines` lines under its title.
+pub(super) fn card_h(lines: usize) -> f32 {
+    (PAD.0 + TITLE_H + lines as f32 * LINE_H + PAD.1).max(56.0)
+}
 
 fn hex(c: u32, a: f32) -> D2D1_COLOR_F {
     let part = |shift: u32| ((c >> shift) & 255) as f32 / 255.0;
@@ -34,6 +55,8 @@ struct Pen<'a> {
     ctx: &'a ID2D1DeviceContext,
     s: f32,
     dark: bool,
+    /// The glass asked for so far: it's not drawn here but laid behind the picture.
+    pieces: RefCell<Vec<Shard>>,
 }
 
 impl Pen<'_> {
@@ -52,15 +75,18 @@ impl Pen<'_> {
         Ok(())
     }
 
-    /// A piece of glass a little brighter than the panel, with a fine light along its edge (the
-    /// same as Quick Settings' cards).
-    fn glass(&self, r: D2D_RECT_F, round: f32, hovered: bool) -> Result<()> {
-        let (rest, lit) = if self.dark { (0.13, 0.2) } else { (0.26, 0.40) };
-        self.fill(r, round, hex(0xFFFFFF, if hovered { lit } else { rest }))?;
-        let r = D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 };
-        let round = (round * self.s).min((r.bottom - r.top) / 2.0);
-        unsafe { self.ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round }, &self.brush(hex(0xFFFFFF, if self.dark { 0.12 } else { 0.55 }))?, 1.0, None) };
-        Ok(())
+    /// A card of glass, frosted enough to read on.
+    fn card(&self, r: D2D_RECT_F, round: f32, hovered: bool, alpha: f32) -> Result<()> {
+        let tint = if self.dark { Color { A: 150, R: 38, G: 38, B: 42 } } else { Color { A: 166, R: 255, G: 255, B: 255 } };
+        self.pieces.borrow_mut().push(Shard { alpha, ..Shard::new(r, round * self.s, tint) });
+        if hovered { self.fill(r, round, hex(0xFFFFFF, if self.dark { 0.06 } else { 0.25 } * alpha)) } else { Ok(()) }
+    }
+
+    /// A small button of clearer glass.
+    fn button(&self, r: D2D_RECT_F, hovered: bool) -> Result<()> {
+        let tint = if self.dark { Color { A: 96, R: 60, G: 60, B: 64 } } else { Color { A: 96, R: 255, G: 255, B: 255 } };
+        self.pieces.borrow_mut().push(Shard::new(r, 99.0 * self.s, tint));
+        if hovered { self.fill(r, 99.0, hex(0xFFFFFF, if self.dark { 0.14 } else { 0.35 })) } else { Ok(()) }
     }
 
     fn symbol(&self, symbol: Symbol, r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F) -> Result<()> {
@@ -74,31 +100,84 @@ impl Calendar {
         let s = self.s;
         let r = |l: f32, t: f32, w: f32, h: f32| D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + h) * s };
         let top = self.nh;
-        // Where card `i` starts, and the space under the last one.
-        let card_top = |i: usize| self.tops(self.notes.iter().take(MAX_CARDS)).get(i).copied().unwrap_or(NOTE_HEAD);
+        // Where card `i` starts, and how tall it is.
+        let card = |i: usize| (self.tops(self.notes.iter().take(MAX_CARDS)).get(i).copied().unwrap_or(NOTE_HEAD), self.notes.get(i).map_or(0.0, |n| self.card_h(n)));
+        let foot = (W - FOOT_W - 8.0 - FOOT_H) / 2.0;
         match hit {
-            Hit::Note(i) => self.card_rect(card_top(i)),
-            Hit::Dismiss(i) => r(W - SIDE - 32.0, card_top(i) + 6.0, 24.0, 24.0),
-            Hit::Prev => r(W - SIDE - 76.0, top + MONTH_Y + 2.0, 32.0, 32.0),
-            Hit::Next => r(W - SIDE - 40.0, top + MONTH_Y + 2.0, 32.0, 32.0),
-            Hit::Notifications => r(SIDE, top + FOOT_Y, 150.0, FOOT_H),
-            Hit::Settings => r(W - SIDE - FOOT_H, top + FOOT_Y, FOOT_H, FOOT_H),
+            Hit::Note(i) => self.card_rect(card(i).0, card(i).1),
+            // (On the card's corner, a little outside it.)
+            Hit::Dismiss(i) => r(SIDE - 6.0, card(i).0 - 6.0, SMALL, SMALL),
+            Hit::Settings => r(W - SIDE - 42.0, top + DATE_Y, 28.0, 28.0),
+            Hit::Prev => r(W - SIDE - 72.0, top + MONTH_Y, 28.0, 28.0),
+            Hit::Next => r(W - SIDE - 42.0, top + MONTH_Y, 28.0, 28.0),
             Hit::Day(i) => self.cell(i),
-            Hit::ClearAll => r(W - SIDE - 76.0, 8.0, 76.0, 28.0),
-            Hit::More => {
+            Hit::ClearAll => r(W - SIDE - SMALL, HEAD_Y - SMALL / 2.0, SMALL, SMALL),
+            Hit::Widgets => r(foot, top + FOOT_Y, FOOT_W, FOOT_H),
+            Hit::Close => r(foot + FOOT_W + 8.0, top + FOOT_Y, FOOT_H, FOOT_H),
+            Hit::More | Hit::Notifications => {
                 let (n, _) = self.cards();
                 if self.notes_allowed && n > 0 {
-                    r(SIDE, card_top(n - 1) + CARD_H + 4.0, W - 2.0 * SIDE, MORE_H - 4.0)
+                    let (t, h) = card(n - 1);
+                    r((W - 130.0) / 2.0, t + h + 8.0, 130.0, FOOT_H)
                 } else {
-                    r(SIDE, NOTE_HEAD, W - 2.0 * SIDE, EMPTY_H)
+                    r(SIDE, NOTE_HEAD, CARD_W, EMPTY_H)
                 }
             }
         }
     }
 
+    /// The words under a notification's title.
+    fn body(&self, note: &Note) -> Result<IDWriteTextLayout> {
+        let s = self.s;
+        let (width, height) = ((CARD_W - TEXT_X - 14.0) * s, MOST_LINES as f32 * LINE_H * s);
+        let make = |t: &str| -> Result<IDWriteTextLayout> {
+            unsafe {
+                let fmt = self.format(w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, 13.0 * s, false)?;
+                let wide: Vec<u16> = t.encode_utf16().collect();
+                let l = self.dwrite.CreateTextLayout(&wide, &fmt, width, height)?;
+                l.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
+                l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+                l.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, LINE_H * s, LINE_H * 0.79 * s)?;
+                Ok(l)
+            }
+        };
+        let whole = make(&note.body)?;
+        let lines = line_lengths(&whole);
+        if lines.len() <= MOST_LINES {
+            return Ok(whole);
+        }
+        // What doesn't fit ends in "…".
+        let mut fits = lines[..MOST_LINES].iter().sum::<usize>().saturating_sub(1);
+        let wide: Vec<u16> = note.body.encode_utf16().collect();
+        loop {
+            let cut = make(&format!("{}…", String::from_utf16_lossy(&wide[..fits]).trim_end()))?;
+            if fits == 0 || line_lengths(&cut).len() <= MOST_LINES {
+                return Ok(cut);
+            }
+            fits -= 1;
+        }
+    }
+
+    pub(super) fn lines_of(&self, note: &Note) -> usize {
+        if note.body.is_empty() {
+            return 0;
+        }
+        let key = (note.id, note.body.clone());
+        if let Some(n) = self.lines.borrow().get(&key) {
+            return *n;
+        }
+        let n = self.body(note).map_or(1, |l| line_lengths(&l).len());
+        let mut lines = self.lines.borrow_mut();
+        if lines.len() > 64 {
+            lines.clear();
+        }
+        lines.insert(key, n);
+        n
+    }
+
     pub(super) fn paint_soft(&self, ctx: &ID2D1DeviceContext, dark: bool, days: &[Date], names: &[String], first: usize) -> Result<()> {
         let s = self.s;
-        let pen = Pen { ctx, s, dark };
+        let pen = Pen { ctx, s, dark, pieces: RefCell::default() };
         let ui = w!("Segoe UI Variable Text");
         let (normal, bold) = (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         let (leading, centre, trailing) = (DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING);
@@ -111,9 +190,11 @@ impl Calendar {
         };
         let at = |l: f32, t: f32, w: f32, h: f32| D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + h) * s };
         let hovered = |hit: Hit| self.hover == Some(hit);
-        let inner = W - 2.0 * SIDE;
 
-        text("Notifications", at(SIDE + 4.0, 8.0, inner - 90.0, 28.0), 15.0, bold, leading, pen.ink(0.95))?;
+        // The heading stands on the desktop itself: light, with a soft shadow, in every theme.
+        for (dy, c) in [(1.5, hex(0x000000, 0.10)), (0.8, hex(0x000000, 0.22)), (0.0, hex(0xFFFFFF, 0.92))] {
+            text("Notification Center", at(SIDE + 1.0, HEAD_Y - 13.0 + dy, CARD_W - 40.0, 26.0), 17.0, bold, leading, c)?;
+        }
         let (n, more) = self.cards();
         // While cards leave: how far the rest have closed up (0..1), and how many stay.
         let fading = self.fx.is_some();
@@ -124,35 +205,26 @@ impl Calendar {
             }
             None => (1.0, self.notes.len()),
         };
-        // A bell on a card of glass, with a word or two under it.
-        let empty = |title: &str, hint: &str, a: f32, lit: bool| -> Result<()> {
-            let r = at(SIDE, NOTE_HEAD, inner, EMPTY_H);
-            if a >= 0.999 {
-                pen.glass(r, NOTE_ROUND, lit)?;
-            }
-            let bell_y = if hint.is_empty() { 16.0 } else { 9.0 };
-            pen.symbol(Symbol::Bell, at(SIDE, NOTE_HEAD + bell_y, inner, 30.0), 28.0, pen.ink(0.35 * a))?;
-            let words = NOTE_HEAD + if hint.is_empty() { 52.0 } else { 44.0 };
-            text(title, at(SIDE + 8.0, words, inner - 16.0, 22.0), 13.0, bold, centre, pen.ink(0.65 * a))?;
-            text(hint, at(SIDE + 8.0, words + 21.0, inner - 16.0, 18.0), 12.0, normal, centre, pen.ink(0.5 * a))
+        let empty = |words: &str, a: f32, lit: bool| -> Result<()> {
+            let r = at(SIDE, NOTE_HEAD, CARD_W, EMPTY_H);
+            pen.card(r, ROUND, lit, a)?;
+            text(words, r, 13.0, normal, centre, pen.ink(0.7 * a))
+        };
+        let round_button = |hit: Hit, sign: Symbol, size: f32| -> Result<()> {
+            let r = self.button(hit);
+            pen.button(r, hovered(hit))?;
+            pen.symbol(sign, r, size, pen.ink(0.75))
         };
         if !self.notes_allowed {
-            empty("Turned off for apps in Windows", "Click to allow", 1.0, hovered(Hit::More))?;
+            empty("Notifications are turned off in Windows. Click to allow.", 1.0, hovered(Hit::More))?;
         } else if n == 0 {
-            empty("No new notifications", "", 1.0, false)?;
+            empty("No new notifications", 1.0, false)?;
         } else {
-            // When the last ones go, "Clear all" fades out and the empty card in.
             let emptying = fading && left == 0;
-            let a = if emptying { 1.0 - q } else { 1.0 };
-            let r = self.button(Hit::ClearAll);
-            if a >= 0.999 {
-                pen.glass(r, 99.0, hovered(Hit::ClearAll))?;
-            }
-            text("Clear all", r, 12.0, bold, centre, pen.ink(0.85 * a))?;
-            // Cards stay inside the notifications part as they move.
-            unsafe { ctx.PushAxisAlignedClip(&at(0.0, NOTE_HEAD - 4.0, W, (self.nh - NOTE_HEAD + 2.0).max(0.0)), D2D1_ANTIALIAS_MODE_ALIASED) };
-            if emptying && q > 0.0 {
-                empty("No new notifications", "", q, false)?;
+            if !emptying {
+                round_button(Hit::ClearAll, Symbol::Close, 10.0)?;
+            } else if q > 0.0 {
+                empty("No new notifications", q, false)?;
             }
             for (i, r, fade) in self.card_layout() {
                 let Some(note) = self.notes.get(i) else { continue };
@@ -160,84 +232,76 @@ impl Calendar {
                     continue;
                 }
                 let hot = !fading && matches!(self.hover, Some(Hit::Note(k)) | Some(Hit::Dismiss(k)) if k == i);
+                pen.card(r, ROUND, hot, fade)?;
                 let card = || -> Result<()> {
-                    pen.glass(r, NOTE_ROUND, hot)?;
-                    let (l, right) = (r.left + 12.0 * s, r.right - 12.0 * s);
+                    let (x, right) = (r.left + TEXT_X * s, r.right - 14.0 * s);
                     let line = |dy: f32, h: f32, from: f32, to: f32| D2D_RECT_F { left: from, top: r.top + dy * s, right: to, bottom: r.top + (dy + h) * s };
-                    let icon = line(9.0, 20.0, l, l + 20.0 * s);
+                    let high = (r.bottom - r.top) / s;
+                    let icon = line((high - ICON) / 2.0, ICON, r.left + ICON_X * s, r.left + (ICON_X + ICON) * s);
+                    let mut title = note.title.clone();
                     match &note.icon {
-                        Some(pic) => crate::menu::picture(ctx, pic, icon.left, icon.top, icon.right - icon.left, 5.0 * s)?,
+                        Some(pic) => crate::menu::picture(ctx, pic, icon.left, icon.top, icon.right - icon.left, 8.0 * s)?,
                         None => {
-                            pen.fill(icon, 99.0, pen.ink(0.1))?;
-                            pen.symbol(Symbol::Bell, icon, 13.0, pen.ink(0.6))?;
+                            pen.fill(icon, 8.0, pen.ink(0.1))?;
+                            pen.symbol(Symbol::Bell, icon, 19.0, pen.ink(0.55))?;
+                            // Without its icon, the app's name says whose it is.
+                            if !note.app.is_empty() && note.app != note.title {
+                                title = format!("{} · {}", note.app, note.title);
+                            }
                         }
                     }
-                    let app = if note.app.is_empty() { "Notification" } else { note.app.as_str() };
-                    text(app, line(9.0, 20.0, l + 28.0 * s, right - 72.0 * s), 12.0, normal, leading, pen.ink(0.6))?;
-                    // The time, which makes room for the button that clears it.
+                    // Title and words together, in the middle of a card with room to spare.
+                    let words = TITLE_H + self.lines_of(note) as f32 * LINE_H;
+                    let top = ((high - words) / 2.0).min(PAD.0).max(PAD.0.min((high - words) / 2.0));
+                    let ago = crate::notes::ago(note);
+                    text(&ago, line(top, TITLE_H, right - 76.0 * s, right), 12.0, normal, trailing, pen.ink(0.55))?;
+                    text(&title, line(top, TITLE_H, x, right - (ago.chars().count() as f32 * 6.6 + 8.0) * s), 13.0, bold, leading, pen.ink(0.95))?;
+                    if !note.body.is_empty() {
+                        let at = D2D_POINT_2F { x, y: r.top + (top + TITLE_H) * s };
+                        unsafe { ctx.DrawTextLayout(at, &self.body(note)?, &pen.brush(pen.ink(0.88))?, D2D1_DRAW_TEXT_OPTIONS_NONE) };
+                    }
                     if hot {
                         let x = self.button(Hit::Dismiss(i));
-                        pen.fill(x, 99.0, pen.ink(if hovered(Hit::Dismiss(i)) { 0.24 } else { 0.12 }))?;
-                        pen.symbol(Symbol::Close, x, 11.0, pen.ink(0.9))?;
-                    } else {
-                        text(&note.when, line(9.0, 20.0, right - 70.0 * s, right), 11.5, normal, trailing, pen.ink(0.5))?;
+                        pen.fill(x, 99.0, if dark { hex(0x5A5A5E, 1.0) } else { hex(0xF2F2F4, 1.0) })?;
+                        if hovered(Hit::Dismiss(i)) {
+                            pen.fill(x, 99.0, pen.ink(0.14))?;
+                        }
+                        pen.symbol(Symbol::Close, x, 10.0, pen.ink(0.85))?;
                     }
-                    text(&note.title, line(32.0, 20.0, l, right), 13.5, bold, leading, pen.ink(0.95))?;
-                    text(&note.body, line(51.0, 18.0, l, right), 12.5, normal, leading, pen.ink(0.7))
+                    Ok(())
                 };
                 faded(ctx, fade, card)?;
             }
-            if more > 0 {
-                // "N more" moves up with the cards, and fades out if none are left over.
-                let mut r = self.button(Hit::More);
-                let (mut label_n, mut a) = (more, 1.0);
-                if fading {
-                    let after = left.saturating_sub(MAX_CARDS);
-                    let kept = self.fx.as_ref().map(|fx| self.tops(self.notes.iter().filter(|n| !fx.ids.contains(&n.id)).take(MAX_CARDS)));
-                    let to_top = (kept.and_then(|k| k.last().copied()).map_or(NOTE_HEAD, |t| t + CARD_H) + 4.0) * s;
-                    let dy = (to_top - r.top) * q;
-                    r.top += dy;
-                    r.bottom += dy;
-                    if q > 0.5 {
-                        label_n = after;
-                    }
-                    if after == 0 {
-                        a = 1.0 - q;
-                    }
-                }
-                if label_n > 0 && a > 0.001 {
-                    let label = if label_n == 1 { "1 more in the notification centre".to_string() } else { format!("{label_n} more in the notification centre") };
-                    faded(ctx, a, || {
-                        pen.glass(r, 99.0, hovered(Hit::More))?;
-                        text(&label, r, 12.0, normal, centre, pen.ink(0.75))
-                    })?;
-                }
+            // "N more" is there once the cards are where they stay.
+            if more > 0 && !fading {
+                let r = self.button(Hit::More);
+                pen.button(r, hovered(Hit::More))?;
+                text(&format!("{more} more"), r, 12.0, normal, centre, pen.ink(0.8))?;
             }
-            unsafe { ctx.PopAxisAlignedClip() };
         }
 
         // The month, on a card of its own.
         let top = self.nh;
-        pen.glass(at(SIDE, top, inner, MONTH_CARD_H), CARD_ROUND, false)?;
+        pen.card(at(SIDE, top + MONTH_CARD_Y, CARD_W, MONTH_CARD_H), ROUND, false, 1.0)?;
         let t = today();
-        text(&format(t, "dddd, d MMMM"), at(GRID_X + 6.0, top + DATE_Y, inner - 24.0, 30.0), 15.0, bold, leading, pen.ink(0.95))?;
+        text(&format(t, "dddd, d MMMM"), at(GRID_X + 8.0, top + DATE_Y, CARD_W - 80.0, 28.0), 15.0, bold, leading, pen.ink(0.95))?;
         let shown = Date { y: self.year, m: self.month, d: 1 };
-        text(&format(shown, "MMMM yyyy"), at(GRID_X + 6.0, top + MONTH_Y, inner - 90.0, 36.0), 13.0, bold, leading, pen.ink(0.7))?;
-        for (hit, sign) in [(Hit::Prev, Symbol::Left), (Hit::Next, Symbol::Right)] {
+        text(&format(shown, "MMMM yyyy"), at(GRID_X + 8.0, top + MONTH_Y, CARD_W - 110.0, 28.0), 13.0, normal, leading, pen.ink(0.7))?;
+        for (hit, sign, size) in [(Hit::Settings, Symbol::Gear, 16.0), (Hit::Prev, Symbol::Left, 13.0), (Hit::Next, Symbol::Right, 13.0)] {
             let r = self.button(hit);
             if hovered(hit) {
                 pen.fill(r, 99.0, pen.ink(0.1))?;
             }
-            pen.symbol(sign, r, 14.0, pen.ink(0.8))?;
+            pen.symbol(sign, r, size, pen.ink(0.7))?;
         }
         for col in 0..7 {
             let name = names.get((first + col) % 7).map_or("", String::as_str);
-            text(name, at(GRID_X + col as f32 * CELL, top + DAYS_Y, CELL, 22.0), 11.5, DWRITE_FONT_WEIGHT_LIGHT, centre, pen.ink(0.55))?;
+            text(name, at(GRID_X + col as f32 * CELL_W, top + DAYS_Y, CELL_W, 20.0), 11.0, bold, centre, pen.ink(0.45))?;
         }
         let accent = crate::settings::soft_accent(dark);
         for (i, d) in days.iter().enumerate() {
             let r = self.cell(i);
-            let dot = D2D1_ELLIPSE { point: D2D_POINT_2F { x: (r.left + r.right) / 2.0, y: (r.top + r.bottom) / 2.0 }, radiusX: 17.0 * s, radiusY: 17.0 * s };
+            let dot = D2D1_ELLIPSE { point: D2D_POINT_2F { x: (r.left + r.right) / 2.0, y: (r.top + r.bottom) / 2.0 }, radiusX: 15.0 * s, radiusY: 15.0 * s };
             let is_today = *d == t;
             if is_today {
                 unsafe { ctx.FillEllipse(&dot, &pen.brush(accent)?) };
@@ -248,46 +312,38 @@ impl Calendar {
                 unsafe { ctx.DrawEllipse(&dot, &pen.brush(accent)?, 1.5 * s, None) };
             }
             let ink = if is_today { hex(0xFFFFFF, 1.0) } else { pen.ink(if d.m == self.month { 0.92 } else { 0.3 }) };
-            text(&d.d.to_string(), r, 14.0, if is_today { bold } else { normal }, centre, ink)?;
+            text(&d.d.to_string(), r, 13.0, if is_today { bold } else { normal }, centre, ink)?;
         }
 
-        // Windows' notifications, and date & time settings.
-        let nb = self.button(Hit::Notifications);
-        pen.glass(nb, 99.0, hovered(Hit::Notifications))?;
-        pen.symbol(Symbol::Bell, D2D_RECT_F { left: nb.left + 10.0 * s, right: nb.left + 30.0 * s, ..nb }, 16.0, pen.ink(0.85))?;
-        text("Notifications", D2D_RECT_F { left: nb.left + 36.0 * s, ..nb }, 12.5, bold, leading, pen.ink(0.9))?;
-        let gear = self.button(Hit::Settings);
-        pen.glass(gear, 99.0, hovered(Hit::Settings))?;
-        pen.symbol(Symbol::Gear, gear, 17.0, pen.ink(0.9))
+        let r = self.button(Hit::Widgets);
+        pen.button(r, hovered(Hit::Widgets))?;
+        text("Edit Widgets", r, 13.0, normal, centre, pen.ink(0.75))?;
+        round_button(Hit::Close, Symbol::Close, 11.0)?;
+        self.shards.borrow_mut().show(&self.gfx, &self.panel, &pen.pieces.into_inner());
+        Ok(())
     }
 }
 
-/// Draws see-through (`k`: 0 to 1) as a whole: a card on its way out, icon and all.
-fn faded(ctx: &ID2D1DeviceContext, k: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
-    if k >= 0.999 {
-        return draw();
-    }
-    let mut layer = D2D1_LAYER_PARAMETERS1 {
-        contentBounds: D2D_RECT_F { left: -1.0e7, top: -1.0e7, right: 1.0e7, bottom: 1.0e7 },
-        geometricMask: std::mem::ManuallyDrop::new(None),
-        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-        maskTransform: Matrix3x2::identity(),
-        opacity: k.max(0.0),
-        opacityBrush: std::mem::ManuallyDrop::new(None),
-        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-    };
+/// How many characters each line of `layout` has.
+fn line_lengths(layout: &IDWriteTextLayout) -> Vec<usize> {
     unsafe {
-        ctx.PushLayer(&layer, None::<&ID2D1Layer>);
-        std::mem::ManuallyDrop::drop(&mut layer.geometricMask);
-        std::mem::ManuallyDrop::drop(&mut layer.opacityBrush);
+        let mut count = 0;
+        let _ = layout.GetLineMetrics(None, &mut count);
+        let mut lines = vec![DWRITE_LINE_METRICS::default(); count as usize];
+        if layout.GetLineMetrics(Some(&mut lines), &mut count).is_err() {
+            return vec![];
+        }
+        lines.iter().map(|l| l.length as usize).collect()
     }
-    let done = draw();
-    unsafe { ctx.PopLayer() };
-    done
 }
 
 #[test]
 fn the_month_fits_its_card_and_the_panel() {
-    assert!(GRID_X >= SIDE && GRID_X + 7.0 * CELL <= W - SIDE);
-    assert!(GRID_Y + 6.0 * CELL <= MONTH_CARD_H && MONTH_CARD_H < FOOT_Y && FOOT_Y + FOOT_H < MONTH_H);
+    assert!(GRID_X >= SIDE && GRID_X + 7.0 * CELL_W <= W - SIDE);
+    assert!(GRID_Y + 6.0 * CELL_H <= MONTH_CARD_Y + MONTH_CARD_H && MONTH_CARD_Y + MONTH_CARD_H < FOOT_Y && FOOT_Y + FOOT_H < MONTH_H);
+}
+
+#[test]
+fn a_card_grows_with_its_words() {
+    assert_eq!([0, 1, 2].map(card_h), [56.0, 56.0, 72.0]);
 }

@@ -31,3 +31,32 @@ def stack(name, rows):
     y = 0
     for r in rows: im.paste(r, (0, y)); y += r.height + 6
     send(name, im)
+def film(name, moves, box, secs, cols=5, every=1):
+    # moves: [(when, action)] on a thread of its own while this one grabs.
+    t0 = time.time()
+    def go():
+        for w, f in moves:
+            time.sleep(max(0, w - (time.time() - t0))); f()
+    th = threading.Thread(target=go); th.start(); fr = []
+    while time.time() - t0 < secs: g = ImageGrab.grab(box); fr.append((time.time() - t0, g))
+    th.join(); print("Z STAT", name, len(fr), "frames", [round(t * 1000) for t, _ in fr][:40])
+    # Only the ones that differ from the last kept.
+    keep = [fr[0]]
+    for f in fr[1:]:
+        if ImageChops.difference(f[1], keep[-1][1]).point(lambda v: 255 if v > 8 else 0).getbbox(): keep.append(f)
+    keep = keep[::every][:36]; w, h = keep[0][1].width * 6 // 10, keep[0][1].height * 6 // 10
+    sh = Image.new("RGB", (cols * (w + 4), -(-len(keep) // cols) * (h + 4))); d = ImageDraw.Draw(sh)
+    for i, (t, g) in enumerate(keep): x, y = i % cols * (w + 4), i // cols * (h + 4); sh.paste(g.resize((w, h), Image.LANCZOS), (x, y)); d.text((x + 4, y + h - 14), f"{t * 1000:.0f}", fill=(255, 0, 0))
+    send(name, sh)
+to = lambda n: (lambda: u.SetCursorPos(*mid(n)))
+click = lambda: (u.mouse_event(2, 0, 0, 0, 0), u.mouse_event(4, 0, 0, 0, 0))
+def paper():
+    # A warm, softly folded wallpaper like the one in the reference pictures.
+    import math
+    w, h = 480, 270; im = Image.new("RGB", (w, h)); px = im.load()
+    for y in range(h):
+        for x in range(w):
+            t = (x * .8 + y) / 90; v = .5 + .5 * math.sin(t + 1.6 * math.sin(x / 95 - y / 60)); v = v ** 1.6
+            px[x, y] = (int(78 + 130 * v), int(68 + 132 * v), int(62 + 128 * v))
+    im = im.resize((1920, 1080), Image.BICUBIC); f = r"D:\paper.bmp"; im.save(f)
+    u.SystemParametersInfoW(20, 0, f, 3); time.sleep(1.5)

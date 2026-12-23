@@ -241,7 +241,7 @@ impl Widget for UsageWidget {
         let page = compact_page(self.page, &windows);
         let one = |w: Option<&UsageWindow>| {
             let used = w.map(|w| w.used);
-            super::Brief { ring: Some(used.unwrap_or(0.0) as f32 / 100.0), text: used.map_or("\u{2013}".into(), |u| format!("{u:.0}%")), room: "100%", ..Default::default() }
+            super::Brief { ring: Some(used.unwrap_or(0.0) as f32 / 100.0), text: used.map_or("\u{2013}".into(), |u| format!("{u:.0}%")), room: "88%", ..Default::default() }
         };
         // The app's logo tells Codex and Claude apart.
         super::Brief { pic: self.logo.clone(), more: windows.iter().enumerate().filter(|(i, w)| *i != page && w.is_some()).map(|(_, w)| one(*w)).collect(), ..one(windows[page]) }

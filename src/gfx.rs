@@ -3157,6 +3157,16 @@ impl Rounded {
         Rounded { layers, border: Vec::new(), look: None, corners, radius: 0.0 }
     }
 
+    /// Without the panel's own glass (its blur, tint and edge): only what's drawn on it shows.
+    pub fn bare(&self, bare: bool) {
+        for (sprite, _) in self.layers.iter().filter(|(_, b)| b.cast::<CompositionSurfaceBrush>().is_err()) {
+            let _ = sprite.SetIsVisible(!bare);
+        }
+        for edge in &self.border {
+            let _ = edge.SetIsVisible(!bare);
+        }
+    }
+
     /// Gives the tint the colour that goes with the theme now.
     pub fn retint(&self) {
         self.retint_with(panel_tint(crate::settings::panel_dark()));
@@ -3257,6 +3267,202 @@ impl Rounded {
         }
         self.look = Some(look);
         Ok(())
+    }
+}
+
+/// Draws see-through (`k`: 0 to 1) as a whole: something on its way out, icon and all.
+pub fn faded(ctx: &ID2D1DeviceContext, k: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
+    if k >= 0.999 {
+        return draw();
+    }
+    let mut layer = D2D1_LAYER_PARAMETERS1 {
+        contentBounds: D2D_RECT_F { left: -1.0e7, top: -1.0e7, right: 1.0e7, bottom: 1.0e7 },
+        geometricMask: std::mem::ManuallyDrop::new(None),
+        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        maskTransform: Matrix3x2::identity(),
+        opacity: k.max(0.0),
+        opacityBrush: std::mem::ManuallyDrop::new(None),
+        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+    };
+    unsafe {
+        ctx.PushLayer(&layer, None::<&ID2D1Layer>);
+        std::mem::ManuallyDrop::drop(&mut layer.geometricMask);
+        std::mem::ManuallyDrop::drop(&mut layer.opacityBrush);
+    }
+    let done = draw();
+    unsafe { ctx.PopLayer() };
+    done
+}
+
+/// One piece of glass floating on its own: where it is on the panel, how round, and how it looks.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shard {
+    pub rect: D2D_RECT_F,
+    pub round: f32,
+    pub tint: Color,
+    /// 0 to 1, for one that comes or goes.
+    pub alpha: f32,
+}
+
+/// A panel's own glass as separate pieces, with nothing between them: each bends what's behind it
+/// and has its own lit edge.
+pub struct Shards {
+    root: ContainerVisual,
+    made: Vec<MadeShard>,
+    /// What the pieces were made with: the screen copy, the edge's bend and light, the scale.
+    look: (usize, u32, u32, u32),
+    area: Option<std::rc::Rc<crate::liquid::Area>>,
+}
+
+struct MadeShard {
+    holder: ContainerVisual,
+    tint: CompositionColorBrush,
+    shown: Shard,
+}
+
+impl Shard {
+    /// As round as `round`, or as fits. (Its corners are drawn a pixel wider than they are round.)
+    pub fn new(rect: D2D_RECT_F, round: f32, tint: Color) -> Shard {
+        let fits = ((rect.right - rect.left).min(rect.bottom - rect.top) / 2.0 - 1.0).floor();
+        Shard { rect, round: round.min(fits).max(1.0), tint, alpha: 1.0 }
+    }
+}
+
+impl Shards {
+    /// Under everything on `panel`.
+    pub fn new(c: &Compositor, panel: &ContainerVisual) -> Result<Shards> {
+        let root = c.CreateContainerVisual()?;
+        panel.Children()?.InsertAtBottom(&root)?;
+        Ok(Shards { root, made: Vec::new(), look: Default::default(), area: None })
+    }
+
+    /// Takes over the settings and the scale. Call when the panel is laid out.
+    pub fn dress(&mut self, gfx: &Gfx, cfg: &crate::config::Config, s: f32) {
+        self.area = crate::liquid::area(&gfx.compositor, gfx.hwnd);
+        if self.area.is_some() {
+            crate::liquid::refresh();
+        }
+        let look = (self.area.as_ref().map_or(0, |a| std::rc::Rc::as_ptr(a) as usize), cfg.appearance.liquid_bend.to_bits(), cfg.appearance.liquid_rim.to_bits(), s.to_bits());
+        if look != self.look {
+            self.look = look;
+            self.clear();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.made.clear();
+        let _ = self.root.Children().and_then(|k| k.RemoveAll());
+    }
+
+    /// A spot on the panel (pixels) is on one of the pieces.
+    pub fn hold(&self, x: f32, y: f32) -> bool {
+        self.made.iter().any(|m| m.shown.alpha > 0.0 && x >= m.shown.rect.left && x < m.shown.rect.right && y >= m.shown.rect.top && y < m.shown.rect.bottom)
+    }
+
+    /// Shows `pieces`, the later ones over the earlier.
+    pub fn show(&mut self, gfx: &Gfx, panel: &ContainerVisual, pieces: &[Shard]) {
+        for (i, piece) in pieces.iter().enumerate() {
+            // A piece as round as one of these already is needs only moving.
+            if self.made.get(i).is_none_or(|m| m.shown.round != piece.round) {
+                match self.make(gfx, panel, piece) {
+                    Ok(new) => {
+                        let kids = self.root.Children();
+                        if let Some(old) = self.made.get(i) {
+                            let _ = kids.and_then(|k| k.InsertAbove(&new.holder, &old.holder).and_then(|_| k.Remove(&old.holder)));
+                            self.made[i] = new;
+                        } else {
+                            let _ = kids.and_then(|k| k.InsertAtTop(&new.holder));
+                            self.made.push(new);
+                        }
+                    }
+                    Err(e) => {
+                        crate::health::log(&format!("a piece of glass couldn't be made: {}", e.message()));
+                        return;
+                    }
+                }
+            }
+            let m = &mut self.made[i];
+            if m.shown == *piece {
+                continue;
+            }
+            let r = piece.rect;
+            let _ = m.holder.SetOffset(v3(r.left, r.top, 0.0));
+            let _ = m.holder.SetSize(v2(r.right - r.left, r.bottom - r.top));
+            let _ = m.holder.SetOpacity(piece.alpha.clamp(0.0, 1.0));
+            let _ = m.tint.SetColor(piece.tint);
+            m.shown = *piece;
+        }
+        for m in self.made.iter_mut().skip(pieces.len()) {
+            if m.shown.alpha != 0.0 {
+                m.shown.alpha = 0.0;
+                let _ = m.holder.SetOpacity(0.0);
+            }
+        }
+    }
+
+    fn make(&self, gfx: &Gfx, panel: &ContainerVisual, piece: &Shard) -> Result<MadeShard> {
+        let c = &gfx.compositor;
+        let s = f32::from_bits(self.look.3);
+        let r = piece.round;
+        let holder = c.CreateContainerVisual()?;
+        let (w, h) = (piece.rect.right - piece.rect.left, piece.rect.bottom - piece.rect.top);
+        holder.SetSize(v2(w, h))?;
+        holder.SetOffset(v3(piece.rect.left, piece.rect.top, 0.0))?;
+        let mask: CompositionBrush = gfx.rounded_brush(r, None)?.cast()?;
+        let body = c.CreateSpriteVisual()?;
+        body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        match &self.area {
+            Some(area) => {
+                let band = (r * 0.8).max(5.0 * s).min(w.min(h) * 0.34).max(1.0);
+                let depth = bend_depth(band, f32::from_bits(self.look.1) * s);
+                let patch = c.CreateVisualSurface()?;
+                patch.SetSourceVisual(&area.visual)?;
+                for (prop, expr) in [
+                    ("SourceOffset", format!("Vector2(p.Offset.X + q.Offset.X + {depth}, p.Offset.Y + q.Offset.Y + {depth})")),
+                    ("SourceSize", format!("Vector2(Max(q.Size.X - {0}, 1), Max(q.Size.Y - {0}, 1))", 2.0 * depth)),
+                ] {
+                    let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
+                    if prop == "SourceOffset" {
+                        ex.SetReferenceParameter(&HSTRING::from("p"), panel)?;
+                    }
+                    ex.SetReferenceParameter(&HSTRING::from("q"), &holder)?;
+                    patch.StartAnimation(&HSTRING::from(prop), &ex)?;
+                }
+                body.SetBrush(&bend(c, &holder, &patch, band, depth, &mask)?)?;
+            }
+            None => body.SetBrush(&crate::effects::vivid_masked(c, &c.CreateHostBackdropBrush()?.cast()?, &mask, 1.7)?)?,
+        }
+        let tint = c.CreateColorBrushWithColor(piece.tint)?;
+        let film = c.CreateSpriteVisual()?;
+        film.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        let shaped = c.CreateMaskBrush()?;
+        shaped.SetSource(&tint)?;
+        shaped.SetMask(&mask)?;
+        film.SetBrush(&shaped)?;
+        let kids = holder.Children()?;
+        kids.InsertAtTop(&body)?;
+        kids.InsertAtTop(&film)?;
+        // The edge: bright along the top and the bottom, faint down the sides, with a soft light
+        // just inside it.
+        let rim = f32::from_bits(self.look.2) / 100.0;
+        for (thick, peak) in [(3.0 * s, 46.0), (s.max(1.0), 215.0)] {
+            let light = c.CreateLinearGradientBrush()?;
+            light.SetStartPoint(v2(0.0, 0.0))?;
+            light.SetEndPoint(v2(0.0, 1.0))?;
+            for (at, a) in [(0.0, 1.0), (0.16, 0.42), (0.5, 0.2), (0.84, 0.42), (1.0, 0.95)] {
+                let a = (a * peak * rim.sqrt()).round() as u8;
+                light.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: a, R: 255, G: 255, B: 255 })?)?;
+            }
+            let ring = c.CreateMaskBrush()?;
+            ring.SetSource(&gfx.rounded_brush(r, Some((thick, Color { A: 255, R: 255, G: 255, B: 255 })))?)?;
+            ring.SetMask(&light)?;
+            let layer = c.CreateSpriteVisual()?;
+            layer.SetBrush(&ring)?;
+            layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            kids.InsertAtTop(&layer)?;
+        }
+        // (Not yet as asked: `show` sets the rest.)
+        Ok(MadeShard { holder, tint, shown: Shard { alpha: -1.0, ..*piece } })
     }
 }
 

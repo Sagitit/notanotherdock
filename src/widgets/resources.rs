@@ -421,7 +421,7 @@ impl Widget for ResourcesWidget {
 
     fn brief(&self) -> super::Brief {
         use crate::symbols::Symbol;
-        let one = |symbol: Symbol, value: Option<f32>| super::Brief { symbol: Some(symbol), text: value.map_or("\u{2013}".into(), |v| format!("{v:.0}%")), room: "100%", ..Default::default() };
+        let one = |symbol: Symbol, value: Option<f32>| super::Brief { symbol: Some(symbol), text: value.map_or("\u{2013}".into(), |v| format!("{v:.0}%")), room: "88%", ..Default::default() };
         let (u, s) = (self.usage.as_ref(), self.shown);
         let mut all = Vec::new();
         if s.cpu || !(s.memory || s.gpu || s.network) {

@@ -44,6 +44,7 @@ mod ghost;
 mod overflow;
 mod panel_brightness;
 mod quick;
+mod recent;
 mod morph;
 mod motion;
 mod power;
@@ -694,10 +695,15 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     // While a dock is busy (its menu is open), try again on the next tick: the
                     // docks couldn't be asked whether they still need it.
                     let mut needed = DOCKS.with(|d| d.try_borrow_mut().is_err());
+                    let mut on = None;
                     for_each_dock(|d| {
                         d.oled_tick(idle);
                         needed |= d.oled_active();
+                        on = Some(d.oled_care());
                     });
+                    if let Some(on) = on {
+                        needed |= topbar::oled_tick(on, idle);
+                    }
                     // Only while a dock uses it (a settings change starts it again).
                     if needed {
                         SetTimer(hwnd, TIMER_OLED, 500, None);

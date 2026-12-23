@@ -1084,6 +1084,7 @@ impl View<'_> {
             "preview_title_bold" => c.previews.preview_title_bold,
             "hide_taskbar" => c.behavior.hide_taskbar,
             "magic_lamp" => c.animation.magic_lamp,
+            "liquid_follow" => c.appearance.liquid_follow,
             "oled_care" => c.behavior.oled_care,
             "auto_update" => c.behavior.auto_update,
             "bounce_on_launch" => c.animation.bounce_on_launch,
@@ -1365,6 +1366,7 @@ impl Settings {
             "preview_title_bold" => c.previews.preview_title_bold = v,
             "hide_taskbar" => c.behavior.hide_taskbar = v,
             "magic_lamp" => c.animation.magic_lamp = v,
+            "liquid_follow" => c.appearance.liquid_follow = v,
             "oled_care" => c.behavior.oled_care = v,
             "auto_update" => c.behavior.auto_update = v,
             "bounce_on_launch" => c.animation.bounce_on_launch = v,
@@ -1613,6 +1615,7 @@ impl Settings {
                     c.appearance.liquid_bend = d.appearance.liquid_bend;
                     c.appearance.liquid_rim = d.appearance.liquid_rim;
                     c.appearance.liquid_dark = d.appearance.liquid_dark;
+                    c.appearance.liquid_follow = d.appearance.liquid_follow;
                     c.appearance.top_bar = d.appearance.top_bar;
                 }
                 _ => {
@@ -4074,7 +4077,7 @@ mod tests {
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "glass_theme", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
-        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_window_menu", "bar_search", "bar_date", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
+        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_follow", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_window_menu", "bar_search", "bar_date", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",

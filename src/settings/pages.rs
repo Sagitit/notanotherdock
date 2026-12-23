@@ -171,6 +171,7 @@ impl View<'_> {
                     row("liquid_blur", "\u{E7B3}", "Blur", "0 = crystal clear", Slider { min: 0.0, max: 12.0, step: 0.2, unit: " px", decimals: 1 }),
                     row("liquid_dark", "\u{E706}", "Tint strength", "More tint makes names easier to read", Slider { min: 0.0, max: 80.0, step: 1.0, unit: " %", decimals: 0 }),
                     row("liquid_rim", "\u{E7E6}", "Edge highlight", "How bright the light along the edge is", pct),
+                    row("liquid_follow", "\u{E8B0}", "Light follows the mouse", "A brighter spot on the dock's edge moves along with the pointer", Toggle),
                     row("liquid_vivid", "\u{E790}", "Colour boost", "How vivid things behind the glass look (1 = as they are)", Slider { min: 0.5, max: 2.5, step: 0.05, unit: "×", decimals: 2 }),
                     Row {
                         enabled: !c.appearance.liquid_as_made(),
@@ -330,7 +331,11 @@ impl View<'_> {
                     "oled_care",
                     "\u{E706}",
                     "OLED care",
-                    "The dock drifts a few pixels every couple of minutes and dims when you're away, so it can't burn into an OLED screen",
+                    if self.cfg.glass().liquid && self.cfg.appearance.top_bar {
+                        "The dock and the top bar drift a few pixels every couple of minutes and dim when you're away, so they can't burn into an OLED screen"
+                    } else {
+                        "The dock drifts a few pixels every couple of minutes and dims when you're away, so it can't burn into an OLED screen"
+                    },
                     Toggle,
                 )]),
             )

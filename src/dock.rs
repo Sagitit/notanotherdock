@@ -2423,6 +2423,10 @@ impl Dock {
         }
     }
 
+    pub fn oled_care(&self) -> bool {
+        self.cfg.behavior.oled_care
+    }
+
     /// OLED care is on here, or still has something to put back (dimmed, drifted).
     pub fn oled_active(&self) -> bool {
         self.cfg.behavior.oled_care || self.oled.dim || self.oled.step != 0

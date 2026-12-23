@@ -234,7 +234,7 @@ impl Dock {
     fn liquid_shine(&self, plate: &ContainerVisual, r: f32, s: f32, follow: bool) -> Result<()> {
         let rim = self.cfg.appearance.liquid_rim / 100.0;
         crate::gfx::liquid_rim(&self.gfx, plate, r, s, rim)?;
-        let Some(g) = self.visuals.g.as_ref().filter(|_| follow && rim > 0.0 && !self.cfg.animation.reduce_motion) else { return Ok(()) };
+        let Some(g) = self.visuals.g.as_ref().filter(|_| follow && self.cfg.appearance.liquid_follow && rim > 0.0 && !self.cfg.animation.reduce_motion) else { return Ok(()) };
         let c = &self.gfx.compositor;
         let reach = self.metrics().plate_h;
         let light = c.CreateRadialGradientBrush()?;

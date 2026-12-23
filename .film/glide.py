@@ -1,26 +1,7 @@
 from kit import *
 out = r"D:\out\glide"; p = start("after", out, **look()); time.sleep(6)
-def film(name, moves, box, secs, cols=5, every=1):
-    # moves: [(when, action)] on a thread of its own while this one grabs.
-    t0 = time.time()
-    def go():
-        for w, f in moves:
-            time.sleep(max(0, w - (time.time() - t0))); f()
-    th = threading.Thread(target=go); th.start(); fr = []
-    while time.time() - t0 < secs: g = ImageGrab.grab(box); fr.append((time.time() - t0, g))
-    th.join(); print("Z STAT", name, len(fr), "frames", [round(t * 1000) for t, _ in fr][:40])
-    # Only the ones that differ from the last kept.
-    keep = [fr[0]]
-    for f in fr[1:]:
-        if ImageChops.difference(f[1], keep[-1][1]).point(lambda v: 255 if v > 8 else 0).getbbox(): keep.append(f)
-    keep = keep[::every][:36]; w, h = keep[0][1].width * 6 // 10, keep[0][1].height * 6 // 10
-    sh = Image.new("RGB", (cols * (w + 4), -(-len(keep) // cols) * (h + 4))); d = ImageDraw.Draw(sh)
-    for i, (t, g) in enumerate(keep): x, y = i % cols * (w + 4), i // cols * (h + 4); sh.paste(g.resize((w, h), Image.LANCZOS), (x, y)); d.text((x + 4, y + h - 14), f"{t * 1000:.0f}", fill=(255, 0, 0))
-    send(name, sh)
 ps = parts(); print("Z STAT parts", ps)
 ws = sorted([n for n in ps if n.startswith("Widget")], key=lambda n: ps[n][0]); print("Z STAT", ws)
-to = lambda n: (lambda: u.SetCursorPos(*mid(n)))
-click = lambda: (u.mouse_event(2, 0, 0, 0, 0), u.mouse_event(4, 0, 0, 0, 0))
 L = max(0, ps[ws[0]][0] - 260); B = (L, 0, min(1920, ps[ws[-1]][2] + 200), 560)
 at(*mid(ws[0])); film("open", [(.15, click)], (L, 0, L + 700, 560), .9)
 time.sleep(1)

@@ -94,6 +94,8 @@ enum Hit {
     Power,
     /// The soft look's card for what's playing, and its buttons: previous, play or pause, next.
     Playing,
+    /// Who used the camera or the microphone just now.
+    Recent,
     Media(usize),
 }
 
@@ -573,6 +575,16 @@ struct Quick {
     hdr: Option<bool>,
     /// What's playing (for the soft look's card).
     now: Option<crate::media::Now>,
+    /// The soft look's glass: a piece for every button and card.
+    shards: RefCell<crate::gfx::Shards>,
+    /// It names the app that used the camera or the microphone just now.
+    recent: Option<crate::recent::Used>,
+    /// While its buttons are chosen or moved: how tall it's kept (0: as tall as it is), and how
+    /// far from their place the sliders set out (DIPs).
+    hold: f32,
+    low_from: f32,
+    /// It opens down, from the bar along the top.
+    down: bool,
 }
 
 /// What Quick Settings shows (from Settings).
@@ -736,6 +748,7 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         c.power_mode = ConfiguredMode::read();
         c.hdr = crate::tiles::hdr();
         c.now = crate::media::current();
+        c.recent = if crate::settings::soft_look() { crate::recent::last() } else { None };
         diagnostics::record_operation(Operation::QuickSettings, Outcome::Succeeded);
         diagnostics::record_operation(Operation::PowerMode, Outcome::availability(c.power_mode.is_some()));
         diagnostics::record_operation(Operation::Hdr, match c.hdr {
@@ -853,6 +866,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
         gfx.root.Children().ok()?.InsertAtTop(&panel).ok()?;
         let stage = crate::morph::Stage::new(&c).ok()?;
         let dwrite = gfx.dwrite();
+        let shards = RefCell::new(crate::gfx::Shards::new(&gfx.compositor, &panel).ok()?);
         Some(Quick {
             hwnd,
             gfx,
@@ -897,6 +911,11 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             power_mode: None,
             hdr: None,
             now: None,
+            shards,
+            recent: None,
+            hold: 0.0,
+            low_from: 0.0,
+            down: false,
         })
     }
 }
@@ -939,7 +958,7 @@ impl Quick {
         let n = self.visible_tiles().count();
         if self.soft {
             // (`sliders_y` leaves 4 more.)
-            return TILE_Y + soft::rows(n) * soft::STEP - 4.0;
+            return soft::TOP + soft::rows(n) * soft::STEP - 4.0;
         }
         TILE_Y + Self::rows(n) * PITCH
     }
@@ -951,15 +970,26 @@ impl Quick {
     }
 
     fn sliders_y(&self) -> f32 {
-        self.spares_y() + self.add_h() * self.add_open + 4.0
+        self.spares_y() + self.add_h() * self.add_open + 4.0 + self.low_from * (1.0 - self.moved())
     }
 
     fn height(&self) -> f32 {
-        self.foot_y() + if self.soft { soft::FOOT_H } else { FOOT_H }
+        self.foot_y() + if self.soft { soft::FOOT_H + self.head() } else { FOOT_H }
     }
 
     fn foot_y(&self) -> f32 {
         self.sliders_y() + self.slider_h() * self.sliders.len() as f32 + if self.soft { 0.0 } else { 8.0 }
+    }
+
+    /// Room at the top of the soft look for who used the camera or the microphone.
+    fn head(&self) -> f32 {
+        if self.soft && self.recent.is_some() { soft::HEAD_H } else { 0.0 }
+    }
+
+    /// How far down everything is drawn (pixels) while the panel is kept taller than it is:
+    /// above the dock, what's at the bottom stays put.
+    fn lift(&self) -> f32 {
+        if self.hold == 0.0 || self.down { 0.0 } else { ((self.hold - self.height()) * self.s).round() }
     }
 
     /// The layers that move as it opens and closes.
@@ -1009,14 +1039,22 @@ impl Quick {
             let (width, height) = crate::dock::flyout_space(self.zone, self.dock_top, screen, dpi);
             let margin = (8.0 * dpi).round() as i32;
             let bottom = (self.dock_top.min(screen.bottom) - (10.0 * dpi).round() as i32).max(screen.top + 1);
-            self.s = panel_scale(dpi, width, height, self.width(), self.height());
+            let tall = self.height().max(self.hold);
+            self.s = panel_scale(dpi, width, height, self.width(), tall);
             self.fitted = self.s < dpi;
             let s = self.s;
-            let (w, h) = ((self.width() * s).round().max(1.0) as i32, (self.height() * s).round().max(1.0) as i32);
+            let (w, h) = ((self.width() * s).round().max(1.0) as i32, (tall * s).round().max(1.0) as i32);
             let centre = (self.zone.left + self.zone.right) / 2;
             let x = crate::gfx::fit(centre - w / 2, screen.left + margin, screen.right - w - margin);
             let panel = RECT { left: x, top: bottom - h, right: x + w, bottom };
-            let panel = crate::dock::flyout_rect(self.zone, self.dock_top, screen, (10. * s) as i32, panel);
+            let mut panel = crate::dock::flyout_rect(self.zone, self.dock_top, screen, (10. * s) as i32, panel);
+            self.stage.loose = self.soft;
+            self.down = crate::dock::opens_down(self.zone, self.dock_top, screen);
+            if self.soft && self.down {
+                // From the bar it's at the screen's side, right below the bar.
+                let top = self.dock_top + (3.0 * s).round() as i32;
+                panel = RECT { left: screen.right - w, top, right: screen.right, bottom: top + h };
+            }
             let spare = (self.slider_h() * may_come as f32 * s).round() as i32;
             // And room for the "Add" section to open in without moving the window.
             let adding = (self.add_h() * (1.0 - self.add_open) * s).round() as i32;
@@ -1029,7 +1067,13 @@ impl Quick {
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 26.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
+            let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 1.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
+            self.round.bare(self.soft);
+            if self.soft {
+                self.shards.get_mut().dress(&self.gfx, &crate::config::Config::load().0, s);
+            } else {
+                self.shards.get_mut().clear();
+            }
             moved
         }
     }
@@ -1071,6 +1115,16 @@ impl Quick {
         self.edit_anim = Some((std::time::Instant::now(), self.edit_t));
         // Laid out with the whole "Add" section while it changes: the panel at its tallest.
         self.add_open = 1.0;
+        if self.soft {
+            // Nothing's behind the pieces of glass: the panel stays that tall, and they move.
+            self.hold = self.height();
+            self.layout();
+            self.add_open = self.edit_t;
+            self.stage.rest(&self.glass());
+            self.frames.start(self.hwnd, WM_APP_FRAME);
+            self.draw();
+            return;
+        }
         self.layout();
         // The slide assumes both sizes use the same scale. On short screens, fit the finished panel directly.
         if self.fitted {
@@ -1109,6 +1163,9 @@ impl Quick {
             if since.elapsed().as_secs_f32() * 1000.0 >= tile_ms() {
                 self.finish_moves();
                 if self.open {
+                    if self.soft {
+                        self.layout();
+                    }
                     self.stage.rest(&self.glass());
                 }
             }
@@ -1129,7 +1186,7 @@ impl Quick {
 
     /// Where the "Add" heading is drawn now (window pixels), gliding with the tiles.
     fn add_y(&self) -> f32 {
-        let to = self.spares_y() * self.s;
+        let to = (self.spares_y() + self.head()) * self.s;
         self.add_from.map_or(to, |from| from + (to - from) * self.moved())
     }
 
@@ -1154,17 +1211,24 @@ impl Quick {
         let before = self.tile_rects();
         let add_before = self.add_y();
         let (old_h, old_panel, old_scale) = (self.height(), self.stage.panel(), self.s);
+        let old_sliders = self.sliders_y();
         self.finish_moves();
         change(self);
+        if self.soft {
+            self.hold = old_h.max(self.height());
+        }
         self.layout();
         let s = self.s;
         if s != old_scale {
+            self.hold = 0.0;
+            self.layout();
             self.stage.rest(&self.glass());
             self.draw();
             return;
         }
         // The new picture is held by its bottom: the old places, moved by the change in height.
-        let dy = ((self.height() - old_h) * s).round();
+        // (The soft look's isn't: its pieces move by themselves, from the top.)
+        let dy = if self.soft { 0.0 } else { ((self.height() - old_h) * s).round() };
         let now = self.tile_rects();
         self.moves = now
             .iter()
@@ -1180,6 +1244,10 @@ impl Quick {
             let _ = self.brush.SetVerticalAlignmentRatio(1.0);
             self.stage.slide(&self.gfx.compositor, &self.glass(), old_panel, tile_ms() as u32);
         }
+        if self.soft {
+            self.low_from = old_sliders - self.sliders_y();
+            self.stage.rest(&self.glass());
+        }
         self.move_anim = Some(std::time::Instant::now());
         self.frames.start(self.hwnd, WM_APP_FRAME);
         self.draw();
@@ -1189,6 +1257,8 @@ impl Quick {
     fn finish_moves(&mut self) {
         self.moves.clear();
         self.move_anim = None;
+        self.hold = 0.0;
+        self.low_from = 0.0;
         self.add_from = None;
         if std::mem::take(&mut self.move_grows) {
             let _ = self.brush.SetVerticalAlignmentRatio(0.0);
@@ -1220,7 +1290,7 @@ impl Quick {
             (w, h) = (r.right - r.left, r.bottom - r.top);
             (grab_x, grab_y) = (grab_x.min(w - h * 0.3), grab_y.min(h));
         }
-        let (l, t) = (d.at.0 - grab_x, d.at.1 - grab_y);
+        let (l, t) = (d.at.0 - grab_x, d.at.1 - grab_y - self.lift());
         D2D_RECT_F { left: l, top: t, right: l + w, bottom: t + h }
     }
 
@@ -1274,6 +1344,9 @@ impl Quick {
         // Quick to start, gentle to land (like the glass's curve).
         let eased = 1.0 - (1.0 - t).powi(3);
         self.edit_t = from + (to - from) * eased;
+        if self.soft {
+            self.add_open = self.edit_t;
+        }
         if t >= 1.0 {
             self.relayout();
         } else {
@@ -1291,6 +1364,7 @@ impl Quick {
         }
         self.add_open = if self.editing { 1.0 } else { 0.0 };
         self.edit_t = self.add_open;
+        self.hold = 0.0;
         let _ = self.lower.SetIsVisible(false);
         let _ = self.cut.SetBottomInset(0.0);
     }
@@ -1305,16 +1379,17 @@ impl Quick {
         let s = self.s;
         let r = |l: f32, t: f32, w: f32, h: f32| D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + h) * s };
         if self.soft {
+            let (icon, track) = (|b: D2D_RECT_F| soft::level_icon(b), |b: D2D_RECT_F| soft::track(b));
             let bar = |sl: Slider| soft::bar(soft::card(self.sliders.iter().position(|&x| x == sl).unwrap_or(0), self.sliders_y()), self.devices_for(sl));
-            let round = |b: D2D_RECT_F| b.left + b.bottom - b.top;
             return self.scaled(match hit {
                 Hit::Tile(i) => soft::tile(self.visible_tiles().take_while(|&(index, _)| index < i).count()),
                 Hit::Spare(i) => soft::spare(i, self.spares_y() + ADD_H),
-                Hit::Icon(sl) => { let b = bar(sl).0; D2D_RECT_F { right: round(b), ..b } }
-                Hit::Track(sl) => { let b = bar(sl).0; D2D_RECT_F { left: round(b), ..b } }
+                Hit::Icon(sl) => icon(bar(sl).0),
+                Hit::Track(sl) => track(bar(sl).0),
                 Hit::Devices(sl) => bar(sl).1,
                 Hit::Playing => soft::playing(),
                 Hit::Media(i) => soft::play_button(i),
+                Hit::Recent => soft::recent(self.recent.as_ref()),
                 foot => soft::foot(foot, self.foot_y(), self.battery().is_some()),
             });
         }
@@ -1332,7 +1407,7 @@ impl Quick {
             Hit::Settings => r(W - SIDE - 76.0, self.foot_y() + 6.0, 36.0, 36.0),
             Hit::Power => r(W - SIDE - 36.0, self.foot_y() + 6.0, 36.0, 36.0),
             // (Only the soft look has these.)
-            Hit::Playing | Hit::Media(_) => r(0.0, 0.0, 0.0, 0.0),
+            Hit::Playing | Hit::Media(_) | Hit::Recent => r(0.0, 0.0, 0.0, 0.0),
         }
     }
 
@@ -1364,6 +1439,9 @@ impl Quick {
         if self.battery().is_some() {
             all.push(Hit::Battery);
         }
+        if self.head() > 0.0 {
+            all.push(Hit::Recent);
+        }
         if self.soft && let Some(n) = &self.now {
             all.extend([n.can_prev, n.can_toggle, n.can_next].into_iter().enumerate().filter(|b| b.1).map(|b| Hit::Media(b.0)));
             all.push(Hit::Playing);
@@ -1386,18 +1464,16 @@ impl Quick {
         }
     }
 
-    /// The thick slider of the soft look: its icon sits inside, at the left.
-    fn capsule(&self, sl: Slider) -> D2D_RECT_F {
-        D2D_RECT_F { left: self.rect(Hit::Icon(sl)).left, ..self.rect(Hit::Track(sl)) }
+    /// The line of a slider in the soft look (a little shorter than what can be clicked).
+    fn line(&self, sl: Slider) -> D2D_RECT_F {
+        soft::line_in(self.rect(Hit::Track(sl)), self.s)
     }
 
     /// The level the mouse at x points to on a slider's track.
     fn level_at(&self, sl: Slider, x: f32) -> f32 {
         if self.soft {
-            // The level is where its fill ends, which at nothing is a circle around the icon.
-            let r = self.capsule(sl);
-            let start = r.left + (r.bottom - r.top);
-            return ((x - start) / (r.right - start)).clamp(0.0, 1.0);
+            let r = self.line(sl);
+            return ((x - r.left) / (r.right - r.left)).clamp(0.0, 1.0);
         }
         let r = self.rect(Hit::Track(sl));
         let pad = 10.0 * self.s;
@@ -1490,7 +1566,7 @@ impl Quick {
                 // (Only while it opens or closes: once open, tiles glide in and out of it.)
                 let clipped = self.edit_anim.is_some();
                 let in_add = |draw: &mut dyn FnMut() -> Result<()>| -> Result<()> {
-                    if !clipped {
+                    if !clipped || self.soft {
                         return faded(et, draw);
                     }
                     ctx.PushAxisAlignedClip(&opened, D2D1_ANTIALIAS_MODE_ALIASED);
@@ -1500,7 +1576,7 @@ impl Quick {
                 };
 
                 if self.soft {
-                    return self.paint_soft(&ctx, dark, et, &in_add);
+                    return self.paint_soft(&ctx, et, &in_add);
                 }
 
                 // Your tiles, then (while choosing) the ones you could add, fading in.
@@ -1866,6 +1942,7 @@ impl Quick {
             Hit::Devices(Slider::Mic) => return Some(MICS),
             Hit::Devices(_) => return Some(SPEAKERS),
             Hit::Battery => return Some("ms-settings:batterysaver"),
+            Hit::Recent => return Some(if self.recent.as_ref().is_some_and(|r| r.camera) { "ms-settings:privacy-webcam" } else { "ms-settings:privacy-microphone" }),
             Hit::Settings => return Some("ms-settings:"),
             Hit::Power => return Some(POWER),
             Hit::Media(i) => {
@@ -2196,10 +2273,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
-                with(|c| {
+                let off = with(|c| {
                     let (x, y) = c.stage.xy(lp);
-                    c.on_down(x, y)
+                    c.on_down(x, y);
+                    c.soft && c.edit_anim.is_none() && c.move_anim.is_none() && c.hit(x, y).is_none() && !c.shards.borrow().hold(x, y)
                 });
+                // Between the pieces of glass there's only the desktop.
+                if off == Some(true) {
+                    close();
+                }
                 LRESULT(0)
             }
             WM_LBUTTONUP | WM_RBUTTONUP => {

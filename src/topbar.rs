@@ -48,6 +48,7 @@ const MARK: f32 = 17.0;
 
 /// Open the menu in wparam (posted, so one that's still up can finish first).
 const WM_APP_MENU: u32 = WM_APP + 70;
+const WM_APP_FRAME: u32 = WM_APP + 71;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_TICK: usize = 1;
 
@@ -141,6 +142,53 @@ struct Held {
     out: bool,
     /// Its place among its kind.
     at: usize,
+    /// Held by an edge, a widget is resized instead.
+    stretch: Option<Stretch>,
+}
+
+/// A widget being dragged bigger or smaller by an edge.
+#[derive(Clone)]
+struct Stretch {
+    /// Its left edge.
+    left: bool,
+    /// How wide it was, how wide the pointer wants it, and how wide it is in each of [`SIZES`].
+    from: f32,
+    wide: f32,
+    sizes: [f32; 3],
+    /// Which of those it had, and has.
+    was: usize,
+    now: usize,
+}
+
+impl Stretch {
+    fn to(&mut self, by: f32) {
+        self.wide = self.from + if self.left { -by } else { by };
+        // The nearest one. Two as wide as each other (nothing more to show): the one it had.
+        let off = |i: usize| ((self.sizes[i] - self.wide).abs(), i != self.was);
+        self.now = (0..3).min_by(|a, b| off(*a).0.total_cmp(&off(*b).0).then(off(*a).1.cmp(&off(*b).1))).unwrap_or(self.was);
+    }
+
+    /// The pointer's width, held back more and more past the smallest and the largest.
+    fn shown(&self) -> f32 {
+        let (least, most) = self.sizes.iter().fold((f32::MAX, 0f32), |(a, b), w| (a.min(*w), b.max(*w)));
+        let past = |d: f32| 14.0 * d / (d + 40.0);
+        if self.wide < least { least - past(least - self.wide) } else if self.wide > most { most + past(self.wide - most) } else { self.wide }
+    }
+}
+
+#[test]
+fn a_widget_dragged_by_its_edge_takes_the_nearest_size() {
+    let mut s = Stretch { left: true, from: 70.0, wide: 70.0, sizes: [35.0, 70.0, 180.0], was: 1, now: 1 };
+    let mut at = |by| {
+        s.to(by);
+        (s.now, s.shown().round())
+    };
+    assert_eq!([at(5.0), at(30.0), at(-80.0)], [(1, 65.0), (0, 40.0), (2, 150.0)]);
+    // Past the ends it gives only a little.
+    assert_eq!([at(100.0), at(-400.0)], [(0, 28.0), (2, 192.0)]);
+    let mut same = Stretch { left: false, from: 70.0, wide: 70.0, sizes: [35.0, 70.0, 70.0], was: 2, now: 2 };
+    same.to(3.0);
+    assert_eq!(same.now, 2);
 }
 
 impl Held {
@@ -148,6 +196,103 @@ impl Held {
     fn centre(&self) -> i32 {
         self.x as i32
     }
+}
+
+/// One thing in the bar, laid out: where it is, and what's drawn there (from its left edge).
+#[derive(Clone)]
+struct Item {
+    /// What it's known by from one drawing to the next.
+    name: String,
+    rect: D2D_RECT_F,
+    marks: Vec<Mark>,
+    /// Words that fade over when they change, instead of just being others.
+    says: String,
+}
+
+#[derive(Clone)]
+enum Mark {
+    Line(IDWriteTextLayout, f32),
+    /// The symbol, the box it's in the middle of, and its size.
+    Symbol(Symbol, f32, f32, f32),
+    /// Side of the picture and how round its corners are.
+    Picture(std::sync::Arc<(Vec<u8>, u32, u32)>, f32, f32, f32),
+    Ring(f32, f32, f32),
+    /// The dock's own mark, and Quick Settings' two switches.
+    Dock,
+    Switches,
+}
+
+/// How an item is drawn just now, on its way to its place or out of the bar.
+struct Moving {
+    item: Item,
+    left: (f32, f32),
+    /// How much of it there is, and of its words.
+    whole: (f32, f32),
+    words: (f32, f32),
+    /// Only the words (the rest is there already).
+    only_words: bool,
+}
+
+/// What shows while the bar changes: `now` is how things stood, `next` what it says from now on.
+/// What stays glides, what's new grows in where it belongs, what's gone shrinks away where it was.
+fn set_out(now: &[(Item, f32, f32, f32)], next: &[Item], still: impl Fn(&Item) -> bool) -> Vec<Moving> {
+    let mut all = Vec::new();
+    for (item, left, whole, words) in now {
+        match next.iter().find(|n| n.name == item.name) {
+            None => all.push(Moving { item: item.clone(), left: (*left, *left), whole: (*whole, 0.0), words: (*words, *words), only_words: false }),
+            Some(n) if n.says != item.says => all.push(Moving { item: item.clone(), left: (*left, n.rect.left), whole: (1.0, 1.0), words: (*words, 0.0), only_words: true }),
+            _ => {}
+        }
+    }
+    for item in next {
+        let to = item.rect.left;
+        let was = now.iter().find(|n| n.0.name == item.name);
+        all.push(match was {
+            Some((old, left, whole, words)) => Moving { item: item.clone(), left: (if still(item) { to } else { *left }, to), whole: (*whole, 1.0), words: (if old.says == item.says { *words } else { 0.0 }, 1.0), only_words: false },
+            None => Moving { item: item.clone(), left: (to, to), whole: (0.0, 1.0), words: (1.0, 1.0), only_words: false },
+        });
+    }
+    all
+}
+
+impl Moving {
+    /// Nothing about it changes.
+    fn rests(&self) -> bool {
+        (self.left.0 - self.left.1).abs() < 0.5 && self.whole == (1.0, 1.0) && self.words == (1.0, 1.0)
+    }
+
+    /// Where it is, how much of it and of its words there is, `t` of the way (0-1).
+    fn at(&self, t: f32) -> (f32, f32, f32) {
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let go = |(a, b): (f32, f32), t: f32| a + (b - a) * t;
+        // What leaves is gone before the rest has closed up; what comes waits for its room.
+        let whole = if self.whole.1 < self.whole.0 { go(self.whole, (eased * 1.4).min(1.0)) } else { go(self.whole, ((eased - 0.25) / 0.75).max(0.0)) };
+        (go(self.left, eased), whole, go(self.words, eased))
+    }
+}
+
+#[test]
+fn what_leaves_the_bar_shrinks_while_the_rest_glides_over() {
+    let item = |name: &str, left: f32, says: &str| Item { name: name.into(), rect: D2D_RECT_F { left, top: 0.0, right: left + 40.0, bottom: 24.0 }, marks: vec![], says: says.into() };
+    let now = [(item("bell", 100.0, "2"), 100.0, 1.0, 1.0), (item("net", 60.0, ""), 60.0, 1.0, 1.0)];
+    // Cleared: the bell goes where it stood, the network moves over.
+    let all = set_out(&now, &[item("net", 100.0, "")], |_| false);
+    assert_eq!((all[0].item.name.as_str(), all[0].at(1.0)), ("bell", (100.0, 0.0, 1.0)));
+    assert_eq!((all[1].at(0.0).0, all[1].at(1.0).0), (60.0, 100.0));
+    // One more: only the number fades over.
+    let all = set_out(&now, &[item("bell", 100.0, "3"), item("net", 60.0, "")], |_| false);
+    assert!(all[0].only_words && all[0].at(1.0) == (100.0, 1.0, 0.0) && all[1].at(0.0) == (100.0, 1.0, 0.0));
+    // Nothing new: nothing moves.
+    assert!(set_out(&now, &[item("bell", 100.0, "2"), item("net", 60.0, "")], |_| false).iter().all(Moving::rests));
+}
+
+/// A piece of a widget with its place: a picture `icon` wide at `x`, then its words.
+struct Laid {
+    bit: Brief,
+    x: f32,
+    icon: f32,
+    between: f32,
+    text: IDWriteTextLayout,
 }
 
 struct Bar {
@@ -161,6 +306,12 @@ struct Bar {
     size: (i32, i32),
     surface: CompositionDrawingSurface,
     drawn_size: (i32, i32),
+    /// What's drawn, and since when it's been changing (see [`set_out`]).
+    items: Vec<Moving>,
+    changing: Option<std::time::Instant>,
+    frames: crate::frames::FrameClock,
+    /// The text and the pill.
+    marks: ContainerVisual,
     /// Behind the text: the pill under the mouse or an open menu, and the frost.
     pill: SpriteVisual,
     pill_brush: CompositionColorBrush,
@@ -178,6 +329,8 @@ struct Bar {
     tracking: bool,
     /// A window reaches under the bar.
     covered: bool,
+    /// OLED care has it dimmed.
+    dimmed: bool,
     /// The full-screen window the bar is away for.
     away: HWND,
     wallpaper: std::sync::Arc<std::sync::OnceLock<crate::mica::Picture>>,
@@ -264,6 +417,39 @@ fn bring_widgets(cfg: &Config) {
         }
     });
     freshen();
+}
+
+/// OLED care, twice a second (`on`: it's switched on; `idle_ms`: how long nobody has touched the
+/// mouse or keyboard): the words and pictures drift a step every couple of minutes, and the bar
+/// dims while nobody's there, like the dock (`Dock::oled_tick`). True while there's something to do.
+pub fn oled_tick(on: bool, idle_ms: u32) -> bool {
+    const STEP_EVERY_S: u64 = 120;
+    const DIM_AFTER_MS: u32 = 120_000;
+    /// Pixels at 100% scaling. (The bar is slim: hardly up or down.)
+    const PATH: [(f32, f32); 8] = [(0.0, 0.0), (2.0, 0.0), (3.0, 1.0), (2.0, 1.0), (0.0, 1.0), (-2.0, 1.0), (-3.0, 0.0), (-2.0, 0.0)];
+    thread_local! {
+        static STATE: Cell<(usize, Option<std::time::Instant>)> = const { Cell::new((0, None)) };
+    }
+    let (mut step, mut moved) = STATE.get();
+    if !on {
+        (step, moved) = (0, None);
+    } else if moved.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() >= STEP_EVERY_S {
+        (step, moved) = ((step + 1) % PATH.len(), Some(std::time::Instant::now()));
+    }
+    STATE.set((step, moved));
+    let mut any = false;
+    each(|b| {
+        any = true;
+        let (x, y) = PATH[step];
+        let _ = b.marks.SetOffset(v3((x * b.s).round(), (y * b.s).round(), 0.0));
+        let dim = on && idle_ms >= DIM_AFTER_MS && b.open.is_none();
+        if dim != b.dimmed {
+            b.dimmed = dim;
+            // Down slowly, back quickly.
+            let _ = b.fade(if dim { 0.3 } else { 1.0 }, if dim { 1500 } else { 250 });
+        }
+    });
+    on && any
 }
 
 /// What a widget shows changed (another song, say).
@@ -411,8 +597,12 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
     for layer in frost.iter().chain([&veil]) {
         layers.InsertAtTop(layer)?;
     }
-    layers.InsertAtTop(&pill)?;
-    layers.InsertAtTop(&text)?;
+    // What stays in one place all day, together, so OLED care can move it.
+    let marks = c.CreateContainerVisual()?;
+    marks.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+    marks.Children()?.InsertAtTop(&pill)?;
+    marks.Children()?.InsertAtTop(&text)?;
+    layers.InsertAtTop(&marks)?;
 
     let bar = Bar {
         hwnd,
@@ -424,6 +614,10 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         size: (0, 0),
         surface,
         drawn_size: (0, 0),
+        items: Vec::new(),
+        changing: None,
+        frames: crate::frames::FrameClock::new(),
+        marks,
         pill,
         pill_brush,
         glide,
@@ -437,6 +631,7 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         open: None,
         tracking: false,
         covered: false,
+        dimmed: false,
         away: HWND::default(),
         wallpaper: crate::mica::preload(monitor),
     };
@@ -445,6 +640,14 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
 }
 
 impl Bar {
+    fn fade(&self, to: f32, over_ms: u32) -> Result<()> {
+        let a = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
+        a.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
+        a.InsertKeyFrame(1.0, to)?;
+        a.SetDuration(crate::gfx::ms(over_ms))?;
+        self.gfx.root.StartAnimation(h!("Opacity"), &a)
+    }
+
     fn close(&mut self) {
         self.reservation.release();
         unsafe {
@@ -579,12 +782,15 @@ impl Bar {
     fn words(&self) -> Words {
         let now = crate::status::read();
         let icons = crate::tray::visible();
-        let look = BAR_CFG.with(|c| c.borrow().clone());
+        let mut look = BAR_CFG.with(|c| c.borrow().clone());
+        if let Some(h) = &self.held && let (Part::Widget(id), Some(stretch)) = (h.part, &h.stretch) {
+            look.widgets.insert(id.key().into(), SIZES[stretch.now].0.into());
+        }
         let hidden = icons.iter().any(|t| !t.promoted);
         let mut widgets = BRIEFS.with(|b| b.borrow().clone());
         let mut tray: Vec<TrayIcon> = icons.into_iter().filter(|t| t.promoted).map(|t| TrayIcon { key: t.key, image: t.image }).collect();
         // The one being dragged stands where it would land.
-        let held = self.held.as_ref().filter(|h| h.moving);
+        let held = self.held.as_ref().filter(|h| h.moving && h.stretch.is_none());
         if let Some(h) = held {
             match h.part {
                 Part::Widget(id) => put(&mut widgets, |w| w.0 == id, h.at),
@@ -652,7 +858,11 @@ impl Bar {
             SetCapture(self.hwnd);
         }
         let x = (from.x - self.monitor.left) as f32;
-        self.held = Some(Held { part, key, from, grip: x - r.left - (9.0 * self.s).round(), x, moving: false, out: false, at });
+        let stretch = match (part, self.edge_at(x)) {
+            (Part::Widget(id), Some(left)) => self.stretch(id, left, r.right - r.left),
+            _ => None,
+        };
+        self.held = Some(Held { part, key, from, grip: x - r.left - (9.0 * self.s).round(), x, moving: false, out: false, at, stretch });
         true
     }
 
@@ -662,10 +872,17 @@ impl Bar {
         let mut now = POINT::default();
         let _ = unsafe { GetCursorPos(&mut now) };
         let far = ((now.x - h.from.x) as f32).hypot((now.y - h.from.y) as f32);
-        if !h.moving && far < 5.0 * self.s {
+        if !h.moving && far < if h.stretch.is_some() { 2.0 } else { 5.0 } * self.s {
             return true;
         }
         h.moving = true;
+        if let Some(stretch) = &mut h.stretch {
+            stretch.to((now.x - h.from.x) as f32);
+            self.held = Some(h);
+            self.refresh();
+            self.light();
+            return true;
+        }
         h.x = (now.x - self.monitor.left) as f32;
         h.out = matches!(h.part, Part::Tray(_)) && now.y > self.monitor.top + self.size.1 + (22.0 * self.s) as i32;
         // Its place: after the others whose middle it has passed.
@@ -688,6 +905,25 @@ impl Bar {
         self.parts.iter().find(|(_, r)| x >= r.left && x < r.right).map(|(p, _)| *p)
     }
 
+    /// On an edge of a widget, which can be dragged to resize it (true: the left one).
+    fn edge_at(&self, x: f32) -> Option<bool> {
+        let (_, r) = self.parts.iter().find(|(p, r)| matches!(p, Part::Widget(_)) && x >= r.left && x < r.right)?;
+        let grip = 5.0 * self.s;
+        if x < r.left + grip { Some(true) } else { (x >= r.right - grip).then_some(false) }
+    }
+
+    /// How a widget starts being resized.
+    fn stretch(&self, id: WidgetId, left: bool, from: f32) -> Option<Stretch> {
+        let dwrite = self.gfx.dwrite();
+        let brief = &self.shown.widgets.iter().find(|w| w.0 == id)?.1;
+        let mut sizes = [0.0; 3];
+        for (wide, (size, _)) in sizes.iter_mut().zip(SIZES) {
+            *wide = self.lay(&dwrite, brief, size).ok()?.1.ceil() + 2.0 * (9.0 * self.s).round();
+        }
+        let was = SIZES.iter().position(|(key, _)| *key == self.shown.look.widget(id.key()))?;
+        Some(Stretch { left, from, wide: from, sizes, was, now: was })
+    }
+
     /// Tells the tray where its icons are (apps ask, to open their own panels beside them).
     fn tell_spots(&self) {
         let mut spots: Vec<(String, RECT)> = self.shown.tray.iter().enumerate().filter_map(|(i, t)| Some((t.key.clone(), self.rect_of(Part::Tray(i))?))).collect();
@@ -707,11 +943,17 @@ impl Bar {
     /// fades in and out in place.
     fn light(&self) {
         let lit = self.hover.or(self.open);
-        let at = lit.and_then(|p| self.parts.iter().find(|(q, _)| *q == p)).map(|(_, r)| *r);
+        let mut at = lit.and_then(|p| self.parts.iter().find(|(q, _)| *q == p)).map(|(_, r)| *r);
+        // Resized, it goes along with the pointer; the words take the nearest size.
+        // (By the right edge it only glides: everything in the bar is laid out from the right.)
+        let stretch = self.held.as_ref().filter(|h| h.moving).and_then(|h| h.stretch.as_ref()).filter(|s| s.left);
+        if let (Some(r), Some(stretch)) = (&mut at, stretch) {
+            r.left = r.right - stretch.shown();
+        }
         let was = self.pill.Opacity().unwrap_or(0.0) > 0.0;
         let _ = self.pill_brush.SetColor(color(if self.shown.ink && self.backed() { (0, 0, 0, 255) } else { (255, 255, 255, 255) }));
         if let Some(r) = at {
-            if !was {
+            if !was || stretch.is_some() {
                 let _ = self.pill.SetImplicitAnimations(None::<&ImplicitAnimationCollection>);
             }
             let _ = self.pill.SetOffset(v3(r.left, r.top, 0.0));
@@ -727,50 +969,84 @@ impl Bar {
         let _ = self.pill.SetOpacity(if self.shown.ink && self.backed() { strength * 0.5 } else { strength });
     }
 
+    /// A line of the bar's text, at most `most` DIPs long, and how wide it is.
+    fn line(&self, dwrite: &IDWriteFactory, text: &str, weight: DWRITE_FONT_WEIGHT, most: f32) -> Result<(IDWriteTextLayout, f32)> {
+        let (s, h) = (self.s, self.size.1);
+        let layout = |text: &str, most: f32| -> Result<IDWriteTextLayout> {
+            unsafe {
+                let f = dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, FONT * s, w!("en-us"))?;
+                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &dwrite.CreateEllipsisTrimmingSign(&f)?)?;
+                dwrite.CreateTextLayout(&text.encode_utf16().collect::<Vec<u16>>(), &f, most * s, h as f32)
+            }
+        };
+        let width = |l: &IDWriteTextLayout| -> Result<f32> {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            unsafe { l.GetMetrics(&mut m)? };
+            Ok(m.widthIncludingTrailingWhitespace)
+        };
+        let l = layout(text, most)?;
+        // Every digit takes the room of a 0 (a 1 is narrower in this font): a clock counting
+        // seconds would push everything beside it to and fro.
+        let digits: Vec<(u32, char)> = text.encode_utf16().enumerate().filter_map(|(i, c)| Some((i as u32, char::from_u32(c as u32)?))).filter(|(_, c)| c.is_ascii_digit()).collect();
+        if !digits.is_empty() {
+            let zero = width(&layout("0", most)?)?;
+            let spaced: IDWriteTextLayout1 = l.cast()?;
+            for (i, c) in digits {
+                let spare = (zero - width(&layout(&c.to_string(), most)?)?) * 0.5;
+                if spare != 0.0 {
+                    unsafe { spaced.SetCharacterSpacing(spare, spare, 0.0, DWRITE_TEXT_RANGE { startPosition: i, length: 1 })? };
+                }
+            }
+        }
+        let w = width(&l)?.min(most * s);
+        Ok((l, w))
+    }
+
+    /// Where the pieces of a widget go in one of [`SIZES`], from its left, and how wide it gets.
+    fn lay(&self, dwrite: &IDWriteFactory, b: &Brief, size: &str) -> Result<(Vec<Laid>, f32)> {
+        let s = self.s;
+        // Small: only its picture (or its words, if it has none). Large: all it has.
+        let most = if size == "large" { WIDGET_MOST_LARGE } else { WIDGET_MOST };
+        let bits: Vec<Brief> = match size {
+            "small" => vec![if b.pic.is_some() || b.ring.is_some() || b.symbol.is_some() { Brief { text: String::new(), room: "", ..b.clone() } } else { b.clone() }],
+            "large" => std::iter::once(b).chain(&b.more).cloned().collect(),
+            _ => vec![b.clone()],
+        };
+        let mut laid = Vec::new();
+        let mut total = 0.0;
+        for bit in bits {
+            let icon = if bit.pic.is_some() || bit.ring.is_some() || bit.symbol.is_some() { (MARK * s).round() } else { 0.0 };
+            let (text, width) = self.line(dwrite, &bit.text, DWRITE_FONT_WEIGHT_MEDIUM, most)?;
+            // Room is kept for a longer number, so the bar stands still as it changes. Icon and
+            // words are in the middle of it.
+            let room = if bit.room.is_empty() { width } else { width.max(self.line(dwrite, bit.room, DWRITE_FONT_WEIGHT_MEDIUM, most)?.1) };
+            let between = if icon > 0.0 && !bit.text.is_empty() { (6.0 * s).round() } else { 0.0 };
+            let before = if laid.is_empty() { 0.0 } else if icon > 0.0 { (11.0 * s).round() } else { (8.0 * s).round() };
+            laid.push(Laid { x: total + before + ((room - width) * 0.5).round(), bit, icon, between, text });
+            total += before + icon + between + room;
+        }
+        Ok((laid, total))
+    }
+
     fn draw(&mut self) -> Result<()> {
         let (s, (w, h)) = (self.s, self.size);
         let dwrite = self.gfx.dwrite();
-        let line = |text: &str, weight: DWRITE_FONT_WEIGHT, most: f32| -> Result<(IDWriteTextLayout, f32)> {
-            let layout = |text: &str, most: f32| -> Result<IDWriteTextLayout> {
-                unsafe {
-                    let f = dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, FONT * s, w!("en-us"))?;
-                    f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                    f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                    f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &dwrite.CreateEllipsisTrimmingSign(&f)?)?;
-                    dwrite.CreateTextLayout(&text.encode_utf16().collect::<Vec<u16>>(), &f, most * s, h as f32)
-                }
-            };
-            let width = |l: &IDWriteTextLayout| -> Result<f32> {
-                let mut m = DWRITE_TEXT_METRICS::default();
-                unsafe { l.GetMetrics(&mut m)? };
-                Ok(m.widthIncludingTrailingWhitespace)
-            };
-            let l = layout(text, most)?;
-            // Every digit takes the room of a 0 (a 1 is narrower in this font): a clock counting
-            // seconds would push everything beside it to and fro.
-            let digits: Vec<(u32, char)> = text.encode_utf16().enumerate().filter_map(|(i, c)| Some((i as u32, char::from_u32(c as u32)?))).filter(|(_, c)| c.is_ascii_digit()).collect();
-            if !digits.is_empty() {
-                let zero = width(&layout("0", most)?)?;
-                let spaced: IDWriteTextLayout1 = l.cast()?;
-                for (i, c) in digits {
-                    let spare = (zero - width(&layout(&c.to_string(), most)?)?) * 0.5;
-                    if spare != 0.0 {
-                        unsafe { spaced.SetCharacterSpacing(spare, spare, 0.0, DWRITE_TEXT_RANGE { startPosition: i, length: 1 })? };
-                    }
-                }
-            }
-            let w = width(&l)?.min(most * s);
-            Ok((l, w))
-        };
+        let line = |text: &str, weight: DWRITE_FONT_WEIGHT, most: f32| self.line(&dwrite, text, weight, most);
         let top = ((h as f32 - PILL * s) * 0.5).round();
         let pill = |left: f32, width: f32| D2D_RECT_F { left, top, right: left + width, bottom: top + (PILL * s).round() };
         let mut parts = Vec::new();
-        let mut lines: Vec<(IDWriteTextLayout, f32)> = Vec::new();
+        let mut items: Vec<Item> = Vec::new();
+        // (Everything is laid out in the bar, and kept from its own left edge.)
+        let item = |name: &str, r: D2D_RECT_F, marks: Vec<Mark>| Item { name: name.into(), rect: r, marks, says: String::new() };
+        let middle = |r: &D2D_RECT_F| (r.right - r.left) * 0.5;
 
         // From the left: the dock's mark, the app's name and the windows.
         let mut x = (SIDE * s).round();
         let mark = pill(x, (38.0 * s).round());
         parts.push((Part::Dock, mark));
+        items.push(item("dock", mark, vec![Mark::Dock]));
         x = mark.right;
         let pad = (10.0 * s).round();
         for (part, text, weight) in [(Part::App, self.shown.app.as_str(), DWRITE_FONT_WEIGHT_BOLD), (Part::Windows, "Window", DWRITE_FONT_WEIGHT_MEDIUM)] {
@@ -779,7 +1055,7 @@ impl Bar {
             }
             let (layout, width) = line(text, weight, NAME_MOST)?;
             let r = pill(x, width.ceil() + 2.0 * pad);
-            lines.push((layout, r.left + pad));
+            items.push(item(if part == Part::App { "app" } else { "window" }, r, vec![Mark::Line(layout, pad)]));
             parts.push((part, r));
             x = r.right;
         }
@@ -795,95 +1071,135 @@ impl Bar {
             }
             parts.push((part, r));
             x = r.left;
-            Some(D2D_RECT_F { left: r.left + pad, right: r.right - pad, ..r })
+            Some(r)
         };
         let mark_w = (MARK * s).round();
-        let mut symbols: Vec<(Symbol, D2D_RECT_F)> = Vec::new();
-        let mut pics: Vec<(Vec<u8>, u32, u32, D2D_RECT_F, f32)> = Vec::new();
-        let mut rings: Vec<(f32, D2D_RECT_F)> = Vec::new();
         let (clock, width) = line(&self.shown.clock, DWRITE_FONT_WEIGHT_MEDIUM, 400.0)?;
         if let Some(r) = from_right(Part::Clock, width) {
-            lines.push((clock, r.left));
+            items.push(item("clock", r, vec![Mark::Line(clock, pad)]));
         }
         if self.shown.notes > 0 {
-            let (text, width) = line(&self.shown.notes.min(99).to_string(), DWRITE_FONT_WEIGHT_SEMI_BOLD, 40.0)?;
-            if let Some(r) = from_right(Part::Bell, mark_w * 0.9 + 4.0 * s + width) {
-                symbols.push((Symbol::Bell, D2D_RECT_F { right: r.left + mark_w * 0.9, ..r }));
-                lines.push((text, r.right - width));
+            let says = self.shown.notes.min(99).to_string();
+            let (text, width) = line(&says, DWRITE_FONT_WEIGHT_SEMI_BOLD, 40.0)?;
+            let bell = mark_w * 0.9;
+            if let Some(r) = from_right(Part::Bell, bell + 4.0 * s + width) {
+                items.push(Item { says, ..item("bell", r, vec![Mark::Symbol(Symbol::Bell, pad, bell, MARK), Mark::Line(text, r.right - r.left - pad - width)]) });
             }
         }
-        let controls = from_right(Part::Controls, mark_w);
+        if let Some(r) = from_right(Part::Controls, mark_w) {
+            items.push(item("controls", r, vec![Mark::Switches]));
+        }
         if self.shown.look.search && let Some(r) = from_right(Part::Search, mark_w) {
-            symbols.push((Symbol::Search, r));
+            items.push(item("search", r, vec![Mark::Symbol(Symbol::Search, pad, mark_w, MARK)]));
         }
         if let Some((percent, plugged)) = self.shown.battery {
             let (text, width) = line(&format!("{percent}%"), DWRITE_FONT_WEIGHT_MEDIUM, 60.0)?;
             if let Some(r) = from_right(Part::Controls, mark_w + 5.0 * s + width) {
-                symbols.push((if plugged { Symbol::Charging } else { Symbol::Battery }, D2D_RECT_F { left: r.right - mark_w, ..r }));
-                lines.push((text, r.left));
+                let sign = if plugged { Symbol::Charging } else { Symbol::Battery };
+                items.push(item("charge", r, vec![Mark::Symbol(sign, r.right - r.left - pad - mark_w, mark_w, MARK), Mark::Line(text, pad)]));
             }
         }
         if let Some(net) = self.shown.network && let Some(r) = from_right(Part::Network, mark_w) {
-            symbols.push((net, r));
+            items.push(item("network", r, vec![Mark::Symbol(net, pad, mark_w, MARK)]));
         }
         if self.shown.hidden && let Some(r) = from_right(Part::Hidden, (12.0 * s).round()) {
-            symbols.push((Symbol::Down, D2D_RECT_F { left: r.left - 1.0, right: r.right + 1.0, ..r }));
+            items.push(item("hidden", r, vec![Mark::Symbol(Symbol::Down, 0.0, middle(&r) * 2.0, 13.0)]));
         }
         // What's dragged is drawn under the pointer, its place kept open.
-        let held = self.held.clone().filter(|h| h.moving);
+        let held = self.held.clone().filter(|h| h.moving && h.stretch.is_none());
         let is_held = |part: Part| held.as_ref().is_some_and(|h| match part {
             Part::Tray(i) => self.shown.tray.get(i).is_some_and(|t| t.key == h.key && matches!(h.part, Part::Tray(_))),
             _ => part == h.part,
         });
         let follow = |part: Part, r: D2D_RECT_F| match &held {
-            Some(h) if is_held(part) => D2D_RECT_F { left: h.x - h.grip, right: h.x - h.grip + r.right - r.left, ..r },
+            Some(h) if is_held(part) => { let left = h.x - h.grip - pad; D2D_RECT_F { left, right: left + r.right - r.left, ..r } }
             _ => r,
         };
         for (i, icon) in self.shown.tray.iter().enumerate().rev() {
             if let Some(image) = &icon.image && let Some(r) = from_right(Part::Tray(i), (16.0 * s).round()) {
                 let r = follow(Part::Tray(i), r);
-                pics.push((image.0.clone(), image.1, image.2, r, 0.0));
+                items.push(item(&format!("tray {}", icon.key), r, vec![Mark::Picture(std::sync::Arc::new((**image).clone()), pad, (16.0 * s).round(), 0.0)]));
             }
         }
         for (id, b) in self.shown.widgets.iter().rev() {
-            // Small: only its picture (or its words, if it has none). Large: all it has.
-            let size = self.shown.look.widget(id.key());
-            let most = if size == "large" { WIDGET_MOST_LARGE } else { WIDGET_MOST };
-            let bare = |b: &Brief| Brief { text: String::new(), room: "", ..b.clone() };
-            let small = bare(b);
-            let bits: Vec<&Brief> = match size {
-                "small" => vec![&small],
-                "large" => std::iter::once(b).chain(&b.more).collect(),
-                _ => vec![b],
-            };
-            let gap = (6.0 * s).round();
-            let mut laid = Vec::new();
-            let mut total = 0.0;
-            for bit in bits {
-                let icon = if bit.pic.is_some() || bit.ring.is_some() || bit.symbol.is_some() { mark_w } else { 0.0 };
-                let (text, mut width) = line(&bit.text, DWRITE_FONT_WEIGHT_MEDIUM, most)?;
-                if !bit.room.is_empty() {
-                    width = width.max(line(bit.room, DWRITE_FONT_WEIGHT_MEDIUM, most)?.1);
-                }
-                let between = if icon > 0.0 && !bit.text.is_empty() { gap } else { 0.0 };
-                let before = if laid.is_empty() { 0.0 } else if icon > 0.0 { (11.0 * s).round() } else { (8.0 * s).round() };
-                laid.push((bit, total + before, icon, between, text));
-                total += before + icon + between + width;
-            }
+            let (laid, total) = self.lay(&dwrite, b, self.shown.look.widget(id.key()))?;
             let Some(r) = from_right(Part::Widget(*id), total) else { continue };
             let r = follow(Part::Widget(*id), r);
-            for (bit, x, icon_w, between, text) in laid {
-                let icon = D2D_RECT_F { left: r.left + x, right: r.left + x + icon_w, ..r };
-                match (&bit.pic, bit.ring, bit.symbol) {
-                    (Some(p), ..) => pics.push((p.0.clone(), p.1, p.2, icon, 4.5 * s)),
-                    (_, Some(full), _) => rings.push((full, icon)),
-                    (_, _, Some(symbol)) => symbols.push((symbol, icon)),
+            let mut marks = Vec::new();
+            for Laid { bit, x, icon, between, text } in laid {
+                let x = pad + x;
+                match (bit.pic, bit.ring, bit.symbol) {
+                    (Some(p), ..) => marks.push(Mark::Picture(p, x, icon, 4.5 * s)),
+                    (_, Some(full), _) => marks.push(Mark::Ring(full, x, icon)),
+                    (_, _, Some(symbol)) => marks.push(Mark::Symbol(symbol, x, icon, MARK)),
                     _ => {}
                 }
-                lines.push((text, icon.right + between));
+                marks.push(Mark::Line(text, x + icon + between));
             }
+            // (A song's name fades over to the next; numbers that count just change.)
+            let says = if *id == WidgetId::Music { b.text.clone() } else { String::new() };
+            items.push(Item { says, ..item(id.key(), r, marks) });
         }
 
+        let held_name = held.as_ref().map(|h| match h.part {
+            Part::Widget(id) => id.key().to_string(),
+            _ => format!("tray {}", h.key),
+        });
+        let now = self.standing();
+        // Not the first time, or when the bar itself has changed size.
+        let fresh = now.is_empty() || self.drawn_size != (w, h);
+        self.items = set_out(&now, &items, |i| held_name.as_ref() == Some(&i.name));
+        self.parts = parts;
+        self.changing = if fresh || self.items.iter().all(Moving::rests) { None } else { Some(std::time::Instant::now()) };
+        if self.changing.is_some() {
+            self.frames.start(self.hwnd, WM_APP_FRAME);
+        } else {
+            self.settle();
+        }
+        self.paint()
+    }
+
+    /// How far into a change it is (0-1).
+    fn along(&self) -> f32 {
+        let lasts = crate::motion::msf(280.0, crate::motion::Kind::Popup).max(1.0);
+        self.changing.map_or(1.0, |since| (since.elapsed().as_secs_f32() * 1000.0 / lasts).min(1.0))
+    }
+
+    /// What's in the bar just now: where each is, and how much of it and of its words there is.
+    fn standing(&self) -> Vec<(Item, f32, f32, f32)> {
+        let t = self.along();
+        let mut all: Vec<(Item, f32, f32, f32)> = Vec::new();
+        for m in self.items.iter().filter(|m| !m.only_words) {
+            let (left, whole, words) = m.at(t);
+            if whole > 0.0 {
+                all.push((m.item.clone(), left, whole, words));
+            }
+        }
+        all
+    }
+
+    /// The change is over: only what's there now is left.
+    fn settle(&mut self) {
+        self.changing = None;
+        self.items.retain(|m| m.whole.1 > 0.0 && !m.only_words);
+        for m in &mut self.items {
+            (m.left.0, m.whole, m.words) = (m.left.1, (1.0, 1.0), (1.0, 1.0));
+        }
+    }
+
+    /// A frame of a change.
+    fn step(&mut self) {
+        if self.along() >= 1.0 {
+            self.settle();
+            self.frames.stop();
+        }
+        let _ = self.paint();
+    }
+
+    fn paint(&mut self) -> Result<()> {
+        let (s, (w, h)) = (self.s, self.size);
+        let dwrite = self.gfx.dwrite();
+        let t = self.along();
         if self.drawn_size != (w, h) {
             self.surface.Resize(SizeInt32 { Width: w, Height: h })?;
             self.drawn_size = (w, h);
@@ -899,39 +1215,55 @@ impl Bar {
             let result = (|| -> Result<()> {
                 let ink = if self.shown.ink { D2D1_COLOR_F { r: 0.05, g: 0.1, b: 0.14, a: 0.95 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } };
                 let brush = ctx.CreateSolidColorBrush(&ink, None)?;
-                for (layout, x) in &lines {
-                    ctx.DrawTextLayout(D2D_POINT_2F { x: *x, y: 0.0 }, layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                }
+                let any: ID2D1Brush = brush.cast()?;
                 let round = |l: f32, t: f32, w: f32, h: f32, r: f32| D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: l, top: t, right: l + w, bottom: t + h }, radiusX: r, radiusY: r };
-                // The dock's mark: a dock with three icons, the middle one grown.
-                let k = 17.0 * s / 24.0;
-                let (mx, my) = ((mark.left + mark.right) * 0.5 - 12.0 * k, h as f32 * 0.5 - 12.5 * k);
-                for (l, t, w, h, r) in [(2.0, 15.5, 20.0, 4.6, 2.3), (3.4, 9.0, 4.8, 4.8, 1.5), (9.0, 5.0, 6.0, 8.8, 1.8), (15.8, 9.0, 4.8, 4.8, 1.5)] {
-                    ctx.FillRoundedRectangle(&round(mx + l * k, my + t * k, w * k, h * k, r * k), &brush);
-                }
-                let ink: ID2D1Brush = brush.cast()?;
-                for (symbol, r) in &symbols {
-                    let size = if *symbol == Symbol::Down { 13.0 } else { MARK };
-                    crate::symbols::draw(&ctx, *symbol, *r, size * s, &ink)?;
-                }
-                for (pixels, w, h, r, round) in pics {
-                    let side = (r.right - r.left).round();
-                    crate::menu::picture(&ctx, &std::sync::Arc::new((pixels, w, h)), r.left, ((r.top + r.bottom - side) * 0.5).round(), side, round)?;
-                }
-                for (full, r) in &rings {
-                    ring(&ctx, *full, r, s, &ink)?;
-                }
-                // Quick Settings: two switches, one off and one on.
-                if let Some(r) = controls {
-                    let (w, h_, line) = (17.0 * s, 6.6 * s, 1.4 * s);
-                    let (l, mid) = ((r.left + r.right - w) * 0.5, h as f32 * 0.5);
-                    // The one that's off is an outline, the one that's on is filled.
-                    let (off, on) = (mid - h_ - 1.1 * s, mid + 1.1 * s);
-                    ctx.DrawRoundedRectangle(&round(l + line * 0.5, off + line * 0.5, w - line, h_ - line, (h_ - line) * 0.5), &brush, line, None);
-                    let knob = |x: f32, t: f32, r: f32| D2D1_ELLIPSE { point: D2D_POINT_2F { x, y: t + h_ * 0.5 }, radiusX: r, radiusY: r };
-                    ctx.FillEllipse(&knob(l + h_ * 0.5, off, h_ * 0.5), &brush);
-                    ctx.DrawRoundedRectangle(&round(l + line * 0.5, on + line * 0.5, w - line, h_ - line, (h_ - line) * 0.5), &brush, line, None);
-                    ctx.FillEllipse(&knob(l + w - h_ * 0.5, on, h_ * 0.5), &brush);
+                let mid = h as f32 * 0.5;
+                for m in &self.items {
+                    let (left, whole, words) = m.at(t);
+                    if whole <= 0.0 {
+                        continue;
+                    }
+                    let width = m.item.rect.right - m.item.rect.left;
+                    // Coming or going it's smaller too, about its middle.
+                    let k = 0.6 + 0.4 * whole;
+                    let to = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: off.x as f32 + left + width * 0.5 * (1.0 - k), M32: off.y as f32 + mid * (1.0 - k) };
+                    ctx.SetTransform(&to);
+                    for mark in &m.item.marks {
+                        if m.only_words && !matches!(mark, Mark::Line(..)) {
+                            continue;
+                        }
+                        brush.SetOpacity(whole * if matches!(mark, Mark::Line(..)) { words } else { 1.0 });
+                        let spot = |x: f32, w: f32| D2D_RECT_F { left: x, right: x + w, ..m.item.rect };
+                        match mark {
+                            Mark::Line(layout, x) => ctx.DrawTextLayout(D2D_POINT_2F { x: *x, y: 0.0 }, layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP),
+                            Mark::Symbol(symbol, x, w, size) => crate::symbols::draw(&ctx, *symbol, spot(*x, *w), size * s, &any)?,
+                            Mark::Picture(pic, x, side, round) => {
+                                let side = side.round();
+                                let draw = || crate::menu::picture(&ctx, pic, *x, (mid - side * 0.5).round(), side, *round);
+                                crate::gfx::faded(&ctx, whole, draw)?;
+                            }
+                            Mark::Ring(full, x, w) => ring(&ctx, *full, &spot(*x, *w), s, &any)?,
+                            Mark::Dock => {
+                                // A dock with three icons, the middle one grown.
+                                let k = 17.0 * s / 24.0;
+                                let (mx, my) = (width * 0.5 - 12.0 * k, mid - 12.5 * k);
+                                for (l, t, w, h, r) in [(2.0, 15.5, 20.0, 4.6, 2.3), (3.4, 9.0, 4.8, 4.8, 1.5), (9.0, 5.0, 6.0, 8.8, 1.8), (15.8, 9.0, 4.8, 4.8, 1.5)] {
+                                    ctx.FillRoundedRectangle(&round(mx + l * k, my + t * k, w * k, h * k, r * k), &brush);
+                                }
+                            }
+                            Mark::Switches => {
+                                // One is off, an outline, the other on, filled.
+                                let (w, h_, line) = (17.0 * s, 6.6 * s, 1.4 * s);
+                                let l = (width - w) * 0.5;
+                                let (off, on) = (mid - h_ - 1.1 * s, mid + 1.1 * s);
+                                ctx.DrawRoundedRectangle(&round(l + line * 0.5, off + line * 0.5, w - line, h_ - line, (h_ - line) * 0.5), &brush, line, None);
+                                let knob = |x: f32, t: f32, r: f32| D2D1_ELLIPSE { point: D2D_POINT_2F { x, y: t + h_ * 0.5 }, radiusX: r, radiusY: r };
+                                ctx.FillEllipse(&knob(l + h_ * 0.5, off, h_ * 0.5), &brush);
+                                ctx.DrawRoundedRectangle(&round(l + line * 0.5, on + line * 0.5, w - line, h_ - line, (h_ - line) * 0.5), &brush, line, None);
+                                ctx.FillEllipse(&knob(l + w - h_ * 0.5, on, h_ * 0.5), &brush);
+                            }
+                        }
+                    }
                 }
                 Ok(())
             })();
@@ -939,7 +1271,6 @@ impl Bar {
             drawing.end()?;
             result?;
         }
-        self.parts = parts;
         Ok(())
     }
 }
@@ -1328,6 +1659,8 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         _ => Place::Dropdown { anchor, min_w: 210.0 },
     };
     let mut resized = None;
+    // It belongs to its button in the bar (which is how the next one knows to glide on from it).
+    crate::menu::grow_from(anchor);
     let picked = crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
         Event::Toggled(AUTO_HIDE) => {
             crate::toggle_auto_hide();
@@ -1364,6 +1697,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         // The ones that close your apps ask once more, and only a fresh click answers.
         let sure = a.question().is_none_or(|q| {
             crate::menu::careful();
+            crate::menu::grow_from(anchor);
             let ask = vec![Entry::Header(q.into()), Entry::item(1, a.label(), None), Entry::item(2, "Cancel", None)];
             crate::menu::run_with(&engine, hwnd, ask, place, &mut |_| Reply::Pass) == Some(1)
         });
@@ -1509,6 +1843,20 @@ fn let_go(hwnd: HWND, held: Held) {
         press(hwnd, held.part);
         return;
     }
+    if let (Part::Widget(id), Some(stretch)) = (held.part, &held.stretch) {
+        if stretch.now != stretch.was {
+            let size = SIZES[stretch.now].0;
+            BAR_CFG.with(|c| c.borrow_mut().widgets.insert(id.key().into(), size.into()));
+            crate::edit_config(|c| {
+                c.top_bar.widgets.insert(id.key().into(), size.into());
+            });
+        }
+        with(hwnd, |b| {
+            b.refresh();
+            b.light();
+        });
+        return;
+    }
     match held.part {
         Part::Widget(_) => {
             let shown: Vec<WidgetId> = with(hwnd, |b| b.shown.widgets.iter().map(|w| w.0).collect()).unwrap_or_default();
@@ -1613,11 +1961,38 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             });
             LRESULT(0)
         }
+        WM_APP_FRAME => {
+            with(hwnd, |b| {
+                if b.frames.arrived(hwnd, WM_APP_FRAME, wp.0) {
+                    b.step();
+                }
+            });
+            LRESULT(0)
+        }
         WM_APP_MENU => {
             if let Some(part) = Part::from_code(wp.0) {
                 run_menu(hwnd, part, lp.0 != 0);
             }
             LRESULT(0)
+        }
+        // On the edge of a widget the pointer says that it can be resized.
+        WM_SETCURSOR
+            if with(hwnd, |b| {
+                let mut at = POINT::default();
+                let _ = unsafe { GetCursorPos(&mut at) };
+                match &b.held {
+                    Some(h) => h.stretch.is_some(),
+                    None => b.edge_at((at.x - b.monitor.left) as f32).is_some(),
+                }
+            })
+            .unwrap_or(false) =>
+        {
+            unsafe {
+                if let Ok(c) = LoadCursorW(None, IDC_SIZEWE) {
+                    SetCursor(c);
+                }
+            }
+            LRESULT(1)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_RBUTTONUP => {

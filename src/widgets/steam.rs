@@ -715,7 +715,7 @@ impl Widget for SteamWidget {
             None => String::new(),
         };
         // Kept even before the size is known, so nothing beside it moves once it is.
-        super::Brief { symbol: Some(crate::symbols::Symbol::Download), text, room: "100%", ..Default::default() }
+        super::Brief { symbol: Some(crate::symbols::Symbol::Download), text, room: "88%", ..Default::default() }
     }
 
     fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {

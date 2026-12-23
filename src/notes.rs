@@ -26,6 +26,8 @@ pub struct Note {
     pub body: String,
     /// When it came: the time today, or the date before that.
     pub when: String,
+    /// The same as Windows gives it: 100 ns since 1601 (0: unknown).
+    pub time: i64,
     /// The app's icon (read for the soft look only).
     pub icon: Option<crate::menu::Pic>,
 }
@@ -324,7 +326,33 @@ fn to_note(n: &UserNotification) -> Option<(i64, Note)> {
     let title = lines.first().cloned().unwrap_or_else(|| app.clone());
     let body = lines.iter().skip(1).map(|s| s.replace(['\r', '\n'], " ")).collect::<Vec<_>>().join(" ");
     let time = n.CreationTime().map(|t| t.UniversalTime).unwrap_or(0);
-    Some((time, Note { id, app, aumid, title, body, when: when(time), icon: None }))
+    Some((time, Note { id, app, aumid, title, body, when: when(time), time, icon: None }))
+}
+
+/// How long ago a notification came, in short: "now", "32m ago", "5h ago", "Yesterday", "3d ago".
+/// The date after a week.
+pub fn ago(note: &Note) -> String {
+    let now = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+    let now = ((now.dwHighDateTime as i64) << 32) | now.dwLowDateTime as i64;
+    if note.time == 0 { note.when.clone() } else { short_ago((now - note.time) / 600_000_000).unwrap_or_else(|| note.when.clone()) }
+}
+
+fn short_ago(minutes: i64) -> Option<String> {
+    Some(match minutes {
+        ..1 => "now".into(),
+        1..60 => format!("{minutes}m ago"),
+        60..1440 => format!("{}h ago", minutes / 60),
+        1440..2880 => "Yesterday".into(),
+        2880..10080 => format!("{}d ago", minutes / 1440),
+        _ => return None,
+    })
+}
+
+#[test]
+fn times_are_told_as_how_long_ago() {
+    let say = |m| short_ago(m).unwrap_or_default();
+    assert_eq!([0, 32, 60, 1439, 1440, 4320].map(say), ["now", "32m ago", "1h ago", "23h ago", "Yesterday", "3d ago"]);
+    assert_eq!(short_ago(10080), None);
 }
 
 /// "4:44 PM" for today, the short date before that.
