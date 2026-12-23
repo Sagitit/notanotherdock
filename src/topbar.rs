@@ -65,6 +65,8 @@ enum Part {
     Network,
     Search,
     Controls,
+    /// The computer's own battery: opens quick settings too, below itself.
+    Battery,
     /// There are notifications.
     Bell,
     Clock,
@@ -829,7 +831,7 @@ impl Bar {
     fn refresh(&mut self) {
         // The panel it opened may have closed.
         let shut = match self.open {
-            Some(Part::Controls) => !crate::quick::is_open(),
+            Some(Part::Controls | Part::Battery) => !crate::quick::is_open(),
             Some(Part::Clock | Part::Bell) => !crate::calendar::is_open(),
             Some(Part::Hidden) => !crate::overflow::is_open(),
             _ => false,
@@ -1085,6 +1087,7 @@ impl Bar {
             if r.left < left_end {
                 return None;
             }
+            debug_assert!(parts.iter().all(|(p, _)| *p != part), "two places for one part: the second couldn't be told apart");
             parts.push((part, r));
             x = r.left;
             Some(r)
@@ -1110,7 +1113,7 @@ impl Bar {
         }
         if let Some((percent, plugged)) = self.shown.battery {
             let (text, width) = line(&format!("{percent}%"), DWRITE_FONT_WEIGHT_MEDIUM, 60.0)?;
-            if let Some(r) = from_right(Part::Controls, mark_w + 5.0 * s + width) {
+            if let Some(r) = from_right(Part::Battery, mark_w + 5.0 * s + width) {
                 let sign = if plugged { Symbol::Charging } else { Symbol::Battery };
                 items.push(item("charge", r, vec![Mark::Symbol(sign, r.right - r.left - pad - mark_w, mark_w, MARK), Mark::Line(text, pad)]));
             }
@@ -1850,7 +1853,7 @@ fn press(hwnd: HWND, part: Part) {
             }
         }
         Part::Search => crate::search::toggle(),
-        Part::Controls => {
+        Part::Controls | Part::Battery => {
             crate::quick::toggle(&engine, zone, zone.bottom, zone, r);
             lit_while(hwnd, part, crate::quick::is_open());
         }
@@ -1886,7 +1889,7 @@ fn wheel(hwnd: HWND, part: Part, delta: i32) {
                 widgets_changed();
             }
         }
-        Part::Controls | Part::Network => {
+        Part::Controls | Part::Battery | Part::Network => {
             crate::status::change_volume(delta as f32 / 120.0 * 0.02);
             with(hwnd, Bar::refresh);
         }
