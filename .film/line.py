@@ -39,7 +39,7 @@ json.dump({"name": "t", "main": "main.js"}, open("package.json", "w"))
 open("main.js", "w").write("""const {app, BrowserWindow, ipcMain} = require('electron');
 app.whenReady().then(() => { const w = new BrowserWindow({x: 440, y: 120, width: 900, height: 590, frame: false, backgroundColor: '#15151f', title: 'Unnamed', webPreferences: {nodeIntegration: true, contextIsolation: false}});
 w.loadFile('u.html'); ipcMain.on('min', () => w.minimize()); });""")
-open("u.html", "w").write("""<title>Unnamed</title><body style='margin:0;background:#15151f;color:#dde;font:16px Segoe UI'>
+open("u.html", "w").write("""<title>Unnamed</title><body style='margin:0;overflow:hidden;background:#15151f;color:#dde;font:16px Segoe UI'>
 <div style='display:flex;height:40px;background:#222230'><div style='flex:1;-webkit-app-region:drag'>Unnamed</div>
 <button style='width:44px' onclick="require('electron').ipcRenderer.send('min')">_</button><button style='width:44px'>O</button><button style='width:44px'>X</button></div>""" + "<p>Rows of a page</p>" * 60)
 subprocess.run("npm i electron@43 --no-audit --no-fund", shell=True)
@@ -111,12 +111,19 @@ for a in sys.argv[1:]:
             if iconic(h): spot = x; break
         print("DELAY", name, kind, "icon at", spot, (r.left, r.top, r.right, r.bottom), "animation", animated(), flush=True)
         if spot is None: continue
+        def tidy(w, _):
+            b = C.create_unicode_buffer(200); u.GetClassNameW(H(w), b, 200)
+            if w not in wins.values() and u.IsWindowVisible(H(w)) and b.value in ("CabinetWClass", "Chrome_WidgetWin_1", "ApplicationFrameWindow", "Notepad", "MozillaWindowClass"): print("DELAY hid", b.value); u.ShowWindow(H(w), 0)
+            return True
+        u.EnumWindows(EP(tidy), None)
+        u.SendMessageW.argtypes = [H, C.c_uint, C.c_size_t, C.c_ssize_t]; u.SendMessageW.restype = C.c_ssize_t
+        print("DELAY", kind, "style", hex(u.GetWindowLongW(H(h), -16) & 0xffffffff), "hits", {d: u.SendMessageW(H(h), 0x84, 0, ((r.top + 20) << 16) | (r.right - d)) for d in range(10, 200, 12)}, flush=True)
         L = r.left; left = None
         for i in range(5):
             time.sleep(1); u.SetCursorPos(spot, 985); time.sleep(.6); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.07); u.mouse_event(4, 0, 0, 0, 0); t0 = time.time(); fr = []
             while time.time() - t0 < 1.3:
                 g = sc.grab({"left": L - 4, "top": 400, "width": 16, "height": 1}); b = g.bgra; fr.append((round((time.time() - t0) * 1000), [b[k * 4 + 1] for k in range(16)]))
-            last = fr[-1][1]; j = max(range(1, 15), key=lambda k: last[k] - min(last[k - 1], last[k + 1]))
+            last = fr[-1][1]; j = 4
             print("LINE", name, kind, i, "pixel", j, "settled", last, "seq", " ".join(f"{t}:{v[j]}" for t, v in fr if t > 350), flush=True)
             time.sleep(1.2); u.SetForegroundWindow(H(h)); time.sleep(1.5)
             bx, by = (r.right - 110, r.top + 20) if kind == "own" else (r.right - 115, r.top + 15)
