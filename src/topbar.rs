@@ -291,6 +291,7 @@ fn what_leaves_the_bar_shrinks_while_the_rest_glides_over() {
 struct Laid {
     bit: Brief,
     x: f32,
+    wide: f32,
     icon: f32,
     between: f32,
     text: IDWriteTextLayout,
@@ -949,7 +950,8 @@ impl Bar {
         // (By the right edge it only glides: everything in the bar is laid out from the right.)
         let stretch = self.held.as_ref().filter(|h| h.moving).and_then(|h| h.stretch.as_ref()).filter(|s| s.left);
         if let (Some(r), Some(stretch)) = (&mut at, stretch) {
-            r.left = r.right - stretch.shown();
+            // (Never narrower than what's still there: that changes at the next size.)
+            r.left = (r.right - stretch.shown()).min(r.left + (4.0 * self.s).round());
         }
         let was = self.pill.Opacity().unwrap_or(0.0) > 0.0;
         let _ = self.pill_brush.SetColor(color(if self.shown.ink && self.backed() { (0, 0, 0, 255) } else { (255, 255, 255, 255) }));
@@ -1015,19 +1017,23 @@ impl Bar {
             "large" => std::iter::once(b).chain(&b.more).cloned().collect(),
             _ => vec![b.clone()],
         };
-        let mut laid = Vec::new();
-        let mut total = 0.0;
+        let mut laid: Vec<Laid> = Vec::new();
+        // What's there, and the room kept for it.
+        let (mut used, mut total) = (0.0, 0.0);
         for bit in bits {
             let icon = if bit.pic.is_some() || bit.ring.is_some() || bit.symbol.is_some() { (MARK * s).round() } else { 0.0 };
             let (text, width) = self.line(dwrite, &bit.text, DWRITE_FONT_WEIGHT_MEDIUM, most)?;
-            // Room is kept for a longer number, so the bar stands still as it changes. Icon and
-            // words are in the middle of it.
+            // Room is kept for a longer number, so the bar stands still as it changes.
             let room = if bit.room.is_empty() { width } else { width.max(self.line(dwrite, bit.room, DWRITE_FONT_WEIGHT_MEDIUM, most)?.1) };
             let between = if icon > 0.0 && !bit.text.is_empty() { (6.0 * s).round() } else { 0.0 };
             let before = if laid.is_empty() { 0.0 } else if icon > 0.0 { (11.0 * s).round() } else { (8.0 * s).round() };
-            laid.push(Laid { x: total + before + ((room - width) * 0.5).round(), bit, icon, between, text });
+            laid.push(Laid { x: used + before, wide: icon + between + width, bit, icon, between, text });
+            used += before + icon + between + width;
             total += before + icon + between + room;
         }
+        // All of it together is in the middle of the room, the gaps between the parts the same.
+        let over = ((total - used) * 0.5).round();
+        laid.iter_mut().for_each(|l| l.x = (l.x + over).round());
         Ok((laid, total))
     }
 
@@ -1126,30 +1132,31 @@ impl Bar {
             let (laid, total) = self.lay(&dwrite, b, self.shown.look.widget(id.key()))?;
             let Some(r) = from_right(Part::Widget(*id), total) else { continue };
             let r = follow(Part::Widget(*id), r);
-            let mut marks = Vec::new();
-            for Laid { bit, x, icon, between, text } in laid {
-                let x = pad + x;
+            // (Each part by itself, so it glides when a number beside it gets longer.)
+            for (k, Laid { bit, x, wide, icon, between, text }) in laid.into_iter().enumerate() {
+                let left = r.left + pad + x;
+                let mut marks = Vec::new();
                 match (bit.pic, bit.ring, bit.symbol) {
-                    (Some(p), ..) => marks.push(Mark::Picture(p, x, icon, 4.5 * s)),
-                    (_, Some(full), _) => marks.push(Mark::Ring(full, x, icon)),
-                    (_, _, Some(symbol)) => marks.push(Mark::Symbol(symbol, x, icon, MARK)),
+                    (Some(p), ..) => marks.push(Mark::Picture(p, 0.0, icon, 4.5 * s)),
+                    (_, Some(full), _) => marks.push(Mark::Ring(full, 0.0, icon)),
+                    (_, _, Some(symbol)) => marks.push(Mark::Symbol(symbol, 0.0, icon, MARK)),
                     _ => {}
                 }
-                marks.push(Mark::Line(text, x + icon + between));
+                marks.push(Mark::Line(text, icon + between));
+                // (A song's name fades over to the next; numbers that count just change.)
+                let says = if *id == WidgetId::Music && k == 0 { bit.text } else { String::new() };
+                items.push(Item { says, ..item(&format!("{} {k}", id.key()), D2D_RECT_F { left, right: left + wide, ..r }, marks) });
             }
-            // (A song's name fades over to the next; numbers that count just change.)
-            let says = if *id == WidgetId::Music { b.text.clone() } else { String::new() };
-            items.push(Item { says, ..item(id.key(), r, marks) });
         }
 
         let held_name = held.as_ref().map(|h| match h.part {
-            Part::Widget(id) => id.key().to_string(),
+            Part::Widget(id) => format!("{} ", id.key()),
             _ => format!("tray {}", h.key),
         });
         let now = self.standing();
         // Not the first time, or when the bar itself has changed size.
         let fresh = now.is_empty() || self.drawn_size != (w, h);
-        self.items = set_out(&now, &items, |i| held_name.as_ref() == Some(&i.name));
+        self.items = set_out(&now, &items, |i| held_name.as_ref().is_some_and(|n| i.name.starts_with(n.as_str())));
         self.parts = parts;
         self.changing = if fresh || self.items.iter().all(Moving::rests) { None } else { Some(std::time::Instant::now()) };
         if self.changing.is_some() {
@@ -1321,10 +1328,38 @@ fn ring(ctx: &ID2D1DeviceContext, full: f32, r: &D2D_RECT_F, s: f32, ink: &ID2D1
 
 /// Whether the top of the wallpaper is so light that white letters would be hard to read.
 fn light_on_top(p: &crate::mica::Picture) -> bool {
-    let rows = (p.h as usize / 24).max(1);
-    let px = &p.pixels[..(p.w as usize * rows * 4).min(p.pixels.len())];
-    let sum: f32 = px.chunks_exact(4).map(|c| 0.0722 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.2126 * c[2] as f32).sum();
-    sum / (px.len() / 4).max(1) as f32 > 158.0
+    light_at(p, [0.0, 0.0, 1.0, 1.0 / 24.0])
+}
+
+/// The same for a part of it: left, top, right and bottom, as shares (0-1) of the display.
+fn light_at(p: &crate::mica::Picture, [l, t, r, b]: [f32; 4]) -> bool {
+    let (w, h) = (p.w as usize, p.h as usize);
+    let span = |from: f32, to: f32, all: usize| {
+        let a = ((from * all as f32) as usize).min(all.saturating_sub(1));
+        a..((to * all as f32) as usize).clamp(a + 1, all.max(a + 1))
+    };
+    let (mut sum, mut n) = (0.0, 0.0f32);
+    for y in span(t, b, h) {
+        for x in span(l, r, w) {
+            if let Some(c) = p.pixels.get((y * w + x) * 4..(y * w + x) * 4 + 3) {
+                sum += 0.0722 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.2126 * c[2] as f32;
+                n += 1.0;
+            }
+        }
+    }
+    sum / n.max(1.0) > 135.0
+}
+
+/// Words standing on the desktop itself at `r` (on screen) should be dark: the wallpaper is light
+/// there, and no window is known to cover it.
+pub fn dark_words(r: RECT) -> bool {
+    BARS.with(|b| {
+        let Ok(bars) = b.try_borrow() else { return false };
+        let Some(b) = bars.iter().find(|b| r.left < b.monitor.right && r.right > b.monitor.left && r.top < b.monitor.bottom && r.bottom > b.monitor.top) else { return false };
+        let (m, w, h) = (b.monitor, (b.monitor.right - b.monitor.left).max(1) as f32, (b.monitor.bottom - b.monitor.top).max(1) as f32);
+        let part = [(r.left - m.left) as f32 / w, (r.top - m.top) as f32 / h, (r.right - m.left) as f32 / w, (r.bottom - m.top) as f32 / h].map(|v| v.clamp(0.0, 1.0));
+        !b.covered && b.wallpaper.get().is_some_and(|p| light_at(p, part))
+    })
 }
 
 /// "Wed 23 Dec", in Windows' own language and order.
@@ -1530,7 +1565,8 @@ fn network_menu(traffic: &mut Traffic) -> Vec<Entry> {
     if net != Net::Offline {
         traffic.read();
         // (Never so tall that a trickle looks like a flood.)
-        let most = traffic.down.iter().copied().fold(100_000.0, f64::max);
+        let most = traffic.down.iter().copied().fold(0.0, f64::max);
+        let top = (most * 1.25).max(100_000.0);
         e.push(Entry::Card {
             id: None,
             card: Card::Graph {
@@ -1538,7 +1574,11 @@ fn network_menu(traffic: &mut Traffic) -> Vec<Entry> {
                 title: "Download".into(),
                 value: speed(traffic.now.0),
                 detail: format!("Upload {}", speed(traffic.now.1)),
-                points: traffic.down.iter().map(|v| (v / most) as f32).collect(),
+                room: "999 KB/s",
+                // (In MB a second, so the scale can glide.)
+                points: traffic.down.iter().map(|v| (v / 1e6) as f32).collect(),
+                top: (top / 1e6) as f32,
+                shown: (top / 1e6) as f32,
                 color: crate::cards::green(crate::settings::panel_dark()),
             },
         });
@@ -1619,17 +1659,10 @@ fn windows_menu(front: HWND) -> (Vec<Entry>, Vec<HWND>) {
     (e, list)
 }
 
-/// The bar's own menu items as titles ("Dock Settings…"), like the rest of what it shows.
-/// (Not the names of your open windows.)
-fn titled(part: Part, mut entries: Vec<Entry>) -> Vec<Entry> {
-    for e in &mut entries {
-        if let Entry::Item { text, .. } = e
-            && part != Part::Windows
-        {
-            *text = crate::menu::title_case(text);
-        }
-    }
-    entries
+/// The bar's own menu items as titles, like the rest of what it shows. (Not the names of your open
+/// windows.)
+fn titled(part: Part, entries: Vec<Entry>) -> Vec<Entry> {
+    crate::menu::titled(entries, |_| part != Part::Windows)
 }
 
 /// Shows `part`'s menu and does what's picked. Waits meanwhile, so nothing here may be borrowed.
@@ -2060,6 +2093,8 @@ fn letters_are_dark_only_on_a_light_wallpaper() {
     };
     assert!(light_on_top(&of(230, 20)));
     assert!(!light_on_top(&of(40, 250)));
+    // Further down it's what's there that counts.
+    assert!(light_at(&of(40, 250), [0.5, 0.5, 0.9, 0.6]) && !light_at(&of(230, 20), [0.5, 0.5, 0.9, 0.6]));
 }
 
 #[test]

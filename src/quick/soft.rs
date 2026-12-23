@@ -50,15 +50,16 @@ fn at(l: f32, t: f32, w: f32, h: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: l, top: t, right: l + w, bottom: t + h }
 }
 
-/// Button `i`, counted from the first one shown.
-pub(super) fn tile(i: usize) -> D2D_RECT_F {
+/// Button `i` of `n`, counted from the first one shown. A last one alone in its row is wide.
+pub(super) fn tile(i: usize, n: usize) -> D2D_RECT_F {
+    let alone = i + 1 == n && (i == 5 || (i >= 8 && i % 4 == 0));
     let (col, row, wide) = match i {
         0 | 1 => (0, i, true),
         2 => (0, 2, true),
         3 | 4 => (i - 1, 2, false),
-        5 | 6 => (i - 5, 3, false),
+        5 | 6 => (i - 5, 3, alone),
         7 => (2, 3, true),
-        _ => ((i - 8) % 4, 4 + (i - 8) / 4, false),
+        _ => ((i - 8) % 4, 4 + (i - 8) / 4, alone),
     };
     at(SIDE + col as f32 * STEP, TOP + row as f32 * STEP, if wide { WIDE_W } else { CELL }, CELL)
 }
@@ -184,6 +185,8 @@ struct Pen<'a> {
     lift: f32,
     /// How strong the glass asked for next is.
     alpha: std::cell::Cell<f32>,
+    /// Words on the desktop itself are dark (it's light there).
+    dark_words: bool,
     /// The glass asked for so far: it's not drawn here but laid behind the picture.
     pieces: RefCell<Vec<Shard>>,
 }
@@ -224,7 +227,8 @@ impl Pen<'_> {
 
     /// Words on the desktop itself, with a soft shadow.
     fn loose(&self, t: &str, r: D2D_RECT_F, look: Type, a: f32) -> Result<()> {
-        for (dy, c) in [(1.4, hex(0x000000, 0.14)), (0.7, hex(0x000000, 0.28)), (0.0, hex(0xFFFFFF, a))] {
+        let (shade, ink) = if self.dark_words { (0xFFFFFF, hex(0x000000, a * 0.85)) } else { (0x000000, hex(0xFFFFFF, a)) };
+        for (dy, c) in [(1.4, hex(shade, 0.14)), (0.7, hex(shade, 0.28)), (0.0, ink)] {
             self.text(t, D2D_RECT_F { top: r.top + dy * self.s, bottom: r.bottom + dy * self.s, ..r }, look, c)?;
         }
         Ok(())
@@ -283,7 +287,7 @@ impl Quick {
             }
             Tile::Hdr => (name, say(self.hdr), self.hdr),
             Tile::PowerMode => match self.power_mode {
-                Some(p) => (name, p.mode.short_label().into(), Some(true)),
+                Some(p) => (name, p.mode.short_label().into(), Some(p.mode != crate::power::Mode::Balanced)),
                 None => (name, say(None), None),
             },
             Tile::DarkMode => {
@@ -337,15 +341,7 @@ impl Quick {
                 pen.fill(r, h, hex(0xFFFFFF, if held { 0.78 } else if hovered { 1.0 } else { 0.95 }))?;
             }
             let c = if on { hex(hue, 1.0) } else { pen.ink(dim) };
-            match mode.filter(|_| !spare && t < 0.5) {
-                // The mode's name too, small, under its symbol.
-                Some(mode) => {
-                    sign(D2D_RECT_F { top: r.top + 4.0 * s, bottom: r.top + 40.0 * s, ..r }, 22.0, c)?;
-                    let word = D2D_RECT_F { left: r.left + 2.0 * s, right: r.right - 2.0 * s, top: r.top + 37.0 * s, bottom: r.top + 51.0 * s };
-                    pen.text(mode.short_label(), word, Type { size: 9.0, bold: true, centred: true }, c)
-                }
-                None => sign(r, 26.0, c),
-            }
+            sign(r, 26.0, c)
         }
     }
 
@@ -473,7 +469,7 @@ impl Quick {
         let s = self.s;
         let l = live();
         let lift = self.lift();
-        let pen = Pen { ctx, write: &self.dwrite, s, lift, alpha: std::cell::Cell::new(1.0), pieces: RefCell::default() };
+        let pen = Pen { ctx, write: &self.dwrite, s, lift, alpha: std::cell::Cell::new(1.0), dark_words: crate::topbar::dark_words(self.stage.panel()), pieces: RefCell::default() };
         unsafe {
             let mut m = Matrix3x2::identity();
             ctx.GetTransform(&mut m);
@@ -497,6 +493,9 @@ impl Quick {
         cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.tile == *t));
         // (A little past full size, then back.)
         let pop = et * (1.0 + 0.6 * (std::f32::consts::PI * et).sin());
+        // A button to add waits until the sliders are out of its way (its name's too).
+        let below = if self.sliders.is_empty() { f32::MAX } else { self.scaled(card(0, self.sliders_y())).top };
+        let room = |r: &D2D_RECT_F| ((below - r.bottom - (NAME_H - 2.0) * s) / (10.0 * s)).clamp(0.0, 1.0);
         for (hit, tile) in cells {
             let spare = matches!(hit, Hit::Spare(_));
             let lifted = dragged.filter(|d| d.tile == tile);
@@ -511,7 +510,7 @@ impl Quick {
                     // Solid underneath, so what it passes over doesn't show through.
                     pen.fill(r, 99.0 * s, hex(0x6A6A70, 0.92))?;
                 }
-                pen.alpha.set(if spare { ((et - 0.5) * 2.0).max(0.0) } else { 1.0 });
+                pen.alpha.set(if spare { ((et - 0.5) * 2.0).max(0.0) * room(&r) } else { 1.0 });
                 self.soft_tile(&pen, tile, r, hit, &l, et, spare)?;
                 if spare {
                     let name = D2D_RECT_F { left: r.left - 6.0 * s, top: r.bottom + 1.0 * s, right: r.right + 6.0 * s, bottom: r.bottom + (NAME_H + 1.0) * s };
@@ -526,7 +525,7 @@ impl Quick {
                 }
                 Ok(())
             };
-            if spare { in_add(&mut draw)? } else { draw()? }
+            if spare { in_add(&mut || crate::gfx::faded(ctx, room(&r), &mut draw))? } else { draw()? }
         }
         pen.alpha.set(1.0);
         for (i, &sl) in self.sliders.iter().enumerate() {
@@ -573,7 +572,7 @@ fn every_power_mode_looks_different() {
 fn the_grid_keeps_everything_apart_and_inside() {
     let apart = |a: &D2D_RECT_F, b: &D2D_RECT_F| a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
     for n in 0..=crate::tiles::ALL.len() {
-        let mut all: Vec<D2D_RECT_F> = (0..n).map(tile).collect();
+        let mut all: Vec<D2D_RECT_F> = (0..n).map(|i| tile(i, n)).collect();
         all.push(playing());
         let bottom = TOP + rows(n) * STEP;
         all.push(card(0, bottom));

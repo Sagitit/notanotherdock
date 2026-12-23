@@ -449,7 +449,10 @@ impl Widget for ResourcesWidget {
             let past: Vec<[f32; 3]> = HISTORY.lock().map(|h| h.iter().copied().collect()).unwrap_or_default();
             let mut add = |i: usize, symbol: Symbol, title: &str, detail: String, percent: f32| {
                 let color = [(0.20, 0.52, 0.98), (0.16, 0.70, 0.36), (0.66, 0.36, 0.92)][i];
-                e.push(Entry::Card { id: None, card: crate::cards::Card::Graph { symbol, title: title.into(), value: format!("{percent:.0}%"), detail, points: past.iter().map(|p| p[i]).collect(), color } });
+                let points: Vec<f32> = past.iter().map(|p| p[i]).collect();
+                // (Memory hardly moves, and how full it is says more.)
+                let top = if i == 1 { 1.0 } else { crate::cards::top_of(&points) };
+                e.push(Entry::Card { id: None, card: crate::cards::Card::Graph { symbol, title: title.into(), value: format!("{percent:.0}%"), room: "100%", detail, points, top, shown: top, color } });
             };
             if self.shown.cpu {
                 add(0, Symbol::Processor, "Processor", String::new(), u.cpu);

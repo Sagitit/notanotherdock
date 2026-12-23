@@ -3909,7 +3909,13 @@ impl Dock {
                 e = dock_entries(self);
             }
             // The dock's own menu stays open while its switches and choices are flipped.
-            let keep: Option<fn(&mut Dock, usize) -> Option<Vec<Entry>>> = if item.is_none() { Some(|d, k| toggle(d, k).then(|| dock_entries(d))) } else { None };
+            let keep: Option<fn(&mut Dock, usize) -> Option<Vec<Entry>>> = if item.is_none() { Some(|d, k| {
+                toggle(d, k).then(|| if d.cfg.glass().liquid { crate::menu::titled(dock_entries(d), |_| true) } else { dock_entries(d) })
+            }) } else { None };
+            if self.cfg.glass().liquid {
+                // (Tasks are named by their app.)
+                e = crate::menu::titled(e, |id| id < TASK0);
+            }
             let picked = self.run_menu(e, centre, keep);
             if !self.pointer.hovering {
                 self.schedule_tuck();

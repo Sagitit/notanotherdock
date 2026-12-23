@@ -191,8 +191,12 @@ impl Calendar {
         let at = |l: f32, t: f32, w: f32, h: f32| D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + h) * s };
         let hovered = |hit: Hit| self.hover == Some(hit);
 
-        // The heading stands on the desktop itself: light, with a soft shadow, in every theme.
-        for (dy, c) in [(1.5, hex(0x000000, 0.10)), (0.8, hex(0x000000, 0.22)), (0.0, hex(0xFFFFFF, 0.92))] {
+        // The heading stands on the desktop itself: light with a soft shadow, or the other way
+        // round where that's light, in every theme.
+        let p = self.stage.panel();
+        let behind = RECT { bottom: p.top + ((HEAD_Y + 13.0) * s) as i32, ..p };
+        let (shade, ink) = if crate::topbar::dark_words(behind) { (0xFFFFFF, hex(0x000000, 0.8)) } else { (0x000000, hex(0xFFFFFF, 0.92)) };
+        for (dy, c) in [(1.5, hex(shade, 0.10)), (0.8, hex(shade, 0.22)), (0.0, ink)] {
             text("Notification Center", at(SIDE + 1.0, HEAD_Y - 13.0 + dy, CARD_W - 40.0, 26.0), 17.0, bold, leading, c)?;
         }
         let (n, more) = self.cards();
