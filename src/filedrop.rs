@@ -153,10 +153,27 @@ pub enum DropAction {
     Recycle,
 }
 
-/// The things in a drag, as the shell names them.
-fn read_items(data: &IDataObject) -> Vec<Dropped> {
-    let items = shell_items(data);
-    if items.is_empty() { file_list(data) } else { items }
+/// How many things of a drag are looked at one by one, by their shell names. More are only read
+/// as plain files, which is quick (see `all_files`).
+const MOST_NAMED: usize = 256;
+
+/// The things in a drag, as the shell names them, and whether that's all of them.
+fn read_items(data: &IDataObject) -> (Vec<Dropped>, bool) {
+    let (items, count) = shell_items(data);
+    if count == 0 {
+        let files = file_list(data);
+        let whole = !files.is_empty();
+        return (files, whole);
+    }
+    let whole = items.len() == count;
+    (items, whole)
+}
+
+/// Everything in a drag as plain files, or None if some of it isn't one.
+fn all_files(data: &IDataObject) -> Option<Vec<Dropped>> {
+    let files = file_list(data);
+    let count = unsafe { SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(data).and_then(|a| a.GetCount()) }.ok()? as usize;
+    (files.len() == count).then_some(files)
 }
 
 /// Plain file paths (CF_HDROP), for apps that drag only those (no shell item list).
@@ -167,7 +184,7 @@ fn file_list(data: &IDataObject) -> Vec<Dropped> {
         let Ok(mut medium) = data.GetData(&format) else { return out };
         let drop = HDROP(medium.u.hGlobal.0);
         let n = DragQueryFileW(drop, u32::MAX, None);
-        for i in 0..n.min(256) {
+        for i in 0..n {
             let len = DragQueryFileW(drop, i, None) as usize;
             let mut buf = vec![0u16; len + 1];
             let got = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
@@ -182,12 +199,14 @@ fn file_list(data: &IDataObject) -> Vec<Dropped> {
     out
 }
 
-fn shell_items(data: &IDataObject) -> Vec<Dropped> {
+/// The first `MOST_NAMED` things, and how many there are in all.
+fn shell_items(data: &IDataObject) -> (Vec<Dropped>, usize) {
     let mut out = Vec::new();
+    let n;
     unsafe {
-        let Ok(array) = SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(data) else { return out };
-        let n = array.GetCount().unwrap_or(0);
-        for i in 0..n.min(256) {
+        let Ok(array) = SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(data) else { return (out, 0) };
+        n = array.GetCount().unwrap_or(0);
+        for i in 0..n.min(MOST_NAMED as u32) {
             let Ok(item) = array.GetItemAt(i) else { continue };
             let mut parsing = item_name(&item, SIGDN_DESKTOPABSOLUTEPARSING);
             // Start's apps (Xbox…) are named by their bare app ID: say they're in the Apps
@@ -201,7 +220,7 @@ fn shell_items(data: &IDataObject) -> Vec<Dropped> {
             }
         }
     }
-    out
+    (out, n as usize)
 }
 
 /// One of a shell item's names ("" if it has none of that kind).
@@ -224,7 +243,30 @@ struct Target {
     hwnd: HWND,
     /// Shows the dragged picture over the dock, as Explorer does over its own windows.
     helper: Option<IDropTargetHelper>,
-    items: std::cell::RefCell<Vec<Dropped>>,
+    items: std::cell::RefCell<std::rc::Rc<Vec<Dropped>>>,
+    /// The drives of this drag that have a Recycle Bin, once known (see `look_for_bins`).
+    bins: std::cell::RefCell<Bins>,
+}
+
+/// Drive letters with a Recycle Bin. Empty until Windows has said.
+type Bins = std::sync::Arc<std::sync::OnceLock<Vec<u8>>>;
+
+/// Asks which of the drives these things are on have a Recycle Bin. That can take long (a full
+/// bin, a sleeping or slow drive), so never on the window's thread: until it's known, nothing can
+/// be dropped on the bin.
+fn look_for_bins(items: &[Dropped]) -> Bins {
+    let bins = Bins::default();
+    let mut drives: Vec<u8> = items.iter().filter_map(|d| drive(&d.parsing)).collect();
+    drives.sort_unstable();
+    drives.dedup();
+    if !drives.is_empty() {
+        let found = bins.clone();
+        std::thread::spawn(move || {
+            drives.retain(|&d| has_bin(d));
+            let _ = found.set(drives);
+        });
+    }
+    bins
 }
 
 impl Target {
@@ -241,10 +283,11 @@ impl Target {
     fn ask(&self, pt: &POINTL, allowed: DROPEFFECT, drop: bool) -> (DropAction, DROPEFFECT) {
         let (x, y) = self.client(pt);
         let items = self.items.borrow().clone();
+        let bins = self.bins.borrow().clone();
         // What the source lets the dock do: the dock only offers (and does) those.
         let may = Allowed {
             pin: effect_for(DropAction::Pin, allowed) != DROPEFFECT_NONE,
-            recycle: effect_for(DropAction::Recycle, allowed) != DROPEFFECT_NONE,
+            recycle: effect_for(DropAction::Recycle, allowed) != DROPEFFECT_NONE && recyclable(&items, bins.get().map_or(&[], |b| b)),
         };
         let mut action = DropAction::Nothing;
         let asked = crate::with_dock(self.hwnd, |d| action = if drop { d.drop_here(&items, may) } else { d.drop_over(x, y, &items, may) });
@@ -267,18 +310,22 @@ pub fn effect_for(action: DropAction, allowed: DROPEFFECT) -> DROPEFFECT {
 }
 
 /// Things that can go to the Recycle Bin: real files on drives that have one (not network
-/// shares, where Windows would delete them for good).
-pub fn recyclable(items: &[Dropped]) -> bool {
-    !items.is_empty() && items.iter().all(|d| is_file_path(&d.parsing) && has_bin(&d.parsing))
+/// shares, where Windows would delete them for good). `bins`: the drives that do.
+fn recyclable(items: &[Dropped], bins: &[u8]) -> bool {
+    !items.is_empty() && items.iter().all(|d| is_file_path(&d.parsing) && drive(&d.parsing).is_some_and(|d| bins.contains(&d)))
 }
 
-fn has_bin(path: &str) -> bool {
-    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
-    let b = path.as_bytes();
-    if b.len() < 3 || b[1] != b':' {
-        return false;
+/// The drive letter a path starts with.
+fn drive(path: &str) -> Option<u8> {
+    match path.as_bytes() {
+        [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic() => Some(letter.to_ascii_uppercase()),
+        _ => None,
     }
-    let root = HSTRING::from(&path[..3]);
+}
+
+fn has_bin(drive: u8) -> bool {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    let root = HSTRING::from(format!("{}:\\", drive as char));
     // DRIVE_FIXED = 3, DRIVE_REMOVABLE = 2.
     if !matches!(unsafe { GetDriveTypeW(&root) }, 2 | 3) {
         return false;
@@ -289,7 +336,9 @@ fn has_bin(path: &str) -> bool {
 
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, data: Option<&IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        *self.items.borrow_mut() = data.map(read_items).unwrap_or_default();
+        let items = data.map(|d| read_items(d).0).unwrap_or_default();
+        *self.bins.borrow_mut() = look_for_bins(&items);
+        *self.items.borrow_mut() = items.into();
         unsafe {
             let allowed = if effect.is_null() { DROPEFFECT_NONE } else { *effect };
             let (_, e) = self.ask(pt, allowed, false);
@@ -318,7 +367,7 @@ impl IDropTarget_Impl for Target_Impl {
     }
 
     fn DragLeave(&self) -> Result<()> {
-        self.items.borrow_mut().clear();
+        *self.items.borrow_mut() = Default::default();
         // Busy (in the middle of something): close the gap as soon as it's free.
         if !crate::with_dock(self.hwnd, |d| d.drop_leave()) {
             unsafe {
@@ -334,11 +383,19 @@ impl IDropTarget_Impl for Target_Impl {
     }
 
     fn Drop(&self, data: Option<&IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        let mut allowed = if effect.is_null() { DROPEFFECT_NONE } else { unsafe { *effect } };
         if let Some(data) = data {
-            *self.items.borrow_mut() = read_items(data);
+            let (mut items, whole) = read_items(data);
+            if !whole {
+                match all_files(data) {
+                    Some(files) => items = files,
+                    // Never only some of what was dropped: none of it goes to the bin.
+                    None => allowed &= !DROPEFFECT_MOVE,
+                }
+            }
+            *self.items.borrow_mut() = items.into();
         }
         unsafe {
-            let allowed = if effect.is_null() { DROPEFFECT_NONE } else { *effect };
             let (action, e) = self.ask(pt, allowed, true);
             if let (Some(h), Some(data)) = (&self.helper, data) {
                 let _ = h.Drop(data, &POINT { x: pt.x, y: pt.y }, e);
@@ -349,7 +406,7 @@ impl IDropTarget_Impl for Target_Impl {
                 *effect = if action == DropAction::Recycle { DROPEFFECT_NONE } else { e };
             }
         }
-        self.items.borrow_mut().clear();
+        *self.items.borrow_mut() = Default::default();
         Ok(())
     }
 }
@@ -363,7 +420,7 @@ pub fn register(hwnd: HWND) {
         });
         OLE.with(|_| {});
         let helper: Option<IDropTargetHelper> = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
-        let target: IDropTarget = Target { hwnd, helper, items: Default::default() }.into();
+        let target: IDropTarget = Target { hwnd, helper, items: Default::default(), bins: Default::default() }.into();
         if let Err(e) = RegisterDragDrop(hwnd, &target) {
             crate::health::log(&format!("dragging onto the dock couldn't start: {}", e.message()));
         }
@@ -449,7 +506,7 @@ pub fn stock_icon(id: SHSTOCKICONID, size: i32) -> Option<(Vec<u8>, u32, u32)> {
 /// ask about a file too big for the bin), then has `hwnd` look at the bin again.
 pub fn recycle(paths: Vec<String>, hwnd: HWND) {
     // All of them or none: never part of what was dropped.
-    if paths.is_empty() || !paths.iter().all(|p| is_file_path(p) && has_bin(p)) {
+    if paths.is_empty() || !paths.iter().all(|p| is_file_path(p)) {
         return;
     }
     let hwnd = hwnd.0 as isize;
@@ -584,12 +641,25 @@ mod tests {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let item: IShellItem = SHCreateItemFromParsingName(w!("shell:AppsFolder\\Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App"), None).unwrap();
             let data: IDataObject = item.BindToHandler(None, &BHID_DataObject).unwrap();
-            let items = read_items(&data);
+            let (items, _) = read_items(&data);
             println!("{items:?}");
             let pin = pin_for(&items[0]).unwrap();
             println!("{pin:?}");
             assert_eq!(pin.path, r"shell:AppsFolder\Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App");
         }
+    }
+
+    #[test]
+    fn only_drives_known_to_have_a_bin_take_files() {
+        let files = |paths: &[&str]| paths.iter().map(|p| Dropped { parsing: p.to_string(), display: String::new() }).collect::<Vec<_>>();
+        let mixed = files(&[r"C:\a.txt", r"d:\b.txt"]);
+        // Not known yet: nothing goes.
+        assert!(!recyclable(&mixed, &[]));
+        assert!(!recyclable(&mixed, b"C"));
+        assert!(recyclable(&mixed, b"CD"));
+        assert!(!recyclable(&files(&[r"\\server\share\c.txt"]), b"CD"));
+        assert!(!recyclable(&[], b"C"));
+        assert_eq!((drive(r"c:\x"), drive("c:"), drive(r"\\s\x")), (Some(b'C'), None, None));
     }
 
     #[test]
