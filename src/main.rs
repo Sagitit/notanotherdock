@@ -628,6 +628,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     let _ = KillTimer(hwnd, TIMER_MEDIA);
                     for_each_dock(|d| d.widgets_changed());
                     topbar::widgets_changed();
+                    quick::media_changed();
                 },
                 TIMER_CONFIG => {
                     if settings::preview_active() {
@@ -924,7 +925,8 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 unsafe { SetTimer(hwnd, TIMER_MEDIA, 150, None) };
             } else {
                 for_each_dock(|d| d.widgets_changed());
-                    topbar::widgets_changed();
+                topbar::widgets_changed();
+                quick::media_changed();
             }
             LRESULT(0)
         }

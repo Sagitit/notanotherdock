@@ -6,6 +6,8 @@
 //! monitor itself (DDC/CI; the slider only shows when the monitor answers). Those can take a
 //! moment, so they run on a helper thread and the panel redraws when they're done.
 
+mod soft;
+
 use crate::diagnostics::{self, BrightnessError, BrightnessEvent, BrightnessScope, Operation, Outcome};
 use crate::gfx::{Engine, Gfx, v2};
 use crate::power::ConfiguredMode;
@@ -45,8 +47,8 @@ const SLIDER_H: f32 = 48.0;
 const FOOT_H: f32 = 48.0;
 const RADIUS: f32 = 8.0;
 
-fn panel_scale(dpi: f32, width: i32, height: i32, content_height: f32) -> f32 {
-    dpi.min(width as f32 / W).min(height as f32 / content_height)
+fn panel_scale(dpi: f32, width: i32, height: i32, content_width: f32, content_height: f32) -> f32 {
+    dpi.min(width as f32 / content_width).min(height as f32 / content_height)
 }
 
 const TIMER_HIDE: usize = 1;
@@ -90,6 +92,9 @@ enum Hit {
     Settings,
     /// The power button: Lock, Sleep, Sign out, Restart, Shut down.
     Power,
+    /// The soft look's card for what's playing, and its buttons: previous, play or pause, next.
+    Playing,
+    Media(usize),
 }
 
 /// What the helper thread found out.
@@ -536,6 +541,8 @@ struct Quick {
     power_mode: Option<ConfiguredMode>,
     /// None when no active screen supports HDR.
     hdr: Option<bool>,
+    /// What's playing (for the soft look's card).
+    now: Option<crate::media::Now>,
 }
 
 /// What Quick Settings shows (from Settings).
@@ -610,6 +617,16 @@ fn with<R>(f: impl FnOnce(&mut Quick) -> R) -> Option<R> {
         let mut b = w.try_borrow_mut().ok()?;
         b.as_mut().map(f)
     })
+}
+
+/// What's playing changed: the card for it follows.
+pub fn media_changed() {
+    with(|c| {
+        c.now = crate::media::current();
+        if c.open && c.soft {
+            c.draw();
+        }
+    });
 }
 
 pub fn is_open() -> bool {
@@ -688,6 +705,7 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         c.volume = crate::status::volume();
         c.power_mode = ConfiguredMode::read();
         c.hdr = crate::tiles::hdr();
+        c.now = crate::media::current();
         diagnostics::record_operation(Operation::QuickSettings, Outcome::Succeeded);
         diagnostics::record_operation(Operation::PowerMode, Outcome::availability(c.power_mode.is_some()));
         diagnostics::record_operation(Operation::Hdr, match c.hdr {
@@ -848,6 +866,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             mic: None,
             power_mode: None,
             hdr: None,
+            now: None,
         })
     }
 }
@@ -871,14 +890,34 @@ impl Quick {
         n.div_ceil(3) as f32
     }
 
+    fn width(&self) -> f32 {
+        if self.soft { soft::W } else { W }
+    }
+
+    /// One slider's row, or in the soft look its card.
+    fn slider_h(&self) -> f32 {
+        if self.soft { soft::CARD_STEP } else { SLIDER_H }
+    }
+
+    /// The battery's charge and whether it's plugged in, if there is one and it's to be shown.
+    fn battery(&self) -> Option<(u8, bool)> {
+        crate::status::battery_now().filter(|_| self.opts.battery)
+    }
+
     /// Where the "Add" section starts (while editing).
     fn spares_y(&self) -> f32 {
-        TILE_Y + Self::rows(self.visible_tiles().count()) * PITCH
+        let n = self.visible_tiles().count();
+        if self.soft {
+            // (`sliders_y` leaves 4 more.)
+            return TILE_Y + soft::rows(n) * soft::STEP - 4.0;
+        }
+        TILE_Y + Self::rows(n) * PITCH
     }
 
     /// How tall the "Add" section is, fully open.
     fn add_h(&self) -> f32 {
-        ADD_H + Self::rows(self.spares().len()) * PITCH
+        let n = self.spares().len();
+        ADD_H + if self.soft { soft::spare_rows(n) } else { Self::rows(n) * PITCH }
     }
 
     fn sliders_y(&self) -> f32 {
@@ -886,11 +925,11 @@ impl Quick {
     }
 
     fn height(&self) -> f32 {
-        self.foot_y() + FOOT_H
+        self.foot_y() + if self.soft { soft::FOOT_H } else { FOOT_H }
     }
 
     fn foot_y(&self) -> f32 {
-        self.sliders_y() + SLIDER_H * self.sliders.len() as f32 + 8.0
+        self.sliders_y() + self.slider_h() * self.sliders.len() as f32 + if self.soft { 0.0 } else { 8.0 }
     }
 
     /// The layers that move as it opens and closes.
@@ -926,6 +965,7 @@ impl Quick {
     /// holds the island it grows from (and room for brightness sliders, which can turn up just
     /// after it opens). Returns true if the window moved.
     fn layout(&mut self) -> bool {
+        self.soft = crate::settings::soft_look();
         self.sliders = self.wanted_sliders();
         let have = self.sliders.iter().filter(|s| matches!(s, Slider::Brightness(_))).count();
         let may_come = self.displays().len().saturating_sub(have);
@@ -939,15 +979,15 @@ impl Quick {
             let (width, height) = crate::dock::flyout_space(self.zone, self.dock_top, screen, dpi);
             let margin = (8.0 * dpi).round() as i32;
             let bottom = (self.dock_top.min(screen.bottom) - (10.0 * dpi).round() as i32).max(screen.top + 1);
-            self.s = panel_scale(dpi, width, height, self.height());
+            self.s = panel_scale(dpi, width, height, self.width(), self.height());
             self.fitted = self.s < dpi;
             let s = self.s;
-            let (w, h) = ((W * s).round().max(1.0) as i32, (self.height() * s).round().max(1.0) as i32);
+            let (w, h) = ((self.width() * s).round().max(1.0) as i32, (self.height() * s).round().max(1.0) as i32);
             let centre = (self.zone.left + self.zone.right) / 2;
             let x = crate::gfx::fit(centre - w / 2, screen.left + margin, screen.right - w - margin);
             let panel = RECT { left: x, top: bottom - h, right: x + w, bottom };
             let panel = crate::dock::flyout_rect(self.zone, self.dock_top, screen, (10. * s) as i32, panel);
-            let spare = (SLIDER_H * may_come as f32 * s).round() as i32;
+            let spare = (self.slider_h() * may_come as f32 * s).round() as i32;
             // And room for the "Add" section to open in without moving the window.
             let adding = (self.add_h() * (1.0 - self.add_open) * s).round() as i32;
             let room = if crate::dock::opens_down(self.zone, self.dock_top, screen) {
@@ -959,7 +999,6 @@ impl Quick {
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            self.soft = crate::settings::soft_look();
             let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 26.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
             moved
         }
@@ -1143,8 +1182,15 @@ impl Quick {
 
     /// The dragged tile's rectangle, where the mouse has it.
     fn drag_rect(&self, d: &Drag) -> D2D_RECT_F {
-        let (w, h) = (self.tile_w() * self.s, TILE_H * self.s);
-        let (l, t) = (d.at.0 - d.grab.0, d.at.1 - d.grab.1);
+        let (mut w, mut h) = (self.tile_w() * self.s, TILE_H * self.s);
+        let (mut grab_x, mut grab_y) = d.grab;
+        if self.soft && let Some((i, _)) = self.visible_tiles().find(|(_, t)| *t == d.tile) {
+            // As big as the place it's over now, held where it fits.
+            let r = self.rect(Hit::Tile(i));
+            (w, h) = (r.right - r.left, r.bottom - r.top);
+            (grab_x, grab_y) = (grab_x.min(w - h * 0.3), grab_y.min(h));
+        }
+        let (l, t) = (d.at.0 - grab_x, d.at.1 - grab_y);
         D2D_RECT_F { left: l, top: t, right: l + w, bottom: t + h }
     }
 
@@ -1228,6 +1274,20 @@ impl Quick {
     fn rect(&self, hit: Hit) -> D2D_RECT_F {
         let s = self.s;
         let r = |l: f32, t: f32, w: f32, h: f32| D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + h) * s };
+        if self.soft {
+            let bar = |sl: Slider| soft::bar(soft::card(self.sliders.iter().position(|&x| x == sl).unwrap_or(0), self.sliders_y()), self.devices_for(sl));
+            let round = |b: D2D_RECT_F| b.left + b.bottom - b.top;
+            return self.scaled(match hit {
+                Hit::Tile(i) => soft::tile(self.visible_tiles().take_while(|&(index, _)| index < i).count()),
+                Hit::Spare(i) => soft::spare(i, self.spares_y() + ADD_H),
+                Hit::Icon(sl) => { let b = bar(sl).0; D2D_RECT_F { right: round(b), ..b } }
+                Hit::Track(sl) => { let b = bar(sl).0; D2D_RECT_F { left: round(b), ..b } }
+                Hit::Devices(sl) => bar(sl).1,
+                Hit::Playing => soft::playing(),
+                Hit::Media(i) => soft::play_button(i),
+                foot => soft::foot(foot, self.foot_y(), self.battery().is_some()),
+            });
+        }
         let sy = self.sliders_y();
         let row = |sl: Slider| sy + SLIDER_H * self.sliders.iter().position(|&x| x == sl).unwrap_or(0) as f32;
         let cell = |i: usize, top: f32| r(SIDE + (i % 3) as f32 * (self.tile_w() + TILE_GAP), top + (i / 3) as f32 * PITCH, self.tile_w(), TILE_H);
@@ -1241,6 +1301,8 @@ impl Quick {
             Hit::Battery => r(SIDE - 4.0, self.foot_y() + 6.0, 120.0, 36.0),
             Hit::Settings => r(W - SIDE - 76.0, self.foot_y() + 6.0, 36.0, 36.0),
             Hit::Power => r(W - SIDE - 36.0, self.foot_y() + 6.0, 36.0, 36.0),
+            // (Only the soft look has these.)
+            Hit::Playing | Hit::Media(_) => r(0.0, 0.0, 0.0, 0.0),
         }
     }
 
@@ -1269,8 +1331,12 @@ impl Quick {
         all.push(Hit::Edit);
         all.push(Hit::Settings);
         all.push(Hit::Power);
-        if self.opts.battery && crate::status::battery_now().is_some() {
+        if self.battery().is_some() {
             all.push(Hit::Battery);
+        }
+        if self.soft && let Some(n) = &self.now {
+            all.extend([n.can_prev, n.can_toggle, n.can_next].into_iter().enumerate().filter(|b| b.1).map(|b| Hit::Media(b.0)));
+            all.push(Hit::Playing);
         }
         for &sl in &self.sliders {
             all.push(Hit::Icon(sl));
@@ -1292,9 +1358,7 @@ impl Quick {
 
     /// The thick slider of the soft look: its icon sits inside, at the left.
     fn capsule(&self, sl: Slider) -> D2D_RECT_F {
-        let (icon, track) = (self.rect(Hit::Icon(sl)), self.rect(Hit::Track(sl)));
-        let (cy, h) = ((track.top + track.bottom) / 2.0, 15.0 * self.s);
-        D2D_RECT_F { left: SIDE * self.s, top: cy - h, right: track.right.max(icon.right), bottom: cy + h }
+        D2D_RECT_F { left: self.rect(Hit::Icon(sl)).left, ..self.rect(Hit::Track(sl)) }
     }
 
     /// The level the mouse at x points to on a slider's track.
@@ -1336,10 +1400,8 @@ impl Quick {
     fn paint(&self) -> Result<()> {
         let s = self.s;
         let (dark, accent) = crate::settings::theme();
-        let soft = self.soft;
-        let accent = if soft { crate::settings::soft_accent(dark) } else { accent };
         // How round the tiles and buttons are.
-        let (tile_r, button_r) = if soft { (TILE_H / 2.0 * s, 18.0 * s) } else { (4.0 * s, 4.0 * s) };
+        let (tile_r, button_r) = (4.0 * s, 4.0 * s);
         let ink = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
         let l = live();
         let muted = self.volume.is_some_and(|(_, m)| m);
@@ -1353,7 +1415,7 @@ impl Quick {
             let result = (|| -> Result<()> {
                 let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a }, None);
                 let accent_b = ctx.CreateSolidColorBrush(&accent, None)?;
-                let on_accent = ctx.CreateSolidColorBrush(&if dark && !soft { D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }, None)?;
+                let on_accent = ctx.CreateSolidColorBrush(&if dark { D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }, None)?;
                 let text = |txt: &str, r: D2D_RECT_F, size: f32, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush, font: PCWSTR| -> Result<()> {
                     let fmt = self.dwrite.CreateTextFormat(font, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, w!("en-us"))?;
                     fmt.SetTextAlignment(align)?;
@@ -1368,19 +1430,6 @@ impl Quick {
                 let ui = w!("Segoe UI Variable Text");
                 let icons = w!("Segoe Fluent Icons");
                 let hover_fill = brush(if dark { 0.08 } else { 0.05 })?;
-                // The soft look's tiles and buttons: white glass, a little brighter under the
-                // mouse and less so held down.
-                let white = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a }, None);
-                let glass = |r: D2D_RECT_F, hit: Hit| -> Result<()> {
-                    let (rest, lit, held) = if dark { (0.12, 0.19, 0.07) } else { (0.5, 0.72, 0.34) };
-                    let a = if self.pressed == Some(hit) { held } else if self.hover == Some(hit) { lit } else { rest };
-                    let round = ((r.bottom - r.top) / 2.0).min((r.right - r.left) / 2.0);
-                    ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round }, &white(a)?);
-                    let edge = D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 };
-                    ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, radiusX: round, radiusY: round }, &white(if dark { 0.1 } else { 0.5 })?, 1.0, None);
-                    Ok(())
-                };
-
                 // Drawn see-through (`k`: 0 to 1) as a whole: what's fading in or out.
                 let faded = |k: f32, draw: &mut dyn FnMut() -> Result<()>| -> Result<()> {
                     if k >= 0.999 {
@@ -1407,7 +1456,7 @@ impl Quick {
                 let et = self.edit_t.clamp(0.0, 1.0);
                 let pop = et * (1.0 + 0.6 * (std::f32::consts::PI * et).sin());
                 // The "Add" section shows only as far as it has opened (not over the sliders).
-                let opened = D2D_RECT_F { left: 0.0, top: self.spares_y() * s, right: W * s, bottom: (self.spares_y() + self.add_h() * self.add_open) * s };
+                let opened = D2D_RECT_F { left: 0.0, top: self.spares_y() * s, right: self.width() * s, bottom: (self.spares_y() + self.add_h() * self.add_open) * s };
                 // (Only while it opens or closes: once open, tiles glide in and out of it.)
                 let clipped = self.edit_anim.is_some();
                 let in_add = |draw: &mut dyn FnMut() -> Result<()>| -> Result<()> {
@@ -1419,6 +1468,10 @@ impl Quick {
                     ctx.PopAxisAlignedClip();
                     done
                 };
+
+                if self.soft {
+                    return self.paint_soft(&ctx, dark, et, &in_add);
+                }
 
                 // Your tiles, then (while choosing) the ones you could add, fading in.
                 let mut cells: Vec<(Hit, Tile)> = self.visible_tiles().map(|(i, tile)| (Hit::Tile(i), tile)).collect();
@@ -1483,9 +1536,7 @@ impl Quick {
                     let on = lit > 0.5;
                     let state = if et > 0.5 { Some(false) } else { state };
                     let hovered = self.hover == Some(hit);
-                    if lit < 1.0 && soft {
-                        glass(r, hit)?;
-                    } else if lit < 1.0 {
+                    if lit < 1.0 {
                         ctx.FillRoundedRectangle(&rr, &brush(if hovered && lit == 0.0 { 0.12 } else { 0.06 })?);
                         let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, ..rr };
                         ctx.DrawRoundedRectangle(&edge, &brush(0.08)?, 1.0, None);
@@ -1500,13 +1551,7 @@ impl Quick {
                         fill.SetOpacity(lit);
                         ctx.FillRoundedRectangle(&rr, &fill);
                         fill.SetOpacity(1.0);
-                        if soft {
-                            if self.pressed == Some(hit) {
-                                ctx.FillRoundedRectangle(&rr, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.16 }, None)?);
-                            } else if hovered {
-                                ctx.FillRoundedRectangle(&rr, &white(0.12)?);
-                            }
-                        } else if hovered {
+                        if hovered {
                             ctx.FillRoundedRectangle(&rr, &brush(0.12)?);
                         }
                     }
@@ -1549,7 +1594,7 @@ impl Quick {
                 // Sliders.
                 for &sl in &self.sliders {
                     let icon_r = self.rect(Hit::Icon(sl));
-                    if self.hover == Some(Hit::Icon(sl)) && !soft {
+                    if self.hover == Some(Hit::Icon(sl)) {
                         ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: icon_r, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
                     }
                     let v = self.value(sl);
@@ -1564,37 +1609,17 @@ impl Quick {
                     };
                     let dim = (sl == Slider::Volume && muted) || (sl == Slider::Mic && self.mic.is_some_and(|(_, m)| m));
                     let tr = self.rect(Hit::Track(sl));
-                    let mut icon_ink = brush(0.9)?;
-                    let mut icon_r = icon_r;
-                    if soft {
-                        let bar = self.capsule(sl);
-                        let h = bar.bottom - bar.top;
-                        let round = |r: D2D_RECT_F| D2D1_ROUNDED_RECT { rect: r, radiusX: h / 2.0, radiusY: h / 2.0 };
-                        let active = self.sliding == Some(sl) || self.hover == Some(Hit::Track(sl));
-                        ctx.FillRoundedRectangle(&round(bar), &brush(if active { 0.17 } else { 0.13 })?);
-                        let end = bar.left + h + (bar.right - bar.left - h) * v;
-                        // The end of the fill has a soft shadow on what's left of the slider.
-                        for (grow, a) in [(1.6, 0.05), (0.8, 0.08)] {
-                            let right = (end + grow * s).min(bar.right);
-                            ctx.FillRoundedRectangle(&round(D2D_RECT_F { right, ..bar }), &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a }, None)?);
-                        }
-                        ctx.FillRoundedRectangle(&round(D2D_RECT_F { right: end, ..bar }), &ctx.CreateSolidColorBrush(&if dim { D2D1_COLOR_F { r: 0.78, g: 0.79, b: 0.82, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }, None)?);
-                        icon_r = D2D_RECT_F { right: bar.left + h, ..bar };
-                        let hot = self.hover == Some(Hit::Icon(sl));
-                        icon_ink = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.16, g: 0.17, b: 0.2, a: if self.pressed == Some(Hit::Icon(sl)) { 0.5 } else if hot { 1.0 } else { 0.8 } }, None)?;
-                    }
-                    text(glyph, icon_r, if soft { 15.0 } else { 16.0 }, DWRITE_TEXT_ALIGNMENT_CENTER, &icon_ink.cast()?, icons)?;
+                    let icon_ink = brush(0.9)?;
+                    text(glyph, icon_r, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &icon_ink.cast()?, icons)?;
                     // With more than one display, a small number says which one (left to right).
                     if let Slider::Brightness(_) = sl {
                         let screens: Vec<Slider> = self.sliders.iter().copied().filter(|x| matches!(x, Slider::Brightness(_))).collect();
                         let i = screens.iter().position(|&x| x == sl).unwrap_or(0);
                         if screens.len() > 1 {
                             let br = D2D_RECT_F { left: icon_r.right - 13.0 * s, top: icon_r.bottom - 15.0 * s, right: icon_r.right + 1.0 * s, bottom: icon_r.bottom - 3.0 * s };
-                            let br = if soft { D2D_RECT_F { left: br.left + 2.0 * s, right: br.right + 2.0 * s, ..br } } else { br };
                             text(&format!("{}", i + 1), br, 9.0, DWRITE_TEXT_ALIGNMENT_CENTER, &icon_ink.cast()?, ui)?;
                         }
                     }
-                    if !soft {
                     let pad = 10.0 * s;
                     let (x0, x1) = (tr.left + pad, tr.right - pad);
                     let cy = (tr.top + tr.bottom) / 2.0;
@@ -1620,14 +1645,13 @@ impl Quick {
                     } else {
                         ctx.FillEllipse(&dot, &accent_b);
                     }
-                    }
                     let end = W - SIDE - self.arrow_room();
                     let pr = D2D_RECT_F { left: tr.right, top: tr.top, right: end * s, bottom: tr.bottom };
                     text(&format!("{}", (v * 100.0).round()), pr, 12.0, DWRITE_TEXT_ALIGNMENT_TRAILING, &brush(0.8)?.cast()?, ui)?;
                     if self.devices_for(sl) {
                         let dr = self.rect(Hit::Devices(sl));
                         if self.hover == Some(Hit::Devices(sl)) {
-                            ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dr, radiusX: button_r.min(14.0 * s), radiusY: button_r.min(14.0 * s) }, &hover_fill);
+                            ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dr, radiusX: button_r, radiusY: button_r }, &hover_fill);
                         }
                         text("\u{E76C}", dr, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons)?;
                     }
@@ -1636,18 +1660,9 @@ impl Quick {
                 // Footer: battery, editing the tiles, settings and power actions.
                 let fy = self.foot_y() * s;
                 let footer = D2D_RECT_F { left: 0.0, top: fy, right: W * s, bottom: self.height() * s };
-                if soft {
-                    // No strip: the buttons are round glass of their own.
-                    for hit in [Hit::Edit, Hit::Settings, Hit::Power] {
-                        let r = self.rect(hit);
-                        let by = 2.0 * s;
-                        glass(D2D_RECT_F { left: r.left + by, top: r.top + by, right: r.right - by, bottom: r.bottom - by }, hit)?;
-                    }
-                } else {
-                    ctx.FillRectangle(&footer, &brush(if dark { 0.04 } else { 0.03 })?);
-                    ctx.FillRectangle(&D2D_RECT_F { left: 0.0, top: fy, right: W * s, bottom: fy + 1.0 }, &brush(0.08)?);
-                }
-                if let Some((pct, plugged)) = crate::status::battery_now().filter(|_| self.opts.battery) {
+                ctx.FillRectangle(&footer, &brush(if dark { 0.04 } else { 0.03 })?);
+                ctx.FillRectangle(&D2D_RECT_F { left: 0.0, top: fy, right: W * s, bottom: fy + 1.0 }, &brush(0.08)?);
+                if let Some((pct, plugged)) = self.battery() {
                     let br = self.rect(Hit::Battery);
                     if self.hover == Some(Hit::Battery) {
                         ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: br, radiusX: button_r, radiusY: button_r }, &hover_fill);
@@ -1658,7 +1673,7 @@ impl Quick {
                     text(&format!("{pct}%"), D2D_RECT_F { left: br.left + 34.0 * s, ..br }, 12.0, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.9)?.cast()?, ui)?;
                 }
                 let er = self.rect(Hit::Edit);
-                if self.hover == Some(Hit::Edit) && !soft {
+                if self.hover == Some(Hit::Edit) {
                     ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: er, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
                 }
                 // The pencil turns and shrinks away as the tick turns and grows in (and back).
@@ -1680,12 +1695,12 @@ impl Quick {
                 }
                 ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
                 let gr = self.rect(Hit::Settings);
-                if self.hover == Some(Hit::Settings) && !soft {
+                if self.hover == Some(Hit::Settings) {
                     ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: gr, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
                 }
                 text("\u{E713}", gr, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons)?;
                 let pr = self.rect(Hit::Power);
-                if self.hover == Some(Hit::Power) && !soft {
+                if self.hover == Some(Hit::Power) {
                     ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: pr, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
                 }
                 text("\u{E7E8}", pr, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons)?;
@@ -1823,6 +1838,17 @@ impl Quick {
             Hit::Battery => return Some("ms-settings:batterysaver"),
             Hit::Settings => return Some("ms-settings:"),
             Hit::Power => return Some(POWER),
+            Hit::Media(i) => {
+                use crate::media::Button;
+                if let Some(n) = &self.now {
+                    crate::media::press(n, [Button::Previous, Button::PlayPause, Button::Next][i.min(2)]);
+                }
+            }
+            Hit::Playing => {
+                if let Some(n) = &self.now {
+                    crate::media::open_player(n);
+                }
+            }
             Hit::Track(_) => {}
         }
         self.draw();
@@ -1858,10 +1884,10 @@ mod tile_tests {
 
     #[test]
     fn panel_fits_the_high_dpi_edit_layout_above_the_dock() {
-        let scale = panel_scale(1.5, 1200, 923, 648.0);
+        let scale = panel_scale(1.5, 1200, 923, W, 648.0);
         assert!((648.0 * scale).round() <= 923.0);
         assert!(scale < 1.5);
-        assert_eq!(panel_scale(1.5, 1200, 923, 568.0), 1.5);
+        assert_eq!(panel_scale(1.5, 1200, 923, W, 568.0), 1.5);
     }
 
     #[test]

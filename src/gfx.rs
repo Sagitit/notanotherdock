@@ -3068,8 +3068,8 @@ fn lens(c: &Compositor, panel: &ContainerVisual, area: &crate::liquid::Area, r: 
 /// rim shows what's behind the glass `depth` pixels further in, stretched over a band `band`
 /// wide. The middle stays as it is, and nothing from outside the piece ever shows in it.
 ///
-/// The band bends gently inside and hard by the rim, as a rounded edge does; in the hard part red, green and blue part a little, for the faint colour fringe of real glass.
-/// It's all worked out by the compositor, so it follows the piece as it moves and grows.
+/// Red, green and blue bend over slightly different widths, for the faint colour fringe of real
+/// glass. It's all worked out by the compositor, so it follows the piece as it moves and grows.
 pub fn bend(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, depth: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
     bent(c, piece, patch, band, depth, mask).or_else(|e| {
         // Glass that bends evenly, without the colours, is better than a dock without glass.
@@ -3105,26 +3105,9 @@ fn stretched(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualS
 }
 
 fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, depth: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
-    let [first, second, rim] = bend_steps(band, depth);
-    // One step's result as the picture for the next, ending `inside` pixels inside the piece.
-    let step = |from: &CompositionVisualSurface, depth: f32, inside: f32, band: f32| -> Result<CompositionVisualSurface> {
-        let sprite = c.CreateSpriteVisual()?;
-        // One pixel more all round than the next step takes: its soft outermost pixels would
-        // draw a dark line along the rim.
-        sprite.SetBrush(&stretched(c, piece, from, depth, inside - 1.0, band)?)?;
-        let next = c.CreateVisualSurface()?;
-        next.SetSourceVisual(&sprite)?;
-        next.SetSourceOffset(Vector2 { X: 1.0, Y: 1.0 })?;
-        for (target, prop, inside) in [(sprite.cast::<CompositionObject>()?, "Size", inside - 1.0), (next.cast()?, "SourceSize", inside)] {
-            let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector2(Max(p.Size.X - {0}, 1), Max(p.Size.Y - {0}, 1))", 2.0 * inside)))?;
-            ex.SetReferenceParameter(&HSTRING::from("p"), piece)?;
-            target.StartAnimation(&HSTRING::from(prop), &ex)?;
-        }
-        Ok(next)
-    };
-    let half = step(patch, depth, first.0, first.1)?;
-    let most = step(&half, first.0, second.0, second.1)?;
-    let color = |k: f32| -> Result<CompositionBrush> { stretched(c, piece, &most, second.0, 0.0, rim.1 * k)?.cast() };
+    // (One stretch, straight from the picture. Stretches of stretches would curve more softly, but
+    // Windows gets their insets wrong, and every layer more costs time on every frame.)
+    let color = |k: f32| -> Result<CompositionBrush> { stretched(c, piece, patch, depth, 0.0, (band * k).max(depth + 1.0))?.cast() };
     crate::effects::split_masked(c, &[color(1.0 + FRINGE)?, color(1.0)?, color(1.0 - FRINGE)?], mask)?.cast()
 }
 
@@ -3135,13 +3118,6 @@ const FRINGE: f32 = 0.2;
 /// for a stronger bend, easing off at half the band, so a picture is never stretched to nothing.
 pub fn bend_depth(band: f32, bend: f32) -> f32 {
     band * 0.5 * (1.0 - (-bend / band.max(1.0)).exp())
-}
-
-/// [`bend`]'s three steps, from the inside out: how much of `depth` is left after each, and how
-/// wide a band it bends. Each is narrower and bends harder than the one before, so together
-/// they curve smoothly.
-fn bend_steps(band: f32, depth: f32) -> [(f32, f32); 3] {
-    [(depth * 0.84, band), (depth * 0.5, (band * 0.68).max(1.0)), (0.0, (band * 0.38).max(1.0))]
 }
 
 impl Rounded {
@@ -4535,12 +4511,8 @@ fn a_stronger_bend_goes_deeper_but_never_leaves_the_glass() {
     let depth = [0.0, 6.0, 12.0, 28.0, 40.0].map(|b| bend_depth(band, b));
     assert_eq!(depth[0], 0.0);
     assert!(depth.windows(2).all(|r| r[0] < r[1]) && depth[4] <= band * 0.5, "{depth:?}");
-    let steps = bend_steps(band, depth[4]);
-    let steps = [(depth[4], steps[0].0, steps[0].1), (steps[0].0, steps[1].0, steps[1].1), (steps[1].0, 0.0, steps[2].1 * (1.0 - FRINGE))];
-    // Each stretches a strip that's really there, and harder the nearer the rim.
-    let stretch = steps.map(|(from, to, band)| (band - to) / (band - from));
-    assert!(steps.iter().all(|(from, _, band)| band - from > 0.5), "{steps:?}");
-    assert!(stretch[0] < stretch[1] && stretch[1] < stretch[2], "{stretch:?}");
+    // Even the narrowest colour stretches a strip that's really there.
+    assert!(band * (1.0 - FRINGE) - depth[4] > 1.0);
 }
 
 #[test]
