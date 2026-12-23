@@ -148,6 +148,34 @@ struct Feed {
     /// Blur radius (at 100% scaling) and colour boost, from the settings.
     blur: f32,
     vivid: f32,
+    /// Light liquid glass: the dark parts of the copy are raised (see `lift_table`).
+    lift: bool,
+    /// The blur, colour and lift steps, made at the first draw and kept for the next.
+    effects: std::cell::RefCell<Option<Effects>>,
+}
+
+struct Effects {
+    blur: ID2D1Effect,
+    vivid: ID2D1Effect,
+    lift: ID2D1Effect,
+}
+
+impl Effects {
+    fn new(ctx: &ID2D1DeviceContext) -> Result<Effects> {
+        unsafe {
+            let blur = ctx.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+            set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
+            let vivid = ctx.CreateEffect(&CLSID_D2D1Saturation)?;
+            vivid.SetInput(0, &blur.GetOutput()?, true);
+            let lift = ctx.CreateEffect(&CLSID_D2D1TableTransfer)?;
+            lift.SetInput(0, &vivid.GetOutput()?, true);
+            let table: Vec<u8> = lift_table().iter().flat_map(|v| v.to_le_bytes()).collect();
+            for colour in [D2D1_TABLETRANSFER_PROP_RED_TABLE, D2D1_TABLETRANSFER_PROP_GREEN_TABLE, D2D1_TABLETRANSFER_PROP_BLUE_TABLE] {
+                lift.SetValue(colour.0 as u32, D2D1_PROPERTY_TYPE_BLOB, &table)?;
+            }
+            Ok(Effects { blur, vivid, lift })
+        }
+    }
 }
 
 /// The wallpaper of one display, for glass that has to show in recordings.
@@ -164,8 +192,22 @@ impl Wall {
         let _ = std::thread::Builder::new().name("glass wallpaper".into()).spawn(move || unsafe {
             use windows::Win32::System::Com::*;
             let init = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-            let picture = crate::mica::sharp(monitor).inspect_err(|e| crate::health::log(&format!("liquid glass couldn't read the wallpaper: {}", e.message())));
-            let _ = to.set(picture.ok());
+            // A read can fail for a moment (the wallpaper still being written, a display just
+            // back): tried again a few times, further apart, while this `Wall` is still wanted.
+            let mut tried = 0;
+            let picture = loop {
+                match crate::mica::sharp(monitor) {
+                    Ok(p) => break Some(p),
+                    Err(e) => crate::health::log(&format!("liquid glass couldn't read the wallpaper: {}", e.message())),
+                }
+                let Some(pause) = retry_pause(tried) else { break None };
+                std::thread::sleep(pause);
+                if Arc::strong_count(&to) == 1 {
+                    break None;
+                }
+                tried += 1;
+            };
+            let _ = to.set(picture);
             let _ = PostMessageW(HWND(hwnd as *mut _), WM_APP_LIQUID, WPARAM(0), LPARAM(0));
             if init {
                 CoUninitialize();
@@ -185,6 +227,45 @@ impl Wall {
         *self.bitmap.borrow_mut() = Some(b.clone());
         Ok(b)
     }
+}
+
+/// How long to wait before reading the wallpaper again after `tried` + 1 failures; `None`:
+/// enough (the next wallpaper change reads it anyway).
+fn retry_pause(tried: usize) -> Option<std::time::Duration> {
+    [1, 4, 15].get(tried).map(|&s| std::time::Duration::from_secs(s))
+}
+
+/// The curve that keeps dark words readable on light liquid glass: what's dark behind the glass
+/// is raised by up to `LIFT`, what's light is left alone, so the glass stays clear.
+fn lift_table() -> [f32; 5] {
+    [0.0, 0.25, 0.5, 0.75, 1.0].map(|x: f32| x + LIFT * (1.0 - x) * (1.0 - x))
+}
+
+const LIFT: f32 = 0.18;
+
+/// The part of window rectangle `window` (screen pixels) that shows, given the bounds of its
+/// window region (window pixels), with `pad` pixels round it.
+fn shown_part(window: RECT, region: RECT, pad: i32) -> RECT {
+    RECT {
+        left: (window.left + region.left - pad).max(window.left),
+        top: (window.top + region.top - pad).max(window.top),
+        right: (window.left + region.right + pad).min(window.right),
+        bottom: (window.top + region.bottom + pad).min(window.bottom),
+    }
+}
+
+/// A dock window on screen, and the part of it its region lets show: the only part its glass
+/// needs a copy of.
+fn dock_rects(hwnd: HWND, s: f32) -> Option<(RECT, RECT)> {
+    let (mut window, mut region) = (RECT::default(), RECT::default());
+    unsafe { GetWindowRect(hwnd, &mut window) }.ok()?;
+    // (No region, or an empty one: the whole window.)
+    let shown = if unsafe { GetWindowRgnBox(hwnd, &mut region) }.0 > NULLREGION.0 { shown_part(window, region, (24.0 * s).ceil() as i32) } else { window };
+    Some((window, shown))
+}
+
+fn holds(a: &RECT, b: &RECT) -> bool {
+    a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom
 }
 
 /// How often the glass looks for something new behind it, at most. The compositor redraws every
@@ -231,8 +312,8 @@ impl Probe {
                 let base = D3D11_TEXTURE2D_DESC {
                     Width: w,
                     Height: h,
-                    // All of them, however small the piece is.
-                    MipLevels: 0,
+                    // Only down to the size compared: smaller ones would be made for nothing.
+                    MipLevels: SHRINK.min(w.max(h).ilog2()) + 1,
                     ArraySize: 1,
                     Format: DXGI_FORMAT_B8G8R8A8_UNORM,
                     SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
@@ -314,18 +395,20 @@ impl Feed {
         let soft = (self.blur * self.s * 3.0).ceil() as i32 + 1;
         let m = self.monitor;
         let display = RECT { left: 0, top: 0, right: m.right - m.left, bottom: m.bottom - m.top };
-        let part = |hwnd: isize| {
-            let mut wr = RECT::default();
-            unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut wr) }.ok()?;
+        let part = |hwnd: isize, wr: RECT| {
             let size = (wr.right - wr.left, wr.bottom - wr.top);
             let (x, y) = (wr.left - self.origin.x, wr.top - self.origin.y);
             let r = RECT { left: x - soft, top: y - soft, right: x + size.0 + soft, bottom: y + size.1 + soft };
             overlap(&r, &display).then(|| (hwnd, RECT { left: r.left.max(0), top: r.top.max(0), right: r.right.min(display.right), bottom: r.bottom.min(display.bottom) }))
         };
-        let mut all: Vec<_> = part(self.hwnd).into_iter().collect();
+        let mut all: Vec<_> = dock_rects(HWND(self.hwnd as *mut _), self.s).and_then(|(_, shown)| part(self.hwnd, shown)).into_iter().collect();
         AREAS.with(|a| {
             let a = a.borrow();
-            all.extend(a.values().filter(|a| unsafe { IsWindowVisible(a.hwnd) }.as_bool()).filter_map(|a| part(a.hwnd.0 as isize)));
+            all.extend(a.values().filter(|a| unsafe { IsWindowVisible(a.hwnd) }.as_bool()).filter_map(|a| {
+                let mut wr = RECT::default();
+                unsafe { GetWindowRect(a.hwnd, &mut wr) }.ok()?;
+                part(a.hwnd.0 as isize, wr)
+            }));
         });
         all
     }
@@ -451,7 +534,10 @@ pub struct Liquid {
     /// The copy, laid out like the dock window (not shown itself: the glass pieces take their
     /// parts of it).
     pub visual: SpriteVisual,
-    size: (i32, i32),
+    size: std::cell::Cell<(i32, i32)>,
+    /// The part of the dock window (screen pixels) the copy was last drawn for; `None` until
+    /// the whole surface has been drawn once at its size.
+    drawn: std::cell::Cell<Option<RECT>>,
     /// Made with "show in recordings" on (the dock shows in screenshots).
     pub visible: bool,
     _device: CompositionGraphicsDevice,
@@ -498,10 +584,6 @@ impl Liquid {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             GetMonitorInfoW(monitor, &mut mi).ok()?;
             let item: GraphicsCaptureItem = factory_interop()?.CreateForMonitor(monitor)?;
-            let waiting = Arc::new(AtomicBool::new(false));
-            let (pool, token) = open_pool(&winrt_device, &item, &waiting, hwnd.0 as isize)?;
-            let session = if shown { None } else { Some(start_session(&pool, &item)?) };
-
             let mut wr = RECT::default();
             GetWindowRect(hwnd, &mut wr)?;
             let size = ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
@@ -517,6 +599,17 @@ impl Liquid {
             brush.SetVerticalAlignmentRatio(0.0)?;
             visual.SetBrush(&brush)?;
             visual.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
+            // The capture last: nothing after it can fail and leave it open.
+            let waiting = Arc::new(AtomicBool::new(false));
+            let (pool, token) = open_pool(&winrt_device, &item, &waiting, hwnd.0 as isize)?;
+            let session = match (!shown).then(|| start_session(&pool, &item)).transpose() {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = pool.RemoveFrameArrived(token);
+                    let _ = pool.Close();
+                    return Err(e);
+                }
+            };
             let feed = std::rc::Rc::new(std::cell::RefCell::new(Feed {
                 hwnd: hwnd.0 as isize,
                 pool: pool.clone(),
@@ -531,9 +624,11 @@ impl Liquid {
                 s,
                 blur: 1.6,
                 vivid: 1.45,
+                lift: false,
+                effects: Default::default(),
             }));
             FEEDS.with(|f| f.borrow_mut().push(feed.clone()));
-            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, token, surface, visual, size, visible, _device: device })
+            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, token, surface, visual, size: std::cell::Cell::new(size), drawn: Default::default(), visible, _device: device })
         }
     }
 
@@ -614,10 +709,24 @@ impl Liquid {
     }
 
     /// The blur and colour boost from the settings.
-    pub fn set_look(&self, blur: f32, vivid: f32) {
+    pub fn set_look(&self, blur: f32, vivid: f32, lift: bool) {
         if let Ok(mut f) = self.feed.try_borrow_mut() {
             f.blur = blur;
             f.vivid = vivid;
+            f.lift = lift;
+        }
+    }
+
+    /// The dock window's region changed: the copy is drawn again for what shows now, straight
+    /// away. (What's outside isn't watched, so it can't be trusted when it shows again.)
+    pub fn cover(&self) {
+        if !self.ready {
+            return;
+        }
+        let Ok(f) = self.feed.try_borrow() else { return };
+        let changed = dock_rects(self.hwnd, f.s).is_some_and(|(_, shown)| self.drawn.get() != Some(shown));
+        if changed && f.ready() {
+            let _ = self.draw(&f);
         }
     }
 
@@ -651,19 +760,27 @@ impl Liquid {
         }
     }
 
-    fn draw(&mut self, f: &Feed) -> Result<()> {
-        unsafe {
-            let mut wr = RECT::default();
-            GetWindowRect(self.hwnd, &mut wr)?;
-            let size = ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
-            if size != self.size {
-                self.surface.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
-                self.visual.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
-                self.size = size;
-            }
-            // The part of the display behind the dock window.
-            paint(f, &self.surface, POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y }, size)
+    fn draw(&self, f: &Feed) -> Result<()> {
+        let (wr, shown) = dock_rects(self.hwnd, f.s).ok_or_else(|| Error::from(E_FAIL))?;
+        let size = ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
+        if size != self.size.get() {
+            self.surface.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
+            self.visual.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
+            self.size.set(size);
+            self.drawn.set(None);
         }
+        // Only what shows is drawn again. (A surface's first draw must be all of it.)
+        let shown = if self.drawn.get().is_some() { shown } else { wr };
+        let part = RECT { left: shown.left - wr.left, top: shown.top - wr.top, right: shown.right - wr.left, bottom: shown.bottom - wr.top };
+        if part.right <= part.left || part.bottom <= part.top {
+            return Ok(());
+        }
+        let whole = holds(&shown, &wr);
+        // The part of the display behind it.
+        let at = POINT { x: shown.left - f.origin.x, y: shown.top - f.origin.y };
+        paint(f, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top))?;
+        self.drawn.set(Some(shown));
+        Ok(())
     }
 }
 
@@ -694,19 +811,19 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
                 a.visual.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
                 a.size.set(size);
             }
-            paint(f, &a.surface, POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y }, size)?;
+            paint(f, &a.surface, None, POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y }, size)?;
         }
     }
     Ok(())
 }
 
 /// Draws the part of the display at `at` (display pixels), `size` big, blurred and made more
-/// vivid, onto `surface`.
-fn paint(f: &Feed, surface: &CompositionDrawingSurface, at: POINT, size: (i32, i32)) -> Result<()> {
+/// vivid, onto `surface`: over `part` of it (the rest stays as it was), or all of it.
+fn paint(f: &Feed, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32)) -> Result<()> {
     unsafe {
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+        let (ctx, drawing) = crate::gfx::begin_draw_part(&interop, part, &mut off)?;
         let result = (|| -> Result<()> {
             ctx.SetDpi(96.0, 96.0);
             let props = D2D1_BITMAP_PROPERTIES1 {
@@ -725,23 +842,28 @@ fn paint(f: &Feed, surface: &CompositionDrawingSurface, at: POINT, size: (i32, i
                 }
                 _ => return Err(Error::from(E_FAIL)),
             };
-            let blur = ctx.CreateEffect(&CLSID_D2D1GaussianBlur)?;
-            blur.SetInput(0, &screen, true);
-            set_f32(&blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, f.blur * f.s)?;
-            set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
-            let vivid = ctx.CreateEffect(&CLSID_D2D1Saturation)?;
-            vivid.SetInput(0, &blur.GetOutput()?, true);
-            set_f32(&vivid, D2D1_SATURATION_PROP_SATURATION.0 as u32, f.vivid)?;
+            let mut kept = f.effects.try_borrow_mut().map_err(|_| Error::from(E_FAIL))?;
+            if kept.is_none() {
+                *kept = Some(Effects::new(&ctx)?);
+            }
+            let Some(e) = kept.as_ref() else { return Err(Error::from(E_FAIL)) };
+            set_f32(&e.blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, f.blur * f.s)?;
+            set_f32(&e.vivid, D2D1_SATURATION_PROP_SATURATION.0 as u32, f.vivid)?;
+            let output = if f.lift { e.lift.GetOutput()? } else { e.vivid.GetOutput()? };
+            e.blur.SetInput(0, &screen, true);
             let (x, y) = (at.x as f32, at.y as f32);
             let area = D2D_RECT_F { left: x, top: y, right: x + size.0 as f32, bottom: y + size.1 as f32 };
             ctx.DrawImage(
-                &vivid.GetOutput()?,
+                &output,
                 Some(&D2D_POINT_2F { x: off.x as f32, y: off.y as f32 }),
                 Some(&area),
                 D2D1_INTERPOLATION_MODE_LINEAR,
                 D2D1_COMPOSITE_MODE_SOURCE_COPY,
             );
-            Ok(())
+            // Drawn now, and the frame let go of: the capture needs its buffers back.
+            let flushed = ctx.Flush(None, None);
+            e.blur.SetInput(0, None::<&ID2D1Image>, true);
+            flushed
         })();
         drawing.end()?;
         result
@@ -833,6 +955,27 @@ fn set_f32(e: &ID2D1Effect, index: u32, v: f32) -> Result<()> {
 
 fn set_u32(e: &ID2D1Effect, index: u32, v: u32) -> Result<()> {
     unsafe { e.SetValue(index, D2D1_PROPERTY_TYPE_ENUM, &v.to_le_bytes()) }
+}
+
+#[test]
+fn only_what_the_region_shows_is_copied() {
+    let window = RECT { left: 100, top: 800, right: 900, bottom: 1000 };
+    let region = RECT { left: 200, top: 120, right: 600, bottom: 200 };
+    assert_eq!(shown_part(window, region, 10), RECT { left: 290, top: 910, right: 710, bottom: 1000 });
+    assert!(holds(&window, &shown_part(window, region, 10)) && !holds(&shown_part(window, region, 10), &window));
+}
+
+#[test]
+fn light_glass_raises_only_the_dark() {
+    let t = lift_table();
+    assert_eq!((t[0], t[4]), (LIFT, 1.0));
+    assert!(t.windows(2).all(|w| w[0] < w[1]) && t[2] - 0.5 < 0.05);
+}
+
+#[test]
+fn a_failed_wallpaper_read_is_tried_a_few_times() {
+    assert!((0..3).all(|i| retry_pause(i).is_some_and(|p| p.as_secs() >= 1)));
+    assert!(retry_pause(3).is_none());
 }
 
 #[test]

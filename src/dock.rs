@@ -939,7 +939,7 @@ impl Dock {
                 (STEADY_BLUR, STEADY_VIVID)
             };
             if let Some(l) = self.visuals.liquid.as_mut() {
-                l.set_look(blur, vivid);
+                l.set_look(blur, vivid, look.liquid && look.light);
                 l.redraw();
             }
         } else {
@@ -2148,7 +2148,12 @@ impl Dock {
             let old = CreateRectRgn(0,0,0,0);
             let same = GetWindowRgn(self.hwnd, old).0 > 0 && EqualRgn(old, region).as_bool();
             let _ = DeleteObject(HGDIOBJ(old.0));
-            if same || SetWindowRgn(self.hwnd, region, false) == 0 { let _ = DeleteObject(HGDIOBJ(region.0)); }
+            if same || SetWindowRgn(self.hwnd, region, false) == 0 {
+                let _ = DeleteObject(HGDIOBJ(region.0));
+            } else if let Some(liquid) = &self.visuals.liquid {
+                // The glass copies only what the region shows.
+                liquid.cover();
+            }
         }
     }
 
@@ -4107,7 +4112,8 @@ impl Dock {
                 }
                 "liquid_blur" | "liquid_vivid" => {
                     if let Some(liquid) = self.visuals.liquid.as_mut() {
-                        liquid.set_look(cfg.appearance.liquid_blur, cfg.appearance.liquid_vivid);
+                        let look = cfg.glass();
+                        liquid.set_look(cfg.appearance.liquid_blur, cfg.appearance.liquid_vivid, look.liquid && look.light);
                         liquid.redraw();
                         self.cfg.clone_from(cfg);
                         return;

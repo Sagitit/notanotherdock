@@ -78,7 +78,12 @@ impl Engine {
 /// Starts drawing onto a surface (every surface is drawn through here, so a lost graphics
 /// device is noticed and the dock can restart itself: see `health`).
 pub fn begin_draw(interop: &ICompositionDrawingSurfaceInterop, off: &mut POINT) -> Result<(ID2D1DeviceContext, Drawing)> {
-    match unsafe { interop.BeginDraw(None, off) } {
+    begin_draw_part(interop, None, off)
+}
+
+/// [`begin_draw`] on `part` of the surface only (`None`: all of it); the rest stays as it was.
+pub fn begin_draw_part(interop: &ICompositionDrawingSurfaceInterop, part: Option<&RECT>, off: &mut POINT) -> Result<(ID2D1DeviceContext, Drawing)> {
+    match unsafe { interop.BeginDraw(part.map(|p| p as *const RECT), off) } {
         Ok(ctx) => Ok((ctx, Drawing(Some(interop.clone())))),
         Err(e) => {
             crate::health::draw_failed(&e);
@@ -3289,26 +3294,27 @@ fn liquid_rim_with(gfx: &Gfx, panel: &ContainerVisual, r: f32, s: f32, rim: f32,
 }
 
 const LIGHT_PANEL: Color = Color { A: 170, R: 243, G: 243, B: 243 };
+/// The least tint of a panel over the dock's own glass, so its text reads.
+const PANEL_LEAST: u8 = 102;
 
 /// The tint of the glass panels that rise out of the dock (menus, calendar, Quick Settings):
 /// in dark mode the dock's own background colour, so they look like the same glass.
 
 pub fn panel_tint(dark: bool) -> Color {
-    if !dark {
-        return LIGHT_PANEL;
-    }
-    panel_tint_for(&crate::config::Config::load().0, true)
+    panel_tint_for(&crate::config::Config::load().0, dark)
 }
 
 /// [`panel_tint`] for the dock's glass as `cfg` sets it.
 pub fn panel_tint_for(cfg: &crate::config::Config, dark: bool) -> Color {
-    if !dark {
-        return LIGHT_PANEL;
-    }
     let look = cfg.glass();
+    if !dark {
+        // Liquid glass stays clear in the light theme: its panels are as thin as the dark ones
+        // (what keeps the text readable is the copy behind them, see `liquid::lift_table`).
+        return if look.liquid { Color { A: look.tint.3.max(PANEL_LEAST), ..LIGHT_PANEL } } else { LIGHT_PANEL };
+    }
     // Light or nearly clear dock glass: the panels keep the dark glass, so their text reads.
     let (r, g, b, a) = if look.light { crate::config::DARK_GLASS } else { look.tint };
-    let a = a.max(102);
+    let a = a.max(PANEL_LEAST);
     Color { A: a, R: r, G: g, B: b }
 }
 
@@ -4532,4 +4538,19 @@ fn windows_takes_the_bent_glass() {
         let mask: CompositionBrush = gfx.rounded_brush(20.0, None).unwrap().cast().unwrap();
         bent(c, &piece, &patch, 20.0, 16.0, &mask).unwrap();
     }
+}
+
+#[test]
+fn light_liquid_panels_are_as_clear_as_dark_ones() {
+    let mut cfg = crate::config::Config::default();
+    cfg.appearance.background_color = "liquid".into();
+    for strength in [0.0, 12.0, 60.0] {
+        cfg.appearance.liquid_dark = strength;
+        cfg.appearance.glass_theme = "light".into();
+        let light = panel_tint_for(&cfg, false).A;
+        cfg.appearance.glass_theme = "dark".into();
+        assert_eq!(light, panel_tint_for(&cfg, true).A, "{strength}");
+    }
+    cfg.appearance.background_color = "acrylic".into();
+    assert_eq!(panel_tint_for(&cfg, false).A, 170);
 }
