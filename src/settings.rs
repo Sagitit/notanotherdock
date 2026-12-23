@@ -31,6 +31,8 @@ use windows::core::*;
 
 /// Posted once per frame of the display while something moves.
 const WM_APP_FRAME: u32 = WM_APP + 43;
+/// The wallpaper for the pictures of the glass types has been read.
+const WM_APP_PICTURES: u32 = WM_APP + 44;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const NAV_W: f32 = 214.0;
 /// Between the pictures of the glass types, and the room for the name under each.
@@ -434,12 +436,93 @@ struct SettingsInput {
     hover: Option<Hit>,
     pressed: Option<Hit>,
     dragging: Option<usize>,
+    /// The soft look's switch or tab pill held, to be dragged.
+    toggle_drag: Option<Drag>,
+    tab_drag: Option<Drag>,
     /// The scroll bar: held (where on the bar it was grabbed), and the mouse over it.
     bar_drag: Option<f32>,
     bar_hover: bool,
     tracking: bool,
     /// The text box being typed in: its setting and what's in it so far.
     editing: Option<(&'static str, crate::textedit::TextEdit)>,
+}
+
+/// A switch or the tabs' pill pressed in the soft look: it follows the pointer once that moves.
+struct Drag {
+    /// The switch's row.
+    row: usize,
+    key: &'static str,
+    start: f32,
+    /// Where the pointer is.
+    x: f32,
+    moved: bool,
+}
+
+impl Drag {
+    fn new(row: usize, key: &'static str, x: f32) -> Drag {
+        Drag { row, key, start: x, x, moved: false }
+    }
+
+    /// The pointer is at `x` now. A press becomes a drag once it has gone `slack` away.
+    fn to(&mut self, x: f32, slack: f32) {
+        self.x = x;
+        self.moved |= (x - self.start).abs() > slack;
+    }
+}
+
+/// How far from off (0) to on (1) the pointer at `x` puts a switch whose knob runs from `left`
+/// for `travel`.
+fn switch_at(x: f32, left: f32, travel: f32) -> f32 {
+    ((x - left) / travel).clamp(0.0, 1.0)
+}
+
+/// Where the pill is (in tabs from the left) with its middle under the pointer at `x`, on a bar
+/// from `left` with `count` tabs `each` wide.
+fn tab_under(x: f32, left: f32, each: f32, count: usize) -> f32 {
+    ((x - left) / each - 0.5).clamp(0.0, count.saturating_sub(1) as f32)
+}
+
+/// The smallest rectangle holding both.
+fn join(a: Option<D2D_RECT_F>, b: D2D_RECT_F) -> D2D_RECT_F {
+    a.map_or(b, |a| rect(a.left.min(b.left), a.top.min(b.top), a.right.max(b.right), a.bottom.max(b.bottom)))
+}
+
+fn meets(a: &D2D_RECT_F, b: &D2D_RECT_F) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+/// What moved between two frames: what's in one list only, or has another value.
+fn changed<K: PartialEq + Copy>(before: &[(K, f32)], after: &[(K, f32)]) -> Vec<K> {
+    let differs = |from: &[(K, f32)], to: &[(K, f32)]| -> Vec<K> {
+        from.iter().filter(|a| to.iter().find(|b| b.0 == a.0).is_none_or(|b| b.1 != a.1)).map(|a| a.0).collect()
+    };
+    let mut out = differs(after, before);
+    for k in differs(before, after) {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_held_switch_and_pill_follow_the_pointer() {
+    let mut drag = Drag::new(0, "tabs", 100.0);
+    drag.to(103.0, 4.0);
+    assert!(!drag.moved);
+    drag.to(110.0, 4.0);
+    drag.to(100.0, 4.0);
+    assert!(drag.moved, "coming back doesn't make it a click again");
+    assert_eq!([0.0, 17.0, 90.0].map(|x| switch_at(x, 10.0, 14.0)), [0.0, 0.5, 1.0]);
+    assert_eq!([0.0, 150.0, 250.0, 900.0].map(|x| tab_under(x, 100.0, 100.0, 4)), [0.0, 0.0, 1.0, 3.0]);
+}
+
+#[test]
+fn only_what_changed_is_painted_again() {
+    assert_eq!(changed(&[(1, 0.5), (2, 1.0), (3, 0.2)], &[(1, 0.5), (2, 0.9), (4, 0.1)]), [2, 4, 3]);
+    let all = join(Some(rect(0.0, 0.0, 10.0, 10.0)), rect(20.0, 5.0, 30.0, 8.0));
+    assert_eq!((all.left, all.top, all.right, all.bottom), (0.0, 0.0, 30.0, 10.0));
+    assert!(meets(&all, &rect(29.0, 9.0, 40.0, 40.0)) && !meets(&all, &rect(30.0, 0.0, 40.0, 10.0)));
 }
 
 struct SettingsMotion {
@@ -460,6 +543,9 @@ struct SettingsMotion {
     /// Drives the animations at the display's refresh rate, and when the last frame was.
     frames: crate::frames::FrameClock,
     anim_last: Option<Instant>,
+    /// The soft look paints only what moved: what's waiting to be painted, and when it last did.
+    dirty: Option<D2D_RECT_F>,
+    painted: Instant,
 }
 
 #[derive(Default)]
@@ -477,6 +563,8 @@ struct Example {
     pins: Vec<ExamplePin>,
     /// The chosen app and the revision of its icon. None: the dock's own icon.
     shown: Option<(String, u64)>,
+    /// See [`Example::first_apps`], as last seen.
+    pictured: Vec<(String, u64)>,
 }
 
 struct ExamplePin {
@@ -528,12 +616,21 @@ impl Example {
                 pin.score = image.and_then(|i| crate::gfx::example_score(&crate::gfx::shrink_to(&i, 128)));
             }
         }
+        // The first few are also in the pictures of the glass types.
+        let first = self.first_apps();
+        let pictured = first != self.pictured;
+        self.pictured = first;
         let current = self.shown.as_ref().and_then(|(path, _)| self.pins.iter().position(|p| p.path == *path));
         let list: Vec<_> = self.pins.iter().map(|p| (p.revision, p.score)).collect();
         let shown = choose_example(&list, current).map(|i| (self.pins[i].path.clone(), self.pins[i].revision));
-        let changed = shown != self.shown;
+        let changed = shown != self.shown || pictured;
         self.shown = shown;
         changed
+    }
+
+    /// The first four pinned apps and the revisions of their icons.
+    fn first_apps(&self) -> Vec<(String, u64)> {
+        self.pins.iter().take(4).map(|p| (p.path.clone(), p.revision)).collect()
     }
 
     fn image(&self) -> Option<crate::apps::IconPixels> {
@@ -561,7 +658,26 @@ fn style_previews_use_the_best_icon_in_the_dock() {
     assert_eq!(choose_example(&[(1, None)], Some(0)), None);
 }
 
+/// What the pictures of the glass types were made from: they're made again when it changes.
+#[derive(PartialEq)]
+struct PictureKey {
+    size: (u32, u32),
+    apps: Vec<(String, u64)>,
+    /// Icon style, shape, tint and theme.
+    icons: (u8, String, String, bool, f32),
+    /// Each type and its colour.
+    kinds: Vec<(String, (u8, u8, u8, u8))>,
+}
+
+#[derive(Default)]
+struct Pictures {
+    /// The wallpaper being read (or read), and for which display.
+    wall: Option<(RECT, std::sync::Arc<std::sync::OnceLock<crate::mica::Picture>>)>,
+    made: Option<(PictureKey, Vec<ID2D1Bitmap1>)>,
+}
+
 struct SettingsArtwork {
+    pictures: Pictures,
     logo: Option<ID2D1Bitmap1>,
     samples: Vec<ID2D1Bitmap1>,
     sample_dark: bool,
@@ -817,9 +933,12 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 tab_fade: false,
                 frames: crate::frames::FrameClock::new(),
                 anim_last: None,
+                dirty: None,
+                painted: Instant::now(),
             },
             rows: PageLayout::default(),
             art: SettingsArtwork {
+                pictures: Pictures::default(),
                 logo: None,
                 samples: Vec::new(),
                 sample_dark: false,
@@ -1575,8 +1694,10 @@ impl Settings {
     // ------------------------------------------------------------------ layout
 
     /// The dock is liquid glass: this window has its softer look (see `soft`).
+    /// The dock is liquid glass. (Asked many times for every move of the mouse: just the
+    /// setting itself, not everything [`Config::glass`] works out from it.)
     fn soft(&self) -> bool {
-        self.document.cfg.glass().liquid
+        self.document.cfg.appearance.background_color.trim().eq_ignore_ascii_case("liquid")
     }
 
     /// The search box, above the pages.
@@ -1715,6 +1836,94 @@ impl Settings {
         let x = card.left + 12.0 * s + (k % across) as f32 * step;
         let y = card.top + 12.0 * s + (k / across) as f32 * (h + PICTURE_NAME * s);
         rect(x, y, x + step - PICTURE_GAP * s, y + h)
+    }
+
+    /// Makes the pictures of the glass types from the wallpaper and the dock's first apps, once
+    /// for as long as none of that (or their size, the colours, the icons' look) changes.
+    fn prepare_pictures(&mut self) -> Result<()> {
+        use crate::gfx::IconAppearance;
+        if !self.soft() {
+            self.art.pictures = Pictures::default();
+            return Ok(());
+        }
+        let Some((card, kinds)) = self.rows.placed.iter().find_map(|p| match &p.row.kind {
+            Kind::Choice(options) if p.row.key == "background" => Some((p.card, options.iter().map(|o| o.0.clone()).collect::<Vec<_>>())),
+            _ => None,
+        }) else { return Ok(()) };
+        let Some(monitor) = self.wallpaper.as_ref().map(|w| w.0) else { return Ok(()) };
+        if self.art.pictures.wall.as_ref().is_none_or(|w| w.0 != monitor) {
+            self.art.pictures.wall = Some((monitor, soft::read_wallpaper(monitor, self.hwnd, WM_APP_PICTURES)));
+            self.art.pictures.made = None;
+        }
+        let Some(wall) = self.art.pictures.wall.as_ref().map(|w| w.1.clone()) else { return Ok(()) };
+        let Some(wall) = wall.get() else { return Ok(()) };
+        let r = self.picture_rect(card, kinds.len(), 0);
+        let size = ((r.right - r.left).round().max(1.0) as u32, (r.bottom - r.top).round().max(1.0) as u32);
+        let cfg = &self.document.cfg;
+        let kinds: Vec<_> = kinds.into_iter().map(|kind| {
+            // The colour this type would give the dock, light or dark as things are.
+            let mut as_kind = cfg.clone();
+            as_kind.appearance.glass_theme = cfg.glass_mode().into();
+            if let Some(b) = BACKGROUNDS.iter().find(|b| b.0 == kind) {
+                as_kind.appearance.background_color = b.2.into();
+            }
+            let tint = as_kind.glass().tint;
+            (kind, tint)
+        }).collect();
+        let key = PictureKey {
+            size,
+            apps: self.art.example.first_apps(),
+            icons: (cfg.effective_icon_style() as u8, cfg.appearance.icon_shape.clone(), cfg.appearance.icon_tint.clone(), icon_theme().0, self.s),
+            kinds,
+        };
+        if self.art.pictures.made.as_ref().is_some_and(|m| m.0 == key) {
+            return Ok(());
+        }
+        let ctx = self.gfx.new_icon_context()?;
+        let small = soft::cover(wall, size.0, size.1);
+        let (dock, app, gap) = soft::mini_dock(size.0 as f32, size.1 as f32);
+        let look = IconAppearance::from_config(cfg);
+        let icons: Vec<Option<ID2D1Bitmap1>> = (0..4).map(|k| {
+            let image = self.art.example.pins.get(k)?.ticket.as_ref()?.read().1?;
+            look.bitmap(&ctx, &crate::gfx::shrink_to(&image, 128), app).ok()
+        }).collect();
+        let pad = (dock[3] - dock[1] - app) / 2.0;
+        let mut made = Vec::new();
+        for (kind, tint) in &key.kinds {
+            let pixels = soft::scene(&small, soft::Look::of(kind), *tint, self.s);
+            let size = D2D_SIZE_U { width: size.0, height: size.1 };
+            unsafe {
+                let under = ctx.CreateBitmap(size, Some(pixels.as_ptr().cast()), size.width * 4, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE))?;
+                let picture = ctx.CreateBitmap(size, None, 0, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET))?;
+                ctx.SetTarget(&picture);
+                ctx.SetDpi(96.0, 96.0);
+                ctx.BeginDraw();
+                ctx.DrawBitmap(&under, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                let drawn = icons.iter().enumerate().try_for_each(|(k, icon)| -> Result<()> {
+                    let (x, y) = (dock[0] + pad + k as f32 * (app + gap), dock[1] + pad);
+                    match icon {
+                        Some(icon) => {
+                            // The icon's picture may have room around it for its shadow.
+                            let spill = (icon.GetPixelSize().width as f32 - app) / 2.0;
+                            let to = rect(x - spill, y - spill, x + app + spill, y + app + spill);
+                            ctx.DrawBitmap(icon, Some(&to), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                        }
+                        None => {
+                            let white = ctx.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.92), None)?;
+                            ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rect(x, y, x + app, y + app), radiusX: app * 0.28, radiusY: app * 0.28 }, &white);
+                        }
+                    }
+                    Ok(())
+                });
+                let ended = ctx.EndDraw(None, None);
+                ctx.SetTarget(None::<&ID2D1Image>);
+                drawn?;
+                ended?;
+                made.push(picture);
+            }
+        }
+        self.art.pictures.made = Some((key, made));
+        Ok(())
     }
 
     fn prepare_samples(&mut self) -> Result<()> {
@@ -1978,6 +2187,14 @@ impl Settings {
             self.slide_to(i, x);
             return;
         }
+        let slack = 4.0 * self.s;
+        if let Some(drag) = self.input.toggle_drag.as_mut().or(self.input.tab_drag.as_mut()) {
+            drag.to(x, slack);
+            if drag.moved {
+                self.start_anim();
+            }
+            return;
+        }
         if let Some(grab) = self.input.bar_drag {
             self.bar_to(y - grab);
             self.draw();
@@ -1992,7 +2209,10 @@ impl Settings {
         if h != self.input.hover {
             self.input.hover = h;
             self.start_anim();
-            self.repaint();
+            // (The soft look paints what the hover changed with the next frame.)
+            if !self.soft() {
+                self.repaint();
+            }
         }
     }
 
@@ -2005,7 +2225,9 @@ impl Settings {
         if self.input.dragging.is_none() && self.input.hover.is_some() {
             self.input.hover = None;
             self.start_anim();
-            self.repaint();
+            if !self.soft() {
+                self.repaint();
+            }
         }
     }
 
@@ -2041,6 +2263,12 @@ impl Settings {
         self.input.focus = None;
         self.commit_text();
         // A slider or the scroll bar held: let go of it first (its row is about to go).
+        let pulled = self.input.toggle_drag.take().is_some() | self.input.tab_drag.take().is_some();
+        if pulled {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
         if self.input.dragging.take().is_some() || self.input.bar_drag.take().is_some() {
             unsafe {
                 let _ = ReleaseCapture();
@@ -2438,6 +2666,23 @@ impl Settings {
             Some(Hit::Search) => self.click_search(x),
             _ => self.commit_text(),
         }
+        if self.soft() {
+            match self.input.pressed {
+                Some(Hit::Row(i)) if matches!(self.rows.placed[i].row.kind, Kind::Toggle | Kind::Open { switch: true, .. }) => {
+                    self.input.toggle_drag = Some(Drag::new(i, self.rows.placed[i].row.key, x));
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                }
+                Some(Hit::Tab(_)) => {
+                    self.input.tab_drag = Some(Drag::new(0, "tabs", x));
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                }
+                _ => {}
+            }
+        }
         if let Some(Hit::Row(i)) = self.input.pressed {
             if matches!(self.rows.placed[i].row.kind, Kind::Slider { .. }) {
                 self.input.dragging = Some(i);
@@ -2461,6 +2706,39 @@ impl Settings {
         }
         let pressed = self.input.pressed.take();
         self.start_anim();
+        let toggle = self.input.toggle_drag.take();
+        let tab = self.input.tab_drag.take();
+        if toggle.is_some() || tab.is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        // Dragged: the switch goes by the half it's let go in, the pill to the nearest tab.
+        if let Some(drag) = toggle.filter(|d| d.moved) {
+            if let Some(p) = self.rows.placed.get(drag.row).filter(|p| p.row.key == drag.key) {
+                let t = switch_at(x, p.ctl.right - 29.0 * self.s, 14.0 * self.s);
+                self.motion.knobs.retain(|k| k.0 != drag.key);
+                self.motion.knobs.push((drag.key, t));
+                if (t >= 0.5) != self.get_bool(drag.key) {
+                    self.set_bool(drag.key, t >= 0.5);
+                }
+            }
+            self.input.hover = self.hit(x, y);
+            self.draw();
+            return None;
+        }
+        if tab.is_some_and(|d| d.moved) {
+            if let Some((_, _, first)) = self.rows.tabs.first() {
+                let k = tab_under(x, first.left, first.right - first.left, self.rows.tabs.len()).round() as usize;
+                if let Some(index) = self.rows.tabs.get(k).map(|t| t.0).filter(|index| Some(*index) != self.navigation.sub) {
+                    self.go(self.navigation.page, Some(index), 0.0);
+                    self.motion.tab_fade = true;
+                }
+            }
+            self.input.hover = self.hit(x, y);
+            self.draw();
+            return None;
+        }
         if self.input.dragging.take().is_some() {
             unsafe {
                 let _ = ReleaseCapture();
@@ -2593,6 +2871,12 @@ impl Settings {
         self.motion.anim_last = Some(now);
         let k = if self.document.cfg.animation.reduce_motion { 1.0 } else { 1.0 - (1.0f32 - 0.28).powf(dt / 15.625) };
         let mut busy = false;
+        // The soft look paints only what moved, so it notes how things were.
+        let soft = self.soft();
+        let before = soft.then(|| (self.motion.glows.clone(), self.motion.holds.clone(), self.motion.knobs.clone(), self.motion.tab.1, self.navigation.scroll));
+        let entering = self.motion.entered.is_some();
+        let flashed = self.navigation.flash.map(|f| f.0);
+        let slid = self.motion.slider.map(|s| s.key);
         if let Some(mut slider) = self.motion.slider {
             busy = slider.advance(dt, self.document.cfg.animation.reduce_motion);
             self.motion.slider = busy.then_some(slider);
@@ -2613,12 +2897,30 @@ impl Settings {
                 busy = true;
             }
         };
+        // A switch being dragged is where the pointer puts it.
+        let dragged = self.input.toggle_drag.as_ref().filter(|d| d.moved).and_then(|d| {
+            let p = self.rows.placed.get(d.row)?;
+            Some((d.key, switch_at(d.x, p.ctl.right - 29.0 * self.s, 14.0 * self.s)))
+        });
+        if let Some((key, t)) = dragged {
+            match self.motion.knobs.iter_mut().find(|k| k.0 == key) {
+                Some(k) => k.1 = t,
+                None => self.motion.knobs.push((key, t)),
+            }
+        }
         let targets: Vec<f32> = self.motion.knobs.iter().map(|k| self.get_bool(k.0) as u8 as f32).collect();
         for (k, t) in self.motion.knobs.iter_mut().zip(targets) {
-            ease(&mut k.1, t, 0.01);
+            if dragged.is_none_or(|d| d.0 != k.0) {
+                ease(&mut k.1, t, 0.01);
+            }
         }
         ease(&mut self.navigation.scroll, self.navigation.scroll_to, 0.5);
-        if let Some(t) = self.tab_on() {
+        // The pill goes to the pointer while it's dragged, else to the tab on show.
+        let pill = match (self.input.tab_drag.as_ref().filter(|d| d.moved), self.rows.tabs.first()) {
+            (Some(d), Some((_, _, first))) => Some(tab_under(d.x, first.left, first.right - first.left, self.rows.tabs.len())),
+            _ => self.tab_on(),
+        };
+        if let Some(t) = pill {
             ease(&mut self.motion.tab.1, t, 0.002);
         }
         let held = self.held();
@@ -2629,7 +2931,7 @@ impl Settings {
             ease(&mut h.1, if held == Some(h.0) { 1.0 } else { 0.0 }, 0.01);
         }
         self.motion.holds.retain(|h| h.1 > 0.0 || held == Some(h.0));
-        self.motion.knobs.retain(|k| k.1 != 0.0 && k.1 != 1.0);
+        self.motion.knobs.retain(|k| (k.1 != 0.0 && k.1 != 1.0) || dragged.is_some_and(|d| d.0 == k.0));
         // Hover highlights fade in and out (a little quicker than the rest).
         if let Some(h) = self.input.hover {
             if !self.motion.glows.iter().any(|g| g.0 == h) {
@@ -2649,6 +2951,9 @@ impl Settings {
         }
         let hover = self.input.hover;
         self.motion.glows.retain(|g| g.1 > 0.0 || Some(g.0) == hover);
+        // Something held and pulled: the clock keeps going until it's let go, instead of starting
+        // over with every move of the mouse.
+        busy |= self.input.toggle_drag.as_ref().or(self.input.tab_drag.as_ref()).is_some_and(|d| d.moved);
         // A setting found by search, lit up.
         if let Some((_, t0)) = self.navigation.flash {
             if t0.elapsed().as_secs_f32() * 1000.0 >= FLASH_MS {
@@ -2666,15 +2971,106 @@ impl Settings {
                 busy = true;
             }
         }
-        self.repaint();
+        match before {
+            None => self.repaint(),
+            Some((glows, holds, knobs, tab, scroll)) => {
+                // The whole window: a page moving, or nothing laid out yet.
+                let all = entering || scroll != self.navigation.scroll || self.rows.placed.is_empty();
+                // What follows the pointer or slides is painted on every frame of the display;
+                // what only fades, about 60 times a second.
+                let keys = changed(&knobs, &self.motion.knobs);
+                let moved = tab != self.motion.tab.1;
+                let urgent = slid.is_some() || moved || !keys.is_empty();
+                let mut part = None;
+                let mut add = |r: Option<D2D_RECT_F>| {
+                    if let Some(r) = r {
+                        part = Some(join(part, r));
+                    }
+                };
+                for hit in changed(&glows, &self.motion.glows) {
+                    add(self.lit_area(hit));
+                }
+                for key in changed(&holds, &self.motion.holds).into_iter().chain(keys).chain(slid) {
+                    add(if key == "tabs" { self.tabs_area() } else { self.row_area(key) });
+                }
+                if moved {
+                    add(self.tabs_area());
+                }
+                if let Some(key) = flashed {
+                    add(self.row_area(key));
+                }
+                if let Some(part) = part {
+                    self.motion.dirty = Some(join(self.motion.dirty, part));
+                }
+                if all {
+                    self.motion.dirty = None;
+                    self.motion.painted = now;
+                    self.repaint();
+                } else if !busy || urgent || now.duration_since(self.motion.painted).as_secs_f32() >= 0.015 {
+                    if let Some(part) = self.motion.dirty.take() {
+                        self.motion.painted = now;
+                        let _ = self.paint(Some(part));
+                    }
+                }
+            }
+        }
         if !busy {
             self.motion.frames.stop();
             self.motion.anim_last = None;
         }
     }
 
+    /// Where the tabs' bar and its swollen pill are drawn.
+    fn tabs_area(&self) -> Option<D2D_RECT_F> {
+        let (a, b) = (self.rows.tabs.first()?.2, self.rows.tabs.last()?.2);
+        let s = self.s;
+        Some(rect(a.left - 20.0 * s, (soft::TABS.0 - 16.0) * s, b.right + 20.0 * s, (soft::TABS.1 + 16.0) * s))
+    }
+
+    /// Where row `key` is drawn.
+    fn row_area(&self, key: &str) -> Option<D2D_RECT_F> {
+        let p = self.rows.placed.iter().find(|p| p.row.key == key)?;
+        Some(shifted(&p.card, -self.navigation.scroll))
+    }
+
+    /// What the soft look draws differently while the mouse is over `hit` (None: nothing).
+    fn lit_area(&self, hit: Hit) -> Option<D2D_RECT_F> {
+        let s = self.s;
+        let around = |r: D2D_RECT_F, by: f32| rect(r.left - by * s, r.top - by * s, r.right + by * s, r.bottom + by * s);
+        let card = |i: usize| self.rows.placed.get(i).map(|p| shifted(&p.card, -self.navigation.scroll));
+        match hit {
+            Hit::Caption(_) => Some((0..3).fold(self.caption_rect(0), |all, i| join(Some(all), self.caption_rect(i)))),
+            Hit::Nav(i) => Some(self.nav_rect(i)),
+            Hit::Tab(_) => self.tabs_area(),
+            Hit::Reset => Some(around(self.reset_rect(), 2.0)),
+            Hit::Past | Hit::Future | Hit::Back => {
+                let dy = if self.rows.tabs.is_empty() { -self.navigation.scroll } else { 0.0 };
+                Some(rect(NAV_W * s, 20.0 * s + dy, self.w, 76.0 * s + dy))
+            }
+            Hit::Search => None,
+            // Switches and sliders look the same under the mouse.
+            Hit::Row(i) if matches!(self.rows.placed.get(i)?.row.kind, Kind::Choice(_) | Kind::Button(_)) => card(i),
+            Hit::Row(_) => None,
+            Hit::Open(i) => card(i),
+            Hit::Sample(i, k) => {
+                let card = card(i)?;
+                let row = &self.rows.placed[i].row;
+                match &row.kind {
+                    Kind::Choice(options) if row.key == "background" => {
+                        let r = self.picture_rect(card, options.len(), k);
+                        Some(around(rect(r.left, r.top, r.right, r.bottom + PICTURE_NAME * s), 7.0))
+                    }
+                    _ => Some(card),
+                }
+            }
+        }
+    }
+
     /// The row whose switch or slider is held down.
     fn held(&self) -> Option<&'static str> {
+        if self.input.tab_drag.is_some() {
+            return Some("tabs");
+        }
         let i = match (self.input.dragging, self.input.pressed) {
             (Some(i), _) | (None, Some(Hit::Row(i))) => i,
             _ => return None,
@@ -2713,7 +3109,9 @@ impl Settings {
             return;
         }
         self.layout();
-        let _ = self.paint();
+        let _ = self.prepare_pictures();
+        self.motion.dirty = None;
+        let _ = self.paint(None);
     }
 
     /// Only the hover, a knob or the scroll position moved: paint again without measuring
@@ -2722,7 +3120,7 @@ impl Settings {
         if self.rows.placed.is_empty() {
             self.draw();
         } else {
-            let _ = self.paint();
+            let _ = self.paint(None);
         }
     }
 
@@ -2736,7 +3134,7 @@ impl Settings {
             let bitmap = ctx.CreateBitmap(size,None,0,&crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET))?;
             ctx.SetTarget(&bitmap);
             ctx.BeginDraw();
-            let result = self.paint_into(ctx.clone(), POINT::default(), true);
+            let result = self.paint_into(ctx.clone(), POINT::default(), true, None);
             ctx.EndDraw(None,None)?;
             ctx.SetTarget(None::<&ID2D1Image>);
             result?;
@@ -2752,16 +3150,41 @@ impl Settings {
         }
     }
 
-    fn paint(&self) -> Result<()> {
+    /// Paints the window, or only `part` of it.
+    fn paint(&self, part: Option<D2D_RECT_F>) -> Result<()> {
         let interop: ICompositionDrawingSurfaceInterop = self.art.surface.cast()?;
+        let part = part.map(|r| RECT {
+            left: (r.left.floor() as i32).max(0),
+            top: (r.top.floor() as i32).max(0),
+            right: (r.right.ceil() as i32).min(self.w as i32),
+            bottom: (r.bottom.ceil() as i32).min(self.h as i32),
+        });
+        if part.is_some_and(|r| r.right <= r.left || r.bottom <= r.top) {
+            return Ok(());
+        }
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
-        let result = self.paint_into(ctx,off,false);
+        let (ctx, drawing) = crate::gfx::begin_draw_part(&interop, part.as_ref(), &mut off)?;
+        let part = part.map(|r| {
+            off = POINT { x: off.x - r.left, y: off.y - r.top };
+            let part = rect(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
+            unsafe {
+                ctx.SetDpi(96.0, 96.0);
+                ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
+                ctx.PushAxisAlignedClip(&part, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
+            part
+        });
+        let result = self.paint_into(ctx.clone(), off, false, part);
+        if part.is_some() {
+            unsafe { ctx.PopAxisAlignedClip() };
+        }
         drawing.end()?;
         result
     }
 
-    fn paint_into(&self, ctx: ID2D1DeviceContext, off: POINT, opaque: bool) -> Result<()> {
+    /// Draws the window. With `part`, only what reaches into it needs drawing (the caller keeps
+    /// the drawing inside it).
+    fn paint_into(&self, ctx: ID2D1DeviceContext, off: POINT, opaque: bool, part: Option<D2D_RECT_F>) -> Result<()> {
         let s = self.s;
         let soft = self.soft();
         let accent = if soft { soft::accent(self.dark) } else if self.dark { rgba(0.94, 0.74, 0.87, 1.0) } else { self.accent };
@@ -2812,6 +3235,7 @@ impl Settings {
                     Ok(())
                 };
                 let pen = soft::Pen { ctx: &ctx, s, dark: self.dark, pal: &pal };
+                let seen = |r: D2D_RECT_F| part.is_none_or(|p| meets(&p, &rect(r.left - 6.0 * s, r.top - 6.0 * s, r.right + 6.0 * s, r.bottom + 6.0 * s)));
                 let white = rgba(1.0, 1.0, 1.0, 1.0);
                 let lead = DWRITE_TEXT_ALIGNMENT_LEADING;
                 let centre = DWRITE_TEXT_ALIGNMENT_CENTER;
@@ -2827,7 +3251,7 @@ impl Settings {
                     text("Not Another Dock", &f.section, rect(58.0 * s, 20.0 * s, 212.0 * s, 62.0 * s), pal.text, 1.0, lead, true)?;
                 }
                 // The search box, like Windows Settings' "Find a setting".
-                {
+                if seen(self.search_rect()) {
                     let r = self.search_rect();
                     let typing = match &self.input.editing {
                         Some(("search", t)) => Some(t),
@@ -2876,6 +3300,9 @@ impl Settings {
                 // Navigation pane, straight on the Mica.
                 for (i, (icon, name)) in PAGES.iter().enumerate() {
                     let r = self.nav_rect(i);
+                    if !seen(r) {
+                        continue;
+                    }
                     if soft {
                         let active = self.navigation.page == i;
                         let tile = pen.page(i, r, active, self.glow(Hit::Nav(i)))?;
@@ -2931,7 +3358,8 @@ impl Settings {
                 slide_to(0);
                 let title_y = ty0 + if self.rows.tabs.is_empty() { dy } else { 0.0 };
                 let (t0, t1) = (28.0 * s + title_y, 68.0 * s + title_y);
-                if soft {
+                let title_seen = seen(rect(nav_w, t0, self.w, t1));
+                if soft && title_seen {
                     let arrow = |forward: bool, there: bool, hit: Hit| {
                         let lit = if self.input.pressed == Some(hit) { 2.0 } else { self.glow(hit) };
                         pen.arrow(shifted(&soft::arrow_rect(forward, left, s), title_y), forward, there, lit, ta)
@@ -2942,7 +3370,7 @@ impl Settings {
                     arrow(true, !self.navigation.future.is_empty(), Hit::Future)?;
                 }
                 let title_left = left + if soft { soft::ARROWS * s } else { 0.0 };
-                match self.rows.crumb {
+                match self.rows.crumb.filter(|_| title_seen) {
                     // On a card's own page: a back arrow, then "Page › Card".
                     Some((child, parent_w)) => {
                         let lit = self.glow(Hit::Back);
@@ -2962,12 +3390,13 @@ impl Settings {
                         text("\u{E76C}", &f.nav_icon, rect(x + 6.0 * s, t0 + 4.0 * s, x + 34.0 * s, t1), pal.text2, ta, centre, true)?;
                         text(child, &f.title, rect(x + 40.0 * s, t0, self.w, t1), pal.text, ta, lead, true)?;
                     }
-                    None => {
+                    None if title_seen => {
                         let title = if self.query_now().trim().is_empty() { PAGES[self.navigation.page].1 } else { "Search results" };
                         text(title, &f.title, rect(title_left, t0, self.w, t1), pal.text, ta, lead, true)?
                     }
+                    None => {}
                 }
-                if !self.rows.tabs.is_empty() {
+                if !self.rows.tabs.is_empty() && seen(rect(nav_w, 28.0 * s + ty0, self.w, 126.0 * s + ty0)) {
                     let offset = ty0;
                     let reset = shifted(&self.reset_rect(), offset);
                     fill_rr(reset, 6.0*s, pal.subtle, self.glow(Hit::Reset)*ta)?;
@@ -2975,27 +3404,43 @@ impl Settings {
                     let label = if self.navigation.page == 0 { "Reset section" } else { "Reset page" };
                     text(label, &f.caption, rect(reset.left+32.0*s, reset.top, reset.right, reset.bottom), pal.text2, ta, lead, true)?;
                     let base = 116.0*s + offset;
-                    if soft {
-                        let ends = (self.rows.tabs.first(), self.rows.tabs.last());
-                        if let (Some(a), Some(b)) = ends {
+                    let names = || -> Result<()> {
+                        for &(index, title, tab) in &self.rows.tabs {
+                            let tab = shifted(&tab, offset);
+                            let active = Some(index) == self.navigation.sub;
+                            let tint = if active { pal.accent } else if self.input.hover == Some(Hit::Tab(index)) { pal.text } else { pal.text2 };
+                            if soft {
+                                text(title, &f.body, tab, if active { pal.text } else { tint }, ta, centre, true)?;
+                                continue;
+                            }
+                            text(title, &f.body, tab, tint, ta, lead, true)?;
+                            if active {
+                                fill_rr(rect(tab.left, base-2.0*s, tab.right, base), s, pal.accent, ta)?;
+                            }
+                        }
+                        Ok(())
+                    };
+                    match (soft, self.rows.tabs.first(), self.rows.tabs.last()) {
+                        (true, Some(a), Some(b)) => {
                             let x = self.motion.tab.1 * (a.2.right - a.2.left);
-                            let on = rect(a.2.left + x, a.2.top, a.2.right + x, a.2.bottom);
-                            pen.tabs(shifted(&rect(a.2.left, a.2.top, b.2.right, a.2.bottom), offset), shifted(&on, offset), ta)?;
+                            let on = shifted(&rect(a.2.left + x, a.2.top, a.2.right + x, a.2.bottom), offset);
+                            let bar = shifted(&rect(a.2.left, a.2.top, b.2.right, a.2.bottom), offset);
+                            // Glass while it's held, and on its way to another tab.
+                            let away = self.tab_on().map_or(0.0, |t| ((t - self.motion.tab.1).abs() * 2.0).min(1.0));
+                            let glass = self.swell("tabs").max(away);
+                            pen.tab_bar(bar, ta)?;
+                            pen.tab_pill(on, glass, ta)?;
+                            names()?;
+                            if glass > 0.0 {
+                                pen.tab_lens(on, glass, ta, &|| {
+                                    pen.tab_bar(bar, ta)?;
+                                    names()
+                                })?;
+                            }
                         }
-                    } else {
-                        fill_rr(rect(left, base-s, self.w-40.0*s, base), 0.0, pal.text, 0.10*ta)?;
-                    }
-                    for &(index, title, tab) in &self.rows.tabs {
-                        let tab = shifted(&tab, offset);
-                        let active = Some(index) == self.navigation.sub;
-                        let tint = if active { pal.accent } else if self.input.hover == Some(Hit::Tab(index)) { pal.text } else { pal.text2 };
-                        if soft {
-                            text(title, &f.body, tab, if active { pal.text } else { tint }, ta, centre, true)?;
-                            continue;
-                        }
-                        text(title, &f.body, tab, tint, ta, lead, true)?;
-                        if active {
-                            fill_rr(rect(tab.left, base-2.0*s, tab.right, base), s, pal.accent, ta)?;
+                        _ => {
+                            fill_rr(rect(left, base-s, self.w-40.0*s, base), 0.0, pal.text, 0.10*ta)?;
+                            names()?;
                         }
                     }
                 }
@@ -3007,13 +3452,16 @@ impl Settings {
                     let below = self.rows.placed.iter().position(|p| p.card.top > *y).unwrap_or(self.rows.placed.len());
                     slide_to(below + 1);
                     let (hy, ha) = self.entrance(below + 1);
+                    if !seen(rect(left, y + dy + hy, self.w, y + 20.0 * s + dy + hy)) {
+                        continue;
+                    }
                     text(hd, &f.section, rect(left + if soft { soft::INSET * s } else { 0.0 }, y + dy + hy, self.w, y + 20.0 * s + dy + hy), pal.text, ha, lead, false)?;
                 }
                 for (i, p) in self.rows.placed.iter().enumerate() {
                     let (ey, ea) = self.entrance(i + 1);
                     slide_to(i + 1);
                     let card = shifted(&p.card, dy + ey);
-                    if card.bottom < 0.0 || card.top > self.h {
+                    if card.bottom < 0.0 || card.top > self.h || !seen(card) {
                         continue;
                     }
                     let a = if p.row.enabled { 1.0 } else { 0.4 } * ea;
@@ -3051,8 +3499,12 @@ impl Settings {
                         let current = self.get_choice(p.row.key);
                         for (k, (value, name)) in options.iter().enumerate() {
                             let r = self.picture_rect(card, options.len(), k);
+                            if !seen(rect(r.left, r.top, r.right, r.bottom + PICTURE_NAME * s)) {
+                                continue;
+                            }
                             let held = self.input.pressed == Some(Hit::Sample(i, k));
-                            pen.glass_picture(value, r, *value == current, self.glow(Hit::Sample(i, k)), held, a)?;
+                            let real = self.art.pictures.made.as_ref().and_then(|m| m.1.get(k));
+                            pen.glass_picture(value, real, r, *value == current, self.glow(Hit::Sample(i, k)), held, a)?;
                             text(name, &f.caption, rect(r.left - 6.0 * s, r.bottom + 5.0 * s, r.right + 6.0 * s, r.bottom + 24.0 * s), pal.text, a, centre, true)?;
                         }
                         continue;
@@ -3471,6 +3923,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_CAPTURECHANGED => {
                 with(|s| {
                     s.input.bar_drag = None;
+                    // A switch or the pill taken away mid-drag goes back to where it was.
+                    if s.input.toggle_drag.take().is_some() | s.input.tab_drag.take().is_some() {
+                        s.input.pressed = None;
+                        s.draw();
+                        s.start_anim();
+                    }
                     if s.input.dragging.take().is_some() {
                         s.input.pressed = None;
                         s.save();
@@ -3536,6 +3994,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with(|s| s.on_wheel(delta));
                 LRESULT(0)
             }
+            WM_APP_PICTURES => {
+                with(|s| s.draw());
+                LRESULT(0)
+            }
             WM_APP_FRAME => {
                 with(|s| {
                     if s.motion.frames.arrived(hwnd, WM_APP_FRAME, wp.0) {
@@ -3547,6 +4009,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
                 // Light/dark theme or accent colour changed.
                 with(|s| {
+                    // A new wallpaper: read it again for the pictures of the glass types.
+                    if msg == WM_SETTINGCHANGE && wp.0 == SPI_SETDESKWALLPAPER.0 as usize {
+                        s.art.pictures = Pictures::default();
+                    }
                     let (dark, accent) = theme();
                     s.dark = dark;
                     s.accent = accent;
