@@ -4,12 +4,15 @@ use windows::Win32::System::{ProcessStatus::*, Threading::*};
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(super) struct Memory {
     private: u64, working: u64, peak: u64, handles: u32, gdi: u32, user: u32,
+    #[serde(default)]
+    uptime: Option<u64>,
 }
 
 impl std::fmt::Display for Memory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "memory private-kib={} working-kib={} peak-kib={} handles={} gdi={} user={}",
-            self.private, self.working, self.peak, self.handles, self.gdi, self.user)
+            self.private, self.working, self.peak, self.handles, self.gdi, self.user)?;
+        self.uptime.map_or(Ok(()), |ms| write!(f, " uptime-ms={ms}"))
     }
 }
 
@@ -30,6 +33,7 @@ impl Memory {
                 handles,
                 gdi: GetGuiResources(process, GR_GDIOBJECTS),
                 user: GetGuiResources(process, GR_USEROBJECTS),
+                uptime: None,
             })
         }
     }
@@ -45,13 +49,18 @@ impl Memory {
 impl Recording {
     pub(super) fn sample_memory(&mut self, now: Instant) {
         if !self.active || self.sampled.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(60)) { return; }
+        let Some(mut sample) = Memory::sample() else { return };
         self.sampled = Some(now);
-        let Some(sample) = Memory::sample() else { return };
+        sample.uptime = Some(crash::uptime());
         // Idle docks only queue a baseline, significant growth and an hourly reading.
         // Active batches also include a fresh reading before upload.
         if self.baseline.is_none_or(|(at, old)| sample.grew(old) || now.saturating_duration_since(at) >= Duration::from_secs(3600)) {
             self.baseline = Some((now, sample));
             self.detail(Detail::Memory(sample));
+        } else {
+            // The other readings are only sent if this run ends badly.
+            self.note(BreadcrumbEvent::Detail(Detail::Memory(sample)));
+            self.mirror();
         }
     }
 }
