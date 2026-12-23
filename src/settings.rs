@@ -434,6 +434,11 @@ struct SettingsMotion {
     knobs: Vec<(&'static str, f32)>,
     /// Hover highlights fading in or out: what, and how lit (0..1).
     glows: Vec<(Hit, f32)>,
+    /// Knobs swelling while held and settling after: the row's key, and how far (0..1).
+    holds: Vec<(&'static str, f32)>,
+    /// Where the raised part of the tabs' bar is, sliding to the tab on show (in tabs from the
+    /// left), and on which page.
+    tab: (usize, f32),
     /// When the page on show started coming in (its title and cards slide up and fade in, one
     /// after another); None once they're all in.
     entered: Option<Instant>,
@@ -770,6 +775,8 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 slider: None,
                 knobs: Vec::new(),
                 glows: Vec::new(),
+                holds: Vec::new(),
+                tab: (usize::MAX, 0.0),
                 entered: None,
                 tab_fade: false,
                 frames: crate::frames::FrameClock::new(),
@@ -1701,6 +1708,9 @@ impl Settings {
             }
             y = 134.0 * s;
         }
+        if self.motion.tab.0 != self.navigation.page && let Some(t) = self.tab_on() {
+            self.motion.tab = (self.navigation.page, t);
+        }
         for (k, sec) in sections.into_iter().enumerate() {
             if let Some(hd) = sec.header {
                 if k > 0 {
@@ -2299,6 +2309,7 @@ impl Settings {
             }
         }
         self.input.pressed = self.hit(x, y);
+        self.start_anim();
         match self.input.pressed {
             Some(Hit::Row(i)) if matches!(self.rows.placed[i].row.kind, Kind::Text(_)) => self.click_text(i, x),
             Some(Hit::Search) => self.click_search(x),
@@ -2326,6 +2337,7 @@ impl Settings {
             return None;
         }
         let pressed = self.input.pressed.take();
+        self.start_anim();
         if self.input.dragging.take().is_some() {
             unsafe {
                 let _ = ReleaseCapture();
@@ -2473,6 +2485,17 @@ impl Settings {
             ease(&mut k.1, t, 0.01);
         }
         ease(&mut self.navigation.scroll, self.navigation.scroll_to, 0.5);
+        if let Some(t) = self.tab_on() {
+            ease(&mut self.motion.tab.1, t, 0.002);
+        }
+        let held = self.held();
+        if let Some(key) = held.filter(|key| !self.motion.holds.iter().any(|h| h.0 == *key)) {
+            self.motion.holds.push((key, 0.0));
+        }
+        for h in self.motion.holds.iter_mut() {
+            ease(&mut h.1, if held == Some(h.0) { 1.0 } else { 0.0 }, 0.01);
+        }
+        self.motion.holds.retain(|h| h.1 > 0.0 || held == Some(h.0));
         self.motion.knobs.retain(|k| k.1 != 0.0 && k.1 != 1.0);
         // Hover highlights fade in and out (a little quicker than the rest).
         if let Some(h) = self.input.hover {
@@ -2515,6 +2538,25 @@ impl Settings {
             self.motion.frames.stop();
             self.motion.anim_last = None;
         }
+    }
+
+    /// The row whose switch or slider is held down.
+    fn held(&self) -> Option<&'static str> {
+        let i = match (self.input.dragging, self.input.pressed) {
+            (Some(i), _) | (None, Some(Hit::Row(i))) => i,
+            _ => return None,
+        };
+        self.rows.placed.get(i).map(|p| p.row.key)
+    }
+
+    /// How far row `key`'s knob has swollen.
+    fn swell(&self, key: &str) -> f32 {
+        self.motion.holds.iter().find(|h| h.0 == key).map_or(0.0, |h| h.1)
+    }
+
+    /// The place of the tab on show, from the left.
+    fn tab_on(&self) -> Option<f32> {
+        self.rows.tabs.iter().position(|t| Some(t.0) == self.navigation.sub).map(|i| i as f32)
     }
 
     fn knob(&self, key: &str) -> f32 {
@@ -2793,9 +2835,10 @@ impl Settings {
                     let base = 116.0*s + offset;
                     if soft {
                         let ends = (self.rows.tabs.first(), self.rows.tabs.last());
-                        let on = self.rows.tabs.iter().find(|t| Some(t.0) == self.navigation.sub);
-                        if let ((Some(a), Some(b)), Some(on)) = (ends, on) {
-                            pen.tabs(shifted(&rect(a.2.left, a.2.top, b.2.right, a.2.bottom), offset), shifted(&on.2, offset), ta)?;
+                        if let (Some(a), Some(b)) = ends {
+                            let x = self.motion.tab.1 * (a.2.right - a.2.left);
+                            let on = rect(a.2.left + x, a.2.top, a.2.right + x, a.2.bottom);
+                            pen.tabs(shifted(&rect(a.2.left, a.2.top, b.2.right, a.2.bottom), offset), shifted(&on, offset), ta)?;
                         }
                     } else {
                         fill_rr(rect(left, base-s, self.w-40.0*s, base), 0.0, pal.text, 0.10*ta)?;
@@ -2907,7 +2950,7 @@ impl Settings {
                     }
                     match &p.row.kind {
                         Kind::Toggle | Kind::Open { switch: true, .. } if soft => {
-                            pen.switch(ctl, self.knob(p.row.key), pressed, a)?;
+                            pen.switch(ctl, self.knob(p.row.key), self.swell(p.row.key), a)?;
                         }
                         Kind::Toggle | Kind::Open { switch: true, .. } => {
                             let on = self.get_bool(p.row.key);
@@ -2941,7 +2984,7 @@ impl Settings {
                             let frac = ((v - min) / (max - min)).clamp(0.0, 1.0);
                             let tx = x0 + frac * (x1 - x0);
                             if soft {
-                                pen.slider(x0, x1, cy, frac, self.input.dragging == Some(i), a)?;
+                                pen.slider(x0, x1, cy, frac, self.swell(p.row.key), a)?;
                                 continue;
                             }
                             fill_rr(rect(x0, cy - 2.0 * s, x1, cy + 2.0 * s), 2.0 * s, pal.strong, a)?;
@@ -3273,6 +3316,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         s.input.pressed = None;
                         s.save();
                         s.draw();
+                        s.start_anim();
                     }
                 });
                 LRESULT(0)

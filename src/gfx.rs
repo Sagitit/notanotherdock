@@ -3062,8 +3062,7 @@ fn lens(c: &Compositor, panel: &ContainerVisual, area: &crate::liquid::Area, r: 
 /// thick slab of glass, and cuts it to `mask`. What's just outside the piece shows squeezed
 /// along its edges, in a band `band` wide; the middle stays as it is.
 ///
-/// The band bends in two steps, gently inside and hard by the rim, as a rounded edge does; in
-/// the hard part red, green and blue part a little, for the faint colour fringe of real glass.
+/// The band bends gently inside and hard by the rim, as a rounded edge does; in the hard part red, green and blue part a little, for the faint colour fringe of real glass.
 /// It's all worked out by the compositor, so it follows the piece as it moves and grows.
 pub fn bend(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, reach: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
     bent(c, piece, patch, band, reach, mask).or_else(|e| {
@@ -3089,20 +3088,26 @@ fn squeezed(c: &Compositor, patch: &CompositionVisualSurface, from: f32, to: f32
 }
 
 fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, reach: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
-    let (outer, rim) = bend_steps(band, reach);
-    let gentle = c.CreateSpriteVisual()?;
-    // One pixel more all round than the next step takes: its soft outermost pixels would draw
-    // a dark line along the rim.
-    gentle.SetBrush(&squeezed(c, patch, reach, outer + 1.0, band)?)?;
-    let half = c.CreateVisualSurface()?;
-    half.SetSourceVisual(&gentle)?;
-    half.SetSourceOffset(Vector2 { X: 1.0, Y: 1.0 })?;
-    for (target, prop, around) in [(gentle.cast::<CompositionObject>()?, "Size", outer + 1.0), (half.cast()?, "SourceSize", outer)] {
-        let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector2(p.Size.X + {0}, p.Size.Y + {0})", 2.0 * around)))?;
-        ex.SetReferenceParameter(&HSTRING::from("p"), piece)?;
-        target.StartAnimation(&HSTRING::from(prop), &ex)?;
-    }
-    let color = |k: f32| -> Result<CompositionBrush> { squeezed(c, &half, outer, 0.0, rim * k)?.cast() };
+    let [first, second, rim] = bend_steps(band, reach);
+    // One step's result as the picture for the next, covering `around` pixels around the piece.
+    let step = |from: &CompositionVisualSurface, reach: f32, around: f32, band: f32| -> Result<CompositionVisualSurface> {
+        let sprite = c.CreateSpriteVisual()?;
+        // One pixel more all round than the next step takes: its soft outermost pixels would
+        // draw a dark line along the rim.
+        sprite.SetBrush(&squeezed(c, from, reach, around + 1.0, band)?)?;
+        let next = c.CreateVisualSurface()?;
+        next.SetSourceVisual(&sprite)?;
+        next.SetSourceOffset(Vector2 { X: 1.0, Y: 1.0 })?;
+        for (target, prop, around) in [(sprite.cast::<CompositionObject>()?, "Size", around + 1.0), (next.cast()?, "SourceSize", around)] {
+            let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector2(p.Size.X + {0}, p.Size.Y + {0})", 2.0 * around)))?;
+            ex.SetReferenceParameter(&HSTRING::from("p"), piece)?;
+            target.StartAnimation(&HSTRING::from(prop), &ex)?;
+        }
+        Ok(next)
+    };
+    let half = step(patch, reach, first.0, first.1)?;
+    let most = step(&half, first.0, second.0, second.1)?;
+    let color = |k: f32| -> Result<CompositionBrush> { squeezed(c, &most, second.0, 0.0, rim.1 * k)?.cast() };
     crate::effects::split_masked(c, &[color(1.0 + FRINGE)?, color(1.0)?, color(1.0 - FRINGE)?], mask)?.cast()
 }
 
@@ -3116,10 +3121,11 @@ pub fn bend_reach(band: f32, bend: f32) -> f32 {
     (most * (1.0 - (-bend / most.max(1.0)).exp())).round()
 }
 
-/// [`bend`]'s two steps: how much of `reach` is left for the hard bend by the rim, and how
-/// wide that bend is.
-fn bend_steps(band: f32, reach: f32) -> (f32, f32) {
-    ((reach * 0.6).round(), (band * 0.45).max(1.0))
+/// [`bend`]'s three steps, from the inside out: how much of `reach` is left after each, and how
+/// wide a band it bends. Each is narrower and bends harder than the one before, so together
+/// they curve smoothly.
+fn bend_steps(band: f32, reach: f32) -> [(f32, f32); 3] {
+    [((reach * 0.84).round(), band), ((reach * 0.5).round(), (band * 0.68).max(1.0)), (0.0, (band * 0.38).max(1.0))]
 }
 
 impl Rounded {
@@ -4477,8 +4483,11 @@ fn a_stronger_bend_reaches_further_but_never_too_far() {
     let reach = [0.0, 6.0, 12.0, 28.0, 40.0].map(|b| bend_reach(16.0, b));
     assert_eq!(reach[0], 0.0);
     assert!(reach.windows(2).all(|r| r[0] < r[1]) && reach[4] <= 32.0, "{reach:?}");
-    let (outer, rim) = bend_steps(16.0, reach[4]);
-    assert!(outer < reach[4] && rim * (1.0 + FRINGE) < 16.0);
+    let steps = bend_steps(16.0, reach[4]);
+    // Bent harder the nearer the rim: more of the reach for each pixel of the band.
+    let hard = [(reach[4] - steps[0].0) / steps[0].1, (steps[0].0 - steps[1].0) / steps[1].1, steps[1].0 / steps[2].1];
+    assert!(hard[0] < hard[1] && hard[1] < hard[2], "{hard:?}");
+    assert!(steps[2].1 * (1.0 + FRINGE) < steps[1].1);
 }
 
 #[test]

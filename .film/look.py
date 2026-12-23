@@ -49,6 +49,23 @@ if sys.argv[1] == "look":
             out = rf"D:\out\{name}-{which}"; p = start(which, out, **more); got[which] = shot()
             if "liquid" in more.values():
                 send(f"{name}-{which}", got[which]); sweep(960, 1045); send(f"{name}-{which}-hover", shot()); sweep(720, 1045); send(f"{name}-{which}-hover2", shot()); logs(out)
+            if name == "strong" and which == "after":
+                subprocess.Popen([rf"D:\run\{which}\dockhunt.exe", "--settings"], env=dict(os.environ, TEMP=out, TMP=out)); time.sleep(4)
+                u.FindWindowW.restype = H; w = u.FindWindowW("HarborDockSettings", None); print("SAME window", w)
+                if w:
+                    r = W.RECT(); u.GetWindowRect(H(w), C.byref(r)); u.SetForegroundWindow(H(w)); time.sleep(1)
+                    def grab(n): send(n, ImageGrab.grab((r.left, r.top, r.right, r.bottom)))
+                    def at(x, y): u.SetCursorPos(r.left + x, r.top + y); time.sleep(.3)
+                    def press(up=True):
+                        u.mouse_event(2, 0, 0, 0, 0); time.sleep(.05)
+                        if up: u.mouse_event(4, 0, 0, 0, 0)
+                    at(30, 28); grab("real-buttons")
+                    at(520, 95); press(); time.sleep(.03); grab("real-slide"); time.sleep(.8); grab("real-background")
+                    at(790, 520); press(False); time.sleep(.5); u.SetCursorPos(r.left + 760, r.top + 520); time.sleep(.6); grab("real-hold"); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.6)
+                    at(74, 28); press(); time.sleep(1.2); print("SAME maximized", u.IsZoomed(H(w))); at_ = W.RECT(); u.GetWindowRect(H(w), C.byref(at_))
+                    u.SetCursorPos(at_.left + 82, at_.top + 35); time.sleep(.3); send("real-max", ImageGrab.grab().resize((1280, 720))); u.ShowWindow(H(w), 9); time.sleep(1)
+                    u.SetCursorPos(r.left + 52, r.top + 28); time.sleep(.3); press(); time.sleep(2); print("SAME minimized", u.IsIconic(H(w))); u.ShowWindow(H(w), 9); time.sleep(2)
+                    u.SetCursorPos(r.left + 30, r.top + 28); time.sleep(.3); press(); time.sleep(1); print("SAME still there after close", u.IsWindow(H(w)))
             stop(p)
         diff = ImageChops.difference(*got.values()); big = max(b for _, b in diff.getextrema()); hist = diff.convert("L").histogram()
         print(f"SAME {name}: largest difference {big}, pixels off by more than 8: {sum(hist[9:])}", flush=True)

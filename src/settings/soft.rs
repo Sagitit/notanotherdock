@@ -182,25 +182,25 @@ impl Pen<'_> {
         Ok(())
     }
 
-    /// A switch in `ctl`, `t` of the way from off to on.
-    pub fn switch(&self, ctl: D2D_RECT_F, t: f32, held: bool, a: f32) -> Result<()> {
+    /// A switch in `ctl`, `t` of the way from off to on (`held`: how far its knob has swollen).
+    pub fn switch(&self, ctl: D2D_RECT_F, t: f32, held: f32, a: f32) -> Result<()> {
         let s = self.s;
         let cy = (ctl.top + ctl.bottom) / 2.0;
         let track = rect(ctl.right - 44.0 * s, cy - 12.0 * s, ctl.right, cy + 12.0 * s);
         self.fill(track, 12.0 * s, self.pal.text, if self.dark { 0.2 } else { 0.15 } * a * (1.0 - t))?;
         self.fill(track, 12.0 * s, hex(if self.dark { 0x30C452 } else { 0x2FB350 }), a * t)?;
         // On its way across, the knob is clear glass, like while it's held.
-        let glass = if held { 1.0 } else { (4.0 * t * (1.0 - t)).clamp(0.0, 1.0) };
+        let glass = held.max((4.0 * t * (1.0 - t)).clamp(0.0, 1.0));
         self.knob(mix(track.left + 15.0 * s, track.right - 15.0 * s, t), cy, 26.0 * s, 20.0 * s, glass, a)
     }
 
     /// A slider from `x0` to `x1`, `at` of the way along.
-    pub fn slider(&self, x0: f32, x1: f32, cy: f32, at: f32, held: bool, a: f32) -> Result<()> {
+    pub fn slider(&self, x0: f32, x1: f32, cy: f32, at: f32, held: f32, a: f32) -> Result<()> {
         let s = self.s;
         let x = mix(x0, x1, at);
         self.fill(rect(x0, cy - 2.0 * s, x1, cy + 2.0 * s), 2.0 * s, self.pal.text, if self.dark { 0.2 } else { 0.14 } * a)?;
         self.fill(rect(x0, cy - 2.0 * s, x, cy + 2.0 * s), 2.0 * s, self.pal.accent, a)?;
-        self.knob(x, cy, 25.0 * s, 17.0 * s, held as u8 as f32, a)
+        self.knob(x, cy, 25.0 * s, 17.0 * s, held, a)
     }
 
     /// A box that opens a list: rounded, with two small arrows on a coloured dot.

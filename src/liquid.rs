@@ -156,6 +156,9 @@ struct Feed {
     retired: Option<Direct3D11CaptureFramePool>,
     /// A newer frame than the dock's own copy was drawn from.
     fresh: bool,
+    /// What was behind the glass when it last redrew itself: the area (display pixels) and its
+    /// picture (see `Feed::differs`).
+    seen: std::cell::RefCell<(RECT, Vec<u8>)>,
     /// Where the dock window was at the last frame: moved or resized, it needs a new copy.
     dock_at: std::cell::Cell<RECT>,
     /// The display's top-left corner on screen (capture pixels start there).
@@ -192,13 +195,70 @@ impl Feed {
         };
         add(HWND(self.hwnd as *mut _), 0);
         AREAS.with(|a| a.borrow().values().for_each(|a| add(a.hwnd, a.reach)));
-        changed.into_iter().any(|c| overlaps(&glass, (c.X, c.Y, c.Width, c.Height)))
+        let near: Vec<RECT> = changed.into_iter().map(|c| RECT { left: c.X, top: c.Y, right: c.X + c.Width, bottom: c.Y + c.Height })
+            .filter(|c| glass.iter().any(|g| overlap(g, c))).collect();
+        let Some(all) = near.iter().copied().reduce(|a, b| union(&a, &b)) else { return false };
+        // All of it on one piece's own window: perhaps only that glass itself. Look.
+        if glass.iter().any(|g| within(&all, g)) { self.differs(frame, all).unwrap_or(true) } else { true }
+    }
+
+    /// Whether the screen in `area` (display pixels) looks different from the last time this was
+    /// asked. The area grows to take in the one before, so the two can be compared.
+    fn differs(&self, frame: &Frame, area: RECT) -> Result<bool> {
+        let mut seen = self.seen.borrow_mut();
+        let area = if overlap(&seen.0, &area) { union(&seen.0, &area) } else { area };
+        let size = frame.ContentSize()?;
+        let area = RECT { left: area.left.max(0), top: area.top.max(0), right: area.right.min(size.Width), bottom: area.bottom.min(size.Height) };
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        if w <= 0 || h <= 0 {
+            return Ok(false);
+        }
+        unsafe {
+            let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+            let screen: ID3D11Texture2D = access.GetInterface()?;
+            let device = screen.GetDevice()?;
+            let ctx = device.GetImmediateContext()?;
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: w as u32,
+                Height: h as u32,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                ..Default::default()
+            };
+            let mut copy = None;
+            device.CreateTexture2D(&desc, None, Some(&mut copy))?;
+            let copy = copy.ok_or_else(|| Error::from(E_FAIL))?;
+            let part = D3D11_BOX { left: area.left as u32, top: area.top as u32, front: 0, right: area.right as u32, bottom: area.bottom as u32, back: 1 };
+            ctx.CopySubresourceRegion(&copy, 0, 0, 0, 0, &screen, 0, Some(&part));
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            let row = w as usize * 4;
+            let mut now = Vec::with_capacity(row * h as usize);
+            for y in 0..h as usize {
+                now.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), row));
+            }
+            ctx.Unmap(&copy, 0);
+            let differs = seen.0 != area || seen.1 != now;
+            *seen = (area, now);
+            Ok(differs)
+        }
     }
 }
 
-/// Whether the area at `x`, `y`, `w` by `h` pixels big, touches any of `glass`.
-fn overlaps(glass: &[RECT], (x, y, w, h): (i32, i32, i32, i32)) -> bool {
-    glass.iter().any(|g| x < g.right && x + w > g.left && y < g.bottom && y + h > g.top)
+fn overlap(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+fn within(inner: &RECT, outer: &RECT) -> bool {
+    inner.left >= outer.left && inner.right <= outer.right && inner.top >= outer.top && inner.bottom <= outer.bottom
+}
+
+fn union(a: &RECT, b: &RECT) -> RECT {
+    RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
 }
 
 thread_local! {
@@ -213,8 +273,8 @@ pub fn on_message(hwnd: HWND) {
     f.waiting.store(false, Ordering::Release);
     let (mut got, mut stirred) = (false, false);
     while let Ok(frame) = f.pool.TryGetNextFrame() {
-        // Windows also hands over a frame when only the dock itself changed, which it leaves out
-        // of the picture: drawing the glass for it would bring on the next one, and so on.
+        // Windows also hands over a frame when only the glass itself was redrawn, though it's left
+        // out of the picture: drawing the glass for it would bring on the next one, without end.
         if f.last.is_none() || f.retired.is_some() || f.stirred(&frame) {
             f.fresh = true;
             stirred = true;
@@ -325,6 +385,7 @@ impl Liquid {
                 last: None,
                 retired: None,
                 fresh: false,
+                seen: Default::default(),
                 dock_at: Default::default(),
                 origin: POINT { x: mi.rcMonitor.left, y: mi.rcMonitor.top },
                 monitor: mi.rcMonitor,
@@ -616,11 +677,12 @@ fn set_u32(e: &ID2D1Effect, index: u32, v: u32) -> Result<()> {
 }
 
 #[test]
-fn only_changes_near_the_glass_redraw_it() {
-    let glass = [RECT { left: 100, top: 900, right: 700, bottom: 1000 }];
-    assert!(overlaps(&glass, (650, 950, 10, 10)));
-    assert!(overlaps(&glass, (0, 0, 1920, 1080)));
-    assert!(!overlaps(&glass, (700, 900, 50, 50)));
-    assert!(!overlaps(&glass, (0, 0, 1920, 900)));
-    assert!(!overlaps(&[], (0, 0, 1920, 1080)));
+fn areas_touch_and_hold_each_other() {
+    let glass = RECT { left: 100, top: 900, right: 700, bottom: 1000 };
+    let at = |left, top, w, h| RECT { left, top, right: left + w, bottom: top + h };
+    assert!(overlap(&glass, &at(690, 950, 50, 10)) && !within(&at(690, 950, 50, 10), &glass));
+    assert!(within(&at(100, 900, 600, 100), &glass));
+    assert!(!overlap(&glass, &at(700, 900, 50, 50)) && !overlap(&glass, &at(0, 0, 1920, 900)));
+    assert!(!overlap(&RECT::default(), &glass));
+    assert_eq!(union(&glass, &at(50, 950, 10, 100)), at(50, 900, 650, 150));
 }
