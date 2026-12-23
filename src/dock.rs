@@ -18,6 +18,8 @@ use windows::core::*;
 
 pub const TIMER_REFRESH: usize = 1;
 pub const TIMER_REGION: usize = 2;
+/// How often the dock looks for the mouse at the screen edge while it slides away.
+const SLIDE_WATCH_MS: u32 = 15;
 pub const TIMER_CONFIG: usize = 3;
 pub const TIMER_REBUILD: usize = 4;
 pub const TIMER_AUTOHIDE: usize = 5;
@@ -411,6 +413,8 @@ struct DockVisibility {
     /// Auto-hide: the dock has slid off-screen and only a thin strip at the edge listens for the mouse.
     tucked: bool,
     hide_owner: HWND,
+    /// Still sliding away, until then: the mouse goes through the dock (see `set_click_through`).
+    sliding_until: Option<std::time::Instant>,
     /// Tucked and the slide away has finished: nobody sees the glass any more.
     stowed: bool,
     /// A return (sliding back up, or showing again after full screen) waiting for the glass's
@@ -967,6 +971,7 @@ impl Dock {
         let border_col = self.cfg.glass().border;
         // The whole dock slides down/up as one piece for auto-hide.
         self.visibility.tucked = false;
+        self.end_slide();
         crate::widgets::set_dock_shown(self.hwnd.0 as isize, !self.visibility.hidden);
         if self.visibility.stowed {
             self.visibility.stowed = false;
@@ -2184,8 +2189,7 @@ impl Dock {
             _ => (left, top, right, 0),
         };
         let area = if self.visibility.tucked {
-            let strip = (3.0 * m.s).round().max(2.0) as i32 + self.margin_px() as i32;
-            RECT { left: l.outer_left.round() as i32, top: bottom - strip, right: l.outer_right.round() as i32, bottom }
+            self.edge_strip(l)
         } else {
             RECT { left, top, right, bottom: if self.cfg.behavior.auto_hide { bottom } else { m.win_h as i32 + below } }
         };
@@ -2196,7 +2200,63 @@ impl Dock {
         }
     }
 
+    /// The strip along the screen edge that brings the hidden dock back, for a dock laid out as `l`.
+    fn edge_strip(&self, l: &Layout) -> RECT {
+        let m = self.metrics();
+        let bottom = (m.win_h + self.margin_px()) as i32;
+        let strip = (3.0 * m.s).round().max(2.0) as i32 + self.margin_px() as i32;
+        RECT { left: l.outer_left.round() as i32, top: bottom - strip, right: l.outer_right.round() as i32, bottom }
+    }
+
     // ---------------------------------------------------------------- auto-hide
+
+    /// Whether the mouse goes through the whole dock to the windows below. The window's region
+    /// can't do this during the slide away: it also cuts what is drawn, and the dock is still in view.
+    fn set_click_through(&self, on: bool) {
+        let through = (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize;
+        unsafe {
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let new = if on { ex | through } else { ex & !through };
+            if new != ex {
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, new);
+            }
+        }
+    }
+
+    /// The slide away is over, or the dock is coming back: it takes the mouse again.
+    fn end_slide(&mut self) {
+        if self.visibility.sliding_until.take().is_some() {
+            self.set_click_through(false);
+        }
+    }
+
+    /// The mouse is on the strip at the screen edge that brings the hidden dock back.
+    fn mouse_at_edge(&self) -> bool {
+        let (mut wr, mut pt) = (RECT::default(), POINT::default());
+        if unsafe { GetWindowRect(self.hwnd, &mut wr).is_err() || GetCursorPos(&mut pt).is_err() } {
+            return false;
+        }
+        let r = self.screen_rect(wr, self.edge_strip(&self.rest));
+        pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+    }
+
+    /// While the dock slides away the mouse goes through it, so nothing tells the dock where the
+    /// mouse is: look for it at the screen edge. True until the slide is over.
+    fn watch_slide(&mut self) -> bool {
+        let Some(until) = self.visibility.sliding_until else { return false };
+        if !self.visibility.hidden && self.mouse_at_edge() {
+            self.untuck();
+            return false;
+        }
+        if std::time::Instant::now() < until {
+            unsafe { SetTimer(self.hwnd, TIMER_REGION, SLIDE_WATCH_MS, None); }
+            return true;
+        }
+        // Cut down to the strip first: in between, the whole dock area would catch a click.
+        self.set_rest_region();
+        self.end_slide();
+        false
+    }
 
     /// Slide the dock off the bottom of the screen.
     pub fn tuck(&mut self) {
@@ -2226,8 +2286,11 @@ impl Dock {
         let rest = self.rest_offset();
         let _ = self.gfx.root.SetOffset(v3(rest.X, m.plate_h + self.margin_px() + 4.0 * m.s, 0.0));
         unsafe {
-            // Shrink the input area to the edge strip once the slide has finished.
-            SetTimer(self.hwnd, TIMER_REGION, return_ms(self.cfg.dock_ms()), None);
+            // Shrink the input area to the edge strip once the slide has finished; until then the
+            // mouse goes through (see `watch_slide`).
+            self.visibility.sliding_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(return_ms(self.cfg.dock_ms()) as u64));
+            self.set_click_through(true);
+            SetTimer(self.hwnd, TIMER_REGION, SLIDE_WATCH_MS, None);
             // The glass keeps following the screen while it slides away, however slow the
             // animation is set; it stops once out of sight (see `on_stow_timer`).
             SetTimer(self.hwnd, TIMER_STOW, (self.cfg.dock_ms() as f32 * 1.6) as u32 + 120, None);
@@ -2251,6 +2314,7 @@ impl Dock {
             return;
         }
         self.visibility.tucked = false;
+        self.end_slide();
         crate::widgets::set_dock_shown(self.hwnd.0 as isize, !self.visibility.hidden);
         self.visibility.stowed = false;
         self.sync_liquid();
@@ -2502,6 +2566,10 @@ impl Dock {
                 return;
             }
         }
+        if self.visibility.sliding_until.is_some() && !self.mouse_at_edge() {
+            // On its way to something behind the dock, which is sliding out of the way.
+            return;
+        }
         if self.visibility.tucked {
             // Mouse reached the screen edge under the hidden dock: slide it back up.
             self.untuck();
@@ -2587,6 +2655,9 @@ impl Dock {
     pub fn on_region_timer(&mut self) {
         if self.search.bar.is_some() && !crate::search::replaced(self.hwnd) {
             self.search_visible(None);
+        }
+        if self.watch_slide() {
+            return;
         }
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_REGION);
@@ -5051,7 +5122,13 @@ fn offscreen_notification_bounce_and_acknowledgment() {
         d.pointer.hovering = false;
         d.tuck();
         assert!(d.visibility.tucked && !d.items[0].looping);
+        // On its way out the mouse goes through it, and moving over it doesn't bring it back.
+        let through = || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize != 0;
+        assert!(through());
+        d.on_mouse_move(10.0, 10.0);
+        assert!(d.visibility.tucked && through());
         d.untuck();
+        assert!(!through());
         assert!(d.items[0].looping);
         assert!(d.items[0].bounce_until.is_none());
         crate::notes::alerts(&["test.alert"]);
