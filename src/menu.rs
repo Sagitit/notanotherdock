@@ -1044,10 +1044,10 @@ impl Menu {
     fn lead(&self) -> f32 {
         if self.soft {
             // No glyphs. Ticks stand in front, in a column of their own. Under a title or a card,
-            // items start where it does.
+            // items start where it does; under the keyboard languages, where their badges do.
             let ticks = |e: &Entry| matches!(e, Entry::Item { mark: Mark::Tick(_), .. });
             let any = self.entries.iter().any(|e| ticks(e) || matches!(e, Entry::Group { entries, .. } if entries.iter().any(ticks)));
-            return if any { TICK_W } else if self.sources() { 18.0 } else { 12.0 };
+            return if any { TICK_W } else if self.sources() { 22.0 } else { 12.0 };
         }
         if matches!(self.place, Place::Dropdown { .. }) { 8.0 } else { GLYPH_W }
     }
