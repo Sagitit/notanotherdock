@@ -1197,6 +1197,7 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
                 request_window_snapshot(hwnd);
             }
             snapshot::minimized(hwnd);
+            premin::minimized(hwnd);
             diagnostics::window(false);
         }
         if event == EVENT_SYSTEM_MINIMIZEEND {
