@@ -219,6 +219,7 @@ impl View<'_> {
                             row("bar_window_menu", "\u{E737}", "Window menu", "Your open windows, beside the app's name", Toggle),
                             row("bar_search", "\u{E721}", "Search button", "The magnifying glass. Your search shortcut works without it.", Toggle),
                             row("bar_date", "\u{E787}", "Date", "Beside the time", Toggle),
+                            row("bar_language", "\u{F2B7}", "Keyboard language", "When Windows has two or more. Click it to switch.", Toggle),
                         ],
                     },
                     Section {
@@ -400,6 +401,7 @@ impl View<'_> {
                         row("status_area", "\u{E823}", "Show clock and tray icons", "Time, date, tray icons, network, sound and battery at the right end of the dock", Toggle),
                         row("native_tray_menus", "\u{E8FD}", "Use original tray menus", "Show all commands and submenus provided by each app. Turn off for glass menus.", Toggle),
                         row("clock_seconds", "\u{E916}", "Show seconds", "The clock shows seconds too", Toggle),
+                        row("keyboard_language", "\u{F2B7}", "Show keyboard language", "Next to the clock, when Windows has two or more. Click it to switch.", Toggle),
                         row("stack_status_icons", "\u{E8A9}", "Stack network, sound and battery", "On a side dock, one above the other and bigger, instead of side by side", Toggle),
                         row("show_status_labels", "\u{E823}", "Show clock and tray labels", "Include Quick Settings and hidden icons", Toggle),
                         row("tip_delay_ms", "\u{E823}", "Label delay", "How long to rest the mouse on the clock or a tray icon before its label shows", Slider { min: 0.0, max: 2000.0, step: 50.0, unit: " ms", decimals: 0 }),

@@ -105,6 +105,16 @@ pub enum Mark {
     Tick(bool),
 }
 
+/// What stands before a `Source`'s name.
+#[derive(Clone)]
+pub enum Lead {
+    /// A language's letters, plain.
+    Code(String),
+    /// Its letters cut out of a small badge.
+    Badge(String),
+    Symbol(crate::symbols::Symbol),
+}
+
 #[derive(Clone)]
 pub enum Entry {
     Item { id: usize, text: String, glyph: Option<char>, mark: Mark, enabled: bool, indent: bool },
@@ -126,6 +136,10 @@ pub enum Entry {
     Meter { title: String, detail: String, fraction: f32 },
     /// Part of a widget's panel (see `cards`), clickable if it has an id.
     Card { id: Option<usize>, card: crate::cards::Card },
+    /// A keyboard language, or something else with a picture of its own in that menu.
+    Source { id: usize, lead: Lead, title: String, detail: String, on: bool },
+    /// A link on a darker strip along the bottom.
+    Footer { id: usize, text: String },
     /// A launch tile in a dock folder. Dragging it out reports a separate action.
     /// A round button with only a symbol, up to three in a row (play and skip). The menu stays.
     Button { id: usize, symbol: crate::symbols::Symbol, enabled: bool },
@@ -173,6 +187,14 @@ const RICH_H: f32 = 52.0;
 const TILE_H: f32 = 72.0;
 const TILE_COLS: usize = 3;
 const BUTTON_H: f32 = 44.0;
+/// The keyboard languages as Windows lists them: a row, how far in its name starts, the strip under
+/// them, and how wide the list is.
+const SOURCE_H: f32 = 56.0;
+const SOURCE_X: f32 = 48.0;
+const FOOTER_H: f32 = 43.0;
+const SOURCE_W: f32 = 358.0;
+/// The same in a softly drawn menu, where a badge or symbol stands before the name.
+const SOFT_SOURCE_X: f32 = 56.0;
 
 #[derive(Default)]
 struct FolderIcons {
@@ -1025,16 +1047,26 @@ impl Menu {
             // items start where it does.
             let ticks = |e: &Entry| matches!(e, Entry::Item { mark: Mark::Tick(_), .. });
             let any = self.entries.iter().any(|e| ticks(e) || matches!(e, Entry::Group { entries, .. } if entries.iter().any(ticks)));
-            return if any { TICK_W } else { 12.0 };
+            return if any { TICK_W } else if self.sources() { 18.0 } else { 12.0 };
         }
         if matches!(self.place, Place::Dropdown { .. }) { 8.0 } else { GLYPH_W }
+    }
+
+    /// It lists the keyboard languages.
+    fn sources(&self) -> bool {
+        self.entries.iter().any(|e| matches!(e, Entry::Source { .. }))
+    }
+
+    /// The room after the text (for switches and ticks).
+    fn trail(&self) -> f32 {
+        if self.soft && self.sources() { 20.0 } else { TRAIL_W }
     }
 
     /// Works out the rows, the size, and puts the window in place.
     fn layout(&mut self) -> bool {
         self.soft = crate::config::Config::load().0.glass().liquid;
         let line_h = if self.soft { SOFT_ROW_H } else { ROW_H };
-        let lead = self.lead();
+        let (lead, trail) = (self.lead(), self.trail());
         let (entries, open) = (&self.entries, self.unfolded);
         self.folding.retain(|&(f, _, _)| matches!(entries.get(f), Some(Entry::Group { .. })) && open != Some(f));
         let mut rows = Vec::new();
@@ -1066,6 +1098,8 @@ impl Menu {
                 Entry::Rich { .. } | Entry::Meter { .. } => RICH_H,
                 Entry::Card { card, .. } => card.height(),
                 Entry::Field { .. } => ROW_H,
+                Entry::Source { .. } if !self.soft => SOURCE_H,
+                Entry::Footer { .. } => FOOTER_H,
                 _ => line_h,
             };
             rows.push(Row { at: (i, None), top: y, h, column: None });
@@ -1098,7 +1132,10 @@ impl Menu {
                 }
                 Entry::Label(text) => widest = widest.max(self.text_width(text, DWRITE_FONT_WEIGHT_SEMI_BOLD) - GLYPH_W + 12.0),
                 Entry::Separator => {}
-                Entry::Card { card, .. } => widest = widest.max(card.width() - lead - TRAIL_W),
+                Entry::Source { title, .. } if self.soft => widest = widest.max(SOFT_SOURCE_X - INSET - lead + self.text_width(title, DWRITE_FONT_WEIGHT_NORMAL)),
+                Entry::Source { title, .. } => widest = widest.max((SOURCE_X + self.text_width(title, DWRITE_FONT_WEIGHT_NORMAL) * 14.0 / FONT + 16.0).max(SOURCE_W) - INSET * 2.0 - lead - trail),
+                Entry::Footer { text, .. } => widest = widest.max(self.text_width(text, DWRITE_FONT_WEIGHT_NORMAL)),
+                Entry::Card { card, .. } => widest = widest.max(card.width() - lead - trail),
                 // Room for the picture beside the text, and for a bar.
                 Entry::Rich { title, detail, .. } => widest = widest.max(self.text_width(title, DWRITE_FONT_WEIGHT_SEMI_BOLD).max(self.text_width(detail, DWRITE_FONT_WEIGHT_NORMAL)).max(200.0) + 6.0),
                 Entry::Meter { title, detail, .. } => widest = widest.max(self.text_width(title, DWRITE_FONT_WEIGHT_SEMI_BOLD).max(self.text_width(detail, DWRITE_FONT_WEIGHT_NORMAL)).max(174.0)),
@@ -1112,7 +1149,7 @@ impl Menu {
             Place::Above { .. } | Place::Below { .. } | Place::Side { .. } => MIN_W,
             Place::Dropdown { min_w, .. } => min_w.max(120.0),
         };
-        let w = (INSET * 2.0 + lead + widest + TRAIL_W).max(min_w).min(MAX_W.max(min_w));
+        let w = (INSET * 2.0 + lead + widest + trail).max(min_w).min(MAX_W.max(min_w));
         self.content_h = settled;
         // The window has room for the tallest group open (the open one's items already count).
         let open_h = self.unfolded.and_then(|i| match self.entries.get(i) {
@@ -1338,7 +1375,7 @@ impl Menu {
             Entry::Item { enabled, .. } => *enabled,
             Entry::Group { .. } => true,
             Entry::Field { .. } => true,
-            Entry::Rich { .. } | Entry::Tile { .. } => true,
+            Entry::Rich { .. } | Entry::Tile { .. } | Entry::Source { .. } | Entry::Footer { .. } => true,
             Entry::Card { id, .. } => id.is_some(),
             Entry::Button { enabled, .. } => *enabled,
             _ => false,
@@ -1453,7 +1490,15 @@ impl Menu {
                     // A folder's tiles and a widget's cards keep the quiet highlight: the blue would
                     // fight their pictures.
                     let bold = self.soft && row.column.is_none() && !matches!(e, Entry::Card { .. });
-                    if lit > 0.0 {
+                    if let Entry::Footer { .. } = e {
+                        // Darker, down to the panel's rounded lower edge.
+                        let strip = rect(0.0, w);
+                        let r = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { top: strip.top - 20.0 * s, bottom: (self.content_h + offset - row.top - row.h).max(PAD) * s + strip.bottom, ..strip }, radiusX: RADIUS * s, radiusY: RADIUS * s };
+                        ctx.PushAxisAlignedClip(&D2D_RECT_F { bottom: r.rect.bottom, ..strip }, D2D1_ANTIALIAS_MODE_ALIASED);
+                        ctx.FillRoundedRectangle(&r, &tinted(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: if dark { 0.2 } else { 0.05 } }, 1.0)?);
+                        ctx.PopAxisAlignedClip();
+                    }
+                    if lit > 0.0 && !matches!(e, Entry::Footer { .. }) {
                         // The highlight fades in and out, and darkens while held down.
                         let held = self.pressed == Some(i) && self.hover == Some(i);
                         let base = if dark { 0.08 } else { 0.06 } * if held { 1.8 } else { 1.0 };
@@ -1496,7 +1541,7 @@ impl Menu {
                             if let Some(g) = glyph.filter(|_| !self.soft) {
                                 text(&g.to_string(), rect(INSET + shift, INSET + shift + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(alpha * 0.9)?.cast()?, icons)?;
                             }
-                            text(t, rect(INSET + shift + self.lead(), w - INSET - TRAIL_W + 8.0), FONT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(alpha)?.cast()?, ui)?;
+                            text(t, rect(INSET + shift + self.lead(), w - INSET - self.trail() + 8.0), FONT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(alpha)?.cast()?, ui)?;
                             match mark {
                                 Mark::Switch(on) => {
                                     // A small toggle switch, like Windows Settings. Its knob
@@ -1564,6 +1609,47 @@ impl Menu {
                                 }
                                 _ => {}
                             }
+                        }
+                        Entry::Source { lead, title, on, .. } if self.soft => {
+                            let ink = ink.get();
+                            let colour = D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a: 0.92 * fade.get() };
+                            if *on {
+                                text("\u{E73E}", rect(INSET + 3.0, INSET + 19.0), 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.92)?.cast()?, icons)?;
+                            }
+                            let mark = rect(INSET + 22.0, INSET + 43.0);
+                            match lead {
+                                Lead::Badge(letters) => crate::language::draw_badge(&ctx, &self.dwrite, letters, mark, s, colour)?,
+                                Lead::Symbol(symbol) => crate::symbols::draw(&ctx, *symbol, mark, 17.0 * s, &brush(0.92)?.cast()?)?,
+                                Lead::Code(letters) => text(letters, mark, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.92)?.cast()?, ui)?,
+                            }
+                            text(title, rect(SOFT_SOURCE_X, w - INSET - 4.0), FONT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.92)?.cast()?, ui)?;
+                        }
+                        Entry::Source { lead, title, detail, on, .. } => {
+                            if *on {
+                                // The one in use: lit, with a short bar in the accent colour.
+                                let lit = D2D1_ROUNDED_RECT { rect: rect(INSET, w - INSET), radiusX: 4.0 * s, radiusY: 4.0 * s };
+                                ctx.FillRoundedRectangle(&lit, &brush(if dark { 0.06 } else { 0.04 })?);
+                                let mid = (row.top + row.h * 0.5) * s;
+                                let bar = D2D_RECT_F { left: INSET * s, top: mid - 9.5 * s, right: (INSET + 3.0) * s, bottom: mid + 9.5 * s };
+                                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: bar, radiusX: 1.5 * s, radiusY: 1.5 * s }, &tinted(accent, 1.0)?);
+                            }
+                            let at = |l: f32, t: f32, h: f32| D2D_RECT_F { left: l * s, top: (row.top + t) * s, right: (w - INSET - 8.0) * s, bottom: (row.top + t + h) * s };
+                            let one = detail.is_empty();
+                            let top = if one { 18.0 } else { 9.0 };
+                            if let Lead::Code(letters) = lead {
+                                // (A letter on its own is bigger there, and sits a little lower.)
+                                let (size, y) = if letters.chars().count() == 1 { (16.0, top + 3.0) } else { (12.0, top) };
+                                text(letters, D2D_RECT_F { right: (SOURCE_X - 4.0) * s, ..at(12.0, y - 4.0, 28.0) }, size, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.95)?.cast()?, ui)?;
+                            }
+                            text(title, at(SOURCE_X, top, 20.0), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.95)?.cast()?, ui)?;
+                            if !one {
+                                text(detail, at(SOURCE_X, 30.0, 16.0), 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.77)?.cast()?, ui)?;
+                            }
+                        }
+                        Entry::Footer { text: t, .. } => {
+                            // Links here answer the pointer in their letters only, as Windows' do.
+                            let r = D2D_RECT_F { bottom: (row.top + row.h + PAD) * s, ..rect(11.0, w - INSET - 8.0) };
+                            text(t, r, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.77 + 0.23 * lit)?.cast()?, ui)?;
                         }
                         Entry::Rich { pic, badge, title, detail, frac, .. } => {
                             // The picture, a logo on its corner over a soft shadow, then the
@@ -1808,7 +1894,7 @@ impl Menu {
             }
             Entry::Item { id, enabled: true, mark, .. } => Some((*id, *mark != Mark::None)),
             Entry::Button { id, enabled: true, .. } => Some((*id, true)),
-            Entry::Rich { id, .. } | Entry::Tile { id, .. } => Some((*id, false)),
+            Entry::Rich { id, .. } | Entry::Tile { id, .. } | Entry::Source { id, .. } | Entry::Footer { id, .. } => Some((*id, false)),
             Entry::Card { id, .. } => id.map(|id| (id, false)),
             Entry::Group { .. } => {
                 // Each carries on from where it is, if clicked again while still moving.

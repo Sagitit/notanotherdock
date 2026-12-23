@@ -62,6 +62,8 @@ enum Part {
     Tray(usize),
     /// The arrow for the other tray icons.
     Hidden,
+    /// The keyboard language, once there are two or more.
+    Language,
     Network,
     Search,
     Controls,
@@ -72,7 +74,7 @@ enum Part {
 
 impl Part {
     /// The ones with a menu: with one open, pointing at another opens that instead.
-    const MENUS: [Part; 4] = [Part::Dock, Part::App, Part::Windows, Part::Network];
+    const MENUS: [Part; 5] = [Part::Dock, Part::App, Part::Windows, Part::Network, Part::Language];
 
     fn has_menu(self) -> bool {
         Self::MENUS.contains(&self) || matches!(self, Part::Widget(_))
@@ -102,6 +104,8 @@ struct Words {
     tray: Vec<TrayIcon>,
     /// Some tray icons are behind the arrow.
     hidden: bool,
+    /// The letters on its badge, and its name if that shows too.
+    language: Option<(String, String)>,
     network: Option<Symbol>,
     battery: Option<(u8, bool)>,
     /// How many notifications there are.
@@ -217,6 +221,8 @@ enum Mark {
     /// Side of the picture and how round its corners are.
     Picture(std::sync::Arc<(Vec<u8>, u32, u32)>, f32, f32, f32),
     Ring(f32, f32, f32),
+    /// Letters cut out of a small plate, which fade over like words.
+    Badge(String, f32, f32),
     /// The dock's own mark, and Quick Settings' two switches.
     Dock,
     Switches,
@@ -811,6 +817,7 @@ impl Bar {
                 crate::status::Net::Wired => Symbol::Wired,
                 crate::status::Net::Offline => Symbol::WifiOff,
             }),
+            language: now.keyboards.filter(|_| look.language).map(|k| (k.now().badge.clone(), if look.language_name { k.now().name.clone() } else { String::new() })),
             battery: now.battery,
             clock: if look.date { format!("{}   {}", short_date(), now.time) } else { now.time },
             look,
@@ -1103,6 +1110,14 @@ impl Bar {
         if let Some(net) = self.shown.network && let Some(r) = from_right(Part::Network, mark_w) {
             items.push(item("network", r, vec![Mark::Symbol(net, pad, mark_w, MARK)]));
         }
+        if let Some((letters, name)) = &self.shown.language {
+            let side = (crate::language::BADGE.0 * s).round();
+            let (text, width) = line(name, DWRITE_FONT_WEIGHT_MEDIUM, WIDGET_MOST)?;
+            let gap = if name.is_empty() { 0.0 } else { (6.0 * s).round() };
+            if let Some(r) = from_right(Part::Language, side + gap + width) {
+                items.push(Item { says: format!("{letters} {name}"), ..item("language", r, vec![Mark::Badge(letters.clone(), pad, side), Mark::Line(text, pad + side + gap)]) });
+            }
+        }
         if self.shown.hidden && let Some(r) = from_right(Part::Hidden, (12.0 * s).round()) {
             items.push(item("hidden", r, vec![Mark::Symbol(Symbol::Down, 0.0, middle(&r) * 2.0, 13.0)]));
         }
@@ -1230,10 +1245,12 @@ impl Bar {
                     let to = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: off.x as f32 + left + width * 0.5 * (1.0 - k), M32: off.y as f32 + mid * (1.0 - k) };
                     ctx.SetTransform(&to);
                     for mark in &m.item.marks {
-                        if m.only_words && !matches!(mark, Mark::Line(..)) {
+                        let word = matches!(mark, Mark::Line(..) | Mark::Badge(..));
+                        if m.only_words && !word {
                             continue;
                         }
-                        brush.SetOpacity(whole * if matches!(mark, Mark::Line(..)) { words } else { 1.0 });
+                        let there = whole * if word { words } else { 1.0 };
+                        brush.SetOpacity(there);
                         let spot = |x: f32, w: f32| D2D_RECT_F { left: x, right: x + w, ..m.item.rect };
                         match mark {
                             Mark::Line(layout, x) => ctx.DrawTextLayout(D2D_POINT_2F { x: *x, y: 0.0 }, layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP),
@@ -1244,6 +1261,7 @@ impl Bar {
                                 crate::gfx::faded(&ctx, whole, draw)?;
                             }
                             Mark::Ring(full, x, w) => ring(&ctx, *full, &spot(*x, *w), s, &any)?,
+                            Mark::Badge(letters, x, w) => crate::language::draw_badge(&ctx, &dwrite, letters, spot(*x, *w), s, D2D1_COLOR_F { a: ink.a * there, ..ink })?,
                             Mark::Dock => {
                                 // A dock with three icons, the middle one grown.
                                 let k = 17.0 * s / 24.0;
@@ -1435,6 +1453,10 @@ const ZOOM: usize = 12;
 const WIFI: usize = 13;
 const WIFI_PICK: usize = 14;
 const NETWORK_SETTINGS: usize = 15;
+const EMOJI: usize = 16;
+const SCREEN_KEYBOARD: usize = 17;
+const LANGUAGE_NAME: usize = 18;
+const KEYBOARD_SETTINGS: usize = 19;
 const POWER: usize = 100;
 const WINDOW: usize = 1000;
 const WIDGET_SETTINGS: usize = usize::MAX - 1;
@@ -1554,6 +1576,24 @@ fn network_menu(traffic: &mut Traffic) -> Vec<Entry> {
     e
 }
 
+/// The keyboard languages, and what else there is to type with.
+fn language_menu(keyboards: &crate::language::Keyboards) -> Vec<Entry> {
+    use crate::menu::Lead;
+    let named = BAR_CFG.with(|c| c.borrow().language_name);
+    let mut e: Vec<Entry> = keyboards.all.iter().enumerate().map(|(i, k)| Entry::Source { id: WINDOW + i, lead: Lead::Badge(k.badge.clone()), title: k.name.clone(), detail: String::new(), on: i == keyboards.at }).collect();
+    let extra = |id, symbol, title: &str| Entry::Source { id, lead: Lead::Symbol(symbol), title: title.into(), detail: String::new(), on: false };
+    e.extend([
+        Entry::Separator,
+        extra(EMOJI, Symbol::Smiley, "Show Emoji & Symbols"),
+        extra(SCREEN_KEYBOARD, Symbol::Keyboard, "Show On-Screen Keyboard"),
+        Entry::Separator,
+        Entry::item(LANGUAGE_NAME, if named { "Hide language name" } else { "Show language name" }, None),
+        Entry::Separator,
+        Entry::item(KEYBOARD_SETTINGS, "Keyboard settings…", None),
+    ]);
+    e
+}
+
 fn dock_menu() -> Vec<Entry> {
     let mut e = vec![
         Entry::item(ABOUT, "About Not Another Dock", None),
@@ -1657,11 +1697,13 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
     };
     let front = FRONT.with(|f| f.get());
     let mut traffic = Traffic::default();
+    let keyboards = if part == Part::Language { crate::language::read() } else { None };
     let (entries, list) = match part {
         Part::Network => {
             crate::quick::read_network_for(hwnd, TIMER_TICK);
             (network_menu(&mut traffic), vec![])
         }
+        Part::Language => (keyboards.as_ref().map(language_menu).unwrap_or_default(), vec![]),
         Part::Dock => (dock_menu(), vec![]),
         Part::App => (app_menu(front), vec![]),
         Part::Widget(id) if second => (size_menu(id), vec![]),
@@ -1671,6 +1713,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
     // A widget's panel hangs centred under it, a menu from its title's left edge.
     let place = match part {
         Part::Widget(_) | Part::Network => Place::Below { centre_x: (anchor.left + anchor.right) / 2, top: anchor.bottom + (anchor.bottom - anchor.top) / 3 },
+        Part::Language => Place::Dropdown { anchor, min_w: 180.0 },
         _ => Place::Dropdown { anchor, min_w: 210.0 },
     };
     let mut resized = None;
@@ -1750,6 +1793,25 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         }
         return;
     }
+    if let Some(keyboards) = keyboards {
+        match picked {
+            Some(EMOJI) => crate::language::emoji(),
+            Some(SCREEN_KEYBOARD) => crate::language::on_screen_keyboard(),
+            Some(LANGUAGE_NAME) => {
+                let named = BAR_CFG.with(|c| {
+                    let mut c = c.borrow_mut();
+                    c.language_name = !c.language_name;
+                    c.language_name
+                });
+                each(Bar::refresh);
+                crate::edit_config(|c| c.top_bar.language_name = named);
+            }
+            Some(KEYBOARD_SETTINGS) => crate::language::open_settings(),
+            Some(k) => crate::language::switch(&keyboards.all, k - WINDOW),
+            None => {}
+        }
+        return;
+    }
     match picked {
         Some(ABOUT) => crate::settings::open_on(&engine, crate::settings::ABOUT_PAGE, None),
         Some(SETTINGS) => crate::settings::open(&engine),
@@ -1794,7 +1856,7 @@ fn press(hwnd: HWND, part: Part) {
     match part {
         // Not set up yet (no city chosen): straight to where that's done.
         Part::Widget(id) if BRIEFS.with(|b| b.borrow().iter().any(|(w, b)| *w == id && b.setup)) => crate::settings::open_widget(&engine, id),
-        Part::Dock | Part::App | Part::Windows | Part::Network | Part::Widget(_) => {
+        Part::Dock | Part::App | Part::Windows | Part::Network | Part::Language | Part::Widget(_) => {
             let same = with(hwnd, |b| b.open == Some(part)).unwrap_or(false);
             if same && crate::menu::is_open() {
                 crate::menu::dismiss();

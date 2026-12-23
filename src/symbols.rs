@@ -60,6 +60,7 @@ pub enum Symbol {
     Right,
     Bell,
     Keyboard,
+    Smiley,
     Mouse,
     Controller,
     Memory,
@@ -226,7 +227,7 @@ fn steps(path: &str) -> Vec<Step> {
 
 impl Symbol {
     #[cfg(test)]
-    const ALL: &'static [Symbol] = &[Symbol::Wifi, Symbol::WifiOff, Symbol::Wired, Symbol::Bluetooth, Symbol::Search, Symbol::Down, Symbol::Power, Symbol::Processor, Symbol::Plus, Symbol::Minus, Symbol::Stocks, Symbol::Muted, Symbol::Quiet, Symbol::Loud, Symbol::Contrast, Symbol::Night, Symbol::Moon, Symbol::Snip, Symbol::Bolt, Symbol::Sun, Symbol::Mic, Symbol::MicOff, Symbol::Headphones, Symbol::Camera, Symbol::Gear, Symbol::Back, Symbol::Forward, Symbol::Play, Symbol::Pause, Symbol::Display, Symbol::Cast, Symbol::Person, Symbol::Captions, Symbol::Download, Symbol::Battery, Symbol::Charging, Symbol::Cloud, Symbol::CloudSun, Symbol::Rain, Symbol::Snow, Symbol::Fog, Symbol::Storm, Symbol::Music, Symbol::Leaf, Symbol::Gauge, Symbol::Close, Symbol::Left, Symbol::Right, Symbol::Bell, Symbol::Keyboard, Symbol::Mouse, Symbol::Controller, Symbol::Memory, Symbol::Graphics];
+    const ALL: &'static [Symbol] = &[Symbol::Wifi, Symbol::WifiOff, Symbol::Wired, Symbol::Bluetooth, Symbol::Search, Symbol::Down, Symbol::Power, Symbol::Processor, Symbol::Plus, Symbol::Minus, Symbol::Stocks, Symbol::Muted, Symbol::Quiet, Symbol::Loud, Symbol::Contrast, Symbol::Night, Symbol::Moon, Symbol::Snip, Symbol::Bolt, Symbol::Sun, Symbol::Mic, Symbol::MicOff, Symbol::Headphones, Symbol::Camera, Symbol::Gear, Symbol::Back, Symbol::Forward, Symbol::Play, Symbol::Pause, Symbol::Display, Symbol::Cast, Symbol::Person, Symbol::Captions, Symbol::Download, Symbol::Battery, Symbol::Charging, Symbol::Cloud, Symbol::CloudSun, Symbol::Rain, Symbol::Snow, Symbol::Fog, Symbol::Storm, Symbol::Music, Symbol::Leaf, Symbol::Gauge, Symbol::Close, Symbol::Left, Symbol::Right, Symbol::Bell, Symbol::Keyboard, Symbol::Smiley, Symbol::Mouse, Symbol::Controller, Symbol::Memory, Symbol::Graphics];
 
     fn path(self) -> &'static str {
         match self {
@@ -278,6 +279,7 @@ impl Symbol {
             Symbol::Close => "M208.49,191.51a12,12,0,0,1-17,17L128,145,64.49,208.49a12,12,0,0,1-17-17L111,128,47.51,64.49a12,12,0,0,1,17-17L128,111l63.51-63.52a12,12,0,0,1,17,17L145,128Z",
             Symbol::Left => "M168.49,199.51a12,12,0,0,1-17,17l-80-80a12,12,0,0,1,0-17l80-80a12,12,0,0,1,17,17L97,128Z",
             Symbol::Right => "M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z",
+            Symbol::Smiley => "M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24ZM92,96a12,12,0,1,1-12,12A12,12,0,0,1,92,96Zm82.92,60c-10.29,17.79-27.39,28-46.92,28s-36.63-10.2-46.92-28a8,8,0,1,1,13.84-8c7.47,12.91,19.21,20,33.08,20s25.61-7.1,33.08-20a8,8,0,1,1,13.84,8ZM164,120a12,12,0,1,1,12-12A12,12,0,0,1,164,120Z",
             Symbol::Keyboard => "M224,48H32A16,16,0,0,0,16,64V192a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V64A16,16,0,0,0,224,48ZM64,168H48a8,8,0,0,1,0-16H64a8,8,0,0,1,0,16Zm96,0H96a8,8,0,0,1,0-16h64a8,8,0,0,1,0,16Zm48,0H192a8,8,0,0,1,0-16h16a8,8,0,0,1,0,16Zm0-32H48a8,8,0,0,1,0-16H208a8,8,0,0,1,0,16Zm0-32H48a8,8,0,0,1,0-16H208a8,8,0,0,1,0,16Z",
             Symbol::Mouse => "M144,16H112A64.07,64.07,0,0,0,48,80v96a64.07,64.07,0,0,0,64,64h32a64.07,64.07,0,0,0,64-64V80A64.07,64.07,0,0,0,144,16Zm48,64v24H136V32h8A48.05,48.05,0,0,1,192,80ZM112,32h8v72H64V80A48.05,48.05,0,0,1,112,32Z",
             Symbol::Controller => "M247.44,173.75a.68.68,0,0,0,0-.14L231.05,89.44c0-.06,0-.12,0-.18A60.08,60.08,0,0,0,172,40H83.89a59.88,59.88,0,0,0-59,49.52L8.58,173.61a.68.68,0,0,0,0,.14,36,36,0,0,0,60.9,31.71l.35-.37L109.52,160h37l39.71,45.09c.11.13.23.25.35.37A36.08,36.08,0,0,0,212,216a36,36,0,0,0,35.43-42.25ZM104,112H96v8a8,8,0,0,1-16,0v-8H72a8,8,0,0,1,0-16h8V88a8,8,0,0,1,16,0v8h8a8,8,0,0,1,0,16Zm40-8a8,8,0,0,1,8-8h24a8,8,0,0,1,0,16H152A8,8,0,0,1,144,104Zm84.37,87.47a19.84,19.84,0,0,1-12.9,8.23A20.09,20.09,0,0,1,198,194.31L167.8,160H172a60,60,0,0,0,51-28.38l8.74,45A19.82,19.82,0,0,1,228.37,191.47Z",
