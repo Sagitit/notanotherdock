@@ -113,6 +113,31 @@ mod tests {
         assert!(!q.contains("a'b") && q.contains("مرحبا") && !q.contains("Search.Contents"));
         assert!(!sql("test", false, true, 40).unwrap().contains("CONTAINS(System.FileName"));
     }
+
+    #[test]
+    fn rows_keep_their_places_between_letters() {
+        let names = |rows: &[Item]| rows.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
+        let items: Vec<_> = ["Stream", "Sound", "Storage", "Start", "Startup", "Stream Support"].iter().map(|n| Item::new(n, n, "App", "")).collect();
+        let shown = names(&rank(&items, "s", 5));
+        assert_eq!(shown, ["Stream", "Sound", "Storage", "Start", "Startup"]);
+        // "Sound" goes. The new row takes its place and nothing else moves.
+        let mut next = rank(&items, "st", 5);
+        keep_places(&mut next, &shown);
+        assert_eq!(names(&next), ["Stream", "Stream Support", "Storage", "Start", "Startup"]);
+        // The best match comes first even if it was further away.
+        let mut next = rank(&items, "sta", 5);
+        keep_places(&mut next, &shown);
+        assert_eq!(names(&next), ["Start", "Startup"]);
+        // A better fit stays above a worse one, wherever they were.
+        let mixed = [Item::new("Paint", "Paint", "App", ""), Item::new("Paper", "Paper", "App", ""), Item::new("My Pages", "My Pages", "App", "")];
+        let mut next = rank(&mixed, "pa", 5);
+        keep_places(&mut next, &["Paint", "My Pages", "Paper"].map(String::from));
+        assert_eq!(names(&next), ["Paint", "Paper", "My Pages"]);
+        // Late files never move the apps.
+        let mut next = rank(&[file("storm.txt"), items[2].clone(), items[3].clone()], "st", 5);
+        keep_places(&mut next, &["Storage", "storm.txt", "Start"].map(String::from));
+        assert_eq!(names(&next), ["Storage", "Start", "storm.txt"]);
+    }
 }
 
 /// How many typed-query results Search keeps. The result setting only sets how
@@ -148,6 +173,10 @@ impl Tap {
         false
     }
 }
+/// The fit of rows that keep the order they were given in.
+const UNRANKED: (u8, u8) = (u8::MAX, 0);
+/// The fit of rows left over from the last query.
+const LEFT_OVER: (u8, u8) = (u8::MAX - 1, 0);
 #[derive(Clone, PartialEq)]
 struct Item {
     name: String,
@@ -158,6 +187,8 @@ struct Item {
     guess: bool,
     /// Left over from the last query to fill the list until the files for this one arrive.
     held: bool,
+    /// How well it fits. Rows that fit equally well may trade places. See `keep_places`.
+    fit: (u8, u8),
 }
 impl Item {
     fn new(name: &str, target: &str, kind: &'static str, aliases: &str) -> Self {
@@ -168,6 +199,7 @@ impl Item {
             terms: format!("{name} {aliases}").to_lowercase(),
             guess: false,
             held: false,
+            fit: UNRANKED,
         }
     }
 }
@@ -233,8 +265,27 @@ fn ranked<'a>(items: impl IntoIterator<Item = &'a Item>, q: &str, limit: usize, 
     hits.into_iter()
         .filter(|(.., i)| seen.insert(i.target.to_lowercase()))
         .take(limit)
-        .map(|(_, literal, i)| Item { guess: !literal, ..i.clone() })
+        .map(|((group, level, ..), literal, i)| Item { guess: !literal, fit: (group, level), ..i.clone() })
         .collect()
+}
+/// Lets rows that were already on screen stay where they were, so the list doesn't shuffle
+/// with every letter. Only rows that fit equally well trade places, and the best match
+/// always comes first.
+fn keep_places(rows: &mut [Item], shown: &[String]) {
+    let end = rows.len().min(shown.len());
+    let mut start = 1;
+    while start < end {
+        let fit = rows[start].fit;
+        let stop = (start..end).find(|i| rows[*i].fit != fit).unwrap_or(end);
+        if fit != UNRANKED {
+            for place in start..stop {
+                if let Some(from) = (start..stop).find(|i| rows[*i].target == shown[place]) {
+                    rows.swap(from, place);
+                }
+            }
+        }
+        start = stop;
+    }
 }
 #[derive(Clone, Default)]
 struct Exclusions(Vec<std::path::PathBuf>);
