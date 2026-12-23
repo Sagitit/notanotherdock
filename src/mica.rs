@@ -178,7 +178,7 @@ fn decode(bytes: &[u8], tw: u32, th: u32, position: DESKTOP_WALLPAPER_POSITION) 
 }
 
 /// A soft blur: `passes` box blurs of radius `r` across and down (edges repeat).
-fn blur(px: &mut [u8], w: usize, h: usize, r: usize, passes: usize) {
+pub(crate) fn blur(px: &mut [u8], w: usize, h: usize, r: usize, passes: usize) {
     let mut tmp = px.to_vec();
     for _ in 0..passes {
         for (len, count, step, stride) in [(w, h, 4, w * 4), (h, w, w * 4, 4)] {
