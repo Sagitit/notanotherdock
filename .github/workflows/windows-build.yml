@@ -7,7 +7,7 @@ jobs:
   glass:
     runs-on: windows-2025
     timeout-minutes: 50
-    strategy: { fail-fast: false, matrix: { what: [before, after, test] } }
+    strategy: { fail-fast: false, matrix: { what: [after, test] } }
     env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
