@@ -12,6 +12,8 @@ pub const TOGGLE: u32 = WM_APP + 116;
 thread_local! {
     static ACTIVE:RefCell<(String,u32)>=RefCell::new(("off".into(),0));
     static TAP:RefCell<super::Tap>=RefCell::default();
+    /// The shortcut the user was last told is taken.
+    static TOLD:RefCell<Option<String>>=const { RefCell::new(None) };
 }
 
 fn change(active: &mut String, key: &str, mut bind: impl FnMut(&str) -> bool) -> bool {
@@ -92,16 +94,19 @@ pub fn configure(hwnd: HWND, key: &str) {
             RegisterHotKey(hwnd, ID, mods | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok()
         })
     });
-    if failed {
+    if !failed {
+        TOLD.set(None);
+    } else if TOLD.replace(Some(key.into())).as_deref() != Some(key) {
         crate::diagnostics::fault(crate::diagnostics::Fault::SettingsApply);
-        unsafe {
+        // Said once, and on a thread of its own: the dock carries on meanwhile.
+        std::thread::spawn(|| unsafe {
             MessageBoxW(
-                hwnd,
+                HWND::default(),
                 w!("This shortcut is unavailable. Choose another in Settings > Search."),
                 w!("Dock search"),
-                MB_OK | MB_ICONWARNING,
+                MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
             );
-        }
+        });
     }
 }
 
@@ -117,7 +122,9 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     && [VK_CONTROL, VK_MENU, VK_SHIFT]
                         .iter()
                         .any(|v| GetAsyncKeyState(v.0 as i32) < 0);
-                if TAP.with_borrow_mut(|tap| tap.event(event.vkCode, down, modified)) {
+                // Not down until now: a new press, not the key repeating.
+                let fresh = win && down && GetAsyncKeyState(event.vkCode as i32) >= 0;
+                if TAP.with_borrow_mut(|tap| tap.event(event.vkCode, down, modified, fresh)) {
                     // The original Win down goes through so every chord is native. For a
                     // tap, precede its release with an unassigned virtual key to mask Start.
                     let key = |vk, flags| INPUT {
