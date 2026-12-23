@@ -326,7 +326,7 @@ impl Quick {
             pen.fill(dot, h, hex(0xFFFFFF, if on { 1.0 } else { 0.2 }))?;
             sign(dot, 21.0, if on { hex(hue, 1.0) } else { pen.ink(dim) })?;
             let (x, cy) = (r.left + 57.0 * s, (r.top + r.bottom) / 2.0);
-            let right = r.right - 12.0 * s;
+            let right = r.right - 5.0 * s;
             // (What only opens something has no state to tell.)
             if detail.is_empty() {
                 return pen.text(&name, D2D_RECT_F { left: x, top: r.top, right, bottom: r.bottom }, NAME, pen.ink(0.95));

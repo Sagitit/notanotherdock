@@ -73,6 +73,11 @@ enum Part {
 }
 
 impl Part {
+    /// What the items of a widget are known by all begin with this.
+    fn name(self) -> String {
+        if let Part::Widget(id) = self { format!("{} ", id.key()) } else { String::new() }
+    }
+
     /// The ones with a menu: with one open, pointing at another opens that instead.
     const MENUS: [Part; 5] = [Part::Dock, Part::App, Part::Windows, Part::Network, Part::Language];
 
@@ -957,8 +962,12 @@ impl Bar {
         // (By the right edge it only glides: everything in the bar is laid out from the right.)
         let stretch = self.held.as_ref().filter(|h| h.moving).and_then(|h| h.stretch.as_ref()).filter(|s| s.left);
         if let (Some(r), Some(stretch)) = (&mut at, stretch) {
-            // (Never narrower than what's still there: that changes at the next size.)
-            r.left = (r.right - stretch.shown()).min(r.left + (4.0 * self.s).round());
+            // (Never narrower than what's still there: that changes at the next size, and glides.)
+            let (t, name) = (self.along(), lit.map_or(String::new(), Part::name));
+            let first = self.items.iter().filter(|m| m.item.name.starts_with(&name)).map(|m| m.at(t)).filter(|m| m.1 > 0.0).map(|m| m.0).fold(f32::MAX, f32::min);
+            // (Wider it only leans over: its neighbours make room at the next size too.)
+            let hold = first - (9.0 * self.s).round();
+            r.left = (r.right - stretch.shown()).clamp(hold - (6.0 * self.s).round(), hold);
         }
         let was = self.pill.Opacity().unwrap_or(0.0) > 0.0;
         let _ = self.pill_brush.SetColor(color(if self.shown.ink && self.backed() { (0, 0, 0, 255) } else { (255, 255, 255, 255) }));
@@ -1158,14 +1167,14 @@ impl Bar {
                     _ => {}
                 }
                 marks.push(Mark::Line(text, icon + between));
-                // (A song's name fades over to the next; numbers that count just change.)
-                let says = if *id == WidgetId::Music && k == 0 { bit.text } else { String::new() };
+                // (A song's name fades over to the next; numbers fade in, and just change from then on.)
+                let says = if *id == WidgetId::Music || bit.text.is_empty() { bit.text } else { "a number".into() };
                 items.push(Item { says, ..item(&format!("{} {k}", id.key()), D2D_RECT_F { left, right: left + wide, ..r }, marks) });
             }
         }
 
         let held_name = held.as_ref().map(|h| match h.part {
-            Part::Widget(id) => format!("{} ", id.key()),
+            Part::Widget(_) => h.part.name(),
             _ => format!("tray {}", h.key),
         });
         let now = self.standing();
@@ -1217,6 +1226,9 @@ impl Bar {
             self.frames.stop();
         }
         let _ = self.paint();
+        if self.held.as_ref().is_some_and(|h| h.moving && h.stretch.is_some()) {
+            self.light();
+        }
     }
 
     fn paint(&mut self) -> Result<()> {
