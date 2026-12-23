@@ -958,7 +958,9 @@ impl Bar {
             // (Never narrower than what's still there: that changes at the next size, and glides.)
             let (t, name) = (self.along(), lit.map_or(String::new(), Part::name));
             let first = self.items.iter().filter(|m| m.item.name.starts_with(&name)).map(|m| m.at(t)).filter(|m| m.1 > 0.0).map(|m| m.0).fold(f32::MAX, f32::min);
-            r.left = (r.right - stretch.shown()).min(first - (9.0 * self.s).round());
+            // (Wider it only leans over: its neighbours make room at the next size too.)
+            let hold = first - (9.0 * self.s).round();
+            r.left = (r.right - stretch.shown()).clamp(hold - (6.0 * self.s).round(), hold);
         }
         let was = self.pill.Opacity().unwrap_or(0.0) > 0.0;
         let _ = self.pill_brush.SetColor(color(if self.shown.ink && self.backed() { (0, 0, 0, 255) } else { (255, 255, 255, 255) }));
@@ -1150,8 +1152,8 @@ impl Bar {
                     _ => {}
                 }
                 marks.push(Mark::Line(text, icon + between));
-                // (A song's name fades over to the next; numbers that count just change.)
-                let says = if *id == WidgetId::Music && k == 0 { bit.text } else { String::new() };
+                // (A song's name fades over to the next; numbers fade in, and just change from then on.)
+                let says = if *id == WidgetId::Music || bit.text.is_empty() { bit.text } else { "a number".into() };
                 items.push(Item { says, ..item(&format!("{} {k}", id.key()), D2D_RECT_F { left, right: left + wide, ..r }, marks) });
             }
         }
