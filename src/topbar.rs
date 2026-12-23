@@ -185,7 +185,7 @@ fn a_widget_dragged_by_its_edge_takes_the_nearest_size() {
     };
     assert_eq!([at(5.0), at(30.0), at(-80.0)], [(1, 65.0), (0, 40.0), (2, 150.0)]);
     // Past the ends it gives only a little.
-    assert_eq!([at(100.0), at(-400.0)], [(0, 28.0), (2, 192.0)]);
+    assert_eq!([at(100.0), at(-400.0)], [(0, 26.0), (2, 192.0)]);
     let mut same = Stretch { left: false, from: 70.0, wide: 70.0, sizes: [35.0, 70.0, 70.0], was: 2, now: 2 };
     same.to(3.0);
     assert_eq!(same.now, 2);

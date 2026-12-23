@@ -969,7 +969,7 @@ impl Menu {
         if fade(&self.last.content, 0.0, 0, 90).is_err() {
             let _ = self.last.content.SetOpacity(0.0);
         }
-        if fade(&self.content, 1.0, 40, 130).is_err() {
+        if fade(&self.content, 1.0, 0, 110).is_err() {
             let _ = self.content.SetOpacity(1.0);
         }
     }
@@ -1153,7 +1153,7 @@ impl Menu {
             } else {
                 room
             };
-            let moved = self.stage.place(self.hwnd, if self.stage.hangs() { room } else { self.from }, 0.0, room, reach, s);
+            let moved = self.stage.place(self.hwnd, self.from, 0.0, room, reach, s);
             if self.sized != (pw, ph) {
                 self.sized = (pw, ph);
                 let _ = self.surface.Resize(SizeInt32 { Width: pw, Height: ph });

@@ -282,7 +282,8 @@ impl Stage {
         let big = (room.right - room.left).max(room.bottom - room.top) as f32;
         self.aim(from);
         let pad = (24.0 * s).max(if self.hang { 0.0 } else { big * 0.06 }).round() as i32;
-        let frame = on_screen(frame_for(from, room, pad));
+        // (Hanging, it doesn't grow out of the shape: the window needn't hold it.)
+        let frame = on_screen(frame_for(if self.hang { room } else { from }, room, pad));
         // (Hanging, a window that only got taller has nothing in it out of place.)
         let moved = if self.hang { (frame.left, frame.top) != (self.frame.left, self.frame.top) } else { frame != self.frame };
         if frame != self.frame {

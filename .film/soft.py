@@ -53,5 +53,5 @@ x, y = mid("Clock"); at(x, y); down(); time.sleep(1); u.SetCursorPos(1300, 700);
 # The light on the dock's edge: with and without it following.
 D = (460, 960, 1460, 1080)
 for f in (True, False):
-    conf(**look("dark", liquid_follow=f, liquid_rim=90.0)); u.SetCursorPos(960, 700); time.sleep(1); g = ImageGrab.grab(D); u.SetCursorPos(700, 955); time.sleep(.8); h = ImageGrab.grab(D); send(f"follow-{f}", h); print("Z STAT follow", f, sum(ImageChops.difference(g, h).convert("L").histogram()[12:]))
+    conf(**look("dark", liquid_follow=f, liquid_rim=90.0)); u.SetCursorPos(960, 700); time.sleep(1); g = ImageGrab.grab(D); u.SetCursorPos(860, 1030); time.sleep(.8); h = ImageGrab.grab(D); send(f"follow-{f}", h); print("Z STAT follow", f, sum(ImageChops.difference(g, h).convert("L").histogram()[12:]))
 stop(p); logs(out)

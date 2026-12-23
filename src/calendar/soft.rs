@@ -319,7 +319,8 @@ impl Calendar {
         pen.button(r, hovered(Hit::Widgets))?;
         text("Edit Widgets", r, 13.0, normal, centre, pen.ink(0.75))?;
         round_button(Hit::Close, Symbol::Close, 11.0)?;
-        self.shards.borrow_mut().show(&self.gfx, &self.panel, &pen.pieces.into_inner());
+        // (Laid down once this drawing is done: glass is drawn as well, and only one goes on at a time.)
+        *self.pieces.borrow_mut() = pen.pieces.into_inner();
         Ok(())
     }
 }

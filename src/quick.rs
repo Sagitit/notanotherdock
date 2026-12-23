@@ -577,6 +577,8 @@ struct Quick {
     now: Option<crate::media::Now>,
     /// The soft look's glass: a piece for every button and card.
     shards: RefCell<crate::gfx::Shards>,
+    /// Those the last drawing asked for.
+    pieces: RefCell<Vec<crate::gfx::Shard>>,
     /// It names the app that used the camera or the microphone just now.
     recent: Option<crate::recent::Used>,
     /// While its buttons are chosen or moved: how tall it's kept (0: as tall as it is), and how
@@ -912,6 +914,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             hdr: None,
             now: None,
             shards,
+            pieces: RefCell::default(),
             recent: None,
             hold: 0.0,
             low_from: 0.0,
@@ -1501,6 +1504,9 @@ impl Quick {
 
     fn draw(&self) {
         let _ = self.paint();
+        if self.soft {
+            self.shards.borrow_mut().show(&self.gfx, &self.panel, &self.pieces.borrow());
+        }
     }
 
     fn paint(&self) -> Result<()> {

@@ -240,6 +240,8 @@ struct Calendar {
     soft: bool,
     /// Its glass: a piece for every card and button.
     shards: RefCell<crate::gfx::Shards>,
+    /// Those the last drawing asked for.
+    pieces: RefCell<Vec<crate::gfx::Shard>>,
     /// How many lines of text each notification takes there (by its id and words).
     lines: RefCell<std::collections::HashMap<(u32, String), usize>>,
     tracking: bool,
@@ -513,6 +515,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
             hover: None,
             soft: false,
             shards,
+            pieces: RefCell::default(),
             lines: RefCell::default(),
             tracking: false,
             zone: RECT::default(),
@@ -991,6 +994,9 @@ impl Calendar {
 
     fn draw(&self) {
         let _ = self.paint();
+        if self.soft {
+            self.shards.borrow_mut().show(&self.gfx, &self.panel, &self.pieces.borrow());
+        }
     }
 
     /// A text style (made once, then kept): one line, centred up and down; `ellipsis`: cut off
