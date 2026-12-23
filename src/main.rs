@@ -184,6 +184,7 @@ const TIMER_SETTINGS: usize = 47;
 const TIMER_DESKTOP_RELEASED: usize = 48;
 /// Win+D was pressed while windows were still on their way.
 const TIMER_SHOW_DESKTOP: usize = 49;
+const TIMER_WORK_AREA: usize = 50;
 /// Health checks in a row that found a dock hidden by Windows.
 static CLOAKED_CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The dock window seen hidden by Windows on the last health check (0: none).
@@ -585,7 +586,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 let _ = KillTimer(hwnd, id);
             }
             let id = if id == TIMER_SETTINGS { TIMER_CONFIG } else { id };
-            if matches!(id, TIMER_REFRESH | TIMER_CONFIG | TIMER_REBUILD | TIMER_MEDIA | TIMER_WALLPAPER | TIMER_THEME) && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
+            if matches!(id, TIMER_REFRESH | TIMER_CONFIG | TIMER_REBUILD | TIMER_WORK_AREA | TIMER_MEDIA | TIMER_WALLPAPER | TIMER_THEME) && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
                 // The context menu pumps messages while borrowing the docks. Keep this
                 // notification pending until the menu releases them.
                 unsafe { SetTimer(hwnd, id, 150, None) };
@@ -595,7 +596,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // it was when the drag began (which app is at which place).
             // A drag whose button is no longer down is left over (its release went missing): it's
             // called off rather than holding reloads back for good.
-            if matches!(id, TIMER_CONFIG | TIMER_REBUILD) && !main_button_down() {
+            if matches!(id, TIMER_CONFIG | TIMER_REBUILD | TIMER_WORK_AREA) && !main_button_down() {
                 for_each_dock(|d| {
                     if d.dragging() {
                         unsafe {
@@ -605,7 +606,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     }
                 });
             }
-            if matches!(id, TIMER_CONFIG | TIMER_REBUILD | TIMER_THEME) && DOCKS.with(|d| d.try_borrow().is_ok_and(|docks| docks.iter().any(Dock::dragging))) {
+            if matches!(id, TIMER_CONFIG | TIMER_REBUILD | TIMER_WORK_AREA | TIMER_THEME) && DOCKS.with(|d| d.try_borrow().is_ok_and(|docks| docks.iter().any(Dock::dragging))) {
                 unsafe { SetTimer(hwnd, id, 150, None) };
                 return LRESULT(0);
             }
@@ -729,6 +730,10 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 TIMER_REBUILD => {
                     sync_docks();
                     for_each_dock(|d| d.rebuild());
+                }
+                TIMER_WORK_AREA => {
+                    sync_docks();
+                    for_each_dock(|d| if !d.fits() { d.rebuild() });
                 }
                 TIMER_WALLPAPER => {
                     for_each_dock(|d| d.wallpaper_changed());
@@ -913,6 +918,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let timer = match setting_change(msg, wp, lp) {
                 SettingChange::Wallpaper => TIMER_WALLPAPER,
                 SettingChange::Colours => TIMER_THEME,
+                SettingChange::WorkArea => TIMER_WORK_AREA,
                 SettingChange::Other => TIMER_REBUILD,
             };
             SetTimer(hwnd, timer, if timer == TIMER_THEME { 45 } else { 400 }, None);
@@ -955,7 +961,10 @@ enum SettingChange {
     Wallpaper,
     /// Light or dark mode, or the accent colour.
     Colours,
-    /// Anything else (displays, scaling, the work area...): the docks are built again.
+    /// The room windows have (also when the dock's own top bar comes or goes): only docks it
+    /// moves are built again.
+    WorkArea,
+    /// Anything else (displays, scaling...): the docks are built again.
     Other,
 }
 
@@ -968,6 +977,9 @@ fn setting_change(msg: u32, wp: WPARAM, lp: LPARAM) -> SettingChange {
     }
     if wp.0 == SPI_SETDESKWALLPAPER.0 as usize {
         return SettingChange::Wallpaper;
+    }
+    if wp.0 == SPI_SETWORKAREA.0 as usize {
+        return SettingChange::WorkArea;
     }
     let topic = if lp.0 == 0 { String::new() } else { unsafe { PCWSTR(lp.0 as *const u16).to_string().unwrap_or_default() } };
     if wp.0 == 0 && topic == "ImmersiveColorSet" { SettingChange::Colours } else { SettingChange::Other }
@@ -1536,7 +1548,7 @@ mod setting_change_tests {
         assert_eq!(setting_change(WM_SETTINGCHANGE, WPARAM(0), LPARAM(colours.as_ptr() as isize)), SettingChange::Colours);
         assert_eq!(setting_change(WM_DWMCOLORIZATIONCOLORCHANGED, WPARAM(0), LPARAM(0)), SettingChange::Colours);
         assert_eq!(setting_change(WM_SETTINGCHANGE, WPARAM(0), LPARAM(other.as_ptr() as isize)), SettingChange::Other);
-        assert_eq!(setting_change(WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0)), SettingChange::Other);
+        assert_eq!(setting_change(WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0)), SettingChange::WorkArea);
         assert_eq!(setting_change(WM_DISPLAYCHANGE, WPARAM(0), LPARAM(0)), SettingChange::Other);
     }
 }

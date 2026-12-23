@@ -508,6 +508,8 @@ pub struct Dock {
     scale: f32,
     win_w: f32,
     rail_scale: f32,
+    /// Where the display and its free room were when the dock was placed (see `room`).
+    placed_in: Option<(RECT, RECT, u32)>,
     desktop_rail: Option<RECT>,
     /// Quick looks left after an icon was dropped on the desktop.
     desktop_soon: std::cell::Cell<u8>,
@@ -608,6 +610,7 @@ impl Dock {
             scale: 1.0,
             win_w: 0.0,
             rail_scale: 1.,
+            placed_in: None,
             desktop_rail: None,
             desktop_soon: std::cell::Cell::new(0),
             monitor: RECT::default(),
@@ -798,6 +801,29 @@ impl Dock {
         }
     }
 
+    /// The display, the part of it free for windows and its scale, as far as they place the dock.
+    fn room(&self) -> Option<(RECT, RECT, u32)> {
+        unsafe {
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(self.hmon, &mut mi).as_bool() {
+                return None;
+            }
+            let (mut dx, mut dy) = (96u32, 96u32);
+            let _ = GetDpiForMonitor(self.hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            let mut work = mi.rcWork;
+            if self.cfg.layout.dock_edge == config::Edge::Bottom {
+                // What's taken at the top doesn't move a dock at the bottom.
+                work.top = mi.rcMonitor.top;
+            }
+            Some((mi.rcMonitor, work, dx))
+        }
+    }
+
+    /// Whether the dock still sits right for the room its display has.
+    pub fn fits(&self) -> bool {
+        self.built && self.placed_in.is_some() && self.placed_in == self.room()
+    }
+
     fn place_window(&mut self) -> bool {
         unsafe {
             let mut mon = self.hmon;
@@ -839,6 +865,7 @@ impl Dock {
             };
             self.rail_scale = 1.;
             self.win_w = if edge.side() {h} else {w} as f32;
+            self.placed_in = self.room();
             w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE).is_ok()
         }
     }
