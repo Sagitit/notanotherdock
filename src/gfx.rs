@@ -701,13 +701,6 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                     readable_tone(pixels, base, tile_dark, strength)
                 };
                 let from_icon = mix(base, theme_tone, strength);
-                let from_icon = match (style, from_icon) {
-                    (IconStyle::Clay | IconStyle::Raised, [r, g, b, a]) => {
-                        let [r, g, b] = clay_tone([r, g, b]);
-                        [r, g, b, a]
-                    }
-                    _ => from_icon,
-                };
                 // Monochrome and Material You: their tile and ink in tones of one colour (the
                 // Windows accent colour, the app's own, or none: see `glyph_palette`).
                 let palette = (matches!(style, IconStyle::Mono | IconStyle::Material) && user.is_none()).then(|| {
@@ -728,17 +721,22 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                 });
                 // A raised tile is solid: its lower edge and shadow lie behind its face.
                 let bg = if style == IconStyle::Raised { [bg[0], bg[1], bg[2], 1.0] } else { bg };
-                let shade = |d: f32| color([bg[0] + d, bg[1] + d, bg[2] + d, bg[3]]);
+                // Clay and raised tiles are lit without greying the app's own colour.
+                let own_tone = matches!(style, IconStyle::Clay | IconStyle::Raised);
+                let toned = |[r, g, b, a]: [f32; 4], d: f32| {
+                    let [r, g, b] = if own_tone { lit_tone([r, g, b], d) } else { [r + d, g + d, b + d] };
+                    color([r, g, b, a])
+                };
+                let shade = |d: f32| toned(bg, d);
                 let own_colours = info.plain_back() && user.is_none() && matches!(style, IconStyle::GlassColor | IconStyle::Clay | IconStyle::Raised);
                 // The icon's own background, continued across the whole tile.
                 let (own, ends) = info.back_gradient();
                 let place = |p: (f32, f32)| (l + ts * p.0, t + ts * p.1);
                 let own_fill = |(first, last): (f32, f32)| {
                     let c = |v: [f32; 3], d: f32| {
-                        // A badge's colour is toned down a little in the shaped styles.
-                        let v = mix(v, theme_tone, if info.badge && style != IconStyle::Flat { 0.22 } else { 0.0 });
-                        let v = if matches!(style, IconStyle::Clay | IconStyle::Raised) { clay_tone([v[0], v[1], v[2]]) } else { [v[0], v[1], v[2]] };
-                        color([v[0] + d, v[1] + d, v[2] + d, 1.0])
+                        // On glass, a badge's colour is toned down a little.
+                        let v = mix(v, theme_tone, if info.badge && style == IconStyle::GlassColor { 0.22 } else { 0.0 });
+                        toned([v[0], v[1], v[2], 1.0], d)
                     };
                     gradient(&[stop(0.0, c(own[0], first)), stop(1.0, c(own[1], last))], place(ends[0]), place(ends[1]))
                 };
@@ -825,7 +823,8 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                     // The tile's shadow on the dock, then its lower edge, in a deeper tone.
                     blurred(&geom, [0.0, 0.0, 0.0, if dark { 0.55 } else { 0.34 }], ts * 0.035, 0.0, ts * 0.045)?;
                     let k = if own_back { 0.62 } else if dark { 0.55 } else { 0.76 };
-                    let deep = |d: f32| color([bg[0] * k * d, bg[1] * k * d, bg[2] * k * d, 1.0]);
+                    let side = side_tone([bg[0], bg[1], bg[2]], k);
+                    let deep = |d: f32| color([side[0] * d, side[1] * d, side[2] * d, 1.0]);
                     let edge = gradient(&[stop(0.0, deep(0.90)), stop(0.5, deep(1.06)), stop(1.0, deep(0.90))], (l, t), (l + ts, t))?;
                     ctx.FillGeometry(&geom, &edge, None::<&ID2D1Brush>);
                 }
@@ -856,7 +855,7 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                         let d = |v: f32| v * 0.42;
                         blurred(&frame, [d(bg[0]), d(bg[1]), d(bg[2]), 0.62], ts * 0.08, -ts * 0.025, -ts * 0.07)?;
                         // Light down from the top edge: soft and wide, matte (no shine).
-                        blurred(&frame, [1.0, 1.0, 1.0, 0.14 + 0.32 * luminance([bg[0], bg[1], bg[2]])], ts * 0.075, ts * 0.025, ts * 0.055)?;
+                        blurred(&frame, [1.0, 1.0, 1.0, 0.10 + 0.28 * luminance([bg[0], bg[1], bg[2]])], ts * 0.075, ts * 0.025, ts * 0.055)?;
                         Ok(())
                     })();
                     ctx.PopLayer();
@@ -1067,8 +1066,15 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                     // Lit from the top left, so the tile seems pressed out of the surface.
                     // A fine lit edge, so the tile reads even where its shadows are faint.
                     IconStyle::Soft => lit_edges(if dark { 0.14 } else { 0.85 }, if dark { 0.30 } else { 0.12 }, line)?,
-                    // The cushion's own shading is its edge.
-                    IconStyle::Clay => {}
+                    // The cushion's own shading is its edge, but a black one needs a faint line to
+                    // stand out from its shadow.
+                    IconStyle::Clay => {
+                        let rim = 0.26 * (1.0 - 8.0 * luminance([bg[0], bg[1], bg[2]])).max(0.0);
+                        if rim > 0.0 && !covers {
+                            let rim = gradient(&[stop(0.0, color([1.0, 1.0, 1.0, rim])), stop(1.0, color([1.0, 1.0, 1.0, rim * 0.45]))], (l, t), (l, t + ts))?;
+                            ctx.DrawGeometry(&geom, &rim, line, None::<&ID2D1StrokeStyle>);
+                        }
+                    }
                     IconStyle::Raised => {
                         // A fine light along the top, and a fainter one where the face turns
                         // into the lower edge.
@@ -3651,11 +3657,21 @@ fn soft_pixels(col: &[[f32; 3]], mask: &[f32], w: usize, h: usize, size: f32, da
     out
 }
 
-/// A colour as clay has it: no pure black or white, which would look like shiny plastic.
-/// Real colours stay as strong as they are.
-fn clay_tone(c: [f32; 3]) -> [f32; 3] {
-    let lift = 0.15 * (1.0 - c[0].max(c[1]).max(c[2]));
-    c.map(|v| (v + lift) * 0.97)
+/// A colour lit (`d` above 0) or shaded (below 0), keeping its hue and strength: adding the same
+/// to every channel would grey it. Black stays nearly black, and white stays white.
+fn lit_tone(c: [f32; 3], d: f32) -> [f32; 3] {
+    // Even pure black takes a trace of light.
+    const TRACE: f32 = 0.02;
+    let most = c[0].max(c[1]).max(c[2]);
+    let to = (most + d * (0.3 + 0.7 * most)).clamp(0.0, 1.0);
+    c.map(|v| ((v + TRACE) * (to + TRACE) / (most + TRACE) - TRACE).clamp(0.0, 1.0))
+}
+
+/// The side of something raised: a deeper tone of its face (`k` of it). Black has no deeper
+/// tone, so its side catches a little light instead and still shows.
+fn side_tone(c: [f32; 3], k: f32) -> [f32; 3] {
+    let dark = 1.0 - c[0].max(c[1]).max(c[2]).clamp(0.0, 1.0);
+    c.map(|v| v * k + 0.17 * dark.powi(3))
 }
 
 /// A shape with its outer corners rounded off. Parts too thin for that stay as they are.
@@ -3744,17 +3760,18 @@ fn clay_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usize
             let (nx, ny, nz) = norm(-gx, -gy, 1.0);
             // How much more (or less) this spot faces the light than a flat one.
             let lit = nx * lx + ny * ly + nz * lz - lz;
-            let mut c = clay_tone(col[i]);
+            let mut c = col[i];
             if lit > 0.0 {
-                let most = 0.14 + 0.30 * luminance(c);
+                let most = 0.12 + 0.30 * luminance(c);
                 c = mix3(c, [1.0; 3], most * (lit * 3.0).min(1.0) * g);
             } else {
-                let deep = mix3(c.map(|v| v * 0.55), back, if cut { 0.25 } else { 0.0 });
-                c = mix3(c, deep, ((-lit) * 1.5).min(0.9) * g);
+                // Light colours need less shade to look round, and turn grey with more.
+                let deep = 0.55 + 0.20 * luminance(c);
+                c = mix3(c, c.map(|v| v * deep), ((-lit) * 1.5).min(0.8) * g);
             }
             // Darker where it curves down onto the tile.
             let edge = (1.0 - near[i] * 1.5).clamp(0.0, 1.0) * g;
-            c = mix3(c, c.map(|v| v * 0.7), edge * 0.35);
+            c = mix3(c, c.map(|v| v * 0.7), edge * 0.25);
             // Glyph over its shadow, which shows only outside it.
             let a = g + sa * (1.0 - g);
             if a <= 0.0 {
@@ -3808,9 +3825,9 @@ fn raised_pixels(col: &[[f32; 3]], shape: &[f32], w: usize, h: usize, size: f32,
             let (a2, a3) = (side * (1.0 - g), s * (1.0 - g) * (1.0 - side));
             let a = g + a2 + a3;
             if a <= 0.0 { continue; }
-            let top = clay_tone(col[i]).map(|c| (c + (1.0 - c) * 0.14 * (1.0 - v)) * (1.0 - 0.10 * v));
+            let top = lit_tone(col[i], 0.05 - 0.10 * v);
             let side_colour = if near[from] > 0.02 { std::array::from_fn(|k| (tint[k][from] / near[from]).min(1.0)) } else { col[from] };
-            let low = clay_tone(side_colour).map(|c| c * 0.55);
+            let low = side_tone(side_colour, 0.55);
             for k in 0..3 {
                 out[i * 4 + 2 - k] = ((top[k] * g + low[k] * a2 + deep[k] * a3).clamp(0.0, 1.0) * 255.0).round() as u8;
             }
@@ -4210,13 +4227,13 @@ mod clay_tests {
 
     #[test]
     fn clay_is_matte_with_round_corners() {
-        // Black clay is charcoal all over: no shine, no holes of pure black.
+        // Black clay stays black, matte: no shine.
         let px = plus([0, 0, 0]);
         let info = analyze(&px, 64, 64).unwrap();
         let out = restyle_pixels(&px, 64, 64, &info, IconStyle::Clay, [0.9; 3], false);
         for (x, y) in [(32, 32), (32, 14), (14, 32), (50, 32), (32, 50)] {
             let (c, a) = at(&out, x, y);
-            assert!(a > 0.9 && (0.05..0.4).contains(&luminance(c)), "{x} {y} {c:?}");
+            assert!(a > 0.9 && luminance(c) < 0.25, "{x} {y} {c:?}");
         }
         // A square loses its corners but not its sides, and a thin line stays whole.
         let on = |x: usize, y: usize| (30..90).contains(&x) && (30..90).contains(&y) || (30..90).contains(&x) && (96..98).contains(&y);
@@ -4224,6 +4241,30 @@ mod clay_tests {
         let out = soften(&mask, 120, 120, 120.0);
         assert!(out[30 * 120 + 30] < 0.1 && out[89 * 120 + 89] < 0.1);
         assert!(out[60 * 120 + 30] > 0.9 && out[96 * 120 + 60] > 0.9 && out[96 * 120 + 31] > 0.9);
+    }
+
+    #[test]
+    fn clay_and_raised_keep_black_white_and_colours() {
+        // Lit or shaded, black stays nearly black, white white, and a colour as strong.
+        for d in [0.07, -0.06] {
+            assert!(luminance(lit_tone([0.0; 3], d)) < 0.03);
+            assert!(lit_tone([1.0; 3], d).iter().all(|&v| v > 0.93));
+            let c = lit_tone([0.35, 0.40, 0.95], d);
+            assert!(c[2] > 2.2 * c[0], "{c:?}");
+        }
+        // A black side still shows next to its black face.
+        assert!(luminance(side_tone([0.0; 3], 0.6)) > 0.1 && side_tone([1.0; 3], 0.6)[0] < 0.65);
+        for (rgb, dark) in [([255, 255, 255], true), ([0, 0, 0], false), ([88, 101, 242], true)] {
+            let px = plus(rgb);
+            let info = analyze(&px, 64, 64).unwrap();
+            for style in [IconStyle::Clay, IconStyle::Raised] {
+                let surface = if dark { [0.02; 3] } else { [0.95; 3] };
+                let (c, _) = at(&restyle_pixels(&px, 64, 64, &info, style, surface, dark), 32, 32);
+                for k in 0..3 {
+                    assert!((c[k] - rgb[k] as f32 / 255.0).abs() < 0.12, "{style:?} {rgb:?} {c:?}");
+                }
+            }
+        }
     }
 
     #[test]
