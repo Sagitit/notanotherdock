@@ -275,11 +275,33 @@ impl Config {
     /// Loads the config, creating a default one (seeded from the taskbar's pins) on first run.
     /// Returns the config and the raw text it was loaded from.
     pub fn load() -> (Config, String) {
-        let path = config_path();
-        match std::fs::read_to_string(&path) {
+        let mut read = std::fs::read_to_string(config_path());
+        if read.as_ref().is_err_and(held_up) {
+            // Another program (a backup, a sync) has the file open: the settings from before stay
+            // until it can be read.
+            if let Some(last) = last_good() {
+                return last;
+            }
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                read = std::fs::read_to_string(config_path());
+                if !read.as_ref().is_err_and(held_up) {
+                    break;
+                }
+            }
+        }
+        Self::loaded(read)
+    }
+
+    fn loaded(read: io::Result<String>) -> (Config, String) {
+        match read {
             // Some editors put an invisible byte-order mark at the start; JSON readers reject it.
             Ok(text) => match serde_json::from_str::<Config>(text.trim_start_matches('\u{feff}')) {
-                Ok(cfg) => (cfg.sanitized(), text),
+                Ok(cfg) => {
+                    let cfg = cfg.sanitized();
+                    keep_good(&cfg, &text);
+                    (cfg, text)
+                }
                 // A typo in the file must not kill the dock: keep defaults but don't overwrite the file.
                 // Damaged (say, by a power cut): the copy from the save before, else defaults.
                 Err(_) => {
@@ -303,6 +325,7 @@ impl Config {
 
     pub fn save_checked(&self, revision: &str, durable: bool, committed: Option<&str>) -> io::Result<String> {
         self.checked_at(&config_path(), revision, durable, committed)
+            .inspect(|text| keep_good(self, text))
             .inspect_err(|_| { crate::diagnostics::fault(crate::diagnostics::Fault::SettingsSave); })
     }
 
@@ -489,6 +512,45 @@ pub fn report_save_error(owner: windows::Win32::Foundation::HWND, error: &io::Er
     unsafe {
         MessageBoxW(owner, &message, w!("Not Another Dock"), MB_ICONERROR);
     }
+}
+
+/// The settings file is there but can't be read just now.
+fn held_up(error: &io::Error) -> bool {
+    !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData)
+}
+
+/// The settings file can't be read just now: whoever follows it should look again shortly.
+pub fn busy() -> bool {
+    std::fs::File::open(config_path()).is_err_and(|e| held_up(&e))
+}
+
+/// The settings last read, and the text they came from.
+static LAST_GOOD: std::sync::Mutex<Option<(Config, String)>> = std::sync::Mutex::new(None);
+
+fn last_good() -> Option<(Config, String)> {
+    LAST_GOOD.lock().ok()?.clone()
+}
+
+fn keep_good(cfg: &Config, text: &str) {
+    if let Ok(mut last) = LAST_GOOD.lock() {
+        if last.as_ref().is_none_or(|l| l.1 != text) {
+            *last = Some((cfg.clone(), text.to_string()));
+        }
+    }
+}
+
+#[test]
+fn a_file_in_use_is_not_a_missing_or_damaged_one() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(format!("hd-config-in-use-{}", std::process::id()));
+    std::fs::write(&path, "{}").unwrap();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    assert!(held_up(&std::fs::read_to_string(&path).unwrap_err()));
+    drop(held);
+    std::fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+    assert!(!held_up(&std::fs::read_to_string(&path).unwrap_err()));
+    std::fs::remove_file(&path).unwrap();
+    assert!(!held_up(&std::fs::read_to_string(&path).unwrap_err()));
 }
 
 fn backup() -> Option<Config> {
