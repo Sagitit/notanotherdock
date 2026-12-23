@@ -94,12 +94,12 @@ fn log_with(line: impl FnOnce() -> String) {
 /// `centre_x`. `owner` is the window it was clicked in (for its DPI).
 pub fn right_click(engine: &Rc<Engine>, owner: HWND, key: &str, at: POINT, centre_x: i32, dock_top: i32) {
     let pid = crate::tray::owner_pid(key);
-    let native = crate::config::Config::load().0.status.native_tray_menus;
     if pid == std::process::id() {
         PENDING.with(|p| p.borrow_mut().take());
         crate::tray::click(key, crate::tray::Click::Right, at);
         return;
     }
+    let native = crate::config::Config::load().0.status.native_tray_menus;
     ensure_hook();
     PENDING.with(|p| {
         *p.borrow_mut() = Some(Pending {
