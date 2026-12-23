@@ -228,7 +228,8 @@ fn clear_of_icons(menu: RECT, centre_x: i32, dock_top: i32, below: bool, screen:
         return menu;
     }
     let left = crate::gfx::fit(centre_x - w / 2, screen.left + gap, screen.right - w - gap);
-    let top = if below { dock_top + gap } else { (dock_top - gap - h).max(screen.top + gap) };
+    // Below the bar it's kept above the bottom of the screen (a long menu then covers the bar).
+    let top = if below { (dock_top + gap).min(screen.bottom - gap - h).max(screen.top + gap) } else { (dock_top - gap - h).max(screen.top + gap) };
     RECT { left, top, right: left + w, bottom: top + h }
 }
 
@@ -914,6 +915,11 @@ fn an_apps_own_menu_opens_clear_of_the_icons() {
     // Kept on the screen at the side, and at the top when it's taller than the room there is.
     assert_eq!(clear_of_icons(menu, 2550, 1200, false, screen, 12).right, 2548);
     assert_eq!(clear_of_icons(menu, 2290, 200, false, screen, 12).top, 12);
+    // Below the bar at the top, and kept above the bottom of the screen when it's long.
+    assert_eq!(clear_of_icons(menu, 2290, 32, true, screen, 12).top, 44);
+    assert_eq!(clear_of_icons(menu, 2290, 1300, true, screen, 12).bottom, 1428);
+    let tall = RECT { bottom: menu.top + 1420, ..menu };
+    assert_eq!(clear_of_icons(tall, 2290, 32, true, screen, 12).top, 12);
     // A window that may not be the menu: only when it's over the icons and fits above them.
     let over = |menu, top| clear_if_over(menu, clear_of_icons(menu, 2290, top, false, screen, 12), top, false);
     assert_eq!(over(menu, 1200), Some(RECT { left: 2190, top: 938, right: 2390, bottom: 1188 }));
