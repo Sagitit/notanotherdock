@@ -101,6 +101,11 @@ pub fn is_open() -> bool {
     WIN.with(|w| w.try_borrow().ok().is_some_and(|w| w.as_ref().is_some_and(|o| o.open)))
 }
 
+/// Where the panel is on screen, while it's open.
+pub fn panel() -> Option<RECT> {
+    with(|o| o.open.then(|| o.stage.panel())).flatten()
+}
+
 /// The "^" button was clicked. The panel grows out of `from`, the button on screen.
 pub fn toggle(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32) {
     if is_open() {
