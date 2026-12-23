@@ -19,7 +19,7 @@ pub mod weather;
 
 use crate::config::{Config, WidgetsConfig};
 use crate::gfx::Gfx;
-use windows::UI::Composition::{CompositionDrawingSurface, Compositor, SpriteVisual};
+use windows::UI::Composition::{CompositionDrawingSurface, CompositionPropertySet, Compositor, SpriteVisual};
 use windows::core::Result;
 
 /// What a widget is drawn with.
@@ -77,6 +77,13 @@ pub trait Widget {
     }
     /// After every update (drawn again or not): keep live parts in step.
     fn sync(&mut self, _ctx: &Ctx) {}
+    /// Parts of its own that have to move with its picture when another item slides in: `ghost`
+    /// shows the picture going, and `fx` says how far along that is (see `dock::bind_takeover`).
+    fn attach_takeover(&mut self, _c: &Compositor, _ghost: &SpriteVisual, _fx: &CompositionPropertySet, _side: bool) -> Result<()> {
+        Ok(())
+    }
+    /// The picture showing now is about to become the ghost.
+    fn leaving(&mut self) {}
     fn accepts_point(&self, _zone: usize, _v: f32, _h: f32, _s: f32) -> bool { true }
     fn click(&mut self, zone: usize);
     /// A list to show instead of the click (several downloads, say): its entries, and what

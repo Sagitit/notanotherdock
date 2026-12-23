@@ -336,6 +336,56 @@ pub fn plays_for(pid: u32, app: &str) -> bool {
             || file_name(&info.exe).eq_ignore_ascii_case(app)))
 }
 
+/// The programs that can be behind a player that gives Windows an ID of its own
+/// ("in.bitchord.desktop") instead of its file name: the one its window belongs to and the one
+/// its Start menu entry opens (that can be a starter, and the window can be closed to the tray).
+/// None for Store apps and plain file names, which `plays_for` knows by themselves.
+pub fn player_programs(app: &str) -> Vec<String> {
+    thread_local! {
+        static KNOWN: std::cell::RefCell<Vec<(String, Vec<String>, std::time::Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if app.is_empty() || app.contains('!') || app.to_ascii_lowercase().ends_with(".exe") {
+        return Vec::new();
+    }
+    // Asked for every second or two while it plays: look again only now and then.
+    let known = KNOWN.with_borrow_mut(|k| {
+        k.retain(|(_, _, at)| at.elapsed().as_secs() < 10);
+        k.iter().find(|(id, ..)| id == app).map(|(_, exes, _)| exes.clone())
+    });
+    known.unwrap_or_else(|| {
+        let window = player_window(app).and_then(|w| {
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(w, Some(&mut pid)) };
+            Some(process_info(pid).exe).filter(|e| !e.is_empty())
+        });
+        let mut exes: Vec<String> = window.into_iter().chain(start_menu_program(app)).collect();
+        exes.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        // Nothing yet (it's still opening): look again next time.
+        if !exes.is_empty() {
+            KNOWN.with_borrow_mut(|k| k.push((app.to_string(), exes.clone(), std::time::Instant::now())));
+        }
+        exes
+    })
+}
+
+fn start_menu_program(app: &str) -> Option<String> {
+    /// PKEY_Link_TargetParsingPath: the program an entry in Start opens.
+    const TARGET: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25), pid: 2 };
+    unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(format!("{APPS_FOLDER}{app}")), None).ok()?;
+        let p = item.GetString(&TARGET).ok()?;
+        let path = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        path.filter(|p| p.to_ascii_lowercase().ends_with(".exe"))
+    }
+}
+
+/// Whether process `pid` runs the program at this full path. (Not only its file name: a
+/// browser of another make can be called chrome.exe too.)
+pub fn runs(pid: u32, exe: &str) -> bool {
+    pid != 0 && !exe.is_empty() && process_info(pid).exe.eq_ignore_ascii_case(exe)
+}
+
 fn process_info(pid: u32) -> ProcInfo {
     unsafe {
         let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
