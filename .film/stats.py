@@ -4,22 +4,22 @@ def sub(p, *rs):
     for a, b in rs:
         assert s.count(a) >= 1, (p, a); s = s.replace(a, b, 1)
     open(p, "w", encoding="utf8", newline="\n").write(s)
-sub("src/health.rs", ("pub fn log(", '''thread_local! { static SUMS: std::cell::RefCell<(Option<std::time::Instant>, std::collections::BTreeMap<&'static str, (u32, f32)>)> = Default::default(); }
-pub struct Timed(pub &'static str, pub std::time::Instant);
-pub fn timed(n: &'static str) -> Timed { Timed(n, std::time::Instant::now()) }
-impl Drop for Timed { fn drop(&mut self) {
-    let ms = self.1.elapsed().as_secs_f32() * 1000.0;
-    let line = SUMS.with(|s| { let mut s = s.borrow_mut(); let e = s.1.entry(self.0).or_default(); e.0 += 1; e.1 += ms;
-        if s.0.is_none_or(|t| t.elapsed().as_secs() >= 2) { s.0 = Some(std::time::Instant::now()); Some(format!("SUM {:?}", std::mem::take(&mut s.1))) } else { None } });
-    if let Some(l) = line { log(&l); }
-} }
-pub fn log('''))
-def t(p, sig, n): sub(p, (sig, sig + f'\n        let _t = crate::health::timed("{n}");'))
-t("src/settings.rs", "    fn draw(&mut self) {", "settings draw"); t("src/settings.rs", "    fn repaint(&mut self) {", "settings repaint"); t("src/settings.rs", "    fn tick(&mut self) {", "settings tick")
-t("src/dock.rs", "    pub fn rebuild(&mut self) {", "dock rebuild"); t("src/dock.rs", "    fn refresh_windows(&mut self, force: bool) {", "dock refresh"); t("src/dock.rs", "    pub fn preview_settings(&mut self, cfg: &Config, key: &str) {", "dock preview")
-t("src/dock.rs", "    pub fn update_smart_hide(&mut self) {", "smart hide")
-t("src/liquid.rs", "fn paint(f: &Feed, surface: &CompositionDrawingSurface, at: POINT, size: (i32, i32)) -> Result<()> {", "glass paint"); t("src/liquid.rs", "    fn probe(&mut self) -> Vec<isize> {", "glass probe")
-t("src/topbar.rs", "    fn refresh(&mut self) {", "bar refresh"); t("src/topbar.rs", "pub fn look() {", "bar look"); t("src/topbar.rs", "pub fn sync(engine: &Rc<Engine>, cfg: &Config, docks: &[HMONITOR]) {", "bar sync")
 # Displays that go and come back: every sync, with the file there, starts without any.
 sub("src/main.rs", ("    let wanted: Vec<HMONITOR> = wanted_displays(cfg, &displays);", '''    let mut wanted: Vec<HMONITOR> = wanted_displays(cfg, &displays);
     if std::path::Path::new("D:\\\\churn.txt").exists() { wanted.clear(); }'''))
+# Something to show, and where the bar's parts are.
+sub("src/topbar.rs", ("        self.parts = parts;\n        Ok(())", '''        self.parts = parts;
+        let _ = std::fs::write("D:\\\\parts.txt", self.parts.iter().map(|(p, _)| { let r = self.rect_of(*p).unwrap_or_default(); format!("{p:?}|{}|{}|{}|{}\\n", r.left, r.top, r.right, r.bottom) }).collect::<String>());
+        Ok(())'''))
+sub("src/widgets/battery.rs", ("fn read_devices() -> Option<Vec<Device>> {", '''fn read_devices() -> Option<Vec<Device>> {
+    if !cfg!(test) { return Some([("MX Master 3S", 78, false, Kind::Mouse), ("Keychron K2", 41, false, Kind::Keyboard), ("Arctis Nova 7", 12, false, Kind::Headset), ("DualSense", 63, true, Kind::Controller)].into_iter().map(|(n, p, c, k)| Device { id: n.into(), name: n.into(), percent: p, charging: c, kind: k, hidden: false }).collect()); }'''))
+sub("src/widgets/usage.rs", ("        self.reading = self.source.lock().unwrap_or_else(|e| e.into_inner()).clone();", '''        self.reading = Reading::Ready(super::usage_data::Snapshot { observed_at: unix_now() - 60, windows: vec![UsageWindow { minutes: Some(300), used: 34.0, resets_at: Some(unix_now() + 7300) }, UsageWindow { minutes: Some(10080), used: 81.0, resets_at: Some(unix_now() + 250000) }] });'''))
+sub("src/widgets/music.rs", ("        let Some(now) = crate::media::current() else { return false };", '''        static AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let art = (0..96 * 96).flat_map(|i| { let (x, y) = (i % 96, i / 96); [(60 + y) as u8, (40 + x / 2) as u8, (230 - y) as u8, 255u8] }).collect::<Vec<u8>>();
+        let now = Now { title: "Midnight Drive".into(), artist: "The Quiet Hours".into(), playing: true, can_prev: true, can_next: true, can_toggle: true, position: 63.0, length: 214.0, at: Some(*AT.get_or_init(std::time::Instant::now)), art: Some(std::sync::Arc::new((art, 96u32, 96u32))), ..Default::default() };'''))
+sub("src/notes.rs", ("fn read() -> Result<Option<Vec<Note>>> {", '''fn read() -> Result<Option<Vec<Note>>> {
+    if !cfg!(test) { return Ok(Some(vec![
+        Note { id: 1, app: "Messages".into(), aumid: "a".into(), title: "Lina".into(), body: "Are we still on for dinner at eight? I can book the place by the river.".into(), when: "4:44 PM".into(), icon: None },
+        Note { id: 2, app: "Messages".into(), aumid: "a".into(), title: "Omar".into(), body: "Sent you the photos".into(), when: "4:02 PM".into(), icon: None },
+        Note { id: 3, app: "Calendar".into(), aumid: "b".into(), title: "Team call in 15 minutes".into(), body: "Room 2, or join online".into(), when: "3:45 PM".into(), icon: None }])); }'''),
+    ("pub fn count() -> usize {", "pub fn count() -> usize {\n    if !cfg!(test) { return 3; }"))
