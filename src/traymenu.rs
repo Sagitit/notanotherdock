@@ -145,11 +145,9 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, obj
         }
         let wanted = PENDING.with(|p| p.borrow().as_ref().map(|p| (p.pid, p.since.elapsed() < WAIT)));
         let Some((want_pid, true)) = wanted else { return };
-        if PENDING.with(|p| p.borrow().as_ref().is_some_and(|p| matches!(p.stage, Stage::Place))) {
-            return;
-        }
+        let place = PENDING.with(|p| p.borrow().as_ref().is_some_and(|p| matches!(p.stage, Stage::Place)));
         let busy = ACC_POLL.with(|p| p.borrow().is_some()) || READY.with(|r| r.borrow().is_some());
-        if busy {
+        if busy || (place && OWN.with(|o| o.borrow().is_some())) {
             return;
         }
         let mut pid = 0u32;
@@ -160,7 +158,7 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, obj
         let mut class = [0u16; 64];
         let n = GetClassNameW(hwnd, &mut class).max(0) as usize;
         let class = String::from_utf16_lossy(&class[..n]);
-        if class == "#32768" || class == "Chrome_WidgetWin_1" || class.starts_with("tooltips") {
+        if class == "#32768" || (class == "Chrome_WidgetWin_1" && !place) || class.starts_with("tooltips") {
             return;
         }
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
@@ -170,6 +168,10 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, obj
             return;
         }
         log(&format!("popup window {hwnd:?} class {class} rect {},{},{},{}", rect.left, rect.top, rect.right, rect.bottom));
+        if place {
+            keep_clear(hwnd);
+            return;
+        }
         hide(hwnd);
         start_acc_with(hwnd, Some(rect));
     }
@@ -223,6 +225,77 @@ fn own_place(menu: RECT) -> RECT {
         }
         let gap = 10 * windows::Win32::UI::HiDpi::GetDpiForWindow(owner).max(96) as i32 / 96;
         clear_of_icons(menu, centre_x, dock_top, mi.rcMonitor, gap)
+    }
+}
+
+/// The same for a window that's only probably the menu (an app can open others): moved only if it
+/// reaches over the icons and there's room for all of it above them.
+fn clear_if_over(menu: RECT, to: RECT, dock_top: i32) -> Option<RECT> {
+    (menu.bottom > dock_top && to.bottom < dock_top && to != menu).then_some(to)
+}
+
+fn own_window_place(menu: RECT) -> Option<RECT> {
+    let dock_top = PENDING.with(|p| p.borrow().as_ref().map(|p| p.dock_top))?;
+    clear_if_over(menu, own_place(menu), dock_top)
+}
+
+/// A menu the app draws in a window of its own (BitChord's), being kept clear of the icons while
+/// it opens: many are put in place, or grow, just after they appear.
+struct OwnWindow {
+    hwnd: HWND,
+    since: Instant,
+    moves: u32,
+}
+
+/// How long such a menu may take to settle.
+const SETTLE: Duration = Duration::from_millis(600);
+
+thread_local! {
+    static OWN: RefCell<Option<OwnWindow>> = const { RefCell::new(None) };
+}
+
+fn keep_clear(hwnd: HWND) {
+    if OWN.with(|o| o.borrow().is_some()) {
+        return;
+    }
+    OWN.with(|o| *o.borrow_mut() = Some(OwnWindow { hwnd, since: Instant::now(), moves: 0 }));
+    settle_own();
+}
+
+unsafe extern "system" fn poll_own(_: HWND, _: u32, id: usize, _: u32) {
+    unsafe {
+        let _ = KillTimer(None, id);
+    }
+    settle_own();
+}
+
+fn settle_own() {
+    let Some((hwnd, since, moves)) = OWN.with(|o| o.borrow().as_ref().map(|o| (o.hwnd, o.since, o.moves))) else { return };
+    unsafe {
+        let showing = IsWindowVisible(hwnd).as_bool();
+        // Another icon was clicked since, or the app keeps putting it back: leave it be.
+        let ours = PENDING.with(|p| p.borrow().as_ref().is_some_and(|p| matches!(p.stage, Stage::Place) && p.since <= since));
+        if !ours || !showing || moves > 4 || since.elapsed() > SETTLE {
+            OWN.with(|o| o.borrow_mut().take());
+            // Closed at once, it wasn't the menu: that may still come.
+            if ours && showing {
+                PENDING.with(|p| p.borrow_mut().take());
+            }
+            return;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_ok() {
+            if let Some(to) = own_window_place(rect) {
+                log(&format!("own window {},{},{},{} moved to {},{}", rect.left, rect.top, rect.right, rect.bottom, to.left, to.top));
+                let _ = SetWindowPos(hwnd, None, to.left, to.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                OWN.with(|o| {
+                    if let Some(o) = o.borrow_mut().as_mut() {
+                        o.moves += 1;
+                    }
+                });
+            }
+        }
+        SetTimer(None, 0, 15, Some(poll_own));
     }
 }
 
@@ -296,9 +369,11 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, _o
         if PENDING.with(|p| p.borrow().as_ref().is_some_and(|p| matches!(p.stage, Stage::Place))) {
             let mut class = [0u16; 16];
             let n = GetClassNameW(hwnd, &mut class).max(0) as usize;
-            // A menu the app draws in a window of its own is left alone: it keeps track of where
-            // it put it.
-            if String::from_utf16_lossy(&class[..n]) == "#32768" {
+            if String::from_utf16_lossy(&class[..n]) != "#32768" {
+                keep_clear(hwnd);
+                return;
+            }
+            {
                 let to = own_place(rect);
                 log(&format!("own menu {},{},{},{} moved to {},{}", rect.left, rect.top, rect.right, rect.bottom, to.left, to.top));
                 if to != rect {
@@ -738,7 +813,7 @@ unsafe extern "system" fn poll_acc(_: HWND, _: u32, id: usize, _: u32) {
                     // Not a menu after all (or one with nothing to read): back as it was.
                     Some(rect) => {
                         log("no items: left as it is");
-                        unhide(hwnd, rect);
+                        unhide(hwnd, own_window_place(rect).unwrap_or(rect));
                         PENDING.with(|p| p.borrow_mut().take());
                     }
                     None => show_own(hwnd),
@@ -802,6 +877,11 @@ fn an_apps_own_menu_opens_clear_of_the_icons() {
     // Kept on the screen at the side, and at the top when it's taller than the room there is.
     assert_eq!(clear_of_icons(menu, 2550, 1200, screen, 12).right, 2548);
     assert_eq!(clear_of_icons(menu, 2290, 200, screen, 12).top, 12);
+    // A window that may not be the menu: only when it's over the icons and fits above them.
+    let over = |menu, top| clear_if_over(menu, clear_of_icons(menu, 2290, top, screen, 12), top);
+    assert_eq!(over(menu, 1200), Some(RECT { left: 2190, top: 938, right: 2390, bottom: 1188 }));
+    assert_eq!(over(menu, 1250), None);
+    assert_eq!(over(menu, 200), None);
     // A dock at the side passes the screen's bottom.
     assert_eq!(clear_of_icons(menu, 40, 1440, screen, 12), menu);
 }
