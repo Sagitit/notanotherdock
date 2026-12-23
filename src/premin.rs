@@ -286,7 +286,8 @@ unsafe fn hit_test(pt: POINT) -> (Option<u32>, bool) {
 }
 
 /// Is `pt` where a window that draws its own title bar most likely has its minimize button? Some
-/// (BitChord, Discord) say nothing about any of their three buttons, only where their title bar is.
+/// (BitChord, Discord, Steam) say nothing about any of their three buttons, only where their title
+/// bar is.
 /// True once a click there has minimized the window.
 unsafe fn likely_minimize(root: HWND, pt: POINT, ask: &dyn Fn(HWND, POINT) -> Option<u32>) -> Option<bool> {
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
@@ -295,29 +296,49 @@ unsafe fn likely_minimize(root: HWND, pt: POINT, ask: &dyn Fn(HWND, POINT) -> Op
         let mut frame = RECT::default();
         DwmGetWindowAttribute(root, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).ok()?;
         let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(root);
-        let [close, maximize] = beside_minimize(frame, pt, dpi)?;
-        if ask(root, close) != Some(HTCLIENT) || ask(root, maximize) != Some(HTCLIENT) {
+        if !minimize_reach(frame, pt, dpi) { return None; }
+        let ask_at = |dip: i32| ask(root, POINT { x: frame.right - dips(dip, dpi), y: pt.y });
+        // Where the title bar begins says how wide the buttons are. (Unanswered: a busy window. The
+        // first few are left out: the edge may be there to resize the window with.)
+        let mut buttons = None;
+        for dip in (14..=154).step_by(4) {
+            match ask_at(dip)? {
+                HTCAPTION => { buttons = Some(dip); break; }
+                HTCLIENT => {}
+                _ => return None,
+            }
+        }
+        // More of the app's own buttons come first (Discord): the title bar is further left.
+        if buttons.is_none() && ![190, 240, 290, 390].iter().any(|&dip| frame.right - dips(dip, dpi) > frame.left && ask_at(dip) == Some(HTCAPTION)) {
             return None;
         }
-        // The title bar begins right beside the buttons, or beside a few more of the app's own (Discord).
-        if ![50, 100, 150, 250].iter().any(|dip| {
-            let x = pt.x - (dip * dpi as i32 + 48) / 96;
-            x > frame.left && ask(root, POINT { x, y: pt.y }) == Some(HTCAPTION)
-        }) {
-            return None;
-        }
+        if !on_minimize(frame.right - pt.x, buttons, dpi) { return None; }
         let at = POINT { x: frame.right - pt.x, y: pt.y - frame.top };
         Some(UNNAMED.lock().is_ok_and(|mut u| u.press(root.0 as isize, at, Instant::now())))
     }
 }
 
-/// The close and maximize buttons beside a minimize button at `pt`, if that's where it would be:
-/// the third of three buttons, 44 to 46 DIP wide.
-fn beside_minimize(frame: RECT, pt: POINT, dpi: u32) -> Option<[POINT; 2]> {
-    let scale = |dip: i32| (dip * dpi as i32 + 48) / 96;
+fn dips(dip: i32, dpi: u32) -> i32 {
+    (dip * dpi as i32 + 48) / 96
+}
+
+/// Can `pt` be on a window's minimize button at all: the third from the right, 28 to 46 DIP wide?
+fn minimize_reach(frame: RECT, pt: POINT, dpi: u32) -> bool {
     let x = frame.right - pt.x;
-    (x > scale(88) && x <= scale(138) && (0..scale(40)).contains(&(pt.y - frame.top)))
-        .then(|| [frame.right - scale(22), pt.x + scale(45)].map(|x| POINT { x, y: pt.y }))
+    x > dips(56, dpi) && x <= dips(138, dpi) && (0..dips(40, dpi)).contains(&(pt.y - frame.top))
+}
+
+/// Is `x` (pixels from the window's right edge) on the last of three buttons, which end where the
+/// title bar begins, `buttons` DIP from the edge? 44 to 46 DIP wide when that's too far to be
+/// theirs (more of the app's own come first), or too near for three.
+fn on_minimize(x: i32, buttons: Option<i32>, dpi: u32) -> bool {
+    let (from, to) = match buttons {
+        // (The title bar begins up to 4 DIP before where it was found.)
+        Some(end) if end < 84 => return false,
+        Some(end) if end <= 142 => ((end - 2) * 2 / 3, end),
+        _ => (88, 138),
+    };
+    x > dips(from, dpi) && x <= dips(to, dpi)
 }
 
 // Three 46 DIP caption buttons, measured from the visible right edge.
@@ -412,15 +433,24 @@ mod tests {
     }
 
     #[test]
-    fn an_unnamed_minimize_button_is_looked_for_beside_the_others() {
-        // BitChord at 125 %: its button is 110 to 165 pixels from the right.
-        let frame = RECT { left: 418, top: 113, right: 2021, bottom: 1141 };
+    fn an_unnamed_minimize_button_is_the_third_one_whatever_their_width() {
+        let on = |dip: i32, buttons| on_minimize(dips(dip, 120), buttons, 120);
+        // BitChord: 45 DIP wide, the title bar right beside them (found at 138).
+        for dip in [93, 110, 134] { assert!(on(dip, Some(138))); }
+        for dip in [22, 67, 88] { assert!(!on(dip, Some(138))); }
+        // Steam: 32 DIP wide, found at 98. Its maximize button is no minimize.
+        for dip in [67, 78, 94] { assert!(on(dip, Some(98))); }
+        for dip in [16, 48, 62, 110] { assert!(!on(dip, Some(98))); }
+        // Discord: more buttons before the title bar.
+        for dip in [92, 115, 136] { assert!(on(dip, None)); }
+        for dip in [67, 86, 146] { assert!(!on(dip, None)); }
+        // Two buttons only.
+        assert!(!on(70, Some(78)));
+        let frame = RECT { left: 614, top: 122, right: 2013, bottom: 1177 };
         let at = |x: i32, y: i32| POINT { x: frame.right - x, y: frame.top + y };
-        for x in [111, 137, 164] {
-            assert_eq!(beside_minimize(frame, at(x, 20), 120), Some([at(28, 20), at(x - 56, 20)]));
-        }
-        for pt in [at(55, 20), at(108, 20), at(180, 20), at(137, 60), at(137, -5)] {
-            assert_eq!(beside_minimize(frame, pt, 120), None);
+        assert!(minimize_reach(frame, at(98, 30), 120) && minimize_reach(frame, at(165, 20), 120));
+        for pt in [at(55, 20), at(180, 20), at(137, 60), at(137, -5)] {
+            assert!(!minimize_reach(frame, pt, 120));
         }
     }
 
