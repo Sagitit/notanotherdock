@@ -95,29 +95,34 @@ fn log_with(line: impl FnOnce() -> String) {
 pub fn right_click(engine: &Rc<Engine>, owner: HWND, key: &str, at: POINT, centre_x: i32, dock_top: i32) {
     let pid = crate::tray::owner_pid(key);
     if pid == std::process::id() {
-        PENDING.with(|p| p.borrow_mut().take());
+        expect(None);
         crate::tray::click(key, crate::tray::Click::Right, at);
         return;
     }
     let native = crate::config::Config::load().0.status.native_tray_menus;
     ensure_hook();
-    PENDING.with(|p| {
-        *p.borrow_mut() = Some(Pending {
-            key: key.to_string(),
-            pid,
-            at,
-            centre_x,
-            dock_top,
-            owner,
-            engine: engine.clone(),
-            since: Instant::now(),
-            // The app's own menu keeps everything it has (delayed submenus, owner-drawn items):
-            // it's only moved, as it opens at the mouse and would cover the icons.
-            stage: if native { Stage::Place } else { Stage::Read },
-        })
-    });
+    expect(Some(Pending {
+        key: key.to_string(),
+        pid,
+        at,
+        centre_x,
+        dock_top,
+        owner,
+        engine: engine.clone(),
+        since: Instant::now(),
+        // The app's own menu keeps everything it has (delayed submenus, owner-drawn items):
+        // it's only moved, as it opens at the mouse and would cover the icons.
+        stage: if native { Stage::Place } else { Stage::Read },
+    }));
     log(&format!("right click {key} pid {pid}"));
     crate::tray::click(key, crate::tray::Click::Right, at);
+}
+
+/// What to wait for from now on. The menu of an earlier click is done with: it mustn't keep the
+/// next one, which can be the same window opened again, from being moved.
+fn expect(next: Option<Pending>) {
+    OWN.with(|o| o.borrow_mut().take());
+    PENDING.with(|p| *p.borrow_mut() = next);
 }
 
 fn ensure_hook() {
@@ -908,4 +913,12 @@ fn an_apps_own_menu_opens_clear_of_the_icons() {
     assert_eq!(over(menu, 200), None);
     // A dock at the side passes the screen's bottom.
     assert_eq!(clear_of_icons(menu, 40, 1440, screen, 12), menu);
+}
+
+#[test]
+fn another_click_lets_go_of_the_menu_before() {
+    let menu = OwnWindow { hwnd: HWND::default(), since: Instant::now(), moves: 0, seen: RECT::default(), asked: None };
+    OWN.with(|o| *o.borrow_mut() = Some(menu));
+    expect(None);
+    assert!(OWN.with(|o| o.borrow().is_none()));
 }
