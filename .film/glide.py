@@ -12,8 +12,8 @@ def film(name, moves, box, secs, cols=5, every=1):
     # Only the ones that differ from the last kept.
     keep = [fr[0]]
     for f in fr[1:]:
-        if ImageChops.difference(f[1], keep[-1][1]).point(lambda v: 255 if v > 24 else 0).getbbox(): keep.append(f)
-    keep = keep[::every][:30]; w, h = keep[0][1].width * 6 // 10, keep[0][1].height * 6 // 10
+        if ImageChops.difference(f[1], keep[-1][1]).point(lambda v: 255 if v > 8 else 0).getbbox(): keep.append(f)
+    keep = keep[::every][:36]; w, h = keep[0][1].width * 6 // 10, keep[0][1].height * 6 // 10
     sh = Image.new("RGB", (cols * (w + 4), -(-len(keep) // cols) * (h + 4))); d = ImageDraw.Draw(sh)
     for i, (t, g) in enumerate(keep): x, y = i % cols * (w + 4), i // cols * (h + 4); sh.paste(g.resize((w, h), Image.LANCZOS), (x, y)); d.text((x + 4, y + h - 14), f"{t * 1000:.0f}", fill=(255, 0, 0))
     send(name, sh)

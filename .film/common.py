@@ -37,7 +37,7 @@ def send(name, img):
     b = io.BytesIO(); img.save(b, "JPEG", quality=93, subsampling=0); t = base64.b64encode(b.getvalue()).decode()
     for i in range(0, len(t), 4000): print("Z PIC", name, t[i:i + 4000], flush=True)
 def logs(out):
-    for f in glob.glob(cfgd + r"\**\*.log", recursive=True) + glob.glob(out + r"\**\*.log", recursive=True): print("LOG", f, open(f, errors="replace").read()[-3500:])
+    for f in glob.glob(cfgd + r"\**\*.log", recursive=True) + glob.glob(out + r"\**\*.log", recursive=True): print("LOG", f, open(f, errors="replace").read()[-9000:])
 def sweep(x, y): 
     for i in range(12): u.SetCursorPos(x - 60 + 5 * i, y); time.sleep(.02)
     time.sleep(.9)

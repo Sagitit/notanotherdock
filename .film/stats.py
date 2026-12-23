@@ -23,3 +23,7 @@ sub("src/notes.rs", ("fn read() -> Result<Option<Vec<Note>>> {", '''fn read() ->
         Note { id: 2, app: "Messages".into(), aumid: "a".into(), title: "Omar".into(), body: "Sent you the photos".into(), when: "4:02 PM".into(), icon: None },
         Note { id: 3, app: "Calendar".into(), aumid: "b".into(), title: "Team call in 15 minutes".into(), body: "Room 2, or join online".into(), when: "3:45 PM".into(), icon: None }])); }'''),
     ("pub fn count() -> usize {", "pub fn count() -> usize {\n    if !cfg!(test) { return 3; }"))
+
+sub("src/menu.rs", ("        m.open = false;\n        m.s = s;", '        crate::health::log(&format!("DBG run follows {follows} showing {showing}"));\n        m.open = false;\n        m.s = s;'))
+sub("src/morph.rs", ("        let going = self.opened.get().is_none();", '        crate::health::log(&format!("DBG glide {:?} -> {:?} moving {}", self.flight.get().now(), self.panel, self.moving()));\n        let going = self.opened.get().is_none();'),
+ ("        let small = if still { 1.0 } else { SMALL };", '        crate::health::log(&format!("DBG drop open {open} waiting {}", self.waiting.get()));\n        let small = if still { 1.0 } else { SMALL };'))

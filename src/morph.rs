@@ -355,7 +355,11 @@ impl Stage {
         (!inside(self.panel, x, y)).then_some(LRESULT(HTTRANSPARENT as isize))
     }
 
+    /// Hanging, the window is never cut to its panel: when the cut goes, Windows draws a window's
+    /// contents shifted by it for a moment, and here it goes with every glide. (The mouse still
+    /// gets through to the bar and the dock, see [`Stage::hit_test`].)
     fn clip(&self, hwnd: HWND, r: Option<RECT>) {
+        let r = r.filter(|_| !self.hang);
         if self.clipped.get() == r {
             return;
         }
@@ -531,6 +535,10 @@ impl Stage {
             return true;
         }
         let going = self.opened.get().is_none();
+        if !going && !self.moving() {
+            // After a rest: see `start`.
+            unsafe { let _ = windows::Win32::Graphics::Dwm::DwmFlush(); }
+        }
         let (from, speed) = self.flight.get().now();
         let to = self.local(self.panel);
         let flight = Flight { from, speed, to: ltwh(to), since: Instant::now(), pace: pace() };
