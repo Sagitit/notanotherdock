@@ -213,6 +213,45 @@ fn is_front(target: HWND) -> bool {
 const BORDER_ALPHA: f32 = 0.43;
 const BORDER_GREY: f32 = 116.0;
 
+/// That line by itself, `size` pixels square, with corners of radius `r` (see `Lamp::shaped`).
+fn border_line(size: usize, r: f32) -> Vec<u8> {
+    let mut px = vec![0u8; size * size * 4];
+    for (i, p) in px.chunks_exact_mut(4).enumerate() {
+        // From the nearest edges.
+        let (x, y) = (i % size, i / size);
+        let (x, y) = (x.min(size - 1 - x), y.min(size - 1 - y));
+        let (fx, fy) = (r - (x as f32 + 0.5), r - (y as f32 + 0.5));
+        let line = if fx > 0.0 && fy > 0.0 {
+            let depth = r - (fx * fx + fy * fy).sqrt();
+            ((depth + 0.5).min(1.0) - (depth - 0.5).max(0.0)).clamp(0.0, 1.0)
+        } else if x == 0 || y == 0 {
+            1.0
+        } else {
+            0.0
+        };
+        let grey = (BORDER_GREY * BORDER_ALPHA * line).round() as u8;
+        p.copy_from_slice(&[grey, grey, grey, (255.0 * BORDER_ALPHA * line).round() as u8]);
+    }
+    px
+}
+
+#[test]
+fn the_border_line_is_one_pixel_all_around() {
+    let (size, r) = (23, 10.0);
+    let px = border_line(size, r);
+    let alpha = |x: usize, y: usize| px[(y * size + x) * 4 + 3];
+    let whole = (255.0 * BORDER_ALPHA).round() as u8;
+    assert_eq!([alpha(11, 0), alpha(0, 11), alpha(22, 11), alpha(11, 22)], [whole; 4]);
+    assert_eq!([alpha(11, 1), alpha(1, 11), alpha(11, 11), alpha(0, 0), alpha(22, 22)], [0; 5]);
+    // The curve: as much of it in every corner.
+    let corner = |fx: bool, fy: bool| -> u32 {
+        (0..10).flat_map(|y| (0..10).map(move |x| (x, y)))
+            .map(|(x, y)| alpha(if fx { 22 - x } else { x }, if fy { 22 - y } else { y }) as u32).sum()
+    };
+    let one = corner(false, false);
+    assert!(one > 10 * whole as u32 && [corner(true, false), corner(false, true), corner(true, true)] == [one; 3]);
+}
+
 /// The scale of the display `win` is on.
 fn shadow_scale(win: RECT) -> f32 {
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -272,6 +311,10 @@ struct Lamp {
     shade: RefCell<Option<ContainerVisual>>,
     /// A restore's last frame: one picture exactly over the window (see `run`).
     sharp: RefCell<Option<SpriteVisual>>,
+    /// What moves before it, and the border line around it once it has taken over. The line is
+    /// see-through: each other one under it (the pieces', the window's own) would show it brighter.
+    pieces: RefCell<Option<ContainerVisual>>,
+    line: RefCell<Option<SpriteVisual>>,
     /// The last shadow picture drawn, for a window of that size (width, height, dark, scale):
     /// a minimize's cover and its pieces use the same one, and windows keep their size.
     shadow_made: ShadowMade,
@@ -2136,6 +2179,8 @@ pub fn on_timer(hwnd: HWND, id: usize) {
                     lamp.live = None;
                     lamp.maxed_look = None;
                     *lamp.sharp.borrow_mut() = None;
+                    *lamp.pieces.borrow_mut() = None;
+                    *lamp.line.borrow_mut() = None;
                     *lamp.shade.borrow_mut() = None;
                 }
             }
@@ -2200,6 +2245,8 @@ impl Lamp {
             queued: None,
             shade: RefCell::new(None),
             sharp: RefCell::new(None),
+            pieces: RefCell::new(None),
+            line: RefCell::new(None),
             shadow_made: RefCell::new(None),
             front: Cell::new(true),
             under_edge: RefCell::new(None),
@@ -2548,7 +2595,41 @@ impl Lamp {
         if let Some(s) = self.sharp.borrow().as_ref() {
             let _ = s.StopAnimation(&HSTRING::from("Opacity"));
             let _ = s.SetOpacity(1.0);
+            if let Some(line) = self.line.borrow().as_ref() {
+                let _ = line.StopAnimation(&HSTRING::from("Opacity"));
+                let _ = line.SetOpacity(1.0);
+            }
+            if let Some(pieces) = self.pieces.borrow().as_ref() {
+                let _ = pieces.StopAnimation(&HSTRING::from("Opacity"));
+                let _ = pieces.SetOpacity(0.0);
+            }
         }
+    }
+
+    /// The last frame without its border line, which goes into `under` by itself: the shadow's
+    /// visual, that fades as the window's own shadow and border come. Windows 10 has no such line.
+    fn part_line(&self, sharp: &SpriteVisual, under: &ContainerVisual, x: f32, y: f32, w: f32, h: f32) -> Result<SpriteVisual> {
+        let c = &self.gfx.compositor;
+        let r = (8.0 * self.scale()).round().min(w.min(h) / 2.0);
+        let inner = v2(r - 1.0, r - 1.0);
+        let clip = c.CreateRectangleClipWithSidesAndRadius(1.0, 1.0, w - 1.0, h - 1.0, inner, inner, inner, inner)?;
+        // Its corners, and one pixel between them to stretch.
+        let n = r.ceil() as u32 + 1;
+        let size = 2 * n + 1;
+        let picture = self.gfx.image_surface(&border_line(size as usize, r), size, size)?;
+        let brush = c.CreateSurfaceBrushWithSurface(&picture)?;
+        brush.SetStretch(CompositionStretch::Fill)?;
+        let nine = c.CreateNineGridBrush()?;
+        nine.SetSource(&brush)?;
+        nine.SetInsets(n as f32)?;
+        nine.SetIsCenterHollow(true)?;
+        let line = c.CreateSpriteVisual()?;
+        line.SetBrush(&nine)?;
+        line.SetOffset(v3(x, y, 0.0))?;
+        line.SetSize(v2(w, h))?;
+        under.Children()?.InsertAtTop(&line)?;
+        sharp.SetClip(&clip)?;
+        Ok(line)
     }
 
     /// The window's picture as the effect shows it: with Windows 11's rounded corners cut in
@@ -2856,6 +2937,8 @@ impl Lamp {
         }
         *self.shade.borrow_mut() = Some(shadow_box);
         *self.sharp.borrow_mut() = None;
+        *self.pieces.borrow_mut() = None;
+        *self.line.borrow_mut() = None;
         kids.InsertAtTop(&self.framed_picture(&picture, x, y, w, h)?)?;
         self.show_at((bx, by, bw, bh));
         Ok(picture)
@@ -2912,9 +2995,12 @@ impl Lamp {
         }
         *self.shade.borrow_mut() = Some(shadow_box);
         let (whole, icon_box) = ((wx, wy, ww, wh), (ix, iy, iw, ih));
+        let pieces = c.CreateContainerVisual()?;
+        kids.InsertAtTop(&pieces)?;
+        let moving = pieces.Children()?;
         match &funnel {
-            Some(g) => self.pour(&kids, &picture, snap.w, snap.h, piece_count(along(ww, wh), PIECE_PX, MAX_PIECES, windows), whole, icon_box, g, side, &linear, OVERLAP)?,
-            None => self.shrink(&kids, &picture, snap.w, snap.h, whole, icon_box, minimizing, &linear)?,
+            Some(g) => self.pour(&moving, &picture, snap.w, snap.h, piece_count(along(ww, wh), PIECE_PX, MAX_PIECES, windows), whole, icon_box, g, side, &linear, OVERLAP)?,
+            None => self.shrink(&moving, &picture, snap.w, snap.h, whole, icon_box, minimizing, &linear)?,
         }
         if !minimizing {
             // The pieces overlap and sit at in-between positions (no seams while they
@@ -2922,17 +3008,35 @@ impl Lamp {
             // single picture, exactly over the window and pixel for pixel, takes their place,
             // so the hand-over to the window itself is sharp to sharp.
             let sharp = self.framed_picture(&picture, wx, wy, ww, wh)?;
-            sharp.SetOpacity(0.0)?;
-            let show = c.CreateScalarKeyFrameAnimation()?;
-            show.InsertKeyFrame(0.0, 0.0)?;
-            show.InsertKeyFrameWithEasingFunction(0.985, 0.0, &linear)?;
-            show.InsertKeyFrameWithEasingFunction(1.0, 1.0, &linear)?;
-            show.SetDuration(ms(duration_ms()))?;
-            sharp.StartAnimation(&HSTRING::from("Opacity"), &show)?;
+            let line = if snap.no_border && Self::framed(win) {
+                let under = self.shade.borrow().clone();
+                under.and_then(|under| self.part_line(&sharp, &under, wx, wy, ww, wh).ok())
+            } else {
+                None
+            };
+            // From `from` to 1 - `from`, at once, at `at`.
+            let switch = |visual: &Visual, from: f32, at: f32| -> Result<()> {
+                visual.SetOpacity(from)?;
+                let step = c.CreateScalarKeyFrameAnimation()?;
+                step.InsertKeyFrame(0.0, from)?;
+                step.InsertKeyFrameWithEasingFunction(at, from, &linear)?;
+                step.InsertKeyFrameWithEasingFunction(at + 0.001, 1.0 - from, &linear)?;
+                step.InsertKeyFrameWithEasingFunction(1.0, 1.0 - from, &linear)?;
+                step.SetDuration(ms(duration_ms()))?;
+                visual.StartAnimation(&HSTRING::from("Opacity"), &step)
+            };
+            switch(&sharp.cast()?, 0.0, 0.99)?;
+            // (Never a moment without either.)
+            switch(&pieces.cast()?, 1.0, 0.991)?;
+            if let Some(line) = &line { switch(&line.cast()?, 0.0, 0.991)?; }
             kids.InsertAtTop(&sharp)?;
             *self.sharp.borrow_mut() = Some(sharp);
+            *self.pieces.borrow_mut() = Some(pieces);
+            *self.line.borrow_mut() = line;
         } else {
             *self.sharp.borrow_mut() = None;
+            *self.pieces.borrow_mut() = None;
+            *self.line.borrow_mut() = None;
         }
         self.show_at((bx, by, bw, bh));
         // The restore covers stay under the effects.
