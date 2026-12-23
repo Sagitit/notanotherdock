@@ -84,7 +84,9 @@ u.SetWindowPos(H(nw), None, 500, 200, 800, 500, 0x10); time.sleep(1.5); pic("bar
 open("full.py", "w").write("import tkinter as tk\nr = tk.Tk(); r.attributes('-fullscreen', True); r.configure(bg='#223'); r.after(5000, r.destroy); r.focus_force(); r.mainloop()")
 f = subprocess.Popen([sys.executable, "full.py"], creationflags=0x08000000); time.sleep(3.2); print("SAME bar in full screen", bar()); pic("bar-full", (0, 0, 1920, 130)); f.wait(); time.sleep(2); print("SAME bar after", bar())
 u.ShowWindow(H(nw), 6); time.sleep(2); pic("bar-desktop", (0, 0, 640, 130))
-pic("bar-all"); 
+pic("bar-all")
+for r_ in range(4):
+    u.ShowWindow(H(nw), 9); u.SetForegroundWindow(H(nw)); time.sleep(1); at(quick or 1752, 12); down(); at(900, 700); down(); u.ShowWindow(H(nw), 6); time.sleep(2); pic("again%d" % r_, (300, 960, 1620, 1080))
 json.dump(dict(base, **dict(liquid, glass_theme="dark")), open(cfgd + r"\config.json", "w")); time.sleep(3); at(28, 12); down(); at(80, 60); pic("bar-dark", L); at(900, 700); down(); u.ShowWindow(H(nw), 9); u.SetWindowPos(H(nw), None, 500, 8, 800, 500, 0x10); time.sleep(1.5); pic("bar-frost-dark", (0, 0, 1920, 130)); u.ShowWindow(H(nw), 6); time.sleep(1); at(900, 700); down()
 at(quick or 1752, 12); down(); time.sleep(.6); pic("bar-quick-dark", R); at(1850, 12); time.sleep(.2); down(); at(1800, 400); pic("bar-clock-dark", R); at(900, 700); down()
 # The dock's own menu and panels in the same look.
