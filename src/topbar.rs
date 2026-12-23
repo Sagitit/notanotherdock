@@ -1607,7 +1607,7 @@ fn windows_menu(front: HWND) -> (Vec<Entry>, Vec<HWND>) {
     let style = if any { unsafe { GetWindowLongPtrW(front, GWL_STYLE) as u32 } } else { 0 };
     let mut e = vec![
         Entry::item(MINIMIZE, "Minimize", None).enabled(style & WS_MINIMIZEBOX.0 != 0),
-        Entry::item(ZOOM, if zoomed { "Restore size" } else { "Maximize" }, None).enabled(style & WS_MAXIMIZEBOX.0 != 0),
+        Entry::item(ZOOM, if zoomed { "Restore Size" } else { "Maximize" }, None).enabled(style & WS_MAXIMIZEBOX.0 != 0),
     ];
     let list: Vec<HWND> = crate::apps::open_windows().into_iter().take(14).collect();
     if !list.is_empty() {
@@ -1620,11 +1620,11 @@ fn windows_menu(front: HWND) -> (Vec<Entry>, Vec<HWND>) {
 }
 
 /// The bar's own menu items as titles ("Dock Settings…"), like the rest of what it shows.
-/// (Not the names of your windows, networks and songs.)
-fn titled(mut entries: Vec<Entry>) -> Vec<Entry> {
+/// (Not the names of your open windows.)
+fn titled(part: Part, mut entries: Vec<Entry>) -> Vec<Entry> {
     for e in &mut entries {
-        if let Entry::Item { id, text, .. } = e
-            && *id < WINDOW
+        if let Entry::Item { text, .. } = e
+            && part != Part::Windows
         {
             *text = crate::menu::title_case(text);
         }
@@ -1708,8 +1708,8 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         }
         _ => Reply::Pass,
     };
-    let picked = crate::menu::run_with(&engine, hwnd, titled(entries), place, &mut |ev| match answer(ev) {
-        Reply::Keep(e) => Reply::Keep(titled(e)),
+    let picked = crate::menu::run_with(&engine, hwnd, titled(part, entries), place, &mut |ev| match answer(ev) {
+        Reply::Keep(e) => Reply::Keep(titled(part, e)),
         other => other,
     });
     if let Some(a) = picked.and_then(|k| k.checked_sub(POWER)).filter(|k| *k < WINDOW - POWER).and_then(Action::from_id) {
@@ -1717,7 +1717,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         let sure = a.question().is_none_or(|q| {
             crate::menu::careful();
             crate::menu::grow_from(anchor);
-            let ask = titled(vec![Entry::Header(q.into()), Entry::item(1, a.label(), None), Entry::item(2, "Cancel", None)]);
+            let ask = titled(part, vec![Entry::Header(q.into()), Entry::item(1, a.label(), None), Entry::item(2, "Cancel", None)]);
             crate::menu::run_with(&engine, hwnd, ask, place, &mut |_| Reply::Pass) == Some(1)
         });
         if sure {
