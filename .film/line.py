@@ -37,10 +37,10 @@ def make(n, at, q):
 X = 890
 json.dump({"name": "t", "main": "main.js"}, open("package.json", "w"))
 open("main.js", "w").write("""const {app, BrowserWindow, ipcMain} = require('electron');
-app.whenReady().then(() => { const w = new BrowserWindow({x: 440, y: 120, width: 900, height: 590, frame: false, backgroundColor: '#15151f', title: 'Unnamed', webPreferences: {nodeIntegration: true, contextIsolation: false}});
+app.whenReady().then(() => { const w = new BrowserWindow({x: 440, y: 120, width: 900, height: 590, frame: false, backgroundColor: '#000000', title: 'Unnamed', webPreferences: {nodeIntegration: true, contextIsolation: false}});
 w.loadFile('u.html'); ipcMain.on('min', () => w.minimize()); });""")
-open("u.html", "w").write("""<title>Unnamed</title><body style='margin:0;overflow:hidden;background:#15151f;color:#dde;font:16px Segoe UI'>
-<div style='display:flex;height:40px;background:#222230'><div style='flex:1;-webkit-app-region:drag'>Unnamed</div>
+open("u.html", "w").write("""<title>Unnamed</title><body style='margin:0;overflow:hidden;background:#000;color:#dde;font:16px Segoe UI'>
+<div style='display:flex;height:40px;background:#000'><div style='flex:1;-webkit-app-region:drag'>Unnamed</div><button style='width:30px'>i</button><button style='width:30px'>?</button>
 <button style='width:44px' onclick="require('electron').ipcRenderer.send('min')">_</button><button style='width:44px'>O</button><button style='width:44px'>X</button></div>""" + "<p>Rows of a page</p>" * 60)
 subprocess.run("npm i electron@43 --no-audit --no-fund", shell=True)
 subprocess.Popen(r"node_modules\.bin\electron.cmd .", shell=True)
@@ -116,6 +116,11 @@ for a in sys.argv[1:]:
             if w not in wins.values() and u.IsWindowVisible(H(w)) and b.value in ("CabinetWClass", "Chrome_WidgetWin_1", "ApplicationFrameWindow", "Notepad", "MozillaWindowClass"): print("DELAY hid", b.value); u.ShowWindow(H(w), 0)
             return True
         u.EnumWindows(EP(tidy), None)
+        def over(w, _):
+            q = W.RECT(); u.GetWindowRect(H(w), C.byref(q)); b = C.create_unicode_buffer(200); u.GetClassNameW(H(w), b, 200); c = C.c_int(); C.windll.dwmapi.DwmGetWindowAttribute(H(w), 14, C.byref(c), 4)
+            if u.IsWindowVisible(H(w)) and not c.value and q.left <= r.left - 2 < q.right and q.top <= 400 < q.bottom: print("DELAY over", kind, w == h, b.value, (q.left, q.top, q.right, q.bottom), hex(u.GetWindowLongW(H(w), -20) & 0xffffffff))
+            return True
+        u.EnumWindows(EP(over), None)
         u.SendMessageW.argtypes = [H, C.c_uint, C.c_size_t, C.c_ssize_t]; u.SendMessageW.restype = C.c_ssize_t
         print("DELAY", kind, "style", hex(u.GetWindowLongW(H(h), -16) & 0xffffffff), "hits", {d: u.SendMessageW(H(h), 0x84, 0, ((r.top + 20) << 16) | (r.right - d)) for d in range(10, 200, 12)}, flush=True)
         L = r.left; left = None
