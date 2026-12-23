@@ -47,7 +47,7 @@ pub struct Snap {
 }
 
 /// Does the window ask Windows for a dark title bar and frame (dark mode)?
-fn is_dark(hwnd: HWND) -> bool {
+pub fn is_dark(hwnd: HWND) -> bool {
     let mut on = BOOL(0);
     unsafe { DwmGetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &mut on as *mut _ as *mut _, std::mem::size_of::<BOOL>() as u32) }.is_ok() && on.as_bool()
 }
@@ -62,6 +62,8 @@ struct Cached {
     /// on the screen doesn't change what it showed), and since when it is now.
     away: Duration,
     left: Option<Instant>,
+    /// From before the press that minimized the window, but seen to still be how it looked then.
+    confirmed: bool,
 }
 
 /// How long a window may have been on the screen since its picture, for the effect to play it.
@@ -86,6 +88,14 @@ impl FrameCache {
         (c.shown_for() < ANIMATION_AGE).then(|| c.frame.clone())
     }
 
+    /// How a minimized window looked when it went, however long ago that was, in whatever size is
+    /// still kept.
+    /// Also: whether that has been confirmed.
+    fn last_look(&self, key: isize, pid: u32) -> Option<(Arc<Snap>, bool)> {
+        let c = self.frames.get(&key).filter(|c| c.pid == pid && c.left.is_some())?;
+        (c.shown_for() < ANIMATION_AGE).then(|| (c.frame.clone(), c.confirmed))
+    }
+
     fn left(&mut self, key: isize, pid: u32) {
         if let Some(c) = self.frames.get_mut(&key).filter(|c| c.pid == pid) {
             c.left.get_or_insert_with(Instant::now);
@@ -94,6 +104,7 @@ impl FrameCache {
 
     fn back(&mut self, key: isize, pid: u32) {
         if let Some(c) = self.frames.get_mut(&key).filter(|c| c.pid == pid) {
+            c.confirmed = false;
             c.away += c.left.take().map_or(Duration::ZERO, |t| t.elapsed());
         }
     }
@@ -140,7 +151,7 @@ impl FrameCache {
                 }
             }
         }
-        self.frames.insert(key, Cached { pid, frame: frame.clone(), full: capture, away: Duration::ZERO, left: None });
+        self.frames.insert(key, Cached { pid, frame: frame.clone(), full: capture, away: Duration::ZERO, left: None, confirmed: false });
         let mut bytes = self.pixel_bytes();
         if bytes > CACHE_PIXEL_BUDGET {
             let mut older: Vec<_> = self.frames.iter()
@@ -215,6 +226,70 @@ pub fn animation_frame(hwnd: HWND) -> Option<Arc<Snap>> {
 pub fn minimize_frame(hwnd: HWND) -> Option<Arc<Snap>> {
     SNAPS.with(|cache| cache.borrow().minimizing(hwnd.0 as isize, owner_pid(hwnd)))
         .filter(|frame| crate::premin::current(hwnd, frame.taken))
+}
+
+/// How minimized `hwnd` looked when it went, as large as a new picture of it will be (`size`: what
+/// it takes up on the screen, given this one). Made from a preview, so soft: enough to
+/// set off with until there's a sharp one.
+pub fn last_look(hwnd: HWND, size: impl Fn(&Snap) -> (u32, u32)) -> Option<Snap> {
+    let (look, _) = SNAPS.with(|cache| cache.borrow().last_look(hwnd.0 as isize, owner_pid(hwnd)))
+        .filter(|(frame, confirmed)| *confirmed || crate::premin::current(hwnd, frame.taken))?;
+    let (w, h) = size(&look);
+    let (w, h) = fit_dimensions(w, h, ANIMATION_EDGE);
+    enlarged(&look, w, h)
+}
+
+/// `hwnd` is being minimized: is the picture kept of it `right`?
+pub fn confirm_last_look(hwnd: HWND, right: impl Fn(&Snap) -> bool) {
+    let pid = owner_pid(hwnd);
+    SNAPS.with(|cache| {
+        if let Some(c) = cache.borrow_mut().frames.get_mut(&(hwnd.0 as isize)).filter(|c| c.pid == pid) {
+            c.confirmed = right(&c.frame);
+        }
+    });
+}
+
+/// `s` drawn larger, `w` by `h`, smoothly. None if that isn't its shape (the window goes to
+/// another place than it left).
+fn enlarged(s: &Snap, w: u32, h: u32) -> Option<Snap> {
+    let (sw, sh) = (s.w as usize, s.h as usize);
+    let (across, down) = (s.w as u64 * h as u64, s.h as u64 * w as u64);
+    if s.w.min(s.h) < 8 || w < s.w || h < s.h || across.abs_diff(down) > across.max(down) / 100 {
+        return None;
+    }
+    // Where each new pixel's middle falls: the old pixel before it, and how far past it (of 256).
+    let places = |new: u32, old: usize| -> Vec<(usize, u32)> {
+        (0..new as u64).map(|i| {
+            let at = ((2 * i + 1) * 256 * old as u64 / (2 * new as u64)).saturating_sub(128).min((old as u64 - 1) * 256);
+            ((at / 256) as usize, (at % 256) as u32)
+        }).collect()
+    };
+    // A pixel is one number, its colours mixed two at a time.
+    let mix = |a: u32, b: u32, past: u32| {
+        let two = |a: u32, b: u32| (a & 0xFF00FF) * (256 - past) + (b & 0xFF00FF) * past;
+        (two(a, b) >> 8 & 0xFF00FF) | (two(a >> 8, b >> 8) & 0xFF00FF00)
+    };
+    let read = |y: usize, row: &mut [u32]| {
+        for (to, p) in row.iter_mut().zip(s.pixels[y * sw * 4..][..sw * 4].chunks_exact(4)) {
+            *to = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+        }
+    };
+    let columns = places(w, sw);
+    // One pixel more, the last one again: it has none after it.
+    let (mut above, mut under, mut row) = (vec![0u32; sw], vec![0u32; sw], vec![0u32; sw + 1]);
+    let mut pixels = vec![0u8; w as usize * h as usize * 4];
+    for ((y, past), out) in places(h, sh).into_iter().zip(pixels.chunks_exact_mut(w as usize * 4)) {
+        read(y, &mut above);
+        read((y + 1).min(sh - 1), &mut under);
+        for ((to, &a), &b) in row.iter_mut().zip(&above).zip(&under) {
+            *to = mix(a, b, past);
+        }
+        row[sw] = row[sw - 1];
+        for (to, &(x, past)) in out.chunks_exact_mut(4).zip(&columns) {
+            to.copy_from_slice(&mix(row[x], row[x + 1], past).to_le_bytes());
+        }
+    }
+    Some(Snap { pixels, w, h, taken: s.taken, inset: s.inset, dark: s.dark, no_border: s.no_border, shadow: s.shadow })
 }
 
 /// Until when each window on the screen has a picture to minimize with. Read by the keyboard
@@ -813,8 +888,24 @@ fn keep_ready(hwnd: HWND, pid: u32, snap: Option<Snap>, seed: bool) -> bool {
     true
 }
 
+/// The longest a mouse button is held down for the picture taken then to still do.
+const CLICK: Duration = Duration::from_millis(400);
+
+thread_local! {
+    /// The window in front whose icon was last pressed, and when.
+    static PRESSED: std::cell::Cell<Option<(isize, Instant)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The mouse button went down on the icon of `hwnd`, the window in front: it's about to be
+/// minimized, once the button is let go. Its picture is taken meanwhile. Main thread.
+pub fn before_click(hwnd: HWND, notify: HWND, msg: u32) {
+    PRESSED.set(Some((hwnd.0 as isize, Instant::now())));
+    capture_soon(hwnd, notify, msg, Purpose::Preview);
+}
+
 /// The dock is about to minimize `hwnd` (its icon was clicked): take its picture first, waiting
-/// at most `wait` for it, since a minimized window can't be captured. A window too slow to answer
+/// at most `wait` for it, since a minimized window can't be captured (`before_click` has usually
+/// taken it by now). A window too slow to answer
 /// keeps the picture it had. Main thread. True when a picture taken after the click was kept.
 ///
 /// No preview seed is queued: the minimize right after saves this picture at full size.
@@ -825,8 +916,8 @@ pub fn capture_before_minimize(hwnd: HWND, notify: HWND, msg: u32, wait: Duratio
         return keep_ready(hwnd,owner_pid(hwnd),crate::settings::snapshot(hwnd),false);
     }
     let now = Instant::now();
-    // Only a picture taken from now on counts: the window may have changed since the last one.
-    let asked = now;
+    // Only a picture taken from the click on counts: the window may have changed since the last one.
+    let asked = PRESSED.take().filter(|&(h, at)| h == hwnd.0 as isize && at.elapsed() < CLICK).map_or(now, |(_, at)| at);
     // That picture is already in.
     if cached(hwnd, owner_pid(hwnd)).is_some_and(|s| s.taken >= asked) {
         return true;
@@ -1072,7 +1163,7 @@ fn resized(s: &Snap, limit: u32) -> Option<Snap> {
 
 /// The invisible resize borders of a window that can't be asked (minimized): Windows' sizing
 /// border plus padding on the left, right and bottom, none at the top.
-fn guess_inset(hwnd: HWND) -> (i32, i32, i32, i32) {
+pub fn guess_inset(hwnd: HWND) -> (i32, i32, i32, i32) {
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
@@ -1191,6 +1282,39 @@ mod tests {
         cache.demote(1, 1);
         cache.frames.get_mut(&1).unwrap().full = false;
         assert!(cache.minimizing(1, 1).is_none());
+    }
+
+    #[test]
+    fn a_minimized_window_keeps_its_last_look() {
+        let mut cache = FrameCache::default();
+        let mut old = frame(1920, 1080, 0);
+        old.taken -= Duration::from_secs(60);
+        cache.insert(1, 1, Arc::new(old), true);
+        assert!(cache.last_look(1, 1).is_none(), "it's on the screen");
+        cache.frames.get_mut(&1).unwrap().left = Instant::now().checked_sub(Duration::from_secs(59));
+        cache.demote(1, 1);
+        assert!(cache.minimizing(1, 1).is_none());
+        assert_eq!(cache.last_look(1, 1).map(|(s, _)| s.w), Some(PREVIEW_EDGE));
+        assert!(cache.last_look(1, 2).is_none());
+        // It went 10 seconds after the picture: it may have looked different by then.
+        cache.frames.get_mut(&1).unwrap().left = Instant::now().checked_sub(Duration::from_secs(50));
+        assert!(cache.last_look(1, 1).is_none());
+    }
+
+    #[test]
+    fn a_preview_is_enlarged_smoothly_to_the_size_of_a_new_picture() {
+        let mut small = frame(16, 8, 0);
+        for (i, p) in small.pixels.chunks_exact_mut(4).enumerate() {
+            let v = if i % 16 < 8 { 0 } else { 200 };
+            p.copy_from_slice(&[v, v, v, 255]);
+        }
+        let big = enlarged(&small, 32, 16).unwrap();
+        assert_eq!((big.w, big.h, big.pixels.len()), (32, 16, 32 * 16 * 4));
+        let row: Vec<u8> = big.pixels[5 * 32 * 4..][..32 * 4].chunks_exact(4).map(|p| { assert_eq!(p[3], 255); p[0] }).collect();
+        assert!(row[..15].iter().all(|&v| v == 0) && row[17..].iter().all(|&v| v == 200));
+        assert_eq!(row[15..17], [50, 150]);
+        assert_eq!(enlarged(&small, 16, 8).unwrap().pixels, small.pixels);
+        assert!(enlarged(&small, 32, 24).is_none() && enlarged(&small, 8, 4).is_none());
     }
 
     #[test]

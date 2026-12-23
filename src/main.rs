@@ -18,6 +18,7 @@ mod config;
 mod diagnostics;
 mod dock;
 mod desktop_icons;
+mod genie;
 mod gfx;
 mod health;
 mod install;
@@ -256,6 +257,11 @@ fn desktop_never_needs_a_minimize_snapshot() {
 
 pub fn request_window_snapshot(hwnd: HWND) {
     snapshot::capture_soon(hwnd, controller(), WM_APP_SNAP_READY, snapshot::Purpose::Preview);
+}
+
+/// The icon of `hwnd`, the window in front, is being clicked (see `snapshot::before_click`).
+pub fn snapshot_before_click(hwnd: HWND) {
+    snapshot::before_click(hwnd, controller(), WM_APP_SNAP_READY);
 }
 
 /// The dock is about to minimize `hwnd`: its picture as it is right now, for the effect and the

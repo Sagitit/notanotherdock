@@ -2847,6 +2847,11 @@ impl Dock {
             unsafe {
                 SetCapture(self.hwnd);
             }
+            // Letting go minimizes the window in front: its picture is ready by then.
+            let front = unsafe { GetForegroundWindow() };
+            if self.items[i].windows.contains(&front) && !unsafe { IsIconic(front) }.as_bool() && !apps::is_admin_window(front) {
+                crate::snapshot_before_click(front);
+            }
         } else {
             if !self.widget_press(x, y) {
                 self.status_press(x, y);
