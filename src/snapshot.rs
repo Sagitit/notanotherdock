@@ -995,6 +995,22 @@ fn keep(hwnd: HWND, pid: u32, snap: Arc<Snap>) {
     publish_playable();
 }
 
+/// Did the app hand back a picture with nothing in it? What it hasn't drawn is pure black, though
+/// its title bar is often there. A very dark app isn't blank: its background is only nearly black,
+/// or it's pure black (Discord's darkest look) with something in rows all the way down.
+fn is_blank(pixels: &[u8], w: usize) -> bool {
+    let light = |p: &[u8]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+    if pixels.chunks_exact(4).filter(|p| light(p) > 0).count() > pixels.len() / 4 / 4 {
+        return false;
+    }
+    // (Without the sides: a border or scroll bar may be drawn around nothing.)
+    let side = w / 25 + 1;
+    let rows = pixels.chunks_exact(w * 4);
+    let all = rows.len();
+    let drawn = rows.filter(|r| r.chunks_exact(4).skip(side).take(w.saturating_sub(2 * side)).any(|p| light(p) > 24)).count();
+    drawn <= all / 3
+}
+
 unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
     unsafe {
         let from_screen = area.is_some();
@@ -1068,16 +1084,11 @@ unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
                 && GdiFlush().as_bool() {
                 let len = (tw * th * 4) as usize;
                 let mut pixels = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
-                // GDI leaves alpha at 0; make it opaque. Also reject blank (nearly all black) pictures
-                // from the window itself: an app that hands back a black picture often still has its
-                // title bar drawn.
-                let mut lit = 0usize;
+                // GDI leaves alpha at 0; make it opaque.
                 for p in pixels.chunks_exact_mut(4) {
                     p[3] = 255;
-                    if p[0] as u32 + p[1] as u32 + p[2] as u32 > 24 {
-                        lit += 1;
-                    }
                 }
+                let blank = !from_screen && is_blank(&pixels, tw as usize);
                 // Windows hands over the window's 1-pixel border drawn dark (on screen it's faint):
                 // take the pixels just inside it instead, so the picture has no black outline.
                 if !from_screen && tw > 4 && th > 4 {
@@ -1097,7 +1108,7 @@ unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
                 // screen is what's there, however dark: a page in a pure-black dark mode (X)
                 // was turned down every time, and the effect kept playing an old picture of
                 // the window (another page) instead.
-                if from_screen || lit > pixels.len() / 4 / 4 {
+                if !blank {
                     result = Some(Snap { pixels, w: tw as u32, h: th as u32, taken: std::time::Instant::now(), inset, dark: is_dark(hwnd), no_border: !from_screen, shadow: true });
                 }
             }
@@ -1414,6 +1425,22 @@ mod tests {
         assert_eq!(&std::fs::read(&path).unwrap()[4..8], &72u32.to_le_bytes());
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn a_very_dark_window_is_not_a_blank_picture() {
+        let (w, h) = (100usize, 90usize);
+        let picture = |color: &dyn Fn(usize, usize) -> u8| -> Vec<u8> {
+            (0..w * h).flat_map(|i| { let c = color(i % w, i / w); [c, c, c, 255] }).collect()
+        };
+        assert!(is_blank(&picture(&|_, _| 0), w));
+        // Only the title bar, a border and a scroll bar drawn.
+        assert!(is_blank(&picture(&|x, y| if y < 6 || x == 0 || x > 96 || y == h - 1 { 60 } else { 0 }), w));
+        // Nearly black all over, little on it.
+        assert!(!is_blank(&picture(&|x, y| if x < 9 && y % 9 == 0 { 200 } else { 7 }), w));
+        // A pure black page with lines of text.
+        assert!(!is_blank(&picture(&|x, y| if (20..40).contains(&x) && y % 4 < 2 { 200 } else { 0 }), w));
+        assert!(!is_blank(&picture(&|_, _| 255), w));
     }
 
     #[test]
