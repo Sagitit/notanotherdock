@@ -24,7 +24,7 @@ pub(super) struct UsageWidget {
     provider: Provider,
     source: Arc<Mutex<Reading>>,
     reading: Reading,
-    logo: Option<(Vec<u8>, u32, u32)>,
+    logo: Option<Arc<(Vec<u8>, u32, u32)>>,
     page: Option<usize>,
     wide: bool,
 }
@@ -33,7 +33,7 @@ impl UsageWidget {
     pub fn new(provider: Provider) -> Self {
         Self {
             provider, source: provider.subscribe(), reading: Reading::Loading,
-            logo: installed_logo(provider), page: None, wide: false,
+            logo: installed_logo(provider).map(Arc::new), page: None, wide: false,
         }
     }
 
@@ -165,7 +165,7 @@ impl Widget for UsageWidget {
             let second = if windows[other].is_some() { (labels[other].as_ref(), pct.as_str()) }
                 else if used.is_some() { ("Provider", self.name()) } else { ("Status", "No data") };
             return super::paint::rail_details(ctx, surface, heading, Face::Bold, &value, selected,
-                super::paint::Detail::Quota(self.logo.as_ref(), used, usage_accent(ctx.light)), &[first, second]);
+                super::paint::Detail::Quota(self.logo.as_deref(), used, usage_accent(ctx.light)), &[first, second]);
         }
         let s = ctx.s;
         let (pad, logo_side, track_gap) = (12.0 * s, 20.0 * s, 8.0 * s);
@@ -243,7 +243,8 @@ impl Widget for UsageWidget {
             let used = w.map(|w| w.used);
             super::Brief { ring: Some(used.unwrap_or(0.0) as f32 / 100.0), text: used.map_or("\u{2013}".into(), |u| format!("{u:.0}%")), room: "100%", ..Default::default() }
         };
-        super::Brief { more: windows.iter().enumerate().filter(|(i, w)| *i != page && w.is_some()).map(|(_, w)| one(*w)).collect(), ..one(windows[page]) }
+        // The app's logo tells Codex and Claude apart.
+        super::Brief { pic: self.logo.clone(), more: windows.iter().enumerate().filter(|(i, w)| *i != page && w.is_some()).map(|(_, w)| one(*w)).collect(), ..one(windows[page]) }
     }
 
     fn details(&self) -> (Vec<Entry>, Option<&'static str>) {
