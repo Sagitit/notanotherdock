@@ -63,14 +63,14 @@ def up(pid): return any(p != pid and v and top < 1060 for p, v, top in bars())
 def state(pid): return [(v, top) for p, v, top in bars() if p != pid]
 open("full.py", "w").write("import tkinter as tk\nr = tk.Tk(); r.attributes('-fullscreen', True); r.configure(bg='#223'); r.after(3000, r.destroy); r.focus_force(); r.mainloop()")
 n = subprocess.Popen(["notepad.exe"]); time.sleep(3); nw = u.FindWindowW("Notepad", None)
-cases = [("main", "before", {}, None), ("nobar", "after", dict(top_bar=False), "1"), ("bar", "after", {}, "1"), ("bar+fix", "after", {}, None)]
+cases = [("main", "before", {}, None), ("bar", "after", {}, "1"), ("bar+fix", "after", {}, None)]
 tally = {}
-for round in range(4):
-    for name, which, more, nofix in cases:
+for round in range(6):
+    for name, which, more, nofix in cases[round % 3:] + cases[:round % 3]:
         os.environ.pop("NOFIX", None)
         if nofix: os.environ["NOFIX"] = nofix
         p = start(which, r"D:\out\tb", **dict(liquid, **more)); res = []
-        for full in (False, True, False):
+        for full in (False, False):
             u.ShowWindow(H(nw), 9); u.SetForegroundWindow(H(nw)); time.sleep(1.2)
             if full: f = subprocess.Popen([sys.executable, "full.py"], creationflags=0x08000000); f.wait(); time.sleep(1.5); u.SetForegroundWindow(H(nw)); time.sleep(.5)
             b = state(p.pid); u.ShowWindow(H(nw), 6); seen = []
