@@ -56,3 +56,6 @@ for v in "0123":
     os.environ["FROST_TEST"] = v; u.SetWindowPos(H(nw), None, 500, 300, 800, 500, 0x10)
     p = start("after", r"D:\out\f" + v, **liquid); pic("rest" + v, (300, 0, 1500, 60))
     u.SetWindowPos(H(nw), None, 500, 8, 800, 500, 0x10); time.sleep(1.5); pic("frost" + v, (300, 0, 1500, 60)); stop(p)
+u.SetWindowPos(H(nw), None, 500, 300, 800, 500, 0x10)
+for s in (False, True):
+    p = start("after", r"D:\out\s", background_color="acrylic", steady_blur=s); pic("steady" + str(s), (500, 900, 1420, 1080)); stop(p)

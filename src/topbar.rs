@@ -242,10 +242,23 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
     };
     let frost = [frost_layer(&c.CreateHostBackdropBrush()?.cast()?)?, frost_layer(&frost_tint.cast()?)?];
     let try_ = std::env::var("FROST_TEST").unwrap_or_default();
-    if try_ != "0" {
-        frost[0].SetImplicitAnimations(None)?;
-        frost[0].SetOpacity(if try_ == "3" { 0.02 } else { 1.0 })?;
-        if try_ == "2" { frost[0].SetIsVisible(false)?; }
+    frost[0].SetImplicitAnimations(None)?;
+    frost[0].SetOpacity(1.0)?;
+    match try_.as_str() {
+        "0" => {
+            let clip = c.CreateRectangleClipWithSidesAndRadius(0., 0., 4000., 30., v2(1., 1.), v2(1., 1.), v2(1., 1.), v2(1., 1.))?;
+            frost[0].SetClip(&clip)?;
+        }
+        "1" => {
+            let mask: CompositionBrush = gfx.rounded_brush(2.0, None)?.cast()?;
+            frost[0].SetBrush(&crate::effects::masked(&c, &c.CreateHostBackdropBrush()?.cast()?, &mask)?)?;
+        }
+        "2" => {
+            frost[0].SetRelativeSizeAdjustment(v2(1.0, 0.8))?;
+        }
+        _ => {
+            frost[0].SetClip(&c.CreateInsetClipWithInsets(1.0, 1.0, 1.0, 1.0)?)?;
+        }
     }
 
     let pill = c.CreateSpriteVisual()?;
@@ -374,12 +387,7 @@ impl Bar {
             self.covered = covered;
             let try_ = std::env::var("FROST_TEST").unwrap_or_default();
             let _ = self.frost[1].SetOpacity(if covered { 1.0 } else { 0.0 });
-            match try_.as_str() {
-                "0" => { let _ = self.frost[0].SetOpacity(if covered { 1.0 } else { 0.0 }); }
-                "2" => { let _ = self.frost[0].SetIsVisible(covered); }
-                "3" => { let _ = self.frost[0].SetOpacity(if covered { 1.0 } else { 0.02 }); }
-                _ => {}
-            }
+            let _ = try_;
         }
     }
 
