@@ -4,6 +4,7 @@
 //! Windows lets any app you run read the notifications in its notification centre (the
 //! "UserNotificationListener"); it can turn that off in Settings > Privacy > Notifications.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
@@ -25,6 +26,8 @@ pub struct Note {
     pub body: String,
     /// When it came: the time today, or the date before that.
     pub when: String,
+    /// The app's icon (read for the soft look only).
+    pub icon: Option<crate::menu::Pic>,
 }
 
 /// What a background read left for the calendar to pick up: None until it's done, Some(None)
@@ -33,7 +36,7 @@ static RESULT: Mutex<Option<Option<Vec<Note>>>> = Mutex::new(None);
 static READ_VERSION: AtomicUsize = AtomicUsize::new(0);
 
 enum CalendarJob {
-    Read { window: isize, message: u32, version: usize },
+    Read { window: isize, message: u32, version: usize, icons: bool },
     Remove(Vec<u32>),
 }
 
@@ -46,16 +49,42 @@ fn enqueue(job: CalendarJob) {
         std::thread::spawn(move || {
             use windows::Win32::System::Com::*;
             let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+            // Each app's icon, once read.
+            let mut known: HashMap<String, Option<crate::menu::Pic>> = HashMap::new();
             for job in rx {
                 match job {
-                    CalendarJob::Read { window, message, version } => {
-                        let notes = read().ok().flatten();
-                        if let Ok(mut result) = RESULT.lock() {
-                            if version != READ_VERSION.load(Ordering::Acquire) { continue; }
-                            if let Some(list) = &notes { COUNT.store(list.len(), Ordering::Relaxed); }
-                            *result = Some(notes);
+                    CalendarJob::Read { window, message, version, icons } => {
+                        let mut notes = read().ok().flatten();
+                        if icons && let Some(list) = &mut notes {
+                            give_icons(list, &known);
                         }
-                        unsafe { let _ = PostMessageW(HWND(window as *mut _), message, WPARAM(0), LPARAM(0)); }
+                        // Hands a list over, unless it's out of date by now.
+                        let publish = |notes: Option<Vec<Note>>| {
+                            if let Ok(mut result) = RESULT.lock() {
+                                if version != READ_VERSION.load(Ordering::Acquire) { return false; }
+                                if let Some(list) = &notes { COUNT.store(list.len(), Ordering::Relaxed); }
+                                *result = Some(notes);
+                            }
+                            unsafe { let _ = PostMessageW(HWND(window as *mut _), message, WPARAM(0), LPARAM(0)); }
+                            true
+                        };
+                        if !publish(notes.clone()) || !icons {
+                            continue;
+                        }
+                        // The list shows at once; icons not seen before follow.
+                        let Some(mut list) = notes else { continue };
+                        let mut found = false;
+                        for note in &list {
+                            if !note.aumid.is_empty() && !known.contains_key(&note.aumid) {
+                                let pic = crate::apps::load_icon_now(&format!("{}{}", crate::apps::APPS_FOLDER, note.aumid), 64).map(std::sync::Arc::new);
+                                found |= pic.is_some();
+                                known.insert(note.aumid.clone(), pic);
+                            }
+                        }
+                        if found {
+                            give_icons(&mut list, &known);
+                            publish(Some(list));
+                        }
                     }
                     CalendarJob::Remove(ids) => {
                         if let Ok(listener) = UserNotificationListener::Current() {
@@ -69,6 +98,12 @@ fn enqueue(job: CalendarJob) {
         tx
     });
     let _ = QUEUE.send(job);
+}
+
+fn give_icons(list: &mut [Note], known: &HashMap<String, Option<crate::menu::Pic>>) {
+    for note in list {
+        note.icon = known.get(&note.aumid).cloned().flatten();
+    }
 }
 
 fn invalidate_read() -> usize {
@@ -248,9 +283,9 @@ pub fn recount() {
 }
 
 /// Reads the notifications in the background, then posts `msg` to `hwnd`; the result is in
-/// [`take`].
-pub fn fetch(hwnd: HWND, msg: u32) {
-    enqueue(CalendarJob::Read { window: hwnd.0 as isize, message: msg, version: invalidate_read() });
+/// [`take`]. `icons`: with each app's icon (which may arrive in a second message).
+pub fn fetch(hwnd: HWND, msg: u32, icons: bool) {
+    enqueue(CalendarJob::Read { window: hwnd.0 as isize, message: msg, version: invalidate_read(), icons });
 }
 
 /// The finished read, if there is one.
@@ -289,7 +324,7 @@ fn to_note(n: &UserNotification) -> Option<(i64, Note)> {
     let title = lines.first().cloned().unwrap_or_else(|| app.clone());
     let body = lines.iter().skip(1).map(|s| s.replace(['\r', '\n'], " ")).collect::<Vec<_>>().join(" ");
     let time = n.CreationTime().map(|t| t.UniversalTime).unwrap_or(0);
-    Some((time, Note { id, app, aumid, title, body, when: when(time) }))
+    Some((time, Note { id, app, aumid, title, body, when: when(time), icon: None }))
 }
 
 /// "4:44 PM" for today, the short date before that.
