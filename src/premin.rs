@@ -87,10 +87,14 @@ struct Unnamed {
 static UNNAMED: Mutex<Unnamed> = Mutex::new(Unnamed { pressed: None, known: Vec::new() });
 
 impl Unnamed {
-    /// Such a press. True when one there has minimized the window before.
+    /// Such a press. True when one there has minimized the window before, and the last one did too
+    /// (something else may have minimized it just after a click there).
     fn press(&mut self, window: isize, at: POINT, now: Instant) -> bool {
-        self.pressed = Some((window, at, now));
-        self.known.iter().any(|(w, p)| *w == window && (p.x - at.x).abs() <= SLOP && (p.y - at.y).abs() <= SLOP)
+        let near = |p: &POINT, q: POINT| (p.x - q.x).abs() <= SLOP && (p.y - q.y).abs() <= SLOP;
+        if let Some((last, there, _)) = self.pressed.replace((window, at, now)) {
+            self.known.retain(|(w, p)| *w != last || !near(p, there));
+        }
+        self.known.iter().any(|(w, p)| *w == window && near(p, at))
     }
 
     fn minimized(&mut self, window: isize, now: Instant) {
@@ -434,6 +438,23 @@ mod tests {
         u.minimized(7, at(3100));
         assert!(u.press(7, POINT { x: 125, y: 30 }, at(4000)));
         assert!(!u.press(7, POINT { x: 100, y: 20 }, at(4100)) && !u.press(8, button, at(4200)));
+    }
+
+    #[test]
+    fn a_place_whose_click_leaves_the_window_up_is_no_longer_the_button() {
+        let (mut u, t0) = (Unnamed::default(), Instant::now());
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let place = POINT { x: 110, y: 20 };
+        // Some other button, and Win+Down right after it.
+        u.press(7, place, t0);
+        u.minimized(7, at(500));
+        assert!(u.press(7, place, at(2000)));
+        assert!(!u.press(7, place, at(3000)));
+        // One that does minimize it stays known.
+        u.minimized(7, at(3010));
+        assert!(u.press(7, place, at(4000)));
+        u.minimized(7, at(4010));
+        assert!(u.press(7, place, at(5000)));
     }
 
     #[test]

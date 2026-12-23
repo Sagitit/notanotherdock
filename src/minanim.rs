@@ -2627,8 +2627,9 @@ impl Lamp {
         line.SetBrush(&nine)?;
         line.SetOffset(v3(x, y, 0.0))?;
         line.SetSize(v2(w, h))?;
-        under.Children()?.InsertAtTop(&line)?;
+        // (Last what shows: nothing is left behind if a step before it fails.)
         sharp.SetClip(&clip)?;
+        under.Children()?.InsertAtTop(&line)?;
         Ok(line)
     }
 
