@@ -3808,20 +3808,8 @@ impl Dock {
                     self.rebuild();
                 }
             }
-            (PIN, Some(i)) => {
-                let it = &self.items[i];
-                let entry = PinnedApp { name: it.name.clone(), path: it.launch.clone(), args: it.args.clone(), ..PinnedApp::default() };
-                if self.edit_config(|cfg| cfg.pinned.push(entry)) {
-                    self.refresh();
-                }
-            }
-            (UNPIN, Some(i)) => {
-                if let Some(p) = self.items[i].pin_index {
-                    if p < self.cfg.pinned.len() && self.edit_config(|cfg| { cfg.pinned.remove(p); }) {
-                        self.refresh();
-                    }
-                }
-            }
+            (PIN, Some(i)) => self.pin(i),
+            (UNPIN, Some(i)) => self.unpin(i),
             (CLOSE, Some(i)) => self.items[i].windows.iter().for_each(|w| apps::close(*w)),
             (END_TASK, Some(i)) => {
                 apps::end_task(&self.items[i].windows);
@@ -3835,6 +3823,45 @@ impl Dock {
             },
             _ => {}
         }
+    }
+
+    fn pin(&mut self, i: usize) {
+        let it = &self.items[i];
+        let entry = PinnedApp { name: it.name.clone(), path: it.launch.clone(), args: it.args.clone(), ..PinnedApp::default() };
+        if self.edit_config(|cfg| cfg.pinned.push(entry)) {
+            self.refresh();
+        }
+    }
+
+    fn unpin(&mut self, i: usize) {
+        if let Some(p) = self.items[i].pin_index {
+            if p < self.cfg.pinned.len() && self.edit_config(|cfg| { cfg.pinned.remove(p); }) {
+                self.refresh();
+            }
+        }
+    }
+
+    // For the top bar's menus.
+
+    fn item_of(&self, w: HWND) -> Option<usize> {
+        self.items.iter().position(|i| i.windows.contains(&w))
+    }
+
+    pub fn app_of(&self, w: HWND) -> Option<(String, bool, Vec<HWND>)> {
+        self.item_of(w).map(|i| &self.items[i]).map(|i| (i.name.clone(), i.pin_index.is_some(), i.windows.clone()))
+    }
+
+    pub fn open_app_of(&mut self, w: HWND) -> bool {
+        self.item_of(w).map(|i| self.launch(i)).is_some()
+    }
+
+    pub fn keep_app_of(&mut self, w: HWND, keep: bool) -> bool {
+        self.item_of(w).map(|i| if keep { self.pin(i) } else { self.unpin(i) }).is_some()
+    }
+
+    pub fn toggle_auto_hide(&mut self) {
+        self.reload_config();
+        self.set_auto_hide(!self.cfg.behavior.auto_hide);
     }
 
     /// Applies an edit only after it has reached disk.
@@ -4555,8 +4582,17 @@ pub fn flyout_dpi(zone: RECT) -> f32 {
     x.max(96) as f32 / 96.
 }
 
+/// Whether a panel opens below the button at `zone`, from a bar along the top of the screen: that
+/// one gives its own bottom edge as the limit.
+pub fn opens_down(zone: RECT, limit: i32, screen: RECT) -> bool {
+    limit == zone.bottom && limit < (screen.top + screen.bottom) / 2
+}
+
 pub fn flyout_space(zone: RECT, limit: i32, screen: RECT, dpi: f32) -> (i32, i32) {
     let gap = (10. * dpi).ceil() as i32;
+    if opens_down(zone, limit, screen) {
+        return ((screen.right - screen.left - 2 * gap).max(1), (screen.bottom - limit - 2 * gap).max(1));
+    }
     let width = if limit == screen.bottom && zone.top != limit {
         (screen.right - zone.right).max(zone.left - screen.left)
     } else { screen.right - screen.left };
@@ -4577,9 +4613,12 @@ fn flyouts_reserve_both_margins_and_side_rail() {
 /// Center the panel on the clicked zone, sliding only as far as necessary
 /// to keep it visible. Bottom docks already supply their preferred bounds.
 pub fn flyout_rect(zone: RECT, limit: i32, screen: RECT, margin: i32, normal: RECT) -> RECT {
-    if limit != screen.bottom || zone.top == limit { return normal; }
     let w = normal.right - normal.left;
     let h = normal.bottom - normal.top;
+    if opens_down(zone, limit, screen) {
+        return RECT { top: limit + margin, bottom: limit + margin + h, ..normal };
+    }
+    if limit != screen.bottom || zone.top == limit { return normal; }
     let x = if zone.left + zone.right < screen.left + screen.right {
         zone.right + margin
     } else {
@@ -4589,6 +4628,19 @@ pub fn flyout_rect(zone: RECT, limit: i32, screen: RECT, margin: i32, normal: RE
     let left = crate::gfx::fit(x, screen.left + margin, screen.right - w - margin);
     let top = crate::gfx::fit(y, screen.top + margin, screen.bottom - h - margin);
     RECT { left, top, right: left + w, bottom: top + h }
+}
+
+#[test]
+fn flyouts_from_the_top_bar_open_below_it() {
+    let screen = RECT { left: 0, top: -1080, right: 1920, bottom: 0 };
+    let zone = RECT { left: 1700, top: -1077, right: 1740, bottom: -1050 };
+    assert!(opens_down(zone, zone.bottom, screen));
+    assert_eq!(flyout_space(zone, zone.bottom, screen, 1.), (1900, 1030));
+    let above = RECT { left: 1540, top: -1560, right: 1900, bottom: -1060 };
+    assert_eq!(flyout_rect(zone, zone.bottom, screen, 10, above), RECT { left: 1540, top: -1040, right: 1900, bottom: -540 });
+    // A dock's own buttons keep opening upwards, and a side dock's sideways.
+    let low = RECT { left: 1700, top: -50, right: 1740, bottom: -10 };
+    assert!(!opens_down(low, -60, screen) && !opens_down(low, screen.bottom, screen) && !opens_down(low, low.bottom, screen));
 }
 
 #[test]

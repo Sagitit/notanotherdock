@@ -152,6 +152,7 @@ impl View<'_> {
                     row("liquid_vivid", "\u{E790}", "Colour boost", "How vivid things behind the glass look (1 = as they are)", Slider { min: 0.5, max: 2.5, step: 0.05, unit: "×", decimals: 2 }),
                     row("liquid_dark", "\u{E706}", "Tint strength", "Adjust how much of the selected color shows through the glass", Slider { min: 0.0, max: 80.0, step: 1.0, unit: " %", decimals: 0 }),
                     row("liquid_rim", "\u{E7E6}", "Edge highlight", "How bright the light along the glass edge is", pct),
+                    row("top_bar", "\u{E737}", "Top bar", "A slim bar along the top of the screen, with menus, status and the clock", Toggle),
                 ],
             });
         }

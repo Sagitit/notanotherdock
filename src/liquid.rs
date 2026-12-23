@@ -178,6 +178,7 @@ impl Feed {
         let mut dock = RECT::default();
         let _ = unsafe { GetWindowRect(HWND(self.hwnd as *mut _), &mut dock) };
         if self.dock_at.replace(dock) != dock {
+            self.seen.take();
             return true;
         }
         let Ok(changed) = frame.DirtyRegions() else { return true };
@@ -199,7 +200,12 @@ impl Feed {
             .filter(|c| glass.iter().any(|g| overlap(g, c))).collect();
         let Some(all) = near.iter().copied().reduce(|a, b| union(&a, &b)) else { return false };
         // All of it on one piece's own window: perhaps only that glass itself. Look.
-        if glass.iter().any(|g| within(&all, g)) { self.differs(frame, all).unwrap_or(true) } else { true }
+        if glass.iter().any(|g| within(&all, g)) && let Ok(differs) = self.differs(frame, all) {
+            return differs;
+        }
+        // The glass is about to show something newer than what was compared last.
+        self.seen.take();
+        true
     }
 
     /// Whether the screen in `area` (display pixels) looks different from the last time this was

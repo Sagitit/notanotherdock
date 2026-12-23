@@ -37,6 +37,9 @@ const TRAIL_W: f32 = 56.0;
 const INDENT: f32 = 16.0;
 const FONT: f32 = 13.0;
 const RADIUS: f32 = 8.0;
+/// With liquid glass: rounder, and the rows a little closer together.
+const SOFT_RADIUS: f32 = 13.0;
+const SOFT_ROW_H: f32 = 28.0;
 const MIN_W: f32 = 220.0;
 const MAX_W: f32 = 420.0;
 
@@ -390,6 +393,8 @@ struct Menu {
     /// What was clicked, on screen: the menu grows out of it.
     from: RECT,
     dwrite: IDWriteFactory,
+    /// The dock is liquid glass: the menu is drawn softer (see `SOFT_RADIUS`).
+    soft: bool,
     entries: Vec<Entry>,
     /// The group unfolded, if any (top-level index).
     unfolded: Option<usize>,
@@ -683,6 +688,13 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
     picked
 }
 
+/// Closes the menu that's open, as a press outside it does.
+pub fn dismiss() {
+    if RUNNING.with(|r| r.get()) {
+        finish(None);
+    }
+}
+
 /// Ends the menu: it sinks back into the dock, and `run` returns `picked`.
 fn finish(picked: Option<usize>) {
     let h = with(|m| {
@@ -775,6 +787,7 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
             stage,
             from: RECT::default(),
             dwrite,
+            soft: false,
             entries: Vec::new(),
             unfolded: None,
             rows: Vec::new(),
@@ -839,6 +852,8 @@ impl Menu {
 
     /// Works out the rows, the size, and puts the window in place.
     fn layout(&mut self) -> bool {
+        self.soft = crate::config::Config::load().0.glass().liquid;
+        let line_h = if self.soft { SOFT_ROW_H } else { ROW_H };
         let (entries, open) = (&self.entries, self.unfolded);
         self.folding.retain(|&(f, _, _)| matches!(entries.get(f), Some(Entry::Group { .. })) && open != Some(f));
         let mut rows = Vec::new();
@@ -867,7 +882,8 @@ impl Menu {
                 Entry::Header(_) | Entry::FolderTitle(_) => HEAD_H,
                 Entry::Label(_) => LABEL_H,
                 Entry::Rich { .. } | Entry::Meter { .. } => RICH_H,
-                _ => ROW_H,
+                Entry::Field { .. } => ROW_H,
+                _ => line_h,
             };
             rows.push(Row { at: (i, None), top: y, h, column: None });
             y += h;
@@ -882,7 +898,7 @@ impl Menu {
                             widest = widest.max(self.text_width(text, DWRITE_FONT_WEIGHT_NORMAL) + INDENT);
                         }
                     }
-                    let sub_h = |sub: &Entry| if matches!(sub, Entry::Separator) { SEP_H } else { ROW_H };
+                    let sub_h = |sub: &Entry| if matches!(sub, Entry::Separator) { SEP_H } else { line_h };
                     let all: f32 = entries.iter().map(sub_h).sum();
                     tallest_group = tallest_group.max(all);
                     if self.unfolded == Some(i) {
@@ -916,7 +932,7 @@ impl Menu {
         self.content_h = settled;
         // The window has room for the tallest group open (the open one's items already count).
         let open_h = self.unfolded.and_then(|i| match self.entries.get(i) {
-            Some(Entry::Group { entries, .. }) => Some(entries.iter().map(|e| if matches!(e, Entry::Separator) { SEP_H } else { ROW_H }).sum::<f32>()),
+            Some(Entry::Group { entries, .. }) => Some(entries.iter().map(|e| if matches!(e, Entry::Separator) { SEP_H } else { line_h }).sum::<f32>()),
             _ => None,
         });
         let room_h = settled - open_h.unwrap_or(0.0) + tallest_group;
@@ -975,7 +991,7 @@ impl Menu {
             self.region = (-1, -1, -1);
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            let _ = self.round.fit(&self.gfx, &self.panel, RADIUS * s, self.s.max(1.0).round(), edge);
+            let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { SOFT_RADIUS } else { RADIUS } * s, self.s.max(1.0).round(), edge);
         }
         self.fit_height();
         true
@@ -1172,7 +1188,10 @@ impl Menu {
     fn paint(&self) -> Result<()> {
         let s = self.s;
         let (dark, accent) = crate::settings::theme();
-        let ink = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
+        let accent = if self.soft { crate::settings::soft_accent(dark) } else { accent };
+        // On a softly drawn menu's coloured highlight, a row's letters turn white.
+        let plain = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
+        let ink = Cell::new(plain);
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
@@ -1186,7 +1205,10 @@ impl Menu {
             let result = (|| -> Result<()> {
                 // How visible the row being drawn is (rows fade in as their group unfolds).
                 let fade = Cell::new(1.0f32);
-                let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a: a * fade.get() }, None);
+                let brush = |a: f32| {
+                    let ink = ink.get();
+                    ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a: a * fade.get() }, None)
+                };
                 let tinted = |c: D2D1_COLOR_F, a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { a: c.a * a * fade.get(), ..c }, None);
                 let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush, font: PCWSTR| -> Result<()> {
                     let fmt = self.dwrite.CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, w!("en-us"))?;
@@ -1224,6 +1246,9 @@ impl Menu {
                     let rect = |l: f32, r: f32| D2D_RECT_F { left: l * s, top: row.top * s, right: r * s, bottom: (row.top + row.h) * s };
                     let nested = row.at.1.is_some();
                     let lit = self.glow(row.at);
+                    ink.set(plain);
+                    // A folder's tiles keep the quiet highlight: the blue would fight their pictures.
+                    let bold = self.soft && row.column.is_none();
                     if lit > 0.0 {
                         // The highlight fades in and out, and darkens while held down.
                         let held = self.pressed == Some(i) && self.hover == Some(i);
@@ -1235,13 +1260,24 @@ impl Menu {
                         } else {
                             bounds
                         };
-                        let hl = D2D1_ROUNDED_RECT { rect: bounds, radiusX: 4.0 * s, radiusY: 4.0 * s };
-                        ctx.FillRoundedRectangle(&hl, &brush(base * lit)?);
+                        let round = if self.soft { SOFT_RADIUS - INSET } else { 4.0 } * s;
+                        let hl = D2D1_ROUNDED_RECT { rect: bounds, radiusX: round, radiusY: round };
+                        if bold {
+                            ctx.FillRoundedRectangle(&hl, &tinted(accent, lit)?);
+                            if held {
+                                ctx.FillRoundedRectangle(&hl, &tinted(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.14 }, lit)?);
+                            }
+                            let c = plain.0 + (1.0 - plain.0) * lit;
+                            ink.set((c, c, c));
+                        } else {
+                            ctx.FillRoundedRectangle(&hl, &brush(base * lit)?);
+                        }
                     }
                     match e {
                         Entry::Separator => {
                             let y = (row.top + row.h / 2.0) * s;
-                            ctx.FillRectangle(&D2D_RECT_F { left: 0.0, top: y.floor(), right: w * s, bottom: y.floor() + 1.0 }, &brush(if dark { 0.09 } else { 0.08 })?);
+                            let side = if self.soft { INSET + 9.0 } else { 0.0 };
+                            ctx.FillRectangle(&D2D_RECT_F { left: side * s, top: y.floor(), right: (w - side) * s, bottom: y.floor() + 1.0 }, &brush(if dark { 0.09 } else { 0.08 })?);
                         }
                         Entry::Header(t) | Entry::FolderTitle(t) => {
                             let align = if matches!(e, Entry::FolderTitle(_)) { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING };
@@ -1281,7 +1317,18 @@ impl Menu {
                                         radiusX: knob_r,
                                         radiusY: knob_r,
                                     };
-                                    if *enabled {
+                                    if self.soft {
+                                        // Filled, green when on, with a white knob.
+                                        let a = if *enabled { 1.0 } else { 0.45 };
+                                        let green = if dark { D2D1_COLOR_F { r: 0.19, g: 0.77, b: 0.32, a: 1.0 } } else { D2D1_COLOR_F { r: 0.18, g: 0.70, b: 0.31, a: 1.0 } };
+                                        ctx.FillRoundedRectangle(&pill, &brush(if dark { 0.24 } else { 0.18 } * a * (1.0 - t))?);
+                                        ctx.FillRoundedRectangle(&pill, &tinted(green, t * a)?);
+                                        let (kw, kh) = ((9.5 + if held { 1.5 } else { 0.0 }) * s, 7.0 * s);
+                                        let (from_x, to_x) = (cx + kw + 2.0 * s, cx + sw - kw - 2.0 * s);
+                                        let (x, y) = (from_x + (to_x - from_x) * t, cy + sh / 2.0);
+                                        let knob = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x - kw, top: y - kh, right: x + kw, bottom: y + kh }, radiusX: kh, radiusY: kh };
+                                        ctx.FillRoundedRectangle(&knob, &tinted(D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, 0.5 + 0.5 * a)?);
+                                    } else if *enabled {
                                         if t < 1.0 {
                                             ctx.DrawRoundedRectangle(&pill, &brush(alpha * 0.7 * (1.0 - t))?, 1.0 * s, None);
                                             ctx.FillRoundedRectangle(&knob, &brush(alpha * 0.8 * (1.0 - t))?);
@@ -1308,7 +1355,7 @@ impl Menu {
                                         // Fades in while dropping into place.
                                         let r = rect(w - INSET - 40.0, w - INSET - 8.0);
                                         let lift = (1.0 - t) * 4.0 * s;
-                                        text("\u{E73E}", D2D_RECT_F { top: r.top - lift, bottom: r.bottom - lift, ..r }, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &tinted(accent, t)?.cast()?, icons)?;
+                                        text("\u{E73E}", D2D_RECT_F { top: r.top - lift, bottom: r.bottom - lift, ..r }, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &if bold { brush(0.92 * t)? } else { tinted(accent, t)? }.cast()?, icons)?;
                                     }
                                 }
                                 _ => {}

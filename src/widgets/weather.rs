@@ -98,6 +98,14 @@ struct State {
     unknown: bool,
 }
 
+/// The temperature now, in a few letters, while the weather widget is on.
+pub fn short() -> Option<String> {
+    if WANTED.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    with_state(|st| st.now.as_ref().map(|w| format!("{}°", w.temp.round() as i32))).flatten()
+}
+
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static WANTED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);

@@ -314,7 +314,7 @@ impl Overflow {
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            let _ = self.round.fit(&self.gfx, &self.panel, RADIUS * s, s.max(1.0).round(), edge);
+            let _ = self.round.fit(&self.gfx, &self.panel, crate::settings::panel_round(RADIUS) * s, s.max(1.0).round(), edge);
             moved
         }
     }

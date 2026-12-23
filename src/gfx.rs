@@ -1599,7 +1599,7 @@ pub fn battery_colour(pct: u8, plugged: bool, ink: bool) -> D2D1_COLOR_F {
 /// greyscale smoothing so the font keeps its shape, but grid-fitted vertically and with extra
 /// greyscale contrast, so strokes come out solid white rather than half-grey. (GDI-classic
 /// rendering was crisp but made Segoe UI Variable thin and spindly.)
-unsafe fn crisp_text(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory) {
+pub(crate) unsafe fn crisp_text(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory) {
     unsafe {
         ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         if let Ok(f2) = dwrite.cast::<IDWriteFactory2>() {

@@ -159,6 +159,8 @@ struct Calendar {
     from_r: f32,
     /// The panel's full height in pixels (the glass can be shorter while cards leave).
     win_h: f32,
+    /// It hangs below its button (from the top bar) instead of standing on the dock.
+    down: bool,
     /// A card being swiped with the mouse, or springing back.
     drag: Option<Drag>,
     back: Option<Back>,
@@ -427,6 +429,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
             from: RECT::default(),
             from_r: 0.0,
             win_h: 0.0,
+            down: false,
             drag: None,
             back: None,
             frames: crate::frames::FrameClock::new(),
@@ -509,13 +512,18 @@ impl Calendar {
             let most = ((self.height_for(MAX_CARDS + 1) + H) * s).round() as i32;
             let panel = RECT { left: x, top: y, right: x + w, bottom: y + h };
             let panel = crate::dock::flyout_rect(self.zone, dock_top, screen, (10. * s) as i32, panel);
-            let room = RECT { top: panel.bottom - most.max(h), ..panel };
+            self.down = crate::dock::opens_down(self.zone, dock_top, screen);
+            let room = if self.down {
+                RECT { bottom: panel.top + most.max(h), ..panel }
+            } else {
+                RECT { top: panel.bottom - most.max(h), ..panel }
+            };
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, room, s);
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             self.win_h = h as f32;
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            let _ = self.round.fit(&self.gfx, &self.panel, RADIUS * s, s.max(1.0).round(), edge);
+            let _ = self.round.fit(&self.gfx, &self.panel, crate::settings::panel_round(RADIUS) * s, s.max(1.0).round(), edge);
             moved
         }
     }
@@ -532,7 +540,7 @@ impl Calendar {
         }
     }
 
-    /// While cards leave, the glass shrinks from the top without moving the window (resizing a
+    /// While cards leave, the glass shrinks from the top (or, hanging down, from the bottom) without moving the window (resizing a
     /// window every frame can't keep up with the display): the panel moves down inside it.
     fn set_visible_height(&self, nh: f32) {
         if self.stage.moving() {
@@ -540,7 +548,7 @@ impl Calendar {
         }
         let s = self.s;
         let (wf, ph) = (W * s, ((nh + H) * s).min(self.win_h));
-        let top = self.win_h - ph;
+        let top = if self.down { 0.0 } else { self.win_h - ph };
         let (bx, by) = self.stage.base();
         let _ = self.panel.SetOffset(v3(bx, by + top, 0.0));
         let _ = self.panel.SetSize(v2(wf, ph));

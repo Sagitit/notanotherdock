@@ -944,12 +944,16 @@ impl Quick {
             let spare = (SLIDER_H * may_come as f32 * s).round() as i32;
             // And room for the "Add" section to open in without moving the window.
             let adding = (self.add_h() * (1.0 - self.add_open) * s).round() as i32;
-            let room = RECT { top: panel.top - spare - adding, ..panel };
+            let room = if crate::dock::opens_down(self.zone, self.dock_top, screen) {
+                RECT { bottom: panel.bottom + spare + adding, ..panel }
+            } else {
+                RECT { top: panel.top - spare - adding, ..panel }
+            };
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, room, s);
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            let _ = self.round.fit(&self.gfx, &self.panel, RADIUS * s, s.max(1.0).round(), edge);
+            let _ = self.round.fit(&self.gfx, &self.panel, crate::settings::panel_round(RADIUS) * s, s.max(1.0).round(), edge);
             moved
         }
     }
@@ -1000,7 +1004,13 @@ impl Quick {
         let tall = self.stage.panel();
         let s = self.s;
         let short = ((self.height() - self.add_h()) * s).round() as i32;
-        let to = if self.editing { tall } else { RECT { top: tall.bottom - short, ..tall } };
+        let to = if self.editing {
+            tall
+        } else if self.dock_top <= tall.top {
+            RECT { bottom: tall.top + short, ..tall }
+        } else {
+            RECT { top: tall.bottom - short, ..tall }
+        };
         // The sliders and footer: the picture's bottom part.
         let lower = ((self.height() - (self.sliders_y() - 4.0)) * s).round();
         let _ = self.lower.SetSize(v2((tall.right - tall.left) as f32, lower));

@@ -59,6 +59,7 @@ mod snapshot;
 mod startup;
 mod taskbar;
 mod textedit;
+mod topbar;
 
 use dock::*;
 use std::cell::RefCell;
@@ -610,6 +611,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             match id {
                 TIMER_REFRESH => {
                     for_each_dock(|d| d.refresh());
+                    topbar::look();
                     settings::icons_changed();
                 }
                 TIMER_SHOW_DESKTOP => {
@@ -725,7 +727,10 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     sync_docks();
                     for_each_dock(|d| d.rebuild());
                 }
-                TIMER_WALLPAPER => for_each_dock(|d| d.wallpaper_changed()),
+                TIMER_WALLPAPER => {
+                    for_each_dock(|d| d.wallpaper_changed());
+                    topbar::wallpaper_changed();
+                }
                 TIMER_THEME => {
                     for_each_dock(|d| d.theme_changed());
                     quick::theme_changed();
@@ -733,12 +738,14 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     overflow::theme_changed();
                     menu::theme_changed();
                     search::theme_changed();
+                    topbar::theme_changed();
                     settings::theme_changed();
                     setup::theme_changed();
                 }
                 TIMER_SMART => {
                     SMART_PENDING.store(false, Ordering::Relaxed);
                     for_each_dock(|d| d.update_smart_hide());
+                    topbar::look();
                 }
                 TIMER_OWN_TRAY => {
                     // Once Windows has listed the new icon, show it next to the clock (only the
@@ -762,6 +769,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_APP_TRAY => {
             overflow::refresh();
             for_each_dock(|d| d.redraw_status());
+            topbar::look();
             LRESULT(0)
         }
         WM_APP_OPEN_SETTINGS => {
@@ -1101,13 +1109,43 @@ fn sync_configured_docks(cfg: &config::Config) {
             }
             keep
         });
-        for mon in wanted {
+        for &mon in &wanted {
             if docks.iter().any(|d| d.hmon == mon) {
                 continue;
             }
             if let Some(dock) = create_dock(&engine, mon) {
                 docks.push(dock);
             }
+        }
+    });
+    topbar::sync(&engine, cfg, &wanted);
+}
+
+/// The app window `w` belongs to, if the dock shows it: its name, whether it's kept in the dock,
+/// and its windows.
+pub fn app_on_dock(w: HWND) -> Option<(String, bool, Vec<HWND>)> {
+    DOCKS.with(|d| d.try_borrow().ok()?.iter().find_map(|d| d.app_of(w)))
+}
+
+/// Opens another window of the app `w` belongs to, as its dock icon's menu does. False if the dock
+/// doesn't show it.
+pub fn open_on_dock(w: HWND) -> bool {
+    let mut done = false;
+    for_each_dock(|d| done = done || d.open_app_of(w));
+    done
+}
+
+/// Keeps the app `w` belongs to in the dock, or takes it out.
+pub fn keep_on_dock(w: HWND, keep: bool) {
+    let mut done = false;
+    for_each_dock(|d| done = done || d.keep_app_of(w, keep));
+}
+
+pub fn toggle_auto_hide() {
+    let mut done = false;
+    for_each_dock(|d| {
+        if !std::mem::replace(&mut done, true) {
+            d.toggle_auto_hide();
         }
     });
 }
@@ -1208,6 +1246,7 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
             SetTimer(controller(), TIMER_SNAP, BACK_SNAP_MS, None);
         }
         if event == EVENT_SYSTEM_FOREGROUND {
+            topbar::look();
             // Once it has settled in front, save how it looks for minimized-window previews.
             // One that has just come back may be minimized again at once (Win+D twice): sooner.
             SetTimer(controller(), TIMER_SNAP, if just_back() { BACK_SNAP_MS } else { 700 }, None);
@@ -1436,6 +1475,7 @@ fn main() {
         search::configure(ctl, "off");
         trayicon::remove(ctl);
         DOCKS.with(|d| d.borrow_mut().clear());
+        topbar::clear();
         tray::stop();
         // Always give the taskbar back on the way out.
         taskbar::apply(false);

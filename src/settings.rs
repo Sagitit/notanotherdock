@@ -597,6 +597,20 @@ fn with<R>(f: impl FnOnce(&mut Settings) -> R) -> Option<R> {
 /// The Widgets page.
 pub const WIDGETS_PAGE: usize = 5;
 
+/// The accent of what's drawn in the soft look that goes with liquid glass.
+pub fn soft_accent(dark: bool) -> D2D1_COLOR_F {
+    soft::accent(dark)
+}
+
+/// How round the corners of a panel that opens from the dock are: `usual`, or rounder while the
+/// dock is liquid glass.
+pub fn panel_round(usual: f32) -> f32 {
+    if Config::load().0.glass().liquid { 22.0 } else { usual }
+}
+
+/// The About page.
+pub const ABOUT_PAGE: usize = 8;
+
 /// Opens the settings window on page `page`, or on the own page of its card `card`.
 pub fn open_on(engine: &Rc<Engine>, page: usize, card: Option<usize>) {
     open(engine);
@@ -900,6 +914,7 @@ impl View<'_> {
             "now_playing_bar" => c.widgets.now_playing_bar,
             "now_playing_volume" => c.widgets.now_playing_volume,
             "steady_blur" => c.appearance.steady_blur,
+            "top_bar" => c.appearance.top_bar,
             "show_in_recordings" => c.behavior.show_in_recordings,
             "now_playing_paused" => c.widgets.now_playing_paused,
             "now_playing_app_icon" => c.widgets.now_playing_app_icon,
@@ -1174,6 +1189,7 @@ impl Settings {
             "now_playing_bar" => c.widgets.now_playing_bar = v,
             "now_playing_volume" => c.widgets.now_playing_volume = v,
             "steady_blur" => c.appearance.steady_blur = v,
+            "top_bar" => c.appearance.top_bar = v,
             "show_in_recordings" => c.behavior.show_in_recordings = v,
             "now_playing_paused" => c.widgets.now_playing_paused = v,
             "now_playing_app_icon" => c.widgets.now_playing_app_icon = v,
@@ -1438,6 +1454,7 @@ impl Settings {
                     c.appearance.liquid_bend = d.appearance.liquid_bend;
                     c.appearance.liquid_rim = d.appearance.liquid_rim;
                     c.appearance.liquid_dark = d.appearance.liquid_dark;
+                    c.appearance.top_bar = d.appearance.top_bar;
                 }
                 _ => {
                     c.layout.corner_radius = d.layout.corner_radius;
@@ -3451,7 +3468,7 @@ mod tests {
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "glass_theme", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
-        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
+        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "top_bar", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",

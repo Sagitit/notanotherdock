@@ -83,6 +83,8 @@ pub struct AppearanceConfig {
     pub liquid_bend: f32,
     pub liquid_rim: f32,
     pub liquid_dark: f32,
+    /// With liquid glass: a slim bar along the top of the screen, with menus, status and the clock.
+    pub top_bar: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -104,6 +106,7 @@ impl Default for AppearanceConfig {
             liquid_bend: 24.0,
             liquid_rim: 65.0,
             liquid_dark: 12.0,
+            top_bar: true,
         }
     }
 }
