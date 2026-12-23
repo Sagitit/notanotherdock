@@ -3153,7 +3153,7 @@ impl Rounded {
         Rounded { layers, border: Vec::new(), look: None, corners, radius: 0.0 }
     }
 
-    /// The property set whose "Scale" sizes the corners (see [`Rounded::corner_scale`]).
+    /// Gives the tint the colour that goes with the theme now.
     pub fn retint(&self) {
         self.retint_with(panel_tint(crate::settings::panel_dark()));
     }
@@ -3166,6 +3166,7 @@ impl Rounded {
         }
     }
 
+    /// The property set whose "Scale" sizes the corners (see [`Rounded::corner_scale`]).
     pub fn corners(&self) -> Option<&CompositionPropertySet> {
         self.corners.as_ref()
     }

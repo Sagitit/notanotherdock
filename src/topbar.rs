@@ -587,28 +587,47 @@ fn front_name() -> String {
 }
 
 fn app_name(w: HWND) -> String {
-    thread_local! {
-        /// The last answers: the same window is asked about every second.
-        static NAMES: RefCell<Vec<(isize, String)>> = const { RefCell::new(Vec::new()) };
-    }
     if crate::apps::is_dock_settings(w) {
         return "Not Another Dock".into();
     }
     if let Some(name) = crate::app_on_dock(w).map(|a| a.0) {
         return name;
     }
-    if let Some(name) = NAMES.with(|n| n.borrow().iter().find(|(h, _)| *h == w.0 as isize).map(|(_, n)| n.clone())) {
+    name_of(&crate::apps::window_exe(w), || title(w), crate::apps::friendly_name)
+}
+
+/// The name of the program at `exe`, or its window's title now for Store apps (they share one
+/// program). A program's name is looked up once: the bar asks every second. A title can change
+/// and Windows gives a closed window's handle to a new one, so neither is kept.
+fn name_of(exe: &str, title: impl FnOnce() -> String, look_up: impl FnOnce(&str) -> String) -> String {
+    thread_local! {
+        static NAMES: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    }
+    if exe.is_empty() || exe.to_ascii_lowercase().ends_with("applicationframehost.exe") {
+        return title();
+    }
+    if let Some(name) = NAMES.with(|n| n.borrow().iter().find(|(e, _)| e == exe).map(|(_, n)| n.clone())) {
         return name;
     }
-    let exe = crate::apps::window_exe(w);
-    // Store apps share one program: their windows have the names.
-    let name = if exe.is_empty() || exe.to_ascii_lowercase().ends_with("applicationframehost.exe") { title(w) } else { crate::apps::friendly_name(&exe) };
+    let name = look_up(exe);
     NAMES.with(|n| {
         let mut n = n.borrow_mut();
         n.truncate(15);
-        n.insert(0, (w.0 as isize, name.clone()));
+        n.insert(0, (exe.to_string(), name.clone()));
     });
     name
+}
+
+#[test]
+fn a_store_apps_name_follows_its_title() {
+    let store = r"C:\Windows\System32\ApplicationFrameHost.exe";
+    let named = |exe: &str, title: &str| name_of(exe, || title.into(), |e| format!("name of {e}"));
+    assert_eq!(named(store, "Calculator"), "Calculator");
+    assert_eq!(named(store, "Photos"), "Photos");
+    assert_eq!(named("a.exe", "One - A"), "name of a.exe");
+    // Kept from the first time, and per program.
+    assert_eq!(name_of("a.exe", String::new, |_| unreachable!()), "name of a.exe");
+    assert_eq!(named("b.exe", "One - A"), "name of b.exe");
 }
 
 fn title(w: HWND) -> String {
