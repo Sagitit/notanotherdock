@@ -3041,7 +3041,7 @@ fn follow_corners(c: &Compositor, nine: &CompositionNineGridBrush, corners: &Com
 /// Liquid glass for a pop-up panel: its part of the screen copy, taken a little larger than
 /// the panel and squeezed at the edges (a nine-grid), cut to the panel's rounded shape. Like
 /// the dock's glass (`Dock::liquid_lens`); it follows the panel as it slides and grows.
-fn lens(c: &Compositor, panel: &ContainerVisual, area: &crate::liquid::Area, r: f32, reach: f32, s: f32, mask: &CompositionBrush) -> Result<CompositionMaskBrush> {
+fn lens(c: &Compositor, panel: &ContainerVisual, area: &crate::liquid::Area, r: f32, reach: f32, s: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
     let band = (r * 0.95).max(8.0 * s).round();
     let patch = c.CreateVisualSurface()?;
     patch.SetSourceVisual(&area.visual)?;
@@ -3055,16 +3055,49 @@ fn lens(c: &Compositor, panel: &ContainerVisual, area: &crate::liquid::Area, r: 
         ex.SetReferenceParameter(&HSTRING::from("p"), panel)?;
         patch.StartAnimation(&HSTRING::from(prop), &ex)?;
     }
-    let picture = c.CreateSurfaceBrushWithSurface(&patch)?;
-    picture.SetStretch(CompositionStretch::Fill)?;
-    let grid = c.CreateNineGridBrush()?;
-    grid.SetSource(&picture)?;
-    grid.SetInsets(reach + band)?;
-    grid.SetInsetScales(band / (reach + band))?;
-    let shaped = c.CreateMaskBrush()?;
-    shaped.SetSource(&grid)?;
-    shaped.SetMask(mask)?;
-    Ok(shaped)
+    bend(c, panel, &patch, band, reach, mask)
+}
+
+/// Bends `patch`, the picture behind `piece` and `reach` pixels around it, like the edge of a
+/// thick slab of glass, and cuts it to `mask`. What's just outside the piece shows squeezed
+/// along its edges, in a band `band` wide; the middle stays as it is.
+///
+/// The band bends in two steps, gently inside and hard by the rim, as a rounded edge does; in
+/// the hard part red, green and blue part a little, for the faint colour fringe of real glass.
+/// It's all worked out by the compositor, so it follows the piece as it moves and grows.
+pub fn bend(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, reach: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
+    let (outer, rim) = bend_steps(band, reach);
+    // `patch` is squeezed from `reach` around the piece to `outer` around it.
+    let squeezed = |patch: &CompositionVisualSurface, from: f32, to: f32, band: f32| -> Result<CompositionNineGridBrush> {
+        let picture = c.CreateSurfaceBrushWithSurface(patch)?;
+        picture.SetStretch(CompositionStretch::Fill)?;
+        let grid = c.CreateNineGridBrush()?;
+        grid.SetSource(&picture)?;
+        grid.SetInsets(from + band)?;
+        grid.SetInsetScales((to + band) / (from + band))?;
+        Ok(grid)
+    };
+    let gentle = c.CreateSpriteVisual()?;
+    gentle.SetBrush(&squeezed(patch, reach, outer, band)?)?;
+    let half = c.CreateVisualSurface()?;
+    half.SetSourceVisual(&gentle)?;
+    let size = HSTRING::from(format!("Vector2(p.Size.X + {0}, p.Size.Y + {0})", 2.0 * outer));
+    for (target, prop) in [(gentle.cast::<CompositionObject>()?, "Size"), (half.cast()?, "SourceSize")] {
+        let ex = c.CreateExpressionAnimationWithExpression(&size)?;
+        ex.SetReferenceParameter(&HSTRING::from("p"), piece)?;
+        target.StartAnimation(&HSTRING::from(prop), &ex)?;
+    }
+    let color = |k: f32| -> Result<CompositionBrush> { squeezed(&half, outer, 0.0, rim * k)?.cast() };
+    Ok(crate::effects::split_masked(c, &[color(1.0 + FRINGE)?, color(1.0)?, color(1.0 - FRINGE)?], mask)?.cast()?)
+}
+
+/// How far the colours part at the rim of liquid glass.
+const FRINGE: f32 = 0.1;
+
+/// [`bend`]'s two steps: how much of `reach` is left for the hard bend by the rim, and how
+/// wide that bend is.
+fn bend_steps(band: f32, reach: f32) -> (f32, f32) {
+    ((reach * 0.6).round(), (band * 0.45).max(1.0))
 }
 
 impl Rounded {

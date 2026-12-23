@@ -102,20 +102,16 @@ impl Dock {
             plate.Children()?.InsertAtTop(&specks)?;
         }
         if look.liquid {
-            self.liquid_shine(&plate, &mask, r, m.s)?;
+            self.liquid_shine(&plate, r, m.s, shared)?;
             return Ok(plate);
         }
         Ok(plate)
     }
 
-    /// Liquid glass's light, like light bending through a thick slab of glass: the edge catches
-    /// it brightly at the top-left and bottom-right corners and dimly elsewhere, with a soft lit
-    /// band just inside the rim.
     /// Liquid glass's body: the live copy of the screen behind this piece of glass, bent near
-    /// its edges like thick glass. The piece takes a slightly larger patch than it covers and
-    /// squeezes the outer band of it (a nine-grid stretch), so what's just outside the glass
-    /// shows, compressed, along its edges, while the middle stays as it is. The patch follows
-    /// the piece as it grows and slides, worked out by the compositor every frame.
+    /// its edges like thick glass (see `gfx::bend`). The piece takes a slightly larger patch than
+    /// it covers; the patch follows the piece as it grows and slides, worked out by the
+    /// compositor every frame.
     fn liquid_lens(&self, plate: &ContainerVisual, mask: &CompositionBrush, r: f32, s: f32) -> Result<()> {
         let Some(liquid) = self.visuals.liquid.as_ref() else { return Ok(()) };
         let c = &self.gfx.compositor;
@@ -135,17 +131,8 @@ impl Dock {
             ex.SetReferenceParameter(&HSTRING::from("w"), &self.gfx.root)?;
             patch.StartAnimation(&HSTRING::from(prop), &ex)?;
         }
-        let picture = c.CreateSurfaceBrushWithSurface(&patch)?;
-        picture.SetStretch(CompositionStretch::Fill)?;
-        let lens = c.CreateNineGridBrush()?;
-        lens.SetSource(&picture)?;
-        lens.SetInsets(reach + band)?;
-        lens.SetInsetScales(band / (reach + band))?;
         let body = c.CreateSpriteVisual()?;
-        let shaped = c.CreateMaskBrush()?;
-        shaped.SetSource(&lens)?;
-        shaped.SetMask(mask)?;
-        body.SetBrush(&shaped)?;
+        body.SetBrush(&crate::gfx::bend(c, plate, &patch, band, reach, mask)?)?;
         body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
         plate.Children()?.InsertAtTop(&body)?;
         Ok(())
@@ -243,8 +230,36 @@ impl Dock {
         Ok(())
     }
 
-    fn liquid_shine(&self, plate: &ContainerVisual, _mask: &CompositionBrush, r: f32, s: f32) -> Result<()> {
-        crate::gfx::liquid_rim(&self.gfx, plate, r, s, self.cfg.appearance.liquid_rim / 100.0)?;
+    /// The light on the edge of a piece of liquid glass. On the dock's own pieces (`follow`) it
+    /// also gathers near the pointer and moves along with it.
+    fn liquid_shine(&self, plate: &ContainerVisual, r: f32, s: f32, follow: bool) -> Result<()> {
+        let rim = self.cfg.appearance.liquid_rim / 100.0;
+        crate::gfx::liquid_rim(&self.gfx, plate, r, s, rim)?;
+        let Some(g) = self.visuals.g.as_ref().filter(|_| follow && rim > 0.0 && !self.cfg.animation.reduce_motion) else { return Ok(()) };
+        let c = &self.gfx.compositor;
+        let reach = self.metrics().plate_h;
+        for (thick, peak) in [(5.0 * s, 0.32), (1.4 * s, 1.0)] {
+            let light = c.CreateRadialGradientBrush()?;
+            light.SetMappingMode(CompositionMappingMode::Absolute)?;
+            light.SetEllipseRadius(v2(reach * 1.9, reach * 1.3))?;
+            for (at, a) in [(0.0, 1.0), (0.45, 0.45), (1.0, 0.0)] {
+                let a = (a * peak * rim.sqrt() * 255.0).round() as u8;
+                light.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color((255, 255, 255, a)))?)?;
+            }
+            let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from("Vector2(g.PX - p.Offset.X, g.PY - p.Offset.Y)"))?;
+            ex.SetReferenceParameter(&HSTRING::from("g"), g)?;
+            ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
+            light.StartAnimation(&HSTRING::from("EllipseCenter"), &ex)?;
+            let brush = c.CreateMaskBrush()?;
+            brush.SetSource(&self.gfx.rounded_brush(r, Some((thick.max(1.0), color((255, 255, 255, 255)))))?)?;
+            brush.SetMask(&light)?;
+            let layer = c.CreateSpriteVisual()?;
+            layer.SetBrush(&brush)?;
+            layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            // It comes and goes with the magnification.
+            bind(c, &layer, "Opacity", "g.H", &[("g", g)])?;
+            plate.Children()?.InsertAtTop(&layer)?;
+        }
         Ok(())
     }
 

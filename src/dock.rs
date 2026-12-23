@@ -931,7 +931,7 @@ impl Dock {
         self.strip.slots.clear();
         self.strip.held = None;
         crate::widgets::set_resize_held(false);
-        for (k, v) in [("H", 0.0), ("L", mid), ("R", mid), ("ML", 0.0), ("MR", 0.0), ("SR", 0.0), ("SC", 0.0), ("SR2", 0.0), ("SC2", 0.0), ("TL", mid), ("TM", 0.0)] {
+        for (k, v) in [("H", 0.0), ("L", mid), ("R", mid), ("ML", 0.0), ("MR", 0.0), ("SR", 0.0), ("SC", 0.0), ("SR2", 0.0), ("SC2", 0.0), ("TL", mid), ("TM", 0.0), ("PX", mid), ("PY", 0.0)] {
             g.InsertScalar(&HSTRING::from(k), v)?;
         }
         self.visuals.h = 0.0;
@@ -2528,6 +2528,11 @@ impl Dock {
             // Moved off the side, or up past the top of the magnified icons.
             self.on_mouse_leave();
             return;
+        }
+        if self.cfg.glass().liquid && let Some(g) = &self.visuals.g {
+            // The light on the glass's edge follows the pointer (see `liquid_shine`).
+            set(g, "PX", x);
+            set(g, "PY", y);
         }
         self.pointer.mouse = (x, y);
         self.apply(Some(x));
