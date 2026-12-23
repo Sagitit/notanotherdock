@@ -119,7 +119,7 @@ impl Dock {
         // Preserve an undistorted centre even for short, highly rounded pills.
         let half = self.metrics().plate_h * 0.5;
         let band = (r * 0.8).max(6.0*s).min(half*0.64).max(1.);
-        let reach = (band * 0.95 * (1.0 - (-self.cfg.appearance.liquid_bend * s / band.max(1.)).exp())).round();
+        let reach = crate::gfx::bend_reach(band, self.cfg.appearance.liquid_bend * s);
         let patch = c.CreateVisualSurface()?;
         patch.SetSourceVisual(&liquid.visual)?;
         for (prop, expr) in [
@@ -238,28 +238,26 @@ impl Dock {
         let Some(g) = self.visuals.g.as_ref().filter(|_| follow && rim > 0.0 && !self.cfg.animation.reduce_motion) else { return Ok(()) };
         let c = &self.gfx.compositor;
         let reach = self.metrics().plate_h;
-        for (thick, peak) in [(5.0 * s, 0.32), (1.4 * s, 1.0)] {
-            let light = c.CreateRadialGradientBrush()?;
-            light.SetMappingMode(CompositionMappingMode::Absolute)?;
-            light.SetEllipseRadius(v2(reach * 1.9, reach * 1.3))?;
-            for (at, a) in [(0.0, 1.0), (0.45, 0.45), (1.0, 0.0)] {
-                let a = (a * peak * rim.sqrt() * 255.0).round() as u8;
-                light.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color((255, 255, 255, a)))?)?;
-            }
-            let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from("Vector2(g.PX - p.Offset.X, g.PY - p.Offset.Y)"))?;
-            ex.SetReferenceParameter(&HSTRING::from("g"), g)?;
-            ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
-            light.StartAnimation(&HSTRING::from("EllipseCenter"), &ex)?;
-            let brush = c.CreateMaskBrush()?;
-            brush.SetSource(&self.gfx.rounded_brush(r, Some((thick.max(1.0), color((255, 255, 255, 255)))))?)?;
-            brush.SetMask(&light)?;
-            let layer = c.CreateSpriteVisual()?;
-            layer.SetBrush(&brush)?;
-            layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-            // It comes and goes with the magnification.
-            bind(c, &layer, "Opacity", "g.H", &[("g", g)])?;
-            plate.Children()?.InsertAtTop(&layer)?;
+        let light = c.CreateRadialGradientBrush()?;
+        light.SetMappingMode(CompositionMappingMode::Absolute)?;
+        light.SetEllipseRadius(v2(reach * 2.2, reach * 1.5))?;
+        for (at, a) in [(0.0, 1.0), (0.4, 0.6), (1.0, 0.0)] {
+            let a = (a * rim.sqrt() * 255.0).round() as u8;
+            light.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color((255, 255, 255, a)))?)?;
         }
+        let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from("Vector2(g.PX - p.Offset.X, g.PY - p.Offset.Y)"))?;
+        ex.SetReferenceParameter(&HSTRING::from("g"), g)?;
+        ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
+        light.StartAnimation(&HSTRING::from("EllipseCenter"), &ex)?;
+        let brush = c.CreateMaskBrush()?;
+        brush.SetSource(&self.gfx.rounded_brush(r, Some(((1.8 * s).max(1.0), color((255, 255, 255, 255)))))?)?;
+        brush.SetMask(&light)?;
+        let layer = c.CreateSpriteVisual()?;
+        layer.SetBrush(&brush)?;
+        layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        // It comes and goes with the magnification.
+        bind(c, &layer, "Opacity", "g.H", &[("g", g)])?;
+        plate.Children()?.InsertAtTop(&layer)?;
         Ok(())
     }
 

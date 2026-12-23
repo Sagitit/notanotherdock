@@ -156,6 +156,8 @@ struct Feed {
     retired: Option<Direct3D11CaptureFramePool>,
     /// A newer frame than the dock's own copy was drawn from.
     fresh: bool,
+    /// Where the dock window was at the last frame: moved or resized, it needs a new copy.
+    dock_at: std::cell::Cell<RECT>,
     /// The display's top-left corner on screen (capture pixels start there).
     origin: POINT,
     /// The display's area on screen.
@@ -164,6 +166,39 @@ struct Feed {
     /// Blur radius (at 100% scaling) and colour boost, from the settings.
     blur: f32,
     vivid: f32,
+}
+
+impl Feed {
+    /// Whether anything changed on screen in `frame` where a piece of glass takes its picture
+    /// from. (Always, before Windows 11 24H2: older Windows doesn't say what changed.)
+    fn stirred(&self, frame: &Frame) -> bool {
+        let mut dock = RECT::default();
+        let _ = unsafe { GetWindowRect(HWND(self.hwnd as *mut _), &mut dock) };
+        if self.dock_at.replace(dock) != dock {
+            return true;
+        }
+        let Ok(changed) = frame.DirtyRegions() else { return true };
+        // The blur draws in what's just outside.
+        let soft = (self.blur * self.s * 3.0).ceil() as i32 + 1;
+        let mut glass = Vec::new();
+        let mut add = |hwnd: HWND, reach: i32| unsafe {
+            let mut wr = RECT::default();
+            if GetWindowRect(hwnd, &mut wr).is_ok() {
+                let size = (wr.right - wr.left + 2 * reach, wr.bottom - wr.top + 2 * reach);
+                let at = source(wr, reach, size, self.monitor);
+                let (x, y) = (at.x - self.origin.x, at.y - self.origin.y);
+                glass.push(RECT { left: x - soft, top: y - soft, right: x + size.0 + soft, bottom: y + size.1 + soft });
+            }
+        };
+        add(HWND(self.hwnd as *mut _), 0);
+        AREAS.with(|a| a.borrow().values().for_each(|a| add(a.hwnd, a.reach)));
+        changed.into_iter().any(|c| overlaps(&glass, (c.X, c.Y, c.Width, c.Height)))
+    }
+}
+
+/// Whether the area at `x`, `y`, `w` by `h` pixels big, touches any of `glass`.
+fn overlaps(glass: &[RECT], (x, y, w, h): (i32, i32, i32, i32)) -> bool {
+    glass.iter().any(|g| x < g.right && x + w > g.left && y < g.bottom && y + h > g.top)
 }
 
 thread_local! {
@@ -176,10 +211,15 @@ pub fn on_message(hwnd: HWND) {
     let Some(feed) = FEEDS.with(|f| f.borrow().iter().find(|f| f.borrow().hwnd == hwnd.0 as isize).cloned()) else { return };
     let Ok(mut f) = feed.try_borrow_mut() else { return };
     f.waiting.store(false, Ordering::Release);
-    let mut got = false;
+    let (mut got, mut stirred) = (false, false);
     while let Ok(frame) = f.pool.TryGetNextFrame() {
+        // Windows also hands over a frame when only the dock itself changed, which it leaves out
+        // of the picture: drawing the glass for it would bring on the next one, and so on.
+        if f.last.is_none() || f.retired.is_some() || f.stirred(&frame) {
+            f.fresh = true;
+            stirred = true;
+        }
         f.last = Some(frame);
-        f.fresh = true;
         got = true;
     }
     if got {
@@ -188,7 +228,9 @@ pub fn on_message(hwnd: HWND) {
             let _ = old.Close();
         }
     }
-    let _ = draw_areas(&f);
+    if stirred || !got || AREAS.with(|a| a.borrow().values().any(|a| a.wanted.get())) {
+        let _ = draw_areas(&f);
+    }
 }
 
 pub struct Liquid {
@@ -283,6 +325,7 @@ impl Liquid {
                 last: None,
                 retired: None,
                 fresh: false,
+                dock_at: Default::default(),
                 origin: POINT { x: mi.rcMonitor.left, y: mi.rcMonitor.top },
                 monitor: mi.rcMonitor,
                 s,
@@ -570,4 +613,14 @@ fn set_f32(e: &ID2D1Effect, index: u32, v: f32) -> Result<()> {
 
 fn set_u32(e: &ID2D1Effect, index: u32, v: u32) -> Result<()> {
     unsafe { e.SetValue(index, D2D1_PROPERTY_TYPE_ENUM, &v.to_le_bytes()) }
+}
+
+#[test]
+fn only_changes_near_the_glass_redraw_it() {
+    let glass = [RECT { left: 100, top: 900, right: 700, bottom: 1000 }];
+    assert!(overlaps(&glass, (650, 950, 10, 10)));
+    assert!(overlaps(&glass, (0, 0, 1920, 1080)));
+    assert!(!overlaps(&glass, (700, 900, 50, 50)));
+    assert!(!overlaps(&glass, (0, 0, 1920, 900)));
+    assert!(!overlaps(&[], (0, 0, 1920, 1080)));
 }

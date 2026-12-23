@@ -3105,7 +3105,14 @@ fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurfac
 }
 
 /// How far the colours part at the rim of liquid glass.
-const FRINGE: f32 = 0.1;
+const FRINGE: f32 = 0.2;
+
+/// How far around a piece its glass gathers light from, for a bend setting of `bend` pixels: about
+/// that far, easing off so a thin edge is never asked to squeeze in too much.
+pub fn bend_reach(band: f32, bend: f32) -> f32 {
+    let most = band * 2.0;
+    (most * (1.0 - (-bend / most.max(1.0)).exp())).round()
+}
 
 /// [`bend`]'s two steps: how much of `reach` is left for the hard bend by the rim, and how
 /// wide that bend is.
@@ -4461,6 +4468,15 @@ mod status_highlight_tests {
             assert_eq!(status_highlight(true, &zones, 1, w, end_r, s)[2], 6. * s);
         }
     }
+}
+
+#[test]
+fn a_stronger_bend_reaches_further_but_never_too_far() {
+    let reach = [0.0, 6.0, 12.0, 28.0, 40.0].map(|b| bend_reach(16.0, b));
+    assert_eq!(reach[0], 0.0);
+    assert!(reach.windows(2).all(|r| r[0] < r[1]) && reach[4] <= 32.0, "{reach:?}");
+    let (outer, rim) = bend_steps(16.0, reach[4]);
+    assert!(outer < reach[4] && rim * (1.0 + FRINGE) < 16.0);
 }
 
 #[test]
