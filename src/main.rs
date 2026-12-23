@@ -1247,6 +1247,11 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
         }
         if event == EVENT_SYSTEM_FOREGROUND {
             topbar::look();
+            if taskbar::is_hidden() && taskbar::is_taskbar(hwnd) && std::env::var("NOFIX").is_err() {
+                // With the last window gone, Windows hands the focus to its hidden taskbar, which
+                // would slide up over the dock.
+                SetTimer(controller(), TIMER_TASKBAR, 30, None);
+            }
             // Once it has settled in front, save how it looks for minimized-window previews.
             // One that has just come back may be minimized again at once (Win+D twice): sooner.
             SetTimer(controller(), TIMER_SNAP, if just_back() { BACK_SNAP_MS } else { 700 }, None);
