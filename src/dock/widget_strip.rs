@@ -131,6 +131,7 @@ impl Dock {
         bind(&c, &ghost, "Opacity", TAKEOVER_OUT, &[("f", &fx)])?;
         bind_takeover(&c, &brush, &spare_brush, &fx,self.cfg.layout.dock_edge.side())?;
         widget.attach(&c, &sprite)?;
+        widget.attach_takeover(&c, &ghost, &fx, self.cfg.layout.dock_edge.side())?;
         // Single-zone pills keep the hover fill separate from changing text and page transitions.
         let highlight = if matches!(widget.id(),crate::widgets::WidgetId::Music | crate::widgets::WidgetId::Stocks) {
             None
@@ -257,6 +258,9 @@ impl Dock {
                 && slot.page.is_some() && slot.scroll_dir == 0 && !resizing;
             let busy = same_player || slot.fx_until.is_some_and(|t| t > now);
             let target = if busy { slot.surface.clone() } else { slot.spare.clone() };
+            if !busy {
+                slot.widget.leaving();
+            }
             if let Ok(drawn) = slot.widget.draw(&ctx, &target) {
                 slot.drawn = key;
                 // The new picture takes over: it shows on the widget, the last on the ghost.

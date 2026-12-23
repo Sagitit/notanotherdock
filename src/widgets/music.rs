@@ -19,10 +19,18 @@ pub struct MusicWidget {
     masks: [Option<(f32, bool, CompositionMaskBrush)>; 2],
     lit: Option<(usize, bool, [f32; 5])>,
     c: Option<Compositor>,
+    sprite: Option<SpriteVisual>,
     /// The bar: its box (clipped round) and the fill inside, stretched by the compositor as
     /// the song plays.
     bar_box: Option<ContainerVisual>,
     fill: Option<SpriteVisual>,
+    /// The same two for the picture going while another player slides in, held still.
+    old_box: Option<ContainerVisual>,
+    old_fill: Option<SpriteVisual>,
+    /// The song last drawn (`now` is already the next one when it leaves).
+    drawn: Now,
+    /// Another player: its fill starts where its song is, instead of gliding there.
+    jump: bool,
     /// Where the bar is within the widget: [left, top, right, bottom].
     bar: Option<[f32; 4]>,
     /// The fill's colour (white, or black on light glass).
@@ -179,7 +187,7 @@ impl MusicWidget {
         if self.last_progress == Some(stamp) { return; }
         self.last_progress=Some(stamp);
         let playing = self.now.playing && left > 0.05;
-        let blend = if crate::motion::reduced() { 0. } else { 0.16_f32.min(left * 0.5) };
+        let blend = if std::mem::take(&mut self.jump) || crate::motion::reduced() { 0. } else { 0.16_f32.min(left * 0.5) };
         if blend <= 0. && !playing {
             self.show_at(at);
             return;
@@ -218,6 +226,10 @@ impl MusicWidget {
         let (Some(bar_box), Some(fill)) = (&self.bar_box, &self.fill) else {
             return Ok(());
         };
+        Self::lay_bar(c, bar_box, fill, bar, ink)
+    }
+
+    fn lay_bar(c: &Compositor, bar_box: &ContainerVisual, fill: &SpriteVisual, bar: Option<[f32; 4]>, ink: bool) -> Result<()> {
         let Some(b) = bar else { return bar_box.SetIsVisible(false) };
         let size = v2(b[2] - b[0], b[3] - b[1]);
         bar_box.SetOffset(v3(b[0], b[1], 0.0))?;
@@ -230,6 +242,26 @@ impl MusicWidget {
         let v = if ink { 0 } else { 255 };
         fill.SetBrush(&c.CreateColorBrushWithColor(color((v, v, v, 235)))?)?;
         bar_box.SetIsVisible(true)
+    }
+
+    /// A box for the bar on `parent`, moving with its picture. Cut off where the picture is.
+    fn sliding_bar(c: &Compositor, parent: &SpriteVisual, fx: &CompositionPropertySet, shift: &str, side: bool) -> Result<(ContainerVisual, SpriteVisual)> {
+        let view = c.CreateContainerVisual()?;
+        view.SetRelativeSizeAdjustment(v2(1., 1.))?;
+        view.SetClip(&c.CreateInsetClip()?)?;
+        let slide = c.CreateContainerVisual()?;
+        let offset = if side { format!("Vector3({shift}, 0, 0)") } else { format!("Vector3(0, {shift}, 0)") };
+        let a = c.CreateExpressionAnimationWithExpression(&HSTRING::from(offset))?;
+        a.SetReferenceParameter(&HSTRING::from("f"), fx)?;
+        slide.StartAnimation(&HSTRING::from("Offset"), &a)?;
+        let bar_box = c.CreateContainerVisual()?;
+        let fill = c.CreateSpriteVisual()?;
+        bar_box.Children()?.InsertAtTop(&fill)?;
+        bar_box.SetIsVisible(false)?;
+        slide.Children()?.InsertAtTop(&bar_box)?;
+        view.Children()?.InsertAtTop(&slide)?;
+        parent.Children()?.InsertAtTop(&view)?;
+        Ok((bar_box, fill))
     }
 
     fn shows_bar(&self, cfg: &WidgetsConfig) -> bool {
@@ -326,6 +358,8 @@ impl Widget for MusicWidget {
         self.volume_bar = place.volume_bar;
         self.zones.clone_from(&place.zones);
         let _ = self.place_bar(ctx.c, place.bar, ctx.light);
+        self.jump |= self.drawn.session != self.now.session;
+        self.drawn = self.now.clone();
         Ok(Drawn {
             w: place.w,
             zones: place.zones,
@@ -343,16 +377,28 @@ impl Widget for MusicWidget {
         self.masks = Default::default();
         self.highlight = Some(hover);
         self.lit = None;
-        let bar_box = c.CreateContainerVisual()?;
-        let fill = c.CreateSpriteVisual()?;
-        bar_box.Children()?.InsertAtTop(&fill)?;
-        bar_box.SetIsVisible(false)?;
-        sprite.Children()?.InsertAtTop(&bar_box)?;
         self.c = Some(c.clone());
-        self.bar_box = Some(bar_box);
-        self.fill = Some(fill);
+        self.sprite = Some(sprite.clone());
         self.bar = None;
         Ok(())
+    }
+
+    fn attach_takeover(&mut self, c: &Compositor, ghost: &SpriteVisual, fx: &CompositionPropertySet, side: bool) -> Result<()> {
+        let Some(sprite) = &self.sprite else { return Ok(()) };
+        // The same moves as the pictures' (see `dock::bind_takeover`).
+        let (bar_box, fill) = Self::sliding_bar(c, sprite, fx, "f.D * (1 - f.P)", side)?;
+        let (old_box, old_fill) = Self::sliding_bar(c, ghost, fx, "-f.D * f.P", side)?;
+        (self.bar_box, self.fill) = (Some(bar_box), Some(fill));
+        (self.old_box, self.old_fill) = (Some(old_box), Some(old_fill));
+        self.bar = None;
+        Ok(())
+    }
+
+    fn leaving(&mut self) {
+        let (Some(c), Some(old_box), Some(old_fill)) = (&self.c, &self.old_box, &self.old_fill) else { return };
+        let at = self.seeking.or(self.drawn.progress().map(|(at, _)| at)).unwrap_or(0.);
+        let _ = Self::lay_bar(c, old_box, old_fill, self.bar, self.fill_ink);
+        let _ = old_fill.SetScale(v3(at, 1., 1.));
     }
 
     fn moving(&self) -> bool {

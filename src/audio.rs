@@ -24,6 +24,12 @@ const FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c25
 
 /// Never substitute the system endpoint when a player has no matching session.
 pub fn player_session(app: &str) -> Option<ISimpleAudioVolume> {
+    session_of(|pid| crate::apps::plays_for(pid, app)).or_else(|| {
+        crate::apps::player_programs(app).iter().find_map(|exe| session_of(|pid| crate::apps::runs(pid, exe)))
+    })
+}
+
+fn session_of(is_player: impl Fn(u32) -> bool) -> Option<ISimpleAudioVolume> {
     unsafe {
         let endpoint = enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
         let manager: IAudioSessionManager2 = endpoint.Activate(CLSCTX_ALL, None).ok()?;
@@ -32,7 +38,7 @@ pub fn player_session(app: &str) -> Option<ISimpleAudioVolume> {
         for i in 0..sessions.GetCount().ok()? {
             let Ok(session) = sessions.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
             let Ok(pid) = session.GetProcessId() else { continue };
-            if !crate::apps::plays_for(pid, app) { continue; }
+            if !is_player(pid) { continue; }
             let Ok(volume) = session.cast::<ISimpleAudioVolume>() else { continue };
             match session.GetState() {
                 Ok(state) if state == AudioSessionStateActive => return Some(volume),
@@ -165,4 +171,15 @@ pub fn set_mic_mute(muted: bool) {
         Outcome::windows_result(v.SetMute(muted, std::ptr::null()))
     });
     diagnostics::record_operation(Operation::Microphone, outcome);
+}
+
+#[test]
+#[ignore = "Needs sound playing from this program, which has a window with an ID of its own"]
+fn a_player_with_an_id_of_its_own_has_a_volume() {
+    let id = std::env::var("HARBOR_PLAYER_ID").unwrap();
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    println!("{id}: {:?}", crate::apps::player_programs(&id));
+    assert!(session_of(|pid| crate::apps::plays_for(pid, &id)).is_none(), "found without its program");
+    assert!(player_session(&id).is_some());
+    assert!(player_session("not.a.player").is_none());
 }
