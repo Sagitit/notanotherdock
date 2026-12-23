@@ -34,7 +34,7 @@ fn film_bend() {
             // stat: sizes set, not animated; keep: the steps' sprites are in the tree (off the window).
             let step = |from: &CompositionVisualSurface, depth: f32, inside: f32, band: f32, stat: bool, keep: bool, direct: bool| {
                 let sprite = c.CreateSpriteVisual().unwrap();
-                sprite.SetBrush(&stretched(c, from, depth, inside - 1.0, band).unwrap()).unwrap();
+                sprite.SetBrush(&stretched(c, &piece, from, depth, inside - 1.0, band).unwrap()).unwrap();
                 let next = c.CreateVisualSurface().unwrap();
                 next.SetSourceVisual(&sprite).unwrap();
                 next.SetSourceOffset(v2(1.0, 1.0)).unwrap();
@@ -59,7 +59,7 @@ fn film_bend() {
                 }
                 next
             };
-            let single = |k: f32| -> CompositionBrush { stretched(c, &patch, depth, 0.0, band * k).unwrap().cast().unwrap() };
+            let single = |k: f32| -> CompositionBrush { stretched(c, &piece, &patch, depth, 0.0, band * k).unwrap().cast().unwrap() };
             let chain = |stat, keep, direct| {
                 let half = step(&patch, depth, first.0, first.1, stat, keep, false);
                 step(&half, first.0, second.0, second.1, stat, keep, direct)
@@ -69,11 +69,11 @@ fn film_bend() {
                 1 => single(1.0),
                 2 => crate::effects::split_masked(c, &[single(1.2), single(1.0), single(0.8)], &mask).unwrap().cast().unwrap(),
                 3 => { let h = step(&patch, depth, 0.0, band, true, false, false); let b = c.CreateSurfaceBrushWithSurface(&h).unwrap(); b.SetStretch(CompositionStretch::Fill).unwrap(); b.cast().unwrap() }
-                4 => { let h = step(&patch, depth, first.0, first.1, true, false, false); stretched(c, &h, first.0, 0.0, second.1).unwrap().cast().unwrap() }
-                5 => stretched(c, &chain(true, false, false), second.0, 0.0, rim.1).unwrap().cast().unwrap(),
-                6 => stretched(c, &chain(false, false, false), second.0, 0.0, rim.1).unwrap().cast().unwrap(),
-                7 => stretched(c, &chain(true, true, false), second.0, 0.0, rim.1).unwrap().cast().unwrap(),
-                8 => stretched(c, &chain(true, false, true), second.0, 0.0, rim.1).unwrap().cast().unwrap(),
+                4 => { let h = step(&patch, depth, first.0, first.1, true, false, false); stretched(c, &piece, &h, first.0, 0.0, second.1).unwrap().cast().unwrap() }
+                5 => stretched(c, &piece, &chain(true, false, false), second.0, 0.0, rim.1).unwrap().cast().unwrap(),
+                6 => stretched(c, &piece, &chain(false, false, false), second.0, 0.0, rim.1).unwrap().cast().unwrap(),
+                7 => stretched(c, &piece, &chain(true, true, false), second.0, 0.0, rim.1).unwrap().cast().unwrap(),
+                8 => stretched(c, &piece, &chain(true, false, true), second.0, 0.0, rim.1).unwrap().cast().unwrap(),
                 _ => { let b = c.CreateSurfaceBrushWithSurface(&chain(true, false, false)).unwrap(); b.SetStretch(CompositionStretch::None).unwrap(); b.cast().unwrap() }
             };
             let body = c.CreateSpriteVisual().unwrap();

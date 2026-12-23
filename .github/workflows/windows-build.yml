@@ -16,3 +16,22 @@ jobs:
           python -m pip -q install pillow
           Get-Content .film\bend_test.rs | Add-Content src\gfx.rs
           cargo "+$env:TC" test --locked film_bend -- --nocapture
+  settings:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: |
+          rustup toolchain install $env:TC --profile minimal
+          foreach ($which in 'after', 'before') {
+            if ($which -eq 'before') { Remove-Item -Recurse src; git checkout -q ad84106 -- src; (Get-Content .film\settings_test.rs) -replace '.*navigation.past.*', '' | Set-Content .film\settings_test.rs }
+            Get-Content .film\settings_test.rs | Add-Content src\settings.rs
+            (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
+            $env:FILM_OUT = "D:\film\$which"; mkdir $env:FILM_OUT -Force | Out-Null
+            cargo "+$env:TC" test --locked film_settings -- --nocapture
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          python -m pip -q install pillow
+          python .film\settings.py
