@@ -1079,7 +1079,7 @@ fn tray_click(hwnd: HWND, part: Part, click: crate::tray::Click) {
     let Some((key, zone, engine)) = with(hwnd, |b| Some((b.shown.tray.get(i)?.key.clone(), b.rect_of(part)?, b.gfx.engine()))).flatten() else { return };
     let at = POINT { x: (zone.left + zone.right) / 2, y: (zone.top + zone.bottom) / 2 };
     if click == crate::tray::Click::Right {
-        crate::traymenu::right_click(&engine, hwnd, &key, at, at.x, zone.bottom);
+        crate::traymenu::right_click(&engine, hwnd, &key, at, at.x, zone.bottom, true);
     } else {
         crate::tray::click(&key, click, at);
     }

@@ -101,9 +101,9 @@ pub fn is_open() -> bool {
     WIN.with(|w| w.try_borrow().ok().is_some_and(|w| w.as_ref().is_some_and(|o| o.open)))
 }
 
-/// Where the panel is on screen, while it's open.
-pub fn panel() -> Option<RECT> {
-    with(|o| o.open.then(|| o.stage.panel())).flatten()
+/// Where the panel is on screen, while it's open, and whether it hangs from the bar at the top.
+pub fn panel() -> Option<(RECT, bool)> {
+    with(|o| o.open.then(|| (o.stage.panel(), o.hangs()))).flatten()
 }
 
 /// The "^" button was clicked. The panel grows out of `from`, the button on screen.
@@ -354,6 +354,11 @@ impl Overflow {
         ((r.right - r.left) as f32, (r.bottom - r.top) as f32)
     }
 
+    /// Opened from the bar at the top, whose bottom is `dock_top`.
+    fn hangs(&self) -> bool {
+        self.zone.bottom == self.dock_top
+    }
+
     fn hit(&self, x: f32, y: f32) -> Option<usize> {
         let (w, _) = self.size();
         (0..self.icons.len()).find(|&i| {
@@ -572,10 +577,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         // which stays until the menu is done.
                         let found = with(|o| {
                             o.menu_pid = crate::tray::owner_pid(&key);
-                            (o.gfx.engine(), o.hwnd, o.stage.panel().top)
+                            (o.gfx.engine(), o.hwnd, o.stage.panel(), o.hangs())
                         });
-                        if let Some((engine, owner, top)) = found {
-                            crate::traymenu::right_click(&engine, owner, &key, at, at.x, top);
+                        if let Some((engine, owner, panel, hangs)) = found {
+                            crate::traymenu::right_click(&engine, owner, &key, at, at.x, if hangs { panel.bottom } else { panel.top }, hangs);
                         }
                     } else {
                         close();

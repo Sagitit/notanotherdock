@@ -955,7 +955,7 @@ impl Dock {
             }
             Some(Zone::Tray(key)) if right => {
                 self.on_mouse_leave();
-                crate::traymenu::right_click(&self.gfx.engine(), self.hwnd, &key, at, (zone.left + zone.right) / 2, dock_top);
+                crate::traymenu::right_click(&self.gfx.engine(), self.hwnd, &key, at, (zone.left + zone.right) / 2, dock_top, false);
             }
             Some(Zone::Tray(key)) => crate::tray::click(&key, crate::tray::Click::Left, at),
             Some(Zone::System) if !right => {

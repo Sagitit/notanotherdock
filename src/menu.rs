@@ -84,6 +84,8 @@ pub enum Reply {
 pub enum Place {
     /// Rising out of the dock: centred over `centre_x`, its bottom at `bottom` (screen pixels).
     Above { centre_x: i32, bottom: i32 },
+    /// Hanging from the bar at the top of the screen: centred under `centre_x`, its top at `top`.
+    Below { centre_x: i32, top: i32 },
     /// Next to a control (screen pixels), at least `min_w` DIPs wide.
     Dropdown { anchor: RECT, min_w: f32 },
     Side { anchor: RECT, left: bool },
@@ -499,6 +501,11 @@ fn default_origin(place: Place, s: f32) -> RECT {
             let half = (22.0 * s) as i32;
             let top = bottom + (18.0 * s) as i32;
             RECT { left: centre_x - half, top, right: centre_x + half, bottom: top + 2 * half }
+        }
+        Place::Below { centre_x, top } => {
+            let half = (12.0 * s) as i32;
+            let bottom = top - (8.0 * s) as i32;
+            RECT { left: centre_x - half, top: bottom - 2 * half, right: centre_x + half, bottom }
         }
         Place::Side { anchor, .. } | Place::Dropdown { anchor, .. } => anchor,
     }
@@ -929,7 +936,7 @@ impl Menu {
         }
         self.rows = rows;
         let min_w = match self.place {
-            Place::Above { .. } | Place::Side { .. } => MIN_W,
+            Place::Above { .. } | Place::Below { .. } | Place::Side { .. } => MIN_W,
             Place::Dropdown { min_w, .. } => min_w.max(120.0),
         };
         let w = (INSET * 2.0 + self.lead() + widest + TRAIL_W).max(min_w).min(MAX_W.max(min_w));
@@ -943,7 +950,7 @@ impl Menu {
         unsafe {
             let s = self.s;
             let anchor = match self.place {
-                Place::Above { centre_x, bottom } => POINT { x: centre_x, y: bottom },
+                Place::Above { centre_x, bottom: y } | Place::Below { centre_x, top: y } => POINT { x: centre_x, y },
                 Place::Side { anchor, .. } | Place::Dropdown { anchor, .. } => POINT { x: anchor.left + (anchor.right - anchor.left) / 2, y: anchor.top + (anchor.bottom - anchor.top) / 2 },
             };
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -962,6 +969,10 @@ impl Menu {
                     let bottom = crate::gfx::fit(bottom, top_edge + 1, bottom_edge);
                     let height = desired.min(bottom - top_edge);
                     (centre_x - pw / 2, bottom - height, height, false)
+                }
+                Place::Below { centre_x, top } => {
+                    let top = crate::gfx::fit(top, top_edge, bottom_edge - 1);
+                    (centre_x - pw / 2, top, desired.min(bottom_edge - top), true)
                 }
                 Place::Side { anchor, left } => {
                     let height = desired.min(bottom_edge - top_edge);
