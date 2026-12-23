@@ -41,6 +41,17 @@ pub struct Device {
     pub hidden: bool,
 }
 
+/// What kind of device it is, as a picture.
+fn symbol(kind: Kind) -> crate::symbols::Symbol {
+    use crate::symbols::Symbol;
+    match kind {
+        Kind::Keyboard => Symbol::Keyboard,
+        Kind::Mouse => Symbol::Mouse,
+        Kind::Headset => Symbol::Headphones,
+        Kind::Controller => Symbol::Controller,
+    }
+}
+
 /// BatteryHub writes device ids as UTF-32, each character as 8 hex digits.
 pub fn decode_id(hex: &str) -> Option<String> {
     if hex.is_empty() || hex.len() % 8 != 0 {
@@ -408,20 +419,22 @@ impl Widget for BatteryWidget {
 
     fn brief(&self) -> super::Brief {
         use crate::symbols::Symbol;
-        // The one that runs out first.
-        let low = self.devices.iter().flatten().min_by_key(|d| d.percent);
-        super::Brief {
-            symbol: Some(if low.is_some_and(|d| d.charging) { Symbol::Charging } else { Symbol::Battery }),
-            text: low.map_or(String::new(), |d| format!("{}%", d.percent)),
-            ..Default::default()
+        // The one that runs out first, then the others.
+        let mut all: Vec<&Device> = self.devices.iter().flatten().collect();
+        all.sort_by_key(|d| d.percent);
+        let one = |d: &&Device| super::Brief { symbol: Some(symbol(d.kind)), text: format!("{}%", d.percent), ..Default::default() };
+        match all.first() {
+            Some(d) => super::Brief { more: all.iter().skip(1).take(3).map(one).collect(), ..one(d) },
+            None => super::Brief { symbol: Some(Symbol::Battery), ..Default::default() },
         }
     }
 
     fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
         use crate::menu::Entry;
-        let devices = self.devices.iter().flatten();
-        let mut e: Vec<Entry> = devices.map(|d| Entry::Meter { title: d.name.clone(), detail: format!("{}%{}", d.percent, if d.charging { " \u{B7} charging" } else { "" }), fraction: d.percent as f32 / 100.0 }).collect();
-        if e.is_empty() {
+        let rings: Vec<_> = self.devices.iter().flatten().map(|d| crate::cards::Ring { symbol: symbol(d.kind), name: d.name.clone(), value: format!("{}%", d.percent), full: d.percent as f32 / 100.0, charging: d.charging }).collect();
+        let mut e = vec![Entry::Header("Batteries".into())];
+        e.extend(rings.chunks(4).map(|row| Entry::Card { id: None, card: crate::cards::Card::Rings(row.to_vec()) }));
+        if rings.is_empty() {
             e.push(Entry::Label(if self.devices.is_none() { "Loading\u{2026}" } else { "No wireless devices lately" }.into()));
         }
         (e, Some("Open BatteryHub"))

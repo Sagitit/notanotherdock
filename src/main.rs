@@ -14,6 +14,7 @@ mod apps;
 mod artwork;
 mod pin_cleanup;
 mod audio;
+mod cards;
 mod config;
 mod diagnostics;
 mod dock;
@@ -1163,6 +1164,17 @@ pub fn open_on_dock(w: HWND) -> bool {
 pub fn keep_on_dock(w: HWND, keep: bool) {
     let mut done = false;
     for_each_dock(|d| done = done || d.keep_app_of(w, keep));
+}
+
+/// Changes the settings the way a dock does, and has everything follow.
+pub fn edit_config(edit: impl FnOnce(&mut config::Config)) {
+    let mut edit = Some(edit);
+    for_each_dock(|d| {
+        if let Some(edit) = edit.take() {
+            d.edit_config(edit);
+        }
+    });
+    apply_settings_soon();
 }
 
 pub fn toggle_auto_hide() {

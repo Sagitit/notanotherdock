@@ -76,12 +76,14 @@ pub struct Brief {
     pub room: &'static str,
     /// It needs setting up first (no city chosen): a click goes to its settings.
     pub setup: bool,
+    /// What it shows as well when it's large: the other batteries, the other numbers.
+    pub more: Vec<Brief>,
 }
 
 impl PartialEq for Brief {
     fn eq(&self, o: &Brief) -> bool {
         let pic = |b: &Brief| b.pic.as_ref().map(std::sync::Arc::as_ptr);
-        (self.symbol, self.ring, &self.text, self.room, self.setup, pic(self)) == (o.symbol, o.ring, &o.text, o.room, o.setup, pic(o))
+        (self.symbol, self.ring, &self.text, self.room, self.setup, pic(self), &self.more) == (o.symbol, o.ring, &o.text, o.room, o.setup, pic(o), &o.more)
     }
 }
 

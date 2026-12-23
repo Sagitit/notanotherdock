@@ -58,6 +58,11 @@ pub enum Symbol {
     Left,
     Right,
     Bell,
+    Keyboard,
+    Mouse,
+    Controller,
+    Memory,
+    Graphics,
 }
 
 /// The side of the square the paths are drawn in.
@@ -220,7 +225,7 @@ fn steps(path: &str) -> Vec<Step> {
 
 impl Symbol {
     #[cfg(test)]
-    const ALL: &'static [Symbol] = &[Symbol::Wifi, Symbol::WifiOff, Symbol::Wired, Symbol::Bluetooth, Symbol::Search, Symbol::Down, Symbol::Power, Symbol::Processor, Symbol::Plus, Symbol::Minus, Symbol::Stocks, Symbol::Muted, Symbol::Quiet, Symbol::Loud, Symbol::Contrast, Symbol::Night, Symbol::Moon, Symbol::Snip, Symbol::Bolt, Symbol::Sun, Symbol::Mic, Symbol::MicOff, Symbol::Headphones, Symbol::Gear, Symbol::Back, Symbol::Forward, Symbol::Play, Symbol::Pause, Symbol::Display, Symbol::Cast, Symbol::Person, Symbol::Captions, Symbol::Download, Symbol::Battery, Symbol::Charging, Symbol::Cloud, Symbol::CloudSun, Symbol::Rain, Symbol::Snow, Symbol::Fog, Symbol::Storm, Symbol::Music, Symbol::Leaf, Symbol::Gauge, Symbol::Close, Symbol::Left, Symbol::Right, Symbol::Bell];
+    const ALL: &'static [Symbol] = &[Symbol::Wifi, Symbol::WifiOff, Symbol::Wired, Symbol::Bluetooth, Symbol::Search, Symbol::Down, Symbol::Power, Symbol::Processor, Symbol::Plus, Symbol::Minus, Symbol::Stocks, Symbol::Muted, Symbol::Quiet, Symbol::Loud, Symbol::Contrast, Symbol::Night, Symbol::Moon, Symbol::Snip, Symbol::Bolt, Symbol::Sun, Symbol::Mic, Symbol::MicOff, Symbol::Headphones, Symbol::Gear, Symbol::Back, Symbol::Forward, Symbol::Play, Symbol::Pause, Symbol::Display, Symbol::Cast, Symbol::Person, Symbol::Captions, Symbol::Download, Symbol::Battery, Symbol::Charging, Symbol::Cloud, Symbol::CloudSun, Symbol::Rain, Symbol::Snow, Symbol::Fog, Symbol::Storm, Symbol::Music, Symbol::Leaf, Symbol::Gauge, Symbol::Close, Symbol::Left, Symbol::Right, Symbol::Bell, Symbol::Keyboard, Symbol::Mouse, Symbol::Controller, Symbol::Memory, Symbol::Graphics];
 
     fn path(self) -> &'static str {
         match self {
@@ -271,6 +276,11 @@ impl Symbol {
             Symbol::Close => "M208.49,191.51a12,12,0,0,1-17,17L128,145,64.49,208.49a12,12,0,0,1-17-17L111,128,47.51,64.49a12,12,0,0,1,17-17L128,111l63.51-63.52a12,12,0,0,1,17,17L145,128Z",
             Symbol::Left => "M168.49,199.51a12,12,0,0,1-17,17l-80-80a12,12,0,0,1,0-17l80-80a12,12,0,0,1,17,17L97,128Z",
             Symbol::Right => "M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z",
+            Symbol::Keyboard => "M224,48H32A16,16,0,0,0,16,64V192a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V64A16,16,0,0,0,224,48ZM64,168H48a8,8,0,0,1,0-16H64a8,8,0,0,1,0,16Zm96,0H96a8,8,0,0,1,0-16h64a8,8,0,0,1,0,16Zm48,0H192a8,8,0,0,1,0-16h16a8,8,0,0,1,0,16Zm0-32H48a8,8,0,0,1,0-16H208a8,8,0,0,1,0,16Zm0-32H48a8,8,0,0,1,0-16H208a8,8,0,0,1,0,16Z",
+            Symbol::Mouse => "M144,16H112A64.07,64.07,0,0,0,48,80v96a64.07,64.07,0,0,0,64,64h32a64.07,64.07,0,0,0,64-64V80A64.07,64.07,0,0,0,144,16Zm48,64v24H136V32h8A48.05,48.05,0,0,1,192,80ZM112,32h8v72H64V80A48.05,48.05,0,0,1,112,32Z",
+            Symbol::Controller => "M247.44,173.75a.68.68,0,0,0,0-.14L231.05,89.44c0-.06,0-.12,0-.18A60.08,60.08,0,0,0,172,40H83.89a59.88,59.88,0,0,0-59,49.52L8.58,173.61a.68.68,0,0,0,0,.14,36,36,0,0,0,60.9,31.71l.35-.37L109.52,160h37l39.71,45.09c.11.13.23.25.35.37A36.08,36.08,0,0,0,212,216a36,36,0,0,0,35.43-42.25ZM104,112H96v8a8,8,0,0,1-16,0v-8H72a8,8,0,0,1,0-16h8V88a8,8,0,0,1,16,0v8h8a8,8,0,0,1,0,16Zm40-8a8,8,0,0,1,8-8h24a8,8,0,0,1,0,16H152A8,8,0,0,1,144,104Zm84.37,87.47a19.84,19.84,0,0,1-12.9,8.23A20.09,20.09,0,0,1,198,194.31L167.8,160H172a60,60,0,0,0,51-28.38l8.74,45A19.82,19.82,0,0,1,228.37,191.47Z",
+            Symbol::Memory => "M232,56H24A16,16,0,0,0,8,72V200a8,8,0,0,0,16,0V184H40v16a8,8,0,0,0,16,0V184H72v16a8,8,0,0,0,16,0V184h16v16a8,8,0,0,0,16,0V184h16v16a8,8,0,0,0,16,0V184h16v16a8,8,0,0,0,16,0V184h16v16a8,8,0,0,0,16,0V184h16v16a8,8,0,0,0,16,0V72A16,16,0,0,0,232,56ZM208,96v48H144V96Zm-96,0v48H48V96Z",
+            Symbol::Graphics => "M232,48H16a8,8,0,0,0-8,8V208a8,8,0,0,0,16,0V192H40v16a8,8,0,0,0,16,0V192H72v16a8,8,0,0,0,16,0V192h16v16a8,8,0,0,0,16,0V192H232a16,16,0,0,0,16-16V64A16,16,0,0,0,232,48Zm-20,72a35.81,35.81,0,0,1-5.53,19.16L156.84,89.53A36,36,0,0,1,212,120Zm-96,0a35.81,35.81,0,0,1-5.53,19.16L60.84,89.53A36,36,0,0,1,116,120ZM80,156a36,36,0,0,1-30.47-55.16l49.63,49.63A35.81,35.81,0,0,1,80,156Zm60-36a35.81,35.81,0,0,1,5.53-19.16l49.63,49.63A36,36,0,0,1,140,120Z",
             Symbol::Bell => "M221.8,175.94C216.25,166.38,208,139.33,208,104a80,80,0,1,0-160,0c0,35.34-8.26,62.38-13.81,71.94A16,16,0,0,0,48,200H88.81a40,40,0,0,0,78.38,0H208a16,16,0,0,0,13.8-24.06ZM128,216a24,24,0,0,1-22.62-16h45.24A24,24,0,0,1,128,216Z",
         }
     }

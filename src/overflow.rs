@@ -563,7 +563,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if let (Some(key), true) = (key, outside) {
                     crate::tray::set_promoted(&key, true);
                     // Next to the clock where it was dropped.
-                    let side=crate::config::Config::load().0.layout.dock_edge.side();
+                    let cfg=crate::config::Config::load().0;
+                    let side=cfg.layout.dock_edge.side() && !cfg.bar();
                     crate::tray::move_to(&key, if side { pt.y } else { pt.x },side);
                 } else {
                     with(|o| o.draw());

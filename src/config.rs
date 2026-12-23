@@ -40,6 +40,8 @@ pub struct Config {
     pub status: StatusConfig,
     #[serde(flatten)]
     pub widgets: WidgetsConfig,
+    #[serde(flatten)]
+    pub top_bar: BarConfig,
     #[serde(default)]
     /// Your pinned apps, in order.
     pub pinned: Vec<PinnedApp>,

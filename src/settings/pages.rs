@@ -13,6 +13,18 @@ fn one(rows: Vec<Row>) -> Vec<Section> {
     vec![Section { header: None, rows }]
 }
 
+/// Each widget's width setting, and its size in the bar along the top.
+const BAR_SIZES: [(&str, &str); 8] = [
+    ("width:music", "bar:music"),
+    ("width:weather", "bar:weather"),
+    ("width:resources", "bar:resources"),
+    ("width:stocks", "bar:stocks"),
+    ("width:battery", "bar:battery"),
+    ("width:steam", "bar:steam"),
+    ("width:codex_usage", "bar:codex_usage"),
+    ("width:claude_usage", "bar:claude_usage"),
+];
+
 impl View<'_> {
     pub(super) fn page(&self, page: usize) -> Page {
         match page {
@@ -185,7 +197,39 @@ impl View<'_> {
             ]),
         );
         shape.summary = format!("Corners {}", self.shown(&shape.sections, "corner_radius"));
-        Page { cards: vec![icons, mark, background, shape], sections: Vec::new() }
+        let mut cards = vec![icons, mark, background, shape];
+        if c.bar() {
+            let bar = &c.top_bar;
+            let mut top = card(
+                "\u{E737}",
+                "Top bar",
+                None,
+                vec![
+                    Section {
+                        header: None,
+                        rows: vec![
+                            row("bar_style", "\u{E771}", "Style", "Clear shows your wallpaper as it is. Progressive blur fades out towards the lower edge.", Choice(vec![("clear".into(), "Clear".into()), ("blur".into(), "Blur".into()), ("progressive".into(), "Progressive blur".into()), ("solid".into(), "Solid".into())])),
+                            row("bar_size", "\u{E740}", "Size", "Its height, and how big the words and pictures in it are", Choice(vec![("small".into(), "Small".into()), ("medium".into(), "Medium".into()), ("large".into(), "Large".into())])),
+                        ],
+                    },
+                    Section {
+                        header: Some("What it shows"),
+                        rows: vec![
+                            row("bar_window_menu", "\u{E737}", "Window menu", "Your open windows, beside the app's name", Toggle),
+                            row("bar_search", "\u{E721}", "Search button", "The magnifying glass. Your search shortcut works without it.", Toggle),
+                            row("bar_date", "\u{E787}", "Date", "Beside the time", Toggle),
+                        ],
+                    },
+                    Section {
+                        header: Some("Tips"),
+                        rows: vec![row("bar_tips", "\u{E946}", "Arranging the bar", "Drag widgets and app icons in the bar to change their order. Drag an app icon down out of the bar to tuck it away behind the arrow. Right-click a widget for its size.", Note)],
+                    },
+                ],
+            );
+            top.summary = bar.style.clone();
+            cards.push(top);
+        }
+        Page { cards, sections: Vec::new() }
     }
 
     fn behaviour_page(&self) -> Page {
@@ -408,7 +452,11 @@ impl View<'_> {
 
     fn widgets_page(&self) -> Page {
         let c = self.cfg;
-        let width = |key: &'static str| if c.layout.dock_edge.side() {
+        let width = |key: &'static str| if c.bar() {
+            // In the bar along the top a widget has three sizes instead.
+            row(BAR_SIZES.iter().find(|k| k.0 == key).map_or(key, |k| k.1), "\u{E9A6}", "Size in the top bar", "Small is just its picture, large shows all it has. Or right-click it in the bar.",
+                Choice(vec![("small".into(), "Small".into()), ("medium".into(), "Medium".into()), ("large".into(), "Large".into())]))
+        } else if c.layout.dock_edge.side() {
             row(key, "\u{E9A6}", "Detail", "Drag the top or bottom edge to change how much is shown.",
                 Slider { min: 1., max: 3., step: 1., unit: "", decimals: 0 })
         } else { row(key, "\u{E9A6}", "Width", "Or drag its outer edge on the dock. All the way left: Auto (fits what it shows)", Slider { min: WIDTH_AUTO, max: 520.0, step: 10.0, unit: " px", decimals: 0 }) };

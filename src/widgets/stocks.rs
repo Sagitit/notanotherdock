@@ -34,6 +34,9 @@ pub struct Quote {
     pub market_open: bool,
     /// When the price is from (seconds since 1970).
     pub time: i64,
+    /// The day's prices so far, and yesterday's last.
+    pub points: Vec<f32>,
+    pub before: f32,
 }
 
 fn now_secs() -> i64 {
@@ -57,7 +60,9 @@ pub fn parse_quote_at(json: &[u8], now: i64) -> Option<Quote> {
     let market_open = matches!((at("start"), at("end")), (Some(a), Some(b)) if now >= a && now < b);
     let change_pct = if prev != 0.0 { (price - prev) / prev * 100.0 } else { 0.0 };
     let time = meta.get("regularMarketTime").and_then(|t| t.as_i64()).unwrap_or(now);
-    Some(Quote { symbol, name, price, change_pct, market_open, time })
+    let day = v["chart"]["result"][0]["indicators"]["quote"][0]["close"].as_array();
+    let points = day.into_iter().flatten().filter_map(|p| p.as_f64()).map(|p| p as f32).collect();
+    Some(Quote { symbol, name, price, change_pct, market_open, time, points, before: prev as f32 })
 }
 
 /// A price, short: 2 decimals, none past 10,000 (with a thousands comma), 4 under 1.
@@ -176,7 +181,7 @@ fn fetch(want: &[String]) {
     let mut got = Vec::new();
     let mut failed = false;
     for sym in want {
-        let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=1d", sym.replace('^', "%5E"));
+        let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=15m", sym.replace('^', "%5E"));
         match crate::net::get(&url, 512 * 1024, "application/json").ok().and_then(|b| parse_quote(&b)) {
             Some(q) => got.push(Quote { symbol: sym.clone(), ..q }),
             None => failed = true,
@@ -191,6 +196,13 @@ fn fetch(want: &[String]) {
         let old = std::mem::take(&mut st.quotes);
         st.quotes = want.iter().filter_map(|s| got.iter().chain(old.iter()).find(|q| &q.symbol == s).cloned()).collect();
     });
+}
+
+/// A quote picked in the panel: this and its place in the list.
+const QUOTE: usize = 100;
+
+fn open_quote(q: &Quote) {
+    crate::apps::launch(&format!("https://finance.yahoo.com/quote/{}", q.symbol.replace('^', "%5E")), "");
 }
 
 pub struct StocksWidget {
@@ -418,13 +430,24 @@ impl Widget for StocksWidget {
     fn brief(&self) -> super::Brief {
         // The first of your symbols; the rest are a click away.
         let text = self.quotes.first().map_or(String::new(), |q| format!("{} {}", q.symbol, change(q.change_pct)));
-        super::Brief { symbol: Some(crate::symbols::Symbol::Stocks), text, setup: self.want == 0, ..Default::default() }
+        super::Brief { symbol: Some(crate::symbols::Symbol::Stocks), text, more: self.quotes.iter().skip(1).take(2).map(|q| super::Brief { text: format!("{} {}", q.symbol, change(q.change_pct)), ..Default::default() }).collect(), setup: self.want == 0, ..Default::default() }
     }
 
     fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
         use crate::menu::Entry;
         let mut e = vec![Entry::Header("Stocks".into())];
-        e.extend(self.quotes.iter().map(|q| Entry::Label(format!("{}   {}   {}", q.symbol, price(q.price), change(q.change_pct)))));
+        e.extend(self.quotes.iter().enumerate().map(|(i, q)| Entry::Card {
+            id: Some(QUOTE + i),
+            card: crate::cards::Card::Quote {
+                symbol: q.symbol.clone(),
+                name: q.name.clone(),
+                price: price(q.price),
+                change: change(q.change_pct),
+                up: q.change_pct >= 0.0,
+                points: q.points.clone(),
+                before: q.before,
+            },
+        }));
         if self.quotes.is_empty() {
             e.push(Entry::Label("Waiting for prices\u{2026}".into()));
         } else if self.stale {
@@ -434,9 +457,14 @@ impl Widget for StocksWidget {
     }
 
     fn click(&mut self, zone: usize) {
-        match self.shown.get(zone).and_then(|&k| self.quotes.get(k)) {
-            Some(q) => crate::apps::launch(&format!("https://finance.yahoo.com/quote/{}", q.symbol.replace('^', "%5E")), ""),
-            None => {}
+        if let Some(q) = self.shown.get(zone).and_then(|&k| self.quotes.get(k)) {
+            open_quote(q);
+        }
+    }
+
+    fn picked(&mut self, id: usize) {
+        if let Some(q) = id.checked_sub(QUOTE).and_then(|i| self.quotes.get(i)) {
+            open_quote(q);
         }
     }
 

@@ -48,6 +48,8 @@ pub struct Usage {
 }
 
 static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
+/// The last minute's processor, memory and graphics use (0-1), newest last.
+static HISTORY: Mutex<std::collections::VecDeque<[f32; 3]>> = Mutex::new(std::collections::VecDeque::new());
 /// How many Resources widgets there are (the reader stops when there are none).
 static WANTED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -74,6 +76,12 @@ fn start() {
                 continue;
             }
             let Some(next) = sampler.read() else { continue };
+            if let Ok(mut h) = HISTORY.lock() {
+                h.push_back([next.cpu / 100.0, next.mem / 100.0, next.gpu.unwrap_or(0.0) / 100.0]);
+                if h.len() > 60 {
+                    h.pop_front();
+                }
+            }
             let changed = USAGE.lock().map(|mut u| {
                 let changed = u.as_ref() != Some(&next);
                 *u = Some(next);
@@ -412,30 +420,45 @@ impl Widget for ResourcesWidget {
     }
 
     fn brief(&self) -> super::Brief {
-        let u = self.usage.as_ref();
-        // One number is enough up here: the processor's, or the first one that's switched on.
-        let value = match u {
-            None => 0.0,
-            Some(u) if self.shown.cpu || !(self.shown.memory || self.shown.gpu) => u.cpu,
-            Some(u) if self.shown.memory => u.mem,
-            Some(u) => u.gpu.unwrap_or(0.0),
-        };
-        super::Brief { symbol: Some(crate::symbols::Symbol::Processor), text: if u.is_some() { format!("{value:.0}%") } else { "\u{2013}".into() }, room: "100%", ..Default::default() }
+        use crate::symbols::Symbol;
+        let one = |symbol: Symbol, value: Option<f32>| super::Brief { symbol: Some(symbol), text: value.map_or("\u{2013}".into(), |v| format!("{v:.0}%")), room: "100%", ..Default::default() };
+        let (u, s) = (self.usage.as_ref(), self.shown);
+        let mut all = Vec::new();
+        if s.cpu || !(s.memory || s.gpu || s.network) {
+            all.push(one(Symbol::Processor, u.map(|u| u.cpu)));
+        }
+        if s.memory {
+            all.push(one(Symbol::Memory, u.map(|u| u.mem)));
+        }
+        if s.gpu {
+            all.push(one(Symbol::Graphics, u.and_then(|u| u.gpu)));
+        }
+        if s.network {
+            all.push(super::Brief { symbol: Some(Symbol::Download), text: u.map_or("\u{2013}".into(), |u| speed(u.down_bps)), room: "999 KB/s", ..Default::default() });
+        }
+        let mut first = all.remove(0);
+        first.more = all;
+        first
     }
 
     fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
         use crate::menu::Entry;
         let mut e = Vec::new();
         if let Some(u) = &self.usage {
-            let mut add = |title: &str, detail: String, percent: f32| e.push(Entry::Meter { title: title.into(), detail, fraction: percent / 100.0 });
+            use crate::symbols::Symbol;
+            let past: Vec<[f32; 3]> = HISTORY.lock().map(|h| h.iter().copied().collect()).unwrap_or_default();
+            let mut add = |i: usize, symbol: Symbol, title: &str, detail: String, percent: f32| {
+                let color = [(0.20, 0.52, 0.98), (0.16, 0.70, 0.36), (0.66, 0.36, 0.92)][i];
+                e.push(Entry::Card { id: None, card: crate::cards::Card::Graph { symbol, title: title.into(), value: format!("{percent:.0}%"), detail, points: past.iter().map(|p| p[i]).collect(), color } });
+            };
             if self.shown.cpu {
-                add("Processor", format!("{:.0}% in use", u.cpu), u.cpu);
+                add(0, Symbol::Processor, "Processor", String::new(), u.cpu);
             }
             if self.shown.memory {
-                add("Memory", format!("{:.1} of {:.0} GB", u.mem_used_gb, u.mem_total_gb), u.mem);
+                add(1, Symbol::Memory, "Memory", format!("{:.1} of {:.0} GB", u.mem_used_gb, u.mem_total_gb), u.mem);
             }
             if self.shown.gpu && let Some(g) = u.gpu {
-                add("Graphics", format!("{g:.0}% in use"), g);
+                add(2, Symbol::Graphics, "Graphics", String::new(), g);
             }
             if self.shown.network {
                 e.push(Entry::Label(format!("\u{2193} {}   \u{2191} {}", speed(u.down_bps), speed(u.up_bps))));

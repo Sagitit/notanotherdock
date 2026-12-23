@@ -238,12 +238,40 @@ impl Widget for UsageWidget {
 
     fn brief(&self) -> super::Brief {
         let windows = quota_windows(&self.reading, unix_now());
-        let used = windows[compact_page(self.page, &windows)].map(|w| w.used);
-        super::Brief { ring: Some(used.unwrap_or(0.0) as f32 / 100.0), text: used.map_or("\u{2013}".into(), |u| format!("{u:.0}%")), room: "100%", ..Default::default() }
+        let page = compact_page(self.page, &windows);
+        let one = |w: Option<&UsageWindow>| {
+            let used = w.map(|w| w.used);
+            super::Brief { ring: Some(used.unwrap_or(0.0) as f32 / 100.0), text: used.map_or("\u{2013}".into(), |u| format!("{u:.0}%")), room: "100%", ..Default::default() }
+        };
+        super::Brief { more: windows.iter().enumerate().filter(|(i, w)| *i != page && w.is_some()).map(|(_, w)| one(*w)).collect(), ..one(windows[page]) }
     }
 
     fn details(&self) -> (Vec<Entry>, Option<&'static str>) {
-        (self.list(true).unwrap_or_default(), None)
+        let now = unix_now();
+        let mut entries = vec![Entry::Header(self.id().title().into())];
+        let Reading::Ready(snapshot) = &self.reading else { return (self.list(true).unwrap_or_default(), None) };
+        for (i, window) in snapshot.active(now).enumerate() {
+            entries.push(Entry::Card {
+                id: None,
+                card: crate::cards::Card::Dial {
+                    title: match window.minutes {
+                        Some(10_080) => "This week".into(),
+                        Some(minutes) => window_title(minutes),
+                        None => format!("Usage window {}", i + 1),
+                    },
+                    // (Some plans don't say when.)
+                    detail: window.resets_at.map_or_else(|| "used so far".into(), |reset| format!("Resets in {}", duration(reset.saturating_sub(now), true))),
+                    value: format!("{:.0}%", window.used),
+                    full: window.used as f32 / 100.0,
+                },
+            });
+        }
+        if entries.len() == 1 {
+            entries.push(Entry::Label(self.message().into()));
+        }
+        let elapsed = now.saturating_sub(snapshot.observed_at);
+        entries.push(Entry::Label(if elapsed < 60 { "Updated just now".into() } else { format!("Updated {} ago", duration(elapsed, false)) }));
+        (entries, None)
     }
 
     fn click(&mut self, _zone: usize) {}
@@ -280,7 +308,10 @@ impl Widget for UsageWidget {
                 entries.push(Entry::item(HELP, "Setup instructions", Some('\u{E897}')));
             }
         }
-        entries.push(Entry::item(DONE, "Done", Some('\u{E73E}')));
+        // (With liquid glass there's no way out needed: a click anywhere closes it.)
+        if !crate::settings::soft_look() {
+            entries.push(Entry::item(DONE, "Done", Some('\u{E73E}')));
+        }
         Some(entries)
     }
 

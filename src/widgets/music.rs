@@ -434,7 +434,9 @@ impl Widget for MusicWidget {
         use crate::menu::Entry;
         use crate::symbols::Symbol;
         let n = &self.now;
-        let song = Entry::Rich { id: super::OPEN, pic: n.art.clone().or_else(|| n.app_icon.clone()), badge: None, title: n.title.clone(), detail: n.artist.clone(), frac: n.progress().map(|p| p.0) };
+        let words = |s: f64| format!("{}:{:02}", s as u64 / 60, s as u64 % 60);
+        let at = n.progress().map(|(full, left)| (full, words((n.length - left as f64).max(0.0)), format!("\u{2212}{}", words(left as f64))));
+        let song = Entry::Card { id: Some(super::OPEN), card: crate::cards::Card::Song { pic: n.art.clone().or_else(|| n.app_icon.clone()), title: n.title.clone(), artist: n.artist.clone(), at } };
         let play = if n.playing { Symbol::Pause } else { Symbol::Play };
         let buttons = [(super::PREVIOUS, Symbol::Back, n.can_prev), (super::PLAY_PAUSE, play, n.can_toggle), (super::NEXT, Symbol::Forward, n.can_next)];
         (std::iter::once(song).chain(buttons.map(|(id, symbol, enabled)| Entry::Button { id, symbol, enabled })).collect(), None)

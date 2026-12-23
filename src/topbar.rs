@@ -6,7 +6,7 @@
 //! Every display with a dock gets one. Windows keeps other windows below it (it reserves its
 //! strip, like a taskbar), and it goes away while something is full screen.
 
-use crate::config::{Config, WidgetsConfig};
+use crate::config::{BarConfig, Config, WidgetsConfig};
 use crate::gfx::{Engine, Gfx, color, v2, v3};
 use crate::menu::{Entry, Event, Place, Reply};
 use crate::power::Action;
@@ -27,7 +27,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::Composition::ICompositionDrawingSurfaceInterop;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
@@ -40,6 +40,9 @@ const FONT: f32 = 13.0;
 const NAME_MOST: f32 = 260.0;
 /// The same for a widget's text (a song and its artist).
 const WIDGET_MOST: f32 = 210.0;
+const WIDGET_MOST_LARGE: f32 = 340.0;
+/// Progressive blur: how many strips, each fainter than the one above.
+const STEPS: usize = 10;
 /// How big the symbols are.
 const MARK: f32 = 17.0;
 
@@ -61,6 +64,8 @@ enum Part {
     Network,
     Search,
     Controls,
+    /// There are notifications.
+    Bell,
     Clock,
 }
 
@@ -98,7 +103,12 @@ struct Words {
     hidden: bool,
     network: Option<Symbol>,
     battery: Option<(u8, bool)>,
+    /// How many notifications there are.
+    notes: usize,
     clock: String,
+    look: BarConfig,
+    /// What's being dragged: how far from its place it's drawn, and whether it's pulled out.
+    pulled: Option<(i32, bool)>,
     /// Dark letters (for a light wallpaper) instead of white.
     ink: bool,
 }
@@ -112,6 +122,31 @@ struct TrayIcon {
 impl PartialEq for TrayIcon {
     fn eq(&self, o: &TrayIcon) -> bool {
         self.key == o.key && self.image.as_ref().map(Rc::as_ptr) == o.image.as_ref().map(Rc::as_ptr)
+    }
+}
+
+/// A tray icon or a widget pressed: once the pointer moves it's dragged to another place, and let
+/// go without moving it's a click.
+#[derive(Clone)]
+struct Held {
+    part: Part,
+    /// The tray icon's (its place among them changes as it's dragged).
+    key: String,
+    from: POINT,
+    /// Where on it the pointer is.
+    grip: f32,
+    x: f32,
+    moving: bool,
+    /// Pulled down out of the bar: let go there, a tray icon goes behind the arrow.
+    out: bool,
+    /// Its place among its kind.
+    at: usize,
+}
+
+impl Held {
+    /// Its middle, in the bar's pixels. (A widget's is near enough where it's held.)
+    fn centre(&self) -> i32 {
+        self.x as i32
     }
 }
 
@@ -130,7 +165,10 @@ struct Bar {
     pill: SpriteVisual,
     pill_brush: CompositionColorBrush,
     glide: ImplicitAnimationCollection,
-    frost: [SpriteVisual; 2],
+    /// Windows' blur in strips from the top down, and the tint over it.
+    frost: Vec<SpriteVisual>,
+    veil: SpriteVisual,
+    held: Option<Held>,
     frost_tint: CompositionColorBrush,
     shown: Words,
     parts: Vec<(Part, D2D_RECT_F)>,
@@ -151,6 +189,7 @@ thread_local! {
     static WIDGETS: RefCell<Vec<Box<dyn Widget>>> = const { RefCell::new(Vec::new()) };
     static BRIEFS: RefCell<Vec<(WidgetId, Brief)>> = const { RefCell::new(Vec::new()) };
     static WIDGET_CFG: RefCell<WidgetsConfig> = RefCell::default();
+    static BAR_CFG: RefCell<BarConfig> = RefCell::default();
     /// The app window last in front (not one of the dock's own menus or panels), if any.
     static FRONT: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
@@ -193,6 +232,7 @@ pub fn sync(engine: &Rc<Engine>, cfg: &Config, docks: &[HMONITOR]) {
                 }
             }
         }
+        BAR_CFG.with(|c| *c.borrow_mut() = cfg.top_bar.clone());
         bars.iter_mut().for_each(Bar::place);
     });
     bring_widgets(cfg);
@@ -334,7 +374,16 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         layer.SetImplicitAnimations(&glide)?;
         Ok(layer)
     };
-    let frost = [frost_layer(&c.CreateHostBackdropBrush()?.cast()?)?, frost_layer(&frost_tint.cast()?)?];
+    let behind = c.CreateHostBackdropBrush()?;
+    let mut frost = Vec::new();
+    for i in 0..STEPS {
+        let strip = frost_layer(&behind.cast()?)?;
+        let (top, side) = (i as f32 / STEPS as f32, 1.0 / STEPS as f32);
+        strip.SetRelativeOffsetAdjustment(v3(0.0, top, 0.0))?;
+        strip.SetRelativeSizeAdjustment(v2(1.0, side))?;
+        frost.push(strip);
+    }
+    let veil = frost_layer(&frost_tint.cast()?)?;
 
     let pill = c.CreateSpriteVisual()?;
     pill.SetOpacity(0.0)?;
@@ -349,7 +398,7 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
     text.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
     text.SetBrush(&brush)?;
     let layers = gfx.root.Children()?;
-    for layer in &frost {
+    for layer in frost.iter().chain([&veil]) {
         layers.InsertAtTop(layer)?;
     }
     layers.InsertAtTop(&pill)?;
@@ -369,6 +418,8 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         pill_brush,
         glide,
         frost,
+        veil,
+        held: None,
         frost_tint,
         shown: Words::default(),
         parts: Vec::new(),
@@ -409,7 +460,7 @@ impl Bar {
             if m != self.monitor || self.size == (0, 0) {
                 let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, m.left, m.top, m.right - m.left, 30, SWP_NOACTIVATE);
             }
-            let s = GetDpiForWindow(self.hwnd).max(96) as f32 / 96.0;
+            let s = GetDpiForWindow(self.hwnd).max(96) as f32 / 96.0 * BAR_CFG.with(|c| c.borrow().scale());
             let size = (m.right - m.left, (HEIGHT * s).round() as i32);
             if self.reservation.place_top(m, size.1).is_none() {
                 crate::health::log("the top bar couldn't keep windows below it");
@@ -423,6 +474,7 @@ impl Bar {
                 let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, m.left, m.top, size.0, size.1, SWP_NOACTIVATE);
                 let _ = self.round_pill();
             }
+            self.frosted();
             self.refresh();
             if self.away.is_invalid() {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
@@ -461,34 +513,92 @@ impl Bar {
     fn cover(&mut self, covered: bool) {
         if covered != self.covered {
             self.covered = covered;
-            for layer in &self.frost {
-                let _ = layer.SetOpacity(if covered { 1.0 } else { 0.0 });
-            }
+            self.frosted();
         }
     }
 
+    /// The background its style asks for. A clear one frosts over while a window reaches under it.
+    fn frosted(&self) {
+        let style = BAR_CFG.with(|c| c.borrow().style.clone());
+        let full = matches!(style.as_str(), "blur") || self.covered;
+        for (i, strip) in self.frost.iter().enumerate() {
+            let _ = strip.SetOpacity(match style.as_str() {
+                "solid" => 0.0,
+                "progressive" => fading(i),
+                _ if full => 1.0,
+                _ => 0.0,
+            });
+        }
+        let _ = self.veil.SetOpacity(if full || style != "clear" { 1.0 } else { 0.0 });
+        self.tint();
+    }
+
     fn tint(&self) {
-        let dark = crate::settings::panel_dark();
-        let _ = self.frost_tint.SetColor(color(if dark { (28, 28, 30, 185) } else { (246, 246, 248, 200) }));
+        let (r, g, b) = if crate::settings::panel_dark() { (28, 28, 30) } else { (246, 246, 248) };
+        let style = BAR_CFG.with(|c| c.borrow().style.clone());
+        let strength = match style.as_str() {
+            "solid" => 255,
+            "blur" => 120,
+            "progressive" => 150,
+            _ => 185,
+        };
+        let _ = self.frost_tint.SetColor(color((r, g, b, strength)));
+        let veil = || -> Result<()> {
+            if style != "progressive" {
+                return self.veil.SetBrush(&self.frost_tint);
+            }
+            let c = &self.gfx.compositor;
+            let fade = c.CreateLinearGradientBrush()?;
+            fade.SetStartPoint(v2(0.0, 0.0))?;
+            fade.SetEndPoint(v2(0.0, 1.0))?;
+            for i in 0..=4 {
+                let at = i as f32 / 4.0;
+                fade.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color((r, g, b, (strength as f32 * (1.0 - at * at)) as u8)))?)?;
+            }
+            self.veil.SetBrush(&fade)
+        };
+        let _ = veil();
+    }
+
+    /// Its letters stand on its own background (the theme decides their colour), not on the
+    /// wallpaper.
+    fn backed(&self) -> bool {
+        self.covered || self.shown.look.style != "clear"
     }
 
     fn words(&self) -> Words {
         let now = crate::status::read();
         let icons = crate::tray::visible();
+        let look = BAR_CFG.with(|c| c.borrow().clone());
+        let hidden = icons.iter().any(|t| !t.promoted);
+        let mut widgets = BRIEFS.with(|b| b.borrow().clone());
+        let mut tray: Vec<TrayIcon> = icons.into_iter().filter(|t| t.promoted).map(|t| TrayIcon { key: t.key, image: t.image }).collect();
+        // The one being dragged stands where it would land.
+        let held = self.held.as_ref().filter(|h| h.moving);
+        if let Some(h) = held {
+            match h.part {
+                Part::Widget(id) => put(&mut widgets, |w| w.0 == id, h.at),
+                _ => put(&mut tray, |t| t.key == h.key, h.at),
+            }
+        }
+        let backed = self.covered || look.style != "clear";
         Words {
             app: front_name(),
-            widgets: BRIEFS.with(|b| b.borrow().clone()),
-            hidden: icons.iter().any(|t| !t.promoted),
-            tray: icons.into_iter().filter(|t| t.promoted).map(|t| TrayIcon { key: t.key, image: t.image }).collect(),
+            widgets,
+            hidden,
+            tray,
+            notes: crate::notes::count(),
+            pulled: held.map(|h| (h.x as i32, h.out)),
             network: Some(match now.net {
                 crate::status::Net::Wifi => Symbol::Wifi,
                 crate::status::Net::Wired => Symbol::Wired,
                 crate::status::Net::Offline => Symbol::WifiOff,
             }),
             battery: now.battery,
-            clock: format!("{}   {}", short_date(), now.time),
+            clock: if look.date { format!("{}   {}", short_date(), now.time) } else { now.time },
+            look,
             // On the frost the theme decides, over the wallpaper what's behind it.
-            ink: if self.covered { !crate::settings::panel_dark() } else { self.wallpaper.get().is_some_and(light_on_top) },
+            ink: if backed { !crate::settings::panel_dark() } else { self.wallpaper.get().is_some_and(light_on_top) },
         }
     }
 
@@ -497,7 +607,7 @@ impl Bar {
         // The panel it opened may have closed.
         let shut = match self.open {
             Some(Part::Controls | Part::Network) => !crate::quick::is_open(),
-            Some(Part::Clock) => !crate::calendar::is_open(),
+            Some(Part::Clock | Part::Bell) => !crate::calendar::is_open(),
             Some(Part::Hidden) => !crate::overflow::is_open(),
             _ => false,
         };
@@ -516,6 +626,51 @@ impl Bar {
                 Err(e) => crate::health::log(&format!("top bar couldn't draw: {}", e.message())),
             }
         }
+    }
+
+    /// A press on something that can be dragged is held until it's let go.
+    fn hold(&mut self, part: Part) -> bool {
+        let (key, at) = match part {
+            Part::Tray(i) => (self.shown.tray.get(i).map(|t| t.key.clone()).unwrap_or_default(), i),
+            Part::Widget(id) => (String::new(), self.shown.widgets.iter().position(|w| w.0 == id).unwrap_or(0)),
+            _ => return false,
+        };
+        let Some(r) = self.parts.iter().find(|p| p.0 == part).map(|p| p.1) else { return false };
+        let mut from = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut from);
+            SetCapture(self.hwnd);
+        }
+        let x = (from.x - self.monitor.left) as f32;
+        self.held = Some(Held { part, key, from, grip: x - r.left - (9.0 * self.s).round(), x, moving: false, out: false, at });
+        true
+    }
+
+    /// The pointer moved with something held. True: nothing else to do for it.
+    fn drag(&mut self) -> bool {
+        let Some(mut h) = self.held.clone() else { return false };
+        let mut now = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut now) };
+        let far = ((now.x - h.from.x) as f32).hypot((now.y - h.from.y) as f32);
+        if !h.moving && far < 5.0 * self.s {
+            return true;
+        }
+        h.moving = true;
+        h.x = (now.x - self.monitor.left) as f32;
+        h.out = matches!(h.part, Part::Tray(_)) && now.y > self.monitor.top + self.size.1 + (22.0 * self.s) as i32;
+        // Its place: after the others whose middle it has passed.
+        let centre = h.centre() as f32;
+        let me = |p: &Part| match (p, h.part) {
+            (Part::Tray(i), Part::Tray(_)) => self.shown.tray.get(*i).is_some_and(|t| t.key == h.key),
+            (p, part) => *p == part,
+        };
+        let kin = |p: &Part| matches!((p, h.part), (Part::Tray(_), Part::Tray(_)) | (Part::Widget(_), Part::Widget(_)));
+        h.at = self.parts.iter().filter(|(p, r)| kin(p) && !me(p) && (r.left + r.right) * 0.5 <= centre).count();
+        self.held = Some(h);
+        self.hover = None;
+        self.refresh();
+        self.light();
+        true
     }
 
     fn part_at(&self, x: f32) -> Option<Part> {
@@ -544,7 +699,7 @@ impl Bar {
         let lit = self.hover.or(self.open);
         let at = lit.and_then(|p| self.parts.iter().find(|(q, _)| *q == p)).map(|(_, r)| *r);
         let was = self.pill.Opacity().unwrap_or(0.0) > 0.0;
-        let _ = self.pill_brush.SetColor(color(if self.shown.ink && self.covered { (0, 0, 0, 255) } else { (255, 255, 255, 255) }));
+        let _ = self.pill_brush.SetColor(color(if self.shown.ink && self.backed() { (0, 0, 0, 255) } else { (255, 255, 255, 255) }));
         if let Some(r) = at {
             if !was {
                 let _ = self.pill.SetImplicitAnimations(None::<&ImplicitAnimationCollection>);
@@ -559,7 +714,7 @@ impl Bar {
             (true, true) => 0.32,
         };
         // On the light frost the pill is black: less of it does the same.
-        let _ = self.pill.SetOpacity(if self.shown.ink && self.covered { strength * 0.5 } else { strength });
+        let _ = self.pill.SetOpacity(if self.shown.ink && self.backed() { strength * 0.5 } else { strength });
     }
 
     fn draw(&mut self) -> Result<()> {
@@ -609,6 +764,9 @@ impl Bar {
         x = mark.right;
         let pad = (10.0 * s).round();
         for (part, text, weight) in [(Part::App, self.shown.app.as_str(), DWRITE_FONT_WEIGHT_BOLD), (Part::Windows, "Window", DWRITE_FONT_WEIGHT_MEDIUM)] {
+            if part == Part::Windows && !self.shown.look.window_menu {
+                continue;
+            }
             let (layout, width) = line(text, weight, NAME_MOST)?;
             let r = pill(x, width.ceil() + 2.0 * pad);
             lines.push((layout, r.left + pad));
@@ -637,8 +795,15 @@ impl Bar {
         if let Some(r) = from_right(Part::Clock, width) {
             lines.push((clock, r.left));
         }
+        if self.shown.notes > 0 {
+            let (text, width) = line(&self.shown.notes.min(99).to_string(), DWRITE_FONT_WEIGHT_SEMI_BOLD, 40.0)?;
+            if let Some(r) = from_right(Part::Bell, mark_w * 0.9 + 4.0 * s + width) {
+                symbols.push((Symbol::Bell, D2D_RECT_F { right: r.left + mark_w * 0.9, ..r }));
+                lines.push((text, r.right - width));
+            }
+        }
         let controls = from_right(Part::Controls, mark_w);
-        if let Some(r) = from_right(Part::Search, mark_w) {
+        if self.shown.look.search && let Some(r) = from_right(Part::Search, mark_w) {
             symbols.push((Symbol::Search, r));
         }
         if let Some((percent, plugged)) = self.shown.battery {
@@ -654,26 +819,59 @@ impl Bar {
         if self.shown.hidden && let Some(r) = from_right(Part::Hidden, (12.0 * s).round()) {
             symbols.push((Symbol::Down, D2D_RECT_F { left: r.left - 1.0, right: r.right + 1.0, ..r }));
         }
+        // What's dragged is drawn under the pointer, its place kept open.
+        let held = self.held.clone().filter(|h| h.moving);
+        let is_held = |part: Part| held.as_ref().is_some_and(|h| match part {
+            Part::Tray(i) => self.shown.tray.get(i).is_some_and(|t| t.key == h.key && matches!(h.part, Part::Tray(_))),
+            _ => part == h.part,
+        });
+        let follow = |part: Part, r: D2D_RECT_F| match &held {
+            Some(h) if is_held(part) => D2D_RECT_F { left: h.x - h.grip, right: h.x - h.grip + r.right - r.left, ..r },
+            _ => r,
+        };
         for (i, icon) in self.shown.tray.iter().enumerate().rev() {
             if let Some(image) = &icon.image && let Some(r) = from_right(Part::Tray(i), (16.0 * s).round()) {
+                let r = follow(Part::Tray(i), r);
                 pics.push((image.0.clone(), image.1, image.2, r, 0.0));
             }
         }
         for (id, b) in self.shown.widgets.iter().rev() {
-            let gap = if b.text.is_empty() { 0.0 } else { (6.0 * s).round() };
-            let (text, mut width) = line(&b.text, DWRITE_FONT_WEIGHT_MEDIUM, WIDGET_MOST)?;
-            if !b.room.is_empty() {
-                width = width.max(line(b.room, DWRITE_FONT_WEIGHT_MEDIUM, WIDGET_MOST)?.1);
+            // Small: only its picture (or its words, if it has none). Large: all it has.
+            let size = self.shown.look.widget(id.key());
+            let most = if size == "large" { WIDGET_MOST_LARGE } else { WIDGET_MOST };
+            let bare = |b: &Brief| Brief { text: String::new(), room: "", ..b.clone() };
+            let small = bare(b);
+            let bits: Vec<&Brief> = match size {
+                "small" => vec![&small],
+                "large" => std::iter::once(b).chain(&b.more).collect(),
+                _ => vec![b],
+            };
+            let gap = (6.0 * s).round();
+            let mut laid = Vec::new();
+            let mut total = 0.0;
+            for bit in bits {
+                let icon = if bit.pic.is_some() || bit.ring.is_some() || bit.symbol.is_some() { mark_w } else { 0.0 };
+                let (text, mut width) = line(&bit.text, DWRITE_FONT_WEIGHT_MEDIUM, most)?;
+                if !bit.room.is_empty() {
+                    width = width.max(line(bit.room, DWRITE_FONT_WEIGHT_MEDIUM, most)?.1);
+                }
+                let between = if icon > 0.0 && !bit.text.is_empty() { gap } else { 0.0 };
+                let before = if laid.is_empty() { 0.0 } else if icon > 0.0 { (11.0 * s).round() } else { (8.0 * s).round() };
+                laid.push((bit, total + before, icon, between, text));
+                total += before + icon + between + width;
             }
-            let Some(r) = from_right(Part::Widget(*id), mark_w + gap + width) else { continue };
-            let icon = D2D_RECT_F { right: r.left + mark_w, ..r };
-            match (&b.pic, b.ring, b.symbol) {
-                (Some(p), ..) => pics.push((p.0.clone(), p.1, p.2, icon, 4.5 * s)),
-                (_, Some(full), _) => rings.push((full, icon)),
-                (_, _, Some(symbol)) => symbols.push((symbol, icon)),
-                _ => {}
+            let Some(r) = from_right(Part::Widget(*id), total) else { continue };
+            let r = follow(Part::Widget(*id), r);
+            for (bit, x, icon_w, between, text) in laid {
+                let icon = D2D_RECT_F { left: r.left + x, right: r.left + x + icon_w, ..r };
+                match (&bit.pic, bit.ring, bit.symbol) {
+                    (Some(p), ..) => pics.push((p.0.clone(), p.1, p.2, icon, 4.5 * s)),
+                    (_, Some(full), _) => rings.push((full, icon)),
+                    (_, _, Some(symbol)) => symbols.push((symbol, icon)),
+                    _ => {}
+                }
+                lines.push((text, icon.right + between));
             }
-            lines.push((text, icon.right + gap));
         }
 
         if self.drawn_size != (w, h) {
@@ -733,6 +931,20 @@ impl Bar {
         }
         self.parts = parts;
         Ok(())
+    }
+}
+
+/// How strong strip `i` of the progressive blur is: whole at the top, nearly gone at the bottom.
+fn fading(i: usize) -> f32 {
+    let t = i as f32 / STEPS as f32;
+    1.0 - t * t
+}
+
+/// Moves the one `is` picks out to place `at` among the others.
+fn put<T>(list: &mut Vec<T>, is: impl Fn(&T) -> bool, at: usize) {
+    if let Some(i) = list.iter().position(is) {
+        let one = list.remove(i);
+        list.insert(at.min(list.len()), one);
     }
 }
 
@@ -828,6 +1040,19 @@ fn name_of(exe: &str, title: impl FnOnce() -> String, look_up: impl FnOnce(&str)
 }
 
 #[test]
+fn what_is_dragged_lands_between_the_others() {
+    let moved = |c: char, at: usize| {
+        let mut l: Vec<char> = "abcd".chars().collect();
+        put(&mut l, |x| *x == c, at);
+        l.into_iter().collect::<String>()
+    };
+    assert_eq!(moved('a', 0), "abcd");
+    assert_eq!(moved('a', 2), "bcad");
+    assert_eq!(moved('d', 0), "dabc");
+    assert_eq!(moved('b', 9), "acdb");
+}
+
+#[test]
 fn a_store_apps_name_follows_its_title() {
     let store = r"C:\Windows\System32\ApplicationFrameHost.exe";
     let named = |exe: &str, title: &str| name_of(exe, || title.into(), |e| format!("name of {e}"));
@@ -868,6 +1093,21 @@ const ZOOM: usize = 12;
 const POWER: usize = 100;
 const WINDOW: usize = 1000;
 const WIDGET_SETTINGS: usize = usize::MAX - 1;
+const WIDGET_OFF: usize = usize::MAX - 2;
+/// The three sizes of a widget.
+const SIZE: usize = usize::MAX - 9;
+const SIZES: [(&str, &str); 3] = [("small", "Small"), ("medium", "Medium"), ("large", "Large")];
+
+/// A right-click on a widget: how much of it shows in the bar.
+fn size_menu(id: WidgetId) -> Vec<Entry> {
+    let now = BAR_CFG.with(|c| c.borrow().widget(id.key()).to_string());
+    let mut e = vec![Entry::Header(id.title().into())];
+    e.extend(SIZES.iter().enumerate().map(|(i, (key, name))| Entry::tick(SIZE + i, name, *key == now)));
+    e.push(Entry::Separator);
+    e.push(Entry::item(WIDGET_OFF, "Remove from the bar", None));
+    e.push(Entry::item(WIDGET_SETTINGS, &format!("{} settings…", id.title()), None));
+    e
+}
 
 /// What a widget knows, and what can be done with it.
 fn widget_menu(id: WidgetId) -> Vec<Entry> {
@@ -945,12 +1185,12 @@ fn windows_menu(front: HWND) -> (Vec<Entry>, Vec<HWND>) {
 }
 
 /// Shows `part`'s menu and does what's picked. Waits meanwhile, so nothing here may be borrowed.
-fn run_menu(hwnd: HWND, part: Part) {
+fn run_menu(hwnd: HWND, part: Part, second: bool) {
     if crate::menu::is_open() {
         // One is still finishing: this comes back round once it has.
         crate::menu::dismiss();
         unsafe {
-            let _ = PostMessageW(hwnd, WM_APP_MENU, WPARAM(part.code()), LPARAM(0));
+            let _ = PostMessageW(hwnd, WM_APP_MENU, WPARAM(part.code()), LPARAM(second as isize));
         }
         return;
     }
@@ -966,10 +1206,16 @@ fn run_menu(hwnd: HWND, part: Part) {
     let (entries, list) = match part {
         Part::Dock => (dock_menu(), vec![]),
         Part::App => (app_menu(front), vec![]),
+        Part::Widget(id) if second => (size_menu(id), vec![]),
         Part::Widget(id) => (widget_menu(id), vec![]),
         _ => windows_menu(front),
     };
-    let place = Place::Dropdown { anchor, min_w: if part == Part::Widget(WidgetId::Music) { 290.0 } else { 210.0 } };
+    // A widget's panel hangs centred under it, a menu from its title's left edge.
+    let place = match part {
+        Part::Widget(_) => Place::Below { centre_x: (anchor.left + anchor.right) / 2, top: anchor.bottom + (anchor.bottom - anchor.top) / 3 },
+        _ => Place::Dropdown { anchor, min_w: 210.0 },
+    };
+    let mut resized = None;
     let picked = crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
         Event::Toggled(AUTO_HIDE) => {
             crate::toggle_auto_hide();
@@ -981,9 +1227,16 @@ fn run_menu(hwnd: HWND, part: Part) {
             Reply::Keep(widget_menu(WidgetId::Music))
         }
         // The song moves on and the numbers change while their menu is open.
+        // (Ticks: the panel stays while the widget changes size beside it.)
+        Event::Toggled(k) if second && let Part::Widget(id) = part && let Some((size, _)) = k.checked_sub(SIZE).and_then(|i| SIZES.get(i)) => {
+            BAR_CFG.with(|c| c.borrow_mut().widgets.insert(id.key().into(), (*size).into()));
+            with(hwnd, Bar::refresh);
+            resized = Some(*size);
+            Reply::Keep(size_menu(id))
+        }
         Event::Timer(TIMER_TICK) if let Part::Widget(id) = part => {
             tick(hwnd);
-            Reply::Keep(widget_menu(id))
+            Reply::Keep(if second { size_menu(id) } else { widget_menu(id) })
         }
         _ => Reply::Pass,
     });
@@ -1003,7 +1256,13 @@ fn run_menu(hwnd: HWND, part: Part) {
         b.light();
     });
     if let Part::Widget(id) = part {
+        if let Some(size) = resized {
+            crate::edit_config(|c| {
+                c.top_bar.widgets.insert(id.key().into(), size.into());
+            });
+        }
         match picked {
+            Some(WIDGET_OFF) => crate::edit_config(|c| crate::widgets::set_enabled(c, id, false)),
             Some(OPEN) => {
                 widget(id, |w| w.click(0));
             }
@@ -1072,7 +1331,7 @@ fn press(hwnd: HWND, part: Part) {
             crate::quick::toggle(&engine, zone, zone.bottom, zone, r);
             lit_while(hwnd, part, crate::quick::is_open());
         }
-        Part::Clock => {
+        Part::Clock | Part::Bell => {
             crate::calendar::toggle(&engine, zone, zone.bottom, zone, r);
             lit_while(hwnd, part, crate::calendar::is_open());
         }
@@ -1119,6 +1378,41 @@ fn tick(hwnd: HWND) {
     look();
 }
 
+/// A held tray icon or widget was let go: a click if it wasn't moved, otherwise it stays where it is.
+fn let_go(hwnd: HWND, held: Held) {
+    if !held.moving {
+        press(hwnd, held.part);
+        return;
+    }
+    match held.part {
+        Part::Widget(_) => {
+            let shown: Vec<WidgetId> = with(hwnd, |b| b.shown.widgets.iter().map(|w| w.0).collect()).unwrap_or_default();
+            // At once, before the settings are read again.
+            WIDGETS.with(|w| {
+                if let Ok(mut w) = w.try_borrow_mut() {
+                    w.sort_by_key(|w| shown.iter().position(|s| *s == w.id()).unwrap_or(usize::MAX));
+                }
+            });
+            freshen();
+            crate::edit_config(|c| {
+                let mut order = crate::widgets::order(c);
+                // (Those with nothing to show just now come last.)
+                order.sort_by_key(|(_, id)| shown.iter().position(|s| s == id).unwrap_or(usize::MAX));
+                c.widgets.widget_order = crate::widgets::merge_order(&c.widgets.widget_order, &order);
+            });
+        }
+        _ if held.out => crate::tray::set_promoted(&held.key, false),
+        _ => {
+            let left = with(hwnd, |b| b.monitor.left).unwrap_or(0);
+            crate::tray::move_to(&held.key, left + held.centre(), false);
+        }
+    }
+    with(hwnd, |b| {
+        b.refresh();
+        b.light();
+    });
+}
+
 fn lit_while(hwnd: HWND, part: Part, open: bool) {
     with(hwnd, |b| {
         b.open = open.then_some(part);
@@ -1161,7 +1455,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     let _ = TrackMouseEvent(&mut t);
                 }
             }
-            hovered(hwnd, at());
+            if !with(hwnd, Bar::drag).unwrap_or(false) {
+                hovered(hwnd, at());
+            }
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
@@ -1170,14 +1466,31 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            if let Some(part) = at() {
+            if let Some(part) = at() && !with(hwnd, |b| b.hold(part)).unwrap_or(false) {
                 press(hwnd, part);
             }
             LRESULT(0)
         }
+        WM_LBUTTONUP => {
+            if let Some(held) = with(hwnd, |b| b.held.take()).flatten() {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                let_go(hwnd, held);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            with(hwnd, |b| {
+                if b.held.take().is_some_and(|h| h.moving) {
+                    b.refresh();
+                }
+            });
+            LRESULT(0)
+        }
         WM_APP_MENU => {
             if let Some(part) = Part::from_code(wp.0) {
-                run_menu(hwnd, part);
+                run_menu(hwnd, part, lp.0 != 0);
             }
             LRESULT(0)
         }
@@ -1185,6 +1498,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_RBUTTONUP => {
             match at() {
                 Some(part @ Part::Tray(_)) => tray_click(hwnd, part, crate::tray::Click::Right),
+                Some(part @ Part::Widget(_)) => unsafe {
+                    let _ = PostMessageW(hwnd, WM_APP_MENU, WPARAM(part.code()), LPARAM(1));
+                },
                 Some(part) if part.has_menu() => press(hwnd, part),
                 _ => {}
             }

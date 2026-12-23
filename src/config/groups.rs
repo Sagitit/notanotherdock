@@ -451,3 +451,50 @@ impl Default for WidgetsConfig {
         }
     }
 }
+
+/// The bar along the top (with liquid glass).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct BarConfig {
+    /// Its background: "clear", "blur", "progressive" (fading out towards its lower edge) or "solid".
+    #[serde(rename = "bar_style")]
+    pub style: String,
+    /// "small", "medium" or "large".
+    #[serde(rename = "bar_size")]
+    pub size: String,
+    #[serde(rename = "bar_search")]
+    pub search: bool,
+    #[serde(rename = "bar_window_menu")]
+    pub window_menu: bool,
+    #[serde(rename = "bar_date")]
+    pub date: bool,
+    /// How much each widget shows in it, by the widget's name: "small", "medium" or "large".
+    #[serde(rename = "bar_widgets")]
+    pub widgets: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for BarConfig {
+    fn default() -> Self {
+        Self { style: "clear".into(), size: "medium".into(), search: true, window_menu: true, date: true, widgets: Default::default() }
+    }
+}
+
+impl BarConfig {
+    /// How much the widget called `name` shows. Batteries and resources start with all of theirs.
+    pub fn widget(&self, name: &str) -> &str {
+        match self.widgets.get(name).map(String::as_str) {
+            Some(size @ ("small" | "medium" | "large")) => size,
+            _ if matches!(name, "battery" | "resources") => "large",
+            _ => "medium",
+        }
+    }
+
+    /// How much bigger or smaller than usual everything in it is.
+    pub fn scale(&self) -> f32 {
+        match self.size.as_str() {
+            "small" => 0.88,
+            "large" => 1.2,
+            _ => 1.0,
+        }
+    }
+}

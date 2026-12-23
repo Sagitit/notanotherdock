@@ -1047,6 +1047,9 @@ impl View<'_> {
             "startup" => self.startup,
             "status_area" => c.status.status_area,
             "clock_seconds" => c.status.clock_seconds,
+            "bar_search" => c.top_bar.search,
+            "bar_window_menu" => c.top_bar.window_menu,
+            "bar_date" => c.top_bar.date,
             "stack_status_icons" => c.status.stack_status_icons,
             "native_tray_menus" => c.status.native_tray_menus,
             "now_playing" => c.widgets.now_playing,
@@ -1151,6 +1154,9 @@ impl View<'_> {
             }
             "icon_tint" => crate::gfx::IconTint::from_setting(&c.appearance.icon_tint).setting().into(),
             "indicator_color" => preset(&MARK_COLORS, &c.appearance.indicator_color),
+            "bar_style" => c.top_bar.style.clone(),
+            "bar_size" => c.top_bar.size.clone(),
+            _ if key.starts_with("bar:") => c.top_bar.widget(&key[4..]).into(),
             "lamp_style" => if c.animation.lamp_style.trim().eq_ignore_ascii_case("genie") { "genie".into() } else { "scale".into() },
             "indicator_style" => match c.appearance.indicator_style.trim().to_lowercase().as_str() {
                 "line" | "bar" => "line".into(),
@@ -1322,6 +1328,9 @@ impl Settings {
             "end_task" => c.previews.end_task = v,
             "status_area" => c.status.status_area = v,
             "clock_seconds" => c.status.clock_seconds = v,
+            "bar_search" => c.top_bar.search = v,
+            "bar_window_menu" => c.top_bar.window_menu = v,
+            "bar_date" => c.top_bar.date = v,
             "stack_status_icons" => c.status.stack_status_icons = v,
             "native_tray_menus" => c.status.native_tray_menus = v,
             "now_playing" => c.widgets.now_playing = v,
@@ -1472,6 +1481,11 @@ impl Settings {
             "icon_tint" => self.document.cfg.appearance.icon_tint = v.into(),
             "indicator_style" => self.document.cfg.appearance.indicator_style = v.into(),
             "lamp_style" => self.document.cfg.animation.lamp_style = v.into(),
+            "bar_style" => self.document.cfg.top_bar.style = v.into(),
+            "bar_size" => self.document.cfg.top_bar.size = v.into(),
+            _ if key.starts_with("bar:") => {
+                self.document.cfg.top_bar.widgets.insert(key[4..].into(), v.into());
+            }
             "indicator_color" => {
                 let Some(t) = MARK_COLORS.iter().find(|t| t.0 == v) else { return };
                 self.document.cfg.appearance.indicator_color = t.2.into();
@@ -1966,6 +1980,7 @@ impl Settings {
             let cards = self.view().page(self.navigation.page).cards;
             let order: &[usize] = match self.navigation.page {
                 // The soft look starts with its pictures of each glass type.
+                0 if soft && cards.len() > 4 => &[2, 4, 0, 3, 1],
                 0 if soft => &[2, 0, 3, 1],
                 0 => &[0, 2, 3, 1],
                 1 => &[0, 1, 2, 3, 4],
@@ -4065,17 +4080,17 @@ mod tests {
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "glass_theme", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
-        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_reset", "top_bar", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
+        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_window_menu", "bar_search", "bar_date", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
         "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "stack_status_icons", "native_tray_menus",
         "tip_delay_ms", "hide_taskbar", "tips", "magic_lamp", "lamp_style", "bounce_on_launch", "reduce_motion", "anim_speed", "animation_ms", "popup_speed", "lamp_speed",
         "preview_speed", "display", "only_this_display_apps", "qs_brightness", "qs_brightness_all", "qs_volume", "qs_mic", "qs_devices", "qs_battery", "qs_tips",
-        "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "width:music", "weather",
-        "weather_city", "weather_fahrenheit", "width:weather", "resources", "resources_cpu", "resources_memory", "resources_gpu", "resources_network",
-        "width:resources", "stocks", "stocks_symbols", "width:stocks", "battery_hub", "battery_hub_hidden", "width:battery", "steam_downloads", "downloads_browsers", "width:steam", "codex_usage",
-        "codex_usage_setup", "width:codex_usage", "claude_usage", "claude_usage_signin", "claude_usage_setup", "width:claude_usage", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
+        "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "bar:music", "weather",
+        "weather_city", "weather_fahrenheit", "bar:weather", "resources", "resources_cpu", "resources_memory", "resources_gpu", "resources_network",
+        "bar:resources", "stocks", "stocks_symbols", "bar:stocks", "battery_hub", "battery_hub_hidden", "bar:battery", "steam_downloads", "downloads_browsers", "bar:steam", "codex_usage",
+        "codex_usage_setup", "bar:codex_usage", "claude_usage", "claude_usage_signin", "claude_usage_setup", "bar:claude_usage", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
         "diagnostics_copy", "diagnostics_discard", "setup", "open_file", "quit",
     ];
 
@@ -4148,7 +4163,7 @@ mod tests {
         let cfg = liquid();
         let v = View { cfg: &cfg, startup: true, displays: &[] };
         let titles = |p: usize| v.page(p).cards.iter().map(|c| c.title).collect::<Vec<_>>();
-        assert_eq!(titles(0), ["Icons", "Running app mark", "Background", "Shape & spacing"]);
+        assert_eq!(titles(0), ["Icons", "Running app mark", "Background", "Shape & spacing", "Top bar"]);
         assert_eq!(titles(1), ["Hiding", "Apps & previews", "Starting", "Displays", "OLED care"]);
         assert_eq!(titles(2), ["Effects", "Speed"]);
         assert!(titles(3).is_empty() && titles(4).is_empty());
