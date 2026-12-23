@@ -144,7 +144,7 @@ struct Watch {
     session: Session,
     tokens: [EventRegistrationToken; 3],
     heard: Arc<Mutex<Heard>>,
-    /// It's the one on the dock: its song and position matter, not only whether it plays.
+    /// It's the one on the dock (or one kept off it as a mere sound): its song and position matter, not only whether it plays.
     shown: Arc<AtomicBool>,
 }
 
@@ -352,6 +352,11 @@ fn look(manager: &Manager, watched: &mut Vec<Watch>) -> bool {
     let mut sessions: Vec<_> = manager.GetSessions().ok().map(|v|v.into_iter().collect()).unwrap_or_default();
     // Windows' "current" player is an object of its own, also when it's one of the listed ones.
     let subscribed = watch(watched, sessions.iter().chain(system.as_ref().filter(|_| sessions.is_empty())));
+    // Not music or a video, e.g. an app's voice sample: not on the dock, but listened to, since
+    // what the app plays next can be a real one.
+    let sounds: Vec<_> = watched.iter().filter(|w| only_a_sound(w)).map(|w| w.session.clone()).collect();
+    sessions.retain(|s| !sounds.contains(s));
+    let system = system.filter(|s| !sounds.contains(s) && !(sessions.is_empty() && !sounds.is_empty()));
     let playing = |s:&Session| watched.iter().find(|w|w.session==*s).and_then(Watch::playback).is_some_and(|p|p.playing);
     let active: Vec<_> = sessions.iter().filter(|s|playing(s)).cloned().collect();
     let manual = current().and_then(|n| n.session).filter(|_| MANUAL_SOURCE.load(Ordering::Relaxed));
@@ -367,7 +372,7 @@ fn look(manager: &Manager, watched: &mut Vec<Watch>) -> bool {
     MANUAL_SOURCE.store(selected.is_some() || (sessions.len()>1 && steps!=0), Ordering::Relaxed);
     let session = sessions.get(source).cloned().or(system);
     for w in watched.iter() {
-        w.shown.store(session.as_ref() == Some(&w.session), Ordering::Release);
+        w.shown.store(session.as_ref() == Some(&w.session) || sounds.contains(&w.session), Ordering::Release);
     }
     // A player can briefly withhold metadata while toggling playback.
     // Keep its existing tile until the next event for this same session.
@@ -470,6 +475,33 @@ fn timeline(s: &Session) -> Result<Timeline> {
         position: t.Position()?.Duration,
         said: t.LastUpdatedTime()?.UniversalTime,
     })
+}
+
+/// Apps that make any sound can appear as a player, and say it's music. A short one from a
+/// player with no next or previous, artist or picture is a voice sample or an alert.
+fn only_a_sound(w: &Watch) -> bool {
+    let (Some(p), Some(t)) = (w.playback(), w.timeline()) else { return false };
+    if !could_be_a_sound(&p, &t) { return false }
+    let Ok(props) = w.session.TryGetMediaPropertiesAsync().and_then(|a| a.get()) else { return false };
+    let video = props.PlaybackType().and_then(|t| t.Value()).is_ok_and(|t| t == windows::Media::MediaPlaybackType::Video);
+    !video && props.Artist().is_ok_and(|a| a.to_string().trim().is_empty()) && props.Thumbnail().is_err()
+}
+
+/// What is known without asking the player. No length yet, or a live stream: not a sound.
+fn could_be_a_sound(p: &Playback, t: &Timeline) -> bool {
+    const SHORT: i64 = 60 * 10_000_000;
+    !p.can_prev && !p.can_next && (1..SHORT).contains(&(t.end - t.start))
+}
+
+#[test]
+fn a_voice_sample_is_not_music_but_a_song_or_a_film_is() {
+    let player = |skips: bool| Playback { playing: true, can_prev: skips, can_next: skips, can_seek: true, can_toggle: true };
+    let long = |tenths: i64| Timeline { start: 0, end: tenths * 1_000_000, position: 0, said: 0 };
+    for sample in [56, 86, 98, 92] { assert!(could_be_a_sound(&player(false), &long(sample))); }
+    assert!(!could_be_a_sound(&player(true), &long(2479)), "a song");
+    assert!(!could_be_a_sound(&player(true), &long(300)), "a short song in a list");
+    assert!(!could_be_a_sound(&player(false), &long(54_000)), "a film");
+    assert!(!could_be_a_sound(&player(false), &long(0)), "a live stream");
 }
 
 fn read(w: &Watch) -> Result<Now> {
