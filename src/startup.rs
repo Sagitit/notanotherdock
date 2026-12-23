@@ -453,6 +453,10 @@ fn run_admin(target: &str, sid: &str, exe: &str) -> bool {
     if [&me, &d, exe, sid].iter().any(|s| s.contains(['"', '%', '^', '\r', '\n'])) {
         return false;
     }
+    // The program stays as it is until Windows' prompt is answered and the copy has been made.
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let Ok(_unchanged) = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(&me) else { return false };
     let chain = format!(
         "(if not exist \"{d}\\\" mkdir \"{d}\") & copy /y /b \"{me}\" \"{setup}\" >nul && \"{setup}\" --startup-admin {target} {sid} \"{exe}\" && (del /f \"{setup}\" & rmdir \"{d}\" 2>nul & exit 0) || (del /f \"{setup}\" 2>nul & rmdir \"{d}\" 2>nul & exit 1)"
     );
