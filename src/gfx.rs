@@ -4449,3 +4449,30 @@ mod status_highlight_tests {
         }
     }
 }
+
+#[test]
+#[ignore = "Needs interactive Windows composition"]
+fn windows_takes_the_bent_glass() {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        let engine = Engine::new().unwrap();
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
+        let gfx = Gfx::new(&engine, hwnd).unwrap();
+        let c = &gfx.compositor;
+        let piece = c.CreateContainerVisual().unwrap();
+        piece.SetSize(Vector2 { X: 200.0, Y: 60.0 }).unwrap();
+        let patch = c.CreateVisualSurface().unwrap();
+        patch.SetSourceVisual(&piece).unwrap();
+        let mask: CompositionBrush = gfx.rounded_brush(20.0, None).unwrap().cast().unwrap();
+        println!("light {:?}", (|| -> Result<()> {
+            let l = c.CreateRadialGradientBrush()?;
+            l.SetMappingMode(CompositionMappingMode::Absolute)?;
+            let m = c.CreateMaskBrush()?;
+            m.SetSource(&gfx.rounded_brush(20.0, Some((1.0, Color { A: 255, R: 255, G: 255, B: 255 })))?)?;
+            m.SetMask(&l)
+        })());
+        for (n, r) in crate::effects::probe(c, &mask) { println!("{n}: {r:?}"); }
+        println!("bend {:?}", bend(c, &piece, &patch, 20.0, 16.0, &mask).map(|_| ()));
+    }
+}
