@@ -185,6 +185,8 @@ struct Tile {
 /// The parts of a tile that change as the mouse comes and goes; they fade by themselves.
 struct TileLook {
     title: SpriteVisual,
+    /// In the soft look: the title as it shows while pointed at.
+    title_lit: Option<SpriteVisual>,
     close: SpriteVisual,
     /// The × on red, while the mouse is on it.
     close_red: SpriteVisual,
@@ -200,6 +202,8 @@ struct Layer {
     highlight_color: CompositionColorBrush,
     /// All the titles, each shown by its tile's own visual.
     titles: CompositionDrawingSurface,
+    /// The same in white, for the title on the soft look's coloured highlight.
+    titles_lit: CompositionDrawingSurface,
     /// The × as it is, and on red.
     close: [CompositionDrawingSurface; 2],
 }
@@ -242,6 +246,9 @@ pub struct Preview {
     outgoing: Option<Outgoing>,
     glide: Option<Glide>,
     scale: f32,
+    /// The soft look that goes with liquid glass: rounder, with a coloured highlight that's
+    /// under the mouse at once.
+    soft: bool,
     /// Where the panel goes (within the popup) and its size.
     panel_at: (f32, f32),
     panel_size: (f32, f32),
@@ -333,8 +340,9 @@ impl Preview {
                     root.Children()?.InsertAtTop(&highlight)?;
                     contents.Children()?.InsertAtTop(&root)?;
                     let titles = gfx.new_surface(10.0, 10.0)?;
+                    let titles_lit = gfx.new_surface(10.0, 10.0)?;
                     let close = [gfx.new_surface(10.0, 10.0)?, gfx.new_surface(10.0, 10.0)?];
-                    layers.push(Layer { root, highlight, highlight_mask, highlight_color, titles, close });
+                    layers.push(Layer { root, highlight, highlight_mask, highlight_color, titles, titles_lit, close });
                 }
                 let stills = c.CreateContainerVisual()?;
                 contents.Children()?.InsertAtTop(&stills)?;
@@ -359,6 +367,7 @@ impl Preview {
                 outgoing: None,
                 glide: None,
                 scale: 0.0,
+                soft: false,
                 panel_at: (0.0, 0.0),
                 panel_size: (0.0, 0.0),
                 now: [0.0; 4],
@@ -402,9 +411,12 @@ impl Preview {
             let _ = KillTimer(self.hwnd, TIMER_HIDE);
         }
         let s = scale;
-        if s != self.scale {
+        let soft = crate::settings::soft_look();
+        let restyle = soft != self.soft;
+        self.soft = soft;
+        if s != self.scale || restyle {
             for layer in &self.layers {
-                if let Ok(mask) = self.gfx.rounded_brush(6.0 * s, None) {
+                if let Ok(mask) = self.gfx.rounded_brush(if soft { 13.0 } else { 6.0 } * s, None) {
                     let _ = layer.highlight_mask.SetMask(&mask);
                 }
             }
@@ -472,7 +484,7 @@ impl Preview {
         let _ = layer.highlight.SetImplicitAnimations(None::<&ImplicitAnimationCollection>);
         let _ = layer.highlight.StopAnimation(&HSTRING::from("Opacity"));
         let _ = layer.highlight.SetOpacity(0.0);
-        let fades = self.hover_animations(false);
+        let fades = if soft { None } else { self.hover_animations(false) };
         let mut left = pad;
         for (i, &hwnd) in windows.iter().enumerate() {
             let box_w = box_ws[i];
@@ -531,6 +543,10 @@ impl Preview {
         unsafe {
             let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, win_x, win_y, win_w, win_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             crate::liquid::refresh();
+        }
+        if restyle {
+            let r = if soft { 18.0 } else { 8.0 } * dock_gfx_scale();
+            let _ = self.round.fit(&self.gfx, &self.panel, r, 1.0, windows::UI::Color { A: 0x2A, R: 255, G: 255, B: 255 });
         }
         let old_win = std::mem::replace(&mut self.win, (win_x, win_y));
         self.fade_from = None;
@@ -731,7 +747,9 @@ impl Preview {
             let tile = mapped(t.rect, full, (pw, ph));
             if let Some(look) = &t.look {
                 let shift = (tile[0] + tile[2] - t.rect[0] - t.rect[2]) / 2.0;
-                let _ = look.title.SetOffset(v3(shift, 0.0, 0.0));
+                for v in std::iter::once(&look.title).chain(&look.title_lit) {
+                    let _ = v.SetOffset(v3(shift, 0.0, 0.0));
+                }
                 for v in [&look.close, &look.close_red] {
                     let _ = v.SetOffset(v3(t.close[0].round() + tile[2] - t.rect[2], t.close[1].round(), 0.0));
                 }
@@ -820,12 +838,23 @@ impl Preview {
     fn redraw(&self) {
         let tiles: Vec<CardTile> = self.tiles.iter().map(|t| CardTile { rect: t.rect, close: t.close, title: t.title.clone() }).collect();
         let layer = &self.layers[self.current];
-        // SubtleFillColorSecondary.
-        let ink = if crate::settings::panel_dark() { 255 } else { 0 };
-        let _ = layer.highlight_color.SetColor(windows::UI::Color { A: 15, R: ink, G: ink, B: ink });
-        let _ = self.gfx.draw_preview_titles(&layer.titles, self.panel_size.0, self.panel_size.1, self.scale, &tiles);
+        let dark = crate::settings::panel_dark();
+        let color = if self.soft {
+            let c = crate::settings::soft_accent(dark);
+            let byte = |v: f32| (v * 255.0).round() as u8;
+            windows::UI::Color { A: 255, R: byte(c.r), G: byte(c.g), B: byte(c.b) }
+        } else {
+            // SubtleFillColorSecondary.
+            let ink = if dark { 255 } else { 0 };
+            windows::UI::Color { A: 15, R: ink, G: ink, B: ink }
+        };
+        let _ = layer.highlight_color.SetColor(color);
+        let _ = self.gfx.draw_preview_titles(&layer.titles, self.panel_size.0, self.panel_size.1, self.scale, &tiles, false);
+        if self.soft {
+            let _ = self.gfx.draw_preview_titles(&layer.titles_lit, self.panel_size.0, self.panel_size.1, self.scale, &tiles, true);
+        }
         for (surface, red) in layer.close.iter().zip([false, true]) {
-            let _ = self.gfx.draw_preview_close(surface, self.scale, red);
+            let _ = self.gfx.draw_preview_close(surface, self.scale, red, self.soft);
         }
     }
 
@@ -852,9 +881,14 @@ impl Preview {
             Ok(v)
         };
         // The whole panel's titles, cut down to this one: each letter stays on its own pixel.
-        let title = add(&layer.titles, TITLE_REST)?;
-        title.SetSize(v2(panel.0, panel.1))?;
-        title.SetClip(&c.CreateInsetClipWithInsets(rect[0], rect[1], panel.0 - rect[2], panel.1 - rect[3])?)?;
+        let words = |surface: &CompositionDrawingSurface, opacity: f32| -> Result<SpriteVisual> {
+            let v = add(surface, opacity)?;
+            v.SetSize(v2(panel.0, panel.1))?;
+            v.SetClip(&c.CreateInsetClipWithInsets(rect[0], rect[1], panel.0 - rect[2], panel.1 - rect[3])?)?;
+            Ok(v)
+        };
+        let title = words(&layer.titles, TITLE_REST)?;
+        let title_lit = if self.soft { Some(words(&layer.titles_lit, 0.0)?) } else { None };
         let button = |surface: &CompositionDrawingSurface| -> Result<SpriteVisual> {
             let v = add(surface, 0.0)?;
             let side = crate::gfx::preview_close_px(self.scale) as f32;
@@ -862,7 +896,7 @@ impl Preview {
             v.SetOffset(v3(close[0].round(), close[1].round(), 0.0))?;
             Ok(v)
         };
-        Ok(TileLook { title, close: button(&layer.close[0])?, close_red: button(&layer.close[1])? })
+        Ok(TileLook { title, title_lit, close: button(&layer.close[0])?, close_red: button(&layer.close[1])? })
     }
 
     /// The mouse is on window `hover` now (and on its ×), or on none.
@@ -876,7 +910,10 @@ impl Preview {
         for (i, t) in self.tiles.iter().enumerate() {
             let Some(look) = &t.look else { continue };
             let on = hover == Some(i);
-            let _ = look.title.SetOpacity(if on { 1.0 } else { TITLE_REST });
+            let _ = look.title.SetOpacity(if !on { TITLE_REST } else if look.title_lit.is_some() { 0.0 } else { 1.0 });
+            if let Some(lit) = &look.title_lit {
+                let _ = lit.SetOpacity(if on { 1.0 } else { 0.0 });
+            }
             let _ = look.close.SetOpacity(if on && !close { 1.0 } else { 0.0 });
             let _ = look.close_red.SetOpacity(if on && close { 1.0 } else { 0.0 });
         }
@@ -886,7 +923,9 @@ impl Preview {
         let left_ms = if was.is_some() { Some(0) } else { self.unhovered.map(|t| t.elapsed().as_millis() as u32) };
         self.unhovered = was.map(|_| Instant::now());
         let highlight = &self.layers[self.current].highlight;
-        let _ = highlight.SetImplicitAnimations(self.hover_animations(slides(left_ms, hover_ms(), crate::motion::hover_glides())).as_ref());
+        // In the soft look it's under the mouse in the same frame, leaving nothing behind.
+        let glides = if self.soft { None } else { self.hover_animations(slides(left_ms, hover_ms(), crate::motion::hover_glides())) };
+        let _ = highlight.SetImplicitAnimations(glides.as_ref());
         if let Some(t) = hover.and_then(|i| self.tiles.get(i)) {
             let [l, top, r, b] = t.rect.map(f32::round);
             let _ = highlight.SetOffset(v3(l, top, 0.0));

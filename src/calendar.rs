@@ -6,6 +6,7 @@
 //! and can't be animated from outside smoothly, so the dock draws this one itself.
 
 use crate::gfx::{Engine, Gfx, v2, v3};
+use crate::notes::Note;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Foundation::Numerics::Matrix3x2;
@@ -25,6 +26,9 @@ use windows::Win32::System::WinRT::Composition::ICompositionDrawingSurfaceIntero
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
+
+/// How it's drawn and laid out while the dock is liquid glass.
+mod soft;
 
 // Layout, in DIPs.
 const W: f32 = 312.0;
@@ -97,6 +101,59 @@ struct Back {
 
 fn back_ms() -> f32 {
     crate::motion::msf(220.0, crate::motion::Kind::Popup)
+}
+
+/// What an app's notes are grouped by.
+fn app_key(note: &Note) -> &str {
+    if note.aumid.is_empty() { &note.app } else { &note.aumid }
+}
+
+/// Each app's notes together: the app with the newest first, newest first within it.
+fn by_app(notes: Vec<Note>) -> Vec<Note> {
+    let mut order = std::collections::HashMap::new();
+    for note in &notes {
+        let next = order.len();
+        order.entry(app_key(note).to_string()).or_insert(next);
+    }
+    let mut notes = notes;
+    // (A stable sort keeps each app's own order.)
+    notes.sort_by_key(|n| order[app_key(n)]);
+    notes
+}
+
+/// Where cards `high` tall start when stacked under the heading, `same` apart when from one app
+/// and `other` apart otherwise (DIPs).
+fn stack<'a>(apps: impl Iterator<Item = &'a str>, high: f32, same: f32, other: f32) -> Vec<f32> {
+    let mut top = NOTE_HEAD;
+    let mut last = None;
+    apps.map(|app| {
+        if let Some(last) = last.replace(app) {
+            top += high + if last == app { same } else { other };
+        }
+        top
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod stacking_tests {
+    use super::*;
+
+    fn note(id: u32, app: &str) -> Note {
+        Note { id, app: app.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn each_apps_notes_come_together_newest_app_first() {
+        let list = vec![note(1, "mail"), note(2, "chat"), note(3, "mail"), note(4, "game"), note(5, "chat")];
+        assert_eq!(by_app(list).iter().map(|n| n.id).collect::<Vec<_>>(), [1, 3, 2, 5, 4]);
+    }
+
+    #[test]
+    fn one_apps_cards_sit_closer_than_two_apps_cards() {
+        assert_eq!(stack(["a", "a", "b"].into_iter(), 70.0, 6.0, 12.0), [NOTE_HEAD, NOTE_HEAD + 76.0, NOTE_HEAD + 158.0]);
+        assert!(stack(std::iter::empty(), 70.0, 6.0, 12.0).is_empty());
+    }
 }
 
 /// A card fades as it's swiped further: its opacity at `dx` px.
@@ -340,9 +397,11 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         c.open = true;
         c.dock_top = dock_top;
         // Reserve the height already known from the clock's notification count.
-        c.nh = c.height_for(crate::notes::count().max(c.notes.len()));
+        c.soft = crate::settings::soft_look();
+        let count = crate::notes::count();
+        c.nh = if count > c.notes.len() { c.height_for(count) } else { c.notes_height() };
         c.layout(dock_top);
-        crate::notes::fetch(c.hwnd, WM_APP_NOTES);
+        crate::notes::fetch(c.hwnd, WM_APP_NOTES, c.soft);
         c.draw();
         unsafe {
             let _ = KillTimer(c.hwnd, TIMER_HIDE);
@@ -504,15 +563,17 @@ impl Calendar {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(MonitorFromRect(&self.zone, MONITOR_DEFAULTTONEAREST), &mut mi);
             let screen = mi.rcMonitor;
+            self.soft = crate::settings::soft_look();
+            let (width_dip, month_h) = (self.width(), self.month_h());
             let dpi = crate::dock::flyout_dpi(self.zone);
             let (width, height) = crate::dock::flyout_space(self.zone, dock_top, screen, dpi);
-            self.s = dpi.min(width as f32 / W).min(height as f32 / (self.nh + H));
+            self.s = dpi.min(width as f32 / width_dip).min(height as f32 / (self.nh + month_h));
             let s = self.s;
-            let (w, h) = ((W * s).round() as i32, ((self.nh + H) * s).round() as i32);
+            let (w, h) = ((width_dip * s).round() as i32, ((self.nh + month_h) * s).round() as i32);
             let centre = (self.zone.left + self.zone.right) / 2;
             let x = crate::gfx::fit(centre - w / 2, screen.left + (8.0 * s) as i32, screen.right - w - (8.0 * s) as i32);
             let y = dock_top - (10.0 * s) as i32 - h;
-            let most = ((self.height_for(MAX_CARDS + 1) + H) * s).round() as i32;
+            let most = ((self.height_for(MAX_CARDS + 1) + month_h) * s).round() as i32;
             let panel = RECT { left: x, top: y, right: x + w, bottom: y + h };
             let panel = crate::dock::flyout_rect(self.zone, dock_top, screen, (10. * s) as i32, panel);
             self.down = crate::dock::opens_down(self.zone, dock_top, screen);
@@ -526,7 +587,6 @@ impl Calendar {
             self.win_h = h as f32;
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            self.soft = crate::settings::soft_look();
             let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 26.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
             moved
         }
@@ -551,7 +611,7 @@ impl Calendar {
             self.stage.rest(&self.glass());
         }
         let s = self.s;
-        let (wf, ph) = (W * s, ((nh + H) * s).min(self.win_h));
+        let (wf, ph) = (self.width() * s, ((nh + self.month_h()) * s).min(self.win_h));
         let top = if self.down { 0.0 } else { self.win_h - ph };
         let (bx, by) = self.stage.base();
         let _ = self.panel.SetOffset(v3(bx, by + top, 0.0));
@@ -564,25 +624,65 @@ impl Calendar {
         (n, self.notes.len() - n)
     }
 
-    /// Height of the notifications part, in DIPs.
-    fn notes_height(&self) -> f32 {
-        self.height_for(self.notes.len())
+    fn width(&self) -> f32 {
+        if self.soft { soft::W } else { W }
     }
 
-    /// Height of the notifications part with `count` notifications, in DIPs.
+    /// The height of everything below the notifications, in DIPs.
+    fn month_h(&self) -> f32 {
+        if self.soft { soft::MONTH_H } else { H }
+    }
+
+    /// A notification card's left edge and width, in DIPs.
+    fn card_span(&self) -> (f32, f32) {
+        if self.soft { (SIDE, soft::W - 2.0 * SIDE) } else { (SIDE - 6.0, W - 2.0 * SIDE + 12.0) }
+    }
+
+    fn card_h(&self) -> f32 {
+        if self.soft { soft::CARD_H } else { CARD_H }
+    }
+
+    /// Where each of these notes' cards starts, stacked from the top (DIPs).
+    fn tops<'a>(&self, notes: impl Iterator<Item = &'a Note>) -> Vec<f32> {
+        if self.soft {
+            // Cards from one app sit closer together.
+            stack(notes.map(app_key), soft::CARD_H, soft::SAME_APP_GAP, soft::GAP)
+        } else {
+            stack(notes.map(app_key), CARD_H, CARD_GAP, CARD_GAP)
+        }
+    }
+
+    /// Height of the notifications part, in DIPs.
+    fn notes_height(&self) -> f32 {
+        self.height_of(&self.notes.iter().collect::<Vec<_>>())
+    }
+
+    /// The same for this list of notes.
+    fn height_of(&self, notes: &[&Note]) -> f32 {
+        let tops = self.tops(notes.iter().copied().take(MAX_CARDS));
+        match tops.last() {
+            Some(last) if self.notes_allowed => last + self.card_h() + if notes.len() > MAX_CARDS { MORE_H } else { 0.0 } + NOTE_PAD,
+            _ => self.height_for(0),
+        }
+    }
+
+    /// Height of the notifications part with `count` notifications, in DIPs (at the most: it
+    /// takes each to be from an app of its own).
     fn height_for(&self, count: usize) -> f32 {
         let (n, more) = (count.min(MAX_CARDS), count.saturating_sub(MAX_CARDS));
         if !self.notes_allowed || n == 0 {
-            return NOTE_HEAD + EMPTY_H + NOTE_PAD;
+            return NOTE_HEAD + if self.soft { soft::EMPTY_H } else { EMPTY_H } + NOTE_PAD;
         }
-        NOTE_HEAD + n as f32 * (CARD_H + CARD_GAP) - CARD_GAP + if more > 0 { MORE_H } else { 0.0 } + NOTE_PAD
+        let gap = if self.soft { soft::GAP } else { CARD_GAP };
+        NOTE_HEAD + n as f32 * (self.card_h() + gap) - gap + if more > 0 { MORE_H } else { 0.0 } + NOTE_PAD
     }
 
     fn cell(&self, i: usize) -> D2D_RECT_F {
         let s = self.s;
         let (col, row) = ((i % 7) as f32, (i / 7) as f32);
-        let l = (SIDE + col * CELL) * s;
-        let t = (self.nh + GRID_Y + row * CELL) * s;
+        let (left, grid) = if self.soft { (soft::GRID_X, soft::GRID_Y) } else { (SIDE, GRID_Y) };
+        let l = (left + col * CELL) * s;
+        let t = (self.nh + grid + row * CELL) * s;
         D2D_RECT_F { left: l, top: t, right: l + CELL * s, bottom: t + CELL * s }
     }
 
@@ -590,9 +690,12 @@ impl Calendar {
         let s = self.s;
         let r = |l: f32, t: f32, w: f32, h: f32| D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + h) * s };
         let top = self.nh;
+        if self.soft {
+            return self.soft_button(hit);
+        }
         let card = |i: usize| (SIDE - 6.0, NOTE_HEAD + i as f32 * (CARD_H + CARD_GAP), W - 2.0 * SIDE + 12.0);
         match hit {
-            Hit::Note(i) => self.card_rect(i as f32),
+            Hit::Note(i) => self.card_rect(NOTE_HEAD + i as f32 * (CARD_H + CARD_GAP)),
             Hit::Prev => r(W - SIDE - 72.0, top + MONTH_Y + 4.0, 32.0, 32.0),
             Hit::Next => r(W - SIDE - 36.0, top + MONTH_Y + 4.0, 32.0, 32.0),
             Hit::Notifications => r(SIDE - 4.0, top + FOOT_Y, 140.0, 36.0),
@@ -611,11 +714,11 @@ impl Calendar {
         }
     }
 
-    /// A card at `slot` (0 = top; fractions in between while cards move).
-    fn card_rect(&self, slot: f32) -> D2D_RECT_F {
+    /// A card whose top is at `t` DIPs.
+    fn card_rect(&self, t: f32) -> D2D_RECT_F {
         let s = self.s;
-        let (l, t, w) = (SIDE - 6.0, NOTE_HEAD + slot * (CARD_H + CARD_GAP), W - 2.0 * SIDE + 12.0);
-        D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + CARD_H) * s }
+        let (l, w) = self.card_span();
+        D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + self.card_h()) * s }
     }
 
     /// Where the leaving animation is: how far each part has gone.
@@ -629,7 +732,9 @@ impl Calendar {
     /// Each card to draw now: which note, where, and how opaque.
     fn card_layout(&self) -> Vec<(usize, D2D_RECT_F, f32)> {
         let s = self.s;
-        let card_w = (W - 2.0 * SIDE + 12.0) * s;
+        let card_w = self.card_span().1 * s;
+        // Where the cards are now.
+        let tops = self.tops(self.notes.iter().take(MAX_CARDS + 1));
         let shift = |mut r: D2D_RECT_F, dx: f32| {
             r.left += dx;
             r.right += dx;
@@ -639,12 +744,14 @@ impl Calendar {
             return (0..self.cards().0)
                 .map(|i| {
                     let dx = self.swipe_dx(self.notes[i].id);
-                    (i, shift(self.card_rect(i as f32), dx), swipe_fade(dx, card_w))
+                    (i, shift(self.card_rect(tops[i]), dx), swipe_fade(dx, card_w))
                 })
                 .collect();
         };
         let (t, out_end) = self.fx_times(fx);
         let q = ease_in_out((t - out_end) / close_ms());
+        // Where the ones that stay end up.
+        let after = self.tops(self.notes.iter().filter(|n| !fx.ids.contains(&n.id)).take(MAX_CARDS));
         let mut v = Vec::new();
         let (mut gone, mut kept) = (0usize, 0usize);
         for (i, note) in self.notes.iter().enumerate() {
@@ -653,15 +760,15 @@ impl Calendar {
                     // Slides off to the right and fades (carrying on from where a swipe let go).
                     let p = ((t - gone as f32 * stagger_ms()) / out_ms()).clamp(0.0, 1.0);
                     let dx = lerp(fx.from_dx, card_w + 24.0 * s, ease_out(p));
-                    v.push((i, shift(self.card_rect(i as f32), dx), swipe_fade(fx.from_dx, card_w) * (1.0 - p)));
+                    v.push((i, shift(self.card_rect(tops[i]), dx), swipe_fade(fx.from_dx, card_w) * (1.0 - p)));
                     gone += 1;
                 }
             } else {
                 if kept < MAX_CARDS {
                     // Moves up into the gap; one coming up from below fades in.
-                    let from = i.min(MAX_CARDS) as f32;
+                    let from = tops[i.min(MAX_CARDS)];
                     let a = if i >= MAX_CARDS { q } else { 1.0 };
-                    v.push((i, self.card_rect(lerp(from, kept as f32, q)), a));
+                    v.push((i, self.card_rect(lerp(from, after[kept], q)), a));
                 }
                 kept += 1;
             }
@@ -690,8 +797,7 @@ impl Calendar {
     fn leave_from(&mut self, ids: Vec<u32>, from_dx: f32) {
         self.finish_fx();
         self.back = None;
-        let left = self.notes.iter().filter(|n| !ids.contains(&n.id)).count();
-        let to_nh = self.height_for(left);
+        let to_nh = self.height_of(&self.notes.iter().filter(|n| !ids.contains(&n.id)).collect::<Vec<_>>());
         self.fx = Some(Fx { start: std::time::Instant::now(), ids, from_nh: self.nh, to_nh, from_dx });
         self.hover = None;
         self.frames.start(self.hwnd, WM_APP_FRAME);
@@ -782,7 +888,7 @@ impl Calendar {
             return false;
         }
         let s = self.s;
-        let card_w = (W - 2.0 * SIDE + 12.0) * s;
+        let card_w = self.card_span().1 * s;
         // Speed over the last few moments, px per ms.
         let speed = match (d.trail.first(), d.trail.last()) {
             (Some(a), Some(b)) if b.0 > a.0 => (b.1 - a.1) / (b.0.duration_since(a.0).as_secs_f32() * 1000.0),
@@ -826,7 +932,7 @@ impl Calendar {
         if self.fx.is_some() || self.drag.is_some() { return; }
         match result {
             Some(list) => {
-                self.notes = list;
+                self.notes = if self.soft { by_app(list) } else { list };
                 self.notes_allowed = true;
             }
             None => {
@@ -882,10 +988,7 @@ impl Calendar {
 
     fn paint(&self) -> Result<()> {
         let s = self.s;
-        let (w, _) = (W * s, H * s);
         let (dark, accent) = crate::settings::theme();
-        let soft = self.soft;
-        let accent = if soft { crate::settings::soft_accent(dark) } else { accent };
         let ink = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
         let t = today();
         let days = grid(self.year, self.month);
@@ -899,6 +1002,9 @@ impl Calendar {
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = (|| -> Result<()> {
+                if self.soft {
+                    return self.paint_soft(&ctx, dark, &days, &names, first);
+                }
                 let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a }, None);
                 let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush, font: PCWSTR| -> Result<()> {
                     let fmt = self.format(font, weight, align, size * s, false)?;
@@ -911,31 +1017,11 @@ impl Calendar {
                 let nrow = |l: f32, top: f32, r: f32, h: f32| D2D_RECT_F { left: l * s, top: top * s, right: r * s, bottom: (top + h) * s };
                 // The calendar part sits below the notifications.
                 let row = |l: f32, top: f32, r: f32, h: f32| nrow(l, self.nh + top, r, h);
-                let white = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a }, None);
-                // The soft look has the month on a card of white glass instead of lines across,
-                // and round glass behind the buttons at the bottom.
-                if soft {
-                    let card = |r: D2D_RECT_F, round: f32, a: f32| -> Result<()> {
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round * s, radiusY: round * s }, &white(a)?);
-                        let edge = D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 };
-                        ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, radiusX: round * s, radiusY: round * s }, &white(if dark { 0.08 } else { 0.4 })?, 1.0, None);
-                        Ok(())
-                    };
-                    let a = if dark { 0.08 } else { 0.22 };
-                    card(row(8.0, MONTH_Y - 2.0, W - 8.0, FOOT_Y - MONTH_Y - 4.0), 18.0, a)?;
-                    for hit in [Hit::Notifications, Hit::Settings] {
-                        if self.hover != Some(hit) {
-                            card(self.button(hit), 18.0, a)?;
-                        }
-                    }
-                }
                 // Hover highlight.
                 if let Some(hv) = self.hover {
                     if !matches!(hv, Hit::Day(_) | Hit::Note(_) | Hit::Dismiss(_)) {
                         let r = self.button(hv);
-                        let round = if soft { (r.bottom - r.top) / 2.0 } else { 4.0 * s };
-                        let fill = if soft { white(if dark { 0.16 } else { 0.4 })? } else { brush(if dark { 0.08 } else { 0.05 })? };
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round }, &fill);
+                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush(if dark { 0.08 } else { 0.05 })?);
                     }
                 }
                 // Text cut off with "…" when it doesn't fit.
@@ -977,13 +1063,8 @@ impl Calendar {
                         }
                         let b = |a: f32| brush(a * fade);
                         let hot = !fading && matches!(self.hover, Some(Hit::Note(k)) | Some(Hit::Dismiss(k)) if k == i);
-                        let round = if soft { 18.0 } else { 6.0 } * s;
-                        let card = D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round };
-                        if soft {
-                            ctx.FillRoundedRectangle(&card, &white(if dark { if hot { 0.15 } else { 0.08 } } else if hot { 0.6 } else { 0.4 } * fade)?);
-                        } else {
-                            ctx.FillRoundedRectangle(&card, &b(if hot { if dark { 0.11 } else { 0.08 } } else if dark { 0.06 } else { 0.04 })?);
-                        }
+                        let card = D2D1_ROUNDED_RECT { rect: r, radiusX: 6.0 * s, radiusY: 6.0 * s };
+                        ctx.FillRoundedRectangle(&card, &b(if hot { if dark { 0.11 } else { 0.08 } } else if dark { 0.06 } else { 0.04 })?);
                         let (l, rr, t) = (r.left + 10.0 * s, r.right - 10.0 * s, r.top);
                         let line_at = |dy: f32, h: f32, right: f32| D2D_RECT_F { left: l, top: t + dy * s, right, bottom: t + (dy + h) * s };
                         // App and time (the time makes room for × on hover).
@@ -992,7 +1073,7 @@ impl Calendar {
                         if hot {
                             let x = self.button(Hit::Dismiss(i));
                             if self.hover == Some(Hit::Dismiss(i)) {
-                                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: x, radiusX: if soft { 13.0 } else { 4.0 } * s, radiusY: if soft { 13.0 } else { 4.0 } * s }, &brush(if dark { 0.1 } else { 0.07 })?);
+                                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: x, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush(if dark { 0.1 } else { 0.07 })?);
                             }
                             text("\u{E711}", x, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
                         } else {
@@ -1029,15 +1110,11 @@ impl Calendar {
                     }
                     ctx.PopAxisAlignedClip();
                 }
-                if !soft {
-                    ctx.FillRectangle(&nrow(0.0, self.nh - 1.0, W, 1.0 / s), &brush(if dark { 0.09 } else { 0.08 })?);
-                }
+                ctx.FillRectangle(&nrow(0.0, self.nh - 1.0, W, 1.0 / s), &brush(if dark { 0.09 } else { 0.08 })?);
                 // Today's date, in full.
                 text(&format(t, "dddd, d MMMM"), row(SIDE, TITLE_Y, W - SIDE, 36.0), 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.95)?.cast()?, ui)?;
                 let line = brush(if dark { 0.09 } else { 0.08 })?;
-                if !soft {
-                    ctx.FillRectangle(&row(0.0, MONTH_Y - 2.0, W, 1.0 / s), &line);
-                }
+                ctx.FillRectangle(&row(0.0, MONTH_Y - 2.0, W, 1.0 / s), &line);
                 // The month on show, and arrows to the previous and next.
                 let shown = Date { y: self.year, m: self.month, d: 1 };
                 text(&format(shown, "MMMM yyyy"), row(SIDE, MONTH_Y, W - SIDE - 80.0, 40.0), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.95)?.cast()?, ui)?;
@@ -1051,7 +1128,7 @@ impl Calendar {
                 }
                 // The days.
                 let accent_brush = ctx.CreateSolidColorBrush(&accent, None)?;
-                let on_accent = ctx.CreateSolidColorBrush(&if dark && !soft { D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }, None)?;
+                let on_accent = ctx.CreateSolidColorBrush(&if dark { D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }, None)?;
                 for (i, d) in days.iter().enumerate() {
                     let r = self.cell(i);
                     let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
@@ -1070,14 +1147,11 @@ impl Calendar {
                     text(&d.d.to_string(), r, 14.0, if is_today { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL }, DWRITE_TEXT_ALIGNMENT_CENTER, &b, ui)?;
                 }
                 // Footer: Windows' notifications, and date & time settings.
-                if !soft {
-                    ctx.FillRectangle(&row(0.0, FOOT_Y - 8.0, W, 1.0 / s), &line);
-                }
+                ctx.FillRectangle(&row(0.0, FOOT_Y - 8.0, W, 1.0 / s), &line);
                 let nb = self.button(Hit::Notifications);
                 text("\u{EA8F}", D2D_RECT_F { left: nb.left + 8.0 * s, top: nb.top, right: nb.left + 28.0 * s, bottom: nb.bottom }, 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
                 text("Notifications", D2D_RECT_F { left: nb.left + 34.0 * s, ..nb }, 13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.9)?.cast()?, ui)?;
                 text("\u{E713}", self.button(Hit::Settings), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
-                let _ = w;
                 Ok(())
             })();
             drawing.end()?;

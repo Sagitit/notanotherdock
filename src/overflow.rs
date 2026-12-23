@@ -60,6 +60,8 @@ struct Overflow {
     zone: RECT,
     dock_top: i32,
     s: f32,
+    /// The soft look that goes with liquid glass.
+    soft: bool,
     cols: usize,
     tracking: bool,
     /// Where the left button went down (window pixels).
@@ -275,6 +277,7 @@ fn create(engine: &Rc<Engine>) -> Option<Overflow> {
             zone: RECT::default(),
             dock_top: 0,
             s: 1.0,
+            soft: false,
             cols: 1,
             tracking: false,
             down: None,
@@ -319,6 +322,7 @@ impl Overflow {
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
+            self.soft = crate::settings::soft_look();
             let _ = self.round.fit(&self.gfx, &self.panel, crate::settings::panel_round(RADIUS) * s, s.max(1.0).round(), edge);
             moved
         }
@@ -387,11 +391,19 @@ impl Overflow {
                 let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a }, None);
                 if let Some(i) = self.hover {
                     let r = self.cell_rect(i, w);
-                    let a = if self.pressed == Some(i) { if dark { 0.04 } else { 0.024 } } else if dark { 0.08 } else { 0.05 };
+                    let held = self.pressed == Some(i);
+                    let a = if held { if dark { 0.04 } else { 0.024 } } else if dark { 0.08 } else { 0.05 };
                     let inset = 2.0 * s;
+                    // The soft look: the accent colour, rounder (a little see-through while held).
+                    let (fill, round) = if self.soft {
+                        let accent = crate::settings::soft_accent(dark);
+                        (ctx.CreateSolidColorBrush(&D2D1_COLOR_F { a: if held { 0.75 } else { 1.0 }, ..accent }, None)?, 11.0)
+                    } else {
+                        (brush(a)?, 4.0)
+                    };
                     ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + inset, top: r.top + inset, right: r.right - inset, bottom: r.bottom - inset }, radiusX: 4.0 * s, radiusY: 4.0 * s },
-                        &brush(a)?,
+                        &D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + inset, top: r.top + inset, right: r.right - inset, bottom: r.bottom - inset }, radiusX: round * s, radiusY: round * s },
+                        &fill,
                     );
                 }
                 let props = D2D1_BITMAP_PROPERTIES1 {

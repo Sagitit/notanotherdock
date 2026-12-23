@@ -221,14 +221,14 @@ impl Gfx {
     /// Draws the titles in the window-preview panel, each centred along the top of its window's
     /// tile. (The panel, the highlight behind the window pointed at and its × are composition
     /// visuals; the live pictures are laid on top by Windows.)
-    pub fn draw_preview_titles(&self, surface: &CompositionDrawingSurface, w: f32, h: f32, s: f32, tiles: &[CardTile]) -> Result<()> {
+    pub fn draw_preview_titles(&self, surface: &CompositionDrawingSurface, w: f32, h: f32, s: f32, tiles: &[CardTile], white: bool) -> Result<()> {
         // WinUI type ramp: "Caption"/"Body" in Segoe UI Variable.
         let (title_pt, title_bold) = crate::preview::title_style();
         self.draw_preview_part(surface, (w.ceil() as i32, h.ceil() as i32), |ctx, (ox, oy)| unsafe {
             let format = self.preview_text(w!("Segoe UI Variable Text"), title_pt * s, if title_bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL })?;
             let ellipsis = self.engine.dwrite.CreateEllipsisTrimmingSign(&format)?;
             format.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, &ellipsis)?;
-            let ink = preview_ink(crate::settings::panel_dark(), false);
+            let ink = preview_ink(crate::settings::panel_dark(), white);
             let text = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink, g: ink, b: ink, a: 1.0 }, None)?;
             for t in tiles {
                 let [l, _, r, _] = t.rect;
@@ -251,12 +251,19 @@ impl Gfx {
     }
 
     /// Draws a window preview's × button (`preview_close_px` big): plain, or on Windows 11's
-    /// caption close button `red`.
-    pub fn draw_preview_close(&self, surface: &CompositionDrawingSurface, s: f32, red: bool) -> Result<()> {
+    /// caption close button `red`. `soft`: round, as it sits on the soft look's highlight.
+    pub fn draw_preview_close(&self, surface: &CompositionDrawingSurface, s: f32, red: bool, soft: bool) -> Result<()> {
         let px = preview_close_px(s);
         self.draw_preview_part(surface, (px, px), |ctx, (ox, oy)| unsafe {
             let brush = |r: f32, g: f32, b: f32, a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None);
             let rect = D2D_RECT_F { left: ox, top: oy, right: ox + px as f32, bottom: oy + px as f32 };
+            if soft {
+                let dot = D2D_RECT_F { left: rect.left + 3.0 * s, top: rect.top + 3.0 * s, right: rect.right - 3.0 * s, bottom: rect.bottom - 3.0 * s };
+                let round = (dot.right - dot.left) / 2.0;
+                let fill = if red { brush(1.0, 0.231, 0.188, 1.0)? } else { brush(1.0, 1.0, 1.0, 0.24)? };
+                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dot, radiusX: round, radiusY: round }, &fill);
+                return crate::symbols::draw(ctx, crate::symbols::Symbol::Close, dot, 11.0 * s, &brush(1.0, 1.0, 1.0, 1.0)?.cast()?);
+            }
             if red {
                 ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush(0.769, 0.169, 0.110, 1.0)?);
             }

@@ -52,6 +52,12 @@ pub enum Symbol {
     Fog,
     Storm,
     Music,
+    Leaf,
+    Gauge,
+    Close,
+    Left,
+    Right,
+    Bell,
 }
 
 /// The side of the square the paths are drawn in.
@@ -214,7 +220,7 @@ fn steps(path: &str) -> Vec<Step> {
 
 impl Symbol {
     #[cfg(test)]
-    const ALL: &'static [Symbol] = &[Symbol::Wifi, Symbol::WifiOff, Symbol::Wired, Symbol::Bluetooth, Symbol::Search, Symbol::Down, Symbol::Power, Symbol::Processor, Symbol::Plus, Symbol::Minus, Symbol::Stocks, Symbol::Muted, Symbol::Quiet, Symbol::Loud, Symbol::Contrast, Symbol::Night, Symbol::Moon, Symbol::Snip, Symbol::Bolt, Symbol::Sun, Symbol::Mic, Symbol::MicOff, Symbol::Headphones, Symbol::Gear, Symbol::Back, Symbol::Forward, Symbol::Play, Symbol::Pause, Symbol::Display, Symbol::Cast, Symbol::Person, Symbol::Captions, Symbol::Download, Symbol::Battery, Symbol::Charging, Symbol::Cloud, Symbol::CloudSun, Symbol::Rain, Symbol::Snow, Symbol::Fog, Symbol::Storm, Symbol::Music];
+    const ALL: &'static [Symbol] = &[Symbol::Wifi, Symbol::WifiOff, Symbol::Wired, Symbol::Bluetooth, Symbol::Search, Symbol::Down, Symbol::Power, Symbol::Processor, Symbol::Plus, Symbol::Minus, Symbol::Stocks, Symbol::Muted, Symbol::Quiet, Symbol::Loud, Symbol::Contrast, Symbol::Night, Symbol::Moon, Symbol::Snip, Symbol::Bolt, Symbol::Sun, Symbol::Mic, Symbol::MicOff, Symbol::Headphones, Symbol::Gear, Symbol::Back, Symbol::Forward, Symbol::Play, Symbol::Pause, Symbol::Display, Symbol::Cast, Symbol::Person, Symbol::Captions, Symbol::Download, Symbol::Battery, Symbol::Charging, Symbol::Cloud, Symbol::CloudSun, Symbol::Rain, Symbol::Snow, Symbol::Fog, Symbol::Storm, Symbol::Music, Symbol::Leaf, Symbol::Gauge, Symbol::Close, Symbol::Left, Symbol::Right, Symbol::Bell];
 
     fn path(self) -> &'static str {
         match self {
@@ -260,6 +266,12 @@ impl Symbol {
             Symbol::Fog => "M168,232a8,8,0,0,1-8,8H104a8,8,0,0,1,0-16h56A8,8,0,0,1,168,232Zm-40-32a8,8,0,0,0-8-8H72a8,8,0,0,0,0,16h48A8,8,0,0,0,128,200Zm56-8H160a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Zm47.87-96.45a76,76,0,0,0-151.78.73A8.18,8.18,0,0,1,72,104l-.6,0A8.14,8.14,0,0,1,64,95.39a92.48,92.48,0,0,1,2.33-16.51,4,4,0,0,0-5-4.78A52.09,52.09,0,0,0,24,124.36C24.2,153.07,48.12,176,76.84,176H156A76.08,76.08,0,0,0,231.87,95.55Z",
             Symbol::Storm => "M156,168H132.53l-14.4,24H144a8,8,0,0,1,6.86,12.12l-24,40a8,8,0,0,1-13.72-8.24L129.87,208H104a8,8,0,0,1-6.86-12.12L113.87,168h-37C48.12,168,24.2,145.07,24,116.36A52.09,52.09,0,0,1,61.35,66.1a4,4,0,0,1,5,4.78A92.48,92.48,0,0,0,64,87.39,8.14,8.14,0,0,0,71.41,96l.6,0a8.18,8.18,0,0,0,8.08-7.72A76,76,0,1,1,156,168Z",
             Symbol::Music => "M212.92,17.71a7.89,7.89,0,0,0-6.86-1.46l-128,32A8,8,0,0,0,72,56V166.1A36,36,0,1,0,88,196V102.25l112-28V134.1A36,36,0,1,0,216,164V24A8,8,0,0,0,212.92,17.71Z",
+            Symbol::Leaf => "M223.45,40.07a8,8,0,0,0-7.52-7.52C139.8,28.08,78.82,51,52.82,94a87.09,87.09,0,0,0-12.76,49A101.72,101.72,0,0,0,46.7,175.2a4,4,0,0,0,6.61,1.43l85-86.3a8,8,0,0,1,11.32,11.32L56.74,195.94,42.55,210.13a8.2,8.2,0,0,0-.6,11.1,8,8,0,0,0,11.71.43l16.79-16.79c14.14,6.84,28.41,10.57,42.56,11.07q1.67.06,3.33.06A86.93,86.93,0,0,0,162,203.18C205,177.18,227.93,116.21,223.45,40.07Z",
+            Symbol::Gauge => "M240,152v24a16,16,0,0,1-16,16H115.93a4,4,0,0,1-3.24-6.35L174.27,101a8.21,8.21,0,0,0-1.37-11.3,8,8,0,0,0-11.37,1.61l-72,99.06A4,4,0,0,1,86.25,192H32a16,16,0,0,1-16-16V153.13c0-1.79,0-3.57.13-5.33a4,4,0,0,1,4-3.8H48a8,8,0,0,0,8-8.53A8.17,8.17,0,0,0,47.73,128H23.92a4,4,0,0,1-3.87-5c12-43.84,49.66-77.13,95.52-82.28a4,4,0,0,1,4.43,4V72a8,8,0,0,0,8.53,8A8.17,8.17,0,0,0,136,71.73V44.67a4,4,0,0,1,4.43-4A112.18,112.18,0,0,1,236.23,123a4,4,0,0,1-3.88,5H208.27a8.17,8.17,0,0,0-8.25,7.47,8,8,0,0,0,8,8.53h27.92a4,4,0,0,1,4,3.86C240,149.23,240,150.61,240,152Z",
+            Symbol::Close => "M208.49,191.51a12,12,0,0,1-17,17L128,145,64.49,208.49a12,12,0,0,1-17-17L111,128,47.51,64.49a12,12,0,0,1,17-17L128,111l63.51-63.52a12,12,0,0,1,17,17L145,128Z",
+            Symbol::Left => "M168.49,199.51a12,12,0,0,1-17,17l-80-80a12,12,0,0,1,0-17l80-80a12,12,0,0,1,17,17L97,128Z",
+            Symbol::Right => "M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z",
+            Symbol::Bell => "M221.8,175.94C216.25,166.38,208,139.33,208,104a80,80,0,1,0-160,0c0,35.34-8.26,62.38-13.81,71.94A16,16,0,0,0,48,200H88.81a40,40,0,0,0,78.38,0H208a16,16,0,0,0,13.8-24.06ZM128,216a24,24,0,0,1-22.62-16h45.24A24,24,0,0,1,128,216Z",
         }
     }
 }
