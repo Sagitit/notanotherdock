@@ -1631,10 +1631,10 @@ impl Settings {
     fn sample_rect(&self, card: D2D_RECT_F, style: bool, index: usize) -> D2D_RECT_F {
         let s = self.s;
         let inset = if self.soft() { soft::INSET * s } else { 0.0 };
-        let left = if style { card.left + inset } else { card.right - 304.0 * s };
-        let width = (card.right - if style { inset } else { 0.0 } - left) / sample_count(style) as f32;
+        let left = if style { card.left + inset } else { card.right - 304.0 * s - inset };
+        let width = (card.right - inset - left) / sample_count(style) as f32;
         let x = left + index as f32 * width;
-        let y = if style { card.top + 30.0 * s } else { (card.top + card.bottom) * 0.5 - 18.0 * s };
+        let y = if style { card.top + if self.soft() { 38.0 } else { 30.0 } * s } else { (card.top + card.bottom) * 0.5 - 18.0 * s };
         rect(x, y, x + width - 4.0 * s, y + if style { 94.0 } else { 36.0 } * s)
     }
 
@@ -1722,25 +1722,24 @@ impl Settings {
                     Kind::Jump { .. } => 28.0,
                 } * s;
                 let picker = !self.art.samples.is_empty() && matches!(r.kind, Kind::Choice(_));
-                let ctl_w = if picker && r.key == "icon_shape" { 304.0 * s } else { ctl_w };
+                let ctl_w = if picker && r.key == "icon_shape" { 304.0 * s } else if let (true, Kind::Choice(options)) = (soft, &r.kind) {
+                    // As wide as what's picked needs.
+                    let picked = self.get_choice(r.key);
+                    let label = options.iter().find(|o| o.0 == picked).map_or(&picked, |o| &o.1);
+                    (self.text_width(label, &fonts.body) + 46.0 * s).clamp(84.0 * s, 240.0 * s).ceil()
+                } else { ctl_w };
                 let inset = if matches!(r.kind, Kind::Jump { .. } | Kind::Open { .. }) { 58.0 } else if soft { soft::INSET + 4.0 } else { 8.0 };
                 let text_w = card_w - inset * s - 16.0 * s - ctl_w - if ctl_w > 0.0 { 24.0 * s } else { 0.0 };
                 let title_h = self.measure(&r.title, &fonts.body, text_w);
                 let desc_h = if r.desc.is_empty() { 0.0 } else { self.measure(&r.desc, &fonts.caption, text_w) };
                 let text_h = title_h + if desc_h > 0.0 { desc_h + s } else { 0.0 };
-                let card_h = if picker && r.key == "icon_style" { 138.0 * s } else { (text_h + 20.0 * s).max(if soft { 48.0 } else { 56.0 } * s).round() };
+                let card_h = if picker && r.key == "icon_style" { (if soft { 148.0 } else { 138.0 }) * s } else { (text_h + 20.0 * s).max(if soft { 48.0 } else { 56.0 } * s).round() };
                 let card = rect(left, y, left + card_w, y + card_h);
                 let (cy, xr) = (y + card_h / 2.0, card.right - 16.0 * s);
                 let ctl = match r.kind {
                     Kind::Toggle => rect(xr - 110.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Slider { .. } => rect(xr - 300.0 * s, cy - 16.0 * s, xr - 90.0 * s, cy + 16.0 * s),
-                    Kind::Choice(ref options) if soft => {
-                        // As wide as what's picked needs.
-                        let picked = self.get_choice(r.key);
-                        let label = options.iter().find(|o| o.0 == picked).map_or(&picked, |o| &o.1);
-                        let width = (self.text_width(label, &fonts.body) + 46.0 * s).clamp(84.0 * s, 240.0 * s);
-                        rect((xr - width).round(), cy - 14.0 * s, xr, cy + 14.0 * s)
-                    }
+                    Kind::Choice(_) if soft => rect((xr - ctl_w).round(), cy - 14.0 * s, xr, cy + 14.0 * s),
                     Kind::Choice(_) => rect(xr - 240.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Text(_) => rect(xr - 240.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Button(_) => rect(xr - 120.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
@@ -2866,7 +2865,8 @@ impl Settings {
                     let text_left = card.left + if link { 58.0 } else if soft { soft::INSET } else { 2.0 } * s;
                     if !self.art.samples.is_empty() && matches!(p.row.kind, Kind::Choice(_)) && matches!(p.row.key, "icon_style" | "icon_shape") {
                         let style = p.row.key == "icon_style";
-                        let title = if style { rect(text_left, card.top, card.right, card.top + 22.0*s) }
+                        let top = card.top + if soft { 10.0 * s } else { 0.0 };
+                        let title = if style { rect(text_left, top, card.right, top + 22.0*s) }
                             else { rect(text_left, card.top, card.right - 310.0*s, card.bottom) };
                         text(&p.row.title, &f.body, title, pal.text, a, lead, true)?;
                         let current = self.get_choice(p.row.key);

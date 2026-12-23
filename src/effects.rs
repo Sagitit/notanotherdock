@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use windows::Foundation::IPropertyValue;
 use windows::Graphics::Effects::{IGraphicsEffect, IGraphicsEffect_Impl, IGraphicsEffectSource, IGraphicsEffectSource_Impl};
 use windows::UI::Composition::{CompositionBrush, CompositionEffectBrush, CompositionEffectFactory, CompositionEffectSourceParameter, Compositor};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED, D2D1_COMPOSITE_MODE_PLUS};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLORMATRIX_ALPHA_MODE_STRAIGHT, D2D1_COMPOSITE_MODE_PLUS};
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::System::WinRT::Graphics::Direct2D::{GRAPHICS_EFFECT_PROPERTY_MAPPING, IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl};
 use windows::core::*;
@@ -203,14 +203,17 @@ pub fn split_masked(c: &Compositor, colors: &[CompositionBrush; 3], mask: &Compo
             let mut only = Vec::new();
             for (i, name) in NAMES.into_iter().enumerate() {
                 // Rows are what comes in (red, green, blue, opacity, always), columns what goes out.
+                // A third of the opacity each, so the three add up to one whole: more would show as
+                // a dark line along the soft edge of the mask. The colours are used as they are
+                // ("straight"), or Windows would dim them to match.
                 let mut m = vec![0.0; 20];
                 m[i * 5] = 1.0;
-                m[15] = 1.0;
+                m[15] = 1.0 / 3.0;
                 let one: IGraphicsEffect = Effect {
                     name: Mutex::new(HSTRING::from(format!("only_{name}"))),
                     id: COLOR_MATRIX,
                     sources: vec![source(name)?],
-                    props: vec![Prop::Floats(m), Prop::Number(D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED.0 as u32), Prop::Switch(false)],
+                    props: vec![Prop::Floats(m), Prop::Number(D2D1_COLORMATRIX_ALPHA_MODE_STRAIGHT.0 as u32), Prop::Switch(false)],
                 }
                 .into();
                 only.push(one.cast()?);

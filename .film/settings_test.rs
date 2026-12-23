@@ -6,7 +6,7 @@ fn film_settings() {
         let out = std::env::var("FILM_OUT").unwrap();
         let engine = Engine::new().unwrap();
         let mut page = create(&engine).unwrap();
-        page.document.cfg.pinned = vec![crate::config::PinnedApp { name: "Explorer".into(), path: r"C:\Windows\explorer.exe".into(), ..Default::default() }];
+        page.document.cfg.pinned.clear();
         page.document.cfg.animation.reduce_motion = true;
         for look in ["liquid", "acrylic", "mica", "system", "black"] {
             let b = BACKGROUNDS.iter().find(|b| b.0 == look).unwrap();

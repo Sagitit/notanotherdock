@@ -99,10 +99,10 @@ impl Default for AppearanceConfig {
             icon_style: "flat".into(),
             icon_tint: "auto".into(),
             icon_theme: "auto".into(),
-            liquid_blur: 1.6,
+            liquid_blur: 1.0,
             liquid_vivid: 1.45,
-            liquid_bend: 12.0,
-            liquid_rim: 43.0,
+            liquid_bend: 24.0,
+            liquid_rim: 65.0,
             liquid_dark: 12.0,
         }
     }
