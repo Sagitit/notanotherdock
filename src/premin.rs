@@ -306,7 +306,7 @@ fn beside_minimize(frame: RECT, pt: POINT, dpi: u32) -> Option<[POINT; 3]> {
     let scale = |dip: i32| (dip * dpi as i32 + 48) / 96;
     let x = frame.right - pt.x;
     (x > scale(88) && x <= scale(138) && (0..scale(40)).contains(&(pt.y - frame.top)))
-        .then(|| [22, 67, 146].map(|dip| POINT { x: frame.right - scale(dip), y: pt.y }))
+        .then(|| [frame.right - scale(22), pt.x + scale(45), pt.x - scale(50)].map(|x| POINT { x, y: pt.y }))
 }
 
 // Three 46 DIP caption buttons, measured from the visible right edge.
@@ -406,7 +406,7 @@ mod tests {
         let frame = RECT { left: 418, top: 113, right: 2021, bottom: 1141 };
         let at = |x: i32, y: i32| POINT { x: frame.right - x, y: frame.top + y };
         for x in [111, 137, 164] {
-            assert_eq!(beside_minimize(frame, at(x, 20), 120), Some([at(28, 20), at(84, 20), at(183, 20)]));
+            assert_eq!(beside_minimize(frame, at(x, 20), 120), Some([at(28, 20), at(x - 56, 20), at(x + 63, 20)]));
         }
         for pt in [at(55, 20), at(108, 20), at(180, 20), at(137, 60), at(137, -5)] {
             assert_eq!(beside_minimize(frame, pt, 120), None);
