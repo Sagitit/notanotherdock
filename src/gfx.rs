@@ -3066,19 +3066,32 @@ fn lens(c: &Compositor, panel: &ContainerVisual, area: &crate::liquid::Area, r: 
 /// the hard part red, green and blue part a little, for the faint colour fringe of real glass.
 /// It's all worked out by the compositor, so it follows the piece as it moves and grows.
 pub fn bend(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, reach: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
+    bent(c, piece, patch, band, reach, mask).or_else(|e| {
+        // Glass that bends evenly, without the colours, is better than a dock without glass.
+        crate::health::log(&format!("liquid glass bends plainly: {}", e.message()));
+        let plain = c.CreateMaskBrush()?;
+        plain.SetSource(&squeezed(c, patch, reach, 0.0, band)?)?;
+        plain.SetMask(mask)?;
+        plain.cast()
+    })
+}
+
+/// `patch`, a picture of a piece and `from` pixels around it, squeezed near its edges to reach
+/// only `to` pixels around it. The squeeze is in a band `band` wide inside the piece.
+fn squeezed(c: &Compositor, patch: &CompositionVisualSurface, from: f32, to: f32, band: f32) -> Result<CompositionNineGridBrush> {
+    let picture = c.CreateSurfaceBrushWithSurface(patch)?;
+    picture.SetStretch(CompositionStretch::Fill)?;
+    let grid = c.CreateNineGridBrush()?;
+    grid.SetSource(&picture)?;
+    grid.SetInsets(from + band)?;
+    grid.SetInsetScales((to + band) / (from + band))?;
+    Ok(grid)
+}
+
+fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, reach: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
     let (outer, rim) = bend_steps(band, reach);
-    // `patch` is squeezed from `reach` around the piece to `outer` around it.
-    let squeezed = |patch: &CompositionVisualSurface, from: f32, to: f32, band: f32| -> Result<CompositionNineGridBrush> {
-        let picture = c.CreateSurfaceBrushWithSurface(patch)?;
-        picture.SetStretch(CompositionStretch::Fill)?;
-        let grid = c.CreateNineGridBrush()?;
-        grid.SetSource(&picture)?;
-        grid.SetInsets(from + band)?;
-        grid.SetInsetScales((to + band) / (from + band))?;
-        Ok(grid)
-    };
     let gentle = c.CreateSpriteVisual()?;
-    gentle.SetBrush(&squeezed(patch, reach, outer, band)?)?;
+    gentle.SetBrush(&squeezed(c, patch, reach, outer, band)?)?;
     let half = c.CreateVisualSurface()?;
     half.SetSourceVisual(&gentle)?;
     let size = HSTRING::from(format!("Vector2(p.Size.X + {0}, p.Size.Y + {0})", 2.0 * outer));
@@ -3087,8 +3100,8 @@ pub fn bend(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSu
         ex.SetReferenceParameter(&HSTRING::from("p"), piece)?;
         target.StartAnimation(&HSTRING::from(prop), &ex)?;
     }
-    let color = |k: f32| -> Result<CompositionBrush> { squeezed(&half, outer, 0.0, rim * k)?.cast() };
-    Ok(crate::effects::split_masked(c, &[color(1.0 + FRINGE)?, color(1.0)?, color(1.0 - FRINGE)?], mask)?.cast()?)
+    let color = |k: f32| -> Result<CompositionBrush> { squeezed(c, &half, outer, 0.0, rim * k)?.cast() };
+    crate::effects::split_masked(c, &[color(1.0 + FRINGE)?, color(1.0)?, color(1.0 - FRINGE)?], mask)?.cast()
 }
 
 /// How far the colours part at the rim of liquid glass.
@@ -4465,14 +4478,6 @@ fn windows_takes_the_bent_glass() {
         let patch = c.CreateVisualSurface().unwrap();
         patch.SetSourceVisual(&piece).unwrap();
         let mask: CompositionBrush = gfx.rounded_brush(20.0, None).unwrap().cast().unwrap();
-        println!("light {:?}", (|| -> Result<()> {
-            let l = c.CreateRadialGradientBrush()?;
-            l.SetMappingMode(CompositionMappingMode::Absolute)?;
-            let m = c.CreateMaskBrush()?;
-            m.SetSource(&gfx.rounded_brush(20.0, Some((1.0, Color { A: 255, R: 255, G: 255, B: 255 })))?)?;
-            m.SetMask(&l)
-        })());
-        for (n, r) in crate::effects::probe(c, &mask) { println!("{n}: {r:?}"); }
-        println!("bend {:?}", bend(c, &piece, &patch, 20.0, 16.0, &mask).map(|_| ()));
+        bent(c, &piece, &patch, 20.0, 16.0, &mask).unwrap();
     }
 }

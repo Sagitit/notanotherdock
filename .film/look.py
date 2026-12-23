@@ -22,12 +22,12 @@ def hide(h, _):
     return True
 u.EnumWindows(EP(hide), None)
 cfgd = os.environ["APPDATA"] + r"\HarborDock"; os.makedirs(cfgd, exist_ok=True); base = json.load(open(r".film\config.json"))
-base.update(hide_taskbar=True, smart_hide=False, clock_seconds=False, resources=False, now_playing=False, status_area=True)
+base.update(hide_taskbar=True, smart_hide=False, clock_seconds=False, resources=False, now_playing=False, status_area=True, window_previews=False, magnification=1.45, show_running_apps=False, corner_radius=21.0, pinned=[dict(name=n, path=p) for n, p in [('Explorer', r'C:\Windows\explorer.exe'), ('Edge', r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'), ('Notepad', r'C:\Windows\System32\notepad.exe'), ('Paint', r'C:\Windows\System32\charmap.exe'), ('Tasks', r'C:\Windows\System32\Taskmgr.exe'), ('Terminal', r'C:\Windows\System32\cmd.exe'), ('Registry', r'C:\Windows\regedit.exe')]])
 def start(which, out, **more):
     exe = rf"D:\run\{which}\dockhunt.exe"; json.dump(dict(base, **more), open(cfgd + r"\config.json", "w"))
     open(cfgd + r"\run-without-installing.txt", "w").write("D:\\run\\before\\dockhunt.exe\nD:\\run\\after\\dockhunt.exe"); open(cfgd + r"\setup-done", "w").write("1")
     os.makedirs(out, exist_ok=True); u.SetCursorPos(960, 300)
-    p = subprocess.Popen([exe], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LIQUID_TEST="1")); time.sleep(10); return p
+    p = subprocess.Popen([exe], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LIQUID_TEST="1" if sys.argv[1] == "look" else "0")); time.sleep(10); return p
 def stop(p): 
     print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True); time.sleep(2)
 BOX = (300, 850, 1620, 1080)
@@ -36,19 +36,19 @@ def send(name, img):
     b = io.BytesIO(); img.save(b, "JPEG", quality=93, subsampling=0); t = base64.b64encode(b.getvalue()).decode()
     for i in range(0, len(t), 4000): print("PIC", name, t[i:i + 4000], flush=True)
 def logs(out):
-    for f in glob.glob(cfgd + r"\*.log") + glob.glob(out + r"\*.log"): print("LOG", f, open(f, errors="replace").read()[-1500:])
+    for f in glob.glob(cfgd + r"\**\*.log", recursive=True) + glob.glob(out + r"\*.log"): print("LOG", f, open(f, errors="replace").read()[-1500:])
 def sweep(x, y): 
     for i in range(12): u.SetCursorPos(x - 60 + 5 * i, y); time.sleep(.02)
     time.sleep(.9)
 if sys.argv[1] == "look":
     liquid = dict(background_color="liquid")
-    looks = {"liquid": liquid, "strong": dict(liquid, liquid_bend=28.0, liquid_blur=0.6, liquid_rim=80.0, liquid_dark=9.0), "acrylic": dict(background_color="acrylic"), "mica": dict(background_color="mica"), "system": dict(background_color="system"), "winblur": dict(background_color="acrylic", steady_blur=False)}
+    looks = {"liquid": liquid, "strong": dict(liquid, liquid_bend=28.0, liquid_blur=0.6, liquid_rim=80.0, liquid_dark=9.0), "acrylic": dict(background_color="acrylic", status_area=False), "mica": dict(background_color="mica", status_area=False), "system": dict(background_color="system", status_area=False), "winblur": dict(background_color="acrylic", steady_blur=False, status_area=False)}
     for name, more in looks.items():
         got = {}
         for which in ("before", "after"):
             out = rf"D:\out\{name}-{which}"; p = start(which, out, **more); got[which] = shot()
             if "liquid" in more.values():
-                send(f"{name}-{which}", got[which]); sweep(960, 1030); send(f"{name}-{which}-hover", shot()); sweep(700, 1030); send(f"{name}-{which}-hover2", shot()); logs(out)
+                send(f"{name}-{which}", got[which]); sweep(960, 1045); send(f"{name}-{which}-hover", shot()); sweep(720, 1045); send(f"{name}-{which}-hover2", shot()); logs(out)
             stop(p)
         diff = ImageChops.difference(*got.values()); big = max(b for _, b in diff.getextrema()); hist = diff.convert("L").histogram()
         print(f"SAME {name}: largest difference {big}, pixels off by more than 8: {sum(hist[9:])}", flush=True)

@@ -207,7 +207,7 @@ pub fn split_masked(c: &Compositor, colors: &[CompositionBrush; 3], mask: &Compo
                 m[i * 5] = 1.0;
                 m[15] = 1.0;
                 let one: IGraphicsEffect = Effect {
-                    name: Mutex::new(HSTRING::from(format!("only {name}"))),
+                    name: Mutex::new(HSTRING::from(format!("only_{name}"))),
                     id: COLOR_MATRIX,
                     sources: vec![source(name)?],
                     props: vec![Prop::Floats(m), Prop::Number(D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED.0 as u32), Prop::Switch(false)],
@@ -228,23 +228,4 @@ pub fn split_masked(c: &Compositor, colors: &[CompositionBrush; 3], mask: &Compo
     }
     brush.SetSourceParameter(&HSTRING::from("mask"), mask)?;
     Ok(brush)
-}
-
-#[cfg(test)]
-pub fn probe(c: &Compositor, _mask: &CompositionBrush) -> Vec<(String, Result<()>)> {
-    let src = |n: &str| -> IGraphicsEffectSource { CompositionEffectSourceParameter::Create(&HSTRING::from(n)).unwrap().cast().unwrap() };
-    let mut out = Vec::new();
-    let mut go = |n: &str, id: GUID, k: usize, props: Vec<Prop>| {
-        let e: IGraphicsEffect = Effect { name: Mutex::new(HSTRING::from("x")), id, sources: ["a", "b", "c"][..k].iter().map(|n| src(n)).collect(), props }.into();
-        out.push((n.to_string(), c.CreateEffectFactory(&e).map(|_| ())));
-    };
-    let m = || { let mut m = vec![0.0; 20]; m[0] = 1.0; m[15] = 1.0; m };
-    let id = || { let mut m = vec![0.0; 20]; for i in 0..4 { m[i * 5] = 1.0; } m };
-    go("matrix my row 15", COLOR_MATRIX, 1, vec![Prop::Floats(m()), Prop::Number(1), Prop::Switch(false)]);
-    go("matrix identity", COLOR_MATRIX, 1, vec![Prop::Floats(id()), Prop::Number(1), Prop::Switch(false)]);
-    go("matrix straight", COLOR_MATRIX, 1, vec![Prop::Floats(id()), Prop::Number(2), Prop::Switch(false)]);
-    go("matrix clamp", COLOR_MATRIX, 1, vec![Prop::Floats(id()), Prop::Number(1), Prop::Switch(true)]);
-    for mode in [0, 9] { for k in [2, 3] { go(&format!("composite {mode} of {k}"), COMPOSITE, k, vec![Prop::Number(mode)]); } }
-    go("arithmetic", GUID::from_u128(0xfc151437_049a_4784_a24a_f1c4daf20987), 2, vec![Prop::Floats(vec![0.0, 1.0, 1.0, 0.0]), Prop::Switch(false)]);
-    out
 }

@@ -1,16 +1,30 @@
-# TEMPORARY
+# TEMPORARY: compares the glass before and after on this branch only. Put back before review.
 name: Windows build
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  probe:
+  glass:
     runs-on: windows-2025
-    timeout-minutes: 30
-    env: { TC: 1.100.1-x86_64-pc-windows-gnu }
+    timeout-minutes: 50
+    strategy: { fail-fast: false, matrix: { what: [look, cost] } }
+    env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false }
-      - run: |
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Build
+        run: |
           rustup toolchain install $env:TC --profile minimal
-          cargo "+$env:TC" test --locked windows_takes -- --ignored --nocapture
+          foreach ($which in 'before', 'after') {
+            git checkout -q $(if ($which -eq 'before') { '6238849fcef99a220453bd1611939399339d5b72' } else { $env:GITHUB_SHA }) -- src
+            (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
+            cargo "+$env:TC" build --locked --release
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            mkdir D:\run\$which -Force | Out-Null
+            copy D:\t\release\not-another-dock.exe D:\run\$which\dockhunt.exe
+          }
+          (Get-FileHash D:\run\*\dockhunt.exe).Hash
+      - name: Run
+        run: |
+          python -m pip -q install pillow
+          python .film\look.py ${{ matrix.what }}
