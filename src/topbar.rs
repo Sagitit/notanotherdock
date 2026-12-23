@@ -230,8 +230,7 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
     let glide = gfx.implicit_animations(if crate::motion::reduced() { 0 } else { 180 })?;
 
     let frost_tint = c.CreateColorBrush()?;
-    // The blur and the tint fade one by one: put together in a layer that fades, the blur has
-    // nothing to blur and comes out black.
+    // Windows' blur, and the tint over it (strong enough to read on where Windows has no blur).
     let frost_layer = |brush: &CompositionBrush| -> Result<SpriteVisual> {
         let layer = c.CreateSpriteVisual()?;
         layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
@@ -241,25 +240,6 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         Ok(layer)
     };
     let frost = [frost_layer(&c.CreateHostBackdropBrush()?.cast()?)?, frost_layer(&frost_tint.cast()?)?];
-    let try_ = std::env::var("FROST_TEST").unwrap_or_default();
-    frost[0].SetImplicitAnimations(None)?;
-    frost[0].SetOpacity(1.0)?;
-    match try_.as_str() {
-        "0" => {
-            let clip = c.CreateRectangleClipWithSidesAndRadius(0., 0., 4000., 30., v2(1., 1.), v2(1., 1.), v2(1., 1.), v2(1., 1.))?;
-            frost[0].SetClip(&clip)?;
-        }
-        "1" => {
-            let mask: CompositionBrush = gfx.rounded_brush(2.0, None)?.cast()?;
-            frost[0].SetBrush(&crate::effects::masked(&c, &c.CreateHostBackdropBrush()?.cast()?, &mask)?)?;
-        }
-        "2" => {
-            frost[0].SetRelativeSizeAdjustment(v2(1.0, 0.8))?;
-        }
-        _ => {
-            frost[0].SetClip(&c.CreateInsetClipWithInsets(1.0, 1.0, 1.0, 1.0)?)?;
-        }
-    }
 
     let pill = c.CreateSpriteVisual()?;
     pill.SetOpacity(0.0)?;
@@ -385,15 +365,15 @@ impl Bar {
     fn cover(&mut self, covered: bool) {
         if covered != self.covered {
             self.covered = covered;
-            let try_ = std::env::var("FROST_TEST").unwrap_or_default();
-            let _ = self.frost[1].SetOpacity(if covered { 1.0 } else { 0.0 });
-            let _ = try_;
+            for layer in &self.frost {
+                let _ = layer.SetOpacity(if covered { 1.0 } else { 0.0 });
+            }
         }
     }
 
     fn tint(&self) {
         let dark = crate::settings::panel_dark();
-        let _ = self.frost_tint.SetColor(color(if dark { (28, 28, 30, 150) } else { (246, 246, 248, 165) }));
+        let _ = self.frost_tint.SetColor(color(if dark { (28, 28, 30, 185) } else { (246, 246, 248, 200) }));
     }
 
     fn words(&self) -> Words {
