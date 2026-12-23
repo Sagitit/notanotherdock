@@ -714,7 +714,8 @@ impl Widget for SteamWidget {
             Some(d) => d.phase.label().into(),
             None => String::new(),
         };
-        super::Brief { symbol: Some(crate::symbols::Symbol::Download), text, room: if known { "100%" } else { "" }, ..Default::default() }
+        // Kept even before the size is known, so nothing beside it moves once it is.
+        super::Brief { symbol: Some(crate::symbols::Symbol::Download), text, room: "100%", ..Default::default() }
     }
 
     fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
