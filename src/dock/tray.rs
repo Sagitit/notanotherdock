@@ -109,22 +109,21 @@ impl Dock {
     }
 
     /// Liquid glass's body: the live copy of the screen behind this piece of glass, bent near
-    /// its edges like thick glass (see `gfx::bend`). The piece takes a slightly larger patch than
-    /// it covers; the patch follows the piece as it grows and slides, worked out by the
+    /// its edges like thick glass (see `gfx::bend`). The patch follows the piece as it grows and slides, worked out by the
     /// compositor every frame.
     fn liquid_lens(&self, plate: &ContainerVisual, mask: &CompositionBrush, r: f32, s: f32) -> Result<()> {
         let Some(liquid) = self.visuals.liquid.as_ref() else { return Ok(()) };
         let c = &self.gfx.compositor;
-        // How far beyond the edge the glass gathers light from, and how wide the bent band is.
+        // How far in from the edge the glass bends light from, and how wide the bent band is.
         // Preserve an undistorted centre even for short, highly rounded pills.
         let half = self.metrics().plate_h * 0.5;
         let band = (r * 0.8).max(6.0*s).min(half*0.64).max(1.);
-        let reach = crate::gfx::bend_reach(band, self.cfg.appearance.liquid_bend * s);
+        let depth = crate::gfx::bend_depth(band, self.cfg.appearance.liquid_bend * s);
         let patch = c.CreateVisualSurface()?;
         patch.SetSourceVisual(&liquid.visual)?;
         for (prop, expr) in [
-            ("SourceOffset", format!("Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41 - {reach} * p.TransformMatrix._11, w.Offset.Y + p.Offset.Y + p.TransformMatrix._42 - {reach} * p.TransformMatrix._22)")),
-            ("SourceSize", format!("Vector2((p.Size.X + {}) * p.TransformMatrix._11, (p.Size.Y + {}) * p.TransformMatrix._22)", 2.0 * reach, 2.0 * reach)),
+            ("SourceOffset", format!("Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41 + {depth} * p.TransformMatrix._11, w.Offset.Y + p.Offset.Y + p.TransformMatrix._42 + {depth} * p.TransformMatrix._22)")),
+            ("SourceSize", format!("Vector2(Max(p.Size.X - {0}, 1) * p.TransformMatrix._11, Max(p.Size.Y - {0}, 1) * p.TransformMatrix._22)", 2.0 * depth)),
         ] {
             let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
             ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
@@ -132,7 +131,7 @@ impl Dock {
             patch.StartAnimation(&HSTRING::from(prop), &ex)?;
         }
         let body = c.CreateSpriteVisual()?;
-        body.SetBrush(&crate::gfx::bend(c, plate, &patch, band, reach, mask)?)?;
+        body.SetBrush(&crate::gfx::bend(c, plate, &patch, band, depth, mask)?)?;
         body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
         plate.Children()?.InsertAtTop(&body)?;
         Ok(())

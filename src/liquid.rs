@@ -37,11 +37,9 @@ use windows::core::*;
 pub const WM_APP_LIQUID: u32 = WM_APP + 40;
 
 /// The copy of the screen behind one pop-up window (a menu, the previews, the calendar…), so
-/// its glass is the same liquid glass as the dock's. Drawn from the dock's own screen capture,
-/// a little larger than the window (by `reach`) so its edges have something to bend in.
+/// its glass is the same liquid glass as the dock's. Drawn from the dock's own screen capture.
 pub struct Area {
     hwnd: HWND,
-    pub reach: i32,
     surface: CompositionDrawingSurface,
     pub visual: SpriteVisual,
     size: std::cell::Cell<(i32, i32)>,
@@ -76,11 +74,11 @@ fn set_visible(visible: bool) {
     });
 }
 
-/// Where to copy the screen for glass covering `wr` grown by `r` on each side (`size` big), on
+/// Where to copy the screen for glass covering `wr` (`size` big), on
 /// display `m` (screen pixels): right behind it, or with "show in recordings" the strip just
 /// above it (beside it, if there's no room above).
-fn source(wr: RECT, r: i32, size: (i32, i32), m: RECT) -> POINT {
-    let (x, y) = (wr.left - r, wr.top - r);
+fn source(wr: RECT, size: (i32, i32), m: RECT) -> POINT {
+    let (x, y) = (wr.left, wr.top);
     if !VISIBLE.with(|v| v.get()) {
         POINT { x, y }
     } else if y - size.1 >= m.top {
@@ -93,11 +91,9 @@ fn source(wr: RECT, r: i32, size: (i32, i32), m: RECT) -> POINT {
 }
 
 /// The screen copy for pop-up window `hwnd`, if a dock is capturing the screen (liquid glass on).
-pub fn area(c: &Compositor, hwnd: HWND, reach: i32) -> Option<std::rc::Rc<Area>> {
+pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
     if let Some(a) = AREAS.with(|a| a.borrow().get(&(hwnd.0 as isize)).cloned()) {
-        if a.reach == reach {
-            return Some(a);
-        }
+        return Some(a);
     }
     let device = DEVICE.with(|d| d.borrow().clone())?;
     let surface = device
@@ -115,7 +111,7 @@ pub fn area(c: &Compositor, hwnd: HWND, reach: i32) -> Option<std::rc::Rc<Area>>
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
     }
-    let a = std::rc::Rc::new(Area { hwnd, reach, surface, visual, size: std::cell::Cell::new((1, 1)), wanted: std::cell::Cell::new(true) });
+    let a = std::rc::Rc::new(Area { hwnd, surface, visual, size: std::cell::Cell::new((1, 1)), wanted: std::cell::Cell::new(true) });
     AREAS.with(|m| {
         let mut m = m.borrow_mut();
         m.retain(|k, _| unsafe { IsWindow(HWND(*k as *mut _)) }.as_bool());
@@ -287,19 +283,19 @@ impl Feed {
         let soft = (self.blur * self.s * 3.0).ceil() as i32 + 1;
         let m = self.monitor;
         let display = RECT { left: 0, top: 0, right: m.right - m.left, bottom: m.bottom - m.top };
-        let part = |hwnd: isize, reach: i32| {
+        let part = |hwnd: isize| {
             let mut wr = RECT::default();
             unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut wr) }.ok()?;
-            let size = (wr.right - wr.left + 2 * reach, wr.bottom - wr.top + 2 * reach);
-            let at = source(wr, reach, size, m);
+            let size = (wr.right - wr.left, wr.bottom - wr.top);
+            let at = source(wr, size, m);
             let (x, y) = (at.x - self.origin.x, at.y - self.origin.y);
             let r = RECT { left: x - soft, top: y - soft, right: x + size.0 + soft, bottom: y + size.1 + soft };
             overlap(&r, &display).then(|| (hwnd, RECT { left: r.left.max(0), top: r.top.max(0), right: r.right.min(display.right), bottom: r.bottom.min(display.bottom) }))
         };
-        let mut all: Vec<_> = part(self.hwnd, 0).into_iter().collect();
+        let mut all: Vec<_> = part(self.hwnd).into_iter().collect();
         AREAS.with(|a| {
             let a = a.borrow();
-            all.extend(a.values().filter(|a| unsafe { IsWindowVisible(a.hwnd) }.as_bool()).filter_map(|a| part(a.hwnd.0 as isize, a.reach)));
+            all.extend(a.values().filter(|a| unsafe { IsWindowVisible(a.hwnd) }.as_bool()).filter_map(|a| part(a.hwnd.0 as isize)));
         });
         all
     }
@@ -614,7 +610,7 @@ impl Liquid {
                 self.size = size;
             }
             // The part of the display behind the dock window (or just above it).
-            let at = source(wr, 0, size, f.monitor);
+            let at = source(wr, size, f.monitor);
             paint(f, &self.surface, frame, POINT { x: at.x - f.origin.x, y: at.y - f.origin.y }, size)
         }
     }
@@ -639,14 +635,13 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
             if !a.wanted.replace(false) && !changed.contains(&(a.hwnd.0 as isize)) {
                 continue;
             }
-            let r = a.reach;
-            let size = ((wr.right - wr.left + 2 * r).max(1), (wr.bottom - wr.top + 2 * r).max(1));
+            let size = ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
             if size != a.size.get() {
                 a.surface.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
                 a.visual.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
                 a.size.set(size);
             }
-            let at = source(wr, r, size, m);
+            let at = source(wr, size, m);
             paint(f, &a.surface, frame, POINT { x: at.x - f.origin.x, y: at.y - f.origin.y }, size)?;
         }
     }
