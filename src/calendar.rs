@@ -921,7 +921,7 @@ impl Calendar {
                         ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, radiusX: round * s, radiusY: round * s }, &white(if dark { 0.08 } else { 0.4 })?, 1.0, None);
                         Ok(())
                     };
-                    let a = if dark { 0.08 } else { 0.36 };
+                    let a = if dark { 0.08 } else { 0.22 };
                     card(row(8.0, MONTH_Y - 2.0, W - 8.0, FOOT_Y - MONTH_Y - 4.0), 18.0, a)?;
                     for hit in [Hit::Notifications, Hit::Settings] {
                         if self.hover != Some(hit) {
@@ -934,7 +934,7 @@ impl Calendar {
                     if !matches!(hv, Hit::Day(_) | Hit::Note(_) | Hit::Dismiss(_)) {
                         let r = self.button(hv);
                         let round = if soft { (r.bottom - r.top) / 2.0 } else { 4.0 * s };
-                        let fill = if soft { white(if dark { 0.16 } else { 0.6 })? } else { brush(if dark { 0.08 } else { 0.05 })? };
+                        let fill = if soft { white(if dark { 0.16 } else { 0.4 })? } else { brush(if dark { 0.08 } else { 0.05 })? };
                         ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round }, &fill);
                     }
                 }

@@ -156,7 +156,8 @@ impl Pen<'_> {
 
     /// A piece of glass a little brighter than the panel, with a fine light along its edge.
     fn glass(&self, r: D2D_RECT_F, round: f32, hovered: bool, held: bool) -> Result<()> {
-        let (rest, lit, down) = if self.dark { (0.13, 0.2, 0.08) } else { (0.46, 0.62, 0.3) };
+        // (In the light theme thin too, or the cards turn the panel into a white sheet.)
+        let (rest, lit, down) = if self.dark { (0.13, 0.2, 0.08) } else { (0.26, 0.4, 0.18) };
         self.fill(r, round, hex(0xFFFFFF, if held { down } else if hovered { lit } else { rest }))?;
         let r = grown(r, -0.5);
         let round = round.min((r.bottom - r.top) / 2.0);
@@ -310,10 +311,7 @@ impl Quick {
         };
         let title = match sl {
             // With more than one display, a number says which one (left to right).
-            Slider::Brightness(_) => {
-                let screens = self.sliders.iter().filter(|x| matches!(x, Slider::Brightness(_))).count();
-                if screens > 1 { format!("Display {}", i + 1) } else { "Display".into() }
-            }
+            Slider::Brightness(_) => display_title(&self.sliders, sl),
             Slider::Volume => "Sound".into(),
             Slider::Mic => "Microphone".into(),
         };
@@ -434,6 +432,24 @@ impl Quick {
         let s = self.s;
         D2D_RECT_F { left: r.left * s, top: r.top * s, right: r.right * s, bottom: r.bottom * s }
     }
+}
+
+/// A brightness slider's name: with more than one display, a number says which one (left to
+/// right, counted among the brightness sliders).
+fn display_title(sliders: &[Slider], sl: Slider) -> String {
+    let screens = || sliders.iter().filter(|x| matches!(x, Slider::Brightness(_)));
+    match screens().position(|&x| x == sl) {
+        Some(i) if screens().count() > 1 => format!("Display {}", i + 1),
+        _ => "Display".into(),
+    }
+}
+
+#[test]
+fn displays_are_numbered_among_themselves() {
+    let two = [Slider::Volume, Slider::Brightness(7), Slider::Brightness(9)];
+    assert_eq!(display_title(&two, Slider::Brightness(7)), "Display 1");
+    assert_eq!(display_title(&two, Slider::Brightness(9)), "Display 2");
+    assert_eq!(display_title(&two[..2], Slider::Brightness(7)), "Display");
 }
 
 #[test]
