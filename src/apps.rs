@@ -360,7 +360,10 @@ pub fn player_programs(app: &str) -> Vec<String> {
         });
         let mut exes: Vec<String> = window.into_iter().chain(start_menu_program(app)).collect();
         exes.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-        KNOWN.with_borrow_mut(|k| k.push((app.to_string(), exes.clone(), std::time::Instant::now())));
+        // Nothing yet (it's still opening): look again next time.
+        if !exes.is_empty() {
+            KNOWN.with_borrow_mut(|k| k.push((app.to_string(), exes.clone(), std::time::Instant::now())));
+        }
         exes
     })
 }

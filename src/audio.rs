@@ -24,9 +24,9 @@ const FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c25
 
 /// Never substitute the system endpoint when a player has no matching session.
 pub fn player_session(app: &str) -> Option<ISimpleAudioVolume> {
-    session_of(|pid| crate::apps::plays_for(pid, app)).or_else(|| {
-        crate::apps::player_programs(app).iter().find_map(|exe| session_of(|pid| crate::apps::runs(pid, exe)))
-    })
+    // All its programs at once, so the one playing goes before one that's quiet.
+    let programs = crate::apps::player_programs(app);
+    session_of(|pid| crate::apps::plays_for(pid, app) || programs.iter().any(|exe| crate::apps::runs(pid, exe)))
 }
 
 fn session_of(is_player: impl Fn(u32) -> bool) -> Option<ISimpleAudioVolume> {
