@@ -16,6 +16,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows::Win32::UI::Accessibility::{AccessibleChildren, AccessibleObjectFromWindow, HWINEVENTHOOK, IAccessible, SetWinEventHook};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, VK_RIGHT};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -35,6 +36,8 @@ enum Stage {
     /// The app's menu again, to choose `path` in it (a position at each level; `texts` are the
     /// items' text, to be sure the menu is still the same). `level` is how deep it has got.
     Choose { path: Vec<usize>, texts: Vec<String>, level: usize },
+    /// The app's menu, only to move it clear of the icons ("Use original tray menus").
+    Place,
 }
 
 struct Pending {
@@ -70,7 +73,7 @@ thread_local! {
 /// The dock is reading or about to show a tray app's menu (it may hand the front elsewhere meanwhile).
 pub fn reading() -> bool {
     READY.with(|r| r.try_borrow().map(|r| r.is_some()).unwrap_or(true))
-        || PENDING.with(|p| p.try_borrow().map(|p| p.as_ref().is_some_and(|p| p.since.elapsed() < WAIT)).unwrap_or(true))
+        || PENDING.with(|p| p.try_borrow().map(|p| p.as_ref().is_some_and(|p| !matches!(p.stage, Stage::Place) && p.since.elapsed() < WAIT)).unwrap_or(true))
 }
 
 /// Notes what happened, when %TEMP%\harbor-tray.log exists (for testing).
@@ -91,8 +94,8 @@ fn log_with(line: impl FnOnce() -> String) {
 /// `centre_x`. `owner` is the window it was clicked in (for its DPI).
 pub fn right_click(engine: &Rc<Engine>, owner: HWND, key: &str, at: POINT, centre_x: i32, dock_top: i32) {
     let pid = crate::tray::owner_pid(key);
-    if pid == std::process::id() || crate::config::Config::load().0.status.native_tray_menus {
-        // Forward the native request untouched, including delayed submenus and owner-drawn items.
+    let native = crate::config::Config::load().0.status.native_tray_menus;
+    if pid == std::process::id() {
         PENDING.with(|p| p.borrow_mut().take());
         crate::tray::click(key, crate::tray::Click::Right, at);
         return;
@@ -108,7 +111,9 @@ pub fn right_click(engine: &Rc<Engine>, owner: HWND, key: &str, at: POINT, centr
             owner,
             engine: engine.clone(),
             since: Instant::now(),
-            stage: Stage::Read,
+            // The app's own menu keeps everything it has (delayed submenus, owner-drawn items):
+            // it's only moved, as it opens at the mouse and would cover the icons.
+            stage: if native { Stage::Place } else { Stage::Read },
         })
     });
     log(&format!("right click {key} pid {pid}"));
@@ -140,6 +145,9 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, obj
         }
         let wanted = PENDING.with(|p| p.borrow().as_ref().map(|p| (p.pid, p.since.elapsed() < WAIT)));
         let Some((want_pid, true)) = wanted else { return };
+        if PENDING.with(|p| p.borrow().as_ref().is_some_and(|p| matches!(p.stage, Stage::Place))) {
+            return;
+        }
         let busy = ACC_POLL.with(|p| p.borrow().is_some()) || READY.with(|r| r.borrow().is_some());
         if busy {
             return;
@@ -189,6 +197,32 @@ fn unhide(menu: HWND, rect: RECT) {
     unsafe {
         let _ = SetLayeredWindowAttributes(menu, COLORREF(0), 255, LWA_ALPHA);
         let _ = SetWindowPos(menu, None, rect.left, rect.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+}
+
+/// Where an app's own menu goes: like the glass ones, just above the dock or the hidden icons'
+/// panel (`dock_top`), centred on the icon. On a dock at the side of the screen, whose icons have
+/// nothing above them to clear, it stays where it is.
+fn clear_of_icons(menu: RECT, centre_x: i32, dock_top: i32, screen: RECT, gap: i32) -> RECT {
+    let (w, h) = (menu.right - menu.left, menu.bottom - menu.top);
+    if dock_top == screen.bottom || w <= 0 || h <= 0 {
+        return menu;
+    }
+    let left = crate::gfx::fit(centre_x - w / 2, screen.left + gap, screen.right - w - gap);
+    let top = (dock_top - gap - h).max(screen.top + gap);
+    RECT { left, top, right: left + w, bottom: top + h }
+}
+
+/// `clear_of_icons`, for the menu asked for last.
+fn own_place(menu: RECT) -> RECT {
+    let Some((centre_x, dock_top, owner)) = PENDING.with(|p| p.borrow().as_ref().map(|p| (p.centre_x, p.dock_top, p.owner))) else { return menu };
+    unsafe {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromPoint(POINT { x: centre_x, y: dock_top - 1 }, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            return menu;
+        }
+        let gap = 10 * windows::Win32::UI::HiDpi::GetDpiForWindow(owner).max(96) as i32 / 96;
+        clear_of_icons(menu, centre_x, dock_top, mi.rcMonitor, gap)
     }
 }
 
@@ -259,6 +293,22 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, _o
         }
         let mut rect = RECT::default();
         let _ = GetWindowRect(hwnd, &mut rect);
+        if PENDING.with(|p| p.borrow().as_ref().is_some_and(|p| matches!(p.stage, Stage::Place))) {
+            let mut class = [0u16; 16];
+            let n = GetClassNameW(hwnd, &mut class).max(0) as usize;
+            // A menu the app draws in a window of its own is left alone: it keeps track of where
+            // it put it.
+            if String::from_utf16_lossy(&class[..n]) == "#32768" {
+                let to = own_place(rect);
+                log(&format!("own menu {},{},{},{} moved to {},{}", rect.left, rect.top, rect.right, rect.bottom, to.left, to.top));
+                if to != rect {
+                    let _ = SetWindowPos(hwnd, None, to.left, to.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                }
+            }
+            // Its submenus open beside it by themselves.
+            PENDING.with(|p| p.borrow_mut().take());
+            return;
+        }
         hide(hwnd);
         let hmenu = HMENU(ask(hwnd, MN_GETHMENU, WPARAM(0)).unwrap_or(0) as *mut _);
         {
@@ -275,7 +325,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, _o
         let Some(items) = items else {
             // Not a menu the dock can show: let the app's own menu be seen.
             log("menu can't be read: showing the app's own");
-            unhide(hwnd, rect);
+            unhide(hwnd, own_place(rect));
             PENDING.with(|p| p.borrow_mut().take());
             return;
         };
@@ -298,7 +348,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, _o
                 let ok = items.get(idx).is_some_and(|it| it.text == texts[level] && it.enabled);
                 if !ok {
                     log("menu changed: showing the app's own");
-                    unhide(hwnd, rect);
+                    unhide(hwnd, if level == 0 { own_place(rect) } else { rect });
                     PENDING.with(|p| p.borrow_mut().take());
                     return;
                 }
@@ -306,7 +356,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, _o
                 // has highlighted instead: give the user the app's own menu back to pick from.
                 if ask(hwnd, MN_SELECTITEM, WPARAM(idx)).is_none() {
                     log("menu didn't answer: showing the app's own");
-                    unhide(hwnd, rect);
+                    unhide(hwnd, if level == 0 { own_place(rect) } else { rect });
                     PENDING.with(|p| p.borrow_mut().take());
                     return;
                 }
@@ -741,4 +791,17 @@ fn show_own(hwnd: HWND) {
         log("showing the app's own menu");
         crate::tray::click(&k, crate::tray::Click::Right, at);
     }
+}
+
+#[test]
+fn an_apps_own_menu_opens_clear_of_the_icons() {
+    let screen = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+    // At the mouse, over the hidden icons' panel (its top at 1200).
+    let menu = RECT { left: 2300, top: 1000, right: 2500, bottom: 1250 };
+    assert_eq!(clear_of_icons(menu, 2290, 1200, screen, 12), RECT { left: 2190, top: 938, right: 2390, bottom: 1188 });
+    // Kept on the screen at the side, and at the top when it's taller than the room there is.
+    assert_eq!(clear_of_icons(menu, 2550, 1200, screen, 12).right, 2548);
+    assert_eq!(clear_of_icons(menu, 2290, 200, screen, 12).top, 12);
+    // A dock at the side passes the screen's bottom.
+    assert_eq!(clear_of_icons(menu, 40, 1440, screen, 12), menu);
 }

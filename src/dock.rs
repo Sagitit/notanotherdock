@@ -3517,7 +3517,14 @@ impl Dock {
             let _ = label.SetOpacity(0.);
             if let Some(a) = &self.tooltip.label_anims { let _ = label.SetImplicitAnimations(a); }
         }
-        let place = if self.cfg.layout.dock_edge.side() {
+        // Asked for from the hidden icons (the dock's own icon is one of them): above their panel,
+        // which would otherwise be covered.
+        let over = crate::overflow::panel().filter(|r| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom);
+        let place = if let Some(panel) = over {
+            let half = (20.0 * m.s) as i32;
+            crate::menu::grow_from(RECT { left: pt.x - half, top: pt.y - half, right: pt.x + half, bottom: pt.y + half });
+            Place::Above { centre_x: pt.x, bottom: panel.top - (10.0 * m.s) as i32 }
+        } else if self.cfg.layout.dock_edge.side() {
             let left = self.cfg.layout.dock_edge == config::Edge::Left;
             let mut anchor = self.glass_rect();
             anchor.top = pt.y - 10;
