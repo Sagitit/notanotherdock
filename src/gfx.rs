@@ -78,7 +78,13 @@ impl Engine {
 /// Starts drawing onto a surface (every surface is drawn through here, so a lost graphics
 /// device is noticed and the dock can restart itself: see `health`).
 pub fn begin_draw(interop: &ICompositionDrawingSurfaceInterop, off: &mut POINT) -> Result<(ID2D1DeviceContext, Drawing)> {
-    match unsafe { interop.BeginDraw(None, off) } {
+    begin_draw_part(interop, None, off)
+}
+
+/// Like [`begin_draw`], for `part` of the surface only (all of it must be drawn again; the rest
+/// stays as it was). `off` is where the part's top-left corner goes.
+pub fn begin_draw_part(interop: &ICompositionDrawingSurfaceInterop, part: Option<&RECT>, off: &mut POINT) -> Result<(ID2D1DeviceContext, Drawing)> {
+    match unsafe { interop.BeginDraw(part.map(|r| r as *const RECT), off) } {
         Ok(ctx) => Ok((ctx, Drawing(Some(interop.clone())))),
         Err(e) => {
             crate::health::draw_failed(&e);
