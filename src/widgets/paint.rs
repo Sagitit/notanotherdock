@@ -21,7 +21,7 @@ pub enum Face {
     Emoji,
 }
 
-fn format(dwrite: &IDWriteFactory, face: Face, size: f32) -> Result<IDWriteTextFormat> {
+pub fn format(dwrite: &IDWriteFactory, face: Face, size: f32) -> Result<IDWriteTextFormat> {
     let (family, weight) = match face {
         Face::Bold => (w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD),
         Face::Text => (w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_NORMAL),
@@ -96,15 +96,15 @@ impl Paint<'_> {
         }
     }
 
-    /// The colours a widget on a side dock stands on (see `chips::backdrop`), in from the glass's
-    /// edge like the highlight.
-    fn backdrop(&self, w: f32, (top, bottom): (crate::cards::Rgb, crate::cards::Rgb)) -> Result<()> {
+    /// The colours a widget on a side dock stands on (see `chips::backdrop`), from corner to corner
+    /// like the board's blocks, and in from the glass's edge like the highlight.
+    fn backdrop(&self, w: f32, (from, to): (crate::cards::Rgb, crate::cards::Rgb)) -> Result<()> {
         let (gap, radius) = hover_shape(self.r, self.s, w.min(self.h), w);
         let (l, t, r, b) = (self.ox + gap, self.oy + gap, self.ox + w - gap, self.oy + self.h - gap);
         unsafe {
             let stop = |position: f32, c: crate::cards::Rgb| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: 1.0 } };
             let plain: ID2D1RenderTarget = self.d.cast()?;
-            let stops = plain.CreateGradientStopCollection(&[stop(0.0, top), stop(1.0, bottom)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            let stops = plain.CreateGradientStopCollection(&[stop(0.0, from), stop(1.0, to)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
             let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: l, y: t }, endPoint: D2D_POINT_2F { x: r, y: b } };
             let brush = self.d.CreateLinearGradientBrush(&line, None, &stops)?;
             self.d.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: l, top: t, right: r, bottom: b }, radiusX: radius, radiusY: radius }, &brush);

@@ -340,7 +340,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                     }
                     None => {
                         s.body(name, line(l, mid), 12.0, 600, -1)?;
-                        l += name.len() as f32 * 6.6 + 10.0;
+                        l += s.pen.map_or(Ok(0.0), |p| p.name_width(name))? + 10.0;
                     }
                 }
             }
@@ -474,6 +474,15 @@ impl Pen<'_> {
             return draw(self);
         }
         self.layer(None, a, || draw(self))
+    }
+
+    /// How wide a name in `Chip::Limit` is drawn (the same letters `widths` measures).
+    fn name_width(&self, name: &str) -> Result<f32> {
+        let f = crate::widgets::paint::format(self.dwrite, Face::Bold, 12.0 * self.s)?;
+        let wide: Vec<u16> = name.encode_utf16().collect();
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe { self.dwrite.CreateTextLayout(&wide, &f, 10_000.0, 1_000.0)?.GetMetrics(&mut m)? };
+        Ok(m.widthIncludingTrailingWhitespace / self.s)
     }
 
     /// Draws cut to `r` with `round` corners.

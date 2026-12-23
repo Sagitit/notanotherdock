@@ -870,10 +870,13 @@ impl Dock {
         }
         LIST_WIDGET.with(|l| l.set(None));
         PANEL_PICK.set(None);
-        // (The widgets may have changed places meanwhile.)
+        if picked == Some(crate::cards::win::SETTINGS) {
+            crate::settings::open_widget(&self.gfx.engine(), id);
+            return true;
+        }
+        // (The widgets may have changed places meanwhile, or this one is gone.)
         let Some(i) = self.strip.slots.iter().position(|s| s.widget.id() == id) else { return true };
         match picked {
-            Some(crate::cards::win::SETTINGS) => crate::settings::open_widget(&self.gfx.engine(), id),
             Some(OPEN) => self.click_widget(i, 0),
             Some(k) => self.strip.slots[i].widget.picked(k),
             None => {}

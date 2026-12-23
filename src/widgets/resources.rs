@@ -68,6 +68,19 @@ static READINGS: AtomicUsize = AtomicUsize::new(0);
 static WANTED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
 
+/// How many readings the charts show.
+const MINUTE: usize = 60;
+
+/// Empties the charts: what they hold is older than the minute they show.
+fn forget() {
+    if let Ok(mut h) = HISTORY.lock() {
+        h.clear();
+    }
+    if let Ok(mut t) = TRAFFIC.lock() {
+        t.clear();
+    }
+}
+
 /// Reads the numbers once a second while wanted and the dock shows; tells the dock when they
 /// change.
 fn start() {
@@ -76,6 +89,9 @@ fn start() {
     }
     std::thread::spawn(|| {
         let mut sampler = Sampler::new();
+        // (Left from an earlier time the widget was there.)
+        forget();
+        let mut away = 0;
         loop {
             std::thread::sleep(Duration::from_millis(1000));
             if WANTED.load(Ordering::Relaxed) == 0 {
@@ -87,18 +103,23 @@ fn start() {
             }
             if !super::dock_shown() {
                 sampler.pause();
+                away += 1;
+                if away == MINUTE {
+                    forget();
+                }
                 continue;
             }
+            away = 0;
             let Some(next) = sampler.read() else { continue };
             if let Ok(mut h) = HISTORY.lock() {
                 h.push_back([next.cpu / 100.0, next.mem / 100.0, next.gpu.unwrap_or(0.0) / 100.0]);
-                if h.len() > 60 {
+                if h.len() > MINUTE {
                     h.pop_front();
                 }
             }
             if let Ok(mut t) = TRAFFIC.lock() {
                 t.push_back(next.down_bps as f32);
-                if t.len() > 60 {
+                if t.len() > MINUTE {
                     t.pop_front();
                 }
             }

@@ -504,7 +504,7 @@ impl Sheet<'_> {
             }
             p.ctx.PushAxisAlignedClip(&p.px(rect(r.left - 1.0, r.top - 2.0, mix(r.left, r.right, self.grown) + 1.0, foot + self.top)), D2D1_ANTIALIAS_MODE_ALIASED);
         }
-        let drawn = p.curve(&line, foot + self.top, c, 1.6);
+        let drawn = p.curve(&line, foot + self.top, c, 1.6, 1.0);
         unsafe { p.ctx.PopAxisAlignedClip() };
         drawn
     }
@@ -519,9 +519,9 @@ impl Sheet<'_> {
         let step = (r.right - r.left) / 59.0;
         let line: Vec<_> = points.iter().rev().take(60).enumerate().map(|(i, v)| D2D_POINT_2F { x: r.right - i as f32 * step, y: mix(r.bottom - 1.0, r.top, (v / most).clamp(0.0, 1.0) * self.grown) }).collect();
         if let Some(first) = line.last().filter(|q| q.x > r.left + 1.0) {
-            p.faded(0.5, |p| p.curve(&[D2D_POINT_2F { x: r.left, y: first.y }, *first], r.bottom, c, 1.4))?;
+            p.faded(0.5, |p| p.curve(&[D2D_POINT_2F { x: r.left, y: first.y }, *first], r.bottom, c, 1.4, 1.0))?;
         }
-        p.curve(&line, r.bottom, c, 1.4)
+        p.curve(&line, r.bottom, c, 1.4, 1.0)
     }
 
     /// A tile turning into view, `i` counting from the first.
@@ -614,15 +614,15 @@ impl Panel {
                         let x = l + 4.0 + i as f32 * cell;
                         s.quiet(&h.name, rect(x, y + 9.0, x + cell, y + 26.0), 12.0, 0)?;
                         s.emoji(h.code, h.day, x + cell / 2.0, y + 45.0, 19.0)?;
-                        s.body(&format!("{:.0}\u{B0}", h.high), rect(x + 3.0, y + 63.0, x + cell, y + 81.0), 12.0, 600, 0)?;
+                        s.body(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 63.0, x + cell, y + 81.0), 12.0, 600, 0)?;
                     }
                     y += 98.0;
                 }
                 for d in &w.days {
                     s.body(&d.name, rect(l, y, l + 140.0, y + 29.0), 14.0, 400, -1)?;
                     s.emoji(d.code, true, r - 100.0, y + 14.0, 18.0)?;
-                    s.body(&format!("{:.0}\u{B0}", d.high), rect(r - 80.0, y, r - 44.0, y + 29.0), 14.0, 600, 1)?;
-                    s.quiet(&format!("{:.0}\u{B0}", d.low), rect(r - 40.0, y, r, y + 29.0), 12.0, 1)?;
+                    s.body(&crate::widgets::weather::degrees(d.high), rect(r - 80.0, y, r - 44.0, y + 29.0), 14.0, 600, 1)?;
+                    s.quiet(&crate::widgets::weather::degrees(d.low), rect(r - 40.0, y, r, y + 29.0), 12.0, 1)?;
                     y += 29.0;
                 }
             }
@@ -778,7 +778,7 @@ impl Panel {
                         if let (Some(a), Some(b)) = (line.first().copied(), line.last().copied()) {
                             line.insert(0, D2D_POINT_2F { x: l, y: a.y });
                             line.push(D2D_POINT_2F { x: r, y: b.y });
-                            p.curve(&smooth(&line), s.top + y + 152.0, WHITE, 2.0)?;
+                            p.curve(&smooth(&line), s.top + y + 152.0, WHITE, 2.0, 1.0)?;
                             p.dot(a.x, a.y, 4.0, &p.brush(WHITE, 1.0)?.cast()?);
                         }
                     }
@@ -786,7 +786,7 @@ impl Panel {
                         let x = l + i as f32 * cell;
                         let a = (s.grown * 1.6 - i as f32 * 0.1).clamp(0.0, 1.0);
                         s.sky(h.code, h.day, x + cell / 2.0, y + 171.0, 25.0, false)?;
-                        s.text(&format!("{:.0}\u{B0}", h.high), rect(x + 3.0, y + 187.0, x + cell, y + 206.0), 12.0, 600, 0, WHITE, a)?;
+                        s.text(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 187.0, x + cell, y + 206.0), 12.0, 600, 0, WHITE, a)?;
                         s.text(&h.name, rect(x, y + 206.0, x + cell, y + 223.0), 12.0, 400, 0, WHITE, 0.9 * a)?;
                     }
                 }
@@ -803,13 +803,13 @@ impl Panel {
                         let mid = x + cell / 2.0;
                         s.quiet(&d.name, rect(x, y + 10.0, x + cell, y + 28.0), 12.0, 0)?;
                         s.emoji(d.code, true, mid, y + 43.0, 20.0)?;
-                        s.text(&format!("{:.0}\u{B0}", d.high), rect(x + 3.0, y + 59.0, x + cell, y + 77.0), 12.0, 600, 0, s.ink(), 0.96)?;
+                        s.text(&crate::widgets::weather::degrees(d.high), rect(x + 3.0, y + 59.0, x + cell, y + 77.0), 12.0, 600, 0, s.ink(), 0.96)?;
                         let (t, b) = (y + 82.0, y + 146.0);
                         s.fill(rect(mid - 3.0, t, mid + 3.0, b), 3.0, s.ink(), 0.18)?;
                         let (from, to) = ((d.low - low) / span, (d.high - low) / span);
                         let (y1, y0) = (mix(b, t, mix(from, to, s.grown)), mix(b, t, from));
                         s.shade(rect(mid - 3.0, y1.min(y0 - 6.0).max(t), mid + 3.0, y0.max(t + 6.0)), 3.0, warmth(to), warmth(from), false)?;
-                        s.quiet(&format!("{:.0}\u{B0}", d.low), rect(x + 3.0, y + 150.0, x + cell, y + 168.0), 12.0, 0)?;
+                        s.quiet(&crate::widgets::weather::degrees(d.low), rect(x + 3.0, y + 150.0, x + cell, y + 168.0), 12.0, 0)?;
                     }
                     y = card.bottom + 4.0;
                 }
@@ -1009,8 +1009,8 @@ impl Panel {
                 s.spot(OPEN, false, r);
                 row = 2.0;
                 let mut i = 1;
-                let hours: Vec<_> = w.hours.iter().skip(1).take(4).map(|h| (h, format!("{:.0}\u{B0}", h.high), darker(BLUE, 0.8), h.day)).collect();
-                let days: Vec<_> = w.days.iter().skip(1).take(4).map(|d| (d, format!("{:.0}\u{B0} / {:.0}\u{B0}", d.high, d.low), BLUE, true)).collect();
+                let hours: Vec<_> = w.hours.iter().skip(1).take(4).map(|h| (h, crate::widgets::weather::degrees(h.high), darker(BLUE, 0.8), h.day)).collect();
+                let days: Vec<_> = w.days.iter().skip(1).take(4).map(|d| (d, format!("{} / {}", crate::widgets::weather::degrees(d.high), crate::widgets::weather::degrees(d.low)), BLUE, true)).collect();
                 for group in [hours, days] {
                     for (c, (a, words, colour, day)) in group.iter().enumerate() {
                         let r = at(c, row, 1, 1.0);

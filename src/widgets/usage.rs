@@ -64,6 +64,11 @@ fn time_gone(w: &UsageWindow, now: u64) -> Option<f32> {
     (whole > 0.0 && left <= whole).then(|| 1.0 - left / whole)
 }
 
+/// How far along the mark for the time stands, in hundredths.
+fn gone_step(w: Option<&UsageWindow>, now: u64) -> Option<u32> {
+    w.and_then(|w| time_gone(w, now)).map(|g| (g * 100.0) as u32)
+}
+
 fn quota_windows(reading: &Reading, now: u64) -> [Option<&UsageWindow>; PERIODS.len()] {
     let Reading::Ready(snapshot) = reading else { return [None; PERIODS.len()] };
     let mut slots = PERIODS.map(|(minutes, _)| snapshot.active(now).find(|window| window.minutes == Some(minutes)));
@@ -147,7 +152,9 @@ impl Widget for UsageWidget {
     fn key(&self, _ctx: &Ctx) -> String {
         let used = quota_windows(&self.reading, unix_now()).map(|window| window.map(|window| (window.minutes, window.used)));
         let minute = if _ctx.cfg.layout.dock_edge.side() && _ctx.preferred_form.unwrap_or(1) > 1 { unix_now() / 60 } else { 0 };
-        format!("{:?}|{used:?}|{minute}", self.page)
+        // The mark for how much of the time has passed moves on, a hundredth at a time.
+        let gone = _ctx.cfg.widget_look().map(|_| quota_windows(&self.reading, unix_now()).map(|w| gone_step(w, unix_now())));
+        format!("{:?}|{used:?}|{minute}|{gone:?}", self.page)
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
@@ -499,6 +506,12 @@ mod tests {
 
     fn window(minutes: u64, reset: u64) -> UsageWindow {
         UsageWindow { minutes: Some(minutes), used: 42.0, resets_at: Some(reset) }
+    }
+
+    #[test]
+    fn the_time_mark_moves_on_while_the_reading_stays() {
+        let w = window(300, 100_000 + 300 * 60);
+        assert_eq!([100_000, 100_100, 100_200, 109_000].map(|now| gone_step(Some(&w), now)), [Some(0), Some(0), Some(1), Some(50)]);
     }
 
     #[test]
