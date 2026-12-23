@@ -4,6 +4,7 @@
 //! Windows 11 look, drawn in `quick.rs`.)
 
 use super::*;
+use crate::power::Mode;
 use crate::symbols::{self, Symbol};
 
 /// Layout, in DIPs: a grid of round cells, four across.
@@ -112,6 +113,16 @@ fn color(tile: Tile) -> u32 {
         Tile::Mute => 0xFF3B30,
         Tile::PowerMode | Tile::NightLight => 0xFF9500,
         Tile::DarkMode | Tile::Snip | Tile::Hdr => 0x1C1C1E,
+    }
+}
+
+/// Each power mode has its own symbol and colour: the round button has no name line, so these
+/// are how it shows which one is chosen.
+fn mode_look(mode: Mode) -> (Symbol, u32) {
+    match mode {
+        Mode::Efficiency => (Symbol::Leaf, 0x34C759),
+        Mode::Balanced => (Symbol::Gauge, 0x0A7AFF),
+        Mode::Performance => (Symbol::Bolt, 0xFF9500),
     }
 }
 
@@ -236,7 +247,12 @@ impl Quick {
         let (hovered, held) = (self.hover == Some(hit), self.pressed == Some(hit));
         let on = state == Some(true) && t < 0.5 && !spare;
         let dim = if spare { 0.75 } else if state.is_none() { 0.4 } else { 0.9 };
-        let sign = |r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F| match symbol(tile) {
+        let mode = self.power_mode.filter(|_| tile == Tile::PowerMode).map(|p| p.mode);
+        let (shape, hue) = match mode.map(mode_look) {
+            Some((shape, hue)) => (Some(shape), hue),
+            None => (symbol(tile), color(tile)),
+        };
+        let sign = |r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F| match shape {
             Some(_) if tile == Tile::Wifi && l.network == "Ethernet" && l.wifi != Some(true) => pen.symbol(Symbol::Wired, r, size, c),
             Some(_) if tile == Tile::Wifi && l.wifi == Some(false) => pen.symbol(Symbol::WifiOff, r, size, c),
             Some(symbol) => pen.symbol(symbol, r, size, c),
@@ -248,7 +264,7 @@ impl Quick {
         if r.right - r.left > h * 1.55 {
             pen.glass(r, h, hovered, held)?;
             let dot = D2D_RECT_F { left: r.left + 11.0 * s, top: r.top + 11.0 * s, right: r.left + h - 11.0 * s, bottom: r.bottom - 11.0 * s };
-            pen.fill(dot, h, if on { hex(if color(tile) == 0x1C1C1E { 0x0A7AFF } else { color(tile) }, 1.0) } else { pen.ink(0.12) })?;
+            pen.fill(dot, h, if on { hex(if hue == 0x1C1C1E { 0x0A7AFF } else { hue }, 1.0) } else { pen.ink(0.12) })?;
             sign(dot, 23.0, if on { hex(0xFFFFFF, 1.0) } else { pen.ink(dim) })?;
             let (x, cy) = (dot.right + 9.0 * s, (r.top + r.bottom) / 2.0);
             let right = r.right - 12.0 * s;
@@ -260,7 +276,16 @@ impl Quick {
             } else {
                 pen.glass(r, h, hovered, held)?;
             }
-            sign(r, 27.0, if on { hex(color(tile), 1.0) } else { pen.ink(dim) })
+            let c = if on { hex(hue, 1.0) } else { pen.ink(dim) };
+            match mode.filter(|_| !spare && t < 0.5) {
+                // The mode's name too, small, under its symbol.
+                Some(mode) => {
+                    sign(D2D_RECT_F { top: r.top + 4.0 * s, bottom: r.top + 40.0 * s, ..r }, 22.0, c)?;
+                    let word = D2D_RECT_F { left: r.left + 2.0 * s, right: r.right - 2.0 * s, top: r.top + 37.0 * s, bottom: r.top + 51.0 * s };
+                    pen.text(mode.short_label(), word, Type { size: 9.0, bold: true, centred: true }, c)
+                }
+                None => sign(r, 27.0, c),
+            }
         }
     }
 
@@ -434,6 +459,13 @@ impl Quick {
         let s = self.s;
         D2D_RECT_F { left: r.left * s, top: r.top * s, right: r.right * s, bottom: r.bottom * s }
     }
+}
+
+#[test]
+fn every_power_mode_looks_different() {
+    let looks = Mode::ALL.map(mode_look);
+    assert!(looks[0].0 != looks[1].0 && looks[1].0 != looks[2].0 && looks[0].0 != looks[2].0);
+    assert!(looks[0].1 != looks[1].1 && looks[1].1 != looks[2].1 && looks[0].1 != looks[2].1);
 }
 
 #[test]
