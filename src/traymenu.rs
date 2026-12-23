@@ -254,6 +254,9 @@ struct OwnWindow {
     hwnd: HWND,
     since: Instant,
     moves: u32,
+    /// Where it was when last looked at, and when it was last asked to move.
+    seen: RECT,
+    asked: Option<Instant>,
 }
 
 /// How long such a menu may take to settle.
@@ -267,7 +270,7 @@ fn keep_clear(hwnd: HWND) {
     if OWN.with(|o| o.borrow().is_some()) {
         return;
     }
-    OWN.with(|o| *o.borrow_mut() = Some(OwnWindow { hwnd, since: Instant::now(), moves: 0 }));
+    OWN.with(|o| *o.borrow_mut() = Some(OwnWindow { hwnd, since: Instant::now(), moves: 0, seen: RECT::default(), asked: None }));
     settle_own();
 }
 
@@ -279,7 +282,7 @@ unsafe extern "system" fn poll_own(_: HWND, _: u32, id: usize, _: u32) {
 }
 
 fn settle_own() {
-    let Some((hwnd, since, moves)) = OWN.with(|o| o.borrow().as_ref().map(|o| (o.hwnd, o.since, o.moves))) else { return };
+    let Some((hwnd, since, moves, seen, asked)) = OWN.with(|o| o.borrow().as_ref().map(|o| (o.hwnd, o.since, o.moves, o.seen, o.asked))) else { return };
     unsafe {
         let showing = IsWindowVisible(hwnd).as_bool();
         // Another icon was clicked since, or the app keeps putting it back: leave it be.
@@ -294,14 +297,21 @@ fn settle_own() {
         }
         let mut rect = RECT::default();
         if GetWindowRect(hwnd, &mut rect).is_ok() {
-            if let Some(to) = own_window_place(rect) {
-                log(&format!("own window {},{},{},{} moved to {},{}", rect.left, rect.top, rect.right, rect.bottom, to.left, to.top));
-                let _ = SetWindowPos(hwnd, None, to.left, to.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-                OWN.with(|o| {
-                    if let Some(o) = o.borrow_mut().as_mut() {
+            // A busy app takes a moment to move it: don't ask again meanwhile.
+            let waiting = rect == seen && asked.is_some_and(|t| t.elapsed() < Duration::from_millis(100));
+            let to = own_window_place(rect).filter(|_| !waiting);
+            OWN.with(|o| {
+                if let Some(o) = o.borrow_mut().as_mut() {
+                    o.seen = rect;
+                    if to.is_some() {
+                        o.asked = Some(Instant::now());
                         o.moves += 1;
                     }
-                });
+                }
+            });
+            if let Some(to) = to {
+                log(&format!("own window {},{},{},{} moved to {},{}", rect.left, rect.top, rect.right, rect.bottom, to.left, to.top));
+                let _ = SetWindowPos(hwnd, None, to.left, to.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             }
         }
         SetTimer(None, 0, 15, Some(poll_own));
@@ -823,7 +833,12 @@ unsafe extern "system" fn poll_acc(_: HWND, _: u32, id: usize, _: u32) {
                     Some(rect) => {
                         log("no items: left as it is");
                         unhide(hwnd, own_window_place(rect).unwrap_or(rect));
-                        PENDING.with(|p| p.borrow_mut().take());
+                        PENDING.with(|p| {
+                            if let Some(p) = p.borrow_mut().as_mut() {
+                                p.stage = Stage::Place;
+                            }
+                        });
+                        keep_clear(hwnd);
                     }
                     None => show_own(hwnd),
                 }
