@@ -197,7 +197,7 @@ impl Quick {
         let say = |on: Option<bool>| match on {
             Some(true) => "On".to_string(),
             Some(false) => "Off".to_string(),
-            None => "Not available".to_string(),
+            None => "Not found".to_string(),
         };
         match tile {
             // On a cable, that's how you're online, whatever Wi-Fi does.
