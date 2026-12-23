@@ -158,17 +158,26 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, obj
         let mut class = [0u16; 64];
         let n = GetClassNameW(hwnd, &mut class).max(0) as usize;
         let class = String::from_utf16_lossy(&class[..n]);
-        if class == "#32768" || (class == "Chrome_WidgetWin_1" && !place) || class.starts_with("tooltips") {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let popup = style & WS_POPUP.0 != 0;
+        // A page a Chromium app shows as its menu (BitChord's): no popup, only kept on top. Unlike
+        // a menu of Chromium's own, it says nothing `on_event` hears and has no items to read.
+        let page = class == "Chrome_WidgetWin_1" && !popup && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        if class == "#32768" || (class == "Chrome_WidgetWin_1" && !page) || class.starts_with("tooltips") {
             return;
         }
-        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
         let mut rect = RECT::default();
         let _ = GetWindowRect(hwnd, &mut rect);
-        if style & WS_POPUP.0 == 0 || style & WS_CAPTION.0 == WS_CAPTION.0 || rect.right - rect.left < 60 || rect.bottom - rect.top < 40 {
+        if !(popup || page) || style & WS_CAPTION.0 == WS_CAPTION.0 || rect.right - rect.left < 60 || rect.bottom - rect.top < 40 {
             return;
         }
         log(&format!("popup window {hwnd:?} class {class} rect {},{},{},{}", rect.left, rect.top, rect.right, rect.bottom));
-        if place {
+        if place || page {
+            PENDING.with(|p| {
+                if let Some(p) = p.borrow_mut().as_mut() {
+                    p.stage = Stage::Place;
+                }
+            });
             keep_clear(hwnd);
             return;
         }
