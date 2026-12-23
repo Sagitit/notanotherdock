@@ -7,7 +7,7 @@ jobs:
   glass:
     runs-on: windows-2025
     timeout-minutes: 50
-    strategy: { fail-fast: false, matrix: { what: [bar] } }
+    strategy: { fail-fast: false, matrix: { what: [frost] } }
     env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -15,7 +15,7 @@ jobs:
       - name: Build
         run: |
           rustup toolchain install $env:TC --profile minimal
-          foreach ($which in $(if ('${{ matrix.what }}' -eq 'bar') { @('after') } else { 'before', 'after' })) {
+          foreach ($which in $(if ('${{ matrix.what }}' -ne "cost") { @('after') } else { 'before', 'after' })) {
             if ($which -eq 'before') { Remove-Item src\settings\soft.rs }
             git checkout -q $(if ($which -eq 'before') { 'df2315d6ced11baa0eaddf759a602cb05f662ba6' } else { $env:GITHUB_SHA }) -- src
             if ($which -eq 'after' -and '${{ matrix.what }}' -eq 'cost') { python .film\stats.py }

@@ -241,6 +241,12 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         Ok(layer)
     };
     let frost = [frost_layer(&c.CreateHostBackdropBrush()?.cast()?)?, frost_layer(&frost_tint.cast()?)?];
+    let try_ = std::env::var("FROST_TEST").unwrap_or_default();
+    if try_ != "0" {
+        frost[0].SetImplicitAnimations(None)?;
+        frost[0].SetOpacity(if try_ == "3" { 0.02 } else { 1.0 })?;
+        if try_ == "2" { frost[0].SetIsVisible(false)?; }
+    }
 
     let pill = c.CreateSpriteVisual()?;
     pill.SetOpacity(0.0)?;
@@ -366,8 +372,13 @@ impl Bar {
     fn cover(&mut self, covered: bool) {
         if covered != self.covered {
             self.covered = covered;
-            for layer in &self.frost {
-                let _ = layer.SetOpacity(if covered { 1.0 } else { 0.0 });
+            let try_ = std::env::var("FROST_TEST").unwrap_or_default();
+            let _ = self.frost[1].SetOpacity(if covered { 1.0 } else { 0.0 });
+            match try_.as_str() {
+                "0" => { let _ = self.frost[0].SetOpacity(if covered { 1.0 } else { 0.0 }); }
+                "2" => { let _ = self.frost[0].SetIsVisible(covered); }
+                "3" => { let _ = self.frost[0].SetOpacity(if covered { 1.0 } else { 0.02 }); }
+                _ => {}
             }
         }
     }

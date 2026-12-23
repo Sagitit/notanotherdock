@@ -893,6 +893,7 @@ mod compatibility {
         let saved: Value = serde_json::from_str(&serde_json::to_string(&sparse).unwrap()).unwrap();
         for (key, value) in old.as_object().unwrap() {
             if key == "memory_only_previews" { continue; } // Deliberate privacy default change.
+            if key.starts_with("liquid_") { continue; } // Liquid glass was redrawn: its defaults changed on purpose.
             assert_eq!(saved.get(key), Some(value), "{key}");
         }
     }
