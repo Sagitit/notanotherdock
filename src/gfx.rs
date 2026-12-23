@@ -1702,8 +1702,12 @@ impl Gfx {
         }
         // As wide as on Windows' taskbar, whichever language is in use: only long letters need more.
         if let Some((code, variant)) = look.language {
-            let wide = [code, variant].map(|t| self.text_size(t, w!("Segoe UI Variable Text"), LANGUAGE_FONT * s).map_or(0.0, |t| t.0)).into_iter().fold(0.0, f32::max);
-            let room = if look.edge.side() { 42. * s } else { (44.0 * s).max(wide + 14.0 * s) };
+            let room = if look.edge.side() {
+                42. * s
+            } else {
+                let wide = [code, variant].map(|t| self.text_size(t, w!("Segoe UI Variable Text"), LANGUAGE_FONT * s).map_or(0.0, |t| t.0)).into_iter().fold(0.0, f32::max);
+                (44.0 * s).max(wide + 14.0 * s)
+            };
             zones.push([x, x + room]);
             x += room;
         }

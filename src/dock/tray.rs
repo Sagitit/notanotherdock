@@ -1003,8 +1003,8 @@ impl Dock {
     /// The keyboard languages, to switch to another.
     fn language_menu(&mut self, centre_x: i32) {
         use crate::menu::{Entry, Lead};
-        self.on_mouse_leave();
         let Some(keyboards) = crate::language::read() else { return };
+        self.on_mouse_leave();
         let mut entries: Vec<Entry> = keyboards.all.iter().enumerate().map(|(i, k)| Entry::Source { id: i + 1, lead: Lead::Code(k.code.clone()), title: k.language.clone(), detail: k.keyboard.clone(), on: i == keyboards.at }).collect();
         entries.push(Entry::Footer { id: usize::MAX, text: "More keyboard settings".into() });
         match self.run_menu(entries, Some(centre_x), None) {

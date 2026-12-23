@@ -142,8 +142,9 @@ fn in_use(window: HWND) -> isize {
 
 /// Gives the app that was in front the focus back, and does `then` with its window once it has it
 /// (the menu this was picked from is still going). Windows gives an app that comes to the front
-/// the language of the one before it, so changing it any sooner would be undone.
-fn once_back(then: impl FnOnce(HWND) + Send + 'static) {
+/// the language of the one before it, so changing it any sooner would be undone. `then` is also
+/// told whether the app came to the front at all: a slow one may not have after half a second.
+fn once_back(then: impl FnOnce(HWND, bool) + Send + 'static) {
     let window = front();
     let _ = unsafe { SetForegroundWindow(window) };
     let window = window.0 as isize;
@@ -157,7 +158,7 @@ fn once_back(then: impl FnOnce(HWND) + Send + 'static) {
         }
         // It has it, but may not have been told yet.
         std::thread::sleep(std::time::Duration::from_millis(40));
-        then(window);
+        then(window, unsafe { GetForegroundWindow() } == window);
     });
 }
 
@@ -169,7 +170,11 @@ pub fn switch(all: &[Layout], at: usize) {
         crate::keyboard_changed();
         return;
     }
-    once_back(move |window| {
+    once_back(move |window, back| {
+        // (Meant for this window alone, so it's sent either way; one that's late may miss it.)
+        if !back {
+            crate::health::log("changing the keyboard language: the app hasn't come back to the front yet");
+        }
         if unsafe { PostMessageW(caret(window), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl)) }.is_err() {
             // An app run as administrator takes no messages from the dock.
             crate::health::log("the keyboard language couldn't be changed: the app in front doesn't take it");
@@ -180,7 +185,11 @@ pub fn switch(all: &[Layout], at: usize) {
 
 /// Windows' own panel for emoji and symbols, for the app in front.
 pub fn emoji() {
-    once_back(|_| {
+    once_back(|_, back| {
+        // The keys go to whatever is in front.
+        if !back {
+            return;
+        }
         let key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, ..Default::default() } } };
         let keys = [key(VK_LWIN, KEYEVENTF_EXTENDEDKEY), key(VK_OEM_PERIOD, KEYBD_EVENT_FLAGS(0)), key(VK_OEM_PERIOD, KEYEVENTF_KEYUP), key(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP)];
         unsafe { SendInput(&keys, std::mem::size_of::<INPUT>() as i32) };
