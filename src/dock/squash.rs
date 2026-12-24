@@ -229,7 +229,7 @@ impl Dock {
             let mut side: Vec<(String, String, Visual, Tie)> = Vec::new();
             for (_, w) in slots {
                 let (left, width) = (crate::widgets::slot::WidgetSlot::left_expr(w.n), format!("(g.W{}W * g.SideScale)", w.n));
-                let shown = [(w.sprite.cast()?, TAKEOVER_IN, Some(&w.fx)), (w.ghost.cast()?, TAKEOVER_OUT, Some(&w.fx))];
+                let shown = [(w.sprite.cast()?, TAKEOVER_IN, Some(&w.fx)), (w.ghost.cast()?, TAKEOVER_OUT, Some(&w.fx)), (w.light.cast()?, "1", None)];
                 let x = Pill { left: &left, width: &width, left_side }.tie(c, g, &shown, joined)?;
                 side.push((left, width, w.island.cast()?, x));
             }

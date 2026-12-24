@@ -332,16 +332,12 @@ impl Widget for StocksWidget {
             // No quotes drawn: none can still be moving (or it would redraw every frame).
             self.flow.reset();
             let w = (2.0 * pad + measure(ctx, m, Face::Text, size)).ceil();
-            let (hover, pressed) = (ctx.hover == Some(0), ctx.pressed == Some(0));
-            paint(ctx, surface, w, |p| {
-                if hover {
-                    p.hover(0.0, w, pressed)?;
-                }
+                paint(ctx, surface, w, |p| {
                 p.text(m, pad, (p.h / 2.0).round(), w, Face::Text, size, p.ink(), 0.8)?;
                 Ok(())
             })?;
             self.shown.clear();
-            return Ok(Drawn { w, zones: vec![[0.0, w]], min: w, max: w, form: 0, page: 0 });
+            return Ok(Drawn { w, zones: vec![[0.0, w]], min: w, max: w, form: 0, page: 0, ..Default::default() });
         }
         if let Some(look) = ctx.cfg.widget_look() {
             use crate::cards::win::chips;
@@ -399,12 +395,8 @@ impl Widget for StocksWidget {
         let target: Vec<(u32, f32, f32)> = self.shown.iter().zip(&spots).map(|(&k, q)| (k as u32, q.x - w / 2.0, 0.0)).collect();
         let parts = self.flow.at(&target, std::time::Instant::now(), ctx.animate(), s);
         let alpha = if self.stale { 0.5 } else { 0.96 };
-        let (hover, pressed) = (ctx.hover, ctx.pressed);
         let quotes = &self.quotes;
         paint(ctx, surface, w, |p| {
-            if let Some(q) = hover.and_then(|h| spots.get(h)) {
-                p.hover(q.pill[0], q.pill[1], pressed == hover)?;
-            }
             let mid = (p.h / 2.0).round();
             for part in &parts {
                 let k = part.id as usize;
@@ -423,7 +415,8 @@ impl Widget for StocksWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones, min, max, form: fit as u8, page: first as u32 })
+        let lights = spots.iter().map(|q| vec![q.pill]).collect();
+        Ok(Drawn { w, zones, lights, min, max, form: fit as u8, page: first as u32 })
     }
 
     fn moving(&self) -> bool {

@@ -381,11 +381,7 @@ impl Widget for BatteryWidget {
             }
         }
         let parts = self.flow.at(&target, std::time::Instant::now(), ctx.animate(), s);
-        let (hover, pressed) = (ctx.hover == Some(0), ctx.pressed == Some(0));
         paint(ctx, surface, w, |p| {
-            if hover {
-                p.hover(0.0, w, pressed)?;
-            }
             let mid = (p.h / 2.0).round();
             if let Some(m) = message {
                 let x = ((w - msg_w) / 2.0).round();
@@ -409,7 +405,7 @@ impl Widget for BatteryWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: shown as u8, page: if all { 0 } else { self.first as u32 } })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: shown as u8, page: if all { 0 } else { self.first as u32 }, ..Default::default() })
     }
 
     fn moving(&self) -> bool {

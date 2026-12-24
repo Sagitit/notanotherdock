@@ -348,7 +348,12 @@ impl Gfx {
     /// Filled white (for masks), or just its outline in `stroke` (width, colour) for a border.
     /// Windows' own rounded clips and shapes come out jagged in the dock, so the glass uses this.
     pub fn rounded_brush(&self, radius: f32, stroke: Option<(f32, Color)>) -> Result<CompositionNineGridBrush> {
-        let k = radius.ceil().max(1.0) + 1.0;
+        self.rounded_inside(radius, 0.0, stroke)
+    }
+
+    /// `rounded_brush`, in from the edge by `gap` (whole) pixels all round.
+    pub fn rounded_inside(&self, radius: f32, gap: f32, stroke: Option<(f32, Color)>) -> Result<CompositionNineGridBrush> {
+        let k = gap + radius.ceil().max(1.0) + 1.0;
         let px = 2.0 * k + 1.0;
         let surface = self.new_surface(px, px)?;
         unsafe {
@@ -364,7 +369,7 @@ impl Gfx {
                 match stroke {
                     None => {
                         let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
-                        let rect = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x, top: y, right: x + px, bottom: y + px }, radiusX: radius, radiusY: radius };
+                        let rect = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x + gap, top: y + gap, right: x + px - gap, bottom: y + px - gap }, radiusX: radius, radiusY: radius };
                         ctx.FillRoundedRectangle(&rect, &white);
                     }
                     Some((w, col)) => {
@@ -1269,8 +1274,6 @@ pub struct MusicLook<'a> {
     pub ink: bool,
     /// The colours it stands on (across), and how round its glass is.
     pub behind: Option<((crate::cards::Rgb, crate::cards::Rgb), f32)>,
-    /// How dark a layer lies on the glass, and how round the glass is.
-    pub veil: Option<(f32, f32)>,
     /// The buttons are Windows' own symbols.
     pub symbols: bool,
 }
@@ -1435,12 +1438,6 @@ impl Gfx {
                     }
                     Ok(f)
                 };
-                if let Some((dark, r)) = look.veil {
-                    ctx.SetTransform(&Matrix3x2::identity());
-                    let area = D2D_RECT_F { left: ox, top: oy, right: ox + place.w, bottom: oy + h };
-                    let ink = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: dark }, None)?;
-                    ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: area, radiusX: r, radiusY: r }, &ink);
-                }
                 if let Some(((from, to), radius)) = look.behind {
                     let (gap, r) = crate::widgets::paint::hover_shape(radius, s, h, place.w);
                     let area = D2D_RECT_F { left: ox + gap, top: oy + gap, right: ox + place.w - gap, bottom: oy + h - gap };

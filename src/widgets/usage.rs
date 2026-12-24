@@ -217,9 +217,6 @@ impl Widget for UsageWidget {
         let visible = if wide { 0..PERIODS.len() } else { selected..selected + 1 };
         let accent = usage_accent(ctx.light);
         paint(ctx, surface, w, |p| {
-            if ctx.hover == Some(0) {
-                p.hover(0.0, w, ctx.pressed == Some(0))?;
-            }
             let ink = p.ink();
             let mid = ctx.h / 2.0;
             if let Some(logo) = &self.logo {
@@ -258,7 +255,7 @@ impl Widget for UsageWidget {
             Ok(())
         })?;
         self.wide = wide;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: if wide { 2 } else { 1 }, page: if wide { 0 } else { selected as u32 } })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: if wide { 2 } else { 1 }, page: if wide { 0 } else { selected as u32 }, ..Default::default() })
     }
 
     fn scroll(&mut self, steps: i32) -> bool {

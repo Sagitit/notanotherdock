@@ -470,7 +470,8 @@ impl Sheet<'_> {
     fn card(&self, r: D2D_RECT_F) -> Result<()> {
         if self.dock {
             // (Cut to its corners by whoever draws it.)
-            return if self.dark() { self.fill(r, 0.0, (0.0, 0.0, 0.0), 0.36) } else { self.fill(r, 0.0, WHITE, 0.70) };
+            // Thin enough for the wallpaper to come through like in the rest of the dock.
+            return self.fill(r, 0.0, WHITE, if self.dark() { 0.09 } else { 0.40 });
         }
         let (fill, line) = if self.dark() { ((WHITE, 0.051), ((0.0, 0.0, 0.0), 0.10)) } else { ((WHITE, 0.70), ((0.0, 0.0, 0.0), 0.059)) };
         self.fill(r, 4.0, fill.0, fill.1)?;
