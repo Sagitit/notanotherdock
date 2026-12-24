@@ -329,7 +329,12 @@ pub fn freshness(_hwnd: HWND, snap: &Snap) -> Duration {
 
 /// Drop snapshots of windows that no longer exist.
 pub fn keep_only(alive: &[HWND]) {
-    SNAPS.with(|s| s.borrow_mut().frames.retain(|k, _| alive.iter().any(|h| h.0 as isize == *k)));
+    let removed = SNAPS.with_borrow_mut(|cache| {
+        let before = cache.frames.len();
+        cache.frames.retain(|k, _| alive.iter().any(|h| h.0 as isize == *k));
+        cache.frames.len() != before
+    });
+    if removed { publish_playable(); }
     // Every dock asks on each refresh; the folder is looked through at most every 10 seconds,
     // away from the UI.
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
@@ -341,7 +346,13 @@ pub fn keep_only(alive: &[HWND]) {
         due
     });
     if due {
-        let _ = std::thread::Builder::new().name("Harbor snapshot tidy".into()).spawn(|| prune_disk(&folder()));
+        let _ = std::thread::Builder::new().name("Harbor snapshot tidy".into()).spawn(|| {
+            // Skip a periodic pass instead of queuing threads behind slow storage.
+            // An explicit switch to memory-only still waits for the writer.
+            if let Ok(_swap) = DISK_SWAP.try_lock() {
+                prune_locked(&folder());
+            }
+        });
     }
 }
 
@@ -382,7 +393,12 @@ fn skip_unused_window_snapshots_even_with_reduce_motion() {
 }
 
 pub fn configure(cfg: &crate::config::Config) {
-    CAPTURE_WINDOWS.store(needs_window_snapshots(cfg), Ordering::Relaxed);
+    let enabled = needs_window_snapshots(cfg);
+    if CAPTURE_WINDOWS.swap(enabled, Ordering::AcqRel) && !enabled {
+        SNAPS.with_borrow_mut(|cache| CAPTURES.lock().unwrap().disable(cache));
+        PRESSED.set(None);
+        publish_playable();
+    }
     let on = cfg.previews.memory_only_previews;
     if MEMORY_ONLY.swap(on, Ordering::AcqRel) != on && on {
         let _ = std::thread::Builder::new().name("Clear saved previews".into()).spawn(|| prune_disk(&folder()));
@@ -391,6 +407,10 @@ pub fn configure(cfg: &crate::config::Config) {
 
 fn prune_disk(dir: &Path) {
     let _swap = DISK_SWAP.lock();
+    prune_locked(dir);
+}
+
+fn prune_locked(dir: &Path) {
     let budget = if MEMORY_ONLY.load(Ordering::Acquire) { 0 } else { DISK_BUDGET };
     let _ = make_room(dir, None, budget, true);
 }
@@ -625,7 +645,7 @@ fn load_recovery(hwnd: HWND, expected_owner: u32, limit: u32, min_edge: u32) -> 
 }
 
 fn open_recovery(hwnd: HWND, expected_owner: u32) -> Option<(std::fs::File, (u32, u32))> {
-    if MEMORY_ONLY.load(Ordering::Acquire) { return None; }
+    if !CAPTURE_WINDOWS.load(Ordering::Acquire) || MEMORY_ONLY.load(Ordering::Acquire) { return None; }
     let mut file = std::fs::File::open(folder().join(format!("{:x}.bin", hwnd.0 as isize))).ok()?;
     if file.metadata().ok()?.modified().ok()?.elapsed().ok()? > DISK_MAX_AGE { return None; }
     let dimensions = read_cache_header(&mut file, expected_owner)?;
@@ -696,12 +716,16 @@ fn a_window_across_two_displays_shows_whole_only_without_a_gap() {
     assert!(!on_displays(rect(-1, 100, 900, 700), &displays));
 }
 
+fn capture_excluded(hwnd: HWND) -> bool {
+    let mut affinity = 0;
+    unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.is_ok() && affinity != WDA_NONE.0
+}
+
 /// A copy of `hwnd` off the screen, if it shows all of it.
 pub fn screen_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
     unsafe {
         if IsIconic(hwnd).as_bool() { return None; }
-        let mut affinity = 0;
-        if GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok() && affinity != WDA_NONE.0 { return None; }
+        if capture_excluded(hwnd) { return None; }
         let mut wr = RECT::default();
         GetWindowRect(hwnd, &mut wr).ok()?;
         let mut area = RECT::default();
@@ -773,6 +797,7 @@ pub enum Purpose {
 
 #[derive(Default)]
 struct CaptureQueue {
+    generation: usize,
     /// Windows being captured: why, and since when.
     in_flight: HashMap<isize, (Purpose, Instant)>,
     /// Finished captures: window, owner, picture (if it worked), and when it started.
@@ -789,6 +814,21 @@ const CAPTURE_STALL: Duration = Duration::from_secs(2);
 const CAPTURE_THREADS: usize = 6;
 
 impl CaptureQueue {
+    fn disable(&mut self, cache: &mut FrameCache) {
+        cache.frames.clear();
+        self.generation = self.generation.wrapping_add(1);
+        for (window, ..) in self.ready.drain(..) {
+            self.in_flight.remove(&window);
+        }
+    }
+
+    // Keep blocked PrintWindow workers counted until they actually return.
+    fn accept_completion(&mut self, window: isize, generation: usize) -> bool {
+        if generation == self.generation { return true; }
+        self.in_flight.remove(&window);
+        false
+    }
+
     fn begin(&mut self, window: isize, purpose: Purpose) -> bool {
         if let Some((current, _)) = self.in_flight.get_mut(&window) {
             if purpose == Purpose::PreMinimize || *current == Purpose::Preview {
@@ -815,9 +855,11 @@ pub fn capture_soon(hwnd: HWND, notify: HWND, msg: u32, purpose: Purpose) {
         return;
     }
     let (h, n) = (hwnd.0 as isize, notify.0 as isize);
-    if !CAPTURES.lock().unwrap().begin(h, purpose) {
-        return;
-    }
+    let generation = {
+        let mut pending = CAPTURES.lock().unwrap();
+        if !pending.begin(h, purpose) { return; }
+        pending.generation
+    };
     let worker = std::thread::Builder::new().name("Harbor window capture".into()).spawn(move || {
         let hwnd = HWND(h as *mut _);
         let started = std::time::Instant::now();
@@ -830,6 +872,7 @@ pub fn capture_soon(hwnd: HWND, notify: HWND, msg: u32, purpose: Purpose) {
             s.taken = started;
         }
         let mut pending = CAPTURES.lock().unwrap();
+        if !pending.accept_completion(h, generation) { return; }
         if unsafe { PostMessageW(HWND(n as *mut _), msg, WPARAM(0), LPARAM(0)) }.is_ok() {
             // The message handler takes the same lock before reading the completion.
             pending.ready.push_back((h, pid, snap, started));
@@ -956,6 +999,7 @@ pub fn capture_before_minimize(hwnd: HWND, notify: HWND, msg: u32, wait: Duratio
 
 /// Pictures of several windows, a few at a time, waiting at most `wait` for them all. Main thread.
 pub fn capture_now(windows: &[HWND], notify: HWND, msg: u32, wait: Duration) -> Vec<(HWND, Arc<Snap>)> {
+    if !CAPTURE_WINDOWS.load(Ordering::Acquire) { return Vec::new(); }
     let until = Instant::now() + wait;
     let mut left = windows.to_vec();
     let mut taken = Vec::new();
@@ -1014,7 +1058,7 @@ fn is_blank(pixels: &[u8], w: usize) -> bool {
 unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
     unsafe {
         let from_screen = area.is_some();
-        if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() {
+        if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() || (!from_screen && capture_excluded(hwnd)) {
             return None;
         }
         let mut wr = RECT::default();
@@ -1372,6 +1416,29 @@ mod tests {
         assert_eq!((w, h), (4, 2));
         let first_channels: Vec<_> = pixels.chunks_exact(4).map(|p| p[0]).collect();
         assert_eq!(first_channels, [0, 2, 4, 6, 16, 18, 20, 22]);
+    }
+
+    #[test]
+    fn disabling_capture_releases_live_frames_and_invalidates_unfinished_work() {
+        let mut cache = FrameCache::default();
+        let image = Arc::new(frame(640, 360, 7));
+        let weak = Arc::downgrade(&image);
+        cache.insert(1, 42, image, true);
+        assert_eq!(cache.pixel_bytes(), 640 * 360 * 4);
+        let mut queue = CaptureQueue::default();
+        assert!(queue.begin(1, Purpose::Preview));
+        assert!(queue.begin(2, Purpose::Foreground));
+        let old = queue.generation;
+        queue.ready.push_back((1, 42, Some(frame(100, 100, 7)), Instant::now()));
+        queue.disable(&mut cache);
+        assert!(weak.upgrade().is_none());
+        assert!(queue.ready.is_empty());
+        assert!(!queue.in_flight.contains_key(&1));
+        // A stuck worker still counts against the limit, even after re-enabling.
+        assert!(!queue.begin(2, Purpose::Preview));
+        assert!(!queue.accept_completion(2, old));
+        assert!(queue.begin(2, Purpose::Preview));
+        assert!(queue.accept_completion(2, queue.generation));
     }
 
     fn frame(w: u32, h: u32, value: u8) -> Snap {
