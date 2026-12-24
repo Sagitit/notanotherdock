@@ -17,20 +17,20 @@ def one(name, xy, box, look, keep):
         sh = Image.new("RGB", (10 * 204, 224))
         for i, (t, g) in enumerate(fr[:10]): sh.paste(g.resize((200, 220)), (i * 204, 0)); ImageDraw.Draw(sh).text((i * 204 + 6, 205), str(t), fill=(255, 60, 60))
         send(f"{which}-{look}-{name}", sh)
-    key(0x1B); time.sleep(.5)
+    key(0x1B); time.sleep(.6)
 for look_ in ("windows", "liquid"):
     if look_ == "windows": cfg = dict(wid, background_color="system", theme="dark", glass_theme="dark", show_in_recordings=True)
     else: cfg = look("dark")
-    p = start(which, out + look_, **cfg); time.sleep(10)
+    p = start(which, out + look_, **cfg); time.sleep(12)
     u.SetCursorPos(960, 1040); time.sleep(.4); u.SetCursorPos(700, 1042); time.sleep(.4); u.SetCursorPos(500, 1042); time.sleep(.4)
     if look_ == "windows":
         s = {l.split("|")[0]: (int(l.split("|")[1]) + int(l.split("|")[2]) // 2, 1046) for l in open(r"D:\slots.txt")}
         spots = [("weather", s["weather"]), ("stocks", s["stocks"]), ("resources", s["resources"]), ("quick", (1760, 1050)), ("calendar", (1860, 1050))]
         full = lambda x: (max(0, min(1520, x - 200)), 480, max(400, min(1920, x + 200)), 1000)
     else:
-        print("Z STAT parts", list(parts())); spots = [(n, mid(n)) for n in ("bell", "clock", "controls", "weather", "stocks") if n in parts()]; full = lambda x: (max(0, min(1520, x - 200)), 40, max(400, min(1920, x + 200)), 560)
+        print("Z STAT parts", list(parts())); spots = [(n, mid(n)) for n in ("Bell", "Controls", "Widget(Weather)", "Widget(Stocks)", "App") if n in parts()]; full = lambda x: (max(0, min(1520, x - 200)), 40, max(400, min(1920, x + 200)), 560)
         pic("bar", (900, 0, 1920, 60))
     if look_ == "windows": pic("dock", (900, 960, 1920, 1080))
     for turn in ("first", "second", "third"):
-        for n, xy in spots: one(n + "-" + turn, xy, full(xy[0]), look_, turn == "first")
+        for n, xy in spots: one(n.replace("Widget(", "").replace(")", "").lower() + "-" + turn, xy, full(xy[0]), look_, turn == "first")
     stop(p); logs(out + look_); time.sleep(1)
