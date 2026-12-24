@@ -3768,11 +3768,10 @@ fn run(hwnd: HWND, action: Action) {
         },
         Action::Button("bar_picture") => match library::bar_picture(hwnd) {
             Ok(Some(file)) => {
-                let path = file.to_string_lossy().into_owned();
-                if crate::barmark::readable(&path) {
+                if let Some(copy) = crate::barmark::keep(&file) {
                     with(|s| {
                         s.document.cfg.top_bar.icon = "picture".into();
-                        s.document.cfg.top_bar.picture = path;
+                        s.document.cfg.top_bar.picture = copy.to_string_lossy().into_owned();
                         s.save();
                         s.draw();
                     });

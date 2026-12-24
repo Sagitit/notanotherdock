@@ -468,7 +468,7 @@ pub struct BarConfig {
     /// What's at its start and opens the dock's menu: "dock", "windows" or "picture".
     #[serde(rename = "bar_icon")]
     pub icon: String,
-    /// The file of the person's own picture for it.
+    /// The dock's copy of the person's own picture for it.
     #[serde(rename = "bar_picture")]
     pub picture: String,
     #[serde(rename = "bar_search")]

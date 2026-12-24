@@ -1,8 +1,8 @@
 //! The mark at the start of the top bar when it's a picture of the person's own.
 
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -14,14 +14,11 @@ type Pixels = (Vec<u8>, u32, u32);
 /// Pictures bigger than this (a side, in pixels) aren't opened.
 const MOST: u32 = 4096;
 
-/// How soon a picture that couldn't be read is tried again.
-const AGAIN: Duration = Duration::from_secs(10);
-
 /// The picture at `path`, to fit a square of `side` pixels. One of a single colour takes `ink`
 /// (red, green, blue, opacity) like the bar's own symbols; others keep their colours.
 pub fn picture(path: &str, side: u32, ink: [f32; 4]) -> Option<Arc<Pixels>> {
-    // The last one read, what it was read for and when.
-    type Last = ((String, u32), Option<(Pixels, bool)>, Instant);
+    // The last one read, and what it was read for.
+    type Last = ((String, u32), Option<(Pixels, bool)>);
     thread_local! {
         static LAST: RefCell<Option<Last>> = const { RefCell::new(None) };
     }
@@ -31,14 +28,11 @@ pub fn picture(path: &str, side: u32, ink: [f32; 4]) -> Option<Arc<Pixels>> {
     LAST.with(|l| {
         let mut l = l.borrow_mut();
         let key = (path.to_string(), side);
-        let new = l.as_ref().is_none_or(|l| l.0 != key);
-        // (One that couldn't be read is tried again: its drive may only just have come.)
-        if new || l.as_ref().is_some_and(|l| l.1.is_none() && l.2.elapsed() >= AGAIN) {
-            let read = load(path, side);
-            if let (true, Err(e)) = (new, &read) {
-                crate::health::log(&format!("the top bar's picture couldn't be read: {}", e.message()));
-            }
-            *l = Some((key, read.ok().map(|p| { let plain = one_colour(&p.0); (p, plain) }), Instant::now()));
+        // (Read once, and not again if that fails: it's the dock's own copy, see `keep`, and
+        // looking for a file on a drive that's gone would hold up the bar each time.)
+        if l.as_ref().is_none_or(|l| l.0 != key) {
+            let read = load(path, side).inspect_err(|e| crate::health::log(&format!("the top bar's picture couldn't be read: {}", e.message()))).ok();
+            *l = Some((key, read.map(|p| { let plain = one_colour(&p.0); (p, plain) })));
         }
         let ((pixels, w, h), plain) = l.as_ref()?.1.as_ref()?;
         let mut pixels = pixels.clone();
@@ -49,9 +43,28 @@ pub fn picture(path: &str, side: u32, ink: [f32; 4]) -> Option<Arc<Pixels>> {
     })
 }
 
-/// Whether the file is a picture that can be shown.
-pub fn readable(path: &str) -> bool {
-    load(path, 32).is_ok()
+/// Copies the picture at `from` to the dock's own folder, instead of the one there, so it stays when
+/// the file is moved or its drive goes. Returns where the copy is, or None if it isn't a picture that
+/// can be shown.
+pub fn keep(from: &Path) -> Option<PathBuf> {
+    load(from.to_str()?, 32).ok()?;
+    let to = copy(from, &crate::config::config_dir().join("bar-icon"));
+    to.inspect_err(|e| crate::health::log(&format!("the top bar's picture couldn't be copied: {e}"))).ok()
+}
+
+/// Puts a copy of `from` in `folder` and takes the others there away. Each has a folder of its own:
+/// another picture of the same name is another path.
+fn copy(from: &Path, folder: &Path) -> std::io::Result<PathBuf> {
+    let old: Vec<PathBuf> = std::fs::read_dir(folder).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    let mark = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_nanos());
+    let own = folder.join(mark.to_string());
+    std::fs::create_dir_all(&own)?;
+    let to = own.join(from.file_name().ok_or(std::io::ErrorKind::InvalidInput)?);
+    std::fs::copy(from, &to)?;
+    for old in old {
+        let _ = std::fs::remove_dir_all(old);
+    }
+    Ok(to)
 }
 
 fn load(path: &str, side: u32) -> Result<Pixels> {
@@ -143,4 +156,21 @@ fn a_shape_in_one_colour_takes_the_bars() {
     assert_eq!(p, all(&[clear, [255; 4]]));
     assert_eq!(seen(&all(&[clear, clear, clear, clear, black, black]), 3), Some((1, 1, 2, 1)));
     assert_eq!(seen(&all(&[clear, clear]), 2), None);
+}
+
+#[test]
+fn the_bars_picture_is_kept_as_a_copy() {
+    let at = std::env::temp_dir().join(format!("dock-bar-icon-{}", std::process::id()));
+    let (from, folder) = (at.join("leaf.png"), at.join("kept"));
+    std::fs::create_dir_all(&at).unwrap();
+    std::fs::write(&from, "one").unwrap();
+    let first = copy(&from, &folder).unwrap();
+    std::fs::write(&from, "two").unwrap();
+    // Chosen again, also from where it's kept: only the newest stays.
+    let second = copy(&from, &folder).unwrap();
+    let third = copy(&second, &folder).unwrap();
+    std::fs::remove_file(&from).unwrap();
+    assert!(first != second && !first.exists() && !second.exists());
+    assert_eq!((std::fs::read_to_string(&third).unwrap().as_str(), third.file_name().unwrap().to_str()), ("two", Some("leaf.png")));
+    std::fs::remove_dir_all(&at).unwrap();
 }
