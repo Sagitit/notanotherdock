@@ -41,8 +41,6 @@ const NAME_MOST: f32 = 260.0;
 /// The same for a widget's text (a song and its artist).
 const WIDGET_MOST: f32 = 210.0;
 const WIDGET_MOST_LARGE: f32 = 340.0;
-/// Progressive blur: how many strips, each fainter than the one above.
-const STEPS: usize = 10;
 /// How big the symbols are.
 const MARK: f32 = 17.0;
 
@@ -364,8 +362,9 @@ struct Bar {
     pill: SpriteVisual,
     pill_brush: CompositionColorBrush,
     glide: ImplicitAnimationCollection,
-    /// Windows' blur in strips from the top down, and the tint over it.
-    frost: Vec<SpriteVisual>,
+    /// Windows' blur, the same blur fading out downwards, and the tint over them.
+    frost: SpriteVisual,
+    fade: SpriteVisual,
     veil: SpriteVisual,
     held: Option<Held>,
     frost_tint: CompositionColorBrush,
@@ -619,14 +618,8 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         Ok(layer)
     };
     let behind = c.CreateHostBackdropBrush()?;
-    let mut frost = Vec::new();
-    for i in 0..STEPS {
-        let strip = frost_layer(&behind.cast()?)?;
-        let (top, side) = (i as f32 / STEPS as f32, 1.0 / STEPS as f32);
-        strip.SetRelativeOffsetAdjustment(v3(0.0, top, 0.0))?;
-        strip.SetRelativeSizeAdjustment(v2(1.0, side))?;
-        frost.push(strip);
-    }
+    let frost = frost_layer(&behind.cast()?)?;
+    let fade = frost_layer(&crate::effects::masked(&c, &behind.cast()?, &fade_mask(&gfx)?.cast()?)?.cast()?)?;
     let veil = frost_layer(&frost_tint.cast()?)?;
 
     let pill = c.CreateSpriteVisual()?;
@@ -642,7 +635,7 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
     text.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
     text.SetBrush(&brush)?;
     let layers = gfx.root.Children()?;
-    for layer in frost.iter().chain([&veil]) {
+    for layer in [&frost, &fade, &veil] {
         layers.InsertAtTop(layer)?;
     }
     // What stays in one place all day, together, so OLED care can move it.
@@ -671,6 +664,7 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         pill_brush,
         glide,
         frost,
+        fade,
         veil,
         held: None,
         frost_tint,
@@ -786,14 +780,9 @@ impl Bar {
     fn frosted(&self) {
         let style = BAR_CFG.with(|c| c.borrow().style.clone());
         let full = matches!(style.as_str(), "blur") || self.covered;
-        for (i, strip) in self.frost.iter().enumerate() {
-            let _ = strip.SetOpacity(match style.as_str() {
-                "solid" => 0.0,
-                "progressive" => fading(i),
-                _ if full => 1.0,
-                _ => 0.0,
-            });
-        }
+        let progressive = style == "progressive";
+        let _ = self.frost.SetOpacity(if full && !progressive && style != "solid" { 1.0 } else { 0.0 });
+        let _ = self.fade.SetOpacity(if progressive { 1.0 } else { 0.0 });
         let _ = self.veil.SetOpacity(if full || style != "clear" { 1.0 } else { 0.0 });
         self.tint();
     }
@@ -818,7 +807,7 @@ impl Bar {
             fade.SetEndPoint(v2(0.0, 1.0))?;
             for i in 0..=4 {
                 let at = i as f32 / 4.0;
-                fade.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color((r, g, b, (strength as f32 * (1.0 - at * at)) as u8)))?)?;
+                fade.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color((r, g, b, (strength as f32 * fading(at)) as u8)))?)?;
             }
             self.veil.SetBrush(&fade)
         };
@@ -1396,10 +1385,40 @@ impl Bar {
     }
 }
 
-/// How strong strip `i` of the progressive blur is: whole at the top, nearly gone at the bottom.
-fn fading(i: usize) -> f32 {
-    let t = i as f32 / STEPS as f32;
+/// How strong the progressive blur is at `t` of the bar's height: whole at the top, gone at the bottom.
+fn fading(t: f32) -> f32 {
     1.0 - t * t
+}
+
+/// A picture as opaque as the progressive blur is strong, stretched over the bar. (One smooth mask:
+/// strips of blur leave lines where their edges fall between pixels.)
+fn fade_mask(gfx: &Gfx) -> Result<CompositionSurfaceBrush> {
+    const ROWS: f32 = 64.0;
+    let surface = gfx.new_surface(ROWS, ROWS)?;
+    unsafe {
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+        let mut off = POINT::default();
+        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+        ctx.SetDpi(96.0, 96.0);
+        let (x, y) = (off.x as f32, off.y as f32);
+        let result = (|| -> Result<()> {
+            let stops: Vec<D2D1_GRADIENT_STOP> = (0..=16)
+                .map(|i| i as f32 / 16.0)
+                .map(|t| D2D1_GRADIENT_STOP { position: t, color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: fading(t) } })
+                .collect();
+            let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x, y }, endPoint: D2D_POINT_2F { x, y: y + ROWS } };
+            let brush = ctx.CreateLinearGradientBrush(&line, None, &ctx.CreateGradientStopCollection(&stops, D2D1_COLOR_SPACE_SRGB, D2D1_COLOR_SPACE_SRGB, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_EXTEND_MODE_CLAMP, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED)?)?;
+            ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            ctx.FillRectangle(&D2D_RECT_F { left: x, top: y, right: x + ROWS, bottom: y + ROWS }, &brush);
+            ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            Ok(())
+        })();
+        drawing.end()?;
+        result?;
+    }
+    let brush = gfx.compositor.CreateSurfaceBrushWithSurface(&surface)?;
+    brush.SetStretch(CompositionStretch::Fill)?;
+    Ok(brush)
 }
 
 /// Moves the one `is` picks out to place `at` among the others.

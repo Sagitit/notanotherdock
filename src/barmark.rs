@@ -48,15 +48,18 @@ pub fn picture(path: &str, side: u32, ink: [f32; 4]) -> Option<Arc<Pixels>> {
 /// can be shown.
 pub fn keep(from: &Path) -> Option<PathBuf> {
     load(from.to_str()?, 32).ok()?;
-    let to = copy(from, &crate::config::config_dir().join("bar-icon"));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_nanos());
+    let to = copy(from, &crate::config::config_dir().join("bar-icon"), now);
     to.inspect_err(|e| crate::health::log(&format!("the top bar's picture couldn't be copied: {e}"))).ok()
 }
 
 /// Puts a copy of `from` in `folder` and takes the others there away. Each has a folder of its own:
-/// another picture of the same name is another path.
-fn copy(from: &Path, folder: &Path) -> std::io::Result<PathBuf> {
+/// another picture of the same name is another path. It's named after `mark`, or the next number free.
+fn copy(from: &Path, folder: &Path, mut mark: u128) -> std::io::Result<PathBuf> {
     let old: Vec<PathBuf> = std::fs::read_dir(folder).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
-    let mark = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_nanos());
+    while folder.join(mark.to_string()).exists() {
+        mark += 1;
+    }
     let own = folder.join(mark.to_string());
     std::fs::create_dir_all(&own)?;
     let to = own.join(from.file_name().ok_or(std::io::ErrorKind::InvalidInput)?);
@@ -164,13 +167,13 @@ fn the_bars_picture_is_kept_as_a_copy() {
     let (from, folder) = (at.join("leaf.png"), at.join("kept"));
     std::fs::create_dir_all(&at).unwrap();
     std::fs::write(&from, "one").unwrap();
-    let first = copy(&from, &folder).unwrap();
+    let first = copy(&from, &folder, 7).unwrap();
     std::fs::write(&from, "two").unwrap();
-    // Chosen again, also from where it's kept: only the newest stays.
-    let second = copy(&from, &folder).unwrap();
-    let third = copy(&second, &folder).unwrap();
+    // Chosen again at the same moment, also from where it's kept: only the newest stays.
+    let second = copy(&from, &folder, 7).unwrap();
+    let third = copy(&second, &folder, 7).unwrap();
     std::fs::remove_file(&from).unwrap();
-    assert!(first != second && !first.exists() && !second.exists());
+    assert!(first != second && second != third && std::fs::read_dir(&folder).unwrap().count() == 1);
     assert_eq!((std::fs::read_to_string(&third).unwrap().as_str(), third.file_name().unwrap().to_str()), ("two", Some("leaf.png")));
     std::fs::remove_dir_all(&at).unwrap();
 }
