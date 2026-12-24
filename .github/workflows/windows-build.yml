@@ -52,6 +52,7 @@ jobs:
           - { n: win, run: t_win.py }
           - { n: new, run: t_new.py }
           - { n: again, run: t_again.py }
+          - { n: styles, run: t_styles.py }
           - { n: old, run: t_old.py }
           - { n: long-liquid, run: t_long.py liquid 40 }
           - { n: long-acrylic, run: t_long.py acrylic 40 }

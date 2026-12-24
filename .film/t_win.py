@@ -1,7 +1,7 @@
 from tkit import *
 # The Windows look's quick settings and notifications: each button by its own place.
 paper(); out = r"D:\out\win"; open(r"D:\song.txt", "w").write("x"); q, a = app("Letter", 100, 60, 500, 300)
-A = dict(background_color="acrylic", search_shortcut="ctrl_space", clock_seconds=False); p = start("after", out, **look(**A)); time.sleep(7); off(); Q, K = "HarborDockQuickSettings", "HarborDockCalendar"
+A = dict(background_color="acrylic", search_shortcut="ctrl_space"); p = start("after", out, **look(**A)); time.sleep(7); off(); Q, K = "HarborDockQuickSettings", "HarborDockCalendar"
 def hits():
     x, y = 60, 500; r = rect(NOW[0]); u.SetCursorPos((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); time.sleep(.15); u.SetCursorPos((r[0] + r[2]) // 2 + 3, (r[1] + r[3]) // 2); time.sleep(.3); return {r[0]: tuple(map(int, r[1:5])) for r in table(r"D:\hits.txt")}
 NOW = [Q]
@@ -46,12 +46,12 @@ def search():
             conf(**look(**A, **mode)); time.sleep(1); at(60, 500); u.keybd_event(0x11, 0, 0, 0); key(0x20); u.keybd_event(0x11, 0, 2, 0); time.sleep(.8)
             for ch in "NOTE": key(ord(ch))
             time.sleep(1.8); r = rect("HarborDockSearch"); x = (r[0] + r[2]) // 2
-            # The Notepad row sits by the field: below it when floating, above it in the dock. Runs over the whole list, then clicks that row near one edge.
-            seen = []; u.SetCursorPos(x, 400 if mode else 780)
-            for y in range(r[1] + 10, r[3] - 8, 4):
-                u.SetCursorPos(x, y); time.sleep(.13); g = ImageGrab.grab((x + 90, max(0, r[1]), x + 91, min(1080, r[3]))); seen.append((y, [i + max(0, r[1]) for i in range(g.height) if g.getpixel((0, i))[0] > 38 and g.getpixel((0, i))[0] < 70]))
-            bad_ = [(y, s[0], s[-1]) for y, s in seen if s and len(s) < 60 and not (s[0] - 5 <= y <= s[-1] + 5)]; rows_ = sorted({(s[0], s[-1]) for _, s in seen if 30 < len(s) < 60}); say("search rows", n, rows_); check(f"search {n}: the lit row is under the mouse", len(bad_) <= 2, bad_[:6])
-            if not rows_: continue
+            # Notepad is lit first, right by the field. An arrow key lights the next one: the two of them are where the pictures differ.
+            box = (max(0, r[0]) + 60, max(0, r[1]), min(1920, r[2]) - 60, min(1080, r[3])); grab = lambda: ImageGrab.grab(box); same = lambda g, h: sum(ImageChops.difference(g, h).convert("L").histogram()[4:]); u.SetCursorPos(40, 500); time.sleep(.5); A_ = grab(); key(0x28 if mode else 0x26); time.sleep(.6); B_ = grab(); key(0x26 if mode else 0x28); time.sleep(.6); d = ImageChops.difference(A_, B_).convert("L").point(lambda v: 255 if v > 5 else 0).getbbox()
+            if not d or d[3] - d[1] < 60: check(f"search {n}: rows found", False, d); esc(2); continue
+            T, B__ = d[1] + box[1], d[3] + box[1]; M = (T + B__) // 2; rows_ = [(T, M), (M, B__)]; got = []
+            for y in (T + 3, M - 4, M + 4, B__ - 3): u.SetCursorPos(x, y); time.sleep(.6); g = grab(); got.append("Notepad" if same(g, A_) < same(g, B_) else "next")
+            want = ["Notepad", "Notepad", "next", "next"] if mode else ["next", "next", "Notepad", "Notepad"]; check(f"search {n}: the row under the mouse lights up", got == want, (rows_, got))
             t = rows_[0] if mode else rows_[-1]; at(x, t[0] + 3 if edge == "top" else t[1] - 3); pic(f"search-{n}-{edge}", (max(0, r[0]), max(0, r[1]), r[2], min(1080, r[3]))); down(); time.sleep(2.5); f = u.GetForegroundWindow(); b = C.create_unicode_buffer(200); u.GetWindowTextW(H(f), b, 200); check(f"search {n}: a click near the {edge} edge opens Notepad", "Notepad" in b.value, b.value); u.PostMessageW(H(f), 0x10, 0, 0) if "Notepad" in b.value else None; time.sleep(.8); esc(2)
 for f in (quick, notes, search): section(f)
 q.kill(); done(p, out)
