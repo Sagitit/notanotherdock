@@ -260,7 +260,9 @@ impl Dock {
                 && slot.page.is_some() && slot.scroll_dir == 0 && !resizing;
             // (Scrolled on once the last is nearly in its place, the next one follows it in.)
             let follows = slot.scroll_dir != 0 && !resizing && slot.follow_from.is_some_and(|t| t <= now);
-            let busy = same_player || (!follows && slot.fx_until.is_some_and(|t| t > now));
+            // Only its parts are moving: they're drawn where they show.
+            let parts = slot.widget.moving() && !slot.widget.rearranging() && slot.scroll_dir == 0 && !resizing;
+            let busy = same_player || (!follows && (parts || slot.fx_until.is_some_and(|t| t > now)));
             let target = if busy { slot.surface.clone() } else { slot.spare.clone() };
             if !busy {
                 slot.widget.leaving();
@@ -293,7 +295,7 @@ impl Dock {
                     crate::widgets::slot::Motion::Full
                 };
                 let before = slot.form.zip(slot.page);
-                let how = if busy || slot.widget.moving() { crate::widgets::slot::Change::Still } else { crate::widgets::slot::change(before, (drawn.form, drawn.page), resizing, slot.scroll_dir, motion) };
+                let how = if busy || slot.widget.rearranging() { crate::widgets::slot::Change::Still } else { crate::widgets::slot::change(before, (drawn.form, drawn.page), resizing, slot.scroll_dir, motion) };
                 if slot.page != Some(drawn.page) { slot.scroll_dir = 0; }
                 let ease = |a: &ScalarKeyFrameAnimation, to: f32| -> Result<()> {
                     // Quick to leave, settling softly (like a flick coming to rest).
@@ -558,6 +560,8 @@ impl Dock {
         }
         self.strip.held = Some(Held::Press { i, x0: x, dx: x - left });
         self.strip.slots[i].pressed = zone;
+        let k = self.metrics().s;
+        self.knock(i, 0.0, -3.0 * k);
         if self.redraw_widget(i) {
             self.relayout_islands();
         }
@@ -653,6 +657,7 @@ impl Dock {
                 // Keep the starting scale when growing a crowded dock changes its fit.
                 let delta = (x * self.rail_scale - x0) / scale;
                 let widest = self.widest(i);
+                let was = w.content_width;
                 let width = crate::widgets::slot::resize_width(w0, delta, left, w.state.min, w.state.max.min(widest));
                 // Temporary overshoot never becomes a saved size.
                 let give = crate::widgets::slot::stretch(w0, delta, left, w.state.min, w.state.max, 10.0 * m.s).min((widest - width).max(0.0));
@@ -665,6 +670,7 @@ impl Dock {
                 }
                 self.strip.slots[i].stretch = give;
                 self.strip.slots[i].squeezed = None;
+                self.knock(i, (width - was) * if left { -0.5 } else { 0.5 }, 0.0);
                 if self.redraw_widget(i) {
                     self.relayout_islands();
                 }
@@ -673,12 +679,25 @@ impl Dock {
         }
     }
 
+    /// Widget `i` was moved: what's loose in it swings (not with animations off).
+    pub(super) fn knock(&mut self, i: usize, dx: f32, dy: f32) {
+        if self.cfg.dock_ms() == 0 || crate::motion::reduced() {
+            return;
+        }
+        let s = self.metrics().s;
+        if let Some(w) = self.strip.slots.get_mut(i) {
+            w.widget.knock(dx / s, dy / s);
+        }
+    }
+
     /// The widget being moved goes with the mouse; the others make room where it would land.
     fn widget_move_to(&mut self, x: f32) {
         let Some(Held::Move { n, dx, before, .. }) = self.strip.held.clone() else { return };
         let left = x - dx;
-        self.strip.held = Some(Held::Move { n, dx, left, before });
+        let Some(Held::Move { left: was, .. }) = self.strip.held.replace(Held::Move { n, dx, left, before }) else { return };
         let Some(i) = self.strip.slots.iter().position(|w| w.n == n) else { return };
+        self.knock(i, left - was, 0.0);
+        self.redraw_widget(i);
         let centres = |strip: crate::widgets::Strip| -> Vec<f32> {
             self.strip.slots
                 .iter()

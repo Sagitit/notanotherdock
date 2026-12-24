@@ -1014,7 +1014,13 @@ impl Dock {
             if let Some((i, _)) = self.widget_at(x, y) {
                 let (steps, left) = crate::widgets::slot::wheel_steps(self.strip.wheel_acc, delta as i32);
                 self.strip.wheel_acc = left;
-                if steps != 0 && self.strip.slots[i].widget.scroll(steps) {
+                if steps != 0 {
+                    let k = self.metrics().s;
+                    self.knock(i, 0.0, steps.clamp(-2, 2) as f32 * 9.0 * k);
+                }
+                if steps != 0 && !self.strip.slots[i].widget.scroll(steps) {
+                    self.redraw_widget(i);
+                } else if steps != 0 {
                     self.strip.slots[i].scroll_dir = steps.signum();
                     if self.redraw_widget(i) {
                         self.relayout_islands();

@@ -551,6 +551,25 @@ impl Sheet<'_> {
     }
 
     /// A tile in `c`, filled up to `full` in `more`.
+    /// Liquid in `r`, `full` of it filled, its surface swinging (see `slosh`): behind it, fainter,
+    /// the far side of the surface, which swings the other way. At rest there's one level line.
+    fn liquid(&self, r: D2D_RECT_F, full: f32, swing: [f32; 2], c: Rgb, a: f32) -> Result<()> {
+        let level = mix(r.bottom, r.top, full.clamp(0.0, 1.0));
+        let Some(p) = self.pen.filter(|_| swing != [0.0; 2] && full > 0.0) else {
+            return self.fill(rect(r.left, level, r.right, r.bottom), 0.0, c, a);
+        };
+        // (It never leaves the glass, and a little liquid makes little waves.)
+        let k = ((r.bottom - level) / 14.0).min(1.0);
+        for (way, a) in [([-0.7 * swing[0], 0.8 * swing[1]], a * 0.45), (swing, a)] {
+            let points: Vec<_> = (0..=20).map(|i| {
+                let x = i as f32 / 20.0;
+                D2D_POINT_2F { x: mix(r.left, r.right, x), y: (level - k * crate::widgets::slosh::rise(way, x)).clamp(r.top, r.bottom) }
+            }).collect();
+            p.water(&points, r.bottom, c, a)?;
+        }
+        Ok(())
+    }
+
     fn tile(&self, r: D2D_RECT_F, c: Rgb, more: Rgb, full: f32) -> Result<()> {
         self.fill(r, 3.0, c, 1.0)?;
         let y = mix(r.bottom, r.top, full.clamp(0.0, 1.0) * self.grown);
