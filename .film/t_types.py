@@ -34,9 +34,9 @@ def options():
 def search():
     for g in ("liquid", "acrylic"):
         for mode in (dict(), dict(search_whole_dock=True), dict(search_floating=True)):
-            conf(**look(background_color=g, search_shortcut="win", **mode)); time.sleep(1); n = "-".join(mode) or "dock"
+            conf(**look(background_color=g, search_shortcut="ctrl_space", **mode)); time.sleep(1); n = "-".join(mode) or "dock"
             if g == "liquid": at(*mid("Search")); down()
-            else: at(960, 955); u.keybd_event(0x5B, 0, 0, 0); u.keybd_event(0x5B, 0, 2, 0); time.sleep(.8)
+            else: at(960, 955); u.keybd_event(0x11, 0, 0, 0); key(0x20); u.keybd_event(0x11, 0, 2, 0); time.sleep(.8)
             if not visible("HarborDockSearch"): say("search not open", g, n); continue
             for ch in "NOTE": key(ord(ch))
             time.sleep(1.8); pic(f"search-{g}-{n}"); key(0x28); key(0x26); time.sleep(.3)

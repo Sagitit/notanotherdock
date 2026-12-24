@@ -48,6 +48,7 @@ jobs:
           - { n: sets-liquid-b, run: t_sets.py liquid b }
           - { n: sets-acrylic-a, run: t_sets.py acrylic a }
           - { n: sets-acrylic-b, run: t_sets.py acrylic b }
+          - { n: tick, run: t_tick.py }
           - { n: old, run: t_old.py }
           - { n: long-liquid, run: t_long.py liquid 40 }
           - { n: long-acrylic, run: t_long.py acrylic 40 }

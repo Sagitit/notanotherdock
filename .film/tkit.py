@@ -71,7 +71,7 @@ def app(title, *geo, full=False, mode=""):
     # A plain window with a text box.
     f = r"D:\app.py"; open(f, "w").write("""import tkinter as tk, sys
 r = tk.Tk(); r.title(sys.argv[1]); x, y, w, h, full = map(int, sys.argv[2:7]); r.geometry(f'{w}x{h}+{x}+{y}'); c = tk.Text(r, bg='#f4f4f0', font=('Segoe UI', 14)); c.pack(fill='both', expand=1); c.insert('1.0', 'The quick brown fox jumps over the lazy dog\\n' * 60)
-if full: r.update(); r.attributes('-fullscreen', True)
+if full: r.update(); import ctypes; U = ctypes.windll.user32; h = U.GetParent(r.winfo_id()); U.SetWindowLongW(h, -16, 0x96000000 - (1 << 32)); U.SetWindowPos(h, 0, x, y, w, h_ := int(sys.argv[5]), 0x24)
 r.after(200, lambda: (r.focus_force(), c.focus_set())); r.mainloop()""")
     x, y, w, h = geo; q = subprocess.Popen([sys.executable, f, title, *map(str, (x, y, w, h, int(full)))], creationflags=0x08000000)
     for _ in range(100):

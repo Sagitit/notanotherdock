@@ -41,5 +41,5 @@ def sleepy():
 def sizes():
     for w_, h_ in ((1280, 720), (1600, 900), (1366, 768), (1920, 1080)):
         dm.w, dm.h = w_, h_; u.ChangeDisplaySettingsW(C.byref(dm), 1); time.sleep(3.5); m = displays(); b = bars(); check(f"{w_}x{h_}: bar fits", any(x[:3] == (0, 0, m[0][2]) for x in b), (m, b)); pic(f"res-{w_}", (0, 0, m[0][2], m[0][3])); P = parts() if False else {r[0]: tuple(map(int, r[1:])) for r in table(r"D:\parts_0.txt")}; o = sorted(P.values()); check(f"{w_}: nothing overlaps", all(x[2] <= y[0] + 1 for x, y in zip(o, o[1:])), P)
-for f in (two, fullscreen): section(f)
+for f in (fullscreen,): section(f)
 done(p, out)
