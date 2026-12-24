@@ -44,8 +44,10 @@ const FOOT_Y: f32 = 380.0;
 const RADIUS: f32 = 8.0;
 // The notifications part.
 const NOTE_HEAD: f32 = 44.0;
-const CARD_H: f32 = 66.0;
-const CARD_GAP: f32 = 6.0;
+const CARD_H: f32 = 68.0;
+const CARD_GAP: f32 = 8.0;
+/// From a card's edge to its words.
+const CARD_PAD: f32 = 12.0;
 const MAX_CARDS: usize = 3;
 const MORE_H: f32 = 30.0;
 const EMPTY_H: f32 = 34.0;
@@ -663,7 +665,7 @@ impl Calendar {
 
     /// A notification card's left edge and width, in DIPs.
     fn card_span(&self) -> (f32, f32) {
-        if self.soft { (SIDE, soft::W - 2.0 * SIDE) } else { (SIDE - 6.0, W - 2.0 * SIDE + 12.0) }
+        if self.soft { (SIDE, soft::W - 2.0 * SIDE) } else { (SIDE, W - 2.0 * SIDE) }
     }
 
     fn card_h(&self, note: &Note) -> f32 {
@@ -722,23 +724,24 @@ impl Calendar {
         if self.soft {
             return self.soft_button(hit);
         }
-        let card = |i: usize| (SIDE - 6.0, NOTE_HEAD + i as f32 * (CARD_H + CARD_GAP), W - 2.0 * SIDE + 12.0);
+        // (The signs and words end on the cards' edges, not the buttons round them.)
+        let card = |i: usize| (SIDE, NOTE_HEAD + i as f32 * (CARD_H + CARD_GAP), W - 2.0 * SIDE);
         match hit {
             Hit::Note(i) => self.card_rect(NOTE_HEAD + i as f32 * (CARD_H + CARD_GAP), CARD_H),
-            Hit::Prev => r(W - SIDE - 72.0, top + MONTH_Y + 4.0, 32.0, 32.0),
-            Hit::Next => r(W - SIDE - 36.0, top + MONTH_Y + 4.0, 32.0, 32.0),
-            Hit::Notifications => r(SIDE - 4.0, top + FOOT_Y, 140.0, 36.0),
-            Hit::Settings => r(W - SIDE - 36.0, top + FOOT_Y, 36.0, 36.0),
+            Hit::Prev => r(W - SIDE - 58.0, top + MONTH_Y + 4.0, 32.0, 32.0),
+            Hit::Next => r(W - SIDE - 22.0, top + MONTH_Y + 4.0, 32.0, 32.0),
+            Hit::Notifications => r(SIDE - 11.0, top + FOOT_Y, 140.0, 36.0),
+            Hit::Settings => r(W - SIDE - 25.0, top + FOOT_Y, 36.0, 36.0),
             Hit::Day(i) => self.cell(i),
-            Hit::ClearAll => r(W - SIDE - 74.0, 8.0, 78.0, 30.0),
+            Hit::ClearAll => r(W - SIDE - 52.0, 8.0, 60.0, 30.0),
             Hit::Dismiss(i) => {
                 let (l, t, w) = card(i);
-                r(l + w - 34.0, t + 4.0, 30.0, 26.0)
+                r(l + w - 32.0, t + 3.0, 30.0, 26.0)
             }
             Hit::More => {
                 let (n, _) = self.cards();
                 let t = if self.notes_allowed && n > 0 { NOTE_HEAD + n as f32 * (CARD_H + CARD_GAP) - CARD_GAP + 2.0 } else { NOTE_HEAD };
-                r(SIDE - 6.0, t, W - 2.0 * SIDE + 12.0, if n > 0 { MORE_H - 4.0 } else { EMPTY_H })
+                r(SIDE - 8.0, t, W - 2.0 * SIDE + 16.0, if n > 0 { MORE_H - 4.0 } else { EMPTY_H })
             }
             // (Only the soft look has these.)
             Hit::Widgets | Hit::Close => r(0.0, 0.0, 0.0, 0.0),
@@ -1083,13 +1086,13 @@ impl Calendar {
                     None => (1.0, self.notes.len()),
                 };
                 if !self.notes_allowed {
-                    clipped("Turned off for apps in Windows: click to allow", self.button(Hit::More), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6)?.cast()?)?;
+                    clipped("Turned off for apps in Windows: click to allow", nrow(SIDE, NOTE_HEAD, W - SIDE, EMPTY_H), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6)?.cast()?)?;
                 } else if n == 0 {
                     text("No new notifications", nrow(SIDE, NOTE_HEAD, W - SIDE, EMPTY_H), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6)?.cast()?, ui)?;
                 } else {
                     // When the last ones go, "Clear all" fades out and "No new notifications" in.
                     let emptying = fading && left == 0;
-                    text("Clear all", self.button(Hit::ClearAll), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.8 * if emptying { 1.0 - q } else { 1.0 })?.cast()?, ui)?;
+                    text("Clear all", nrow(SIDE, 8.0, W - SIDE, 30.0), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, &brush(0.8 * if emptying { 1.0 - q } else { 1.0 })?.cast()?, ui)?;
                     if emptying && q > 0.0 {
                         text("No new notifications", nrow(SIDE, NOTE_HEAD, W - SIDE, EMPTY_H), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6 * q)?.cast()?, ui)?;
                     }
@@ -1104,11 +1107,11 @@ impl Calendar {
                         let hot = !fading && matches!(self.hover, Some(Hit::Note(k)) | Some(Hit::Dismiss(k)) if k == i);
                         let card = D2D1_ROUNDED_RECT { rect: r, radiusX: 6.0 * s, radiusY: 6.0 * s };
                         ctx.FillRoundedRectangle(&card, &b(if hot { if dark { 0.11 } else { 0.08 } } else if dark { 0.06 } else { 0.04 })?);
-                        let (l, rr, t) = (r.left + 10.0 * s, r.right - 10.0 * s, r.top);
+                        let (l, rr, t) = (r.left + CARD_PAD * s, r.right - CARD_PAD * s, r.top);
                         let line_at = |dy: f32, h: f32, right: f32| D2D_RECT_F { left: l, top: t + dy * s, right, bottom: t + (dy + h) * s };
                         // App and time (the time makes room for × on hover).
                         let app = if note.app.is_empty() { "Notification" } else { note.app.as_str() };
-                        clipped(app, line_at(6.0, 18.0, rr - 70.0 * s), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &b(0.65)?.cast()?)?;
+                        clipped(app, line_at(7.0, 18.0, rr - 70.0 * s), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &b(0.65)?.cast()?)?;
                         if hot {
                             let x = self.button(Hit::Dismiss(i));
                             if self.hover == Some(Hit::Dismiss(i)) {
@@ -1116,11 +1119,11 @@ impl Calendar {
                             }
                             text("\u{E711}", x, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
                         } else {
-                            clipped(&note.when, line_at(6.0, 18.0, rr), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, &b(0.55)?.cast()?)?;
+                            clipped(&note.when, line_at(7.0, 18.0, rr), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, &b(0.55)?.cast()?)?;
                         }
-                        clipped(&note.title, line_at(24.0, 20.0, rr), 13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &b(0.95)?.cast()?)?;
+                        clipped(&note.title, line_at(25.0, 20.0, rr), 13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &b(0.95)?.cast()?)?;
                         if !note.body.is_empty() {
-                            clipped(&note.body, line_at(43.0, 18.0, rr), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &b(0.75)?.cast()?)?;
+                            clipped(&note.body, line_at(44.0, 18.0, rr), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &b(0.75)?.cast()?)?;
                         }
                     }
                     if more > 0 {

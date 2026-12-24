@@ -619,11 +619,11 @@ impl Panel {
                     y += 98.0;
                 }
                 for d in &w.days {
-                    s.body(&d.name, rect(l, y, l + 140.0, y + 29.0), 14.0, 400, -1)?;
+                    s.body(&d.name, rect(l, y, l + 140.0, y + 28.0), 14.0, 400, -1)?;
                     s.emoji(d.code, true, r - 100.0, y + 14.0, 18.0)?;
-                    s.body(&crate::widgets::weather::degrees(d.high), rect(r - 80.0, y, r - 44.0, y + 29.0), 14.0, 600, 1)?;
-                    s.quiet(&crate::widgets::weather::degrees(d.low), rect(r - 40.0, y, r, y + 29.0), 12.0, 1)?;
-                    y += 29.0;
+                    s.body(&crate::widgets::weather::degrees(d.high), rect(r - 80.0, y, r - 44.0, y + 28.0), 14.0, 600, 1)?;
+                    s.quiet(&crate::widgets::weather::degrees(d.low), rect(r - 40.0, y, r, y + 28.0), 12.0, 1)?;
+                    y += 28.0;
                 }
             }
             Content::Song(m) => {
@@ -664,9 +664,9 @@ impl Panel {
                     s.body(&g.value, rect(from, y, r, y + 22.0), 14.0, 600, 1)?;
                     s.quiet(&g.detail, rect(l + 110.0, y, from - 6.0, y + 22.0), 12.0, 1)?;
                     if let Some(full) = g.full {
-                        s.bar(rect(l + 32.0, y + 26.0, r, y + 29.0), full, if full > 0.9 { up_down(false, s.dark()) } else { s.accent() })?;
+                        s.bar(rect(l + 32.0, y + 26.0, r, y + 28.0), full, if full > 0.9 { up_down(false, s.dark()) } else { s.accent() })?;
                     }
-                    y += if bar { 43.0 } else { 32.0 };
+                    y += if bar { 44.0 } else { 32.0 };
                 }
             }
             Content::Quotes(all) => {
@@ -685,15 +685,15 @@ impl Panel {
                 for g in all {
                     let c = if g.charging || g.full > 0.2 { s.accent() } else if g.full > 0.1 { caution(s.dark()) } else { up_down(false, s.dark()) };
                     s.icon(icon(g.symbol), rect(l, y, l + 22.0, y + 40.0), 19.0, s.ink(), 0.92)?;
-                    s.body(&g.name, rect(l + 34.0, y + 1.0, r - 60.0, y + 20.0), 14.0, 400, -1)?;
+                    s.body(&g.name, rect(l + 32.0, y + 1.0, r - 60.0, y + 20.0), 14.0, 400, -1)?;
                     s.body(&g.value, rect(r - 60.0, y + 1.0, r, y + 20.0), 14.0, 600, 1)?;
-                    s.bar(rect(l + 34.0, y + 25.0, r, y + 28.0), g.full, c)?;
+                    s.bar(rect(l + 32.0, y + 25.0, r, y + 28.0), g.full, c)?;
                     let state = if g.charging { "Charging" } else if g.full <= 0.2 { "Battery low" } else { "" };
                     if state.is_empty() {
-                        y += 42.0;
+                        y += 44.0;
                     } else {
-                        s.quiet(state, rect(l + 34.0, y + 31.0, r, y + 47.0), 12.0, -1)?;
-                        y += 57.0;
+                        s.quiet(state, rect(l + 32.0, y + 31.0, r, y + 47.0), 12.0, -1)?;
+                        y += 60.0;
                     }
                 }
             }
@@ -718,7 +718,7 @@ impl Panel {
                         s.bar(rect(l + 52.0, y + 40.0, r, y + 43.0), f, s.accent())?;
                     }
                     s.spot(g.id, false, rect(l - 8.0, y - 3.0, r + 8.0, y + 49.0));
-                    y += 55.0;
+                    y += 56.0;
                 }
             }
         }
