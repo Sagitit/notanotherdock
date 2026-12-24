@@ -1865,11 +1865,28 @@ fn set_windows_animation(on: bool) {
 /// Gives Windows its own animation back (when the effect is turned off, and on quitting).
 pub fn release_windows_animation() {
     let mut off = QUIETED.lock().unwrap_or_else(|e| e.into_inner());
-    if HELD.swap(false, Ordering::Relaxed) || held_marker().exists() {
+    let (held, marked) = (HELD.swap(false, Ordering::Relaxed), held_marker().exists());
+    if to_give_back(held, *off, marked) {
         set_windows_animation(true);
-        *off = false;
+    }
+    *off = false;
+    if marked {
         let _ = std::fs::remove_file(held_marker());
     }
+}
+
+/// Whether Windows' animation has to be switched back on: this run has it `off` for a moment, or
+/// an earlier one never put it back (`marked`, and not `held` by this one). Held but not off, it's
+/// as the user has it: on, or turned off in Windows' settings since.
+fn to_give_back(held: bool, off: bool, marked: bool) -> bool {
+    if held { off } else { marked }
+}
+
+#[test]
+fn an_animation_the_user_turned_off_stays_off() {
+    assert!(!to_give_back(true, false, true));
+    assert!(to_give_back(true, true, true) && to_give_back(false, false, true));
+    assert!(!to_give_back(false, false, false));
 }
 
 /// Written while the dock manages Windows' own animation (it was on in the user's settings), so a

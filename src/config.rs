@@ -309,6 +309,10 @@ impl Config {
         let mut read = std::fs::read_to_string(config_path());
         // It's there but can't be read: the settings from before stay.
         if let Some(last) = read.as_ref().is_err_and(|e| e.kind() != io::ErrorKind::NotFound).then(last_good).flatten() {
+            // (In use for a moment is no fault: it's read again soon.)
+            if !read.as_ref().is_err_and(held_up) {
+                crate::diagnostics::fault(crate::diagnostics::Fault::SettingsRead);
+            }
             return last;
         }
         if read.as_ref().is_err_and(held_up) {
