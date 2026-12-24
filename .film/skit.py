@@ -29,7 +29,6 @@ def cen(r): return (r[0] + r[2]) // 2, (r[1] + r[3]) // 2
 def saved(): return cfg().get("center_widgets")
 def nc_up(): return visible("HarborDockCalendar")
 def editat(): return tuple(map(int, open(r"D:\nce.txt").read().split()))
-def card(n): return next(r for q, r in cards() if q.startswith(n))
 def spread(l, x, y): nudge(x, y); time.sleep(.3)
 def pull(a, b, steps=24, hold=None, drop=True):
     nudge(*a); time.sleep(.3); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.08)

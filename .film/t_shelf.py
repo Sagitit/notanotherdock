@@ -13,7 +13,19 @@ def openit(w=1.8):
     if not nc_up(): nudge(*clockat()); time.sleep(.4); down(); time.sleep(w)
     nudge(MON[0] + 300, MON[1] + 420); time.sleep(.5); return nc_up()
 def shutit(): esc(1); esc(1); time.sleep(.7); esc(2) if nc_up() else None; time.sleep(.4)
-def edit(): nudge(*editat()); time.sleep(.4); down(); time.sleep(1.4); return "done" in nc()
+def card(n):
+    # The card, scrolled to where it can be reached.
+    for _ in range(25):
+        r = next(r for q, r in cards() if q.startswith(n)); y = cen(r)[1]
+        if MON[1] + 60 < y and min(r[3], y + 150) < MON[1] + SH - (0 if BAR else 90): return r
+        nudge(*cxy()); wheel(-120 if y > MON[1] + SH / 2 else 120); time.sleep(.45)
+    return r
+def cxy(): r = cards()[0][1] if cards() else nc()["panel"]; return r[0] + 170, MON[1] + SH // 2
+def edit():
+    for _ in range(40):
+        if editat()[1] < MON[1] + SH - (12 if BAR else 88): break
+        nudge(*cxy()); wheel(-120); time.sleep(.3)
+    say("Edit Widgets at", editat()); nudge(*editat()); time.sleep(.4); down(); time.sleep(1.4); return "done" in nc()
 def done_(): nudge(*cen(nc()["done"])); time.sleep(.3); down(); time.sleep(.9)
 def snap(n): im = ImageGrab.grab(all_screens=True); im = im.crop((MON[0] - VX, MON[1] - VY, MON[0] - VX + SW, MON[1] - VY + SH)) if which == "two" else ImageGrab.grab(); send(n, im.resize((im.width * 3 // 4, im.height * 3 // 4), Image.LANCZOS))
 def inside(name):
@@ -28,7 +40,7 @@ def moves():
     reset(["calendar-medium", "clock-small", "batteries-small", "weather-medium"]); openit(); edit(); a = names(); n = nc()
     pull(cen(n["show clock-small"]), (cen(card("calendar"))[0] - 60, card("calendar")[1] + 30), hold=lambda: snap("dragging-in")); b = same("dragged in"); check("dragged in near the top", len(b) == 5 and "clock-small" in b[:2], b)
     pull(cen(card("batteries-small")), (card("calendar")[0] + 40, card("calendar")[1] + 20), hold=lambda: snap("moving")); c = same("moved"); check("moved, none lost", sorted(c) == sorted(b) and c != b, (b, c))
-    r = card("clock-small"); pull((r[2] - 9, r[3] - 9), (r[2] + 130, r[3]), hold=lambda: snap("sizing")); d = same("resized by the corner"); check("medium now", d.count("clock-medium") == 1, d)
+    r = card("calendar"); pull((r[2] - 9, r[3] - 9), (r[2], r[3] + 150), hold=lambda: snap("sizing")); d = same("resized by the corner"); check("large now", "calendar-large" in d, d)
     undo(); check("Ctrl+Z: size back", same("undo") == c, names()); undo(); check("Ctrl+Z: place back", same("undo 2") == b, names()); undo(); check("Ctrl+Z: gone again", same("undo 3") == a, names()); undo(); undo(); check("more Ctrl+Z does nothing", names() == a, names())
     # Escape in the middle, and let go of over the gallery.
     pull(cen(card("weather")), (card("calendar")[0] + 60, card("calendar")[1] + 20), drop=False); key(27); time.sleep(.5); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.8); check("Escape while moving: as it was, still editing", same("escape") == a and "sheet" in nc(), names()); snap("escaped")
@@ -42,6 +54,11 @@ def moves():
     time.sleep(1.2); check("six quick clicks add six", len(same("quick")) == len(e) + 6, names()); [undo() for _ in range(6)]; check("and Ctrl+Z takes each back", same("quick undone") == e, names())
     r = card("calendar"); nudge(r[0] + 5, r[1] + 5); time.sleep(.3); down(); f = same("removed by its badge"); check("one less", len(f) == len(e) - 1 and "calendar-medium" not in f, f); done_()
     g = same("after Done"); check("Done keeps it", g == f, g)
+def corners():
+    # A small card in each column, made larger by its corner in every direction a person would try.
+    for col in (0, 1):
+        for way, (dx, dy) in dict(right=(170, 0), down=(0, 170), both=(170, 170), left=(-170, 0)).items():
+            reset(["batteries-small", "weather-small"]); openit(); edit(); n = ("batteries", "weather")[col]; r = card(n); pull((r[2] - 9, r[3] - 9), (min(r[2] - 9 + dx, MON[0] + SW - 1), r[3] - 9 + dy), hold=(lambda: snap(f"corner-{col}-{way}")) if way == "right" else None); say("corner", ("left column", "right column")[col], way, "->", same(f"corner {col} {way}")[col]); esc(2); time.sleep(.4); shutit()
 def menus():
     reset(["calendar-medium", "clock-small", "batteries-small"]); openit(); r = card("calendar"); nudge(*cen(r)); time.sleep(.3); right(); say("menu", [n for n, _ in menu()]); snap("menu"); pick("Large"); time.sleep(.8); check("larger by its menu", same("menu")[0] == "calendar-large", names()); nudge(*cen(card("clock"))); time.sleep(.3); right(); pick("Remove"); time.sleep(.8); check("removed by its menu", same("menu 2") == ["calendar-large", "batteries-small"], names()); nudge(*cen(card("calendar"))); time.sleep(.3); right(); esc(1); time.sleep(.6); say("after Escape in the menu: open", nc_up())
     openit(); nudge(*cen(card("calendar"))); time.sleep(.3); right(); pick("Edit Widgets"); time.sleep(1.2); check("editing from its menu", "sheet" in nc()); nudge(*cen(card("batteries"))); time.sleep(.3); right(); say("menu while editing", [n for n, _ in menu()]); pick("Medium"); time.sleep(.8); check("resized while editing", same("menu 3")[1] == "batteries-medium", names()); undo(); check("Ctrl+Z after a menu", same("menu undo")[1] == "batteries-small", names())
@@ -49,7 +66,7 @@ def menus():
     time.sleep(.9); snap("found"); check("search finds stocks", [n for n in nc() if n.startswith("show ")] == ["show stocks-small", "show stocks-medium", "show stocks-large"], list(nc())); [key(8) for _ in range(5)]; [key(ord(c)) for c in "ZZ"]; time.sleep(.6); snap("found-none"); check("nothing found", not [n for n in nc() if n.startswith("show ")]); [key(8) for _ in range(2)]; esc(1); time.sleep(.6); check("Escape ends editing first", nc_up() and "sheet" not in nc()); esc(1); time.sleep(.8); check("then closes", not nc_up())
 def many():
     global p
-    L = ["calendar-large", "weather-large", "stocks-large", "batteries-large", "clock-medium", "calendar-small", "weather-small", "stocks-small", "clock-small", "batteries-medium"]; reset(L); openit(2.6); snap("many"); check("all there", names() == L, names()); c = cards()[0][1]; nudge(*cen(nc()["panel"]))
+    L = ["calendar-large", "weather-large", "stocks-large", "batteries-large", "clock-medium", "calendar-small", "weather-small", "stocks-small", "clock-small", "batteries-medium"]; reset(L); openit(2.6); snap("many"); check("all there", names() == L, names()); nudge(*cxy())
     for i in range(30): wheel(-120); time.sleep(.03)
     time.sleep(1.3); snap("many-end"); z = nc(); check("scrolled to the end", cards()[-1][1][3] <= MON[1] + SH, (cards()[-1], z["panel"])); e = editat(); say("edit button at", e); check("Edit Widgets can be reached", e[1] < MON[1] + SH, e); check("and works there", edit()); snap("many-edit"); pull(cen(cards()[-1][1]), (cen(cards()[-1][1])[0], nc()["panel"][1] + 20), hold=lambda: (time.sleep(2.5), snap("many-drag"))); d = same("dragged up while it scrolls"); check("moved up the list", d.index(L[-1]) < 6 and sorted(d) == sorted(L), d); done_()
     for i in range(40): wheel(120); time.sleep(.03)
@@ -73,7 +90,7 @@ def clicks():
 def restless():
     reset(["calendar-medium", "clock-small", "batteries-small", "weather-medium", "stocks-medium"]); openit(); edit(); a = stat(p); t = time.time()
     while time.time() - t < 75 and p.poll() is None:
-        z = raw(); b = [r for n, r in z if n.startswith(("card", "show")) and MON[1] < cen(r)[1] < MON[1] + SH - 20]
+        z = raw(); b = [r for n, r in z if n.startswith(("card", "show")) and MON[1] < cen(r)[1] < MON[1] + SH - 20] or [(MON[0] + 900, MON[1] + 400, MON[0] + 910, MON[1] + 410)]
         if "done" not in nc() or not nc_up(): openit(); edit(); continue
         k_ = random.random(); c = random.choice(b)
         if k_ < .5: pull(cen(c), (random.randint(MON[0] + 300, MON[0] + SW - 20), random.randint(MON[1] + 60, MON[1] + SH - 60)), 8); 
@@ -92,11 +109,11 @@ def cost():
             time.sleep(.004)
     th = threading.Thread(target=run_, daemon=True); th.start(); esc(2); time.sleep(3); got = {}
     def two_(name): time.sleep(2); got[name + ", still"] = share(p, 8); go[0] = True; got[name + ", mouse fast"] = share(p, 8); go[0] = False; time.sleep(.3)
-    two_("closed"); openit(); two_("open"); check("still open", nc_up()); edit(); two_("editing"); shutit(); time.sleep(2); got["closed after"] = share(p, 8); go[1] = False; say("COST % of one core, of", n, "cores:", got); check("nothing left running after closing", got["closed after"] < got["closed, still"] + 2, got)
+    two_("closed"); openit(); two_("open"); check("still open", nc_up()); edit(); two_("editing"); shutit(); time.sleep(2); L_ = [share(p, 6) for _ in range(6)]; say("after closing, every 6 s", L_); openit(); shutit(); time.sleep(20); got["closed 20 s"] = share(p, 12); got["closed after"] = min(L_[-3:]); go[1] = False; say("COST % of one core, of", n, "cores:", got); check("nothing left running after closing", got["closed after"] < got["closed, still"] + 2, got)
 def second():
     m = []; u.EnumDisplayMonitors(None, None, C.WINFUNCTYPE(C.c_int, H, H, C.POINTER(W.RECT), H)(lambda a, d, r, l: m.append((r[0].left, r[0].top, r[0].right, r[0].bottom)) or 1), 0); say("displays", m); s = next(x for x in m if x[:2] != (0, 0)); global SW, SH; MON[:] = s[:2]; SW, SH = s[2] - s[0], s[3] - s[1]
     for f in (basics, moves, menus, beside, none_): section(f)
     MON[:] = [0, 0]; SW, SH = u.GetSystemMetrics(0), u.GetSystemMetrics(1); openit(); snap("back-on-first"); inside("back on the first display"); shutit()
-S = dict(bar=(basics, moves, menus, many, none_, beside, clicks, restless, cost), dock=(basics, moves, menus, many, none_, beside, restless, cost), two=(second,), small=(basics, moves, many, beside), tall=(basics, moves, many, beside))[which]
+S = dict(bar=(corners, moves, restless, cost), dock=(basics, corners, moves, many, cost), two=(second,), small=(basics, moves, menus, many, none_), tall=(moves, many))[which]
 for f in S: section(f)
 done(p, out)

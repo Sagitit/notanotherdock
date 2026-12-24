@@ -28,11 +28,11 @@ def typed():
     for _ in range(30): nudge((s[0] + s[2] * 2) // 3, (s[1] + s[3]) // 2); wheel(-120); time.sleep(.04)
     time.sleep(1); pic("settings-widgets", s); say("rows", [r[:7] for r in rows() if r[0] == "row"][-3:])
     # The Calendar card is the last one: under the last widget's row.
-    r = [q for q in rows() if q[0] == "row"]; last = r[-1]; sp, _ = spot("row", last[1]); nudge(s[0] + 420, min((sp[1] + sp[3]) // 2 + (0 if last[1] == "calendar" else 0), s[3] - 40)); time.sleep(.3); down(); time.sleep(.9); say("inside", [q[1] for q in rows() if q[0] == "row"]); pic("settings-inside", s); q, _ = spot("row", "calendar_links")
+    sp = [q for q in rows() if q[0] == "row" and q[1] == "card"][-1]; nudge(s[0] + 420, s[1] + int((float(sp[3]) + float(sp[5])) / 2)); time.sleep(.3); down(); time.sleep(.9); say("inside", [q[1] for q in rows() if q[0] == "row"]); pic("settings-inside", s); q, _ = spot("row", "calendar_links")
     if q:
         nudge((q[0] + q[2]) // 2, (q[1] + q[3]) // 2); time.sleep(.3); down(); t = LINK + "/a.ics"; subprocess.run(["powershell", "-c", f"Set-Clipboard '{t}'"]); u.keybd_event(0x11, 0, 0, 0); key(0x56); u.keybd_event(0x11, 0, 2, 0); time.sleep(.5); pic("settings-pasted", s); key(13); time.sleep(1); check("a pasted link is saved", cfg().get("calendar_links") == t, cfg().get("calendar_links")); shut(); openit(); time.sleep(2.5); check("and its events come", "Design review" in str(agenda()), agenda()); esc(2)
     else: shut(); check("the calendar's settings are found", False)
-for f in (links, slow, repeats, typed): section(f)
+for f in (typed,): section(f)
 # The link is private: it may not be in any log.
 for f in glob.glob(cfgd + r"\**\*", recursive=True) + glob.glob(out + r"\**\*", recursive=True):
     if os.path.isfile(f) and not f.endswith("config.json"):

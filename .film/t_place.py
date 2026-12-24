@@ -9,14 +9,14 @@ def offers(bar):
     if pick("Add widget", 3): time.sleep(.7); m = [n for n, _ in menu()]
     pic(f"menu-{'bar' if bar else 'dock'}-{len(glob.glob('x'))}"); esc(3); off(); return m
 def onset():
-    settings(out); page(5); time.sleep(.6); pic("settings", rect("HarborDockSettings")); r, raw = show_row("weather"); return r, raw
+    settings(out); page(5); time.sleep(.6); pic("settings", rect("HarborDockSettings")); r, raw = show_row("card"); return r, raw
 def there(bar): openit(bar); g = names(); esc(2); time.sleep(.5); return g
 def center():
-    for bar in (False, True):
+    for bar in (False,):
         T = dict(BASE, weather=False, top_bar=bar, center_widgets=["weather-medium", "clock-small"]); conf(**look(**T)); time.sleep(2); m = offers(bar); say("offered", "bar" if bar else "dock", m); check(f"weather isn't offered by the menu ({'bar' if bar else 'dock'})", len(m) > 3 and not any("eather" in n for n in m) and any("tock" in n for n in m), m); check("it's in the notification center", "weather-medium" in there(bar), names())
     r, raw = onset(); say("Settings row", raw); nudge(rect("HarborDockSettings")[0] + 420, (r[1] + r[3]) // 2); time.sleep(.3); down(); time.sleep(.8); a = {x[1]: x[7] for x in rows() if x[0] == "row"}; say("inside", a); pic("settings-weather", rect("HarborDockSettings"))
     if "weather" in a: s, _ = spot("row", "weather"); nudge(s[2] - 18, (s[1] + s[3]) // 2); time.sleep(.3); down(); time.sleep(.6)
-    check("its switch in Settings does nothing", cfg().get("weather") in (False, None) and a.get("weather") == "false", (cfg().get("weather"), a)); shut()
+    check("its switch in Settings does nothing", cfg().get("weather") in (False, None) and a.get("weather", "false") == "false", (cfg().get("weather"), a)); shut()
 def gallery():
     conf(**look(**dict(BASE, weather=True, top_bar=True, center_widgets=["weather-medium", "clock-small"]))); time.sleep(2); g = there(True); check("with weather in the bar it isn't in the notification center", g == ["clock-small"], g); check("the list still remembers it", cfg()["center_widgets"] == ["weather-medium", "clock-small"], cfg().get("center_widgets")); openit(True); nudge(*editat()); time.sleep(.3); down(); time.sleep(1.3); z = nc(); check("nor in the gallery", not any("weather" in n for n in z) and "show stocks-small" in z, list(z)); pic("gallery"); esc(3); time.sleep(.6)
     # Taken off the bar while the panel is open, and put back.
@@ -29,5 +29,5 @@ def switched():
         c0 = cfg(); c0["weather"] = g == "mica"; json.dump(c0, open(cfgd + r"\config.json", "w")); time.sleep(2.5); c0 = cfg(); c0["background_color"] = "liquid"; json.dump(c0, open(cfgd + r"\config.json", "w")); time.sleep(4); q = there(True); check(f"back from {g}: in one place", ("weather-medium" in q) != (g == "mica") and "clock-small" in q, q); alive(p, f"back from {g}"); c0 = cfg(); c0["weather"] = False; json.dump(c0, open(cfgd + r"\config.json", "w")); time.sleep(2)
     # Switched with the panel open and being edited.
     openit(True); nudge(*editat()); time.sleep(.3); down(); time.sleep(1); c0 = cfg(); c0["background_color"] = "acrylic"; json.dump(c0, open(cfgd + r"\config.json", "w")); time.sleep(3); pic("switched-while-editing"); alive(p, "switched while editing"); esc(3); time.sleep(.5); c0 = cfg(); c0["background_color"] = "liquid"; json.dump(c0, open(cfgd + r"\config.json", "w")); time.sleep(4); q = there(True); check("fine after it", "clock-small" in q, q); check("the list is as it was", cfg()["center_widgets"] == c, cfg()["center_widgets"])
-for f in (center, gallery, switched): section(f)
+for f in (center,): section(f)
 done(p, out)

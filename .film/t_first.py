@@ -1,6 +1,6 @@
 from skit import *
 # The weather panel: how soon it's there, the first time and later, in each style and at 125%.
-out = r"D:\out\first"; os.path.exists(r"D:\song.txt") or open(r"D:\song.txt", "w").write("x"); T = dict(clock_seconds=True, stocks=False, claude_usage=False, codex_usage=False, resources=False, now_playing=False, battery_hub=False, weather=True); p = None
+out = r"D:\out\first"; os.path.exists(r"D:\song.txt") or open(r"D:\song.txt", "w").write("x"); T = dict(clock_seconds=True, stocks=False, claude_usage=False, codex_usage=False, resources=False, now_playing=False, battery_hub=False, weather=True); p = start("after", out, **look(**dict(T, background_color="acrylic")))
 def go(tag, wait, **m):
     global p
     if p: stop(p)
