@@ -34,16 +34,19 @@ use windows::core::*;
 
 // Layout, in DIPs.
 const W: f32 = 360.0;
-const SIDE: f32 = 16.0;
-const TILE_Y: f32 = 16.0;
+// (Windows' own Quick Settings' sizes.)
+const SIDE: f32 = 24.0;
+const TILE_Y: f32 = 24.0;
 const TILE_H: f32 = 48.0;
 const TILE_GAP: f32 = 12.0;
 const LABEL_H: f32 = 24.0;
 /// One row of tiles with their names.
-const PITCH: f32 = TILE_H + LABEL_H + 8.0;
+const PITCH: f32 = TILE_H + LABEL_H + 24.0;
 /// The "Add" title over the tiles you can add, while editing.
 const ADD_H: f32 = 28.0;
 const SLIDER_H: f32 = 48.0;
+/// Above the sliders, and below them.
+const SLIDER_PAD: f32 = 12.0;
 const FOOT_H: f32 = 48.0;
 const RADIUS: f32 = 8.0;
 
@@ -973,7 +976,7 @@ impl Quick {
     }
 
     fn sliders_y(&self) -> f32 {
-        self.spares_y() + self.add_h() * self.add_open + 4.0 + self.low_from * (1.0 - self.moved())
+        self.spares_y() + self.add_h() * self.add_open + if self.soft { 4.0 } else { SLIDER_PAD } + self.low_from * (1.0 - self.moved())
     }
 
     fn height(&self) -> f32 {
@@ -981,7 +984,7 @@ impl Quick {
     }
 
     fn foot_y(&self) -> f32 {
-        self.sliders_y() + self.slider_h() * self.sliders.len() as f32 + if self.soft { 0.0 } else { 8.0 }
+        self.sliders_y() + self.slider_h() * self.sliders.len() as f32 + if self.soft { 0.0 } else { SLIDER_PAD }
     }
 
     /// Room at the top of the soft look for who used the camera or the microphone.
@@ -1402,13 +1405,14 @@ impl Quick {
         match hit {
             Hit::Tile(i) => cell(self.visible_tiles().take_while(|&(index, _)| index < i).count(), TILE_Y),
             Hit::Spare(i) => cell(i, self.spares_y() + ADD_H),
-            Hit::Edit => r(W - SIDE - 116.0, self.foot_y() + 6.0, 36.0, 36.0),
-            Hit::Icon(sl) => r(SIDE - 4.0, row(sl) + 6.0, 36.0, 36.0),
-            Hit::Track(sl) => r(SIDE + 40.0, row(sl) + 6.0, W - SIDE * 2.0 - 40.0 - 44.0 - self.arrow_room(), 36.0),
-            Hit::Devices(sl) => r(W - SIDE - 28.0, row(sl) + 6.0, 28.0, 36.0),
-            Hit::Battery => r(SIDE - 4.0, self.foot_y() + 6.0, 120.0, 36.0),
-            Hit::Settings => r(W - SIDE - 76.0, self.foot_y() + 6.0, 36.0, 36.0),
-            Hit::Power => r(W - SIDE - 36.0, self.foot_y() + 6.0, 36.0, 36.0),
+            // (The signs end on the tiles' edges, not the buttons round them.)
+            Hit::Edit => r(W - SIDE - 106.0, self.foot_y() + 6.0, 36.0, 36.0),
+            Hit::Icon(sl) => r(SIDE - 10.0, row(sl) + 6.0, 36.0, 36.0),
+            Hit::Track(sl) => r(SIDE + 30.0, row(sl) + 6.0, W - SIDE * 2.0 - 30.0 - 44.0 - self.arrow_room(), 36.0),
+            Hit::Devices(sl) => r(W - SIDE - 20.0, row(sl) + 6.0, 28.0, 36.0),
+            Hit::Battery => r(SIDE - 8.0, self.foot_y() + 6.0, 84.0, 36.0),
+            Hit::Settings => r(W - SIDE - 66.0, self.foot_y() + 6.0, 36.0, 36.0),
+            Hit::Power => r(W - SIDE - 26.0, self.foot_y() + 6.0, 36.0, 36.0),
             // (Only the soft look has these.)
             Hit::Playing | Hit::Media(_) | Hit::Recent => r(0.0, 0.0, 0.0, 0.0),
         }
@@ -1704,7 +1708,11 @@ impl Quick {
                     })?;
                 }
 
-                // Sliders.
+                // Sliders, under a line across.
+                if !self.sliders.is_empty() {
+                    let y = ((self.sliders_y() - SLIDER_PAD) * s).round();
+                    ctx.FillRectangle(&D2D_RECT_F { left: 0.0, top: y, right: W * s, bottom: y + 1.0 }, &brush(0.08)?);
+                }
                 for &sl in &self.sliders {
                     let icon_r = self.rect(Hit::Icon(sl));
                     if self.hover == Some(Hit::Icon(sl)) {
