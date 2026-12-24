@@ -94,3 +94,31 @@ for f_ in glob.glob('src/dock/*.rs') + ['src/dock.rs']:
     t_ = open(f_, encoding='utf-8').read(); m_ = re.search(r'fn on_status_timer\(&mut self\)[^{]*\{\n', t_)
     if m_ and not os.environ.get('OLD'): open(f_, 'w', encoding='utf-8', newline='').write(t_[:m_.end()] + '        self.publish_tray_spots();\n' + t_[m_.end():])
 if not os.environ.get("OLD"): sub("src/dock/widget_strip.rs", ("            self.set_hover_region();\n        }\n        self.sharpen_status();\n", "            self.set_hover_region();\n        }\n        self.sharpen_status();\n        self.publish_tray_spots();\n"))
+
+if not os.environ.get("OLD"):
+    sub("src/net.rs", ('cfg!(feature = "update-test")', 'true'))
+    sub("src/calendar/shelf.rs", ("    pub fn tick(&mut self, at: &At, most: f32) -> bool {\n", """    pub fn tick(&mut self, at: &At, most: f32) -> bool {
+        self.dbg(at);
+"""), ("    pub fn holding(&self) -> bool {", """    pub fn dbg(&self, at: &At) {
+        let (ox, oy) = self.origin(at); let mut f = RECT::default(); unsafe { let _ = GetWindowRect(at.gfx.hwnd, &mut f); }
+        let mut t = String::new(); let mut say = |n: String, x: f32, y: f32, w: f32, h: f32| t += &format!("{n}|{}|{}|{}|{}\\n", f.left + x as i32, f.top + y as i32, f.left + (x + w * at.s) as i32, f.top + (y + h * at.s) as i32);
+        for (t, (x, y)) in self.tiles.iter().zip(tile::pack(self.tiles.iter().map(|t| t.size)).0) { let (w, h) = t.size.dips(); say(format!("card {}", t.words()), ox + x * at.s, oy + y * at.s, w, h); }
+        if let Some(s) = &self.sheet { for k in Kind::ALL { for z in k.sizes() { if let Some((x, y)) = s.place(at, k, *z) { let (w, h) = z.dips(); say(format!("show {}", Tile { id: 0, kind: k, size: *z }.words()), x, y, w * super::sheet::SMALL, h * super::sheet::SMALL); } } }
+            s.dbg(&mut |n, x, y, w, h| say(n, x, y, w, h)); }
+        say("panel".into(), at.base.0, at.base.1, (at.win.0 - at.base.0) / at.s, (at.foot - at.base.1) / at.s);
+        let _ = std::fs::write("D:\\\\nc.txt", t);
+        let mut t = String::new();
+        if let Some(a) = &self.facts.agenda { t += &format!("why|{:?}\\n", a.why); for (d, l) in [("today", &a.today), ("tomorrow", &a.tomorrow)] { for p in l { t += &format!("{d}|{}|{}\\n", p.title, p.time); } } }
+        let _ = std::fs::write("D:\\\\agenda.txt", t);
+    }
+
+    pub fn holding(&self) -> bool {"""))
+    sub("src/calendar/sheet.rs", ("    fn done(&self) -> [f32; 4] {", """    pub fn dbg(&self, say: &mut dyn FnMut(String, f32, f32, f32, f32)) {
+        let k = (self.panel.Size().map(|z| z.X).unwrap_or(1.0)) / self.size.0; let d = self.done();
+        say("done".into(), self.place.0 + d[0] * k, self.place.1 + d[1] * k, d[2], d[3]); say("sheet".into(), self.place.0, self.place.1, self.size.0, self.size.1);
+    }
+
+    fn done(&self) -> [f32; 4] {"""))
+    sub("src/calendar/soft.rs", ("            let r = self.button(Hit::Edit);\n", """            let r = self.button(Hit::Edit);
+            { let k = self.shift(); let _ = std::fs::write("D:\\\\nce.txt", format!("{} {}", p.left + ((r.left + r.right) / 2.0) as i32, p.top + ((r.top + r.bottom) / 2.0 + k) as i32)); }
+"""))

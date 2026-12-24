@@ -10,7 +10,8 @@ acts = 0
 def step():
     # What a person does all day: opens panels, moves over the dock, switches apps, types, minimizes.
     k_ = random.random()
-    if k_ < .45: at(*random.choice(spots())); down(); time.sleep(.6); esc(2); at(500, 500); down()
+    if k_ < .22 and glass == 'liquid': at(*mid('Clock')); down(); time.sleep(.9); [(u.SetCursorPos(1700 + random.randint(-150, 150), random.randint(100, 900)), wheel(random.choice((-120, 120))), time.sleep(.05)) for _ in range(12)]; random.random() < .3 and (u.SetCursorPos(*map(int, open(r'D:\nce.txt').read().split())), time.sleep(.3), down()); esc(3); at(500, 500); down()
+    elif k_ < .45: at(*random.choice(spots())); down(); time.sleep(.6); esc(2); at(500, 500); down()
     elif k_ < .7:
         for x in range(560, 1360, 14): u.SetCursorPos(x, 1040); time.sleep(.006)
         u.SetCursorPos(500, 420)

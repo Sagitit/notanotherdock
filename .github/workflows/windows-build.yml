@@ -30,6 +30,17 @@ jobs:
           copy D:\t\release\not-another-dock.exe D:\out\dockhunt.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: 'dock-${{ matrix.which }}', path: 'D:\out\dockhunt.exe', retention-days: 1 }
+  hidden:
+    if: contains(inputs.only, 'hidden')
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env: { CARGO_TARGET_DIR: 'D:\t' }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false }
+      - run: |
+          rustup toolchain install $env:TC --profile minimal
+          cargo "+$env:TC" test --locked hidden_dock_search_layers -- --ignored --nocapture
   use:
     needs: build
     runs-on: windows-2025
@@ -60,6 +71,16 @@ jobs:
           - { n: hold, run: t_hold.py }
           - { n: blank, run: t_blank.py }
           - { n: old, run: t_old.py }
+          - { n: shelf-bar, run: t_shelf.py bar }
+          - { n: shelf-dock, run: t_shelf.py dock }
+          - { n: shelf-two, run: t_shelf.py two, two: true }
+          - { n: shelf-small, run: t_shelf.py small }
+          - { n: shelf-tall, run: t_shelf.py tall }
+          - { n: place, run: t_place.py }
+          - { n: calendar, run: t_cal.py }
+          - { n: genie-one, run: t_genie.py }
+          - { n: genie-two, run: t_genie.py two, two: true }
+          - { n: first, run: t_first.py }
           - { n: long-liquid, run: t_long.py liquid 40 }
           - { n: long-acrylic, run: t_long.py acrylic 40 }
     name: use-${{ matrix.t.n }}
