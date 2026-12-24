@@ -61,7 +61,7 @@ sub("src/menu.rs", ("    fn paint(&self) -> Result<()> {\n", '''    fn paint(&se
             let mut t = String::new();
             let (placed, _) = self.placed(true);
             for (r, p) in self.rows.iter().zip(&placed) {
-                let (l, rr) = r.bounds(self.w);
+                let (l, rr) = r.bounds(self.w, self.steps().pad);
                 let name = match self.entry(r.at) { Some(Entry::Item { text, enabled, .. }) => format!("item:{text}:{enabled}"), Some(Entry::Source { title, on, .. }) => format!("source:{title}:{on}"), Some(Entry::Footer { text, .. }) => format!("footer:{text}"), Some(Entry::Header(h)) => format!("header:{h}"), Some(Entry::Group { text, .. }) => format!("group:{text}"), Some(Entry::Card { id, .. }) => format!("card:{id:?}"), Some(Entry::Button { id, .. }) => format!("button:{id}"), Some(Entry::Spot(_)) => "spot".into(), Some(Entry::Separator) => "sep".into(), Some(Entry::Panel(_)) => "panel".into(), Some(Entry::Rich { title, .. }) => format!("rich:{title}"), Some(_) => "other".into(), None => "?".into() };
                 let (x, y) = (self.win.0 as f32, self.win.1 as f32 + self.shown_px.0.max(0) as f32);
                 t += &format!("{name}|{}|{}|{}|{}\\n", x + l * self.s, y + (p.top - self.scroll) * self.s, x + rr * self.s, y + (p.top + r.h - self.scroll) * self.s);

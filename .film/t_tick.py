@@ -18,5 +18,23 @@ def go():
 def kept():
     n = "Widget(Weather)"; at(*mid(n)); right(); time.sleep(.3); pick("Large"); time.sleep(.5); esc(2); off(); time.sleep(1.5); a = {x: r[2] - r[0] for x, r in parts().items() if "Widget" in x}; c = cfg().get("bar_widgets"); say("saved", c); global p
     stop(p); p = subprocess.Popen([r"D:\run\after\dockhunt.exe"], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LIQUID_TEST="1")); time.sleep(12); off(); time.sleep(3); b = {x: r[2] - r[0] for x, r in parts().items() if "Widget" in x}; check("sizes after a restart", a == b and cfg().get("bar_widgets") == c, (a, b, cfg().get("bar_widgets")))
-for f in (go, kept): section(f)
+u.GetKeyboardLayout.restype = C.c_size_t
+def languages():
+    ps = "$l = New-WinUserLanguageList en-US; $l.Add('ar-SA'); $l.Add('de-DE'); Set-WinUserLanguageList $l -Force"; subprocess.run(["powershell", "-c", ps]); q, a = app("Letter", 300, 200, 700, 500); front(a); time.sleep(4); typing = lambda: hex(u.GetKeyboardLayout(u.GetWindowThreadProcessId(H(a), None)) & 0xffff); D = {"liquid": (("Arabic", "0x401"), ("U.S.", "0x409")), "acrylic": (("Arabic", "0x401"), ("English", "0x409"))}
+    for g in ("liquid", "acrylic"):
+        conf(**look(background_color=g)); time.sleep(3); front(a)
+        for ph in (.45, .95):
+            got = []
+            for want, code in D[g] * 4:
+                at(*(mid("Language") if g == "liquid" else zmid("Language"))); down(); time.sleep(.3); r = next(r for m, r in menu() if want in m); u.SetCursorPos(int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)); time.sleep(.2); held(ph, 100); time.sleep(1.2); got.append(typing() == code); esc() if menu_up() else None
+            check(f"{g} language menu, 8 clicks at {ph}", all(got), got)
+    q.kill()
+def music():
+    # The panel of a widget in the dock: a held click on its settings button.
+    conf(**look(background_color="acrylic", widget_style="tiles")); time.sleep(3); got = []
+    for ph in (.45, .95) * 3:
+        at(*zmid("Widget resources")); down(); time.sleep(.6); say(menu()) if not got else None; r = [r for m, r in menu() if "Settings" in m or "settings" in m]; b = rect("HarborDockMenu")
+        x, y = (int((r[-1][0] + r[-1][2]) / 2), int((r[-1][1] + r[-1][3]) / 2)) if r else (b[2] - 70, b[3] - 40); u.SetCursorPos(x, y); time.sleep(.3); pic("resources", b) if not got else None; held(ph, 100); time.sleep(2.5); got.append((ph, visible("HarborDockSettings"))); shut(); esc()
+    check("resources panel: Settings opens each time", all(g[1] for g in got), got)
+for f in (go, kept, languages, music): section(f)
 done(p, out)

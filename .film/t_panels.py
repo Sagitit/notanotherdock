@@ -33,5 +33,5 @@ def windows_widgets():
             alive(p, f"widgets {st} {th}")
     for edge in ("left", "right"): conf(**look(background_color="acrylic", dock_edge=edge)); time.sleep(2.5); off(); pic("w-side-" + edge)
     conf(**look(background_color="acrylic")); time.sleep(2); z = [n for n in zones() if n.startswith("Widget")]; a = zmid(z[0]); drag(a, (a[0] + 500, a[1]), lambda: pic("w-drag", (0, 940, 1920, 1080)), 40); pic("w-dragged", (0, 940, 1920, 1080)); say(z, "->", [n for n in zones() if n.startswith("Widget")]); alive(p, "dragging a dock widget")
-for f in (quick, notes): section(f)
+for f in (quick, notes, between, windows_widgets): section(f)
 done(p, out)

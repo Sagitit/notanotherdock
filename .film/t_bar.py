@@ -39,7 +39,6 @@ def sizes():
             if s == "Small": pic("size-menu-" + n[7:-1], (600, 0, 1920, 330)); say("size menu", [m for m, _ in menu()])
             a = parts()[n]; pick(s); time.sleep(1); b = parts()[n]; say(n, s, a[2] - a[0], b[2] - b[0], cfg().get("bar_widgets")); esc(); time.sleep(.3)
         check(n + " size saved", "medium" in cfg()["bar_widgets"].values(), cfg()["bar_widgets"])
-    return
     n = part("Stocks"); at(*mid(n)); right(); pick("Remove from the Bar"); time.sleep(1.5); check("removed widget is gone", part("Stocks") is None and cfg()["stocks"] is False, cfg()["stocks"]); pic("removed", B)
 def panels():
     # Each panel opened, then along the bar with the button up, slowly and fast.
@@ -65,5 +64,5 @@ def keeps():
     a = ws(); c = cfg(); u.PostMessageW(H(u.FindWindowW("HarborDockController", None)), 0x10, 0, 0) if False else None
     global p
     say("kept", c.get("bar_widgets"), a); stop(p); exe = r"D:\run\after\dockhunt.exe"; p = subprocess.Popen([exe], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LIQUID_TEST="1")); time.sleep(12); off(); check("order is the same after a restart", ws() == a, (a, ws())); check("sizes are the same after a restart", cfg().get("bar_widgets") == c.get("bar_widgets")); pic("restarted", (0, 0, 1920, 36))
-for f in (sizes, order, keeps, full): section(f)
+for f in (edges, order, fast, sizes, panels, tray, full, keeps): section(f)
 done(p, out)

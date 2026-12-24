@@ -44,5 +44,5 @@ def search():
             time.sleep(.8); pic(f"search-empty-{g}-{n}"); esc(2); time.sleep(.6); check(f"search closes: {g} {n}", not visible("HarborDockSearch")); off(); time.sleep(.4); tb = u.FindWindowW("Shell_TrayWnd", None); pic(f"search-after-{g}-{n}", (0, 900, 1920, 1080))
     for i in range(8): conf(**look()) if i == 0 else None; at(*mid("Search")); down(); esc(2)
     alive(p, "after search")
-for f in (search,): section(f)
+for f in (round_trip, many, themes, options, search): section(f)
 done(p, out)
