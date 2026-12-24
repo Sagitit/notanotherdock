@@ -2,6 +2,7 @@
 //! price charts, rings for batteries. Drawn inside a menu (see `Entry::Card`), in DIPs. They grow
 //! into place as the panel opens, and the weather keeps moving a little.
 
+pub mod signs;
 pub mod win;
 
 use crate::symbols::Symbol;
@@ -198,6 +199,18 @@ fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: l, top: t, right: r, bottom: b }
 }
 
+/// How wide `t` is at `size` pixels (`large`: in the letters for headings), as [`Pen::text`] writes it.
+fn text_width(dwrite: &IDWriteFactory, t: &str, size: f32, weight: i32, large: bool) -> Result<f32> {
+    unsafe {
+        let family = if large { w!("Segoe UI Variable Display") } else { w!("Segoe UI Variable Text") };
+        let f = dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+        let layout = dwrite.CreateTextLayout(&t.encode_utf16().collect::<Vec<u16>>(), &f, 9999.0, 99.0)?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        layout.GetMetrics(&mut m)?;
+        Ok(m.widthIncludingTrailingWhitespace)
+    }
+}
+
 impl Pen<'_> {
     fn ink(&self) -> Rgb {
         if self.dark { WHITE } else { (0.0, 0.0, 0.0) }
@@ -246,14 +259,7 @@ impl Pen<'_> {
 
     /// How wide `t` is (as [`Self::text`] writes it).
     fn width(&self, t: &str, size: f32, weight: i32) -> Result<f32> {
-        unsafe {
-            let family = if size > 19.0 { w!("Segoe UI Variable Display") } else { w!("Segoe UI Variable Text") };
-            let f = self.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!("en-us"))?;
-            let layout = self.dwrite.CreateTextLayout(&t.encode_utf16().collect::<Vec<u16>>(), &f, 9999.0, 99.0)?;
-            let mut m = DWRITE_TEXT_METRICS::default();
-            layout.GetMetrics(&mut m)?;
-            Ok(m.widthIncludingTrailingWhitespace / self.s)
-        }
+        Ok(text_width(self.dwrite, t, size * self.s, weight, size > 19.0)? / self.s)
     }
 
     fn symbol(&self, symbol: Symbol, r: D2D_RECT_F, size: f32, c: Rgb, a: f32) -> Result<()> {

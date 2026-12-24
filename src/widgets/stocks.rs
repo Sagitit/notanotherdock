@@ -232,28 +232,15 @@ impl Drop for StocksWidget {
     }
 }
 
-/// Where one quote on show goes: `x` its left edge, `zone` the part that takes its clicks, `pill`
-/// the edges given to the hover pill (as much room each side of the quote).
-pub(crate) struct Place {
-    pub x: f32,
-    pub zone: [f32; 2],
-    pub pill: [f32; 2],
-}
-
-/// The quotes on show (`widths`, in order), centred as a row in glass `w` wide.
-pub(crate) fn places(widths: &[f32], w: f32, pad: f32, gap: f32) -> Vec<Place> {
-    let used = 2.0 * pad + widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
-    let mut x = ((w - used) / 2.0 + pad).round();
-    let n = widths.len();
-    let mut v = Vec::with_capacity(n);
-    for (k, &cw) in widths.iter().enumerate() {
-        let zone = [if k == 0 { 0.0 } else { x - gap / 2.0 }, if k + 1 == n { w } else { x + cw + gap / 2.0 }];
-        // A quote on its own has the whole glass, so its highlight fills it.
-        let pill = if n == 1 { [0.0, w] } else { [x - pad, x + cw + pad] };
-        v.push(Place { x, zone, pill });
+/// The left edges of the quotes on show (`widths`, in order), centred as a row in glass `w` wide.
+pub(crate) fn places(widths: &[f32], w: f32, gap: f32) -> Vec<f32> {
+    let used = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
+    let mut x = ((w - used) / 2.0).round();
+    widths.iter().map(|cw| {
+        let at = x;
         x += cw + gap;
-    }
-    v
+        at
+    }).collect()
 }
 
 /// Where a line `line` wide starts, to sit in the middle of a quote at `x`, `card` wide.
@@ -384,15 +371,14 @@ impl Widget for StocksWidget {
         self.shown = super::pages::shown(&widths, first, w - 2.0 * pad, gap);
         let fit = self.shown.len();
         let shown_w: Vec<f32> = self.shown.iter().map(|&k| widths[k]).collect();
-        let spots = places(&shown_w, w, pad, gap);
-        let zones: Vec<[f32; 2]> = spots.iter().map(|q| q.zone).collect();
+        let spots = places(&shown_w, w, gap);
         // Moved on to other quotes (scrolled, or their turn): they slide in whole, so the parts
         // don't also move. Otherwise (made wider or narrower) each quote glides to its place.
         if first != self.drawn_first {
             self.flow.jump();
             self.drawn_first = first;
         }
-        let target: Vec<(u32, f32, f32)> = self.shown.iter().zip(&spots).map(|(&k, q)| (k as u32, q.x - w / 2.0, 0.0)).collect();
+        let target: Vec<(u32, f32, f32)> = self.shown.iter().zip(&spots).map(|(&k, x)| (k as u32, x - w / 2.0, 0.0)).collect();
         let parts = self.flow.at(&target, std::time::Instant::now(), ctx.animate(), s);
         let alpha = if self.stale { 0.5 } else { 0.96 };
         let quotes = &self.quotes;
@@ -415,8 +401,7 @@ impl Widget for StocksWidget {
             }
             Ok(())
         })?;
-        let lights = spots.iter().map(|q| vec![q.pill]).collect();
-        Ok(Drawn { w, zones, lights, min, max, form: fit as u8, page: first as u32 })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: fit as u8, page: first as u32, ..Default::default() })
     }
 
     fn moving(&self) -> bool {
@@ -441,8 +426,8 @@ impl Widget for StocksWidget {
         super::Brief { symbol: Some(crate::symbols::Symbol::Stocks), text, more: self.quotes.iter().skip(1).map(|q| super::Brief { text: format!("{} {}", q.symbol, change(q.change_pct)), ..Default::default() }).collect(), setup: self.want == 0, ..Default::default() }
     }
 
-    fn item(&self, zone: usize) -> usize {
-        self.shown.get(zone).copied().unwrap_or(0)
+    fn item(&self, _zone: usize) -> usize {
+        self.shown.first().copied().unwrap_or(0)
     }
 
     fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
@@ -468,10 +453,15 @@ impl Widget for StocksWidget {
         (e, None)
     }
 
-    fn click(&mut self, zone: usize) {
-        if let Some(q) = self.shown.get(zone).and_then(|&k| self.quotes.get(k)) {
+    fn click(&mut self, _zone: usize) {
+        if let Some(q) = self.shown.first().and_then(|&k| self.quotes.get(k)) {
             open_quote(q);
         }
+    }
+
+    /// Several: a click shows them all, each opening its own page.
+    fn list(&self, open: bool) -> Option<Vec<crate::menu::Entry>> {
+        (open || self.quotes.len() > 1).then(|| self.details().0)
     }
 
     fn picked(&mut self, id: usize) {
@@ -480,11 +470,13 @@ impl Widget for StocksWidget {
         }
     }
 
-    fn tip(&self, zone: usize) -> String {
-        let Some(q) = self.shown.get(zone).and_then(|&k| self.quotes.get(k)) else {
-            return if self.want == 0 { "Stocks: add symbols in Settings".into() } else { "Stocks".into() };
+    fn tip(&self, _zone: usize) -> String {
+        let on_show: Vec<&Quote> = self.shown.iter().filter_map(|&k| self.quotes.get(k)).collect();
+        let mut t = match on_show[..] {
+            [] => return if self.want == 0 { "Stocks: add symbols in Settings".into() } else { "Stocks".into() },
+            [q] => format!("{} \u{B7} {} \u{B7} {} \u{B7} as of {}", q.name, price(q.price), change(q.change_pct), clock(q.time)),
+            _ => on_show.iter().map(|q| format!("{} {} {}", q.symbol, price(q.price), change(q.change_pct))).collect::<Vec<_>>().join(" \u{B7} "),
         };
-        let mut t = format!("{} \u{B7} {} \u{B7} {} \u{B7} as of {}", q.name, price(q.price), change(q.change_pct), clock(q.time));
         if self.stale {
             t.push_str(" \u{B7} couldn't update");
         }
@@ -499,26 +491,12 @@ mod tests {
     const AAPL: &[u8] = br#"{"chart":{"result":[{"meta":{"currency":"USD","symbol":"AAPL","regularMarketPrice":110.0,"chartPreviousClose":100.0,"longName":"Apple Inc.","shortName":"Apple Inc.","regularMarketTime":1765300000,"currentTradingPeriod":{"pre":{"start":1765270800,"end":1765290600},"regular":{"start":1765290600,"end":1765314000}}},"timestamp":[1765300000],"indicators":{"quote":[{}]}}],"error":null}}"#;
 
     #[test]
-    fn each_hover_pill_has_equal_room_both_sides_and_stays_off_its_neighbour() {
-        // Two quotes in glass sized to fit them, and the same glass made wider.
-        let (pad, gap) = (16.0, 20.6);
+    fn the_quotes_on_show_stand_in_the_middle_of_the_glass() {
         for w in [229.0, 300.0] {
-            let p = places(&[86.0, 90.0], w, pad, gap);
-            for (k, q) in p.iter().enumerate() {
-                let (left, right) = (q.x - q.pill[0], q.pill[1] - (q.x + [86.0, 90.0][k]));
-                assert!((left - right).abs() < 0.01, "quote {k}: {left} left, {right} right");
-                assert!(q.pill[0] >= 0.0 && q.pill[1] <= w);
-            }
-            assert!(p[0].pill[1] < p[1].x, "the first pill runs into the second quote");
-            assert!(p[1].pill[0] > p[0].x + 86.0, "the second pill runs into the first quote");
+            let x = places(&[86.0, 90.0], w, 20.0);
+            assert!((x[0] - (w - (x[1] + 90.0))).abs() <= 1.0, "{x:?} in {w}");
+            assert_eq!(x[1] - x[0], 106.0);
         }
-    }
-
-    #[test]
-    fn a_quote_on_its_own_lights_up_the_whole_widget() {
-        // One quote at a time (too narrow for two), in glass wider than the quote.
-        let p = places(&[86.0], 168.8, 16.0, 20.6);
-        assert_eq!(p[0].pill, [0.0, 168.8]);
     }
 
     #[test]

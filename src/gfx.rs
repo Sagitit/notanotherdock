@@ -381,7 +381,16 @@ impl Gfx {
 
     /// `rounded_brush`, in from the edge by `gap` (whole) pixels all round.
     pub fn rounded_inside(&self, radius: f32, gap: f32, stroke: Option<(f32, Color)>) -> Result<CompositionNineGridBrush> {
-        let k = gap + radius.ceil().max(1.0) + 1.0;
+        self.rounded_shape(radius, gap, stroke, 0.0)
+    }
+
+    /// The filled one, fading out over the last `fade` px at its top and foot.
+    pub fn rounded_fading(&self, radius: f32, gap: f32, fade: f32) -> Result<CompositionNineGridBrush> {
+        self.rounded_shape(radius, gap, None, fade)
+    }
+
+    fn rounded_shape(&self, radius: f32, gap: f32, stroke: Option<(f32, Color)>, fade: f32) -> Result<CompositionNineGridBrush> {
+        let k = gap + radius.ceil().max(fade).max(1.0) + 1.0;
         let px = 2.0 * k + 1.0;
         let surface = self.new_surface(px, px)?;
         unsafe {
@@ -398,7 +407,16 @@ impl Gfx {
                     None => {
                         let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
                         let rect = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x + gap, top: y + gap, right: x + px - gap, bottom: y + px - gap }, radiusX: radius, radiusY: radius };
-                        ctx.FillRoundedRectangle(&rect, &white);
+                        if fade > 0.0 {
+                            let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a } };
+                            let part = fade / (px - 2.0 * gap);
+                            let plain: ID2D1RenderTarget = ctx.cast()?;
+                            let stops = plain.CreateGradientStopCollection(&[stop(0.0, 0.0), stop(part, 1.0), stop(1.0 - part, 1.0), stop(1.0, 0.0)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+                            let down = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x, y: y + gap }, endPoint: D2D_POINT_2F { x, y: y + px - gap } };
+                            ctx.FillRoundedRectangle(&rect, &ctx.CreateLinearGradientBrush(&down, None, &stops)?);
+                        } else {
+                            ctx.FillRoundedRectangle(&rect, &white);
+                        }
                     }
                     Some((w, col)) => {
                         let c = D2D1_COLOR_F { r: col.R as f32 / 255.0, g: col.G as f32 / 255.0, b: col.B as f32 / 255.0, a: col.A as f32 / 255.0 };

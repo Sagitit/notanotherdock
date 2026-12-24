@@ -219,7 +219,7 @@ impl Dock {
             self.cfg.widgets.widget_widths.get(slot.widget.id().key()).map(|w| crate::widgets::px(*w, m.s))
         };
         // Sharing the room beside the apps, it may get less.
-        let width = slot.squeezed.map(|w| saved.unwrap_or(w).min(w)).or(saved);
+        let width = crate::widgets::slot::width_now(saved, slot.squeezed);
         // No hover highlight while it's being resized.
         let (hover, pressed) = if resizing { (None, None) } else { (slot.hover, slot.pressed) };
         if resizing {
@@ -239,10 +239,11 @@ impl Dock {
             let _ = if on_top { kids.InsertAbove(&slot.light, &slot.sprite) } else { kids.InsertBelow(&slot.light, &slot.ghost) };
         }
         let (inset, round) = crate::cards::win::chips::frame(&ctx);
-        if slot.cut_to != Some((inset, round)) && let Ok(shape) = self.gfx.rounded_inside(round, inset, None) {
+        let fade = crate::cards::win::chips::fade(&ctx);
+        if slot.cut_to != Some((inset, round, fade)) && let Ok(shape) = self.gfx.rounded_fading(round, inset, fade) {
             let _ = slot.cut.SetMask(&shape);
             let _ = slot.spare_cut.SetMask(&shape);
-            slot.cut_to = Some((inset, round));
+            slot.cut_to = Some((inset, round, fade));
         }
         // (The light under the mouse is no part of the picture.)
         let key = format!("{:?}|{}|{}|{}|{:?}|{:?}|{}", self.cfg.widget_look(), slot.widget.key(&ctx), ctx.h, ctx.s, ctx.width, ctx.preferred_form, ctx.light);
@@ -295,7 +296,7 @@ impl Dock {
                     crate::widgets::slot::Motion::Full
                 };
                 let before = slot.form.zip(slot.page);
-                let how = if busy || slot.widget.rearranging() { crate::widgets::slot::Change::Still } else { crate::widgets::slot::change(before, (drawn.form, drawn.page), resizing, slot.scroll_dir, motion) };
+                let how = if busy || slot.widget.rearranging() || (resizing && drawn.eases) { crate::widgets::slot::Change::Still } else { crate::widgets::slot::change(before, (drawn.form, drawn.page), resizing, slot.scroll_dir, motion) };
                 if slot.page != Some(drawn.page) { slot.scroll_dir = 0; }
                 let ease = |a: &ScalarKeyFrameAnimation, to: f32| -> Result<()> {
                     // Quick to leave, settling softly (like a flick coming to rest).

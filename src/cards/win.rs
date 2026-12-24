@@ -435,16 +435,17 @@ impl Sheet<'_> {
     }
 
     fn icon(&self, t: &str, r: D2D_RECT_F, size: f32, c: Rgb, a: f32) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.glyph(t, self.down(r), size, c, a, false))
+        self.pen.map_or(Ok(()), |p| p.glyph(t, self.down(r), size, c, a))
     }
 
-    /// The weather as Windows' own colour picture.
-    fn emoji(&self, code: u32, day: bool, x: f32, y: f32, size: f32) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.glyph(crate::widgets::weather::describe(code, day).1, self.down(rect(x - size, y - size, x + size, y + size)), size, WHITE, 1.0, true))
+    /// The weather's sign on the glass itself.
+    fn sign(&self, code: u32, day: bool, x: f32, y: f32, k: f32) -> Result<()> {
+        self.pen.map_or(Ok(()), |p| p.sign(code, day, x, y + self.top, k, 1.0, !self.dark(), 0.0))
     }
 
+    /// The same on a piece of sky.
     fn sky(&self, code: u32, day: bool, x: f32, y: f32, k: f32, moves: bool) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.sky_picture(code, day, x, y + self.top, k, if moves && !crate::motion::reduced() { self.seconds } else { 0.0 }))
+        self.pen.map_or(Ok(()), |p| p.sign(code, day, x, y + self.top, k, 1.0, false, if moves && !crate::motion::reduced() { self.seconds } else { 0.0 }))
     }
 
     fn fill(&self, r: D2D_RECT_F, round: f32, c: Rgb, a: f32) -> Result<()> {
@@ -585,16 +586,15 @@ impl Sheet<'_> {
 }
 
 impl Pen<'_> {
-    /// A Windows icon or (`colour`) a colour picture in the middle of `r`.
-    fn glyph(&self, t: &str, r: D2D_RECT_F, size: f32, c: Rgb, a: f32, colour: bool) -> Result<()> {
+    /// A Windows icon in the middle of `r`.
+    fn glyph(&self, t: &str, r: D2D_RECT_F, size: f32, c: Rgb, a: f32) -> Result<()> {
         unsafe {
-            let family = if colour { w!("Segoe UI Emoji") } else { w!("Segoe Fluent Icons") };
-            let f = self.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!("en-us"))?;
+            let f = self.dwrite.CreateTextFormat(w!("Segoe Fluent Icons"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!("en-us"))?;
             f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             let wide: Vec<u16> = t.encode_utf16().collect();
-            self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, if colour { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT } else { D2D1_DRAW_TEXT_OPTIONS_NONE }, DWRITE_MEASURING_MODE_NATURAL);
+            self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }
         Ok(())
     }
@@ -627,7 +627,7 @@ impl Panel {
         match &self.content {
             Content::Nothing => y += 4.0,
             Content::Weather(w) => {
-                s.emoji(w.code, w.day, l + 24.0, y + 30.0, 40.0)?;
+                s.sign(w.code, w.day, l + 25.0, y + 30.0, 50.0)?;
                 s.body(&w.temp, rect(l + 58.0, y + 2.0, l + 156.0, y + 58.0), 40.0, 600, -1)?;
                 let x = l + 72.0 + w.temp.chars().map(|c| if c.is_ascii_digit() { 22.0 } else { 15.0 }).sum::<f32>();
                 s.body(&w.word, rect(x, y + 11.0, r, y + 30.0), 14.0, 600, -1)?;
@@ -640,14 +640,14 @@ impl Panel {
                     for (i, h) in w.hours.iter().enumerate() {
                         let x = l + 4.0 + i as f32 * cell;
                         s.quiet(&h.name, rect(x, y + 9.0, x + cell, y + 26.0), 12.0, 0)?;
-                        s.emoji(h.code, h.day, x + cell / 2.0, y + 45.0, 19.0)?;
+                        s.sign(h.code, h.day, x + cell / 2.0, y + 45.0, 26.0)?;
                         s.body(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 63.0, x + cell, y + 81.0), 12.0, 600, 0)?;
                     }
                     y += 98.0;
                 }
                 for d in &w.days {
                     s.body(&d.name, rect(l, y, l + 140.0, y + 28.0), 14.0, 400, -1)?;
-                    s.emoji(d.code, true, r - 100.0, y + 14.0, 18.0)?;
+                    s.sign(d.code, true, r - 100.0, y + 14.0, 24.0)?;
                     s.body(&crate::widgets::weather::degrees(d.high), rect(r - 80.0, y, r - 44.0, y + 28.0), 14.0, 600, 1)?;
                     s.quiet(&crate::widgets::weather::degrees(d.low), rect(r - 40.0, y, r, y + 28.0), 12.0, 1)?;
                     y += 28.0;
@@ -829,7 +829,7 @@ impl Panel {
                         let x = l + 4.0 + i as f32 * cell;
                         let mid = x + cell / 2.0;
                         s.quiet(&d.name, rect(x, y + 10.0, x + cell, y + 28.0), 12.0, 0)?;
-                        s.emoji(d.code, true, mid, y + 43.0, 20.0)?;
+                        s.sign(d.code, true, mid, y + 43.0, 27.0)?;
                         s.text(&crate::widgets::weather::degrees(d.high), rect(x + 3.0, y + 59.0, x + cell, y + 77.0), 12.0, 600, 0, s.ink(), 0.96)?;
                         let (t, b) = (y + 82.0, y + 146.0);
                         s.fill(rect(mid - 3.0, t, mid + 3.0, b), 3.0, s.ink(), 0.18)?;

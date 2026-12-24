@@ -5,6 +5,7 @@
 use super::paint::{Face, measure, paint};
 use super::{Ctx, Drawn, Widget, WidgetId};
 use crate::cards::Ahead;
+use crate::cards::signs::Sign;
 use crate::config::WidgetsConfig;
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -99,22 +100,18 @@ pub fn parse_now(json: &[u8]) -> Option<Weather> {
     })
 }
 
-/// A weather code (WMO) as a word and a picture.
-pub fn describe(code: u32, is_day: bool) -> (&'static str, &'static str) {
-    match code {
-        0 if !is_day => ("Clear", "\u{1F319}"),
-        1 if !is_day => ("Mostly clear", "\u{1F319}"),
-        2 if !is_day => ("Partly cloudy", "\u{2601}\u{FE0F}"),
-        0 => ("Clear", "\u{2600}\u{FE0F}"),
-        1 => ("Mostly clear", "\u{1F324}\u{FE0F}"),
-        2 => ("Partly cloudy", "\u{26C5}"),
-        3 => ("Cloudy", "\u{2601}\u{FE0F}"),
-        45 | 48 => ("Fog", "\u{1F32B}\u{FE0F}"),
-        51..=57 => ("Drizzle", "\u{1F326}\u{FE0F}"),
-        61..=67 | 80..=82 => ("Rain", "\u{1F327}\u{FE0F}"),
-        71..=77 | 85 | 86 => ("Snow", "\u{1F328}\u{FE0F}"),
-        95..=99 => ("Thunderstorm", "\u{26C8}\u{FE0F}"),
-        _ => ("Cloudy", "\u{2601}\u{FE0F}"),
+/// A weather code (WMO) in words.
+pub fn describe(code: u32) -> &'static str {
+    match crate::cards::signs::sign(code) {
+        Sign::Clear => "Clear",
+        Sign::MostlyClear => "Mostly clear",
+        Sign::PartlyCloudy => "Partly cloudy",
+        Sign::Cloudy => "Cloudy",
+        Sign::Fog => "Fog",
+        Sign::Drizzle => "Drizzle",
+        Sign::Rain => "Rain",
+        Sign::Snow => "Snow",
+        Sign::Thunder => "Thunderstorm",
     }
 }
 
@@ -311,7 +308,7 @@ impl WeatherWidget {
         match l.now {
             Some(w) => {
                 let deg = degrees;
-                (deg(w.temp), describe(w.code, w.is_day).0.to_string(), format!("H {} L {}", deg(w.high), deg(w.low)))
+                (deg(w.temp), describe(w.code).to_string(), format!("H {} L {}", deg(w.high), deg(w.low)))
             }
             None => (String::new(), String::new(), String::new()),
         }
@@ -373,7 +370,7 @@ impl Widget for WeatherWidget {
         } else {
             None
         };
-        let icon = l.now.map_or("\u{1F321}\u{FE0F}", |w| describe(w.code, w.is_day).1);
+        let icon = "\u{1F321}\u{FE0F}";
         if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
             let value = match message {
@@ -383,7 +380,8 @@ impl Widget for WeatherWidget {
                 None => &temp,
             };
             if l.now.is_none() { return super::paint::rail_tile(ctx, surface, icon, Face::Emoji, value, 0); }
-            return super::paint::rail_details(ctx, surface, icon, Face::Emoji, value, 0, super::paint::Detail::Plain,
+            let sky = l.now.map_or(super::paint::Detail::Plain, |w| super::paint::Detail::Sky(w.code, w.is_day));
+            return super::paint::rail_details(ctx, surface, "", Face::Text, value, 0, sky,
                 &[(&l.city, &word), ("High / low", &range)]);
         }
         if let (Some(look), Some(now), None) = (ctx.cfg.widget_look(), l.now, message) {
@@ -438,6 +436,7 @@ impl Widget for WeatherWidget {
             for part in &parts {
                 let (x, y, a) = (part.x + c, mid + part.y, part.a);
                 match part.id {
+                    0 if l.now.is_some() => l.now.map_or(Ok(()), |w| p.sign(w.code, w.is_day, x + 12.0 * s, y, 24.0 * s, if l.stale { 0.55 } else { 1.0 } * a)).map(|_| 0.0)?,
                     0 => p.text(icon, x, y, x + icon_w + 4.0 * s, Face::Emoji, 18.0 * s, p.ink(), if l.stale { 0.55 } else { 1.0 } * a)?,
                     1 => p.text(&main, x, y, x + main_w + 2.0 * s, main_face, main_size, p.ink(), alpha * a)?,
                     2 => p.text(&word, x, y, w - pad, Face::Text, size, p.ink(), alpha * a)?,
@@ -568,19 +567,17 @@ mod tests {
 
     #[test]
     fn describe_codes() {
-        assert_eq!(describe(61, true).0, "Rain");
-        assert_eq!(describe(95, true).0, "Thunderstorm");
-        assert_eq!(describe(3, true).0, "Cloudy");
+        assert_eq!(describe(61), "Rain");
+        assert_eq!(describe(95), "Thunderstorm");
+        assert_eq!(describe(3), "Cloudy");
     }
 
     #[test]
-    fn forecast_daylight_selects_the_sky_icon() {
+    fn a_forecast_says_whether_its_day_for_the_sign() {
         let night = parse_now(NOW.as_bytes()).unwrap();
         let day = parse_now(NOW.replace(r#""is_day":0"#, r#""is_day":1"#).as_bytes()).unwrap();
-        assert_eq!(describe(night.code, night.is_day), ("Clear", "\u{1F319}"));
-        assert_eq!(describe(day.code, day.is_day), ("Clear", "\u{2600}\u{FE0F}"));
-        assert_eq!(describe(1, false), ("Mostly clear", "\u{1F319}"));
-        assert_eq!(describe(2, false), ("Partly cloudy", "\u{2601}\u{FE0F}"));
+        assert_eq!((night.is_day, day.is_day), (false, true));
+        assert_eq!(describe(night.code), "Clear");
     }
 
     #[test]
