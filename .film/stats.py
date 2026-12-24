@@ -12,9 +12,16 @@ sub("src/dock/widget_strip.rs", ("    pub(super) fn update_widget_hover(&mut sel
 sub("src/widgets/battery.rs", ("fn read_devices() -> Option<Vec<Device>> {", '''fn read_devices() -> Option<Vec<Device>> {
     if !cfg!(test) { return Some([("MX Master 3S", 78, false, Kind::Mouse), ("Keychron K2", 41, false, Kind::Keyboard), ("Arctis Nova 7", 12, false, Kind::Headset), ("DualSense", 63, true, Kind::Controller)].into_iter().map(|(n, p, c, k)| Device { id: n.into(), name: n.into(), percent: p, charging: c, kind: k, hidden: false }).collect()); }'''))
 sub("src/widgets/usage.rs", ("        self.reading = self.source.lock().unwrap_or_else(|e| e.into_inner()).clone();", '''        self.reading = Reading::Ready(super::usage_data::Snapshot { observed_at: unix_now() - 60, windows: vec![UsageWindow { minutes: Some(300), used: 34.0, resets_at: Some(unix_now() + 7300) }, UsageWindow { minutes: Some(10080), used: 81.0, resets_at: Some(unix_now() + 250000) }] });'''))
+sub("src/widgets/usage.rs", ("    // The Windows shell supplies app artwork from installed packages. No logo files are bundled.", """    if !cfg!(test) {
+        let c: [f32; 3] = if matches!(provider, Provider::Claude) { [60.0, 130.0, 235.0] } else { [235.0, 235.0, 235.0] };
+        return Some(((0..64 * 64).flat_map(|i| { let (x, y) = ((i % 64) as f32 - 31.5, (i / 64) as f32 - 31.5);
+            let (r, w) = (x.hypot(y), y.atan2(x)); let a = (28.0 + 3.0 * (w * 8.0).cos() - r).clamp(0.0, 1.0) * (r - 9.0).clamp(0.0, 1.0);
+            [(c[0] * a) as u8, (c[1] * a) as u8, (c[2] * a) as u8, (255.0 * a) as u8] }).collect(), 64, 64));
+    }
+    // The Windows shell supplies app artwork from installed packages. No logo files are bundled."""))
 sub("src/widgets/music.rs", ("        let Some(now) = crate::media::current() else { return false };", '''        static AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
         let art = (0..96 * 96).flat_map(|i| { let (x, y) = (i % 96, i / 96); [(60 + y) as u8, (40 + x / 2) as u8, (230 - y) as u8, 255u8] }).collect::<Vec<u8>>();
-        let mut now = Now::default(); now.title = "Midnight Drive".into(); now.artist = "The Quiet Hours".into(); now.playing = true; now.can_prev = true; now.can_next = true; now.can_toggle = true; now.position = 63.0; now.length = 214.0; now.at = Some(*AT.get_or_init(std::time::Instant::now)); now.art = Some(std::sync::Arc::new((art, 96u32, 96u32)));'''))
+        let mut now = Now::default(); now.title = "Midnight Drive Along the Northern Coast".into(); now.artist = "The Quiet Hours".into(); now.playing = true; now.can_prev = true; now.can_next = true; now.can_toggle = true; now.position = 63.0; now.length = 214.0; now.at = Some(*AT.get_or_init(std::time::Instant::now)); now.art = Some(std::sync::Arc::new((art, 96u32, 96u32)));'''))
 
 sub("src/widgets/steam.rs", ("            self.downloads = d.clone();", '''            self.downloads = d.clone();
             if !cfg!(test) { self.downloads = [("Northlight Valley", 0.62f32, 48u64), ("Paper Boats", 0.2, 0)].into_iter().enumerate().map(|(i, (n, f, v))| Download {
@@ -62,10 +69,9 @@ sub("src/menu.rs",
  ("        if self.open && !self.entries.is_empty() { let _ = self.paint(); }", "        if self.open && !self.entries.is_empty() { let t = std::time::Instant::now(); let _ = self.paint(); crate::perf(\"paint\", t); }"),
  ("        if !m.layout() {\n            unsafe {", "        let t_ = std::time::Instant::now(); let ok_ = m.layout(); crate::perf(\"layout\", t_);\n        if !ok_ {\n            unsafe {"),
  ("        let _ = ShowWindow(hwnd, SW_SHOW);\n        let _ = SetForegroundWindow(hwnd);\n    }\n    hook(true);", "        let t = std::time::Instant::now();\n        let _ = ShowWindow(hwnd, SW_SHOW);\n        let _ = SetForegroundWindow(hwnd);\n        crate::perf(\"shown\", t);\n    }\n    hook(true);"))
-if "fn kept_emoji" not in open("src/cards/win.rs", encoding="utf8").read():
+if "if colour" in open("src/cards/win.rs", encoding="utf8").read():
     sub("src/cards/win.rs", ("        unsafe {\n            let family = if colour", "        unsafe {\n            let t_ = std::time::Instant::now(); if colour { let _ = self.ctx.Flush(None, None); }\n            let t0_ = std::time::Instant::now(); let _ = t_;\n            let family = if colour"),
  ("DWRITE_MEASURING_MODE_NATURAL);\n        }\n        Ok(())\n    }\n\n    fn outline(&self, r: D2D_RECT_F, round", "DWRITE_MEASURING_MODE_NATURAL);\n            if colour { let _ = self.ctx.Flush(None, None); crate::perf(\"emoji\", t0_); }\n        }\n        Ok(())\n    }\n\n    fn outline(&self, r: D2D_RECT_F, round"))
-else: sub("src/cards/win.rs", ("        let side = (px * 1.5)", "        let t0_ = std::time::Instant::now();\n        let side = (px * 1.5)"), ("        e.drawn.insert(key", "        crate::perf(\"made\", t0_);\n        e.drawn.insert(key"))
 # The same weather each time, without the internet.
 sub("src/widgets/weather.rs", ("fn fetch(city: &str, fahrenheit: bool, known: Option<(f64, f64, String)>) {", '''fn fetch(city: &str, fahrenheit: bool, known: Option<(f64, f64, String)>) {
     if !cfg!(test) {
@@ -73,8 +79,8 @@ sub("src/widgets/weather.rs", ("fn fetch(city: &str, fahrenheit: bool, known: Op
         with_state(|st| {
             st.fetched = Some(Instant::now()); st.got_for = (city.to_string(), fahrenheit); st.place = Some((0.0, 0.0, city.to_string()));
             st.now = Some(Weather { temp: 11.0, code: 2, is_day: true, high: 13.0, low: 7.0 });
-            st.ahead = Forecast { hours: vec![a("1 PM", 2, true, 11.0, 11.0), a("2 PM", 3, true, 12.0, 12.0), a("3 PM", 61, true, 13.0, 13.0), a("4 PM", 80, true, 12.0, 12.0), a("5 PM", 1, false, 10.0, 10.0), a("6 PM", 0, false, 9.0, 9.0)],
-                days: vec![a("Today", 2, true, 7.0, 13.0), a("Fri", 61, true, 6.0, 11.0), a("Sat", 0, true, 4.0, 10.0), a("Sun", 71, true, -1.0, 3.0), a("Mon", 95, true, 3.0, 8.0)] };
+            st.ahead = Forecast { hours: vec![a("1 PM", 0, true, 11.0, 11.0), a("2 PM", 1, true, 12.0, 12.0), a("3 PM", 3, true, 13.0, 13.0), a("4 PM", 45, true, 12.0, 12.0), a("5 PM", 2, false, 10.0, 10.0), a("6 PM", 0, false, 9.0, 9.0)],
+                days: vec![a("Today", 53, true, 7.0, 13.0), a("Fri", 63, true, 6.0, 11.0), a("Sat", 48, true, 4.0, 10.0), a("Sun", 73, true, -1.0, 3.0), a("Mon", 95, true, 3.0, 8.0)] };
         });
         let _ = &known; return;
     }'''))
