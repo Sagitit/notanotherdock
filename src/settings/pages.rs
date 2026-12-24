@@ -201,6 +201,10 @@ impl View<'_> {
         let mut cards = vec![icons, mark, background, shape];
         if c.bar() {
             let bar = &c.top_bar;
+            let own = match std::path::Path::new(&bar.picture).file_name() {
+                Some(name) if bar.icon == "picture" => format!("{}. A shape in one colour takes the colour of the bar's letters.", name.to_string_lossy()),
+                _ => "A picture from your PC. PNG with a see-through background looks best.".into(),
+            };
             let mut top = card(
                 "\u{E737}",
                 "Top bar",
@@ -216,6 +220,11 @@ impl View<'_> {
                     Section {
                         header: Some("What it shows"),
                         rows: vec![
+                            row("bar_icon", "\u{E8B9}", "Icon", "At the start of the bar. It opens the dock's menu.", Choice(vec![("dock".into(), "Not Another Dock".into()), ("windows".into(), "Windows".into()), ("picture".into(), "Your own".into())])),
+                            Row {
+                                enabled: bar.icon == "picture",
+                                ..row("bar_picture", "\u{E8E5}", "Your own icon", &own, Button("Choose"))
+                            },
                             row("bar_window_menu", "\u{E737}", "Window menu", "Your open windows, beside the app's name", Toggle),
                             row("bar_search", "\u{E721}", "Search button", "The magnifying glass. Your search shortcut works without it.", Toggle),
                             row("bar_date", "\u{E787}", "Date", "Beside the time", Toggle),

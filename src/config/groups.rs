@@ -465,6 +465,12 @@ pub struct BarConfig {
     /// "small", "medium" or "large".
     #[serde(rename = "bar_size")]
     pub size: String,
+    /// What's at its start and opens the dock's menu: "dock", "windows" or "picture".
+    #[serde(rename = "bar_icon")]
+    pub icon: String,
+    /// The file of the person's own picture for it.
+    #[serde(rename = "bar_picture")]
+    pub picture: String,
     #[serde(rename = "bar_search")]
     pub search: bool,
     #[serde(rename = "bar_window_menu")]
@@ -478,7 +484,7 @@ pub struct BarConfig {
 
 impl Default for BarConfig {
     fn default() -> Self {
-        Self { style: "clear".into(), size: "medium".into(), search: true, window_menu: true, date: true, widgets: Default::default() }
+        Self { style: "clear".into(), size: "medium".into(), icon: "dock".into(), picture: String::new(), search: true, window_menu: true, date: true, widgets: Default::default() }
     }
 }
 

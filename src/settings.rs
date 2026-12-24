@@ -1204,6 +1204,7 @@ impl View<'_> {
             "indicator_color" => preset(&MARK_COLORS, &c.appearance.indicator_color),
             "bar_style" => c.top_bar.style.clone(),
             "bar_size" => c.top_bar.size.clone(),
+            "bar_icon" => c.top_bar.icon.clone(),
             _ if key.starts_with("bar:") => c.top_bar.widget(&key[4..]).into(),
             "lamp_style" => if c.animation.lamp_style.trim().eq_ignore_ascii_case("genie") { "genie".into() } else { "scale".into() },
             "indicator_style" => match c.appearance.indicator_style.trim().to_lowercase().as_str() {
@@ -1532,6 +1533,7 @@ impl Settings {
             "lamp_style" => self.document.cfg.animation.lamp_style = v.into(),
             "bar_style" => self.document.cfg.top_bar.style = v.into(),
             "bar_size" => self.document.cfg.top_bar.size = v.into(),
+            "bar_icon" => self.document.cfg.top_bar.icon = v.into(),
             _ if key.starts_with("bar:") => {
                 self.document.cfg.top_bar.widgets.insert(key[4..].into(), v.into());
             }
@@ -3764,6 +3766,25 @@ fn run(hwnd: HWND, action: Action) {
             },
             _ => {}
         },
+        Action::Button("bar_picture") => match library::bar_picture(hwnd) {
+            Ok(Some(file)) => {
+                let path = file.to_string_lossy().into_owned();
+                if crate::barmark::readable(&path) {
+                    with(|s| {
+                        s.document.cfg.top_bar.icon = "picture".into();
+                        s.document.cfg.top_bar.picture = path;
+                        s.save();
+                        s.draw();
+                    });
+                } else {
+                    unsafe { MessageBoxW(hwnd, w!("This file couldn't be opened as a picture. Try a PNG, JPG or ICO file."), w!("Your own icon"), MB_OK | MB_ICONWARNING) };
+                }
+            }
+            Err(error) => unsafe {
+                MessageBoxW(hwnd, &HSTRING::from(error.to_string()), w!("Your own icon"), MB_OK | MB_ICONWARNING);
+            },
+            _ => {}
+        },
         Action::Button("search_index") => crate::apps::launch(&crate::apps::system_program("control.exe"),"/name Microsoft.IndexingOptions"),
         Action::Button(key @ ("search_reset_learning" | "search_reset_files")) => {
             let files = key == "search_reset_files";
@@ -4087,7 +4108,7 @@ mod tests {
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "glass_theme", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
-        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_follow", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_window_menu", "bar_search", "bar_date", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
+        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_follow", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_icon", "bar_picture", "bar_window_menu", "bar_search", "bar_date", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
