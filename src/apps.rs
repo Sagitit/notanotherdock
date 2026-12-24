@@ -474,6 +474,23 @@ pub fn open_windows() -> Vec<HWND> {
     tops
 }
 
+/// The apps' windows that are minimized.
+pub fn minimized_windows() -> Vec<HWND> {
+    unsafe extern "system" fn look(hwnd: HWND, found: LPARAM) -> BOOL {
+        unsafe {
+            if IsIconic(hwnd).as_bool() && is_app_window(hwnd, std::process::id()) {
+                (*(found.0 as *mut Vec<HWND>)).push(hwnd);
+            }
+            TRUE
+        }
+    }
+    let mut found: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(look), LPARAM(&mut found as *mut _ as isize));
+    }
+    found
+}
+
 /// Has Win+D put `hwnd` away? A window that can't be minimized (one with a dialog open) stays, and
 /// the desktop comes up over it.
 pub fn put_away(hwnd: HWND) -> bool {
@@ -750,6 +767,22 @@ pub fn minimize(engine: &std::rc::Rc<crate::gfx::Engine>, hwnd: HWND) {
         let _ = ShowWindow(hwnd, SW_MINIMIZE);
     }
     crate::minanim::after_minimize(hwnd, shown);
+}
+
+/// Switches to a window. A minimized one comes back out of its dock icon, if it has one.
+pub fn bring_back(engine: &std::rc::Rc<crate::gfx::Engine>, hwnd: HWND) {
+    if is_admin_window(hwnd) {
+        // (The dock may not restore it itself, but Windows does.)
+        unsafe { SwitchToThisWindow(hwnd, true) };
+        return;
+    }
+    if unsafe { IsIconic(hwnd) }.as_bool()
+        && let Some((icon, dock)) = crate::dock::restore_spot(hwnd)
+        && crate::minanim::restore(engine, hwnd, icon, dock)
+    {
+        return;
+    }
+    activate(hwnd);
 }
 
 pub fn close(hwnd: HWND) {

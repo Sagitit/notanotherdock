@@ -244,6 +244,13 @@ enum Mark {
     /// The dock's own mark, and Quick Settings' two switches.
     Dock,
     Switches,
+    /// Four squares, for Windows.
+    Panes,
+}
+
+/// The colour of the bar's letters and symbols (red, green, blue, opacity), dark or white.
+fn ink(dark: bool) -> [f32; 4] {
+    if dark { [0.05, 0.1, 0.14, 0.95] } else { [1.0; 4] }
 }
 
 /// How an item is drawn just now, on its way to its place or out of the bar.
@@ -1121,7 +1128,16 @@ impl Bar {
         let mut x = (SIDE * s).round();
         let mark = pill(x, (38.0 * s).round());
         parts.push((Part::Dock, mark));
-        items.push(item("dock", mark, vec![Mark::Dock]));
+        // (A picture that's gone or can't be read: the dock's own mark again.)
+        let look = &self.shown.look;
+        let side = (17.0 * s).round();
+        let own = (look.icon == "picture").then(|| crate::barmark::picture(&look.picture, side as u32, ink(self.shown.ink))).flatten();
+        let sign = match own {
+            Some(picture) => Mark::Picture(picture, ((mark.right - mark.left - side) * 0.5).round(), side, 0.0),
+            None if look.icon == "windows" => Mark::Panes,
+            None => Mark::Dock,
+        };
+        items.push(item("dock", mark, vec![sign]));
         x = mark.right;
         let pad = (10.0 * s).round();
         for (part, text, weight) in [(Part::App, self.shown.app.as_str(), DWRITE_FONT_WEIGHT_BOLD), (Part::Windows, "Window", DWRITE_FONT_WEIGHT_MEDIUM)] {
@@ -1306,7 +1322,8 @@ impl Bar {
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
             crate::gfx::crisp_text(&ctx, &dwrite);
             let result = (|| -> Result<()> {
-                let ink = if self.shown.ink { D2D1_COLOR_F { r: 0.05, g: 0.1, b: 0.14, a: 0.95 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } };
+                let [r, g, b, a] = ink(self.shown.ink);
+                let ink = D2D1_COLOR_F { r, g, b, a };
                 let brush = ctx.CreateSolidColorBrush(&ink, None)?;
                 let any: ID2D1Brush = brush.cast()?;
                 let round = |l: f32, t: f32, w: f32, h: f32, r: f32| D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: l, top: t, right: l + w, bottom: t + h }, radiusX: r, radiusY: r };
@@ -1345,6 +1362,14 @@ impl Bar {
                                 let (mx, my) = (width * 0.5 - 12.0 * k, mid - 12.5 * k);
                                 for (l, t, w, h, r) in [(2.0, 15.5, 20.0, 4.6, 2.3), (3.4, 9.0, 4.8, 4.8, 1.5), (9.0, 5.0, 6.0, 8.8, 1.8), (15.8, 9.0, 4.8, 4.8, 1.5)] {
                                     ctx.FillRoundedRectangle(&round(mx + l * k, my + t * k, w * k, h * k, r * k), &brush);
+                                }
+                            }
+                            Mark::Panes => {
+                                // On whole pixels, so the gaps are sharp.
+                                let (one, gap) = ((6.6 * s).round(), s.round().max(1.0));
+                                let (l, t) = ((width * 0.5 - one - gap * 0.5).round(), (mid - one - gap * 0.5).round());
+                                for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                                    ctx.FillRoundedRectangle(&round(l + x * (one + gap), t + y * (one + gap), one, one, 0.8 * s), &brush);
                                 }
                             }
                             Mark::Switches => {
@@ -1580,7 +1605,7 @@ const SIZES: [(&str, &str); 3] = [("small", "Small"), ("medium", "Medium"), ("la
 /// A right-click on a widget: how much of it shows in the bar.
 fn size_menu(id: WidgetId) -> Vec<Entry> {
     let now = BAR_CFG.with(|c| c.borrow().widget(id.key()).to_string());
-    let mut e = vec![Entry::Header(id.title().into())];
+    let mut e = vec![Entry::Header(crate::menu::title_case(id.title()))];
     e.extend(SIZES.iter().enumerate().map(|(i, (key, name))| Entry::tick(SIZE + i, name, *key == now)));
     e.push(Entry::Separator);
     e.push(Entry::item(WIDGET_OFF, "Remove from the bar", None));
@@ -1766,11 +1791,15 @@ fn windows_menu(front: HWND) -> (Vec<Entry>, Vec<HWND>) {
         Entry::item(MINIMIZE, "Minimize", None).enabled(style & WS_MINIMIZEBOX.0 != 0),
         Entry::item(ZOOM, if zoomed { "Restore Size" } else { "Maximize" }, None).enabled(style & WS_MAXIMIZEBOX.0 != 0),
     ];
-    let list: Vec<HWND> = crate::apps::open_windows().into_iter().take(14).collect();
-    if !list.is_empty() {
-        e.push(Entry::Separator);
-    }
+    let mut list = crate::apps::open_windows();
+    list.truncate(14);
+    let open = list.len();
+    // The minimized ones after them, to bring them back.
+    list.extend(crate::apps::minimized_windows().into_iter().take(10));
     for (i, w) in list.iter().enumerate() {
+        if i == 0 || i == open {
+            e.push(Entry::Separator);
+        }
         e.push(Entry::tick(WINDOW + i, &shorten(&title(*w), 48), *w == front));
     }
     (e, list)
@@ -1974,7 +2003,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         },
         Some(k) if k >= WINDOW => {
             if let Some(w) = list.get(k - WINDOW) {
-                crate::apps::activate(*w);
+                crate::apps::bring_back(&engine, *w);
             }
         }
         _ => {}
