@@ -24,7 +24,7 @@ def shoot(act, peek, box):
     fr = []; threading.Timer(.1, act).start(); t0 = time.time()
     while time.time() - t0 < SECS: t = time.time() - t0; fr.append((t, grab(peek, box)))
     return fr
-SECS = 8.6
+SECS = 9; ICON = (1095, 1036)
 B = (560, 740, 1360, 1080)
 def run(name, mode, box=B, big=False, **cfg):
     os.environ["POUR"] = mode; common.TEST = "0"; peek = cfg.get("background_color") == "liquid" and not cfg.get("show_in_recordings")
@@ -33,7 +33,7 @@ def run(name, mode, box=B, big=False, **cfg):
     u.ShowWindow(H(win), 3 if big else 9)
     if not big: u.MoveWindow(H(win), 520, 120, 900, 560, 1)
     u.SetForegroundWindow(H(win)); u.SetCursorPos(1910, 5); time.sleep(4)
-    for way, act in (("min", lambda: u.ShowWindow(H(win), 6)), ("res", lambda: u.ShowWindow(H(win), 9))):
+    for way, act in (("min", lambda: u.ShowWindow(H(win), 6)), ("res", lambda: (u.SetCursorPos(*ICON), time.sleep(.3), u.mouse_event(2, 0, 0, 0, 0), time.sleep(.05), u.mouse_event(4, 0, 0, 0, 0)))):
         fr = shoot(act, peek, box); print("Z STAT", name, way, len(fr), "iconic", u.IsIconic(H(win)))
         w, h = (box[2] - box[0]) // 2, (box[3] - box[1]) // 2; ts = [.3, 1.2, 2.2, 3, 3.6, 4.2, 5, 5.8, 6.6, 7.4]
         sh = Image.new("RGB", (5 * (w + 4), 2 * (h + 4))); d = ImageDraw.Draw(sh)
@@ -58,7 +58,7 @@ _r = run
 def run(name, *a, **k):
     global NAME; NAME = name; _r(name, *a, **k)
 L = dict(background_color="liquid", show_in_recordings=False); R = dict(background_color="liquid", show_in_recordings=True)
-run("real-off", "off", **L); run("real-on", "on", **L); run("rec-off", "off", **R); run("rec-on", "on", **R)
-run("acrylic-off", "off", show_in_recordings=True); run("acrylic-on", "on", show_in_recordings=True); run("big-on", "on", big=True, **R); run("big-off", "off", big=True, **R)
-run("left-on", "on", box=(0, 200, 560, 880), dock_edge="left", **R); run("right-on", "on", box=(1360, 200, 1920, 880), dock_edge="right", **L)
-run("hide-on", "on", big=True, smart_hide=True, **R)
+run("real-off", "off", **L); run("real-on", "on", **L); run("rec-on", "on", **R); run("acrylic-on", "on", show_in_recordings=True)
+run("big-on", "on", big=True, **R); run("big-off", "off", big=True, **R)
+run("hide-on", "on", auto_hide=True, **R)
+ICON = (40, 675); run("left-on", "on", box=(0, 200, 560, 880), dock_edge="left", **R)
