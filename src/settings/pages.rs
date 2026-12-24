@@ -456,7 +456,11 @@ impl View<'_> {
                         "qs_tips",
                         "\u{E946}",
                         "Choosing the tiles",
-                        "Click the pencil at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it.",
+                        if self.cfg.glass().liquid {
+                            "Click Edit Controls at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it."
+                        } else {
+                            "Click the pencil at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it."
+                        },
                         Note,
                     )],
                 },

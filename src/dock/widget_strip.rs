@@ -925,7 +925,7 @@ impl Dock {
     fn widget_menu_entries(&self, id: crate::widgets::WidgetId) -> Vec<crate::menu::Entry> {
         use crate::menu::Entry;
         use crate::widgets::Opt;
-        let mut entries = vec![Entry::Header(id.title().to_string())];
+        let mut entries = vec![Entry::Header(if self.cfg.glass().liquid { crate::menu::title_case(id.title()) } else { id.title().to_string() })];
         let opts = crate::widgets::options(id);
         for (k, o) in opts.iter().enumerate() {
             let at = 300 + k;

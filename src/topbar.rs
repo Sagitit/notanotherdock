@@ -1583,7 +1583,7 @@ const SIZES: [(&str, &str); 3] = [("small", "Small"), ("medium", "Medium"), ("la
 /// A right-click on a widget: how much of it shows in the bar.
 fn size_menu(id: WidgetId) -> Vec<Entry> {
     let now = BAR_CFG.with(|c| c.borrow().widget(id.key()).to_string());
-    let mut e = vec![Entry::Header(id.title().into())];
+    let mut e = vec![Entry::Header(crate::menu::title_case(id.title()))];
     e.extend(SIZES.iter().enumerate().map(|(i, (key, name))| Entry::tick(SIZE + i, name, *key == now)));
     e.push(Entry::Separator);
     e.push(Entry::item(WIDGET_OFF, "Remove from the bar", None));
@@ -1751,11 +1751,15 @@ fn windows_menu(front: HWND) -> (Vec<Entry>, Vec<HWND>) {
         Entry::item(MINIMIZE, "Minimize", None).enabled(style & WS_MINIMIZEBOX.0 != 0),
         Entry::item(ZOOM, if zoomed { "Restore Size" } else { "Maximize" }, None).enabled(style & WS_MAXIMIZEBOX.0 != 0),
     ];
-    let list: Vec<HWND> = crate::apps::open_windows().into_iter().take(14).collect();
-    if !list.is_empty() {
-        e.push(Entry::Separator);
-    }
+    let mut list = crate::apps::open_windows();
+    list.truncate(14);
+    let open = list.len();
+    // The minimized ones after them, to bring them back.
+    list.extend(crate::apps::minimized_windows().into_iter().take(10));
     for (i, w) in list.iter().enumerate() {
+        if i == 0 || i == open {
+            e.push(Entry::Separator);
+        }
         e.push(Entry::tick(WINDOW + i, &shorten(&title(*w), 48), *w == front));
     }
     (e, list)
@@ -1937,7 +1941,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         },
         Some(k) if k >= WINDOW => {
             if let Some(w) = list.get(k - WINDOW) {
-                crate::apps::activate(*w);
+                crate::apps::bring_back(&engine, *w);
             }
         }
         _ => {}
