@@ -53,6 +53,11 @@ jobs:
           - { n: new, run: t_new.py }
           - { n: again, run: t_again.py }
           - { n: styles, run: t_styles.py }
+          - { n: fade-one, run: t_fade.py }
+          - { n: fade-two, run: t_fade.py two, two: true }
+          - { n: closing, run: t_close.py }
+          - { n: wide, run: t_wide.py }
+          - { n: hold, run: t_hold.py }
           - { n: old, run: t_old.py }
           - { n: long-liquid, run: t_long.py liquid 40 }
           - { n: long-acrylic, run: t_long.py acrylic 40 }

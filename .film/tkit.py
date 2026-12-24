@@ -95,3 +95,18 @@ def done(p, out):
     for f in set(glob.glob(cfgd + r"\**\*.log", recursive=True) + glob.glob(out + r"\**\*.log", recursive=True)): print("Z LOG", os.path.basename(f), open(f, errors="replace").read()[-5000:].replace("\n", "\nZ LOG "), flush=True)
     for f in glob.glob(cfgd + r"\**\*crash*", recursive=True): say("crash file", f)
     say("FAILED:", bad)
+# ---- For the changes that fade and glide.
+COL = {"clear": "#FFFFFF14", "black": "#000000FF"}
+def quick_conf(**m):
+    json.dump(dict(base, **m), open(cfgd + r"\config.json.tmp", "w"))
+    for _ in range(40):
+        try: os.replace(cfgd + r"\config.json.tmp", cfgd + r"\config.json"); break
+        except PermissionError: time.sleep(.02)
+def far(a, b, by=26):
+    # How many pixels clearly differ, and where.
+    if a.size != b.size: return -1, None
+    g = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v > by else 0); return g.histogram()[255], g.getbbox()
+def allscreens(): return ImageGrab.grab(all_screens=True)
+def pair(name, a, b):
+    im = Image.new("RGB", (a.width, a.height + b.height + 6), (255, 0, 255)); im.paste(a, (0, 0)); im.paste(b, (0, a.height + 6)); send(name, im)
+def wheel(n): u.mouse_event(0x800, 0, 0, C.c_ulong(n & 0xffffffff), 0)
