@@ -3709,7 +3709,8 @@ impl Dock {
             Place::Side {anchor,left}
         } else { Place::Above { centre_x: centre_x.unwrap_or(pt.x), bottom: dock_top - (10.0 * m.s) as i32 } };
         let (engine, hwnd) = (self.gfx.engine(), self.hwnd);
-        crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
+        let hidden = over.and_then(|_| crate::overflow::button());
+        let picked = crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
             // The clock keeps ticking while the menu is open.
             Event::Timer(id) if id == TIMER_STATUS => {
                 unsafe {
@@ -3757,7 +3758,12 @@ impl Dock {
                 None => Reply::Pass,
             },
             _ => Reply::Pass,
-        })
+        });
+        // (Opened from this menu, the settings go back to the button of the hidden icons.)
+        if let Some(button) = hidden.filter(|_| picked.is_some()) {
+            crate::settings::belongs_to(button);
+        }
+        picked
     }
 
     /// Not Another Dock's tray icon was clicked: the dock comes up (if hidden) with its own menu

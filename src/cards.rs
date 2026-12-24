@@ -451,9 +451,9 @@ impl Pen<'_> {
     fn quote(&self, r: D2D_RECT_F, [symbol, name, price, change]: [&String; 4], up: bool, points: &[f32], before: f32, grown: f32) -> Result<()> {
         let c = if up { green(self.dark) } else { RED };
         let (l, rt, ink) = (r.left + 12.0, r.right - 12.0, self.ink());
-        self.text(symbol, rect(l, r.top + 6.0, l + 104.0, r.top + 25.0), 13.5, 700, -1, ink, 0.95)?;
-        self.text(name, rect(l, r.top + 24.0, l + 104.0, r.top + 41.0), 11.0, 400, -1, ink, 0.62)?;
-        let area = rect(l + 114.0, r.top + 10.0, rt - 80.0, r.bottom - 10.0);
+        self.text(symbol, rect(l, r.top + 6.0, l + 118.0, r.top + 25.0), 13.5, 700, -1, ink, 0.95)?;
+        self.text(name, rect(l, r.top + 24.0, l + 118.0, r.top + 41.0), 11.0, 400, -1, ink, 0.62)?;
+        let area = rect(l + 127.0, r.top + 10.0, rt - 80.0, r.bottom - 10.0);
         let (line, level) = chart(points, Some(before), area);
         if line.len() > 1 {
             unsafe {

@@ -507,8 +507,11 @@ pub(super) fn answer(ask: Ask) {
     if ask == Ask::Nothing {
         return;
     }
-    let Some(engine) = with(|c| c.gfx.engine()) else { return };
+    let Some((engine, button)) = with(|c| (c.gfx.engine(), c.stage.from())) else { return };
     close();
+    if matches!(ask, Ask::Setup(_)) {
+        crate::settings::belongs_to(button);
+    }
     match ask {
         Ask::Open(uri) => crate::status::open(uri),
         Ask::Setup(Some(id)) => crate::settings::open_widget(&engine, id),
