@@ -3690,12 +3690,17 @@ impl Dock {
         }
         // Asked for from the hidden icons (the dock's own icon is one of them): above their panel,
         // which would otherwise be covered.
+        let button = crate::tray::own_button();
         let over = crate::overflow::panel().filter(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom);
         let place = if let Some((panel, hangs)) = over {
             let half = (20.0 * m.s) as i32;
             crate::menu::grow_from(RECT { left: pt.x - half, top: pt.y - half, right: pt.x + half, bottom: pt.y + half });
             let gap = (10.0 * m.s) as i32;
             if hangs { Place::Below { centre_x: pt.x, top: panel.bottom + gap } } else { Place::Above { centre_x: pt.x, bottom: panel.top - gap } }
+        } else if let Some(r) = button.filter(|r| crate::topbar::holds(*r)) {
+            // From the dock's icon in the bar at the top, or from the hidden icons there.
+            crate::menu::grow_from(r);
+            Place::Below { centre_x: (r.left + r.right) / 2, top: r.bottom + (r.bottom - r.top) / 3 }
         } else if self.cfg.layout.dock_edge.side() {
             let left = self.cfg.layout.dock_edge == config::Edge::Left;
             let mut anchor = self.glass_rect();

@@ -596,6 +596,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                             crate::traymenu::right_click(&engine, owner, &key, at, at.x, if hangs { panel.bottom } else { panel.top }, hangs);
                         }
                     } else {
+                        // The panel is gone by the time the dock's own menu comes: that opens from "^".
+                        if let Some(button) = with(|o| o.stage.from()) {
+                            crate::tray::from_button(&key, button);
+                        }
                         close();
                         crate::tray::click(&key, crate::tray::Click::Left, at);
                     }
