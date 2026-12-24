@@ -173,7 +173,7 @@ fn the_bars_picture_is_kept_as_a_copy() {
     let second = copy(&from, &folder, 7).unwrap();
     let third = copy(&second, &folder, 7).unwrap();
     std::fs::remove_file(&from).unwrap();
-    assert!(first != second && !first.exists() && !second.exists());
+    assert!(first != second && second != third && std::fs::read_dir(&folder).unwrap().count() == 1);
     assert_eq!((std::fs::read_to_string(&third).unwrap().as_str(), third.file_name().unwrap().to_str()), ("two", Some("leaf.png")));
     std::fs::remove_dir_all(&at).unwrap();
 }
