@@ -400,6 +400,11 @@ impl Calendar {
             let was = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
             let (layered, through) = (WS_EX_LAYERED.0 as isize, WS_EX_TRANSPARENT.0 as isize);
             SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if on { was | layered | through } else if self.soft { was & !through } else { was & !(through | layered) });
+            if self.soft && was & layered == 0 {
+                // (Without this, Windows doesn't say who gets a click on a layered window: some went
+                // to the desktop.)
+                let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
         }
     }
 
