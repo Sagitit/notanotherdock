@@ -23,7 +23,7 @@ jobs:
           rustup toolchain install $env:TC --profile minimal
           foreach ($which in @('${{ matrix.what }}')) {
             Remove-Item -Recurse src
-            git checkout -q $(if ($which -eq 'before') { 'origin/main' } else { 'a1c8491' }) -- src
+            git checkout -q $(if ($which -eq 'before') { 'origin/main' } else { 'a1c8491' }) -- src Cargo.toml Cargo.lock
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
             python .film\stats.py
             python .film\marks.py
