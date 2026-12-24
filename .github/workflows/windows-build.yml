@@ -4,12 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       source: { type: string, description: The commit to measure, default: '' }
+      live: { type: string, description: The commit to look at live, default: '' }
 permissions:
   contents: read
 jobs:
   sweep:
     runs-on: windows-2025
     timeout-minutes: 40
+    if: inputs.source
     env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -25,3 +27,24 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip -q install pillow
           python .sweep\pack.py
+  live:
+    runs-on: windows-2025
+    timeout-minutes: 50
+    if: inputs.live
+    strategy: { fail-fast: false, matrix: { what: [dark, light, flyouts, board, tiles, liquid] } }
+    env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Look
+        run: |
+          rustup toolchain install $env:TC --profile minimal
+          Remove-Item -Recurse src; git checkout -q ${{ inputs.live }} -- src Cargo.toml Cargo.lock build.rs assets
+          python .film\stats.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$env:TC" build --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          mkdir D:\run\after -Force | Out-Null
+          copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
+          python -m pip -q install pillow
+          python .film\live.py ${{ matrix.what }}
