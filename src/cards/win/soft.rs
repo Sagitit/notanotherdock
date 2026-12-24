@@ -184,7 +184,7 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
     let Some(pen) = s.pen else { return Ok(()) };
     let r = at.r;
     let (mid, x, room) = ((r.top + r.bottom) / 2.0, (r.left + r.right) / 2.0, r.right - r.left);
-    let (ink, dim) = (s.ink(), if s.dark() { 0.72 } else { 0.66 });
+    let (ink, dim) = (s.ink(), if s.dark() { 0.74 } else if look == Look::Soft { 0.66 } else { 0.84 });
     let m = |t: &str, size: f32, weight: i32| pen.width(t, size, weight).unwrap_or(0.0);
     let from = |t: &str, x: f32, y: f32, size: f32, weight: i32, c: Rgb, a: f32| {
         if a <= 0.0 { return Ok(()) }
