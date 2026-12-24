@@ -160,6 +160,8 @@ pub trait Widget {
 /// The docks tucked away (by window): widgets pause only when every dock is.
 static HIDDEN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 static DOCKS_SEEN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+/// The top bars on screen.
+static BARS_SHOWN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 
 /// When a widget was last being resized (widgets that take turns wait while one is).
 static RESIZED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
@@ -194,12 +196,32 @@ pub fn resized_within(d: std::time::Duration) -> bool {
     RESIZED.lock().ok().and_then(|r| *r).is_some_and(|t| t.elapsed() < d)
 }
 
-/// Whether the dock is showing (widgets that read things in the background pause while it's
-/// tucked away).
+/// Whether a dock or a top bar is showing (widgets that read things in the background pause while
+/// there's none to see them in).
 pub fn dock_shown() -> bool {
-    let hidden = HIDDEN.lock().map(|h| h.len()).unwrap_or(0);
-    let seen = DOCKS_SEEN.lock().map(|s| s.len()).unwrap_or(0);
-    hidden == 0 || hidden < seen
+    let count = |of: &std::sync::Mutex<Vec<isize>>| of.lock().map(|l| l.len()).unwrap_or(0);
+    any_shown(count(&HIDDEN), count(&DOCKS_SEEN), count(&BARS_SHOWN))
+}
+
+fn any_shown(hidden: usize, docks: usize, bars: usize) -> bool {
+    bars > 0 || hidden == 0 || hidden < docks
+}
+
+#[test]
+fn widgets_read_while_a_dock_or_a_bar_shows() {
+    assert!(any_shown(0, 1, 0) && any_shown(1, 2, 0) && !any_shown(2, 2, 0));
+    // The dock tucked away, the top bar still there.
+    assert!(any_shown(1, 1, 1));
+}
+
+/// A top bar shows, or went away (for a full-screen window, or for good).
+pub fn set_bar_shown(bar: isize, shown: bool) {
+    if let Ok(mut b) = BARS_SHOWN.lock() {
+        b.retain(|&b| b != bar);
+        if shown {
+            b.push(bar);
+        }
+    }
 }
 
 pub fn set_dock_shown(dock: isize, shown: bool) {
