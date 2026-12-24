@@ -24,14 +24,12 @@ sub("src/dock/widget_strip.rs", ("    pub(super) fn widget_at(&self, x: f32, y: 
         { let mut wr = RECT::default(); unsafe { let _ = GetWindowRect(self.hwnd, &mut wr); }
           let _ = std::fs::write("D:\\\\slots.txt", self.strip.slots.iter().enumerate().map(|(i, w)| format!("{}|{}|{}|{}\\n", w.widget.id().key(), wr.left + self.layout.widget_left[i] as i32, w.state.w as i32, wr.bottom)).collect::<String>()); }
 '''))
-s = open("src/menu.rs", encoding="utf8").read().replace("\r\n", "\n")
-i = s.index("pub fn run_with("); t = s[i:]
-for a, b in [("        let m = create(engine)?;\n", '        crate::morph::mark("create");\n        let m = create(engine)?;\n        crate::morph::mark("created");\n'),
-             ("        if !m.layout() {\n", '        crate::morph::mark("entries");\n        let laid = m.layout();\n        crate::morph::mark("laid out");\n        if !laid {\n'),
-             ("        m.draw();\n", '        m.draw();\n        crate::morph::mark("drawn");\n'),
-             ("    hook(true);\n", '    crate::morph::mark("shown");\n    hook(true);\n')]:
-    assert a in t, a; t = t.replace(a, b, 1)
-s = s[:i] + t
-a = "    fn tick(&mut self) {\n"; assert a in s
-s = s.replace(a, a + '        crate::morph::mark("tick");\n', 1)
-open("src/menu.rs", "w", encoding="utf8", newline="\n").write(s)
+
+def fn(p, head, pairs):
+    s = open(p, encoding="utf8").read().replace("\r\n", "\n"); i = s.index(head); t = s[i:]
+    for a, b in pairs:
+        assert a in t, (p, a); t = t.replace(a, b, 1)
+    open(p, "w", encoding="utf8", newline="\n").write(s[:i] + t)
+fn("src/menu.rs", "pub fn run_with(", [("        if !m.layout() {\n", '        crate::morph::mark("entries");\n        let laid = m.layout();\n        crate::morph::mark("laid out");\n        if !laid {\n'), ("        m.draw();\n", '        m.draw();\n        crate::morph::mark("drawn");\n'), ("    hook(true);\n", '    crate::morph::mark("shown");\n    hook(true);\n')])
+for p in ("src/calendar.rs", "src/quick.rs"):
+    fn(p, "\nfn open(engine", [("    let hwnd = with(|c| {\n", '    crate::morph::mark("entries");\n    let hwnd = with(|c| {\n'), ("        c.draw();\n", '        crate::morph::mark("laid out");\n        c.draw();\n        crate::morph::mark("drawn");\n'), ("    hook(true);\n", '    crate::morph::mark("shown");\n    hook(true);\n')])
