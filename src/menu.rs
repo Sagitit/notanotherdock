@@ -26,12 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 // Layout, in DIPs.
-const PAD: f32 = 5.0;
-const ROW_H: f32 = 34.0;
 const SEP_H: f32 = 9.0;
-const HEAD_H: f32 = 38.0;
-const LABEL_H: f32 = 26.0;
-const INSET: f32 = 5.0;
 const GLYPH_W: f32 = 36.0;
 const TRAIL_W: f32 = 56.0;
 const INDENT: f32 = 16.0;
@@ -41,7 +36,19 @@ const FONT: f32 = 13.0;
 const RADIUS: f32 = 8.0;
 /// With liquid glass: rounder, and the rows a little closer together.
 const SOFT_RADIUS: f32 = 13.0;
-const SOFT_ROW_H: f32 = 28.0;
+/// The room a menu gives its rows.
+struct Steps {
+    /// Round all of them.
+    pad: f32,
+    row: f32,
+    /// A row with a text box.
+    field: f32,
+    head: f32,
+    label: f32,
+}
+/// (Windows' own steps of 4.)
+const STEPS: Steps = Steps { pad: 4.0, row: 36.0, field: 36.0, head: 40.0, label: 28.0 };
+const SOFT_STEPS: Steps = Steps { pad: 5.0, row: 28.0, field: 34.0, head: 38.0, label: 26.0 };
 const MIN_W: f32 = 220.0;
 const MAX_W: f32 = 420.0;
 
@@ -148,6 +155,41 @@ pub enum Entry {
     /// A round button with only a symbol, up to three in a row (play and skip). The menu stays.
     Button { id: usize, symbol: crate::symbols::Symbol, enabled: bool },
     Tile { id: usize, drag_id: usize, name: String, path: String, appearance: IconAppearance, drop_area: RECT },
+}
+
+/// Entry `at.0`, or item `at.1` of the group there.
+fn entry_at(entries: &[Entry], at: (usize, Option<usize>)) -> Option<&Entry> {
+    let top = entries.get(at.0)?;
+    match (top, at.1) {
+        (_, None) => Some(top),
+        (Entry::Group { entries, .. }, Some(j)) => entries.get(j),
+        _ => None,
+    }
+}
+
+/// Whether a click begun on `old` still means the same on `new`, which took its place. Its numbers
+/// and ticks may have changed. Ids alone don't tell: in some lists they only count the places.
+fn same_entry(old: &Entry, new: &Entry) -> bool {
+    use crate::cards::Card;
+    match (old, new) {
+        (Entry::Item { id: a, text: s, .. }, Entry::Item { id: b, text: t, .. })
+        | (Entry::Rich { id: a, title: s, .. }, Entry::Rich { id: b, title: t, .. })
+        | (Entry::Tile { id: a, path: s, .. }, Entry::Tile { id: b, path: t, .. }) => a == b && s == t,
+        (Entry::Group { text: s, .. }, Entry::Group { text: t, .. }) => s == t,
+        (Entry::Field { id: a, .. }, Entry::Field { id: b, .. }) | (Entry::Button { id: a, .. }, Entry::Button { id: b, .. }) => a == b,
+        (Entry::Card { id: a, card: s }, Entry::Card { id: b, card: t }) => a == b && match (s, t) {
+            (Card::Quote { symbol: s, .. }, Card::Quote { symbol: t, .. }) => s == t,
+            (Card::Link { title: s, .. }, Card::Link { title: t, .. })
+            | (Card::Graph { title: s, .. }, Card::Graph { title: t, .. })
+            | (Card::Dial { title: s, .. }, Card::Dial { title: t, .. }) => s == t,
+            // (Only one of these in a menu.)
+            _ => std::mem::discriminant(s) == std::mem::discriminant(t),
+        },
+        (Entry::Spot(a), Entry::Spot(b)) => a.id == b.id && a.what == b.what,
+        (Entry::Source { id: a, title: s, detail: u, .. }, Entry::Source { id: b, title: t, detail: v, .. }) => a == b && s == t && u == v,
+        (Entry::Footer { id: a, .. }, Entry::Footer { id: b, .. }) => a == b,
+        _ => false,
+    }
 }
 
 /// Items that go by [`title_case`] with liquid glass: those whose id is `ours` (not the names of
@@ -306,15 +348,15 @@ struct Row {
 }
 
 impl Row {
-    fn bounds(self, width: f32) -> (f32, f32) {
+    fn bounds(self, width: f32, pad: f32) -> (f32, f32) {
         if let Some(across) = self.spot {
             across
         } else if let Some(col) = self.column {
-            let cell = (width - 2.0 * INSET) / TILE_COLS as f32;
-            let x = INSET + col as f32 * cell;
+            let cell = (width - 2.0 * pad) / TILE_COLS as f32;
+            let x = pad + col as f32 * cell;
             (x + 2.0, x + cell - 2.0)
         } else {
-            (INSET, width - INSET)
+            (pad, width - pad)
         }
     }
 }
@@ -344,9 +386,9 @@ fn started_at(e: f32) -> std::time::Instant {
 /// Where each row is drawn, and how tall the content is: rows of a group that is unfolding or
 /// folding (`reveal`: 0 folded .. 1 open, `fade`: how visible a row is) take only the room
 /// opened so far, and the rows after them move along.
-fn place_rows(rows: &[Row], reveal: impl Fn(usize) -> f32, fade: impl Fn((usize, Option<usize>), f32) -> f32) -> (Vec<Placed>, f32) {
+fn place_rows(rows: &[Row], pad: f32, reveal: impl Fn(usize) -> f32, fade: impl Fn((usize, Option<usize>), f32) -> f32) -> (Vec<Placed>, f32) {
     let mut out = Vec::with_capacity(rows.len());
-    let mut y = PAD;
+    let mut y = pad;
     let mut i = 0;
     while i < rows.len() {
         let row = rows[i];
@@ -377,15 +419,15 @@ fn place_rows(rows: &[Row], reveal: impl Fn(usize) -> f32, fade: impl Fn((usize,
         y += shown;
         i += n;
     }
-    (out, y + PAD)
+    (out, y + pad)
 }
 
-fn scroll_to_row(offset: f32, row: &Row, viewport: f32, content: f32) -> f32 {
+fn scroll_to_row(offset: f32, row: &Row, pad: f32, viewport: f32, content: f32) -> f32 {
     let max_scroll = (content - viewport).max(0.0);
-    if row.top < offset + PAD {
-        (row.top - PAD).max(0.0)
+    if row.top < offset + pad {
+        (row.top - pad).max(0.0)
     } else {
-        offset.max(row.top + row.h + PAD - viewport).min(max_scroll)
+        offset.max(row.top + row.h + pad - viewport).min(max_scroll)
     }
 }
 
@@ -1057,12 +1099,7 @@ impl Menu {
     }
 
     fn entry(&self, at: (usize, Option<usize>)) -> Option<&Entry> {
-        let top = self.entries.get(at.0)?;
-        match (top, at.1) {
-            (_, None) => Some(top),
-            (Entry::Group { entries, .. }, Some(j)) => entries.get(j),
-            _ => None,
-        }
+        entry_at(&self.entries, at)
     }
 
     fn text_width(&self, txt: &str, weight: DWRITE_FONT_WEIGHT) -> f32 {
@@ -1100,19 +1137,24 @@ impl Menu {
         if self.soft && self.sources() { 20.0 } else { TRAIL_W }
     }
 
+    fn steps(&self) -> &'static Steps {
+        if self.soft { &SOFT_STEPS } else { &STEPS }
+    }
+
     /// Works out the rows, the size, and puts the window in place.
     fn layout(&mut self) -> bool {
         self.soft = crate::config::Config::load().0.glass().liquid;
-        let line_h = if self.soft { SOFT_ROW_H } else { ROW_H };
+        let steps = self.steps();
+        let line_h = steps.row;
         let (lead, trail) = (self.lead(), self.trail());
         let (entries, open) = (&self.entries, self.unfolded);
         self.folding.retain(|&(f, _, _)| matches!(entries.get(f), Some(Entry::Group { .. })) && open != Some(f));
         let mut rows = Vec::new();
-        let mut y = PAD;
+        let mut y = steps.pad;
         let mut widest: f32 = 0.0;
         // The content's height when settled (only the open group's items count), and the
         // tallest any group's items make it.
-        let mut settled = PAD * 2.0;
+        let mut settled = steps.pad * 2.0;
         let mut tallest_group: f32 = 0.0;
         let mut tile_index = 0;
         for (i, e) in self.entries.iter().enumerate() {
@@ -1135,13 +1177,13 @@ impl Menu {
             }
             let h = match e {
                 // (It reaches over the menu's own edges.)
-                Entry::Panel(p) => p.plan().0 - 2.0 * PAD,
+                Entry::Panel(p) => p.plan().0 - 2.0 * steps.pad,
                 Entry::Separator => SEP_H,
-                Entry::Header(_) | Entry::FolderTitle(_) => HEAD_H,
-                Entry::Label(_) => LABEL_H,
+                Entry::Header(_) | Entry::FolderTitle(_) => steps.head,
+                Entry::Label(_) => steps.label,
                 Entry::Rich { .. } | Entry::Meter { .. } => RICH_H,
                 Entry::Card { card, .. } => card.height(),
-                Entry::Field { .. } => ROW_H,
+                Entry::Field { .. } => steps.field,
                 Entry::Source { .. } if !self.soft => SOURCE_H,
                 Entry::Footer { .. } => FOOTER_H,
                 _ => line_h,
@@ -1176,11 +1218,11 @@ impl Menu {
                 }
                 Entry::Label(text) => widest = widest.max(self.text_width(text, DWRITE_FONT_WEIGHT_SEMI_BOLD) - GLYPH_W + 12.0),
                 Entry::Separator => {}
-                Entry::Source { title, .. } if self.soft => widest = widest.max(SOFT_SOURCE_X - INSET - lead + self.text_width(title, DWRITE_FONT_WEIGHT_NORMAL)),
-                Entry::Source { title, .. } => widest = widest.max((SOURCE_X + self.text_width(title, DWRITE_FONT_WEIGHT_NORMAL) * 14.0 / FONT + 16.0).max(SOURCE_W) - INSET * 2.0 - lead - trail),
+                Entry::Source { title, .. } if self.soft => widest = widest.max(SOFT_SOURCE_X - steps.pad - lead + self.text_width(title, DWRITE_FONT_WEIGHT_NORMAL)),
+                Entry::Source { title, .. } => widest = widest.max((SOURCE_X + self.text_width(title, DWRITE_FONT_WEIGHT_NORMAL) * 14.0 / FONT + 16.0).max(SOURCE_W) - steps.pad * 2.0 - lead - trail),
                 Entry::Footer { text, .. } => widest = widest.max(self.text_width(text, DWRITE_FONT_WEIGHT_NORMAL)),
                 Entry::Card { card, .. } => widest = widest.max(card.width() - lead - trail),
-                Entry::Panel(p) => widest = widest.max(p.width() - 2.0 * INSET - lead - trail),
+                Entry::Panel(p) => widest = widest.max(p.width() - 2.0 * steps.pad - lead - trail),
                 // Room for the picture beside the text, and for a bar.
                 Entry::Rich { title, detail, .. } => widest = widest.max(self.text_width(title, DWRITE_FONT_WEIGHT_SEMI_BOLD).max(self.text_width(detail, DWRITE_FONT_WEIGHT_NORMAL)).max(200.0) + 6.0),
                 Entry::Meter { title, detail, .. } => widest = widest.max(self.text_width(title, DWRITE_FONT_WEIGHT_SEMI_BOLD).max(self.text_width(detail, DWRITE_FONT_WEIGHT_NORMAL)).max(174.0)),
@@ -1194,7 +1236,7 @@ impl Menu {
             Place::Above { .. } | Place::Below { .. } | Place::Side { .. } => MIN_W,
             Place::Dropdown { min_w, .. } => min_w.max(120.0),
         };
-        let w = (INSET * 2.0 + lead + widest + trail).max(min_w).min(MAX_W.max(min_w));
+        let w = (steps.pad * 2.0 + lead + widest + trail).max(min_w).min(MAX_W.max(min_w));
         self.content_h = settled;
         // The window has room for the tallest group open (the open one's items already count).
         let open_h = self.unfolded.and_then(|i| match self.entries.get(i) {
@@ -1332,10 +1374,11 @@ impl Menu {
     fn placed(&self, settled: bool) -> (Vec<Placed>, f32) {
         if settled {
             let open = self.unfolded;
-            return place_rows(&self.rows, |g| if Some(g) == open { 1.0 } else { 0.0 }, |_, _| 1.0);
+            return place_rows(&self.rows, self.steps().pad, |g| if Some(g) == open { 1.0 } else { 0.0 }, |_, _| 1.0);
         }
         place_rows(
             &self.rows,
+            self.steps().pad,
             |g| self.reveal(g),
             |at, r| if self.unfolded == Some(at.0) { self.unfold(at) } else { self.fold_fade(at, r) },
         )
@@ -1430,7 +1473,8 @@ impl Menu {
 
     fn hit(&self, x: f32, y: f32) -> Option<usize> {
         let (x, y) = (x / self.s, y / self.s - self.panel_top());
-        if x < INSET || x >= self.w - INSET || !(0.0..self.h).contains(&y) {
+        let pad = self.steps().pad;
+        if x < pad || x >= self.w - pad || !(0.0..self.h).contains(&y) {
             return None;
         }
         let y = y + self.scroll;
@@ -1440,7 +1484,7 @@ impl Menu {
             .zip(&self.rows)
             // (The last one: what can be clicked in a panel lies on it, buttons over cards.)
             .rposition(|(p, r)| {
-                let (left, right) = r.bounds(self.w);
+                let (left, right) = r.bounds(self.w, pad);
                 x >= left && x < right && y >= p.top && y < p.top + r.h && y >= p.clip.0 && y < p.clip.1
             })
             .filter(|&i| self.active(i) && self.visible(i, &placed))
@@ -1452,13 +1496,13 @@ impl Menu {
         let (placed, content) = self.placed(true);
         if let (Some(p), Some(r)) = (placed.get(i), self.rows.get(i)) {
             let row = Row { top: p.top, ..*r };
-            self.scroll = scroll_to_row(self.scroll, &row, content.min(self.room), content);
+            self.scroll = scroll_to_row(self.scroll, &row, self.steps().pad, content.min(self.room), content);
         }
     }
 
     fn scroll_wheel(&mut self, delta: i16, x: f32, y: f32) {
         let max_scroll = (self.placed(false).1 - self.h).max(0.0);
-        let scroll = (self.scroll - delta as f32 / 120.0 * ROW_H * 3.0).clamp(0.0, max_scroll);
+        let scroll = (self.scroll - delta as f32 / 120.0 * self.steps().field * 3.0).clamp(0.0, max_scroll);
         if scroll != self.scroll {
             self.scroll = scroll;
             self.pressed = None;
@@ -1511,7 +1555,7 @@ impl Menu {
                 let ui = w!("Segoe UI Variable Text");
                 let icons = w!("Segoe Fluent Icons");
                 let on_accent_c = if dark { D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } };
-                let w = self.w;
+                let (w, pad) = (self.w, self.steps().pad);
                 let origin = Matrix3x2::translation(off.x as f32, off.y as f32);
                 let (placed, _) = self.placed(false);
                 for (i, (row, p)) in self.rows.iter().zip(&placed).enumerate() {
@@ -1540,7 +1584,7 @@ impl Menu {
                     if let Entry::Footer { .. } = e {
                         // Darker, down to the panel's rounded lower edge.
                         let strip = rect(0.0, w);
-                        let r = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { top: strip.top - 20.0 * s, bottom: (self.content_h + offset - row.top - row.h).max(PAD) * s + strip.bottom, ..strip }, radiusX: RADIUS * s, radiusY: RADIUS * s };
+                        let r = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { top: strip.top - 20.0 * s, bottom: (self.content_h + offset - row.top - row.h).max(pad) * s + strip.bottom, ..strip }, radiusX: RADIUS * s, radiusY: RADIUS * s };
                         ctx.PushAxisAlignedClip(&D2D_RECT_F { bottom: r.rect.bottom, ..strip }, D2D1_ANTIALIAS_MODE_ALIASED);
                         ctx.FillRoundedRectangle(&r, &tinted(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: if dark { 0.2 } else { 0.05 } }, 1.0)?);
                         ctx.PopAxisAlignedClip();
@@ -1549,14 +1593,14 @@ impl Menu {
                         // The highlight fades in and out, and darkens while held down.
                         let held = self.pressed == Some(i) && self.hover == Some(i);
                         let base = if dark { 0.08 } else { 0.06 } * if held { 1.8 } else { 1.0 };
-                        let (left, right) = row.bounds(w);
+                        let (left, right) = row.bounds(w, pad);
                         let bounds = rect(left, right);
                         let bounds = if row.column.is_some() {
                             D2D_RECT_F { top: bounds.top + 2.0 * s, bottom: bounds.bottom - 2.0 * s, ..bounds }
                         } else {
                             bounds
                         };
-                        let round = if self.soft { SOFT_RADIUS - INSET } else { 4.0 } * s;
+                        let round = if self.soft { SOFT_RADIUS - pad } else { 4.0 } * s;
                         let hl = D2D1_ROUNDED_RECT { rect: bounds, radiusX: round, radiusY: round };
                         if bold {
                             ctx.FillRoundedRectangle(&hl, &tinted(accent, lit)?);
@@ -1572,23 +1616,23 @@ impl Menu {
                     match e {
                         Entry::Separator => {
                             let y = (row.top + row.h / 2.0) * s;
-                            let side = if self.soft { INSET + 9.0 } else { 0.0 };
+                            let side = if self.soft { pad + 9.0 } else { 0.0 };
                             ctx.FillRectangle(&D2D_RECT_F { left: side * s, top: y.floor(), right: (w - side) * s, bottom: y.floor() + 1.0 }, &brush(if dark { 0.09 } else { 0.08 })?);
                         }
                         Entry::Header(t) | Entry::FolderTitle(t) => {
                             let align = if matches!(e, Entry::FolderTitle(_)) { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING };
-                            text(t, rect(INSET + 12.0, w - INSET - 12.0), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, align, &brush(0.95)?.cast()?, ui)?;
+                            text(t, rect(pad + 12.0, w - pad - 12.0), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, align, &brush(0.95)?.cast()?, ui)?;
                         }
                         Entry::Label(t) => {
-                            text(t, D2D_RECT_F { top: (row.top + 4.0) * s, ..rect(INSET + 12.0, w - INSET - 12.0) }, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6)?.cast()?, ui)?;
+                            text(t, D2D_RECT_F { top: (row.top + 4.0) * s, ..rect(pad + 12.0, w - pad - 12.0) }, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6)?.cast()?, ui)?;
                         }
                         Entry::Item { text: t, glyph, mark, enabled, indent, .. } => {
                             let alpha = if *enabled { 0.92 } else { 0.38 };
                             let shift = if *indent || nested { INDENT } else { 0.0 };
                             if let Some(g) = glyph.filter(|_| !self.soft) {
-                                text(&g.to_string(), rect(INSET + shift, INSET + shift + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(alpha * 0.9)?.cast()?, icons)?;
+                                text(&g.to_string(), rect(pad + shift, pad + shift + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(alpha * 0.9)?.cast()?, icons)?;
                             }
-                            text(t, rect(INSET + shift + self.lead(), w - INSET - self.trail() + 8.0), FONT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(alpha)?.cast()?, ui)?;
+                            text(t, rect(pad + shift + self.lead(), w - pad - self.trail() + 8.0), FONT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(alpha)?.cast()?, ui)?;
                             match mark {
                                 Mark::Switch(on) => {
                                     // A small toggle switch, like Windows Settings. Its knob
@@ -1600,7 +1644,7 @@ impl Menu {
                                     let t = self.knobs.iter().find(|k| k.0 == id).map(|k| k.1).unwrap_or(if *on { 1.0 } else { 0.0 });
                                     let held = self.pressed == Some(i) && self.hover == Some(i);
                                     let (sw, sh) = (36.0 * s, 18.0 * s);
-                                    let cx = (w - INSET - 12.0) * s - sw;
+                                    let cx = (w - pad - 12.0) * s - sw;
                                     let cy = (row.top + row.h / 2.0) * s - sh / 2.0;
                                     let pill = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: cx, top: cy, right: cx + sw, bottom: cy + sh }, radiusX: sh / 2.0, radiusY: sh / 2.0 };
                                     let knob_r = (5.0 + t + if lit > 0.0 { 0.6 * lit } else { 0.0 }) * s;
@@ -1649,7 +1693,7 @@ impl Menu {
                                     let t = self.ticks.iter().find(|k| k.0 == id).map(|k| k.1).unwrap_or(if *on { 1.0 } else { 0.0 });
                                     if t > 0.0 {
                                         // Fades in while dropping into place.
-                                        let r = if self.soft { rect(INSET + shift + 3.0, INSET + shift + TICK_W - 2.0) } else { rect(w - INSET - 40.0, w - INSET - 8.0) };
+                                        let r = if self.soft { rect(pad + shift + 3.0, pad + shift + TICK_W - 2.0) } else { rect(w - pad - 40.0, w - pad - 8.0) };
                                         let lift = (1.0 - t) * 4.0 * s;
                                         text("\u{E73E}", D2D_RECT_F { top: r.top - lift, bottom: r.bottom - lift, ..r }, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &if bold { brush(0.92 * t)? } else { tinted(accent, t)? }.cast()?, icons)?;
                                     }
@@ -1661,26 +1705,26 @@ impl Menu {
                             let ink = ink.get();
                             let colour = D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a: 0.92 * fade.get() };
                             if *on {
-                                text("\u{E73E}", rect(INSET + 3.0, INSET + 19.0), 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.92)?.cast()?, icons)?;
+                                text("\u{E73E}", rect(pad + 3.0, pad + 19.0), 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.92)?.cast()?, icons)?;
                             }
-                            let mark = rect(INSET + 22.0, INSET + 43.0);
+                            let mark = rect(pad + 22.0, pad + 43.0);
                             match lead {
                                 Lead::Badge(letters) => crate::language::draw_badge(&ctx, &self.dwrite, letters, mark, s, colour)?,
                                 Lead::Symbol(symbol) => crate::symbols::draw(&ctx, *symbol, mark, 17.0 * s, &brush(0.92)?.cast()?)?,
                                 Lead::Code(letters) => text(letters, mark, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.92)?.cast()?, ui)?,
                             }
-                            text(title, rect(SOFT_SOURCE_X, w - INSET - 4.0), FONT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.92)?.cast()?, ui)?;
+                            text(title, rect(SOFT_SOURCE_X, w - pad - 4.0), FONT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.92)?.cast()?, ui)?;
                         }
                         Entry::Source { lead, title, detail, on, .. } => {
                             if *on {
                                 // The one in use: lit, with a short bar in the accent colour.
-                                let lit = D2D1_ROUNDED_RECT { rect: rect(INSET, w - INSET), radiusX: 4.0 * s, radiusY: 4.0 * s };
+                                let lit = D2D1_ROUNDED_RECT { rect: rect(pad, w - pad), radiusX: 4.0 * s, radiusY: 4.0 * s };
                                 ctx.FillRoundedRectangle(&lit, &brush(if dark { 0.06 } else { 0.04 })?);
                                 let mid = (row.top + row.h * 0.5) * s;
-                                let bar = D2D_RECT_F { left: INSET * s, top: mid - 9.5 * s, right: (INSET + 3.0) * s, bottom: mid + 9.5 * s };
+                                let bar = D2D_RECT_F { left: pad * s, top: mid - 9.5 * s, right: (pad + 3.0) * s, bottom: mid + 9.5 * s };
                                 ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: bar, radiusX: 1.5 * s, radiusY: 1.5 * s }, &tinted(accent, 1.0)?);
                             }
-                            let at = |l: f32, t: f32, h: f32| D2D_RECT_F { left: l * s, top: (row.top + t) * s, right: (w - INSET - 8.0) * s, bottom: (row.top + t + h) * s };
+                            let at = |l: f32, t: f32, h: f32| D2D_RECT_F { left: l * s, top: (row.top + t) * s, right: (w - pad - 8.0) * s, bottom: (row.top + t + h) * s };
                             let one = detail.is_empty();
                             let top = if one { 18.0 } else { 9.0 };
                             if let Lead::Code(letters) = lead {
@@ -1695,14 +1739,14 @@ impl Menu {
                         }
                         Entry::Footer { text: t, .. } => {
                             // Links here answer the pointer in their letters only, as Windows' do.
-                            let r = D2D_RECT_F { bottom: (row.top + row.h + PAD) * s, ..rect(11.0, w - INSET - 8.0) };
+                            let r = D2D_RECT_F { bottom: (row.top + row.h + pad) * s, ..rect(11.0, w - pad - 8.0) };
                             text(t, r, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.77 + 0.23 * lit)?.cast()?, ui)?;
                         }
                         Entry::Rich { pic, badge, title, detail, frac, .. } => {
                             // The picture, a logo on its corner over a soft shadow, then the
                             // name, a line under it and the bar.
                             let side = 34.0;
-                            let (pl, pt) = (INSET + 8.0, row.top + (row.h - side) / 2.0);
+                            let (pl, pt) = (pad + 8.0, row.top + (row.h - side) / 2.0);
                             match pic {
                                 Some(px) => picture(&ctx, px, pl * s, pt * s, side * s, 7.0 * s)?,
                                 None => text("\u{E896}", D2D_RECT_F { left: pl * s, top: pt * s, right: (pl + side) * s, bottom: (pt + side) * s }, 18.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?,
@@ -1712,7 +1756,7 @@ impl Menu {
                                 let (bl, bt) = (pl + side - bs + 4.0, pt + side - bs + 4.0);
                                 picture(&ctx, b, bl * s, bt * s, bs * s, bs * 0.3 * s)?;
                             }
-                            let (tl, tr) = (pl + side + 12.0, w - INSET - 12.0);
+                            let (tl, tr) = (pl + side + 12.0, w - pad - 12.0);
                             let at = |t: f32, b: f32| D2D_RECT_F { left: tl * s, top: (row.top + t) * s, right: tr * s, bottom: (row.top + b) * s };
                             text(title, at(6.0, 24.0), FONT, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.95)?.cast()?, ui)?;
                             text(detail, at(23.0, 39.0), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.62)?.cast()?, ui)?;
@@ -1731,7 +1775,7 @@ impl Menu {
                             let track = |top: f32, bottom: f32| D2D_RECT_F {
                                 top: (row.top + top) * s,
                                 bottom: (row.top + bottom) * s,
-                                ..rect(INSET + 12.0, w - INSET - 12.0)
+                                ..rect(pad + 12.0, w - pad - 12.0)
                             };
                             text(title, track(2.0, 22.0), FONT, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.96)?.cast()?, ui)?;
                             text(detail, track(22.0, 40.0), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.72)?.cast()?, ui)?;
@@ -1746,20 +1790,20 @@ impl Menu {
                         }
                         Entry::Card { card, .. } => {
                             let pen = crate::cards::Pen { ctx: &ctx, dwrite: &self.dwrite, s, dark, accent };
-                            card.draw(&pen, D2D_RECT_F { left: INSET, top: row.top, right: w - INSET, bottom: row.top + row.h }, self.born.elapsed().as_secs_f32())?;
+                            card.draw(&pen, D2D_RECT_F { left: pad, top: row.top, right: w - pad, bottom: row.top + row.h }, self.born.elapsed().as_secs_f32())?;
                         }
                         Entry::Panel(panel) => {
                             let pen = crate::cards::Pen { ctx: &ctx, dwrite: &self.dwrite, s, dark, accent };
-                            panel.draw(&pen, row.top - PAD, row.h + 2.0 * PAD, self.born.elapsed().as_secs_f32())?;
+                            panel.draw(&pen, row.top - pad, row.h + 2.0 * pad, self.born.elapsed().as_secs_f32())?;
                         }
                         Entry::Spot(_) => {}
                         Entry::Button { symbol, enabled, .. } => {
-                            let (left, right) = row.bounds(w);
+                            let (left, right) = row.bounds(w, pad);
                             let r = D2D_RECT_F { left: left * s, top: row.top * s, right: right * s, bottom: (row.top + row.h) * s };
                             crate::symbols::draw(&ctx, *symbol, r, 24.0 * s, &brush(if *enabled { 0.92 } else { 0.3 })?.cast()?)?;
                         }
                         Entry::Tile { id, name, path, drag_id, appearance, .. } => {
-                            let (left, right) = row.bounds(w);
+                            let (left, right) = row.bounds(w, pad);
                             let (mid, top) = ((left + right) / 2.0, row.top);
                             visible_tiles.push(*id);
                             if self.tile_drag.as_ref().is_some_and(|drag| drag.id == *drag_id && drag.ghost.is_some()) {
@@ -1778,12 +1822,12 @@ impl Menu {
                         }
                         Entry::Group { text: t, glyph, .. } => {
                             if let Some(g) = glyph.filter(|_| !self.soft) {
-                                text(&g.to_string(), rect(INSET, INSET + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
+                                text(&g.to_string(), rect(pad, pad + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
                             }
-                            text(t, rect(INSET + if self.soft { self.lead() } else { GLYPH_W }, w - INSET - 40.0), FONT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.92)?.cast()?, ui)?;
+                            text(t, rect(pad + if self.soft { self.lead() } else { GLYPH_W }, w - pad - 40.0), FONT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.92)?.cast()?, ui)?;
                             // The chevron turns over as the group unfolds.
                             let turn = self.reveal(row.at.0);
-                            let r = rect(w - INSET - 40.0, w - INSET - 8.0);
+                            let r = rect(w - pad - 40.0, w - pad - 8.0);
                             let centre = D2D_POINT_2F { x: (r.left + r.right) / 2.0, y: (r.top + r.bottom) / 2.0 };
                             ctx.SetTransform(&(Matrix3x2::rotation(180.0 * turn, centre.x, centre.y) * Matrix3x2::translation(off.x as f32, off.y as f32 + offset * s)));
                             text("\u{E70D}", r, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.7)?.cast()?, icons)?;
@@ -1791,12 +1835,12 @@ impl Menu {
                         Entry::Field { id, text: t, hint, glyph } => {
                             let shift = if nested { INDENT } else { 0.0 };
                             if let Some(g) = glyph.filter(|_| !self.soft) {
-                                text(&g.to_string(), rect(INSET + shift, INSET + shift + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.83)?.cast()?, icons)?;
+                                text(&g.to_string(), rect(pad + shift, pad + shift + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.83)?.cast()?, icons)?;
                             }
                             // The box, like Settings' text boxes: a line under it in the accent
                             // colour while typing.
                             let typing = self.editing.as_ref().filter(|e| e.0 == *id).map(|e| &e.1);
-                            let (bl, br) = (INSET + shift + self.lead(), w - INSET - 8.0);
+                            let (bl, br) = (pad + shift + self.lead(), w - pad - 8.0);
                             let (bt, bb) = (row.top + 4.0, row.top + row.h - 4.0);
                             let boxr = D2D_RECT_F { left: bl * s, top: bt * s, right: br * s, bottom: bb * s };
                             let rr = D2D1_ROUNDED_RECT { rect: boxr, radiusX: 4.0 * s, radiusY: 4.0 * s };
@@ -2076,6 +2120,7 @@ impl Menu {
     fn replace(&mut self, entries: Vec<Entry>) {
         let old = self.marks();
         let at = self.hover.and_then(|h| self.rows.get(h)).map(|r| r.at);
+        let held = self.pressed.and_then(|h| self.rows.get(h)).map(|r| r.at);
         let before = std::mem::replace(&mut self.entries, entries);
         // A chart's scale glides from what it was.
         for (new, old) in self.entries.iter_mut().zip(&before) {
@@ -2109,7 +2154,9 @@ impl Menu {
         }
         self.layout();
         self.hover = at.and_then(|at| self.rows.iter().position(|r| r.at == at)).filter(|&i| self.active(i));
-        self.pressed = None;
+        // A button held down meanwhile still counts, if what it's on is still there.
+        let held = held.filter(|&at| matches!((entry_at(&before, at), self.entry(at)), (Some(a), Some(b)) if same_entry(a, b)));
+        self.pressed = held.and_then(|at| self.rows.iter().position(|r| r.at == at)).filter(|&i| self.active(i));
         self.draw();
         self.start_anim();
     }
@@ -2541,6 +2588,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_held_click_survives_new_numbers_but_not_another_item() {
+        let item = |id, text: &str, on| Entry::Item { id, text: text.into(), glyph: None, mark: Mark::Tick(on), enabled: true, indent: false };
+        assert!(same_entry(&item(1, "Small", false), &item(1, "Small", true)));
+        assert!(!same_entry(&item(1, "Small", false), &item(2, "Small", false)));
+        assert!(!same_entry(&item(1, "Small", false), &item(1, "Large", false)));
+        let load = |title: &str, frac| Entry::Rich { id: 5, pic: None, badge: None, title: title.into(), detail: format!("{frac}"), frac: Some(frac) };
+        assert!(same_entry(&load("Game", 0.1), &load("Game", 0.2)));
+        assert!(!same_entry(&load("Game", 0.1), &load("Film", 0.1)));
+        let quote = |symbol: &str, price: &str| Entry::Card { id: Some(3), card: crate::cards::Card::Quote { symbol: symbol.into(), name: String::new(), price: price.into(), change: String::new(), up: true, points: vec![], before: 0.0 } };
+        assert!(same_entry(&quote("AAPL", "1"), &quote("AAPL", "2")));
+        assert!(!same_entry(&quote("AAPL", "1"), &quote("MSFT", "1")));
+        let spot = |what: &str, top| Entry::Spot(crate::cards::win::Spot { id: 7, what: what.into(), stay: false, area: D2D_RECT_F { left: 0.0, top, right: 9.0, bottom: top + 9.0 } });
+        assert!(same_entry(&spot("AAPL", 0.0), &spot("AAPL", 4.0)));
+        assert!(!same_entry(&spot("AAPL", 0.0), &spot("MSFT", 0.0)));
+        let source = |title: &str, on| Entry::Source { id: 1, lead: Lead::Code("ENG".into()), title: title.into(), detail: "US".into(), on };
+        assert!(same_entry(&source("English", false), &source("English", true)));
+        assert!(!same_entry(&source("English", false), &source("Arabic", false)));
+        // Nothing to click, or something else altogether.
+        assert!(!same_entry(&Entry::Separator, &Entry::Separator));
+        assert!(!same_entry(&item(7, "AAPL", false), &spot("AAPL", 0.0)));
+        // In a group too.
+        let menu = [Entry::Group { text: "Size".into(), glyph: None, entries: vec![item(1, "Small", true)] }];
+        assert!(matches!(entry_at(&menu, (0, Some(0))), Some(Entry::Item { id: 1, .. })));
+        assert!(entry_at(&menu, (0, Some(1))).is_none() && entry_at(&menu, (1, None)).is_none());
+    }
+
+    const PAD: f32 = STEPS.pad;
+    const ROW_H: f32 = STEPS.row;
+    const HEAD_H: f32 = STEPS.head;
+
+    #[test]
     fn menu_easing_follows_elapsed_time_across_refresh_rates_and_stalls() {
         for hz in [60, 90, 120, 144, 165, 240] {
             for rate in [14.0, 16.0, 18.0, 30.0] {
@@ -2618,16 +2696,16 @@ mod tests {
             Row { at: (0, Some(1)), top: PAD + ROW_H * 2.0, h: ROW_H, column: None, spot: None },
             Row { at: (1, None), top: PAD + ROW_H * 3.0, h: ROW_H, column: None, spot: None },
         ];
-        let (open, h_open) = place_rows(&rows, |_| 1.0, |_, r| r);
+        let (open, h_open) = place_rows(&rows, PAD, |_| 1.0, |_, r| r);
         assert_eq!(h_open, PAD * 2.0 + ROW_H * 4.0);
         assert_eq!(open[3].top, rows[3].top);
-        let (half, h_half) = place_rows(&rows, |_| 0.5, |_, r| r);
+        let (half, h_half) = place_rows(&rows, PAD, |_| 0.5, |_, r| r);
         assert_eq!(h_half, PAD * 2.0 + ROW_H * 3.0);
         assert_eq!(half[3].top, PAD + ROW_H * 2.0);
         // The items slide out from under the group, cut to the room made so far.
         assert_eq!(half[1].clip, (PAD + ROW_H, PAD + ROW_H * 2.0));
         assert_eq!(half[2].top + ROW_H, PAD + ROW_H * 2.0);
-        let (_, h_shut) = place_rows(&rows, |_| 0.0, |_, r| r);
+        let (_, h_shut) = place_rows(&rows, PAD, |_| 0.0, |_, r| r);
         assert_eq!(h_shut, PAD * 2.0 + ROW_H * 2.0);
     }
 
@@ -2659,13 +2737,13 @@ mod tests {
         let header = Row { at: (0, None), top: PAD, h: HEAD_H, column: None, spot: None };
         let action = Row { at: (5, None), top: PAD + HEAD_H + 2.0 * TILE_H, h: ROW_H, column: None, spot: None };
         let rows = [header, tile(0), tile(1), tile(2), tile(3), action];
-        let (placed, h) = place_rows(&rows, |_| 0.0, |_, _| 1.0);
+        let (placed, h) = place_rows(&rows, PAD, |_| 0.0, |_, _| 1.0);
         assert_eq!(placed[1].top, placed[2].top);
         assert_eq!(placed[2].top, placed[3].top);
         assert_eq!(placed[4].top, placed[1].top + TILE_H);
         assert_eq!(placed[5].top, action.top);
         assert_eq!(h, PAD * 2.0 + HEAD_H + 2.0 * TILE_H + ROW_H);
-        assert!(rows[1].bounds(290.0).1 < rows[2].bounds(290.0).0);
+        assert!(rows[1].bounds(290.0, PAD).1 < rows[2].bounds(290.0, PAD).0);
     }
 
     #[test]
@@ -2691,7 +2769,7 @@ mod tests {
         menu.paint().unwrap();
         assert_eq!(menu.folder_icons.borrow().bitmaps[&0].as_ref(), Some(&bitmap));
         let row = menu.rows[4];
-        let (left, right) = row.bounds(menu.w);
+        let (left, right) = row.bounds(menu.w, menu.steps().pad);
         let point = ((left + right) * menu.s / 2.0, (row.top + row.h / 2.0 + menu.panel_top()) * menu.s);
         assert_eq!(menu.hit(point.0, point.1), Some(4));
         menu.hover = Some(0);
@@ -2715,11 +2793,11 @@ mod tests {
         let last = Row { at: (0, None), top: 533.0, h: ROW_H, column: None, spot: None };
         let viewport = 510.0;
         let content = 751.0;
-        let offset = scroll_to_row(0.0, &last, viewport, content);
+        let offset = scroll_to_row(0.0, &last, PAD, viewport, content);
         assert!(last.top + last.h <= offset + viewport - PAD);
-        assert_eq!(scroll_to_row(offset, &last, viewport, content), offset);
+        assert_eq!(scroll_to_row(offset, &last, PAD, viewport, content), offset);
         let first = Row { at: (0, None), top: PAD, h: ROW_H, column: None, spot: None };
-        assert_eq!(scroll_to_row(offset, &first, viewport, content), 0.0);
+        assert_eq!(scroll_to_row(offset, &first, PAD, viewport, content), 0.0);
     }
 }
 

@@ -10,6 +10,7 @@ use crate::symbols::{self, Symbol};
 
 /// Layout, in DIPs: a grid of round cells, four across. (Beside the screen's edge the right
 /// margin is a little narrower.)
+const SIDE: f32 = 16.0;
 const GRID: f32 = 292.0;
 pub(super) const W: f32 = SIDE + GRID + 12.0;
 pub(super) const TOP: f32 = 8.0;

@@ -232,6 +232,17 @@ pub(super) fn excluded_folder(hwnd: HWND) -> windows::core::Result<Option<PathBu
     }
 }
 
+/// Asks for the picture that goes at the start of the top bar.
+pub(super) fn bar_picture(hwnd: HWND) -> windows::core::Result<Option<PathBuf>> {
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_FILEMUSTEXIST)?;
+        dialog.SetTitle(w!("Choose an icon for the top bar"))?;
+        dialog.SetFileTypes(&[Common::COMDLG_FILTERSPEC { pszName: w!("Pictures (*.png, *.jpg, *.ico, *.bmp)"), pszSpec: w!("*.png;*.jpg;*.jpeg;*.ico;*.bmp") }])?;
+        dialog_path(hwnd, &dialog.cast()?)
+    }
+}
+
 fn dialog_path(hwnd: HWND, dialog: &IFileDialog) -> windows::core::Result<Option<PathBuf>> {
     unsafe {
         if let Err(e) = dialog.Show(hwnd) {

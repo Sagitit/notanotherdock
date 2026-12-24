@@ -14,6 +14,7 @@ mod apps;
 mod artwork;
 mod pin_cleanup;
 mod audio;
+mod barmark;
 mod cards;
 mod config;
 mod diagnostics;

@@ -147,9 +147,11 @@ fn smooth(p: &[D2D_POINT_2F]) -> Vec<D2D_POINT_2F> {
 }
 
 /// Somewhere to click in a panel.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Spot {
     pub id: usize,
+    /// What's there, in a list that can change (empty: `id` says it all).
+    pub what: String,
     /// The panel stays open.
     pub stay: bool,
     pub area: D2D_RECT_F,
@@ -411,7 +413,12 @@ impl Sheet<'_> {
     }
 
     fn spot(&mut self, id: usize, stay: bool, area: D2D_RECT_F) {
-        self.spots.push(Spot { id, stay, area });
+        self.spots.push(Spot { id, what: String::new(), stay, area });
+    }
+
+    /// The same for `what` in a list, whose ids only count the places in it.
+    fn spot_of(&mut self, id: usize, what: &str, stay: bool, area: D2D_RECT_F) {
+        self.spots.push(Spot { id, what: what.into(), stay, area });
     }
 
     fn text(&self, t: &str, r: D2D_RECT_F, size: f32, weight: i32, align: i32, c: Rgb, a: f32) -> Result<()> {
@@ -619,11 +626,11 @@ impl Panel {
                     y += 98.0;
                 }
                 for d in &w.days {
-                    s.body(&d.name, rect(l, y, l + 140.0, y + 29.0), 14.0, 400, -1)?;
+                    s.body(&d.name, rect(l, y, l + 140.0, y + 28.0), 14.0, 400, -1)?;
                     s.emoji(d.code, true, r - 100.0, y + 14.0, 18.0)?;
-                    s.body(&crate::widgets::weather::degrees(d.high), rect(r - 80.0, y, r - 44.0, y + 29.0), 14.0, 600, 1)?;
-                    s.quiet(&crate::widgets::weather::degrees(d.low), rect(r - 40.0, y, r, y + 29.0), 12.0, 1)?;
-                    y += 29.0;
+                    s.body(&crate::widgets::weather::degrees(d.high), rect(r - 80.0, y, r - 44.0, y + 28.0), 14.0, 600, 1)?;
+                    s.quiet(&crate::widgets::weather::degrees(d.low), rect(r - 40.0, y, r, y + 28.0), 12.0, 1)?;
+                    y += 28.0;
                 }
             }
             Content::Song(m) => {
@@ -664,9 +671,9 @@ impl Panel {
                     s.body(&g.value, rect(from, y, r, y + 22.0), 14.0, 600, 1)?;
                     s.quiet(&g.detail, rect(l + 110.0, y, from - 6.0, y + 22.0), 12.0, 1)?;
                     if let Some(full) = g.full {
-                        s.bar(rect(l + 32.0, y + 26.0, r, y + 29.0), full, if full > 0.9 { up_down(false, s.dark()) } else { s.accent() })?;
+                        s.bar(rect(l + 32.0, y + 26.0, r, y + 28.0), full, if full > 0.9 { up_down(false, s.dark()) } else { s.accent() })?;
                     }
-                    y += if bar { 43.0 } else { 32.0 };
+                    y += if bar { 44.0 } else { 32.0 };
                 }
             }
             Content::Quotes(all) => {
@@ -677,7 +684,7 @@ impl Panel {
                     s.chart(&q.points, Some(q.before), rect(l + 140.0, y + 9.0, r - 84.0, y + 35.0), y + 38.0, c)?;
                     s.body(&q.price, rect(r - 80.0, y + 4.0, r, y + 23.0), 14.0, 600, 1)?;
                     s.text(&q.change, rect(r - 80.0, y + 23.0, r, y + 40.0), 12.0, 400, 1, c, 1.0)?;
-                    s.spot(q.id, false, rect(l - 8.0, y, r + 8.0, y + 44.0));
+                    s.spot_of(q.id, &q.symbol, false, rect(l - 8.0, y, r + 8.0, y + 44.0));
                     y += 48.0;
                 }
             }
@@ -685,15 +692,15 @@ impl Panel {
                 for g in all {
                     let c = if g.charging || g.full > 0.2 { s.accent() } else if g.full > 0.1 { caution(s.dark()) } else { up_down(false, s.dark()) };
                     s.icon(icon(g.symbol), rect(l, y, l + 22.0, y + 40.0), 19.0, s.ink(), 0.92)?;
-                    s.body(&g.name, rect(l + 34.0, y + 1.0, r - 60.0, y + 20.0), 14.0, 400, -1)?;
+                    s.body(&g.name, rect(l + 32.0, y + 1.0, r - 60.0, y + 20.0), 14.0, 400, -1)?;
                     s.body(&g.value, rect(r - 60.0, y + 1.0, r, y + 20.0), 14.0, 600, 1)?;
-                    s.bar(rect(l + 34.0, y + 25.0, r, y + 28.0), g.full, c)?;
+                    s.bar(rect(l + 32.0, y + 25.0, r, y + 28.0), g.full, c)?;
                     let state = if g.charging { "Charging" } else if g.full <= 0.2 { "Battery low" } else { "" };
                     if state.is_empty() {
-                        y += 42.0;
+                        y += 44.0;
                     } else {
-                        s.quiet(state, rect(l + 34.0, y + 31.0, r, y + 47.0), 12.0, -1)?;
-                        y += 57.0;
+                        s.quiet(state, rect(l + 32.0, y + 31.0, r, y + 47.0), 12.0, -1)?;
+                        y += 60.0;
                     }
                 }
             }
@@ -717,8 +724,8 @@ impl Panel {
                     if let Some(f) = g.frac {
                         s.bar(rect(l + 52.0, y + 40.0, r, y + 43.0), f, s.accent())?;
                     }
-                    s.spot(g.id, false, rect(l - 8.0, y - 3.0, r + 8.0, y + 49.0));
-                    y += 55.0;
+                    s.spot_of(g.id, &g.title, false, rect(l - 8.0, y - 3.0, r + 8.0, y + 49.0));
+                    y += 56.0;
                 }
             }
         }
@@ -874,7 +881,7 @@ impl Panel {
                 s.body(&q.price, rect(l + 14.0, y + 33.0, r - 110.0, y + 66.0), 28.0, 600, -1)?;
                 s.text(&q.change, rect(r - 120.0, y + 28.0, r - 14.0, y + 56.0), 20.0, 600, 1, c, 1.0)?;
                 s.chart(&q.points, Some(q.before), rect(l + 1.0, y + 80.0, r - 1.0, y + 158.0), card.bottom - 1.0, c)?;
-                s.spot(q.id, false, card);
+                s.spot_of(q.id, &q.symbol, false, card);
                 y = card.bottom + 4.0;
                 if all.len() > 1 {
                     let cols = if all.len() == 2 || all.len() == 4 { 2 } else { 3 };
@@ -888,7 +895,7 @@ impl Panel {
                         }
                         s.body(&q.symbol, rect(x + 11.0, top + 9.0, x + cell - 6.0, top + 28.0), 14.0, 600, -1)?;
                         s.text(&q.change, rect(x + 11.0, top + 28.0, x + cell - 6.0, top + 45.0), 12.0, 400, -1, up_down(q.up, s.dark()), 1.0)?;
-                        s.spot(PICK + i.min(PICKS - 1), true, small);
+                        s.spot_of(PICK + i.min(PICKS - 1), &q.symbol, true, small);
                     }
                     y += all.len().div_ceil(cols) as f32 * 58.0;
                 }
@@ -955,7 +962,7 @@ impl Panel {
                             s.fill(rect(a, y + 70.0, mix(a, b, f.clamp(0.0, 1.0) * s.grown).max(a + 5.0), y + 75.0), 2.5, WHITE, 1.0)?;
                         }
                     }
-                    s.spot(g.id, false, card);
+                    s.spot_of(g.id, &g.title, false, card);
                     y += 92.0;
                 }
             }
@@ -1100,7 +1107,7 @@ impl Panel {
                         s.text(&q.change, rect(r.right - 104.0, r.top + 13.0, r.right - 8.0, r.top + 38.0), 18.0, 600, 1, WHITE, 1.0)?;
                         s.text(&q.price, rect(r.right - 104.0, r.top + 38.0, r.right - 8.0, r.top + 56.0), 12.0, 400, 1, WHITE, 0.95)
                     })?;
-                    s.spot(q.id, false, r);
+                    s.spot_of(q.id, &q.symbol, false, r);
                     row += 0.94;
                 }
             }
@@ -1154,7 +1161,7 @@ impl Panel {
                         let value = g.frac.map(|f| format!("{:.0}%", (f * 100.0).floor())).unwrap_or_default();
                         s.text(&value, rect(r.right - 90.0, r.top + 18.0, r.right - 8.0, r.bottom - 18.0), 34.0, 350, 1, WHITE, 1.0)
                     })?;
-                    s.spot(g.id, false, r);
+                    s.spot_of(g.id, &g.title, false, r);
                     row += 1.0;
                 }
             }

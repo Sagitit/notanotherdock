@@ -1223,6 +1223,7 @@ impl View<'_> {
             "indicator_color" => preset(&MARK_COLORS, &c.appearance.indicator_color),
             "bar_style" => c.top_bar.style.clone(),
             "bar_size" => c.top_bar.size.clone(),
+            "bar_icon" => c.top_bar.icon.clone(),
             _ if key.starts_with("bar:") => c.top_bar.widget(&key[4..]).into(),
             "lamp_style" => if c.animation.lamp_style.trim().eq_ignore_ascii_case("genie") { "genie".into() } else { "scale".into() },
             "indicator_style" => match c.appearance.indicator_style.trim().to_lowercase().as_str() {
@@ -1554,6 +1555,7 @@ impl Settings {
             "lamp_style" => self.document.cfg.animation.lamp_style = v.into(),
             "bar_style" => self.document.cfg.top_bar.style = v.into(),
             "bar_size" => self.document.cfg.top_bar.size = v.into(),
+            "bar_icon" => self.document.cfg.top_bar.icon = v.into(),
             _ if key.starts_with("bar:") => {
                 self.document.cfg.top_bar.widgets.insert(key[4..].into(), v.into());
             }
@@ -1779,10 +1781,10 @@ impl Settings {
             let top = (96.0 + i as f32 * 36.0) * s;
             return rect(12.0 * s, top, (NAV_W - 12.0) * s, top + 34.0 * s);
         }
-        let stride = ((self.h / s - 190.0) / (PAGES.len() - 1) as f32).clamp(34.0, 46.0);
+        let stride = ((self.h / s - 190.0) / (PAGES.len() - 1) as f32).clamp(34.0, 44.0);
         let mut top = (130.0 + i as f32 * stride) * s;
         if i == PAGES.len() - 1 { top = top.max(self.h - 58.0 * s); }
-        rect(14.0 * s, top, (NAV_W - 14.0) * s, top + 42.0_f32.min(stride-1.) * s)
+        rect(14.0 * s, top, (NAV_W - 14.0) * s, top + 40.0_f32.min(stride-1.) * s)
     }
 
     fn warm_wallpaper(&mut self) {
@@ -1861,15 +1863,26 @@ impl Settings {
     fn reset_rect(&self) -> D2D_RECT_F {
         let s = self.s;
         let (left, width) = self.column();
-        let right = if self.soft() { left + width } else { self.w - 40.0 * s };
-        rect(right - 124.0 * s, 30.0 * s, right, 66.0 * s)
+        let right = left + width;
+        if self.soft() {
+            return rect(right - 124.0 * s, 30.0 * s, right, 66.0 * s);
+        }
+        // Its words end on the column's edge.
+        let words = self.art.fonts.as_ref().map_or(84.0 * s, |f| self.text_width(self.reset_label(), &f.caption));
+        rect(right - words - 28.0 * s, 30.0 * s, right + 8.0 * s, 66.0 * s)
+    }
+
+    fn reset_label(&self) -> &'static str {
+        if self.navigation.page == 0 { "Reset section" } else { "Reset page" }
     }
 
     fn sample_rect(&self, card: D2D_RECT_F, style: bool, index: usize) -> D2D_RECT_F {
         let s = self.s;
         let inset = if self.soft() { soft::INSET * s } else { 0.0 };
         let left = if style { card.left + inset } else { card.right - 304.0 * s - inset };
-        let width = (card.right - inset - left) / sample_count(style) as f32;
+        // (Without a card, the last one ends on the column's edge.)
+        let over = if self.soft() { 0.0 } else { 4.0 * s };
+        let width = (card.right - inset - left + over) / sample_count(style) as f32;
         let x = left + index as f32 * width;
         let y = if style { card.top + if self.soft() { 38.0 } else { 30.0 } * s } else { (card.top + card.bottom) * 0.5 - 18.0 * s };
         rect(x, y, x + width - 4.0 * s, y + if style { 94.0 } else { 36.0 } * s)
@@ -1884,10 +1897,10 @@ impl Settings {
         (across, (w * 0.62).round(), count.div_ceil(across))
     }
 
-    /// How far in from their card's sides the pictures are: with no card drawn round them, only
-    /// the room for the ring round the one that's on.
+    /// How far in from their card's sides the pictures are: with no card drawn round them, not
+    /// at all (the ring round the one that's on goes outside).
     fn picture_inset(&self) -> f32 {
-        if self.soft() { 12.0 * self.s } else { 5.0 * self.s }
+        if self.soft() { 12.0 * self.s } else { 0.0 }
     }
 
     /// Picture `k` of `count` on `card` (its name goes below it).
@@ -2082,7 +2095,7 @@ impl Settings {
             };
             let mut x = left;
             let total: f32 = order.iter().map(|&i| self.text_width(cards[i].title, &fonts.body) + 4.0*s).sum();
-            let gap = ((card_w - total) / (order.len()-1) as f32).clamp(6.0*s, 22.0*s);
+            let gap = ((card_w - total) / (order.len()-1) as f32).clamp(6.0*s, if soft { 22.0 } else { 24.0 } * s);
             for &index in order {
                 let title = match (self.navigation.page, index) {
                     (0, 1) => "Running apps",
@@ -2108,7 +2121,7 @@ impl Settings {
         for (k, sec) in sections.into_iter().enumerate() {
             if let Some(hd) = sec.header {
                 if k > 0 {
-                    y += if soft { 4.0 } else { 18.0 } * s;
+                    y += if soft { 4.0 } else { 20.0 } * s;
                 }
                 headers.push((hd, y));
                 y += 28.0 * s;
@@ -2132,8 +2145,10 @@ impl Settings {
                     let label = options.iter().find(|o| o.0 == picked).map_or(&picked, |o| &o.1);
                     (self.text_width(label, &fonts.body) + 46.0 * s).clamp(84.0 * s, 240.0 * s).ceil()
                 } else { ctl_w };
-                let inset = if matches!(r.kind, Kind::Jump { .. } | Kind::Open { .. }) { 58.0 } else if soft { soft::INSET + 4.0 } else { 8.0 };
-                let text_w = card_w - inset * s - 16.0 * s - ctl_w - if ctl_w > 0.0 { 24.0 * s } else { 0.0 };
+                let inset = if matches!(r.kind, Kind::Jump { .. } | Kind::Open { .. }) { 58.0 } else if soft { soft::INSET + 4.0 } else { 0.0 };
+                // On the right too, rows with no card round them reach the column's edge.
+                let end = if soft || inset > 0.0 { 16.0 * s } else { 0.0 };
+                let text_w = card_w - inset * s - end - ctl_w - if ctl_w > 0.0 { 24.0 * s } else { 0.0 };
                 let title_h = self.measure(&r.title, &fonts.body, text_w);
                 let desc_h = if r.desc.is_empty() { 0.0 } else { self.measure(&r.desc, &fonts.caption, text_w) };
                 let text_h = title_h + if desc_h > 0.0 { desc_h + s } else { 0.0 };
@@ -2143,7 +2158,7 @@ impl Settings {
                     (rows as f32 * (pic + PICTURE_NAME * s) + 12.0 * s).round()
                 } else if picker && r.key == "icon_style" { (if soft { 148.0 } else { 138.0 }) * s } else { (text_h + if soft { 24.0 } else { 20.0 } * s).max(if soft { 52.0 } else { 56.0 } * s).round() };
                 let card = rect(left, y, left + card_w, y + card_h);
-                let (cy, xr) = (y + card_h / 2.0, card.right - 16.0 * s);
+                let (cy, xr) = (y + card_h / 2.0, card.right - end);
                 let ctl = match r.kind {
                     Kind::Choice(_) if pictures => rect(card.left + inset * s, card.top, xr, card.bottom),
                     Kind::Toggle => rect(xr - 110.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
@@ -3504,9 +3519,9 @@ impl Settings {
                     let offset = ty0;
                     let reset = shifted(&self.reset_rect(), offset);
                     fill_rr(reset, 6.0*s, pal.subtle, self.glow(Hit::Reset)*ta)?;
-                    text("\u{E72C}", &f.chevron, rect(reset.left, reset.top, reset.left+32.0*s, reset.bottom), pal.text2, ta, centre, true)?;
-                    let label = if self.navigation.page == 0 { "Reset section" } else { "Reset page" };
-                    text(label, &f.caption, rect(reset.left+32.0*s, reset.top, reset.right, reset.bottom), pal.text2, ta, lead, true)?;
+                    let sign = if soft { 32.0 } else { 28.0 } * s;
+                    text("\u{E72C}", &f.chevron, rect(reset.left, reset.top, reset.left + sign, reset.bottom), pal.text2, ta, centre, true)?;
+                    text(self.reset_label(), &f.caption, rect(reset.left + sign, reset.top, reset.right, reset.bottom), pal.text2, ta, lead, true)?;
                     let base = 116.0*s + offset;
                     let names = || -> Result<()> {
                         for &(index, title, tab) in &self.rows.tabs {
@@ -3537,7 +3552,7 @@ impl Settings {
                             names()?;
                         }
                         _ => {
-                            fill_rr(rect(left, base-s, self.w-40.0*s, base), 0.0, pal.text, 0.10*ta)?;
+                            fill_rr(rect(left, base-s, left+self.column().1, base), 0.0, pal.text, 0.10*ta)?;
                             names()?;
                         }
                     }
@@ -3572,23 +3587,25 @@ impl Settings {
                     } else if i > 0 {
                         fill_rr(rect(card.left, card.top, card.right, card.top + s), 0.0, pal.text, 0.09 * ea)?;
                     }
+                    // (Round a row with no card of its own: the words start at the column's edge.)
+                    let lit_r = if soft || link { card } else { rect(card.left - 8.0 * s, card.top, card.right + 8.0 * s, card.bottom) };
                     // Cards you can use light up softly under the mouse.
                     let g = if p.row.enabled && !matches!(p.row.kind, Kind::Note) { self.glow(Hit::Row(i)).max(self.glow(Hit::Open(i))) } else { 0.0 };
                     if soft {
                         // (Lit with its background, above.)
                     } else if self.input.pressed == Some(Hit::Open(i)) {
-                        fill_rr(card, 4.0 * s, pal.subtle_press, ea)?;
+                        fill_rr(lit_r, 4.0 * s, pal.subtle_press, ea)?;
                     } else if g > 0.0 {
-                        fill_rr(card, 4.0 * s, pal.subtle, g * 0.7 * ea)?;
+                        fill_rr(lit_r, 4.0 * s, pal.subtle, g * 0.7 * ea)?;
                     }
                     if link && !soft { stroke_rr(card, 7.0 * s, pal.card_stroke, ea)?; }
                     if self.input.focus == Some((i,p.row.key)) && p.row.enabled {
-                        stroke_rr(card, 6.0*s, pal.accent, ea)?;
+                        stroke_rr(lit_r, 6.0*s, pal.accent, ea)?;
                     }
                     // Just found by search: lit up in the accent colour, then fading.
                     if let Some(lit) = self.navigation.flash.filter(|f| f.0 == p.row.key).map(|f| 1.0 - ((f.1.elapsed().as_secs_f32() * 1000.0 - FLASH_MS / 2.0) / (FLASH_MS / 2.0)).clamp(0.0, 1.0)) {
-                        fill_rr(card, 4.0 * s, pal.accent, 0.14 * lit * ea)?;
-                        stroke_rr(card, 4.0 * s, pal.accent, lit * ea)?;
+                        fill_rr(lit_r, 4.0 * s, pal.accent, 0.14 * lit * ea)?;
+                        stroke_rr(lit_r, 4.0 * s, pal.accent, lit * ea)?;
                     }
                     if link {
                         text(p.row.icon, &f.card_icon, rect(card.left + 14.0*s, card.top, card.left + 44.0*s, card.bottom), pal.text, a, centre, true)?;
@@ -3607,7 +3624,7 @@ impl Settings {
                         }
                         continue;
                     }
-                    let text_left = card.left + if link { 58.0 } else if soft { soft::INSET } else { 2.0 } * s;
+                    let text_left = card.left + if link { 58.0 } else if soft { soft::INSET } else { 0.0 } * s;
                     if !self.art.samples.is_empty() && matches!(p.row.kind, Kind::Choice(_)) && matches!(p.row.key, "icon_style" | "icon_shape") {
                         let style = p.row.key == "icon_style";
                         let top = card.top + if soft { 10.0 * s } else { 0.0 };
@@ -3636,7 +3653,7 @@ impl Settings {
                         continue;
                     }
                     let ctl = shifted(&p.ctl, dy + ey);
-                    let text_right = if matches!(p.row.kind, Kind::Note) { card.right - 16.0 * s } else { ctl.left - 24.0 * s };
+                    let text_right = if matches!(p.row.kind, Kind::Note) { card.right - if soft { 16.0 } else { 0.0 } * s } else { ctl.left - 24.0 * s };
                     let text_h = p.title_h + if p.desc_h > 0.0 { p.desc_h + s } else { 0.0 };
                     let ty = card.top + ((card.bottom - card.top) - text_h) / 2.0;
                     text(&p.row.title, &f.body, rect(text_left, ty, text_right, ty + p.title_h + 2.0), pal.text, a, lead, false)?;
@@ -3837,6 +3854,24 @@ fn run(hwnd: HWND, action: Action) {
             }
             Err(error) => unsafe {
                 MessageBoxW(hwnd, &HSTRING::from(error.to_string()), w!("Excluded folders"), MB_OK | MB_ICONWARNING);
+            },
+            _ => {}
+        },
+        Action::Button("bar_picture") => match library::bar_picture(hwnd) {
+            Ok(Some(file)) => {
+                if let Some(copy) = crate::barmark::keep(&file) {
+                    with(|s| {
+                        s.document.cfg.top_bar.icon = "picture".into();
+                        s.document.cfg.top_bar.picture = copy.to_string_lossy().into_owned();
+                        s.save();
+                        s.draw();
+                    });
+                } else {
+                    unsafe { MessageBoxW(hwnd, w!("This file couldn't be opened as a picture. Try a PNG, JPG or ICO file."), w!("Your own icon"), MB_OK | MB_ICONWARNING) };
+                }
+            }
+            Err(error) => unsafe {
+                MessageBoxW(hwnd, &HSTRING::from(error.to_string()), w!("Your own icon"), MB_OK | MB_ICONWARNING);
             },
             _ => {}
         },
@@ -4163,7 +4198,7 @@ mod tests {
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "glass_theme", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
-        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_follow", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_window_menu", "bar_search", "bar_date", "bar_language", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
+        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_follow", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_icon", "bar_picture", "bar_window_menu", "bar_search", "bar_date", "bar_language", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
