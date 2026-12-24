@@ -435,12 +435,12 @@ impl Sheet<'_> {
     }
 
     fn icon(&self, t: &str, r: D2D_RECT_F, size: f32, c: Rgb, a: f32) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.glyph(t, self.down(r), size, c, a, false))
+        self.pen.map_or(Ok(()), |p| p.glyph(t, self.down(r), size, c, a))
     }
 
     /// The weather as Windows' own colour picture.
     fn emoji(&self, code: u32, day: bool, x: f32, y: f32, size: f32) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.glyph(crate::widgets::weather::describe(code, day).1, self.down(rect(x - size, y - size, x + size, y + size)), size, WHITE, 1.0, true))
+        self.pen.map_or(Ok(()), |p| p.emoji(crate::widgets::weather::describe(code, day).1, x, y + self.top, size))
     }
 
     fn sky(&self, code: u32, day: bool, x: f32, y: f32, k: f32, moves: bool) -> Result<()> {
@@ -584,18 +584,114 @@ impl Sheet<'_> {
     }
 }
 
-impl Pen<'_> {
-    /// A Windows icon or (`colour`) a colour picture in the middle of `r`.
-    fn glyph(&self, t: &str, r: D2D_RECT_F, size: f32, c: Rgb, a: f32, colour: bool) -> Result<()> {
-        unsafe {
-            let family = if colour { w!("Segoe UI Emoji") } else { w!("Segoe Fluent Icons") };
-            let f = self.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!("en-us"))?;
-            f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let wide: Vec<u16> = t.encode_utf16().collect();
-            self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, if colour { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT } else { D2D1_DRAW_TEXT_OPTIONS_NONE }, DWRITE_MEASURING_MODE_NATURAL);
+/// One line in the middle of its box.
+fn centred(dwrite: &IDWriteFactory, family: PCWSTR, size: f32) -> Result<IDWriteTextFormat> {
+    unsafe {
+        let f = dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+        f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        Ok(f)
+    }
+}
+
+/// The colour pictures drawn so far, on the graphics device they were made on (a new one, after a
+/// driver update say, starts over).
+#[derive(Default)]
+struct Emojis {
+    device: Option<ID2D1Device>,
+    drawn: std::collections::HashMap<(&'static str, u32), ID2D1Bitmap1>,
+}
+
+thread_local! {
+    static EMOJIS: std::cell::RefCell<Emojis> = std::cell::RefCell::default();
+}
+
+/// `t` as a picture `px` large.
+fn kept_emoji(device: &ID2D1Device, dwrite: &IDWriteFactory, t: &'static str, px: f32) -> Result<ID2D1Bitmap1> {
+    EMOJIS.with_borrow_mut(|e| {
+        let same = |d: &ID2D1Device| d.cast::<windows::core::IUnknown>().ok() == device.cast().ok();
+        if !e.device.as_ref().is_some_and(same) {
+            *e = Emojis { device: Some(device.clone()), ..Default::default() };
         }
+        let key = (t, px.to_bits());
+        if let Some(b) = e.drawn.get(&key) {
+            return Ok(b.clone());
+        }
+        // (A few screens' sizes; past that something keeps changing it.)
+        if e.drawn.len() >= 160 {
+            e.drawn.clear();
+        }
+        let side = (px * 1.5).ceil() as u32 + 2;
+        let bitmap = unsafe {
+            let ctx = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width: side, height: side };
+            let bitmap = ctx.CreateBitmap(size, None, 0, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET))?;
+            let f = centred(dwrite, w!("Segoe UI Emoji"), px)?;
+            let ink = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
+            ctx.SetTarget(&bitmap);
+            ctx.SetDpi(96.0, 96.0);
+            ctx.BeginDraw();
+            ctx.Clear(None);
+            let wide: Vec<u16> = t.encode_utf16().collect();
+            ctx.DrawText(&wide, &f, &rect(0.0, 0.0, side as f32, side as f32), &ink, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
+            ctx.EndDraw(None, None)?;
+            bitmap
+        };
+        e.drawn.insert(key, bitmap.clone());
+        Ok(bitmap)
+    })
+}
+
+/// Draws the weather's colour pictures ahead of its panel, for docks at these `scales`, so it opens
+/// at once: a few at a time from the `next`th. Where to go on; `None`: they're all there.
+pub fn ready(engine: &crate::gfx::Engine, look: Look, scales: &[f32], next: usize) -> Option<usize> {
+    let sizes = emoji_sizes(look);
+    let all = crate::widgets::weather::PICTURES;
+    let since = std::time::Instant::now();
+    let mut i = next;
+    while i < scales.len() * sizes.len() * all.len() {
+        let (rest, k) = (i / all.len(), i % all.len());
+        kept_emoji(&engine.d2d, &engine.dwrite, all[k], sizes[rest % sizes.len()] * scales[rest / sizes.len()]).ok()?;
+        i += 1;
+        if since.elapsed().as_millis() >= 8 {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// How large a look draws the weather's colour pictures.
+fn emoji_sizes(look: Look) -> &'static [f32] {
+    match look {
+        Look::Flyouts => &[NOW_EMOJI, HOUR_EMOJI, DAY_EMOJI],
+        Look::Board => &[BOARD_EMOJI],
+        Look::Tiles => &[],
+    }
+}
+
+const NOW_EMOJI: f32 = 40.0;
+const HOUR_EMOJI: f32 = 19.0;
+const DAY_EMOJI: f32 = 18.0;
+const BOARD_EMOJI: f32 = 20.0;
+
+impl Pen<'_> {
+    /// One of Windows' colour pictures with its middle at `x`, `y`, `size` large. Windows takes
+    /// many times longer over one than over a letter, so each is drawn once and kept.
+    fn emoji(&self, t: &'static str, x: f32, y: f32, size: f32) -> Result<()> {
+        let bitmap = kept_emoji(&unsafe { self.ctx.GetDevice()? }, self.dwrite, t, size * self.s)?;
+        let half = unsafe { bitmap.GetSize() }.width / 2.0;
+        // (On whole pixels, so it stays as sharp as it was drawn.)
+        let (l, t) = ((x * self.s - half).round(), (y * self.s - half).round());
+        unsafe { self.ctx.DrawBitmap(&bitmap, Some(&rect(l, t, l + 2.0 * half, t + 2.0 * half)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) };
+        Ok(())
+    }
+
+    /// A Windows icon in the middle of `r`.
+    fn glyph(&self, t: &str, r: D2D_RECT_F, size: f32, c: Rgb, a: f32) -> Result<()> {
+        let f = centred(self.dwrite, w!("Segoe Fluent Icons"), size * self.s)?;
+        let wide: Vec<u16> = t.encode_utf16().collect();
+        unsafe { self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL) };
         Ok(())
     }
 
@@ -627,7 +723,7 @@ impl Panel {
         match &self.content {
             Content::Nothing => y += 4.0,
             Content::Weather(w) => {
-                s.emoji(w.code, w.day, l + 24.0, y + 30.0, 40.0)?;
+                s.emoji(w.code, w.day, l + 24.0, y + 30.0, NOW_EMOJI)?;
                 s.body(&w.temp, rect(l + 58.0, y + 2.0, l + 156.0, y + 58.0), 40.0, 600, -1)?;
                 let x = l + 72.0 + w.temp.chars().map(|c| if c.is_ascii_digit() { 22.0 } else { 15.0 }).sum::<f32>();
                 s.body(&w.word, rect(x, y + 11.0, r, y + 30.0), 14.0, 600, -1)?;
@@ -640,14 +736,14 @@ impl Panel {
                     for (i, h) in w.hours.iter().enumerate() {
                         let x = l + 4.0 + i as f32 * cell;
                         s.quiet(&h.name, rect(x, y + 9.0, x + cell, y + 26.0), 12.0, 0)?;
-                        s.emoji(h.code, h.day, x + cell / 2.0, y + 45.0, 19.0)?;
+                        s.emoji(h.code, h.day, x + cell / 2.0, y + 45.0, HOUR_EMOJI)?;
                         s.body(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 63.0, x + cell, y + 81.0), 12.0, 600, 0)?;
                     }
                     y += 98.0;
                 }
                 for d in &w.days {
                     s.body(&d.name, rect(l, y, l + 140.0, y + 28.0), 14.0, 400, -1)?;
-                    s.emoji(d.code, true, r - 100.0, y + 14.0, 18.0)?;
+                    s.emoji(d.code, true, r - 100.0, y + 14.0, DAY_EMOJI)?;
                     s.body(&crate::widgets::weather::degrees(d.high), rect(r - 80.0, y, r - 44.0, y + 28.0), 14.0, 600, 1)?;
                     s.quiet(&crate::widgets::weather::degrees(d.low), rect(r - 40.0, y, r, y + 28.0), 12.0, 1)?;
                     y += 28.0;
@@ -829,7 +925,7 @@ impl Panel {
                         let x = l + 4.0 + i as f32 * cell;
                         let mid = x + cell / 2.0;
                         s.quiet(&d.name, rect(x, y + 10.0, x + cell, y + 28.0), 12.0, 0)?;
-                        s.emoji(d.code, true, mid, y + 43.0, 20.0)?;
+                        s.emoji(d.code, true, mid, y + 43.0, BOARD_EMOJI)?;
                         s.text(&crate::widgets::weather::degrees(d.high), rect(x + 3.0, y + 59.0, x + cell, y + 77.0), 12.0, 600, 0, s.ink(), 0.96)?;
                         let (t, b) = (y + 82.0, y + 146.0);
                         s.fill(rect(mid - 3.0, t, mid + 3.0, b), 3.0, s.ink(), 0.18)?;

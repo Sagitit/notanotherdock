@@ -29,8 +29,8 @@ pub struct Engine {
     device: CompositionGraphicsDevice,
     /// The drawing device under `device` (checked for a driver reset: see `lost`).
     d3d: ID3D11Device,
-    d2d: ID2D1Device,
-    dwrite: IDWriteFactory,
+    pub(crate) d2d: ID2D1Device,
+    pub(crate) dwrite: IDWriteFactory,
     _queue: DispatcherQueueController,
 }
 
