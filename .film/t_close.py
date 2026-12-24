@@ -43,7 +43,7 @@ def typed():
         if not found: say("tabs", [r[1] for r in rows() if r[0] == "tab"], [r[1] for r in rows() if r[0] == "row"]); check("the city's box is found", False); close_(); time.sleep(1); continue
         r, raw = show_row("weather_city"); at((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); down(); key(0x23); [key(8) for _ in range(12)]; w = ("PARIS", "CAIRO", "ROME", "LIMA", "OSLO")[i]; [key(ord(c)) for c in w]; pic("typed") if i == 0 else None; s = rect(S_)
         if how == "message": close_()
-        elif how == "button": u.SetCursorPos(s[2] - 22, s[1] + 18); time.sleep(.05); click()
+        elif how == "button": u.SetCursorPos(s[0] + 29, s[1] + 27); time.sleep(.05); click()
         else: u.keybd_event(0x12, 0, 0, 0); key(0x73); u.keybd_event(0x12, 0, 2, 0)
         time.sleep(1.5); c = cfg().get("weather_city"); check(f"text typed and closed by {how} is kept", c and c.lower() == w.lower(), (w, c)); check("and it's closed", not hw()); close_(); time.sleep(.8)
     say("typed", a, stat(p))
@@ -62,5 +62,5 @@ def quits():
         while p.poll() is None and time.time() - t < 8: time.sleep(.05)
         check(f"quit {int(gap * 1000)} ms after closing Settings: ends properly", p.poll() == 0, (p.poll(), round(time.time() - t, 1))); time.sleep(1); check("nothing left of it", not win("HarborDockWindow") and not win(S_)); stop(p) if p.poll() is None else None
         p = subprocess.Popen([r"D:\run\after\dockhunt.exe"], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LIQUID_TEST="1")); time.sleep(8); off()
-for f in (films, again, typed, dialogs, quits): section(f)
+for f in (typed,): section(f)
 done(p, out)

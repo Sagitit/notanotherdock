@@ -80,6 +80,7 @@ sub("src/dock/tray.rs", ("        self.publish_tray_spots();\n    }\n", '''     
             let mut wr = RECT::default();
             unsafe { let _ = GetWindowRect(self.hwnd, &mut wr); }
             for w in &self.strip.slots { t += &format!("Widget {}|{}|{}|{}|{}\\n", w.widget.id().key(), wr.left + w.rest_l as i32, wr.bottom - 60, wr.left + (w.rest_l + w.gw) as i32, wr.bottom); }
+            t += &format!("Apps|{}|{}|{}|{}\\n", wr.left + self.rest.left as i32, wr.bottom - 60, wr.left + self.rest.right as i32, wr.bottom);
             let _ = std::fs::write("D:\\\\zones.txt", t);
         }
     }

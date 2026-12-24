@@ -60,5 +60,5 @@ def side():
 def liquid():
     for st in ("board", "tiles", "flyouts"):
         conf(**look(**dict(B, widget_style=st, resources=False, stocks=False, now_playing=False, weather=False, codex_usage=False, claude_usage=False))); time.sleep(4); off(); a = share(p, 6); z = strip(); n = next(iter(z)); r = z[n]; c = ((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); drag(c, (c[0] + 60, c[1]), None, 12); off(); b = share(p, 1.2); film(f"liquid-{st}", [(.02, lambda: drag(((lambda q: ((q[0] + q[2]) // 2, (q[1] + q[3]) // 2))(strip()[n])), c, None, 10))], (max(0, r[0] - 120), 960, r[2] + 120, 1080), 2.4, 4, 2); off(); time.sleep(4); d_ = share(p, 6); say(st, "% of a core: before", a, "just after", b, "at rest again", d_); check(f"{st}: at rest again after swinging", d_ < a + 2, (a, b, d_))
-for f in (bottom, full, few, small, scrolls, liquid): section(f)
+for f in (bottom, full, few, scrolls, liquid, small): section(f)
 done(p, out)
