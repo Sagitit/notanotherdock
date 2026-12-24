@@ -299,13 +299,18 @@ impl Drop for WeatherWidget {
     }
 }
 
+/// "21°". (Just under zero is "0°", not "-0°".)
+pub fn degrees(t: f32) -> String {
+    format!("{:.0}\u{B0}", t.round() + 0.0)
+}
+
 impl WeatherWidget {
     /// The words for the label and the widest view.
     fn words(&self) -> (String, String, String) {
         let l = &self.look;
         match l.now {
             Some(w) => {
-                let deg = |t: f32| format!("{:.0}\u{B0}", t);
+                let deg = degrees;
                 (deg(w.temp), describe(w.code, w.is_day).0.to_string(), format!("H {} L {}", deg(w.high), deg(w.low)))
             }
             None => (String::new(), String::new(), String::new()),
@@ -347,7 +352,9 @@ impl Widget for WeatherWidget {
 
     fn key(&self, _ctx: &Ctx) -> String {
         let l = &self.look;
-        format!("{}|{:?}|{}|{}|{}", l.city, l.now, l.stale, l.unknown, l.fahrenheit)
+        let look = _ctx.cfg.widget_look();
+        let hint = look.and(l.now).and_then(|n| crate::cards::win::next_change(n.code, &l.ahead.hours));
+        format!("{}|{:?}|{}|{}|{}|{hint:?}|{}", l.city, l.now, l.stale, l.unknown, l.fahrenheit, look.map_or(0, crate::cards::win::chips::face))
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
@@ -378,6 +385,16 @@ impl Widget for WeatherWidget {
             if l.now.is_none() { return super::paint::rail_tile(ctx, surface, icon, Face::Emoji, value, 0); }
             return super::paint::rail_details(ctx, surface, icon, Face::Emoji, value, 0, super::paint::Detail::Plain,
                 &[(&l.city, &word), ("High / low", &range)]);
+        }
+        if let (Some(look), Some(now), None) = (ctx.cfg.widget_look(), l.now, message) {
+            use crate::cards::win::{chips, next_change};
+            let chip = chips::Chip::Weather {
+                code: now.code, day: now.is_day, temp: temp.clone(), word: word.clone(), old: l.stale,
+                range: format!("High {}, low {}", degrees(now.high), degrees(now.low)),
+                hint: next_change(now.code, &l.ahead.hours),
+            };
+            let turn = chips::Turn { first: &mut 0, drawn_first: &mut 0, flow: &mut self.flow };
+            return chips::draw(ctx, surface, look, &[chip], turn).map(|s| s.drawn);
         }
         let icon_w = 24.0 * s;
         let big = 16.0 * s;
@@ -463,7 +480,7 @@ impl Widget for WeatherWidget {
                     city: self.look.city.clone(),
                     temp,
                     word,
-                    range: format!("H:{:.0}\u{B0}  L:{:.0}\u{B0}", w.high, w.low),
+                    range: format!("H:{}  L:{}", degrees(w.high), degrees(w.low)),
                     code: w.code,
                     day: w.is_day,
                     hours: self.look.ahead.hours.clone(),
@@ -528,6 +545,11 @@ mod tests {
 
     const PLACE: &[u8] = br#"{"results":[{"id":292223,"name":"Dubai","latitude":25.07725,"longitude":55.30927,"elevation":7.0,"country":"United Arab Emirates","admin1":"Dubai"}],"generationtime_ms":0.6}"#;
     const NOW: &str = r#"{"latitude":25.0,"longitude":55.25,"current_units":{"temperature_2m":"C"},"current":{"time":"2026-12-09T03:00","interval":900,"temperature_2m":21.4,"weather_code":0,"is_day":0},"daily":{"time":["2026-12-09"],"temperature_2m_max":[26.1],"temperature_2m_min":[19.8]}}"#;
+
+    #[test]
+    fn just_under_zero_has_no_minus() {
+        assert_eq!([-0.3, 0.3, -0.6, 21.4].map(degrees), ["0\u{B0}", "0\u{B0}", "-1\u{B0}", "21\u{B0}"]);
+    }
 
     #[test]
     fn parse_place_dubai() {

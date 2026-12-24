@@ -27,6 +27,8 @@ pub struct Ctx<'a> {
     pub gfx: &'a Gfx,
     pub c: &'a Compositor,
     pub cfg: &'a Config,
+    /// The widget being drawn.
+    pub id: WidgetId,
     /// The dock's height and the widget's scale (the display's, sized with the dock).
     pub h: f32,
     pub s: f32,
@@ -129,6 +131,14 @@ pub trait Widget {
         None
     }
     fn picked(&mut self, _id: usize) {}
+    /// Which of its items the part `zone` shows.
+    fn item(&self, _zone: usize) -> usize {
+        0
+    }
+    /// How much of the time of each allowance it shows has gone (0-1), where it's known.
+    fn pace(&self) -> Vec<Option<f32>> {
+        Vec::new()
+    }
     fn tip(&self, zone: usize) -> String;
     /// Pressed at (u, v) from its top-left: true if it takes the drag itself (a slider).
     fn on_press(&mut self, _u: f32, _v: f32, _s: f32) -> bool {

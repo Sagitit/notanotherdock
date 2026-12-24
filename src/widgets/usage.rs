@@ -27,13 +27,15 @@ pub(super) struct UsageWidget {
     logo: Option<Arc<(Vec<u8>, u32, u32)>>,
     page: Option<usize>,
     wide: bool,
+    flow: super::flow::Flow,
+    drawn_first: usize,
 }
 
 impl UsageWidget {
     pub fn new(provider: Provider) -> Self {
         Self {
             provider, source: provider.subscribe(), reading: Reading::Loading,
-            logo: installed_logo(provider).map(Arc::new), page: None, wide: false,
+            logo: installed_logo(provider).map(Arc::new), page: None, wide: false, flow: Default::default(), drawn_first: 0,
         }
     }
 
@@ -54,6 +56,17 @@ impl UsageWidget {
             (Reading::Ready(_), _) => "Waiting for the next usage reading",
         }
     }
+}
+
+/// How much of a window's time has gone (0-1).
+fn time_gone(w: &UsageWindow, now: u64) -> Option<f32> {
+    let (whole, left) = (w.minutes? as f32 * 60.0, w.resets_at?.saturating_sub(now) as f32);
+    (whole > 0.0 && left <= whole).then(|| 1.0 - left / whole)
+}
+
+/// How far along the mark for the time stands, in hundredths.
+fn gone_step(w: Option<&UsageWindow>, now: u64) -> Option<u32> {
+    w.and_then(|w| time_gone(w, now)).map(|g| (g * 100.0) as u32)
 }
 
 fn quota_windows(reading: &Reading, now: u64) -> [Option<&UsageWindow>; PERIODS.len()] {
@@ -139,7 +152,9 @@ impl Widget for UsageWidget {
     fn key(&self, _ctx: &Ctx) -> String {
         let used = quota_windows(&self.reading, unix_now()).map(|window| window.map(|window| (window.minutes, window.used)));
         let minute = if _ctx.cfg.layout.dock_edge.side() && _ctx.preferred_form.unwrap_or(1) > 1 { unix_now() / 60 } else { 0 };
-        format!("{:?}|{used:?}|{minute}", self.page)
+        // The mark for how much of the time has passed moves on, a hundredth at a time.
+        let gone = _ctx.cfg.widget_look().map(|_| quota_windows(&self.reading, unix_now()).map(|w| gone_step(w, unix_now())));
+        format!("{:?}|{used:?}|{minute}|{gone:?}", self.page)
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
@@ -166,6 +181,25 @@ impl Widget for UsageWidget {
                 else if used.is_some() { ("Provider", self.name()) } else { ("Status", "No data") };
             return super::paint::rail_details(ctx, surface, heading, Face::Bold, &value, selected,
                 super::paint::Detail::Quota(self.logo.as_deref(), used, usage_accent(ctx.light)), &[first, second]);
+        }
+        if let Some(look) = ctx.cfg.widget_look() {
+            use crate::cards::win::chips;
+            let now = unix_now();
+            let clay = matches!(self.provider, Provider::Claude);
+            let chips: Vec<_> = windows.iter().zip(&labels).map(|(w, label)| chips::Chip::Limit {
+                logo: self.logo.clone(),
+                name: if clay { "Claude" } else { "Codex" },
+                label: match label.as_ref() { "5-hour" => "5h", "Weekly" => "Week", other => other }.into(),
+                value: w.map_or_else(|| "N/A".into(), |w| percentage(w.used)),
+                full: w.map(|w| w.used as f32 / 100.0),
+                gone: w.and_then(|w| time_gone(w, now)),
+                clay,
+            }).collect();
+            let mut first = selected;
+            let turn = chips::Turn { first: &mut first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
+            let shown = chips::draw(ctx, surface, look, &chips, turn)?;
+            self.wide = shown.all;
+            return Ok(shown.drawn);
         }
         let s = ctx.s;
         let (pad, logo_side, track_gap) = (12.0 * s, 20.0 * s, 8.0 * s);
@@ -273,6 +307,16 @@ impl Widget for UsageWidget {
         let elapsed = now.saturating_sub(snapshot.observed_at);
         entries.push(Entry::Label(if elapsed < 60 { "Updated just now".into() } else { format!("Updated {} ago", duration(elapsed, false)) }));
         (entries, None)
+    }
+
+    fn moving(&self) -> bool {
+        self.flow.moving(std::time::Instant::now())
+    }
+
+    fn pace(&self) -> Vec<Option<f32>> {
+        let now = unix_now();
+        let Reading::Ready(snapshot) = &self.reading else { return Vec::new() };
+        snapshot.active(now).map(|w| time_gone(w, now)).collect()
     }
 
     fn click(&mut self, _zone: usize) {}
@@ -465,6 +509,12 @@ mod tests {
     }
 
     #[test]
+    fn the_time_mark_moves_on_while_the_reading_stays() {
+        let w = window(300, 100_000 + 300 * 60);
+        assert_eq!([100_000, 100_100, 100_200, 109_000].map(|now| gone_step(Some(&w), now)), [Some(0), Some(0), Some(1), Some(50)]);
+    }
+
+    #[test]
     fn stacked_periods_fit_at_the_width_of_one_row_with_a_readable_bar() {
         let compact = layout(Some(136.0), 40.0, 55.0, 8.0, 1.0);
         let wide = layout(Some(137.0), 40.0, 55.0, 8.0, 1.0);
@@ -506,7 +556,7 @@ mod tests {
         let reading = Reading::Ready(Snapshot { observed_at: 1, windows: vec![window(300, u64::MAX), window(10_080, u64::MAX)] });
         let mut widget = UsageWidget {
             provider: Provider::Codex, source: Arc::new(Mutex::new(reading.clone())),
-            reading, logo: None, page: None, wide: false,
+            reading, logo: None, page: None, wide: false, flow: Default::default(), drawn_first: 0,
         };
         assert!(widget.scroll(1));
         assert_eq!(widget.page, Some(1));

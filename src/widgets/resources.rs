@@ -34,6 +34,16 @@ pub fn speed(bytes_per_s: f64) -> String {
     }
 }
 
+/// The network now (down, up) and the last minute's downloads (0-1, the busiest second 1), while
+/// it's shown.
+pub fn network() -> Option<(String, String, Vec<f32>)> {
+    let u = USAGE.lock().ok()?.clone()?;
+    let t = TRAFFIC.lock().ok()?;
+    // (A trickle isn't drawn as if it were a flood.)
+    let most = t.iter().copied().fold(50_000.0, f32::max);
+    Some((speed(u.down_bps), speed(u.up_bps), t.iter().map(|v| v / most).collect()))
+}
+
 /// The latest reading.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Usage {
@@ -50,9 +60,26 @@ pub struct Usage {
 static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
 /// The last minute's processor, memory and graphics use (0-1), newest last.
 static HISTORY: Mutex<std::collections::VecDeque<[f32; 3]>> = Mutex::new(std::collections::VecDeque::new());
+/// The last minute's download speed (bytes a second), newest last.
+static TRAFFIC: Mutex<std::collections::VecDeque<f32>> = Mutex::new(std::collections::VecDeque::new());
+/// How many readings there have been.
+static READINGS: AtomicUsize = AtomicUsize::new(0);
 /// How many Resources widgets there are (the reader stops when there are none).
 static WANTED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// How many readings the charts show.
+const MINUTE: usize = 60;
+
+/// Empties the charts: what they hold is older than the minute they show.
+fn forget() {
+    if let Ok(mut h) = HISTORY.lock() {
+        h.clear();
+    }
+    if let Ok(mut t) = TRAFFIC.lock() {
+        t.clear();
+    }
+}
 
 /// Reads the numbers once a second while wanted and the dock shows; tells the dock when they
 /// change.
@@ -62,6 +89,9 @@ fn start() {
     }
     std::thread::spawn(|| {
         let mut sampler = Sampler::new();
+        // (Left from an earlier time the widget was there.)
+        forget();
+        let mut away = 0;
         loop {
             std::thread::sleep(Duration::from_millis(1000));
             if WANTED.load(Ordering::Relaxed) == 0 {
@@ -73,15 +103,27 @@ fn start() {
             }
             if !super::dock_shown() {
                 sampler.pause();
+                away += 1;
+                if away == MINUTE {
+                    forget();
+                }
                 continue;
             }
+            away = 0;
             let Some(next) = sampler.read() else { continue };
             if let Ok(mut h) = HISTORY.lock() {
                 h.push_back([next.cpu / 100.0, next.mem / 100.0, next.gpu.unwrap_or(0.0) / 100.0]);
-                if h.len() > 60 {
+                if h.len() > MINUTE {
                     h.pop_front();
                 }
             }
+            if let Ok(mut t) = TRAFFIC.lock() {
+                t.push_back(next.down_bps as f32);
+                if t.len() > MINUTE {
+                    t.pop_front();
+                }
+            }
+            READINGS.fetch_add(1, Ordering::Relaxed);
             let changed = USAGE.lock().map(|mut u| {
                 let changed = u.as_ref() != Some(&next);
                 *u = Some(next);
@@ -268,6 +310,8 @@ pub struct ResourcesWidget {
     /// there are others to move on to.
     first: usize,
     scrolls: bool,
+    /// Drawn in one of the widget styles.
+    together: bool,
     /// Its readings gliding to their places as it's made wider or narrower, and the first it last drew.
     flow: super::flow::Flow,
     drawn_first: usize,
@@ -276,13 +320,32 @@ pub struct ResourcesWidget {
 impl Default for ResourcesWidget {
     fn default() -> Self {
         WANTED.fetch_add(1, Ordering::Relaxed);
-        ResourcesWidget { usage: None, items: Vec::new(), shown: Shown::default(), first: 0, scrolls: false, flow: Default::default(), drawn_first: 0 }
+        ResourcesWidget { usage: None, items: Vec::new(), shown: Shown::default(), first: 0, scrolls: false, together: false, flow: Default::default(), drawn_first: 0 }
     }
 }
 
 impl Drop for ResourcesWidget {
     fn drop(&mut self) {
         WANTED.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl ResourcesWidget {
+    /// What it shows in the dock, the network as one (its download speed).
+    fn chips(&self) -> Vec<crate::cards::win::chips::Chip> {
+        use crate::cards::win::chips::Chip;
+        use crate::symbols::Symbol;
+        let past: Vec<[f32; 3]> = HISTORY.lock().map(|h| h.iter().copied().collect()).unwrap_or_default();
+        self.items.iter().filter_map(|i| {
+            let (symbol, points) = match i.icon {
+                '\u{E950}' => (Symbol::Processor, past.iter().map(|p| p[0]).collect()),
+                '\u{E964}' => (Symbol::Memory, past.iter().map(|p| p[1]).collect()),
+                '\u{E7F4}' => (Symbol::Graphics, past.iter().map(|p| p[2]).collect()),
+                '\u{E896}' => (Symbol::Download, network().map(|n| n.2).unwrap_or_default()),
+                _ => return None,
+            };
+            Some(Chip::Reading { symbol, value: i.value.clone(), full: i.frac, points })
+        }).collect()
     }
 }
 
@@ -320,11 +383,14 @@ impl Widget for ResourcesWidget {
     }
 
     fn key(&self, _ctx: &Ctx) -> String {
-        format!("{}#{}", self.first, self.items.iter().map(|i| format!("{}{}{:.2}", i.icon, i.value, i.frac.unwrap_or(-1.0))).collect::<Vec<_>>().join("|"))
+        // The board's charts move on with every reading.
+        let moves = if _ctx.cfg.widget_look() == Some(crate::config::WidgetStyle::Board) || self.shown.network && _ctx.cfg.widget_look().is_some() { READINGS.load(Ordering::Relaxed) } else { 0 };
+        format!("{moves}|{}#{}", self.first, self.items.iter().map(|i| format!("{}{}{:.2}", i.icon, i.value, i.frac.unwrap_or(-1.0))).collect::<Vec<_>>().join("|"))
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
         let s = ctx.s;
+        self.together = !ctx.cfg.layout.dock_edge.side() && ctx.cfg.widget_look().is_some();
         let (pad, gap, icon_w, size) = (14.0 * s, 16.0 * s, 18.0 * s, 13.0 * s);
         if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
@@ -348,6 +414,14 @@ impl Widget for ResourcesWidget {
                 return super::paint::rail_details(ctx, surface, &it.icon.to_string(), Face::Icon, &it.value, self.first, detail, &rows);
             }
             return super::paint::rail_tile(ctx, surface, "System", Face::Text, "—", 0);
+        }
+        if let Some(look) = ctx.cfg.widget_look() {
+            use crate::cards::win::chips;
+            let chips = self.chips();
+            let turn = chips::Turn { first: &mut self.first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
+            let shown = chips::draw(ctx, surface, look, &chips, turn)?;
+            self.scrolls = !shown.all;
+            return Ok(shown.drawn);
         }
         let item_w: Vec<f32> = self.items.iter().map(|i| icon_w + 6.0 * s + measure(ctx, i.widest, Face::Bold, size).ceil()).collect();
         let full = 2.0 * pad + item_w.iter().sum::<f32>() + gap * (item_w.len().saturating_sub(1)) as f32;
@@ -415,7 +489,8 @@ impl Widget for ResourcesWidget {
         if !self.scrolls {
             return false;
         }
-        self.first = super::pages::scrolled(self.first, self.items.len(), steps);
+        // (Side docks and liquid glass show the upload speed as one of its own.)
+        self.first = super::pages::scrolled(self.first, if self.together { self.chips().len() } else { self.items.len() }, steps);
         true
     }
 

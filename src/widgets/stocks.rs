@@ -343,6 +343,21 @@ impl Widget for StocksWidget {
             self.shown.clear();
             return Ok(Drawn { w, zones: vec![[0.0, w]], min: w, max: w, form: 0, page: 0 });
         }
+        if let Some(look) = ctx.cfg.widget_look() {
+            use crate::cards::win::chips;
+            let chips: Vec<_> = self.quotes.iter().map(|q| chips::Chip::Quote { symbol: q.symbol.clone(), change: change(q.change_pct), up: q.change_pct >= 0.0, points: q.points.clone(), old: self.stale }).collect();
+            let mut first = if ROTATE.load(Ordering::Relaxed) { self.turn % chips.len() } else { 0 };
+            let turn = chips::Turn { first: &mut first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
+            let shown = chips::draw(ctx, surface, look, &chips, turn)?;
+            // Just made too narrow for them all: they take turns from the first.
+            if !shown.all && !ROTATE.swap(true, Ordering::Relaxed) {
+                TURN.store(0, Ordering::Relaxed);
+                self.turn = 0;
+            }
+            ROTATE.store(!shown.all, Ordering::Relaxed);
+            self.shown = shown.items;
+            return Ok(shown.drawn);
+        }
         // Each quote: the symbol and price over the change.
         let card = |q: &Quote| {
             let top = measure(ctx, &q.symbol, Face::Bold, size) + 8.0 * s + measure(ctx, &price(q.price), Face::Text, size);
@@ -431,6 +446,10 @@ impl Widget for StocksWidget {
         // The first of your symbols; the rest are a click away.
         let text = self.quotes.first().map_or(String::new(), |q| format!("{} {}", q.symbol, change(q.change_pct)));
         super::Brief { symbol: Some(crate::symbols::Symbol::Stocks), text, more: self.quotes.iter().skip(1).take(2).map(|q| super::Brief { text: format!("{} {}", q.symbol, change(q.change_pct)), ..Default::default() }).collect(), setup: self.want == 0, ..Default::default() }
+    }
+
+    fn item(&self, zone: usize) -> usize {
+        self.shown.get(zone).copied().unwrap_or(0)
     }
 
     fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {

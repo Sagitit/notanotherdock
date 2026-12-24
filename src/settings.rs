@@ -35,6 +35,11 @@ const WM_APP_FRAME: u32 = WM_APP + 43;
 const WM_APP_PICTURES: u32 = WM_APP + 44;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const NAV_W: f32 = 214.0;
+/// A choice shown as pictures side by side.
+fn pictured(r: &Row) -> bool {
+    matches!(r.key, "background" | "widget_style") && matches!(r.kind, Kind::Choice(_))
+}
+
 /// Between the pictures of the glass types, and the room for the name under each.
 const PICTURE_GAP: f32 = 12.0;
 const PICTURE_NAME: f32 = 32.0;
@@ -674,6 +679,8 @@ struct Pictures {
     /// The wallpaper being read (or read), and for which display.
     wall: Option<(RECT, std::sync::Arc<std::sync::OnceLock<crate::mica::Picture>>)>,
     made: Option<(PictureKey, Vec<ID2D1Bitmap1>)>,
+    /// The widget styles: their size, scale, light or dark and accent, and the pictures.
+    styles: Option<((u32, u32, f32, bool, [u8; 3]), Vec<ID2D1Bitmap1>)>,
 }
 
 struct SettingsArtwork {
@@ -1182,6 +1189,7 @@ impl View<'_> {
                     None => "custom",
                 }.into()
             }
+            "widget_style" => crate::config::WidgetStyle::from_key(&c.widgets.widget_style).key().into(),
             "startup_mode" => crate::startup::mode(),
             "glass_theme" => c.glass_mode().into(),
             "icon_theme" => match c.appearance.icon_theme.trim().to_ascii_lowercase().as_str() {
@@ -1506,6 +1514,7 @@ impl Settings {
                 self.document.cfg.appearance.background_color = b.2.into();
                 self.document.cfg.appearance.background_blur = b.3;
             }
+            "widget_style" => self.document.cfg.widgets.widget_style = v.into(),
             "display" => self.document.cfg.layout.display = v.into(),
             "glass_theme" => self.document.cfg.appearance.glass_theme = v.into(),
             "icon_theme" => self.document.cfg.appearance.icon_theme = v.into(),
@@ -1566,6 +1575,11 @@ impl Settings {
             sections.push(Section { header: None, rows });
         }
         sections.extend(page.sections);
+        // How they all look comes before each widget.
+        if let Some(k) = sections.iter().position(|s| s.rows.first().is_some_and(|r| r.key == "widget_style")) {
+            let style = sections.remove(k);
+            sections.insert(0, style);
+        }
         // Every page of settings ends with a way back to how they started.
         if self.navigation.page < 7 {
             sections.push(Section {
@@ -1681,6 +1695,7 @@ impl Settings {
                 c.status.qs_battery = d.status.qs_battery;
             }
             5 => {
+                c.widgets.widget_style = d.widgets.widget_style.clone();
                 c.widgets.now_playing = d.widgets.now_playing;
                 c.widgets.now_playing_art = d.widgets.now_playing_art;
                 c.widgets.now_playing_controls = d.widgets.now_playing_controls;
@@ -1849,7 +1864,7 @@ impl Settings {
     /// how high each is, and how many rows of them.
     fn picture_grid(&self, width: f32, count: usize) -> (usize, f32, usize) {
         let s = self.s;
-        let across = if width < 600.0 * s { 3 } else { count.max(4) };
+        let across = if width < 600.0 * s || count == 3 { 3 } else { count.max(4) };
         let w = (width - 2.0 * self.picture_inset() + PICTURE_GAP * s) / across as f32 - PICTURE_GAP * s;
         (across, (w * 0.62).round(), count.div_ceil(across))
     }
@@ -1951,6 +1966,51 @@ impl Settings {
             }
         }
         self.art.pictures.made = Some((key, made));
+        Ok(())
+    }
+
+    /// Makes the pictures of the widget styles: the real widgets and one of their panels, with
+    /// example readings, over the wallpaper.
+    fn prepare_styles(&mut self) -> Result<()> {
+        let Some(card) = self.rows.placed.iter().find(|p| p.row.key == "widget_style" && pictured(&p.row)).map(|p| p.card) else { return Ok(()) };
+        let Some(monitor) = self.wallpaper.as_ref().map(|w| w.0) else { return Ok(()) };
+        if self.art.pictures.wall.as_ref().is_none_or(|w| w.0 != monitor) {
+            self.art.pictures.wall = Some((monitor, soft::read_wallpaper(monitor, self.hwnd, WM_APP_PICTURES)));
+            self.art.pictures.made = None;
+            self.art.pictures.styles = None;
+        }
+        let Some(wall) = self.art.pictures.wall.as_ref().map(|w| w.1.clone()) else { return Ok(()) };
+        let Some(wall) = wall.get() else { return Ok(()) };
+        let styles = crate::config::WidgetStyle::ALL;
+        let r = self.picture_rect(card, styles.len(), 0);
+        let (w, h) = ((r.right - r.left).round().max(1.0) as u32, (r.bottom - r.top).round().max(1.0) as u32);
+        let (_, accent) = theme();
+        let light = self.document.cfg.glass().light;
+        let key = (w, h, self.s, light, [accent.r, accent.g, accent.b].map(|v| (v * 255.0) as u8));
+        if self.art.pictures.styles.as_ref().is_some_and(|m| m.0 == key) {
+            return Ok(());
+        }
+        let ctx = self.gfx.new_icon_context()?;
+        let small = soft::cover(wall, w, h);
+        let mut made = Vec::new();
+        for (style, _, _) in styles {
+            unsafe {
+                let size = D2D_SIZE_U { width: w, height: h };
+                let under = ctx.CreateBitmap(size, Some(small.pixels.as_ptr().cast()), w * 4, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE))?;
+                let picture = ctx.CreateBitmap(size, None, 0, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET))?;
+                ctx.SetTarget(&picture);
+                ctx.SetDpi(96.0, 96.0);
+                ctx.BeginDraw();
+                ctx.DrawBitmap(&under, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                let drawn = crate::cards::win::chips::example(&ctx, &self.art.dwrite, style, (w as f32, h as f32), self.s, !light, accent);
+                let ended = ctx.EndDraw(None, None);
+                ctx.SetTarget(None::<&ID2D1Image>);
+                drawn?;
+                ended?;
+                made.push(picture);
+            }
+        }
+        self.art.pictures.styles = Some((key, made));
         Ok(())
     }
 
@@ -2057,7 +2117,7 @@ impl Settings {
                 let title_h = self.measure(&r.title, &fonts.body, text_w);
                 let desc_h = if r.desc.is_empty() { 0.0 } else { self.measure(&r.desc, &fonts.caption, text_w) };
                 let text_h = title_h + if desc_h > 0.0 { desc_h + s } else { 0.0 };
-                let pictures = r.key == "background" && matches!(r.kind, Kind::Choice(_));
+                let pictures = pictured(&r);
                 let card_h = if let (true, Kind::Choice(options)) = (pictures, &r.kind) {
                     let (_, pic, rows) = self.picture_grid(card_w, options.len());
                     (rows as f32 * (pic + PICTURE_NAME * s) + 12.0 * s).round()
@@ -2180,7 +2240,7 @@ impl Settings {
                 }
                 return inside(&shifted(&p.card, -self.navigation.scroll + entrance_y), x, y).then_some(Hit::Open(i));
             }
-            if let ("background", Kind::Choice(options)) = (p.row.key, &p.row.kind) {
+            if let (true, Kind::Choice(options)) = (pictured(&p.row), &p.row.kind) {
                 let card = shifted(&p.card, -self.navigation.scroll + entrance_y);
                 return (0..options.len()).find(|&k| {
                     let r = self.picture_rect(card, options.len(), k);
@@ -2800,7 +2860,7 @@ impl Settings {
                 Some(Hit::Reset) => action = Some(Action::Button("reset")),
                 Some(Hit::Sample(i, index)) => {
                     let key = self.rows.placed[i].row.key;
-                    if let ("background", Kind::Choice(options)) = (key, &self.rows.placed[i].row.kind) {
+                    if let (true, Kind::Choice(options)) = (pictured(&self.rows.placed[i].row), &self.rows.placed[i].row.kind) {
                         if let Some(value) = options.get(index).map(|o| o.0.clone()) {
                             self.set_choice(key, &value);
                         }
@@ -3079,7 +3139,7 @@ impl Settings {
                 let card = card(i)?;
                 let row = &self.rows.placed[i].row;
                 match &row.kind {
-                    Kind::Choice(options) if row.key == "background" => {
+                    Kind::Choice(options) if pictured(row) => {
                         let r = self.picture_rect(card, options.len(), k);
                         Some(around(rect(r.left, r.top, r.right, r.bottom + PICTURE_NAME * s), 7.0))
                     }
@@ -3133,6 +3193,7 @@ impl Settings {
         }
         self.layout();
         let _ = self.prepare_pictures();
+        let _ = self.prepare_styles();
         self.motion.dirty = None;
         let _ = self.paint(None);
     }
@@ -3512,7 +3573,7 @@ impl Settings {
                     if link {
                         text(p.row.icon, &f.card_icon, rect(card.left + 14.0*s, card.top, card.left + 44.0*s, card.bottom), pal.text, a, centre, true)?;
                     }
-                    if let ("background", Kind::Choice(options)) = (p.row.key, &p.row.kind) {
+                    if let (true, Kind::Choice(options)) = (pictured(&p.row), &p.row.kind) {
                         let current = self.get_choice(p.row.key);
                         for (k, (value, name)) in options.iter().enumerate() {
                             let r = self.picture_rect(card, options.len(), k);
@@ -3520,7 +3581,7 @@ impl Settings {
                                 continue;
                             }
                             let held = self.input.pressed == Some(Hit::Sample(i, k));
-                            let real = self.art.pictures.made.as_ref().and_then(|m| m.1.get(k));
+                            let real = if p.row.key == "background" { self.art.pictures.made.as_ref().and_then(|m| m.1.get(k)) } else { self.art.pictures.styles.as_ref().and_then(|m| m.1.get(k)) };
                             pen.glass_picture(value, real, r, *value == current, self.glow(Hit::Sample(i, k)), held, if soft { 10.0 } else { 6.0 }, a)?;
                             text(name, &f.caption, rect(r.left - 6.0 * s, r.bottom + 5.0 * s, r.right + 6.0 * s, r.bottom + 24.0 * s), pal.text, a, centre, true)?;
                         }
@@ -4089,7 +4150,7 @@ mod tests {
         "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "keyboard_language", "stack_status_icons", "native_tray_menus",
         "tip_delay_ms", "hide_taskbar", "tips", "magic_lamp", "lamp_style", "bounce_on_launch", "reduce_motion", "anim_speed", "animation_ms", "popup_speed", "lamp_speed",
         "preview_speed", "display", "only_this_display_apps", "qs_brightness", "qs_brightness_all", "qs_volume", "qs_mic", "qs_devices", "qs_battery", "qs_tips",
-        "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "bar:music", "weather",
+        "widget_style", "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "bar:music", "weather",
         "weather_city", "weather_fahrenheit", "bar:weather", "resources", "resources_cpu", "resources_memory", "resources_gpu", "resources_network",
         "bar:resources", "stocks", "stocks_symbols", "bar:stocks", "battery_hub", "battery_hub_hidden", "bar:battery", "steam_downloads", "downloads_browsers", "bar:steam", "codex_usage",
         "codex_usage_setup", "bar:codex_usage", "claude_usage", "claude_usage_signin", "claude_usage_setup", "bar:claude_usage", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
@@ -4130,9 +4191,10 @@ mod tests {
         let mut sorted = seen.clone();
         sorted.sort();
         let mut want = ALL_KEYS.to_vec();
-        // (These two are for the other glass types.)
-        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity"));
+        // (These three are for the other glass types.)
+        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style"));
         let other = Config::default();
+        assert!(View { cfg: &other, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "widget_style");
         let background = View { cfg: &other, startup: true, displays: &[] }.page(0).cards.swap_remove(2);
         assert!(["steady_blur", "background_opacity"].iter().all(|key| background.sections[0].rows.iter().any(|r| r.key == *key)));
         if cfg!(feature = "store") {

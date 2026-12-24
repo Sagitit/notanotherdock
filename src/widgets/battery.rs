@@ -337,6 +337,14 @@ impl Widget for BatteryWidget {
             }
             return super::paint::rail_tile(ctx, surface, "Battery", Face::Text, if self.devices.is_none() { "…" } else { "None" }, 0);
         }
+        if let (Some(look), None) = (ctx.cfg.widget_look(), message) {
+            use crate::cards::win::chips;
+            let chips: Vec<_> = devices.iter().map(|d| chips::Chip::Battery { symbol: symbol(d.kind), percent: d.percent.min(100) as u8, charging: d.charging }).collect();
+            let turn = chips::Turn { first: &mut self.first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
+            let shown = chips::draw(ctx, surface, look, &chips, turn)?;
+            (self.shown, self.scrolls) = (shown.items.len(), !shown.all);
+            return Ok(shown.drawn);
+        }
         // Each device: its icon, (a bolt), its %.
         let bolt = 12.0 * s;
         let widths: Vec<f32> = devices

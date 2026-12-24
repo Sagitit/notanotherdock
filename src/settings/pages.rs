@@ -574,7 +574,11 @@ impl View<'_> {
                     ],
                 ),
             ],
-            sections: vec![Section {
+            // (Liquid glass draws them its own way.)
+            sections: c.widget_look().map(|_| Section {
+                header: Some("Widget style"),
+                rows: vec![row("widget_style", "\u{E790}", "Widget style", "How the widgets look in the dock, and what opens when you click one", Choice(crate::config::WidgetStyle::ALL.iter().map(|s| (s.1.to_string(), s.2.to_string())).collect()))],
+            }).into_iter().chain([Section {
                 header: Some("Tips"),
                 rows: vec![
                     row(
@@ -584,7 +588,7 @@ impl View<'_> {
                         if c.bar() {
                             "Drag a widget along the top bar to move it. Click it for its details, right-click it for its size and options."
                         } else {
-                            "Drag a widget on the dock to move it to either side of the apps. Drag the outer edge on a bottom dock, or either end on a side dock to change detail. Right-click it for its options."
+                            "Click a widget for its details. Drag it on the dock to move it to either side of the apps. Drag the outer edge on a bottom dock, or either end on a side dock to change detail. Right-click it for its options."
                         },
                         Note,
                     ),
@@ -592,11 +596,15 @@ impl View<'_> {
                         "widgets_tips2",
                         "\u{E946}",
                         "Using Now playing",
-                        "Click the song to go to the app that's playing it. It works with any app that shows in Windows' own media controls.",
+                        if c.widget_look().is_some() {
+                            "Click the song for its cover and play buttons, then the cover to go to the app that's playing it. It works with any app that shows in Windows' own media controls."
+                        } else {
+                            "Click the song to go to the app that's playing it. It works with any app that shows in Windows' own media controls."
+                        },
                         Note,
                     ),
                 ],
-            }],
+            }]).collect(),
         }
     }
 

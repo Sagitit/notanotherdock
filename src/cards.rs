@@ -2,6 +2,8 @@
 //! price charts, rings for batteries. Drawn inside a menu (see `Entry::Card`), in DIPs. They grow
 //! into place as the panel opens, and the weather keeps moving a little.
 
+pub mod win;
+
 use crate::symbols::Symbol;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;

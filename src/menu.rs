@@ -140,6 +140,10 @@ pub enum Entry {
     Source { id: usize, lead: Lead, title: String, detail: String, on: bool },
     /// A link on a darker strip along the bottom.
     Footer { id: usize, text: String },
+    /// A widget's whole panel, filling the menu (see `cards::win`), followed by its `Spot`s.
+    Panel(Rc<crate::cards::win::Panel>),
+    /// A part of the panel that can be clicked.
+    Spot(crate::cards::win::Spot),
     /// A launch tile in a dock folder. Dragging it out reports a separate action.
     /// A round button with only a symbol, up to three in a row (play and skip). The menu stays.
     Button { id: usize, symbol: crate::symbols::Symbol, enabled: bool },
@@ -249,6 +253,15 @@ pub fn picture(ctx: &ID2D1DeviceContext, px: &Pic, l: f32, t: f32, side: f32, ra
 }
 
 impl Entry {
+    /// A widget's panel and what can be clicked in it.
+    pub fn panel(p: crate::cards::win::Panel) -> Vec<Entry> {
+        let spots = p.plan().1;
+        std::iter::once(Entry::Panel(Rc::new(p))).chain(spots.into_iter().map(Entry::Spot)).collect()
+    }
+    /// It grows into place as the menu opens.
+    fn grows(&self) -> bool {
+        matches!(self, Entry::Card { .. } | Entry::Panel(_))
+    }
     pub fn item(id: usize, text: &str, glyph: Option<char>) -> Entry {
         Entry::Item { id, text: text.to_string(), glyph, mark: Mark::None, enabled: true, indent: false }
     }
@@ -288,11 +301,15 @@ struct Row {
     top: f32,
     h: f32,
     column: Option<usize>,
+    /// Part of a panel: from where to where across. It lies on the panel and takes no room.
+    spot: Option<(f32, f32)>,
 }
 
 impl Row {
     fn bounds(self, width: f32) -> (f32, f32) {
-        if let Some(col) = self.column {
+        if let Some(across) = self.spot {
+            across
+        } else if let Some(col) = self.column {
             let cell = (width - 2.0 * INSET) / TILE_COLS as f32;
             let x = INSET + col as f32 * cell;
             (x + 2.0, x + cell - 2.0)
@@ -333,6 +350,11 @@ fn place_rows(rows: &[Row], reveal: impl Fn(usize) -> f32, fade: impl Fn((usize,
     let mut i = 0;
     while i < rows.len() {
         let row = rows[i];
+        if row.spot.is_some() {
+            out.push(Placed { top: row.top, clip: (f32::MIN, f32::MAX), alpha: 1.0 });
+            i += 1;
+            continue;
+        }
         if row.at.1.is_none() {
             let n = if row.column.is_some() {
                 1 + rows[i + 1..].iter().take_while(|r| r.column.is_some_and(|col| col != 0)).count()
@@ -742,7 +764,7 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
             let _ = m.last.content.SetIsVisible(false);
             m.stage.grow(m.hwnd, &m.gfx.compositor, &m.glass(), true);
         }
-        if m.entries.iter().any(|e| matches!(e, Entry::Card { .. })) {
+        if m.entries.iter().any(Entry::grows) {
             m.start_anim();
         }
         if m.lively() {
@@ -1101,13 +1123,19 @@ impl Menu {
                     y += h;
                     settled += h;
                 }
-                rows.push(Row { at: (i, None), top: y - h, h, column: Some(col) });
+                rows.push(Row { at: (i, None), top: y - h, h, column: Some(col), spot: None });
                 tile_index += 1;
                 widest = widest.max(235.0);
                 continue;
             }
             tile_index = 0;
+            if let Entry::Spot(p) = e {
+                rows.push(Row { at: (i, None), top: p.area.top, h: p.area.bottom - p.area.top, column: None, spot: Some((p.area.left, p.area.right)) });
+                continue;
+            }
             let h = match e {
+                // (It reaches over the menu's own edges.)
+                Entry::Panel(p) => p.plan().0 - 2.0 * PAD,
                 Entry::Separator => SEP_H,
                 Entry::Header(_) | Entry::FolderTitle(_) => HEAD_H,
                 Entry::Label(_) => LABEL_H,
@@ -1118,7 +1146,7 @@ impl Menu {
                 Entry::Footer { .. } => FOOTER_H,
                 _ => line_h,
             };
-            rows.push(Row { at: (i, None), top: y, h, column: None });
+            rows.push(Row { at: (i, None), top: y, h, column: None, spot: None });
             y += h;
             settled += h;
             match e {
@@ -1141,7 +1169,7 @@ impl Menu {
                     if self.unfolded == Some(i) || self.is_folding(i) {
                         for (j, sub) in entries.iter().enumerate() {
                             let h = sub_h(sub);
-                            rows.push(Row { at: (i, Some(j)), top: y, h, column: None });
+                            rows.push(Row { at: (i, Some(j)), top: y, h, column: None, spot: None });
                             y += h;
                         }
                     }
@@ -1152,12 +1180,13 @@ impl Menu {
                 Entry::Source { title, .. } => widest = widest.max((SOURCE_X + self.text_width(title, DWRITE_FONT_WEIGHT_NORMAL) * 14.0 / FONT + 16.0).max(SOURCE_W) - INSET * 2.0 - lead - trail),
                 Entry::Footer { text, .. } => widest = widest.max(self.text_width(text, DWRITE_FONT_WEIGHT_NORMAL)),
                 Entry::Card { card, .. } => widest = widest.max(card.width() - lead - trail),
+                Entry::Panel(p) => widest = widest.max(p.width() - 2.0 * INSET - lead - trail),
                 // Room for the picture beside the text, and for a bar.
                 Entry::Rich { title, detail, .. } => widest = widest.max(self.text_width(title, DWRITE_FONT_WEIGHT_SEMI_BOLD).max(self.text_width(detail, DWRITE_FONT_WEIGHT_NORMAL)).max(200.0) + 6.0),
                 Entry::Meter { title, detail, .. } => widest = widest.max(self.text_width(title, DWRITE_FONT_WEIGHT_SEMI_BOLD).max(self.text_width(detail, DWRITE_FONT_WEIGHT_NORMAL)).max(174.0)),
                 // Room for a city or a few stock symbols.
                 Entry::Field { text, hint, .. } => widest = widest.max(self.text_width(text, DWRITE_FONT_WEIGHT_NORMAL).max(self.text_width(hint, DWRITE_FONT_WEIGHT_NORMAL)).max(150.0)),
-                Entry::Button { .. } | Entry::Tile { .. } => unreachable!("tiles were laid out above"),
+                Entry::Button { .. } | Entry::Tile { .. } | Entry::Spot(_) => unreachable!("tiles and spots were laid out above"),
             }
         }
         self.rows = rows;
@@ -1393,6 +1422,7 @@ impl Menu {
             Entry::Field { .. } => true,
             Entry::Rich { .. } | Entry::Tile { .. } | Entry::Source { .. } | Entry::Footer { .. } => true,
             Entry::Card { id, .. } => id.is_some(),
+            Entry::Spot(_) => true,
             Entry::Button { enabled, .. } => *enabled,
             _ => false,
         })
@@ -1408,7 +1438,8 @@ impl Menu {
         placed
             .iter()
             .zip(&self.rows)
-            .position(|(p, r)| {
+            // (The last one: what can be clicked in a panel lies on it, buttons over cards.)
+            .rposition(|(p, r)| {
                 let (left, right) = r.bounds(self.w);
                 x >= left && x < right && y >= p.top && y < p.top + r.h && y >= p.clip.0 && y < p.clip.1
             })
@@ -1717,6 +1748,11 @@ impl Menu {
                             let pen = crate::cards::Pen { ctx: &ctx, dwrite: &self.dwrite, s, dark, accent };
                             card.draw(&pen, D2D_RECT_F { left: INSET, top: row.top, right: w - INSET, bottom: row.top + row.h }, self.born.elapsed().as_secs_f32())?;
                         }
+                        Entry::Panel(panel) => {
+                            let pen = crate::cards::Pen { ctx: &ctx, dwrite: &self.dwrite, s, dark, accent };
+                            panel.draw(&pen, row.top - PAD, row.h + 2.0 * PAD, self.born.elapsed().as_secs_f32())?;
+                        }
+                        Entry::Spot(_) => {}
                         Entry::Button { symbol, enabled, .. } => {
                             let (left, right) = row.bounds(w);
                             let r = D2D_RECT_F { left: left * s, top: row.top * s, right: right * s, bottom: (row.top + row.h) * s };
@@ -1868,7 +1904,11 @@ impl Menu {
 
     /// One of its cards keeps moving.
     fn lively(&self) -> bool {
-        self.entries.iter().any(|e| matches!(e, Entry::Card { card, .. } if card.lively()))
+        self.entries.iter().any(|e| match e {
+            Entry::Card { card, .. } => card.lively(),
+            Entry::Panel(p) => p.lively(),
+            _ => false,
+        })
     }
 
     fn move_tile(&mut self, at: POINT) {
@@ -1912,6 +1952,7 @@ impl Menu {
             Entry::Button { id, enabled: true, .. } => Some((*id, true)),
             Entry::Rich { id, .. } | Entry::Tile { id, .. } | Entry::Source { id, .. } | Entry::Footer { id, .. } => Some((*id, false)),
             Entry::Card { id, .. } => id.map(|id| (id, false)),
+            Entry::Spot(p) => Some((p.id, p.stay)),
             Entry::Group { .. } => {
                 // Each carries on from where it is, if clicked again while still moving.
                 let g = at.0;
@@ -2087,7 +2128,7 @@ impl Menu {
         let dt = self.last_frame.map(|t| now.saturating_duration_since(t).as_secs_f32()).unwrap_or(0.0);
         self.last_frame = Some(now);
         // (The widgets' cards take 0.7 s to grow into place.)
-        let mut busy = self.born.elapsed().as_millis() < 750 && self.entries.iter().any(|e| matches!(e, Entry::Card { .. }));
+        let mut busy = self.born.elapsed().as_millis() < 750 && self.entries.iter().any(Entry::grows);
         let mut ease = |v: &mut f32, target: f32, rate: f32| {
             *v = eased_value(*v, target, rate, dt);
             if (target - *v).abs() < 0.01 {
@@ -2397,7 +2438,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 match VIRTUAL_KEY(wp.0 as u16) {
                     VK_ESCAPE => finish(None),
                     key @ (VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT) if with(|m| m.step_tile(key)).unwrap_or(false) => {}
-                    VK_TAB if with(|m| m.rows.iter().any(|r| r.column.is_some())).unwrap_or(false) => {
+                    // In a panel, left and right step through its parts too.
+                    key @ (VK_LEFT | VK_RIGHT) if with(|m| m.rows.iter().any(|r| r.spot.is_some())).unwrap_or(false) => {
+                        with(|m| m.step(if key == VK_LEFT { -1 } else { 1 }));
+                    }
+                    VK_TAB if with(|m| m.rows.iter().any(|r| r.column.is_some() || r.spot.is_some())).unwrap_or(false) => {
                         let by = if GetKeyState(VK_SHIFT.0 as i32) < 0 { -1 } else { 1 };
                         with(|m| m.step(by));
                     }
@@ -2568,10 +2613,10 @@ mod tests {
     fn a_half_open_group_makes_half_its_room_and_the_rows_after_follow() {
         // A group (row 0) with two items, then one more row.
         let rows = [
-            Row { at: (0, None), top: PAD, h: ROW_H, column: None },
-            Row { at: (0, Some(0)), top: PAD + ROW_H, h: ROW_H, column: None },
-            Row { at: (0, Some(1)), top: PAD + ROW_H * 2.0, h: ROW_H, column: None },
-            Row { at: (1, None), top: PAD + ROW_H * 3.0, h: ROW_H, column: None },
+            Row { at: (0, None), top: PAD, h: ROW_H, column: None, spot: None },
+            Row { at: (0, Some(0)), top: PAD + ROW_H, h: ROW_H, column: None, spot: None },
+            Row { at: (0, Some(1)), top: PAD + ROW_H * 2.0, h: ROW_H, column: None, spot: None },
+            Row { at: (1, None), top: PAD + ROW_H * 3.0, h: ROW_H, column: None, spot: None },
         ];
         let (open, h_open) = place_rows(&rows, |_| 1.0, |_, r| r);
         assert_eq!(h_open, PAD * 2.0 + ROW_H * 4.0);
@@ -2609,9 +2654,10 @@ mod tests {
             top: PAD + HEAD_H + (n / TILE_COLS) as f32 * TILE_H,
             h: TILE_H,
             column: Some(n % TILE_COLS),
+            spot: None,
         };
-        let header = Row { at: (0, None), top: PAD, h: HEAD_H, column: None };
-        let action = Row { at: (5, None), top: PAD + HEAD_H + 2.0 * TILE_H, h: ROW_H, column: None };
+        let header = Row { at: (0, None), top: PAD, h: HEAD_H, column: None, spot: None };
+        let action = Row { at: (5, None), top: PAD + HEAD_H + 2.0 * TILE_H, h: ROW_H, column: None, spot: None };
         let rows = [header, tile(0), tile(1), tile(2), tile(3), action];
         let (placed, h) = place_rows(&rows, |_| 0.0, |_, _| 1.0);
         assert_eq!(placed[1].top, placed[2].top);
@@ -2666,13 +2712,13 @@ mod tests {
 
     #[test]
     fn viewport_scrolls_to_reveal_a_row_below_the_fold() {
-        let last = Row { at: (0, None), top: 533.0, h: ROW_H, column: None };
+        let last = Row { at: (0, None), top: 533.0, h: ROW_H, column: None, spot: None };
         let viewport = 510.0;
         let content = 751.0;
         let offset = scroll_to_row(0.0, &last, viewport, content);
         assert!(last.top + last.h <= offset + viewport - PAD);
         assert_eq!(scroll_to_row(offset, &last, viewport, content), offset);
-        let first = Row { at: (0, None), top: PAD, h: ROW_H, column: None };
+        let first = Row { at: (0, None), top: PAD, h: ROW_H, column: None, spot: None };
         assert_eq!(scroll_to_row(offset, &first, viewport, content), 0.0);
     }
 }
