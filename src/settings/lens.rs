@@ -82,35 +82,45 @@ impl Lens {
                 let mut seen = [0.0f32; 4];
                 if cover > 0.0 {
                     let deep = d / unit;
-                    // Out: between the rim's own way and that of an ellipse, so the ends draw in
-                    // evenly.
-                    let (ex, ey) = (x / (self.half.0 * self.half.0), y / (self.half.1 * self.half.1));
-                    let e = ex.hypot(ey).max(1e-6);
-                    let (nx, ny) = ((way.0 + ex / e) / 2.0, (way.1 + ey / e) / 2.0);
-                    let n = nx.hypot(ny).max(1e-6);
-                    let (nx, ny) = (nx / n, ny / n);
-                    // Up and down it only pulls along the straight sides: round the ends what runs
-                    // on under the rim opens towards it instead.
-                    let along = smooth(0.70, 0.96, way.1.abs());
-                    let flare = 0.62 * (1.0 - along) * (1.0 - smooth(0.0, 4.0, deep)) * glass;
-                    // At the very edge it folds back in: a fine line of what's in the middle.
-                    let fold = along * (1.0 - smooth(0.4, 1.4, deep));
-                    let pull = Self::pull(deep) * glass * (1.0 - fold);
-                    let fold = fold * glass;
-                    // The colours part a little near the rim.
-                    let split = 0.9 * (1.0 - deep / 7.0).clamp(0.0, 1.0) * glass;
-                    let look = |by: f32| {
-                        let by = by * unit;
-                        // (Sideways it looks less far: past the end of a switch there's only page.)
-                        let at = (x + nx * by * (0.25 + 0.75 * along), (y * (1.0 - flare) + ny * by * along) * (1.0 - 0.5 * fold));
-                        let zoom = 0.10 * glass;
-                        under((page.0 + at.0 + x * zoom, page.1 + at.1 + y * zoom), (page.0 + at.0, page.1 + at.1))
+                    let see = |x: f32, y: f32| -> [f32; 4] {
+                        let (d, way) = inside(self.half, x, y);
+                        let deep = d / unit;
+                        // Out: between the rim's own way and that of an ellipse, so the ends draw in
+                        // evenly.
+                        let (ex, ey) = (x / (self.half.0 * self.half.0), y / (self.half.1 * self.half.1));
+                        let e = ex.hypot(ey).max(1e-6);
+                        let (nx, ny) = ((way.0 + ex / e) / 2.0, (way.1 + ey / e) / 2.0);
+                        let n = nx.hypot(ny).max(1e-6);
+                        let (nx, ny) = (nx / n, ny / n);
+                        // Up and down it only pulls along the straight sides: round the ends what runs
+                        // on under the rim opens towards it instead.
+                        let along = smooth(0.70, 0.96, way.1.abs());
+                        let flare = 0.62 * (1.0 - along) * (1.0 - smooth(0.0, 4.0, deep)) * glass;
+                        // At the very edge it folds back in: a fine line of what's in the middle.
+                        let fold = along * (1.0 - smooth(0.4, 1.4, deep));
+                        let pull = Self::pull(deep) * glass * (1.0 - fold);
+                        let fold = fold * glass;
+                        // The colours part a little near the rim.
+                        let split = 0.9 * (1.0 - deep / 7.0).clamp(0.0, 1.0) * glass;
+                        let look = |by: f32| {
+                            let by = by * unit;
+                            // (Sideways it looks less far: past the end of a switch there's only page.)
+                            let at = (x + nx * by * (0.25 + 0.75 * along), (y * (1.0 - flare) + ny * by * along) * (1.0 - 0.5 * fold));
+                            let zoom = 0.10 * glass;
+                            under((page.0 + at.0 + x * zoom, page.1 + at.1 + y * zoom), (page.0 + at.0, page.1 + at.1))
+                        };
+                        let mut seen = look(pull);
+                        if split > 0.02 {
+                            (seen[0], seen[2]) = (look(pull + split)[0], look(pull - split)[2]);
+                            seen[3] = seen[3].max(seen[0]).max(seen[2]);
+                        }
+                        seen
                     };
-                    seen = look(pull);
-                    if split > 0.02 {
-                        (seen[0], seen[2]) = (look(pull + split)[0], look(pull - split)[2]);
-                        seen[3] = seen[3].max(seen[0]).max(seen[2]);
-                    }
+                    // Near the rim it's drawn together so much that one look a pixel gives steps.
+                    seen = if deep < 14.0 && glass > 0.0 {
+                        let (a, b) = (see(x - 0.25, y - 0.25), see(x + 0.25, y + 0.25));
+                        std::array::from_fn(|c| (a[c] + b[c]) / 2.0)
+                    } else { see(x, y) };
                     let v = y / self.half.1;
                     // Lit from below, a little shade under its top; a trace of milk in the dark.
                     let above = (0.75 - 0.75 * way.1).min(1.0) * (1.0 - smooth(0.0, 0.8, v));

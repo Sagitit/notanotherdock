@@ -7,7 +7,7 @@ jobs:
   glass:
     runs-on: windows-2025
     timeout-minutes: 50
-    strategy: { fail-fast: false, matrix: { what: [glassvideo, changesvideo, change, menus] } }
+    strategy: { fail-fast: false, matrix: { what: [glassvideo, beforevideo, test] } }
     env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -23,7 +23,7 @@ jobs:
           rustup toolchain install $env:TC --profile minimal
           foreach ($which in @('after')) {
             Remove-Item -Recurse src
-            git checkout -q $env:GITHUB_SHA -- src
+            if ('${{ matrix.what }}' -eq 'beforevideo') { git checkout -q 9b6e1ef -- src } else { git checkout -q $env:GITHUB_SHA -- src }
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
             python .film\stats.py; if ('${{ matrix.what }}' -like '*video') { python .film\slow.py }
             cargo "+$env:TC" build --locked --release
