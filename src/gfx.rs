@@ -3247,7 +3247,7 @@ fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurfac
 }
 
 /// How far the colours part at the rim of liquid glass.
-const FRINGE: f32 = 0.2;
+const FRINGE: f32 = 0.1;
 
 /// How far in from the rim the glass bends light from, for a bend setting of `bend` pixels: more
 /// for a stronger bend, easing off at half the band, so a picture is never stretched to nothing.
@@ -3611,7 +3611,7 @@ pub fn liquid_rim(gfx: &Gfx, panel: &ContainerVisual, r: f32, s: f32, rim: f32) 
         let g = c.CreateLinearGradientBrush()?;
         g.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         g.SetEndPoint(Vector2 { X: 1.0, Y: 1.0 })?;
-        for (at, a) in [(0.0, 1.0), (0.18, 0.35), (0.5, 0.12), (0.82, 0.3), (1.0, 0.8)] {
+        for (at, a) in [(0.0, 1.0), (0.18, 0.4), (0.5, 0.2), (0.82, 0.32), (1.0, 0.55)] {
             let a = (a * peak).round() as u8;
             g.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: a, R: 255, G: 255, B: 255 })?)?;
         }

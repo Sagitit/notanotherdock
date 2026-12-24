@@ -7,7 +7,7 @@ jobs:
   glass:
     runs-on: windows-2025
     timeout-minutes: 50
-    strategy: { fail-fast: false, matrix: { what: [dw, dwb, test] } }
+    strategy: { fail-fast: false, matrix: { what: [ab, ncf] } }
     env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -21,9 +21,10 @@ jobs:
         if: matrix.what != 'test'
         run: |
           rustup toolchain install $env:TC --profile minimal
-          foreach ($which in @('after')) {
+          $all = if ('${{ matrix.what }}' -eq 'ab') { @('before', 'after') } else { @('after') }
+          foreach ($which in $all) {
             Remove-Item -Recurse src
-            if ('${{ matrix.what }}' -eq 'beforevideo') { git checkout -q 9b6e1ef -- src } else { git checkout -q $env:GITHUB_SHA -- src }
+            if ($which -eq 'before') { git checkout -q 4653d9d -- src } else { git checkout -q $env:GITHUB_SHA -- src }
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
             python .film\stats.py; 
             cargo "+$env:TC" build --locked --release --features update-test
