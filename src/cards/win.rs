@@ -280,7 +280,7 @@ impl Panel {
                         limits.push(Limit { title, detail, value, full, gone, clay: w.id() == WidgetId::ClaudeUsage });
                     }
                     Card::Song { pic, title, artist, at } => song = Some(Song { pic, title, artist, at, buttons: vec![] }),
-                    Card::Link { .. } => {}
+                    Card::Link { .. } | Card::Choice { .. } => {}
                 },
                 _ => {}
             }

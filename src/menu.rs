@@ -944,6 +944,27 @@ fn finish(picked: Option<usize>) {
     }
 }
 
+/// Makes the menus' window ahead of the first one, unseen, and has it draw a line of each kind of
+/// text, so the first menu opens as quickly as the ones after it.
+pub fn warm(engine: &Rc<Engine>, zone: RECT) {
+    if WIN.with(|w| w.borrow().is_some()) {
+        return;
+    }
+    let Some(m) = create(engine) else { return };
+    WIN.with(|w| *w.borrow_mut() = Some(m));
+    with(|m| {
+        m.s = unsafe { GetDpiForWindow(m.hwnd) }.max(96) as f32 / 96.0;
+        m.entries = vec![Entry::Header("Dock".into()), Entry::Item { id: 0, text: "Settings".into(), glyph: Some('\u{E713}'), mark: Mark::None, enabled: true, indent: false }];
+        m.place = Place::Above { centre_x: (zone.left + zone.right) / 2, bottom: zone.top };
+        if m.layout() {
+            m.draw();
+        }
+        m.entries.clear();
+        m.shown_px = (-1, -1);
+        m.region = (-1, -1, -1);
+    });
+}
+
 fn create(engine: &Rc<Engine>) -> Option<Menu> {
     unsafe {
         let instance = GetModuleHandleW(None).ok()?;
