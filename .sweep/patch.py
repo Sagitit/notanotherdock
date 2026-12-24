@@ -15,11 +15,21 @@ sub("src/cards.rs",
  ("            self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP,", "            #[cfg(test)]\n            { let f2 = self.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!(\"en-us\"))?; f2.SetTextAlignment(f.GetTextAlignment())?; f2.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?; f2.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?; crate::gfx::cap::words(self.dwrite, if weight >= 600 { \"text600\" } else { \"text\" }, t, &f2, self.px(r), size); }\n            self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP,"),
  ("        let round = round * self.s;\n        unsafe { self.ctx.FillRounded", "        #[cfg(test)]\n        { let q = self.px(r); crate::gfx::cap::note(\"fill\", \"\", [q.left, q.top, q.right, q.bottom], [q.left, q.top, q.right, q.bottom], round); }\n        let round = round * self.s;\n        unsafe { self.ctx.FillRounded"),
  ("        crate::symbols::draw(self.ctx, symbol, self.px(r),", "        #[cfg(test)]\n        { let q = self.px(r); let (x, y, h) = ((q.left + q.right) / 2.0, (q.top + q.bottom) / 2.0, size * self.s / 2.0); crate::gfx::cap::note(\"symbol\", \"\", [x - h, y - h, x + h, y + h], [x - h, y - h, x + h, y + h], size); }\n        crate::symbols::draw(self.ctx, symbol, self.px(r),"))
-sub("src/cards/win.rs",
- ("        let wide: Vec<u16> = t.encode_utf16().collect();\n        unsafe { self.ctx.DrawText(", "        let wide: Vec<u16> = t.encode_utf16().collect();\n        #[cfg(test)]\n        crate::gfx::cap::words(self.dwrite, \"icon\", t, &centred(self.dwrite, w!(\"Segoe Fluent Icons\"), size * self.s)?, self.px(r), size);\n        unsafe { self.ctx.DrawText("),
- ("    fn picture(&self, pic: Option<&Pic>, x: f32, y: f32, side: f32, round: f32, c: Rgb) -> Result<()> {\n        let Some(p) = self.pen else { return Ok(()) };", "    fn picture(&self, pic: Option<&Pic>, x: f32, y: f32, side: f32, round: f32, c: Rgb) -> Result<()> {\n        let Some(p) = self.pen else { return Ok(()) };\n        #[cfg(test)]\n        { let q = [x * p.s, (y + self.top) * p.s, (x + side) * p.s, (y + self.top + side) * p.s]; crate::gfx::cap::note(\"picture\", \"\", q, q, side); }"),
- ("    fn sky(&self, code: u32, day: bool, x: f32, y: f32, k: f32, moves: bool) -> Result<()> {", "    fn sky(&self, code: u32, day: bool, x: f32, y: f32, k: f32, moves: bool) -> Result<()> {\n        #[cfg(test)]\n        if let Some(p) = self.pen { let q = [(x - k / 2.0) * p.s, (y + self.top - k / 2.0) * p.s, (x + k / 2.0) * p.s, (y + self.top + k / 2.0) * p.s]; crate::gfx::cap::note(\"sky\", \"\", q, q, k); }"),
-)
+W = open("src/cards/win.rs", encoding="utf8").read()
+if "fn sign(&self" in W:
+    sub("src/cards/win.rs",
+     ("            let wide: Vec<u16> = t.encode_utf16().collect();\n            self.ctx.DrawText(", "            let wide: Vec<u16> = t.encode_utf16().collect();\n            #[cfg(test)]\n            crate::gfx::cap::words(self.dwrite, \"icon\", t, &f, self.px(r), size);\n            self.ctx.DrawText("),
+     ("    fn picture(&self, pic: Option<&Pic>, x: f32, y: f32, side: f32, round: f32, c: Rgb) -> Result<()> {\n        let Some(p) = self.pen else { return Ok(()) };", "    fn picture(&self, pic: Option<&Pic>, x: f32, y: f32, side: f32, round: f32, c: Rgb) -> Result<()> {\n        let Some(p) = self.pen else { return Ok(()) };\n        #[cfg(test)]\n        { let q = [x * p.s, (y + self.top) * p.s, (x + side) * p.s, (y + self.top + side) * p.s]; crate::gfx::cap::note(\"picture\", \"\", q, q, side); }"))
+    g = open("src/cards/signs.rs", encoding="utf8").read()
+    m = re.search(r"pub(?:\([a-z]+\))? fn sign\(&self[^{]*\{\n", g); assert m
+    g = g[:m.end()] + "        #[cfg(test)]\n        { let q = [(x - k / 2.0) * self.s, (y - k / 2.0) * self.s, (x + k / 2.0) * self.s, (y + k / 2.0) * self.s]; crate::gfx::cap::note(\"sky\", \"\", q, q, k); }\n" + g[m.end():]
+    open("src/cards/signs.rs", "w", encoding="utf8", newline="\n").write(g)
+else:
+    sub("src/cards/win.rs",
+     ("        let wide: Vec<u16> = t.encode_utf16().collect();\n        unsafe { self.ctx.DrawText(", "        let wide: Vec<u16> = t.encode_utf16().collect();\n        #[cfg(test)]\n        crate::gfx::cap::words(self.dwrite, \"icon\", t, &centred(self.dwrite, w!(\"Segoe Fluent Icons\"), size * self.s)?, self.px(r), size);\n        unsafe { self.ctx.DrawText("),
+     ("    fn picture(&self, pic: Option<&Pic>, x: f32, y: f32, side: f32, round: f32, c: Rgb) -> Result<()> {\n        let Some(p) = self.pen else { return Ok(()) };", "    fn picture(&self, pic: Option<&Pic>, x: f32, y: f32, side: f32, round: f32, c: Rgb) -> Result<()> {\n        let Some(p) = self.pen else { return Ok(()) };\n        #[cfg(test)]\n        { let q = [x * p.s, (y + self.top) * p.s, (x + side) * p.s, (y + self.top + side) * p.s]; crate::gfx::cap::note(\"picture\", \"\", q, q, side); }"),
+     ("    fn sky(&self, code: u32, day: bool, x: f32, y: f32, k: f32, moves: bool) -> Result<()> {", "    fn sky(&self, code: u32, day: bool, x: f32, y: f32, k: f32, moves: bool) -> Result<()> {\n        #[cfg(test)]\n        if let Some(p) = self.pen { let q = [(x - k / 2.0) * p.s, (y + self.top - k / 2.0) * p.s, (x + k / 2.0) * p.s, (y + self.top + k / 2.0) * p.s]; crate::gfx::cap::note(\"sky\", \"\", q, q, k); }"),
+    )
 s = open("src/cards/win.rs", encoding="utf8").read()
 if "fn emoji(&self, code: u32, day: bool, x: f32, y: f32, size: f32) -> Result<()> {" in s:
     sub("src/cards/win.rs", ("    fn emoji(&self, code: u32, day: bool, x: f32, y: f32, size: f32) -> Result<()> {", "    fn emoji(&self, code: u32, day: bool, x: f32, y: f32, size: f32) -> Result<()> {\n        #[cfg(test)]\n        if let Some(p) = self.pen { let k = size * 1.2; let q = [(x - k / 2.0) * p.s, (y + self.top - k / 2.0) * p.s, (x + k / 2.0) * p.s, (y + self.top + k / 2.0) * p.s]; crate::gfx::cap::note(\"emoji\", \"\", q, q, size); }"))
@@ -90,6 +100,7 @@ pub(crate) fn demo(claude: bool, logo: bool) -> UsageWidget {
         reading: Reading::Ready(super::usage_data::Snapshot { observed_at: now - 60, windows: vec![UsageWindow { minutes: Some(300), used: 28.0, resets_at: Some(now + 9000) }, UsageWindow { minutes: Some(10_080), used: 87.0, resets_at: Some(now + 200_000) }] }) }
 }
 ''')
+if "    flow: " in open("src/widgets/steam.rs", encoding="utf8").read(): sub("src/widgets/steam.rs", ("SteamWidget { downloads: [(\"Northlight", "SteamWidget { flow: Default::default(), downloads: [(\"Northlight"))
 s = open("src/widgets/usage_source.rs", encoding="utf8").read()
 sub("src/widgets/usage.rs", ("source: Default::default(), logo: logo.then", "source: Arc::new(Mutex::new(Reading::Loading)), logo: logo.then"))
 add("src/widgets/music.rs", '''

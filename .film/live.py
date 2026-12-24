@@ -61,7 +61,7 @@ else:
         rows.append([rest] + hov)
         # Scrolling, slowed down to four times as long.
         if n not in ("Weather", "Steam", "Music"):
-            conf(**cfg(w, widget_widths={key_: 40.0}, animation_ms=400)); wake(); u.SetCursorPos((r[0] + r[2]) // 2, 1035); time.sleep(1); t = time.time(); wheel(1); rows.append(film((r[0] - 12, 960, r[2] + 12, 1080), [.04, .12, .2, .3, .4, .5, .65, .8, 1.0, 1.3], t))
+            conf(**cfg(w, widget_widths={key_: 40.0}, animation_ms=400)); wake(); r = parts().get(n, r); u.SetCursorPos((r[0] + r[2]) // 2, 1035); time.sleep(1); t = time.time(); wheel(1); rows.append(film((r[0] - 12, 960, r[2] + 12, 1080), [.04, .12, .2, .3, .4, .5, .65, .8, 1.0, 1.3], t))
             conf(**cfg(w, widget_widths={key_: 40.0})); wake()
         # Made wider and narrower by its edge, in small steps.
         r = parts()[n]; right_ = (r[0] + r[2]) / 2 > 960; x = r[2] - 2 if right_ else r[0] + 2; s = 1 if right_ else -1
@@ -75,6 +75,6 @@ else:
             if i % 4 == 0: v.append(ImageGrab.grab(box))
         u.mouse_event(4, 0, 0, 0, 0); time.sleep(1); v.append(ImageGrab.grab(box)); u.SetCursorPos(300, 300)
         rows += [v[i:i + 4] for i in range(0, len(v), 4)]; grid(f"{style}-{n}", rows)
-        if what == "liquid":
+        if what == "liquid" and n != "Stocks":
             conf(**cfg(w)); wake(); r = parts()[n]; x = (r[0] + r[2]) // 2 if n != "Music" else r[0] + 20; at(x, 1035); down(); time.sleep(1); l = max(0, min(1920 - 560, x - 280)); grid(f"dockpanel-{n}", [[ImageGrab.grab((l, 380, l + 560, 1080))]]); key(27); time.sleep(.5)
     stop(p); logs(out)
