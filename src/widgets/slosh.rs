@@ -25,7 +25,7 @@ impl Slosh {
     /// behind, piling up on the other side.
     pub fn knock(&mut self, dx: f32, dy: f32, now: Instant) {
         self.advance(now);
-        for (i, by) in [dx * 9.0 + dy * 2.2, dy * 7.0 + dx * 1.6].into_iter().enumerate() {
+        for (i, by) in [dx * 9.0 + dy * 5.0, dy * 7.0 + dx * 1.6].into_iter().enumerate() {
             let most = MOST[i] * SWING[i];
             self.speed[i] = (self.speed[i] + by).clamp(-most, most);
         }

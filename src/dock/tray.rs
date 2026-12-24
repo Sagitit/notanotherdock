@@ -1016,7 +1016,7 @@ impl Dock {
                 self.strip.wheel_acc = left;
                 if steps != 0 {
                     let k = self.metrics().s;
-                    self.knock(i, 0.0, steps.clamp(-2, 2) as f32 * 9.0 * k);
+                    self.knock(i, 0.0, steps.clamp(-2, 2) as f32 * 16.0 * k);
                 }
                 if steps != 0 && !self.strip.slots[i].widget.scroll(steps) {
                     self.redraw_widget(i);

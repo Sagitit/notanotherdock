@@ -230,7 +230,8 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
                 }
                 let px = |r: f32| rect(l / s, edge / s, r / s, (p.h - edge) / s);
                 // One that's still opening or closing is drawn whole and shows as far as it's open.
-                let (seen, opening) = (px(r), chips.len() > 1 && r - l < need - 1.0);
+                let seen = if blocks { px(r) } else { rect(l / s, 0.0, r / s, p.h / s) };
+                let opening = chips.len() > 1 && r - l < need - 1.0;
                 let whole = px(if opening { l + need } else { r });
                 let round = if blocks && parts.len() > 1 && !one_glass { corner(ctx, look) } else { 0.0 };
                 pen.cut(seen, round.min((r - l) / s / 2.0), opening, || chip(&sheet, look, c, whole, if one_glass { l <= edge + 1.0 } else { k == 0 || Some(&k) == items.first() }, face))?;

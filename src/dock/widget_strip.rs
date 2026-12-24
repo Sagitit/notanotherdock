@@ -560,8 +560,7 @@ impl Dock {
         }
         self.strip.held = Some(Held::Press { i, x0: x, dx: x - left });
         self.strip.slots[i].pressed = zone;
-        let k = self.metrics().s;
-        self.knock(i, 0.0, -3.0 * k);
+        self.knock(i, 0.0, -3.0 * m.s);
         if self.redraw_widget(i) {
             self.relayout_islands();
         }

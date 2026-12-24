@@ -99,7 +99,8 @@ impl Paint<'_> {
     /// The colours a widget on a side dock stands on (see `chips::backdrop`), from corner to corner
     /// like the board's blocks, and in from the glass's edge like the highlight.
     fn backdrop(&self, w: f32, (from, to): (crate::cards::Rgb, crate::cards::Rgb)) -> Result<()> {
-        let (gap, radius) = hover_shape(self.r, self.s, w.min(self.h), w);
+        // Straight-edged: the widget is cut to its rounded shape, which stays still as this slides.
+        let gap = (5.0 * self.s).round();
         let (l, t, r, b) = (self.ox + gap, self.oy + gap, self.ox + w - gap, self.oy + self.h - gap);
         unsafe {
             let stop = |position: f32, c: crate::cards::Rgb| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: 1.0 } };
@@ -107,7 +108,7 @@ impl Paint<'_> {
             let stops = plain.CreateGradientStopCollection(&[stop(0.0, from), stop(1.0, to)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
             let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: l, y: t }, endPoint: D2D_POINT_2F { x: r, y: b } };
             let brush = self.d.CreateLinearGradientBrush(&line, None, &stops)?;
-            self.d.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: l, top: t, right: r, bottom: b }, radiusX: radius, radiusY: radius }, &brush);
+            self.d.FillRectangle(&D2D_RECT_F { left: l, top: t, right: r, bottom: b }, &brush);
         }
         Ok(())
     }
