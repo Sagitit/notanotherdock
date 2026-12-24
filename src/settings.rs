@@ -3768,15 +3768,18 @@ fn run(hwnd: HWND, action: Action) {
         },
         Action::Button("bar_picture") => match library::bar_picture(hwnd) {
             Ok(Some(file)) => {
-                if let Some(copy) = crate::barmark::keep(&file) {
-                    with(|s| {
-                        s.document.cfg.top_bar.icon = "picture".into();
-                        s.document.cfg.top_bar.picture = copy.to_string_lossy().into_owned();
-                        s.save();
-                        s.draw();
-                    });
-                } else {
-                    unsafe { MessageBoxW(hwnd, w!("This file couldn't be opened as a picture. Try a PNG, JPG or ICO file."), w!("Your own icon"), MB_OK | MB_ICONWARNING) };
+                match crate::barmark::keep(&file) {
+                    Ok(copy) => {
+                        with(|s| {
+                            s.document.cfg.top_bar.icon = "picture".into();
+                            s.document.cfg.top_bar.picture = copy.to_string_lossy().into_owned();
+                            s.save();
+                            s.draw();
+                        });
+                    }
+                    Err(why) => unsafe {
+                        MessageBoxW(hwnd, &HSTRING::from(why), w!("Your own icon"), MB_OK | MB_ICONWARNING);
+                    },
                 }
             }
             Err(error) => unsafe {
