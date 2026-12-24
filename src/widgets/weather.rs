@@ -99,6 +99,14 @@ pub fn parse_now(json: &[u8]) -> Option<Weather> {
     })
 }
 
+/// Every picture `describe` gives.
+pub const PICTURES: [&str; 10] = ["\u{1F319}", "\u{2601}\u{FE0F}", "\u{2600}\u{FE0F}", "\u{1F324}\u{FE0F}", "\u{26C5}", "\u{1F32B}\u{FE0F}", "\u{1F326}\u{FE0F}", "\u{1F327}\u{FE0F}", "\u{1F328}\u{FE0F}", "\u{26C8}\u{FE0F}"];
+
+#[test]
+fn every_weather_has_its_picture_made_ready() {
+    assert!((0..=99).all(|code| [true, false].iter().all(|&day| PICTURES.contains(&describe(code, day).1))));
+}
+
 /// A weather code (WMO) as a word and a picture.
 pub fn describe(code: u32, is_day: bool) -> (&'static str, &'static str) {
     match code {
