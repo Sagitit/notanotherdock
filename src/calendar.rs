@@ -300,6 +300,11 @@ pub fn refresh() {
     with(|c| if c.open { c.refresh() });
 }
 
+/// The dock was just put in front again (it is when its settings change): not of the gallery.
+pub fn keep_front() {
+    with(|c| if c.open && c.soft && c.shelf.editing && !c.menu_up { c.raise() });
+}
+
 fn with<R>(f: impl FnOnce(&mut Calendar) -> R) -> Option<R> {
     WIN.with(|w| {
         let mut b = w.try_borrow_mut().ok()?;

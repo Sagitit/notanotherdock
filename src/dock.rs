@@ -885,7 +885,9 @@ impl Dock {
             self.rail_scale = 1.;
             self.win_w = if edge.side() {h} else {w} as f32;
             self.placed_in = self.room();
-            w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE).is_ok()
+            let placed = w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE).is_ok();
+            crate::calendar::keep_front();
+            placed
         }
     }
 

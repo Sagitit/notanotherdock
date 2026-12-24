@@ -365,11 +365,15 @@ impl Calendar {
         self.hover = None;
         if on {
             // The gallery covers the dock, also if that came to the front since this opened.
-            unsafe {
-                let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
+            self.raise();
         }
         self.wake();
+    }
+
+    pub(super) fn raise(&self) {
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
     }
 
     /// This point on screen is on something of the panel's.
