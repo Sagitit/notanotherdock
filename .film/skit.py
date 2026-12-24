@@ -20,7 +20,7 @@ def ev(i, start, mins, title, *extra, z=""): return "\r\n".join(["BEGIN:VEVENT",
 def cal(*e): return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + "".join(e) + "END:VCALENDAR\r\n"
 soon = D0 + datetime.timedelta(hours=now.hour + 1); PAGES = {"/a.ics": cal(ev(1, soon, 30, "Design review", "LOCATION:Room 2"), ev(2, soon + datetime.timedelta(minutes=60), 45, "Lunch with Omar"), ev(3, D0 + datetime.timedelta(days=1, hours=10), 60, "Team call")), "/page": "<html>hello</html>", "/empty.ics": cal()}
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 8099), Srv).serve_forever, daemon=True).start()
-LINK = "http://127.0.0.1:8099"; OFF = dict(weather=False, stocks=False, battery_hub=False, clock_seconds=False)
+LINK = "http://127.0.0.1:8099"; OFF = dict(weather=False, stocks=False, battery_hub=False, clock_seconds=True)
 def raw(): return [(r[0], tuple(map(int, r[1:5]))) for r in table(r"D:\nc.txt")]
 def nc(): return dict(raw())
 def cards(): return [(n[5:], r) for n, r in raw() if n.startswith("card ")]

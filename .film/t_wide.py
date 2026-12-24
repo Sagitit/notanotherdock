@@ -1,6 +1,6 @@
 from tkit import *
 # Widgets made wider, scrolled fast, and the batteries' levels coming to rest.
-paper(); out = r"D:\out\wide"; open(r"D:\song.txt", "w").write("x"); B = dict(background_color="acrylic", clock_seconds=False, widget_order=["left:music", "left:weather", "left:claude_usage", "left:codex_usage", "right:resources", "right:stocks", "right:battery"]); p = start("after", out, **look(**B)); time.sleep(7); off()
+paper(); out = r"D:\out\wide"; open(r"D:\song.txt", "w").write("x"); B = dict(background_color="acrylic", clock_seconds=True, widget_order=["left:music", "left:weather", "left:claude_usage", "left:codex_usage", "right:resources", "right:stocks", "right:battery"]); p = start("after", out, **look(**B)); time.sleep(7); off()
 def strip(): return {n[7:]: r for n, r in zones().items() if n.startswith("Widget")}
 def shown(z): return {n: r for n, r in z.items() if r[2] - r[0] > 4}
 def split(z):

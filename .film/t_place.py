@@ -1,6 +1,6 @@
 from skit import *
 # A widget is in one place only: the notification center, or the dock and the bar.
-out = r"D:\out\place"; BASE = dict(clock_seconds=False, stocks=False, battery_hub=False, now_playing=False, claude_usage=False, codex_usage=False, resources=True); p = start("after", out, **look(**dict(BASE, weather=False, top_bar=False, center_widgets=["weather-medium", "clock-small"]))); time.sleep(7)
+out = r"D:\out\place"; BASE = dict(clock_seconds=True, stocks=False, battery_hub=False, now_playing=False, claude_usage=False, codex_usage=False, resources=True); p = start("after", out, **look(**dict(BASE, weather=False, top_bar=False, center_widgets=["weather-medium", "clock-small"]))); time.sleep(7)
 def openit(bar):
     nudge(*(mid("Clock") if bar else zmid("Clock"))); time.sleep(.4); down(); time.sleep(1.8); nudge(300, 420); time.sleep(.4)
 def offers(bar):
