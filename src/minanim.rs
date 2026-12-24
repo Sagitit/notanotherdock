@@ -51,6 +51,11 @@ fn windows_playing_together_share_the_pieces() {
     }
 }
 
+/// How far into the icon the genie is when it starts to show on the dock's glass, and when it's
+/// all there. The second for a window that lies behind the dock.
+const ON_GLASS: (f32, f32) = (0.02, 0.18);
+const ON_GLASS_BEHIND: (f32, f32) = (0.26, 0.44);
+
 /// Length of the whole effect.
 fn duration_ms() -> u32 {
     crate::motion::ms(if genie() { 480 } else { 300 }, crate::motion::Kind::Lamp)
@@ -315,6 +320,8 @@ struct Lamp {
     /// see-through: each other one under it (the pieces', the window's own) would show it brighter.
     pieces: RefCell<Option<ContainerVisual>>,
     line: RefCell<Option<SpriteVisual>>,
+    /// The genie on the dock's glass, on its way to the icon (see `dock::pour`).
+    on_glass: RefCell<Option<crate::dock::pour::Pour>>,
     /// The last shadow picture drawn, for a window of that size (width, height, dark, scale):
     /// a minimize's cover and its pieces use the same one, and windows keep their size.
     shadow_made: ShadowMade,
@@ -2217,6 +2224,7 @@ pub fn on_timer(hwnd: HWND, id: usize) {
         if let Ok(mut l) = l.try_borrow_mut() {
             if let Some(lamp) = l.as_mut() {
                 let _ = lamp.gfx.root.Children().map(|k| k.RemoveAll());
+                lamp.on_glass.take();
                 lamp.drop_backdrop();
                 // The effect is over: let go of its pictures (the waiting cover keeps its own).
                 if lamp.pending.is_none() && lamp.queued.is_none() && lamp.early.is_none() {
@@ -2291,6 +2299,7 @@ impl Lamp {
             sharp: RefCell::new(None),
             pieces: RefCell::new(None),
             line: RefCell::new(None),
+            on_glass: RefCell::new(None),
             shadow_made: RefCell::new(None),
             front: Cell::new(true),
             under_edge: RefCell::new(None),
@@ -2334,6 +2343,8 @@ impl Lamp {
             let off = BOOL(1);
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as *const _, 4);
             let gfx = Gfx::new(engine, hwnd).ok()?;
+            // A container around the effect's, for the dock to show (see `dock::pour`).
+            let _ = gfx.contain();
             // Layered and see-through to the mouse: it can wait over a window, invisible (see
             // `stand_by`), and be made visible in an instant.
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
@@ -2357,6 +2368,7 @@ impl Lamp {
         if first_slot() { crate::premin::publish_cover(None); }
         if self.standby.take().is_some() {
             *self.shade.borrow_mut() = None;
+            self.on_glass.take();
             match Self::make_window(&self.gfx.engine()) {
                 Some((hwnd, gfx)) => {
                     let old = std::mem::replace(&mut self.hwnd, hwnd);
@@ -2966,6 +2978,7 @@ impl Lamp {
         let (bx, by, bw, bh) = bounds(win, icon);
         let kids = self.gfx.root.Children()?;
         kids.RemoveAll()?;
+        self.on_glass.take();
         // A hand-over fade from an earlier restore may still be running.
         let _ = self.gfx.root.StopAnimation(&HSTRING::from("Opacity"));
         self.gfx.root.SetOpacity(1.0)?;
@@ -3003,6 +3016,7 @@ impl Lamp {
 
         let kids = self.gfx.root.Children()?;
         kids.RemoveAll()?;
+        self.on_glass.take();
         let linear = c.CreateLinearEasingFunction()?;
         // The plain shrink fades into the icon over its last quarter (and out of it, restoring):
         // all of it at once, so rows the pieces overlap don't show as bands.
@@ -3083,6 +3097,12 @@ impl Lamp {
             *self.pieces.borrow_mut() = None;
             *self.line.borrow_mut() = None;
         }
+        if genie() {
+            // The window itself reaches the dock (whose glass starts a little before its icons).
+            let dock = along(iw, ih) * 0.4;
+            let behind = from < to + along(iw, ih) + dock && from + along(ww, wh) > to - dock;
+            self.pour_onto_glass((bx, by), icon, minimizing, behind, &linear);
+        }
         self.show_at((bx, by, bw, bh));
         // The restore covers stay under the effects.
         self.backdrops_under();
@@ -3115,6 +3135,29 @@ impl Lamp {
             SetTimer(self.hwnd, TIMER_DONE, duration_ms() + 30, None);
         }
         Ok(picture)
+    }
+
+    /// The effect goes on over the dock's glass, down to the icon (see `dock::pour`). The picture
+    /// on the glass comes in as the window sets off, and is gone by the time it's back: a window
+    /// is always under the glass. One that lies `behind` the dock would cover all of it until it
+    /// has narrowed towards its icon, so there the picture waits for that.
+    fn pour_onto_glass(&self, at: (i32, i32), icon: RECT, minimizing: bool, behind: bool, linear: &LinearEasingFunction) {
+        // (The container around the effect's own, which fades.)
+        let Some((pour, picture)) = self.gfx.root.Parent().ok().and_then(|whole| whole.cast::<Visual>().ok()).and_then(|whole| crate::dock::pour::onto_glass(&whole, at, icon)) else { return };
+        let fade = || -> Result<()> {
+            let c = &self.gfx.compositor;
+            let fade = c.CreateScalarKeyFrameAnimation()?;
+            let (none, all) = if behind { ON_GLASS_BEHIND } else { ON_GLASS };
+            let (none, all) = (genie::time(minimizing, none), genie::time(minimizing, all));
+            let keys = if minimizing { [(0.0, 0.0), (none, 0.0), (all, 1.0), (1.0, 1.0)] } else { [(0.0, 1.0), (all, 1.0), (none, 0.0), (1.0, 0.0)] };
+            for (at, value) in keys {
+                fade.InsertKeyFrameWithEasingFunction(at, value, linear)?;
+            }
+            fade.SetDuration(ms(duration_ms()))?;
+            picture.SetOpacity(if minimizing { 1.0 } else { 0.0 })?;
+            picture.StartAnimation(&HSTRING::from("Opacity"), &fade)
+        };
+        if fade().is_ok() { *self.on_glass.borrow_mut() = Some(pour); }
     }
 }
 
