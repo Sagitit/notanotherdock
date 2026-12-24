@@ -48,7 +48,8 @@ fn leftovers(exe: &Path) -> Vec<PathBuf> {
     entries.filter(|e| is_leftover(&e.file_name().to_string_lossy()) && e.file_type().is_ok_and(|t| t.is_file())).map(|e| e.path()).collect()
 }
 
-/// Removes them, once the new program is known to work.
+/// Removes them: once the new program is known to work, or when uninstalling. One that can't go
+/// just now doesn't stop either.
 pub(crate) fn clear_leftovers(exe: &Path) {
     for path in leftovers(exe) {
         let _ = std::fs::remove_file(path);
@@ -436,9 +437,7 @@ fn delete_after_exit(exe: &Path) {
 fn remove_files() -> std::io::Result<Option<PathBuf>> {
     let Some(exe) = installed_exe() else { return Ok(None) };
     // Copies an update left half-way.
-    for path in leftovers(&exe) {
-        std::fs::remove_file(path)?;
-    }
+    clear_leftovers(&exe);
     if !exe.is_file() {
         return Ok(None);
     }

@@ -511,6 +511,13 @@ pub fn recycle(paths: Vec<String>, hwnd: HWND) {
     }
     let hwnd = hwnd.0 as isize;
     std::thread::spawn(move || unsafe {
+        // Once more, just before: on a drive without a bin Windows would delete them for good.
+        let mut drives: Vec<Option<u8>> = paths.iter().map(|p| drive(p)).collect();
+        drives.sort_unstable();
+        drives.dedup();
+        if !drives.into_iter().all(|d| d.is_some_and(has_bin)) {
+            return;
+        }
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let from = path_list(&paths);
         let mut op = SHFILEOPSTRUCTW {

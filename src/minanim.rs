@@ -676,6 +676,10 @@ pub fn quiet_windows_animation() {
         return;
     }
     let Ok(mut off) = QUIETED.lock() else { return };
+    // Given back while this waited (the effect was turned off).
+    if !HELD.load(Ordering::Relaxed) {
+        return;
+    }
     // Off, but not by the dock: the user turned it off since, so it's theirs again.
     if !*off && !windows_animation() {
         HELD.store(false, Ordering::Relaxed);
@@ -1860,7 +1864,7 @@ fn set_windows_animation(on: bool) {
 
 /// Gives Windows its own animation back (when the effect is turned off, and on quitting).
 pub fn release_windows_animation() {
-    let Ok(mut off) = QUIETED.lock() else { return };
+    let mut off = QUIETED.lock().unwrap_or_else(|e| e.into_inner());
     if HELD.swap(false, Ordering::Relaxed) || held_marker().exists() {
         set_windows_animation(true);
         *off = false;

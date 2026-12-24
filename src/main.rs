@@ -645,6 +645,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     if config::busy() {
                         // Another program has the settings file open: read it once it's let go.
                         unsafe { SetTimer(hwnd, TIMER_CONFIG, 1000, None); }
+                        return LRESULT(0);
                     }
                     let (cfg, text) = config::Config::load();
                     diagnostics::configured(&cfg);

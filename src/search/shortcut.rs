@@ -122,8 +122,8 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     && [VK_CONTROL, VK_MENU, VK_SHIFT]
                         .iter()
                         .any(|v| GetAsyncKeyState(v.0 as i32) < 0);
-                // Not down until now: a new press, not the key repeating.
-                let fresh = win && down && GetAsyncKeyState(event.vkCode as i32) >= 0;
+                // Neither was down until now: a new press, not the key repeating.
+                let fresh = win && down && [VK_LWIN, VK_RWIN].iter().all(|v| GetAsyncKeyState(v.0 as i32) >= 0);
                 if TAP.with_borrow_mut(|tap| tap.event(event.vkCode, down, modified, fresh)) {
                     // The original Win down goes through so every chord is native. For a
                     // tap, precede its release with an unassigned virtual key to mask Start.

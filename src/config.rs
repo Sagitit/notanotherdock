@@ -276,12 +276,11 @@ impl Config {
     /// Returns the config and the raw text it was loaded from.
     pub fn load() -> (Config, String) {
         let mut read = std::fs::read_to_string(config_path());
+        // It's there but can't be read: the settings from before stay.
+        if let Some(last) = read.as_ref().is_err_and(|e| e.kind() != io::ErrorKind::NotFound).then(last_good).flatten() {
+            return last;
+        }
         if read.as_ref().is_err_and(held_up) {
-            // Another program (a backup, a sync) has the file open: the settings from before stay
-            // until it can be read.
-            if let Some(last) = last_good() {
-                return last;
-            }
             for _ in 0..20 {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 read = std::fs::read_to_string(config_path());
@@ -514,9 +513,10 @@ pub fn report_save_error(owner: windows::Win32::Foundation::HWND, error: &io::Er
     }
 }
 
-/// The settings file is there but can't be read just now.
+/// Another program (a backup, a sync) has the settings file open: it can be read again soon.
 fn held_up(error: &io::Error) -> bool {
-    !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData)
+    use windows::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+    error.raw_os_error().is_some_and(|code| [ERROR_SHARING_VIOLATION.0, ERROR_LOCK_VIOLATION.0].contains(&(code as u32)))
 }
 
 /// The settings file can't be read just now: whoever follows it should look again shortly.
