@@ -327,6 +327,7 @@ impl Dock {
             overflow: false,
             tray_keys: Vec::new(),
             tray_tips: Vec::new(),
+            language: false,
             hover: None,
             pressed: None,
             tl: f32::NAN,
@@ -382,7 +383,8 @@ impl Dock {
         let tray: Vec<_> = all.into_iter().filter(|t| t.promoted).collect();
         let glyphs = self.sys.glyphs();
         let overflow_open = crate::overflow::is_open();
-        let lit = self.lit_zone(overflow as usize + tray.len());
+        let keyboard = self.sys.keyboards.as_ref().filter(|_| self.cfg.status.keyboard_language).map(|k| k.now().clone());
+        let lit = self.lit_zone(overflow as usize + tray.len() + keyboard.is_some() as usize);
         let end_r = self.status_end_r();
         // A crowded side rail is shrunk by the compositor: draw at the size it is shown at, so
         // it is shown pixel for pixel (drawing bigger and letting it shrink looks soft).
@@ -401,6 +403,7 @@ impl Dock {
             battery: self.sys.battery,
             stack: self.cfg.status.stack_status_icons,
             end_r,
+            language: keyboard.as_ref().map(|k| (k.code.as_str(), k.variant.as_str())),
             time: &self.sys.time,
             date: &self.sys.date,
             dot: crate::notes::count() > 0,
@@ -409,6 +412,7 @@ impl Dock {
             ink: self.cfg.glass().light,
         };
         let look_dot = look.dot;
+        let language = look.language.is_some();
         // The clock and tray grow and shrink with the dock (sized for the default 52 px icons).
         // Never smaller than Windows' own taskbar draws them, even on a small dock.
         let s = widget_scale(&self.cfg,&m).max(m.s);
@@ -436,7 +440,7 @@ impl Dock {
         // The system icons and the clock: drawn again only when what they show changes.
         let (tail_left, tail_w) = crate::gfx::Gfx::status_tail_span(&look, &zones);
         let tail_zones: Vec<[f32; 2]> = zones.iter().map(|z| [z[0] - tail_left, z[1] - tail_left]).collect();
-        let tail_now = format!("{}|{}|{:?}|{:?}|{}|{}|{s}|{text_density}|{:?}", look.time, look.date, look.glyphs, look.battery, look.dot, look.ink, &tail_zones[look.overflow as usize + look.tray.len()..]);
+        let tail_now = format!("{:?}|{}|{}|{:?}|{:?}|{}|{}|{s}|{text_density}|{:?}", look.language, look.time, look.date, look.glyphs, look.battery, look.dot, look.ink, &tail_zones[look.overflow as usize + look.tray.len()..]);
         if tail_now != st.tail_drawn && self.gfx.draw_status_tail(&st.tail_surface, &look, &zones, m.plate_h, s, text_density).is_ok() {
             st.tail_drawn = tail_now;
             let (tw, th) = crate::gfx::status_surface_size(tail_w, m.plate_h, text_density);
@@ -492,6 +496,7 @@ impl Dock {
         st.tray_tips = tray.into_iter().map(|t| t.tip).collect();
         st.zones = zones;
         st.dot = look_dot;
+        st.language = language;
         // The glass and the clock end slide to their new places with the icons.
         let dur = self.cfg.dock_ms();
         if let Some(g) = self.visuals.g.as_ref() {
@@ -651,7 +656,7 @@ impl Dock {
         }
         let dot_changed = st.dot != (crate::notes::count() > 0);
         // (A panel closed while the dock was busy, say in a menu: it missed the redraw then.)
-        let after = st.overflow as usize + st.tray_keys.len();
+        let after = st.overflow as usize + st.tray_keys.len() + st.language as usize;
         let lit_was = st.lit;
         let now = crate::status::read();
         let lit_changed = self.lit_zone(after) != lit_was;
@@ -693,7 +698,9 @@ impl Dock {
             Zone::Overflow
         } else if i < first + n {
             Zone::Tray(st.tray_keys[i - first].clone())
-        } else if i == first + n {
+        } else if st.language && i == first + n {
+            Zone::Language
+        } else if i == first + n + st.language as usize {
             Zone::System
         } else {
             Zone::Clock
@@ -705,6 +712,7 @@ impl Dock {
         match self.zone_kind(i) {
             Some(Zone::Overflow) => if crate::overflow::is_open() { String::new() } else { "Show hidden icons".into() },
             Some(Zone::Tray(_)) => self.status.as_ref().and_then(|s| s.tray_tips.get(i - s.overflow as usize).cloned()).unwrap_or_default(),
+            Some(Zone::Language) => self.sys.keyboards.as_ref().map(crate::language::Keyboards::tip).unwrap_or_default(),
             Some(Zone::System) => self.sys.system_tip(),
             Some(Zone::Clock) => self.sys.long_date.clone(),
             None => String::new(),
@@ -958,6 +966,11 @@ impl Dock {
                 crate::traymenu::right_click(&self.gfx.engine(), self.hwnd, &key, at, (zone.left + zone.right) / 2, dock_top, false);
             }
             Some(Zone::Tray(key)) => crate::tray::click(&key, crate::tray::Click::Left, at),
+            Some(Zone::Language) if right => self.small_menu(&[
+                ("Keyboard and language settings", "ms-settings:regionlanguage"),
+                ("Typing settings", "ms-settings:typing"),
+            ]),
+            Some(Zone::Language) => self.language_menu((zone.left + zone.right) / 2),
             Some(Zone::System) if !right => {
                 self.on_mouse_leave();
                 let (from, from_r) = self.zone_shape(i);
@@ -985,6 +998,36 @@ impl Dock {
             None => return false,
         }
         true
+    }
+
+    /// The keyboard languages, to switch to another.
+    fn language_menu(&mut self, centre_x: i32) {
+        use crate::menu::{Entry, Lead};
+        let Some(keyboards) = crate::language::read() else { return };
+        self.on_mouse_leave();
+        let mut entries: Vec<Entry> = keyboards.all.iter().enumerate().map(|(i, k)| Entry::Source { id: i + 1, lead: Lead::Code(k.code.clone()), title: k.language.clone(), detail: k.keyboard.clone(), on: i == keyboards.at }).collect();
+        entries.push(Entry::Footer { id: usize::MAX, text: "More keyboard settings".into() });
+        match self.run_menu(entries, Some(centre_x), None) {
+            Some(usize::MAX) => crate::language::open_settings(),
+            Some(k) => crate::language::switch(&keyboards.all, k - 1),
+            None => {}
+        }
+        if !self.pointer.hovering {
+            self.schedule_tuck();
+        }
+    }
+
+    /// Another keyboard language is in use, or another app is in front.
+    pub fn keyboard_changed(&mut self) {
+        if self.status.is_none() {
+            return;
+        }
+        let now = crate::status::read();
+        if now.keyboards != self.sys.keyboards {
+            self.sys = now;
+            self.redraw_status();
+            self.update_label();
+        }
     }
 
     /// A short menu of Windows pages to open.

@@ -1218,6 +1218,8 @@ pub struct StatusLook<'a> {
     /// Side dock: the corner radius of the glass 4 px in (where the highlights sit), so the
     /// highlights at the pill's ends follow its curve there.
     pub end_r: f32,
+    /// The keyboard language, before the system icons: its letters, and a second line or "".
+    pub language: Option<(&'a str, &'a str)>,
     pub time: &'a str,
     pub date: &'a str,
     /// Zone under the mouse (tray icons first, then the system icons, then the clock).
@@ -1228,6 +1230,18 @@ pub struct StatusLook<'a> {
     pub lit: Option<usize>,
     /// Light glass: draw dark instead of white.
     pub ink: bool,
+}
+
+impl StatusLook<'_> {
+    /// The zone of the keyboard language, or of the system icons without one.
+    fn tail(&self) -> usize {
+        self.overflow as usize + self.tray.len()
+    }
+
+    /// The zone of the system icons. The clock's comes after it.
+    pub fn system(&self) -> usize {
+        self.tail() + self.language.is_some() as usize
+    }
 }
 
 impl Gfx {
@@ -1658,6 +1672,9 @@ fn side_arrow_zone(end_r: f32, s: f32) -> [f32; 2] {
     [4. * s, 4. * s + (2. * end_r + 8. * s).max(40. * s)]
 }
 
+/// The keyboard language's letters, as big as the clock's.
+const LANGUAGE_FONT: f32 = 12.5;
+
 /// Length of one stacked network/sound/battery row on a side dock, in DIPs.
 const SIDE_STACK_ROW: f32 = 28.0;
 
@@ -1682,6 +1699,17 @@ impl Gfx {
         for _ in &look.tray {
             zones.push([x, x + tray_step]);
             x += tray_step;
+        }
+        // As wide as on Windows' taskbar, whichever language is in use: only long letters need more.
+        if let Some((code, variant)) = look.language {
+            let room = if look.edge.side() {
+                42. * s
+            } else {
+                let wide = [code, variant].map(|t| self.text_size(t, w!("Segoe UI Variable Text"), LANGUAGE_FONT * s).map_or(0.0, |t| t.0)).into_iter().fold(0.0, f32::max);
+                (44.0 * s).max(wide + 14.0 * s)
+            };
+            zones.push([x, x + room]);
+            x += room;
         }
         // Side docks use a single Quick Settings row and a fixed clock cell.
         // A notification or a different number of digits must not move the dock.
@@ -1784,7 +1812,7 @@ impl Gfx {
     /// Where the piece with the system icons and the clock starts in the status area (on a
     /// whole pixel, so its text stays crisp), and how wide it is.
     pub fn status_tail_span(look: &StatusLook, zones: &[[f32; 2]]) -> (f32, f32) {
-        let sys = zones[look.overflow as usize + look.tray.len()];
+        let sys = zones[look.tail()];
         let end = zones.last().map_or(sys[1], |z| z[1]);
         let left = sys[0].floor();
         (left, (end - left).ceil() + 1.0)
@@ -1807,7 +1835,6 @@ impl Gfx {
             let result = (|| -> Result<()> {
                 // Zones are in status-area units; this piece starts at `left`.
                 let (ox, oy) = (off.x as f32 / density - left, off.y as f32 / density);
-                let first = look.overflow as usize;
                 let v = if look.ink { 0.0 } else { 1.0 };
                 let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 1.0 }, None)?;
                 let centred = |family: PCWSTR, size: f32| -> Result<IDWriteTextFormat> {
@@ -1818,7 +1845,7 @@ impl Gfx {
                     Ok(f)
                 };
                 let side = look.edge.side();
-                let sz = zones[first + look.tray.len()];
+                let sz = zones[look.system()];
                 let count = look.glyphs.len().max(1) as f32;
                 // Across a side rail the icons share one row: keep a clear gap between them
                 // (glyphs a few pixels smaller than their slots) rather than filling the row.
@@ -1829,6 +1856,18 @@ impl Gfx {
                 let glyphs = centred(w!("Segoe Fluent Icons"), glyph_size)?;
                 let mid = oy + h * 0.5;
                 let sys_center = ox + (sz[0] + sz[1]) * 0.5;
+                if let Some((code, variant)) = look.language {
+                    let z = zones[look.tail()];
+                    let cx = ox + (z[0] + z[1]) * 0.5;
+                    ctx.SetTransform(&upright(look.edge, cx, mid, 1.));
+                    let text = centred(w!("Segoe UI Variable Text"), LANGUAGE_FONT * s)?;
+                    let lines = if variant.is_empty() { vec![(code, 0.0)] } else { vec![(code, -8.5), (variant, 8.5)] };
+                    for (t, dy) in lines {
+                        let y = mid + dy * s;
+                        let wide: Vec<u16> = t.encode_utf16().collect();
+                        ctx.DrawText(&wide, &text, &D2D_RECT_F { left: cx - 40.0 * s, right: cx + 40.0 * s, top: y - 8.5 * s, bottom: y + 8.5 * s }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    }
+                }
                 // Rotate the group as a unit so its icons share a horizontal row.
                 ctx.SetTransform(&upright(look.edge, sys_center, mid, 1.));
                 let last = look.glyphs.len().saturating_sub(1);
@@ -1856,7 +1895,7 @@ impl Gfx {
                         None => ctx.DrawText(&wide, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL),
                     }
                 }
-                let cz = zones[first + look.tray.len() + 1];
+                let cz = zones[look.system() + 1];
                 let cx = ox + (cz[0] + cz[1]) * 0.5;
                 ctx.SetTransform(&upright(look.edge, cx, mid, 1.));
                 // Across a side rail "12:53:53 PM" would have to shrink to fit: the time keeps

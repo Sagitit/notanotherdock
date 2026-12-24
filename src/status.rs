@@ -29,6 +29,8 @@ pub struct State {
     pub volume: Option<(f32, bool)>,
     /// Battery percent and plugged in; None on PCs without a battery.
     pub battery: Option<(u8, bool)>,
+    /// The keyboard languages, if there are two or more.
+    pub keyboards: Option<crate::language::Keyboards>,
 }
 
 impl State {
@@ -107,7 +109,7 @@ pub fn read() -> State {
         return s;
     }
     let (time, date, long_date) = clock();
-    let s = State { time, date, long_date, net: network(), volume: volume(), battery: battery() };
+    let s = State { time, date, long_date, net: network(), volume: volume(), battery: battery(), keyboards: crate::language::read() };
     LAST.with(|l| *l.borrow_mut() = Some((s.clone(), Instant::now())));
     s
 }
