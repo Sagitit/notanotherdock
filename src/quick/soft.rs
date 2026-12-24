@@ -399,10 +399,42 @@ impl Quick {
         let line = self.line(sl);
         let h = line.bottom - line.top;
         let end = line.left + (line.right - line.left) * v;
-        pen.fill(line, h, hex(0xFFFFFF, 0.24))?;
-        pen.fill(D2D_RECT_F { right: end.max(line.left + h * 0.5), ..line }, h, hex(0xFFFFFF, if muted { 0.5 } else { 1.0 }))?;
+        let done = D2D_RECT_F { right: end.max(line.left + h * 0.5), ..line };
+        let strong = if muted { 0.5 } else { 1.0 };
+        let draw_line = || -> Result<()> {
+            pen.fill(line, h, hex(0xFFFFFF, 0.24))?;
+            pen.fill(done, h, hex(0xFFFFFF, strong))
+        };
+        let glass = if self.knob.0 == Some(sl) { self.knob.1 } else { 0.0 };
+        if glass > 0.0 {
+            // Held, the knob is a drop of clear glass, as in Settings. What's under it is drawn
+            // in it, so the line itself stops at its rim.
+            use crate::settings::soft::{lay, lens, lift};
+            let t = lift(glass);
+            let half = ((10.0 + 8.5 * t) * s, (7.0 + 5.2 * t) * s);
+            let at = (end.clamp(line.left + 4.0 * s, line.right - 4.0 * s), (line.top + line.bottom) / 2.0);
+            for (l, r) in [(line.left - s, at.0 - half.0 + s), (at.0 + half.0 - s, line.right + s)] {
+                if r > l {
+                    unsafe { pen.ctx.PushAxisAlignedClip(&D2D_RECT_F { left: l, right: r, top: line.top - s, bottom: line.bottom + s }, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+                    let drawn = draw_line();
+                    unsafe { pen.ctx.PopAxisAlignedClip() };
+                    drawn?;
+                }
+            }
+            let round = h / 2.0;
+            let under = |p: (f32, f32), _: (f32, f32)| {
+                let base = 0.24 * lens::covers((line.left, line.top, line.right, line.bottom), round, p);
+                let a = base + (1.0 - base) * strong * lens::covers((done.left, done.top, done.right, done.bottom), round, p);
+                [a; 4]
+            };
+            let drop = lens::Lens { half, s, dark: true, k: 0.62, glass, body: [1.0; 4], milk: 0.10 };
+            lay(pen.ctx, &drop.draw(at, &under), 1.0)?;
+        } else {
+            draw_line()?;
+        }
         // The knob is only there for the pointer.
-        if self.sliding == Some(sl) || self.hover == Some(Hit::Track(sl)) {
+        if glass > 0.0 {
+        } else if self.sliding == Some(sl) || self.hover == Some(Hit::Track(sl)) {
             let (w, tall, cy) = if self.sliding == Some(sl) { (24.0, 18.0, (line.top + line.bottom) / 2.0) } else { (20.0, 14.0, (line.top + line.bottom) / 2.0) };
             let x = end.clamp(line.left + 4.0 * s, line.right - 4.0 * s);
             let knob = D2D_RECT_F { left: x - w * 0.5 * s, right: x + w * 0.5 * s, top: cy - tall * 0.5 * s, bottom: cy + tall * 0.5 * s };

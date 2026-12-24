@@ -177,8 +177,6 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
-/// What [`Calendar::on_click`] says for the dock's own Settings, on the widgets.
-const WIDGETS: &str = "widgets";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
@@ -192,8 +190,7 @@ enum Hit {
     Dismiss(usize),
     /// "N more" (opens Windows' notification centre), or the note that reading is turned off.
     More,
-    /// The soft look's buttons at the bottom: the widgets' settings, and closing the panel.
-    Widgets,
+    /// The soft look's button at the bottom that closes the panel.
     Close,
 }
 
@@ -768,8 +765,8 @@ impl Calendar {
                 let t = if self.notes_allowed && n > 0 { NOTE_HEAD + n as f32 * (CARD_H + CARD_GAP) - CARD_GAP + 2.0 } else { NOTE_HEAD };
                 r(SIDE - 6.0, t, W - 2.0 * SIDE + 12.0, if n > 0 { MORE_H - 4.0 } else { EMPTY_H })
             }
-            // (Only the soft look has these.)
-            Hit::Widgets | Hit::Close => r(0.0, 0.0, 0.0, 0.0),
+            // (Only the soft look has this.)
+            Hit::Close => r(0.0, 0.0, 0.0, 0.0),
         }
     }
 
@@ -967,7 +964,7 @@ impl Calendar {
     fn hits(&self) -> Vec<Hit> {
         let mut v = vec![Hit::Prev, Hit::Next, Hit::Settings];
         if self.soft {
-            v.extend([Hit::Widgets, Hit::Close]);
+            v.push(Hit::Close);
         } else {
             v.push(Hit::Notifications);
         }
@@ -1293,7 +1290,6 @@ impl Calendar {
                     return Some("");
                 }
             }
-            Hit::Widgets => return Some(WIDGETS),
             Hit::Close => return Some(""),
             Hit::More => return Some(if self.notes_allowed { "ms-actioncenter:" } else { "ms-settings:privacy-notifications" }),
         }
@@ -1347,13 +1343,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     return LRESULT(0);
                 }
                 if let Some(Some(uri)) = with(|c| c.on_click(x, y)) {
-                    let engine = with(|c| c.gfx.engine());
                     close();
-                    if uri == WIDGETS {
-                        if let Some(engine) = engine {
-                            crate::settings::open_on(&engine, crate::settings::WIDGETS_PAGE, None);
-                        }
-                    } else if !uri.is_empty() {
+                    if !uri.is_empty() {
                         crate::status::open(uri);
                     }
                 }

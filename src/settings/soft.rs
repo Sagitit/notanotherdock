@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 #[path = "lens.rs"]
-mod lens;
+pub(crate) mod lens;
 
 /// How far a grouped row's words and controls stay from the group's edge.
 pub(super) const INSET: f32 = 15.0;
@@ -38,12 +38,29 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
 }
 
 /// A knob grows a little past its size as it lifts off, and settles back.
-fn lift(t: f32) -> f32 {
+pub(crate) fn lift(t: f32) -> f32 {
     t + 1.7 * t * t * (1.0 - t)
 }
 
 fn plain(c: D2D1_COLOR_F) -> [f32; 3] {
     [c.r, c.g, c.b]
+}
+
+/// Puts a drop of glass on the page.
+pub(crate) fn lay(ctx: &ID2D1DeviceContext, d: &lens::Drop, a: f32) -> Result<()> {
+    let looks = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        ..Default::default()
+    };
+    unsafe {
+        let size = D2D_SIZE_U { width: d.w as u32, height: d.h as u32 };
+        let picture = ctx.CreateBitmap(size, Some(d.pixels.as_ptr() as *const _), d.w as u32 * 4, &looks)?;
+        let to = rect(d.left, d.top, d.left + d.w as f32, d.top + d.h as f32);
+        ctx.DrawBitmap(&picture, Some(&to), a, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+    }
+    Ok(())
 }
 
 /// The tabs' names as a picture, for the glass to bend: premultiplied BGRA, from the bar's corner.
@@ -184,20 +201,7 @@ impl Pen<'_> {
 
     /// Draws a drop of glass with its middle at `at`.
     fn drop(&self, lens: &lens::Lens, at: (f32, f32), a: f32, under: &dyn Fn((f32, f32), (f32, f32)) -> [f32; 3]) -> Result<()> {
-        let d = lens.draw(at, under);
-        let looks = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            ..Default::default()
-        };
-        unsafe {
-            let size = D2D_SIZE_U { width: d.w as u32, height: d.h as u32 };
-            let picture = self.ctx.CreateBitmap(size, Some(d.pixels.as_ptr() as *const _), d.w as u32 * 4, &looks)?;
-            let to = rect(d.left, d.top, d.left + d.w as f32, d.top + d.h as f32);
-            self.ctx.DrawBitmap(&picture, Some(&to), a, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
-        }
-        Ok(())
+        lay(self.ctx, &lens.draw(at, &|p, q| lens::whole(under(p, q))), a)
     }
 
     /// The colour of the page, and of a group of rows on it.
@@ -290,12 +294,13 @@ impl Pen<'_> {
         let (page, _) = self.grounds();
         let text = plain(self.pal.text);
         let fill = if self.dark { 0.09 } else { 0.065 };
-        let body = if self.dark { [1.0, 1.0, 1.0, 0.22] } else { [1.0; 4] };
-        let lens = lens::Lens { half, s, dark: self.dark, k: (bar.bottom - bar.top) / (32.0 * s), glass, body, milk: 0.02 };
+        // (The pill's own colour goes under the words, so it's not the drop's to add.)
+        let solid = if self.dark { 0.22 } else { 1.0 } * (1.0 - glass * 1.4).clamp(0.0, 1.0);
+        let lens = lens::Lens { half, s, dark: self.dark, k: (bar.bottom - bar.top) / (32.0 * s), glass, body: [0.0; 4], milk: 0.02 };
         let at = ((on.left + on.right) / 2.0, (on.top + on.bottom) / 2.0);
         self.drop(&lens, at, a, &|p, q| {
             let on_bar = lens::over(page, text, fill * lens::covers((bar.left, bar.top, bar.right, bar.bottom), 99.0 * s, p));
-            words.over(on_bar, q.0 - bar.left, q.1 - bar.top)
+            words.over(lens::over(on_bar, [1.0; 3], solid), q.0 - bar.left.floor(), q.1 - bar.top.floor())
         })
     }
 

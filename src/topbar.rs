@@ -1064,6 +1064,17 @@ impl Bar {
         Ok((l, w))
     }
 
+    /// How far to move a line `width` wide so that what's seen of it is in the middle of its room (a
+    /// letter has its own bit of air on each side). The digits don't matter, so it never shifts
+    /// as time goes by.
+    fn centring(&self, dwrite: &IDWriteFactory, text: &str, weight: DWRITE_FONT_WEIGHT, most: f32, width: f32) -> f32 {
+        let zeros: String = text.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+        let Ok((l, _)) = self.line(dwrite, &zeros, weight, most) else { return 0.0 };
+        let Ok(o) = (unsafe { l.GetOverhangMetrics() }) else { return 0.0 };
+        let (left, right) = (-o.left, most * self.s + o.right);
+        ((width - right - left) * 0.5).clamp(-3.0 * self.s, 3.0 * self.s)
+    }
+
     /// Where the pieces of a widget go in one of [`SIZES`], from its left, and how wide it gets.
     fn lay(&self, dwrite: &IDWriteFactory, b: &Brief, size: &str) -> Result<(Vec<Laid>, f32)> {
         let s = self.s;
@@ -1128,7 +1139,7 @@ impl Bar {
             }
             let (layout, width) = line(text, weight, NAME_MOST)?;
             let r = pill(x, width.ceil() + 2.0 * pad);
-            items.push(item(if part == Part::App { "app" } else { "window" }, r, vec![Mark::Line(layout, pad)]));
+            items.push(item(if part == Part::App { "app" } else { "window" }, r, vec![Mark::Line(layout, pad + self.centring(&dwrite, text, weight, NAME_MOST, width.ceil()))]));
             parts.push((part, r));
             x = r.right;
         }
@@ -1150,7 +1161,8 @@ impl Bar {
         let mark_w = (MARK * s).round();
         let (clock, width) = line(&self.shown.clock, DWRITE_FONT_WEIGHT_MEDIUM, 400.0)?;
         if let Some(r) = from_right(Part::Clock, width) {
-            items.push(item("clock", r, vec![Mark::Line(clock, pad)]));
+            let shift = self.centring(&dwrite, &self.shown.clock, DWRITE_FONT_WEIGHT_MEDIUM, 400.0, r.right - r.left - 2.0 * pad);
+            items.push(item("clock", r, vec![Mark::Line(clock, pad + shift)]));
         }
         if self.shown.notes > 0 {
             let says = self.shown.notes.min(99).to_string();

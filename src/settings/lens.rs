@@ -57,8 +57,9 @@ impl Lens {
 
     /// Draws it with its middle at `at`, over `under`: the colour of the page at a point.
     /// It's asked with two points, one for what lies on the page and one for words, which the glass
-    /// doesn't make smaller.
-    pub fn draw(&self, at: (f32, f32), under: &dyn Fn((f32, f32), (f32, f32)) -> [f32; 3]) -> Drop {
+    /// doesn't make smaller. (Red, green, blue, how solid; premultiplied, for a page that's glass
+    /// itself.)
+    pub fn draw(&self, at: (f32, f32), under: &dyn Fn((f32, f32), (f32, f32)) -> [f32; 4]) -> Drop {
         let unit = self.s * self.k;
         let room = (12.0 * unit).ceil();
         let (left, top) = ((at.0 - self.half.0 - room).floor(), (at.1 - self.half.1 - room).floor());
@@ -78,7 +79,7 @@ impl Lens {
                 let side = way.0 * way.0;
                 let line = (1.0 - (d + 0.5).abs() / (0.9 * self.s.max(1.0))).max(0.0) * if self.dark { 0.38 + 0.25 * side } else { 0.10 + 0.13 * side } * glass;
                 let dim = 1.0 - (1.0 - shadow) * (1.0 - line);
-                let mut seen = [0.0f32; 3];
+                let mut seen = [0.0f32; 4];
                 if cover > 0.0 {
                     let deep = d / unit;
                     // Out: between the rim's own way and that of an ellipse, so the ends draw in
@@ -108,6 +109,7 @@ impl Lens {
                     seen = look(pull);
                     if split > 0.02 {
                         (seen[0], seen[2]) = (look(pull + split)[0], look(pull - split)[2]);
+                        seen[3] = seen[3].max(seen[0]).max(seen[2]);
                     }
                     let v = y / self.half.1;
                     // Lit from below, a little shade under its top; a trace of milk in the dark.
@@ -116,9 +118,10 @@ impl Lens {
                     let rim = (1.0 - (d - 0.6 * self.s) / self.s).clamp(0.0, 1.0) * way.1 * way.1;
                     let light = if self.dark { self.milk + 0.10 * rim } else { 0.0 };
                     for (c, v) in seen.iter_mut().enumerate() {
-                        let clear = *v * (1.0 - shade * glass);
+                        let whole = if c == 3 { 1.0 } else { self.body[c] };
+                        let clear = *v * (1.0 - shade * glass) + if c == 3 { shade * glass } else { 0.0 };
                         let clear = clear + (1.0 - clear) * light * glass;
-                        *v = clear + (self.body[c] - clear) * solid;
+                        *v = clear + (whole - clear) * solid;
                     }
                 }
                 let at = (j * w + i) * 4;
@@ -127,7 +130,8 @@ impl Lens {
                 for c in 0..3 {
                     pixels[at + 2 - c] = (seen[c] * edge * cover * 255.0 + 0.5) as u8;
                 }
-                pixels[at + 3] = ((cover + dim * (1.0 - cover)) * 255.0 + 0.5) as u8;
+                let solid = 1.0 - (1.0 - seen[3]) * edge;
+                pixels[at + 3] = ((solid * cover + dim * (1.0 - cover)) * 255.0 + 0.5) as u8;
             }
         }
         Drop { pixels, w, h, left, top }
@@ -145,6 +149,11 @@ pub fn covers(r: (f32, f32, f32, f32), round: f32, at: (f32, f32)) -> f32 {
     (d + 0.5).clamp(0.0, 1.0)
 }
 
+/// A colour with nothing behind it.
+pub fn whole(c: [f32; 3]) -> [f32; 4] {
+    [c[0], c[1], c[2], 1.0]
+}
+
 /// `top` laid over `base`, `a` solid.
 pub fn over(base: [f32; 3], top: [f32; 3], a: f32) -> [f32; 3] {
     std::array::from_fn(|c| base[c] + (top[c] - base[c]) * a)
@@ -159,8 +168,8 @@ mod tests {
     }
 
     /// A green bar 28 tall on black, as a switch has.
-    fn bar(at: (f32, f32), _: (f32, f32)) -> [f32; 3] {
-        over([0.0; 3], [0.0, 1.0, 0.0], covers((-60.0, -14.0, 60.0, 14.0), 14.0, at))
+    fn bar(at: (f32, f32), _: (f32, f32)) -> [f32; 4] {
+        whole(over([0.0; 3], [0.0, 1.0, 0.0], covers((-60.0, -14.0, 60.0, 14.0), 14.0, at)))
     }
 
     #[test]

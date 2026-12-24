@@ -11,6 +11,7 @@ mod soft;
 use crate::diagnostics::{self, BrightnessError, BrightnessEvent, BrightnessScope, Operation, Outcome};
 use crate::gfx::{Engine, Gfx, v2};
 use crate::power::ConfiguredMode;
+use crate::symbols::Symbol;
 use crate::tiles::Tile;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -527,6 +528,8 @@ struct Quick {
     soft: bool,
     /// The slider being dragged.
     sliding: Option<Slider>,
+    /// The soft look's knob that's held or was last, how far it has turned to glass, and since when.
+    knob: (Option<Slider>, f32, std::time::Instant),
     tracking: bool,
     zone: RECT,
     dock_top: i32,
@@ -911,6 +914,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             pressed: None,
             soft: false,
             sliding: None,
+            knob: (None, 0.0, std::time::Instant::now()),
             tracking: false,
             zone: RECT::default(),
             dock_top: 0,
@@ -1198,8 +1202,34 @@ impl Quick {
             }
             self.draw();
         }
-        if self.edit_anim.is_none() && self.move_anim.is_none() {
+        let turning = self.turn_knob();
+        if self.edit_anim.is_none() && self.move_anim.is_none() && !turning {
             self.frames.stop();
+        }
+    }
+
+    /// The knob that's held turns to glass, and back once it's let go. Whether it's still at it.
+    fn turn_knob(&mut self) -> bool {
+        let to = if self.sliding.is_some() { 1.0 } else { 0.0 };
+        if !self.soft || self.knob.1 == to {
+            return false;
+        }
+        let passed = self.knob.2.elapsed().as_secs_f32().min(0.05) * 1000.0;
+        self.knob.2 = std::time::Instant::now();
+        // (The same pace as the ones in Settings.)
+        self.knob.1 += (to - self.knob.1) * (1.0 - 0.72f32.powf(passed / 15.625));
+        if (to - self.knob.1).abs() < 0.01 || crate::motion::reduced() {
+            self.knob.1 = to;
+        }
+        self.draw();
+        true
+    }
+
+    fn hold_knob(&mut self, sl: Slider) {
+        if self.soft {
+            let far = if self.knob.0 == Some(sl) { self.knob.1 } else { 0.0 };
+            self.knob = (Some(sl), far, std::time::Instant::now());
+            self.frames.start(self.hwnd, WM_APP_FRAME);
         }
     }
 
@@ -1883,6 +1913,7 @@ impl Quick {
         match hit {
             Some(Hit::Track(sl)) => {
                 self.sliding = Some(sl);
+                self.hold_knob(sl);
                 unsafe {
                     let _ = SetCapture(self.hwnd);
                 }
@@ -2111,6 +2142,11 @@ mod tile_tests {
     }
 }
 
+/// A thing to pick in one of the soft look's menus: a round symbol and its name.
+fn choice(id: usize, symbol: Symbol, name: &str, on: bool) -> crate::menu::Entry {
+    crate::menu::Entry::Card { id: Some(id), card: crate::cards::Card::Choice { symbol, title: crate::menu::title_case(name), on } }
+}
+
 fn power_mode_menu() {
     use crate::menu::Entry;
     use crate::power::Mode;
@@ -2137,7 +2173,10 @@ fn power_mode_menu() {
     });
     let mut entries = vec![Entry::Label(format!("Power mode · {}", current.supply.label()))];
     entries.extend(Mode::ALL.iter().enumerate().map(|(i, &mode)| Entry::tick(i + 1, mode.label(), mode == current.mode)));
-    if crate::settings::soft_look() { entries = crate::menu::titled(entries, |_| true); }
+    if crate::settings::soft_look() {
+        entries = vec![Entry::Header("Power Mode".into()), Entry::Label(current.supply.label().into())];
+        entries.extend(Mode::ALL.iter().enumerate().map(|(i, &mode)| choice(i + 1, mode.symbol(), mode.label(), mode == current.mode)));
+    }
     let picked = crate::menu::drop_down(&engine, hwnd, entries, button, 220.0);
     if let Some(mode) = picked.and_then(|id| id.checked_sub(1)).and_then(|i| Mode::ALL.get(i).copied())
         && mode != current.mode {
@@ -2191,10 +2230,12 @@ fn power_menu() {
         crate::menu::careful();
         ask(entries)
     };
-    let picked = ask(Action::ALL.iter().map(|a| Entry::item(a.id(), a.label(), Some(a.glyph()))).collect()).and_then(Action::from_id);
+    let soft = crate::settings::soft_look();
+    let row = |id: usize, a: Action| if soft { choice(id, a.symbol(), a.label(), false) } else { Entry::item(id, a.label(), Some(a.glyph())) };
+    let picked = ask(Action::ALL.iter().map(|&a| row(a.id(), a)).collect()).and_then(Action::from_id);
     let go = picked.filter(|a| match a.question() {
         None => true,
-        Some(q) => ask_carefully(vec![Entry::Header(q.to_string()), Entry::item(1, a.label(), Some(a.glyph())), Entry::item(2, "Cancel", Some('\u{E711}'))]) == Some(1),
+        Some(q) => ask_carefully(vec![Entry::Header(q.to_string()), row(1, *a), if soft { choice(2, Symbol::Close, "Cancel", false) } else { Entry::item(2, "Cancel", Some('\u{E711}')) }]) == Some(1),
     });
     with(|c| c.menu_up = false);
     if let Some(a) = go {
@@ -2324,7 +2365,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     }
                 });
                 let (x, y) = with(|c| c.stage.xy(lp)).unwrap_or_default();
-                let was_sliding = with(|c| c.sliding.take().is_some()).unwrap_or(false);
+                let was_sliding = with(|c| c.sliding.take().map(|sl| c.hold_knob(sl)).is_some()).unwrap_or(false);
                 if was_sliding {
                     let _ = ReleaseCapture();
                     with(|c| c.draw());

@@ -5,7 +5,7 @@
 
 use crate::config::Config;
 mod library;
-mod soft;
+pub(crate) mod soft;
 use crate::gfx::{Engine, Gfx, v2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -813,7 +813,10 @@ pub fn open_widget(engine: &Rc<Engine>, id: crate::widgets::WidgetId) {
 
 /// Opens the settings window, or brings it to the front if it's already open.
 pub fn open(engine: &Rc<Engine>) {
-    if let Some(h) = WIN.with(|w| w.try_borrow().ok().and_then(|w| w.as_ref().map(|s| s.hwnd))) {
+    let there = WIN.with(|w| w.try_borrow().ok().and_then(|w| w.as_ref().map(|s| s.hwnd)));
+    // One on its way out is let go: a new one opens.
+    let there = there.filter(|&h| unsafe { IsWindowVisible(h).as_bool() || DestroyWindow(h).is_err() });
+    if let Some(h) = there {
         unsafe {
             if IsIconic(h).as_bool() {
                 let _ = ShowWindow(h, SW_RESTORE);
@@ -831,10 +834,35 @@ pub fn open(engine: &Rc<Engine>) {
         s.draw();
     });
     unsafe {
+        animated(hwnd, true);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
+        SetTimer(hwnd, TIMER_SHOWN, 400, None);
     }
     crate::refresh_soon();
+}
+
+/// The window has just come, and Windows is done animating it.
+const TIMER_SHOWN: usize = 1;
+/// The window has gone from the screen: it can go for good.
+const TIMER_GONE: usize = 2;
+
+/// Windows only animates a window coming and going if it has a title bar. This one draws its own,
+/// so it gets Windows' for just that moment (without its menu, or Windows' buttons would show
+/// through the page).
+fn animated(hwnd: HWND, on: bool) {
+    if on && crate::motion::reduced() {
+        return;
+    }
+    unsafe {
+        let was = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let (bar, menu) = (WS_CAPTION.0 as isize, WS_SYSMENU.0 as isize);
+        let style = if on { (was | bar) & !menu } else { (was & !bar) | menu };
+        if style != was {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
 }
 
 pub fn diagnostics_changed() {
@@ -3469,7 +3497,7 @@ impl Settings {
                             if glass > 0.0 {
                                 // The words under the glass bend with the rest: it needs them as a picture.
                                 let lag = (self.pill_at().unwrap_or(self.motion.tab.1) - self.motion.tab.1).abs();
-                                let words = soft::Words::new(&ctx, bar.right - bar.left, bar.bottom - bar.top, &|to| {
+                                let words = soft::Words::new(&ctx, bar.right - bar.left + 1.0, bar.bottom - bar.top + 1.0, &|to| {
                                     let brush = to.CreateSolidColorBrush(&pal.text, None)?;
                                     f.body.SetTextAlignment(centre)?;
                                     f.body.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -3478,7 +3506,9 @@ impl Settings {
                                         let lit = Some(*index) == self.navigation.sub || self.input.hover == Some(Hit::Tab(*index));
                                         brush.SetColor(if lit { &pal.text } else { &pal.text2 });
                                         let at = shifted(tab, offset);
-                                        let at = rect(at.left - bar.left, 0.0, at.right - bar.left, bar.bottom - bar.top);
+                                        // (Pixel for pixel where the page has them, so they stay as sharp.)
+                                        let (x, y) = (bar.left.floor(), bar.top.floor());
+                                        let at = rect(at.left - x, at.top - y, at.right - x, at.bottom - y);
                                         to.DrawText(&wide(title), &f.body, &at, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                                     }
                                     Ok(())
@@ -4108,6 +4138,26 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
+            WM_CLOSE => {
+                // Hidden first: the window has to be there for Windows to fade it out.
+                animated(hwnd, true);
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                SetTimer(hwnd, TIMER_GONE, 300, None);
+                crate::refresh_soon();
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_SHOWN => {
+                let _ = KillTimer(hwnd, TIMER_SHOWN);
+                if IsWindowVisible(hwnd).as_bool() {
+                    animated(hwnd, false);
+                }
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_GONE => {
+                let _ = KillTimer(hwnd, TIMER_GONE);
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
             WM_DESTROY => {
                 with(|s| {
                     s.commit_text();
