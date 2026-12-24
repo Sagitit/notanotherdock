@@ -49,6 +49,8 @@ const WM_APP_MENU: u32 = WM_APP + 70;
 const WM_APP_FRAME: u32 = WM_APP + 71;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_TICK: usize = 1;
+/// It has slid away: it can go for good.
+const TIMER_GONE: usize = 2;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Part {
@@ -223,6 +225,10 @@ struct Item {
     marks: Vec<Mark>,
     /// Words that fade over when they change, instead of just being others.
     says: String,
+    /// How often the wheel has turned it to another item (down: up in number), and how far it's
+    /// still off its place because of that, in its own height.
+    turn: i32,
+    off: f32,
 }
 
 #[derive(Clone)]
@@ -254,6 +260,29 @@ struct Moving {
     words: (f32, f32),
     /// Only the words (the rest is there already).
     only_words: bool,
+    /// The wheel turned it: it (or only its words) slides from here to there, in its own height.
+    slide: (f32, f32),
+    slides: Slides,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Slides {
+    No,
+    Words,
+    Whole,
+}
+
+/// How far the next item of a widget comes from, in the bar's own height.
+const SLIDE: f32 = 0.7;
+
+/// Two items look the same but for their words.
+fn same_sign(a: &Item, b: &Item) -> bool {
+    let sign = |i: &Item| i.marks.iter().find_map(|m| match m {
+        Mark::Symbol(s, ..) => Some((Some(*s), 0)),
+        Mark::Picture(p, ..) => Some((None, std::sync::Arc::as_ptr(p) as usize)),
+        _ => None,
+    });
+    sign(a).is_some() && sign(a) == sign(b)
 }
 
 /// What shows while the bar changes: `now` is how things stood, `next` what it says from now on.
@@ -262,8 +291,14 @@ fn set_out(now: &[(Item, f32, f32, f32)], next: &[Item], still: impl Fn(&Item) -
     let mut all = Vec::new();
     for (item, left, whole, words) in now {
         match next.iter().find(|n| n.name == item.name) {
-            None => all.push(Moving { item: item.clone(), left: (*left, *left), whole: (*whole, 0.0), words: (*words, *words), only_words: false }),
-            Some(n) if n.says != item.says => all.push(Moving { item: item.clone(), left: (*left, n.rect.left), whole: (1.0, 1.0), words: (*words, 0.0), only_words: true }),
+            None => all.push(Moving { item: item.clone(), left: (*left, *left), whole: (*whole, 0.0), words: (*words, *words), only_words: false, slide: (0.0, 0.0), slides: Slides::No }),
+            // Turned to another: this one slides out as that one slides in.
+            Some(n) if n.turn != item.turn => {
+                let words = same_sign(n, item);
+                let slide = (item.off, -SLIDE * (n.turn - item.turn).signum() as f32);
+                all.push(Moving { item: item.clone(), left: (*left, n.rect.left), whole: (1.0, 1.0), words: (1.0 - item.off.abs() / SLIDE, 0.0), only_words: true, slide, slides: if words { Slides::Words } else { Slides::Whole } })
+            }
+            Some(n) if n.says != item.says => all.push(Moving { item: item.clone(), left: (*left, n.rect.left), whole: (1.0, 1.0), words: (*words, 0.0), only_words: true, slide: (0.0, 0.0), slides: Slides::No }),
             _ => {}
         }
     }
@@ -271,8 +306,14 @@ fn set_out(now: &[(Item, f32, f32, f32)], next: &[Item], still: impl Fn(&Item) -
         let to = item.rect.left;
         let was = now.iter().find(|n| n.0.name == item.name);
         all.push(match was {
-            Some((old, left, whole, words)) => Moving { item: item.clone(), left: (if still(item) { to } else { *left }, to), whole: (*whole, 1.0), words: (if old.says == item.says { *words } else { 0.0 }, 1.0), only_words: false },
-            None => Moving { item: item.clone(), left: (to, to), whole: (0.0, 1.0), words: (1.0, 1.0), only_words: false },
+            Some((old, left, whole, _)) if old.turn != item.turn => {
+                let from = SLIDE * (item.turn - old.turn).signum() as f32;
+                Moving { item: item.clone(), left: (*left, to), whole: (*whole, 1.0), words: (0.0, 1.0), only_words: false, slide: (from, 0.0), slides: if same_sign(old, item) { Slides::Words } else { Slides::Whole } }
+            }
+            // (Still on its way from the last turn, and only its number is another.)
+            Some((old, left, whole, _)) if old.off != 0.0 => Moving { item: item.clone(), left: (*left, to), whole: (*whole, 1.0), words: (1.0 - old.off.abs() / SLIDE, 1.0), only_words: false, slide: (old.off, 0.0), slides: Slides::Whole },
+            Some((old, left, whole, words)) => Moving { item: item.clone(), left: (if still(item) { to } else { *left }, to), whole: (*whole, 1.0), words: (if old.says == item.says { *words } else { 0.0 }, 1.0), only_words: false, slide: (0.0, 0.0), slides: Slides::No },
+            None => Moving { item: item.clone(), left: (to, to), whole: (0.0, 1.0), words: (1.0, 1.0), only_words: false, slide: (0.0, 0.0), slides: Slides::No },
         });
     }
     all
@@ -290,7 +331,12 @@ fn shift(items: &mut [Moving], which: impl Fn(&Item) -> bool, by: f32) {
 impl Moving {
     /// Nothing about it changes.
     fn rests(&self) -> bool {
-        (self.left.0 - self.left.1).abs() < 0.5 && self.whole == (1.0, 1.0) && self.words == (1.0, 1.0)
+        (self.left.0 - self.left.1).abs() < 0.5 && self.whole == (1.0, 1.0) && self.words == (1.0, 1.0) && self.slide == (0.0, 0.0)
+    }
+
+    /// How far off its place it is up or down, in its own height.
+    fn off(&self, t: f32) -> f32 {
+        self.slide.0 + (self.slide.1 - self.slide.0) * (1.0 - (1.0 - t).powi(3))
     }
 
     /// Where it is, how much of it and of its words there is, `t` of the way (0-1).
@@ -306,7 +352,7 @@ impl Moving {
 
 #[test]
 fn what_leaves_the_bar_shrinks_while_the_rest_glides_over() {
-    let item = |name: &str, left: f32, says: &str| Item { name: name.into(), rect: D2D_RECT_F { left, top: 0.0, right: left + 40.0, bottom: 24.0 }, marks: vec![], says: says.into() };
+    let item = |name: &str, left: f32, says: &str| Item { name: name.into(), rect: D2D_RECT_F { left, top: 0.0, right: left + 40.0, bottom: 24.0 }, marks: vec![], says: says.into(), turn: 0, off: 0.0 };
     let now = [(item("bell", 100.0, "2"), 100.0, 1.0, 1.0), (item("net", 60.0, ""), 60.0, 1.0, 1.0)];
     // Cleared: the bell goes where it stood, the network moves over.
     let all = set_out(&now, &[item("net", 100.0, "")], |_| false);
@@ -319,6 +365,15 @@ fn what_leaves_the_bar_shrinks_while_the_rest_glides_over() {
     let mut all = set_out(&now, &[item("bell", 100.0, "2"), item("net", 20.0, "")], |i| i.name == "bell");
     shift(&mut all, |i| i.name == "bell", 12.0);
     assert_eq!((all[0].at(0.3).0, all[1].at(0.0).0, all[1].at(1.0).0), (112.0, 60.0, 20.0));
+    // Turned to its next item: that one comes up from below as this one leaves at the top.
+    let next = Item { turn: 1, ..item("net", 60.0, "") };
+    let all = set_out(&now[1..], &[next.clone()], |_| false);
+    assert_eq!((all[0].slide, all[1].slide), ((0.0, -SLIDE), (SLIDE, 0.0)));
+    assert!(all[0].only_words && all[1].off(1.0) == 0.0 && !all[1].rests());
+    // Turned on again halfway: it leaves from where it is.
+    let half = Item { off: all[1].off(0.5), ..next.clone() };
+    let all = set_out(&[(half.clone(), 60.0, 1.0, 0.5)], &[Item { turn: 2, ..next }], |_| false);
+    assert_eq!(all[0].slide.0, half.off);
     // Nothing new: nothing moves.
     assert!(set_out(&now, &[item("bell", 100.0, "2"), item("net", 60.0, "")], |_| false).iter().all(Moving::rests));
 }
@@ -381,9 +436,14 @@ thread_local! {
     static BARS: RefCell<Vec<Bar>> = const { RefCell::new(Vec::new()) };
     /// The widgets the bars show (every bar the same), and how they looked when last asked.
     static WIDGETS: RefCell<Vec<Box<dyn Widget>>> = const { RefCell::new(Vec::new()) };
+    static TURNS: RefCell<std::collections::HashMap<WidgetId, i32>> = RefCell::default();
+    /// Turns of the wheel too small to count yet (touchpads and fine wheels send many).
+    static WHEEL: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
     static BRIEFS: RefCell<Vec<(WidgetId, Brief)>> = const { RefCell::new(Vec::new()) };
     static WIDGET_CFG: RefCell<WidgetsConfig> = RefCell::default();
     static BAR_CFG: RefCell<BarConfig> = RefCell::default();
+    /// Bars on their way out.
+    static LEAVING: RefCell<Vec<Bar>> = const { RefCell::new(Vec::new()) };
     /// The app window last in front (not one of the dock's own menus or panels), if any.
     static FRONT: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
@@ -415,13 +475,22 @@ pub fn sync(engine: &Rc<Engine>, cfg: &Config, docks: &[HMONITOR]) {
     let wanted: &[HMONITOR] = if cfg.glass().liquid && cfg.appearance.top_bar { docks } else { &[] };
     BARS.with(|b| {
         let Ok(mut bars) = b.try_borrow_mut() else { return };
-        bars.retain_mut(|bar| {
-            let keep = wanted.contains(&bar.hmon);
-            if !keep {
+        for i in (0..bars.len()).rev().filter(|&i| !wanted.contains(&bars[i].hmon)).collect::<Vec<_>>() {
+            let mut bar = bars.remove(i);
+            // It slides up and out, unless its display is what's gone.
+            if crate::motion::reduced() || !has_info(bar.hmon) || bar.slide(0.0, -(bar.size.1 as f32)).is_err() {
                 bar.close();
+                continue;
             }
-            keep
-        });
+            bar.reservation.release();
+            crate::widgets::set_bar_shown(bar.hwnd.0 as isize, false);
+            unsafe {
+                let _ = KillTimer(bar.hwnd, TIMER_TICK);
+                SetTimer(bar.hwnd, TIMER_GONE, crate::gfx::CROSS_FADE_MS + 60, None);
+            }
+            LEAVING.with(|l| l.borrow_mut().push(bar));
+        }
+        let there = bars.len();
         for mon in wanted {
             if !bars.iter().any(|b| b.hmon == *mon) {
                 match create(engine, *mon) {
@@ -438,6 +507,7 @@ pub fn sync(engine: &Rc<Engine>, cfg: &Config, docks: &[HMONITOR]) {
         }
         BAR_CFG.with(|c| *c.borrow_mut() = cfg.top_bar.clone());
         bars.iter_mut().for_each(Bar::place);
+        bars.iter().skip(there).for_each(|b| { let _ = b.come(); });
     });
     bring_widgets(cfg);
     look();
@@ -503,11 +573,33 @@ pub fn widgets_changed() {
 fn freshen() {
     let now = WIDGETS.with(|w| {
         let mut w = w.try_borrow_mut().ok()?;
-        WIDGET_CFG.with(|c| Some(w.iter_mut().filter_map(|w| w.update(&c.borrow()).then(|| (w.id(), w.brief()))).collect()))
+        WIDGET_CFG.with(|c| Some(w.iter_mut().filter_map(|w| w.update(&c.borrow()).then(|| (w.id(), w.brief()))).collect::<Vec<_>>()))
     });
     if let Some(now) = now {
-        BRIEFS.with(|b| *b.borrow_mut() = now);
+        // (Stocks' words are long: three of them at most.)
+        let most = |id| if id == WidgetId::Stocks { 3 } else { 4 };
+        let now = now.into_iter().map(|(id, b)| {
+            let n = 1 + b.more.len() as i32;
+            (id, b.turned(turns(id).rem_euclid(n) as usize, most(id)))
+        });
+        BRIEFS.with(|b| *b.borrow_mut() = now.collect());
     }
+}
+
+/// How often the wheel has turned this widget on (or back).
+fn turns(id: WidgetId) -> i32 {
+    TURNS.with(|t| t.borrow().get(&id).copied().unwrap_or(0))
+}
+
+/// Turns a widget to another of its items. False: it has only the one.
+fn turn(id: WidgetId, by: i32) -> bool {
+    let more = BRIEFS.with(|b| b.borrow().iter().any(|(i, b)| *i == id && !b.more.is_empty()));
+    // (What's playing has players rather than items.)
+    let turned = more || id == WidgetId::Music && widget(id, |w| w.scroll(by)).unwrap_or(false);
+    if turned {
+        TURNS.with(|t| *t.borrow_mut().entry(id).or_default() += by);
+    }
+    turned
 }
 
 fn widget<R>(id: WidgetId, f: impl FnOnce(&mut dyn Widget) -> R) -> Option<R> {
@@ -519,6 +611,7 @@ pub fn clear() {
     BARS.with(|b| {
         if let Ok(mut bars) = b.try_borrow_mut() {
             bars.drain(..).for_each(|mut bar| bar.close());
+            LEAVING.with(|l| l.take()).iter_mut().for_each(Bar::close);
         }
     });
 }
@@ -683,6 +776,23 @@ impl Bar {
         a.InsertKeyFrame(1.0, to)?;
         a.SetDuration(crate::gfx::ms(over_ms))?;
         self.gfx.root.StartAnimation(h!("Opacity"), &a)
+    }
+
+    /// Slides down into place, as it goes up again in [`sync`].
+    fn come(&self) -> Result<()> {
+        self.slide(-(self.size.1 as f32), 0.0)
+    }
+
+    fn slide(&self, from: f32, to: f32) -> Result<()> {
+        if crate::motion::reduced() {
+            return Ok(());
+        }
+        let c = &self.gfx.compositor;
+        let a = c.CreateVector3KeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, crate::gfx::v3(0.0, from, 0.0))?;
+        a.InsertKeyFrameWithEasingFunction(1.0, crate::gfx::v3(0.0, to, 0.0), &c.CreateCubicBezierEasingFunction(v2(0.3, 0.0), v2(0.2, 1.0))?)?;
+        a.SetDuration(crate::gfx::ms(crate::gfx::CROSS_FADE_MS))?;
+        self.gfx.root.StartAnimation(h!("Offset"), &a)
     }
 
     fn close(&mut self) {
@@ -1114,7 +1224,7 @@ impl Bar {
         let mut parts = Vec::new();
         let mut items: Vec<Item> = Vec::new();
         // (Everything is laid out in the bar, and kept from its own left edge.)
-        let item = |name: &str, r: D2D_RECT_F, marks: Vec<Mark>| Item { name: name.into(), rect: r, marks, says: String::new() };
+        let item = |name: &str, r: D2D_RECT_F, marks: Vec<Mark>| Item { name: name.into(), rect: r, marks, says: String::new(), turn: 0, off: 0.0 };
         let middle = |r: &D2D_RECT_F| (r.right - r.left) * 0.5;
 
         // From the left: the dock's mark, the app's name and the windows.
@@ -1224,7 +1334,7 @@ impl Bar {
                 marks.push(Mark::Line(text, icon + between));
                 // (A song's name fades over to the next; numbers fade in, and just change from then on.)
                 let says = if *id == WidgetId::Music || bit.text.is_empty() { bit.text } else { "a number".into() };
-                items.push(Item { says, ..item(&format!("{} {k}", id.key()), D2D_RECT_F { left, right: left + wide, ..r }, marks) });
+                items.push(Item { says, turn: turns(*id), ..item(&format!("{} {k}", id.key()), D2D_RECT_F { left, right: left + wide, ..r }, marks) });
             }
         }
 
@@ -1258,7 +1368,7 @@ impl Bar {
         for m in self.items.iter().filter(|m| !m.only_words) {
             let (left, whole, words) = m.at(t);
             if whole > 0.0 {
-                all.push((m.item.clone(), left, whole, words));
+                all.push((Item { off: m.off(t), ..m.item.clone() }, left, whole, words));
             }
         }
         all
@@ -1270,6 +1380,7 @@ impl Bar {
         self.items.retain(|m| m.whole.1 > 0.0 && !m.only_words);
         for m in &mut self.items {
             (m.left.0, m.whole, m.words) = (m.left.1, (1.0, 1.0), (1.0, 1.0));
+            (m.slide, m.slides) = ((0.0, 0.0), Slides::No);
         }
     }
 
@@ -1324,11 +1435,21 @@ impl Bar {
                     let k = 0.6 + 0.4 * whole;
                     let to = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: off.x as f32 + left + width * 0.5 * (1.0 - k), M32: off.y as f32 + mid * (1.0 - k) };
                     ctx.SetTransform(&to);
-                    for mark in &m.item.marks {
-                        if m.only_words && !matches!(mark, Mark::Line(..)) {
+                    // On its way in or out it stays inside the widget's own shape.
+                    let clip = (m.slides != Slides::No).then(|| D2D_RECT_F { left: -8.0 * s, right: width + 60.0 * s, ..m.item.rect });
+                    if let Some(clip) = &clip {
+                        ctx.PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                    }
+                    let slid = Matrix3x2 { M32: to.M32 + m.off(t) * (m.item.rect.bottom - m.item.rect.top), ..to };
+                    let drawn = (|| -> Result<()> { for mark in &m.item.marks {
+                        let line = matches!(mark, Mark::Line(..));
+                        if m.only_words && !line && m.slides != Slides::Whole {
                             continue;
                         }
-                        brush.SetOpacity(whole * if matches!(mark, Mark::Line(..)) { words } else { 1.0 });
+                        let slides = m.slides == Slides::Whole || line && m.slides == Slides::Words;
+                        let there = whole * if line || slides { words } else { 1.0 };
+                        ctx.SetTransform(if slides { &slid } else { &to });
+                        brush.SetOpacity(there);
                         let spot = |x: f32, w: f32| D2D_RECT_F { left: x, right: x + w, ..m.item.rect };
                         match mark {
                             Mark::Line(layout, x) => ctx.DrawTextLayout(D2D_POINT_2F { x: *x, y: 0.0 }, layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP),
@@ -1336,7 +1457,7 @@ impl Bar {
                             Mark::Picture(pic, x, side, round) => {
                                 let side = side.round();
                                 let draw = || crate::menu::picture(&ctx, pic, *x, (mid - side * 0.5).round(), side, *round);
-                                crate::gfx::faded(&ctx, whole, draw)?;
+                                crate::gfx::faded(&ctx, there, draw)?;
                             }
                             Mark::Ring(full, x, w) => ring(&ctx, *full, &spot(*x, *w), s, &any)?,
                             Mark::Dock => {
@@ -1367,7 +1488,11 @@ impl Bar {
                                 ctx.FillEllipse(&knob(l + w - h_ * 0.5, on, h_ * 0.5), &brush);
                             }
                         }
+                    } Ok(()) })();
+                    if clip.is_some() {
+                        ctx.PopAxisAlignedClip();
                     }
+                    drawn?;
                 }
                 Ok(())
             })();
@@ -2028,7 +2153,13 @@ fn tray_click(hwnd: HWND, part: Part, click: crate::tray::Click) {
 fn wheel(hwnd: HWND, part: Part, delta: i32) {
     match part {
         Part::Widget(id) => {
-            if widget(id, |w| w.scroll(-delta.signum())).unwrap_or(false) {
+            let sum = WHEEL.with(|w| {
+                // (The other way: from nothing again.)
+                let sum = if w.get().signum() == -delta.signum() { delta } else { w.get() + delta };
+                w.set(sum % 120);
+                sum / 120
+            });
+            if sum != 0 && turn(id, -sum.signum()) {
                 widgets_changed();
             }
         }
@@ -2221,6 +2352,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             let x = (lp.0 & 0xFFFF) as u16 as i16 as i32;
             if let Some(part) = with(hwnd, |b| b.part_at((x - b.monitor.left) as f32)).flatten() {
                 wheel(hwnd, part, ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as i32);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TIMER_GONE => {
+            let bar = LEAVING.with(|l| { let mut l = l.borrow_mut(); let i = l.iter().position(|b| b.hwnd == hwnd)?; Some(l.remove(i)) });
+            if let Some(mut bar) = bar {
+                bar.close();
             }
             LRESULT(0)
         }

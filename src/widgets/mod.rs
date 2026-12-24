@@ -80,6 +80,49 @@ pub struct Brief {
     pub more: Vec<Brief>,
 }
 
+impl Brief {
+    /// The same with its `by`th item first, at most `most` of them. What says whose they are (a
+    /// logo, or the one symbol they share) stays in front.
+    pub fn turned(mut self, by: usize, most: usize) -> Brief {
+        let mut rest = std::mem::take(&mut self.more);
+        if by > 0 && !rest.is_empty() {
+            let (pic, symbol) = (self.pic.take(), self.symbol);
+            let shared = rest.iter().all(|b| b.symbol.is_none() && b.ring.is_none());
+            if shared {
+                self.symbol = None;
+            }
+            let setup = std::mem::take(&mut self.setup);
+            rest.insert(0, self);
+            let n = rest.len();
+            rest.rotate_left(by % n);
+            self = rest.remove(0);
+            (self.pic, self.setup) = (pic, setup);
+            if shared {
+                self.symbol = symbol;
+            }
+        }
+        rest.truncate(most.saturating_sub(1));
+        self.more = rest;
+        self
+    }
+}
+
+#[test]
+fn a_turned_widget_starts_with_another_item() {
+    use crate::symbols::Symbol;
+    let b = |t: &str, symbol| Brief { text: t.into(), symbol, ..Default::default() };
+    // Stocks share one symbol, which stays in front.
+    let stocks = Brief { more: vec![b("B", None), b("C", None), b("D", None)], ..b("A", Some(Symbol::Stocks)) };
+    let t = stocks.clone().turned(1, 3);
+    assert_eq!((t.text.as_str(), t.symbol), ("B", Some(Symbol::Stocks)));
+    assert_eq!(t.more.iter().map(|m| (m.text.as_str(), m.symbol)).collect::<Vec<_>>(), [("C", None), ("D", None)]);
+    assert_eq!(stocks.turned(4, 9).text, "A");
+    // The others each have their own.
+    let parts = Brief { more: vec![b("2", Some(Symbol::Memory))], ..b("1", Some(Symbol::Processor)) };
+    let t = parts.turned(3, 4);
+    assert_eq!((t.symbol, t.more[0].symbol), (Some(Symbol::Memory), Some(Symbol::Processor)));
+}
+
 impl PartialEq for Brief {
     fn eq(&self, o: &Brief) -> bool {
         let pic = |b: &Brief| b.pic.as_ref().map(std::sync::Arc::as_ptr);

@@ -98,7 +98,7 @@ impl Card {
         match self {
             Card::Weather(_) => 316.0,
             Card::Song { .. } => 300.0,
-            Card::Choice { .. } => 226.0,
+            Card::Choice { .. } => 196.0,
             Card::Rings(r) => (r.len() as f32 * 78.0).max(236.0),
             _ => 290.0,
         }

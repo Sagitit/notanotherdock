@@ -433,6 +433,11 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 }
             }
             match id {
+                TIMER_FADED => {
+                    // (Busy: the timer comes again.)
+                    with_dock(hwnd, |d| d.faded());
+                    true
+                }
                 TIMER_VISIBILITY => {
                     if !with_dock(hwnd, |d| d.recheck_visibility()) {
                         unsafe { SetTimer(hwnd, id, 150, None); }

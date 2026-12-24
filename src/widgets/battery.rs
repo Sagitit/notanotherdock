@@ -424,7 +424,7 @@ impl Widget for BatteryWidget {
         all.sort_by_key(|d| d.percent);
         let one = |d: &&Device| super::Brief { symbol: Some(symbol(d.kind)), text: format!("{}%", d.percent), ..Default::default() };
         match all.first() {
-            Some(d) => super::Brief { more: all.iter().skip(1).take(3).map(one).collect(), ..one(d) },
+            Some(d) => super::Brief { more: all.iter().skip(1).map(one).collect(), ..one(d) },
             None => super::Brief { symbol: Some(Symbol::Battery), ..Default::default() },
         }
     }

@@ -24,14 +24,6 @@ for th in ("dark", "light"):
     key(0x28); key(0x28); key(0x28); key(0x28); time.sleep(.4); grabbed("power-lit-" + th, (sw - 640, 0, sw, sh)); key(0x1B); time.sleep(.8)
     hit(mid("Controls"), 1.5) if not rect("HarborDockQuick") else None
     q = quick(); n = next((x for x in q if "ower" in x and x != "Power"), None); print("Z STAT mode", n, list(q))
-    if n: x = q[n]; hit((x[2] - 14, x[1] + 14)); grabbed("mode-" + th, (sw - 640, 0, sw, sh)); key(0x1B); key(0x1B)
+    if n: x = q[n]; hit(cen(x)); grabbed("mode-" + th, (sw - 640, 0, sw, sh)); key(0x1B); key(0x1B)
     away(); time.sleep(.6)
-    # Settings coming and going.
-    box = (sw // 2 - 760, 40, sw // 2 + 760, sh - 60)
-    settle("open-" + th, lambda: subprocess.Popen([r"D:\run\after\dockhunt.exe", "--settings"], env=E), box, 3.5)
-    settle("close-" + th, lambda: u.PostMessageW(H(u.FindWindowW("HarborDockSettings", None)), 0x10, 0, 0), box, 1.6); print("Z STAT gone", u.FindWindowW("HarborDockSettings", None))
-    if th == "light":
-        conf(**dict(wid, background_color="system", theme="dark", glass_theme="dark", show_in_recordings=True)); time.sleep(1)
-        settle("open-win", lambda: subprocess.Popen([r"D:\run\after\dockhunt.exe", "--settings"], env=E), box, 3.5)
-        settle("close-win", lambda: u.PostMessageW(H(u.FindWindowW("HarborDockSettings", None)), 0x10, 0, 0), box, 1.6)
     stop(p); logs(out)

@@ -64,6 +64,8 @@ pub const TIMER_DROP_LEAVE: usize = 21;
 pub const TIMER_BOUNCE: usize = 22;
 pub const TIMER_VISIBILITY: usize = 23;
 pub const TIMER_DESKTOP_ICONS: usize = 24;
+/// The last background has faded out.
+pub const TIMER_FADED: usize = 25;
 /// The Recycle Bin's picture, as an icon "path": BIN_ICON + "full" or "empty".
 pub(crate) const BIN_ICON: &str = "::bin-";
 
@@ -338,6 +340,10 @@ struct DockVisuals {
     g: Option<CompositionPropertySet>,
     /// Liquid glass's live copy of the screen behind the dock (only while that theme is on).
     liquid: Option<crate::liquid::Liquid>,
+    /// Which background was last built, and what's left of the one before while it fades out (with
+    /// the copy of the screen it shows).
+    kind: String,
+    leaving: Option<(ContainerVisual, Option<crate::liquid::Liquid>)>,
     /// Mica's blurred wallpaper, sized and placed like the display behind the dock window.
     mica: Option<ContainerVisual>,
     /// Acrylic's fine grain, as big as the dock window.
@@ -916,6 +922,27 @@ impl Dock {
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
         let root = self.gfx.root.clone();
+        // Another kind of background: the dock as it was stays on top, and fades out.
+        let kind = self.cfg.background_kind();
+        let fades = self.built && !self.visuals.kind.is_empty() && self.visuals.kind != kind
+            && self.search.bar.is_none() && self.cfg.dock_ms() > 0 && !crate::motion::reduced();
+        self.visuals.kind = kind;
+        let before = match self.visuals.leaving.take() {
+            // (Changed again before it was gone: its copy of the screen may be of use.)
+            Some((ghost, copy)) => { let _ = root.Children()?.Remove(&ghost); copy }
+            None => None,
+        };
+        let ghost = if fades {
+            let was: Vec<Visual> = root.Children()?.into_iter().collect();
+            let ghost = c.CreateContainerVisual()?;
+            ghost.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            root.Children()?.RemoveAll()?;
+            for v in &was {
+                ghost.Children()?.InsertAtTop(v)?;
+            }
+            Some(ghost)
+        } else { None };
+        let mut gone = None;
         root.Children()?.RemoveAll()?;
         self.gfx.orient_dock(axis_matrix(self.cfg.layout.dock_edge,self.depth() as f32,false))?;
         // Liquid glass and steady blur capture the screen behind the dock; the other looks
@@ -924,6 +951,9 @@ impl Dock {
             if self.visuals.liquid.as_ref().is_some_and(|l| l.visible != self.cfg.behavior.show_in_recordings) {
                 // "Show in recordings" changed: the old copy goes first (it shares the window).
                 self.visuals.liquid = None;
+            }
+            if self.visuals.liquid.is_none() {
+                self.visuals.liquid = before.filter(|l| l.visible == self.cfg.behavior.show_in_recordings);
             }
             if self.visuals.liquid.is_none() {
                 self.visuals.liquid = crate::liquid::Liquid::new(&c, self.hwnd, m.s, self.cfg.behavior.show_in_recordings)
@@ -943,7 +973,7 @@ impl Dock {
                 l.redraw();
             }
         } else {
-            self.visuals.liquid = None;
+            gone = self.visuals.liquid.take().or(before).filter(|_| ghost.is_some());
         }
         self.visuals.mica = if !self.cfg.layout.dock_edge.side() && self.cfg.glass().mica { self.make_mica().inspect_err(|e| crate::health::log(&format!("mica couldn't start: {}", e.message()))).ok() } else { None };
         self.visuals.grain = if self.cfg.glass().grain { self.make_grain().ok() } else { None };
@@ -1057,6 +1087,12 @@ impl Dock {
         }
         scene.Children()?.InsertAtTop(&label)?;
 
+        if let Some(ghost) = ghost {
+            root.Children()?.InsertAtTop(&ghost)?;
+            self.gfx.cross_fade(&ghost.cast()?, &[&plate.cast()?, &scene.cast()?])?;
+            self.visuals.leaving = Some((ghost, gone));
+            unsafe { SetTimer(self.hwnd, TIMER_FADED, crate::gfx::CROSS_FADE_MS + 60, None) };
+        }
         self.visuals.plate = Some(plate);
         self.visuals.separator = Some(sep);
         self.tooltip.label = Some(label);
@@ -4142,6 +4178,16 @@ impl Dock {
         }
         let finish = self.visuals.live.take().is_some();
         self.apply_values(cfg, finish);
+    }
+
+    /// The background before this one has faded out.
+    pub fn faded(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_FADED);
+        }
+        if let Some((ghost, _)) = self.visuals.leaving.take() {
+            let _ = self.gfx.root.Children().and_then(|c| c.Remove(&ghost));
+        }
     }
 
     pub fn apply_config(&mut self, cfg: &Config, text: &str) {

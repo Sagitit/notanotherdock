@@ -428,9 +428,9 @@ impl Widget for StocksWidget {
     }
 
     fn brief(&self) -> super::Brief {
-        // The first of your symbols; the rest are a click away.
+        // The first of your symbols; the rest are a turn of the wheel or a click away.
         let text = self.quotes.first().map_or(String::new(), |q| format!("{} {}", q.symbol, change(q.change_pct)));
-        super::Brief { symbol: Some(crate::symbols::Symbol::Stocks), text, more: self.quotes.iter().skip(1).take(2).map(|q| super::Brief { text: format!("{} {}", q.symbol, change(q.change_pct)), ..Default::default() }).collect(), setup: self.want == 0, ..Default::default() }
+        super::Brief { symbol: Some(crate::symbols::Symbol::Stocks), text, more: self.quotes.iter().skip(1).map(|q| super::Brief { text: format!("{} {}", q.symbol, change(q.change_pct)), ..Default::default() }).collect(), setup: self.want == 0, ..Default::default() }
     }
 
     fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {

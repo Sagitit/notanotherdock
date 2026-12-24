@@ -683,7 +683,10 @@ struct SettingsArtwork {
     sample_dark: bool,
     example: Example,
     surface: CompositionDrawingSurface,
-    _sprite: SpriteVisual,
+    sprite: SpriteVisual,
+    /// The background it was last painted for, and the page as it was before, fading out.
+    kind: String,
+    leaving: Option<SpriteVisual>,
     dwrite: IDWriteFactory,
     fonts: Option<Fonts>,
 }
@@ -815,7 +818,7 @@ pub fn open_widget(engine: &Rc<Engine>, id: crate::widgets::WidgetId) {
 pub fn open(engine: &Rc<Engine>) {
     let there = WIN.with(|w| w.try_borrow().ok().and_then(|w| w.as_ref().map(|s| s.hwnd)));
     // One on its way out is let go: a new one opens.
-    let there = there.filter(|&h| unsafe { IsWindowVisible(h).as_bool() || DestroyWindow(h).is_err() });
+    let there = there.filter(|&h| !LEAVING.replace(false) || unsafe { DestroyWindow(h).is_err() });
     if let Some(h) = there {
         unsafe {
             if IsIconic(h).as_bool() {
@@ -833,19 +836,24 @@ pub fn open(engine: &Rc<Engine>) {
         s.enter_page();
         s.draw();
     });
-    unsafe {
-        animated(hwnd, true);
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
-        SetTimer(hwnd, TIMER_SHOWN, 400, None);
-    }
-    crate::refresh_soon();
+    // The page only reaches the screen once this is done: shown now, the window would be empty at
+    // first.
+    unsafe { SetTimer(hwnd, TIMER_SHOW, 10, None) };
 }
 
 /// The window has just come, and Windows is done animating it.
 const TIMER_SHOWN: usize = 1;
 /// The window has gone from the screen: it can go for good.
 const TIMER_GONE: usize = 2;
+/// Its first page is painted: it can come.
+const TIMER_SHOW: usize = 3;
+/// The page as it was has faded out.
+const TIMER_FADED: usize = 4;
+
+thread_local! {
+    /// The window is hidden, and about to be gone.
+    static LEAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Windows only animates a window coming and going if it has a title bar. This one draws its own,
 /// so it gets Windows' for just that moment (without its menu, or Windows' buttons would show
@@ -960,14 +968,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         let gfx = Gfx::new(engine, hwnd).ok()?;
-        let surface = gfx.new_surface(1.0, 1.0).ok()?;
-        let brush = gfx.compositor.CreateSurfaceBrushWithSurface(&surface).ok()?;
-        let _ = brush.SetStretch(CompositionStretch::None);
-        let _ = brush.SetHorizontalAlignmentRatio(0.0);
-        let _ = brush.SetVerticalAlignmentRatio(0.0);
-        let sprite = gfx.compositor.CreateSpriteVisual().ok()?;
-        let _ = sprite.SetBrush(&brush);
-        let _ = sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0));
+        let (surface, sprite) = canvas(&gfx, 1.0, 1.0).ok()?;
         gfx.root.Children().ok()?.InsertAtTop(&sprite).ok()?;
         let dwrite = gfx.dwrite();
         Some(Settings {
@@ -1019,12 +1020,27 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 sample_dark: false,
                 example: Example::default(),
                 surface,
-                _sprite: sprite,
+                sprite,
+                kind: String::new(),
+                leaving: None,
                 dwrite,
                 fonts: None,
             },
         })
     }
+}
+
+/// What the window is painted on: a surface of this size, and the visual that shows it.
+fn canvas(gfx: &Gfx, w: f32, h: f32) -> Result<(CompositionDrawingSurface, SpriteVisual)> {
+    let surface = gfx.new_surface(w, h)?;
+    let brush = gfx.compositor.CreateSurfaceBrushWithSurface(&surface)?;
+    brush.SetStretch(CompositionStretch::None)?;
+    brush.SetHorizontalAlignmentRatio(0.0)?;
+    brush.SetVerticalAlignmentRatio(0.0)?;
+    let sprite = gfx.compositor.CreateSpriteVisual()?;
+    sprite.SetBrush(&brush)?;
+    sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+    Ok((surface, sprite))
 }
 
 struct SettingsBackdrop {
@@ -3155,7 +3171,32 @@ impl Settings {
 
     // ------------------------------------------------------------------ drawing
 
+    /// Another kind of background: the page as it was stays on top and fades out, over the new one.
+    fn fade_over(&mut self) -> Result<()> {
+        let kind = self.document.cfg.background_kind();
+        let was = std::mem::replace(&mut self.art.kind, kind);
+        if was.is_empty() || was == self.art.kind || crate::motion::reduced() {
+            return Ok(());
+        }
+        let (surface, sprite) = canvas(&self.gfx, self.w, self.h)?;
+        self.faded();
+        let all = self.gfx.root.Children()?;
+        all.InsertBelow(&sprite, &self.art.sprite)?;
+        self.gfx.cross_fade(&self.art.sprite.cast()?, &[&sprite.cast()?])?;
+        self.art.surface = surface;
+        self.art.leaving = Some(std::mem::replace(&mut self.art.sprite, sprite));
+        unsafe { SetTimer(self.hwnd, TIMER_FADED, crate::gfx::CROSS_FADE_MS + 60, None) };
+        Ok(())
+    }
+
+    fn faded(&mut self) {
+        if let Some(old) = self.art.leaving.take() {
+            let _ = self.gfx.root.Children().and_then(|c| c.Remove(&old));
+        }
+    }
+
     fn draw(&mut self) {
+        let _ = self.fade_over();
         let next = SettingsBackdrop::new(&self.document.cfg, self.dark);
         if next.material != self.backdrop.material {
             self.backdrop = SettingsBackdrop::apply(self.hwnd, &self.document.cfg, self.dark);
@@ -4141,8 +4182,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_CLOSE => {
                 // Hidden first: the window has to be there for Windows to fade it out.
                 animated(hwnd, true);
+                LEAVING.set(true);
+                let _ = KillTimer(hwnd, TIMER_SHOW);
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 SetTimer(hwnd, TIMER_GONE, 300, None);
+                crate::refresh_soon();
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_SHOW => {
+                let _ = KillTimer(hwnd, TIMER_SHOW);
+                animated(hwnd, true);
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(hwnd);
+                SetTimer(hwnd, TIMER_SHOWN, 400, None);
                 crate::refresh_soon();
                 LRESULT(0)
             }
@@ -4153,8 +4205,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
                 LRESULT(0)
             }
+            WM_TIMER if wp.0 == TIMER_FADED => {
+                let _ = KillTimer(hwnd, TIMER_FADED);
+                with(|s| s.faded());
+                LRESULT(0)
+            }
             WM_TIMER if wp.0 == TIMER_GONE => {
                 let _ = KillTimer(hwnd, TIMER_GONE);
+                LEAVING.set(false);
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
