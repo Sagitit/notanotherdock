@@ -1320,8 +1320,18 @@ pub struct MusicLook<'a> {
     pub ink: bool,
     /// The colours it stands on (across), and how round its glass is.
     pub behind: Option<((crate::cards::Rgb, crate::cards::Rgb), f32)>,
-    /// The buttons are Windows' own symbols.
+    /// Windows' own symbols on the buttons, and its sizes of text.
     pub symbols: bool,
+    /// How far in (0 to 1) the song's name is, that shows only when there's room for it
+    /// (see `MusicPlace::roomy`).
+    pub named: f32,
+}
+
+impl MusicLook<'_> {
+    /// How big the song and the artist are written.
+    fn text_sizes(&self) -> [f32; 2] {
+        if self.symbols { [14.0, 12.0] } else { [12.5, 11.5] }
+    }
 }
 
 /// Where everything on the now-playing island goes, in its own pixels.
@@ -1341,6 +1351,10 @@ pub struct MusicPlace {
     /// The bar's track: left, top, right, bottom.
     pub bar: Option<[f32; 4]>,
     pub volume_bar: Option<[f32; 4]>,
+    /// There's room for the song's name, not only the picture and the buttons.
+    pub roomy: bool,
+    /// How opaque the name and its bar are.
+    pub text_a: f32,
 }
 
 // The local x axis runs down the rail. Give the cover, two text lines
@@ -1363,7 +1377,7 @@ fn rail_music(h: f32, s: f32, art: bool, controls: bool, seek: bool, volume: boo
     let w = (cursor + pad).ceil();
     let track = |from, to| [from, h - 10. * s, to, h - 7. * s];
     MusicPlace {
-        w, min: w, max: w, zones,
+        w, min: w, max: w, roomy: true, text_a: 1.0, zones,
         art: [pad, (h - side) / 2., side],
         text: [center - text_half, center + text_half],
         mid: h / 2. - if seek { 3. * s } else { 0. },
@@ -1406,36 +1420,39 @@ impl Gfx {
             let f = if bold { w!("Segoe UI Variable Display") } else { w!("Segoe UI Variable Text") };
             self.text_size(t, f, size * s).map_or(0.0, |m| m.0)
         };
-        // Wide enough for most names, and never so narrow it looks squeezed; or as wide as
-        // it was made (narrow: just the picture and the buttons).
-        let tx = if a > 0.0 { pad + 4.0 * s + a + 10.0 * s } else { pad + 8.0 * s };
-        let buttons = if look.controls { 2.0 * s + 3.0 * 32.0 * s } else { 0.0 };
-        let needed = (measure(look.title, 12.5, true) + 4.0 * s)
-            .max(measure(look.artist, 11.5, false) + 2.0 * s).ceil().max(40.0 * s);
+        let bw = 32.0 * s;
+        let buttons = if look.controls { 2.0 * s + 3.0 * bw } else { 0.0 };
+        // Where the song's name begins, and where the picture's part ends without one.
+        let (tx, bare) = if a > 0.0 { (pad + 4.0 * s + a + 10.0 * s, pad + 4.0 * s + a + 4.0 * s) } else { (pad + 8.0 * s, pad + 8.0 * s) };
+        let [title, artist] = look.text_sizes();
+        let needed = (measure(look.title, title, true) + 4.0 * s)
+            .max(measure(look.artist, artist, false) + 2.0 * s).ceil().max(40.0 * s);
         let chrome = tx + 6.0 * s + buttons + pad;
-        let max = (chrome + needed).ceil().min(520.0 * s);
-        let text_w = match look.width {
-            Some(w) => {
-                let room = (w.min(max) - chrome).floor();
-                if room < 40.0 * s { 0.0 } else { room }
-            }
-            None => needed.min(190.0 * s),
-        };
-        let song_right = if text_w > 0.0 { tx + text_w + 6.0 * s } else if a > 0.0 { pad + 4.0 * s + a + 4.0 * s } else { pad + 8.0 * s };
-        let min = ((if a > 0.0 { pad + 4.0 * s + a + 4.0 * s } else { pad + 8.0 * s }) + buttons + pad).ceil();
-        let mut zones = vec![[pad, song_right + if look.controls { 2.0 * s } else { 0. }]];
-        let mut x = song_right;
+        let min = (bare + buttons + pad).ceil();
+        let max = (chrome + needed).ceil().min(520.0 * s).max(min);
+        // Wide enough for most names, or as wide as it was made.
+        let w = look.width.unwrap_or((chrome + needed.min(190.0 * s)).ceil()).clamp(min, max).round();
+        // (The name shows once all of it fits, or enough of it to know it by.)
+        let roomy = w - chrome >= needed.min(74.0 * s).floor();
+        let n = look.named.clamp(0.0, 1.0);
+        let song_right = tx + (w - chrome).floor().max(0.0) + 6.0 * s;
+        // Without the name the buttons share the room there is; with it they stand together at the end.
+        let spread = if look.controls { (w - min) / 3.0 } else { 0.0 };
+        let lerp = |a: f32, b: f32| a + (b - a) * n;
+        let each = lerp(bw + spread, bw);
+        let mut x = if look.controls { lerp(bare, song_right) + 2.0 * s } else { w - pad };
+        let mut zones = vec![[pad, x]];
         if look.controls {
-            x += 2.0 * s;
             for _ in 0..3 {
-                let bw = 32.0 * s;
-                zones.push([x, x + bw]);
-                x += bw;
+                zones.push([x, x + each]);
+                x += each;
             }
         }
-        let w = (x + pad).ceil();
+        let shows_text = n > 0.0 && song_right - 6.0 * s - tx >= 24.0 * s;
+        // (In once the buttons have moved aside, and gone as its room goes.)
+        let text_a = if shows_text { ((n - 0.4) / 0.6).clamp(0.0, 1.0) * (1.0 + (w - chrome - needed.min(74.0 * s)) / (24.0 * s)).clamp(0.0, 1.0) } else { 0.0 };
         // The bar along the bottom of the text and the buttons, level with the art's bottom.
-        let bar = (look.bar && text_w > 0.0).then(|| {
+        let bar = (look.bar && shows_text).then(|| {
             let bh = (3.0 * s).round().max(2.0);
             let bottom = if a > 0.0 { art_top + a - 1.0 * s } else { (h / 2.0 + 18.0 * s).round() };
             let right = song_right - 13.0 * s;
@@ -1450,7 +1467,7 @@ impl Gfx {
             let bottom = bar.map_or_else(||(h/2.0+18.0*s).round(), |b|b[3]);
             [zones[1][0]+7.0*s, bottom-3.0*s, zones[3][1]-7.0*s, bottom]
         });
-        MusicPlace { w, min, max: max.max(min), zones, volume_bar, art: [pad + 4.0 * s, art_top, a], text: [tx, song_right - 6.0 * s], mid, bar }
+        MusicPlace { w, min, max, roomy, text_a, zones, volume_bar, art: [pad + 4.0 * s, art_top, a], text: if shows_text { [tx, song_right - 6.0 * s] } else { [0.0; 2] }, mid, bar }
     }
 
     pub fn draw_music(&self, surface: &CompositionDrawingSurface, look: &MusicLook, h: f32, s: f32) -> Result<MusicPlace> {
@@ -1559,11 +1576,13 @@ impl Gfx {
                     }
                 }
                 // The song and the artist, one above the other.
-                if place.text[1] > place.text[0] {
+                let text_a = place.text_a;
+                if place.text[1] > place.text[0] && text_a > 0.0 {
+                    let [title, artist] = look.text_sizes();
                     let (left, right) = (ox + place.text[0], ox + place.text[1]);
                     ctx.SetTransform(&upright(look.edge,(left+right)*0.5,mid,((h-18.*s)/(right-left)).min(1.)));
-                    let title_f = format(w!("Segoe UI Variable Display"), 12.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
-                    let artist_f = format(w!("Segoe UI Variable Text"), 11.5 * s, DWRITE_FONT_WEIGHT_NORMAL, false)?;
+                    let title_f = format(w!("Segoe UI Variable Display"), title * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
+                    let artist_f = format(w!("Segoe UI Variable Text"), artist * s, DWRITE_FONT_WEIGHT_NORMAL, false)?;
                     if look.edge.side() {
                         title_f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                         artist_f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
@@ -1571,11 +1590,11 @@ impl Gfx {
                     let both = !look.artist.is_empty();
                     let title_box = if both { D2D_RECT_F { left, top: mid - 17.0 * s, right, bottom: mid + 0.5 * s } } else { D2D_RECT_F { left, top: mid - 10.0 * s, right, bottom: mid + 10.0 * s } };
                     let t: Vec<u16> = look.title.encode_utf16().collect();
-                    ctx.DrawText(&t, &title_f, &title_box, &brush(0.96)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.DrawText(&t, &title_f, &title_box, &brush(0.96 * text_a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     if both {
                         let t: Vec<u16> = look.artist.encode_utf16().collect();
                         let r = D2D_RECT_F { left, top: mid + 0.5 * s, right, bottom: mid + 17.0 * s };
-                        ctx.DrawText(&t, &artist_f, &r, &brush(0.62)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                        ctx.DrawText(&t, &artist_f, &r, &brush(if look.symbols { 0.78 } else { 0.62 } * text_a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
                 }
                 for (i, line) in look.rail_lines.iter().enumerate() {
@@ -1642,7 +1661,7 @@ impl Gfx {
                 if let Some(b) = place.bar {
                     let r = (b[3] - b[1]) / 2.0;
                     let rect = D2D_RECT_F { left: ox + b[0], top: oy + b[1], right: ox + b[2], bottom: oy + b[3] };
-                    ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r }, &brush(0.2)?);
+                    ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r }, &brush(0.2 * place.text_a)?);
                 }
                 Ok(())
             })();

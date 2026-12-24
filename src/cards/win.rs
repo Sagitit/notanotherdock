@@ -425,6 +425,18 @@ impl Sheet<'_> {
         self.pen.map_or(Ok(()), |p| p.text(t, self.down(r), size, weight, align, c, a))
     }
 
+    /// `t` in one line, or in two when it's too long for `w` (broken between words where it can be).
+    fn two_lines(&self, t: &str, w: f32, size: f32, weight: i32) -> Vec<String> {
+        let wide = |t: &str| self.pen.and_then(|p| p.width(t, size, weight).ok()).unwrap_or(0.0);
+        if wide(t) <= w {
+            return vec![t.into()];
+        }
+        let fits = t.char_indices().map(|(i, _)| i).skip(1).take_while(|&i| wide(t[..i].trim_end()) <= w).last().unwrap_or(0);
+        // (A long word alone in the first line would leave it nearly empty: then it breaks inside.)
+        let at = t[..fits + t[fits..].chars().next().map_or(0, char::len_utf8)].rfind(' ').filter(|&i| i * 3 > fits).unwrap_or(fits);
+        if at == 0 { vec![t.into()] } else { vec![t[..at].trim_end().into(), t[at..].trim_start().into()] }
+    }
+
     fn body(&self, t: &str, r: D2D_RECT_F, size: f32, weight: i32, align: i32) -> Result<()> {
         self.text(t, r, size, weight, align, self.ink(), 0.96)
     }
@@ -641,7 +653,7 @@ impl Panel {
                         let x = l + 4.0 + i as f32 * cell;
                         s.quiet(&h.name, rect(x, y + 9.0, x + cell, y + 26.0), 12.0, 0)?;
                         s.sign(h.code, h.day, x + cell / 2.0, y + 45.0, 26.0)?;
-                        s.body(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 63.0, x + cell, y + 81.0), 12.0, 600, 0)?;
+                        s.body(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 63.0, x + cell, y + 81.0), 14.0, 600, 0)?;
                     }
                     y += 98.0;
                 }
@@ -773,7 +785,9 @@ impl Panel {
             Content::Song(_) => icon(Symbol::Music),
             Content::Nothing => "\u{E946}",
         };
-        s.icon(glyph, rect(l, 8.0, l + 16.0, 40.0), 16.0, s.ink(), 0.92)?;
+        // (Windows' battery is drawn smaller than its other signs.)
+        let size = if matches!(self.content, Content::Rings(_)) { 21.0 } else { 16.0 };
+        s.icon(glyph, rect(l - 4.0, 8.0, l + 20.0, 40.0), size, s.ink(), 0.92)?;
         let note = self.note.as_ref().filter(|_| !matches!(self.content, Content::Nothing));
         s.body(&self.title, rect(l + 28.0, 8.0, r - if note.is_some() { 182.0 } else { 40.0 }, 40.0), 14.0, 600, -1)?;
         if let Some(note) = note {
@@ -813,7 +827,7 @@ impl Panel {
                         let x = l + i as f32 * cell;
                         let a = (s.grown * 1.6 - i as f32 * 0.1).clamp(0.0, 1.0);
                         s.sky(h.code, h.day, x + cell / 2.0, y + 171.0, 25.0, false)?;
-                        s.text(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 187.0, x + cell, y + 206.0), 12.0, 600, 0, WHITE, a)?;
+                        s.text(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 187.0, x + cell, y + 206.0), 14.0, 600, 0, WHITE, a)?;
                         s.text(&h.name, rect(x, y + 206.0, x + cell, y + 223.0), 12.0, 400, 0, WHITE, 0.9 * a)?;
                     }
                 }
@@ -830,7 +844,7 @@ impl Panel {
                         let mid = x + cell / 2.0;
                         s.quiet(&d.name, rect(x, y + 10.0, x + cell, y + 28.0), 12.0, 0)?;
                         s.sign(d.code, true, mid, y + 43.0, 27.0)?;
-                        s.text(&crate::widgets::weather::degrees(d.high), rect(x + 3.0, y + 59.0, x + cell, y + 77.0), 12.0, 600, 0, s.ink(), 0.96)?;
+                        s.text(&crate::widgets::weather::degrees(d.high), rect(x + 3.0, y + 59.0, x + cell, y + 77.0), 14.0, 600, 0, s.ink(), 0.96)?;
                         let (t, b) = (y + 82.0, y + 146.0);
                         s.fill(rect(mid - 3.0, t, mid + 3.0, b), 3.0, s.ink(), 0.18)?;
                         let (from, to) = ((d.low - low) / span, (d.high - low) / span);
@@ -846,8 +860,13 @@ impl Panel {
                 let card = rect(l, y, r, y + if m.at.is_some() { 236.0 } else { 196.0 });
                 s.shade(card, 4.0, c, darker(c, 0.45), true)?;
                 s.picture(m.pic.as_ref(), l + 14.0, y + 14.0, 112.0, 4.0, WHITE)?;
-                s.text(&m.title, rect(l + 140.0, y + 42.0, r - 14.0, y + 66.0), 18.0, 600, -1, WHITE, 1.0)?;
-                s.text(&m.artist, rect(l + 140.0, y + 67.0, r - 14.0, y + 87.0), 14.0, 400, -1, WHITE, 0.85)?;
+                let lines = s.two_lines(&m.title, r - l - 154.0, 18.0, 600);
+                let mut at = y + if lines.len() > 1 { 34.0 } else { 46.0 };
+                for line in &lines {
+                    s.text(line, rect(l + 140.0, at, r - 14.0, at + 24.0), 18.0, 600, -1, WHITE, 1.0)?;
+                    at += 24.0;
+                }
+                s.text(&m.artist, rect(l + 140.0, at + 2.0, r - 14.0, at + 22.0), 14.0, 400, -1, WHITE, 0.85)?;
                 s.spot(OPEN, false, rect(l + 6.0, y + 6.0, r - 6.0, y + 134.0));
                 let mut by = y + 140.0;
                 if let Some((full, gone, left)) = &m.at {
@@ -1031,7 +1050,7 @@ impl Panel {
                     s.text(&w.word, rect(r.left + 180.0, r.top + 27.0, r.right - 8.0, r.top + 47.0), 14.0, 600, 1, WHITE, 1.0)?;
                     s.text(&high_low(w), rect(r.left + 180.0, r.top + 47.0, r.right - 8.0, r.top + 65.0), 12.0, 400, 1, WHITE, 0.95)?;
                     let line = next_change(w.code, &w.hours).map_or(w.city.clone(), |n| format!("{}, {}", w.city, n.to_lowercase().replace(" am", " AM").replace(" pm", " PM")));
-                    s.text(&line, rect(r.left + 8.0, r.bottom - 30.0, r.right - 8.0, r.bottom - 10.0), 12.0, 600, -1, WHITE, 1.0)
+                    s.text(&line, rect(r.left + 8.0, r.bottom - 30.0, r.right - 8.0, r.bottom - 10.0), 14.0, 600, -1, WHITE, 1.0)
                 })?;
                 s.spot(OPEN, false, r);
                 row = 2.0;
@@ -1045,7 +1064,7 @@ impl Panel {
                             s.tile(r, *colour, BLUE_FULL, 0.0)?;
                             s.text(&a.name, rect(r.left, r.top + 7.0, r.right, r.top + 25.0), 12.0, 400, 0, WHITE, 0.95)?;
                             s.sky(a.code, *day, (r.left + r.right) / 2.0, r.top + 38.0, 25.0, false)?;
-                            s.text(words, rect(r.left, r.bottom - 23.0, r.right, r.bottom - 5.0), 12.0, 600, 0, WHITE, 1.0)
+                            s.text(words, rect(r.left, r.bottom - 23.0, r.right, r.bottom - 5.0), 14.0, 600, 0, WHITE, 1.0)
                         })?;
                         i += 1;
                     }
@@ -1065,8 +1084,13 @@ impl Panel {
                 let r = at(2, 0.0, 2, 1.0);
                 s.turn(1, r, |s| {
                     s.tile(r, c, c, 0.0)?;
-                    s.text(&m.title, rect(r.left + 8.0, r.top + 16.0, r.right - 8.0, r.top + 38.0), 14.0, 600, -1, WHITE, 1.0)?;
-                    s.text(&m.artist, rect(r.left + 8.0, r.top + 39.0, r.right - 8.0, r.top + 58.0), 12.0, 400, -1, WHITE, 0.9)
+                    let lines = s.two_lines(&m.title, r.right - r.left - 16.0, 14.0, 600);
+                    let mut at = r.top + if lines.len() > 1 { 8.0 } else { 17.0 };
+                    for line in &lines {
+                        s.text(line, rect(r.left + 8.0, at, r.right - 8.0, at + 20.0), 14.0, 600, -1, WHITE, 1.0)?;
+                        at += 20.0;
+                    }
+                    s.text(&m.artist, rect(r.left + 8.0, at + 2.0, r.right - 8.0, at + 20.0), 12.0, 400, -1, WHITE, 0.9)
                 })?;
                 let space = at(2, 1.0, 2, 1.0);
                 let n = m.buttons.len().max(1) as f32;
@@ -1089,8 +1113,8 @@ impl Panel {
                     s.turn(5, r, |s| {
                         s.fill(r, 3.0, darker(c, 0.5), 1.0)?;
                         s.fill(rect(r.left, r.top, mix(r.left, r.right, *full).max(r.left + 3.0), r.bottom), 3.0, darker(c, 1.1), 1.0)?;
-                        s.text(gone, rect(r.left + 8.0, r.top, r.left + 90.0, r.bottom), 12.0, 600, -1, WHITE, 1.0)?;
-                        s.text(left, rect(r.right - 90.0, r.top, r.right - 8.0, r.bottom), 12.0, 600, 1, WHITE, 1.0)
+                        s.text(gone, rect(r.left + 8.0, r.top, r.left + 90.0, r.bottom), 14.0, 600, -1, WHITE, 1.0)?;
+                        s.text(left, rect(r.right - 90.0, r.top, r.right - 8.0, r.bottom), 14.0, 600, 1, WHITE, 1.0)
                     })?;
                     row += 0.45;
                 }

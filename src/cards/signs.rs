@@ -35,8 +35,13 @@ pub fn sign(code: u32) -> Sign {
 
 const SUN_TOP: Rgb = (1.0, 0.86, 0.33);
 const SUN_FOOT: Rgb = (0.98, 0.62, 0.11);
+/// (Deeper on light glass, where yellow is lost.)
+const SUN_ON_LIGHT_TOP: Rgb = (0.95, 0.62, 0.10);
+const SUN_ON_LIGHT_FOOT: Rgb = (0.78, 0.40, 0.02);
 const MOON_TOP: Rgb = (1.0, 0.94, 0.74);
 const MOON_FOOT: Rgb = (0.94, 0.78, 0.42);
+const MOON_ON_LIGHT_TOP: Rgb = (0.80, 0.60, 0.20);
+const MOON_ON_LIGHT_FOOT: Rgb = (0.66, 0.44, 0.06);
 const RAIN: Rgb = (0.35, 0.71, 0.98);
 
 impl Pen<'_> {
@@ -54,11 +59,11 @@ impl Pen<'_> {
     fn draw_sign(&self, sign: Sign, day: bool, x: f32, y: f32, k: f32, light: bool, t: f32) -> Result<()> {
         // (White clouds are lost on light glass.)
         let (fair, dull, behind) = if light {
-            (((0.80, 0.87, 0.95), (0.56, 0.67, 0.82)), ((0.70, 0.77, 0.87), (0.45, 0.55, 0.70)), ((0.60, 0.69, 0.82), (0.44, 0.54, 0.69)))
+            (((0.58, 0.69, 0.85), (0.36, 0.48, 0.67)), ((0.50, 0.58, 0.70), (0.30, 0.39, 0.52)), ((0.44, 0.53, 0.67), (0.30, 0.39, 0.54)))
         } else {
             (((1.0, 1.0, 1.0), (0.80, 0.87, 0.97)), ((0.94, 0.96, 0.99), (0.67, 0.75, 0.86)), ((0.78, 0.84, 0.93), (0.60, 0.68, 0.80)))
         };
-        let star = |x: f32, y: f32, k: f32| if day { self.sun(x, y, k, t * 0.25) } else { self.crescent(x, y, k) };
+        let star = |x: f32, y: f32, k: f32| if day { self.sun(x, y, k, t * 0.25, light) } else { self.crescent(x, y, k, light) };
         let bob = (t * 0.6).sin() * 0.02 * k;
         match sign {
             Sign::Clear => star(x, y, k),
@@ -76,7 +81,7 @@ impl Pen<'_> {
             }
             Sign::Fog => {
                 self.puff(x, y - 0.15 * k, 0.84 * k, dull)?;
-                let b: ID2D1Brush = self.brush(if light { (0.45, 0.55, 0.70) } else { (0.86, 0.91, 0.97) }, 1.0)?.cast()?;
+                let b: ID2D1Brush = self.brush(if light { (0.34, 0.43, 0.57) } else { (0.86, 0.91, 0.97) }, 1.0)?.cast()?;
                 for (i, (from, to)) in [(-0.40, 0.30), (-0.26, 0.40)].into_iter().enumerate() {
                     let y = y + (0.225 + i as f32 * 0.165) * k;
                     let drift = (t * 0.5 + i as f32 * 2.0).sin() * if t > 0.0 { 0.03 * k } else { 0.0 };
@@ -85,7 +90,7 @@ impl Pen<'_> {
                 Ok(())
             }
             Sign::Drizzle | Sign::Rain | Sign::Snow => {
-                let c = match (sign, light) { (Sign::Snow, false) => WHITE, (Sign::Snow, true) => (0.42, 0.62, 0.86), (_, true) => (0.10, 0.50, 0.86), _ => RAIN };
+                let c = match (sign, light) { (Sign::Snow, false) => WHITE, (Sign::Snow, true) => (0.25, 0.49, 0.78), (_, true) => (0.05, 0.42, 0.78), _ => RAIN };
                 let b: ID2D1Brush = self.brush(c, 1.0)?.cast()?;
                 for i in 0..3 {
                     // Each falls in its own time, and is hidden by the cloud as it starts again.
@@ -108,8 +113,9 @@ impl Pen<'_> {
         }
     }
 
-    fn sun(&self, x: f32, y: f32, k: f32, turned: f32) -> Result<()> {
-        let b = self.gradient((x, y - 0.42 * k), (x, y + 0.42 * k), &[(0.0, SUN_TOP, 1.0), (1.0, SUN_FOOT, 1.0)])?;
+    fn sun(&self, x: f32, y: f32, k: f32, turned: f32, light: bool) -> Result<()> {
+        let (top, foot) = if light { (SUN_ON_LIGHT_TOP, SUN_ON_LIGHT_FOOT) } else { (SUN_TOP, SUN_FOOT) };
+        let b = self.gradient((x, y - 0.42 * k), (x, y + 0.42 * k), &[(0.0, top, 1.0), (1.0, foot, 1.0)])?;
         self.dot(x, y, 0.235 * k, &b);
         let line = self.round_line()?;
         for i in 0..8 {
@@ -120,7 +126,7 @@ impl Pen<'_> {
     }
 
     /// The moon, a crescent open to the upper right.
-    fn crescent(&self, x: f32, y: f32, k: f32) -> Result<()> {
+    fn crescent(&self, x: f32, y: f32, k: f32, light: bool) -> Result<()> {
         // (Its two horns, joined by the outer circle and back by the inner one.)
         let (big, small) = (0.38 * k, 0.31 * k);
         let (a, b) = ((x - 0.02 * k, y - 0.38 * k), (x + 0.38 * k, y + 0.02 * k));
@@ -135,7 +141,8 @@ impl Pen<'_> {
             sink.Close()?;
             shape
         };
-        let b = self.gradient((x, y - big), (x, y + big), &[(0.0, MOON_TOP, 1.0), (1.0, MOON_FOOT, 1.0)])?;
+        let (top, foot) = if light { (MOON_ON_LIGHT_TOP, MOON_ON_LIGHT_FOOT) } else { (MOON_TOP, MOON_FOOT) };
+        let b = self.gradient((x, y - big), (x, y + big), &[(0.0, top, 1.0), (1.0, foot, 1.0)])?;
         unsafe {
             self.ctx.FillGeometry(&shape, &b, None);
             // (Rounds off the horns.)
