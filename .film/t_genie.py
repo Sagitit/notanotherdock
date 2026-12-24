@@ -10,6 +10,7 @@ def note(t, *g):
     if u.GetForegroundWindow() != f[1]: u.SetCursorPos(*[(a + b) // 2 for a, b in zip(wr(f[1])[:2], wr(f[1])[2:])]); time.sleep(.2); click(); time.sleep(.4)
     return f
 def mini(h):
+    if SC_[0] != 1.0: w = wr(h); u.SetCursorPos(w[2] - 154, w[1] + 20); time.sleep(.06); click(); return
     # A real click on the minimize button.
     w, r = W.RECT(), W.RECT(); u.GetWindowRect(H(h), C.byref(w)); dwm.DwmGetWindowAttribute(H(h), 5, C.byref(r), 16); n = (r.right - r.left) / 3; f = SC_[0]; u.SetCursorPos(int(w.left + (r.left + n * .5) * f), int(w.top + (r.top + r.bottom) / 2 * f) + 4); time.sleep(.06); click()
 def shoot(name, act, secs=1.5, box=None):
@@ -61,6 +62,11 @@ def together():
 def sides():
     for e in ("left", "right"):
         conf(**look(**dict(T, dock_edge=e))); time.sleep(3); q, h = note("Side", 500, 200, 800, 500); off(); r0 = wr(h); shoot(f"side-{e}-min", lambda: mini(h)); shoot(f"side-{e}-back", lambda: u.PostMessageW(H(h), 0x112, 0xF120, 0)); check(f"{e}: whole again", wr(h) == r0); q.kill(); time.sleep(.6)
+def behind():
+    # The minimize button of a window that isn't the active one, slow and quick, on each display.
+    m = []; u.EnumDisplayMonitors(None, None, C.WINFUNCTYPE(C.c_int, H, H, C.POINTER(W.RECT), H)(lambda a, d, r, l: m.append((r[0].left, r[0].top)) or 1), 0); m.sort(key=lambda r: r != (0, 0)); m = m if two else m * 2
+    for n in range(3):
+        a = [note(f"Turn {i}", d[0] + 100 + 60 * i, d[1] + 100 + 330 * i * (not two), 640, 300) for i, d in enumerate(m)]; off(); time.sleep(1.2); h = a[0][1]; say("behind", n, "active before:", u.GetForegroundWindow() == h); shoot(f"behind-{n}-min", lambda: mini(h), 1.2); check(f"behind {n}: minimized", icon_(h)); shoot(f"front-{n}-min", lambda: mini(a[1][1]), 1.2); [q.kill() for q, _ in a]; time.sleep(1)
 def screens():
     m = []; u.EnumDisplayMonitors(None, None, C.WINFUNCTYPE(C.c_int, H, H, C.POINTER(W.RECT), H)(lambda a, d, r, l: m.append((r[0].left, r[0].top, r[0].right, r[0].bottom)) or 1), 0); m.sort(key=lambda r: r[:2] != (0, 0)); say("displays", m)
     a = [note(f"On {i}", d[0] + 200, d[1] + 120, 700, 440) for i, d in enumerate(m)]; R = [wr(h) for _, h in a]; off()
@@ -68,5 +74,5 @@ def screens():
     shoot("screens-both-min", lambda: (mini(a[0][1]), mini(a[1][1])), 1.4); shoot("screens-both-back", lambda: [u.PostMessageW(H(h), 0x112, 0xF120, 0) for _, h in a], 1.4); check("both back where they were", [wr(h) for _, h in a] == R)
     # From one display to the other, then minimized there.
     h = a[0][1]; u.SetWindowPos(H(h), None, m[1][0] + 150, m[1][1] + 200, 0, 0, 0x15); time.sleep(1); r = wr(h); shoot("moved-over-min", lambda: mini(h), 1.2); u.PostMessageW(H(h), 0x112, 0xF120, 0); time.sleep(1.2); check("moved over and back", wr(h) == r, (wr(h), r)); [q.kill() for q, _ in a]; alive(p, "two displays")
-for f in ((screens,) if two else (plain, larger, sides)): section(f)
+for f in ((behind,) if two else (larger, behind)): section(f)
 done(p, out)

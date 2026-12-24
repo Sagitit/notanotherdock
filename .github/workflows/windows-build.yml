@@ -72,6 +72,8 @@ jobs:
           - { n: hold, run: t_hold.py }
           - { n: blank, run: t_blank.py }
           - { n: old, run: t_old.py }
+          - { n: edge-new, run: t_edge.py after }
+          - { n: edge-old, run: t_edge.py before }
           - { n: shelf-bar, run: t_shelf.py bar }
           - { n: shelf-dock, run: t_shelf.py dock }
           - { n: shelf-two, run: t_shelf.py two, two: true }

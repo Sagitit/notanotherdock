@@ -20,12 +20,12 @@ def card(n):
         if MON[1] + 60 < y and min(r[3], y + 150) < MON[1] + SH - (0 if BAR else 90): return r
         nudge(*cxy()); wheel(-120 if y > MON[1] + SH / 2 else 120); time.sleep(.45)
     return r
-def cxy(): r = cards()[0][1] if cards() else nc()["panel"]; return r[0] + 170, MON[1] + SH // 2
+def cxy(): r = cards()[0][1] if cards() else nc()["panel"]; return r[0] + 60, MON[1] + SH // 2
 def edit():
     for _ in range(40):
         if editat()[1] < MON[1] + SH - (12 if BAR else 88): break
         nudge(*cxy()); wheel(-120); time.sleep(.3)
-    say("Edit Widgets at", editat()); nudge(*editat()); time.sleep(.4); down(); time.sleep(1.4); return "done" in nc()
+    time.sleep(.9); say("Edit Widgets at", editat()); snap(f"edit-at-{int(time.time()) % 1000}") if which in ("small", "two") else None; nudge(*editat()); time.sleep(.4); down(); time.sleep(1.4); return "done" in nc()
 def done_(): nudge(*cen(nc()["done"])); time.sleep(.3); down(); time.sleep(.9)
 def snap(n): im = ImageGrab.grab(all_screens=True); im = im.crop((MON[0] - VX, MON[1] - VY, MON[0] - VX + SW, MON[1] - VY + SH)) if which == "two" else ImageGrab.grab(); send(n, im.resize((im.width * 3 // 4, im.height * 3 // 4), Image.LANCZOS))
 def inside(name):
