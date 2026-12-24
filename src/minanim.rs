@@ -51,8 +51,10 @@ fn windows_playing_together_share_the_pieces() {
     }
 }
 
-/// The share of the genie in which it comes up on the dock's glass (or leaves it, restoring).
-const ON_GLASS: f32 = 0.18;
+/// How far into the icon the genie is when it starts to show on the dock's glass, and when it's
+/// all there. The second for a window that lies behind the dock.
+const ON_GLASS: (f32, f32) = (0.02, 0.18);
+const ON_GLASS_BEHIND: (f32, f32) = (0.26, 0.44);
 
 /// Length of the whole effect.
 fn duration_ms() -> u32 {
@@ -3095,7 +3097,12 @@ impl Lamp {
             *self.pieces.borrow_mut() = None;
             *self.line.borrow_mut() = None;
         }
-        if genie() { self.pour_onto_glass((bx, by), icon, minimizing, &linear); }
+        if genie() {
+            // The window itself reaches the dock (whose glass starts a little before its icons).
+            let dock = along(iw, ih) * 0.4;
+            let behind = from < to + along(iw, ih) + dock && from + along(ww, wh) > to - dock;
+            self.pour_onto_glass((bx, by), icon, minimizing, behind, &linear);
+        }
         self.show_at((bx, by, bw, bh));
         // The restore covers stay under the effects.
         self.backdrops_under();
@@ -3130,16 +3137,19 @@ impl Lamp {
         Ok(picture)
     }
 
-    /// The effect goes on over the dock's glass, down to the icon (see `dock::pour`). Where the
-    /// window itself reaches behind the dock, it's under the glass as ever: the picture on the
-    /// glass comes in as the window sets off, and is gone by the time it's back.
-    fn pour_onto_glass(&self, at: (i32, i32), icon: RECT, minimizing: bool, linear: &LinearEasingFunction) {
+    /// The effect goes on over the dock's glass, down to the icon (see `dock::pour`). The picture
+    /// on the glass comes in as the window sets off, and is gone by the time it's back: a window
+    /// is always under the glass. One that lies `behind` the dock would cover all of it until it
+    /// has narrowed towards its icon, so there the picture waits for that.
+    fn pour_onto_glass(&self, at: (i32, i32), icon: RECT, minimizing: bool, behind: bool, linear: &LinearEasingFunction) {
         // (The container around the effect's own, which fades.)
         let Some((pour, picture)) = self.gfx.root.Parent().ok().and_then(|whole| whole.cast::<Visual>().ok()).and_then(|whole| crate::dock::pour::onto_glass(&whole, at, icon)) else { return };
         let fade = || -> Result<()> {
             let c = &self.gfx.compositor;
             let fade = c.CreateScalarKeyFrameAnimation()?;
-            let keys = if minimizing { [(0.0, 0.0), (ON_GLASS, 1.0), (1.0, 1.0)] } else { [(0.0, 1.0), (1.0 - ON_GLASS, 1.0), (1.0, 0.0)] };
+            let (none, all) = if behind { ON_GLASS_BEHIND } else { ON_GLASS };
+            let (none, all) = (genie::time(minimizing, none), genie::time(minimizing, all));
+            let keys = if minimizing { [(0.0, 0.0), (none, 0.0), (all, 1.0), (1.0, 1.0)] } else { [(0.0, 1.0), (all, 1.0), (none, 0.0), (1.0, 0.0)] };
             for (at, value) in keys {
                 fade.InsertKeyFrameWithEasingFunction(at, value, linear)?;
             }
