@@ -201,6 +201,7 @@ pub fn dock_windows() -> Vec<HWND> {
 /// A dock went away: forget its icon spots.
 pub fn forget_icon_spots(dock: HWND) {
     ICON_SPOTS.with(|s| s.borrow_mut().remove(&(dock.0 as isize)));
+    pour::forget(dock);
 }
 
 pub struct Display {
@@ -1010,6 +1011,10 @@ impl Dock {
         root.SetOffset(v3(0.0, 0.0, 0.0))?;
         root.SetImplicitAnimations(&anims)?;
         root.Children()?.InsertAtTop(&plate)?;
+        // Between the glass and the icons: windows on their way to and from their icon.
+        if let Ok(pour) = pour::layer(self.hwnd, &root, &plate, radius, &axis_matrix(self.cfg.layout.dock_edge, self.depth() as f32, false)) {
+            root.Children()?.InsertAtTop(&pour)?;
+        }
         let scene=c.CreateContainerVisual()?;
         let apps=c.CreateContainerVisual()?;
         root.Children()?.InsertAtTop(&scene)?;
@@ -1707,6 +1712,7 @@ impl Dock {
         matrix.M21 *= scale;
         matrix.M41 = if self.cfg.layout.dock_edge==config::Edge::Left {depth*scale} else {depth*(1.-scale)};
         if self.gfx.orient_dock(matrix).is_ok() {
+            pour::turn(self.hwnd, &matrix);
             self.rail_scale = scale;
             self.win_w = physical/scale;
         }
@@ -4831,6 +4837,7 @@ fn widget_ctx<'a>(gfx: &'a Gfx, cfg: &'a Config, m: &Metrics, c: &'a Compositor,
     crate::widgets::Ctx { gfx, c, cfg, id, h: m.plate_h, s: widget_scale(cfg, m), radius: (cfg.layout.corner_radius * m.s).min(m.plate_h / 2.0), light: cfg.glass().light && !crate::cards::win::chips::on_colour(cfg, id), hover, pressed, width, preferred_form: None }
 }
 
+pub(crate) mod pour;
 mod squash;
 mod widget_strip;
 

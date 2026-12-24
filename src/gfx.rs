@@ -146,16 +146,18 @@ pub fn fit<T: PartialOrd>(v: T, lo: T, hi: T) -> T {
 impl Gfx {
     pub fn orient_dock(&self, matrix: windows::Foundation::Numerics::Matrix4x4) -> Result<()> {
         // Keep the auto-hide and drift animations in dock coordinates.
-        let parent = if let Ok(parent) = self.root.Parent() {
-            parent
-        } else {
-            let frame = self.compositor.CreateContainerVisual()?;
-            frame.SetRelativeSizeAdjustment(v2(1.,1.))?;
-            self._target.SetRoot(&frame)?;
-            frame.Children()?.InsertAtTop(&self.root)?;
-            frame
-        };
-        parent.SetTransformMatrix(matrix)
+        self.contain()?.SetTransformMatrix(matrix)
+    }
+    /// The container around `root` (made the first time).
+    pub fn contain(&self) -> Result<ContainerVisual> {
+        if let Ok(parent) = self.root.Parent() {
+            return Ok(parent);
+        }
+        let frame = self.compositor.CreateContainerVisual()?;
+        frame.SetRelativeSizeAdjustment(v2(1.,1.))?;
+        self._target.SetRoot(&frame)?;
+        frame.Children()?.InsertAtTop(&self.root)?;
+        Ok(frame)
     }
     pub fn new_icon_context(&self) -> Result<ID2D1DeviceContext> {
         unsafe { self.engine.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE) }
