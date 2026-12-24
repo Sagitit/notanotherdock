@@ -26,6 +26,13 @@ def edit():
         if editat()[1] < MON[1] + SH - (12 if BAR else 88): break
         nudge(*cxy()); wheel(-120); time.sleep(.3)
     time.sleep(.9); say("Edit Widgets at", editat()); snap(f"edit-at-{int(time.time()) % 1000}") if which in ("small", "two") else None; nudge(*editat()); time.sleep(.4); down(); time.sleep(1.4); return "done" in nc()
+def shown(n):
+    # A widget in the gallery, scrolled to where it can be seen whole.
+    for _ in range(40):
+        z = nc(); r, s_, d = z["show " + n], z["sheet"], z["done"]; low = r[1] < s_[1] + 50
+        if not low and r[3] < d[1] - 12: break
+        nudge(s_[0] + (s_[2] - s_[0]) * 7 // 10, (s_[1] + s_[3]) // 2); wheel(120 if low else -60); time.sleep(.35)
+    return cen(r)
 def done_(): nudge(*cen(nc()["done"])); time.sleep(.3); down(); time.sleep(.9)
 def snap(n): im = ImageGrab.grab(all_screens=True); im = im.crop((MON[0] - VX, MON[1] - VY, MON[0] - VX + SW, MON[1] - VY + SH)) if which == "two" else ImageGrab.grab(); send(n, im.resize((im.width * 3 // 4, im.height * 3 // 4), Image.LANCZOS))
 def inside(name):
@@ -34,23 +41,23 @@ def reset(l): conf(**look(**dict(T, center_widgets=l))); time.sleep(.6)
 def same(name): time.sleep(.5); a, b = names(), saved(); check(f"{name}: kept as shown", a == b, (a, b)); return a
 def basics():
     check("opens from the clock", openit()); snap("open"); s = names(); say("first", s, saved()); check("starts with five", len(s) == 5 and s == saved(), (s, saved())); check("Edit Widgets opens the gallery", edit(), nc()); inside("editing"); snap("edit")
-    a = names(); nudge(*cen(nc()["show clock-medium"])); time.sleep(.5); down(); b = same("added by click"); check("added at the end", b == a + ["clock-medium"], b); snap("added")
-    n = nc(); nudge(*cen(n["show batteries-medium"] if n["show batteries-medium"][3] < n["done"][1] else n["show clock-small"])); time.sleep(.4); click(); time.sleep(.12); nudge(*cen(n["done"])); time.sleep(.03); click(); time.sleep(1.2); c = same("Done right after adding"); check("the last one is there", len(c) == 7, c); check("editing ended", "sheet" not in nc()); time.sleep(16); check("still there 16 s later", names() == c == saved(), (names(), saved())); shutit(); openit(); check("there when opened again", names() == c, names())
+    a = names(); nudge(*shown("clock-medium")); time.sleep(.5); down(); b = same("added by click"); check("added at the end", b == a + ["clock-medium"], b); snap("added")
+    n = nc(); nudge(*shown("clock-small")); time.sleep(.4); click(); time.sleep(.12); nudge(*cen(n["done"])); time.sleep(.03); click(); time.sleep(1.2); c = same("Done right after adding"); check("the last one is there", len(c) == 7, c); check("editing ended", "sheet" not in nc()); time.sleep(16); check("still there 16 s later", names() == c == saved(), (names(), saved())); shutit(); openit(); check("there when opened again", names() == c, names())
 def moves():
     reset(["calendar-medium", "clock-small", "batteries-small", "weather-medium"]); openit(); edit(); a = names(); n = nc()
-    pull(cen(n["show clock-small"]), (cen(card("calendar"))[0] - 60, card("calendar")[1] + 30), hold=lambda: snap("dragging-in")); b = same("dragged in"); check("dragged in near the top", len(b) == 5 and "clock-small" in b[:2], b)
+    pull(shown("clock-small"), (cen(card("calendar"))[0] - 60, card("calendar")[1] + 30), hold=lambda: snap("dragging-in")); b = same("dragged in"); check("dragged in near the top", len(b) == 5 and "clock-small" in b[:2], b)
     pull(cen(card("batteries-small")), (card("calendar")[0] + 40, card("calendar")[1] + 20), hold=lambda: snap("moving")); c = same("moved"); check("moved, none lost", sorted(c) == sorted(b) and c != b, (b, c))
     r = card("calendar"); pull((r[2] - 9, r[3] - 9), (r[2], r[3] + 150), hold=lambda: snap("sizing")); d = same("resized by the corner"); check("large now", "calendar-large" in d, d)
     undo(); check("Ctrl+Z: size back", same("undo") == c, names()); undo(); check("Ctrl+Z: place back", same("undo 2") == b, names()); undo(); check("Ctrl+Z: gone again", same("undo 3") == a, names()); undo(); undo(); check("more Ctrl+Z does nothing", names() == a, names())
     # Escape in the middle, and let go of over the gallery.
     pull(cen(card("weather")), (card("calendar")[0] + 60, card("calendar")[1] + 20), drop=False); key(27); time.sleep(.5); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.8); check("Escape while moving: as it was, still editing", same("escape") == a and "sheet" in nc(), names()); snap("escaped")
-    pull(cen(nc()["show clock-small"]), cen(card("calendar")), drop=False); key(27); time.sleep(.5); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.8); check("Escape while dragging in: as it was", same("escape 2") == a and "sheet" in nc(), names())
+    pull(shown("clock-small"), cen(card("calendar")), drop=False); key(27); time.sleep(.5); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.8); check("Escape while dragging in: as it was", same("escape 2") == a and "sheet" in nc(), names())
     r = card("clock-small"); pull((r[2] - 9, r[3] - 9), (r[2] + 130, r[3]), drop=False); key(27); time.sleep(.5); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.8); check("Escape while resizing: as it was", same("escape 3") == a, names())
-    s = nc()["sheet"]; pull(cen(nc()["show clock-small"]), (s[0] + 330, s[1] + 40)); check("let go over the gallery: not added", same("let go") == a, names()); snap("let-go")
+    s = nc()["sheet"]; pull(shown("clock-small"), (s[0] + 330, s[1] + 40)); check("let go over the gallery: not added", same("let go") == a, names()); snap("let-go")
     # Dragged off the panel, and off the screen's edge.
     pull(cen(card("weather")), (MON[0] + 200, MON[1] + 300)); e = same("dragged out"); say("a card dragged far away", a, "->", e); check("none lost by dragging it away", len(e) == len(a), e)
     # Quick presses.
-    for i in range(6): nudge(*cen(nc()["show clock-small"])); click(); time.sleep(.09)
+    for i in range(6): nudge(*shown("clock-small")); click(); time.sleep(.09)
     time.sleep(1.2); check("six quick clicks add six", len(same("quick")) == len(e) + 6, names()); [undo() for _ in range(6)]; check("and Ctrl+Z takes each back", same("quick undone") == e, names())
     r = card("calendar"); nudge(r[0] + 5, r[1] + 5); time.sleep(.3); down(); f = same("removed by its badge"); check("one less", len(f) == len(e) - 1 and "calendar-medium" not in f, f); done_()
     g = same("after Done"); check("Done keeps it", g == f, g)
@@ -72,7 +79,7 @@ def many():
     for i in range(40): wheel(120); time.sleep(.03)
     time.sleep(1); shutit(); w = saved(); stop(p); p = subprocess.Popen([r"D:\run\after\dockhunt.exe"], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LIQUID_TEST="1")); time.sleep(13); openit(2.6); check("the same after a restart", names() == w == saved(), (w, names())); snap("restarted")
 def none_():
-    reset([]); openit(); snap("none"); check("none stays none", names() == [] and saved() == [], (names(), saved())); check("can still be edited", edit()); nudge(*cen(nc()["show clock-small"])); time.sleep(.3); down(); check("the first one added", same("first") == ["clock-small"], names()); done_(); shutit()
+    reset([]); openit(); snap("none"); check("none stays none", names() == [] and saved() == [], (names(), saved())); check("can still be edited", edit()); nudge(*shown("clock-small")); time.sleep(.3); down(); check("the first one added", same("first") == ["clock-small"], names()); done_(); shutit()
 def beside():
     reset(["clock-small", "calendar-medium"]); q, h = app("Letter", MON[0] + max(SW - 900, 20), MON[1] + 120, min(860, SW - 60), 560 if SH > 800 else 400); openit(); z = nc(); pr = z["panel"]; r = card("clock-small"); spots = [(r[2] + 80, r[1] + 80), (pr[0] - 60, MON[1] + 300), (pr[0] + 4, r[1] + 60)]; snap("beside")
     for x, y in spots: nudge(x, y); time.sleep(.3); say("under", (x, y), under(x, y))

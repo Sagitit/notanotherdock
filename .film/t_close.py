@@ -64,5 +64,5 @@ def quits():
         while p.poll() is None and time.time() - t < 8: time.sleep(.05)
         check(f"quit {int(gap * 1000)} ms after closing Settings: ends properly", p.poll() == 0, (p.poll(), round(time.time() - t, 1))); time.sleep(1); check("nothing left of it", not win("HarborDockWindow") and not win(S_)); stop(p) if p.poll() is None else None
         p = subprocess.Popen([r"D:\run\after\dockhunt.exe"], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LIQUID_TEST="1")); time.sleep(8); off()
-for f in (typed,): section(f)
+for f in (again, typed, dialogs, quits): section(f)
 done(p, out)

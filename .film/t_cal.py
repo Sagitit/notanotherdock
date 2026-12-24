@@ -16,7 +16,7 @@ def look_at(name, link, want, wait=8):
     check(f"{name}", (want in why) if isinstance(want, str) else sorted(got) == sorted(want), (want, why, got)); check(f"{name}: not frozen", not hung); esc(2); time.sleep(.5); return z
 def links():
     look_at("good", LINK + "/a.ics", ["Design review", "Lunch with Omar"])
-    look_at("not-a-calendar", LINK + "/page", "isn't a calendar"); look_at("missing", LINK + "/gone", "Couldn't read"); look_at("words", "my calendar", "isn't right"); look_at("half", "https://", ""); look_at("file", r"C:\Users\me\calendar.ics", ""); look_at("plain-http", "http://example.com/a.ics", ""); look_at("no-such-host", "https://calendar.nowhere.invalid/a.ics", "Couldn't read", 40); look_at("refused", "http://127.0.0.1:1/a.ics", "Couldn't read", 20); look_at("moved", LINK + "/moved", ["Design review", "Lunch with Omar"]); look_at("empty", LINK + "/empty.ics", []); look_at("one-bad-one-good", LINK + "/gone, " + LINK + "/a.ics", ["Design review", "Lunch with Omar"]); look_at("very-long", LINK + "/a.ics?" + "x" * 3000, ""); alive(p, "links")
+    look_at("not-a-calendar", LINK + "/page", "isn't a calendar"); look_at("missing", LINK + "/gone", "Couldn't read"); look_at("words", "my calendar", "isn't right"); look_at("half", "https://", ""); look_at("file", r"C:\Users\me\calendar.ics", ""); look_at("plain-http", "http://example.com/a.ics", "must be https"); look_at("no-such-host", "https://calendar.nowhere.invalid/a.ics", "Couldn't read", 40); look_at("refused", "http://127.0.0.1:1/a.ics", "Couldn't read", 20); look_at("moved", LINK + "/moved", ["Design review", "Lunch with Omar"]); look_at("empty", LINK + "/empty.ics", []); look_at("one-bad-one-good", LINK + "/gone, " + LINK + "/a.ics", ["Design review", "Lunch with Omar", "1 calendar failed"]); look_at("two-bad-one-good", LINK + "/gone, " + LINK + "/a.ics, " + LINK + "/page", ["Design review", "Lunch with Omar", "2 calendars failed"]); look_at("very-long", LINK + "/a.ics?" + "x" * 3000, ""); alive(p, "links")
 def slow():
     conf(**look(**dict(T, calendar_links=LINK + "/hang"))); openit(); pic("reading", (1500, 0, 1920, 760)); say("while it waits", agenda()); check("says it's reading", "Reading" in str(agenda()), agenda()); t = time.time(); esc(2); time.sleep(.3); openit(.8); check("opens again while it waits", nc_up()); esc(2); look_at("link-changed-meanwhile", LINK + "/a.ics", ["Design review", "Lunch with Omar"]); time.sleep(42); openit(); check("the slow one doesn't come back later", [r[1] for r in agenda() if r[0] == "today"][:1] == ["Design review"], agenda()); esc(2)
 def repeats():
@@ -32,7 +32,13 @@ def typed():
     if q:
         nudge((q[0] + q[2]) // 2, (q[1] + q[3]) // 2); time.sleep(.3); down(); t = LINK + "/a.ics"; subprocess.run(["powershell", "-c", f"Set-Clipboard '{t}'"]); u.keybd_event(0x11, 0, 0, 0); key(0x56); u.keybd_event(0x11, 0, 2, 0); time.sleep(.5); pic("settings-pasted", s); key(13); time.sleep(1); check("a pasted link is saved", cfg().get("calendar_links") == t, cfg().get("calendar_links")); shut(); openit(); time.sleep(2.5); check("and its events come", "Design review" in str(agenda()), agenda()); esc(2)
     else: shut(); check("the calendar's settings are found", False)
-for f in (typed,): section(f)
+def named():
+    # What Settings says about them.
+    for i, l in enumerate((LINK + "/a.ics, " + LINK + "/gone", "http://example.com/a.ics", LINK + "/a.ics")):
+        conf(**look(**dict(T, calendar_links=l))); openit(); time.sleep(4); esc(2); settings(out); page(5); time.sleep(.6); s = rect("HarborDockSettings")
+        for _ in range(30): nudge((s[0] + s[2] * 2) // 3, (s[1] + s[3]) // 2); wheel(-120); time.sleep(.04)
+        time.sleep(1); pic(f"settings-says-{i}", s); shut()
+for f in (links, named, typed): section(f)
 # The link is private: it may not be in any log.
 for f in glob.glob(cfgd + r"\**\*", recursive=True) + glob.glob(out + r"\**\*", recursive=True):
     if os.path.isfile(f) and not f.endswith("config.json"):

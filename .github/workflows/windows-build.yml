@@ -40,7 +40,6 @@ jobs:
         with: { persist-credentials: false }
       - run: |
           rustup toolchain install $env:TC --profile minimal
-          $l = Get-Content src\dock.rs; $l[5261]; $l[5268]; $l[5261] = ''; $l[5268] = ''; $l | Set-Content src\dock.rs
           cargo "+$env:TC" test --locked hidden_dock_search_layers -- --ignored --nocapture
   use:
     needs: build
@@ -72,6 +71,10 @@ jobs:
           - { n: hold, run: t_hold.py }
           - { n: blank, run: t_blank.py }
           - { n: old, run: t_old.py }
+          - { n: grow-one, run: t_grow.py }
+          - { n: grow-two, run: t_grow.py two, two: true }
+          - { n: ownmenu, run: t_ownmenu.py }
+          - { n: large, run: t_large.py }
           - { n: edge-new, run: t_edge.py after }
           - { n: edge-old, run: t_edge.py before }
           - { n: shelf-bar, run: t_shelf.py bar }
