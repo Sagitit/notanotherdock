@@ -80,6 +80,11 @@ fn smooth(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// When the effect is `p` into the icon (see `Genie::progress`).
+pub fn time(minimizing: bool, p: f32) -> f32 {
+    if minimizing { p } else { 1.0 - p.powf(1.0 / OUT) }
+}
+
 impl Genie {
     pub fn new(minimizing: bool, window: (f32, f32), icon: (f32, f32)) -> Genie {
         let back = icon.0 + icon.1 < window.0 + window.1;
@@ -142,6 +147,16 @@ mod tests {
     fn put(f: &Fold, across: f32, y: f32) -> [f32; 3] {
         let d = 1.0 + f.lean * y;
         [(y * f.long + f.top) / d, (y * f.slant + f.left) / d, (across * f.wide + y * f.slant + f.left) / d]
+    }
+
+    #[test]
+    fn time_is_progress_backwards() {
+        for minimizing in [true, false] {
+            let g = Genie::new(minimizing, CASES[0].0, CASES[0].1);
+            for p in [0.02, 0.18, 0.44, 0.9] {
+                assert!((g.progress(time(minimizing, p)) - p).abs() < 0.001);
+            }
+        }
     }
 
     #[test]

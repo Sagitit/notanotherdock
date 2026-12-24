@@ -29,8 +29,8 @@ pub struct Engine {
     device: CompositionGraphicsDevice,
     /// The drawing device under `device` (checked for a driver reset: see `lost`).
     d3d: ID3D11Device,
-    d2d: ID2D1Device,
-    dwrite: IDWriteFactory,
+    pub(crate) d2d: ID2D1Device,
+    pub(crate) dwrite: IDWriteFactory,
     _queue: DispatcherQueueController,
 }
 
@@ -149,16 +149,18 @@ pub const CROSS_FADE_MS: u32 = 340;
 impl Gfx {
     pub fn orient_dock(&self, matrix: windows::Foundation::Numerics::Matrix4x4) -> Result<()> {
         // Keep the auto-hide and drift animations in dock coordinates.
-        let parent = if let Ok(parent) = self.root.Parent() {
-            parent
-        } else {
-            let frame = self.compositor.CreateContainerVisual()?;
-            frame.SetRelativeSizeAdjustment(v2(1.,1.))?;
-            self._target.SetRoot(&frame)?;
-            frame.Children()?.InsertAtTop(&self.root)?;
-            frame
-        };
-        parent.SetTransformMatrix(matrix)
+        self.contain()?.SetTransformMatrix(matrix)
+    }
+    /// The container around `root` (made the first time).
+    pub fn contain(&self) -> Result<ContainerVisual> {
+        if let Ok(parent) = self.root.Parent() {
+            return Ok(parent);
+        }
+        let frame = self.compositor.CreateContainerVisual()?;
+        frame.SetRelativeSizeAdjustment(v2(1.,1.))?;
+        self._target.SetRoot(&frame)?;
+        frame.Children()?.InsertAtTop(&self.root)?;
+        Ok(frame)
     }
     pub fn new_icon_context(&self) -> Result<ID2D1DeviceContext> {
         unsafe { self.engine.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE) }

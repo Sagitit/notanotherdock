@@ -34,6 +34,7 @@ mod net;
 mod menu;
 mod jumplist;
 mod tiles;
+mod boxed;
 mod calendar;
 mod effects;
 mod liquid;
@@ -130,9 +131,24 @@ fn make_ready() -> bool {
         0 => menu::warm(&engine, zone),
         1 => calendar::warm(&engine, zone),
         2 => quick::warm(&engine, zone),
-        _ => {}
+        _ => return ready_weather(&engine),
     }
-    next < 2
+    true
+}
+
+/// The weather panel's pictures, a few at a time (see `cards::win::ready`). True while there are more.
+fn ready_weather(engine: &gfx::Engine) -> bool {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let cfg = config::Config::load().0;
+    let Some(look) = cfg.widget_look().filter(|_| widgets::enabled(&cfg, widgets::WidgetId::Weather)) else { return false };
+    let mut scales: Vec<f32> = vec![];
+    DOCKS.with_borrow(|docks| for d in docks {
+        let s = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(d.hwnd) }.max(96) as f32 / 96.0;
+        if !scales.contains(&s) { scales.push(s); }
+    });
+    let next = cards::win::ready(engine, look, &scales, NEXT.load(Ordering::Relaxed));
+    NEXT.store(next.unwrap_or(0), Ordering::Relaxed);
+    next.is_some()
 }
 
 /// Runs `f` on the dock that owns `hwnd`. Returns false if re-entered (e.g. while a menu is open).
@@ -712,6 +728,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     for_each_dock(|d| d.widgets_changed());
                     topbar::widgets_changed();
                     quick::media_changed();
+                    calendar::refresh();
                 },
                 TIMER_CONFIG => {
                     if settings::preview_active() {
@@ -1041,6 +1058,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 for_each_dock(|d| d.widgets_changed());
                 topbar::widgets_changed();
                 quick::media_changed();
+                calendar::refresh();
             }
             LRESULT(0)
         }
