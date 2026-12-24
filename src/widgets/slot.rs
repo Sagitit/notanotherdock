@@ -41,9 +41,14 @@ pub struct WidgetSlot {
     /// Each clickable part's [left, right] within the widget.
     pub zones: Vec<[f32; 2]>,
     pub hover: Option<usize>,
-    pub painted_hover: Option<usize>,
-    pub highlight: Option<SpriteVisual>,
-    pub highlight_alpha: f32,
+    /// Holds the light on each part under the mouse. It stays where it is while the pictures slide.
+    pub light: ContainerVisual,
+    pub lights: Vec<Light>,
+    /// What lights up for each part (see `Drawn::lights`), drawn `picture_w` wide.
+    pub lit: Vec<Vec<[f32; 2]>>,
+    pub picture_w: f32,
+    /// The light lies over the picture (on blocks with colours of their own), not behind it.
+    pub light_on_top: bool,
     pub pressed: Option<usize>,
     /// Resting left edge and width, as last given to the compositor.
     pub rest_l: f32,
@@ -58,19 +63,47 @@ pub struct WidgetSlot {
     pub spare: CompositionDrawingSurface,
     pub brush: CompositionSurfaceBrush,
     pub spare_brush: CompositionSurfaceBrush,
-    /// `P`: how far a takeover has got (0 to 1); `D`: how far (px) and which way it slides.
+    /// The two brushes cut to the glass's rounded shape, and what that shape was made for.
+    pub cut: CompositionMaskBrush,
+    pub spare_cut: CompositionMaskBrush,
+    pub cut_to: Option<(f32, f32)>,
+    /// `P`: how far a fade has got (0 to 1); `Y` and `T`: where a slide is and how long (px, see
+    /// `dock::bind_takeover`).
     pub fx: CompositionPropertySet,
     /// Until when a takeover is under way.
     pub fx_until: Option<std::time::Instant>,
+    /// From when the picture sliding in is near enough to its place for the next to follow it.
+    pub follow_from: Option<std::time::Instant>,
     /// Which way the mouse wheel last moved it on (0: it wasn't).
     pub scroll_dir: i32,
     /// How far (px) its edge is pulled past its narrowest or widest (see `stretch`).
     pub stretch: f32,
     /// Last successful paint, before temporary edge resistance.
     pub content_width: f32,
+    /// How wide it is with nothing in its way (and the width it was set to then), and how wide it
+    /// may be now, if that's less (see `widgets::share`).
+    pub want: (f32, Option<f32>),
+    pub squeezed: Option<f32>,
+}
+
+/// The light on one part under the mouse.
+pub struct Light {
+    pub sprite: SpriteVisual,
+    pub surface: CompositionDrawingSurface,
+    pub alpha: f32,
+    /// What it was last drawn for.
+    pub drawn: String,
 }
 
 impl WidgetSlot {
+    /// Everything on its glass, from the bottom up.
+    pub fn content(&self) -> Vec<Visual> {
+        use windows::core::Interface;
+        let (light, ghost, sprite) = (self.light.cast(), self.ghost.cast(), self.sprite.cast());
+        let order = if self.light_on_top { [ghost, sprite, light] } else { [light, ghost, sprite] };
+        order.into_iter().flatten().collect()
+    }
+
     pub fn left_name(&self) -> String {
         format!("W{}L", self.n)
     }

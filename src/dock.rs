@@ -494,8 +494,10 @@ struct SearchLayout {
     squash: bool,
     /// When the pills are in (or out again) and everything has settled.
     until: Option<std::time::Instant>,
+    /// The search field's ends the pills last went to or came from.
+    to: Option<(i32,i32)>,
     /// What the side pills follow, kept alive for as long as they do.
-    ties: std::cell::RefCell<Vec<squash::Tie>>,
+    tied: std::cell::RefCell<Option<squash::Tied>>,
 }
 
 pub struct Dock {
@@ -1689,7 +1691,10 @@ impl Dock {
     /// Positions every icon. Icons near the cursor grow and the row widens so the icon under it stays put.
     // Keep all islands on a short screen and invert the same scale for input.
     fn fit_rail(&mut self) {
-        if !self.cfg.layout.dock_edge.side() { return; }
+        if !self.cfg.layout.dock_edge.side() {
+            self.share_room();
+            return;
+        }
         let m = self.metrics();
         let physical = self.win_w * self.rail_scale;
         let apps = self.display_order().iter().map(|k| match k {
@@ -1710,6 +1715,19 @@ impl Dock {
             self.rail_scale = scale;
             self.win_w = physical/scale;
         }
+    }
+
+    /// How much room the widgets have left and right of the apps with the apps in the middle of
+    /// the screen, and the gap between them.
+    pub(super) fn widget_room(&self) -> ([f32; 2], f32) {
+        let m = self.metrics();
+        let order = self.display_order();
+        let icons: f32 = order.iter().map(|k| if matches!(k, Slot::Item(_) | Slot::Gap) { m.base } else { (m.s * 2.0).round() }).sum();
+        let apps = (icons + m.gap * order.len().saturating_sub(1) as f32).max(m.base) + 2.0 * self.side_pad(&m);
+        let gap = crate::widgets::px(self.cfg.layout.pill_spacing, m.s);
+        let tray = self.status_width();
+        let beside = (self.win_w - 2.0 * m.pad - apps) / 2.0;
+        ([beside, beside - if tray > 0.0 { tray + gap } else { 0.0 }], gap)
     }
 
     fn compute(&self, mouse: Option<f32>) -> Layout {
@@ -1971,8 +1989,9 @@ impl Dock {
             let room = !rest_l.is_nan();
             let moving = matches!(self.strip.held, Some(Held::Move { n, .. }) if n == w.n);
             let _ = w.island.SetIsVisible(room && !(joined && moving));
-            let _ = w.sprite.SetIsVisible(room);
-            let _ = w.ghost.SetIsVisible(room);
+            for v in w.content() {
+                let _ = v.SetIsVisible(room);
+            }
             if !room {
                 continue;
             }
@@ -2706,6 +2725,7 @@ impl Dock {
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_REGION);
         }
+        self.settle_squash();
         if !self.pointer.hovering {
             self.set_rest_region();
         } else {
@@ -4093,8 +4113,7 @@ impl Dock {
         if let Some(tint) = &self.visuals.tint { tint.SetColor(color(cfg.glass().tint))?; }
         let scale = v3(ratio, height, 1.);
         for w in &self.strip.slots {
-            w.sprite.SetScale(scale)?;
-            w.ghost.SetScale(scale)?;
+            for v in w.content() { v.SetScale(scale)?; }
         }
         if let Some(st) = &self.status {
             st.sprite.SetScale(scale)?;
@@ -4487,20 +4506,22 @@ fn bind<T: Interface>(c: &Compositor, target: &T, property: &str, expr: &str, re
     target.cast::<CompositionObject>()?.StartAnimation(&HSTRING::from(property), &ex)
 }
 
-/// A widget's new picture coming in as its `f.P` goes from 0 to 1, and the one before going.
-const TAKEOVER_IN: &str = "Clamp(f.P * 1.6, 0, 1)";
-const TAKEOVER_OUT: &str = "1 - Clamp(f.P * 1.6, 0, 1)";
+/// How much a widget's new picture shows as it takes over, and the one before. One fades into the
+/// other as `f.P` goes from 0 to 1, unless they slide (`f.T` isn't 0): then both show in full.
+const TAKEOVER_IN: &str = "(f.T == 0) ? Clamp(f.P * 1.6, 0, 1) : 1";
+const TAKEOVER_OUT: &str = "(f.T == 0) ? (1 - Clamp(f.P * 1.6, 0, 1)) : ((Abs(f.Y) > 0.01) ? 1 : 0)";
 
-/// The new picture slides in from `f.D` px away (below if more than zero) as the one before
-/// slides off the other way. Both follow the same `f.P`, so swapping which brush is which
-/// mid-way carries on smoothly.
-fn bind_takeover(c: &Compositor, incoming: &CompositionSurfaceBrush, outgoing: &CompositionSurfaceBrush, fx: &CompositionPropertySet, side:bool) -> Result<()> {
-    if side {
-        bind(c,incoming,"Offset","Vector2(f.D * (1 - f.P), 0)",&[("f",fx)])?;
-        return bind(c,outgoing,"Offset","Vector2(-f.D * f.P, 0)",&[("f",fx)]);
+/// Where a sliding widget's pictures are: the new one `f.Y` px from its place, going to 0, and
+/// the one before right behind it, `f.T` px away (above if more than zero), like a list turned by
+/// the wheel. They never lie over each other.
+pub(crate) const SLIDE_IN: &str = "f.Y";
+pub(crate) const SLIDE_OUT: &str = "f.Y - f.T";
+
+fn bind_takeover(c: &Compositor, incoming: &CompositionSurfaceBrush, outgoing: &CompositionSurfaceBrush, fx: &CompositionPropertySet, side: bool) -> Result<()> {
+    for (brush, at) in [(incoming, SLIDE_IN), (outgoing, SLIDE_OUT)] {
+        bind(c, brush, "Offset", &if side { format!("Vector2({at}, 0)") } else { format!("Vector2(0, {at})") }, &[("f", fx)])?;
     }
-    bind(c, incoming, "Offset", "Vector2(0, f.D * (1 - f.P))", &[("f", fx)])?;
-    bind(c, outgoing, "Offset", "Vector2(0, -f.D * f.P)", &[("f", fx)])
+    Ok(())
 }
 
 /// Writes a live value immediately (shown on the next frame).

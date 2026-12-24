@@ -265,12 +265,15 @@ pub struct BatteryWidget {
     /// Its devices gliding to their places as it's made wider or narrower, and the first it last drew.
     flow: super::flow::Flow,
     drawn_first: usize,
+    /// How the liquid that shows the levels swings, and whether the look it last drew has any.
+    slosh: super::slosh::Slosh,
+    liquid: bool,
 }
 
 impl Default for BatteryWidget {
     fn default() -> Self {
         WANTED.fetch_add(1, Ordering::Relaxed);
-        BatteryWidget { devices: None, shown: 0, first: 0, scrolls: false, flow: Default::default(), drawn_first: 0 }
+        BatteryWidget { devices: None, shown: 0, first: 0, scrolls: false, flow: Default::default(), drawn_first: 0, slosh: Default::default(), liquid: false }
     }
 }
 
@@ -311,6 +314,7 @@ impl Widget for BatteryWidget {
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
         let s = ctx.s;
+        self.liquid = false;
         let (pad, gap, size, icon) = (14.0 * s, 14.0 * s, 13.0 * s, 20.0 * s);
         let devices = self.devices.clone().unwrap_or_default();
         let message = match &self.devices {
@@ -339,7 +343,9 @@ impl Widget for BatteryWidget {
         }
         if let (Some(look), None) = (ctx.cfg.widget_look(), message) {
             use crate::cards::win::chips;
-            let chips: Vec<_> = devices.iter().map(|d| chips::Chip::Battery { symbol: symbol(d.kind), percent: d.percent.min(100) as u8, charging: d.charging }).collect();
+            self.liquid = look != crate::config::WidgetStyle::Flyouts && ctx.animate();
+            let swing = self.slosh.at(std::time::Instant::now());
+            let chips: Vec<_> = devices.iter().map(|d| chips::Chip::Battery { symbol: symbol(d.kind), percent: d.percent.min(100) as u8, charging: d.charging, swing }).collect();
             let turn = chips::Turn { first: &mut self.first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;
             (self.shown, self.scrolls) = (shown.items.len(), !shown.all);
@@ -381,11 +387,7 @@ impl Widget for BatteryWidget {
             }
         }
         let parts = self.flow.at(&target, std::time::Instant::now(), ctx.animate(), s);
-        let (hover, pressed) = (ctx.hover == Some(0), ctx.pressed == Some(0));
         paint(ctx, surface, w, |p| {
-            if hover {
-                p.hover(0.0, w, pressed)?;
-            }
             let mid = (p.h / 2.0).round();
             if let Some(m) = message {
                 let x = ((w - msg_w) / 2.0).round();
@@ -409,11 +411,21 @@ impl Widget for BatteryWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: shown as u8, page: if all { 0 } else { self.first as u32 } })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: shown as u8, page: if all { 0 } else { self.first as u32 }, ..Default::default() })
     }
 
     fn moving(&self) -> bool {
+        self.rearranging() || (self.liquid && self.slosh.moving())
+    }
+
+    fn rearranging(&self) -> bool {
         self.flow.moving(std::time::Instant::now())
+    }
+
+    fn knock(&mut self, dx: f32, dy: f32) {
+        if self.liquid {
+            self.slosh.knock(dx, dy, std::time::Instant::now());
+        }
     }
 
     fn scroll(&mut self, steps: i32) -> bool {

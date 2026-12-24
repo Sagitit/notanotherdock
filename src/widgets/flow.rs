@@ -29,12 +29,67 @@ pub struct Flow {
     start: Option<Instant>,
     /// The next change goes straight there (scrolled on to other items: they slide instead).
     jump: bool,
+    /// The same for parts side by side that share a width (see `side_by_side`).
+    spans: Vec<Span>,
+    spans_from: Vec<Span>,
+}
+
+/// One of several parts side by side: which, and its left and right edges (0 to 1 of the width).
+pub type Span = (u32, f32, f32);
+
+/// `parts` with those only in `with` added, each with no width where it would come in or went
+/// out: at the left edge of the next one that stays.
+fn joined(parts: &[Span], with: &[Span]) -> Vec<Span> {
+    let mut v = parts.to_vec();
+    for (i, w) in with.iter().enumerate() {
+        if !parts.iter().any(|p| p.0 == w.0) {
+            let at = with[i + 1..].iter().find_map(|n| parts.iter().find(|p| p.0 == n.0)).map_or(1.0, |p| p.1);
+            v.push((w.0, at, at));
+        }
+    }
+    v
 }
 
 impl Flow {
     /// The next change shows at once.
     pub fn jump(&mut self) {
         self.jump = true;
+    }
+
+    /// Where parts side by side are now, for parts that belong at `target`. While the same ones are
+    /// on show they're just there, however wide the widget is dragged. One that comes in opens up
+    /// between the others and one that goes closes, so they never lie over each other.
+    pub fn side_by_side(&mut self, target: &[Span], now: Instant, animate: bool) -> Vec<Span> {
+        let same = target.len() == self.spans.len() && target.iter().zip(&self.spans).all(|(a, b)| a.0 == b.0);
+        if !animate || self.jump || self.spans.is_empty() {
+            self.start = None;
+            self.jump = false;
+        } else if !same {
+            self.spans_from = self.spans_at(now);
+            self.start = Some(now);
+        }
+        self.spans = target.to_vec();
+        let v = self.spans_at(now);
+        if self.start.is_some_and(|st| now.saturating_duration_since(st) >= DUR) {
+            self.start = None;
+        }
+        v
+    }
+
+    fn spans_at(&self, now: Instant) -> Vec<Span> {
+        let Some(start) = self.start else { return self.spans.clone() };
+        let t = (now.saturating_duration_since(start).as_secs_f32() / DUR.as_secs_f32()).min(1.0);
+        if t >= 1.0 {
+            return self.spans.clone();
+        }
+        let p = 1.0 - (1.0 - t).powi(3);
+        let from = joined(&self.spans_from, &self.spans);
+        joined(&self.spans, &self.spans_from).into_iter()
+            .map(|(id, l, r)| match from.iter().find(|f| f.0 == id) {
+                Some(f) => (id, f.1 + (l - f.1) * p, f.2 + (r - f.2) * p),
+                None => (id, l, r),
+            })
+            .collect()
     }
 
     /// Whether parts are still moving (until drawn where they belong, settled).
@@ -71,6 +126,8 @@ impl Flow {
     /// come back appear at once.
     pub fn reset(&mut self) {
         self.settle(&[]);
+        self.spans.clear();
+        self.spans_from.clear();
     }
 
     /// Everything where it belongs, nothing moving.
@@ -110,6 +167,30 @@ impl Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_side_by_side_follow_a_drag_and_never_overlap() {
+        let mut f = Flow::default();
+        let now = Instant::now();
+        let mid = now + Duration::from_millis(60);
+        assert_eq!(f.side_by_side(&[(1, 0.0, 1.0)], now, true), [(1, 0.0, 1.0)]);
+        // Dragged wider, the same one on show: right there, no gliding after.
+        assert_eq!(f.side_by_side(&[(1, 0.02, 0.98)], now, true), [(1, 0.02, 0.98)]);
+        assert!(!f.moving(now));
+        // Room for a second one before it, then for only the first again half way.
+        for target in [vec![(0, 0.0, 0.5), (1, 0.5, 1.0)], vec![(0, 0.0, 1.0)], vec![(2, 0.0, 0.4), (0, 0.4, 1.0)]] {
+            for at in [now, mid] {
+                let mut v = f.side_by_side(&target, at, true);
+                assert!(f.moving(at));
+                v.sort_by(|a, b| a.1.total_cmp(&b.1));
+                assert!(v.iter().all(|s| s.2 >= s.1 - 1e-4), "{v:?}");
+                assert!(v.windows(2).all(|p| p[0].2 <= p[1].1 + 1e-4), "{v:?}");
+            }
+        }
+        let end = mid + DUR;
+        assert_eq!(f.side_by_side(&[(2, 0.0, 0.4), (0, 0.4, 1.0)], end, true).len(), 2);
+        assert!(!f.moving(end));
+    }
 
     #[test]
     fn clearing_mid_move_stops_the_frames() {

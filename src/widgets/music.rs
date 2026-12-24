@@ -357,7 +357,6 @@ impl Widget for MusicWidget {
             width: ctx.width,
             ink: ctx.light,
             behind: ctx.cfg.widget_look().and_then(|l| crate::cards::win::chips::backdrop(l, WidgetId::Music, n.art.as_deref().map(crate::cards::win::tint))).map(|c| (c, ctx.radius)),
-            veil: crate::cards::win::chips::veil(ctx).map(|dark| (dark, ctx.radius)),
             symbols: ctx.cfg.widget_look().is_some(),
         };
         let place = ctx.gfx.draw_music(surface, &look, ctx.h, ctx.s)?;
@@ -374,6 +373,7 @@ impl Widget for MusicWidget {
             max: place.max,
             form: if ctx.cfg.layout.dock_edge.side() { 1 + lines.len() as u8 } else { 0 },
             page: self.now.source as u32,
+            ..Default::default()
         })
     }
 
@@ -393,8 +393,8 @@ impl Widget for MusicWidget {
     fn attach_takeover(&mut self, c: &Compositor, ghost: &SpriteVisual, fx: &CompositionPropertySet, side: bool) -> Result<()> {
         let Some(sprite) = &self.sprite else { return Ok(()) };
         // The same moves as the pictures' (see `dock::bind_takeover`).
-        let (bar_box, fill) = Self::sliding_bar(c, sprite, fx, "f.D * (1 - f.P)", side)?;
-        let (old_box, old_fill) = Self::sliding_bar(c, ghost, fx, "-f.D * f.P", side)?;
+        let (bar_box, fill) = Self::sliding_bar(c, sprite, fx, crate::dock::SLIDE_IN, side)?;
+        let (old_box, old_fill) = Self::sliding_bar(c, ghost, fx, crate::dock::SLIDE_OUT, side)?;
         (self.bar_box, self.fill) = (Some(bar_box), Some(fill));
         (self.old_box, self.old_fill) = (Some(old_box), Some(old_fill));
         self.bar = None;

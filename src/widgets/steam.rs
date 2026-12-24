@@ -624,7 +624,7 @@ impl Widget for SteamWidget {
         let s = ctx.s;
         let (pad, size, icon) = (12.0 * s, 13.0 * s, 30.0 * s);
         let Some(first) = self.downloads.first().cloned() else {
-            return Ok(Drawn { w: 0.0, zones: vec![], min: 0.0, max: 0.0, form: 0, page: 0 });
+            return Ok(Drawn { w: 0.0, zones: vec![], min: 0.0, max: 0.0, form: 0, page: 0, ..Default::default() });
         };
         // A browser download's size isn't known: how much has come, and how fast, instead.
         let known = first.total > 0;
@@ -663,16 +663,12 @@ impl Widget for SteamWidget {
         let natural = 2.0 * pad + icon + gap + name_w.max(90.0 * s) + 8.0 * s + status_w + more_w;
         let max = (natural).ceil().min(520.0 * s).max(min);
         let w = ctx.width.unwrap_or(natural).clamp(min, max).round();
-        let (hover, pressed) = (ctx.hover == Some(0), ctx.pressed == Some(0));
         let frac = match first.phase {
             Phase::Downloading => first.frac,
             Phase::Installing | Phase::Verifying => 1.0,
             Phase::Preparing => 0.0,
         };
         paint(ctx, surface, w, |p| {
-            if hover {
-                p.hover(0.0, w, pressed)?;
-            }
             let mid = (p.h / 2.0).round();
             // The game's (or the browser's) icon.
             let top_y = mid - icon / 2.0;
@@ -713,7 +709,7 @@ impl Widget for SteamWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: 0, page: 0 })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: 0, page: 0, ..Default::default() })
     }
 
     fn brief(&self) -> super::Brief {
