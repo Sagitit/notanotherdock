@@ -58,6 +58,7 @@ jobs:
           - { n: closing, run: t_close.py }
           - { n: wide, run: t_wide.py }
           - { n: hold, run: t_hold.py }
+          - { n: blank, run: t_blank.py }
           - { n: old, run: t_old.py }
           - { n: long-liquid, run: t_long.py liquid 40 }
           - { n: long-acrylic, run: t_long.py acrylic 40 }

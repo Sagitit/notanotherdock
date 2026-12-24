@@ -88,3 +88,4 @@ sub("src/quick.rs", ("        all.into_iter().find(|&h| inside(self.rect(h)))", 
         all.into_iter().find(|&h| inside(self.rect(h)))'''))
 sub("src/calendar.rs", ("        self.hits().into_iter().find(|&h| inside(self.button(h)))", '''        { let p = self.stage.panel(); let _ = std::fs::write("D:\\\\hits.txt", self.hits().iter().map(|h| { let r = self.button(*h); format!("{h:?}|{}|{}|{}|{}\\n", p.left + r.left as i32, p.top + r.top as i32, p.left + r.right as i32, p.top + r.bottom as i32) }).collect::<String>() + &format!("panel|{}|{}|{}|{}\\n", p.left, p.top, p.right, p.bottom)); }
         self.hits().into_iter().find(|&h| inside(self.button(h)))'''))
+if not os.environ.get("OLD"): sub("src/dock/widget_strip.rs", ("            self.set_hover_region();\n        }\n        self.sharpen_status();\n", "            self.set_hover_region();\n        }\n        self.sharpen_status();\n        self.publish_tray_spots();\n"))

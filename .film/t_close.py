@@ -1,6 +1,6 @@
 from tkit import *
 # The Settings window as it comes and goes.
-paper(); out = r"D:\out\close"; S_ = "HarborDockSettings"; p = start("after", out, **look(background_color="acrylic")); time.sleep(6); off()
+a_ = (C.c_uint * 2)(8, 1); u.SystemParametersInfoW(0x49, 8, a_, 0); paper(); out = r"D:\out\close"; S_ = "HarborDockSettings"; p = start("after", out, **look(background_color="acrylic")); time.sleep(6); off()
 hw = lambda: [h for h in win(S_) if u.IsWindowVisible(H(h))]
 u.GetWindowLongW.restype = C.c_int
 def spawn(): return subprocess.Popen([r"D:\run\after\dockhunt.exe", "--settings"], env=dict(os.environ, TEMP=out, TMP=out))
@@ -18,12 +18,12 @@ def again():
     for gap in (0, .03, .08, .15, .22, .28, .32, .4, .6):
         if not hw(): spawn(); time.sleep(3)
         close_(); time.sleep(gap); spawn(); time.sleep(3); good(f"closed and reopened {int(gap * 1000)} ms later")
-    # From the dock's own menu: no new process, so quicker still.
-    for gap in (0, .1, .2, .3):
-        at(960, 1035); 
+    # From the bar's menu: no new process, so quicker still.
+    close_(); time.sleep(1); quick_conf(**look()); time.sleep(4)
+    for gap in (0, .05, .1, .2, .28, .35):
         if not hw(): spawn(); time.sleep(3)
-        front(hw()[0]); at(960, 1035); right(); r = next((r for n, r in menu() if "ettings" in n), None); say([n for n, _ in menu()]) if gap == 0 else None
-        if not r: say("no settings in the menu"); esc(2); break
+        at(*mid("Dock")); down(); r = next((r for n, r in menu() if "ettings" in n), None); say([n for n, _ in menu()]) if gap == 0 else None
+        if not r: check("Settings in the menu", False); esc(2); break
         u.SetCursorPos(int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)); time.sleep(.2); close_(); time.sleep(gap); click(); time.sleep(3); good(f"reopened from the menu {int(gap * 1000)} ms after closing")
     # Closed as it opens.
     close_(); time.sleep(1)
@@ -37,9 +37,9 @@ def typed():
     a = stat(p)
     for i, how in enumerate(("message", "button", "alt+f4", "message", "button")):
         spawn(); time.sleep(3); page(5); found = False
-        for t in [r[1] for r in rows() if r[0] == "tab"] or [None]:
-            if t: tab(t)
+        for _ in range(2):
             if any(r[0] == "row" and r[1] == "weather_city" for r in rows()): found = True; break
+            r, raw = show_row("weather"); say("weather row", raw); s = rect(S_); at(s[0] + 420, (r[1] + r[3]) // 2); down(); time.sleep(.6)
         if not found: say("tabs", [r[1] for r in rows() if r[0] == "tab"], [r[1] for r in rows() if r[0] == "row"]); check("the city's box is found", False); close_(); time.sleep(1); continue
         r, raw = show_row("weather_city"); at((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); down(); key(0x23); [key(8) for _ in range(12)]; w = ("PARIS", "CAIRO", "ROME", "LIMA", "OSLO")[i]; [key(ord(c)) for c in w]; pic("typed") if i == 0 else None; s = rect(S_)
         if how == "message": close_()
@@ -54,9 +54,9 @@ def dialogs():
     for i in range(40): spawn(); time.sleep(.9); close_(); time.sleep(.45)
     time.sleep(5); b = stat(p); say("opened 40 times", a, b); check("no growth from 40 openings", b["handles"] - a["handles"] < 120 and b["mb"] - a["mb"] < 40, (a, b))
 def quits():
-    global p
+    global p; quick_conf(**look()); time.sleep(4)
     for gap in (0, .1, .25):
-        spawn(); time.sleep(3); at(960, 1035); right(); r = next((r for n, r in menu() if "Quit" in n), None)
+        spawn(); time.sleep(3); at(*mid("Dock")); down(); say([n for n, _ in menu()]); r = next((r for n, r in menu() if "Quit" in n), None)
         if not r: say("no Quit", [n for n, _ in menu()]); check("Quit in the menu", False); return
         u.SetCursorPos(int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)); time.sleep(.3); close_(); time.sleep(gap); click(); t = time.time()
         while p.poll() is None and time.time() - t < 8: time.sleep(.05)

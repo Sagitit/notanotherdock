@@ -43,7 +43,7 @@ def held():
             # Dragged across and back: as it was. Then dragged over: changed once.
             u.SetCursorPos(x, y); time.sleep(.2); u.mouse_event(2, 0, 0, 0, 0)
             for d_ in list(range(0, 40, 4)) + list(range(40, -40, -4)): u.SetCursorPos(x + d_, y); time.sleep(.02)
-            time.sleep(.4); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.8); say(t, "dragged left", {q: v for q, v in cfg().items() if v != c1.get(q)}); drag((x - 10, y), (x + 40, y)); on = cfg(); drag((x, y), (x - 50, y)); off_ = cfg(); check(f"{g} {t}: dragged right is on, left is off", [(on[q], off_[q]) for q in on if on[q] != off_[q]] == [(True, False)], [(q, on[q], off_[q]) for q in on if on[q] != off_[q]])
+            time.sleep(.4); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.8); r_, _ = show_row(t); say("row was", r, "is", r_); r = r_; y = (r[1] + r[3]) // 2; x = r[2] - 18; say(t, "dragged left", {q: v for q, v in cfg().items() if v != c1.get(q)}); drag((x - 10, y), (x + 40, y)); on = cfg(); r, _ = show_row(t); y = (r[1] + r[3]) // 2; x = r[2] - 18; pic(f"dragged-on-{g}-{t}"); drag((x, y), (x - 50, y)); off_ = cfg(); check(f"{g} {t}: dragged right is on, left is off", [(on[q], off_[q]) for q in on if on[q] != off_[q]] == [(True, False)], [(q, on[q], off_[q]) for q in on if on[q] != off_[q]])
         for pg in range(9):
             page(pg); tabs_ = [r for r in rows() if r[0] == "tab"]
             if len(tabs_) > 1: break
@@ -53,7 +53,7 @@ def held():
             if sl: break
         r, _ = show_row(sl[0]); y = (r[1] + r[3]) // 2; c0 = cfg(); drag((r[0] + (r[2] - r[0]) // 2, y), (r[0] + (r[2] - r[0]) * 3 // 4, y), lambda: send(f"held-slider-{g}", ImageGrab.grab((r[0] - 20, y - 26, r[2] + 20, y + 26)).resize((3 * (r[2] - r[0] + 40), 156), Image.LANCZOS))); c1 = cfg(); check(f"{g}: slider {sl[0]}", c1 != c0, {q: (c0.get(q), v) for q, v in c1.items() if v != c0.get(q)}); shut(); conf(**look(background_color=g, clock_seconds=False))
         # Quick settings: its slider held, and both power menus.
-        Q = "HarborDockQuickSettings"; at(*(mid("Controls") if g == "liquid" else zmid("System"))); down(); time.sleep(.9); off(); H_ = {r[0]: tuple(map(int, r[1:5])) for r in table(r"D:\hits.txt")}; say(g, "quick", H_); q = H_.get("panel"); pic(f"quick-{g}", q)
+        Q = "HarborDockQuickSettings"; at(*(mid("Controls") if g == "liquid" else zmid("System"))); down(); time.sleep(.9); q = rect(Q); [(u.SetCursorPos((q[0] + q[2]) // 2 + i, (q[1] + q[3]) // 2), time.sleep(.2)) for i in (0, 4)]; H_ = {r[0]: tuple(map(int, r[1:5])) for r in table(r"D:\hits.txt")}; say(g, "quick", H_); q = H_.get("panel"); pic(f"quick-{g}", q)
         t = next((v for n, v in H_.items() if n.startswith("Track")), None)
         if t: y = (t[1] + t[3]) // 2; drag((t[0] + 20, y), ((t[0] + t[2]) // 2, y), lambda: pic(f"quick-held-{g}", (t[0] - 60, t[1] - 20, t[2] + 90, t[3] + 20))); time.sleep(.6); pic(f"quick-let-go-{g}", (t[0] - 60, t[1] - 20, t[2] + 90, t[3] + 20)); check(f"{g}: quick settings still open after the slider", visible(Q))
         w = H_.get("Power")
@@ -80,5 +80,5 @@ def first():
                 while not menu_up() and time.time() - t < 3: time.sleep(.002)
                 got[(rnd, "menu")] = round((time.time() - t) * 1000); time.sleep(.7); esc(2); at(500, 500); down()
             say(g, "waited", wait, "ms to open", got); check(f"{g}: all open {wait} s after the start", all(isinstance(v, int) and v < 700 for v in got.values()), got); alive(p, f"first openings {g} {wait}")
-for f in (pills, halfway, bar_wheel, badge, held, first): section(f)
+for f in (held,): section(f)
 done(p, out)

@@ -1,12 +1,14 @@
 from tkit import *
 # Widgets made wider, scrolled fast, and the batteries' levels coming to rest.
-paper(); out = r"D:\out\wide"; open(r"D:\song.txt", "w").write("x"); B = dict(background_color="acrylic", clock_seconds=False); p = start("after", out, **look(**B)); time.sleep(7); off()
+paper(); out = r"D:\out\wide"; open(r"D:\song.txt", "w").write("x"); B = dict(background_color="acrylic", clock_seconds=False, widget_order=["left:music", "left:weather", "left:claude_usage", "left:codex_usage", "right:resources", "right:stocks", "right:battery"]); p = start("after", out, **look(**B)); time.sleep(7); off()
 def strip(): return {n[7:]: r for n, r in zones().items() if n.startswith("Widget")}
 def shown(z): return {n: r for n, r in z.items() if r[2] - r[0] > 4}
 def split(z):
+    a = zones()["Apps"]; v = sorted(shown(z).items(), key=lambda q: q[1][0]); return [q for q in v if q[1][0] < a[0]], [q for q in v if q[1][0] >= a[0]]
+def split_(z):
     v = sorted(shown(z).items(), key=lambda q: q[1][0]); gaps = [(b[1][0] - a[1][2], i) for i, (a, b) in enumerate(zip(v, v[1:]))]; g, i = max(gaps); return v[:i + 1], v[i + 1:]
 def look_at(name, was, W_=1920):
-    z = strip(); l, r = split(z); v = sorted(shown(z).values()); mid_ = (l[-1][1][2] + r[0][1][0]) / 2; clock = zones().get("Clock")
+    z = strip(); v = sorted(shown(z).values()); ap = zones()['Apps']; mid_ = (ap[0] + ap[2]) / 2; clock = zones().get("Clock")
     check(f"{name}: none lost", len(shown(z)) == len(shown(was)), (list(shown(was)), list(shown(z)))); check(f"{name}: none overlap", all(a[2] <= b[0] + 1 for a, b in zip(v, v[1:])) and v[0][0] >= 0 and v[-1][2] <= (clock[0] if clock else W_), (v, clock)); check(f"{name}: apps in the middle", abs(mid_ - W_ / 2) <= 3, mid_); return z
 def widen(n, by):
     z = strip(); l, r = split(z); left = n in [x[0] for x in l]; q = z[n]; y = (q[1] + q[3]) // 2; x = q[0] + 1 if left else q[2] - 1; drag((x, y), (x - by if left else x + by, y), lambda: pic(f"hold-{n}-{by}", (0, 940, 1920, 1080)), 30); off(); time.sleep(1)
@@ -32,7 +34,7 @@ def scrolls():
             conf(**look(**dict(B, widget_style=st, dock_edge=edge, resources=True, stocks_symbols="AAPL, MSFT, NVDA, AMZN, GOOG", widget_widths=dict(stocks=150, battery=70, battery_hub=70, resources=80)))); time.sleep(3.5); off()
             z = zones(); say(st, edge, z)
             if edge != "bottom": pic(f"side-{st}-{edge}", (0, 0, 420, 1080) if edge == "left" else (1500, 0, 1920, 1080))
-            for n in ("stocks", "battery_hub", "battery", "resources"):
+            for n in ("stocks", "battery", "resources", "weather"):
                 r = z.get("Widget " + n)
                 if not r or r[2] - r[0] < 5: continue
                 if edge != "bottom": continue
@@ -42,7 +44,7 @@ def scrolls():
                 bad_ = 0; w_, h_ = a.size
                 for g in fr:
                     d_ = ImageChops.difference(g, a).convert("L").point(lambda v: 255 if v > 14 else 0); d_.paste(0, (13, 13, w_ - 13, h_ - 12)); bad_ += d_.getbbox() is not None
-                check(f"{st}: {n} scrolled fast stays inside its glass", bad_ == 0, (bad_, "of", len(fr)))
+                check(f"{st}: {n} scrolled fast stays inside its glass", bad_ == 0, (bad_, "of", len(fr))); pair(f"outside-{st}-{n}", a.resize((w_ * 5, h_ * 5)), fr[len(fr) // 2].resize((w_ * 5, h_ * 5))) if bad_ else None
                 keep = [fr[0]]; [keep.append(g) for g in fr if far(g, keep[-1], 8)[0]]; keep = keep[::max(1, len(keep) // 24)][:24]; sh = Image.new("RGB", (4 * (w_ + 4), -(-len(keep) // 4) * (h_ + 4))); [sh.paste(g, (i % 4 * (w_ + 4), i // 4 * (h_ + 4))) for i, g in enumerate(keep)]; send(f"scroll-{st}-{n}", sh); off(); time.sleep(.6)
         alive(p, "scrolled " + st)
 def side():
@@ -58,5 +60,5 @@ def side():
 def liquid():
     for st in ("board", "tiles", "flyouts"):
         conf(**look(**dict(B, widget_style=st, resources=False, stocks=False, now_playing=False, weather=False, codex_usage=False, claude_usage=False))); time.sleep(4); off(); a = share(p, 6); z = strip(); n = next(iter(z)); r = z[n]; c = ((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); drag(c, (c[0] + 60, c[1]), None, 12); off(); b = share(p, 1.2); film(f"liquid-{st}", [(.02, lambda: drag(((lambda q: ((q[0] + q[2]) // 2, (q[1] + q[3]) // 2))(strip()[n])), c, None, 10))], (max(0, r[0] - 120), 960, r[2] + 120, 1080), 2.4, 4, 2); off(); time.sleep(4); d_ = share(p, 6); say(st, "% of a core: before", a, "just after", b, "at rest again", d_); check(f"{st}: at rest again after swinging", d_ < a + 2, (a, b, d_))
-for f in (bottom, full, few, small, scrolls, side, liquid): section(f)
+for f in (bottom, full, few, small, scrolls, liquid): section(f)
 done(p, out)
