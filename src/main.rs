@@ -212,7 +212,7 @@ const TIMER_DESKTOP_RELEASED: usize = 48;
 const TIMER_SHOW_DESKTOP: usize = 49;
 const TIMER_WORK_AREA: usize = 50;
 /// The panels are made ready one by one, a moment after the start (see [`make_ready`]).
-const TIMER_READY: usize = 51;
+const TIMER_READY: usize = 63;
 /// Health checks in a row that found a dock hidden by Windows.
 static CLOAKED_CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The dock window seen hidden by Windows on the last health check (0: none).
