@@ -11,12 +11,12 @@ def look_at(name, was, W_=1920):
     z = strip(); v = sorted(shown(z).values()); ap = zones()['Apps']; mid_ = (ap[0] + ap[2]) / 2; clock = zones().get("Clock")
     check(f"{name}: none lost", len(shown(z)) == len(shown(was)), (list(shown(was)), list(shown(z)))); check(f"{name}: none overlap", all(a[2] <= b[0] + 1 for a, b in zip(v, v[1:])) and v[0][0] >= 0 and v[-1][2] <= (clock[0] if clock else W_), (v, clock)); check(f"{name}: apps in the middle", abs(mid_ - W_ / 2) <= 3, mid_); return z
 def widen(n, by):
-    z = strip(); l, r = split(z); left = n in [x[0] for x in l]; q = z[n]; y = (q[1] + q[3]) // 2; x = q[0] + 1 if left else q[2] - 1; drag((x, y), (x - by if left else x + by, y), lambda: pic(f"hold-{n}-{by}", (0, 940, 1920, 1080)), 30); off(); time.sleep(1)
+    z = strip(); l, r = split(z); left = n in [x[0] for x in l]; q = z[n]; y = (q[1] + q[3]) // 2; x = q[0] + 1 if left else q[2] - 1; drag((x, y), (x - by if left else x + by, y), lambda: pic(f"hold-{n}-{by}", (0, 940, 1920, 1080)), 30); off(); time.sleep(2.2)
 def kept(name):
     global p
     a = strip(); c = {q: cfg().get(q) for q in ("widget_widths", "widget_forms")}; stop(p); p = subprocess.Popen([r"D:\run\after\dockhunt.exe"], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LIQUID_TEST="1")); time.sleep(14); off(); b = strip(); check(f"{name}: sizes kept after a restart", all(abs((a[n][2] - a[n][0]) - (b[n][2] - b[n][0])) <= 2 for n in a if n in b) and list(a) == list(b), (a, b, c)); pic(name.replace(" ", "-") + "-restarted", (0, 940, 1920, 1080))
 def one(tag, W_=1920, **m):
-    conf(**look(**dict(B, **m))); time.sleep(3); off(); z = strip(); say(tag, z, zones().get("Clock")); pic(f"{tag}-start", (0, W_ * 9 // 16 - 140, W_, W_ * 9 // 16)); was = look_at(tag + " at the start", z, W_)
+    conf(**look(**dict(B, **m))); time.sleep(5); off(); z = strip(); say(tag, z, zones().get("Clock")); pic(f"{tag}-start", (0, W_ * 9 // 16 - 140, W_, W_ * 9 // 16)); was = look_at(tag + " at the start", z, W_)
     for n in list(shown(z)):
         for by in (120, 400, -500):
             w0 = strip()[n]; widen(n, by); z1 = look_at(f"{tag}: {n} by {by}", was, W_); say(n, by, w0[2] - w0[0], "->", z1[n][2] - z1[n][0], {k_: v[2] - v[0] for k_, v in z1.items()})
@@ -31,7 +31,7 @@ def small():
 def scrolls():
     for st in ("board", "flyouts", "tiles"):
         for edge in ("bottom", "left", "right"):
-            conf(**look(**dict(B, widget_style=st, dock_edge=edge, resources=True, stocks_symbols="AAPL, MSFT, NVDA, AMZN, GOOG", widget_widths=dict(stocks=150, battery=70, battery_hub=70, resources=80)))); time.sleep(3.5); off()
+            conf(**look(**dict(B, widget_style=st, dock_edge=edge, resources=True, stocks_symbols="AAPL, MSFT, NVDA, AMZN, GOOG", widget_widths=dict(stocks=150, battery=70, battery_hub=70, resources=80)))); time.sleep(5); off()
             z = zones(); say(st, edge, z)
             if edge != "bottom": pic(f"side-{st}-{edge}", (0, 0, 420, 1080) if edge == "left" else (1500, 0, 1920, 1080))
             for n in ("stocks", "battery", "resources", "weather"):

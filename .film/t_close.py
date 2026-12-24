@@ -34,6 +34,8 @@ def again():
     for i in range(3): spawn(); time.sleep(.05)
     time.sleep(3.5); good("opened three times at once"); close_(); close_(); time.sleep(1.2); check("closed twice at once", not win(S_)); alive(p, "opening and closing")
 def typed():
+    for g in ("acrylic", "liquid"): quick_conf(**look(background_color=g)); time.sleep(3); typed_(g)
+def typed_(g):
     a = stat(p)
     for i, how in enumerate(("message", "button", "alt+f4", "message", "button")):
         spawn(); time.sleep(3); page(5); found = False
@@ -41,9 +43,9 @@ def typed():
             if any(r[0] == "row" and r[1] == "weather_city" for r in rows()): found = True; break
             r, raw = show_row("weather"); say("weather row", raw); s = rect(S_); at(s[0] + 420, (r[1] + r[3]) // 2); down(); time.sleep(.6)
         if not found: say("tabs", [r[1] for r in rows() if r[0] == "tab"], [r[1] for r in rows() if r[0] == "row"]); check("the city's box is found", False); close_(); time.sleep(1); continue
-        r, raw = show_row("weather_city"); at((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); down(); key(0x23); [key(8) for _ in range(12)]; w = ("PARIS", "CAIRO", "ROME", "LIMA", "OSLO")[i]; [key(ord(c)) for c in w]; pic("typed") if i == 0 else None; s = rect(S_)
+        r, raw = show_row("weather_city"); at((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); down(); key(0x23); [key(8) for _ in range(12)]; w = ("PARIS", "CAIRO", "ROME", "LIMA", "OSLO")[i]; [key(ord(c)) for c in w]; pic("typed-" + g) if i == 0 else None; s = rect(S_)
         if how == "message": close_()
-        elif how == "button": u.SetCursorPos(s[0] + 29, s[1] + 27); time.sleep(.05); click()
+        elif how == "button": u.SetCursorPos(*((s[0] + 29, s[1] + 27) if g == 'liquid' else (s[2] - 21, s[1] + 14))); time.sleep(.05); click()
         else: u.keybd_event(0x12, 0, 0, 0); key(0x73); u.keybd_event(0x12, 0, 2, 0)
         time.sleep(1.5); c = cfg().get("weather_city"); check(f"text typed and closed by {how} is kept", c and c.lower() == w.lower(), (w, c)); check("and it's closed", not hw()); close_(); time.sleep(.8)
     say("typed", a, stat(p))

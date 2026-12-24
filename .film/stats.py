@@ -79,7 +79,7 @@ sub("src/dock/tray.rs", ("        self.publish_tray_spots();\n    }\n", '''     
             }
             let mut wr = RECT::default();
             unsafe { let _ = GetWindowRect(self.hwnd, &mut wr); }
-            for w in &self.strip.slots { t += &format!("Widget {}|{}|{}|{}|{}\\n", w.widget.id().key(), wr.left + w.rest_l as i32, wr.bottom - 60, wr.left + (w.rest_l + w.gw) as i32, wr.bottom); }
+            for (w, l) in self.strip.slots.iter().zip(&self.rest.widget_left) { let r = if l.is_finite() { l + w.state.w } else { 0.0 }; t += &format!("Widget {}|{}|{}|{}|{}\\n", w.widget.id().key(), wr.left + *l as i32, wr.bottom - 60, wr.left + r as i32, wr.bottom); }
             t += &format!("Apps|{}|{}|{}|{}\\n", wr.left + self.rest.left as i32, wr.bottom - 60, wr.left + self.rest.right as i32, wr.bottom);
             let _ = std::fs::write("D:\\\\zones.txt", t);
         }
@@ -89,4 +89,8 @@ sub("src/quick.rs", ("        all.into_iter().find(|&h| inside(self.rect(h)))", 
         all.into_iter().find(|&h| inside(self.rect(h)))'''))
 sub("src/calendar.rs", ("        self.hits().into_iter().find(|&h| inside(self.button(h)))", '''        { let p = self.stage.panel(); let _ = std::fs::write("D:\\\\hits.txt", self.hits().iter().map(|h| { let r = self.button(*h); format!("{h:?}|{}|{}|{}|{}\\n", p.left + r.left as i32, p.top + r.top as i32, p.left + r.right as i32, p.top + r.bottom as i32) }).collect::<String>() + &format!("panel|{}|{}|{}|{}\\n", p.left, p.top, p.right, p.bottom)); }
         self.hits().into_iter().find(|&h| inside(self.button(h)))'''))
+import re, glob
+for f_ in glob.glob('src/dock/*.rs') + ['src/dock.rs']:
+    t_ = open(f_, encoding='utf-8').read(); m_ = re.search(r'fn on_status_timer\(&mut self\)[^{]*\{\n', t_)
+    if m_ and not os.environ.get('OLD'): open(f_, 'w', encoding='utf-8', newline='').write(t_[:m_.end()] + '        self.publish_tray_spots();\n' + t_[m_.end():])
 if not os.environ.get("OLD"): sub("src/dock/widget_strip.rs", ("            self.set_hover_region();\n        }\n        self.sharpen_status();\n", "            self.set_hover_region();\n        }\n        self.sharpen_status();\n        self.publish_tray_spots();\n"))
