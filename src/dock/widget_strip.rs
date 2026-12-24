@@ -106,48 +106,45 @@ impl Dock {
         // Drawn at their own size, centred across (in glass gliding wider or narrower, or
         // stretched past its limits, the picture stays in the middle and isn't squeezed).
         for b in [&brush, &spare_brush] {
-            b.SetStretch(CompositionStretch::None)?;
-            if self.cfg.layout.dock_edge.side() && widget.id() != crate::widgets::WidgetId::Music {
-                b.SetScale(v2(0.5, 0.5))?;
-                b.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::MagLinearMinLinearMipLinear)?;
-            }
-            b.SetHorizontalAlignmentRatio(if self.cfg.layout.dock_edge.side() { 0.0 } else { 0.5 })?;
-            b.SetVerticalAlignmentRatio(0.0)?;
+            // (The song is drawn at its own size on a side dock too.)
+            surface_as_drawn(b, self.cfg.layout.dock_edge.side(), widget.id() != crate::widgets::WidgetId::Music)?;
         }
+        // Cut to the glass's rounded shape, so nothing sliding shows outside it.
+        let (cut, spare_cut) = (c.CreateMaskBrush()?, c.CreateMaskBrush()?);
+        cut.SetSource(&brush)?;
+        spare_cut.SetSource(&spare_brush)?;
         let sprite = c.CreateSpriteVisual()?;
-        sprite.SetBrush(&brush)?;
+        sprite.SetBrush(&cut)?;
         sprite.SetSize(v2(1.0, m.plate_h))?;
         bind(&c, &sprite, "Offset", &offset, &[("g", &g)])?;
         // As wide as its glass (which glides), so the picture never shows outside it.
         bind(&c, &sprite, "Size", &format!("Vector2(g.W{n}W, {})", m.plate_h), &[("g", &g)])?;
         let ghost = c.CreateSpriteVisual()?;
-        ghost.SetBrush(&spare_brush)?;
+        ghost.SetBrush(&spare_cut)?;
         ghost.SetSize(v2(1.0, m.plate_h))?;
         bind(&c, &ghost, "Offset", &offset, &[("g", &g)])?;
         bind(&c, &ghost, "Size", &format!("Vector2(g.W{n}W, {})", m.plate_h), &[("g", &g)])?;
         let fx = c.CreatePropertySet()?;
         fx.InsertScalar(&HSTRING::from("P"), 1.0)?;
-        fx.InsertScalar(&HSTRING::from("D"), 0.0)?;
+        fx.InsertScalar(&HSTRING::from("Y"), 0.0)?;
+        fx.InsertScalar(&HSTRING::from("T"), 0.0)?;
         bind(&c, &sprite, "Opacity", TAKEOVER_IN, &[("f", &fx)])?;
         bind(&c, &ghost, "Opacity", TAKEOVER_OUT, &[("f", &fx)])?;
         bind_takeover(&c, &brush, &spare_brush, &fx,self.cfg.layout.dock_edge.side())?;
         widget.attach(&c, &sprite)?;
         widget.attach_takeover(&c, &ghost, &fx, self.cfg.layout.dock_edge.side())?;
-        // Single-zone pills keep the hover fill separate from changing text and page transitions.
-        let highlight = if matches!(widget.id(),crate::widgets::WidgetId::Music | crate::widgets::WidgetId::Stocks) {
-            None
-        } else {
-            let fill=c.CreateSpriteVisual()?;
-            let v=if self.cfg.glass().light {0}else{255};
-            fill.SetBrush(&c.CreateColorBrushWithColor(windows::UI::Color{A:23,R:v,G:v,B:v})?)?;
-            fill.SetOpacity(0.)?;
-            sprite.Children()?.InsertAtBottom(&fill)?;
-            Some(fill)
-        };
+        // The light under the mouse has a place of its own: the pictures slide past it.
+        let light = c.CreateContainerVisual()?;
+        light.SetSize(v2(1.0, m.plate_h))?;
+        bind(&c, &light, "Offset", &offset, &[("g", &g)])?;
+        bind(&c, &light, "Size", &format!("Vector2(g.W{n}W, {})", m.plate_h), &[("g", &g)])?;
+        let light_on_top = crate::cards::win::chips::lights_blocks(&self.cfg, widget.id());
         if let Some(label) = &self.tooltip.label {
             self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&island, label)?;
             self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&ghost, label)?;
             self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&sprite, label)?;
+            let kids = self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?;
+            if light_on_top { kids.InsertAbove(&light, &sprite)? } else { kids.InsertBelow(&light, &ghost)? }
         }
         // Comes in softly.
         let mut fx_until = None;
@@ -183,20 +180,29 @@ impl Dock {
             spare_brush,
             fx,
             fx_until,
-            painted_hover: None,
-            highlight,
-            highlight_alpha: 0.,
+            follow_from: None,
+            cut,
+            spare_cut,
+            cut_to: None,
+            light,
+            lights: Vec::new(),
+            lit: Vec::new(),
+            picture_w: 0.0,
+            light_on_top,
             scroll_dir: 0,
             stretch: 0.0,
             content_width: 0.0,
+            want: (0.0, None),
+            squeezed: None,
         })
     }
 
     pub(super) fn drop_slot(&self, slot: &crate::widgets::slot::WidgetSlot) {
         if let Ok(children) = self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children() {
             let _ = children.Remove(&slot.island);
-            let _ = children.Remove(&slot.ghost);
-            let _ = children.Remove(&slot.sprite);
+            for v in slot.content() {
+                let _ = children.Remove(&v);
+            }
         }
     }
 
@@ -212,52 +218,49 @@ impl Dock {
         let saved = if self.cfg.layout.dock_edge.side() { None } else {
             self.cfg.widgets.widget_widths.get(slot.widget.id().key()).map(|w| crate::widgets::px(*w, m.s))
         };
+        // Sharing the room beside the apps, it may get less.
+        let width = slot.squeezed.map(|w| saved.unwrap_or(w).min(w)).or(saved);
         // No hover highlight while it's being resized.
         let (hover, pressed) = if resizing { (None, None) } else { (slot.hover, slot.pressed) };
         if resizing {
             crate::widgets::mark_resizing();
         }
-        let (hover,pressed)=if let Some(fill)=&slot.highlight{
-            let alpha=if hover.is_none(){0.}else if hover==pressed{0.55}else{1.};
-            if slot.highlight_alpha!=alpha{
-                slot.highlight_alpha=alpha;
-                let run=||->Result<()>{
-                    if dur==0 || crate::motion::reduced(){return fill.SetOpacity(alpha)}
-                    let a=c.CreateScalarKeyFrameAnimation()?;
-                    a.InsertExpressionKeyFrame(0.,&HSTRING::from("this.StartingValue"))?;
-                    a.InsertKeyFrameWithEasingFunction(1.,alpha,&c.CreateCubicBezierEasingFunction(v2(0.32,0.05),v2(0.28,1.))?)?;
-                    a.SetDuration(ms((dur*2).clamp(180,500)))?;
-                    fill.StartAnimation(&HSTRING::from("Opacity"),&a)
-                };
-                if run().is_err(){let _=fill.SetOpacity(alpha);}
-                slot.painted_hover=hover;
-            }
-            (None,None)
-        }else{(hover,pressed)};
-        let mut ctx = widget_ctx(&self.gfx, &self.cfg, &m, &c, slot.widget.id(), hover, pressed, saved);
+        let mut ctx = widget_ctx(&self.gfx, &self.cfg, &m, &c, slot.widget.id(), hover, pressed, width);
         if self.cfg.layout.dock_edge.side() {
             ctx.preferred_form = Some(self.cfg.widgets.side_widget_forms.get(slot.widget.id().key()).copied().unwrap_or(1).clamp(1, 3));
-        } else if saved.is_some() && !matches!(self.strip.held, Some(Held::Resize { i: index, .. }) if index == i) {
+        } else if saved.is_some() && slot.squeezed.is_none() && !matches!(self.strip.held, Some(Held::Resize { i: index, .. }) if index == i) {
             ctx.preferred_form = self.cfg.widgets.widget_forms.get(slot.widget.id().key()).copied()
                 .or_else(||slot.form.filter(|&f| f > 0));
         }
-        // Music hover moves a visual in sync(), without swapping drawing surfaces.
-        let (hover, pressed) = if slot.widget.id() == crate::widgets::WidgetId::Music {
-            (None, None)
-        } else { (hover, pressed) };
-        let key = format!("{:?}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}", self.cfg.widget_look(), slot.widget.key(&ctx), ctx.h, ctx.s, ctx.width, ctx.preferred_form, hover, pressed, ctx.light);
+        let on_top = crate::cards::win::chips::lights_blocks(&self.cfg, slot.widget.id());
+        if slot.light_on_top != on_top && let Ok(kids) = self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children() {
+            slot.light_on_top = on_top;
+            let _ = kids.Remove(&slot.light);
+            let _ = if on_top { kids.InsertAbove(&slot.light, &slot.sprite) } else { kids.InsertBelow(&slot.light, &slot.ghost) };
+        }
+        let (inset, round) = crate::cards::win::chips::frame(&ctx);
+        if slot.cut_to != Some((inset, round)) && let Ok(shape) = self.gfx.rounded_inside(round, inset, None) {
+            let _ = slot.cut.SetMask(&shape);
+            let _ = slot.spare_cut.SetMask(&shape);
+            slot.cut_to = Some((inset, round));
+        }
+        // (The light under the mouse is no part of the picture.)
+        let key = format!("{:?}|{}|{}|{}|{:?}|{:?}|{}", self.cfg.widget_look(), slot.widget.key(&ctx), ctx.h, ctx.s, ctx.width, ctx.preferred_form, ctx.light);
         if key != slot.drawn {
             let now = std::time::Instant::now();
             // Scrolled on, or resized, while the last change is still coming in: finish it at once.
             if resizing && slot.fx_until.is_some_and(|t| t > now) {
                 let _ = slot.fx.StopAnimation(&HSTRING::from("P"));
                 let _ = slot.fx.InsertScalar(&HSTRING::from("P"), 1.0);
+                let _ = still(&slot.fx);
                 slot.fx_until = None;
             }
             // Mid-change, the spare surface is still showing the picture going: draw over this one.
             let same_player = slot.widget.id() == crate::widgets::WidgetId::Music
                 && slot.page.is_some() && slot.scroll_dir == 0 && !resizing;
-            let busy = same_player || slot.fx_until.is_some_and(|t| t > now);
+            // (Scrolled on once the last is nearly in its place, the next one follows it in.)
+            let follows = slot.scroll_dir != 0 && !resizing && slot.follow_from.is_some_and(|t| t <= now);
+            let busy = same_player || (!follows && slot.fx_until.is_some_and(|t| t > now));
             let target = if busy { slot.surface.clone() } else { slot.spare.clone() };
             if !busy {
                 slot.widget.leaving();
@@ -266,26 +269,18 @@ impl Dock {
                 slot.drawn = key;
                 // The new picture takes over: it shows on the widget, the last on the ghost.
                 if !busy {
-                    // Whatever came before is over (even if the compositor ran late).
+                    // Whatever faded before is over (even if the compositor ran late).
                     let _ = slot.fx.StopAnimation(&HSTRING::from("P"));
                     let _ = slot.fx.InsertScalar(&HSTRING::from("P"), 1.0);
                     std::mem::swap(&mut slot.surface, &mut slot.spare);
                     std::mem::swap(&mut slot.brush, &mut slot.spare_brush);
-                    let _ = slot.sprite.SetBrush(&slot.brush);
-                    let _ = slot.ghost.SetBrush(&slot.spare_brush);
+                    std::mem::swap(&mut slot.cut, &mut slot.spare_cut);
+                    let _ = slot.sprite.SetBrush(&slot.cut);
+                    let _ = slot.ghost.SetBrush(&slot.spare_cut);
                     let _ = bind_takeover(&c, &slot.brush, &slot.spare_brush, &slot.fx,self.cfg.layout.dock_edge.side());
                 }
-                if let Some(fill)=&slot.highlight{
-                    let (gap,r)=crate::widgets::paint::hover_shape(ctx.radius,ctx.s,ctx.h,drawn.w);
-                    let size=v2((drawn.w-2.*gap).max(0.),(ctx.h-2.*gap).max(0.));
-                    let _=fill.SetOffset(v3(gap,gap,0.));
-                    let _=fill.SetSize(size);
-                    if let Ok(shape)=c.CreateRoundedRectangleGeometry(){
-                        let _=shape.SetSize(size);
-                        let _=shape.SetCornerRadius(v2(r,r));
-                        if let Ok(clip)=c.CreateGeometricClipWithGeometry(&shape){let _=fill.SetClip(&clip);}
-                    }
-                }
+                slot.lit = if drawn.lights.is_empty() { drawn.zones.iter().map(|z| vec![*z]).collect() } else { drawn.lights };
+                slot.picture_w = drawn.w;
                 slot.zones = drawn.zones;
                 // Other items on show slide in (up when scrolled on); made wider or narrower, the
                 // new layout crossfades rather than popping. Its own contents changing (a price
@@ -298,29 +293,56 @@ impl Dock {
                     crate::widgets::slot::Motion::Full
                 };
                 let before = slot.form.zip(slot.page);
-                let highlight = slot.highlight.is_none() && slot.painted_hover != hover && before == Some((drawn.form, drawn.page));
-                if slot.highlight.is_none(){slot.painted_hover = hover;}
-                let how = if highlight && !busy && !resizing && motion != crate::widgets::slot::Motion::Off && !slot.widget.moving() {
-                    crate::widgets::slot::Change::Fade
-                } else if busy || slot.widget.moving() { crate::widgets::slot::Change::Still } else { crate::widgets::slot::change(before, (drawn.form, drawn.page), resizing, slot.scroll_dir, motion) };
+                let how = if busy || slot.widget.moving() { crate::widgets::slot::Change::Still } else { crate::widgets::slot::change(before, (drawn.form, drawn.page), resizing, slot.scroll_dir, motion) };
                 if slot.page != Some(drawn.page) { slot.scroll_dir = 0; }
-                let (dist, dur_ms) = match how {
-                    crate::widgets::slot::Change::Slide(dir) => (dir as f32 * ctx.h * 0.52, 330 * self.cfg.dock_ms() / 140),
-                    crate::widgets::slot::Change::Fade => (0.0, if highlight { 360 } else if resizing { 160 } else { 260 } * self.cfg.dock_ms() / 140),
-                    crate::widgets::slot::Change::Still => (0.0, 0),
+                let ease = |a: &ScalarKeyFrameAnimation, to: f32| -> Result<()> {
+                    // Quick to leave, settling softly (like a flick coming to rest).
+                    a.InsertKeyFrameWithEasingFunction(1.0, to, &c.CreateCubicBezierEasingFunction(v2(0.22, 0.55), v2(0.28, 1.0))?)
                 };
-                if dur_ms > 0 {
-                    let go = || -> Result<()> {
-                        slot.fx.InsertScalar(&HSTRING::from("D"), dist)?;
-                        let a = c.CreateScalarKeyFrameAnimation()?;
-                        a.InsertKeyFrame(0.0, 0.0)?;
-                        // Quick to leave, settling softly (like a flick coming to rest).
-                        a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &c.CreateCubicBezierEasingFunction(v2(0.22, 0.55), v2(0.28, 1.0))?)?;
-                        a.SetDuration(ms(dur_ms))?;
-                        slot.fx.StartAnimation(&HSTRING::from("P"), &a)
-                    };
-                    if go().is_ok() {
-                        slot.fx_until = Some(now + std::time::Duration::from_millis(dur_ms as u64));
+                let fx = &slot.fx;
+                let (y, t) = (HSTRING::from("Y"), HSTRING::from("T"));
+                match how {
+                    crate::widgets::slot::Change::Slide(dir) => {
+                        let dur_ms = 330 * self.cfg.dock_ms() / 140;
+                        // One behind the other, as far apart as the blocks in a row are.
+                        let length = if self.cfg.layout.dock_edge.side() { drawn.w } else { ctx.h };
+                        let step = dir as f32 * (length - 2.0 * inset + if inset > 0.0 { (4.0 * ctx.s).round() } else { 0.0 });
+                        let go = || -> Result<()> {
+                            fx.InsertScalar(&t, step)?;
+                            let a = c.CreateScalarKeyFrameAnimation()?;
+                            // From wherever the last one is: it carries on out as this comes in.
+                            a.InsertExpressionKeyFrame(0.0, &HSTRING::from(format!("this.StartingValue + ({step})")))?;
+                            ease(&a, 0.0)?;
+                            a.SetDuration(ms(dur_ms))?;
+                            fx.StartAnimation(&y, &a)
+                        };
+                        if go().is_ok() {
+                            let after = |part: f32| now + std::time::Duration::from_millis((dur_ms as f32 * part) as u64);
+                            slot.fx_until = Some(after(1.0));
+                            // (With this curve it's then 0.15 of the way off.)
+                            slot.follow_from = Some(after(0.45));
+                        }
+                    }
+                    crate::widgets::slot::Change::Fade => {
+                        let dur_ms = if resizing { 160 } else { 260 } * self.cfg.dock_ms() / 140;
+                        let go = || -> Result<()> {
+                            still(fx)?;
+                            let a = c.CreateScalarKeyFrameAnimation()?;
+                            a.InsertKeyFrame(0.0, 0.0)?;
+                            ease(&a, 1.0)?;
+                            a.SetDuration(ms(dur_ms))?;
+                            fx.StartAnimation(&HSTRING::from("P"), &a)
+                        };
+                        if go().is_ok() {
+                            slot.fx_until = Some(now + std::time::Duration::from_millis(dur_ms as u64));
+                            slot.follow_from = None;
+                        }
+                    }
+                    crate::widgets::slot::Change::Still => {
+                        if !busy {
+                            let _ = still(fx);
+                            slot.follow_from = None;
+                        }
                     }
                 }
                 slot.page = Some(drawn.page);
@@ -328,6 +350,9 @@ impl Dock {
                 slot.state.min = drawn.min;
                 slot.state.max = drawn.max;
                 slot.content_width = drawn.w;
+                if slot.squeezed.is_none() {
+                    slot.want = (drawn.w, saved);
+                }
             }
         }
         // Pulling past a limit changes only the glass. Keep the existing
@@ -349,6 +374,9 @@ impl Dock {
                     glide_section(&c, g, &name, &mut slot.gw, glass_w, dur);
                 }
             }
+        }
+        if slot.widget.id() != crate::widgets::WidgetId::Music {
+            let _ = light_up(&c, slot, &ctx, dur);
         }
         slot.widget.sync(&ctx);
         if slot.widget.moving() {
@@ -375,6 +403,70 @@ impl Dock {
         if !self.strip.slots.iter().any(|w| w.widget.moving()) {
             self.strip.flow_frames.stop();
         }
+    }
+
+    /// Makes the widgets on each side of the apps as wide as there's room for with the apps in the
+    /// middle of the screen (see `widgets::share`). One being made wider goes before the others.
+    pub(super) fn share_room(&mut self) {
+        if self.visuals.live.is_some() || self.cfg.layout.dock_edge.side() || self.strip.slots.is_empty() {
+            return;
+        }
+        let s = self.metrics().s;
+        let first = match self.strip.held {
+            Some(Held::Resize { i, .. }) => self.strip.slots.get(i).map(|w| w.widget.id()),
+            _ => None,
+        };
+        let (room, gap) = self.rooms();
+        for (strip, room) in [crate::widgets::Strip::Left, crate::widgets::Strip::Right].into_iter().zip(room) {
+            // (Twice: with the room back, one may turn out wider than it was.)
+            for _ in 0..2 {
+                let (at, items): (Vec<usize>, Vec<_>) = self.strip.slots.iter().enumerate()
+                    .filter(|(_, w)| w.strip == strip && w.content_width > 0.0)
+                    .map(|(i, w)| {
+                        let id = w.widget.id();
+                        let set = self.cfg.widgets.widget_widths.get(id.key()).map(|v| crate::widgets::px(*v, s));
+                        let want = if w.squeezed.is_none() || set == w.want.1 { w.want.0 } else { set.unwrap_or(w.want.0).clamp(w.state.min, w.state.max.max(w.state.min)) };
+                        (i, crate::widgets::StripItem { id, want, min: w.state.min.min(want) })
+                    })
+                    .unzip();
+                let mut changed = false;
+                for ((&i, item), w) in at.iter().zip(&items).zip(crate::widgets::share(&items, first, gap, room)) {
+                    let squeezed = (w < item.want - 0.5).then(|| w.floor());
+                    if self.strip.slots[i].squeezed != squeezed {
+                        self.strip.slots[i].squeezed = squeezed;
+                        self.redraw_widget(i);
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The room on each side of the apps. A side that's too full even with its widgets at their
+    /// narrowest pushes the apps over, into the other side's.
+    fn rooms(&self) -> ([f32; 2], f32) {
+        let (room, gap) = self.widget_room();
+        let over = |strip, room: f32| (self.strip.slots.iter().filter(|w| w.strip == strip && w.content_width > 0.0).map(|w| w.state.min + gap).sum::<f32>() - room).max(0.0);
+        let (l, r) = (over(crate::widgets::Strip::Left, room[0]), over(crate::widgets::Strip::Right, room[1]));
+        ([room[0] - r, room[1] - l], gap)
+    }
+
+    /// How wide widget `i` can be made: the others on its side give way down to their narrowest,
+    /// and the apps stay where they are.
+    fn widest(&self, i: usize) -> f32 {
+        let w = &self.strip.slots[i];
+        if self.cfg.layout.dock_edge.side() {
+            return w.state.max;
+        }
+        let (room, gap) = self.rooms();
+        let others: f32 = self.strip.slots.iter().enumerate()
+            .filter(|(k, o)| *k != i && o.strip == w.strip && o.content_width > 0.0)
+            .map(|(_, o)| o.state.min + gap)
+            .sum();
+        (room[(w.strip == crate::widgets::Strip::Right) as usize] - others - gap).floor().max(w.state.min)
     }
 
     /// An island came, went or changed width: lay the dock out again around it.
@@ -560,9 +652,10 @@ impl Dock {
                 let Some(w) = self.strip.slots.get(i) else { return true };
                 // Keep the starting scale when growing a crowded dock changes its fit.
                 let delta = (x * self.rail_scale - x0) / scale;
-                let width = crate::widgets::slot::resize_width(w0, delta, left, w.state.min, w.state.max);
+                let widest = self.widest(i);
+                let width = crate::widgets::slot::resize_width(w0, delta, left, w.state.min, w.state.max.min(widest));
                 // Temporary overshoot never becomes a saved size.
-                let give = crate::widgets::slot::stretch(w0, delta, left, w.state.min, w.state.max, 10.0 * m.s);
+                let give = crate::widgets::slot::stretch(w0, delta, left, w.state.min, w.state.max, 10.0 * m.s).min((widest - width).max(0.0));
                 let key = w.widget.id().key().to_string();
                 if self.cfg.layout.dock_edge.side() {
                     if let Some(Held::Resize { extent, .. }) = &mut self.strip.held { *extent = width; }
@@ -571,6 +664,7 @@ impl Dock {
                     self.cfg.widgets.widget_widths.insert(key, width / m.s);
                 }
                 self.strip.slots[i].stretch = give;
+                self.strip.slots[i].squeezed = None;
                 if self.redraw_widget(i) {
                     self.relayout_islands();
                 }
@@ -623,7 +717,9 @@ impl Dock {
         let Some(g) = self.visuals.g.clone() else { return };
         if let Some(w) = self.strip.slots.iter_mut().find(|w| w.n == n) {
             let _ = w.island.SetIsVisible(self.cfg.layout.pill_spacing != 0.0);
-            let _ = w.sprite.SetIsVisible(true);
+            for v in w.content() {
+                let _ = v.SetIsVisible(true);
+            }
             snap(&g, &w.left_name(), &mut w.rest_l, left.round());
             set(&g, &w.mag_name(), 0.0);
         }
@@ -655,7 +751,7 @@ impl Dock {
         // Picked up: it goes above the other widgets, so it passes over them, not under.
         if up {
             if let (Some(label), Ok(kids)) = (&self.tooltip.label, self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()) {
-                for v in [w.island.cast::<Visual>(), w.ghost.cast::<Visual>(), w.sprite.cast::<Visual>()].into_iter().flatten() {
+                for v in w.island.cast::<Visual>().into_iter().chain(w.content()) {
                     let _ = kids.Remove(&v);
                     let _ = kids.InsertBelow(&v, label);
                 }
@@ -664,7 +760,7 @@ impl Dock {
         // It grows a little as it lifts and settles back as it's put down, on the dock's spring.
         let (frames, total) = dock_spring();
         let dur = (total * self.cfg.dock_ms() as f32 / 140.0).round().max(1.0) as u32;
-        for v in [w.island.cast::<Visual>(), w.ghost.cast::<Visual>(), w.sprite.cast::<Visual>()].into_iter().flatten() {
+        for v in w.island.cast::<Visual>().into_iter().chain(w.content()) {
             let _ = v.SetCenterPoint(centre);
             let run = || -> Result<()> {
                 if self.cfg.dock_ms() == 0 || crate::motion::reduced() {
@@ -761,6 +857,10 @@ impl Dock {
                     self.relayout_islands();
                 }
                 if let Some(w) = self.strip.slots.get(i) {
+                    // Those that made room for it keep the size they have now.
+                    let s = self.metrics().s;
+                    let gave: Vec<_> = self.strip.slots.iter().filter(|o| o.strip == w.strip && o.squeezed.is_some())
+                        .map(|o| (o.widget.id().key().to_string(), o.content_width / s, o.form)).collect();
                     let key = w.widget.id().key().to_string();
                     let width = self.cfg.widgets.widget_widths.get(&key).copied();
                     let form = w.form;
@@ -770,6 +870,10 @@ impl Dock {
                         } else if let Some(v) = width {
                             if let Some(f) = form { c.widgets.widget_forms.insert(key.clone(), f); }
                             c.widgets.widget_widths.insert(key, v);
+                            for (key, w, form) in gave {
+                                if let Some(f) = form { c.widgets.widget_forms.insert(key.clone(), f); }
+                                c.widgets.widget_widths.insert(key, w);
+                            }
                         }
                     });
                 }
@@ -1054,4 +1158,67 @@ impl Dock {
         let left = *self.layout.widget_left.get(i)?;
         Some((format!("widget:{}{zone}:{tip}", w.widget.id().key()), tip, left + (z[0] + z[1]) / 2.0))
     }
+}
+
+/// No slide under way: the pictures are in their places.
+fn still(fx: &CompositionPropertySet) -> Result<()> {
+    for k in ["Y", "T"] {
+        fx.StopAnimation(&HSTRING::from(k))?;
+        fx.InsertScalar(&HSTRING::from(k), 0.0)?;
+    }
+    Ok(())
+}
+
+/// Lights up the part of a widget under the mouse, and puts out the others, each fading by itself.
+fn light_up(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: &crate::widgets::Ctx, dur: u32) -> Result<()> {
+    for i in 0..slot.lights.len().max(ctx.hover.map_or(0, |h| h + 1)) {
+        let on = ctx.hover == Some(i) && i < slot.lit.len();
+        if i >= slot.lights.len() {
+            let surface = ctx.gfx.new_surface(1.0, 1.0)?;
+            let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
+            surface_as_drawn(&brush, ctx.cfg.layout.dock_edge.side(), true)?;
+            let sprite = c.CreateSpriteVisual()?;
+            sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            sprite.SetBrush(&brush)?;
+            sprite.SetOpacity(0.0)?;
+            slot.light.Children()?.InsertAtTop(&sprite)?;
+            slot.lights.push(crate::widgets::slot::Light { sprite, surface, alpha: 0.0, drawn: String::new() });
+        }
+        let light = &mut slot.lights[i];
+        if on {
+            let key = format!("{:?}|{}|{}|{:?}|{}|{}|{}", slot.lit[i], slot.picture_w, ctx.h, ctx.cfg.widget_look(), ctx.radius, ctx.s, ctx.light);
+            if light.drawn != key {
+                crate::widgets::paint::light(ctx, &light.surface, slot.picture_w, &slot.lit[i])?;
+                light.drawn = key;
+            }
+        }
+        let alpha = if !on { 0.0 } else if ctx.hover == ctx.pressed { 0.55 } else { 1.0 };
+        if light.alpha == alpha {
+            continue;
+        }
+        light.alpha = alpha;
+        if !ctx.animate() {
+            let _ = light.sprite.StopAnimation(&HSTRING::from("Opacity"));
+            light.sprite.SetOpacity(alpha)?;
+            continue;
+        }
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertExpressionKeyFrame(0.0, &HSTRING::from("this.StartingValue"))?;
+        a.InsertKeyFrameWithEasingFunction(1.0, alpha, &c.CreateCubicBezierEasingFunction(v2(0.32, 0.05), v2(0.28, 1.0))?)?;
+        a.SetDuration(ms((dur * 2).clamp(180, 500)))?;
+        light.sprite.StartAnimation(&HSTRING::from("Opacity"), &a)?;
+    }
+    Ok(())
+}
+
+/// A widget's picture at the size it was drawn, centred across.
+/// `double`: on a side dock it's drawn twice as big.
+fn surface_as_drawn(b: &CompositionSurfaceBrush, side: bool, double: bool) -> Result<()> {
+    b.SetStretch(CompositionStretch::None)?;
+    if side && double {
+        b.SetScale(v2(0.5, 0.5))?;
+        b.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::MagLinearMinLinearMipLinear)?;
+    }
+    b.SetHorizontalAlignmentRatio(if side { 0.0 } else { 0.5 })?;
+    b.SetVerticalAlignmentRatio(0.0)
 }

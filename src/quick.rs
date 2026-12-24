@@ -1631,7 +1631,8 @@ impl Quick {
                     let (glyph, label, state): (Option<&str>, String, Option<bool>) = match tile {
                         Tile::Wifi => {
                             let name = if l.network == "Ethernet" || (l.wifi == Some(true) && !l.network.is_empty()) { short(&l.network) } else { "Wi-Fi".into() };
-                            (tile.glyph(), name, l.wifi)
+                            // (Windows' sign for a cable.)
+                            (if l.network == "Ethernet" { Some("\u{E839}") } else { tile.glyph() }, name, l.wifi)
                         }
                         Tile::Bluetooth => {
                             let name = match (l.bluetooth, l.paired.as_slice()) {
