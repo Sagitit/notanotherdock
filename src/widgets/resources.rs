@@ -38,9 +38,9 @@ pub fn speed(bytes_per_s: f64) -> String {
 /// it's shown.
 pub fn network() -> Option<(String, String, Vec<f32>)> {
     let u = USAGE.lock().ok()?.clone()?;
-    let t = TRAFFIC.lock().ok()?;
+    let t: Vec<f32> = HISTORY.lock().ok()?.iter().map(|v| v[3]).collect();
     // (A trickle isn't drawn as if it were a flood.)
-    let most = t.iter().copied().fold(50_000.0, f32::max);
+    let most = t.iter().copied().fold(0.05, f32::max);
     Some((speed(u.down_bps), speed(u.up_bps), t.iter().map(|v| v / most).collect()))
 }
 
@@ -60,8 +60,6 @@ pub struct Usage {
 static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
 /// The last minute's processor, memory and graphics use (0-1) and download (MB a second), newest last.
 static HISTORY: Mutex<std::collections::VecDeque<[f32; 4]>> = Mutex::new(std::collections::VecDeque::new());
-/// The last minute's download speed (bytes a second), newest last.
-static TRAFFIC: Mutex<std::collections::VecDeque<f32>> = Mutex::new(std::collections::VecDeque::new());
 /// How many readings there have been.
 static READINGS: AtomicUsize = AtomicUsize::new(0);
 /// How many Resources widgets there are (the reader stops when there are none).
@@ -75,9 +73,6 @@ const MINUTE: usize = 60;
 fn forget() {
     if let Ok(mut h) = HISTORY.lock() {
         h.clear();
-    }
-    if let Ok(mut t) = TRAFFIC.lock() {
-        t.clear();
     }
 }
 
@@ -112,15 +107,9 @@ fn start() {
             away = 0;
             let Some(next) = sampler.read() else { continue };
             if let Ok(mut h) = HISTORY.lock() {
-                h.push_back([next.cpu / 100.0, next.mem / 100.0, next.gpu.unwrap_or(0.0) / 100.0, (next.down_bps as f64 / 1e6) as f32]);
+                h.push_back([next.cpu / 100.0, next.mem / 100.0, next.gpu.unwrap_or(0.0) / 100.0, (next.down_bps / 1e6) as f32]);
                 if h.len() > MINUTE {
                     h.pop_front();
-                }
-            }
-            if let Ok(mut t) = TRAFFIC.lock() {
-                t.push_back(next.down_bps as f32);
-                if t.len() > MINUTE {
-                    t.pop_front();
                 }
             }
             READINGS.fetch_add(1, Ordering::Relaxed);

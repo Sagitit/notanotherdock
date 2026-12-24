@@ -602,6 +602,8 @@ fn app_name(stem: &str) -> String {
 #[derive(Default)]
 pub struct SteamWidget {
     downloads: Vec<Download>,
+    /// Its name coming in as it's made wide enough for it.
+    flow: super::flow::Flow,
 }
 
 impl Widget for SteamWidget {
@@ -649,7 +651,7 @@ impl Widget for SteamWidget {
                 full: (known || first.phase != Phase::Downloading).then_some(match first.phase { Phase::Downloading => first.frac, Phase::Preparing => 0.0, _ => 1.0 }),
                 more: self.downloads.len() - 1,
             };
-            let turn = chips::Turn { first: &mut 0, drawn_first: &mut 0, flow: &mut Default::default() };
+            let turn = chips::Turn { first: &mut 0, drawn_first: &mut 0, flow: &mut self.flow };
             return chips::draw(ctx, surface, look, &[chip], turn).map(|s| s.drawn);
         }
         let more = if self.downloads.len() > 1 { format!("+{}", self.downloads.len() - 1) } else { String::new() };
@@ -710,6 +712,10 @@ impl Widget for SteamWidget {
             Ok(())
         })?;
         Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: 0, page: 0, ..Default::default() })
+    }
+
+    fn moving(&self) -> bool {
+        self.flow.moving(std::time::Instant::now())
     }
 
     fn brief(&self) -> super::Brief {

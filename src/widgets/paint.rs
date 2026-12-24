@@ -96,6 +96,12 @@ impl Paint<'_> {
         }
     }
 
+    /// The weather's sign with its middle at (x, y), `k` across (pixels).
+    pub fn sign(&self, code: u32, day: bool, x: f32, y: f32, k: f32, a: f32) -> Result<()> {
+        let s = self.s;
+        self.pen(self.ink > 0.5, D2D1_COLOR_F::default(), |pen| pen.sign(code, day, x / s, y / s, k / s, a, self.ink < 0.5, 0.0))
+    }
+
     /// The colours a widget on a side dock stands on (see `chips::backdrop`), from corner to corner
     /// like the board's blocks, and in from the glass's edge like the highlight.
     fn backdrop(&self, w: f32, (from, to): (crate::cards::Rgb, crate::cards::Rgb)) -> Result<()> {
@@ -148,9 +154,9 @@ impl Paint<'_> {
     }
 
     /// A bar centred vertically on the text in its row.
-    pub fn centered_bar(&self, x: f32, mid: f32, w: f32, frac: f32, colour: (f32, f32, f32)) -> Result<()> {
+    pub fn centered_bar(&self, x: f32, mid: f32, w: f32, frac: f32, colour: (f32, f32, f32), a: f32) -> Result<()> {
         let height = (3.0 * self.s).round().max(2.0);
-        self.draw_bar(x, mid - height / 2.0, w, height, frac, colour, 1.0)
+        self.draw_bar(x, mid - height / 2.0, w, height, frac, colour, a)
     }
 
     fn draw_bar(&self, x: f32, top: f32, w: f32, bh: f32, frac: f32, colour: (f32, f32, f32), a: f32) -> Result<()> {
@@ -260,6 +266,8 @@ pub enum Detail<'a> {
     Plain,
     Meter(f32, (f32, f32, f32)),
     Change(&'a str, (f32, f32, f32)),
+    /// The weather's sign in place of the icon.
+    Sky(u32, bool),
     Quota(Option<&'a (Vec<u8>, u32, u32)>, Option<f32>, (f32, f32, f32)),
 }
 
@@ -310,7 +318,9 @@ pub fn rail_details(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, f
             _ => None,
         };
         let top_y = if meter.is_some() { 20. } else { 22. };
-        if let Detail::Quota(Some(logo), _, _) = detail {
+        if let Detail::Sky(code, day) = detail {
+            p.sign(code, day, w / 2., top_y * s, 32. * s, 1.)?;
+        } else if let Detail::Quota(Some(logo), _, _) = detail {
             let size = 12. * s;
             let tw = measure(ctx, top, Face::Bold, size).min(30. * s);
             let x = (w - 26. * s - tw) / 2.;
@@ -323,7 +333,7 @@ pub fn rail_details(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, f
         let value_y = if meter.is_some() { 42. } else { 47. };
         line(value, Face::Bold, value_y, 18., 1., ink)?;
         if let Some((frac, colour)) = meter {
-            p.centered_bar(14. * s, 57. * s, 42. * s, frac, colour)?;
+            p.centered_bar(14. * s, 57. * s, 42. * s, frac, colour, 1.)?;
         }
         Ok(())
     })?;

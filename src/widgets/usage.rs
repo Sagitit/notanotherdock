@@ -194,6 +194,7 @@ impl Widget for UsageWidget {
                 full: w.map(|w| w.used as f32 / 100.0),
                 gone: w.and_then(|w| time_gone(w, now)),
                 clay,
+                left: w.and_then(|w| w.resets_at).map(|t| format!("{} left", duration(t.saturating_sub(now), true))),
             }).collect();
             let mut first = selected;
             let turn = chips::Turn { first: &mut first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
@@ -213,8 +214,9 @@ impl Widget for UsageWidget {
         let UsageLayout { w, min, max, wide } = size;
         let right = w - pad;
         let wide_track_left = first + label_width + track_gap;
-        let wide_track_width = right - value_width - track_gap - wide_track_left;
-        let visible = if wide { 0..PERIODS.len() } else { selected..selected + 1 };
+        let wide_track_width = (right - value_width - track_gap - wide_track_left).max(3.0 * s);
+        // Made wide enough for both, they come in as the one goes.
+        let both = self.flow.ease(0, wide, std::time::Instant::now(), ctx.animate());
         let accent = usage_accent(ctx.light);
         paint(ctx, surface, w, |p| {
             let ink = p.ink();
@@ -224,7 +226,8 @@ impl Widget for UsageWidget {
             } else {
                 p.text(self.name(), pad, mid, pad + brand + s, Face::Bold, value_size, ink, 0.96)?;
             }
-            for (position, period) in visible.enumerate() {
+            let views = [(false, selected..selected + 1, 1.0 - both), (true, 0..PERIODS.len(), both)];
+            for (wide, position, period, a) in views.into_iter().filter(|v| v.2 > 0.0).flat_map(|(wide, v, a)| v.enumerate().map(move |(i, period)| (wide, i, period, a))) {
                 let label = &labels[period];
                 let window = windows[period];
                 let value = window.map_or_else(|| "N/A".into(), |window| percentage(window.used));
@@ -239,23 +242,23 @@ impl Widget for UsageWidget {
                 } else {
                     (mid - 4.5 * s, first, value_left - 3.0 * s, value_left, first, mid + 7.0 * s, right - first - 15.0 * s)
                 };
-                p.text(label, label_x, text_y, label_right, Face::Text, label_size, ink, 0.74)?;
-                p.text(&value, value_x, text_y, right + s, Face::Bold, value_size, ink, if window.is_some() { 0.96 } else { 0.65 })?;
+                p.text(label, label_x, text_y, label_right, Face::Text, label_size, ink, 0.74 * a)?;
+                p.text(&value, value_x, text_y, right + s, Face::Bold, value_size, ink, if window.is_some() { 0.96 } else { 0.65 } * a)?;
                 if let Some(window) = window {
-                    p.centered_bar(track_x, track_y, track_width, window.used as f32 / 100.0, accent)?;
+                    p.centered_bar(track_x, track_y, track_width, window.used as f32 / 100.0, accent, a)?;
                 }
                 if !wide {
                     let dot = 2.5 * s;
                     for i in 0..PERIODS.len() {
                         let x = right - dot - (PERIODS.len() - 1 - i) as f32 * 5.5 * s;
-                        p.round(x, track_y - dot / 2.0, x + dot, track_y + dot / 2.0, dot / 2.0, ink, if i == period { 0.84 } else { 0.26 })?;
+                        p.round(x, track_y - dot / 2.0, x + dot, track_y + dot / 2.0, dot / 2.0, ink, if i == period { 0.84 } else { 0.26 } * a)?;
                     }
                 }
             }
             Ok(())
         })?;
         self.wide = wide;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: if wide { 2 } else { 1 }, page: if wide { 0 } else { selected as u32 }, ..Default::default() })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: if wide { 2 } else { 1 }, page: if wide { 0 } else { selected as u32 }, eases: true, ..Default::default() })
     }
 
     fn scroll(&mut self, steps: i32) -> bool {

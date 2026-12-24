@@ -34,7 +34,36 @@ pub struct Flow {
     spans_from: Vec<Span>,
     /// When that change is over.
     spans_end: Option<Instant>,
+    /// What shows only when there's room for it (see `ease`).
+    eased: Vec<Eased>,
 }
+
+struct Eased {
+    id: u32,
+    on: bool,
+    /// How far in it was when that changed, and since when it's been on its way.
+    from: f32,
+    start: Option<Instant>,
+}
+
+/// How long one of several side by side takes to open or close.
+const OPEN: Duration = Duration::from_millis(250);
+
+/// CSS-style cubic-bezier easing at time `t` (0 to 1).
+fn bezier(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
+    let at = |u: f32, a: f32, b: f32| 3.0 * a * u * (1.0 - u).powi(2) + 3.0 * b * u * u * (1.0 - u) + u.powi(3);
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..20 {
+        let mid = (lo + hi) / 2.0;
+        if at(mid, x1, x2) < t { lo = mid } else { hi = mid }
+    }
+    at((lo + hi) / 2.0, y1, y2)
+}
+
+/// How long something takes to come in or go once there is, or isn't, room for it.
+const EASE: Duration = Duration::from_millis(300);
+/// (Going is quicker: what stays is what's looked at.)
+const EASE_OUT: Duration = Duration::from_millis(200);
 
 /// One of several parts side by side: which, and its left and right edges (0 to 1 of the width).
 pub type Span = (u32, f32, f32);
@@ -69,7 +98,7 @@ impl Flow {
         } else if !same {
             self.spans_from = self.spans_at(now);
             self.start = Some(now);
-            self.spans_end = Some(now + DUR);
+            self.spans_end = Some(now + OPEN);
         } else if self.start.is_some() && target != self.spans {
             // Dragged on while one opens or closes: on from where they are, done by the same time.
             self.spans_from = self.spans_at(now);
@@ -89,7 +118,7 @@ impl Flow {
             return self.spans.clone();
         }
         let t = now.saturating_duration_since(start).as_secs_f32() / end.saturating_duration_since(start).as_secs_f32();
-        let p = 1.0 - (1.0 - t).powi(3);
+        let p = bezier(t, 0.55, 0.55, 0.0, 1.0);
         let from = joined(&self.spans_from, &self.spans);
         joined(&self.spans, &self.spans_from).into_iter()
             .map(|(id, l, r)| match from.iter().find(|f| f.0 == id) {
@@ -99,9 +128,36 @@ impl Flow {
             .collect()
     }
 
+    /// How far in (0 to 1) `id` is now, that shows only when there's room for it (`on`). It comes in and
+    /// goes from wherever it is, so a drag back and forth over the limit never makes it jump.
+    pub fn ease(&mut self, id: u32, on: bool, now: Instant, animate: bool) -> f32 {
+        let end = |on: bool| if on { 1.0 } else { 0.0 };
+        let i = self.eased.iter().position(|e| e.id == id).unwrap_or_else(|| {
+            self.eased.push(Eased { id, on, from: end(on), start: None });
+            self.eased.len() - 1
+        });
+        let e = &mut self.eased[i];
+        let at = |e: &Eased| e.start.map_or(end(e.on), |s| {
+            let t = now.saturating_duration_since(s).as_secs_f32() / (if e.on { EASE } else { EASE_OUT }).as_secs_f32();
+            if t >= 1.0 { end(e.on) } else { e.from + (end(e.on) - e.from) * t * t * (3.0 - 2.0 * t) }
+        });
+        if e.on != on {
+            (e.from, e.on, e.start) = (at(e), on, Some(now));
+        }
+        if !animate || e.start.is_some_and(|s| now.saturating_duration_since(s) >= if e.on { EASE } else { EASE_OUT }) {
+            e.start = None;
+        }
+        at(e)
+    }
+
+    /// Forgets those not of `shown`: one that comes back is just there.
+    pub fn keep_eased(&mut self, shown: impl Fn(u32) -> bool) {
+        self.eased.retain(|e| shown(e.id));
+    }
+
     /// Whether parts are still moving (until drawn where they belong, settled).
     pub fn moving(&self, _now: Instant) -> bool {
-        self.start.is_some()
+        self.start.is_some() || self.eased.iter().any(|e| e.start.is_some())
     }
 
     /// Where to draw each part now, for parts that belong at `target` (id, x, y). `animate`:
@@ -135,6 +191,7 @@ impl Flow {
         self.settle(&[]);
         self.spans.clear();
         self.spans_from.clear();
+        self.eased.clear();
     }
 
     /// Everything where it belongs, nothing moving.
@@ -205,7 +262,7 @@ mod tests {
         let now = Instant::now();
         f.side_by_side(&[(0, 0.0, 1.0)], now, true);
         f.side_by_side(&[(0, 0.0, 0.5), (1, 0.5, 1.0)], now, true);
-        let mid = now + DUR / 3;
+        let mid = now + OPEN / 3;
         let was = f.side_by_side(&[(0, 0.0, 0.5), (1, 0.5, 1.0)], mid, true);
         // The same two, somewhat wider: from where they are.
         let is = f.side_by_side(&[(0, 0.0, 0.4), (1, 0.4, 1.0)], mid, true);
@@ -213,6 +270,24 @@ mod tests {
         // And there by the time it would have been.
         assert_eq!(f.side_by_side(&[(0, 0.0, 0.4), (1, 0.4, 1.0)], now + DUR, true), [(0, 0.0, 0.4), (1, 0.4, 1.0)]);
         assert!(!f.moving(now + DUR));
+    }
+
+    #[test]
+    fn what_theres_room_for_comes_in_and_turns_back_without_a_jump() {
+        let mut f = Flow::default();
+        let now = Instant::now();
+        // As it's first drawn it's just there, or not.
+        assert_eq!(f.ease(3, false, now, true), 0.0);
+        assert!(!f.moving(now));
+        assert_eq!(f.ease(3, true, now, true), 0.0);
+        let mid = f.ease(3, true, now + EASE / 2, true);
+        assert!(mid > 0.3 && mid < 0.7 && f.moving(now));
+        // Too narrow again half way: back out from there.
+        assert!((f.ease(3, false, now + EASE / 2, true) - mid).abs() < 1e-3);
+        assert!(f.ease(3, false, now + EASE / 2 + EASE_OUT / 2, true) < mid);
+        assert_eq!(f.ease(3, false, now + EASE * 2, true), 0.0);
+        assert!(!f.moving(now));
+        assert_eq!(f.ease(3, true, now, false), 1.0);
     }
 
     #[test]
