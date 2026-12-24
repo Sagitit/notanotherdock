@@ -5230,14 +5230,14 @@ fn hidden_dock_search_layers(){
             assert_eq!(d.items.iter().filter(|item| item.bin).count(), usize::from(enabled));
             assert_eq!(d.visuals.plate.as_ref(),Some(&plate));
         }
-        assert_eq!(plate.Parent().unwrap(),d.gfx.root);
+        assert_eq!(Some(plate.Parent().unwrap()),d.visuals.whole);
         assert_eq!(d.items[0].slot.Parent().unwrap(),*d.visuals.app_layer.as_ref().unwrap());
         if d.cfg.status.status_area && !d.cfg.layout.dock_edge.side(){assert!(d.status.is_some());}
         for whole in [false,true]{
             d.cfg.search.whole_dock=whole;
             d.search_visible(Some(d.search_anchor().0));
             assert!(d.search.bar.is_some());
-            assert_eq!(plate.Parent().unwrap(),d.gfx.root);
+            assert_eq!(Some(plate.Parent().unwrap()),d.visuals.whole);
             d.search_visible(None);
             assert!(d.search.bar.is_none());
             assert_eq!(d.visuals.plate.as_ref(),Some(&plate));

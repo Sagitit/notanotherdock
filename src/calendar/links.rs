@@ -67,7 +67,11 @@ pub fn keep(setting: &str, soon: bool) {
             .iter()
             .enumerate()
             .map(|(i, link)| {
-                let bytes = crate::net::get(link, MOST, "text/calendar").map_err(|e| if e == "bad address" { "This link isn't right" } else { "Couldn't read the calendar" })?;
+                let bytes = crate::net::get(link, MOST, "text/calendar").map_err(|e| match e.as_str() {
+                    "bad address" => "This link isn't right",
+                    "not a secure address" => "The link must be https",
+                    _ => "Couldn't read the calendar",
+                })?;
                 let text = String::from_utf8_lossy(&bytes);
                 if !text.contains("BEGIN:VCALENDAR") {
                     return Err("This link isn't a calendar");
@@ -90,6 +94,13 @@ pub fn keep(setting: &str, soon: bool) {
     });
 }
 
+/// The links with no events to show (counted from 0), and why.
+pub fn failed() -> Vec<(usize, &'static str)> {
+    let Ok(state) = STATE.lock() else { return Vec::new() };
+    let got = state.iter().flat_map(|s| &s.got);
+    got.enumerate().filter_map(|(i, g)| g.as_ref().err().map(|why| (i, *why))).collect()
+}
+
 /// The events read last, soonest first, or why there are none. None: no links.
 pub fn events() -> Option<std::result::Result<Vec<Event>, &'static str>> {
     let state = STATE.lock().ok()?;
@@ -109,4 +120,13 @@ pub fn events() -> Option<std::result::Result<Vec<Event>, &'static str>> {
 fn links_are_split_and_webcal_is_https() {
     assert_eq!(split(" webcal://a.example/x.ics, https://b.example/y.ics\n"), ["https://a.example/x.ics", "https://b.example/y.ics"]);
     assert!(split(" , ").is_empty());
+}
+
+#[test]
+fn a_failed_link_is_named_and_the_others_events_stay() {
+    let had = STATE.lock().unwrap().replace(State { links: vec!["a".into(), "b".into()], got: vec![Ok(Vec::new()), Err("no")], ..Default::default() });
+    let (events, failed) = (events(), failed());
+    *STATE.lock().unwrap() = had;
+    assert!(matches!(events, Some(Ok(_))));
+    assert_eq!(failed, [(1, "no")]);
 }

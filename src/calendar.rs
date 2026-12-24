@@ -31,7 +31,7 @@ use windows::core::*;
 mod soft;
 /// Its widgets there, their gallery, and the events they show.
 mod events;
-mod links;
+pub mod links;
 mod sheet;
 mod shelf;
 use soft::{answer, screen_point, widget_menu};

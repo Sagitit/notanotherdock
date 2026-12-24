@@ -917,7 +917,13 @@ fn animated(hwnd: HWND, on: bool) {
 fn moves(hwnd: HWND, place: Option<RECT>, opening: bool) -> bool {
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
     let Some(place) = place.filter(|r| !crate::motion::reduced() && soft_look() && unsafe { !MonitorFromRect(r, MONITOR_DEFAULTTONULL).is_invalid() }) else { return false };
-    let Some((engine, picture, dark, s)) = with(|s| s.picture().ok().map(|p| (s.gfx.engine(), p, s.dark, s.s))).flatten() else { return false };
+    let Some((engine, picture, dark, s)) = with(|s| {
+        // It's the window that comes in, so its page is there already.
+        if s.motion.entered.take().is_some() {
+            s.draw();
+        }
+        s.picture().ok().map(|p| (s.gfx.engine(), p, s.dark, s.s))
+    }).flatten() else { return false };
     grow::start(&engine, hwnd, &picture, dark, s, place, opening)
 }
 
