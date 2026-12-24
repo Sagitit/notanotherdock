@@ -881,7 +881,7 @@ impl Dock {
                 if self.edit_config(|c| {
                     // Switched on elsewhere since the menu opened (the file as it is now): left
                     // where it was put.
-                    if crate::widgets::enabled(c, new) {
+                    if crate::widgets::enabled(c, new) || crate::widgets::in_center(c, new) {
                         return;
                     }
                     // A widget showing with no saved place (switched on in Settings) gets one,
@@ -917,7 +917,7 @@ impl Dock {
     /// Widgets that are off (the menu's "Add widget" list; each id is 100 + its place in
     /// `WidgetId::ALL`).
     fn widgets_off(&self) -> Vec<crate::widgets::WidgetId> {
-        crate::widgets::WidgetId::ALL.into_iter().filter(|w| !crate::widgets::enabled(&self.cfg, *w)).collect()
+        crate::widgets::WidgetId::ALL.into_iter().filter(|w| !crate::widgets::enabled(&self.cfg, *w) && !crate::widgets::in_center(&self.cfg, *w)).collect()
     }
 
     /// A widget's right-click menu: its name, its own settings (ids from 300, in the order of

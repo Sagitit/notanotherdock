@@ -479,7 +479,17 @@ impl View<'_> {
                 Slider { min: 1., max: 3., step: 1., unit: "", decimals: 0 })
         } else { row(key, "\u{E9A6}", "Width", "Or drag its outer edge on the dock. All the way left: Auto (fits what it shows)", Slider { min: WIDTH_AUTO, max: 520.0, step: 10.0, unit: " px", decimals: 0 }) };
         let sub = |on: bool, r: Row| Row { enabled: on, ..r };
-        let widget = |icon: &'static str, id: crate::widgets::WidgetId, switch: &'static str, summary: String, rows: Vec<Row>| Card { summary, ..card(icon, id.title(), Some(switch), one(rows)) };
+        let widget = |icon: &'static str, id: crate::widgets::WidgetId, switch: &'static str, summary: String, mut rows: Vec<Row>| {
+            // One that's in the notification center can't be here as well: only its own settings.
+            if !crate::widgets::in_center(c, id) {
+                return Card { summary, ..card(icon, id.title(), Some(switch), one(rows)) };
+            }
+            for r in &mut rows {
+                r.enabled = r.key != switch && !matches!(r.key.split_once(':'), Some(("width" | "bar", _)));
+            }
+            rows[0].desc = "It's in the notification center. Remove it there to show it here".into();
+            Card { summary: "In the notification center".into(), ..card(icon, id.title(), None, one(rows)) }
+        };
         use crate::widgets::WidgetId as W;
         let city = c.widgets.weather_city.trim();
         let unit = if c.widgets.weather_fahrenheit { "°F" } else { "°C" };
@@ -584,7 +594,16 @@ impl View<'_> {
                         sub(c.widgets.claude_usage, width("width:claude_usage")),
                     ],
                 ),
-            ],
+            ].into_iter().chain(c.glass().liquid.then(|| {
+                // (The notification center only has widgets with liquid glass.)
+                let links = c.widgets.calendar_links.trim();
+                Card {
+                    summary: if links.is_empty() { "Show your events in the notification center".into() } else { "Your events, from your calendar link".into() },
+                    ..card("\u{E787}", "Calendar", None, one(vec![
+                        row("calendar_links", "\u{E71B}", "Private calendar link", "From Google Calendar or Outlook. It stays on this PC", Text("Paste the link (iCal)")),
+                    ]))
+                }
+            })).collect(),
             sections: vec![Section {
                 header: Some("Tips"),
                 rows: vec![

@@ -351,7 +351,27 @@ pub enum Strip {
     Right,
 }
 
-/// The widget is switched on in Settings.
+/// This widget is in the notification center (with liquid glass): it's shown in one place only, so
+/// the dock and the top bar don't offer it.
+pub fn in_center(cfg: &Config, id: WidgetId) -> bool {
+    use crate::cards::tile::Tile;
+    let list = cfg.widgets.center_widgets.iter().flatten();
+    cfg.glass().liquid && !enabled(cfg, id) && list.filter_map(|w| Tile::read(w, 0)).any(|t| t.kind.widget() == Some(id))
+}
+
+#[test]
+fn a_widget_is_in_one_place_only() {
+    let mut cfg = Config::default();
+    cfg.widgets.center_widgets = Some(vec!["weather-medium".into(), "clock-small".into(), "stocks-small".into()]);
+    cfg.widgets.stocks = true;
+    // Only liquid glass has a notification center with widgets.
+    assert!(!in_center(&cfg, WidgetId::Weather));
+    cfg.appearance.background_color = "liquid".into();
+    assert!(in_center(&cfg, WidgetId::Weather) && !in_center(&cfg, WidgetId::Battery));
+    // One that's on the dock already stays there.
+    assert!(!in_center(&cfg, WidgetId::Stocks));
+}
+
 /// Switches a widget on or off (its setting).
 pub fn set_enabled(cfg: &mut Config, id: WidgetId, on: bool) {
     match id {

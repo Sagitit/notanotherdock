@@ -29,6 +29,12 @@ use windows::core::*;
 
 /// How it's drawn and laid out while the dock is liquid glass.
 mod soft;
+/// Its widgets there, their gallery, and the events they show.
+mod events;
+mod links;
+mod sheet;
+mod shelf;
+use soft::{answer, screen_point, widget_menu};
 
 // Layout, in DIPs.
 const W: f32 = 312.0;
@@ -53,7 +59,13 @@ const NOTE_PAD: f32 = 12.0;
 /// Posted to the panel when the notifications have been read.
 const WM_APP_NOTES: u32 = WM_APP + 41;
 
+/// Posted when the widgets were changed: the list is saved.
+const WM_APP_KEEP: u32 = WM_APP + 43;
+
 const TIMER_HIDE: usize = 1;
+/// While it's open its widgets are brought up to date this often (and when something new comes in).
+const TIMER_FACTS: usize = 2;
+const FACTS_EVERY_MS: u32 = 15_000;
 /// Posted once per frame of the display while cards move (see [`crate::frames`]).
 const WM_APP_FRAME: u32 = WM_APP + 42;
 /// A dismissed card slides off and fades for out_ms() (with "Clear all" each card starts
@@ -190,7 +202,8 @@ enum Hit {
     Dismiss(usize),
     /// "N more" (opens Windows' notification centre), or the note that reading is turned off.
     More,
-    /// The soft look's button at the bottom that closes the panel.
+    /// The soft look's buttons at the bottom: change the widgets, and close the panel.
+    Edit,
     Close,
 }
 
@@ -241,6 +254,12 @@ struct Calendar {
     pieces: RefCell<Vec<crate::gfx::Shard>>,
     /// How many lines of text each notification takes there (by its id and words).
     lines: RefCell<std::collections::HashMap<(u32, String), usize>>,
+    /// Its widgets.
+    shelf: shelf::Shelf,
+    /// A widget's menu is open: the panel stays behind it.
+    menu_up: bool,
+    /// The mouse goes through the window to what's below, off the pieces of glass.
+    through: Cell<bool>,
     tracking: bool,
     /// The clock on screen: clicks there toggle the panel.
     zone: RECT,
@@ -267,9 +286,15 @@ pub(crate) fn theme_changed() {
         view.round.retint();
         if unsafe { IsWindowVisible(view.hwnd) }.as_bool() {
             view.layout(view.dock_top);
+            view.refresh();
             view.draw();
         }
     });
+}
+
+/// Something a widget shows changed.
+pub fn refresh() {
+    with(|c| if c.open { c.refresh() });
 }
 
 fn with<R>(f: impl FnOnce(&mut Calendar) -> R) -> Option<R> {
@@ -375,12 +400,18 @@ pub fn close() {
         c.back = None;
         c.drag = None;
         c.frames.stop();
+        if c.soft {
+            let cfg = crate::config::Config::load().0;
+            c.shelf_do(|b, at| b.close(at, &cfg));
+            c.wake();
+        }
         c.stage.grow(c.hwnd, &c.gfx.compositor, &c.glass(), false);
         Some(c.hwnd)
     })
     .flatten();
     if let Some(h) = hwnd {
         unsafe {
+            let _ = KillTimer(h, TIMER_FACTS);
             SetTimer(h, TIMER_HIDE, crate::morph::close_ms() + 10, None);
         }
     }
@@ -401,7 +432,9 @@ pub fn warm(engine: &Rc<Engine>, zone: RECT) {
         c.zone = zone;
         c.dock_top = zone.top;
         c.soft = crate::settings::soft_look();
+        c.nh = c.notes_height();
         c.layout(zone.top);
+        c.stock(true);
         c.draw();
         crate::notes::fetch(c.hwnd, WM_APP_NOTES, c.soft);
     });
@@ -413,6 +446,10 @@ pub fn keep_ready() {
     with(|c| {
         if !c.open && c.notes_allowed && c.notes.len() != crate::notes::count() {
             crate::notes::fetch(c.hwnd, WM_APP_NOTES, c.soft);
+        }
+        if !c.open {
+            // The same for its widgets.
+            if crate::settings::soft_look() && c.soft { c.stock(true) } else { c.shelf.rest() }
         }
     });
 }
@@ -438,6 +475,13 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         let count = crate::notes::count();
         c.nh = if count > c.notes.len() { c.height_for(count) } else { c.notes_height() };
         c.layout(dock_top);
+        if c.soft {
+            (c.shelf.scroll, c.shelf.scroll_to) = (0.0, 0.0);
+            c.stock(true);
+            c.shelf_do(|b, at| b.run(&at.gfx.compositor, true));
+            c.let_through(true);
+            unsafe { SetTimer(c.hwnd, TIMER_FACTS, FACTS_EVERY_MS, None) };
+        }
         crate::notes::fetch(c.hwnd, WM_APP_NOTES, c.soft);
         c.draw();
         unsafe {
@@ -515,6 +559,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
         let dwrite = gfx.dwrite();
         let shards = RefCell::new(crate::gfx::Shards::new(&c, &panel).ok()?);
         let round = crate::gfx::Rounded::new(&panel);
+        let shelf = shelf::Shelf::new(&gfx, &panel).ok()?;
         let t = today();
         Some(Calendar {
             hwnd,
@@ -542,6 +587,9 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
             shards,
             pieces: RefCell::default(),
             lines: RefCell::default(),
+            shelf,
+            menu_up: false,
+            through: Cell::new(false),
             tracking: false,
             zone: RECT::default(),
             s: 1.0,
@@ -605,12 +653,17 @@ impl Calendar {
             let _ = GetMonitorInfoW(MonitorFromRect(&self.zone, MONITOR_DEFAULTTONEAREST), &mut mi);
             let screen = mi.rcMonitor;
             self.soft = crate::settings::soft_look();
-            let (width_dip, month_h) = (self.width(), self.month_h());
+            let width_dip = self.width();
+            // (In the soft look the panel is all the room there is, and what's on it scrolls.)
+            let month_h = if self.soft { 0.0 } else { H };
             let dpi = crate::dock::flyout_dpi(self.zone);
             let (width, height) = crate::dock::flyout_space(self.zone, dock_top, screen, dpi);
-            self.s = dpi.min(width as f32 / width_dip).min(height as f32 / (self.nh + month_h));
+            self.s = dpi.min(width as f32 / width_dip);
+            if !self.soft {
+                self.s = self.s.min(height as f32 / (self.nh + month_h));
+            }
             let s = self.s;
-            let (w, h) = ((width_dip * s).round() as i32, ((self.nh + month_h) * s).round() as i32);
+            let (w, h) = ((width_dip * s).round() as i32, if self.soft { height } else { ((self.nh + month_h) * s).round() as i32 });
             let centre = (self.zone.left + self.zone.right) / 2;
             let x = crate::gfx::fit(centre - w / 2, screen.left + (8.0 * s) as i32, screen.right - w - (8.0 * s) as i32);
             let y = dock_top - (10.0 * s) as i32 - h;
@@ -624,7 +677,10 @@ impl Calendar {
                 // From the bar it comes in at the screen's side, and stays by it.
                 (panel.left, panel.right) = (screen.right - w, screen.right);
             }
-            let room = if self.down {
+            let room = if self.soft {
+                // The gallery of widgets comes up beside it, and widgets are dragged across.
+                RECT { left: screen.left, right: screen.right, top: if self.down { panel.top } else { screen.top }, bottom: if self.down { screen.bottom } else { panel.bottom } }
+            } else if self.down {
                 RECT { bottom: panel.top + most.max(h), ..panel }
             } else {
                 RECT { top: panel.bottom - most.max(h), ..panel }
@@ -638,9 +694,15 @@ impl Calendar {
             self.round.bare(self.soft);
             if self.soft {
                 self.shards.get_mut().dress(&self.gfx, &crate::config::Config::load().0, s);
+                if let Ok(clip) = self.gfx.compositor.CreateInsetClip() {
+                    let _ = self.panel.SetClip(&clip);
+                }
             } else {
                 self.shards.get_mut().clear();
+                let _ = self.panel.SetClip(None);
+                self.let_through(false);
             }
+            self.shelf.show(self.soft);
             moved
         }
     }
@@ -660,11 +722,14 @@ impl Calendar {
     /// While cards leave, the glass shrinks from the top (or, hanging down, from the bottom) without moving the window (resizing a
     /// window every frame can't keep up with the display): the panel moves down inside it.
     fn set_visible_height(&self, nh: f32) {
+        if self.soft {
+            return;
+        }
         if self.stage.moving() {
             self.stage.rest(&self.glass());
         }
         let s = self.s;
-        let (wf, ph) = (self.width() * s, ((nh + self.month_h()) * s).min(self.win_h));
+        let (wf, ph) = (self.width() * s, ((nh + H) * s).min(self.win_h));
         let top = if self.down { 0.0 } else { self.win_h - ph };
         let (bx, by) = self.stage.base();
         let _ = self.panel.SetOffset(v3(bx, by + top, 0.0));
@@ -679,11 +744,6 @@ impl Calendar {
 
     fn width(&self) -> f32 {
         if self.soft { soft::W } else { W }
-    }
-
-    /// The height of everything below the notifications, in DIPs.
-    fn month_h(&self) -> f32 {
-        if self.soft { soft::MONTH_H } else { H }
     }
 
     /// A notification card's left edge and width, in DIPs.
@@ -723,6 +783,10 @@ impl Calendar {
     /// takes each to be from an app of its own).
     fn height_for(&self, count: usize) -> f32 {
         let (n, more) = (count.min(MAX_CARDS), count.saturating_sub(MAX_CARDS));
+        if self.soft && self.notes_allowed && n == 0 {
+            // Nothing to say: the widgets start at the top.
+            return soft::TOP;
+        }
         if !self.notes_allowed || n == 0 {
             return NOTE_HEAD + if self.soft { soft::EMPTY_H } else { EMPTY_H } + NOTE_PAD;
         }
@@ -733,11 +797,9 @@ impl Calendar {
     fn cell(&self, i: usize) -> D2D_RECT_F {
         let s = self.s;
         let (col, row) = ((i % 7) as f32, (i / 7) as f32);
-        let (left, grid) = if self.soft { (soft::GRID_X, soft::GRID_Y) } else { (SIDE, GRID_Y) };
-        let (w, h) = if self.soft { (soft::CELL_W, soft::CELL_H) } else { (CELL, CELL) };
-        let l = (left + col * w) * s;
-        let t = (self.nh + grid + row * h) * s;
-        D2D_RECT_F { left: l, top: t, right: l + w * s, bottom: t + h * s }
+        let l = (SIDE + col * CELL) * s;
+        let t = (self.nh + GRID_Y + row * CELL) * s;
+        D2D_RECT_F { left: l, top: t, right: l + CELL * s, bottom: t + CELL * s }
     }
 
     fn button(&self, hit: Hit) -> D2D_RECT_F {
@@ -765,8 +827,8 @@ impl Calendar {
                 let t = if self.notes_allowed && n > 0 { NOTE_HEAD + n as f32 * (CARD_H + CARD_GAP) - CARD_GAP + 2.0 } else { NOTE_HEAD };
                 r(SIDE - 6.0, t, W - 2.0 * SIDE + 12.0, if n > 0 { MORE_H - 4.0 } else { EMPTY_H })
             }
-            // (Only the soft look has this.)
-            Hit::Close => r(0.0, 0.0, 0.0, 0.0),
+            // (Only the soft look has these.)
+            Hit::Edit | Hit::Close => r(0.0, 0.0, 0.0, 0.0),
         }
     }
 
@@ -879,10 +941,13 @@ impl Calendar {
                 }
             }
         }
-        if self.fx.is_none() && self.back.is_none() {
+        let shelf = self.soft && self.tick_shelf();
+        if self.fx.is_none() && self.back.is_none() && !shelf {
             self.frames.stop();
         }
-        self.draw();
+        if self.open {
+            self.draw();
+        }
     }
 
     /// Ends the leaving animation: the notes are gone and the window is its new height.
@@ -962,12 +1027,11 @@ impl Calendar {
 
     /// What's clickable right now.
     fn hits(&self) -> Vec<Hit> {
-        let mut v = vec![Hit::Prev, Hit::Next, Hit::Settings];
-        if self.soft {
-            v.push(Hit::Close);
-        } else {
-            v.push(Hit::Notifications);
-        }
+        let mut v = match (self.soft, self.shelf.editing) {
+            (true, true) => Vec::new(),
+            (true, false) => vec![Hit::Edit, Hit::Close],
+            _ => vec![Hit::Prev, Hit::Next, Hit::Settings, Hit::Notifications],
+        };
         let (n, more) = self.cards();
         let n = if self.fx.is_some() { 0 } else { n };
         if self.notes_allowed && n > 0 {
@@ -978,11 +1042,14 @@ impl Calendar {
         if (!self.notes_allowed || more > 0) && self.fx.is_none() {
             v.push(Hit::More);
         }
-        v.extend((0..42).map(Hit::Day));
+        if !self.soft {
+            v.extend((0..42).map(Hit::Day));
+        }
         v
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        let y = y - self.shift();
         let inside = |r: D2D_RECT_F| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
         self.hits().into_iter().find(|&h| inside(self.button(h)))
     }
@@ -1014,9 +1081,12 @@ impl Calendar {
     fn refit(&mut self) {
         let nh = self.notes_height();
         if (nh - self.nh).abs() > 0.01 {
-            self.nh = nh;
+            let was = std::mem::replace(&mut self.nh, nh);
             self.hover = None;
-            if self.open {
+            if self.soft {
+                self.shelf.pushed(if self.open { was - nh } else { 0.0 });
+                self.wake();
+            } else if self.open {
                 self.reshape();
             }
         }
@@ -1027,6 +1097,7 @@ impl Calendar {
         let _ = self.paint();
         if self.soft {
             self.shards.borrow_mut().show(&self.gfx, &self.panel, &self.pieces.borrow());
+            self.shelf.stand(self.s, self.shelf_top());
         }
     }
 
@@ -1073,7 +1144,8 @@ impl Calendar {
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = (|| -> Result<()> {
                 if self.soft {
-                    return self.paint_soft(&ctx, dark, &days, &names, first);
+                    ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32 + self.shift()));
+                    return self.paint_soft(&ctx, dark);
                 }
                 let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a }, None);
                 let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush, font: PCWSTR| -> Result<()> {
@@ -1290,6 +1362,7 @@ impl Calendar {
                     return Some("");
                 }
             }
+            Hit::Edit => self.edit(true),
             Hit::Close => return Some(""),
             Hit::More => return Some(if self.notes_allowed { "ms-actioncenter:" } else { "ms-settings:privacy-notifications" }),
         }
@@ -1303,7 +1376,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_MOUSEMOVE => {
                 with(|c| {
                     let (x, y) = c.stage.xy(lp);
-                    c.on_move(x, y)
+                    if !c.soft_move(lp) {
+                        c.on_move(x, y)
+                    }
                 });
                 LRESULT(0)
             }
@@ -1318,8 +1393,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_LBUTTONDOWN => {
                 let off = with(|c| {
                     let (x, y) = c.stage.xy(lp);
+                    if c.soft_press(lp) {
+                        return false;
+                    }
                     c.on_press(x, y);
-                    c.soft && c.hit(x, y).is_none() && !c.shards.borrow().hold(x, y)
+                    let off = c.soft && c.hit(x, y).is_none() && !c.shards.borrow().hold(x, y);
+                    if off && c.shelf.editing {
+                        c.edit(false);
+                        return false;
+                    }
+                    off
                 });
                 // Between the pieces of glass there's only the desktop.
                 if off == Some(true) {
@@ -1333,10 +1416,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     if c.drag.is_some() {
                         c.on_release();
                     }
+                    if c.soft && c.shelf.holding() {
+                        c.shelf_do(|b, at| b.cancel(at));
+                        c.wake();
+                    }
                 });
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
+                if let Some(Some(ask)) = with(|c| c.soft_release(lp)) {
+                    answer(ask);
+                    return LRESULT(0);
+                }
                 let (x, y) = with(|c| c.stage.xy(lp)).unwrap_or_default();
                 // The end of a swipe isn't a click.
                 if with(|c| c.on_release()) == Some(true) {
@@ -1350,13 +1441,23 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
                 LRESULT(0)
             }
+            WM_RBUTTONUP => {
+                widget_menu(lp);
+                LRESULT(0)
+            }
             WM_APP_NOTES => {
                 with(|c| c.on_notes());
                 LRESULT(0)
             }
+            WM_APP_KEEP => {
+                if let Some(list) = with(|c| c.shelf.words()) {
+                    crate::edit_config(|c| c.widgets.center_widgets = Some(list));
+                }
+                LRESULT(0)
+            }
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xFFFF) as i16;
-                with(|c| c.step_month(if delta > 0 { -1 } else { 1 }));
+                with(|c| if c.soft { c.soft_wheel(lp, delta) } else { c.step_month(if delta > 0 { -1 } else { 1 }) });
                 LRESULT(0)
             }
             WM_APP_FRAME => {
@@ -1375,7 +1476,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with(|c| c.stage.settle(hwnd));
                 LRESULT(0)
             }
-            WM_NCHITTEST => match with(|c| c.stage.hit_test(lp)) {
+            WM_TIMER if wp.0 == TIMER_FACTS => {
+                refresh();
+                LRESULT(0)
+            }
+            WM_NCHITTEST => match with(|c| if c.soft { (!c.holds(screen_point(lp))).then_some(LRESULT(HTTRANSPARENT as isize)) } else { c.stage.hit_test(lp) }) {
                 Some(Some(r)) => r,
                 _ => DefWindowProcW(hwnd, msg, wp, lp),
             },
@@ -1387,9 +1492,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_ACTIVATE => {
-                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE && with(|c| c.menu_up) != Some(true) {
                     close();
                 }
+                LRESULT(0)
+            }
+            WM_KEYDOWN if with(|c| c.soft_key(VIRTUAL_KEY(wp.0 as u16))) == Some(true) => LRESULT(0),
+            WM_CHAR => {
+                with(|c| c.soft_char(char::from_u32(wp.0 as u32).unwrap_or('\0')));
                 LRESULT(0)
             }
             WM_KEYDOWN => {
@@ -1431,12 +1541,21 @@ fn hook(on: bool) {
 }
 
 /// In case the panel couldn't take the keyboard: a press outside it (and off the clock) closes it.
+/// The soft look's window covers more than its pieces of glass, so off those the mouse goes
+/// through it.
 unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        if code >= 0 && matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN) {
+        let press = matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN);
+        if code >= 0 && (press || wp.0 as u32 == WM_MOUSEMOVE) {
             let pt = (*(lp.0 as *const MSLLHOOKSTRUCT)).pt;
-            let mine = WIN.with(|w| w.try_borrow().ok().and_then(|w| w.as_ref().map(|c| (c.zone, c.stage.on_panel(pt)))));
-            if let Some((zone, in_panel)) = mine {
+            let mine = WIN.with(|w| w.try_borrow().ok().and_then(|w| w.as_ref().filter(|c| press || c.soft).map(|c| {
+                let on = c.holds(pt);
+                if c.soft {
+                    c.let_through(!on);
+                }
+                (c.zone, on || c.menu_up)
+            })));
+            if let Some((zone, in_panel)) = mine.filter(|_| press) {
                 let in_zone = pt.x >= zone.left && pt.x < zone.right && pt.y >= zone.top && pt.y < zone.bottom;
                 if !in_zone && !in_panel {
                     SetTimer(None, 0, 1, Some(close_soon));
