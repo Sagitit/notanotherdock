@@ -455,7 +455,7 @@ fn hidden_side_pills_follow_search() {
             d.relayout_islands();
             assert!(ties(&d).0 != before.0 && ties(&d).1);
             d.search.until = None;
-            d.on_region_timer();
+            d.settle_squash();
             assert!(!ties(&d).1);
             d.search_visible(None);
             assert!(!d.search.squash && d.search.bar.is_none());
