@@ -59,6 +59,6 @@ def run(name, *a, **k):
     global NAME; NAME = name; _r(name, *a, **k)
 L = dict(background_color="liquid", show_in_recordings=False); R = dict(background_color="liquid", show_in_recordings=True)
 run("real-off", "off", **L); run("real-on", "on", **L); run("rec-off", "off", **R); run("rec-on", "on", **R)
-run("acrylic-on", "on"); run("big-on", "on", big=True, **R); run("big-off", "off", big=True, **R)
+run("acrylic-off", "off", show_in_recordings=True); run("acrylic-on", "on", show_in_recordings=True); run("big-on", "on", big=True, **R); run("big-off", "off", big=True, **R)
 run("left-on", "on", box=(0, 200, 560, 880), dock_edge="left", **R); run("right-on", "on", box=(1360, 200, 1920, 880), dock_edge="right", **L)
 run("hide-on", "on", big=True, smart_hide=True, **R)
