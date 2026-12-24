@@ -65,6 +65,9 @@ const WM_APP_KEEP: u32 = WM_APP + 43;
 const TIMER_HIDE: usize = 1;
 /// While it's open its widgets are brought up to date this often (and when something new comes in).
 const TIMER_FACTS: usize = 2;
+/// Looks where the mouse is, in case Windows let the mouse hook go (it does when the app was once
+/// too busy to answer).
+const TIMER_MOUSE: usize = 5;
 const FACTS_EVERY_MS: u32 = 15_000;
 /// Posted once per frame of the display while cards move (see [`crate::frames`]).
 const WM_APP_FRAME: u32 = WM_APP + 42;
@@ -412,6 +415,7 @@ pub fn close() {
     if let Some(h) = hwnd {
         unsafe {
             let _ = KillTimer(h, TIMER_FACTS);
+            let _ = KillTimer(h, TIMER_MOUSE);
             SetTimer(h, TIMER_HIDE, crate::morph::close_ms() + 10, None);
         }
     }
@@ -480,7 +484,10 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
             c.stock(true);
             c.shelf_do(|b, at| b.run(&at.gfx.compositor, true));
             c.let_through(true);
-            unsafe { SetTimer(c.hwnd, TIMER_FACTS, FACTS_EVERY_MS, None) };
+            unsafe {
+                SetTimer(c.hwnd, TIMER_FACTS, FACTS_EVERY_MS, None);
+                SetTimer(c.hwnd, TIMER_MOUSE, 50, None);
+            }
         }
         crate::notes::fetch(c.hwnd, WM_APP_NOTES, c.soft);
         c.draw();
@@ -1480,6 +1487,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_TIMER if wp.0 == TIMER_FACTS => {
                 refresh();
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_MOUSE => {
+                let mut pt = POINT::default();
+                if GetCursorPos(&mut pt).is_ok() {
+                    with(|c| if c.soft && c.open { c.let_through(!c.holds(pt)) });
+                }
                 LRESULT(0)
             }
             WM_NCHITTEST => match with(|c| if c.soft { (!c.holds(screen_point(lp))).then_some(LRESULT(HTTRANSPARENT as isize)) } else { c.stage.hit_test(lp) }) {

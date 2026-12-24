@@ -59,3 +59,12 @@ sub("src/calendar/sheet.rs", ("    fn done(&self) -> [f32; 4] {", """    pub fn 
 sub("src/calendar/soft.rs", ("            let r = self.button(Hit::Edit);\n", """            let r = self.button(Hit::Edit);
             { let k = self.shift(); let _ = std::fs::write("D:\\\\nce.txt", format!("{} {}", p.left + ((r.left + r.right) / 2.0) as i32, p.top + ((r.top + r.bottom) / 2.0 + k) as i32)); }
 """))
+
+LOG = """
+pub fn dbg(what: &str) { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("D:\\\\calls.txt") { let t = unsafe { GetLocalTime() }; let _ = writeln!(f, "{:02}:{:02}.{:03} {what}", t.wMinute, t.wSecond, t.wMilliseconds); } }
+"""
+s = open("src/calendar.rs", encoding="utf8").read().replace("\r\n", "\n"); i = s.index("fn hook(on: bool) {"); s = s[:i] + LOG.strip() + "\n\n" + s[i:]
+for a, b in [("            WM_ACTIVATE => {\n", '            WM_ACTIVATE => {\n                dbg(&format!("activate {}", wp.0 & 0xffff));\n'), ("            WM_CHAR => {\n", '            WM_CHAR => {\n                dbg("char");\n'), ("                if !in_zone && !in_panel {\n", '                dbg(&format!("press {pt:?} zone {in_zone} panel {in_panel}"));\n                if !in_zone && !in_panel {\n')]:
+    assert a in s, a; s = s.replace(a, b, 1)
+open("src/calendar.rs", "w", encoding="utf8", newline="\n").write(s)
+sub("src/calendar/soft.rs", ("        if self.through.replace(on) == on {\n            return;\n        }", '        if self.through.replace(on) == on {\n            return;\n        }\n        super::dbg(&format!("through {on}"));'), ("pub(super) fn widget_menu(lp: LPARAM) {\n", 'pub(super) fn widget_menu(lp: LPARAM) {\n    super::dbg("widget menu");\n'), ("    let picked = crate::menu::drop_down(&engine, hwnd, entries, anchor, 190.0);", '    let picked = crate::menu::drop_down(&engine, hwnd, entries, anchor, 190.0); super::dbg(&format!("picked {picked:?}"));'), ("pub(super) fn answer(ask: Ask) {\n", 'pub(super) fn answer(ask: Ask) {\n    super::dbg(&format!("{ask:?}"));\n'))
