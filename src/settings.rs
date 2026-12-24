@@ -2746,7 +2746,7 @@ impl Settings {
         // Dragged: the switch goes by the half it's let go in, the pill to the nearest tab.
         if let Some(drag) = toggle.filter(|d| d.moved) {
             if let Some(p) = self.rows.placed.get(drag.row).filter(|p| p.row.key == drag.key) {
-                let t = switch_at(x, p.ctl.right - 29.0 * self.s, 14.0 * self.s);
+                let t = switch_at(x, p.ctl.right - soft::SWITCH_OFF * self.s, soft::SWITCH_TRAVEL * self.s);
                 self.motion.knobs.retain(|k| k.0 != drag.key);
                 self.motion.knobs.push((drag.key, t));
                 if (t >= 0.5) != self.get_bool(drag.key) {
@@ -2930,7 +2930,7 @@ impl Settings {
         // A switch being dragged is where the pointer puts it.
         let dragged = self.input.toggle_drag.as_ref().filter(|d| d.moved).and_then(|d| {
             let p = self.rows.placed.get(d.row)?;
-            Some((d.key, switch_at(d.x, p.ctl.right - 29.0 * self.s, 14.0 * self.s)))
+            Some((d.key, switch_at(d.x, p.ctl.right - soft::SWITCH_OFF * self.s, soft::SWITCH_TRAVEL * self.s)))
         });
         if let Some((key, t)) = dragged {
             match self.motion.knobs.iter_mut().find(|k| k.0 == key) {
@@ -2945,12 +2945,7 @@ impl Settings {
             }
         }
         ease(&mut self.navigation.scroll, self.navigation.scroll_to, 0.5);
-        // The pill goes to the pointer while it's dragged, else to the tab on show.
-        let pill = match (self.input.tab_drag.as_ref().filter(|d| d.moved), self.rows.tabs.first()) {
-            (Some(d), Some((_, _, first))) => Some(tab_under(d.x, first.left, first.right - first.left, self.rows.tabs.len())),
-            _ => self.tab_on(),
-        };
-        if let Some(t) = pill {
+        if let Some(t) = self.pill_at() {
             ease(&mut self.motion.tab.1, t, 0.002);
         }
         let held = self.held();
@@ -3116,6 +3111,14 @@ impl Settings {
     /// The place of the tab on show, from the left.
     fn tab_on(&self) -> Option<f32> {
         self.rows.tabs.iter().position(|t| Some(t.0) == self.navigation.sub).map(|i| i as f32)
+    }
+
+    /// Where the pill is going: under the pointer while it's dragged, else to the tab on show.
+    fn pill_at(&self) -> Option<f32> {
+        match (self.input.tab_drag.as_ref().filter(|d| d.moved), self.rows.tabs.first()) {
+            (Some(d), Some((_, _, first))) => Some(tab_under(d.x, first.left, first.right - first.left, self.rows.tabs.len())),
+            _ => self.tab_on(),
+        }
     }
 
     fn knob(&self, key: &str) -> f32 {
@@ -3459,8 +3462,29 @@ impl Settings {
                             let away = self.tab_on().map_or(0.0, |t| ((t - self.motion.tab.1).abs() * 2.0).min(1.0));
                             let glass = self.swell("tabs").max(away);
                             pen.tab_bar(bar, ta)?;
-                            pen.tab_pill(on, glass, ta)?;
+                            if glass <= 0.0 {
+                                pen.tab_pill(on, ta)?;
+                            }
                             names()?;
+                            if glass > 0.0 {
+                                // The words under the glass bend with the rest: it needs them as a picture.
+                                let lag = (self.pill_at().unwrap_or(self.motion.tab.1) - self.motion.tab.1).abs();
+                                let words = soft::Words::new(&ctx, bar.right - bar.left, bar.bottom - bar.top, &|to| {
+                                    let brush = to.CreateSolidColorBrush(&pal.text, None)?;
+                                    f.body.SetTextAlignment(centre)?;
+                                    f.body.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                                    f.body.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                                    for (index, title, tab) in &self.rows.tabs {
+                                        let lit = Some(*index) == self.navigation.sub || self.input.hover == Some(Hit::Tab(*index));
+                                        brush.SetColor(if lit { &pal.text } else { &pal.text2 });
+                                        let at = shifted(tab, offset);
+                                        let at = rect(at.left - bar.left, 0.0, at.right - bar.left, bar.bottom - bar.top);
+                                        to.DrawText(&wide(title), &f.body, &at, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                                    }
+                                    Ok(())
+                                })?;
+                                pen.tab_drop(on, bar, &words, glass, lag, ta)?;
+                            }
                         }
                         _ => {
                             fill_rr(rect(left, base-s, self.w-40.0*s, base), 0.0, pal.text, 0.10*ta)?;

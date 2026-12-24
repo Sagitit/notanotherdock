@@ -52,13 +52,13 @@ fn pace() -> f32 {
 /// once (points along it, and how long it takes at normal speed).
 fn open_spring() -> &'static (Vec<(f32, f32)>, f32) {
     static S: std::sync::OnceLock<(Vec<(f32, f32)>, f32)> = std::sync::OnceLock::new();
-    S.get_or_init(|| spring(0.82, 370.0))
+    S.get_or_init(|| spring(0.82, 520.0))
 }
 
 /// When the glass is fully there, and when the contents start and finish fading in, opening
 /// (ms at normal speed).
 const GLASS_IN_MS: f32 = 40.0;
-const CONTENT_IN_MS: (f32, f32) = (20.0, 140.0);
+const CONTENT_IN_MS: (f32, f32) = (15.0, 115.0);
 /// A real spring's way from 0 to 1: how it speeds up, overshoots (if `damping` < 1) and
 /// settles. `period_ms` is how long one swing would take with no damping. Returns points along
 /// it (time from 0 to 1, how far) and how long it takes to settle, in ms.
