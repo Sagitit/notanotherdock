@@ -155,7 +155,17 @@ fn mark_done() {
 
 /// Opens the setup screen, or brings it to the front if it's already open.
 pub fn open(engine: &Rc<Engine>) {
-    if let Some(h) = WIN.with(|w| w.try_borrow().ok().and_then(|w| w.as_ref().map(|s| s.hwnd))) {
+    let found = WIN.with(|w| w.try_borrow().map(|w| w.as_ref().map(|s| s.hwnd)));
+    // Busy: a question of its own is open (it holds the window), so that comes to the front.
+    let Ok(found) = found else {
+        unsafe {
+            if let Ok(h) = FindWindowW(w!("HarborDockSetup"), None) {
+                let _ = SetForegroundWindow(GetLastActivePopup(h));
+            }
+        }
+        return;
+    };
+    if let Some(h) = found {
         unsafe {
             if IsIconic(h).as_bool() {
                 let _ = ShowWindow(h, SW_RESTORE);

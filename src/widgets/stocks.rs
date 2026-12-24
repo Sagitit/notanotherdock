@@ -179,19 +179,20 @@ fn fetch(want: &[String]) {
     use crate::diagnostics::{self, Operation, Outcome};
     let activity = diagnostics::begin_activity(Operation::Stocks);
     let mut got = Vec::new();
-    let mut failed = false;
+    let mut missed = Vec::new();
     for sym in want {
         let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=15m", sym.replace('^', "%5E"));
         match crate::net::get(&url, 512 * 1024, "application/json").ok().and_then(|b| parse_quote(&b)) {
             Some(q) => got.push(Quote { symbol: sym.clone(), ..q }),
-            None => failed = true,
+            None => missed.push(sym.clone()),
         }
     }
-    diagnostics::finish_activity(activity, Outcome::result(!failed));
+    diagnostics::finish_activity(activity, Outcome::result(missed.is_empty()));
     with_state(|st| {
         st.fetched = Some(Instant::now());
         st.asked = want.to_vec();
-        st.failed = failed;
+        // A symbol that never had a price is most likely mistyped: the others are still up to date.
+        st.failed = got.is_empty() && !missed.is_empty() || missed.iter().any(|s| st.quotes.iter().any(|q| &q.symbol == s));
         // Keep the last price of any that didn't come (greyed), in the order asked for.
         let old = std::mem::take(&mut st.quotes);
         st.quotes = want.iter().filter_map(|s| got.iter().chain(old.iter()).find(|q| &q.symbol == s).cloned()).collect();

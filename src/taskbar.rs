@@ -330,6 +330,15 @@ pub fn ensure_visible() {
     }
 }
 
+/// There's a fresh taskbar (Explorer started, or started again). `hide` as the settings ask.
+pub fn appeared(hide: bool) {
+    // It wasn't there yet when it was to be hidden.
+    if hide && !is_hidden() {
+        apply(true);
+    }
+    rehide();
+}
+
 /// Hide the taskbar windows again (Windows shows them after Explorer restarts, etc.).
 pub fn rehide() {
     if !is_hidden() {

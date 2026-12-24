@@ -138,7 +138,25 @@ fn hidden_icons() -> Vec<crate::tray::Shown> {
     crate::tray::visible().into_iter().filter(|t| !t.promoted).collect()
 }
 
+/// Calls off a press or a drag that was going on (the panel is closing, or the mouse was taken).
+fn let_go() {
+    let Some((hwnd, dragged)) = with(|o| {
+        o.down = None;
+        o.pressed = None;
+        (o.hwnd, o.dragging.take().is_some())
+    }) else { return };
+    if dragged {
+        crate::ghost::drop(false);
+    }
+    unsafe {
+        if GetCapture() == hwnd {
+            let _ = ReleaseCapture();
+        }
+    }
+}
+
 pub fn close() {
+    let_go();
     // Sinks back into the dock, then the window goes.
     let h = with(|o| {
         if !o.open {
@@ -525,6 +543,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 });
                 LRESULT(0)
             }
+            WM_CAPTURECHANGED => {
+                let_go();
+                LRESULT(0)
+            }
             WM_MOUSELEAVE => {
                 with(|o| {
                     o.tracking = false;
@@ -549,13 +571,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_LBUTTONUP if with(|o| o.dragging.is_some()) == Some(true) => {
-                let _ = ReleaseCapture();
                 let key = with(|o| {
                     o.down = None;
                     o.pressed = None;
                     o.dragging.take()
                 })
                 .flatten();
+                let _ = ReleaseCapture();
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 let outside = !with(|o| o.stage.on_panel(pt)).unwrap_or(false);
@@ -572,18 +594,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_LBUTTONUP | WM_RBUTTONUP => {
-                if msg == WM_LBUTTONUP {
-                    let _ = ReleaseCapture();
-                    with(|o| o.down = None);
-                }
                 let (x, y) = with(|o| o.stage.xy(lp)).unwrap_or_default();
                 // Close first, so the app's window or menu that opens next gets the front.
                 let target = with(|o| {
                     let hit = o.hit(x, y).filter(|&i| o.pressed == Some(i));
                     o.pressed = None;
+                    if msg == WM_LBUTTONUP {
+                        o.down = None;
+                    }
                     hit.and_then(|i| o.icons.get(i).map(|t| (t.key.clone(), o.cell_screen(i))))
                 })
                 .flatten();
+                if msg == WM_LBUTTONUP {
+                    let _ = ReleaseCapture();
+                }
                 if let Some((key, at)) = target {
                     if msg == WM_RBUTTONUP {
                         // Like Windows: the app's menu opens over the panel (as glass, when it can),

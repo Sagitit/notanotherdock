@@ -69,6 +69,8 @@ impl Look {
         let Some(dir) = downloads_folder().or_else(|| self.dir.clone()) else { return Vec::new() };
         self.dir = Some(dir.clone());
         let mut out = Vec::new();
+        // Every file asked about below, shown or not: the answer is kept for a few seconds.
+        let mut asked: Vec<PathBuf> = Vec::new();
         let now = Instant::now();
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let Some(name) = e.file_name().to_str().and_then(finished_name) else { continue };
@@ -77,7 +79,14 @@ impl Look {
             if !meta.is_file() {
                 continue;
             }
+            // Unchanged for half an hour: a paused download, a leftover, or an old file some
+            // other app has open.
+            let age = meta.modified().ok().and_then(|m| SystemTime::now().duration_since(m).ok()).unwrap_or(Duration::MAX);
+            if age > Duration::from_secs(30 * 60) {
+                continue;
+            }
             let path = e.path();
+            asked.push(path.clone());
             let app = match self.apps.get(&path) {
                 Some((at, app)) if at.elapsed() < Duration::from_secs(5) => app.clone(),
                 _ => {
@@ -87,10 +96,8 @@ impl Look {
                 }
             };
             // A leftover from a download that stopped: nothing has it open and it hasn't changed
-            // for a while, or it hasn't changed for half an hour (a paused one, or an old file
-            // some other app has open).
-            let age = meta.modified().ok().and_then(|m| SystemTime::now().duration_since(m).ok()).unwrap_or(Duration::MAX);
-            if (app.is_none() && age > Duration::from_secs(20)) || age > Duration::from_secs(30 * 60) {
+            // for a while.
+            if app.is_none() && age > Duration::from_secs(20) {
                 continue;
             }
             let size = meta.len();
@@ -114,7 +121,7 @@ impl Look {
         }
         let seen: Vec<PathBuf> = out.iter().map(|p| p.path.clone()).collect();
         self.last.retain(|p, _| seen.contains(p));
-        self.apps.retain(|p, _| seen.contains(p));
+        self.apps.retain(|p, _| asked.contains(p));
         out.sort_by(|a, b| a.path.cmp(&b.path));
         out
     }

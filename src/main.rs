@@ -125,6 +125,16 @@ fn with_dock(hwnd: HWND, f: impl FnOnce(&mut Dock)) -> bool {
     })
 }
 
+/// For a one-shot timer: while the docks are busy (a menu open on another display), it goes off
+/// again shortly instead of being lost.
+fn with_dock_or_later(hwnd: HWND, timer: usize, f: impl FnOnce(&mut Dock)) -> bool {
+    if DOCKS.with(|d| d.try_borrow_mut().is_err()) {
+        unsafe { SetTimer(hwnd, timer, 150, None) };
+        return true;
+    }
+    with_dock(hwnd, f)
+}
+
 fn for_each_dock(mut f: impl FnMut(&mut Dock)) {
     DOCKS.with(|d| {
         if let Ok(mut docks) = d.try_borrow_mut() {
@@ -210,6 +220,8 @@ const TIMER_KEYBOARD: usize = 51;
 const HSHELL_INPUT_SWITCH: u32 = 56;
 /// Looks at the keyboard language still to come after the next one.
 static KEYBOARD_LOOKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The tray icons changed while a menu was open.
+const TIMER_TRAY: usize = 60;
 /// Health checks in a row that found a dock hidden by Windows.
 static CLOAKED_CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The dock window seen hidden by Windows on the last health check (0: none).
@@ -436,7 +448,7 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     }
                     true
                 }
-                TIMER_REFRESH => with_dock(hwnd, |d| d.refresh()),
+                TIMER_REFRESH => with_dock_or_later(hwnd, id, |d| d.refresh()),
                 crate::dock::TIMER_DESKTOP_ICONS => {
                     // (Busy, a menu open: try again shortly.)
                     if !with_dock(hwnd, |d| d.make_room_on_desktop()) {
@@ -451,9 +463,9 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     }
                     true
                 }
-                TIMER_AUTOHIDE => with_dock(hwnd, |d| d.tuck()),
-                TIMER_PREVIEW => with_dock(hwnd, |d| d.on_preview_timer()),
-                TIMER_PREVIEW_HIDE => with_dock(hwnd, |d| d.on_preview_hide_timer()),
+                TIMER_AUTOHIDE => with_dock_or_later(hwnd, id, |d| d.tuck()),
+                TIMER_PREVIEW => with_dock_or_later(hwnd, id, |d| d.on_preview_timer()),
+                TIMER_PREVIEW_HIDE => with_dock_or_later(hwnd, id, |d| d.on_preview_hide_timer()),
                 TIMER_STATUS => {
                     // A menu on another monitor borrows all docks, but only ticks its own clock.
                     if !with_dock(hwnd, Dock::on_status_timer) {
@@ -461,7 +473,7 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     }
                     true
                 }
-                TIMER_TIP => with_dock(hwnd, |d| d.on_tip_timer()),
+                TIMER_TIP => with_dock_or_later(hwnd, id, |d| d.on_tip_timer()),
                 crate::dock::TIMER_FRAME_RETRY => {
                     if let Some(generation) = FRAME_RETRY.with(|r| r.borrow_mut().remove(&(hwnd.0 as isize))) {
                         unsafe {
@@ -615,7 +627,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 let _ = KillTimer(hwnd, id);
             }
             let id = if id == TIMER_SETTINGS { TIMER_CONFIG } else { id };
-            if matches!(id, TIMER_REFRESH | TIMER_CONFIG | TIMER_REBUILD | TIMER_WORK_AREA | TIMER_MEDIA | TIMER_WALLPAPER | TIMER_THEME | TIMER_KEYBOARD) && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
+            if matches!(id, TIMER_REFRESH | TIMER_CONFIG | TIMER_REBUILD | TIMER_WORK_AREA | TIMER_MEDIA | TIMER_WALLPAPER | TIMER_THEME | TIMER_KEYBOARD | TIMER_SMART | TIMER_TRAY) && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
                 // The context menu pumps messages while borrowing the docks. Keep this
                 // notification pending until the menu releases them.
                 unsafe { SetTimer(hwnd, id, 150, None) };
@@ -675,6 +687,11 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         unsafe { SetTimer(hwnd, TIMER_CONFIG, 100, None); }
                         return LRESULT(0);
                     }
+                    if config::busy() {
+                        // Another program has the settings file open: read it once it's let go.
+                        unsafe { SetTimer(hwnd, TIMER_CONFIG, 1000, None); }
+                        return LRESULT(0);
+                    }
                     let (cfg, text) = config::Config::load();
                     diagnostics::configured(&cfg);
                     if settings::set_panel_mode(cfg.glass_mode()) { request_theme_refresh(); }
@@ -698,7 +715,9 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         SetTimer(hwnd, TIMER_OLED, 500, None);
                     }
                 }
-                TIMER_TASKBAR => taskbar::rehide(),
+                TIMER_TASKBAR => {
+                    taskbar::appeared(config::Config::load().0.behavior.hide_taskbar && !TASKBAR_LENT.load(Ordering::Relaxed));
+                }
                 TIMER_SNAP => unsafe {
                     let fg = GetForegroundWindow();
                     // Not for full-screen games and videos: reading their picture costs them frames.
@@ -794,6 +813,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     settings::theme_changed();
                     setup::theme_changed();
                 }
+                TIMER_TRAY => for_each_dock(|d| d.redraw_status()),
                 TIMER_SMART => {
                     SMART_PENDING.store(false, Ordering::Relaxed);
                     for_each_dock(|d| d.update_smart_hide());
@@ -820,6 +840,10 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         },
         WM_APP_TRAY => {
             overflow::refresh();
+            if DOCKS.with(|d| d.try_borrow_mut().is_err()) {
+                // A menu holds the docks: they show the change once it lets go.
+                unsafe { SetTimer(hwnd, TIMER_TRAY, 150, None) };
+            }
             for_each_dock(|d| d.redraw_status());
             topbar::look();
             LRESULT(0)

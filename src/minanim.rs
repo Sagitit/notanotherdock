@@ -663,6 +663,9 @@ pub fn enabled() -> bool {
 /// Each `quiet_windows_animation`, numbered: only the last one's timer switches it back on.
 static QUIET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// The dock has Windows' own animation switched off right now.
+static QUIETED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
 /// A minimize is coming (the dock is about to minimize a window, or a minimize button or
 /// Win+D, Win+M or Win+Down was pressed: see `premin`): Windows' own animation is switched off
 /// for a moment, or it would play its shrink on top of the lamp. It's on the rest of the time,
@@ -672,13 +675,29 @@ pub fn quiet_windows_animation() {
     if !HELD.load(Ordering::Relaxed) || !ENABLED.load(Ordering::Relaxed) {
         return;
     }
+    let Ok(mut off) = QUIETED.lock() else { return };
+    // Given back while this waited (the effect was turned off).
+    if !HELD.load(Ordering::Relaxed) {
+        return;
+    }
+    // Off, but not by the dock: the user turned it off since, so it's theirs again.
+    if !*off && !windows_animation() {
+        HELD.store(false, Ordering::Relaxed);
+        let _ = std::fs::remove_file(held_marker());
+        log("windows animation: turned off in Windows' settings");
+        return;
+    }
     let n = QUIET.fetch_add(1, Ordering::AcqRel) + 1;
     set_windows_animation(false);
+    *off = true;
+    drop(off);
     log("windows animation: off for a moment");
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(QUIET_MS));
+        let Ok(mut off) = QUIETED.lock() else { return };
         if QUIET.load(Ordering::Acquire) == n && HELD.load(Ordering::Relaxed) {
             set_windows_animation(true);
+            *off = false;
         }
     });
 }
@@ -1845,8 +1864,10 @@ fn set_windows_animation(on: bool) {
 
 /// Gives Windows its own animation back (when the effect is turned off, and on quitting).
 pub fn release_windows_animation() {
+    let mut off = QUIETED.lock().unwrap_or_else(|e| e.into_inner());
     if HELD.swap(false, Ordering::Relaxed) || held_marker().exists() {
         set_windows_animation(true);
+        *off = false;
         let _ = std::fs::remove_file(held_marker());
     }
 }
@@ -1864,8 +1885,14 @@ pub fn let_windows_animate() {
     if !HELD.load(Ordering::Relaxed) || !ENABLED.load(Ordering::Relaxed) {
         return;
     }
+    let Ok(mut off) = QUIETED.lock() else { return };
+    // Already on, or turned off by the user.
+    if !*off {
+        return;
+    }
     QUIET.fetch_add(1, Ordering::AcqRel);
     set_windows_animation(true);
+    *off = false;
     log("windows animation: left on for this one");
 }
 

@@ -67,8 +67,8 @@ thread_local! {
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
     static HOOK: RefCell<Option<HWINEVENTHOOK>> = const { RefCell::new(None) };
     /// The menu just read, waiting to be shown: its entries, and for each id the path and texts.
-    /// Menu windows the dock has hidden (to close any left open).
-    static HIDDEN: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    /// Menu windows the dock has hidden (to close any left open), and whether it made them layered.
+    static HIDDEN: RefCell<Vec<(isize, bool)>> = const { RefCell::new(Vec::new()) };
     static READY: RefCell<Option<(Vec<Entry>, Vec<(Vec<usize>, Vec<String>)>)>> = const { RefCell::new(None) };
 }
 
@@ -196,17 +196,28 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, obj
 
 /// Takes a menu window out of sight (it keeps working, so it can be read and driven).
 fn hide(menu: HWND) {
-    HIDDEN.with(|h| {
-        let mut h = h.borrow_mut();
-        if !h.contains(&(menu.0 as isize)) {
-            h.push(menu.0 as isize);
-        }
-    });
     unsafe {
         let ex = GetWindowLongPtrW(menu, GWL_EXSTYLE);
+        HIDDEN.with(|h| {
+            let mut h = h.borrow_mut();
+            if !h.iter().any(|(w, _)| *w == menu.0 as isize) {
+                h.push((menu.0 as isize, ex & WS_EX_LAYERED.0 as isize == 0));
+            }
+        });
         SetWindowLongPtrW(menu, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
         let _ = SetLayeredWindowAttributes(menu, COLORREF(0), 0, LWA_ALPHA);
         let _ = SetWindowPos(menu, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+}
+
+/// Makes a hidden menu window solid again, wherever it is. An app may keep one window for its menu
+/// and show it again later, by itself.
+fn solid(menu: HWND, made_layered: bool) {
+    unsafe {
+        let _ = SetLayeredWindowAttributes(menu, COLORREF(0), 255, LWA_ALPHA);
+        if made_layered {
+            SetWindowLongPtrW(menu, GWL_EXSTYLE, GetWindowLongPtrW(menu, GWL_EXSTYLE) & !(WS_EX_LAYERED.0 as isize));
+        }
     }
 }
 
@@ -495,12 +506,15 @@ fn sweep_later(ms: u32) {
 unsafe extern "system" fn sweep(_: HWND, _: u32, id: usize, _: u32) {
     unsafe {
         let _ = KillTimer(None, id);
-        for h in HIDDEN.with(|h| std::mem::take(&mut *h.borrow_mut())) {
+        for (h, made_layered) in HIDDEN.with(|h| std::mem::take(&mut *h.borrow_mut())) {
             let hwnd = HWND(h as *mut _);
             let mut r = RECT::default();
             if IsWindow(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok() && r.left <= -30000 {
                 log("closing a menu left open");
                 key(hwnd, VK_ESCAPE.0);
+            }
+            if IsWindow(hwnd).as_bool() {
+                solid(hwnd, made_layered);
             }
         }
     }
@@ -899,6 +913,13 @@ unsafe extern "system" fn poll_acc(_: HWND, _: u32, id: usize, _: u32) {
 /// again, this time left as it is.
 fn show_own(hwnd: HWND) {
     key(hwnd, VK_ESCAPE.0);
+    // The app may show this same window again.
+    if let Some((_, made_layered)) = HIDDEN.with(|h| {
+        let mut h = h.borrow_mut();
+        h.iter().position(|(w, _)| *w == hwnd.0 as isize).map(|i| h.remove(i))
+    }) {
+        solid(hwnd, made_layered);
+    }
     let again = PENDING.with(|p| p.borrow_mut().take().map(|p| (p.key, p.at)));
     if let Some((k, at)) = again {
         log("showing the app's own menu");
