@@ -499,7 +499,7 @@ impl Calendar {
 
 fn at<'a>(gfx: &'a Gfx, dwrite: &'a IDWriteFactory, stage: &crate::morph::Stage, s: f32, high: f32) -> At<'a> {
     let (f, base) = (stage.frame(), stage.base());
-    At { gfx, dwrite, s, dark: crate::settings::theme().0, base, win: ((f.right - f.left) as f32, (f.bottom - f.top) as f32), foot: base.1 + high }
+    At { gfx, dwrite, s, dark: crate::settings::panel_dark(), base, win: ((f.right - f.left) as f32, (f.bottom - f.top) as f32), foot: base.1 + high }
 }
 
 /// Does what a click on a widget asked for.
