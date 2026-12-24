@@ -316,11 +316,17 @@ impl Dock {
         Ok(())
     }
 
-    /// The pills are in, or out again: ties them once more if that had to be done on the way
-    /// (see `tie_pills`).
-    pub(super) fn settle_squash(&self) {
+    /// The pills are in, or out again: everything is put where it was going, and tied once more
+    /// if that had to be done on the way (see `tie_pills`).
+    pub(super) fn settle_squash(&mut self) {
+        if self.search.until.is_none() || self.squash_left().is_some() { return; }
+        self.search.until = None;
+        if let Some(g) = &self.visuals.g {
+            set(g, "Q", if self.search.bar.is_some() && self.search.squash { 1.0 } else { 0.0 });
+            for k in ["KL", "KR", "KV", "ST"] { set(g, k, 0.0); }
+        }
         let moving = self.search.tied.borrow().as_ref().is_some_and(|t| t.moving);
-        if moving && self.squash_left().is_none() && let Some(bar) = self.search.to {
+        if moving && let Some(bar) = self.search.to {
             let _ = self.tie_pills(bar, true);
         }
     }
@@ -456,7 +462,7 @@ fn hidden_side_pills_follow_search() {
             d.drop_slot(&gone);
             d.relayout_islands();
             assert!(ties(&d).0 != before.0 && ties(&d).1);
-            d.search.until = None;
+            d.search.until = Some(std::time::Instant::now());
             d.settle_squash();
             assert!(!ties(&d).1);
             d.search_visible(None);
