@@ -1796,7 +1796,7 @@ fn only_the_docks_menu_turns_the_pc_off() {
     for a in Action::ALL {
         let id = POWER + a.id();
         assert!(power_action(Part::Dock, id) == Some(a));
-        for part in WidgetId::ALL.iter().map(|w| Part::Widget(*w)).chain([Part::App, Part::Windows, Part::Network]) {
+        for part in WidgetId::ALL.iter().map(|w| Part::Widget(*w)).chain([Part::App, Part::Windows, Part::Network, Part::Language]) {
             assert!(power_action(part, id).is_none());
         }
     }
