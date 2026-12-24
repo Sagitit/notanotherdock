@@ -154,11 +154,13 @@ impl Pill<'_> {
         bind(c, &x, "M", if left_side { "g.Q * g.DL" } else { "-g.Q * g.DR" }, &[("g", g)])?;
         bind(c, &x, "X", if left_side { "x.M - g.KL" } else { "x.M + g.KR" }, &[("g", g), ("x", &x)])?;
         // The apps' end the pill goes into. (In the joined dock ML/MR belong to the outer ends.)
+        // Where the search field is wider than the apps, that's soon the field's end.
+        let fast = |to: &str, wider: &str| format!("({wider} ? Clamp(g.Q * 5, 0, 1) : g.Q) * {to}");
+        let edge = if left_side { format!("(g.EL + {})", fast("g.FL", "g.FL < 0")) } else { format!("(g.ER + {})", fast("g.FR", "g.FR > 0")) };
         let edge = match (left_side, joined) {
-            (true, false) => "(g.EL + g.Q * g.FL + g.H * g.ML)",
-            (true, true) => "(g.EL + g.Q * g.FL)",
-            (false, false) => "(g.ER + g.Q * g.FR + g.H * g.MR)",
-            (false, true) => "(g.ER + g.Q * g.FR)",
+            (_, true) => edge,
+            (true, false) => format!("({edge} + g.H * g.ML)"),
+            (false, false) => format!("({edge} + g.H * g.MR)"),
         };
         // Fades as less of it is left outside, and all of it is gone before the search field is
         // all there.
@@ -167,7 +169,7 @@ impl Pill<'_> {
         bind(c, &x, "A", &format!("g.Q > 0 ? Clamp(({out}) / Max({width}, 1) * 1.4, 0, 1) * (1 - Clamp((g.Q - 0.4) / 0.45, 0, 1)) : 1"), &[("g", g), ("x", &x)])?;
         for (v, own, f) in shown {
             bind(c, v, "TransformMatrix", SLIDE, &[("x", &x)])?;
-            swallow(c, v, edge, left_side, tile, g, &x)?;
+            swallow(c, v, &edge, left_side, tile, g, &x)?;
             let mut refs = vec![("x", &x)];
             if let Some(f) = f { refs.push(("f", *f)); }
             bind(c, v, "Opacity", &format!("({own}) * x.A"), &refs)?;
