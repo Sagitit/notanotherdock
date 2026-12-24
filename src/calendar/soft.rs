@@ -1,8 +1,9 @@
 //! How the calendar panel looks while the dock is liquid glass: nothing behind it, only separate
-//! pieces of glass floating over the screen. A heading, a card for each notification, the month on
-//! a card of its own, and two small buttons at the bottom. (The other glass types keep the look
+//! pieces of glass floating over the screen. A heading, a card for each notification, the widgets
+//! (see `shelf.rs`), and two small buttons at the bottom. (The other glass types keep the look
 //! drawn in `calendar.rs`.)
 
+use super::shelf::{Ask, At, Shelf};
 use super::*;
 use crate::gfx::{Shard, faded};
 use crate::symbols::{self, Symbol};
@@ -26,19 +27,14 @@ const PAD: (f32, f32) = (11.0, 12.0);
 const TITLE_H: f32 = 17.0;
 const LINE_H: f32 = 16.0;
 const MOST_LINES: usize = 2;
-/// The month's card and the buttons under it, placed from where the notifications end.
-const MONTH_CARD_Y: f32 = 4.0;
-const DATE_Y: f32 = MONTH_CARD_Y + 10.0;
-const MONTH_Y: f32 = MONTH_CARD_Y + 40.0;
-const DAYS_Y: f32 = MONTH_CARD_Y + 72.0;
-pub(super) const GRID_Y: f32 = MONTH_CARD_Y + 94.0;
-pub(super) const CELL_W: f32 = 44.0;
-pub(super) const CELL_H: f32 = 36.0;
-pub(super) const GRID_X: f32 = (W - 7.0 * CELL_W) / 2.0;
-const MONTH_CARD_H: f32 = GRID_Y - MONTH_CARD_Y + 6.0 * CELL_H + 8.0;
-const FOOT_Y: f32 = MONTH_CARD_Y + MONTH_CARD_H + 16.0;
+/// Above the widgets when there are no notifications, and between those and the widgets.
+pub(super) const TOP: f32 = 10.0;
+const BETWEEN: f32 = 4.0;
+/// The buttons under the widgets.
+const FOOT_GAP: f32 = 16.0;
 const FOOT_H: f32 = 24.0;
-pub(super) const MONTH_H: f32 = FOOT_Y + FOOT_H + 14.0;
+const FOOT_END: f32 = 14.0;
+const EDIT_W: f32 = 96.0;
 
 /// How tall a notification's card is with `lines` lines under its title.
 pub(super) fn card_h(lines: usize) -> f32 {
@@ -98,19 +94,18 @@ impl Calendar {
     pub(super) fn soft_button(&self, hit: Hit) -> D2D_RECT_F {
         let s = self.s;
         let r = |l: f32, t: f32, w: f32, h: f32| D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + h) * s };
-        let top = self.nh;
+        let foot = self.content(self.shelf.high.now()) - FOOT_END - FOOT_H;
         // Where card `i` starts, and how tall it is.
         let card = |i: usize| (self.tops(self.notes.iter().take(MAX_CARDS)).get(i).copied().unwrap_or(NOTE_HEAD), self.notes.get(i).map_or(0.0, |n| self.card_h(n)));
         match hit {
             Hit::Note(i) => self.card_rect(card(i).0, card(i).1),
             // (On the card's corner, a little outside it.)
             Hit::Dismiss(i) => r(SIDE - 6.0, card(i).0 - 6.0, SMALL, SMALL),
-            Hit::Settings => r(W - SIDE - 42.0, top + DATE_Y, 28.0, 28.0),
-            Hit::Prev => r(W - SIDE - 72.0, top + MONTH_Y, 28.0, 28.0),
-            Hit::Next => r(W - SIDE - 42.0, top + MONTH_Y, 28.0, 28.0),
-            Hit::Day(i) => self.cell(i),
+            // (Only the other look has these.)
+            Hit::Settings | Hit::Prev | Hit::Next | Hit::Day(_) => r(0.0, 0.0, 0.0, 0.0),
             Hit::ClearAll => r(W - SIDE - SMALL, HEAD_Y - SMALL / 2.0, SMALL, SMALL),
-            Hit::Close => r((W - FOOT_H) / 2.0, top + FOOT_Y, FOOT_H, FOOT_H),
+            Hit::Edit => r((W - EDIT_W - 9.0 - FOOT_H) / 2.0, foot, EDIT_W, FOOT_H),
+            Hit::Close => r((W + EDIT_W + 9.0 - FOOT_H) / 2.0, foot, FOOT_H, FOOT_H),
             Hit::More | Hit::Notifications => {
                 let (n, _) = self.cards();
                 if self.notes_allowed && n > 0 {
@@ -172,7 +167,7 @@ impl Calendar {
         n
     }
 
-    pub(super) fn paint_soft(&self, ctx: &ID2D1DeviceContext, dark: bool, days: &[Date], names: &[String], first: usize) -> Result<()> {
+    pub(super) fn paint_soft(&self, ctx: &ID2D1DeviceContext, dark: bool) -> Result<()> {
         let s = self.s;
         let pen = Pen { ctx, s, dark, pieces: RefCell::default() };
         let ui = w!("Segoe UI Variable Text");
@@ -188,14 +183,6 @@ impl Calendar {
         let at = |l: f32, t: f32, w: f32, h: f32| D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + h) * s };
         let hovered = |hit: Hit| self.hover == Some(hit);
 
-        // The heading stands on the desktop itself: light with a soft shadow, or the other way
-        // round where that's light, in every theme.
-        let p = self.stage.panel();
-        let behind = RECT { bottom: p.top + ((HEAD_Y + 13.0) * s) as i32, ..p };
-        let (shade, ink) = if crate::topbar::dark_words(behind) { (0xFFFFFF, hex(0x000000, 0.8)) } else { (0x000000, hex(0xFFFFFF, 0.92)) };
-        for (dy, c) in [(1.5, hex(shade, 0.10)), (0.8, hex(shade, 0.22)), (0.0, ink)] {
-            text("Notification Center", at(SIDE + 1.0, HEAD_Y - 13.0 + dy, CARD_W - 40.0, 26.0), 17.0, bold, leading, c)?;
-        }
         let (n, more) = self.cards();
         // While cards leave: how far the rest have closed up (0..1), and how many stay.
         let fading = self.fx.is_some();
@@ -206,26 +193,35 @@ impl Calendar {
             }
             None => (1.0, self.notes.len()),
         };
-        let empty = |words: &str, a: f32, lit: bool| -> Result<()> {
-            let r = at(SIDE, NOTE_HEAD, CARD_W, EMPTY_H);
-            pen.card(r, ROUND, lit, a)?;
-            text(words, r, 13.0, normal, centre, pen.ink(0.7 * a))
+        let p = self.stage.panel();
+        // Words that stand on the desktop itself: light with a soft shadow, or the other way round
+        // where that's light, in every theme.
+        let bare = |words: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, a: f32| -> Result<()> {
+            let y = p.top as f32 + self.shift();
+            let behind = RECT { top: (y + r.top) as i32, bottom: (y + r.bottom) as i32, ..p };
+            let (shade, ink) = if crate::topbar::dark_words(behind) { (0xFFFFFF, hex(0x000000, 0.8 * a)) } else { (0x000000, hex(0xFFFFFF, 0.92 * a)) };
+            for (dy, c) in [(1.5, hex(shade, 0.10 * a)), (0.8, hex(shade, 0.22 * a)), (0.0, ink)] {
+                text(words, D2D_RECT_F { top: r.top + dy * s, bottom: r.bottom + dy * s, ..r }, size, weight, align, c)?;
+            }
+            Ok(())
         };
         let round_button = |hit: Hit, sign: Symbol, size: f32| -> Result<()> {
             let r = self.button(hit);
             pen.button(r, hovered(hit))?;
             pen.symbol(sign, r, size, pen.ink(0.75))
         };
+        let heading = at(SIDE + 1.0, HEAD_Y - 13.0, CARD_W - 40.0, 26.0);
         if !self.notes_allowed {
-            empty("Notifications are turned off in Windows. Click to allow.", 1.0, hovered(Hit::More))?;
-        } else if n == 0 {
-            empty("No new notifications", 1.0, false)?;
-        } else {
+            bare("Notification Center", heading, 17.0, bold, leading, 1.0)?;
+            let r = at(SIDE, NOTE_HEAD, CARD_W, EMPTY_H);
+            pen.card(r, ROUND, hovered(Hit::More), 1.0)?;
+            text("Notifications are turned off in Windows. Click to allow.", r, 13.0, normal, centre, pen.ink(0.7))?;
+        } else if n > 0 {
+            // (With the last of them, the heading goes too: only the widgets are left.)
             let emptying = fading && left == 0;
+            bare("Notification Center", heading, 17.0, bold, leading, if emptying { 1.0 - q } else { 1.0 })?;
             if !emptying {
                 round_button(Hit::ClearAll, Symbol::Close, 10.0)?;
-            } else if q > 0.0 {
-                empty("No new notifications", q, false)?;
             }
             for (i, r, fade) in self.card_layout() {
                 let Some(note) = self.notes.get(i) else { continue };
@@ -281,45 +277,295 @@ impl Calendar {
             }
         }
 
-        // The month, on a card of its own.
-        let top = self.nh;
-        pen.card(at(SIDE, top + MONTH_CARD_Y, CARD_W, MONTH_CARD_H), ROUND, false, 1.0)?;
-        let t = today();
-        text(&format(t, "dddd, d MMMM"), at(GRID_X + 8.0, top + DATE_Y, CARD_W - 80.0, 28.0), 15.0, bold, leading, pen.ink(0.95))?;
-        let shown = Date { y: self.year, m: self.month, d: 1 };
-        text(&format(shown, "MMMM yyyy"), at(GRID_X + 8.0, top + MONTH_Y, CARD_W - 110.0, 28.0), 13.0, normal, leading, pen.ink(0.7))?;
-        for (hit, sign, size) in [(Hit::Settings, Symbol::Gear, 16.0), (Hit::Prev, Symbol::Left, 13.0), (Hit::Next, Symbol::Right, 13.0)] {
-            let r = self.button(hit);
-            if hovered(hit) {
-                pen.fill(r, 99.0, pen.ink(0.1))?;
-            }
-            pen.symbol(sign, r, size, pen.ink(0.7))?;
+        if self.shelf.tiles.is_empty() {
+            let r = at(SIDE, self.nh + BETWEEN + 26.0, CARD_W, 20.0);
+            bare(if self.shelf.editing { "No widgets yet. Drag one here." } else { "No widgets yet. Choose Edit Widgets to add some." }, r, 13.0, normal, centre, 1.0)?;
         }
-        for col in 0..7 {
-            let name = names.get((first + col) % 7).map_or("", String::as_str);
-            text(name, at(GRID_X + col as f32 * CELL_W, top + DAYS_Y, CELL_W, 20.0), 11.0, bold, centre, pen.ink(0.45))?;
+        if !self.shelf.editing {
+            let r = self.button(Hit::Edit);
+            pen.button(r, hovered(Hit::Edit))?;
+            text("Edit Widgets", r, 12.0, normal, centre, pen.ink(0.85))?;
+            round_button(Hit::Close, Symbol::Close, 11.0)?;
         }
-        let accent = crate::settings::soft_accent(dark);
-        for (i, d) in days.iter().enumerate() {
-            let r = self.cell(i);
-            let dot = D2D1_ELLIPSE { point: D2D_POINT_2F { x: (r.left + r.right) / 2.0, y: (r.top + r.bottom) / 2.0 }, radiusX: 15.0 * s, radiusY: 15.0 * s };
-            let is_today = *d == t;
-            if is_today {
-                unsafe { ctx.FillEllipse(&dot, &pen.brush(accent)?) };
-            } else if hovered(Hit::Day(i)) {
-                unsafe { ctx.FillEllipse(&dot, &pen.brush(pen.ink(0.1))?) };
-            }
-            if self.selected == Some(*d) && !is_today {
-                unsafe { ctx.DrawEllipse(&dot, &pen.brush(accent)?, 1.5 * s, None) };
-            }
-            let ink = if is_today { hex(0xFFFFFF, 1.0) } else { pen.ink(if d.m == self.month { 0.92 } else { 0.3 }) };
-            text(&d.d.to_string(), r, 13.0, if is_today { bold } else { normal }, centre, ink)?;
-        }
-
-        round_button(Hit::Close, Symbol::Close, 11.0)?;
         // (Laid down once this drawing is done: glass is drawn as well, and only one goes on at a time.)
-        *self.pieces.borrow_mut() = pen.pieces.into_inner();
+        let shift = self.shift();
+        *self.pieces.borrow_mut() = pen.pieces.into_inner().into_iter().map(|p| Shard { rect: D2D_RECT_F { top: p.rect.top + shift, bottom: p.rect.bottom + shift, ..p.rect }, ..p }).collect();
         Ok(())
+    }
+}
+
+/// What a mouse message says of where it is, on screen.
+pub(super) fn screen_point(lp: LPARAM) -> POINT {
+    POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 }
+}
+
+/// The widgets, and everything the mouse and the keys do in the soft look.
+impl Calendar {
+    /// How tall everything is with `high` DIPs of widgets.
+    fn content(&self, high: f32) -> f32 {
+        self.nh + self.shelf.lag.now() + BETWEEN + high + FOOT_GAP + FOOT_H + FOOT_END
+    }
+
+    /// How far (pixels) what's on the panel is from where it's laid out: scrolled up, or down by
+    /// the dock when it opened from there and isn't as tall as the panel.
+    pub(super) fn shift(&self) -> f32 {
+        if !self.soft {
+            return 0.0;
+        }
+        let lead = if self.down { 0.0 } else { (self.win_h / self.s - self.content(self.shelf.high.now())).max(0.0) };
+        ((lead - self.shelf.scroll) * self.s).round()
+    }
+
+    /// Where the widgets start on the panel (DIPs).
+    pub(super) fn shelf_top(&self) -> f32 {
+        self.shift() / self.s + self.nh + self.shelf.lag.now() + BETWEEN
+    }
+
+    /// Lets the widgets do something, with all they're drawn with.
+    pub(super) fn shelf_do<R>(&mut self, f: impl FnOnce(&mut Shelf, &At) -> R) -> R {
+        self.shelf.top = self.shelf_top();
+        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h);
+        f(&mut self.shelf, &at)
+    }
+
+    /// Frames until everything is where it belongs.
+    pub(super) fn wake(&self) {
+        self.frames.start(self.hwnd, WM_APP_FRAME);
+    }
+
+    /// Brings the widgets up to date (`now`: without anything moving).
+    pub(super) fn stock(&mut self, now: bool) {
+        if !self.soft {
+            return;
+        }
+        let cfg = crate::config::Config::load().0;
+        let seen = self.open;
+        if self.shelf_do(|b, at| b.ready(at, &cfg, now, seen)) {
+            // From now on they're there, so the dock and the bar don't offer them as well.
+            unsafe {
+                let _ = PostMessageW(self.hwnd, WM_APP_KEEP, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    pub(super) fn refresh(&mut self) {
+        if self.soft {
+            self.stock(false);
+            self.wake();
+        }
+    }
+
+    pub(super) fn tick_shelf(&mut self) -> bool {
+        let most = (self.content(self.shelf.high.goal()) - self.win_h / self.s).max(0.0);
+        self.shelf_do(|b, at| b.tick(at, most))
+    }
+
+    pub(super) fn edit(&mut self, on: bool) {
+        let cfg = crate::config::Config::load().0;
+        self.shelf_do(|b, at| b.edit(at, &cfg, on));
+        self.hover = None;
+        if on {
+            // The gallery covers the dock, also if that came to the front since this opened.
+            self.raise();
+        }
+        self.wake();
+    }
+
+    pub(super) fn raise(&self) {
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
+    /// This point on screen is on something of the panel's.
+    pub(super) fn holds(&self, pt: POINT) -> bool {
+        if !self.soft {
+            return self.stage.on_panel(pt);
+        }
+        if self.drag.is_some() {
+            return true;
+        }
+        let (f, (bx, by)) = (self.stage.frame(), self.stage.base());
+        let (x, y) = ((pt.x - f.left) as f32, (pt.y - f.top) as f32);
+        let inside = pt.x >= f.left && pt.x < f.right && pt.y >= f.top && pt.y < f.bottom;
+        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h);
+        self.shelf.holding() || inside && (self.shelf.holds(&at, x, y) || self.stage.on_panel(pt) && (self.shards.borrow().hold(x - bx, y - by) || self.hit(x - bx, y - by).is_some()))
+    }
+
+    /// Whether the mouse goes through the window to what's below it.
+    pub(super) fn let_through(&self, on: bool) {
+        if self.through.replace(on) == on {
+            return;
+        }
+        unsafe {
+            let was = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let (layered, through) = (WS_EX_LAYERED.0 as isize, WS_EX_TRANSPARENT.0 as isize);
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if on { was | layered | through } else if self.soft { was & !through } else { was & !(through | layered) });
+            if self.soft && was & layered == 0 {
+                // (Without this, Windows doesn't say who gets a click on a layered window: some went
+                // to the desktop.)
+                let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
+        }
+    }
+
+    /// A mouse message's place in the window.
+    fn spot(&self, lp: LPARAM) -> (f32, f32) {
+        let p = screen_point(lp);
+        (p.x as f32, p.y as f32)
+    }
+
+    pub(super) fn soft_press(&mut self, lp: LPARAM) -> bool {
+        let (x, y) = self.spot(lp);
+        if !self.soft || !self.shelf_do(|b, at| b.press(at, x, y)) {
+            return false;
+        }
+        unsafe { SetCapture(self.hwnd) };
+        true
+    }
+
+    pub(super) fn soft_move(&mut self, lp: LPARAM) -> bool {
+        let (x, y) = self.spot(lp);
+        if !self.soft || self.drag.is_some() || !self.shelf_do(|b, at| b.moved(at, x, y)) {
+            return false;
+        }
+        self.wake();
+        true
+    }
+
+    /// (None: the button wasn't pressed on a widget.)
+    pub(super) fn soft_release(&mut self, lp: LPARAM) -> Option<Ask> {
+        if !self.soft || !self.shelf.holding() {
+            return None;
+        }
+        let (x, y) = self.spot(lp);
+        let cfg = crate::config::Config::load().0;
+        let ask = self.shelf_do(|b, at| b.release(at, &cfg, x, y));
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        self.wake();
+        ask
+    }
+
+    pub(super) fn soft_wheel(&mut self, lp: LPARAM, delta: i16) {
+        // (A wheel message says where on the screen it is.)
+        let (p, f) = (screen_point(lp), self.stage.frame());
+        let (x, y) = ((p.x - f.left) as f32, (p.y - f.top) as f32);
+        let by = -(delta as f32) / 120.0 * 96.0;
+        self.shelf_do(|b, at| match &mut b.sheet {
+            Some(sheet) if sheet.spot(at, x, y).is_some() => sheet.wheel(by),
+            _ => b.scroll_to += by,
+        });
+        self.wake();
+    }
+
+    /// True if the key was for the soft look.
+    pub(super) fn soft_key(&mut self, key: VIRTUAL_KEY) -> bool {
+        if !self.soft {
+            return false;
+        }
+        match key {
+            VK_ESCAPE => {
+                if self.shelf_do(|b, at| b.cancel(at)) {
+                    self.wake();
+                } else if self.shelf.editing {
+                    self.edit(false);
+                } else {
+                    return false;
+                }
+            }
+            VK_Z if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => {
+                self.shelf_do(|b, at| b.undo(at));
+                self.wake();
+            }
+            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT => {
+                let by = if matches!(key, VK_UP | VK_DOWN) { 60.0 } else { 360.0 };
+                self.shelf.scroll_to += if matches!(key, VK_UP | VK_PRIOR) { -by } else { by };
+                self.wake();
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// What's typed while the widgets are edited is searched for.
+    pub(super) fn soft_char(&mut self, c: char) {
+        if self.soft && self.shelf.sheet.as_mut().is_some_and(|s| s.typed(c)) {
+            let cfg = crate::config::Config::load().0;
+            self.shelf_do(|b, at| b.fill_sheet(at, &cfg));
+        }
+    }
+}
+
+fn at<'a>(gfx: &'a Gfx, dwrite: &'a IDWriteFactory, stage: &crate::morph::Stage, s: f32, high: f32) -> At<'a> {
+    let (f, base) = (stage.frame(), stage.base());
+    At { gfx, dwrite, s, dark: crate::settings::panel_dark(), base, win: ((f.right - f.left) as f32, (f.bottom - f.top) as f32), foot: base.1 + high }
+}
+
+/// Does what a click on a widget asked for.
+pub(super) fn answer(ask: Ask) {
+    if ask == Ask::Nothing {
+        return;
+    }
+    let Some((engine, button)) = with(|c| (c.gfx.engine(), c.stage.from())) else { return };
+    close();
+    if matches!(ask, Ask::Setup(_)) {
+        crate::settings::belongs_to(button);
+    }
+    match ask {
+        Ask::Open(uri) => crate::status::open(uri),
+        Ask::Setup(Some(id)) => crate::settings::open_widget(&engine, id),
+        Ask::Setup(None) => crate::settings::open_calendar(&engine),
+        ask => {
+            with(|c| c.shelf.act(&ask));
+        }
+    }
+}
+
+/// A right-click on a widget: its sizes, removing it, and changing them all.
+pub(super) fn widget_menu(lp: LPARAM) {
+    use crate::menu::Entry;
+    const REMOVE: usize = 10;
+    const EDIT: usize = 11;
+    let Some(Some((engine, hwnd, tile, p))) = with(|c| {
+        let (x, y) = c.spot(lp);
+        if !c.soft || c.shelf.holding() {
+            return None;
+        }
+        let tile = c.shelf_do(|b, at| b.tile_at(at, x, y))?;
+        c.menu_up = true;
+        let f = c.stage.frame();
+        Some((c.gfx.engine(), c.hwnd, tile, POINT { x: f.left + x as i32, y: f.top + y as i32 }))
+    }) else {
+        return;
+    };
+    let sizes = tile.kind.sizes();
+    let mut entries: Vec<Entry> = sizes.iter().enumerate().map(|(i, s)| Entry::tick(i + 1, s.name(), *s == tile.size)).collect();
+    entries.extend([Entry::Separator, Entry::item(REMOVE, "Remove Widget", None)]);
+    if with(|c| c.shelf.editing) == Some(false) {
+        entries.extend([Entry::Separator, Entry::item(EDIT, "Edit Widgets\u{2026}", None)]);
+    }
+    let anchor = RECT { left: p.x, top: p.y, right: p.x + 1, bottom: p.y + 1 };
+    crate::menu::grow_from(anchor);
+    let picked = crate::menu::drop_down(&engine, hwnd, entries, anchor, 190.0);
+    let outside = with(|c| {
+        c.menu_up = false;
+        match picked {
+            Some(REMOVE) => c.shelf_do(|b, at| b.remove(at, tile.id)),
+            Some(EDIT) => c.edit(true),
+            Some(i) => if let Some(size) = sizes.get(i - 1) { c.shelf_do(|b, at| b.resize(at, tile.id, *size)) },
+            None => {}
+        }
+        c.wake();
+        picked.is_none() && crate::menu::last_press_outside().is_some_and(|p| !c.holds(p))
+    });
+    if outside == Some(true) {
+        close();
+    } else {
+        unsafe {
+            let _ = SetForegroundWindow(hwnd);
+        }
     }
 }
 
@@ -334,12 +580,6 @@ fn line_lengths(layout: &IDWriteTextLayout) -> Vec<usize> {
         }
         lines.iter().map(|l| l.length as usize).collect()
     }
-}
-
-#[test]
-fn the_month_fits_its_card_and_the_panel() {
-    assert!(GRID_X >= SIDE && GRID_X + 7.0 * CELL_W <= W - SIDE);
-    assert!(GRID_Y + 6.0 * CELL_H <= MONTH_CARD_Y + MONTH_CARD_H && MONTH_CARD_Y + MONTH_CARD_H < FOOT_Y && FOOT_Y + FOOT_H < MONTH_H);
 }
 
 #[test]

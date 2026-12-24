@@ -2,6 +2,8 @@
 //! price charts, rings for batteries. Drawn inside a menu (see `Entry::Card`), in DIPs. They grow
 //! into place as the panel opens, and the weather keeps moving a little.
 
+/// The larger cards in the notification center.
+pub mod tile;
 pub mod signs;
 pub mod win;
 
@@ -212,15 +214,15 @@ fn text_width(dwrite: &IDWriteFactory, t: &str, size: f32, weight: i32, large: b
 }
 
 impl Pen<'_> {
-    fn ink(&self) -> Rgb {
+    pub(crate) fn ink(&self) -> Rgb {
         if self.dark { WHITE } else { (0.0, 0.0, 0.0) }
     }
 
-    fn brush(&self, c: Rgb, a: f32) -> Result<ID2D1SolidColorBrush> {
+    pub(crate) fn brush(&self, c: Rgb, a: f32) -> Result<ID2D1SolidColorBrush> {
         unsafe { self.ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a }, None) }
     }
 
-    fn px(&self, r: D2D_RECT_F) -> D2D_RECT_F {
+    pub(crate) fn px(&self, r: D2D_RECT_F) -> D2D_RECT_F {
         let s = self.s;
         rect(r.left * s, r.top * s, r.right * s, r.bottom * s)
     }
@@ -229,17 +231,17 @@ impl Pen<'_> {
         D2D_POINT_2F { x: x * self.s, y: y * self.s }
     }
 
-    fn fill(&self, r: D2D_RECT_F, round: f32, b: &ID2D1Brush) {
+    pub(crate) fn fill(&self, r: D2D_RECT_F, round: f32, b: &ID2D1Brush) {
         let round = round * self.s;
         unsafe { self.ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: self.px(r), radiusX: round, radiusY: round }, b) };
     }
 
-    fn dot(&self, x: f32, y: f32, r: f32, b: &ID2D1Brush) {
+    pub(crate) fn dot(&self, x: f32, y: f32, r: f32, b: &ID2D1Brush) {
         unsafe { self.ctx.FillEllipse(&D2D1_ELLIPSE { point: self.at(x, y), radiusX: r * self.s, radiusY: r * self.s }, b) };
     }
 
     /// Text in `r`; `align` -1 left, 0 centred, 1 right. Cut short with dots if it doesn't fit.
-    fn text(&self, t: &str, r: D2D_RECT_F, size: f32, weight: i32, align: i32, c: Rgb, a: f32) -> Result<()> {
+    pub(crate) fn text(&self, t: &str, r: D2D_RECT_F, size: f32, weight: i32, align: i32, c: Rgb, a: f32) -> Result<()> {
         unsafe {
             let family = if size > 19.0 { w!("Segoe UI Variable Display") } else { w!("Segoe UI Variable Text") };
             let f = self.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!("en-us"))?;
@@ -258,11 +260,11 @@ impl Pen<'_> {
     }
 
     /// How wide `t` is (as [`Self::text`] writes it).
-    fn width(&self, t: &str, size: f32, weight: i32) -> Result<f32> {
+    pub(crate) fn width(&self, t: &str, size: f32, weight: i32) -> Result<f32> {
         Ok(text_width(self.dwrite, t, size * self.s, weight, size > 19.0)? / self.s)
     }
 
-    fn symbol(&self, symbol: Symbol, r: D2D_RECT_F, size: f32, c: Rgb, a: f32) -> Result<()> {
+    pub(crate) fn symbol(&self, symbol: Symbol, r: D2D_RECT_F, size: f32, c: Rgb, a: f32) -> Result<()> {
         crate::symbols::draw(self.ctx, symbol, self.px(r), size * self.s, &self.brush(c, a)?.cast()?)
     }
 
@@ -472,9 +474,9 @@ impl Pen<'_> {
     fn quote(&self, r: D2D_RECT_F, [symbol, name, price, change]: [&String; 4], up: bool, points: &[f32], before: f32, grown: f32) -> Result<()> {
         let c = if up { green(self.dark) } else { RED };
         let (l, rt, ink) = (r.left + 12.0, r.right - 12.0, self.ink());
-        self.text(symbol, rect(l, r.top + 6.0, l + 104.0, r.top + 25.0), 13.5, 700, -1, ink, 0.95)?;
-        self.text(name, rect(l, r.top + 24.0, l + 104.0, r.top + 41.0), 11.0, 400, -1, ink, 0.62)?;
-        let area = rect(l + 114.0, r.top + 10.0, rt - 80.0, r.bottom - 10.0);
+        self.text(symbol, rect(l, r.top + 6.0, l + 118.0, r.top + 25.0), 13.5, 700, -1, ink, 0.95)?;
+        self.text(name, rect(l, r.top + 24.0, l + 118.0, r.top + 41.0), 11.0, 400, -1, ink, 0.62)?;
+        let area = rect(l + 127.0, r.top + 10.0, rt - 80.0, r.bottom - 10.0);
         let (line, level) = chart(points, Some(before), area);
         if line.len() > 1 {
             unsafe {

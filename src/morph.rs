@@ -326,6 +326,11 @@ impl Stage {
         ((self.panel.left - self.frame.left) as f32, (self.panel.top - self.frame.top) as f32)
     }
 
+    /// The shape it opened from, on screen.
+    pub fn from(&self) -> RECT {
+        self.from
+    }
+
     /// The panel on screen.
     pub fn panel(&self) -> RECT {
         self.panel

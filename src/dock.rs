@@ -885,7 +885,9 @@ impl Dock {
             self.rail_scale = 1.;
             self.win_w = if edge.side() {h} else {w} as f32;
             self.placed_in = self.room();
-            w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE).is_ok()
+            let placed = w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE).is_ok();
+            crate::calendar::keep_front();
+            placed
         }
     }
 
@@ -3705,12 +3707,17 @@ impl Dock {
         }
         // Asked for from the hidden icons (the dock's own icon is one of them): above their panel,
         // which would otherwise be covered.
+        let button = crate::tray::own_button();
         let over = crate::overflow::panel().filter(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom);
         let place = if let Some((panel, hangs)) = over {
             let half = (20.0 * m.s) as i32;
             crate::menu::grow_from(RECT { left: pt.x - half, top: pt.y - half, right: pt.x + half, bottom: pt.y + half });
             let gap = (10.0 * m.s) as i32;
             if hangs { Place::Below { centre_x: pt.x, top: panel.bottom + gap } } else { Place::Above { centre_x: pt.x, bottom: panel.top - gap } }
+        } else if let Some(r) = button.filter(|r| crate::topbar::holds(*r)) {
+            // From the dock's icon in the bar at the top, or from the hidden icons there.
+            crate::menu::grow_from(r);
+            Place::Below { centre_x: (r.left + r.right) / 2, top: r.bottom + (r.bottom - r.top) / 3 }
         } else if self.cfg.layout.dock_edge.side() {
             let left = self.cfg.layout.dock_edge == config::Edge::Left;
             let mut anchor = self.glass_rect();
@@ -3719,7 +3726,8 @@ impl Dock {
             Place::Side {anchor,left}
         } else { Place::Above { centre_x: centre_x.unwrap_or(pt.x), bottom: dock_top - (10.0 * m.s) as i32 } };
         let (engine, hwnd) = (self.gfx.engine(), self.hwnd);
-        crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
+        let hidden = over.and_then(|_| crate::overflow::button());
+        let picked = crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
             // The clock keeps ticking while the menu is open.
             Event::Timer(id) if id == TIMER_STATUS => {
                 unsafe {
@@ -3770,7 +3778,12 @@ impl Dock {
                 None => Reply::Pass,
             },
             _ => Reply::Pass,
-        })
+        });
+        // (Opened from this menu, the settings go back to the button of the hidden icons.)
+        if let Some(button) = hidden.filter(|_| picked.is_some()) {
+            crate::settings::belongs_to(button);
+        }
+        picked
     }
 
     /// Not Another Dock's tray icon was clicked: the dock comes up (if hidden) with its own menu
@@ -5240,14 +5253,14 @@ fn hidden_dock_search_layers(){
             assert_eq!(d.items.iter().filter(|item| item.bin).count(), usize::from(enabled));
             assert_eq!(d.visuals.plate.as_ref(),Some(&plate));
         }
-        assert_eq!(plate.Parent().unwrap(),d.gfx.root);
+        assert_eq!(Some(plate.Parent().unwrap()),d.visuals.whole);
         assert_eq!(d.items[0].slot.Parent().unwrap(),*d.visuals.app_layer.as_ref().unwrap());
         if d.cfg.status.status_area && !d.cfg.layout.dock_edge.side(){assert!(d.status.is_some());}
         for whole in [false,true]{
             d.cfg.search.whole_dock=whole;
             d.search_visible(Some(d.search_anchor().0));
             assert!(d.search.bar.is_some());
-            assert_eq!(plate.Parent().unwrap(),d.gfx.root);
+            assert_eq!(Some(plate.Parent().unwrap()),d.visuals.whole);
             d.search_visible(None);
             assert!(d.search.bar.is_none());
             assert_eq!(d.visuals.plate.as_ref(),Some(&plate));

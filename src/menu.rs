@@ -592,6 +592,8 @@ thread_local! {
     static RUNNING: Cell<bool> = const { Cell::new(false) };
     /// What the next menu grows out of (screen pixels), if its caller knows better than `run`.
     static ORIGIN: Cell<Option<RECT>> = const { Cell::new(None) };
+    /// What the last menu grew out of, if something was chosen in it, and when.
+    static CHOSEN: Cell<Option<(RECT, std::time::Instant)>> = const { Cell::new(None) };
     static TILE_DROP: Cell<Option<POINT>> = const { Cell::new(None) };
     /// The next menu asks something that matters: see [`careful`].
     static CAREFUL: Cell<bool> = const { Cell::new(false) };
@@ -613,6 +615,11 @@ pub fn take_tile_drop() -> Option<POINT> {
 /// down from a box out of the box.
 pub fn grow_from(r: RECT) {
     ORIGIN.with(|o| o.set(Some(r)));
+}
+
+/// What the menu something was just chosen in grew out of (screen pixels), once.
+pub fn chosen_from() -> Option<RECT> {
+    CHOSEN.take().filter(|(_, at)| at.elapsed().as_millis() < 1000).map(|(r, _)| r)
 }
 
 /// The next menu asks something that matters (shut down?): it only takes a press made once it's
@@ -854,6 +861,7 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
         m.rows.clear();
         *m.folder_icons.get_mut() = FolderIcons::default();
     });
+    CHOSEN.set(picked.map(|_| (from, std::time::Instant::now())));
     picked
 }
 

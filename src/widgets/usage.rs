@@ -278,7 +278,13 @@ impl Widget for UsageWidget {
             super::Brief { ring: Some(used.unwrap_or(0.0) as f32 / 100.0), text: used.map_or("\u{2013}".into(), |u| format!("{u:.0}%")), room: "88%", ..Default::default() }
         };
         // The app's logo tells Codex and Claude apart.
-        super::Brief { pic: self.logo.clone(), more: windows.iter().enumerate().filter(|(i, w)| *i != page && w.is_some()).map(|(_, w)| one(*w)).collect(), ..one(windows[page]) }
+        // (Not found, its name does.)
+        let mut first = one(windows[page]);
+        if self.logo.is_none() {
+            (first.ring, first.room) = (None, "");
+            first.text = format!("{} {}", self.name(), first.text);
+        }
+        super::Brief { pic: self.logo.clone(), more: windows.iter().enumerate().filter(|(i, w)| *i != page && w.is_some()).map(|(_, w)| one(*w)).collect(), ..first }
     }
 
     fn details(&self) -> (Vec<Entry>, Option<&'static str>) {

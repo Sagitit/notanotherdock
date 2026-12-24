@@ -34,6 +34,7 @@ mod net;
 mod menu;
 mod jumplist;
 mod tiles;
+mod boxed;
 mod calendar;
 mod effects;
 mod liquid;
@@ -663,6 +664,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     for_each_dock(|d| d.widgets_changed());
                     topbar::widgets_changed();
                     quick::media_changed();
+                    calendar::refresh();
                 },
                 TIMER_CONFIG => {
                     if settings::preview_active() {
@@ -829,7 +831,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_APP_OPEN_SETTINGS => {
             if let Some(engine) = ENGINE.with(|e| e.borrow().clone()) {
-                settings::open(&engine);
+                settings::open_by_itself(&engine);
             }
             LRESULT(0)
         }
@@ -980,6 +982,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 for_each_dock(|d| d.widgets_changed());
                 topbar::widgets_changed();
                 quick::media_changed();
+                calendar::refresh();
             }
             LRESULT(0)
         }

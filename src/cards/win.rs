@@ -252,8 +252,6 @@ impl Panel {
         for e in entries {
             match e {
                 Entry::Header(t) => p.title = t,
-                // (The network's speeds get a card of their own below.)
-                Entry::Label(t) if t.starts_with('\u{2193}') => network = true,
                 Entry::Label(t) | Entry::Item { text: t, .. } => p.note = Some(t),
                 Entry::Rich { id, pic, title, mut detail, frac, .. } => {
                     // (How far it is stands large beside it already.)
@@ -269,6 +267,8 @@ impl Panel {
                         p.note = w.note.clone();
                         p.content = Content::Weather(w);
                     }
+                    // (The network's speeds get a card of their own below.)
+                    Card::Graph { symbol: Symbol::Download, .. } => network = true,
                     Card::Graph { symbol, title, value, detail, points, .. } => {
                         let full = value.trim_end_matches('%').parse::<f32>().ok().map(|v| v / 100.0);
                         readings.push(Reading { symbol, title, value, detail, points, full });

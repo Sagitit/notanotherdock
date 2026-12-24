@@ -420,6 +420,13 @@ pub struct WidgetsConfig {
     pub claude_usage: bool,
     /// The Claude widget asks Claude for the plan's usage with Claude Code's sign-in on this PC.
     pub claude_usage_signin: bool,
+    /// The widgets in the notification center (with liquid glass), in order: "weather-medium",
+    /// "clock-small"… None until it's first opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center_widgets: Option<Vec<String>>,
+    /// Private calendar links (iCalendar) its calendar shows events from, separated by commas.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub calendar_links: String,
 }
 
 impl Default for WidgetsConfig {
@@ -454,6 +461,8 @@ impl Default for WidgetsConfig {
             codex_usage: false,
             claude_usage: false,
             claude_usage_signin: true,
+            center_widgets: None,
+            calendar_links: String::new(),
         }
     }
 }

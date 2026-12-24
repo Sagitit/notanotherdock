@@ -67,6 +67,9 @@ pub enum Symbol {
     Controller,
     Memory,
     Graphics,
+    Calendar,
+    Clock,
+    Up,
 }
 
 /// The side of the square the paths are drawn in.
@@ -229,7 +232,7 @@ fn steps(path: &str) -> Vec<Step> {
 
 impl Symbol {
     #[cfg(test)]
-    const ALL: &'static [Symbol] = &[Symbol::Wifi, Symbol::WifiOff, Symbol::Wired, Symbol::Bluetooth, Symbol::Search, Symbol::Down, Symbol::Power, Symbol::Processor, Symbol::Plus, Symbol::Minus, Symbol::Stocks, Symbol::Muted, Symbol::Quiet, Symbol::Loud, Symbol::Contrast, Symbol::Night, Symbol::Moon, Symbol::Snip, Symbol::Bolt, Symbol::Sun, Symbol::Mic, Symbol::MicOff, Symbol::Headphones, Symbol::Camera, Symbol::Gear, Symbol::Back, Symbol::Forward, Symbol::Play, Symbol::Pause, Symbol::Display, Symbol::Cast, Symbol::Person, Symbol::Captions, Symbol::Download, Symbol::Battery, Symbol::Charging, Symbol::Cloud, Symbol::CloudSun, Symbol::Rain, Symbol::Snow, Symbol::Fog, Symbol::Storm, Symbol::Music, Symbol::Leaf, Symbol::Gauge, Symbol::Close, Symbol::Left, Symbol::Right, Symbol::Bell, Symbol::Keyboard, Symbol::Mouse, Symbol::Controller, Symbol::Memory, Symbol::Graphics];
+    const ALL: &'static [Symbol] = &[Symbol::Wifi, Symbol::WifiOff, Symbol::Wired, Symbol::Bluetooth, Symbol::Search, Symbol::Down, Symbol::Power, Symbol::Processor, Symbol::Plus, Symbol::Minus, Symbol::Stocks, Symbol::Muted, Symbol::Quiet, Symbol::Loud, Symbol::Contrast, Symbol::Night, Symbol::Moon, Symbol::Snip, Symbol::Bolt, Symbol::Sun, Symbol::Mic, Symbol::MicOff, Symbol::Headphones, Symbol::Camera, Symbol::Gear, Symbol::Back, Symbol::Forward, Symbol::Play, Symbol::Pause, Symbol::Display, Symbol::Cast, Symbol::Person, Symbol::Captions, Symbol::Download, Symbol::Battery, Symbol::Charging, Symbol::Cloud, Symbol::CloudSun, Symbol::Rain, Symbol::Snow, Symbol::Fog, Symbol::Storm, Symbol::Music, Symbol::Leaf, Symbol::Gauge, Symbol::Close, Symbol::Left, Symbol::Right, Symbol::Bell, Symbol::Keyboard, Symbol::Mouse, Symbol::Controller, Symbol::Memory, Symbol::Graphics, Symbol::Calendar, Symbol::Clock, Symbol::Up];
 
     fn path(self) -> &'static str {
         match self {
@@ -238,6 +241,9 @@ impl Symbol {
             Symbol::Wired => "M44,40H212a16,16,0,0,1,16,16V164a16,16,0,0,1-16,16H184v20a16,16,0,0,1-16,16H88a16,16,0,0,1-16-16V180H44a16,16,0,0,1-16-16V56A16,16,0,0,1,44,40ZM50,62V158H94V194H162V158H206V62H177v46H159V62H137v46H119V62H97v46H79V62Z",
             Symbol::Bluetooth => "M199.2,166.4,148,128l51.2-38.4a12,12,0,0,0,0-19.2l-64-48A12,12,0,0,0,116,32v72L71.2,70.4A12,12,0,0,0,56.8,89.6L108,128,56.8,166.4a12,12,0,1,0,14.4,19.2L116,152v72a12,12,0,0,0,19.2,9.6l64-48a12,12,0,0,0,0-19.2ZM140,56l32,24-32,24Zm0,144V152l32,24Z",
             Symbol::Search => "M232.49,215.51,185,168a92.12,92.12,0,1,0-17,17l47.53,47.54a12,12,0,0,0,17-17ZM44,112a68,68,0,1,1,68,68A68.07,68.07,0,0,1,44,112Z",
+            Symbol::Calendar => "M208,32H184V24a8,8,0,0,0-16,0v8H88V24a8,8,0,0,0-16,0v8H48A16,16,0,0,0,32,48V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V48A16,16,0,0,0,208,32Zm0,48H48V48H72v8a8,8,0,0,0,16,0V48h80v8a8,8,0,0,0,16,0V48h24Z",
+            Symbol::Clock => "M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm56,112H128a8,8,0,0,1-8-8V72a8,8,0,0,1,16,0v48h48a8,8,0,0,1,0,16Z",
+            Symbol::Up => "M215.39,163.06A8,8,0,0,1,208,168H48a8,8,0,0,1-5.66-13.66l80-80a8,8,0,0,1,11.32,0l80,80A8,8,0,0,1,215.39,163.06Z",
             Symbol::Down => "M216.49,104.49l-80,80a12,12,0,0,1-17,0l-80-80a12,12,0,0,1,17-17L128,159l71.51-71.52a12,12,0,0,1,17,17Z",
             Symbol::Power => "M116,128V48a12,12,0,0,1,24,0v80a12,12,0,0,1-24,0Zm66.55-82a12,12,0,0,0-13.1,20.1C191.41,80.37,204,103,204,128a76,76,0,0,1-152,0c0-25,12.59-47.63,34.55-61.95A12,12,0,0,0,73.45,46C44.56,64.78,28,94.69,28,128a100,100,0,0,0,200,0C228,94.69,211.44,64.78,182.55,46Z",
             Symbol::Lock => "M208,80H176V56a48,48,0,0,0-96,0V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80Zm-80,84a12,12,0,1,1,12-12A12,12,0,0,1,128,164Zm32-84H96V56a32,32,0,0,1,64,0Z",
