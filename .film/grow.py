@@ -5,7 +5,7 @@ allw = dict(weather=True, stocks=True, battery_hub=True, resources=True, claude_
 for th in ("dark", "light"):
     p, c = begin("g" + th, theme=th, glass_theme=th); shot_("bar-" + th, (0, 0, sw, 60))
     t = [n for n in parts() if n.startswith("Tray")]
-    for n in t:
+    for n in ["Tray(0)"]:
         u.SetCursorPos(*mid(n)); time.sleep(.4); down(); time.sleep(1.2)
         if rect("HarborDockMenu"): break
     x, y = mid(n); print("Z STAT tray", n, x, y)
