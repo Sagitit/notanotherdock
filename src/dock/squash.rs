@@ -3,7 +3,8 @@
 //!
 //! Everything follows one live value, `Q` (0: in place, 1: gone), so turning round halfway
 //! carries on from wherever the pills are. What the pills show is never squeezed: it slides
-//! in with them, and fades and is cut off at the dock's end. A pill the plate has touched is
+//! in with them, and is swallowed at the dock's end, which it always meets with round corners,
+//! fading as less of it is left. A pill the plate has touched is
 //! part of it: the plate then goes on to the pill's far end, and the pill's own glass is hidden.
 //!
 //! In between, the two hang together like drops: both reach a little past the line where they
@@ -15,8 +16,8 @@ use super::*;
 /// Where the plate's left and right edges go of their own accord (expressions).
 fn raw_ends() -> [String; 2] {
     [
-        "(g.L + g.H * g.ML + g.Q * g.GL)".into(),
-        "(g.R + g.H * g.MR + g.Q * g.GR)".into(),
+        "(g.L + g.H * g.ML + g.Q * (g.BL - g.L))".into(),
+        "(g.R + g.H * g.MR + g.Q * (g.BR - g.R))".into(),
     ]
 }
 
@@ -43,13 +44,13 @@ pub(super) fn cut_plate(c: &Compositor, plate: &Visual, g: &CompositionPropertyS
 
 /// The live values, for a newly built dock (`gone`: search is open with the pills inside).
 pub(super) fn reset(g: &CompositionPropertySet, gone: bool) -> Result<()> {
-    // EL/ER: the apps' ends at rest. FL/FR: how far those go to fit the search field, and
-    // GL/GR: how far the plate's do (they differ in the joined dock).
+    // EL/ER: the apps' ends at rest, and FL/FR: how far those go to fit the search field.
+    // BL/BR: the field's own ends, where the plate's go.
     // DL/DR: how far each side's outermost edge travels.
     // KL/KR/KV: the plate's wobble as the pills land, at each end and up and down.
     // ST: how much further than at rest pills hang together (0 to 1). CL/CR: how much of the
     // plate's ends is cut off, where a pill hangs on to it.
-    for k in ["EL", "ER", "FL", "FR", "GL", "GR", "DL", "DR", "KL", "KR", "KV", "ST", "CL", "CR"] {
+    for k in ["EL", "ER", "FL", "FR", "BL", "BR", "DL", "DR", "KL", "KR", "KV", "ST", "CL", "CR"] {
         g.InsertScalar(&HSTRING::from(k), 0.0)?;
     }
     g.InsertScalar(&HSTRING::from("NL"), FAR)?;
@@ -66,7 +67,19 @@ struct Pill<'a> {
 }
 
 /// What a pill's visuals follow, kept alive for as long as they do.
-pub(super) type Tie = CompositionPropertySet;
+type Tie = CompositionPropertySet;
+
+/// How the pills are tied now, to tell whether that's still right.
+pub(super) struct Tied {
+    g: CompositionPropertySet,
+    /// The pills, from the apps outwards: which side, and the widget's number (None: the clock).
+    order: Vec<(bool, Option<u32>)>,
+    neck: Neck,
+    joined: bool,
+    _ties: Vec<Tie>,
+    /// Tied while the pills were moving (see [`Dock::settle_squash`]).
+    moving: bool,
+}
 
 fn animate(c: &Compositor, target: &CompositionObject, property: &str, expr: &str, refs: &[(&str, &CompositionObject)]) -> Result<()> {
     let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
@@ -76,24 +89,36 @@ fn animate(c: &Compositor, target: &CompositionObject, property: &str, expr: &st
     target.StartAnimation(&HSTRING::from(property), &ex)
 }
 
-/// Cuts `v` off where it goes past `edge` (dock pixels), having moved by `x.X`.
-fn cut(c: &Compositor, v: &Visual, edge: &str, left_side: bool, g: &CompositionPropertySet, x: &CompositionPropertySet) -> Result<()> {
-    let clip = c.CreateInsetClip()?;
-    let (side, inset) = if left_side {
-        ("RightInset", format!("v.Offset.X + v.Size.X + x.X - {edge}"))
+/// The shape of what a pill shows: how far in from the glass it starts, and its corner radius.
+#[derive(Clone, Copy, PartialEq)]
+struct Tile {
+    edge: f32,
+    round: f32,
+}
+
+/// Cuts `v` off, with round corners, where it goes past `end` (dock pixels), having moved by `x.X`.
+fn swallow(c: &Compositor, v: &Visual, end: &str, left_side: bool, tile: Tile, g: &CompositionPropertySet, x: &CompositionPropertySet) -> Result<()> {
+    let Tile { edge, round } = tile;
+    let shape = c.CreateRoundedRectangleGeometry()?;
+    let refs: [(&str, &CompositionObject); 4] = [("v", &v.cast()?), ("g", &g.cast()?), ("x", &x.cast()?), ("s", &shape.cast()?)];
+    // What's left to see, across: from well outside the pill to the dock's end. (When the pill
+    // is in place the shape is well outside all round, so nothing it draws past its edges is cut.)
+    let far = 20.0 + 2.0 * round;
+    let (from, across) = if left_side {
+        (format!("{}", -far), format!("Clamp({end} - {edge} - v.Offset.X - x.X, -{far}, v.Size.X + {far}) + {far}"))
     } else {
-        ("LeftInset", format!("{edge} - v.Offset.X - x.X"))
+        let from = format!("Clamp({end} + {edge} - v.Offset.X - x.X, -{far}, v.Size.X + {far})");
+        (from.clone(), format!("v.Size.X + {far} - {from}"))
     };
-    // (Well outside when the pill is in place, so nothing it draws past its edges is cut.)
-    animate(c, &clip.cast()?, side, &format!("g.Q > 0 ? Clamp({inset}, -20, Max(v.Size.X, 0)) : -20"),
-        &[("v", &v.cast()?), ("g", &g.cast()?), ("x", &x.cast()?)])?;
-    if left_side { clip.SetLeftInset(-20.0)?; } else { clip.SetRightInset(-20.0)?; }
-    clip.SetTopInset(-20.0)?;
-    clip.SetBottomInset(-20.0)?;
-    v.SetClip(&clip)
+    let shape = shape.cast()?;
+    animate(c, &shape, "Offset", &format!("g.Q > 0 ? Vector2({from}, {edge}) : Vector2(-{far}, -{far})"), &refs)?;
+    animate(c, &shape, "Size", &format!("g.Q > 0 ? Vector2({across}, Max(v.Size.Y - {}, 0)) : Vector2(v.Size.X + {1}, v.Size.Y + {1})", 2.0 * edge, 2.0 * far), &refs)?;
+    animate(c, &shape, "CornerRadius", &format!("Vector2(Min({round}, s.Size.X * 0.5), Min({round}, s.Size.Y * 0.5))"), &refs)?;
+    v.SetClip(&c.CreateGeometricClipWithGeometry(&shape.cast::<CompositionRoundedRectangleGeometry>()?)?)
 }
 
 /// How far pills hang together, in pixels.
+#[derive(Clone, Copy, PartialEq)]
 struct Neck {
     /// The glass's corner radius.
     round: f32,
@@ -120,7 +145,7 @@ impl Pill<'_> {
     /// Ties what the pill shows to `Q`: each visual, and the opacity it has of its own (an
     /// expression of `f`). Returns the pill's live values: M, how far it has moved, X, the
     /// same with the plate's wobble, and A, how much of it shows.
-    fn tie(&self, c: &Compositor, g: &CompositionPropertySet, shown: &[(Visual, &str, Option<&CompositionPropertySet>)], joined: bool) -> Result<Tie> {
+    fn tie(&self, c: &Compositor, g: &CompositionPropertySet, shown: &[(Visual, &str, Option<&CompositionPropertySet>)], tile: Tile, joined: bool) -> Result<Tie> {
         let left_side = self.left_side;
         let x = c.CreatePropertySet()?;
         for (k, v) in [("M", 0.0), ("X", 0.0), ("A", 1.0)] {
@@ -128,8 +153,6 @@ impl Pill<'_> {
         }
         bind(c, &x, "M", if left_side { "g.Q * g.DL" } else { "-g.Q * g.DR" }, &[("g", g)])?;
         bind(c, &x, "X", if left_side { "x.M - g.KL" } else { "x.M + g.KR" }, &[("g", g), ("x", &x)])?;
-        // Seen until the glass is taken in, and gone before it's over the search field.
-        bind(c, &x, "A", "1 - Clamp((g.Q - 0.2) / 0.5, 0, 1)", &[("g", g)])?;
         // The apps' end the pill goes into. (In the joined dock ML/MR belong to the outer ends.)
         let edge = match (left_side, joined) {
             (true, false) => "(g.EL + g.Q * g.FL + g.H * g.ML)",
@@ -137,9 +160,14 @@ impl Pill<'_> {
             (false, false) => "(g.ER + g.Q * g.FR + g.H * g.MR)",
             (false, true) => "(g.ER + g.Q * g.FR)",
         };
+        // Fades as less of it is left outside, and all of it is gone before the search field is
+        // all there.
+        let (left, width) = (self.left, self.width);
+        let out = if left_side { format!("{edge} - {left} - x.X") } else { format!("{left} + {width} + x.X - {edge}") };
+        bind(c, &x, "A", &format!("g.Q > 0 ? Clamp(({out}) / Max({width}, 1) * 1.4, 0, 1) * (1 - Clamp((g.Q - 0.4) / 0.45, 0, 1)) : 1"), &[("g", g), ("x", &x)])?;
         for (v, own, f) in shown {
             bind(c, v, "TransformMatrix", SLIDE, &[("x", &x)])?;
-            cut(c, v, edge, left_side, g, &x)?;
+            swallow(c, v, edge, left_side, tile, g, &x)?;
             let mut refs = vec![("x", &x)];
             if let Some(f) = f { refs.push(("f", *f)); }
             bind(c, v, "Opacity", &format!("({own}) * x.A"), &refs)?;
@@ -203,40 +231,52 @@ impl Pill<'_> {
 const SLIDE: &str = "Matrix4x4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x.X, 0, 0, 1)";
 
 impl Dock {
-    /// Ties the side pills to `Q`, and to where they and the dock's ends are now.
-    fn tie_pills(&self, bar: (i32, i32)) -> Result<()> {
+    /// Ties the side pills to `Q`, and to where they and the dock's ends are now. If they're the
+    /// same pills as last time (and not `anew`), only the distances change.
+    fn tie_pills(&self, bar: (i32, i32), anew: bool) -> Result<()> {
         let g = self.visuals.g.as_ref().ok_or_else(|| Error::from(E_FAIL))?;
         let c = &self.gfx.compositor;
         let joined = self.cfg.layout.pill_spacing == 0.0;
         let (l, r) = (self.rest.left.round(), self.rest.right.round());
-        let (pl, pr) = self.rest.plate_edges(joined);
         let (bl, br) = (bar.0 as f32, bar.1 as f32);
         let (dl, dr) = ((bl - self.rest.outer_left).max(0.0), (self.rest.outer_right - br).max(0.0));
-        for (k, v) in [("EL", l), ("ER", r), ("FL", bl - l), ("FR", br - r), ("GL", bl - pl.round()), ("GR", br - pr.round()),
+        for (k, v) in [("EL", l), ("ER", r), ("FL", bl - l), ("FR", br - r), ("BL", bl), ("BR", br),
             ("DL", dl), ("DR", dr)] {
             g.InsertScalar(&HSTRING::from(k), v)?;
         }
         let m = self.metrics();
         let neck = Neck { round: self.corner_px(&m), gap: (crate::widgets::px(self.cfg.layout.pill_spacing, m.s) - 1.0).max(0.5), stretch: 40.0 * m.s };
-        let mut ties: Vec<Tie> = Vec::new();
-        for left_side in [true, false] {
-            // This side's pills, from the apps outwards. (One there's no room for isn't shown.)
+        // (One there's no room for isn't shown.)
+        let slots = |left_side: bool| {
             let mut slots: Vec<_> = self.strip.slots.iter().enumerate()
                 .filter(|(_, w)| (w.strip == crate::widgets::Strip::Left) == left_side)
                 .filter_map(|(i, w)| self.rest.widget_left.get(i).filter(|l| !l.is_nan()).map(|l| (*l, w)))
                 .collect();
             slots.sort_by(|a, b| if left_side { b.0.total_cmp(&a.0) } else { a.0.total_cmp(&b.0) });
+            slots
+        };
+        let mut order: Vec<_> = [true, false].into_iter().flat_map(|side| slots(side).into_iter().map(move |(_, w)| (side, Some(w.n)))).collect();
+        if self.status.is_some() { order.push((false, None)); }
+        // What follows a value that is moving when it's tied can stay where it is once that
+        // value stops, so the ties are left alone unless they have to change.
+        if !anew && self.search.tied.borrow().as_ref().is_some_and(|t| t.g == *g && t.order == order && t.neck == neck && t.joined == joined) {
+            return Ok(());
+        }
+        let edge = (5.0 * widget_scale(&self.cfg, &m)).round();
+        let tile = Tile { edge, round: (neck.round - edge).max(0.0) };
+        let mut ties: Vec<Tie> = Vec::new();
+        for left_side in [true, false] {
             let mut side: Vec<(String, String, Visual, Tie)> = Vec::new();
-            for (_, w) in slots {
+            for (_, w) in slots(left_side) {
                 let (left, width) = (crate::widgets::slot::WidgetSlot::left_expr(w.n), format!("(g.W{}W * g.SideScale)", w.n));
                 let shown = [(w.sprite.cast()?, TAKEOVER_IN, Some(&w.fx)), (w.ghost.cast()?, TAKEOVER_OUT, Some(&w.fx))];
-                let x = Pill { left: &left, width: &width, left_side }.tie(c, g, &shown, joined)?;
+                let x = Pill { left: &left, width: &width, left_side }.tie(c, g, &shown, tile, joined)?;
                 side.push((left, width, w.island.cast()?, x));
             }
             if !left_side && let Some(st) = &self.status {
                 st.pod.SetSize(v2(self.win_w, m.win_h))?;
                 let (left, width) = (STATUS_LEFT.to_string(), "(g.TW * g.SideScale)".to_string());
-                let x = Pill { left: &left, width: &width, left_side }.tie(c, g, &[(st.pod.cast()?, "1", None)], joined)?;
+                let x = Pill { left: &left, width: &width, left_side }.tie(c, g, &[(st.pod.cast()?, "1", None)], tile, joined)?;
                 side.push((left, width, st.island.cast()?, x));
             }
             if joined {
@@ -261,21 +301,32 @@ impl Dock {
                     to = format!("(x{i}.T > 0 ? {to} : x{i}.P {sign} x{i}.E)");
                     by = format!("(x{i}.T > 0 ? {by} : x{i}.D)");
                 }
+                // (All the way in, the plate is the search field's size, wherever the pills are.)
+                (to, by) = (format!("(g.Q >= 1 ? {none} : {to})"), format!("(g.Q >= 1 ? 0 : {by})"));
                 let names: Vec<_> = (0..side.len()).map(|i| format!("x{i}")).collect();
-                let refs: Vec<_> = names.iter().zip(&side).map(|(n, p)| (n.as_str(), &p.3)).collect();
+                let refs: Vec<_> = names.iter().zip(&side).map(|(n, p)| (n.as_str(), &p.3)).chain([("g", g)]).collect();
                 bind(c, g, end, &to, &refs)?;
                 bind(c, g, cut_off, &by, &refs)?;
             }
             ties.extend(side.into_iter().map(|p| p.3));
         }
-        self.search.ties.replace(ties);
+        self.search.tied.replace(Some(Tied { g: g.clone(), order, neck, joined, _ties: ties, moving: self.squash_left().is_some() }));
         Ok(())
+    }
+
+    /// The pills are in, or out again: ties them once more if that had to be done on the way
+    /// (see `tie_pills`).
+    pub(super) fn settle_squash(&self) {
+        let moving = self.search.tied.borrow().as_ref().is_some_and(|t| t.moving);
+        if moving && self.squash_left().is_none() && let Some(bar) = self.search.to {
+            let _ = self.tie_pills(bar, true);
+        }
     }
 
     /// Something beside the apps changed while search has the pills inside the dock.
     pub(super) fn follow_squash(&self) {
         if self.search.squash && let Some(bar) = self.search.bar {
-            let _ = self.tie_pills(bar);
+            let _ = self.tie_pills(bar, false);
         }
     }
 
@@ -283,17 +334,19 @@ impl Dock {
     pub(super) fn squash_pills(&mut self, bar: (i32, i32), opening: bool) {
         let Some(g) = self.visuals.g.clone() else { return };
         let c = self.gfx.compositor.clone();
-        if let Err(e) = self.tie_pills(bar) {
-            crate::health::log(&format!("side pills couldn't follow search: {}", e.message()));
-        }
         let now = std::time::Instant::now();
         let turning = self.search.until.is_some_and(|t| t > now);
+        self.search.to = Some(bar);
+        if let Err(e) = self.tie_pills(bar, opening && !turning) {
+            crate::health::log(&format!("side pills couldn't follow search: {}", e.message()));
+        }
         // (Longer than the crossfade, which hands over to the search field at the same time.)
-        let total = crate::morph::search_ms() * 9 / 5;
+        let travel = (bar.0 as f32 - self.rest.outer_left).max(self.rest.outer_right - bar.1 as f32) / self.scale;
+        let total = (crate::morph::search_ms() as f32 * 1.8 * way_longer(travel)) as u32;
         self.search.until = Some(now + std::time::Duration::from_millis(total as u64));
         let has = |a: f32, b: f32| if (a - b).abs() > 0.5 { 1.0 } else { 0.0 };
         let (left, right) = (has(self.rest.outer_left, self.rest.left), has(self.rest.outer_right, self.rest.right));
-        let _ = play(&c, &g, opening, turning, total, self.scale, left, right);
+        let _ = play(&c, &g, opening, turning, total, travel, self.scale, left, right);
     }
 
     /// The pills are on their way in or out (and the dock wobbling), and how much longer.
@@ -301,6 +354,11 @@ impl Dock {
         let left = self.search.until?.saturating_duration_since(std::time::Instant::now()).as_millis() as u32;
         (left > 0).then_some(left)
     }
+}
+
+/// How much longer the way takes with many or wide pills, whose ends go further.
+fn way_longer(travel: f32) -> f32 {
+    1.0 + 0.3 * ((travel - 250.0) / 400.0).clamp(0.0, 1.0)
 }
 
 /// A stop on the way: when (a share of the whole), what value, and the curve that leads to it.
@@ -311,16 +369,17 @@ const SOFT: ((f32, f32), (f32, f32)) = ((0.35, 0.0), (0.65, 1.0));
 /// The way in or out, and the plate's wobble at the end of it. `turning`: the way before
 /// wasn't finished yet.
 #[allow(clippy::too_many_arguments)]
-fn play(c: &Compositor, g: &CompositionPropertySet, opening: bool, turning: bool, total: u32, s: f32, left: f32, right: f32) -> Result<()> {
-    // The way: Q.
+fn play(c: &Compositor, g: &CompositionPropertySet, opening: bool, turning: bool, total: u32, travel: f32, s: f32, left: f32, right: f32) -> Result<()> {
+    // The way: Q. (Back and too far are a few pixels, however far the pills go.)
+    let (back, over) = (-(9.0 / travel.max(1.0)).min(0.025), -(6.0 / travel.max(1.0)).min(0.01));
     let way: &[Stop] = if !opening {
         // Thrown out, a touch too far, and back.
-        &[(0.55, -0.01, ((0.1, 0.5), (0.35, 1.0))), (0.9, 0.0, SOFT)]
+        &[(0.55, over, ((0.1, 0.5), (0.35, 1.0))), (0.9, 0.0, SOFT)]
     } else if turning {
         &[(0.56, 1.0, ((0.5, 0.0), (0.85, 0.6)))]
     } else {
         // Back a touch first, then in, faster and faster.
-        &[(0.17, -0.025, SOFT), (0.58, 1.0, ((0.55, 0.0), (0.9, 0.65)))]
+        &[(0.17, back, SOFT), (0.58, 1.0, ((0.55, 0.0), (0.9, 0.65)))]
     };
     // The wobble at each end (more than 0: outwards) and up and down, in pixels.
     let (ends, tall): (&[Stop], &[Stop]) = if opening {
@@ -381,9 +440,23 @@ fn hidden_side_pills_follow_search() {
             d.rebuild();
             assert!(d.status.is_some() && d.strip.slots.len() >= 2);
             // A refused expression would leave the pills standing.
-            d.tie_pills((400, 800)).unwrap();
+            d.tie_pills((400, 800), true).unwrap();
             d.search_visible(Some(d.search_anchor().0));
             assert!(d.search.squash);
+            // The dock laid out again on the way (an app opened, a value ticked): the pills keep
+            // following what they follow.
+            let ties = |d: &Dock| d.search.tied.borrow().as_ref().map(|t| (t._ties.clone(), t.moving)).unwrap();
+            let before = ties(&d);
+            d.relayout_islands();
+            assert!(ties(&d) == before);
+            // A pill gone on the way: tied anew at once, and once more when they've settled.
+            let gone = d.strip.slots.pop().unwrap();
+            d.drop_slot(&gone);
+            d.relayout_islands();
+            assert!(ties(&d).0 != before.0 && ties(&d).1);
+            d.search.until = None;
+            d.on_region_timer();
+            assert!(!ties(&d).1);
             d.search_visible(None);
             assert!(!d.search.squash && d.search.bar.is_none());
         }

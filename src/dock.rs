@@ -494,8 +494,10 @@ struct SearchLayout {
     squash: bool,
     /// When the pills are in (or out again) and everything has settled.
     until: Option<std::time::Instant>,
+    /// The search field's ends the pills last went to or came from.
+    to: Option<(i32,i32)>,
     /// What the side pills follow, kept alive for as long as they do.
-    ties: std::cell::RefCell<Vec<squash::Tie>>,
+    tied: std::cell::RefCell<Option<squash::Tied>>,
 }
 
 pub struct Dock {
@@ -2706,6 +2708,7 @@ impl Dock {
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_REGION);
         }
+        self.settle_squash();
         if !self.pointer.hovering {
             self.set_rest_region();
         } else {
