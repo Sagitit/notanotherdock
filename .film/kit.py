@@ -60,3 +60,6 @@ def paper(low=78):
             px[x, y] = (int(low + (208 - low) * v), int(low - 10 + (210 - low) * v), int(low - 16 + (206 - low) * v))
     im = im.resize((1920, 1080), Image.BICUBIC); f = r"D:\paper.bmp"; im.save(f)
     u.SystemParametersInfoW(20, 0, f, 3); time.sleep(1.5)
+
+_set = u.SetCursorPos
+def nudge(x, y): _set(int(x) + 1, int(y)); u.mouse_event(1, C.c_uint32(-1), 0, 0, 0)

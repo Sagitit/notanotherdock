@@ -24,3 +24,8 @@ def begin(name, **m):
     c = look(**dict(off, **m)); p = start("after", rf"D:\out\{name}", **c); time.sleep(8); return p, c
 def openit(w=1.8): u.SetCursorPos(*mid("Clock")); time.sleep(.4); down(); time.sleep(w); u.SetCursorPos(sw // 2, 200); time.sleep(.5)
 def shot_(n, box=full): pic(n, box)
+
+u.SetCursorPos = nudge
+import common, kit
+def at(x, y): nudge(x, y); time.sleep(.35)
+def clear(): at(sw - 33, 77); down(); time.sleep(1.5); at(sw // 2, 200)

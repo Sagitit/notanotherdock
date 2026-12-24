@@ -2,7 +2,7 @@ from nc import *
 link = "http://127.0.0.1:8099/a.ics"
 for th in ("dark", "light"):
     p, c = begin(th, theme=th, calendar_links=link); openit(); time.sleep(2); key(0x1B); time.sleep(1); openit(); print("Z STAT", saved(), nc()); shot_("open-" + th, right_)
-    e = editat(); print("Z STAT edit", e); u.SetCursorPos(*e); time.sleep(.3); down(); time.sleep(1.5); shot_("edit-" + th); print("Z STAT", nc())
+    clear(); e = editat(); print("Z STAT edit", e); u.SetCursorPos(*e); time.sleep(.3); down(); time.sleep(1.5); shot_("edit-" + th); print("Z STAT", nc())
     n = nc()
     if th == "dark" and "show clock-medium" in n:
         u.SetCursorPos(*cen(n["show clock-medium"])); time.sleep(.6); shot_("hover-" + th); down(); time.sleep(1); print("Z STAT after click", list(nc())[:7], saved())

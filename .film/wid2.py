@@ -14,9 +14,11 @@ for th in ("dark", "light"):
         u.SetCursorPos(sw - 700, 450); time.sleep(.4); ex = lambda c_: hex(u.GetWindowLongW(H(u.FindWindowW(c_, None)), -20)); b = C.create_unicode_buffer(99); hh = u.WindowFromPoint; hh.restype = H; hh.argtypes = [W.POINT]; g = hh(W.POINT(sw - 700, 450)); u.GetClassNameW(H(g), b, 99); print("Z STAT below", b.value); u.SetCursorPos(*cen(list(nc().values())[0])); time.sleep(.4); q = cen(list(nc().values())[0]); g = hh(W.POINT(*q)); u.GetClassNameW(H(g), b, 99); print("Z STAT on card", b.value)
         u.SetCursorPos(sw - 700, 450); time.sleep(.3); down(); time.sleep(.8); u.GetClassNameW(H(u.GetForegroundWindow()), b, 99); print("Z STAT front after", b.value); shot_("after-click", full); subprocess.run(["taskkill", "/IM", "notepad.exe"], capture_output=True); time.sleep(1)
         # One place only: with the weather in the bar, neither the list nor the gallery has it.
-        conf(**dict(c, weather=True, center_widgets=["weather-medium", "calendar-medium", "stocks-small"])); openit(); print("Z STAT weather in bar", list(nc())); at(*editat()); down(); time.sleep(1.5); print("Z STAT gallery", list(nc())); shot_("gallery-less"); key(0x1B); time.sleep(.5); key(0x1B); time.sleep(.8)
+        conf(**dict(c, weather=True, center_widgets=["weather-medium", "calendar-medium", "stocks-small"])); openit(); print("Z STAT weather in bar", list(nc())); clear(); at(*editat()); down(); time.sleep(1.5); print("Z STAT gallery", list(nc())); shot_("gallery-less"); key(0x1B); time.sleep(.5); key(0x1B); time.sleep(.8)
         # And Settings' widgets page while weather is in the notification center.
-        conf(**dict(c, center_widgets=["weather-medium", "calendar-medium"])); subprocess.Popen([r"D:\run\after\dockhunt.exe", "--settings"], env=dict(os.environ, TEMP=r"D:\out\sdark", TMP=r"D:\out\sdark")); time.sleep(5); r = rect("HarborDockSettings"); shot_("settings", r)
+        conf(**dict(c, center_widgets=["weather-medium", "calendar-medium"])); subprocess.Popen([r"D:\run\after\dockhunt.exe", "--settings"], env=dict(os.environ, TEMP=r"D:\out\sdark", TMP=r"D:\out\sdark")); time.sleep(5); r = rect("HarborDockSettings"); at(r[0] + 101, r[1] + 367); down(); time.sleep(1); shot_("settings", r); u.SetCursorPos(r[0] + 780, r[1] + 600)
+        for i in range(14): u.mouse_event(0x800, 0, 0, C.c_uint32(-120), 0); time.sleep(.05)
+        time.sleep(1.2); shot_("settings2", r)
         # The other glass types keep their calendar.
         u.PostMessageW(H(u.FindWindowW("HarborDockSettings", None)), 0x10, 0, 0); conf(**dict(c, background_color="acrylic", top_bar=False)); time.sleep(1); shot_("other")
     stop(p)

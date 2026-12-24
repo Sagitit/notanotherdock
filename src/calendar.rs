@@ -663,7 +663,7 @@ impl Calendar {
                 self.s = self.s.min(height as f32 / (self.nh + month_h));
             }
             let s = self.s;
-            let (w, h) = ((width_dip * s).round() as i32, if self.soft { height } else { ((self.nh + month_h) * s).round() as i32 });
+            let (w, mut h) = ((width_dip * s).round() as i32, if self.soft { height } else { ((self.nh + month_h) * s).round() as i32 });
             let centre = (self.zone.left + self.zone.right) / 2;
             let x = crate::gfx::fit(centre - w / 2, screen.left + (8.0 * s) as i32, screen.right - w - (8.0 * s) as i32);
             let y = dock_top - (10.0 * s) as i32 - h;
@@ -675,7 +675,9 @@ impl Calendar {
             self.stage.side = self.soft && self.down;
             if self.stage.side {
                 // From the bar it comes in at the screen's side, and stays by it.
-                (panel.left, panel.right) = (screen.right - w, screen.right);
+                // What's on it scrolls out over the screen's lower edge.
+                panel = RECT { left: screen.right - w, right: screen.right, bottom: screen.bottom.max(panel.bottom), ..panel };
+                h = panel.bottom - panel.top;
             }
             let room = if self.soft {
                 // The gallery of widgets comes up beside it, and widgets are dragged across.
@@ -1546,10 +1548,12 @@ fn hook(on: bool) {
 unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         let press = matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN);
-        if code >= 0 && (press || wp.0 as u32 == WM_MOUSEMOVE) {
+        let wheel = wp.0 as u32 == WM_MOUSEWHEEL;
+        if code >= 0 && (press || wheel || wp.0 as u32 == WM_MOUSEMOVE) {
             let pt = (*(lp.0 as *const MSLLHOOKSTRUCT)).pt;
             let mine = WIN.with(|w| w.try_borrow().ok().and_then(|w| w.as_ref().filter(|c| press || c.soft).map(|c| {
-                let on = c.holds(pt);
+                // (The wheel scrolls the panel between its pieces too.)
+                let on = c.holds(pt) || wheel && c.soft && c.stage.on_panel(pt);
                 if c.soft {
                     c.let_through(!on);
                 }
