@@ -79,7 +79,11 @@ pub(super) fn stop() {
 fn make(engine: &Rc<Engine>, window: HWND, picture: &CompositionDrawingSurface, dark: bool, s: f32, place: RECT, opening: bool) -> Result<Grow> {
     let mut at = RECT::default();
     let hwnd = unsafe {
-        GetWindowRect(window, &mut at)?;
+        // (What's drawn: the frame round it to pull at can't be seen.)
+        GetClientRect(window, &mut at)?;
+        let mut corner = POINT::default();
+        windows::Win32::Graphics::Gdi::ClientToScreen(window, &mut corner).ok()?;
+        at = RECT { left: corner.x, top: corner.y, right: corner.x + at.right, bottom: corner.y + at.bottom };
         let instance = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: HINSTANCE(instance.0), lpszClassName: w!("HarborDockGrow"), ..Default::default() });
         // Room for the shadow, and for both places.

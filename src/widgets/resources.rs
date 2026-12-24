@@ -464,7 +464,8 @@ impl Widget for ResourcesWidget {
                 add(2, Symbol::Graphics, "Graphics", String::new(), g);
             }
             if self.shown.network {
-                let points: Vec<f32> = past.iter().map(|p| p[3]).collect();
+                // (Nothing read yet is drawn as nothing: the first number says little about before.)
+                let points: Vec<f32> = (past.len()..60).map(|_| 0.0).chain(past.iter().map(|p| p[3])).collect();
                 // (Never so tall that a trickle looks like a flood.)
                 let top = (points.iter().copied().fold(0.0, f32::max) * 1.25).max(0.1);
                 e.push(Entry::Card { id: None, card: crate::cards::Card::Graph {
