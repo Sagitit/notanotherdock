@@ -1097,6 +1097,8 @@ impl View<'_> {
             "bar_search" => c.top_bar.search,
             "bar_window_menu" => c.top_bar.window_menu,
             "bar_date" => c.top_bar.date,
+            "bar_language" => c.top_bar.language,
+            "keyboard_language" => c.status.keyboard_language,
             "stack_status_icons" => c.status.stack_status_icons,
             "native_tray_menus" => c.status.native_tray_menus,
             "now_playing" => c.widgets.now_playing,
@@ -1379,6 +1381,8 @@ impl Settings {
             "bar_search" => c.top_bar.search = v,
             "bar_window_menu" => c.top_bar.window_menu = v,
             "bar_date" => c.top_bar.date = v,
+            "bar_language" => c.top_bar.language = v,
+            "keyboard_language" => c.status.keyboard_language = v,
             "stack_status_icons" => c.status.stack_status_icons = v,
             "native_tray_menus" => c.status.native_tray_menus = v,
             "now_playing" => c.widgets.now_playing = v,
@@ -1655,6 +1659,7 @@ impl Settings {
                 c.status.status_area = d.status.status_area;
                 c.status.clock_seconds = d.status.clock_seconds;
                 c.status.stack_status_icons = d.status.stack_status_icons;
+                c.status.keyboard_language = d.status.keyboard_language;
                 c.status.native_tray_menus = d.status.native_tray_menus;
                 c.labels.show_status_labels=d.labels.show_status_labels;
                 c.labels.tip_delay_ms = d.labels.tip_delay_ms;
@@ -4087,11 +4092,11 @@ mod tests {
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "glass_theme", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
-        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_follow", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_window_menu", "bar_search", "bar_date", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
+        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_follow", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_window_menu", "bar_search", "bar_date", "bar_language", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
-        "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "stack_status_icons", "native_tray_menus",
+        "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "keyboard_language", "stack_status_icons", "native_tray_menus",
         "tip_delay_ms", "hide_taskbar", "tips", "magic_lamp", "lamp_style", "bounce_on_launch", "reduce_motion", "anim_speed", "animation_ms", "popup_speed", "lamp_speed",
         "preview_speed", "display", "only_this_display_apps", "qs_brightness", "qs_brightness_all", "qs_volume", "qs_mic", "qs_devices", "qs_battery", "qs_tips",
         "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "bar:music", "weather",

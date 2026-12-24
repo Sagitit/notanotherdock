@@ -36,6 +36,7 @@ mod tiles;
 mod calendar;
 mod effects;
 mod liquid;
+mod language;
 mod mica;
 mod widgets;
 mod frames;
@@ -82,6 +83,8 @@ use windows::core::*;
 
 const WM_APP_CONFIG_CHANGED: u32 = WM_APP + 1;
 const WM_APP_REFRESH_APPS: u32 = WM_APP + 30;
+/// The keyboard language may have changed.
+const WM_APP_KEYBOARD: u32 = WM_APP + 31;
 /// Another copy was started with --settings: open the settings window.
 const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 20;
 /// Open the setup screen (first run, Settings' "Run setup again", or --setup from another copy).
@@ -98,6 +101,8 @@ static REPLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 static SMART_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Broadcast when Explorer (and so the taskbar) restarts.
 static TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Windows' message for its shell: among others, that the keyboard language changed.
+static SHELL_HOOK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 thread_local! {
     /// A widget frame that came while its dock was busy, per dock window: sent again shortly.
@@ -140,6 +145,16 @@ pub fn request_theme_refresh() {
 
 fn controller() -> HWND {
     HWND(CONTROLLER_HWND.load(Ordering::Relaxed) as *mut _)
+}
+
+/// Another keyboard language was chosen, or another app came to the front (each may have its own):
+/// shows it once the app has taken it.
+pub fn keyboard_changed() {
+    let c = controller();
+    if !c.is_invalid() {
+        // (Also called from other threads, which can't set a timer here.)
+        let _ = unsafe { PostMessageW(c, WM_APP_KEYBOARD, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 /// Has the docks look again at which apps are open soon (Not Another Dock's own windows, like
@@ -187,6 +202,14 @@ const TIMER_DESKTOP_RELEASED: usize = 48;
 /// Win+D was pressed while windows were still on their way.
 const TIMER_SHOW_DESKTOP: usize = 49;
 const TIMER_WORK_AREA: usize = 50;
+/// The keyboard language may have changed: look at it again.
+const TIMER_KEYBOARD: usize = 51;
+/// Win+Space went through Windows' language list. (Windows sends this, though it isn't among the
+/// documented ones, and leaves out `HSHELL_LANGUAGE`; the status area's own second hand catches
+/// whatever neither of them tells.)
+const HSHELL_INPUT_SWITCH: u32 = 56;
+/// Looks at the keyboard language still to come after the next one.
+static KEYBOARD_LOOKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Health checks in a row that found a dock hidden by Windows.
 static CLOAKED_CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The dock window seen hidden by Windows on the last health check (0: none).
@@ -578,6 +601,10 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             unsafe { SetTimer(hwnd, TIMER_REFRESH, 120, None); }
             LRESULT(0)
         }
+        WM_APP_KEYBOARD => {
+            unsafe { SetTimer(hwnd, TIMER_KEYBOARD, 60, None) };
+            LRESULT(0)
+        }
         search::TOGGLE | WM_HOTKEY if msg == search::TOGGLE || wp.0 == search::ID as usize => {
             search::toggle();
             return LRESULT(0);
@@ -588,7 +615,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 let _ = KillTimer(hwnd, id);
             }
             let id = if id == TIMER_SETTINGS { TIMER_CONFIG } else { id };
-            if matches!(id, TIMER_REFRESH | TIMER_CONFIG | TIMER_REBUILD | TIMER_WORK_AREA | TIMER_MEDIA | TIMER_WALLPAPER | TIMER_THEME) && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
+            if matches!(id, TIMER_REFRESH | TIMER_CONFIG | TIMER_REBUILD | TIMER_WORK_AREA | TIMER_MEDIA | TIMER_WALLPAPER | TIMER_THEME | TIMER_KEYBOARD) && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
                 // The context menu pumps messages while borrowing the docks. Keep this
                 // notification pending until the menu releases them.
                 unsafe { SetTimer(hwnd, id, 150, None) };
@@ -617,6 +644,16 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     for_each_dock(|d| d.refresh());
                     topbar::look();
                     settings::icons_changed();
+                }
+                TIMER_KEYBOARD => {
+                    let left = KEYBOARD_LOOKS.load(Ordering::Relaxed);
+                    if left > 0 {
+                        KEYBOARD_LOOKS.store(left - 1, Ordering::Relaxed);
+                        unsafe { SetTimer(hwnd, TIMER_KEYBOARD, 60 << (4 - left.min(3)), None) };
+                    }
+                    status::forget();
+                    for_each_dock(|d| d.keyboard_changed());
+                    topbar::look();
                 }
                 TIMER_SHOW_DESKTOP => {
                     if ENGINE.with(|e| e.borrow().clone()).is_some_and(|engine| minanim::presses_due(&engine)) {
@@ -947,6 +984,15 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // Starting with Windows was changed (or couldn't be): show how it is now.
             settings::config_changed();
             setup::config_changed();
+            LRESULT(0)
+        }
+        // (The top bit only says the message came from a full-screen app.)
+        _ if msg != 0 && msg == SHELL_HOOK.load(Ordering::Relaxed) => {
+            if matches!(wp.0 as u32 & 0x7FFF, HSHELL_LANGUAGE | HSHELL_INPUT_SWITCH) {
+                // The app may take a moment to follow: a few looks, further and further apart.
+                KEYBOARD_LOOKS.store(3, Ordering::Relaxed);
+                keyboard_changed();
+            }
             LRESULT(0)
         }
         _ if msg != 0 && msg == TASKBAR_CREATED.load(Ordering::Relaxed) => unsafe {
@@ -1288,6 +1334,7 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
             SetTimer(controller(), TIMER_SNAP, BACK_SNAP_MS, None);
         }
         if event == EVENT_SYSTEM_FOREGROUND {
+            keyboard_changed();
             topbar::look();
             if taskbar::is_hidden() && taskbar::is_taskbar(hwnd) {
                 // With the last window gone, Windows hands the focus to its hidden taskbar, which
@@ -1432,6 +1479,7 @@ fn main() {
             fatal(&format!("Could not start Not Another Dock.\n\n{e}"))
         });
         CONTROLLER_HWND.store(ctl.0 as isize, Ordering::Relaxed);
+        let _ = RegisterShellHookWindow(ctl);
         let cfg = config::Config::load().0;
         diagnostics::configured(&cfg);
         diagnostics::monitor(ctl);
@@ -1455,6 +1503,7 @@ fn main() {
             taskbar::ensure_visible();
         }
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
+        SHELL_HOOK.store(RegisterWindowMessageW(w!("SHELLHOOK")), Ordering::Relaxed);
         SetTimer(ctl, TIMER_OLED, 500, None);
         if cfg.shows_tray() {
             // Show the tray icons in the dock: apps now tell the dock about them too.

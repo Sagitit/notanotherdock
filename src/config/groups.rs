@@ -336,6 +336,8 @@ pub struct StatusConfig {
     pub status_area: bool,
     /// Show seconds in the clock.
     pub clock_seconds: bool,
+    /// The keyboard language, once there are two or more.
+    pub keyboard_language: bool,
     /// On a side dock, stack the network, sound and battery icons one above the other
     /// (bigger) instead of side by side in one row.
     pub stack_status_icons: bool,
@@ -356,6 +358,7 @@ impl Default for StatusConfig {
         Self {
             status_area: true,
             clock_seconds: false,
+            keyboard_language: true,
             stack_status_icons: true,
             native_tray_menus: false,
             qs_brightness: true,
@@ -471,6 +474,11 @@ pub struct BarConfig {
     pub window_menu: bool,
     #[serde(rename = "bar_date")]
     pub date: bool,
+    /// The keyboard language, once there are two or more, and its name beside its letters.
+    #[serde(rename = "bar_language")]
+    pub language: bool,
+    #[serde(rename = "bar_language_name")]
+    pub language_name: bool,
     /// How much each widget shows in it, by the widget's name: "small", "medium" or "large".
     #[serde(rename = "bar_widgets")]
     pub widgets: std::collections::BTreeMap<String, String>,
@@ -478,7 +486,7 @@ pub struct BarConfig {
 
 impl Default for BarConfig {
     fn default() -> Self {
-        Self { style: "clear".into(), size: "medium".into(), search: true, window_menu: true, date: true, widgets: Default::default() }
+        Self { style: "clear".into(), size: "medium".into(), search: true, window_menu: true, date: true, language: true, language_name: false, widgets: Default::default() }
     }
 }
 

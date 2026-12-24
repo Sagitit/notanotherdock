@@ -4189,6 +4189,7 @@ impl Dock {
             || before.layout.only_this_display_apps != cfg.layout.only_this_display_apps;
         let widgets = before.widgets_differ(cfg);
         let clock = before.status.clock_seconds != cfg.status.clock_seconds
+            || before.status.keyboard_language != cfg.status.keyboard_language
             || before.status.stack_status_icons != cfg.status.stack_status_icons;
         let visibility = before.behavior.smart_hide != cfg.behavior.smart_hide || before.behavior.auto_hide_delay_ms != cfg.behavior.auto_hide_delay_ms
             || before.behavior.hide_in_fullscreen != cfg.behavior.hide_in_fullscreen;
@@ -4866,6 +4867,8 @@ pub struct StatusArea {
     /// Tray icon keys and tooltips shown next to the clock, in zone order.
     tray_keys: Vec<String>,
     tray_tips: Vec<String>,
+    /// The keyboard language shows between the tray icons and the system icons.
+    language: bool,
     hover: Option<usize>,
     pressed: Option<usize>,
     /// Resting left edge, as last given to the compositor.
@@ -4952,6 +4955,7 @@ fn fade_in(c: &Compositor, v: &SpriteVisual, dur: u32) {
 enum Zone {
     Overflow,
     Tray(String),
+    Language,
     System,
     Clock,
 }
