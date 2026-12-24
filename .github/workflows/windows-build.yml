@@ -7,7 +7,7 @@ jobs:
   glass:
     runs-on: windows-2025
     timeout-minutes: 50
-    strategy: { fail-fast: false, matrix: { what: [wid, wid2] } }
+    strategy: { fail-fast: false, matrix: { what: [widvideo, wid3] } }
     env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -25,7 +25,7 @@ jobs:
             Remove-Item -Recurse src
             if ('${{ matrix.what }}' -eq 'beforevideo') { git checkout -q 9b6e1ef -- src } else { git checkout -q $env:GITHUB_SHA -- src }
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
-            python .film\stats.py; if ('${{ matrix.what }}' -like '*video') { python .film\slow.py }
+            python .film\stats.py; 
             cargo "+$env:TC" build --locked --release --features update-test
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             mkdir D:\run\$which -Force | Out-Null
@@ -36,4 +36,4 @@ jobs:
         if: matrix.what != 'test'
         run: |
           python -m pip -q install pillow imageio-ffmpeg
-          $w = '${{ matrix.what }}'; if ($w -like '*video') { python .film\video.py $w } else { python ".film\$w.py" after }
+          $w = '${{ matrix.what }}'; if ($w -eq "x") {} else { python ".film\$w.py" after }
