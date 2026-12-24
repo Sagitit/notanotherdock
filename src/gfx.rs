@@ -1279,12 +1279,30 @@ pub struct StatusLook<'a> {
     pub lit: Option<usize>,
     /// Light glass: draw dark instead of white.
     pub ink: bool,
+    /// Liquid glass: the time large and bold over the date.
+    pub soft: bool,
 }
+
+/// The time's font, weight, size and how far above the middle it is; the date's size and place.
+const SOFT_CLOCK: (f32, f32, f32, f32) = (17.0, -9.0, 12.5, 11.0);
 
 impl Gfx {
     fn text_size(&self, text: &str, family: PCWSTR, size: f32) -> Result<(f32, f32)> {
+        self.text_size_in(text, family, DWRITE_FONT_WEIGHT_NORMAL, size)
+    }
+
+    /// How wide the time is.
+    fn time_width(&self, look: &StatusLook, s: f32) -> Option<f32> {
+        if look.soft {
+            self.text_size_in(look.time, w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, SOFT_CLOCK.0 * s)
+        } else {
+            self.text_size(look.time, w!("Segoe UI Variable Text"), 12.5 * s)
+        }.ok().map(|m| m.0)
+    }
+
+    fn text_size_in(&self, text: &str, family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32) -> Result<(f32, f32)> {
         unsafe {
-            let f = self.engine.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+            let f = self.engine.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
             let wide: Vec<u16> = text.encode_utf16().collect();
             let layout = self.engine.dwrite.CreateTextLayout(&wide, &f, 2000.0, 200.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
@@ -1803,7 +1821,7 @@ impl Gfx {
         zones.push([x, x + sys_w]);
         x += sys_w;
         let font = 12.5 * s;
-        let tw = self.text_size(look.time, w!("Segoe UI Variable Text"), font).map(|t| t.0).unwrap_or(40.0 * s);
+        let tw = self.time_width(look, s).unwrap_or(40.0 * s);
         let dw = self.text_size(look.date, w!("Segoe UI Variable Text"), font).map(|t| t.0).unwrap_or(60.0 * s);
         // Room either side of the time for the notifications dot (it sits just after the time).
         let clock_w = (dw.max(tw + 20.0 * s) + 8.0 * s).ceil();
@@ -1911,13 +1929,15 @@ impl Gfx {
                 let first = look.overflow as usize;
                 let v = if look.ink { 0.0 } else { 1.0 };
                 let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 1.0 }, None)?;
-                let centred = |family: PCWSTR, size: f32| -> Result<IDWriteTextFormat> {
-                    let f = self.engine.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+                let dim = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 0.78 }, None)?;
+                let centred_in = |family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32| -> Result<IDWriteTextFormat> {
+                    let f = self.engine.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
                     f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                     f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                     Ok(f)
                 };
+                let centred = |family: PCWSTR, size: f32| centred_in(family, DWRITE_FONT_WEIGHT_NORMAL, size);
                 let side = look.edge.side();
                 let sz = zones[first + look.tray.len()];
                 let count = look.glyphs.len().max(1) as f32;
@@ -1966,9 +1986,10 @@ impl Gfx {
                 let lines: Vec<(&str, f32, f32)> = match (side, split) {
                     (true, Some((time, mark))) => vec![(time, 15., -17.), (mark, 10.5, -3.), (look.date, 11.5, 10.)],
                     (true, None) => vec![(look.time, 15., -12.), (look.date, 11.5, 5.)],
+                    _ if look.soft => vec![(look.time, SOFT_CLOCK.0, SOFT_CLOCK.1), (look.date, SOFT_CLOCK.2, SOFT_CLOCK.3)],
                     _ => vec![(look.time, 12.5, -8.5), (look.date, 12.5, 8.5)],
                 };
-                for (t, font, dy) in lines {
+                for (i, (t, font, dy)) in lines.into_iter().enumerate() {
                     let (size, width, y) = if side {
                         let font = font * s;
                         let room = (h - 4. * s).max(s);
@@ -1977,18 +1998,19 @@ impl Gfx {
                     } else {
                         (font * s, cz[1] - cz[0], mid + dy * s)
                     };
-                    let text = centred(w!("Segoe UI Variable Text"), size)?;
+                    let (bold, quiet) = (look.soft && i == 0, look.soft && i == 1);
+                    let text = if bold { centred_in(w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, size)? } else { centred(w!("Segoe UI Variable Text"), size)? };
                     let wide: Vec<u16> = t.encode_utf16().collect();
                     let rect = D2D_RECT_F { left: cx - width * 0.5, right: cx + width * 0.5, top: y - 8.5 * s, bottom: y + 8.5 * s };
-                    ctx.DrawText(&wide, &text, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.DrawText(&wide, &text, &rect, if quiet { &dim } else { &white }, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 if look.dot {
                     // Reserve space below the date instead of shrinking the time.
                     let (x, y) = if side {
                         (cx, mid + if split.is_some() { 24. } else { 18. } * s)
                     } else {
-                        let tw = self.text_size(look.time, w!("Segoe UI Variable Text"), 12.5 * s).map_or(40. * s, |m| m.0);
-                        (cx + tw * 0.5 + 7. * s, mid - 8.5 * s)
+                        let tw = self.time_width(look, s).unwrap_or(40. * s);
+                        (cx + tw * 0.5 + 7. * s, mid + if look.soft { SOFT_CLOCK.1 } else { -8.5 } * s)
                     };
                     let (_, accent) = crate::settings::theme();
                     let dot = ctx.CreateSolidColorBrush(&accent, None)?;

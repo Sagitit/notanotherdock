@@ -107,7 +107,9 @@ fn start() {
             away = 0;
             let Some(next) = sampler.read() else { continue };
             if let Ok(mut h) = HISTORY.lock() {
-                h.push_back([next.cpu / 100.0, next.mem / 100.0, next.gpu.unwrap_or(0.0) / 100.0, (next.down_bps / 1e6) as f32]);
+                // (A graphics reading that didn't come is no drop to nothing.)
+                let gpu = next.gpu.map(|g| g / 100.0).or(h.back().map(|v| v[2])).unwrap_or(0.0);
+                h.push_back([next.cpu / 100.0, next.mem / 100.0, gpu, (next.down_bps / 1e6) as f32]);
                 if h.len() > MINUTE {
                     h.pop_front();
                 }

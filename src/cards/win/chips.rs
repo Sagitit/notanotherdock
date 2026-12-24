@@ -843,5 +843,36 @@ fn only_blocks_light_up_by_themselves() {
     }
     cfg.widgets.widget_style = "board".into();
     cfg.appearance.background_color = "liquid".into();
+    // Liquid glass's own: in colour the light goes over it, on the glass it's the glass's.
+    assert!(lights_blocks(&cfg, WidgetId::Stocks));
+    cfg.widgets.liquid_widgets = "glass".into();
     assert!(!lights_blocks(&cfg, WidgetId::Stocks));
+}
+
+#[test]
+fn liquid_glass_has_looks_of_its_own_only_in_a_dock_at_the_bottom() {
+    let mut cfg = crate::config::Config::default();
+    cfg.appearance.background_color = "liquid".into();
+    assert_eq!((cfg.widget_look(), cfg.dock_look()), (None, Some(Look::Soft)));
+    cfg.widgets.liquid_widgets = "glass".into();
+    assert_eq!(cfg.dock_look(), Some(Look::SoftGlass));
+    cfg.layout.dock_edge = crate::config::Edge::Left;
+    assert_eq!(cfg.dock_look(), None);
+    cfg.appearance.background_color = "system".into();
+    assert_eq!((cfg.widget_look(), cfg.dock_look()), (Some(Look::Board), Some(Look::Board)));
+}
+
+#[test]
+fn a_soft_widget_never_needs_more_room_to_say_less() {
+    let m = |t: &str, size: f32, _: i32| t.chars().count() as f32 * size * 0.55;
+    let share = |label: &str| Share { label: label.into(), value: "34%".into(), full: 0.34, left: Some("2h 1m left".into()) };
+    let limits = |parts| Chip::Limits { logo: None, name: "Claude", clay: true, parts };
+    let quote = Chip::Quote { symbol: "AAPL".into(), price: "296.42".into(), change: "+0.51%".into(), up: true, points: vec![], old: false };
+    let load = Chip::Load { pic: None, badge: None, name: "Something with a rather long name.iso".into(), value: "64%".into(), detail: "12 MB/s".into(), full: Some(0.64), more: 0 };
+    for c in [limits(vec![]), limits(vec![share("5 hours")]), limits(vec![share("5 hours"), share("This week")]), quote, load] {
+        for one in [true, false] {
+            let s = size(&m, Look::Soft, &c, true, one);
+            assert!(0.0 < s.least && s.least <= s.whole && s.whole <= s.most, "{c:?}: {} {} {}", s.least, s.whole, s.most);
+        }
+    }
 }

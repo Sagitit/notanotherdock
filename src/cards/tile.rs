@@ -185,6 +185,13 @@ pub fn nearest(kind: Kind, w: f32, h: f32) -> Size {
     kind.sizes().iter().copied().min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(Size::Small)
 }
 
+/// How far (pixels, `s` to a DIP) a corner pulled `by` to the right counts as pulled, with `room` for
+/// the mouse before the screen ends: near the edge it counts for more, so every size can be reached.
+pub fn pull(by: f32, room: f32, s: f32) -> f32 {
+    // (Halfway to the next size is 90; it's there a little before the edge.)
+    if by > 0.0 { by * (112.0 * s / room.max(4.0)).max(1.0) } else { by }
+}
+
 /// A month, and today.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Month {
@@ -758,6 +765,15 @@ mod tests {
         for bad in ["", "weather", "clock-large", "toaster-small"] {
             assert_eq!(Tile::read(bad, 1), None);
         }
+    }
+
+    #[test]
+    fn near_the_screens_edge_a_short_pull_reaches_the_next_size() {
+        let at = |by: f32, room: f32| nearest(Kind::Weather, Size::Small.dips().0 + pull(by, room, 1.0), 164.0);
+        assert_eq!(at(17.0, 18.0), Size::Medium);
+        assert_eq!(at(3.0, 18.0), Size::Small);
+        assert_eq!(at(17.0, 600.0), Size::Small);
+        assert_eq!(pull(-40.0, 18.0, 1.0), -40.0);
     }
 
     #[test]

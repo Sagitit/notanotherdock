@@ -56,7 +56,7 @@ fn colour(s: Symbol) -> Rgb {
 fn weather(m: &dyn Fn(&str, f32, i32) -> f32, c: &Chip) -> [f32; 2] {
     let Chip::Weather { temp, word, brief, hours, .. } = c else { return [0.0; 2] };
     let words = SIDE + m(temp, 36.0, 300) + 10.0 + m(word, 14.0, 650).max(m(brief, 12.0, 600)) + SIDE;
-    [words, if hours.is_empty() { words } else { words + 16.0 + HOUR * hours.len() as f32 - 4.0 }]
+    [words, if hours.is_empty() { words } else { words + 12.0 + HOUR * hours.len() as f32 }]
 }
 /// Each hour to come.
 const HOUR: f32 = 43.0;
@@ -80,11 +80,7 @@ pub(super) fn size(m: &dyn Fn(&str, f32, i32) -> f32, c: &Chip, one: bool) -> (f
             let [words, all] = weather(m, c);
             (RING, words, all)
         }
-        Chip::Reading { full: Some(_), .. } => (RING, RING, RING),
-        Chip::Reading { .. } => {
-            let w = 18.0 + m("999 KB/s", 14.0, 650);
-            (w, w, w)
-        }
+        Chip::Reading { .. } => (RING, RING, RING),
         // (The only battery fills its pill once there's room.)
         Chip::Battery { .. } => (RING, if one { 118.0 } else { RING }, if one { 180.0 } else { RING }),
         Chip::Quote { symbol, price, change, .. } => {
@@ -206,10 +202,11 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             middle(short(*symbol), x, mid + 20.0, 11.0, 650, ink, dim)
         }
         Chip::Reading { symbol, value, .. } => {
-            let left = x - (18.0 + m(value, 14.0, 650).max(m(short(*symbol), 12.0, 400))) / 2.0;
-            pen.symbol(*symbol, rect(left - 2.0, mid - 9.0, left + 14.0, mid + 9.0), 15.0, colour(*symbol), 1.0)?;
-            from(value, left + 18.0, mid - 9.0, 14.0, 650, ink, 0.97)?;
-            from(short(*symbol), left + 18.0, mid + 9.0, 12.0, 400, ink, dim)
+            // How fast, as wide as a gauge: its sign, the number and what it counts.
+            let (number, unit) = value.split_once(' ').unwrap_or((value, short(*symbol)));
+            pen.symbol(*symbol, rect(x - 9.0, mid - 26.0, x + 9.0, mid - 8.0), 16.0, colour(*symbol), 1.0)?;
+            middle(number, x, mid + 2.0, 17.0, 650, ink, 0.97)?;
+            middle(unit, x, mid + 20.0, 11.0, 650, ink, dim)
         }
         Chip::Battery { symbol, percent, charging, swing } => {
             let low = *percent <= 20 && !charging;
@@ -279,8 +276,15 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let own = look == Look::Soft;
             let ink = if own { WHITE } else { ink };
             let sign = |code: u32, day: bool, x: f32, y: f32, k: f32| if own { s.sky(code, day, x, y, k, false) } else { s.sign(code, day, x, y, k) };
-            let [words, all] = weather(&m, c);
-            let (wide, more) = (ease(0, room + 0.5 >= words), ease(1, !hours.is_empty() && room + 0.5 >= all));
+            let [words, _] = weather(&m, c);
+            let wide = ease(0, room + 0.5 >= words);
+            // As many hours as there's room for, each coming in by itself (at least two: one says little).
+            let fit = ((room + 0.5 - words - 12.0) / HOUR).floor().max(0.0) as usize;
+            let mut come = [0.0; 5];
+            for (i, c) in come.iter_mut().enumerate().take(hours.len()) {
+                *c = ease(1 + i as u32, fit >= 2 && fit > i);
+            }
+            let more = come[0];
             if wide < 1.0 {
                 pen.faded(1.0 - wide, |_| {
                     sign(*code, *day, x, mid - 11.0, 30.0)?;
@@ -289,18 +293,19 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             }
             if wide > 0.0 {
                 let seen = wide * fits(words);
-                let left = x - mix(words, all, more) / 2.0 + SIDE;
+                let all = words + if more > 0.0 { 12.0 * more + HOUR * come.iter().sum::<f32>() } else { 0.0 };
+                let left = x - all / 2.0 + SIDE;
                 let t = m(temp, 36.0, 300);
                 from(temp, left, mid - 1.0, 36.0, 300, ink, a * seen)?;
                 let l = left + t + 10.0;
                 pen.faded(seen, |_| sign(*code, *day, l + 9.0, mid - 17.0, 21.0))?;
                 from(word, l, mid + 1.0, 14.0, 650, ink, a * seen)?;
                 from(brief, l, mid + 17.5, 12.0, 600, ink, a * seen * 0.95)?;
-                let shown = more * fits(all);
+                let shown = more * wide;
                 if shown > 0.0 {
                     let l = left - SIDE + words;
                     s.fill(rect(l, mid - 20.0, l + 1.0, mid + 20.0), 0.0, ink, 0.3 * shown)?;
-                    pen.faded(shown, |_| hours.iter().enumerate().try_for_each(|(i, h)| {
+                    hours.iter().enumerate().filter(|(i, _)| come.get(*i).is_some_and(|c| *c > 0.5)).try_for_each(|(i, h)| pen.faded((come[i] * 2.0 - 1.0) * (1.0 + (r.right - l - 8.0 - (i + 1) as f32 * HOUR + 4.0) / 14.0).clamp(0.0, 1.0), |_| {
                         let x = l + 8.0 + (i as f32 + 0.5) * HOUR;
                         middle(&h.name, x, mid - 21.0, 11.0, 600, ink, 0.92)?;
                         sign(h.code, h.day, x, mid, 24.0)?;
@@ -317,11 +322,14 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 [] => m(&none(name), 14.0, 650).max(m(SIGN_IN, 12.0, 400)),
                 [p, ..] => told(&m, p, false),
             };
+            // The first of them, then the other beside it, then when the first starts afresh.
             let whole = RING + 11.0 + words_w + SIDE;
-            let all = parts.first().map_or(0.0, |p| RING + 11.0 + told(&m, p, true) + parts[1..].iter().map(|p| 16.0 + told(&m, p, false)).sum::<f32>() + SIDE);
+            let others = parts.iter().skip(1).map(|p| 16.0 + told(&m, p, false)).sum::<f32>();
+            let left_too = parts.first().map_or(0.0, |p| told(&m, p, true) - told(&m, p, false));
             let wide = ease(0, room + 0.5 >= whole);
-            let more = ease(1, parts.first().is_some_and(|p| parts.len() > 1 || p.left.is_some()) && room + 0.5 >= all);
-            let left = x - mix(RING, mix(whole, all, more), wide) / 2.0;
+            let both = ease(1, others > 0.0 && room + 0.5 >= whole + others);
+            let more = ease(2, left_too > 0.0 && room + 0.5 >= whole + others + left_too);
+            let left = x - mix(RING, whole + others * both + left_too * more, wide) / 2.0;
             let ring = left + RING / 2.0;
             match parts.as_slice() {
                 [] => {
@@ -353,13 +361,16 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 return from(SIGN_IN, l, mid + 9.5, 12.0, 400, ink, dim * shown);
             };
             from(&p.value, l, mid - 8.0, 22.0, 650, ink, 0.97 * shown)?;
-            from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * shown * (1.0 - more))?;
-            let more = more * shown * fits(all);
-            from(&words(p, true), l, mid + 13.0, 12.0, 400, ink, dim * more)?;
-            let mut l = l + told(&m, p, true) + 16.0;
+            from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * shown)?;
+            if let Some(left) = p.left.as_ref().filter(|_| more > 0.5) {
+                let a = (more * 2.0 - 1.0) * shown * fits(whole + others + left_too);
+                from(&format!(", {left}"), l + m(&words(p, false), 12.0, 400), mid + 13.0, 12.0, 400, ink, dim * a)?;
+            }
+            let a = (both * 2.0 - 1.0).max(0.0) * shown * fits(whole + others);
+            let mut l = l + told(&m, p, false) + left_too * more + 16.0;
             for p in &parts[1..] {
-                from(&p.value, l, mid - 8.0, 22.0, 650, ink, 0.97 * more)?;
-                from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * more)?;
+                from(&p.value, l, mid - 8.0, 22.0, 650, ink, 0.97 * a)?;
+                from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * a)?;
                 l += told(&m, p, false) + 16.0;
             }
             Ok(())
@@ -368,9 +379,9 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let blue = (0.16, 0.55, 1.0);
             let words = below(value, detail);
             let need = 2.0 * SIDE + 34.0 + m(name, 14.0, 650).min(150.0).max(m(&words, 12.0, 400));
-            let wide = ease(0, room + 0.5 >= need.min(150.0));
+            let wide = ease(0, room + 0.5 >= need.min(140.0));
             if wide > 0.0 {
-                pen.faded(wide * fits(need.min(150.0)), |pen| {
+                pen.faded(wide * fits(need.min(140.0)), |pen| {
                     if let Some(f) = full {
                         pen.level(at.pill, *f, [0.0; 2], blue, if look == Look::SoftGlass { 0.6 } else if s.dark() { 0.85 } else { 0.62 })?;
                     }

@@ -24,7 +24,8 @@ go(["weather", "resources", "stocks"], "color", "dark", 1)
 for n in ["weather", "resources", "stocks"]:
     r = slots()[n]; c = cen(r); u.SetCursorPos(*c); time.sleep(.9); a = strip(); down(); time.sleep(.6); send("panel-" + n, ImageGrab.grab((max(0, c[0] - 330), sh - 640, c[0] + 330, sh))); key(0x1B); time.sleep(.8)
     if n == "resources": send("hover", a); right(); send("menu", ImageGrab.grab((max(0, c[0] - 330), sh - 760, c[0] + 330, sh))); key(0x1B); time.sleep(.6)
-go(["music", "battery", "claude_usage"], "color", "light", 1)
+go(["music", "battery", "claude_usage"], "color", "light", 1); time.sleep(2); u.SetCursorPos(960, 1040); time.sleep(1); u.SetCursorPos(960, 300); time.sleep(1); print("Z STAT", slots())
 for n in ["music", "battery", "claude_usage"]:
+    if n not in slots(): continue
     r = slots()[n]; c = cen(r); u.SetCursorPos(r[0] + 30, c[1]); time.sleep(.6); down(); time.sleep(.6); send("panel-" + n, ImageGrab.grab((max(0, c[0] - 330), sh - 640, c[0] + 330, sh))); key(0x1B); time.sleep(.8)
 stop(p); logs(r"D:\out\dw")

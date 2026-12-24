@@ -1142,7 +1142,8 @@ impl Dock {
         let mut entries = vec![Entry::Header(if self.cfg.glass().liquid { crate::menu::title_case(id.title()) } else { id.title().to_string() })];
         if let (true, Some(slot)) = (self.sizes(), self.strip.slots.iter().find(|w| w.widget.id() == id)) {
             let to = self.sizes_of(slot);
-            let now = to.iter().position(|w| (w - slot.content_width).abs() < 3.0);
+            // (As it was asked for: short of room it may be narrower for now.)
+            let now = to.iter().position(|w| (w - slot.want.0).abs() < 3.0);
             entries.extend(["Small", "Medium", "Large"].into_iter().enumerate().map(|(k, name)| Entry::tick(SIZE + k, name, now == Some(k))));
             entries.push(Entry::Separator);
         }

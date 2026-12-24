@@ -4452,8 +4452,11 @@ mod tests {
         let mut sorted = seen.clone();
         sorted.sort();
         let mut want = ALL_KEYS.to_vec();
-        // (These three are for the other glass types.)
-        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style"));
+        // (These three are for the other glass types, and the last for a dock without the bar.)
+        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style" | "liquid_widgets"));
+        let mut barless = liquid();
+        barless.appearance.top_bar = false;
+        assert!(View { cfg: &barless, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "liquid_widgets");
         let other = Config::default();
         assert!(View { cfg: &other, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "widget_style");
         let background = View { cfg: &other, startup: true, displays: &[] }.page(0).cards.swap_remove(2);

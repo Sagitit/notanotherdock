@@ -23,7 +23,7 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 /// The links in the setting: "webcal:" ones are plain HTTPS.
-fn split(setting: &str) -> Vec<String> {
+pub fn split(setting: &str) -> Vec<String> {
     setting
         .split([',', ' ', '\n', '\r', '\t'])
         .map(str::trim)

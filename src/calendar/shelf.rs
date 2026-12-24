@@ -853,7 +853,7 @@ impl Shelf {
             Some(Held::Size { id, x: x0, y: y0, was }) => {
                 let Some(t) = self.tiles.iter().find(|t| t.id == id).copied() else { return true };
                 let (w, h) = was.dips();
-                let size = tile::nearest(t.kind, w + (x - x0) / at.s, h + (y - y0) / at.s);
+                let size = tile::nearest(t.kind, w + tile::pull(x - x0, room_right(at.gfx.hwnd, x0), at.s) / at.s, h + (y - y0) / at.s);
                 if size != t.size {
                     self.set_size(id, size);
                     self.lay(at, false);
@@ -1125,3 +1125,14 @@ fn a_kind_thats_on_the_dock_or_in_the_bar_isnt_offered() {
 fn it_starts_with_widgets_that_exist() {
     assert!(START.iter().all(|w| Tile::read(w, 0).is_some_and(|t| t.words() == *w)));
 }
+/// How far (pixels) the mouse can still go right from `x` in window `hwnd`, to its screen's edge.
+fn room_right(hwnd: HWND, x: f32) -> f32 {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    let (mut r, mut m) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut m);
+    }
+    (m.rcMonitor.right - r.left) as f32 - x
+}
+

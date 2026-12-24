@@ -1626,7 +1626,7 @@ pub fn dark_words(r: RECT) -> bool {
 }
 
 /// "Wed 23 Dec", in Windows' own language and order.
-fn short_date() -> String {
+pub fn short_date() -> String {
     unsafe {
         let mut buf = [0u16; 64];
         let n = GetDateFormatEx(PCWSTR::null(), windows::Win32::Globalization::ENUM_DATE_FORMATS_FLAGS(0), None, w!("ddd d MMM"), Some(&mut buf), PCWSTR::null());

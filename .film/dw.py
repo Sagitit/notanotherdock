@@ -9,7 +9,7 @@ def cfg(g, lk, th, k=None, **m):
 def slots(): return {l.split("|")[0]: tuple(map(int, l.strip().split("|")[1:])) for l in open(r"D:\slots.txt")}
 def strip():
     s = slots(); l, r = min(v[0] for v in s.values()), max(v[2] for v in s.values()); t, b = [list(s.values())[0][i] for i in (1, 3)]
-    return ImageGrab.grab((max(0, l - 20), t - 12, min(sw, r + 20), min(sh, b + 12)))
+    return ImageGrab.grab((max(0, l - 20), t - 12, sw, min(sh, b + 12)))
 if __name__ == "__main__":
     n = 0
     for th, lk in [("dark", "color"), ("light", "color"), ("dark", "glass"), ("light", "glass")]:
