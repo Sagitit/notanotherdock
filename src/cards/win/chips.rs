@@ -86,8 +86,8 @@ pub fn light(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, lit: &[[f32
     let (edge, round) = frame(ctx);
     let (c, a) = if look == Look::Board && ctx.light { ((0.0, 0.0, 0.0), 0.07) } else { (WHITE, if look == Look::Tiles { 0.06 } else { 0.12 }) };
     paint(ctx, surface, w, |p: &Paint| {
-        p.pen(!ctx.light, crate::settings::theme().1, |pen| {
-            let sheet = Sheet { pen: Some(pen), w: w / p.s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true };
+        p.pen(!ctx.light, crate::settings::accent_on(!ctx.light), |pen| {
+            let sheet = Sheet { pen: Some(pen), w: w / p.s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part: Part::All };
             let px = |l: f32, r: f32| rect(l / p.s, edge / p.s, r / p.s, (p.h - edge) / p.s);
             pen.rounded(px(edge, w - edge), round / p.s, || {
                 lit.iter().try_for_each(|b| {
@@ -203,7 +203,7 @@ fn weather(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip) -> [f32; 3] 
         Look::Tiles => {
             let small = (32.0 + m(temp, 18.0, 600)).max(60.0);
             let word = small.max(m(word, 12.0, 400));
-            [small, word, word.max(m(hint, 14.0, 600)).max(m(range, 12.0, 400)).max(80.0)]
+            [small, word, word.max(m(hint, 12.0, 400)).max(m(range, 12.0, 400)).max(80.0)]
         }
     }
 }
@@ -230,6 +230,12 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let m = |t: &str, size: f32, weight: i32| crate::cards::text_width(&dwrite, t, size * s, weight, size > 19.0).unwrap_or(0.0) / s;
     let px = |v: f32| (v * s).ceil() + 1.0;
     let sizes: Vec<Size> = chips.iter().enumerate().map(|(i, c)| size(&m, look, c, i == *turn.first || i == 0)).collect();
+    let mut sizes = sizes;
+    if look == Look::Tiles && matches!(chips.first(), Some(Chip::Limit { .. })) {
+        // (Tiles of one kind are as wide as each other, whatever name the first carries.)
+        let widest = sizes.iter().map(|w| w.whole).fold(0.0, f32::max);
+        sizes.iter_mut().for_each(|w| (w.least, w.whole, w.most) = (widest, widest, widest));
+    }
     let mut each: Vec<f32> = sizes.iter().map(|w| px(w.whole)).collect();
     let needs = each.clone();
     let whole = (2.0 * pad + each.iter().sum::<f32>() + gap * each.len().saturating_sub(1) as f32).ceil();
@@ -291,12 +297,12 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let (now, animate) = (std::time::Instant::now(), ctx.animate());
     let flow = turn.flow;
     let parts = flow.side_by_side(&target, now, animate);
-    let (_, accent) = crate::settings::theme();
-    // (A tile too narrow for what's to come doesn't turn over.)
-    let face = if w + 0.5 >= whole { face(look) } else { 0 };
+    let accent = crate::settings::accent_on(!ctx.light);
+    // (A tile too narrow for what's to come doesn't turn over, nor one that's being resized.)
+    let face = if w + 0.5 >= whole && !crate::widgets::resize_held() { face(look) } else { 0 };
     paint(ctx, surface, w, |p: &Paint| {
         p.pen(!ctx.light, accent, |pen| {
-            let sheet = Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true };
+            let sheet = Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part: Part::All };
             // (The dock cuts the widget to its glass's corners: see `frame`.)
             for &(k, l, r) in &parts {
                 let k = k as usize;
@@ -306,18 +312,27 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
                     continue;
                 }
                 let px = |l: f32, r: f32| rect(l / s, edge / s, r / s, (p.h - edge) / s);
-                // One that's still opening or closing shows as far as it's open, its middle first.
                 let seen = if blocks { px(l, r) } else { rect(l / s, 0.0, r / s, p.h / s) };
-                let opening = chips.len() > 1 && r - l < need - 1.0;
-                let mid = (l + r) / 2.0;
-                let whole = if opening { px(mid - need / 2.0, mid + need / 2.0) } else { px(l, r) };
-                // (Not until nearly all of it fits: words cut off at both ends say nothing.)
-                let begin = if blocks { 0.6 } else { 0.7 };
-                let shown = if opening { (((r - l) / need - begin) / (1.0 - begin)).clamp(0.0, 1.0) } else { 1.0 };
                 let round = if blocks && parts.len() > 1 && !one_glass { corner(ctx, look) } else { 0.0 };
                 let begins = if one_glass { l <= edge + 1.0 } else { k == 0 || Some(&k) == items.first() };
-                let mut ease = |i: u32, on: bool| flow.ease(k as u32 * 8 + i, on, now, animate);
-                pen.faded(shown, |pen| pen.cut(seen, round.min((r - l) / s / 2.0), opening, || chip(&sheet, look, c, whole, begins, face, &mut ease)))?;
+                if chips.len() == 1 || r - l >= need - 1.0 {
+                    let mut ease = |i: u32, on: bool| flow.ease(k as u32 * 8 + i, on, now, animate);
+                    pen.cut(seen, round.min((r - l) / s / 2.0), false, || chip(&sheet, look, c, px(l, r), begins, face, &mut ease))?;
+                    continue;
+                }
+                // Opening or closing between the others: its ground is as wide as it's open, so there's
+                // never a hole, and its words grow or shrink with it, whole, as they fade.
+                let open = (r - l) / need;
+                let mut ease = |i: u32, _: bool| flow.ease(k as u32 * 8 + i, false, now, animate);
+                let part = |part| Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part };
+                pen.cut(seen, round.min((r - l) / s / 2.0), true, || chip(&part(Part::Ground), look, c, px(l, r), begins, face, &mut ease))?;
+                let shown = ((open - 0.35) / 0.65).clamp(0.0, 1.0);
+                if shown > 0.0 {
+                    let mid = (l + r) / 2.0;
+                    pen.faded(shown, |pen| pen.scaled(open, mid / s, p.h / s / 2.0, || {
+                        chip(&part(Part::Words), look, c, px(mid - need / 2.0, mid + need / 2.0), begins, face, &mut ease)
+                    }))?;
+                }
             }
             Ok(())
         })
@@ -353,6 +368,8 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
     let from = |t: &str, x: f32, y: f32, size: f32, weight: i32, c: Rgb, a: f32| s.text(t, rect(x, y - 13.0, x + m(t, size, weight) + 1.0, y + 13.0), size, weight, -1, c, a);
     // What no longer has room fades as the room goes, so it never lies over what's beside it.
     let fits = |room: f32, need: f32| (1.0 + (room - need) / 10.0).clamp(0.0, 1.0);
+    // First what's there moves aside, then the new comes in (and the other way round as it goes).
+    let steps = |v: f32| ((v * 2.0).min(1.0), (v * 2.0 - 1.0).max(0.0));
     let quiet = if s.dark() { 0.9 } else { 0.72 };
     let (name_y, value_y) = (r.top + 17.0, r.bottom - 17.0);
     match (look, c) {
@@ -360,26 +377,28 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             let hint = hint.as_ref().unwrap_or(range);
             let sizes = weather(&m, look, c);
             let room = rt - l - if look == Look::Flyouts { 0.0 } else { 16.0 } + 0.5;
-            let worded = ease(0, room >= sizes[1]);
-            let word_a = worded * fits(room, sizes[1]);
+            let (worded, word_a) = steps(ease(0, room >= sizes[1]));
+            let word_a = word_a * fits(room, sizes[1]);
+            // Until there's room for the word, the sign and the temperature grow into it.
+            let k = 1.0 + (0.2 * ((room - sizes[0]) / (sizes[1] - sizes[0]).max(1.0)).clamp(0.0, 1.0)).min(room / sizes[0] - 1.0).max(0.0) * (1.0 - worded);
             let a = if *old { 0.6 } else { 1.0 };
             match look {
                 Look::Flyouts => {
-                    let left = x - mix(sizes[0], sizes[1], worded) / 2.0;
-                    s.sky(*code, *day, left + 13.0, mid, 26.0, false)?;
-                    from(temp, left + 32.0, mid - 9.0 * worded, 14.0, 600, s.ink(), 0.96 * a)?;
+                    let left = x - mix(sizes[0] * k, sizes[1].min(room), worded) / 2.0;
+                    s.sign(*code, *day, left + 13.0 * k, mid, 26.0 * k)?;
+                    from(temp, left + 32.0 * k, mid - 9.0 * worded, 14.0 * k, 600, s.ink(), 0.96 * a)?;
                     from(word, left + 32.0, mid + 9.0, 12.0, 400, s.ink(), quiet * a * word_a)
                 }
                 Look::Board => {
-                    let more = ease(1, room >= sizes[2]);
+                    let (more, hint_a) = steps(ease(1, room >= sizes[2]));
                     let (top, bottom) = sky(*code, *day);
                     s.shade(r, 0.0, top, bottom, false)?;
-                    let left = x - mix(sizes[0], mix(sizes[1], sizes[2], more), worded) / 2.0;
-                    s.sky(*code, *day, left + 18.0, mid, 36.0, false)?;
-                    from(temp, left + 40.0, mid, 20.0, 600, WHITE, a)?;
+                    let left = x - mix(sizes[0] * k, mix(sizes[1], sizes[2], more).min(room), worded) / 2.0;
+                    s.sky(*code, *day, left + 18.0 * k, mid, 36.0 * k, false)?;
+                    from(temp, left + 40.0 * k, mid, 20.0 * k, 600, WHITE, a)?;
                     let words = left + sizes[0] + 10.0;
                     from(word, words, mid - 9.0 * more, 14.0, 600, WHITE, a * word_a)?;
-                    from(hint, words, mid + 9.0, 12.0, 400, WHITE, 0.92 * a * more * fits(room, sizes[2]))
+                    from(hint, words, mid + 9.0, 12.0, 400, WHITE, 0.92 * a * hint_a * fits(room, sizes[2]))
                 }
                 Look::Tiles => {
                     s.fill(r, 0.0, BLUE, 1.0)?;
@@ -390,7 +409,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                         from(temp, left + 32.0, y, 18.0, 600, WHITE, a)?;
                         middle(s, word, x, mid + 14.0, 12.0, 400, WHITE, 0.97 * a * word_a)
                     } else {
-                        middle(s, hint, x, mid - 9.0, 14.0, 600, WHITE, 1.0)?;
+                        middle(s, hint, x, mid - 9.0, 12.0, 400, WHITE, 1.0)?;
                         middle(s, if hint == range { word } else { range }, x, mid + 10.0, 12.0, 400, WHITE, 0.97)
                     }
                 }
@@ -507,8 +526,8 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             // Room for when it starts afresh, after what's there already.
             let left = left.as_deref().unwrap_or("");
             let (named, valued, more) = (m(label, 12.0, 400), if look == Look::Board { m(value, 14.0, 600) + 6.0 } else { 0.0 }, m(left, 12.0, 400) + 6.0);
-            let told = ease(0, !left.is_empty() && rt - l + 0.5 >= named + valued + more);
-            let at = x - (named + valued + more * told) / 2.0;
+            let (aside, told) = steps(ease(0, !left.is_empty() && rt - l + 0.5 >= named + valued + more));
+            let at = x - (named + valued + (more * aside).min(rt - l - named - valued).max(0.0)) / 2.0;
             let told = told * fits(rt - l, named + valued + more);
             let y = mid - if look == Look::Board { 9.0 } else { 14.0 };
             from(label, at, y, 12.0, 400, s.ink(), quiet)?;
@@ -546,10 +565,10 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             };
             if look == Look::Tiles {
                 // (Its name first; how many more once there's room beside it.)
-                let counted = ease(1, *more > 0 && rt - l + 0.5 >= 14.0 + 2.0 * COUNT + m(name, 14.0, 600).min(120.0));
+                let (counted, count_a) = steps(ease(1, *more > 0 && rt - l + 0.5 >= 14.0 + 2.0 * COUNT + m(name, 14.0, 600).min(120.0)));
                 let side = 7.0 + COUNT * counted;
                 s.text(name, rect(l + side, name_y - 10.0, rt - side, name_y + 10.0), 14.0, 600, 0, WHITE, 1.0)?;
-                s.text(&count, rect(rt - 7.0 - COUNT, name_y - 10.0, rt - 7.0, name_y + 10.0), 12.0, 400, 1, WHITE, 0.9 * counted)?;
+                s.text(&count, rect(rt - 7.0 - COUNT, name_y - 10.0, rt - 7.0, name_y + 10.0), 12.0, 400, 1, WHITE, 0.9 * count_a)?;
                 middle(s, value, x, value_y - 2.0, TILE_VALUE, 600, WHITE, 1.0)?;
                 return foot(l, rt, r.bottom - 4.0, 4.0, WHITE);
             }
@@ -560,16 +579,19 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             }
             let (a, b) = (x + 42.0, if own { rt - 10.0 } else { rt });
             let named = ease(0, b - a + 0.5 >= WORDS);
+            let (number_a, (_, name_a)) = (1.0 - (named * 2.0).min(1.0), steps(named));
+            // How many more there are, once the name has its room.
+            let (counted, count_a) = steps(ease(1, *more > 0 && b - a + 0.5 >= (m(name, 14.0, 600) + 1.0 + COUNT).min(170.0)));
             let at = |y: f32, b: f32| rect(a, y - 10.0, b, y + 10.0);
             // Beside its picture only the number, in the middle over its bar; with room, its name too.
-            if named < 1.0 {
-                s.text(value, at(mid + if full.is_some() { -3.0 } else { 0.0 }, b), 14.0, 600, 0, ink, 0.97 * (1.0 - named))?;
+            if number_a > 0.0 {
+                s.text(value, at(mid + if full.is_some() { -3.0 } else { 0.0 }, b), 14.0, 600, 0, ink, 0.97 * number_a)?;
             }
-            if named > 0.0 {
-                s.text(name, at(mid - 13.0, b - if *more > 0 { COUNT } else { 0.0 }), 14.0, 600, -1, ink, 0.97 * named)?;
-                s.text(&count, at(mid - 13.0, b), 12.0, 400, 1, ink, 0.8 * named)?;
+            if name_a > 0.0 {
+                s.text(name, at(mid - 13.0, b - COUNT * counted), 14.0, 600, -1, ink, 0.97 * name_a)?;
+                s.text(&count, at(mid - 13.0, b), 12.0, 400, 1, ink, 0.8 * name_a * count_a)?;
                 let words = if detail.is_empty() { value.clone() } else { format!("{value}, {detail}") };
-                s.text(&words, at(mid + 3.0, b), 12.0, 400, -1, ink, 0.86 * named)?;
+                s.text(&words, at(mid + 3.0, b), 12.0, 400, -1, ink, 0.86 * name_a)?;
             }
             foot(a, b, mid + mix(9.0, 15.0, named), 3.0, if own { WHITE } else { s.accent() })
         }
@@ -601,7 +623,7 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
     let glass = if dark { ((0.15, 0.15, 0.18), 0.86) } else { ((0.95, 0.95, 0.97), 0.86) };
     unsafe {
         let small = Pen { ctx, dwrite, s: s * k, dark, accent };
-        let sheet = |pen, dock| Sheet { pen: Some(pen), w: 0.0, top: 0.0, spots: vec![], seconds: 9.0, grown: 1.0, dock };
+        let sheet = |pen, dock| Sheet { pen: Some(pen), w: 0.0, top: 0.0, spots: vec![], seconds: 9.0, grown: 1.0, dock, part: Part::All };
         let on = sheet(&small, true);
         let mut x = (w / k - total) / 2.0;
         let y = (h - 8.0) / k - 70.0;
@@ -654,6 +676,19 @@ impl Pen<'_> {
             return draw(self);
         }
         self.layer(None, a, || draw(self))
+    }
+
+    /// Draws `k` times as big around (x, y).
+    fn scaled(&self, k: f32, x: f32, y: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
+        unsafe {
+            let mut was = Matrix3x2::default();
+            self.ctx.GetTransform(&mut was);
+            let (x, y) = (x * self.s, y * self.s);
+            self.ctx.SetTransform(&(Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: x - x * k, M32: y - y * k } * was));
+            let drawn = draw();
+            self.ctx.SetTransform(&was);
+            drawn
+        }
     }
 
     /// Draws cut to `r` with `round` corners.

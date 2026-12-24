@@ -304,6 +304,11 @@ pub fn theme() -> (bool, D2D1_COLOR_F) {
     (dark, accent_for(ui.as_ref(), dark))
 }
 
+/// The accent on something dark or light, whatever Windows' own theme.
+pub fn accent_on(dark: bool) -> D2D1_COLOR_F {
+    accent_for(UISettings::new().ok().as_ref(), dark)
+}
+
 fn accent_for(ui: Option<&UISettings>, dark: bool) -> D2D1_COLOR_F {
     let kind = if dark { UIColorType::AccentLight2 } else { UIColorType::AccentDark1 };
     ui.and_then(|u| u.GetColorValue(kind).ok())

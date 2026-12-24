@@ -316,7 +316,7 @@ impl Panel {
 
     /// How tall it is, and where it can be clicked.
     pub fn plan(&self) -> (f32, Vec<Spot>) {
-        let mut s = Sheet { pen: None, w: self.width(), top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: false };
+        let mut s = Sheet { pen: None, w: self.width(), top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: false, part: Part::All };
         let h = self.lay(&mut s, 0.0).unwrap_or(120.0);
         (h, s.spots)
     }
@@ -329,7 +329,7 @@ impl Panel {
     /// Draws it with its top at `top`, `h` tall. `seconds`: since it opened.
     pub fn draw(&self, pen: &Pen, top: f32, h: f32, seconds: f32) -> Result<()> {
         let still = crate::motion::reduced();
-        let mut s = Sheet { pen: Some(pen), w: self.width(), top, spots: vec![], seconds: if still { 9.0 } else { seconds }, grown: if still { 1.0 } else { enter(seconds, 0.6) }, dock: false };
+        let mut s = Sheet { pen: Some(pen), w: self.width(), top, spots: vec![], seconds: if still { 9.0 } else { seconds }, grown: if still { 1.0 } else { enter(seconds, 0.6) }, dock: false, part: Part::All };
         if self.solid {
             let c = if s.dark() { 0.141 } else { 0.949 };
             s.fill(rect(0.0, 0.0, self.width(), h), 0.0, (c, c, c), 1.0)?;
@@ -393,9 +393,29 @@ struct Sheet<'a> {
     grown: f32,
     /// On the dock's own glass, which hides less of what's behind it than a panel's.
     dock: bool,
+    part: Part,
+}
+
+/// What of a widget's part is drawn: while it opens or closes, its ground and its words go
+/// separately (see `chips::draw`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    All,
+    Ground,
+    Words,
 }
 
 impl Sheet<'_> {
+    /// The pen, for text and signs.
+    fn words(&self) -> Option<&Pen<'_>> {
+        self.pen.filter(|_| self.part != Part::Ground)
+    }
+
+    /// The pen, for everything behind them.
+    fn ground(&self) -> Option<&Pen<'_>> {
+        self.pen.filter(|_| self.part != Part::Words)
+    }
+
     fn dark(&self) -> bool {
         self.pen.is_none_or(|p| p.dark)
     }
@@ -422,7 +442,7 @@ impl Sheet<'_> {
     }
 
     fn text(&self, t: &str, r: D2D_RECT_F, size: f32, weight: i32, align: i32, c: Rgb, a: f32) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.text(t, self.down(r), size, weight, align, c, a))
+        self.words().map_or(Ok(()), |p| p.text(t, self.down(r), size, weight, align, c, a))
     }
 
     /// `t` in one line, or in two when it's too long for `w` (broken between words where it can be).
@@ -447,28 +467,29 @@ impl Sheet<'_> {
     }
 
     fn icon(&self, t: &str, r: D2D_RECT_F, size: f32, c: Rgb, a: f32) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.glyph(t, self.down(r), size, c, a))
+        self.words().map_or(Ok(()), |p| p.glyph(t, self.down(r), size, c, a))
     }
 
     /// The weather's sign on the glass itself.
     fn sign(&self, code: u32, day: bool, x: f32, y: f32, k: f32) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.sign(code, day, x, y + self.top, k, 1.0, !self.dark(), 0.0))
+        self.words().map_or(Ok(()), |p| p.sign(code, day, x, y + self.top, k, 1.0, !self.dark(), 0.0))
     }
 
     /// The same on a piece of sky.
     fn sky(&self, code: u32, day: bool, x: f32, y: f32, k: f32, moves: bool) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.sign(code, day, x, y + self.top, k, 1.0, false, if moves && !crate::motion::reduced() { self.seconds } else { 0.0 }))
+        self.words().map_or(Ok(()), |p| p.sign(code, day, x, y + self.top, k, 1.0, false, if moves && !crate::motion::reduced() { self.seconds } else { 0.0 }))
     }
 
     fn fill(&self, r: D2D_RECT_F, round: f32, c: Rgb, a: f32) -> Result<()> {
-        if let Some(p) = self.pen {
+        // (Too narrow for it, as something opens: nothing.)
+        if let Some(p) = self.ground().filter(|_| r.right > r.left) {
             p.fill(self.down(r), round, &p.brush(c, a)?.cast()?);
         }
         Ok(())
     }
 
     fn shade(&self, r: D2D_RECT_F, round: f32, from: Rgb, to: Rgb, across: bool) -> Result<()> {
-        if let Some(p) = self.pen {
+        if let Some(p) = self.ground() {
             let r = self.down(r);
             let end = if across { (r.right, r.bottom) } else { (r.left, r.bottom) };
             p.fill(r, round, &p.gradient((r.left, r.top), end, &[(0.0, from, 1.0), (1.0, to, 1.0)])?);
@@ -477,7 +498,7 @@ impl Sheet<'_> {
     }
 
     fn outline(&self, r: D2D_RECT_F, round: f32, c: Rgb, a: f32, width: f32) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.outline(self.down(r), round, c, a, width))
+        self.ground().map_or(Ok(()), |p| p.outline(self.down(r), round, c, a, width))
     }
 
     fn card(&self, r: D2D_RECT_F) -> Result<()> {
@@ -500,7 +521,7 @@ impl Sheet<'_> {
     }
 
     fn picture(&self, pic: Option<&Pic>, x: f32, y: f32, side: f32, round: f32, c: Rgb) -> Result<()> {
-        let Some(p) = self.pen else { return Ok(()) };
+        let Some(p) = self.words() else { return Ok(()) };
         match pic {
             Some(pic) => crate::menu::picture(p.ctx, pic, x * p.s, (y + self.top) * p.s, side * p.s, round * p.s),
             None => {
@@ -513,7 +534,7 @@ impl Sheet<'_> {
 
     /// `points` as a line with its colour below it, drawn from the left as the panel opens.
     fn chart(&self, points: &[f32], also: Option<f32>, r: D2D_RECT_F, foot: f32, c: Rgb) -> Result<()> {
-        let Some(p) = self.pen else { return Ok(()) };
+        let Some(p) = self.ground().filter(|_| r.right > r.left) else { return Ok(()) };
         let r = self.down(r);
         let (line, level) = super::chart(points, also, r);
         if line.len() < 2 {
@@ -533,7 +554,7 @@ impl Sheet<'_> {
     /// The last minute, the newest at the right (each point 0-1). Until there's a whole minute,
     /// the first reading goes on to the left edge, fainter.
     fn minute(&self, symbol: Symbol, points: &[f32], r: D2D_RECT_F, c: Rgb) -> Result<()> {
-        let Some(p) = self.pen else { return Ok(()) };
+        let Some(p) = self.ground().filter(|_| r.right > r.left) else { return Ok(()) };
         let points = &points[points.len().saturating_sub(60)..];
         let most = if matches!(symbol, Symbol::Processor | Symbol::Graphics) { top_of(points) } else { 1.0 };
         let r = self.down(r);
@@ -567,7 +588,7 @@ impl Sheet<'_> {
     /// the far side of the surface, which swings the other way. At rest there's one level line.
     fn liquid(&self, r: D2D_RECT_F, full: f32, swing: [f32; 2], c: Rgb, a: f32) -> Result<()> {
         let level = mix(r.bottom, r.top, full.clamp(0.0, 1.0));
-        let Some(p) = self.pen.filter(|_| swing != [0.0; 2] && full > 0.0) else {
+        let Some(p) = self.ground().filter(|_| swing != [0.0; 2] && full > 0.0) else {
             return self.fill(rect(r.left, level, r.right, r.bottom), 0.0, c, a);
         };
         // (It never leaves the glass, and a little liquid makes little waves.)
@@ -617,6 +638,33 @@ impl Pen<'_> {
         let r = rect(r.left + half, r.top + half, r.right - half, r.bottom - half);
         unsafe { self.ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round }, &self.brush(c, a)?, width * self.s, None) };
         Ok(())
+    }
+}
+
+/// The sky's colours, deep enough for white text on them.
+fn sky(code: u32, day: bool) -> (Rgb, Rgb) {
+    let (top, bottom) = super::sky(code, day);
+    (deep(top, 4.6), deep(bottom, 5.2))
+}
+
+/// `c`, deeper (and stronger, not greyer) until white stands out `by` times on it.
+fn deep(c: Rgb, by: f32) -> Rgb {
+    (0..=40).map(|i| 1.0 + i as f32 * 0.05).map(|p| (c.0.powf(p), c.1.powf(p), c.2.powf(p))).find(|c| on_white(*c) >= by).unwrap_or(c)
+}
+
+/// How much white stands out on `c` (WCAG).
+fn on_white(c: Rgb) -> f32 {
+    let line = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    1.05 / (0.2126 * line(c.0) + 0.7152 * line(c.1) + 0.0722 * line(c.2) + 0.05)
+}
+
+#[test]
+fn white_text_can_be_read_on_every_sky() {
+    for code in [0, 1, 2, 3, 45, 53, 63, 73, 95] {
+        for day in [true, false] {
+            let (top, bottom) = sky(code, day);
+            assert!(on_white(top) >= 4.5 && on_white(bottom) >= 4.5, "{code} {day}");
+        }
     }
 }
 
@@ -1044,7 +1092,7 @@ impl Panel {
                 let (top, bottom) = sky(w.code, w.day);
                 let r = at(0, 0.0, 4, 2.0);
                 s.turn(0, r, |s| {
-                    s.shade(r, 3.0, top, super::blend(bottom, WHITE, 0.12), false)?;
+                    s.shade(r, 3.0, top, bottom, false)?;
                     s.sky(w.code, w.day, r.left + 48.0, r.top + 50.0, 74.0, true)?;
                     s.text(&w.temp, rect(r.left + 96.0, r.top + 18.0, r.left + 210.0, r.top + 84.0), 46.0, 350, -1, WHITE, 1.0)?;
                     s.text(&w.word, rect(r.left + 180.0, r.top + 27.0, r.right - 8.0, r.top + 47.0), 14.0, 600, 1, WHITE, 1.0)?;

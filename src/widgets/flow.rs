@@ -61,9 +61,9 @@ fn bezier(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
 }
 
 /// How long something takes to come in or go once there is, or isn't, room for it.
-const EASE: Duration = Duration::from_millis(250);
+const EASE: Duration = Duration::from_millis(300);
 /// (Going is quicker: what stays is what's looked at.)
-const EASE_OUT: Duration = Duration::from_millis(167);
+const EASE_OUT: Duration = Duration::from_millis(200);
 
 /// One of several parts side by side: which, and its left and right edges (0 to 1 of the width).
 pub type Span = (u32, f32, f32);

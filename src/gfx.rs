@@ -1435,6 +1435,8 @@ impl Gfx {
         // (The name shows once all of it fits, or enough of it to know it by.)
         let roomy = w - chrome >= needed.min(74.0 * s).floor();
         let n = look.named.clamp(0.0, 1.0);
+        // First the buttons move aside, then the name comes in (and the other way round as it goes).
+        let (n, seen) = ((n * 2.0).min(1.0), (n * 2.0 - 1.0).max(0.0));
         let song_right = tx + (w - chrome).floor().max(0.0) + 6.0 * s;
         // Without the name the buttons share the room there is; with it they stand together at the end.
         let spread = if look.controls { (w - min) / 3.0 } else { 0.0 };
@@ -1449,8 +1451,8 @@ impl Gfx {
             }
         }
         let shows_text = n > 0.0 && song_right - 6.0 * s - tx >= 24.0 * s;
-        // (In once the buttons have moved aside, and gone as its room goes.)
-        let text_a = if shows_text { ((n - 0.4) / 0.6).clamp(0.0, 1.0) * (1.0 + (w - chrome - needed.min(74.0 * s)) / (24.0 * s)).clamp(0.0, 1.0) } else { 0.0 };
+        // (Gone as its room goes, too.)
+        let text_a = if shows_text { seen * (1.0 + (w - chrome - needed.min(74.0 * s)) / (24.0 * s)).clamp(0.0, 1.0) } else { 0.0 };
         // The bar along the bottom of the text and the buttons, level with the art's bottom.
         let bar = (look.bar && shows_text).then(|| {
             let bh = (3.0 * s).round().max(2.0);
@@ -1588,12 +1590,12 @@ impl Gfx {
                         artist_f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                     }
                     let both = !look.artist.is_empty();
-                    let title_box = if both { D2D_RECT_F { left, top: mid - 17.0 * s, right, bottom: mid + 0.5 * s } } else { D2D_RECT_F { left, top: mid - 10.0 * s, right, bottom: mid + 10.0 * s } };
+                    let title_box = if both { D2D_RECT_F { left, top: mid - 20.0 * s, right, bottom: mid + 3.5 * s } } else { D2D_RECT_F { left, top: mid - 13.0 * s, right, bottom: mid + 13.0 * s } };
                     let t: Vec<u16> = look.title.encode_utf16().collect();
                     ctx.DrawText(&t, &title_f, &title_box, &brush(0.96 * text_a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     if both {
                         let t: Vec<u16> = look.artist.encode_utf16().collect();
-                        let r = D2D_RECT_F { left, top: mid + 0.5 * s, right, bottom: mid + 17.0 * s };
+                        let r = D2D_RECT_F { left, top: mid - 2.0 * s, right, bottom: mid + 19.5 * s };
                         ctx.DrawText(&t, &artist_f, &r, &brush(if look.symbols { 0.78 } else { 0.62 } * text_a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
                 }
