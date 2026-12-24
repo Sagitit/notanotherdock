@@ -7,7 +7,7 @@ jobs:
   glass:
     runs-on: windows-2025
     timeout-minutes: 50
-    strategy: { fail-fast: false, matrix: { what: [before, after] } }
+    strategy: { fail-fast: false, matrix: { what: [after] } }
     env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -23,11 +23,9 @@ jobs:
           rustup toolchain install $env:TC --profile minimal
           foreach ($which in @('${{ matrix.what }}')) {
             Remove-Item -Recurse src
-            git checkout -q a1c8491 -- src Cargo.toml Cargo.lock
-            if ($which -eq 'after') { git apply .film\fix.patch; if ($LASTEXITCODE) { exit 1 } }
+            git checkout -q $env:GITHUB_SHA -- src
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
             python .film\stats.py
-            python .film\marks.py
             cargo "+$env:TC" build --locked --release
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             mkdir D:\run\$which -Force | Out-Null
@@ -38,4 +36,4 @@ jobs:
         if: matrix.what != 'test'
         run: |
           python -m pip -q install pillow
-          python .film\first.py ${{ matrix.what }}
+          python .film\ctl.py ${{ matrix.what }}
