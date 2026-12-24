@@ -75,6 +75,25 @@ def typing():
         BACK = allscreens(); spawn(); time.sleep(2.6); page(5)
         if not any(r[0] == "row" and r[1] == "weather_city" for r in rows()): r, _ = show_row("weather"); s = rect(S_); at(s[0] + 420, (r[1] + r[3]) // 2); down(); time.sleep(.6)
         r, _ = show_row("weather_city"); at((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); down(); key(0x23); [key(8) for _ in range(12)]; w = ("PARIS", "CAIRO", "ROME")[i]; [key(ord(c)) for c in w]; button(); time.sleep(gap); spawn(); there(f"typed, reopened {int(gap * 1000)} ms after", 2.6); c = cfg().get("weather_city"); check(f"typed text kept ({int(gap * 1000)} ms)", c and c.lower() == w.lower(), (w, c)); close_(); time.sleep(1)
+def often():
+    # Closed by its button and asked for again at once, many times: with something typed or not, in both looks.
+    global BACK
+    for g in ("liquid", "acrylic"):
+        quick_conf(**look(**dict(T, background_color=g))); time.sleep(3); off(); BACK = allscreens()
+        for typed_ in (True, False):
+            lost = []
+            for i in range(16):
+                spawn(); time.sleep(2.2); s = rect(S_)
+                if not s: lost.append(("didn't come", i)); continue
+                if typed_:
+                    page(5)
+                    if not any(r[0] == "row" and r[1] == "weather_city" for r in rows()): r, _ = show_row("weather"); at(s[0] + 420, (r[1] + r[3]) // 2); down(); time.sleep(.6)
+                    r, _ = show_row("weather_city"); at((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); down(); key(0x23); key(0x41 + i)
+                t = time.time(); u.SetCursorPos(*((s[0] + 29, s[1] + 27) if g == "liquid" else (s[2] - 21, s[1] + 14))); time.sleep(.25); click(); time.sleep((i % 8) * .01); spawn(); seen = []; t = time.time()
+                while time.time() - t < 2.4: v = (len(win(S_)), len(hw())); seen.append((round(time.time() - t, 2), v)) if not seen or seen[-1][1] != v else None; time.sleep(.004)
+                if not hw() or cloaked(hw()[0]): lost.append((i, (i % 8) * 10, seen, [cloaked(h) for h in win(S_)]))
+                close_(); time.sleep(1)
+            check(f"{g}, {'typed' if typed_ else 'nothing typed'}: comes back each time", not lost, lost)
 def many():
     a = stat(p)
     for i in range(40): spawn(); time.sleep(.55 + .1 * (i % 5)); close_(); time.sleep(.3)
@@ -119,5 +138,5 @@ def shootall(name, act, secs=1.2):
     keep = keep[:12]; w, h = VW // 4, VH // 4; sh = Image.new("RGB", (4 * (w + 4), -(-len(keep) // 4) * (h + 4)))
     for i, g in enumerate(keep): sh.paste(g.resize((w, h), Image.LANCZOS), (i % 4 * (w + 4), i // 4 * (h + 4)))
     send(name, sh)
-for f in ((second,) if two else (ways, hurry, typing, many, quits, larger)): section(f)
+for f in ((second,) if two else (often,)): section(f)
 done(p, out)
