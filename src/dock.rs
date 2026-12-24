@@ -890,7 +890,9 @@ impl Dock {
             self.placed_in = self.room();
             // With search open in the dock, the dock stays below it: its glass would cover the field.
             let order = if self.search.bar.is_some() { SWP_NOZORDER } else { SET_WINDOW_POS_FLAGS(0) };
-            w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | order).is_ok()
+            let placed = w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | order).is_ok();
+            crate::calendar::keep_front();
+            placed
         }
     }
 

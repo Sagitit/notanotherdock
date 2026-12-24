@@ -821,6 +821,11 @@ pub fn open_widget(engine: &Rc<Engine>, id: crate::widgets::WidgetId) {
     open_on(engine, WIDGETS_PAGE, card);
 }
 
+/// Opens it on the notification center's calendar.
+pub fn open_calendar(engine: &Rc<Engine>) {
+    open_on(engine, WIDGETS_PAGE, Some(crate::widgets::WidgetId::ALL.len()));
+}
+
 /// Opens the settings window, or brings it to the front if it's already open.
 pub fn open(engine: &Rc<Engine>) {
     let found = WIN.with(|w| w.try_borrow().map(|w| w.as_ref().map(|s| s.hwnd)));
@@ -1247,6 +1252,7 @@ impl View<'_> {
             "search_sync_folder" => self.cfg.search.sync_folder.clone(),
             "weather_city" => self.cfg.widgets.weather_city.clone(),
             "stocks_symbols" => self.cfg.widgets.stocks_symbols.clone(),
+            "calendar_links" => self.cfg.widgets.calendar_links.clone(),
             _ => String::new(),
         }
     }
@@ -1575,6 +1581,7 @@ impl Settings {
             "search_sync_folder" => self.document.cfg.search.sync_folder = v.trim_matches('"').to_string(),
             "weather_city" => self.document.cfg.widgets.weather_city = v,
             "stocks_symbols" => self.document.cfg.widgets.stocks_symbols = v,
+            "calendar_links" => self.document.cfg.widgets.calendar_links = v,
             _ => return,
         }
         self.save();
@@ -1784,6 +1791,8 @@ impl Settings {
                 c.widgets.widget_forms = d.widgets.widget_forms.clone();
                 c.widgets.side_widget_forms = d.widgets.side_widget_forms.clone();
                 c.widgets.widget_order = d.widgets.widget_order.clone();
+                c.widgets.center_widgets = d.widgets.center_widgets.clone();
+                c.widgets.calendar_links = d.widgets.calendar_links.clone();
                 self.input.editing = None;
             }
             _ => return,
@@ -4342,7 +4351,7 @@ mod tests {
         "widget_style", "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "bar:music", "weather",
         "weather_city", "weather_fahrenheit", "bar:weather", "resources", "resources_cpu", "resources_memory", "resources_gpu", "resources_network",
         "bar:resources", "stocks", "stocks_symbols", "bar:stocks", "battery_hub", "battery_hub_hidden", "bar:battery", "steam_downloads", "downloads_browsers", "bar:steam", "codex_usage",
-        "codex_usage_setup", "bar:codex_usage", "claude_usage", "claude_usage_signin", "claude_usage_setup", "bar:claude_usage", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
+        "codex_usage_setup", "bar:codex_usage", "claude_usage", "claude_usage_signin", "claude_usage_setup", "bar:claude_usage", "calendar_links", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
         "diagnostics_copy", "diagnostics_discard", "setup", "open_file", "quit",
     ];
 
@@ -4447,7 +4456,8 @@ mod tests {
         assert_eq!(titles(6), ["General", "Sources", "Excluded folders", "Add-ons", "Shortcuts"]);
         // One card per widget, in the dock's own order, each with its switch.
         let widgets = v.page(WIDGETS_PAGE).cards;
-        assert_eq!(widgets.len(), crate::widgets::WidgetId::ALL.len());
+        // (And the notification center's calendar after them.)
+        assert_eq!(widgets.len(), crate::widgets::WidgetId::ALL.len() + 1);
         for (card, id) in widgets.iter().zip(crate::widgets::WidgetId::ALL) {
             assert_eq!(card.title, id.title());
             assert!(card.switch.is_some());
