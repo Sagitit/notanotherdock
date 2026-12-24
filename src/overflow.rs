@@ -108,6 +108,11 @@ pub fn panel() -> Option<(RECT, bool)> {
     with(|o| o.open.then(|| (o.stage.panel(), o.hangs()))).flatten()
 }
 
+/// The "^" button the panel opened from, on screen.
+pub fn button() -> Option<RECT> {
+    with(|o| o.open.then(|| o.stage.from())).flatten()
+}
+
 /// The "^" button was clicked. The panel grows out of `from`, the button on screen.
 pub fn toggle(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32) {
     if is_open() {
@@ -621,7 +626,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         }
                     } else {
                         // The panel is gone by the time the dock's own menu comes: that opens from "^".
-                        if let Some(button) = with(|o| o.stage.from()) {
+                        if let Some(button) = button() {
                             crate::tray::from_button(&key, button);
                         }
                         close();

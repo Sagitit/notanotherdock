@@ -3738,7 +3738,8 @@ impl Dock {
             Place::Side {anchor,left}
         } else { Place::Above { centre_x: centre_x.unwrap_or(pt.x), bottom: dock_top - (10.0 * m.s) as i32 } };
         let (engine, hwnd) = (self.gfx.engine(), self.hwnd);
-        crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
+        let hidden = over.and_then(|_| crate::overflow::button());
+        let picked = crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
             // The clock keeps ticking while the menu is open.
             Event::Timer(id) if id == TIMER_STATUS => {
                 unsafe {
@@ -3789,7 +3790,12 @@ impl Dock {
                 None => Reply::Pass,
             },
             _ => Reply::Pass,
-        })
+        });
+        // (Opened from this menu, the settings go back to the button of the hidden icons.)
+        if let Some(button) = hidden.filter(|_| picked.is_some()) {
+            crate::settings::belongs_to(button);
+        }
+        picked
     }
 
     /// Not Another Dock's tray icon was clicked: the dock comes up (if hidden) with its own menu
@@ -5264,14 +5270,14 @@ fn hidden_dock_search_layers(){
             assert_eq!(d.items.iter().filter(|item| item.bin).count(), usize::from(enabled));
             assert_eq!(d.visuals.plate.as_ref(),Some(&plate));
         }
-        assert_eq!(plate.Parent().unwrap(),d.gfx.root);
+        assert_eq!(Some(plate.Parent().unwrap()),d.visuals.whole);
         assert_eq!(d.items[0].slot.Parent().unwrap(),*d.visuals.app_layer.as_ref().unwrap());
         if d.cfg.status.status_area && !d.cfg.layout.dock_edge.side(){assert!(d.status.is_some());}
         for whole in [false,true]{
             d.cfg.search.whole_dock=whole;
             d.search_visible(Some(d.search_anchor().0));
             assert!(d.search.bar.is_some());
-            assert_eq!(plate.Parent().unwrap(),d.gfx.root);
+            assert_eq!(Some(plate.Parent().unwrap()),d.visuals.whole);
             d.search_visible(None);
             assert!(d.search.bar.is_none());
             assert_eq!(d.visuals.plate.as_ref(),Some(&plate));

@@ -261,15 +261,25 @@ impl Face {
     }
 }
 
-/// The time now in one of Windows' time zones, or here.
-fn time_in(zone: Option<&str>) -> windows::Win32::Foundation::SYSTEMTIME {
-    use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
+/// The time here.
+fn time_here() -> windows::Win32::Foundation::SYSTEMTIME {
+    unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }
+}
+
+/// The cities and the time there now. One whose zone this Windows doesn't know is left out: its
+/// clock would be wrong.
+fn cities() -> Vec<(&'static str, windows::Win32::Foundation::SYSTEMTIME)> {
+    CITIES.iter().filter_map(|(name, zone)| Some((*name, time_in(zone)?))).collect()
+}
+
+/// The time now in one of Windows' time zones, if it's there.
+fn time_in(zone: &str) -> Option<windows::Win32::Foundation::SYSTEMTIME> {
+    use windows::Win32::System::SystemInformation::GetSystemTime;
     use windows::Win32::System::Time::{DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation, SystemTimeToTzSpecificLocalTimeEx};
     thread_local! {
         static ZONES: std::cell::RefCell<std::collections::HashMap<String, DYNAMIC_TIME_ZONE_INFORMATION>> = std::cell::RefCell::default();
     }
     unsafe {
-        let Some(zone) = zone else { return GetLocalTime() };
         ZONES.with(|z| {
             let mut z = z.borrow_mut();
             if z.is_empty() {
@@ -284,11 +294,9 @@ fn time_in(zone: Option<&str>) -> windows::Win32::Foundation::SYSTEMTIME {
                     i += 1;
                 }
             }
-            let (utc, mut there) = (GetSystemTime(), GetSystemTime());
-            if let Some(info) = z.get(zone) {
-                let _ = SystemTimeToTzSpecificLocalTimeEx(Some(info), &utc, &mut there);
-            }
-            there
+            let mut there = Default::default();
+            SystemTimeToTzSpecificLocalTimeEx(Some(z.get(zone)?), &GetSystemTime(), &mut there).ok()?;
+            Some(there)
         })
     }
 }
@@ -300,10 +308,16 @@ fn seconds(t: &windows::Win32::Foundation::SYSTEMTIME) -> f32 {
 /// The clock faces on a card.
 pub fn faces(kind: Kind, size: Size) -> Vec<Face> {
     match (kind, size) {
-        (Kind::Clock, Size::Small) => vec![Face { x: 82.0, y: 82.0, half: 71.0, seconds: seconds(&time_in(None)) }],
-        (Kind::Clock, _) => CITIES.iter().enumerate().map(|(i, c)| Face { x: 10.0 + (i as f32 + 0.5) * 81.0, y: 58.0, half: 33.0, seconds: seconds(&time_in(Some(c.1))) }).collect(),
+        (Kind::Clock, Size::Small) => vec![Face { x: 82.0, y: 82.0, half: 71.0, seconds: seconds(&time_here()) }],
+        (Kind::Clock, _) => cities().iter().enumerate().map(|(i, c)| Face { x: 10.0 + (i as f32 + 0.5) * 81.0, y: 58.0, half: 33.0, seconds: seconds(&c.1) }).collect(),
         _ => Vec::new(),
     }
+}
+
+#[test]
+fn a_city_without_its_time_zone_has_no_time() {
+    assert_eq!(time_in("Nowhere Standard Time"), None);
+    assert!(time_in("GMT Standard Time").is_some());
 }
 
 /// "Today", "+4HRS": a city's day and how far its clock is from this one.
@@ -352,8 +366,8 @@ pub fn clock_words(size: Size) -> String {
     if size == Size::Small {
         return String::new();
     }
-    let here = time_in(None);
-    faces(Kind::Clock, size).iter().zip(CITIES).map(|(f, c)| format!("{:?}{}", apart(&time_in(Some(c.1)), &here), f.night())).collect()
+    let here = time_here();
+    faces(Kind::Clock, size).iter().zip(cities()).map(|(f, c)| format!("{:?}{}", apart(&c.1, &here), f.night())).collect()
 }
 
 pub fn face_is_dark(f: &Face) -> bool {
@@ -383,6 +397,7 @@ pub fn draw(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bool) -> Re
     match kind {
         Kind::Calendar => calendar(pen, facts, size),
         Kind::Clock => {
+            let there = cities();
             for (i, f) in faces(kind, size).iter().enumerate() {
                 clock_face(pen, f)?;
                 if hands {
@@ -390,10 +405,10 @@ pub fn draw(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bool) -> Re
                         turned(pen, f, turn, |p| hand(p, which, f.half, f.night()))?;
                     }
                 }
-                if size != Size::Small {
+                if size != Size::Small && let Some((city, time)) = there.get(i) {
                     let (l, rt) = (f.x - 40.0, f.x + 40.0);
-                    let (day, off) = apart(&time_in(Some(CITIES[i].1)), &time_in(None));
-                    pen.text(CITIES[i].0, rect(l, 99.0, rt, 115.0), 12.0, 600, 0, WHITE, 1.0)?;
+                    let (day, off) = apart(time, &time_here());
+                    pen.text(city, rect(l, 99.0, rt, 115.0), 12.0, 600, 0, WHITE, 1.0)?;
                     pen.text(day, rect(l, 114.0, rt, 128.0), 11.0, 400, 0, WHITE, 0.6)?;
                     pen.text(&off, rect(l, 128.0, rt, 142.0), 11.0, 400, 0, WHITE, 0.6)?;
                 }

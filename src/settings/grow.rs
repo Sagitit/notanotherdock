@@ -1,0 +1,225 @@
+//! With liquid glass, the settings window grows out of the place that opened it (an icon in the
+//! bar, a menu, a button in a panel) and goes back into it when it's closed. A picture of the
+//! window does the moving, in a window of its own that lets every click through, while the real
+//! one is there but not shown: the keyboard is with it from the start.
+
+use super::*;
+use crate::gfx::{color, ms, v3};
+
+/// The moving's done.
+const TIMER_THERE: usize = 1;
+/// The picture has given way to the window, or is gone.
+const TIMER_OVER: usize = 2;
+/// The picture is on the screen: what's under it can go.
+const TIMER_LEAVE: usize = 3;
+/// How long the picture takes to give way: what shines through the window differs a little.
+const FADE_MS: u32 = 110;
+
+pub(super) struct Grow {
+    hwnd: HWND,
+    window: HWND,
+    gfx: Gfx,
+    panel: ContainerVisual,
+    /// How far the place is from the middle of the window, and how small it is there.
+    away: (f32, f32),
+    small: f32,
+    opening: bool,
+}
+
+thread_local! {
+    static GROW: RefCell<Option<Grow>> = const { RefCell::new(None) };
+}
+
+fn middle(r: RECT) -> (f32, f32) {
+    ((r.left + r.right) as f32 / 2.0, (r.top + r.bottom) as f32 / 2.0)
+}
+
+/// How small a window of `size` is when it's the size of `place`.
+fn smallest(place: RECT, size: (f32, f32)) -> f32 {
+    let side = (place.right - place.left).min(place.bottom - place.top) as f32;
+    (side / size.0.min(size.1).max(1.0)).clamp(0.03, 0.25)
+}
+
+/// Shows or hides `window` at once, without it losing the keyboard.
+fn cloak(window: HWND, on: bool) {
+    let on = BOOL(on as i32);
+    unsafe {
+        let _ = DwmSetWindowAttribute(window, DWMWA_CLOAK, &on as *const _ as *const _, 4);
+    }
+}
+
+/// Starts `window`, that looks like `picture`, off from `place` or back into it. False if it can't.
+pub(super) fn start(engine: &Rc<Engine>, window: HWND, picture: &CompositionDrawingSurface, dark: bool, s: f32, place: RECT, opening: bool) -> bool {
+    stop();
+    let Ok(g) = make(engine, window, picture, dark, s, place, opening) else { return false };
+    let hwnd = g.hwnd;
+    if opening {
+        cloak(window, true);
+        let _ = g.go();
+    }
+    GROW.with(|w| *w.borrow_mut() = Some(g));
+    if !opening {
+        unsafe { SetTimer(hwnd, TIMER_LEAVE, 34, None) };
+    }
+    true
+}
+
+/// Ends one that's still on its way.
+pub(super) fn stop() {
+    if let Some(g) = GROW.with(|w| w.borrow_mut().take()) {
+        if g.opening {
+            cloak(g.window, false);
+        }
+        unsafe {
+            let _ = DestroyWindow(g.hwnd);
+        }
+    }
+}
+
+fn make(engine: &Rc<Engine>, window: HWND, picture: &CompositionDrawingSurface, dark: bool, s: f32, place: RECT, opening: bool) -> Result<Grow> {
+    let mut at = RECT::default();
+    let hwnd = unsafe {
+        // (What's drawn: the frame round it to pull at can't be seen.)
+        GetClientRect(window, &mut at)?;
+        let mut corner = POINT::default();
+        windows::Win32::Graphics::Gdi::ClientToScreen(window, &mut corner).ok()?;
+        at = RECT { left: corner.x, top: corner.y, right: corner.x + at.right, bottom: corner.y + at.bottom };
+        let instance = GetModuleHandleW(None)?;
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: HINSTANCE(instance.0), lpszClassName: w!("HarborDockGrow"), ..Default::default() });
+        // Room for the shadow, and for both places.
+        let m = (60.0 * s) as i32;
+        let (l, t) = (at.left.min(place.left) - m, at.top.min(place.top) - m);
+        let (r, b) = (at.right.max(place.right) + m, at.bottom.max(place.bottom) + m);
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+            w!("HarborDockGrow"), w!(""), WS_POPUP, l, t, r - l, b - t, None, None, HINSTANCE(instance.0), None,
+        )?;
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        (hwnd, l, t)
+    };
+    let (hwnd, l, t) = hwnd;
+    let built = (|| -> Result<Grow> {
+        let gfx = Gfx::new(engine, hwnd)?;
+        let c = gfx.compositor.clone();
+        let (w, h) = ((at.right - at.left) as f32, (at.bottom - at.top) as f32);
+        let panel = c.CreateContainerVisual()?;
+        panel.SetSize(v2(w, h))?;
+        panel.SetCenterPoint(v3(w / 2.0, h / 2.0, 0.0))?;
+        panel.SetOffset(v3((at.left - l) as f32, (at.top - t) as f32, 0.0))?;
+        let shade = c.CreateSpriteVisual()?;
+        shade.SetSize(v2(w, h))?;
+        let shadow = c.CreateDropShadow()?;
+        shadow.SetBlurRadius(38.0 * s)?;
+        shadow.SetOffset(v3(0.0, 12.0 * s, 0.0))?;
+        shadow.SetColor(color((0, 0, 0, 255)))?;
+        shadow.SetOpacity(if dark { 0.5 } else { 0.3 })?;
+        shade.SetShadow(&shadow)?;
+        panel.Children()?.InsertAtTop(&shade)?;
+        let page = c.CreateSpriteVisual()?;
+        page.SetSize(v2(w, h))?;
+        let brush = c.CreateSurfaceBrushWithSurface(picture)?;
+        brush.SetStretch(CompositionStretch::Fill)?;
+        page.SetBrush(&brush)?;
+        let round = c.CreateRoundedRectangleGeometry()?;
+        round.SetSize(v2(w, h))?;
+        round.SetCornerRadius(v2(8.0 * s, 8.0 * s))?;
+        page.SetClip(&c.CreateGeometricClipWithGeometry(&round)?)?;
+        panel.Children()?.InsertAtTop(&page)?;
+        if opening {
+            panel.SetOpacity(0.0)?;
+        }
+        gfx.root.Children()?.InsertAtTop(&panel)?;
+        let (from, to) = (middle(place), middle(at));
+        Ok(Grow { hwnd, window, gfx, panel, away: (from.0 - to.0, from.1 - to.1), small: smallest(place, (w, h)), opening })
+    })();
+    unsafe {
+        match &built {
+            Ok(_) => {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            Err(_) => {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+    built
+}
+
+impl Grow {
+    fn lasts(&self) -> u32 {
+        crate::motion::ms(if self.opening { 380 } else { 270 }, crate::motion::Kind::Popup).max(1)
+    }
+
+    fn go(&self) -> Result<()> {
+        let c = &self.gfx.compositor;
+        let (whole, lasts) = (self.opening, self.lasts());
+        // Off gently, and settling; back, it gathers speed on the way.
+        let ease = if whole { c.CreateCubicBezierEasingFunction(v2(0.22, 0.75), v2(0.2, 1.0))? } else { c.CreateCubicBezierEasingFunction(v2(0.45, 0.0), v2(0.7, 0.6))? };
+        let line = c.CreateLinearEasingFunction()?;
+        let here = self.panel.Offset()?;
+        let there = v3(here.X + self.away.0, here.Y + self.away.1, 0.0);
+        let (tiny, full) = (v3(self.small, self.small, 1.0), v3(1.0, 1.0, 1.0));
+        for (name, from, to) in [("Offset", there, here), ("Scale", tiny, full)] {
+            let (from, to) = if whole { (from, to) } else { (to, from) };
+            let a = c.CreateVector3KeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, from)?;
+            a.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
+            a.SetDuration(ms(lasts))?;
+            self.panel.StartAnimation(&HSTRING::from(name), &a)?;
+        }
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        for (at, seen) in if whole { [(0.0, 0.0), (0.22, 1.0), (1.0, 1.0)] } else { [(0.0, 1.0), (0.72, 1.0), (1.0, 0.0)] } {
+            a.InsertKeyFrameWithEasingFunction(at, seen, &line)?;
+        }
+        a.SetDuration(ms(lasts))?;
+        self.panel.StartAnimation(&HSTRING::from("Opacity"), &a)?;
+        unsafe { SetTimer(self.hwnd, if whole { TIMER_THERE } else { TIMER_OVER }, lasts + 20, None) };
+        Ok(())
+    }
+
+    /// The picture gives way to the window.
+    fn fade(&self) -> Result<()> {
+        let c = &self.gfx.compositor;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &c.CreateLinearEasingFunction()?)?;
+        a.SetDuration(ms(FADE_MS))?;
+        a.SetDelayTime(ms(20))?;
+        self.panel.StartAnimation(&HSTRING::from("Opacity"), &a)
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if msg != WM_TIMER {
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        let _ = KillTimer(hwnd, wp.0);
+        if wp.0 == TIMER_OVER {
+            stop();
+            return LRESULT(0);
+        }
+        GROW.with(|g| {
+            let g = g.borrow();
+            let Some(g) = g.as_ref().filter(|g| g.hwnd == hwnd) else { return };
+            cloak(g.window, !g.opening);
+            if g.opening {
+                // (The dock lists only what can be seen.)
+                crate::refresh_soon();
+                let _ = g.fade();
+                SetTimer(hwnd, TIMER_OVER, FADE_MS + 40, None);
+            } else {
+                let _ = g.go();
+            }
+        });
+        LRESULT(0)
+    }
+}
+
+#[test]
+fn it_starts_as_small_as_the_place_it_comes_from() {
+    let icon = |side| RECT { left: 100, top: 10, right: 100 + side, bottom: 10 + side };
+    assert_eq!(smallest(icon(40), (1300.0, 800.0)), 0.05);
+    // Never too small to see, or so large that it seems to appear there.
+    assert_eq!(smallest(icon(1), (1300.0, 800.0)), 0.03);
+    assert_eq!(smallest(icon(900), (1300.0, 800.0)), 0.25);
+}

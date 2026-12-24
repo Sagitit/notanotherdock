@@ -599,8 +599,12 @@ impl View<'_> {
             ].into_iter().chain(c.glass().liquid.then(|| {
                 // (The notification center only has widgets with liquid glass.)
                 let links = c.widgets.calendar_links.trim();
+                let failed = crate::calendar::links::failed();
                 Card {
-                    summary: if links.is_empty() { "Show your events in the notification center".into() } else { "Your events, from your calendar link".into() },
+                    summary: if links.is_empty() { "Show your events in the notification center".into() } else if let [(i, why), ..] = failed[..] {
+                        // (Which one, when there are more.)
+                        if links.contains([',', ' ']) { format!("Link {}: {why}", i + 1) } else { why.into() }
+                    } else { "Your events, from your calendar link".into() },
                     ..card("\u{E787}", "Calendar", None, one(vec![
                         row("calendar_links", "\u{E71B}", "Private calendar link", "From Google Calendar or Outlook. It stays on this PC", Text("Paste the link (iCal)")),
                     ]))

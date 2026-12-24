@@ -58,8 +58,8 @@ pub struct Usage {
 }
 
 static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
-/// The last minute's processor, memory and graphics use (0-1), newest last.
-static HISTORY: Mutex<std::collections::VecDeque<[f32; 3]>> = Mutex::new(std::collections::VecDeque::new());
+/// The last minute's processor, memory and graphics use (0-1) and download (MB a second), newest last.
+static HISTORY: Mutex<std::collections::VecDeque<[f32; 4]>> = Mutex::new(std::collections::VecDeque::new());
 /// The last minute's download speed (bytes a second), newest last.
 static TRAFFIC: Mutex<std::collections::VecDeque<f32>> = Mutex::new(std::collections::VecDeque::new());
 /// How many readings there have been.
@@ -112,7 +112,7 @@ fn start() {
             away = 0;
             let Some(next) = sampler.read() else { continue };
             if let Ok(mut h) = HISTORY.lock() {
-                h.push_back([next.cpu / 100.0, next.mem / 100.0, next.gpu.unwrap_or(0.0) / 100.0]);
+                h.push_back([next.cpu / 100.0, next.mem / 100.0, next.gpu.unwrap_or(0.0) / 100.0, (next.down_bps as f64 / 1e6) as f32]);
                 if h.len() > MINUTE {
                     h.pop_front();
                 }
@@ -335,7 +335,7 @@ impl ResourcesWidget {
     fn chips(&self) -> Vec<crate::cards::win::chips::Chip> {
         use crate::cards::win::chips::Chip;
         use crate::symbols::Symbol;
-        let past: Vec<[f32; 3]> = HISTORY.lock().map(|h| h.iter().copied().collect()).unwrap_or_default();
+        let past: Vec<[f32; 4]> = HISTORY.lock().map(|h| h.iter().copied().collect()).unwrap_or_default();
         self.items.iter().filter_map(|i| {
             let (symbol, points) = match i.icon {
                 '\u{E950}' => (Symbol::Processor, past.iter().map(|p| p[0]).collect()),
@@ -517,7 +517,7 @@ impl Widget for ResourcesWidget {
         let mut e = Vec::new();
         if let Some(u) = &self.usage {
             use crate::symbols::Symbol;
-            let past: Vec<[f32; 3]> = HISTORY.lock().map(|h| h.iter().copied().collect()).unwrap_or_default();
+            let past: Vec<[f32; 4]> = HISTORY.lock().map(|h| h.iter().copied().collect()).unwrap_or_default();
             let mut add = |i: usize, symbol: Symbol, title: &str, detail: String, percent: f32| {
                 let color = [(0.20, 0.52, 0.98), (0.16, 0.70, 0.36), (0.66, 0.36, 0.92)][i];
                 let points: Vec<f32> = past.iter().map(|p| p[i]).collect();
@@ -535,7 +535,14 @@ impl Widget for ResourcesWidget {
                 add(2, Symbol::Graphics, "Graphics", String::new(), g);
             }
             if self.shown.network {
-                e.push(Entry::Label(format!("\u{2193} {}   \u{2191} {}", speed(u.down_bps), speed(u.up_bps))));
+                // (Nothing read yet is drawn as nothing: the first number says little about before.)
+                let points: Vec<f32> = (past.len()..60).map(|_| 0.0).chain(past.iter().map(|p| p[3])).collect();
+                // (Never so tall that a trickle looks like a flood.)
+                let top = (points.iter().copied().fold(0.0, f32::max) * 1.25).max(0.1);
+                e.push(Entry::Card { id: None, card: crate::cards::Card::Graph {
+                    symbol: Symbol::Download, title: "Download".into(), value: speed(u.down_bps), room: "999 KB/s",
+                    detail: format!("Upload {}", speed(u.up_bps)), points, top, shown: top, color: (0.98, 0.55, 0.12),
+                } });
             }
         }
         (e, Some("Open Task Manager"))
