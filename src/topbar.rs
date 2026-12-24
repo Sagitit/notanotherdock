@@ -144,6 +144,8 @@ struct Held {
     from: POINT,
     /// Where on it the pointer is.
     grip: f32,
+    /// From there to its middle.
+    to_middle: f32,
     x: f32,
     moving: bool,
     /// Pulled down out of the bar: let go there, a tray icon goes behind the arrow.
@@ -200,9 +202,9 @@ fn a_widget_dragged_by_its_edge_takes_the_nearest_size() {
 }
 
 impl Held {
-    /// Its middle, in the bar's pixels. (A widget's is near enough where it's held.)
+    /// Its middle, in the bar's pixels.
     fn centre(&self) -> i32 {
-        self.x as i32
+        (self.x + self.to_middle) as i32
     }
 
     /// Whether `item` is part of it.
@@ -899,7 +901,7 @@ impl Bar {
             (Part::Widget(id), Some(left)) => self.stretch(id, left, r.right - r.left),
             _ => None,
         };
-        self.held = Some(Held { part, key, from, grip: x - r.left - (9.0 * self.s).round(), x, moving: false, out: false, at, stretch });
+        self.held = Some(Held { part, key, from, grip: x - r.left - (9.0 * self.s).round(), to_middle: (r.left + r.right) * 0.5 - x, x, moving: false, out: false, at, stretch });
         true
     }
 
@@ -1485,6 +1487,13 @@ fn name_of(exe: &str, title: impl FnOnce() -> String, look_up: impl FnOnce(&str)
 }
 
 #[test]
+fn what_is_dragged_counts_by_its_middle() {
+    // A wide widget at 100 to 300, held near its left edge and moved along by 50.
+    let held = Held { part: Part::Widget(WidgetId::Music), key: String::new(), from: POINT::default(), grip: 1.0, to_middle: 90.0, x: 110.0 + 50.0, moving: true, out: false, at: 0, stretch: None };
+    assert_eq!(held.centre(), 250);
+}
+
+#[test]
 fn what_is_dragged_lands_between_the_others() {
     let moved = |c: char, at: usize| {
         let mut l: Vec<char> = "abcd".chars().collect();
@@ -1733,7 +1742,6 @@ fn titled(part: Part, entries: Vec<Entry>) -> Vec<Entry> {
     crate::menu::titled(entries, |_| part != Part::Windows)
 }
 
-/// Shows `part`'s menu and does what's picked. Waits meanwhile, so nothing here may be borrowed.
 /// What `picked` asks of the PC. Only the dock's own menu has these: the panels of widgets number
 /// their rows as they like.
 fn power_action(part: Part, picked: usize) -> Option<Action> {
@@ -1755,6 +1763,7 @@ fn only_the_docks_menu_turns_the_pc_off() {
     assert!([ABOUT, POWER, WINDOW + 1, WIDGET_OFF].iter().all(|id| power_action(Part::Dock, *id).is_none()));
 }
 
+/// Shows `part`'s menu and does what's picked. Waits meanwhile, so nothing here may be borrowed.
 fn run_menu(hwnd: HWND, part: Part, second: bool) {
     if crate::menu::is_running() {
         // One is still up: this comes back round once it has let go.
