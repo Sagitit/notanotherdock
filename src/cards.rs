@@ -29,6 +29,8 @@ pub enum Card {
     Rings(Vec<Ring>),
     /// How the PC is connected: lit while it is.
     Link { symbol: Symbol, title: String, detail: String, on: bool },
+    /// One of a few things to pick, or to do: a round symbol and its name, lit if it's the one in use.
+    Choice { symbol: Symbol, title: String, on: bool },
     /// A number over time (each point 0-1). `room` is the longest `value` to keep room for; `top` is
     /// what the top of the chart stands for, and `shown` the same as it's drawn, on its way there.
     Graph { symbol: Symbol, title: String, value: String, room: &'static str, detail: String, points: Vec<f32>, top: f32, shown: f32, color: Rgb },
@@ -87,6 +89,7 @@ impl Card {
             Card::Quote { .. } => 48.0,
             Card::Rings(_) => 104.0,
             Card::Link { .. } => 58.0,
+            Card::Choice { .. } => 40.0,
             Card::Graph { .. } => 68.0,
             Card::Dial { .. } => 62.0,
             Card::Song { at, .. } => if at.is_some() { 112.0 } else { 82.0 },
@@ -97,6 +100,7 @@ impl Card {
         match self {
             Card::Weather(_) => 316.0,
             Card::Song { .. } => 300.0,
+            Card::Choice { .. } => 196.0,
             Card::Rings(r) => (r.len() as f32 * 78.0).max(236.0),
             _ => 290.0,
         }
@@ -115,6 +119,7 @@ impl Card {
             Card::Quote { symbol, name, price, change, up, points, before } => pen.quote(r, [symbol, name, price, change], *up, points, *before, grown),
             Card::Rings(rings) => pen.rings(rings, r, grown),
             Card::Link { symbol, title, detail, on } => pen.link(r, *symbol, title, detail, *on, grown),
+            Card::Choice { symbol, title, on } => pen.choice(r, *symbol, title, *on, grown),
             Card::Graph { symbol, title, value, room, detail, points, shown, color, .. } => pen.graph(r, *symbol, [title, value, detail], room, points, *shown, *color, grown),
             Card::Dial { title, detail, value, full } => pen.dial(r, [title, detail, value], *full, grown),
             Card::Song { pic, title, artist, at } => pen.song(r, pic.as_ref(), title, artist, at.as_ref()),
@@ -326,6 +331,22 @@ impl Pen<'_> {
         Ok(())
     }
 
+    /// Filled with `c` from the smooth line through `points` down to `foot`.
+    fn water(&self, points: &[D2D_POINT_2F], foot: f32, c: Rgb, a: f32) -> Result<()> {
+        let (Some(first), Some(last)) = (points.first(), points.last()) else { return Ok(()) };
+        unsafe {
+            let shape = self.ctx.GetFactory()?.CreatePathGeometry()?;
+            let sink = shape.Open()?;
+            sink.BeginFigure(self.at(first.x, foot), D2D1_FIGURE_BEGIN_FILLED);
+            points.iter().for_each(|p| sink.AddLine(self.at(p.x, p.y)));
+            sink.AddLine(self.at(last.x, foot));
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            self.ctx.FillGeometry(&shape, &self.brush(c, a)?, None);
+        }
+        Ok(())
+    }
+
     fn cloud(&self, x: f32, y: f32, k: f32, c: Rgb) -> Result<()> {
         let b: ID2D1Brush = self.brush(c, 1.0)?.cast()?;
         self.dot(x - 0.22 * k, y + 0.10 * k, 0.17 * k, &b);
@@ -516,6 +537,16 @@ impl Pen<'_> {
         let l = x + 30.0;
         self.text(title, rect(l, y - 19.0, r.right - 12.0, y), 13.5, 600, -1, self.ink(), 0.95)?;
         self.text(detail, rect(l, y + 1.0, r.right - 12.0, y + 18.0), 11.5, 400, -1, self.ink(), 0.62)
+    }
+
+    fn choice(&self, r: D2D_RECT_F, symbol: Symbol, title: &str, on: bool, grown: f32) -> Result<()> {
+        let (x, y) = (r.left + 25.0, (r.top + r.bottom) / 2.0);
+        let half = 14.0 * mix(0.8, 1.0, grown);
+        let dot = rect(x - half, y - half, x + half, y + half);
+        let c = if on { (self.accent.r, self.accent.g, self.accent.b) } else { self.ink() };
+        self.fill(dot, half, &self.brush(c, if on { 1.0 } else { 0.14 })?.cast()?);
+        self.symbol(symbol, dot, 15.0, if on { WHITE } else { self.ink() }, if on { 1.0 } else { 0.85 })?;
+        self.text(title, rect(x + 24.0, y - 10.0, r.right - 12.0, y + 10.0), 13.5, 500, -1, self.ink(), 0.95)
     }
 
     fn dial(&self, r: D2D_RECT_F, [title, detail, value]: [&String; 3], full: f32, grown: f32) -> Result<()> {

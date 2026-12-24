@@ -9,6 +9,7 @@ pub mod names;
 pub mod paint;
 pub mod pages;
 pub mod resources;
+pub mod slosh;
 pub mod slot;
 pub mod steam;
 pub mod stocks;
@@ -52,9 +53,12 @@ impl Ctx<'_> {
 }
 
 /// A widget as drawn: its width and its clickable parts' [left, right].
+#[derive(Default)]
 pub struct Drawn {
     pub w: f32,
     pub zones: Vec<[f32; 2]>,
+    /// What lights up under the mouse for each part, as [left, right]s (none: the part itself).
+    pub lights: Vec<Vec<[f32; 2]>>,
     /// How narrow and how wide it can be made (resizing), its own pixels.
     pub min: f32,
     pub max: f32,
@@ -80,6 +84,49 @@ pub struct Brief {
     pub setup: bool,
     /// What it shows as well when it's large: the other batteries, the other numbers.
     pub more: Vec<Brief>,
+}
+
+impl Brief {
+    /// The same with its `by`th item first, at most `most` of them. What says whose they are (a
+    /// logo, or the one symbol they share) stays in front.
+    pub fn turned(mut self, by: usize, most: usize) -> Brief {
+        let mut rest = std::mem::take(&mut self.more);
+        if by > 0 && !rest.is_empty() {
+            let (pic, symbol) = (self.pic.take(), self.symbol);
+            let shared = rest.iter().all(|b| b.symbol.is_none() && b.ring.is_none());
+            if shared {
+                self.symbol = None;
+            }
+            let setup = std::mem::take(&mut self.setup);
+            rest.insert(0, self);
+            let n = rest.len();
+            rest.rotate_left(by % n);
+            self = rest.remove(0);
+            (self.pic, self.setup) = (pic, setup);
+            if shared {
+                self.symbol = symbol;
+            }
+        }
+        rest.truncate(most.saturating_sub(1));
+        self.more = rest;
+        self
+    }
+}
+
+#[test]
+fn a_turned_widget_starts_with_another_item() {
+    use crate::symbols::Symbol;
+    let b = |t: &str, symbol| Brief { text: t.into(), symbol, ..Default::default() };
+    // Stocks share one symbol, which stays in front.
+    let stocks = Brief { more: vec![b("B", None), b("C", None), b("D", None)], ..b("A", Some(Symbol::Stocks)) };
+    let t = stocks.clone().turned(1, 3);
+    assert_eq!((t.text.as_str(), t.symbol), ("B", Some(Symbol::Stocks)));
+    assert_eq!(t.more.iter().map(|m| (m.text.as_str(), m.symbol)).collect::<Vec<_>>(), [("C", None), ("D", None)]);
+    assert_eq!(stocks.turned(4, 9).text, "A");
+    // The others each have their own.
+    let parts = Brief { more: vec![b("2", Some(Symbol::Memory))], ..b("1", Some(Symbol::Processor)) };
+    let t = parts.turned(3, 4);
+    assert_eq!((t.symbol, t.more[0].symbol), (Some(Symbol::Memory), Some(Symbol::Processor)));
 }
 
 impl PartialEq for Brief {
@@ -155,6 +202,13 @@ pub trait Widget {
     fn moving(&self) -> bool {
         false
     }
+    /// Those parts are the ones that share its width, so its picture as a whole doesn't slide or
+    /// fade as well.
+    fn rearranging(&self) -> bool {
+        self.moving()
+    }
+    /// It was moved `dx` px to the right or `dy` up (by the mouse, or a turn of the wheel).
+    fn knock(&mut self, _dx: f32, _dy: f32) {}
 }
 
 /// The docks tucked away (by window): widgets pause only when every dock is.
@@ -527,6 +581,28 @@ pub fn px(saved: f32, s: f32) -> f32 {
     (saved * s).round()
 }
 
+/// How wide each widget on one side of the apps gets in `room` pixels (gaps included): as wide as
+/// it was made if they all fit, so the apps stay in the middle. Otherwise the widest give way, down
+/// to their narrowest, and the one being made wider (`first`) last of all.
+pub fn share(items: &[StripItem], first: Option<WidgetId>, gap: f32, room: f32) -> Vec<f32> {
+    let mut widths: Vec<f32> = items.iter().map(|i| i.want.max(i.min)).collect();
+    let mut excess = widths.iter().map(|w| w + gap).sum::<f32>() - room;
+    for turn in [false, true] {
+        while excess > 0.5 {
+            let open: Vec<usize> = (0..items.len()).filter(|&k| (Some(items[k].id) == first) == turn && widths[k] > items[k].min).collect();
+            let Some(&widest) = open.iter().max_by(|&&a, &&b| widths[a].total_cmp(&widths[b])) else { break };
+            // Down to the next widest, if that's enough.
+            let next = open.iter().map(|&k| widths[k]).filter(|&w| w < widths[widest]).fold(0.0, f32::max);
+            let alike = open.iter().filter(|&&k| widths[k] > widths[widest] - 1.0).count() as f32;
+            let step = (widths[widest] - next.max(items[widest].min)).min(excess / alike).max(1.0).ceil();
+            let to = (widths[widest] - step).max(items[widest].min);
+            excess -= widths[widest] - to;
+            widths[widest] = to;
+        }
+    }
+    widths
+}
+
 /// Lays out both sides of widgets around the apps (centred on a `screen_w` wide screen) with
 /// the clock and tray (`tray_w`, 0 for none) after the right side. When it doesn't all fit:
 /// first the whole row slides along, then the widest widgets get narrower (down to their
@@ -596,6 +672,22 @@ pub fn fit(left: &[StripItem], right: &[StripItem], apps_w: f32, tray_w: f32, ga
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn widgets_beside_the_apps_share_the_room_there_is() {
+        use WidgetId::{ClaudeUsage, CodexUsage, Music};
+        let item = |id, want, min| StripItem { id, want, min };
+        let two = [item(ClaudeUsage, 300.0, 130.0), item(CodexUsage, 280.0, 130.0)];
+        // Room for both as they were made.
+        assert_eq!(share(&two, None, 10.0, 600.0), [300.0, 280.0]);
+        // The one being made wider keeps its width as long as the other can give way.
+        assert_eq!(share(&two, Some(ClaudeUsage), 10.0, 500.0), [300.0, 180.0]);
+        assert_eq!(share(&two, Some(ClaudeUsage), 10.0, 400.0), [250.0, 130.0]);
+        // Otherwise the widest gives way first, and nobody goes under their narrowest.
+        let v = share(&[two[0], two[1], item(Music, 100.0, 60.0)], None, 10.0, 500.0);
+        assert!(v[2] == 100.0 && (v[0] - v[1]).abs() <= 1.0 && v.iter().sum::<f32>() <= 470.5, "{v:?}");
+        assert_eq!(share(&two, None, 10.0, 100.0), [130.0, 130.0]);
+    }
 
     #[test]
     fn a_widget_being_resized_counts_as_lately_resized() {

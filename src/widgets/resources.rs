@@ -454,11 +454,7 @@ impl Widget for ResourcesWidget {
         }
         let parts = self.flow.at(&target, std::time::Instant::now(), ctx.animate(), s);
         let items = &self.items;
-        let (hover, pressed) = (ctx.hover == Some(0), ctx.pressed == Some(0));
         paint(ctx, surface, w, |p| {
-            if hover {
-                p.hover(0.0, w, pressed)?;
-            }
             let mid = (p.h / 2.0).round();
             for part in &parts {
                 let k = part.id as usize;
@@ -478,7 +474,7 @@ impl Widget for ResourcesWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: shown as u8, page: if all { 0 } else { self.first as u32 } })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: shown as u8, page: if all { 0 } else { self.first as u32 }, ..Default::default() })
     }
 
     fn moving(&self) -> bool {

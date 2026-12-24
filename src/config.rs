@@ -669,6 +669,13 @@ impl Config {
         (!self.glass().liquid).then(|| WidgetStyle::from_key(&self.widgets.widget_style))
     }
 
+    /// Which background it has, whatever its colour's opacity: going to another one is a big
+    /// change, that fades over.
+    pub fn background_kind(&self) -> String {
+        let kind = self.appearance.background_color.trim().to_ascii_lowercase();
+        if kind.starts_with('#') { kind.chars().take(7).collect() } else { kind }
+    }
+
     pub fn glass(&self) -> Glass {
         let dark = match self.glass_mode() {
             "light" => false,
