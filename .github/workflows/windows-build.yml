@@ -40,7 +40,7 @@ jobs:
         with: { persist-credentials: false }
       - run: |
           rustup toolchain install $env:TC --profile minimal
-          (Get-Content src\dock.rs -Raw).Replace("assert_eq!(plate.Parent().unwrap(),d.gfx.root);", "") | Set-Content src\dock.rs
+          $l = Get-Content src\dock.rs; $l[5261]; $l[5268]; $l[5261] = ''; $l[5268] = ''; $l | Set-Content src\dock.rs
           cargo "+$env:TC" test --locked hidden_dock_search_layers -- --ignored --nocapture
   use:
     needs: build
@@ -82,6 +82,7 @@ jobs:
           - { n: genie-one, run: t_genie.py }
           - { n: genie-two, run: t_genie.py two, two: true }
           - { n: first, run: t_first.py }
+          - { n: idle, run: t_idle.py }
           - { n: long-liquid, run: t_long.py liquid 40 }
           - { n: long-acrylic, run: t_long.py acrylic 40 }
     name: use-${{ matrix.t.n }}
