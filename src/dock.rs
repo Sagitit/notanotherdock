@@ -836,7 +836,9 @@ impl Dock {
             };
             self.rail_scale = 1.;
             self.win_w = if edge.side() {h} else {w} as f32;
-            w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE).is_ok()
+            // With search open in the dock, the dock stays below it: its glass would cover the field.
+            let order = if self.search.bar.is_some() { SWP_NOZORDER } else { SET_WINDOW_POS_FLAGS(0) };
+            w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | order).is_ok()
         }
     }
 
@@ -5031,6 +5033,19 @@ fn hidden_dock_search_layers(){
             assert!(d.search.bar.is_none());
             assert_eq!(d.visuals.plate.as_ref(),Some(&plate));
         }
+        // Drawn again while search is open, the dock stays below the search window.
+        let field=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,w!("STATIC"),w!(""),WS_POPUP,0,0,1,1,None,None,None,None).unwrap();
+        let below=|mut w: HWND| loop {
+            match GetWindow(w,GW_HWNDNEXT) { Ok(next) if next==hwnd => break true, Ok(next) => w=next, Err(_) => break false }
+        };
+        d.search_visible(Some(d.search_anchor().0));
+        assert!(below(field));
+        d.rebuild();
+        assert!(below(field));
+        d.search_visible(None);
+        d.rebuild();
+        assert!(!below(field));
+        DestroyWindow(field).unwrap();
         assert!(!IsWindowVisible(hwnd).as_bool());
         d.cfg.layout.reserve_space=false;
         // Leave room on both sides for the full grip travel. The live desktop
