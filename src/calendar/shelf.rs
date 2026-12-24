@@ -273,6 +273,12 @@ fn agenda() -> Option<Agenda> {
     for list in [&mut a.today, &mut a.tomorrow] {
         list.sort_by_key(|p| !p.time.is_empty());
     }
+    // (The other calendars' events are there, so it's the last thing said.)
+    let failed = links::failed().len();
+    if failed > 0 {
+        let title = if failed == 1 { "1 calendar failed".into() } else { format!("{failed} calendars failed") };
+        a.today.push(Plan { color: (0.95, 0.55, 0.10), title, time: String::new(), place: String::new() });
+    }
     Some(a)
 }
 
@@ -316,8 +322,8 @@ impl Shelf {
     }
 
     /// Takes the list from the settings (unless it's being changed here), reads what the cards
-    /// show, and lays them out. True if this is the first time there is a list to keep.
-    pub fn ready(&mut self, at: &At, cfg: &Config, now: bool) -> bool {
+    /// show, and lays them out. `seen`: it's open. True if this is the first time there is a list to keep.
+    pub fn ready(&mut self, at: &At, cfg: &Config, now: bool, seen: bool) -> bool {
         let first = cfg.widgets.center_widgets.is_none();
         if !self.editing && self.held.is_none() {
             let saved = cfg.widgets.center_widgets.clone().unwrap_or_else(|| START.iter().map(|w| w.to_string()).collect());
@@ -327,7 +333,7 @@ impl Shelf {
                 self.past.clear();
             }
         }
-        self.read(cfg);
+        self.read(cfg, seen);
         self.lay(at, now);
         first
     }
@@ -338,7 +344,7 @@ impl Shelf {
     }
 
     /// Reads what the cards show from the same places as the dock's own widgets.
-    fn read(&mut self, cfg: &Config) {
+    fn read(&mut self, cfg: &Config, seen: bool) {
         let wanted: Vec<Kind> = if self.sheet.is_some() { kinds(cfg) } else { self.tiles.iter().map(|t| t.kind).collect() };
         self.readers.retain(|(id, _)| wanted.iter().any(|k| k.widget() == Some(*id)));
         for id in wanted.iter().filter_map(|k| k.widget()) {
@@ -350,7 +356,7 @@ impl Shelf {
         let m = t.y * 12 + t.m as i32 - 1 + self.months;
         self.facts.month = month(t.y, t.m);
         self.facts.shown = month(m.div_euclid(12), m.rem_euclid(12) as u32 + 1);
-        links::keep(&cfg.widgets.calendar_links, true);
+        links::keep(&cfg.widgets.calendar_links, seen);
         self.facts.agenda = agenda();
         for (id, w) in &mut self.readers {
             use crate::cards::Card;
@@ -727,7 +733,7 @@ impl Shelf {
         }
         if on {
             self.sheet = Sheet::new(at, &self.under).map_err(|e| crate::health::log(&format!("the widget gallery couldn't open: {}", e.message()))).ok();
-            self.read(cfg);
+            self.read(cfg, true);
             self.fill_sheet(at, cfg);
         } else if let Some(sheet) = self.sheet.take() {
             sheet.slide(at, false);
@@ -1026,7 +1032,7 @@ impl Shelf {
                 match on {
                     Some(i) => {
                         self.months += if i == 0 { -1 } else { 1 };
-                        self.read(cfg);
+                        self.read(cfg, true);
                         self.lay(at, false);
                         Ask::Nothing
                     }

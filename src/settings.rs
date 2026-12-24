@@ -4,6 +4,7 @@
 //! engine as the dock. Every change is saved to config.json at once and the dock applies it live.
 
 use crate::config::Config;
+mod grow;
 mod library;
 pub(crate) mod soft;
 use crate::gfx::{Engine, Gfx, v2};
@@ -826,8 +827,39 @@ pub fn open_calendar(engine: &Rc<Engine>) {
     open_on(engine, WIDGETS_PAGE, Some(crate::widgets::WidgetId::ALL.len()));
 }
 
+thread_local! {
+    /// What the place it's opened from belongs to (the button of a panel that closes): see
+    /// [`belongs_to`].
+    static BUTTON: std::cell::Cell<Option<(RECT, Instant)>> = const { std::cell::Cell::new(None) };
+    /// Where the window goes back to when it's closed.
+    static HOME: std::cell::Cell<Option<RECT>> = const { std::cell::Cell::new(None) };
+    /// What it comes out of.
+    static PLACE: std::cell::Cell<Option<RECT>> = const { std::cell::Cell::new(None) };
+}
+
+/// If the settings are opened now, it's from something that closes and that came from `button`,
+/// on screen: that's where the window goes back to.
+pub fn belongs_to(button: RECT) {
+    BUTTON.set(Some((button, Instant::now())));
+}
+
+/// Opens it for the dock being started a second time: from nowhere on the screen.
+pub fn open_by_itself(engine: &Rc<Engine>) {
+    open_from(engine, None);
+}
+
 /// Opens the settings window, or brings it to the front if it's already open.
 pub fn open(engine: &Rc<Engine>) {
+    // Out of what the menu it was chosen in came out of, or else out of what was clicked.
+    let clicked = || {
+        let mut pt = POINT::default();
+        unsafe { GetCursorPos(&mut pt) }.ok().map(|_| RECT { left: pt.x - 14, top: pt.y - 14, right: pt.x + 14, bottom: pt.y + 14 })
+    };
+    open_from(engine, crate::menu::chosen_from().or_else(clicked));
+}
+
+fn open_from(engine: &Rc<Engine>, place: Option<RECT>) {
+    let button = BUTTON.take().filter(|(_, at)| at.elapsed().as_millis() < 1000).map(|(r, _)| r);
     let found = WIN.with(|w| w.try_borrow().map(|w| w.as_ref().map(|s| s.hwnd)));
     // Busy: a question of its own is open (it holds the window), so that comes to the front.
     let Ok(found) = found else {
@@ -851,6 +883,8 @@ pub fn open(engine: &Rc<Engine>) {
     }
     let Some(s) = create(engine) else { return };
     let hwnd = s.hwnd;
+    PLACE.set(place);
+    HOME.set(button.or(place));
     WIN.with(|w| *w.borrow_mut() = Some(s));
     with(|s| {
         s.resize();
@@ -892,6 +926,21 @@ fn animated(hwnd: HWND, on: bool) {
             let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
     }
+}
+
+/// Sends a picture of the window off from `place`, or back into it. Only with liquid glass; False
+/// if it doesn't.
+fn moves(hwnd: HWND, place: Option<RECT>, opening: bool) -> bool {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+    let Some(place) = place.filter(|r| !crate::motion::reduced() && soft_look() && unsafe { !MonitorFromRect(r, MONITOR_DEFAULTTONULL).is_invalid() }) else { return false };
+    let Some((engine, picture, dark, s)) = with(|s| {
+        // It's the window that comes in, so its page is there already.
+        if s.motion.entered.take().is_some() {
+            s.draw();
+        }
+        s.picture().ok().map(|p| (s.gfx.engine(), p, s.dark, s.s))
+    }).flatten() else { return false };
+    grow::start(&engine, hwnd, &picture, dark, s, place, opening)
 }
 
 pub fn diagnostics_changed() {
@@ -3349,6 +3398,16 @@ impl Settings {
         }
     }
 
+    /// The whole window as it looks now, to move in its place.
+    fn picture(&self) -> Result<CompositionDrawingSurface> {
+        let surface = self.gfx.new_surface(self.w, self.h)?;
+        let mut off = POINT::default();
+        let (ctx, drawing) = crate::gfx::begin_draw(&surface.cast()?, &mut off)?;
+        let result = self.paint_into(ctx.clone(), off, true, None);
+        drawing.end()?;
+        result.map(|_| surface)
+    }
+
     /// Paints the window, or only `part` of it.
     fn paint(&self, part: Option<D2D_RECT_F>) -> Result<()> {
         let interop: ICompositionDrawingSurfaceInterop = self.art.surface.cast()?;
@@ -4279,9 +4338,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_ERASEBKGND => LRESULT(1),
             WM_CLOSE => {
+                grow::stop();
+                LEAVING.set(true);
+                if !IsIconic(hwnd).as_bool() && moves(hwnd, HOME.take(), false) {
+                    // (It's gone from the screen once its picture is there.)
+                    let _ = KillTimer(hwnd, TIMER_SHOW);
+                    SetTimer(hwnd, TIMER_GONE, 60, None);
+                    crate::refresh_soon();
+                    return LRESULT(0);
+                }
                 // Hidden first: the window has to be there for Windows to fade it out.
                 animated(hwnd, true);
-                LEAVING.set(true);
                 let _ = KillTimer(hwnd, TIMER_SHOW);
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 SetTimer(hwnd, TIMER_GONE, 300, None);
@@ -4290,10 +4357,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_TIMER if wp.0 == TIMER_SHOW => {
                 let _ = KillTimer(hwnd, TIMER_SHOW);
-                animated(hwnd, true);
+                if !moves(hwnd, PLACE.take(), true) {
+                    animated(hwnd, true);
+                    SetTimer(hwnd, TIMER_SHOWN, 400, None);
+                }
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hwnd);
-                SetTimer(hwnd, TIMER_SHOWN, 400, None);
                 crate::refresh_soon();
                 LRESULT(0)
             }

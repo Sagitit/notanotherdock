@@ -907,7 +907,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_APP_OPEN_SETTINGS => {
             if let Some(engine) = ENGINE.with(|e| e.borrow().clone()) {
-                settings::open(&engine);
+                settings::open_by_itself(&engine);
             }
             LRESULT(0)
         }

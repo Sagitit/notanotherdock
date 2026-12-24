@@ -1216,9 +1216,11 @@ impl Bar {
             used += before + icon + between + width;
             total += before + icon + between + room;
         }
-        // All of it together is in the middle of the room, the gaps between the parts the same.
-        let over = ((total - used) * 0.5).round();
-        laid.iter_mut().for_each(|l| l.x = (l.x + over).round());
+        // What's kept goes between the parts, the gaps the same: the ends stay as near the edges as any
+        // other widget's. A part by itself is in the middle.
+        let over = total - used;
+        let gaps = laid.len() - 1;
+        laid.iter_mut().enumerate().for_each(|(i, l)| l.x = (l.x + if gaps > 0 { over * i as f32 / gaps as f32 } else { over * 0.5 }).round());
         Ok((laid, total))
     }
 
@@ -1263,16 +1265,16 @@ impl Bar {
         let left_end = x;
 
         // From the right: the clock, then the rest. What doesn't fit on a narrow display is left out.
-        let mut x = w as f32 - (SIDE * s).round();
+        let x = Cell::new(w as f32 - (SIDE * s).round());
         let pad = (9.0 * s).round();
         let mut from_right = |part: Part, content: f32| -> Option<D2D_RECT_F> {
-            let r = pill(x - content.ceil() - 2.0 * pad, content.ceil() + 2.0 * pad);
+            let r = pill(x.get() - content.ceil() - 2.0 * pad, content.ceil() + 2.0 * pad);
             if r.left < left_end {
                 return None;
             }
             debug_assert!(parts.iter().all(|(p, _)| *p != part), "two places for one part: the second couldn't be told apart");
             parts.push((part, r));
-            x = r.left;
+            x.set(r.left);
             Some(r)
         };
         let mark_w = (MARK * s).round();
@@ -1332,8 +1334,18 @@ impl Bar {
                 items.push(item(&format!("tray {}", icon.key), r, vec![Mark::Picture(std::sync::Arc::new((**image).clone()), pad, (16.0 * s).round(), 0.0)]));
             }
         }
+        // Too many large ones for the bar: the widest go down to medium until all fit.
+        let mut widgets = Vec::new();
         for (id, b) in self.shown.widgets.iter().rev() {
-            let (laid, total) = self.lay(&dwrite, b, self.shown.look.widget(id.key()))?;
+            let size = self.shown.look.widget(id.key());
+            widgets.push((id, b, size == "large", self.lay(&dwrite, b, size)?));
+        }
+        while widgets.iter().map(|w| w.3.1.ceil() + 2.0 * pad).sum::<f32>() > x.get() - left_end
+            && let Some(widest) = widgets.iter_mut().filter(|w| w.2).max_by(|a, b| a.3.1.total_cmp(&b.3.1))
+        {
+            (widest.2, widest.3) = (false, self.lay(&dwrite, widest.1, "medium")?);
+        }
+        for (id, _, _, (laid, total)) in widgets {
             let Some(r) = from_right(Part::Widget(*id), total) else { continue };
             let r = follow(Part::Widget(*id), r);
             // (Each part by itself, so it glides when a number beside it gets longer.)
@@ -2203,8 +2215,10 @@ fn tray_click(hwnd: HWND, part: Part, click: crate::tray::Click) {
     let Some((key, zone, engine)) = with(hwnd, |b| Some((b.shown.tray.get(i)?.key.clone(), b.rect_of(part)?, b.gfx.engine()))).flatten() else { return };
     let at = POINT { x: (zone.left + zone.right) / 2, y: (zone.top + zone.bottom) / 2 };
     if click == crate::tray::Click::Right {
+        crate::tray::from_button(&key, zone);
         crate::traymenu::right_click(&engine, hwnd, &key, at, at.x, zone.bottom, true);
     } else {
+        crate::tray::from_button(&key, zone);
         crate::tray::click(&key, click, at);
     }
 }

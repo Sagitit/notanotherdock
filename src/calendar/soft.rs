@@ -339,7 +339,8 @@ impl Calendar {
             return;
         }
         let cfg = crate::config::Config::load().0;
-        if self.shelf_do(|b, at| b.ready(at, &cfg, now)) {
+        let seen = self.open;
+        if self.shelf_do(|b, at| b.ready(at, &cfg, now, seen)) {
             // From now on they're there, so the dock and the bar don't offer them as well.
             unsafe {
                 let _ = PostMessageW(self.hwnd, WM_APP_KEEP, WPARAM(0), LPARAM(0));
@@ -499,7 +500,7 @@ impl Calendar {
 
 fn at<'a>(gfx: &'a Gfx, dwrite: &'a IDWriteFactory, stage: &crate::morph::Stage, s: f32, high: f32) -> At<'a> {
     let (f, base) = (stage.frame(), stage.base());
-    At { gfx, dwrite, s, dark: crate::settings::theme().0, base, win: ((f.right - f.left) as f32, (f.bottom - f.top) as f32), foot: base.1 + high }
+    At { gfx, dwrite, s, dark: crate::settings::panel_dark(), base, win: ((f.right - f.left) as f32, (f.bottom - f.top) as f32), foot: base.1 + high }
 }
 
 /// Does what a click on a widget asked for.
@@ -507,8 +508,11 @@ pub(super) fn answer(ask: Ask) {
     if ask == Ask::Nothing {
         return;
     }
-    let Some(engine) = with(|c| c.gfx.engine()) else { return };
+    let Some((engine, button)) = with(|c| (c.gfx.engine(), c.stage.from())) else { return };
     close();
+    if matches!(ask, Ask::Setup(_)) {
+        crate::settings::belongs_to(button);
+    }
     match ask {
         Ask::Open(uri) => crate::status::open(uri),
         Ask::Setup(Some(id)) => crate::settings::open_widget(&engine, id),
