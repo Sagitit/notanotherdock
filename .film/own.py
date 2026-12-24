@@ -16,7 +16,7 @@ for n in t[:3]:
     u.SetCursorPos(*mid(n)); time.sleep(.4); down(); time.sleep(1.4); shot_("in-bar-" + n.strip("()").replace("(", "")); key(0x1B); time.sleep(.6)
 stop(p); hide(1); p, c = begin("own2"); shot_("bar2"); print("Z STAT parts2", list(parts()))
 if "Hidden" in parts():
-    u.SetCursorPos(*mid("Hidden")); time.sleep(.4); down(); time.sleep(1.4); shot_("hidden"); r = rect("HarborDockOverflow"); print("Z STAT panel", r)
+    u.SetCursorPos(*mid("Hidden")); time.sleep(.4); down(); time.sleep(1.4); shot_("hidden"); r = rect("HarborDockTrayOverflow"); print("Z STAT panel", r)
     if r:
         g = ImageGrab.grab(); x0 = (r[0] + r[2]) // 2; y = mid("Hidden")[1] + 45
         u.SetCursorPos(x0, y); time.sleep(.5); down(); time.sleep(1.4); shot_("from-hidden"); u.SetCursorPos(x0, y + 40); time.sleep(.5); shot_("from-hidden2")
