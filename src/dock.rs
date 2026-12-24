@@ -323,6 +323,13 @@ struct LiveLayout {
     radius: f32,
 }
 
+struct Leaving {
+    ghost: ContainerVisual,
+    _copy: Option<crate::liquid::Liquid>,
+    /// Where the middle of the apps was.
+    middle: f32,
+}
+
 #[derive(Default)]
 struct DockVisuals {
     live: Option<LiveLayout>,
@@ -332,6 +339,8 @@ struct DockVisuals {
     assembling: bool,
     #[cfg(test)]
     region_updates: std::cell::Cell<usize>,
+    /// All of the dock (its plate and what's on it).
+    whole: Option<ContainerVisual>,
     scene: Option<ContainerVisual>,
     app_layer: Option<ContainerVisual>,
     anims: Option<ImplicitAnimationCollection>,
@@ -343,7 +352,7 @@ struct DockVisuals {
     /// Which background was last built, and what's left of the one before while it fades out (with
     /// the copy of the screen it shows).
     kind: String,
-    leaving: Option<(ContainerVisual, Option<crate::liquid::Liquid>)>,
+    leaving: Option<Leaving>,
     /// Mica's blurred wallpaper, sized and placed like the display behind the dock window.
     mica: Option<ContainerVisual>,
     /// Acrylic's fine grain, as big as the dock window.
@@ -717,6 +726,10 @@ impl Dock {
         };
         self.refresh();
         self.visuals.assembling = false;
+        if let Err(e) = self.fade_over() {
+            crate::health::log(&format!("one background couldn't fade into the other: {}", e.message()));
+            self.faded();
+        }
         self.publish_tray_spots();
         if self.previewing_layout { return; }
         unsafe {
@@ -929,7 +942,7 @@ impl Dock {
         self.visuals.kind = kind;
         let before = match self.visuals.leaving.take() {
             // (Changed again before it was gone: its copy of the screen may be of use.)
-            Some((ghost, copy)) => { let _ = root.Children()?.Remove(&ghost); copy }
+            Some(l) => { let _ = root.Children()?.Remove(&l.ghost); l._copy }
             None => None,
         };
         let ghost = if fades {
@@ -943,6 +956,7 @@ impl Dock {
             Some(ghost)
         } else { None };
         let mut gone = None;
+        let middle = (self.rest.left + self.rest.right) / 2.0;
         root.Children()?.RemoveAll()?;
         self.gfx.orient_dock(axis_matrix(self.cfg.layout.dock_edge,self.depth() as f32,false))?;
         // Liquid glass and steady blur capture the screen behind the dock; the other looks
@@ -1039,10 +1053,13 @@ impl Dock {
         }
         root.SetOffset(v3(0.0, 0.0, 0.0))?;
         root.SetImplicitAnimations(&anims)?;
-        root.Children()?.InsertAtTop(&plate)?;
+        let whole = c.CreateContainerVisual()?;
+        whole.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        root.Children()?.InsertAtTop(&whole)?;
+        whole.Children()?.InsertAtTop(&plate)?;
         let scene=c.CreateContainerVisual()?;
         let apps=c.CreateContainerVisual()?;
-        root.Children()?.InsertAtTop(&scene)?;
+        whole.Children()?.InsertAtTop(&scene)?;
         scene.Children()?.InsertAtTop(&apps)?;
         if self.search.bar.is_some(){
             if self.search.whole && !self.search.squash{scene.SetOpacity(0.)?}else{apps.SetOpacity(0.)?}
@@ -1088,11 +1105,12 @@ impl Dock {
         scene.Children()?.InsertAtTop(&label)?;
 
         if let Some(ghost) = ghost {
+            // (It starts once the new one is laid out: see `fade_over`.)
             root.Children()?.InsertAtTop(&ghost)?;
-            self.gfx.cross_fade(&ghost.cast()?, &[&plate.cast()?, &scene.cast()?])?;
-            self.visuals.leaving = Some((ghost, gone));
-            unsafe { SetTimer(self.hwnd, TIMER_FADED, crate::gfx::CROSS_FADE_MS + 60, None) };
+            whole.SetOpacity(0.0)?;
+            self.visuals.leaving = Some(Leaving { ghost, _copy: gone, middle });
         }
+        self.visuals.whole = Some(whole);
         self.visuals.plate = Some(plate);
         self.visuals.separator = Some(sep);
         self.tooltip.label = Some(label);
@@ -4185,9 +4203,38 @@ impl Dock {
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_FADED);
         }
-        if let Some((ghost, _)) = self.visuals.leaving.take() {
-            let _ = self.gfx.root.Children().and_then(|c| c.Remove(&ghost));
+        if let Some(l) = self.visuals.leaving.take() {
+            let _ = self.gfx.root.Children().and_then(|c| c.Remove(&l.ghost));
         }
+        if let Some(whole) = &self.visuals.whole {
+            let _ = whole.StopAnimation(h!("Opacity"));
+            let _ = whole.StopAnimation(h!("Offset"));
+            let _ = whole.SetOpacity(1.0);
+            let _ = whole.SetOffset(v3(0.0, 0.0, 0.0));
+        }
+    }
+
+    /// The dock as it was fades into the new one. With another width (widgets that moved up to the
+    /// bar) both glide along, so the apps' icons stay on top of each other all the way.
+    fn fade_over(&self) -> Result<()> {
+        let (Some(l), Some(whole)) = (&self.visuals.leaving, &self.visuals.whole) else { return Ok(()) };
+        self.gfx.cross_fade(&l.ghost.cast()?, &[&whole.cast()?])?;
+        let by = (self.rest.left + self.rest.right) / 2.0 - l.middle;
+        if by.abs() >= 1.0 {
+            let c = &self.gfx.compositor;
+            let ease = c.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(0.2, 1.0))?;
+            let glide = |v: &ContainerVisual, from: f32, to: f32| -> Result<()> {
+                let a = c.CreateVector3KeyFrameAnimation()?;
+                a.InsertKeyFrame(0.0, v3(from, 0.0, 0.0))?;
+                a.InsertKeyFrameWithEasingFunction(1.0, v3(to, 0.0, 0.0), &ease)?;
+                a.SetDuration(ms(crate::gfx::CROSS_FADE_MS))?;
+                v.StartAnimation(h!("Offset"), &a)
+            };
+            glide(whole, -by, 0.0)?;
+            glide(&l.ghost, 0.0, by)?;
+        }
+        unsafe { SetTimer(self.hwnd, TIMER_FADED, crate::gfx::CROSS_FADE_MS + 60, None) };
+        Ok(())
     }
 
     pub fn apply_config(&mut self, cfg: &Config, text: &str) {

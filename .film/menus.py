@@ -22,7 +22,7 @@ for th in ("dark", "light"):
     pw = cen(q["Power"]); hit(pw); grabbed("power-" + th, (sw - 640, 0, sw, sh)); 
     # Restart's question, never answered with yes: Escape closes it.
     key(0x28); key(0x28); key(0x28); key(0x28); time.sleep(.4); grabbed("power-lit-" + th, (sw - 640, 0, sw, sh)); key(0x1B); time.sleep(.8)
-    hit(mid("Controls"), 1.5) if not rect("HarborDockQuick") else None
+    key(0x1B); time.sleep(1); u.SetCursorPos(400, 700); time.sleep(.5); hit(mid("Controls"), 1.5)
     q = quick(); n = next((x for x in q if "ower" in x and x != "Power"), None); print("Z STAT mode", n, list(q))
     if n: x = q[n]; hit(cen(x)); grabbed("mode-" + th, (sw - 640, 0, sw, sh)); key(0x1B); key(0x1B)
     away(); time.sleep(.6)
