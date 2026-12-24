@@ -326,6 +326,22 @@ impl Pen<'_> {
         Ok(())
     }
 
+    /// Filled with `c` from the smooth line through `points` down to `foot`.
+    fn water(&self, points: &[D2D_POINT_2F], foot: f32, c: Rgb, a: f32) -> Result<()> {
+        let (Some(first), Some(last)) = (points.first(), points.last()) else { return Ok(()) };
+        unsafe {
+            let shape = self.ctx.GetFactory()?.CreatePathGeometry()?;
+            let sink = shape.Open()?;
+            sink.BeginFigure(self.at(first.x, foot), D2D1_FIGURE_BEGIN_FILLED);
+            points.iter().for_each(|p| sink.AddLine(self.at(p.x, p.y)));
+            sink.AddLine(self.at(last.x, foot));
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            self.ctx.FillGeometry(&shape, &self.brush(c, a)?, None);
+        }
+        Ok(())
+    }
+
     fn cloud(&self, x: f32, y: f32, k: f32, c: Rgb) -> Result<()> {
         let b: ID2D1Brush = self.brush(c, 1.0)?.cast()?;
         self.dot(x - 0.22 * k, y + 0.10 * k, 0.17 * k, &b);

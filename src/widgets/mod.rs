@@ -9,6 +9,7 @@ pub mod names;
 pub mod paint;
 pub mod pages;
 pub mod resources;
+pub mod slosh;
 pub mod slot;
 pub mod steam;
 pub mod stocks;
@@ -158,6 +159,13 @@ pub trait Widget {
     fn moving(&self) -> bool {
         false
     }
+    /// Those parts are the ones that share its width, so its picture as a whole doesn't slide or
+    /// fade as well.
+    fn rearranging(&self) -> bool {
+        self.moving()
+    }
+    /// It was moved `dx` px to the right or `dy` up (by the mouse, or a turn of the wheel).
+    fn knock(&mut self, _dx: f32, _dy: f32) {}
 }
 
 /// The docks tucked away (by window): widgets pause only when every dock is.
