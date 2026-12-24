@@ -5,18 +5,32 @@ mod tests {
     fn only_solo_release_opens() {
         let mut tap = Tap::default();
         for win in [91, 92] {
-            assert!(!tap.event(win, true, false));
-            assert!(!tap.event(win, true, false));
-            assert!(tap.event(win, false, false));
+            assert!(!tap.event(win, true, false, true));
+            assert!(!tap.event(win, true, false, false));
+            assert!(tap.event(win, false, false, false));
             for k in [69, 68, 82, 76, 16, 32] {
-                assert!(!tap.event(win, true, false));
-                assert!(!tap.event(k, true, false));
-                assert!(!tap.event(k, false, false));
-                assert!(!tap.event(win, false, false));
+                assert!(!tap.event(win, true, false, false));
+                assert!(!tap.event(k, true, false, false));
+                assert!(!tap.event(k, false, false, false));
+                assert!(!tap.event(win, false, false, false));
             }
-            assert!(!tap.event(win, true, true));
-            assert!(!tap.event(win, false, false));
+            assert!(!tap.event(win, true, true, false));
+            assert!(!tap.event(win, false, false, false));
         }
+    }
+    #[test]
+    fn the_first_tap_after_locking_with_win_l_opens() {
+        let mut tap = Tap::default();
+        assert!(!tap.event(91, true, false, true));
+        assert!(!tap.event(76, true, false, false));
+        // The PC locks: neither release is seen. Unlocked, the key is pressed anew.
+        assert!(!tap.event(91, true, false, true));
+        assert!(tap.event(91, false, false, false));
+        // The same with the other Win key.
+        assert!(!tap.event(91, true, false, true));
+        assert!(!tap.event(76, true, false, false));
+        assert!(!tap.event(92, true, false, true));
+        assert!(tap.event(92, false, false, false));
     }
     #[test]
     fn rank_unique_exact_first() {
@@ -158,8 +172,10 @@ struct Tap {
     chord: bool,
 }
 impl Tap {
-    fn event(&mut self, key: u32, down: bool, modified: bool) -> bool {
-        if matches!(key, 91 | 92) && down && self.held.is_none() {
+    /// `fresh`: neither Win key was down before. Locking the PC with Win+L hides the release of both
+    /// keys, so a key still noted as held may not be.
+    fn event(&mut self, key: u32, down: bool, modified: bool, fresh: bool) -> bool {
+        if matches!(key, 91 | 92) && down && (self.held.is_none() || fresh) {
             self.held = Some(key);
             self.chord = modified;
         } else if self.held == Some(key) {

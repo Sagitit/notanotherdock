@@ -1397,15 +1397,33 @@ pub fn restore_minimized(exe: &str) -> bool {
     true
 }
 
-/// Ends the programs that own these windows straight away (the taskbar's "End task"), never
-/// the dock itself. Returns how many were ended.
+/// The program to end for a window. None if ending it would take more than its app with it: File
+/// Explorer is also the desktop and the taskbar, and one program shows every Store app's window.
+fn ends_with(hwnd: HWND) -> Option<u32> {
+    let owner = |h: HWND| {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        pid
+    };
+    let pid = owner(hwnd);
+    if class_name(hwnd) == "ApplicationFrameWindow" {
+        return hosted_core_window_pid(hwnd, pid);
+    }
+    (pid != owner(unsafe { GetShellWindow() })).then_some(pid)
+}
+
+/// Ends the programs of these windows straight away (the taskbar's "End task"), never the dock
+/// itself. A window whose program does more than its app is closed instead. Returns how many
+/// were ended.
 pub fn end_task(windows: &[HWND]) -> usize {
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
     let mut pids: Vec<u32> = windows
         .iter()
-        .map(|&h| {
-            let mut pid = 0u32;
-            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        .filter_map(|&h| {
+            let pid = ends_with(h);
+            if pid.is_none() {
+                close(h);
+            }
             pid
         })
         .filter(|&p| p != 0 && p != std::process::id())

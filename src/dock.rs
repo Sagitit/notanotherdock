@@ -836,7 +836,9 @@ impl Dock {
             };
             self.rail_scale = 1.;
             self.win_w = if edge.side() {h} else {w} as f32;
-            w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE).is_ok()
+            // With search open in the dock, the dock stays below it: its glass would cover the field.
+            let order = if self.search.bar.is_some() { SWP_NOZORDER } else { SET_WINDOW_POS_FLAGS(0) };
+            w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | order).is_ok()
         }
     }
 
@@ -3100,7 +3102,6 @@ impl Dock {
             self.set_hover_region();
         }
         self.hide_preview();
-        let recyclable = may.recycle && crate::filedrop::recyclable(items);
         let pinnable = may.pin && self.cfg.behavior.drag_to_pin && items.iter().any(|d| crate::filedrop::pin_for(d).is_some());
         // Where everything would be without the gap: what's under the mouse mustn't change
         // because the gap opened (the bin sliding under it would turn a pin into recycling).
@@ -3109,7 +3110,7 @@ impl Dock {
         self.pointer.file_drop = held;
         let m = self.metrics();
         let bin = self.items.iter().position(|it| it.bin);
-        let over_bin = recyclable
+        let over_bin = may.recycle
             && bin.is_some_and(|b| (x - steady.centers[b]).abs() <= m.base * steady.scales[b] / 2.0 + m.gap / 2.0);
         // Anywhere over the apps (not the widgets or the clock) pins it.
         let over_apps = x >= steady.left && x <= steady.right;
@@ -3140,7 +3141,7 @@ impl Dock {
     /// where the mouse is just before a drop): pinned where the gap was, or recycled on the bin.
     pub fn drop_here(&mut self, items: &[Dropped], may: Allowed) -> DropAction {
         let shown = self.pointer.file_drop.take().unwrap_or_default();
-        let action = if shown.bin && may.recycle && crate::filedrop::recyclable(items) {
+        let action = if shown.bin && may.recycle {
             crate::filedrop::recycle(items.iter().map(|d| d.parsing.clone()).collect(), self.hwnd);
             DropAction::Recycle
         } else if let Some(spot) = shown.gap.filter(|_| may.pin && self.cfg.behavior.drag_to_pin) {
@@ -3515,9 +3516,10 @@ impl Dock {
                     false
                 } else {
                     let gap = if let Some(at) = drop {
-                        let x = (at.x - wr.left) as f32 - self.rest_offset().X;
+                        let x = self.local((at.x - wr.left) as f32, (at.y - wr.top) as f32).0 - self.rest_offset().X;
                         let plate = self.glass_rect();
-                        if at.y < plate.top || at.y >= plate.bottom || x < self.rest.outer_left || x > self.rest.outer_right {
+                        let across = if self.cfg.layout.dock_edge.side() { at.x >= plate.left && at.x < plate.right } else { at.y >= plate.top && at.y < plate.bottom };
+                        if !across || x < self.rest.outer_left || x > self.rest.outer_right {
                             None
                         } else {
                             Some(drop_gap(&self.items, &self.rest, x))
@@ -3545,7 +3547,8 @@ impl Dock {
                     let folder_x = centre.map_or(self.win_w / 2.0, |x| (x - wr.left) as f32);
                     let offset = self.rest_offset();
                     let (origin_x, origin_y) = drop.map_or((folder_x, icon_y - base * 0.24), |p| {
-                        ((p.x - wr.left) as f32 - offset.X, (p.y - wr.top) as f32 - offset.Y - base / 2.0)
+                        let (x, y) = self.local((p.x - wr.left) as f32, (p.y - wr.top) as f32);
+                        (x - offset.X, y - offset.Y - base / 2.0)
                     });
                     let c = self.gfx.compositor.clone();
                     let duration = self.cfg.dock_ms();
@@ -5030,6 +5033,19 @@ fn hidden_dock_search_layers(){
             assert!(d.search.bar.is_none());
             assert_eq!(d.visuals.plate.as_ref(),Some(&plate));
         }
+        // Drawn again while search is open, the dock stays below the search window.
+        let field=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,w!("STATIC"),w!(""),WS_POPUP,0,0,1,1,None,None,None,None).unwrap();
+        let below=|mut w: HWND| loop {
+            match GetWindow(w,GW_HWNDNEXT) { Ok(next) if next==hwnd => break true, Ok(next) => w=next, Err(_) => break false }
+        };
+        d.search_visible(Some(d.search_anchor().0));
+        assert!(below(field));
+        d.rebuild();
+        assert!(below(field));
+        d.search_visible(None);
+        d.rebuild();
+        assert!(!below(field));
+        DestroyWindow(field).unwrap();
         assert!(!IsWindowVisible(hwnd).as_bool());
         d.cfg.layout.reserve_space=false;
         // Leave room on both sides for the full grip travel. The live desktop

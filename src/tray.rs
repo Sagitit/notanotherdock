@@ -186,6 +186,10 @@ pub fn stop() {
         unsafe {
             let _ = DestroyWindow(HWND(h as *mut _));
         }
+        // What becomes of the icons isn't heard any more. Turned on again, it asks for them all.
+        ICONS.with(|i| i.borrow_mut().clear());
+        SPOTS.with(|s| s.borrow_mut().clear());
+        ASKED.with(|a| a.borrow_mut().clear());
     }
 }
 

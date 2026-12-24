@@ -31,12 +31,29 @@ fn staged_exe(target: &Path) -> PathBuf {
     target.with_extension(format!("exe.{}.new", std::process::id()))
 }
 
-fn is_staged(name: &str) -> bool {
-    // Exactly "HarborDock.exe.<number>.new", as `staged_exe` names them.
+/// A copy an update made beside the program: the new one on its way in, or the old one kept in
+/// case the new one doesn't start.
+fn is_leftover(name: &str) -> bool {
+    // Exactly "HarborDock.exe.<number>.new" or ".rollback", as `staged_exe` and
+    // `install_quietly` name them.
     let n = name.to_lowercase();
     n.strip_prefix("harbordock.exe.")
-        .and_then(|r| r.strip_suffix(".new"))
+        .and_then(|r| r.strip_suffix(".new").or_else(|| r.strip_suffix(".rollback")))
         .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The copies updates left beside the installed program.
+fn leftovers(exe: &Path) -> Vec<PathBuf> {
+    let entries = exe.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
+    entries.filter(|e| is_leftover(&e.file_name().to_string_lossy()) && e.file_type().is_ok_and(|t| t.is_file())).map(|e| e.path()).collect()
+}
+
+/// Removes them: once the new program is known to work, or when uninstalling. One that can't go
+/// just now doesn't stop either.
+pub(crate) fn clear_leftovers(exe: &Path) {
+    for path in leftovers(exe) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// One install, update or uninstall at a time: waits for any other to finish. Held until this
@@ -420,13 +437,7 @@ fn delete_after_exit(exe: &Path) {
 fn remove_files() -> std::io::Result<Option<PathBuf>> {
     let Some(exe) = installed_exe() else { return Ok(None) };
     // Copies an update left half-way.
-    if let Some(entries) = exe.parent().and_then(|d| std::fs::read_dir(d).ok()) {
-        for e in entries.flatten() {
-            if is_staged(&e.file_name().to_string_lossy()) && e.file_type().is_ok_and(|t| t.is_file()) {
-                std::fs::remove_file(e.path())?;
-            }
-        }
-    }
+    clear_leftovers(&exe);
     if !exe.is_file() {
         return Ok(None);
     }
@@ -438,4 +449,12 @@ fn remove_files() -> std::io::Result<Option<PathBuf>> {
         let _ = std::fs::remove_dir(dir);
     }
     Ok(None)
+}
+
+#[test]
+fn only_an_updates_own_copies_are_leftovers() {
+    assert!(is_leftover("HarborDock.exe.1234.new") && is_leftover("harbordock.exe.1234.rollback"));
+    for name in ["HarborDock.exe", "HarborDock.exe.new", "HarborDock.exe.12a.rollback", "HarborDock.exe.12.bak", "other.exe.12.new"] {
+        assert!(!is_leftover(name), "{name}");
+    }
 }
