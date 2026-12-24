@@ -58,7 +58,7 @@ fn open_spring() -> &'static (Vec<(f32, f32)>, f32) {
 /// When the glass is fully there, and when the contents start and finish fading in, opening
 /// (ms at normal speed).
 const GLASS_IN_MS: f32 = 40.0;
-const CONTENT_IN_MS: (f32, f32) = (90.0, 230.0);
+const CONTENT_IN_MS: (f32, f32) = (20.0, 140.0);
 /// A real spring's way from 0 to 1: how it speeds up, overshoots (if `damping` < 1) and
 /// settles. `period_ms` is how long one swing would take with no damping. Returns points along
 /// it (time from 0 to 1, how far) and how long it takes to settle, in ms.
@@ -90,8 +90,18 @@ pub const TIMER_SETTLE: usize = 0x4D50;
 /// The timer a pop-up gets when it has just been shown, still see-through: its opening starts then
 /// (see [`Stage::start`]).
 pub const TIMER_START: usize = 0x4D51;
-/// How long that is: a frame or so, so Windows has drawn the screen once since the window showed.
+/// About how long that is at most.
 pub const START_AFTER_MS: u32 = 25;
+
+/// Has [`TIMER_START`] come as soon as the window has been shown. (Posted: a real timer is 10-45 ms
+/// late, which is felt at every click. [`Stage::start`] itself waits for the frame.)
+fn soon(hwnd: HWND) {
+    unsafe {
+        if PostMessageW(hwnd, WM_TIMER, WPARAM(TIMER_START), LPARAM(0)).is_err() {
+            SetTimer(hwnd, TIMER_START, START_AFTER_MS, None);
+        }
+    }
+}
 
 /// The layers that move: the panel (its blur, tint and outline stretch with it), its contents
 /// (which fade), and the contents' picture (shifted so the contents stay put as the panel moves).
@@ -507,7 +517,7 @@ impl Stage {
         self.waiting.set(open && fresh);
         if open && fresh {
             // (A frame later, like `grow`.)
-            unsafe { SetTimer(hwnd, TIMER_START, START_AFTER_MS, None) };
+            soon(hwnd);
             return;
         }
         if open {
@@ -545,7 +555,7 @@ impl Stage {
         self.clip(hwnd, None);
         self.waiting.set(open && fresh);
         if open && fresh {
-            unsafe { SetTimer(hwnd, TIMER_START, START_AFTER_MS, None) };
+            soon(hwnd);
             return;
         }
         self.slid.set(open.then_some((bx, by)));
@@ -701,8 +711,8 @@ impl Stage {
             self.clip(hwnd, None);
             unsafe {
                 let _ = KillTimer(hwnd, TIMER_SETTLE);
-                SetTimer(hwnd, TIMER_START, START_AFTER_MS, None);
             }
+            soon(hwnd);
             return;
         }
         self.waiting.set(false);

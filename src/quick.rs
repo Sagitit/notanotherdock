@@ -731,6 +731,30 @@ pub fn close() {
     crate::tray::changed();
 }
 
+/// Makes the panel ahead of its first opening, unseen: its window, its fonts and its tiles. Done at
+/// the click, that made the first opening jump.
+pub fn warm(engine: &Rc<Engine>, zone: RECT) {
+    if WIN.with(|w| w.borrow().is_some()) {
+        return;
+    }
+    let Some(c) = create(engine) else { return };
+    PANEL.store(c.hwnd.0 as isize, Ordering::Relaxed);
+    WIN.with(|w| *w.borrow_mut() = Some(c));
+    with(|c| {
+        c.zone = zone;
+        c.dock_top = zone.top;
+        c.monitor = unsafe { MonitorFromRect(&zone, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+        c.volume = crate::status::volume();
+        c.power_mode = ConfiguredMode::read();
+        c.hdr = crate::tiles::hdr();
+        c.opts = Opts::load();
+        c.mic = crate::audio::mic();
+        c.tiles = crate::tiles::chosen();
+        c.layout();
+        c.draw();
+    });
+}
+
 fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32) {
     if WIN.with(|w| w.borrow().is_none()) {
         let Some(c) = create(engine) else { return };

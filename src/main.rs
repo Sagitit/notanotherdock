@@ -107,6 +107,29 @@ thread_local! {
     static ENGINE: RefCell<Option<Rc<gfx::Engine>>> = const { RefCell::new(None) };
 }
 
+/// Makes the next panel that isn't there yet, unseen: at the first click on it, making its window,
+/// fonts and pictures would hold up its opening. True while there are more to make.
+fn make_ready() -> bool {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let Some(engine) = ENGINE.with(|e| e.borrow().clone()) else { return false };
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi) }.as_bool() {
+        return false;
+    }
+    // Somewhere they could open from: the middle of the main screen's bottom edge.
+    let (r, middle) = (mi.rcMonitor, (mi.rcMonitor.left + mi.rcMonitor.right) / 2);
+    let zone = RECT { left: middle - 50, top: r.bottom - 60, right: middle + 50, bottom: r.bottom };
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    match next {
+        0 => menu::warm(&engine, zone),
+        1 => calendar::warm(&engine, zone),
+        2 => quick::warm(&engine, zone),
+        _ => {}
+    }
+    next < 2
+}
+
 /// Runs `f` on the dock that owns `hwnd`. Returns false if re-entered (e.g. while a menu is open).
 fn with_dock(hwnd: HWND, f: impl FnOnce(&mut Dock)) -> bool {
     DOCKS.with(|d| match d.try_borrow_mut() {
@@ -188,6 +211,8 @@ const TIMER_DESKTOP_RELEASED: usize = 48;
 /// Win+D was pressed while windows were still on their way.
 const TIMER_SHOW_DESKTOP: usize = 49;
 const TIMER_WORK_AREA: usize = 50;
+/// The panels are made ready one by one, a moment after the start (see [`make_ready`]).
+const TIMER_READY: usize = 51;
 /// Health checks in a row that found a dock hidden by Windows.
 static CLOAKED_CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The dock window seen hidden by Windows on the last health check (0: none).
@@ -713,6 +738,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 TIMER_HEALTH => unsafe {
                     check_health();
                     notes::recount();
+                    calendar::keep_ready();
                     diagnostics::tick(hwnd);
                     SetTimer(hwnd, TIMER_HEALTH, HEALTH_EVERY_MS, None);
                 },
@@ -720,6 +746,14 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     update::tick();
                     SetTimer(hwnd, TIMER_UPDATE, update::tick_every_ms(), None);
                 },
+                TIMER_READY => {
+                    // (Not while a menu is open: it's asked again a little later.)
+                    let busy = DOCKS.with(|d| d.try_borrow_mut().is_err()) || menu::is_open();
+                    let more = busy || make_ready();
+                    if more {
+                        unsafe { SetTimer(hwnd, TIMER_READY, if busy { 1000 } else { 200 }, None) };
+                    }
+                }
                 TIMER_REPAIR => unsafe {
                     if DOCKS.with(|d| d.try_borrow_mut().is_err()) {
                         // A menu is open: once it closes.
@@ -1475,6 +1509,7 @@ fn main() {
         SetTimer(ctl, TIMER_SNAP, 700, None);
         notes::recount();
         quick::warm_brightness();
+        SetTimer(ctl, TIMER_READY, 1500, None);
         sync_docks();
         // No dock could be made: not without a taskbar too (and try again).
         keep_a_dock();

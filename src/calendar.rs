@@ -392,6 +392,34 @@ pub fn close() {
     crate::tray::changed();
 }
 
+/// Makes the panel ahead of its first opening, unseen: its window, its fonts, and the notifications
+/// with their apps' icons. Done at the click, all that made the first opening jump.
+pub fn warm(engine: &Rc<Engine>, zone: RECT) {
+    if WIN.with(|w| w.borrow().is_some()) {
+        return;
+    }
+    let Some(c) = create(engine) else { return };
+    WIN.with(|w| *w.borrow_mut() = Some(c));
+    with(|c| {
+        c.zone = zone;
+        c.dock_top = zone.top;
+        c.soft = crate::settings::soft_look();
+        c.layout(zone.top);
+        c.draw();
+        crate::notes::fetch(c.hwnd, WM_APP_NOTES, c.soft);
+    });
+}
+
+/// While it's closed, the notifications are read again when their number has changed, so it opens
+/// with the right ones and doesn't change size on the way.
+pub fn keep_ready() {
+    with(|c| {
+        if !c.open && c.notes_allowed && c.notes.len() != crate::notes::count() {
+            crate::notes::fetch(c.hwnd, WM_APP_NOTES, c.soft);
+        }
+    });
+}
+
 fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32) {
     if WIN.with(|w| w.borrow().is_none()) {
         let Some(c) = create(engine) else { return };
@@ -968,7 +996,13 @@ impl Calendar {
         if self.fx.is_some() || self.drag.is_some() { return; }
         match result {
             Some(list) => {
-                self.notes = if self.soft { by_app(list) } else { list };
+                let list = if self.soft { by_app(list) } else { list };
+                // The same ones as it opened with: nothing to draw again while it's opening.
+                let same = |a: &Note, b: &Note| (a.id, &a.title, &a.body, &a.when, a.icon.is_some()) == (b.id, &b.title, &b.body, &b.when, b.icon.is_some());
+                if self.notes_allowed && list.len() == self.notes.len() && list.iter().zip(&self.notes).all(|(a, b)| same(a, b)) && (self.notes_height() - self.nh).abs() <= 0.01 {
+                    return;
+                }
+                self.notes = list;
                 self.notes_allowed = true;
             }
             None => {
