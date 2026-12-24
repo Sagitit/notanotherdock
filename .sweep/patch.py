@@ -12,14 +12,19 @@ sub("src/gfx.rs",
  ("            Some(i) => unsafe { i.EndDraw() },\n            None => Ok(()),", "            Some(i) => unsafe { i.EndDraw() },\n            #[cfg(test)]\n            None => cap::end(),\n            #[cfg(not(test))]\n            None => Ok(()),"))
 add("src/gfx.rs", open(".sweep/cap.rs", encoding="utf8").read())
 sub("src/cards.rs",
- ("            self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP,", "            #[cfg(test)]\n            { let f2 = self.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!(\"en-us\"))?; f2.SetTextAlignment(f.GetTextAlignment())?; f2.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?; f2.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?; crate::gfx::cap::words(self.dwrite, if weight >= 600 { \"text600\" } else { \"text\" }, t, &f2, self.px(r), size); }\n            self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP,"),
+ ("            self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP,", "            #[cfg(test)]\n            if a > 0.02 { let f2 = self.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!(\"en-us\"))?; f2.SetTextAlignment(f.GetTextAlignment())?; f2.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?; f2.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?; crate::gfx::cap::words(self.dwrite, if weight >= 600 { \"text600\" } else { \"text\" }, t, &f2, self.px(r), size); }\n            self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP,"),
  ("        let round = round * self.s;\n        unsafe { self.ctx.FillRounded", "        #[cfg(test)]\n        { let q = self.px(r); crate::gfx::cap::note(\"fill\", \"\", [q.left, q.top, q.right, q.bottom], [q.left, q.top, q.right, q.bottom], round); }\n        let round = round * self.s;\n        unsafe { self.ctx.FillRounded"),
  ("        crate::symbols::draw(self.ctx, symbol, self.px(r),", "        #[cfg(test)]\n        { let q = self.px(r); let (x, y, h) = ((q.left + q.right) / 2.0, (q.top + q.bottom) / 2.0, size * self.s / 2.0); crate::gfx::cap::note(\"symbol\", \"\", [x - h, y - h, x + h, y + h], [x - h, y - h, x + h, y + h], size); }\n        crate::symbols::draw(self.ctx, symbol, self.px(r),"))
+def PIC():
+    t = open("src/cards/win.rs", encoding="utf8").read(); m = re.search(r"    fn picture\(&self,[^{]*\{\n        let Some\(p\) = self\.(?:pen|words\(\)) else \{ return Ok\(\(\)\) \};\n", t); assert m
+    t = t[:m.end()] + '        #[cfg(test)]\n        { let q = [x * p.s, (y + self.top) * p.s, (x + side) * p.s, (y + self.top + side) * p.s]; crate::gfx::cap::note("picture", "", q, q, side); }\n' + t[m.end():]
+    open("src/cards/win.rs", "w", encoding="utf8", newline="\n").write(t)
 W = open("src/cards/win.rs", encoding="utf8").read()
 if "fn sign(&self" in W:
     sub("src/cards/win.rs",
      ("            let wide: Vec<u16> = t.encode_utf16().collect();\n            self.ctx.DrawText(", "            let wide: Vec<u16> = t.encode_utf16().collect();\n            #[cfg(test)]\n            crate::gfx::cap::words(self.dwrite, \"icon\", t, &f, self.px(r), size);\n            self.ctx.DrawText("),
-     ("    fn picture(&self, pic: Option<&Pic>, x: f32, y: f32, side: f32, round: f32, c: Rgb) -> Result<()> {\n        let Some(p) = self.pen else { return Ok(()) };", "    fn picture(&self, pic: Option<&Pic>, x: f32, y: f32, side: f32, round: f32, c: Rgb) -> Result<()> {\n        let Some(p) = self.pen else { return Ok(()) };\n        #[cfg(test)]\n        { let q = [x * p.s, (y + self.top) * p.s, (x + side) * p.s, (y + self.top + side) * p.s]; crate::gfx::cap::note(\"picture\", \"\", q, q, side); }"))
+     *[])
+    PIC()
     g = open("src/cards/signs.rs", encoding="utf8").read()
     m = re.search(r"pub(?:\([a-z]+\))? fn sign\(&self[^{]*\{\n", g); assert m
     g = g[:m.end()] + "        #[cfg(test)]\n        { let q = [(x - k / 2.0) * self.s, (y - k / 2.0) * self.s, (x + k / 2.0) * self.s, (y + k / 2.0) * self.s]; crate::gfx::cap::note(\"sky\", \"\", q, q, k); }\n" + g[m.end():]
@@ -53,7 +58,7 @@ pub(crate) fn demo(code: u32, is_day: bool, temp: f32) -> WeatherWidget {
     w
 }
 ''')
-add("src/widgets/resources.rs", '''
+RES = '''
 #[cfg(test)]
 pub(crate) fn demo(cpu: f32) -> ResourcesWidget {
     STARTED.store(true, Ordering::Relaxed);
@@ -63,7 +68,11 @@ pub(crate) fn demo(cpu: f32) -> ResourcesWidget {
     *TRAFFIC.lock().unwrap() = (0..60).map(|i| 6e5 + 2e6 * wave(i, 0.7)).collect();
     ResourcesWidget::default()
 }
-''')
+'''
+if "[f32; 4]>> =" in open("src/widgets/resources.rs", encoding="utf8").read():
+    RES = re.sub(r"    \*TRAFFIC.*\n", "", RES).replace("0.2 + wave(i, 0.4)]", "0.2 + wave(i, 0.4), 0.6 + 2.0 * wave(i, 0.7)]")
+add("src/widgets/resources.rs", RES)
+
 add("src/widgets/stocks.rs", '''
 #[cfg(test)]
 pub(crate) fn demo(n: usize) -> StocksWidget {
