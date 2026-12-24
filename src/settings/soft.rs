@@ -4,6 +4,10 @@
 
 use super::*;
 use std::sync::{Arc, OnceLock};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+#[path = "lens.rs"]
+pub(crate) mod lens;
 
 /// How far a grouped row's words and controls stay from the group's edge.
 pub(super) const INSET: f32 = 15.0;
@@ -12,6 +16,13 @@ pub(super) const GROUP_GAP: f32 = 16.0;
 const GROUP_ROUND: f32 = 14.0;
 /// The tabs' bar: its top and bottom.
 pub(super) const TABS: (f32, f32) = (78.0, 108.0);
+/// A switch: how wide and tall, where its knob's middle is when off (from the left), and how far it
+/// goes.
+const SWITCH: (f32, f32) = (54.0, 24.0);
+const SWITCH_FROM: f32 = 17.7;
+pub(super) const SWITCH_TRAVEL: f32 = SWITCH.0 - 2.0 * SWITCH_FROM;
+/// The same place, from the switch's right end.
+pub(super) const SWITCH_OFF: f32 = SWITCH.0 - SWITCH_FROM;
 const WHITE: D2D1_COLOR_F = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
 
 /// Each page's icon colour in the sidebar.
@@ -24,6 +35,82 @@ fn hex(c: u32) -> D2D1_COLOR_F {
 
 fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
+}
+
+/// A knob grows a little past its size as it lifts off, and settles back.
+pub(crate) fn lift(t: f32) -> f32 {
+    t + 1.7 * t * t * (1.0 - t)
+}
+
+fn plain(c: D2D1_COLOR_F) -> [f32; 3] {
+    [c.r, c.g, c.b]
+}
+
+/// Puts a drop of glass on the page.
+pub(crate) fn lay(ctx: &ID2D1DeviceContext, d: &lens::Drop, a: f32) -> Result<()> {
+    let looks = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        ..Default::default()
+    };
+    unsafe {
+        let size = D2D_SIZE_U { width: d.w as u32, height: d.h as u32 };
+        let picture = ctx.CreateBitmap(size, Some(d.pixels.as_ptr() as *const _), d.w as u32 * 4, &looks)?;
+        let to = rect(d.left, d.top, d.left + d.w as f32, d.top + d.h as f32);
+        ctx.DrawBitmap(&picture, Some(&to), a, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+    }
+    Ok(())
+}
+
+/// The tabs' names as a picture, for the glass to bend: premultiplied BGRA, from the bar's corner.
+pub(super) struct Words {
+    pixels: Vec<u8>,
+    w: usize,
+    h: usize,
+}
+
+impl Words {
+    /// Has `draw` write on an empty picture of this size.
+    pub fn new(ctx: &ID2D1DeviceContext, w: f32, h: f32, draw: &dyn Fn(&ID2D1RenderTarget) -> Result<()>) -> Result<Words> {
+        use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapCacheOnLoad};
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+        let (w, h) = (w.ceil().max(1.0) as u32, h.ceil().max(1.0) as u32);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        unsafe {
+            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let picture = wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
+            let looks = D2D1_RENDER_TARGET_PROPERTIES { dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+            let target = ctx.GetFactory()?.CreateWicBitmapRenderTarget(&picture, &looks)?;
+            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            target.BeginDraw();
+            target.Clear(None);
+            let drawn = draw(&target);
+            target.EndDraw(None, None)?;
+            drawn?;
+            picture.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
+        }
+        Ok(Words { pixels, w: w as usize, h: h as usize })
+    }
+
+    /// The words at a point (from the bar's corner), over `base`.
+    fn over(&self, base: [f32; 3], x: f32, y: f32) -> [f32; 3] {
+        let (x, y) = (x - 0.5, y - 0.5);
+        let (x0, y0) = (x.floor(), y.floor());
+        let mut sum = [0.0f32; 4];
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let (px, py) = (x0 as i64 + dx, y0 as i64 + dy);
+            if px < 0 || py < 0 || px >= self.w as i64 || py >= self.h as i64 {
+                continue;
+            }
+            let part = (1.0 - (x - px as f32).abs()) * (1.0 - (y - py as f32).abs());
+            let at = (py as usize * self.w + px as usize) * 4;
+            for (sum, v) in sum.iter_mut().zip(&self.pixels[at..at + 4]) {
+                *sum += *v as f32 / 255.0 * part;
+            }
+        }
+        std::array::from_fn(|c| base[c] * (1.0 - sum[3]) + sum[2 - c])
+    }
 }
 
 pub(super) fn accent(dark: bool) -> D2D1_COLOR_F {
@@ -98,110 +185,30 @@ impl Pen<'_> {
         Ok(())
     }
 
-    /// A white knob with a soft shadow. Held (`glass` 1), it swells into a drop of glass that
-    /// shows what's under it (see [`Pen::lens`]).
-    #[allow(clippy::too_many_arguments)]
-    fn knob(&self, x: f32, y: f32, w: f32, h: f32, glass: f32, zoom: (f32, f32), a: f32, below: &dyn Fn() -> Result<()>) -> Result<()> {
-        let (w, h) = (w * (1.0 + 0.3 * glass), h * (1.0 + 0.4 * glass));
-        let r = rect(x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0);
+    /// A knob with its middle at (`x`, `y`): white with a soft shadow, and `glass` of the way to a
+    /// drop of clear glass over `under` (see [`lens`]). `half`: half its size at rest and as glass.
+    fn knob(&self, at: (f32, f32), half: [(f32, f32); 2], k: f32, glass: f32, a: f32, under: &dyn Fn((f32, f32), (f32, f32)) -> [f32; 3]) -> Result<()> {
         if glass > 0.0 {
-            self.lens(r, glass, zoom, a, below)?;
+            let t = lift(glass);
+            let half = (mix(half[0].0, half[1].0, t) * self.s, mix(half[0].1, half[1].1, t) * self.s);
+            return self.drop(&lens::Lens { half, s: self.s, dark: self.dark, k, glass, body: [1.0; 4], milk: 0.08 }, at, a, under);
         }
-        let white = a * (1.0 - glass);
-        if white > 0.0 {
-            self.shadow(r, [(2.0, 1.4, 0.05), (1.0, 0.9, 0.09), (0.4, 0.4, 0.12)], white)?;
-            self.fill(r, h, WHITE, white)?;
-        }
-        Ok(())
+        let (w, h) = (half[0].0 * self.s, half[0].1 * self.s);
+        let r = rect(at.0 - w, at.1 - h, at.0 + w, at.1 + h);
+        self.shadow(r, [(2.0, 1.4, 0.05), (1.0, 0.9, 0.09), (0.4, 0.4, 0.12)], a)?;
+        self.fill(r, h, WHITE, a)
     }
 
-    /// Pushes a layer that keeps drawing inside `mask`, see-through as a whole by `opacity`.
-    fn push_mask(&self, bounds: D2D_RECT_F, mask: ID2D1Geometry, opacity: f32) {
-        let mut layer = D2D1_LAYER_PARAMETERS1 {
-            contentBounds: bounds,
-            geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: Matrix3x2::identity(),
-            opacity,
-            opacityBrush: std::mem::ManuallyDrop::new(None),
-            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-        };
-        // (The parameters hold a reference to the mask: given back once it's pushed.)
-        unsafe {
-            self.ctx.PushLayer(&layer, None::<&ID2D1Layer>);
-            std::mem::ManuallyDrop::drop(&mut layer.geometricMask);
-        }
+    /// Draws a drop of glass with its middle at `at`.
+    fn drop(&self, lens: &lens::Lens, at: (f32, f32), a: f32, under: &dyn Fn((f32, f32), (f32, f32)) -> [f32; 3]) -> Result<()> {
+        lay(self.ctx, &lens.draw(at, &|p, q| lens::whole(under(p, q))), a)
     }
 
-    /// A brush of white or black that changes along the line from `from` to `to`: (where, how
-    /// light 0..1, how solid).
-    fn shade(&self, from: (f32, f32), to: (f32, f32), stops: &[(f32, f32, f32)], a: f32) -> Result<ID2D1LinearGradientBrush> {
-        let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, v, solid)| D2D1_GRADIENT_STOP { position, color: rgba(v, v, v, solid) }).collect();
-        let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-            startPoint: D2D_POINT_2F { x: from.0, y: from.1 },
-            endPoint: D2D_POINT_2F { x: to.0, y: to.1 },
-        };
-        let look = D2D1_BRUSH_PROPERTIES { opacity: a, transform: Matrix3x2::identity() };
-        unsafe {
-            // (The plain way: the newer one wants colour spaces too.)
-            let plain: ID2D1RenderTarget = self.ctx.cast()?;
-            let stops = plain.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-            self.ctx.CreateLinearGradientBrush(&line, Some(&look), &stops)
-        }
-    }
-
-    /// A drop of glass in the capsule `r`, `glass` (0..1) formed. `below` draws what lies under
-    /// it, where it lies: it's shown again inside the drop, magnified by `zoom` (across, down)
-    /// about the middle and bent harder along the rim, with light on the edge and a shadow.
-    pub fn lens(&self, r: D2D_RECT_F, glass: f32, zoom: (f32, f32), a: f32, below: &dyn Fn() -> Result<()>) -> Result<()> {
-        const RINGS: usize = 6;
-        let s = self.s;
-        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-        let round = (r.bottom - r.top).min(r.right - r.left) / 2.0;
-        let shown = a * (glass * 2.0).min(1.0);
-        self.shadow(r, [(4.0, 3.5, 0.035), (2.2, 2.4, 0.05), (0.8, 1.4, 0.08)], shown)?;
-        let capsule = |r: D2D_RECT_F, round: f32| D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round };
-        let bounds = rect(r.left - 1.0, r.top - 1.0, r.right + 1.0, r.bottom + 1.0);
-        // Towards the rim it bends more and more, in steps too small to see.
-        let factory = unsafe { self.ctx.GetFactory()? };
-        let outer: ID2D1Geometry = unsafe { factory.CreateRoundedRectangleGeometry(&capsule(r, round))?.cast()? };
-        let ring = |rim: f32| -> Result<ID2D1Geometry> {
-            unsafe {
-                let inner = factory.CreateRoundedRectangleGeometry(&capsule(rect(r.left + rim, r.top + rim, r.right - rim, r.bottom - rim), (round - rim).max(0.0)))?;
-                factory.CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &[Some(outer.clone()), Some(inner.cast()?)])?.cast()
-            }
-        };
-        let mut before = Matrix3x2::identity();
-        unsafe { self.ctx.GetTransform(&mut before) };
-        // The page under it, then what's on the page, seen through the glass.
-        let page = D2D1_COLOR_F { a: 1.0, ..surface(self.dark).0 };
-        let see = |kx: f32, ky: f32| -> Result<()> {
-            self.fill(r, round, page, 1.0)?;
-            unsafe { self.ctx.SetTransform(&(magnify(cx, cy, kx, ky) * before)) };
-            let done = below();
-            unsafe { self.ctx.SetTransform(&before) };
-            done
-        };
-        self.push_mask(bounds, outer.clone(), shown);
-        let inside = (|| -> Result<()> {
-            see(zoom.0, zoom.1)?;
-            for i in 1..=RINGS {
-                let t = i as f32 / RINGS as f32;
-                self.push_mask(bounds, ring((8.0 * (1.0 - t) + 1.2) * s)?, 1.0);
-                let more = 1.0 + 0.6 * t * t;
-                let bent = see(zoom.0 * more, zoom.1 * more);
-                unsafe { self.ctx.PopLayer() };
-                bent?;
-            }
-            // A breath of white, a little more where the light falls in from above.
-            self.fill(r, round, WHITE, if self.dark { 0.08 } else { 0.10 })?;
-            let gloss = self.shade((cx, r.top), (cx, r.bottom), &[(0.0, 1.0, 0.14), (0.5, 1.0, 0.0), (1.0, 1.0, 0.05)], 1.0)?;
-            unsafe { self.ctx.FillRoundedRectangle(&capsule(r, round), &gloss) };
-            Ok(())
-        })();
-        unsafe { self.ctx.PopLayer() };
-        inside?;
-        self.edge(r, shown)
+    /// The colour of the page, and of a group of rows on it.
+    fn grounds(&self) -> ([f32; 3], [f32; 3]) {
+        let page = plain(surface(self.dark).0);
+        let g = self.ground();
+        (page, lens::over(page, plain(g), g.a))
     }
 
     /// One of the round window buttons. `lit`: the mouse is over any of them.
@@ -269,38 +276,32 @@ impl Pen<'_> {
         self.fill(bar, 99.0 * self.s, self.pal.text, if self.dark { 0.09 } else { 0.065 } * a)
     }
 
-    /// The raised pill on the tab on show, `glass` of the way to a drop of clear glass: a little
-    /// bigger than the bar, light, with a soft shadow and a fine bright edge. The tabs' names are
-    /// drawn over it, so they never move.
-    pub fn tab_pill(&self, on: D2D_RECT_F, glass: f32, a: f32) -> Result<()> {
-        let s = self.s;
-        let g = (4.0 * glass - 2.0) * s;
-        let r = rect(on.left - g, on.top - g, on.right + g, on.bottom + g);
-        let round = 99.0 * s;
-        self.fill(rect(r.left, r.top + s, r.right, r.bottom + s), round, rgba(0.0, 0.0, 0.0, 1.0), 0.10 * (1.0 - glass) * a)?;
-        if glass > 0.0 {
-            self.shadow(r, [(3.5, 3.0, 0.03), (1.8, 2.0, 0.05), (0.6, 1.0, 0.07)], glass * a)?;
-            // The page itself first, so neither the shadow nor the bar's edge shows through.
-            self.fill(r, round, D2D1_COLOR_F { a: 1.0, ..surface(self.dark).0 }, glass * a)?;
-        }
-        self.fill(r, round, if self.dark { rgba(1.0, 1.0, 1.0, 0.22) } else { WHITE }, a)?;
-        if glass > 0.0 {
-            self.edge(r, glass * a)?;
-        }
-        Ok(())
+    /// The raised pill on the tab on show (`on`) in its `bar`.
+    pub fn tab_pill(&self, on: D2D_RECT_F, a: f32) -> Result<()> {
+        let g = 2.0 * self.s;
+        let r = rect(on.left + g, on.top + g, on.right - g, on.bottom - g);
+        self.fill(rect(r.left, r.top + self.s, r.right, r.bottom + self.s), 99.0 * self.s, rgba(0.0, 0.0, 0.0, 1.0), 0.10 * a)?;
+        self.fill(r, 99.0 * self.s, if self.dark { rgba(1.0, 1.0, 1.0, 0.22) } else { WHITE }, a)
     }
 
-    /// The fine edge of clear glass: light caught along the top, a little back from the bottom.
-    fn edge(&self, r: D2D_RECT_F, a: f32) -> Result<()> {
-        let (s, cx) = (self.s, (r.left + r.right) / 2.0);
-        self.line(rect(r.left - s, r.top - s, r.right + s, r.bottom + s), 99.0 * s, s, rgba(0.0, 0.0, 0.0, 1.0), if self.dark { 0.22 } else { 0.10 } * a)?;
-        let (top, side, bottom) = if self.dark { (0.50, 0.14, 0.28) } else { (1.0, 0.7, 0.9) };
-        let light = self.shade((cx, r.top), (cx, r.bottom), &[(0.0, 1.0, top), (0.4, 1.0, side), (0.7, 1.0, side), (1.0, 1.0, bottom)], a)?;
-        let h = 0.5 * s;
-        let inner = rect(r.left + h, r.top + h, r.right - h, r.bottom - h);
-        let round = (inner.bottom - inner.top).min(inner.right - inner.left) / 2.0;
-        unsafe { self.ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: inner, radiusX: round, radiusY: round }, &light, s, None) };
-        Ok(())
+    /// The same pill on its way to a drop of clear glass (`glass`), over the bar and the tabs'
+    /// `words`. `lag`: how far it still has to go, in tabs: it stretches on the way.
+    pub fn tab_drop(&self, on: D2D_RECT_F, bar: D2D_RECT_F, words: &Words, glass: f32, lag: f32, a: f32) -> Result<()> {
+        let (s, t) = (self.s, lift(glass));
+        let half = ((on.right - on.left) / 2.0 + (9.0 * t - 2.0) * s, (on.bottom - on.top) / 2.0 + (7.2 * t - 2.0) * s);
+        let lag = lag.min(1.0) * glass;
+        let half = (half.0 * (1.0 + 0.14 * lag), half.1 * (1.0 - 0.09 * lag));
+        let (page, _) = self.grounds();
+        let text = plain(self.pal.text);
+        let fill = if self.dark { 0.09 } else { 0.065 };
+        // (The pill's own colour goes under the words, so it's not the drop's to add.)
+        let solid = if self.dark { 0.22 } else { 1.0 } * (1.0 - glass * 1.4).clamp(0.0, 1.0);
+        let lens = lens::Lens { half, s, dark: self.dark, k: (bar.bottom - bar.top) / (32.0 * s), glass, body: [0.0; 4], milk: 0.02 };
+        let at = ((on.left + on.right) / 2.0, (on.top + on.bottom) / 2.0);
+        self.drop(&lens, at, a, &|p, q| {
+            let on_bar = lens::over(page, text, fill * lens::covers((bar.left, bar.top, bar.right, bar.bottom), 99.0 * s, p));
+            words.over(lens::over(on_bar, [1.0; 3], solid), q.0 - bar.left.floor(), q.1 - bar.top.floor())
+        })
     }
 
     /// A row's part of its group's background (`first` and `last` of the group have its round
@@ -325,36 +326,34 @@ impl Pen<'_> {
     pub fn switch(&self, ctl: D2D_RECT_F, t: f32, held: f32, a: f32) -> Result<()> {
         let s = self.s;
         let cy = (ctl.top + ctl.bottom) / 2.0;
-        let track = rect(ctl.right - 44.0 * s, cy - 12.0 * s, ctl.right, cy + 12.0 * s);
-        let draw_track = || -> Result<()> {
-            self.fill(track, 12.0 * s, self.pal.text, if self.dark { 0.2 } else { 0.15 } * a * (1.0 - t))?;
-            self.fill(track, 12.0 * s, hex(if self.dark { 0x30C452 } else { 0x2FB350 }), a * t)
-        };
-        draw_track()?;
+        let track = rect(ctl.right - SWITCH.0 * s, cy - SWITCH.1 / 2.0 * s, ctl.right, cy + SWITCH.1 / 2.0 * s);
+        let (round, off, green) = (SWITCH.1 / 2.0 * s, if self.dark { 0.2 } else { 0.15 }, hex(if self.dark { 0x30C452 } else { 0x2FB350 }));
+        self.fill(track, round, self.pal.text, off * a * (1.0 - t))?;
+        self.fill(track, round, green, a * t)?;
         // On its way across, the knob is clear glass, like while it's held.
         let glass = held.max((4.0 * t * (1.0 - t)).clamp(0.0, 1.0));
-        let x = mix(track.left + 15.0 * s, track.right - 15.0 * s, t);
-        let below = || -> Result<()> {
-            self.fill(rect(x - 40.0 * s, cy - 30.0 * s, x + 40.0 * s, cy + 30.0 * s), 0.0, self.ground(), a)?;
-            draw_track()
-        };
-        self.knob(x, cy, 26.0 * s, 20.0 * s, glass, (1.12, 0.82), a, &below)
+        let x = track.left + (SWITCH_FROM + SWITCH_TRAVEL * t) * s;
+        let (_, card) = self.grounds();
+        let colour = lens::over(lens::over(card, plain(self.pal.text), off * (1.0 - t)), plain(green), t);
+        let under = |p: (f32, f32), _: (f32, f32)| lens::over(card, colour, lens::covers((track.left, track.top, track.right, track.bottom), round, p));
+        // (The real one's measures, 28 tall there: 37 by 24 at rest, 58 by 38 as glass.)
+        self.knob((x, cy), [(15.9, 10.3), (24.9, 16.4)], SWITCH.1 / 28.0, glass, a, &under)
     }
 
     /// A slider from `x0` to `x1`, `at` of the way along.
     pub fn slider(&self, x0: f32, x1: f32, cy: f32, at: f32, held: f32, a: f32) -> Result<()> {
         let s = self.s;
         let x = mix(x0, x1, at);
-        let track = || -> Result<()> {
-            self.fill(rect(x0, cy - 2.0 * s, x1, cy + 2.0 * s), 2.0 * s, self.pal.text, if self.dark { 0.2 } else { 0.14 } * a)?;
-            self.fill(rect(x0, cy - 2.0 * s, x, cy + 2.0 * s), 2.0 * s, self.pal.accent, a)
+        let (top, bottom, off) = (cy - 2.0 * s, cy + 2.0 * s, if self.dark { 0.2 } else { 0.14 });
+        self.fill(rect(x0, top, x1, bottom), 2.0 * s, self.pal.text, off * a)?;
+        self.fill(rect(x0, top, x, bottom), 2.0 * s, self.pal.accent, a)?;
+        let (_, card) = self.grounds();
+        let (line, done) = (lens::over(card, plain(self.pal.text), off), plain(self.pal.accent));
+        let under = |p: (f32, f32), _: (f32, f32)| {
+            let base = lens::over(card, line, lens::covers((x0, top, x1, bottom), 2.0 * s, p));
+            lens::over(base, done, lens::covers((x0, top, x, bottom), 2.0 * s, p))
         };
-        track()?;
-        let below = || -> Result<()> {
-            self.fill(rect(x - 40.0 * s, cy - 30.0 * s, x + 40.0 * s, cy + 30.0 * s), 0.0, self.ground(), a)?;
-            track()
-        };
-        self.knob(x, cy, 25.0 * s, 17.0 * s, held, (1.6, 1.6), a, &below)
+        self.knob((x, cy), [(12.5, 8.5), (21.0, 13.9)], 0.74, held, a, &under)
     }
 
     /// A box that opens a list: rounded, with two small arrows on a coloured dot.
@@ -467,11 +466,6 @@ impl Pen<'_> {
         }
         outline()
     }
-}
-
-/// Scales by (`kx`, `ky`) about (`cx`, `cy`).
-fn magnify(cx: f32, cy: f32, kx: f32, ky: f32) -> Matrix3x2 {
-    Matrix3x2 { M11: kx, M12: 0.0, M21: 0.0, M22: ky, M31: cx * (1.0 - kx), M32: cy * (1.0 - ky) }
 }
 
 /// The size the wallpaper is kept at for the pictures of the glass types (their shape).
@@ -695,9 +689,3 @@ fn each_glass_type_covers_the_wallpaper_its_own_way() {
     assert_eq!(Look::of("system"), Look::Glass);
 }
 
-#[test]
-fn glass_magnifies_about_its_middle() {
-    let m = magnify(10.0, 20.0, 2.0, 0.5);
-    assert_eq!((10.0 * m.M11 + m.M31, 20.0 * m.M22 + m.M32), (10.0, 20.0));
-    assert_eq!(14.0 * m.M11 + m.M31, 18.0);
-}

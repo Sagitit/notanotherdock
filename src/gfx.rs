@@ -143,6 +143,9 @@ pub fn fit<T: PartialOrd>(v: T, lo: T, hi: T) -> T {
     }
 }
 
+/// How long one background takes to become another.
+pub const CROSS_FADE_MS: u32 = 340;
+
 impl Gfx {
     pub fn orient_dock(&self, matrix: windows::Foundation::Numerics::Matrix4x4) -> Result<()> {
         // Keep the auto-hide and drift animations in dock coordinates.
@@ -207,6 +210,31 @@ impl Gfx {
             coll.Insert(&HSTRING::from(prop), &anim)?;
         }
         Ok(coll)
+    }
+
+    /// `old` gives way to `new`, both in the same place. The new comes in first and the old goes
+    /// last, so there's never less of the two than of one of them.
+    pub fn cross_fade(&self, old: &Visual, new: &[&Visual]) -> Result<()> {
+        let c = &self.compositor;
+        let ease = c.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(0.4, 1.0))?;
+        let fade = |from: f32, to: f32, wait: f32, until: f32| -> Result<ScalarKeyFrameAnimation> {
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, from)?;
+            if wait > 0.0 {
+                a.InsertKeyFrame(wait, from)?;
+            }
+            a.InsertKeyFrameWithEasingFunction(until, to, &ease)?;
+            if until < 1.0 {
+                a.InsertKeyFrame(1.0, to)?;
+            }
+            a.SetDuration(ms(CROSS_FADE_MS))?;
+            Ok(a)
+        };
+        let come = fade(0.0, 1.0, 0.0, 0.7)?;
+        for v in new {
+            v.StartAnimation(h!("Opacity"), &come)?;
+        }
+        old.StartAnimation(h!("Opacity"), &fade(1.0, 0.0, 0.3, 1.0)?)
     }
 
     pub fn engine(&self) -> Rc<Engine> {
