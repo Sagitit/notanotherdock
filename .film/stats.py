@@ -84,3 +84,7 @@ sub("src/dock/tray.rs", ("        self.publish_tray_spots();\n    }\n", '''     
         }
     }
 '''))
+sub("src/quick.rs", ("        all.into_iter().find(|&h| inside(self.rect(h)))", '''        { let p = self.stage.panel(); let _ = std::fs::write("D:\\\\hits.txt", all.iter().map(|h| { let r = self.rect(*h); format!("{h:?}|{}|{}|{}|{}\\n", p.left + r.left as i32, p.top + r.top as i32, p.left + r.right as i32, p.top + r.bottom as i32) }).collect::<String>() + &format!("panel|{}|{}|{}|{}\\n", p.left, p.top, p.right, p.bottom)); }
+        all.into_iter().find(|&h| inside(self.rect(h)))'''))
+sub("src/calendar.rs", ("        self.hits().into_iter().find(|&h| inside(self.button(h)))", '''        { let p = self.stage.panel(); let _ = std::fs::write("D:\\\\hits.txt", self.hits().iter().map(|h| { let r = self.button(*h); format!("{h:?}|{}|{}|{}|{}\\n", p.left + r.left as i32, p.top + r.top as i32, p.left + r.right as i32, p.top + r.bottom as i32) }).collect::<String>() + &format!("panel|{}|{}|{}|{}\\n", p.left, p.top, p.right, p.bottom)); }
+        self.hits().into_iter().find(|&h| inside(self.button(h)))'''))

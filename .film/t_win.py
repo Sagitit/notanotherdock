@@ -1,61 +1,57 @@
 from tkit import *
-# The Windows look: does what lights up under the mouse get the click?
+# The Windows look's quick settings and notifications: each button by its own place.
 paper(); out = r"D:\out\win"; open(r"D:\song.txt", "w").write("x"); q, a = app("Letter", 100, 60, 500, 300)
-A = dict(background_color="acrylic", search_shortcut="ctrl_space"); p = start("after", out, **look(widget_style="flyouts", **A)); time.sleep(7); off()
-def scan(name, box, step=(26, 14), wait=.32, park=(60, 500)):
-    # Runs over the whole panel and keeps every lit area; the pointer has to be inside it.
-    u.SetCursorPos(*park); time.sleep(.6); base = ImageGrab.grab(box); boxes = {}; wrong = []
-    for y in range(box[1] + 6, box[3] - 4, step[1]):
-        for x in range(box[0] + 8, box[2] - 6, step[0]):
-            u.SetCursorPos(x, y); time.sleep(wait); g = ImageGrab.grab(box); d = ImageChops.difference(g, base).convert("L").point(lambda v: 255 if v > 5 else 0).getbbox()
-            if not d: continue
-            b = (d[0] + box[0], d[1] + box[1], d[2] + box[0], d[3] + box[1]); boxes[b] = boxes.get(b, 0) + 1
-            if not (b[0] - 2 <= x <= b[2] + 1 and b[1] - 2 <= y <= b[3] + 1): wrong.append(((x, y), b))
-    im = base.copy(); d = ImageDraw.Draw(im)
-    for b in boxes: d.rectangle((b[0] - box[0], b[1] - box[1], b[2] - box[0] - 1, b[3] - box[1] - 1), outline=(255, 60, 60))
-    send("scan-" + name, im); say("scan", name, len(boxes), "lit areas", sorted(boxes.items(), key=lambda v: (v[0][1], v[0][0]))[:40]); check(f"{name}: the lit area is under the mouse", len(wrong) <= 1, wrong[:8]); return boxes
-def one(z, cls, name, secs=1.0): at(*zmid(z)); down(); time.sleep(secs); check(name + " opens", visible(cls)); return rect(cls)
-def clip(r): return (max(0, r[0]), max(0, r[1]), min(1920, r[2]), min(1080, r[3]))
+A = dict(background_color="acrylic", search_shortcut="ctrl_space", clock_seconds=False); p = start("after", out, **look(**A)); time.sleep(7); off(); Q, K = "HarborDockQuickSettings", "HarborDockCalendar"
+def hits():
+    x, y = 60, 500; r = rect(NOW[0]); u.SetCursorPos((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); time.sleep(.15); u.SetCursorPos((r[0] + r[2]) // 2 + 3, (r[1] + r[3]) // 2); time.sleep(.3); return {r[0]: tuple(map(int, r[1:5])) for r in table(r"D:\hits.txt")}
+NOW = [Q]
+def opened(z, cls):
+    NOW[0] = cls
+    if not visible(cls): at(*zmid(z)); down(); time.sleep(.9)
+    check(z + " opens", visible(cls)); return hits()
+def lights(name, Z, only=None):
+    # Each button lights up where it is, from its middle to near its corners, and only there.
+    b = Z["panel"]; b = tuple(b); u.SetCursorPos(60, 500); time.sleep(.7); base = ImageGrab.grab(b); im = base.copy(); d = ImageDraw.Draw(im); bad_, none = [], []
+    for n, r in Z.items():
+        if n == "panel" or (only and not only(n)): continue
+        d.rectangle((r[0] - b[0], r[1] - b[1], r[2] - b[0] - 1, r[3] - b[1] - 1), outline=(255, 60, 60))
+        for x, y in (((r[0] + r[2]) // 2, (r[1] + r[3]) // 2), (r[0] + 3, r[1] + 3), (r[2] - 4, r[3] - 4)):
+            u.SetCursorPos(x, y); time.sleep(.45); g = ImageChops.difference(ImageGrab.grab(b), base).convert("L").point(lambda v: 255 if v > 5 else 0).getbbox()
+            if not g: none.append(n); continue
+            g = (g[0] + b[0], g[1] + b[1], g[2] + b[0], g[3] + b[1])
+            if not (g[0] - 4 <= x <= g[2] + 4 and g[1] - 4 <= y <= g[3] + 4): bad_.append((n, (x, y), g))
+    send("lights-" + name, im); say(name, "buttons", len(Z) - 1, "nothing lit:", sorted(set(none)), [none.count(n) for n in sorted(set(none))]); check(f"{name}: what lights up is under the mouse", not bad_, bad_[:6])
+def click_(r): at((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); down(); time.sleep(.6)
+P = (1100, 420, 1920, 1080)
 def quick():
-    Q = "HarborDockQuickSettings"; r = clip(one("System", Q, "quick settings")); say("quick at", r); pic("quick", r); scan("quick", r)
-    L, T = r[0] + (r[2] - r[0] - 360) // 2, r[1]; say("left", L); shots = []
-    theme = lambda: subprocess.run(["reg", "query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"], capture_output=True, text=True).stdout.split()[-1:]
-    # The bottom row from the right: power, settings, pencil. Then the edit view.
-    foot = r[3] - 24 - (r[3] - r[1] > 0 and 0); H_ = 1080
-    for dx, n in ((358 - 24 + 8 - 18 + 0, "power"), (360 - 24 - 48, "settings"), (360 - 24 - 88, "pencil")):
-        if not visible(Q): one("System", Q, "again")
-        at(L + dx, foot); down(); time.sleep(.8); pic("quick-" + n, (1100, 420, 1920, 1080)); say(n, "windows", {c: visible(c) for c in (Q, "HarborDockMenu", "HarborDockSettings")}, "front", u.GetForegroundWindow())
-        if n == "settings": shut() if visible("HarborDockSettings") else None
-        if n != "pencil": esc(2); off(); down()
-    r = clip(rect(Q)); scan("quick-edit", r); c = cfg(); T = r[1]
-    for i in range(3): at(L + 24 + 108 * i + 48, T + 24 + 24); down(); time.sleep(.8); n = cfg(); say("edit click tile", i, {k_: v for k_, v in n.items() if v != c.get(k_)}); pic(f"edit-{i}", clip(rect(Q))); T = rect(Q)[1]
-    esc(2); off(); down(); time.sleep(.5)
+    Z = opened("System", Q); say("hits", Z); lights("quick", Z)
+    Z = opened("System", Q); click_(Z["Power"]); say("power", [n for n, _ in menu()], menu_up(), visible(Q)); pic("quick-power", P); esc(3); off(); down(); time.sleep(.5)
+    Z = opened("System", Q); click_(Z["Settings"]); time.sleep(1.5); say("settings", visible("HarborDockSettings")); pic("quick-settings"); shut(); esc(); off(); down(); time.sleep(.5); u.SetForegroundWindow(H(a))
+    Z = opened("System", Q); n = next(k_ for k_ in Z if k_.startswith("Devices")) if any(k_.startswith("Devices") for k_ in Z) else None
+    if n: click_(Z[n]); pic("quick-devices", P); say("devices", [n for n, _ in menu()]); esc(3)
+    reg = lambda: subprocess.run(["reg", "query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"], capture_output=True, text=True).stdout.split()[-1:]
+    Z = opened("System", Q); w = reg(); click_(Z["Tile(3)"]); time.sleep(2); n = reg(); check("Dark mode switches Windows", w != n, (w, n)); pic("quick-dark", P); Z = opened("System", Q); click_(Z["Tile(3)"]); time.sleep(2); check("and back", reg() == w, reg())
+    Z = opened("System", Q); click_(Z["Edit"]); time.sleep(.6); Z = hits(); pic("edit", P); lights("edit", Z); names = lambda: sorted(k_ for k_ in hits() if k_.startswith(("Tile", "Spare")))
+    Z = hits(); c0 = cfg(); n0 = names(); click_(Z["Tile(1)"]); n1 = names(); pic("edit-less", P); check("a tile is taken away", len([k_ for k_ in n1 if "Tile" in k_]) == len([k_ for k_ in n0 if "Tile" in k_]) - 1, (n0, n1)); Z = hits(); click_(Z["Spare(0)"]); n2 = names(); pic("edit-more", P); check("a spare is added", len([k_ for k_ in n2 if "Tile" in k_]) == len([k_ for k_ in n1 if "Tile" in k_]) + 1, (n1, n2))
+    Z = hits(); m = lambda r: ((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); drag(m(Z["Tile(0)"]), m(Z["Tile(4)"]), lambda: pic("edit-drag", P)); pic("edit-dragged", P); c1 = cfg(); say("changed settings", {k_: v for k_, v in c1.items() if v != c0.get(k_)}); Z = hits(); click_(Z["Edit"]); pic("edit-done", P); check("still open after finishing", visible(Q)); esc(2); off(); down(); time.sleep(.5)
 def notes():
-    C_ = "HarborDockCalendar"; r = clip(one("Clock", C_, "notifications")); pic("notes", r); say("calendar at", r); boxes = scan("notes", r, (24, 13)); W_ = 360
-    L = r[0] + (r[2] - r[0] - W_) // 2; T = r[1]
-    # The first card's cross, a swipe, the months, then clear all.
-    u.SetCursorPos(L + 180, T + 44 + 34); time.sleep(.5); pic("notes-hover", r); at(r[2] - (L - r[0]) - 16 - 32 + 15, T + 44 + 3 + 13); pic("notes-cross", r); down(); time.sleep(.8); r = clip(rect(C_)); pic("notes-one-gone", r); check("still open", visible(C_))
-    at(L + W_ - 16 - 52 + 30, r[1] + 23); pic("clear-hover", r); down(); time.sleep(1); r = clip(rect(C_)); pic("notes-cleared", r); scan("calendar", r, (24, 13)); esc(2); off(); down()
-def menus():
-    for t, n in ((410, "app"),):
-        x = (zones()["Widget music"][2] + zones()["Hidden"][0]) // 2; at(x, 1040); right(); time.sleep(.4); m = [v for k_, v in menu() if k_.startswith(("item", "group"))]; say("dock menu", [k_ for k_, _ in menu()]); b = (int(min(v[0] for v in m)) - 12, int(min(v[1] for v in m)) - 12, int(max(v[2] for v in m)) + 12, int(max(v[3] for v in m)) + 12); g = scan("dock-menu", b, (40, 6)); esc(2); off(); down()
-    for w in ("battery", "stocks", "resources", "weather", "codex_usage", "claude_usage", "music"):
-        z = zones().get("Widget " + w)
-        if not z or z[2] - z[0] < 5: say("not shown", w); continue
-        at(*zmid("Widget " + w)); down(); time.sleep(.9); m = [v for _, v in menu()]; b = clip(rect("HarborDockMenu")); pic("panel-" + w, b); say(w, "rows", menu())
-        if w in ("battery", "stocks", "weather"): scan("panel-" + w, b, (30, 12))
-        esc(2); off(); down()
+    Z = opened("Clock", K); say("hits", {k_: v for k_, v in Z.items() if "Day" not in k_}); lights("notes", Z, lambda n: "Day" not in n or n in ("Day(8)", "Day(20)")); n_ = lambda Z: sum(k_.startswith("Note(") for k_ in Z)
+    Z = opened("Clock", K); u.SetCursorPos(*[(Z["Note(0)"][i] + Z["Note(0)"][i + 2]) // 2 for i in (0, 1)]); time.sleep(.5); r = Z["Dismiss(0)"]; at((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); pic("cross", Z["panel"]); down(); time.sleep(1); W_ = hits(); check("one notification goes", visible(K) and n_(W_) == n_(Z) - 1, (n_(Z), n_(W_))); pic("one-gone", W_["panel"])
+    for b in ("Prev", "Next", "Next"): click_(hits()[b]); pic("month-" + b, hits()["panel"])
+    click_(hits()["ClearAll"]); time.sleep(.8); W_ = hits(); check("Clear all clears", n_(W_) == 0 and visible(K), n_(W_)); pic("cleared", W_["panel"]); esc(2); off(); down()
 def search():
     for mode in (dict(), dict(search_floating=True)):
-        n = "-".join(mode) or "dock"; conf(**look(widget_style="flyouts", **A, **mode)); time.sleep(1); at(60, 500); u.keybd_event(0x11, 0, 0, 0); key(0x20); u.keybd_event(0x11, 0, 2, 0); time.sleep(.8); check("search opens " + n, visible("HarborDockSearch"))
-        for ch in "NOTE": key(ord(ch))
-        time.sleep(1.8); r = clip(rect("HarborDockSearch")); say("search at", r); pic("search-" + n, r); base = None; seen = []
-        for y in range(r[1] + 4, r[3] - 60 if not mode else r[3] - 4, 12):
-            u.SetCursorPos((r[0] + r[2]) // 2, y); time.sleep(.35); g = ImageGrab.grab(r)
-            if base is None: base = g; last = g; continue
-            d = ImageChops.difference(g, last).convert("L").point(lambda v: 255 if v > 5 else 0).getbbox(); seen.append((y, d and (d[1] + r[1], d[3] + r[1]))); last = g
-        say("search light moves", n, seen); esc(2); time.sleep(.6)
-def settings_page():
-    conf(**look(widget_style="flyouts", **A)); time.sleep(1); r = settings(out); page(1); tab("Hiding"); s = rect("HarborDockSettings"); pic("settings", s); scan("settings", (s[0] + 8, s[1] + 60, s[2] - 8, min(s[3], s[1] + 560)), (70, 13)); shut()
-for f in (quick, notes, menus, search, settings_page): section(f)
+        n = "-".join(mode) or "dock"
+        for edge in ("top", "bottom"):
+            conf(**look(**A, **mode)); time.sleep(1); at(60, 500); u.keybd_event(0x11, 0, 0, 0); key(0x20); u.keybd_event(0x11, 0, 2, 0); time.sleep(.8)
+            for ch in "NOTE": key(ord(ch))
+            time.sleep(1.8); r = rect("HarborDockSearch"); x = (r[0] + r[2]) // 2
+            # The Notepad row sits by the field: below it when floating, above it in the dock. Runs over the whole list, then clicks that row near one edge.
+            seen = []; u.SetCursorPos(x, 400 if mode else 780)
+            for y in range(r[1] + 10, r[3] - 8, 4):
+                u.SetCursorPos(x, y); time.sleep(.13); g = ImageGrab.grab((x + 90, max(0, r[1]), x + 91, min(1080, r[3]))); seen.append((y, [i + max(0, r[1]) for i in range(g.height) if g.getpixel((0, i))[0] > 38 and g.getpixel((0, i))[0] < 70]))
+            bad_ = [(y, s[0], s[-1]) for y, s in seen if s and len(s) < 60 and not (s[0] - 5 <= y <= s[-1] + 5)]; rows_ = sorted({(s[0], s[-1]) for _, s in seen if 30 < len(s) < 60}); say("search rows", n, rows_); check(f"search {n}: the lit row is under the mouse", len(bad_) <= 2, bad_[:6])
+            if not rows_: continue
+            t = rows_[0] if mode else rows_[-1]; at(x, t[0] + 3 if edge == "top" else t[1] - 3); pic(f"search-{n}-{edge}", (max(0, r[0]), max(0, r[1]), r[2], min(1080, r[3]))); down(); time.sleep(2.5); f = u.GetForegroundWindow(); b = C.create_unicode_buffer(200); u.GetWindowTextW(H(f), b, 200); check(f"search {n}: a click near the {edge} edge opens Notepad", "Notepad" in b.value, b.value); u.PostMessageW(H(f), 0x10, 0, 0) if "Notepad" in b.value else None; time.sleep(.8); esc(2)
+for f in (quick, notes, search): section(f)
 q.kill(); done(p, out)
