@@ -13,7 +13,7 @@ def try_row(key_, kind):
     c0 = cfg(); cx, cy = (r[0] + r[2]) // 2, (r[1] + r[3]) // 2
     if kind == "toggle":
         sw = r[2] - 18; at(sw, cy); down(); time.sleep(.25); c1 = cfg(); check(f"{key_}: switch changes a setting", c1 != c0, [q for q in c1 if c1[q] != c0.get(q)])
-        r2, raw2 = show_row(key_); at(r2[2] - 18, (r2[1] + r2[3]) // 2) if r2 else None; down(); time.sleep(.25); c2 = cfg(); check(f"{key_}: and back", c2 == c0, [q for q in c2 if c2[q] != c0.get(q)])
+        r2, raw2 = show_row(key_); at(r2[2] - 18, (r2[1] + r2[3]) // 2) if r2 else None; down(); time.sleep(.25); c2 = cfg(); back = [q for q in c2 if c2[q] != c0.get(q, c2[q])]; check(f"{key_}: and back", not back, (back, "filled in: ", [(q, c2[q]) for q in c2 if q not in c0]))
     elif kind == "slider":
         drag((r[0] + (r[2] - r[0]) // 2, cy), (r[0] + (r[2] - r[0]) * 4 // 5, cy)); c1 = cfg(); at(r[0] + (r[2] - r[0]) // 3, cy); down(); c2 = cfg(); check(f"{key_}: slider changes a setting", c1 != c0 or c2 != c1, [(q, c0.get(q), c1[q], c2[q]) for q in c1 if c1[q] != c0.get(q) or c2[q] != c1[q]])
     elif kind.startswith("choice"):

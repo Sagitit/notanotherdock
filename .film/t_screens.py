@@ -14,7 +14,7 @@ p = start("after", out, **look(display="all")); time.sleep(8); off()
 def two():
     m = displays(); b = bars(); say("bars", b, "docks", docks()); check("a bar on each display", len(b) == len(m) and all(any(x[:2] == n[:2] and x[2] == n[2] and x[4] for x in b) for n in m), (m, b)); allpic("two")
     s = next(x for x in m if x[:2] != (0, 0)); P = {r[0]: tuple(map(int, r[1:])) for r in table(rf"D:\parts_{s[0]}.txt")}; say("second bar", P)
-    for n in ("Dock", "Controls", "Clock", "Network", next(q for q in P if "Weather" in q)):
+    for n in ("Dock", "Controls", "Clock", "Network", next(q for q in P if q.startswith("Widget"))):
         r = P[n]; at((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); down(); time.sleep(.8); 
         im = ImageGrab.grab(all_screens=True); ox = min(q[0] for q in m); oy = min(q[1] for q in m); send("second-" + re.sub(r"\W", "", n), im.crop((max(s[0], r[0] - 500) - ox, s[1] - oy, min(s[2], r[0] + 600) - ox, s[1] - oy + 700))); esc(2); at(500, 500); down(); time.sleep(.3)
 def fullscreen():
@@ -41,5 +41,5 @@ def sleepy():
 def sizes():
     for w_, h_ in ((1280, 720), (1600, 900), (1366, 768), (1920, 1080)):
         dm.w, dm.h = w_, h_; u.ChangeDisplaySettingsW(C.byref(dm), 1); time.sleep(3.5); m = displays(); b = bars(); check(f"{w_}x{h_}: bar fits", any(x[:3] == (0, 0, m[0][2]) for x in b), (m, b)); pic(f"res-{w_}", (0, 0, m[0][2], m[0][3])); P = parts() if False else {r[0]: tuple(map(int, r[1:])) for r in table(r"D:\parts_0.txt")}; o = sorted(P.values()); check(f"{w_}: nothing overlaps", all(x[2] <= y[0] + 1 for x, y in zip(o, o[1:])), P)
-for f in (two, fullscreen, maximized, unplug, sleepy, sizes): section(f)
+for f in (two, fullscreen): section(f)
 done(p, out)

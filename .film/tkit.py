@@ -71,7 +71,7 @@ def app(title, *geo, full=False, mode=""):
     # A plain window with a text box.
     f = r"D:\app.py"; open(f, "w").write("""import tkinter as tk, sys
 r = tk.Tk(); r.title(sys.argv[1]); x, y, w, h, full = map(int, sys.argv[2:7]); r.geometry(f'{w}x{h}+{x}+{y}'); c = tk.Text(r, bg='#f4f4f0', font=('Segoe UI', 14)); c.pack(fill='both', expand=1); c.insert('1.0', 'The quick brown fox jumps over the lazy dog\\n' * 60)
-if full: r.overrideredirect(1); r.geometry(f'{w}x{h}+{x}+{y}'); r.lift()
+if full: r.update(); r.attributes('-fullscreen', True)
 r.after(200, lambda: (r.focus_force(), c.focus_set())); r.mainloop()""")
     x, y, w, h = geo; q = subprocess.Popen([sys.executable, f, title, *map(str, (x, y, w, h, int(full)))], creationflags=0x08000000)
     for _ in range(100):
@@ -79,6 +79,10 @@ r.after(200, lambda: (r.focus_force(), c.focus_set())); r.mainloop()""")
         if h_ and u.IsWindowVisible(H(h_)): break
         time.sleep(.1)
     time.sleep(1); return q, h_
+def cap(h, i):
+    # Clicks a title bar button like a person: 0 minimize, 1 maximize, 2 close.
+    w, r = W.RECT(), W.RECT(); u.GetWindowRect(H(h), C.byref(w)); dwm.DwmGetWindowAttribute(H(h), 5, C.byref(r), 16); n = (r.right - r.left) / 3
+    u.SetCursorPos(int(w.left + r.left + n * (i + .5)), w.top + (r.top + r.bottom) // 2 + 4)
 def front(h): 
     u.keybd_event(0x12, 0, 0, 0); u.SetForegroundWindow(H(h)); u.keybd_event(0x12, 0, 2, 0); time.sleep(.6)
 def part(t): return next((n for n in parts() if t in n), None)

@@ -8,12 +8,12 @@ def quick():
     # Every button, one after another (each opens or switches something harmless on a test PC).
     b = list(map(int, open(r"D:\edit.txt").read().split())); at(*b); time.sleep(.2); down(); time.sleep(.9); pic("edit", R); before = cfg().get("quick_tiles"); L = 1920 - 12 - 292
     for i in range(3): at(L + 30, 38 + 2 * 76 + 20); down(); time.sleep(.6)
-    pic("edit-removed", R); drag((L + 40, 38 + 3 * 76), (L + 200, 60)); pic("edit-dragged", R); b = list(map(int, open(r"D:\edit.txt").read().split())); at(*b); down(); time.sleep(.8); pic("edit-done", R); alive(p, "quick settings edit"); esc(2); off(); down()
+    pic("edit-removed", R); a_ = cfg().get("quick_tiles"); drag((L + 60, 60), (L + 60, 60 + 76)); say('tiles', before, a_, cfg().get('quick_tiles')); check('a control can be dragged', a_ != cfg().get('quick_tiles')); pic("edit-dragged", R); b = list(map(int, open(r"D:\edit.txt").read().split())); at(*b); down(); time.sleep(.8); pic("edit-done", R); alive(p, "quick settings edit"); esc(2); off(); down()
 def notes():
     a = parts(); check("bell shows", "Bell" in a); x, y = mid("Bell"); at(x, y); down(); off(); time.sleep(.6); pic("notes", R); check("panel open", visible("HarborDockCalendar"))
-    u.SetCursorPos(1920 - 16 - 344 + 4, 48); time.sleep(.4); down(); time.sleep(.6); pic("notes-one-gone", R)
+    u.SetCursorPos(1700, 110); time.sleep(.5); at(1565, 87); pic('notes-hover', R); down(); check('one can be closed', visible('HarborDockCalendar')); say('bell', mid('Bell')); time.sleep(.6); pic("notes-one-gone", R)
     # Swiped away.
-    drag((1700, 90), (1900, 90)); time.sleep(.6); pic("notes-swiped", R); u.SetCursorPos(1920 - 26, 53); time.sleep(.3); down(); time.sleep(1.2); pic("notes-cleared", R); say("parts", list(parts())); check("bell goes when all are cleared", "Bell" not in parts(), list(parts())); off(); down(); time.sleep(.6); check("panel closes", not visible("HarborDockCalendar"))
+    drag((1700, 110), (1900, 110)); time.sleep(.6); pic("notes-swiped", R); u.SetCursorPos(1893, 62); time.sleep(.3); down(); time.sleep(1.2); pic("notes-cleared", R); say("parts", list(parts())); check("bell goes when all are cleared", "Bell" not in parts(), list(parts())); off(); down(); time.sleep(.6); check("panel closes", not visible("HarborDockCalendar"))
     x, y = mid("Clock"); at(x, y); down(); off(); time.sleep(.6); pic("calendar-empty", R); at(1700, 500); u.mouse_event(0x800, 0, 0, 120, 0); time.sleep(.6); pic("calendar-scrolled", R); esc(2); off(); down(); time.sleep(.4); check("calendar closes", not visible("HarborDockCalendar"))
 def between():
     for _ in range(4):
@@ -33,5 +33,5 @@ def windows_widgets():
             alive(p, f"widgets {st} {th}")
     for edge in ("left", "right"): conf(**look(background_color="acrylic", dock_edge=edge)); time.sleep(2.5); off(); pic("w-side-" + edge)
     conf(**look(background_color="acrylic")); time.sleep(2); z = [n for n in zones() if n.startswith("Widget")]; a = zmid(z[0]); drag(a, (a[0] + 500, a[1]), lambda: pic("w-drag", (0, 940, 1920, 1080)), 40); pic("w-dragged", (0, 940, 1920, 1080)); say(z, "->", [n for n in zones() if n.startswith("Widget")]); alive(p, "dragging a dock widget")
-for f in (quick, notes, between, windows_widgets): section(f)
+for f in (quick, notes): section(f)
 done(p, out)

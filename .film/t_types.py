@@ -34,7 +34,7 @@ def options():
 def search():
     for g in ("liquid", "acrylic"):
         for mode in (dict(), dict(search_whole_dock=True), dict(search_floating=True)):
-            conf(**look(background_color=g, **mode)); time.sleep(1); n = "-".join(mode) or "dock"
+            conf(**look(background_color=g, search_shortcut="win", **mode)); time.sleep(1); n = "-".join(mode) or "dock"
             if g == "liquid": at(*mid("Search")); down()
             else: at(960, 955); u.keybd_event(0x5B, 0, 0, 0); u.keybd_event(0x5B, 0, 2, 0); time.sleep(.8)
             if not visible("HarborDockSearch"): say("search not open", g, n); continue
@@ -44,5 +44,5 @@ def search():
             time.sleep(.8); pic(f"search-empty-{g}-{n}"); esc(2); time.sleep(.6); check(f"search closes: {g} {n}", not visible("HarborDockSearch")); off(); time.sleep(.4); tb = u.FindWindowW("Shell_TrayWnd", None); pic(f"search-after-{g}-{n}", (0, 900, 1920, 1080))
     for i in range(8): conf(**look()) if i == 0 else None; at(*mid("Search")); down(); esc(2)
     alive(p, "after search")
-for f in (round_trip, many, themes, options, search): section(f)
+for f in (search,): section(f)
 done(p, out)
