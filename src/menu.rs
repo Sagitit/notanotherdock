@@ -143,6 +143,39 @@ pub enum Entry {
     Tile { id: usize, drag_id: usize, name: String, path: String, appearance: IconAppearance, drop_area: RECT },
 }
 
+/// Entry `at.0`, or item `at.1` of the group there.
+fn entry_at(entries: &[Entry], at: (usize, Option<usize>)) -> Option<&Entry> {
+    let top = entries.get(at.0)?;
+    match (top, at.1) {
+        (_, None) => Some(top),
+        (Entry::Group { entries, .. }, Some(j)) => entries.get(j),
+        _ => None,
+    }
+}
+
+/// Whether a click begun on `old` still means the same on `new`, which took its place. Its numbers
+/// and ticks may have changed. Ids alone don't tell: in some lists they only count the places.
+fn same_entry(old: &Entry, new: &Entry) -> bool {
+    use crate::cards::Card;
+    match (old, new) {
+        (Entry::Item { id: a, text: s, .. }, Entry::Item { id: b, text: t, .. })
+        | (Entry::Rich { id: a, title: s, .. }, Entry::Rich { id: b, title: t, .. })
+        | (Entry::Tile { id: a, path: s, .. }, Entry::Tile { id: b, path: t, .. }) => a == b && s == t,
+        (Entry::Group { text: s, .. }, Entry::Group { text: t, .. }) => s == t,
+        (Entry::Field { id: a, .. }, Entry::Field { id: b, .. }) | (Entry::Button { id: a, .. }, Entry::Button { id: b, .. }) => a == b,
+        (Entry::Card { id: a, card: s }, Entry::Card { id: b, card: t }) => a == b && match (s, t) {
+            (Card::Quote { symbol: s, .. }, Card::Quote { symbol: t, .. }) => s == t,
+            (Card::Link { title: s, .. }, Card::Link { title: t, .. })
+            | (Card::Graph { title: s, .. }, Card::Graph { title: t, .. })
+            | (Card::Dial { title: s, .. }, Card::Dial { title: t, .. }) => s == t,
+            // (Only one of these in a menu.)
+            _ => std::mem::discriminant(s) == std::mem::discriminant(t),
+        },
+        (Entry::Spot(a), Entry::Spot(b)) => a.id == b.id && a.what == b.what,
+        _ => false,
+    }
+}
+
 /// Items that go by [`title_case`] with liquid glass: those whose id is `ours` (not the names of
 /// apps, files and windows).
 pub fn titled(mut entries: Vec<Entry>, ours: impl Fn(usize) -> bool + Copy) -> Vec<Entry> {
@@ -1042,12 +1075,7 @@ impl Menu {
     }
 
     fn entry(&self, at: (usize, Option<usize>)) -> Option<&Entry> {
-        let top = self.entries.get(at.0)?;
-        match (top, at.1) {
-            (_, None) => Some(top),
-            (Entry::Group { entries, .. }, Some(j)) => entries.get(j),
-            _ => None,
-        }
+        entry_at(&self.entries, at)
     }
 
     fn text_width(&self, txt: &str, weight: DWRITE_FONT_WEIGHT) -> f32 {
@@ -2004,6 +2032,7 @@ impl Menu {
     fn replace(&mut self, entries: Vec<Entry>) {
         let old = self.marks();
         let at = self.hover.and_then(|h| self.rows.get(h)).map(|r| r.at);
+        let held = self.pressed.and_then(|h| self.rows.get(h)).map(|r| r.at);
         let before = std::mem::replace(&mut self.entries, entries);
         // A chart's scale glides from what it was.
         for (new, old) in self.entries.iter_mut().zip(&before) {
@@ -2037,7 +2066,9 @@ impl Menu {
         }
         self.layout();
         self.hover = at.and_then(|at| self.rows.iter().position(|r| r.at == at)).filter(|&i| self.active(i));
-        self.pressed = None;
+        // A button held down meanwhile still counts, if what it's on is still there.
+        let held = held.filter(|&at| matches!((entry_at(&before, at), self.entry(at)), (Some(a), Some(b)) if same_entry(a, b)));
+        self.pressed = held.and_then(|at| self.rows.iter().position(|r| r.at == at)).filter(|&i| self.active(i));
         self.draw();
         self.start_anim();
     }
@@ -2467,6 +2498,30 @@ unsafe extern "system" fn dismiss_soon(_: HWND, _: u32, id: usize, _: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_click_survives_new_numbers_but_not_another_item() {
+        let item = |id, text: &str, on| Entry::Item { id, text: text.into(), glyph: None, mark: Mark::Tick(on), enabled: true, indent: false };
+        assert!(same_entry(&item(1, "Small", false), &item(1, "Small", true)));
+        assert!(!same_entry(&item(1, "Small", false), &item(2, "Small", false)));
+        assert!(!same_entry(&item(1, "Small", false), &item(1, "Large", false)));
+        let load = |title: &str, frac| Entry::Rich { id: 5, pic: None, badge: None, title: title.into(), detail: format!("{frac}"), frac: Some(frac) };
+        assert!(same_entry(&load("Game", 0.1), &load("Game", 0.2)));
+        assert!(!same_entry(&load("Game", 0.1), &load("Film", 0.1)));
+        let quote = |symbol: &str, price: &str| Entry::Card { id: Some(3), card: crate::cards::Card::Quote { symbol: symbol.into(), name: String::new(), price: price.into(), change: String::new(), up: true, points: vec![], before: 0.0 } };
+        assert!(same_entry(&quote("AAPL", "1"), &quote("AAPL", "2")));
+        assert!(!same_entry(&quote("AAPL", "1"), &quote("MSFT", "1")));
+        let spot = |what: &str, top| Entry::Spot(crate::cards::win::Spot { id: 7, what: what.into(), stay: false, area: D2D_RECT_F { left: 0.0, top, right: 9.0, bottom: top + 9.0 } });
+        assert!(same_entry(&spot("AAPL", 0.0), &spot("AAPL", 4.0)));
+        assert!(!same_entry(&spot("AAPL", 0.0), &spot("MSFT", 0.0)));
+        // Nothing to click, or something else altogether.
+        assert!(!same_entry(&Entry::Separator, &Entry::Separator));
+        assert!(!same_entry(&item(7, "AAPL", false), &spot("AAPL", 0.0)));
+        // In a group too.
+        let menu = [Entry::Group { text: "Size".into(), glyph: None, entries: vec![item(1, "Small", true)] }];
+        assert!(matches!(entry_at(&menu, (0, Some(0))), Some(Entry::Item { id: 1, .. })));
+        assert!(entry_at(&menu, (0, Some(1))).is_none() && entry_at(&menu, (1, None)).is_none());
+    }
 
     const PAD: f32 = STEPS.pad;
     const ROW_H: f32 = STEPS.row;
