@@ -24,7 +24,7 @@ jobs:
           foreach ($which in @('${{ matrix.what }}')) {
             Remove-Item -Recurse src
             git checkout -q a1c8491 -- src Cargo.toml Cargo.lock
-            if ($which -eq 'after') { cmd /c "git diff --binary 9b6e1ef ff44f92 -- src > D:\fix.patch"; git apply --3way D:\fix.patch; if ($LASTEXITCODE) { exit 1 } }
+            if ($which -eq 'after') { git apply .film\fix.patch; if ($LASTEXITCODE) { exit 1 } }
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
             python .film\stats.py
             python .film\marks.py
