@@ -43,6 +43,16 @@ impl Mode {
         }
     }
 
+    /// Its symbol in the soft look.
+    pub fn symbol(self) -> crate::symbols::Symbol {
+        use crate::symbols::Symbol;
+        match self {
+            Self::Efficiency => Symbol::Leaf,
+            Self::Balanced => Symbol::Gauge,
+            Self::Performance => Symbol::Bolt,
+        }
+    }
+
     pub fn short_label(self) -> &'static str {
         match self {
             Self::Efficiency => "Efficiency",
@@ -172,6 +182,18 @@ impl Action {
             Action::SignOut => '\u{F3B1}',
             Action::Restart => '\u{E777}',
             Action::ShutDown => '\u{E7E8}',
+        }
+    }
+
+    /// Its symbol in the soft look.
+    pub fn symbol(self) -> crate::symbols::Symbol {
+        use crate::symbols::Symbol;
+        match self {
+            Action::Lock => Symbol::Lock,
+            Action::Sleep => Symbol::Moon,
+            Action::SignOut => Symbol::SignOut,
+            Action::Restart => Symbol::Restart,
+            Action::ShutDown => Symbol::Power,
         }
     }
 

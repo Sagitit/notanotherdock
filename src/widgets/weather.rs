@@ -418,7 +418,6 @@ impl Widget for WeatherWidget {
         let show_word = level >= 1;
         let show_extra = level >= 2;
         let alpha = if l.stale { 0.5 } else { 0.96 };
-        let (hover, pressed) = (ctx.hover == Some(0), ctx.pressed == Some(0));
         // Its parts: 0 the icon, 1 the temperature, 2 the sky in words, 3 the high/low and city.
         // Made wider or narrower, they glide to their places, the words fading in or out.
         let used = if show_extra { full } else if show_word { with_word } else { base };
@@ -435,9 +434,6 @@ impl Widget for WeatherWidget {
         }
         let parts = self.flow.at(&target, std::time::Instant::now(), ctx.animate(), s);
         paint(ctx, surface, w, |p| {
-            if hover {
-                p.hover(0.0, w, pressed)?;
-            }
             let mid = (p.h / 2.0).round();
             for part in &parts {
                 let (x, y, a) = (part.x + c, mid + part.y, part.a);
@@ -450,7 +446,7 @@ impl Widget for WeatherWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: if show_extra { 2 } else if show_word { 1 } else { 0 }, page: 0 })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: if show_extra { 2 } else if show_word { 1 } else { 0 }, page: 0, ..Default::default() })
     }
 
     fn brief(&self) -> super::Brief {

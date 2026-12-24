@@ -12,7 +12,8 @@ pub enum Chip {
     Weather { code: u32, day: bool, temp: String, word: String, range: String, hint: Option<String>, old: bool },
     Reading { symbol: Symbol, value: String, full: Option<f32>, points: Vec<f32> },
     Quote { symbol: String, change: String, up: bool, points: Vec<f32>, old: bool },
-    Battery { symbol: Symbol, percent: u8, charging: bool },
+    /// `swing`: how its level's surface swings (see `slosh`).
+    Battery { symbol: Symbol, percent: u8, charging: bool, swing: [f32; 2] },
     /// `name`: stands in for the logo when there's none. `clay`: the provider's own colour is Claude's.
     Limit { logo: Option<Pic>, name: &'static str, label: String, value: String, full: Option<f32>, gone: Option<f32>, clay: bool },
     Load { pic: Option<Pic>, badge: Option<Pic>, name: String, value: String, detail: String, full: Option<f32>, more: usize },
@@ -46,10 +47,50 @@ fn block(look: Look) -> bool {
     look != Look::Flyouts
 }
 
-/// How dark a layer goes on the glass so that words straight on it can be read over anything
-/// (blocks have their own colours; light glass is light enough).
-pub fn veil(ctx: &Ctx) -> Option<f32> {
-    (ctx.cfg.widget_look() == Some(Look::Flyouts) && !ctx.light && !ctx.cfg.layout.dock_edge.side()).then_some(0.32)
+/// Whether each block lights up under the mouse, in its own shape, instead of the glass behind.
+pub fn lights_blocks(cfg: &crate::config::Config, id: WidgetId) -> bool {
+    id != WidgetId::Music && !cfg.layout.dock_edge.side() && cfg.widget_look().is_some_and(block)
+}
+
+/// Whether they stand in one block together: the board's batteries, whose levels fill the glass.
+fn shares_glass(look: Look, chips: &[Chip]) -> bool {
+    look == Look::Board && matches!(chips.first(), Some(Chip::Battery { .. }))
+}
+
+/// How round (DIPs) a block's own corners are, beside another one.
+fn own_corner(look: Look) -> f32 {
+    if look == Look::Tiles { 4.0 } else { 8.0 }
+}
+
+/// The same, never rounder than the glass they're in.
+fn corner(ctx: &Ctx, look: Look) -> f32 {
+    own_corner(look).min(frame(ctx).1 / ctx.s)
+}
+
+/// The shape (pixels) a widget's picture is cut to: how far in from the glass's edge, and how
+/// round. Blocks stand in a frame of the glass, following its corners; the rest fills it.
+pub fn frame(ctx: &Ctx) -> (f32, f32) {
+    let edge = if ctx.cfg.widget_look().is_some_and(block) { (5.0 * ctx.s).round() } else { 0.0 };
+    (edge, (ctx.radius - edge).max(0.0).min(ctx.h / 2.0 - edge))
+}
+
+/// The light on the blocks at `lit` (see `Drawn::lights`).
+pub fn light(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, lit: &[[f32; 2]]) -> Result<()> {
+    let look = ctx.cfg.widget_look().unwrap_or_default();
+    let (edge, round) = frame(ctx);
+    let (c, a) = if look == Look::Board && ctx.light { ((0.0, 0.0, 0.0), 0.07) } else { (WHITE, 0.12) };
+    paint(ctx, surface, w, |p: &Paint| {
+        p.pen(!ctx.light, crate::settings::theme().1, |pen| {
+            let sheet = Sheet { pen: Some(pen), w: w / p.s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true };
+            let px = |l: f32, r: f32| rect(l / p.s, edge / p.s, r / p.s, (p.h - edge) / p.s);
+            pen.rounded(px(edge, w - edge), round / p.s, || {
+                lit.iter().try_for_each(|b| {
+                    let whole = b[0] <= edge + 0.5 && b[1] >= w - edge - 0.5;
+                    sheet.fill(px(b[0], b[1]), if whole { 0.0 } else { corner(ctx, look) }, c, a)
+                })
+            })
+        })
+    })
 }
 
 /// How wide (DIPs) at its narrowest and with everything.
@@ -114,11 +155,14 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let s = ctx.s;
     let blocks = block(look);
     let edge = (5.0 * s).round();
-    let (pad, gap) = if blocks { (edge, (4.0 * s).round()) } else { (14.0 * s, 16.0 * s) };
+    let one_glass = shares_glass(look, chips);
+    let (pad, gap) = if blocks { (edge, if one_glass { 0.0 } else { (4.0 * s).round() }) } else { (14.0 * s, 16.0 * s) };
     let sizes: Vec<(f32, f32)> = chips.iter().enumerate().map(|(i, c)| widths(ctx, look, c, i == *turn.first || i == 0)).map(|(a, b)| ((a * s).ceil(), (b * s).ceil())).collect();
     let mut each: Vec<f32> = sizes.iter().map(|w| w.1).collect();
+    let needs = each.clone();
     let whole = (2.0 * pad + each.iter().sum::<f32>() + gap * each.len().saturating_sub(1) as f32).ceil();
-    let widest = each.iter().copied().fold(0.0, f32::max);
+    // (Any of them can be the first, so scrolling never changes how wide it is.)
+    let widest = chips.iter().map(|c| (widths(ctx, look, c, true).1 * s).ceil()).fold(0.0, f32::max);
     let min = (2.0 * pad + if chips.len() == 1 { sizes[0].0 } else { widest }).ceil();
     let max = whole.min(520.0 * s).max(min);
     let w = if chips.len() == 1 {
@@ -138,7 +182,7 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let first = (*turn.first).min(chips.len().saturating_sub(1));
     let items = pages::shown(&each, first, w - 2.0 * pad, gap);
     let used = items.iter().map(|&k| each[k]).sum::<f32>() + gap * items.len().saturating_sub(1) as f32;
-    // Scrolled on to others, they slide in whole; made wider or narrower, each glides to its place.
+    // Scrolled on to others, they slide in whole; made wider or narrower, one that comes in or goes opens or closes between the others.
     if *turn.drawn_first != first {
         turn.flow.jump();
         *turn.drawn_first = first;
@@ -152,39 +196,45 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let mut x = (w - used) / 2.0;
     let (mut target, mut zones) = (vec![], vec![]);
     for (i, &k) in items.iter().enumerate() {
-        target.push((k as u32, x - w / 2.0, 0.0));
+        target.push((k as u32, x / w, (x + each[k]) / w));
         zones.push([if i == 0 { 0.0 } else { x - gap / 2.0 }, if i + 1 == items.len() { w } else { x + each[k] + gap / 2.0 }]);
         x += each[k] + gap;
     }
-    // Only stocks tell which one was clicked.
+    // Only stocks tell which one was clicked; the others light up as one.
     let apart = matches!(chips.first(), Some(Chip::Quote { .. }));
-    let lit = ctx.hover.and_then(|h| zones.get(h)).copied().filter(|_| apart);
-    let parts = turn.flow.at(&target, std::time::Instant::now(), ctx.animate(), s);
-    let round = (ctx.radius - edge).max(0.0) / s;
+    let lights: Vec<Vec<[f32; 2]>> = if blocks {
+        let each: Vec<[f32; 2]> = target.iter().map(|t| [t.1 * w, t.2 * w]).collect();
+        if apart {
+            each.into_iter().map(|b| vec![b]).collect()
+        } else if one_glass {
+            vec![vec![[pad, w - pad]]]
+        } else {
+            vec![each]
+        }
+    } else {
+        vec![]
+    };
+    let parts = turn.flow.side_by_side(&target, std::time::Instant::now(), ctx.animate());
     let (_, accent) = crate::settings::theme();
     let face = face(look);
     paint(ctx, surface, w, |p: &Paint| {
-        if let Some(z) = lit.filter(|_| !blocks) {
-            p.hover(z[0], z[1], ctx.pressed == ctx.hover)?;
-        }
         p.pen(!ctx.light, accent, |pen| {
             let sheet = Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true };
-            if let Some(dark) = veil(ctx) {
-                sheet.fill(rect(0.0, 0.0, w / s, p.h / s), ctx.radius / s, (0.0, 0.0, 0.0), dark)?;
-            }
-            for part in &parts {
-                let k = part.id as usize;
-                let (Some(c), Some(&cw)) = (chips.get(k), each.get(k)) else { continue };
-                let left = (part.x + w / 2.0) / s;
-                let r = rect(left, edge / s, left + cw / s, (p.h - edge) / s);
-                pen.faded(part.a, |_| {
-                    // One block takes the glass's own corners; several, small ones of their own.
-                    let round = if items.len() == 1 { round.min((r.bottom - r.top) / 2.0) } else { round.min(if look == Look::Tiles { 4.0 } else { 8.0 }) };
-                    pen.rounded(r, if blocks { round } else { 0.0 }, || chip(&sheet, look, c, r, k == 0 || Some(&k) == items.first(), face))
-                })?;
-            }
-            if let Some(z) = lit.filter(|_| blocks) {
-                sheet.fill(rect(z[0] / s, edge / s, z[1] / s, (p.h - edge) / s), 4.0, WHITE, if ctx.pressed == ctx.hover { 0.06 } else { 0.12 })?;
+            // (The dock cuts the widget to its glass's corners: see `frame`.)
+            for &(k, l, r) in &parts {
+                let k = k as usize;
+                let (Some(c), Some(&need)) = (chips.get(k), needs.get(k)) else { continue };
+                let (l, r) = (l * w, r * w);
+                if r - l < 1.0 {
+                    continue;
+                }
+                let px = |r: f32| rect(l / s, edge / s, r / s, (p.h - edge) / s);
+                // One that's still opening or closing is drawn whole and shows as far as it's open.
+                let seen = if blocks { px(r) } else { rect(l / s, 0.0, r / s, p.h / s) };
+                let opening = chips.len() > 1 && r - l < need - 1.0;
+                let whole = px(if opening { l + need } else { r });
+                let round = if blocks && parts.len() > 1 && !one_glass { corner(ctx, look) } else { 0.0 };
+                pen.cut(seen, round.min((r - l) / s / 2.0), opening, || chip(&sheet, look, c, whole, if one_glass { l <= edge + 1.0 } else { k == 0 || Some(&k) == items.first() }, face))?;
             }
             Ok(())
         })
@@ -192,7 +242,7 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let form = if chips.len() == 1 { if w + 0.5 >= whole { 2 } else { 1 } } else { items.len() as u8 };
     // A single live tile turns over by itself now and then.
     let page = if all { if matches!(chips, [Chip::Weather { .. }]) { face as u32 } else { 0 } } else { first as u32 };
-    Ok(Shown { drawn: Drawn { w, zones: if apart { zones } else { vec![[0.0, w]] }, min, max, form, page }, items, all })
+    Ok(Shown { drawn: Drawn { w, zones: if apart { zones } else { vec![[0.0, w]] }, lights, min, max, form, page }, items, all })
 }
 
 /// Which side a live tile shows: they turn over every 8 seconds.
@@ -286,7 +336,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             s.text(change, line(l, mid + 9.0), 12.0, 600, -1, c, if *old { 0.6 } else { 1.0 })?;
             if look == Look::Board { s.chart(points, None, rect(rt - 62.0, mid - 14.0, rt, mid + 14.0), r.bottom, c) } else { Ok(()) }
         }
-        (_, Chip::Battery { symbol, percent, charging }) => {
+        (_, Chip::Battery { symbol, percent, charging, swing }) => {
             let (full, low, words) = (*percent as f32 / 100.0, *percent <= 20 && !charging, format!("{percent}%"));
             let x = (l + rt) / 2.0;
             // Charging: a bolt before the percentage, the two of them in the middle.
@@ -301,13 +351,18 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                 }
                 Look::Board => {
                     s.fill(r, 0.0, s.ink(), 0.09)?;
-                    s.fill(rect(l, mix(r.bottom, r.top, full), rt, r.bottom), 0.0, if low { (0.85, 0.42, 0.07) } else { (0.16, 0.60, 0.27) }, if s.dark() { 0.92 } else { 0.55 })?;
+                    s.liquid(r, full, *swing, if low { (0.85, 0.42, 0.07) } else { (0.16, 0.60, 0.27) }, if s.dark() { 0.92 } else { 0.55 })?;
+                    if !first {
+                        // Several share one glass, with a thin wall between them.
+                        s.fill(rect(l - 0.5, r.top, l + 0.5, r.bottom), 0.0, s.ink(), if s.dark() { 0.30 } else { 0.22 })?;
+                    }
                     s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0, x + 14.0, mid + 4.0), 19.0, s.ink(), 1.0)?;
                     bolt(s.ink(), mid + 15.0)?;
                     s.body(&words, rect(l - 4.0 + aside, mid + 6.0, rt + 4.0, mid + 24.0), 12.0, 600, 0)
                 }
                 Look::Tiles => {
-                    s.tile(r, if low { AMBER } else { BLUE }, if low { AMBER_FULL } else { BLUE_FULL }, full)?;
+                    s.fill(r, 0.0, if low { AMBER } else { BLUE }, 1.0)?;
+                    s.liquid(r, full, *swing, if low { AMBER_FULL } else { BLUE_FULL }, 1.0)?;
                     s.icon(icon(*symbol), rect(l + 5.0, r.top + 5.0, l + 27.0, r.top + 27.0), 17.0, WHITE, 1.0)?;
                     if *charging {
                         s.icon("\u{E945}", rect(rt - 19.0, r.top + 6.0, rt - 3.0, r.top + 22.0), 11.0, WHITE, 1.0)?;
@@ -410,7 +465,7 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
     let read = |symbol, title: &str, value: &str, detail: &str, i: usize, full| Reading { symbol, title: title.into(), value: value.into(), detail: detail.into(), points: past[i].clone(), full };
     let chip_of = |symbol, value: &str, i: usize, full| Chip::Reading { symbol, value: value.into(), full: Some(full), points: past[i].clone() };
     let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: "Partly cloudy".into(), range: "High 15\u{B0}, low 6\u{B0}".into(), hint: Some("Rain from 6 PM".into()), old: false };
-    let battery = |symbol, percent| Chip::Battery { symbol, percent, charging: false };
+    let battery = |symbol, percent| Chip::Battery { symbol, percent, charging: false, swing: [0.0; 2] };
     // Each island with its widths.
     let sizes = match look { Look::Flyouts => [110.0, 42.0, 34.0], Look::Board => [170.0, 88.0, 42.0], Look::Tiles => [96.0, 54.0, 52.0] };
     let islands: [Vec<Chip>; 3] = [
@@ -419,7 +474,8 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
         vec![battery(Symbol::Mouse, 78), battery(Symbol::Headphones, 12)],
     ];
     let (pad, gap) = if look == Look::Flyouts { (14.0, 16.0) } else { (5.0, 4.0) };
-    let wide = |i: usize| sizes[i] * islands[i].len() as f32 + gap * (islands[i].len() - 1) as f32 + 2.0 * pad;
+    let gaps = |i: usize| if shares_glass(look, &islands[i]) { 0.0 } else { gap };
+    let wide = |i: usize| sizes[i] * islands[i].len() as f32 + gaps(i) * (islands[i].len() - 1) as f32 + 2.0 * pad;
     let total: f32 = (0..3).map(wide).sum::<f32>() + 16.0;
     let k = ((w - 20.0) / total).min(h * 0.27 / 70.0);
     let glass = if dark { ((0.15, 0.15, 0.18), 0.86) } else { ((0.95, 0.95, 0.97), 0.86) };
@@ -432,12 +488,16 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
         for (i, chips) in islands.iter().enumerate() {
             let glass_r = rect(x, y, x + wide(i), y + 70.0);
             on.fill(glass_r, 16.0, glass.0, glass.1)?;
-            let mut cx = x + pad;
-            for (n, c) in chips.iter().enumerate() {
-                let r = rect(cx, y + 5.0, cx + sizes[i], y + 65.0);
-                small.rounded(r, if look == Look::Flyouts { 0.0 } else if chips.len() == 1 { 11.0 } else if look == Look::Tiles { 4.0 } else { 8.0 }, || chip(&on, look, c, r, n == 0, 0))?;
-                cx += sizes[i] + gap;
-            }
+            let gap = gaps(i);
+            small.rounded(rect(x + pad, y + 5.0, x + wide(i) - pad, y + 65.0), if block(look) { 11.0 } else { 0.0 }, || {
+                let mut cx = x + pad;
+                for (n, c) in chips.iter().enumerate() {
+                    let r = rect(cx, y + 5.0, cx + sizes[i], y + 65.0);
+                    small.rounded(r, if block(look) && chips.len() > 1 && gap > 0.0 { own_corner(look) } else { 0.0 }, || chip(&on, look, c, r, n == 0, 0))?;
+                    cx += sizes[i] + gap;
+                }
+                Ok(())
+            })?;
             x += wide(i) + 8.0;
         }
         // The panel over it.
@@ -494,6 +554,19 @@ impl Pen<'_> {
         self.layer(Some(shape.cast()?), 1.0, draw)
     }
 
+    /// `rounded`, and cut to `r` even when it's square if `always`.
+    fn cut(&self, r: D2D_RECT_F, round: f32, always: bool, draw: impl FnOnce() -> Result<()>) -> Result<()> {
+        if round > 0.0 || !always {
+            return self.rounded(r, round, draw);
+        }
+        unsafe {
+            self.ctx.PushAxisAlignedClip(&self.px(r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            let drawn = draw();
+            self.ctx.PopAxisAlignedClip();
+            drawn
+        }
+    }
+
     fn layer(&self, shape: Option<ID2D1Geometry>, a: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
         use std::mem::ManuallyDrop;
         unsafe {
@@ -534,4 +607,18 @@ pub fn backdrop(look: Look, id: WidgetId, song: Option<Rgb>) -> Option<(Rgb, Rgb
 /// `id` stands on a colour of its own, so its words are white whatever the glass.
 pub fn on_colour(cfg: &crate::config::Config, id: WidgetId) -> bool {
     (cfg.layout.dock_edge.side() || id == WidgetId::Music) && cfg.widget_look().is_some_and(|l| l != Look::Flyouts)
+}
+
+#[test]
+fn only_blocks_light_up_by_themselves() {
+    let mut cfg = crate::config::Config::default();
+    cfg.appearance.background_color = "system".into();
+    for (style, own) in [("board", true), ("tiles", true), ("flyouts", false)] {
+        cfg.widgets.widget_style = style.into();
+        assert_eq!(lights_blocks(&cfg, WidgetId::ClaudeUsage), own, "{style}");
+        assert!(!lights_blocks(&cfg, WidgetId::Music));
+    }
+    cfg.widgets.widget_style = "board".into();
+    cfg.appearance.background_color = "liquid".into();
+    assert!(!lights_blocks(&cfg, WidgetId::Stocks));
 }

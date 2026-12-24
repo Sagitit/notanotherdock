@@ -11,8 +11,10 @@ use windows::core::*;
 /// Premultiplied BGRA, width, height.
 type Pixels = (Vec<u8>, u32, u32);
 
-/// Pictures bigger than this (a side, in pixels) aren't opened.
-const MOST: u32 = 4096;
+/// Pictures with more pixels than this aren't opened: they could take too much memory.
+const MOST: u64 = 110_000_000;
+/// Bigger ones than this (a side, in pixels) are made smaller while they're read.
+const ENOUGH: u32 = 1024;
 
 /// The picture at `path`, to fit a square of `side` pixels. One of a single colour takes `ink`
 /// (red, green, blue, opacity) like the bar's own symbols; others keep their colours.
@@ -44,18 +46,30 @@ pub fn picture(path: &str, side: u32, ink: [f32; 4]) -> Option<Arc<Pixels>> {
 }
 
 /// Copies the picture at `from` to the dock's own folder, instead of the one there, so it stays when
-/// the file is moved or its drive goes. Returns where the copy is, or None if it isn't a picture that
-/// can be shown.
-pub fn keep(from: &Path) -> Option<PathBuf> {
-    load(from.to_str()?, 32).ok()?;
+/// the file is moved or its drive goes. Returns where the copy is, or what to tell the person.
+pub fn keep(from: &Path) -> std::result::Result<PathBuf, &'static str> {
+    const BROKEN: &str = "This file couldn't be opened as a picture. Try a PNG, JPG or ICO file.";
+    let path = from.to_str().ok_or(BROKEN)?;
+    let factory = wic().map_err(|_| BROKEN)?;
+    let (_, w, h) = biggest(&factory, path).map_err(|_| BROKEN)?;
+    if too_big(w, h) {
+        return Err("This picture is too big. It can have up to 110 megapixels.");
+    }
+    load(path, 32).map_err(|_| BROKEN)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_nanos());
-    let to = copy(from, &crate::config::config_dir().join("bar-icon"), now);
-    to.inspect_err(|e| crate::health::log(&format!("the top bar's picture couldn't be copied: {e}"))).ok()
+    let folder = crate::config::config_dir().join("bar-icon");
+    // Of a big one a smaller copy is enough, and quicker to read each time.
+    let small = w.max(h) > ENOUGH;
+    let name = if small { from.with_extension("png") } else { from.to_path_buf() };
+    copy(&name, &folder, now, |to| if small { shrink(path, to).map_err(std::io::Error::other) } else { std::fs::copy(from, to).map(|_| ()) }).map_err(|e| {
+        crate::health::log(&format!("the top bar's picture couldn't be copied: {e}"));
+        "The picture couldn't be copied to the dock's folder."
+    })
 }
 
-/// Puts a copy of `from` in `folder` and takes the others there away. Each has a folder of its own:
+/// Has `write` put a copy of `from` in `folder` and takes the others there away. Each has a folder of its own:
 /// another picture of the same name is another path. It's named after `mark`, or the next number free.
-fn copy(from: &Path, folder: &Path, mut mark: u128) -> std::io::Result<PathBuf> {
+fn copy(from: &Path, folder: &Path, mut mark: u128, write: impl Fn(&Path) -> std::io::Result<()>) -> std::io::Result<PathBuf> {
     let old: Vec<PathBuf> = std::fs::read_dir(folder).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
     while folder.join(mark.to_string()).exists() {
         mark += 1;
@@ -63,35 +77,99 @@ fn copy(from: &Path, folder: &Path, mut mark: u128) -> std::io::Result<PathBuf> 
     let own = folder.join(mark.to_string());
     std::fs::create_dir_all(&own)?;
     let to = own.join(from.file_name().ok_or(std::io::ErrorKind::InvalidInput)?);
-    std::fs::copy(from, &to)?;
+    write(&to)?;
     for old in old {
         let _ = std::fs::remove_dir_all(old);
     }
     Ok(to)
 }
 
-fn load(path: &str, side: u32) -> Result<Pixels> {
+fn wic() -> Result<IWICImagingFactory> {
+    unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+}
+
+fn too_big(w: u32, h: u32) -> bool {
+    w as u64 * h as u64 > MOST
+}
+
+/// The picture in the file at `path`, and its size. An icon file holds several: the biggest.
+fn biggest(factory: &IWICImagingFactory, path: &str) -> Result<(IWICBitmapFrameDecode, u32, u32)> {
     unsafe {
-        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let decoder = factory.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-        // An icon file holds several sizes: the biggest.
-        let mut best: Option<(u32, IWICBitmapFrameDecode)> = None;
+        let mut best: Option<(IWICBitmapFrameDecode, u32, u32)> = None;
         for i in 0..decoder.GetFrameCount()?.min(32) {
             let frame = decoder.GetFrame(i)?;
             let (mut w, mut h) = (0, 0);
             frame.GetSize(&mut w, &mut h)?;
-            if w > MOST || h > MOST {
-                return Err(Error::new(windows::Win32::Foundation::E_INVALIDARG, "it's too big"));
-            }
-            if best.as_ref().is_none_or(|b| w > b.0) {
-                best = Some((w, frame));
+            if best.as_ref().is_none_or(|b| w > b.1) {
+                best = Some((frame, w, h));
             }
         }
-        let frame = best.ok_or(windows::Win32::Foundation::E_INVALIDARG)?.1;
+        best.ok_or(windows::Win32::Foundation::E_INVALIDARG.into())
+    }
+}
+
+/// The picture at `path` in memory, the right way up and no bigger than `ENOUGH`.
+fn opened(factory: &IWICImagingFactory, path: &str) -> Result<IWICBitmap> {
+    unsafe {
+        let (frame, w, h) = biggest(factory, path)?;
+        if too_big(w, h) {
+            return Err(Error::new(windows::Win32::Foundation::E_INVALIDARG, "it's too big"));
+        }
+        // Which way a phone was held is only noted in its photos.
+        let turned = frame.GetMetadataQueryReader().and_then(|m| {
+            let mut v = PROPVARIANT::default();
+            m.GetMetadataByName(w!("System.Photo.Orientation"), &mut v)?;
+            u16::try_from(&v)
+        });
+        let mut source: IWICBitmapSource = frame.cast()?;
+        if w.max(h) > ENOUGH {
+            let k = ENOUGH as f32 / w.max(h) as f32;
+            let small = factory.CreateBitmapScaler()?;
+            small.Initialize(&source, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), WICBitmapInterpolationModeFant)?;
+            source = small.cast()?;
+        }
         let whole = factory.CreateFormatConverter()?;
-        whole.Initialize(&frame, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-        // Kept in memory: it's read twice.
+        whole.Initialize(&source, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        // Kept in memory: it's read more than once.
         let whole = factory.CreateBitmapFromSource(&whole, WICBitmapCacheOnLoad)?;
+        let turn = match turned.unwrap_or(1) {
+            3 => WICBitmapTransformRotate180,
+            6 => WICBitmapTransformRotate90,
+            8 => WICBitmapTransformRotate270,
+            _ => return Ok(whole),
+        };
+        let upright = factory.CreateBitmapFlipRotator()?;
+        upright.Initialize(&whole, turn)?;
+        factory.CreateBitmapFromSource(&upright, WICBitmapCacheOnLoad)
+    }
+}
+
+/// Writes the picture at `path` to `to` as a PNG no bigger than `ENOUGH`.
+fn shrink(path: &str, to: &Path) -> Result<()> {
+    unsafe {
+        let factory = wic()?;
+        let picture = opened(&factory, path)?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(to), windows::Win32::Foundation::GENERIC_WRITE.0)?;
+        let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+        let frame = frame.ok_or(windows::Win32::Foundation::E_FAIL)?;
+        frame.Initialize(None)?;
+        let mut format = GUID_WICPixelFormat32bppBGRA;
+        frame.SetPixelFormat(&mut format)?;
+        frame.WriteSource(&picture, std::ptr::null())?;
+        frame.Commit()?;
+        encoder.Commit()
+    }
+}
+
+fn load(path: &str, side: u32) -> Result<Pixels> {
+    unsafe {
+        let factory = wic()?;
+        let whole = opened(&factory, path)?;
         let (mut w, mut h) = (0, 0);
         whole.GetSize(&mut w, &mut h)?;
         let mut pixels = vec![0u8; (w * h * 4) as usize];
@@ -167,13 +245,41 @@ fn the_bars_picture_is_kept_as_a_copy() {
     let (from, folder) = (at.join("leaf.png"), at.join("kept"));
     std::fs::create_dir_all(&at).unwrap();
     std::fs::write(&from, "one").unwrap();
-    let first = copy(&from, &folder, 7).unwrap();
+    let copy = |from: &Path| copy(from, &folder, 7, |to| std::fs::copy(from, to).map(|_| ())).unwrap();
+    let first = copy(&from);
     std::fs::write(&from, "two").unwrap();
     // Chosen again at the same moment, also from where it's kept: only the newest stays.
-    let second = copy(&from, &folder, 7).unwrap();
-    let third = copy(&second, &folder, 7).unwrap();
+    let second = copy(&from);
+    let third = copy(&second);
     std::fs::remove_file(&from).unwrap();
     assert!(first != second && second != third && std::fs::read_dir(&folder).unwrap().count() == 1);
     assert_eq!((std::fs::read_to_string(&third).unwrap().as_str(), third.file_name().unwrap().to_str()), ("two", Some("leaf.png")));
+    std::fs::remove_dir_all(&at).unwrap();
+}
+
+#[test]
+fn a_big_photo_is_kept_smaller() {
+    let at = std::env::temp_dir().join(format!("dock-bar-photo-{}", std::process::id()));
+    std::fs::create_dir_all(&at).unwrap();
+    let (from, to) = (at.join("photo.bmp"), at.join("photo.png"));
+    // 5000 x 2500, the left half red and the right half blue.
+    let (w, h) = (5000u32, 2500u32);
+    let mut file = b"BM".to_vec();
+    for v in [54 + w * h * 3, 0, 54, 40, w, h, 24 << 16 | 1, 0, 0, 0, 0, 0, 0] {
+        file.extend(v.to_le_bytes());
+    }
+    for _ in 0..h {
+        file.extend((0..w).flat_map(|x| if x < w / 2 { [0, 0, 255] } else { [255, 0, 0] }));
+    }
+    std::fs::write(&from, file).unwrap();
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
+    shrink(from.to_str().unwrap(), &to).unwrap();
+    let (_, w, h) = biggest(&wic().unwrap(), to.to_str().unwrap()).unwrap();
+    assert_eq!((w, h), (1024, 512));
+    let (pixels, w, h) = load(to.to_str().unwrap(), 32).unwrap();
+    assert_eq!((w, h, &pixels[..4], &pixels[pixels.len() - 4..]), (32, 16, &[0, 0, 255, 255][..], &[255, 0, 0, 255][..]));
+    assert!(too_big(12_000, 12_000) && !too_big(12_000, 9_000));
     std::fs::remove_dir_all(&at).unwrap();
 }

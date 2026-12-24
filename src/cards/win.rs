@@ -280,7 +280,7 @@ impl Panel {
                         limits.push(Limit { title, detail, value, full, gone, clay: w.id() == WidgetId::ClaudeUsage });
                     }
                     Card::Song { pic, title, artist, at } => song = Some(Song { pic, title, artist, at, buttons: vec![] }),
-                    Card::Link { .. } => {}
+                    Card::Link { .. } | Card::Choice { .. } => {}
                 },
                 _ => {}
             }
@@ -470,7 +470,8 @@ impl Sheet<'_> {
     fn card(&self, r: D2D_RECT_F) -> Result<()> {
         if self.dock {
             // (Cut to its corners by whoever draws it.)
-            return if self.dark() { self.fill(r, 0.0, (0.0, 0.0, 0.0), 0.36) } else { self.fill(r, 0.0, WHITE, 0.70) };
+            // Thin enough for the wallpaper to come through like in the rest of the dock.
+            return self.fill(r, 0.0, WHITE, if self.dark() { 0.09 } else { 0.40 });
         }
         let (fill, line) = if self.dark() { ((WHITE, 0.051), ((0.0, 0.0, 0.0), 0.10)) } else { ((WHITE, 0.70), ((0.0, 0.0, 0.0), 0.059)) };
         self.fill(r, 4.0, fill.0, fill.1)?;
@@ -547,6 +548,25 @@ impl Sheet<'_> {
             p.ctx.SetTransform(&was);
             drawn
         }
+    }
+
+    /// Liquid in `r`, `full` of it filled, its surface swinging (see `slosh`): behind it, fainter,
+    /// the far side of the surface, which swings the other way. At rest there's one level line.
+    fn liquid(&self, r: D2D_RECT_F, full: f32, swing: [f32; 2], c: Rgb, a: f32) -> Result<()> {
+        let level = mix(r.bottom, r.top, full.clamp(0.0, 1.0));
+        let Some(p) = self.pen.filter(|_| swing != [0.0; 2] && full > 0.0) else {
+            return self.fill(rect(r.left, level, r.right, r.bottom), 0.0, c, a);
+        };
+        // (It never leaves the glass, and a little liquid makes little waves.)
+        let k = ((r.bottom - level) / 14.0).min(1.0);
+        for (way, a) in [([-0.7 * swing[0], 0.8 * swing[1]], a * 0.45), (swing, a)] {
+            let points: Vec<_> = (0..=20).map(|i| {
+                let x = i as f32 / 20.0;
+                D2D_POINT_2F { x: mix(r.left, r.right, x), y: (level - k * crate::widgets::slosh::rise(way, x)).clamp(r.top, r.bottom) }
+            }).collect();
+            p.water(&points, r.bottom, c, a)?;
+        }
+        Ok(())
     }
 
     /// A tile in `c`, filled up to `full` in `more`.

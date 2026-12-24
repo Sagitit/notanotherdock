@@ -38,7 +38,6 @@ pub(super) const GRID_X: f32 = (W - 7.0 * CELL_W) / 2.0;
 const MONTH_CARD_H: f32 = GRID_Y - MONTH_CARD_Y + 6.0 * CELL_H + 8.0;
 const FOOT_Y: f32 = MONTH_CARD_Y + MONTH_CARD_H + 16.0;
 const FOOT_H: f32 = 24.0;
-const FOOT_W: f32 = 100.0;
 pub(super) const MONTH_H: f32 = FOOT_Y + FOOT_H + 14.0;
 
 /// How tall a notification's card is with `lines` lines under its title.
@@ -102,7 +101,6 @@ impl Calendar {
         let top = self.nh;
         // Where card `i` starts, and how tall it is.
         let card = |i: usize| (self.tops(self.notes.iter().take(MAX_CARDS)).get(i).copied().unwrap_or(NOTE_HEAD), self.notes.get(i).map_or(0.0, |n| self.card_h(n)));
-        let foot = (W - FOOT_W - 8.0 - FOOT_H) / 2.0;
         match hit {
             Hit::Note(i) => self.card_rect(card(i).0, card(i).1),
             // (On the card's corner, a little outside it.)
@@ -112,8 +110,7 @@ impl Calendar {
             Hit::Next => r(W - SIDE - 42.0, top + MONTH_Y, 28.0, 28.0),
             Hit::Day(i) => self.cell(i),
             Hit::ClearAll => r(W - SIDE - SMALL, HEAD_Y - SMALL / 2.0, SMALL, SMALL),
-            Hit::Widgets => r(foot, top + FOOT_Y, FOOT_W, FOOT_H),
-            Hit::Close => r(foot + FOOT_W + 8.0, top + FOOT_Y, FOOT_H, FOOT_H),
+            Hit::Close => r((W - FOOT_H) / 2.0, top + FOOT_Y, FOOT_H, FOOT_H),
             Hit::More | Hit::Notifications => {
                 let (n, _) = self.cards();
                 if self.notes_allowed && n > 0 {
@@ -319,9 +316,6 @@ impl Calendar {
             text(&d.d.to_string(), r, 13.0, if is_today { bold } else { normal }, centre, ink)?;
         }
 
-        let r = self.button(Hit::Widgets);
-        pen.button(r, hovered(Hit::Widgets))?;
-        text("Edit Widgets", r, 13.0, normal, centre, pen.ink(0.75))?;
         round_button(Hit::Close, Symbol::Close, 11.0)?;
         // (Laid down once this drawing is done: glass is drawn as well, and only one goes on at a time.)
         *self.pieces.borrow_mut() = pen.pieces.into_inner();

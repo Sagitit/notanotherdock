@@ -64,6 +64,8 @@ pub const TIMER_DROP_LEAVE: usize = 21;
 pub const TIMER_BOUNCE: usize = 22;
 pub const TIMER_VISIBILITY: usize = 23;
 pub const TIMER_DESKTOP_ICONS: usize = 24;
+/// The last background has faded out.
+pub const TIMER_FADED: usize = 25;
 /// The Recycle Bin's picture, as an icon "path": BIN_ICON + "full" or "empty".
 pub(crate) const BIN_ICON: &str = "::bin-";
 
@@ -322,6 +324,13 @@ struct LiveLayout {
     radius: f32,
 }
 
+struct Leaving {
+    ghost: ContainerVisual,
+    _copy: Option<crate::liquid::Liquid>,
+    /// Where the middle of the apps was.
+    middle: f32,
+}
+
 #[derive(Default)]
 struct DockVisuals {
     live: Option<LiveLayout>,
@@ -331,6 +340,8 @@ struct DockVisuals {
     assembling: bool,
     #[cfg(test)]
     region_updates: std::cell::Cell<usize>,
+    /// All of the dock (its plate and what's on it).
+    whole: Option<ContainerVisual>,
     scene: Option<ContainerVisual>,
     app_layer: Option<ContainerVisual>,
     anims: Option<ImplicitAnimationCollection>,
@@ -339,6 +350,10 @@ struct DockVisuals {
     g: Option<CompositionPropertySet>,
     /// Liquid glass's live copy of the screen behind the dock (only while that theme is on).
     liquid: Option<crate::liquid::Liquid>,
+    /// Which background was last built, and what's left of the one before while it fades out (with
+    /// the copy of the screen it shows).
+    kind: String,
+    leaving: Option<Leaving>,
     /// Mica's blurred wallpaper, sized and placed like the display behind the dock window.
     mica: Option<ContainerVisual>,
     /// Acrylic's fine grain, as big as the dock window.
@@ -495,8 +510,10 @@ struct SearchLayout {
     squash: bool,
     /// When the pills are in (or out again) and everything has settled.
     until: Option<std::time::Instant>,
+    /// The search field's ends the pills last went to or came from.
+    to: Option<(i32,i32)>,
     /// What the side pills follow, kept alive for as long as they do.
-    ties: std::cell::RefCell<Vec<squash::Tie>>,
+    tied: std::cell::RefCell<Option<squash::Tied>>,
 }
 
 pub struct Dock {
@@ -712,6 +729,10 @@ impl Dock {
         };
         self.refresh();
         self.visuals.assembling = false;
+        if let Err(e) = self.fade_over() {
+            crate::health::log(&format!("one background couldn't fade into the other: {}", e.message()));
+            self.faded();
+        }
         self.publish_tray_spots();
         if self.previewing_layout { return; }
         unsafe {
@@ -917,6 +938,28 @@ impl Dock {
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
         let root = self.gfx.root.clone();
+        // Another kind of background: the dock as it was stays on top, and fades out.
+        let kind = self.cfg.background_kind();
+        let fades = self.built && !self.visuals.kind.is_empty() && self.visuals.kind != kind
+            && self.search.bar.is_none() && self.cfg.dock_ms() > 0 && !crate::motion::reduced();
+        self.visuals.kind = kind;
+        let before = match self.visuals.leaving.take() {
+            // (Changed again before it was gone: its copy of the screen may be of use.)
+            Some(l) => { let _ = root.Children()?.Remove(&l.ghost); l._copy }
+            None => None,
+        };
+        let ghost = if fades {
+            let was: Vec<Visual> = root.Children()?.into_iter().collect();
+            let ghost = c.CreateContainerVisual()?;
+            ghost.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            root.Children()?.RemoveAll()?;
+            for v in &was {
+                ghost.Children()?.InsertAtTop(v)?;
+            }
+            Some(ghost)
+        } else { None };
+        let mut gone = None;
+        let middle = (self.rest.left + self.rest.right) / 2.0;
         root.Children()?.RemoveAll()?;
         self.gfx.orient_dock(axis_matrix(self.cfg.layout.dock_edge,self.depth() as f32,false))?;
         // Liquid glass and steady blur capture the screen behind the dock; the other looks
@@ -925,6 +968,9 @@ impl Dock {
             if self.visuals.liquid.as_ref().is_some_and(|l| l.visible != self.cfg.behavior.show_in_recordings) {
                 // "Show in recordings" changed: the old copy goes first (it shares the window).
                 self.visuals.liquid = None;
+            }
+            if self.visuals.liquid.is_none() {
+                self.visuals.liquid = before.filter(|l| l.visible == self.cfg.behavior.show_in_recordings);
             }
             if self.visuals.liquid.is_none() {
                 self.visuals.liquid = crate::liquid::Liquid::new(&c, self.hwnd, m.s, self.cfg.behavior.show_in_recordings)
@@ -944,7 +990,7 @@ impl Dock {
                 l.redraw();
             }
         } else {
-            self.visuals.liquid = None;
+            gone = self.visuals.liquid.take().or(before).filter(|_| ghost.is_some());
         }
         self.visuals.mica = if !self.cfg.layout.dock_edge.side() && self.cfg.glass().mica { self.make_mica().inspect_err(|e| crate::health::log(&format!("mica couldn't start: {}", e.message()))).ok() } else { None };
         self.visuals.grain = if self.cfg.glass().grain { self.make_grain().ok() } else { None };
@@ -1010,14 +1056,17 @@ impl Dock {
         }
         root.SetOffset(v3(0.0, 0.0, 0.0))?;
         root.SetImplicitAnimations(&anims)?;
-        root.Children()?.InsertAtTop(&plate)?;
+        let whole = c.CreateContainerVisual()?;
+        whole.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        root.Children()?.InsertAtTop(&whole)?;
+        whole.Children()?.InsertAtTop(&plate)?;
         // Between the glass and the icons: windows on their way to and from their icon.
         if let Ok(pour) = pour::layer(self.hwnd, &root, &plate, radius, &axis_matrix(self.cfg.layout.dock_edge, self.depth() as f32, false)) {
-            root.Children()?.InsertAtTop(&pour)?;
+            whole.Children()?.InsertAtTop(&pour)?;
         }
         let scene=c.CreateContainerVisual()?;
         let apps=c.CreateContainerVisual()?;
-        root.Children()?.InsertAtTop(&scene)?;
+        whole.Children()?.InsertAtTop(&scene)?;
         scene.Children()?.InsertAtTop(&apps)?;
         if self.search.bar.is_some(){
             if self.search.whole && !self.search.squash{scene.SetOpacity(0.)?}else{apps.SetOpacity(0.)?}
@@ -1062,6 +1111,13 @@ impl Dock {
         }
         scene.Children()?.InsertAtTop(&label)?;
 
+        if let Some(ghost) = ghost {
+            // (It starts once the new one is laid out: see `fade_over`.)
+            root.Children()?.InsertAtTop(&ghost)?;
+            whole.SetOpacity(0.0)?;
+            self.visuals.leaving = Some(Leaving { ghost, _copy: gone, middle });
+        }
+        self.visuals.whole = Some(whole);
         self.visuals.plate = Some(plate);
         self.visuals.separator = Some(sep);
         self.tooltip.label = Some(label);
@@ -1694,7 +1750,10 @@ impl Dock {
     /// Positions every icon. Icons near the cursor grow and the row widens so the icon under it stays put.
     // Keep all islands on a short screen and invert the same scale for input.
     fn fit_rail(&mut self) {
-        if !self.cfg.layout.dock_edge.side() { return; }
+        if !self.cfg.layout.dock_edge.side() {
+            self.share_room();
+            return;
+        }
         let m = self.metrics();
         let physical = self.win_w * self.rail_scale;
         let apps = self.display_order().iter().map(|k| match k {
@@ -1716,6 +1775,19 @@ impl Dock {
             self.rail_scale = scale;
             self.win_w = physical/scale;
         }
+    }
+
+    /// How much room the widgets have left and right of the apps with the apps in the middle of
+    /// the screen, and the gap between them.
+    pub(super) fn widget_room(&self) -> ([f32; 2], f32) {
+        let m = self.metrics();
+        let order = self.display_order();
+        let icons: f32 = order.iter().map(|k| if matches!(k, Slot::Item(_) | Slot::Gap) { m.base } else { (m.s * 2.0).round() }).sum();
+        let apps = (icons + m.gap * order.len().saturating_sub(1) as f32).max(m.base) + 2.0 * self.side_pad(&m);
+        let gap = crate::widgets::px(self.cfg.layout.pill_spacing, m.s);
+        let tray = self.status_width();
+        let beside = (self.win_w - 2.0 * m.pad - apps) / 2.0;
+        ([beside, beside - if tray > 0.0 { tray + gap } else { 0.0 }], gap)
     }
 
     fn compute(&self, mouse: Option<f32>) -> Layout {
@@ -1977,8 +2049,9 @@ impl Dock {
             let room = !rest_l.is_nan();
             let moving = matches!(self.strip.held, Some(Held::Move { n, .. }) if n == w.n);
             let _ = w.island.SetIsVisible(room && !(joined && moving));
-            let _ = w.sprite.SetIsVisible(room);
-            let _ = w.ghost.SetIsVisible(room);
+            for v in w.content() {
+                let _ = v.SetIsVisible(room);
+            }
             if !room {
                 continue;
             }
@@ -2712,6 +2785,7 @@ impl Dock {
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_REGION);
         }
+        self.settle_squash();
         if !self.pointer.hovering {
             self.set_rest_region();
         } else {
@@ -4099,8 +4173,7 @@ impl Dock {
         if let Some(tint) = &self.visuals.tint { tint.SetColor(color(cfg.glass().tint))?; }
         let scale = v3(ratio, height, 1.);
         for w in &self.strip.slots {
-            w.sprite.SetScale(scale)?;
-            w.ghost.SetScale(scale)?;
+            for v in w.content() { v.SetScale(scale)?; }
         }
         if let Some(st) = &self.status {
             st.sprite.SetScale(scale)?;
@@ -4152,6 +4225,45 @@ impl Dock {
         }
         let finish = self.visuals.live.take().is_some();
         self.apply_values(cfg, finish);
+    }
+
+    /// The background before this one has faded out.
+    pub fn faded(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_FADED);
+        }
+        if let Some(l) = self.visuals.leaving.take() {
+            let _ = self.gfx.root.Children().and_then(|c| c.Remove(&l.ghost));
+        }
+        if let Some(whole) = &self.visuals.whole {
+            let _ = whole.StopAnimation(h!("Opacity"));
+            let _ = whole.StopAnimation(h!("Offset"));
+            let _ = whole.SetOpacity(1.0);
+            let _ = whole.SetOffset(v3(0.0, 0.0, 0.0));
+        }
+    }
+
+    /// The dock as it was fades into the new one. With another width (widgets that moved up to the
+    /// bar) both glide along, so the apps' icons stay on top of each other all the way.
+    fn fade_over(&self) -> Result<()> {
+        let (Some(l), Some(whole)) = (&self.visuals.leaving, &self.visuals.whole) else { return Ok(()) };
+        self.gfx.cross_fade(&l.ghost.cast()?, &[&whole.cast()?])?;
+        let by = (self.rest.left + self.rest.right) / 2.0 - l.middle;
+        if by.abs() >= 1.0 {
+            let c = &self.gfx.compositor;
+            let ease = c.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(0.2, 1.0))?;
+            let glide = |v: &ContainerVisual, from: f32, to: f32| -> Result<()> {
+                let a = c.CreateVector3KeyFrameAnimation()?;
+                a.InsertKeyFrame(0.0, v3(from, 0.0, 0.0))?;
+                a.InsertKeyFrameWithEasingFunction(1.0, v3(to, 0.0, 0.0), &ease)?;
+                a.SetDuration(ms(crate::gfx::CROSS_FADE_MS))?;
+                v.StartAnimation(h!("Offset"), &a)
+            };
+            glide(whole, -by, 0.0)?;
+            glide(&l.ghost, 0.0, by)?;
+        }
+        unsafe { SetTimer(self.hwnd, TIMER_FADED, crate::gfx::CROSS_FADE_MS + 60, None) };
+        Ok(())
     }
 
     pub fn apply_config(&mut self, cfg: &Config, text: &str) {
@@ -4493,20 +4605,22 @@ fn bind<T: Interface>(c: &Compositor, target: &T, property: &str, expr: &str, re
     target.cast::<CompositionObject>()?.StartAnimation(&HSTRING::from(property), &ex)
 }
 
-/// A widget's new picture coming in as its `f.P` goes from 0 to 1, and the one before going.
-const TAKEOVER_IN: &str = "Clamp(f.P * 1.6, 0, 1)";
-const TAKEOVER_OUT: &str = "1 - Clamp(f.P * 1.6, 0, 1)";
+/// How much a widget's new picture shows as it takes over, and the one before. One fades into the
+/// other as `f.P` goes from 0 to 1, unless they slide (`f.T` isn't 0): then both show in full.
+const TAKEOVER_IN: &str = "(f.T == 0) ? Clamp(f.P * 1.6, 0, 1) : 1";
+const TAKEOVER_OUT: &str = "(f.T == 0) ? (1 - Clamp(f.P * 1.6, 0, 1)) : ((Abs(f.Y) > 0.01) ? 1 : 0)";
 
-/// The new picture slides in from `f.D` px away (below if more than zero) as the one before
-/// slides off the other way. Both follow the same `f.P`, so swapping which brush is which
-/// mid-way carries on smoothly.
-fn bind_takeover(c: &Compositor, incoming: &CompositionSurfaceBrush, outgoing: &CompositionSurfaceBrush, fx: &CompositionPropertySet, side:bool) -> Result<()> {
-    if side {
-        bind(c,incoming,"Offset","Vector2(f.D * (1 - f.P), 0)",&[("f",fx)])?;
-        return bind(c,outgoing,"Offset","Vector2(-f.D * f.P, 0)",&[("f",fx)]);
+/// Where a sliding widget's pictures are: the new one `f.Y` px from its place, going to 0, and
+/// the one before right behind it, `f.T` px away (above if more than zero), like a list turned by
+/// the wheel. They never lie over each other.
+pub(crate) const SLIDE_IN: &str = "f.Y";
+pub(crate) const SLIDE_OUT: &str = "f.Y - f.T";
+
+fn bind_takeover(c: &Compositor, incoming: &CompositionSurfaceBrush, outgoing: &CompositionSurfaceBrush, fx: &CompositionPropertySet, side: bool) -> Result<()> {
+    for (brush, at) in [(incoming, SLIDE_IN), (outgoing, SLIDE_OUT)] {
+        bind(c, brush, "Offset", &if side { format!("Vector2({at}, 0)") } else { format!("Vector2(0, {at})") }, &[("f", fx)])?;
     }
-    bind(c, incoming, "Offset", "Vector2(0, f.D * (1 - f.P))", &[("f", fx)])?;
-    bind(c, outgoing, "Offset", "Vector2(0, -f.D * f.P)", &[("f", fx)])
+    Ok(())
 }
 
 /// Writes a live value immediately (shown on the next frame).

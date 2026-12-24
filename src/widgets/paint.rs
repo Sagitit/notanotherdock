@@ -99,7 +99,8 @@ impl Paint<'_> {
     /// The colours a widget on a side dock stands on (see `chips::backdrop`), from corner to corner
     /// like the board's blocks, and in from the glass's edge like the highlight.
     fn backdrop(&self, w: f32, (from, to): (crate::cards::Rgb, crate::cards::Rgb)) -> Result<()> {
-        let (gap, radius) = hover_shape(self.r, self.s, w.min(self.h), w);
+        // Straight-edged: the widget is cut to its rounded shape, which stays still as this slides.
+        let gap = (5.0 * self.s).round();
         let (l, t, r, b) = (self.ox + gap, self.oy + gap, self.ox + w - gap, self.oy + self.h - gap);
         unsafe {
             let stop = |position: f32, c: crate::cards::Rgb| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: 1.0 } };
@@ -107,7 +108,7 @@ impl Paint<'_> {
             let stops = plain.CreateGradientStopCollection(&[stop(0.0, from), stop(1.0, to)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
             let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: l, y: t }, endPoint: D2D_POINT_2F { x: r, y: b } };
             let brush = self.d.CreateLinearGradientBrush(&line, None, &stops)?;
-            self.d.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: l, top: t, right: r, bottom: b }, radiusX: radius, radiusY: radius }, &brush);
+            self.d.FillRectangle(&D2D_RECT_F { left: l, top: t, right: r, bottom: b }, &brush);
         }
         Ok(())
     }
@@ -161,12 +162,12 @@ impl Paint<'_> {
         Ok(())
     }
 
-    /// The soft pill behind the part from `l` to `r` under the mouse (lighter while held down):
+    /// The soft pill behind the part from `l` to `r` under the mouse:
     /// the same gap from the glass's edge all round, its corners following the glass's (same
     /// centre, smaller by the gap), so the curves run evenly side by side.
-    pub fn hover(&self, l: f32, r: f32, pressed: bool) -> Result<()> {
+    pub fn hover(&self, l: f32, r: f32) -> Result<()> {
         let (gap, radius) = hover_shape(self.r, self.s, self.h, r - l);
-        self.round(l + gap, gap, r - gap, self.h - gap, radius, self.ink(), if pressed { 0.05 } else { 0.09 })
+        self.round(l + gap, gap, r - gap, self.h - gap, radius, self.ink(), 0.09)
     }
 }
 
@@ -179,6 +180,19 @@ pub(crate) fn hover_shape(glass_r: f32, s: f32, h: f32, w: f32) -> (f32, f32) {
     // Exactly concentric: on nearly square glass the pill is nearly square too.
     let r = (glass_r - gap).max(0.0).min(most);
     (gap, r)
+}
+
+/// Draws the light on one part of a widget `w` wide (see `Drawn::lights`).
+pub fn light(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, lit: &[[f32; 2]]) -> Result<()> {
+    if crate::cards::win::chips::lights_blocks(ctx.cfg, ctx.id) {
+        return crate::cards::win::chips::light(ctx, surface, w, lit);
+    }
+    paint(ctx, surface, w, |p| {
+        if ctx.cfg.layout.dock_edge.side() {
+            return p.hover(0.0, ctx.h);
+        }
+        lit.iter().try_for_each(|z| p.hover(z[0], z[1]))
+    })
 }
 
 /// Draws a widget `w` wide (sizing its surface), clear first; `f` paints it.
@@ -271,7 +285,6 @@ pub fn rail_details(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, f
         if let Some(c) = ctx.cfg.widget_look().and_then(|l| crate::cards::win::chips::backdrop(l, ctx.id, None)) {
             p.backdrop(w, c)?;
         }
-        if ctx.hover == Some(0) { p.hover(0., w, ctx.pressed == Some(0))?; }
         let line = |text: &str, face, mid: f32, size: f32, alpha, colour| -> Result<()> {
             let size = size * s;
             let width = measure(ctx, text, face, size);
@@ -315,7 +328,7 @@ pub fn rail_details(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, f
         Ok(())
     })?;
     Ok(super::Drawn { w: extent, zones: vec![[0., extent]], min: w, max: w + levels as f32 * step,
-        form: extra as u8 + 1, page: page as u32 })
+        form: extra as u8 + 1, page: page as u32, ..Default::default() })
 }
 
 #[cfg(test)]

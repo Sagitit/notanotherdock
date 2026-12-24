@@ -143,6 +143,9 @@ pub fn fit<T: PartialOrd>(v: T, lo: T, hi: T) -> T {
     }
 }
 
+/// How long one background takes to become another.
+pub const CROSS_FADE_MS: u32 = 340;
+
 impl Gfx {
     pub fn orient_dock(&self, matrix: windows::Foundation::Numerics::Matrix4x4) -> Result<()> {
         // Keep the auto-hide and drift animations in dock coordinates.
@@ -209,6 +212,31 @@ impl Gfx {
             coll.Insert(&HSTRING::from(prop), &anim)?;
         }
         Ok(coll)
+    }
+
+    /// `old` gives way to `new`, both in the same place. The new comes in first and the old goes
+    /// last, so there's never less of the two than of one of them.
+    pub fn cross_fade(&self, old: &Visual, new: &[&Visual]) -> Result<()> {
+        let c = &self.compositor;
+        let ease = c.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(0.4, 1.0))?;
+        let fade = |from: f32, to: f32, wait: f32, until: f32| -> Result<ScalarKeyFrameAnimation> {
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, from)?;
+            if wait > 0.0 {
+                a.InsertKeyFrame(wait, from)?;
+            }
+            a.InsertKeyFrameWithEasingFunction(until, to, &ease)?;
+            if until < 1.0 {
+                a.InsertKeyFrame(1.0, to)?;
+            }
+            a.SetDuration(ms(CROSS_FADE_MS))?;
+            Ok(a)
+        };
+        let come = fade(0.0, 1.0, 0.0, 0.7)?;
+        for v in new {
+            v.StartAnimation(h!("Opacity"), &come)?;
+        }
+        old.StartAnimation(h!("Opacity"), &fade(1.0, 0.0, 0.3, 1.0)?)
     }
 
     pub fn engine(&self) -> Rc<Engine> {
@@ -350,7 +378,12 @@ impl Gfx {
     /// Filled white (for masks), or just its outline in `stroke` (width, colour) for a border.
     /// Windows' own rounded clips and shapes come out jagged in the dock, so the glass uses this.
     pub fn rounded_brush(&self, radius: f32, stroke: Option<(f32, Color)>) -> Result<CompositionNineGridBrush> {
-        let k = radius.ceil().max(1.0) + 1.0;
+        self.rounded_inside(radius, 0.0, stroke)
+    }
+
+    /// `rounded_brush`, in from the edge by `gap` (whole) pixels all round.
+    pub fn rounded_inside(&self, radius: f32, gap: f32, stroke: Option<(f32, Color)>) -> Result<CompositionNineGridBrush> {
+        let k = gap + radius.ceil().max(1.0) + 1.0;
         let px = 2.0 * k + 1.0;
         let surface = self.new_surface(px, px)?;
         unsafe {
@@ -366,7 +399,7 @@ impl Gfx {
                 match stroke {
                     None => {
                         let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
-                        let rect = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x, top: y, right: x + px, bottom: y + px }, radiusX: radius, radiusY: radius };
+                        let rect = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x + gap, top: y + gap, right: x + px - gap, bottom: y + px - gap }, radiusX: radius, radiusY: radius };
                         ctx.FillRoundedRectangle(&rect, &white);
                     }
                     Some((w, col)) => {
@@ -1285,8 +1318,6 @@ pub struct MusicLook<'a> {
     pub ink: bool,
     /// The colours it stands on (across), and how round its glass is.
     pub behind: Option<((crate::cards::Rgb, crate::cards::Rgb), f32)>,
-    /// How dark a layer lies on the glass, and how round the glass is.
-    pub veil: Option<(f32, f32)>,
     /// The buttons are Windows' own symbols.
     pub symbols: bool,
 }
@@ -1451,12 +1482,6 @@ impl Gfx {
                     }
                     Ok(f)
                 };
-                if let Some((dark, r)) = look.veil {
-                    ctx.SetTransform(&Matrix3x2::identity());
-                    let area = D2D_RECT_F { left: ox, top: oy, right: ox + place.w, bottom: oy + h };
-                    let ink = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: dark }, None)?;
-                    ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: area, radiusX: r, radiusY: r }, &ink);
-                }
                 if let Some(((from, to), radius)) = look.behind {
                     let (gap, r) = crate::widgets::paint::hover_shape(radius, s, h, place.w);
                     let area = D2D_RECT_F { left: ox + gap, top: oy + gap, right: ox + place.w - gap, bottom: oy + h - gap };

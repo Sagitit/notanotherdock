@@ -179,8 +179,6 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
-/// What [`Calendar::on_click`] says for the dock's own Settings, on the widgets.
-const WIDGETS: &str = "widgets";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
@@ -194,8 +192,7 @@ enum Hit {
     Dismiss(usize),
     /// "N more" (opens Windows' notification centre), or the note that reading is turned off.
     More,
-    /// The soft look's buttons at the bottom: the widgets' settings, and closing the panel.
-    Widgets,
+    /// The soft look's button at the bottom that closes the panel.
     Close,
 }
 
@@ -392,6 +389,34 @@ pub fn close() {
     hook(false);
     // The dock's clock stops being lit.
     crate::tray::changed();
+}
+
+/// Makes the panel ahead of its first opening, unseen: its window, its fonts, and the notifications
+/// with their apps' icons. Done at the click, all that made the first opening jump.
+pub fn warm(engine: &Rc<Engine>, zone: RECT) {
+    if WIN.with(|w| w.borrow().is_some()) {
+        return;
+    }
+    let Some(c) = create(engine) else { return };
+    WIN.with(|w| *w.borrow_mut() = Some(c));
+    with(|c| {
+        c.zone = zone;
+        c.dock_top = zone.top;
+        c.soft = crate::settings::soft_look();
+        c.layout(zone.top);
+        c.draw();
+        crate::notes::fetch(c.hwnd, WM_APP_NOTES, c.soft);
+    });
+}
+
+/// While it's closed, the notifications are read again when their number has changed, so it opens
+/// with the right ones and doesn't change size on the way.
+pub fn keep_ready() {
+    with(|c| {
+        if !c.open && c.notes_allowed && c.notes.len() != crate::notes::count() {
+            crate::notes::fetch(c.hwnd, WM_APP_NOTES, c.soft);
+        }
+    });
 }
 
 fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32) {
@@ -743,8 +768,8 @@ impl Calendar {
                 let t = if self.notes_allowed && n > 0 { NOTE_HEAD + n as f32 * (CARD_H + CARD_GAP) - CARD_GAP + 2.0 } else { NOTE_HEAD };
                 r(SIDE - 8.0, t, W - 2.0 * SIDE + 16.0, if n > 0 { MORE_H - 4.0 } else { EMPTY_H })
             }
-            // (Only the soft look has these.)
-            Hit::Widgets | Hit::Close => r(0.0, 0.0, 0.0, 0.0),
+            // (Only the soft look has this.)
+            Hit::Close => r(0.0, 0.0, 0.0, 0.0),
         }
     }
 
@@ -942,7 +967,7 @@ impl Calendar {
     fn hits(&self) -> Vec<Hit> {
         let mut v = vec![Hit::Prev, Hit::Next, Hit::Settings];
         if self.soft {
-            v.extend([Hit::Widgets, Hit::Close]);
+            v.push(Hit::Close);
         } else {
             v.push(Hit::Notifications);
         }
@@ -971,7 +996,13 @@ impl Calendar {
         if self.fx.is_some() || self.drag.is_some() { return; }
         match result {
             Some(list) => {
-                self.notes = if self.soft { by_app(list) } else { list };
+                let list = if self.soft { by_app(list) } else { list };
+                // The same ones as it opened with: nothing to draw again while it's opening.
+                let same = |a: &Note, b: &Note| (a.id, &a.title, &a.body, &a.when, a.icon.is_some()) == (b.id, &b.title, &b.body, &b.when, b.icon.is_some());
+                if self.notes_allowed && list.len() == self.notes.len() && list.iter().zip(&self.notes).all(|(a, b)| same(a, b)) && (self.notes_height() - self.nh).abs() <= 0.01 {
+                    return;
+                }
+                self.notes = list;
                 self.notes_allowed = true;
             }
             None => {
@@ -1262,7 +1293,6 @@ impl Calendar {
                     return Some("");
                 }
             }
-            Hit::Widgets => return Some(WIDGETS),
             Hit::Close => return Some(""),
             Hit::More => return Some(if self.notes_allowed { "ms-actioncenter:" } else { "ms-settings:privacy-notifications" }),
         }
@@ -1316,13 +1346,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     return LRESULT(0);
                 }
                 if let Some(Some(uri)) = with(|c| c.on_click(x, y)) {
-                    let engine = with(|c| c.gfx.engine());
                     close();
-                    if uri == WIDGETS {
-                        if let Some(engine) = engine {
-                            crate::settings::open_on(&engine, crate::settings::WIDGETS_PAGE, None);
-                        }
-                    } else if !uri.is_empty() {
+                    if !uri.is_empty() {
                         crate::status::open(uri);
                     }
                 }
