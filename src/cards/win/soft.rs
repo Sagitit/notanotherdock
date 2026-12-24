@@ -1,0 +1,420 @@
+//! The widgets as they stand in the dock with liquid glass: open gauges, rings, levels that fill the
+//! whole pill, a line for a stock's day and a piece of sky. In colour each pill has a surface of its
+//! own; the other way they stand on the glass. (`chips` lays them out and moves them.)
+
+use super::chips::{Chip, Share};
+use super::*;
+
+/// Across a gauge or a ring, and from a pill's edge to what's in it (a small one is as wide as high).
+const RING: f32 = 54.0;
+pub const PAD: f32 = 8.0;
+/// Between a pill's edge and words.
+const SIDE: f32 = 9.0;
+
+const TRACK: f32 = 0.17;
+const GREEN: Rgb = (0.20, 0.72, 0.36);
+const RED: Rgb = (1.0, 0.27, 0.23);
+
+pub fn is(look: Look) -> bool {
+    matches!(look, Look::Soft | Look::SoftGlass)
+}
+
+/// A pill's own surface, light or dark.
+pub fn surface(light: bool) -> (Rgb, f32) {
+    if light { (WHITE, 0.95) } else { ((0.118, 0.114, 0.133), 0.95) }
+}
+
+pub fn gap(c: Option<&Chip>) -> f32 {
+    if matches!(c, Some(Chip::Quote { .. })) { 22.0 } else { 12.0 }
+}
+
+/// How wide a widget is that nobody made wider or narrower.
+pub fn natural(chips: &[Chip], whole: &[f32], pad: f32, gap: f32) -> f32 {
+    let n = if matches!(chips.first(), Some(Chip::Quote { .. })) { 1 } else { whole.len().min(4) };
+    2.0 * pad + whole[..n].iter().sum::<f32>() + gap * n.saturating_sub(1) as f32
+}
+
+fn short(s: Symbol) -> &'static str {
+    match s {
+        Symbol::Processor => "CPU",
+        Symbol::Memory => "MEM",
+        Symbol::Graphics => "GPU",
+        _ => "Down",
+    }
+}
+
+fn colour(s: Symbol) -> Rgb {
+    match s {
+        Symbol::Memory => (0.20, 0.78, 0.35),
+        Symbol::Graphics => (0.75, 0.35, 0.95),
+        Symbol::Download => (0.98, 0.55, 0.12),
+        _ => (0.04, 0.52, 1.0),
+    }
+}
+
+/// The weather's temperature with its words, and then with the hours to come (without `PAD`).
+fn weather(m: &dyn Fn(&str, f32, i32) -> f32, c: &Chip) -> [f32; 2] {
+    let Chip::Weather { temp, word, brief, hours, .. } = c else { return [0.0; 2] };
+    let words = SIDE + m(temp, 36.0, 300) + 10.0 + m(word, 14.0, 650).max(m(brief, 12.0, 600)) + SIDE;
+    [words, if hours.is_empty() { words } else { words + 16.0 + HOUR * hours.len() as f32 - 4.0 }]
+}
+/// Each hour to come.
+const HOUR: f32 = 43.0;
+
+/// The words beside a usage ring: how much, over what of.
+fn told(m: &dyn Fn(&str, f32, i32) -> f32, p: &Share, all: bool) -> f32 {
+    m(&p.value, 22.0, 650).max(m(&words(p, all), 12.0, 400))
+}
+
+fn words(p: &Share, all: bool) -> String {
+    match p.left.as_ref().filter(|_| all) {
+        Some(left) => format!("{}, {left}", p.label),
+        None => p.label.clone(),
+    }
+}
+
+/// At its narrowest, with what it's for, and with all there is to say. `one`: there are no others.
+pub(super) fn size(m: &dyn Fn(&str, f32, i32) -> f32, c: &Chip, one: bool) -> (f32, f32, f32) {
+    match c {
+        Chip::Weather { .. } => {
+            let [words, all] = weather(m, c);
+            (RING, words, all)
+        }
+        Chip::Reading { full: Some(_), .. } => (RING, RING, RING),
+        Chip::Reading { .. } => {
+            let w = 18.0 + m("999 KB/s", 14.0, 650);
+            (w, w, w)
+        }
+        // (The only battery fills its pill once there's room.)
+        Chip::Battery { .. } => (RING, if one { 118.0 } else { RING }, if one { 180.0 } else { RING }),
+        Chip::Quote { symbol, price, change, .. } => {
+            let small = m(symbol, 15.0, 650).max(m(change, 12.0, 650) + 14.0).max(RING);
+            (small, (m(symbol, 15.0, 650).max(m(price, 17.0, 600)) + 18.0 + 64.0 + 2.0 * SIDE).max(small), 260.0)
+        }
+        Chip::Limits { parts, name, .. } => match parts.as_slice() {
+            [] => {
+                let w = RING + 11.0 + m(&none(name), 14.0, 650).max(m(SIGN_IN, 12.0, 400)) + SIDE;
+                (RING, w, w)
+            }
+            [p, rest @ ..] => {
+                let whole = RING + 11.0 + told(m, p, false) + SIDE;
+                let all = RING + 11.0 + told(m, p, true) + rest.iter().map(|p| 16.0 + told(m, p, false)).sum::<f32>() + SIDE;
+                (RING, whole, all.max(whole))
+            }
+        },
+        Chip::Load { name, value, detail, .. } => {
+            let below = m(&below(value, detail), 12.0, 400);
+            let [whole, most] = [150.0, 260.0].map(|to| 2.0 * SIDE + 34.0 + m(name, 14.0, 650).min(to).max(below).ceil() + 1.0);
+            (RING, whole, most)
+        }
+        _ => (RING, RING, RING),
+    }
+}
+
+fn none(name: &str) -> String {
+    format!("No {name} reading")
+}
+const SIGN_IN: &str = "Click to see why";
+
+fn below(value: &str, detail: &str) -> String {
+    if detail.is_empty() { value.into() } else { format!("{value}, {detail}") }
+}
+
+impl Pen<'_> {
+    /// Part of a circle, from `from` on clockwise for `sweep` (both in turns, 0 at the top).
+    #[allow(clippy::too_many_arguments)]
+    fn arc(&self, x: f32, y: f32, radius: f32, width: f32, from: f32, sweep: f32, c: Rgb, a: f32) -> Result<()> {
+        let sweep = sweep.clamp(0.0, 1.0);
+        if sweep >= 0.999 {
+            unsafe { self.ctx.DrawEllipse(&D2D1_ELLIPSE { point: self.at(x, y), radiusX: radius * self.s, radiusY: radius * self.s }, &self.brush(c, a)?, width * self.s, None) };
+            return Ok(());
+        }
+        let at = |turn: f32| {
+            let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+            self.at(x + radius * sin, y - radius * cos)
+        };
+        unsafe {
+            let shape = self.ctx.GetFactory()?.CreatePathGeometry()?;
+            let sink = shape.Open()?;
+            sink.BeginFigure(at(from), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: at(from + sweep.max(0.004)),
+                size: D2D_SIZE_F { width: radius * self.s, height: radius * self.s },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: if sweep > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            self.ctx.DrawGeometry(&shape, &self.brush(c, a)?, width * self.s, &self.round_line()?);
+        }
+        Ok(())
+    }
+
+    /// `full` of `r` filled from the left, with a wave at its edge that swings with `swing`.
+    fn level(&self, r: D2D_RECT_F, full: f32, swing: [f32; 2], c: Rgb, a: f32) -> Result<()> {
+        let x = mix(r.left, r.right, full.clamp(0.0, 1.0));
+        // (An empty or a full one has no edge to wave.)
+        let k = ((x - r.left) / 8.0).min((r.right - x) / 8.0).clamp(0.0, 1.0);
+        for (turn, by, a) in [(0.55, -0.6, a * 0.42), (0.0, 1.0, a)] {
+            unsafe {
+                let shape = self.ctx.GetFactory()?.CreatePathGeometry()?;
+                let sink = shape.Open()?;
+                sink.BeginFigure(self.at(r.left, r.top), D2D1_FIGURE_BEGIN_FILLED);
+                for i in 0..=24 {
+                    let t = i as f32 / 24.0;
+                    let wave = 2.4 * ((t * 1.15 + turn) * std::f32::consts::TAU).sin() + by * crate::widgets::slosh::rise(swing, t);
+                    sink.AddLine(self.at((x + k * wave).clamp(r.left, r.right), mix(r.top, r.bottom, t)));
+                }
+                sink.AddLine(self.at(r.left, r.bottom));
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                self.ctx.FillGeometry(&shape, &self.brush(c, a)?, None);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Where one is drawn: its own place, the whole pill, and whether it has the pill to itself.
+pub(super) struct Place {
+    pub r: D2D_RECT_F,
+    pub pill: D2D_RECT_F,
+    pub alone: bool,
+}
+
+/// `ease`: how far (0 to 1) something that shows only when there's room for it has come in.
+pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn FnMut(u32, bool) -> f32) -> Result<()> {
+    let Some(pen) = s.pen else { return Ok(()) };
+    let r = at.r;
+    let (mid, x, room) = ((r.top + r.bottom) / 2.0, (r.left + r.right) / 2.0, r.right - r.left);
+    let (ink, dim) = (s.ink(), if s.dark() { 0.72 } else { 0.66 });
+    let m = |t: &str, size: f32, weight: i32| pen.width(t, size, weight).unwrap_or(0.0);
+    let from = |t: &str, x: f32, y: f32, size: f32, weight: i32, c: Rgb, a: f32| {
+        if a <= 0.0 { return Ok(()) }
+        s.text(t, rect(x, y - 24.0, x + m(t, size, weight) + 1.0, y + 24.0), size, weight, -1, c, a)
+    };
+    let middle = |t: &str, x: f32, y: f32, size: f32, weight: i32, c: Rgb, a: f32| s.text(t, rect(x - 150.0, y - 24.0, x + 150.0, y + 24.0), size, weight, 0, c, a);
+    // What no longer has room fades as the room goes, so it never lies over what's beside it.
+    let fits = |need: f32| (1.0 + (room - need) / 14.0).clamp(0.0, 1.0);
+    match c {
+        Chip::Reading { symbol, value, full: Some(full), .. } => {
+            let c = if *full > 0.9 { RED } else { colour(*symbol) };
+            pen.arc(x, mid, 23.6, 5.0, 0.625, 0.75, ink, TRACK)?;
+            pen.arc(x, mid, 23.6, 5.0, 0.625, 0.75 * full.clamp(0.006, 1.0), c, 1.0)?;
+            middle(value.trim_end_matches('%'), x, mid - 1.0, 17.0, 650, ink, 0.97)?;
+            middle(short(*symbol), x, mid + 20.0, 11.0, 650, ink, dim)
+        }
+        Chip::Reading { symbol, value, .. } => {
+            let left = x - (18.0 + m(value, 14.0, 650).max(m(short(*symbol), 12.0, 400))) / 2.0;
+            pen.symbol(*symbol, rect(left - 2.0, mid - 9.0, left + 14.0, mid + 9.0), 15.0, colour(*symbol), 1.0)?;
+            from(value, left + 18.0, mid - 9.0, 14.0, 650, ink, 0.97)?;
+            from(short(*symbol), left + 18.0, mid + 9.0, 12.0, 400, ink, dim)
+        }
+        Chip::Battery { symbol, percent, charging, swing } => {
+            let low = *percent <= 20 && !charging;
+            let (full, c) = (*percent as f32 / 100.0, if low { RED } else { GREEN });
+            // By itself with room to spare its level fills the pill; otherwise it's a ring.
+            let wide = ease(0, at.alone && room >= 92.0);
+            let badge = |x: f32, y: f32, a: f32| -> Result<()> {
+                if !low && !charging || a <= 0.0 {
+                    return Ok(());
+                }
+                pen.dot(x, y, 7.5, &pen.brush(if low { RED } else { GREEN }, a)?.cast()?);
+                if low { middle("!", x, y - 0.5, 12.0, 700, WHITE, a) } else { pen.symbol(Symbol::Bolt, rect(x - 6.0, y - 6.0, x + 6.0, y + 6.0), 11.0, WHITE, a) }
+            };
+            if wide > 0.0 {
+                pen.faded(wide, |pen| {
+                    pen.level(at.pill, full, *swing, c, if look == Look::SoftGlass { 0.66 } else { 0.92 })?;
+                    let words = format!("{percent}%");
+                    let marked = if low || *charging { 21.0 } else { 0.0 };
+                    let left = x - (26.0 + 9.0 + m(&words, 22.0, 650) + marked) / 2.0;
+                    pen.symbol(*symbol, rect(left, mid - 14.0, left + 26.0, mid + 14.0), 26.0, ink, 1.0)?;
+                    from(&words, left + 35.0, mid, 22.0, 650, ink, 1.0)?;
+                    if marked > 0.0 { badge(left + 35.0 + m(&words, 22.0, 650) + 13.0, mid, 1.0) } else { Ok(()) }
+                })?;
+            }
+            if wide < 1.0 {
+                pen.faded(1.0 - wide, |pen| {
+                    pen.arc(x, mid, 23.6, 5.0, 0.0, 1.0, ink, TRACK)?;
+                    if *percent > 0 {
+                        pen.arc(x, mid, 23.6, 5.0, 0.0, full, c, 1.0)?;
+                    }
+                    pen.symbol(*symbol, rect(x - 13.0, mid - 13.0, x + 13.0, mid + 13.0), 24.0, ink, 0.96)?;
+                    badge(x + 15.0, mid + 15.0, 1.0)
+                })?;
+            }
+            Ok(())
+        }
+        Chip::Quote { symbol, price, change, up, points, old } => {
+            let Some((c, on)) = [(true, true), (true, false), (false, true), (false, false)].into_iter().zip([
+                ((0.19, 0.82, 0.35), (0.02, 0.17, 0.06)), ((0.09, 0.50, 0.19), WHITE), ((1.0, 0.41, 0.38), (0.22, 0.02, 0.02)), ((0.78, 0.13, 0.11), WHITE),
+            ]).find(|c| c.0 == (*up, s.dark())).map(|c| c.1) else { return Ok(()) };
+            let a = if *old { 0.6 } else { 1.0 };
+            let names = m(symbol, 15.0, 650).max(m(price, 17.0, 600));
+            let need = names + 14.0 + 52.0 + 2.0 * SIDE;
+            let wide = ease(0, room + 0.5 >= need);
+            if wide > 0.0 {
+                let a = a * wide * fits(need);
+                let (l, rt) = (r.left + SIDE, r.right - SIDE);
+                from(symbol, l, mid - 10.5, 15.0, 650, ink, 0.97 * a)?;
+                from(price, l, mid + 10.5, 17.0, 600, ink, 0.97 * a)?;
+                let chart = rect(l + names + 16.0, mid - 20.0, rt, mid + 3.0);
+                if chart.right - chart.left > 20.0 && a > 0.02 {
+                    pen.faded(a, |_| s.chart(points, None, chart, chart.bottom + 3.0, c))?;
+                }
+                s.text(change, rect(l + names + 8.0, mid + 3.5, rt, mid + 21.5), 12.0, 650, 1, c, a)?;
+            }
+            if wide < 1.0 {
+                let a = a * (1.0 - wide);
+                middle(symbol, x, mid - 11.0, 15.0, 650, ink, 0.97 * a)?;
+                let half = m(change, 12.0, 650) / 2.0 + 7.0;
+                s.fill(rect(x - half, mid + 1.0, x + half, mid + 21.0), 7.0, c, a)?;
+                middle(change, x, mid + 11.0, 12.0, 650, on, a)?;
+            }
+            Ok(())
+        }
+        Chip::Weather { code, day, temp, word, brief, hours, old, .. } => {
+            let a = if *old { 0.65 } else { 1.0 };
+            let own = look == Look::Soft;
+            let ink = if own { WHITE } else { ink };
+            let sign = |code: u32, day: bool, x: f32, y: f32, k: f32| if own { s.sky(code, day, x, y, k, false) } else { s.sign(code, day, x, y, k) };
+            let [words, all] = weather(&m, c);
+            let (wide, more) = (ease(0, room + 0.5 >= words), ease(1, !hours.is_empty() && room + 0.5 >= all));
+            if wide < 1.0 {
+                pen.faded(1.0 - wide, |_| {
+                    sign(*code, *day, x, mid - 11.0, 30.0)?;
+                    middle(temp, x + 2.0, mid + 15.0, 18.0, 650, ink, a)
+                })?;
+            }
+            if wide > 0.0 {
+                let seen = wide * fits(words);
+                let left = x - mix(words, all, more) / 2.0 + SIDE;
+                let t = m(temp, 36.0, 300);
+                from(temp, left, mid - 1.0, 36.0, 300, ink, a * seen)?;
+                let l = left + t + 10.0;
+                pen.faded(seen, |_| sign(*code, *day, l + 9.0, mid - 17.0, 21.0))?;
+                from(word, l, mid + 1.0, 14.0, 650, ink, a * seen)?;
+                from(brief, l, mid + 17.5, 12.0, 600, ink, a * seen * 0.95)?;
+                let shown = more * fits(all);
+                if shown > 0.0 {
+                    let l = left - SIDE + words;
+                    s.fill(rect(l, mid - 20.0, l + 1.0, mid + 20.0), 0.0, ink, 0.3 * shown)?;
+                    pen.faded(shown, |_| hours.iter().enumerate().try_for_each(|(i, h)| {
+                        let x = l + 8.0 + (i as f32 + 0.5) * HOUR;
+                        middle(&h.name, x, mid - 21.0, 11.0, 600, ink, 0.92)?;
+                        sign(h.code, h.day, x, mid, 24.0)?;
+                        middle(&format!("{:.0}\u{B0}", h.high), x + 2.0, mid + 21.0, 13.0, 650, ink, a)
+                    }))?;
+                }
+            }
+            Ok(())
+        }
+        Chip::Limits { logo, name, clay, parts } => {
+            let c = if *clay { (0.88, 0.48, 0.33) } else { (0.06, 0.66, 0.52) };
+            let hot = |f: f32| if f > 0.9 { RED } else { c };
+            let words_w = match parts.as_slice() {
+                [] => m(&none(name), 14.0, 650).max(m(SIGN_IN, 12.0, 400)),
+                [p, ..] => told(&m, p, false),
+            };
+            let whole = RING + 11.0 + words_w + SIDE;
+            let all = parts.first().map_or(0.0, |p| RING + 11.0 + told(&m, p, true) + parts[1..].iter().map(|p| 16.0 + told(&m, p, false)).sum::<f32>() + SIDE);
+            let wide = ease(0, room + 0.5 >= whole);
+            let more = ease(1, parts.first().is_some_and(|p| parts.len() > 1 || p.left.is_some()) && room + 0.5 >= all);
+            let left = x - mix(RING, mix(whole, all, more), wide) / 2.0;
+            let ring = left + RING / 2.0;
+            match parts.as_slice() {
+                [] => {
+                    for i in 0..18 {
+                        let (sin, cos) = (i as f32 / 18.0 * std::f32::consts::TAU).sin_cos();
+                        pen.dot(ring + 23.4 * sin, mid - 23.4 * cos, 1.6, &pen.brush(ink, 0.4)?.cast()?);
+                    }
+                }
+                [p] => {
+                    pen.arc(ring, mid, 23.6, 5.0, 0.0, 1.0, ink, TRACK)?;
+                    pen.arc(ring, mid, 23.6, 5.0, 0.0, p.full.max(0.006), hot(p.full), 1.0)?;
+                }
+                [a, b, ..] => {
+                    for (p, r, k) in [(a, 24.2, 1.0), (b, 18.2, 0.62)] {
+                        pen.arc(ring, mid, r, 4.4, 0.0, 1.0, ink, TRACK)?;
+                        pen.arc(ring, mid, r, 4.4, 0.0, p.full.max(0.006), hot(p.full), k)?;
+                    }
+                }
+            }
+            let side = if parts.len() > 1 { 21.0 } else { 26.0 };
+            match logo {
+                Some(l) => s.picture(Some(l), ring - side / 2.0, mid - side / 2.0, side, side * 0.28, ink)?,
+                None => middle(&name[..name.len().min(2)], ring, mid, 13.0, 650, ink, 0.95)?,
+            }
+            let shown = wide * fits(whole);
+            let l = left + RING + 11.0;
+            let Some(p) = parts.first() else {
+                from(&none(name), l, mid - 9.0, 14.0, 650, ink, 0.97 * shown)?;
+                return from(SIGN_IN, l, mid + 9.5, 12.0, 400, ink, dim * shown);
+            };
+            from(&p.value, l, mid - 8.0, 22.0, 650, ink, 0.97 * shown)?;
+            from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * shown * (1.0 - more))?;
+            let more = more * shown * fits(all);
+            from(&words(p, true), l, mid + 13.0, 12.0, 400, ink, dim * more)?;
+            let mut l = l + told(&m, p, true) + 16.0;
+            for p in &parts[1..] {
+                from(&p.value, l, mid - 8.0, 22.0, 650, ink, 0.97 * more)?;
+                from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * more)?;
+                l += told(&m, p, false) + 16.0;
+            }
+            Ok(())
+        }
+        Chip::Load { name, value, detail, full, .. } => {
+            let blue = (0.16, 0.55, 1.0);
+            let words = below(value, detail);
+            let need = 2.0 * SIDE + 34.0 + m(name, 14.0, 650).min(150.0).max(m(&words, 12.0, 400));
+            let wide = ease(0, room + 0.5 >= need.min(150.0));
+            if wide > 0.0 {
+                pen.faded(wide * fits(need.min(150.0)), |pen| {
+                    if let Some(f) = full {
+                        pen.level(at.pill, *f, [0.0; 2], blue, if look == Look::SoftGlass { 0.6 } else if s.dark() { 0.85 } else { 0.62 })?;
+                    }
+                    let l = r.left + SIDE;
+                    pen.symbol(Symbol::Download, rect(l - 1.0, mid - 13.0, l + 25.0, mid + 13.0), 24.0, ink, 1.0)?;
+                    s.text(name, rect(l + 34.0, mid - 20.0, r.right - SIDE, mid + 1.0), 14.0, 650, -1, ink, 0.98)?;
+                    s.text(&words, rect(l + 34.0, mid, r.right - SIDE, mid + 19.0), 12.0, 400, -1, ink, 0.9)
+                })?;
+            }
+            if wide < 1.0 {
+                pen.faded(1.0 - wide, |pen| {
+                    pen.arc(x, mid, 23.6, 5.0, 0.0, 1.0, ink, TRACK)?;
+                    if let Some(f) = full.filter(|f| *f > 0.0) {
+                        pen.arc(x, mid, 23.6, 5.0, 0.0, f, blue, 1.0)?;
+                    }
+                    pen.symbol(Symbol::Download, rect(x - 12.0, mid - 12.0, x + 12.0, mid + 12.0), 22.0, ink, 1.0)
+                })?;
+            }
+            Ok(())
+        }
+        Chip::Limit { .. } => Ok(()),
+    }
+}
+
+/// What's under them all: the sky, a line between two stocks, and the pill's edge.
+pub(super) fn under(s: &Sheet, look: Look, chips: &[Chip], pill: D2D_RECT_F, between: &[f32]) -> Result<()> {
+    if let (Look::Soft, [Chip::Weather { code, day, .. }]) = (look, chips) {
+        // (Deep enough for white words down to its foot.)
+        let (top, bottom) = sky(*code, *day);
+        s.shade(pill, 0.0, darker(top, 0.88), darker(bottom, if *day { 0.70 } else { 1.0 }), false)?;
+    }
+    if matches!(chips.first(), Some(Chip::Quote { .. })) {
+        let mid = (pill.top + pill.bottom) / 2.0;
+        for x in between {
+            s.fill(rect(x - 0.5, mid - 18.0, x + 0.5, mid + 18.0), 0.0, s.ink(), 0.14)?;
+        }
+    }
+    Ok(())
+}
+
+/// The thin light edge a coloured pill has.
+pub(super) fn edge(s: &Sheet, look: Look, pill: D2D_RECT_F, round: f32) -> Result<()> {
+    if look != Look::Soft {
+        return Ok(());
+    }
+    s.outline(rect(pill.left + 0.4, pill.top + 0.4, pill.right - 0.4, pill.bottom - 0.4), round, WHITE, if s.dark() { 0.24 } else { 0.7 }, 0.8)
+}

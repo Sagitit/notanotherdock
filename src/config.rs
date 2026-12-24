@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Edge { #[default] Bottom, Left, Right }
 
-/// How the dock's widgets and what they open look (not with liquid glass, which has its own look).
+/// How the dock's widgets and what they open look. `Soft` and `SoftGlass` are liquid glass's own: in
+/// colour, or on the glass (see `Config::dock_look`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum WidgetStyle { #[default] Board, Flyouts, Tiles }
+pub enum WidgetStyle { #[default] Board, Flyouts, Tiles, Soft, SoftGlass }
 
 impl WidgetStyle {
     pub const ALL: [(Self, &'static str, &'static str); 3] = [(Self::Board, "board", "Board"), (Self::Flyouts, "flyouts", "Flyouts"), (Self::Tiles, "tiles", "Tiles")];
@@ -601,6 +602,19 @@ impl Config {
     /// The style of the dock's widgets. None: liquid glass, which keeps its own.
     pub fn widget_look(&self) -> Option<WidgetStyle> {
         (!self.glass().liquid).then(|| WidgetStyle::from_key(&self.widgets.widget_style))
+    }
+
+    /// The same for the widgets themselves, which with liquid glass have looks of their own in a dock
+    /// at the bottom.
+    pub fn dock_look(&self) -> Option<WidgetStyle> {
+        self.widget_look().or_else(|| {
+            (!self.layout.dock_edge.side()).then_some(if self.liquid_colour() { WidgetStyle::Soft } else { WidgetStyle::SoftGlass })
+        })
+    }
+
+    /// Liquid glass's widgets have a colour of their own, instead of standing on the glass.
+    pub fn liquid_colour(&self) -> bool {
+        !self.widgets.liquid_widgets.trim().eq_ignore_ascii_case("glass")
     }
 
     /// Which background it has, whatever its colour's opacity: going to another one is a big

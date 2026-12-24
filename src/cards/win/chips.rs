@@ -2,21 +2,56 @@
 //! it has to show (`Chip`s), and they're laid out, turned over and drawn here.
 
 use super::*;
-use crate::widgets::paint::{Paint, paint};
+use crate::widgets::paint::{Paint, paint, paint_on};
 use crate::widgets::{Ctx, Drawn, flow::Flow, pages};
 use windows::UI::Composition::CompositionDrawingSurface;
 
 #[derive(Clone, Debug)]
 pub enum Chip {
     /// `hint`: what's coming ("Rain from 6 PM").
-    Weather { code: u32, day: bool, temp: String, word: String, range: String, hint: Option<String>, old: bool },
+    Weather { code: u32, day: bool, temp: String, word: String, range: String, hint: Option<String>, brief: String, hours: Vec<Ahead>, old: bool },
     Reading { symbol: Symbol, value: String, full: Option<f32>, points: Vec<f32> },
-    Quote { symbol: String, change: String, up: bool, points: Vec<f32>, old: bool },
+    Quote { symbol: String, price: String, change: String, up: bool, points: Vec<f32>, old: bool },
     /// `swing`: how its level's surface swings (see `slosh`).
     Battery { symbol: Symbol, percent: u8, charging: bool, swing: [f32; 2] },
     /// `left`: when it starts afresh ("2h 10m left"). `name`: stands in for the logo when there's none. `clay`: the provider's own colour is Claude's.
     Limit { logo: Option<Pic>, name: &'static str, label: String, value: String, full: Option<f32>, gone: Option<f32>, clay: bool, left: Option<String> },
+    /// Both of a provider's limits as one, the shorter first (liquid glass).
+    Limits { logo: Option<Pic>, name: &'static str, clay: bool, parts: Vec<Share> },
     Load { pic: Option<Pic>, badge: Option<Pic>, name: String, value: String, detail: String, full: Option<f32>, more: usize },
+}
+
+/// How much of a limit is used.
+#[derive(Clone, Debug)]
+pub struct Share {
+    pub label: String,
+    pub value: String,
+    pub full: f32,
+    pub left: Option<String>,
+}
+
+/// Liquid glass's own looks (see `soft`).
+pub fn soft(look: Look) -> bool {
+    super::soft::is(look)
+}
+
+/// The colour all of a widget stands on, if its look gives it one.
+pub fn base(look: Look, light: bool) -> Option<(Rgb, f32)> {
+    (look == Look::Soft).then(|| super::soft::surface(light))
+}
+
+/// How wide (DIPs) a widget's small, medium and large are with liquid glass (never past its own
+/// limits: large is often all it has to say).
+pub fn three_sizes(id: WidgetId) -> [f32; 3] {
+    match id {
+        WidgetId::Resources => [70.0, 140.0, 520.0],
+        WidgetId::Battery => [70.0, 140.0, 280.0],
+        WidgetId::Stocks => [90.0, 180.0, 372.0],
+        WidgetId::Weather => [70.0, 170.0, 520.0],
+        WidgetId::Music => [70.0, 176.0, 340.0],
+        WidgetId::Steam => [70.0, 210.0, 320.0],
+        _ => [70.0, 170.0, 520.0],
+    }
 }
 
 fn short(s: Symbol) -> &'static str {
@@ -44,12 +79,12 @@ pub struct Shown {
 
 /// It has a background of its own instead of standing on the dock's glass.
 fn block(look: Look) -> bool {
-    look != Look::Flyouts
+    matches!(look, Look::Board | Look::Tiles)
 }
 
 /// Whether each block lights up under the mouse, in its own shape, instead of the glass behind.
 pub fn lights_blocks(cfg: &crate::config::Config, id: WidgetId) -> bool {
-    id != WidgetId::Music && !cfg.layout.dock_edge.side() && cfg.widget_look().is_some_and(block)
+    id != WidgetId::Music && !cfg.layout.dock_edge.side() && cfg.dock_look().is_some_and(|l| block(l) || l == Look::Soft)
 }
 
 /// Whether they stand in one block together: the board's batteries, whose levels fill the glass.
@@ -70,6 +105,10 @@ fn corner(ctx: &Ctx, look: Look) -> f32 {
 /// The shape (pixels) a widget's picture is cut to: how far in from the glass's edge, and how
 /// round. It's the shape that lights up under the mouse, so nothing shows outside it as it scrolls.
 pub fn frame(ctx: &Ctx) -> (f32, f32) {
+    // (Liquid glass's widgets are as big as their glass.)
+    if ctx.cfg.dock_look().is_some_and(soft) {
+        return (0.0, ctx.radius);
+    }
     let edge = (5.0 * ctx.s).round();
     (edge, (ctx.radius - edge).max(0.0).min(ctx.h / 2.0 - edge))
 }
@@ -77,15 +116,15 @@ pub fn frame(ctx: &Ctx) -> (f32, f32) {
 /// How far (pixels) the picture fades out at the top and foot of that shape. Blocks fill it to the
 /// edge, and so does a song's cover.
 pub fn fade(ctx: &Ctx) -> f32 {
-    if ctx.id == WidgetId::Music || ctx.cfg.layout.dock_edge.side() || ctx.cfg.widget_look().is_some_and(block) { 0.0 } else { (7.0 * ctx.s).round() }
+    if ctx.id == WidgetId::Music || ctx.cfg.layout.dock_edge.side() || ctx.cfg.dock_look().is_some_and(|l| block(l) || soft(l)) { 0.0 } else { (7.0 * ctx.s).round() }
 }
 
 /// The light on the blocks at `lit` (see `Drawn::lights`).
 pub fn light(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, lit: &[[f32; 2]]) -> Result<()> {
-    let look = ctx.cfg.widget_look().unwrap_or_default();
+    let look = ctx.cfg.dock_look().unwrap_or_default();
     let (edge, round) = frame(ctx);
-    let (c, a) = if look == Look::Board && ctx.light { ((0.0, 0.0, 0.0), 0.07) } else { (WHITE, if look == Look::Tiles { 0.06 } else { 0.12 }) };
-    paint(ctx, surface, w, |p: &Paint| {
+    let (c, a) = if matches!(look, Look::Board | Look::Soft) && ctx.light { ((0.0, 0.0, 0.0), 0.07) } else { (WHITE, if look == Look::Tiles { 0.06 } else { 0.12 }) };
+    paint_on(ctx, surface, w, false, |p: &Paint| {
         p.pen(!ctx.light, crate::settings::accent_on(!ctx.light), |pen| {
             let sheet = Sheet { pen: Some(pen), w: w / p.s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part: Part::All };
             let px = |l: f32, r: f32| rect(l / p.s, edge / p.s, r / p.s, (p.h - edge) / p.s);
@@ -117,7 +156,11 @@ const TILE: f32 = 64.0;
 const LOGO: f32 = 20.0;
 
 /// `m`: how wide a text is at a size and weight.
-fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool) -> Size {
+fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool, one: bool) -> Size {
+    if soft(look) {
+        let (least, whole, most) = super::soft::size(m, c, one);
+        return Size { least, whole: whole.max(least), most: most.max(whole) };
+    }
     let (least, whole, most) = match c {
         Chip::Weather { .. } => {
             let w = weather(m, look, c);
@@ -129,7 +172,7 @@ fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool) ->
             let w = match look {
                 Look::Flyouts => m(widest, 14.0, 600).max(42.0),
                 Look::Board => (24.0 + m(short(*symbol), 12.0, 400) + m(widest, 14.0, 600)).max(88.0),
-                Look::Tiles => (16.0 + m(widest, TILE_VALUE, 600)).max(TILE),
+                _ => (16.0 + m(widest, TILE_VALUE, 600)).max(TILE),
             };
             (w, w, w)
         }
@@ -138,12 +181,12 @@ fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool) ->
             let w = match look {
                 Look::Flyouts => words,
                 Look::Board => words + 12.0 + 62.0 + 8.0,
-                Look::Tiles => (16.0 + m(symbol, TILE_NAME, 400).max(m(change, TILE_VALUE, 600))).max(76.0),
+                _ => (16.0 + m(symbol, TILE_NAME, 400).max(m(change, TILE_VALUE, 600))).max(76.0),
             };
             (w, w, w)
         }
         Chip::Battery { .. } => {
-            let w = match look { Look::Flyouts => 34.0, Look::Board => 42.0, Look::Tiles => TILE };
+            let w = match look { Look::Flyouts => 34.0, Look::Board => 42.0, _ => TILE };
             (w, w, w)
         }
         Chip::Limit { label, value, left, .. } => {
@@ -158,7 +201,7 @@ fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool) ->
                     let w = whose + 112.0;
                     (w, w, w.max(whose + 22.0 + m(label, 12.0, 400) + m(value, 14.0, 600) + more))
                 }
-                Look::Tiles => {
+                _ => {
                     let w = (12.0 + whose + m(label, TILE_NAME, 400)).max(TILE);
                     (w, w, w)
                 }
@@ -172,9 +215,10 @@ fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool) ->
             match look {
                 Look::Flyouts => (42.0 + 40.0, 42.0 + whole, 42.0 + most),
                 Look::Board => (62.0 + 40.0, 62.0 + whole, 62.0 + most),
-                Look::Tiles => (100.0, 14.0 + whole, 14.0 + most),
+                _ => (100.0, 14.0 + whole, 14.0 + most),
             }
         }
+        Chip::Limits { .. } => (0.0, 0.0, 0.0),
     };
     Size { least, whole, most }
 }
@@ -200,7 +244,7 @@ fn weather(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip) -> [f32; 3] 
             let word = small + 10.0 + m(word, 14.0, 600);
             [small, word, word.max(small + 10.0 + m(hint, 12.0, 400))]
         }
-        Look::Tiles => {
+        _ => {
             let small = (32.0 + m(temp, 18.0, 600)).max(60.0);
             let word = small.max(m(word, 12.0, 400));
             [small, word, word.max(m(hint, 12.0, 400)).max(m(range, 12.0, 400)).max(80.0)]
@@ -223,13 +267,14 @@ fn whose(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool) -
 pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &[Chip], turn: Turn) -> Result<Shown> {
     let s = ctx.s;
     let blocks = block(look);
-    let edge = (5.0 * s).round();
+    let soft = soft(look);
+    let edge = if soft { 0.0 } else { (5.0 * s).round() };
     let one_glass = shares_glass(look, chips);
-    let (pad, gap) = if blocks { (edge, if one_glass { 0.0 } else { (4.0 * s).round() }) } else { (14.0 * s, 16.0 * s) };
+    let (pad, gap) = if soft { (super::soft::PAD * s, super::soft::gap(chips.first()) * s) } else if blocks { (edge, if one_glass { 0.0 } else { (4.0 * s).round() }) } else { (14.0 * s, 16.0 * s) };
     let dwrite = ctx.gfx.dwrite();
     let m = |t: &str, size: f32, weight: i32| crate::cards::text_width(&dwrite, t, size * s, weight, size > 19.0).unwrap_or(0.0) / s;
     let px = |v: f32| (v * s).ceil() + 1.0;
-    let sizes: Vec<Size> = chips.iter().enumerate().map(|(i, c)| size(&m, look, c, i == *turn.first || i == 0)).collect();
+    let sizes: Vec<Size> = chips.iter().enumerate().map(|(i, c)| size(&m, look, c, i == *turn.first || i == 0, chips.len() == 1)).collect();
     let mut sizes = sizes;
     if look == Look::Tiles && matches!(chips.first(), Some(Chip::Limit { .. })) {
         // (Tiles of one kind are as wide as each other, whatever name the first carries.)
@@ -237,16 +282,17 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
         sizes.iter_mut().for_each(|w| (w.least, w.whole, w.most) = (widest, widest, widest));
     }
     let mut each: Vec<f32> = sizes.iter().map(|w| px(w.whole)).collect();
-    let needs = each.clone();
+    // (What one can't do without: the soft ones say less when there's less room.)
+    let needs: Vec<f32> = if soft { sizes.iter().map(|w| px(w.least)).collect() } else { each.clone() };
     let whole = (2.0 * pad + each.iter().sum::<f32>() + gap * each.len().saturating_sub(1) as f32).ceil();
     // (Any of them can be the first, so scrolling never changes how wide it is.)
-    let widest = chips.iter().map(|c| px(size(&m, look, c, true).whole)).fold(0.0, f32::max);
+    let widest = if soft { needs.iter().copied().fold(0.0, f32::max) } else { chips.iter().map(|c| px(size(&m, look, c, true, false).whole)).fold(0.0, f32::max) };
     let min = (2.0 * pad + if chips.len() == 1 { px(sizes[0].least) } else { widest }).ceil();
     // Made wider than for everything, each has the same room for more.
     let more = sizes.iter().map(|w| px(w.most) - px(w.whole)).fold(0.0, f32::max);
     let max = (whole + more * chips.len() as f32).max(min);
     // (By itself it leaves room for others; it can be made wide enough for all it has.)
-    let natural = whole.min(520.0 * s);
+    let natural = if soft { super::soft::natural(chips, &each, pad, gap) } else { whole }.min(520.0 * s);
     let w = if chips.len() == 1 {
         // Sized to show everything: it stays so when its words get longer.
         let full = ctx.preferred_form == Some(2);
@@ -254,9 +300,12 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
         each[0] = w - 2.0 * pad;
         w
     } else {
-        let keep = pages::room_for(&each, ctx.preferred_form.unwrap_or(0) as usize, pad, gap);
+        let keep = pages::room_for(&needs, ctx.preferred_form.unwrap_or(0) as usize, pad, gap);
         ctx.width.unwrap_or(natural).max(keep).clamp(min, max).round()
     };
+    if soft {
+        each.iter_mut().for_each(|e| *e = e.min(w - 2.0 * pad));
+    }
     let all = pages::shown(&each, 0, w - 2.0 * pad, gap).len() == each.len();
     if all {
         *turn.first = 0;
@@ -303,6 +352,13 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     paint(ctx, surface, w, |p: &Paint| {
         p.pen(!ctx.light, accent, |pen| {
             let sheet = Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part: Part::All };
+            let glass = rect(0.0, 0.0, w / s, p.h / s);
+            if soft {
+                let mut row: Vec<_> = parts.iter().filter(|p| p.2 > p.1).collect();
+                row.sort_by(|a, b| a.1.total_cmp(&b.1));
+                let between: Vec<f32> = row.windows(2).map(|p| (p[0].2 + p[1].1) / 2.0 * w / s).collect();
+                super::soft::under(&sheet, look, chips, glass, &between)?;
+            }
             // (The dock cuts the widget to its glass's corners: see `frame`.)
             for &(k, l, r) in &parts {
                 let k = k as usize;
@@ -317,6 +373,10 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
                 let begins = if one_glass { l <= edge + 1.0 } else { k == 0 || Some(&k) == items.first() };
                 if chips.len() == 1 || r - l >= need - 1.0 {
                     let mut ease = |i: u32, on: bool| flow.ease(k as u32 * 8 + i, on, now, animate);
+                    if soft {
+                        super::soft::chip(&sheet, look, c, &super::soft::Place { r: px(l, r), pill: glass, alone: chips.len() == 1 }, &mut ease)?;
+                        continue;
+                    }
                     pen.cut(seen, round.min((r - l) / s / 2.0), false, || chip(&sheet, look, c, px(l, r), begins, face, &mut ease))?;
                     continue;
                 }
@@ -324,6 +384,15 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
                 // never a hole, and its words grow or shrink with it, whole, as they fade.
                 let open = (r - l) / need;
                 let mut ease = |i: u32, _: bool| flow.ease(k as u32 * 8 + i, false, now, animate);
+                if soft {
+                    let shown = ((open - 0.35) / 0.65).clamp(0.0, 1.0);
+                    let mid = (l + r) / 2.0;
+                    let place = super::soft::Place { r: px(mid - need / 2.0, mid + need / 2.0), pill: glass, alone: false };
+                    pen.faded(shown, |pen| pen.scaled(open, mid / s, p.h / s / 2.0, || {
+                        super::soft::chip(&Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part: Part::All }, look, c, &place, &mut ease)
+                    }))?;
+                    continue;
+                }
                 let part = |part| Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part };
                 pen.cut(seen, round.min((r - l) / s / 2.0), true, || chip(&part(Part::Ground), look, c, px(l, r), begins, face, &mut ease))?;
                 let shown = ((open - 0.35) / 0.65).clamp(0.0, 1.0);
@@ -333,6 +402,9 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
                         chip(&part(Part::Words), look, c, px(mid - need / 2.0, mid + need / 2.0), begins, face, &mut ease)
                     }))?;
                 }
+            }
+            if soft {
+                super::soft::edge(&sheet, look, glass, frame(ctx).1 / s)?;
             }
             Ok(())
         })
@@ -373,7 +445,9 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
     let quiet = if s.dark() { 0.9 } else { 0.72 };
     let (name_y, value_y) = (r.top + 17.0, r.bottom - 17.0);
     match (look, c) {
-        (_, Chip::Weather { code, day, temp, word, range, hint, old }) => {
+        // (See `soft`.)
+        (_, Chip::Limits { .. }) => Ok(()),
+        (_, Chip::Weather { code, day, temp, word, range, hint, old, .. }) => {
             let hint = hint.as_ref().unwrap_or(range);
             let sizes = weather(&m, look, c);
             let room = rt - l - if look == Look::Flyouts { 0.0 } else { 16.0 } + 0.5;
@@ -400,7 +474,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                     from(word, words, mid - 9.0 * more, 14.0, 600, WHITE, a * word_a)?;
                     from(hint, words, mid + 9.0, 12.0, 400, WHITE, 0.92 * a * hint_a * fits(room, sizes[2]))
                 }
-                Look::Tiles => {
+                _ => {
                     s.fill(r, 0.0, BLUE, 1.0)?;
                     if face == 0 {
                         let y = mid - 11.0 * worded;
@@ -445,7 +519,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             middle(s, symbol, x, name_y, TILE_NAME, 400, WHITE, 1.0)?;
             middle(s, change, x, value_y, TILE_VALUE, 600, WHITE, 1.0)
         }
-        (_, Chip::Quote { symbol, change, up, points, old }) => {
+        (_, Chip::Quote { symbol, change, up, points, old, .. }) => {
             // (Brighter than in a panel, for the dock's thinner glass.)
             let c = match (*old, *up, s.dark()) {
                 (true, ..) => s.ink(),
@@ -490,7 +564,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                     s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0, x + 14.0, mid + 4.0), 19.0, s.ink(), 1.0)?;
                     number(mid + 15.0, 12.0, 400, s.ink(), s.ink())
                 }
-                Look::Tiles => {
+                _ => {
                     s.fill(r, 0.0, if low { AMBER } else { BLUE }, 1.0)?;
                     s.liquid(r, full, *swing, if low { AMBER_FULL } else { BLUE_FULL }, 1.0)?;
                     s.icon(icon(*symbol), rect(x - 14.0, name_y - 13.0, x + 14.0, name_y + 13.0), 19.0, WHITE, 1.0)?;
@@ -606,10 +680,10 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
     let past = [wave(0.32, 0.13, 0.5), wave(0.42, 0.02, 0.2), wave(0.24, 0.10, 0.4), wave(0.5, 0.2, 0.7)];
     let read = |symbol, title: &str, value: &str, detail: &str, i: usize, full| Reading { symbol, title: title.into(), value: value.into(), detail: detail.into(), points: past[i].clone(), full };
     let chip_of = |symbol, value: &str, i: usize, full| Chip::Reading { symbol, value: value.into(), full: Some(full), points: past[i].clone() };
-    let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: "Partly cloudy".into(), range: "High 15\u{B0}, low 6\u{B0}".into(), hint: Some("Rain from 6 PM".into()), old: false };
+    let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: "Partly cloudy".into(), range: "High 15\u{B0}, low 6\u{B0}".into(), hint: Some("Rain from 6 PM".into()), brief: String::new(), hours: vec![], old: false };
     let battery = |symbol, percent| Chip::Battery { symbol, percent, charging: false, swing: [0.0; 2] };
     // Each island with its widths.
-    let sizes = match look { Look::Flyouts => [116.0, 42.0, 34.0], Look::Board => [188.0, 92.0, 42.0], Look::Tiles => [104.0, 64.0, 64.0] };
+    let sizes = match look { Look::Flyouts => [116.0, 42.0, 34.0], Look::Board => [188.0, 92.0, 42.0], _ => [104.0, 64.0, 64.0] };
     let islands: [Vec<Chip>; 3] = [
         vec![sky],
         vec![chip_of(Symbol::Processor, "29%", 0, 0.29), chip_of(Symbol::Memory, "42%", 1, 0.42)],
@@ -747,12 +821,15 @@ pub fn backdrop(look: Look, id: WidgetId, song: Option<Rgb>) -> Option<(Rgb, Rgb
         Look::Flyouts => None,
         Look::Board => Some((c, darker(c, 0.5))),
         Look::Tiles => Some((c, c)),
+        // (Only a song has a colour of its own there.)
+        Look::Soft if id == WidgetId::Music => Some((c, darker(c, 0.5))),
+        Look::Soft | Look::SoftGlass => None,
     }
 }
 
 /// `id` stands on a colour of its own, so its words are white whatever the glass.
 pub fn on_colour(cfg: &crate::config::Config, id: WidgetId) -> bool {
-    (cfg.layout.dock_edge.side() || id == WidgetId::Music) && cfg.widget_look().is_some_and(|l| l != Look::Flyouts)
+    (cfg.layout.dock_edge.side() || id == WidgetId::Music) && cfg.dock_look().is_some_and(|l| !matches!(l, Look::Flyouts | Look::SoftGlass))
 }
 
 #[test]

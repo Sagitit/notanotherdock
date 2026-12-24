@@ -193,7 +193,7 @@ pub fn light(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, lit: &[[f32
     if crate::cards::win::chips::lights_blocks(ctx.cfg, ctx.id) {
         return crate::cards::win::chips::light(ctx, surface, w, lit);
     }
-    paint(ctx, surface, w, |p| {
+    paint_on(ctx, surface, w, false, |p| {
         if ctx.cfg.layout.dock_edge.side() {
             return p.hover(0.0, ctx.h);
         }
@@ -203,6 +203,11 @@ pub fn light(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, lit: &[[f32
 
 /// Draws a widget `w` wide (sizing its surface), clear first; `f` paints it.
 pub fn paint(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, f: impl FnOnce(&Paint) -> Result<()>) -> Result<()> {
+    paint_on(ctx, surface, w, true, f)
+}
+
+/// The same. `base`: on the colour the widget has of its own, if it has one (its light hasn't).
+pub(crate) fn paint_on(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, base: bool, f: impl FnOnce(&Paint) -> Result<()>) -> Result<()> {
     unsafe {
         // A crowded side rail is scaled again by the compositor. Rasterize
         // glyphs at double resolution before that fractional transform.
@@ -221,7 +226,8 @@ pub fn paint(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, f: impl FnO
         d.SetTransform(&crate::gfx::upright(ctx.cfg.layout.dock_edge, x + w/2., y + ctx.h/2., 1.));
         let p = Paint { d: &d, dwrite: ctx.gfx.dwrite(), ox: x + shift, oy: y - shift,
             s: ctx.s, h: if side { w } else { ctx.h }, r: ctx.radius, ink: if ctx.light { 0.0 } else { 1.0 } };
-        let result = f(&p);
+        let base = ctx.cfg.dock_look().filter(|_| base).and_then(|l| crate::cards::win::chips::base(l, ctx.light));
+        let result = base.map_or(Ok(()), |(c, a)| p.round(0.0, 0.0, w, ctx.h, 0.0, c, a)).and_then(|_| f(&p));
         drawing.end()?;
         result
     }

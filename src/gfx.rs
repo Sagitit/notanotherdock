@@ -1325,12 +1325,16 @@ pub struct MusicLook<'a> {
     /// How far in (0 to 1) the song's name is, that shows only when there's room for it
     /// (see `MusicPlace::roomy`).
     pub named: f32,
+    /// Liquid glass's own look: how round its glass is. Its colour fills all of it.
+    pub soft: Option<f32>,
+    /// How far in (0 to 1) the buttons are.
+    pub pressable: f32,
 }
 
 impl MusicLook<'_> {
     /// How big the song and the artist are written.
     fn text_sizes(&self) -> [f32; 2] {
-        if self.symbols { [14.0, 12.0] } else { [12.5, 11.5] }
+        if self.symbols || self.soft.is_some() { [14.0, 12.0] } else { [12.5, 11.5] }
     }
 }
 
@@ -1465,11 +1469,13 @@ impl Gfx {
             Some(b) => ((if a > 0.0 { art_top } else { (h / 2.0 - 18.0 * s).round() }) + b[1] - 2.0 * s) / 2.0,
             None => h / 2.0,
         };
+        // (The cover by itself stands in the middle.)
+        let art_left = if look.soft.is_some() && !look.controls { lerp((w - a) / 2.0, (h - a) / 2.0) } else if look.soft.is_some() { (h - a) / 2.0 } else { pad + 4.0 * s };
         let volume_bar = look.volume.filter(|_|look.controls).map(|_|{
             let bottom = bar.map_or_else(||(h/2.0+18.0*s).round(), |b|b[3]);
             [zones[1][0]+7.0*s, bottom-3.0*s, zones[3][1]-7.0*s, bottom]
         });
-        MusicPlace { w, min, max, roomy, text_a, zones, volume_bar, art: [pad + 4.0 * s, art_top, a], text: if shows_text { [tx, song_right - 6.0 * s] } else { [0.0; 2] }, mid, bar }
+        MusicPlace { w, min, max, roomy, text_a, zones, volume_bar, art: [art_left.round(), art_top, a], text: if shows_text { [tx, song_right - 6.0 * s] } else { [0.0; 2] }, mid, bar }
     }
 
     pub fn draw_music(&self, surface: &CompositionDrawingSurface, look: &MusicLook, h: f32, s: f32) -> Result<MusicPlace> {
@@ -1504,7 +1510,7 @@ impl Gfx {
                     Ok(f)
                 };
                 if let Some(((from, to), radius)) = look.behind {
-                    let (gap, r) = crate::widgets::paint::hover_shape(radius, s, h, place.w);
+                    let (gap, r) = if look.soft.is_some() { (0.0, 0.0) } else { crate::widgets::paint::hover_shape(radius, s, h, place.w) };
                     let area = D2D_RECT_F { left: ox + gap, top: oy + gap, right: ox + place.w - gap, bottom: oy + h - gap };
                     let stop = |position: f32, c: crate::cards::Rgb| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: 1.0 } };
                     let plain: ID2D1RenderTarget = ctx.cast()?;
@@ -1518,7 +1524,9 @@ impl Gfx {
                 ctx.SetTransform(&upright(look.edge,ox+al+a*0.5,oy+at+a*0.5,1.));
                 if a > 0.0 {
                     let r = D2D_RECT_F { left: ox + al, top: oy + at, right: ox + al + a, bottom: oy + at + a };
-                    let round = D2D1_ROUNDED_RECT { rect: r, radiusX: 6.0 * s, radiusY: 6.0 * s };
+                    // (Following the glass's own corners.)
+                    let corner = look.soft.map_or(6.0 * s, |round| (round - at).clamp(6.0 * s, a / 2.0));
+                    let round = D2D1_ROUNDED_RECT { rect: r, radiusX: corner, radiusY: corner };
                     let drawn = look.art.is_some_and(|(px, iw, ih)| {
                         if !valid_bgra(px, *iw, *ih) { return false; }
                         let props = D2D1_BITMAP_PROPERTIES1 {
@@ -1545,7 +1553,7 @@ impl Gfx {
                         let g: Vec<u16> = "\u{E8D6}".encode_utf16().collect();
                         ctx.DrawText(&g, &note, &r, &brush(0.8)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     }
-                    let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radiusX: 6.0 * s, radiusY: 6.0 * s };
+                    let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radiusX: corner, radiusY: corner };
                     ctx.DrawRoundedRectangle(&edge, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 }, None)?, 1.0, None);
                     // The playing app's logo: a small badge on the bottom-right corner, over a
                     // soft dark shadow so it shows on any cover.
@@ -1621,7 +1629,7 @@ impl Gfx {
                     };
                     for i in 0..3 {
                         let Some(z) = zones.get(i + 1) else { continue };
-                        let ink = brush(if look.enabled[i] { 0.96 } else { 0.3 })?;
+                        let ink = brush(if look.enabled[i] { 0.96 } else { 0.3 } * look.pressable)?;
                         let cx = ox + (z[0] + z[1]) / 2.0;
                         ctx.SetTransform(&upright(look.edge,cx,bmid,1.));
                         if look.symbols {

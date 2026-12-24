@@ -358,10 +358,20 @@ impl Widget for MusicWidget {
             bar: self.shows_bar(&ctx.cfg.widgets),
             width: ctx.width,
             ink: ctx.light,
-            behind: ctx.cfg.widget_look().and_then(|l| crate::cards::win::chips::backdrop(l, WidgetId::Music, n.art.as_deref().map(crate::cards::win::tint))).map(|c| (c, ctx.radius)),
+            behind: ctx.cfg.dock_look().and_then(|l| crate::cards::win::chips::backdrop(l, WidgetId::Music, n.art.as_deref().map(crate::cards::win::tint))).map(|c| (c, ctx.radius)),
             symbols: ctx.cfg.widget_look().is_some(),
             named: 1.0,
+            soft: ctx.cfg.dock_look().filter(|l| crate::cards::win::chips::soft(*l)).map(|_| ctx.radius),
+            pressable: 1.0,
         };
+        // Liquid glass: the cover alone, then the song beside it, then the buttons too.
+        let mut widest = None;
+        if look.soft.is_some() && look.controls {
+            let whole = ctx.gfx.music_layout(&look, ctx.h, ctx.s);
+            look.controls = whole.roomy;
+            look.pressable = self.flow.ease(1, whole.roomy, std::time::Instant::now(), ctx.animate());
+            widest = Some(whole.max);
+        }
         if !look.edge.side() {
             let roomy = ctx.gfx.music_layout(&look, ctx.h, ctx.s).roomy;
             look.named = self.flow.ease(0, roomy, std::time::Instant::now(), ctx.animate());
@@ -380,7 +390,7 @@ impl Widget for MusicWidget {
             w: place.w,
             zones: place.zones,
             min: place.min,
-            max: place.max,
+            max: widest.unwrap_or(place.max).max(place.max),
             form: if ctx.cfg.layout.dock_edge.side() { 1 + lines.len() as u8 } else { 0 },
             page: self.now.source as u32,
             eases: true,

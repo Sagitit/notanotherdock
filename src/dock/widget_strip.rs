@@ -1,5 +1,8 @@
 use super::*;
 
+/// The three sizes in a widget's menu.
+const SIZE: usize = 500;
+
 impl Dock {
     /// What the widgets show changed (or the settings did): bring the ones that should show,
     /// in their places, and take the rest away.
@@ -246,7 +249,7 @@ impl Dock {
             slot.cut_to = Some((inset, round, fade));
         }
         // (The light under the mouse is no part of the picture.)
-        let key = format!("{:?}|{}|{}|{}|{:?}|{:?}|{}", self.cfg.widget_look(), slot.widget.key(&ctx), ctx.h, ctx.s, ctx.width, ctx.preferred_form, ctx.light);
+        let key = format!("{:?}|{}|{}|{}|{:?}|{:?}|{}", self.cfg.dock_look(), slot.widget.key(&ctx), ctx.h, ctx.s, ctx.width, ctx.preferred_form, ctx.light);
         if key != slot.drawn {
             let now = std::time::Instant::now();
             // Scrolled on, or resized, while the last change is still coming in: finish it at once.
@@ -959,13 +962,13 @@ impl Dock {
 
     /// What widget `i`'s panel shows now. None: it has none (see `Panel::new`).
     pub(super) fn panel_entries(&self, i: usize) -> Option<Vec<crate::menu::Entry>> {
-        let look = self.cfg.widget_look()?;
+        let widget = self.strip.slots.get(i)?.widget.as_ref();
+        let Some(look) = self.cfg.widget_look() else { return Some(crate::topbar::details(widget)) };
         let picked = PANEL_PICK.get().unwrap_or(0);
-        crate::cards::win::Panel::new(look, self.strip.slots.get(i)?.widget.as_ref(), picked).map(crate::menu::Entry::panel)
+        crate::cards::win::Panel::new(look, widget, picked).map(crate::menu::Entry::panel)
     }
 
-    /// Opens widget `i`'s panel over it, in the chosen style. False: there's none to open (liquid
-    /// glass, a widget still to be set up, or a button on it was clicked).
+    /// Opens widget `i`'s panel over it, in the chosen style. False: there's none to open (a widget still to be set up, or a button on it was clicked).
     fn open_panel(&mut self, i: usize, zone: usize) -> bool {
         use crate::widgets::{OPEN, WidgetId};
         let Some(slot) = self.strip.slots.get(i) else { return false };
@@ -983,6 +986,11 @@ impl Dock {
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
         let centre = wr.left + (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32;
+        if self.cfg.glass().liquid && !self.cfg.layout.dock_edge.side() {
+            // It grows out of the widget.
+            let (glass, half) = (self.glass_rect(), (self.strip.slots[i].state.w / 2.0) as i32);
+            crate::menu::grow_from(RECT { left: centre - half, right: centre + half, ..glass });
+        }
         LIST_WIDGET.with(|l| l.set(Some(i)));
         unsafe {
             SetTimer(self.hwnd, TIMER_LIST, 1000, None);
@@ -993,7 +1001,7 @@ impl Dock {
         }
         LIST_WIDGET.with(|l| l.set(None));
         PANEL_PICK.set(None);
-        if picked == Some(crate::cards::win::SETTINGS) {
+        if matches!(picked, Some(crate::cards::win::SETTINGS | crate::topbar::WIDGET_SETTINGS)) {
             crate::settings::open_widget(&self.gfx.engine(), id);
             return true;
         }
@@ -1011,7 +1019,8 @@ impl Dock {
     fn panel_pressed(&mut self, id: usize) -> Option<Vec<crate::menu::Entry>> {
         use crate::cards::win::{PICK, PICKS, play_part};
         let i = LIST_WIDGET.with(|l| l.get())?;
-        if let Some(part) = play_part(id) {
+        let part = play_part(id).or_else(|| crate::topbar::play_part(id).filter(|_| self.cfg.glass().liquid));
+        if let Some(part) = part {
             self.strip.slots.get_mut(i)?.widget.click(part);
         } else if (PICK..PICK + PICKS).contains(&id) {
             PANEL_PICK.set(Some(id - PICK));
@@ -1108,6 +1117,17 @@ impl Dock {
         true
     }
 
+    /// A right-click offers a widget's three sizes (liquid glass; dragging its edge works too).
+    fn sizes(&self) -> bool {
+        self.cfg.glass().liquid && !self.cfg.layout.dock_edge.side()
+    }
+
+    /// How wide (pixels) each of the three is.
+    fn sizes_of(&self, slot: &crate::widgets::slot::WidgetSlot) -> [f32; 3] {
+        let s = widget_scale(&self.cfg, &self.metrics());
+        crate::cards::win::chips::three_sizes(slot.widget.id()).map(|w| (w * s).round().clamp(slot.state.min, slot.state.max.max(slot.state.min)))
+    }
+
     /// Widgets that are off (the menu's "Add widget" list; each id is 100 + its place in
     /// `WidgetId::ALL`).
     fn widgets_off(&self) -> Vec<crate::widgets::WidgetId> {
@@ -1120,6 +1140,12 @@ impl Dock {
         use crate::menu::Entry;
         use crate::widgets::Opt;
         let mut entries = vec![Entry::Header(if self.cfg.glass().liquid { crate::menu::title_case(id.title()) } else { id.title().to_string() })];
+        if let (true, Some(slot)) = (self.sizes(), self.strip.slots.iter().find(|w| w.widget.id() == id)) {
+            let to = self.sizes_of(slot);
+            let now = to.iter().position(|w| (w - slot.content_width).abs() < 3.0);
+            entries.extend(["Small", "Medium", "Large"].into_iter().enumerate().map(|(k, name)| Entry::tick(SIZE + k, name, now == Some(k))));
+            entries.push(Entry::Separator);
+        }
         let opts = crate::widgets::options(id);
         for (k, o) in opts.iter().enumerate() {
             let at = 300 + k;
@@ -1151,6 +1177,16 @@ impl Dock {
     fn widget_option_picked(d: &mut Dock, at: usize) -> Option<Vec<crate::menu::Entry>> {
         use crate::widgets::Opt;
         let id = MENU_WIDGET.with(|m| m.get())?;
+        if (SIZE..SIZE + 3).contains(&at) {
+            let slot = d.strip.slots.iter().find(|w| w.widget.id() == id)?;
+            let width = d.sizes_of(slot)[at - SIZE] / d.metrics().s;
+            d.edit_config(|c| {
+                c.widgets.widget_widths.insert(id.key().into(), width);
+                c.widgets.widget_forms.insert(id.key().into(), 0);
+            });
+            d.widgets_changed();
+            return Some(d.widget_menu_entries(id));
+        }
         let opt = *crate::widgets::options(id).get(at.checked_sub(300)?)?;
         let saved = match opt {
             Opt::Switch { key, .. } => {
@@ -1205,7 +1241,7 @@ fn light_up(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: &c
         }
         let light = &mut slot.lights[i];
         if on {
-            let key = format!("{:?}|{}|{}|{:?}|{}|{}|{}", slot.lit[i], slot.picture_w, ctx.h, ctx.cfg.widget_look(), ctx.radius, ctx.s, ctx.light);
+            let key = format!("{:?}|{}|{}|{:?}|{}|{}|{}", slot.lit[i], slot.picture_w, ctx.h, ctx.cfg.dock_look(), ctx.radius, ctx.s, ctx.light);
             if light.drawn != key {
                 crate::widgets::paint::light(ctx, &light.surface, slot.picture_w, &slot.lit[i])?;
                 light.drawn = key;

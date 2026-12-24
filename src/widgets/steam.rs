@@ -643,7 +643,7 @@ impl Widget for SteamWidget {
             return super::paint::rail_details(ctx, surface, "\u{E896}", Face::Icon, &status, 0, detail,
                 &[("Download", &first.name), ("Speed", &rate)]);
         }
-        if let Some(look) = ctx.cfg.widget_look() {
+        if let Some(look) = ctx.cfg.dock_look() {
             use crate::cards::win::chips;
             let chip = chips::Chip::Load {
                 pic: first.icon.clone(), badge: first.badge.clone(), name: names(&first).swap_remove(0), value: status,

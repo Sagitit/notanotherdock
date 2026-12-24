@@ -1742,7 +1742,7 @@ const WIFI_PICK: usize = 14;
 const NETWORK_SETTINGS: usize = 15;
 const POWER: usize = 100;
 const WINDOW: usize = 1000;
-const WIDGET_SETTINGS: usize = usize::MAX - 1;
+pub const WIDGET_SETTINGS: usize = usize::MAX - 1;
 const WIDGET_OFF: usize = usize::MAX - 2;
 /// The three sizes of a widget.
 const SIZE: usize = usize::MAX - 9;
@@ -1761,7 +1761,17 @@ fn size_menu(id: WidgetId) -> Vec<Entry> {
 
 /// What a widget knows, and what can be done with it.
 fn widget_menu(id: WidgetId) -> Vec<Entry> {
-    let (mut e, open) = widget(id, |w| w.details()).unwrap_or_default();
+    widget(id, |w| details(w)).unwrap_or_default()
+}
+
+/// The player's buttons as the widget's parts (see `Widget::click`).
+pub fn play_part(id: usize) -> Option<usize> {
+    [PREVIOUS, PLAY_PAUSE, NEXT].iter().position(|k| *k == id).map(|k| k + 1)
+}
+
+/// `widget_menu` of a widget, wherever it is.
+pub fn details(w: &dyn crate::widgets::Widget) -> Vec<Entry> {
+    let (id, (mut e, open)) = (w.id(), w.details());
     e.push(Entry::Separator);
     if let Some(open) = open {
         e.push(Entry::item(OPEN, open, None));
@@ -2009,8 +2019,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
             crate::toggle_auto_hide();
             Reply::Keep(dock_menu())
         }
-        Event::Toggled(k @ (PREVIOUS | PLAY_PAUSE | NEXT)) if part == Part::Widget(WidgetId::Music) => {
-            let zone = if k == PREVIOUS { 1 } else if k == PLAY_PAUSE { 2 } else { 3 };
+        Event::Toggled(k) if part == Part::Widget(WidgetId::Music) && let Some(zone) = play_part(k) => {
             widget(WidgetId::Music, |w| w.click(zone));
             Reply::Keep(widget_menu(WidgetId::Music))
         }

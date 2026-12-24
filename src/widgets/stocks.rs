@@ -326,9 +326,9 @@ impl Widget for StocksWidget {
             self.shown.clear();
             return Ok(Drawn { w, zones: vec![[0.0, w]], min: w, max: w, form: 0, page: 0, ..Default::default() });
         }
-        if let Some(look) = ctx.cfg.widget_look() {
+        if let Some(look) = ctx.cfg.dock_look() {
             use crate::cards::win::chips;
-            let chips: Vec<_> = self.quotes.iter().map(|q| chips::Chip::Quote { symbol: q.symbol.clone(), change: change(q.change_pct), up: q.change_pct >= 0.0, points: q.points.clone(), old: self.stale }).collect();
+            let chips: Vec<_> = self.quotes.iter().map(|q| chips::Chip::Quote { symbol: q.symbol.clone(), price: price(q.price), change: change(q.change_pct), up: q.change_pct >= 0.0, points: q.points.clone(), old: self.stale }).collect();
             let mut first = if ROTATE.load(Ordering::Relaxed) { self.turn % chips.len() } else { 0 };
             let turn = chips::Turn { first: &mut first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;

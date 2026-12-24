@@ -612,7 +612,10 @@ impl View<'_> {
             sections: c.widget_look().map(|_| Section {
                 header: Some("Widget style"),
                 rows: vec![row("widget_style", "\u{E790}", "Widget style", "How the widgets look in the dock, and what opens when you click one", Choice(crate::config::WidgetStyle::ALL.iter().map(|s| (s.1.to_string(), s.2.to_string())).collect()))],
-            }).into_iter().chain([Section {
+            }).or_else(|| (!c.bar() && !c.layout.dock_edge.side()).then(|| Section {
+                header: Some("Widget style"),
+                rows: vec![row("liquid_widgets", "\u{E790}", "Widget style", "In colour, or see-through like the rest of the dock", Choice(vec![("color".into(), "Colour".into()), ("glass".into(), "Glass".into())]))],
+            })).into_iter().chain([Section {
                 header: Some("Tips"),
                 rows: vec![
                     row(
