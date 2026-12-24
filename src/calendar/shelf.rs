@@ -141,15 +141,23 @@ pub(super) struct Shelf {
     ticked: Instant,
 }
 
+/// How large (pixels) a picture `w` by `h` DIPs is, and how far in it starts: whole pixels, so what's
+/// drawn stays sharp.
+pub(super) fn extent(s: f32, [w, h, room]: [f32; 3]) -> (f32, f32, f32) {
+    let r = (room * s).round();
+    ((w * s).ceil() + 2.0 * r, (h * s).ceil() + 2.0 * r, r)
+}
+
 /// A picture `w` by `h` DIPs, drawn at `s` with `room` DIPs around it.
-pub(super) fn picture(at: &At, s: f32, [w, h, room]: [f32; 3], draw: impl FnOnce(&Pen) -> Result<()>) -> Result<CompositionSurfaceBrush> {
-    let surface = at.gfx.new_surface(((w + 2.0 * room) * s).ceil(), ((h + 2.0 * room) * s).ceil())?;
+pub(super) fn picture(at: &At, s: f32, size: [f32; 3], draw: impl FnOnce(&Pen) -> Result<()>) -> Result<CompositionSurfaceBrush> {
+    let (wide, high, room) = extent(s, size);
+    let surface = at.gfx.new_surface(wide, high)?;
     unsafe {
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut off = POINT::default();
         let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
         ctx.SetDpi(96.0, 96.0);
-        ctx.SetTransform(&Matrix3x2::translation(off.x as f32 + room * s, off.y as f32 + room * s));
+        ctx.SetTransform(&Matrix3x2::translation(off.x as f32 + room, off.y as f32 + room));
         ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
         let pen = Pen { ctx: &ctx, dwrite: at.dwrite, s, dark: at.dark, accent: crate::settings::soft_accent(at.dark) };
         let done = draw(&pen);
@@ -405,13 +413,18 @@ impl Shelf {
     fn marks(&mut self, at: &At) -> Option<[CompositionSurfaceBrush; 3]> {
         let key = at.s.to_bits();
         if self.marks.as_ref().is_none_or(|m| m.0 != key) {
-            let round = |sign: crate::symbols::Symbol, fill: crate::cards::Rgb, ink: crate::cards::Rgb| {
+            let round = |add: bool, fill: crate::cards::Rgb, ink: crate::cards::Rgb| {
                 picture(at, at.s, [24.0, 24.0, 4.0], |pen| {
                     for i in 0..4 {
                         pen.dot(12.0, 13.0, 12.0 + i as f32 * 0.9, &pen.brush((0.0, 0.0, 0.0), 0.09)?.cast()?);
                     }
                     pen.dot(12.0, 12.0, 12.0, &pen.brush(fill, 1.0)?.cast()?);
-                    pen.symbol(sign, D2D_RECT_F { left: 0.0, top: 0.0, right: 24.0, bottom: 24.0 }, 12.0, ink, 1.0)
+                    let ink = pen.brush(ink, 1.0)?.cast()?;
+                    pen.fill(D2D_RECT_F { left: 6.6, top: 10.9, right: 17.4, bottom: 13.1 }, 1.1, &ink);
+                    if add {
+                        pen.fill(D2D_RECT_F { left: 10.9, top: 6.6, right: 13.1, bottom: 17.4 }, 1.1, &ink);
+                    }
+                    Ok(())
                 })
             };
             let grip = picture(at, at.s, [40.0, 40.0, 0.0], |pen| {
@@ -430,8 +443,7 @@ impl Shelf {
                 }
                 Ok(())
             });
-            use crate::symbols::Symbol;
-            self.marks = Some((key, [round(Symbol::Minus, (0.91, 0.905, 0.9), (0.2, 0.2, 0.2)).ok()?, round(Symbol::Plus, (0.15, 0.65, 0.27), (1.0, 1.0, 1.0)).ok()?, grip.ok()?]));
+            self.marks = Some((key, [round(false, (0.91, 0.905, 0.9), (0.2, 0.2, 0.2)).ok()?, round(true, (0.15, 0.65, 0.27), (1.0, 1.0, 1.0)).ok()?, grip.ok()?]));
         }
         self.marks.as_ref().map(|m| m.1.clone())
     }
@@ -483,9 +495,10 @@ impl Shelf {
         let brush = picture(at, s, [w, h, SHADOW], |pen| tile::draw(pen, &self.facts, t.kind, t.size, false))?;
         let skin = c.CreateSpriteVisual()?;
         skin.SetBrush(&brush)?;
-        skin.SetSize(v2(((w + 2.0 * SHADOW) * s).ceil(), ((h + 2.0 * SHADOW) * s).ceil()))?;
-        skin.SetOffset(v3(-SHADOW * s, -SHADOW * s, 0.0))?;
-        skin.SetCenterPoint(v3(SHADOW * s, SHADOW * s, 0.0))?;
+        let (wide, high, room) = extent(s, [w, h, SHADOW]);
+        skin.SetSize(v2(wide, high))?;
+        skin.SetOffset(v3(-room, -room, 0.0))?;
+        skin.SetCenterPoint(v3(room, room, 0.0))?;
         let kids = p.holder.Children()?;
         kids.InsertAbove(&skin, &p.skin)?;
         let old = std::mem::replace(&mut p.skin, skin);
@@ -571,7 +584,7 @@ impl Shelf {
             if let Err(e) = self.dress(at, &mut p, &t) {
                 crate::health::log(&format!("a widget couldn't be drawn: {}", e.message()));
             }
-            let to = v3(x * s, y * s, 0.0);
+            let to = v3((x * s).round(), (y * s).round(), 0.0);
             if dragged.is_some_and(|d| d.id == t.id) {
                 hole = Some((to, t.size));
             } else if new || now {

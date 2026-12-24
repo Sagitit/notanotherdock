@@ -1,7 +1,7 @@
 //! The gallery of widgets that comes up while the notification center is being edited: every
 //! widget in every size, by kind or searched for, to be dragged or clicked into place.
 
-use super::shelf::{At, fade, nearer, picture, spring};
+use super::shelf::{At, extent, fade, nearer, picture, spring};
 use super::*;
 use crate::cards::Pen;
 use crate::cards::tile::{self, Facts, Kind, SHADOW, Size};
@@ -111,7 +111,7 @@ impl Sheet {
         let s = at.s;
         let room = (at.base.0 + 8.0 * s) / s - 2.0 * MARGIN;
         let size = (room.min(1080.0).max(420.0), (at.win.1 / s * 0.56).clamp(260.0, 500.0));
-        let place = ((MARGIN + ((room - size.0) / 2.0).max(0.0)) * s, at.foot.min(at.win.1 - MARGIN * s) - size.1 * s);
+        let place = (((MARGIN + ((room - size.0) / 2.0).max(0.0)) * s).round(), (at.foot.min(at.win.1 - MARGIN * s) - size.1 * s).round());
         let panel = c.CreateContainerVisual()?;
         let px = |w: f32, h: f32| v2((w * s).round(), (h * s).round());
         panel.SetSize(px(size.0, size.1))?;
@@ -189,9 +189,10 @@ impl Sheet {
             let layer = c.CreateSpriteVisual()?;
             layer.SetBrush(&picture(at, s * SMALL, [w, h, SHADOW], |pen| tile::draw(pen, facts, kind, size, true))?)?;
             let k = SMALL * s;
-            layer.SetSize(v2(((w + 2.0 * SHADOW) * k).ceil(), ((h + 2.0 * SHADOW) * k).ceil()))?;
-            layer.SetOffset(v3(x * s - SHADOW * k, y * s - SHADOW * k, 0.0))?;
-            layer.SetCenterPoint(v3((w / 2.0 + SHADOW) * k, (h / 2.0 + SHADOW) * k, 0.0))?;
+            let (wide, high, room) = extent(k, [w, h, SHADOW]);
+            layer.SetSize(v2(wide, high))?;
+            layer.SetOffset(v3((x * s).round() - room, (y * s).round() - room, 0.0))?;
+            layer.SetCenterPoint(v3(wide / 2.0, high / 2.0, 0.0))?;
             kids.InsertAtTop(&layer)?;
             self.shows.push(Show { kind, size, at: (x, y), layer });
         }

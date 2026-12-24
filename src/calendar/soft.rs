@@ -363,6 +363,12 @@ impl Calendar {
         let cfg = crate::config::Config::load().0;
         self.shelf_do(|b, at| b.edit(at, &cfg, on));
         self.hover = None;
+        if on {
+            // The gallery covers the dock, also if that came to the front since this opened.
+            unsafe {
+                let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
         self.wake();
     }
 

@@ -366,8 +366,8 @@ pub fn draw(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bool) -> Re
     let r = rect(0.0, 0.0, w, h);
     // Its shadow, a little below it.
     for i in 0..8 {
-        let far = 1.0 + i as f32 * 1.6;
-        pen.fill(rect(-far, 2.0 - far, w + far, h + 2.0 + far), ROUND + far, &pen.brush((0.0, 0.0, 0.0), 0.022)?.cast()?);
+        let far = i as f32 * 1.6;
+        pen.fill(rect(-far, 2.0 - far, w + far, h + 2.0 + far), ROUND + far, &pen.brush((0.0, 0.0, 0.0), 0.014)?.cast()?);
     }
     match (kind, &facts.weather) {
         (Kind::Weather, Ok(now)) => {
