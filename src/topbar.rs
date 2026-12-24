@@ -115,8 +115,9 @@ struct Words {
     notes: usize,
     clock: String,
     look: BarConfig,
-    /// What's being dragged: how far from its place it's drawn, and whether it's pulled out.
-    pulled: Option<(i32, bool)>,
+    /// Something is being dragged, and whether it's pulled out. (Where the pointer has it isn't
+    /// here: only that one moves along then, see [`Bar::follow`].)
+    pulled: Option<bool>,
     /// Dark letters (for a light wallpaper) instead of white.
     ink: bool,
 }
@@ -203,6 +204,14 @@ impl Held {
     fn centre(&self) -> i32 {
         self.x as i32
     }
+
+    /// Whether `item` is part of it.
+    fn owns(&self, item: &Item) -> bool {
+        match self.part {
+            Part::Widget(_) => item.name.starts_with(&self.part.name()),
+            _ => item.name.strip_prefix("tray ") == Some(&self.key),
+        }
+    }
 }
 
 /// One thing in the bar, laid out: where it is, and what's drawn there (from its left edge).
@@ -262,6 +271,15 @@ fn set_out(now: &[(Item, f32, f32, f32)], next: &[Item], still: impl Fn(&Item) -
     all
 }
 
+/// Moves some of the bar's items along by `by`, at once.
+fn shift(items: &mut [Moving], which: impl Fn(&Item) -> bool, by: f32) {
+    for m in items.iter_mut().filter(|m| which(&m.item)) {
+        m.left = (m.left.0 + by, m.left.1 + by);
+        m.item.rect.left += by;
+        m.item.rect.right += by;
+    }
+}
+
 impl Moving {
     /// Nothing about it changes.
     fn rests(&self) -> bool {
@@ -290,6 +308,10 @@ fn what_leaves_the_bar_shrinks_while_the_rest_glides_over() {
     // One more: only the number fades over.
     let all = set_out(&now, &[item("bell", 100.0, "3"), item("net", 60.0, "")], |_| false);
     assert!(all[0].only_words && all[0].at(1.0) == (100.0, 1.0, 0.0) && all[1].at(0.0) == (100.0, 1.0, 0.0));
+    // Dragged along: only that one moves, the others' glide goes on.
+    let mut all = set_out(&now, &[item("bell", 100.0, "2"), item("net", 20.0, "")], |i| i.name == "bell");
+    shift(&mut all, |i| i.name == "bell", 12.0);
+    assert_eq!((all[0].at(0.3).0, all[1].at(0.0).0, all[1].at(1.0).0), (112.0, 60.0, 20.0));
     // Nothing new: nothing moves.
     assert!(set_out(&now, &[item("bell", 100.0, "2"), item("net", 60.0, "")], |_| false).iter().all(Moving::rests));
 }
@@ -319,6 +341,8 @@ struct Bar {
     items: Vec<Moving>,
     changing: Option<std::time::Instant>,
     frames: crate::frames::FrameClock,
+    /// Where the pointer was when what's dragged was last put there.
+    held_at: f32,
     /// The text and the pill.
     marks: ContainerVisual,
     /// Behind the text: the pill under the mouse or an open menu, and the frost.
@@ -626,6 +650,7 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         items: Vec::new(),
         changing: None,
         frames: crate::frames::FrameClock::new(),
+        held_at: 0.0,
         marks,
         pill,
         pill_brush,
@@ -659,6 +684,7 @@ impl Bar {
 
     fn close(&mut self) {
         self.reservation.release();
+        crate::widgets::set_bar_shown(self.hwnd.0 as isize, false);
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
@@ -700,6 +726,7 @@ impl Bar {
             self.refresh();
             if self.away.is_invalid() {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                crate::widgets::set_bar_shown(self.hwnd.0 as isize, true);
             }
             SetTimer(self.hwnd, TIMER_TICK, 1000, None);
         }
@@ -728,6 +755,7 @@ impl Bar {
             unsafe {
                 let _ = ShowWindow(self.hwnd, if away.is_invalid() { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
+            crate::widgets::set_bar_shown(self.hwnd.0 as isize, away.is_invalid());
         }
         self.away = away;
     }
@@ -813,7 +841,7 @@ impl Bar {
             hidden,
             tray,
             notes: crate::notes::count(),
-            pulled: held.map(|h| (h.x as i32, h.out)),
+            pulled: held.map(|h| h.out),
             network: Some(match now.net {
                 crate::status::Net::Wifi => Symbol::Wifi,
                 crate::status::Net::Wired => Symbol::Wired,
@@ -892,6 +920,8 @@ impl Bar {
             self.light();
             return true;
         }
+        // From here on it follows the pointer frame by frame.
+        self.frames.start(self.hwnd, WM_APP_FRAME);
         h.x = (now.x - self.monitor.left) as f32;
         h.out = matches!(h.part, Part::Tray(_)) && now.y > self.monitor.top + self.size.1 + (22.0 * self.s) as i32;
         // Its place: after the others whose middle it has passed.
@@ -901,11 +931,29 @@ impl Bar {
             (p, part) => *p == part,
         };
         let kin = |p: &Part| matches!((p, h.part), (Part::Tray(_), Part::Tray(_)) | (Part::Widget(_), Part::Widget(_)));
-        h.at = self.parts.iter().filter(|(p, r)| kin(p) && !me(p) && (r.left + r.right) * 0.5 <= centre).count();
+        let at = self.parts.iter().filter(|(p, r)| kin(p) && !me(p) && (r.left + r.right) * 0.5 <= centre).count();
+        // The rest is laid out again only when it lands somewhere else.
+        let new = self.shown.pulled != Some(h.out) || at != h.at;
+        h.at = at;
         self.held = Some(h);
-        self.hover = None;
-        self.refresh();
-        self.light();
+        if new {
+            self.hover = None;
+            self.refresh();
+            self.light();
+        }
+        true
+    }
+
+    /// Whether something is being dragged along the bar.
+    fn dragging(&self) -> bool {
+        self.held.as_ref().is_some_and(|h| h.moving && h.stretch.is_none())
+    }
+
+    /// Moves what's dragged to where the pointer is. False if it's there already.
+    fn follow(&mut self) -> bool {
+        let Some(h) = self.held.as_ref().filter(|h| h.moving && h.stretch.is_none() && h.x != self.held_at) else { return false };
+        shift(&mut self.items, |i| h.owns(i), h.x - self.held_at);
+        self.held_at = h.x;
         true
     }
 
@@ -1161,14 +1209,13 @@ impl Bar {
             }
         }
 
-        let held_name = held.as_ref().map(|h| match h.part {
-            Part::Widget(_) => h.part.name(),
-            _ => format!("tray {}", h.key),
-        });
+        if let Some(h) = &held {
+            self.held_at = h.x;
+        }
         let now = self.standing();
         // Not the first time, or when the bar itself has changed size.
         let fresh = now.is_empty() || self.drawn_size != (w, h);
-        self.items = set_out(&now, &items, |i| held_name.as_ref().is_some_and(|n| i.name.starts_with(n.as_str())));
+        self.items = set_out(&now, &items, |i| held.as_ref().is_some_and(|h| h.owns(i)));
         self.parts = parts;
         self.changing = if fresh || self.items.iter().all(Moving::rests) { None } else { Some(std::time::Instant::now()) };
         if self.changing.is_some() {
@@ -1209,9 +1256,15 @@ impl Bar {
 
     /// A frame of a change.
     fn step(&mut self) {
+        let (moved, changing, dragging) = (self.follow(), self.changing.is_some(), self.dragging());
         if self.along() >= 1.0 {
             self.settle();
-            self.frames.stop();
+            if !dragging {
+                self.frames.stop();
+            }
+        }
+        if dragging && !moved && !changing {
+            return;
         }
         let _ = self.paint();
         if self.held.as_ref().is_some_and(|h| h.moving && h.stretch.is_some()) {
@@ -1681,6 +1734,27 @@ fn titled(part: Part, entries: Vec<Entry>) -> Vec<Entry> {
 }
 
 /// Shows `part`'s menu and does what's picked. Waits meanwhile, so nothing here may be borrowed.
+/// What `picked` asks of the PC. Only the dock's own menu has these: the panels of widgets number
+/// their rows as they like.
+fn power_action(part: Part, picked: usize) -> Option<Action> {
+    if part != Part::Dock || picked >= WINDOW {
+        return None;
+    }
+    picked.checked_sub(POWER).and_then(Action::from_id)
+}
+
+#[test]
+fn only_the_docks_menu_turns_the_pc_off() {
+    for a in Action::ALL {
+        let id = POWER + a.id();
+        assert!(power_action(Part::Dock, id) == Some(a));
+        for part in WidgetId::ALL.iter().map(|w| Part::Widget(*w)).chain([Part::App, Part::Windows, Part::Network]) {
+            assert!(power_action(part, id).is_none());
+        }
+    }
+    assert!([ABOUT, POWER, WINDOW + 1, WIDGET_OFF].iter().all(|id| power_action(Part::Dock, *id).is_none()));
+}
+
 fn run_menu(hwnd: HWND, part: Part, second: bool) {
     if crate::menu::is_running() {
         // One is still up: this comes back round once it has let go.
@@ -1760,7 +1834,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         Reply::Keep(e) => Reply::Keep(titled(part, e)),
         other => other,
     });
-    if let Some(a) = picked.and_then(|k| k.checked_sub(POWER)).filter(|k| *k < WINDOW - POWER).and_then(Action::from_id) {
+    if let Some(a) = picked.and_then(|k| power_action(part, k)) {
         // The ones that close your apps ask once more, and only a fresh click answers.
         let sure = a.question().is_none_or(|q| {
             crate::menu::careful();

@@ -729,6 +729,49 @@ fn first_tab(page: usize) -> usize {
     if page == 0 { 2 } else { 0 }
 }
 
+/// Puts what's on one card of the Appearance page back to how it started.
+fn reset_look(c: &mut Config, d: Config, card: &str) {
+    match card {
+        "Icons" => {
+            c.labels.show_labels = d.labels.show_labels;
+            c.labels.show_widget_labels = d.labels.show_widget_labels;
+            c.labels.app_label_delay_ms = d.labels.app_label_delay_ms;
+            c.labels.widget_label_delay_ms = d.labels.widget_label_delay_ms;
+            c.layout.icon_size = d.layout.icon_size;
+            c.layout.magnification = d.layout.magnification;
+            c.layout.magnify_range = d.layout.magnify_range;
+            c.appearance.icon_style = d.appearance.icon_style;
+            c.appearance.icon_theme = d.appearance.icon_theme;
+            c.appearance.icon_tint = d.appearance.icon_tint;
+            c.appearance.icon_shape = d.appearance.icon_shape;
+        }
+        "Running app mark" => {
+            c.appearance.indicator_style = d.appearance.indicator_style;
+            c.appearance.indicator_color = d.appearance.indicator_color;
+        }
+        "Background" => {
+            c.appearance.glass_theme = d.appearance.glass_theme;
+            c.appearance.background_color = d.appearance.background_color;
+            c.appearance.background_blur = d.appearance.background_blur;
+            c.appearance.steady_blur = d.appearance.steady_blur;
+            c.behavior.show_in_recordings = d.behavior.show_in_recordings;
+            c.appearance.reset_liquid();
+            c.appearance.liquid_follow = d.appearance.liquid_follow;
+            c.appearance.top_bar = d.appearance.top_bar;
+        }
+        "Shape & spacing" => {
+            c.layout.corner_radius = d.layout.corner_radius;
+            c.layout.spacing = d.layout.spacing;
+            c.layout.pill_spacing = d.layout.pill_spacing;
+            c.layout.padding = d.layout.padding;
+            c.layout.dock_edge = d.layout.dock_edge;
+            c.layout.bottom_margin = d.layout.bottom_margin;
+        }
+        "Top bar" => c.top_bar = d.top_bar.clone(),
+        _ => {}
+    }
+}
+
 /// The Widgets page.
 pub const WIDGETS_PAGE: usize = 5;
 
@@ -1575,7 +1618,9 @@ impl Settings {
     /// Puts the settings on the open page back to how they started (asking first).
     fn reset_page(&mut self) {
         let name = if self.navigation.page == 0 {
-            self.view().page(0).cards[self.navigation.sub.unwrap_or(0)].title
+            let cards = self.view().page(0).cards;
+            let Some(card) = cards.get(self.navigation.sub.unwrap_or(0)) else { return };
+            card.title
         } else {
             PAGES[self.navigation.page].1
         };
@@ -1586,47 +1631,7 @@ impl Settings {
         let d = Config::default();
         let c = &mut self.document.cfg;
         match self.navigation.page {
-            0 => match self.navigation.sub.unwrap_or(0) {
-                0 => {
-                    c.labels.show_labels = d.labels.show_labels;
-                    c.labels.show_widget_labels=d.labels.show_widget_labels;
-                    c.labels.app_label_delay_ms=d.labels.app_label_delay_ms;
-                    c.labels.widget_label_delay_ms=d.labels.widget_label_delay_ms;
-                    c.layout.icon_size = d.layout.icon_size;
-                    c.layout.magnification = d.layout.magnification;
-                    c.layout.magnify_range = d.layout.magnify_range;
-                    c.appearance.icon_style = d.appearance.icon_style;
-                    c.appearance.icon_theme = d.appearance.icon_theme;
-                    c.appearance.icon_tint = d.appearance.icon_tint;
-                    c.appearance.icon_shape = d.appearance.icon_shape;
-                }
-                1 => {
-                    c.appearance.indicator_style = d.appearance.indicator_style;
-                    c.appearance.indicator_color = d.appearance.indicator_color;
-                }
-                2 => {
-                    c.appearance.glass_theme = d.appearance.glass_theme;
-                    c.appearance.background_color = d.appearance.background_color;
-                    c.appearance.background_blur = d.appearance.background_blur;
-                    c.appearance.steady_blur = d.appearance.steady_blur;
-                    c.behavior.show_in_recordings = d.behavior.show_in_recordings;
-                    c.appearance.liquid_blur = d.appearance.liquid_blur;
-                    c.appearance.liquid_vivid = d.appearance.liquid_vivid;
-                    c.appearance.liquid_bend = d.appearance.liquid_bend;
-                    c.appearance.liquid_rim = d.appearance.liquid_rim;
-                    c.appearance.liquid_dark = d.appearance.liquid_dark;
-                    c.appearance.liquid_follow = d.appearance.liquid_follow;
-                    c.appearance.top_bar = d.appearance.top_bar;
-                }
-                _ => {
-                    c.layout.corner_radius = d.layout.corner_radius;
-                    c.layout.spacing = d.layout.spacing;
-                    c.layout.pill_spacing = d.layout.pill_spacing;
-                    c.layout.padding = d.layout.padding;
-                    c.layout.dock_edge = d.layout.dock_edge;
-                    c.layout.bottom_margin = d.layout.bottom_margin;
-                }
-            },
+            0 => reset_look(c, d, name),
             6 => c.search = d.search,
             1 => {
                 c.layout.reserve_space = d.layout.reserve_space;
@@ -1978,6 +1983,11 @@ impl Settings {
     fn layout(&mut self) {
         let s = self.s;
         let soft = self.soft();
+        // Its tab may have gone (the top bar's, with the bar switched off).
+        let page = self.navigation.page;
+        if has_tabs(page) && self.navigation.sub.is_some_and(|k| k >= self.view().page(page).cards.len()) {
+            self.navigation.sub = Some(first_tab(page));
+        }
         let sections = self.sections();
         let (left, card_w) = self.column();
         let mut y = 28.0 * s + 40.0 * s + 20.0 * s;
@@ -4152,6 +4162,30 @@ mod tests {
                     assert!(matches!(card.sections[0].rows[0].kind, Kind::Toggle));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn each_card_of_the_look_resets_itself_only() {
+        let (d, start) = (Config::default(), liquid());
+        let titles: Vec<_> = View { cfg: &start, startup: true, displays: &[] }.page(0).cards.iter().map(|c| c.title).collect();
+        let mut changed = liquid();
+        changed.layout.icon_size += 9.0;
+        changed.appearance.indicator_style = "none".into();
+        changed.behavior.show_in_recordings = !d.behavior.show_in_recordings;
+        changed.layout.spacing += 3.0;
+        changed.top_bar.size = "large".into();
+        for title in &titles {
+            let mut c = changed.clone();
+            reset_look(&mut c, d.clone(), title);
+            let back = [
+                c.layout.icon_size == d.layout.icon_size,
+                c.appearance.indicator_style == d.appearance.indicator_style,
+                c.behavior.show_in_recordings == d.behavior.show_in_recordings,
+                c.layout.spacing == d.layout.spacing,
+                c.top_bar == d.top_bar,
+            ];
+            assert_eq!(back.iter().filter(|b| **b).count(), 1, "{title}");
         }
     }
 
