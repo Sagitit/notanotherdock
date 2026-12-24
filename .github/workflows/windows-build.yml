@@ -11,7 +11,7 @@ jobs:
   build:
     runs-on: windows-2025
     timeout-minutes: 30
-    strategy: { matrix: { which: [before, after] } }
+    strategy: { fail-fast: false, matrix: { which: [before, after] } }
     env: { CARGO_TARGET_DIR: 'D:\t', CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

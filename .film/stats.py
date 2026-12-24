@@ -1,5 +1,6 @@
 import os
 def sub(p, *rs):
+    if os.environ.get("OLD") and p not in ("src/widgets/battery.rs", "src/widgets/usage.rs", "src/widgets/music.rs"): return
     if not os.path.exists(p): print("STATS no file", p); return
     s = open(p, encoding="utf8").read().replace("\r\n", "\n")
     for a, b in rs:
