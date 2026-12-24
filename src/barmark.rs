@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -13,11 +14,14 @@ type Pixels = (Vec<u8>, u32, u32);
 /// Pictures bigger than this (a side, in pixels) aren't opened.
 const MOST: u32 = 4096;
 
+/// How soon a picture that couldn't be read is tried again.
+const AGAIN: Duration = Duration::from_secs(10);
+
 /// The picture at `path`, to fit a square of `side` pixels. One of a single colour takes `ink`
 /// (red, green, blue, opacity) like the bar's own symbols; others keep their colours.
 pub fn picture(path: &str, side: u32, ink: [f32; 4]) -> Option<Arc<Pixels>> {
-    // The last one read, and what it was read for.
-    type Last = ((String, u32), Option<(Pixels, bool)>);
+    // The last one read, what it was read for and when.
+    type Last = ((String, u32), Option<(Pixels, bool)>, Instant);
     thread_local! {
         static LAST: RefCell<Option<Last>> = const { RefCell::new(None) };
     }
@@ -27,9 +31,14 @@ pub fn picture(path: &str, side: u32, ink: [f32; 4]) -> Option<Arc<Pixels>> {
     LAST.with(|l| {
         let mut l = l.borrow_mut();
         let key = (path.to_string(), side);
-        if l.as_ref().is_none_or(|l| l.0 != key) {
-            let read = load(path, side).inspect_err(|e| crate::health::log(&format!("the top bar's picture couldn't be read: {}", e.message()))).ok();
-            *l = Some((key, read.map(|p| { let plain = one_colour(&p.0); (p, plain) })));
+        let new = l.as_ref().is_none_or(|l| l.0 != key);
+        // (One that couldn't be read is tried again: its drive may only just have come.)
+        if new || l.as_ref().is_some_and(|l| l.1.is_none() && l.2.elapsed() >= AGAIN) {
+            let read = load(path, side);
+            if let (true, Err(e)) = (new, &read) {
+                crate::health::log(&format!("the top bar's picture couldn't be read: {}", e.message()));
+            }
+            *l = Some((key, read.ok().map(|p| { let plain = one_colour(&p.0); (p, plain) }), Instant::now()));
         }
         let ((pixels, w, h), plain) = l.as_ref()?.1.as_ref()?;
         let mut pixels = pixels.clone();
@@ -100,7 +109,8 @@ fn one_colour(pixels: &[u8]) -> bool {
     let (mut low, mut high, mut clear) = ([255u8; 3], [0u8; 3], false);
     for p in pixels.chunks_exact(4) {
         clear |= p[3] < 32;
-        if p[3] > 200 {
+        // (Fainter ones, along the edges, say too little about their colour.)
+        if p[3] > 64 {
             for c in 0..3 {
                 let v = (p[c] as u32 * 255 / p[3] as u32).min(255) as u8;
                 (low[c], high[c]) = (low[c].min(v), high[c].max(v));
@@ -121,11 +131,13 @@ fn inked(pixels: &mut [u8], [r, g, b, a]: [f32; 4]) {
 
 #[test]
 fn a_shape_in_one_colour_takes_the_bars() {
-    let (clear, black, grey, red) = ([0, 0, 0, 0], [0, 0, 0, 255], [60, 60, 60, 128], [0, 0, 255, 255]);
+    let (clear, black, faint, red) = ([0, 0, 0, 0], [0, 0, 0, 255], [0, 0, 0, 128], [0, 0, 255, 255]);
     let all = |p: &[[u8; 4]]| p.concat();
-    assert!(one_colour(&all(&[clear, black, black, grey])));
+    assert!(one_colour(&all(&[clear, black, black, faint])));
     // Several colours, or a filled square (a photo), stay as they are.
     assert!(!one_colour(&all(&[clear, black, red])) && !one_colour(&all(&[black, black])));
+    // Also when they're all half see-through.
+    assert!(!one_colour(&all(&[clear, [0, 0, 128, 128], [128, 0, 0, 128]])) && one_colour(&all(&[clear, [0, 0, 128, 128], red])));
     let mut p = all(&[clear, black]);
     inked(&mut p, [1.0, 1.0, 1.0, 1.0]);
     assert_eq!(p, all(&[clear, [255; 4]]));
