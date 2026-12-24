@@ -550,7 +550,6 @@ impl Sheet<'_> {
         }
     }
 
-    /// A tile in `c`, filled up to `full` in `more`.
     /// Liquid in `r`, `full` of it filled, its surface swinging (see `slosh`): behind it, fainter,
     /// the far side of the surface, which swings the other way. At rest there's one level line.
     fn liquid(&self, r: D2D_RECT_F, full: f32, swing: [f32; 2], c: Rgb, a: f32) -> Result<()> {
@@ -570,6 +569,7 @@ impl Sheet<'_> {
         Ok(())
     }
 
+    /// A tile in `c`, filled up to `full` in `more`.
     fn tile(&self, r: D2D_RECT_F, c: Rgb, more: Rgb, full: f32) -> Result<()> {
         self.fill(r, 3.0, c, 1.0)?;
         let y = mix(r.bottom, r.top, full.clamp(0.0, 1.0) * self.grown);

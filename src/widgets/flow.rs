@@ -32,6 +32,8 @@ pub struct Flow {
     /// The same for parts side by side that share a width (see `side_by_side`).
     spans: Vec<Span>,
     spans_from: Vec<Span>,
+    /// When that change is over.
+    spans_end: Option<Instant>,
 }
 
 /// One of several parts side by side: which, and its left and right edges (0 to 1 of the width).
@@ -67,21 +69,26 @@ impl Flow {
         } else if !same {
             self.spans_from = self.spans_at(now);
             self.start = Some(now);
+            self.spans_end = Some(now + DUR);
+        } else if self.start.is_some() && target != self.spans {
+            // Dragged on while one opens or closes: on from where they are, done by the same time.
+            self.spans_from = self.spans_at(now);
+            self.start = Some(now);
         }
         self.spans = target.to_vec();
         let v = self.spans_at(now);
-        if self.start.is_some_and(|st| now.saturating_duration_since(st) >= DUR) {
+        if self.spans_end.is_none_or(|end| now >= end) {
             self.start = None;
         }
         v
     }
 
     fn spans_at(&self, now: Instant) -> Vec<Span> {
-        let Some(start) = self.start else { return self.spans.clone() };
-        let t = (now.saturating_duration_since(start).as_secs_f32() / DUR.as_secs_f32()).min(1.0);
-        if t >= 1.0 {
+        let (Some(start), Some(end)) = (self.start, self.spans_end) else { return self.spans.clone() };
+        if now >= end {
             return self.spans.clone();
         }
+        let t = now.saturating_duration_since(start).as_secs_f32() / end.saturating_duration_since(start).as_secs_f32();
         let p = 1.0 - (1.0 - t).powi(3);
         let from = joined(&self.spans_from, &self.spans);
         joined(&self.spans, &self.spans_from).into_iter()
@@ -190,6 +197,22 @@ mod tests {
         let end = mid + DUR;
         assert_eq!(f.side_by_side(&[(2, 0.0, 0.4), (0, 0.4, 1.0)], end, true).len(), 2);
         assert!(!f.moving(end));
+    }
+
+    #[test]
+    fn dragging_on_while_a_part_opens_makes_none_jump() {
+        let mut f = Flow::default();
+        let now = Instant::now();
+        f.side_by_side(&[(0, 0.0, 1.0)], now, true);
+        f.side_by_side(&[(0, 0.0, 0.5), (1, 0.5, 1.0)], now, true);
+        let mid = now + DUR / 3;
+        let was = f.side_by_side(&[(0, 0.0, 0.5), (1, 0.5, 1.0)], mid, true);
+        // The same two, somewhat wider: from where they are.
+        let is = f.side_by_side(&[(0, 0.0, 0.4), (1, 0.4, 1.0)], mid, true);
+        assert!(was.iter().zip(&is).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-4 && (a.2 - b.2).abs() < 1e-4), "{was:?} {is:?}");
+        // And there by the time it would have been.
+        assert_eq!(f.side_by_side(&[(0, 0.0, 0.4), (1, 0.4, 1.0)], now + DUR, true), [(0, 0.0, 0.4), (1, 0.4, 1.0)]);
+        assert!(!f.moving(now + DUR));
     }
 
     #[test]
