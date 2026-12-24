@@ -1,4 +1,4 @@
-import re
+import os, re
 def sub(p, *rs):
     s = open(p, encoding="utf8").read().replace("\r\n", "\n")
     for a, b in rs:
@@ -12,7 +12,7 @@ sub("src/dock/widget_strip.rs", ("    pub(super) fn update_widget_hover(&mut sel
 sub("src/widgets/battery.rs", ("fn read_devices() -> Option<Vec<Device>> {", '''fn read_devices() -> Option<Vec<Device>> {
     if !cfg!(test) { return Some([("MX Master 3S", 78, false, Kind::Mouse), ("Keychron K2", 41, false, Kind::Keyboard), ("Arctis Nova 7", 12, false, Kind::Headset), ("DualSense", 63, true, Kind::Controller)].into_iter().map(|(n, p, c, k)| Device { id: n.into(), name: n.into(), percent: p, charging: c, kind: k, hidden: false }).collect()); }'''))
 sub("src/widgets/usage.rs", ("        self.reading = self.source.lock().unwrap_or_else(|e| e.into_inner()).clone();", '''        self.reading = Reading::Ready(super::usage_data::Snapshot { observed_at: unix_now() - 60, windows: vec![UsageWindow { minutes: Some(300), used: 34.0, resets_at: Some(unix_now() + 7300) }, UsageWindow { minutes: Some(10080), used: 81.0, resets_at: Some(unix_now() + 250000) }] });'''))
-sub("src/widgets/usage.rs", ("    // The Windows shell supplies app artwork from installed packages. No logo files are bundled.", """    if !cfg!(test) {
+if os.environ.get("WHAT") != "light": sub("src/widgets/usage.rs", ("    // The Windows shell supplies app artwork from installed packages. No logo files are bundled.", """    if !cfg!(test) {
         let c: [f32; 3] = if matches!(provider, Provider::Claude) { [60.0, 130.0, 235.0] } else { [235.0, 235.0, 235.0] };
         return Some(((0..64 * 64).flat_map(|i| { let (x, y) = ((i % 64) as f32 - 31.5, (i / 64) as f32 - 31.5);
             let (r, w) = (x.hypot(y), y.atan2(x)); let a = (28.0 + 3.0 * (w * 8.0).cos() - r).clamp(0.0, 1.0) * (r - 9.0).clamp(0.0, 1.0);
@@ -62,16 +62,6 @@ sub("src/main.rs", ("fn make_ready() -> bool {", '''pub(crate) fn perf(what: &st
 }
 fn make_ready() -> bool {'''))
 s = open("src/dock/widget_strip.rs", encoding="utf8").read()
-sub("src/dock/widget_strip.rs",
- ("        PANEL_PICK.set(Some(slot.widget.item(zone)));", "        let t_ = std::time::Instant::now(); crate::perf(&format!(\"CLICK {id:?}\"), t_);\n        PANEL_PICK.set(Some(slot.widget.item(zone)));"),
- ("        let mut wr = RECT::default();\n        unsafe {\n            let _ = GetWindowRect(self.hwnd, &mut wr);\n        }\n        let centre = wr.left + (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32;\n        LIST_WIDGET", "        crate::perf(\"entries\", t_);\n        let mut wr = RECT::default();\n        unsafe {\n            let _ = GetWindowRect(self.hwnd, &mut wr);\n        }\n        let centre = wr.left + (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32;\n        LIST_WIDGET"))
-sub("src/menu.rs",
- ("        if self.open && !self.entries.is_empty() { let _ = self.paint(); }", "        if self.open && !self.entries.is_empty() { let t = std::time::Instant::now(); let _ = self.paint(); crate::perf(\"paint\", t); }"),
- ("        if !m.layout() {\n            unsafe {", "        let t_ = std::time::Instant::now(); let ok_ = m.layout(); crate::perf(\"layout\", t_);\n        if !ok_ {\n            unsafe {"),
- ("        let _ = ShowWindow(hwnd, SW_SHOW);\n        let _ = SetForegroundWindow(hwnd);\n    }\n    hook(true);", "        let t = std::time::Instant::now();\n        let _ = ShowWindow(hwnd, SW_SHOW);\n        let _ = SetForegroundWindow(hwnd);\n        crate::perf(\"shown\", t);\n    }\n    hook(true);"))
-if "if colour" in open("src/cards/win.rs", encoding="utf8").read():
-    sub("src/cards/win.rs", ("        unsafe {\n            let family = if colour", "        unsafe {\n            let t_ = std::time::Instant::now(); if colour { let _ = self.ctx.Flush(None, None); }\n            let t0_ = std::time::Instant::now(); let _ = t_;\n            let family = if colour"),
- ("DWRITE_MEASURING_MODE_NATURAL);\n        }\n        Ok(())\n    }\n\n    fn outline(&self, r: D2D_RECT_F, round", "DWRITE_MEASURING_MODE_NATURAL);\n            if colour { let _ = self.ctx.Flush(None, None); crate::perf(\"emoji\", t0_); }\n        }\n        Ok(())\n    }\n\n    fn outline(&self, r: D2D_RECT_F, round"))
 # The same weather each time, without the internet.
 sub("src/widgets/weather.rs", ("fn fetch(city: &str, fahrenheit: bool, known: Option<(f64, f64, String)>) {", '''fn fetch(city: &str, fahrenheit: bool, known: Option<(f64, f64, String)>) {
     if !cfg!(test) {

@@ -5,6 +5,7 @@ on:
     inputs:
       source: { type: string, description: The commit to measure, default: '' }
       live: { type: string, description: The commit to look at live, default: '' }
+      what: { type: string, description: What to film, default: '["flyouts", "board", "tiles"]' }
 permissions:
   contents: read
 jobs:
@@ -31,7 +32,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 50
     if: inputs.live
-    strategy: { fail-fast: false, matrix: { what: [flyouts, board, tiles] } }
+    strategy: { fail-fast: false, matrix: { what: "${{ fromJSON(inputs.what) }}" } }
     env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -40,6 +41,7 @@ jobs:
         run: |
           rustup toolchain install $env:TC --profile minimal
           Remove-Item -Recurse src; git checkout -q ${{ inputs.live }} -- src Cargo.toml Cargo.lock build.rs assets
+          $env:WHAT = '${{ matrix.what }}'
           python .film\stats.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo "+$env:TC" build --release
