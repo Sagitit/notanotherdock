@@ -195,7 +195,7 @@ fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool, on
             match look {
                 Look::Flyouts => {
                     let w = whose + 56.0;
-                    (w, w, w.max(whose + m(label, 12.0, 400) + more))
+                    (w, w, w.max(whose + m(value, 14.0, 600) + more))
                 }
                 Look::Board => {
                     let w = whose + 112.0;
@@ -442,7 +442,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
     let fits = |room: f32, need: f32| (1.0 + (room - need) / 10.0).clamp(0.0, 1.0);
     // First what's there moves aside, then the new comes in (and the other way round as it goes).
     let steps = |v: f32| ((v * 2.0).min(1.0), (v * 2.0 - 1.0).max(0.0));
-    let quiet = if s.dark() { 0.9 } else { 0.72 };
+    let quiet = if s.dark() { 0.9 } else { 0.76 };
     let (name_y, value_y) = (r.top + 17.0, r.bottom - 17.0);
     match (look, c) {
         // (See `soft`.)
@@ -550,7 +550,8 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             };
             match look {
                 Look::Flyouts => {
-                    let c = if low { caution(s.dark()) } else { s.ink() };
+                    // (Deeper than the bars' on light glass: it's small text.)
+                    let c = match (low, s.dark()) { (false, _) => s.ink(), (_, true) => caution(true), _ => (0.53, 0.25, 0.0) };
                     s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0, x + 14.0, mid + 2.0), 18.0, c, 0.95)?;
                     number(mid + 13.0, 12.0, 400, c, up_down(true, s.dark()))
                 }
@@ -597,29 +598,31 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             l += whose;
             let x = (l + rt) / 2.0;
             let (f, hot) = (full.unwrap_or(0.0), full.is_some_and(|f| f > 0.75 || gone.is_some_and(|g| g > 0.02 && f > 0.1 && f / g > 1.0)));
-            // Room for when it starts afresh, after what's there already.
+            // With room for it, when it starts afresh stands after the number.
             let left = left.as_deref().unwrap_or("");
-            let (named, valued, more) = (m(label, 12.0, 400), if look == Look::Board { m(value, 14.0, 600) + 6.0 } else { 0.0 }, m(left, 12.0, 400) + 6.0);
+            let (named, valued, more) = (if look == Look::Board { m(label, 12.0, 400) + 6.0 } else { 0.0 }, m(value, 14.0, 600), m(left, 12.0, 400) + 6.0);
             let (aside, told) = steps(ease(0, !left.is_empty() && rt - l + 0.5 >= named + valued + more));
             let at = x - (named + valued + (more * aside).min(rt - l - named - valued).max(0.0)) / 2.0;
             let told = told * fits(rt - l, named + valued + more);
-            let y = mid - if look == Look::Board { 9.0 } else { 14.0 };
-            from(label, at, y, 12.0, 400, s.ink(), quiet)?;
-            from(left, at + named + valued + 6.0, y, 12.0, 400, s.ink(), quiet * 0.8 * told)?;
+            let y = if look == Look::Board { mid - 9.0 } else { mid + 3.0 };
+            from(value, at + named, y, 14.0, 600, s.ink(), 0.96)?;
+            from(left, at + named + valued + 6.0, y, 12.0, 400, s.ink(), quiet * if s.dark() { 0.8 } else { 1.0 } * told)?;
             if look == Look::Flyouts {
-                middle(s, value, x, mid + 3.0, 14.0, 600, s.ink(), 0.96)?;
+                middle(s, label, x, mid - 14.0, 12.0, 400, s.ink(), quiet)?;
                 return s.bar(rect(l, mid + 16.0, rt, mid + 19.0), f, if hot { caution(s.dark()) } else { s.accent() });
             }
-            from(value, at + named + 6.0, y, 14.0, 600, s.ink(), 0.96)?;
+            from(label, at, y, 12.0, 400, s.ink(), quiet)?;
+            // (As it opens the bar comes in with its words, once there's something to see of it.)
+            let bar_a = if s.part == Part::Ground { ((rt - l - 30.0) / 40.0).clamp(0.0, 1.0) } else { 1.0 };
             let track = rect(l, mid + 6.0, rt, mid + 14.0);
-            s.fill(track, 3.0, s.ink(), 0.18)?;
+            s.fill(track, 3.0, s.ink(), 0.18 * bar_a)?;
             if f > 0.0 {
-                s.fill(rect(l, track.top, mix(l, rt, f.min(1.0)).max(l + 6.0), track.bottom), 3.0, if hot { caution(s.dark()) } else if *clay { (0.85, 0.47, 0.34) } else { LAGOON }, 1.0)?;
+                s.fill(rect(l, track.top, mix(l, rt, f.min(1.0)).max(l + 6.0), track.bottom), 3.0, if hot { caution(s.dark()) } else if *clay { (0.85, 0.47, 0.34) } else { LAGOON }, bar_a)?;
             }
             match gone {
                 Some(g) => {
                     let x = mix(l, rt, g.clamp(0.0, 1.0));
-                    s.fill(rect(x - 1.0, track.top - 3.0, x + 1.0, track.bottom + 3.0), 1.0, s.ink(), 1.0)
+                    s.fill(rect(x - 1.0, track.top - 3.0, x + 1.0, track.bottom + 3.0), 1.0, s.ink(), bar_a)
                 }
                 None => Ok(()),
             }
