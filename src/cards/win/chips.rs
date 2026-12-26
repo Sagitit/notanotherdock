@@ -62,7 +62,7 @@ pub fn three_sizes(id: WidgetId) -> [f32; 3] {
     }
 }
 
-fn short(s: Symbol) -> &'static str {
+pub(super) fn short(s: Symbol) -> &'static str {
     match s {
         Symbol::Processor => "CPU",
         Symbol::Memory => "RAM",
@@ -162,8 +162,8 @@ struct Size {
 const TILE_NAME: f32 = 14.0;
 const TILE_VALUE: f32 = 18.0;
 /// A battery running low, where orange means charging: red (the tile's ground, and its level).
-const LOW: Rgb = (0.52, 0.10, 0.09);
-const LOW_FULL: Rgb = (0.86, 0.22, 0.19);
+pub(super) const LOW: Rgb = (0.52, 0.10, 0.09);
+pub(super) const LOW_FULL: Rgb = (0.86, 0.22, 0.19);
 
 /// Each kind of device fizzes its own way.
 pub(super) fn icon_seed(symbol: Symbol) -> u8 {
@@ -715,13 +715,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             middle(s, change, x, value_y, TILE_VALUE, 600, WHITE, 1.0)
         }
         (_, Chip::Quote { symbol, price, change, up, points, old }) => {
-            // (Brighter than in a panel, for the dock's thinner glass.)
-            let c = match (*old, *up, s.dark()) {
-                (true, ..) => s.ink(),
-                (_, true, true) => (0.54, 0.89, 0.49),
-                (_, false, true) => (1.0, 0.72, 0.75),
-                (_, up, dark) => up_down(up, dark),
-            };
+            let c = if *old { s.ink() } else { quote_ink(*up, s.dark()) };
             let mut x = x;
             let both = priced(symbol, price);
             // (The board keeps its chart's room beside it.)
@@ -788,7 +782,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             match look {
                 Look::Flyouts => {
                     // (Deeper than the bars' on light glass: it's small text.)
-                    let c = match (low, s.dark()) { (false, _) => s.ink(), (_, true) => (1.0, 0.48, 0.44), _ => (0.70, 0.15, 0.12) };
+                    let c = if low { low_ink(s.dark()) } else { s.ink() };
                     let lift = if *charging { 3.0 } else { 0.0 };
                     if small > 0.0 {
                         s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0 - lift, x + 14.0, mid + 2.0 - lift), 18.0, c, 0.95 * small)?;
@@ -805,16 +799,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                     Ok(())
                 }
                 Look::Board => {
-                    s.fill(r, 0.0, s.ink(), 0.09)?;
-                    let green = (0.16, 0.60, 0.27);
-                    let c = if *charging { crate::widgets::fizz::colour(*percent as u32, green) } else if low { LOW_FULL } else { green };
-                    let a = if s.dark() { 0.92 } else if *charging { 0.75 } else { 0.55 };
-                    // (The board's levels are never quite still.)
-                    let swell = time.map(|t| if fizz { (t, 2.1, 4.2) } else { (t, 0.9, 1.5) });
-                    s.liquid(r, full, *swing, swell, c, a)?;
-                    if let (true, Some(t)) = (fizz, *time) {
-                        s.fizz(r, full, *swing, (t, 2.1, 4.2), c, usize::from(icon_seed(*symbol)))?;
-                    }
+                    board_battery(s, r, *percent, *charging, *swing, *time, usize::from(icon_seed(*symbol)))?;
                     if !first {
                         // Several share one glass, with a thin wall between them.
                         s.fill(rect(l - 0.5, r.top, l + 0.5, r.bottom), 0.0, s.ink(), if s.dark() { 0.30 } else { 0.22 })?;
@@ -826,16 +811,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                     if come > 0.0 { beside(s.ink(), s.ink(), 0.0) } else { Ok(()) }
                 }
                 _ => {
-                    let orange = crate::widgets::fizz::colour(*percent as u32, (0.16, 0.60, 0.27));
-                    let (ground, c) = if *charging {
-                        (crate::widgets::fizz::mix(orange, (0.0, 0.0, 0.0), 0.45), crate::widgets::fizz::mix(orange, (0.0, 0.0, 0.0), 0.10))
-                    } else if low { (LOW, LOW_FULL) } else { (BLUE, BLUE_FULL) };
-                    s.fill(r, 0.0, ground, 1.0)?;
-                    let swell = time.filter(|_| fizz).map(|t| (t, 2.1, 4.2));
-                    s.liquid(r, full, *swing, swell, c, 1.0)?;
-                    if let Some(swell) = swell {
-                        s.fizz(r, full, *swing, swell, c, usize::from(icon_seed(*symbol)))?;
-                    }
+                    tile_battery(s, r, *percent, *charging, *swing, *time, usize::from(icon_seed(*symbol)))?;
                     if small > 0.0 {
                         s.icon(icon(*symbol), rect(x - 14.0, name_y - 13.0, x + 14.0, name_y + 13.0), 19.0, WHITE, small)?;
                     }
@@ -868,7 +844,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             owner(l, mid, 14.0, 600, s.ink())?;
             l += whose;
             let x = (l + rt) / 2.0;
-            let (f, hot) = (full.unwrap_or(0.0), full.is_some_and(|f| f > 0.75 || gone.is_some_and(|g| g > 0.02 && f > 0.1 && f / g > 1.0)));
+            let (f, hot) = (full.unwrap_or(0.0), limit_hot(*full, *gone));
             let named = if look == Look::Board { m(label, 12.0, 400) + 6.0 } else { 0.0 };
             let at = x - (named + m(value, 14.0, 600)) / 2.0;
             let y = if look == Look::Board { mid - 9.0 } else { mid + 3.0 };
@@ -880,18 +856,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             from(label, at, y, 12.0, 400, s.ink(), quiet)?;
             // (As it opens the bar comes in with its words, once there's something to see of it.)
             let bar_a = if s.part == Part::Ground { ((rt - l - 30.0) / 40.0).clamp(0.0, 1.0) } else { 1.0 };
-            let track = rect(l, mid + 6.0, rt, mid + 14.0);
-            s.fill(track, 3.0, s.ink(), 0.18 * bar_a)?;
-            if f > 0.0 {
-                s.fill(rect(l, track.top, mix(l, rt, f.min(1.0)).max(l + 6.0), track.bottom), 3.0, if hot { caution(s.dark()) } else if *clay { (0.85, 0.47, 0.34) } else { LAGOON }, bar_a)?;
-            }
-            match gone {
-                Some(g) => {
-                    let x = mix(l, rt, g.clamp(0.0, 1.0));
-                    s.fill(rect(x - 1.0, track.top - 3.0, x + 1.0, track.bottom + 3.0), 1.0, s.ink(), bar_a)
-                }
-                None => Ok(()),
-            }
+            limit_track(s, rect(l, mid + 6.0, rt, mid + 14.0), f, *gone, hot, *clay, bar_a)
         }
         (_, Chip::Load { pic, badge, name, value, detail, full, more }) => {
             let own = look != Look::Flyouts;
@@ -903,8 +868,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             let count = if *more > 0 { format!("+{more}") } else { String::new() };
             let foot = |a: f32, b: f32, y: f32, h: f32, c: Rgb| -> Result<()> {
                 let Some(f) = full else { return Ok(()) };
-                s.fill(rect(a, y, b, y + h), h / 2.0, ink, 0.24)?;
-                if *f > 0.0 { s.fill(rect(a, y, mix(a, b, f.min(1.0)).max(a + h), y + h), h / 2.0, c, 1.0) } else { Ok(()) }
+                load_bar(s, rect(a, y, b, y + h), *f, ink, c)
             };
             if look == Look::Tiles {
                 // (Its name first; how many more once there's room beside it.)
@@ -1089,7 +1053,7 @@ fn soft_example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, s
 }
 
 /// A reading that's close to its most: amber, then red.
-fn busy(f: f32) -> Option<Rgb> {
+pub(super) fn busy(f: f32) -> Option<Rgb> {
     if f > 0.9 { Some((1.0, 0.35, 0.3)) } else if f > 0.75 { Some((1.0, 0.7, 0.2)) } else { None }
 }
 
@@ -1116,7 +1080,7 @@ impl Pen<'_> {
     }
 
     /// Draws cut to `r` with `round` corners.
-    fn rounded(&self, r: D2D_RECT_F, round: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
+    pub(super) fn rounded(&self, r: D2D_RECT_F, round: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
         if round <= 0.0 {
             return draw();
         }
@@ -1156,6 +1120,104 @@ impl Pen<'_> {
             drawn
         }
     }
+}
+
+// What the dock's widgets and the desktop's cards (`desk`) both draw, so the two can't drift.
+
+/// Liquid in a battery's block on the board: green (charging: on its way from orange, fizzing), red
+/// when low. `time`: when it moves, the seconds its swell goes by.
+pub(super) fn board_battery(s: &Sheet, r: D2D_RECT_F, percent: u8, charging: bool, swing: [f32; 2], time: Option<f32>, seed: usize) -> Result<()> {
+    board_ground(s, r)?;
+    board_liquid(s, r, percent, charging, swing, time, seed)
+}
+
+/// The block that liquid stands in.
+pub(super) fn board_ground(s: &Sheet, r: D2D_RECT_F) -> Result<()> {
+    s.fill(r, 0.0, s.ink(), 0.09)
+}
+
+pub(super) fn board_liquid(s: &Sheet, r: D2D_RECT_F, percent: u8, charging: bool, swing: [f32; 2], time: Option<f32>, seed: usize) -> Result<()> {
+    let (full, fizz, low) = (percent as f32 / 100.0, charging && percent < 100, percent <= 20 && !charging);
+    let green = (0.16, 0.60, 0.27);
+    let c = if charging { crate::widgets::fizz::colour(percent as u32, green) } else if low { LOW_FULL } else { green };
+    let a = if s.dark() { 0.92 } else if charging { 0.75 } else { 0.55 };
+    // (The board's levels are never quite still.)
+    let swell = time.map(|t| if fizz { (t, 2.1, 4.2) } else { (t, 0.9, 1.5) });
+    s.liquid(r, full, swing, swell, c, a)?;
+    if let (true, Some(t)) = (fizz, time) {
+        s.fizz(r, full, swing, (t, 2.1, 4.2), c, seed)?;
+    }
+    Ok(())
+}
+
+/// The same as a tile: blue (orange charging, red low), filled to its level.
+pub(super) fn tile_battery(s: &Sheet, r: D2D_RECT_F, percent: u8, charging: bool, swing: [f32; 2], time: Option<f32>, seed: usize) -> Result<()> {
+    tile_ground(s, r, percent, charging)?;
+    tile_liquid(s, r, percent, charging, swing, time, seed)
+}
+
+/// A battery tile's colour, and its liquid's.
+fn tile_colours(percent: u8, charging: bool) -> (Rgb, Rgb) {
+    let orange = crate::widgets::fizz::colour(percent as u32, (0.16, 0.60, 0.27));
+    if charging {
+        (crate::widgets::fizz::mix(orange, (0.0, 0.0, 0.0), 0.45), crate::widgets::fizz::mix(orange, (0.0, 0.0, 0.0), 0.10))
+    } else if percent <= 20 { (LOW, LOW_FULL) } else { (BLUE, BLUE_FULL) }
+}
+
+pub(super) fn tile_ground(s: &Sheet, r: D2D_RECT_F, percent: u8, charging: bool) -> Result<()> {
+    s.fill(r, 0.0, tile_colours(percent, charging).0, 1.0)
+}
+
+pub(super) fn tile_liquid(s: &Sheet, r: D2D_RECT_F, percent: u8, charging: bool, swing: [f32; 2], time: Option<f32>, seed: usize) -> Result<()> {
+    let (full, fizz, c) = (percent as f32 / 100.0, charging && percent < 100, tile_colours(percent, charging).1);
+    let swell = time.filter(|_| fizz).map(|t| (t, 2.1, 4.2));
+    s.liquid(r, full, swing, swell, c, 1.0)?;
+    if let Some(swell) = swell {
+        s.fizz(r, full, swing, swell, c, seed)?;
+    }
+    Ok(())
+}
+
+/// A low battery's words on the flyouts.
+pub(super) fn low_ink(dark: bool) -> Rgb {
+    if dark { (1.0, 0.48, 0.44) } else { (0.70, 0.15, 0.12) }
+}
+
+/// A price's change: brighter than in a panel, for the dock's thinner glass.
+pub(super) fn quote_ink(up: bool, dark: bool) -> Rgb {
+    match (up, dark) {
+        (true, true) => (0.54, 0.89, 0.49),
+        (false, true) => (1.0, 0.72, 0.75),
+        _ => up_down(up, dark),
+    }
+}
+
+/// An allowance is running out: three quarters used, or faster than its time is going by.
+pub(super) fn limit_hot(full: Option<f32>, gone: Option<f32>) -> bool {
+    full.is_some_and(|f| f > 0.75 || gone.is_some_and(|g| g > 0.02 && f > 0.1 && f / g > 1.0))
+}
+
+/// An allowance's thick bar, with a mark for how much of its time has gone.
+pub(super) fn limit_track(s: &Sheet, track: D2D_RECT_F, f: f32, gone: Option<f32>, hot: bool, clay: bool, a: f32) -> Result<()> {
+    let (l, rt) = (track.left, track.right);
+    s.fill(track, 3.0, s.ink(), 0.18 * a)?;
+    if f > 0.0 {
+        s.fill(rect(l, track.top, mix(l, rt, f.min(1.0)).max(l + 6.0), track.bottom), 3.0, if hot { caution(s.dark()) } else if clay { (0.85, 0.47, 0.34) } else { LAGOON }, a)?;
+    }
+    match gone {
+        Some(g) => {
+            let x = mix(l, rt, g.clamp(0.0, 1.0));
+            s.fill(rect(x - 1.0, track.top - 3.0, x + 1.0, track.bottom + 3.0), 1.0, s.ink(), a)
+        }
+        None => Ok(()),
+    }
+}
+
+/// How far a download has come.
+pub(super) fn load_bar(s: &Sheet, r: D2D_RECT_F, f: f32, ink: Rgb, c: Rgb) -> Result<()> {
+    let h = r.bottom - r.top;
+    s.fill(r, h / 2.0, ink, 0.24)?;
+    if f > 0.0 { s.fill(rect(r.left, r.top, mix(r.left, r.right, f.min(1.0)).max(r.left + h), r.bottom), h / 2.0, c, 1.0) } else { Ok(()) }
 }
 
 /// What a widget on a side dock, or the song, stands on in its look's own colours. `song`: the

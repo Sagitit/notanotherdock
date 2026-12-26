@@ -328,6 +328,8 @@ impl Widget for UsageWidget {
                     detail: window.resets_at.map_or_else(|| "used so far".into(), |reset| format!("Resets in {}", duration(reset.saturating_sub(now), true))),
                     value: format!("{:.0}%", window.used),
                     full: window.used as f32 / 100.0,
+                    pic: self.logo.clone(),
+                    gone: time_gone(window, now),
                 },
             });
         }

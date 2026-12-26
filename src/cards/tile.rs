@@ -611,7 +611,7 @@ fn level(pen: &Pen, l: f32, t: f32, r: f32, full: f32, c: Rgb) -> Result<()> {
 }
 
 fn music(pen: &Pen, cards: &[Card], size: Size) -> Result<()> {
-    let Some(Card::Song { pic, title, artist, at }) = cards.iter().find(|c| matches!(c, Card::Song { .. })) else { return Ok(()) };
+    let Some(Card::Song { pic, title, artist, at, .. }) = cards.iter().find(|c| matches!(c, Card::Song { .. })) else { return Ok(()) };
     let ink = pen.ink();
     if size == Size::Small {
         cover(pen, pic.as_ref(), EDGE, EDGE, 62.0, 12.0)?;
@@ -690,7 +690,7 @@ fn graphs(pen: &Pen, cards: &[Card], size: Size) -> Result<()> {
 fn downloads(pen: &Pen, cards: &[Card], size: Size) -> Result<()> {
     let ink = pen.ink();
     let all: Vec<_> = cards.iter().filter_map(|c| match c {
-        Card::Song { pic, title, artist, at } => Some((pic, title, artist, at.as_ref().map_or(0.0, |a| a.0))),
+        Card::Song { pic, title, artist, at, .. } => Some((pic, title, artist, at.as_ref().map_or(0.0, |a| a.0))),
         _ => None,
     }).collect();
     let blue = (0.23, 0.55, 1.0);
@@ -718,7 +718,7 @@ fn allowances(pen: &Pen, kind: Kind, cards: &[Card], size: Size) -> Result<()> {
     let colour = kind.symbol().1;
     let name = if kind == Kind::Codex { "Codex" } else { "Claude" };
     let all: Vec<_> = cards.iter().filter_map(|c| match c {
-        Card::Dial { title, detail, value, full } => Some((title, detail, value, *full)),
+        Card::Dial { title, detail, value, full, .. } => Some((title, detail, value, *full)),
         _ => None,
     }).collect();
     if size == Size::Small {

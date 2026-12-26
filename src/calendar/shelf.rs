@@ -348,7 +348,7 @@ pub(super) fn read_facts(facts: &mut Facts, readers: &mut Readers, cfg: &Config,
         // (The downloads are a list of rows: each is made a card of its own.)
         let cards: Vec<Card> = entries.into_iter().filter_map(|e| match e {
             Entry::Card { card, .. } => Some(card),
-            Entry::Rich { pic, title, detail, frac, .. } => Some(Card::Song { pic, title, artist: detail, at: frac.map(|f| (f, String::new(), String::new())) }),
+            Entry::Rich { pic, badge, title, detail, frac, .. } => Some(Card::Song { pic, badge, title, artist: detail, at: frac.map(|f| (f, String::new(), String::new())) }),
             _ => None,
         }).collect();
         let why = |setting: &str| if setup { setting.to_string() } else { why.clone().unwrap_or_else(|| "Loading\u{2026}".into()) };
