@@ -57,15 +57,6 @@ jobs:
       - name: Run tests
         run: cargo "+$env:RUST_TOOLCHAIN" test --locked
 
-      - name: Grid (temporary)
-        run: |
-          $env:GRID_DIR = 'D:\grid'
-          mkdir D:\grid -Force | Out-Null
-          cargo "+$env:RUST_TOOLCHAIN" test --locked every_desktop_card_in_every_look -- --ignored --nocapture
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m pip -q install pillow
-          python -c "import base64,glob,io,os,time;from PIL import Image;[(lambda n,d:[(print('Z PIC',n,d[i:i+4000],flush=True),time.sleep(.01)) for i in range(0,len(d),4000)]+[print('Z STAT len',n,len(d))])(os.path.basename(f).split('-')[0],base64.b64encode((lambda b:(Image.frombuffer('RGBA',tuple(map(int,f[:-5].rsplit('-',1)[1].split('x'))),open(f,'rb').read(),'raw','BGRA',0,1).convert('RGB').resize(tuple(int(v)*2//3 for v in f[:-5].rsplit('-',1)[1].split('x')),Image.LANCZOS).save(b,'JPEG',quality=88),b.getvalue())[1])(io.BytesIO())).decode()) for f in glob.glob('D:/grid/*.bgra')]"
-
       - name: Run Store tests
         run: cargo "+$env:RUST_TOOLCHAIN" test --locked --features store
 
@@ -95,25 +86,6 @@ jobs:
           path: NotAnotherDock.exe
           if-no-files-found: error
           retention-days: 3
-
-  film:
-    runs-on: windows-2025
-    timeout-minutes: 30
-    env: { CARGO_TARGET_DIR: 'D:\t', CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false }
-      - name: Film the cards
-        run: |
-          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
-          mkdir D:\run\after,D:\run\before -Force | Out-Null
-          python .film\patch.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:RUST_TOOLCHAIN" build --release
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
-          python -m pip -q install pillow
-          python .film\look.py
 
   desktop:
     if: github.event_name == 'workflow_dispatch' && inputs.desktop_tests && github.ref == 'refs/heads/main'
