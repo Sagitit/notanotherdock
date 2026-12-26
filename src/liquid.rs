@@ -182,16 +182,6 @@ struct Effects {
     shade: ID2D1Effect,
 }
 
-/// How bright a picture is, spread over red, green and blue (Direct2D's 5 by 4 colour matrix).
-fn luma_matrix() -> [u8; 80] {
-    let rows: [[f32; 4]; 5] = [[0.2126, 0.2126, 0.2126, 0.0], [0.7152, 0.7152, 0.7152, 0.0], [0.0722, 0.0722, 0.0722, 0.0], [0.0, 0.0, 0.0, 1.0], [0.0; 4]];
-    let mut out = [0u8; 80];
-    for (to, v) in out.chunks_exact_mut(4).zip(rows.iter().flatten()) {
-        to.copy_from_slice(&v.to_le_bytes());
-    }
-    out
-}
-
 impl Effects {
     fn new(ctx: &ID2D1DeviceContext) -> Result<Effects> {
         unsafe {
@@ -208,19 +198,7 @@ impl Effects {
                 }
                 Ok(e)
             };
-            let lift = curve(&vivid, lift_table())?;
-            // Dark glass: how much each spot is dimmed follows how bright it is as a whole, and
-            // red, green and blue are dimmed alike, so colours keep their hue.
-            let luma = ctx.CreateEffect(&CLSID_D2D1ColorMatrix)?;
-            luma.SetInput(0, &vivid.GetOutput()?, true);
-            luma.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &luma_matrix())?;
-            let dim = curve(&luma, shade_table())?;
-            let shade = ctx.CreateEffect(&CLSID_D2D1ArithmeticComposite)?;
-            shade.SetInput(0, &vivid.GetOutput()?, true);
-            shade.SetInput(1, &dim.GetOutput()?, true);
-            // (Just the two multiplied.)
-            let times: Vec<u8> = [1.0f32, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
-            shade.SetValue(D2D1_ARITHMETICCOMPOSITE_PROP_COEFFICIENTS.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &times)?;
+            let (lift, shade) = (curve(&vivid, lift_table())?, curve(&vivid, shade_table())?);
             Ok(Effects { blur, vivid, lift, shade })
         }
     }
@@ -291,16 +269,17 @@ fn lift_table() -> [f32; 5] {
 
 const LIFT: f32 = 0.18;
 
-/// Its twin for dark liquid glass: how much of itself each spot keeps, by its brightness. Only
-/// what's very bright is dimmed (white by `SHADE`), so white words stay readable over a pale
-/// background and everything else shows as clear as it is.
+/// Its twin for dark liquid glass: only what's very bright behind the glass is dimmed (white by
+/// `SHADE`), so words stay readable over a pale background and everything else shows as it is.
 fn shade_table() -> [f32; 5] {
-    [1.0, 1.0, 1.0, 1.0 - SHADE * 0.3, 1.0 - SHADE]
+    [0.0, 0.25, 0.5, 0.75, 1.0 - SHADE]
 }
 
-const SHADE: f32 = 0.24;
+const SHADE: f32 = 0.14;
 
 const LIVELY: f32 = 1.12;
+/// The dock's own liquid glass holds no words, so it's clearer: this much of the set blur.
+const DOCK_CLEAR: f32 = 0.7;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tone {
@@ -967,7 +946,7 @@ impl Liquid {
             spare.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
         }
         let at = POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y };
-        paint(f, spare, None, at, size, 1.0)?;
+        paint(f, spare, None, at, size, dock_frost(f.tone))?;
         let brush = old.Brush()?;
         old.SetBrush(&self.visual.Brush()?)?;
         self.visual.SetBrush(&brush)?;
@@ -996,10 +975,14 @@ impl Liquid {
         let whole = holds(&shown, &wr);
         // The part of the display behind it.
         let at = POINT { x: shown.left - f.origin.x, y: shown.top - f.origin.y };
-        paint(f, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top), 1.0)?;
+        paint(f, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top), dock_frost(f.tone))?;
         self.drawn.set(Some(shown));
         Ok(())
     }
+}
+
+fn dock_frost(tone: Tone) -> f32 {
+    if tone == Tone::Plain { 1.0 } else { DOCK_CLEAR }
 }
 
 /// Draws the copies behind the open pop-ups on this feed's display: those in `changed`, and the
@@ -1192,9 +1175,8 @@ fn only_what_the_region_shows_is_copied() {
 #[test]
 fn dark_glass_dims_only_the_very_bright() {
     let t = shade_table();
-    assert_eq!((t[0], t[2], t[4]), (1.0, 1.0, 1.0 - SHADE));
-    // (What's brighter still shows brighter.)
-    assert!((0..4).all(|i| (i as f32 + 1.0) * 0.25 * t[i + 1] > i as f32 * 0.25 * t[i]));
+    assert_eq!((t[0], t[3], t[4]), (0.0, 0.75, 1.0 - SHADE));
+    assert!(t.windows(2).all(|w| w[0] < w[1]));
 }
 
 #[test]

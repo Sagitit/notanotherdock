@@ -39,8 +39,9 @@ fn pixels(radius: f32, s: f32, rim: f32) -> (Vec<u8>, u32, f32) {
     let k = r.ceil().max(1.0) + 1.0;
     let side = 2 * k as u32 + 1;
     let half = side as f32 / 2.0;
-    let line = (1.25 * s).max(1.0);
     let hair = (0.75 * s).max(1.0);
+    // (Never so wide that it reaches the middle of a sharp-cornered piece.)
+    let line = (1.25 * s).min(k - hair - 0.5).max(0.5);
     // (Never far enough in to reach the middle, which is stretched over the whole piece.)
     let sigma = (2.5 * s).min(k / 3.0).max(0.5);
     let cover = |d: f32| (0.5 - d).clamp(0.0, 1.0);
