@@ -59,11 +59,13 @@ def choose(name):
     for ch in heic + "\\" + name + ".heic": key(0, ord(ch), 4)
     time.sleep(1); key(0x0D); time.sleep(8)
 def state():
-    s = json.load(open(store + r"\state.json"))
-    return s
+    if not os.path.exists(store + r"\state.json"): return {}
+    return json.load(open(store + r"\state.json"))
+def here():
+    v = ST(); C.WinDLL("kernel32").GetLocalTime(C.byref(v)); return f"{v.h:02}:{v.mi:02}:{v.s:02}"
 def now_up(tag, want=None):
     s = state(); frames = [x["frame"] for x in s["screens"].values()]
-    print("STATE", tag, "clock", time.strftime("%H:%M:%S"), "frame", frames, "want", want, "paper", os.path.basename(paper())[:40])
+    print("STATE", tag, "clock", here(), "frame", frames, "want", want, "paper", os.path.basename(paper())[:40])
 def desk(name):
     clear(); h = C.c_void_p(u.FindWindowW("HarborDockSettings", None)); u.ShowWindow(h, 0); time.sleep(2); img = ImageGrab.grab(); send(name, img.resize((img.width // 3, img.height // 3))); u.ShowWindow(h, 5); time.sleep(1.5)
 def tell(topic=None):
@@ -78,10 +80,12 @@ def clock(h, m, s=0, broadcast=True):
 # The new machine's own first-run questions would sit over everything.
 subprocess.run(r'reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f', shell=True, capture_output=True)
 for n in ("UserOOBEBroker.exe", "WWAHost.exe", "CloudExperienceHostBroker.exe"): print("closing", n, subprocess.run(["taskkill", "/F", "/IM", n], capture_output=True).returncode)
+# The virtual machine would put its own time back over the test's.
+for service in ("vmictimesync", "w32time"): print("stop", service, subprocess.run(["sc", "stop", service], capture_output=True).returncode)
 config(); print("python", sys.version)
 resolution(1920, 1080)
 if "Server" in platform.release():
-    p = start(); choose("day"); shot("miss-1-heif"); print("STATE heif-missing own", len(state().get("own", [])))
+    p = start(); choose("day"); shot("miss-1-heif"); said(); print("STATE heif-missing own", len(state().get("own", [])))
     print(subprocess.run("winget install --id 9PMMSR1CGPWG --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity", shell=True, capture_output=True, text=True, errors="replace").stdout[-200:])
     time.sleep(5); choose("day"); shot("miss-2-hevc"); print("STATE hevc-missing own", len(state().get("own", []))); end(p)
     sys.exit()
@@ -101,4 +105,4 @@ k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\Curr
 winreg.SetValueEx(k, "AppsUseLightTheme", 0, winreg.REG_DWORD, 0); tell("ImmersiveColorSet"); time.sleep(8); now_up("looks, dark", 1); desk("looks-desk-dark")
 winreg.SetValueEx(k, "AppsUseLightTheme", 0, winreg.REG_DWORD, 1); tell("ImmersiveColorSet"); time.sleep(8); now_up("looks, light again", 0)
 clock(12, 30); choose("sun"); go(100, 15); now_up("sun at 12:30", 2); shot("sun-1"); clock(23, 30); time.sleep(8); now_up("sun at 23:30", 0)
-files(); end(p)
+files(); print("STATE list", len(json.load(open(store + r"\list.json"))["wallpapers"]) if os.path.exists(store + r"\list.json") else "none"); shot("site-new"); end(p)
