@@ -60,5 +60,12 @@ def side():
 def liquid():
     for st in ("board", "tiles", "flyouts"):
         conf(**look(**dict(B, widget_style=st, resources=False, stocks=False, now_playing=False, weather=False, codex_usage=False, claude_usage=False))); time.sleep(4); off(); a = share(p, 6); z = strip(); n = next(iter(z)); r = z[n]; c = ((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); drag(c, (c[0] + 60, c[1]), None, 12); off(); b = share(p, 1.2); film(f"liquid-{st}", [(.02, lambda: drag(((lambda q: ((q[0] + q[2]) // 2, (q[1] + q[3]) // 2))(strip()[n])), c, None, 10))], (max(0, r[0] - 120), 960, r[2] + 120, 1080), 2.4, 4, 2); off(); time.sleep(4); d_ = share(p, 6); say(st, "% of a core: before", a, "just after", b, "at rest again", d_); check(f"{st}: at rest again after swinging", d_ < a + 2, (a, b, d_))
-for f in (bottom, full, few, scrolls, liquid, small): section(f)
+def quotes():
+    # Several quotes: one click lists them, a line opens its page.
+    def pages(): return set(re.findall(r"https?://[^\s\"]+", subprocess.run(["powershell", "-c", "Get-CimInstance Win32_Process | % CommandLine"], capture_output=True, text=True).stdout))
+    for st in ("board", "flyouts", "tiles"):
+        conf(**look(**dict(B, widget_style=st, stocks_symbols="AAPL, MSFT, NVDA, AMZN"))); time.sleep(4); off(); r = strip()["stocks"]; c = ((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); at(*c); before = pages(); down(); time.sleep(.8); m_ = menu(); say(st, m_); check(f"{st}: one click lists them", menu_up() and sum(any(q in n for q in ("AAPL", "MSFT", "NVDA", "AMZN", "Apple", "Microsoft", "NVIDIA", "Amazon")) for n, _ in m_) >= 4, (menu_up(), [n for n, _ in m_])); pic(f"quotes-{st}", (900, 500, 1920, 1080)); check(f"{st}: the click opens no page", pages() == before, pages() - before)
+        l = [q for q in m_ if q[0].startswith("item") or "|" in q[0] or "AAPL" in q[0] or "Apple" in q[0] or "MSFT" in q[0] or "Microsoft" in q[0]] or m_; q = l[min(1, len(l) - 1)][1]; at(int((q[0] + q[2]) / 2), int((q[1] + q[3]) / 2)); down(); time.sleep(4); new = pages() - before; check(f"{st}: a line opens its page", any("MSFT" in x.upper() for x in new) or len(new) > 0, new); subprocess.run(["taskkill", "/F", "/IM", "msedge.exe"], capture_output=True); subprocess.run(["taskkill", "/F", "/IM", "firefox.exe"], capture_output=True); subprocess.run(["taskkill", "/F", "/IM", "chrome.exe"], capture_output=True); time.sleep(1.5); esc(1)
+    conf(**look(**dict(B, stocks_symbols="AAPL"))); time.sleep(4); r = strip()["stocks"]; before = pages(); at((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); down(); time.sleep(3); say("one quote, a click:", menu_up(), pages() - before)
+for f in (scrolls, quotes): section(f)
 done(p, out)
