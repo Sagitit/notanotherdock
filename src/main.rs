@@ -20,6 +20,7 @@ mod cards;
 mod config;
 mod diagnostics;
 mod dock;
+mod dynamic;
 mod desktop_icons;
 mod genie;
 mod gfx;
@@ -253,6 +254,9 @@ const TIMER_TRAY: usize = 60;
 const TIMER_READY: usize = 63;
 /// Controller timer: is it time for another wallpaper? (Only does anything with that switched on.)
 const TIMER_WALLPAPERS_DAILY: usize = 64;
+/// The next time a changing wallpaper has another picture to show.
+const TIMER_WALLPAPERS_SCENE: usize = 65;
+const WM_APP_SCENE: u32 = WM_APP + 121;
 /// Health checks in a row that found a dock hidden by Windows.
 static CLOAKED_CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The dock window seen hidden by Windows on the last health check (0: none).
@@ -826,6 +830,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     wallpapers::daily_look();
                     unsafe { SetTimer(hwnd, TIMER_WALLPAPERS_DAILY, 30 * 60 * 1000, None) };
                 }
+                TIMER_WALLPAPERS_SCENE => scene_look(hwnd),
                 TIMER_READY => {
                     // (Not while a menu is open: it's asked again a little later.)
                     let busy = DOCKS.with(|d| d.try_borrow_mut().is_err()) || menu::is_open();
@@ -863,6 +868,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     calendar::desktop::wallpaper_changed();
                 }
                 TIMER_THEME => {
+                    scene_look(controller());
                     for_each_dock(|d| d.theme_changed());
                     quick::theme_changed();
                     calendar::theme_changed();
@@ -1052,6 +1058,15 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             PostQuitMessage(0);
             LRESULT(0)
         },
+        WM_APP_SCENE => {
+            scene_look(hwnd);
+            LRESULT(0)
+        }
+        // Woken from sleep, or the clock was changed: the right picture at once.
+        WM_POWERBROADCAST | WM_TIMECHANGE => unsafe {
+            scene_look(hwnd);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        },
         WM_APP_SYNC_DOCKS => {
             sync_docks();
             LRESULT(0)
@@ -1060,6 +1075,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             if msg == WM_DISPLAYCHANGE {
                 quick::warm_brightness();
                 wallpapers::screens_changed();
+                scene_look(hwnd);
             }
             // "Text size", "Transparency effects" or a contrast theme.
             access::refresh();
@@ -1112,6 +1128,20 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         },
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+/// Puts a changing wallpaper's picture of the moment up, and sets the timer for the next one.
+fn scene_look(hwnd: HWND) {
+    unsafe {
+        match wallpapers::scene_look(hwnd, WM_APP_SCENE) {
+            Some(ms) => {
+                SetTimer(hwnd, TIMER_WALLPAPERS_SCENE, ms, None);
+            }
+            None => {
+                let _ = KillTimer(hwnd, TIMER_WALLPAPERS_SCENE);
+            }
+        }
     }
 }
 

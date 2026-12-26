@@ -4342,6 +4342,17 @@ fn run(hwnd: HWND, action: Action) {
             crate::wallpapers::remove_unused();
             with(|s| s.draw());
         }
+        Action::Button("wp_own") => {
+            if let Ok(Some(file)) = library::wallpaper_file(hwnd) {
+                crate::wallpapers::add_file(file);
+                with(|s| s.draw());
+            }
+        }
+        Action::Button("wp_store") => {
+            if let Some(missing) = crate::wallpapers::adding().1 {
+                crate::apps::launch(missing.store(), "");
+            }
+        }
         Action::Button("bar_picture") => match library::bar_picture(hwnd) {
             Ok(Some(file)) => {
                 match crate::barmark::keep(&file) {
@@ -4762,7 +4773,7 @@ mod tests {
 
     /// Every setting the window had before the pages were split into cards.
     const ALL_KEYS: &[&str] = &[
-        "wp_daily", "wp_from", "wp_clear",
+        "wp_daily", "wp_from", "wp_clear", "wp_own", "wp_store",
         "save_profile", "load_profile", "preset_compact", "preset_focus", "preset_side",
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
@@ -4814,12 +4825,12 @@ mod tests {
         }
         // (The pictures' rows come and go with what the site has.)
         // ("Pick from" is there only while the daily change is on.)
-        seen.retain(|key| !matches!(*key, "wp_hero" | "wp_chips" | "wp_new" | "wp_all" | "wp_from"));
+        seen.retain(|key| !matches!(*key, "wp_hero" | "wp_chips" | "wp_new" | "wp_all" | "wp_from" | "wp_store"));
         let mut sorted = seen.clone();
         sorted.sort();
         let mut want = ALL_KEYS.to_vec();
         // (These three are for the other glass types, and the last for a dock without the bar.)
-        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style" | "liquid_widgets" | "wp_from"));
+        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style" | "liquid_widgets" | "wp_from" | "wp_store"));
         let mut barless = liquid();
         barless.appearance.top_bar = false;
         assert!(View { cfg: &barless, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "liquid_widgets");

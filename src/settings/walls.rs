@@ -218,7 +218,7 @@ impl Settings {
             }
         }
         // The new picture fades in once it's here (its arrival wakes the page again).
-        let key = |id: &str| (id.to_string(), w.round() as u32, h.round() as u32);
+        let key = |id: &str| (id.to_string(), w.round() as u32, (w.round() * hero.aspect).round() as u32);
         if let Some(top) = m.pictures.last_mut()
             && top.1 < 1.0
             && self.art.walls.borrow().contains_key(&key(&top.0))
@@ -494,7 +494,9 @@ impl Settings {
                     // (What the picture doesn't cover is black, as on the screen.)
                     fill(p, round, black, shows)?;
                     for (id, faded) in &moving.pictures {
-                        let Some(bitmap) = self.wall_bitmap(ctx, id, whole) else { continue };
+                        // (The whole picture, in its own shape.)
+                        let shape = rect(0.0, 0.0, (whole.right - whole.left).round(), ((whole.right - whole.left).round() * hero.aspect).round());
+                        let Some(bitmap) = self.wall_bitmap(ctx, id, shape) else { continue };
                         unsafe {
                             let size = bitmap.GetPixelSize();
                             let at = Matrix3x2 { M11: (image.right - image.left) / size.width as f32, M12: 0.0, M21: 0.0, M22: (image.bottom - image.top) / size.height as f32, M31: image.left, M32: image.top };
