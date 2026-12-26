@@ -10,7 +10,7 @@ u.FindWindowW.restype = wt.HWND
 k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
 for n in ("AppsUseLightTheme", "SystemUsesLightTheme"): winreg.SetValueEx(k, n, 0, winreg.REG_DWORD, 0 if dark else 1)
 cfg = os.path.join(os.environ["APPDATA"], "HarborDock"); os.makedirs(cfg, exist_ok=True)
-look = {"background_color": "liquid"} if style == "liquid" else {"background_color": "system", "widget_style": "board"}
+look = {"glass_theme": sys.argv[2], "background_color": "liquid"} if style == "liquid" else {"glass_theme": sys.argv[2], "background_color": "system", "widget_style": "board"}
 def wheel(n): u.mouse_event(0x800, 0, 0, ctypes.c_ulong(n * 120 & 0xffffffff), 0)
 def run(exe, moving):
     json.dump(look, open(cfg + "/config.json", "w")); open(cfg + "/run-without-installing.txt", "w").write(exe); open(cfg + "/setup-done", "w").write("1")

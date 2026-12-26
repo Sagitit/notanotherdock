@@ -45,7 +45,7 @@ jobs:
       - run: |
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
           git worktree add ../src ${{ matrix.ref }}
-          python .film/patch.py ../src
+          python .film/patch.py ../src; if ($LASTEXITCODE) { exit 1 }
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 't'
           Push-Location ../src; cargo "+$env:RUST_TOOLCHAIN" build --locked --release; if ($LASTEXITCODE) { exit 1 }; Pop-Location
           New-Item -ItemType Directory out | Out-Null

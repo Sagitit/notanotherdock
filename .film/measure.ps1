@@ -66,7 +66,9 @@ function Run($tag, $exe, $style) {
     Remove-Item $log -ErrorAction SilentlyContinue; $c0 = Cpu $p; $d0 = Cpu $dwm
     $secs = Spin
     $cpu = ((Cpu $p) - $c0) / $secs / 10; $dcpu = ((Cpu $dwm) - $d0) / $secs / 10
-    $ms = @(Get-Content $log -ErrorAction SilentlyContinue | ForEach-Object { [double]($_ -split ' ')[1] } | Sort-Object)
+    $lines = @(Get-Content $log -ErrorAction SilentlyContinue)
+    $ms = @($lines | Where-Object { $_ -like '0 *' } | ForEach-Object { [double]($_ -split ' ')[1] } | Sort-Object)
+    $drew = @($lines | Where-Object { $_ -like 'P *' } | ForEach-Object { [double]($_ -split ' ')[1] })
     $g = @(Receive-Job $gpu -Wait -AutoRemoveJob)
     $share = foreach ($id in $p.Id, $dwm.Id) { ((@($g | Where-Object { $_ -like "$id *" } | ForEach-Object { [double]($_ -split ' ')[1] }) | Measure-Object -Sum).Sum) / ($Seconds - 1) }
     Rest 1; Remove-Item $log -ErrorAction SilentlyContinue; Rest 1.5
@@ -81,7 +83,7 @@ function Run($tag, $exe, $style) {
       $mid = $o[[int]($o.Count / 2)]
       $screen = "pictures/s {0:N0}, gap median {1:N1} ms p95 {2:N1} max {3:N1}, over 1.5x {4:N0}%" -f (1000 * $gap.Count / ($at[-1] - $at[0])), $mid, $o[[math]::Floor($o.Count * 0.95)], $o[-1], (100 * @($gap | Where-Object { $_ -gt 1.5 * $mid }).Count / $gap.Count)
     } else { $screen = "pictures not measured ($($t | Select-Object -First 1))" }
-    "RESULT {0,-6} {1,-6} {2,-10} {3} | CPU dock {4:N1}% dwm {5:N1}% | GPU dock {6:N1}% dwm {7:N1}% | dock per step median {8:N2} p95 {9:N2} max {10:N2} ms | steps while still {11}" -f $tag, $style, $page, $screen, $cpu, $dcpu, $share[0], $share[1], $(if ($ms) { $ms[[int]($ms.Count / 2)] }), $(if ($ms) { $ms[[math]::Floor($ms.Count * 0.95)] }), $(if ($ms) { $ms[-1] }), $idle
+    "RESULT {0,-6} {1,-6} {2,-10} {3} | CPU dock {4:N1}% dwm {5:N1}% | GPU dock {6:N1}% dwm {7:N1}% | dock per step median {8:N2} p95 {9:N2} max {10:N2} ms | drawn {12} times, {13:N1} Mpx | steps while still {11}" -f $tag, $style, $page, $screen, $cpu, $dcpu, $share[0], $share[1], $(if ($ms) { $ms[[int]($ms.Count / 2)] }), $(if ($ms) { $ms[[math]::Floor($ms.Count * 0.95)] }), $(if ($ms) { $ms[-1] }), $idle, $drew.Count, ((@($drew | Where-Object { $_ -gt 0 }) | Measure-Object -Sum).Sum / 1e6)
   }
   if ($p.HasExited) { "RESULT $tag $style CLOSED BY ITSELF" }
   Stop-Process -Id $p.Id -Force; $script:proc = $null; $script:mine = $null; Start-Sleep 1

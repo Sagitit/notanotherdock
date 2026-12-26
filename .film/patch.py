@@ -3,7 +3,7 @@
 # every picture of the window that Windows really shows is noted with its time.
 import sys
 p = sys.argv[1] + "/src/settings.rs"
-s = open(p, encoding="utf-8", newline="").read()
+s = open(p, encoding="utf-8", newline="").read().replace("\r\n", "\n")
 head = "    fn tick(&mut self) {"
 assert s.count(head) == 1
 s = s.replace(head, head + "\n        let _log = FrameLog(std::time::Instant::now());")
@@ -74,4 +74,17 @@ fn seen(hwnd: HWND, on: &str) -> Result<Vec<i64>> {
     }
 }
 '''
+open(p, "w", encoding="utf-8", newline="").write(s)
+
+p = sys.argv[1] + "/src/gfx.rs"
+s = open(p, encoding="utf-8", newline="").read().replace("\r\n", "\n")
+head = "    match unsafe { interop.BeginDraw(part.map(|p| p as *const RECT), off) } {"
+assert s.count(head) == 1
+s = s.replace(head, """    if let Some(path) = std::env::var_os("HARBOR_FRAME_LOG") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "P {}", part.map_or(-1, |r| (r.right - r.left) as i64 * (r.bottom - r.top) as i64));
+        }
+    }
+""" + head)
 open(p, "w", encoding="utf-8", newline="").write(s)
