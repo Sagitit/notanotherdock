@@ -593,8 +593,6 @@ struct SettingsMotion {
     /// Where the raised part of the tabs' bar is, sliding to the tab on show (in tabs from the
     /// left), and on which page.
     tab: (usize, f32),
-    /// What's moving on the Wallpapers page; None until it's been laid out.
-    wall: Option<walls::Motion>,
     /// The pill's speed on its way, in tabs a millisecond.
     tab_speed: f32,
     /// When the page on show started coming in (its title and cards slide up and fade in, one
@@ -1135,7 +1133,6 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 glows: Vec::new(),
                 holds: Vec::new(),
                 tab: (usize::MAX, 0.0),
-                wall: None,
                 tab_speed: 0.0,
                 entered: None,
                 tab_fade: false,
@@ -2384,11 +2381,7 @@ impl Settings {
         self.navigation.content_h = y + 36.0 * s;
         self.navigation.max_scroll = (self.navigation.content_h - self.h).max(0.0);
         self.navigation.scroll_to = self.navigation.scroll_to.clamp(0.0, self.navigation.max_scroll);
-        // (A shorter collection of wallpapers: the page eases up to its new end, without a jump.)
-        let eased = self.navigation.page == WALLPAPERS_PAGE && !self.wall_still();
-        let end = if eased { self.navigation.max_scroll.max(self.navigation.scroll) } else { self.navigation.max_scroll };
-        self.navigation.scroll = self.navigation.scroll.clamp(0.0, end);
-        self.wall_follow();
+        self.navigation.scroll = self.navigation.scroll.clamp(0.0, self.navigation.max_scroll);
     }
 
     /// The scroll bar: its top, its length, and the track's length (None: the page fits).
@@ -3254,8 +3247,6 @@ impl Settings {
                 crate::apply_settings_soon();
             }
         }
-        let (walls_moved, walls_busy) = self.wall_tick(dt);
-        busy |= walls_busy;
         // The tabs' pill: close behind the pointer while dragged, else on a spring, which a page
         // that's slow to build can't make jump.
         if let Some(to) = self.pill_at() {
@@ -3361,7 +3352,7 @@ impl Settings {
                 // what only fades, about 60 times a second.
                 let keys = changed(&knobs, &self.motion.knobs);
                 let moved = tab != self.motion.tab.1;
-                let urgent = slid.is_some() || moved || !keys.is_empty() || !walls_moved.is_empty();
+                let urgent = slid.is_some() || moved || !keys.is_empty();
                 let mut part = None;
                 let mut add = |r: Option<D2D_RECT_F>| {
                     if let Some(r) = r {
@@ -3371,7 +3362,7 @@ impl Settings {
                 for hit in changed(&glows, &self.motion.glows) {
                     add(self.lit_area(hit));
                 }
-                for key in changed(&holds, &self.motion.holds).into_iter().chain(keys).chain(slid).chain(walls_moved) {
+                for key in changed(&holds, &self.motion.holds).into_iter().chain(keys).chain(slid) {
                     add(if key == "tabs" { self.tabs_area() } else { self.row_area(key) });
                 }
                 if moved {

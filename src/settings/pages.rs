@@ -56,14 +56,13 @@ impl View<'_> {
             top.push(row("wp_from", "\u{EB51}", "Pick from", "Saved means the ones with a heart", Choice(vec![("all".into(), "All".into()), ("saved".into(), "Saved".into())])));
         }
         let mut sections = vec![Section { header: None, rows: top }];
-        // (The collections come first, so they stay put under the pointer when what's below changes.)
-        if page.empty.is_none() || !page.tab.is_empty() {
-            sections.push(Section { header: None, rows: vec![wall("wp_chips", walls::Wall::Chips(page.tabs))] });
-        }
         if !page.new.is_empty() {
             sections.push(Section { header: Some("New since you last looked"), rows: vec![wall("wp_new", walls::Wall::Tiles(page.new))] });
         }
         let mut pictures = Vec::new();
+        if page.empty.is_none() || !page.tab.is_empty() {
+            pictures.push(wall("wp_chips", walls::Wall::Chips(page.tabs)));
+        }
         pictures.push(match page.empty {
             Some((title, desc)) => none("wp_all", title, desc),
             None => wall("wp_all", walls::Wall::Tiles(page.shown)),

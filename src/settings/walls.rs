@@ -34,160 +34,7 @@ struct Parts {
     heart: D2D_RECT_F,
 }
 
-/// What moves on the page, from how it looked to how it's set now.
-pub(super) struct Motion {
-    /// The screens' pill (in screens from the left), the picture's shape and the part of it on
-    /// show: each where it is and how fast it's going.
-    screen: (f32, f32),
-    shape: (f32, f32),
-    pan: (f32, f32),
-    /// The big pictures on top of each other, the newest last, and how much of each shows.
-    pictures: Vec<(String, f32)>,
-    /// The collections' pill, from the card's corner: left, top, right, bottom.
-    chip: [(f32, f32); 4],
-    tab: String,
-    /// How much of the small pictures shows, after another collection is picked.
-    tiles: f32,
-}
-
-/// How long one picture takes to fade into the next, and the small pictures to come in (ms).
-const FADE_MS: f32 = 200.0;
-
-/// Another big picture to show: it fades in over what's there. Going back to the one just left
-/// turns the fade around from where it is.
-fn turn_to(pictures: &mut Vec<(String, f32)>, id: &str) {
-    match pictures.as_slice() {
-        [.., (top, _)] if top == id => {}
-        [(under, _), (top, shows)] if under == id => {
-            *pictures = vec![(top.clone(), 1.0), (id.into(), 1.0 - shows)];
-        }
-        _ => {
-            pictures.push((id.into(), 0.0));
-            if pictures.len() > 3 {
-                pictures.remove(1);
-            }
-        }
-    }
-}
-
-fn smooth(t: f32) -> f32 {
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// One step of a value on its way to `to` on the tabs' spring. True while it's still moving.
-fn step(v: &mut (f32, f32), to: f32, dt: f32, near: f32) -> bool {
-    let (short, speed) = glide(v.0 - to, v.1, dt.min(20.0));
-    if short.abs() < near && speed.abs() < near / 10.0 {
-        *v = (to, 0.0);
-        false
-    } else {
-        *v = (to + short, speed);
-        true
-    }
-}
-
 impl Settings {
-    /// Nothing slides: Windows' animations are off, or the dock's own are reduced.
-    pub(super) fn wall_still(&self) -> bool {
-        self.document.cfg.animation.reduce_motion || !crate::motion::windows_animates()
-    }
-
-    /// Where the collections' pill belongs, from its card's corner.
-    fn chip_at(&self) -> Option<[f32; 4]> {
-        let p = self.rows.placed.iter().find(|p| p.row.key == "wp_chips")?;
-        let Kind::Wall(Wall::Chips(chips)) = &p.row.kind else { return None };
-        let k = chips.iter().position(|c| c.0 == self.rows.tab)?;
-        let r = *self.chip_rects(p.card, chips).get(k)?;
-        Some([r.left - p.card.left, r.top - p.card.top, r.right - p.card.left, r.bottom - p.card.top])
-    }
-
-    /// The page has just been laid out: takes note of what changed, and sets it moving.
-    pub(super) fn wall_follow(&mut self) {
-        if self.navigation.page != WALLPAPERS_PAGE {
-            self.motion.wall = None;
-            return;
-        }
-        let Some(hero) = self.rows.hero.as_ref() else { return };
-        let chip = self.chip_at();
-        let still = self.wall_still();
-        match self.motion.wall.as_mut().filter(|_| !still) {
-            Some(m) => {
-                turn_to(&mut m.pictures, &hero.id);
-                // (A dragged picture stays under the pointer.)
-                if self.input.pan.is_some() {
-                    m.pan = (hero.pan, 0.0);
-                }
-                if m.tab != self.rows.tab {
-                    m.tab.clone_from(&self.rows.tab);
-                    m.tiles = 0.0;
-                }
-                if let Some(chip) = chip
-                    && m.chip[2].0 == 0.0
-                {
-                    m.chip = chip.map(|v| (v, 0.0));
-                }
-            }
-            None => {
-                self.motion.wall = Some(Motion {
-                    screen: (hero.screen as f32, 0.0),
-                    shape: (hero.shape, 0.0),
-                    pan: (hero.pan, 0.0),
-                    pictures: vec![(hero.id.clone(), 1.0)],
-                    chip: chip.unwrap_or_default().map(|v| (v, 0.0)),
-                    tab: self.rows.tab.clone(),
-                    tiles: 1.0,
-                });
-            }
-        }
-        if !still {
-            self.start_anim();
-        }
-    }
-
-    /// One frame of it: the rows to paint again, and whether there's more to come.
-    pub(super) fn wall_tick(&mut self, dt: f32) -> (Vec<&'static str>, bool) {
-        let mut moved = Vec::new();
-        let (w, h, _) = self.hero_size(self.column().1);
-        let chip = self.chip_at();
-        let Some(hero) = self.rows.hero.as_ref() else { return (moved, false) };
-        let Some(m) = self.motion.wall.as_mut() else { return (moved, false) };
-        let mut busy = false;
-        let before = (m.screen.0, m.shape.0, m.pan.0, m.pictures.last().map_or(1.0, |p| p.1));
-        busy |= step(&mut m.screen, hero.screen as f32, dt, 0.002);
-        busy |= step(&mut m.shape, hero.shape, dt, 0.002);
-        busy |= step(&mut m.pan, hero.pan, dt, 0.002);
-        // The new picture fades in once it's here (its arrival wakes the page again).
-        let key = |id: &str| (id.to_string(), w.round() as u32, h.round() as u32);
-        if let Some(top) = m.pictures.last_mut()
-            && top.1 < 1.0
-            && self.art.walls.borrow().contains_key(&key(&top.0))
-        {
-            top.1 = (top.1 + dt / FADE_MS).min(1.0);
-            busy |= top.1 < 1.0;
-        }
-        if m.pictures.last().is_some_and(|p| p.1 >= 1.0) {
-            m.pictures.drain(..m.pictures.len() - 1);
-        }
-        if before != (m.screen.0, m.shape.0, m.pan.0, m.pictures.last().map_or(1.0, |p| p.1)) {
-            moved.push("wp_hero");
-        }
-        if let Some(chip) = chip {
-            let was = m.chip;
-            for (v, to) in m.chip.iter_mut().zip(chip) {
-                busy |= step(v, to, dt, 0.3);
-            }
-            if was != m.chip {
-                moved.push("wp_chips");
-            }
-        }
-        if m.tiles < 1.0 {
-            m.tiles = (m.tiles + dt / FADE_MS).min(1.0);
-            busy |= m.tiles < 1.0;
-            moved.extend(["wp_new", "wp_all"]);
-        }
-        (moved, busy)
-    }
-
     fn inset(&self) -> f32 {
         if self.soft() { soft::INSET * self.s } else { 0.0 }
     }
@@ -267,7 +114,7 @@ impl Settings {
         match wall {
             Wall::Hero => {
                 let (_, h, beside) = self.hero_size(width);
-                let tall = self.rows.hero.as_ref().is_some_and(|h| h.tallest < 1.7);
+                let tall = self.rows.hero.as_ref().is_some_and(|h| h.shape < 1.7);
                 h + if beside { 24.0 } else { 172.0 } * s + if tall { 20.0 * s } else { 0.0 }
             }
             Wall::Chips(chips) => self.chip_rects(card, chips).last().map_or(0.0, |r| r.bottom + 10.0 * s),
@@ -370,12 +217,6 @@ impl Settings {
         let s = self.s;
         let Some(f) = self.art.fonts.as_ref() else { return Ok(()) };
         let pal = pen.pal;
-        let moving = self.motion.wall.as_ref();
-        // Another collection's small pictures come in softly.
-        let a = match wall {
-            Wall::Tiles(_) => a * moving.map_or(1.0, |m| smooth(m.tiles)),
-            _ => a,
-        };
         let round = if self.soft() { 10.0 } else { 6.0 } * s;
         let white = rgba(1.0, 1.0, 1.0, 1.0);
         let on_accent = if !self.soft() && self.dark { rgba(0.0, 0.0, 0.0, 1.0) } else { white };
@@ -399,22 +240,19 @@ impl Settings {
         match wall {
             Wall::Hero => {
                 let Some(hero) = self.rows.hero.as_ref() else { return Ok(()) };
-                let (shape, pan) = moving.map_or((hero.shape, hero.pan), |m| (m.shape.0, m.pan.0.clamp(0.0, 1.0)));
-                let parts = self.hero_parts(card, shape);
+                let parts = self.hero_parts(card, hero.shape);
                 let p = parts.picture;
                 fill(p, round, pal.text, 0.07)?;
                 // (A tall screen's is the whole wide picture, moved along behind its frame.)
                 let whole = parts.frame;
-                let shown = [(hero.id.clone(), 1.0)];
-                for (id, shows) in moving.map_or(&shown[..], |m| &m.pictures) {
-                    let Some(bitmap) = self.wall_bitmap(ctx, id, whole) else { continue };
+                if let Some(bitmap) = self.wall_bitmap(ctx, &hero.id, whole) {
                     // The picture fills the screen's shape; what's cut off depends on where it was dragged.
                     let (w, h) = (p.right - p.left, p.bottom - p.top);
                     let k = (w / (whole.right - whole.left)).max(h / (whole.bottom - whole.top));
                     let (bw, bh) = ((whole.right - whole.left) * k, (whole.bottom - whole.top) * k);
-                    let at = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: p.left - (bw - w) * pan, M32: p.top - (bh - h) / 2.0 };
+                    let at = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: p.left - (bw - w) * hero.pan, M32: p.top - (bh - h) / 2.0 };
                     unsafe {
-                        let paint = ctx.CreateBitmapBrush(&bitmap, None, Some(&D2D1_BRUSH_PROPERTIES { opacity: a * smooth(*shows), transform: at }))?;
+                        let paint = ctx.CreateBitmapBrush(&bitmap, None, Some(&D2D1_BRUSH_PROPERTIES { opacity: a, transform: at }))?;
                         ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: p, radiusX: round, radiusY: round }, &paint);
                     }
                 }
@@ -428,30 +266,23 @@ impl Settings {
                     let x = dock.left + app * 0.5 + n as f32 * app * 1.35;
                     fill(rect(x, dock.top + app * 0.45, x + app, dock.top + app * 1.45), app * 0.28, rgba(c.0, c.1, c.2, 1.0), 1.0)?;
                 }
-                // Its room is kept while any screen is tall: it only fades.
-                if hero.tallest < 1.7 {
-                    let shows = ((16.0 / 9.0 - shape) / (16.0 / 9.0 - hero.tallest)).clamp(0.0, 1.0);
+                if hero.shape < 1.7 {
                     let r = rect(parts.frame.left, parts.frame.bottom + 2.0 * s, card.right, parts.frame.bottom + 22.0 * s);
-                    let ink = D2D1_COLOR_F { a: pal.text2.a * shows, ..pal.text2 };
-                    text("Drag the picture to choose what the screen shows.", &f.caption, r, ink, lead)?;
+                    text("Drag the picture to choose what the screen shows.", &f.caption, r, pal.text2, lead)?;
                 }
-                let named = moving.and_then(|m| m.pictures.last()).map_or(1.0, |p| smooth(p.1));
-                let faded = |c: D2D1_COLOR_F| D2D1_COLOR_F { a: c.a * named, ..c };
-                text(&hero.name, &f.title, parts.name, faded(pal.text), lead)?;
-                text(&hero.info, &f.caption, parts.info, faded(pal.text2), lead)?;
+                text(&hero.name, &f.title, parts.name, pal.text, lead)?;
+                text(&hero.info, &f.caption, parts.info, pal.text2, lead)?;
                 if hero.screens.len() > 1 {
                     let all = (0..hero.screens.len()).filter_map(|k| self.wall_part(wall, card, k)).fold(None, |all, r| Some(join(all, r)));
                     if let Some(all) = all {
                         fill(all, 15.0 * s, pal.text, 0.08)?;
                     }
-                    if let (Some(first), Some(second)) = (self.wall_part(wall, card, 0), self.wall_part(wall, card, 1)) {
-                        let by = (second.left - first.left) * moving.map_or(hero.screen as f32, |m| m.screen.0);
-                        fill(rect(first.left + by + 2.0 * s, first.top + 2.0 * s, first.right + by - 2.0 * s, first.bottom - 2.0 * s), 13.0 * s, pal.text, 0.2)?;
-                    }
                     for (k, name) in hero.screens.iter().enumerate() {
                         let Some(r) = self.wall_part(wall, card, k) else { continue };
                         let pill = rect(r.left + 2.0 * s, r.top + 2.0 * s, r.right - 2.0 * s, r.bottom - 2.0 * s);
-                        if k != hero.screen {
+                        if k == hero.screen {
+                            fill(pill, 13.0 * s, pal.text, 0.2)?;
+                        } else {
                             fill(pill, 13.0 * s, pal.text, 0.06 * self.glow(Hit::Sample(i, k)))?;
                         }
                         text(name, &f.caption, pill, pal.text, centre)?;
@@ -472,30 +303,15 @@ impl Settings {
             }
             Wall::Chips(chips) => {
                 let tab = self.rows.tab.as_str();
-                let rects = self.chip_rects(card, chips);
-                let rad = if self.soft() { CHIP * s / 2.0 } else { 5.0 * s };
-                for (k, r) in rects.iter().enumerate() {
-                    fill(*r, rad, pal.text, 0.08 + 0.07 * self.glow(Hit::Sample(i, k)))?;
-                }
-                // The accent slides to the collection picked.
-                let on = chips.iter().position(|c| c.0 == tab).and_then(|k| rects.get(k).copied());
-                let pill = on.map(|r| match moving.filter(|m| m.chip[2].0 != 0.0) {
-                    Some(m) => rect(card.left + m.chip[0].0, card.top + m.chip[1].0, card.left + m.chip[2].0, card.top + m.chip[3].0),
-                    None => r,
-                });
-                if let Some(pill) = pill {
-                    fill(pill, rad, pal.accent, 1.0)?;
-                }
-                for (k, r) in rects.iter().enumerate() {
-                    // (Its word turns as the accent gets under it.)
-                    let under = pill.map_or(0.0, |p| {
-                        let across = (r.right.min(p.right) - r.left.max(p.left)).max(0.0) / (r.right - r.left);
-                        let down = (r.bottom.min(p.bottom) - r.top.max(p.top)).max(0.0) / (r.bottom - r.top);
-                        (across * down).clamp(0.0, 1.0)
-                    });
-                    let mix = |a: f32, b: f32| a + (b - a) * under;
-                    let ink = rgba(mix(pal.text.r, on_accent.r), mix(pal.text.g, on_accent.g), mix(pal.text.b, on_accent.b), mix(pal.text.a, on_accent.a));
-                    text(&chips[k].1, &f.body, *r, ink, centre)?;
+                for (k, r) in self.chip_rects(card, chips).into_iter().enumerate() {
+                    let on = chips[k].0 == tab;
+                    let rad = if self.soft() { CHIP * s / 2.0 } else { 5.0 * s };
+                    if on {
+                        fill(r, rad, pal.accent, 1.0)?;
+                    } else {
+                        fill(r, rad, pal.text, 0.08 + 0.07 * self.glow(Hit::Sample(i, k)))?;
+                    }
+                    text(&chips[k].1, &f.body, r, if on { on_accent } else { pal.text }, centre)?;
                 }
             }
             Wall::Tiles(ids) => {
@@ -520,37 +336,5 @@ impl Settings {
             }
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn going_back_turns_the_fade_around_from_where_it_is() {
-        let mut shown = vec![("a".to_string(), 1.0)];
-        turn_to(&mut shown, "b");
-        shown[1].1 = 0.25;
-        turn_to(&mut shown, "a");
-        assert_eq!(shown, [("b".to_string(), 1.0), ("a".to_string(), 0.75)]);
-        turn_to(&mut shown, "a");
-        assert_eq!(shown.len(), 2);
-    }
-
-    #[test]
-    fn a_slide_turns_around_and_arrives() {
-        let mut v = (0.0, 0.0);
-        for _ in 0..8 {
-            step(&mut v, 1.0, 8.0, 0.002);
-        }
-        let middle = v.0;
-        assert!(middle > 0.1 && middle < 1.0);
-        step(&mut v, 0.0, 1.0, 0.002);
-        assert!((v.0 - middle).abs() < 0.05, "no jump");
-        for _ in 0..200 {
-            step(&mut v, 0.0, 8.0, 0.002);
-        }
-        assert_eq!(v, (0.0, 0.0));
     }
 }
