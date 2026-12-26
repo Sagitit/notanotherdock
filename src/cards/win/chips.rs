@@ -2,7 +2,7 @@
 //! it has to show (`Chip`s), and they're laid out, turned over and drawn here.
 
 use super::*;
-use crate::widgets::paint::{Face, Paint, measure, paint};
+use crate::widgets::paint::{Paint, paint};
 use crate::widgets::{Ctx, Drawn, flow::Flow, pages};
 use windows::UI::Composition::CompositionDrawingSurface;
 
@@ -14,8 +14,8 @@ pub enum Chip {
     Quote { symbol: String, change: String, up: bool, points: Vec<f32>, old: bool },
     /// `swing`: how its level's surface swings (see `slosh`).
     Battery { symbol: Symbol, percent: u8, charging: bool, swing: [f32; 2] },
-    /// `name`: stands in for the logo when there's none. `clay`: the provider's own colour is Claude's.
-    Limit { logo: Option<Pic>, name: &'static str, label: String, value: String, full: Option<f32>, gone: Option<f32>, clay: bool },
+    /// `left`: when it starts afresh ("2h 10m left"). `name`: stands in for the logo when there's none. `clay`: the provider's own colour is Claude's.
+    Limit { logo: Option<Pic>, name: &'static str, label: String, value: String, full: Option<f32>, gone: Option<f32>, clay: bool, left: Option<String> },
     Load { pic: Option<Pic>, badge: Option<Pic>, name: String, value: String, detail: String, full: Option<f32>, more: usize },
 }
 
@@ -68,20 +68,26 @@ fn corner(ctx: &Ctx, look: Look) -> f32 {
 }
 
 /// The shape (pixels) a widget's picture is cut to: how far in from the glass's edge, and how
-/// round. Blocks stand in a frame of the glass, following its corners; the rest fills it.
+/// round. It's the shape that lights up under the mouse, so nothing shows outside it as it scrolls.
 pub fn frame(ctx: &Ctx) -> (f32, f32) {
-    let edge = if ctx.cfg.widget_look().is_some_and(block) { (5.0 * ctx.s).round() } else { 0.0 };
+    let edge = (5.0 * ctx.s).round();
     (edge, (ctx.radius - edge).max(0.0).min(ctx.h / 2.0 - edge))
+}
+
+/// How far (pixels) the picture fades out at the top and foot of that shape. Blocks fill it to the
+/// edge, and so does a song's cover.
+pub fn fade(ctx: &Ctx) -> f32 {
+    if ctx.id == WidgetId::Music || ctx.cfg.layout.dock_edge.side() || ctx.cfg.widget_look().is_some_and(block) { 0.0 } else { (7.0 * ctx.s).round() }
 }
 
 /// The light on the blocks at `lit` (see `Drawn::lights`).
 pub fn light(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, lit: &[[f32; 2]]) -> Result<()> {
     let look = ctx.cfg.widget_look().unwrap_or_default();
     let (edge, round) = frame(ctx);
-    let (c, a) = if look == Look::Board && ctx.light { ((0.0, 0.0, 0.0), 0.07) } else { (WHITE, 0.12) };
+    let (c, a) = if look == Look::Board && ctx.light { ((0.0, 0.0, 0.0), 0.07) } else { (WHITE, if look == Look::Tiles { 0.06 } else { 0.12 }) };
     paint(ctx, surface, w, |p: &Paint| {
-        p.pen(!ctx.light, crate::settings::theme().1, |pen| {
-            let sheet = Sheet { pen: Some(pen), w: w / p.s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true };
+        p.pen(!ctx.light, crate::settings::accent_on(!ctx.light), |pen| {
+            let sheet = Sheet { pen: Some(pen), w: w / p.s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part: Part::All };
             let px = |l: f32, r: f32| rect(l / p.s, edge / p.s, r / p.s, (p.h - edge) / p.s);
             pen.rounded(px(edge, w - edge), round / p.s, || {
                 lit.iter().try_for_each(|b| {
@@ -93,60 +99,123 @@ pub fn light(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, lit: &[[f32
     })
 }
 
-/// How wide (DIPs) at its narrowest and with everything.
-fn widths(ctx: &Ctx, look: Look, c: &Chip, first: bool) -> (f32, f32) {
-    let m = |t: &str, face: Face, size: f32| (measure(ctx, t, face, size * ctx.s) / ctx.s).ceil() + 2.0;
-    let (bold, text) = (Face::Bold, Face::Text);
-    match c {
-        Chip::Weather { temp, word, range, hint, .. } => {
-            let hint = hint.as_ref().unwrap_or(range);
-            match look {
-                Look::Flyouts => (30.0 + m(temp, bold, 14.0), 34.0 + m(temp, bold, 14.0).max(m(word, text, 12.0))),
-                Look::Board => {
-                    let small = 48.0 + m(temp, bold, 20.0);
-                    (small + 4.0, small + 20.0 + m(word, bold, 12.0).max(m(hint, text, 12.0)))
-                }
-                Look::Tiles => (76.0, (18.0 + m(word, text, 12.0).max(m(hint, text, 12.0)).max(m(range, text, 12.0))).max(96.0)),
-            }
+/// How wide (DIPs) a chip is: at its narrowest, with everything it shows by itself, and with what
+/// there's more to say when it's made wider still. (All with the margins inside a block.)
+#[derive(Clone, Copy)]
+struct Size {
+    least: f32,
+    whole: f32,
+    most: f32,
+}
+
+/// Sizes of letters on a tile: what it is, and its number.
+const TILE_NAME: f32 = 14.0;
+const TILE_VALUE: f32 = 18.0;
+/// The narrowest tile: they line up as one row.
+const TILE: f32 = 64.0;
+/// The logo before a limit's name.
+const LOGO: f32 = 20.0;
+
+/// `m`: how wide a text is at a size and weight.
+fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool) -> Size {
+    let (least, whole, most) = match c {
+        Chip::Weather { .. } => {
+            let w = weather(m, look, c);
+            let pad = if look == Look::Flyouts { 0.0 } else { 16.0 };
+            (w[0] + pad, w[2] + pad, w[2] + pad)
         }
-        Chip::Reading { value, full, .. } => {
+        Chip::Reading { symbol, full, .. } => {
+            let widest = if full.is_some() { "100%" } else { "999 KB/s" };
             let w = match look {
-                Look::Flyouts => m(value, bold, 14.0).max(if full.is_some() { 42.0 } else { m("999 KB/s", bold, 14.0) }),
-                Look::Board => 50.0 + if full.is_some() { 38.0 } else { m("999 KB/s", bold, 13.0) },
-                Look::Tiles => if full.is_some() { 54.0 } else { 14.0 + m("999 KB/s", bold, 14.0) },
+                Look::Flyouts => m(widest, 14.0, 600).max(42.0),
+                Look::Board => (24.0 + m(short(*symbol), 12.0, 400) + m(widest, 14.0, 600)).max(88.0),
+                Look::Tiles => (16.0 + m(widest, TILE_VALUE, 600)).max(TILE),
             };
-            (w, w)
+            (w, w, w)
         }
         Chip::Quote { symbol, change, .. } => {
-            let words = m(symbol, bold, 14.0).max(m(change, text, 12.0));
+            let words = m(symbol, 14.0, 600).max(m(change, 12.0, 400));
             let w = match look {
                 Look::Flyouts => words,
                 Look::Board => words + 12.0 + 62.0 + 8.0,
-                Look::Tiles => (18.0 + m(symbol, text, 12.0).max(m(change, bold, 16.0))).max(76.0),
+                Look::Tiles => (16.0 + m(symbol, TILE_NAME, 400).max(m(change, TILE_VALUE, 600))).max(76.0),
             };
-            (w, w)
+            (w, w, w)
         }
         Chip::Battery { .. } => {
-            let w = match look { Look::Flyouts => 34.0, Look::Board => 42.0, Look::Tiles => 52.0 };
-            (w, w)
+            let w = match look { Look::Flyouts => 34.0, Look::Board => 42.0, Look::Tiles => TILE };
+            (w, w, w)
         }
-        Chip::Limit { logo, name, label, .. } => {
-            let whose = if !first { 0.0 } else if logo.is_some() { 28.0 } else { m(name, bold, 12.0) + 10.0 };
-            let w = match look {
-                Look::Flyouts => whose + 56.0,
-                Look::Board => whose + 112.0,
-                Look::Tiles => if first && logo.is_none() { (16.0 + m(&format!("{name} {label}"), text, 12.0)).max(56.0) } else { 56.0 },
-            };
-            (w, w)
-        }
-        Chip::Load { name, detail, value, more, .. } => {
-            let words = (m(name, bold, 13.0) + if *more > 0 { 26.0 } else { 0.0 }).min(170.0).max(m(&format!("{value}, {detail}"), text, 12.0).min(150.0)).max(70.0);
+        Chip::Limit { label, value, left, .. } => {
+            let whose = whose(m, look, c, first);
+            let more = left.as_ref().map_or(0.0, |t| m(t, 12.0, 400) + 6.0);
             match look {
-                Look::Flyouts => (42.0 + 40.0, 42.0 + words),
-                Look::Board => (56.0 + 40.0, 56.0 + words),
-                Look::Tiles => (84.0, 18.0 + words),
+                Look::Flyouts => {
+                    let w = whose + 56.0;
+                    (w, w, w.max(whose + m(value, 14.0, 600) + more))
+                }
+                Look::Board => {
+                    let w = whose + 112.0;
+                    (w, w, w.max(whose + 22.0 + m(label, 12.0, 400) + m(value, 14.0, 600) + more))
+                }
+                Look::Tiles => {
+                    let w = (12.0 + whose + m(label, TILE_NAME, 400)).max(TILE);
+                    (w, w, w)
+                }
             }
         }
+        Chip::Load { name, detail, value, more, .. } => {
+            let count = if *more == 0 { 0.0 } else if look == Look::Tiles { 2.0 * COUNT } else { COUNT };
+            let below = m(&format!("{value}, {detail}"), 12.0, 400).min(150.0).max(WORDS);
+            // (A long name is cut until it's made wider.)
+            let [whole, most] = [170.0, 280.0].map(|to| (m(name, 14.0, 600) + 1.0 + count).min(to).max(below));
+            match look {
+                Look::Flyouts => (42.0 + 40.0, 42.0 + whole, 42.0 + most),
+                Look::Board => (62.0 + 40.0, 62.0 + whole, 62.0 + most),
+                Look::Tiles => (100.0, 14.0 + whole, 14.0 + most),
+            }
+        }
+    };
+    Size { least, whole, most }
+}
+
+/// Room beside a download's picture for its name, not only its number.
+const WORDS: f32 = 70.0;
+/// Room for how many more are being downloaded ("+2").
+const COUNT: f32 = 24.0;
+
+/// The weather's group in a look, without margins: the sign and the temperature, with the sky in words
+/// too, and with what's to come.
+fn weather(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip) -> [f32; 3] {
+    let Chip::Weather { temp, word, range, hint, .. } = c else { return [0.0; 3] };
+    let hint = hint.as_ref().unwrap_or(range);
+    match look {
+        Look::Flyouts => {
+            let t = m(temp, 14.0, 600);
+            let w = 32.0 + t.max(m(word, 12.0, 400));
+            [32.0 + t, w, w]
+        }
+        Look::Board => {
+            let small = 40.0 + m(temp, 20.0, 600);
+            let word = small + 10.0 + m(word, 14.0, 600);
+            [small, word, word.max(small + 10.0 + m(hint, 12.0, 400))]
+        }
+        Look::Tiles => {
+            let small = (32.0 + m(temp, 18.0, 600)).max(60.0);
+            let word = small.max(m(word, 12.0, 400));
+            [small, word, word.max(m(hint, 12.0, 400)).max(m(range, 12.0, 400)).max(80.0)]
+        }
+    }
+}
+
+/// How much of a limit's width goes to whose it is: a logo or a name before the first.
+fn whose(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool) -> f32 {
+    let Chip::Limit { logo, name, .. } = c else { return 0.0 };
+    match (first, logo) {
+        (false, _) => 0.0,
+        (_, Some(_)) => LOGO + if look == Look::Tiles { 5.0 } else { 8.0 },
+        (_, None) if look == Look::Tiles => m(name, TILE_NAME, 400) + 5.0,
+        (_, None) => m(name, 14.0, 600) + 10.0,
     }
 }
 
@@ -157,23 +226,36 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let edge = (5.0 * s).round();
     let one_glass = shares_glass(look, chips);
     let (pad, gap) = if blocks { (edge, if one_glass { 0.0 } else { (4.0 * s).round() }) } else { (14.0 * s, 16.0 * s) };
-    let sizes: Vec<(f32, f32)> = chips.iter().enumerate().map(|(i, c)| widths(ctx, look, c, i == *turn.first || i == 0)).map(|(a, b)| ((a * s).ceil(), (b * s).ceil())).collect();
-    let mut each: Vec<f32> = sizes.iter().map(|w| w.1).collect();
+    let dwrite = ctx.gfx.dwrite();
+    let m = |t: &str, size: f32, weight: i32| crate::cards::text_width(&dwrite, t, size * s, weight, size > 19.0).unwrap_or(0.0) / s;
+    let px = |v: f32| (v * s).ceil() + 1.0;
+    let sizes: Vec<Size> = chips.iter().enumerate().map(|(i, c)| size(&m, look, c, i == *turn.first || i == 0)).collect();
+    let mut sizes = sizes;
+    if look == Look::Tiles && matches!(chips.first(), Some(Chip::Limit { .. })) {
+        // (Tiles of one kind are as wide as each other, whatever name the first carries.)
+        let widest = sizes.iter().map(|w| w.whole).fold(0.0, f32::max);
+        sizes.iter_mut().for_each(|w| (w.least, w.whole, w.most) = (widest, widest, widest));
+    }
+    let mut each: Vec<f32> = sizes.iter().map(|w| px(w.whole)).collect();
     let needs = each.clone();
     let whole = (2.0 * pad + each.iter().sum::<f32>() + gap * each.len().saturating_sub(1) as f32).ceil();
     // (Any of them can be the first, so scrolling never changes how wide it is.)
-    let widest = chips.iter().map(|c| (widths(ctx, look, c, true).1 * s).ceil()).fold(0.0, f32::max);
-    let min = (2.0 * pad + if chips.len() == 1 { sizes[0].0 } else { widest }).ceil();
-    let max = whole.min(520.0 * s).max(min);
+    let widest = chips.iter().map(|c| px(size(&m, look, c, true).whole)).fold(0.0, f32::max);
+    let min = (2.0 * pad + if chips.len() == 1 { px(sizes[0].least) } else { widest }).ceil();
+    // Made wider than for everything, each has the same room for more.
+    let more = sizes.iter().map(|w| px(w.most) - px(w.whole)).fold(0.0, f32::max);
+    let max = (whole + more * chips.len() as f32).max(min);
+    // (By itself it leaves room for others; it can be made wide enough for all it has.)
+    let natural = whole.min(520.0 * s);
     let w = if chips.len() == 1 {
         // Sized to show everything: it stays so when its words get longer.
         let full = ctx.preferred_form == Some(2);
-        let w = ctx.width.unwrap_or(whole).max(if full { whole } else { 0.0 }).clamp(min, max).round();
+        let w = ctx.width.unwrap_or(natural).max(if full { whole } else { 0.0 }).clamp(min, max).round();
         each[0] = w - 2.0 * pad;
         w
     } else {
         let keep = pages::room_for(&each, ctx.preferred_form.unwrap_or(0) as usize, pad, gap);
-        ctx.width.unwrap_or(whole).max(keep).clamp(min, max).round()
+        ctx.width.unwrap_or(natural).max(keep).clamp(min, max).round()
     };
     let all = pages::shown(&each, 0, w - 2.0 * pad, gap).len() == each.len();
     if all {
@@ -184,29 +266,27 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let used = items.iter().map(|&k| each[k]).sum::<f32>() + gap * items.len().saturating_sub(1) as f32;
     // Scrolled on to others, they slide in whole; made wider or narrower, one that comes in or goes opens or closes between the others.
     if *turn.drawn_first != first {
-        turn.flow.jump();
+        if !crate::widgets::resize_held() {
+            turn.flow.jump();
+        }
         *turn.drawn_first = first;
     }
-    // Blocks share out the room there is; the rest stands in the middle.
-    if blocks && !items.is_empty() {
+    // They share out the room there is.
+    if !items.is_empty() {
         let more = ((w - 2.0 * pad - used) / items.len() as f32).max(0.0);
         items.iter().for_each(|&k| each[k] += more);
     }
     let used = items.iter().map(|&k| each[k]).sum::<f32>() + gap * items.len().saturating_sub(1) as f32;
     let mut x = (w - used) / 2.0;
-    let (mut target, mut zones) = (vec![], vec![]);
-    for (i, &k) in items.iter().enumerate() {
+    let mut target = vec![];
+    for &k in &items {
         target.push((k as u32, x / w, (x + each[k]) / w));
-        zones.push([if i == 0 { 0.0 } else { x - gap / 2.0 }, if i + 1 == items.len() { w } else { x + each[k] + gap / 2.0 }]);
         x += each[k] + gap;
     }
-    // Only stocks tell which one was clicked; the others light up as one.
-    let apart = matches!(chips.first(), Some(Chip::Quote { .. }));
+    // (They light up as one: a click anywhere opens the one panel they share.)
     let lights: Vec<Vec<[f32; 2]>> = if blocks {
         let each: Vec<[f32; 2]> = target.iter().map(|t| [t.1 * w, t.2 * w]).collect();
-        if apart {
-            each.into_iter().map(|b| vec![b]).collect()
-        } else if one_glass {
+        if one_glass {
             vec![vec![[pad, w - pad]]]
         } else {
             vec![each]
@@ -214,12 +294,15 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     } else {
         vec![]
     };
-    let parts = turn.flow.side_by_side(&target, std::time::Instant::now(), ctx.animate());
-    let (_, accent) = crate::settings::theme();
-    let face = face(look);
+    let (now, animate) = (std::time::Instant::now(), ctx.animate());
+    let flow = turn.flow;
+    let parts = flow.side_by_side(&target, now, animate);
+    let accent = crate::settings::accent_on(!ctx.light);
+    // (A tile too narrow for what's to come doesn't turn over, nor one that's being resized.)
+    let face = if w + 0.5 >= whole && !crate::widgets::resize_held() { face(look) } else { 0 };
     paint(ctx, surface, w, |p: &Paint| {
         p.pen(!ctx.light, accent, |pen| {
-            let sheet = Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true };
+            let sheet = Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part: Part::All };
             // (The dock cuts the widget to its glass's corners: see `frame`.)
             for &(k, l, r) in &parts {
                 let k = k as usize;
@@ -228,21 +311,37 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
                 if r - l < 1.0 {
                     continue;
                 }
-                let px = |r: f32| rect(l / s, edge / s, r / s, (p.h - edge) / s);
-                // One that's still opening or closing is drawn whole and shows as far as it's open.
-                let seen = if blocks { px(r) } else { rect(l / s, 0.0, r / s, p.h / s) };
-                let opening = chips.len() > 1 && r - l < need - 1.0;
-                let whole = px(if opening { l + need } else { r });
+                let px = |l: f32, r: f32| rect(l / s, edge / s, r / s, (p.h - edge) / s);
+                let seen = if blocks { px(l, r) } else { rect(l / s, 0.0, r / s, p.h / s) };
                 let round = if blocks && parts.len() > 1 && !one_glass { corner(ctx, look) } else { 0.0 };
-                pen.cut(seen, round.min((r - l) / s / 2.0), opening, || chip(&sheet, look, c, whole, if one_glass { l <= edge + 1.0 } else { k == 0 || Some(&k) == items.first() }, face))?;
+                let begins = if one_glass { l <= edge + 1.0 } else { k == 0 || Some(&k) == items.first() };
+                if chips.len() == 1 || r - l >= need - 1.0 {
+                    let mut ease = |i: u32, on: bool| flow.ease(k as u32 * 8 + i, on, now, animate);
+                    pen.cut(seen, round.min((r - l) / s / 2.0), false, || chip(&sheet, look, c, px(l, r), begins, face, &mut ease))?;
+                    continue;
+                }
+                // Opening or closing between the others: its ground is as wide as it's open, so there's
+                // never a hole, and its words grow or shrink with it, whole, as they fade.
+                let open = (r - l) / need;
+                let mut ease = |i: u32, _: bool| flow.ease(k as u32 * 8 + i, false, now, animate);
+                let part = |part| Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part };
+                pen.cut(seen, round.min((r - l) / s / 2.0), true, || chip(&part(Part::Ground), look, c, px(l, r), begins, face, &mut ease))?;
+                let shown = ((open - 0.35) / 0.65).clamp(0.0, 1.0);
+                if shown > 0.0 {
+                    let mid = (l + r) / 2.0;
+                    pen.faded(shown, |pen| pen.scaled(open, mid / s, p.h / s / 2.0, || {
+                        chip(&part(Part::Words), look, c, px(mid - need / 2.0, mid + need / 2.0), begins, face, &mut ease)
+                    }))?;
+                }
             }
             Ok(())
         })
     })?;
+    flow.keep_eased(|id| parts.iter().any(|p| p.0 == id / 8));
     let form = if chips.len() == 1 { if w + 0.5 >= whole { 2 } else { 1 } } else { items.len() as u8 };
     // A single live tile turns over by itself now and then.
     let page = if all { if matches!(chips, [Chip::Weather { .. }]) { face as u32 } else { 0 } } else { first as u32 };
-    Ok(Shown { drawn: Drawn { w, zones: if apart { zones } else { vec![[0.0, w]] }, lights, min, max, form, page }, items, all })
+    Ok(Shown { drawn: Drawn { w, zones: vec![[0.0, w]], lights, min, max, form, page, eases: true }, items, all })
 }
 
 /// Which side a live tile shows: they turn over every 8 seconds.
@@ -253,47 +352,73 @@ pub fn face(look: Look) -> usize {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| (t.as_secs() / 8 % 2) as usize)
 }
 
-fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize) -> Result<()> {
-    let (l, rt, mid) = (r.left, r.right, (r.top + r.bottom) / 2.0);
-    let line = |x: f32, y: f32| rect(x, y - 10.0, rt.max(x + 1.0), y + 10.0);
+/// Text with its middle at (`x`, `y`).
+fn middle(s: &Sheet, t: &str, x: f32, y: f32, size: f32, weight: i32, c: Rgb, a: f32) -> Result<()> {
+    s.text(t, rect(x - 200.0, y - 13.0, x + 200.0, y + 13.0), size, weight, 0, c, a)
+}
+
+/// Draws one in `r`: everything in the middle, except words beside a sign when there's room for both.
+/// `ease`: how far (0 to 1) something that shows only when there's room for it has come in.
+#[allow(clippy::too_many_arguments)]
+fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize, ease: &mut dyn FnMut(u32, bool) -> f32) -> Result<()> {
+    let Some(pen) = s.pen else { return Ok(()) };
+    let (l, rt, mid, x) = (r.left, r.right, (r.top + r.bottom) / 2.0, (r.left + r.right) / 2.0);
+    let m = |t: &str, size: f32, weight: i32| pen.width(t, size, weight).unwrap_or(0.0);
+    // Text from `x`, as far as it goes.
+    let from = |t: &str, x: f32, y: f32, size: f32, weight: i32, c: Rgb, a: f32| s.text(t, rect(x, y - 13.0, x + m(t, size, weight) + 1.0, y + 13.0), size, weight, -1, c, a);
+    // What no longer has room fades as the room goes, so it never lies over what's beside it.
+    let fits = |room: f32, need: f32| (1.0 + (room - need) / 10.0).clamp(0.0, 1.0);
+    // First what's there moves aside, then the new comes in (and the other way round as it goes).
+    let steps = |v: f32| ((v * 2.0).min(1.0), (v * 2.0 - 1.0).max(0.0));
+    let quiet = if s.dark() { 0.9 } else { 0.76 };
+    let (name_y, value_y) = (r.top + 17.0, r.bottom - 17.0);
     match (look, c) {
-        (Look::Flyouts, Chip::Weather { code, day, temp, word, old, .. }) => {
-            s.emoji(*code, *day, l + 12.0, mid, 22.0)?;
-            let a = if *old { 0.55 } else { 0.96 };
-            if rt - l < 34.0 + 40.0 {
-                return s.text(temp, line(l + 30.0, mid), 14.0, 600, -1, s.ink(), a);
-            }
-            s.text(temp, line(l + 34.0, mid - 9.0), 14.0, 600, -1, s.ink(), a)?;
-            s.quiet(word, line(l + 34.0, mid + 9.0), 12.0, -1)
-        }
-        (Look::Board, Chip::Weather { code, day, temp, word, range, hint, old }) => {
-            let (top, bottom) = sky(*code, *day);
-            s.shade(r, 0.0, top, bottom, false)?;
-            s.sky(*code, *day, l + 24.0, mid, 36.0, false)?;
+        (_, Chip::Weather { code, day, temp, word, range, hint, old }) => {
+            let hint = hint.as_ref().unwrap_or(range);
+            let sizes = weather(&m, look, c);
+            let room = rt - l - if look == Look::Flyouts { 0.0 } else { 16.0 } + 0.5;
+            let (worded, word_a) = steps(ease(0, room >= sizes[1]));
+            let word_a = word_a * fits(room, sizes[1]);
+            // Until there's room for the word, the sign and the temperature grow into it.
+            let k = 1.0 + (0.2 * ((room - sizes[0]) / (sizes[1] - sizes[0]).max(1.0)).clamp(0.0, 1.0)).min(room / sizes[0] - 1.0).max(0.0) * (1.0 - worded);
             let a = if *old { 0.6 } else { 1.0 };
-            s.text(temp, line(l + 46.0, mid), 20.0, 600, -1, WHITE, a)?;
-            let x = l + 56.0 + temp.chars().map(|c| if c.is_ascii_digit() { 11.0 } else { 7.5 }).sum::<f32>();
-            if rt - x > 40.0 {
-                s.text(word, line(x, mid - 9.0), 12.0, 600, -1, WHITE, a)?;
-                s.text(hint.as_ref().unwrap_or(range), line(x, mid + 9.0), 12.0, 400, -1, WHITE, 0.92 * a)?;
-            }
-            Ok(())
-        }
-        (_, Chip::Weather { code, day, temp, word, range, hint, .. }) => {
-            s.fill(r, 0.0, BLUE, 1.0)?;
-            if face == 0 {
-                s.sky(*code, *day, l + 22.0, mid - 11.0, 28.0, false)?;
-                s.text(temp, line(l + 41.0, mid - 11.0), 18.0, 600, -1, WHITE, 1.0)?;
-                s.text(word, line(l + 8.0, r.bottom - 14.0), 12.0, 400, -1, WHITE, 0.97)
-            } else {
-                s.text(hint.as_ref().unwrap_or(word), line(l + 8.0, mid - 9.0), 12.0, 600, -1, WHITE, 1.0)?;
-                s.text(range, line(l + 8.0, mid + 10.0), 12.0, 400, -1, WHITE, 0.97)
+            match look {
+                Look::Flyouts => {
+                    let left = x - mix(sizes[0] * k, sizes[1].min(room), worded) / 2.0;
+                    s.sign(*code, *day, left + 13.0 * k, mid, 26.0 * k)?;
+                    from(temp, left + 32.0 * k, mid - 9.0 * worded, 14.0 * k, 600, s.ink(), 0.96 * a)?;
+                    from(word, left + 32.0, mid + 9.0, 12.0, 400, s.ink(), quiet * a * word_a)
+                }
+                Look::Board => {
+                    let (more, hint_a) = steps(ease(1, room >= sizes[2]));
+                    let (top, bottom) = sky(*code, *day);
+                    s.shade(r, 0.0, top, bottom, false)?;
+                    let left = x - mix(sizes[0] * k, mix(sizes[1], sizes[2], more).min(room), worded) / 2.0;
+                    s.sky(*code, *day, left + 18.0 * k, mid, 36.0 * k, false)?;
+                    from(temp, left + 40.0 * k, mid, 20.0 * k, 600, WHITE, a)?;
+                    let words = left + sizes[0] + 10.0;
+                    from(word, words, mid - 9.0 * more, 14.0, 600, WHITE, a * word_a)?;
+                    from(hint, words, mid + 9.0, 12.0, 400, WHITE, 0.92 * a * hint_a * fits(room, sizes[2]))
+                }
+                Look::Tiles => {
+                    s.fill(r, 0.0, BLUE, 1.0)?;
+                    if face == 0 {
+                        let y = mid - 11.0 * worded;
+                        let left = x - (32.0 + m(temp, 18.0, 600)) / 2.0;
+                        s.sky(*code, *day, left + 14.0, y, 28.0, false)?;
+                        from(temp, left + 32.0, y, 18.0, 600, WHITE, a)?;
+                        middle(s, word, x, mid + 14.0, 12.0, 400, WHITE, 0.97 * a * word_a)
+                    } else {
+                        middle(s, hint, x, mid - 9.0, 12.0, 400, WHITE, 1.0)?;
+                        middle(s, if hint == range { word } else { range }, x, mid + 10.0, 12.0, 400, WHITE, 0.97)
+                    }
+                }
             }
         }
         (Look::Flyouts, Chip::Reading { symbol, value, full, .. }) => {
-            let up = if full.is_some() { 0.0 } else { 3.0 };
-            s.quiet(short(*symbol), line(l, mid - 14.0 + up), 12.0, -1)?;
-            s.body(value, line(l, mid + 3.0 + up), 14.0, 600, -1)?;
+            // (On the same lines with a bar or without.)
+            middle(s, short(*symbol), x, mid - 14.0, 12.0, 400, s.ink(), quiet)?;
+            middle(s, value, x, mid + 3.0, 14.0, 600, s.ink(), 0.96)?;
             match full {
                 Some(f) => s.bar(rect(l, mid + 16.0, rt, mid + 19.0), *f, busy(*f).unwrap_or(s.accent())),
                 None => Ok(()),
@@ -302,22 +427,23 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
         (Look::Board, Chip::Reading { symbol, value, points, .. }) => {
             s.card(r)?;
             s.minute(*symbol, points, rect(l, mid - 2.0, rt, r.bottom), reading_colour(*symbol))?;
-            let y = r.top + 15.0;
-            s.quiet(short(*symbol), line(l + 8.0, y), 12.0, -1)?;
-            s.text(value, rect(l + 30.0, y - 10.0, rt - 8.0, y + 10.0), 13.0, 600, 1, s.ink(), 0.97)
+            let (y, name) = (r.top + 15.0, m(short(*symbol), 12.0, 400));
+            let left = x - (name + 6.0 + m(value, 14.0, 600)) / 2.0;
+            from(short(*symbol), left, y, 12.0, 400, s.ink(), quiet)?;
+            from(value, left + name + 6.0, y, 14.0, 600, s.ink(), 0.97)
         }
         (_, Chip::Reading { symbol, value, full, points }) => {
             s.tile(r, BLUE, BLUE_FULL, full.unwrap_or(0.0))?;
             if full.is_none() {
                 s.minute(*symbol, points, rect(l, r.top + 16.0, rt, r.bottom), (0.12, 0.49, 0.81))?;
             }
-            s.text(short(*symbol), line(l + 7.0, r.top + 14.0), 12.0, 400, -1, WHITE, 1.0)?;
-            s.text(value, line(l + 7.0, r.bottom - 15.0), 16.0, 600, -1, WHITE, 1.0)
+            middle(s, short(*symbol), x, name_y, TILE_NAME, 400, WHITE, 1.0)?;
+            middle(s, value, x, value_y, TILE_VALUE, 600, WHITE, 1.0)
         }
         (Look::Tiles, Chip::Quote { symbol, change, up, .. }) => {
             s.fill(r, 0.0, if *up { RISE } else { FALL }, 1.0)?;
-            s.text(symbol, line(l + 8.0, r.top + 14.0), 12.0, 400, -1, WHITE, 1.0)?;
-            s.text(change, line(l + 8.0, r.bottom - 15.0), 16.0, 600, -1, WHITE, 1.0)
+            middle(s, symbol, x, name_y, TILE_NAME, 400, WHITE, 1.0)?;
+            middle(s, change, x, value_y, TILE_VALUE, 600, WHITE, 1.0)
         }
         (_, Chip::Quote { symbol, change, up, points, old }) => {
             // (Brighter than in a panel, for the dock's thinner glass.)
@@ -327,27 +453,33 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                 (_, false, true) => (1.0, 0.72, 0.75),
                 (_, up, dark) => up_down(up, dark),
             };
-            let mut l = l;
+            let mut x = x;
             if look == Look::Board {
                 s.card(r)?;
-                l += 8.0;
+                let words = m(symbol, 14.0, 600).max(m(change, 12.0, 400));
+                x = l + 8.0 + words / 2.0;
+                s.chart(points, None, rect(l + words + 20.0, mid - 14.0, rt, mid + 14.0), r.bottom, c)?;
             }
-            s.body(symbol, line(l, mid - 9.0), 14.0, 600, -1)?;
-            s.text(change, line(l, mid + 9.0), 12.0, 600, -1, c, if *old { 0.6 } else { 1.0 })?;
-            if look == Look::Board { s.chart(points, None, rect(rt - 62.0, mid - 14.0, rt, mid + 14.0), r.bottom, c) } else { Ok(()) }
+            middle(s, symbol, x, mid - 9.0, 14.0, 600, s.ink(), 0.96)?;
+            middle(s, change, x, mid + 9.0, 12.0, 400, c, if *old { 0.6 } else { 1.0 })
         }
         (_, Chip::Battery { symbol, percent, charging, swing }) => {
             let (full, low, words) = (*percent as f32 / 100.0, *percent <= 20 && !charging, format!("{percent}%"));
-            let x = (l + rt) / 2.0;
             // Charging: a bolt before the percentage, the two of them in the middle.
-            let bolt = |c: Rgb, y: f32| if *charging { s.icon("\u{E945}", rect(x - 20.0, y - 6.0, x - 8.0, y + 6.0), 10.0, c, 1.0) } else { Ok(()) };
-            let aside = if *charging { 12.0 } else { 0.0 };
+            let number = |y: f32, size: f32, weight: i32, ink: Rgb, bolt: Rgb| -> Result<()> {
+                let aside = if *charging { size } else { 0.0 };
+                let left = x - (aside + m(&words, size, weight)) / 2.0;
+                if *charging {
+                    s.icon("\u{E945}", rect(left - 1.0, y - 7.0, left + aside - 1.0, y + 7.0), size * 0.8, bolt, 1.0)?;
+                }
+                from(&words, left + aside, y, size, weight, ink, 0.97)
+            };
             match look {
                 Look::Flyouts => {
-                    let c = if low { caution(s.dark()) } else { s.ink() };
+                    // (Deeper than the bars' on light glass: it's small text.)
+                    let c = match (low, s.dark()) { (false, _) => s.ink(), (_, true) => caution(true), _ => (0.53, 0.25, 0.0) };
                     s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0, x + 14.0, mid + 2.0), 18.0, c, 0.95)?;
-                    bolt(up_down(true, s.dark()), mid + 13.0)?;
-                    s.text(&words, rect(l - 4.0 + aside, mid + 4.0, rt + 4.0, mid + 22.0), 12.0, 400, 0, c, 0.96)
+                    number(mid + 13.0, 12.0, 400, c, up_down(true, s.dark()))
                 }
                 Look::Board => {
                     s.fill(r, 0.0, s.ink(), 0.09)?;
@@ -357,66 +489,66 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                         s.fill(rect(l - 0.5, r.top, l + 0.5, r.bottom), 0.0, s.ink(), if s.dark() { 0.30 } else { 0.22 })?;
                     }
                     s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0, x + 14.0, mid + 4.0), 19.0, s.ink(), 1.0)?;
-                    bolt(s.ink(), mid + 15.0)?;
-                    s.body(&words, rect(l - 4.0 + aside, mid + 6.0, rt + 4.0, mid + 24.0), 12.0, 600, 0)
+                    number(mid + 15.0, 12.0, 400, s.ink(), s.ink())
                 }
                 Look::Tiles => {
                     s.fill(r, 0.0, if low { AMBER } else { BLUE }, 1.0)?;
                     s.liquid(r, full, *swing, if low { AMBER_FULL } else { BLUE_FULL }, 1.0)?;
-                    s.icon(icon(*symbol), rect(l + 5.0, r.top + 5.0, l + 27.0, r.top + 27.0), 17.0, WHITE, 1.0)?;
-                    if *charging {
-                        s.icon("\u{E945}", rect(rt - 19.0, r.top + 6.0, rt - 3.0, r.top + 22.0), 11.0, WHITE, 1.0)?;
-                    }
-                    s.text(&words, line(l + 7.0, r.bottom - 15.0), 16.0, 600, -1, WHITE, 1.0)
+                    s.icon(icon(*symbol), rect(x - 14.0, name_y - 13.0, x + 14.0, name_y + 13.0), 19.0, WHITE, 1.0)?;
+                    number(value_y, if *charging && *percent == 100 { 14.0 } else { TILE_VALUE }, 600, WHITE, WHITE)
                 }
             }
         }
-        (Look::Tiles, Chip::Limit { logo, name, label, value, full, clay, .. }) => {
-            let (c, more) = if *clay { (CLAY, CLAY_FULL) } else { (TEAL, TEAL_FULL) };
-            s.tile(r, c, more, full.unwrap_or(0.0))?;
-            let whose = if first && logo.is_none() { format!("{name} {label}") } else { label.clone() };
-            s.text(&whose, line(l + 7.0, r.top + 14.0), 12.0, 400, -1, WHITE, 1.0)?;
-            if let (Some(p), true) = (logo, first) {
-                s.picture(Some(p), rt - 19.0, r.top + 6.0, 13.0, 0.0, WHITE)?;
-            }
-            s.text(value, line(l + 7.0, r.bottom - 15.0), 16.0, 600, -1, WHITE, 1.0)
-        }
-        (_, Chip::Limit { logo, name, label, value, full, gone, clay }) => {
+        (_, Chip::Limit { logo, name, label, value, full, gone, clay, left }) => {
             let (mut l, mut rt) = (l, rt);
+            let whose = whose(&m, look, c, first);
+            // The logo (or the name), as wide as `whose` says.
+            let owner = |x: f32, y: f32, size: f32, weight: i32, ink: Rgb| match logo {
+                _ if !first => Ok(()),
+                Some(p) => s.picture(Some(p), x, y - LOGO / 2.0, LOGO, 0.0, ink),
+                None => from(name, x, y, size, weight, ink, 0.96),
+            };
+            if look == Look::Tiles {
+                let (c, more) = if *clay { (CLAY, CLAY_FULL) } else { (TEAL, TEAL_FULL) };
+                s.tile(r, c, more, full.unwrap_or(0.0))?;
+                let left = x - (whose + m(label, TILE_NAME, 400)) / 2.0;
+                owner(left, name_y, TILE_NAME, 400, WHITE)?;
+                from(label, left + whose, name_y, TILE_NAME, 400, WHITE, 1.0)?;
+                return middle(s, value, x, value_y, TILE_VALUE, 600, WHITE, 1.0);
+            }
             if look == Look::Board {
                 s.card(r)?;
                 (l, rt) = (l + 8.0, rt - 8.0);
             }
-            if first {
-                match logo {
-                    Some(p) => {
-                        s.picture(Some(p), l, mid - 10.0, 20.0, 0.0, s.ink())?;
-                        l += 28.0;
-                    }
-                    None => {
-                        s.body(name, line(l, mid), 12.0, 600, -1)?;
-                        l += s.pen.map_or(Ok(0.0), |p| p.name_width(name))? + 10.0;
-                    }
-                }
-            }
-            let line = |x: f32, y: f32| rect(x, y - 10.0, rt.max(x + 1.0), y + 10.0);
+            owner(l, mid, 14.0, 600, s.ink())?;
+            l += whose;
+            let x = (l + rt) / 2.0;
             let (f, hot) = (full.unwrap_or(0.0), full.is_some_and(|f| f > 0.75 || gone.is_some_and(|g| g > 0.02 && f > 0.1 && f / g > 1.0)));
+            // With room for it, when it starts afresh stands after the number.
+            let left = left.as_deref().unwrap_or("");
+            let (named, valued, more) = (if look == Look::Board { m(label, 12.0, 400) + 6.0 } else { 0.0 }, m(value, 14.0, 600), m(left, 12.0, 400) + 6.0);
+            let (aside, told) = steps(ease(0, !left.is_empty() && rt - l + 0.5 >= named + valued + more));
+            let at = x - (named + valued + (more * aside).min(rt - l - named - valued).max(0.0)) / 2.0;
+            let told = told * fits(rt - l, named + valued + more);
+            let y = if look == Look::Board { mid - 9.0 } else { mid + 3.0 };
+            from(value, at + named, y, 14.0, 600, s.ink(), 0.96)?;
+            from(left, at + named + valued + 6.0, y, 12.0, 400, s.ink(), quiet * if s.dark() { 0.8 } else { 1.0 } * told)?;
             if look == Look::Flyouts {
-                s.quiet(label, line(l, mid - 14.0), 12.0, -1)?;
-                s.body(value, line(l, mid + 3.0), 14.0, 600, -1)?;
+                middle(s, label, x, mid - 14.0, 12.0, 400, s.ink(), quiet)?;
                 return s.bar(rect(l, mid + 16.0, rt, mid + 19.0), f, if hot { caution(s.dark()) } else { s.accent() });
             }
-            s.body(value, line(l, mid - 9.0), 14.0, 600, -1)?;
-            s.quiet(label, line(l, mid - 9.0), 12.0, 1)?;
+            from(label, at, y, 12.0, 400, s.ink(), quiet)?;
+            // (As it opens the bar comes in with its words, once there's something to see of it.)
+            let bar_a = if s.part == Part::Ground { ((rt - l - 30.0) / 40.0).clamp(0.0, 1.0) } else { 1.0 };
             let track = rect(l, mid + 6.0, rt, mid + 14.0);
-            s.fill(track, 3.0, s.ink(), 0.18)?;
+            s.fill(track, 3.0, s.ink(), 0.18 * bar_a)?;
             if f > 0.0 {
-                s.fill(rect(l, track.top, mix(l, rt, f.min(1.0)).max(l + 6.0), track.bottom), 3.0, if hot { caution(s.dark()) } else if *clay { (0.85, 0.47, 0.34) } else { LAGOON }, 1.0)?;
+                s.fill(rect(l, track.top, mix(l, rt, f.min(1.0)).max(l + 6.0), track.bottom), 3.0, if hot { caution(s.dark()) } else if *clay { (0.85, 0.47, 0.34) } else { LAGOON }, bar_a)?;
             }
             match gone {
                 Some(g) => {
                     let x = mix(l, rt, g.clamp(0.0, 1.0));
-                    s.fill(rect(x - 1.0, track.top - 3.0, x + 1.0, track.bottom + 3.0), 1.0, s.ink(), 1.0)
+                    s.fill(rect(x - 1.0, track.top - 3.0, x + 1.0, track.bottom + 3.0), 1.0, s.ink(), bar_a)
                 }
                 None => Ok(()),
             }
@@ -435,9 +567,12 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                 if *f > 0.0 { s.fill(rect(a, y, mix(a, b, f.min(1.0)).max(a + h), y + h), h / 2.0, c, 1.0) } else { Ok(()) }
             };
             if look == Look::Tiles {
-                s.text(name, rect(l + 8.0, r.top + 4.0, rt - if *more > 0 { 30.0 } else { 6.0 }, r.top + 24.0), 12.0, 600, -1, WHITE, 1.0)?;
-                s.text(&count, rect(rt - 30.0, r.top + 4.0, rt - 7.0, r.top + 24.0), 12.0, 400, 1, WHITE, 0.9)?;
-                s.text(value, line(l + 8.0, r.bottom - 18.0), 16.0, 600, -1, WHITE, 1.0)?;
+                // (Its name first; how many more once there's room beside it.)
+                let (counted, count_a) = steps(ease(1, *more > 0 && rt - l + 0.5 >= 14.0 + 2.0 * COUNT + m(name, 14.0, 600).min(120.0)));
+                let side = 7.0 + COUNT * counted;
+                s.text(name, rect(l + side, name_y - 10.0, rt - side, name_y + 10.0), 14.0, 600, 0, WHITE, 1.0)?;
+                s.text(&count, rect(rt - 7.0 - COUNT, name_y - 10.0, rt - 7.0, name_y + 10.0), 12.0, 400, 1, WHITE, 0.9 * count_a)?;
+                middle(s, value, x, value_y - 2.0, TILE_VALUE, 600, WHITE, 1.0)?;
                 return foot(l, rt, r.bottom - 4.0, 4.0, WHITE);
             }
             let x = if own { l + 10.0 } else { l };
@@ -446,12 +581,22 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                 s.picture(Some(b), x + 18.0, mid + 2.0, 17.0, 4.0, ink)?;
             }
             let (a, b) = (x + 42.0, if own { rt - 10.0 } else { rt });
+            let named = ease(0, b - a + 0.5 >= WORDS);
+            let (number_a, (_, name_a)) = (1.0 - (named * 2.0).min(1.0), steps(named));
+            // How many more there are, once the name has its room.
+            let (counted, count_a) = steps(ease(1, *more > 0 && b - a + 0.5 >= (m(name, 14.0, 600) + 1.0 + COUNT).min(170.0)));
             let at = |y: f32, b: f32| rect(a, y - 10.0, b, y + 10.0);
-            s.text(name, at(mid - 13.0, b - if *more > 0 { 24.0 } else { 0.0 }), 13.0, 600, -1, ink, 0.97)?;
-            s.text(&count, at(mid - 13.0, b), 12.0, 400, 1, ink, 0.8)?;
-            let words = if detail.is_empty() || b - a < 70.0 { value.clone() } else { format!("{value}, {detail}") };
-            s.text(&words, at(mid + 3.0, b), 12.0, 400, -1, ink, 0.86)?;
-            foot(a, b, mid + 15.0, 3.0, if own { WHITE } else { s.accent() })
+            // Beside its picture only the number, in the middle over its bar; with room, its name too.
+            if number_a > 0.0 {
+                s.text(value, at(mid + if full.is_some() { -3.0 } else { 0.0 }, b), 14.0, 600, 0, ink, 0.97 * number_a)?;
+            }
+            if name_a > 0.0 {
+                s.text(name, at(mid - 13.0, b - COUNT * counted), 14.0, 600, -1, ink, 0.97 * name_a)?;
+                s.text(&count, at(mid - 13.0, b), 12.0, 400, 1, ink, 0.8 * name_a * count_a)?;
+                let words = if detail.is_empty() { value.clone() } else { format!("{value}, {detail}") };
+                s.text(&words, at(mid + 3.0, b), 12.0, 400, -1, ink, 0.86 * name_a)?;
+            }
+            foot(a, b, mid + mix(9.0, 15.0, named), 3.0, if own { WHITE } else { s.accent() })
         }
     }
 }
@@ -467,7 +612,7 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
     let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: "Partly cloudy".into(), range: "High 15\u{B0}, low 6\u{B0}".into(), hint: Some("Rain from 6 PM".into()), old: false };
     let battery = |symbol, percent| Chip::Battery { symbol, percent, charging: false, swing: [0.0; 2] };
     // Each island with its widths.
-    let sizes = match look { Look::Flyouts => [110.0, 42.0, 34.0], Look::Board => [170.0, 88.0, 42.0], Look::Tiles => [96.0, 54.0, 52.0] };
+    let sizes = match look { Look::Flyouts => [116.0, 42.0, 34.0], Look::Board => [188.0, 92.0, 42.0], Look::Tiles => [104.0, 64.0, 64.0] };
     let islands: [Vec<Chip>; 3] = [
         vec![sky],
         vec![chip_of(Symbol::Processor, "29%", 0, 0.29), chip_of(Symbol::Memory, "42%", 1, 0.42)],
@@ -481,7 +626,7 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
     let glass = if dark { ((0.15, 0.15, 0.18), 0.86) } else { ((0.95, 0.95, 0.97), 0.86) };
     unsafe {
         let small = Pen { ctx, dwrite, s: s * k, dark, accent };
-        let sheet = |pen, dock| Sheet { pen: Some(pen), w: 0.0, top: 0.0, spots: vec![], seconds: 9.0, grown: 1.0, dock };
+        let sheet = |pen, dock| Sheet { pen: Some(pen), w: 0.0, top: 0.0, spots: vec![], seconds: 9.0, grown: 1.0, dock, part: Part::All };
         let on = sheet(&small, true);
         let mut x = (w / k - total) / 2.0;
         let y = (h - 8.0) / k - 70.0;
@@ -493,7 +638,7 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
                 let mut cx = x + pad;
                 for (n, c) in chips.iter().enumerate() {
                     let r = rect(cx, y + 5.0, cx + sizes[i], y + 65.0);
-                    small.rounded(r, if block(look) && chips.len() > 1 && gap > 0.0 { own_corner(look) } else { 0.0 }, || chip(&on, look, c, r, n == 0, 0))?;
+                    small.rounded(r, if block(look) && chips.len() > 1 && gap > 0.0 { own_corner(look) } else { 0.0 }, || chip(&on, look, c, r, n == 0, 0, &mut |_, on| if on { 1.0 } else { 0.0 }))?;
                     cx += sizes[i] + gap;
                 }
                 Ok(())
@@ -529,20 +674,24 @@ fn busy(f: f32) -> Option<Rgb> {
 
 impl Pen<'_> {
     /// Draws at `a` of full strength.
-    pub(super) fn faded(&self, a: f32, draw: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
+    pub(in crate::cards) fn faded(&self, a: f32, draw: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
         if a >= 0.995 {
             return draw(self);
         }
         self.layer(None, a, || draw(self))
     }
 
-    /// How wide a name in `Chip::Limit` is drawn (the same letters `widths` measures).
-    fn name_width(&self, name: &str) -> Result<f32> {
-        let f = crate::widgets::paint::format(self.dwrite, Face::Bold, 12.0 * self.s)?;
-        let wide: Vec<u16> = name.encode_utf16().collect();
-        let mut m = DWRITE_TEXT_METRICS::default();
-        unsafe { self.dwrite.CreateTextLayout(&wide, &f, 10_000.0, 1_000.0)?.GetMetrics(&mut m)? };
-        Ok(m.widthIncludingTrailingWhitespace / self.s)
+    /// Draws `k` times as big around (x, y).
+    fn scaled(&self, k: f32, x: f32, y: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
+        unsafe {
+            let mut was = Matrix3x2::default();
+            self.ctx.GetTransform(&mut was);
+            let (x, y) = (x * self.s, y * self.s);
+            self.ctx.SetTransform(&(Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: x - x * k, M32: y - y * k } * was));
+            let drawn = draw();
+            self.ctx.SetTransform(&was);
+            drawn
+        }
     }
 
     /// Draws cut to `r` with `round` corners.

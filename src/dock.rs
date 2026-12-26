@@ -1790,7 +1790,16 @@ impl Dock {
         let apps = (icons + m.gap * order.len().saturating_sub(1) as f32).max(m.base) + 2.0 * self.side_pad(&m);
         let gap = crate::widgets::px(self.cfg.layout.pill_spacing, m.s);
         let tray = self.status_width();
-        let beside = (self.win_w - 2.0 * m.pad - apps) / 2.0;
+        // (With room for the icons to grow under the mouse, so nothing's pushed off the screen then.)
+        let mut x = 0.0;
+        let centers: Vec<f32> = order.iter().filter_map(|k| {
+            let icon = matches!(k, Slot::Item(_) | Slot::Gap);
+            let w = if icon { m.base } else { (m.s * 2.0).round() };
+            x += w + m.gap;
+            icon.then_some(x - m.gap - w / 2.0)
+        }).collect();
+        let grows = room_to_grow(most_growth(&centers, m.base, self.cfg.layout.magnify_range * (m.base + m.gap), m.mag), self.win_w);
+        let beside = (self.win_w - 2.0 * m.pad - apps - grows) / 2.0;
         ([beside, beside - if tray > 0.0 { tray + gap } else { 0.0 }], gap)
     }
 
@@ -1869,13 +1878,17 @@ impl Dock {
                 mx
             }
         });
+        // On a dock so full that there's no room for it, the icons grow less.
+        let mag = if self.cfg.layout.dock_edge.side() { m.mag } else {
+            let centers: Vec<f32> = kinds.iter().zip(&rest_start).filter(|(k, _)| matches!(k, Slot::Item(_) | Slot::Gap)).map(|(_, x)| x + m.base / 2.0).collect();
+            fitting_mag(m.mag, most_growth(&centers, m.base, range, m.mag), end - start)
+        };
         let scales: Vec<f32> = kinds
             .iter()
             .enumerate()
             .map(|(i, k)| match (k, mouse_mag) {
                 (Slot::Item(_) | Slot::Gap, Some(mx)) => {
-                    let t = ((mx - (x0 + rest_start[i] + m.base / 2.0)).abs() / range).min(1.0);
-                    1.0 + (m.mag - 1.0) * (0.5 + 0.5 * (std::f32::consts::PI * t).cos())
+                    grown(mx - (x0 + rest_start[i] + m.base / 2.0), range, mag)
                 }
                 _ => 1.0,
             })
@@ -4618,6 +4631,58 @@ fn bind<T: Interface>(c: &Compositor, target: &T, property: &str, expr: &str, re
         ex.SetReferenceParameter(&HSTRING::from(*name), *set)?;
     }
     target.cast::<CompositionObject>()?.StartAnimation(&HSTRING::from(property), &ex)
+}
+
+/// How big an icon is `away` px from the mouse.
+fn grown(away: f32, range: f32, mag: f32) -> f32 {
+    let t = (away.abs() / range.max(1.0)).min(1.0);
+    1.0 + (mag - 1.0) * (0.5 + 0.5 * (std::f32::consts::PI * t).cos())
+}
+
+/// How much wider icons `base` wide with their middles at `centers` get at most, wherever the mouse is.
+fn most_growth(centers: &[f32], base: f32, range: f32, mag: f32) -> f32 {
+    if mag <= 1.0 {
+        return 0.0;
+    }
+    let at = |mouse: f32| centers.iter().map(|c| (grown(mouse - c, range, mag) - 1.0) * base).sum::<f32>();
+    centers.iter().copied().chain(centers.windows(2).map(|p| (p[0] + p[1]) / 2.0)).map(at).fold(0.0, f32::max)
+}
+
+/// How much of a dock `width` wide its widgets leave free for icons that grow by `growth` px (no
+/// more than a tenth: on a full dock the icons then grow less, instead of the widgets going).
+fn room_to_grow(growth: f32, width: f32) -> f32 {
+    growth.min(width * 0.1).ceil()
+}
+
+/// The most the icons can grow (up to `mag`) when that takes `growth` px and there are `room`.
+fn fitting_mag(mag: f32, growth: f32, room: f32) -> f32 {
+    if growth <= room || growth <= 0.0 { mag } else { 1.0 + (mag - 1.0) * (room / growth).clamp(0.0, 1.0) }
+}
+
+#[test]
+fn icons_grow_only_as_far_as_theres_room() {
+    let centers: Vec<f32> = (0..9).map(|i| 24.0 + i as f32 * 56.0).collect();
+    let growth = most_growth(&centers, 48.0, 140.0, 2.0);
+    assert!(growth > 48.0 && growth < 9.0 * 48.0, "{growth}");
+    assert_eq!(most_growth(&centers, 48.0, 140.0, 1.0), 0.0);
+    assert_eq!(fitting_mag(2.0, growth, growth + 1.0), 2.0);
+    let less = fitting_mag(2.0, growth, growth / 3.0);
+    assert!((most_growth(&centers, 48.0, 140.0, less) - growth / 3.0).abs() < 0.5);
+    assert_eq!(fitting_mag(2.0, growth, -5.0), 1.0);
+}
+
+#[test]
+fn a_full_dock_on_a_small_screen_stays_on_it() {
+    // Widgets on both sides take all but the room to grow, whatever the icons' size and number.
+    for (base, icons) in [(36.0, 5), (48.0, 9), (64.0, 12)] {
+        let centers: Vec<f32> = (0..icons).map(|i| base / 2.0 + i as f32 * (base + 8.0)).collect();
+        for mag in [1.0, 1.25, 1.6, 2.5, 4.0] {
+            let range = 2.5 * (base + 8.0);
+            let free = room_to_grow(most_growth(&centers, base, range, mag), 1366.0);
+            let mag = fitting_mag(mag, most_growth(&centers, base, range, mag), free);
+            assert!(most_growth(&centers, base, range, mag) <= free + 0.5, "{base} {icons} {mag}");
+        }
+    }
 }
 
 /// How much a widget's new picture shows as it takes over, and the one before. One fades into the

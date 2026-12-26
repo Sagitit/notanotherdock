@@ -46,6 +46,8 @@ pub struct MusicWidget {
     session_checked: Option<std::time::Instant>,
     session: Option<windows::Win32::Media::Audio::ISimpleAudioVolume>,
     volume_tween: Option<(f32, std::time::Instant)>,
+    /// The song's name coming in, or going, as there's room for it.
+    flow: super::flow::Flow,
 }
 
 fn button_mid(h: f32, s: f32, volume: bool) -> f32 {
@@ -341,7 +343,7 @@ impl Widget for MusicWidget {
                     else if name.is_empty() { "1 player".into() } else { name.into() });
             }
         }
-        let look = crate::gfx::MusicLook {
+        let mut look = crate::gfx::MusicLook {
             rail_lines: &lines,
             edge: ctx.cfg.layout.dock_edge,
             title: &title,
@@ -358,12 +360,20 @@ impl Widget for MusicWidget {
             ink: ctx.light,
             behind: ctx.cfg.widget_look().and_then(|l| crate::cards::win::chips::backdrop(l, WidgetId::Music, n.art.as_deref().map(crate::cards::win::tint))).map(|c| (c, ctx.radius)),
             symbols: ctx.cfg.widget_look().is_some(),
+            named: 1.0,
         };
+        if !look.edge.side() {
+            let roomy = ctx.gfx.music_layout(&look, ctx.h, ctx.s).roomy;
+            look.named = self.flow.ease(0, roomy, std::time::Instant::now(), ctx.animate());
+        }
         let place = ctx.gfx.draw_music(surface, &look, ctx.h, ctx.s)?;
         self.volume_bar = place.volume_bar;
         self.zones.clone_from(&place.zones);
         self.across = place.w;
         let _ = self.place_bar(ctx.c, place.bar, ctx.light);
+        if let Some(bar) = &self.bar_box {
+            let _ = bar.SetOpacity(place.text_a);
+        }
         self.jump |= self.drawn.session != self.now.session;
         self.drawn = self.now.clone();
         Ok(Drawn {
@@ -373,6 +383,7 @@ impl Widget for MusicWidget {
             max: place.max,
             form: if ctx.cfg.layout.dock_edge.side() { 1 + lines.len() as u8 } else { 0 },
             page: self.now.source as u32,
+            eases: true,
             ..Default::default()
         })
     }
@@ -409,7 +420,7 @@ impl Widget for MusicWidget {
     }
 
     fn moving(&self) -> bool {
-        self.volume_tween.is_some()
+        self.volume_tween.is_some() || self.flow.moving(std::time::Instant::now())
     }
 
     fn accepts_point(&self, zone: usize, v: f32, h: f32, s: f32) -> bool {

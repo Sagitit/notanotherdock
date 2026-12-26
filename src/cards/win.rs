@@ -252,8 +252,6 @@ impl Panel {
         for e in entries {
             match e {
                 Entry::Header(t) => p.title = t,
-                // (The network's speeds get a card of their own below.)
-                Entry::Label(t) if t.starts_with('\u{2193}') => network = true,
                 Entry::Label(t) | Entry::Item { text: t, .. } => p.note = Some(t),
                 Entry::Rich { id, pic, title, mut detail, frac, .. } => {
                     // (How far it is stands large beside it already.)
@@ -269,6 +267,8 @@ impl Panel {
                         p.note = w.note.clone();
                         p.content = Content::Weather(w);
                     }
+                    // (The network's speeds get a card of their own below.)
+                    Card::Graph { symbol: Symbol::Download, .. } => network = true,
                     Card::Graph { symbol, title, value, detail, points, .. } => {
                         let full = value.trim_end_matches('%').parse::<f32>().ok().map(|v| v / 100.0);
                         readings.push(Reading { symbol, title, value, detail, points, full });
@@ -316,7 +316,7 @@ impl Panel {
 
     /// How tall it is, and where it can be clicked.
     pub fn plan(&self) -> (f32, Vec<Spot>) {
-        let mut s = Sheet { pen: None, w: self.width(), top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: false };
+        let mut s = Sheet { pen: None, w: self.width(), top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: false, part: Part::All };
         let h = self.lay(&mut s, 0.0).unwrap_or(120.0);
         (h, s.spots)
     }
@@ -329,7 +329,7 @@ impl Panel {
     /// Draws it with its top at `top`, `h` tall. `seconds`: since it opened.
     pub fn draw(&self, pen: &Pen, top: f32, h: f32, seconds: f32) -> Result<()> {
         let still = crate::motion::reduced();
-        let mut s = Sheet { pen: Some(pen), w: self.width(), top, spots: vec![], seconds: if still { 9.0 } else { seconds }, grown: if still { 1.0 } else { enter(seconds, 0.6) }, dock: false };
+        let mut s = Sheet { pen: Some(pen), w: self.width(), top, spots: vec![], seconds: if still { 9.0 } else { seconds }, grown: if still { 1.0 } else { enter(seconds, 0.6) }, dock: false, part: Part::All };
         if self.solid {
             let c = if s.dark() { 0.141 } else { 0.949 };
             s.fill(rect(0.0, 0.0, self.width(), h), 0.0, (c, c, c), 1.0)?;
@@ -393,9 +393,29 @@ struct Sheet<'a> {
     grown: f32,
     /// On the dock's own glass, which hides less of what's behind it than a panel's.
     dock: bool,
+    part: Part,
+}
+
+/// What of a widget's part is drawn: while it opens or closes, its ground and its words go
+/// separately (see `chips::draw`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    All,
+    Ground,
+    Words,
 }
 
 impl Sheet<'_> {
+    /// The pen, for text and signs.
+    fn words(&self) -> Option<&Pen<'_>> {
+        self.pen.filter(|_| self.part != Part::Ground)
+    }
+
+    /// The pen, for everything behind them.
+    fn ground(&self) -> Option<&Pen<'_>> {
+        self.pen.filter(|_| self.part != Part::Words)
+    }
+
     fn dark(&self) -> bool {
         self.pen.is_none_or(|p| p.dark)
     }
@@ -422,7 +442,19 @@ impl Sheet<'_> {
     }
 
     fn text(&self, t: &str, r: D2D_RECT_F, size: f32, weight: i32, align: i32, c: Rgb, a: f32) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.text(t, self.down(r), size, weight, align, c, a))
+        self.words().map_or(Ok(()), |p| p.text(t, self.down(r), size, weight, align, c, a))
+    }
+
+    /// `t` in one line, or in two when it's too long for `w` (broken between words where it can be).
+    fn two_lines(&self, t: &str, w: f32, size: f32, weight: i32) -> Vec<String> {
+        let wide = |t: &str| self.pen.and_then(|p| p.width(t, size, weight).ok()).unwrap_or(0.0);
+        if wide(t) <= w {
+            return vec![t.into()];
+        }
+        let fits = t.char_indices().map(|(i, _)| i).skip(1).take_while(|&i| wide(t[..i].trim_end()) <= w).last().unwrap_or(0);
+        // (A long word alone in the first line would leave it nearly empty: then it breaks inside.)
+        let at = t[..fits + t[fits..].chars().next().map_or(0, char::len_utf8)].rfind(' ').filter(|&i| i * 3 > fits).unwrap_or(fits);
+        if at == 0 { vec![t.into()] } else { vec![t[..at].trim_end().into(), t[at..].trim_start().into()] }
     }
 
     fn body(&self, t: &str, r: D2D_RECT_F, size: f32, weight: i32, align: i32) -> Result<()> {
@@ -435,27 +467,29 @@ impl Sheet<'_> {
     }
 
     fn icon(&self, t: &str, r: D2D_RECT_F, size: f32, c: Rgb, a: f32) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.glyph(t, self.down(r), size, c, a))
+        self.words().map_or(Ok(()), |p| p.glyph(t, self.down(r), size, c, a))
     }
 
-    /// The weather as Windows' own colour picture.
-    fn emoji(&self, code: u32, day: bool, x: f32, y: f32, size: f32) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.emoji(crate::widgets::weather::describe(code, day).1, x, y + self.top, size))
+    /// The weather's sign on the glass itself.
+    fn sign(&self, code: u32, day: bool, x: f32, y: f32, k: f32) -> Result<()> {
+        self.words().map_or(Ok(()), |p| p.sign(code, day, x, y + self.top, k, 1.0, !self.dark(), 0.0))
     }
 
+    /// The same on a piece of sky.
     fn sky(&self, code: u32, day: bool, x: f32, y: f32, k: f32, moves: bool) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.sky_picture(code, day, x, y + self.top, k, if moves && !crate::motion::reduced() { self.seconds } else { 0.0 }))
+        self.words().map_or(Ok(()), |p| p.sign(code, day, x, y + self.top, k, 1.0, false, if moves && !crate::motion::reduced() { self.seconds } else { 0.0 }))
     }
 
     fn fill(&self, r: D2D_RECT_F, round: f32, c: Rgb, a: f32) -> Result<()> {
-        if let Some(p) = self.pen {
+        // (Too narrow for it, as something opens: nothing.)
+        if let Some(p) = self.ground().filter(|_| r.right > r.left) {
             p.fill(self.down(r), round, &p.brush(c, a)?.cast()?);
         }
         Ok(())
     }
 
     fn shade(&self, r: D2D_RECT_F, round: f32, from: Rgb, to: Rgb, across: bool) -> Result<()> {
-        if let Some(p) = self.pen {
+        if let Some(p) = self.ground() {
             let r = self.down(r);
             let end = if across { (r.right, r.bottom) } else { (r.left, r.bottom) };
             p.fill(r, round, &p.gradient((r.left, r.top), end, &[(0.0, from, 1.0), (1.0, to, 1.0)])?);
@@ -464,7 +498,7 @@ impl Sheet<'_> {
     }
 
     fn outline(&self, r: D2D_RECT_F, round: f32, c: Rgb, a: f32, width: f32) -> Result<()> {
-        self.pen.map_or(Ok(()), |p| p.outline(self.down(r), round, c, a, width))
+        self.ground().map_or(Ok(()), |p| p.outline(self.down(r), round, c, a, width))
     }
 
     fn card(&self, r: D2D_RECT_F) -> Result<()> {
@@ -487,7 +521,7 @@ impl Sheet<'_> {
     }
 
     fn picture(&self, pic: Option<&Pic>, x: f32, y: f32, side: f32, round: f32, c: Rgb) -> Result<()> {
-        let Some(p) = self.pen else { return Ok(()) };
+        let Some(p) = self.words() else { return Ok(()) };
         match pic {
             Some(pic) => crate::menu::picture(p.ctx, pic, x * p.s, (y + self.top) * p.s, side * p.s, round * p.s),
             None => {
@@ -500,7 +534,7 @@ impl Sheet<'_> {
 
     /// `points` as a line with its colour below it, drawn from the left as the panel opens.
     fn chart(&self, points: &[f32], also: Option<f32>, r: D2D_RECT_F, foot: f32, c: Rgb) -> Result<()> {
-        let Some(p) = self.pen else { return Ok(()) };
+        let Some(p) = self.ground().filter(|_| r.right > r.left) else { return Ok(()) };
         let r = self.down(r);
         let (line, level) = super::chart(points, also, r);
         if line.len() < 2 {
@@ -520,7 +554,7 @@ impl Sheet<'_> {
     /// The last minute, the newest at the right (each point 0-1). Until there's a whole minute,
     /// the first reading goes on to the left edge, fainter.
     fn minute(&self, symbol: Symbol, points: &[f32], r: D2D_RECT_F, c: Rgb) -> Result<()> {
-        let Some(p) = self.pen else { return Ok(()) };
+        let Some(p) = self.ground().filter(|_| r.right > r.left) else { return Ok(()) };
         let points = &points[points.len().saturating_sub(60)..];
         let most = if matches!(symbol, Symbol::Processor | Symbol::Graphics) { top_of(points) } else { 1.0 };
         let r = self.down(r);
@@ -554,7 +588,7 @@ impl Sheet<'_> {
     /// the far side of the surface, which swings the other way. At rest there's one level line.
     fn liquid(&self, r: D2D_RECT_F, full: f32, swing: [f32; 2], c: Rgb, a: f32) -> Result<()> {
         let level = mix(r.bottom, r.top, full.clamp(0.0, 1.0));
-        let Some(p) = self.pen.filter(|_| swing != [0.0; 2] && full > 0.0) else {
+        let Some(p) = self.ground().filter(|_| swing != [0.0; 2] && full > 0.0) else {
             return self.fill(rect(r.left, level, r.right, r.bottom), 0.0, c, a);
         };
         // (It never leaves the glass, and a little liquid makes little waves.)
@@ -584,114 +618,17 @@ impl Sheet<'_> {
     }
 }
 
-/// One line in the middle of its box.
-fn centred(dwrite: &IDWriteFactory, family: PCWSTR, size: f32) -> Result<IDWriteTextFormat> {
-    unsafe {
-        let f = dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
-        f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-        f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-        Ok(f)
-    }
-}
-
-/// The colour pictures drawn so far, on the graphics device they were made on (a new one, after a
-/// driver update say, starts over).
-#[derive(Default)]
-struct Emojis {
-    device: Option<ID2D1Device>,
-    drawn: std::collections::HashMap<(&'static str, u32), ID2D1Bitmap1>,
-}
-
-thread_local! {
-    static EMOJIS: std::cell::RefCell<Emojis> = std::cell::RefCell::default();
-}
-
-/// `t` as a picture `px` large.
-fn kept_emoji(device: &ID2D1Device, dwrite: &IDWriteFactory, t: &'static str, px: f32) -> Result<ID2D1Bitmap1> {
-    EMOJIS.with_borrow_mut(|e| {
-        let same = |d: &ID2D1Device| d.cast::<windows::core::IUnknown>().ok() == device.cast().ok();
-        if !e.device.as_ref().is_some_and(same) {
-            *e = Emojis { device: Some(device.clone()), ..Default::default() };
-        }
-        let key = (t, px.to_bits());
-        if let Some(b) = e.drawn.get(&key) {
-            return Ok(b.clone());
-        }
-        // (A few screens' sizes; past that something keeps changing it.)
-        if e.drawn.len() >= 160 {
-            e.drawn.clear();
-        }
-        let side = (px * 1.5).ceil() as u32 + 2;
-        let bitmap = unsafe {
-            let ctx = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-            let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width: side, height: side };
-            let bitmap = ctx.CreateBitmap(size, None, 0, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET))?;
-            let f = centred(dwrite, w!("Segoe UI Emoji"), px)?;
-            let ink = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
-            ctx.SetTarget(&bitmap);
-            ctx.SetDpi(96.0, 96.0);
-            ctx.BeginDraw();
-            ctx.Clear(None);
-            let wide: Vec<u16> = t.encode_utf16().collect();
-            ctx.DrawText(&wide, &f, &rect(0.0, 0.0, side as f32, side as f32), &ink, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
-            ctx.EndDraw(None, None)?;
-            bitmap
-        };
-        e.drawn.insert(key, bitmap.clone());
-        Ok(bitmap)
-    })
-}
-
-/// Draws the weather's colour pictures ahead of its panel, for docks at these `scales`, so it opens
-/// at once: a few at a time from the `next`th. Where to go on; `None`: they're all there.
-pub fn ready(engine: &crate::gfx::Engine, look: Look, scales: &[f32], next: usize) -> Option<usize> {
-    let sizes = emoji_sizes(look);
-    let all = crate::widgets::weather::PICTURES;
-    let since = std::time::Instant::now();
-    let mut i = next;
-    while i < scales.len() * sizes.len() * all.len() {
-        let (rest, k) = (i / all.len(), i % all.len());
-        kept_emoji(&engine.d2d, &engine.dwrite, all[k], sizes[rest % sizes.len()] * scales[rest / sizes.len()]).ok()?;
-        i += 1;
-        if since.elapsed().as_millis() >= 8 {
-            return Some(i);
-        }
-    }
-    None
-}
-
-/// How large a look draws the weather's colour pictures.
-fn emoji_sizes(look: Look) -> &'static [f32] {
-    match look {
-        Look::Flyouts => &[NOW_EMOJI, HOUR_EMOJI, DAY_EMOJI],
-        Look::Board => &[BOARD_EMOJI],
-        Look::Tiles => &[],
-    }
-}
-
-const NOW_EMOJI: f32 = 40.0;
-const HOUR_EMOJI: f32 = 19.0;
-const DAY_EMOJI: f32 = 18.0;
-const BOARD_EMOJI: f32 = 20.0;
-
 impl Pen<'_> {
-    /// One of Windows' colour pictures with its middle at `x`, `y`, `size` large. Windows takes
-    /// many times longer over one than over a letter, so each is drawn once and kept.
-    fn emoji(&self, t: &'static str, x: f32, y: f32, size: f32) -> Result<()> {
-        let bitmap = kept_emoji(&unsafe { self.ctx.GetDevice()? }, self.dwrite, t, size * self.s)?;
-        let half = unsafe { bitmap.GetSize() }.width / 2.0;
-        // (On whole pixels, so it stays as sharp as it was drawn.)
-        let (l, t) = ((x * self.s - half).round(), (y * self.s - half).round());
-        unsafe { self.ctx.DrawBitmap(&bitmap, Some(&rect(l, t, l + 2.0 * half, t + 2.0 * half)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) };
-        Ok(())
-    }
-
     /// A Windows icon in the middle of `r`.
     fn glyph(&self, t: &str, r: D2D_RECT_F, size: f32, c: Rgb, a: f32) -> Result<()> {
-        let f = centred(self.dwrite, w!("Segoe Fluent Icons"), size * self.s)?;
-        let wide: Vec<u16> = t.encode_utf16().collect();
-        unsafe { self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL) };
+        unsafe {
+            let f = self.dwrite.CreateTextFormat(w!("Segoe Fluent Icons"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!("en-us"))?;
+            f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            let wide: Vec<u16> = t.encode_utf16().collect();
+            self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
         Ok(())
     }
 
@@ -701,6 +638,33 @@ impl Pen<'_> {
         let r = rect(r.left + half, r.top + half, r.right - half, r.bottom - half);
         unsafe { self.ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round }, &self.brush(c, a)?, width * self.s, None) };
         Ok(())
+    }
+}
+
+/// The sky's colours, deep enough for white text on them.
+fn sky(code: u32, day: bool) -> (Rgb, Rgb) {
+    let (top, bottom) = super::sky(code, day);
+    (deep(top, 4.6), deep(bottom, 5.2))
+}
+
+/// `c`, deeper (and stronger, not greyer) until white stands out `by` times on it.
+fn deep(c: Rgb, by: f32) -> Rgb {
+    (0..=40).map(|i| 1.0 + i as f32 * 0.05).map(|p| (c.0.powf(p), c.1.powf(p), c.2.powf(p))).find(|c| on_white(*c) >= by).unwrap_or(c)
+}
+
+/// How much white stands out on `c` (WCAG).
+fn on_white(c: Rgb) -> f32 {
+    let line = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    1.05 / (0.2126 * line(c.0) + 0.7152 * line(c.1) + 0.0722 * line(c.2) + 0.05)
+}
+
+#[test]
+fn white_text_can_be_read_on_every_sky() {
+    for code in [0, 1, 2, 3, 45, 53, 63, 73, 95] {
+        for day in [true, false] {
+            let (top, bottom) = sky(code, day);
+            assert!(on_white(top) >= 4.5 && on_white(bottom) >= 4.5, "{code} {day}");
+        }
     }
 }
 
@@ -723,7 +687,7 @@ impl Panel {
         match &self.content {
             Content::Nothing => y += 4.0,
             Content::Weather(w) => {
-                s.emoji(w.code, w.day, l + 24.0, y + 30.0, NOW_EMOJI)?;
+                s.sign(w.code, w.day, l + 25.0, y + 30.0, 50.0)?;
                 s.body(&w.temp, rect(l + 58.0, y + 2.0, l + 156.0, y + 58.0), 40.0, 600, -1)?;
                 let x = l + 72.0 + w.temp.chars().map(|c| if c.is_ascii_digit() { 22.0 } else { 15.0 }).sum::<f32>();
                 s.body(&w.word, rect(x, y + 11.0, r, y + 30.0), 14.0, 600, -1)?;
@@ -736,14 +700,14 @@ impl Panel {
                     for (i, h) in w.hours.iter().enumerate() {
                         let x = l + 4.0 + i as f32 * cell;
                         s.quiet(&h.name, rect(x, y + 9.0, x + cell, y + 26.0), 12.0, 0)?;
-                        s.emoji(h.code, h.day, x + cell / 2.0, y + 45.0, HOUR_EMOJI)?;
-                        s.body(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 63.0, x + cell, y + 81.0), 12.0, 600, 0)?;
+                        s.sign(h.code, h.day, x + cell / 2.0, y + 45.0, 26.0)?;
+                        s.body(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 63.0, x + cell, y + 81.0), 14.0, 600, 0)?;
                     }
                     y += 98.0;
                 }
                 for d in &w.days {
                     s.body(&d.name, rect(l, y, l + 140.0, y + 28.0), 14.0, 400, -1)?;
-                    s.emoji(d.code, true, r - 100.0, y + 14.0, DAY_EMOJI)?;
+                    s.sign(d.code, true, r - 100.0, y + 14.0, 24.0)?;
                     s.body(&crate::widgets::weather::degrees(d.high), rect(r - 80.0, y, r - 44.0, y + 28.0), 14.0, 600, 1)?;
                     s.quiet(&crate::widgets::weather::degrees(d.low), rect(r - 40.0, y, r, y + 28.0), 12.0, 1)?;
                     y += 28.0;
@@ -869,7 +833,9 @@ impl Panel {
             Content::Song(_) => icon(Symbol::Music),
             Content::Nothing => "\u{E946}",
         };
-        s.icon(glyph, rect(l, 8.0, l + 16.0, 40.0), 16.0, s.ink(), 0.92)?;
+        // (Windows' battery is drawn smaller than its other signs.)
+        let size = if matches!(self.content, Content::Rings(_)) { 21.0 } else { 16.0 };
+        s.icon(glyph, rect(l - 4.0, 8.0, l + 20.0, 40.0), size, s.ink(), 0.92)?;
         let note = self.note.as_ref().filter(|_| !matches!(self.content, Content::Nothing));
         s.body(&self.title, rect(l + 28.0, 8.0, r - if note.is_some() { 182.0 } else { 40.0 }, 40.0), 14.0, 600, -1)?;
         if let Some(note) = note {
@@ -909,7 +875,7 @@ impl Panel {
                         let x = l + i as f32 * cell;
                         let a = (s.grown * 1.6 - i as f32 * 0.1).clamp(0.0, 1.0);
                         s.sky(h.code, h.day, x + cell / 2.0, y + 171.0, 25.0, false)?;
-                        s.text(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 187.0, x + cell, y + 206.0), 12.0, 600, 0, WHITE, a)?;
+                        s.text(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 187.0, x + cell, y + 206.0), 14.0, 600, 0, WHITE, a)?;
                         s.text(&h.name, rect(x, y + 206.0, x + cell, y + 223.0), 12.0, 400, 0, WHITE, 0.9 * a)?;
                     }
                 }
@@ -925,8 +891,8 @@ impl Panel {
                         let x = l + 4.0 + i as f32 * cell;
                         let mid = x + cell / 2.0;
                         s.quiet(&d.name, rect(x, y + 10.0, x + cell, y + 28.0), 12.0, 0)?;
-                        s.emoji(d.code, true, mid, y + 43.0, BOARD_EMOJI)?;
-                        s.text(&crate::widgets::weather::degrees(d.high), rect(x + 3.0, y + 59.0, x + cell, y + 77.0), 12.0, 600, 0, s.ink(), 0.96)?;
+                        s.sign(d.code, true, mid, y + 43.0, 27.0)?;
+                        s.text(&crate::widgets::weather::degrees(d.high), rect(x + 3.0, y + 59.0, x + cell, y + 77.0), 14.0, 600, 0, s.ink(), 0.96)?;
                         let (t, b) = (y + 82.0, y + 146.0);
                         s.fill(rect(mid - 3.0, t, mid + 3.0, b), 3.0, s.ink(), 0.18)?;
                         let (from, to) = ((d.low - low) / span, (d.high - low) / span);
@@ -942,8 +908,13 @@ impl Panel {
                 let card = rect(l, y, r, y + if m.at.is_some() { 236.0 } else { 196.0 });
                 s.shade(card, 4.0, c, darker(c, 0.45), true)?;
                 s.picture(m.pic.as_ref(), l + 14.0, y + 14.0, 112.0, 4.0, WHITE)?;
-                s.text(&m.title, rect(l + 140.0, y + 42.0, r - 14.0, y + 66.0), 18.0, 600, -1, WHITE, 1.0)?;
-                s.text(&m.artist, rect(l + 140.0, y + 67.0, r - 14.0, y + 87.0), 14.0, 400, -1, WHITE, 0.85)?;
+                let lines = s.two_lines(&m.title, r - l - 154.0, 18.0, 600);
+                let mut at = y + if lines.len() > 1 { 34.0 } else { 46.0 };
+                for line in &lines {
+                    s.text(line, rect(l + 140.0, at, r - 14.0, at + 24.0), 18.0, 600, -1, WHITE, 1.0)?;
+                    at += 24.0;
+                }
+                s.text(&m.artist, rect(l + 140.0, at + 2.0, r - 14.0, at + 22.0), 14.0, 400, -1, WHITE, 0.85)?;
                 s.spot(OPEN, false, rect(l + 6.0, y + 6.0, r - 6.0, y + 134.0));
                 let mut by = y + 140.0;
                 if let Some((full, gone, left)) = &m.at {
@@ -1121,13 +1092,13 @@ impl Panel {
                 let (top, bottom) = sky(w.code, w.day);
                 let r = at(0, 0.0, 4, 2.0);
                 s.turn(0, r, |s| {
-                    s.shade(r, 3.0, top, super::blend(bottom, WHITE, 0.12), false)?;
+                    s.shade(r, 3.0, top, bottom, false)?;
                     s.sky(w.code, w.day, r.left + 48.0, r.top + 50.0, 74.0, true)?;
                     s.text(&w.temp, rect(r.left + 96.0, r.top + 18.0, r.left + 210.0, r.top + 84.0), 46.0, 350, -1, WHITE, 1.0)?;
                     s.text(&w.word, rect(r.left + 180.0, r.top + 27.0, r.right - 8.0, r.top + 47.0), 14.0, 600, 1, WHITE, 1.0)?;
                     s.text(&high_low(w), rect(r.left + 180.0, r.top + 47.0, r.right - 8.0, r.top + 65.0), 12.0, 400, 1, WHITE, 0.95)?;
                     let line = next_change(w.code, &w.hours).map_or(w.city.clone(), |n| format!("{}, {}", w.city, n.to_lowercase().replace(" am", " AM").replace(" pm", " PM")));
-                    s.text(&line, rect(r.left + 8.0, r.bottom - 30.0, r.right - 8.0, r.bottom - 10.0), 12.0, 600, -1, WHITE, 1.0)
+                    s.text(&line, rect(r.left + 8.0, r.bottom - 30.0, r.right - 8.0, r.bottom - 10.0), 14.0, 600, -1, WHITE, 1.0)
                 })?;
                 s.spot(OPEN, false, r);
                 row = 2.0;
@@ -1141,7 +1112,7 @@ impl Panel {
                             s.tile(r, *colour, BLUE_FULL, 0.0)?;
                             s.text(&a.name, rect(r.left, r.top + 7.0, r.right, r.top + 25.0), 12.0, 400, 0, WHITE, 0.95)?;
                             s.sky(a.code, *day, (r.left + r.right) / 2.0, r.top + 38.0, 25.0, false)?;
-                            s.text(words, rect(r.left, r.bottom - 23.0, r.right, r.bottom - 5.0), 12.0, 600, 0, WHITE, 1.0)
+                            s.text(words, rect(r.left, r.bottom - 23.0, r.right, r.bottom - 5.0), 14.0, 600, 0, WHITE, 1.0)
                         })?;
                         i += 1;
                     }
@@ -1161,8 +1132,13 @@ impl Panel {
                 let r = at(2, 0.0, 2, 1.0);
                 s.turn(1, r, |s| {
                     s.tile(r, c, c, 0.0)?;
-                    s.text(&m.title, rect(r.left + 8.0, r.top + 16.0, r.right - 8.0, r.top + 38.0), 14.0, 600, -1, WHITE, 1.0)?;
-                    s.text(&m.artist, rect(r.left + 8.0, r.top + 39.0, r.right - 8.0, r.top + 58.0), 12.0, 400, -1, WHITE, 0.9)
+                    let lines = s.two_lines(&m.title, r.right - r.left - 16.0, 14.0, 600);
+                    let mut at = r.top + if lines.len() > 1 { 8.0 } else { 17.0 };
+                    for line in &lines {
+                        s.text(line, rect(r.left + 8.0, at, r.right - 8.0, at + 20.0), 14.0, 600, -1, WHITE, 1.0)?;
+                        at += 20.0;
+                    }
+                    s.text(&m.artist, rect(r.left + 8.0, at + 2.0, r.right - 8.0, at + 20.0), 12.0, 400, -1, WHITE, 0.9)
                 })?;
                 let space = at(2, 1.0, 2, 1.0);
                 let n = m.buttons.len().max(1) as f32;
@@ -1185,8 +1161,8 @@ impl Panel {
                     s.turn(5, r, |s| {
                         s.fill(r, 3.0, darker(c, 0.5), 1.0)?;
                         s.fill(rect(r.left, r.top, mix(r.left, r.right, *full).max(r.left + 3.0), r.bottom), 3.0, darker(c, 1.1), 1.0)?;
-                        s.text(gone, rect(r.left + 8.0, r.top, r.left + 90.0, r.bottom), 12.0, 600, -1, WHITE, 1.0)?;
-                        s.text(left, rect(r.right - 90.0, r.top, r.right - 8.0, r.bottom), 12.0, 600, 1, WHITE, 1.0)
+                        s.text(gone, rect(r.left + 8.0, r.top, r.left + 90.0, r.bottom), 14.0, 600, -1, WHITE, 1.0)?;
+                        s.text(left, rect(r.right - 90.0, r.top, r.right - 8.0, r.bottom), 14.0, 600, 1, WHITE, 1.0)
                     })?;
                     row += 0.45;
                 }

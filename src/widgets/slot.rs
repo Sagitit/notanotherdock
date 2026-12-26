@@ -66,7 +66,7 @@ pub struct WidgetSlot {
     /// The two brushes cut to the glass's rounded shape, and what that shape was made for.
     pub cut: CompositionMaskBrush,
     pub spare_cut: CompositionMaskBrush,
-    pub cut_to: Option<(f32, f32)>,
+    pub cut_to: Option<(f32, f32, f32)>,
     /// `P`: how far a fade has got (0 to 1); `Y` and `T`: where a slide is and how long (px, see
     /// `dock::bind_takeover`).
     pub fx: CompositionPropertySet,
@@ -151,6 +151,20 @@ pub enum Motion {
     Full,
     Reduced,
     Off,
+}
+
+/// How wide to draw a widget: as wide as it was made (`saved`), or as wide as there's room for now
+/// (`squeezed`, see `widgets::share`). That may still be more than it was made: a longer word than then
+/// already makes it wider.
+pub fn width_now(saved: Option<f32>, squeezed: Option<f32>) -> Option<f32> {
+    squeezed.or(saved)
+}
+
+#[test]
+fn made_a_little_narrower_a_widget_doesnt_jump_to_a_smaller_size() {
+    // Made 110 wide, it stands 180 wide for its words; now there's room for 178.
+    assert_eq!(width_now(Some(110.0), Some(178.0)), Some(178.0));
+    assert_eq!(width_now(Some(110.0), None), Some(110.0));
 }
 
 /// How a widget's new picture takes over from the last.

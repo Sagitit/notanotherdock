@@ -66,6 +66,8 @@ pub struct Drawn {
     pub form: u8,
     /// The first of its items on show, when they don't all fit (0 otherwise): a change slides.
     pub page: u32,
+    /// What comes and goes as it's made wider or narrower does so by itself, inside its picture.
+    pub eases: bool,
 }
 
 /// A widget as it stands in the bar along the top: a small picture and a few letters.
