@@ -301,6 +301,34 @@ fn whose(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool) -
     }
 }
 
+/// Which show from `first`, and the width each of those starts from: all of them what they're
+/// `wanted` at (or what's enough of one that can give up its chart or name, see `Size::join`),
+/// except that with room for only one, the next may join without. None starts from more than
+/// there's room for: it would be drawn past the glass, cut at both ends.
+fn picked(wanted: &[f32], joins: &[Option<(f32, f32)>], first: usize, room: f32, gap: f32) -> (Vec<usize>, Vec<f32>) {
+    let mut need: Vec<f32> = joins.iter().zip(wanted).map(|(j, w)| j.map_or(*w, |j| j.1).min(room)).collect();
+    let mut items = pages::shown(&need, first, room, gap);
+    if items.len() == 1 && need.len() > 1 {
+        let next = (first + 1) % need.len();
+        if let Some(j) = joins[next].filter(|j| need[first] + gap + j.0 <= room + 0.5) {
+            need[next] = j.0;
+            items.push(next);
+        }
+    }
+    (items, need)
+}
+
+#[test]
+fn one_item_never_starts_wider_than_the_room_it_has() {
+    // A quote alone in a widget narrower than its price and chart.
+    let quotes = [Some((60.0, 140.0)), Some((60.0, 140.0))];
+    let (items, need) = picked(&[200.0, 200.0], &quotes, 0, 90.0, 10.0);
+    assert_eq!((items, need[0]), (vec![0], 90.0));
+    // With room for one of them whole, the next joins without its chart.
+    let (items, need) = picked(&[200.0, 200.0], &quotes, 1, 210.0, 10.0);
+    assert_eq!((items, need[1], need[0]), (vec![1, 0], 140.0, 60.0));
+}
+
 /// Draws `chips` as a widget: as many as fit, side by side.
 pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &[Chip], turn: Turn) -> Result<Shown> {
     let s = ctx.s;
@@ -348,18 +376,8 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     // of its chart or name), except that with room for only one, the next may join without.
     // (Taken now: one by itself, or a soft one, has had its width cut to the room.)
     let wanted: Vec<f32> = each.clone();
-    let pick = |first: usize, room: f32| -> (Vec<usize>, Vec<f32>) {
-        let mut need: Vec<f32> = sizes.iter().enumerate().map(|(k, z)| z.join.map_or(wanted[k], |j| px(j.1))).collect();
-        let mut items = pages::shown(&need, first, room, gap);
-        if items.len() == 1 && need.len() > 1 {
-            let next = (first + 1) % need.len();
-            if let Some(j) = sizes[next].join.filter(|j| need[first] + gap + px(j.0) <= room + 0.5) {
-                need[next] = px(j.0);
-                items.push(next);
-            }
-        }
-        (items, need)
-    };
+    let joins: Vec<Option<(f32, f32)>> = sizes.iter().map(|z| z.join.map(|j| (px(j.0), px(j.1)))).collect();
+    let pick = |first: usize, room: f32| picked(&wanted, &joins, first, room, gap);
     let all = pick(0, w - 2.0 * pad).0.len() == each.len();
     if all {
         *turn.first = 0;
