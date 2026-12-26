@@ -10,19 +10,24 @@ sub("src/topbar.rs", "    fn draw(&mut self) -> Result<()> {\n", '''    fn draw(
         }
 ''')
 sub("src/quick.rs", "        let _ = self.paint();\n", '''        let _ = self.paint();
-        if self.soft && self.open {
+        if self.open {
             let p = self.stage.panel();
             let lift = self.lift();
             let at = |n: String, r: D2D_RECT_F| format!("{n}|{}|{}\\n", p.left + ((r.left + r.right) / 2.0) as i32, p.top + ((r.top + r.bottom) / 2.0 + lift) as i32);
             let mut out = at("edit".into(), self.rect(Hit::Edit));
             out += &at("volume".into(), self.rect(Hit::Icon(Slider::Volume)));
-            for (item, r, _) in self.placed() {
-                let n = match item { Item::Playing => "playing".to_string(), Item::Tile(t) => format!("t:{t:?}") };
-                out += &at(n.clone(), self.scaled(r));
-                out += &at(format!("g:{n}"), self.rect(Hit::Grip(item)));
+            if self.soft {
+                for (item, r, _) in self.placed() {
+                    let n = match item { Item::Playing => "playing".to_string(), Item::Tile(t) => format!("t:{t:?}") };
+                    out += &at(n.clone(), self.scaled(r));
+                    out += &at(format!("g:{n}"), self.rect(Hit::Grip(item)));
+                }
+                for i in 0..3 { out += &at(format!("media{i}"), self.rect(Hit::Media(i))); }
+                if self.editing { for i in 0..self.spare_items().len() { out += &at(format!("spare{i}"), self.rect(Hit::Spare(i))); } }
+            } else {
+                for (i, t) in self.visible_tiles() { out += &at(format!("t:{t:?}"), self.rect(Hit::Tile(i))); }
+                out += &at("settings".into(), self.rect(Hit::Settings));
             }
-            for i in 0..3 { out += &at(format!("media{i}"), self.rect(Hit::Media(i))); }
-            if self.editing { for i in 0..self.spare_items().len() { out += &at(format!("spare{i}"), self.rect(Hit::Spare(i))); } }
             let _ = std::fs::write("D:\\\\qs.txt", out);
         }
 ''')
@@ -53,4 +58,13 @@ sub("src/quick.rs", "fn switch_radio(wifi: bool, on: bool) {\n", '''fn switch_ra
 ''')
 sub("src/quick.rs", "fn read_radios() -> (Option<bool>, Option<bool>) {\n", '''fn read_radios() -> (Option<bool>, Option<bool>) {
     if !cfg!(test) { let l = live(); return (l.wifi.or(Some(true)), l.bluetooth.or(Some(true))); }
+''')
+sub("src/dock.rs", "    fn publish_icon_spots(&self) {\n", '''    fn publish_icon_spots(&self) {
+        {
+            let mut at = RECT::default();
+            let _ = unsafe { GetWindowRect(self.hwnd, &mut at) };
+            let y = at.top + (self.rows().0 + self.metrics().base / 2.0) as i32;
+            let out: String = (0..12).filter(|&i| self.status.as_ref().is_some_and(|s| i < s.zones.len())).map(|i| format!("zone{}|{}|{}\\n", i, at.left + self.zone_center(i) as i32, y)).collect();
+            let _ = std::fs::write("D:\\\\spots.txt", out);
+        }
 ''')

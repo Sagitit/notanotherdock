@@ -88,4 +88,22 @@ def arranging():
     move((900, 500)); click(); time.sleep(1.5); open_panel(); still("reopened")
 for n, fn in [("clicks", clicks), ("resizing", resizing), ("arranging", arranging)]: scene(n, fn)
 print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True)
+# The Windows look: the same clicks.
+time.sleep(2)
+for f in (r"D:\qs.txt", r"D:\spots.txt"):
+    if os.path.exists(f): os.remove(f)
+p = start("after", r"D:\out\win", weather=False, stocks=False, battery_hub=False, resources=False, claude_usage=False, codex_usage=False,
+    background_color="acrylic", theme="dark", top_bar=False, show_in_recordings=True, magnification=1.0, auto_hide=False, show_running_apps=False)
+def windows():
+    global R
+    for z, at_ in sorted(read(r"D:\spots.txt").items()):
+        move(at_); time.sleep(.8); click(); time.sleep(2)
+        if os.path.exists(r"D:\qs.txt"): break
+    q = rect_of()
+    R = (q[0] - 10, q[1] - 10, q[2] + 10, q[3] + 10); still("windows-look")
+    press("t:Wifi"); press("t:Wifi"); press("t:Mute"); press("t:Mute"); press("volume"); press("volume"); press("t:DarkMode", 1.4); press("t:DarkMode", 1.4)
+def rect_of():
+    u.FindWindowW.restype = H; h = u.FindWindowW("HarborDockQuickSettings", None); r = W.RECT(); u.GetWindowRect(H(h), C.byref(r)); return r.left, r.top, r.right, r.bottom
+scene("windows", windows)
+print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True)
 logs(r"D:\out\qs")
