@@ -450,7 +450,7 @@ impl Settings {
         Some(bitmap)
     }
 
-    pub(super) fn wall_paint(&self, ctx: &ID2D1DeviceContext, pen: &soft::Pen, i: usize, wall: &Wall, card: D2D_RECT_F, a: f32) -> Result<()> {
+    pub(super) fn wall_paint(&self, ctx: &ID2D1DeviceContext, pen: &soft::Pen, i: usize, wall: &Wall, card: D2D_RECT_F, a: f32, seen: &dyn Fn(D2D_RECT_F) -> bool) -> Result<()> {
         let s = self.s;
         let Some(f) = self.art.fonts.as_ref() else { return Ok(()) };
         let pal = pen.pal;
@@ -589,7 +589,7 @@ impl Settings {
                 let picked = self.rows.hero.as_ref().map_or("", |h| h.id.as_str());
                 for (k, id) in ids.iter().enumerate() {
                     let r = self.tile_rect(card, k);
-                    if r.bottom + NAME * s < 0.0 || r.top > self.h {
+                    if r.bottom + NAME * s < 0.0 || r.top > self.h || !seen(rect(r.left, r.top, r.right, r.bottom + NAME * s)) {
                         continue;
                     }
                     let held = self.input.pressed == Some(Hit::Sample(i, k));
