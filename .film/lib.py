@@ -1,0 +1,99 @@
+u.SystemParametersInfoW(0x1043, 0, H(1), 3); u.SystemParametersInfoW(0x49, 8, (C.c_uint * 2)(8, 1), 3)
+def read(f):
+    out = {}
+    try:
+        for l in open(f, errors="replace"):
+            a = l.strip().split("|")
+            if len(a) == 3: out[a[0]] = (int(a[1]), int(a[2]))
+    except FileNotFoundError: pass
+    return out
+def spot(n):
+    s = read(r"D:\qs.txt")
+    if n not in s: raise RuntimeError(f"{n} not in {list(s)}")
+    return s[n]
+def move(p): u.SetCursorPos(int(p[0]), int(p[1]))
+def click(): u.mouse_event(2, 0, 0, 0, 0); time.sleep(.05); u.mouse_event(4, 0, 0, 0, 0)
+def rclick(): u.mouse_event(8, 0, 0, 0, 0); time.sleep(.05); u.mouse_event(16, 0, 0, 0, 0)
+R = (1920 - 340, 0, 1920, 760)
+frames = []
+def rec(secs):
+    t0 = time.time()
+    while time.time() - t0 < secs:
+        frames.append((time.time(), ImageGrab.grab(R))); time.sleep(.004)
+def press(n, secs=1.0, label=None):
+    move(spot(n)); rec(.25); click(); rec(secs)
+def pull(n, to, secs=.6):
+    a = spot(n); move(a); rec(.25); u.mouse_event(2, 0, 0, 0, 0)
+    b = (a[0] + to[0], a[1] + to[1])
+    for i in range(1, 16):
+        move((a[0] + to[0] * i / 15, a[1] + to[1] * i / 15)); rec(.035)
+    rec(.5); u.mouse_event(4, 0, 0, 0, 0); rec(secs)
+def still(n):
+    img = ImageGrab.grab(R); send(n, img)
+    print("Z STAT", n, {k_: v for k_, v in read(r"D:\qs.txt").items()}, flush=True)
+    try: print("Z STAT", n, "layout", open(cfgd + r"\quick-layout.txt").read().replace("\n", "; "), "tiles", open(cfgd + r"\quick-tiles.txt").read().replace("\n", " "), flush=True)
+    except FileNotFoundError: print("Z STAT", n, "nothing saved yet", flush=True)
+def clip(name):
+    global frames
+    if not frames: return
+    t0 = frames[0][0]; kept, last = [], -1
+    for t, f in frames:
+        if t - t0 >= last + .0333: kept.append((t - t0, f)); last = t - t0
+    small_ = [f for _, f in kept]
+    durations = [max(20, int((kept[i + 1][0] - kept[i][0]) * 1000)) for i in range(len(kept) - 1)] + [400]
+    b = io.BytesIO(); small_[0].save(b, "WEBP", save_all=True, append_images=small_[1:], duration=durations, quality=72, method=3)
+    s = base64.b64encode(b.getvalue()).decode()
+    print("Z STAT", name, len(frames), "grabbed", len(kept), "kept", len(s), "chars", flush=True)
+    for i in range(0, len(s), 4000): print("Z CLIP", name, s[i:i + 4000], flush=True)
+    frames = []
+def paper():
+    # A warm, softly folded wallpaper like the one in the reference pictures.
+    import math
+    w, h = 480, 270; im = Image.new("RGB", (w, h)); px = im.load()
+    for y in range(h):
+        for x in range(w):
+            t = (x * .8 + y) / 90; v = .5 + .5 * math.sin(t + 1.6 * math.sin(x / 95 - y / 60)); v = v ** 1.6
+            px[x, y] = (int(78 + 130 * v), int(68 + 132 * v), int(62 + 128 * v))
+    im = im.resize((1920, 1080), Image.BICUBIC); f = r"D:\paper.bmp"; im.save(f)
+    u.SystemParametersInfoW(20, 0, f, 3); time.sleep(1.5)
+def scene(name, fn):
+    try: fn()
+    except Exception: traceback.print_exc()
+    clip(name)
+def sh(n, lines):
+    by = {}
+    for l in lines:
+        a = l.split()
+        by.setdefault(a[1], []).append(int(float(a[2])) if len(a) > 2 else 0)
+    out = []
+    for k_, v in sorted(by.items()):
+        s = sorted(v)
+        if k_ in ("draw", "layout", "main", "cell", "shards"): out.append(f"{k_} n={len(v)} median={s[len(s)//2]/1000:.1f}ms p95={s[int(len(s)*.95)]/1000:.1f}ms max={s[-1]/1000:.1f}ms")
+        else: out.append(f"{k_} n={len(v)}")
+    d = [int(l.split()[0]) for l in lines if l.split()[1] == "draw"]
+    g = sorted((b - a) / 1000 for a, b in zip(d, d[1:]) if b - a < 200000)
+    if g: out.append(f"gap-between-pictures median={g[len(g)//2]:.1f}ms p95={g[int(len(g)*.95)]:.1f}ms max={g[-1]:.1f}ms")
+    print("Z STAT", n, "|", " | ".join(out), flush=True)
+def perf_lines():
+    try: return open(r"D:\perf.txt").read().split("\n")[:-1]
+    except FileNotFoundError: return []
+def down(): u.mouse_event(2, 0, 0, 0, 0)
+def up(): u.mouse_event(4, 0, 0, 0, 0)
+def glide(a, b, secs, grab):
+    n = max(2, int(secs * 125)); t0 = time.time()
+    for i in range(1, n + 1):
+        move((a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n))
+        if grab: rec(.008)
+        else:
+            while time.time() - t0 < i * secs / n: time.sleep(.001)
+def pull(spot_name, path, grab, label=None, measure=None):
+    before = len(perf_lines())
+    a = spot(spot_name); move(a); time.sleep(.3); down(); at_ = a
+    for dx, dy, secs in path:
+        to = (a[0] + dx, a[1] + dy); glide(at_, to, secs, grab); at_ = to
+        if grab: rec(.15)
+        else: time.sleep(.15)
+    up()
+    if grab: rec(.8)
+    else: time.sleep(.8)
+    if measure: sh(measure, perf_lines()[before:])
