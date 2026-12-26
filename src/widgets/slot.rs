@@ -59,6 +59,15 @@ pub struct WidgetSlot {
     pub page: Option<u32>,
     /// The picture before, on show only while the new one takes over (sliding or fading in).
     pub ghost: SpriteVisual,
+    /// What a widget of liquid glass stands on, as wide as its glass, and the thin line round it.
+    /// Neither is part of the picture, so they stand still as it scrolls.
+    pub ground: SpriteVisual,
+    pub rim: SpriteVisual,
+    pub ground_is: Option<Ground>,
+    /// The shades of the last song's ground, gliding from one song's to the next.
+    pub shades: Option<[CompositionColorGradientStop; 2]>,
+    /// The ground its last picture asked for (see `Drawn::ground`).
+    pub song: Option<(crate::cards::Rgb, crate::cards::Rgb)>,
     /// The ghost's surface, and each surface's brush (they swap places on every new picture).
     pub spare: CompositionDrawingSurface,
     pub brush: CompositionSurfaceBrush,
@@ -86,6 +95,15 @@ pub struct WidgetSlot {
     pub squeezed: Option<f32>,
 }
 
+/// See `WidgetSlot::ground`: its colours, the glass's corner, and its line's strength and width.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Ground {
+    pub colour: Option<(crate::cards::Rgb, f32)>,
+    pub shaded: Option<(crate::cards::Rgb, crate::cards::Rgb)>,
+    pub round: f32,
+    pub rim: Option<(f32, f32)>,
+}
+
 /// The light on one part under the mouse.
 pub struct Light {
     pub sprite: SpriteVisual,
@@ -100,8 +118,8 @@ impl WidgetSlot {
     pub fn content(&self) -> Vec<Visual> {
         use windows::core::Interface;
         let (light, ghost, sprite) = (self.light.cast(), self.ghost.cast(), self.sprite.cast());
-        let order = if self.light_on_top { [ghost, sprite, light] } else { [light, ghost, sprite] };
-        order.into_iter().flatten().collect()
+        let [a, b, c] = if self.light_on_top { [ghost, sprite, light] } else { [light, ghost, sprite] };
+        [self.ground.cast(), a, b, c, self.rim.cast()].into_iter().flatten().collect()
     }
 
     pub fn left_name(&self) -> String {

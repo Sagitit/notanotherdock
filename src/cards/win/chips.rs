@@ -2,7 +2,7 @@
 //! it has to show (`Chip`s), and they're laid out, turned over and drawn here.
 
 use super::*;
-use crate::widgets::paint::{Paint, paint, paint_on};
+use crate::widgets::paint::{Paint, paint};
 use crate::widgets::{Ctx, Drawn, flow::Flow, pages};
 use windows::UI::Composition::CompositionDrawingSurface;
 
@@ -44,9 +44,9 @@ pub fn base(look: Look, light: bool) -> Option<(Rgb, f32)> {
     }
 }
 
-/// What light glass has under a widget.
-pub fn frost() -> (Rgb, f32) {
-    super::soft::FROST
+/// The thin light line round a pill in colour: how strong, and how wide (DIPs).
+pub fn rim(look: Look, id: WidgetId, light: bool) -> Option<(f32, f32)> {
+    (look == Look::Soft && id != WidgetId::Music).then_some((if light { 0.7 } else { 0.24 }, 0.8))
 }
 
 /// How wide (DIPs) a widget's small, medium and large are with liquid glass (never past its own
@@ -133,7 +133,7 @@ pub fn light(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, lit: &[[f32
     let look = ctx.cfg.dock_look().unwrap_or_default();
     let (edge, round) = frame(ctx);
     let (c, a) = if matches!(look, Look::Board | Look::Soft) && ctx.light { ((0.0, 0.0, 0.0), 0.07) } else { (WHITE, if look == Look::Tiles { 0.06 } else { 0.12 }) };
-    paint_on(ctx, surface, w, false, |p: &Paint| {
+    paint(ctx, surface, w, |p: &Paint| {
         p.pen(!ctx.light, crate::settings::accent_on(!ctx.light), |pen| {
             let sheet = Sheet { pen: Some(pen), w: w / p.s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part: Part::All };
             let px = |l: f32, r: f32| rect(l / p.s, edge / p.s, r / p.s, (p.h - edge) / p.s);
@@ -358,8 +358,10 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let accent = crate::settings::accent_on(!ctx.light);
     // (A tile too narrow for what's to come doesn't turn over, nor one that's being resized.)
     let face = if w + 0.5 >= whole && !crate::widgets::resize_held() { face(look) } else { 0 };
-    paint(ctx, surface, w, |p: &Paint| {
-        p.pen(!ctx.light, accent, |pen| {
+    // (What fills a soft pill reaches past its ends, for when its glass is pulled past its widest.)
+    let past = if soft { (super::soft::PAST * s).round() } else { 0.0 };
+    paint(ctx, surface, w + 2.0 * past, |p: &Paint| {
+        p.aside(past).pen(!ctx.light, accent, |pen| {
             let sheet = Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part: Part::All };
             let glass = rect(0.0, 0.0, w / s, p.h / s);
             if soft {
@@ -412,9 +414,6 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
                     }))?;
                 }
             }
-            if soft {
-                super::soft::edge(&sheet, look, glass, frame(ctx).1 / s)?;
-            }
             Ok(())
         })
     })?;
@@ -422,7 +421,7 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let form = if chips.len() == 1 { if w + 0.5 >= whole { 2 } else { 1 } } else { items.len() as u8 };
     // A single live tile turns over by itself now and then.
     let page = if all { if matches!(chips, [Chip::Weather { .. }]) { face as u32 } else { 0 } } else { first as u32 };
-    Ok(Shown { drawn: Drawn { w, zones: vec![[0.0, w]], lights, min, max, form, page, eases: true }, items, all })
+    Ok(Shown { drawn: Drawn { w, zones: vec![[0.0, w]], lights, min, max, form, page, eases: true, ground: None }, items, all })
 }
 
 /// Which side a live tile shows: they turn over every 8 seconds.

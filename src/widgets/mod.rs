@@ -68,6 +68,8 @@ pub struct Drawn {
     pub page: u32,
     /// What comes and goes as it's made wider or narrower does so by itself, inside its picture.
     pub eases: bool,
+    /// With liquid glass, the two shades it stands on instead of its look's own colour.
+    pub ground: Option<(crate::cards::Rgb, crate::cards::Rgb)>,
 }
 
 /// A widget as it stands in the bar along the top: a small picture and a few letters.

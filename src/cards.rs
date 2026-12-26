@@ -510,7 +510,7 @@ impl Pen<'_> {
         let cell = (r.right - r.left) / rings.len().max(1) as f32;
         for (i, g) in rings.iter().enumerate() {
             let x = r.left + (i as f32 + 0.5) * cell;
-            let c = if g.charging || g.full > 0.2 { green(self.dark) } else if g.full > 0.1 { ORANGE } else { RED };
+            let c = if g.charging || g.full > 0.2 { green(self.dark) } else { RED };
             self.ring(x, r.top + 34.0, 24.0, 5.5, g.full * grown, c)?;
             self.symbol(g.symbol, rect(x - 12.0, r.top + 22.0, x + 12.0, r.top + 46.0), 21.0, self.ink(), 0.9)?;
             if g.charging {

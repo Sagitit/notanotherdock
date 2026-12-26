@@ -101,6 +101,7 @@ impl Dock {
         };
         bind(&c, &island, "Size", &format!("Vector2(g.W{n}W * g.SideScale, g.Height)"), &[("g", &g)])?;
         bind(&c, &island, "Offset", &offset, &[("g", &g)])?;
+        let [ground, rim] = [c.CreateSpriteVisual()?, c.CreateSpriteVisual()?];
         // Its picture, and the one before (the ghost) while a new one slides or fades in over it.
         let surface = self.gfx.new_surface(1.0, m.plate_h)?;
         let spare = self.gfx.new_surface(1.0, m.plate_h)?;
@@ -131,6 +132,12 @@ impl Dock {
         fx.InsertScalar(&HSTRING::from("P"), 1.0)?;
         fx.InsertScalar(&HSTRING::from("Y"), 0.0)?;
         fx.InsertScalar(&HSTRING::from("T"), 0.0)?;
+        fx.InsertScalar(&HSTRING::from("B"), 1.0)?;
+        for v in [&ground, &rim] {
+            bind(&c, v, "Offset", &offset, &[("g", &g)])?;
+            bind(&c, v, "Size", &format!("Vector2(g.W{n}W, {})", m.plate_h), &[("g", &g)])?;
+            bind(&c, v, "Opacity", GROUND_IN, &[("f", &fx)])?;
+        }
         bind(&c, &sprite, "Opacity", TAKEOVER_IN, &[("f", &fx)])?;
         bind(&c, &ghost, "Opacity", TAKEOVER_OUT, &[("f", &fx)])?;
         bind_takeover(&c, &brush, &spare_brush, &fx,self.cfg.layout.dock_edge.side())?;
@@ -144,10 +151,12 @@ impl Dock {
         let light_on_top = crate::cards::win::chips::lights_blocks(&self.cfg, widget.id());
         if let Some(label) = &self.tooltip.label {
             self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&island, label)?;
+            self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&ground, label)?;
             self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&ghost, label)?;
             self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?.InsertBelow(&sprite, label)?;
             let kids = self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children()?;
             if light_on_top { kids.InsertAbove(&light, &sprite)? } else { kids.InsertBelow(&light, &ghost)? }
+            kids.InsertBelow(&rim, label)?;
         }
         // Comes in softly.
         let mut fx_until = None;
@@ -159,6 +168,7 @@ impl Dock {
             fade.SetDuration(ms(d))?;
             island.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
             fx.StartAnimation(&HSTRING::from("P"), &fade)?;
+            fx.StartAnimation(&HSTRING::from("B"), &fade)?;
             fx_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(d as u64));
         }
         Ok(crate::widgets::slot::WidgetSlot {
@@ -178,6 +188,11 @@ impl Dock {
             form: None,
             page: None,
             ghost,
+            ground,
+            rim,
+            ground_is: None,
+            shades: None,
+            song: None,
             spare,
             brush,
             spare_brush,
@@ -287,6 +302,7 @@ impl Dock {
                 }
                 slot.lit = if drawn.lights.is_empty() { drawn.zones.iter().map(|z| vec![*z]).collect() } else { drawn.lights };
                 slot.picture_w = drawn.w;
+                slot.song = drawn.ground;
                 slot.zones = drawn.zones;
                 // Other items on show slide in (up when scrolled on); made wider or narrower, the
                 // new layout crossfades rather than popping. Its own contents changing (a price
@@ -361,6 +377,7 @@ impl Dock {
                 }
             }
         }
+        let _ = lay_ground(&c, slot, &ctx);
         // Pulling past a limit changes only the glass. Keep the existing
         // surface and its transition intact while the compositor resizes it.
         // The rail's content comes in rows. Only the content snaps during a drag.
@@ -1225,6 +1242,77 @@ fn still(fx: &CompositionPropertySet) -> Result<()> {
         fx.InsertScalar(&HSTRING::from(k), 0.0)?;
     }
     Ok(())
+}
+
+/// Gives a widget of liquid glass what it stands on (see `WidgetSlot::ground`), and the others none.
+fn lay_ground(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: &crate::widgets::Ctx) -> Result<()> {
+    use crate::cards::win::chips;
+    let look = ctx.cfg.dock_look().filter(|l| chips::soft(*l) && !ctx.cfg.layout.dock_edge.side());
+    let to = look.map(|l| crate::widgets::slot::Ground {
+        colour: chips::base(l, ctx.light).filter(|_| slot.song.is_none()),
+        shaded: slot.song,
+        round: ctx.radius,
+        rim: chips::rim(l, ctx.id, ctx.light).map(|(a, w)| (a, w * ctx.s)),
+    });
+    if slot.ground_is == to {
+        return Ok(());
+    }
+    let was = std::mem::replace(&mut slot.ground_is, to);
+    let Some(to) = to else {
+        slot.shades = None;
+        slot.ground.SetBrush(None::<&CompositionBrush>)?;
+        return slot.rim.SetBrush(None::<&CompositionBrush>);
+    };
+    let of = |(r, g, b): crate::cards::Rgb, a: f32| {
+        let v = |v: f32| (v * 255.0).round() as u8;
+        windows::UI::Color { A: v(a), R: v(r), G: v(g), B: v(b) }
+    };
+    // Another song: its colours come in over the last one's.
+    if let (Some(was), Some(shades), Some((a, b))) = (was, &slot.shades, to.shaded)
+        && was.round == to.round && was.rim == to.rim
+    {
+        for (stop, to) in shades.iter().zip([a, b]) {
+            if !ctx.animate() {
+                stop.StopAnimation(&HSTRING::from("Color"))?;
+                stop.SetColor(of(to, 1.0))?;
+                continue;
+            }
+            let glide = c.CreateColorKeyFrameAnimation()?;
+            glide.InsertKeyFrame(1.0, of(to, 1.0))?;
+            glide.SetDuration(ms(400))?;
+            stop.StartAnimation(&HSTRING::from("Color"), &glide)?;
+        }
+        return Ok(());
+    }
+    slot.shades = None;
+    let source: Option<CompositionBrush> = if let Some((a, b)) = to.shaded {
+        let brush = c.CreateLinearGradientBrush()?;
+        brush.SetStartPoint(v2(0.0, 0.0))?;
+        brush.SetEndPoint(v2(1.0, 1.0))?;
+        let shades = [c.CreateColorGradientStopWithOffsetAndColor(0.0, of(a, 1.0))?, c.CreateColorGradientStopWithOffsetAndColor(1.0, of(b, 1.0))?];
+        for stop in &shades {
+            brush.ColorStops()?.Append(stop)?;
+        }
+        slot.shades = Some(shades);
+        Some(brush.cast()?)
+    } else if let Some((colour, a)) = to.colour {
+        Some(c.CreateColorBrushWithColor(of(colour, a))?.cast()?)
+    } else {
+        None
+    };
+    match source {
+        Some(source) => {
+            let shape = c.CreateMaskBrush()?;
+            shape.SetSource(&source)?;
+            shape.SetMask(&ctx.gfx.rounded_brush(to.round, None)?)?;
+            slot.ground.SetBrush(&shape)?;
+        }
+        None => slot.ground.SetBrush(None::<&CompositionBrush>)?,
+    }
+    match to.rim {
+        Some((a, w)) => slot.rim.SetBrush(&ctx.gfx.rounded_brush(to.round, Some((w, of((1.0, 1.0, 1.0), a))))?),
+        None => slot.rim.SetBrush(None::<&CompositionBrush>),
+    }
 }
 
 /// Lights up the part of a widget under the mouse, and puts out the others, each fading by itself.

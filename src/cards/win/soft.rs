@@ -8,6 +8,8 @@ use super::*;
 /// Across a gauge or a ring, and from a pill's edge to what's in it (a small one is as wide as high).
 const RING: f32 = 54.0;
 pub const PAD: f32 = 8.0;
+/// How far past a pill's ends its sky or its level goes on (the glass can be pulled that much wider).
+pub const PAST: f32 = 12.0;
 /// Between a pill's edge and words.
 const SIDE: f32 = 9.0;
 
@@ -119,6 +121,12 @@ fn below(value: &str, detail: &str) -> String {
     if detail.is_empty() { value.into() } else { format!("{value}, {detail}") }
 }
 
+/// How far one way of saying it has gone and the next has come in, half way through each: the two
+/// never lie over each other.
+fn steps(v: f32) -> (f32, f32) {
+    ((v * 2.0).min(1.0), (v * 2.0 - 1.0).max(0.0))
+}
+
 impl Pen<'_> {
     /// Part of a circle, from `from` on clockwise for `sweep` (both in turns, 0 at the top).
     #[allow(clippy::too_many_arguments)]
@@ -155,17 +163,19 @@ impl Pen<'_> {
         let x = mix(r.left, r.right, full.clamp(0.0, 1.0));
         // (An empty or a full one has no edge to wave.)
         let k = ((x - r.left) / 8.0).min((r.right - x) / 8.0).clamp(0.0, 1.0);
+        let start = if full > 0.0 { r.left - PAST } else { r.left };
+        let more = if full >= 1.0 { PAST } else { 0.0 };
         for (turn, by, a) in [(0.55, -0.6, a * 0.42), (0.0, 1.0, a)] {
             unsafe {
                 let shape = self.ctx.GetFactory()?.CreatePathGeometry()?;
                 let sink = shape.Open()?;
-                sink.BeginFigure(self.at(r.left, r.top), D2D1_FIGURE_BEGIN_FILLED);
+                sink.BeginFigure(self.at(start, r.top), D2D1_FIGURE_BEGIN_FILLED);
                 for i in 0..=24 {
                     let t = i as f32 / 24.0;
                     let wave = 2.4 * ((t * 1.15 + turn) * std::f32::consts::TAU).sin() + by * crate::widgets::slosh::rise(swing, t);
-                    sink.AddLine(self.at((x + k * wave).clamp(r.left, r.right), mix(r.top, r.bottom, t)));
+                    sink.AddLine(self.at((x + k * wave).clamp(r.left, r.right) + more, mix(r.top, r.bottom, t)));
                 }
-                sink.AddLine(self.at(r.left, r.bottom));
+                sink.AddLine(self.at(start, r.bottom));
                 sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                 sink.Close()?;
                 self.ctx.FillGeometry(&shape, &self.brush(c, a)?, None);
@@ -198,6 +208,8 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
     let middle = |t: &str, x: f32, y: f32, size: f32, weight: i32, c: Rgb, a: f32| s.text(t, rect(x - 150.0, y - 24.0, x + 150.0, y + 24.0), size, weight, 0, c, a);
     // What no longer has room fades as the room goes, so it never lies over what's beside it.
     let fits = |need: f32| (1.0 + (room - need) / 14.0).clamp(0.0, 1.0);
+    // How much of something `w` wide at `x` shows: none of it before it lies whole inside.
+    let inside = |x: f32, w: f32| (1.0 + (r.right - x - w) / 5.0).clamp(0.0, 1.0);
     match c {
         Chip::Reading { symbol, value, full: Some(full), .. } => {
             let c = if *full > 0.9 { RED } else { colour(*symbol) };
@@ -225,8 +237,9 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 pen.dot(x, y, 7.5, &pen.brush(if low { RED } else { GREEN }, a)?.cast()?);
                 if low { middle("!", x, y - 0.5, 12.0, 700, WHITE, a) } else { pen.symbol(Symbol::Bolt, rect(x - 6.0, y - 6.0, x + 6.0, y + 6.0), 11.0, WHITE, a) }
             };
-            if wide > 0.0 {
-                pen.faded(wide, |pen| {
+            let (gone, come) = steps(wide);
+            if come > 0.0 {
+                pen.faded(come, |pen| {
                     pen.level(at.pill, full, *swing, c, if look == Look::SoftGlass { 0.66 } else { 0.92 })?;
                     let words = format!("{percent}%");
                     let marked = if low || *charging { 21.0 } else { 0.0 };
@@ -236,8 +249,8 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                     if marked > 0.0 { badge(left + 35.0 + m(&words, 22.0, 650) + 13.0, mid, 1.0) } else { Ok(()) }
                 })?;
             }
-            if wide < 1.0 {
-                pen.faded(1.0 - wide, |pen| {
+            if gone < 1.0 {
+                pen.faded(1.0 - gone, |pen| {
                     pen.arc(x, mid, 23.6, 5.0, 0.0, 1.0, ink, TRACK)?;
                     if *percent > 0 {
                         pen.arc(x, mid, 23.6, 5.0, 0.0, full, c, 1.0)?;
@@ -254,8 +267,9 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let names = m(symbol, 15.0, 650).max(m(price, 17.0, 600));
             let need = names + 14.0 + 46.0 + 2.0 * SIDE;
             let wide = ease(0, room + 0.5 >= need);
-            if wide > 0.0 {
-                let a = a * wide * fits(need);
+            let (gone, come) = steps(wide);
+            if come > 0.0 {
+                let a = a * come * fits(need);
                 let (l, rt) = (r.left + SIDE, r.right - SIDE);
                 from(symbol, l, mid - 10.5, 15.0, 650, ink, 0.97 * a)?;
                 from(price, l, mid + 10.5, 17.0, 600, ink, 0.97 * a)?;
@@ -270,8 +284,8 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                     s.text(change, rect(l + names + 8.0, mid + 3.5, rt, mid + 21.5), 12.0, 650, 1, c, a)?;
                 }
             }
-            if wide < 1.0 {
-                let a = a * (1.0 - wide);
+            if gone < 1.0 {
+                let a = a * (1.0 - gone);
                 middle(symbol, x, mid - 11.0, 15.0, 650, ink, 0.97 * a)?;
                 let half = m(change, 12.0, 650) / 2.0 + 7.0;
                 s.fill(rect(x - half, mid + 1.0, x + half, mid + 21.0), 7.0, c, a)?;
@@ -297,13 +311,14 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 *c = ease(1 + i as u32, fit > i);
             }
             let (more, count) = (come[0], come.iter().sum::<f32>());
-            if wide < 1.0 {
-                pen.faded(1.0 - wide, |_| {
+            let (gone, wide) = steps(wide);
+            if gone < 1.0 {
+                pen.faded(1.0 - gone, |_| {
                     let k = mix(1.0, ((room - 14.0) / (44.0 + big)).clamp(1.0, 1.15), aside);
                     let between = mix(0.0, 8.0 + ((room - (44.0 + big) * k) / 3.0).clamp(0.0, 14.0), aside);
                     let all = 36.0 * k + between + big * k;
                     sign(*code, *day, mix(x, x - all / 2.0 + 18.0 * k, aside), mid - 11.0 * (1.0 - aside), mix(30.0, 36.0 * k, aside))?;
-                    middle(temp, mix(x + 2.0, x + all / 2.0 - big * k / 2.0 + 2.0, aside), mid + mix(15.0, -1.0, aside), mix(18.0, 32.0 * k, aside), if aside > 0.5 { 300 } else { 650 }, ink, a * (2.0 * aside - 1.0).abs())
+                    middle(temp, mix(x + 2.0, x + all / 2.0 - big * k / 2.0 + 2.0, aside), mid + mix(15.0, -1.0, aside), mix(18.0, 32.0 * k, aside), if aside > 0.5 { 300 } else { 650 }, ink, a * ((2.0 * aside - 1.0).abs() * 1.6 - 0.6).max(0.0))
                 })?;
             }
             if wide > 0.0 {
@@ -357,7 +372,7 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let full = mix(RING + (whole - RING - words_w + big * size / 22.0) * aside, whole + others * both + left_too * more, wide);
             // Room to spare goes between them and around them.
             let apart = ((room - full) / (2.0 + aside + both)).clamp(0.0, 18.0) * aside;
-            let left = x - (full + apart * (1.0 + both)) / 2.0;
+            let left = (x - (full + apart * (1.0 + both)) / 2.0).max(r.left);
             let ring = left + RING / 2.0;
             match parts.as_slice() {
                 [] => {
@@ -388,18 +403,21 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 from(&none(name), l, mid - 9.0, 14.0, 650, ink, 0.97 * shown)?;
                 return from(SIGN_IN, l, mid + 9.5, 12.0, 400, ink, dim * shown);
             };
-            from(&p.value, l, mid - 8.0 * wide, size, 650, ink, 0.97 * aside * fits(brief.min(whole)))?;
-            from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * shown)?;
+            from(&p.value, l, mid - 8.0 * wide, size, 650, ink, 0.97 * steps(aside).1 * inside(l, m(&p.value, size, 650)))?;
+            let label = m(&words(p, false), 12.0, 400);
+            from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * shown * inside(l, label))?;
             if let Some(left) = p.left.as_ref().filter(|_| more > 0.5) {
                 let a = (more * 2.0 - 1.0) * shown * fits(whole + others + left_too);
-                from(&format!(", {left}"), l + m(&words(p, false), 12.0, 400), mid + 13.0, 12.0, 400, ink, dim * a)?;
+                from(&format!(", {left}"), l + label, mid + 13.0, 12.0, 400, ink, dim * a)?;
             }
             let a = (both * 2.0 - 1.0).max(0.0) * shown * fits(whole + others);
             let mut l = l + told(&m, p, false) + left_too * more + 16.0 + apart;
             for p in &parts[1..] {
+                let wide = told(&m, p, false);
+                let a = a * inside(l, wide);
                 from(&p.value, l, mid - 8.0, 22.0, 650, ink, 0.97 * a)?;
                 from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * a)?;
-                l += told(&m, p, false) + 16.0;
+                l += wide + 16.0;
             }
             Ok(())
         }
@@ -410,8 +428,9 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let words = below(value, detail);
             let need = 2.0 * SIDE + 34.0 + m(name, 14.0, 650).min(150.0).max(m(&words, 12.0, 400));
             let wide = ease(0, room + 0.5 >= need.min(140.0));
-            if wide > 0.0 {
-                pen.faded(wide * fits(need.min(140.0)), |pen| {
+            let (gone, come) = steps(wide);
+            if come > 0.0 {
+                pen.faded(come * fits(need.min(140.0)), |pen| {
                     if let Some(f) = full {
                         pen.level(at.pill, *f, [0.0; 2], under, if on_glass { if s.dark() { 0.78 } else { 0.6 } } else if s.dark() { 0.85 } else { 0.62 })?;
                     }
@@ -421,16 +440,17 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                     s.text(&words, rect(l + 34.0, mid, r.right - SIDE, mid + 19.0), 12.0, 400, -1, ink, 0.9)
                 })?;
             }
-            if wide < 1.0 {
+            if gone < 1.0 {
                 // How much stands beside the ring as soon as there's room.
                 let much = full.map(|f| format!("{:.0}%", f * 100.0)).unwrap_or_default();
                 let brief = RING + 8.0 + m(&much, 17.0, 650) + 6.0;
                 let aside = ease(1, !much.is_empty() && room + 0.5 >= brief);
                 let size = 17.0 + ((room - brief) / 20.0).clamp(0.0, 1.0) * 4.0;
                 let apart = ((room - brief) / 3.0).clamp(0.0, 16.0);
-                let x = x - (8.0 + apart + m(&much, size, 650)) / 2.0 * aside;
-                pen.faded(1.0 - wide, |pen| {
-                    from(&much, x + RING / 2.0 + 8.0 + apart, mid, size, 650, ink, 0.97 * aside * fits(brief))?;
+                let x = (x - (8.0 + apart + m(&much, size, 650)) / 2.0 * aside).max(r.left + RING / 2.0);
+                let beside = x + RING / 2.0 + 8.0 + apart;
+                pen.faded(1.0 - gone, |pen| {
+                    from(&much, beside, mid, size, 650, ink, 0.97 * steps(aside).1 * inside(beside, m(&much, size, 650)))?;
                     pen.arc(x, mid, 23.6, 5.0, 0.0, 1.0, ink, TRACK)?;
                     if let Some(f) = full.filter(|f| *f > 0.0) {
                         pen.arc(x, mid, 23.6, 5.0, 0.0, f, blue, 1.0)?;
@@ -444,12 +464,12 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
     }
 }
 
-/// What's under them all: the sky, a line between two stocks, and the pill's edge.
+/// What's under them all: the sky, and a line between two stocks.
 pub(super) fn under(s: &Sheet, look: Look, chips: &[Chip], pill: D2D_RECT_F, between: &[f32]) -> Result<()> {
     if let (Look::Soft, [Chip::Weather { code, day, .. }]) = (look, chips) {
         // (Deep enough for white words down to its foot.)
         let (top, bottom) = sky(*code, *day);
-        s.shade(pill, 0.0, darker(top, 0.88), darker(bottom, if *day { 0.70 } else { 1.0 }), false)?;
+        s.shade(rect(pill.left - PAST, pill.top, pill.right + PAST, pill.bottom), 0.0, darker(top, 0.88), darker(bottom, if *day { 0.70 } else { 1.0 }), false)?;
     }
     if matches!(chips.first(), Some(Chip::Quote { .. })) {
         let mid = (pill.top + pill.bottom) / 2.0;
@@ -458,12 +478,4 @@ pub(super) fn under(s: &Sheet, look: Look, chips: &[Chip], pill: D2D_RECT_F, bet
         }
     }
     Ok(())
-}
-
-/// The thin light edge a coloured pill has.
-pub(super) fn edge(s: &Sheet, look: Look, pill: D2D_RECT_F, round: f32) -> Result<()> {
-    if look != Look::Soft {
-        return Ok(());
-    }
-    s.outline(rect(pill.left + 0.4, pill.top + 0.4, pill.right - 0.4, pill.bottom - 0.4), round, WHITE, if s.dark() { 0.24 } else { 0.7 }, 0.8)
 }

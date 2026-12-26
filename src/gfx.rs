@@ -1414,11 +1414,11 @@ fn soft_place(look: &MusicLook, h: f32, s: f32, needed: f32, given: Option<f32>)
     let enough = needed.min(74.0 * s);
     // (The others come once the words are whole, so none of them cuts a name.)
     let fits = [w + 0.5 >= chrome(1.0) + enough, w + 0.5 >= chrome(2.0) + needed.min(150.0 * s), w + 0.5 >= chrome(3.0) + needed.min(150.0 * s)];
-    let (n, [next, back]) = (look.named.clamp(0.0, 1.0), look.others);
+    let (n, [next, back]) = (cover_aside(look.named), look.others);
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let start = w - end - if look.controls { bw * (1.0 + next + back) } else { 0.0 };
     let right = start - before;
-    let text_a = if right - tx < 24.0 * s { 0.0 } else { (n * 2.0 - 1.0).max(0.0) * (1.0 + (right - tx - enough) / (24.0 * s)).clamp(0.0, 1.0) };
+    let text_a = if right - tx < 24.0 * s { 0.0 } else { ((look.named - COVER_FIRST) / (1.0 - COVER_FIRST)).clamp(0.0, 1.0) * (1.0 + (right - tx - enough) / (24.0 * s)).clamp(0.0, 1.0) };
     // The first button moves from the middle of the cover to its place at the end.
     let play = lerp(w / 2.0, start + back * bw + bw / 2.0, n);
     let mut zones = vec![[0.0, if look.controls { (play - bw / 2.0 - back * bw).max(0.0) } else { w }]];
@@ -1441,6 +1441,14 @@ fn soft_place(look: &MusicLook, h: f32, s: f32, needed: f32, given: Option<f32>)
     MusicPlace { w, min, max, roomy: fits[0], text_a, bar_a, fits, zones, volume_bar, cover: if a > 0.0 { cover } else { [0.0; 4] }, art: [pad, pad, a], text: if text_a > 0.0 { [tx, right] } else { [0.0; 2] }, mid, bar }
 }
 
+/// The cover moves aside in the first part of the way, and the song comes in beside it in the rest.
+const COVER_FIRST: f32 = 0.7;
+
+fn cover_aside(named: f32) -> f32 {
+    let t = (named / COVER_FIRST).clamp(0.0, 1.0);
+    t * (2.0 - t)
+}
+
 /// How round a cover is that's `inside` round by its glass (no more than half its own `side`: with
 /// the smallest icons it's only a few pixels across).
 fn cover_corner(inside: f32, side: f32, s: f32) -> f32 {
@@ -1451,7 +1459,7 @@ fn cover_corner(inside: f32, side: f32, s: f32) -> f32 {
 fn liquid_music_fits_the_smallest_dock() {
     for h in 16..=70 {
         for s in [0.1, 0.4, 1.0, 1.25, 2.0] {
-            for named in [0.0, 0.5, 1.0] {
+            for named in [0.0, 0.3, 0.5, 0.71, 0.8, 1.0] {
                 let look = MusicLook {
                     rail_lines: &[], edge: crate::config::Edge::Bottom, title: "", artist: "", playing: true, art: None, show_art: true, app_icon: None, controls: true, volume: None,
                     enabled: [true; 3], bar: true, width: None, ink: false, behind: None, symbols: false, named, soft: Some(22.0), others: [named; 2],
@@ -1459,6 +1467,7 @@ fn liquid_music_fits_the_smallest_dock() {
                 let p = soft_place(&look, h as f32, s, 100.0 * s, None);
                 let r = cover_corner(22.0 - p.cover[1], p.cover[2].min(p.cover[3]), s);
                 assert!(p.w >= p.min && p.w <= p.max && r <= p.cover[2].min(p.cover[3]) / 2.0 + 0.01, "{h} {s} {named}");
+                assert!(p.text[1] == 0.0 || p.cover[0] + p.cover[2] <= p.text[0] + 0.01, "the song starts on its cover: {h} {s} {named}");
             }
         }
     }
@@ -1657,14 +1666,8 @@ impl Gfx {
                     }
                     Ok(f)
                 };
-                if let (None, Some(_), true) = (look.behind, look.soft, look.ink) {
-                    let (c, a) = crate::cards::win::chips::frost();
-                    let area = D2D_RECT_F { left: ox, top: oy, right: ox + place.w, bottom: oy + h };
-                    ctx.SetTransform(&Matrix3x2::identity());
-                    ctx.FillRectangle(&area, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a }, None)?);
-                }
                 if let Some(((from, to), radius)) = look.behind {
-                    let (gap, r) = if look.soft.is_some() { (0.0, 0.0) } else { crate::widgets::paint::hover_shape(radius, s, h, place.w) };
+                    let (gap, r) = crate::widgets::paint::hover_shape(radius, s, h, place.w);
                     let area = D2D_RECT_F { left: ox + gap, top: oy + gap, right: ox + place.w - gap, bottom: oy + h - gap };
                     let stop = |position: f32, c: crate::cards::Rgb| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: 1.0 } };
                     let plain: ID2D1RenderTarget = ctx.cast()?;
@@ -1676,7 +1679,7 @@ impl Gfx {
                 // The album art (or a note), with rounded corners and a faint edge.
                 let (a, [al, at, aw, ah]) = (place.art[2], place.cover);
                 // (How far the cover has moved aside for the song.)
-                let aside = if look.soft.is_some() { look.named } else { 1.0 };
+                let aside = if look.soft.is_some() { cover_aside(look.named) } else { 1.0 };
                 ctx.SetTransform(&upright(look.edge,ox+al+aw*0.5,oy+at+ah*0.5,1.));
                 if a > 0.0 {
                     let r = D2D_RECT_F { left: ox + al, top: oy + at, right: ox + al + aw, bottom: oy + at + ah };
