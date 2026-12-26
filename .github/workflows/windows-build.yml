@@ -10,8 +10,9 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, claude/project-thread-edyxbn]
     paths:
+      - '.film/**'
       - 'src/**'
       - 'packaging/signing/update.pub'
       - 'assets/**'
@@ -101,3 +102,26 @@ jobs:
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --test-threads=1 hidden_install_ui hidden_setup offscreen_notification_bounce hidden_dock_search_layers hidden_music_hover hidden_dropdown folder_grid_hit_testing compact_edit_mode_keeps hdr_support_controls the_power_mode_tile search::panel::hidden review_pin_args_follow_edits
+
+  # TEMPORARY: pictures of the Wallpapers page. Never merged.
+  film:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: 'D:\t'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      HARBOR_LIQUID_TEST: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { repository: Sagitit/afterimage-wallpapers, path: site, fetch-depth: 0, persist-credentials: false }
+      - name: Look
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          cargo "+$env:RUST_TOOLCHAIN" build --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          copy D:\t\release\not-another-dock.exe dock.exe
+          python -m pip -q install pillow
+          python .film\steps.py
