@@ -1594,7 +1594,8 @@ pub fn on_build() {
         let Some(lamp) = l.as_mut() else { return };
         if let Some((snap, win, icon, picture)) = lamp.queued.take() {
             let icon = lamp.last.filter(|_| genie()).and_then(|(h, _, _)| crate::dock::hovered_icon(HWND(h as *mut _), icon)).unwrap_or(icon);
-            match lamp.run(&snap, win, icon, true, Some(picture)) {
+            let target = lamp.last.map_or(HWND::default(), |(h, _, _)| HWND(h as *mut _));
+            match lamp.run(target, &snap, win, icon, true, Some(picture)) {
                 Ok(_) => log("minimize: effect submitted"),
                 Err(e) => log(&format!("minimize: effect build failed: {e:?}")),
             }
@@ -1851,7 +1852,7 @@ fn start(engine: &Rc<Engine>, target: HWND, snap: &Arc<snapshot::Snap>, win: REC
                 }
             }
         } else {
-            match lamp.run(snap, win, icon, false, None) {
+            match lamp.run(target, snap, win, icon, false, None) {
                 Ok(picture) => {
                     lamp.live = Some((target, picture, snap.w, snap.h, win, None));
                     lamp.maxed_look = (!Lamp::framed(win)).then(|| snap.clone());
@@ -2113,7 +2114,7 @@ pub fn on_timer(hwnd: HWND, id: usize) {
             if let Some(snap) = snapshot::animation_frame(target).filter(|s| s.taken >= since && has_content(s))
                 && let Some(win) = frame_rect(target)
                 && unsafe { MonitorFromRect(&win, MONITOR_DEFAULTTONEAREST) == destination }
-                && let Ok(picture) = lamp.run(&snap, win, icon, false, None) {
+                && let Ok(picture) = lamp.run(target, &snap, win, icon, false, None) {
                 lamp.awaiting_frame = None;
                 lamp.live = Some((target, picture, snap.w, snap.h, win, Some(Instant::now())));
                 lamp.settled.set(false);
@@ -3093,7 +3094,7 @@ impl Lamp {
         Ok(picture)
     }
 
-    fn run(&self, snap: &snapshot::Snap, win: RECT, icon: RECT, minimizing: bool, picture: Option<CompositionDrawingSurface>) -> Result<CompositionDrawingSurface> {
+    fn run(&self, target: HWND, snap: &snapshot::Snap, win: RECT, icon: RECT, minimizing: bool, picture: Option<CompositionDrawingSurface>) -> Result<CompositionDrawingSurface> {
         let c = &self.gfx.compositor;
         // The effect window covers the window and the icon.
         let (bx, by, bw, bh) = bounds(win, icon);
@@ -3180,6 +3181,13 @@ impl Lamp {
             }
             None => self.shrink(&moving, &picture, snap.w, snap.h, whole, icon_box, minimizing, &linear)?,
         }
+        if let Some(g) = &funnel {
+            let on_glass = self.on_glass.borrow();
+            let parts = [Some(&pieces), Some(&shadow_box), on_glass.as_ref().map(|glass| &glass.pieces)];
+            if let Err(e) = self.follow_icon(g, target, icon, side, &linear, parts.into_iter().flatten()) {
+                log(&format!("genie: can't follow the icon: {e:?}"));
+            }
+        }
         if !minimizing {
             // The pieces overlap and sit at in-between positions (no seams while they
             // move), which leaves the opened-out window slightly soft. On the very last frame a
@@ -3248,6 +3256,37 @@ impl Lamp {
             SetTimer(self.hwnd, TIMER_DONE, duration_ms() + 30, None);
         }
         Ok(picture)
+    }
+
+    /// Leans the funnel so that its end stays behind the icon, which moves while this plays: with
+    /// the mouse, and by a few pixels with OLED care.
+    fn follow_icon<'a>(&self, g: &Genie, target: HWND, icon: RECT, side: bool, linear: &LinearEasingFunction, parts: impl Iterator<Item = &'a ContainerVisual>) -> Result<()> {
+        let Some(live) = crate::dock::live_icon(target, icon, side) else { return Ok(()) };
+        let c = &self.gfx.compositor;
+        let share = c.CreatePropertySet()?;
+        share.InsertScalar(h!("K"), g.follow(0.0))?;
+        let anim = c.CreateScalarKeyFrameAnimation()?;
+        for s in 0..=genie::STEPS {
+            let t = s as f32 / genie::STEPS as f32;
+            anim.InsertKeyFrameWithEasingFunction(t, g.follow(t), linear)?;
+        }
+        anim.SetDuration(ms(duration_ms()))?;
+        share.StartAnimation(h!("K"), &anim)?;
+        let (hinge, each) = g.hinge();
+        let most = (if side { icon.bottom - icon.top } else { icon.right - icon.left }) as f32;
+        let lean = format!("k.K * {each} * Clamp({} * (s.Offset.X + w.Offset.X + ({})), -{most}, {most})", live.scale, live.from);
+        let (turn, back) = if side { (h!("TransformMatrix._12"), h!("TransformMatrix._42")) } else { (h!("TransformMatrix._21"), h!("TransformMatrix._41")) };
+        for part in parts {
+            part.SetTransformMatrix(windows::Foundation::Numerics::Matrix4x4 { M11: 1.0, M22: 1.0, M33: 1.0, M44: 1.0, ..Default::default() })?;
+            for (name, expr) in [(turn, lean.clone()), (back, format!("-({hinge}) * {lean}"))] {
+                let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
+                ex.SetReferenceParameter(h!("k"), &share)?;
+                ex.SetReferenceParameter(h!("s"), &live.slot)?;
+                ex.SetReferenceParameter(h!("w"), &live.root)?;
+                part.StartAnimation(name, &ex)?;
+            }
+        }
+        Ok(())
     }
 
     /// Fade in over the glass as the window leaves, and out with the effect at the icon.
