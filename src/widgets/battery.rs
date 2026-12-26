@@ -225,6 +225,10 @@ pub fn on_show(devices: &[Device], with_hidden: bool) -> Vec<Device> {
     devices.iter().filter(|d| with_hidden || !d.hidden).cloned().collect()
 }
 
+fn charging_ids(devices: &[Device]) -> Vec<String> {
+    devices.iter().filter(|d| d.charging).map(|d| d.id.clone()).collect()
+}
+
 static DEVICES: Mutex<Option<Vec<Device>>> = Mutex::new(None);
 static WANTED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -307,13 +311,13 @@ impl Widget for BatteryWidget {
     fn update(&mut self, cfg: &WidgetsConfig) -> bool {
         start();
         if let Some(d) = DEVICES.lock().ok().and_then(|d| d.clone()) {
-            let devices = on_show(&d, cfg.battery_hub_hidden);
-            let charging: Vec<String> = devices.iter().filter(|d| d.charging).map(|d| d.id.clone()).collect();
+            // (Hidden ones count too: showing them isn't plugging them in.)
+            let charging = charging_ids(&d);
             if self.devices.is_some() && self.liquid && charging.iter().any(|id| !self.charging.contains(id)) {
                 self.slosh.knock(0.0, 6.0, std::time::Instant::now());
             }
             self.charging = charging;
-            self.devices = Some(devices);
+            self.devices = Some(on_show(&d, cfg.battery_hub_hidden));
         }
         self.motion = cfg.battery_motion && crate::motion::windows_animates();
         true

@@ -574,7 +574,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             match look {
                 Look::Flyouts => {
                     // (Deeper than the bars' on light glass: it's small text.)
-                    let c = match (low, s.dark()) { (false, _) => s.ink(), (_, true) => caution(true), _ => (0.53, 0.25, 0.0) };
+                    let c = match (low, s.dark()) { (false, _) => s.ink(), (_, true) => (1.0, 0.48, 0.44), _ => (0.70, 0.15, 0.12) };
                     let lift = if *charging { 3.0 } else { 0.0 };
                     s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0 - lift, x + 14.0, mid + 2.0 - lift), 18.0, c, 0.95)?;
                     let bolt = crate::widgets::fizz::colour(*percent as u32, up_down(true, s.dark()));
