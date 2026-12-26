@@ -377,7 +377,11 @@ impl Dock {
                 }
             }
         }
-        let _ = lay_ground(&c, slot, &ctx);
+        if lay_ground(&c, slot, &ctx).is_err() {
+            // (Tried again the next time it's drawn.)
+            slot.ground_is = None;
+            slot.shades = None;
+        }
         // Pulling past a limit changes only the glass. Keep the existing
         // surface and its transition intact while the compositor resizes it.
         // The rail's content comes in rows. Only the content snaps during a drag.
