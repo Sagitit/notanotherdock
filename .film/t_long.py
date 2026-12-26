@@ -3,7 +3,7 @@ import random, sys
 glass, mins = sys.argv[1], float(sys.argv[2]); paper(); out = r"D:\out\long" + glass; random.seed(7)
 os.path.exists(r"D:\song.txt") or open(r"D:\song.txt", "w").write("x")
 p = start("after", out, **look(background_color=glass, clock_seconds=True)); time.sleep(10); q, h = app("Letter", 300, 200, 700, 500); say(0, "start", stat(p))
-MODES = [{}, dict(top_bar=False, liquid_widgets="color", search_mode="whole", search_shortcut="ctrl_space"), dict(top_bar=False, liquid_widgets="glass", search_mode="whole", search_shortcut="ctrl_space")]; BAR = True
+MODES = [{}, dict(top_bar=False, liquid_widgets="color", search_whole_dock=True, search_shortcut="ctrl_space"), dict(top_bar=False, liquid_widgets="glass", search_whole_dock=True, search_shortcut="ctrl_space")]; BAR = True
 def spots():
     if glass == "liquid" and BAR: return [((r[0] + r[2]) // 2, (r[1] + r[3]) // 2) for r in parts().values()]
     return [((r[0] + r[2]) // 2, (r[1] + r[3]) // 2) for r in zones().values()]

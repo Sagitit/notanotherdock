@@ -72,7 +72,9 @@ def quotes():
         for i in big_:
             quiet(); L = lst()
             if len(L) <= i: continue
-            q = L[i]; at(int((q[0] + q[2]) / 2), int((q[1] + q[3]) / 2)); down(); time.sleep(3); got.append((i, sorted(x[-5:] for x in pages()), menu_up())); esc(2); [u.PostMessageW(H(h), 0x10, 0, 0) for h in win("HarborDockSettings")]
+            q = L[i]; at(int((q[0] + q[2]) / 2), int((q[1] + q[3]) / 2)); down(); time.sleep(.8)
+            if st == "board" and i > big_[0]: pic(f"board-picked-{i}", (900, 500, 1920, 1080)); q = L[big_[0]]; at(int((q[0] + q[2]) / 2), int((q[1] + q[3]) / 2)); down()
+            time.sleep(3); got.append((i, sorted(x[-5:] for x in pages()), menu_up())); esc(2); [u.PostMessageW(H(h), 0x10, 0, 0) for h in win("HarborDockSettings")]
         say(st, "lines", got); check(f"{st}: all four pages can be opened", {x[-4:] for _, g, _ in got for x in g} >= {"AAPL", "MSFT", "NVDA", "AMZN"}, got); quiet()
         conf(**look(**dict(B, **dict(m, stocks_symbols="AAPL")))); time.sleep(9); off(); lst(); time.sleep(2.5); say(st, "one quote, a click:", "panel", menu_up(), "page", pages()); pic(f"one-quote-{st}", (900, 500, 1920, 1080)); esc(2); quiet()
 for f in (quotes,): section(f)
