@@ -210,6 +210,8 @@ enum Hit {
 enum Action {
     Choose { key: &'static str, options: Vec<(String, String)>, current: String, anchor: RECT, min_w: f32 },
     Button(&'static str),
+    /// Minimize, maximize or close, as a `WM_SYSCOMMAND`.
+    Window(u32),
 }
 
 struct Fonts {
@@ -3150,7 +3152,9 @@ impl Settings {
                         1 => SC_MAXIMIZE,
                         _ => SC_CLOSE,
                     };
-                    let _ = PostMessageW(self.hwnd, WM_SYSCOMMAND, WPARAM(command as usize), LPARAM(0));
+                    // Sent once the page has drawn: anything it waits for while drawing
+                    // (another program's answer) would swallow the command.
+                    action = Some(Action::Window(command));
                 },
                 Some(Hit::Nav(i)) if i != self.navigation.page || self.navigation.sub.is_some() || !self.navigation.query.is_empty() => {
                     self.go(i, None, 0.0);
@@ -4200,6 +4204,9 @@ fn choose(hwnd: HWND, options: &[(String, String)], current: &str, anchor: RECT,
 
 fn run(hwnd: HWND, action: Action) {
     match action {
+        Action::Window(command) => unsafe {
+            let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(command as usize), LPARAM(0));
+        },
         Action::Choose { key, options, current, anchor, min_w } => {
             if let Some(v) = choose(hwnd, &options, &current, anchor, min_w) {
                 with(|s| {
@@ -4474,6 +4481,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let vk = VIRTUAL_KEY(wp.0 as u16);
                 if (vk == VK_ESCAPE || vk == VK_BROWSER_BACK) && with(|s| s.input.editing.is_none() && (s.clear_search() || s.back())) == Some(true) {
                     return LRESULT(0);
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            // A screen came, went or changed: the wallpaper page's list of them is old.
+            WM_DISPLAYCHANGE => {
+                if with(|s| s.navigation.page) == Some(WALLPAPERS_PAGE) {
+                    crate::wallpapers::look_at_screens();
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
@@ -4857,7 +4871,16 @@ fn hidden_behaviour_tabs() {
         assert!(matches!(page.keyboard_activate(), Some(Action::Button("save_profile"))));
         page.focus_next(true);
         assert!(matches!(page.keyboard_activate(), Some(Action::Button("import_settings"))));
-        for i in 1..PAGES.len() {assert!(page.nav_rect(i-1).bottom <= page.nav_rect(i).top);}
+        for pair in NAV_ORDER.windows(2) {assert!(page.nav_rect(pair[0]).bottom <= page.nav_rect(pair[1]).top);}
+        // On every page the three window buttons hand their command back to be sent after the
+        // page has drawn, never from inside it.
+        for p in 0..PAGES.len() {
+            page.go(p, None, 0.0);
+            page.layout();
+            for (button, command) in [(0, SC_MINIMIZE), (1, SC_MAXIMIZE), (2, SC_CLOSE)] {
+                assert!(matches!(page.activate(Some(Hit::Caption(button))), Some(Action::Window(c)) if c == command), "{}", PAGES[p].1);
+            }
+        }
         page.navigation.page = 8;
         page.layout();
         let row = page.rows.placed.iter().find(|p|p.row.key=="diagnostics_record").unwrap();

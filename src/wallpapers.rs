@@ -94,6 +94,8 @@ struct Store {
     checking: bool,
     checked: Option<Instant>,
     failed: bool,
+    /// The screens as the desktop knows them (see `look_at_screens`).
+    monitors: Vec<(String, RECT)>,
     /// The wallpaper being downloaded or put up.
     busy: Option<String>,
     set_failed: bool,
@@ -117,6 +119,7 @@ static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
         checking: false,
         checked: None,
         failed: false,
+        monitors: Vec::new(),
         busy: None,
         set_failed: false,
         pictures: HashMap::new(),
@@ -250,6 +253,7 @@ fn take(s: &mut Store, items: Vec<Item>) {
 pub fn open(hwnd: HWND, msg: u32) {
     NOTIFY.store(hwnd.0 as isize, Ordering::Relaxed);
     NOTIFY_MSG.store(msg, Ordering::Relaxed);
+    look_at_screens();
     let mut s = store();
     if s.checking || s.checked.is_some_and(|t| t.elapsed().as_secs() < FRESH_SECS && !s.failed) {
         return;
@@ -427,7 +431,25 @@ pub struct Hero {
     pub saved: bool,
 }
 
-/// The screen's Windows name and rectangle.
+/// Asks the desktop for its screens on another thread. Never on the window's own: the question
+/// goes to Explorer, and Windows throws away a click on minimize, maximize or close that's
+/// waiting while the thread waits for the answer.
+pub fn look_at_screens() {
+    spawn("wallpaper screens", || {
+        let found = monitors();
+        let changed = {
+            let mut s = store();
+            let changed = s.monitors != found;
+            s.monitors = found;
+            changed
+        };
+        if changed {
+            notify();
+        }
+    });
+}
+
+/// The screen's Windows name and rectangle. (Not for the window's thread: see above.)
 fn monitors() -> Vec<(String, RECT)> {
     let mut found = Vec::new();
     unsafe {
@@ -448,8 +470,8 @@ fn monitors() -> Vec<(String, RECT)> {
 /// The big picture: the one picked, else the one on the screen, else the first.
 pub fn hero() -> Option<Hero> {
     let screens = screens();
-    let monitors = monitors();
     let mut s = store();
+    let monitors = s.monitors.clone();
     let screen = s.screen.min(screens.len().saturating_sub(1));
     s.screen = screen;
     let on = monitors.get(screen).and_then(|m| s.state.screens.get(&m.0)).cloned().unwrap_or_default();
