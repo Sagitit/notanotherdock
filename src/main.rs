@@ -1323,6 +1323,11 @@ pub fn edit_config(edit: impl FnOnce(&mut config::Config)) {
     apply_settings_soon();
 }
 
+/// The docks show the widgets their settings have now.
+pub fn show_widgets() {
+    for_each_dock(|d| d.widgets_changed());
+}
+
 pub fn toggle_auto_hide() {
     let mut done = false;
     for_each_dock(|d| {

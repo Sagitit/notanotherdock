@@ -221,6 +221,8 @@ pub trait Widget {
     fn quick(&self) -> bool {
         false
     }
+    /// The mouse came onto it, or left.
+    fn hovered(&mut self, _on: bool) {}
     /// It was moved `dx` px to the right or `dy` up (by the mouse, or a turn of the wheel).
     fn knock(&mut self, _dx: f32, _dy: f32) {}
 }
@@ -392,6 +394,41 @@ pub fn in_center(cfg: &Config, id: WidgetId) -> bool {
     use crate::cards::tile::Tile;
     let list = cfg.widgets.center_widgets.iter().flatten();
     cfg.glass().liquid && !enabled(cfg, id) && list.filter_map(|w| Tile::read(w, 0)).any(|t| t.kind.widget() == Some(id))
+}
+
+/// The notification center's card for this widget, if it has one: it can be moved between there
+/// and the top bar or the dock.
+pub fn center_kind(id: WidgetId) -> Option<crate::cards::tile::Kind> {
+    crate::cards::tile::Kind::ALL.into_iter().find(|k| k.widget() == Some(id))
+}
+
+/// Takes a widget off the dock or the top bar and into the notification center (`into`), or out
+/// of there and back. It is never left in both.
+pub fn move_widget(cfg: &mut Config, id: WidgetId, into: bool) {
+    use crate::cards::tile::Tile;
+    let Some(kind) = center_kind(id) else { return };
+    let mut list = cfg.widgets.center_widgets.take().unwrap_or_else(|| crate::calendar::START.iter().map(|w| w.to_string()).collect());
+    let there = |w: &String| Tile::read(w, 0).is_some_and(|t| t.kind == kind);
+    if !into {
+        list.retain(|w| !there(w));
+    } else if !list.iter().any(there) {
+        list.push(Tile { id: 0, kind, size: kind.sizes()[0] }.words());
+    }
+    cfg.widgets.center_widgets = Some(list);
+    set_enabled(cfg, id, !into);
+}
+
+#[test]
+fn a_moved_widget_is_in_the_other_place_only() {
+    let mut cfg = Config::default();
+    cfg.appearance.background_color = "liquid".into();
+    cfg.widgets.weather = true;
+    move_widget(&mut cfg, WidgetId::Weather, true);
+    assert!(!enabled(&cfg, WidgetId::Weather) && in_center(&cfg, WidgetId::Weather));
+    move_widget(&mut cfg, WidgetId::Weather, false);
+    assert!(enabled(&cfg, WidgetId::Weather) && !in_center(&cfg, WidgetId::Weather));
+    assert!(!cfg.widgets.center_widgets.unwrap().iter().any(|w| w.starts_with("weather")));
+    assert!(center_kind(WidgetId::Music).is_none());
 }
 
 #[test]

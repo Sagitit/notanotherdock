@@ -616,6 +616,7 @@ impl Dock {
         for i in 0..self.strip.slots.len() {
             let zone = under.filter(|u| u.0 == i).and_then(|u| u.1);
             let w = &mut self.strip.slots[i];
+            w.widget.hovered(under.is_some_and(|u| u.0 == i));
             if w.hover != zone {
                 w.hover = zone;
                 if w.pressed != zone {
@@ -1217,6 +1218,11 @@ impl Dock {
                     self.widgets_changed();
                 }
             }
+            Some(3) => {
+                if self.edit_config(|c| crate::widgets::move_widget(c, id, true)) {
+                    self.widgets_changed();
+                }
+            }
             Some(k @ 100..300) => {
                 // Ids are 100 + its place in WidgetId::ALL, so a menu refreshed meanwhile still means it.
                 let Some(&new) = crate::widgets::WidgetId::ALL.get(k - 100) else { return true };
@@ -1304,6 +1310,9 @@ impl Dock {
             entries.push(Entry::Separator);
         }
         entries.push(Entry::item(1, "More settings\u{2026}", Some('\u{E713}')));
+        if self.cfg.glass().liquid && crate::widgets::center_kind(id).is_some() {
+            entries.push(Entry::item(3, "Move to Notification Center", Some('\u{E7ED}')));
+        }
         entries.push(Entry::item(2, "Remove widget", Some('\u{E711}')));
         let off = self.widgets_off();
         if !off.is_empty() {

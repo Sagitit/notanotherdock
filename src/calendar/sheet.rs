@@ -61,6 +61,8 @@ pub(super) struct Sheet {
     pub group: Option<Kind>,
     pub query: String,
     lit: Option<Spot>,
+    /// Said under it, after how to use it.
+    pub note: Option<&'static str>,
 }
 
 /// The kinds a search or a choice of kind leaves.
@@ -150,7 +152,7 @@ impl Sheet {
         let kids = panel.Children()?;
         kids.InsertAtTop(&frame)?;
         kids.InsertAtTop(&view)?;
-        let sheet = Sheet { panel, _glass: shards, frame, view, body, words, plus, shows: Vec::new(), kinds: Vec::new(), place, size, high: 0.0, scroll: 0.0, scroll_to: 0.0, group: None, query: String::new(), lit: None };
+        let sheet = Sheet { panel, _glass: shards, frame, view, body, words, plus, shows: Vec::new(), kinds: Vec::new(), place, size, high: 0.0, scroll: 0.0, scroll_to: 0.0, group: None, query: String::new(), lit: None, note: None };
         let _ = sheet.panel.SetOffset(v3(place.0, at.win.1 + 30.0 * s, 0.0));
         sheet.slide(at, true);
         Ok(sheet)
@@ -266,7 +268,9 @@ impl Sheet {
                 pen.text(name, r(47.0, y, 150.0, GROUP_H), 13.0, 500, -1, if chosen { white } else { ink }, 0.95)?;
             }
             // The foot.
-            pen.text("Drag a widget to where you want it, or click it to add it at the end.", r(20.0, h - BOTTOM, w - 130.0, BOTTOM), 13.0, 400, -1, ink, 0.6)?;
+            let how = "Drag a widget to where you want it, or click it to add it at the end.";
+            let foot = self.note.map_or_else(|| how.to_string(), |note| format!("{how} {note}"));
+            pen.text(&foot, r(20.0, h - BOTTOM, w - 130.0, BOTTOM), 13.0, 400, -1, ink, 0.6)?;
             let d = self.done();
             pen.fill(r(d[0], d[1], d[2], d[3]), 15.0, &pen.brush(blue(pen.dark), if self.lit == Some(Spot::Done) { 0.85 } else { 1.0 })?.cast()?);
             pen.text("Done", r(d[0], d[1], d[2], d[3]), 13.0, 600, 0, (1.0, 1.0, 1.0), 1.0)

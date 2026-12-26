@@ -156,15 +156,14 @@ struct Held {
     out: bool,
     /// Its place among its kind.
     at: usize,
-    /// Held by an edge, a widget is resized instead.
+    /// Held by its left edge, a widget is resized instead.
     stretch: Option<Stretch>,
 }
 
-/// A widget being dragged bigger or smaller by an edge.
+/// A widget being dragged bigger or smaller by its left edge. (Everything in the bar is laid out
+/// from the right, so that's the one edge that moves.)
 #[derive(Clone)]
 struct Stretch {
-    /// Its left edge.
-    left: bool,
     /// How wide it was, how wide the pointer wants it, and how wide it is in each of [`SIZES`].
     from: f32,
     wide: f32,
@@ -176,7 +175,7 @@ struct Stretch {
 
 impl Stretch {
     fn to(&mut self, by: f32) {
-        self.wide = self.from + if self.left { -by } else { by };
+        self.wide = self.from - by;
         // The nearest one. Two as wide as each other (nothing more to show): the one it had.
         let off = |i: usize| ((self.sizes[i] - self.wide).abs(), i != self.was);
         self.now = (0..3).min_by(|a, b| off(*a).0.total_cmp(&off(*b).0).then(off(*a).1.cmp(&off(*b).1))).unwrap_or(self.was);
@@ -192,15 +191,15 @@ impl Stretch {
 
 #[test]
 fn a_widget_dragged_by_its_edge_takes_the_nearest_size() {
-    let mut s = Stretch { left: true, from: 70.0, wide: 70.0, sizes: [35.0, 70.0, 180.0], was: 1, now: 1 };
-    let mut at = |by| {
+    let mut s = Stretch { from: 70.0, wide: 70.0, sizes: [35.0, 70.0, 180.0], was: 1, now: 1 };
+    let mut at = |by: f32| {
         s.to(by);
         (s.now, s.shown().round())
     };
     assert_eq!([at(5.0), at(30.0), at(-80.0)], [(1, 65.0), (0, 40.0), (2, 150.0)]);
     // Past the ends it gives only a little.
     assert_eq!([at(100.0), at(-400.0)], [(0, 32.0), (2, 184.0)]);
-    let mut same = Stretch { left: false, from: 70.0, wide: 70.0, sizes: [35.0, 70.0, 70.0], was: 2, now: 2 };
+    let mut same = Stretch { from: 70.0, wide: 70.0, sizes: [35.0, 70.0, 70.0], was: 2, now: 2 };
     same.to(3.0);
     assert_eq!(same.now, 2);
 }
@@ -1012,8 +1011,8 @@ impl Bar {
             SetCapture(self.hwnd);
         }
         let x = (from.x - self.monitor.left) as f32;
-        let stretch = match (part, self.edge_at(x)) {
-            (Part::Widget(id), Some(left)) => self.stretch(id, left, r.right - r.left),
+        let stretch = match part {
+            Part::Widget(id) if self.edge_at(x) => self.stretch(id, r.right - r.left),
             _ => None,
         };
         self.held = Some(Held { part, key, from, grip: x - r.left - (9.0 * self.s).round(), to_middle: (r.left + r.right) * 0.5 - x, x, moving: false, out: false, at, stretch });
@@ -1079,15 +1078,14 @@ impl Bar {
         self.parts.iter().find(|(_, r)| x >= r.left && x < r.right).map(|(p, _)| *p)
     }
 
-    /// On an edge of a widget, which can be dragged to resize it (true: the left one).
-    fn edge_at(&self, x: f32) -> Option<bool> {
-        let (_, r) = self.parts.iter().find(|(p, r)| matches!(p, Part::Widget(_)) && x >= r.left && x < r.right)?;
-        let grip = 5.0 * self.s;
-        if x < r.left + grip { Some(true) } else { (x >= r.right - grip).then_some(false) }
+    /// On a widget's left edge, which can be dragged to resize it. (Its right edge stays where it
+    /// is whatever its width, so there it's clicked and moved like the rest of it.)
+    fn edge_at(&self, x: f32) -> bool {
+        self.parts.iter().any(|(p, r)| matches!(p, Part::Widget(_)) && x >= r.left && x < r.right.min(r.left + 5.0 * self.s))
     }
 
     /// How a widget starts being resized.
-    fn stretch(&self, id: WidgetId, left: bool, from: f32) -> Option<Stretch> {
+    fn stretch(&self, id: WidgetId, from: f32) -> Option<Stretch> {
         let dwrite = self.gfx.dwrite();
         let brief = &self.shown.widgets.iter().find(|w| w.0 == id)?.1;
         let mut sizes = [0.0; 3];
@@ -1095,7 +1093,7 @@ impl Bar {
             *wide = self.lay(&dwrite, brief, size).ok()?.1.ceil() + 2.0 * (9.0 * self.s).round();
         }
         let was = SIZES.iter().position(|(key, _)| *key == self.shown.look.widget(id.key()))?;
-        Some(Stretch { left, from, wide: from, sizes, was, now: was })
+        Some(Stretch { from, wide: from, sizes, was, now: was })
     }
 
     /// Tells the tray where its icons are (apps ask, to open their own panels beside them).
@@ -1119,8 +1117,7 @@ impl Bar {
         let lit = self.hover.or(self.open);
         let mut at = lit.and_then(|p| self.parts.iter().find(|(q, _)| *q == p)).map(|(_, r)| *r);
         // Resized, it goes along with the pointer; the words take the nearest size.
-        // (By the right edge it only glides: everything in the bar is laid out from the right.)
-        let stretch = self.held.as_ref().filter(|h| h.moving).and_then(|h| h.stretch.as_ref()).filter(|s| s.left);
+        let stretch = self.held.as_ref().filter(|h| h.moving).and_then(|h| h.stretch.as_ref());
         if let (Some(r), Some(stretch)) = (&mut at, stretch) {
             // (Never narrower than what's still there: that changes at the next size, and glides.)
             let (t, name) = (self.along(), lit.map_or(String::new(), Part::name));
@@ -1768,6 +1765,7 @@ const POWER: usize = 100;
 const WINDOW: usize = 1000;
 pub const WIDGET_SETTINGS: usize = usize::MAX - 1;
 const WIDGET_OFF: usize = usize::MAX - 2;
+const WIDGET_TO_CENTER: usize = usize::MAX - 12;
 /// The three sizes of a widget.
 const SIZE: usize = usize::MAX - 9;
 const SIZES: [(&str, &str); 3] = [("small", "Small"), ("medium", "Medium"), ("large", "Large")];
@@ -1778,6 +1776,9 @@ fn size_menu(id: WidgetId) -> Vec<Entry> {
     let mut e = vec![Entry::Header(crate::menu::title_case(id.title()))];
     e.extend(SIZES.iter().enumerate().map(|(i, (key, name))| Entry::tick(SIZE + i, name, *key == now)));
     e.push(Entry::Separator);
+    if crate::widgets::center_kind(id).is_some() {
+        e.push(Entry::item(WIDGET_TO_CENTER, "Move to Notification Center", None));
+    }
     e.push(Entry::item(WIDGET_OFF, "Remove from the Bar", None));
     e.push(Entry::item(WIDGET_SETTINGS, &crate::menu::title_case(&format!("{} settings…", id.title())), None));
     e
@@ -2121,6 +2122,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         }
         match picked {
             Some(WIDGET_OFF) => crate::edit_config(|c| crate::widgets::set_enabled(c, id, false)),
+            Some(WIDGET_TO_CENTER) => crate::edit_config(|c| crate::widgets::move_widget(c, id, true)),
             Some(OPEN) => {
                 widget(id, |w| w.click(0));
             }
@@ -2403,14 +2405,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             LRESULT(0)
         }
-        // On the edge of a widget the pointer says that it can be resized.
+        // On a widget's left edge the pointer says that it can be resized.
         WM_SETCURSOR
             if with(hwnd, |b| {
                 let mut at = POINT::default();
                 let _ = unsafe { GetCursorPos(&mut at) };
                 match &b.held {
                     Some(h) => h.stretch.is_some(),
-                    None => b.edge_at((at.x - b.monitor.left) as f32).is_some(),
+                    None => b.edge_at((at.x - b.monitor.left) as f32),
                 }
             })
             .unwrap_or(false) =>
