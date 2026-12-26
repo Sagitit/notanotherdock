@@ -308,7 +308,9 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 pen.dot(x, y, 7.5, &pen.brush(dot, a)?.cast()?);
                 if low { middle("!", x, y - 0.5, 12.0, 700, WHITE, a) } else { pen.symbol(Symbol::Bolt, rect(x - 6.0, y - 6.0, x + 6.0, y + 6.0), 11.0, sign, a) }
             };
-            let (gone, come) = steps(wide);
+            // (The ring goes as the level comes, and the sign moves over from one to the other,
+            // so something is always there.)
+            let (gone, come) = (wide, wide);
             let words_now = format!("{percent}%");
             let text = battery_words(&m, name);
             // Made wide enough, its name joins: beside its ring, or under its percentage.
@@ -326,7 +328,6 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                     let number = m(&words, 22.0, 650);
                     let across = mix(number + marked, text.max(number + marked), named);
                     let left = x - (26.0 + 9.0 + across) / 2.0;
-                    pen.symbol(*symbol, rect(left, mid - 14.0, left + 26.0, mid + 14.0), 26.0, ink, 1.0)?;
                     let y = mid - 8.0 * named;
                     from(&words, left + 35.0, y, 22.0, 650, ink, 1.0)?;
                     if named_a > 0.0 {
@@ -372,10 +373,15 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                             pen.dot(bx, by, 0.6 + 1.2 * own[1] * (1.0 - q), &pen.brush(blend(c, WHITE, 0.3), 1.0 - q)?.cast()?);
                         }
                     }
-                    pen.symbol(*symbol, rect(x - 13.0, mid - 13.0, x + 13.0, mid + 13.0), 24.0, ink, 0.96)?;
                     badge(x + 15.0, mid + 15.0, 1.0)
                 })?;
             }
+            // Its sign, wherever it has got to.
+            let words = format!("{percent}%");
+            let number = m(&words, 22.0, 650) + if low || *charging { 21.0 } else { 0.0 };
+            let left = middle_x - (26.0 + 9.0 + mix(number, text.max(number), named)) / 2.0 + 13.0;
+            let (at, size) = (mix(x, left, wide), mix(24.0, 26.0, wide));
+            pen.symbol(*symbol, rect(at - size / 2.0, mid - size / 2.0, at + size / 2.0, mid + size / 2.0), size, ink, mix(0.96, 1.0, wide))?;
             Ok(())
         }
         Chip::Quote { symbol, price, change, up, points, old } => {
@@ -383,32 +389,31 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let a = if *old { 0.6 } else { 1.0 };
             let names = m(symbol, 15.0, 650).max(m(price, 17.0, 600));
             let need = quote_need(&m, symbol, price, change);
+            // The name and the change are on show however wide it is: they move from the middle
+            // to the sides. Only the price and the chart come and go.
             let wide = ease(0, room + 0.5 >= need);
-            let (gone, come) = steps(wide);
-            if come > 0.0 {
-                let a = a * come * fits(need);
-                let (l, rt) = (r.left + SIDE, r.right - SIDE);
-                from(symbol, l, mid - 10.5, 15.0, 650, ink, 0.97 * a)?;
-                from(price, l, mid + 10.5, 17.0, 600, ink, 0.97 * a)?;
+            let (l, rt) = (r.left + SIDE, r.right - SIDE);
+            let cw = m(change, 12.0, 650);
+            let name_w = m(symbol, 15.0, 650);
+            let name_x = mix(x - name_w / 2.0, l, wide);
+            from(symbol, name_x, mix(mid - 11.0, mid - 10.5, wide), 15.0, 650, ink, 0.97 * a)?;
+            // (The price arrives once the badge is out of its way.)
+            let more = a * ((wide - 0.6) / 0.4).clamp(0.0, 1.0) * fits(need);
+            if more > 0.0 {
+                from(price, name_x, mid + 10.5, 17.0, 600, ink, 0.97 * more)?;
                 let chart = rect(l + names + 16.0, mid - 20.0, rt, mid + 3.0);
-                if chart.right - chart.left > 20.0 && a > 0.02 {
-                    pen.faded(a, |_| s.chart(points, None, chart, chart.bottom + 3.0, c))?;
-                }
-                if on_glass {
-                    s.fill(rect(rt - m(change, 12.0, 650) - 10.0, mid + 4.5, rt, mid + 22.0), 6.0, c, a)?;
-                    s.text(change, rect(l + names, mid + 4.0, rt - 5.0, mid + 22.0), 12.0, 650, 1, on, a)?;
-                } else {
-                    s.text(change, rect(l + names + 8.0, mid + 3.5, rt, mid + 21.5), 12.0, 650, 1, c, a)?;
+                if chart.right - chart.left > 20.0 && more > 0.02 {
+                    pen.faded(more, |_| s.chart(points, None, chart, chart.bottom + 3.0, c))?;
                 }
             }
-            if gone < 1.0 {
-                let a = a * (1.0 - gone);
-                middle(symbol, x, mid - 11.0, 15.0, 650, ink, 0.97 * a)?;
-                let half = m(change, 12.0, 650) / 2.0 + 7.0;
-                s.fill(rect(x - half, mid + 1.0, x + half, mid + 21.0), 7.0, c, a)?;
-                middle(change, x, mid + 11.0, 12.0, 650, on, a)?;
-            }
-            Ok(())
+            // The change: a badge in the middle; beside the price it keeps it only on glass.
+            let at_x = mix(x, rt - cw / 2.0 - if on_glass { 5.0 } else { 0.0 }, wide);
+            let half = mix(cw / 2.0 + 7.0, cw / 2.0 + 5.0, wide);
+            let (top, bottom) = (mix(mid + 1.0, mid + if on_glass { 4.5 } else { 3.5 }, wide), mix(mid + 21.0, mid + if on_glass { 22.0 } else { 21.5 }, wide));
+            let badge = if on_glass { 1.0 } else { 1.0 - wide };
+            s.fill(rect(at_x - half, top, at_x + half, bottom), mix(7.0, 6.0, wide), c, a * badge)?;
+            let words = if on_glass { on } else { crate::widgets::fizz::mix(on, c, wide) };
+            middle(change, at_x, (top + bottom) / 2.0, 12.0, 650, words, a)
         }
         Chip::Weather { code, day, temp, word, brief, hint, hours, old, .. } => {
             let brief = hint.as_ref().unwrap_or(brief);
@@ -429,28 +434,31 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 *c = ease(1 + i as u32, fit > i);
             }
             let (more, count) = (come[0], come.iter().sum::<f32>());
-            let (gone, wide) = steps(wide);
-            if gone < 1.0 {
-                pen.faded(1.0 - gone, |_| {
-                    let k = mix(1.0, ((room - 14.0) / (44.0 + big)).clamp(1.0, 1.15), aside);
-                    let between = mix(0.0, 8.0 + ((room - (44.0 + big) * k) / 3.0).clamp(0.0, 14.0), aside);
-                    let all = 36.0 * k + between + big * k;
-                    sign(*code, *day, mix(x, x - all / 2.0 + 18.0 * k, aside), mid - 11.0 * (1.0 - aside), mix(30.0, 36.0 * k, aside))?;
-                    middle(temp, mix(x + 2.0, x + all / 2.0 - big * k / 2.0 + 2.0, aside), mid + mix(15.0, -1.0, aside), mix(18.0, 32.0 * k, aside), 400, ink, a * ((2.0 * aside - 1.0).abs() * 1.6 - 0.6).max(0.0))
-                })?;
-            }
+            // The sign and the temperature are on show at every width: they move to where the
+            // words leave them, never out and in again.
+            let narrow = {
+                let k = mix(1.0, ((room - 14.0) / (44.0 + big)).clamp(1.0, 1.15), aside);
+                let between = mix(0.0, 8.0 + ((room - (44.0 + big) * k) / 3.0).clamp(0.0, 14.0), aside);
+                let all = 36.0 * k + between + big * k;
+                let sign = (mix(x, x - all / 2.0 + 18.0 * k, aside), mid - 11.0 * (1.0 - aside), mix(30.0, 36.0 * k, aside));
+                (sign, (mix(x + 2.0, x + all / 2.0 - big * k / 2.0 + 2.0, aside), mid + mix(15.0, -1.0, aside), mix(18.0, 32.0 * k, aside)))
+            };
+            // Room to spare goes to bigger words first, then between the parts and around them.
+            let k = mix((room / words).clamp(1.0, 1.1), 1.0, more);
+            let spare = (room - words * k - 12.0 * more - HOUR * count).max(0.0) / (3.0 + count);
+            let (apart, hour) = (spare.min(16.0), HOUR + spare.min(12.0));
+            let all = words * k + apart * (1.0 + more) + 12.0 * more + hour * count;
+            let left = x - all / 2.0 + SIDE * k;
+            let t = m(temp, 36.0 * k, 400);
+            let after = left + t + 10.0 * k + apart;
+            let ((sx, sy, sk), (tx, ty, ts)) = narrow;
+            // (Sign after temperature when wide: they pass each other apart, the sign above.)
+            sign(*code, *day, mix(sx, after + 9.0 * k, wide), mix(sy, mid - 17.0 * k, wide), mix(sk, 22.0 * k, wide))?;
+            middle(temp, mix(tx, left + t / 2.0, wide), mix(ty, mid - 1.0, wide), mix(ts, 36.0 * k, wide), 400, ink, a)?;
+            let come_in = ((wide - 0.4) / 0.6).clamp(0.0, 1.0);
             if wide > 0.0 {
-                let seen = wide * fits(words);
-                // Room to spare goes to bigger words first, then between the parts and around them.
-                let k = mix((room / words).clamp(1.0, 1.1), 1.0, more);
-                let spare = (room - words * k - 12.0 * more - HOUR * count).max(0.0) / (3.0 + count);
-                let (apart, hour) = (spare.min(16.0), HOUR + spare.min(12.0));
-                let all = words * k + apart * (1.0 + more) + 12.0 * more + hour * count;
-                let left = x - all / 2.0 + SIDE * k;
-                let t = m(temp, 36.0 * k, 400);
-                from(temp, left, mid - 1.0, 36.0 * k, 400, ink, a * seen)?;
-                let l = left + t + 10.0 * k + apart;
-                pen.faded(seen, |_| sign(*code, *day, l + 9.0 * k, mid - 17.0 * k, 22.0 * k))?;
+                let seen = come_in * fits(words);
+                let l = after;
                 from(word, l, mid + 1.0, 14.0 * k, 600, ink, a * seen)?;
                 from(brief, l, mid + 17.5 * k, 12.0 * k, 500, ink, a * seen * 0.95)?;
                 let shown = more * wide;
@@ -540,6 +548,7 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let words = below(value, detail);
             let need = 2.0 * SIDE + 34.0 + m(name, 14.0, 650).min(150.0).max(m(&words, 12.0, 400));
             let wide = ease(0, room + 0.5 >= need.min(140.0));
+            // (The words cross over one after the other; the sign stays all along.)
             let (gone, come) = steps(wide);
             if come > 0.0 {
                 pen.faded(come * fits(need.min(140.0)), |pen| {
@@ -547,7 +556,6 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                         pen.level(at.pill, *f, [0.0; 2], None, under, if on_glass { if s.dark() { 0.78 } else { 0.6 } } else if s.dark() { 0.85 } else { 0.62 })?;
                     }
                     let l = r.left + SIDE;
-                    pen.symbol(Symbol::Download, rect(l - 1.0, mid - 13.0, l + 25.0, mid + 13.0), 24.0, ink, 1.0)?;
                     s.text(name, rect(l + 34.0, mid - 20.0, r.right - SIDE, mid + 1.0), 14.0, 650, -1, ink, 0.98)?;
                     s.text(&words, rect(l + 34.0, mid, r.right - SIDE, mid + 19.0), 12.0, 400, -1, ink, 0.9)
                 })?;
@@ -567,9 +575,20 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                     if let Some(f) = full.filter(|f| *f > 0.0) {
                         pen.arc(x, mid, 23.6, 5.0, 0.0, f, blue, 1.0)?;
                     }
-                    pen.symbol(Symbol::Download, rect(x - 12.0, mid - 12.0, x + 12.0, mid + 12.0), 22.0, ink, 1.0)
+                    Ok(())
                 })?;
             }
+            // Its sign, wherever it has got to.
+            let ring = {
+                let much = full.map(|f| format!("{:.0}%", f * 100.0)).unwrap_or_default();
+                let brief = RING + 8.0 + m(&much, 17.0, 650) + 6.0;
+                let aside = ease(1, !much.is_empty() && room + 0.5 >= brief);
+                let size = 17.0 + ((room - brief) / 20.0).clamp(0.0, 1.0) * 4.0;
+                let apart = ((room - brief) / 3.0).clamp(0.0, 16.0);
+                (x - (8.0 + apart + m(&much, size, 650)) / 2.0 * aside).max(r.left + RING / 2.0)
+            };
+            let (at, half) = (mix(ring, r.left + SIDE + 12.0, wide), mix(12.0, 13.0, wide));
+            pen.symbol(Symbol::Download, rect(at - half, mid - half, at + half, mid + half), mix(22.0, 24.0, wide), ink, 1.0)?;
             Ok(())
         }
         Chip::Limit { .. } => Ok(()),

@@ -197,6 +197,9 @@ pub(super) fn picture(at: &At, s: f32, size: [f32; 3], draw: impl FnOnce(&Pen) -
     Ok(brush)
 }
 
+/// The size a card is at while pressed.
+const PRESSED: f32 = 0.97;
+
 /// How much of what's left to scroll goes in `dt` ms.
 pub(super) fn nearer(dt: f32) -> f32 {
     1.0 - (-dt / 65.0).exp()
@@ -1016,11 +1019,25 @@ impl Shelf {
             }
             None => Held::Card { id: t.id, x, y },
         });
+        if let Some(Held::Card { id, .. }) = self.held {
+            self.give(&at.gfx.compositor, at.s, id, true);
+        }
         self.feel(&at.gfx.compositor);
         if self.sizing().is_some() {
             self.lay(at, false);
         }
         true
+    }
+
+    /// A card pressed gives a little, and comes back when let go.
+    fn give(&self, c: &Compositor, s: f32, id: u32, down: bool) {
+        let (Some(p), Some(t)) = (self.pieces.get(&id), self.tiles.iter().find(|t| t.id == id)) else { return };
+        let (w, h) = t.size.dips();
+        let _ = p.holder.SetCenterPoint(v3(w * s / 2.0, h * s / 2.0, 0.0));
+        let k = if down { PRESSED } else { 1.0 };
+        if let Ok(v) = p.holder.cast() {
+            spring(c, &v, "Scale", v3(k, k, 1.0));
+        }
     }
 
     /// Where a card's place is among the others (DIPs).
@@ -1187,6 +1204,10 @@ impl Shelf {
                 self.lay(at, false);
                 self.feel(&at.gfx.compositor);
             }
+            Some(Held::Card { id, .. }) => {
+                self.held = None;
+                self.give(&at.gfx.compositor, at.s, id, false);
+            }
             Some(_) => self.held = None,
             None => return false,
         }
@@ -1238,6 +1259,7 @@ impl Shelf {
                 }
             }
             Some(Held::Card { id, .. }) => {
+                self.give(&at.gfx.compositor, at.s, *id, false);
                 let id = *id;
                 self.held = None;
                 let card = self.card_at(at, x, y).filter(|(t, ..)| t.id == id && !self.editing);

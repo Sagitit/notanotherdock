@@ -433,6 +433,8 @@ struct Bar {
     whole: Vec<WidgetId>,
     parts: Vec<(Part, D2D_RECT_F)>,
     hover: Option<Part>,
+    /// The mouse button is down on what's lit.
+    down: bool,
     /// Its menu or panel is open: it stays lit.
     open: Option<Part>,
     tracking: bool,
@@ -786,6 +788,7 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         whole: Vec::new(),
         parts: Vec::new(),
         hover: None,
+        down: false,
         open: None,
         tracking: false,
         covered: false,
@@ -1048,6 +1051,12 @@ impl Bar {
         }
     }
 
+    fn pushed(&mut self, down: bool) {
+        if std::mem::replace(&mut self.down, down) != down {
+            self.light();
+        }
+    }
+
     /// A press on something that can be dragged is held until it's let go.
     fn hold(&mut self, part: Part) -> bool {
         let (key, at) = match part {
@@ -1207,6 +1216,8 @@ impl Bar {
         let _ = self.pill.SetImplicitAnimations(&self.glide);
         let strength = match (at.is_some(), self.open.is_some()) {
             (false, _) => 0.0,
+            // Held down: liquid glass lights fully at once; Windows' own buttons go fainter.
+            _ if self.down && self.hover == lit => if crate::motion::soft() { 0.32 } else { 0.11 },
             (true, false) => 0.18,
             (true, true) => 0.32,
         };
@@ -2377,7 +2388,26 @@ fn wheel(hwnd: HWND, part: Part, delta: i32) {
 fn tick(hwnd: HWND) {
     unsafe { SetTimer(hwnd, TIMER_TICK, crate::dock::next_second(), None) };
     freshen();
+    move_on();
     look();
+}
+
+/// Stocks that don't all fit move on by themselves, as the dock's do (see `stocks_scroll`):
+/// every 5 s, and not while the mouse is on them.
+fn move_on() {
+    thread_local! {
+        static SINCE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    }
+    let id = WidgetId::Stocks;
+    let wanted = WIDGET_CFG.with(|c| c.borrow().stocks_scroll) && !crate::motion::reduced() && CUT.with(|c| c.borrow().contains(&id));
+    let pointed = BARS.with(|b| b.try_borrow().is_ok_and(|bars| bars.iter().any(|b| b.hover == Some(Part::Widget(id)))));
+    let due = SINCE.get().is_some_and(|t| t.elapsed().as_secs_f32() >= 4.9);
+    if !wanted || pointed || due || SINCE.get().is_none() {
+        SINCE.set(Some(std::time::Instant::now()));
+    }
+    if wanted && !pointed && due && turn(id, 1) {
+        widgets_changed();
+    }
 }
 
 /// A held tray icon or widget was let go: a click if it wasn't moved, otherwise it stays where it is.
@@ -2452,6 +2482,7 @@ fn hovered(hwnd: HWND, part: Option<Part>) {
             return false;
         }
         b.hover = part;
+        b.down = false;
         entered = part;
         // With a menu open, pointing at another title opens that one.
         let other = part.is_some_and(|p| p.has_menu() && b.open.is_some_and(|o| o.has_menu() && o != p));
@@ -2486,17 +2517,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            with(hwnd, |b| b.tracking = false);
+            with(hwnd, |b| {
+                b.tracking = false;
+                b.pushed(false);
+            });
             hovered(hwnd, None);
             LRESULT(0)
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            if let Some(part) = at() && !with(hwnd, |b| b.hold(part)).unwrap_or(false) {
-                press(hwnd, part);
+            if let Some(part) = at() {
+                with(hwnd, |b| b.pushed(true));
+                if !with(hwnd, |b| b.hold(part)).unwrap_or(false) {
+                    press(hwnd, part);
+                }
             }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            with(hwnd, |b| b.pushed(false));
             if let Some(held) = with(hwnd, |b| b.held.take()).flatten() {
                 unsafe {
                     let _ = ReleaseCapture();
@@ -2507,6 +2545,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         WM_CAPTURECHANGED => {
             with(hwnd, |b| {
+                b.pushed(false);
                 if b.held.take().is_some_and(|h| h.moving) {
                     crate::calendar::desktop::uncarry();
                     b.refresh();

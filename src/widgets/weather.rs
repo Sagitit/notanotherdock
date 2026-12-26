@@ -161,6 +161,11 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     Some(f(g.get_or_insert_with(State::default)))
 }
 
+/// Where the weather's city is, once it has been looked up.
+pub fn known_place() -> Option<(f64, f64)> {
+    STATE.lock().ok()?.as_ref()?.place.as_ref().map(|p| (p.0, p.1))
+}
+
 /// Fetches when the city or unit changed, every 15 minutes, and every 2 after a failure.
 fn start() {
     if STARTED.swap(true, Ordering::Relaxed) {
@@ -450,7 +455,7 @@ impl Widget for WeatherWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: if show_extra { 2 } else if show_word { 1 } else { 0 }, page: 0, ..Default::default() })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: if show_extra { 2 } else if show_word { 1 } else { 0 }, page: 0, eases: true, ..Default::default() })
     }
 
     fn brief(&self) -> super::Brief {

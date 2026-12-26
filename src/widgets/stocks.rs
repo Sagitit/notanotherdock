@@ -410,7 +410,7 @@ impl Widget for StocksWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: fit as u8, page: first as u32, ..Default::default() })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: fit as u8, page: first as u32, eases: true, ..Default::default() })
     }
 
     fn moving(&self) -> bool {

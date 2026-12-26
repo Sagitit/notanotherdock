@@ -33,7 +33,7 @@ impl Dock {
                 Some(i) => {
                     let mut slot = old.remove(i);
                     if !slot.widget.update(&self.cfg.widgets) {
-                        self.drop_slot(&slot);
+                        self.see_off(slot);
                         changed = true;
                         continue;
                     }
@@ -56,7 +56,7 @@ impl Dock {
             self.strip.slots.push(slot);
         }
         for slot in old {
-            self.drop_slot(&slot);
+            self.see_off(slot);
             changed = true;
         }
         let now = held_id.and_then(|id| self.strip.slots.iter().position(|w| w.widget.id() == id));
@@ -160,12 +160,13 @@ impl Dock {
             if light_on_top { kids.InsertAbove(&light, &sprite)? } else { kids.InsertBelow(&light, &ghost)? }
             kids.InsertBelow(&rim, label)?;
         }
-        // Comes in softly.
+        // Comes in softly, once the others have begun to make room for it.
         let mut fx_until = None;
         if !self.visuals.assembling && self.cfg.dock_ms() > 0 {
-            let d = self.cfg.dock_ms().max(180);
+            let d = self.cfg.dock_ms().max(180) * 8 / 5;
             let fade = c.CreateScalarKeyFrameAnimation()?;
             fade.InsertKeyFrame(0.0, 0.0)?;
+            fade.InsertKeyFrame(0.35, 0.0)?;
             fade.InsertKeyFrame(1.0, 1.0)?;
             fade.SetDuration(ms(d))?;
             island.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
@@ -217,6 +218,40 @@ impl Dock {
             want: (0.0, None),
             squeezed: None,
         })
+    }
+
+    /// A widget that's no longer on the dock shrinks and fades where it was, while the others
+    /// close up, and is let go once it's out of sight.
+    fn see_off(&mut self, slot: crate::widgets::slot::WidgetSlot) {
+        let dur = self.cfg.dock_ms();
+        if dur == 0 || crate::motion::still() || self.visuals.assembling || self.visibility.hidden || self.visibility.tucked {
+            return self.drop_slot(&slot);
+        }
+        let c = self.gfx.compositor.clone();
+        let centre = v3(slot.state.w / 2.0, self.metrics().plate_h / 2.0, 0.0);
+        // Gone before the others, closing up, reach where it was.
+        let lasts = crate::motion::ms_dock(if crate::motion::soft() { 160 } else { 120 }).max(1);
+        let curve = if crate::motion::soft() { ((0.3, 0.0), (0.6, 1.0)) } else { ((0.3, 0.0), (1.0, 1.0)) };
+        for v in slot.island.cast::<Visual>().into_iter().chain(slot.content()) {
+            let run = || -> Result<()> {
+                let ease = c.CreateCubicBezierEasingFunction(v2(curve.0.0, curve.0.1), v2(curve.1.0, curve.1.1))?;
+                let fade = c.CreateScalarKeyFrameAnimation()?;
+                fade.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease)?;
+                fade.SetDuration(ms(lasts))?;
+                v.StartAnimation(&HSTRING::from("Opacity"), &fade)?;
+                if !crate::motion::reduced() {
+                    v.SetCenterPoint(centre)?;
+                    let shrink = c.CreateVector3KeyFrameAnimation()?;
+                    shrink.InsertKeyFrameWithEasingFunction(1.0, v3(0.85, 0.85, 1.0), &ease)?;
+                    shrink.SetDuration(ms(lasts))?;
+                    v.StartAnimation(&HSTRING::from("Scale"), &shrink)?;
+                }
+                Ok(())
+            };
+            let _ = run();
+        }
+        self.strip.gone.push(slot);
+        unsafe { SetTimer(self.hwnd, super::TIMER_GONE, super::return_ms(dur), None); }
     }
 
     pub(super) fn drop_slot(&self, slot: &crate::widgets::slot::WidgetSlot) {
@@ -292,6 +327,7 @@ impl Dock {
             if !busy {
                 slot.widget.leaving();
             }
+            let _shade = crate::cards::Shade::under_words(ctx.cfg, ctx.light);
             if let Ok(drawn) = slot.widget.draw(&ctx, &target) {
                 slot.drawn = key;
                 // The new picture takes over: it shows on the widget, the last on the ghost.

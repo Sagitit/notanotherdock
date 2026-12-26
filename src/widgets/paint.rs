@@ -134,6 +134,10 @@ impl Paint<'_> {
             layout.GetMetrics(&mut m)?;
             let clip = D2D_RECT_F { left: self.ox + x, top: self.oy, right: self.ox + right, bottom: self.oy + self.h };
             self.d.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+            // (Not under emoji: drawn twice they would show in colour twice.)
+            for &(down, strength) in if matches!(face, Face::Emoji) { &[][..] } else { crate::cards::shade(colour) } {
+                self.d.DrawTextLayout(D2D_POINT_2F { x: self.ox + x, y: self.oy + mid - size + down * self.s }, &layout, &self.brush((0.0, 0.0, 0.0), strength * a)?, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            }
             self.d.DrawTextLayout(D2D_POINT_2F { x: self.ox + x, y: self.oy + mid - size }, &layout, &self.brush(colour, a)?, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             self.d.PopAxisAlignedClip();
             Ok(m.widthIncludingTrailingWhitespace)

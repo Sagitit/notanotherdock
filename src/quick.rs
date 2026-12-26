@@ -1298,8 +1298,10 @@ impl Quick {
                 self.carry.shards.get_mut().dress(&self.carry.gfx, &cfg, s);
             } else if !self.soft {
                 self.shards.get_mut().clear();
-                self.hide_held();
                 self.carry.shards.get_mut().clear();
+                if self.drag.is_none() {
+                    self.hide_held();
+                }
             }
             moved
         }
@@ -1571,13 +1573,7 @@ impl Quick {
             (w, h) = (r.right - r.left, r.bottom - r.top);
             (grab_x, grab_y) = (grab_x.min(w - h * 0.3), grab_y.min(h));
         }
-        let (mut l, mut t) = (d.at.0 - grab_x, d.at.1 - grab_y - self.lift());
-        if !self.soft {
-            // (This look draws on the panel alone: the tile stays inside it, never cut off.)
-            let panel = self.stage.panel();
-            let room = |v: f32, size: f32, all: i32| v.clamp(size * 0.03, (all as f32 - size * 1.03).max(size * 0.03));
-            (l, t) = (room(l, w, panel.right - panel.left), room(t, h, panel.bottom - panel.top));
-        }
+        let (l, t) = (d.at.0 - grab_x, d.at.1 - grab_y - self.lift());
         D2D_RECT_F { left: l, top: t, right: l + w, bottom: t + h }
     }
 
@@ -1650,7 +1646,7 @@ impl Quick {
         let dropped = self.drag_rect(&d);
         self.keep();
         self.dropped = Some((d.item, dropped));
-        self.move_tiles(|q| q.returning = q.soft.then_some(d.item));
+        self.move_tiles(|q| q.returning = Some(d.item));
         true
     }
 
@@ -1942,6 +1938,8 @@ impl Quick {
             if self.soft {
                 self.shards.borrow_mut().show(&self.gfx, &self.panel, &self.pieces.borrow());
                 let _ = self.paint_held();
+            } else {
+                let _ = self.paint_win_held();
             }
         }
         self.glide.borrow_mut().stale = false;
@@ -1949,6 +1947,27 @@ impl Quick {
 
     /// Draws the panel's own picture; `controls`: the soft look's controls on it.
     fn paint(&self, controls: bool) -> Result<()> {
+        if !self.soft {
+            self.held_at.set(None);
+        }
+        self.paint_on(&self.surface, controls, None)
+    }
+
+    /// The Windows looks' carried tile, on its own surface in its own window: whole wherever
+    /// it's taken. (After the panel: only one drawing at a time.)
+    fn paint_win_held(&self) -> Result<()> {
+        let Some((hit, Item::Tile(tile), r)) = self.held_at.get() else {
+            self.hide_held();
+            return Ok(());
+        };
+        let (w, h) = self.win_held_size(r);
+        self.held_surface.Resize(SizeInt32 { Width: w, Height: h })?;
+        self.paint_on(&self.held_surface, true, Some((hit, tile, r)))?;
+        self.show_win_held(r, (w, h));
+        Ok(())
+    }
+
+    fn paint_on(&self, surface: &CompositionDrawingSurface, controls: bool, only: Option<(Hit, Tile, D2D_RECT_F)>) -> Result<()> {
         let s = self.s;
         let (dark, accent) = crate::settings::theme();
         // How round the tiles and buttons are.
@@ -1957,11 +1976,16 @@ impl Quick {
         let l = live();
         let muted = self.volume.is_some_and(|(_, m)| m);
         unsafe {
-            let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
+            let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
             let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
             ctx.SetDpi(96.0, 96.0);
-            ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
+            // (One tile by itself: from its own corner, a margin round it.)
+            let shift = only.map_or((0.0, 0.0), |(_, _, r)| {
+                let edge = (12.0 * s).ceil();
+                (r.left - edge, r.top - edge)
+            });
+            ctx.SetTransform(&Matrix3x2::translation(off.x as f32 - shift.0, off.y as f32 - shift.1));
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = (|| -> Result<()> {
                 let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a }, None);
@@ -2032,7 +2056,7 @@ impl Quick {
 
                 // Your tiles, then (while choosing) the ones you could add, fading in.
                 let mut cells: Vec<(Hit, Tile)> = self.visible_tiles().map(|(i, tile)| (Hit::Tile(i), tile)).collect();
-                if et > 0.0 {
+                if et > 0.0 && only.is_none() {
                     let spares = self.spares();
                     cells.extend(spares.iter().enumerate().map(|(i, &t)| (Hit::Spare(i), t)));
                     let ay = self.add_y();
@@ -2047,6 +2071,9 @@ impl Quick {
                 let rects = self.tile_rects();
                 let dragged = self.drag.filter(|d| d.started);
                 cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.item == Item::Tile(*t)));
+                if let Some((hit, tile, _)) = only {
+                    cells = vec![(hit, tile)];
+                }
                 for (hit, tile) in cells {
                     let spare = matches!(hit, Hit::Spare(_));
                     let lifted = dragged.filter(|d| d.item == Item::Tile(tile));
@@ -2058,12 +2085,20 @@ impl Quick {
                         }
                         None => rects.iter().find(|x| x.0 == Item::Tile(tile)).map_or_else(|| self.rect(hit), |x| x.1),
                     };
-                    if lifted.is_some() {
-                        let sh = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left, top: r.top + 4.0 * s, right: r.right, bottom: r.bottom + 4.0 * s }, radiusX: tile_r + 1.0 * s, radiusY: tile_r + 1.0 * s };
+                    // What's carried (or on its way home) is drawn in its own window.
+                    let carried = self.returning == Some(Item::Tile(tile)) || lifted.is_some();
+                    if carried && only.is_none() {
+                        self.held_at.set(Some((hit, Item::Tile(tile), r)));
+                        continue;
+                    }
+                    if only.is_some() {
+                        // A little card under it and its name, so both read over anything.
+                        let card = D2D_RECT_F { left: r.left - 4.0 * s, top: r.top - 4.0 * s, right: r.right + 4.0 * s, bottom: r.bottom + LABEL_H * s + 2.0 * s };
+                        let sh = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: card.left, top: card.top + 4.0 * s, right: card.right, bottom: card.bottom + 4.0 * s }, radiusX: tile_r + 1.0 * s, radiusY: tile_r + 1.0 * s };
                         ctx.FillRoundedRectangle(&sh, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.28 }, None)?);
                         // Solid underneath, so the tiles it passes over don't show through.
                         let base = if dark { D2D1_COLOR_F { r: 0.17, g: 0.17, b: 0.18, a: 0.97 } } else { D2D1_COLOR_F { r: 0.95, g: 0.95, b: 0.96, a: 0.97 } };
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: tile_r, radiusY: tile_r }, &ctx.CreateSolidColorBrush(&base, None)?);
+                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: card, radiusX: tile_r + 1.0 * s, radiusY: tile_r + 1.0 * s }, &ctx.CreateSolidColorBrush(&base, None)?);
                     }
                     let shown = |draw: &mut dyn FnMut() -> Result<()>| -> Result<()> { if spare { in_add(draw) } else { draw() } };
                     shown(&mut || {
@@ -2154,6 +2189,10 @@ impl Quick {
                     let lr = D2D_RECT_F { left: r.left - 4.0 * s, top: r.bottom + 2.0 * s, right: r.right + 4.0 * s, bottom: r.bottom + LABEL_H * s };
                     text(&label, lr, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(if spare { 0.6 } else { 0.9 })?.cast()?, ui)
                     })?;
+                }
+
+                if only.is_some() {
+                    return Ok(());
                 }
 
                 // Sliders, under a line across.

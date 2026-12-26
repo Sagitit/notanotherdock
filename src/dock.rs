@@ -550,6 +550,8 @@ struct WidgetStrip {
     /// A widget is held, or gliding back after being let go: the window spans the whole screen
     /// width until then, so it isn't cut off past the dock's ends.
     wide_until: Option<std::time::Instant>,
+    /// Widgets on their way off the dock.
+    gone: Vec<crate::widgets::slot::WidgetSlot>,
 }
 
 #[derive(Default)]
@@ -568,6 +570,8 @@ struct DockPointer {
     file_drop: Option<FileDrop>,
     /// The icon held down, and the shade on it.
     pressed: Option<(SpriteVisual, SpriteVisual)>,
+    /// The icon drawn in while it's held down (the Windows looks).
+    dip: Option<usize>,
     /// The mouse is at the edge under the hidden dock, not yet long enough.
     dwelling: bool,
     /// The app just dragged off the dock: it puffs away.
@@ -742,6 +746,7 @@ impl Dock {
                 lively_on: false,
                 lively_at: std::time::Instant::now(),
                 wide_until: None,
+                gone: Vec::new(),
                 out: None,
                 visitor: None,
             },
@@ -1086,6 +1091,7 @@ impl Dock {
         self.visuals.grain = if self.cfg.glass().grain { self.make_grain().ok() } else { None };
         self.items.clear();
         self.gone.clear();
+        self.strip.gone.clear();
         self.tooltip.label_for = None;
         self.pointer.hovering = false;
         self.prepare_icons();
@@ -1357,6 +1363,10 @@ impl Dock {
             let mark = c.CreateSpriteVisual()?;
             mark.SetBrush(&brush)?;
             mark.SetOpacity(0.0)?;
+            // A second window's mark comes in and the first makes room, rather than jumping.
+            if let Some(a) = &self.visuals.anims {
+                mark.SetImplicitAnimations(a)?;
+            }
             dot.Children()?.InsertAtTop(&mark)?;
             marks.push(mark);
         }
@@ -1618,9 +1628,9 @@ impl Dock {
             let _ = item.dot.SetOpacity(if open == 0 || self.indicator_hidden() { 0.0 } else { 1.0 });
             items.push(item);
         }
-        // With liquid glass, an icon that leaves shrinks away where it was (or puffs, if it was
+        // An icon that leaves shrinks away where it was (with liquid glass it puffs, if it was
         // dragged off).
-        let lingers = crate::motion::soft() && !crate::motion::reduced() && self.cfg.dock_ms() > 0 && self.built
+        let lingers = !crate::motion::reduced() && self.cfg.dock_ms() > 0 && self.built
             && !self.visibility.hidden && !self.visibility.tucked;
         let poof = self.pointer.poof.take();
         let mut going = Vec::new();
@@ -1684,13 +1694,20 @@ impl Dock {
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
         let dur = self.cfg.dock_ms();
+        // The Windows looks leave the way Windows' own things do: quicker, gathering speed.
+        let soft = crate::motion::soft();
         for (mut it, sides) in going {
-            let puffs = poof.as_ref() == Some(&it.key);
-            let lasts = if puffs { 220 } else { 300 };
+            let dragged_off = poof.as_ref() == Some(&it.key);
+            let puffs = dragged_off && soft;
+            let lasts = if !soft { EXIT_MS } else if puffs { 220 } else { 300 };
             let fade = || -> Result<()> {
                 for v in [&it.slot.cast::<Visual>()?, &it.dot.cast::<Visual>()?] {
                     let a = c.CreateScalarKeyFrameAnimation()?;
-                    a.InsertKeyFrame(1.0, 0.0)?;
+                    if soft {
+                        a.InsertKeyFrame(1.0, 0.0)?;
+                    } else {
+                        a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &c.CreateCubicBezierEasingFunction(v2(EXIT_CURVE.0.0, EXIT_CURVE.0.1), v2(EXIT_CURVE.1.0, EXIT_CURVE.1.1))?)?;
+                    }
                     a.SetDuration(ms(crate::motion::ms_dock(lasts).max(1)))?;
                     v.StartAnimation(h!("Opacity"), &a)?;
                 }
@@ -1699,6 +1716,10 @@ impl Dock {
             let _ = fade();
             if puffs {
                 glide_firm(&c, &it.props, "Lift", &mut it.lift, 0.5, dur);
+            } else if !soft {
+                // (One dragged off shrinks where it was let go of; the others close up.)
+                let lasts = crate::motion::ms_dock(lasts);
+                glide_eased(&c, &it.props, "A", &mut it.appear, LEFT_SIZE, lasts, EXIT_CURVE);
             } else {
                 let at = |i: usize| self.rest.centers[i];
                 let to = match sides {
@@ -1726,12 +1747,19 @@ impl Dock {
             }
         }
         self.gone.clear();
+        for slot in std::mem::take(&mut self.strip.gone) {
+            self.drop_slot(&slot);
+        }
     }
 
-    /// Shades the icon held down (liquid glass).
+    /// Shows the icon held down: shaded in liquid glass, drawn in a little in the Windows looks
+    /// (as on the taskbar; it springs back when let go).
     fn press(&mut self, i: usize) {
         self.unpress();
         if !crate::motion::soft() {
+            if self.cfg.dock_ms() > 0 && !crate::motion::reduced() {
+                self.dip(i);
+            }
             return;
         }
         let it = &self.items[i];
@@ -1749,9 +1777,27 @@ impl Dock {
         self.pointer.pressed = shade().ok().map(|s| (it.sprite.clone(), s));
     }
 
+    fn dip(&mut self, i: usize) {
+        self.pointer.dip = Some(i);
+        let c = self.gfx.compositor.clone();
+        let (icon_y, _, _) = self.rows();
+        let down = icon_y - self.metrics().base * DIP / 2.0;
+        let lasts = crate::motion::ms_dock(PRESS_MS);
+        if let Some(it) = self.items.get_mut(i) {
+            // Quicker down than the spring back up.
+            let curve = ((0.0, 0.0), (0.0, 1.0));
+            glide_eased(&c, &it.props, "Lift", &mut it.lift, -DIP, lasts, curve);
+            glide_eased(&c, &it.props, "Y", &mut it.y, down, lasts, curve);
+        }
+    }
+
     fn unpress(&mut self) {
         if let Some((sprite, shade)) = self.pointer.pressed.take() {
             let _ = sprite.Children().and_then(|c| c.Remove(&shade));
+        }
+        if self.pointer.dip.take().is_some() {
+            let mouse = self.pointer.hovering.then_some(self.pointer.mouse.0);
+            self.apply(mouse);
         }
     }
 
@@ -2266,9 +2312,10 @@ impl Dock {
                 set(p, "C", l.centers[i] - rest.centers[i]);
                 set(p, "S", l.scales[i]);
             }
-            glide(&c, p, "Y", &mut it.y, icon_y, dur);
+            let down = if self.pointer.dip == Some(i) { DIP } else { 0.0 };
+            glide(&c, p, "Y", &mut it.y, icon_y - m.base * down / 2.0, dur);
             // Files held over the Recycle Bin: it rises a little to take them.
-            let lift = if it.bin && bin_target || drag.is_some_and(|d| d.group == Some(i)) { 0.12 } else { 0.0 };
+            let lift = if it.bin && bin_target || drag.is_some_and(|d| d.group == Some(i)) { 0.12 } else { -down };
             glide(&c, p, "Lift", &mut it.lift, lift, dur);
         }
 
@@ -5198,6 +5245,15 @@ fn remove_room(s: f32) -> f32 {
     34.0 * s
 }
 
+/// How much smaller an icon is drawn while held down, and how long it takes to get there.
+const DIP: f32 = 0.14;
+const PRESS_MS: u32 = 90;
+/// How long something takes to leave in the Windows looks, on Windows' own curve for that, and
+/// the size it's at when it's gone.
+const EXIT_MS: u32 = 167;
+const EXIT_CURVE: ((f32, f32), (f32, f32)) = ((0.7, 0.0), (1.0, 0.5));
+const LEFT_SIZE: f32 = 0.6;
+
 /// The spring things on the dock slide on (worked out once).
 fn return_ms(dur:u32)->u32 {
     let spring=(dock_spring().1*dur as f32/140.).ceil() as u32;
@@ -5437,7 +5493,7 @@ fn side_rails_keep_their_reveal_strip_at_the_outer_edge() {
 }
 
 fn widget_scale(cfg: &Config, m: &Metrics) -> f32 {
-    m.s * ((cfg.layout.icon_size + 2. * cfg.layout.padding) / 70.).clamp(0.6, 1.4)
+    m.s * ((cfg.layout.icon_size + 2. * cfg.layout.padding) / 70.).clamp(0.45, 1.4)
 }
 
 fn widget_ctx<'a>(gfx: &'a Gfx, cfg: &'a Config, m: &Metrics, c: &'a Compositor, id: crate::widgets::WidgetId, hover: Option<usize>, pressed: Option<usize>, width: Option<f32>) -> crate::widgets::Ctx<'a> {

@@ -1133,6 +1133,19 @@ impl Quick {
         (panel.left + (r.left - edge).round() as i32, panel.top + (r.top + self.lift() - edge).round() as i32)
     }
 
+    /// How big the Windows looks' carried tile's window is: a margin, and its name under it.
+    pub(super) fn win_held_size(&self, r: D2D_RECT_F) -> (i32, i32) {
+        let edge = (12.0 * self.s).ceil();
+        ((r.right - r.left + edge * 2.0).ceil() as i32, (r.bottom - r.top + edge * 2.0 + super::LABEL_H * self.s).ceil() as i32)
+    }
+
+    pub(super) fn show_win_held(&self, r: D2D_RECT_F, size: (i32, i32)) {
+        self.carry.shards.borrow_mut().show(&self.carry.gfx, &self.carry.root, &[]);
+        let _ = self.carry.sprite.SetOpacity(1.0);
+        self.carry.place(self.carry_at(r), size);
+        *self.held_drawn.borrow_mut() = Some(Held { size: (r.right - r.left, r.bottom - r.top) });
+    }
+
     /// Draws the held control on its own surface, with its own piece of glass under it, in its
     /// own window. (After the panel: only one drawing at a time.)
     pub(super) fn paint_held(&self) -> Result<()> {
