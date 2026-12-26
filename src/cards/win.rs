@@ -323,7 +323,7 @@ impl Panel {
 
     /// It keeps moving while it shows.
     pub fn lively(&self) -> bool {
-        self.fizzes() || self.look != Look::Flyouts && !crate::motion::reduced() && matches!(&self.content, Content::Weather(w) if sky_moves(w.code, w.day))
+        self.fizzes() || self.look != Look::Flyouts && !crate::motion::reduced() && matches!(&self.content, Content::Weather(_))
     }
 
     /// Bubbles run in it: it's drawn in step with the screen.

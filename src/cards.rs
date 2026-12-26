@@ -127,7 +127,7 @@ impl Card {
 
     /// It keeps moving while it shows.
     pub fn lively(&self) -> bool {
-        self.fizzes() || matches!(self, Card::Weather(w) if !crate::motion::reduced() && sky_moves(w.code, w.day))
+        self.fizzes() || matches!(self, Card::Weather(_) if !crate::motion::reduced())
     }
 
     /// Bubbles run in it: it's drawn in step with the screen.
@@ -156,8 +156,18 @@ fn settle(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
-fn sky_moves(code: u32, day: bool) -> bool {
-    matches!(code, 51..=99) || (day && code <= 2)
+// Every sky has something that moves: clouds drift, the sun turns, the moon floats, fog
+// shifts, rain and snow fall.
+
+/// How far to the side a cloud or a bank of fog is, `t` seconds on, `k` across: far enough to
+/// see, and slow enough not to be busy. (Nothing at 0, where it stands still.)
+pub(crate) fn drift(t: f32, k: f32) -> f32 {
+    (t * 1.4).sin() * 0.07 * k
+}
+
+/// How far up or down the moon has floated.
+pub(crate) fn afloat(t: f32, k: f32) -> f32 {
+    (t * 1.1).sin() * 0.045 * k
 }
 
 /// The colours of the sky, top and bottom.
@@ -445,12 +455,15 @@ impl Pen<'_> {
             self.dot(x, y, 0.21 * k, &b);
             let line = self.round_line()?;
             for i in 0..8 {
-                let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4 + t * 0.25).sin_cos();
+                let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4 + t * 0.4).sin_cos();
                 unsafe { self.ctx.DrawLine(self.at(x + 0.31 * k * cos, y + 0.31 * k * sin), self.at(x + 0.41 * k * cos, y + 0.41 * k * sin), &b, 0.07 * k * self.s, &line) };
             }
             Ok(())
         };
-        let moon = |x: f32, y: f32, k: f32| self.symbol(Symbol::Moon, rect(x - k / 2.0, y - k / 2.0, x + k / 2.0, y + k / 2.0), 0.8 * k, (0.98, 0.92, 0.70), 1.0);
+        let moon = |x: f32, y: f32, k: f32| {
+            let y = y + afloat(t, k);
+            self.symbol(Symbol::Moon, rect(x - k / 2.0, y - k / 2.0, x + k / 2.0, y + k / 2.0), 0.8 * k, (0.98, 0.92, 0.70), 1.0)
+        };
         let dim = (ink != WHITE).then_some((0.60, 0.66, 0.75));
         let (white, grey) = (dim.unwrap_or(WHITE), dim.unwrap_or((0.90, 0.93, 0.97)));
         match code {
@@ -458,13 +471,15 @@ impl Pen<'_> {
             1 | 2 => {
                 let (dx, dy, small) = (0.17 * k, -0.15 * k, 0.72 * k);
                 if day { sun(x + dx, y + dy, small)? } else { moon(x + dx, y + dy, small)? }
-                self.cloud(x - 0.08 * k + (t * 0.6).sin() * 0.02 * k, y + 0.10 * k, k * 0.92, white)
+                self.cloud(x - 0.08 * k + drift(t, k), y + 0.10 * k, k * 0.92, white)
             }
             45 | 48 => {
                 self.cloud(x, y - 0.10 * k, k * 0.9, grey)?;
                 let b: ID2D1Brush = self.brush(white, 0.75)?.cast()?;
                 for (i, half) in [0.32, 0.22].into_iter().enumerate() {
                     let top = y + (0.24 + i as f32 * 0.13) * k;
+                    // (The two banks pass each other.)
+                    let x = x + if i == 0 { drift(t, k) } else { -drift(t, k) };
                     self.fill(rect(x - half * k, top, x + half * k, top + 0.06 * k), 0.03 * k, &b);
                 }
                 Ok(())
@@ -483,13 +498,13 @@ impl Pen<'_> {
                         unsafe { self.ctx.DrawLine(self.at(px, py), self.at(px - 0.03 * k, py + 0.10 * k), &b, 0.055 * k * self.s, &line) };
                     }
                 }
-                self.cloud(x, y - 0.12 * k, k * 0.95, grey)?;
+                self.cloud(x + 0.5 * drift(t, k), y - 0.12 * k, k * 0.95, grey)?;
                 if code >= 95 {
                     self.symbol(Symbol::Bolt, rect(x - 0.2 * k, y + 0.02 * k, x + 0.2 * k, y + 0.42 * k), 0.42 * k, SUN, if (t * 0.7).fract() < 0.06 && t > 0.0 { 0.35 } else { 1.0 })?;
                 }
                 Ok(())
             }
-            _ => self.cloud(x, y - 0.03 * k, k * 1.05, grey),
+            _ => self.cloud(x + drift(t, k), y - 0.03 * k, k * 1.05, grey),
         }
     }
 
