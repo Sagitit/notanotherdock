@@ -1535,7 +1535,7 @@ fn every_desktop_card_in_every_look() {
         (Kind::Claude, Ok(vec![dial("Current session", "Resets in 3 h", "48%", 0.48), dial("All models", "Resets Thursday", "92%", 0.92)])),
     ];
     let canvas = Canvas::new().unwrap();
-    let looks = [(Some(WidgetStyle::Board), true), (Some(WidgetStyle::Flyouts), true), (Some(WidgetStyle::Tiles), true), (None, false), (None, true)];
+    let looks = [(Some(WidgetStyle::Board), false), (Some(WidgetStyle::Board), true), (Some(WidgetStyle::Flyouts), false), (Some(WidgetStyle::Flyouts), true), (Some(WidgetStyle::Tiles), false), (Some(WidgetStyle::Tiles), true), (None, false), (None, true)];
     let (column, row) = (164 + 344 + 344 + 4 * 24, 344 + 24);
     let (w, h) = (column * looks.len() as i32, row * Kind::ALL.len() as i32);
     for dark in [false, true] {

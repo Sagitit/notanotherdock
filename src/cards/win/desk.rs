@@ -331,13 +331,21 @@ fn music(s: &mut Sheet, look: Look, song: &Card, size: Size, h: f32) -> Result<(
         let glyph = match (main, look) { (true, Look::Board) => c, (true, Look::Flyouts) => on, _ => ink };
         s.icon(icon(symbol), r, 16.0, glyph, 1.0)
     };
+    let cover = |s: &Sheet, x: f32, y: f32, side: f32| -> Result<()> {
+        if pic.is_some() {
+            return s.picture(pic.as_ref(), x, y, side, 4.0, ink);
+        }
+        let r = rect(x, y, x + side, y + side);
+        s.fill(r, 4.0, ink, 0.10)?;
+        s.icon(icon(Symbol::Music), r, side * 0.44, ink, 0.9)
+    };
     if size == Size::Small {
-        s.picture(pic.as_ref(), PAD, PAD, 62.0, 4.0, ink)?;
+        cover(s, PAD, PAD, 62.0)?;
         button(s, 132.0, 36.0, Symbol::Play, true)?;
         s.text(title, rect(PAD, 100.0, s.w - PAD, 120.0), 13.0, 600, -1, ink, 1.0)?;
         return s.text(artist, rect(PAD, 120.0, s.w - PAD, 138.0), 12.0, 400, -1, ink, 0.8);
     }
-    s.picture(pic.as_ref(), 18.0, 18.0, 128.0, 4.0, ink)?;
+    cover(s, 18.0, 18.0, 128.0)?;
     let (l, r) = (162.0, WIDE - 18.0);
     s.text(title, rect(l, 22.0, r, 42.0), 14.0, 600, -1, ink, 1.0)?;
     s.text(artist, rect(l, 42.0, r, 60.0), 12.0, 400, -1, ink, 0.8)?;
@@ -464,6 +472,10 @@ fn calendar(s: &Sheet, look: Look, facts: &Facts, size: Size, h: f32) -> Result<
             block(s, rect(8.0, 8.0, 164.0, h - 8.0))?;
             day(s, &m.weekday, m.day, 18.0)?;
             s.text(&m.title, rect(18.0, 128.0, 160.0, 146.0), 12.0, 400, -1, ink, 0.75)?;
+            // (Its white words want a tile under them.)
+            if tiles {
+                block(s, rect(168.0, 8.0, s.w - 8.0, h - 8.0))?;
+            }
             month(s, m, 180.0, 16.0, 21.0, 18.8, 11.0)
         }
         Size::Large => {
