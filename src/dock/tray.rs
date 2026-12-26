@@ -785,8 +785,8 @@ impl Dock {
     fn zone_shape(&self, i: usize) -> (RECT, f32) {
         let (zone,top)=self.zone_screen_rect(i);
         if self.cfg.layout.dock_edge.side() {return (zone,6.*self.scale);}
-        let h=(6.*self.scale).round().max(2.) as i32;
-        (RECT{left:zone.left,right:zone.right,top:top-h,bottom:top},h as f32/2.)
+        let line=crate::menu::top_line(zone.left,zone.right,top,self.scale);
+        (line,(line.bottom-line.top) as f32/2.)
     }
 
     /// Mouse moved: highlight the zone under it.

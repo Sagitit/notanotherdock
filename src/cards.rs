@@ -75,6 +75,8 @@ pub struct Weather {
     pub days: Vec<Ahead>,
     /// Something to say below (it couldn't update).
     pub note: Option<String>,
+    /// All of the panel it's on is the sky: it needs none of its own.
+    pub bare: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -150,7 +152,7 @@ fn sky_moves(code: u32, day: bool) -> bool {
 }
 
 /// The colours of the sky, top and bottom.
-fn sky(code: u32, day: bool) -> (Rgb, Rgb) {
+pub fn sky(code: u32, day: bool) -> (Rgb, Rgb) {
     match (code, day) {
         (0 | 1, true) => ((0.16, 0.47, 0.86), (0.42, 0.70, 0.95)),
         (0 | 1, false) => ((0.05, 0.08, 0.22), (0.18, 0.24, 0.46)),
@@ -430,8 +432,10 @@ impl Pen<'_> {
     }
 
     fn weather(&self, w: &Weather, r: D2D_RECT_F, grown: f32, t: f32) -> Result<()> {
-        let (top, bottom) = sky(w.code, w.day);
-        self.fill(r, 9.0, &self.gradient((r.left, r.top), (r.left, r.bottom), &[(0.0, top, 0.94), (1.0, bottom, 0.94)])?);
+        if !w.bare {
+            let (top, bottom) = sky(w.code, w.day);
+            self.fill(r, 9.0, &self.gradient((r.left, r.top), (r.left, r.bottom), &[(0.0, top, 0.94), (1.0, bottom, 0.94)])?);
+        }
         let (l, rt) = (r.left + 14.0, r.right - 14.0);
         self.text(&w.city, rect(l, r.top + 10.0, rt - 70.0, r.top + 28.0), 13.5, 600, -1, WHITE, 1.0)?;
         self.text(&w.temp, rect(l - 1.0, r.top + 25.0, rt - 70.0, r.top + 67.0), 38.0, 300, -1, WHITE, 1.0)?;

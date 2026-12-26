@@ -1084,6 +1084,10 @@ impl Quick {
             let mut panel = crate::dock::flyout_rect(self.zone, self.dock_top, screen, (10. * s) as i32, panel);
             self.stage.loose = self.soft;
             self.down = crate::dock::opens_down(self.zone, self.dock_top, screen);
+            self.stage.lift = self.soft && !self.down;
+            // (Open, it's never cut: a held slider reaches past the panel.)
+            self.stage.slack = 4000.0;
+            let _ = if self.soft { self.panel.SetClip(&self.stage.cover) } else { self.panel.SetClip(None) };
             if self.soft && self.down {
                 // From the bar it's at the screen's side, right below the bar.
                 let top = self.dock_top + (3.0 * s).round() as i32;

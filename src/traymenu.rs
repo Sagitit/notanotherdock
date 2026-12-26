@@ -528,9 +528,14 @@ unsafe extern "system" fn show_glass(_: HWND, _: u32, id: usize, _: u32) {
         let Some((engine, owner, centre_x, dock_top, below, at)) = PENDING.with(|p| p.borrow().as_ref().map(|p| (p.engine.clone(), p.owner, p.centre_x, p.dock_top, p.below, p.at))) else {
             return;
         };
-        // It grows out of the icon right-clicked.
         let half = (20.0 * windows::Win32::UI::HiDpi::GetDpiForWindow(owner).max(96) as f32 / 96.0) as i32;
-        crate::menu::grow_from(RECT { left: at.x - half, top: at.y - half, right: at.x + half, bottom: at.y + half });
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let beside = GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() && dock_top == mi.rcMonitor.bottom;
+        // Below the bar or beside a side dock it grows out of the icon right-clicked; above the
+        // dock or the hidden icons it rises from their top edge, like every menu there.
+        if below || beside {
+            crate::menu::grow_from(RECT { left: at.x - half, top: at.y - half, right: at.x + half, bottom: at.y + half });
+        }
         let picked = if below {
             crate::menu::run_with(&engine, owner, entries, crate::menu::Place::Below { centre_x, top: dock_top + half / 2 }, &mut |_| crate::menu::Reply::Pass)
         } else {
