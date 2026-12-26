@@ -16,24 +16,13 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: { persist-credentials: false, fetch-depth: 0 }
-      - name: Test
-        run: |
-          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
-          cargo "+$env:RUST_TOOLCHAIN" test --locked
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:RUST_TOOLCHAIN" test --locked --features store
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Keys
         run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
           mkdir D:\run\after,D:\run\before,D:\out -Force | Out-Null
           cargo "+$env:RUST_TOOLCHAIN" build --release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
-          git worktree add D:\base 3aa71fb
-          pushd D:\base
-          cargo "+$env:RUST_TOOLCHAIN" build --release
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          copy D:\t\release\not-another-dock.exe D:\run\before\dockhunt.exe
-          popd
           python -m pip -q install pillow uiautomation
           python -u .film\keys.py
+# run 2

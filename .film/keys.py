@@ -49,57 +49,62 @@ L = dict(background_color="liquid")
 LOOKS = {"liquid": {}, "flyouts": dict(background_color="system", widget_style="flyouts", top_bar=False), "board": dict(background_color="system", widget_style="board", top_bar=False, theme="light", glass_theme="light"), "tiles": dict(background_color="system", widget_style="tiles", top_bar=False)}
 def docks():
     return u.FindWindowW("HarborDock", None) or u.FindWindowW("HarborDockWindow", None)
-for look, more in LOOKS.items():
-    print("=====", look, flush=True)
-    p = start("after", rf"D:\out\{look}", **dict(cfg, **more))
+def dump_menu(name):
+    press("menu key", "shift", "f10", wait=1.5); tree(front()[0], name + " menu"); press(None, "down"); snap(name + "-menu"); press(None, "esc", wait=1.2)
+def section(name, config, body):
+    print("=====", name, flush=True)
+    p = start("after", rf"D:\out\{name}", **dict(cfg, **config))
     try:
-        u.SetCursorPos(960, 200)
-        press("Win+T", "win", "t", wait=1.5); dock = front()[0]
-        tree(dock, "dock"); snap(f"{look}-1-dock")
-        for n in range(5): press(None, "tab")
-        press(None, "shift", "tab"); press(None, "right"); press(None, "left"); press(None, "end"); press(None, "home")
-        press("menu key", "shift", "f10", wait=1.2); tree(front()[0], "app menu"); snap(f"{look}-2-menu")
-        press(None, "down"); press(None, "down"); press(None, "esc", wait=1.2)
-        if look == "liquid":
-            press("F6 top bar", "f6"); tree(front()[0], "top bar"); snap(f"{look}-3-topbar"); press(None, "tab"); press("F6 back", "shift", "f6"); press("Win+T again", "win", "t")
-            press(None, "esc")
-            press("Win+T", "win", "t")
-        if until("Network") or until("Volume"):
-            press("Enter quick", "enter", wait=1.8); tree(front()[0], "quick settings"); snap(f"{look}-4-quick")
-            for n in range(3): press(None, "tab")
-            if until("Volume"):
-                if "Slider" not in focus(): until("Volume")
-                press(None, "right"); press(None, "right"); press(None, "left")
-            press(None, "esc", wait=1.5)
-        if until("Notifications") or until("Clock"):
-            press("Enter clock", "enter", wait=1.8); tree(front()[0], "notification center"); snap(f"{look}-5-center")
-            press(None, "tab"); press(None, "tab"); press(None, "esc", wait=1.5)
-        if until("Dock menu"):
-            press("Enter menu", "enter", wait=1.2); tree(front()[0], "dock menu")
-            if until("Settings"):
-                press("Enter settings", "enter", wait=3)
-                st = u.FindWindowW("HarborDockSettings", None); tree(st, "settings", 70)
-                for n in range(4): press(None, "tab")
-                if until("Behaviour"):
-                    press(None, "enter", wait=1.5); tree(st, "behaviour", 70)
-                    if until("preview") or until("Hide"):
-                        press("Space", "space", wait=1.2); press("Space", "space", wait=1.2)
-                    snap(f"{look}-6-settings")
-                if until("Animations"):
-                    press(None, "enter", wait=1.5); tree(st, "animations", 40); snap(f"{look}-7-animations")
-                press("F? close", "esc")
-                u.PostMessageW(H(st), 0x10, 0, 0); time.sleep(2)
-        press("Win+T", "win", "t", wait=1.2)
-        press("Esc leaves", "esc")
-        u.SetCursorPos(400, 300); u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(1); snap(f"{look}-8-mouse")
-    except Exception as e:
+        u.SetCursorPos(960, 200); body()
+    except Exception:
         import traceback; traceback.print_exc()
-    stop(p); logs(rf"D:\out\{look}")
-# Processor time at rest, before and after, with nothing using the keyboard or a screen reader.
-k.GetProcessTimes.argtypes = [H] + [C.c_void_p] * 4
-def cpu(p):
-    t = [C.c_ulonglong() for _ in range(4)]; k.GetProcessTimes(H(int(p._handle)), *[C.byref(x) for x in t]); return (t[2].value + t[3].value) / 1e7
-for turn in range(2):
-    for which in ("before", "after"):
-        p = start(which, rf"D:\out\cpu-{which}", **dict(cfg)); u.SetCursorPos(960, 200); time.sleep(15)
-        a = cpu(p); time.sleep(30); print("Z CPU", which, turn, f"{(cpu(p) - a) / 30 * 100:.2f}% of a core", flush=True); stop(p)
+    stop(p); logs(rf"D:\out\{name}")
+def bar_panel(target, label):
+    press("Win+T", "win", "t", wait=1.2); press("F6", "f6", wait=1)
+    if until(target):
+        press("Enter " + label, "enter", wait=2); h = front()[0]; tree(h, label); 
+        for n in range(3): press(None, "tab")
+        snap("liquid-" + label)
+        return True
+def liquid():
+    if bar_panel("Quick settings", "quick"):
+        if until("Volume"): press(None, "right"); press(None, "right")
+        press(None, "esc", wait=1.5)
+    if bar_panel("Clock and", "center"):
+        press("menu key", "shift", "f10", wait=1.5); tree(front()[0], "widget menu"); press(None, "esc", wait=1.5); press(None, "esc", wait=1.5)
+    if bar_panel("hidden icons", "hidden"): press(None, "esc", wait=1.5)
+    if bar_panel("Search", "search"):
+        u.keybd_event(0x4E, 0, 0, 0); u.keybd_event(0x4E, 0, 2, 0); u.keybd_event(0x4F, 0, 0, 0); u.keybd_event(0x4F, 0, 2, 0); time.sleep(2)
+        tree(front()[0], "search typed"); press(None, "down"); press(None, "up"); snap("liquid-search-typed"); press(None, "esc", wait=1.5); press(None, "esc", wait=1.5)
+    press("Win+T", "win", "t", wait=1.2); dump_menu("liquid-app")
+    if until("Dock menu"):
+        press("Enter menu", "enter", wait=1.5)
+        if until("Settings"):
+            press("Enter settings", "enter", wait=3)
+            st = u.FindWindowW("HarborDockSettings", None)
+            if until("Behaviour"):
+                press(None, "enter", wait=1.5)
+                if until("Automatically hide"): press("Space on", "space", wait=1.5); press("Space off", "space", wait=1.5)
+                if until("Hide delay"): press(None, "right", wait=1); press(None, "right", wait=1); press(None, "left", wait=1)
+                press("shift+tab", "shift", "tab"); snap("liquid-behaviour")
+            if until("Search"):
+                u.keybd_event(0x44, 0, 0, 0); u.keybd_event(0x44, 0, 2, 0)
+            u.PostMessageW(H(st), 0x10, 0, 0); time.sleep(2)
+    press("Win+T", "win", "t", wait=1.2); press("F6", "f6"); press("F6", "f6", wait=1); tree(front()[0], "after two F6"); snap("liquid-desktop-widgets")
+    press(None, "tab"); press("menu key", "shift", "f10", wait=1.5); tree(front()[0], "desktop widget menu"); press(None, "esc", wait=1.5)
+    press("ctrl+right", "ctrl", "right", wait=1); press("esc", "esc")
+section("liquid", dict(desktop_widgets=["clock-small@300,200", "weather-medium@600,200"]), liquid)
+def looks(name):
+    def body():
+        press("Win+T", "win", "t", wait=1.5); dump_menu(name + "-widget")
+        for n in range(3): press(None, "tab")
+        dump_menu(name + "-app")
+    return body
+for name in ("flyouts", "board"):
+    section(name, LOOKS[name], looks(name))
+def smart():
+    press("Win+T hidden dock", "win", "t", wait=2); snap("smart-1"); press(None, "tab"); time.sleep(3); snap("smart-2"); press(None, "esc", wait=2); snap("smart-3")
+section("smart", dict(auto_hide=True), smart)
+def taskbar():
+    press("Win+T taskbar shown", "win", "t", wait=1.5); snap("taskbar-winT")
+section("taskbar", dict(hide_taskbar=False), taskbar)
