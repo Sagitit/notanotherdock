@@ -427,6 +427,11 @@ impl Config {
 
     // Validating a file in the picker must not apply it before confirmation.
     pub(crate) fn normalized(mut self) -> Config {
+        // "Clear glass" is no longer offered: its dock gets the plain glass.
+        let background = self.appearance.background_color.trim().to_ascii_lowercase();
+        if background.starts_with("#ffffff") && parse_color(&background, DARK_GLASS).3 < 96 {
+            self.appearance.background_color = "system".into();
+        }
         // Earlier menus allowed both flags and silently ignored the reservation.
         self.set_reserved(self.layout.reserve_space);
         // Older builds could leave a single launcher wrapped in a dock folder.
@@ -634,6 +639,19 @@ fn glass_modes_are_independent_of_material_and_icons() {
             assert_eq!((g.grain, g.mica, g.liquid), (material == "acrylic", material == "mica", material == "liquid"));
             assert_eq!(cfg.appearance.icon_theme, "dark");
         }
+    }
+}
+
+#[test]
+fn clear_glass_becomes_the_plain_glass() {
+    let with = |c: &str| {
+        let mut cfg = Config::default();
+        cfg.appearance.background_color = c.into();
+        cfg.normalized().appearance.background_color
+    };
+    assert_eq!(with("#FFFFFF14"), "system");
+    for kept in ["#F2F2F799", "#1C1C1E66", "#000000FF", "liquid", "acrylic", "#FFFFFFC0"] {
+        assert_eq!(with(kept), kept);
     }
 }
 
@@ -918,6 +936,8 @@ SETTINGS
   battery_hub        true/false (default false): BatteryHub widget (your wireless devices'
                      batteries, from the BatteryHub app).
   battery_hub_hidden true/false (default true): also show devices you hid in BatteryHub.
+  battery_motion     true/false (default true): bubbles while charging and the levels' gentle
+                     movement. Also still with Windows' "Animation effects" off.
   steam_downloads    true/false (default false): downloads widget (shows while a game
                      downloads or updates, or a browser downloads a file).
   downloads_browsers true/false (default true): browser downloads in it too.

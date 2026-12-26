@@ -280,7 +280,7 @@ impl Dock {
             // (Scrolled on once the last is nearly in its place, the next one follows it in.)
             let follows = slot.scroll_dir != 0 && !resizing && slot.follow_from.is_some_and(|t| t <= now);
             // Only its parts are moving: they're drawn where they show.
-            let parts = slot.widget.moving() && !slot.widget.rearranging() && slot.scroll_dir == 0 && !resizing;
+            let parts = (slot.widget.moving() || slot.widget.lively()) && !slot.widget.rearranging() && slot.scroll_dir == 0 && !resizing;
             let busy = same_player || (!follows && (parts || slot.fx_until.is_some_and(|t| t > now)));
             let target = if busy { slot.surface.clone() } else { slot.spare.clone() };
             if !busy {
@@ -409,7 +409,38 @@ impl Dock {
         if slot.widget.moving() {
             self.strip.flow_frames.start(self.hwnd, WM_APP_WIDGET_FRAME);
         }
+        if slot.widget.lively() && !self.strip.lively_on {
+            self.strip.lively_on = true;
+            unsafe { SetTimer(self.hwnd, TIMER_LIVELY, LIVELY_MS, None) };
+        }
         grew
+    }
+
+    /// The next picture of what keeps gently moving (see `Widget::lively`). Nothing is drawn while
+    /// the dock is away, and the clock stops once nothing is lively.
+    pub fn on_lively(&mut self) {
+        if !self.strip.slots.iter().any(|w| w.widget.lively()) {
+            self.strip.lively_on = false;
+            return;
+        }
+        // (Every firing ends a timer, so it's set again each time: seldom while the dock is away.)
+        let away = self.visibility.hidden || self.visibility.stowed || !unsafe { IsWindowVisible(self.hwnd) }.as_bool();
+        unsafe { SetTimer(self.hwnd, TIMER_LIVELY, if away { 500 } else { LIVELY_MS }, None) };
+        if away {
+            return;
+        }
+        let mut grew = false;
+        for i in 0..self.strip.slots.len() {
+            let w = &self.strip.slots[i].widget;
+            // (One whose parts are moving is already drawn every frame.)
+            if w.lively() && !w.moving() {
+                self.strip.slots[i].drawn.clear();
+                grew |= self.redraw_widget(i);
+            }
+        }
+        if grew {
+            self.relayout_islands();
+        }
     }
 
     /// A frame of widgets' parts moving (see `WM_APP_WIDGET_FRAME`).

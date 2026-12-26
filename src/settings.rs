@@ -38,7 +38,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const NAV_W: f32 = 214.0;
 /// A choice shown as pictures side by side.
 fn pictured(r: &Row) -> bool {
-    matches!(r.key, "background" | "widget_style") && matches!(r.kind, Kind::Choice(_))
+    matches!(r.key, "background" | "widget_style" | "liquid_widgets") && matches!(r.kind, Kind::Choice(_))
 }
 
 /// Between the pictures of the glass types, and the room for the name under each.
@@ -64,14 +64,13 @@ const PAGES: [(&str, &str); 9] = [
 ];
 
 /// Dock background presets: id, name, colour, blur.
-pub(crate) const BACKGROUNDS: [(&str, &str, &str, bool); 8] = [
+pub(crate) const BACKGROUNDS: [(&str, &str, &str, bool); 7] = [
     ("system", "Glass", "system", true),
     ("liquid", "Liquid glass", "liquid", true),
     ("acrylic", "Acrylic", "acrylic", true),
     ("mica", "Mica", "mica", false),
     ("dark", "Dark glass", "#1C1C1E66", true),
     ("light", "Light glass", "#F2F2F799", true),
-    ("clear", "Clear glass", "#FFFFFF14", true),
     ("black", "Solid", "#000000FF", false),
 ];
 
@@ -686,7 +685,7 @@ struct Pictures {
     wall: Option<(RECT, std::sync::Arc<std::sync::OnceLock<crate::mica::Picture>>)>,
     made: Option<(PictureKey, Vec<ID2D1Bitmap1>)>,
     /// The widget styles: their size, scale, light or dark and accent, and the pictures.
-    styles: Option<((u32, u32, f32, bool, [u8; 3]), Vec<ID2D1Bitmap1>)>,
+    styles: Option<((u32, u32, f32, bool, [u8; 3], bool), Vec<ID2D1Bitmap1>)>,
 }
 
 struct SettingsArtwork {
@@ -1240,6 +1239,7 @@ impl View<'_> {
             "stocks" => c.widgets.stocks,
             "battery_hub" => c.widgets.battery_hub,
             "battery_hub_hidden" => c.widgets.battery_hub_hidden,
+            "battery_motion" => c.widgets.battery_motion,
             "steam_downloads" => c.widgets.steam_downloads,
             "downloads_browsers" => c.widgets.downloads_browsers,
             "codex_usage" => c.widgets.codex_usage,
@@ -1528,6 +1528,7 @@ impl Settings {
             "stocks" => c.widgets.stocks = v,
             "battery_hub" => c.widgets.battery_hub = v,
             "battery_hub_hidden" => c.widgets.battery_hub_hidden = v,
+            "battery_motion" => c.widgets.battery_motion = v,
             "steam_downloads" => c.widgets.steam_downloads = v,
             "downloads_browsers" => c.widgets.downloads_browsers = v,
             "codex_usage" => c.widgets.codex_usage = v,
@@ -1737,7 +1738,7 @@ impl Settings {
         }
         sections.extend(page.sections);
         // How they all look comes before each widget.
-        if let Some(k) = sections.iter().position(|s| s.rows.first().is_some_and(|r| r.key == "widget_style")) {
+        if let Some(k) = sections.iter().position(|s| s.rows.first().is_some_and(|r| matches!(r.key, "widget_style" | "liquid_widgets"))) {
             let style = sections.remove(k);
             sections.insert(0, style);
         }
@@ -1839,6 +1840,7 @@ impl Settings {
                 c.widgets.stocks_symbols = d.widgets.stocks_symbols.clone();
                 c.widgets.battery_hub = d.widgets.battery_hub;
                 c.widgets.battery_hub_hidden = d.widgets.battery_hub_hidden;
+                c.widgets.battery_motion = d.widgets.battery_motion;
                 c.widgets.steam_downloads = d.widgets.steam_downloads;
                 c.widgets.downloads_browsers = d.widgets.downloads_browsers;
                 c.widgets.codex_usage = d.widgets.codex_usage;
@@ -2001,7 +2003,7 @@ impl Settings {
     /// how high each is, and how many rows of them.
     fn picture_grid(&self, width: f32, count: usize) -> (usize, f32, usize) {
         let s = self.s;
-        let across = if width < 600.0 * s || count == 3 { 3 } else { count.max(4) };
+        let across = if width < 600.0 * s || count <= 3 { 3 } else { count.max(4) };
         let w = (width - 2.0 * self.picture_inset() + PICTURE_GAP * s) / across as f32 - PICTURE_GAP * s;
         (across, (w * 0.62).round(), count.div_ceil(across))
     }
@@ -2109,7 +2111,7 @@ impl Settings {
     /// Makes the pictures of the widget styles: the real widgets and one of their panels, with
     /// example readings, over the wallpaper.
     fn prepare_styles(&mut self) -> Result<()> {
-        let Some(card) = self.rows.placed.iter().find(|p| p.row.key == "widget_style" && pictured(&p.row)).map(|p| p.card) else { return Ok(()) };
+        let Some((card, liquid)) = self.rows.placed.iter().find(|p| matches!(p.row.key, "widget_style" | "liquid_widgets") && pictured(&p.row)).map(|p| (p.card, p.row.key == "liquid_widgets")) else { return Ok(()) };
         let Some(monitor) = self.wallpaper.as_ref().map(|w| w.0) else { return Ok(()) };
         if self.art.pictures.wall.as_ref().is_none_or(|w| w.0 != monitor) {
             self.art.pictures.wall = Some((monitor, soft::read_wallpaper(monitor, self.hwnd, WM_APP_PICTURES)));
@@ -2118,19 +2120,21 @@ impl Settings {
         }
         let Some(wall) = self.art.pictures.wall.as_ref().map(|w| w.1.clone()) else { return Ok(()) };
         let Some(wall) = wall.get() else { return Ok(()) };
-        let styles = crate::config::WidgetStyle::ALL;
+        use crate::config::WidgetStyle;
+        // (In the order of the row's choices.)
+        let styles: Vec<WidgetStyle> = if liquid { vec![WidgetStyle::Soft, WidgetStyle::SoftGlass] } else { WidgetStyle::ALL.iter().map(|s| s.0).collect() };
         let r = self.picture_rect(card, styles.len(), 0);
         let (w, h) = ((r.right - r.left).round().max(1.0) as u32, (r.bottom - r.top).round().max(1.0) as u32);
         let (_, accent) = theme();
         let light = self.document.cfg.glass().light;
-        let key = (w, h, self.s, light, [accent.r, accent.g, accent.b].map(|v| (v * 255.0) as u8));
+        let key = (w, h, self.s, light, [accent.r, accent.g, accent.b].map(|v| (v * 255.0) as u8), liquid);
         if self.art.pictures.styles.as_ref().is_some_and(|m| m.0 == key) {
             return Ok(());
         }
         let ctx = self.gfx.new_icon_context()?;
         let small = soft::cover(wall, w, h);
         let mut made = Vec::new();
-        for (style, _, _) in styles {
+        for style in styles {
             unsafe {
                 let size = D2D_SIZE_U { width: w, height: h };
                 let under = ctx.CreateBitmap(size, Some(small.pixels.as_ptr().cast()), w * 4, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE))?;
@@ -4427,7 +4431,7 @@ mod tests {
         "preview_speed", "display", "only_this_display_apps", "qs_brightness", "qs_brightness_all", "qs_volume", "qs_mic", "qs_devices", "qs_battery", "qs_tips",
         "widget_style", "liquid_widgets", "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "bar:music", "weather",
         "weather_city", "weather_fahrenheit", "bar:weather", "resources", "resources_cpu", "resources_memory", "resources_gpu", "resources_network",
-        "bar:resources", "stocks", "stocks_symbols", "bar:stocks", "battery_hub", "battery_hub_hidden", "bar:battery", "steam_downloads", "downloads_browsers", "bar:steam", "codex_usage",
+        "bar:resources", "stocks", "stocks_symbols", "bar:stocks", "battery_hub", "battery_hub_hidden", "battery_motion", "bar:battery", "steam_downloads", "downloads_browsers", "bar:steam", "codex_usage",
         "codex_usage_setup", "bar:codex_usage", "claude_usage", "claude_usage_signin", "claude_usage_setup", "bar:claude_usage", "calendar_links", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
         "diagnostics_copy", "diagnostics_discard", "setup", "open_file", "quit",
     ];
