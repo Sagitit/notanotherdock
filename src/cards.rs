@@ -210,6 +210,31 @@ fn chart(points: &[f32], also: Option<f32>, r: D2D_RECT_F) -> (Vec<D2D_POINT_2F>
     (points.iter().enumerate().map(|(i, p)| D2D_POINT_2F { x: r.left + i as f32 * step, y: y(*p) }).collect(), also.map_or(r.bottom, y))
 }
 
+thread_local! {
+    static SHADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While this is held, white words get a soft shadow under them: on clear dark glass over a
+/// light wallpaper they couldn't be read.
+pub struct Shade(bool);
+
+impl Shade {
+    pub fn under_words(cfg: &crate::config::Config, light: bool) -> Shade {
+        Shade(SHADED.replace(cfg.glass().liquid && !light))
+    }
+}
+
+impl Drop for Shade {
+    fn drop(&mut self) {
+        SHADED.set(self.0);
+    }
+}
+
+/// How far down (DIPs) and how strong each layer of that shadow is; nothing unless asked for.
+pub fn shade(c: Rgb) -> &'static [(f32, f32)] {
+    if SHADED.get() && c.0.min(c.1).min(c.2) > 0.8 { &[(1.6, 0.22), (0.8, 0.38)] } else { &[] }
+}
+
 pub struct Pen<'a> {
     pub ctx: &'a ID2D1DeviceContext,
     pub dwrite: &'a IDWriteFactory,
@@ -275,6 +300,10 @@ impl Pen<'_> {
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &self.dwrite.CreateEllipsisTrimmingSign(&f)?)?;
             let wide: Vec<u16> = t.encode_utf16().collect();
+            for &(down, strength) in shade(c) {
+                let under = rect(r.left, r.top + down, r.right, r.bottom + down);
+                self.ctx.DrawText(&wide, &f, &self.px(under), &self.brush((0.0, 0.0, 0.0), strength * a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            }
             self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
         Ok(())

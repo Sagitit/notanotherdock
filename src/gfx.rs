@@ -3775,7 +3775,8 @@ impl Shards {
         let piece = Shard::new(D2D_RECT_F { left: 0.0, top: 0.0, right: 4.0 * round, bottom: 4.0 * round }, round, tint);
         let made = self.make(gfx, &piece, at, with)?;
         made.holder.SetOpacity(1.0)?;
-        made.tint.SetColor(tint)?;
+        // (Nothing shows through it with Windows' transparency effects off.)
+        made.tint.SetColor(if crate::access::opaque() { solid_tint(tint) } else { tint })?;
         Ok(made.holder)
     }
 
