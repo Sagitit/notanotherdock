@@ -1331,16 +1331,28 @@ pub fn adding() -> (&'static str, Option<Missing>) {
     }
 }
 
-/// Windows' two ways of saying it has nothing to open this kind of picture with.
-const NO_DECODER: [u32; 2] = [0x8898_2F50, 0x8898_2F07];
+/// Whether Windows has anything that reads .heic files (HEIF Image Extensions brings it).
+fn knows_heic() -> bool {
+    let look = || -> windows::core::Result<bool> {
+        for decoder in BitmapDecoder::GetDecoderInformationEnumerator()? {
+            for kind in decoder.FileExtensions()? {
+                if kind.to_string().eq_ignore_ascii_case(".heic") {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    };
+    // (Asked and not answered: don't send anyone to the Store for nothing.)
+    look().unwrap_or(true)
+}
 
 /// The file's pictures tried out and its small picture made. Ok: its size and notes.
 fn take_in(bytes: &[u8], id: &str) -> Result<((u32, u32), Plan), Refused> {
     let heic = bytes.get(4..8) == Some(b"ftyp") && bytes.get(8..12).is_some_and(|b| [b"heic", b"heix", b"heim", b"heis", b"mif1", b"msf1"].iter().any(|x| b == *x));
     let decoder = open_picture(bytes).map_err(|e| {
         crate::health::log(&format!("own wallpaper: {e}"));
-        // (Without the HEIF component no decoder knows the file at all.)
-        if heic && NO_DECODER.contains(&(e.code().0 as u32)) { Refused::Missing(Missing::Heif) } else { Refused::Unreadable }
+        if heic && !knows_heic() { Refused::Missing(Missing::Heif) } else { Refused::Unreadable }
     })?;
     let count = decoder.FrameCount().map_err(|_| Refused::Unreadable)?;
     let plan = crate::dynamic::read(bytes).within(count);

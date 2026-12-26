@@ -52,6 +52,9 @@ def clock(h, m, s=0, broadcast=True):
     t = datetime.date.today(); v = ST(t.year, t.month, 0, t.day, h, m, s, 0)
     print("clock set", C.WinDLL("kernel32").SetLocalTime(C.byref(v)), h, m, s)
     if broadcast: tell()
+# The new machine's own first-run questions would sit over everything.
+subprocess.run(r'reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f', shell=True, capture_output=True)
+for n in ("UserOOBEBroker.exe", "WWAHost.exe", "CloudExperienceHostBroker.exe"): print("closing", n, subprocess.run(["taskkill", "/F", "/IM", n], capture_output=True).returncode)
 config(); print("python", sys.version)
 resolution(1920, 1080)
 import platform
