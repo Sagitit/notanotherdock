@@ -139,6 +139,8 @@ struct Feed {
     retired: Option<Direct3D11CaptureFramePool>,
     /// A newer frame than the dock's own copy was drawn from.
     fresh: bool,
+    /// Blend the next real change under the dock as a window leaves or returns.
+    blend_until: Option<std::time::Instant>,
     /// What's behind each piece of glass, by window (see `Probe`).
     probes: std::collections::HashMap<isize, Probe>,
     /// The display's top-left corner on screen (capture pixels start there).
@@ -274,6 +276,22 @@ fn holds(a: &RECT, b: &RECT) -> bool {
 /// How often the glass looks for something new behind it, at most. The compositor redraws every
 /// bent layer for each new picture, so following a 240 Hz screen would cost four times as much.
 const PACE: std::time::Duration = std::time::Duration::from_millis(15);
+
+// Even excluded windows can cause dirty frames. Bound the cost of checking them
+// (and of painting if Windows won't exclude the effect window).
+// Keep the first sample on time, including after auto-hide, and leave pop-ups alone.
+fn probe_interval(dock: bool, seen: bool, pouring: impl FnOnce() -> bool) -> std::time::Duration {
+    if dock && seen && pouring() { PACE * 2 } else { PACE }
+}
+
+#[test]
+fn only_the_live_background_of_the_pouring_dock_slows_down() {
+    assert_eq!(probe_interval(true, true, || true), PACE * 2);
+    assert_eq!(probe_interval(true, false, || true), PACE);
+    assert_eq!(probe_interval(false, true, || true), PACE);
+    assert_eq!(probe_interval(true, true, || false), PACE);
+}
+
 const TIMER_PROBE: usize = 0x4C51;
 /// Compared at an eighth of the size (three halvings), averaged by the graphics card.
 const SHRINK: u32 = 3;
@@ -455,7 +473,10 @@ impl Feed {
             if p.answer(&device) == Some(true) && !first {
                 changed.push(hwnd);
             }
-            if p.due && p.asked.is_none() && p.last.is_none_or(|l| l.elapsed() >= PACE)
+            // A deferred change stays due. The timer below drains it even if the last
+            // capture was the final frame of the animation.
+            let interval = || probe_interval(hwnd == self.hwnd, !p.seen.is_empty(), || crate::dock::pour::playing(hwnd));
+            if p.due && p.asked.is_none() && p.last.is_none_or(|l| l.elapsed() >= interval())
                 && let Some(screen) = &screen && p.ask(&device, screen).is_err()
             {
                 p.copies = None;
@@ -485,6 +506,75 @@ fn overlap(a: &RECT, b: &RECT) -> bool {
 
 thread_local! {
     static FEEDS: std::cell::RefCell<Vec<std::rc::Rc<std::cell::RefCell<Feed>>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn sees_lamp(monitor: RECT, wallpaper: bool, area: RECT) -> bool {
+    !wallpaper && overlap(&area, &monitor)
+}
+
+fn take_blend(until: &mut Option<std::time::Instant>, fresh: bool, now: std::time::Instant) -> bool {
+    fresh && until.take().is_some_and(|end| now < end)
+}
+
+/// How long the glass takes from one picture to the next as a window leaves (see `Liquid::blend`).
+const BLEND_MS: u32 = 90;
+
+/// Is the picture from before a transition begun at `since` still on the screen? (A few frames more
+/// than it takes: it starts with the next frame, not at once.)
+fn still_fading(since: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    since.is_some_and(|at| now.duration_since(at).as_millis() < BLEND_MS as u128 + 50)
+}
+
+#[test]
+fn a_picture_fading_out_is_not_painted_over() {
+    let t0 = std::time::Instant::now();
+    let at = |ms| t0 + std::time::Duration::from_millis(ms);
+    assert!(!still_fading(None, t0));
+    assert!(still_fading(Some(t0), t0) && still_fading(Some(t0), at(BLEND_MS as u64)));
+    assert!(!still_fading(Some(t0), at(200)));
+}
+
+#[test]
+fn only_live_glass_on_the_effects_display_blends_once() {
+    let screen = RECT { left: -2560, top: 0, right: 0, bottom: 1440 };
+    let area = RECT { left: -80, top: 20, right: 800, bottom: 1440 };
+    assert!(sees_lamp(screen, false, area));
+    assert!(!sees_lamp(screen, true, area));
+    assert!(!sees_lamp(screen, false, RECT { left: 0, ..area }));
+    let now = std::time::Instant::now();
+    let mut until = Some(now + PACE);
+    assert!(!take_blend(&mut until, false, now));
+    assert!(take_blend(&mut until, true, now));
+    assert!(!take_blend(&mut until, true, now));
+    assert!(!take_blend(&mut Some(now), true, now + PACE));
+}
+
+/// The sharp funnel already has its own layer above the glass. Keep the moving
+/// window out of the live copy, just like the dock. Recheck before showing a
+/// reused window: the look, recording setting or display may have changed.
+pub(crate) fn lamp(hwnd: HWND, area: RECT, genie: bool, moving_ms: u32) {
+    let mut exclude = false;
+    if genie {
+        FEEDS.with(|feeds| {
+            for feed in feeds.borrow().iter() {
+                let Ok(mut f) = feed.try_borrow_mut() else { continue };
+                if sees_lamp(f.monitor, f.wall.is_some(), area) {
+                    exclude = true;
+                    if moving_ms > 0 {
+                        f.blend_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(moving_ms as u64 + 150));
+                    }
+                }
+            }
+        });
+    }
+    let affinity = if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+    unsafe {
+        let mut current = 0;
+        if (GetWindowDisplayAffinity(hwnd, &mut current).is_err() || current != affinity.0)
+            && SetWindowDisplayAffinity(hwnd, affinity).is_err() && exclude {
+            crate::minanim::log("Liquid: couldn't exclude the genie from capture");
+        }
+    }
 }
 
 /// The capture for dock window `hwnd` has a new frame (or a pop-up asked for its copy): take
@@ -534,6 +624,11 @@ pub struct Liquid {
     stale: bool,
     token: windows::Foundation::EventRegistrationToken,
     surface: CompositionDrawingSurface,
+    /// Reuse the previous picture for the next transition instead of allocating
+    /// a dock-wide surface for every minimize.
+    previous: Option<(CompositionDrawingSurface, SpriteVisual)>,
+    /// When the last transition started: `previous` shows until it has faded out.
+    blended: Option<std::time::Instant>,
     /// The copy, laid out like the dock window (not shown itself: the glass pieces take their
     /// parts of it).
     pub visual: SpriteVisual,
@@ -543,7 +638,20 @@ pub struct Liquid {
     drawn: std::cell::Cell<Option<RECT>>,
     /// Made with "show in recordings" on (the dock shows in screenshots).
     pub visible: bool,
-    _device: CompositionGraphicsDevice,
+    device: CompositionGraphicsDevice,
+}
+
+fn copy_surface(c: &Compositor, device: &CompositionGraphicsDevice, size: (i32, i32)) -> Result<(CompositionDrawingSurface, CompositionSurfaceBrush)> {
+    let surface = device.CreateDrawingSurface(
+        windows::Foundation::Size { Width: size.0 as f32, Height: size.1 as f32 },
+        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+        DirectXAlphaMode::Premultiplied,
+    )?;
+    let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
+    brush.SetStretch(CompositionStretch::None)?;
+    brush.SetHorizontalAlignmentRatio(0.0)?;
+    brush.SetVerticalAlignmentRatio(0.0)?;
+    Ok((surface, brush))
 }
 
 impl Liquid {
@@ -590,16 +698,8 @@ impl Liquid {
             let mut wr = RECT::default();
             GetWindowRect(hwnd, &mut wr)?;
             let size = ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
-            let surface = device.CreateDrawingSurface(
-                windows::Foundation::Size { Width: size.0 as f32, Height: size.1 as f32 },
-                DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                DirectXAlphaMode::Premultiplied,
-            )?;
+            let (surface, brush) = copy_surface(c, &device, size)?;
             let visual = c.CreateSpriteVisual()?;
-            let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
-            brush.SetStretch(CompositionStretch::None)?;
-            brush.SetHorizontalAlignmentRatio(0.0)?;
-            brush.SetVerticalAlignmentRatio(0.0)?;
             visual.SetBrush(&brush)?;
             visual.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
             // The capture last: nothing after it can fail and leave it open.
@@ -620,6 +720,7 @@ impl Liquid {
                 last: None,
                 retired: None,
                 fresh: false,
+                blend_until: None,
                 probes: Default::default(),
                 origin: POINT { x: mi.rcMonitor.left, y: mi.rcMonitor.top },
                 monitor: mi.rcMonitor,
@@ -631,7 +732,7 @@ impl Liquid {
                 effects: Default::default(),
             }));
             FEEDS.with(|f| f.borrow_mut().push(feed.clone()));
-            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, token, surface, visual, size: std::cell::Cell::new(size), drawn: Default::default(), visible, _device: device })
+            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, token, surface, previous: None, blended: None, visual, size: std::cell::Cell::new(size), drawn: Default::default(), visible, device })
         }
     }
 
@@ -746,7 +847,11 @@ impl Liquid {
     pub fn redraw(&mut self) -> bool {
         let feed = self.feed.clone();
         let Ok(mut f) = feed.try_borrow_mut() else { return false };
-        f.fresh = false;
+        let fresh = std::mem::take(&mut f.fresh);
+        let blend = take_blend(&mut f.blend_until, fresh, std::time::Instant::now());
+        if blend && self.ready && !self.stale && f.ready() && self.blend(&f).is_ok() {
+            return true;
+        }
         match f.ready() {
             true if self.draw(&f).is_ok() => {
                 if !self.ready {
@@ -761,6 +866,48 @@ impl Liquid {
             }
             _ => false,
         }
+    }
+
+    /// The real window can disappear from the capture in one frame. Keep the
+    /// previous brush over the new one briefly. All lenses share this transition,
+    /// and later updates keep drawing into the new surface while it plays.
+    fn blend(&mut self, f: &Feed) -> Result<()> {
+        let (wr, shown) = dock_rects(self.hwnd, f.s).ok_or_else(|| Error::from(E_FAIL))?;
+        let size = (wr.right - wr.left, wr.bottom - wr.top);
+        // (During a transition the spare surface is still on the screen, fading out: the new
+        // picture goes straight into the one coming in.)
+        if self.size.get() != size || self.drawn.get().is_none_or(|old| !holds(&old, &shown)) || still_fading(self.blended, std::time::Instant::now()) {
+            return self.draw(f);
+        }
+        let c = self.visual.Compositor()?;
+        if self.previous.is_none() {
+            let (spare, brush) = copy_surface(&c, &self.device, size)?;
+            let old = c.CreateSpriteVisual()?;
+            old.SetOpacity(0.0)?;
+            old.SetBrush(&brush)?;
+            self.visual.Children()?.InsertAtTop(&old)?;
+            self.previous = Some((spare, old));
+        }
+        let (spare, old) = self.previous.as_mut().ok_or_else(|| Error::from(E_FAIL))?;
+        old.SetSize(self.visual.Size()?)?;
+        let fade = c.CreateScalarKeyFrameAnimation()?;
+        fade.InsertKeyFrame(0.0, 1.0)?;
+        fade.InsertKeyFrame(1.0, 0.0)?;
+        fade.SetDuration(crate::gfx::ms(BLEND_MS))?;
+        let dimensions = spare.Size()?;
+        if dimensions.Width != size.0 as f32 || dimensions.Height != size.1 as f32 {
+            spare.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
+        }
+        let at = POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y };
+        paint(f, spare, None, at, size)?;
+        let brush = old.Brush()?;
+        old.SetBrush(&self.visual.Brush()?)?;
+        self.visual.SetBrush(&brush)?;
+        std::mem::swap(spare, &mut self.surface);
+        old.StartAnimation(h!("Opacity"), &fade)?;
+        self.blended = Some(std::time::Instant::now());
+        self.drawn.set(Some(wr));
+        Ok(())
     }
 
     fn draw(&self, f: &Feed) -> Result<()> {

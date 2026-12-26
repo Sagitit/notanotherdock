@@ -3415,7 +3415,25 @@ fn stretched(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualS
 fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, depth: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
     // (One stretch, straight from the picture. Stretches of stretches would curve more softly, but
     // Windows gets their insets wrong, and every layer more costs time on every frame.)
-    let color = |k: f32| -> Result<CompositionBrush> { stretched(c, piece, patch, depth, 0.0, (band * k).max(depth + 1.0))?.cast() };
+    //
+    // Each stretch is drawn on its own first, and only then are the colours and the shape put
+    // together. Stretched pictures in one brush are cut up along each other's lines, into so many
+    // pieces that a dock's worth of glass held up the whole screen for 15 ms each time it was drawn
+    // again (sliding in, or something moving behind it).
+    let color = |k: f32| -> Result<CompositionBrush> {
+        let drawn = c.CreateSpriteVisual()?;
+        drawn.SetBrush(&stretched(c, piece, patch, depth, 0.0, (band * k).max(depth + 1.0))?)?;
+        let picture = c.CreateVisualSurface()?;
+        picture.SetSourceVisual(&drawn)?;
+        for (target, prop) in [(drawn.cast::<CompositionObject>()?, h!("Size")), (picture.cast()?, h!("SourceSize"))] {
+            let ex = c.CreateExpressionAnimationWithExpression(h!("p.Size"))?;
+            ex.SetReferenceParameter(h!("p"), piece)?;
+            target.StartAnimation(prop, &ex)?;
+        }
+        let flat = c.CreateSurfaceBrushWithSurface(&picture)?;
+        flat.SetStretch(CompositionStretch::Fill)?;
+        flat.cast()
+    };
     crate::effects::split_masked(c, &[color(1.0 + FRINGE)?, color(1.0)?, color(1.0 - FRINGE)?], mask)?.cast()
 }
 

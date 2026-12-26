@@ -281,9 +281,9 @@ pub fn show_desktop_soon() {
     }
 }
 
-pub fn premin_pressed(hwnd: HWND) {
+pub fn premin_pressed(hwnd: HWND, press: u32) {
     unsafe {
-        let _ = PostMessageW(controller(), WM_APP_PREMIN_PRESSED, WPARAM(hwnd.0 as usize), LPARAM(0));
+        let _ = PostMessageW(controller(), WM_APP_PREMIN_PRESSED, WPARAM(hwnd.0 as usize), LPARAM(press as isize));
     }
 }
 
@@ -945,7 +945,14 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_APP_SNAP_READY => {
             while let Some((w, purpose, got)) = snapshot::take_ready() {
                 let foreground = unsafe { GetForegroundWindow() } == w;
-                let for_cover = !unsafe { IsIconic(w) }.as_bool() && (purpose == snapshot::Purpose::PreMinimize
+                let up = !unsafe { IsIconic(w) }.as_bool();
+                if let snapshot::Purpose::PreMinimize(press) = purpose {
+                    if minanim::logging() {
+                        minanim::log(&format!("minimize button: window capture kept {got}, still up {up}"));
+                    }
+                    if up && !got { minanim::capture_failed(w, press); }
+                }
+                let for_cover = up && (matches!(purpose, snapshot::Purpose::PreMinimize(_))
                     || (purpose == snapshot::Purpose::Foreground && foreground));
                 if for_cover {
                     if let Some(engine) = ENGINE.with(|e| e.borrow().clone()).filter(|_| got) {
@@ -982,21 +989,31 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_APP_PREMIN_PRESSED => {
             // Refresh even an existing cover: the active tab may have changed.
             let w = HWND(wp.0 as *mut _);
+            let press = lp.0 as u32;
             if minanim::enabled() && unsafe { IsWindow(w).as_bool() && !IsIconic(w).as_bool() } {
-                // Nothing to play (an app protected from capture): Windows' own animation does it.
-                if snapshot::get(w).is_none() { minanim::let_windows_animate(); }
+                if minanim::logging() {
+                    minanim::log(&format!("minimize button: Explorer {}, tabbed {}, cached {}, icon {}",
+                        apps::class_name(w) == "CabinetWClass", premin::pressed_tabbed(w), snapshot::preview_dimensions(w).is_some(), dock::icon_spot(w).is_some()));
+                }
                 let engine = ENGINE.with(|e| e.borrow().clone());
                 if let Some(engine) = engine
                     && let Some((_, dock)) = dock::restore_spot(w)
                     && let Some(frame) = snapshot::pressed_frame(w, dock) {
+                    minanim::log("minimize button: screen copy ready");
                     minanim::stand_by(&engine, w, Some(frame));
                     // The screen copy is for the effect only. The preview needs a picture from
                     // now too, or it keeps the tab that was open before.
                     if premin::pressed_tabbed(w) { request_window_snapshot(w); }
                 } else {
+                    // Give the window-only capture a chance even on a first click with no preview.
                     minanim::log("minimize button: no screen copy at the press, asking the window for a picture");
-                    snapshot::capture_soon(w, hwnd, WM_APP_SNAP_READY, snapshot::Purpose::PreMinimize);
+                    if !snapshot::capture_soon(w, hwnd, WM_APP_SNAP_READY, snapshot::Purpose::PreMinimize(press)) {
+                        minanim::log("minimize button: window capture unavailable");
+                        minanim::capture_failed(w, press);
+                    }
                 }
+            } else {
+                minanim::log("minimize button: disabled or window already gone");
             }
             LRESULT(0)
         }
@@ -1381,6 +1398,9 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
             // Pour it into its dock icon (the magic lamp), from the picture the dock keeps fresh:
             // some apps vanish within milliseconds, so the effect has to be up at once.
             let spot = (dock::icon_spot(hwnd), ENGINE.with(|e| e.borrow().clone()));
+            if minanim::logging() && apps::class_name(hwnd) == "CabinetWClass" {
+                minanim::log(&format!("Explorer minimize event: icon {}, engine {}", spot.0.is_some(), spot.1.is_some()));
+            }
             let played = match &spot {
                 (Some(r), Some(engine)) => minanim::play(engine, hwnd, *r),
                 _ => false,

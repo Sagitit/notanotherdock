@@ -94,6 +94,8 @@ thread_local! {
     /// Where each open window's app icon sits on screen, per dock: kept ready so Windows can be
     /// told at any moment (even mid-click, while a dock is busy) where a window minimizes to.
     static ICON_SPOTS: std::cell::RefCell<HashMap<isize, Vec<(isize, RECT)>>> = std::cell::RefCell::new(HashMap::new());
+    /// The same icons as they're drawn, by dock (see `live_icon`).
+    static LIVE_ICONS: std::cell::RefCell<HashMap<isize, LiveIcons>> = std::cell::RefCell::new(HashMap::new());
 }
 
 struct PendingLaunch {
@@ -174,6 +176,38 @@ fn move_to_display(hwnd: HWND, dest: HMONITOR) {
     }
 }
 
+struct LiveIcons {
+    root: ContainerVisual,
+    scale: f32,
+    half: f32,
+    slots: Vec<(isize, ContainerVisual)>,
+}
+
+/// How far a window's icon is from where the genie aims, at any moment: it moves with the icons
+/// next to it as they grow and shrink, and with the whole dock (OLED care). Along the dock, in
+/// screen pixels, that's `scale` * (slot.Offset.X + root.Offset.X + `from`).
+pub(crate) struct LiveIcon {
+    pub(crate) root: ContainerVisual,
+    pub(crate) slot: ContainerVisual,
+    pub(crate) scale: f32,
+    pub(crate) from: f32,
+}
+
+/// The icon of `hwnd` as it's drawn, for a genie that aims at the middle of `icon`.
+pub(crate) fn live_icon(hwnd: HWND, icon: RECT, side: bool) -> Option<LiveIcon> {
+    let middle = POINT { x: (icon.left + icon.right) / 2, y: (icon.top + icon.bottom) / 2 };
+    LIVE_ICONS.with(|l| {
+        l.borrow().iter().find_map(|(&dock, icons)| {
+            let mut r = RECT::default();
+            unsafe { GetWindowRect(HWND(dock as *mut _), &mut r).ok()? };
+            if !unsafe { PtInRect(&r, middle) }.as_bool() { return None; }
+            let (_, slot) = icons.slots.iter().find(|(window, _)| *window == hwnd.0 as isize)?;
+            let aim = if side { icon.top + icon.bottom - 2 * r.top } else { icon.left + icon.right - 2 * r.left } as f32 / 2.0;
+            Some(LiveIcon { root: icons.root.clone(), slot: slot.clone(), scale: icons.scale, from: icons.half - aim / icons.scale })
+        })
+    })
+}
+
 /// The dock icon a window minimizes into, if any dock shows its app.
 pub fn icon_spot(hwnd: HWND) -> Option<RECT> {
     restore_spot(hwnd).map(|(icon, _)| icon)
@@ -195,6 +229,15 @@ pub(crate) fn restore_spot(hwnd: HWND) -> Option<(RECT, HWND)> {
     })
 }
 
+/// A minimize builds its folds after the click, when the dock is free again.
+pub(crate) fn hovered_icon(hwnd: HWND, spot: RECT) -> Option<RECT> {
+    crate::DOCKS.with(|d| {
+        let docks = d.try_borrow().ok()?;
+        let dock = docks.iter().find(|d| d.pointer.hovering && d.icon_rect_for(hwnd) == Some(spot))?;
+        dock.icon_rect(hwnd, &dock.layout)
+    })
+}
+
 /// Every dock window (one per display it's on).
 pub fn dock_windows() -> Vec<HWND> {
     ICON_SPOTS.with(|s| s.borrow().keys().map(|h| HWND(*h as *mut _)).collect())
@@ -203,6 +246,7 @@ pub fn dock_windows() -> Vec<HWND> {
 /// A dock went away: forget its icon spots.
 pub fn forget_icon_spots(dock: HWND) {
     ICON_SPOTS.with(|s| s.borrow_mut().remove(&(dock.0 as isize)));
+    LIVE_ICONS.with(|l| l.borrow_mut().remove(&(dock.0 as isize)));
     pour::forget(dock);
 }
 
@@ -1035,7 +1079,7 @@ impl Dock {
         self.visuals.g = Some(g.clone());
         let (_, dot_d, dot_y) = self.rows();
         for (key, value) in [("Top", m.win_h - m.plate_h), ("Height", m.plate_h),
-            ("Zoom", 1.), ("SideScale", 1.), ("SideHeight", 1.),
+            ("RestX", 0.), ("RestY", 0.), ("Zoom", 1.), ("SideScale", 1.), ("SideHeight", 1.),
             ("DotY", dot_y + (dot_d / 2.).round()), ("SepY", (m.win_h - m.plate_h / 2. - (m.base * 0.62).round() / 2.).round())] {
             g.InsertScalar(&HSTRING::from(key), value)?;
         }
@@ -1566,6 +1610,9 @@ impl Dock {
             .filter_map(|&w| self.icon_rect_for(w).map(|r| (w.0 as isize, r)))
             .collect();
         ICON_SPOTS.with(|s| s.borrow_mut().insert(self.hwnd.0 as isize, spots));
+        let slots = self.items.iter().flat_map(|it| it.windows.iter().map(|w| (w.0 as isize, it.slot.clone()))).collect();
+        let icons = LiveIcons { root: self.gfx.root.clone(), scale: self.rail_scale, half: self.metrics().base / 2.0, slots };
+        LIVE_ICONS.with(|l| l.borrow_mut().insert(self.hwnd.0 as isize, icons));
     }
 
     fn schedule_desktop_icons(&mut self) {
@@ -2459,7 +2506,7 @@ impl Dock {
                 SetTimer(self.hwnd, TIMER_REVEAL, REVEAL_WAIT_MS, None);
             }
         } else {
-            let _ = self.gfx.root.SetOffset(self.rest_offset());
+            self.go_to_rest();
         }
     }
 
@@ -2469,7 +2516,7 @@ impl Dock {
             let _ = KillTimer(self.hwnd, TIMER_REVEAL);
         }
         if std::mem::take(&mut self.visibility.reveal_slide) && !self.visibility.tucked {
-            let _ = self.gfx.root.SetOffset(self.rest_offset());
+            self.go_to_rest();
         }
         if std::mem::take(&mut self.visibility.reveal_show) && !self.visibility.hidden {
             unsafe {
@@ -2528,9 +2575,20 @@ impl Dock {
         self.cfg.behavior.oled_care || self.oled.dim || self.oled.step != 0
     }
 
+    /// Sends the dock to where it rests. Its glass shows what's behind that place all along (see
+    /// `liquid_lens`).
+    fn go_to_rest(&self) {
+        let rest = self.rest_offset();
+        if let Some(g) = &self.visuals.g {
+            let _ = g.InsertScalar(h!("RestX"), rest.X);
+            let _ = g.InsertScalar(h!("RestY"), rest.Y);
+        }
+        let _ = self.gfx.root.SetOffset(rest);
+    }
+
     fn move_to_rest(&self) {
         if !self.visibility.tucked {
-            let _ = self.gfx.root.SetOffset(self.rest_offset());
+            self.go_to_rest();
             // The visible area moves with it (while the mouse is away; hovering lifts it).
             if !self.pointer.hovering && self.pointer.drag.is_none() {
                 self.set_rest_region();
@@ -2825,11 +2883,17 @@ impl Dock {
     /// Where on screen the icon of the app that owns `hwnd` sits, so minimizing that window
     /// shrinks it into its own icon, and restoring grows it back out of it.
     fn icon_rect_for(&self, hwnd: HWND) -> Option<RECT> {
+        self.icon_rect(hwnd, &self.rest)
+    }
+
+    // Keep published spots stable for waiting covers. At playback follow the hovered
+    // centre across the dock, keeping the base size about the fixed bottom pivot.
+    fn icon_rect(&self, hwnd: HWND, layout: &Layout) -> Option<RECT> {
         let i = self.items.iter().position(|it| it.windows.contains(&hwnd))?;
         let m = self.metrics();
         let mut wr = RECT::default();
         unsafe { GetWindowRect(self.hwnd, &mut wr) }.ok()?;
-        let c = *self.rest.centers.get(i)?;
+        let c = *layout.centers.get(i)?;
         let bottom = m.win_h - m.pad;
         let half = m.base / 2.0;
         Some(self.screen_rect(wr, RECT {
@@ -3494,7 +3558,7 @@ impl Dock {
         if unsafe { IsIconic(hwnd) }.as_bool() {
             let local = || {
                 (unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) } == self.hmon)
-                    .then(|| self.icon_rect_for(hwnd).map(|r| (r, self.hwnd))).flatten()
+                    .then(|| self.icon_rect(hwnd, if crate::minanim::genie() { &self.layout } else { &self.rest }).map(|r| (r, self.hwnd))).flatten()
             };
             if let Some((r, dock)) = local().or_else(|| restore_spot(hwnd)) {
                 if crate::minanim::restore(&self.gfx.engine(), hwnd, r, dock) {

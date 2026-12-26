@@ -112,7 +112,7 @@ impl Dock {
     /// its edges like thick glass (see `gfx::bend`). The patch follows the piece as it grows and slides, worked out by the
     /// compositor every frame.
     fn liquid_lens(&self, plate: &ContainerVisual, mask: &CompositionBrush, r: f32, s: f32) -> Result<()> {
-        let Some(liquid) = self.visuals.liquid.as_ref() else { return Ok(()) };
+        let (Some(liquid), Some(g)) = (self.visuals.liquid.as_ref(), self.visuals.g.as_ref()) else { return Ok(()) };
         let c = &self.gfx.compositor;
         // How far in from the edge the glass bends light from, and how wide the bent band is.
         // Preserve an undistorted centre even for short, highly rounded pills.
@@ -121,13 +121,16 @@ impl Dock {
         let depth = crate::gfx::bend_depth(band, self.cfg.appearance.liquid_bend * s);
         let patch = c.CreateVisualSurface()?;
         patch.SetSourceVisual(&liquid.visual)?;
+        // The picture for where the dock rests, also while it slides in and out: following the
+        // slide, every piece's bend was worked out anew for each frame, more than a 240 Hz screen
+        // has time for.
         for (prop, expr) in [
-            ("SourceOffset", format!("Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41 + {depth} * p.TransformMatrix._11, w.Offset.Y + p.Offset.Y + p.TransformMatrix._42 + {depth} * p.TransformMatrix._22)")),
+            ("SourceOffset", format!("Vector2(w.RestX + p.Offset.X + p.TransformMatrix._41 + {depth} * p.TransformMatrix._11, w.RestY + p.Offset.Y + p.TransformMatrix._42 + {depth} * p.TransformMatrix._22)")),
             ("SourceSize", format!("Vector2(Max(p.Size.X - {0}, 1) * p.TransformMatrix._11, Max(p.Size.Y - {0}, 1) * p.TransformMatrix._22)", 2.0 * depth)),
         ] {
             let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
             ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
-            ex.SetReferenceParameter(&HSTRING::from("w"), &self.gfx.root)?;
+            ex.SetReferenceParameter(&HSTRING::from("w"), g)?;
             patch.StartAnimation(&HSTRING::from(prop), &ex)?;
         }
         let body = c.CreateSpriteVisual()?;
