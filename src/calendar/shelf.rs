@@ -31,6 +31,8 @@ pub(super) struct At<'a> {
     /// The window's size, and where the panel's lower end is (pixels).
     pub win: (f32, f32),
     pub foot: f32,
+    /// How far above the window's lower edge the gallery ends (DIPs).
+    pub under: f32,
 }
 
 /// A number on its way to another.

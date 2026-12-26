@@ -324,7 +324,7 @@ impl Calendar {
     /// Lets the widgets do something, with all they're drawn with.
     pub(super) fn shelf_do<R>(&mut self, f: impl FnOnce(&mut Shelf, &At) -> R) -> R {
         self.shelf.top = self.shelf_top();
-        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h);
+        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h, self.under);
         f(&mut self.shelf, &at)
     }
 
@@ -362,6 +362,8 @@ impl Calendar {
 
     pub(super) fn edit(&mut self, on: bool) {
         let cfg = crate::config::Config::load().0;
+        // Over the dock it ends level with the dock's own lower edge, so no rim of it shows.
+        self.under = if self.down { cfg.layout.bottom_margin.clamp(0.0, super::sheet::MARGIN) } else { super::sheet::MARGIN };
         self.shelf_do(|b, at| b.edit(at, &cfg, on));
         self.hover = None;
         if on {
@@ -388,7 +390,7 @@ impl Calendar {
         let (f, (bx, by)) = (self.stage.frame(), self.stage.base());
         let (x, y) = ((pt.x - f.left) as f32, (pt.y - f.top) as f32);
         let inside = pt.x >= f.left && pt.x < f.right && pt.y >= f.top && pt.y < f.bottom;
-        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h);
+        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h, self.under);
         self.shelf.holding() || inside && (self.shelf.holds(&at, x, y) || self.stage.on_panel(pt) && (self.shards.borrow().hold(x - bx, y - by) || self.hit(x - bx, y - by).is_some()))
     }
 
@@ -498,9 +500,9 @@ impl Calendar {
     }
 }
 
-fn at<'a>(gfx: &'a Gfx, dwrite: &'a IDWriteFactory, stage: &crate::morph::Stage, s: f32, high: f32) -> At<'a> {
+fn at<'a>(gfx: &'a Gfx, dwrite: &'a IDWriteFactory, stage: &crate::morph::Stage, s: f32, high: f32, under: f32) -> At<'a> {
     let (f, base) = (stage.frame(), stage.base());
-    At { gfx, dwrite, s, dark: crate::settings::panel_dark(), base, win: ((f.right - f.left) as f32, (f.bottom - f.top) as f32), foot: base.1 + high }
+    At { gfx, dwrite, s, dark: crate::settings::panel_dark(), base, win: ((f.right - f.left) as f32, (f.bottom - f.top) as f32), foot: base.1 + high, under }
 }
 
 /// Does what a click on a widget asked for.
