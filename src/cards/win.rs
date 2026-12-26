@@ -275,11 +275,11 @@ impl Panel {
                     }
                     Card::Quote { symbol, name, price, change, up, points, before } => quotes.push(Quote { id: id.unwrap_or(OPEN), symbol, name, price, change, up, points, before }),
                     Card::Rings(r) => rings.extend(r),
-                    Card::Dial { title, detail, value, full } => {
+                    Card::Dial { title, detail, value, full, .. } => {
                         let gone = pace.get(limits.len()).copied().flatten();
                         limits.push(Limit { title, detail, value, full, gone, clay: w.id() == WidgetId::ClaudeUsage });
                     }
-                    Card::Song { pic, title, artist, at } => song = Some(Song { pic, title, artist, at, buttons: vec![] }),
+                    Card::Song { pic, title, artist, at, .. } => song = Some(Song { pic, title, artist, at, buttons: vec![] }),
                     Card::Link { .. } | Card::Choice { .. } => {}
                 },
                 _ => {}

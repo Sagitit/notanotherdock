@@ -48,8 +48,10 @@ pub enum Card {
     /// what the top of the chart stands for, and `shown` the same as it's drawn, on its way there.
     Graph { symbol: Symbol, title: String, value: String, room: &'static str, detail: String, points: Vec<f32>, top: f32, shown: f32, color: Rgb },
     /// How much of an allowance is used.
-    Dial { title: String, detail: String, value: String, full: f32 },
-    Song { pic: Option<crate::menu::Pic>, title: String, artist: String, at: Option<(f32, String, String)> },
+    /// `pic`: whose it is. `gone`: how much of its time has gone by.
+    Dial { title: String, detail: String, value: String, full: f32, pic: Option<crate::menu::Pic>, gone: Option<f32> },
+    /// `badge`: a small logo on the picture's corner (where a download comes from).
+    Song { pic: Option<crate::menu::Pic>, badge: Option<crate::menu::Pic>, title: String, artist: String, at: Option<(f32, String, String)> },
 }
 
 /// One hour or day ahead: its name, the weather code, by day, and the low and high (or the hour's
@@ -143,8 +145,8 @@ impl Card {
             Card::Link { symbol, title, detail, on } => pen.link(r, *symbol, title, detail, *on, grown),
             Card::Choice { symbol, title, on } => pen.choice(r, *symbol, title, *on, grown),
             Card::Graph { symbol, title, value, room, detail, points, shown, color, .. } => pen.graph(r, *symbol, [title, value, detail], room, points, *shown, *color, grown),
-            Card::Dial { title, detail, value, full } => pen.dial(r, [title, detail, value], *full, grown),
-            Card::Song { pic, title, artist, at } => pen.song(r, pic.as_ref(), title, artist, at.as_ref()),
+            Card::Dial { title, detail, value, full, .. } => pen.dial(r, [title, detail, value], *full, grown),
+            Card::Song { pic, title, artist, at, .. } => pen.song(r, pic.as_ref(), title, artist, at.as_ref()),
         }
     }
 }

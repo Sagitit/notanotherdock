@@ -32,6 +32,9 @@ const WM_APP_GROW: u32 = WM_APP + 63;
 const TIMER_TICK: usize = 1;
 const TIMER_HINT: usize = 2;
 const TIMER_ROOM: usize = 3;
+/// While something on a card never keeps still (liquid, bubbles): as often as the dock draws them.
+const TIMER_LIVELY: usize = 4;
+const LIVELY_MS: u32 = 33;
 
 /// What draws the pictures.
 struct Canvas {
@@ -163,14 +166,16 @@ struct Style {
     look: Option<WidgetStyle>,
     /// The wallpaper shows through.
     glass: bool,
+    /// How what moves in a Windows look stands now.
+    moving: crate::cards::win::desk::Moving,
 }
 
 impl Style {
     fn of(cfg: &Config) -> Style {
         match cfg.widget_look() {
             // (As the dock's background is: see-through, or solid.)
-            Some(look) => Style { look: Some(look), glass: cfg.glass().tint.3 < 255 },
-            None => Style { look: None, glass: cfg.glass().liquid && !cfg.liquid_colour() },
+            Some(look) => Style { look: Some(look), glass: cfg.glass().tint.3 < 255, moving: Default::default() },
+            None => Style { look: None, glass: cfg.glass().liquid && !cfg.liquid_colour(), moving: Default::default() },
         }
     }
 }
@@ -206,7 +211,7 @@ fn card(pen: &Pen, facts: &Facts, kind: Kind, size: Size, style: Style, glass: O
         // (Windows' accent, as that look's panels wear it.)
         let pen = &Pen { accent: crate::settings::accent_on(pen.dark), ..*pen };
         pane(pen, glass, size)?;
-        return crate::cards::win::desk::draw(pen, look, facts, kind, size);
+        return crate::cards::win::desk::draw(pen, look, facts, kind, size, style.moving);
     }
     match glass {
         Some((wall, at)) => {
@@ -336,6 +341,10 @@ struct Card {
     drawn: Option<(Facts, String, bool)>,
     /// On its way from one size to another.
     grow: Option<Grow>,
+    /// Its liquid: knocked about as the card is, and how it's drawn right now.
+    slosh: crate::widgets::slosh::Slosh,
+    moving: crate::cards::win::desk::Moving,
+    born: std::time::Instant,
 }
 
 /// A card's picture, shadow room and all, and where its corner goes.
@@ -419,6 +428,7 @@ impl Card {
             String::new()
         };
         let dark = crate::settings::theme().0;
+        self.sway(cfg);
         if !anyway && self.grow.is_some() {
             return;
         }
@@ -430,12 +440,54 @@ impl Card {
         }
     }
 
+    /// Moves what moves, under the same switches as in the dock, and says whether it goes on.
+    fn sway(&mut self, cfg: &Config) -> bool {
+        use crate::cards::win::desk;
+        let motion = cfg.widgets.battery_motion && crate::motion::windows_animates() && cfg.dock_ms() > 0 && !crate::motion::reduced();
+        let look = cfg.widget_look().filter(|_| self.kind == Kind::Batteries && motion);
+        let Some(look) = look else {
+            self.moving = Default::default();
+            return false;
+        };
+        let now = std::time::Instant::now();
+        let liquid = look != WidgetStyle::Flyouts;
+        self.moving = desk::Moving { swing: if liquid { self.slosh.at(now) } else { [0.0; 2] }, time: Some(self.born.elapsed().as_secs_f32() % 3600.0) };
+        desk::lively(look, self.kind, &self.facts) || (liquid && self.slosh.moving())
+    }
+
+    /// Starts or stops drawing it many times a second: only while something on it moves and it can
+    /// be seen.
+    fn keep_moving(&mut self, cfg: &Config, seen: bool) {
+        unsafe {
+            if self.sway(cfg) && seen {
+                SetTimer(self.hwnd, TIMER_LIVELY, LIVELY_MS, None);
+            } else {
+                let _ = KillTimer(self.hwnd, TIMER_LIVELY);
+            }
+        }
+    }
+
+    /// The next picture of what moves on it.
+    fn frame(&mut self, canvas: &Canvas, walls: &mut Vec<Wall>, cfg: &Config) {
+        let going = self.sway(cfg);
+        if self.grow.is_none() {
+            // (The last one too: it comes to rest level.)
+            self.paint(canvas, walls, Style::of(cfg));
+        }
+        if !going {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_LIVELY);
+            }
+        }
+    }
+
     /// What was last read, drawn where the card is now.
     fn shot(&self, canvas: &Canvas, walls: &mut Vec<Wall>, style: Style) -> Option<Shot> {
         let (w, h) = pixels_of(self.size, self.s);
         let room = (SHADOW * self.s).round() as i32;
         let (kind, size, facts, at) = (self.kind, self.size, &self.facts, POINT { x: self.at.0, y: self.at.1 });
         let glass = style.glass.then(|| (wall(walls, POINT { x: at.x + w / 2, y: at.y + h / 2 }), at));
+        let style = Style { moving: self.moving, ..style };
         match canvas.picture(w + 2 * room, h + 2 * room, self.s, room as f32, |pen| card(pen, facts, kind, size, style, glass)) {
             Ok(pixels) => Some(Shot { pixels, w: w + 2 * room, h: h + 2 * room, at: POINT { x: at.x - room, y: at.y - room } }),
             Err(e) => {
@@ -569,7 +621,7 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
                 Some(i) => i,
                 None => {
                     let Some(hwnd) = window(WINDOW_EX_STYLE(0)) else { continue };
-                    d.cards.push(Card { hwnd, kind: tile.kind, size: tile.size, saved: (x, y), at, s, facts: no_facts(), readers: Vec::new(), drawn: None, grow: None });
+                    d.cards.push(Card { hwnd, kind: tile.kind, size: tile.size, saved: (x, y), at, s, facts: no_facts(), readers: Vec::new(), drawn: None, grow: None, slosh: Default::default(), moving: Default::default(), born: std::time::Instant::now() });
                     d.cards.len() - 1
                 }
             };
@@ -579,6 +631,9 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
             if c.grow.is_some() && (c.size, c.at, c.s) == (tile.size, at, s) {
                 c.saved = (x, y);
                 continue;
+            }
+            if !fresh && c.size != tile.size {
+                c.slosh.knock((tile.size.dips().0 - c.size.dips().0) * 0.1, 0.0, std::time::Instant::now());
             }
             // A card that changes size is seen to, from how it looked to how it will.
             let from = (!fresh && c.size != tile.size && !crate::motion::reduced()).then(|| c.shot(&d.canvas, &mut d.walls, Style::of(cfg))).flatten();
@@ -1407,7 +1462,11 @@ fn moved(hwnd: HWND) {
             }
         }
         let at = magnet(d, kind, size, (p_at.0 + dx, p_at.1 + dy));
+        let was = d.cards[i].at;
+        let s = d.cards[i].s;
+        d.cards[i].slosh.knock((at.0 - was.0) as f32 / s, (at.1 - was.1) as f32 / s, std::time::Instant::now());
         d.cards[i].at = at;
+        d.cards[i].keep_moving(&d.cfg, true);
         areas(d, at);
         let zone = zone_of(&d.cfg, kind, size, at, true);
         visit(&d.cfg, kind, hwnd, zone);
@@ -1479,9 +1538,11 @@ fn tick(hwnd: HWND) {
             return;
         }
         if let Some(c) = d.cards.iter_mut().find(|c| c.hwnd == hwnd) {
-            if c.drawn.is_none() || !c.covered() {
+            let seen = !c.covered();
+            if c.drawn.is_none() || seen {
                 c.draw(&d.canvas, &mut d.walls, &d.cfg, false);
             }
+            c.keep_moving(&d.cfg, seen);
         }
     });
 }
@@ -1515,6 +1576,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let _ = KillTimer(hwnd, TIMER_ROOM);
             }
             look_for_room();
+        }
+        WM_TIMER if wp.0 == TIMER_LIVELY => {
+            with(|d| {
+                if let Some(c) = d.cards.iter_mut().find(|c| c.hwnd == hwnd) {
+                    c.frame(&d.canvas, &mut d.walls, &d.cfg);
+                }
+            });
         }
         WM_TIMER => {
             if with(|d| d.home == hwnd).unwrap_or(false) {
@@ -1594,9 +1662,9 @@ fn every_desktop_card_in_every_look() {
     let wave = |from: f32, by: f32, step: f32| -> Vec<f32> { (0..60).map(|i| from + by * ((i as f32 * step).sin() + (i as f32 * step * 2.7).sin() * 0.6)).collect() };
     let ahead = |name: &str, code, day, low, high| Ahead { name: name.into(), code, day, low, high };
     let graph = |symbol, title: &str, value: &str, detail: &str, from| Panel::Graph { symbol, title: title.into(), value: value.into(), room: "100%", detail: detail.into(), points: wave(from, 0.12, 0.4), top: 1.0, shown: 1.0, color: (0.3, 0.6, 1.0) };
-    let song = Panel::Song { pic: None, title: "Weightless".into(), artist: "Marconi Union".into(), at: Some((0.4, "2:41".into(), "-5:19".into())) };
-    let download = |title: &str, detail: &str, full| Panel::Song { pic: None, title: title.into(), artist: detail.into(), at: Some((full, String::new(), String::new())) };
-    let dial = |title: &str, detail: &str, value: &str, full| Panel::Dial { title: title.into(), detail: detail.into(), value: value.into(), full };
+    let song = Panel::Song { pic: None, badge: None, title: "Weightless".into(), artist: "Marconi Union".into(), at: Some((0.4, "2:41".into(), "-5:19".into())) };
+    let download = |title: &str, detail: &str, full| Panel::Song { pic: None, badge: None, title: title.into(), artist: detail.into(), at: Some((full, String::new(), String::new())) };
+    let dial = |title: &str, detail: &str, value: &str, full| Panel::Dial { title: title.into(), detail: detail.into(), value: value.into(), full, pic: None, gone: Some(0.55) };
     let quote = |symbol: &str, name: &str, price: &str, change: &str, up, from| Panel::Quote { symbol: symbol.into(), name: name.into(), price: price.into(), change: change.into(), up, points: wave(from, 0.2, 0.3), before: from };
     let ring = |symbol, name: &str, percent: u32, charging| Ring { symbol, name: name.into(), value: format!("{percent}%"), full: percent as f32 / 100.0, charging, fizzes: false };
     let mut facts = no_facts();
@@ -1647,7 +1715,7 @@ fn every_desktop_card_in_every_look() {
                     let pixels = canvas
                         .picture(cw + 2 * room, ch + 2 * room, 1.0, room as f32, |pen| {
                             let pen = Pen { dark, accent: crate::settings::soft_accent(dark), ..*pen };
-                            card(&pen, &facts, kind, size, Style { look, glass }, glass.then_some((&wall, at)))
+                            card(&pen, &facts, kind, size, Style { look, glass, moving: Default::default() }, glass.then_some((&wall, at)))
                         })
                         .unwrap();
                     for (py, line) in pixels.chunks_exact((cw + 2 * room) as usize * 4).enumerate() {

@@ -467,7 +467,7 @@ impl Widget for MusicWidget {
         let n = &self.now;
         let words = |s: f64| format!("{}:{:02}", s as u64 / 60, s as u64 % 60);
         let at = n.progress().map(|(full, left)| (full, words((n.length - left as f64).max(0.0)), format!("\u{2212}{}", words(left as f64))));
-        let song = Entry::Card { id: Some(super::OPEN), card: crate::cards::Card::Song { pic: n.art.clone().or_else(|| n.app_icon.clone()), title: n.title.clone(), artist: n.artist.clone(), at } };
+        let song = Entry::Card { id: Some(super::OPEN), card: crate::cards::Card::Song { pic: n.art.clone().or_else(|| n.app_icon.clone()), title: n.title.clone(), badge: None, artist: n.artist.clone(), at } };
         let play = if n.playing { Symbol::Pause } else { Symbol::Play };
         let buttons = [(super::PREVIOUS, Symbol::Back, n.can_prev), (super::PLAY_PAUSE, play, n.can_toggle), (super::NEXT, Symbol::Forward, n.can_next)];
         (std::iter::once(song).chain(buttons.map(|(id, symbol, enabled)| Entry::Button { id, symbol, enabled })).collect(), None)
