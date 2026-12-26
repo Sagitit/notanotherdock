@@ -350,8 +350,9 @@ struct Lamp {
     last: Option<(isize, bool, Instant)>,
     /// A minimized window the effect is pouring back out: it's restored when the effect ends.
     pending: Option<HWND>,
-    /// A minimize that's covered by its plain picture, waiting for its pieces.
-    queued: Option<(Arc<snapshot::Snap>, RECT, RECT, CompositionDrawingSurface)>,
+    /// A minimize that's covered by its plain picture, waiting for its pieces: the window first
+    /// (`last` may be another one by then).
+    queued: Option<(HWND, Arc<snapshot::Snap>, RECT, RECT, CompositionDrawingSurface)>,
     /// The drop shadow drawn under the effect: switched off once the real window (with its
     /// own) is back under it, so the two never stack.
     shade: RefCell<Option<ContainerVisual>>,
@@ -811,7 +812,7 @@ fn play_minimized(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
         log(&format!("minimize: waiting cover shown in {:?}", t0.elapsed()));
         // The cover may be a copy of the screen, which isn't kept. If the picture that is kept, from
         // before the press, shows the same (no other tab since), the window can come back with it.
-        let shown = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().and_then(|lamp| lamp.queued.as_ref().map(|q| q.0.clone()))));
+        let shown = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().and_then(|lamp| lamp.queued.as_ref().map(|q| q.1.clone()))));
         if let Some(shown) = shown {
             snapshot::confirm_last_look(target, |kept| difference(kept, &shown).is_some_and(|d| d < 2.0));
         }
@@ -1200,7 +1201,7 @@ fn put_up(engine: &Rc<Engine>, target: HWND, place: RECT, icon: RECT, snap: Opti
             let up = lamp.standby.take().map(|s| {
                 crate::premin::publish_cover(None);
                 lamp.last = Some((target.0 as isize, true, Instant::now()));
-                lamp.queued = Some((s.snap.clone(), s.win, s.icon, s.picture));
+                lamp.queued = Some((target, s.snap.clone(), s.win, s.icon, s.picture));
                 (lamp.hwnd, s.snap)
             });
             return (None, up);
@@ -1213,7 +1214,7 @@ fn put_up(engine: &Rc<Engine>, target: HWND, place: RECT, icon: RECT, snap: Opti
         let up = match lamp.cover(&snap, win, icon) {
             Ok(picture) => {
                 lamp.last = Some((target.0 as isize, true, Instant::now()));
-                lamp.queued = Some((snap.clone(), win, icon, picture));
+                lamp.queued = Some((target, snap.clone(), win, icon, picture));
                 Some((lamp.hwnd, snap))
             }
             Err(e) => {
@@ -1258,8 +1259,8 @@ fn covers_are_up() {
 
 /// Plays the effect under whose cover a window was put away, once it's gone.
 fn play_when_gone(lamp: HWND) {
-    let target = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().filter(|lamp| lamp.queued.is_some()).and_then(|lamp| lamp.last)));
-    let Some((target, ..)) = target else { return };
+    let target = LAMP.with(|l| l.try_borrow().ok().and_then(|l| l.as_ref().and_then(|lamp| lamp.queued.as_ref().map(|q| q.0.0 as isize))));
+    let Some(target) = target else { return };
     let gone = |w: isize| crate::apps::put_away(HWND(w as *mut _));
     let since = GOING.with(|g| g.get()).map_or(u128::MAX, |t| t.elapsed().as_millis());
     // They go one after another: all set off together, unless one takes its time.
@@ -1594,9 +1595,8 @@ pub fn on_build() {
     LAMP.with(|l| {
         let Ok(mut l) = l.try_borrow_mut() else { return };
         let Some(lamp) = l.as_mut() else { return };
-        if let Some((snap, win, icon, picture)) = lamp.queued.take() {
-            let icon = lamp.last.filter(|_| genie()).and_then(|(h, _, _)| crate::dock::hovered_icon(HWND(h as *mut _), icon)).unwrap_or(icon);
-            let target = lamp.last.map_or(HWND::default(), |(h, _, _)| HWND(h as *mut _));
+        if let Some((target, snap, win, icon, picture)) = lamp.queued.take() {
+            let icon = genie().then(|| crate::dock::hovered_icon(target, icon)).flatten().unwrap_or(icon);
             match lamp.run(target, &snap, win, icon, true, Some(picture)) {
                 Ok(_) => log("minimize: effect submitted"),
                 Err(e) => log(&format!("minimize: effect build failed: {e:?}")),
@@ -1845,7 +1845,7 @@ fn start(engine: &Rc<Engine>, target: HWND, snap: &Arc<snapshot::Snap>, win: REC
             // exactly where it was (about a millisecond), and build the pieces a moment later.
             match lamp.cover(snap, win, icon) {
                 Ok(picture) => {
-                    lamp.queued = Some((snap.clone(), win, icon, picture));
+                    lamp.queued = Some((target, snap.clone(), win, icon, picture));
                     unsafe { PostMessageW(lamp.hwnd, WM_APP_LAMP_BUILD, WPARAM(0), LPARAM(0)).is_ok() }
                 }
                 Err(e) => {
@@ -2506,7 +2506,7 @@ impl Lamp {
         }
         under_docks(self.hwnd);
         self.last = Some((target.0 as isize, true, Instant::now()));
-        self.queued = Some((s.snap, s.win, s.icon, s.picture));
+        self.queued = Some((target, s.snap, s.win, s.icon, s.picture));
         unsafe { PostMessageW(self.hwnd, WM_APP_LAMP_BUILD, WPARAM(0), LPARAM(0)).is_ok() }
     }
 
