@@ -278,8 +278,6 @@ fn shade_table() -> [f32; 5] {
 const SHADE: f32 = 0.14;
 
 const LIVELY: f32 = 1.12;
-/// The dock's own liquid glass holds no words, so it's clearer: this much of the set blur.
-const DOCK_CLEAR: f32 = 0.7;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tone {
@@ -946,7 +944,7 @@ impl Liquid {
             spare.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
         }
         let at = POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y };
-        paint(f, spare, None, at, size, dock_frost(f.tone))?;
+        paint(f, spare, None, at, size, false)?;
         let brush = old.Brush()?;
         old.SetBrush(&self.visual.Brush()?)?;
         self.visual.SetBrush(&brush)?;
@@ -975,14 +973,10 @@ impl Liquid {
         let whole = holds(&shown, &wr);
         // The part of the display behind it.
         let at = POINT { x: shown.left - f.origin.x, y: shown.top - f.origin.y };
-        paint(f, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top), dock_frost(f.tone))?;
+        paint(f, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top), false)?;
         self.drawn.set(Some(shown));
         Ok(())
     }
-}
-
-fn dock_frost(tone: Tone) -> f32 {
-    if tone == Tone::Plain { 1.0 } else { DOCK_CLEAR }
 }
 
 /// Draws the copies behind the open pop-ups on this feed's display: those in `changed`, and the
@@ -1012,7 +1006,7 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
                 a.visual.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
                 a.size.set(size);
             }
-            paint(f, &a.surface, None, POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y }, size, if f.tone == Tone::Plain { 1.0 } else { POPUP_FROST })?;
+            paint(f, &a.surface, None, POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y }, size, true)?;
         }
     }
     Ok(())
@@ -1020,7 +1014,7 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
 
 /// Draws the part of the display at `at` (display pixels), `size` big, blurred and made more
 /// vivid, onto `surface`: over `part` of it (the rest stays as it was), or all of it.
-fn paint(f: &Feed, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32), frost: f32) -> Result<()> {
+fn paint(f: &Feed, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32), popup: bool) -> Result<()> {
     unsafe {
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut off = POINT::default();
@@ -1048,14 +1042,16 @@ fn paint(f: &Feed, surface: &CompositionDrawingSurface, part: Option<&RECT>, at:
                 *kept = Some(Effects::new(&ctx)?);
             }
             let Some(e) = kept.as_ref() else { return Err(Error::from(E_FAIL)) };
-            set_f32(&e.blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, f.blur * frost * f.s)?;
+            set_f32(&e.blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, f.blur * if popup && f.tone != Tone::Plain { POPUP_FROST } else { 1.0 } * f.s)?;
             // Liquid glass gathers colour: what's behind it shows livelier than it is.
             let lively = if f.tone == Tone::Plain { f.vivid } else { (f.vivid * LIVELY).min(2.0) };
             set_f32(&e.vivid, D2D1_SATURATION_PROP_SATURATION.0 as u32, lively)?;
             let output = match f.tone {
-                Tone::Plain => e.vivid.GetOutput()?,
                 Tone::Lift => e.lift.GetOutput()?,
-                Tone::Shade => e.shade.GetOutput()?,
+                // (Only pop-ups hold enough words to dim for: the dock's glass keeps its colour,
+                // and the few words on it bring their own shade.)
+                Tone::Shade if popup => e.shade.GetOutput()?,
+                _ => e.vivid.GetOutput()?,
             };
             e.blur.SetInput(0, &screen, true);
             let (x, y) = (at.x as f32, at.y as f32);

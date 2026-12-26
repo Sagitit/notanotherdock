@@ -3355,10 +3355,10 @@ pub fn halo(words: &SpriteVisual, drawn: &CompositionBrush, s: f32, dim: bool) -
     }
     let shadow = words.Compositor()?.CreateDropShadow()?;
     shadow.SetMask(drawn)?;
-    shadow.SetBlurRadius(7.0 * s)?;
+    shadow.SetBlurRadius(6.0 * s)?;
     shadow.SetOffset(v3(0.0, s.round(), 0.0))?;
     shadow.SetColor(Color { A: 255, R: 0, G: 0, B: 0 })?;
-    shadow.SetOpacity(0.55)?;
+    shadow.SetOpacity(0.85)?;
     words.SetShadow(&shadow)
 }
 
@@ -3371,10 +3371,6 @@ pub struct Rounded {
     pub ground: Option<Ground>,
     layers: Vec<(SpriteVisual, CompositionBrush)>,
     border: Vec<SpriteVisual>,
-    /// The soft shadow a panel of liquid glass casts.
-    cast: Option<SpriteVisual>,
-    /// Without the panel's own glass just now (see `bare`).
-    hidden: std::cell::Cell<bool>,
     look: Option<(f32, f32, (u8, u8, u8, u8), bool, (u32, u32), usize, (u8, u8, u8, u8), Option<Ground>)>,
     /// "Scale": how big the corners are against the radius fitted (1: as fitted). Every corner
     /// piece follows it, so a panel growing out of a rounder shape can start with its corners.
@@ -3513,16 +3509,15 @@ impl Rounded {
         if let Some(p) = &corners {
             let _ = p.InsertScalar(&HSTRING::from("Scale"), 1.0);
         }
-        Rounded { ground: None, layers, border: Vec::new(), cast: None, hidden: Default::default(), look: None, corners, radius: 0.0 }
+        Rounded { ground: None, layers, border: Vec::new(), look: None, corners, radius: 0.0 }
     }
 
     /// Without the panel's own glass (its blur, tint and edge): only what's drawn on it shows.
     pub fn bare(&self, bare: bool) {
-        self.hidden.set(bare);
         for (sprite, _) in self.layers.iter().filter(|(_, b)| b.cast::<CompositionSurfaceBrush>().is_err()) {
             let _ = sprite.SetIsVisible(!bare);
         }
-        for edge in self.border.iter().chain(&self.cast) {
+        for edge in &self.border {
             let _ = edge.SetIsVisible(!bare);
         }
     }
@@ -3621,23 +3616,10 @@ impl Rounded {
                 sprite.SetBrush(&m)?;
             }
         }
-        for old in self.border.drain(..).chain(self.cast.take()) {
+        for old in self.border.drain(..) {
             let _ = panel.Children()?.Remove(&old);
         }
         if liquid {
-            // The panel's soft shadow, under its glass (which hides all of it but what spills out).
-            let cast = c.CreateSpriteVisual()?;
-            cast.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
-            let shadow = c.CreateDropShadow()?;
-            shadow.SetMask(&mask)?;
-            shadow.SetBlurRadius(24.0 * scale)?;
-            shadow.SetOffset(v3(0.0, 8.0 * scale, 0.0))?;
-            shadow.SetColor(Color { A: 255, R: 0, G: 0, B: 0 })?;
-            shadow.SetOpacity(0.35)?;
-            cast.SetShadow(&shadow)?;
-            cast.SetIsVisible(!self.hidden.get())?;
-            panel.Children()?.InsertAtBottom(&cast)?;
-            self.cast = Some(cast);
             // (Sized by this panel's own scale: `thick`.)
             self.border = crate::rim::lit_edge(gfx, &panel.Children()?, r, thick, cfg.appearance.liquid_rim / 100.0, &follow)?;
         } else {
