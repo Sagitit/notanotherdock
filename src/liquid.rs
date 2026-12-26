@@ -521,6 +521,8 @@ fn overlap(a: &RECT, b: &RECT) -> bool {
 }
 
 thread_local! {
+    /// The wallpapers of displays that aren't copied, for pop-ups carried onto them.
+    static OTHER_WALLS: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32, i32), std::rc::Rc<Wall>>> = Default::default();
     static FEEDS: std::cell::RefCell<Vec<std::rc::Rc<std::cell::RefCell<Feed>>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -816,6 +818,7 @@ impl Liquid {
 
     /// The wallpaper changed: glass that shows it (see `Wall`) reads it again.
     pub fn wallpaper_changed(&self) {
+        OTHER_WALLS.with(|w| w.borrow_mut().clear());
         if let Ok(mut f) = self.feed.try_borrow_mut() && f.wall.is_some() {
             f.wall = Some(Wall::new(f.monitor, f.hwnd));
             // (All of the glass is drawn again once it's there.)
@@ -915,7 +918,7 @@ impl Liquid {
             spare.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
         }
         let at = POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y };
-        paint(f, spare, None, at, size)?;
+        paint(f, None, spare, None, at, size)?;
         let brush = old.Brush()?;
         old.SetBrush(&self.visual.Brush()?)?;
         self.visual.SetBrush(&brush)?;
@@ -944,7 +947,7 @@ impl Liquid {
         let whole = holds(&shown, &wr);
         // The part of the display behind it.
         let at = POINT { x: shown.left - f.origin.x, y: shown.top - f.origin.y };
-        paint(f, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top))?;
+        paint(f, None, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top))?;
         self.drawn.set(Some(shown));
         Ok(())
     }
@@ -957,15 +960,17 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
         return Ok(());
     }
     let areas: Vec<std::rc::Rc<Area>> = AREAS.with(|a| a.borrow().values().cloned().collect());
+    // The other displays that are copied (a display with no dock on it isn't).
+    let others: Vec<std::rc::Rc<std::cell::RefCell<Feed>>> = FEEDS.with(|all| all.borrow().clone());
     for a in areas {
         unsafe {
             let mut wr = RECT::default();
             if GetWindowRect(a.hwnd, &mut wr).is_err() {
                 continue;
             }
-            let (cx, cy) = ((wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2);
-            let m = f.monitor;
-            if cx < m.left || cx >= m.right || cy < m.top || cy >= m.bottom {
+            // Drawn by a copy of a display it's on, or if none of them is, by any.
+            let copied = |m: &RECT| overlap(&wr, m);
+            if !copied(&f.monitor) && others.iter().any(|o| o.try_borrow().is_ok_and(|o| copied(&o.monitor) && o.ready())) {
                 continue;
             }
             if !a.wanted.replace(false) && !changed.contains(&(a.hwnd.0 as isize)) {
@@ -977,15 +982,55 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
                 a.visual.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
                 a.size.set(size);
             }
-            paint(f, &a.surface, None, POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y }, size)?;
+            // Across two displays, each draws its own part.
+            for m in displays_under(wr) {
+                let on = RECT { left: wr.left.max(m.left), top: wr.top.max(m.top), right: wr.right.min(m.right), bottom: wr.bottom.min(m.bottom) };
+                if on.right <= on.left || on.bottom <= on.top {
+                    continue;
+                }
+                let part = RECT { left: on.left - wr.left, top: on.top - wr.top, right: on.right - wr.left, bottom: on.bottom - wr.top };
+                let (at, size) = (POINT { x: on.left - m.left, y: on.top - m.top }, (on.right - on.left, on.bottom - on.top));
+                let part = (part.right - part.left < wr.right - wr.left || part.bottom - part.top < wr.bottom - wr.top).then_some(part);
+                if m == f.monitor {
+                    paint(f, None, &a.surface, part.as_ref(), at, size)?;
+                } else if let Some(other) = others.iter().filter_map(|o| o.try_borrow().ok()).find(|o| o.monitor == m && o.ready()) {
+                    paint(&other, None, &a.surface, part.as_ref(), at, size)?;
+                } else {
+                    // No copy of that display: its wallpaper.
+                    let wall = OTHER_WALLS.with(|w| w.borrow_mut().entry((m.left, m.top, m.right, m.bottom)).or_insert_with(|| std::rc::Rc::new(Wall::new(m, f.hwnd))).clone());
+                    if wall.read.get().is_some() {
+                        // (If it couldn't be read, this display's copy stands in.)
+                        let _ = paint(f, Some(&wall), &a.surface, part.as_ref(), at, size);
+                    } else {
+                        // Drawn again once it's read.
+                        a.wanted.set(true);
+                    }
+                }
+            }
         }
     }
     Ok(())
 }
 
+/// The displays window rectangle `wr` reaches onto.
+fn displays_under(wr: RECT) -> Vec<RECT> {
+    let mut found: Vec<RECT> = Vec::new();
+    for (x, y) in [(wr.left, wr.top), (wr.right - 1, wr.top), (wr.left, wr.bottom - 1), (wr.right - 1, wr.bottom - 1)] {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let got = unsafe {
+            let m = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL);
+            !m.is_invalid() && GetMonitorInfoW(m, &mut mi).as_bool()
+        };
+        if got && !found.contains(&mi.rcMonitor) {
+            found.push(mi.rcMonitor);
+        }
+    }
+    found
+}
+
 /// Draws the part of the display at `at` (display pixels), `size` big, blurred and made more
 /// vivid, onto `surface`: over `part` of it (the rest stays as it was), or all of it.
-fn paint(f: &Feed, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32)) -> Result<()> {
+fn paint(f: &Feed, instead: Option<&Wall>, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32)) -> Result<()> {
     unsafe {
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut off = POINT::default();
@@ -999,7 +1044,7 @@ fn paint(f: &Feed, surface: &CompositionDrawingSurface, part: Option<&RECT>, at:
                 bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
                 colorContext: std::mem::ManuallyDrop::new(None),
             };
-            let screen = match (&f.wall, &f.last) {
+            let screen = match (instead.or(f.wall.as_ref()), &f.last) {
                 (Some(wall), _) => wall.bitmap(&ctx)?,
                 (None, Some(frame)) => {
                     let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
