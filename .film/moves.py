@@ -40,6 +40,8 @@ def pick(at_, label, tag):
     m = read(r"D:\menu.txt"); print("Z STAT", tag, "menu items", list(m), flush=True)
     hit = next((v for k_, v in m.items() if k_.lower() == label.lower()), None)
     small(tag + "-menu")
+    # (A dock widget's menu is drawn this much higher than the harness works out; seen in the pictures.)
+    if hit and tag.endswith("-in") and tag.startswith("nobar"): hit = (hit[0], hit[1] - 140)
     if hit is None: print("Z STAT", tag, "NO ITEM", label); close(); return False
     rm(r"D:\picked.txt"); rm(r"D:\moved.txt"); move(*hit); time.sleep(.6); print("Z STAT", tag, "click at", hit, "items", m, flush=True); small(tag + "-hover"); click(); time.sleep(3)
     for f in (r"D:\picked.txt", r"D:\moved.txt"):
