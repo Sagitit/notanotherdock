@@ -817,7 +817,15 @@ fn click(hwnd: HWND, u: f32, v: f32) {
     };
     match kind {
         Kind::Calendar if Config::load().0.widgets.calendar_links.trim().is_empty() => crate::settings::open_calendar(&engine),
-        Kind::Calendar => crate::status::open("outlookcal:"),
+        // (With no calendar app on this PC, our own calendar.)
+        Kind::Calendar => {
+            if !crate::apps::open_calendar_app() && !super::is_open() {
+                let (mon, work, s) = screen(POINT::default());
+                let top = work.top.max(mon.top);
+                let corner = RECT { left: work.right - (130.0 * s) as i32, top, right: work.right - (10.0 * s) as i32, bottom: top + (30.0 * s) as i32 };
+                super::toggle(&engine, corner, corner.bottom, corner, 8.0 * s);
+            }
+        }
         Kind::Clock => crate::status::open("ms-clock:"),
         Kind::Weather if weather_missing => crate::settings::open_widget(&engine, WidgetId::Weather),
         Kind::Stocks => {

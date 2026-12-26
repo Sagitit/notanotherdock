@@ -504,15 +504,7 @@ impl Widget for WeatherWidget {
             return;
         }
         // The Windows Weather app if it's there, or the forecast in the browser.
-        let app = unsafe {
-            use windows::Win32::System::Registry::*;
-            let mut key = HKEY::default();
-            let found = RegOpenKeyExW(HKEY_CLASSES_ROOT, w!("bingweather"), 0, KEY_READ, &mut key).is_ok();
-            if found {
-                let _ = RegCloseKey(key);
-            }
-            found
-        };
+        let app = crate::apps::has_app("bingweather:");
         if app {
             crate::apps::launch("bingweather:", "");
         } else {

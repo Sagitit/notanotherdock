@@ -687,6 +687,56 @@ fn open_target(path: &str, args: &str, dir: &str, com: bool) -> std::result::Res
     }
 }
 
+/// The part before the colon, if this is an address some app has to take (and not a file, a
+/// folder or a place in the shell).
+fn scheme(target: &str) -> Option<&str> {
+    let (scheme, _) = target.split_once(':')?;
+    let named = scheme.len() > 1 && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+    (named && !scheme.eq_ignore_ascii_case("shell")).then_some(scheme)
+}
+
+/// What Windows says opens `of` (a scheme, or a file's ending).
+fn opener(of: &str, flags: ASSOCF, what: ASSOCSTR) -> Option<String> {
+    let of = HSTRING::from(of);
+    let mut out = [0u16; 600];
+    let mut len = out.len() as u32;
+    unsafe { AssocQueryStringW(flags, what, &of, w!("open"), PWSTR(out.as_mut_ptr()), &mut len).ok().ok()? };
+    let said = String::from_utf16_lossy(&out[..(len as usize).saturating_sub(1).min(out.len())]);
+    (!said.is_empty()).then_some(said)
+}
+
+/// True if there's an app for this address. (Without one, Windows answers with an error box.)
+pub fn has_app(target: &str) -> bool {
+    scheme(target).is_none_or(|s| opener(s, ASSOCF_IS_PROTOCOL, ASSOCSTR_FRIENDLYAPPNAME).is_some())
+}
+
+/// Starts the calendar app: Outlook's calendar, or whatever opens calendar files. False if this PC
+/// has neither.
+pub fn open_calendar_app() -> bool {
+    if has_app("outlookcal:") {
+        launch("outlookcal:", "");
+        return true;
+    }
+    if let Some(id) = opener(".ics", ASSOCF_NONE, ASSOCSTR_APPID) {
+        launch(&format!("{APPS_FOLDER}{id}"), "");
+        return true;
+    }
+    let exe = opener(".ics", ASSOCF_NONE, ASSOCSTR_EXECUTABLE).filter(|e| {
+        let name = std::path::Path::new(e).file_name().map(|n| n.to_string_lossy().to_lowercase());
+        name.is_some_and(|n| !["openwith.exe", "notepad.exe", "rundll32.exe", "launchwinapp.exe"].contains(&n.as_str()))
+    });
+    exe.inspect(|e| launch(e, "")).is_some()
+}
+
+#[test]
+fn only_addresses_are_asked_about() {
+    assert_eq!(scheme("ms-clock:"), Some("ms-clock"));
+    assert_eq!(scheme("https://example.org"), Some("https"));
+    assert_eq!(scheme(r"C:\Windows\explorer.exe"), None);
+    assert_eq!(scheme(r"shell:AppsFolder\x"), None);
+    assert_eq!(scheme("osk.exe"), None);
+}
+
 pub(crate) fn launch_in(path: &str, args: &str, dir: &str, success: impl FnOnce() + Send + 'static) {
     use crate::diagnostics::{self, Operation, Outcome};
     let explorer = std::path::Path::new(path).file_name()

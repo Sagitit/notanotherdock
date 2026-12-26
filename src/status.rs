@@ -290,6 +290,16 @@ pub fn change_volume(delta: f32) {
 }
 
 /// Opens a Windows page or panel by its address, e.g. "ms-actioncenter:".
+/// Where no app takes it, there's no error box: the clock's own Windows settings open instead,
+/// and anything else is left alone.
 pub fn open(uri: &str) {
-    crate::apps::launch(uri, "");
+    if uri == "outlookcal:" {
+        crate::apps::open_calendar_app();
+    } else if crate::apps::has_app(uri) {
+        crate::apps::launch(uri, "");
+    } else if uri == "ms-clock:" {
+        crate::apps::launch("ms-settings:dateandtime", "");
+    } else {
+        crate::health::log(&format!("no app on this PC opens {uri}"));
+    }
 }
