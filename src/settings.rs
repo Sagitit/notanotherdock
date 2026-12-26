@@ -3755,7 +3755,11 @@ impl Settings {
                     }
                     None if title_seen => {
                         let title = if self.query_now().trim().is_empty() { PAGES[self.navigation.page].1 } else { "Search results" };
-                        text(title, &f.title, rect(title_left, t0, self.w, t1), pal.text, ta, lead, true)?
+                        text(title, &f.title, rect(title_left, t0, self.w, t1), pal.text, ta, lead, true)?;
+                        if self.navigation.page == WALLPAPERS_PAGE && self.query_now().trim().is_empty() {
+                            let (column, width) = self.column();
+                            text(&crate::wallpapers::status(), &f.caption, rect(title_left, t0, column + width, t1), pal.text2, ta, DWRITE_TEXT_ALIGNMENT_TRAILING, true)?;
+                        }
                     }
                     None => {}
                 }
@@ -4585,12 +4589,13 @@ mod tests {
             }
         }
         // (The pictures' rows come and go with what the site has.)
-        seen.retain(|key| !matches!(*key, "wp_hero" | "wp_chips" | "wp_new" | "wp_all"));
+        // ("Pick from" is there only while the daily change is on.)
+        seen.retain(|key| !matches!(*key, "wp_hero" | "wp_chips" | "wp_new" | "wp_all" | "wp_from"));
         let mut sorted = seen.clone();
         sorted.sort();
         let mut want = ALL_KEYS.to_vec();
         // (These three are for the other glass types, and the last for a dock without the bar.)
-        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style" | "liquid_widgets"));
+        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style" | "liquid_widgets" | "wp_from"));
         let mut barless = liquid();
         barless.appearance.top_bar = false;
         assert!(View { cfg: &barless, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "liquid_widgets");

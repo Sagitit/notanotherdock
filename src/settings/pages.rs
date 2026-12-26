@@ -51,10 +51,10 @@ impl View<'_> {
         if page.empty.is_none() || !page.tab.is_empty() {
             top.push(wall("wp_hero", walls::Wall::Hero));
         }
-        top.extend([
-            row("wp_daily", "\u{E823}", "Change it by itself", "A different one every day", Toggle),
-            Row { enabled: daily, ..row("wp_from", "\u{EB51}", "Pick from", "Saved means the ones with a heart", Choice(vec![("all".into(), "All".into()), ("saved".into(), "Saved".into())])) },
-        ]);
+        top.push(row("wp_daily", "\u{E823}", "Change it by itself", "A different one every day", Toggle));
+        if daily {
+            top.push(row("wp_from", "\u{EB51}", "Pick from", "Saved means the ones with a heart", Choice(vec![("all".into(), "All".into()), ("saved".into(), "Saved".into())])));
+        }
         let mut sections = vec![Section { header: None, rows: top }];
         if !page.new.is_empty() {
             sections.push(Section { header: Some("New since you last looked"), rows: vec![wall("wp_new", walls::Wall::Tiles(page.new))] });

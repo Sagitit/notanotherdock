@@ -270,6 +270,27 @@ pub fn open(hwnd: HWND, msg: u32) {
     s.checking = started;
 }
 
+/// Said beside the page's title: when the site was last asked.
+pub fn status() -> String {
+    let s = store();
+    let checked = match s.checked {
+        _ if s.checking => "checking now".into(),
+        None => return "From Afterimage".into(),
+        Some(_) if s.failed => "couldn't check just now".into(),
+        Some(at) => format!("checked {}", ago(at.elapsed().as_secs())),
+    };
+    format!("From Afterimage, {checked}")
+}
+
+fn ago(secs: u64) -> String {
+    let (n, unit) = match secs {
+        0..60 => return "just now".into(),
+        60..3600 => (secs / 60, "minute"),
+        _ => (secs / 3600, "hour"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
 /// The page is left: what was new has been seen, and the pictures are let go.
 pub fn close() {
     let mut s = store();
@@ -448,6 +469,10 @@ pub fn hero() -> Option<Hero> {
     let mut info = Vec::new();
     if !item.collection.is_empty() {
         info.push(title(&item.collection));
+    }
+    // (The site says so in the file's name.)
+    if item.file.contains("-4k.") {
+        info.push("4K".into());
     }
     if item.bytes > 0 {
         info.push(format!("{:.1} MB", item.bytes as f64 / 1e6));
@@ -846,6 +871,13 @@ mod tests {
         assert_eq!(crop(3840, 2160, 1080, 1920, 0.0), (3414, 1920, 0, 0));
         assert_eq!(crop(3840, 2160, 1080, 1920, 1.0), (3414, 1920, 2334, 0));
         assert_eq!(crop(3840, 2160, 2560, 1440, 0.5), (2560, 1440, 0, 0));
+    }
+
+    #[test]
+    fn the_last_check_is_said_in_words() {
+        assert_eq!(ago(20), "just now");
+        assert_eq!(ago(60), "1 minute ago");
+        assert_eq!(ago(2 * 3600 + 5), "2 hours ago");
     }
 
     #[test]
