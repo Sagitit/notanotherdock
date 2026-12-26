@@ -37,7 +37,12 @@ def send(name, img):
     for i in range(0, len(t), 4000): print("Z PIC", name, t[i:i + 4000], flush=True)
 def panel(name, theme, hub=True, bt=True):
     p = start(look(name, theme), hub, **({"BT": "1"} if bt else {}))
-    for x in range(300, 1620, 30): u.SetCursorPos(x, 1045); time.sleep(.02)
+    for y in (1030, 1045, 1060):
+        for x in range(300, 1640, 20): u.SetCursorPos(x, y); time.sleep(.03)
+        if os.path.exists(r"D:\parts.txt"): break
+    time.sleep(1)
+    if not os.path.exists(r"D:\parts.txt"):
+        print("no parts, alive", p.poll() is None); send("fail", ImageGrab.grab().resize((960, 540))); raise SystemExit(1)
     r = None
     for l in open(r"D:\parts.txt"):
         n, *v = l.strip().split("|"); r = tuple(map(int, v)) if n == "Battery" else r
