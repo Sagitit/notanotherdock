@@ -72,6 +72,89 @@ impl Canvas {
     }
 }
 
+/// The blurred wallpaper of one screen: what a card of glass shows through itself.
+struct Wall {
+    screen: RECT,
+    picture: Option<crate::mica::Picture>,
+}
+
+/// The wallpaper of the screen under `at`, read once until `walls` is emptied.
+fn wall(walls: &mut Vec<Wall>, at: POINT) -> &Wall {
+    let (mon, ..) = screen(at);
+    let i = walls.iter().position(|w| w.screen == mon).unwrap_or_else(|| {
+        walls.push(Wall { screen: mon, picture: crate::mica::picture(mon) });
+        walls.len() - 1
+    });
+    &walls[i]
+}
+
+/// How strongly the glass is tinted over a wallpaper this light (0-255): enough for white words on
+/// dark glass, or dark words on light glass.
+fn tint(dark: bool, light: f32) -> f32 {
+    if dark { (1.0 - 80.0 / light.max(1.0)).clamp(0.30, 0.66) } else { ((205.0 - light) / (255.0 - light).max(1.0)).clamp(0.35, 0.78) }
+}
+
+/// How light the part of the picture behind `r` is (0-255).
+fn lightness(p: &crate::mica::Picture, mon: RECT, r: RECT) -> f32 {
+    let along = |v: i32, from: i32, to: i32, n: u32| (((v - from) as f32 / (to - from).max(1) as f32 * n as f32) as i32).clamp(0, n as i32 - 1) as usize;
+    let (x0, x1) = (along(r.left, mon.left, mon.right, p.w), along(r.right, mon.left, mon.right, p.w));
+    let (y0, y1) = (along(r.top, mon.top, mon.bottom, p.h), along(r.bottom, mon.top, mon.bottom, p.h));
+    let (mut sum, mut n) = (0.0, 0.0);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let i = (y * p.w as usize + x) * 4;
+            sum += 0.07 * p.pixels[i] as f32 + 0.72 * p.pixels[i + 1] as f32 + 0.21 * p.pixels[i + 2] as f32;
+            n += 1.0;
+        }
+    }
+    sum / n
+}
+
+/// A card of glass on the desktop: the wallpaper behind it, blurred, under a tint and an edge. It's
+/// a picture like the rest, so it costs nothing while nothing changes.
+fn frosted(pen: &Pen, wall: &Wall, at: POINT, size: Size) -> Result<()> {
+    let (w, h) = size.dips();
+    let r = D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h };
+    tile::shadow(pen, w, h)?;
+    let shade = if pen.dark { (0.0, 0.0, 0.0) } else { (1.0, 1.0, 1.0) };
+    let strength = match &wall.picture {
+        Some(p) => unsafe {
+            let size = D2D_SIZE_U { width: p.w, height: p.h };
+            let looks = crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE);
+            let bitmap = pen.ctx.CreateBitmap(size, Some(p.pixels.as_ptr().cast()), p.w * 4, &looks)?;
+            let mon = wall.screen;
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+            };
+            let brush = pen.ctx.CreateBitmapBrush(&bitmap, Some(&props), None)?;
+            // (The picture covers the whole screen; the card shows what's right behind it.)
+            let (sx, sy) = ((mon.right - mon.left) as f32 / p.w as f32, (mon.bottom - mon.top) as f32 / p.h as f32);
+            brush.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: (mon.left - at.x) as f32, M32: (mon.top - at.y) as f32 });
+            pen.fill(r, ROUND, &brush.cast()?);
+            let behind = RECT { left: at.x, top: at.y, right: at.x + (w * pen.s) as i32, bottom: at.y + (h * pen.s) as i32 };
+            tint(pen.dark, lightness(p, mon, behind))
+        },
+        // (No wallpaper to be had: all but solid.)
+        None => 0.85,
+    };
+    let shade = if wall.picture.is_some() { shade } else if pen.dark { (0.11, 0.11, 0.12) } else { (0.96, 0.96, 0.97) };
+    pen.fill(r, ROUND, &pen.brush(shade, strength)?.cast()?);
+    tile::edge(pen, w, h)
+}
+
+/// A card as it looks at `at` (screen pixels), of glass or in its own colour.
+fn card(pen: &Pen, facts: &Facts, kind: Kind, size: Size, glass: Option<(&Wall, POINT)>) -> Result<()> {
+    match glass {
+        Some((wall, at)) => {
+            frosted(pen, wall, at, size)?;
+            tile::draw_contents(pen, facts, kind, size, true, true)
+        }
+        None => tile::draw(pen, facts, kind, size, true, false),
+    }
+}
+
 /// Puts a picture (premultiplied BGRA) on a layered window at `at`.
 fn present(hwnd: HWND, pixels: &[u8], w: i32, h: i32, at: POINT) {
     unsafe {
@@ -207,7 +290,7 @@ impl Card {
     }
 
     /// Reads what it shows and draws it if that changed (`anyway`: even so).
-    fn draw(&mut self, canvas: &Canvas, cfg: &Config, anyway: bool) {
+    fn draw(&mut self, canvas: &Canvas, walls: &mut Vec<Wall>, cfg: &Config, anyway: bool) {
         read_facts(&mut self.facts, &mut self.readers, cfg, &[self.kind], 0, true);
         // (Its clocks' hands move, so its picture does.)
         let time = if self.kind == Kind::Clock {
@@ -220,17 +303,33 @@ impl Card {
         if !anyway && self.drawn.as_ref().is_some_and(|d| d.0 == self.facts && d.1 == time && d.2 == dark) {
             return;
         }
-        let (w, h) = pixels_of(self.size, self.s);
-        let room = (SHADOW * self.s).round() as i32;
-        let (kind, size, facts) = (self.kind, self.size, &self.facts);
-        match canvas.picture(w + 2 * room, h + 2 * room, self.s, room as f32, |pen| tile::draw(pen, facts, kind, size, true, false)) {
-            Ok(pixels) => {
-                present(self.hwnd, &pixels, w + 2 * room, h + 2 * room, POINT { x: self.at.0 - room, y: self.at.1 - room });
-                self.drawn = Some((self.facts.clone(), time, dark));
-            }
-            Err(e) => crate::health::log(&format!("a desktop widget couldn't be drawn: {}", e.message())),
+        if self.paint(canvas, walls, glassy(cfg)) {
+            self.drawn = Some((self.facts.clone(), time, dark));
         }
     }
+
+    /// Draws what was last read, where the card is now.
+    fn paint(&self, canvas: &Canvas, walls: &mut Vec<Wall>, glass: bool) -> bool {
+        let (w, h) = pixels_of(self.size, self.s);
+        let room = (SHADOW * self.s).round() as i32;
+        let (kind, size, facts, at) = (self.kind, self.size, &self.facts, POINT { x: self.at.0, y: self.at.1 });
+        let glass = glass.then(|| (wall(walls, POINT { x: at.x + w / 2, y: at.y + h / 2 }), at));
+        match canvas.picture(w + 2 * room, h + 2 * room, self.s, room as f32, |pen| card(pen, facts, kind, size, glass)) {
+            Ok(pixels) => {
+                present(self.hwnd, &pixels, w + 2 * room, h + 2 * room, POINT { x: at.x - room, y: at.y - room });
+                true
+            }
+            Err(e) => {
+                crate::health::log(&format!("a desktop widget couldn't be drawn: {}", e.message()));
+                false
+            }
+        }
+    }
+}
+
+/// Liquid glass with its widgets set to Glass.
+fn glassy(cfg: &Config) -> bool {
+    cfg.glass().liquid && !cfg.liquid_colour()
 }
 
 /// Where something carried would go.
@@ -247,6 +346,8 @@ struct Carry {
     size: Size,
     /// A picture of it under the mouse (a card of the desktop moves itself).
     ghost: Option<HWND>,
+    /// What the ghost shows, to draw its glass again as it goes.
+    facts: Facts,
     zones: Option<(HWND, Zone, RECT)>,
     slot: Option<(HWND, i32, i32)>,
 }
@@ -274,6 +375,8 @@ struct Desk {
     /// The settings as they were when last given.
     cfg: Config,
     cards: Vec<Card>,
+    /// The wallpapers behind cards of glass.
+    walls: Vec<Wall>,
     press: Option<Press>,
     carry: Option<Carry>,
     /// The note that widgets can be moved.
@@ -296,13 +399,15 @@ fn with<R>(f: impl FnOnce(&mut Desk) -> R) -> Option<R> {
 pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
     if DESK.with(|d| d.try_borrow().is_ok_and(|d| d.is_none())) {
         let (Ok(canvas), Some(home)) = (Canvas::new(), window(WINDOW_EX_STYLE(0))) else { return };
-        DESK.with(|d| *d.borrow_mut() = Some(Desk { engine: engine.clone(), canvas, home, cfg: cfg.clone(), cards: Vec::new(), press: None, carry: None, hint: None }));
+        DESK.with(|d| *d.borrow_mut() = Some(Desk { engine: engine.clone(), canvas, home, cfg: cfg.clone(), cards: Vec::new(), walls: Vec::new(), press: None, carry: None, hint: None }));
         unsafe {
             SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(front_changed), 0, 0, WINEVENT_OUTOFCONTEXT);
         }
     }
     with(|d| {
         (d.engine, d.cfg) = (engine.clone(), cfg.clone());
+        // (The wallpaper is looked at afresh; it's only read again if it's another one.)
+        d.walls.clear();
         let wanted = crate::widgets::desktop_cards(cfg);
         d.cards.retain(|c| {
             let keep = wanted.iter().any(|w| w.0.kind == c.kind);
@@ -326,7 +431,7 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
             let c = &mut d.cards[i];
             let fresh = c.drawn.is_none();
             (c.size, c.saved, c.at, c.s, c.drawn) = (tile.size, (x, y), at, s, None);
-            c.draw(&d.canvas, cfg, true);
+            c.draw(&d.canvas, &mut d.walls, cfg, true);
             if fresh {
                 show(c.hwnd);
                 order(c.hwnd);
@@ -335,6 +440,18 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
             }
         }
         hint(d, cfg);
+    });
+}
+
+/// The wallpaper changed: the glass shows the new one.
+pub(crate) fn wallpaper_changed() {
+    with(|d| {
+        d.walls.clear();
+        if glassy(&d.cfg) {
+            for c in &d.cards {
+                c.paint(&d.canvas, &mut d.walls, true);
+            }
+        }
     });
 }
 
@@ -448,27 +565,32 @@ pub(crate) fn carry_card(kind: Kind, size: Size) {
                 c.close();
             }
             let ghost = window(WS_EX_TRANSPARENT | WS_EX_TOPMOST);
-            d.carry = Some(Carry { kind, size, ghost, zones: None, slot: None });
-            if let Some(g) = ghost {
-                let (_, _, s) = screen(cursor());
-                let (w, h) = pixels_of(size, s);
-                let room = (SHADOW * s).round() as i32;
-                let (mut facts, mut readers) = (no_facts(), Vec::new());
-                read_facts(&mut facts, &mut readers, &Config::load().0, &[kind], 0, false);
-                if let Ok(px) = d.canvas.picture(w + 2 * room, h + 2 * room, s, room as f32, |pen| tile::draw(pen, &facts, kind, size, true, false)) {
-                    let at = cursor();
-                    present(g, &px, w + 2 * room, h + 2 * room, POINT { x: at.x - w / 2 - room, y: at.y - h / 2 - room });
-                    show(g);
-                }
-            }
+            let (mut facts, mut readers) = (no_facts(), Vec::new());
+            read_facts(&mut facts, &mut readers, &d.cfg, &[kind], 0, false);
+            d.carry = Some(Carry { kind, size, ghost, facts, zones: None, slot: None });
         }
         let at = cursor();
         let (_, _, s) = screen(at);
         let (w, h) = pixels_of(size, s);
-        if let Some(g) = d.carry.as_ref().and_then(|c| c.ghost) {
+        let new = d.carry.as_ref().is_some_and(|c| c.zones.is_none());
+        let glass = glassy(&d.cfg);
+        if let Some(c) = &d.carry
+            && let Some(g) = c.ghost
+        {
             let room = (SHADOW * s).round() as i32;
+            let left = POINT { x: at.x - w / 2, y: at.y - h / 2 };
+            if new || glass {
+                // (Glass shows what's behind it, so it's drawn again wherever it goes.)
+                let behind = glass.then(|| (wall(&mut d.walls, at), left));
+                if let Ok(px) = d.canvas.picture(w + 2 * room, h + 2 * room, s, room as f32, |pen| card(pen, &c.facts, kind, size, behind)) {
+                    present(g, &px, w + 2 * room, h + 2 * room, POINT { x: left.x - room, y: left.y - room });
+                }
+            }
             unsafe {
-                let _ = SetWindowPos(g, HWND_TOPMOST, at.x - w / 2 - room, at.y - h / 2 - room, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                let _ = SetWindowPos(g, HWND_TOPMOST, left.x - room, left.y - room, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            if new {
+                show(g);
             }
         }
         areas(d, (at.x - w / 2, at.y - h / 2));
@@ -780,11 +902,15 @@ fn moved(hwnd: HWND) {
         d.cards[i].at = at;
         let (kind, size) = (d.cards[i].kind, d.cards[i].size);
         if d.carry.is_none() {
-            d.carry = Some(Carry { kind, size, ghost: None, zones: None, slot: None });
+            d.carry = Some(Carry { kind, size, ghost: None, facts: no_facts(), zones: None, slot: None });
             // It lets the mouse through while it's carried, to see what's under it.
             unsafe { SetWindowLongW(hwnd, GWL_EXSTYLE, GetWindowLongW(hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT.0 as i32) };
         }
         areas(d, at);
+        // Glass shows what's behind it: drawn again as it goes.
+        if glassy(&d.cfg) {
+            d.cards[i].paint(&d.canvas, &mut d.walls, true);
+        }
         let room = (SHADOW * s).round() as i32;
         Some((at.0 - room, at.1 - room))
     });
@@ -848,7 +974,7 @@ fn tick(hwnd: HWND) {
         }
         if let Some(c) = d.cards.iter_mut().find(|c| c.hwnd == hwnd) {
             if c.drawn.is_none() || !c.covered() {
-                c.draw(&d.canvas, &d.cfg, false);
+                c.draw(&d.canvas, &mut d.walls, &d.cfg, false);
             }
         }
     });

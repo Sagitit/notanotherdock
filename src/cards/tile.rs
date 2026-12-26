@@ -447,7 +447,7 @@ fn draw_pane(pen: &Pen, size: Size) -> Result<()> {
     edge(pen, w, h)
 }
 
-fn edge(pen: &Pen, w: f32, h: f32) -> Result<()> {
+pub(crate) fn edge(pen: &Pen, w: f32, h: f32) -> Result<()> {
     let line = 0.5 / pen.s;
     let edge = D2D1_ROUNDED_RECT { rect: pen.px(rect(line, line, w - line, h - line)), radiusX: (ROUND - line) * pen.s, radiusY: (ROUND - line) * pen.s };
     unsafe { pen.ctx.DrawRoundedRectangle(&edge, &pen.brush(WHITE, if pen.dark { 0.16 } else { 0.5 })?, 1.0, None) };
@@ -458,11 +458,7 @@ fn edge(pen: &Pen, w: f32, h: f32) -> Result<()> {
 pub fn draw_ground(pen: &Pen, facts: &Facts, kind: Kind, size: Size) -> Result<()> {
     let (w, h) = size.dips();
     let r = rect(0.0, 0.0, w, h);
-    // Its shadow, a little below it.
-    for i in 0..8 {
-        let far = i as f32 * 1.6;
-        pen.fill(rect(-far, 2.0 - far, w + far, h + 2.0 + far), ROUND + far, &pen.brush((0.0, 0.0, 0.0), 0.014)?.cast()?);
-    }
+    shadow(pen, w, h)?;
     match (kind, &facts.weather) {
         (Kind::Weather, Ok(now)) => {
             let (top, bottom) = sky(now.code, now.day);
@@ -472,6 +468,15 @@ pub fn draw_ground(pen: &Pen, facts: &Facts, kind: Kind, size: Size) -> Result<(
         _ => pen.fill(r, ROUND, &pen.brush(ground(pen.dark), 1.0)?.cast()?),
     }
     edge(pen, w, h)
+}
+
+/// A card's shadow, a little below it.
+pub(crate) fn shadow(pen: &Pen, w: f32, h: f32) -> Result<()> {
+    for i in 0..8 {
+        let far = i as f32 * 1.6;
+        pen.fill(rect(-far, 2.0 - far, w + far, h + 2.0 + far), ROUND + far, &pen.brush((0.0, 0.0, 0.0), 0.014)?.cast()?);
+    }
+    Ok(())
 }
 
 /// What's on the card.

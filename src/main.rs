@@ -855,6 +855,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 TIMER_WALLPAPER => {
                     for_each_dock(|d| d.wallpaper_changed());
                     topbar::wallpaper_changed();
+                    calendar::desktop::wallpaper_changed();
                 }
                 TIMER_THEME => {
                     for_each_dock(|d| d.theme_changed());
