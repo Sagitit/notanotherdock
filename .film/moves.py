@@ -107,10 +107,18 @@ def panel(n, top, which):
     box = (1220, 0, 1920, 820) if top else (1020, 260, 1920, 1080)
     move(*p); time.sleep(3)
     rec(n + "-open", box, 5, click, n=14); time.sleep(2); rec(n + "-close", box, 2.5, esc, n=14)
+def sh_gallery(n, top):
+    open(r"D:\edit.txt", "w").close()
+    if top: p = spots(r"D:\bar.txt")["clock"]
+    else: p = sorted([(int(k_[1]), v) for k_, v in spots().items() if k_[0] == "zone"])[-1][1]
+    move(*p); time.sleep(3)
+    rec(n, (0, 0, 1920, 1080), 3, click, n=7); time.sleep(1.5)
+    g = ImageGrab.grab((0, 0, 1920, 1080)).resize((1280, 720), Image.LANCZOS); send(n + "-full", g)
+    os.remove(r"D:\edit.txt"); esc(); time.sleep(1); esc(); move(960, 300)
 def sh_quick(n, top): panel(n, top, "quick")
 def sh_center(n, top): panel(n, top, "center")
 SCENES = [("press", sh_press, {}), ("bounce", sh_bounce, {}), ("close", sh_close, {}), ("drag", sh_drag, {}), ("hide", sh_hide, dict(auto_hide=True)),
-    ("menu", sh_menu, {}), ("panels", sh_panels, dict(stocks=True, resources=True)), ("widget", sh_widget, {}), ("preview", sh_preview, {}), ("quick", sh_quick, {}), ("center", sh_center, {})]
+    ("menu", sh_menu, {}), ("panels", sh_panels, dict(stocks=True, resources=True)), ("widget", sh_widget, {}), ("preview", sh_preview, {}), ("quick", sh_quick, {}), ("center", sh_center, {}), ("gallery", sh_gallery, {})]
 for name, fn, more in SCENES:
     for top in (False, True):
         for tag in ("before", "after"): scene(tag, top, name, fn, **more)

@@ -26,3 +26,6 @@ sub("src/topbar.rs", "    fn draw(&mut self) -> Result<()> {\n", '''    fn draw(
             if !out.is_empty() { let _ = std::fs::write("D:\\\\bar.txt", out); }
         }
 ''')
+
+# Filming only: the notification center opens already being edited when D:\\edit.txt is there.
+sub("src/calendar.rs", "        c.stage.grow(c.hwnd, &c.gfx.compositor, &c.glass(), true);\n        c.hwnd\n", "        c.stage.grow(c.hwnd, &c.gfx.compositor, &c.glass(), true);\n        if std::path::Path::new(\"D:\\\\edit.txt\").exists() { c.edit(true); }\n        c.hwnd\n")
