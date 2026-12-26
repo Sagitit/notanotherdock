@@ -9,6 +9,8 @@ use std::time::Instant;
 pub enum Move {
     /// Down, up past its size, and back: a click.
     Bounce,
+    /// Windows' own way: pressed in and eased back, never past its size.
+    Press,
     /// A bell's shake: sound on or off.
     Shake,
     /// Once round (dark mode's half disc, the gear).
@@ -29,6 +31,7 @@ impl Move {
     pub fn ms(self) -> f32 {
         match self {
             Move::Bounce => 460.0,
+            Move::Press => 250.0,
             Move::Shake => 620.0,
             Move::Turn => 520.0,
             Move::Back | Move::Forward => 340.0,
@@ -73,6 +76,7 @@ pub fn pose(m: Move, t: f32) -> Pose {
             };
             Pose { scale, ..REST }
         }
+        Move::Press => Pose { scale: 1.0 - 0.18 * if t < 0.3 { (t / 0.3 * PI / 2.0).sin() } else { (1.0 - (t - 0.3) / 0.7).powi(3) }, ..REST },
         Move::Shake => Pose { turn: 18.0 * (t * 7.0 * PI).sin() * (1.0 - t) * (1.0 - t), ..REST },
         Move::Turn => Pose { turn: 360.0 * smooth(t), ..REST },
         Move::Back => Pose { dx: -0.22 * (t * PI).sin(), ..REST },
@@ -148,7 +152,7 @@ mod tests {
 
     #[test]
     fn every_move_starts_and_ends_at_rest() {
-        for m in [Move::Bounce, Move::Shake, Move::Turn, Move::Back, Move::Forward] {
+        for m in [Move::Bounce, Move::Press, Move::Shake, Move::Turn, Move::Back, Move::Forward] {
             for t in [0.0, 0.9999, 1.0] {
                 let p = pose(m, t);
                 let turn = p.turn.rem_euclid(360.0).min(360.0 - p.turn.rem_euclid(360.0));

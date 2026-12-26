@@ -1764,7 +1764,13 @@ impl Quick {
 
     /// Starts `key` moving, unless animations are off.
     fn play(&self, key: Key, m: Move) {
-        if self.soft && !crate::motion::reduced() {
+        // (The Windows look has its own, quieter movements, and follows Windows' own switch.)
+        let m = match m {
+            Move::Light | Move::Turn => m,
+            _ if !self.soft => Move::Press,
+            _ => m,
+        };
+        if !crate::motion::reduced() && (self.soft || crate::motion::windows_animates()) {
             self.moves_on.borrow_mut().start(key, m, crate::motion::msf(m.ms(), crate::motion::Kind::Popup));
             self.frames.start(self.hwnd, WM_APP_FRAME);
         }
@@ -1902,6 +1908,22 @@ impl Quick {
                 if self.soft {
                     return self.paint_soft(&ctx, et, &in_add);
                 }
+                // Draws a symbol in `r` as it is at this moment after a click.
+                let posed = |key: Key, r: D2D_RECT_F, draw: &mut dyn FnMut() -> Result<()>| -> Result<()> {
+                    let pose = self.moves_on.borrow().pose(key);
+                    if pose == fx::REST {
+                        return draw();
+                    }
+                    let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+                    let k = pose.scale;
+                    let mut was = Matrix3x2::default();
+                    ctx.GetTransform(&mut was);
+                    let sized = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cx * (1.0 - k), M32: cy * (1.0 - k) };
+                    ctx.SetTransform(&(sized * Matrix3x2::rotation(pose.turn, cx, cy) * was));
+                    let done = draw();
+                    ctx.SetTransform(&was);
+                    done
+                };
 
                 // Your tiles, then (while choosing) the ones you could add, fading in.
                 let mut cells: Vec<(Hit, Tile)> = self.visible_tiles().map(|(i, tile)| (Hit::Tile(i), tile)).collect();
@@ -1963,7 +1985,13 @@ impl Quick {
                     };
                     let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: tile_r, radiusY: tile_r };
                     // A tile that's on loses its colour while you choose tiles.
-                    let lit = if state == Some(true) { 1.0 - et } else { 0.0 };
+                    // Switched on or off, its colour fades in or out.
+                    let key = Key::Item(Item::Tile(tile));
+                    if !spare {
+                        self.note(key, None, state == Some(true), state.is_some());
+                    }
+                    let light = if spare { 1.0 } else { self.moves_on.borrow().light(key) };
+                    let lit = if state == Some(true) { light * (1.0 - et) } else if state.is_some() && !spare { (1.0 - light) * (1.0 - et) } else { 0.0 };
                     let on = lit > 0.5;
                     let state = if et > 0.5 { Some(false) } else { state };
                     let hovered = self.hover == Some(hit);
@@ -1993,12 +2021,12 @@ impl Quick {
                     } else {
                         brush(if state.is_none() || spare { 0.45 } else { 0.9 })?.cast()?
                     };
-                    match (glyph, power_mode.filter(|_| !self.editing && !spare)) {
+                    posed(key, r, &mut || match (glyph, power_mode.filter(|_| !self.editing && !spare)) {
                         (Some(g), Some(mode)) => {
                             text(g, D2D_RECT_F { bottom: r.top + 27.0 * s, ..r }, 15.0, DWRITE_TEXT_ALIGNMENT_CENTER, &gb, icons)?;
-                            text(mode.short_label(), D2D_RECT_F { top: r.top + 24.0 * s, ..r }, 11.0, DWRITE_TEXT_ALIGNMENT_CENTER, &gb, ui)?;
+                            text(mode.short_label(), D2D_RECT_F { top: r.top + 24.0 * s, ..r }, 11.0, DWRITE_TEXT_ALIGNMENT_CENTER, &gb, ui)
                         }
-                        (Some(g), None) => text(g, r, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &gb, icons)?,
+                        (Some(g), None) => text(g, r, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &gb, icons),
                         // HDR has no icon: the word itself, small and bold.
                         (None, _) => {
                             let fmt = self.dwrite.CreateTextFormat(ui, None, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * s, w!("en-us"))?;
@@ -2006,8 +2034,9 @@ impl Quick {
                             fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                             let wide: Vec<u16> = "HDR".encode_utf16().collect();
                             ctx.DrawText(&wide, &fmt, &r, &gb, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            Ok(())
                         }
-                    }
+                    })?;
                     if pop > 0.05 {
                         // A small badge, popping in: − to take the tile away, + to add it.
                         let c = D2D_POINT_2F { x: r.right - 2.0 * s, y: r.top + 2.0 * s };
@@ -2045,7 +2074,7 @@ impl Quick {
                     let dim = (sl == Slider::Volume && muted) || (sl == Slider::Mic && self.mic.is_some_and(|(_, m)| m));
                     let tr = self.rect(Hit::Track(sl));
                     let icon_ink = brush(0.9)?;
-                    text(glyph, icon_r, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &icon_ink.cast()?, icons)?;
+                    posed(Key::Level(sl), icon_r, &mut || text(glyph, icon_r, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &icon_ink.cast()?, icons))?;
                     // With more than one display, a small number says which one (left to right).
                     if let Slider::Brightness(_) = sl {
                         let screens: Vec<Slider> = self.sliders.iter().copied().filter(|x| matches!(x, Slider::Brightness(_))).collect();
@@ -2088,7 +2117,7 @@ impl Quick {
                         if self.hover == Some(Hit::Devices(sl)) {
                             ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dr, radiusX: button_r, radiusY: button_r }, &hover_fill);
                         }
-                        text("\u{E76C}", dr, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons)?;
+                        posed(Key::Hit(Hit::Devices(sl)), dr, &mut || text("\u{E76C}", dr, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons))?;
                     }
                 }
 
@@ -2133,12 +2162,12 @@ impl Quick {
                 if self.hover == Some(Hit::Settings) {
                     ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: gr, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
                 }
-                text("\u{E713}", gr, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons)?;
+                posed(Key::Hit(Hit::Settings), gr, &mut || text("\u{E713}", gr, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons))?;
                 let pr = self.rect(Hit::Power);
                 if self.hover == Some(Hit::Power) {
                     ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: pr, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
                 }
-                text("\u{E7E8}", pr, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons)?;
+                posed(Key::Hit(Hit::Power), pr, &mut || text("\u{E7E8}", pr, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons))?;
                 Ok(())
             })();
             drawing.end()?;
