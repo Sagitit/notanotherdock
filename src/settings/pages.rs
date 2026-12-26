@@ -36,8 +36,40 @@ impl View<'_> {
             5 => self.widgets_page(),
             6 => self.search_page(),
             7 => self.profiles_page(),
+            9 => self.wallpapers_page(),
             _ => self.about_page(),
         }
+    }
+
+    fn wallpapers_page(&self) -> Page {
+        let page = crate::wallpapers::page();
+        let none = |key: &'static str, title: &str, desc: &str| row(key, "\u{E91B}", title, desc, Note);
+        let wall = |key: &'static str, wall: walls::Wall| row(key, "\u{E91B}", "", "", Wall(wall));
+        let daily = self.get_bool("wp_daily");
+        let mut top = Vec::new();
+        // (No pictures and nothing to filter by: say why.)
+        if page.empty.is_none() || !page.tab.is_empty() {
+            top.push(wall("wp_hero", walls::Wall::Hero));
+        }
+        top.push(row("wp_daily", "\u{E823}", "Change it by itself", "A different one every day", Toggle));
+        if daily {
+            top.push(row("wp_from", "\u{EB51}", "Pick from", "Saved means the ones with a heart", Choice(vec![("all".into(), "All".into()), ("saved".into(), "Saved".into())])));
+        }
+        let mut sections = vec![Section { header: None, rows: top }];
+        if !page.new.is_empty() {
+            sections.push(Section { header: Some("New since you last looked"), rows: vec![wall("wp_new", walls::Wall::Tiles(page.new))] });
+        }
+        let mut pictures = Vec::new();
+        if page.empty.is_none() || !page.tab.is_empty() {
+            pictures.push(wall("wp_chips", walls::Wall::Chips(page.tabs)));
+        }
+        pictures.push(match page.empty {
+            Some((title, desc)) => none("wp_all", title, desc),
+            None => wall("wp_all", walls::Wall::Tiles(page.shown)),
+        });
+        sections.push(Section { header: None, rows: pictures });
+        sections.push(Section { header: None, rows: vec![row("wp_clear", "\u{E74D}", "Kept on this PC", &page.disk, Button("Remove unused"))] });
+        Page { cards: Vec::new(), sections }
     }
 
     fn appearance_page(&self) -> Page {
@@ -486,13 +518,13 @@ impl View<'_> {
         let sub = |on: bool, r: Row| Row { enabled: on, ..r };
         let widget = |icon: &'static str, id: crate::widgets::WidgetId, switch: &'static str, summary: String, mut rows: Vec<Row>| {
             // One that's in the notification center can't be here as well: only its own settings.
-            if !crate::widgets::in_center(c, id) {
+            if !crate::widgets::elsewhere(c, id) {
                 return Card { summary, ..card(icon, id.title(), Some(switch), one(rows)) };
             }
             for r in &mut rows {
                 r.enabled = r.key != switch && !matches!(r.key.split_once(':'), Some(("width" | "bar", _)));
             }
-            rows[0].desc = "It's in the notification center. Remove it there to show it here".into();
+            rows[0].desc = if crate::widgets::in_center(c, id) { "It's in the notification center. Remove it there to show it here" } else { "It's on the desktop. Right-click it there to move it back" }.into();
             Card { summary: "In the notification center".into(), ..card(icon, id.title(), None, one(rows)) }
         };
         use crate::widgets::WidgetId as W;

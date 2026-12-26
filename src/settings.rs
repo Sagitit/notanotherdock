@@ -6,6 +6,7 @@
 use crate::config::Config;
 mod grow;
 mod library;
+mod walls;
 pub(crate) mod soft;
 use crate::gfx::{Engine, Gfx, v2};
 use std::cell::RefCell;
@@ -34,6 +35,7 @@ use windows::core::*;
 const WM_APP_FRAME: u32 = WM_APP + 43;
 /// The wallpaper for the pictures of the glass types has been read.
 const WM_APP_PICTURES: u32 = WM_APP + 44;
+const WM_APP_WALLPAPERS: u32 = WM_APP + 45;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const NAV_W: f32 = 214.0;
 /// A choice shown as pictures side by side.
@@ -51,7 +53,7 @@ const ENTER_STAGGER_MS: f32 = 24.0;
 /// How long a setting found by search stays lit (it fades over the second half).
 const FLASH_MS: f32 = 1600.0;
 
-const PAGES: [(&str, &str); 9] = [
+const PAGES: [(&str, &str); 10] = [
     ("\u{E771}", "Appearance"),
     ("\u{E713}", "Behaviour"),
     ("\u{E945}", "Animations"),
@@ -61,7 +63,12 @@ const PAGES: [(&str, &str); 9] = [
     ("\u{E721}", "Search"),
     ("\u{E8B7}", "Profiles"),
     ("\u{E946}", "About"),
+    ("\u{E91B}", "Wallpapers"),
 ];
+
+/// The pages in the order the sidebar lists them (a page's number is its place in `PAGES`).
+const NAV_ORDER: [usize; PAGES.len()] = [0, 9, 1, 2, 3, 4, 5, 6, 7, 8];
+const WALLPAPERS_PAGE: usize = 9;
 
 /// Dock background presets: id, name, colour, blur.
 pub(crate) const BACKGROUNDS: [(&str, &str, &str, bool); 7] = [
@@ -116,6 +123,8 @@ enum Kind {
     /// A one-line text box (what it shows while empty).
     Text(&'static str),
     Note,
+    /// Part of the Wallpapers page, drawn in its own way.
+    Wall(walls::Wall),
 }
 
 /// A widget width slider at its left end: "Auto" (fits what it shows).
@@ -461,9 +470,13 @@ struct SettingsInput {
     tracking: bool,
     /// The text box being typed in: its setting and what's in it so far.
     editing: Option<(&'static str, crate::textedit::TextEdit)>,
+    /// A tall screen's picture held: where the pointer was, and the part shown then.
+    pan: Option<(f32, f32)>,
 }
 
 /// A switch or the tabs' pill pressed in the soft look: it follows the pointer once that moves.
+/// Pressed somewhere else (another tab, the switch's empty end) it's a click, and the pill is on
+/// its way there from the press.
 struct Drag {
     /// The switch's row.
     row: usize,
@@ -472,11 +485,13 @@ struct Drag {
     /// Where the pointer is.
     x: f32,
     moved: bool,
+    /// Pressed on the pill or the knob itself: only then is it lifted before it's dragged.
+    on_knob: bool,
 }
 
 impl Drag {
     fn new(row: usize, key: &'static str, x: f32) -> Drag {
-        Drag { row, key, start: x, x, moved: false }
+        Drag { row, key, start: x, x, moved: false, on_knob: false }
     }
 
     /// The pointer is at `x` now. A press becomes a drag once it has gone `slack` away.
@@ -484,6 +499,21 @@ impl Drag {
         self.x = x;
         self.moved |= (x - self.start).abs() > slack;
     }
+
+    /// Whether the glass is lifted under the pointer.
+    fn lifted(&self) -> bool {
+        self.moved || self.on_knob
+    }
+}
+
+/// How stiff the tabs' pill's spring is, a millisecond.
+const GLIDE: f32 = 0.024;
+
+/// One step of that spring, which starts gently and doesn't overshoot: `x` short of (or past) where
+/// it's going at speed `v`, `dt` milliseconds later.
+fn glide(x: f32, v: f32, dt: f32) -> (f32, f32) {
+    let (b, e) = (v + GLIDE * x, (-GLIDE * dt).exp());
+    ((x + b * dt) * e, (v - GLIDE * b * dt) * e)
 }
 
 /// How far from off (0) to on (1) the pointer at `x` puts a switch whose knob runs from `left`
@@ -529,6 +559,15 @@ fn a_held_switch_and_pill_follow_the_pointer() {
     drag.to(110.0, 4.0);
     drag.to(100.0, 4.0);
     assert!(drag.moved, "coming back doesn't make it a click again");
+    // A click's slide starts gently, only goes forwards and arrives in about a quarter second.
+    let (mut x, mut v, mut steps) = (-1.0f32, 0.0, Vec::new());
+    for _ in 0..50 {
+        let was = x;
+        (x, v) = glide(x, v, 1000.0 / 144.0);
+        assert!(x >= was && x <= 0.0);
+        steps.push(x - was);
+    }
+    assert!(steps[0] < steps[5] && x > -0.01);
     assert_eq!([0.0, 17.0, 90.0].map(|x| switch_at(x, 10.0, 14.0)), [0.0, 0.5, 1.0]);
     assert_eq!([0.0, 150.0, 250.0, 900.0].map(|x| tab_under(x, 100.0, 100.0, 4)), [0.0, 0.0, 1.0, 3.0]);
 }
@@ -552,6 +591,8 @@ struct SettingsMotion {
     /// Where the raised part of the tabs' bar is, sliding to the tab on show (in tabs from the
     /// left), and on which page.
     tab: (usize, f32),
+    /// The pill's speed on its way, in tabs a millisecond.
+    tab_speed: f32,
     /// When the page on show started coming in (its title and cards slide up and fade in, one
     /// after another); None once they're all in.
     entered: Option<Instant>,
@@ -566,6 +607,9 @@ struct SettingsMotion {
 
 #[derive(Default)]
 struct PageLayout {
+    /// The Wallpapers page's big picture and the collection on show, as last laid out.
+    hero: Option<crate::wallpapers::Hero>,
+    tab: String,
     tabs: Vec<(usize, &'static str, D2D_RECT_F)>,
     placed: Vec<Placed>,
     /// On a card's own page: see [`Settings::find_breadcrumb`].
@@ -696,6 +740,8 @@ struct Pictures {
 
 struct SettingsArtwork {
     pictures: Pictures,
+    /// The Wallpapers page's small pictures.
+    walls: RefCell<std::collections::HashMap<(String, u32, u32), ID2D1Bitmap1>>,
     logo: Option<ID2D1Bitmap1>,
     samples: Vec<ID2D1Bitmap1>,
     sample_dark: bool,
@@ -1085,6 +1131,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 glows: Vec::new(),
                 holds: Vec::new(),
                 tab: (usize::MAX, 0.0),
+                tab_speed: 0.0,
                 entered: None,
                 tab_fade: false,
                 frames: crate::frames::FrameClock::new(),
@@ -1095,6 +1142,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             rows: PageLayout::default(),
             art: SettingsArtwork {
                 pictures: Pictures::default(),
+                walls: RefCell::default(),
                 logo: None,
                 samples: Vec::new(),
                 sample_dark: false,
@@ -1188,6 +1236,7 @@ impl View<'_> {
     fn get_bool(&self, key: &str) -> bool {
         let c = &self.cfg;
         match key {
+            "wp_daily" => crate::wallpapers::daily(),
             "show_widget_labels" => c.labels.show_widget_labels,
             "show_status_labels" => c.labels.show_status_labels,
             "show_labels" => c.labels.show_labels,
@@ -1324,6 +1373,7 @@ impl View<'_> {
     fn get_choice(&self, key: &str) -> String {
         let c = &self.cfg;
         match key {
+            "wp_from" => if crate::wallpapers::page().from_saved { "saved" } else { "all" }.into(),
             "search_mode" => if c.search.floating {"floating"} else if c.search.whole_dock {"whole"} else {"dock"}.into(),
             "dock_edge" => c.layout.dock_edge.key().into(),
             "search_shortcut" => c.search.shortcut.clone(),
@@ -1430,7 +1480,7 @@ fn search(v: &View, query: &str) -> Vec<Found> {
         }
         for (card, place, sections) in groups {
             for r in sections.into_iter().flat_map(|s| s.rows) {
-                if matches!(r.kind, Kind::Note) {
+                if matches!(r.kind, Kind::Note | Kind::Wall(_)) {
                     continue;
                 }
                 let exact = r.title.trim().eq_ignore_ascii_case(query.trim());
@@ -1480,6 +1530,10 @@ impl Settings {
     }
 
     fn set_bool(&mut self, key: &str, v: bool) {
+        if key == "wp_daily" {
+            crate::wallpapers::set_daily(v);
+            return;
+        }
         let c = &mut self.document.cfg;
         match key {
             "show_widget_labels" => c.labels.show_widget_labels = v,
@@ -1655,6 +1709,10 @@ impl Settings {
     }
 
     fn set_choice(&mut self, key: &str, v: &str) {
+        if key == "wp_from" {
+            crate::wallpapers::set_from_saved(v == "saved");
+            return;
+        }
         match key {
             "search_mode" => {
                 self.document.cfg.search.floating = v == "floating";
@@ -1863,6 +1921,7 @@ impl Settings {
                 c.widgets.side_widget_forms = d.widgets.side_widget_forms.clone();
                 c.widgets.widget_order = d.widgets.widget_order.clone();
                 c.widgets.center_widgets = d.widgets.center_widgets.clone();
+                c.widgets.desktop_widgets = d.widgets.desktop_widgets.clone();
                 c.widgets.calendar_links = d.widgets.calendar_links.clone();
                 self.input.editing = None;
             }
@@ -1900,6 +1959,8 @@ impl Settings {
 
     fn nav_rect(&self, i: usize) -> D2D_RECT_F {
         let s = self.s;
+        // (`i`: the page; where it is in the list.)
+        let i = NAV_ORDER.iter().position(|&p| p == i).unwrap_or(i);
         if self.soft() {
             let top = (96.0 + i as f32 * 36.0) * s;
             return rect(12.0 * s, top, (NAV_W - 12.0) * s, top + 34.0 * s);
@@ -2201,6 +2262,10 @@ impl Settings {
         if has_tabs(page) && self.navigation.sub.is_some_and(|k| k >= self.view().page(page).cards.len()) {
             self.navigation.sub = Some(first_tab(page));
         }
+        if self.navigation.page == WALLPAPERS_PAGE {
+            self.rows.hero = crate::wallpapers::hero();
+            self.rows.tab = crate::wallpapers::page().tab;
+        }
         let sections = self.sections();
         let (left, card_w) = self.column();
         let mut y = 28.0 * s + 40.0 * s + 20.0 * s;
@@ -2242,6 +2307,7 @@ impl Settings {
         }
         if self.motion.tab.0 != self.navigation.page && let Some(t) = self.tab_on() {
             self.motion.tab = (self.navigation.page, t);
+            self.motion.tab_speed = 0.0;
         }
         for (k, sec) in sections.into_iter().enumerate() {
             if let Some(hd) = sec.header {
@@ -2259,7 +2325,7 @@ impl Settings {
                     Kind::Choice(_) => 240.0,
                     Kind::Button(_) => 140.0,
                     Kind::Text(_) => 240.0,
-                    Kind::Note => 0.0,
+                    Kind::Note | Kind::Wall(_) => 0.0,
                     Kind::Open { switch, .. } => if switch { 110.0 + 28.0 } else { 28.0 },
                     Kind::Jump { .. } => 28.0,
                 } * s;
@@ -2278,7 +2344,9 @@ impl Settings {
                 let desc_h = if r.desc.is_empty() { 0.0 } else { self.measure(&r.desc, &fonts.caption, text_w) };
                 let text_h = title_h + if desc_h > 0.0 { desc_h + s } else { 0.0 };
                 let pictures = pictured(&r);
-                let card_h = if let (true, Kind::Choice(options)) = (pictures, &r.kind) {
+                let card_h = if let Kind::Wall(wall) = &r.kind {
+                    self.wall_height(wall, card_w)
+                } else if let (true, Kind::Choice(options)) = (pictures, &r.kind) {
                     let (_, pic, rows) = self.picture_grid(card_w, options.len());
                     (rows as f32 * (pic + PICTURE_NAME * s) + 12.0 * s).round()
                 } else if picker && r.key == "icon_style" { (if soft { 148.0 } else { 138.0 }) * s } else { (text_h + if soft { 24.0 } else { 20.0 } * s).max(if soft { 52.0 } else { 56.0 } * s).round() };
@@ -2292,7 +2360,7 @@ impl Settings {
                     Kind::Choice(_) => rect(xr - 240.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Text(_) => rect(xr - 240.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Button(_) => rect(xr - 120.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
-                    Kind::Note => rect(0.0, 0.0, 0.0, 0.0),
+                    Kind::Note | Kind::Wall(_) => rect(0.0, 0.0, 0.0, 0.0),
                     Kind::Open { switch, .. } => if switch { rect(xr - 138.0 * s, cy - 16.0 * s, xr - 28.0 * s, cy + 16.0 * s) } else { rect(xr - 28.0 * s, cy, xr - 28.0 * s, cy) },
                     Kind::Jump { .. } => rect(xr - 28.0 * s, cy, xr - 28.0 * s, cy),
                 };
@@ -2390,6 +2458,9 @@ impl Settings {
             if opacity <= 0.0 || !p.row.enabled || matches!(p.row.kind, Kind::Note) || self.entrance_x(i + 1).abs() >= 1.0 {
                 return None;
             }
+            if let Kind::Wall(wall) = &p.row.kind {
+                return self.wall_hit(i, wall, shifted(&p.card, -self.navigation.scroll + entrance_y), x, y);
+            }
             if matches!(p.row.kind, Kind::Jump { .. }) {
                 return inside(&shifted(&p.card, -self.navigation.scroll + entrance_y), x, y).then_some(Hit::Open(i));
             }
@@ -2430,6 +2501,10 @@ impl Settings {
             unsafe {
                 let _ = TrackMouseEvent(&mut tme);
             }
+        }
+        if let Some(from) = self.input.pan {
+            self.wall_drag(from, x);
+            return;
         }
         if let Some(i) = self.input.dragging {
             self.slide_to(i, x);
@@ -2522,6 +2597,12 @@ impl Settings {
         let searched = !self.navigation.query.is_empty();
         self.navigation.query.clear();
         let same = page == self.navigation.page;
+        if page == WALLPAPERS_PAGE {
+            crate::wallpapers::open(self.hwnd, WM_APP_WALLPAPERS);
+        } else if self.navigation.page == WALLPAPERS_PAGE {
+            crate::wallpapers::close();
+            self.art.walls.borrow_mut().clear();
+        }
         let y = if same && sub.is_none() && self.navigation.sub.is_some() { self.navigation.parent_scroll } else { 0.0 };
         self.navigation.parent_scroll = if same && sub.is_some() && self.navigation.sub.is_none() && !searched { self.navigation.scroll_to } else if searched { 0.0 } else if sub.is_some() { self.navigation.parent_scroll } else { 0.0 };
         self.navigation.page = page;
@@ -2912,18 +2993,33 @@ impl Settings {
         if self.soft() {
             match self.input.pressed {
                 Some(Hit::Row(i)) if matches!(self.rows.placed[i].row.kind, Kind::Toggle | Kind::Open { switch: true, .. }) => {
-                    self.input.toggle_drag = Some(Drag::new(i, self.rows.placed[i].row.key, x));
+                    let p = &self.rows.placed[i];
+                    let knob = p.ctl.right - (soft::SWITCH_OFF - soft::SWITCH_TRAVEL * self.knob(p.row.key)) * self.s;
+                    let mut drag = Drag::new(i, p.row.key, x);
+                    drag.on_knob = (x - knob).abs() <= 15.0 * self.s;
+                    self.input.toggle_drag = Some(drag);
                     unsafe {
                         SetCapture(self.hwnd);
                     }
                 }
-                Some(Hit::Tab(_)) => {
-                    self.input.tab_drag = Some(Drag::new(0, "tabs", x));
+                Some(Hit::Tab(index)) => {
+                    let mut drag = Drag::new(0, "tabs", x);
+                    drag.on_knob = self.navigation.sub == Some(index);
+                    self.input.tab_drag = Some(drag);
                     unsafe {
                         SetCapture(self.hwnd);
                     }
                 }
                 _ => {}
+            }
+        }
+        if let Some(Hit::Sample(i, walls::PICTURE)) = self.input.pressed
+            && matches!(self.rows.placed[i].row.kind, Kind::Wall(walls::Wall::Hero))
+            && let Some(hero) = &self.rows.hero
+        {
+            self.input.pan = Some((x, hero.pan));
+            unsafe {
+                SetCapture(self.hwnd);
             }
         }
         if let Some(Hit::Row(i)) = self.input.pressed {
@@ -2949,6 +3045,13 @@ impl Settings {
         }
         let pressed = self.input.pressed.take();
         self.start_anim();
+        if self.input.pan.take().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            self.draw();
+            return None;
+        }
         let toggle = self.input.toggle_drag.take();
         let tab = self.input.tab_drag.take();
         if toggle.is_some() || tab.is_some() {
@@ -3020,6 +3123,10 @@ impl Settings {
                 Some(Hit::Reset) => action = Some(Action::Button("reset")),
                 Some(Hit::Sample(i, index)) => {
                     let key = self.rows.placed[i].row.key;
+                    if let Kind::Wall(wall) = self.rows.placed[i].row.kind.clone() {
+                        self.wall_press(&wall, index);
+                        return None;
+                    }
                     if let (true, Kind::Choice(options)) = (pictured(&self.rows.placed[i].row), &self.rows.placed[i].row.kind) {
                         if let Some(value) = options.get(index).map(|o| o.0.clone()) {
                             self.set_choice(key, &value);
@@ -3131,6 +3238,22 @@ impl Settings {
                 crate::apply_settings_soon();
             }
         }
+        // The tabs' pill: close behind the pointer while dragged, else on a spring, which a page
+        // that's slow to build can't make jump.
+        if let Some(to) = self.pill_at() {
+            let dragged = self.input.tab_drag.as_ref().is_some_and(|d| d.moved);
+            let (short, speed) = match (self.document.cfg.animation.reduce_motion, dragged) {
+                (true, _) => (0.0, 0.0),
+                (_, true) => ((self.motion.tab.1 - to) * (1.0 - k), 0.0),
+                _ => glide(self.motion.tab.1 - to, self.motion.tab_speed, dt.min(20.0)),
+            };
+            if short.abs() < 0.002 && speed.abs() < 0.0002 {
+                (self.motion.tab.1, self.motion.tab_speed) = (to, 0.0);
+            } else {
+                (self.motion.tab.1, self.motion.tab_speed) = (to + short, speed);
+                busy = true;
+            }
+        }
         let mut ease = |v: &mut f32, target: f32, snap: f32| {
             let d = target - *v;
             if d.abs() < snap {
@@ -3151,16 +3274,18 @@ impl Settings {
                 None => self.motion.knobs.push((key, t)),
             }
         }
-        let targets: Vec<f32> = self.motion.knobs.iter().map(|k| self.get_bool(k.0) as u8 as f32).collect();
+        // A switch pressed away from its knob: the knob is on its way over already.
+        let ahead = self.input.toggle_drag.as_ref().filter(|d| !d.lifted()).map(|d| d.key);
+        if let Some(key) = ahead.filter(|key| !self.motion.knobs.iter().any(|k| k.0 == *key)) {
+            self.motion.knobs.push((key, self.get_bool(key) as u8 as f32));
+        }
+        let targets: Vec<f32> = self.motion.knobs.iter().map(|k| (self.get_bool(k.0) != (ahead == Some(k.0))) as u8 as f32).collect();
         for (k, t) in self.motion.knobs.iter_mut().zip(targets) {
             if dragged.is_none_or(|d| d.0 != k.0) {
                 ease(&mut k.1, t, 0.01);
             }
         }
         ease(&mut self.navigation.scroll, self.navigation.scroll_to, 0.5);
-        if let Some(t) = self.pill_at() {
-            ease(&mut self.motion.tab.1, t, 0.002);
-        }
         let held = self.held();
         if let Some(key) = held.filter(|key| !self.motion.holds.iter().any(|h| h.0 == *key)) {
             self.motion.holds.push((key, 0.0));
@@ -3169,7 +3294,7 @@ impl Settings {
             ease(&mut h.1, if held == Some(h.0) { 1.0 } else { 0.0 }, 0.01);
         }
         self.motion.holds.retain(|h| h.1 > 0.0 || held == Some(h.0));
-        self.motion.knobs.retain(|k| (k.1 != 0.0 && k.1 != 1.0) || dragged.is_some_and(|d| d.0 == k.0));
+        self.motion.knobs.retain(|k| (k.1 != 0.0 && k.1 != 1.0) || dragged.is_some_and(|d| d.0 == k.0) || ahead == Some(k.0));
         // Hover highlights fade in and out (a little quicker than the rest).
         if let Some(h) = self.input.hover {
             if !self.motion.glows.iter().any(|g| g.0 == h) {
@@ -3294,6 +3419,7 @@ impl Settings {
                 let card = card(i)?;
                 let row = &self.rows.placed[i].row;
                 match &row.kind {
+                    Kind::Wall(_) => Some(card),
                     Kind::Choice(options) if pictured(row) => {
                         let r = self.picture_rect(card, options.len(), k);
                         Some(around(rect(r.left, r.top, r.right, r.bottom + PICTURE_NAME * s), 7.0))
@@ -3306,8 +3432,9 @@ impl Settings {
 
     /// The row whose switch or slider is held down.
     fn held(&self) -> Option<&'static str> {
-        if self.input.tab_drag.is_some() {
-            return Some("tabs");
+        if let Some(drag) = self.input.tab_drag.as_ref().or(self.input.toggle_drag.as_ref()) {
+            // (A click elsewhere: nothing's lifted while the pill or knob slides there.)
+            return drag.lifted().then_some(drag.key);
         }
         let i = match (self.input.dragging, self.input.pressed) {
             (Some(i), _) | (None, Some(Hit::Row(i))) => i,
@@ -3326,11 +3453,15 @@ impl Settings {
         self.rows.tabs.iter().position(|t| Some(t.0) == self.navigation.sub).map(|i| i as f32)
     }
 
-    /// Where the pill is going: under the pointer while it's dragged, else to the tab on show.
+    /// Where the pill is going: under the pointer while it's dragged, to a tab while that's
+    /// pressed, else to the tab on show.
     fn pill_at(&self) -> Option<f32> {
         match (self.input.tab_drag.as_ref().filter(|d| d.moved), self.rows.tabs.first()) {
             (Some(d), Some((_, _, first))) => Some(tab_under(d.x, first.left, first.right - first.left, self.rows.tabs.len())),
-            _ => self.tab_on(),
+            _ => match self.input.pressed {
+                Some(Hit::Tab(index)) => self.rows.tabs.iter().position(|t| t.0 == index).map(|i| i as f32),
+                _ => self.tab_on(),
+            },
         }
     }
 
@@ -3585,11 +3716,22 @@ impl Settings {
                     if !seen(r) {
                         continue;
                     }
+                    let new = if i == WALLPAPERS_PAGE { crate::wallpapers::new_count() } else { 0 };
+                    let badge = || -> Result<()> {
+                        if new > 0 {
+                            let cy = (r.top + r.bottom) / 2.0;
+                            let b = rect(r.right - 30.0 * s, cy - 9.0 * s, r.right - 8.0 * s, cy + 9.0 * s);
+                            fill_rr(b, 9.0 * s, rgba(1.0, 0.27, 0.23, 1.0), 1.0)?;
+                            text(&new.min(99).to_string(), &f.caption, b, white, 1.0, centre, true)?;
+                        }
+                        Ok(())
+                    };
                     if soft {
                         let active = self.navigation.page == i;
                         let tile = pen.page(i, r, active, self.glow(Hit::Nav(i)))?;
                         text(icon, &f.chevron, tile, white, 1.0, centre, true)?;
                         text(name, &f.body, rect(r.left + 38.0 * s, r.top, r.right, r.bottom), if active { white } else { pal.text }, 1.0, lead, true)?;
+                        badge()?;
                         continue;
                     }
                     // The hover highlight fades in and out; the page on show keeps it.
@@ -3605,6 +3747,7 @@ impl Settings {
                     text(icon, &f.nav_icon, rect(r.left + nudge, r.top, r.left + 42.0*s, r.bottom), tint, 1.0, centre, true)?;
                     let font = if active { &f.section } else { &f.body };
                     text(name, font, rect(r.left + 44.0*s, r.top, r.right, r.bottom), pal.text, 1.0, lead, true)?;
+                    badge()?;
                 }
                 // Main settings surface.
                 let nav_w = NAV_W * s;
@@ -3674,7 +3817,11 @@ impl Settings {
                     }
                     None if title_seen => {
                         let title = if self.query_now().trim().is_empty() { PAGES[self.navigation.page].1 } else { "Search results" };
-                        text(title, &f.title, rect(title_left, t0, self.w, t1), pal.text, ta, lead, true)?
+                        text(title, &f.title, rect(title_left, t0, self.w, t1), pal.text, ta, lead, true)?;
+                        if self.navigation.page == WALLPAPERS_PAGE && self.query_now().trim().is_empty() {
+                            let (column, width) = self.column();
+                            text(&crate::wallpapers::status(), &f.caption, rect(title_left, t0, column + width, t1), pal.text2, ta, DWRITE_TEXT_ALIGNMENT_TRAILING, true)?;
+                        }
                     }
                     None => {}
                 }
@@ -3689,7 +3836,9 @@ impl Settings {
                     let names = || -> Result<()> {
                         for &(index, title, tab) in &self.rows.tabs {
                             let tab = shifted(&tab, offset);
-                            let active = Some(index) == self.navigation.sub;
+                            // In the soft look the name under the pill is the lit one, as it passes.
+                            let under = self.rows.tabs.get(self.motion.tab.1.round().max(0.0) as usize).map(|t| t.0);
+                            let active = if soft { Some(index) == under } else { Some(index) == self.navigation.sub };
                             let tint = if active { pal.accent } else if self.input.hover == Some(Hit::Tab(index)) { pal.text } else { pal.text2 };
                             if soft {
                                 text(title, &f.body, tab, if active { pal.text } else { tint }, ta, centre, true)?;
@@ -3707,35 +3856,10 @@ impl Settings {
                             let x = self.motion.tab.1 * (a.2.right - a.2.left);
                             let on = shifted(&rect(a.2.left + x, a.2.top, a.2.right + x, a.2.bottom), offset);
                             let bar = shifted(&rect(a.2.left, a.2.top, b.2.right, a.2.bottom), offset);
-                            // Glass while it's held, and on its way to another tab.
-                            let away = self.tab_on().map_or(0.0, |t| ((t - self.motion.tab.1).abs() * 2.0).min(1.0));
-                            let glass = self.swell("tabs").max(away);
                             pen.tab_bar(bar, ta)?;
-                            if glass <= 0.0 {
-                                pen.tab_pill(on, ta)?;
-                            }
+                            // Lifted only while the pill itself is held or dragged.
+                            pen.tab_pill(on, self.swell("tabs"), ta)?;
                             names()?;
-                            if glass > 0.0 {
-                                // The words under the glass bend with the rest: it needs them as a picture.
-                                let lag = (self.pill_at().unwrap_or(self.motion.tab.1) - self.motion.tab.1).abs();
-                                let words = soft::Words::new(&ctx, bar.right - bar.left + 1.0, bar.bottom - bar.top + 1.0, &|to| {
-                                    let brush = to.CreateSolidColorBrush(&pal.text, None)?;
-                                    f.body.SetTextAlignment(centre)?;
-                                    f.body.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                                    f.body.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                                    for (index, title, tab) in &self.rows.tabs {
-                                        let lit = Some(*index) == self.navigation.sub || self.input.hover == Some(Hit::Tab(*index));
-                                        brush.SetColor(if lit { &pal.text } else { &pal.text2 });
-                                        let at = shifted(tab, offset);
-                                        // (Pixel for pixel where the page has them, so they stay as sharp.)
-                                        let (x, y) = (bar.left.floor(), bar.top.floor());
-                                        let at = rect(at.left - x, at.top - y, at.right - x, at.bottom - y);
-                                        to.DrawText(&wide(title), &f.body, &at, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-                                    }
-                                    Ok(())
-                                })?;
-                                pen.tab_drop(on, bar, &words, glass, lag, ta)?;
-                            }
                         }
                         _ => {
                             fill_rr(rect(left, base-s, left+self.column().1, base), 0.0, pal.text, 0.10*ta)?;
@@ -3765,7 +3889,10 @@ impl Settings {
                     }
                     let a = if p.row.enabled { 1.0 } else { 0.4 } * ea;
                     let link = matches!(p.row.kind, Kind::Open { .. } | Kind::Jump { .. });
-                    if soft {
+                    // The collections and small pictures sit straight on the page.
+                    let bare = matches!(p.row.kind, Kind::Wall(walls::Wall::Chips(_) | walls::Wall::Tiles(_)));
+                    if bare {
+                    } else if soft {
                         let lit = if link { self.glow(Hit::Open(i)) + if self.input.pressed == Some(Hit::Open(i)) { 0.8 } else { 0.0 } } else { 0.0 };
                         pen.row(card, p.ends.0, p.ends.1, lit, ea)?;
                     } else if link {
@@ -3775,6 +3902,10 @@ impl Settings {
                     }
                     // (Round a row with no card of its own: the words start at the column's edge.)
                     let lit_r = if soft || link { card } else { rect(card.left - 8.0 * s, card.top, card.right + 8.0 * s, card.bottom) };
+                    if let Kind::Wall(wall) = &p.row.kind {
+                        self.wall_paint(&ctx, &pen, i, wall, card, a)?;
+                        continue;
+                    }
                     // Cards you can use light up softly under the mouse.
                     let g = if p.row.enabled && !matches!(p.row.kind, Kind::Note) { self.glow(Hit::Row(i)).max(self.glow(Hit::Open(i))) } else { 0.0 };
                     if soft {
@@ -3984,7 +4115,7 @@ impl Settings {
                             stroke_rr(ctl, 4.0 * s, pal.ctl_stroke, a)?;
                             text(label, &f.body, ctl, if pressed { pal.text2 } else { pal.text }, a, centre, true)?;
                         }
-                        Kind::Note | Kind::Open { .. } | Kind::Jump { .. } => {}
+                        Kind::Note | Kind::Open { .. } | Kind::Jump { .. } | Kind::Wall(_) => {}
                     }
                 }
                 ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
@@ -4043,6 +4174,10 @@ fn run(hwnd: HWND, action: Action) {
             },
             _ => {}
         },
+        Action::Button("wp_clear") => {
+            crate::wallpapers::remove_unused();
+            with(|s| s.draw());
+        }
         Action::Button("bar_picture") => match library::bar_picture(hwnd) {
             Ok(Some(file)) => {
                 match crate::barmark::keep(&file) {
@@ -4245,6 +4380,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_CAPTURECHANGED => {
                 with(|s| {
                     s.input.bar_drag = None;
+                    s.input.pan = None;
                     // A switch or the pill taken away mid-drag goes back to where it was.
                     if s.input.toggle_drag.take().is_some() | s.input.tab_drag.take().is_some() {
                         s.input.pressed = None;
@@ -4314,6 +4450,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xFFFF) as i16;
                 with(|s| s.on_wheel(delta));
+                LRESULT(0)
+            }
+            WM_APP_WALLPAPERS => {
+                with(|s| {
+                    if s.navigation.page == WALLPAPERS_PAGE {
+                        s.draw();
+                    }
+                });
                 LRESULT(0)
             }
             WM_APP_PICTURES => {
@@ -4413,6 +4557,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     s.commit_text();
                     if s.input.dragging.take().is_some() { s.save(); }
                 });
+                if with(|s| s.navigation.page) == Some(WALLPAPERS_PAGE) {
+                    crate::wallpapers::close();
+                }
                 crate::apply_settings_soon();
                 crate::refresh_soon();
                 let old = WIN.with(|w| w.try_borrow_mut().ok().and_then(|mut w| w.take()));
@@ -4430,6 +4577,7 @@ mod tests {
 
     /// Every setting the window had before the pages were split into cards.
     const ALL_KEYS: &[&str] = &[
+        "wp_daily", "wp_from", "wp_clear",
         "save_profile", "load_profile", "preset_compact", "preset_focus", "preset_side",
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
@@ -4479,11 +4627,14 @@ mod tests {
                 seen.extend(card.sections.iter().flat_map(|s| s.rows.iter().map(|r| r.key)));
             }
         }
+        // (The pictures' rows come and go with what the site has.)
+        // ("Pick from" is there only while the daily change is on.)
+        seen.retain(|key| !matches!(*key, "wp_hero" | "wp_chips" | "wp_new" | "wp_all" | "wp_from"));
         let mut sorted = seen.clone();
         sorted.sort();
         let mut want = ALL_KEYS.to_vec();
         // (These three are for the other glass types, and the last for a dock without the bar.)
-        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style" | "liquid_widgets"));
+        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style" | "liquid_widgets" | "wp_from"));
         let mut barless = liquid();
         barless.appearance.top_bar = false;
         assert!(View { cfg: &barless, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "liquid_widgets");

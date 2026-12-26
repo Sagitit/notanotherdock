@@ -1040,6 +1040,14 @@ impl Bar {
         self.frames.start(self.hwnd, WM_APP_FRAME);
         h.x = (now.x - self.monitor.left) as f32;
         h.out = matches!(h.part, Part::Tray(_)) && now.y > self.monitor.top + self.size.1 + (22.0 * self.s) as i32;
+        // A widget pulled down off the bar can be let go on the desktop.
+        if let Part::Widget(id) = h.part {
+            if self.pulled_off() {
+                crate::calendar::desktop::carry(id);
+            } else {
+                crate::calendar::desktop::uncarry();
+            }
+        }
         // Its place: after the others whose middle it has passed.
         let centre = h.centre() as f32;
         let me = |p: &Part| match (p, h.part) {
@@ -1058,6 +1066,13 @@ impl Bar {
             self.light();
         }
         true
+    }
+
+    /// Whether the pointer is well below the bar.
+    fn pulled_off(&self) -> bool {
+        let mut now = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut now) };
+        now.y > self.monitor.top + self.size.1 + (40.0 * self.s) as i32
     }
 
     /// Whether something is being dragged along the bar.
@@ -1765,7 +1780,8 @@ const POWER: usize = 100;
 const WINDOW: usize = 1000;
 pub const WIDGET_SETTINGS: usize = usize::MAX - 1;
 const WIDGET_OFF: usize = usize::MAX - 2;
-const WIDGET_TO_CENTER: usize = usize::MAX - 12;
+const WIDGET_TO_CENTER: usize = usize::MAX - 20;
+const WIDGET_TO_DESKTOP: usize = usize::MAX - 21;
 /// The three sizes of a widget.
 const SIZE: usize = usize::MAX - 9;
 const SIZES: [(&str, &str); 3] = [("small", "Small"), ("medium", "Medium"), ("large", "Large")];
@@ -1779,6 +1795,7 @@ fn size_menu(id: WidgetId) -> Vec<Entry> {
     if crate::widgets::center_kind(id).is_some() {
         e.push(Entry::item(WIDGET_TO_CENTER, "Move to Notification Center", None));
     }
+    e.push(Entry::item(WIDGET_TO_DESKTOP, "Move to Desktop", None));
     e.push(Entry::item(WIDGET_OFF, "Remove from the Bar", None));
     e.push(Entry::item(WIDGET_SETTINGS, &crate::menu::title_case(&format!("{} settings…", id.title())), None));
     e
@@ -2123,6 +2140,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         match picked {
             Some(WIDGET_OFF) => crate::edit_config(|c| crate::widgets::set_enabled(c, id, false)),
             Some(WIDGET_TO_CENTER) => crate::edit_config(|c| crate::widgets::move_widget(c, id, true)),
+            Some(WIDGET_TO_DESKTOP) => crate::calendar::desktop::send(id),
             Some(OPEN) => {
                 widget(id, |w| w.click(0));
             }
@@ -2287,6 +2305,15 @@ fn let_go(hwnd: HWND, held: Held) {
         });
         return;
     }
+    // A widget let go well below the bar goes where it's let go.
+    if let Part::Widget(id) = held.part && with(hwnd, |b| b.pulled_off()).unwrap_or(false) {
+        crate::calendar::desktop::drop_widget(id);
+        with(hwnd, |b| {
+            b.refresh();
+            b.light();
+        });
+        return;
+    }
     match held.part {
         Part::Widget(_) => {
             let shown: Vec<WidgetId> = with(hwnd, |b| b.shown.widgets.iter().map(|w| w.0).collect()).unwrap_or_default();
@@ -2386,6 +2413,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_CAPTURECHANGED => {
             with(hwnd, |b| {
                 if b.held.take().is_some_and(|h| h.moving) {
+                    crate::calendar::desktop::uncarry();
                     b.refresh();
                 }
             });

@@ -756,6 +756,15 @@ impl Dock {
                     return true;
                 }
                 self.widget_move_to(x);
+                // Pulled well away from the dock: it can be let go on the desktop.
+                if y < m.win_h - 2.0 * m.plate_h {
+                    if let Some(Held::Move { n, .. }) = &self.strip.held
+                        && let Some(w) = self.strip.slots.iter().find(|w| w.n == *n) {
+                        crate::calendar::desktop::carry(w.widget.id());
+                    }
+                } else {
+                    crate::calendar::desktop::uncarry();
+                }
                 true
             }
             Some(Held::Resize { i, x0, w0, left, scale, .. }) => {
@@ -908,6 +917,7 @@ impl Dock {
 
     /// Puts the widgets back as they were before the move began.
     fn cancel_widget_move(&mut self) {
+        crate::calendar::desktop::uncarry();
         let Some(Held::Move { n, before, .. }) = self.strip.held.take() else { return };
         unsafe {
             let _ = ReleaseCapture();
@@ -951,8 +961,13 @@ impl Dock {
             }
             Held::Move { n, before, .. } => {
                 let m = self.metrics();
-                // Let go well away from the dock: nothing moves.
-                if y < m.win_h - 2.0 * m.plate_h || x < 0.0 || x > self.win_w {
+                // Let go well away from the dock: it goes where it's let go (the desktop, or the
+                // notification center).
+                let away = y < m.win_h - 2.0 * m.plate_h;
+                if away && let Some(w) = self.strip.slots.iter().find(|w| w.n == n) {
+                    crate::calendar::desktop::drop_widget(w.widget.id());
+                }
+                if away || x < 0.0 || x > self.win_w {
                     self.strip.held = Some(Held::Move { n, dx: 0.0, left: 0.0, before });
                     self.cancel_widget_move();
                     return true;
@@ -1223,6 +1238,7 @@ impl Dock {
                     self.widgets_changed();
                 }
             }
+            Some(4) => crate::calendar::desktop::send(id),
             Some(k @ 100..300) => {
                 // Ids are 100 + its place in WidgetId::ALL, so a menu refreshed meanwhile still means it.
                 let Some(&new) = crate::widgets::WidgetId::ALL.get(k - 100) else { return true };
@@ -1234,7 +1250,7 @@ impl Dock {
                 if self.edit_config(|c| {
                     // Switched on elsewhere since the menu opened (the file as it is now): left
                     // where it was put.
-                    if crate::widgets::enabled(c, new) || crate::widgets::in_center(c, new) {
+                    if crate::widgets::enabled(c, new) || crate::widgets::elsewhere(c, new) {
                         return;
                     }
                     // A widget showing with no saved place (switched on in Settings) gets one,
@@ -1281,7 +1297,7 @@ impl Dock {
     /// Widgets that are off (the menu's "Add widget" list; each id is 100 + its place in
     /// `WidgetId::ALL`).
     fn widgets_off(&self) -> Vec<crate::widgets::WidgetId> {
-        crate::widgets::WidgetId::ALL.into_iter().filter(|w| !crate::widgets::enabled(&self.cfg, *w) && !crate::widgets::in_center(&self.cfg, *w)).collect()
+        crate::widgets::WidgetId::ALL.into_iter().filter(|w| !crate::widgets::enabled(&self.cfg, *w) && !crate::widgets::elsewhere(&self.cfg, *w)).collect()
     }
 
     /// A widget's right-click menu: its name, its own settings (ids from 300, in the order of
@@ -1313,6 +1329,7 @@ impl Dock {
         if self.cfg.glass().liquid && crate::widgets::center_kind(id).is_some() {
             entries.push(Entry::item(3, "Move to Notification Center", Some('\u{E7ED}')));
         }
+        entries.push(Entry::item(4, "Move to Desktop", Some('\u{E7F4}')));
         entries.push(Entry::item(2, "Remove widget", Some('\u{E711}')));
         let off = self.widgets_off();
         if !off.is_empty() {

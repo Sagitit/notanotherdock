@@ -433,6 +433,11 @@ pub struct WidgetsConfig {
     /// "clock-small"… None until it's first opened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub center_widgets: Option<Vec<String>>,
+    /// The widgets on the desktop, each with where it is: "weather-medium@1200,80".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub desktop_widgets: Vec<String>,
+    /// The note that widgets can be moved has been seen.
+    pub move_hint_seen: bool,
     /// Private calendar links (iCalendar) its calendar shows events from, separated by commas.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub calendar_links: String,
@@ -474,6 +479,8 @@ impl Default for WidgetsConfig {
             claude_usage: false,
             claude_usage_signin: true,
             center_widgets: None,
+            desktop_widgets: Vec::new(),
+            move_hint_seen: false,
             calendar_links: String::new(),
         }
     }
