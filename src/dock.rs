@@ -4690,6 +4690,9 @@ fn a_full_dock_on_a_small_screen_stays_on_it() {
 const TAKEOVER_IN: &str = "(f.T == 0) ? Clamp(f.P * 1.6, 0, 1) : 1";
 const TAKEOVER_OUT: &str = "(f.T == 0) ? (1 - Clamp(f.P * 1.6, 0, 1)) : ((Abs(f.Y) > 0.01) ? 1 : 0)";
 
+/// How much of what it stands on shows (it comes in with the widget, and stays as pictures change).
+const GROUND_IN: &str = "f.B";
+
 /// Where a sliding widget's pictures are: the new one `f.Y` px from its place, going to 0, and
 /// the one before right behind it, `f.T` px away (above if more than zero), like a list turned by
 /// the wheel. They never lie over each other.

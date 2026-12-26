@@ -24,6 +24,16 @@ pub fn green(dark: bool) -> Rgb {
     if dark { (0.19, 0.82, 0.35) } else { (0.13, 0.66, 0.28) }
 }
 
+/// The badge a stock's change stands on, and its letters: they stand out 4.5 times or more.
+pub fn badge(up: bool, dark: bool) -> (Rgb, Rgb) {
+    match (up, dark) {
+        (true, true) => ((0.19, 0.82, 0.35), (0.02, 0.17, 0.06)),
+        (true, false) => ((0.09, 0.50, 0.19), WHITE),
+        (false, true) => ((1.0, 0.41, 0.38), (0.22, 0.02, 0.02)),
+        (false, false) => ((0.78, 0.13, 0.11), WHITE),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Card {
     Weather(Weather),
@@ -491,15 +501,16 @@ impl Pen<'_> {
         }
         self.text(price, rect(rt - 76.0, r.top + 5.0, rt, r.top + 23.0), 13.0, 600, 1, ink, 0.95)?;
         let pill = rect(rt - 60.0, r.top + 25.0, rt, r.top + 41.0);
+        let (c, on) = badge(up, self.dark);
         self.fill(pill, 5.0, &self.brush(c, 1.0)?.cast()?);
-        self.text(change, pill, 11.0, 600, 0, WHITE, 1.0)
+        self.text(change, pill, 11.0, 650, 0, on, 1.0)
     }
 
     fn rings(&self, rings: &[Ring], r: D2D_RECT_F, grown: f32) -> Result<()> {
         let cell = (r.right - r.left) / rings.len().max(1) as f32;
         for (i, g) in rings.iter().enumerate() {
             let x = r.left + (i as f32 + 0.5) * cell;
-            let c = if g.charging || g.full > 0.2 { green(self.dark) } else if g.full > 0.1 { ORANGE } else { RED };
+            let c = if g.charging || g.full > 0.2 { green(self.dark) } else { RED };
             self.ring(x, r.top + 34.0, 24.0, 5.5, g.full * grown, c)?;
             self.symbol(g.symbol, rect(x - 12.0, r.top + 22.0, x + 12.0, r.top + 46.0), 21.0, self.ink(), 0.9)?;
             if g.charging {

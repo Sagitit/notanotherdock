@@ -75,6 +75,7 @@ pub(super) struct Tied {
     /// The pills, from the apps outwards: which side, and the widget's number (None: the clock).
     order: Vec<(bool, Option<u32>)>,
     neck: Neck,
+    tile: Tile,
     joined: bool,
     _ties: Vec<Tie>,
     /// Tied while the pills were moving (see [`Dock::settle_squash`]).
@@ -259,19 +260,20 @@ impl Dock {
         };
         let mut order: Vec<_> = [true, false].into_iter().flat_map(|side| slots(side).into_iter().map(move |(_, w)| (side, Some(w.n)))).collect();
         if self.status.is_some() { order.push((false, None)); }
+        // (Liquid glass's widgets are as big as their glass.)
+        let edge = if self.cfg.dock_look().is_some_and(crate::cards::win::chips::soft) { 0.0 } else { (5.0 * widget_scale(&self.cfg, &m)).round() };
+        let tile = Tile { edge, round: (neck.round - edge).max(0.0) };
         // What follows a value that is moving when it's tied can stay where it is once that
         // value stops, so the ties are left alone unless they have to change.
-        if !anew && self.search.tied.borrow().as_ref().is_some_and(|t| t.g == *g && t.order == order && t.neck == neck && t.joined == joined) {
+        if !anew && self.search.tied.borrow().as_ref().is_some_and(|t| t.g == *g && t.order == order && t.neck == neck && t.tile == tile && t.joined == joined) {
             return Ok(());
         }
-        let edge = (5.0 * widget_scale(&self.cfg, &m)).round();
-        let tile = Tile { edge, round: (neck.round - edge).max(0.0) };
         let mut ties: Vec<Tie> = Vec::new();
         for left_side in [true, false] {
             let mut side: Vec<(String, String, Visual, Tie)> = Vec::new();
             for (_, w) in slots(left_side) {
                 let (left, width) = (crate::widgets::slot::WidgetSlot::left_expr(w.n), format!("(g.W{}W * g.SideScale)", w.n));
-                let shown = [(w.sprite.cast()?, TAKEOVER_IN, Some(&w.fx)), (w.ghost.cast()?, TAKEOVER_OUT, Some(&w.fx)), (w.light.cast()?, "1", None)];
+                let shown = [(w.sprite.cast()?, TAKEOVER_IN, Some(&w.fx)), (w.ghost.cast()?, TAKEOVER_OUT, Some(&w.fx)), (w.light.cast()?, "1", None), (w.ground.cast()?, GROUND_IN, Some(&w.fx)), (w.rim.cast()?, GROUND_IN, Some(&w.fx))];
                 let x = Pill { left: &left, width: &width, left_side }.tie(c, g, &shown, tile, joined)?;
                 side.push((left, width, w.island.cast()?, x));
             }
@@ -312,7 +314,7 @@ impl Dock {
             }
             ties.extend(side.into_iter().map(|p| p.3));
         }
-        self.search.tied.replace(Some(Tied { g: g.clone(), order, neck, joined, _ties: ties, moving: self.squash_left().is_some() }));
+        self.search.tied.replace(Some(Tied { g: g.clone(), order, neck, tile, joined, _ties: ties, moving: self.squash_left().is_some() }));
         Ok(())
     }
 

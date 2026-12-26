@@ -1573,9 +1573,17 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
         let wheel = wp.0 as u32 == WM_MOUSEWHEEL;
         if code >= 0 && (press || wheel || wp.0 as u32 == WM_MOUSEMOVE) {
             let pt = (*(lp.0 as *const MSLLHOOKSTRUCT)).pt;
+            // Between the panel's pieces Windows has already picked the window below for the wheel:
+            // the panel gets it from here.
+            let between = if wheel { WIN.with(|w| w.try_borrow().ok().and_then(|w| w.as_ref().filter(|c| c.soft && c.open && !c.holds(pt) && c.stage.on_panel(pt)).map(|c| c.hwnd))) } else { None };
+            if let Some(hwnd) = between {
+                let by = (*(lp.0 as *const MSLLHOOKSTRUCT)).mouseData & 0xFFFF_0000;
+                let at = (pt.x as u16 as u32 | (pt.y as u16 as u32) << 16) as isize;
+                let _ = PostMessageW(hwnd, WM_MOUSEWHEEL, WPARAM(by as usize), LPARAM(at));
+                return LRESULT(1);
+            }
             let mine = WIN.with(|w| w.try_borrow().ok().and_then(|w| w.as_ref().filter(|c| press || c.soft).map(|c| {
-                // (The wheel scrolls the panel between its pieces too.)
-                let on = c.holds(pt) || wheel && c.soft && c.stage.on_panel(pt);
+                let on = c.holds(pt);
                 if c.soft {
                     c.let_through(!on);
                 }

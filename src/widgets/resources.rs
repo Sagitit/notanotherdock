@@ -107,7 +107,9 @@ fn start() {
             away = 0;
             let Some(next) = sampler.read() else { continue };
             if let Ok(mut h) = HISTORY.lock() {
-                h.push_back([next.cpu / 100.0, next.mem / 100.0, next.gpu.unwrap_or(0.0) / 100.0, (next.down_bps / 1e6) as f32]);
+                // (A graphics reading that didn't come is no drop to nothing.)
+                let gpu = next.gpu.map(|g| g / 100.0).or(h.back().map(|v| v[2])).unwrap_or(0.0);
+                h.push_back([next.cpu / 100.0, next.mem / 100.0, gpu, (next.down_bps / 1e6) as f32]);
                 if h.len() > MINUTE {
                     h.pop_front();
                 }
@@ -373,13 +375,13 @@ impl Widget for ResourcesWidget {
 
     fn key(&self, _ctx: &Ctx) -> String {
         // The board's charts move on with every reading.
-        let moves = if _ctx.cfg.widget_look() == Some(crate::config::WidgetStyle::Board) || self.shown.network && _ctx.cfg.widget_look().is_some() { READINGS.load(Ordering::Relaxed) } else { 0 };
+        let moves = if _ctx.cfg.dock_look() == Some(crate::config::WidgetStyle::Board) || self.shown.network && _ctx.cfg.dock_look().is_some() { READINGS.load(Ordering::Relaxed) } else { 0 };
         format!("{moves}|{}#{}", self.first, self.items.iter().map(|i| format!("{}{}{:.2}", i.icon, i.value, i.frac.unwrap_or(-1.0))).collect::<Vec<_>>().join("|"))
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
         let s = ctx.s;
-        self.together = !ctx.cfg.layout.dock_edge.side() && ctx.cfg.widget_look().is_some();
+        self.together = !ctx.cfg.layout.dock_edge.side() && ctx.cfg.dock_look().is_some();
         let (pad, gap, icon_w, size) = (14.0 * s, 16.0 * s, 18.0 * s, 13.0 * s);
         if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
@@ -404,7 +406,7 @@ impl Widget for ResourcesWidget {
             }
             return super::paint::rail_tile(ctx, surface, "System", Face::Text, "—", 0);
         }
-        if let Some(look) = ctx.cfg.widget_look() {
+        if let Some(look) = ctx.cfg.dock_look() {
             use crate::cards::win::chips;
             let chips = self.chips();
             let turn = chips::Turn { first: &mut self.first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };

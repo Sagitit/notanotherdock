@@ -1283,6 +1283,8 @@ pub struct StatusLook<'a> {
     pub lit: Option<usize>,
     /// Light glass: draw dark instead of white.
     pub ink: bool,
+    /// Liquid glass: the time large and bold over the date.
+    pub soft: bool,
 }
 
 impl StatusLook<'_> {
@@ -1297,10 +1299,26 @@ impl StatusLook<'_> {
     }
 }
 
+/// The time's font, weight, size and how far above the middle it is; the date's size and place.
+const SOFT_CLOCK: (f32, f32, f32, f32) = (17.0, -9.0, 12.5, 11.0);
+
 impl Gfx {
     fn text_size(&self, text: &str, family: PCWSTR, size: f32) -> Result<(f32, f32)> {
+        self.text_size_in(text, family, DWRITE_FONT_WEIGHT_NORMAL, size)
+    }
+
+    /// How wide the time is.
+    fn time_width(&self, look: &StatusLook, s: f32) -> Option<f32> {
+        if look.soft {
+            self.text_size_in(look.time, w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, SOFT_CLOCK.0 * s)
+        } else {
+            self.text_size(look.time, w!("Segoe UI Variable Text"), 12.5 * s)
+        }.ok().map(|m| m.0)
+    }
+
+    fn text_size_in(&self, text: &str, family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32) -> Result<(f32, f32)> {
         unsafe {
-            let f = self.engine.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+            let f = self.engine.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
             let wide: Vec<u16> = text.encode_utf16().collect();
             let layout = self.engine.dwrite.CreateTextLayout(&wide, &f, 2000.0, 200.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
@@ -1341,12 +1359,16 @@ pub struct MusicLook<'a> {
     /// How far in (0 to 1) the song's name is, that shows only when there's room for it
     /// (see `MusicPlace::roomy`).
     pub named: f32,
+    /// Liquid glass's own look: how round its glass is. Its colour fills all of it.
+    pub soft: Option<f32>,
+    /// How far in (0 to 1) the next and the previous button are there: they come one at a time.
+    pub others: [f32; 2],
 }
 
 impl MusicLook<'_> {
     /// How big the song and the artist are written.
     fn text_sizes(&self) -> [f32; 2] {
-        if self.symbols { [14.0, 12.0] } else { [12.5, 11.5] }
+        if self.symbols || self.soft.is_some() { [14.0, 12.0] } else { [12.5, 11.5] }
     }
 }
 
@@ -1369,8 +1391,117 @@ pub struct MusicPlace {
     pub volume_bar: Option<[f32; 4]>,
     /// There's room for the song's name, not only the picture and the buttons.
     pub roomy: bool,
-    /// How opaque the name and its bar are.
+    /// How opaque the name is, and its bar.
     pub text_a: f32,
+    pub bar_a: f32,
+    /// The cover: left, top, width, height.
+    cover: [f32; 4],
+    /// Liquid glass: there's room for the name, for the next button too, and for all three.
+    pub fits: [bool; 3],
+}
+
+/// Where everything goes on liquid glass's own (see `Gfx::soft_music`). `needed`: for the words.
+fn soft_place(look: &MusicLook, h: f32, s: f32, needed: f32, given: Option<f32>) -> MusicPlace {
+    let pad = 8.0 * s;
+    let a = if look.show_art { h - 2.0 * pad } else { 0.0 };
+    let tx = if a > 0.0 { pad + a + 10.0 * s } else { pad + 9.0 * s };
+    let (bw, end, before) = (30.0 * s, 10.0 * s, 6.0 * s);
+    let all = if look.controls { 3.0 } else { 0.0 };
+    let chrome = |buttons: f32| tx + before + buttons.min(all) * bw + end;
+    let min = h.round();
+    let max = (chrome(3.0) + needed).max(340.0 * s).min(520.0 * s).ceil().max(min);
+    let w = given.unwrap_or((chrome(2.0) + needed.min(190.0 * s)).ceil()).clamp(min, max).round();
+    let enough = needed.min(74.0 * s);
+    // (The others come once the words are whole, so none of them cuts a name.)
+    let fits = [w + 0.5 >= chrome(1.0) + enough, w + 0.5 >= chrome(2.0) + needed.min(150.0 * s), w + 0.5 >= chrome(3.0) + needed.min(150.0 * s)];
+    let (n, [next, back]) = (cover_aside(look.named), look.others);
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let start = w - end - if look.controls { bw * (1.0 + next + back) } else { 0.0 };
+    let right = start - before;
+    let text_a = if right - tx < 24.0 * s { 0.0 } else { ((look.named - COVER_FIRST) / (1.0 - COVER_FIRST)).clamp(0.0, 1.0) * (1.0 + (right - tx - enough) / (24.0 * s)).clamp(0.0, 1.0) };
+    // The first button moves from the middle of the cover to its place at the end.
+    let play = lerp(w / 2.0, start + back * bw + bw / 2.0, n);
+    let mut zones = vec![[0.0, if look.controls { (play - bw / 2.0 - back * bw).max(0.0) } else { w }]];
+    if look.controls {
+        let (l, r) = (play - bw / 2.0, play + bw / 2.0);
+        zones.extend([[l - back * bw, l], [l, r], [r, r + next * bw]]);
+    }
+    let cover = [lerp(0.0, pad, n), lerp(0.0, pad, n), lerp(w, a, n), lerp(h, a, n)];
+    let bar_in = if look.controls { back } else { n };
+    let bar_a = text_a * (bar_in * 2.0 - 1.0).max(0.0);
+    let bar = (look.bar && bar_in > 0.0 && right - tx >= 24.0 * s).then(|| {
+        let (bh, bottom) = ((3.0 * s).round().max(2.0), (h - pad - s).round());
+        [tx, bottom - bh, right - 7.0 * s, bottom]
+    });
+    let mid = bar.map_or(h / 2.0, |b| lerp(h / 2.0, (pad + b[1] - 2.0 * s) / 2.0, bar_in));
+    let volume_bar = look.volume.filter(|_| look.controls && back >= 1.0 && next >= 1.0).map(|_| {
+        let bottom = bar.map_or((h / 2.0 + 18.0 * s).round(), |b| b[3]);
+        [zones[1][0] + 7.0 * s, bottom - 3.0 * s, zones[3][1] - 7.0 * s, bottom]
+    });
+    MusicPlace { w, min, max, roomy: fits[0], text_a, bar_a, fits, zones, volume_bar, cover: if a > 0.0 { cover } else { [0.0; 4] }, art: [pad, pad, a], text: if text_a > 0.0 { [tx, right] } else { [0.0; 2] }, mid, bar }
+}
+
+/// The cover moves aside in the first part of the way, and the song comes in beside it in the rest.
+const COVER_FIRST: f32 = 0.7;
+
+fn cover_aside(named: f32) -> f32 {
+    let t = (named / COVER_FIRST).clamp(0.0, 1.0);
+    t * (2.0 - t)
+}
+
+/// How round a cover is that's `inside` round by its glass (no more than half its own `side`: with
+/// the smallest icons it's only a few pixels across).
+fn cover_corner(inside: f32, side: f32, s: f32) -> f32 {
+    inside.max(6.0 * s).min(side / 2.0)
+}
+
+#[test]
+fn liquid_music_fits_the_smallest_dock() {
+    for h in 16..=70 {
+        for s in [0.1, 0.4, 1.0, 1.25, 2.0] {
+            for named in [0.0, 0.3, 0.5, 0.71, 0.8, 1.0] {
+                let look = MusicLook {
+                    rail_lines: &[], edge: crate::config::Edge::Bottom, title: "", artist: "", playing: true, art: None, show_art: true, app_icon: None, controls: true, volume: None,
+                    enabled: [true; 3], bar: true, width: None, ink: false, behind: None, symbols: false, named, soft: Some(22.0), others: [named; 2],
+                };
+                let p = soft_place(&look, h as f32, s, 100.0 * s, None);
+                let r = cover_corner(22.0 - p.cover[1], p.cover[2].min(p.cover[3]), s);
+                assert!(p.w >= p.min && p.w <= p.max && r <= p.cover[2].min(p.cover[3]) / 2.0 + 0.01, "{h} {s} {named}");
+                assert!(p.text[1] == 0.0 || p.cover[0] + p.cover[2] <= p.text[0] + 0.01, "the song starts on its cover: {h} {s} {named}");
+            }
+        }
+    }
+}
+
+#[test]
+fn liquid_music_fills_its_width_at_every_size() {
+    let look = |width: f32, named: f32, others: [f32; 2]| MusicLook {
+        rail_lines: &[], edge: crate::config::Edge::Bottom, title: "", artist: "", playing: true, art: None, show_art: true, app_icon: None, controls: true, volume: None,
+        enabled: [true; 3], bar: true, width: Some(width), ink: false, behind: None, symbols: false, named, soft: Some(22.0), others,
+    };
+    for s in [1.0, 1.25, 2.0] {
+        for needed in [50.0, 100.0, 300.0] {
+            let mut last = 0;
+            for w in 70..=340 {
+                let w = w as f32 * s;
+                let fits = soft_place(&look(w, 0.0, [0.0; 2]), 70.0 * s, s, needed * s, Some(w)).fits;
+                let on = |b: bool| if b { 1.0 } else { 0.0 };
+                let p = soft_place(&look(w, on(fits[0]), [on(fits[1]), on(fits[2])]), 70.0 * s, s, needed * s, Some(w));
+                assert_eq!(p.w, w.round());
+                // More room never shows less, and nothing lies over anything else.
+                let shown = fits.iter().filter(|f| **f).count();
+                assert!(shown >= last && (fits[0] || !fits[1]) && (fits[1] || !fits[2]));
+                last = shown;
+                if fits[0] {
+                    assert!(p.text[0] >= p.cover[0] + p.cover[2] && p.text[1] <= p.zones[1][0] && p.zones[3][1] <= p.w && p.text_a == 1.0);
+                } else {
+                    assert_eq!(p.cover, [0.0, 0.0, p.w, 70.0 * s]);
+                    assert!(((p.zones[2][0] + p.zones[2][1]) / 2.0 - p.w / 2.0).abs() < 0.01);
+                }
+            }
+            assert_eq!(last, 3);
+        }
+    }
 }
 
 // The local x axis runs down the rail. Give the cover, two text lines
@@ -1393,7 +1524,8 @@ fn rail_music(h: f32, s: f32, art: bool, controls: bool, seek: bool, volume: boo
     let w = (cursor + pad).ceil();
     let track = |from, to| [from, h - 10. * s, to, h - 7. * s];
     MusicPlace {
-        w, min: w, max: w, roomy: true, text_a: 1.0, zones,
+        w, min: w, max: w, roomy: true, text_a: 1.0, bar_a: 1.0, fits: [true; 3], zones,
+        cover: [pad, (h - side) / 2., side, side],
         art: [pad, (h - side) / 2., side],
         text: [center - text_half, center + text_half],
         mid: h / 2. - if seek { 3. * s } else { 0. },
@@ -1428,6 +1560,9 @@ impl Gfx {
             if let Some(bar) = &mut p.bar { bar[2] += extra; }
             if let Some(bar) = &mut p.volume_bar { bar[0] += extra; bar[2] += extra; }
             return p;
+        }
+        if look.soft.is_some() {
+            return self.soft_music(look, h, s);
         }
         let a = if look.show_art { (h - 22.0 * s).round().max(16.0 * s) } else { 0.0 };
         let art_top = ((h - a) / 2.0).round();
@@ -1481,11 +1616,23 @@ impl Gfx {
             Some(b) => ((if a > 0.0 { art_top } else { (h / 2.0 - 18.0 * s).round() }) + b[1] - 2.0 * s) / 2.0,
             None => h / 2.0,
         };
+        let art_left = pad + 4.0 * s;
         let volume_bar = look.volume.filter(|_|look.controls).map(|_|{
             let bottom = bar.map_or_else(||(h/2.0+18.0*s).round(), |b|b[3]);
             [zones[1][0]+7.0*s, bottom-3.0*s, zones[3][1]-7.0*s, bottom]
         });
-        MusicPlace { w, min, max, roomy, text_a, zones, volume_bar, art: [pad + 4.0 * s, art_top, a], text: if shows_text { [tx, song_right - 6.0 * s] } else { [0.0; 2] }, mid, bar }
+        MusicPlace { w, min, max, roomy, text_a, bar_a: text_a, fits: [true; 3], zones, volume_bar, cover: [art_left.round(), art_top, a, a], art: [art_left.round(), art_top, a], text: if shows_text { [tx, song_right - 6.0 * s] } else { [0.0; 2] }, mid, bar }
+    }
+
+    /// The same with liquid glass: the cover fills all of it with play on it; with room for it the
+    /// cover moves aside for the song, then the next button comes, then the previous one and the bar.
+    fn soft_music(&self, look: &MusicLook, h: f32, s: f32) -> MusicPlace {
+        let measure = |t: &str, f: PCWSTR, size: f32| self.text_size(t, f, size * s).map_or(0.0, |m| m.0);
+        let [title, artist] = look.text_sizes();
+        let needed = (measure(look.title, w!("Segoe UI Variable Display"), title) + 4.0 * s)
+            .max(measure(look.artist, w!("Segoe UI Variable Text"), artist) + 2.0 * s).ceil().max(40.0 * s);
+        let given = look.width;
+        soft_place(look, h, s, needed, given)
     }
 
     pub fn draw_music(&self, surface: &CompositionDrawingSurface, look: &MusicLook, h: f32, s: f32) -> Result<MusicPlace> {
@@ -1530,11 +1677,15 @@ impl Gfx {
                     ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: area, radiusX: r, radiusY: r }, &ctx.CreateLinearGradientBrush(&line, None, &stops)?);
                 }
                 // The album art (or a note), with rounded corners and a faint edge.
-                let [al, at, a] = place.art;
-                ctx.SetTransform(&upright(look.edge,ox+al+a*0.5,oy+at+a*0.5,1.));
+                let (a, [al, at, aw, ah]) = (place.art[2], place.cover);
+                // (How far the cover has moved aside for the song.)
+                let aside = if look.soft.is_some() { cover_aside(look.named) } else { 1.0 };
+                ctx.SetTransform(&upright(look.edge,ox+al+aw*0.5,oy+at+ah*0.5,1.));
                 if a > 0.0 {
-                    let r = D2D_RECT_F { left: ox + al, top: oy + at, right: ox + al + a, bottom: oy + at + a };
-                    let round = D2D1_ROUNDED_RECT { rect: r, radiusX: 6.0 * s, radiusY: 6.0 * s };
+                    let r = D2D_RECT_F { left: ox + al, top: oy + at, right: ox + al + aw, bottom: oy + at + ah };
+                    // (Following the glass's own corners.)
+                    let corner = look.soft.map_or(6.0 * s, |round| cover_corner(round - at, aw.min(ah), s));
+                    let round = D2D1_ROUNDED_RECT { rect: r, radiusX: corner, radiusY: corner };
                     let drawn = look.art.is_some_and(|(px, iw, ih)| {
                         if !valid_bgra(px, *iw, *ih) { return false; }
                         let props = D2D1_BITMAP_PROPERTIES1 {
@@ -1545,10 +1696,9 @@ impl Gfx {
                             colorContext: ManuallyDrop::new(None),
                         };
                         let Ok(bmp) = ctx.CreateBitmap(D2D_SIZE_U { width: *iw, height: *ih }, Some(px.as_ptr() as *const _), iw * 4, &props) else { return false };
-                        // Filled, cropped to a square from the middle.
-                        let side = (*iw).min(*ih) as f32;
-                        let k = a / side;
-                        let (cx, cy) = ((*iw as f32 - side) / 2.0, (*ih as f32 - side) / 2.0);
+                        // Filled, cropped from the middle.
+                        let k = (aw / *iw as f32).max(ah / *ih as f32);
+                        let (cx, cy) = ((*iw as f32 - aw / k) / 2.0, (*ih as f32 - ah / k) / 2.0);
                         let Ok(b) = ctx.CreateBitmapBrush(&bmp, None, None) else { return false };
                         b.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                         b.SetTransform(&(Matrix3x2::translation(-cx, -cy) * Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 } * Matrix3x2::translation(r.left, r.top)));
@@ -1559,13 +1709,17 @@ impl Gfx {
                         ctx.FillRoundedRectangle(&round, &brush(0.12)?);
                         let note = format(w!("Segoe Fluent Icons"), (a * 0.42).round(), DWRITE_FONT_WEIGHT_NORMAL, true)?;
                         let g: Vec<u16> = "\u{E8D6}".encode_utf16().collect();
-                        ctx.DrawText(&g, &note, &r, &brush(0.8)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                        ctx.DrawText(&g, &note, &r, &brush(0.8 * aside)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     }
-                    let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radiusX: 6.0 * s, radiusY: 6.0 * s };
+                    let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radiusX: corner, radiusY: corner };
                     ctx.DrawRoundedRectangle(&edge, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 }, None)?, 1.0, None);
+                    if aside < 1.0 {
+                        // (So the button on it can be seen, whatever the cover.)
+                        ctx.FillRoundedRectangle(&round, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.32 * (1.0 - aside) }, None)?);
+                    }
                     // The playing app's logo: a small badge on the bottom-right corner, over a
                     // soft dark shadow so it shows on any cover.
-                    if let Some((px, iw, ih)) = look.app_icon {
+                    if let Some((px, iw, ih)) = look.app_icon.filter(|_| aside > 0.0) {
                         let side = (a * 0.42).round();
                         let (bl, bt) = (r.right - side + 3.0 * s, r.bottom - side + 3.0 * s);
                         for (grow, alpha) in [(3.0 * s, 0.18), (1.5 * s, 0.30)] {
@@ -1574,7 +1728,7 @@ impl Gfx {
                                 radiusX: side * 0.3 + grow,
                                 radiusY: side * 0.3 + grow,
                             };
-                            ctx.FillRoundedRectangle(&shadow, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: alpha }, None)?);
+                            ctx.FillRoundedRectangle(&shadow, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: alpha * aside }, None)?);
                         }
                         let props = D2D1_BITMAP_PROPERTIES1 {
                             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
@@ -1588,7 +1742,7 @@ impl Gfx {
                                 let k = side / (*iw).max(*ih) as f32;
                                 let (dw, dh) = (*iw as f32 * k, *ih as f32 * k);
                                 let dest = D2D_RECT_F { left: bl + (side - dw) / 2.0, top: bt + (side - dh) / 2.0, right: bl + (side + dw) / 2.0, bottom: bt + (side + dh) / 2.0 };
-                                ctx.DrawBitmap(&bmp, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                                ctx.DrawBitmap(&bmp, Some(&dest), aside, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
                             }
                         }
                     }
@@ -1612,7 +1766,7 @@ impl Gfx {
                     if both {
                         let t: Vec<u16> = look.artist.encode_utf16().collect();
                         let r = D2D_RECT_F { left, top: mid - 2.0 * s, right, bottom: mid + 19.5 * s };
-                        ctx.DrawText(&t, &artist_f, &r, &brush(if look.symbols { 0.78 } else { 0.62 } * text_a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                        ctx.DrawText(&t, &artist_f, &r, &brush(if look.soft.is_some() && look.ink { 0.94 } else if look.symbols || look.soft.is_some() { 0.78 } else { 0.62 } * text_a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
                 }
                 for (i, line) in look.rail_lines.iter().enumerate() {
@@ -1637,7 +1791,11 @@ impl Gfx {
                     };
                     for i in 0..3 {
                         let Some(z) = zones.get(i + 1) else { continue };
-                        let ink = brush(if look.enabled[i] { 0.96 } else { 0.3 })?;
+                        let there = if look.soft.is_none() { 1.0 } else { [(look.others[1] * 2.0 - 1.0).max(0.0), 1.0, (look.others[0] * 2.0 - 1.0).max(0.0)][i] };
+                        if there <= 0.0 { continue; }
+                        // (White on the cover, whatever it is beside it.)
+                        let v = if look.ink { 1.0 - aside } else { 1.0 };
+                        let ink = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: if look.enabled[i] { 0.96 } else { 0.3 } * there }, None)?;
                         let cx = ox + (z[0] + z[1]) / 2.0;
                         ctx.SetTransform(&upright(look.edge,cx,bmid,1.));
                         if look.symbols {
@@ -1679,7 +1837,7 @@ impl Gfx {
                 if let Some(b) = place.bar {
                     let r = (b[3] - b[1]) / 2.0;
                     let rect = D2D_RECT_F { left: ox + b[0], top: oy + b[1], right: ox + b[2], bottom: oy + b[3] };
-                    ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r }, &brush(0.2 * place.text_a)?);
+                    ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r }, &brush(0.2 * place.bar_a)?);
                 }
                 Ok(())
             })();
@@ -1825,7 +1983,7 @@ impl Gfx {
         zones.push([x, x + sys_w]);
         x += sys_w;
         let font = 12.5 * s;
-        let tw = self.text_size(look.time, w!("Segoe UI Variable Text"), font).map(|t| t.0).unwrap_or(40.0 * s);
+        let tw = self.time_width(look, s).unwrap_or(40.0 * s);
         let dw = self.text_size(look.date, w!("Segoe UI Variable Text"), font).map(|t| t.0).unwrap_or(60.0 * s);
         // Room either side of the time for the notifications dot (it sits just after the time).
         let clock_w = (dw.max(tw + 20.0 * s) + 8.0 * s).ceil();
@@ -1932,13 +2090,15 @@ impl Gfx {
                 let (ox, oy) = (off.x as f32 / density - left, off.y as f32 / density);
                 let v = if look.ink { 0.0 } else { 1.0 };
                 let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 1.0 }, None)?;
-                let centred = |family: PCWSTR, size: f32| -> Result<IDWriteTextFormat> {
-                    let f = self.engine.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+                let dim = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 0.78 }, None)?;
+                let centred_in = |family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32| -> Result<IDWriteTextFormat> {
+                    let f = self.engine.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
                     f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                     f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                     Ok(f)
                 };
+                let centred = |family: PCWSTR, size: f32| centred_in(family, DWRITE_FONT_WEIGHT_NORMAL, size);
                 let side = look.edge.side();
                 let sz = zones[look.system()];
                 let count = look.glyphs.len().max(1) as f32;
@@ -1999,9 +2159,10 @@ impl Gfx {
                 let lines: Vec<(&str, f32, f32)> = match (side, split) {
                     (true, Some((time, mark))) => vec![(time, 15., -17.), (mark, 10.5, -3.), (look.date, 11.5, 10.)],
                     (true, None) => vec![(look.time, 15., -12.), (look.date, 11.5, 5.)],
+                    _ if look.soft => vec![(look.time, SOFT_CLOCK.0, SOFT_CLOCK.1), (look.date, SOFT_CLOCK.2, SOFT_CLOCK.3)],
                     _ => vec![(look.time, 12.5, -8.5), (look.date, 12.5, 8.5)],
                 };
-                for (t, font, dy) in lines {
+                for (i, (t, font, dy)) in lines.into_iter().enumerate() {
                     let (size, width, y) = if side {
                         let font = font * s;
                         let room = (h - 4. * s).max(s);
@@ -2010,18 +2171,19 @@ impl Gfx {
                     } else {
                         (font * s, cz[1] - cz[0], mid + dy * s)
                     };
-                    let text = centred(w!("Segoe UI Variable Text"), size)?;
+                    let (bold, quiet) = (look.soft && i == 0, look.soft && i == 1);
+                    let text = if bold { centred_in(w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, size)? } else { centred(w!("Segoe UI Variable Text"), size)? };
                     let wide: Vec<u16> = t.encode_utf16().collect();
                     let rect = D2D_RECT_F { left: cx - width * 0.5, right: cx + width * 0.5, top: y - 8.5 * s, bottom: y + 8.5 * s };
-                    ctx.DrawText(&wide, &text, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.DrawText(&wide, &text, &rect, if quiet { &dim } else { &white }, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 if look.dot {
                     // Reserve space below the date instead of shrinking the time.
                     let (x, y) = if side {
                         (cx, mid + if split.is_some() { 24. } else { 18. } * s)
                     } else {
-                        let tw = self.text_size(look.time, w!("Segoe UI Variable Text"), 12.5 * s).map_or(40. * s, |m| m.0);
-                        (cx + tw * 0.5 + 7. * s, mid - 8.5 * s)
+                        let tw = self.time_width(look, s).unwrap_or(40. * s);
+                        (cx + tw * 0.5 + 7. * s, mid + if look.soft { SOFT_CLOCK.1 } else { -8.5 } * s)
                     };
                     let (_, accent) = crate::settings::theme();
                     let dot = ctx.CreateSolidColorBrush(&accent, None)?;
@@ -3258,7 +3420,7 @@ fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurfac
 }
 
 /// How far the colours part at the rim of liquid glass.
-const FRINGE: f32 = 0.2;
+const FRINGE: f32 = 0.1;
 
 /// How far in from the rim the glass bends light from, for a bend setting of `bend` pixels: more
 /// for a stronger bend, easing off at half the band, so a picture is never stretched to nothing.
@@ -3622,7 +3784,7 @@ pub fn liquid_rim(gfx: &Gfx, panel: &ContainerVisual, r: f32, s: f32, rim: f32) 
         let g = c.CreateLinearGradientBrush()?;
         g.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         g.SetEndPoint(Vector2 { X: 1.0, Y: 1.0 })?;
-        for (at, a) in [(0.0, 1.0), (0.18, 0.35), (0.5, 0.12), (0.82, 0.3), (1.0, 0.8)] {
+        for (at, a) in [(0.0, 1.0), (0.18, 0.4), (0.5, 0.2), (0.82, 0.32), (1.0, 0.55)] {
             let a = (a * peak).round() as u8;
             g.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: a, R: 255, G: 255, B: 255 })?)?;
         }

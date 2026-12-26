@@ -74,6 +74,11 @@ pub struct Paint<'a> {
 }
 
 impl Paint<'_> {
+    /// The same `by` pixels further to the right.
+    pub fn aside(&self, by: f32) -> Paint<'_> {
+        Paint { dwrite: self.dwrite.clone(), ox: self.ox + by, ..*self }
+    }
+
     fn brush(&self, c: (f32, f32, f32), a: f32) -> Result<ID2D1SolidColorBrush> {
         unsafe { self.d.CreateSolidColorBrush(&D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a }, None) }
     }

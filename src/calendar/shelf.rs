@@ -273,11 +273,10 @@ fn agenda() -> Option<Agenda> {
     for list in [&mut a.today, &mut a.tomorrow] {
         list.sort_by_key(|p| !p.time.is_empty());
     }
-    // (The other calendars' events are there, so it's the last thing said.)
+    // (The other calendars' events are there: this never takes the place of one.)
     let failed = links::failed().len();
     if failed > 0 {
-        let title = if failed == 1 { "1 calendar failed".into() } else { format!("{failed} calendars failed") };
-        a.today.push(Plan { color: (0.95, 0.55, 0.10), title, time: String::new(), place: String::new() });
+        a.failed = Some(if failed == 1 { "1 calendar failed".into() } else { format!("{failed} calendars failed") });
     }
     Some(a)
 }
@@ -853,7 +852,7 @@ impl Shelf {
             Some(Held::Size { id, x: x0, y: y0, was }) => {
                 let Some(t) = self.tiles.iter().find(|t| t.id == id).copied() else { return true };
                 let (w, h) = was.dips();
-                let size = tile::nearest(t.kind, w + (x - x0) / at.s, h + (y - y0) / at.s);
+                let size = tile::nearest(t.kind, w + tile::pull(x - x0, room_right(at.gfx.hwnd, x0), at.s) / at.s, h + (y - y0) / at.s);
                 if size != t.size {
                     self.set_size(id, size);
                     self.lay(at, false);
@@ -1125,3 +1124,14 @@ fn a_kind_thats_on_the_dock_or_in_the_bar_isnt_offered() {
 fn it_starts_with_widgets_that_exist() {
     assert!(START.iter().all(|w| Tile::read(w, 0).is_some_and(|t| t.words() == *w)));
 }
+/// How far (pixels) the mouse can still go right from `x` in window `hwnd`, to its screen's edge.
+fn room_right(hwnd: HWND, x: f32) -> f32 {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    let (mut r, mut m) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut m);
+    }
+    (m.rcMonitor.right - r.left) as f32 - x
+}
+
