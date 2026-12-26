@@ -223,7 +223,7 @@ impl Card {
         let (w, h) = pixels_of(self.size, self.s);
         let room = (SHADOW * self.s).round() as i32;
         let (kind, size, facts) = (self.kind, self.size, &self.facts);
-        match canvas.picture(w + 2 * room, h + 2 * room, self.s, room as f32, |pen| tile::draw(pen, facts, kind, size, true)) {
+        match canvas.picture(w + 2 * room, h + 2 * room, self.s, room as f32, |pen| tile::draw(pen, facts, kind, size, true, false)) {
             Ok(pixels) => {
                 present(self.hwnd, &pixels, w + 2 * room, h + 2 * room, POINT { x: self.at.0 - room, y: self.at.1 - room });
                 self.drawn = Some((self.facts.clone(), time, dark));
@@ -455,7 +455,7 @@ pub(crate) fn carry_card(kind: Kind, size: Size) {
                 let room = (SHADOW * s).round() as i32;
                 let (mut facts, mut readers) = (no_facts(), Vec::new());
                 read_facts(&mut facts, &mut readers, &Config::load().0, &[kind], 0, false);
-                if let Ok(px) = d.canvas.picture(w + 2 * room, h + 2 * room, s, room as f32, |pen| tile::draw(pen, &facts, kind, size, true)) {
+                if let Ok(px) = d.canvas.picture(w + 2 * room, h + 2 * room, s, room as f32, |pen| tile::draw(pen, &facts, kind, size, true, false)) {
                     let at = cursor();
                     present(g, &px, w + 2 * room, h + 2 * room, POINT { x: at.x - w / 2 - room, y: at.y - h / 2 - room });
                     show(g);
