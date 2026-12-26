@@ -17,6 +17,31 @@ def run(which, devs, **c):
     for i in range(20): u.SetCursorPos(500 + 45 * i, 1040); time.sleep(.05)
     time.sleep(.5); u.SetCursorPos(100, 500); time.sleep(1.5)
     return p, parts()
+if what == "bar":
+    for look in ("color", "glass", "board"):
+        if os.path.exists(r"D:\bar.txt"): os.remove(r"D:\bar.txt")
+        p, got = run("after", FOUR, **cfg(look, True))
+        names = [l.strip().split("|") for l in open(r"D:\bar.txt")] if os.path.exists(r"D:\bar.txt") else []
+        print("Z STAT", look, "bar widgets", names, "dock widgets", list(got))
+        for name, x, y in names:
+            x, y = int(x), int(y); box = (max(x - 300, 0), 0, min(x + 300, 1920), 700)
+            at(x, y); time.sleep(1.0); before = ImageGrab.grab(box); shots = []; t0 = time.time()
+            u.mouse_event(2, 0, 0, 0, 0); time.sleep(.03); u.mouse_event(4, 0, 0, 0, 0)
+            while time.time() - t0 < .7: shots.append((int((time.time() - t0) * 1000), ImageGrab.grab(box)))
+            time.sleep(.8); shots.append((1500, ImageGrab.grab(box)))
+            def tall(i):
+                b = ImageChops.difference(before, i).convert("L").point(lambda v: 255 if v > 12 else 0).getbbox()
+                return 0 if not b else b[3] - b[1]
+            print("Z STAT", look, "topbar", name, [(t, tall(i)) for t, i in shots])
+            key(0x1B); u.SetCursorPos(100, 800); time.sleep(1.0)
+        stop(p)
+if what == "battery":
+    for look in ("color", "glass", "board", "tiles", "flyouts"):
+        p, got = run("after", FOUR, **cfg(look, only=("battery_hub",))); r = got["Battery"]; cx = (r[0] + r[2]) // 2
+        at(cx, 1042); down(); time.sleep(.6); box = (max(cx - 260, 0), 500, min(cx + 260, 1920), 1000); v = []
+        for i in range(5): v.append(ImageGrab.grab(box)); time.sleep(.13)
+        print("Z STAT", look, "panel moving", sum(ImageChops.difference(a, b).getbbox() is not None for a, b in zip(v, v[1:])))
+        send(f"batt-{look}", v[-1]); key(0x1B); stop(p)
 if what == "panels":
     for look in ("color", "glass", "board", "tiles", "flyouts"):
         for bar_on in (False, True):

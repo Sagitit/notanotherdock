@@ -322,7 +322,12 @@ impl Panel {
 
     /// It keeps moving while it shows.
     pub fn lively(&self) -> bool {
-        self.look != Look::Flyouts && !crate::motion::reduced() && matches!(&self.content, Content::Weather(w) if sky_moves(w.code, w.day))
+        self.fizzes() || self.look != Look::Flyouts && !crate::motion::reduced() && matches!(&self.content, Content::Weather(w) if sky_moves(w.code, w.day))
+    }
+
+    /// Bubbles run in it: it's drawn in step with the screen.
+    pub fn fizzes(&self) -> bool {
+        matches!(&self.content, Content::Rings(r) if r.iter().any(|g| g.fizzes))
     }
 
     /// Draws it with its top at `top`, `h` tall. `seconds`: since it opened.
@@ -634,6 +639,17 @@ impl Sheet<'_> {
         Ok(())
     }
 
+    /// Bubbles rising through what fills `area`.
+    fn rise(&self, area: D2D_RECT_F, seed: usize) -> Result<()> {
+        use crate::widgets::fizz::{bubble, size};
+        let Some(p) = self.ground().filter(|_| area.right > area.left && area.bottom > area.top) else { return Ok(()) };
+        for i in 0..7 {
+            let (q, own) = bubble(self.seconds, seed, i);
+            p.bubble(mix(area.left, area.right, own[1]), mix(area.bottom, area.top, q), size(q, own[2]), q, own[2])?;
+        }
+        Ok(())
+    }
+
     /// A small tube filled `full` of the way in `c`, fizzing at `time`.
     fn tube(&self, r: D2D_RECT_F, full: f32, c: Rgb, time: Option<f32>, seed: usize) -> Result<()> {
         use crate::widgets::fizz::{bubble, size};
@@ -832,7 +848,12 @@ impl Panel {
                     s.icon(icon(g.symbol), rect(l, y, l + 22.0, y + 40.0), 19.0, s.ink(), 0.92)?;
                     s.body(&g.name, rect(l + 32.0, y + 1.0, r - 60.0, y + 20.0), 14.0, 400, -1)?;
                     s.body(&g.value, rect(r - 60.0, y + 1.0, r, y + 20.0), 14.0, 600, 1)?;
-                    s.bar(rect(l + 32.0, y + 25.0, r, y + 28.0), g.full, c)?;
+                    if g.fizzes {
+                        // (A thicker bar, to have room for its bubbles.)
+                        s.tube(rect(l + 32.0, y + 23.0, r, y + 30.0), g.full, c, Some(s.seconds), usize::from(chips::icon_seed(g.symbol)))?;
+                    } else {
+                        s.bar(rect(l + 32.0, y + 25.0, r, y + 28.0), g.full, c)?;
+                    }
                     let state = if g.charging { "Charging" } else if g.full <= 0.2 { "Battery low" } else { "" };
                     if state.is_empty() {
                         y += 44.0;
@@ -1055,6 +1076,9 @@ impl Panel {
                     let c = if g.charging { crate::widgets::fizz::colour((g.full * 100.0).round() as u32, (0.16, 0.62, 0.27)) } else if g.full > 0.2 { (0.16, 0.62, 0.27) } else { (0.86, 0.22, 0.19) };
                     let to = mix(card.left, card.right, g.full * s.grown);
                     s.fill(rect(card.left, card.top, to.max(card.left + 6.0), card.bottom), 4.0, c, if s.dark() { 0.78 } else { 0.42 })?;
+                    if g.fizzes {
+                        s.rise(rect(card.left + 4.0, card.top + 4.0, to - 4.0, card.bottom - 4.0), usize::from(chips::icon_seed(g.symbol)))?;
+                    }
                     s.icon(icon(g.symbol), rect(x + 12.0, y, x + 34.0, card.bottom), 21.0, s.ink(), 0.96)?;
                     s.body(&g.name, rect(x + 44.0, y + 13.0, card.right - 8.0, y + 32.0), 12.0, 400, -1)?;
                     s.body(&if g.charging { format!("{}, charging", g.value) } else { g.value.clone() }, rect(x + 44.0, y + 32.0, card.right - 8.0, y + 52.0), 14.0, 600, -1)?;
@@ -1272,6 +1296,9 @@ impl Panel {
                             (crate::widgets::fizz::mix(orange, (0.0, 0.0, 0.0), 0.45), crate::widgets::fizz::mix(orange, (0.0, 0.0, 0.0), 0.10))
                         } else if low { ((0.52, 0.10, 0.09), (0.86, 0.22, 0.19)) } else { (BLUE, BLUE_FULL) };
                         s.tile(r, ground, more, g.full)?;
+                        if g.fizzes {
+                            s.rise(rect(r.left + 4.0, mix(r.bottom, r.top, g.full) + 4.0, r.right - 4.0, r.bottom - 4.0), usize::from(chips::icon_seed(g.symbol)))?;
+                        }
                         s.icon(icon(g.symbol), rect(r.left + 8.0, r.top + 9.0, r.left + 33.0, r.top + 33.0), 20.0, WHITE, 1.0)?;
                         if g.charging {
                             s.icon("\u{E945}", rect(r.right - 30.0, r.top + 10.0, r.right - 10.0, r.top + 32.0), 15.0, WHITE, 1.0)?;

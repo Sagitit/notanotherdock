@@ -167,7 +167,7 @@ const LOW: Rgb = (0.52, 0.10, 0.09);
 const LOW_FULL: Rgb = (0.86, 0.22, 0.19);
 
 /// Each kind of device fizzes its own way.
-fn icon_seed(symbol: Symbol) -> u8 {
+pub(super) fn icon_seed(symbol: Symbol) -> u8 {
     match symbol {
         Symbol::Mouse => 1,
         Symbol::Keyboard => 2,
@@ -324,9 +324,10 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let mut each: Vec<f32> = sizes.iter().map(|w| px(w.whole)).collect();
     // (What one can't do without: the soft ones say less when there's less room.)
     let needs: Vec<f32> = sizes.iter().map(|w| px(if soft { w.least } else { w.join.map_or(w.whole, |j| j.0) })).collect();
-    // What each needs to be on show when `first` leads.
+    // What each needs to be on show when `first` leads: the one after it may join without its
+    // chart, and further ones only with theirs, so what is on show keeps its own.
     let wanted: Vec<f32> = each.clone();
-    let fit = |first: usize| -> Vec<f32> { sizes.iter().enumerate().map(|(k, z)| z.join.map_or(wanted[k], |j| px(if k == first { j.1 } else { j.0 }))).collect() };
+    let fit = |first: usize| -> Vec<f32> { sizes.iter().enumerate().map(|(k, z)| z.join.map_or(wanted[k], |j| px(if k == (first + 1) % sizes.len() && k != first { j.0 } else { j.1 }))).collect() };
     let whole = (2.0 * pad + each.iter().sum::<f32>() + gap * each.len().saturating_sub(1) as f32).ceil();
     // (Any of them can be the first, so scrolling never changes how wide it is.)
     let widest = if soft { needs.iter().copied().fold(0.0, f32::max) } else { chips.iter().map(|c| { let z = size(&m, look, c, true, false); px(z.join.map_or(z.whole, |j| j.1)) }).fold(0.0, f32::max) };

@@ -217,6 +217,10 @@ pub trait Widget {
     fn lively(&self) -> bool {
         false
     }
+    /// Part of what's lively is quick (bubbles): it's drawn in step with the screen.
+    fn quick(&self) -> bool {
+        false
+    }
     /// It was moved `dx` px to the right or `dy` up (by the mouse, or a turn of the wheel).
     fn knock(&mut self, _dx: f32, _dy: f32) {}
 }

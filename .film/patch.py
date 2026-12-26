@@ -12,3 +12,11 @@ sub("src/widgets/battery.rs", "fn read_devices() -> Option<Vec<Device>> {", '''f
         return Some(set.split(',').filter_map(|d| { let mut f = d.split(':'); let (n, p, c) = (f.next()?, f.next()?.parse().ok()?, f.next()? == "1");
             Some(Device { id: n.into(), name: n.into(), percent: p, charging: c, kind: kind(n), hidden: false }) }).collect());
     }''')
+
+sub("src/topbar.rs", "        self.parts = parts;\n", """        {
+            let mut at = RECT::default();
+            let _ = unsafe { GetWindowRect(self.hwnd, &mut at) };
+            let _ = std::fs::write("D:\\\\bar.txt", parts.iter().filter_map(|p| if let Part::Widget(id) = p.0 { Some(format!("{:?}|{}|{}\\n", id, at.left + (p.1.left + p.1.right) as i32 / 2, (at.top + at.bottom) / 2)) } else { None }).collect::<String>());
+        }
+        self.parts = parts;
+""")
