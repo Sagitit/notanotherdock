@@ -41,11 +41,14 @@ def cost(cover=False):
     def f(n, p):
         q = None
         if cover:
-            q = subprocess.Popen(["notepad.exe"]); time.sleep(3); u.ShowWindow(H(u.GetForegroundWindow()), 3); time.sleep(4); pic(n + "-look", (0, 0, 1920, 1080)) if False else None
+            q = subprocess.Popen(["notepad.exe"]); time.sleep(3); u.ShowWindow(H(u.GetForegroundWindow()), 3); time.sleep(4); send(n, ImageGrab.grab().resize((640, 360)))
         time.sleep(5); a = cpu(p); t = time.time(); time.sleep(30); b = cpu(p)
         print("Z STAT cpu", n, round((b - a) / (time.time() - t) * 100, 2), "percent of one core", flush=True)
         if q: q.kill()
     return f
+# Windows' own animations are off on these machines: the dock and the cards keep still then.
+u.SystemParametersInfoW(0x1043, 0, H(1), 2)
+got = W.BOOL(); u.SystemParametersInfoW(0x1042, 0, C.byref(got), 0); print("Z STAT animations", got.value, flush=True)
 scene("warm", lambda n, p: time.sleep(3))
 for look in ["board", "flyouts", "tiles"]:
     for theme in ["dark", "light"]:
@@ -57,4 +60,5 @@ scene("cost-cards-nobattery", cost(), desktop_widgets=CARDS[1:], **idle)
 scene("cost-cards-covered", cost(True), desktop_widgets=CARDS, **idle)
 scene("cost-cards-motion-off", cost(), desktop_widgets=CARDS, battery_motion=False, **idle)
 scene("cost-flyouts", cost(), desktop_widgets=CARDS, **dict(idle, widget_style="flyouts"))
+scene("cost-dock-battery", cost(), desktop_widgets=[], **dict(idle, battery_hub=True))
 logs(out)
