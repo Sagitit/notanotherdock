@@ -18,6 +18,8 @@ const SET: usize = 100;
 const HEART: usize = 101;
 /// The fits, from here (under it: the screens).
 const FITS: usize = 50;
+/// Through the day or still, from here.
+const MOVES: usize = 80;
 pub(super) const PICTURE: usize = 102;
 
 const GAP: f32 = 12.0;
@@ -32,6 +34,7 @@ struct Parts {
     info: D2D_RECT_F,
     screens: D2D_RECT_F,
     fits: D2D_RECT_F,
+    moves: D2D_RECT_F,
     button: D2D_RECT_F,
     heart: D2D_RECT_F,
 }
@@ -53,6 +56,7 @@ pub(super) struct Motion {
     /// The screens' and fits' pills (in places from the left).
     screen: Spring,
     fit: Spring,
+    moves: Spring,
     panes: Vec<Pane>,
     /// How much of the hint about dragging shows.
     hint: Spring,
@@ -174,6 +178,7 @@ impl Settings {
                 self.motion.wall = Some(Motion {
                     screen: (hero.screen as f32, 0.0),
                     fit: (hero.fits.iter().position(|f| *f == hero.fit).unwrap_or(0) as f32, 0.0),
+                    moves: ((hero.moving == Some(false)) as u8 as f32, 0.0),
                     panes: targets.iter().map(|t| Pane { frame: at(t.0), image: at(t.1), shows: (1.0, 0.0) }).collect(),
                     hint: ((hero.room.0 + hero.room.1 > 1.0) as u8 as f32, 0.0),
                     pictures: vec![(hero.id.clone(), 1.0)],
@@ -204,6 +209,7 @@ impl Settings {
         };
         go(&mut m.screen, hero.screen as f32, 0.002);
         go(&mut m.fit, hero.fits.iter().position(|f| *f == hero.fit).unwrap_or(0) as f32, 0.002);
+        go(&mut m.moves, (hero.moving == Some(false)) as u8 as f32, 0.002);
         go(&mut m.hint, (hero.room.0 + hero.room.1 > 1.0) as u8 as f32, 0.002);
         let targets = placed(hero, w, h);
         for (i, pane) in m.panes.iter_mut().enumerate() {
@@ -266,7 +272,8 @@ impl Settings {
     /// How tall the column beside the picture is.
     fn side_height(&self) -> f32 {
         let many = self.rows.hero.as_ref().is_some_and(|h| h.screens.len() > 1);
-        (if many { 178.0 } else { 140.0 }) * self.s
+        let both = self.rows.hero.as_ref().is_some_and(|h| h.moving.is_some());
+        (if many { 178.0 } else { 140.0 } + if both { 38.0 } else { 0.0 }) * self.s
     }
 
     fn hero_parts(&self, card: D2D_RECT_F) -> Parts {
@@ -280,13 +287,18 @@ impl Settings {
         let screens = rect(left, top + 56.0 * s, right, top + 86.0 * s);
         let fits_top = if many { top + 94.0 * s } else { screens.top };
         let fits = rect(left, fits_top, right, fits_top + 30.0 * s);
-        let button = rect(left, fits.bottom + 12.0 * s, left + (right - left - 46.0 * s).min(170.0 * s), fits.bottom + 46.0 * s);
+        // (Only for a wallpaper that comes both ways.)
+        let both = self.rows.hero.as_ref().is_some_and(|h| h.moving.is_some());
+        let moves = rect(left, fits.bottom + 8.0 * s, right, fits.bottom + 38.0 * s);
+        let under = if both { moves.bottom } else { fits.bottom };
+        let button = rect(left, under + 12.0 * s, left + (right - left - 46.0 * s).min(170.0 * s), under + 46.0 * s);
         Parts {
             frame,
             name: rect(left, top - 8.0 * s, right, top + 30.0 * s),
             info: rect(left, top + 30.0 * s, right, top + 50.0 * s),
             screens,
             fits,
+            moves,
             button,
             heart: rect(button.right + 10.0 * s, button.top, button.right + 44.0 * s, button.bottom),
         }
@@ -368,6 +380,7 @@ impl Settings {
                     HEART => Some(parts.heart),
                     // (Only a picture bigger than its screen has anything to drag to.)
                     PICTURE => (hero.room.0 + hero.room.1 > 1.0).then_some(parts.frame),
+                    k if k >= MOVES => (hero.moving.is_some() && k - MOVES < 2).then(|| self.segment(parts.moves, k - MOVES, 2)),
                     k if k >= FITS => (k - FITS < hero.fits.len()).then(|| self.segment(parts.fits, k - FITS, hero.fits.len())),
                     k if k < hero.screens.len() && hero.screens.len() > 1 => Some(self.segment(parts.screens, k, hero.screens.len())),
                     _ => None,
@@ -400,6 +413,7 @@ impl Settings {
                 SET => wp::set_picked(),
                 HEART => wp::toggle_saved(),
                 PICTURE => {}
+                k if k >= MOVES => wp::set_moving(k == MOVES),
                 k if k >= FITS => {
                     if let Some(fit) = self.rows.hero.as_ref().and_then(|h| h.fits.get(k - FITS)) {
                         wp::set_fit(*fit);
@@ -527,7 +541,8 @@ impl Settings {
                 text(&hero.info, &f.caption, parts.info, faded(pal.text2), lead)?;
                 let fit_names: Vec<&str> = hero.fits.iter().map(|f| f.name()).collect();
                 let screen_names: Vec<&str> = hero.screens.iter().map(String::as_str).collect();
-                let bars = [(parts.screens, screen_names, 0, hero.screen, moving.screen.0), (parts.fits, fit_names, FITS, hero.fits.iter().position(|f| *f == hero.fit).unwrap_or(0), moving.fit.0)];
+                let ways = if hero.moving.is_some() { vec!["Through the day", "Still"] } else { Vec::new() };
+                let bars = [(parts.moves, ways, MOVES, (hero.moving == Some(false)) as usize, moving.moves.0), (parts.screens, screen_names, 0, hero.screen, moving.screen.0), (parts.fits, fit_names, FITS, hero.fits.iter().position(|f| *f == hero.fit).unwrap_or(0), moving.fit.0)];
                 for (bar, names, first, on, at) in bars {
                     let count = names.len();
                     if count < 2 {
@@ -603,6 +618,11 @@ impl Settings {
                         let tag = rect(r.left + 6.0 * s, r.top + 6.0 * s, r.left + 44.0 * s, r.top + 23.0 * s);
                         fill(tag, 8.0 * s, rgba(1.0, 0.27, 0.23, 1.0), 1.0)?;
                         text("New", &f.caption, tag, white, centre)?;
+                    }
+                    if wp::changes(id) {
+                        let tag = rect(r.right - 66.0 * s, r.bottom - 23.0 * s, r.right - 6.0 * s, r.bottom - 6.0 * s);
+                        fill(tag, 8.0 * s, rgba(0.0, 0.0, 0.0, 1.0), 0.55)?;
+                        text("Changes", &f.caption, tag, white, centre)?;
                     }
                     text(&wp::name(id), &f.caption, rect(r.left, r.bottom + 5.0 * s, r.right, r.bottom + 24.0 * s), pal.text, lead)?;
                 }

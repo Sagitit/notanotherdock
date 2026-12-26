@@ -20,6 +20,7 @@ mod cards;
 mod config;
 mod diagnostics;
 mod dock;
+mod days;
 mod dynamic;
 mod desktop_icons;
 mod genie;
