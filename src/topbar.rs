@@ -593,9 +593,15 @@ fn freshen() {
     }
 }
 
-/// How often the wheel has turned this widget on (or back).
+/// How often the wheel has turned this widget on (or back), since last time too.
 fn turns(id: WidgetId) -> i32 {
-    TURNS.with(|t| t.borrow().get(&id).copied().unwrap_or(0))
+    TURNS.with(|t| t.borrow().get(&id).copied())
+        .unwrap_or_else(|| WIDGET_CFG.with(|c| c.borrow().widget_first.get(&bar_key(id)).map_or(0, |&n| n as i32)))
+}
+
+/// Where the settings keep what the bar's copy of a widget was turned to.
+fn bar_key(id: WidgetId) -> String {
+    format!("bar:{}", id.key())
 }
 
 /// Turns a widget to another of its items. False: it has only the one.
@@ -604,7 +610,8 @@ fn turn(id: WidgetId, by: i32) -> bool {
     // (What's playing has players rather than items.)
     let turned = more || id == WidgetId::Music && widget(id, |w| w.scroll(by)).unwrap_or(false);
     if turned {
-        TURNS.with(|t| *t.borrow_mut().entry(id).or_default() += by);
+        let now = turns(id) + by;
+        TURNS.with(|t| t.borrow_mut().insert(id, now));
     }
     turned
 }
@@ -2250,6 +2257,11 @@ fn wheel(hwnd: HWND, part: Part, delta: i32) {
             });
             if sum != 0 && turn(id, -sum.signum()) {
                 widgets_changed();
+                // Kept for the next start. (Any number of items up to 16 divides this.)
+                if id != WidgetId::Music {
+                    let kept = turns(id).rem_euclid(720_720) as usize;
+                    crate::edit_config(|c| { c.widgets.widget_first.insert(bar_key(id), kept); });
+                }
             }
         }
         Part::Controls | Part::Battery | Part::Network => {
