@@ -630,6 +630,25 @@ pub struct Glass {
     pub light: bool,
 }
 
+impl Glass {
+    /// Nothing shows through it. `colour`: in place of its own.
+    fn opaque(self, colour: Option<(u8, u8, u8)>, light: bool) -> Glass {
+        let (r, g, b) = colour.unwrap_or((self.tint.0, self.tint.1, self.tint.2));
+        Glass { tint: (r, g, b, 255), blur: false, grain: false, mica: false, light, ..self }
+    }
+}
+
+#[test]
+fn opaque_glass_keeps_its_look_and_hides_whats_behind() {
+    let mut cfg = Config::default();
+    cfg.appearance.background_color = "liquid".into();
+    let (clear, again) = (cfg.glass(), cfg.glass());
+    let light = clear.light;
+    let solid = clear.opaque(None, light);
+    assert_eq!((solid.tint.3, solid.blur, solid.liquid), (255, false, true));
+    assert_eq!(again.opaque(Some((0, 0, 0)), false).tint, (0, 0, 0, 255));
+}
+
 #[test]
 fn glass_modes_are_independent_of_material_and_icons() {
     let mut cfg = Config::default();
@@ -713,11 +732,11 @@ impl Config {
     }
 
     pub fn glass(&self) -> Glass {
-        let dark = match self.glass_mode() {
+        let dark = crate::access::contrast().unwrap_or_else(|| match self.glass_mode() {
             "light" => false,
             "dark" => true,
             _ => crate::tiles::dark_mode(),
-        };
+        });
         let border = parse_color(&self.appearance.border_color, (255, 255, 255, 46));
         let kind = self.appearance.background_color.trim().to_ascii_lowercase();
         let (tint, liquid) = match kind.as_str() {
@@ -745,7 +764,13 @@ impl Config {
         let (grain, mica) = (kind == "acrylic", kind == "mica");
         let preset = matches!(kind.get(..7), Some("#ffffff" | "#000000" | "#1c1c1e" | "#f2f2f7"));
         let light = if liquid || (preset && !self.appearance.glass_theme.is_empty()) { !dark } else { light };
-        Glass { tint, border, blur: (self.appearance.background_blur || liquid || grain) && !mica, liquid, grain, mica, light }
+        let glass = Glass { tint, border, blur: (self.appearance.background_blur || liquid || grain) && !mica, liquid, grain, mica, light };
+        // Windows' "Transparency effects" off, or a contrast theme: the same look, nothing through it.
+        match crate::access::contrast() {
+            Some(dark) => glass.opaque(Some(if dark { (0, 0, 0) } else { (255, 255, 255) }), !dark),
+            None if crate::access::opaque() => glass.opaque(None, light),
+            None => glass,
+        }
     }
 }
 
@@ -935,6 +960,8 @@ SETTINGS
   widget_priority    The widgets you sized, the last first: when there isn't room for them all,
                      the others give way to it.
   widget_first       Which of its items each widget starts with: the one you scrolled to.
+  clock_cities       the Clock card's cities (1-4), as "Name|Windows time zone"; clock_small_city
+                     the small clock's (empty: the time here)
   weather            true/false (default false): weather widget. weather_city = your city,
                      weather_fahrenheit = true for °F.
   resources          true/false (default false): CPU and memory widget. resources_cpu,

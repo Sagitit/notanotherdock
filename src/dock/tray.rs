@@ -102,6 +102,20 @@ impl Dock {
             plate.Children()?.InsertAtTop(&specks)?;
         }
         if look.liquid {
+            // Light glass over a dark wallpaper needs a little white for the dark words on it:
+            // the same under every pill, so none is brighter than its neighbour.
+            use crate::{cards::win::chips, config::WidgetStyle};
+            if look.light && let Some(((red, green, blue), a)) = chips::base(WidgetStyle::SoftGlass, true) {
+                let v = |v: f32| (v * 255.0).round() as u8;
+                let white = c.CreateColorBrushWithColor(windows::UI::Color { A: v(a), R: v(red), G: v(green), B: v(blue) })?;
+                let shaped = c.CreateMaskBrush()?;
+                shaped.SetSource(&white)?;
+                shaped.SetMask(&mask)?;
+                let frost = c.CreateSpriteVisual()?;
+                frost.SetBrush(&shaped)?;
+                frost.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+                plate.Children()?.InsertAtTop(&frost)?;
+            }
             self.liquid_shine(&plate, r, m.s, shared)?;
             return Ok(plate);
         }

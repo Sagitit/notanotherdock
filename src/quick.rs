@@ -130,6 +130,10 @@ struct Resize {
     item: Item,
     col: usize,
     row: usize,
+    /// Where the corner was taken (DIPs, as laid out then), and that on the screen (pixels):
+    /// the pull is how far the mouse has gone since, however the panel grows meanwhile.
+    grab: (f32, f32),
+    at: (f32, f32),
 }
 
 /// What the helper thread found out.
@@ -624,6 +628,13 @@ struct Quick {
     shards: RefCell<crate::gfx::Shards>,
     /// Those the last drawing asked for.
     pieces: RefCell<Vec<crate::gfx::Shard>>,
+    /// The soft look's held control: what the last drawing left to be drawn over the panel,
+    /// what's there now, and the surface, visual and glass it's shown with.
+    held_at: std::cell::Cell<Option<(Hit, Item, D2D_RECT_F)>>,
+    held_drawn: RefCell<Option<soft::Held>>,
+    held_surface: CompositionDrawingSurface,
+    held_sprite: SpriteVisual,
+    held_shards: RefCell<crate::gfx::Shards>,
     /// It names the app that used the camera or the microphone just now.
     recent: Option<crate::recent::Used>,
     /// While its buttons are chosen or moved: how tall it's kept (0: as tall as it is), and how
@@ -757,6 +768,7 @@ pub fn close() {
         if c.drag.take().is_some_and(|d| d.started) || c.resizing.take().is_some() {
             c.keep();
         }
+        c.hide_held();
         c.finish_moves();
         c.moves_on.get_mut().clear();
         c.frames.stop();
@@ -943,6 +955,17 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             let _ = lower.StartAnimation(&HSTRING::from("Opacity"), &ex);
         }
         panel.Children().ok()?.InsertAtTop(&lower).ok()?;
+        // Over all of it, a control that's been picked up: its glass, then what's on it.
+        let held_shards = RefCell::new(crate::gfx::Shards::over(&c, &panel).ok()?);
+        let held_surface = gfx.new_surface(1.0, 1.0).ok()?;
+        let held_brush = c.CreateSurfaceBrushWithSurface(&held_surface).ok()?;
+        let _ = held_brush.SetStretch(CompositionStretch::None);
+        let _ = held_brush.SetHorizontalAlignmentRatio(0.0);
+        let _ = held_brush.SetVerticalAlignmentRatio(0.0);
+        let held_sprite = c.CreateSpriteVisual().ok()?;
+        let _ = held_sprite.SetBrush(&held_brush);
+        let _ = held_sprite.SetOpacity(0.0);
+        panel.Children().ok()?.InsertAtTop(&held_sprite).ok()?;
         gfx.root.Children().ok()?.InsertAtTop(&panel).ok()?;
         let stage = crate::morph::Stage::new(&c).ok()?;
         let dwrite = gfx.dwrite();
@@ -1000,6 +1023,11 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             now: None,
             shards,
             pieces: RefCell::default(),
+            held_at: Default::default(),
+            held_drawn: RefCell::default(),
+            held_surface,
+            held_sprite,
+            held_shards,
             recent: None,
             hold: 0.0,
             low_from: 0.0,
@@ -1058,12 +1086,30 @@ impl Quick {
         self.tiles = order.into_iter().filter_map(|x| if let Item::Tile(t) = x { Some(t) } else { None }).collect();
     }
 
+    /// Where everything shown is now.
+    fn places(&self) -> Vec<(Item, usize, usize)> {
+        let first = soft::cell((0, 0), Size::Small);
+        let at = |v: f32, from: f32| ((v - from) / soft::STEP).round().max(0.0) as usize;
+        self.placed().into_iter().map(|x| (x.0, at(x.1.left, first.left), at(x.1.top, first.top))).collect()
+    }
+
+    /// Keeps everything at `places`, in the order it reads there.
+    fn settle(&mut self, mut places: Vec<(Item, usize, usize)>) {
+        places.sort_by_key(|x| (x.2, x.1));
+        // (Buttons this PC can't show keep their turn.)
+        let mut shown = places.iter().map(|x| x.0);
+        let order = self.order().into_iter().map(|item| if places.iter().any(|x| x.0 == item) { shown.next().unwrap_or(item) } else { item }).collect();
+        self.set_order(order);
+        self.arranged.places = places;
+    }
+
     /// Gives every button the size it has now, so that it keeps it whatever moves.
     fn freeze_sizes(&mut self) {
         let now: Vec<(Item, Size)> = self.items();
         for (item, size) in now {
             self.arranged.set(item, size);
         }
+        self.arranged.places = self.places();
     }
 
     /// Saves the buttons you chose, their order and sizes.
@@ -1219,21 +1265,36 @@ impl Quick {
             let spare = (self.slider_h() * may_come as f32 * s).round() as i32;
             // And room for the "Add" section to open in without moving the window.
             let adding = (self.add_h() * (1.0 - self.add_open) * s).round() as i32;
-            let room = if crate::dock::opens_down(self.zone, self.dock_top, screen) {
-                RECT { bottom: panel.bottom + spare + adding, ..panel }
+            // While editing, also room for a control to be carried past the sides, and for rows
+            // that resizing adds: a window that moves mid-drag shows a frame out of place.
+            let (side, grow) = if self.soft && self.editing { ((soft::W * s) as i32, (soft::STEP * 4.0 * s) as i32) } else { (0, 0) };
+            let mut room = if crate::dock::opens_down(self.zone, self.dock_top, screen) {
+                RECT { bottom: panel.bottom + spare + adding + grow, ..panel }
             } else {
-                RECT { top: panel.top - spare - adding, ..panel }
+                RECT { top: panel.top - spare - adding - grow, ..panel }
             };
+            room.left -= side;
+            room.right += side;
+            let was = self.stage.panel();
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, room, s);
+            if let Some(d) = &mut self.drag {
+                let by = ((was.left - panel.left) as f32, (was.top - panel.top) as f32);
+                d.at = (d.at.0 + by.0, d.at.1 + by.1);
+                d.down = (d.down.0 + by.0, d.down.1 + by.1);
+            }
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
             let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 1.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
             self.round.bare(self.soft);
             if self.soft {
-                self.shards.get_mut().dress(&self.gfx, &crate::config::Config::load().0, s);
+                let cfg = crate::config::Config::load().0;
+                self.shards.get_mut().dress(&self.gfx, &cfg, s);
+                self.held_shards.get_mut().dress(&self.gfx, &cfg, s);
             } else {
                 self.shards.get_mut().clear();
+                self.held_shards.get_mut().clear();
+                self.hide_held();
             }
             moved
         }
@@ -1517,6 +1578,12 @@ impl Quick {
         if self.soft {
             let r = self.drag_rect(&d);
             let c = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            // (One change at a time: while controls are still gliding, what's under the held one
+            // isn't where it looks.)
+            if self.move_anim.is_some() {
+                self.place_held();
+                return;
+            }
             let over = self.placed().into_iter().find(|x| {
                 let q = self.scaled(x.1);
                 c.0 >= q.left && c.0 < q.right && c.1 >= q.top && c.1 < q.bottom
@@ -1532,9 +1599,12 @@ impl Quick {
                         let item = order.remove(from);
                         order.insert(to, item);
                         q.set_order(order);
+                        // Carried somewhere else, the order says where everything goes.
+                        q.arranged.places.clear();
+                        q.arranged.places = q.places();
                     }
                 }),
-                None => self.draw(),
+                None => self.place_held(),
             }
             return;
         }
@@ -1572,7 +1642,8 @@ impl Quick {
     fn resize_to(&mut self, x: f32, y: f32) {
         let Some(held) = self.resizing else { return };
         let now = self.place_of(held.item).1;
-        let p = (x / self.s, (y - self.lift()) / self.s - self.head());
+        let panel = self.stage.panel();
+        let p = (held.grab.0 + (panel.left as f32 + x - held.at.0) / self.s, held.grab.1 + (panel.top as f32 + y - held.at.1) / self.s);
         let from = soft::cell((held.col, held.row), Size::Small);
         let size = soft::pulled(held.item, p, (from.left, from.top), held.col, now);
         if size != now {
@@ -1585,14 +1656,10 @@ impl Quick {
         if self.resizing.is_none() {
             return false;
         }
-        let mut seen: Vec<(Item, f32, f32)> = self.placed().into_iter().map(|x| (x.0, x.1.top, x.1.left)).collect();
-        seen.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
+        let places = self.places();
         self.move_tiles(|q| {
             q.resizing = None;
-            // (Buttons this PC can't show keep their places.)
-            let mut shown = seen.iter().map(|x| x.0);
-            let order = q.order().into_iter().map(|item| if seen.iter().any(|x| x.0 == item) { shown.next().unwrap_or(item) } else { item }).collect();
-            q.set_order(order);
+            q.settle(places);
         });
         self.keep();
         true
@@ -1849,6 +1916,7 @@ impl Quick {
         let _ = self.paint();
         if self.soft {
             self.shards.borrow_mut().show(&self.gfx, &self.panel, &self.pieces.borrow());
+            let _ = self.paint_held();
         }
     }
 
@@ -2245,7 +2313,12 @@ impl Quick {
                 let r = self.place_of(item).0;
                 let first = soft::cell((0, 0), Size::Small);
                 let place = |v: f32, from: f32| ((v - from) / soft::STEP).round().max(0.0) as usize;
-                self.resizing = Some(Resize { item, col: place(r.left, first.left), row: place(r.top, first.top) });
+                let panel = self.stage.panel();
+                // Measured from the corner itself, wherever on it the mouse took hold: back to
+                // where it started is back to the size it was.
+                let grab = (r.right - 8.0, r.bottom - 8.0);
+                let at = (panel.left as f32 + x, panel.top as f32 + y);
+                self.resizing = Some(Resize { item, col: place(r.left, first.left), row: place(r.top, first.top), grab, at });
                 unsafe {
                     let _ = SetCapture(self.hwnd);
                 }
@@ -2591,6 +2664,8 @@ fn size_menu() {
                 if let Some(s) = i.checked_sub(1).and_then(|i| item.sizes().get(i).copied()) {
                     c.move_tiles(|q| {
                         q.arranged.set(item, s);
+                        let places = q.places();
+                        q.settle(places);
                         q.keep();
                     });
                 }

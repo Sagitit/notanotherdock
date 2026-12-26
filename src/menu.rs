@@ -715,7 +715,7 @@ pub fn is_open() -> bool {
 /// pixels), and waits until something is picked (its id) or the menu is dismissed (None).
 /// `owner` is the dock's window (for its DPI).
 pub fn run(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, centre_x: i32, dock_top: i32) -> Option<usize> {
-    let s = unsafe { GetDpiForWindow(owner) }.max(96) as f32 / 96.0;
+    let s = unsafe { GetDpiForWindow(owner) }.max(96) as f32 / 96.0 * crate::access::text_scale();
     let mut mi=MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32,..Default::default() };
     let mut at=POINT::default();
     unsafe {
@@ -772,7 +772,7 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
     }
     DONE.with(|d| d.set(None));
     TOGGLED.with(|t| t.set(None));
-    let s = unsafe { GetDpiForWindow(owner) }.max(96) as f32 / 96.0;
+    let s = unsafe { GetDpiForWindow(owner) }.max(96) as f32 / 96.0 * crate::access::text_scale();
     let from = ORIGIN.with(|o| o.take()).unwrap_or_else(|| default_origin(place, s));
     let careful = CAREFUL.with(|c| c.replace(false));
     let hwnd = with(|m| {
@@ -991,7 +991,7 @@ pub fn warm(engine: &Rc<Engine>, zone: RECT) {
     let Some(m) = create(engine) else { return };
     WIN.with(|w| *w.borrow_mut() = Some(m));
     with(|m| {
-        m.s = unsafe { GetDpiForWindow(m.hwnd) }.max(96) as f32 / 96.0;
+        m.s = unsafe { GetDpiForWindow(m.hwnd) }.max(96) as f32 / 96.0 * crate::access::text_scale();
         m.entries = vec![Entry::Header("Dock".into()), Entry::Item { id: 0, text: "Settings".into(), glyph: Some('\u{E713}'), mark: Mark::None, enabled: true, indent: false }];
         m.place = Place::Above { centre_x: (zone.left + zone.right) / 2, bottom: zone.top };
         if m.layout() {
@@ -1821,7 +1821,7 @@ impl Menu {
                             let (tl, tr) = (pl + side + 12.0, w - pad - 12.0);
                             let at = |t: f32, b: f32| D2D_RECT_F { left: tl * s, top: (row.top + t) * s, right: tr * s, bottom: (row.top + b) * s };
                             text(title, at(6.0, 24.0), FONT, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.95)?.cast()?, ui)?;
-                            text(detail, at(23.0, 39.0), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.62)?.cast()?, ui)?;
+                            text(detail, at(23.0, 39.0), 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.62)?.cast()?, ui)?;
                             if let Some(f) = frac {
                                 let (by, bh) = ((row.top + 42.0) * s, (3.0 * s).round().max(2.0));
                                 let track = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: tl * s, top: by, right: tr * s, bottom: by + bh }, radiusX: bh / 2.0, radiusY: bh / 2.0 };
@@ -1840,7 +1840,7 @@ impl Menu {
                                 ..rect(pad + 12.0, w - pad - 12.0)
                             };
                             text(title, track(2.0, 22.0), FONT, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.96)?.cast()?, ui)?;
-                            text(detail, track(22.0, 40.0), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.72)?.cast()?, ui)?;
+                            text(detail, track(22.0, 40.0), 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.72)?.cast()?, ui)?;
                             let bg = track(43.0, 46.0);
                             let radius = (bg.bottom - bg.top) / 2.0;
                             ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: bg, radiusX: radius, radiusY: radius }, &brush(0.19)?);

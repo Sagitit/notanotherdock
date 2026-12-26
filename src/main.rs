@@ -10,6 +10,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod access;
 mod apps;
 mod artwork;
 mod pin_cleanup;
@@ -409,6 +410,10 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     SetTimer(hwnd, crate::dock::TIMER_LEAVE, 50, None);
                 }
             }
+            true
+        }
+        calendar::desktop::WM_APP_VISIT => {
+            with_dock(hwnd, |d| d.visit(wp.0, lp.0));
             true
         }
         crate::dock::WM_APP_WIDGET_FRAME => {
@@ -1053,6 +1058,8 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => unsafe {
             if msg == WM_DISPLAYCHANGE { quick::warm_brightness(); }
+            // "Text size", "Transparency effects" or a contrast theme.
+            access::refresh();
             // A wallpaper slideshow sends these every few minutes (the new picture, then the
             // accent colour that follows it): drawing the whole dock again would flash it.
             let timer = match setting_change(msg, wp, lp) {

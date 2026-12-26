@@ -59,10 +59,27 @@ pub(super) fn colour(s: Symbol) -> Rgb {
 
 /// The weather's temperature with its words, and then with the hours to come (without `PAD`).
 fn weather(m: &dyn Fn(&str, f32, i32) -> f32, c: &Chip) -> [f32; 2] {
-    let Chip::Weather { temp, word, brief, hours, .. } = c else { return [0.0; 2] };
-    let words = SIDE + m(temp, 36.0, 650) + 10.0 + m(word, 14.0, 650).max(m(brief, 12.0, 600)) + SIDE;
+    let Chip::Weather { temp, word, brief, hint, hours, .. } = c else { return [0.0; 2] };
+    // (What's coming, when something is, in place of the day's high and low.)
+    let below = hint.as_ref().unwrap_or(brief);
+    let words = SIDE + m(temp, 36.0, 650) + 10.0 + m(word, 14.0, 650).max(m(below, 12.0, 600)) + SIDE;
     [words, if hours.is_empty() { words } else { words + 12.0 + HOUR * hours.len() as f32 }]
 }
+/// How wide a battery's words are: its percentage over its name.
+fn battery_words(m: &dyn Fn(&str, f32, i32) -> f32, name: &str) -> f32 {
+    m(name, 12.0, 400).min(120.0).max(m("100%", 22.0, 650)).ceil()
+}
+
+/// One of several batteries with those words beside its ring.
+fn beside_ring(m: &dyn Fn(&str, f32, i32) -> f32, name: &str) -> f32 {
+    RING + 11.0 + battery_words(m, name) + SIDE
+}
+
+/// The only battery, filling its pill, with its name under its percentage (and room for a mark).
+fn own_name(m: &dyn Fn(&str, f32, i32) -> f32, name: &str) -> f32 {
+    26.0 + 9.0 + battery_words(m, name) + 21.0 + 2.0 * SIDE
+}
+
 /// Each hour to come.
 const HOUR: f32 = 43.0;
 
@@ -79,8 +96,10 @@ pub(super) fn size(m: &dyn Fn(&str, f32, i32) -> f32, c: &Chip, one: bool) -> (f
             (RING, words, all)
         }
         Chip::Reading { .. } => (RING, RING, RING),
-        // (The only battery fills its pill once there's room.)
-        Chip::Battery { .. } => (RING, if one { 118.0 } else { RING }, if one { 180.0 } else { RING }),
+        // (The only battery fills its pill once there's room. Made wider still, a battery says
+        // whose it is.)
+        Chip::Battery { name, .. } if one => (RING, 118.0, own_name(m, name).max(180.0)),
+        Chip::Battery { name, .. } => (RING, RING, beside_ring(m, name)),
         Chip::Quote { symbol, price, change, .. } => {
             let small = m(symbol, 15.0, 650).max(m(change, 12.0, 650) + 14.0).max(RING);
             (small, (m(symbol, 15.0, 650).max(m(price, 17.0, 600)) + 18.0 + 64.0 + 2.0 * SIDE).max(small), 260.0)
@@ -271,7 +290,7 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             middle(number, x, mid + 2.0, 17.0, 650, ink, 0.97)?;
             middle(unit, x, mid + 20.0, 11.0, 650, ink, dim)
         }
-        Chip::Battery { symbol, percent, charging, swing, time, .. } => {
+        Chip::Battery { symbol, percent, charging, swing, time, name } => {
             use crate::widgets::fizz::{bubble, mix as blend};
             let low = *percent <= 20 && !charging;
             let (full, c) = (*percent as f32 / 100.0, if *charging { crate::widgets::fizz::colour(*percent as u32, GREEN) } else if low { RED } else { GREEN });
@@ -290,6 +309,12 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 if low { middle("!", x, y - 0.5, 12.0, 700, WHITE, a) } else { pen.symbol(Symbol::Bolt, rect(x - 6.0, y - 6.0, x + 6.0, y + 6.0), 11.0, sign, a) }
             };
             let (gone, come) = steps(wide);
+            let words_now = format!("{percent}%");
+            let text = battery_words(&m, name);
+            // Made wide enough, its name joins: beside its ring, or under its percentage.
+            let need = if at.alone { own_name(&m, name) } else { beside_ring(&m, name) };
+            let named = ease(1, room + 0.5 >= need);
+            let named_a = steps(named).1;
             if come > 0.0 {
                 pen.faded(come, |pen| {
                     pen.level(at.pill, full, *swing, fizz, c, if look == Look::SoftGlass { 0.66 } else { 0.92 })?;
@@ -298,11 +323,27 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                     }
                     let words = format!("{percent}%");
                     let marked = if low || *charging { 21.0 } else { 0.0 };
-                    let left = x - (26.0 + 9.0 + m(&words, 22.0, 650) + marked) / 2.0;
+                    let number = m(&words, 22.0, 650);
+                    let across = mix(number + marked, text.max(number + marked), named);
+                    let left = x - (26.0 + 9.0 + across) / 2.0;
                     pen.symbol(*symbol, rect(left, mid - 14.0, left + 26.0, mid + 14.0), 26.0, ink, 1.0)?;
-                    from(&words, left + 35.0, mid, 22.0, 650, ink, 1.0)?;
-                    if marked > 0.0 { badge(left + 35.0 + m(&words, 22.0, 650) + 13.0, mid, 1.0) } else { Ok(()) }
+                    let y = mid - 8.0 * named;
+                    from(&words, left + 35.0, y, 22.0, 650, ink, 1.0)?;
+                    if named_a > 0.0 {
+                        s.text(name, rect(left + 35.0, mid + 4.0, left + 36.0 + text, mid + 22.0), 12.0, 400, -1, ink, 0.9 * named_a)?;
+                    }
+                    if marked > 0.0 { badge(left + 35.0 + number + 13.0, y, 1.0) } else { Ok(()) }
                 })?;
+            }
+            // (Alone it keeps the middle; among several it steps aside for its words.)
+            let beside = if at.alone { 0.0 } else { named };
+            let middle_x = x;
+            let x = mix(middle_x, middle_x - need / 2.0 + RING / 2.0, beside);
+            if beside > 0.0 && gone < 1.0 {
+                let l = x - RING / 2.0 + RING + 11.0;
+                let a = named_a * (1.0 - gone);
+                from(&words_now, l, mid - 8.0, 22.0, 650, ink, 0.97 * a)?;
+                s.text(name, rect(l, mid + 4.0, l + text + 1.0, mid + 22.0), 12.0, 400, -1, ink, dim * a)?;
             }
             if gone < 1.0 {
                 pen.faded(1.0 - gone, |pen| {
@@ -369,7 +410,8 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             }
             Ok(())
         }
-        Chip::Weather { code, day, temp, word, brief, hours, old, .. } => {
+        Chip::Weather { code, day, temp, word, brief, hint, hours, old, .. } => {
+            let brief = hint.as_ref().unwrap_or(brief);
             let a = if *old { 0.65 } else { 1.0 };
             let own = look == Look::Soft;
             let ink = if own { WHITE } else { ink };

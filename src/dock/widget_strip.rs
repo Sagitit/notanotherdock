@@ -518,7 +518,7 @@ impl Dock {
             // (Twice: with the room back, one may turn out wider than it was.)
             for _ in 0..2 {
                 let (at, items): (Vec<usize>, Vec<_>) = self.strip.slots.iter().enumerate()
-                    .filter(|(_, w)| w.strip == strip && w.content_width > 0.0)
+                    .filter(|(_, w)| w.strip == strip && w.content_width > 0.0 && self.strip.out != Some(w.n))
                     .map(|(i, w)| {
                         let id = w.widget.id();
                         let set = self.cfg.widgets.widget_widths.get(id.key()).map(|v| crate::widgets::px(*v, s));
@@ -760,15 +760,22 @@ impl Dock {
                     self.cancel_widget_move();
                     return true;
                 }
-                self.widget_move_to(x);
-                // Pulled well away from the dock: it can be let go on the desktop.
-                if y < m.win_h - 2.0 * m.plate_h {
-                    if let Some(Held::Move { n, .. }) = &self.strip.held
-                        && let Some(w) = self.strip.slots.iter().find(|w| w.n == *n) {
-                        crate::calendar::desktop::carry(w.widget.id());
-                    }
+                // Pulled well away from the dock, it's a card to be let go on the desktop, and
+                // its place closes; back near, it's the dock's again. (The line it comes back
+                // over is a little lower than the one it left over, so it can't flicker.)
+                let Some(Held::Move { n, .. }) = self.strip.held else { return true };
+                let Some(id) = self.strip.slots.iter().find(|w| w.n == n).map(|w| w.widget.id()) else { return true };
+                let line = m.win_h - (if self.strip.out.is_some() { 1.75 } else { 2.0 }) * m.plate_h;
+                let out = y < line && crate::widgets::center_kind(id).is_some();
+                if out != self.strip.out.is_some() {
+                    self.strip.out = out.then_some(n);
+                    self.relayout_islands();
+                }
+                if out {
+                    crate::calendar::desktop::carry(id);
                 } else {
                     crate::calendar::desktop::uncarry();
+                    self.widget_move_to(x);
                 }
                 true
             }
@@ -851,9 +858,93 @@ impl Dock {
         }
     }
 
+    /// A card from the desktop or the panel is over the dock: it's one of the dock's widgets
+    /// while it is (`what`: the widget, and whether it left or was let go here), and the card
+    /// (`card`) is hidden.
+    pub fn visit(&mut self, what: usize, card: isize) {
+        use crate::calendar::desktop::{VISIT_KEEP, VISIT_LEAVE};
+        let card_window = HWND(card as *mut _);
+        let Some(&id) = crate::widgets::WidgetId::ALL.get(what & 0xff) else { return };
+        if what & (VISIT_LEAVE | VISIT_KEEP) != 0 {
+            let Some((n, hidden)) = self.strip.visitor.take() else { return };
+            self.strip.held = None;
+            if what & VISIT_KEEP != 0 {
+                if let Some(i) = self.strip.slots.iter().position(|w| w.n == n) {
+                    self.lift_widget(i, false);
+                }
+                let order: Vec<_> = self.strip.slots.iter().map(|w| (w.strip, w.widget.id())).collect();
+                let entries = crate::widgets::merge_order(&self.cfg.widgets.widget_order, &order);
+                self.edit_config(|c| c.widgets.widget_order = entries);
+            } else {
+                if let Some(i) = self.strip.slots.iter().position(|w| w.n == n) {
+                    let slot = self.strip.slots.remove(i);
+                    self.drop_slot(&slot);
+                }
+                unsafe {
+                    let _ = ShowWindow(HWND(hidden as *mut _), SW_SHOWNA);
+                }
+            }
+            self.widget_landing();
+            self.relayout_islands();
+            return;
+        }
+        let (mut at, mut window) = (POINT::default(), RECT::default());
+        if unsafe { GetCursorPos(&mut at) }.is_err() || unsafe { GetWindowRect(self.hwnd, &mut window) }.is_err() {
+            return;
+        }
+        let x = (at.x - window.left) as f32;
+        if self.strip.visitor.is_none() {
+            if self.strip.held.is_some() || self.visuals.live.is_some() || self.cfg.layout.dock_edge.side() || self.away() || self.strip.slots.iter().any(|w| w.widget.id() == id) {
+                return;
+            }
+            let Some(kind) = crate::widgets::center_kind(id) else { return };
+            let mut there = self.cfg.clone();
+            crate::widgets::put(&mut there, kind, Some(crate::widgets::Place::Dock), None);
+            let Some(mut widget) = crate::widgets::make(id) else { return };
+            if !widget.update(&there.widgets) {
+                return;
+            }
+            let before: Vec<_> = self.strip.slots.iter().map(|w| (w.strip, w.widget.id())).collect();
+            let strip = if x < self.win_w / 2.0 { crate::widgets::Strip::Left } else { crate::widgets::Strip::Right };
+            let Ok(slot) = self.make_slot(widget, strip) else { return };
+            let (n, dx) = (slot.n, slot.state.w / 2.0);
+            self.strip.slots.push(slot);
+            self.strip.held = Some(Held::Move { n, dx, left: x - dx, before });
+            self.strip.visitor = Some((n, card));
+            let last = self.strip.slots.len() - 1;
+            self.redraw_widget(last);
+            self.lift_widget(last, true);
+            self.set_hover_region();
+            self.relayout_islands();
+            self.widget_move_to(x);
+            // (No room for it here: the card stays.)
+            let placed = self.strip.slots.iter().position(|w| w.n == n).is_some_and(|i| self.rest.widget_left.get(i).is_some_and(|l| !l.is_nan()));
+            if !placed {
+                self.visit(VISIT_LEAVE, 0);
+                return;
+            }
+            unsafe {
+                let _ = ShowWindow(card_window, SW_HIDE);
+            }
+            return;
+        }
+        if let Some(Held::Move { n, .. }) = self.strip.held
+            && let Some(w) = self.strip.slots.iter().find(|w| w.n == n)
+        {
+            let dx = w.state.w / 2.0;
+            if let Some(Held::Move { dx: was, .. }) = &mut self.strip.held {
+                *was = dx;
+            }
+        }
+        self.widget_move_to(x);
+    }
+
     /// Keeps the widget being moved under the mouse (the layout would put it in its place).
     pub(super) fn pin_moving(&mut self) {
         let Some(Held::Move { n, left, .. }) = self.strip.held else { return };
+        if self.strip.out == Some(n) {
+            return;
+        }
         let Some(g) = self.visuals.g.clone() else { return };
         if let Some(w) = self.strip.slots.iter_mut().find(|w| w.n == n) {
             let _ = w.island.SetIsVisible(self.cfg.layout.pill_spacing != 0.0);
@@ -923,6 +1014,7 @@ impl Dock {
     /// Puts the widgets back as they were before the move began.
     fn cancel_widget_move(&mut self) {
         crate::calendar::desktop::uncarry();
+        self.strip.out = None;
         let Some(Held::Move { n, before, .. }) = self.strip.held.take() else { return };
         unsafe {
             let _ = ReleaseCapture();
@@ -968,13 +1060,19 @@ impl Dock {
                 let m = self.metrics();
                 // Let go well away from the dock: it goes where it's let go (the desktop, or the
                 // notification center).
-                let away = y < m.win_h - 2.0 * m.plate_h;
+                let away = self.strip.out.is_some() || y < m.win_h - 2.0 * m.plate_h;
+                let mut gone = false;
                 if away && let Some(w) = self.strip.slots.iter().find(|w| w.n == n) {
-                    crate::calendar::desktop::drop_widget(w.widget.id());
+                    gone = crate::calendar::desktop::drop_widget(w.widget.id());
                 }
                 if away || x < 0.0 || x > self.win_w {
                     self.strip.held = Some(Held::Move { n, dx: 0.0, left: 0.0, before });
                     self.cancel_widget_move();
+                    // Going elsewhere, it doesn't come back for a moment first.
+                    if gone {
+                        self.strip.out = Some(n);
+                        self.relayout_islands();
+                    }
                     return true;
                 }
                 if let Some(i) = self.strip.slots.iter().position(|w| w.n == n) {
@@ -1411,7 +1509,8 @@ fn lay_ground(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: 
     use crate::cards::win::chips;
     let look = ctx.cfg.dock_look().filter(|l| chips::soft(*l) && !ctx.cfg.layout.dock_edge.side());
     let to = look.map(|l| crate::widgets::slot::Ground {
-        colour: chips::base(l, ctx.light).filter(|_| slot.song.is_none()),
+        // (Light glass's frost is under every pill of the dock: see `glass_plate`.)
+        colour: chips::base(l, ctx.light).filter(|_| slot.song.is_none() && l != crate::config::WidgetStyle::SoftGlass),
         shaded: slot.song,
         round: ctx.radius,
         rim: chips::rim(l, ctx.id, ctx.light).map(|(a, w)| (a, w * ctx.s)),
