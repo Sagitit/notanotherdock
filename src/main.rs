@@ -493,7 +493,7 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     }
                     true
                 }
-                TIMER_REFRESH => with_dock_or_later(hwnd, id, |d| d.refresh()),
+                TIMER_REFRESH | crate::dock::TIMER_ART => with_dock_or_later(hwnd, id, |d| d.refresh()),
                 crate::dock::TIMER_DESKTOP_ICONS => {
                     // (Busy, a menu open: try again shortly.)
                     if !with_dock(hwnd, |d| d.make_room_on_desktop()) {
