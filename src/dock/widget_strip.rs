@@ -186,6 +186,7 @@ impl Dock {
             rest_l: f32::NAN,
             gw: f32::NAN,
             form: None,
+            form_at: None,
             page: None,
             ghost,
             ground,
@@ -248,7 +249,8 @@ impl Dock {
             ctx.preferred_form = Some(self.cfg.widgets.side_widget_forms.get(slot.widget.id().key()).copied().unwrap_or(1).clamp(1, 3));
         } else if saved.is_some() && slot.squeezed.is_none() && !matches!(self.strip.held, Some(Held::Resize { i: index, .. }) if index == i) {
             ctx.preferred_form = self.cfg.widgets.widget_forms.get(slot.widget.id().key()).copied()
-                .or_else(||slot.form.filter(|&f| f > 0));
+                // (Set to another width since, it shows what fits that one.)
+                .or_else(||slot.form.filter(|&f| f > 0 && slot.form_at == saved));
         }
         let on_top = crate::cards::win::chips::lights_blocks(&self.cfg, slot.widget.id());
         if slot.light_on_top != on_top && let Ok(kids) = self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children() {
@@ -369,6 +371,7 @@ impl Dock {
                 }
                 slot.page = Some(drawn.page);
                 slot.form = Some(drawn.form);
+                slot.form_at = saved;
                 slot.state.min = drawn.min;
                 slot.state.max = drawn.max;
                 slot.content_width = drawn.w;
@@ -524,6 +527,17 @@ impl Dock {
         }
     }
 
+    /// Tells Settings how narrow and how wide each widget can be made here.
+    fn publish_widths(&self) {
+        if self.cfg.layout.dock_edge.side() || self.visuals.live.is_some() {
+            return;
+        }
+        let s = self.metrics().s;
+        for (i, w) in self.strip.slots.iter().enumerate().filter(|(_, w)| w.content_width > 0.0) {
+            crate::widgets::set_width_range(w.widget.id().key(), w.state.min / s, w.state.max.min(self.widest(i)) / s);
+        }
+    }
+
     /// The room on each side of the apps. A side that's too full even with its widgets at their
     /// narrowest pushes the apps over, into the other side's.
     fn rooms(&self) -> ([f32; 2], f32) {
@@ -562,6 +576,7 @@ impl Dock {
             self.set_hover_region();
         }
         self.sharpen_status();
+        self.publish_widths();
     }
 
     /// The widget and part under (x, y), dock-window pixels.

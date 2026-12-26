@@ -479,7 +479,10 @@ impl View<'_> {
         } else if c.layout.dock_edge.side() {
             row(key, "\u{E9A6}", "Detail", "Drag the top or bottom edge to change how much is shown.",
                 Slider { min: 1., max: 3., step: 1., unit: "", decimals: 0 })
-        } else { row(key, "\u{E9A6}", "Width", "Or drag its outer edge on the dock. All the way left: Auto (fits what it shows)", Slider { min: WIDTH_AUTO, max: 520.0, step: 10.0, unit: " px", decimals: 0 }) };
+        } else {
+            let (min, max) = super::width_ends(&key[6..]);
+            row(key, "\u{E9A6}", "Width", "Or drag its outer edge on the dock. All the way left: Auto (fits what it shows)", Slider { min, max, step: 2.0, unit: " px", decimals: 0 })
+        };
         let sub = |on: bool, r: Row| Row { enabled: on, ..r };
         let widget = |icon: &'static str, id: crate::widgets::WidgetId, switch: &'static str, summary: String, mut rows: Vec<Row>| {
             // One that's in the notification center can't be here as well: only its own settings.

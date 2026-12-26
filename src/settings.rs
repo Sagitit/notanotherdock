@@ -121,6 +121,12 @@ enum Kind {
 /// A widget width slider at its left end: "Auto" (fits what it shows).
 const WIDTH_AUTO: f32 = 90.0;
 
+/// A width slider's ends for the widget `key`: "Auto", just short of the narrowest it can be on
+/// the dock, and the widest.
+fn width_ends(key: &str) -> (f32, f32) {
+    crate::widgets::width_range(key).map_or((WIDTH_AUTO, 520.0), |(narrowest, widest)| (narrowest - 2.0, widest.max(narrowest)))
+}
+
 #[derive(Clone)]
 struct Row {
     key: &'static str,
@@ -1293,7 +1299,10 @@ impl View<'_> {
             "padding" => c.layout.padding,
             "background_opacity" => (c.glass().tint.3 as f32 * 100.0 / 255.0).round(),
             k if k.starts_with("width:") && c.layout.dock_edge.side() => c.widgets.side_widget_forms.get(&k[6..]).copied().unwrap_or(1).clamp(1, 3) as f32,
-            k if k.starts_with("width:") => c.widgets.widget_widths.get(&k[6..]).copied().unwrap_or(WIDTH_AUTO).max(WIDTH_AUTO),
+            k if k.starts_with("width:") => {
+                let (auto, widest) = width_ends(&k[6..]);
+                c.widgets.widget_widths.get(&k[6..]).map_or(auto, |w| w.clamp(auto + 2.0, widest.max(auto + 2.0)))
+            }
             _ => 0.0,
         }
     }
@@ -1373,7 +1382,7 @@ impl View<'_> {
             }
             Kind::Slider { unit, decimals, .. } => {
                 let v = self.get_num(key);
-                if key.starts_with("width:") && v <= 3. { ["Compact", "Standard", "Expanded"][(v as usize).clamp(1, 3)-1].to_string() } else if key.starts_with("width:") && v <= WIDTH_AUTO { "Auto".into() } else { format!("{v:.prec$}{unit}", prec = *decimals) }
+                if key.starts_with("width:") && v <= 3. { ["Compact", "Standard", "Expanded"][(v as usize).clamp(1, 3)-1].to_string() } else if key.starts_with("width:") && v <= width_ends(&key[6..]).0 + 0.5 { "Auto".into() } else { format!("{v:.prec$}{unit}", prec = *decimals) }
             }
             Kind::Toggle => if self.get_bool(key) { "On" } else { "Off" }.into(),
             Kind::Text(_) => self.get_text(key),
@@ -1579,7 +1588,7 @@ impl Settings {
                     c.widgets.side_widget_forms.insert(k[6..].to_string(), v.round().clamp(1., 3.) as u8);
                 } else {
                 c.widgets.widget_forms.remove(&k[6..]);
-                if v <= WIDTH_AUTO {
+                if v <= width_ends(&k[6..]).0 + 0.5 {
                     c.widgets.widget_widths.remove(&k[6..]);
                 } else {
                     c.widgets.widget_widths.insert(k[6..].to_string(), v);
@@ -3871,7 +3880,7 @@ impl Settings {
                         }
                         Kind::Slider { min, max, unit, decimals, .. } => {
                             let v = self.slider_value(p.row.key);
-                            let label = if p.row.key.starts_with("width:") && v <= 3. { ["Compact", "Standard", "Expanded"][(v as usize).clamp(1, 3)-1].to_string() } else if p.row.key.starts_with("width:") && v <= WIDTH_AUTO { "Auto".to_string() } else { format!("{v:.prec$}{unit}", prec = *decimals) };
+                            let label = if p.row.key.starts_with("width:") && v <= 3. { ["Compact", "Standard", "Expanded"][(v as usize).clamp(1, 3)-1].to_string() } else if p.row.key.starts_with("width:") && v <= width_ends(&p.row.key[6..]).0 + 0.5 { "Auto".to_string() } else { format!("{v:.prec$}{unit}", prec = *decimals) };
                             text(&label, &f.body, rect(ctl.right + 4.0 * s, ctl.top, ctl.right + 90.0 * s, ctl.bottom), pal.text2, a, trail, true)?;
                             let (x0, x1) = (ctl.left + 10.0 * s, ctl.right - 10.0 * s);
                             let frac = ((v - min) / (max - min)).clamp(0.0, 1.0);

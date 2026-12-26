@@ -151,10 +151,9 @@ impl Widget for UsageWidget {
 
     fn key(&self, _ctx: &Ctx) -> String {
         let used = quota_windows(&self.reading, unix_now()).map(|window| window.map(|window| (window.minutes, window.used)));
-        let minute = if _ctx.cfg.layout.dock_edge.side() && _ctx.preferred_form.unwrap_or(1) > 1 { unix_now() / 60 } else { 0 };
         // The mark for how much of the time has passed moves on, a hundredth at a time.
         let gone = _ctx.cfg.dock_look().map(|_| quota_windows(&self.reading, unix_now()).map(|w| gone_step(w, unix_now())));
-        format!("{:?}|{used:?}|{minute}|{gone:?}", self.page)
+        format!("{:?}|{used:?}|{gone:?}", self.page)
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
@@ -172,13 +171,11 @@ impl Widget for UsageWidget {
             let label = format!("{} {}", self.name(), period);
             let heading = if self.logo.is_some() { period } else { &label };
             let used = windows[selected].map(|w| w.used as f32 / 100.);
-            let reset = windows[selected].and_then(|w| w.resets_at)
-                .map(|t| duration(t.saturating_sub(unix_now()), true)).unwrap_or_else(|| "Unknown".into());
             let other = 1 - selected;
             let pct = windows[other].map(|w| percentage(w.used)).unwrap_or_else(|| "N/A".into());
-            let first = if used.is_some() { ("Resets in", reset.as_str()) } else { ("Provider", self.name()) };
+            let first = ("Provider", self.name());
             let second = if windows[other].is_some() { (labels[other].as_ref(), pct.as_str()) }
-                else if used.is_some() { ("Provider", self.name()) } else { ("Status", "No data") };
+                else { ("Status", if used.is_some() { "In use" } else { "No data" }) };
             return super::paint::rail_details(ctx, surface, heading, Face::Bold, &value, selected,
                 super::paint::Detail::Quota(self.logo.as_deref(), used, usage_accent(ctx.light)), &[first, second]);
         }
@@ -194,7 +191,6 @@ impl Widget for UsageWidget {
                 full: w.map(|w| w.used as f32 / 100.0),
                 gone: w.and_then(|w| time_gone(w, now)),
                 clay,
-                left: w.and_then(|w| w.resets_at).map(|t| format!("{} left", duration(t.saturating_sub(now), true))),
             }).collect();
             // Liquid glass shows both periods at once.
             let chips = if chips::soft(look) {
@@ -206,7 +202,6 @@ impl Widget for UsageWidget {
                         label: match label.as_ref() { "5-hour" => "5 hours", "Weekly" => "This week", other => other }.into(),
                         value: percentage(w.used),
                         full: w.used as f32 / 100.0,
-                        left: w.resets_at.map(|t| format!("{} left", duration(t.saturating_sub(now), true))),
                     })).collect(),
                 }]
             } else {

@@ -55,6 +55,8 @@ pub struct WidgetSlot {
     pub gw: f32,
     /// The layout it last drew (see `Drawn::form`); None before its first picture.
     pub form: Option<u8>,
+    /// The saved width it was drawn that way at (see `form`).
+    pub form_at: Option<f32>,
     /// The first item it last drew (see `Drawn::page`).
     pub page: Option<u32>,
     /// The picture before, on show only while the new one takes over (sliding or fading in).

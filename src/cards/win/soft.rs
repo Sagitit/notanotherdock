@@ -66,16 +66,9 @@ fn weather(m: &dyn Fn(&str, f32, i32) -> f32, c: &Chip) -> [f32; 2] {
 /// Each hour to come.
 const HOUR: f32 = 43.0;
 
-/// The words beside a usage ring: how much, over what of.
-fn told(m: &dyn Fn(&str, f32, i32) -> f32, p: &Share, all: bool) -> f32 {
-    m(&p.value, 22.0, 650).max(m(&words(p, all), 12.0, 400))
-}
-
-fn words(p: &Share, all: bool) -> String {
-    match p.left.as_ref().filter(|_| all) {
-        Some(left) => format!("{}, {left}", p.label),
-        None => p.label.clone(),
-    }
+/// The words beside a usage ring: how much, over what of. (When it starts afresh is in its panel.)
+fn told(m: &dyn Fn(&str, f32, i32) -> f32, p: &Share) -> f32 {
+    m(&p.value, 22.0, 650).max(m(&p.label, 12.0, 400))
 }
 
 /// At its narrowest, with what it's for, and with all there is to say. `one`: there are no others.
@@ -98,8 +91,8 @@ pub(super) fn size(m: &dyn Fn(&str, f32, i32) -> f32, c: &Chip, one: bool) -> (f
                 (RING, w, w)
             }
             [p, rest @ ..] => {
-                let whole = RING + 11.0 + told(m, p, false) + SIDE;
-                let all = RING + 11.0 + told(m, p, true) + rest.iter().map(|p| 16.0 + told(m, p, false)).sum::<f32>() + SIDE;
+                let whole = RING + 11.0 + told(m, p) + SIDE;
+                let all = whole + rest.iter().map(|p| 16.0 + told(m, p)).sum::<f32>();
                 (RING, whole, all.max(whole))
             }
         },
@@ -438,21 +431,19 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let hot = |f: f32| if f > 0.9 { RED } else { c };
             let words_w = match parts.as_slice() {
                 [] => m(&none(name), 14.0, 650).max(m(SIGN_IN, 12.0, 400)),
-                [p, ..] => told(&m, p, false),
+                [p, ..] => told(&m, p),
             };
-            // The first of them, then the other beside it, then when the first starts afresh.
+            // The first of them, then the other beside it.
             let whole = RING + 11.0 + words_w + SIDE;
-            let others = parts.iter().skip(1).map(|p| 16.0 + told(&m, p, false)).sum::<f32>();
-            let left_too = parts.first().map_or(0.0, |p| told(&m, p, true) - told(&m, p, false));
+            let others = parts.iter().skip(1).map(|p| 16.0 + told(&m, p)).sum::<f32>();
             let wide = ease(0, room + 0.5 >= whole);
             // (How much stands beside the ring before there's room for what it's of.)
             let big = parts.first().map_or(0.0, |p| m(&p.value, 22.0, 650));
             let brief = parts.first().map_or(f32::MAX, |p| RING + 8.0 + m(&p.value, 17.0, 650) + 6.0);
             let aside = ease(3, room + 0.5 >= brief.min(whole));
             let both = ease(1, others > 0.0 && room + 0.5 >= whole + others);
-            let more = ease(2, left_too > 0.0 && room + 0.5 >= whole + others + left_too);
             let size = mix(17.0, 22.0, ((room - brief) / (whole - brief).max(1.0)).clamp(0.0, 1.0).max(wide));
-            let full = mix(RING + (whole - RING - words_w + big * size / 22.0) * aside, whole + others * both + left_too * more, wide);
+            let full = mix(RING + (whole - RING - words_w + big * size / 22.0) * aside, whole + others * both, wide);
             // Room to spare goes between them and around them.
             let apart = ((room - full) / (2.0 + aside + both)).clamp(0.0, 18.0) * aside;
             let left = (x - (full + apart * (1.0 + both)) / 2.0).max(r.left);
@@ -487,19 +478,15 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 return from(SIGN_IN, l, mid + 9.5, 12.0, 400, ink, dim * shown);
             };
             from(&p.value, l, mid - 8.0 * wide, size, 650, ink, 0.97 * steps(aside).1 * inside(l, m(&p.value, size, 650)))?;
-            let label = m(&words(p, false), 12.0, 400);
-            from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * shown * inside(l, label))?;
-            if let Some(left) = p.left.as_ref().filter(|_| more > 0.5) {
-                let a = (more * 2.0 - 1.0) * shown * fits(whole + others + left_too);
-                from(&format!(", {left}"), l + label, mid + 13.0, 12.0, 400, ink, dim * a)?;
-            }
+            let label = m(&p.label, 12.0, 400);
+            from(&p.label, l, mid + 13.0, 12.0, 400, ink, dim * shown * inside(l, label))?;
             let a = (both * 2.0 - 1.0).max(0.0) * shown * fits(whole + others);
-            let mut l = l + told(&m, p, false) + left_too * more + 16.0 + apart;
+            let mut l = l + told(&m, p) + 16.0 + apart;
             for p in &parts[1..] {
-                let wide = told(&m, p, false);
+                let wide = told(&m, p);
                 let a = a * inside(l, wide);
                 from(&p.value, l, mid - 8.0, 22.0, 650, ink, 0.97 * a)?;
-                from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * a)?;
+                from(&p.label, l, mid + 13.0, 12.0, 400, ink, dim * a)?;
                 l += wide + 16.0;
             }
             Ok(())

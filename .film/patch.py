@@ -20,3 +20,23 @@ sub("src/topbar.rs", "        self.parts = parts;\n", """        {
         }
         self.parts = parts;
 """)
+def add(p, text):
+    open(p, "a", encoding="utf8").write(text)
+sub("src/dock/widget_strip.rs", "slot.form = Some(drawn.form);", 'slot.form = Some(drawn.form);\n                crate::film_note(format!("D {} {} {}", slot.widget.id().key(), drawn.w.round(), drawn.form));')
+sub("src/cards/win/soft.rs", "let both = ease(1, others > 0.0 && room + 0.5 >= whole + others);", 'let both = ease(1, others > 0.0 && room + 0.5 >= whole + others);\n            crate::film_note(format!("B {} {}", name.to_lowercase(), (others > 0.0 && room + 0.5 >= whole + others) as u8));')
+sub("src/widgets/usage.rs", "        self.reading = self.source.lock().unwrap_or_else(|e| e.into_inner()).clone();\n        true\n", '''        let now = unix_now();
+        self.reading = Reading::Ready(super::usage_data::Snapshot { observed_at: now, windows: vec![UsageWindow { minutes: Some(300), used: 72.0, resets_at: Some(now + 5640) }, UsageWindow { minutes: Some(10_080), used: 11.0, resets_at: Some(now + 6 * 86400 + 72000) }] });
+        true
+''')
+add("src/main.rs", '''
+pub fn film_note(line: String) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open("D:\\\\draws.txt") { let _ = writeln!(f, "{line}"); }
+}
+''')
+import re
+s = open("src/settings.rs", encoding="utf8").read()
+m = re.search(r'\n( *)let label = if p\.row\.key\.starts_with\("width:"\)', s)
+if m:
+    s = s[:m.start()] + '\n' + m[1] + 'if p.row.key.starts_with("width:") { let _ = std::fs::write("D:\\\\slider.txt", format!("{} {} {} {} {}", p.row.key, p.ctl.left, p.ctl.top, p.ctl.right, p.ctl.bottom)); }' + s[m.start():]
+    open("src/settings.rs", "w", encoding="utf8", newline="\n").write(s)

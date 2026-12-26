@@ -15,7 +15,7 @@ pub enum Chip {
     /// `swing`: how its level's surface swings (see `slosh`).
     Battery { symbol: Symbol, percent: u8, charging: bool, swing: [f32; 2], time: Option<f32> },
     /// `left`: when it starts afresh ("2h 10m left"). `name`: stands in for the logo when there's none. `clay`: the provider's own colour is Claude's.
-    Limit { logo: Option<Pic>, name: &'static str, label: String, value: String, full: Option<f32>, gone: Option<f32>, clay: bool, left: Option<String> },
+    Limit { logo: Option<Pic>, name: &'static str, label: String, value: String, full: Option<f32>, gone: Option<f32>, clay: bool },
     /// Both of a provider's limits as one, the shorter first (liquid glass).
     Limits { logo: Option<Pic>, name: &'static str, clay: bool, parts: Vec<Share> },
     Load { pic: Option<Pic>, badge: Option<Pic>, name: String, value: String, detail: String, full: Option<f32>, more: usize },
@@ -27,7 +27,6 @@ pub struct Share {
     pub label: String,
     pub value: String,
     pub full: f32,
-    pub left: Option<String>,
 }
 
 /// Liquid glass's own looks (see `soft`).
@@ -215,17 +214,16 @@ fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool, on
             let w = match look { Look::Flyouts => 34.0, Look::Board => 42.0, _ => TILE };
             (w, w, w)
         }
-        Chip::Limit { label, value, left, .. } => {
+        Chip::Limit { label, value, .. } => {
             let whose = whose(m, look, c, first);
-            let more = left.as_ref().map_or(0.0, |t| m(t, 12.0, 400) + 6.0);
             match look {
                 Look::Flyouts => {
                     let w = whose + 56.0;
-                    (w, w, w.max(whose + m(value, 14.0, 600) + more))
+                    (w, w, w.max(whose + m(value, 14.0, 600)))
                 }
                 Look::Board => {
                     let w = whose + 112.0;
-                    (w, w, w.max(whose + 22.0 + m(label, 12.0, 400) + m(value, 14.0, 600) + more))
+                    (w, w, w.max(whose + 22.0 + m(label, 12.0, 400) + m(value, 14.0, 600)))
                 }
                 _ => {
                     let w = (12.0 + whose + m(label, TILE_NAME, 400)).max(TILE);
@@ -254,7 +252,7 @@ fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool, on
         }
         // (The bar shrinks to the width of its words.)
         Chip::Limit { label, value, .. } if look == Look::Board => {
-            let words = (m(label, 12.0, 400) + 6.0 + m(value, 14.0, 600) + 16.0).max(72.0);
+            let words = (m(label, 12.0, 400) + 6.0 + m(value, 14.0, 600).max(m("100%", 14.0, 600)) + 16.0).max(72.0);
             Some((words, words + whose(m, look, c, first)))
         }
         Chip::Load { .. } if look != Look::Tiles => Some((least, least - 40.0 + WORDS)),
@@ -662,7 +660,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                 }
             }
         }
-        (_, Chip::Limit { logo, name, label, value, full, gone, clay, left }) => {
+        (_, Chip::Limit { logo, name, label, value, full, gone, clay }) => {
             let (mut l, mut rt) = (l, rt);
             let whose = whose(&m, look, c, first);
             // The logo (or the name), as wide as `whose` says.
@@ -687,15 +685,10 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             l += whose;
             let x = (l + rt) / 2.0;
             let (f, hot) = (full.unwrap_or(0.0), full.is_some_and(|f| f > 0.75 || gone.is_some_and(|g| g > 0.02 && f > 0.1 && f / g > 1.0)));
-            // With room for it, when it starts afresh stands after the number.
-            let left = left.as_deref().unwrap_or("");
-            let (named, valued, more) = (if look == Look::Board { m(label, 12.0, 400) + 6.0 } else { 0.0 }, m(value, 14.0, 600), m(left, 12.0, 400) + 6.0);
-            let (aside, told) = steps(ease(0, !left.is_empty() && rt - l + 0.5 >= named + valued + more));
-            let at = x - (named + valued + (more * aside).min(rt - l - named - valued).max(0.0)) / 2.0;
-            let told = told * fits(rt - l, named + valued + more);
+            let named = if look == Look::Board { m(label, 12.0, 400) + 6.0 } else { 0.0 };
+            let at = x - (named + m(value, 14.0, 600)) / 2.0;
             let y = if look == Look::Board { mid - 9.0 } else { mid + 3.0 };
             from(value, at + named, y, 14.0, 600, s.ink(), 0.96)?;
-            from(left, at + named + valued + 6.0, y, 12.0, 400, s.ink(), quiet * if s.dark() { 0.8 } else { 1.0 } * told)?;
             if look == Look::Flyouts {
                 middle(s, label, x, mid - 14.0, 12.0, 400, s.ink(), quiet)?;
                 return s.bar(rect(l, mid + 16.0, rt, mid + 19.0), f, if hot { caution(s.dark()) } else { s.accent() });
@@ -1038,7 +1031,7 @@ fn liquid_glass_has_looks_of_its_own_only_in_a_dock_at_the_bottom() {
 #[test]
 fn a_soft_widget_never_needs_more_room_to_say_less() {
     let m = |t: &str, size: f32, _: i32| t.chars().count() as f32 * size * 0.55;
-    let share = |label: &str| Share { label: label.into(), value: "34%".into(), full: 0.34, left: Some("2h 1m left".into()) };
+    let share = |label: &str| Share { label: label.into(), value: "34%".into(), full: 0.34 };
     let limits = |parts| Chip::Limits { logo: None, name: "Claude", clay: true, parts };
     let quote = Chip::Quote { symbol: "AAPL".into(), price: "296.42".into(), change: "+0.51%".into(), up: true, points: vec![], old: false };
     let load = Chip::Load { pic: None, badge: None, name: "Something with a rather long name.iso".into(), value: "64%".into(), detail: "12 MB/s".into(), full: Some(0.64), more: 0 };
