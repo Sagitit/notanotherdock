@@ -123,6 +123,136 @@ pub fn open_page(page: &str) {
     }
 }
 
+/// How big a control is in the liquid glass Quick Settings.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Size {
+    /// One place: a round button.
+    Small,
+    /// Two side by side: the name beside it.
+    Medium,
+    /// Two by two.
+    Large,
+    /// The whole width, two places tall (only what's playing).
+    Wide,
+}
+
+impl Size {
+    pub const TILE: [Size; 3] = [Size::Small, Size::Medium, Size::Large];
+    pub const PLAYING: [Size; 3] = [Size::Medium, Size::Large, Size::Wide];
+
+    /// How many places across and down it takes.
+    pub fn cells(self) -> (usize, usize) {
+        match self {
+            Size::Small => (1, 1),
+            Size::Medium => (2, 1),
+            Size::Large => (2, 2),
+            Size::Wide => (4, 2),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Size::Small => "Small",
+            Size::Medium => "Medium",
+            Size::Large => "Large",
+            Size::Wide => "Full width",
+        }
+    }
+}
+
+/// A control in the liquid glass Quick Settings: one of the buttons, or what's playing.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Item {
+    Tile(Tile),
+    Playing,
+}
+
+impl Item {
+    pub fn sizes(self) -> [Size; 3] {
+        match self {
+            Item::Tile(_) => Size::TILE,
+            Item::Playing => Size::PLAYING,
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Item::Tile(t) => t.id(),
+            Item::Playing => "playing",
+        }
+    }
+}
+
+/// The sizes you chose, and where what's playing sits among the buttons. (Kept apart from the
+/// list of buttons, which the other looks and earlier versions read.)
+#[derive(Clone, PartialEq, Debug)]
+pub struct Layout {
+    /// Buttons with a size of their own (none until you resize or move something).
+    pub sizes: Vec<(Tile, Size)>,
+    /// How many of your buttons come before what's playing; None: you took it away.
+    pub playing_at: Option<usize>,
+    pub playing: Size,
+}
+
+impl Default for Layout {
+    fn default() -> Layout {
+        Layout { sizes: Vec::new(), playing_at: Some(1), playing: Size::Large }
+    }
+}
+
+impl Layout {
+    pub fn size(&self, tile: Tile) -> Option<Size> {
+        self.sizes.iter().find(|x| x.0 == tile).map(|x| x.1)
+    }
+
+    pub fn set(&mut self, item: Item, size: Size) {
+        match item {
+            Item::Playing => self.playing = size,
+            Item::Tile(t) => match self.sizes.iter_mut().find(|x| x.0 == t) {
+                Some(x) => x.1 = size,
+                None => self.sizes.push((t, size)),
+            },
+        }
+    }
+
+    fn parse(text: &str) -> Layout {
+        let mut out = Layout::default();
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let (Some(id), Some(what)) = (words.next(), words.next()) else { continue };
+            let size = [Size::Small, Size::Medium, Size::Large, Size::Wide].into_iter().find(|s| s.label().split(' ').next().is_some_and(|w| w.eq_ignore_ascii_case(what)));
+            if id == "playing-at" {
+                out.playing_at = what.parse().ok();
+            } else if let Some(item) = ALL.iter().map(|&t| Item::Tile(t)).chain([Item::Playing]).find(|i| i.id() == id)
+                && let Some(size) = size.filter(|s| item.sizes().contains(s))
+            {
+                out.set(item, size);
+            }
+        }
+        out
+    }
+
+    fn text(&self) -> String {
+        let line = |item: Item, size: Size| format!("{} {}\n", item.id(), size.label().split(' ').next().unwrap_or_default().to_lowercase());
+        let at = self.playing_at.map_or_else(|| "off".to_string(), |i| i.to_string());
+        let mut out = format!("playing-at {at}\n{}", line(Item::Playing, self.playing));
+        out.extend(self.sizes.iter().map(|&(t, s)| line(Item::Tile(t), s)));
+        out
+    }
+
+    pub fn load() -> Layout {
+        std::fs::read_to_string(layout_file()).map_or_else(|_| Layout::default(), |t| Layout::parse(&t))
+    }
+
+    pub fn save(&self) {
+        crate::config::write_if_changed(&layout_file(), &self.text());
+    }
+}
+
+fn layout_file() -> std::path::PathBuf {
+    crate::config::config_dir().join("quick-layout.txt")
+}
+
 fn file() -> std::path::PathBuf {
     crate::config::config_dir().join("quick-tiles.txt")
 }
@@ -153,6 +283,19 @@ pub fn save(tiles: &[Tile]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_and_the_place_of_whats_playing_are_read_back() {
+        let mut layout = Layout::default();
+        assert_eq!(Layout::parse(&layout.text()), layout);
+        layout.playing_at = None;
+        layout.playing = Size::Wide;
+        layout.set(Item::Tile(Tile::Wifi), Size::Large);
+        layout.set(Item::Tile(Tile::Mute), Size::Small);
+        assert_eq!(Layout::parse(&layout.text()), layout);
+        // A size the control can't be, or nonsense, is left out.
+        assert_eq!(Layout::parse("wifi full\nplaying small\nmute huge\n\n"), Layout::default());
+    }
 
     #[test]
     fn power_mode_is_a_regular_tile_with_a_stable_saved_id() {

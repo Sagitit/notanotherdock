@@ -4,9 +4,11 @@
 //! other glass types keep the Windows 11 look, drawn in `quick.rs`.)
 
 use super::*;
+use super::fx::{self, Move};
 use crate::gfx::Shard;
 use crate::power::Mode;
 use crate::symbols::{self, Symbol};
+use crate::tiles::{Item, Size};
 
 /// Layout, in DIPs: a grid of round cells, four across. (Beside the screen's edge the right
 /// margin is a little narrower.)
@@ -17,8 +19,7 @@ pub(super) const TOP: f32 = 8.0;
 pub(super) const CELL: f32 = 64.0;
 const GAP: f32 = 12.0;
 pub(super) const STEP: f32 = CELL + GAP;
-/// Wide buttons take two cells and the gap between them. The first two are beside what's playing.
-const WIDE: usize = 2;
+/// Wide buttons take two cells and the gap between them.
 const WIDE_W: f32 = CELL * 2.0 + GAP;
 /// While choosing, the buttons you can add have their names below them.
 const NAME_H: f32 = 18.0;
@@ -29,18 +30,13 @@ const PILL_H: f32 = 24.0;
 /// Who used the camera or the microphone, above everything.
 pub(super) const HEAD_H: f32 = PILL_H + 6.0;
 const PLAY_ROUND: f32 = 31.0;
+/// The corners of anything two places tall.
+const TALL_ROUND: f32 = 31.0;
 const CARD_ROUND: f32 = 26.0;
 /// A slider's line: how thick, how far down its card, and how far beyond its ends still counts.
 const LINE: f32 = 4.0;
 const LINE_Y: f32 = 41.5;
 const LINE_MORE: f32 = 8.0;
-
-/// How many rows of the grid `n` buttons take. What's playing always has the first two. Then come
-/// a wide one and two round ones, two round ones and a wide one, and rows of four.
-pub(super) fn rows(n: usize) -> f32 {
-    let m = n.saturating_sub(WIDE);
-    (WIDE + usize::from(m > 0) + usize::from(m > 3) + m.saturating_sub(6).div_ceil(4)) as f32
-}
 
 /// How tall the buttons you can add are, all together.
 pub(super) fn spare_rows(n: usize) -> f32 {
@@ -51,33 +47,94 @@ fn at(l: f32, t: f32, w: f32, h: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: l, top: t, right: l + w, bottom: t + h }
 }
 
-/// Button `i` of `n`, counted from the first one shown. A last one alone in its row is wide.
-pub(super) fn tile(i: usize, n: usize) -> D2D_RECT_F {
+/// The size button `i` of `n` has until you give it one: what's beside and under what's playing
+/// is wide, then round ones, and a last one alone in its row is wide.
+pub(super) fn default_size(i: usize, n: usize) -> Size {
     let alone = i + 1 == n && (i == 5 || (i >= 8 && i % 4 == 0));
-    let (col, row, wide) = match i {
-        0 | 1 => (0, i, true),
-        2 => (0, 2, true),
-        3 | 4 => (i - 1, 2, false),
-        5 | 6 => (i - 5, 3, alone),
-        7 => (2, 3, true),
-        _ => ((i - 8) % 4, 4 + (i - 8) / 4, alone),
+    if i <= 2 || i == 7 || alone { Size::Medium } else { Size::Small }
+}
+
+/// Where each control goes, as (column, row), taking them in order: each in the first free place
+/// that holds it. `pin`: the one being resized (its index and where it was), which stays put while
+/// the others make room.
+pub(super) fn pack(sizes: &[Size], pin: Option<(usize, usize, usize)>) -> Vec<(usize, usize)> {
+    let mut used: Vec<[bool; 4]> = Vec::new();
+    let mut out = vec![(0, 0); sizes.len()];
+    let free = |used: &[[bool; 4]], (c, r): (usize, usize), (w, h): (usize, usize)| (r..r + h).all(|y| used.get(y).is_none_or(|row| !row[c..c + w].contains(&true)));
+    let take = |used: &mut Vec<[bool; 4]>, (c, r): (usize, usize), (w, h): (usize, usize)| {
+        used.resize(used.len().max(r + h), [false; 4]);
+        for row in &mut used[r..r + h] {
+            row[c..c + w].fill(true);
+        }
     };
-    at(SIDE + col as f32 * STEP, TOP + row as f32 * STEP, if wide { WIDE_W } else { CELL }, CELL)
+    let pin = pin.filter(|p| p.0 < sizes.len());
+    if let Some((i, c, r)) = pin {
+        let cells = sizes[i].cells();
+        out[i] = (c.min(4 - cells.0), r);
+        take(&mut used, out[i], cells);
+    }
+    for (i, size) in sizes.iter().enumerate() {
+        if pin.is_some_and(|p| p.0 == i) {
+            continue;
+        }
+        let cells = size.cells();
+        let place = (0..).flat_map(|r| (0..=4 - cells.0).map(move |c| (c, r))).find(|&p| free(&used, p, cells)).unwrap_or_default();
+        out[i] = place;
+        take(&mut used, place, cells);
+    }
+    out
+}
+
+/// A control of `size` at (column, row).
+pub(super) fn cell((col, row): (usize, usize), size: Size) -> D2D_RECT_F {
+    let (w, h) = size.cells();
+    at(SIDE + col as f32 * STEP, TOP + row as f32 * STEP, w as f32 * STEP - GAP, h as f32 * STEP - GAP)
+}
+
+/// The size a control is pulled to: the pointer is at `p` (DIPs, in the panel), the control's
+/// left and top are at `from`, in column `col`, and it's `now` big. Down is for two places tall,
+/// right for two across; one in the last column, or what's playing at the side, is pulled past the
+/// panel's edge.
+pub(super) fn pulled(item: Item, p: (f32, f32), from: (f32, f32), col: usize, now: Size) -> Size {
+    let tall = p.1 - from.1 > CELL + STEP / 2.0 - 2.0;
+    let past = |held: bool| p.0 > SIDE + GRID + if held { -24.0 } else { 4.0 };
+    match item {
+        Item::Tile(_) => {
+            let across = if col == 3 { past(now != Size::Small) } else { p.0 - from.0 > CELL + STEP / 2.0 - 2.0 };
+            match (tall, across) {
+                (true, _) => Size::Large,
+                (false, true) => Size::Medium,
+                (false, false) => Size::Small,
+            }
+        }
+        Item::Playing => {
+            let full = if col == 0 { p.0 - SIDE > WIDE_W + STEP } else { past(now == Size::Wide) };
+            match (full, tall) {
+                (true, _) => Size::Wide,
+                (false, true) => Size::Large,
+                (false, false) => Size::Medium,
+            }
+        }
+    }
+}
+
+/// The corner you pull to resize the control in `r`.
+pub(super) fn grip(r: D2D_RECT_F) -> D2D_RECT_F {
+    at(r.right - 22.0, r.bottom - 22.0, 28.0, 28.0)
 }
 
 pub(super) fn spare(i: usize, top: f32) -> D2D_RECT_F {
     at(SIDE + (i % 4) as f32 * STEP, top + (i / 4) as f32 * (STEP + NAME_H), CELL, CELL)
 }
 
-/// What's playing: beside the first two buttons.
-pub(super) fn playing() -> D2D_RECT_F {
-    at(SIDE + 2.0 * STEP, TOP, WIDE_W, CELL + STEP)
-}
-
-/// Its buttons: previous, play or pause, next.
-pub(super) fn play_button(i: usize) -> D2D_RECT_F {
-    let card = playing();
-    at(card.left + 10.0 + i as f32 * 40.0, card.top + 93.0, 40.0, 36.0)
+/// The buttons of what's playing (previous, play or pause, next), on its card `card` of `size`.
+/// The smallest card only has play or pause.
+pub(super) fn play_button(i: usize, card: D2D_RECT_F, size: Size) -> D2D_RECT_F {
+    match size {
+        Size::Small | Size::Medium => if i == 1 { at(card.right - 45.0, card.top + 14.0, 40.0, 36.0) } else { at(card.right, card.top, 0.0, 0.0) },
+        Size::Large => at(card.left + 10.0 + i as f32 * 40.0, card.top + 93.0, 40.0, 36.0),
+        Size::Wide => at(card.left + 146.0 + i as f32 * 42.0, card.top + 86.0, 40.0, 36.0),
+    }
 }
 
 /// Slider `i`'s card, with the first one's top at `top`.
@@ -256,11 +313,100 @@ impl Pen<'_> {
     }
 }
 
+fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
+    let m = |x: f32, y: f32| x + (y - x) * t;
+    D2D1_COLOR_F { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }
+}
+
+fn scaled_about(r: D2D_RECT_F, k: f32) -> D2D_RECT_F {
+    let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+    let (w, h) = ((r.right - r.left) * k / 2.0, (r.bottom - r.top) * k / 2.0);
+    D2D_RECT_F { left: x - w, top: y - h, right: x + w, bottom: y + h }
+}
+
+/// 0 at `from`, 1 at `to`.
+fn between(v: f32, from: f32, to: f32) -> f32 {
+    ((v - from) / (to - from)).clamp(0.0, 1.0)
+}
+
 const NAME: Type = Type { size: 13.0, bold: true, centred: false };
 const DETAIL: Type = Type { size: 12.0, bold: false, centred: false };
 const SMALL: Type = Type { size: 11.0, bold: false, centred: true };
 
 impl Quick {
+    /// Your buttons and what's playing, in order, each with its size.
+    pub(super) fn items(&self) -> Vec<(Item, Size)> {
+        let n = self.visible_tiles().count();
+        let mut all: Vec<(Item, Size)> = self.visible_tiles().enumerate().map(|(i, (_, t))| (Item::Tile(t), self.arranged.size(t).unwrap_or_else(|| default_size(i, n)))).collect();
+        if let Some(saved) = self.arranged.playing_at {
+            let before = self.visible_tiles().filter(|&(i, _)| i < saved).count();
+            all.insert(before, (Item::Playing, self.arranged.playing));
+        }
+        all
+    }
+
+    /// Where each of them is (DIPs), with its size.
+    pub(super) fn placed(&self) -> Vec<(Item, D2D_RECT_F, Size)> {
+        let items = self.items();
+        let sizes: Vec<Size> = items.iter().map(|x| x.1).collect();
+        let pin = self.resizing.and_then(|r| items.iter().position(|x| x.0 == r.item).map(|i| (i, r.col, r.row)));
+        pack(&sizes, pin).into_iter().zip(items).map(|(p, (item, size))| (item, cell(p, size), size)).collect()
+    }
+
+    /// Where `item` is (DIPs) and how big; nowhere if it isn't shown.
+    pub(super) fn place_of(&self, item: Item) -> (D2D_RECT_F, Size) {
+        self.placed().into_iter().find(|x| x.0 == item).map_or((D2D_RECT_F::default(), Size::Small), |x| (x.1, x.2))
+    }
+
+    /// How far down the controls reach, in rows.
+    pub(super) fn soft_rows(&self) -> f32 {
+        self.placed().iter().map(|x| ((x.1.bottom - TOP + GAP) / STEP).round()).fold(0.0, f32::max)
+    }
+
+    /// Draws `symbol` as it is at this moment: moving, or taking over from the one before it.
+    fn moving(&self, pen: &Pen, key: Key, r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F, draw: &dyn Fn(Option<Symbol>, D2D_RECT_F, f32, D2D1_COLOR_F) -> Result<()>) -> Result<()> {
+        let s = self.s;
+        let moves = self.moves_on.borrow();
+        let pose = moves.pose(key);
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        let one = |symbol: Option<Symbol>, scale: f32, strength: f32| -> Result<()> {
+            let k = pose.scale * scale;
+            let mut was = Matrix3x2::default();
+            unsafe {
+                pen.ctx.GetTransform(&mut was);
+                let sized = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cx * (1.0 - k), M32: cy * (1.0 - k) };
+                pen.ctx.SetTransform(&(sized * Matrix3x2::rotation(pose.turn, cx, cy) * Matrix3x2::translation(pose.dx * size * s, 0.0) * was));
+            }
+            let done = draw(symbol, r, size, D2D1_COLOR_F { a: c.a * strength, ..c });
+            unsafe { pen.ctx.SetTransform(&was) };
+            done
+        };
+        match moves.change(key) {
+            Some((Move::Swap(old), t)) => {
+                let ((old_size, old_strength), (new_size, new_strength)) = fx::swap(t);
+                one(Some(old), old_size, old_strength)?;
+                one(None, new_size, new_strength)
+            }
+            Some((Move::Fill, t)) => {
+                one(None, 1.0, 0.3)?;
+                // Lit from the dot upwards.
+                let lit = (t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0);
+                let half = size * s / 2.0;
+                let clip = D2D_RECT_F { left: cx - size * s, right: cx + size * s, top: cy + half - 2.0 * half * lit, bottom: cy + size * s };
+                unsafe { pen.ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+                let done = one(None, 1.0, 1.0);
+                unsafe { pen.ctx.PopAxisAlignedClip() };
+                done
+            }
+            _ => one(None, 1.0, 1.0),
+        }
+    }
+
+    /// A symbol that only moves (no words drawn in its place).
+    fn moving_symbol(&self, pen: &Pen, key: Key, symbol: Symbol, r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F) -> Result<()> {
+        self.moving(pen, key, r, size, c, &|old, r, size, c| pen.symbol(old.unwrap_or(symbol), r, size, c))
+    }
+
     /// A button's name, what it says about itself, and whether it's on (None: there's no such
     /// thing here).
     fn about(&self, tile: Tile, l: &Live) -> (String, String, Option<bool>) {
@@ -308,76 +454,135 @@ impl Quick {
         let on = state == Some(true) && t < 0.5 && !spare;
         let dim = if spare { 0.75 } else if state.is_none() { 0.4 } else { 0.9 };
         let mode = self.power_mode.filter(|_| tile == Tile::PowerMode).map(|p| p.mode);
-        let (shape, hue) = match mode.map(mode_look) {
+        let (mut shape, hue) = match mode.map(mode_look) {
             Some((shape, hue)) => (Some(shape), hue),
             None => (symbol(tile), color(tile)),
         };
-        let sign = |r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F| match shape {
-            Some(_) if tile == Tile::Wifi && l.network == "Ethernet" && l.wifi != Some(true) => pen.symbol(Symbol::Wired, r, size, c),
-            Some(_) if tile == Tile::Wifi && l.wifi == Some(false) => pen.symbol(Symbol::WifiOff, r, size, c),
-            Some(symbol) => pen.symbol(symbol, r, size, c),
-            // HDR has no symbol: the word itself.
-            None => pen.text("HDR", r, Type { size: size * 0.6, bold: true, centred: true }, c),
+        if tile == Tile::Wifi && l.network == "Ethernet" && l.wifi != Some(true) {
+            shape = Some(Symbol::Wired);
+        } else if tile == Tile::Wifi && l.wifi == Some(false) {
+            shape = Some(Symbol::WifiOff);
+        }
+        let key = Key::Item(Item::Tile(tile));
+        if !spare {
+            // (What isn't known yet doesn't count as a change once it is.)
+            self.note(key, shape, on, state.is_some());
+        }
+        let light = self.moves_on.borrow().light(key);
+        let lit = if on { light } else { 1.0 - light };
+        let (w, h) = ((r.right - r.left) / s, (r.bottom - r.top) / s);
+        // Between two sizes, it's drawn as both, one fading into the other.
+        let across = between(w, CELL + 8.0, WIDE_W - 8.0);
+        let tall = between(h, CELL + 8.0, CELL + STEP - 8.0);
+        // (The button gives a little with its symbol.)
+        let r = scaled_about(r, 1.0 + (self.moves_on.borrow().pose(key).scale - 1.0) * 0.22);
+        let round = ((r.bottom - r.top) / 2.0).min(if tall > 0.0 { TALL_ROUND * s } else { f32::MAX });
+        // (The theme is always one or the other: as a round button, neither is "on".)
+        let round_lit = if tile == Tile::DarkMode { 0.0 } else { lit };
+        let solid = across < 0.5 && on && tile != Tile::DarkMode;
+        pen.glass(r, round, hovered && !solid, held && !solid)?;
+        let sign = |r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F| {
+            self.moving(pen, key, r, size, c, &|old, r, size, c| match old.or(shape) {
+                Some(symbol) => pen.symbol(symbol, r, size, c),
+                // HDR has no symbol: the word itself.
+                None => pen.text("HDR", r, Type { size: size * 0.6, bold: true, centred: true }, c),
+            })
         };
-        let h = r.bottom - r.top;
-        // Gliding between a wide place and a round one, it's drawn as what it's nearer to.
-        if r.right - r.left > h * 1.55 {
-            pen.glass(r, h, hovered, held)?;
-            let dot = D2D_RECT_F { left: r.left + 14.0 * s, top: r.top + 14.0 * s, right: r.left + h - 14.0 * s, bottom: r.bottom - 14.0 * s };
-            pen.fill(dot, h, hex(0xFFFFFF, if on { 1.0 } else { 0.2 }))?;
-            sign(dot, 21.0, if on { hex(hue, 1.0) } else { pen.ink(dim) })?;
+        if across < 1.0 && round_lit > 0.0 {
+            pen.fill(r, round, hex(0xFFFFFF, round_lit * (1.0 - across) * if held { 0.78 } else if hovered { 1.0 } else { 0.95 }))?;
+        }
+        let part = |k: f32, draw: &dyn Fn() -> Result<()>| if k > 0.01 { crate::gfx::faded(pen.ctx, k, draw) } else { Ok(()) };
+        part(1.0 - across, &|| sign(r, 26.0, mix(pen.ink(dim), hex(hue, 1.0), round_lit)))?;
+        let dot = |from: f32, side: f32, size: f32| -> Result<()> {
+            let d = D2D_RECT_F { left: r.left + from * s, top: r.top + from * s, right: r.left + (from + side) * s, bottom: r.top + (from + side) * s };
+            pen.fill(d, side * s, hex(0xFFFFFF, 0.2 + 0.8 * lit))?;
+            sign(d, size, mix(pen.ink(dim), hex(hue, 1.0), lit))
+        };
+        let right = r.right - 5.0 * s;
+        part(across * (1.0 - tall), &|| {
+            dot(14.0, 36.0, 21.0)?;
             let (x, cy) = (r.left + 57.0 * s, (r.top + r.bottom) / 2.0);
-            let right = r.right - 5.0 * s;
             // (What only opens something has no state to tell.)
             if detail.is_empty() {
                 return pen.text(&name, D2D_RECT_F { left: x, top: r.top, right, bottom: r.bottom }, NAME, pen.ink(0.95));
             }
             pen.text(&name, D2D_RECT_F { left: x, top: cy - 16.0 * s, right, bottom: cy + 1.0 * s }, NAME, pen.ink(0.95))?;
             pen.text(&detail, D2D_RECT_F { left: x, top: cy + 1.0 * s, right, bottom: cy + 17.0 * s }, DETAIL, pen.ink(0.85))
-        } else {
-            // (The theme is always one or the other: neither is "on".)
-            let on = on && tile != Tile::DarkMode;
-            pen.glass(r, h, hovered && !on, held && !on)?;
-            if on {
-                pen.fill(r, h, hex(0xFFFFFF, if held { 0.78 } else if hovered { 1.0 } else { 0.95 }))?;
-            }
-            let c = if on { hex(hue, 1.0) } else { pen.ink(dim) };
-            sign(r, 26.0, c)
-        }
+        })?;
+        part(across * tall, &|| {
+            dot(16.0, 48.0, 28.0)?;
+            let x = r.left + 18.0 * s;
+            let under = if detail.is_empty() { 0.0 } else { 17.0 };
+            pen.text(&name, D2D_RECT_F { left: x, top: r.bottom - (under + 34.0) * s, right, bottom: r.bottom - (under + 15.0) * s }, Type { size: 14.0, ..NAME }, pen.ink(0.95))?;
+            pen.text(&detail, D2D_RECT_F { left: x, top: r.bottom - 32.0 * s, right, bottom: r.bottom - 15.0 * s }, DETAIL, pen.ink(0.85))
+        })
     }
 
-    fn soft_playing(&self, pen: &Pen) -> Result<()> {
+    /// The card for what's playing, in `card`.
+    fn soft_playing(&self, pen: &Pen, card: D2D_RECT_F, hit: Hit) -> Result<()> {
         let s = self.s;
-        let card = self.scaled(playing());
-        pen.glass(card, PLAY_ROUND * s, self.hover == Some(Hit::Playing), self.pressed == Some(Hit::Playing))?;
+        let (w, h) = ((card.right - card.left) / s, (card.bottom - card.top) / s);
+        let tall = between(h, CELL + 8.0, CELL + STEP - 8.0);
+        let full = between(w, WIDE_W + 16.0, GRID - 16.0);
+        let round = ((card.bottom - card.top) / 2.0).min(PLAY_ROUND * s);
+        pen.glass(card, round, self.hover == Some(hit), self.pressed == Some(hit))?;
         let now = self.now.as_ref();
-        let art = D2D_RECT_F { left: card.left + 15.0 * s, top: card.top + 14.0 * s, right: card.left + 55.0 * s, bottom: card.top + 54.0 * s };
-        match now.and_then(|n| n.art.as_ref().or(n.app_icon.as_ref())) {
-            Some(pic) => crate::menu::picture(pen.ctx, pic, art.left, art.top, art.right - art.left, 9.0 * s)?,
-            None => {
-                pen.fill(art, 9.0 * s, pen.ink(0.1))?;
-                pen.symbol(Symbol::Music, art, 22.0, pen.ink(0.45))?;
-            }
-        }
-        let line = |top: f32, h: f32| D2D_RECT_F { left: card.left + 15.0 * s, top: card.top + top * s, right: card.right - 13.0 * s, bottom: card.top + (top + h) * s };
-        match now {
-            Some(n) => {
-                pen.text(&n.title, line(62.0, 17.0), NAME, pen.ink(0.95))?;
-                pen.text(&n.artist, line(78.0, 16.0), DETAIL, pen.ink(0.8))?;
-            }
-            None => pen.text("Not Playing", line(70.0, 20.0), NAME, pen.ink(0.95))?,
-        }
         let playing = now.is_some_and(|n| n.playing);
         let can = now.map_or([false; 3], |n| [n.can_prev, n.can_toggle, n.can_next]);
-        for (i, sign) in [Symbol::Back, if playing { Symbol::Pause } else { Symbol::Play }, Symbol::Forward].into_iter().enumerate() {
-            let r = self.scaled(play_button(i));
-            let hit = Hit::Media(i);
-            if can[i] && self.hover == Some(hit) {
-                pen.fill(grown(r, -2.0 * s), 99.0 * s, pen.ink(if self.pressed == Some(hit) { 0.22 } else { 0.12 }))?;
+        let toggle = if playing { Symbol::Pause } else { Symbol::Play };
+        self.note(Key::Media(1), Some(toggle), false, now.is_some());
+        let art = |left: f32, top: f32, side: f32, corner: f32| -> Result<()> {
+            let r = D2D_RECT_F { left: card.left + left * s, top: card.top + top * s, right: card.left + (left + side) * s, bottom: card.top + (top + side) * s };
+            match now.and_then(|n| n.art.as_ref().or(n.app_icon.as_ref())) {
+                Some(pic) => crate::menu::picture(pen.ctx, pic, r.left, r.top, r.right - r.left, corner * s),
+                None => {
+                    pen.fill(r, corner * s, pen.ink(0.1))?;
+                    pen.symbol(Symbol::Music, r, side * 0.55, pen.ink(0.45))
+                }
             }
-            pen.symbol(sign, r, if i == 1 { 25.0 } else { 22.0 }, pen.ink(if can[i] { 0.95 } else if i == 1 { 0.75 } else { 0.42 }))?;
-        }
-        Ok(())
+        };
+        let line = |left: f32, top: f32, right: f32, h: f32| D2D_RECT_F { left: card.left + left * s, top: card.top + top * s, right: card.right - right * s, bottom: card.top + (top + h) * s };
+        let buttons = |size: Size| -> Result<()> {
+            let dips = D2D_RECT_F { left: card.left / s, top: card.top / s, right: card.right / s, bottom: card.bottom / s };
+            for (i, sign) in [Symbol::Back, toggle, Symbol::Forward].into_iter().enumerate() {
+                let b = play_button(i, dips, size);
+                if b.right - b.left < 1.0 {
+                    continue;
+                }
+                let r = D2D_RECT_F { left: b.left * s, top: b.top * s, right: b.right * s, bottom: b.bottom * s };
+                let hit = Hit::Media(i);
+                if can[i] && self.hover == Some(hit) {
+                    pen.fill(grown(r, -2.0 * s), 99.0 * s, pen.ink(if self.pressed == Some(hit) { 0.22 } else { 0.12 }))?;
+                }
+                self.moving_symbol(pen, Key::Media(i), sign, r, if i == 1 { 25.0 } else { 22.0 }, pen.ink(if can[i] { 0.95 } else if i == 1 { 0.75 } else { 0.42 }))?;
+            }
+            Ok(())
+        };
+        let words = |left: f32, top: f32, right: f32| -> Result<()> {
+            match now {
+                Some(n) => {
+                    pen.text(&n.title, line(left, top, right, 17.0), NAME, pen.ink(0.95))?;
+                    pen.text(&n.artist, line(left, top + 16.0, right, 16.0), DETAIL, pen.ink(0.8))
+                }
+                None => pen.text("Not Playing", line(left, top + 8.0, right, 20.0), NAME, pen.ink(0.95)),
+            }
+        };
+        let part = |k: f32, draw: &dyn Fn() -> Result<()>| if k > 0.01 { crate::gfx::faded(pen.ctx, k, draw) } else { Ok(()) };
+        part(1.0 - tall, &|| {
+            art(12.0, 14.0, 36.0, 9.0)?;
+            words(56.0, 15.0, 46.0)?;
+            buttons(Size::Medium)
+        })?;
+        part(tall * (1.0 - full), &|| {
+            art(15.0, 14.0, 40.0, 9.0)?;
+            words(15.0, 62.0, 13.0)?;
+            buttons(Size::Large)
+        })?;
+        part(tall * full, &|| {
+            art(16.0, 16.0, 108.0, 18.0)?;
+            words(142.0, 30.0, 14.0)?;
+            buttons(Size::Wide)
+        })
     }
 
     fn soft_slider(&self, pen: &Pen, i: usize, sl: Slider) -> Result<()> {
@@ -449,14 +654,17 @@ impl Quick {
             Slider::Volume => (if muted || v <= 0.001 { Symbol::Muted } else { Symbol::Quiet }, Symbol::Loud),
         };
         let a = if self.pressed == Some(Hit::Icon(sl)) { 0.6 } else { 1.0 };
-        pen.symbol(less, self.rect(Hit::Icon(sl)), 14.0, pen.ink(a))?;
+        if !matches!(sl, Slider::Brightness(_)) {
+            self.note(Key::Level(sl), Some(less), false, true);
+        }
+        self.moving_symbol(pen, Key::Level(sl), less, self.rect(Hit::Icon(sl)), 14.0, pen.ink(a))?;
         let far = line.right + if self.devices_for(sl) { 17.5 } else { 13.6 } * s;
         pen.symbol(more, D2D_RECT_F { left: far - 10.0 * s, right: far + 10.0 * s, ..self.rect(Hit::Icon(sl)) }, 18.0, pen.ink(1.0))?;
         if self.devices_for(sl) {
             let hit = Hit::Devices(sl);
             let r = self.rect(hit);
             pen.fill(r, 99.0 * s, hex(0xFFFFFF, if self.pressed == Some(hit) { 0.36 } else if self.hover == Some(hit) { 0.28 } else { 0.18 }))?;
-            pen.symbol(if sl == Slider::Mic { Symbol::Mic } else { Symbol::Headphones }, r, 15.0, pen.ink(0.95))?;
+            self.moving_symbol(pen, Key::Hit(hit), if sl == Slider::Mic { Symbol::Mic } else { Symbol::Headphones }, r, 15.0, pen.ink(0.95))?;
         }
         Ok(())
     }
@@ -492,8 +700,8 @@ impl Quick {
         let words = |t: &str, a: f32| if a > 0.0 { pen.text(t, r, look, pen.ink(0.9 * a)) } else { Ok(()) };
         words("Edit Controls", (1.0 - t * 2.0).max(0.0))?;
         words("Done", (t * 2.0 - 1.0).max(0.0))?;
-        pen.symbol(Symbol::Gear, button(Hit::Settings)?, 14.0, pen.ink(0.9))?;
-        pen.symbol(Symbol::Power, button(Hit::Power)?, 14.0, pen.ink(0.9))
+        self.moving_symbol(pen, Key::Hit(Hit::Settings), Symbol::Gear, button(Hit::Settings)?, 14.0, pen.ink(0.9))?;
+        self.moving_symbol(pen, Key::Hit(Hit::Power), Symbol::Power, button(Hit::Power)?, 14.0, pen.ink(0.9))
     }
 
     /// Draws the whole panel. `et`: how far into choosing buttons; `in_add` draws what belongs to
@@ -510,51 +718,89 @@ impl Quick {
             ctx.SetTransform(&m);
         }
         self.soft_recent(&pen)?;
-        self.soft_playing(&pen)?;
-        let mut cells: Vec<(Hit, Tile)> = self.visible_tiles().map(|(i, tile)| (Hit::Tile(i), tile)).collect();
+        let mut cells: Vec<(Hit, Item)> = self.placed().into_iter().filter_map(|x| self.hit_of(x.0).map(|h| (h, x.0))).collect();
         if et > 0.0 {
-            let spares = self.spares();
+            let spares = self.spare_items();
             cells.extend(spares.iter().enumerate().map(|(i, &t)| (Hit::Spare(i), t)));
             let top = self.add_y();
             in_add(&mut || {
                 let title = if spares.is_empty() { "Every Control Is Shown" } else { "Add a Control" };
                 pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (W - SIDE) * s, bottom: top + (ADD_H - 4.0) * s }, NAME, 0.92)
             })?;
+            // Faint circles in the places that are empty.
+            let taken = self.placed();
+            for row in 0..self.soft_rows() as usize {
+                for col in 0..4 {
+                    let c = cell((col, row), Size::Small);
+                    let mid = ((c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
+                    if !taken.iter().any(|(_, r, _)| mid.0 > r.left && mid.0 < r.right && mid.1 > r.top && mid.1 < r.bottom) {
+                        pen.fill(self.scaled(c), 99.0 * s, hex(0xFFFFFF, 0.07 * et))?;
+                    }
+                }
+            }
         }
         let rects = self.tile_rects();
         let dragged = self.drag.filter(|d| d.started);
-        cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.tile == *t));
+        cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.item == *t));
         // (A little past full size, then back.)
         let pop = et * (1.0 + 0.6 * (std::f32::consts::PI * et).sin());
         // A button to add waits until the sliders are out of its way (its name's too).
         let below = if self.sliders.is_empty() { f32::MAX } else { self.scaled(card(0, self.sliders_y())).top };
         let room = |r: &D2D_RECT_F| ((below - r.bottom - (NAME_H - 2.0) * s) / (10.0 * s)).clamp(0.0, 1.0);
-        for (hit, tile) in cells {
+        for (hit, item) in cells {
             let spare = matches!(hit, Hit::Spare(_));
-            let lifted = dragged.filter(|d| d.tile == tile);
+            let lifted = dragged.filter(|d| d.item == item);
             let r = match lifted {
                 Some(d) => grown(self.drag_rect(&d), 2.0 * s),
-                None => rects.iter().find(|x| x.0 == tile).map_or_else(|| self.rect(hit), |x| x.1),
+                None => rects.iter().find(|x| x.0 == item).map_or_else(|| self.rect(hit), |x| x.1),
             };
+            let round = ((r.bottom - r.top) / 2.0).min(if r.bottom - r.top > (CELL + 8.0) * s { TALL_ROUND * s } else { f32::MAX });
             let mut draw = || -> Result<()> {
                 if lifted.is_some() {
                     let down = D2D_RECT_F { top: r.top + 4.0 * s, bottom: r.bottom + 4.0 * s, ..r };
-                    pen.fill(grown(down, s), 99.0 * s, hex(0x000000, 0.25))?;
+                    pen.fill(grown(down, s), round + s, hex(0x000000, 0.25))?;
                     // Solid underneath, so what it passes over doesn't show through.
-                    pen.fill(r, 99.0 * s, hex(0x6A6A70, 0.92))?;
+                    pen.fill(r, round, hex(0x6A6A70, 0.92))?;
                 }
                 pen.alpha.set(if spare { ((et - 0.5) * 2.0).max(0.0) * room(&r) } else { 1.0 });
-                self.soft_tile(&pen, tile, r, hit, &l, et, spare)?;
+                let label = match item {
+                    Item::Tile(tile) => {
+                        self.soft_tile(&pen, tile, r, hit, &l, et, spare)?;
+                        crate::menu::title_case(tile.label())
+                    }
+                    Item::Playing if spare => {
+                        pen.glass(r, round, self.hover == Some(hit), self.pressed == Some(hit))?;
+                        pen.symbol(Symbol::Music, r, 26.0, pen.ink(0.75))?;
+                        "Now Playing".into()
+                    }
+                    Item::Playing => {
+                        self.soft_playing(&pen, r, hit)?;
+                        String::new()
+                    }
+                };
                 if spare {
                     let name = D2D_RECT_F { left: r.left - 6.0 * s, top: r.bottom + 1.0 * s, right: r.right + 6.0 * s, bottom: r.bottom + (NAME_H + 1.0) * s };
-                    pen.loose(&crate::menu::title_case(tile.label()), name, SMALL, 0.9)?;
+                    pen.loose(&label, name, SMALL, 0.9)?;
                 }
                 if pop > 0.05 {
-                    // A small badge: − takes the button away, + adds it.
+                    // A small badge: − takes the control away, + adds it.
                     let (x, y, k) = (r.left + 8.0 * s, r.top + 8.0 * s, 9.5 * s * pop);
                     let badge = D2D_RECT_F { left: x - k, top: y - k, right: x + k, bottom: y + k };
-                    pen.fill(badge, k, if spare { hex(0x34C759, 1.0) } else { hex(0x8E8E93, 1.0) })?;
-                    pen.symbol(if spare { Symbol::Plus } else { Symbol::Minus }, badge, 12.0 * pop, hex(0xFFFFFF, 1.0))?;
+                    pen.fill(badge, k, if spare { hex(0x34C759, 1.0) } else { hex(0xD6D4D6, 1.0) })?;
+                    pen.symbol(if spare { Symbol::Plus } else { Symbol::Minus }, badge, 12.0 * pop, if spare { hex(0xFFFFFF, 1.0) } else { hex(0x3A3638, 1.0) })?;
+                }
+                if !spare && et > 0.05 {
+                    // The thick curve on the corner: pull it to resize. (Dots close together,
+                    // faded as one.)
+                    crate::gfx::faded(ctx, et * 0.82, || {
+                        let (cx, cy, out) = (r.right - round, r.bottom - round, round - s);
+                        for step in 0..=20 {
+                            let a = (18.0 + step as f32 * 2.7f32).to_radians();
+                            let (x, y) = (cx + out * a.cos(), cy + out * a.sin());
+                            pen.fill(D2D_RECT_F { left: x - 3.5 * s, top: y - 3.5 * s, right: x + 3.5 * s, bottom: y + 3.5 * s }, 3.5 * s, hex(0xFFFFFF, 1.0))?;
+                        }
+                        Ok(())
+                    })?;
                 }
                 Ok(())
             };
@@ -602,20 +848,68 @@ fn every_power_mode_looks_different() {
 }
 
 #[test]
-fn the_grid_keeps_everything_apart_and_inside() {
-    let apart = |a: &D2D_RECT_F, b: &D2D_RECT_F| a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
-    for n in 0..=crate::tiles::ALL.len() {
-        let mut all: Vec<D2D_RECT_F> = (0..n).map(|i| tile(i, n)).collect();
-        all.push(playing());
-        let bottom = TOP + rows(n) * STEP;
-        all.push(card(0, bottom));
-        for (i, a) in all.iter().enumerate() {
-            assert!(a.left >= SIDE - 0.1 && a.right <= SIDE + GRID + 0.1);
-            assert!(all[i + 1..].iter().all(|b| apart(a, b)), "{n} buttons");
+fn with_nothing_resized_the_controls_are_where_they_have_always_been() {
+    for n in 2..=crate::tiles::ALL.len() {
+        let mut sizes: Vec<Size> = (0..n).map(|i| default_size(i, n)).collect();
+        sizes.insert(1, Size::Large);
+        let mut at = pack(&sizes, None);
+        assert_eq!(at.remove(1), (2, 0));
+        for (i, p) in at.into_iter().enumerate() {
+            let old = match i {
+                0 | 1 => (0, i),
+                2 => (0, 2),
+                3 | 4 => (i - 1, 2),
+                5 | 6 => (i - 5, 3),
+                7 => (2, 3),
+                _ => ((i - 8) % 4, 4 + (i - 8) / 4),
+            };
+            assert_eq!(p, old, "button {i} of {n}");
         }
     }
-    let buttons = [0, 1, 2].map(play_button);
-    assert!(buttons.iter().all(|b| b.left >= playing().left && b.right <= playing().right && b.bottom <= playing().bottom));
+}
+
+#[test]
+fn any_mix_of_sizes_keeps_everything_apart_and_inside() {
+    let apart = |a: &D2D_RECT_F, b: &D2D_RECT_F| a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+    let mixes = [Size::Small, Size::Medium, Size::Large, Size::Wide];
+    for seed in 0..256usize {
+        let sizes: Vec<Size> = (0..7).map(|i| mixes[(seed * 7 + i * i * 3 + seed / (i + 1)) % 4]).collect();
+        let pin = (seed % 2 == 0).then_some((seed % 7, seed % 4, seed % 3));
+        let all: Vec<D2D_RECT_F> = pack(&sizes, pin).into_iter().zip(&sizes).map(|(p, &z)| cell(p, z)).collect();
+        for (i, a) in all.iter().enumerate() {
+            assert!(a.left >= SIDE - 0.1 && a.right <= SIDE + GRID + 0.1);
+            assert!(all[i + 1..].iter().all(|b| apart(a, b)), "{sizes:?} {pin:?}");
+        }
+    }
+}
+
+#[test]
+fn a_corner_is_pulled_to_each_size() {
+    let tile = Item::Tile(Tile::Wifi);
+    let from = (SIDE, TOP);
+    let at = |x: f32, y: f32| (from.0 + x, from.1 + y);
+    assert_eq!(pulled(tile, at(60.0, 60.0), from, 0, Size::Medium), Size::Small);
+    assert_eq!(pulled(tile, at(140.0, 60.0), from, 0, Size::Small), Size::Medium);
+    assert_eq!(pulled(tile, at(140.0, 140.0), from, 0, Size::Small), Size::Large);
+    // In the last column: down for large, past the edge for wide.
+    let last = (SIDE + 3.0 * STEP, TOP);
+    assert_eq!(pulled(tile, (SIDE + GRID, TOP + 60.0), last, 3, Size::Small), Size::Small);
+    assert_eq!(pulled(tile, (SIDE + GRID + 8.0, TOP + 60.0), last, 3, Size::Small), Size::Medium);
+    assert_eq!(pulled(tile, (SIDE + GRID, TOP + 140.0), last, 3, Size::Small), Size::Large);
+    let side = (SIDE + 2.0 * STEP, TOP);
+    assert_eq!(pulled(Item::Playing, (SIDE + GRID, TOP + 140.0), side, 2, Size::Large), Size::Large);
+    assert_eq!(pulled(Item::Playing, (SIDE + GRID + 8.0, TOP + 140.0), side, 2, Size::Large), Size::Wide);
+    assert_eq!(pulled(Item::Playing, (SIDE + GRID - 40.0, TOP + 60.0), side, 2, Size::Wide), Size::Medium);
+}
+
+#[test]
+fn the_buttons_stay_on_their_cards_and_the_bottom_row_in_order() {
+    for size in Size::PLAYING {
+        let card = cell((0, 0), size);
+        for b in [0, 1, 2].map(|i| play_button(i, card, size)) {
+            assert!(b.right - b.left < 1.0 || (b.left >= card.left && b.right <= card.right && b.bottom <= card.bottom), "{size:?}");
+        }
+    }
     for battery in [false, true] {
         let mut row = vec![foot(Hit::Edit, 0.0, battery), foot(Hit::Settings, 0.0, battery), foot(Hit::Power, 0.0, battery)];
         if battery {
