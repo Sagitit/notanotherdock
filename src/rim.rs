@@ -20,7 +20,7 @@ const BACK: f32 = 0.55;
 /// The soft glow just inside the lit edge, at its brightest.
 const GLOW: f32 = 0.22;
 /// The dark hairline at the very edge.
-const HAIR: f32 = 0.18;
+const HAIR: f32 = 0.12;
 
 /// The light an edge facing `(x, y)` (a unit vector out of the glass) catches, `SPLAY` to 1.
 fn facing(x: f32, y: f32) -> f32 {
@@ -63,7 +63,8 @@ fn pixels(radius: f32, s: f32, rim: f32) -> (Vec<u8>, u32, f32) {
         // The line sits just inside the hairline.
         let on_line = cover(d + hair) - cover(d + hair + line);
         let deep = (-d - hair - line).max(0.0);
-        let glow = if -d >= hair + line { GLOW * (-(deep * deep) / (2.0 * sigma * sigma)).exp() } else { 0.0 };
+        // (None past the inset: the middle stays clear.)
+        let glow = if -d >= hair + line && -d <= k { GLOW * (-(deep * deep) / (2.0 * sigma * sigma)).exp() } else { 0.0 };
         let white = (rim * lit * (1.25 * on_line.max(0.0) + glow)).clamp(0.0, 1.0);
         let dark = HAIR * (inside - cover(d + hair)).max(0.0) * (1.0 - 0.6 * lit) * rim.min(0.65) / 0.65;
         let alpha = white + dark * (1.0 - white);
@@ -119,7 +120,7 @@ mod tests {
         let (px, side, k) = pixels(20.0, 1.0, 0.65);
         let mid = k as u32;
         // The bright line, one pixel inside the edge.
-        let (top, foot, left) = (at(&px, side, mid, 2), at(&px, side, mid, side - 3), at(&px, side, 2, mid));
+        let (top, foot, left) = (at(&px, side, mid, 1), at(&px, side, mid, side - 2), at(&px, side, 1, mid));
         assert!(top[0] > foot[0] && foot[0] > left[0] && left[0] > 20, "{top:?} {foot:?} {left:?}");
         // The very edge is darker than it's bright.
         let edge = at(&px, side, mid, 0);
