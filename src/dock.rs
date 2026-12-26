@@ -2302,6 +2302,8 @@ impl Dock {
 
     fn update_label(&mut self) {
         if self.cfg.layout.dock_edge.side() { return; }
+        // (Dragging an icon off, "Remove" has the label: see `remove_tag`.)
+        if crate::motion::soft() && self.pointer.drag.is_some_and(|d| d.active) { return; }
         let Some(label) = self.tooltip.label.clone() else { return };
         // The previews show the app's windows with their titles, so the name label steps aside.
         let m = self.metrics();
