@@ -80,6 +80,7 @@ def sh_menu(n, top):
     rec(n + "-open", around(p, 200, 330, 200, 45), 3, rclick, n=14); time.sleep(1.5)
     rec(n + "-close", around(p, 200, 330, 200, 45), 1.8, esc, n=7)
 def sh_widget(n, top):
+    top = top and os.path.exists(r"D:\bar.txt") and "widget" in spots(r"D:\bar.txt")
     p = spots(r"D:\bar.txt")["widget"] if top else spots()[("widget", "Weather")]
     box = (p[0] - 260, 0, p[0] + 260, 460) if top else around(p, 260, 460, 260, 45)
     box = (max(box[0], 0), box[1], min(box[2], 1920), box[3]); move(*p); time.sleep(3)
