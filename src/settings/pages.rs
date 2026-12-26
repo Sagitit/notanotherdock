@@ -51,6 +51,11 @@ impl View<'_> {
         if page.empty.is_none() || !page.tab.is_empty() {
             top.push(wall("wp_hero", walls::Wall::Hero));
         }
+        let (said, missing) = crate::wallpapers::adding();
+        top.push(row("wp_own", "\u{E710}", "Your own picture", said, Button("Choose a file")));
+        if missing.is_some() {
+            top.push(row("wp_store", "\u{E719}", "Then choose the file again", "Opens Microsoft Store", Button("Open Store")));
+        }
         top.push(row("wp_daily", "\u{E823}", "Change it by itself", "A different one every day", Toggle));
         if daily {
             top.push(row("wp_from", "\u{EB51}", "Pick from", "Saved means the ones with a heart", Choice(vec![("all".into(), "All".into()), ("saved".into(), "Saved".into())])));

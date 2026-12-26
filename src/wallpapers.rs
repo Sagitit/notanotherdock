@@ -14,12 +14,14 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use windows::Graphics::Imaging::*;
 use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream};
-use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, RECT, SYSTEMTIME, WPARAM};
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use windows::Win32::UI::Shell::{DWPOS_FILL, DWPOS_SPAN, DesktopWallpaper, IDesktopWallpaper};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{Error, HSTRING, PCWSTR};
 
+use crate::dynamic::{Now, Plan};
 use crate::mica::Picture;
 
 const LIST: &str = "https://sagitit.pages.dev/afterimage-wallpapers/wallpapers.json";
@@ -35,6 +37,48 @@ const FRESH_SECS: u64 = 10 * 60;
 /// Small pictures fetched at once.
 const WORKERS: usize = 4;
 const DAY: u64 = 24 * 60 * 60;
+/// The most of a file of one's own that's taken in (a Mac's run to a couple of hundred MB).
+const OWN_MAX: u64 = 700 * 1024 * 1024;
+/// The id of a file of one's own starts like this; the site's never do.
+const OWN: &str = "own-";
+
+/// A wallpaper added from this PC.
+#[derive(Clone, Serialize, Deserialize)]
+struct Own {
+    id: String,
+    name: String,
+    size: (u32, u32),
+    plan: Plan,
+}
+
+/// What Windows lacks to open a HEIC file, and where the Store has it.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Missing {
+    Heif,
+    Hevc,
+}
+
+impl Missing {
+    pub fn words(self) -> &'static str {
+        match self {
+            Missing::Heif => "Windows needs HEIF Image Extensions (free) to open this",
+            Missing::Hevc => "Windows needs HEVC Video Extensions (about US$0.99) to open this",
+        }
+    }
+    pub fn store(self) -> &'static str {
+        match self {
+            Missing::Heif => "ms-windows-store://pdp/?ProductId=9PMMSR1CGPWG",
+            Missing::Hevc => "ms-windows-store://pdp/?ProductId=9NMZLZ57R3T7",
+        }
+    }
+}
+
+/// Why a file couldn't be added.
+#[derive(Clone, Copy, PartialEq)]
+enum Refused {
+    Missing(Missing),
+    Unreadable,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
@@ -89,11 +133,13 @@ struct Shown {
     /// The same for one taller than the screen: 0 its top, 1 its bottom.
     tilt: f32,
     fit: Fit,
+    /// Which picture of a file that holds several is up.
+    frame: u32,
 }
 
 impl Default for Shown {
     fn default() -> Self {
-        Shown { id: String::new(), pan: 0.5, tilt: 0.5, fit: Fit::Fill }
+        Shown { id: String::new(), pan: 0.5, tilt: 0.5, fit: Fit::Fill, frame: 0 }
     }
 }
 
@@ -157,6 +203,10 @@ struct State {
     changed: u64,
     /// By the screen's Windows name.
     screens: BTreeMap<String, Shown>,
+    /// Added from this PC.
+    own: Vec<Own>,
+    /// Where the weather's city is, kept so the sun is right straight after a restart.
+    place: Option<(f64, f64)>,
 }
 
 struct Store {
@@ -181,6 +231,9 @@ struct Store {
     /// The wallpaper being downloaded or put up.
     busy: Option<String>,
     set_failed: bool,
+    /// A file of one's own is being taken in, or why the last one wasn't.
+    adding: bool,
+    refused: Option<Refused>,
     /// The small pictures decoded so far, at the size asked for.
     pictures: HashMap<(String, u32, u32), Arc<Picture>>,
     queued: HashSet<(String, u32, u32)>,
@@ -206,6 +259,8 @@ static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
         monitors: Vec::new(),
         busy: None,
         set_failed: false,
+        adding: false,
+        refused: None,
         pictures: HashMap::new(),
         queued: HashSet::new(),
         queue: VecDeque::new(),
@@ -218,6 +273,11 @@ static NOTIFY_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 /// A "pictures arrived" message is on its way: the next ones needn't send another.
 static PICTURES_SENT: AtomicBool = AtomicBool::new(false);
 static CHANGING: AtomicBool = AtomicBool::new(false);
+/// A changing wallpaper's next picture is being put up.
+static TURNING: AtomicBool = AtomicBool::new(false);
+/// The dock's own window, told (with this message) when the next change may have moved.
+static KEEPER: AtomicIsize = AtomicIsize::new(0);
+static KEEPER_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn store() -> MutexGuard<'static, Store> {
     STORE.lock().unwrap_or_else(|e| e.into_inner())
@@ -315,6 +375,9 @@ fn resolve(list_url: &str, address: &str) -> Option<String> {
 
 /// An id names files on the PC, so it's only letters, numbers and hyphens.
 fn good_id(id: &str) -> bool {
+    if id.starts_with(OWN) {
+        return false;
+    }
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
@@ -353,6 +416,54 @@ fn take(s: &mut Store, items: Vec<Item>) {
         save(&s.state);
     }
     s.items = items;
+}
+
+impl Store {
+    /// The wallpaper called `id`, from the site or from this PC.
+    fn item(&self, id: &str) -> Option<Item> {
+        if let Some(own) = self.state.own.iter().find(|o| o.id == id) {
+            return Some(Item { id: own.id.clone(), name: own.name.clone(), collection: "yours".into(), thumb: String::new(), file: String::new(), bytes: 0 });
+        }
+        self.items.iter().find(|i| i.id == id).cloned()
+    }
+
+    fn own(&self, id: &str) -> Option<&Own> {
+        self.state.own.iter().find(|o| o.id == id)
+    }
+
+    fn size(&self, id: &str) -> (f32, f32) {
+        self.own(id).map_or(PICTURE_SIZE, |o| (o.size.0 as f32, o.size.1 as f32))
+    }
+
+    /// Which of the file's pictures belongs up now.
+    fn frame(&self, id: &str, now: Now) -> u32 {
+        self.own(id).map_or(0, |o| o.plan.frame(now))
+    }
+}
+
+/// The time, the place and Windows' colours, for a wallpaper that goes by them.
+fn moment(state: &mut State) -> Now {
+    if let Some(place) = crate::widgets::weather::known_place()
+        && state.place != Some(place)
+    {
+        state.place = Some(place);
+        save(state);
+    }
+    let (local, utc) = unsafe { (GetLocalTime(), GetSystemTime()) };
+    let day = |t: &SYSTEMTIME| (t.wHour as f64 * 3600.0 + t.wMinute as f64 * 60.0 + t.wSecond as f64) / 86_400.0;
+    // (No city for the weather: a middle latitude, as far east as the clock says.)
+    let east = (day(&local) - day(&utc) + 0.5).rem_euclid(1.0) - 0.5;
+    Now { unix: now(), day: day(&local), place: state.place.unwrap_or((32.0, east * 360.0)), dark: crate::tiles::dark_mode() }
+}
+
+/// Tells the dock's window to look again at when the next change is.
+fn wake_keeper() {
+    let window = KEEPER.load(Ordering::Relaxed);
+    if window != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(window as *mut _), KEEPER_MSG.load(Ordering::Relaxed), WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 /// The page is on show in `hwnd`: asks the site for its list unless that was just done.
@@ -480,9 +591,13 @@ pub fn page() -> Page {
             tabs.push((c.clone(), title(c)));
         }
     }
-    let shown: Vec<String> = s
-        .items
+    if !s.state.own.is_empty() {
+        tabs.insert(2, ("yours".into(), "Yours".into()));
+    }
+    let own: Vec<Item> = s.state.own.iter().filter_map(|o| s.item(&o.id)).collect();
+    let shown: Vec<String> = own
         .iter()
+        .chain(&s.items)
         .filter(|i| match s.tab.as_str() {
             "" => true,
             "saved" => s.state.saved.contains(&i.id),
@@ -490,7 +605,7 @@ pub fn page() -> Page {
         })
         .map(|i| i.id.clone())
         .collect();
-    let empty = if !s.items.is_empty() {
+    let empty = if !s.items.is_empty() || !s.state.own.is_empty() {
         (shown.is_empty()).then_some(("Nothing saved yet", "Press the heart on a wallpaper to keep it here"))
     } else if s.checking {
         Some(("Looking at Afterimage", "This takes a moment the first time"))
@@ -560,6 +675,8 @@ pub struct Hero {
     pub button: &'static str,
     pub can_set: bool,
     pub saved: bool,
+    /// The picture's height for its width.
+    pub aspect: f32,
 }
 
 /// The size every picture on the site has (its list's builder sees to it).
@@ -618,7 +735,12 @@ pub fn hero() -> Option<Hero> {
         .map(|&i| s.monitors.get(i).and_then(|m| s.state.screens.get(&m.0)).cloned().unwrap_or_default())
         .collect();
     let first = on.first()?.clone();
-    let item = s.items.iter().find(|i| i.id == s.pick).or_else(|| s.items.iter().find(|i| i.id == first.id)).or_else(|| s.items.first())?.clone();
+    let item = s
+        .item(&s.pick)
+        .or_else(|| s.item(&first.id))
+        .or_else(|| s.items.first().cloned())
+        .or_else(|| s.state.own.first().and_then(|o| s.item(&o.id)))?;
+    let own = s.own(&item.id);
     let fit = match s.fit.unwrap_or(first.fit) {
         Fit::Across if !both => Fit::Fill,
         fit => fit,
@@ -633,13 +755,14 @@ pub fn hero() -> Option<Hero> {
     let panes = chosen
         .iter()
         .map(|a| {
-            let (image, off) = lay(PICTURE_SIZE, *a, every, fit, pan);
+            let (image, off) = lay(s.size(&item.id), *a, every, fit, pan);
             room = (room.0.max(off.0), room.1.max(off.1));
             ([a[0] - desk[0], a[1] - desk[1], a[2], a[3]], image)
         })
         .collect();
-    let kept = dir().join("full").join(&item.id).exists();
+    let kept = own.is_some() || dir().join("full").join(&item.id).exists();
     let busy = s.busy.is_some();
+    let changes = own.is_some_and(|o| o.plan.changes());
     let button = if s.busy.as_deref() == Some(&item.id) {
         if kept { "Setting it" } else { "Downloading" }
     } else if s.set_failed {
@@ -653,6 +776,13 @@ pub fn hero() -> Option<Hero> {
     if !item.collection.is_empty() {
         info.push(title(&item.collection));
     }
+    if let Some(o) = own {
+        info.push(o.plan.words().into());
+    }
+    // (Without a city the sun's times are only rough.)
+    if changes && matches!(own.map(|o| &o.plan), Some(Plan::Sun(_))) && s.state.place.is_none() && crate::widgets::weather::known_place().is_none() {
+        info.push("no weather city".into());
+    }
     // (The site says so in the file's name.)
     if item.file.contains("-4k.") {
         info.push("4K".into());
@@ -660,7 +790,7 @@ pub fn hero() -> Option<Hero> {
     if item.bytes > 0 {
         info.push(format!("{:.1} MB", item.bytes as f64 / 1e6));
     }
-    if kept {
+    if kept && own.is_none() {
         info.push("on this PC".into());
     }
     let mut screens: Vec<String> = names.into_iter().take(count).map(|s| s.name).collect();
@@ -673,6 +803,7 @@ pub fn hero() -> Option<Hero> {
     }
     Some(Hero {
         saved: s.state.saved.contains(&item.id),
+        aspect: { let (w, h) = s.size(&item.id); h / w },
         can_set: !busy && !is_on,
         id: item.id,
         name: item.name,
@@ -690,12 +821,12 @@ pub fn hero() -> Option<Hero> {
 }
 
 pub fn name(id: &str) -> String {
-    store().items.iter().find(|i| i.id == id).map(|i| i.name.clone()).unwrap_or_default()
+    store().item(id).map(|i| i.name).unwrap_or_default()
 }
 
 pub fn is_new(id: &str) -> bool {
     let s = store();
-    !s.state.seen.is_empty() && !s.state.seen.iter().any(|x| x == id)
+    !id.starts_with(OWN) && !s.state.seen.is_empty() && !s.state.seen.iter().any(|x| x == id)
 }
 
 /// The id of the wallpaper in the big picture.
@@ -764,7 +895,16 @@ pub fn set_from_saved(saved: bool) {
 
 /// Deletes the full pictures that are neither saved nor on a screen.
 pub fn remove_unused() {
-    let s = store();
+    let mut s = store();
+    let unused: Vec<String> = s.state.own.iter().map(|o| o.id.clone()).filter(|id| !s.state.saved.contains(id) && s.state.screens.values().all(|x| x.id != *id)).collect();
+    if !unused.is_empty() {
+        for id in &unused {
+            let _ = std::fs::remove_file(dir().join("own").join(id));
+            let _ = std::fs::remove_file(dir().join("thumbs").join(id));
+        }
+        s.state.own.retain(|o| !unused.contains(&o.id));
+        save(&s.state);
+    }
     let used: HashSet<&str> = s.state.saved.iter().map(String::as_str).chain(s.state.screens.values().map(|x| x.id.as_str())).collect();
     for (path, _) in files("full") {
         if path.file_name().and_then(|n| n.to_str()).is_none_or(|n| !used.contains(n)) {
@@ -806,7 +946,7 @@ fn work() {
                 s.workers -= 1;
                 return;
             };
-            let url = s.items.iter().find(|i| i.id == key.0).map(|i| i.thumb.clone());
+            let url = s.item(&key.0).map(|i| i.thumb);
             (key, url)
         };
         let Some(url) = url else { continue };
@@ -828,7 +968,8 @@ fn thumb_file(id: &str, url: &str) -> PathBuf {
 }
 
 fn small((id, w, h): &(String, u32, u32), url: &str) -> Result<Picture, String> {
-    let path = thumb_file(id, url);
+    // (A file of one's own has its small picture made when it's added.)
+    let path = if id.starts_with(OWN) { dir().join("thumbs").join(id) } else { thumb_file(id, url) };
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -839,7 +980,7 @@ fn small((id, w, h): &(String, u32, u32), url: &str) -> Result<Picture, String> 
         }
     };
     let screen = [0.0, 0.0, *w as f32, *h as f32];
-    cut(&bytes, *w, *h, |pic| lay(pic, screen, screen, Fit::Fill, (0.5, 0.5)).0).map(|pixels| Picture { pixels, w: *w, h: *h }).map_err(|e| {
+    cut(&bytes, 0, *w, *h, |pic| lay(pic, screen, screen, Fit::Fill, (0.5, 0.5)).0).map(|pixels| Picture { pixels, w: *w, h: *h }).map_err(|e| {
         let _ = std::fs::remove_file(&path);
         e.to_string()
     })
@@ -849,14 +990,19 @@ fn small((id, w, h): &(String, u32, u32), url: &str) -> Result<Picture, String> 
 
 // ---------------------------------------------------------------- putting one up
 
-fn cut(bytes: &[u8], tw: u32, th: u32, at: impl Fn((f32, f32)) -> Area) -> windows::core::Result<Vec<u8>> {
+fn open_picture(bytes: &[u8]) -> windows::core::Result<BitmapDecoder> {
     let stream = InMemoryRandomAccessStream::new()?;
     let writer = DataWriter::CreateDataWriter(&stream)?;
     writer.WriteBytes(bytes)?;
     writer.StoreAsync()?.get()?;
     writer.DetachStream()?;
     stream.Seek(0)?;
-    let decoder = BitmapDecoder::CreateAsync(&stream)?.get()?;
+    BitmapDecoder::CreateAsync(&stream)?.get()
+}
+
+/// The picture `frame` of the file, cut and scaled to `tw` x `th`.
+fn cut(bytes: &[u8], frame: u32, tw: u32, th: u32, at: impl Fn((f32, f32)) -> Area) -> windows::core::Result<Vec<u8>> {
+    let decoder = open_picture(bytes)?.GetFrameAsync(frame)?.get()?;
     let (w, h) = (decoder.PixelWidth()?, decoder.PixelHeight()?);
     // (A picture far bigger than any screen is not one to unpack.)
     if w < 1 || h < 1 || w > 16_384 || h > 16_384 {
@@ -909,7 +1055,10 @@ fn png(pixels: &[u8], w: u32, h: u32) -> windows::core::Result<Vec<u8>> {
 
 /// The full picture, downloaded if it isn't kept already.
 fn full(item: &Item) -> Result<Vec<u8>, String> {
-    let path = dir().join("full").join(&item.id);
+    let path = dir().join(if item.id.starts_with(OWN) { "own" } else { "full" }).join(&item.id);
+    if item.id.starts_with(OWN) {
+        return std::fs::read(&path).map_err(|e| e.to_string());
+    }
     if let Ok(bytes) = std::fs::read(&path) {
         return Ok(bytes);
     }
@@ -920,17 +1069,17 @@ fn full(item: &Item) -> Result<Vec<u8>, String> {
 
 /// Puts `item` on the screen called `monitor`, showing the part at `pan`.
 fn put_up(item: &Item, monitor: &str, screen: Area, every: Area, how: &Shown) -> Result<(), String> {
-    let bytes = full(item)?;
     let (w, h) = (screen[2] as u32, screen[3] as u32);
     // Windows is handed a picture the screen's own size, so it can't fit or cut it its own way:
     // each screen keeps its own fit. From the original, and kept without loss.
     // (A new name each time: Windows keeps what it has for a name it knows.)
     let at = |pic| lay(pic, screen, every, how.fit, (how.pan, how.tilt)).0;
-    let [x, y, sw, sh] = at(PICTURE_SIZE);
+    let [x, y, sw, sh] = at(store().size(&item.id));
     let folder = dir().join("applied");
-    let path = folder.join(format!("{}-{w}x{h}-{x}_{y}_{sw}x{sh}.png", item.id));
+    let path = folder.join(format!("{}-{}-{w}x{h}-{x}_{y}_{sw}x{sh}.png", item.id, how.frame));
     if !path.exists() {
-        let made = cut(&bytes, w, h, at).and_then(|px| png(&px, w, h)).map_err(|e| {
+        let made = cut(&full(item)?, how.frame, w, h, at).and_then(|px| png(&px, w, h)).map_err(|e| {
+            // (A download that won't unpack is fetched again; one's own file is left alone.)
             let _ = std::fs::remove_file(dir().join("full").join(&item.id));
             e.to_string()
         })?;
@@ -961,13 +1110,14 @@ fn put_up(item: &Item, monitor: &str, screen: Area, every: Area, how: &Shown) ->
 pub fn set_picked() {
     let Some(hero) = hero().filter(|h| h.can_set) else { return };
     let mut s = store();
-    let Some(item) = s.items.iter().find(|i| i.id == hero.id).cloned() else { return };
+    let Some(item) = s.item(&hero.id) else { return };
     s.busy = Some(item.id.clone());
     s.set_failed = false;
     s.pick = item.id.clone();
     let both = hero.screens.len() > 1 && hero.screen == hero.screens.len() - 1;
     s.state.both = both;
-    let how = Shown { id: item.id.clone(), pan: hero.pan.0, tilt: hero.pan.1, fit: hero.fit };
+    let now = moment(&mut s.state);
+    let how = Shown { id: item.id.clone(), pan: hero.pan.0, tilt: hero.pan.1, fit: hero.fit, frame: s.frame(&item.id, now) };
     let started = spawn("wallpaper", move || {
         let found = monitors();
         let every = around(&found.iter().map(|m| area(&m.1)).collect::<Vec<_>>());
@@ -990,6 +1140,7 @@ pub fn set_picked() {
         }
         count_disk();
         notify();
+        wake_keeper();
     });
     if !started {
         s.busy = None;
@@ -1016,7 +1167,7 @@ pub fn screens_changed() {
                 })
             })
         };
-        let item = store().items.iter().find(|i| i.id == how.id).cloned();
+        let item = store().item(&how.id);
         let Some(item) = item.filter(|_| still_ours) else { return };
         let every = around(&found.iter().map(|m| area(&m.1)).collect::<Vec<_>>());
         for (monitor, r) in &found {
@@ -1083,7 +1234,12 @@ fn change() {
     // (A screen that's new while one picture goes over them all joins in.)
     let across = kept.values().find(|x| x.fit == Fit::Across);
     for (monitor, r) in &found {
-        let how = across.or_else(|| kept.get(monitor)).cloned().unwrap_or_default();
+        // (A wallpaper that changes by itself through the day was chosen for that: it stays.)
+        if kept.get(monitor).is_some_and(|x| store().own(&x.id).is_some_and(|o| o.plan.changes())) {
+            done = true;
+            continue;
+        }
+        let how = Shown { frame: 0, ..across.or_else(|| kept.get(monitor)).cloned().unwrap_or_default() };
         match put_up(&item, monitor, area(r), every, &how) {
             Ok(()) => done = true,
             Err(e) => crate::health::log(&format!("daily wallpaper: {e}")),
@@ -1094,6 +1250,178 @@ fn change() {
         s.state.changed = now();
         save(&s.state);
     }
+}
+
+// ---------------------------------------------------------------- one's own, and through the day
+
+/// Whether the desktop on `monitor` still shows what was put there from here.
+fn still_ours(wall: &IDesktopWallpaper, monitor: &str) -> bool {
+    unsafe {
+        wall.GetWallpaper(&HSTRING::from(monitor)).is_ok_and(|p| {
+            let path = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as *const _));
+            Path::new(&path).starts_with(dir().join("applied"))
+        })
+    }
+}
+
+/// Puts the picture of the moment on every screen whose wallpaper changes by itself, and says in
+/// how many milliseconds to look again (None: no screen needs that). Cheap: the pictures are
+/// unpacked on another thread. `window` is told with `msg` when this has to be asked again.
+pub fn scene_look(window: HWND, msg: u32) -> Option<u32> {
+    KEEPER.store(window.0 as isize, Ordering::Relaxed);
+    KEEPER_MSG.store(msg, Ordering::Relaxed);
+    let (due, wait) = {
+        let mut s = store();
+        if !s.state.screens.values().any(|x| s.state.own.iter().any(|o| o.id == x.id && o.plan.changes())) {
+            return None;
+        }
+        let now = moment(&mut s.state);
+        let mut due = Vec::new();
+        let mut wait: Option<u64> = None;
+        for (monitor, shown) in &s.state.screens {
+            let Some(own) = s.own(&shown.id).filter(|o| o.plan.changes()) else { continue };
+            let frame = own.plan.frame(now);
+            if frame != shown.frame {
+                due.push((monitor.clone(), Shown { frame, ..shown.clone() }));
+            }
+            wait = [wait, own.plan.next(now)].into_iter().flatten().min();
+        }
+        (due, wait)
+    };
+    if !due.is_empty() && !TURNING.swap(true, Ordering::SeqCst) {
+        let started = spawn("changing wallpaper", move || {
+            turn(due);
+            TURNING.store(false, Ordering::SeqCst);
+            notify();
+        });
+        if !started {
+            TURNING.store(false, Ordering::SeqCst);
+        }
+    }
+    // (Light and dark have no time of their own: Windows says when they change.)
+    wait.map(|secs| secs.clamp(1, 6 * 3600) as u32 * 1000)
+}
+
+fn turn(due: Vec<(String, Shown)>) {
+    let found = monitors();
+    let every = around(&found.iter().map(|m| area(&m.1)).collect::<Vec<_>>());
+    let Ok(wall) = (unsafe { CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL) }) else { return };
+    for (monitor, how) in due {
+        // (A screen that's away gets its picture when it's back.)
+        let Some((_, r)) = found.iter().find(|m| m.0 == monitor) else { continue };
+        // Chosen elsewhere since (Windows' own settings, another app): it's left alone.
+        if !still_ours(&wall, &monitor) {
+            let mut s = store();
+            s.state.screens.remove(&monitor);
+            save(&s.state);
+            continue;
+        }
+        let Some(item) = store().item(&how.id) else { continue };
+        if let Err(e) = put_up(&item, &monitor, area(r), every, &how) {
+            crate::health::log(&format!("changing wallpaper: {e}"));
+        }
+    }
+}
+
+/// What the page says about adding a file.
+pub fn adding() -> (&'static str, Option<Missing>) {
+    let s = store();
+    match s.refused {
+        _ if s.adding => ("Opening your file", None),
+        Some(Refused::Missing(m)) => (m.words(), Some(m)),
+        Some(Refused::Unreadable) => ("That file couldn't be opened", None),
+        None => ("A Mac .heic changes through the day by itself", None),
+    }
+}
+
+/// Whether Windows has anything that reads .heic files (HEIF Image Extensions brings it).
+fn knows_heic() -> bool {
+    let look = || -> windows::core::Result<bool> {
+        for decoder in BitmapDecoder::GetDecoderInformationEnumerator()? {
+            for kind in decoder.FileExtensions()? {
+                if kind.to_string().eq_ignore_ascii_case(".heic") {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    };
+    // (Asked and not answered: don't send anyone to the Store for nothing.)
+    look().unwrap_or(true)
+}
+
+/// The file's pictures tried out and its small picture made. Ok: its size and notes.
+fn take_in(bytes: &[u8], id: &str) -> Result<((u32, u32), Plan), Refused> {
+    let heic = bytes.get(4..8) == Some(b"ftyp") && bytes.get(8..12).is_some_and(|b| [b"heic", b"heix", b"heim", b"heis", b"mif1", b"msf1"].iter().any(|x| b == *x));
+    let unreadable = |e: windows::core::Error| {
+        crate::health::log(&format!("own wallpaper: {e}"));
+        // (Without the HEIF component Windows has nothing that reads the file at all.)
+        // (Windows Server has its name for it and still can't start it: "component" errors.)
+        let no_part = [0x8898_2F50, 0x8898_2F8B].contains(&(e.code().0 as u32));
+        if heic && (no_part || !knows_heic()) { Refused::Missing(Missing::Heif) } else { Refused::Unreadable }
+    };
+    let decoder = open_picture(bytes).map_err(unreadable)?;
+    let count = decoder.FrameCount().map_err(unreadable)?;
+    let plan = crate::dynamic::read(bytes).within(count);
+    let frame = plan.cover();
+    let picture = decoder.GetFrameAsync(frame).and_then(|f| f.get()).map_err(unreadable)?;
+    let (w, h) = (picture.PixelWidth().map_err(|_| Refused::Unreadable)?, picture.PixelHeight().map_err(|_| Refused::Unreadable)?);
+    let (tw, th) = (960, (960 * h / w.max(1)).max(1));
+    // (The notes and the boxes read; unpacking the picture itself is what wants HEVC.)
+    let pixels = cut(bytes, frame, tw, th, |_| [0.0, 0.0, tw as f32, th as f32]).map_err(|_| if heic { Refused::Missing(Missing::Hevc) } else { Refused::Unreadable })?;
+    let made = png(&pixels, tw, th).map_err(|_| Refused::Unreadable)?;
+    std::fs::create_dir_all(dir().join("thumbs")).and_then(|_| write(&dir().join("thumbs").join(id), &made)).map_err(|_| Refused::Unreadable)?;
+    Ok(((w, h), plan))
+}
+
+/// Adds the file at `path` to the page, on a thread of its own.
+pub fn add_file(path: PathBuf) {
+    {
+        let mut s = store();
+        if s.adding {
+            return;
+        }
+        s.adding = true;
+        s.refused = None;
+    }
+    let started = spawn("own wallpaper", move || {
+        let added = add(&path);
+        {
+            let mut s = store();
+            s.adding = false;
+            match added {
+                Ok(own) => {
+                    s.pick = own.id.clone();
+                    s.pan = None;
+                    s.state.own.retain(|o| o.id != own.id);
+                    s.state.own.insert(0, own);
+                    save(&s.state);
+                }
+                Err(why) => s.refused = Some(why),
+            }
+        }
+        count_disk();
+        notify();
+    });
+    if !started {
+        store().adding = false;
+    }
+}
+
+fn add(path: &Path) -> Result<Own, Refused> {
+    if std::fs::metadata(path).map_or(true, |m| m.len() > OWN_MAX) {
+        return Err(Refused::Unreadable);
+    }
+    let bytes = std::fs::read(path).map_err(|_| Refused::Unreadable)?;
+    // Named after what's in it, so the same file added twice is one.
+    let stamp = bytes.iter().step_by(61).fold(0xcbf29ce484222325u64 ^ bytes.len() as u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let id = format!("{OWN}{stamp:016x}");
+    let (size, plan) = take_in(&bytes, &id)?;
+    let folder = dir().join("own");
+    std::fs::create_dir_all(&folder).and_then(|_| write(&folder.join(&id), &bytes)).map_err(|_| Refused::Unreadable)?;
+    let name = path.file_stem().map(|n| n.to_string_lossy().chars().take(40).collect()).unwrap_or_else(|| "Your picture".into());
+    Ok(Own { id, name, size, plan })
 }
 
 #[cfg(test)]
