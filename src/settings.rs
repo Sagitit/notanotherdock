@@ -3508,7 +3508,8 @@ impl Settings {
             self.motion.dirty = Some(join(Some(d), rect(d.left, d.top + by as f32, d.right, d.bottom + by as f32)));
         }
         let strip = if by < 0 { r(area.left, area.bottom + by, area.right, area.bottom) } else { r(area.left, area.top, area.right, area.top + by) };
-        self.paint(Some(strip)).is_ok() && self.paint(Some(r(area.right, area.top, self.w as i32, area.bottom))).is_ok()
+        // (The bar runs the window's whole height, past whatever stays put above the page.)
+        self.paint(Some(strip)).is_ok() && self.paint(Some(r(area.right, 0, self.w as i32, self.h as i32))).is_ok()
     }
 
     /// Where the tabs' bar and its swollen pill are drawn.
