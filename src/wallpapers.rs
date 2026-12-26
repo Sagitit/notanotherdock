@@ -425,6 +425,8 @@ pub struct Hero {
     pub screen: usize,
     /// The screen's width over its height.
     pub shape: f32,
+    /// The narrowest of all the screens' shapes.
+    pub tallest: f32,
     pub pan: f32,
     pub button: &'static str,
     pub can_set: bool,
@@ -510,6 +512,7 @@ pub fn hero() -> Option<Hero> {
         id: item.id,
         name: item.name,
         info: info.join(", "),
+        tallest: screens.iter().map(|s| s.size.0 as f32 / s.size.1 as f32).fold(f32::MAX, f32::min),
         screens: screens.into_iter().map(|s| s.name).collect(),
         screen,
         shape: size.0 as f32 / size.1 as f32,
