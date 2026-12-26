@@ -286,7 +286,10 @@ pub fn hub() -> Hub {
 }
 
 /// What to say while BatteryHub isn't running (short: the panels give it one line).
-pub const HUB_NOTE: &str = "USB receiver devices need BatteryHub";
+pub const HUB_NOTE: &str = "USB receivers need BatteryHub";
+
+/// What a connected device that shares no battery level shows in place of one.
+pub const NO_LEVEL: &str = "No level";
 
 const HUB_DOWNLOAD: &str = "https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/releases/latest";
 
@@ -598,7 +601,7 @@ impl Widget for BatteryWidget {
         let rings: Vec<_> = self.devices.iter().flatten().map(|d| crate::cards::Ring { symbol: symbol(d.kind), name: d.name.clone(), value: format!("{}%", d.percent), full: d.percent as f32 / 100.0, charging: d.charging, fizzes: self.motion && d.charging && d.percent < 100 }).collect();
         let mut rings = rings;
         for name in SILENT.lock().map(|s| s.clone()).unwrap_or_default() {
-            rings.push(crate::cards::Ring { symbol: symbol(kind(&name)), name, value: "No level".into(), full: 0.0, charging: false, fizzes: false });
+            rings.push(crate::cards::Ring { symbol: symbol(kind(&name)), name, value: NO_LEVEL.into(), full: 0.0, charging: false, fizzes: false });
         }
         let mut e = vec![Entry::Header("Batteries".into())];
         e.extend(rings.chunks(4).map(|row| Entry::Card { id: None, card: crate::cards::Card::Rings(row.to_vec()) }));

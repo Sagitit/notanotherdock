@@ -82,7 +82,7 @@ impl Kind {
             Kind::Clock => "The time here, or in four cities.",
             Kind::Weather => "Now, the next hours and the days ahead.",
             Kind::Stocks => "One price, or your whole list.",
-            Kind::Batteries if crate::widgets::battery::hub() != crate::widgets::battery::Hub::Running => "USB receiver devices need BatteryHub.",
+            Kind::Batteries if crate::widgets::battery::hub() != crate::widgets::battery::Hub::Running => "USB receivers need BatteryHub.",
             Kind::Batteries => "How full your devices are.",
             Kind::Music => "The song, with its buttons.",
             Kind::Usage => "Processor, memory and graphics.",
