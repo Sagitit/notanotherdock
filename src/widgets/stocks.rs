@@ -211,6 +211,8 @@ fn open_quote(q: &Quote) {
 }
 
 pub struct StocksWidget {
+    /// Not all of them are on show: the wheel moves them on.
+    hidden: bool,
     quotes: Vec<Quote>,
     stale: bool,
     want: usize,
@@ -225,7 +227,7 @@ pub struct StocksWidget {
 impl Default for StocksWidget {
     fn default() -> Self {
         WANTED.fetch_add(1, Ordering::Relaxed);
-        StocksWidget { quotes: Vec::new(), stale: false, want: 0, shown: Vec::new(), turn: 0, flow: Default::default(), drawn_first: 0 }
+        StocksWidget { quotes: Vec::new(), stale: false, want: 0, shown: Vec::new(), turn: 0, flow: Default::default(), drawn_first: 0, hidden: false }
     }
 }
 
@@ -301,7 +303,9 @@ impl Widget for StocksWidget {
         if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
             self.shown.clear();
-            ROTATE.store(self.quotes.len() > 1, Ordering::Relaxed);
+            // (The next one's price shows too once there's a second row.)
+            self.hidden = message.is_none() && self.quotes.len() > 1 + usize::from(super::paint::rail_extra(ctx) >= 2);
+            ROTATE.store(self.hidden, Ordering::Relaxed);
             if message.is_some() {
                 let value = if self.want == 0 { "Set up" } else if self.stale { "Offline" } else { "…" };
                 return super::paint::rail_tile(ctx, surface, "Stocks", Face::Text, value, 0);
@@ -326,6 +330,7 @@ impl Widget for StocksWidget {
                 &[("Market", market), second]);
         }
         if let Some(m) = message {
+            self.hidden = false;
             ROTATE.store(false, Ordering::Relaxed);
             // No quotes drawn: none can still be moving (or it would redraw every frame).
             self.flow.reset();
@@ -344,7 +349,8 @@ impl Widget for StocksWidget {
             let turn = chips::Turn { first: &mut first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;
             // (Too narrow for them all, they take turns, from the one on show.)
-            ROTATE.store(!shown.all, Ordering::Relaxed);
+            self.hidden = !shown.all;
+            ROTATE.store(self.hidden, Ordering::Relaxed);
             self.shown = shown.items;
             return Ok(shown.drawn);
         }
@@ -368,6 +374,7 @@ impl Widget for StocksWidget {
         let n = self.quotes.len();
         let all = super::pages::shown(&widths, 0, w - 2.0 * pad, gap).len() == n;
         let rotate = !all;
+        self.hidden = rotate;
         ROTATE.store(rotate, Ordering::Relaxed);
         let first = self.turn % n;
         self.shown = super::pages::shown(&widths, first, w - 2.0 * pad, gap);
@@ -420,7 +427,7 @@ impl Widget for StocksWidget {
 
     fn scroll(&mut self, steps: i32) -> bool {
         let n = self.quotes.len();
-        if n < 2 {
+        if n < 2 || !self.hidden {
             return false;
         }
         let t = super::pages::scrolled(self.turn % n, n, steps);

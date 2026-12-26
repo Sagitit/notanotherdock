@@ -348,7 +348,8 @@ impl Widget for BatteryWidget {
         };
         if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
-            self.scrolls = devices.len() > 1;
+            // (The next one shows too once there's a second row.)
+            self.scrolls = devices.len() > 1 + usize::from(super::paint::rail_extra(ctx) >= 2);
             self.first %= devices.len().max(1);
             self.shown = devices.len().min(1);
             if let Some(d) = devices.get(self.first) {
@@ -381,7 +382,7 @@ impl Widget for BatteryWidget {
             let chips: Vec<_> = devices.iter().map(|d| chips::Chip::Battery { symbol: symbol(d.kind), percent: d.percent.min(100) as u8, charging: d.charging, swing, time, name: d.name.clone() }).collect();
             let turn = chips::Turn { first: &mut self.first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;
-            (self.shown, self.scrolls) = (shown.items.len(), devices.len() > 1);
+            (self.shown, self.scrolls) = (shown.items.len(), !shown.all);
             return Ok(shown.drawn);
         }
         // Each device: its icon, (a bolt), its %.
@@ -402,7 +403,7 @@ impl Widget for BatteryWidget {
         let shown = on_show.len();
         let used = 2.0 * pad + on_show.iter().map(|&k| widths[k]).sum::<f32>() + gap * shown.saturating_sub(1) as f32;
         self.shown = shown;
-        self.scrolls = devices.len() > 1;
+        self.scrolls = !all;
         // Made wider or narrower, each device glides to its place (scrolled on, they slide in whole).
         if self.first != self.drawn_first {
             self.flow.jump();
@@ -616,5 +617,17 @@ mod tests {
         assert_eq!(tidy("ps:09cc:1"), "PS4 controller");
         assert_eq!(tidy("ps:1234:1"), "PlayStation controller");
         assert_eq!(tidy("redragon_evision:226F"), "Redragon Evision");
+    }
+
+    #[test]
+    fn the_wheel_moves_them_on_only_when_some_dont_fit() {
+        let dev = |id: &str| Device { id: id.into(), name: id.into(), percent: 50, charging: false, kind: Kind::Mouse, hidden: false };
+        let mut widget = BatteryWidget::default();
+        widget.devices = Some(vec![dev("a"), dev("b")]);
+        assert!(!widget.scroll(1));
+        assert_eq!(widget.first, 0);
+        widget.scrolls = true;
+        assert!(widget.scroll(1));
+        assert_eq!(widget.first, 1);
     }
 }

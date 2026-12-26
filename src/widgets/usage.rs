@@ -27,8 +27,6 @@ pub(super) struct UsageWidget {
     logo: Option<Arc<(Vec<u8>, u32, u32)>>,
     page: Option<usize>,
     wide: bool,
-    /// Both showing, scrolling still changes which comes first (the dock's looks).
-    swaps: bool,
     flow: super::flow::Flow,
     drawn_first: usize,
 }
@@ -37,7 +35,7 @@ impl UsageWidget {
     pub fn new(provider: Provider) -> Self {
         Self {
             provider, source: provider.subscribe(), reading: Reading::Loading,
-            logo: installed_logo(provider).map(Arc::new), page: None, wide: false, swaps: false, flow: Default::default(), drawn_first: 0,
+            logo: installed_logo(provider).map(Arc::new), page: None, wide: false, flow: Default::default(), drawn_first: 0,
         }
     }
 
@@ -167,7 +165,6 @@ impl Widget for UsageWidget {
         let labels: [_; PERIODS.len()] = std::array::from_fn(|i| quota_label(i, windows[i]));
         let selected = compact_page(self.page, &windows);
         if ctx.cfg.layout.dock_edge.side() {
-            self.wide = false;
             let value = windows[selected].map_or_else(|| "N/A".into(), |w| percentage(w.used));
             let period = match labels[selected].as_ref() {
                 "5-hour" => "5h",
@@ -178,6 +175,8 @@ impl Widget for UsageWidget {
             let heading = if self.logo.is_some() { period } else { &label };
             let used = windows[selected].map(|w| w.used as f32 / 100.);
             let other = 1 - selected;
+            // (Both on show from the second row, or there's no other to show.)
+            self.wide = windows[other].is_none() || super::paint::rail_extra(ctx) >= 2;
             let pct = windows[other].map(|w| percentage(w.used)).unwrap_or_else(|| "N/A".into());
             let first = ("Provider", self.name());
             let second = if windows[other].is_some() { (labels[other].as_ref(), pct.as_str()) }
@@ -199,7 +198,6 @@ impl Widget for UsageWidget {
                 clay,
             }).collect();
             // Liquid glass shows both periods at once.
-            self.swaps = true;
             let chips = if chips::soft(look) {
                 let mut parts: Vec<_> = windows.iter().zip(&labels).filter_map(|(w, label)| w.map(|w| chips::Share {
                     label: match label.as_ref() { "5-hour" => "5 hours", "Weekly" => "This week", other => other }.into(),
@@ -284,7 +282,7 @@ impl Widget for UsageWidget {
     }
 
     fn scroll(&mut self, steps: i32) -> bool {
-        if self.wide && !self.swaps { return false; }
+        if self.wide { return false; }
         let selected = compact_page(self.page, &quota_windows(&self.reading, unix_now()));
         let next = super::pages::scrolled(selected, PERIODS.len(), steps);
         if next == selected { return false; }
@@ -588,7 +586,7 @@ mod tests {
         let reading = Reading::Ready(Snapshot { observed_at: 1, windows: vec![window(300, u64::MAX), window(10_080, u64::MAX)] });
         let mut widget = UsageWidget {
             provider: Provider::Codex, source: Arc::new(Mutex::new(reading.clone())),
-            reading, logo: None, page: None, wide: false, swaps: false, flow: Default::default(), drawn_first: 0,
+            reading, logo: None, page: None, wide: false, flow: Default::default(), drawn_first: 0,
         };
         assert!(widget.scroll(1));
         assert_eq!(widget.page, Some(1));

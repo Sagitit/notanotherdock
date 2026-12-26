@@ -429,6 +429,8 @@ struct Bar {
     held: Option<Held>,
     frost_tint: CompositionColorBrush,
     shown: Words,
+    /// The widgets showing everything they have: the wheel leaves those alone.
+    whole: Vec<WidgetId>,
     parts: Vec<(Part, D2D_RECT_F)>,
     hover: Option<Part>,
     /// Its menu or panel is open: it stays lit.
@@ -447,6 +449,7 @@ thread_local! {
     static BARS: RefCell<Vec<Bar>> = const { RefCell::new(Vec::new()) };
     /// The widgets the bars show (every bar the same), and how they looked when last asked.
     static WIDGETS: RefCell<Vec<Box<dyn Widget>>> = const { RefCell::new(Vec::new()) };
+    static CUT: RefCell<Vec<WidgetId>> = RefCell::default();
     static TURNS: RefCell<std::collections::HashMap<WidgetId, i32>> = RefCell::default();
     /// Turns of the wheel too small to count yet (touchpads and fine wheels send many).
     static WHEEL: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
@@ -589,6 +592,8 @@ fn freshen() {
     if let Some(now) = now {
         // (Stocks' words are long: three of them at most.)
         let most = |id| if id == WidgetId::Stocks { 3 } else { 4 };
+        // (Those with more than the bar ever shows at once.)
+        CUT.with(|c| *c.borrow_mut() = now.iter().filter(|(id, b)| 1 + b.more.len() > most(*id)).map(|(id, _)| *id).collect());
         let now = now.into_iter().map(|(id, b)| {
             let n = 1 + b.more.len() as i32;
             (id, b.turned(turns(id).rem_euclid(n) as usize, most(id)))
@@ -778,6 +783,7 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         held: None,
         frost_tint,
         shown: Words::default(),
+        whole: Vec::new(),
         parts: Vec::new(),
         hover: None,
         open: None,
@@ -1410,6 +1416,7 @@ impl Bar {
             (widest.2, widest.3) = (false, self.lay(&dwrite, widest.1, "medium")?);
         }
         let (any, mut out) = (!widgets.is_empty(), Vec::new());
+        self.whole = widgets.iter().filter(|(id, b, large, _)| (*large || b.more.is_empty()) && !CUT.with(|c| c.borrow().contains(id))).map(|w| *w.0).collect();
         for (id, _, _, (laid, total)) in widgets {
             let Some(r) = from_right(Part::Widget(*id), total) else {
                 out.push(*id);
@@ -2347,7 +2354,9 @@ fn wheel(hwnd: HWND, part: Part, delta: i32) {
                 w.set(sum % 120);
                 sum / 120
             });
-            if sum != 0 && turn(id, -sum.signum()) {
+            // (With everything on show, the wheel does nothing. Music switches players.)
+            let there = id != WidgetId::Music && with(hwnd, |b| b.whole.contains(&id)).unwrap_or(false);
+            if sum != 0 && !there && turn(id, -sum.signum()) {
                 widgets_changed();
                 // Kept for the next start. (Any number of items up to 16 divides this.)
                 if id != WidgetId::Music {

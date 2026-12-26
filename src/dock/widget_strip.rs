@@ -233,7 +233,8 @@ impl Dock {
     pub(super) fn redraw_widget(&mut self, i: usize) -> bool {
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
-        let resizing = matches!(self.strip.held, Some(Held::Resize { .. }));
+        // (By its edge, or by its slider in Settings.)
+        let resizing = matches!(self.strip.held, Some(Held::Resize { .. })) || crate::widgets::resize_held();
         let dur = self.cfg.dock_ms();
         let glide_section = if self.cfg.layout.pill_spacing == 0.0 { glide_firm } else { glide };
         let Some(slot) = self.strip.slots.get_mut(i) else { return false };

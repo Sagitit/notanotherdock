@@ -4606,7 +4606,17 @@ impl Dock {
             return;
         }
         let finish = self.visuals.live.take().is_some();
+        // A widget's width slider: its picture is drawn at the new width at once, so its glass,
+        // the apps and the clock have to be there at once too, as when its edge is dragged.
+        // Gliding after each step of the slider, they'd trail behind and cut it off.
+        let sizing = key.starts_with("width:");
+        if sizing {
+            crate::widgets::set_resize_held(true);
+        }
         self.apply_values(cfg, finish);
+        if sizing {
+            crate::widgets::set_resize_held(false);
+        }
     }
 
     /// The background before this one has faded out.

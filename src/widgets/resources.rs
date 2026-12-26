@@ -390,7 +390,7 @@ impl Widget for ResourcesWidget {
         let (pad, gap, icon_w, size) = (14.0 * s, 16.0 * s, 18.0 * s, 13.0 * s);
         if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
-            self.scrolls = self.items.len() > 1;
+            self.scrolls = self.items.len() > 1 + super::paint::rail_extra(ctx);
             self.first %= self.items.len().max(1);
             if let Some(it) = self.items.get(self.first) {
                 let colour = if ctx.light { (0.08, 0.31, 0.70) } else { (0.55, 0.84, 1.) };
@@ -416,7 +416,7 @@ impl Widget for ResourcesWidget {
             let chips = self.chips();
             let turn = chips::Turn { first: &mut self.first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;
-            self.scrolls = self.chips().len() > 1;
+            self.scrolls = !shown.all;
             return Ok(shown.drawn);
         }
         let item_w: Vec<f32> = self.items.iter().map(|i| icon_w + 6.0 * s + measure(ctx, i.widest, Face::Bold, size).ceil()).collect();
@@ -431,7 +431,7 @@ impl Widget for ResourcesWidget {
         let on_show = super::pages::shown(&item_w, self.first, w - 2.0 * pad, gap);
         let shown = on_show.len();
         let used = 2.0 * pad + on_show.iter().map(|&k| item_w[k]).sum::<f32>() + gap * shown.saturating_sub(1) as f32;
-        self.scrolls = n > 1;
+        self.scrolls = !all;
         // What's shown sits in the middle of the glass; made wider or narrower, each glides to its
         // place (scrolled on to others, they slide in whole instead).
         let x0 = ((w - used) / 2.0 + pad).round();

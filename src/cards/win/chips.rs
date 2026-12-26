@@ -81,7 +81,7 @@ pub struct Turn<'a> {
 pub struct Shown {
     pub drawn: Drawn,
     pub items: Vec<usize>,
-    /// They're all on show.
+    /// Everything is on show: there's nothing for the wheel to bring.
     pub all: bool,
 }
 
@@ -410,7 +410,6 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let wanted: Vec<f32> = each.clone();
     let joins: Vec<Option<(f32, f32)>> = sizes.iter().map(|z| z.join.map(|j| (px(j.0), px(j.1)))).collect();
     let pick = |first: usize, room: f32| picked(&wanted, &joins, first, room, gap);
-    let all = pick(0, w - 2.0 * pad).0.len() == each.len();
     let first = (*turn.first).min(chips.len().saturating_sub(1));
     let (items, lead) = pick(first, w - 2.0 * pad);
     // Scrolled on to others, they slide in whole; made wider or narrower, one that comes in or goes opens or closes between the others.
@@ -520,6 +519,9 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let form = if chips.len() == 1 { if w + 0.5 >= whole { 2 } else { 1 } } else { items.len() as u8 };
     // A single live tile turns over by itself now and then.
     let page = if matches!(chips, [Chip::Weather { .. }]) { face as u32 } else { first as u32 };
+    // (Liquid glass's usage is one chip: its second period can be what doesn't fit.)
+    let cut = matches!(chips, [Chip::Limits { parts, .. }] if soft && parts.len() > 1 && each[0] / s + 1.0 < sizes[0].most);
+    let all = items.len() == chips.len() && !cut;
     Ok(Shown { drawn: Drawn { w, zones: vec![[0.0, w]], lights, min, max, form, page, eases: true, ground: None }, items, all })
 }
 

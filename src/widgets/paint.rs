@@ -346,6 +346,11 @@ pub fn rail_details(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, f
         form: extra as u8 + 1, page: page as u32, ..Default::default() })
 }
 
+/// How many rows under its reading a side dock's widget has been made tall enough for.
+pub fn rail_extra(ctx: &Ctx) -> usize {
+    (ctx.preferred_form.unwrap_or(1).saturating_sub(1) as usize).min(2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::hover_shape;
