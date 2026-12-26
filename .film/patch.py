@@ -40,3 +40,6 @@ m = re.search(r'\n( *)let label = if p\.row\.key\.starts_with\("width:"\)', s)
 if m:
     s = s[:m.start()] + '\n' + m[1] + 'if p.row.key.starts_with("width:") { let _ = std::fs::write("D:\\\\slider.txt", format!("{} {} {} {} {}", p.row.key, p.ctl.left, p.ctl.top, p.ctl.right, p.ctl.bottom)); }' + s[m.start():]
     open("src/settings.rs", "w", encoding="utf8", newline="\n").write(s)
+sub("src/settings.rs", "            navigation: Navigation {\n                page: 0,\n                sub: Some(first_tab(0)),", """            navigation: Navigation {
+                page: std::env::var("PAGE").ok().and_then(|p| p.split(':').next()?.parse().ok()).unwrap_or(0),
+                sub: match std::env::var("PAGE") { Ok(p) => p.split(':').nth(1).and_then(|c| c.parse().ok()), Err(_) => Some(first_tab(0)) },""")

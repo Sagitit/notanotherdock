@@ -187,6 +187,7 @@ impl Dock {
             gw: f32::NAN,
             form: None,
             form_at: None,
+            sprung: None,
             page: None,
             ghost,
             ground,
@@ -393,6 +394,19 @@ impl Dock {
             _ => slot.content_width,
         };
         let glass_w = crate::widgets::slot::elastic_width(extent, slot.stretch);
+        // Blocks with colours of their own stretch with their glass, and spring back with it: their
+        // picture is made as wide as it (the shape it's cut to keeps its corners). Liquid glass's
+        // fills are drawn past their ends instead.
+        if !self.cfg.layout.dock_edge.side() && self.cfg.dock_look().is_some_and(|l| !crate::cards::win::chips::soft(l)) {
+            let now = std::time::Instant::now();
+            if slot.stretch != 0.0 {
+                slot.sprung = Some(now + std::time::Duration::from_millis(2 * dur as u64));
+            }
+            let fill = slot.sprung.is_some_and(|until| until > now);
+            for b in [&slot.brush, &slot.spare_brush] {
+                let _ = b.SetStretch(if fill { CompositionStretch::Fill } else { CompositionStretch::None });
+            }
+        }
         let grew = slot.content_width > 0. && glass_w != slot.state.w;
         if grew {
             slot.state.redrawn(glass_w);

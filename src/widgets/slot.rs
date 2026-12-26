@@ -89,6 +89,8 @@ pub struct WidgetSlot {
     pub scroll_dir: i32,
     /// How far (px) its edge is pulled past its narrowest or widest (see `stretch`).
     pub stretch: f32,
+    /// Until when its picture follows its glass's width: it's springing back from a stretch.
+    pub sprung: Option<std::time::Instant>,
     /// Last successful paint, before temporary edge resistance.
     pub content_width: f32,
     /// How wide it is with nothing in its way (and the width it was set to then), and how wide it
