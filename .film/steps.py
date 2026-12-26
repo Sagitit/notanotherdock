@@ -16,6 +16,7 @@ def start(page=True):
     p = subprocess.Popen([exe, "--settings"] if page else [exe]); time.sleep(12)
     if page:
         s = u.GetDpiForWindow(C.c_void_p(u.FindWindowW("HarborDockSettings", None))) / 96
+        print("window", window(), "scale", s, "alive", p.poll() is None)
         click(int(100 * s), int(149 * s), 9)
     return p
 def end(p): print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True); time.sleep(3)
@@ -27,6 +28,9 @@ def key(vk=0, scan=0, flags=0):
     for up in (0, 2):
         i = IN(type=1); i.ki = KI(vk, scan, flags | up, 0, 0); u.SendInput(1, C.byref(i), C.sizeof(IN))
 def choose(name):
+    if not os.path.exists(parts):
+        img = ImageGrab.grab(); send("lost", img.resize((img.width // 2, img.height // 2)))
+        for f in glob.glob(cfgd + r"\*.log"): print("LOG", f, open(f, errors="replace").read()[-3000:])
     go(200, 4)
     print("dialog", bool(u.FindWindowW(None, "Choose a wallpaper")))
     for ch in heic + "\\" + name + ".heic": key(0, ord(ch), 4)
@@ -52,7 +56,7 @@ config(); print("python", sys.version)
 resolution(1920, 1080)
 import platform
 if "Server" in platform.release():
-    p = start(); choose("day"); shot("miss-1-heif"); print("STATE heif-missing own", len(state().get("own", [])))
+    p = start(); choose("day"); shot("miss-1-heif"); [print("LOG", open(f, errors="replace").read()[-600:]) for f in glob.glob(cfgd + r"\*.log")]; print("STATE heif-missing own", len(state().get("own", [])))
     print(subprocess.run("winget install --id 9PMMSR1CGPWG --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity", shell=True, capture_output=True, text=True, errors="replace").stdout[-200:])
     time.sleep(5); choose("day"); shot("miss-2-hevc"); print("STATE hevc-missing own", len(state().get("own", []))); end(p)
     sys.exit()
