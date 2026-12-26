@@ -21,9 +21,9 @@ const BACK: f32 = 0.7;
 /// The soft glow just inside the lit edge, at its brightest.
 const GLOW: f32 = 0.22;
 /// The dark hairline at the very edge.
-const HAIR: f32 = 0.12;
+const HAIR: f32 = 0.08;
 /// The soft shade just inside the edge where no light falls on it.
-const HOLLOW: f32 = 0.14;
+const HOLLOW: f32 = 0.07;
 
 /// The light an edge facing `(x, y)` (a unit vector out of the glass) catches, `SPLAY` to 1.
 fn facing(x: f32, y: f32) -> f32 {
@@ -39,7 +39,7 @@ fn pixels(radius: f32, s: f32, rim: f32) -> (Vec<u8>, u32, f32) {
     let k = r.ceil().max(1.0) + 1.0;
     let side = 2 * k as u32 + 1;
     let half = side as f32 / 2.0;
-    let line = s.max(1.0);
+    let line = (1.25 * s).max(1.0);
     let hair = (0.75 * s).max(1.0);
     // (Never far enough in to reach the middle, which is stretched over the whole piece.)
     let sigma = (2.5 * s).min(k / 3.0).max(0.5);
@@ -68,7 +68,7 @@ fn pixels(radius: f32, s: f32, rim: f32) -> (Vec<u8>, u32, f32) {
         let deep = (-d - hair - line).max(0.0);
         // (None past the inset: the middle stays clear.)
         let glow = if -d >= hair + line && -d <= k { GLOW * (-(deep * deep) / (2.0 * sigma * sigma)).exp() } else { 0.0 };
-        let white = (rim * lit * (1.5 * on_line.max(0.0) + glow)).clamp(0.0, 1.0);
+        let white = (rim * lit * (1.75 * on_line.max(0.0) + glow)).clamp(0.0, 1.0);
         let dark = HAIR * (inside - cover(d + hair)).max(0.0) * (1.0 - 0.6 * lit) * rim.min(0.65) / 0.65;
         let hollow = if -d >= hair && -d <= k { HOLLOW * (1.0 - lit) * (-(d * d) / (2.0 * sigma * sigma * 2.0)).exp() * rim.min(0.65) / 0.65 } else { 0.0 };
         let dark = dark + hollow * (1.0 - dark);

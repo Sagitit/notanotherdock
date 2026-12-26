@@ -231,6 +231,11 @@ impl Drop for Shade {
 }
 
 /// How far down (DIPs) and how strong each layer of that shadow is; nothing unless asked for.
+pub fn under_white(c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) -> &'static [(f32, f32)] {
+    // (Dark words, on light glass, need none.)
+    if c.r.min(c.g).min(c.b) > 0.8 { &[(1.6, 0.18), (0.8, 0.3)] } else { &[] }
+}
+
 pub fn shade(c: Rgb) -> &'static [(f32, f32)] {
     if SHADED.get() && c.0.min(c.1).min(c.2) > 0.8 { &[(1.6, 0.22), (0.8, 0.38)] } else { &[] }
 }

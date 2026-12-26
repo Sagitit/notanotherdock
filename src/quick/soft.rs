@@ -473,6 +473,10 @@ impl Pen<'_> {
             let sign = self.write.CreateEllipsisTrimmingSign(&fmt)?;
             fmt.SetTrimming(&cut, &sign)?;
             let wide: Vec<u16> = t.encode_utf16().collect();
+            for &(down, strength) in crate::cards::under_white(c) {
+                let under = D2D_RECT_F { top: r.top + down * self.s, bottom: r.bottom + down * self.s, ..r };
+                self.ctx.DrawText(&wide, &fmt, &under, &self.brush(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: strength * c.a })?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            }
             self.ctx.DrawText(&wide, &fmt, &r, &self.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
         Ok(())

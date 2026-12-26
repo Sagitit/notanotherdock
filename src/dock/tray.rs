@@ -131,17 +131,19 @@ impl Dock {
         // How far in from the edge the glass bends light from, and how wide the bent band is.
         // Preserve an undistorted centre even for short, highly rounded pills.
         let half = self.metrics().plate_h * 0.5;
-        let band = (r * 0.65).max(6.0*s).min(half*0.64).max(1.);
-        // (No further than the dock window reaches below the glass.)
-        let reach = crate::gfx::bend_depth(band, self.cfg.appearance.liquid_bend * s).min(self.margin_px());
+        let band = (r * 0.5).max(6.0*s).min(half*0.64).max(1.);
+        let out = crate::gfx::bend_depth(band, self.cfg.appearance.liquid_bend * s).min((20.0 * s).round());
+        // (Downwards no further than the dock window reaches below the glass.)
+        let reach = [out, out, out, out.min(self.margin_px())];
         let patch = c.CreateVisualSurface()?;
         patch.SetSourceVisual(&liquid.visual)?;
         // The picture for where the dock rests, also while it slides in and out: following the
         // slide, every piece's bend was worked out anew for each frame, more than a 240 Hz screen
         // has time for.
+        let [left, top, ..] = reach;
         for (prop, expr) in [
-            ("SourceOffset", format!("Vector2(w.RestX + p.Offset.X + p.TransformMatrix._41 - {reach} * p.TransformMatrix._11, w.RestY + p.Offset.Y + p.TransformMatrix._42 - {reach} * p.TransformMatrix._22)")),
-            ("SourceSize", format!("Vector2((p.Size.X + {0}) * p.TransformMatrix._11, (p.Size.Y + {0}) * p.TransformMatrix._22)", 2.0 * reach)),
+            ("SourceOffset", format!("Vector2(w.RestX + p.Offset.X + p.TransformMatrix._41 - {left} * p.TransformMatrix._11, w.RestY + p.Offset.Y + p.TransformMatrix._42 - {top} * p.TransformMatrix._22)")),
+            ("SourceSize", format!("Vector2((p.Size.X + {}) * p.TransformMatrix._11, (p.Size.Y + {}) * p.TransformMatrix._22)", reach[0] + reach[2], reach[1] + reach[3])),
         ] {
             let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
             ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;

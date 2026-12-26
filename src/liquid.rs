@@ -182,6 +182,16 @@ struct Effects {
     shade: ID2D1Effect,
 }
 
+/// How bright a picture is, spread over red, green and blue (Direct2D's 5 by 4 colour matrix).
+fn luma_matrix() -> [u8; 80] {
+    let rows: [[f32; 4]; 5] = [[0.2126, 0.2126, 0.2126, 0.0], [0.7152, 0.7152, 0.7152, 0.0], [0.0722, 0.0722, 0.0722, 0.0], [0.0, 0.0, 0.0, 1.0], [0.0; 4]];
+    let mut out = [0u8; 80];
+    for (to, v) in out.chunks_exact_mut(4).zip(rows.iter().flatten()) {
+        to.copy_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
 impl Effects {
     fn new(ctx: &ID2D1DeviceContext) -> Result<Effects> {
         unsafe {
@@ -189,16 +199,28 @@ impl Effects {
             set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
             let vivid = ctx.CreateEffect(&CLSID_D2D1Saturation)?;
             vivid.SetInput(0, &blur.GetOutput()?, true);
-            let curve = |table: [f32; 5]| -> Result<ID2D1Effect> {
+            let curve = |from: &ID2D1Effect, table: [f32; 5]| -> Result<ID2D1Effect> {
                 let e = ctx.CreateEffect(&CLSID_D2D1TableTransfer)?;
-                e.SetInput(0, &vivid.GetOutput()?, true);
+                e.SetInput(0, &from.GetOutput()?, true);
                 let table: Vec<u8> = table.iter().flat_map(|v| v.to_le_bytes()).collect();
                 for colour in [D2D1_TABLETRANSFER_PROP_RED_TABLE, D2D1_TABLETRANSFER_PROP_GREEN_TABLE, D2D1_TABLETRANSFER_PROP_BLUE_TABLE] {
                     e.SetValue(colour.0 as u32, D2D1_PROPERTY_TYPE_BLOB, &table)?;
                 }
                 Ok(e)
             };
-            let (lift, shade) = (curve(lift_table())?, curve(shade_table())?);
+            let lift = curve(&vivid, lift_table())?;
+            // Dark glass: how much each spot is dimmed follows how bright it is as a whole, and
+            // red, green and blue are dimmed alike, so colours keep their hue.
+            let luma = ctx.CreateEffect(&CLSID_D2D1ColorMatrix)?;
+            luma.SetInput(0, &vivid.GetOutput()?, true);
+            luma.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &luma_matrix())?;
+            let dim = curve(&luma, shade_table())?;
+            let shade = ctx.CreateEffect(&CLSID_D2D1ArithmeticComposite)?;
+            shade.SetInput(0, &vivid.GetOutput()?, true);
+            shade.SetInput(1, &dim.GetOutput()?, true);
+            // (Just the two multiplied.)
+            let times: Vec<u8> = [1.0f32, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+            shade.SetValue(D2D1_ARITHMETICCOMPOSITE_PROP_COEFFICIENTS.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &times)?;
             Ok(Effects { blur, vivid, lift, shade })
         }
     }
@@ -269,16 +291,16 @@ fn lift_table() -> [f32; 5] {
 
 const LIFT: f32 = 0.18;
 
-/// Its twin for dark liquid glass: what's bright behind the glass is lowered by up to `SHADE`, so
-/// white words stay readable over a pale or busy background while dark ones show as clear as before.
+/// Its twin for dark liquid glass: how much of itself each spot keeps, by its brightness. Only
+/// what's very bright is dimmed (white by `SHADE`), so white words stay readable over a pale
+/// background and everything else shows as clear as it is.
 fn shade_table() -> [f32; 5] {
-    [0.0, 0.25, 0.5, 0.75, 1.0].map(|x: f32| x - SHADE * x * x)
+    [1.0, 1.0, 1.0, 1.0 - SHADE * 0.3, 1.0 - SHADE]
 }
 
-// (Light, so the colour behind stays: the words bring a soft shade of their own, see `gfx::halo`.)
-const SHADE: f32 = 0.22;
+const SHADE: f32 = 0.24;
 
-const LIVELY: f32 = 1.25;
+const LIVELY: f32 = 1.12;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tone {
@@ -1168,10 +1190,11 @@ fn only_what_the_region_shows_is_copied() {
 }
 
 #[test]
-fn dark_glass_lowers_only_the_bright() {
+fn dark_glass_dims_only_the_very_bright() {
     let t = shade_table();
-    assert_eq!((t[0], t[4]), (0.0, 1.0 - SHADE));
-    assert!(t.windows(2).all(|w| w[0] < w[1]) && 0.25 - t[1] < 0.03);
+    assert_eq!((t[0], t[2], t[4]), (1.0, 1.0, 1.0 - SHADE));
+    // (What's brighter still shows brighter.)
+    assert!((0..4).all(|i| (i as f32 + 1.0) * 0.25 * t[i + 1] > i as f32 * 0.25 * t[i]));
 }
 
 #[test]

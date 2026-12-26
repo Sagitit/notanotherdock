@@ -182,6 +182,10 @@ impl Calendar {
         let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, c: D2D1_COLOR_F| -> Result<()> {
             let fmt = self.format(ui, weight, align, size * s, true)?;
             let wide: Vec<u16> = txt.encode_utf16().collect();
+            for &(down, strength) in crate::cards::under_white(c) {
+                let under = D2D_RECT_F { top: r.top + down * s, bottom: r.bottom + down * s, ..r };
+                unsafe { ctx.DrawText(&wide, &fmt, &under, &pen.brush(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: strength * c.a })?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL) };
+            }
             unsafe { ctx.DrawText(&wide, &fmt, &r, &pen.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL) };
             Ok(())
         };

@@ -3373,6 +3373,8 @@ pub struct Rounded {
     border: Vec<SpriteVisual>,
     /// The soft shadow a panel of liquid glass casts.
     cast: Option<SpriteVisual>,
+    /// Without the panel's own glass just now (see `bare`).
+    hidden: std::cell::Cell<bool>,
     look: Option<(f32, f32, (u8, u8, u8, u8), bool, (u32, u32), usize, (u8, u8, u8, u8), Option<Ground>)>,
     /// "Scale": how big the corners are against the radius fitted (1: as fitted). Every corner
     /// piece follows it, so a panel growing out of a rounder shape can start with its corners.
@@ -3395,9 +3397,9 @@ fn follow_corners(c: &Compositor, nine: &CompositionNineGridBrush, corners: &Com
 /// the panel's rounded shape. Like
 /// the dock's glass (`Dock::liquid_lens`); it follows the panel as it slides and grows.
 fn lens(c: &Compositor, panel: &ContainerVisual, area: &crate::liquid::Area, r: f32, strength: f32, s: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
-    let band = (r * 0.7).max(8.0 * s).round();
+    let band = (r * 0.5).max(7.0 * s).round();
     // (No further than the window's room round the panel.)
-    let reach = bend_depth(band, strength * s).min((10.0 * s).round());
+    let reach = bend_depth(band, strength * s).min((12.0 * s).round());
     let patch = c.CreateVisualSurface()?;
     patch.SetSourceVisual(&area.visual)?;
     for (prop, expr) in [
@@ -3408,7 +3410,7 @@ fn lens(c: &Compositor, panel: &ContainerVisual, area: &crate::liquid::Area, r: 
         ex.SetReferenceParameter(&HSTRING::from("p"), panel)?;
         patch.StartAnimation(&HSTRING::from(prop), &ex)?;
     }
-    bend(c, panel, &patch, band, reach, mask)
+    bend(c, panel, &patch, band, [reach; 4], mask)
 }
 
 /// Bends `patch`, the picture behind `piece` and `reach` pixels round it, like the rounded edge of
@@ -3418,7 +3420,7 @@ fn lens(c: &Compositor, panel: &ContainerVisual, area: &crate::liquid::Area, r: 
 ///
 /// Red, green and blue bend over slightly different widths, for the faint colour fringe of real
 /// glass. It's all worked out by the compositor, so it follows the piece as it moves and grows.
-pub fn bend(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, reach: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
+pub fn bend(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, reach: Reach, mask: &CompositionBrush) -> Result<CompositionBrush> {
     bent(c, piece, patch, band, reach, mask).or_else(|e| {
         // Glass that bends evenly, without the colours, is better than a dock without glass.
         crate::health::log(&format!("liquid glass bends plainly: {}", e.message()));
@@ -3429,9 +3431,12 @@ pub fn bend(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSu
     })
 }
 
+/// How far past each edge (left, top, right, bottom) the rim gathers the picture from.
+pub type Reach = [f32; 4];
+
 /// `patch`, a picture of `piece` and `reach` pixels round it, drawn into the piece: the middle as
 /// it is, and in a band `band` wide inside each edge, the band's own part and the `reach` outside.
-fn stretched(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, reach: f32, band: f32) -> Result<CompositionNineGridBrush> {
+fn stretched(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, reach: Reach, band: f32) -> Result<CompositionNineGridBrush> {
     let picture = c.CreateSurfaceBrushWithSurface(patch)?;
     picture.SetStretch(CompositionStretch::Fill)?;
     let grid = c.CreateNineGridBrush()?;
@@ -3439,9 +3444,9 @@ fn stretched(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualS
     // Windows measures the insets on the picture as filled out to the size it's drawn at, not on
     // the picture itself, so they depend on the size of the piece. (Taken as plain pixels of the
     // picture, the middle would be stretched too: a short pill would show a smear of a few rows.)
-    for (sides, axis) in [(["Left", "Right"], "X"), (["Top", "Bottom"], "Y")] {
-        let inset = format!("({} * p.Size.{axis} / Max(p.Size.{axis} + {}, 1))", band + reach, 2.0 * reach);
-        for side in sides {
+    for (sides, axis, out) in [(["Left", "Right"], "X", [reach[0], reach[2]]), (["Top", "Bottom"], "Y", [reach[1], reach[3]])] {
+        for (side, this) in sides.into_iter().zip(out) {
+            let inset = format!("({} * p.Size.{axis} / Max(p.Size.{axis} + {}, 1))", band + this, out[0] + out[1]);
             for (prop, expr) in [("Inset", inset.clone()), ("InsetScale", format!("{band} / Max({inset}, 0.01)"))] {
                 let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
                 ex.SetReferenceParameter(&HSTRING::from("p"), piece)?;
@@ -3452,7 +3457,7 @@ fn stretched(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualS
     Ok(grid)
 }
 
-fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, reach: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
+fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, reach: Reach, mask: &CompositionBrush) -> Result<CompositionBrush> {
     // (One stretch, straight from the picture. Stretches of stretches would curve more softly, but
     // Windows gets their insets wrong, and every layer more costs time on every frame.)
     //
@@ -3481,9 +3486,9 @@ fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurfac
 const FRINGE: f32 = 0.1;
 
 /// How far outside the glass its rim gathers the picture from, for a bend setting of `bend`
-/// pixels: more for a stronger bend, never more than the band is wide.
+/// pixels: more for a stronger bend, up to nearly twice the band.
 pub fn bend_depth(band: f32, bend: f32) -> f32 {
-    (band * (1.0 - (-bend / band.max(1.0)).exp())).round()
+    (band * 1.8 * (1.0 - (-bend / band.max(1.0)).exp())).round()
 }
 
 impl Rounded {
@@ -3508,11 +3513,12 @@ impl Rounded {
         if let Some(p) = &corners {
             let _ = p.InsertScalar(&HSTRING::from("Scale"), 1.0);
         }
-        Rounded { ground: None, layers, border: Vec::new(), cast: None, look: None, corners, radius: 0.0 }
+        Rounded { ground: None, layers, border: Vec::new(), cast: None, hidden: Default::default(), look: None, corners, radius: 0.0 }
     }
 
     /// Without the panel's own glass (its blur, tint and edge): only what's drawn on it shows.
     pub fn bare(&self, bare: bool) {
+        self.hidden.set(bare);
         for (sprite, _) in self.layers.iter().filter(|(_, b)| b.cast::<CompositionSurfaceBrush>().is_err()) {
             let _ = sprite.SetIsVisible(!bare);
         }
@@ -3618,12 +3624,6 @@ impl Rounded {
         for old in self.border.drain(..).chain(self.cast.take()) {
             let _ = panel.Children()?.Remove(&old);
         }
-        let dim = liquid && !cfg.glass().light;
-        for (sprite, brush) in &self.layers {
-            if brush.cast::<CompositionSurfaceBrush>().is_ok() {
-                halo(sprite, brush, scale, dim)?;
-            }
-        }
         if liquid {
             // The panel's soft shadow, under its glass (which hides all of it but what spills out).
             let cast = c.CreateSpriteVisual()?;
@@ -3635,6 +3635,7 @@ impl Rounded {
             shadow.SetColor(Color { A: 255, R: 0, G: 0, B: 0 })?;
             shadow.SetOpacity(0.35)?;
             cast.SetShadow(&shadow)?;
+            cast.SetIsVisible(!self.hidden.get())?;
             panel.Children()?.InsertAtBottom(&cast)?;
             self.cast = Some(cast);
             // (Sized by this panel's own scale: `thick`.)
@@ -3833,8 +3834,8 @@ impl Shards {
         body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
         match &self.area {
             Some(area) => {
-                let band = (r * 0.8).max(5.0 * s).min(w.min(h) * 0.34).max(1.0);
-                let reach = bend_depth(band, f32::from_bits(self.look.1) * s).min((8.0 * s).round());
+                let band = (r * 0.45).max(5.0 * s).min(w.min(h) * 0.34).max(1.0);
+                let reach = bend_depth(band, f32::from_bits(self.look.1) * s).min((11.0 * s).round());
                 let patch = c.CreateVisualSurface()?;
                 patch.SetSourceVisual(&area.visual)?;
                 for (prop, expr) in [
@@ -3850,7 +3851,7 @@ impl Shards {
                     ex.SetReferenceParameter(&HSTRING::from("q"), &holder)?;
                     patch.StartAnimation(&HSTRING::from(prop), &ex)?;
                 }
-                body.SetBrush(&bend(c, &holder, &patch, band, reach, &mask)?)?;
+                body.SetBrush(&bend(c, &holder, &patch, band, [reach; 4], &mask)?)?;
             }
             None => body.SetBrush(&crate::effects::vivid_masked(c, &c.CreateHostBackdropBrush()?.cast()?, &mask, 1.7)?)?,
         }
@@ -5112,7 +5113,7 @@ fn a_stronger_bend_reaches_further_out() {
     let band = 16.0;
     let depth = [0.0, 6.0, 12.0, 28.0, 40.0].map(|b| bend_depth(band, b));
     assert_eq!(depth[0], 0.0);
-    assert!(depth.windows(2).all(|r| r[0] <= r[1]) && depth[4] <= band && depth[1] > 0.0, "{depth:?}");
+    assert!(depth.windows(2).all(|r| r[0] <= r[1]) && depth[4] <= band * 2.0 && depth[1] > 0.0, "{depth:?}");
 }
 
 #[test]
@@ -5130,7 +5131,7 @@ fn windows_takes_the_bent_glass() {
         let patch = c.CreateVisualSurface().unwrap();
         patch.SetSourceVisual(&piece).unwrap();
         let mask: CompositionBrush = gfx.rounded_brush(20.0, None).unwrap().cast().unwrap();
-        bent(c, &piece, &patch, 20.0, 16.0, &mask).unwrap();
+        bent(c, &piece, &patch, 20.0, [16.0; 4], &mask).unwrap();
     }
 }
 

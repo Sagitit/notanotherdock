@@ -128,7 +128,7 @@ impl Dock {
         let ghost = c.CreateSpriteVisual()?;
         ghost.SetBrush(&spare_cut)?;
         // (Both pictures bring their words' soft shade with them on dark liquid glass.)
-        let dim = self.cfg.glass().liquid && !self.cfg.glass().light;
+        let dim = self.cfg.glass().liquid && !self.cfg.glass().light && !self.cfg.liquid_colour();
         crate::gfx::halo(&sprite, &brush.cast()?, m.s, dim)?;
         crate::gfx::halo(&ghost, &spare_brush.cast()?, m.s, dim)?;
         ghost.SetSize(v2(1.0, m.plate_h))?;
