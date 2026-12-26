@@ -569,8 +569,8 @@ impl Quick {
         };
         let part = |k: f32, draw: &dyn Fn() -> Result<()>| if k > 0.01 { crate::gfx::faded(pen.ctx, k, draw) } else { Ok(()) };
         part(1.0 - tall, &|| {
-            art(12.0, 14.0, 36.0, 9.0)?;
-            words(56.0, 15.0, 46.0)?;
+            // Two cells wide, there's room for the song or its picture, not both: the song.
+            words(16.0, 15.0, 45.0)?;
             buttons(Size::Medium)
         })?;
         part(tall * (1.0 - full), &|| {
