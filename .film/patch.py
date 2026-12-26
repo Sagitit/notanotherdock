@@ -14,7 +14,7 @@ sub("src/dock.rs", "    fn publish_icon_spots(&self) {\n", '''    fn publish_ico
                 }
             }
             for (s, x) in self.strip.slots.iter().zip(&self.layout.widget_left) {
-                out += &format!("widget|{}|{}|{}\\n", s.widget.id(), at.left + (*x + s.state.w / 2.0) as i32, y);
+                out += &format!("widget|{:?}|{}|{}\\n", s.widget.id(), at.left + (*x + s.state.w / 2.0) as i32, y);
             }
             let _ = std::fs::write("D:\\\\spots.txt", out);
         }
