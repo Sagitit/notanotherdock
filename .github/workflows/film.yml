@@ -1,4 +1,4 @@
-# TEMPORARY: test and film. Removed before this is done.
+# TEMPORARY: test and film (second run). Removed before this is done.
 name: Film
 on:
   push:
@@ -23,16 +23,10 @@ jobs:
       - name: Film
         run: |
           mkdir D:\run\after,D:\run\before -Force | Out-Null
-          git worktree add D:\before c906a56
-          Copy-Item -Recurse .film D:\before\.film
-          foreach ($which in 'before','after') {
-            if ($which -eq 'before') { Push-Location D:\before }
-            python .film\patch.py
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            cargo "+$env:RUST_TOOLCHAIN" build --release
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            copy D:\t\release\not-another-dock.exe D:\run\$which\dockhunt.exe
-            if ($which -eq 'before') { Pop-Location }
-          }
+          python .film\patch.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$env:RUST_TOOLCHAIN" build --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
           python -m pip -q install pillow
           python .film\quick.py

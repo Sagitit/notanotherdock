@@ -140,6 +140,34 @@ def run(recording, grab, which):
     print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True); time.sleep(2)
 def press_(n, secs):
     move(spot(n)); time.sleep(.3); click(); time.sleep(secs)
-run(False, False, "before"); run(False, False, "after")
+run(False, False, "after")
 scene("drags", lambda: run(True, True, "after"))
+# Every button's own movement, in liquid glass and in a Windows look.
+open(r"D:\noact.txt", "w").write("x")
+NAMES = ["Wifi", "Bluetooth", "Mute", "Hdr", "PowerMode", "DarkMode", "NightLight", "Snip", "Project", "Cast", "Accessibility", "LiveCaptions"]
+IDS = ["wifi", "bluetooth", "mute", "hdr", "power-mode", "dark-mode", "night-light", "snip", "project", "cast", "accessibility", "live-captions"]
+def icons(look, **more):
+    global R
+    for f in (r"D:\qs.txt", r"D:\spots.txt", cfgd + r"\quick-layout.txt"):
+        if os.path.exists(f): os.remove(f)
+    open(cfgd + r"\quick-tiles.txt", "w").write("\n".join(IDS) + "\n")
+    p = start("after", r"D:\out\icons-" + look, weather=False, stocks=False, battery_hub=False, resources=False, claude_usage=False, codex_usage=False,
+        glass_theme="dark", theme="dark", top_bar=False, show_in_recordings=True, magnification=1.0, auto_hide=False, show_running_apps=False, **more)
+    try:
+        for z, at_ in sorted(read(r"D:\spots.txt").items()):
+            move(at_); time.sleep(.8); click(); time.sleep(2.5)
+            if os.path.exists(r"D:\qs.txt"): break
+        time.sleep(1)
+        s = read(r"D:\qs.txt"); xs = [v[0] for k_, v in s.items()]; ys = [v[1] for k_, v in s.items()]
+        R = (max(0, min(xs) - 90), max(0, min(ys) - 70), min(1920, max(xs) + 90), min(1080, max(ys) + 40))
+        still(look + "-all")
+        for n in NAMES + ["volume"]:
+            key = n if n == "volume" else "t:" + n
+            if key not in read(r"D:\qs.txt"): print("Z STAT", look, "no", n, flush=True); continue
+            x, y = spot(key); move((x, y)); time.sleep(.5); rec(.2); click(); move((x, y)); rec(1.0)
+        clip("icons-" + look)
+    except Exception: traceback.print_exc()
+    print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True); time.sleep(2)
+icons("glass", background_color="liquid", liquid_dark=9.0)
+icons("windows", background_color="acrylic")
 logs(r"D:\out\dockafter1")

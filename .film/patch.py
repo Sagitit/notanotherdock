@@ -74,6 +74,14 @@ sub("src/dock.rs", "    fn publish_icon_spots(&self) {\n", '''    fn publish_ico
 sub("src/dock/tray.rs", "    fn zone_kind(", "    pub(super) fn zone_kind(")
 
 
+# Filming the click movements: a click moves its symbol and does nothing else.
+if NEW:
+    sub("src/quick.rs", "        if !right && !self.editing {\n            self.clicked(hit);\n        }\n", '''        if !right && !self.editing {
+            self.clicked(hit);
+        }
+        if std::path::Path::new("D:\\\\noact.txt").exists() { self.draw(); return None; }
+''')
+
 # Measuring: every picture's cost, every piece of glass made, every layout and screen copy.
 add = lambda p, t: open(p, "a", encoding="utf8", newline="\n").write(t)
 add("src/health.rs", """
