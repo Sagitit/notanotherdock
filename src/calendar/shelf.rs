@@ -349,7 +349,9 @@ pub(super) fn read_facts(facts: &mut Facts, readers: &mut Readers, cfg: &Config,
             }
             _ => {
                 let Some(kind) = Kind::ALL.into_iter().find(|k| k.widget() == Some(*id)) else { continue };
-                let got = if !cards.is_empty() {
+                // (With nothing on, the music widget still hands over a song without a name.)
+                let idle = *id == WidgetId::Music && matches!(cards.first(), Some(Card::Song { title, .. }) if title.is_empty());
+                let got = if !cards.is_empty() && !idle {
                     Ok(cards)
                 } else {
                     Err(match id {
@@ -454,6 +456,10 @@ impl Shelf {
             Some(Held::Drag { tile, .. }) => Some(*tile),
             _ => None,
         }
+    }
+
+    pub(super) fn carried_id(&self) -> Option<u32> {
+        self.dragged().map(|t| t.id)
     }
 
     /// The card being dragged: its kind and size.
@@ -1329,10 +1335,13 @@ fn turn(c: &Compositor, p: &Piece, faces: &[Face], on: bool) {
 #[test]
 fn a_kind_thats_on_the_dock_or_in_the_bar_isnt_offered() {
     let mut cfg = Config::default();
+    // (Now playing starts out on the dock.)
+    cfg.widgets.now_playing = false;
     assert_eq!(kinds(&cfg), Kind::ALL);
     cfg.widgets.weather = true;
     cfg.widgets.battery_hub = true;
-    assert_eq!(kinds(&cfg), [Kind::Calendar, Kind::Clock, Kind::Stocks]);
+    let left: Vec<_> = Kind::ALL.into_iter().filter(|k| !matches!(k, Kind::Weather | Kind::Batteries)).collect();
+    assert_eq!(kinds(&cfg), left);
 }
 
 #[test]

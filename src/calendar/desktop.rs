@@ -493,17 +493,20 @@ pub(crate) fn drop_widget(id: WidgetId) {
 }
 
 /// A card was let go outside the notification center.
-pub(super) fn drop_later(_: HWND, kind: Kind, size: Size) {
-    drop_card(kind, size);
+pub(super) fn drop_later(kind: Kind, size: Size) -> bool {
+    let left = drop_card(kind, size);
     uncarry();
+    left
 }
 
-fn drop_card(kind: Kind, size: Size) {
+/// True if it was let go somewhere else than the notification center.
+fn drop_card(kind: Kind, size: Size) -> bool {
     let at = cursor();
     let (_, _, s) = screen(at);
     let (w, h) = pixels_of(size, s);
-    let Some(cfg) = with(|d| d.cfg.clone()) else { return };
-    match zone_at(&cfg, at, kind) {
+    let Some(cfg) = with(|d| d.cfg.clone()) else { return false };
+    let zone = zone_at(&cfg, at, kind);
+    match zone {
         // (Over the dock it came from, or the panel: it stays where it was.)
         Zone::Dock => later(kind, kind.widget().map(|_| Place::Dock), Some(size)),
         Zone::Center => later(kind, Some(Place::Center), Some(size)),
@@ -513,6 +516,7 @@ fn drop_card(kind: Kind, size: Size) {
             }
         }
     }
+    zone != Zone::Center
 }
 
 fn landing(d: &Desk, kind: Kind, size: Size, at: (i32, i32)) -> (i32, i32) {
@@ -833,6 +837,11 @@ fn release(hwnd: HWND, cancel: bool) {
 }
 
 fn tick(hwnd: HWND) {
+    // Windows may still be on their way down when the front one changes, so the first card keeps
+    // looking. (It's cheap while a window is in front.)
+    if with(|d| d.cards.first().is_some_and(|c| c.hwnd == hwnd)) == Some(true) {
+        look();
+    }
     with(|d| {
         if d.press.as_ref().is_some_and(|p| p.hwnd == hwnd) {
             return;

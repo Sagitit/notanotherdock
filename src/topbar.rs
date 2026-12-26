@@ -1042,7 +1042,7 @@ impl Bar {
         h.out = matches!(h.part, Part::Tray(_)) && now.y > self.monitor.top + self.size.1 + (22.0 * self.s) as i32;
         // A widget pulled down off the bar can be let go on the desktop.
         if let Part::Widget(id) = h.part {
-            if now.y > self.monitor.top + self.size.1 + (40.0 * self.s) as i32 {
+            if self.pulled_off() {
                 crate::calendar::desktop::carry(id);
             } else {
                 crate::calendar::desktop::uncarry();
@@ -1066,6 +1066,13 @@ impl Bar {
             self.light();
         }
         true
+    }
+
+    /// Whether the pointer is well below the bar.
+    fn pulled_off(&self) -> bool {
+        let mut now = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut now) };
+        now.y > self.monitor.top + self.size.1 + (40.0 * self.s) as i32
     }
 
     /// Whether something is being dragged along the bar.
@@ -2298,6 +2305,15 @@ fn let_go(hwnd: HWND, held: Held) {
         });
         return;
     }
+    // A widget let go well below the bar goes where it's let go.
+    if let Part::Widget(id) = held.part && with(hwnd, |b| b.pulled_off()).unwrap_or(false) {
+        crate::calendar::desktop::drop_widget(id);
+        with(hwnd, |b| {
+            b.refresh();
+            b.light();
+        });
+        return;
+    }
     match held.part {
         Part::Widget(_) => {
             let shown: Vec<WidgetId> = with(hwnd, |b| b.shown.widgets.iter().map(|w| w.0).collect()).unwrap_or_default();
@@ -2397,6 +2413,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_CAPTURECHANGED => {
             with(hwnd, |b| {
                 if b.held.take().is_some_and(|h| h.moving) {
+                    crate::calendar::desktop::uncarry();
                     b.refresh();
                 }
             });

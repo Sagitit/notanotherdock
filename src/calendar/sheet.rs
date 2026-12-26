@@ -373,7 +373,7 @@ impl Sheet {
 fn the_gallery_wraps_and_never_overlaps() {
     for wide in [420.0, 700.0, 868.0] {
         let (heads, shows, high) = arrange(&Kind::ALL, wide);
-        assert_eq!((heads.len(), shows.len()), (5, 14));
+        assert_eq!((heads.len(), shows.len()), (Kind::ALL.len(), Kind::ALL.iter().map(|k| k.sizes().len()).sum()));
         let boxes: Vec<_> = shows.iter().map(|(_, s, x, y)| [*x, *y, s.dips().0 * SMALL, s.dips().1 * SMALL + 22.0]).collect();
         for (i, a) in boxes.iter().enumerate() {
             assert!(a[0] >= EDGE && a[0] + a[2] <= wide - EDGE + 0.1 && a[1] + a[3] <= high, "{wide} {a:?}");

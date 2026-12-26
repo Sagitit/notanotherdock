@@ -450,8 +450,12 @@ impl Calendar {
         let carried = self.shelf.carried().filter(|_| !self.holds(screen_point(lp)));
         let ask = match carried {
             Some((kind, size)) => {
+                let id = self.shelf.carried_id();
                 self.shelf_do(|b, at| b.cancel(at));
-                desktop::drop_later(self.hwnd, kind, size);
+                // Gone from here, unless it's only been let go beside the panel.
+                if desktop::drop_later(kind, size) && let Some(id) = id {
+                    self.shelf_do(|b, at| b.moved_away(at, id));
+                }
                 Some(Ask::Nothing)
             }
             None => self.shelf_do(|b, at| b.release(at, &cfg, x, y)),
