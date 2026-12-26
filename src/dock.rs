@@ -401,6 +401,10 @@ struct DockVisuals {
     assembling: bool,
     #[cfg(test)]
     region_updates: std::cell::Cell<usize>,
+    /// The ends of the dock as last asked, and what's still held of where they were (left,
+    /// right, until when): see `region_span`.
+    region_last: std::cell::Cell<Option<(f32, f32)>>,
+    region_held: std::cell::Cell<Option<(f32, f32, std::time::Instant)>>,
     /// All of the dock (its plate and what's on it).
     whole: Option<ContainerVisual>,
     scene: Option<ContainerVisual>,
@@ -2529,11 +2533,34 @@ impl Dock {
         self.set_rest_region_over(None);
     }
 
+    /// The ends of the dock the window has to show: where the glass is going, and until it gets
+    /// there, where it was. The window's region cuts what's drawn with a hard edge, so it only
+    /// ever shrinks once everything stands still, whatever made the dock narrower.
+    fn region_span(&self) -> (f32, f32) {
+        let now = (self.rest.outer_left, self.rest.outer_right);
+        let time = std::time::Instant::now();
+        let mut held = self.visuals.region_held.get().filter(|h| time < h.2);
+        if let Some(was) = self.visuals.region_last.replace(Some(now))
+            && self.cfg.dock_ms() > 0
+            && (was.0 < now.0 - 0.5 || was.1 > now.1 + 0.5)
+        {
+            let (a, b) = held.map_or(was, |h| (h.0.min(was.0), h.1.max(was.1)));
+            held = Some((a, b, time + std::time::Duration::from_millis(return_ms(self.cfg.dock_ms()).into())));
+        }
+        self.visuals.region_held.set(held);
+        let Some((a, b, until)) = held else { return now };
+        unsafe { SetTimer(self.hwnd, TIMER_REGION, until.saturating_duration_since(time).as_millis() as u32 + 20, None); }
+        (now.0.min(a), now.1.max(b))
+    }
+
     /// Like `set_rest_region`, also keeping `span` (outer left and right edges, dock pixels)
     /// inside, so glass still gliding in from there isn't cut off.
     fn set_rest_region_over(&self, span: Option<(f32, f32)>) {
         let m = self.metrics();
         let mut l = self.rest.clone();
+        if !self.visibility.tucked {
+            (l.outer_left, l.outer_right) = self.region_span();
+        }
         if let Some((a, b)) = span {
             l.outer_left = l.outer_left.min(a);
             l.outer_right = l.outer_right.max(b);
@@ -2971,7 +2998,8 @@ impl Dock {
     fn set_hover_region_with(&self, extra: Option<(f32, f32)>) {
         let m = self.metrics();
         let grow = (m.mag - 1.0) * m.base * (2.0 * self.cfg.layout.magnify_range + 1.0) + m.pad;
-        let (mut left, mut right) = ((self.rest.outer_left - grow).max(0.0), (self.rest.outer_right + grow).min(self.win_w));
+        let (from, to) = self.region_span();
+        let (mut left, mut right) = ((from - grow).max(0.0), (to + grow).min(self.win_w));
         if let Some((l, r)) = extra {
             left = left.min(l.floor().max(0.0));
             right = right.max(r.ceil().min(self.win_w));
@@ -6028,6 +6056,14 @@ fn review_pin_args_follow_edits() {
         d.visibility.hidden = false;
         d.animate_open().unwrap();
         assert_eq!(d.gfx.root.CenterPoint().unwrap().Y, d.metrics().win_h);
+        // Made narrower, the window isn't cut down to it until the glass is there.
+        let wide = d.rest.outer_right;
+        d.region_span();
+        d.rest.outer_right -= 100.0;
+        assert_eq!(d.region_span().1, wide, "cut while the glass is still on its way");
+        d.visuals.region_held.set(None);
+        assert_eq!(d.region_span().1, wide - 100.0);
+        d.rest.outer_right = wide;
         cfg.animation = d.cfg.animation.clone();
         let bounds = (d.visuals.pl, d.visuals.pr, d.metrics().win_h);
         for style in ["flat", "glass", "soft", "mono", "material", "clay", "raised", "glass-color"] {
