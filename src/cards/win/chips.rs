@@ -275,6 +275,20 @@ fn priced(symbol: &str, price: &str) -> String {
     format!("{symbol}  {price}")
 }
 
+/// A symbol in the middle at `x`; as its price comes (0 to 1) beside it, the two move over evenly
+/// to stay in the middle, and the price fades in where it'll stay.
+#[allow(clippy::too_many_arguments)]
+fn named_price(s: &Sheet, m: &dyn Fn(&str, f32, i32) -> f32, (symbol, price): (&str, &str), x: f32, y: f32, size: f32, weight: i32, c: Rgb, a: f32, come: f32) -> Result<()> {
+    let both = priced(symbol, price);
+    let (one, all) = (m(symbol, size, weight), m(&both, size, weight));
+    let left = x - (one + (all - one) * come) / 2.0;
+    s.text(symbol, rect(left, y - 13.0, left + one + 1.0, y + 13.0), size, weight, -1, c, a)?;
+    if come > 0.0 {
+        s.text(&both[symbol.len()..], rect(left + one, y - 13.0, left + all + 1.0, y + 13.0), size, weight, -1, c, a * come)?;
+    }
+    Ok(())
+}
+
 /// Each hour of weather to come, and the room for the line before the first.
 const HOUR: f32 = 43.0;
 const BEFORE_HOURS: f32 = 12.0;
@@ -342,6 +356,38 @@ fn picked(wanted: &[f32], joins: &[Option<(f32, f32)>], first: usize, room: f32,
         }
     }
     (items, need)
+}
+
+/// `room` shared between parts that take at least `least` each: all alike, but none under its least.
+fn shared(least: &[f32], room: f32) -> Vec<f32> {
+    let mut sorted = least.to_vec();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    // The widest keep their least while that's over an equal share of what's left.
+    let (mut left, mut n) = (room, least.len() as f32);
+    let mut level = 0.0;
+    for v in sorted {
+        level = left / n;
+        if v <= level {
+            break;
+        }
+        left -= v;
+        n -= 1.0;
+    }
+    least.iter().map(|v| v.max(level)).collect()
+}
+
+#[test]
+fn parts_share_the_room_alike_at_every_width() {
+    assert_eq!(shared(&[100.0, 40.0], 200.0), vec![100.0, 100.0]);
+    // Too little for alike: the one with the higher least keeps it, the rest is the other's.
+    assert_eq!(shared(&[140.0, 40.0], 200.0), vec![140.0, 60.0]);
+    // No step on the way: a pixel more room is never more than a pixel more for either.
+    let mut was = shared(&[140.0, 60.0], 200.0);
+    for room in 201..400 {
+        let now = shared(&[140.0, 60.0], room as f32);
+        assert!(now.iter().zip(&was).all(|(n, w)| *n >= *w - 0.01 && *n - *w <= 1.01), "{room}: {was:?} {now:?}");
+        was = now;
+    }
 }
 
 #[test]
@@ -419,18 +465,13 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
         }
         *turn.drawn_first = first;
     }
-    // They share out the room there is.
-    // (The first gets back what it gave up first, then the others, then all alike.)
+    // They share out the room there is alike, at every width.
+    // (One that joins without its chart or name has it back as soon as its share allows.)
     if !items.is_empty() {
-        let used = items.iter().map(|&k| lead[k]).sum::<f32>() + gap * items.len().saturating_sub(1) as f32;
-        let mut spare = (w - 2.0 * pad - used).max(0.0);
-        for &k in &items {
-            let back = (each[k] - lead[k]).clamp(0.0, spare);
-            each[k] = lead[k] + back;
-            spare -= back;
-        }
-        let more = spare / items.len() as f32;
-        items.iter().for_each(|&k| each[k] += more);
+        let short = items.iter().any(|&k| lead[k] < wanted[k].min(w - 2.0 * pad));
+        let least: Vec<f32> = items.iter().map(|&k| if short { needs[k].min(lead[k]) } else { lead[k] }).collect();
+        let room = w - 2.0 * pad - gap * items.len().saturating_sub(1) as f32;
+        items.iter().zip(shared(&least, room)).for_each(|(&k, v)| each[k] = v);
     }
     let used = items.iter().map(|&k| each[k]).sum::<f32>() + gap * items.len().saturating_sub(1) as f32;
     let mut x = (w - used) / 2.0;
@@ -669,8 +710,8 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
         (Look::Tiles, Chip::Quote { symbol, price, change, up, .. }) => {
             s.fill(r, 0.0, if *up { RISE } else { FALL }, 1.0)?;
             let both = priced(symbol, price);
-            let top = if ease(1, rt - l + 0.5 >= 16.0 + m(&both, TILE_NAME, 400)) > 0.5 { both.as_str() } else { symbol.as_str() };
-            middle(s, top, x, name_y, TILE_NAME, 400, WHITE, 1.0)?;
+            let come = ease(1, rt - l + 0.5 >= 16.0 + m(&both, TILE_NAME, 400));
+            named_price(s, &m, (symbol, price), x, name_y, TILE_NAME, 400, WHITE, 1.0, come)?;
             middle(s, change, x, value_y, TILE_VALUE, 600, WHITE, 1.0)
         }
         (_, Chip::Quote { symbol, price, change, up, points, old }) => {
@@ -685,17 +726,27 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             let both = priced(symbol, price);
             // (The board keeps its chart's room beside it.)
             let beside = if look == Look::Board { 12.0 + 62.0 + 8.0 } else { 0.0 };
-            let symbol = if ease(1, rt - l + 0.5 >= m(&both, 14.0, 600) + beside) > 0.5 { both.as_str() } else { symbol.as_str() };
+            let come = ease(1, rt - l + 0.5 >= m(&both, 14.0, 600) + beside);
             if look == Look::Board {
                 s.card(r)?;
                 let words = m(symbol, 14.0, 600).max(m(change, 12.0, 400));
-                // (With no room for its chart, the words take the middle.)
-                if rt - (l + words + 20.0) > 14.0 {
-                    x = l + 8.0 + words / 2.0;
-                    s.chart(points, None, rect(l + words + 20.0, mid - 14.0, rt, mid + 14.0), r.bottom, c)?;
+                // The words stay at the left once there's room beside them (the middle before),
+                // and the chart makes way for the price as it comes.
+                x = x.min(l + 8.0 + words / 2.0);
+                let priced_to = x + m(symbol, 14.0, 600) / 2.0 + m(&both, 14.0, 600) - m(symbol, 14.0, 600);
+                let from_x = (x + words / 2.0).max(x + words / 2.0 + (priced_to - x - words / 2.0).max(0.0) * come) + 12.0;
+                let chart = ((rt - from_x - 14.0) / 10.0).clamp(0.0, 1.0);
+                if chart > 0.0 {
+                    pen.faded(chart, |_| s.chart(points, None, rect(from_x, mid - 14.0, rt, mid + 14.0), r.bottom, c))?;
                 }
+                middle(s, symbol, x, mid - 9.0, 14.0, 600, s.ink(), 0.96)?;
+                if come > 0.0 {
+                    let at = x + m(symbol, 14.0, 600) / 2.0;
+                    from(&both[symbol.len()..], at, mid - 9.0, 14.0, 600, s.ink(), 0.96 * come)?;
+                }
+            } else {
+                named_price(s, &m, (symbol, price), x, mid - 9.0, 14.0, 600, s.ink(), 0.96, come)?;
             }
-            middle(s, symbol, x, mid - 9.0, 14.0, 600, s.ink(), 0.96)?;
             middle(s, change, x, mid + 9.0, 12.0, 400, c, if *old { 0.6 } else { 1.0 })
         }
         (_, Chip::Battery { symbol, percent, charging, swing, time, name }) => {
