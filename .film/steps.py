@@ -47,6 +47,10 @@ def key(vk=0, scan=0, flags=0):
     for up in (0, 2):
         i = IN(type=1); i.ki = KI(vk, scan, flags | up, 0, 0); u.SendInput(1, C.byref(i), C.sizeof(IN))
 def choose(name):
+    pick_file(name)
+    if "Server" not in platform.release() and not any(o["name"] == name for o in state().get("own", [])):
+        print("STATE typing again", name); key(0x1B); time.sleep(2); front(); pick_file(name)
+def pick_file(name):
     for again in range(3):
         if os.path.exists(parts): break
         front(); s = u.GetDpiForWindow(C.c_void_p(u.FindWindowW("HarborDockSettings", None))) / 96
@@ -54,7 +58,7 @@ def choose(name):
     if not os.path.exists(parts):
         img = ImageGrab.grab(); send("lost", img.resize((img.width // 2, img.height // 2)))
         for f in glob.glob(cfgd + r"\*.log"): print("LOG", f, open(f, errors="replace").read()[-3000:])
-    go(200, 4)
+    front(); go(200, 4)
     print("dialog", bool(u.FindWindowW(None, "Choose a wallpaper")))
     for ch in heic + "\\" + name + ".heic": key(0, ord(ch), 4)
     time.sleep(1); key(0x0D); time.sleep(8)
