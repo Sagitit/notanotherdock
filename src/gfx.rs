@@ -451,6 +451,11 @@ impl Gfx {
         )
     }
 
+    /// A surface that may be far bigger than what's ever drawn of it: Windows keeps only that.
+    pub fn new_virtual_surface(&self, size: windows::Graphics::SizeInt32) -> Result<CompositionVirtualDrawingSurface> {
+        self.engine.device.CreateVirtualDrawingSurface(size, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)
+    }
+
     /// Draws an icon (premultiplied BGRA pixels) into a square surface of `px` pixels,
     /// either as-is or on a uniform tile so every app has the same outline.
     pub fn icon_surface(&self, pixels: &[u8], w: u32, h: u32, px: f32, shape: IconShape, tile: Option<(u8, u8, u8, u8)>, style: IconStyle, tint: IconTint) -> Result<CompositionDrawingSurface> {

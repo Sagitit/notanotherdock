@@ -357,7 +357,7 @@ impl Settings {
     }
 
     /// The `k`th thing to press on a row drawn at `card`.
-    fn wall_part(&self, wall: &Wall, card: D2D_RECT_F, k: usize) -> Option<D2D_RECT_F> {
+    pub(super) fn wall_part(&self, wall: &Wall, card: D2D_RECT_F, k: usize) -> Option<D2D_RECT_F> {
         let s = self.s;
         match wall {
             Wall::Hero => {
@@ -589,7 +589,7 @@ impl Settings {
                 let picked = self.rows.hero.as_ref().map_or("", |h| h.id.as_str());
                 for (k, id) in ids.iter().enumerate() {
                     let r = self.tile_rect(card, k);
-                    if r.bottom + NAME * s < 0.0 || r.top > self.h || !seen(rect(r.left, r.top, r.right, r.bottom + NAME * s)) {
+                    if !seen(rect(r.left, r.top, r.right, r.bottom + NAME * s)) {
                         continue;
                     }
                     let held = self.input.pressed == Some(Hit::Sample(i, k));

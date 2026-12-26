@@ -6,9 +6,11 @@
 use crate::config::Config;
 mod grow;
 mod library;
+mod sheet;
 mod walls;
 pub(crate) mod soft;
 use crate::gfx::{Engine, Gfx, v2};
+use sheet::{Area, Canvas, Layer};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
@@ -448,9 +450,8 @@ struct Navigation {
     /// Which way the page on show came in: 1 from the right (a card opened), -1 from the left
     /// (back from one), 0 from below.
     slide: f32,
+    /// Where the page is (whole pixels), and where it's going.
     scroll: f32,
-    /// Where the easing has got to; `scroll` is this in whole pixels, so what's drawn can be moved.
-    eased: f32,
     scroll_to: f32,
     max_scroll: f32,
     content_h: f32,
@@ -542,6 +543,10 @@ fn join(a: Option<D2D_RECT_F>, b: D2D_RECT_F) -> D2D_RECT_F {
     a.map_or(b, |a| rect(a.left.min(b.left), a.top.min(b.top), a.right.max(b.right), a.bottom.max(b.bottom)))
 }
 
+fn grown(r: D2D_RECT_F, by: f32) -> D2D_RECT_F {
+    rect(r.left - by, r.top - by, r.right + by, r.bottom + by)
+}
+
 fn meets(a: &D2D_RECT_F, b: &D2D_RECT_F) -> bool {
     a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
@@ -611,8 +616,9 @@ struct SettingsMotion {
     /// Drives the animations at the display's refresh rate, and when the last frame was.
     frames: crate::frames::FrameClock,
     anim_last: Option<Instant>,
-    /// The soft look paints only what moved: what's waiting to be painted, and when it last did.
-    dirty: Option<D2D_RECT_F>,
+    /// Only what moved is painted: what's waiting to be, on the window and on the page, and when
+    /// something last was.
+    dirty: [Option<D2D_RECT_F>; 2],
     painted: Instant,
 }
 
@@ -762,11 +768,10 @@ struct SettingsArtwork {
     samples: Vec<ID2D1Bitmap1>,
     sample_dark: bool,
     example: Example,
-    surface: CompositionDrawingSurface,
-    sprite: SpriteVisual,
-    /// The background it was last painted for, and the page as it was before, fading out.
+    canvas: Canvas,
+    /// The background it was last painted for, and the window as it was before, fading out.
     kind: String,
-    leaving: Option<SpriteVisual>,
+    leaving: Option<Canvas>,
     dwrite: IDWriteFactory,
     fonts: Option<Fonts>,
 }
@@ -1120,8 +1125,8 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         let gfx = Gfx::new(engine, hwnd).ok()?;
-        let (surface, sprite) = canvas(&gfx, 1.0, 1.0).ok()?;
-        gfx.root.Children().ok()?.InsertAtTop(&sprite).ok()?;
+        let canvas = Canvas::new(&gfx, 1.0, 1.0).ok()?;
+        gfx.root.Children().ok()?.InsertAtTop(&canvas.stage).ok()?;
         let dwrite = gfx.dwrite();
         Some(Settings {
             backdrop,
@@ -1142,7 +1147,6 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 parent_scroll: 0.0,
                 slide: 0.0,
                 scroll: 0.0,
-                eased: 0.0,
                 scroll_to: 0.0,
                 max_scroll: 0.0,
                 content_h: 0.0,
@@ -1164,7 +1168,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 tab_fade: false,
                 frames: crate::frames::FrameClock::new(),
                 anim_last: None,
-                dirty: None,
+                dirty: [None; 2],
                 painted: Instant::now(),
             },
             rows: PageLayout::default(),
@@ -1177,8 +1181,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 samples: Vec::new(),
                 sample_dark: false,
                 example: Example::default(),
-                surface,
-                sprite,
+                canvas,
                 kind: String::new(),
                 leaving: None,
                 dwrite,
@@ -1186,19 +1189,6 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             },
         })
     }
-}
-
-/// What the window is painted on: a surface of this size, and the visual that shows it.
-fn canvas(gfx: &Gfx, w: f32, h: f32) -> Result<(CompositionDrawingSurface, SpriteVisual)> {
-    let surface = gfx.new_surface(w, h)?;
-    let brush = gfx.compositor.CreateSurfaceBrushWithSurface(&surface)?;
-    brush.SetStretch(CompositionStretch::None)?;
-    brush.SetHorizontalAlignmentRatio(0.0)?;
-    brush.SetVerticalAlignmentRatio(0.0)?;
-    let sprite = gfx.compositor.CreateSpriteVisual()?;
-    sprite.SetBrush(&brush)?;
-    sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-    Ok((surface, sprite))
 }
 
 struct SettingsBackdrop {
@@ -2047,7 +2037,7 @@ impl Settings {
         }
         self.w = (rc.right - rc.left).max(1) as f32;
         self.h = (rc.bottom - rc.top).max(1) as f32;
-        let _ = self.art.surface.Resize(SizeInt32 { Width: self.w as i32, Height: self.h as i32 });
+        let _ = self.art.canvas.still.Resize(SizeInt32 { Width: self.w as i32, Height: self.h as i32 });
     }
 
     fn ensure_fonts(&mut self) -> Result<()> {
@@ -2581,26 +2571,20 @@ impl Settings {
             return;
         }
         if let Some(grab) = self.input.bar_drag {
-            let was = self.navigation.scroll;
             self.bar_to(y - grab);
-            if !self.move_scroll(was) {
-                self.repaint();
-            }
+            self.steer();
             return;
         }
         let over_bar = self.on_bar_strip(x);
         if over_bar != self.input.bar_hover {
             self.input.bar_hover = over_bar;
-            self.draw();
+            let _ = self.paint_bar();
         }
         let h = self.hit(x, y);
         if h != self.input.hover {
             self.input.hover = h;
+            // (What that changes is painted with the next frame.)
             self.start_anim();
-            // (The soft look paints what the hover changed with the next frame.)
-            if !self.soft() {
-                self.repaint();
-            }
         }
     }
 
@@ -2608,14 +2592,11 @@ impl Settings {
         self.input.tracking = false;
         if self.input.bar_drag.is_none() && self.input.bar_hover {
             self.input.bar_hover = false;
-            self.repaint();
+            let _ = self.paint_bar();
         }
         if self.input.dragging.is_none() && self.input.hover.is_some() {
             self.input.hover = None;
             self.start_anim();
-            if !self.soft() {
-                self.repaint();
-            }
         }
     }
 
@@ -3281,6 +3262,7 @@ impl Settings {
 
     fn on_wheel(&mut self, delta: i16) {
         self.navigation.scroll_to = (self.navigation.scroll_to - delta as f32 / 120.0 * 96.0 * self.s).clamp(0.0, self.navigation.max_scroll);
+        self.steer();
         self.start_anim();
     }
 
@@ -3297,9 +3279,8 @@ impl Settings {
         self.motion.anim_last = Some(now);
         let k = if self.document.cfg.animation.reduce_motion { 1.0 } else { 1.0 - (1.0f32 - 0.28).powf(dt / 15.625) };
         let mut busy = false;
-        // The soft look paints only what moved, so it notes how things were.
-        let soft = self.soft();
-        let (glows, holds, knobs, tab, scroll) = (self.motion.glows.clone(), self.motion.holds.clone(), self.motion.knobs.clone(), self.motion.tab.1, self.navigation.scroll);
+        // Only what moved is painted, so it notes how things were.
+        let (glows, holds, knobs, tab) = (self.motion.glows.clone(), self.motion.holds.clone(), self.motion.knobs.clone(), self.motion.tab.1);
         let entering = self.motion.entered.is_some();
         let flashed = self.navigation.flash.map(|f| f.0);
         let slid = self.motion.slider.map(|s| s.key);
@@ -3363,12 +3344,6 @@ impl Settings {
                 ease(&mut k.1, t, 0.01);
             }
         }
-        // (Something else put the page somewhere: ease on from there.)
-        if (self.navigation.eased - self.navigation.scroll).abs() >= 1.0 {
-            self.navigation.eased = self.navigation.scroll;
-        }
-        ease(&mut self.navigation.eased, self.navigation.scroll_to.round(), 0.5);
-        self.navigation.scroll = self.navigation.eased.round();
         let held = self.held();
         if let Some(key) = held.filter(|key| !self.motion.holds.iter().any(|h| h.0 == *key)) {
             self.motion.holds.push((key, 0.0));
@@ -3408,6 +3383,8 @@ impl Settings {
                 busy = true;
             }
         }
+        // The page scrolls by itself (see `sheet`): this only keeps up with where it is.
+        busy |= self.steer();
         // The page coming in.
         if let Some(t0) = self.motion.entered {
             let total = if self.motion.tab_fade { 150.0 } else { ENTER_MS + 12.0 * ENTER_STAGGER_MS };
@@ -3417,59 +3394,37 @@ impl Settings {
                 busy = true;
             }
         }
-        let scrolled = scroll != self.navigation.scroll;
         let keys = changed(&knobs, &self.motion.knobs);
         let moved = tab != self.motion.tab.1;
-        // The whole window: a page coming in, or nothing laid out yet.
-        let mut all = entering || self.rows.placed.is_empty();
-        if soft {
-            // What follows the pointer or slides is painted on every frame of the display;
-            // what only fades, about 60 times a second.
-            let urgent = scrolled || slid.is_some() || moved || !keys.is_empty() || !walls_moved.is_empty();
-            let mut part = None;
-            let mut add = |r: Option<D2D_RECT_F>| {
-                if let Some(r) = r {
-                    part = Some(join(part, r));
-                }
+        // What follows the pointer or slides is painted on every frame of the display; what only
+        // fades, about 60 times a second in the soft look.
+        let urgent = !self.soft() || slid.is_some() || moved || !keys.is_empty() || !walls_moved.is_empty();
+        let mut areas: Vec<Option<Area>> = changed(&glows, &self.motion.glows).into_iter().map(|hit| self.lit_area(hit)).collect();
+        for key in changed(&holds, &self.motion.holds).into_iter().chain(keys).chain(slid).chain(walls_moved).chain(flashed) {
+            areas.push(if key == "tabs" { self.tabs_area() } else { self.row_area(key) });
+        }
+        if moved {
+            areas.push(self.tabs_area());
+        }
+        for area in areas.into_iter().flatten() {
+            let (layer, r) = match area {
+                Area::Still(r) => (0, r),
+                Area::Page(r) => (1, r),
             };
-            for hit in changed(&glows, &self.motion.glows) {
-                add(self.lit_area(hit));
+            self.motion.dirty[layer] = Some(join(self.motion.dirty[layer], r));
+        }
+        // The whole window: a page coming in, or nothing laid out yet.
+        if entering || self.rows.placed.is_empty() {
+            self.motion.painted = now;
+            self.repaint();
+        } else if self.motion.dirty.iter().any(Option::is_some) && (!busy || urgent || now.duration_since(self.motion.painted).as_secs_f32() >= 0.015) {
+            self.motion.painted = now;
+            let [still, page] = std::mem::take(&mut self.motion.dirty);
+            if let Some(part) = still {
+                let _ = self.paint_still(Some(part));
             }
-            for key in changed(&holds, &self.motion.holds).into_iter().chain(keys).chain(slid).chain(walls_moved) {
-                add(if key == "tabs" { self.tabs_area() } else { self.row_area(key) });
-            }
-            if moved {
-                add(self.tabs_area());
-            }
-            if let Some(key) = flashed {
-                add(self.row_area(key));
-            }
-            if let Some(part) = part {
-                self.motion.dirty = Some(join(self.motion.dirty, part));
-            }
-            all |= scrolled && !self.move_scroll(scroll);
-            if all {
-                self.motion.dirty = None;
-                self.motion.painted = now;
-                self.repaint();
-            } else if !busy || urgent || now.duration_since(self.motion.painted).as_secs_f32() >= 0.015 {
-                if let Some(part) = self.motion.dirty.take() {
-                    self.motion.painted = now;
-                    let _ = self.paint(Some(part));
-                }
-            }
-        } else {
-            // The Windows look notes less about where things are: only a page that's scrolling
-            // and nothing else is moved, anything more paints it all.
-            let more = !changed(&glows, &self.motion.glows).is_empty()
-                || !changed(&holds, &self.motion.holds).is_empty()
-                || !keys.is_empty()
-                || moved
-                || slid.is_some()
-                || flashed.is_some()
-                || !walls_moved.is_empty();
-            if all || more || !scrolled || !self.move_scroll(scroll) {
-                self.repaint();
+            if let Some(part) = page {
+                let _ = self.paint_page(part);
             }
         }
         if !busy {
@@ -3478,82 +3433,116 @@ impl Settings {
         }
     }
 
-    /// The part of the window that moves when the page is scrolled: right of the sidebar, under
-    /// whatever stays put, and left of the scroll bar.
-    fn scroll_area(&self) -> RECT {
+    /// The part of the window the page shows in: right of the sidebar, and under whatever stays put.
+    fn page_area(&self) -> RECT {
         let s = self.s;
         let top = if !self.rows.tabs.is_empty() { 117.0 * s } else if self.soft() { 0.0 } else { 28.0 * s };
-        RECT { left: ((NAV_W + 6.0) * s).ceil() as i32, top: top.ceil() as i32, right: (self.w - 14.0 * s).floor() as i32, bottom: self.h as i32 }
+        RECT { left: (NAV_W * s + 1.0).round() as i32, top: top.round() as i32, right: self.w as i32, bottom: self.h as i32 }
     }
 
-    /// The page has scrolled from `from`: moves what's drawn already and paints only the strip
-    /// that came into view and the scroll bar. False when it has to be painted whole.
-    fn move_scroll(&mut self, from: f32) -> bool {
-        let by = from - self.navigation.scroll;
-        if by == 0.0 {
-            return true;
+    /// Keeps the page going where it's scrolled to, or puts it where something else has moved it.
+    /// True while it's on its way.
+    fn steer(&mut self) -> bool {
+        let was = self.art.canvas.shown;
+        let (mut y, _) = self.art.canvas.look();
+        // Moved at once: the bar dragged, another page, a setting that was searched for.
+        if self.navigation.scroll != was {
+            y = self.navigation.scroll;
+            self.cover(y, y);
+            self.art.canvas.put(y);
         }
-        let area = self.scroll_area();
-        if self.rows.placed.is_empty() || by.fract() != 0.0 || by.abs() >= ((area.bottom - area.top) / 2) as f32 || area.right <= area.left {
-            return false;
+        self.navigation.scroll = y;
+        let to = self.navigation.scroll_to.round();
+        if self.art.canvas.heading() != to {
+            if self.document.cfg.animation.reduce_motion {
+                self.cover(to, to);
+                self.art.canvas.put(to);
+                self.navigation.scroll = to;
+            } else if !self.art.canvas.just_left() {
+                self.cover(y, to);
+                self.art.canvas.glide(to);
+            }
         }
-        let by = by as i32;
-        let Ok(interop) = self.art.surface.cast::<ICompositionDrawingSurfaceInterop>() else { return false };
-        if unsafe { interop.Scroll(Some(&area), Some(&area), 0, by) }.is_err() {
-            return false;
+        let going = self.art.canvas.look().1 || self.art.canvas.heading() != to;
+        if !going {
+            self.art.canvas.tidy(self.h as i32);
         }
-        let r = |l: i32, t: i32, r: i32, b: i32| rect(l as f32, t as f32, r as f32, b as f32);
-        // (What was waiting to be painted has moved too.)
-        if let Some(d) = self.motion.dirty {
-            self.motion.dirty = Some(join(Some(d), rect(d.left, d.top + by as f32, d.right, d.bottom + by as f32)));
+        going
+    }
+
+    /// Draws what isn't there yet of what the page shows on its way from `a` to `b`.
+    fn cover(&mut self, a: f32, b: f32) {
+        let h = self.h as i32;
+        let (from, to) = (a.min(b).floor() as i32, a.max(b).ceil() as i32 + h);
+        // (A little more than needed, so not every turn of the wheel draws.)
+        let (above, below) = ((from - h / 3).max(0), (to + h / 3).min(self.navigation.content_h.ceil() as i32).max(to));
+        let missing = match self.art.canvas.drawn {
+            Some((top, bottom)) if from <= bottom && to >= top => [(from < top).then_some((above, top)), (to > bottom).then_some((bottom, below))],
+            _ => {
+                self.art.canvas.drawn = None;
+                [Some((from, to)), None]
+            }
+        };
+        for (top, bottom) in missing.into_iter().flatten() {
+            self.draw_page(top, bottom);
         }
-        let strip = if by < 0 { r(area.left, area.bottom + by, area.right, area.bottom) } else { r(area.left, area.top, area.right, area.top + by) };
-        // (The bar runs the window's whole height, past whatever stays put above the page.)
-        self.paint(Some(strip)).is_ok() && self.paint(Some(r(area.right, 0, self.w as i32, self.h as i32))).is_ok()
+    }
+
+    /// Draws the page from `top` to `bottom`, next to what's drawn of it already.
+    fn draw_page(&mut self, top: i32, bottom: i32) {
+        let area = RECT { top, bottom, ..self.page_area() };
+        let part = rect(area.left as f32, top as f32, area.right as f32, bottom as f32);
+        if let Ok(page) = self.art.canvas.page.cast()
+            && self.paint_on(&page, Layer::Page, Some(part), area, area.left).is_ok()
+        {
+            self.art.canvas.painted(top, bottom);
+        }
     }
 
     /// Where the tabs' bar and its swollen pill are drawn.
-    fn tabs_area(&self) -> Option<D2D_RECT_F> {
+    fn tabs_area(&self) -> Option<Area> {
         let (a, b) = (self.rows.tabs.first()?.2, self.rows.tabs.last()?.2);
         let s = self.s;
-        Some(rect(a.left - 20.0 * s, (soft::TABS.0 - 16.0) * s, b.right + 20.0 * s, (soft::TABS.1 + 16.0) * s))
+        Some(Area::Still(rect(a.left - 20.0 * s, (soft::TABS.0 - 16.0) * s, b.right + 20.0 * s, (soft::TABS.1 + 16.0) * s)))
     }
 
     /// Where row `key` is drawn.
-    fn row_area(&self, key: &str) -> Option<D2D_RECT_F> {
-        let p = self.rows.placed.iter().find(|p| p.row.key == key)?;
-        Some(shifted(&p.card, -self.navigation.scroll))
+    fn row_area(&self, key: &str) -> Option<Area> {
+        Some(self.card_area(self.rows.placed.iter().find(|p| p.row.key == key)?.card))
     }
 
-    /// What the soft look draws differently while the mouse is over `hit` (None: nothing).
-    fn lit_area(&self, hit: Hit) -> Option<D2D_RECT_F> {
+    /// Where a card is drawn: the Windows look lights it up a little past its edges.
+    fn card_area(&self, card: D2D_RECT_F) -> Area {
+        Area::Page(if self.soft() { card } else { grown(card, 10.0 * self.s) })
+    }
+
+    /// What's drawn differently while the mouse is over `hit` (None: nothing).
+    fn lit_area(&self, hit: Hit) -> Option<Area> {
         let s = self.s;
-        let around = |r: D2D_RECT_F, by: f32| rect(r.left - by * s, r.top - by * s, r.right + by * s, r.bottom + by * s);
-        let card = |i: usize| self.rows.placed.get(i).map(|p| shifted(&p.card, -self.navigation.scroll));
+        let card = |i: usize| self.rows.placed.get(i).map(|p| self.card_area(p.card));
         match hit {
-            Hit::Caption(_) => Some((0..3).fold(self.caption_rect(0), |all, i| join(Some(all), self.caption_rect(i)))),
-            Hit::Nav(i) => Some(self.nav_rect(i)),
+            Hit::Caption(_) => Some(Area::Still((0..3).fold(self.caption_rect(0), |all, i| join(Some(all), self.caption_rect(i))))),
+            Hit::Nav(i) => Some(Area::Still(self.nav_rect(i))),
             Hit::Tab(_) => self.tabs_area(),
-            Hit::Reset => Some(around(self.reset_rect(), 2.0)),
+            Hit::Reset => Some(Area::Still(grown(self.reset_rect(), 2.0 * s))),
             Hit::Past | Hit::Future | Hit::Back => {
-                let dy = if self.rows.tabs.is_empty() { -self.navigation.scroll } else { 0.0 };
-                Some(rect(NAV_W * s, 20.0 * s + dy, self.w, 76.0 * s + dy))
+                let r = rect(NAV_W * s, 20.0 * s, self.w, 76.0 * s);
+                Some(if self.rows.tabs.is_empty() { Area::Page(r) } else { Area::Still(r) })
             }
-            Hit::Search => None,
-            // Switches and sliders look the same under the mouse.
-            Hit::Row(i) if matches!(self.rows.placed.get(i)?.row.kind, Kind::Choice(_) | Kind::Button(_)) => card(i),
+            Hit::Search => (!self.soft()).then(|| Area::Still(self.search_rect())),
+            // In the soft look, switches and sliders are the same under the mouse.
+            Hit::Row(i) if !self.soft() || matches!(self.rows.placed.get(i)?.row.kind, Kind::Choice(_) | Kind::Button(_)) => card(i),
             Hit::Row(_) => None,
             Hit::Open(i) => card(i),
             Hit::Sample(i, k) => {
-                let card = card(i)?;
-                let row = &self.rows.placed[i].row;
-                match &row.kind {
-                    Kind::Wall(_) => Some(card),
-                    Kind::Choice(options) if pictured(row) => {
-                        let r = self.picture_rect(card, options.len(), k);
-                        Some(around(rect(r.left, r.top, r.right, r.bottom + PICTURE_NAME * s), 7.0))
+                let p = self.rows.placed.get(i)?;
+                match &p.row.kind {
+                    Kind::Wall(wall) => self.wall_part(wall, p.card, k).map(|r| Area::Page(grown(r, 8.0 * s))),
+                    Kind::Choice(options) if pictured(&p.row) => {
+                        let r = self.picture_rect(p.card, options.len(), k);
+                        Some(Area::Page(grown(rect(r.left, r.top, r.right, r.bottom + PICTURE_NAME * s), 7.0 * s)))
                     }
-                    _ => Some(card),
+                    _ => card(i),
                 }
             }
         }
@@ -3607,20 +3596,19 @@ impl Settings {
         if was.is_empty() || was == self.art.kind || crate::motion::reduced() {
             return Ok(());
         }
-        let (surface, sprite) = canvas(&self.gfx, self.w, self.h)?;
+        let next = Canvas::new(&self.gfx, self.w, self.h)?;
         self.faded();
         let all = self.gfx.root.Children()?;
-        all.InsertBelow(&sprite, &self.art.sprite)?;
-        self.gfx.cross_fade(&self.art.sprite.cast()?, &[&sprite.cast()?])?;
-        self.art.surface = surface;
-        self.art.leaving = Some(std::mem::replace(&mut self.art.sprite, sprite));
+        all.InsertBelow(&next.stage, &self.art.canvas.stage)?;
+        self.gfx.cross_fade(&self.art.canvas.stage.cast()?, &[&next.stage.cast()?])?;
+        self.art.leaving = Some(std::mem::replace(&mut self.art.canvas, next));
         unsafe { SetTimer(self.hwnd, TIMER_FADED, crate::gfx::CROSS_FADE_MS + 60, None) };
         Ok(())
     }
 
     fn faded(&mut self) {
         if let Some(old) = self.art.leaving.take() {
-            let _ = self.gfx.root.Children().and_then(|c| c.Remove(&old));
+            let _ = self.gfx.root.Children().and_then(|c| c.Remove(&old.stage));
         }
     }
 
@@ -3642,17 +3630,15 @@ impl Settings {
         self.layout();
         let _ = self.prepare_pictures();
         let _ = self.prepare_styles();
-        self.motion.dirty = None;
-        let _ = self.paint(None);
+        let _ = self.paint();
     }
 
-    /// Only the hover, a knob or the scroll position moved: paint again without measuring
-    /// every row's text again.
+    /// Nothing changed its place: paint again without measuring every row's text again.
     fn repaint(&mut self) {
         if self.rows.placed.is_empty() {
             self.draw();
         } else {
-            let _ = self.paint(None);
+            let _ = self.paint();
         }
     }
 
@@ -3666,7 +3652,7 @@ impl Settings {
             let bitmap = ctx.CreateBitmap(size,None,0,&crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET))?;
             ctx.SetTarget(&bitmap);
             ctx.BeginDraw();
-            let result = self.paint_into(ctx.clone(), POINT::default(), true, None);
+            let result = self.paint_into(ctx.clone(), POINT::default(), true, Layer::All, None);
             ctx.EndDraw(None,None)?;
             ctx.SetTarget(None::<&ID2D1Image>);
             result?;
@@ -3687,47 +3673,90 @@ impl Settings {
         let surface = self.gfx.new_surface(self.w, self.h)?;
         let mut off = POINT::default();
         let (ctx, drawing) = crate::gfx::begin_draw(&surface.cast()?, &mut off)?;
-        let result = self.paint_into(ctx.clone(), off, true, None);
+        let result = self.paint_into(ctx.clone(), off, true, Layer::All, None);
         drawing.end()?;
         result.map(|_| surface)
     }
 
-    /// Paints the window, or only `part` of it.
-    fn paint(&self, part: Option<D2D_RECT_F>) -> Result<()> {
-        let interop: ICompositionDrawingSurfaceInterop = self.art.surface.cast()?;
-        let part = part.map(|r| RECT {
-            left: (r.left.floor() as i32).max(0),
-            top: (r.top.floor() as i32).max(0),
-            right: (r.right.ceil() as i32).min(self.w as i32),
-            bottom: (r.bottom.ceil() as i32).min(self.h as i32),
+    /// Paints the window: what stays put, and as much of the page as shows (the rest once it's
+    /// scrolled to).
+    fn paint(&mut self) -> Result<()> {
+        self.motion.dirty = [None; 2];
+        self.art.canvas.frame(self.page_area())?;
+        let still = self.paint_still(None);
+        self.art.canvas.drawn = None;
+        let (top, bottom) = self.showing();
+        self.draw_page(top, bottom);
+        self.paint_bar()?;
+        self.steer();
+        still
+    }
+
+    /// From where to where the page shows, until it's where it's going.
+    fn showing(&self) -> (i32, i32) {
+        let (a, b) = (self.navigation.scroll, self.navigation.scroll_to);
+        (a.min(b).floor() as i32, a.max(b).ceil() as i32 + self.h as i32)
+    }
+
+    fn paint_bar(&mut self) -> Result<()> {
+        let bar = self.bar().map(|(_, bar, track)| (bar, track));
+        let wide = self.input.bar_hover || self.input.bar_drag.is_some();
+        let top = if self.soft() { 0.0 } else { (28.0 * self.s).round() };
+        let color = palette(self.dark, self.accent).strong;
+        self.art.canvas.scroll_bar(bar, self.navigation.max_scroll, (self.w, self.h), top, self.s, color, wide)
+    }
+
+    /// Paints what stays put, or only `part` of it.
+    fn paint_still(&self, part: Option<D2D_RECT_F>) -> Result<()> {
+        let all = RECT { left: 0, top: 0, right: self.w as i32, bottom: self.h as i32 };
+        self.paint_on(&self.art.canvas.still.cast()?, Layer::Still, part, all, 0)
+    }
+
+    /// Paints `part` of the (unscrolled) page, where it's drawn already.
+    fn paint_page(&mut self, part: D2D_RECT_F) -> Result<()> {
+        let Some(mut drawn) = self.art.canvas.drawn else { return Ok(()) };
+        let (top, bottom) = self.showing();
+        if (part.top < top as f32 && drawn.0 < top) || (part.bottom > bottom as f32 && drawn.1 > bottom) {
+            // It goes on out of sight: that's drawn again once it's scrolled to.
+            drawn = (drawn.0.max(top), drawn.1.min(bottom));
+            self.art.canvas.drawn = (drawn.0 < drawn.1).then_some(drawn);
+        }
+        let area = RECT { top: drawn.0, bottom: drawn.1, ..self.page_area() };
+        self.paint_on(&self.art.canvas.page.cast()?, Layer::Page, Some(part), area, area.left)
+    }
+
+    /// Paints `part` of a layer, inside `all`, on a picture that starts `left` pixels in.
+    fn paint_on(&self, interop: &ICompositionDrawingSurfaceInterop, layer: Layer, part: Option<D2D_RECT_F>, all: RECT, left: i32) -> Result<()> {
+        let r = part.map_or(all, |r| RECT {
+            left: (r.left.floor() as i32).max(all.left),
+            top: (r.top.floor() as i32).max(all.top),
+            right: (r.right.ceil() as i32).min(all.right),
+            bottom: (r.bottom.ceil() as i32).min(all.bottom),
         });
-        if part.is_some_and(|r| r.right <= r.left || r.bottom <= r.top) {
+        if r.right <= r.left || r.bottom <= r.top {
             return Ok(());
         }
+        let on = RECT { left: r.left - left, right: r.right - left, ..r };
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw_part(&interop, part.as_ref(), &mut off)?;
-        let part = part.map(|r| {
-            off = POINT { x: off.x - r.left, y: off.y - r.top };
-            let part = rect(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
-            unsafe {
-                ctx.SetDpi(96.0, 96.0);
-                ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
-                ctx.PushAxisAlignedClip(&part, D2D1_ANTIALIAS_MODE_ALIASED);
-            }
-            part
-        });
-        let result = self.paint_into(ctx.clone(), off, false, part);
-        if part.is_some() {
-            unsafe { ctx.PopAxisAlignedClip() };
+        let (ctx, drawing) = crate::gfx::begin_draw_part(interop, part.map(|_| &on), &mut off)?;
+        let off = POINT { x: off.x - r.left, y: off.y - r.top };
+        let clip = rect(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
+        unsafe {
+            ctx.SetDpi(96.0, 96.0);
+            ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
+            ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
         }
+        let result = self.paint_into(ctx.clone(), off, false, layer, Some(clip));
+        unsafe { ctx.PopAxisAlignedClip() };
         drawing.end()?;
         result
     }
 
-    /// Draws the window. With `part`, only what reaches into it needs drawing (the caller keeps
-    /// the drawing inside it).
-    fn paint_into(&self, ctx: ID2D1DeviceContext, off: POINT, opaque: bool, part: Option<D2D_RECT_F>) -> Result<()> {
+    /// Draws the window, or one layer of it. With `part`, only what reaches into it needs drawing
+    /// (the caller keeps the drawing inside it).
+    fn paint_into(&self, ctx: ID2D1DeviceContext, off: POINT, opaque: bool, layer: Layer, part: Option<D2D_RECT_F>) -> Result<()> {
         let s = self.s;
+        let part = part.unwrap_or(rect(0.0, 0.0, self.w, self.h));
         let soft = self.soft();
         let accent = if soft { soft::accent(self.dark) } else if self.dark { rgba(0.94, 0.74, 0.87, 1.0) } else { self.accent };
         let pal = palette(self.dark, accent);
@@ -3777,134 +3806,138 @@ impl Settings {
                     Ok(())
                 };
                 let pen = soft::Pen { ctx: &ctx, s, dark: self.dark, pal: &pal };
-                let seen = |r: D2D_RECT_F| part.is_none_or(|p| meets(&p, &rect(r.left - 6.0 * s, r.top - 6.0 * s, r.right + 6.0 * s, r.bottom + 6.0 * s)));
+                let seen = |r: D2D_RECT_F| meets(&part, &grown(r, 6.0 * s));
                 let white = rgba(1.0, 1.0, 1.0, 1.0);
                 let lead = DWRITE_TEXT_ALIGNMENT_LEADING;
                 let centre = DWRITE_TEXT_ALIGNMENT_CENTER;
                 let trail = DWRITE_TEXT_ALIGNMENT_TRAILING;
 
-                let [r, g, b] = sidebar_rgb(self.dark).map(|channel| channel as f32 / 255.0);
-                fill_rr(rect(0.0, 0.0, NAV_W * s, self.h), 0.0, rgba(r, g, b, self.backdrop.sidebar_alpha), 1.0)?;
-                if let Some(logo) = self.art.logo.as_ref().filter(|_| !soft) {
-                    let dest = rect(20.0 * s, 27.0 * s, 48.0 * s, 55.0 * s);
-                    ctx.DrawBitmap(logo, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
-                }
-                if !soft {
-                    text("Not Another Dock", &f.section, rect(58.0 * s, 20.0 * s, 212.0 * s, 62.0 * s), pal.text, 1.0, lead, true)?;
-                }
-                // The search box, like Windows Settings' "Find a setting".
-                if seen(self.search_rect()) {
-                    let r = self.search_rect();
-                    let typing = match &self.input.editing {
-                        Some(("search", t)) => Some(t),
-                        _ => None,
-                    };
-                    if soft {
-                        pen.field(r, 15.0 * s, typing.is_some(), 1.0)?;
-                    } else {
-                        let field = if self.dark { rgba(0.0, 0.0, 0.0, 0.16) } else { pal.ctl };
-                        fill_rr(r, 7.0 * s, field, 1.0)?;
-                        if typing.is_none() {
-                            fill_rr(r, 4.0 * s, pal.subtle, self.glow(Hit::Search) * 0.6)?;
-                        }
-                        stroke_rr(r, 7.0 * s, pal.ctl_stroke, 1.0)?;
-                        if typing.is_some() {
-                            fill_rr(rect(r.left + 1.0 * s, r.bottom - 2.0 * s, r.right - 1.0 * s, r.bottom), 1.0 * s, pal.accent, 1.0)?;
-                        }
-                    }
-                    text("\u{E721}", &f.chevron, rect(r.left, r.top, r.left + 34.0 * s, r.bottom), pal.text2, 1.0, centre, true)?;
-                    let inner = rect(r.left + 32.0 * s, r.top + 2.0 * s, r.right - 12.0 * s, r.bottom - 2.0 * s);
-                    let fmt = &f.body;
-                    let room = inner.right - inner.left - 4.0 * s;
-                    let shift = typing.map_or(0.0, |t| (self.text_width(&t.before(t.caret()), fmt) - room).max(0.0));
-                    let x0 = r.left + 34.0 * s - shift;
-                    let cy = (r.top + r.bottom) / 2.0;
-                    ctx.PushAxisAlignedClip(&inner, D2D1_ANTIALIAS_MODE_ALIASED);
-                    if let Some(t) = typing {
-                        let (sa, sb) = t.selection();
-                        if sa != sb {
-                            let (xa, xb) = (x0 + self.text_width(&t.before(sa), fmt), x0 + self.text_width(&t.before(sb), fmt));
-                            fill_rr(rect(xa, cy - 10.0 * s, xb, cy + 10.0 * s), 2.0 * s, pal.accent, 0.45)?;
-                        }
-                    }
-                    let value = self.query_now();
-                    let (shown, colour) = if value.is_empty() && typing.is_none() { (if soft { "Search" } else { "Find  ·  Ctrl+F" }.to_string(), pal.text2) } else { (value, pal.text) };
-                    fmt.SetTextAlignment(lead)?;
-                    fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                    fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                    ctx.DrawText(&wide(&shown), fmt, &rect(x0, r.top, x0 + 10_000.0, r.bottom), &brush(colour, 1.0)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-                    if let Some(t) = typing {
-                        let cx = (x0 + self.text_width(&t.before(t.caret()), fmt)).round();
-                        fill_rr(rect(cx, cy - 9.0 * s, cx + (1.5 * s).max(1.0), cy + 9.0 * s), 0.0, pal.text, 1.0)?;
-                    }
-                    ctx.PopAxisAlignedClip();
-                }
-                // Navigation pane, straight on the Mica.
-                for (i, (icon, name)) in PAGES.iter().enumerate() {
-                    let r = self.nav_rect(i);
-                    if !seen(r) {
-                        continue;
-                    }
-                    let new = if i == WALLPAPERS_PAGE { crate::wallpapers::new_count() } else { 0 };
-                    let badge = || -> Result<()> {
-                        if new > 0 {
-                            let cy = (r.top + r.bottom) / 2.0;
-                            let b = rect(r.right - 30.0 * s, cy - 9.0 * s, r.right - 8.0 * s, cy + 9.0 * s);
-                            fill_rr(b, 9.0 * s, rgba(1.0, 0.27, 0.23, 1.0), 1.0)?;
-                            text(&new.min(99).to_string(), &f.caption, b, white, 1.0, centre, true)?;
-                        }
-                        Ok(())
-                    };
-                    if soft {
-                        let active = self.navigation.page == i;
-                        let tile = pen.page(i, r, active, self.glow(Hit::Nav(i)))?;
-                        text(icon, &f.chevron, tile, white, 1.0, centre, true)?;
-                        text(name, &f.body, rect(r.left + 38.0 * s, r.top, r.right, r.bottom), if active { white } else { pal.text }, 1.0, lead, true)?;
-                        badge()?;
-                        continue;
-                    }
-                    // The hover highlight fades in and out; the page on show keeps it.
-                    let lit = if i == self.navigation.page { 1.0 } else { self.glow(Hit::Nav(i)) };
-                    if lit > 0.0 {
-                        let c = if self.input.pressed == Some(Hit::Nav(i)) { pal.subtle_press } else { pal.subtle };
-                        fill_rr(r, 7.0 * s, c, lit)?;
-                    }
-                    // Pressed: the icon nudges in, like WinUI's.
-                    let nudge = if self.input.pressed == Some(Hit::Nav(i)) { 2.0 * s } else { 0.0 };
-                    let active = self.navigation.page == i;
-                    let tint = if active { pal.accent } else { pal.text2 };
-                    text(icon, &f.nav_icon, rect(r.left + nudge, r.top, r.left + 42.0*s, r.bottom), tint, 1.0, centre, true)?;
-                    let font = if active { &f.section } else { &f.body };
-                    text(name, font, rect(r.left + 44.0*s, r.top, r.right, r.bottom), pal.text, 1.0, lead, true)?;
-                    badge()?;
-                }
-                // Main settings surface.
                 let nav_w = NAV_W * s;
-                let layer = rect(nav_w, 0.0, self.w + 16.0 * s, self.h + 16.0 * s);
-                let surface = self.backdrop.surface;
-                fill_rr(layer, 0.0, surface, 1.0)?;
-                if soft {
-                    pen.sidebar_edge(nav_w, self.h)?;
-                } else {
-                    fill_rr(rect(nav_w, 0.0, nav_w + s, self.h), 0.0, pal.text, 0.09)?;
-                }
-                let maximize = if IsZoomed(self.hwnd).as_bool() { "\u{E923}" } else { "\u{E922}" };
-                for (index, glyph) in ["\u{E921}", maximize, "\u{E8BB}"].iter().enumerate() {
-                    if soft {
-                        // The mouse over one shows the signs on all three.
-                        let lit = (0..3).map(|i| self.glow(Hit::Caption(i))).fold(0.0, f32::max);
-                        pen.caption(index, self.input.pressed == Some(Hit::Caption(index)), lit, IsZoomed(self.hwnd).as_bool())?;
-                        continue;
+                if layer != Layer::Page {
+                    let [r, g, b] = sidebar_rgb(self.dark).map(|channel| channel as f32 / 255.0);
+                    fill_rr(rect(0.0, 0.0, NAV_W * s, self.h), 0.0, rgba(r, g, b, self.backdrop.sidebar_alpha), 1.0)?;
+                    if let Some(logo) = self.art.logo.as_ref().filter(|_| !soft) {
+                        let dest = rect(20.0 * s, 27.0 * s, 48.0 * s, 55.0 * s);
+                        ctx.DrawBitmap(logo, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
                     }
-                    let bounds = self.caption_rect(index);
-                    let hover = self.glow(Hit::Caption(index));
-                    let bg = if index == 2 { rgba(0.78, 0.13, 0.2, 1.0) } else { pal.subtle };
-                    fill_rr(bounds, 0.0, bg, hover)?;
-                    let ink = if index == 2 && hover > 0.5 { rgba(1.0, 1.0, 1.0, 1.0) } else { pal.text2 };
-                    text(glyph, &f.chevron, bounds, ink, 1.0, centre, true)?;
+                    if !soft {
+                        text("Not Another Dock", &f.section, rect(58.0 * s, 20.0 * s, 212.0 * s, 62.0 * s), pal.text, 1.0, lead, true)?;
+                    }
+                    // The search box, like Windows Settings' "Find a setting".
+                    if seen(self.search_rect()) {
+                        let r = self.search_rect();
+                        let typing = match &self.input.editing {
+                            Some(("search", t)) => Some(t),
+                            _ => None,
+                        };
+                        if soft {
+                            pen.field(r, 15.0 * s, typing.is_some(), 1.0)?;
+                        } else {
+                            let field = if self.dark { rgba(0.0, 0.0, 0.0, 0.16) } else { pal.ctl };
+                            fill_rr(r, 7.0 * s, field, 1.0)?;
+                            if typing.is_none() {
+                                fill_rr(r, 4.0 * s, pal.subtle, self.glow(Hit::Search) * 0.6)?;
+                            }
+                            stroke_rr(r, 7.0 * s, pal.ctl_stroke, 1.0)?;
+                            if typing.is_some() {
+                                fill_rr(rect(r.left + 1.0 * s, r.bottom - 2.0 * s, r.right - 1.0 * s, r.bottom), 1.0 * s, pal.accent, 1.0)?;
+                            }
+                        }
+                        text("\u{E721}", &f.chevron, rect(r.left, r.top, r.left + 34.0 * s, r.bottom), pal.text2, 1.0, centre, true)?;
+                        let inner = rect(r.left + 32.0 * s, r.top + 2.0 * s, r.right - 12.0 * s, r.bottom - 2.0 * s);
+                        let fmt = &f.body;
+                        let room = inner.right - inner.left - 4.0 * s;
+                        let shift = typing.map_or(0.0, |t| (self.text_width(&t.before(t.caret()), fmt) - room).max(0.0));
+                        let x0 = r.left + 34.0 * s - shift;
+                        let cy = (r.top + r.bottom) / 2.0;
+                        ctx.PushAxisAlignedClip(&inner, D2D1_ANTIALIAS_MODE_ALIASED);
+                        if let Some(t) = typing {
+                            let (sa, sb) = t.selection();
+                            if sa != sb {
+                                let (xa, xb) = (x0 + self.text_width(&t.before(sa), fmt), x0 + self.text_width(&t.before(sb), fmt));
+                                fill_rr(rect(xa, cy - 10.0 * s, xb, cy + 10.0 * s), 2.0 * s, pal.accent, 0.45)?;
+                            }
+                        }
+                        let value = self.query_now();
+                        let (shown, colour) = if value.is_empty() && typing.is_none() { (if soft { "Search" } else { "Find  ·  Ctrl+F" }.to_string(), pal.text2) } else { (value, pal.text) };
+                        fmt.SetTextAlignment(lead)?;
+                        fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                        fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                        ctx.DrawText(&wide(&shown), fmt, &rect(x0, r.top, x0 + 10_000.0, r.bottom), &brush(colour, 1.0)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                        if let Some(t) = typing {
+                            let cx = (x0 + self.text_width(&t.before(t.caret()), fmt)).round();
+                            fill_rr(rect(cx, cy - 9.0 * s, cx + (1.5 * s).max(1.0), cy + 9.0 * s), 0.0, pal.text, 1.0)?;
+                        }
+                        ctx.PopAxisAlignedClip();
+                    }
+                    // Navigation pane, straight on the Mica.
+                    for (i, (icon, name)) in PAGES.iter().enumerate() {
+                        let r = self.nav_rect(i);
+                        if !seen(r) {
+                            continue;
+                        }
+                        let new = if i == WALLPAPERS_PAGE { crate::wallpapers::new_count() } else { 0 };
+                        let badge = || -> Result<()> {
+                            if new > 0 {
+                                let cy = (r.top + r.bottom) / 2.0;
+                                let b = rect(r.right - 30.0 * s, cy - 9.0 * s, r.right - 8.0 * s, cy + 9.0 * s);
+                                fill_rr(b, 9.0 * s, rgba(1.0, 0.27, 0.23, 1.0), 1.0)?;
+                                text(&new.min(99).to_string(), &f.caption, b, white, 1.0, centre, true)?;
+                            }
+                            Ok(())
+                        };
+                        if soft {
+                            let active = self.navigation.page == i;
+                            let tile = pen.page(i, r, active, self.glow(Hit::Nav(i)))?;
+                            text(icon, &f.chevron, tile, white, 1.0, centre, true)?;
+                            text(name, &f.body, rect(r.left + 38.0 * s, r.top, r.right, r.bottom), if active { white } else { pal.text }, 1.0, lead, true)?;
+                            badge()?;
+                            continue;
+                        }
+                        // The hover highlight fades in and out; the page on show keeps it.
+                        let lit = if i == self.navigation.page { 1.0 } else { self.glow(Hit::Nav(i)) };
+                        if lit > 0.0 {
+                            let c = if self.input.pressed == Some(Hit::Nav(i)) { pal.subtle_press } else { pal.subtle };
+                            fill_rr(r, 7.0 * s, c, lit)?;
+                        }
+                        // Pressed: the icon nudges in, like WinUI's.
+                        let nudge = if self.input.pressed == Some(Hit::Nav(i)) { 2.0 * s } else { 0.0 };
+                        let active = self.navigation.page == i;
+                        let tint = if active { pal.accent } else { pal.text2 };
+                        text(icon, &f.nav_icon, rect(r.left + nudge, r.top, r.left + 42.0*s, r.bottom), tint, 1.0, centre, true)?;
+                        let font = if active { &f.section } else { &f.body };
+                        text(name, font, rect(r.left + 44.0*s, r.top, r.right, r.bottom), pal.text, 1.0, lead, true)?;
+                        badge()?;
+                    }
+                    // Main settings surface.
+                    let layer = rect(nav_w, 0.0, self.w + 16.0 * s, self.h + 16.0 * s);
+                    let surface = self.backdrop.surface;
+                    fill_rr(layer, 0.0, surface, 1.0)?;
+                    if soft {
+                        pen.sidebar_edge(nav_w, self.h)?;
+                    } else {
+                        fill_rr(rect(nav_w, 0.0, nav_w + s, self.h), 0.0, pal.text, 0.09)?;
+                    }
+                    let maximize = if IsZoomed(self.hwnd).as_bool() { "\u{E923}" } else { "\u{E922}" };
+                    for (index, glyph) in ["\u{E921}", maximize, "\u{E8BB}"].iter().enumerate() {
+                        if soft {
+                            // The mouse over one shows the signs on all three.
+                            let lit = (0..3).map(|i| self.glow(Hit::Caption(i))).fold(0.0, f32::max);
+                            pen.caption(index, self.input.pressed == Some(Hit::Caption(index)), lit, IsZoomed(self.hwnd).as_bool())?;
+                            continue;
+                        }
+                        let bounds = self.caption_rect(index);
+                        let hover = self.glow(Hit::Caption(index));
+                        let bg = if index == 2 { rgba(0.78, 0.13, 0.2, 1.0) } else { pal.subtle };
+                        fill_rr(bounds, 0.0, bg, hover)?;
+                        let ink = if index == 2 && hover > 0.5 { rgba(1.0, 1.0, 1.0, 1.0) } else { pal.text2 };
+                        text(glyph, &f.chevron, bounds, ink, 1.0, centre, true)?;
+                    }
                 }
-                ctx.PushAxisAlignedClip(&rect(nav_w + 1.0, if soft { 0.0 } else { 28.0 * s }, self.w, self.h), D2D1_ANTIALIAS_MODE_ALIASED);
-                let dy = -self.navigation.scroll;
+                // (The page's own layer isn't scrolled, and is cut off where it shows.)
+                let below = |top: f32| if layer == Layer::Page { part } else { rect(nav_w + 1.0, top, self.w, self.h) };
+                ctx.PushAxisAlignedClip(&below(if soft { 0.0 } else { 28.0 * s }), D2D1_ANTIALIAS_MODE_ALIASED);
+                let dy = if layer == Layer::Page { 0.0 } else { -self.navigation.scroll };
                 let left = self.column().0;
                 let (ty0, ta) = self.entrance(0);
                 // Sliding in sideways (a card's page opening, or back from one).
@@ -3912,7 +3945,9 @@ impl Settings {
                 slide_to(0);
                 let title_y = ty0 + if self.rows.tabs.is_empty() { dy } else { 0.0 };
                 let (t0, t1) = (28.0 * s + title_y, 68.0 * s + title_y);
-                let title_seen = seen(rect(nav_w, t0, self.w, t1));
+                // (With tabs under it, the title stays put.)
+                let mine = layer == Layer::All || (layer == Layer::Still) != self.rows.tabs.is_empty();
+                let title_seen = mine && seen(rect(nav_w, t0, self.w, t1));
                 if soft && title_seen {
                     let arrow = |forward: bool, there: bool, hit: Hit| {
                         let lit = if self.input.pressed == Some(hit) { 2.0 } else { self.glow(hit) };
@@ -3954,7 +3989,7 @@ impl Settings {
                     }
                     None => {}
                 }
-                if !self.rows.tabs.is_empty() && seen(rect(nav_w, 28.0 * s + ty0, self.w, 126.0 * s + ty0)) {
+                if layer != Layer::Page && !self.rows.tabs.is_empty() && seen(rect(nav_w, 28.0 * s + ty0, self.w, 126.0 * s + ty0)) {
                     let offset = ty0;
                     let reset = shifted(&self.reset_rect(), offset);
                     fill_rr(reset, 6.0*s, pal.subtle, self.glow(Hit::Reset)*ta)?;
@@ -4029,9 +4064,11 @@ impl Settings {
                     }
                 }
                 if !self.rows.tabs.is_empty() {
-                    ctx.PushAxisAlignedClip(&rect(nav_w, 117.0 * s, self.w, self.h), D2D1_ANTIALIAS_MODE_ALIASED);
+                    ctx.PushAxisAlignedClip(&below(117.0 * s), D2D1_ANTIALIAS_MODE_ALIASED);
                 }
-                for (hd, y) in &self.rows.headers {
+                let headers = if layer == Layer::Still { &[][..] } else { &self.rows.headers[..] };
+                let placed = if layer == Layer::Still { &[][..] } else { &self.rows.placed[..] };
+                for (hd, y) in headers {
                     // A section header comes in with the card under it.
                     let below = self.rows.placed.iter().position(|p| p.card.top > *y).unwrap_or(self.rows.placed.len());
                     slide_to(below + 1);
@@ -4041,11 +4078,11 @@ impl Settings {
                     }
                     text(hd, &f.section, rect(left + if soft { soft::INSET * s } else { 0.0 }, y + dy + hy, self.w, y + 20.0 * s + dy + hy), pal.text, ha, lead, false)?;
                 }
-                for (i, p) in self.rows.placed.iter().enumerate() {
+                for (i, p) in placed.iter().enumerate() {
                     let (ey, ea) = self.entrance(i + 1);
                     slide_to(i + 1);
                     let card = shifted(&p.card, dy + ey);
-                    if card.bottom < 0.0 || card.top > self.h || !seen(card) {
+                    if !seen(card) {
                         continue;
                     }
                     let a = if p.row.enabled { 1.0 } else { 0.4 } * ea;
@@ -4285,7 +4322,7 @@ impl Settings {
                 }
                 // A slim scroll bar when the page is taller than the window.
                 // Thin until the mouse is near it, then wide enough to grab (like Windows 11's).
-                if let Some((y, bar, _)) = self.bar() {
+                if let Some((y, bar, _)) = self.bar().filter(|_| layer == Layer::All) {
                     let wide = self.input.bar_hover || self.input.bar_drag.is_some();
                     let bw = if wide { 6.0 } else { 2.0 } * s;
                     let right = self.w - 4.0 * s;
