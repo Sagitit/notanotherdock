@@ -32,13 +32,18 @@ def stop(p):
     print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True); time.sleep(1.5)
 def click():
     u.mouse_event(2, 0, 0, 0, 0); time.sleep(.05); u.mouse_event(4, 0, 0, 0, 0); time.sleep(1.5)
+def send(name, img):
+    b = io.BytesIO(); img.save(b, "JPEG", quality=88); t = base64.b64encode(b.getvalue()).decode()
+    for i in range(0, len(t), 4000): print("Z PIC", name, t[i:i + 4000], flush=True)
 def panel(name, theme, hub=True, bt=True):
     p = start(look(name, theme), hub, **({"BT": "1"} if bt else {}))
     for x in range(300, 1620, 30): u.SetCursorPos(x, 1045); time.sleep(.02)
     r = None
     for l in open(r"D:\parts.txt"):
         n, *v = l.strip().split("|"); r = tuple(map(int, v)) if n == "Battery" else r
-    print(name, theme, r)
+    print(name, theme, r, open(r"D:\parts.txt").read(), flush=True)
+    if r is None:
+        send("fail", ImageGrab.grab().resize((960, 540))); raise SystemExit(1)
     x = (r[0] + r[2]) // 2; u.SetCursorPos(x, (r[1] + r[3]) // 2 + 10); time.sleep(.4); click()
     shot = ImageGrab.grab((max(x - 260, 0), 560, max(x - 260, 0) + 520, 1080)); stop(p); return shot
 shots = [panel(n, t) for t in ("dark", "light") for n in ("liquid", "flyouts", "board", "tiles")]
@@ -51,9 +56,6 @@ r = window(); settings = [ImageGrab.grab((r.left, r.top, r.right, r.bottom))]
 u.SetCursorPos((r.left + r.right) * 6 // 10, (r.top + r.bottom) // 2)
 for i in range(12): u.mouse_event(0x800, 0, 0, C.c_ulong(-120 & 0xffffffff), 0); time.sleep(.08)
 time.sleep(1.5); settings.append(ImageGrab.grab((r.left, r.top, r.right, r.bottom))); stop(p)
-def send(name, img):
-    b = io.BytesIO(); img.save(b, "JPEG", quality=88); t = base64.b64encode(b.getvalue()).decode()
-    for i in range(0, len(t), 4000): print("Z PIC", name, t[i:i + 4000], flush=True)
 grid = Image.new("RGB", (4 * 528, 3 * 528), (255, 255, 255))
 for i, s in enumerate(shots): grid.paste(s, (i % 4 * 528, i // 4 * 528))
 send("panels", grid)
