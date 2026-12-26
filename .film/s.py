@@ -10,12 +10,12 @@ im.save(r"D:\wall.bmp"); u.SystemParametersInfoW(20, 0, r"D:\wall.bmp", 3)
 EP = C.WINFUNCTYPE(C.c_bool, C.c_void_p, C.c_void_p)
 def hide(h, _):
     b = C.create_unicode_buffer(200); u.GetClassNameW(C.c_void_p(h), b, 200)
-    if "CASCADIA" in b.value or "Console" in b.value: u.ShowWindow(C.c_void_p(h), 0)
+    if "CASCADIA" in b.value or "Console" in b.value or b.value == "#32770": u.ShowWindow(C.c_void_p(h), 0)
     return True
 u.EnumWindows(EP(hide), None)
 cfgd = os.environ["APPDATA"] + r"\HarborDock"; os.makedirs(cfgd, exist_ok=True)
 hubd = os.environ["LOCALAPPDATA"] + r"\WirelessBattery"; os.makedirs(hubd, exist_ok=True)
-base = dict(battery_hub=True, hide_taskbar=True, smart_hide=False, auto_hide=False, show_in_recordings=True, show_running_apps=False, status_area=False, window_previews=False, magnification=1.0, auto_update=False, recycle_bin=False, pinned=[dict(name="Explorer", path=r"C:\Windows\explorer.exe"), dict(name="Notepad", path=r"C:\Windows\System32\notepad.exe")])
+base = dict(top_bar=False, move_hint_seen=True, battery_hub=True, hide_taskbar=True, smart_hide=False, auto_hide=False, show_in_recordings=True, show_running_apps=False, status_area=False, window_previews=False, magnification=1.0, auto_update=False, recycle_bin=False, pinned=[dict(name="Explorer", path=r"C:\Windows\explorer.exe"), dict(name="Notepad", path=r"C:\Windows\System32\notepad.exe")])
 def look(name, theme):
     m = dict(background_color="liquid") if name == "liquid" else dict(background_color="system", widget_style=name)
     return dict(m, theme=theme, glass_theme=theme)
