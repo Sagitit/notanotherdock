@@ -112,6 +112,21 @@ pub(super) fn size(m: &dyn Fn(&str, f32, i32) -> f32, c: &Chip, one: bool) -> (f
     }
 }
 
+/// The least a quote or a download needs beside another, and as the first of them: the chart
+/// and the name give up room before an item is left out.
+pub(super) fn join(m: &dyn Fn(&str, f32, i32) -> f32, c: &Chip) -> Option<(f32, f32)> {
+    match c {
+        Chip::Quote { symbol, price, change, .. } => Some((size(m, c, false).0, quote_need(m, symbol, price, change))),
+        Chip::Load { name, value, detail, .. } => Some((RING, (2.0 * SIDE + 34.0 + m(name, 14.0, 650).min(150.0).max(m(&below(value, detail), 12.0, 400))).min(140.0))),
+        _ => None,
+    }
+}
+
+/// How wide a quote is with its price and chart: the badge stands beside the price, under the chart.
+fn quote_need(m: &dyn Fn(&str, f32, i32) -> f32, symbol: &str, price: &str, change: &str) -> f32 {
+    m(symbol, 15.0, 650).max(m(price, 17.0, 600)) + 6.0 + m(change, 12.0, 650) + 10.0 + 2.0 * SIDE
+}
+
 fn none(name: &str) -> String {
     format!("No {name} reading")
 }
@@ -333,7 +348,7 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let (c, on) = crate::cards::badge(*up, s.dark());
             let a = if *old { 0.6 } else { 1.0 };
             let names = m(symbol, 15.0, 650).max(m(price, 17.0, 600));
-            let need = names + 14.0 + 46.0 + 2.0 * SIDE;
+            let need = quote_need(&m, symbol, price, change);
             let wide = ease(0, room + 0.5 >= need);
             let (gone, come) = steps(wide);
             if come > 0.0 {

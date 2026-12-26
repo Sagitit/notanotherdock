@@ -406,51 +406,52 @@ impl Dock {
             let _ = light_up(&c, slot, &ctx, dur);
         }
         slot.widget.sync(&ctx);
-        if slot.widget.moving() {
+        // (What keeps gently moving is drawn in step with the screen too: see `on_flow_frame`.)
+        if slot.widget.moving() || slot.widget.lively() && !self.strip.lively_on {
             self.strip.flow_frames.start(self.hwnd, WM_APP_WIDGET_FRAME);
-        }
-        if slot.widget.lively() && !self.strip.lively_on {
-            self.strip.lively_on = true;
-            unsafe { SetTimer(self.hwnd, TIMER_LIVELY, LIVELY_MS, None) };
         }
         grew
     }
 
-    /// The next picture of what keeps gently moving (see `Widget::lively`). Nothing is drawn while
-    /// the dock is away, and the clock stops once nothing is lively.
+    /// Nothing of the dock is on screen.
+    fn away(&self) -> bool {
+        self.visibility.hidden || self.visibility.stowed || !unsafe { IsWindowVisible(self.hwnd) }.as_bool()
+    }
+
+    /// The dock was away with something lively on it (see `Widget::lively`): the frames start again
+    /// once it's back.
     pub fn on_lively(&mut self) {
+        self.strip.lively_on = false;
         if !self.strip.slots.iter().any(|w| w.widget.lively()) {
-            self.strip.lively_on = false;
             return;
         }
-        // (Every firing ends a timer, so it's set again each time: seldom while the dock is away.)
-        let away = self.visibility.hidden || self.visibility.stowed || !unsafe { IsWindowVisible(self.hwnd) }.as_bool();
-        unsafe { SetTimer(self.hwnd, TIMER_LIVELY, if away { 500 } else { LIVELY_MS }, None) };
-        if away {
-            return;
-        }
-        let mut grew = false;
-        for i in 0..self.strip.slots.len() {
-            let w = &self.strip.slots[i].widget;
-            // (One whose parts are moving is already drawn every frame.)
-            if w.lively() && !w.moving() {
-                self.strip.slots[i].drawn.clear();
-                grew |= self.redraw_widget(i);
-            }
-        }
-        if grew {
-            self.relayout_islands();
+        if self.away() {
+            self.look_again();
+        } else {
+            self.strip.flow_frames.start(self.hwnd, WM_APP_WIDGET_FRAME);
         }
     }
 
-    /// A frame of widgets' parts moving (see `WM_APP_WIDGET_FRAME`).
+    fn look_again(&mut self) {
+        self.strip.lively_on = true;
+        unsafe { SetTimer(self.hwnd, TIMER_LIVELY, AWAY_MS, None) };
+    }
+
+    /// A frame of widgets' parts moving, or of what keeps gently moving (see `WM_APP_WIDGET_FRAME`).
     pub fn on_flow_frame(&mut self, generation: usize) {
         if !self.strip.flow_frames.arrived(self.hwnd, WM_APP_WIDGET_FRAME, generation) {
             return;
         }
+        let lively = self.strip.slots.iter().any(|w| w.widget.lively()) && !self.away();
+        // (Screens faster than 165 Hz get every other frame: 120 a second on one of 240.)
+        let due = lively && self.strip.lively_at.elapsed() >= LIVELY_GAP;
+        if due {
+            self.strip.lively_at = std::time::Instant::now();
+        }
         let mut grew = false;
         for i in 0..self.strip.slots.len() {
-            if self.strip.slots[i].widget.moving() {
+            let w = &self.strip.slots[i].widget;
+            if w.moving() || due && w.lively() {
                 self.strip.slots[i].drawn.clear();
                 grew |= self.redraw_widget(i);
             }
@@ -458,8 +459,11 @@ impl Dock {
         if grew {
             self.relayout_islands();
         }
-        if !self.strip.slots.iter().any(|w| w.widget.moving()) {
+        if !lively && !self.strip.slots.iter().any(|w| w.widget.moving()) {
             self.strip.flow_frames.stop();
+            if self.strip.slots.iter().any(|w| w.widget.lively()) {
+                self.look_again();
+            }
         }
     }
 

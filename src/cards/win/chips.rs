@@ -154,6 +154,9 @@ struct Size {
     least: f32,
     whole: f32,
     most: f32,
+    /// For one that can give up some of its chart (or name) to let another in: the least it needs
+    /// beside another, and as the first of them. None: it joins only whole.
+    join: Option<(f32, f32)>,
 }
 
 /// Sizes of letters on a tile: what it is, and its number.
@@ -181,7 +184,8 @@ const LOGO: f32 = 20.0;
 fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool, one: bool) -> Size {
     if soft(look) {
         let (least, whole, most) = super::soft::size(m, c, one);
-        return Size { least, whole: whole.max(least), most: most.max(whole) };
+        let join = super::soft::join(m, c).map(|(beside, ahead)| (beside.min(whole), ahead.min(whole)));
+        return Size { least, whole: whole.max(least), most: most.max(whole), join };
     }
     let (least, whole, most) = match c {
         Chip::Weather { .. } => {
@@ -242,7 +246,21 @@ fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool, on
         }
         Chip::Limits { .. } => (0.0, 0.0, 0.0),
     };
-    Size { least, whole, most }
+    let join = match c {
+        // (The board's chart shrinks, and goes; the other looks have none.)
+        Chip::Quote { symbol, change, .. } if look == Look::Board => {
+            let words = m(symbol, 14.0, 600).max(m(change, 12.0, 400));
+            Some((words + 16.0, words + 12.0 + 28.0 + 8.0))
+        }
+        // (The bar shrinks to the width of its words.)
+        Chip::Limit { label, value, .. } if look == Look::Board => {
+            let words = (m(label, 12.0, 400) + 6.0 + m(value, 14.0, 600) + 16.0).max(72.0);
+            Some((words, words + whose(m, look, c, first)))
+        }
+        Chip::Load { .. } if look != Look::Tiles => Some((least, least - 40.0 + WORDS)),
+        _ => None,
+    };
+    Size { least, whole, most, join }
 }
 
 /// Room beside a download's picture for its name, not only its number.
@@ -301,14 +319,17 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     if look == Look::Tiles && matches!(chips.first(), Some(Chip::Limit { .. })) {
         // (Tiles of one kind are as wide as each other, whatever name the first carries.)
         let widest = sizes.iter().map(|w| w.whole).fold(0.0, f32::max);
-        sizes.iter_mut().for_each(|w| (w.least, w.whole, w.most) = (widest, widest, widest));
+        sizes.iter_mut().for_each(|w| (w.least, w.whole, w.most, w.join) = (widest, widest, widest, None));
     }
     let mut each: Vec<f32> = sizes.iter().map(|w| px(w.whole)).collect();
     // (What one can't do without: the soft ones say less when there's less room.)
-    let needs: Vec<f32> = if soft { sizes.iter().map(|w| px(w.least)).collect() } else { each.clone() };
+    let needs: Vec<f32> = sizes.iter().map(|w| px(if soft { w.least } else { w.join.map_or(w.whole, |j| j.0) })).collect();
+    // What each needs to be on show when `first` leads.
+    let wanted: Vec<f32> = each.clone();
+    let fit = |first: usize| -> Vec<f32> { sizes.iter().enumerate().map(|(k, z)| z.join.map_or(wanted[k], |j| px(if k == first { j.1 } else { j.0 }))).collect() };
     let whole = (2.0 * pad + each.iter().sum::<f32>() + gap * each.len().saturating_sub(1) as f32).ceil();
     // (Any of them can be the first, so scrolling never changes how wide it is.)
-    let widest = if soft { needs.iter().copied().fold(0.0, f32::max) } else { chips.iter().map(|c| px(size(&m, look, c, true, false).whole)).fold(0.0, f32::max) };
+    let widest = if soft { needs.iter().copied().fold(0.0, f32::max) } else { chips.iter().map(|c| { let z = size(&m, look, c, true, false); px(z.join.map_or(z.whole, |j| j.1)) }).fold(0.0, f32::max) };
     let min = (2.0 * pad + if chips.len() == 1 { px(sizes[0].least) } else { widest }).ceil();
     // Made wider than for everything, each has the same room for more.
     let more = sizes.iter().map(|w| px(w.most) - px(w.whole)).fold(0.0, f32::max);
@@ -322,19 +343,19 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
         each[0] = w - 2.0 * pad;
         w
     } else {
-        let keep = pages::room_for(&needs, ctx.preferred_form.unwrap_or(0) as usize, pad, gap);
+        let keep = pages::room_for(&fit(0), ctx.preferred_form.unwrap_or(0) as usize, pad, gap);
         ctx.width.unwrap_or(natural).max(keep).clamp(min, max).round()
     };
     if soft {
         each.iter_mut().for_each(|e| *e = e.min(w - 2.0 * pad));
     }
-    let all = pages::shown(&each, 0, w - 2.0 * pad, gap).len() == each.len();
+    let all = pages::shown(&fit(0), 0, w - 2.0 * pad, gap).len() == each.len();
     if all {
         *turn.first = 0;
     }
     let first = (*turn.first).min(chips.len().saturating_sub(1));
-    let items = pages::shown(&each, first, w - 2.0 * pad, gap);
-    let used = items.iter().map(|&k| each[k]).sum::<f32>() + gap * items.len().saturating_sub(1) as f32;
+    let lead = fit(first);
+    let items = pages::shown(&lead, first, w - 2.0 * pad, gap);
     // Scrolled on to others, they slide in whole; made wider or narrower, one that comes in or goes opens or closes between the others.
     if *turn.drawn_first != first {
         if !crate::widgets::resize_held() {
@@ -343,8 +364,16 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
         *turn.drawn_first = first;
     }
     // They share out the room there is.
+    // (The first gets back what it gave up first, then the others, then all alike.)
     if !items.is_empty() {
-        let more = ((w - 2.0 * pad - used) / items.len() as f32).max(0.0);
+        let used = items.iter().map(|&k| lead[k]).sum::<f32>() + gap * items.len().saturating_sub(1) as f32;
+        let mut spare = (w - 2.0 * pad - used).max(0.0);
+        for &k in &items {
+            let back = (each[k] - lead[k]).clamp(0.0, spare);
+            each[k] = lead[k] + back;
+            spare -= back;
+        }
+        let more = spare / items.len() as f32;
         items.iter().for_each(|&k| each[k] += more);
     }
     let used = items.iter().map(|&k| each[k]).sum::<f32>() + gap * items.len().saturating_sub(1) as f32;
@@ -552,8 +581,11 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             if look == Look::Board {
                 s.card(r)?;
                 let words = m(symbol, 14.0, 600).max(m(change, 12.0, 400));
-                x = l + 8.0 + words / 2.0;
-                s.chart(points, None, rect(l + words + 20.0, mid - 14.0, rt, mid + 14.0), r.bottom, c)?;
+                // (With no room for its chart, the words take the middle.)
+                if rt - (l + words + 20.0) > 14.0 {
+                    x = l + 8.0 + words / 2.0;
+                    s.chart(points, None, rect(l + words + 20.0, mid - 14.0, rt, mid + 14.0), r.bottom, c)?;
+                }
             }
             middle(s, symbol, x, mid - 9.0, 14.0, 600, s.ink(), 0.96)?;
             middle(s, change, x, mid + 9.0, 12.0, 400, c, if *old { 0.6 } else { 1.0 })

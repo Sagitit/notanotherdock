@@ -66,10 +66,12 @@ pub const TIMER_VISIBILITY: usize = 23;
 pub const TIMER_DESKTOP_ICONS: usize = 24;
 /// The last background has faded out.
 pub const TIMER_FADED: usize = 25;
-/// Widgets whose contents keep gently moving are drawn again (see `Dock::on_lively`).
+/// Looks for the dock being back, to move what keeps gently moving again (see `Dock::on_lively`).
 pub const TIMER_LIVELY: usize = 26;
 /// How often (ms): about thirty pictures a second.
-pub const LIVELY_MS: u32 = 33;
+const AWAY_MS: u32 = 500;
+/// The least time between two pictures of them (see `Dock::on_flow_frame`).
+const LIVELY_GAP: std::time::Duration = std::time::Duration::from_micros(5500);
 /// The Recycle Bin's picture, as an icon "path": BIN_ICON + "full" or "empty".
 pub(crate) const BIN_ICON: &str = "::bin-";
 
@@ -487,8 +489,10 @@ struct WidgetStrip {
     wheel_acc: i32,
     /// Frames in step with the screen while widgets' parts move (see `WM_APP_WIDGET_FRAME`).
     flow_frames: crate::frames::FrameClock,
-    /// The clock for what keeps gently moving is running (see `TIMER_LIVELY`).
+    /// The dock is away with something lively on it: `TIMER_LIVELY` is running.
     lively_on: bool,
+    /// When what keeps gently moving was last drawn.
+    lively_at: std::time::Instant,
     /// A widget is held, or gliding back after being let go: the window spans the whole screen
     /// width until then, so it isn't cut off past the dock's ends.
     wide_until: Option<std::time::Instant>,
@@ -673,6 +677,7 @@ impl Dock {
                 wheel_acc: 0,
                 flow_frames: crate::frames::FrameClock::new(),
                 lively_on: false,
+                lively_at: std::time::Instant::now(),
                 wide_until: None,
             },
             pointer: DockPointer::default(),
@@ -3804,6 +3809,15 @@ impl Dock {
                 Reply::Handled
             }
             // So does the glass (and a return waiting for its first new picture finishes).
+            Event::Frame(generation) => {
+                self.on_flow_frame(generation);
+                Reply::Handled
+            }
+            Event::Timer(id) if id == TIMER_LIVELY => {
+                unsafe { let _ = KillTimer(hwnd, id); }
+                self.on_lively();
+                Reply::Handled
+            }
             Event::Glass => {
                 self.on_liquid_frame();
                 Reply::Handled

@@ -78,6 +78,8 @@ pub enum Event {
     Toggled(usize),
     /// The screen behind the owner changed (its liquid glass has a new frame to draw).
     Glass,
+    /// A frame for the owner's moving widgets (see `dock::WM_APP_WIDGET_FRAME`).
+    Frame(usize),
 }
 
 /// The caller's answer to an `Event`.
@@ -874,6 +876,10 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
                 }
                 Reply::Pass => {}
             }
+        }
+        // So do the owner's widgets.
+        if msg.message == crate::dock::WM_APP_WIDGET_FRAME && msg.hwnd == owner && matches!(on_event(Event::Frame(msg.wParam.0)), Reply::Handled) {
+            continue;
         }
         // The owner's glass keeps up with the screen while its menu is open.
         if msg.message == crate::liquid::WM_APP_LIQUID && msg.hwnd == owner {
