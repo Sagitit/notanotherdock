@@ -423,6 +423,14 @@ impl Calendar {
         (p.x as f32, p.y as f32)
     }
 
+    /// Whether the mouse is off the panel. (`holds` won't do here: while something is held it
+    /// counts everywhere as the panel's.)
+    fn off_panel(&self) -> bool {
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        !self.stage.on_panel(p)
+    }
+
     pub(super) fn soft_press(&mut self, lp: LPARAM) -> bool {
         let (x, y) = self.spot(lp);
         if !self.soft || !self.shelf_do(|b, at| b.press(at, x, y)) {
@@ -437,7 +445,7 @@ impl Calendar {
         if !self.soft || self.drag.is_some() || !self.shelf_do(|b, at| b.moved(at, x, y)) {
             return false;
         }
-        match self.shelf.carried().filter(|_| !self.holds(screen_point(lp))) {
+        match self.shelf.carried().filter(|_| self.off_panel()) {
             Some((kind, size)) => desktop::carry_card(kind, size),
             None => desktop::uncarry(),
         }
@@ -453,7 +461,7 @@ impl Calendar {
         let (x, y) = self.spot(lp);
         let cfg = crate::config::Config::load().0;
         // A card let go outside the panel goes to the desktop.
-        let carried = self.shelf.carried().filter(|_| !self.holds(screen_point(lp)));
+        let carried = self.shelf.carried().filter(|_| self.off_panel());
         let ask = match carried {
             Some((kind, size)) => {
                 let id = self.shelf.carried_id();
@@ -494,6 +502,7 @@ impl Calendar {
         match key {
             VK_ESCAPE => {
                 if self.shelf_do(|b, at| b.cancel(at)) {
+                    desktop::uncarry();
                     self.wake();
                 } else if self.shelf.editing {
                     self.edit(false);
