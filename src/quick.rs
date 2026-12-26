@@ -6,13 +6,15 @@
 //! monitor itself (DDC/CI; the slider only shows when the monitor answers). Those can take a
 //! moment, so they run on a helper thread and the panel redraws when they're done.
 
+mod fx;
 mod soft;
 
 use crate::diagnostics::{self, BrightnessError, BrightnessEvent, BrightnessScope, Operation, Outcome};
 use crate::gfx::{Engine, Gfx, v2};
 use crate::power::ConfiguredMode;
 use crate::symbols::Symbol;
-use crate::tiles::Tile;
+use crate::tiles::{Item, Size, Tile};
+use fx::Move;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -61,7 +63,14 @@ const TIMER_POLL: usize = 2;
 const TIMER_EDIT: usize = 3;
 /// How long that change takes (ms).
 fn edit_ms() -> f32 {
-    crate::motion::msf(320.0, crate::motion::Kind::Popup)
+    crate::motion::msf(420.0, crate::motion::Kind::Popup)
+}
+
+/// How a movement gets from 0 to 1: like a spring that doesn't bounce. It starts gently (or it
+/// looks like a jump) and settles softly.
+fn spring(t: f32) -> f32 {
+    let at = |t: f32| 1.0 - (1.0 + 8.0 * t) * (-8.0 * t).exp();
+    at(t.clamp(0.0, 1.0)) / at(1.0)
 }
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// The helper thread finished something: redraw.
@@ -101,6 +110,26 @@ enum Hit {
     /// Who used the camera or the microphone just now.
     Recent,
     Media(usize),
+    /// While editing (soft look): the corner that resizes a control.
+    Grip(Item),
+}
+
+/// What in the panel moves when it's clicked or changes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Key {
+    Item(Item),
+    /// The symbol at the start of a slider.
+    Level(Slider),
+    Media(usize),
+    Hit(Hit),
+}
+
+/// A control being resized by its corner: which, and where it was.
+#[derive(Clone, Copy)]
+struct Resize {
+    item: Item,
+    col: usize,
+    row: usize,
 }
 
 /// What the helper thread found out.
@@ -529,6 +558,16 @@ struct Quick {
     pressed: Option<Hit>,
     /// The soft look that goes with liquid glass: round tiles, thick sliders.
     soft: bool,
+    /// (Soft look.) The sizes chosen, and where what's playing is.
+    arranged: crate::tiles::Layout,
+    resizing: Option<Resize>,
+    /// The control whose size menu was asked for.
+    menu_item: Option<Item>,
+    /// What's moving after a click or a change, and what each symbol showed last.
+    moves_on: RefCell<fx::Moves<Key>>,
+    shown: RefCell<Vec<(Key, Option<Symbol>, bool)>>,
+    /// The last frame drawn had something moving in it.
+    was_moving: bool,
     /// The slider being dragged.
     sliding: Option<Slider>,
     /// The soft look's knob that's held or was last, how far it has turned to glass, and since when.
@@ -564,7 +603,7 @@ struct Quick {
     frames: crate::frames::FrameClock,
     /// Tiles gliding to new places (added, taken away or moved): where each started (window
     /// pixels, in the new layout), and since when.
-    moves: Vec<(crate::tiles::Tile, D2D_RECT_F)>,
+    moves: Vec<(Item, D2D_RECT_F)>,
     move_anim: Option<std::time::Instant>,
     /// The panel is changing height with them (its picture is held by the bottom meanwhile).
     move_grows: bool,
@@ -624,7 +663,9 @@ impl Opts {
 /// A tile being dragged to a new place.
 #[derive(Clone, Copy)]
 struct Drag {
-    tile: crate::tiles::Tile,
+    item: Item,
+    /// (Soft look.) What it's over and has already changed places with.
+    over: Option<Item>,
     /// Where the mouse went down, and where on the tile.
     down: (f32, f32),
     grab: (f32, f32),
@@ -713,10 +754,11 @@ pub fn close() {
             }
         }
         // Tiles on the move stop where they're going; one being dragged is dropped in place.
-        if c.drag.take().is_some_and(|d| d.started) {
-            crate::tiles::save(&c.tiles);
+        if c.drag.take().is_some_and(|d| d.started) || c.resizing.take().is_some() {
+            c.keep();
         }
         c.finish_moves();
+        c.moves_on.get_mut().clear();
         c.frames.stop();
         c.stage.grow(c.hwnd, &c.gfx.compositor, &c.glass(), false);
         Some(c.hwnd)
@@ -756,6 +798,7 @@ pub fn warm(engine: &Rc<Engine>, zone: RECT) {
         c.opts = Opts::load();
         c.mic = crate::audio::mic();
         c.tiles = crate::tiles::chosen();
+        c.arranged = crate::tiles::Layout::load();
         c.layout();
         c.draw();
     });
@@ -796,6 +839,10 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         // Only the displays it shows now (the setting, or the screens, may have changed).
         let shown = c.displays();
         c.tiles = crate::tiles::chosen();
+        c.arranged = crate::tiles::Layout::load();
+        c.resizing = None;
+        c.moves_on.get_mut().clear();
+        c.shown.get_mut().clear();
         c.editing = false;
         c.drag = None;
         c.finish_moves();
@@ -917,6 +964,12 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             hover: None,
             pressed: None,
             soft: false,
+            arranged: crate::tiles::Layout::default(),
+            resizing: None,
+            menu_item: None,
+            moves_on: RefCell::default(),
+            shown: RefCell::default(),
+            was_moving: false,
             sliding: None,
             knob: (None, 0.0, std::time::Instant::now()),
             tracking: false,
@@ -970,6 +1023,75 @@ impl Quick {
         crate::tiles::ALL.iter().copied().filter(|&tile| self.tile_available(tile) && !self.tiles.contains(&tile)).collect()
     }
 
+    /// What can be added, as the soft look has it: what's playing too, if it was taken away.
+    fn spare_items(&self) -> Vec<Item> {
+        let playing = self.arranged.playing_at.is_none().then_some(Item::Playing);
+        playing.into_iter().chain(self.spares().into_iter().map(Item::Tile)).collect()
+    }
+
+    fn hit_of(&self, item: Item) -> Option<Hit> {
+        match item {
+            Item::Playing => Some(Hit::Playing),
+            Item::Tile(tile) => self.tiles.iter().position(|&t| t == tile).map(Hit::Tile),
+        }
+    }
+
+    fn item_of(&self, hit: Hit) -> Option<Item> {
+        match hit {
+            Hit::Playing => Some(Item::Playing),
+            Hit::Tile(i) => self.tiles.get(i).map(|&t| Item::Tile(t)),
+            _ => None,
+        }
+    }
+
+    /// Every control in your order, hidden ones too.
+    fn order(&self) -> Vec<Item> {
+        let mut all: Vec<Item> = self.tiles.iter().map(|&t| Item::Tile(t)).collect();
+        if let Some(i) = self.arranged.playing_at {
+            all.insert(i.min(all.len()), Item::Playing);
+        }
+        all
+    }
+
+    fn set_order(&mut self, order: Vec<Item>) {
+        self.arranged.playing_at = order.iter().position(|&x| x == Item::Playing);
+        self.tiles = order.into_iter().filter_map(|x| if let Item::Tile(t) = x { Some(t) } else { None }).collect();
+    }
+
+    /// Gives every button the size it has now, so that it keeps it whatever moves.
+    fn freeze_sizes(&mut self) {
+        let now: Vec<(Item, Size)> = self.items();
+        for (item, size) in now {
+            self.arranged.set(item, size);
+        }
+    }
+
+    /// Saves the buttons you chose, their order and sizes.
+    fn keep(&self) {
+        crate::tiles::save(&self.tiles);
+        if self.soft {
+            self.arranged.save();
+        }
+    }
+
+    fn take_away(&mut self, item: Item) {
+        let mut order = self.order();
+        order.retain(|&x| x != item);
+        self.set_order(order);
+    }
+
+    fn add(&mut self, item: Item) {
+        match item {
+            Item::Playing => self.arranged.playing_at = Some(1.min(self.tiles.len())),
+            Item::Tile(t) => {
+                self.tiles.push(t);
+                if self.soft {
+                    self.arranged.set(item, Size::Small);
+                }
+            }
+        }
+    }
+
     fn rows(n: usize) -> f32 {
         n.div_ceil(3) as f32
     }
@@ -993,14 +1115,14 @@ impl Quick {
         let n = self.visible_tiles().count();
         if self.soft {
             // (`sliders_y` leaves 4 more.)
-            return soft::TOP + soft::rows(n) * soft::STEP - 4.0;
+            return soft::TOP + self.soft_rows() * soft::STEP - 4.0;
         }
         TILE_Y + Self::rows(n) * PITCH
     }
 
     /// How tall the "Add" section is, fully open.
     fn add_h(&self) -> f32 {
-        let n = self.spares().len();
+        let n = if self.soft { self.spare_items().len() } else { self.spares().len() };
         ADD_H + if self.soft { soft::spare_rows(n) } else { Self::rows(n) * PITCH }
     }
 
@@ -1143,11 +1265,17 @@ impl Quick {
     /// the small touches are redrawn: the "Add" tiles fade, the badges pop and the pencil
     /// turns into a tick.
     fn toggle_editing(&mut self) {
+        // Pressed again while it's still changing, it turns round from where it is.
+        let from = self.edit_t;
         self.finish_edit();
-        if self.drag.take().is_some_and(|d| d.started) {
-            crate::tiles::save(&self.tiles);
+        self.edit_t = from;
+        if self.drag.take().is_some_and(|d| d.started) | self.resizing.take().is_some() {
+            self.keep();
         }
         self.finish_moves();
+        if self.soft && !self.editing {
+            self.freeze_sizes();
+        }
         let old = self.stage.panel();
         self.editing = !self.editing;
         self.hover = None;
@@ -1160,8 +1288,11 @@ impl Quick {
             self.layout();
             self.add_open = self.edit_t;
             self.stage.rest(&self.glass());
-            self.frames.start(self.hwnd, WM_APP_FRAME);
+            // Getting ready (the window, the new pieces of glass) takes a while: the movement
+            // is timed from when that's on screen, or its start would be skipped.
             self.draw();
+            self.edit_anim = Some((std::time::Instant::now(), from));
+            self.frames.start(self.hwnd, WM_APP_FRAME);
             return;
         }
         self.layout();
@@ -1211,7 +1342,13 @@ impl Quick {
             self.draw();
         }
         let turning = self.turn_knob();
-        if self.edit_anim.is_none() && self.move_anim.is_none() && !turning {
+        // (One more frame after the last movement, to draw it at rest.)
+        let moving = self.moves_on.borrow().busy();
+        if (moving || self.was_moving) && self.edit_anim.is_none() && self.move_anim.is_none() && !turning {
+            self.draw();
+        }
+        self.was_moving = moving;
+        if self.edit_anim.is_none() && self.move_anim.is_none() && !turning && !moving {
             self.frames.stop();
         }
     }
@@ -1246,7 +1383,7 @@ impl Quick {
     /// How far tiles have glided to their new places (0 to 1, eased: quick to start, a soft landing).
     fn moved(&self) -> f32 {
         let t = self.move_anim.map_or(1.0, |since| (since.elapsed().as_secs_f32() * 1000.0 / tile_ms()).min(1.0));
-        1.0 - (1.0 - t).powi(3)
+        if self.soft { spring(t) } else { 1.0 - (1.0 - t).powi(3) }
     }
 
     /// Where the "Add" heading is drawn now (window pixels), gliding with the tiles.
@@ -1255,14 +1392,19 @@ impl Quick {
         self.add_from.map_or(to, |from| from + (to - from) * self.moved())
     }
 
-    fn tile_rects(&self) -> Vec<(crate::tiles::Tile, D2D_RECT_F, bool)> {
+    fn tile_rects(&self) -> Vec<(Item, D2D_RECT_F, bool)> {
         let eased = self.moved();
-        let mut all: Vec<(Tile, D2D_RECT_F, bool)> = self.visible_tiles().map(|(i, tile)| (tile, self.rect(Hit::Tile(i)), false)).collect();
+        let mut all: Vec<(Item, D2D_RECT_F, bool)> = if self.soft {
+            self.placed().into_iter().map(|x| (x.0, self.scaled(x.1), false)).collect()
+        } else {
+            self.visible_tiles().map(|(i, tile)| (Item::Tile(tile), self.rect(Hit::Tile(i)), false)).collect()
+        };
         if self.editing {
-            all.extend(self.spares().into_iter().enumerate().map(|(i, tile)| (tile, self.rect(Hit::Spare(i)), true)));
+            let spares = if self.soft { self.spare_items() } else { self.spares().into_iter().map(Item::Tile).collect() };
+            all.extend(spares.into_iter().enumerate().map(|(i, item)| (item, self.rect(Hit::Spare(i)), true)));
         }
-        for (tile, r, _) in all.iter_mut() {
-            if let Some((_, from)) = self.moves.iter().find(|(m, _)| m == tile) {
+        for (item, r, _) in all.iter_mut() {
+            if let Some((_, from)) = self.moves.iter().find(|(m, _)| m == item) {
                 *r = lerp_rect(*from, *r, eased);
             }
         }
@@ -1349,9 +1491,9 @@ impl Quick {
     fn drag_rect(&self, d: &Drag) -> D2D_RECT_F {
         let (mut w, mut h) = (self.tile_w() * self.s, TILE_H * self.s);
         let (mut grab_x, mut grab_y) = d.grab;
-        if self.soft && let Some((i, _)) = self.visible_tiles().find(|(_, t)| *t == d.tile) {
-            // As big as the place it's over now, held where it fits.
-            let r = self.rect(Hit::Tile(i));
+        if self.soft {
+            // As big as it is, held where it was taken.
+            let r = self.scaled(self.place_of(d.item).0);
             (w, h) = (r.right - r.left, r.bottom - r.top);
             (grab_x, grab_y) = (grab_x.min(w - h * 0.3), grab_y.min(h));
         }
@@ -1372,7 +1514,32 @@ impl Quick {
         if !d.started {
             return;
         }
-        let Some(from) = self.tiles.iter().position(|&t| t == d.tile) else { return };
+        if self.soft {
+            let r = self.drag_rect(&d);
+            let c = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            let over = self.placed().into_iter().find(|x| {
+                let q = self.scaled(x.1);
+                c.0 >= q.left && c.0 < q.right && c.1 >= q.top && c.1 < q.bottom
+            }).map(|x| x.0).filter(|&x| x != d.item);
+            if let Some(d) = &mut self.drag {
+                d.over = over;
+            }
+            // Once for each control it's carried onto, so two don't keep changing places.
+            match over.filter(|&x| d.over != Some(x)) {
+                Some(other) => self.move_tiles(|q| {
+                    let mut order = q.order();
+                    if let (Some(from), Some(to)) = (order.iter().position(|&x| x == d.item), order.iter().position(|&x| x == other)) {
+                        let item = order.remove(from);
+                        order.insert(to, item);
+                        q.set_order(order);
+                    }
+                }),
+                None => self.draw(),
+            }
+            return;
+        }
+        let Item::Tile(dragged) = d.item else { return };
+        let Some(from) = self.tiles.iter().position(|&t| t == dragged) else { return };
         let to = self.drop_index(self.drag_rect(&d));
         if to != from {
             self.move_tiles(|q| {
@@ -1392,12 +1559,42 @@ impl Quick {
             return false;
         }
         let dropped = self.drag_rect(&d);
-        crate::tiles::save(&self.tiles);
+        self.keep();
         self.move_tiles(|_| {});
         // (Nothing moved, so the change above glides nothing: this one tile glides home.)
-        self.moves.retain(|(t, _)| *t != d.tile);
-        self.moves.push((d.tile, dropped));
+        self.moves.retain(|(t, _)| *t != d.item);
+        self.moves.push((d.item, dropped));
         self.draw();
+        true
+    }
+
+    /// The mouse moved while a control's corner is held: it takes the size pulled to.
+    fn resize_to(&mut self, x: f32, y: f32) {
+        let Some(held) = self.resizing else { return };
+        let now = self.place_of(held.item).1;
+        let p = (x / self.s, (y - self.lift()) / self.s - self.head());
+        let from = soft::cell((held.col, held.row), Size::Small);
+        let size = soft::pulled(held.item, p, (from.left, from.top), held.col, now);
+        if size != now {
+            self.move_tiles(|q| q.arranged.set(held.item, size));
+        }
+    }
+
+    /// The corner is let go: the order follows where everything is now.
+    fn end_resize(&mut self) -> bool {
+        if self.resizing.is_none() {
+            return false;
+        }
+        let mut seen: Vec<(Item, f32, f32)> = self.placed().into_iter().map(|x| (x.0, x.1.top, x.1.left)).collect();
+        seen.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
+        self.move_tiles(|q| {
+            q.resizing = None;
+            // (Buttons this PC can't show keep their places.)
+            let mut shown = seen.iter().map(|x| x.0);
+            let order = q.order().into_iter().map(|item| if seen.iter().any(|x| x.0 == item) { shown.next().unwrap_or(item) } else { item }).collect();
+            q.set_order(order);
+        });
+        self.keep();
         true
     }
 
@@ -1406,8 +1603,9 @@ impl Quick {
         let Some((since, from)) = self.edit_anim else { return };
         let to = if self.editing { 1.0 } else { 0.0 };
         let t = (since.elapsed().as_secs_f32() * 1000.0 / edit_ms()).min(1.0);
-        // Quick to start, gentle to land (like the glass's curve).
-        let eased = 1.0 - (1.0 - t).powi(3);
+        // The loose pieces start and land softly; the Windows look's small touches keep step
+        // with its sliding panel, quick to start.
+        let eased = if self.soft { spring(t) } else { 1.0 - (1.0 - t).powi(3) };
         self.edit_t = from + (to - from) * eased;
         if self.soft {
             self.add_open = self.edit_t;
@@ -1447,13 +1645,17 @@ impl Quick {
             let (icon, track) = (|b: D2D_RECT_F| soft::level_icon(b), |b: D2D_RECT_F| soft::track(b));
             let bar = |sl: Slider| soft::bar(soft::card(self.sliders.iter().position(|&x| x == sl).unwrap_or(0), self.sliders_y()), self.devices_for(sl));
             return self.scaled(match hit {
-                Hit::Tile(i) => soft::tile(self.visible_tiles().take_while(|&(index, _)| index < i).count(), self.visible_tiles().count()),
+                Hit::Tile(i) => self.tiles.get(i).map_or_else(Default::default, |&t| self.place_of(Item::Tile(t)).0),
+                Hit::Grip(item) => soft::grip(self.place_of(item).0),
                 Hit::Spare(i) => soft::spare(i, self.spares_y() + ADD_H),
                 Hit::Icon(sl) => icon(bar(sl).0),
                 Hit::Track(sl) => track(bar(sl).0),
                 Hit::Devices(sl) => bar(sl).1,
-                Hit::Playing => soft::playing(),
-                Hit::Media(i) => soft::play_button(i),
+                Hit::Playing => self.place_of(Item::Playing).0,
+                Hit::Media(i) => {
+                    let (card, size) = self.place_of(Item::Playing);
+                    if card.right > card.left { soft::play_button(i, card, size) } else { card }
+                }
                 Hit::Recent => soft::recent(self.recent.as_ref()),
                 foot => soft::foot(foot, self.foot_y(), self.battery().is_some()),
             });
@@ -1473,7 +1675,7 @@ impl Quick {
             Hit::Settings => r(W - SIDE - 66.0, self.foot_y() + 6.0, 36.0, 36.0),
             Hit::Power => r(W - SIDE - 26.0, self.foot_y() + 6.0, 36.0, 36.0),
             // (Only the soft look has these.)
-            Hit::Playing | Hit::Media(_) | Hit::Recent => r(0.0, 0.0, 0.0, 0.0),
+            Hit::Playing | Hit::Media(_) | Hit::Recent | Hit::Grip(_) => r(0.0, 0.0, 0.0, 0.0),
         }
     }
 
@@ -1490,14 +1692,25 @@ impl Quick {
     fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         // Nothing is where it's laid out while the panel changes size for choosing tiles (a
         // third of a second), while tiles glide to new places, or while it closes: no clicking what's
-        // hidden or moving (a click on a gliding tile could take away the one under it).
-        if self.edit_anim.is_some() || self.move_anim.is_some() || !self.open {
+        // hidden or moving (a click on a gliding tile could take away the one under it). "Edit"
+        // and "Done" stay put, and can be pressed again at once.
+        if self.move_anim.is_some() || !self.open {
             return None;
         }
         let inside = |r: D2D_RECT_F| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-        let mut all: Vec<Hit> = self.visible_tiles().map(|(i, _)| Hit::Tile(i)).collect();
+        if self.edit_anim.is_some() {
+            let r = self.rect(Hit::Edit);
+            let lift = self.lift();
+            return (self.soft && inside(D2D_RECT_F { top: r.top + lift, bottom: r.bottom + lift, ..r })).then_some(Hit::Edit);
+        }
+        let mut all: Vec<Hit> = Vec::new();
+        if self.editing && self.soft {
+            // (The corners first: they reach a little past their controls.)
+            all.extend(self.items().into_iter().map(|x| Hit::Grip(x.0)));
+        }
+        all.extend(self.visible_tiles().map(|(i, _)| Hit::Tile(i)));
         if self.editing {
-            all.extend((0..self.spares().len()).map(Hit::Spare));
+            all.extend((0..if self.soft { self.spare_items().len() } else { self.spares().len() }).map(Hit::Spare));
         }
         all.push(Hit::Edit);
         all.push(Hit::Settings);
@@ -1508,9 +1721,13 @@ impl Quick {
         if self.head() > 0.0 {
             all.push(Hit::Recent);
         }
-        if self.soft && let Some(n) = &self.now {
-            all.extend([n.can_prev, n.can_toggle, n.can_next].into_iter().enumerate().filter(|b| b.1).map(|b| Hit::Media(b.0)));
-            all.push(Hit::Playing);
+        if self.soft && self.arranged.playing_at.is_some() {
+            if let Some(n) = self.now.as_ref().filter(|_| !self.editing) {
+                all.extend([n.can_prev, n.can_toggle, n.can_next].into_iter().enumerate().filter(|b| b.1).map(|b| Hit::Media(b.0)));
+            }
+            if self.editing || self.now.is_some() {
+                all.push(Hit::Playing);
+            }
         }
         for &sl in &self.sliders {
             all.push(Hit::Icon(sl));
@@ -1563,6 +1780,69 @@ impl Quick {
             }
         }
         self.draw();
+    }
+
+    /// Starts `key` moving, unless animations are off.
+    fn play(&self, key: Key, m: Move) {
+        // (The Windows look has its own, quieter movements, and follows Windows' own switch.)
+        let m = match m {
+            Move::Light | Move::Turn => m,
+            _ if !self.soft => Move::Press,
+            _ => m,
+        };
+        if !crate::motion::reduced() && (self.soft || crate::motion::windows_animates()) {
+            self.moves_on.borrow_mut().start(key, m, crate::motion::msf(m.ms(), crate::motion::Kind::Popup));
+            self.frames.start(self.hwnd, WM_APP_FRAME);
+        }
+    }
+
+    /// What `key` shows as it's drawn: a change from last time is animated. (`known` false:
+    /// Windows hasn't said yet.)
+    fn note(&self, key: Key, symbol: Option<Symbol>, on: bool, known: bool) {
+        if !known {
+            return;
+        }
+        let before = {
+            let mut shown = self.shown.borrow_mut();
+            match shown.iter_mut().find(|x| x.0 == key) {
+                Some(x) => Some(std::mem::replace(x, (key, symbol, on))),
+                None => {
+                    shown.push((key, symbol, on));
+                    None
+                }
+            }
+        };
+        let Some((_, was, was_on)) = before else { return };
+        if was != symbol && let Some(old) = was {
+            // Wi-Fi coming on lights up; any other new symbol takes over from the old one.
+            self.play(key, if old == Symbol::WifiOff { Move::Fill } else { Move::Swap(old) });
+        }
+        if was_on != on {
+            self.play(key, Move::Light);
+        }
+    }
+
+    /// What a click on `hit` sets moving.
+    fn clicked(&self, hit: Hit) {
+        let (key, m) = match hit {
+            Hit::Tile(_) => {
+                let Some(Item::Tile(tile)) = self.item_of(hit) else { return };
+                let m = match tile {
+                    Tile::Mute | Tile::NightLight | Tile::Snip => Move::Shake,
+                    Tile::DarkMode => Move::Turn,
+                    _ => Move::Bounce,
+                };
+                (Key::Item(Item::Tile(tile)), m)
+            }
+            Hit::Icon(sl @ (Slider::Volume | Slider::Mic)) => (Key::Level(sl), Move::Shake),
+            Hit::Media(0) => (Key::Media(0), Move::Back),
+            Hit::Media(2) => (Key::Media(2), Move::Forward),
+            Hit::Media(i) => (Key::Media(i), Move::Bounce),
+            Hit::Settings => (Key::Hit(hit), Move::Turn),
+            Hit::Power | Hit::Devices(_) => (Key::Hit(hit), Move::Bounce),
+            _ => return,
+        };
+        self.play(key, m);
     }
 
     fn draw(&self) {
@@ -1637,7 +1917,7 @@ impl Quick {
                 let in_add = |draw: &mut dyn FnMut() -> Result<()>| -> Result<()> {
                     if !clipped || self.soft {
                         // (Loose pieces: the sliders have made room by then.)
-                        return faded(if self.soft { ((et - 0.5) * 2.0).max(0.0) } else { et }, draw);
+                        return faded(if self.soft { ((et - 0.25) / 0.75).clamp(0.0, 1.0) } else { et }, draw);
                     }
                     ctx.PushAxisAlignedClip(&opened, D2D1_ANTIALIAS_MODE_ALIASED);
                     let done = faded(et, draw);
@@ -1648,6 +1928,22 @@ impl Quick {
                 if self.soft {
                     return self.paint_soft(&ctx, et, &in_add);
                 }
+                // Draws a symbol in `r` as it is at this moment after a click.
+                let posed = |key: Key, r: D2D_RECT_F, draw: &mut dyn FnMut() -> Result<()>| -> Result<()> {
+                    let pose = self.moves_on.borrow().pose(key);
+                    if pose == fx::REST {
+                        return draw();
+                    }
+                    let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+                    let k = pose.scale;
+                    let mut was = Matrix3x2::default();
+                    ctx.GetTransform(&mut was);
+                    let sized = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cx * (1.0 - k), M32: cy * (1.0 - k) };
+                    ctx.SetTransform(&(sized * Matrix3x2::rotation(pose.turn, cx, cy) * was));
+                    let done = draw();
+                    ctx.SetTransform(&was);
+                    done
+                };
 
                 // Your tiles, then (while choosing) the ones you could add, fading in.
                 let mut cells: Vec<(Hit, Tile)> = self.visible_tiles().map(|(i, tile)| (Hit::Tile(i), tile)).collect();
@@ -1665,17 +1961,17 @@ impl Quick {
                 // is drawn last, over the others, lifted a little with a shadow).
                 let rects = self.tile_rects();
                 let dragged = self.drag.filter(|d| d.started);
-                cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.tile == *t));
+                cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.item == Item::Tile(*t)));
                 for (hit, tile) in cells {
                     let spare = matches!(hit, Hit::Spare(_));
-                    let lifted = dragged.filter(|d| d.tile == tile);
+                    let lifted = dragged.filter(|d| d.item == Item::Tile(tile));
                     let r = match lifted {
                         Some(d) => {
                             let r = self.drag_rect(&d);
                             let (gx, gy) = ((r.right - r.left) * 0.03, (r.bottom - r.top) * 0.03);
                             D2D_RECT_F { left: r.left - gx, top: r.top - gy, right: r.right + gx, bottom: r.bottom + gy }
                         }
-                        None => rects.iter().find(|x| x.0 == tile).map_or_else(|| self.rect(hit), |x| x.1),
+                        None => rects.iter().find(|x| x.0 == Item::Tile(tile)).map_or_else(|| self.rect(hit), |x| x.1),
                     };
                     if lifted.is_some() {
                         let sh = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left, top: r.top + 4.0 * s, right: r.right, bottom: r.bottom + 4.0 * s }, radiusX: tile_r + 1.0 * s, radiusY: tile_r + 1.0 * s };
@@ -1709,7 +2005,13 @@ impl Quick {
                     };
                     let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: tile_r, radiusY: tile_r };
                     // A tile that's on loses its colour while you choose tiles.
-                    let lit = if state == Some(true) { 1.0 - et } else { 0.0 };
+                    // Switched on or off, its colour fades in or out.
+                    let key = Key::Item(Item::Tile(tile));
+                    if !spare {
+                        self.note(key, None, state == Some(true), state.is_some());
+                    }
+                    let light = if spare { 1.0 } else { self.moves_on.borrow().light(key) };
+                    let lit = if state == Some(true) { light * (1.0 - et) } else if state.is_some() && !spare { (1.0 - light) * (1.0 - et) } else { 0.0 };
                     let on = lit > 0.5;
                     let state = if et > 0.5 { Some(false) } else { state };
                     let hovered = self.hover == Some(hit);
@@ -1739,12 +2041,12 @@ impl Quick {
                     } else {
                         brush(if state.is_none() || spare { 0.45 } else { 0.9 })?.cast()?
                     };
-                    match (glyph, power_mode.filter(|_| !self.editing && !spare)) {
+                    posed(key, r, &mut || match (glyph, power_mode.filter(|_| !self.editing && !spare)) {
                         (Some(g), Some(mode)) => {
                             text(g, D2D_RECT_F { bottom: r.top + 27.0 * s, ..r }, 15.0, DWRITE_TEXT_ALIGNMENT_CENTER, &gb, icons)?;
-                            text(mode.short_label(), D2D_RECT_F { top: r.top + 24.0 * s, ..r }, 11.0, DWRITE_TEXT_ALIGNMENT_CENTER, &gb, ui)?;
+                            text(mode.short_label(), D2D_RECT_F { top: r.top + 24.0 * s, ..r }, 11.0, DWRITE_TEXT_ALIGNMENT_CENTER, &gb, ui)
                         }
-                        (Some(g), None) => text(g, r, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &gb, icons)?,
+                        (Some(g), None) => text(g, r, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &gb, icons),
                         // HDR has no icon: the word itself, small and bold.
                         (None, _) => {
                             let fmt = self.dwrite.CreateTextFormat(ui, None, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * s, w!("en-us"))?;
@@ -1752,8 +2054,9 @@ impl Quick {
                             fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                             let wide: Vec<u16> = "HDR".encode_utf16().collect();
                             ctx.DrawText(&wide, &fmt, &r, &gb, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            Ok(())
                         }
-                    }
+                    })?;
                     if pop > 0.05 {
                         // A small badge, popping in: − to take the tile away, + to add it.
                         let c = D2D_POINT_2F { x: r.right - 2.0 * s, y: r.top + 2.0 * s };
@@ -1791,7 +2094,7 @@ impl Quick {
                     let dim = (sl == Slider::Volume && muted) || (sl == Slider::Mic && self.mic.is_some_and(|(_, m)| m));
                     let tr = self.rect(Hit::Track(sl));
                     let icon_ink = brush(0.9)?;
-                    text(glyph, icon_r, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &icon_ink.cast()?, icons)?;
+                    posed(Key::Level(sl), icon_r, &mut || text(glyph, icon_r, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &icon_ink.cast()?, icons))?;
                     // With more than one display, a small number says which one (left to right).
                     if let Slider::Brightness(_) = sl {
                         let screens: Vec<Slider> = self.sliders.iter().copied().filter(|x| matches!(x, Slider::Brightness(_))).collect();
@@ -1834,7 +2137,7 @@ impl Quick {
                         if self.hover == Some(Hit::Devices(sl)) {
                             ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dr, radiusX: button_r, radiusY: button_r }, &hover_fill);
                         }
-                        text("\u{E76C}", dr, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons)?;
+                        posed(Key::Hit(Hit::Devices(sl)), dr, &mut || text("\u{E76C}", dr, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons))?;
                     }
                 }
 
@@ -1879,12 +2182,12 @@ impl Quick {
                 if self.hover == Some(Hit::Settings) {
                     ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: gr, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
                 }
-                text("\u{E713}", gr, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons)?;
+                posed(Key::Hit(Hit::Settings), gr, &mut || text("\u{E713}", gr, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons))?;
                 let pr = self.rect(Hit::Power);
                 if self.hover == Some(Hit::Power) {
                     ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: pr, radiusX: 4.0 * s, radiusY: 4.0 * s }, &hover_fill);
                 }
-                text("\u{E7E8}", pr, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons)?;
+                posed(Key::Hit(Hit::Power), pr, &mut || text("\u{E7E8}", pr, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons))?;
                 Ok(())
             })();
             drawing.end()?;
@@ -1900,6 +2203,10 @@ impl Quick {
         }
         if self.drag.is_some() {
             self.drag_to(x, y);
+            return;
+        }
+        if self.resizing.is_some() {
+            self.resize_to(x, y);
             return;
         }
         if !self.tracking {
@@ -1934,11 +2241,20 @@ impl Quick {
                 let v = self.level_at(sl, x);
                 self.set(sl, v);
             }
+            Some(Hit::Grip(item)) => {
+                let r = self.place_of(item).0;
+                let first = soft::cell((0, 0), Size::Small);
+                let place = |v: f32, from: f32| ((v - from) / soft::STEP).round().max(0.0) as usize;
+                self.resizing = Some(Resize { item, col: place(r.left, first.left), row: place(r.top, first.top) });
+                unsafe {
+                    let _ = SetCapture(self.hwnd);
+                }
+            }
             // Choosing tiles: a tile held down can be dragged to another place.
-            Some(Hit::Tile(i)) if self.editing => {
-                let Some(&tile) = self.tiles.get(i) else { return };
-                let r = self.rect(Hit::Tile(i));
-                self.drag = Some(Drag { tile, down: (x, y), grab: (x - r.left, y - r.top), at: (x, y), started: false });
+            Some(h @ (Hit::Tile(_) | Hit::Playing)) if self.editing => {
+                let Some(item) = self.item_of(h) else { return };
+                let r = self.rect(h);
+                self.drag = Some(Drag { item, over: None, down: (x, y), grab: (x - r.left, y - r.top), at: (x, y), started: false });
                 unsafe {
                     let _ = SetCapture(self.hwnd);
                 }
@@ -1950,27 +2266,39 @@ impl Quick {
     /// A click; returns a Windows page to open, if any.
     fn on_click(&mut self, x: f32, y: f32, right: bool) -> Option<&'static str> {
         let l = live();
-        match self.hit(x, y)? {
+        let hit = self.hit(x, y)?;
+        if !right && !self.editing {
+            self.clicked(hit);
+        }
+        match hit {
+            // Editing with the glass: a right-click picks a size.
+            Hit::Tile(_) | Hit::Playing if right && self.editing && self.soft => {
+                self.menu_item = self.item_of(hit);
+                return Some(SIZES);
+            }
+            Hit::Grip(_) => return None,
             Hit::Edit => {
                 self.toggle_editing();
                 return None;
             }
             // Editing: a click takes a tile away, or adds one.
             // (The tiles glide to their new places.)
-            Hit::Tile(i) if self.editing => {
+            Hit::Tile(_) | Hit::Playing if self.editing => {
+                let item = self.item_of(hit)?;
                 self.hover = None;
                 self.move_tiles(|q| {
-                    q.tiles.remove(i);
-                    crate::tiles::save(&q.tiles);
+                    q.take_away(item);
+                    q.keep();
                 });
                 return None;
             }
             Hit::Spare(i) => {
                 self.hover = None;
                 self.move_tiles(|q| {
-                    if let Some(t) = q.spares().get(i).copied() {
-                        q.tiles.push(t);
-                        crate::tiles::save(&q.tiles);
+                    let spares = if q.soft { q.spare_items() } else { q.spares().into_iter().map(Item::Tile).collect() };
+                    if let Some(&item) = spares.get(i) {
+                        q.add(item);
+                        q.keep();
                     }
                 });
                 return None;
@@ -2057,9 +2385,21 @@ impl Quick {
 /// What a click on the power button hands back (not a Windows page).
 const POWER: &str = "harbor:power";
 const POWER_MODE: &str = "harbor:power-mode";
+/// A right-click while editing: the control's sizes.
+const SIZES: &str = "harbor:sizes";
 
 #[cfg(test)]
 mod tile_tests {
+    #[test]
+    fn spring_starts_gently_and_lands() {
+        assert_eq!(super::spring(0.0), 0.0);
+        assert!((super::spring(1.0) - 1.0).abs() < 1e-6);
+        // Gently at first, most of the way by half time, and never past the end.
+        assert!(super::spring(0.05) < 0.1);
+        assert!(super::spring(0.5) > 0.85);
+        assert!((0..100).all(|i| super::spring(i as f32 / 100.0) <= super::spring((i + 1) as f32 / 100.0)));
+    }
+
     use super::*;
     use crate::power::{Mode, Supply};
     use crate::tiles::Tile;
@@ -2216,6 +2556,59 @@ fn power_mode_menu() {
     }
 }
 
+/// The sizes a control can be, the one it has ticked, and a way to take it away.
+fn size_menu() {
+    use crate::menu::Entry;
+    let Some((engine, hwnd, item, size, button, panel)) = with(|c| {
+        let item = c.menu_item.take()?;
+        let (place, size) = c.place_of(item);
+        let r = c.scaled(place);
+        let p = c.stage.panel();
+        let button = RECT { left: p.left + r.left as i32, top: p.top + r.top as i32, right: p.left + r.right as i32, bottom: p.top + r.bottom as i32 };
+        c.menu_up = true;
+        c.hover = None;
+        c.draw();
+        Some((c.gfx.engine(), c.hwnd, item, size, button, p))
+    }).flatten() else { return };
+    const REMOVE: usize = 99;
+    let name = match item {
+        Item::Tile(tile) => crate::menu::title_case(tile.label()),
+        Item::Playing => "Now Playing".into(),
+    };
+    let mut entries = vec![Entry::Label(name)];
+    entries.extend(item.sizes().iter().enumerate().map(|(i, &s)| Entry::tick(i + 1, s.label(), s == size)));
+    entries.push(Entry::Separator);
+    entries.push(Entry::item(REMOVE, "Remove", None));
+    let picked = crate::menu::drop_down(&engine, hwnd, entries, button, 180.0);
+    with(|c| {
+        c.menu_up = false;
+        match picked {
+            Some(REMOVE) => c.move_tiles(|q| {
+                q.take_away(item);
+                q.keep();
+            }),
+            Some(i) => {
+                if let Some(s) = i.checked_sub(1).and_then(|i| item.sizes().get(i).copied()) {
+                    c.move_tiles(|q| {
+                        q.arranged.set(item, s);
+                        q.keep();
+                    });
+                }
+            }
+            None => c.draw(),
+        }
+    });
+    let outside = crate::menu::last_press_outside().is_some_and(|p| p.x < panel.left || p.x >= panel.right || p.y < panel.top || p.y >= panel.bottom);
+    if picked.is_none() && outside {
+        close();
+    } else {
+        unsafe {
+            let _ = SetForegroundWindow(hwnd);
+        }
+        crate::menu::raise_all();
+    }
+}
+
 /// The power button was clicked: its menu grows out of it, and Sign out, Restart and Shut down
 /// ask once more. Quick Settings stays open behind the menu, and goes once something is chosen
 /// (or you click away from both).
@@ -2364,7 +2757,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let off = with(|c| {
                     let (x, y) = c.stage.xy(lp);
                     c.on_down(x, y);
-                    c.soft && c.edit_anim.is_none() && c.move_anim.is_none() && c.hit(x, y).is_none() && !c.shards.borrow().hold(x, y)
+                    c.soft && c.resizing.is_none() && c.edit_anim.is_none() && c.move_anim.is_none() && c.hit(x, y).is_none() && !c.shards.borrow().hold(x, y)
                 });
                 // Between the pieces of glass there's only the desktop.
                 if off == Some(true) {
@@ -2385,6 +2778,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     with(|c| c.draw());
                     return LRESULT(0);
                 }
+                if with(|c| c.end_resize()).unwrap_or(false) {
+                    let _ = ReleaseCapture();
+                    return LRESULT(0);
+                }
                 // A tile held down: dropped where it was dragged, or (not moved) a click.
                 if with(|c| c.drag.is_some()).unwrap_or(false) {
                     let dragged = with(|c| c.drop_tile()).unwrap_or(false);
@@ -2396,6 +2793,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 match with(|c| c.on_click(x, y, msg == WM_RBUTTONUP)) {
                     Some(Some(POWER)) => power_menu(),
                     Some(Some(POWER_MODE)) => power_mode_menu(),
+                    Some(Some(SIZES)) => size_menu(),
                     Some(Some(SPEAKERS)) => device_menu(false),
                     Some(Some(MICS)) => device_menu(true),
                     Some(Some(uri)) => {
@@ -2502,6 +2900,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     c.sliding = None;
                     // Something else took the mouse mid-drag: the tile is dropped where it is.
                     c.drop_tile();
+                    c.end_resize();
                 });
                 LRESULT(0)
             }

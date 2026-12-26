@@ -123,6 +123,7 @@ static ROTATE: AtomicBool = AtomicBool::new(false);
 /// The mouse wheel just moved them on: the next turn waits a little longer.
 static SCROLLED: AtomicBool = AtomicBool::new(false);
 /// They move on by themselves (see `stocks_scroll`), and the mouse is on the widget: not then.
+static RESTORED: AtomicBool = AtomicBool::new(false);
 static BY_ITSELF: AtomicBool = AtomicBool::new(true);
 static HOVERED: AtomicBool = AtomicBool::new(false);
 
@@ -262,6 +263,10 @@ impl Widget for StocksWidget {
         start();
         let want = symbols(&cfg.stocks_symbols);
         BY_ITSELF.store(cfg.stocks_scroll, Ordering::Relaxed);
+        // The one scrolled to last time is first again.
+        if !RESTORED.swap(true, Ordering::Relaxed) && let Some(&first) = cfg.widget_first.get(WidgetId::Stocks.key()) {
+            TURN.store(first, Ordering::Relaxed);
+        }
         self.want = want.len();
         let got = with_state(|st| {
             if st.want != want {
@@ -280,7 +285,7 @@ impl Widget for StocksWidget {
 
     fn key(&self, _ctx: &Ctx) -> String {
         let q: Vec<String> = self.quotes.iter().map(|q| format!("{}{}{:.3}{}{}", q.symbol, price(q.price), q.change_pct, q.market_open, q.name)).collect();
-        format!("{}|{}|{}|{}", q.join(","), self.stale, self.want, if ROTATE.load(Ordering::Relaxed) { self.turn } else { 0 })
+        format!("{}|{}|{}|{}", q.join(","), self.stale, self.want, self.turn)
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
@@ -335,14 +340,10 @@ impl Widget for StocksWidget {
         if let Some(look) = ctx.cfg.dock_look() {
             use crate::cards::win::chips;
             let chips: Vec<_> = self.quotes.iter().map(|q| chips::Chip::Quote { symbol: q.symbol.clone(), price: price(q.price), change: change(q.change_pct), up: q.change_pct >= 0.0, points: q.points.clone(), old: self.stale }).collect();
-            let mut first = if ROTATE.load(Ordering::Relaxed) { self.turn % chips.len() } else { 0 };
+            let mut first = self.turn % chips.len();
             let turn = chips::Turn { first: &mut first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;
-            // Just made too narrow for them all: they take turns from the first.
-            if !shown.all && !ROTATE.swap(true, Ordering::Relaxed) {
-                TURN.store(0, Ordering::Relaxed);
-                self.turn = 0;
-            }
+            // (Too narrow for them all, they take turns, from the one on show.)
             ROTATE.store(!shown.all, Ordering::Relaxed);
             self.shown = shown.items;
             return Ok(shown.drawn);
@@ -367,13 +368,8 @@ impl Widget for StocksWidget {
         let n = self.quotes.len();
         let all = super::pages::shown(&widths, 0, w - 2.0 * pad, gap).len() == n;
         let rotate = !all;
-        // Just made too narrow for them all: start from the first.
-        if rotate && !ROTATE.swap(true, Ordering::Relaxed) {
-            TURN.store(0, Ordering::Relaxed);
-            self.turn = 0;
-        }
         ROTATE.store(rotate, Ordering::Relaxed);
-        let first = if rotate { self.turn % n } else { 0 };
+        let first = self.turn % n;
         self.shown = super::pages::shown(&widths, first, w - 2.0 * pad, gap);
         let fit = self.shown.len();
         let shown_w: Vec<f32> = self.shown.iter().map(|&k| widths[k]).collect();
@@ -414,13 +410,17 @@ impl Widget for StocksWidget {
         self.flow.moving(std::time::Instant::now())
     }
 
+    fn first_item(&self) -> Option<usize> {
+        (!self.quotes.is_empty()).then(|| self.turn % self.quotes.len())
+    }
+
     fn hovered(&mut self, on: bool) {
         HOVERED.store(on, Ordering::Relaxed);
     }
 
     fn scroll(&mut self, steps: i32) -> bool {
         let n = self.quotes.len();
-        if !ROTATE.load(Ordering::Relaxed) || n < 2 {
+        if n < 2 {
             return false;
         }
         let t = super::pages::scrolled(self.turn % n, n, steps);
@@ -432,8 +432,9 @@ impl Widget for StocksWidget {
 
     fn brief(&self) -> super::Brief {
         // The first of your symbols; the rest are a turn of the wheel or a click away.
-        let text = self.quotes.first().map_or(String::new(), |q| format!("{} {}", q.symbol, change(q.change_pct)));
-        super::Brief { symbol: Some(crate::symbols::Symbol::Stocks), text, more: self.quotes.iter().skip(1).map(|q| super::Brief { text: format!("{} {}", q.symbol, change(q.change_pct)), ..Default::default() }).collect(), setup: self.want == 0, ..Default::default() }
+        let mut from_first = self.quotes.iter().cycle().skip(if self.quotes.is_empty() { 0 } else { self.turn % self.quotes.len() }).take(self.quotes.len());
+        let text = from_first.next().map_or(String::new(), |q| format!("{} {}", q.symbol, change(q.change_pct)));
+        super::Brief { symbol: Some(crate::symbols::Symbol::Stocks), text, more: from_first.map(|q| super::Brief { text: format!("{} {}", q.symbol, change(q.change_pct)), ..Default::default() }).collect(), setup: self.want == 0, ..Default::default() }
     }
 
     fn item(&self, _zone: usize) -> usize {

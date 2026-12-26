@@ -1648,6 +1648,7 @@ impl Settings {
                     c.widgets.widget_widths.remove(&k[6..]);
                 } else {
                     c.widgets.widget_widths.insert(k[6..].to_string(), v);
+                    crate::widgets::size_first(&mut c.widgets.widget_priority, &k[6..]);
                 }
                 }
             }
@@ -1917,6 +1918,8 @@ impl Settings {
                 c.widgets.claude_usage = d.widgets.claude_usage;
                 c.widgets.claude_usage_signin = d.widgets.claude_usage_signin;
                 c.widgets.widget_widths = d.widgets.widget_widths.clone();
+                c.widgets.widget_priority = d.widgets.widget_priority.clone();
+                c.widgets.widget_first = d.widgets.widget_first.clone();
                 c.widgets.widget_forms = d.widgets.widget_forms.clone();
                 c.widgets.side_widget_forms = d.widgets.side_widget_forms.clone();
                 c.widgets.widget_order = d.widgets.widget_order.clone();
@@ -2092,7 +2095,9 @@ impl Settings {
         let s = self.s;
         let (across, h, _) = self.picture_grid(card.right - card.left, count);
         let step = (card.right - card.left - 2.0 * self.picture_inset() + PICTURE_GAP * s) / across as f32;
-        let x = card.left + self.picture_inset() + (k % across) as f32 * step;
+        // (A row that isn't full sits in the middle.)
+        let here = (count - k / across * across).min(across);
+        let x = card.left + self.picture_inset() + ((k % across) as f32 * step + (across - here) as f32 * step / 2.0).round();
         let y = card.top + 12.0 * s + (k / across) as f32 * (h + PICTURE_NAME * s);
         rect(x, y, x + step - PICTURE_GAP * s, y + h)
     }
