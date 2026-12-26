@@ -363,6 +363,8 @@ struct Lamp {
     line: RefCell<Option<SpriteVisual>>,
     /// The genie on the dock's glass, on its way to the icon (see `dock::pour`).
     on_glass: RefCell<Option<crate::dock::pour::Pour>>,
+    /// How much the funnel follows its icon, while it plays: let go of, it stops moving.
+    share: RefCell<Option<CompositionPropertySet>>,
     /// The last shadow picture drawn, for a window of that size (width, height, dark, scale):
     /// a minimize's cover and its pieces use the same one, and windows keep their size.
     shadow_made: ShadowMade,
@@ -2383,6 +2385,7 @@ impl Lamp {
             pieces: RefCell::new(None),
             line: RefCell::new(None),
             on_glass: RefCell::new(None),
+            share: RefCell::new(None),
             shadow_made: RefCell::new(None),
             front: Cell::new(true),
             under_edge: RefCell::new(None),
@@ -3286,6 +3289,7 @@ impl Lamp {
                 part.StartAnimation(name, &ex)?;
             }
         }
+        *self.share.borrow_mut() = Some(share);
         Ok(())
     }
 
