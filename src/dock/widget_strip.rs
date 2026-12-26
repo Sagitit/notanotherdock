@@ -616,6 +616,7 @@ impl Dock {
         for i in 0..self.strip.slots.len() {
             let zone = under.filter(|u| u.0 == i).and_then(|u| u.1);
             let w = &mut self.strip.slots[i];
+            w.widget.hovered(under.is_some_and(|u| u.0 == i));
             if w.hover != zone {
                 w.hover = zone;
                 if w.pressed != zone {

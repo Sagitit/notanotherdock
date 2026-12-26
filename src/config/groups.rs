@@ -420,6 +420,7 @@ pub struct WidgetsConfig {
     /// Bubbles while charging and the levels' gentle movement. (Windows' "Animation effects"
     /// switched off stills them too.)
     pub battery_motion: bool,
+    pub stocks_scroll: bool,
     pub steam_downloads: bool,
     /// The downloads widget also shows browser downloads (from the Downloads folder).
     pub downloads_browsers: bool,
@@ -466,6 +467,7 @@ impl Default for WidgetsConfig {
             battery_hub: false,
             battery_hub_hidden: true,
             battery_motion: true,
+            stocks_scroll: true,
             steam_downloads: false,
             downloads_browsers: true,
             codex_usage: false,

@@ -551,6 +551,7 @@ impl View<'_> {
                     vec![
                         row("stocks", "\u{E9D2}", "Show stocks", "Prices and how much they moved today", Toggle),
                         sub(c.widgets.stocks, row("stocks_symbols", "\u{E8EC}", "Symbols", "Separated by commas", Text("AAPL, MSFT"))),
+                        sub(c.widgets.stocks, row("stocks_scroll", "\u{E895}", "Scroll by itself", "When they don't all fit, move on to the next every few seconds. Waits while the mouse is on it", Toggle)),
                         sub(c.widgets.stocks, width("width:stocks")),
                     ],
                 ),

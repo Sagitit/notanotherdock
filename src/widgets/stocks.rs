@@ -122,6 +122,9 @@ static TURN: AtomicUsize = AtomicUsize::new(0);
 static ROTATE: AtomicBool = AtomicBool::new(false);
 /// The mouse wheel just moved them on: the next turn waits a little longer.
 static SCROLLED: AtomicBool = AtomicBool::new(false);
+/// They move on by themselves (see `stocks_scroll`), and the mouse is on the widget: not then.
+static BY_ITSELF: AtomicBool = AtomicBool::new(true);
+static HOVERED: AtomicBool = AtomicBool::new(false);
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     let mut g = STATE.lock().ok()?;
@@ -157,10 +160,10 @@ fn start() {
                 last_turn = Instant::now() + Duration::from_secs(5);
             }
             // Not while a widget is being resized (the quote would change under the mouse).
-            if super::resized_within(Duration::from_secs(2)) {
+            if super::resized_within(Duration::from_secs(2)) || HOVERED.load(Ordering::Relaxed) {
                 last_turn = Instant::now();
             }
-            if ROTATE.load(Ordering::Relaxed) && last_turn.elapsed() >= Duration::from_secs(5) && super::dock_shown() {
+            if ROTATE.load(Ordering::Relaxed) && BY_ITSELF.load(Ordering::Relaxed) && !crate::motion::reduced() && last_turn.elapsed() >= Duration::from_secs(5) && super::dock_shown() {
                 last_turn = Instant::now();
                 TURN.fetch_add(1, Ordering::Relaxed);
                 crate::media::poke();
@@ -229,6 +232,7 @@ impl Drop for StocksWidget {
     fn drop(&mut self) {
         if WANTED.fetch_sub(1, Ordering::Relaxed) == 1 {
             ROTATE.store(false, Ordering::Relaxed);
+            HOVERED.store(false, Ordering::Relaxed);
         }
     }
 }
@@ -257,6 +261,7 @@ impl Widget for StocksWidget {
     fn update(&mut self, cfg: &WidgetsConfig) -> bool {
         start();
         let want = symbols(&cfg.stocks_symbols);
+        BY_ITSELF.store(cfg.stocks_scroll, Ordering::Relaxed);
         self.want = want.len();
         let got = with_state(|st| {
             if st.want != want {
@@ -407,6 +412,10 @@ impl Widget for StocksWidget {
 
     fn moving(&self) -> bool {
         self.flow.moving(std::time::Instant::now())
+    }
+
+    fn hovered(&mut self, on: bool) {
+        HOVERED.store(on, Ordering::Relaxed);
     }
 
     fn scroll(&mut self, steps: i32) -> bool {

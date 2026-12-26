@@ -937,6 +937,8 @@ SETTINGS
   resources          true/false (default false): CPU and memory widget. resources_cpu,
                      resources_memory, resources_gpu, resources_network choose what it shows.
   stocks             true/false (default false): stocks widget. stocks_symbols = "AAPL, MSFT".
+  stocks_scroll      true/false (default true): when the stocks don't all fit, move on to the
+                     next by itself (not with animations off).
   battery_hub        true/false (default false): BatteryHub widget (your wireless devices'
                      batteries, from the BatteryHub app).
   battery_hub_hidden true/false (default true): also show devices you hid in BatteryHub.

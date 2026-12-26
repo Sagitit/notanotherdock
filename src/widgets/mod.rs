@@ -221,6 +221,8 @@ pub trait Widget {
     fn quick(&self) -> bool {
         false
     }
+    /// The mouse came onto it, or left.
+    fn hovered(&mut self, _on: bool) {}
     /// It was moved `dx` px to the right or `dy` up (by the mouse, or a turn of the wheel).
     fn knock(&mut self, _dx: f32, _dy: f32) {}
 }

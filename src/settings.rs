@@ -1246,6 +1246,7 @@ impl View<'_> {
             "battery_hub" => c.widgets.battery_hub,
             "battery_hub_hidden" => c.widgets.battery_hub_hidden,
             "battery_motion" => c.widgets.battery_motion,
+            "stocks_scroll" => c.widgets.stocks_scroll,
             "steam_downloads" => c.widgets.steam_downloads,
             "downloads_browsers" => c.widgets.downloads_browsers,
             "codex_usage" => c.widgets.codex_usage,
@@ -1538,6 +1539,7 @@ impl Settings {
             "battery_hub" => c.widgets.battery_hub = v,
             "battery_hub_hidden" => c.widgets.battery_hub_hidden = v,
             "battery_motion" => c.widgets.battery_motion = v,
+            "stocks_scroll" => c.widgets.stocks_scroll = v,
             "steam_downloads" => c.widgets.steam_downloads = v,
             "downloads_browsers" => c.widgets.downloads_browsers = v,
             "codex_usage" => c.widgets.codex_usage = v,
@@ -1850,6 +1852,7 @@ impl Settings {
                 c.widgets.battery_hub = d.widgets.battery_hub;
                 c.widgets.battery_hub_hidden = d.widgets.battery_hub_hidden;
                 c.widgets.battery_motion = d.widgets.battery_motion;
+                c.widgets.stocks_scroll = d.widgets.stocks_scroll;
                 c.widgets.steam_downloads = d.widgets.steam_downloads;
                 c.widgets.downloads_browsers = d.widgets.downloads_browsers;
                 c.widgets.codex_usage = d.widgets.codex_usage;
@@ -4440,7 +4443,7 @@ mod tests {
         "preview_speed", "display", "only_this_display_apps", "qs_brightness", "qs_brightness_all", "qs_volume", "qs_mic", "qs_devices", "qs_battery", "qs_tips",
         "widget_style", "liquid_widgets", "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "bar:music", "weather",
         "weather_city", "weather_fahrenheit", "bar:weather", "resources", "resources_cpu", "resources_memory", "resources_gpu", "resources_network",
-        "bar:resources", "stocks", "stocks_symbols", "bar:stocks", "battery_hub", "battery_hub_hidden", "battery_motion", "bar:battery", "steam_downloads", "downloads_browsers", "bar:steam", "codex_usage",
+        "bar:resources", "stocks", "stocks_symbols", "stocks_scroll", "bar:stocks", "battery_hub", "battery_hub_hidden", "battery_motion", "bar:battery", "steam_downloads", "downloads_browsers", "bar:steam", "codex_usage",
         "codex_usage_setup", "bar:codex_usage", "claude_usage", "claude_usage_signin", "claude_usage_setup", "bar:claude_usage", "calendar_links", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
         "diagnostics_copy", "diagnostics_discard", "setup", "open_file", "quit",
     ];
