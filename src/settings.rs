@@ -1594,6 +1594,7 @@ impl Settings {
                     c.widgets.widget_widths.remove(&k[6..]);
                 } else {
                     c.widgets.widget_widths.insert(k[6..].to_string(), v);
+                    crate::widgets::size_first(&mut c.widgets.widget_priority, &k[6..]);
                 }
                 }
             }
@@ -1859,6 +1860,7 @@ impl Settings {
                 c.widgets.claude_usage = d.widgets.claude_usage;
                 c.widgets.claude_usage_signin = d.widgets.claude_usage_signin;
                 c.widgets.widget_widths = d.widgets.widget_widths.clone();
+                c.widgets.widget_priority = d.widgets.widget_priority.clone();
                 c.widgets.widget_forms = d.widgets.widget_forms.clone();
                 c.widgets.side_widget_forms = d.widgets.side_widget_forms.clone();
                 c.widgets.widget_order = d.widgets.widget_order.clone();

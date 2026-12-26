@@ -932,6 +932,8 @@ SETTINGS
   widget_forms       The detail level or number of values selected with a resize grip.
   widget_widths      Widths you sized widgets to, e.g. {"music": 260}. Leave a widget out to fit
                      its content. Easier: drag a widget's outer edge.
+  widget_priority    The widgets you sized, the last first: when there isn't room for them all,
+                     the others give way to it.
   weather            true/false (default false): weather widget. weather_city = your city,
                      weather_fahrenheit = true for °F.
   resources          true/false (default false): CPU and memory widget. resources_cpu,

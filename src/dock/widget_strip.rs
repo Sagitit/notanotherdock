@@ -507,7 +507,7 @@ impl Dock {
             return;
         }
         let s = self.metrics().s;
-        let first = match self.strip.held {
+        let held = match self.strip.held {
             Some(Held::Resize { i, .. }) => self.strip.slots.get(i).map(|w| w.widget.id()),
             _ => None,
         };
@@ -524,6 +524,9 @@ impl Dock {
                         (i, crate::widgets::StripItem { id, want, min: w.state.min.min(want) })
                     })
                     .unzip();
+                // The one being resized is the last to give way; let go, it still is.
+                let there: Vec<_> = items.iter().map(|i| i.id).collect();
+                let first = held.or_else(|| crate::widgets::sized_last(&self.cfg.widgets.widget_priority, &there));
                 let mut changed = false;
                 for ((&i, item), w) in at.iter().zip(&items).zip(crate::widgets::share(&items, first, gap, room)) {
                     let squeezed = (w < item.want - 0.5).then(|| w.floor());
@@ -970,7 +973,7 @@ impl Dock {
                 self.relayout_islands();
                 self.widgets_changed();
             }
-            Held::Resize { i, .. } => {
+            Held::Resize { i, w0, .. } => {
                 GRIP.with(|g| g.set(false));
                 // Let go: any stretch springs back.
                 if let Some(w) = self.strip.slots.get_mut(i) {
@@ -978,17 +981,20 @@ impl Dock {
                     if !self.cfg.layout.dock_edge.side() && let Some(form) = w.form {
                         self.cfg.widgets.widget_forms.insert(w.widget.id().key().into(), form);
                     }
+                    // (Before it's laid out again, or those that gave way would take the room back.)
+                    if !self.cfg.layout.dock_edge.side() && (w.content_width - w0).abs() > 0.5 {
+                        crate::widgets::size_first(&mut self.cfg.widgets.widget_priority, w.widget.id().key());
+                    }
                 }
                 if self.redraw_widget(i) || self.cfg.layout.dock_edge.side() {
                     self.relayout_islands();
                 }
                 if let Some(w) = self.strip.slots.get(i) {
-                    // Those that made room for it keep the size they have now.
-                    let s = self.metrics().s;
-                    let gave: Vec<_> = self.strip.slots.iter().filter(|o| o.strip == w.strip && o.squeezed.is_some())
-                        .map(|o| (o.widget.id().key().to_string(), o.content_width / s, o.form)).collect();
+                    // (Those that made room for it aren't saved narrower: they give way again, and
+                    // grow back if it's made smaller or there's more room.)
                     let key = w.widget.id().key().to_string();
                     let width = self.cfg.widgets.widget_widths.get(&key).copied();
+                    let priority = self.cfg.widgets.widget_priority.clone();
                     let form = w.form;
                     self.edit_config(|c| {
                         if c.layout.dock_edge.side() {
@@ -996,10 +1002,7 @@ impl Dock {
                         } else if let Some(v) = width {
                             if let Some(f) = form { c.widgets.widget_forms.insert(key.clone(), f); }
                             c.widgets.widget_widths.insert(key, v);
-                            for (key, w, form) in gave {
-                                if let Some(f) = form { c.widgets.widget_forms.insert(key.clone(), f); }
-                                c.widgets.widget_widths.insert(key, w);
-                            }
+                            c.widgets.widget_priority = priority;
                         }
                     });
                 }
@@ -1337,6 +1340,7 @@ impl Dock {
             d.edit_config(|c| {
                 c.widgets.widget_widths.insert(id.key().into(), width);
                 c.widgets.widget_forms.insert(id.key().into(), 0);
+                crate::widgets::size_first(&mut c.widgets.widget_priority, id.key());
             });
             d.widgets_changed();
             return Some(d.widget_menu_entries(id));
@@ -1467,6 +1471,14 @@ fn light_up(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: &c
             slot.lights.push(crate::widgets::slot::Light { sprite, surface, alpha: 0.0, drawn: String::new() });
         }
         let light = &mut slot.lights[i];
+        // With an edge held, the widget changes shape under the light: it goes at once, or it
+        // would fade out at its old size, past the widget's end.
+        if crate::widgets::resize_held() {
+            let _ = light.sprite.StopAnimation(&HSTRING::from("Opacity"));
+            light.sprite.SetOpacity(0.0)?;
+            light.alpha = 0.0;
+            continue;
+        }
         if on {
             let key = format!("{:?}|{}|{}|{:?}|{}|{}|{}", slot.lit[i], slot.picture_w, ctx.h, ctx.cfg.dock_look(), ctx.radius, ctx.s, ctx.light);
             if light.drawn != key {

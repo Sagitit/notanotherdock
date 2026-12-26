@@ -667,6 +667,37 @@ pub fn px(saved: f32, s: f32) -> f32 {
     (saved * s).round()
 }
 
+/// `key` was just given a width: it goes before those sized earlier (see `widget_priority`).
+pub fn size_first(priority: &mut Vec<String>, key: &str) {
+    priority.retain(|k| k != key);
+    priority.insert(0, key.into());
+}
+
+/// Of the widgets on one side (`there`), the one sized last: the last to give way.
+pub fn sized_last(priority: &[String], there: &[WidgetId]) -> Option<WidgetId> {
+    priority.iter().find_map(|k| there.iter().copied().find(|w| w.key() == k))
+}
+
+#[test]
+fn a_resize_stays_once_the_widget_is_let_go() {
+    let items = [
+        StripItem { id: WidgetId::Resources, want: 400.0, min: 90.0 },
+        StripItem { id: WidgetId::Weather, want: 300.0, min: 60.0 },
+    ];
+    // While it's held, Resources keeps what it's pulled to and Weather gives way.
+    let held = share(&items, Some(WidgetId::Resources), 10.0, 500.0);
+    assert_eq!(held, [400.0, 80.0]);
+    // Let go, the same: not Weather springing back and Resources giving way.
+    let mut priority = vec!["weather".into()];
+    size_first(&mut priority, "resources");
+    let there = [WidgetId::Resources, WidgetId::Weather];
+    assert_eq!(share(&items, sized_last(&priority, &there), 10.0, 500.0), held);
+    // Made smaller again, or with more room, Weather grows back.
+    assert_eq!(share(&items, sized_last(&priority, &there), 10.0, 800.0), [400.0, 300.0]);
+    assert_eq!(sized_last(&priority, &[WidgetId::Weather]), Some(WidgetId::Weather));
+    assert_eq!(sized_last(&[], &there), None);
+}
+
 /// How wide each widget on one side of the apps gets in `room` pixels (gaps included): as wide as
 /// it was made if they all fit, so the apps stay in the middle. Otherwise the widest give way, down
 /// to their narrowest, and the one being made wider (`first`) last of all.
