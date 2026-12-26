@@ -14,7 +14,7 @@ pub(super) const SMALL: f32 = 0.68;
 const SIDEBAR: f32 = 212.0;
 const BOTTOM: f32 = 52.0;
 const EDGE: f32 = 22.0;
-const MARGIN: f32 = 16.0;
+pub(super) const MARGIN: f32 = 16.0;
 const ROUND: f32 = 28.0;
 const FIND: [f32; 4] = [10.0, 14.0, 192.0, 30.0];
 const GROUP_Y: f32 = 54.0;
@@ -104,14 +104,30 @@ fn blue(dark: bool) -> crate::cards::Rgb {
     if dark { (0.04, 0.52, 1.0) } else { (0.0, 0.48, 1.0) }
 }
 
+/// Where the gallery's left side is on a screen `screen` wide, `width` wide itself, with `room`
+/// left of the panel (all DIPs): in the middle, moved left only as far as the panel needs.
+fn left_edge(screen: f32, room: f32, width: f32) -> f32 {
+    ((screen - width) / 2.0).min(MARGIN + room - width).max(MARGIN)
+}
+
+#[test]
+fn the_gallery_is_in_the_middle_unless_the_panel_is_there() {
+    // A wide screen: in the middle, clear of the panel.
+    assert_eq!(left_edge(2024.0, 1600.0, 1080.0), 472.0);
+    // A narrower one: left only as far as it has to.
+    assert_eq!(left_edge(1536.0, 1112.0, 1080.0), 48.0);
+    // A portrait one, where it's as wide as the room there is.
+    assert_eq!(left_edge(1080.0, 656.0, 656.0), MARGIN);
+}
+
 impl Sheet {
-    /// Comes up at the bottom, beside the panel.
+    /// Comes up at the bottom, in the middle of the screen, or as near it as the panel lets it.
     pub fn new(at: &At, on: &ContainerVisual) -> Result<Sheet> {
         let c = &at.gfx.compositor;
         let s = at.s;
         let room = (at.base.0 + 8.0 * s) / s - 2.0 * MARGIN;
         let size = (room.min(1080.0).max(420.0), (at.win.1 / s * 0.56).clamp(260.0, 500.0));
-        let place = (((MARGIN + ((room - size.0) / 2.0).max(0.0)) * s).round(), (at.foot.min(at.win.1 - MARGIN * s) - size.1 * s).round());
+        let place = ((left_edge(at.win.0 / s, room, size.0) * s).round(), (at.foot.min(at.win.1 - at.under * s) - size.1 * s).round());
         let panel = c.CreateContainerVisual()?;
         let px = |w: f32, h: f32| v2((w * s).round(), (h * s).round());
         panel.SetSize(px(size.0, size.1))?;
