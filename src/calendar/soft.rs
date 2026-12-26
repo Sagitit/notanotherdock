@@ -573,6 +573,8 @@ pub(super) fn widget_menu(lp: LPARAM) {
     // (The settings are written with the panel let go of.)
     if let (Some(MOVE), Some(id)) = (picked, widget) {
         crate::edit_config(|c| crate::widgets::move_widget(c, id, false));
+        // (The dock that saved it takes the file as already seen: it's told to show the widget.)
+        crate::show_widgets();
         with(|c| {
             if c.shelf.editing {
                 let cfg = crate::config::Config::load().0;
