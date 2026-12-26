@@ -29,7 +29,5 @@ jobs:
         run: |
           python -m pip -q install pillow
           python .film\look.py
-      - name: Cost
-        run: python .film\cost.py
       - name: Test
         run: cargo "+$env:TC" test --locked
