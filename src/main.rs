@@ -1634,6 +1634,8 @@ fn main() {
         media::start(ctl);
         // (A little after starting, so it isn't in the way of that.)
         SetTimer(ctl, TIMER_WALLPAPERS_DAILY, 90 * 1000, None);
+        // (A changing wallpaper's picture of the moment can't wait that long.)
+        SetTimer(ctl, TIMER_WALLPAPERS_SCENE, 2000, None);
 
         let engine = gfx::Engine::new().unwrap_or_else(|e| {
             diagnostics::graphics_error(e.code().0 as u32);

@@ -777,12 +777,11 @@ pub fn hero() -> Option<Hero> {
         info.push(title(&item.collection));
     }
     if let Some(o) = own {
-        info.push(format!("{} x {}", o.size.0, o.size.1));
         info.push(o.plan.words().into());
     }
     // (Without a city the sun's times are only rough.)
     if changes && matches!(own.map(|o| &o.plan), Some(Plan::Sun(_))) && s.state.place.is_none() && crate::widgets::weather::known_place().is_none() {
-        info.push("add a Weather widget for your city's sun".into());
+        info.push("no weather city".into());
     }
     // (The site says so in the file's name.)
     if item.file.contains("-4k.") {
