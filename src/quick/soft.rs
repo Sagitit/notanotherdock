@@ -324,11 +324,13 @@ impl Carry {
 
     /// Shows it (or moves it) with its top left at `at` on the screen, `size` big.
     fn place(&self, at: (i32, i32), size: (i32, i32)) {
+        // (Already on screen, it keeps its place over the others: less to do at every move.)
+        let keep = if unsafe { IsWindowVisible(self.hwnd) }.as_bool() { SWP_NOZORDER } else { SWP_SHOWWINDOW };
         unsafe {
-            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, at.0, at.1, size.0, size.1, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, at.0, at.1, size.0, size.1, SWP_NOACTIVATE | keep);
         }
         // (The liquid glass copies what's behind it: there's something else there now.)
-        crate::liquid::refresh();
+        crate::liquid::moved(self.hwnd);
     }
 
     fn hide(&self) {
@@ -935,6 +937,10 @@ impl Quick {
     fn soft_cells(&self, et: f32) -> Vec<(Hit, Item, D2D_RECT_F)> {
         let s = self.s;
         let mut cells: Vec<(Hit, Item)> = self.placed().into_iter().filter_map(|x| self.hit_of(x.0).map(|h| (h, x.0))).collect();
+        // (While it changes, from the very first frame: their glass is made before anything moves.)
+        if et > 0.0 || self.edit_anim.is_some() {
+            cells.extend(self.spare_items().into_iter().enumerate().map(|(i, t)| (Hit::Spare(i), t)));
+        }
         let appear = between(et, 0.25, 1.0);
         let rects = self.tile_rects();
         let dragged = self.drag.filter(|d| d.started);
