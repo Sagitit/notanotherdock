@@ -449,6 +449,8 @@ struct Navigation {
     /// (back from one), 0 from below.
     slide: f32,
     scroll: f32,
+    /// Where the easing has got to; `scroll` is this in whole pixels, so what's drawn can be moved.
+    eased: f32,
     scroll_to: f32,
     max_scroll: f32,
     content_h: f32,
@@ -1140,6 +1142,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 parent_scroll: 0.0,
                 slide: 0.0,
                 scroll: 0.0,
+                eased: 0.0,
                 scroll_to: 0.0,
                 max_scroll: 0.0,
                 content_h: 0.0,
@@ -2427,7 +2430,7 @@ impl Settings {
         self.rows.crumb = self.find_breadcrumb();
         self.rows.headers = headers;
         self.navigation.content_h = y + 36.0 * s;
-        self.navigation.max_scroll = (self.navigation.content_h - self.h).max(0.0);
+        self.navigation.max_scroll = (self.navigation.content_h - self.h).max(0.0).ceil();
         self.navigation.scroll_to = self.navigation.scroll_to.clamp(0.0, self.navigation.max_scroll);
         // (A shorter collection of wallpapers: the page eases up to its new end, without a jump.)
         let eased = self.navigation.page == WALLPAPERS_PAGE && !self.wall_still();
@@ -2457,7 +2460,7 @@ impl Settings {
     fn bar_to(&mut self, top: f32) {
         let Some((_, bar, track)) = self.bar() else { return };
         let room = (track - bar).max(1.0);
-        let v = ((top - 4.0 * self.s) / room * self.navigation.max_scroll).clamp(0.0, self.navigation.max_scroll);
+        let v = ((top - 4.0 * self.s) / room * self.navigation.max_scroll).round().clamp(0.0, self.navigation.max_scroll);
         self.navigation.scroll = v;
         self.navigation.scroll_to = v;
     }
@@ -2578,8 +2581,11 @@ impl Settings {
             return;
         }
         if let Some(grab) = self.input.bar_drag {
+            let was = self.navigation.scroll;
             self.bar_to(y - grab);
-            self.draw();
+            if !self.move_scroll(was) {
+                self.repaint();
+            }
             return;
         }
         let over_bar = self.on_bar_strip(x);
@@ -3293,7 +3299,7 @@ impl Settings {
         let mut busy = false;
         // The soft look paints only what moved, so it notes how things were.
         let soft = self.soft();
-        let before = soft.then(|| (self.motion.glows.clone(), self.motion.holds.clone(), self.motion.knobs.clone(), self.motion.tab.1, self.navigation.scroll));
+        let (glows, holds, knobs, tab, scroll) = (self.motion.glows.clone(), self.motion.holds.clone(), self.motion.knobs.clone(), self.motion.tab.1, self.navigation.scroll);
         let entering = self.motion.entered.is_some();
         let flashed = self.navigation.flash.map(|f| f.0);
         let slid = self.motion.slider.map(|s| s.key);
@@ -3357,7 +3363,12 @@ impl Settings {
                 ease(&mut k.1, t, 0.01);
             }
         }
-        ease(&mut self.navigation.scroll, self.navigation.scroll_to, 0.5);
+        // (Something else put the page somewhere: ease on from there.)
+        if (self.navigation.eased - self.navigation.scroll).abs() >= 1.0 {
+            self.navigation.eased = self.navigation.scroll;
+        }
+        ease(&mut self.navigation.eased, self.navigation.scroll_to.round(), 0.5);
+        self.navigation.scroll = self.navigation.eased.round();
         let held = self.held();
         if let Some(key) = held.filter(|key| !self.motion.holds.iter().any(|h| h.0 == *key)) {
             self.motion.holds.push((key, 0.0));
@@ -3406,53 +3417,98 @@ impl Settings {
                 busy = true;
             }
         }
-        match before {
-            None => self.repaint(),
-            Some((glows, holds, knobs, tab, scroll)) => {
-                // The whole window: a page moving, or nothing laid out yet.
-                let all = entering || scroll != self.navigation.scroll || self.rows.placed.is_empty();
-                // What follows the pointer or slides is painted on every frame of the display;
-                // what only fades, about 60 times a second.
-                let keys = changed(&knobs, &self.motion.knobs);
-                let moved = tab != self.motion.tab.1;
-                let urgent = slid.is_some() || moved || !keys.is_empty() || !walls_moved.is_empty();
-                let mut part = None;
-                let mut add = |r: Option<D2D_RECT_F>| {
-                    if let Some(r) = r {
-                        part = Some(join(part, r));
-                    }
-                };
-                for hit in changed(&glows, &self.motion.glows) {
-                    add(self.lit_area(hit));
+        let scrolled = scroll != self.navigation.scroll;
+        let keys = changed(&knobs, &self.motion.knobs);
+        let moved = tab != self.motion.tab.1;
+        // The whole window: a page coming in, or nothing laid out yet.
+        let mut all = entering || self.rows.placed.is_empty();
+        if soft {
+            // What follows the pointer or slides is painted on every frame of the display;
+            // what only fades, about 60 times a second.
+            let urgent = scrolled || slid.is_some() || moved || !keys.is_empty() || !walls_moved.is_empty();
+            let mut part = None;
+            let mut add = |r: Option<D2D_RECT_F>| {
+                if let Some(r) = r {
+                    part = Some(join(part, r));
                 }
-                for key in changed(&holds, &self.motion.holds).into_iter().chain(keys).chain(slid).chain(walls_moved) {
-                    add(if key == "tabs" { self.tabs_area() } else { self.row_area(key) });
-                }
-                if moved {
-                    add(self.tabs_area());
-                }
-                if let Some(key) = flashed {
-                    add(self.row_area(key));
-                }
-                if let Some(part) = part {
-                    self.motion.dirty = Some(join(self.motion.dirty, part));
-                }
-                if all {
-                    self.motion.dirty = None;
+            };
+            for hit in changed(&glows, &self.motion.glows) {
+                add(self.lit_area(hit));
+            }
+            for key in changed(&holds, &self.motion.holds).into_iter().chain(keys).chain(slid).chain(walls_moved) {
+                add(if key == "tabs" { self.tabs_area() } else { self.row_area(key) });
+            }
+            if moved {
+                add(self.tabs_area());
+            }
+            if let Some(key) = flashed {
+                add(self.row_area(key));
+            }
+            if let Some(part) = part {
+                self.motion.dirty = Some(join(self.motion.dirty, part));
+            }
+            all |= scrolled && !self.move_scroll(scroll);
+            if all {
+                self.motion.dirty = None;
+                self.motion.painted = now;
+                self.repaint();
+            } else if !busy || urgent || now.duration_since(self.motion.painted).as_secs_f32() >= 0.015 {
+                if let Some(part) = self.motion.dirty.take() {
                     self.motion.painted = now;
-                    self.repaint();
-                } else if !busy || urgent || now.duration_since(self.motion.painted).as_secs_f32() >= 0.015 {
-                    if let Some(part) = self.motion.dirty.take() {
-                        self.motion.painted = now;
-                        let _ = self.paint(Some(part));
-                    }
+                    let _ = self.paint(Some(part));
                 }
+            }
+        } else {
+            // The Windows look notes less about where things are: only a page that's scrolling
+            // and nothing else is moved, anything more paints it all.
+            let more = !changed(&glows, &self.motion.glows).is_empty()
+                || !changed(&holds, &self.motion.holds).is_empty()
+                || !keys.is_empty()
+                || moved
+                || slid.is_some()
+                || flashed.is_some()
+                || !walls_moved.is_empty();
+            if all || more || !scrolled || !self.move_scroll(scroll) {
+                self.repaint();
             }
         }
         if !busy {
             self.motion.frames.stop();
             self.motion.anim_last = None;
         }
+    }
+
+    /// The part of the window that moves when the page is scrolled: right of the sidebar, under
+    /// whatever stays put, and left of the scroll bar.
+    fn scroll_area(&self) -> RECT {
+        let s = self.s;
+        let top = if !self.rows.tabs.is_empty() { 117.0 * s } else if self.soft() { 0.0 } else { 28.0 * s };
+        RECT { left: ((NAV_W + 6.0) * s).ceil() as i32, top: top.ceil() as i32, right: (self.w - 14.0 * s).floor() as i32, bottom: self.h as i32 }
+    }
+
+    /// The page has scrolled from `from`: moves what's drawn already and paints only the strip
+    /// that came into view and the scroll bar. False when it has to be painted whole.
+    fn move_scroll(&mut self, from: f32) -> bool {
+        let by = from - self.navigation.scroll;
+        if by == 0.0 {
+            return true;
+        }
+        let area = self.scroll_area();
+        if self.rows.placed.is_empty() || by.fract() != 0.0 || by.abs() >= ((area.bottom - area.top) / 2) as f32 || area.right <= area.left {
+            return false;
+        }
+        let by = by as i32;
+        let Ok(interop) = self.art.surface.cast::<ICompositionDrawingSurfaceInterop>() else { return false };
+        if unsafe { interop.Scroll(Some(&area), Some(&area), 0, by) }.is_err() {
+            return false;
+        }
+        let r = |l: i32, t: i32, r: i32, b: i32| rect(l as f32, t as f32, r as f32, b as f32);
+        // (What was waiting to be painted has moved too.)
+        if let Some(d) = self.motion.dirty {
+            self.motion.dirty = Some(join(Some(d), rect(d.left, d.top + by as f32, d.right, d.bottom + by as f32)));
+        }
+        let strip = if by < 0 { r(area.left, area.bottom + by, area.right, area.bottom) } else { r(area.left, area.top, area.right, area.top + by) };
+        self.paint(Some(strip)).is_ok() && self.paint(Some(r(area.right, area.top, self.w as i32, area.bottom))).is_ok()
     }
 
     /// Where the tabs' bar and its swollen pill are drawn.
@@ -4007,7 +4063,7 @@ impl Settings {
                     // (Round a row with no card of its own: the words start at the column's edge.)
                     let lit_r = if soft || link { card } else { rect(card.left - 8.0 * s, card.top, card.right + 8.0 * s, card.bottom) };
                     if let Kind::Wall(wall) = &p.row.kind {
-                        self.wall_paint(&ctx, &pen, i, wall, card, a)?;
+                        self.wall_paint(&ctx, &pen, i, wall, card, a, &seen)?;
                         continue;
                     }
                     // Cards you can use light up softly under the mouse.
