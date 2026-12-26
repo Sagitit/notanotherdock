@@ -4,6 +4,7 @@
 //! engine as the dock. Every change is saved to config.json at once and the dock applies it live.
 
 use crate::config::Config;
+mod auto;
 mod grow;
 mod library;
 mod sheet;
@@ -495,6 +496,8 @@ struct SettingsInput {
     /// A tall screen's picture held: where the pointer was, and the part shown then.
     /// The wallpaper's picture held: the pointer and the part shown when it was.
     pan: Option<(f32, f32, f32, f32)>,
+    /// Scrolling with the middle button (see `auto`).
+    auto: Option<auto::Auto>,
 }
 
 /// A switch or the tabs' pill pressed in the soft look: it follows the pointer once that moves.
@@ -607,6 +610,15 @@ fn only_what_changed_is_painted_again() {
     assert!(meets(&all, &rect(29.0, 9.0, 40.0, 40.0)) && !meets(&all, &rect(30.0, 0.0, 40.0, 10.0)));
 }
 
+struct Shift {
+    since: Instant,
+    /// Each row on the move: its key, how far below its place it starts, and whether it's new.
+    rows: Vec<(&'static str, f32, bool)>,
+}
+
+/// How long rows take to glide to their places.
+const SHIFT_MS: f32 = 220.0;
+
 struct SettingsMotion {
     slider: Option<SliderMotion>,
     /// Toggle knobs mid-slide: key and position 0 (off) .. 1 (on).
@@ -626,6 +638,8 @@ struct SettingsMotion {
     /// after another); None once they're all in.
     entered: Option<Instant>,
     tab_fade: bool,
+    /// Rows that came or went: since when the others have been gliding to their new places.
+    shift: Option<Shift>,
     /// Drives the animations at the display's refresh rate, and when the last frame was.
     frames: crate::frames::FrameClock,
     anim_last: Option<Instant>,
@@ -642,6 +656,8 @@ struct PageLayout {
     tab: String,
     tabs: Vec<(usize, &'static str, D2D_RECT_F)>,
     placed: Vec<Placed>,
+    /// Which page and card `placed` is of; None while it shows what a search found.
+    page: Option<(usize, Option<usize>)>,
     /// On a card's own page: see [`Settings::find_breadcrumb`].
     crumb: Option<(&'static str, f32)>,
     headers: Vec<(&'static str, f32)>,
@@ -1181,6 +1197,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 tab_speed: 0.0,
                 entered: None,
                 tab_fade: false,
+                shift: None,
                 frames: crate::frames::FrameClock::new(),
                 anim_last: None,
                 dirty: [None; 2],
@@ -2441,6 +2458,7 @@ impl Settings {
                 y += card_h + if !soft { 4.0 } else if n + 1 == count { soft::GROUP_GAP } else { 0.0 } * s;
             }
         }
+        self.shift_rows(&placed);
         self.rows.placed = placed;
         self.rows.crumb = self.find_breadcrumb();
         self.rows.headers = headers;
@@ -2452,6 +2470,29 @@ impl Settings {
         let end = if eased { self.navigation.max_scroll.max(self.navigation.scroll) } else { self.navigation.max_scroll };
         self.navigation.scroll = self.navigation.scroll.clamp(0.0, end);
         self.wall_follow();
+    }
+
+    /// The page was laid out again. If it's the same page with rows more or fewer, the rows
+    /// that stay glide from where they were and the new ones fade in.
+    fn shift_rows(&mut self, placed: &[Placed]) {
+        let searching = !self.query_now().trim().is_empty();
+        let page = (!searching).then_some((self.navigation.page, self.navigation.sub));
+        if std::mem::replace(&mut self.rows.page, page) != page || page.is_none() {
+            self.motion.shift = None;
+            return;
+        }
+        let old = &self.rows.placed;
+        let same = old.len() == placed.len() && old.iter().zip(placed).all(|(a, b)| a.row.key == b.row.key);
+        let still = self.document.cfg.animation.animation_ms == 0 || self.document.cfg.animation.reduce_motion;
+        if same || still || old.is_empty() || self.motion.entered.is_some() {
+            return;
+        }
+        let rows = placed.iter().filter_map(|p| match old.iter().find(|o| o.row.key == p.row.key) {
+            Some(o) => (o.card.top != p.card.top).then_some((p.row.key, o.card.top - p.card.top, false)),
+            None => Some((p.row.key, -8.0 * self.s, true)),
+        }).collect();
+        self.motion.shift = Some(Shift { since: Instant::now(), rows });
+        self.start_anim();
     }
 
     /// The scroll bar: its top, its length, and the track's length (None: the page fits).
@@ -2740,6 +2781,14 @@ impl Settings {
     /// How far card `i` (0 = the page title) has come in: (how far below its place it still
     /// is, in pixels; how opaque it is).
     fn entrance(&self, i: usize) -> (f32, f32) {
+        if let Some(shift) = &self.motion.shift
+            && let Some(p) = i.checked_sub(1).and_then(|i| self.rows.placed.get(i))
+            && let Some(&(_, from, new)) = shift.rows.iter().find(|r| r.0 == p.row.key)
+        {
+            let t = (shift.since.elapsed().as_secs_f32() * 1000.0 / SHIFT_MS).min(1.0);
+            let e = 1.0 - (1.0 - t).powi(3);
+            return (from * (1.0 - e), if new { e } else { 1.0 });
+        }
         let e = self.entered_by(i);
         if self.motion.tab_fade { return (0.0, if i == 0 { 1.0 } else { e }); }
         // Sideways pages come in level.
@@ -3307,7 +3356,7 @@ impl Settings {
         let mut busy = false;
         // Only what moved is painted, so it notes how things were.
         let (glows, holds, knobs, tab) = (self.motion.glows.clone(), self.motion.holds.clone(), self.motion.knobs.clone(), self.motion.tab.1);
-        let entering = self.motion.entered.is_some();
+        let entering = self.motion.entered.is_some() || self.motion.shift.is_some();
         let flashed = self.navigation.flash.map(|f| f.0);
         let slid = self.motion.slider.map(|s| s.key);
         if let Some(mut slider) = self.motion.slider {
@@ -3409,8 +3458,16 @@ impl Settings {
                 busy = true;
             }
         }
+        busy |= self.auto_tick(dt);
         // The page scrolls by itself (see `sheet`): this only keeps up with where it is.
         busy |= self.steer();
+        if let Some(shift) = &self.motion.shift {
+            if shift.since.elapsed().as_secs_f32() * 1000.0 >= SHIFT_MS {
+                self.motion.shift = None;
+            } else {
+                busy = true;
+            }
+        }
         // The page coming in.
         if let Some(t0) = self.motion.entered {
             let total = if self.motion.tab_fade { 150.0 } else { ENTER_MS + 12.0 * ENTER_STAGGER_MS };
@@ -4626,20 +4683,40 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_MOUSEMOVE => {
                 let (x, y) = xy(lp);
-                with(|s| s.on_move(x, y));
+                with(|s| {
+                    if !s.auto_move(y) {
+                        s.on_move(x, y);
+                    }
+                });
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
                 with(|s| s.on_leave());
                 LRESULT(0)
             }
+            WM_MBUTTONDOWN => {
+                let (x, y) = xy(lp);
+                with(|s| s.auto_start(x, y));
+                LRESULT(0)
+            }
+            WM_MBUTTONUP => {
+                with(Settings::auto_release);
+                LRESULT(0)
+            }
+            // Any other button ends it, and does nothing else.
+            WM_RBUTTONDOWN if with(Settings::auto_stop) == Some(true) => LRESULT(0),
             WM_LBUTTONDOWN => {
                 let (x, y) = xy(lp);
-                with(|s| s.on_down(x, y));
+                with(|s| {
+                    if !s.auto_stop() {
+                        s.on_down(x, y);
+                    }
+                });
                 LRESULT(0)
             }
             WM_CAPTURECHANGED => {
                 with(|s| {
+                    s.auto_stop();
                     s.input.bar_drag = None;
                     s.input.pan = None;
                     // A switch or the pill taken away mid-drag goes back to where it was.
@@ -4677,6 +4754,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_KEYDOWN => {
+                if with(Settings::auto_stop) == Some(true) {
+                    return LRESULT(0);
+                }
                 if with(|s| s.on_key(wp.0 as u16)) == Some(true) {
                     return LRESULT(0);
                 }
@@ -4712,12 +4792,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             // Another window took the keyboard: keep what was typed.
             WM_KILLFOCUS => {
-                with(|s| s.commit_text());
+                with(|s| {
+                    s.auto_stop();
+                    s.commit_text();
+                });
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xFFFF) as i16;
-                with(|s| s.on_wheel(delta));
+                with(|s| {
+                    s.auto_stop();
+                    s.on_wheel(delta);
+                });
                 LRESULT(0)
             }
             WM_APP_CITIES => {
