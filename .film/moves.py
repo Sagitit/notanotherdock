@@ -116,8 +116,21 @@ def panel():
         x, y = int(w[0][2]), int(w[0][3]); move(x, y); time.sleep(1); click(); time.sleep(3)
         got.append(ImageGrab.grab((max(x - 260, 0), y - 520, min(x + 260, 1920), y + 40))); stop(p)
     two = Image.new("RGB", (got[0].width + got[1].width + 10, got[0].height), (255, 0, 255)); two.paste(got[0], (0, 0)); two.paste(got[1], (got[0].width + 10, 0)); send("panel-colour-glass", two)
-for f in [lambda w=w, t=t: settings(w, t) for w in ("before", "after") for t in ("dark", "light")] + [center, panel]:
-    try: f()
-    except Exception: traceback.print_exc()
-    subprocess.run(["taskkill", "/F", "/IM", "dockhunt.exe"], capture_output=True); time.sleep(2)
+def gallery():
+    cw = ["weather-medium", "stocks-medium", "calendar-small", "clock-small"]
+    for bg, theme in (("wall", "dark"), ("white", "light"), ("wall", "light")):
+        (wall if bg == "wall" else white)()
+        cfg = dict(common, top_bar=True, weather_city="London", center_widgets=cw, liquid_widgets="glass", glass_theme=theme, theme=theme)
+        if os.path.exists(r"D:\bar.txt"): os.remove(r"D:\bar.txt")
+        p = start("after", out, **cfg); move(960, 500); time.sleep(8)
+        spot = {l[0]: (int(l[1]), int(l[2])) for l in lines(r"D:\bar.txt") if len(l) == 3}
+        move(*spot["clock"]); time.sleep(.4); click(); time.sleep(6); move(1100, 600); time.sleep(1)
+        send(f"{bg}-{theme}-center", ImageGrab.grab((1180, 30, 1920, 1080)))
+        move(1715, 1053); time.sleep(.5); click(); time.sleep(5); move(300, 60); time.sleep(.5)
+        send(f"{bg}-{theme}-gallery-glass", ImageGrab.grab().resize((1440, 810)))
+        json.dump(dict(base, **dict(cfg, liquid_widgets="color")), open(cfgd + r"\config.json", "w")); time.sleep(4)
+        send(f"{bg}-{theme}-gallery-colour", ImageGrab.grab().resize((1440, 810)))
+        stop(p)
+try: gallery()
+except Exception: traceback.print_exc()
 logs(out)
