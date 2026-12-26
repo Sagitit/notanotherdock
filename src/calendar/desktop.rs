@@ -482,7 +482,11 @@ struct Carry {
     ghost: Option<HWND>,
     /// What the ghost shows, to draw its glass again as it goes.
     facts: Facts,
-    zones: Option<(HWND, Zone, RECT)>,
+    zones: Option<(HWND, Zone, RECT, RECT)>,
+    /// Where it was last shown, and whether it's a desktop card moving itself: that one is over
+    /// the dock when enough of it covers the dock, wherever the mouse holds it.
+    shown: (i32, i32),
+    own_card: bool,
     /// The window that's showing what's carried: the drop areas go under it.
     under: Option<HWND>,
     slot: Option<(HWND, i32, i32)>,
@@ -802,12 +806,12 @@ fn dock_at(at: POINT) -> Option<HWND> {
 }
 
 /// Over the dock, a card becomes one of its widgets; off it, a card again.
-fn visit(cfg: &Config, kind: Kind, card: HWND) {
+fn visit(cfg: &Config, kind: Kind, card: HWND, zone: Zone) {
     let at = cursor();
     let (mon, _, s) = screen(at);
     let bar = cfg.bar() && at.y < mon.top + (34.0 * s) as i32;
     let id = kind.widget().and_then(|id| crate::widgets::WidgetId::ALL.iter().position(|w| *w == id));
-    let dock = id.filter(|_| !bar && zone_at(cfg, at, kind) == Zone::Dock).and_then(|_| dock_at(at));
+    let dock = id.filter(|_| !bar && zone == Zone::Dock).and_then(|_| dock_at(at));
     if VISITING.get().is_some_and(|v| dock.is_none_or(|d| d.0 as isize != v.0)) {
         end_visit(false);
     }
@@ -848,7 +852,7 @@ fn carried(kind: Kind, size: Size, own: Option<HWND>, visits: bool) {
             }
             let (mut facts, mut readers) = (no_facts(), Vec::new());
             read_facts(&mut facts, &mut readers, &d.cfg, &[kind], 0, false);
-            d.carry = Some(Carry { kind, size, ghost: None, facts, zones: None, under: own, slot: None });
+            d.carry = Some(Carry { kind, size, ghost: None, facts, zones: None, under: own, slot: None, shown: (0, 0), own_card: false });
         }
         let at = cursor();
         let (_, _, s) = screen(at);
@@ -888,7 +892,7 @@ fn carried(kind: Kind, size: Size, own: Option<HWND>, visits: bool) {
         let shown = if own.is_some() { (at.x - w / 2, at.y - h / 2) } else { (x, y) };
         areas(d, shown);
         if visits && let Some(g) = d.carry.as_ref().and_then(|c| c.ghost) {
-            visit(&d.cfg, kind, g);
+            visit(&d.cfg, kind, g, zone_at(&d.cfg, cursor(), kind));
         }
     });
 }
@@ -946,6 +950,73 @@ fn drop_card(kind: Kind, size: Size) -> bool {
 fn landing(d: &Desk, kind: Kind, size: Size, at: (i32, i32)) -> (i32, i32) {
     let (work, s) = room_at(cursor());
     snap(at, pixels_of(size, s), work, &others(d, kind), (GAP * s) as i32, (20.0 * s) as i32)
+}
+
+thread_local! {
+    /// Each dock along a screen's foot, and the glass it shows (screen pixels).
+    static SHOWN: RefCell<Vec<(isize, RECT)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A dock says where its glass is (None: it isn't along the foot of a screen).
+pub(crate) fn dock_shows(dock: HWND, glass: Option<RECT>) {
+    SHOWN.with(|s| {
+        let mut s = s.borrow_mut();
+        s.retain(|d| d.0 != dock.0 as isize);
+        if let Some(r) = glass {
+            s.push((dock.0 as isize, r));
+        }
+    });
+}
+
+/// The dock grew or shrank under a card: the outline follows it.
+pub(crate) fn dock_resized() {
+    with(|d| {
+        if let Some(at) = d.carry.as_ref().map(|c| c.shown) {
+            areas(d, at);
+        }
+    });
+}
+
+/// The box drawn for the dock at the foot of the screen `mon`: it takes in all the dock shows.
+/// The flag: there is a dock there that has said what it shows.
+fn dock_box(mon: RECT, s: f32) -> (RECT, bool) {
+    let across = (mon.right - mon.left) * 15 / 100;
+    let mut b = RECT { left: mon.left + across, top: mon.bottom - (110.0 * s) as i32, right: mon.right - across, bottom: mon.bottom };
+    let mut found = false;
+    let room = (12.0 * s) as i32;
+    SHOWN.with(|all| {
+        for (_, r) in all.borrow().iter() {
+            let middle = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+            if unsafe { PtInRect(&mon, middle) }.as_bool() {
+                found = true;
+                b.left = b.left.min(r.left - room).max(mon.left);
+                b.right = b.right.max(r.right + room).min(mon.right);
+                b.top = b.top.min(r.top - room);
+            }
+        }
+    });
+    (b, found)
+}
+
+/// Whether enough of a card covers the dock's box to count as on it. `staying`: it already is,
+/// so less of it will do (no flicker at the line).
+fn covers(card: RECT, dock: RECT, s: f32, staying: bool) -> bool {
+    let across = card.right.min(dock.right) - card.left.max(dock.left);
+    let deep = card.bottom - dock.top;
+    across * 2 >= (card.right - card.left).min(dock.right - dock.left) && deep as f32 >= if staying { 28.0 } else { 55.0 } * s
+}
+
+/// [`zone_at`] the mouse; a desktop card (`own`) is also on the dock when enough of it is.
+fn zone_of(cfg: &Config, kind: Kind, size: Size, at: (i32, i32), own: bool) -> Zone {
+    let pt = cursor();
+    let zone = zone_at(cfg, pt, kind);
+    if zone != Zone::Desktop || !own || cfg.bar() || kind.widget().is_none() {
+        return zone;
+    }
+    let (mon, _, s) = screen(pt);
+    let (w, h) = pixels_of(size, s);
+    let card = RECT { left: at.0, top: at.1, right: at.0 + w, bottom: at.1 + h };
+    if covers(card, dock_box(mon, s).0, s, VISITING.get().is_some()) { Zone::Dock } else { zone }
 }
 
 /// The part of each of our docks and top bars that shows (screen pixels). Found by where they
@@ -1008,9 +1079,15 @@ fn room_at(at: POINT) -> (RECT, f32) {
 /// (which stands taller than the dock).
 fn on_dock(cfg: &Config, at: POINT, mon: RECT, s: f32) -> bool {
     let near = (8.0 * s) as i32;
-    let across = (mon.right - mon.left) * 15 / 100;
-    (!cfg.bar() && at.y > mon.bottom - (110.0 * s) as i32 && at.x > mon.left + across && at.x < mon.right - across)
-        || docks_on(mon).any(|d| unsafe { PtInRect(&RECT { left: d.left - near, top: d.top - near, right: d.right + near, bottom: d.bottom + near }, at) }.as_bool())
+    let (dock, said) = dock_box(mon, s);
+    if !cfg.bar() && unsafe { PtInRect(&dock, at) }.as_bool() {
+        return true;
+    }
+    // (While a widget is moved, the dock's window is far taller than its glass.)
+    if !cfg.bar() && said {
+        return false;
+    }
+    docks_on(mon).any(|d| unsafe { PtInRect(&RECT { left: d.left - near, top: d.top - near, right: d.right + near, bottom: d.bottom + near }, at) }.as_bool())
 }
 
 /// The top bar, the dock, the notification center or the desktop: what's at this point.
@@ -1029,7 +1106,7 @@ fn zone_at(cfg: &Config, at: POINT, kind: Kind) -> Zone {
 /// Where what's carried is shown: at the mouse, or, close to where it'd come to rest on the
 /// desktop, there.
 fn magnet(d: &Desk, kind: Kind, size: Size, at: (i32, i32)) -> (i32, i32) {
-    if zone_at(&d.cfg, cursor(), kind) != Zone::Desktop {
+    if zone_of(&d.cfg, kind, size, at, d.carry.as_ref().is_some_and(|c| c.own_card)) != Zone::Desktop {
         return at;
     }
     let (_, _, s) = screen(cursor());
@@ -1042,15 +1119,20 @@ fn magnet(d: &Desk, kind: Kind, size: Size, at: (i32, i32)) -> (i32, i32) {
 fn areas(d: &mut Desk, at: (i32, i32)) {
     let Some(carry) = &d.carry else { return };
     let (kind, size) = (carry.kind, carry.size);
+    let own = carry.own_card;
     let pt = cursor();
-    let zone = zone_at(&d.cfg, pt, kind);
+    let zone = zone_of(&d.cfg, kind, size, at, own);
     let (mon, _, s) = screen(pt);
+    let (dock, _) = dock_box(mon, s);
+    if let Some(c) = &mut d.carry {
+        c.shown = at;
+    }
     let cfg = &d.cfg;
-    if d.carry.as_ref().is_some_and(|c| c.zones.as_ref().is_none_or(|z| z.1 != zone || z.2 != mon)) {
+    if d.carry.as_ref().is_some_and(|c| c.zones.as_ref().is_none_or(|z| z.1 != zone || z.2 != mon || z.3 != dock)) {
         let hwnd = d.carry.as_ref().and_then(|c| c.zones.as_ref().map(|z| z.0)).or_else(|| window(WS_EX_TRANSPARENT | WS_EX_TOPMOST));
         let Some(hwnd) = hwnd else { return };
         let (w, h) = (mon.right - mon.left, mon.bottom - mon.top);
-        if let Ok(px) = d.canvas.picture(w, h, s, 0.0, |pen| draw_areas(pen, cfg, kind, zone, (w as f32 / s, h as f32 / s))) {
+        if let Ok(px) = d.canvas.picture(w, h, s, 0.0, |pen| draw_areas(pen, cfg, kind, zone, (w as f32 / s, h as f32 / s), D2D_RECT_F { left: (dock.left - mon.left) as f32 / s, top: (dock.top - mon.top) as f32 / s, right: (dock.right - mon.left) as f32 / s, bottom: h as f32 / s - 4.0 })) {
             present(hwnd, &px, w, h, POINT { x: mon.left, y: mon.top });
             // (Under the card from the first: over it for even a moment, it would blink.)
             if let Some(u) = d.carry.as_ref().and_then(|c| c.under) {
@@ -1061,7 +1143,7 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
             show(hwnd);
         }
         if let Some(c) = &mut d.carry {
-            c.zones = Some((hwnd, zone, mon));
+            c.zones = Some((hwnd, zone, mon, dock));
             // What's carried stays over them.
             if let Some(g) = c.ghost {
                 unsafe {
@@ -1072,8 +1154,10 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
     }
     // Where on the desktop it'd come to rest, outlined when that's somewhere else than it is:
     // under the card itself the outline only makes it look like two.
-    let spot = (zone == Zone::Desktop).then(|| landing(d, kind, size, at)).filter(|spot| *spot != at);
+    // (Headed for the dock, it has no landing place to show.)
     let (w, h) = pixels_of(size, s);
+    let toward = kind.widget().is_some() && at.1 + h > dock.top && at.0 < dock.right && at.0 + w > dock.left;
+    let spot = (zone == Zone::Desktop && !toward).then(|| landing(d, kind, size, at)).filter(|spot| *spot != at);
     let Some(c) = &mut d.carry else { return };
     match spot {
         Some((x, y)) => {
@@ -1110,7 +1194,7 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
     }
 }
 
-fn draw_areas(pen: &Pen, cfg: &Config, kind: Kind, over: Zone, (w, h): (f32, f32)) -> Result<()> {
+fn draw_areas(pen: &Pen, cfg: &Config, kind: Kind, over: Zone, (w, h): (f32, f32), dock: D2D_RECT_F) -> Result<()> {
     let blue = (0.04, 0.52, 1.0);
     let label = |words: &str, x: f32, y: f32, on: bool| -> Result<()> {
         let wide = pen.width(words, 13.0, 600)? + 28.0;
@@ -1132,7 +1216,7 @@ fn draw_areas(pen: &Pen, cfg: &Config, kind: Kind, over: Zone, (w, h): (f32, f32
         let (r, at) = if bar {
             (D2D_RECT_F { left: 4.0, top: 3.0, right: w - 4.0, bottom: 34.0 }, 42.0)
         } else {
-            (D2D_RECT_F { left: w * 0.15, top: h - 110.0, right: w * 0.85, bottom: h - 4.0 }, h - 148.0)
+            (dock, dock.top - 38.0)
         };
         area(r, over == Zone::Dock)?;
         label(if bar { "Top Bar" } else { "Dock" }, w / 2.0, at, over == Zone::Dock)?;
@@ -1314,7 +1398,7 @@ fn moved(hwnd: HWND) {
         let (kind, size) = (d.cards[i].kind, d.cards[i].size);
         d.cards[i].grow = None;
         if d.carry.is_none() {
-            d.carry = Some(Carry { kind, size, ghost: None, facts: no_facts(), zones: None, under: Some(hwnd), slot: None });
+            d.carry = Some(Carry { kind, size, ghost: None, facts: no_facts(), zones: None, under: Some(hwnd), slot: None, shown: (0, 0), own_card: true });
             // It lets the mouse through while it's carried, to see what's under it, and comes
             // over everything before the drop areas show.
             unsafe {
@@ -1325,7 +1409,8 @@ fn moved(hwnd: HWND) {
         let at = magnet(d, kind, size, (p_at.0 + dx, p_at.1 + dy));
         d.cards[i].at = at;
         areas(d, at);
-        visit(&d.cfg, kind, hwnd);
+        let zone = zone_of(&d.cfg, kind, size, at, true);
+        visit(&d.cfg, kind, hwnd, zone);
         // Glass shows what's behind it: drawn again as it goes.
         if Style::of(&d.cfg).glass {
             d.cards[i].paint(&d.canvas, &mut d.walls, Style::of(&d.cfg));
@@ -1367,7 +1452,7 @@ fn release(hwnd: HWND, cancel: bool) {
     } else {
         // (Where the card itself is, not where the mouse holds it.)
         let Some(cfg) = with(|d| d.cfg.clone()) else { return };
-        let zone = zone_at(&cfg, cursor(), kind);
+        let zone = zone_of(&cfg, kind, size, at, true);
         end_visit(zone == Zone::Dock);
         match zone {
             Zone::Dock => later(kind, Some(Place::Dock), Some(size)),
@@ -1583,3 +1668,17 @@ fn every_desktop_card_in_every_look() {
         std::fs::write(format!("{dir}/{}-{w}x{h}.bgra", if dark { "dark" } else { "light" }), sheet).unwrap();
     }
 }
+
+#[test]
+fn a_card_counts_as_on_the_dock_when_enough_of_it_covers_it() {
+    let dock = RECT { left: 300, top: 940, right: 1600, bottom: 1080 };
+    let card = |bottom: i32| RECT { left: 100, top: bottom - 400, right: 600, bottom };
+    assert!(!covers(card(960), dock, 1.0, false));
+    assert!(covers(card(1000), dock, 1.0, false));
+    // Once on it, it stays with less, and leaves a little higher.
+    assert!(covers(card(970), dock, 1.0, true));
+    assert!(!covers(card(960), dock, 1.0, true));
+    // Mostly beside the dock doesn't count.
+    assert!(!covers(RECT { left: 0, top: 600, right: 450, bottom: 1080 }, dock, 1.0, false));
+}
+

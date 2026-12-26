@@ -751,6 +751,8 @@ struct SettingsArtwork {
     pictures: Pictures,
     /// The Wallpapers page's small pictures.
     walls: RefCell<std::collections::HashMap<(String, u32, u32), ID2D1Bitmap1>>,
+    /// What the tabs' pill keeps while it's held, as glass.
+    drop: RefCell<soft::TabDrop>,
     /// How wide each collection's name is (by name, look and scale): measuring is slow, and
     /// every movement of the mouse asks.
     names: RefCell<std::collections::HashMap<(String, bool, u32), f32>>,
@@ -1165,6 +1167,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             rows: PageLayout::default(),
             art: SettingsArtwork {
                 pictures: Pictures::default(),
+                drop: Default::default(),
                 walls: RefCell::default(),
                 names: RefCell::default(),
                 logo: None,
@@ -3925,10 +3928,42 @@ impl Settings {
                             let x = self.motion.tab.1 * (a.2.right - a.2.left);
                             let on = shifted(&rect(a.2.left + x, a.2.top, a.2.right + x, a.2.bottom), offset);
                             let bar = shifted(&rect(a.2.left, a.2.top, b.2.right, a.2.bottom), offset);
+                            // Glass only while the pill itself is held or dragged: a click just
+                            // slides it over.
+                            let glass = self.swell("tabs");
                             pen.tab_bar(bar, ta)?;
-                            // Lifted only while the pill itself is held or dragged.
-                            pen.tab_pill(on, self.swell("tabs"), ta)?;
+                            if glass <= 0.0 {
+                                pen.tab_pill(on, ta)?;
+                                self.art.drop.borrow_mut().rest();
+                            }
                             names()?;
+                            if glass > 0.0 {
+                                // The words under the glass bend with the rest: it needs them as a
+                                // picture, made once for as long as it's held.
+                                let mut held = self.art.drop.borrow_mut();
+                                let size = (bar.right - bar.left + 1.0, bar.bottom - bar.top + 1.0);
+                                let key = [self.navigation.page as u32, size.0.to_bits(), size.1.to_bits(), self.dark as u32];
+                                if held.words.as_ref().is_none_or(|w| w.0 != key) {
+                                    let words = soft::Words::new(&ctx, size.0, size.1, self.rows.tabs.len(), &|to, bright| {
+                                        let brush = to.CreateSolidColorBrush(if bright { &pal.text } else { &pal.text2 }, None)?;
+                                        f.body.SetTextAlignment(centre)?;
+                                        f.body.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                                        f.body.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                                        for (_, title, tab) in &self.rows.tabs {
+                                            let at = shifted(tab, offset);
+                                            // (Pixel for pixel where the page has them, so they stay as sharp.)
+                                            let (x, y) = (bar.left.floor(), bar.top.floor());
+                                            let at = rect(at.left - x, at.top - y, at.right - x, at.bottom - y);
+                                            to.DrawText(&wide(title), &f.body, &at, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                                        }
+                                        Ok(())
+                                    })?;
+                                    held.words = Some((key, words));
+                                }
+                                let lag = (self.pill_at().unwrap_or(self.motion.tab.1) - self.motion.tab.1).abs();
+                                let lit = self.motion.tab.1.round().max(0.0) as usize;
+                                pen.tab_drop(on, bar, &mut held, lit, glass, lag, ta)?;
+                            }
                         }
                         _ => {
                             fill_rr(rect(left, base-s, left+self.column().1, base), 0.0, pal.text, 0.10*ta)?;
