@@ -6,6 +6,7 @@
 // text 12, 14, 18, 20, 28 or 40; 16 from the edge and 48 for a header; 4 between a board's cards;
 // corners of 8 outside and 4 inside; quick at first, settling to a stop (0, 0, 0, 1).
 pub mod chips;
+pub mod desk;
 mod soft;
 
 use super::*;

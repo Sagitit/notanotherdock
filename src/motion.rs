@@ -36,15 +36,10 @@ pub fn soft() -> bool {
     SOFT.load(Relaxed)
 }
 
-/// With liquid glass, Windows' own "Animation effects" switch stills everything.
+/// Windows' own "Animation effects" switch stills everything, in every look.
 pub fn still() -> bool {
     // (Test runners have the switch off.)
-    if cfg!(test) || !soft() {
-        return false;
-    }
-    let mut on = windows::Win32::Foundation::BOOL(1);
-    let asked = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
-    asked.is_ok() && !on.as_bool()
+    !cfg!(test) && !windows_animates()
 }
 
 /// Takes the speeds from the settings (called whenever they're loaded).
@@ -64,7 +59,6 @@ pub fn hover_glides() -> bool {
 
 /// Windows' "Animation effects" switch (Settings > Accessibility > Visual effects).
 pub fn windows_animates() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
     let mut on = windows::Win32::Foundation::BOOL(1);
     let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
     on.as_bool()

@@ -502,6 +502,56 @@ impl View<'_> {
         }
     }
 
+    /// The Clock card's cities: change, move or remove them, and look up another by name.
+    fn clock_card(&self) -> Card {
+        use crate::calendar::cities;
+        let w = &self.cfg.widgets;
+        let list = cities::chosen(w);
+        let changing = cities::changing(w);
+        let mut rows: Vec<Row> = list.iter().zip(super::CITY_ROWS).enumerate().map(|(i, ((name, _), key))| {
+            let mut options = vec![("keep".to_string(), "Edit".to_string())];
+            let mut offer = |on: bool, id: &str, words: &str| if on {
+                options.push((id.into(), words.into()));
+            };
+            offer(i > 0, "up", "Move Left");
+            offer(i + 1 < list.len(), "down", "Move Right");
+            offer(true, "change", "Change City");
+            offer(list.len() > 1, "remove", "Remove");
+            row(key, "\u{E917}", name, "On the wide clock", Choice(options))
+        }).collect();
+        let search = cities::search_now();
+        let room = changing.is_some() || list.len() < cities::MOST;
+        let title = changing.map_or_else(|| "Add a city".to_string(), |i| format!("Change {}", list[i].0));
+        let said = if !room {
+            "Four is the most. Change or remove one first"
+        } else if search.words.is_empty() {
+            "Type its name and press Enter"
+        } else if search.failed {
+            "Couldn't look it up. Check the connection and try again"
+        } else {
+            match &search.found {
+                None => "Looking\u{2026}",
+                Some(f) if f.is_empty() => "No city by that name",
+                Some(_) => "Pick the one you mean",
+            }
+        };
+        rows.push(Row { enabled: room, ..row("clock_search", "\u{E721}", &title, said, Text("Type a city, like Amman")) });
+        if room {
+            let button = if changing.is_some() { "Use" } else { "Add" };
+            rows.extend(search.found.iter().flatten().zip(super::CITY_HITS).map(|(f, key)| row(key, "\u{E707}", &f.city.0, &f.place, Button(button))));
+        }
+        let mut small = vec![(String::new(), "This PC".to_string())];
+        small.extend(list.iter().map(|c| (cities::write(c), c.0.clone())));
+        if let Some(c) = cities::small(w).filter(|c| !list.contains(c)) {
+            small.push((w.clock_small_city.clone(), c.0));
+        }
+        rows.push(row("clock_small", "\u{E917}", "Small clock", "Which city's time the small clock shows", Choice(small)));
+        Card {
+            summary: list.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(" \u{B7} "),
+            ..card("\u{E917}", "Clock", None, one(rows))
+        }
+    }
+
     fn widgets_page(&self) -> Page {
         let c = self.cfg;
         let width = |key: &'static str| if c.bar() {
@@ -646,7 +696,7 @@ impl View<'_> {
                         row("calendar_links", "\u{E71B}", "Private calendar link", "From Google Calendar or Outlook. It stays on this PC", Text("Paste the link (iCal)")),
                     ]))
                 }
-            })).collect(),
+            })).chain((c.glass().liquid || crate::widgets::on_desktop(c, crate::cards::tile::Kind::Clock)).then(|| self.clock_card())).collect(),
             // (Liquid glass draws them its own way.)
             sections: c.widget_look().map(|_| Section {
                 header: Some("Widget style"),

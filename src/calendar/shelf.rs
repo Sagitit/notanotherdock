@@ -156,6 +156,8 @@ pub(super) struct Shelf {
     gone: Vec<(VisualCollection, ContainerVisual, Instant)>,
     pub sheet: Option<Sheet>,
     /// The marks of edit mode (remove, add, resize), at one scale.
+    /// A card being dragged is off the panel (on its way somewhere else).
+    pub away: bool,
     /// The widgets were last laid out as glass.
     glass: bool,
     marks: Option<(u32, [CompositionSurfaceBrush; 3])>,
@@ -247,7 +249,7 @@ fn words(tiles: &[Tile]) -> Vec<String> {
     tiles.iter().map(Tile::words).collect()
 }
 
-fn month(year: i32, m: u32) -> Month {
+pub(super) fn month(year: i32, m: u32) -> Month {
     let (t, one) = (today(), Date { y: year, m, d: 1 });
     let next = if m == 12 { Date { y: year + 1, m: 1, d: 1 } } else { Date { y: year, m: m + 1, d: 1 } };
     let (names, first) = (day_names(), first_weekday());
@@ -308,7 +310,7 @@ fn agenda() -> Option<Agenda> {
 }
 
 pub(super) fn no_facts() -> Facts {
-    Facts { shown: Month::default(), month: Month::default(), agenda: None, weather: Err(String::new()), quotes: Err(String::new()), rings: Err(String::new()), other: Vec::new() }
+    Facts { shown: Month::default(), month: Month::default(), agenda: None, weather: Err(String::new()), quotes: Err(String::new()), rings: Err(String::new()), cities: Default::default(), other: Vec::new() }
 }
 
 pub(super) type Readers = Vec<(WidgetId, Box<dyn Widget>)>;
@@ -323,6 +325,9 @@ pub(super) fn read_facts(facts: &mut Facts, readers: &mut Readers, cfg: &Config,
         if !readers.iter().any(|r| r.0 == id) {
             readers.extend(crate::widgets::make(id).map(|w| (id, w)));
         }
+    }
+    if wanted.contains(&Kind::Clock) {
+        facts.cities = super::cities::set(&cfg.widgets);
     }
     if wanted.contains(&Kind::Calendar) {
         let t = today();
@@ -378,7 +383,7 @@ pub(super) fn read_facts(facts: &mut Facts, readers: &mut Readers, cfg: &Config,
 fn same(kind: Kind, a: &Facts, b: &Facts) -> bool {
     match kind {
         Kind::Calendar => (&a.shown, &a.month, &a.agenda) == (&b.shown, &b.month, &b.agenda),
-        Kind::Clock => true,
+        Kind::Clock => a.cities == b.cities,
         Kind::Weather => a.weather == b.weather,
         Kind::Stocks => a.quotes == b.quotes,
         Kind::Batteries => a.rings == b.rings,
@@ -400,7 +405,7 @@ impl Shelf {
             tiles: Vec::new(), pieces: HashMap::new(), next: 0,
             facts: no_facts(), readers: Vec::new(),
             high: Glide::still(NONE_H), lag: Glide::still(0.0), top: 0.0, scroll: 0.0, scroll_to: 0.0,
-            editing: false, past: Vec::new(), held: None, gone: Vec::new(), sheet: None, marks: None, glass: false, months: 0, turning: false, ticked: Instant::now(), hot: None,
+            editing: false, past: Vec::new(), held: None, gone: Vec::new(), sheet: None, marks: None, away: false, glass: false, months: 0, turning: false, ticked: Instant::now(), hot: None,
         })
     }
 
@@ -1115,7 +1120,12 @@ impl Shelf {
         let before = words(&self.tiles).len();
         let ids = |l: &[Tile]| l.iter().map(|t| t.id).collect::<Vec<_>>();
         let was = ids(&self.tiles);
-        if !new || middle.0 > -20.0 {
+        if self.away && !new {
+            // Carried off the panel: the others stay as they were, its place kept for it.
+            if let Some(as_they_were) = self.past.last() {
+                self.tiles = as_they_were.clone();
+            }
+        } else if !self.away && (!new || middle.0 > -20.0) {
             if !there {
                 self.tiles.push(t);
             }

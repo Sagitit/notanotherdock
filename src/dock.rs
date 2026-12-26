@@ -531,6 +531,10 @@ struct WidgetStrip {
     slot_seq: u32,
     /// A widget held down, and what the mouse is doing with it.
     held: Option<Held>,
+    /// The held widget that's out of the dock (it's a card under the mouse), and one that's
+    /// only visiting from the desktop (with the card it stands in for).
+    out: Option<u32>,
+    visitor: Option<(u32, isize)>,
     /// Mouse wheel turned over a widget, short of a notch (touchpads send it in small bits).
     wheel_acc: i32,
     /// Frames in step with the screen while widgets' parts move (see `WM_APP_WIDGET_FRAME`).
@@ -734,6 +738,8 @@ impl Dock {
                 lively_on: false,
                 lively_at: std::time::Instant::now(),
                 wide_until: None,
+                out: None,
+                visitor: None,
             },
             pointer: DockPointer::default(),
             windows: AppWindows {
@@ -1760,7 +1766,7 @@ impl Dock {
         }
         if self.tooltip.label_for.is_none() {
             if let Some(surface) = &self.tooltip.label_surface
-                && let Ok((w, h)) = self.gfx.draw_label(surface, "Remove", m.s, self.cfg.glass().liquid)
+                && let Ok((w, h)) = self.gfx.draw_label(surface, "Remove", m.s * crate::access::text_scale(), self.cfg.glass().liquid)
             {
                 let _ = label.SetSize(v2(w, h));
             }
@@ -2046,7 +2052,7 @@ impl Dock {
         let strip_items = |strip: crate::widgets::Strip| -> Vec<crate::widgets::StripItem> {
             self.strip.slots
                 .iter()
-                .filter(|w| w.strip == strip)
+                .filter(|w| w.strip == strip && self.strip.out != Some(w.n))
                 .map(|w| crate::widgets::StripItem { id: w.widget.id(), want: w.state.w * ratio, min: w.state.w * ratio })
                 .collect()
         };
@@ -2189,6 +2195,8 @@ impl Dock {
     fn apply(&mut self, mouse: Option<f32>) {
         let l = self.compute(mouse);
         let rest = if mouse.is_some() { self.compute(None) } else { l.clone() };
+        let slots = &self.strip.slots;
+        crate::widgets::left_out(self.hwnd.0 as isize, (!slots.is_empty()).then(|| slots.iter().zip(&rest.widget_left).filter(|(w, x)| x.is_nan() && self.strip.out != Some(w.n)).map(|(w, _)| w.widget.id()).collect()));
         let m = self.metrics();
         let (mut icon_y, _, _) = self.rows();
         // The sprite scales around the bottom center of its original slot.
@@ -2412,7 +2420,7 @@ impl Dock {
         if self.tooltip.label_for.as_ref() != Some(&key) {
             let first_show = self.tooltip.label_for.is_none() || label.Opacity().unwrap_or(0.0) < 0.01;
             if let Some(surface) = &self.tooltip.label_surface {
-                if let Ok((w, h)) = self.gfx.draw_label(surface, &text, m.s, self.cfg.glass().liquid) {
+                if let Ok((w, h)) = self.gfx.draw_label(surface, &text, m.s * crate::access::text_scale(), self.cfg.glass().liquid) {
                     let _ = label.SetSize(v2(w, h));
                 }
             }
@@ -3097,6 +3105,10 @@ impl Dock {
         }
         if self.watch_slide() {
             return;
+        }
+        // (Let go elsewhere and still here: it couldn't go there, so it's shown again.)
+        if !matches!(self.strip.held, Some(Held::Move { .. })) && self.strip.out.take().is_some() {
+            self.relayout_islands();
         }
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_REGION);
@@ -5269,7 +5281,7 @@ pub fn flyout_dpi(zone: RECT) -> f32 {
         let _ = GetDpiForMonitor(MonitorFromRect(&zone, MONITOR_DEFAULTTONEAREST),
             MDT_EFFECTIVE_DPI, &mut x, &mut y);
     }
-    x.max(96) as f32 / 96.
+    x.max(96) as f32 / 96. * crate::access::text_scale()
 }
 
 /// Whether a panel opens below the button at `zone`, from a bar along the top of the screen: that

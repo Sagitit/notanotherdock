@@ -431,6 +431,14 @@ impl Calendar {
         !self.stage.on_panel(p)
     }
 
+    /// Whether the mouse is where the panel's window can draw.
+    fn in_window(&self) -> bool {
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        let f = self.stage.frame();
+        p.x >= f.left && p.x < f.right && p.y >= f.top && p.y < f.bottom
+    }
+
     pub(super) fn soft_press(&mut self, lp: LPARAM) -> bool {
         let (x, y) = self.spot(lp);
         if !self.soft || !self.shelf_do(|b, at| b.press(at, x, y)) {
@@ -442,11 +450,14 @@ impl Calendar {
 
     pub(super) fn soft_move(&mut self, lp: LPARAM) -> bool {
         let (x, y) = self.spot(lp);
+        self.shelf.away = self.soft && self.off_panel();
         if !self.soft || self.drag.is_some() || !self.shelf_do(|b, at| b.moved(at, x, y)) {
             return false;
         }
-        match self.shelf.carried().filter(|_| self.off_panel()) {
-            Some((kind, size)) => desktop::carry_card(kind, size),
+        match self.shelf.carried().filter(|_| self.shelf.away) {
+            // (The panel's own card goes with the mouse as far as its window reaches: a second
+            // picture of it would show double.)
+            Some((kind, size)) => desktop::carry_card(kind, size, Some(self.hwnd).filter(|_| self.in_window())),
             None => desktop::uncarry(),
         }
         self.wake();
@@ -570,6 +581,7 @@ pub(super) fn widget_menu(lp: LPARAM) {
     const EDIT: usize = 11;
     const MOVE: usize = 12;
     const DESK: usize = 13;
+    const CITIES: usize = 14;
     let Some(Some((engine, hwnd, tile, p))) = with(|c| {
         let (x, y) = c.spot(lp);
         if !c.soft || c.shelf.holding() {
@@ -592,6 +604,9 @@ pub(super) fn widget_menu(lp: LPARAM) {
     }
     entries.push(Entry::item(DESK, "Move to Desktop", None));
     entries.push(Entry::item(REMOVE, "Remove Widget", None));
+    if tile.kind == crate::cards::tile::Kind::Clock {
+        entries.extend([Entry::Separator, Entry::item(CITIES, "Edit Cities\u{2026}", None)]);
+    }
     if with(|c| c.shelf.editing) == Some(false) {
         entries.extend([Entry::Separator, Entry::item(EDIT, "Edit Widgets\u{2026}", None)]);
     }
@@ -605,6 +620,7 @@ pub(super) fn widget_menu(lp: LPARAM) {
             // (Off the list first; it's put on the desktop with the panel let go of.)
             Some(DESK) => c.shelf_do(|b, at| b.moved_away(at, tile.id)),
             Some(EDIT) => c.edit(true),
+            Some(CITIES) => {}
             Some(MOVE) => c.shelf_do(|b, at| b.moved_away(at, tile.id)),
             Some(i) => if let Some(size) = sizes.get(i - 1) { c.shelf_do(|b, at| b.resize(at, tile.id, *size)) },
             None => {}
@@ -622,10 +638,21 @@ pub(super) fn widget_menu(lp: LPARAM) {
         });
     };
     if let (Some(MOVE), Some(id)) = (picked, widget) {
-        crate::edit_config(|c| crate::widgets::move_widget(c, id, false));
+        let mut sent = None;
+        crate::edit_config(|c| {
+            sent = crate::widgets::center_kind(id).map(|k| (k, super::desktop::place_of(c, k)));
+            crate::widgets::move_widget(c, id, false);
+        });
+        super::desktop::watch_room(sent);
         // (The dock that saved it takes the file as already seen: it's told to show the widget.)
         crate::show_widgets();
         refill();
+    }
+    if picked == Some(CITIES) {
+        // (The panel goes, and Settings come.)
+        close();
+        crate::settings::open_clock(&engine);
+        return;
     }
     if picked == Some(DESK) {
         desktop::send_card(tile.kind, tile.size);
