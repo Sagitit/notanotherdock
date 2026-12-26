@@ -1,7 +1,8 @@
-//! BatteryHub: the batteries of your wireless devices (keyboard, mouse, headset, controller), as the
-//! BatteryHub app last read them. Every 30 s this reads BatteryHub's live snapshot (status.json,
-//! rewritten after each of its checks), and its history file for what the snapshot leaves out:
-//! devices hidden in BatteryHub, or everything while BatteryHub isn't running.
+//! Batteries: your wireless devices (keyboard, mouse, headset, controller). Every 30 s this reads
+//! the connected Bluetooth devices from Windows, and what the BatteryHub app last read: its live
+//! snapshot (status.json, rewritten after each of its checks), and its history file for what the
+//! snapshot leaves out (devices hidden in BatteryHub, or everything while it isn't running).
+//! BatteryHub is needed for devices with their own USB receiver.
 
 use super::paint::{Face, measure, paint};
 use super::{Ctx, Drawn, Widget, WidgetId};
@@ -214,15 +215,115 @@ fn read_devices() -> Option<Vec<Device>> {
             }
         }
     }
-    match read_snapshot(&dir) {
+    let mut live = read_snapshot(&dir);
+    // (The snapshot has each device's own name: the ones given in BatteryHub are its settings'.)
+    for d in live.iter_mut().flatten() {
+        if let Some((_, n)) = names.iter().find(|(id, _)| id.eq_ignore_ascii_case(&d.id)) {
+            d.name = n.clone();
+        }
+    }
+    match live {
         Some(live) => Some(merged(live, history)),
         None => tsv.map(|_| history),
     }
 }
 
-/// The devices to show: all of them, or (`with_hidden` off) not the ones hidden in BatteryHub.
-pub fn on_show(devices: &[Device], with_hidden: bool) -> Vec<Device> {
-    devices.iter().filter(|d| with_hidden || !d.hidden).cloned().collect()
+/// A name with only its letters and digits, to tell whether two are the same device's.
+fn bare(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// BatteryHub and Windows name the same device a little differently ("Wireless Controller",
+/// "DualSense Wireless Controller"): one name holding the other is the same device.
+fn same_device(a: &str, b: &str) -> bool {
+    let (a, b) = (bare(a), bare(b));
+    a == b || a.len().min(b.len()) >= 6 && (a.contains(&b) || b.contains(&a))
+}
+
+/// BatteryHub's devices, then the connected Bluetooth ones it doesn't list; and the names of
+/// those that share no level.
+fn with_bluetooth(mut hub: Vec<Device>, found: Vec<super::bluetooth::Found>) -> (Vec<Device>, Vec<String>) {
+    let listed = hub.len();
+    let mut silent = Vec::new();
+    for f in found {
+        if hub[..listed].iter().any(|d| same_device(&d.name, &f.name)) {
+            continue;
+        }
+        match f.percent {
+            Some(percent) => hub.push(Device { id: format!("bluetooth:{:012X}", f.address), name: f.name, percent, charging: false, kind: f.kind, hidden: false }),
+            None => silent.push(f.name),
+        }
+    }
+    (hub, silent)
+}
+
+/// Where BatteryHub is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hub {
+    Running,
+    Installed,
+    Missing,
+}
+
+fn hub_window() -> Option<windows::Win32::Foundation::HWND> {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(w!("WirelessBatteryWnd"), None) }.ok().filter(|w| !w.is_invalid())
+}
+
+fn hub_exe() -> Option<String> {
+    [("LOCALAPPDATA", "Programs\\BatteryHub"), ("ProgramFiles", "BatteryHub")].iter()
+        .filter_map(|(var, dir)| Some(format!("{}\\{dir}\\BatteryHub.exe", std::env::var(var).ok()?)))
+        .find(|p| std::path::Path::new(p).exists())
+}
+
+pub fn hub() -> Hub {
+    if hub_window().is_some() {
+        Hub::Running
+    } else if hub_exe().is_some() {
+        Hub::Installed
+    } else {
+        Hub::Missing
+    }
+}
+
+/// What to say while BatteryHub isn't running (short: the panels give it one line).
+pub const HUB_NOTE: &str = "Dongles need BatteryHub";
+
+/// What a connected device that shares no battery level shows in place of one.
+pub const NO_LEVEL: &str = "No level";
+
+const HUB_DOWNLOAD: &str = "https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/releases/latest";
+
+/// Opens BatteryHub: its menu when it's running (a second copy of it just quits), starts it when
+/// it's only installed, and otherwise the page to get it from.
+pub fn open_hub() {
+    use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_APP, WM_CONTEXTMENU};
+    if let Some(window) = hub_window() {
+        unsafe {
+            let mut process = 0;
+            GetWindowThreadProcessId(window, Some(&mut process));
+            let _ = AllowSetForegroundWindow(process);
+            // (The message its tray icon sends it on a right click.)
+            let _ = PostMessageW(window, WM_APP + 1, windows::Win32::Foundation::WPARAM(0), windows::Win32::Foundation::LPARAM(WM_CONTEXTMENU as isize));
+        }
+    } else {
+        crate::status::open(&hub_exe().unwrap_or_else(|| HUB_DOWNLOAD.into()));
+    }
+}
+
+/// Whether a device is shown: as chosen for it, or else unless it's hidden in BatteryHub and
+/// hidden ones aren't included.
+pub fn shown(d: &Device, cfg: &WidgetsConfig) -> bool {
+    cfg.battery_shown.get(&d.id).copied().unwrap_or(cfg.battery_hub_hidden || !d.hidden)
+}
+
+/// The devices to show, under the names given to them here.
+pub fn on_show(devices: &[Device], cfg: &WidgetsConfig) -> Vec<Device> {
+    devices.iter().filter(|d| shown(d, cfg)).map(|d| Device { name: cfg.battery_names.get(&d.id).cloned().unwrap_or_else(|| d.name.clone()), ..d.clone() }).collect()
+}
+
+/// Every device last read (none while the widget is off).
+pub fn seen() -> Vec<Device> {
+    DEVICES.lock().ok().and_then(|d| d.clone()).unwrap_or_default()
 }
 
 fn charging_ids(devices: &[Device]) -> Vec<String> {
@@ -230,6 +331,8 @@ fn charging_ids(devices: &[Device]) -> Vec<String> {
 }
 
 static DEVICES: Mutex<Option<Vec<Device>>> = Mutex::new(None);
+/// The connected Bluetooth devices that share no level.
+static SILENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static WANTED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -243,7 +346,8 @@ fn start() {
             return;
         }
         if super::dock_shown() {
-            let now = read_devices().unwrap_or_default();
+            let (now, silent) = with_bluetooth(read_devices().unwrap_or_default(), super::bluetooth::connected());
+            let quieter = SILENT.lock().is_ok_and(|mut s| std::mem::replace(&mut *s, silent.clone()) != silent);
             let changed = DEVICES.lock().map(|mut d| {
                 if d.as_ref() == Some(&now) {
                     return false;
@@ -251,7 +355,7 @@ fn start() {
                 *d = Some(now);
                 true
             });
-            if changed.unwrap_or(false) {
+            if changed.unwrap_or(false) || quieter {
                 crate::media::poke();
             }
         }
@@ -319,7 +423,7 @@ impl Widget for BatteryWidget {
                 self.slosh.knock(0.0, 6.0, std::time::Instant::now());
             }
             self.charging = charging;
-            self.devices = Some(on_show(&d, cfg.battery_hub_hidden));
+            self.devices = Some(on_show(&d, cfg));
         }
         self.motion = cfg.battery_motion && crate::motion::windows_animates();
         // What was scrolled to last time is first again.
@@ -332,7 +436,7 @@ impl Widget for BatteryWidget {
     fn key(&self, _ctx: &Ctx) -> String {
         match &self.devices {
             None => "loading".into(),
-            Some(d) => format!("{}{}#{}", self.first, self.motion, d.iter().map(|x| format!("{}={}{}", x.id, x.percent, x.charging)).collect::<Vec<_>>().join(",")),
+            Some(d) => format!("{}{}#{}", self.first, self.motion, d.iter().map(|x| format!("{}={}{}{}", x.id, x.percent, x.charging, x.name)).collect::<Vec<_>>().join(",")),
         }
     }
 
@@ -495,27 +599,32 @@ impl Widget for BatteryWidget {
     fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
         use crate::menu::Entry;
         let rings: Vec<_> = self.devices.iter().flatten().map(|d| crate::cards::Ring { symbol: symbol(d.kind), name: d.name.clone(), value: format!("{}%", d.percent), full: d.percent as f32 / 100.0, charging: d.charging, fizzes: self.motion && d.charging && d.percent < 100 }).collect();
+        let mut rings = rings;
+        for name in SILENT.lock().map(|s| s.clone()).unwrap_or_default() {
+            rings.push(crate::cards::Ring { symbol: symbol(kind(&name)), name, value: NO_LEVEL.into(), full: 0.0, charging: false, fizzes: false });
+        }
         let mut e = vec![Entry::Header("Batteries".into())];
         e.extend(rings.chunks(4).map(|row| Entry::Card { id: None, card: crate::cards::Card::Rings(row.to_vec()) }));
-        if rings.is_empty() {
-            e.push(Entry::Label(if self.devices.is_none() { "Loading\u{2026}" } else { "No wireless devices lately" }.into()));
+        let hub = hub();
+        if self.devices.is_none() {
+            e.push(Entry::Label("Loading\u{2026}".into()));
+        } else if hub != Hub::Running {
+            e.push(Entry::Label(HUB_NOTE.into()));
+        } else if rings.is_empty() {
+            e.push(Entry::Label("No wireless devices lately".into()));
         }
-        (e, Some("Open BatteryHub"))
+        (e, Some(if hub == Hub::Missing { "Get BatteryHub" } else { "Open BatteryHub" }))
     }
 
     fn click(&mut self, _zone: usize) {
-        if let Ok(dir) = std::env::var("LOCALAPPDATA") {
-            let exe = format!("{dir}\\Programs\\BatteryHub\\BatteryHub.exe");
-            if std::path::Path::new(&exe).exists() {
-                crate::status::open(&exe);
-            }
-        }
+        open_hub();
     }
 
     fn tip(&self, _zone: usize) -> String {
         match &self.devices {
-            None => "BatteryHub".into(),
-            Some(d) if d.is_empty() => "No devices: BatteryHub hasn't seen any wireless devices lately".into(),
+            None => "Batteries".into(),
+            Some(d) if d.is_empty() && hub() != Hub::Running => format!("No devices. {HUB_NOTE}"),
+            Some(d) if d.is_empty() => "No wireless devices lately".into(),
             Some(d) => d
                 .iter()
                 .map(|x| format!("{} {}%{}", x.name, x.percent, if x.charging { " (charging)" } else { "" }))
@@ -528,6 +637,28 @@ impl Widget for BatteryWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn device(id: &str, name: &str) -> Device {
+        Device { id: id.into(), name: name.into(), percent: 50, charging: false, kind: Kind::Mouse, hidden: false }
+    }
+
+    #[test]
+    fn a_bluetooth_device_batteryhub_lists_shows_once() {
+        let found = |name: &str, percent| crate::widgets::bluetooth::Found { address: 1, name: name.into(), kind: Kind::Mouse, percent };
+        let (all, silent) = with_bluetooth(vec![device("ps:0CE6:1", "DualSense Wireless Controller")], vec![found("Wireless Controller", Some(10)), found("MX Master 3", Some(70)), found("Buds", None)]);
+        assert_eq!(all.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["DualSense Wireless Controller", "MX Master 3"]);
+        assert_eq!(silent, ["Buds"]);
+    }
+
+    #[test]
+    fn names_and_choices_made_here_apply() {
+        let mut cfg = WidgetsConfig::default();
+        cfg.battery_names.insert("a".into(), "Desk mouse".into());
+        cfg.battery_shown.insert("b".into(), false);
+        let shown = on_show(&[device("a", "A"), device("b", "B")], &cfg);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].name, "Desk mouse");
+    }
 
     const SEMICO: &str = "00000073000000650000006D00000069000000630000006F0000003A00000031000000410000003200000043";
     const REDRAGON: &str = "0000007200000065000000640000007200000061000000670000006F0000006E0000005F00000065000000760000006900000073000000690000006F0000006E0000003A00000032000000320000003600000046";
@@ -554,8 +685,8 @@ mod tests {
     fn devices_hidden_in_batteryhub_show_only_when_asked() {
         let dev = |id: &str, hidden| Device { id: id.into(), name: id.into(), percent: 50, charging: false, kind: Kind::Mouse, hidden };
         let all = vec![dev("a", false), dev("b", true)];
-        assert_eq!(on_show(&all, false), vec![dev("a", false)]);
-        assert_eq!(on_show(&all, true), all);
+        assert_eq!(on_show(&all, &WidgetsConfig { battery_hub_hidden: false, ..Default::default() }), vec![dev("a", false)]);
+        assert_eq!(on_show(&all, &WidgetsConfig { battery_hub_hidden: true, ..Default::default() }), all);
     }
 
     #[test]

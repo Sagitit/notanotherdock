@@ -358,7 +358,7 @@ impl Panel {
             Content::Weather(w) => w.city.clone(),
             Content::Readings(_) => "Updates every second".into(),
             Content::Quotes(_) => "Change since the last close".into(),
-            Content::Rings(_) => "From BatteryHub".into(),
+            Content::Rings(_) => "Your devices".into(),
             Content::Limits(_) => String::new(),
             Content::Song(_) => "Now playing".into(),
             Content::Loads(l) => if l.len() == 1 { "1 download".into() } else { format!("{} downloads", l.len()) },
@@ -855,7 +855,7 @@ impl Panel {
                     } else {
                         s.bar(rect(l + 32.0, y + 25.0, r, y + 28.0), g.full, c)?;
                     }
-                    let state = if g.charging { "Charging" } else if g.full <= 0.2 { "Battery low" } else { "" };
+                    let state = if g.value == crate::widgets::battery::NO_LEVEL { "Doesn't share its battery level" } else if g.charging { "Charging" } else if g.full <= 0.2 { "Battery low" } else { "" };
                     if state.is_empty() {
                         y += 44.0;
                     } else {
@@ -1074,7 +1074,7 @@ impl Panel {
                     let x = l + (i % 2) as f32 * (half + 4.0);
                     let card = rect(x, y, if wide { r } else { x + half }, y + 64.0);
                     s.card(card)?;
-                    let c = if g.charging { crate::widgets::fizz::colour((g.full * 100.0).round() as u32, (0.16, 0.62, 0.27)) } else if g.full > 0.2 { (0.16, 0.62, 0.27) } else { (0.86, 0.22, 0.19) };
+                    let c = if g.charging { crate::widgets::fizz::colour((g.full * 100.0).round() as u32, (0.16, 0.62, 0.27)) } else if g.full > 0.2 { (0.16, 0.62, 0.27) } else if g.value == crate::widgets::battery::NO_LEVEL { (0.55, 0.55, 0.55) } else { (0.86, 0.22, 0.19) };
                     let to = mix(card.left, card.right, g.full * s.grown);
                     s.fill(rect(card.left, card.top, to.max(card.left + 6.0), card.bottom), 4.0, c, if s.dark() { 0.78 } else { 0.42 })?;
                     if g.fizzes {
@@ -1290,7 +1290,7 @@ impl Panel {
                 for (i, g) in all.iter().enumerate() {
                     let wide = i % 2 == 0 && i + 1 == all.len();
                     let r = at(i % 2 * 2, row, if wide { 4 } else { 2 }, 1.35);
-                    let low = g.full <= 0.2 && !g.charging;
+                    let low = g.full <= 0.2 && !g.charging && g.value != crate::widgets::battery::NO_LEVEL;
                     s.turn(i, r, |s| {
                         let orange = crate::widgets::fizz::colour((g.full * 100.0).round() as u32, (0.16, 0.60, 0.27));
                         let (ground, more) = if g.charging {

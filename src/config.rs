@@ -969,8 +969,10 @@ SETTINGS
   stocks             true/false (default false): stocks widget. stocks_symbols = "AAPL, MSFT".
   stocks_scroll      true/false (default true): when the stocks don't all fit, move on to the
                      next by itself (not with animations off).
-  battery_hub        true/false (default false): BatteryHub widget (your wireless devices'
-                     batteries, from the BatteryHub app).
+  battery_hub        true/false (default false): Batteries widget (your wireless devices'
+                     batteries: Bluetooth ones, others from the BatteryHub app).
+  battery_names      names given to devices, by id.
+  battery_shown      devices shown (true) or left out (false), by id.
   battery_hub_hidden true/false (default true): also show devices you hid in BatteryHub.
   battery_motion     true/false (default true): bubbles while charging and the levels' gentle
                      movement. Also still with Windows' "Animation effects" off.

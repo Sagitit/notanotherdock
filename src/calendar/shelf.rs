@@ -356,8 +356,11 @@ pub(super) fn read_facts(facts: &mut Facts, readers: &mut Readers, cfg: &Config,
             WidgetId::Weather => facts.weather = cards.into_iter().find_map(|c| if let Card::Weather(w) = c { Some(w) } else { None }).ok_or_else(|| why("Choose a city in Settings")),
             WidgetId::Stocks => facts.quotes = if cards.is_empty() { Err(why("Add stocks in Settings")) } else { Ok(cards) },
             WidgetId::Battery => {
-                let rings: Vec<_> = cards.into_iter().flat_map(|c| if let Card::Rings(r) = c { r } else { Vec::new() }).collect();
-                facts.rings = if rings.is_empty() { Err(why("")) } else { Ok(rings) };
+                let mut rings: Vec<_> = cards.into_iter().flat_map(|c| if let Card::Rings(r) = c { r } else { Vec::new() }).collect();
+                // (A card shows levels: a device that shares none is only named in the panel.)
+                let all = rings.len();
+                rings.retain(|r| r.value != crate::widgets::battery::NO_LEVEL);
+                facts.rings = if !rings.is_empty() { Ok(rings) } else if all > 0 { Err("No battery levels yet".into()) } else { Err(why("")) };
             }
             _ => {
                 let Some(kind) = Kind::ALL.into_iter().find(|k| k.widget() == Some(*id)) else { continue };

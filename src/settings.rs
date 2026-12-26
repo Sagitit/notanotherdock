@@ -156,6 +156,19 @@ fn row(key: &'static str, icon: &'static str, title: &str, desc: &str, kind: Kin
     Row { key, icon, title: title.into(), desc: desc.into(), kind, enabled: true }
 }
 
+/// The row key for one device's setting ("battery_name:<id>"): kept for good, once per device.
+fn device_key(setting: &str, id: &str) -> &'static str {
+    static KEYS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let key = format!("{setting}:{id}");
+    let mut keys = KEYS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = keys.iter().find(|k| ***k == *key) {
+        return k;
+    }
+    let k: &'static str = key.leak();
+    keys.push(k);
+    k
+}
+
 struct Section {
     header: Option<&'static str>,
     rows: Vec<Row>,
@@ -1316,6 +1329,7 @@ impl View<'_> {
             "resources_network" => c.widgets.resources_network,
             "stocks" => c.widgets.stocks,
             "battery_hub" => c.widgets.battery_hub,
+            k if k.starts_with("battery_show:") => crate::widgets::battery::seen().iter().any(|d| k[13..] == d.id && crate::widgets::battery::shown(d, &c.widgets)),
             "battery_hub_hidden" => c.widgets.battery_hub_hidden,
             "battery_motion" => c.widgets.battery_motion,
             "stocks_scroll" => c.widgets.stocks_scroll,
@@ -1390,6 +1404,7 @@ impl View<'_> {
             "clock_search" => crate::calendar::cities::search_now().words,
             "stocks_symbols" => self.cfg.widgets.stocks_symbols.clone(),
             "calendar_links" => self.cfg.widgets.calendar_links.clone(),
+            k if k.starts_with("battery_name:") => self.cfg.widgets.battery_names.get(&k[13..]).cloned().unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -1617,6 +1632,7 @@ impl Settings {
             "resources_network" => c.widgets.resources_network = v,
             "stocks" => c.widgets.stocks = v,
             "battery_hub" => c.widgets.battery_hub = v,
+            k if k.starts_with("battery_show:") => { c.widgets.battery_shown.insert(k[13..].to_string(), v); }
             "battery_hub_hidden" => c.widgets.battery_hub_hidden = v,
             "battery_motion" => c.widgets.battery_motion = v,
             "stocks_scroll" => c.widgets.stocks_scroll = v,
@@ -1738,6 +1754,10 @@ impl Settings {
             }
             "stocks_symbols" => self.document.cfg.widgets.stocks_symbols = v,
             "calendar_links" => self.document.cfg.widgets.calendar_links = v,
+            k if k.starts_with("battery_name:") => {
+                let names = &mut self.document.cfg.widgets.battery_names;
+                if v.is_empty() { names.remove(&k[13..]); } else { names.insert(k[13..].to_string(), v); }
+            }
             _ => return,
         }
         self.save();
@@ -1954,6 +1974,8 @@ impl Settings {
                 c.widgets.stocks_symbols = d.widgets.stocks_symbols.clone();
                 c.widgets.battery_hub = d.widgets.battery_hub;
                 c.widgets.battery_hub_hidden = d.widgets.battery_hub_hidden;
+                c.widgets.battery_names = d.widgets.battery_names.clone();
+                c.widgets.battery_shown = d.widgets.battery_shown.clone();
                 c.widgets.battery_motion = d.widgets.battery_motion;
                 c.widgets.stocks_scroll = d.widgets.stocks_scroll;
                 c.widgets.steam_downloads = d.widgets.steam_downloads;
@@ -4431,6 +4453,7 @@ fn run(hwnd: HWND, action: Action) {
             "preset_side" | "back_up" | "recover_backup" | "export_settings" | "import_settings")) => library::run(hwnd, key),
         Action::Button("setup") => crate::open_setup(),
         Action::Button("check_update") => crate::update::check_now(),
+        Action::Button("battery_hub_open") => crate::widgets::battery::open_hub(),
         Action::Button("codex_usage_setup") => crate::widgets::usage::open_setup(crate::widgets::WidgetId::CodexUsage),
         Action::Button("claude_usage_setup") => crate::widgets::usage::open_setup(crate::widgets::WidgetId::ClaudeUsage),
         Action::Button("store_startup") => crate::apps::launch("ms-settings:startupapps", ""),
@@ -4823,7 +4846,7 @@ mod tests {
         "preview_speed", "display", "only_this_display_apps", "qs_brightness", "qs_brightness_all", "qs_volume", "qs_mic", "qs_devices", "qs_battery", "qs_tips",
         "widget_style", "liquid_widgets", "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "bar:music", "weather",
         "weather_city", "weather_fahrenheit", "bar:weather", "resources", "resources_cpu", "resources_memory", "resources_gpu", "resources_network",
-        "bar:resources", "stocks", "stocks_symbols", "stocks_scroll", "bar:stocks", "battery_hub", "battery_hub_hidden", "battery_motion", "bar:battery", "steam_downloads", "downloads_browsers", "bar:steam", "codex_usage",
+        "bar:resources", "stocks", "stocks_symbols", "stocks_scroll", "bar:stocks", "battery_hub", "battery_hub_open", "battery_hub_hidden", "battery_motion", "bar:battery", "steam_downloads", "downloads_browsers", "bar:steam", "codex_usage",
         "codex_usage_setup", "bar:codex_usage", "claude_usage", "claude_usage_signin", "claude_usage_setup", "bar:claude_usage", "calendar_links", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
         "diagnostics_copy", "diagnostics_discard", "setup", "open_file", "quit",
     ];
