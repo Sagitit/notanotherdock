@@ -249,6 +249,8 @@ pub enum How {
     Grow,
     /// A menu: comes quickly out of the spot that was clicked, and fades away.
     Menu,
+    /// A panel of the dock's pill: comes out of it as a menu does, and goes back into it.
+    Rise,
     /// A widget's panel: from a bit over half its size, a touch past it, and settled.
     Pop,
     /// Quick settings: fades in, almost in place.
@@ -689,20 +691,20 @@ impl Stage {
             How::Pop => POP_MS,
             How::Quick => QUICK_MS,
             How::Center => CENTER_MS,
-            _ => (MENU_IN_MS, MENU_AWAY_MS),
+            How::Grow | How::Menu | How::Rise => (MENU_IN_MS, MENU_AWAY_MS),
         };
         let time = |v: u32| crate::motion::ms(v, crate::motion::Kind::Popup).max(1);
         // Pop-ups grow from the side of what was clicked.
         let above = self.panel.bottom <= self.from.top;
         // (A menu from the very spot: the point of it nearest what was clicked.)
-        let middle = if how == How::Menu {
+        let middle = if matches!(how, How::Menu | How::Rise) {
             let near = |a: i32, b: i32, low: i32, size: f32| ((a + b) as f32 / 2.0 - low as f32).clamp(0.0, size);
             v3(near(self.from.left, self.from.right, self.panel.left, width), near(self.from.top, self.from.bottom, self.panel.top, height), 0.0)
         } else {
             v3(width / 2.0, if above { height } else { 0.0 }, 0.0)
         };
         let small = match how {
-            How::Menu if !still => 0.85,
+            How::Menu | How::Rise if !still => 0.85,
             How::Pop if !still => 0.6,
             How::Quick if !still => 0.92,
             _ => 1.0,
@@ -771,12 +773,19 @@ impl Stage {
                 grow.SetDuration(ms(lasts))?;
                 g.panel.StartAnimation(&HSTRING::from(SCALE), &grow)?;
             }
-            if open && matches!(how, How::Menu | How::Quick) && !still {
+            if open && matches!(how, How::Menu | How::Rise | How::Quick) && !still {
                 let grow = c.CreateVector3KeyFrameAnimation()?;
                 grow.InsertExpressionKeyFrame(0.0, &start)?;
                 grow.InsertKeyFrameWithEasingFunction(1.0, v3(1.0, 1.0, 1.0), &out_ease)?;
-                grow.SetDuration(ms(if how == How::Menu { lasts } else { time(175) }))?;
+                grow.SetDuration(ms(if how == How::Quick { time(175) } else { lasts }))?;
                 g.panel.StartAnimation(&HSTRING::from(SCALE), &grow)?;
+            }
+            if !open && how == How::Rise && !still {
+                let back = c.CreateVector3KeyFrameAnimation()?;
+                back.InsertExpressionKeyFrame(0.0, &start)?;
+                back.InsertKeyFrame(1.0, v3(small, small, 1.0))?;
+                back.SetDuration(ms(lasts))?;
+                g.panel.StartAnimation(&HSTRING::from(SCALE), &back)?;
             }
             if how == How::Center && !still {
                 if let Some(window) = window_of(g) {
