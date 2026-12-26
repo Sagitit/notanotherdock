@@ -434,25 +434,28 @@ impl Settings {
         self.draw();
     }
 
-    /// Pictures have arrived: paints only their places, so a page that fills in while it's
-    /// scrolled isn't painted whole for each.
+    /// Pictures have arrived: paints only the places that were drawn without theirs, so a page
+    /// that fills in while it's scrolled isn't painted whole for each.
     pub(super) fn wall_arrived(&self) {
-        let new = |id: &str, r: &D2D_RECT_F| {
-            let (w, h) = ((r.right - r.left).round() as u32, (r.bottom - r.top).round() as u32);
-            !self.art.walls.borrow().contains_key(&(id.to_string(), w, h)) && wp::has_picture(id, w, h)
+        // (Not told from `walls`: painting one place touches the edges of those around it, which
+        // makes their pictures without showing them.)
+        let arrived = |id: &str, r: &D2D_RECT_F| {
+            let key = wall_key(id, r);
+            wp::has_picture(id, key.1, key.2) && self.art.bare.borrow_mut().remove(&key)
         };
         for p in &self.rows.placed {
             match &p.row.kind {
                 Kind::Wall(Wall::Hero) => {
                     let whole = self.hero_parts(p.card).frame;
-                    if self.motion.wall.as_ref().is_some_and(|m| m.pictures.iter().any(|(id, _)| new(id, &whole))) {
+                    // (Each is asked, so none is left to paint it all again.)
+                    if self.motion.wall.as_ref().is_some_and(|m| m.pictures.iter().filter(|(id, _)| arrived(id, &whole)).count() > 0) {
                         let _ = self.paint_drawn(p.card);
                     }
                 }
                 Kind::Wall(Wall::Tiles(ids)) => {
                     for (k, id) in ids.iter().enumerate() {
                         let r = self.tile_rect(p.card, k);
-                        if new(id, &r) {
+                        if arrived(id, &r) {
                             let _ = self.paint_drawn(grown(r, 6.0 * self.s));
                         }
                     }
@@ -464,12 +467,14 @@ impl Settings {
 
     /// The small picture of `id` for a box of `r`'s size, once it's here.
     fn wall_bitmap(&self, ctx: &ID2D1DeviceContext, id: &str, r: D2D_RECT_F) -> Option<ID2D1Bitmap1> {
-        let (w, h) = ((r.right - r.left).round() as u32, (r.bottom - r.top).round() as u32);
-        let key = (id.to_string(), w, h);
+        let key = wall_key(id, &r);
         if let Some(b) = self.art.walls.borrow().get(&key) {
             return Some(b.clone());
         }
-        let pixels = wp::picture(id, w, h)?;
+        let Some(pixels) = wp::picture(id, key.1, key.2) else {
+            self.art.bare.borrow_mut().insert(key);
+            return None;
+        };
         let size = D2D_SIZE_U { width: pixels.w, height: pixels.h };
         let bitmap = unsafe {
             ctx.CreateBitmap(size, Some(pixels.pixels.as_ptr().cast()), pixels.w * 4, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE)).ok()?
@@ -636,6 +641,11 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+/// What the small picture of `id` for a box of `r`'s size is kept under.
+fn wall_key(id: &str, r: &D2D_RECT_F) -> (String, u32, u32) {
+    (id.to_string(), (r.right - r.left).round() as u32, (r.bottom - r.top).round() as u32)
 }
 
 #[cfg(test)]

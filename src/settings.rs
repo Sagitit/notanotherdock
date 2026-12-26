@@ -759,6 +759,8 @@ struct SettingsArtwork {
     pictures: Pictures,
     /// The Wallpapers page's small pictures.
     walls: RefCell<std::collections::HashMap<(String, u32, u32), ID2D1Bitmap1>>,
+    /// The small pictures whose places were drawn empty, still on their way.
+    bare: RefCell<std::collections::HashSet<(String, u32, u32)>>,
     /// What the tabs' pill keeps while it's held, as glass.
     drop: RefCell<soft::TabDrop>,
     /// How wide each collection's name is (by name, look and scale): measuring is slow, and
@@ -1176,6 +1178,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 pictures: Pictures::default(),
                 drop: Default::default(),
                 walls: RefCell::default(),
+                bare: RefCell::default(),
                 names: RefCell::default(),
                 logo: None,
                 samples: Vec::new(),
@@ -2648,6 +2651,7 @@ impl Settings {
         } else if self.navigation.page == WALLPAPERS_PAGE {
             crate::wallpapers::close();
             self.art.walls.borrow_mut().clear();
+            self.art.bare.borrow_mut().clear();
         }
         let y = if same && sub.is_none() && self.navigation.sub.is_some() { self.navigation.parent_scroll } else { 0.0 };
         self.navigation.parent_scroll = if same && sub.is_some() && self.navigation.sub.is_none() && !searched { self.navigation.scroll_to } else if searched { 0.0 } else if sub.is_some() { self.navigation.parent_scroll } else { 0.0 };
