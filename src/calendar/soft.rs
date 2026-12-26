@@ -431,6 +431,14 @@ impl Calendar {
         !self.stage.on_panel(p)
     }
 
+    /// Whether the mouse is where the panel's window can draw.
+    fn in_window(&self) -> bool {
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        let f = self.stage.frame();
+        p.x >= f.left && p.x < f.right && p.y >= f.top && p.y < f.bottom
+    }
+
     pub(super) fn soft_press(&mut self, lp: LPARAM) -> bool {
         let (x, y) = self.spot(lp);
         if !self.soft || !self.shelf_do(|b, at| b.press(at, x, y)) {
@@ -442,11 +450,14 @@ impl Calendar {
 
     pub(super) fn soft_move(&mut self, lp: LPARAM) -> bool {
         let (x, y) = self.spot(lp);
+        self.shelf.away = self.soft && self.off_panel();
         if !self.soft || self.drag.is_some() || !self.shelf_do(|b, at| b.moved(at, x, y)) {
             return false;
         }
-        match self.shelf.carried().filter(|_| self.off_panel()) {
-            Some((kind, size)) => desktop::carry_card(kind, size),
+        match self.shelf.carried().filter(|_| self.shelf.away) {
+            // (The panel's own card goes with the mouse as far as its window reaches: a second
+            // picture of it would show double.)
+            Some((kind, size)) => desktop::carry_card(kind, size, Some(self.hwnd).filter(|_| self.in_window())),
             None => desktop::uncarry(),
         }
         self.wake();

@@ -349,6 +349,8 @@ struct Carry {
     /// What the ghost shows, to draw its glass again as it goes.
     facts: Facts,
     zones: Option<(HWND, Zone, RECT)>,
+    /// The window that's showing what's carried: the drop areas go under it.
+    under: Option<HWND>,
     slot: Option<(HWND, i32, i32)>,
 }
 
@@ -553,30 +555,37 @@ fn size_for(kind: Kind) -> Size {
 /// A widget of the dock or the top bar is being carried away from it.
 pub(crate) fn carry(id: WidgetId) {
     if let Some(kind) = crate::widgets::center_kind(id) {
-        carry_card(kind, size_for(kind));
+        carry_card(kind, size_for(kind), None);
     }
 }
 
-/// A card is being carried outside where it came from.
-pub(crate) fn carry_card(kind: Kind, size: Size) {
+/// A card is being carried outside where it came from. `own`: the window that's still showing it
+/// under the mouse (without one, a picture of it is).
+pub(crate) fn carry_card(kind: Kind, size: Size, own: Option<HWND>) {
     with(|d| {
         if d.carry.as_ref().is_none_or(|c| c.kind != kind) {
             if let Some(mut c) = d.carry.take() {
                 c.close();
             }
-            let ghost = window(WS_EX_TRANSPARENT | WS_EX_TOPMOST);
             let (mut facts, mut readers) = (no_facts(), Vec::new());
             read_facts(&mut facts, &mut readers, &d.cfg, &[kind], 0, false);
-            d.carry = Some(Carry { kind, size, ghost, facts, zones: None, slot: None });
+            d.carry = Some(Carry { kind, size, ghost: None, facts, zones: None, under: own, slot: None });
         }
         let at = cursor();
         let (_, _, s) = screen(at);
         let (w, h) = pixels_of(size, s);
-        let new = d.carry.as_ref().is_some_and(|c| c.zones.is_none());
         let glass = glassy(&d.cfg);
-        if let Some(c) = &d.carry
-            && let Some(g) = c.ghost
-        {
+        let Some(c) = &mut d.carry else { return };
+        c.under = own;
+        let new = own.is_none() && c.ghost.is_none();
+        if own.is_some() {
+            if let Some(g) = c.ghost.take() {
+                destroy(g);
+            }
+        } else if new {
+            c.ghost = window(WS_EX_TRANSPARENT | WS_EX_TOPMOST);
+        }
+        if let Some(g) = c.ghost {
             let room = (SHADOW * s).round() as i32;
             let left = POINT { x: at.x - w / 2, y: at.y - h / 2 };
             if new || glass {
@@ -676,6 +685,12 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
         let (w, h) = (mon.right - mon.left, mon.bottom - mon.top);
         if let Ok(px) = d.canvas.picture(w, h, s, 0.0, |pen| draw_areas(pen, cfg, kind, zone, (w as f32 / s, h as f32 / s))) {
             present(hwnd, &px, w, h, POINT { x: mon.left, y: mon.top });
+            // (Under the card from the first: over it for even a moment, it would blink.)
+            if let Some(u) = d.carry.as_ref().and_then(|c| c.under) {
+                unsafe {
+                    let _ = SetWindowPos(hwnd, u, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
             show(hwnd);
         }
         if let Some(c) = &mut d.carry {
@@ -704,6 +719,9 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
                 };
                 if let Ok(px) = d.canvas.picture(w, h, s, 0.0, line) {
                     present(hwnd, &px, w, h, POINT { x, y });
+                    unsafe {
+                        let _ = SetWindowPos(hwnd, c.under.unwrap_or(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
                     show(hwnd);
                     c.slot = Some((hwnd, x, y));
                 }
@@ -711,7 +729,7 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
             if let Some((hwnd, ..)) = c.slot {
                 c.slot = Some((hwnd, x, y));
                 unsafe {
-                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                    let _ = SetWindowPos(hwnd, c.under.unwrap_or(HWND_TOPMOST), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
                 }
             }
         }
@@ -915,9 +933,13 @@ fn moved(hwnd: HWND) {
         d.cards[i].at = at;
         let (kind, size) = (d.cards[i].kind, d.cards[i].size);
         if d.carry.is_none() {
-            d.carry = Some(Carry { kind, size, ghost: None, facts: no_facts(), zones: None, slot: None });
-            // It lets the mouse through while it's carried, to see what's under it.
-            unsafe { SetWindowLongW(hwnd, GWL_EXSTYLE, GetWindowLongW(hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT.0 as i32) };
+            d.carry = Some(Carry { kind, size, ghost: None, facts: no_facts(), zones: None, under: Some(hwnd), slot: None });
+            // It lets the mouse through while it's carried, to see what's under it, and comes
+            // over everything before the drop areas show.
+            unsafe {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, GetWindowLongW(hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT.0 as i32);
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
         }
         areas(d, at);
         // Glass shows what's behind it: drawn again as it goes.

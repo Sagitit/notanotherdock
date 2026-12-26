@@ -156,6 +156,8 @@ pub(super) struct Shelf {
     gone: Vec<(VisualCollection, ContainerVisual, Instant)>,
     pub sheet: Option<Sheet>,
     /// The marks of edit mode (remove, add, resize), at one scale.
+    /// A card being dragged is off the panel (on its way somewhere else).
+    pub away: bool,
     /// The widgets were last laid out as glass.
     glass: bool,
     marks: Option<(u32, [CompositionSurfaceBrush; 3])>,
@@ -403,7 +405,7 @@ impl Shelf {
             tiles: Vec::new(), pieces: HashMap::new(), next: 0,
             facts: no_facts(), readers: Vec::new(),
             high: Glide::still(NONE_H), lag: Glide::still(0.0), top: 0.0, scroll: 0.0, scroll_to: 0.0,
-            editing: false, past: Vec::new(), held: None, gone: Vec::new(), sheet: None, marks: None, glass: false, months: 0, turning: false, ticked: Instant::now(), hot: None,
+            editing: false, past: Vec::new(), held: None, gone: Vec::new(), sheet: None, marks: None, away: false, glass: false, months: 0, turning: false, ticked: Instant::now(), hot: None,
         })
     }
 
@@ -1118,7 +1120,12 @@ impl Shelf {
         let before = words(&self.tiles).len();
         let ids = |l: &[Tile]| l.iter().map(|t| t.id).collect::<Vec<_>>();
         let was = ids(&self.tiles);
-        if !new || middle.0 > -20.0 {
+        if self.away && !new {
+            // Carried off the panel: the others stay as they were, its place kept for it.
+            if let Some(as_they_were) = self.past.last() {
+                self.tiles = as_they_were.clone();
+            }
+        } else if !self.away && (!new || middle.0 > -20.0) {
             if !there {
                 self.tiles.push(t);
             }
