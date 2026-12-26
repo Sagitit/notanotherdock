@@ -486,13 +486,13 @@ impl View<'_> {
         let sub = |on: bool, r: Row| Row { enabled: on, ..r };
         let widget = |icon: &'static str, id: crate::widgets::WidgetId, switch: &'static str, summary: String, mut rows: Vec<Row>| {
             // One that's in the notification center can't be here as well: only its own settings.
-            if !crate::widgets::in_center(c, id) {
+            if !crate::widgets::elsewhere(c, id) {
                 return Card { summary, ..card(icon, id.title(), Some(switch), one(rows)) };
             }
             for r in &mut rows {
                 r.enabled = r.key != switch && !matches!(r.key.split_once(':'), Some(("width" | "bar", _)));
             }
-            rows[0].desc = "It's in the notification center. Remove it there to show it here".into();
+            rows[0].desc = if crate::widgets::in_center(c, id) { "It's in the notification center. Remove it there to show it here" } else { "It's on the desktop. Right-click it there to move it back" }.into();
             Card { summary: "In the notification center".into(), ..card(icon, id.title(), None, one(rows)) }
         };
         use crate::widgets::WidgetId as W;

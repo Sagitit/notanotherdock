@@ -396,26 +396,101 @@ pub fn in_center(cfg: &Config, id: WidgetId) -> bool {
     cfg.glass().liquid && !enabled(cfg, id) && list.filter_map(|w| Tile::read(w, 0)).any(|t| t.kind.widget() == Some(id))
 }
 
-/// The notification center's card for this widget, if it has one: it can be moved between there
-/// and the top bar or the dock.
+/// A card on the desktop, as the settings file has it ("weather-medium@1200,80"): what it is, and
+/// where its top left corner is on the screens (pixels).
+pub fn desktop_entry(words: &str) -> Option<(crate::cards::tile::Tile, i32, i32)> {
+    let (tile, at) = words.split_once('@')?;
+    let (x, y) = at.split_once(',')?;
+    Some((crate::cards::tile::Tile::read(tile, 0)?, x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+/// The cards on the desktop. (One whose widget was switched back on for the dock isn't.)
+pub fn desktop_cards(cfg: &Config) -> Vec<(crate::cards::tile::Tile, i32, i32)> {
+    let mut cards: Vec<(crate::cards::tile::Tile, i32, i32)> = Vec::new();
+    for (tile, x, y) in cfg.widgets.desktop_widgets.iter().filter_map(|w| desktop_entry(w)) {
+        if tile.kind.widget().is_none_or(|w| !enabled(cfg, w)) && !cards.iter().any(|c| c.0.kind == tile.kind) {
+            cards.push((tile, x, y));
+        }
+    }
+    cards
+}
+
+pub fn on_desktop(cfg: &Config, kind: crate::cards::tile::Kind) -> bool {
+    desktop_cards(cfg).iter().any(|c| c.0.kind == kind)
+}
+
+/// Shown somewhere other than the dock and the top bar, so those don't offer it.
+pub fn elsewhere(cfg: &Config, id: WidgetId) -> bool {
+    in_center(cfg, id) || center_kind(id).is_some_and(|k| on_desktop(cfg, k))
+}
+
+/// The card for this widget, in the notification center and on the desktop.
 pub fn center_kind(id: WidgetId) -> Option<crate::cards::tile::Kind> {
     crate::cards::tile::Kind::ALL.into_iter().find(|k| k.widget() == Some(id))
+}
+
+/// Where a widget can be.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    /// The dock, or the top bar.
+    Dock,
+    Center,
+    /// The desktop, its top left corner there.
+    Desktop(i32, i32),
+}
+
+/// Puts a kind of widget in one place and takes it out of every other (None: removes it).
+pub fn put(cfg: &mut Config, kind: crate::cards::tile::Kind, to: Option<Place>, size: Option<crate::cards::tile::Size>) {
+    use crate::cards::tile::Tile;
+    let there = |w: &str| Tile::read(w.split('@').next().unwrap_or(w), 0).filter(|t| t.kind == kind);
+    let had = cfg.widgets.center_widgets.iter().flatten().chain(&cfg.widgets.desktop_widgets).find_map(|w| there(w));
+    let size = size.filter(|s| kind.sizes().contains(s)).or_else(|| had.map(|t| t.size)).unwrap_or(kind.sizes()[0]);
+    let tile = Tile { id: 0, kind, size };
+    cfg.widgets.desktop_widgets.retain(|w| there(w).is_none());
+    // (The center's list is only written down once it has to be: it starts with a few.)
+    let starts = crate::calendar::START.iter().any(|w| there(w).is_some());
+    if cfg.widgets.center_widgets.is_some() || to == Some(Place::Center) || starts {
+        let mut list = cfg.widgets.center_widgets.take().unwrap_or_else(|| crate::calendar::START.iter().map(|w| w.to_string()).collect());
+        if to != Some(Place::Center) {
+            list.retain(|w| there(w).is_none());
+        } else if !list.iter().any(|w| there(w).is_some()) {
+            list.push(tile.words());
+        }
+        cfg.widgets.center_widgets = Some(list);
+    }
+    if let Some(Place::Desktop(x, y)) = to {
+        cfg.widgets.desktop_widgets.push(format!("{}@{x},{y}", tile.words()));
+    }
+    if let Some(id) = kind.widget() {
+        set_enabled(cfg, id, to == Some(Place::Dock));
+    }
 }
 
 /// Takes a widget off the dock or the top bar and into the notification center (`into`), or out
 /// of there and back. It is never left in both.
 pub fn move_widget(cfg: &mut Config, id: WidgetId, into: bool) {
-    use crate::cards::tile::Tile;
     let Some(kind) = center_kind(id) else { return };
-    let mut list = cfg.widgets.center_widgets.take().unwrap_or_else(|| crate::calendar::START.iter().map(|w| w.to_string()).collect());
-    let there = |w: &String| Tile::read(w, 0).is_some_and(|t| t.kind == kind);
-    if !into {
-        list.retain(|w| !there(w));
-    } else if !list.iter().any(there) {
-        list.push(Tile { id: 0, kind, size: kind.sizes()[0] }.words());
-    }
-    cfg.widgets.center_widgets = Some(list);
-    set_enabled(cfg, id, !into);
+    put(cfg, kind, Some(if into { Place::Center } else { Place::Dock }), None);
+}
+
+#[test]
+fn a_widget_on_the_desktop_is_nowhere_else() {
+    use crate::cards::tile::{Kind, Size};
+    let mut cfg = Config::default();
+    cfg.widgets.weather = true;
+    put(&mut cfg, Kind::Weather, Some(Place::Desktop(40, -8)), Some(Size::Medium));
+    assert!(!enabled(&cfg, WidgetId::Weather) && on_desktop(&cfg, Kind::Weather) && elsewhere(&cfg, WidgetId::Weather));
+    assert_eq!(cfg.widgets.desktop_widgets, ["weather-medium@40,-8"]);
+    assert!(!cfg.widgets.center_widgets.iter().flatten().any(|w| w.starts_with("weather")));
+    // Its size goes with it.
+    put(&mut cfg, Kind::Weather, Some(Place::Center), None);
+    assert!(cfg.widgets.desktop_widgets.is_empty() && cfg.widgets.center_widgets.iter().flatten().any(|w| w == "weather-medium"));
+    put(&mut cfg, Kind::Clock, Some(Place::Desktop(0, 0)), None);
+    assert!(!cfg.widgets.center_widgets.iter().flatten().any(|w| w.starts_with("clock")));
+    // Switched on for the dock in Settings, it's no longer on the desktop.
+    put(&mut cfg, Kind::Stocks, Some(Place::Desktop(0, 0)), None);
+    set_enabled(&mut cfg, WidgetId::Stocks, true);
+    assert!(!on_desktop(&cfg, Kind::Stocks));
 }
 
 #[test]
@@ -428,7 +503,7 @@ fn a_moved_widget_is_in_the_other_place_only() {
     move_widget(&mut cfg, WidgetId::Weather, false);
     assert!(enabled(&cfg, WidgetId::Weather) && !in_center(&cfg, WidgetId::Weather));
     assert!(!cfg.widgets.center_widgets.unwrap().iter().any(|w| w.starts_with("weather")));
-    assert!(center_kind(WidgetId::Music).is_none());
+    assert!(WidgetId::ALL.into_iter().all(|w| center_kind(w).is_some()));
 }
 
 #[test]

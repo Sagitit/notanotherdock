@@ -952,6 +952,9 @@ SETTINGS
   center_widgets     The widgets in the notification center (liquid glass), in order, with their
                      size, e.g. ["calendar-medium", "clock-small"]. Easier: Edit Widgets there.
                      One that's on the dock or the top bar isn't shown there as well.
+  desktop_widgets    The widgets on the desktop, each with its place on the screens, e.g.
+                     ["clock-small@1600,60"]. Easier: drag one there.
+  move_hint_seen     true once the note about moving widgets has been closed.
   calendar_links     Private calendar links (iCal addresses) its calendar shows events from,
                      separated by commas. Whoever has such a link can read that calendar.
   tip_delay_ms      How long to rest the mouse on the clock or a tray icon before its label
