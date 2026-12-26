@@ -41,6 +41,6 @@ def onto(n):
     glide(dock, far); grab(n + "-3off")
     glide(far, dock); grab(n + "-4dock")
     btn(4); time.sleep(4); grab(n + "-5after"); state(n)
+scene("warm", lambda n: time.sleep(5))
 scene("off", off)
-scene("onto", onto, weather=False, desktop_widgets=["weather-medium@700,300"])
 logs(out)
