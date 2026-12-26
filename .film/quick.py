@@ -77,10 +77,12 @@ def clicks():
     press("media1"); press("media1"); press("media2"); press("media0"); press("volume"); press("volume")
     press("t:DarkMode", 1.4); press("t:DarkMode", 1.4)
 def editmode():
+    open_panel()
     for n in (1.0, 1.0, 1.0, .16, .16, .16, .16, 1.0, 1.0): press("edit", n)
     press("edit", 1.0); press("t:Snip", 1.0); press("spare0", 1.0); press("edit", 1.2)
     try: print("Z STAT edit-frames", open(r"D:\edit.txt").read().replace("\n", "; "), flush=True)
     except FileNotFoundError: print("Z STAT edit-frames none")
+    move((900, 500)); click(); time.sleep(1.5)
 def resizing():
     press("edit", 1.2); still("editing")
     pull("g:t:Snip", (76, 0)); still("snip-medium")
