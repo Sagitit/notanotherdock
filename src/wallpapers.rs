@@ -33,6 +33,8 @@ const THUMB_MAX: usize = 600 * 1024;
 const FULL_MAX: usize = 40 * 1024 * 1024;
 /// How old the list may be before opening the page asks again.
 const FRESH_SECS: u64 = 10 * 60;
+/// Small pictures fetched at once.
+const WORKERS: usize = 4;
 const DAY: u64 = 24 * 60 * 60;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -97,7 +99,7 @@ struct Store {
     pictures: HashMap<(String, u32, u32), Arc<Picture>>,
     queued: HashSet<(String, u32, u32)>,
     queue: VecDeque<(String, u32, u32)>,
-    working: bool,
+    workers: usize,
 }
 
 static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
@@ -118,7 +120,7 @@ static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
         pictures: HashMap::new(),
         queued: HashSet::new(),
         queue: VecDeque::new(),
-        working: false,
+        workers: 0,
     })
 });
 /// The window to tell when something here has changed, and with which message.
@@ -555,8 +557,8 @@ pub fn picture(id: &str, w: u32, h: u32) -> Option<Arc<Picture>> {
     }
     if s.queued.insert(key.clone()) {
         s.queue.push_back(key);
-        if !s.working {
-            s.working = spawn("wallpaper pictures", work);
+        if s.workers < WORKERS && spawn("wallpaper pictures", work) {
+            s.workers += 1;
         }
     }
     None
@@ -566,8 +568,9 @@ fn work() {
     loop {
         let (key, url) = {
             let mut s = store();
-            let Some(key) = s.queue.pop_front() else {
-                s.working = false;
+            // The last asked for is what's on show now.
+            let Some(key) = s.queue.pop_back() else {
+                s.workers -= 1;
                 return;
             };
             let url = s.items.iter().find(|i| i.id == key.0).map(|i| i.thumb.clone());

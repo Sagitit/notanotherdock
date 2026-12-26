@@ -62,7 +62,7 @@ impl Settings {
         Parts {
             frame,
             picture,
-            name: rect(left, top, right, top + 30.0 * s),
+            name: rect(left, top - 8.0 * s, right, top + 30.0 * s),
             info: rect(left, top + 30.0 * s, right, top + 50.0 * s),
             screens,
             button,
@@ -275,21 +275,21 @@ impl Settings {
                 if hero.screens.len() > 1 {
                     let all = (0..hero.screens.len()).filter_map(|k| self.wall_part(wall, card, k)).fold(None, |all, r| Some(join(all, r)));
                     if let Some(all) = all {
-                        fill(all, 99.0 * s, pal.text, 0.08)?;
+                        fill(all, 15.0 * s, pal.text, 0.08)?;
                     }
                     for (k, name) in hero.screens.iter().enumerate() {
                         let Some(r) = self.wall_part(wall, card, k) else { continue };
                         let pill = rect(r.left + 2.0 * s, r.top + 2.0 * s, r.right - 2.0 * s, r.bottom - 2.0 * s);
                         if k == hero.screen {
-                            fill(pill, 99.0 * s, pal.text, 0.2)?;
+                            fill(pill, 13.0 * s, pal.text, 0.2)?;
                         } else {
-                            fill(pill, 99.0 * s, pal.text, 0.06 * self.glow(Hit::Sample(i, k)))?;
+                            fill(pill, 13.0 * s, pal.text, 0.06 * self.glow(Hit::Sample(i, k)))?;
                         }
                         text(name, &f.caption, pill, pal.text, centre)?;
                     }
                 }
                 let held = self.input.pressed == Some(Hit::Sample(i, SET));
-                let button = if self.soft() { 99.0 * s } else { 5.0 * s };
+                let button = if self.soft() { 17.0 * s } else { 5.0 * s };
                 if hero.can_set {
                     fill(parts.button, button, pal.accent, if held { 0.8 } else { 1.0 - 0.1 * self.glow(Hit::Sample(i, SET)) })?;
                     text(hero.button, &f.section, parts.button, on_accent, centre)?;
@@ -297,7 +297,7 @@ impl Settings {
                     fill(parts.button, button, pal.text, 0.14)?;
                     text(hero.button, &f.section, parts.button, pal.text2, centre)?;
                 }
-                fill(parts.heart, 99.0 * s, pal.text, 0.08 + 0.08 * self.glow(Hit::Sample(i, HEART)))?;
+                fill(parts.heart, 17.0 * s, pal.text, 0.08 + 0.08 * self.glow(Hit::Sample(i, HEART)))?;
                 let (glyph, ink) = if hero.saved { ("\u{EB52}", rgba(1.0, 0.36, 0.48, 1.0)) } else { ("\u{EB51}", pal.text) };
                 text(glyph, &f.nav_icon, parts.heart, ink, centre)?;
             }
@@ -305,7 +305,7 @@ impl Settings {
                 let tab = self.rows.tab.as_str();
                 for (k, r) in self.chip_rects(card, chips).into_iter().enumerate() {
                     let on = chips[k].0 == tab;
-                    let rad = if self.soft() { 99.0 * s } else { 5.0 * s };
+                    let rad = if self.soft() { CHIP * s / 2.0 } else { 5.0 * s };
                     if on {
                         fill(r, rad, pal.accent, 1.0)?;
                     } else {

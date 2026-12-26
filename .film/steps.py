@@ -1,6 +1,35 @@
 exec(open(".film/shots.py").read())
-for tag, kind in (("glass", "liquid"), ("windows", "system")):
-    p, soft = run(tag, kind, 1920, 1080)
-    wheel(3); shot(tag + "-3-grid"); wheel(30); shot(tag + "-4-end"); wheel(-40)
-    print("window", window()); print("before", paper())
-    stop(p)
+def desk(name):
+    u.ShowWindow(C.c_void_p(u.FindWindowW("HarborDockSettings", None)), 0); time.sleep(3)
+    send(name, ImageGrab.grab().resize((960, 540) if u.GetSystemMetrics(0) == 1920 else (640, 512)))
+    u.ShowWindow(C.c_void_p(u.FindWindowW("HarborDockSettings", None)), 5); time.sleep(2)
+def state(): print("STATE", open(store + r"\state.json").read()[:200] if os.path.exists(store + r"\state.json") else None)
+# Glass: scroll, pick, set, save, change daily.
+p, soft = run("glass", "liquid", 1920, 1080)
+wheel(30, 1.2); shot("glass-3-end-quick"); wheel(-40)
+click(536, 615, 2); shot("glass-4-picked")
+click(785, 252, 0.3); shot("glass-5-downloading"); time.sleep(12); shot("glass-6-on"); print("paper", paper()); desk("glass-7-desktop")
+click(897, 252); click(949, 371); shot("glass-8-saved-daily")
+click(360, 500, 2); shot("glass-9-saved-tab")
+files(); stop(p)
+# Three the dock hasn't seen: they're new. Also an overdue daily change, from the saved one.
+s = json.load(open(store + r"\state.json")); s["seen"] = s["seen"][3:]; s["changed"] = 0; s["from_saved"] = False; json.dump(s, open(store + r"\state.json", "w"))
+before = paper()
+p, soft = run("new", "system", 1920, 1080)
+click(788, 257, 0.3); time.sleep(12); shot("new-3-set")
+time.sleep(95); print("daily", before, "->", paper()); state(); shot("new-4-after-daily"); files()
+wheel(3); click(100, 150); wheel(0); click(100, 194, 3); shot("new-5-back")
+stop(p)
+# A screen nearer square than the pictures: drag to choose.
+p, soft = run("tall", "liquid", 1280, 1024)
+shot("tall-3")
+l, t = window()[:2]; u.SetCursorPos(l + 470, t + 214); time.sleep(.3); u.mouse_event(2, 0, 0, 0, 0)
+for i in range(1, 21): u.SetCursorPos(l + 470 - 12 * i, t + 214); time.sleep(.03)
+u.mouse_event(4, 0, 0, 0, 0); time.sleep(1); shot("tall-4-dragged")
+click(785, 252, 0.3); time.sleep(14); shot("tall-5-set"); print("paper", paper()); desk("tall-6-desktop")
+click(949, 394); files(); stop(p)
+# No network: says so, and keeps what it has.
+os.environ["HARBOR_WALLPAPERS_URL"] = "https://localhost:9/wallpapers.json"
+import shutil; shutil.rmtree(store)
+p, soft = run("offline", "liquid", 1920, 1080)
+stop(p)
