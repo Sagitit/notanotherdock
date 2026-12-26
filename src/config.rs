@@ -7,6 +7,21 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Edge { #[default] Bottom, Left, Right }
 
+/// How the dock's widgets and what they open look. `Soft` and `SoftGlass` are liquid glass's own: in
+/// colour, or on the glass (see `Config::dock_look`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WidgetStyle { #[default] Board, Flyouts, Tiles, Soft, SoftGlass }
+
+impl WidgetStyle {
+    pub const ALL: [(Self, &'static str, &'static str); 3] = [(Self::Board, "board", "Board"), (Self::Flyouts, "flyouts", "Flyouts"), (Self::Tiles, "tiles", "Tiles")];
+    pub fn key(self) -> &'static str {
+        Self::ALL.iter().find(|s| s.0 == self).map_or("board", |s| s.1)
+    }
+    pub fn from_key(key: &str) -> Self {
+        Self::ALL.iter().find(|s| s.1.eq_ignore_ascii_case(key.trim())).map_or(Self::Board, |s| s.0)
+    }
+}
+
 impl Edge {
     pub fn side(self) -> bool { self != Self::Bottom }
     pub fn key(self) -> &'static str {
@@ -40,6 +55,8 @@ pub struct Config {
     pub status: StatusConfig,
     #[serde(flatten)]
     pub widgets: WidgetsConfig,
+    #[serde(flatten)]
+    pub top_bar: BarConfig,
     #[serde(default)]
     /// Your pinned apps, in order.
     pub pinned: Vec<PinnedApp>,
@@ -247,6 +264,21 @@ mod tests {
         cfg.select_icon_style("glass");
         assert_eq!(cfg.effective_icon_style(), crate::gfx::IconStyle::Glass);
         assert_eq!(cfg.appearance.icon_shape, "circle");
+    }
+}
+
+impl AppearanceConfig {
+    /// Liquid glass's own sliders are where they started.
+    pub fn liquid_as_made(&self) -> bool {
+        let mut made = self.clone();
+        made.reset_liquid();
+        made == *self
+    }
+
+    /// Puts liquid glass's own sliders back to where they started, and nothing else.
+    pub fn reset_liquid(&mut self) {
+        let AppearanceConfig { liquid_bend, liquid_blur, liquid_vivid, liquid_dark, liquid_rim, .. } = Self::default();
+        *self = AppearanceConfig { liquid_bend, liquid_blur, liquid_vivid, liquid_dark, liquid_rim, ..self.clone() };
     }
 }
 
@@ -556,6 +588,42 @@ impl Config {
         }
     }
 
+    /// The bar along the top is on. It shows the widgets, the clock and the tray icons, so the
+    /// dock doesn't.
+    pub fn bar(&self) -> bool {
+        self.appearance.top_bar && self.glass().liquid
+    }
+
+    /// The tray icons show somewhere: in the dock or in the bar along the top.
+    pub fn shows_tray(&self) -> bool {
+        self.status.status_area || self.bar()
+    }
+
+    /// The style of the dock's widgets. None: liquid glass, which keeps its own.
+    pub fn widget_look(&self) -> Option<WidgetStyle> {
+        (!self.glass().liquid).then(|| WidgetStyle::from_key(&self.widgets.widget_style))
+    }
+
+    /// The same for the widgets themselves, which with liquid glass have looks of their own in a dock
+    /// at the bottom.
+    pub fn dock_look(&self) -> Option<WidgetStyle> {
+        self.widget_look().or_else(|| {
+            (!self.layout.dock_edge.side()).then_some(if self.liquid_colour() { WidgetStyle::Soft } else { WidgetStyle::SoftGlass })
+        })
+    }
+
+    /// Liquid glass's widgets have a colour of their own, instead of standing on the glass.
+    pub fn liquid_colour(&self) -> bool {
+        !self.widgets.liquid_widgets.trim().eq_ignore_ascii_case("glass")
+    }
+
+    /// Which background it has, whatever its colour's opacity: going to another one is a big
+    /// change, that fades over.
+    pub fn background_kind(&self) -> String {
+        let kind = self.appearance.background_color.trim().to_ascii_lowercase();
+        if kind.starts_with('#') { kind.chars().take(7).collect() } else { kind }
+    }
+
     pub fn glass(&self) -> Glass {
         let dark = match self.glass_mode() {
             "light" => false,
@@ -787,6 +855,11 @@ SETTINGS
   downloads_browsers true/false (default true): browser downloads in it too.
   claude_usage_signin true/false (default true): the Claude usage widget asks Anthropic for
                      your plan's usage with the Claude Code sign-in on this PC.
+  center_widgets     The widgets in the notification center (liquid glass), in order, with their
+                     size, e.g. ["calendar-medium", "clock-small"]. Easier: Edit Widgets there.
+                     One that's on the dock or the top bar isn't shown there as well.
+  calendar_links     Private calendar links (iCal addresses) its calendar shows events from,
+                     separated by commas. Whoever has such a link can read that calendar.
   tip_delay_ms      How long to rest the mouse on the clock or a tray icon before its label
                      shows, in ms. 500 = default, 0 = straight away.
   qs_brightness      true/false: brightness sliders in Quick Settings (for screens that allow it).
@@ -893,6 +966,7 @@ mod compatibility {
         let saved: Value = serde_json::from_str(&serde_json::to_string(&sparse).unwrap()).unwrap();
         for (key, value) in old.as_object().unwrap() {
             if key == "memory_only_previews" { continue; } // Deliberate privacy default change.
+            if key.starts_with("liquid_") { continue; } // Liquid glass was redrawn: its defaults changed on purpose.
             assert_eq!(saved.get(key), Some(value), "{key}");
         }
     }

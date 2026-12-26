@@ -13,6 +13,18 @@ fn one(rows: Vec<Row>) -> Vec<Section> {
     vec![Section { header: None, rows }]
 }
 
+/// Each widget's width setting, and its size in the bar along the top.
+const BAR_SIZES: [(&str, &str); 8] = [
+    ("width:music", "bar:music"),
+    ("width:weather", "bar:weather"),
+    ("width:resources", "bar:resources"),
+    ("width:stocks", "bar:stocks"),
+    ("width:battery", "bar:battery"),
+    ("width:steam", "bar:steam"),
+    ("width:codex_usage", "bar:codex_usage"),
+    ("width:claude_usage", "bar:claude_usage"),
+];
+
 impl View<'_> {
     pub(super) fn page(&self, page: usize) -> Page {
         match page {
@@ -127,7 +139,7 @@ impl View<'_> {
                 },
                 Row {
                     enabled: self.get_choice("background") == "liquid" || (c.appearance.background_blur && c.appearance.steady_blur),
-                    ..row("show_in_recordings", "\u{E714}", "Show the dock in recordings", "Steady blur and Liquid glass hide the dock from screenshots and recordings. On: the dock shows, and its glass shows what's just above it", Toggle)
+                    ..row("show_in_recordings", "\u{E714}", "Show the dock in recordings", "Steady blur and Liquid glass hide the dock from screenshots and recordings. On: the dock shows, and its glass shows your wallpaper", Toggle)
                 },
                 Row {
                     enabled: self.get_choice("background") == "system" || c.appearance.background_color.trim().starts_with('#'),
@@ -141,19 +153,34 @@ impl View<'_> {
                 },
             ],
         }];
-        // Fine-tuning for liquid glass, while it's the chosen background.
+        // Liquid glass: its pictures first, then its sliders with their own way back, then the
+        // rest. What only the other glass types use is left out.
         if self.get_choice("background") == "liquid" {
             let pct = Slider { min: 0.0, max: 100.0, step: 1.0, unit: " %", decimals: 0 };
+            let mut rest = std::mem::take(&mut background[0].rows);
+            rest.retain(|r| !matches!(r.key, "steady_blur" | "background_opacity"));
+            let mut types = rest.remove(0);
+            if let Choice(options) = &mut types.kind {
+                options.sort_by_key(|o| o.0 != "liquid");
+            }
+            background[0].rows.push(types);
             background.push(Section {
                 header: Some("Liquid glass"),
                 rows: vec![
                     row("liquid_bend", "\u{E7AD}", "Edge bending", "How strongly the glass bends what's behind its edges", Slider { min: 0.0, max: 40.0, step: 1.0, unit: " px", decimals: 0 }),
                     row("liquid_blur", "\u{E7B3}", "Blur", "0 = crystal clear", Slider { min: 0.0, max: 12.0, step: 0.2, unit: " px", decimals: 1 }),
+                    row("liquid_dark", "\u{E706}", "Tint strength", "More tint makes names easier to read", Slider { min: 0.0, max: 80.0, step: 1.0, unit: " %", decimals: 0 }),
+                    row("liquid_rim", "\u{E7E6}", "Edge highlight", "How bright the light along the edge is", pct),
+                    row("liquid_follow", "\u{E8B0}", "Light follows the mouse", "A brighter spot on the dock's edge moves along with the pointer", Toggle),
                     row("liquid_vivid", "\u{E790}", "Colour boost", "How vivid things behind the glass look (1 = as they are)", Slider { min: 0.5, max: 2.5, step: 0.05, unit: "×", decimals: 2 }),
-                    row("liquid_dark", "\u{E706}", "Tint strength", "Adjust how much of the selected color shows through the glass", Slider { min: 0.0, max: 80.0, step: 1.0, unit: " %", decimals: 0 }),
-                    row("liquid_rim", "\u{E7E6}", "Edge highlight", "How bright the light along the glass edge is", pct),
+                    Row {
+                        enabled: !c.appearance.liquid_as_made(),
+                        ..row("liquid_reset", "\u{E777}", "Reset Liquid glass", "Puts only the five sliders above back to how they started", Button("Reset"))
+                    },
                 ],
             });
+            rest.insert(1, row("top_bar", "\u{E737}", "Top bar", "A slim bar along the top of the screen, with menus, widgets, status and the clock", Toggle));
+            background.push(Section { header: None, rows: rest });
         }
         let mut background = card("\u{E771}", "Background", None, background);
         background.summary = self.shown(&background.sections, "background");
@@ -171,7 +198,48 @@ impl View<'_> {
             ]),
         );
         shape.summary = format!("Corners {}", self.shown(&shape.sections, "corner_radius"));
-        Page { cards: vec![icons, mark, background, shape], sections: Vec::new() }
+        let mut cards = vec![icons, mark, background, shape];
+        if c.bar() {
+            let bar = &c.top_bar;
+            let own = match std::path::Path::new(&bar.picture).file_name() {
+                Some(name) if bar.icon == "picture" => format!("{}. A shape in one colour takes the colour of the bar's letters.", name.to_string_lossy()),
+                _ => "A picture from your PC. PNG with a see-through background looks best.".into(),
+            };
+            let mut top = card(
+                "\u{E737}",
+                "Top bar",
+                None,
+                vec![
+                    Section {
+                        header: None,
+                        rows: vec![
+                            row("bar_style", "\u{E771}", "Style", "Clear shows your wallpaper as it is. Progressive blur fades out towards the lower edge.", Choice(vec![("clear".into(), "Clear".into()), ("blur".into(), "Blur".into()), ("progressive".into(), "Progressive blur".into()), ("solid".into(), "Solid".into())])),
+                            row("bar_size", "\u{E740}", "Size", "Its height, and how big the words and pictures in it are", Choice(vec![("small".into(), "Small".into()), ("medium".into(), "Medium".into()), ("large".into(), "Large".into())])),
+                        ],
+                    },
+                    Section {
+                        header: Some("What it shows"),
+                        rows: vec![
+                            row("bar_icon", "\u{E8B9}", "Icon", "At the start of the bar. It opens the dock's menu.", Choice(vec![("dock".into(), "Not Another Dock".into()), ("windows".into(), "Windows".into()), ("picture".into(), "Your own".into())])),
+                            Row {
+                                enabled: bar.icon == "picture",
+                                ..row("bar_picture", "\u{E8E5}", "Your own icon", &own, Button("Choose"))
+                            },
+                            row("bar_window_menu", "\u{E737}", "Window menu", "Your open windows, beside the app's name", Toggle),
+                            row("bar_search", "\u{E721}", "Search button", "The magnifying glass. Your search shortcut works without it.", Toggle),
+                            row("bar_date", "\u{E787}", "Date", "Beside the time", Toggle),
+                        ],
+                    },
+                    Section {
+                        header: Some("Tips"),
+                        rows: vec![row("bar_tips", "\u{E946}", "Arranging the bar", "Drag widgets and app icons in the bar to change their order. Drag an app icon down out of the bar to tuck it away behind the arrow. Right-click a widget for its size.", Note)],
+                    },
+                ],
+            );
+            top.summary = bar.style.clone();
+            cards.push(top);
+        }
+        Page { cards, sections: Vec::new() }
     }
 
     fn behaviour_page(&self) -> Page {
@@ -272,7 +340,11 @@ impl View<'_> {
                     "oled_care",
                     "\u{E706}",
                     "OLED care",
-                    "The dock drifts a few pixels every couple of minutes and dims when you're away, so it can't burn into an OLED screen",
+                    if self.cfg.glass().liquid && self.cfg.appearance.top_bar {
+                        "The dock and the top bar drift a few pixels every couple of minutes and dim when you're away, so they can't burn into an OLED screen"
+                    } else {
+                        "The dock drifts a few pixels every couple of minutes and dims when you're away, so it can't burn into an OLED screen"
+                    },
                     Toggle,
                 )]),
             )
@@ -384,7 +456,11 @@ impl View<'_> {
                         "qs_tips",
                         "\u{E946}",
                         "Choosing the tiles",
-                        "Click the pencil at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it.",
+                        if self.cfg.glass().liquid {
+                            "Click Edit Controls at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it."
+                        } else {
+                            "Click the pencil at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it."
+                        },
                         Note,
                     )],
                 },
@@ -394,12 +470,26 @@ impl View<'_> {
 
     fn widgets_page(&self) -> Page {
         let c = self.cfg;
-        let width = |key: &'static str| if c.layout.dock_edge.side() {
+        let width = |key: &'static str| if c.bar() {
+            // In the bar along the top a widget has three sizes instead.
+            row(BAR_SIZES.iter().find(|k| k.0 == key).map_or(key, |k| k.1), "\u{E9A6}", "Size in the top bar", "Small is just its picture, large shows all it has. Or right-click it in the bar.",
+                Choice(vec![("small".into(), "Small".into()), ("medium".into(), "Medium".into()), ("large".into(), "Large".into())]))
+        } else if c.layout.dock_edge.side() {
             row(key, "\u{E9A6}", "Detail", "Drag the top or bottom edge to change how much is shown.",
                 Slider { min: 1., max: 3., step: 1., unit: "", decimals: 0 })
         } else { row(key, "\u{E9A6}", "Width", "Or drag its outer edge on the dock. All the way left: Auto (fits what it shows)", Slider { min: WIDTH_AUTO, max: 520.0, step: 10.0, unit: " px", decimals: 0 }) };
         let sub = |on: bool, r: Row| Row { enabled: on, ..r };
-        let widget = |icon: &'static str, id: crate::widgets::WidgetId, switch: &'static str, summary: String, rows: Vec<Row>| Card { summary, ..card(icon, id.title(), Some(switch), one(rows)) };
+        let widget = |icon: &'static str, id: crate::widgets::WidgetId, switch: &'static str, summary: String, mut rows: Vec<Row>| {
+            // One that's in the notification center can't be here as well: only its own settings.
+            if !crate::widgets::in_center(c, id) {
+                return Card { summary, ..card(icon, id.title(), Some(switch), one(rows)) };
+            }
+            for r in &mut rows {
+                r.enabled = r.key != switch && !matches!(r.key.split_once(':'), Some(("width" | "bar", _)));
+            }
+            rows[0].desc = "It's in the notification center. Remove it there to show it here".into();
+            Card { summary: "In the notification center".into(), ..card(icon, id.title(), None, one(rows)) }
+        };
         use crate::widgets::WidgetId as W;
         let city = c.widgets.weather_city.trim();
         let unit = if c.widgets.weather_fahrenheit { "°F" } else { "°C" };
@@ -504,26 +594,54 @@ impl View<'_> {
                         sub(c.widgets.claude_usage, width("width:claude_usage")),
                     ],
                 ),
-            ],
-            sections: vec![Section {
+            ].into_iter().chain(c.glass().liquid.then(|| {
+                // (The notification center only has widgets with liquid glass.)
+                let links = c.widgets.calendar_links.trim();
+                let failed = crate::calendar::links::failed();
+                Card {
+                    summary: if links.is_empty() { "Show your events in the notification center".into() } else if let [(i, why), ..] = failed[..] {
+                        // (Which one, when there are more.)
+                        if crate::calendar::links::split(links).len() > 1 { format!("Link {}: {why}", i + 1) } else { why.into() }
+                    } else { "Your events, from your calendar link".into() },
+                    ..card("\u{E787}", "Calendar", None, one(vec![
+                        row("calendar_links", "\u{E71B}", "Private calendar link", "From Google Calendar or Outlook. It stays on this PC", Text("Paste the link (iCal)")),
+                    ]))
+                }
+            })).collect(),
+            // (Liquid glass draws them its own way.)
+            sections: c.widget_look().map(|_| Section {
+                header: Some("Widget style"),
+                rows: vec![row("widget_style", "\u{E790}", "Widget style", "How the widgets look in the dock, and what opens when you click one", Choice(crate::config::WidgetStyle::ALL.iter().map(|s| (s.1.to_string(), s.2.to_string())).collect()))],
+            }).or_else(|| (!c.bar() && !c.layout.dock_edge.side()).then(|| Section {
+                header: Some("Widget style"),
+                rows: vec![row("liquid_widgets", "\u{E790}", "Widget style", "In colour, or see-through like the rest of the dock", Choice(vec![("color".into(), "Colour".into()), ("glass".into(), "Glass".into())]))],
+            })).into_iter().chain([Section {
                 header: Some("Tips"),
                 rows: vec![
                     row(
                         "widgets_tips",
                         "\u{E946}",
                         "Moving and sizing widgets",
-                        "Drag a widget on the dock to move it to either side of the apps. Drag the outer edge on a bottom dock, or either end on a side dock to change detail. Right-click it for its options.",
+                        if c.bar() {
+                            "Drag a widget along the top bar to move it. Click it for its details, right-click it for its size and options."
+                        } else {
+                            "Click a widget for its details. Drag it on the dock to move it to either side of the apps. Drag the outer edge on a bottom dock, or either end on a side dock to change detail. Right-click it for its options."
+                        },
                         Note,
                     ),
                     row(
                         "widgets_tips2",
                         "\u{E946}",
                         "Using Now playing",
-                        "Click the song to go to the app that's playing it. It works with any app that shows in Windows' own media controls.",
+                        if c.widget_look().is_some() {
+                            "Click the song for its cover and play buttons, then the cover to go to the app that's playing it. It works with any app that shows in Windows' own media controls."
+                        } else {
+                            "Click the song to go to the app that's playing it. It works with any app that shows in Windows' own media controls."
+                        },
                         Note,
                     ),
                 ],
-            }],
+            }]).collect(),
         }
     }
 

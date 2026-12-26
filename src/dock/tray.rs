@@ -102,50 +102,36 @@ impl Dock {
             plate.Children()?.InsertAtTop(&specks)?;
         }
         if look.liquid {
-            self.liquid_shine(&plate, &mask, r, m.s)?;
+            self.liquid_shine(&plate, r, m.s, shared)?;
             return Ok(plate);
         }
         Ok(plate)
     }
 
-    /// Liquid glass's light, like light bending through a thick slab of glass: the edge catches
-    /// it brightly at the top-left and bottom-right corners and dimly elsewhere, with a soft lit
-    /// band just inside the rim.
     /// Liquid glass's body: the live copy of the screen behind this piece of glass, bent near
-    /// its edges like thick glass. The piece takes a slightly larger patch than it covers and
-    /// squeezes the outer band of it (a nine-grid stretch), so what's just outside the glass
-    /// shows, compressed, along its edges, while the middle stays as it is. The patch follows
-    /// the piece as it grows and slides, worked out by the compositor every frame.
+    /// its edges like thick glass (see `gfx::bend`). The patch follows the piece as it grows and slides, worked out by the
+    /// compositor every frame.
     fn liquid_lens(&self, plate: &ContainerVisual, mask: &CompositionBrush, r: f32, s: f32) -> Result<()> {
         let Some(liquid) = self.visuals.liquid.as_ref() else { return Ok(()) };
         let c = &self.gfx.compositor;
-        // How far beyond the edge the glass gathers light from, and how wide the bent band is.
+        // How far in from the edge the glass bends light from, and how wide the bent band is.
         // Preserve an undistorted centre even for short, highly rounded pills.
         let half = self.metrics().plate_h * 0.5;
         let band = (r * 0.8).max(6.0*s).min(half*0.64).max(1.);
-        let reach = (band * 0.95 * (1.0 - (-self.cfg.appearance.liquid_bend * s / band.max(1.)).exp())).round();
+        let depth = crate::gfx::bend_depth(band, self.cfg.appearance.liquid_bend * s);
         let patch = c.CreateVisualSurface()?;
         patch.SetSourceVisual(&liquid.visual)?;
         for (prop, expr) in [
-            ("SourceOffset", format!("Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41 - {reach} * p.TransformMatrix._11, w.Offset.Y + p.Offset.Y + p.TransformMatrix._42 - {reach} * p.TransformMatrix._22)")),
-            ("SourceSize", format!("Vector2((p.Size.X + {}) * p.TransformMatrix._11, (p.Size.Y + {}) * p.TransformMatrix._22)", 2.0 * reach, 2.0 * reach)),
+            ("SourceOffset", format!("Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41 + {depth} * p.TransformMatrix._11, w.Offset.Y + p.Offset.Y + p.TransformMatrix._42 + {depth} * p.TransformMatrix._22)")),
+            ("SourceSize", format!("Vector2(Max(p.Size.X - {0}, 1) * p.TransformMatrix._11, Max(p.Size.Y - {0}, 1) * p.TransformMatrix._22)", 2.0 * depth)),
         ] {
             let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
             ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
             ex.SetReferenceParameter(&HSTRING::from("w"), &self.gfx.root)?;
             patch.StartAnimation(&HSTRING::from(prop), &ex)?;
         }
-        let picture = c.CreateSurfaceBrushWithSurface(&patch)?;
-        picture.SetStretch(CompositionStretch::Fill)?;
-        let lens = c.CreateNineGridBrush()?;
-        lens.SetSource(&picture)?;
-        lens.SetInsets(reach + band)?;
-        lens.SetInsetScales(band / (reach + band))?;
         let body = c.CreateSpriteVisual()?;
-        let shaped = c.CreateMaskBrush()?;
-        shaped.SetSource(&lens)?;
-        shaped.SetMask(mask)?;
-        body.SetBrush(&shaped)?;
+        body.SetBrush(&crate::gfx::bend(c, plate, &patch, band, depth, mask)?)?;
         body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
         plate.Children()?.InsertAtTop(&body)?;
         Ok(())
@@ -243,8 +229,34 @@ impl Dock {
         Ok(())
     }
 
-    fn liquid_shine(&self, plate: &ContainerVisual, _mask: &CompositionBrush, r: f32, s: f32) -> Result<()> {
-        crate::gfx::liquid_rim(&self.gfx, plate, r, s, self.cfg.appearance.liquid_rim / 100.0)?;
+    /// The light on the edge of a piece of liquid glass. On the dock's own pieces (`follow`) it
+    /// also gathers near the pointer and moves along with it.
+    fn liquid_shine(&self, plate: &ContainerVisual, r: f32, s: f32, follow: bool) -> Result<()> {
+        let rim = self.cfg.appearance.liquid_rim / 100.0;
+        crate::gfx::liquid_rim(&self.gfx, plate, r, s, rim)?;
+        let Some(g) = self.visuals.g.as_ref().filter(|_| follow && self.cfg.appearance.liquid_follow && rim > 0.0 && !self.cfg.animation.reduce_motion) else { return Ok(()) };
+        let c = &self.gfx.compositor;
+        let reach = self.metrics().plate_h;
+        let light = c.CreateRadialGradientBrush()?;
+        light.SetMappingMode(CompositionMappingMode::Absolute)?;
+        light.SetEllipseRadius(v2(reach * 2.2, reach * 1.5))?;
+        for (at, a) in [(0.0, 1.0), (0.4, 0.6), (1.0, 0.0)] {
+            let a = (a * rim.sqrt() * 255.0).round() as u8;
+            light.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color((255, 255, 255, a)))?)?;
+        }
+        let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from("Vector2(g.PX - p.Offset.X, g.PY - p.Offset.Y)"))?;
+        ex.SetReferenceParameter(&HSTRING::from("g"), g)?;
+        ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
+        light.StartAnimation(&HSTRING::from("EllipseCenter"), &ex)?;
+        let brush = c.CreateMaskBrush()?;
+        brush.SetSource(&self.gfx.rounded_brush(r, Some(((1.8 * s).max(1.0), color((255, 255, 255, 255)))))?)?;
+        brush.SetMask(&light)?;
+        let layer = c.CreateSpriteVisual()?;
+        layer.SetBrush(&brush)?;
+        layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        // It comes and goes with the magnification.
+        bind(c, &layer, "Opacity", "g.H", &[("g", g)])?;
+        plate.Children()?.InsertAtTop(&layer)?;
         Ok(())
     }
 
@@ -380,6 +392,9 @@ impl Dock {
         let across = if self.cfg.layout.dock_edge.side() { reach - crate::gfx::whole_pixel(reach, density) } else { 0. };
         let Some(st) = self.status.as_mut() else { return };
         st.lit = lit;
+        // ("Thu 24 Dec", like the bar's.)
+        let soft = self.cfg.glass().liquid && !self.cfg.layout.dock_edge.side();
+        let soft_date = if soft { crate::topbar::short_date() } else { String::new() };
         let look = crate::gfx::StatusLook {
             edge: self.cfg.layout.dock_edge,
             overflow,
@@ -390,7 +405,8 @@ impl Dock {
             stack: self.cfg.status.stack_status_icons,
             end_r,
             time: &self.sys.time,
-            date: &self.sys.date,
+            date: if soft { &soft_date } else { &self.sys.date },
+            soft,
             dot: crate::notes::count() > 0,
             hover: st.hover,
             lit,
@@ -943,7 +959,7 @@ impl Dock {
             }
             Some(Zone::Tray(key)) if right => {
                 self.on_mouse_leave();
-                crate::traymenu::right_click(&self.gfx.engine(), self.hwnd, &key, at, (zone.left + zone.right) / 2, dock_top);
+                crate::traymenu::right_click(&self.gfx.engine(), self.hwnd, &key, at, (zone.left + zone.right) / 2, dock_top, false);
             }
             Some(Zone::Tray(key)) => crate::tray::click(&key, crate::tray::Click::Left, at),
             Some(Zone::System) if !right => {
@@ -1002,7 +1018,13 @@ impl Dock {
             if let Some((i, _)) = self.widget_at(x, y) {
                 let (steps, left) = crate::widgets::slot::wheel_steps(self.strip.wheel_acc, delta as i32);
                 self.strip.wheel_acc = left;
-                if steps != 0 && self.strip.slots[i].widget.scroll(steps) {
+                if steps != 0 {
+                    let k = self.metrics().s;
+                    self.knock(i, 0.0, steps.clamp(-2, 2) as f32 * 16.0 * k);
+                }
+                if steps != 0 && !self.strip.slots[i].widget.scroll(steps) {
+                    self.redraw_widget(i);
+                } else if steps != 0 {
                     self.strip.slots[i].scroll_dir = steps.signum();
                     if self.redraw_widget(i) {
                         self.relayout_islands();

@@ -4,7 +4,9 @@
 //! engine as the dock. Every change is saved to config.json at once and the dock applies it live.
 
 use crate::config::Config;
+mod grow;
 mod library;
+pub(crate) mod soft;
 use crate::gfx::{Engine, Gfx, v2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -30,8 +32,18 @@ use windows::core::*;
 
 /// Posted once per frame of the display while something moves.
 const WM_APP_FRAME: u32 = WM_APP + 43;
+/// The wallpaper for the pictures of the glass types has been read.
+const WM_APP_PICTURES: u32 = WM_APP + 44;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const NAV_W: f32 = 214.0;
+/// A choice shown as pictures side by side.
+fn pictured(r: &Row) -> bool {
+    matches!(r.key, "background" | "widget_style") && matches!(r.kind, Kind::Choice(_))
+}
+
+/// Between the pictures of the glass types, and the room for the name under each.
+const PICTURE_GAP: f32 = 12.0;
+const PICTURE_NAME: f32 = 32.0;
 /// A page coming in: how long each card takes to slide up and fade in, and how much later each
 /// card starts than the one above it.
 const ENTER_MS: f32 = 340.0;
@@ -153,6 +165,8 @@ struct Placed {
     ctl: D2D_RECT_F,
     title_h: f32,
     desc_h: f32,
+    /// First and last of its group of rows.
+    ends: (bool, bool),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -167,6 +181,9 @@ enum Hit {
     Open(usize),
     /// The back arrow or the page's name in the title, on a card's own page.
     Back,
+    /// The soft look's two arrows beside the title: the page before this one, and the one after.
+    Past,
+    Future,
     /// The search box.
     Search,
 }
@@ -179,6 +196,8 @@ enum Action {
 
 struct Fonts {
     scale: f32,
+    /// Made for liquid glass's look (see `soft`).
+    soft: bool,
     body: IDWriteTextFormat,
     caption: IDWriteTextFormat,
     title: IDWriteTextFormat,
@@ -257,6 +276,11 @@ pub(crate) fn palette(dark: bool, accent: D2D1_COLOR_F) -> Pal {
     }
 }
 
+/// The pages whose cards are tabs along the top.
+fn has_tabs(page: usize) -> bool {
+    matches!(page, 0..=2 | 6)
+}
+
 fn sample_count(style: bool) -> usize {
     if style { crate::gfx::IconStyle::ALL.len() } else { crate::gfx::IconShape::ALL.len() }
 }
@@ -279,6 +303,11 @@ pub fn theme() -> (bool, D2D1_COLOR_F) {
     let ui = UISettings::new().ok();
     let dark = panel_dark();
     (dark, accent_for(ui.as_ref(), dark))
+}
+
+/// The accent on something dark or light, whatever Windows' own theme.
+pub fn accent_on(dark: bool) -> D2D1_COLOR_F {
+    accent_for(UISettings::new().ok().as_ref(), dark)
 }
 
 fn accent_for(ui: Option<&UISettings>, dark: bool) -> D2D1_COLOR_F {
@@ -403,6 +432,9 @@ struct Navigation {
     scroll_to: f32,
     max_scroll: f32,
     content_h: f32,
+    /// The pages (and cards) shown before this one, and those gone back from.
+    past: Vec<(usize, Option<usize>)>,
+    future: Vec<(usize, Option<usize>)>,
     /// What's typed in the search box (the page shows what it finds while there's any).
     query: String,
     /// A setting just found by search, lit up for a moment: its key and since when.
@@ -415,6 +447,9 @@ struct SettingsInput {
     hover: Option<Hit>,
     pressed: Option<Hit>,
     dragging: Option<usize>,
+    /// The soft look's switch or tab pill held, to be dragged.
+    toggle_drag: Option<Drag>,
+    tab_drag: Option<Drag>,
     /// The scroll bar: held (where on the bar it was grabbed), and the mouse over it.
     bar_drag: Option<f32>,
     bar_hover: bool,
@@ -423,12 +458,95 @@ struct SettingsInput {
     editing: Option<(&'static str, crate::textedit::TextEdit)>,
 }
 
+/// A switch or the tabs' pill pressed in the soft look: it follows the pointer once that moves.
+struct Drag {
+    /// The switch's row.
+    row: usize,
+    key: &'static str,
+    start: f32,
+    /// Where the pointer is.
+    x: f32,
+    moved: bool,
+}
+
+impl Drag {
+    fn new(row: usize, key: &'static str, x: f32) -> Drag {
+        Drag { row, key, start: x, x, moved: false }
+    }
+
+    /// The pointer is at `x` now. A press becomes a drag once it has gone `slack` away.
+    fn to(&mut self, x: f32, slack: f32) {
+        self.x = x;
+        self.moved |= (x - self.start).abs() > slack;
+    }
+}
+
+/// How far from off (0) to on (1) the pointer at `x` puts a switch whose knob runs from `left`
+/// for `travel`.
+fn switch_at(x: f32, left: f32, travel: f32) -> f32 {
+    ((x - left) / travel).clamp(0.0, 1.0)
+}
+
+/// Where the pill is (in tabs from the left) with its middle under the pointer at `x`, on a bar
+/// from `left` with `count` tabs `each` wide.
+fn tab_under(x: f32, left: f32, each: f32, count: usize) -> f32 {
+    ((x - left) / each - 0.5).clamp(0.0, count.saturating_sub(1) as f32)
+}
+
+/// The smallest rectangle holding both.
+fn join(a: Option<D2D_RECT_F>, b: D2D_RECT_F) -> D2D_RECT_F {
+    a.map_or(b, |a| rect(a.left.min(b.left), a.top.min(b.top), a.right.max(b.right), a.bottom.max(b.bottom)))
+}
+
+fn meets(a: &D2D_RECT_F, b: &D2D_RECT_F) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+/// What moved between two frames: what's in one list only, or has another value.
+fn changed<K: PartialEq + Copy>(before: &[(K, f32)], after: &[(K, f32)]) -> Vec<K> {
+    let differs = |from: &[(K, f32)], to: &[(K, f32)]| -> Vec<K> {
+        from.iter().filter(|a| to.iter().find(|b| b.0 == a.0).is_none_or(|b| b.1 != a.1)).map(|a| a.0).collect()
+    };
+    let mut out = differs(after, before);
+    for k in differs(before, after) {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_held_switch_and_pill_follow_the_pointer() {
+    let mut drag = Drag::new(0, "tabs", 100.0);
+    drag.to(103.0, 4.0);
+    assert!(!drag.moved);
+    drag.to(110.0, 4.0);
+    drag.to(100.0, 4.0);
+    assert!(drag.moved, "coming back doesn't make it a click again");
+    assert_eq!([0.0, 17.0, 90.0].map(|x| switch_at(x, 10.0, 14.0)), [0.0, 0.5, 1.0]);
+    assert_eq!([0.0, 150.0, 250.0, 900.0].map(|x| tab_under(x, 100.0, 100.0, 4)), [0.0, 0.0, 1.0, 3.0]);
+}
+
+#[test]
+fn only_what_changed_is_painted_again() {
+    assert_eq!(changed(&[(1, 0.5), (2, 1.0), (3, 0.2)], &[(1, 0.5), (2, 0.9), (4, 0.1)]), [2, 4, 3]);
+    let all = join(Some(rect(0.0, 0.0, 10.0, 10.0)), rect(20.0, 5.0, 30.0, 8.0));
+    assert_eq!((all.left, all.top, all.right, all.bottom), (0.0, 0.0, 30.0, 10.0));
+    assert!(meets(&all, &rect(29.0, 9.0, 40.0, 40.0)) && !meets(&all, &rect(30.0, 0.0, 40.0, 10.0)));
+}
+
 struct SettingsMotion {
     slider: Option<SliderMotion>,
     /// Toggle knobs mid-slide: key and position 0 (off) .. 1 (on).
     knobs: Vec<(&'static str, f32)>,
     /// Hover highlights fading in or out: what, and how lit (0..1).
     glows: Vec<(Hit, f32)>,
+    /// Knobs swelling while held and settling after: the row's key, and how far (0..1).
+    holds: Vec<(&'static str, f32)>,
+    /// Where the raised part of the tabs' bar is, sliding to the tab on show (in tabs from the
+    /// left), and on which page.
+    tab: (usize, f32),
     /// When the page on show started coming in (its title and cards slide up and fade in, one
     /// after another); None once they're all in.
     entered: Option<Instant>,
@@ -436,6 +554,9 @@ struct SettingsMotion {
     /// Drives the animations at the display's refresh rate, and when the last frame was.
     frames: crate::frames::FrameClock,
     anim_last: Option<Instant>,
+    /// The soft look paints only what moved: what's waiting to be painted, and when it last did.
+    dirty: Option<D2D_RECT_F>,
+    painted: Instant,
 }
 
 #[derive(Default)]
@@ -453,6 +574,8 @@ struct Example {
     pins: Vec<ExamplePin>,
     /// The chosen app and the revision of its icon. None: the dock's own icon.
     shown: Option<(String, u64)>,
+    /// See [`Example::first_apps`], as last seen.
+    pictured: Vec<(String, u64)>,
 }
 
 struct ExamplePin {
@@ -504,12 +627,21 @@ impl Example {
                 pin.score = image.and_then(|i| crate::gfx::example_score(&crate::gfx::shrink_to(&i, 128)));
             }
         }
+        // The first few are also in the pictures of the glass types.
+        let first = self.first_apps();
+        let pictured = first != self.pictured;
+        self.pictured = first;
         let current = self.shown.as_ref().and_then(|(path, _)| self.pins.iter().position(|p| p.path == *path));
         let list: Vec<_> = self.pins.iter().map(|p| (p.revision, p.score)).collect();
         let shown = choose_example(&list, current).map(|i| (self.pins[i].path.clone(), self.pins[i].revision));
-        let changed = shown != self.shown;
+        let changed = shown != self.shown || pictured;
         self.shown = shown;
         changed
+    }
+
+    /// The first four pinned apps and the revisions of their icons.
+    fn first_apps(&self) -> Vec<(String, u64)> {
+        self.pins.iter().take(4).map(|p| (p.path.clone(), p.revision)).collect()
     }
 
     fn image(&self) -> Option<crate::apps::IconPixels> {
@@ -537,13 +669,37 @@ fn style_previews_use_the_best_icon_in_the_dock() {
     assert_eq!(choose_example(&[(1, None)], Some(0)), None);
 }
 
+/// What the pictures of the glass types were made from: they're made again when it changes.
+#[derive(PartialEq)]
+struct PictureKey {
+    size: (u32, u32),
+    apps: Vec<(String, u64)>,
+    /// Icon style, shape, tint and theme.
+    icons: (u8, String, String, bool, f32),
+    /// Each type and its colour.
+    kinds: Vec<(String, (u8, u8, u8, u8))>,
+}
+
+#[derive(Default)]
+struct Pictures {
+    /// The wallpaper being read (or read), and for which display.
+    wall: Option<(RECT, std::sync::Arc<std::sync::OnceLock<crate::mica::Picture>>)>,
+    made: Option<(PictureKey, Vec<ID2D1Bitmap1>)>,
+    /// The widget styles: their size, scale, light or dark and accent, and the pictures.
+    styles: Option<((u32, u32, f32, bool, [u8; 3]), Vec<ID2D1Bitmap1>)>,
+}
+
 struct SettingsArtwork {
+    pictures: Pictures,
     logo: Option<ID2D1Bitmap1>,
     samples: Vec<ID2D1Bitmap1>,
     sample_dark: bool,
     example: Example,
     surface: CompositionDrawingSurface,
-    _sprite: SpriteVisual,
+    sprite: SpriteVisual,
+    /// The background it was last painted for, and the page as it was before, fading out.
+    kind: String,
+    leaving: Option<SpriteVisual>,
     dwrite: IDWriteFactory,
     fonts: Option<Fonts>,
 }
@@ -584,8 +740,75 @@ fn with<R>(f: impl FnOnce(&mut Settings) -> R) -> Option<R> {
     })
 }
 
+/// The card a page with tabs opens on: the first tab.
+fn first_tab(page: usize) -> usize {
+    if page == 0 { 2 } else { 0 }
+}
+
+/// Puts what's on one card of the Appearance page back to how it started.
+fn reset_look(c: &mut Config, d: Config, card: &str) {
+    match card {
+        "Icons" => {
+            c.labels.show_labels = d.labels.show_labels;
+            c.labels.show_widget_labels = d.labels.show_widget_labels;
+            c.labels.app_label_delay_ms = d.labels.app_label_delay_ms;
+            c.labels.widget_label_delay_ms = d.labels.widget_label_delay_ms;
+            c.layout.icon_size = d.layout.icon_size;
+            c.layout.magnification = d.layout.magnification;
+            c.layout.magnify_range = d.layout.magnify_range;
+            c.appearance.icon_style = d.appearance.icon_style;
+            c.appearance.icon_theme = d.appearance.icon_theme;
+            c.appearance.icon_tint = d.appearance.icon_tint;
+            c.appearance.icon_shape = d.appearance.icon_shape;
+        }
+        "Running app mark" => {
+            c.appearance.indicator_style = d.appearance.indicator_style;
+            c.appearance.indicator_color = d.appearance.indicator_color;
+        }
+        "Background" => {
+            c.appearance.glass_theme = d.appearance.glass_theme;
+            c.appearance.background_color = d.appearance.background_color;
+            c.appearance.background_blur = d.appearance.background_blur;
+            c.appearance.steady_blur = d.appearance.steady_blur;
+            c.behavior.show_in_recordings = d.behavior.show_in_recordings;
+            c.appearance.reset_liquid();
+            c.appearance.liquid_follow = d.appearance.liquid_follow;
+            c.appearance.top_bar = d.appearance.top_bar;
+        }
+        "Shape & spacing" => {
+            c.layout.corner_radius = d.layout.corner_radius;
+            c.layout.spacing = d.layout.spacing;
+            c.layout.pill_spacing = d.layout.pill_spacing;
+            c.layout.padding = d.layout.padding;
+            c.layout.dock_edge = d.layout.dock_edge;
+            c.layout.bottom_margin = d.layout.bottom_margin;
+        }
+        "Top bar" => c.top_bar = d.top_bar.clone(),
+        _ => {}
+    }
+}
+
 /// The Widgets page.
 pub const WIDGETS_PAGE: usize = 5;
+
+/// The accent of what's drawn in the soft look that goes with liquid glass.
+pub fn soft_accent(dark: bool) -> D2D1_COLOR_F {
+    soft::accent(dark)
+}
+
+/// How round the corners of a panel that opens from the dock are: `usual`, or rounder while the
+/// dock is liquid glass.
+pub fn panel_round(usual: f32) -> f32 {
+    if soft_look() { 22.0 } else { usual }
+}
+
+/// The dock is liquid glass: panels that open from it have the soft look too.
+pub fn soft_look() -> bool {
+    Config::load().0.glass().liquid
+}
+
+/// The About page.
+pub const ABOUT_PAGE: usize = 8;
 
 /// Opens the settings window on page `page`, or on the own page of its card `card`.
 pub fn open_on(engine: &Rc<Engine>, page: usize, card: Option<usize>) {
@@ -604,9 +827,48 @@ pub fn open_widget(engine: &Rc<Engine>, id: crate::widgets::WidgetId) {
     open_on(engine, WIDGETS_PAGE, card);
 }
 
+/// Opens it on the notification center's calendar.
+pub fn open_calendar(engine: &Rc<Engine>) {
+    open_on(engine, WIDGETS_PAGE, Some(crate::widgets::WidgetId::ALL.len()));
+}
+
+thread_local! {
+    /// What the place it's opened from belongs to (the button of a panel that closes): see
+    /// [`belongs_to`].
+    static BUTTON: std::cell::Cell<Option<(RECT, Instant)>> = const { std::cell::Cell::new(None) };
+    /// Where the window goes back to when it's closed.
+    static HOME: std::cell::Cell<Option<RECT>> = const { std::cell::Cell::new(None) };
+    /// What it comes out of.
+    static PLACE: std::cell::Cell<Option<RECT>> = const { std::cell::Cell::new(None) };
+}
+
+/// If the settings are opened now, it's from something that closes and that came from `button`,
+/// on screen: that's where the window goes back to.
+pub fn belongs_to(button: RECT) {
+    BUTTON.set(Some((button, Instant::now())));
+}
+
+/// Opens it for the dock being started a second time: from nowhere on the screen.
+pub fn open_by_itself(engine: &Rc<Engine>) {
+    open_from(engine, None);
+}
+
 /// Opens the settings window, or brings it to the front if it's already open.
 pub fn open(engine: &Rc<Engine>) {
-    if let Some(h) = WIN.with(|w| w.try_borrow().ok().and_then(|w| w.as_ref().map(|s| s.hwnd))) {
+    // Out of what the menu it was chosen in came out of, or else out of what was clicked.
+    let clicked = || {
+        let mut pt = POINT::default();
+        unsafe { GetCursorPos(&mut pt) }.ok().map(|_| RECT { left: pt.x - 14, top: pt.y - 14, right: pt.x + 14, bottom: pt.y + 14 })
+    };
+    open_from(engine, crate::menu::chosen_from().or_else(clicked));
+}
+
+fn open_from(engine: &Rc<Engine>, place: Option<RECT>) {
+    let button = BUTTON.take().filter(|(_, at)| at.elapsed().as_millis() < 1000).map(|(r, _)| r);
+    let there = WIN.with(|w| w.try_borrow().ok().and_then(|w| w.as_ref().map(|s| s.hwnd)));
+    // One on its way out is let go: a new one opens.
+    let there = there.filter(|&h| !LEAVING.replace(false) || unsafe { DestroyWindow(h).is_err() });
+    if let Some(h) = there {
         unsafe {
             if IsIconic(h).as_bool() {
                 let _ = ShowWindow(h, SW_RESTORE);
@@ -617,17 +879,64 @@ pub fn open(engine: &Rc<Engine>) {
     }
     let Some(s) = create(engine) else { return };
     let hwnd = s.hwnd;
+    PLACE.set(place);
+    HOME.set(button.or(place));
     WIN.with(|w| *w.borrow_mut() = Some(s));
     with(|s| {
         s.resize();
         s.enter_page();
         s.draw();
     });
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
+    // The page only reaches the screen once this is done: shown now, the window would be empty at
+    // first.
+    unsafe { SetTimer(hwnd, TIMER_SHOW, 10, None) };
+}
+
+/// The window has just come, and Windows is done animating it.
+const TIMER_SHOWN: usize = 1;
+/// The window has gone from the screen: it can go for good.
+const TIMER_GONE: usize = 2;
+/// Its first page is painted: it can come.
+const TIMER_SHOW: usize = 3;
+/// The page as it was has faded out.
+const TIMER_FADED: usize = 4;
+
+thread_local! {
+    /// The window is hidden, and about to be gone.
+    static LEAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Windows only animates a window coming and going if it has a title bar. This one draws its own,
+/// so it gets Windows' for just that moment (without its menu, or Windows' buttons would show
+/// through the page).
+fn animated(hwnd: HWND, on: bool) {
+    if on && crate::motion::reduced() {
+        return;
     }
-    crate::refresh_soon();
+    unsafe {
+        let was = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let (bar, menu) = (WS_CAPTION.0 as isize, WS_SYSMENU.0 as isize);
+        let style = if on { (was | bar) & !menu } else { (was & !bar) | menu };
+        if style != was {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
+}
+
+/// Sends a picture of the window off from `place`, or back into it. Only with liquid glass; False
+/// if it doesn't.
+fn moves(hwnd: HWND, place: Option<RECT>, opening: bool) -> bool {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+    let Some(place) = place.filter(|r| !crate::motion::reduced() && soft_look() && unsafe { !MonitorFromRect(r, MONITOR_DEFAULTTONULL).is_invalid() }) else { return false };
+    let Some((engine, picture, dark, s)) = with(|s| {
+        // It's the window that comes in, so its page is there already.
+        if s.motion.entered.take().is_some() {
+            s.draw();
+        }
+        s.picture().ok().map(|p| (s.gfx.engine(), p, s.dark, s.s))
+    }).flatten() else { return false };
+    grow::start(&engine, hwnd, &picture, dark, s, place, opening)
 }
 
 pub fn diagnostics_changed() {
@@ -725,14 +1034,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         let gfx = Gfx::new(engine, hwnd).ok()?;
-        let surface = gfx.new_surface(1.0, 1.0).ok()?;
-        let brush = gfx.compositor.CreateSurfaceBrushWithSurface(&surface).ok()?;
-        let _ = brush.SetStretch(CompositionStretch::None);
-        let _ = brush.SetHorizontalAlignmentRatio(0.0);
-        let _ = brush.SetVerticalAlignmentRatio(0.0);
-        let sprite = gfx.compositor.CreateSpriteVisual().ok()?;
-        let _ = sprite.SetBrush(&brush);
-        let _ = sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0));
+        let (surface, sprite) = canvas(&gfx, 1.0, 1.0).ok()?;
         gfx.root.Children().ok()?.InsertAtTop(&sprite).ok()?;
         let dwrite = gfx.dwrite();
         Some(Settings {
@@ -750,13 +1052,15 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             document: SettingsDocument::new(cfg, revision),
             navigation: Navigation {
                 page: 0,
-                sub: Some(0),
+                sub: Some(first_tab(0)),
                 parent_scroll: 0.0,
                 slide: 0.0,
                 scroll: 0.0,
                 scroll_to: 0.0,
                 max_scroll: 0.0,
                 content_h: 0.0,
+                past: Vec::new(),
+                future: Vec::new(),
                 query: String::new(),
                 flash: None,
             },
@@ -765,24 +1069,44 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 slider: None,
                 knobs: Vec::new(),
                 glows: Vec::new(),
+                holds: Vec::new(),
+                tab: (usize::MAX, 0.0),
                 entered: None,
                 tab_fade: false,
                 frames: crate::frames::FrameClock::new(),
                 anim_last: None,
+                dirty: None,
+                painted: Instant::now(),
             },
             rows: PageLayout::default(),
             art: SettingsArtwork {
+                pictures: Pictures::default(),
                 logo: None,
                 samples: Vec::new(),
                 sample_dark: false,
                 example: Example::default(),
                 surface,
-                _sprite: sprite,
+                sprite,
+                kind: String::new(),
+                leaving: None,
                 dwrite,
                 fonts: None,
             },
         })
     }
+}
+
+/// What the window is painted on: a surface of this size, and the visual that shows it.
+fn canvas(gfx: &Gfx, w: f32, h: f32) -> Result<(CompositionDrawingSurface, SpriteVisual)> {
+    let surface = gfx.new_surface(w, h)?;
+    let brush = gfx.compositor.CreateSurfaceBrushWithSurface(&surface)?;
+    brush.SetStretch(CompositionStretch::None)?;
+    brush.SetHorizontalAlignmentRatio(0.0)?;
+    brush.SetVerticalAlignmentRatio(0.0)?;
+    let sprite = gfx.compositor.CreateSpriteVisual()?;
+    sprite.SetBrush(&brush)?;
+    sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+    Ok((surface, sprite))
 }
 
 struct SettingsBackdrop {
@@ -808,6 +1132,10 @@ impl SettingsBackdrop {
             else if glass.mica { 0.08 }
             else if glass.grain { 0.04 }
             else { (a as f32 / 255.0).clamp(0.12, 0.90) };
+        if glass.liquid {
+            let (surface, sidebar_alpha) = soft::surface(dark);
+            return Self { material, available: true, surface, sidebar_alpha };
+        }
         Self { material, available: true, surface: rgba(rgb[0], rgb[1], rgb[2], opacity),
             sidebar_alpha: if material == DWMSBT_NONE { 1.0 } else { opacity * 0.75 } }
     }
@@ -876,6 +1204,9 @@ impl View<'_> {
             "startup" => self.startup,
             "status_area" => c.status.status_area,
             "clock_seconds" => c.status.clock_seconds,
+            "bar_search" => c.top_bar.search,
+            "bar_window_menu" => c.top_bar.window_menu,
+            "bar_date" => c.top_bar.date,
             "stack_status_icons" => c.status.stack_status_icons,
             "native_tray_menus" => c.status.native_tray_menus,
             "now_playing" => c.widgets.now_playing,
@@ -884,6 +1215,7 @@ impl View<'_> {
             "now_playing_bar" => c.widgets.now_playing_bar,
             "now_playing_volume" => c.widgets.now_playing_volume,
             "steady_blur" => c.appearance.steady_blur,
+            "top_bar" => c.appearance.top_bar,
             "show_in_recordings" => c.behavior.show_in_recordings,
             "now_playing_paused" => c.widgets.now_playing_paused,
             "now_playing_app_icon" => c.widgets.now_playing_app_icon,
@@ -905,6 +1237,7 @@ impl View<'_> {
             "preview_title_bold" => c.previews.preview_title_bold,
             "hide_taskbar" => c.behavior.hide_taskbar,
             "magic_lamp" => c.animation.magic_lamp,
+            "liquid_follow" => c.appearance.liquid_follow,
             "oled_care" => c.behavior.oled_care,
             "auto_update" => c.behavior.auto_update,
             "bounce_on_launch" => c.animation.bounce_on_launch,
@@ -962,6 +1295,7 @@ impl View<'_> {
             "search_sync_folder" => self.cfg.search.sync_folder.clone(),
             "weather_city" => self.cfg.widgets.weather_city.clone(),
             "stocks_symbols" => self.cfg.widgets.stocks_symbols.clone(),
+            "calendar_links" => self.cfg.widgets.calendar_links.clone(),
             _ => String::new(),
         }
     }
@@ -979,6 +1313,10 @@ impl View<'_> {
             }
             "icon_tint" => crate::gfx::IconTint::from_setting(&c.appearance.icon_tint).setting().into(),
             "indicator_color" => preset(&MARK_COLORS, &c.appearance.indicator_color),
+            "bar_style" => c.top_bar.style.clone(),
+            "bar_size" => c.top_bar.size.clone(),
+            "bar_icon" => c.top_bar.icon.clone(),
+            _ if key.starts_with("bar:") => c.top_bar.widget(&key[4..]).into(),
             "lamp_style" => if c.animation.lamp_style.trim().eq_ignore_ascii_case("genie") { "genie".into() } else { "scale".into() },
             "indicator_style" => match c.appearance.indicator_style.trim().to_lowercase().as_str() {
                 "line" | "bar" => "line".into(),
@@ -997,6 +1335,8 @@ impl View<'_> {
                     None => "custom",
                 }.into()
             }
+            "widget_style" => crate::config::WidgetStyle::from_key(&c.widgets.widget_style).key().into(),
+            "liquid_widgets" => if c.liquid_colour() { "color" } else { "glass" }.into(),
             "startup_mode" => crate::startup::mode(),
             "glass_theme" => c.glass_mode().into(),
             "icon_theme" => match c.appearance.icon_theme.trim().to_ascii_lowercase().as_str() {
@@ -1150,6 +1490,9 @@ impl Settings {
             "end_task" => c.previews.end_task = v,
             "status_area" => c.status.status_area = v,
             "clock_seconds" => c.status.clock_seconds = v,
+            "bar_search" => c.top_bar.search = v,
+            "bar_window_menu" => c.top_bar.window_menu = v,
+            "bar_date" => c.top_bar.date = v,
             "stack_status_icons" => c.status.stack_status_icons = v,
             "native_tray_menus" => c.status.native_tray_menus = v,
             "now_playing" => c.widgets.now_playing = v,
@@ -1158,6 +1501,7 @@ impl Settings {
             "now_playing_bar" => c.widgets.now_playing_bar = v,
             "now_playing_volume" => c.widgets.now_playing_volume = v,
             "steady_blur" => c.appearance.steady_blur = v,
+            "top_bar" => c.appearance.top_bar = v,
             "show_in_recordings" => c.behavior.show_in_recordings = v,
             "now_playing_paused" => c.widgets.now_playing_paused = v,
             "now_playing_app_icon" => c.widgets.now_playing_app_icon = v,
@@ -1179,6 +1523,7 @@ impl Settings {
             "preview_title_bold" => c.previews.preview_title_bold = v,
             "hide_taskbar" => c.behavior.hide_taskbar = v,
             "magic_lamp" => c.animation.magic_lamp = v,
+            "liquid_follow" => c.appearance.liquid_follow = v,
             "oled_care" => c.behavior.oled_care = v,
             "auto_update" => c.behavior.auto_update = v,
             "bounce_on_launch" => c.animation.bounce_on_launch = v,
@@ -1278,6 +1623,7 @@ impl Settings {
             "search_sync_folder" => self.document.cfg.search.sync_folder = v.trim_matches('"').to_string(),
             "weather_city" => self.document.cfg.widgets.weather_city = v,
             "stocks_symbols" => self.document.cfg.widgets.stocks_symbols = v,
+            "calendar_links" => self.document.cfg.widgets.calendar_links = v,
             _ => return,
         }
         self.save();
@@ -1299,6 +1645,12 @@ impl Settings {
             "icon_tint" => self.document.cfg.appearance.icon_tint = v.into(),
             "indicator_style" => self.document.cfg.appearance.indicator_style = v.into(),
             "lamp_style" => self.document.cfg.animation.lamp_style = v.into(),
+            "bar_style" => self.document.cfg.top_bar.style = v.into(),
+            "bar_size" => self.document.cfg.top_bar.size = v.into(),
+            "bar_icon" => self.document.cfg.top_bar.icon = v.into(),
+            _ if key.starts_with("bar:") => {
+                self.document.cfg.top_bar.widgets.insert(key[4..].into(), v.into());
+            }
             "indicator_color" => {
                 let Some(t) = MARK_COLORS.iter().find(|t| t.0 == v) else { return };
                 self.document.cfg.appearance.indicator_color = t.2.into();
@@ -1309,6 +1661,8 @@ impl Settings {
                 self.document.cfg.appearance.background_color = b.2.into();
                 self.document.cfg.appearance.background_blur = b.3;
             }
+            "widget_style" => self.document.cfg.widgets.widget_style = v.into(),
+            "liquid_widgets" => self.document.cfg.widgets.liquid_widgets = v.into(),
             "display" => self.document.cfg.layout.display = v.into(),
             "glass_theme" => self.document.cfg.appearance.glass_theme = v.into(),
             "icon_theme" => self.document.cfg.appearance.icon_theme = v.into(),
@@ -1369,6 +1723,11 @@ impl Settings {
             sections.push(Section { header: None, rows });
         }
         sections.extend(page.sections);
+        // How they all look comes before each widget.
+        if let Some(k) = sections.iter().position(|s| s.rows.first().is_some_and(|r| r.key == "widget_style")) {
+            let style = sections.remove(k);
+            sections.insert(0, style);
+        }
         // Every page of settings ends with a way back to how they started.
         if self.navigation.page < 7 {
             sections.push(Section {
@@ -1382,7 +1741,9 @@ impl Settings {
     /// Puts the settings on the open page back to how they started (asking first).
     fn reset_page(&mut self) {
         let name = if self.navigation.page == 0 {
-            self.view().page(0).cards[self.navigation.sub.unwrap_or(0)].title
+            let cards = self.view().page(0).cards;
+            let Some(card) = cards.get(self.navigation.sub.unwrap_or(0)) else { return };
+            card.title
         } else {
             PAGES[self.navigation.page].1
         };
@@ -1393,45 +1754,7 @@ impl Settings {
         let d = Config::default();
         let c = &mut self.document.cfg;
         match self.navigation.page {
-            0 => match self.navigation.sub.unwrap_or(0) {
-                0 => {
-                    c.labels.show_labels = d.labels.show_labels;
-                    c.labels.show_widget_labels=d.labels.show_widget_labels;
-                    c.labels.app_label_delay_ms=d.labels.app_label_delay_ms;
-                    c.labels.widget_label_delay_ms=d.labels.widget_label_delay_ms;
-                    c.layout.icon_size = d.layout.icon_size;
-                    c.layout.magnification = d.layout.magnification;
-                    c.layout.magnify_range = d.layout.magnify_range;
-                    c.appearance.icon_style = d.appearance.icon_style;
-                    c.appearance.icon_theme = d.appearance.icon_theme;
-                    c.appearance.icon_tint = d.appearance.icon_tint;
-                    c.appearance.icon_shape = d.appearance.icon_shape;
-                }
-                1 => {
-                    c.appearance.indicator_style = d.appearance.indicator_style;
-                    c.appearance.indicator_color = d.appearance.indicator_color;
-                }
-                2 => {
-                    c.appearance.glass_theme = d.appearance.glass_theme;
-                    c.appearance.background_color = d.appearance.background_color;
-                    c.appearance.background_blur = d.appearance.background_blur;
-                    c.appearance.steady_blur = d.appearance.steady_blur;
-                    c.behavior.show_in_recordings = d.behavior.show_in_recordings;
-                    c.appearance.liquid_blur = d.appearance.liquid_blur;
-                    c.appearance.liquid_vivid = d.appearance.liquid_vivid;
-                    c.appearance.liquid_bend = d.appearance.liquid_bend;
-                    c.appearance.liquid_rim = d.appearance.liquid_rim;
-                    c.appearance.liquid_dark = d.appearance.liquid_dark;
-                }
-                _ => {
-                    c.layout.corner_radius = d.layout.corner_radius;
-                    c.layout.spacing = d.layout.spacing;
-                    c.layout.pill_spacing = d.layout.pill_spacing;
-                    c.layout.padding = d.layout.padding;
-                    c.layout.dock_edge = d.layout.dock_edge;
-                    c.layout.bottom_margin = d.layout.bottom_margin;
-                }
-            },
+            0 => reset_look(c, d, name),
             6 => c.search = d.search,
             1 => {
                 c.layout.reserve_space = d.layout.reserve_space;
@@ -1481,6 +1804,8 @@ impl Settings {
                 c.status.qs_battery = d.status.qs_battery;
             }
             5 => {
+                c.widgets.widget_style = d.widgets.widget_style.clone();
+                c.widgets.liquid_widgets = d.widgets.liquid_widgets.clone();
                 c.widgets.now_playing = d.widgets.now_playing;
                 c.widgets.now_playing_art = d.widgets.now_playing_art;
                 c.widgets.now_playing_controls = d.widgets.now_playing_controls;
@@ -1509,6 +1834,8 @@ impl Settings {
                 c.widgets.widget_forms = d.widgets.widget_forms.clone();
                 c.widgets.side_widget_forms = d.widgets.side_widget_forms.clone();
                 c.widgets.widget_order = d.widgets.widget_order.clone();
+                c.widgets.center_widgets = d.widgets.center_widgets.clone();
+                c.widgets.calendar_links = d.widgets.calendar_links.clone();
                 self.input.editing = None;
             }
             _ => return,
@@ -1519,23 +1846,40 @@ impl Settings {
 
     // ------------------------------------------------------------------ layout
 
+    /// The dock is liquid glass: this window has its softer look (see `soft`).
+    /// The dock is liquid glass. (Asked many times for every move of the mouse: just the
+    /// setting itself, not everything [`Config::glass`] works out from it.)
+    fn soft(&self) -> bool {
+        self.document.cfg.appearance.background_color.trim().eq_ignore_ascii_case("liquid")
+    }
+
     /// The search box, above the pages.
     fn search_rect(&self) -> D2D_RECT_F {
         let s = self.s;
+        if self.soft() {
+            return rect(12.0 * s, 52.0 * s, (NAV_W - 12.0) * s, 82.0 * s);
+        }
         rect(14.0 * s, 80.0 * s, (NAV_W - 14.0) * s, 114.0 * s)
     }
 
     fn caption_rect(&self, index: usize) -> D2D_RECT_F {
+        if self.soft() {
+            return soft::caption_rect(index, self.s);
+        }
         let right = self.w - (2 - index) as f32 * 42.0 * self.s;
         rect(right - 42.0 * self.s, 0.0, right, 28.0 * self.s)
     }
 
     fn nav_rect(&self, i: usize) -> D2D_RECT_F {
         let s = self.s;
-        let stride = ((self.h / s - 190.0) / (PAGES.len() - 1) as f32).clamp(34.0, 46.0);
+        if self.soft() {
+            let top = (96.0 + i as f32 * 36.0) * s;
+            return rect(12.0 * s, top, (NAV_W - 12.0) * s, top + 34.0 * s);
+        }
+        let stride = ((self.h / s - 190.0) / (PAGES.len() - 1) as f32).clamp(34.0, 44.0);
         let mut top = (130.0 + i as f32 * stride) * s;
         if i == PAGES.len() - 1 { top = top.max(self.h - 58.0 * s); }
-        rect(14.0 * s, top, (NAV_W - 14.0) * s, top + 42.0_f32.min(stride-1.) * s)
+        rect(14.0 * s, top, (NAV_W - 14.0) * s, top + 40.0_f32.min(stride-1.) * s)
     }
 
     fn warm_wallpaper(&mut self) {
@@ -1562,7 +1906,8 @@ impl Settings {
     }
 
     fn ensure_fonts(&mut self) -> Result<()> {
-        if self.art.fonts.as_ref().is_some_and(|f| f.scale == self.s) {
+        let soft = self.soft();
+        if self.art.fonts.as_ref().is_some_and(|f| f.scale == self.s && f.soft == soft) {
             return Ok(());
         }
         let s = self.s;
@@ -1575,10 +1920,11 @@ impl Settings {
         let icons = w!("Segoe Fluent Icons");
         self.art.fonts = Some(Fonts {
             scale: s,
-            body: mk(text, DWRITE_FONT_WEIGHT_NORMAL, 14.0)?,
-            caption: mk(text, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
-            title: mk(w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, 28.0)?,
-            section: mk(text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0)?,
+            soft,
+            body: mk(text, DWRITE_FONT_WEIGHT_NORMAL, if soft { 14.5 } else { 14.0 })?,
+            caption: mk(text, DWRITE_FONT_WEIGHT_NORMAL, if soft { 12.5 } else { 12.0 })?,
+            title: mk(w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, if soft { 20.0 } else { 28.0 })?,
+            section: mk(text, DWRITE_FONT_WEIGHT_SEMI_BOLD, if soft { 14.5 } else { 14.0 })?,
             nav_icon: mk(icons, DWRITE_FONT_WEIGHT_NORMAL, 16.0)?,
             card_icon: mk(icons, DWRITE_FONT_WEIGHT_NORMAL, 20.0)?,
             chevron: mk(icons, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
@@ -1597,18 +1943,198 @@ impl Settings {
         }
     }
 
+    /// Where the rows sit: their left edge and width. In a wide window the soft look keeps them centred.
+    fn column(&self) -> (f32, f32) {
+        let s = self.s;
+        let left = NAV_W * s + 40.0 * s;
+        let room = self.w - left - 40.0 * s;
+        if !self.soft() {
+            return (left, room.clamp(240.0 * s, 1000.0 * s));
+        }
+        let width = room.clamp(240.0 * s, 760.0 * s);
+        (left + ((room - width) * 0.5).max(0.0).round(), width)
+    }
+
     fn reset_rect(&self) -> D2D_RECT_F {
         let s = self.s;
-        rect(self.w - 164.0 * s, 30.0 * s, self.w - 40.0 * s, 66.0 * s)
+        let (left, width) = self.column();
+        let right = left + width;
+        if self.soft() {
+            return rect(right - 124.0 * s, 30.0 * s, right, 66.0 * s);
+        }
+        // Its words end on the column's edge.
+        let words = self.art.fonts.as_ref().map_or(84.0 * s, |f| self.text_width(self.reset_label(), &f.caption));
+        rect(right - words - 28.0 * s, 30.0 * s, right + 8.0 * s, 66.0 * s)
+    }
+
+    fn reset_label(&self) -> &'static str {
+        if self.navigation.page == 0 { "Reset section" } else { "Reset page" }
     }
 
     fn sample_rect(&self, card: D2D_RECT_F, style: bool, index: usize) -> D2D_RECT_F {
         let s = self.s;
-        let left = if style { card.left } else { card.right - 304.0 * s };
-        let width = (card.right - left) / sample_count(style) as f32;
+        let inset = if self.soft() { soft::INSET * s } else { 0.0 };
+        let left = if style { card.left + inset } else { card.right - 304.0 * s - inset };
+        // (Without a card, the last one ends on the column's edge.)
+        let over = if self.soft() { 0.0 } else { 4.0 * s };
+        let width = (card.right - inset - left + over) / sample_count(style) as f32;
         let x = left + index as f32 * width;
-        let y = if style { card.top + 30.0 * s } else { (card.top + card.bottom) * 0.5 - 18.0 * s };
+        let y = if style { card.top + if self.soft() { 38.0 } else { 30.0 } * s } else { (card.top + card.bottom) * 0.5 - 18.0 * s };
         rect(x, y, x + width - 4.0 * s, y + if style { 94.0 } else { 36.0 } * s)
+    }
+
+    /// The pictures of the glass types on a card `width` wide: how many side by side,
+    /// how high each is, and how many rows of them.
+    fn picture_grid(&self, width: f32, count: usize) -> (usize, f32, usize) {
+        let s = self.s;
+        let across = if width < 600.0 * s || count == 3 { 3 } else { count.max(4) };
+        let w = (width - 2.0 * self.picture_inset() + PICTURE_GAP * s) / across as f32 - PICTURE_GAP * s;
+        (across, (w * 0.62).round(), count.div_ceil(across))
+    }
+
+    /// How far in from their card's sides the pictures are: with no card drawn round them, not
+    /// at all (the ring round the one that's on goes outside).
+    fn picture_inset(&self) -> f32 {
+        if self.soft() { 12.0 * self.s } else { 0.0 }
+    }
+
+    /// Picture `k` of `count` on `card` (its name goes below it).
+    fn picture_rect(&self, card: D2D_RECT_F, count: usize, k: usize) -> D2D_RECT_F {
+        let s = self.s;
+        let (across, h, _) = self.picture_grid(card.right - card.left, count);
+        let step = (card.right - card.left - 2.0 * self.picture_inset() + PICTURE_GAP * s) / across as f32;
+        let x = card.left + self.picture_inset() + (k % across) as f32 * step;
+        let y = card.top + 12.0 * s + (k / across) as f32 * (h + PICTURE_NAME * s);
+        rect(x, y, x + step - PICTURE_GAP * s, y + h)
+    }
+
+    /// Makes the pictures of the glass types from the wallpaper and the dock's first apps, once
+    /// for as long as none of that (or their size, the colours, the icons' look) changes.
+    fn prepare_pictures(&mut self) -> Result<()> {
+        use crate::gfx::IconAppearance;
+        let Some((card, kinds)) = self.rows.placed.iter().find_map(|p| match &p.row.kind {
+            Kind::Choice(options) if p.row.key == "background" => Some((p.card, options.iter().map(|o| o.0.clone()).collect::<Vec<_>>())),
+            _ => None,
+        }) else { return Ok(()) };
+        let Some(monitor) = self.wallpaper.as_ref().map(|w| w.0) else { return Ok(()) };
+        if self.art.pictures.wall.as_ref().is_none_or(|w| w.0 != monitor) {
+            self.art.pictures.wall = Some((monitor, soft::read_wallpaper(monitor, self.hwnd, WM_APP_PICTURES)));
+            self.art.pictures.made = None;
+        }
+        let Some(wall) = self.art.pictures.wall.as_ref().map(|w| w.1.clone()) else { return Ok(()) };
+        let Some(wall) = wall.get() else { return Ok(()) };
+        let r = self.picture_rect(card, kinds.len(), 0);
+        let size = ((r.right - r.left).round().max(1.0) as u32, (r.bottom - r.top).round().max(1.0) as u32);
+        let cfg = &self.document.cfg;
+        let kinds: Vec<_> = kinds.into_iter().map(|kind| {
+            // The colour this type would give the dock, light or dark as things are.
+            let mut as_kind = cfg.clone();
+            as_kind.appearance.glass_theme = cfg.glass_mode().into();
+            if let Some(b) = BACKGROUNDS.iter().find(|b| b.0 == kind) {
+                as_kind.appearance.background_color = b.2.into();
+            }
+            let tint = as_kind.glass().tint;
+            (kind, tint)
+        }).collect();
+        let key = PictureKey {
+            size,
+            apps: self.art.example.first_apps(),
+            icons: (cfg.effective_icon_style() as u8, cfg.appearance.icon_shape.clone(), cfg.appearance.icon_tint.clone(), icon_theme().0, self.s),
+            kinds,
+        };
+        if self.art.pictures.made.as_ref().is_some_and(|m| m.0 == key) {
+            return Ok(());
+        }
+        let ctx = self.gfx.new_icon_context()?;
+        let small = soft::cover(wall, size.0, size.1);
+        let (dock, app, gap) = soft::mini_dock(size.0 as f32, size.1 as f32);
+        let look = IconAppearance::from_config(cfg);
+        let icons: Vec<Option<ID2D1Bitmap1>> = (0..4).map(|k| {
+            let image = self.art.example.pins.get(k)?.ticket.as_ref()?.read().1?;
+            look.bitmap(&ctx, &crate::gfx::shrink_to(&image, 128), app).ok()
+        }).collect();
+        let pad = (dock[3] - dock[1] - app) / 2.0;
+        let mut made = Vec::new();
+        for (kind, tint) in &key.kinds {
+            let pixels = soft::scene(&small, soft::Look::of(kind), *tint, self.s);
+            let size = D2D_SIZE_U { width: size.0, height: size.1 };
+            unsafe {
+                let under = ctx.CreateBitmap(size, Some(pixels.as_ptr().cast()), size.width * 4, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE))?;
+                let picture = ctx.CreateBitmap(size, None, 0, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET))?;
+                ctx.SetTarget(&picture);
+                ctx.SetDpi(96.0, 96.0);
+                ctx.BeginDraw();
+                ctx.DrawBitmap(&under, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                let drawn = icons.iter().enumerate().try_for_each(|(k, icon)| -> Result<()> {
+                    let (x, y) = (dock[0] + pad + k as f32 * (app + gap), dock[1] + pad);
+                    match icon {
+                        Some(icon) => {
+                            // The icon's picture may have room around it for its shadow.
+                            let spill = (icon.GetPixelSize().width as f32 - app) / 2.0;
+                            let to = rect(x - spill, y - spill, x + app + spill, y + app + spill);
+                            ctx.DrawBitmap(icon, Some(&to), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                        }
+                        None => {
+                            let white = ctx.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.92), None)?;
+                            ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rect(x, y, x + app, y + app), radiusX: app * 0.28, radiusY: app * 0.28 }, &white);
+                        }
+                    }
+                    Ok(())
+                });
+                let ended = ctx.EndDraw(None, None);
+                ctx.SetTarget(None::<&ID2D1Image>);
+                drawn?;
+                ended?;
+                made.push(picture);
+            }
+        }
+        self.art.pictures.made = Some((key, made));
+        Ok(())
+    }
+
+    /// Makes the pictures of the widget styles: the real widgets and one of their panels, with
+    /// example readings, over the wallpaper.
+    fn prepare_styles(&mut self) -> Result<()> {
+        let Some(card) = self.rows.placed.iter().find(|p| p.row.key == "widget_style" && pictured(&p.row)).map(|p| p.card) else { return Ok(()) };
+        let Some(monitor) = self.wallpaper.as_ref().map(|w| w.0) else { return Ok(()) };
+        if self.art.pictures.wall.as_ref().is_none_or(|w| w.0 != monitor) {
+            self.art.pictures.wall = Some((monitor, soft::read_wallpaper(monitor, self.hwnd, WM_APP_PICTURES)));
+            self.art.pictures.made = None;
+            self.art.pictures.styles = None;
+        }
+        let Some(wall) = self.art.pictures.wall.as_ref().map(|w| w.1.clone()) else { return Ok(()) };
+        let Some(wall) = wall.get() else { return Ok(()) };
+        let styles = crate::config::WidgetStyle::ALL;
+        let r = self.picture_rect(card, styles.len(), 0);
+        let (w, h) = ((r.right - r.left).round().max(1.0) as u32, (r.bottom - r.top).round().max(1.0) as u32);
+        let (_, accent) = theme();
+        let light = self.document.cfg.glass().light;
+        let key = (w, h, self.s, light, [accent.r, accent.g, accent.b].map(|v| (v * 255.0) as u8));
+        if self.art.pictures.styles.as_ref().is_some_and(|m| m.0 == key) {
+            return Ok(());
+        }
+        let ctx = self.gfx.new_icon_context()?;
+        let small = soft::cover(wall, w, h);
+        let mut made = Vec::new();
+        for (style, _, _) in styles {
+            unsafe {
+                let size = D2D_SIZE_U { width: w, height: h };
+                let under = ctx.CreateBitmap(size, Some(small.pixels.as_ptr().cast()), w * 4, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE))?;
+                let picture = ctx.CreateBitmap(size, None, 0, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET))?;
+                ctx.SetTarget(&picture);
+                ctx.SetDpi(96.0, 96.0);
+                ctx.BeginDraw();
+                ctx.DrawBitmap(&under, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                let drawn = crate::cards::win::chips::example(&ctx, &self.art.dwrite, style, (w as f32, h as f32), self.s, !light, accent);
+                let ended = ctx.EndDraw(None, None);
+                ctx.SetTarget(None::<&ID2D1Image>);
+                drawn?;
+                ended?;
+                made.push(picture);
+            }
+        }
+        self.art.pictures.styles = Some((key, made));
+        Ok(())
     }
 
     fn prepare_samples(&mut self) -> Result<()> {
@@ -1639,42 +2165,64 @@ impl Settings {
 
     fn layout(&mut self) {
         let s = self.s;
+        let soft = self.soft();
+        // Its tab may have gone (the top bar's, with the bar switched off).
+        let page = self.navigation.page;
+        if has_tabs(page) && self.navigation.sub.is_some_and(|k| k >= self.view().page(page).cards.len()) {
+            self.navigation.sub = Some(first_tab(page));
+        }
         let sections = self.sections();
-        let left = NAV_W * s + 40.0 * s;
-        let card_w = (self.w - left - 40.0 * s).clamp(240.0 * s, 1000.0 * s);
+        let (left, card_w) = self.column();
         let mut y = 28.0 * s + 40.0 * s + 20.0 * s;
         let mut placed = Vec::new();
         let mut headers = Vec::new();
         let Some(fonts) = self.art.fonts.as_ref() else { return };
         self.rows.tabs.clear();
-        if matches!(self.navigation.page, 0..=2 | 6) && self.query_now().trim().is_empty() {
+        if has_tabs(self.navigation.page) && self.query_now().trim().is_empty() {
             let cards = self.view().page(self.navigation.page).cards;
             let order: &[usize] = match self.navigation.page {
-                0 => &[0, 2, 3, 1],
+                // It starts with the pictures of each glass type.
+                0 if soft && cards.len() > 4 => &[2, 4, 0, 3, 1],
+                0 => &[2, 0, 3, 1],
                 1 => &[0, 1, 2, 3, 4],
                 6 => &[0, 1, 2, 3, 4],
                 _ => &[0, 1],
             };
             let mut x = left;
             let total: f32 = order.iter().map(|&i| self.text_width(cards[i].title, &fonts.body) + 4.0*s).sum();
-            let gap = ((card_w - total) / (order.len()-1) as f32).clamp(6.0*s, 22.0*s);
+            let gap = ((card_w - total) / (order.len()-1) as f32).clamp(6.0*s, if soft { 22.0 } else { 24.0 } * s);
             for &index in order {
-                let title = if self.navigation.page == 0 && index == 1 { "Running apps" } else { cards[index].title };
+                let title = match (self.navigation.page, index) {
+                    (0, 1) => "Running apps",
+                    (0, 3) if soft => "Shape",
+                    _ => cards[index].title,
+                };
                 let width = self.text_width(title, &fonts.body) + 4.0 * s;
                 self.rows.tabs.push((index, title, rect(x, 76.0 * s, x + width, 116.0 * s)));
                 x += width + gap;
             }
+            if soft {
+                // One bar, shared equally.
+                let each = card_w / self.rows.tabs.len() as f32;
+                for (i, tab) in self.rows.tabs.iter_mut().enumerate() {
+                    tab.2 = rect(left + i as f32 * each, soft::TABS.0 * s, left + (i + 1) as f32 * each, soft::TABS.1 * s);
+                }
+            }
             y = 134.0 * s;
+        }
+        if self.motion.tab.0 != self.navigation.page && let Some(t) = self.tab_on() {
+            self.motion.tab = (self.navigation.page, t);
         }
         for (k, sec) in sections.into_iter().enumerate() {
             if let Some(hd) = sec.header {
                 if k > 0 {
-                    y += 18.0 * s;
+                    y += if soft { 4.0 } else { 20.0 } * s;
                 }
                 headers.push((hd, y));
                 y += 28.0 * s;
             }
-            for r in sec.rows {
+            let count = sec.rows.len();
+            for (n, r) in sec.rows.into_iter().enumerate() {
                 let ctl_w = match r.kind {
                     Kind::Toggle => 110.0,
                     Kind::Slider { .. } => 300.0,
@@ -1686,18 +2234,31 @@ impl Settings {
                     Kind::Jump { .. } => 28.0,
                 } * s;
                 let picker = !self.art.samples.is_empty() && matches!(r.kind, Kind::Choice(_));
-                let ctl_w = if picker && r.key == "icon_shape" { 304.0 * s } else { ctl_w };
-                let inset = if matches!(r.kind, Kind::Jump { .. } | Kind::Open { .. }) { 58.0 } else { 8.0 };
-                let text_w = card_w - inset * s - 16.0 * s - ctl_w - if ctl_w > 0.0 { 24.0 * s } else { 0.0 };
+                let ctl_w = if picker && r.key == "icon_shape" { 304.0 * s } else if let (true, Kind::Choice(options)) = (soft, &r.kind) {
+                    // As wide as what's picked needs.
+                    let picked = self.get_choice(r.key);
+                    let label = options.iter().find(|o| o.0 == picked).map_or(&picked, |o| &o.1);
+                    (self.text_width(label, &fonts.body) + 46.0 * s).clamp(84.0 * s, 240.0 * s).ceil()
+                } else { ctl_w };
+                let inset = if matches!(r.kind, Kind::Jump { .. } | Kind::Open { .. }) { 58.0 } else if soft { soft::INSET + 4.0 } else { 0.0 };
+                // On the right too, rows with no card round them reach the column's edge.
+                let end = if soft || inset > 0.0 { 16.0 * s } else { 0.0 };
+                let text_w = card_w - inset * s - end - ctl_w - if ctl_w > 0.0 { 24.0 * s } else { 0.0 };
                 let title_h = self.measure(&r.title, &fonts.body, text_w);
                 let desc_h = if r.desc.is_empty() { 0.0 } else { self.measure(&r.desc, &fonts.caption, text_w) };
                 let text_h = title_h + if desc_h > 0.0 { desc_h + s } else { 0.0 };
-                let card_h = if picker && r.key == "icon_style" { 138.0 * s } else { (text_h + 20.0 * s).max(56.0 * s).round() };
+                let pictures = pictured(&r);
+                let card_h = if let (true, Kind::Choice(options)) = (pictures, &r.kind) {
+                    let (_, pic, rows) = self.picture_grid(card_w, options.len());
+                    (rows as f32 * (pic + PICTURE_NAME * s) + 12.0 * s).round()
+                } else if picker && r.key == "icon_style" { (if soft { 148.0 } else { 138.0 }) * s } else { (text_h + if soft { 24.0 } else { 20.0 } * s).max(if soft { 52.0 } else { 56.0 } * s).round() };
                 let card = rect(left, y, left + card_w, y + card_h);
-                let (cy, xr) = (y + card_h / 2.0, card.right - 16.0 * s);
+                let (cy, xr) = (y + card_h / 2.0, card.right - end);
                 let ctl = match r.kind {
+                    Kind::Choice(_) if pictures => rect(card.left + inset * s, card.top, xr, card.bottom),
                     Kind::Toggle => rect(xr - 110.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Slider { .. } => rect(xr - 300.0 * s, cy - 16.0 * s, xr - 90.0 * s, cy + 16.0 * s),
+                    Kind::Choice(_) if soft => rect((xr - ctl_w).round(), cy - 14.0 * s, xr, cy + 14.0 * s),
                     Kind::Choice(_) => rect(xr - 240.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Text(_) => rect(xr - 240.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Button(_) => rect(xr - 120.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
@@ -1705,8 +2266,8 @@ impl Settings {
                     Kind::Open { switch, .. } => if switch { rect(xr - 138.0 * s, cy - 16.0 * s, xr - 28.0 * s, cy + 16.0 * s) } else { rect(xr - 28.0 * s, cy, xr - 28.0 * s, cy) },
                     Kind::Jump { .. } => rect(xr - 28.0 * s, cy, xr - 28.0 * s, cy),
                 };
-                placed.push(Placed { row: r, card, ctl, title_h, desc_h });
-                y += card_h + 4.0 * s;
+                placed.push(Placed { row: r, card, ctl, title_h, desc_h, ends: (n == 0, n + 1 == count) });
+                y += card_h + if !soft { 4.0 } else if n + 1 == count { soft::GROUP_GAP } else { 0.0 } * s;
             }
         }
         self.rows.placed = placed;
@@ -1749,7 +2310,7 @@ impl Settings {
         if !self.query_now().trim().is_empty() {
             return None;
         }
-        if matches!(self.navigation.page, 0..=2 | 6) { return None; }
+        if has_tabs(self.navigation.page) { return None; }
         let k = self.navigation.sub?;
         let title = self.view().page(self.navigation.page).cards.get(k)?.title;
         let f = self.art.fonts.as_ref()?;
@@ -1758,7 +2319,11 @@ impl Settings {
 
     fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let s = self.s;
-        if y < 28.0 * s {
+        if self.soft() {
+            if let Some(i) = (0..3).find(|&i| inside(&self.caption_rect(i), x, y)) {
+                return Some(Hit::Caption(i));
+            }
+        } else if y < 28.0 * s {
             return (0..3).find(|&i| inside(&self.caption_rect(i), x, y)).map(Hit::Caption);
         }
         if x < NAV_W * s {
@@ -1773,10 +2338,18 @@ impl Settings {
             for &(index, _, tab) in &self.rows.tabs {
                 if inside(&shifted(&tab, dy), x, y) { return Some(Hit::Tab(index)); }
             }
-            if y < 117.0 * s { return None; }
+            if y < 117.0 * s && !(self.soft() && y < 70.0 * s) { return None; }
+        }
+        if self.soft() {
+            let dy = self.entrance(0).0 - if self.rows.tabs.is_empty() { self.navigation.scroll } else { 0.0 };
+            for (hit, there) in [(Hit::Past, &self.navigation.past), (Hit::Future, &self.navigation.future)] {
+                if !there.is_empty() && inside(&shifted(&soft::arrow_rect(hit == Hit::Future, self.column().0, s), dy), x, y) {
+                    return Some(hit);
+                }
+            }
         }
         if let Some((_, parent_w)) = self.rows.crumb {
-            let left = NAV_W * s + 40.0 * s;
+            let left = self.column().0 + if self.soft() { soft::ARROWS * s } else { 0.0 };
             let back = shifted(&rect(left, 28.0 * s, left + 48.0 * s + parent_w, 68.0 * s), -self.navigation.scroll + self.entrance(0).0);
             if inside(&back, x, y) && self.entrance_x(0).abs() < 1.0 {
                 return Some(Hit::Back);
@@ -1796,6 +2369,13 @@ impl Settings {
                     return Some(Hit::Row(i));
                 }
                 return inside(&shifted(&p.card, -self.navigation.scroll + entrance_y), x, y).then_some(Hit::Open(i));
+            }
+            if let (true, Kind::Choice(options)) = (pictured(&p.row), &p.row.kind) {
+                let card = shifted(&p.card, -self.navigation.scroll + entrance_y);
+                return (0..options.len()).find(|&k| {
+                    let r = self.picture_rect(card, options.len(), k);
+                    inside(&rect(r.left, r.top, r.right, r.bottom + (PICTURE_NAME - 6.0) * s), x, y)
+                }).map(|k| Hit::Sample(i, k));
             }
             if !self.art.samples.is_empty() && matches!(p.row.key, "icon_style" | "icon_shape") {
                 let card = shifted(&p.card, -self.navigation.scroll + entrance_y);
@@ -1825,6 +2405,14 @@ impl Settings {
             self.slide_to(i, x);
             return;
         }
+        let slack = 4.0 * self.s;
+        if let Some(drag) = self.input.toggle_drag.as_mut().or(self.input.tab_drag.as_mut()) {
+            drag.to(x, slack);
+            if drag.moved {
+                self.start_anim();
+            }
+            return;
+        }
         if let Some(grab) = self.input.bar_drag {
             self.bar_to(y - grab);
             self.draw();
@@ -1839,7 +2427,10 @@ impl Settings {
         if h != self.input.hover {
             self.input.hover = h;
             self.start_anim();
-            self.repaint();
+            // (The soft look paints what the hover changed with the next frame.)
+            if !self.soft() {
+                self.repaint();
+            }
         }
     }
 
@@ -1852,16 +2443,45 @@ impl Settings {
         if self.input.dragging.is_none() && self.input.hover.is_some() {
             self.input.hover = None;
             self.start_anim();
-            self.repaint();
+            if !self.soft() {
+                self.repaint();
+            }
         }
     }
 
     /// Shows page `page`, or its card `sub`'s own page, coming in from `slide` (see
     /// [`Settings::slide`]). Back from a card's page, the page is scrolled where it was.
     fn go(&mut self, page: usize, sub: Option<usize>, slide: f32) {
+        let from = (self.navigation.page, self.navigation.sub);
+        self.show(page, sub, slide);
+        // (The tabs of one page count as one place.)
+        if from.0 != page || (!has_tabs(page) && from.1 != self.navigation.sub) {
+            self.navigation.past.push(from);
+            self.navigation.future.clear();
+        }
+    }
+
+    /// To the page before this one, or (`forward`) back again. False if there's none.
+    fn travel(&mut self, forward: bool) -> bool {
+        let n = &mut self.navigation;
+        let here = (n.page, n.sub);
+        let Some((page, sub)) = (if forward { n.future.pop() } else { n.past.pop() }) else { return false };
+        if forward { n.past.push(here) } else { n.future.push(here) }
+        self.show(page, sub, if forward { 1.0 } else { -1.0 });
+        self.draw();
+        true
+    }
+
+    fn show(&mut self, page: usize, sub: Option<usize>, slide: f32) {
         self.input.focus = None;
         self.commit_text();
         // A slider or the scroll bar held: let go of it first (its row is about to go).
+        let pulled = self.input.toggle_drag.take().is_some() | self.input.tab_drag.take().is_some();
+        if pulled {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
         if self.input.dragging.take().is_some() || self.input.bar_drag.take().is_some() {
             unsafe {
                 let _ = ReleaseCapture();
@@ -1875,7 +2495,7 @@ impl Settings {
         let y = if same && sub.is_none() && self.navigation.sub.is_some() { self.navigation.parent_scroll } else { 0.0 };
         self.navigation.parent_scroll = if same && sub.is_some() && self.navigation.sub.is_none() && !searched { self.navigation.scroll_to } else if searched { 0.0 } else if sub.is_some() { self.navigation.parent_scroll } else { 0.0 };
         self.navigation.page = page;
-        self.navigation.sub = if matches!(page, 0..=2 | 6) { Some(sub.unwrap_or(0)) } else { sub };
+        self.navigation.sub = if has_tabs(page) { Some(sub.unwrap_or(first_tab(page))) } else { sub };
         self.navigation.slide = slide;
         self.navigation.scroll = y;
         self.navigation.scroll_to = y;
@@ -1916,7 +2536,7 @@ impl Settings {
 
     /// Back from a card's own page to the page it's on.
     fn back(&mut self) -> bool {
-        if self.navigation.sub.is_none() || matches!(self.navigation.page, 0..=2 | 6) {
+        if self.navigation.sub.is_none() || has_tabs(self.navigation.page) {
             return false;
         }
         self.go(self.navigation.page, None, -1.0);
@@ -2253,10 +2873,28 @@ impl Settings {
             }
         }
         self.input.pressed = self.hit(x, y);
+        self.start_anim();
         match self.input.pressed {
             Some(Hit::Row(i)) if matches!(self.rows.placed[i].row.kind, Kind::Text(_)) => self.click_text(i, x),
             Some(Hit::Search) => self.click_search(x),
             _ => self.commit_text(),
+        }
+        if self.soft() {
+            match self.input.pressed {
+                Some(Hit::Row(i)) if matches!(self.rows.placed[i].row.kind, Kind::Toggle | Kind::Open { switch: true, .. }) => {
+                    self.input.toggle_drag = Some(Drag::new(i, self.rows.placed[i].row.key, x));
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                }
+                Some(Hit::Tab(_)) => {
+                    self.input.tab_drag = Some(Drag::new(0, "tabs", x));
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                }
+                _ => {}
+            }
         }
         if let Some(Hit::Row(i)) = self.input.pressed {
             if matches!(self.rows.placed[i].row.kind, Kind::Slider { .. }) {
@@ -2280,6 +2918,40 @@ impl Settings {
             return None;
         }
         let pressed = self.input.pressed.take();
+        self.start_anim();
+        let toggle = self.input.toggle_drag.take();
+        let tab = self.input.tab_drag.take();
+        if toggle.is_some() || tab.is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        // Dragged: the switch goes by the half it's let go in, the pill to the nearest tab.
+        if let Some(drag) = toggle.filter(|d| d.moved) {
+            if let Some(p) = self.rows.placed.get(drag.row).filter(|p| p.row.key == drag.key) {
+                let t = switch_at(x, p.ctl.right - soft::SWITCH_OFF * self.s, soft::SWITCH_TRAVEL * self.s);
+                self.motion.knobs.retain(|k| k.0 != drag.key);
+                self.motion.knobs.push((drag.key, t));
+                if (t >= 0.5) != self.get_bool(drag.key) {
+                    self.set_bool(drag.key, t >= 0.5);
+                }
+            }
+            self.input.hover = self.hit(x, y);
+            self.draw();
+            return None;
+        }
+        if tab.is_some_and(|d| d.moved) {
+            if let Some((_, _, first)) = self.rows.tabs.first() {
+                let k = tab_under(x, first.left, first.right - first.left, self.rows.tabs.len()).round() as usize;
+                if let Some(index) = self.rows.tabs.get(k).map(|t| t.0).filter(|index| Some(*index) != self.navigation.sub) {
+                    self.go(self.navigation.page, Some(index), 0.0);
+                    self.motion.tab_fade = true;
+                }
+            }
+            self.input.hover = self.hit(x, y);
+            self.draw();
+            return None;
+        }
         if self.input.dragging.take().is_some() {
             unsafe {
                 let _ = ReleaseCapture();
@@ -2318,6 +2990,13 @@ impl Settings {
                 Some(Hit::Reset) => action = Some(Action::Button("reset")),
                 Some(Hit::Sample(i, index)) => {
                     let key = self.rows.placed[i].row.key;
+                    if let (true, Kind::Choice(options)) = (pictured(&self.rows.placed[i].row), &self.rows.placed[i].row.kind) {
+                        if let Some(value) = options.get(index).map(|o| o.0.clone()) {
+                            self.set_choice(key, &value);
+                        }
+                        self.draw();
+                        return None;
+                    }
                     let value = if key == "icon_style" { crate::gfx::IconStyle::ALL[index].1 } else { crate::gfx::IconShape::ALL[index].1 };
                     self.set_choice(key, value);
                 }
@@ -2327,6 +3006,9 @@ impl Settings {
                     _ => {}
                 },
                 Some(Hit::Search) => {}
+                Some(hit @ (Hit::Past | Hit::Future)) => {
+                    self.travel(hit == Hit::Future);
+                }
                 Some(Hit::Back) => {
                     self.back();
                 }
@@ -2402,6 +3084,12 @@ impl Settings {
         self.motion.anim_last = Some(now);
         let k = if self.document.cfg.animation.reduce_motion { 1.0 } else { 1.0 - (1.0f32 - 0.28).powf(dt / 15.625) };
         let mut busy = false;
+        // The soft look paints only what moved, so it notes how things were.
+        let soft = self.soft();
+        let before = soft.then(|| (self.motion.glows.clone(), self.motion.holds.clone(), self.motion.knobs.clone(), self.motion.tab.1, self.navigation.scroll));
+        let entering = self.motion.entered.is_some();
+        let flashed = self.navigation.flash.map(|f| f.0);
+        let slid = self.motion.slider.map(|s| s.key);
         if let Some(mut slider) = self.motion.slider {
             busy = slider.advance(dt, self.document.cfg.animation.reduce_motion);
             self.motion.slider = busy.then_some(slider);
@@ -2422,12 +3110,36 @@ impl Settings {
                 busy = true;
             }
         };
+        // A switch being dragged is where the pointer puts it.
+        let dragged = self.input.toggle_drag.as_ref().filter(|d| d.moved).and_then(|d| {
+            let p = self.rows.placed.get(d.row)?;
+            Some((d.key, switch_at(d.x, p.ctl.right - soft::SWITCH_OFF * self.s, soft::SWITCH_TRAVEL * self.s)))
+        });
+        if let Some((key, t)) = dragged {
+            match self.motion.knobs.iter_mut().find(|k| k.0 == key) {
+                Some(k) => k.1 = t,
+                None => self.motion.knobs.push((key, t)),
+            }
+        }
         let targets: Vec<f32> = self.motion.knobs.iter().map(|k| self.get_bool(k.0) as u8 as f32).collect();
         for (k, t) in self.motion.knobs.iter_mut().zip(targets) {
-            ease(&mut k.1, t, 0.01);
+            if dragged.is_none_or(|d| d.0 != k.0) {
+                ease(&mut k.1, t, 0.01);
+            }
         }
         ease(&mut self.navigation.scroll, self.navigation.scroll_to, 0.5);
-        self.motion.knobs.retain(|k| k.1 != 0.0 && k.1 != 1.0);
+        if let Some(t) = self.pill_at() {
+            ease(&mut self.motion.tab.1, t, 0.002);
+        }
+        let held = self.held();
+        if let Some(key) = held.filter(|key| !self.motion.holds.iter().any(|h| h.0 == *key)) {
+            self.motion.holds.push((key, 0.0));
+        }
+        for h in self.motion.holds.iter_mut() {
+            ease(&mut h.1, if held == Some(h.0) { 1.0 } else { 0.0 }, 0.01);
+        }
+        self.motion.holds.retain(|h| h.1 > 0.0 || held == Some(h.0));
+        self.motion.knobs.retain(|k| (k.1 != 0.0 && k.1 != 1.0) || dragged.is_some_and(|d| d.0 == k.0));
         // Hover highlights fade in and out (a little quicker than the rest).
         if let Some(h) = self.input.hover {
             if !self.motion.glows.iter().any(|g| g.0 == h) {
@@ -2447,6 +3159,9 @@ impl Settings {
         }
         let hover = self.input.hover;
         self.motion.glows.retain(|g| g.1 > 0.0 || Some(g.0) == hover);
+        // Something held and pulled: the clock keeps going until it's let go, instead of starting
+        // over with every move of the mouse.
+        busy |= self.input.toggle_drag.as_ref().or(self.input.tab_drag.as_ref()).is_some_and(|d| d.moved);
         // A setting found by search, lit up.
         if let Some((_, t0)) = self.navigation.flash {
             if t0.elapsed().as_secs_f32() * 1000.0 >= FLASH_MS {
@@ -2464,10 +3179,128 @@ impl Settings {
                 busy = true;
             }
         }
-        self.repaint();
+        match before {
+            None => self.repaint(),
+            Some((glows, holds, knobs, tab, scroll)) => {
+                // The whole window: a page moving, or nothing laid out yet.
+                let all = entering || scroll != self.navigation.scroll || self.rows.placed.is_empty();
+                // What follows the pointer or slides is painted on every frame of the display;
+                // what only fades, about 60 times a second.
+                let keys = changed(&knobs, &self.motion.knobs);
+                let moved = tab != self.motion.tab.1;
+                let urgent = slid.is_some() || moved || !keys.is_empty();
+                let mut part = None;
+                let mut add = |r: Option<D2D_RECT_F>| {
+                    if let Some(r) = r {
+                        part = Some(join(part, r));
+                    }
+                };
+                for hit in changed(&glows, &self.motion.glows) {
+                    add(self.lit_area(hit));
+                }
+                for key in changed(&holds, &self.motion.holds).into_iter().chain(keys).chain(slid) {
+                    add(if key == "tabs" { self.tabs_area() } else { self.row_area(key) });
+                }
+                if moved {
+                    add(self.tabs_area());
+                }
+                if let Some(key) = flashed {
+                    add(self.row_area(key));
+                }
+                if let Some(part) = part {
+                    self.motion.dirty = Some(join(self.motion.dirty, part));
+                }
+                if all {
+                    self.motion.dirty = None;
+                    self.motion.painted = now;
+                    self.repaint();
+                } else if !busy || urgent || now.duration_since(self.motion.painted).as_secs_f32() >= 0.015 {
+                    if let Some(part) = self.motion.dirty.take() {
+                        self.motion.painted = now;
+                        let _ = self.paint(Some(part));
+                    }
+                }
+            }
+        }
         if !busy {
             self.motion.frames.stop();
             self.motion.anim_last = None;
+        }
+    }
+
+    /// Where the tabs' bar and its swollen pill are drawn.
+    fn tabs_area(&self) -> Option<D2D_RECT_F> {
+        let (a, b) = (self.rows.tabs.first()?.2, self.rows.tabs.last()?.2);
+        let s = self.s;
+        Some(rect(a.left - 20.0 * s, (soft::TABS.0 - 16.0) * s, b.right + 20.0 * s, (soft::TABS.1 + 16.0) * s))
+    }
+
+    /// Where row `key` is drawn.
+    fn row_area(&self, key: &str) -> Option<D2D_RECT_F> {
+        let p = self.rows.placed.iter().find(|p| p.row.key == key)?;
+        Some(shifted(&p.card, -self.navigation.scroll))
+    }
+
+    /// What the soft look draws differently while the mouse is over `hit` (None: nothing).
+    fn lit_area(&self, hit: Hit) -> Option<D2D_RECT_F> {
+        let s = self.s;
+        let around = |r: D2D_RECT_F, by: f32| rect(r.left - by * s, r.top - by * s, r.right + by * s, r.bottom + by * s);
+        let card = |i: usize| self.rows.placed.get(i).map(|p| shifted(&p.card, -self.navigation.scroll));
+        match hit {
+            Hit::Caption(_) => Some((0..3).fold(self.caption_rect(0), |all, i| join(Some(all), self.caption_rect(i)))),
+            Hit::Nav(i) => Some(self.nav_rect(i)),
+            Hit::Tab(_) => self.tabs_area(),
+            Hit::Reset => Some(around(self.reset_rect(), 2.0)),
+            Hit::Past | Hit::Future | Hit::Back => {
+                let dy = if self.rows.tabs.is_empty() { -self.navigation.scroll } else { 0.0 };
+                Some(rect(NAV_W * s, 20.0 * s + dy, self.w, 76.0 * s + dy))
+            }
+            Hit::Search => None,
+            // Switches and sliders look the same under the mouse.
+            Hit::Row(i) if matches!(self.rows.placed.get(i)?.row.kind, Kind::Choice(_) | Kind::Button(_)) => card(i),
+            Hit::Row(_) => None,
+            Hit::Open(i) => card(i),
+            Hit::Sample(i, k) => {
+                let card = card(i)?;
+                let row = &self.rows.placed[i].row;
+                match &row.kind {
+                    Kind::Choice(options) if pictured(row) => {
+                        let r = self.picture_rect(card, options.len(), k);
+                        Some(around(rect(r.left, r.top, r.right, r.bottom + PICTURE_NAME * s), 7.0))
+                    }
+                    _ => Some(card),
+                }
+            }
+        }
+    }
+
+    /// The row whose switch or slider is held down.
+    fn held(&self) -> Option<&'static str> {
+        if self.input.tab_drag.is_some() {
+            return Some("tabs");
+        }
+        let i = match (self.input.dragging, self.input.pressed) {
+            (Some(i), _) | (None, Some(Hit::Row(i))) => i,
+            _ => return None,
+        };
+        self.rows.placed.get(i).map(|p| p.row.key)
+    }
+
+    /// How far row `key`'s knob has swollen.
+    fn swell(&self, key: &str) -> f32 {
+        self.motion.holds.iter().find(|h| h.0 == key).map_or(0.0, |h| h.1)
+    }
+
+    /// The place of the tab on show, from the left.
+    fn tab_on(&self) -> Option<f32> {
+        self.rows.tabs.iter().position(|t| Some(t.0) == self.navigation.sub).map(|i| i as f32)
+    }
+
+    /// Where the pill is going: under the pointer while it's dragged, else to the tab on show.
+    fn pill_at(&self) -> Option<f32> {
+        match (self.input.tab_drag.as_ref().filter(|d| d.moved), self.rows.tabs.first()) {
+            (Some(d), Some((_, _, first))) => Some(tab_under(d.x, first.left, first.right - first.left, self.rows.tabs.len())),
+            _ => self.tab_on(),
         }
     }
 
@@ -2477,7 +3310,32 @@ impl Settings {
 
     // ------------------------------------------------------------------ drawing
 
+    /// Another kind of background: the page as it was stays on top and fades out, over the new one.
+    fn fade_over(&mut self) -> Result<()> {
+        let kind = self.document.cfg.background_kind();
+        let was = std::mem::replace(&mut self.art.kind, kind);
+        if was.is_empty() || was == self.art.kind || crate::motion::reduced() {
+            return Ok(());
+        }
+        let (surface, sprite) = canvas(&self.gfx, self.w, self.h)?;
+        self.faded();
+        let all = self.gfx.root.Children()?;
+        all.InsertBelow(&sprite, &self.art.sprite)?;
+        self.gfx.cross_fade(&self.art.sprite.cast()?, &[&sprite.cast()?])?;
+        self.art.surface = surface;
+        self.art.leaving = Some(std::mem::replace(&mut self.art.sprite, sprite));
+        unsafe { SetTimer(self.hwnd, TIMER_FADED, crate::gfx::CROSS_FADE_MS + 60, None) };
+        Ok(())
+    }
+
+    fn faded(&mut self) {
+        if let Some(old) = self.art.leaving.take() {
+            let _ = self.gfx.root.Children().and_then(|c| c.Remove(&old));
+        }
+    }
+
     fn draw(&mut self) {
+        let _ = self.fade_over();
         let next = SettingsBackdrop::new(&self.document.cfg, self.dark);
         if next.material != self.backdrop.material {
             self.backdrop = SettingsBackdrop::apply(self.hwnd, &self.document.cfg, self.dark);
@@ -2492,7 +3350,10 @@ impl Settings {
             return;
         }
         self.layout();
-        let _ = self.paint();
+        let _ = self.prepare_pictures();
+        let _ = self.prepare_styles();
+        self.motion.dirty = None;
+        let _ = self.paint(None);
     }
 
     /// Only the hover, a knob or the scroll position moved: paint again without measuring
@@ -2501,7 +3362,7 @@ impl Settings {
         if self.rows.placed.is_empty() {
             self.draw();
         } else {
-            let _ = self.paint();
+            let _ = self.paint(None);
         }
     }
 
@@ -2515,7 +3376,7 @@ impl Settings {
             let bitmap = ctx.CreateBitmap(size,None,0,&crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET))?;
             ctx.SetTarget(&bitmap);
             ctx.BeginDraw();
-            let result = self.paint_into(ctx.clone(), POINT::default(), true);
+            let result = self.paint_into(ctx.clone(), POINT::default(), true, None);
             ctx.EndDraw(None,None)?;
             ctx.SetTarget(None::<&ID2D1Image>);
             result?;
@@ -2531,18 +3392,54 @@ impl Settings {
         }
     }
 
-    fn paint(&self) -> Result<()> {
-        let interop: ICompositionDrawingSurfaceInterop = self.art.surface.cast()?;
+    /// The whole window as it looks now, to move in its place.
+    fn picture(&self) -> Result<CompositionDrawingSurface> {
+        let surface = self.gfx.new_surface(self.w, self.h)?;
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
-        let result = self.paint_into(ctx,off,false);
+        let (ctx, drawing) = crate::gfx::begin_draw(&surface.cast()?, &mut off)?;
+        let result = self.paint_into(ctx.clone(), off, true, None);
+        drawing.end()?;
+        result.map(|_| surface)
+    }
+
+    /// Paints the window, or only `part` of it.
+    fn paint(&self, part: Option<D2D_RECT_F>) -> Result<()> {
+        let interop: ICompositionDrawingSurfaceInterop = self.art.surface.cast()?;
+        let part = part.map(|r| RECT {
+            left: (r.left.floor() as i32).max(0),
+            top: (r.top.floor() as i32).max(0),
+            right: (r.right.ceil() as i32).min(self.w as i32),
+            bottom: (r.bottom.ceil() as i32).min(self.h as i32),
+        });
+        if part.is_some_and(|r| r.right <= r.left || r.bottom <= r.top) {
+            return Ok(());
+        }
+        let mut off = POINT::default();
+        let (ctx, drawing) = crate::gfx::begin_draw_part(&interop, part.as_ref(), &mut off)?;
+        let part = part.map(|r| {
+            off = POINT { x: off.x - r.left, y: off.y - r.top };
+            let part = rect(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
+            unsafe {
+                ctx.SetDpi(96.0, 96.0);
+                ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
+                ctx.PushAxisAlignedClip(&part, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
+            part
+        });
+        let result = self.paint_into(ctx.clone(), off, false, part);
+        if part.is_some() {
+            unsafe { ctx.PopAxisAlignedClip() };
+        }
         drawing.end()?;
         result
     }
 
-    fn paint_into(&self, ctx: ID2D1DeviceContext, off: POINT, opaque: bool) -> Result<()> {
+    /// Draws the window. With `part`, only what reaches into it needs drawing (the caller keeps
+    /// the drawing inside it).
+    fn paint_into(&self, ctx: ID2D1DeviceContext, off: POINT, opaque: bool, part: Option<D2D_RECT_F>) -> Result<()> {
         let s = self.s;
-        let accent = if self.dark { rgba(0.94, 0.74, 0.87, 1.0) } else { self.accent };
+        let soft = self.soft();
+        let accent = if soft { soft::accent(self.dark) } else if self.dark { rgba(0.94, 0.74, 0.87, 1.0) } else { self.accent };
         let pal = palette(self.dark, accent);
         let Some(f) = self.art.fonts.as_ref() else { return Ok(()) };
         unsafe {
@@ -2589,32 +3486,41 @@ impl Settings {
                     ctx.DrawText(&wide(t), fmt, &r, &brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     Ok(())
                 };
+                let pen = soft::Pen { ctx: &ctx, s, dark: self.dark, pal: &pal };
+                let seen = |r: D2D_RECT_F| part.is_none_or(|p| meets(&p, &rect(r.left - 6.0 * s, r.top - 6.0 * s, r.right + 6.0 * s, r.bottom + 6.0 * s)));
+                let white = rgba(1.0, 1.0, 1.0, 1.0);
                 let lead = DWRITE_TEXT_ALIGNMENT_LEADING;
                 let centre = DWRITE_TEXT_ALIGNMENT_CENTER;
                 let trail = DWRITE_TEXT_ALIGNMENT_TRAILING;
 
                 let [r, g, b] = sidebar_rgb(self.dark).map(|channel| channel as f32 / 255.0);
                 fill_rr(rect(0.0, 0.0, NAV_W * s, self.h), 0.0, rgba(r, g, b, self.backdrop.sidebar_alpha), 1.0)?;
-                if let Some(logo) = &self.art.logo {
+                if let Some(logo) = self.art.logo.as_ref().filter(|_| !soft) {
                     let dest = rect(20.0 * s, 27.0 * s, 48.0 * s, 55.0 * s);
                     ctx.DrawBitmap(logo, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
                 }
-                text("Not Another Dock", &f.section, rect(58.0 * s, 20.0 * s, 212.0 * s, 62.0 * s), pal.text, 1.0, lead, true)?;
+                if !soft {
+                    text("Not Another Dock", &f.section, rect(58.0 * s, 20.0 * s, 212.0 * s, 62.0 * s), pal.text, 1.0, lead, true)?;
+                }
                 // The search box, like Windows Settings' "Find a setting".
-                {
+                if seen(self.search_rect()) {
                     let r = self.search_rect();
                     let typing = match &self.input.editing {
                         Some(("search", t)) => Some(t),
                         _ => None,
                     };
-                    let field = if self.dark { rgba(0.0, 0.0, 0.0, 0.16) } else { pal.ctl };
-                    fill_rr(r, 7.0 * s, field, 1.0)?;
-                    if typing.is_none() {
-                        fill_rr(r, 4.0 * s, pal.subtle, self.glow(Hit::Search) * 0.6)?;
-                    }
-                    stroke_rr(r, 7.0 * s, pal.ctl_stroke, 1.0)?;
-                    if typing.is_some() {
-                        fill_rr(rect(r.left + 1.0 * s, r.bottom - 2.0 * s, r.right - 1.0 * s, r.bottom), 1.0 * s, pal.accent, 1.0)?;
+                    if soft {
+                        pen.field(r, 15.0 * s, typing.is_some(), 1.0)?;
+                    } else {
+                        let field = if self.dark { rgba(0.0, 0.0, 0.0, 0.16) } else { pal.ctl };
+                        fill_rr(r, 7.0 * s, field, 1.0)?;
+                        if typing.is_none() {
+                            fill_rr(r, 4.0 * s, pal.subtle, self.glow(Hit::Search) * 0.6)?;
+                        }
+                        stroke_rr(r, 7.0 * s, pal.ctl_stroke, 1.0)?;
+                        if typing.is_some() {
+                            fill_rr(rect(r.left + 1.0 * s, r.bottom - 2.0 * s, r.right - 1.0 * s, r.bottom), 1.0 * s, pal.accent, 1.0)?;
+                        }
                     }
                     text("\u{E721}", &f.chevron, rect(r.left, r.top, r.left + 34.0 * s, r.bottom), pal.text2, 1.0, centre, true)?;
                     let inner = rect(r.left + 32.0 * s, r.top + 2.0 * s, r.right - 12.0 * s, r.bottom - 2.0 * s);
@@ -2632,7 +3538,7 @@ impl Settings {
                         }
                     }
                     let value = self.query_now();
-                    let (shown, colour) = if value.is_empty() && typing.is_none() { ("Find  ·  Ctrl+F".to_string(), pal.text2) } else { (value, pal.text) };
+                    let (shown, colour) = if value.is_empty() && typing.is_none() { (if soft { "Search" } else { "Find  ·  Ctrl+F" }.to_string(), pal.text2) } else { (value, pal.text) };
                     fmt.SetTextAlignment(lead)?;
                     fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -2646,6 +3552,16 @@ impl Settings {
                 // Navigation pane, straight on the Mica.
                 for (i, (icon, name)) in PAGES.iter().enumerate() {
                     let r = self.nav_rect(i);
+                    if !seen(r) {
+                        continue;
+                    }
+                    if soft {
+                        let active = self.navigation.page == i;
+                        let tile = pen.page(i, r, active, self.glow(Hit::Nav(i)))?;
+                        text(icon, &f.chevron, tile, white, 1.0, centre, true)?;
+                        text(name, &f.body, rect(r.left + 38.0 * s, r.top, r.right, r.bottom), if active { white } else { pal.text }, 1.0, lead, true)?;
+                        continue;
+                    }
                     // The hover highlight fades in and out; the page on show keeps it.
                     let lit = if i == self.navigation.page { 1.0 } else { self.glow(Hit::Nav(i)) };
                     if lit > 0.0 {
@@ -2665,9 +3581,19 @@ impl Settings {
                 let layer = rect(nav_w, 0.0, self.w + 16.0 * s, self.h + 16.0 * s);
                 let surface = self.backdrop.surface;
                 fill_rr(layer, 0.0, surface, 1.0)?;
-                fill_rr(rect(nav_w, 0.0, nav_w + s, self.h), 0.0, pal.text, 0.09)?;
+                if soft {
+                    pen.sidebar_edge(nav_w, self.h)?;
+                } else {
+                    fill_rr(rect(nav_w, 0.0, nav_w + s, self.h), 0.0, pal.text, 0.09)?;
+                }
                 let maximize = if IsZoomed(self.hwnd).as_bool() { "\u{E923}" } else { "\u{E922}" };
                 for (index, glyph) in ["\u{E921}", maximize, "\u{E8BB}"].iter().enumerate() {
+                    if soft {
+                        // The mouse over one shows the signs on all three.
+                        let lit = (0..3).map(|i| self.glow(Hit::Caption(i))).fold(0.0, f32::max);
+                        pen.caption(index, self.input.pressed == Some(Hit::Caption(index)), lit, IsZoomed(self.hwnd).as_bool())?;
+                        continue;
+                    }
                     let bounds = self.caption_rect(index);
                     let hover = self.glow(Hit::Caption(index));
                     let bg = if index == 2 { rgba(0.78, 0.13, 0.2, 1.0) } else { pal.subtle };
@@ -2675,52 +3601,115 @@ impl Settings {
                     let ink = if index == 2 && hover > 0.5 { rgba(1.0, 1.0, 1.0, 1.0) } else { pal.text2 };
                     text(glyph, &f.chevron, bounds, ink, 1.0, centre, true)?;
                 }
-                ctx.PushAxisAlignedClip(&rect(nav_w + 1.0, 28.0 * s, self.w, self.h), D2D1_ANTIALIAS_MODE_ALIASED);
+                ctx.PushAxisAlignedClip(&rect(nav_w + 1.0, if soft { 0.0 } else { 28.0 * s }, self.w, self.h), D2D1_ANTIALIAS_MODE_ALIASED);
                 let dy = -self.navigation.scroll;
-                let left = nav_w + 40.0 * s;
+                let left = self.column().0;
                 let (ty0, ta) = self.entrance(0);
                 // Sliding in sideways (a card's page opening, or back from one).
                 let slide_to = |i: usize| ctx.SetTransform(&Matrix3x2::translation(off.x as f32 + self.entrance_x(i), off.y as f32));
                 slide_to(0);
                 let title_y = ty0 + if self.rows.tabs.is_empty() { dy } else { 0.0 };
                 let (t0, t1) = (28.0 * s + title_y, 68.0 * s + title_y);
-                match self.rows.crumb {
+                let title_seen = seen(rect(nav_w, t0, self.w, t1));
+                if soft && title_seen {
+                    let arrow = |forward: bool, there: bool, hit: Hit| {
+                        let lit = if self.input.pressed == Some(hit) { 2.0 } else { self.glow(hit) };
+                        pen.arrow(shifted(&soft::arrow_rect(forward, left, s), title_y), forward, there, lit, ta)
+                    };
+                    let (a, b) = (soft::arrow_rect(false, left, s), soft::arrow_rect(true, left, s));
+                    pen.raised(shifted(&rect(a.left, a.top, b.right, b.bottom), title_y), 0.0, false, ta)?;
+                    arrow(false, !self.navigation.past.is_empty(), Hit::Past)?;
+                    arrow(true, !self.navigation.future.is_empty(), Hit::Future)?;
+                }
+                let title_left = left + if soft { soft::ARROWS * s } else { 0.0 };
+                match self.rows.crumb.filter(|_| title_seen) {
                     // On a card's own page: a back arrow, then "Page › Card".
                     Some((child, parent_w)) => {
                         let lit = self.glow(Hit::Back);
                         let arrow = rect(left, t0 + 2.0 * s, left + 36.0 * s, t1 - 2.0 * s);
-                        if lit > 0.0 {
+                        if soft {
+                            // (The two arrows are there already.)
+                        } else if lit > 0.0 {
                             let c = if self.input.pressed == Some(Hit::Back) { pal.subtle_press } else { pal.subtle };
                             fill_rr(arrow, 4.0 * s, c, lit * ta)?;
                         }
-                        text("\u{E72B}", &f.nav_icon, arrow, pal.text, ta, centre, true)?;
-                        let x = left + 48.0 * s;
+                        if !soft {
+                            text("\u{E72B}", &f.nav_icon, arrow, pal.text, ta, centre, true)?;
+                        }
+                        let x = if soft { title_left } else { left + 48.0 * s };
                         text(PAGES[self.navigation.page].1, &f.title, rect(x, t0, x + parent_w + 4.0 * s, t1), if lit > 0.5 { pal.text } else { pal.text2 }, ta, lead, true)?;
                         let x = x + parent_w;
                         text("\u{E76C}", &f.nav_icon, rect(x + 6.0 * s, t0 + 4.0 * s, x + 34.0 * s, t1), pal.text2, ta, centre, true)?;
                         text(child, &f.title, rect(x + 40.0 * s, t0, self.w, t1), pal.text, ta, lead, true)?;
                     }
-                    None => {
+                    None if title_seen => {
                         let title = if self.query_now().trim().is_empty() { PAGES[self.navigation.page].1 } else { "Search results" };
-                        text(title, &f.title, rect(left, t0, self.w, t1), pal.text, ta, lead, true)?
+                        text(title, &f.title, rect(title_left, t0, self.w, t1), pal.text, ta, lead, true)?
                     }
+                    None => {}
                 }
-                if !self.rows.tabs.is_empty() {
+                if !self.rows.tabs.is_empty() && seen(rect(nav_w, 28.0 * s + ty0, self.w, 126.0 * s + ty0)) {
                     let offset = ty0;
                     let reset = shifted(&self.reset_rect(), offset);
                     fill_rr(reset, 6.0*s, pal.subtle, self.glow(Hit::Reset)*ta)?;
-                    text("\u{E72C}", &f.chevron, rect(reset.left, reset.top, reset.left+32.0*s, reset.bottom), pal.text2, ta, centre, true)?;
-                    let label = if self.navigation.page == 0 { "Reset section" } else { "Reset page" };
-                    text(label, &f.caption, rect(reset.left+32.0*s, reset.top, reset.right, reset.bottom), pal.text2, ta, lead, true)?;
+                    let sign = if soft { 32.0 } else { 28.0 } * s;
+                    text("\u{E72C}", &f.chevron, rect(reset.left, reset.top, reset.left + sign, reset.bottom), pal.text2, ta, centre, true)?;
+                    text(self.reset_label(), &f.caption, rect(reset.left + sign, reset.top, reset.right, reset.bottom), pal.text2, ta, lead, true)?;
                     let base = 116.0*s + offset;
-                    fill_rr(rect(left, base-s, self.w-40.0*s, base), 0.0, pal.text, 0.10*ta)?;
-                    for &(index, title, tab) in &self.rows.tabs {
-                        let tab = shifted(&tab, offset);
-                        let active = Some(index) == self.navigation.sub;
-                        let tint = if active { pal.accent } else if self.input.hover == Some(Hit::Tab(index)) { pal.text } else { pal.text2 };
-                        text(title, &f.body, tab, tint, ta, lead, true)?;
-                        if active {
-                            fill_rr(rect(tab.left, base-2.0*s, tab.right, base), s, pal.accent, ta)?;
+                    let names = || -> Result<()> {
+                        for &(index, title, tab) in &self.rows.tabs {
+                            let tab = shifted(&tab, offset);
+                            let active = Some(index) == self.navigation.sub;
+                            let tint = if active { pal.accent } else if self.input.hover == Some(Hit::Tab(index)) { pal.text } else { pal.text2 };
+                            if soft {
+                                text(title, &f.body, tab, if active { pal.text } else { tint }, ta, centre, true)?;
+                                continue;
+                            }
+                            text(title, &f.body, tab, tint, ta, lead, true)?;
+                            if active {
+                                fill_rr(rect(tab.left, base-2.0*s, tab.right, base), s, pal.accent, ta)?;
+                            }
+                        }
+                        Ok(())
+                    };
+                    match (soft, self.rows.tabs.first(), self.rows.tabs.last()) {
+                        (true, Some(a), Some(b)) => {
+                            let x = self.motion.tab.1 * (a.2.right - a.2.left);
+                            let on = shifted(&rect(a.2.left + x, a.2.top, a.2.right + x, a.2.bottom), offset);
+                            let bar = shifted(&rect(a.2.left, a.2.top, b.2.right, a.2.bottom), offset);
+                            // Glass while it's held, and on its way to another tab.
+                            let away = self.tab_on().map_or(0.0, |t| ((t - self.motion.tab.1).abs() * 2.0).min(1.0));
+                            let glass = self.swell("tabs").max(away);
+                            pen.tab_bar(bar, ta)?;
+                            if glass <= 0.0 {
+                                pen.tab_pill(on, ta)?;
+                            }
+                            names()?;
+                            if glass > 0.0 {
+                                // The words under the glass bend with the rest: it needs them as a picture.
+                                let lag = (self.pill_at().unwrap_or(self.motion.tab.1) - self.motion.tab.1).abs();
+                                let words = soft::Words::new(&ctx, bar.right - bar.left + 1.0, bar.bottom - bar.top + 1.0, &|to| {
+                                    let brush = to.CreateSolidColorBrush(&pal.text, None)?;
+                                    f.body.SetTextAlignment(centre)?;
+                                    f.body.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                                    f.body.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                                    for (index, title, tab) in &self.rows.tabs {
+                                        let lit = Some(*index) == self.navigation.sub || self.input.hover == Some(Hit::Tab(*index));
+                                        brush.SetColor(if lit { &pal.text } else { &pal.text2 });
+                                        let at = shifted(tab, offset);
+                                        // (Pixel for pixel where the page has them, so they stay as sharp.)
+                                        let (x, y) = (bar.left.floor(), bar.top.floor());
+                                        let at = rect(at.left - x, at.top - y, at.right - x, at.bottom - y);
+                                        to.DrawText(&wide(title), &f.body, &at, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                                    }
+                                    Ok(())
+                                })?;
+                                pen.tab_drop(on, bar, &words, glass, lag, ta)?;
+                            }
+                        }
+                        _ => {
+                            fill_rr(rect(left, base-s, left+self.column().1, base), 0.0, pal.text, 0.10*ta)?;
+                            names()?;
                         }
                     }
                 }
@@ -2732,45 +3721,70 @@ impl Settings {
                     let below = self.rows.placed.iter().position(|p| p.card.top > *y).unwrap_or(self.rows.placed.len());
                     slide_to(below + 1);
                     let (hy, ha) = self.entrance(below + 1);
-                    text(hd, &f.section, rect(left, y + dy + hy, self.w, y + 20.0 * s + dy + hy), pal.text, ha, lead, false)?;
+                    if !seen(rect(left, y + dy + hy, self.w, y + 20.0 * s + dy + hy)) {
+                        continue;
+                    }
+                    text(hd, &f.section, rect(left + if soft { soft::INSET * s } else { 0.0 }, y + dy + hy, self.w, y + 20.0 * s + dy + hy), pal.text, ha, lead, false)?;
                 }
                 for (i, p) in self.rows.placed.iter().enumerate() {
                     let (ey, ea) = self.entrance(i + 1);
                     slide_to(i + 1);
                     let card = shifted(&p.card, dy + ey);
-                    if card.bottom < 0.0 || card.top > self.h {
+                    if card.bottom < 0.0 || card.top > self.h || !seen(card) {
                         continue;
                     }
                     let a = if p.row.enabled { 1.0 } else { 0.4 } * ea;
                     let link = matches!(p.row.kind, Kind::Open { .. } | Kind::Jump { .. });
-                    if link {
+                    if soft {
+                        let lit = if link { self.glow(Hit::Open(i)) + if self.input.pressed == Some(Hit::Open(i)) { 0.8 } else { 0.0 } } else { 0.0 };
+                        pen.row(card, p.ends.0, p.ends.1, lit, ea)?;
+                    } else if link {
                         fill_rr(card, 7.0 * s, pal.card, ea)?;
                     } else if i > 0 {
                         fill_rr(rect(card.left, card.top, card.right, card.top + s), 0.0, pal.text, 0.09 * ea)?;
                     }
+                    // (Round a row with no card of its own: the words start at the column's edge.)
+                    let lit_r = if soft || link { card } else { rect(card.left - 8.0 * s, card.top, card.right + 8.0 * s, card.bottom) };
                     // Cards you can use light up softly under the mouse.
                     let g = if p.row.enabled && !matches!(p.row.kind, Kind::Note) { self.glow(Hit::Row(i)).max(self.glow(Hit::Open(i))) } else { 0.0 };
-                    if self.input.pressed == Some(Hit::Open(i)) {
-                        fill_rr(card, 4.0 * s, pal.subtle_press, ea)?;
+                    if soft {
+                        // (Lit with its background, above.)
+                    } else if self.input.pressed == Some(Hit::Open(i)) {
+                        fill_rr(lit_r, 4.0 * s, pal.subtle_press, ea)?;
                     } else if g > 0.0 {
-                        fill_rr(card, 4.0 * s, pal.subtle, g * 0.7 * ea)?;
+                        fill_rr(lit_r, 4.0 * s, pal.subtle, g * 0.7 * ea)?;
                     }
-                    if link { stroke_rr(card, 7.0 * s, pal.card_stroke, ea)?; }
+                    if link && !soft { stroke_rr(card, 7.0 * s, pal.card_stroke, ea)?; }
                     if self.input.focus == Some((i,p.row.key)) && p.row.enabled {
-                        stroke_rr(card, 6.0*s, pal.accent, ea)?;
+                        stroke_rr(lit_r, 6.0*s, pal.accent, ea)?;
                     }
                     // Just found by search: lit up in the accent colour, then fading.
                     if let Some(lit) = self.navigation.flash.filter(|f| f.0 == p.row.key).map(|f| 1.0 - ((f.1.elapsed().as_secs_f32() * 1000.0 - FLASH_MS / 2.0) / (FLASH_MS / 2.0)).clamp(0.0, 1.0)) {
-                        fill_rr(card, 4.0 * s, pal.accent, 0.14 * lit * ea)?;
-                        stroke_rr(card, 4.0 * s, pal.accent, lit * ea)?;
+                        fill_rr(lit_r, 4.0 * s, pal.accent, 0.14 * lit * ea)?;
+                        stroke_rr(lit_r, 4.0 * s, pal.accent, lit * ea)?;
                     }
                     if link {
                         text(p.row.icon, &f.card_icon, rect(card.left + 14.0*s, card.top, card.left + 44.0*s, card.bottom), pal.text, a, centre, true)?;
                     }
-                    let text_left = card.left + if link { 58.0 } else { 2.0 } * s;
+                    if let (true, Kind::Choice(options)) = (pictured(&p.row), &p.row.kind) {
+                        let current = self.get_choice(p.row.key);
+                        for (k, (value, name)) in options.iter().enumerate() {
+                            let r = self.picture_rect(card, options.len(), k);
+                            if !seen(rect(r.left, r.top, r.right, r.bottom + PICTURE_NAME * s)) {
+                                continue;
+                            }
+                            let held = self.input.pressed == Some(Hit::Sample(i, k));
+                            let real = if p.row.key == "background" { self.art.pictures.made.as_ref().and_then(|m| m.1.get(k)) } else { self.art.pictures.styles.as_ref().and_then(|m| m.1.get(k)) };
+                            pen.glass_picture(value, real, r, *value == current, self.glow(Hit::Sample(i, k)), held, if soft { 10.0 } else { 6.0 }, a)?;
+                            text(name, &f.caption, rect(r.left - 6.0 * s, r.bottom + 5.0 * s, r.right + 6.0 * s, r.bottom + 24.0 * s), pal.text, a, centre, true)?;
+                        }
+                        continue;
+                    }
+                    let text_left = card.left + if link { 58.0 } else if soft { soft::INSET } else { 0.0 } * s;
                     if !self.art.samples.is_empty() && matches!(p.row.kind, Kind::Choice(_)) && matches!(p.row.key, "icon_style" | "icon_shape") {
                         let style = p.row.key == "icon_style";
-                        let title = if style { rect(text_left, card.top, card.right, card.top + 22.0*s) }
+                        let top = card.top + if soft { 10.0 * s } else { 0.0 };
+                        let title = if style { rect(text_left, top, card.right, top + 22.0*s) }
                             else { rect(text_left, card.top, card.right - 310.0*s, card.bottom) };
                         text(&p.row.title, &f.body, title, pal.text, a, lead, true)?;
                         let current = self.get_choice(p.row.key);
@@ -2795,7 +3809,7 @@ impl Settings {
                         continue;
                     }
                     let ctl = shifted(&p.ctl, dy + ey);
-                    let text_right = if matches!(p.row.kind, Kind::Note) { card.right - 16.0 * s } else { ctl.left - 24.0 * s };
+                    let text_right = if matches!(p.row.kind, Kind::Note) { card.right - if soft { 16.0 } else { 0.0 } * s } else { ctl.left - 24.0 * s };
                     let text_h = p.title_h + if p.desc_h > 0.0 { p.desc_h + s } else { 0.0 };
                     let ty = card.top + ((card.bottom - card.top) - text_h) / 2.0;
                     text(&p.row.title, &f.body, rect(text_left, ty, text_right, ty + p.title_h + 2.0), pal.text, a, lead, false)?;
@@ -2810,6 +3824,9 @@ impl Settings {
                         text("\u{E76C}", &f.chevron, rect(card.right - 40.0 * s, card.top, card.right - 16.0 * s, card.bottom), pal.text2, a, centre, true)?;
                     }
                     match &p.row.kind {
+                        Kind::Toggle | Kind::Open { switch: true, .. } if soft => {
+                            pen.switch(ctl, self.knob(p.row.key), self.swell(p.row.key), a)?;
+                        }
                         Kind::Toggle | Kind::Open { switch: true, .. } => {
                             let on = self.get_bool(p.row.key);
                             let t = self.knob(p.row.key);
@@ -2841,6 +3858,10 @@ impl Settings {
                             let (x0, x1) = (ctl.left + 10.0 * s, ctl.right - 10.0 * s);
                             let frac = ((v - min) / (max - min)).clamp(0.0, 1.0);
                             let tx = x0 + frac * (x1 - x0);
+                            if soft {
+                                pen.slider(x0, x1, cy, frac, self.swell(p.row.key), a)?;
+                                continue;
+                            }
                             fill_rr(rect(x0, cy - 2.0 * s, x1, cy + 2.0 * s), 2.0 * s, pal.strong, a)?;
                             fill_rr(rect(x0, cy - 2.0 * s, tx, cy + 2.0 * s), 2.0 * s, pal.accent, a)?;
                             let radius = (7.5 + g) * s;
@@ -2848,13 +3869,17 @@ impl Settings {
                             circle(tx, cy, radius, pal.text, a)?;
                         }
                         Kind::Choice(options) => {
-                            if pressed {
-                                fill_rr(ctl, 4.0 * s, pal.ctl_press, a)?;
+                            if soft {
+                                pen.list_box(ctl, g, pressed, a)?;
                             } else {
-                                fill_rr(ctl, 4.0 * s, pal.ctl, a)?;
-                                fill_rr(ctl, 4.0 * s, pal.subtle, g * 0.6 * a)?;
+                                if pressed {
+                                    fill_rr(ctl, 4.0 * s, pal.ctl_press, a)?;
+                                } else {
+                                    fill_rr(ctl, 4.0 * s, pal.ctl, a)?;
+                                    fill_rr(ctl, 4.0 * s, pal.subtle, g * 0.6 * a)?;
+                                }
+                                stroke_rr(ctl, 4.0 * s, pal.ctl_stroke, a)?;
                             }
-                            stroke_rr(ctl, 4.0 * s, pal.ctl_stroke, a)?;
                             let cur = self.get_choice(p.row.key);
                             let label = options.iter().find(|o| o.0 == cur).map_or(cur.clone(), |o| o.1.clone());
                             // On one line, cut short with "…" if it doesn't fit.
@@ -2865,22 +3890,29 @@ impl Settings {
                             let sign = self.art.dwrite.CreateEllipsisTrimmingSign(fmt).ok();
                             let cut = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
                             fmt.SetTrimming(&cut, sign.as_ref())?;
-                            ctx.DrawText(&wide(&label), fmt, &rect(ctl.left + 12.0 * s, ctl.top, ctl.right - 36.0 * s, ctl.bottom), &brush(pal.text, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                            ctx.DrawText(&wide(&label), fmt, &rect(ctl.left + 12.0 * s, ctl.top, ctl.right - if soft { 26.0 } else { 36.0 } * s, ctl.bottom), &brush(pal.text, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                             let none = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_NONE, delimiter: 0, delimiterCount: 0 };
                             fmt.SetTrimming(&none, None::<&IDWriteInlineObject>)?;
+                            if soft {
+                                continue;
+                            }
                             // The chevron dips while pressed, as if the list is about to drop.
                             let dip = if pressed { 2.0 * s } else { 0.0 };
                             text("\u{E70D}", &f.chevron, rect(ctl.right - 36.0 * s, ctl.top + dip, ctl.right - 8.0 * s, ctl.bottom + dip), pal.text2, a, centre, true)?;
                         }
                         Kind::Text(placeholder) => {
                             let editing = self.input.editing.as_ref().filter(|e| e.0 == p.row.key).map(|e| &e.1);
-                            fill_rr(ctl, 4.0 * s, pal.ctl, a)?;
-                            if editing.is_none() {
-                                fill_rr(ctl, 4.0 * s, pal.subtle, g * 0.6 * a)?;
+                            if soft {
+                                pen.field(ctl, 8.0 * s, editing.is_some(), a)?;
+                            } else {
+                                fill_rr(ctl, 4.0 * s, pal.ctl, a)?;
+                                if editing.is_none() {
+                                    fill_rr(ctl, 4.0 * s, pal.subtle, g * 0.6 * a)?;
+                                }
+                                stroke_rr(ctl, 4.0 * s, pal.ctl_stroke, a)?;
                             }
-                            stroke_rr(ctl, 4.0 * s, pal.ctl_stroke, a)?;
                             // Typing in it: an accent line along the bottom, like Windows' own boxes.
-                            if editing.is_some() {
+                            if editing.is_some() && !soft {
                                 fill_rr(rect(ctl.left + 1.0 * s, ctl.bottom - 2.0 * s, ctl.right - 1.0 * s, ctl.bottom), 1.0 * s, pal.accent, a)?;
                             }
                             let (_, shift) = self.text_view(i);
@@ -2908,6 +3940,11 @@ impl Settings {
                             ctx.PopAxisAlignedClip();
                         }
                         Kind::Button(label) => {
+                            if soft {
+                                pen.raised(ctl, g, pressed, a)?;
+                                text(label, &f.body, ctl, pal.text, a, centre, true)?;
+                                continue;
+                            }
                             if pressed {
                                 fill_rr(ctl, 4.0 * s, pal.ctl_press, a)?;
                             } else {
@@ -2976,6 +4013,27 @@ fn run(hwnd: HWND, action: Action) {
             },
             _ => {}
         },
+        Action::Button("bar_picture") => match library::bar_picture(hwnd) {
+            Ok(Some(file)) => {
+                match crate::barmark::keep(&file) {
+                    Ok(copy) => {
+                        with(|s| {
+                            s.document.cfg.top_bar.icon = "picture".into();
+                            s.document.cfg.top_bar.picture = copy.to_string_lossy().into_owned();
+                            s.save();
+                            s.draw();
+                        });
+                    }
+                    Err(why) => unsafe {
+                        MessageBoxW(hwnd, &HSTRING::from(why), w!("Your own icon"), MB_OK | MB_ICONWARNING);
+                    },
+                }
+            }
+            Err(error) => unsafe {
+                MessageBoxW(hwnd, &HSTRING::from(error.to_string()), w!("Your own icon"), MB_OK | MB_ICONWARNING);
+            },
+            _ => {}
+        },
         Action::Button("search_index") => crate::apps::launch(&crate::apps::system_program("control.exe"),"/name Microsoft.IndexingOptions"),
         Action::Button(key @ ("search_reset_learning" | "search_reset_files")) => {
             let files = key == "search_reset_files";
@@ -3023,6 +4081,13 @@ fn run(hwnd: HWND, action: Action) {
                 };
                 unsafe { MessageBoxW(hwnd, message, w!("Not Another Dock Diagnostics"), flags) };
             }
+        }
+        Action::Button("liquid_reset") => {
+            with(|s| {
+                s.document.cfg.appearance.reset_liquid();
+                s.save();
+                s.draw();
+            });
         }
         Action::Button("quit") => unsafe { PostQuitMessage(0) },
         Action::Button("reset") => {
@@ -3084,6 +4149,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let right = client.right as f32 / scale;
                 let hit = if y < 5.0 && !IsZoomed(hwnd).as_bool() {
                     if x < 8.0 { HTTOPLEFT } else if x > right - 8.0 { HTTOPRIGHT } else { HTTOP }
+                } else if with(|s| s.soft()) == Some(true) {
+                    let button = (0..3).any(|i| inside(&soft::caption_rect(i, 1.0), x, y));
+                    if !button && ((x < NAV_W && y < 50.0) || y < 28.0) { HTCAPTION } else { HTCLIENT }
                 } else if (x < NAV_W && y < 76.0) || (y < 28.0 && x < right - 126.0) {
                     HTCAPTION
                 } else {
@@ -3147,10 +4215,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_CAPTURECHANGED => {
                 with(|s| {
                     s.input.bar_drag = None;
+                    // A switch or the pill taken away mid-drag goes back to where it was.
+                    if s.input.toggle_drag.take().is_some() | s.input.tab_drag.take().is_some() {
+                        s.input.pressed = None;
+                        s.draw();
+                        s.start_anim();
+                    }
                     if s.input.dragging.take().is_some() {
                         s.input.pressed = None;
                         s.save();
                         s.draw();
+                        s.start_anim();
                     }
                 });
                 LRESULT(0)
@@ -3195,7 +4270,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             // The mouse's back button.
             WM_XBUTTONUP => {
                 if ((wp.0 >> 16) & 0xFFFF) as u16 == XBUTTON1 {
-                    with(|s| s.back());
+                    with(|s| if s.soft() { s.travel(false) } else { s.back() });
+                } else {
+                    with(|s| s.soft() && s.travel(true));
                 }
                 LRESULT(1)
             }
@@ -3209,6 +4286,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with(|s| s.on_wheel(delta));
                 LRESULT(0)
             }
+            WM_APP_PICTURES => {
+                with(|s| s.draw());
+                LRESULT(0)
+            }
             WM_APP_FRAME => {
                 with(|s| {
                     if s.motion.frames.arrived(hwnd, WM_APP_FRAME, wp.0) {
@@ -3220,6 +4301,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
                 // Light/dark theme or accent colour changed.
                 with(|s| {
+                    // A new wallpaper: read it again for the pictures of the glass types.
+                    if msg == WM_SETTINGCHANGE && wp.0 == SPI_SETDESKWALLPAPER.0 as usize {
+                        s.art.pictures = Pictures::default();
+                    }
                     let (dark, accent) = theme();
                     s.dark = dark;
                     s.accent = accent;
@@ -3246,6 +4331,53 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
+            WM_CLOSE => {
+                grow::stop();
+                LEAVING.set(true);
+                if !IsIconic(hwnd).as_bool() && moves(hwnd, HOME.take(), false) {
+                    // (It's gone from the screen once its picture is there.)
+                    let _ = KillTimer(hwnd, TIMER_SHOW);
+                    SetTimer(hwnd, TIMER_GONE, 60, None);
+                    crate::refresh_soon();
+                    return LRESULT(0);
+                }
+                // Hidden first: the window has to be there for Windows to fade it out.
+                animated(hwnd, true);
+                let _ = KillTimer(hwnd, TIMER_SHOW);
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                SetTimer(hwnd, TIMER_GONE, 300, None);
+                crate::refresh_soon();
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_SHOW => {
+                let _ = KillTimer(hwnd, TIMER_SHOW);
+                if !moves(hwnd, PLACE.take(), true) {
+                    animated(hwnd, true);
+                    SetTimer(hwnd, TIMER_SHOWN, 400, None);
+                }
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(hwnd);
+                crate::refresh_soon();
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_SHOWN => {
+                let _ = KillTimer(hwnd, TIMER_SHOWN);
+                if IsWindowVisible(hwnd).as_bool() {
+                    animated(hwnd, false);
+                }
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_FADED => {
+                let _ = KillTimer(hwnd, TIMER_FADED);
+                with(|s| s.faded());
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_GONE => {
+                let _ = KillTimer(hwnd, TIMER_GONE);
+                LEAVING.set(false);
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
             WM_DESTROY => {
                 with(|s| {
                     s.commit_text();
@@ -3272,17 +4404,17 @@ mod tests {
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "glass_theme", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
-        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
+        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_follow", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_icon", "bar_picture", "bar_window_menu", "bar_search", "bar_date", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
         "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "stack_status_icons", "native_tray_menus",
         "tip_delay_ms", "hide_taskbar", "tips", "magic_lamp", "lamp_style", "bounce_on_launch", "reduce_motion", "anim_speed", "animation_ms", "popup_speed", "lamp_speed",
         "preview_speed", "display", "only_this_display_apps", "qs_brightness", "qs_brightness_all", "qs_volume", "qs_mic", "qs_devices", "qs_battery", "qs_tips",
-        "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "width:music", "weather",
-        "weather_city", "weather_fahrenheit", "width:weather", "resources", "resources_cpu", "resources_memory", "resources_gpu", "resources_network",
-        "width:resources", "stocks", "stocks_symbols", "width:stocks", "battery_hub", "battery_hub_hidden", "width:battery", "steam_downloads", "downloads_browsers", "width:steam", "codex_usage",
-        "codex_usage_setup", "width:codex_usage", "claude_usage", "claude_usage_signin", "claude_usage_setup", "width:claude_usage", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
+        "widget_style", "liquid_widgets", "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "bar:music", "weather",
+        "weather_city", "weather_fahrenheit", "bar:weather", "resources", "resources_cpu", "resources_memory", "resources_gpu", "resources_network",
+        "bar:resources", "stocks", "stocks_symbols", "bar:stocks", "battery_hub", "battery_hub_hidden", "bar:battery", "steam_downloads", "downloads_browsers", "bar:steam", "codex_usage",
+        "codex_usage_setup", "bar:codex_usage", "claude_usage", "claude_usage_signin", "claude_usage_setup", "bar:claude_usage", "calendar_links", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
         "diagnostics_copy", "diagnostics_discard", "setup", "open_file", "quit",
     ];
 
@@ -3320,6 +4452,15 @@ mod tests {
         let mut sorted = seen.clone();
         sorted.sort();
         let mut want = ALL_KEYS.to_vec();
+        // (These three are for the other glass types, and the last for a dock without the bar.)
+        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style" | "liquid_widgets"));
+        let mut barless = liquid();
+        barless.appearance.top_bar = false;
+        assert!(View { cfg: &barless, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "liquid_widgets");
+        let other = Config::default();
+        assert!(View { cfg: &other, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "widget_style");
+        let background = View { cfg: &other, startup: true, displays: &[] }.page(0).cards.swap_remove(2);
+        assert!(["steady_blur", "background_opacity"].iter().all(|key| background.sections[0].rows.iter().any(|r| r.key == *key)));
         if cfg!(feature = "store") {
             want.retain(|key| !matches!(*key, "startup" | "startup_mode" | "startup_tips" | "auto_update" | "check_update"));
             want.extend(["store_startup", "store_updates"]);
@@ -3346,18 +4487,43 @@ mod tests {
     }
 
     #[test]
+    fn each_card_of_the_look_resets_itself_only() {
+        let (d, start) = (Config::default(), liquid());
+        let titles: Vec<_> = View { cfg: &start, startup: true, displays: &[] }.page(0).cards.iter().map(|c| c.title).collect();
+        let mut changed = liquid();
+        changed.layout.icon_size += 9.0;
+        changed.appearance.indicator_style = "none".into();
+        changed.behavior.show_in_recordings = !d.behavior.show_in_recordings;
+        changed.layout.spacing += 3.0;
+        changed.top_bar.size = "large".into();
+        for title in &titles {
+            let mut c = changed.clone();
+            reset_look(&mut c, d.clone(), title);
+            let back = [
+                c.layout.icon_size == d.layout.icon_size,
+                c.appearance.indicator_style == d.appearance.indicator_style,
+                c.behavior.show_in_recordings == d.behavior.show_in_recordings,
+                c.layout.spacing == d.layout.spacing,
+                c.top_bar == d.top_bar,
+            ];
+            assert_eq!(back.iter().filter(|b| **b).count(), 1, "{title}");
+        }
+    }
+
+    #[test]
     fn long_pages_are_cards_and_short_ones_stay_flat() {
         let cfg = liquid();
         let v = View { cfg: &cfg, startup: true, displays: &[] };
         let titles = |p: usize| v.page(p).cards.iter().map(|c| c.title).collect::<Vec<_>>();
-        assert_eq!(titles(0), ["Icons", "Running app mark", "Background", "Shape & spacing"]);
+        assert_eq!(titles(0), ["Icons", "Running app mark", "Background", "Shape & spacing", "Top bar"]);
         assert_eq!(titles(1), ["Hiding", "Apps & previews", "Starting", "Displays", "OLED care"]);
         assert_eq!(titles(2), ["Effects", "Speed"]);
         assert!(titles(3).is_empty() && titles(4).is_empty());
         assert_eq!(titles(6), ["General", "Sources", "Excluded folders", "Add-ons", "Shortcuts"]);
         // One card per widget, in the dock's own order, each with its switch.
         let widgets = v.page(WIDGETS_PAGE).cards;
-        assert_eq!(widgets.len(), crate::widgets::WidgetId::ALL.len());
+        // (And the notification center's calendar after them.)
+        assert_eq!(widgets.len(), crate::widgets::WidgetId::ALL.len() + 1);
         for (card, id) in widgets.iter().zip(crate::widgets::WidgetId::ALL) {
             assert_eq!(card.title, id.title());
             assert!(card.switch.is_some());

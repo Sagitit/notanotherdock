@@ -34,6 +34,9 @@ pub struct Quote {
     pub market_open: bool,
     /// When the price is from (seconds since 1970).
     pub time: i64,
+    /// The day's prices so far, and yesterday's last.
+    pub points: Vec<f32>,
+    pub before: f32,
 }
 
 fn now_secs() -> i64 {
@@ -57,7 +60,9 @@ pub fn parse_quote_at(json: &[u8], now: i64) -> Option<Quote> {
     let market_open = matches!((at("start"), at("end")), (Some(a), Some(b)) if now >= a && now < b);
     let change_pct = if prev != 0.0 { (price - prev) / prev * 100.0 } else { 0.0 };
     let time = meta.get("regularMarketTime").and_then(|t| t.as_i64()).unwrap_or(now);
-    Some(Quote { symbol, name, price, change_pct, market_open, time })
+    let day = v["chart"]["result"][0]["indicators"]["quote"][0]["close"].as_array();
+    let points = day.into_iter().flatten().filter_map(|p| p.as_f64()).map(|p| p as f32).collect();
+    Some(Quote { symbol, name, price, change_pct, market_open, time, points, before: prev as f32 })
 }
 
 /// A price, short: 2 decimals, none past 10,000 (with a thousands comma), 4 under 1.
@@ -176,7 +181,7 @@ fn fetch(want: &[String]) {
     let mut got = Vec::new();
     let mut failed = false;
     for sym in want {
-        let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=1d", sym.replace('^', "%5E"));
+        let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=15m", sym.replace('^', "%5E"));
         match crate::net::get(&url, 512 * 1024, "application/json").ok().and_then(|b| parse_quote(&b)) {
             Some(q) => got.push(Quote { symbol: sym.clone(), ..q }),
             None => failed = true,
@@ -191,6 +196,13 @@ fn fetch(want: &[String]) {
         let old = std::mem::take(&mut st.quotes);
         st.quotes = want.iter().filter_map(|s| got.iter().chain(old.iter()).find(|q| &q.symbol == s).cloned()).collect();
     });
+}
+
+/// A quote picked in the panel: this and its place in the list.
+const QUOTE: usize = 100;
+
+fn open_quote(q: &Quote) {
+    crate::apps::launch(&format!("https://finance.yahoo.com/quote/{}", q.symbol.replace('^', "%5E")), "");
 }
 
 pub struct StocksWidget {
@@ -220,28 +232,15 @@ impl Drop for StocksWidget {
     }
 }
 
-/// Where one quote on show goes: `x` its left edge, `zone` the part that takes its clicks, `pill`
-/// the edges given to the hover pill (as much room each side of the quote).
-pub(crate) struct Place {
-    pub x: f32,
-    pub zone: [f32; 2],
-    pub pill: [f32; 2],
-}
-
-/// The quotes on show (`widths`, in order), centred as a row in glass `w` wide.
-pub(crate) fn places(widths: &[f32], w: f32, pad: f32, gap: f32) -> Vec<Place> {
-    let used = 2.0 * pad + widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
-    let mut x = ((w - used) / 2.0 + pad).round();
-    let n = widths.len();
-    let mut v = Vec::with_capacity(n);
-    for (k, &cw) in widths.iter().enumerate() {
-        let zone = [if k == 0 { 0.0 } else { x - gap / 2.0 }, if k + 1 == n { w } else { x + cw + gap / 2.0 }];
-        // A quote on its own has the whole glass, so its highlight fills it.
-        let pill = if n == 1 { [0.0, w] } else { [x - pad, x + cw + pad] };
-        v.push(Place { x, zone, pill });
+/// The left edges of the quotes on show (`widths`, in order), centred as a row in glass `w` wide.
+pub(crate) fn places(widths: &[f32], w: f32, gap: f32) -> Vec<f32> {
+    let used = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
+    let mut x = ((w - used) / 2.0).round();
+    widths.iter().map(|cw| {
+        let at = x;
         x += cw + gap;
-    }
-    v
+        at
+    }).collect()
 }
 
 /// Where a line `line` wide starts, to sit in the middle of a quote at `x`, `card` wide.
@@ -320,16 +319,27 @@ impl Widget for StocksWidget {
             // No quotes drawn: none can still be moving (or it would redraw every frame).
             self.flow.reset();
             let w = (2.0 * pad + measure(ctx, m, Face::Text, size)).ceil();
-            let (hover, pressed) = (ctx.hover == Some(0), ctx.pressed == Some(0));
-            paint(ctx, surface, w, |p| {
-                if hover {
-                    p.hover(0.0, w, pressed)?;
-                }
+                paint(ctx, surface, w, |p| {
                 p.text(m, pad, (p.h / 2.0).round(), w, Face::Text, size, p.ink(), 0.8)?;
                 Ok(())
             })?;
             self.shown.clear();
-            return Ok(Drawn { w, zones: vec![[0.0, w]], min: w, max: w, form: 0, page: 0 });
+            return Ok(Drawn { w, zones: vec![[0.0, w]], min: w, max: w, form: 0, page: 0, ..Default::default() });
+        }
+        if let Some(look) = ctx.cfg.dock_look() {
+            use crate::cards::win::chips;
+            let chips: Vec<_> = self.quotes.iter().map(|q| chips::Chip::Quote { symbol: q.symbol.clone(), price: price(q.price), change: change(q.change_pct), up: q.change_pct >= 0.0, points: q.points.clone(), old: self.stale }).collect();
+            let mut first = if ROTATE.load(Ordering::Relaxed) { self.turn % chips.len() } else { 0 };
+            let turn = chips::Turn { first: &mut first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
+            let shown = chips::draw(ctx, surface, look, &chips, turn)?;
+            // Just made too narrow for them all: they take turns from the first.
+            if !shown.all && !ROTATE.swap(true, Ordering::Relaxed) {
+                TURN.store(0, Ordering::Relaxed);
+                self.turn = 0;
+            }
+            ROTATE.store(!shown.all, Ordering::Relaxed);
+            self.shown = shown.items;
+            return Ok(shown.drawn);
         }
         // Each quote: the symbol and price over the change.
         let card = |q: &Quote| {
@@ -361,23 +371,18 @@ impl Widget for StocksWidget {
         self.shown = super::pages::shown(&widths, first, w - 2.0 * pad, gap);
         let fit = self.shown.len();
         let shown_w: Vec<f32> = self.shown.iter().map(|&k| widths[k]).collect();
-        let spots = places(&shown_w, w, pad, gap);
-        let zones: Vec<[f32; 2]> = spots.iter().map(|q| q.zone).collect();
+        let spots = places(&shown_w, w, gap);
         // Moved on to other quotes (scrolled, or their turn): they slide in whole, so the parts
         // don't also move. Otherwise (made wider or narrower) each quote glides to its place.
         if first != self.drawn_first {
             self.flow.jump();
             self.drawn_first = first;
         }
-        let target: Vec<(u32, f32, f32)> = self.shown.iter().zip(&spots).map(|(&k, q)| (k as u32, q.x - w / 2.0, 0.0)).collect();
+        let target: Vec<(u32, f32, f32)> = self.shown.iter().zip(&spots).map(|(&k, x)| (k as u32, x - w / 2.0, 0.0)).collect();
         let parts = self.flow.at(&target, std::time::Instant::now(), ctx.animate(), s);
         let alpha = if self.stale { 0.5 } else { 0.96 };
-        let (hover, pressed) = (ctx.hover, ctx.pressed);
         let quotes = &self.quotes;
         paint(ctx, surface, w, |p| {
-            if let Some(q) = hover.and_then(|h| spots.get(h)) {
-                p.hover(q.pill[0], q.pill[1], pressed == hover)?;
-            }
             let mid = (p.h / 2.0).round();
             for part in &parts {
                 let k = part.id as usize;
@@ -396,7 +401,7 @@ impl Widget for StocksWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones, min, max, form: fit as u8, page: first as u32 })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: fit as u8, page: first as u32, ..Default::default() })
     }
 
     fn moving(&self) -> bool {
@@ -415,18 +420,63 @@ impl Widget for StocksWidget {
         true
     }
 
-    fn click(&mut self, zone: usize) {
-        match self.shown.get(zone).and_then(|&k| self.quotes.get(k)) {
-            Some(q) => crate::apps::launch(&format!("https://finance.yahoo.com/quote/{}", q.symbol.replace('^', "%5E")), ""),
-            None => {}
+    fn brief(&self) -> super::Brief {
+        // The first of your symbols; the rest are a turn of the wheel or a click away.
+        let text = self.quotes.first().map_or(String::new(), |q| format!("{} {}", q.symbol, change(q.change_pct)));
+        super::Brief { symbol: Some(crate::symbols::Symbol::Stocks), text, more: self.quotes.iter().skip(1).map(|q| super::Brief { text: format!("{} {}", q.symbol, change(q.change_pct)), ..Default::default() }).collect(), setup: self.want == 0, ..Default::default() }
+    }
+
+    fn item(&self, _zone: usize) -> usize {
+        self.shown.first().copied().unwrap_or(0)
+    }
+
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
+        use crate::menu::Entry;
+        let mut e = vec![Entry::Header("Stocks".into())];
+        e.extend(self.quotes.iter().enumerate().map(|(i, q)| Entry::Card {
+            id: Some(QUOTE + i),
+            card: crate::cards::Card::Quote {
+                symbol: q.symbol.clone(),
+                name: q.name.clone(),
+                price: price(q.price),
+                change: change(q.change_pct),
+                up: q.change_pct >= 0.0,
+                points: q.points.clone(),
+                before: q.before,
+            },
+        }));
+        if self.quotes.is_empty() {
+            e.push(Entry::Label("Waiting for prices\u{2026}".into()));
+        } else if self.stale {
+            e.push(Entry::Label("Couldn't update just now".into()));
+        }
+        (e, None)
+    }
+
+    fn click(&mut self, _zone: usize) {
+        if let Some(q) = self.shown.first().and_then(|&k| self.quotes.get(k)) {
+            open_quote(q);
         }
     }
 
-    fn tip(&self, zone: usize) -> String {
-        let Some(q) = self.shown.get(zone).and_then(|&k| self.quotes.get(k)) else {
-            return if self.want == 0 { "Stocks: add symbols in Settings".into() } else { "Stocks".into() };
+    /// Several: a click shows them all, each opening its own page.
+    fn list(&self, open: bool) -> Option<Vec<crate::menu::Entry>> {
+        (open || self.quotes.len() > 1).then(|| self.details().0)
+    }
+
+    fn picked(&mut self, id: usize) {
+        if let Some(q) = id.checked_sub(QUOTE).and_then(|i| self.quotes.get(i)) {
+            open_quote(q);
+        }
+    }
+
+    fn tip(&self, _zone: usize) -> String {
+        let on_show: Vec<&Quote> = self.shown.iter().filter_map(|&k| self.quotes.get(k)).collect();
+        let mut t = match on_show[..] {
+            [] => return if self.want == 0 { "Stocks: add symbols in Settings".into() } else { "Stocks".into() },
+            [q] => format!("{} \u{B7} {} \u{B7} {} \u{B7} as of {}", q.name, price(q.price), change(q.change_pct), clock(q.time)),
+            _ => on_show.iter().map(|q| format!("{} {} {}", q.symbol, price(q.price), change(q.change_pct))).collect::<Vec<_>>().join(" \u{B7} "),
         };
-        let mut t = format!("{} \u{B7} {} \u{B7} {} \u{B7} as of {}", q.name, price(q.price), change(q.change_pct), clock(q.time));
         if self.stale {
             t.push_str(" \u{B7} couldn't update");
         }
@@ -441,26 +491,12 @@ mod tests {
     const AAPL: &[u8] = br#"{"chart":{"result":[{"meta":{"currency":"USD","symbol":"AAPL","regularMarketPrice":110.0,"chartPreviousClose":100.0,"longName":"Apple Inc.","shortName":"Apple Inc.","regularMarketTime":1765300000,"currentTradingPeriod":{"pre":{"start":1765270800,"end":1765290600},"regular":{"start":1765290600,"end":1765314000}}},"timestamp":[1765300000],"indicators":{"quote":[{}]}}],"error":null}}"#;
 
     #[test]
-    fn each_hover_pill_has_equal_room_both_sides_and_stays_off_its_neighbour() {
-        // Two quotes in glass sized to fit them, and the same glass made wider.
-        let (pad, gap) = (16.0, 20.6);
+    fn the_quotes_on_show_stand_in_the_middle_of_the_glass() {
         for w in [229.0, 300.0] {
-            let p = places(&[86.0, 90.0], w, pad, gap);
-            for (k, q) in p.iter().enumerate() {
-                let (left, right) = (q.x - q.pill[0], q.pill[1] - (q.x + [86.0, 90.0][k]));
-                assert!((left - right).abs() < 0.01, "quote {k}: {left} left, {right} right");
-                assert!(q.pill[0] >= 0.0 && q.pill[1] <= w);
-            }
-            assert!(p[0].pill[1] < p[1].x, "the first pill runs into the second quote");
-            assert!(p[1].pill[0] > p[0].x + 86.0, "the second pill runs into the first quote");
+            let x = places(&[86.0, 90.0], w, 20.0);
+            assert!((x[0] - (w - (x[1] + 90.0))).abs() <= 1.0, "{x:?} in {w}");
+            assert_eq!(x[1] - x[0], 106.0);
         }
-    }
-
-    #[test]
-    fn a_quote_on_its_own_lights_up_the_whole_widget() {
-        // One quote at a time (too narrow for two), in glass wider than the quote.
-        let p = places(&[86.0], 168.8, 16.0, 20.6);
-        assert_eq!(p[0].pill, [0.0, 168.8]);
     }
 
     #[test]

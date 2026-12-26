@@ -38,6 +38,12 @@ pub fn picture(monitor: RECT) -> Option<Picture> {
     .flatten()
 }
 
+/// The wallpaper as it is on the display covering `monitor`: full size and sharp. Give it time, or
+/// a thread of its own (with COM started).
+pub fn sharp(monitor: RECT) -> Result<Picture> {
+    read_at(monitor, 1)
+}
+
 /// Warm a wallpaper-only fallback without blocking Settings or the minimize click.
 pub fn preload(monitor: RECT) -> std::sync::Arc<std::sync::OnceLock<Picture>> {
     let result = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -52,6 +58,11 @@ pub fn preload(monitor: RECT) -> std::sync::Arc<std::sync::OnceLock<Picture>> {
 }
 
 fn read(monitor: RECT) -> Result<Picture> {
+    read_at(monitor, SHRINK)
+}
+
+/// The wallpaper, `shrink` times smaller than the display. Small pictures are blurred and kept.
+fn read_at(monitor: RECT, shrink: i32) -> Result<Picture> {
     unsafe {
         let wall: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
         // The wallpaper of this display (each display can have its own).
@@ -79,7 +90,7 @@ fn read(monitor: RECT) -> Result<Picture> {
         let position = wall.GetPosition().unwrap_or(DWPOS_FILL);
         let back = wall.GetBackgroundColor().map(|c| c.0).unwrap_or(0);
         let (bw, bh) = ((monitor.right - monitor.left).max(1), (monitor.bottom - monitor.top).max(1));
-        let (tw, th) = ((bw / SHRINK).max(8) as u32, (bh / SHRINK).max(8) as u32);
+        let (tw, th) = ((bw / shrink).max(8) as u32, (bh / shrink).max(8) as u32);
         let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).map(|t| format!("{t:?}")).unwrap_or_default();
         let key = format!("{path}|{stamp}|{}|{back}|{tw}x{th}", position.0);
         if let Some((k, p)) = CACHE.lock().ok().and_then(|c| c.clone()) {
@@ -106,8 +117,13 @@ fn read(monitor: RECT) -> Result<Picture> {
                 }
             }
         }
-        blur(&mut out, tw as usize, th as usize, 2, 3);
+        if shrink > 1 {
+            blur(&mut out, tw as usize, th as usize, 2, 3);
+        }
         let p = Picture { pixels: out, w: tw, h: th };
+        if shrink == 1 {
+            return Ok(p);
+        }
         if let Ok(mut c) = CACHE.lock() {
             *c = Some((key, p.clone()));
         }
@@ -162,7 +178,7 @@ fn decode(bytes: &[u8], tw: u32, th: u32, position: DESKTOP_WALLPAPER_POSITION) 
 }
 
 /// A soft blur: `passes` box blurs of radius `r` across and down (edges repeat).
-fn blur(px: &mut [u8], w: usize, h: usize, r: usize, passes: usize) {
+pub(crate) fn blur(px: &mut [u8], w: usize, h: usize, r: usize, passes: usize) {
     let mut tmp = px.to_vec();
     for _ in 0..passes {
         for (len, count, step, stride) in [(w, h, 4, w * 4), (h, w, w * 4, 4)] {

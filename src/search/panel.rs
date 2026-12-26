@@ -24,7 +24,12 @@ use super::{Item, actions, addons, learning, providers};
 use crate::{config::Config, morph, textedit::TextEdit};
 use std::sync::mpsc::{self, Receiver, Sender};
 const ROW: f32 = 48.;
-const PAD: f32 = 3.;
+/// Half the room between the highlight and the results' glass, or the row beside it.
+const PAD: f32 = 2.;
+const SOFT_PAD: f32 = 3.;
+fn pad(cfg: &Config) -> f32 {
+    if cfg.glass().liquid { SOFT_PAD } else { PAD }
+}
 /// Rows drawn beyond each edge of the visible results, for scrolling. Also the most
 /// one wheel event moves, so the slide always starts from the rows it left.
 const OVERSCAN: usize = 8;
@@ -442,7 +447,7 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
     let gap = if floating { 0. } else { GAP };
     p.list.visible = (((available - 10) as f32 / (ROW * s) - gap / ROW) as usize).clamp(1, p.cfg.search.limit as usize);
     p.list.tall = p.rows();
-    let extent = ((p.list.visible as f32 * ROW + 2. * PAD + gap) * s).ceil() as i32 + 8;
+    let extent = ((p.list.visible as f32 * ROW + 2. * pad(&p.cfg) + gap) * s).ceil() as i32 + 8;
     let room = if floating {
         RECT {
             bottom: bar.bottom + extent,
@@ -1114,7 +1119,8 @@ impl DockSearch {
     fn style_results(&mut self) {
         let styled = (|| -> Result<()> {
             let c = &self.gfx.compositor;
-            let size = v2(((self.width - 12.) * self.s).max(1.), (ROW - 2. * PAD) * self.s);
+            let edge = 2. * pad(&self.cfg);
+            let size = v2(((self.width - 2. * edge) * self.s).max(1.), (ROW - edge) * self.s);
             let rounded = |sprite: &SpriteVisual, radius, color| -> Result<()> {
                 let mask = c.CreateMaskBrush()?;
                 mask.SetSource(&c.CreateColorBrushWithColor(color)?)?;
@@ -1134,7 +1140,7 @@ impl DockSearch {
             shape.SetOffset(v2(line, line))?;
             shape.SetCornerRadius(v2(1., 1.) * (outer * self.s - line).max(0.))?;
             shape.StartAnimation(&HSTRING::from("Size"), &inside)?;
-            let radius = ((outer - 6.) * self.s).clamp(0., size.Y.min(size.X) * 0.5);
+            let radius = ((outer - edge) * self.s).clamp(0., size.Y.min(size.X) * 0.5);
             self.visuals.selection.SetSize(size)?;
             let v = if crate::settings::theme().0 { 255 } else { 0 };
             for (visual, alpha) in [(&self.visuals.track,31),(&self.visuals.thumb,166)] {
@@ -1193,7 +1199,7 @@ impl DockSearch {
         if self.cfg.search.floating || self.rows() == 0 { 0. } else { GAP }
     }
     fn result_height(&self) -> f32 {
-        if self.rows() == 0 { 0. } else { self.slots() as f32 * ROW + 2. * PAD }
+        if self.rows() == 0 { 0. } else { self.slots() as f32 * ROW + 2. * pad(&self.cfg) }
     }
     fn highlight(&self) -> Result<()> {
         let s = self.s;
@@ -1203,13 +1209,14 @@ impl DockSearch {
             self.visuals.selection.SetOpacity(0.)?;
         } else {
             let i = self.list.selected.saturating_sub(self.list.first) as f32;
-            let y = if floating { field + ROW * i + 2. * PAD } else { -field - self.lift() - ROW * (i + 1.) };
+            let edge = 2. * pad(&self.cfg);
+            let y = if floating { field + ROW * i + edge } else { -field - self.lift() - ROW * (i + 1.) };
             // It stays inside the glass; only the rows slide. With more results
             // than rows, it stops short of the scrollbar instead of running under it.
             let scrollbar = self.list.hits.len() > self.list.capacity();
-            let width = self.width - if scrollbar { 26. } else { 12. };
-            self.visuals.selection.SetSize(v2((width * s).max(1.), (ROW - 2. * PAD) * s))?;
-            self.visuals.selection.SetOffset(crate::gfx::v3(6. * s, y * s, 0.))?;
+            let width = self.width - edge - if scrollbar { 20. } else { edge };
+            self.visuals.selection.SetSize(v2((width * s).max(1.), (ROW - edge) * s))?;
+            self.visuals.selection.SetOffset(crate::gfx::v3(edge * s, y * s, 0.))?;
             self.visuals.selection.SetOpacity(1.)?;
         }
         Ok(())
@@ -1358,9 +1365,9 @@ impl DockSearch {
     /// The top of the row drawn `offset` rows past the first visible one, in DIPs.
     fn row_top(&self, offset: f32) -> f32 {
         if self.cfg.search.floating {
-            self.bar_h + PAD + ROW * offset
+            self.bar_h + pad(&self.cfg) + ROW * offset
         } else {
-            self.result_height() - PAD - ROW * (offset + 1.)
+            self.result_height() - pad(&self.cfg) - ROW * (offset + 1.)
         }
     }
     fn row_formats(&self) -> Result<(IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat)> {
@@ -1561,9 +1568,9 @@ impl DockSearch {
         let (_, y) = self.stage.xy(lp);
         row_at(
             if self.cfg.search.floating {
-                y / self.s - self.bar_h - PAD
+                y / self.s - self.bar_h - pad(&self.cfg)
             } else {
-                self.result_height() - PAD - y / self.s
+                self.result_height() - pad(&self.cfg) - y / self.s
             },
             self.rows(),
         )

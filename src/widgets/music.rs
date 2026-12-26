@@ -35,6 +35,8 @@ pub struct MusicWidget {
     bar: Option<[f32; 4]>,
     /// The fill's colour (white, or black on light glass).
     fill_ink: bool,
+    /// How wide it was drawn.
+    across: f32,
     last_progress: Option<(Option<std::time::Instant>,bool,f64,f64)>,
     /// Where in the song the bar is being dragged to (0 to 1), while it is.
     seeking: Option<f32>,
@@ -44,6 +46,8 @@ pub struct MusicWidget {
     session_checked: Option<std::time::Instant>,
     session: Option<windows::Win32::Media::Audio::ISimpleAudioVolume>,
     volume_tween: Option<(f32, std::time::Instant)>,
+    /// The song's name coming in, or going, as there's room for it.
+    flow: super::flow::Flow,
 }
 
 fn button_mid(h: f32, s: f32, volume: bool) -> f32 {
@@ -83,7 +87,8 @@ impl MusicWidget {
         };
         let s = ctx.s;
         let bounds = if i == 0 {
-            let end = if self.zones.len() == 1 { z[1] + 8. * s } else { z[1] + 4. * s };
+            // (On a block of its own colour, all of the block.)
+            let end = if ctx.cfg.dock_look().is_some() && self.across > 0.0 { self.across } else if self.zones.len() == 1 { z[1] + 8. * s } else { z[1] + 4. * s };
             let (gap, radius) = super::paint::hover_shape(ctx.radius, s, ctx.h, end);
             [gap, gap, (end - gap * 2.).max(1.), ctx.h - gap * 2., radius]
         } else {
@@ -338,7 +343,9 @@ impl Widget for MusicWidget {
                     else if name.is_empty() { "1 player".into() } else { name.into() });
             }
         }
-        let look = crate::gfx::MusicLook {
+        let behind = ctx.cfg.dock_look().and_then(|l| crate::cards::win::chips::backdrop(l, WidgetId::Music, n.art.as_deref().map(crate::cards::win::tint)));
+        let soft = ctx.cfg.dock_look().filter(|l| crate::cards::win::chips::soft(*l)).map(|_| ctx.radius);
+        let mut look = crate::gfx::MusicLook {
             rail_lines: &lines,
             edge: ctx.cfg.layout.dock_edge,
             title: &title,
@@ -353,11 +360,31 @@ impl Widget for MusicWidget {
             bar: self.shows_bar(&ctx.cfg.widgets),
             width: ctx.width,
             ink: ctx.light,
+            behind: behind.filter(|_| soft.is_none()).map(|c| (c, ctx.radius)),
+            symbols: ctx.cfg.widget_look().is_some(),
+            named: 1.0,
+            soft,
+            others: [1.0; 2],
         };
+        if !look.edge.side() {
+            let place = ctx.gfx.music_layout(&look, ctx.h, ctx.s);
+            let now = std::time::Instant::now();
+            // (Liquid glass: the cover alone, then the song beside it, then one more button at a time.)
+            if look.soft.is_some() {
+                look.named = self.flow.ease(0, place.fits[0], now, ctx.animate());
+                look.others = [1, 2].map(|k| self.flow.ease(k as u32, place.fits[k], now, ctx.animate()));
+            } else {
+                look.named = self.flow.ease(0, place.roomy, now, ctx.animate());
+            }
+        }
         let place = ctx.gfx.draw_music(surface, &look, ctx.h, ctx.s)?;
         self.volume_bar = place.volume_bar;
         self.zones.clone_from(&place.zones);
+        self.across = place.w;
         let _ = self.place_bar(ctx.c, place.bar, ctx.light);
+        if let Some(bar) = &self.bar_box {
+            let _ = bar.SetOpacity(place.bar_a);
+        }
         self.jump |= self.drawn.session != self.now.session;
         self.drawn = self.now.clone();
         Ok(Drawn {
@@ -367,6 +394,10 @@ impl Widget for MusicWidget {
             max: place.max,
             form: if ctx.cfg.layout.dock_edge.side() { 1 + lines.len() as u8 } else { 0 },
             page: self.now.source as u32,
+            eases: true,
+            // (The dock lays it, so it stands still as one player's song scrolls to another's.)
+            ground: behind.filter(|_| soft.is_some()),
+            ..Default::default()
         })
     }
 
@@ -386,8 +417,8 @@ impl Widget for MusicWidget {
     fn attach_takeover(&mut self, c: &Compositor, ghost: &SpriteVisual, fx: &CompositionPropertySet, side: bool) -> Result<()> {
         let Some(sprite) = &self.sprite else { return Ok(()) };
         // The same moves as the pictures' (see `dock::bind_takeover`).
-        let (bar_box, fill) = Self::sliding_bar(c, sprite, fx, "f.D * (1 - f.P)", side)?;
-        let (old_box, old_fill) = Self::sliding_bar(c, ghost, fx, "-f.D * f.P", side)?;
+        let (bar_box, fill) = Self::sliding_bar(c, sprite, fx, crate::dock::SLIDE_IN, side)?;
+        let (old_box, old_fill) = Self::sliding_bar(c, ghost, fx, crate::dock::SLIDE_OUT, side)?;
         (self.bar_box, self.fill) = (Some(bar_box), Some(fill));
         (self.old_box, self.old_fill) = (Some(old_box), Some(old_fill));
         self.bar = None;
@@ -402,7 +433,7 @@ impl Widget for MusicWidget {
     }
 
     fn moving(&self) -> bool {
-        self.volume_tween.is_some()
+        self.volume_tween.is_some() || self.flow.moving(std::time::Instant::now())
     }
 
     fn accepts_point(&self, zone: usize, v: f32, h: f32, s: f32) -> bool {
@@ -422,6 +453,24 @@ impl Widget for MusicWidget {
         }
         crate::media::scroll(steps);
         true
+    }
+
+    fn brief(&self) -> super::Brief {
+        let n = &self.now;
+        let text = if n.artist.is_empty() { n.title.clone() } else { format!("{} \u{2013} {}", n.title, n.artist) };
+        super::Brief { symbol: Some(crate::symbols::Symbol::Music), pic: n.art.clone().or_else(|| n.app_icon.clone()), text, ..Default::default() }
+    }
+
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
+        use crate::menu::Entry;
+        use crate::symbols::Symbol;
+        let n = &self.now;
+        let words = |s: f64| format!("{}:{:02}", s as u64 / 60, s as u64 % 60);
+        let at = n.progress().map(|(full, left)| (full, words((n.length - left as f64).max(0.0)), format!("\u{2212}{}", words(left as f64))));
+        let song = Entry::Card { id: Some(super::OPEN), card: crate::cards::Card::Song { pic: n.art.clone().or_else(|| n.app_icon.clone()), title: n.title.clone(), artist: n.artist.clone(), at } };
+        let play = if n.playing { Symbol::Pause } else { Symbol::Play };
+        let buttons = [(super::PREVIOUS, Symbol::Back, n.can_prev), (super::PLAY_PAUSE, play, n.can_toggle), (super::NEXT, Symbol::Forward, n.can_next)];
+        (std::iter::once(song).chain(buttons.map(|(id, symbol, enabled)| Entry::Button { id, symbol, enabled })).collect(), None)
     }
 
     fn click(&mut self, zone: usize) {
@@ -522,7 +571,7 @@ fn hidden_music_hover() {
         music.attach(c, &sprite).unwrap();
         let surface = gfx.new_surface(1., 1.).unwrap();
         for s in [1., 1.25, 2.] {
-            let mut ctx = Ctx { gfx: &gfx, c, cfg: &cfg, h: 70.*s, s, radius: 22.*s,
+            let mut ctx = Ctx { gfx: &gfx, c, cfg: &cfg, id: WidgetId::Music, h: 70.*s, s, radius: 22.*s,
                 light: false, hover: None, pressed: None, width: Some(520.*s), preferred_form: None };
             let drawn = music.draw(&ctx, &surface).unwrap();
             assert!(drawn.w <= drawn.max && drawn.w < 320.*s);
@@ -555,7 +604,7 @@ fn hidden_music_hover() {
         for edge in [crate::config::Edge::Left, crate::config::Edge::Right] {
             let side_cfg = Config { layout: crate::config::LayoutConfig { dock_edge: edge, ..cfg.layout.clone() }, ..cfg.clone() };
             for s in [1., 1.25, 2.] {
-                let mut ctx = Ctx { gfx: &gfx, c, cfg: &side_cfg, h: 70.*s, s, radius: 22.*s,
+                let mut ctx = Ctx { gfx: &gfx, c, cfg: &side_cfg, id: WidgetId::Music, h: 70.*s, s, radius: 22.*s,
                     light: false, hover: Some(2), pressed: None, width: None, preferred_form: None };
                 let drawn = music.draw(&ctx, &surface).unwrap();
                 assert_eq!(drawn.zones.len(), 4);

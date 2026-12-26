@@ -14,10 +14,21 @@ use windows::core::*;
 /// An Explorer appbar reserves only the resting strip, per monitor.
 pub const APPBAR_CHANGED: u32 = WM_APP + 89;
 
+/// The edge of a display a strip is kept free on: one of the dock's, or the top (the top bar's).
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Side { #[default] Bottom, Left, Right, Top }
+
+impl From<crate::config::Edge> for Side {
+    fn from(edge: crate::config::Edge) -> Self {
+        use crate::config::Edge;
+        match edge { Edge::Left => Side::Left, Edge::Right => Side::Right, Edge::Bottom => Side::Bottom }
+    }
+}
+
 #[derive(Default)]
 pub struct Reservation {
     window: Option<HWND>,
-    edge: crate::config::Edge,
+    edge: Side,
     area: Option<RECT>,
 }
 
@@ -52,7 +63,7 @@ impl Reservation {
     pub fn current_area(&self) -> Option<RECT> { self.area }
 
     pub fn edge_changed(&self, edge:crate::config::Edge) -> bool {
-        self.window.is_some() && self.edge != edge
+        self.window.is_some() && self.edge != edge.into()
     }
 
     pub fn release(&mut self) {
@@ -88,7 +99,15 @@ impl Reservation {
     }
 
     pub fn place(&mut self, monitor: RECT, height: i32, edge: crate::config::Edge) -> Option<RECT> {
-        use crate::config::Edge;
+        self.place_on(monitor, height, edge.into())
+    }
+
+    /// Keeps the strip along the top of the display free, for the top bar.
+    pub fn place_top(&mut self, monitor: RECT, height: i32) -> Option<RECT> {
+        self.place_on(monitor, height, Side::Top)
+    }
+
+    fn place_on(&mut self, monitor: RECT, height: i32, edge: Side) -> Option<RECT> {
         if height <= 0 || !valid_strip(monitor, monitor) {
             self.release();
             return None;
@@ -96,12 +115,13 @@ impl Reservation {
         if edge != self.edge { self.release(); self.edge = edge; }
         let hwnd = self.register(monitor)?;
         let mut data = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd,
-            uCallbackMessage: APPBAR_CHANGED, uEdge: match edge { Edge::Left => ABE_LEFT, Edge::Right => ABE_RIGHT, Edge::Bottom => ABE_BOTTOM }, rc: monitor, ..Default::default() };
+            uCallbackMessage: APPBAR_CHANGED, uEdge: match edge { Side::Left => ABE_LEFT, Side::Right => ABE_RIGHT, Side::Bottom => ABE_BOTTOM, Side::Top => ABE_TOP }, rc: monitor, ..Default::default() };
         let size = |r: &mut RECT| {
             match edge {
-                Edge::Left => r.right = r.left.saturating_add(height),
-                Edge::Right => r.left = r.right.saturating_sub(height),
-                Edge::Bottom => r.top = r.bottom.saturating_sub(height),
+                Side::Left => r.right = r.left.saturating_add(height),
+                Side::Right => r.left = r.right.saturating_sub(height),
+                Side::Bottom => r.top = r.bottom.saturating_sub(height),
+                Side::Top => r.bottom = r.top.saturating_add(height),
             }
             valid_strip(monitor, *r)
         };

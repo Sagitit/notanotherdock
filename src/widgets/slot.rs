@@ -41,9 +41,14 @@ pub struct WidgetSlot {
     /// Each clickable part's [left, right] within the widget.
     pub zones: Vec<[f32; 2]>,
     pub hover: Option<usize>,
-    pub painted_hover: Option<usize>,
-    pub highlight: Option<SpriteVisual>,
-    pub highlight_alpha: f32,
+    /// Holds the light on each part under the mouse. It stays where it is while the pictures slide.
+    pub light: ContainerVisual,
+    pub lights: Vec<Light>,
+    /// What lights up for each part (see `Drawn::lights`), drawn `picture_w` wide.
+    pub lit: Vec<Vec<[f32; 2]>>,
+    pub picture_w: f32,
+    /// The light lies over the picture (on blocks with colours of their own), not behind it.
+    pub light_on_top: bool,
     pub pressed: Option<usize>,
     /// Resting left edge and width, as last given to the compositor.
     pub rest_l: f32,
@@ -54,23 +59,69 @@ pub struct WidgetSlot {
     pub page: Option<u32>,
     /// The picture before, on show only while the new one takes over (sliding or fading in).
     pub ghost: SpriteVisual,
+    /// What a widget of liquid glass stands on, as wide as its glass, and the thin line round it.
+    /// Neither is part of the picture, so they stand still as it scrolls.
+    pub ground: SpriteVisual,
+    pub rim: SpriteVisual,
+    pub ground_is: Option<Ground>,
+    /// The shades of the last song's ground, gliding from one song's to the next.
+    pub shades: Option<[CompositionColorGradientStop; 2]>,
+    /// The ground its last picture asked for (see `Drawn::ground`).
+    pub song: Option<(crate::cards::Rgb, crate::cards::Rgb)>,
     /// The ghost's surface, and each surface's brush (they swap places on every new picture).
     pub spare: CompositionDrawingSurface,
     pub brush: CompositionSurfaceBrush,
     pub spare_brush: CompositionSurfaceBrush,
-    /// `P`: how far a takeover has got (0 to 1); `D`: how far (px) and which way it slides.
+    /// The two brushes cut to the glass's rounded shape, and what that shape was made for.
+    pub cut: CompositionMaskBrush,
+    pub spare_cut: CompositionMaskBrush,
+    pub cut_to: Option<(f32, f32, f32)>,
+    /// `P`: how far a fade has got (0 to 1); `Y` and `T`: where a slide is and how long (px, see
+    /// `dock::bind_takeover`).
     pub fx: CompositionPropertySet,
     /// Until when a takeover is under way.
     pub fx_until: Option<std::time::Instant>,
+    /// From when the picture sliding in is near enough to its place for the next to follow it.
+    pub follow_from: Option<std::time::Instant>,
     /// Which way the mouse wheel last moved it on (0: it wasn't).
     pub scroll_dir: i32,
     /// How far (px) its edge is pulled past its narrowest or widest (see `stretch`).
     pub stretch: f32,
     /// Last successful paint, before temporary edge resistance.
     pub content_width: f32,
+    /// How wide it is with nothing in its way (and the width it was set to then), and how wide it
+    /// may be now, if that's less (see `widgets::share`).
+    pub want: (f32, Option<f32>),
+    pub squeezed: Option<f32>,
+}
+
+/// See `WidgetSlot::ground`: its colours, the glass's corner, and its line's strength and width.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Ground {
+    pub colour: Option<(crate::cards::Rgb, f32)>,
+    pub shaded: Option<(crate::cards::Rgb, crate::cards::Rgb)>,
+    pub round: f32,
+    pub rim: Option<(f32, f32)>,
+}
+
+/// The light on one part under the mouse.
+pub struct Light {
+    pub sprite: SpriteVisual,
+    pub surface: CompositionDrawingSurface,
+    pub alpha: f32,
+    /// What it was last drawn for.
+    pub drawn: String,
 }
 
 impl WidgetSlot {
+    /// Everything on its glass, from the bottom up.
+    pub fn content(&self) -> Vec<Visual> {
+        use windows::core::Interface;
+        let (light, ghost, sprite) = (self.light.cast(), self.ghost.cast(), self.sprite.cast());
+        let [a, b, c] = if self.light_on_top { [ghost, sprite, light] } else { [light, ghost, sprite] };
+        [self.ground.cast(), a, b, c, self.rim.cast()].into_iter().flatten().collect()
+    }
+
     pub fn left_name(&self) -> String {
         format!("W{}L", self.n)
     }
@@ -118,6 +169,20 @@ pub enum Motion {
     Full,
     Reduced,
     Off,
+}
+
+/// How wide to draw a widget: as wide as it was made (`saved`), or as wide as there's room for now
+/// (`squeezed`, see `widgets::share`). That may still be more than it was made: a longer word than then
+/// already makes it wider.
+pub fn width_now(saved: Option<f32>, squeezed: Option<f32>) -> Option<f32> {
+    squeezed.or(saved)
+}
+
+#[test]
+fn made_a_little_narrower_a_widget_doesnt_jump_to_a_smaller_size() {
+    // Made 110 wide, it stands 180 wide for its words; now there's room for 178.
+    assert_eq!(width_now(Some(110.0), Some(178.0)), Some(178.0));
+    assert_eq!(width_now(Some(110.0), None), Some(110.0));
 }
 
 /// How a widget's new picture takes over from the last.

@@ -4,6 +4,8 @@
 
 use super::paint::{Face, measure, paint};
 use super::{Ctx, Drawn, Widget, WidgetId};
+use crate::cards::Ahead;
+use crate::cards::signs::Sign;
 use crate::config::WidgetsConfig;
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -20,6 +22,56 @@ pub struct Weather {
     pub is_day: bool,
     pub high: f32,
     pub low: f32,
+}
+
+/// The hours and days to come (shown under the bar along the top).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Forecast {
+    pub hours: Vec<Ahead>,
+    pub days: Vec<Ahead>,
+}
+
+/// The next hours and days in a forecast. `clock` and `weekday` put a time ("2026-12-23T19:00", the
+/// city's own) and a date in words.
+pub fn parse_ahead(json: &[u8], clock: impl Fn(&str) -> String, weekday: impl Fn(&str) -> String) -> Option<Forecast> {
+    let v: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let now = v.get("current")?.get("time")?.as_str()?;
+    let list = |group: &str, k: &str| v.get(group).and_then(|g| g.get(k)).and_then(|l| l.as_array()).cloned().unwrap_or_default();
+    let num = |l: &[serde_json::Value], i: usize| l.get(i).and_then(|x| x.as_f64()).map(|x| x as f32);
+    let (times, temps, codes, light) = (list("hourly", "time"), list("hourly", "temperature_2m"), list("hourly", "weather_code"), list("hourly", "is_day"));
+    // (Written the same way, so the later one is also the larger text.)
+    let first = times.iter().position(|t| t.as_str().is_some_and(|t| t > now))?;
+    let hours = (first..times.len()).take(6).filter_map(|i| {
+        let t = num(&temps, i)?;
+        Some(Ahead { name: clock(times[i].as_str()?), code: num(&codes, i)? as u32, day: num(&light, i)? != 0.0, low: t, high: t })
+    });
+    let (dates, high, low, codes) = (list("daily", "time"), list("daily", "temperature_2m_max"), list("daily", "temperature_2m_min"), list("daily", "weather_code"));
+    let days = (0..dates.len()).take(5).filter_map(|i| {
+        Some(Ahead { name: if i == 0 { "Today".into() } else { weekday(dates[i].as_str()?) }, code: num(&codes, i)? as u32, day: true, low: num(&low, i)?, high: num(&high, i)? })
+    });
+    Some(Forecast { hours: hours.collect(), days: days.collect() })
+}
+
+/// "2026-12-23T19:00" as Windows writes a time ("7 PM", "19:00").
+fn hour_words(t: &str) -> String {
+    use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
+    let Some(hour) = t.get(11..13).and_then(|h| h.parse::<u16>().ok()) else { return String::new() };
+    let time = windows::Win32::Foundation::SYSTEMTIME { wHour: hour, wYear: 2026, wMonth: 1, wDay: 1, ..Default::default() };
+    let mut buf = [0u16; 32];
+    let n = unsafe { GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(&time), PCWSTR::null(), Some(&mut buf)) };
+    let words = String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]);
+    // On a 12-hour clock "7:00 PM" is too long for its column.
+    if words.len() > 5 { words.replacen(":00", "", 1) } else { words }
+}
+
+/// "2026-12-24" as a short weekday in Windows' language.
+fn day_words(t: &str) -> String {
+    use windows::Win32::Globalization::{ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx};
+    let part = |r: std::ops::Range<usize>| t.get(r).and_then(|p| p.parse::<u16>().ok()).unwrap_or(1);
+    let date = windows::Win32::Foundation::SYSTEMTIME { wYear: part(0..4), wMonth: part(5..7), wDay: part(8..10), ..Default::default() };
+    let mut buf = [0u16; 32];
+    let n = unsafe { GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), Some(&date), w!("ddd"), Some(&mut buf), PCWSTR::null()) };
+    String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize])
 }
 
 /// The first place found for a city: latitude, longitude and its name.
@@ -48,22 +100,18 @@ pub fn parse_now(json: &[u8]) -> Option<Weather> {
     })
 }
 
-/// A weather code (WMO) as a word and a picture.
-pub fn describe(code: u32, is_day: bool) -> (&'static str, &'static str) {
-    match code {
-        0 if !is_day => ("Clear", "\u{1F319}"),
-        1 if !is_day => ("Mostly clear", "\u{1F319}"),
-        2 if !is_day => ("Partly cloudy", "\u{2601}\u{FE0F}"),
-        0 => ("Clear", "\u{2600}\u{FE0F}"),
-        1 => ("Mostly clear", "\u{1F324}\u{FE0F}"),
-        2 => ("Partly cloudy", "\u{26C5}"),
-        3 => ("Cloudy", "\u{2601}\u{FE0F}"),
-        45 | 48 => ("Fog", "\u{1F32B}\u{FE0F}"),
-        51..=57 => ("Drizzle", "\u{1F326}\u{FE0F}"),
-        61..=67 | 80..=82 => ("Rain", "\u{1F327}\u{FE0F}"),
-        71..=77 | 85 | 86 => ("Snow", "\u{1F328}\u{FE0F}"),
-        95..=99 => ("Thunderstorm", "\u{26C8}\u{FE0F}"),
-        _ => ("Cloudy", "\u{2601}\u{FE0F}"),
+/// A weather code (WMO) in words.
+pub fn describe(code: u32) -> &'static str {
+    match crate::cards::signs::sign(code) {
+        Sign::Clear => "Clear",
+        Sign::MostlyClear => "Mostly clear",
+        Sign::PartlyCloudy => "Partly cloudy",
+        Sign::Cloudy => "Cloudy",
+        Sign::Fog => "Fog",
+        Sign::Drizzle => "Drizzle",
+        Sign::Rain => "Rain",
+        Sign::Snow => "Snow",
+        Sign::Thunder => "Thunderstorm",
     }
 }
 
@@ -78,7 +126,7 @@ pub fn place_url(city: &str) -> String {
 
 fn forecast_url(lat: f64, lon: f64, fahrenheit: bool) -> String {
     format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1{}",
+        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=5{}",
         if fahrenheit { "&temperature_unit=fahrenheit" } else { "" }
     )
 }
@@ -91,6 +139,7 @@ struct State {
     got_for: (String, bool),
     place: Option<(f64, f64, String)>,
     now: Option<Weather>,
+    ahead: Forecast,
     fetched: Option<Instant>,
     /// The last try failed: the reading shown is old.
     failed: bool,
@@ -178,21 +227,25 @@ fn fetch(city: &str, fahrenheit: bool, known: Option<(f64, f64, String)>) {
         if reading.is_none() {
             diagnostics::step_issue(activity.as_ref(), StepIssue::ForecastData);
         }
-        reading
+        Some((reading?, parse_ahead(&body, hour_words, day_words).unwrap_or_default()))
     });
     diagnostics::finish_activity(activity, Outcome::result(now.is_some()));
     with_state(|st| {
         st.fetched = Some(Instant::now());
         st.unknown = false;
         match now {
-            Some(w) => {
+            Some((w, ahead)) => {
                 st.now = Some(w);
+                st.ahead = ahead;
                 st.place = place;
                 st.failed = false;
                 st.got_for = (city.to_string(), fahrenheit);
             }
             None => {
                 st.failed = true;
+                if st.got_for != (city.to_string(), fahrenheit) {
+                    st.ahead = Forecast::default();
+                }
                 // A different city: the old one's reading would be wrong.
                 if st.got_for.0 != city {
                     st.now = None;
@@ -217,6 +270,7 @@ fn fetch(city: &str, fahrenheit: bool, known: Option<(f64, f64, String)>) {
 struct Look {
     city: String,
     now: Option<Weather>,
+    ahead: Forecast,
     stale: bool,
     unknown: bool,
     fahrenheit: bool,
@@ -242,14 +296,19 @@ impl Drop for WeatherWidget {
     }
 }
 
+/// "21°". (Just under zero is "0°", not "-0°".)
+pub fn degrees(t: f32) -> String {
+    format!("{:.0}\u{B0}", t.round() + 0.0)
+}
+
 impl WeatherWidget {
     /// The words for the label and the widest view.
     fn words(&self) -> (String, String, String) {
         let l = &self.look;
         match l.now {
             Some(w) => {
-                let deg = |t: f32| format!("{:.0}\u{B0}", t);
-                (deg(w.temp), describe(w.code, w.is_day).0.to_string(), format!("H {} L {}", deg(w.high), deg(w.low)))
+                let deg = degrees;
+                (deg(w.temp), describe(w.code).to_string(), format!("H {} L {}", deg(w.high), deg(w.low)))
             }
             None => (String::new(), String::new(), String::new()),
         }
@@ -274,6 +333,7 @@ impl Widget for WeatherWidget {
                 city: st.place.as_ref().filter(|_| fresh).map_or(want.0.clone(), |p| p.2.clone()),
                 // A reading in the other unit or for another city isn't shown.
                 now: st.now.filter(|_| fresh),
+                ahead: if fresh { st.ahead.clone() } else { Forecast::default() },
                 stale: st.failed,
                 unknown: st.unknown && fresh,
                 fahrenheit: want.1,
@@ -289,7 +349,9 @@ impl Widget for WeatherWidget {
 
     fn key(&self, _ctx: &Ctx) -> String {
         let l = &self.look;
-        format!("{}|{:?}|{}|{}|{}", l.city, l.now, l.stale, l.unknown, l.fahrenheit)
+        let look = _ctx.cfg.dock_look();
+        let hint = look.and(l.now).and_then(|n| crate::cards::win::next_change(n.code, &l.ahead.hours));
+        format!("{}|{:?}|{}|{}|{}|{hint:?}|{:?}|{}", l.city, l.now, l.stale, l.unknown, l.fahrenheit, l.ahead.hours.first().map(|h| &h.name), look.map_or(0, crate::cards::win::chips::face))
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
@@ -308,7 +370,7 @@ impl Widget for WeatherWidget {
         } else {
             None
         };
-        let icon = l.now.map_or("\u{1F321}\u{FE0F}", |w| describe(w.code, w.is_day).1);
+        let icon = "\u{1F321}\u{FE0F}";
         if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
             let value = match message {
@@ -318,8 +380,21 @@ impl Widget for WeatherWidget {
                 None => &temp,
             };
             if l.now.is_none() { return super::paint::rail_tile(ctx, surface, icon, Face::Emoji, value, 0); }
-            return super::paint::rail_details(ctx, surface, icon, Face::Emoji, value, 0, super::paint::Detail::Plain,
+            let sky = l.now.map_or(super::paint::Detail::Plain, |w| super::paint::Detail::Sky(w.code, w.is_day));
+            return super::paint::rail_details(ctx, surface, "", Face::Text, value, 0, sky,
                 &[(&l.city, &word), ("High / low", &range)]);
+        }
+        if let (Some(look), Some(now), None) = (ctx.cfg.dock_look(), l.now, message) {
+            use crate::cards::win::{chips, next_change};
+            let chip = chips::Chip::Weather {
+                code: now.code, day: now.is_day, temp: temp.clone(), word: word.clone(), old: l.stale,
+                range: format!("High {}, low {}", degrees(now.high), degrees(now.low)),
+                hint: next_change(now.code, &l.ahead.hours),
+                brief: format!("H:{} L:{}", degrees(now.high), degrees(now.low)),
+                hours: l.ahead.hours.iter().take(5).cloned().collect(),
+            };
+            let turn = chips::Turn { first: &mut 0, drawn_first: &mut 0, flow: &mut self.flow };
+            return chips::draw(ctx, surface, look, &[chip], turn).map(|s| s.drawn);
         }
         let icon_w = 24.0 * s;
         let big = 16.0 * s;
@@ -343,7 +418,6 @@ impl Widget for WeatherWidget {
         let show_word = level >= 1;
         let show_extra = level >= 2;
         let alpha = if l.stale { 0.5 } else { 0.96 };
-        let (hover, pressed) = (ctx.hover == Some(0), ctx.pressed == Some(0));
         // Its parts: 0 the icon, 1 the temperature, 2 the sky in words, 3 the high/low and city.
         // Made wider or narrower, they glide to their places, the words fading in or out.
         let used = if show_extra { full } else if show_word { with_word } else { base };
@@ -360,13 +434,11 @@ impl Widget for WeatherWidget {
         }
         let parts = self.flow.at(&target, std::time::Instant::now(), ctx.animate(), s);
         paint(ctx, surface, w, |p| {
-            if hover {
-                p.hover(0.0, w, pressed)?;
-            }
             let mid = (p.h / 2.0).round();
             for part in &parts {
                 let (x, y, a) = (part.x + c, mid + part.y, part.a);
                 match part.id {
+                    0 if l.now.is_some() => l.now.map_or(Ok(()), |w| p.sign(w.code, w.is_day, x + 12.0 * s, y, 24.0 * s, if l.stale { 0.55 } else { 1.0 } * a)).map(|_| 0.0)?,
                     0 => p.text(icon, x, y, x + icon_w + 4.0 * s, Face::Emoji, 18.0 * s, p.ink(), if l.stale { 0.55 } else { 1.0 } * a)?,
                     1 => p.text(&main, x, y, x + main_w + 2.0 * s, main_face, main_size, p.ink(), alpha * a)?,
                     2 => p.text(&word, x, y, w - pad, Face::Text, size, p.ink(), alpha * a)?,
@@ -375,7 +447,48 @@ impl Widget for WeatherWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: if show_extra { 2 } else if show_word { 1 } else { 0 }, page: 0 })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: if show_extra { 2 } else if show_word { 1 } else { 0 }, page: 0, ..Default::default() })
+    }
+
+    fn brief(&self) -> super::Brief {
+        use crate::symbols::Symbol;
+        let symbol = match self.look.now {
+            Some(w) => match w.code {
+                0 | 1 if !w.is_day => Symbol::Moon,
+                0 => Symbol::Sun,
+                1 | 2 if w.is_day => Symbol::CloudSun,
+                45 | 48 => Symbol::Fog,
+                51..=67 | 80..=82 => Symbol::Rain,
+                71..=77 | 85 | 86 => Symbol::Snow,
+                95..=99 => Symbol::Storm,
+                _ => Symbol::Cloud,
+            },
+            None => Symbol::CloudSun,
+        };
+        super::Brief { symbol: Some(symbol), text: self.words().0, more: self.look.now.iter().map(|_| super::Brief { text: self.words().1, ..Default::default() }).collect(), setup: self.look.city.is_empty() || self.look.unknown, ..Default::default() }
+    }
+
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
+        use crate::menu::Entry;
+        let e = match self.look.now {
+            Some(w) => {
+                let (temp, word, _) = self.words();
+                let card = crate::cards::Weather {
+                    city: self.look.city.clone(),
+                    temp,
+                    word,
+                    range: format!("H:{}  L:{}", degrees(w.high), degrees(w.low)),
+                    code: w.code,
+                    day: w.is_day,
+                    hours: self.look.ahead.hours.clone(),
+                    days: self.look.ahead.days.clone(),
+                    note: self.look.stale.then(|| "Couldn't update just now".into()),
+                };
+                vec![Entry::Card { id: None, card: crate::cards::Card::Weather(card) }]
+            }
+            None => vec![Entry::Header(self.look.city.clone()), Entry::Label("Waiting for the weather\u{2026}".into())],
+        };
+        (e, Some("Open the forecast"))
     }
 
     fn click(&mut self, _zone: usize) {
@@ -431,6 +544,11 @@ mod tests {
     const NOW: &str = r#"{"latitude":25.0,"longitude":55.25,"current_units":{"temperature_2m":"C"},"current":{"time":"2026-12-09T03:00","interval":900,"temperature_2m":21.4,"weather_code":0,"is_day":0},"daily":{"time":["2026-12-09"],"temperature_2m_max":[26.1],"temperature_2m_min":[19.8]}}"#;
 
     #[test]
+    fn just_under_zero_has_no_minus() {
+        assert_eq!([-0.3, 0.3, -0.6, 21.4].map(degrees), ["0\u{B0}", "0\u{B0}", "-1\u{B0}", "21\u{B0}"]);
+    }
+
+    #[test]
     fn parse_place_dubai() {
         let (lat, lon, name) = parse_place(PLACE).unwrap();
         assert!((lat - 25.07725).abs() < 1e-6 && (lon - 55.30927).abs() < 1e-6);
@@ -451,19 +569,17 @@ mod tests {
 
     #[test]
     fn describe_codes() {
-        assert_eq!(describe(61, true).0, "Rain");
-        assert_eq!(describe(95, true).0, "Thunderstorm");
-        assert_eq!(describe(3, true).0, "Cloudy");
+        assert_eq!(describe(61), "Rain");
+        assert_eq!(describe(95), "Thunderstorm");
+        assert_eq!(describe(3), "Cloudy");
     }
 
     #[test]
-    fn forecast_daylight_selects_the_sky_icon() {
+    fn a_forecast_says_whether_its_day_for_the_sign() {
         let night = parse_now(NOW.as_bytes()).unwrap();
         let day = parse_now(NOW.replace(r#""is_day":0"#, r#""is_day":1"#).as_bytes()).unwrap();
-        assert_eq!(describe(night.code, night.is_day), ("Clear", "\u{1F319}"));
-        assert_eq!(describe(day.code, day.is_day), ("Clear", "\u{2600}\u{FE0F}"));
-        assert_eq!(describe(1, false), ("Mostly clear", "\u{1F319}"));
-        assert_eq!(describe(2, false), ("Partly cloudy", "\u{2601}\u{FE0F}"));
+        assert_eq!((night.is_day, day.is_day), (false, true));
+        assert_eq!(describe(night.code), "Clear");
     }
 
     #[test]

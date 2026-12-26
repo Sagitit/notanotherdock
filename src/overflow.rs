@@ -60,6 +60,8 @@ struct Overflow {
     zone: RECT,
     dock_top: i32,
     s: f32,
+    /// The soft look that goes with liquid glass.
+    soft: bool,
     cols: usize,
     tracking: bool,
     /// Where the left button went down (window pixels).
@@ -101,9 +103,14 @@ pub fn is_open() -> bool {
     WIN.with(|w| w.try_borrow().ok().is_some_and(|w| w.as_ref().is_some_and(|o| o.open)))
 }
 
-/// Where the panel is on screen, while it's open.
-pub fn panel() -> Option<RECT> {
-    with(|o| o.open.then(|| o.stage.panel())).flatten()
+/// Where the panel is on screen, while it's open, and whether it hangs from the bar at the top.
+pub fn panel() -> Option<(RECT, bool)> {
+    with(|o| o.open.then(|| (o.stage.panel(), o.hangs()))).flatten()
+}
+
+/// The "^" button the panel opened from, on screen.
+pub fn button() -> Option<RECT> {
+    with(|o| o.open.then(|| o.stage.from())).flatten()
 }
 
 /// The "^" button was clicked. The panel grows out of `from`, the button on screen.
@@ -275,6 +282,7 @@ fn create(engine: &Rc<Engine>) -> Option<Overflow> {
             zone: RECT::default(),
             dock_top: 0,
             s: 1.0,
+            soft: false,
             cols: 1,
             tracking: false,
             down: None,
@@ -319,7 +327,8 @@ impl Overflow {
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            let _ = self.round.fit(&self.gfx, &self.panel, RADIUS * s, s.max(1.0).round(), edge);
+            self.soft = crate::settings::soft_look();
+            let _ = self.round.fit(&self.gfx, &self.panel, crate::settings::panel_round(RADIUS) * s, s.max(1.0).round(), edge);
             moved
         }
     }
@@ -354,6 +363,11 @@ impl Overflow {
         ((r.right - r.left) as f32, (r.bottom - r.top) as f32)
     }
 
+    /// Opened from the bar at the top, whose bottom is `dock_top`.
+    fn hangs(&self) -> bool {
+        self.zone.bottom == self.dock_top
+    }
+
     fn hit(&self, x: f32, y: f32) -> Option<usize> {
         let (w, _) = self.size();
         (0..self.icons.len()).find(|&i| {
@@ -382,11 +396,19 @@ impl Overflow {
                 let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a }, None);
                 if let Some(i) = self.hover {
                     let r = self.cell_rect(i, w);
-                    let a = if self.pressed == Some(i) { if dark { 0.04 } else { 0.024 } } else if dark { 0.08 } else { 0.05 };
+                    let held = self.pressed == Some(i);
+                    let a = if held { if dark { 0.04 } else { 0.024 } } else if dark { 0.08 } else { 0.05 };
                     let inset = 2.0 * s;
+                    // The soft look: the accent colour, rounder (a little see-through while held).
+                    let (fill, round) = if self.soft {
+                        let accent = crate::settings::soft_accent(dark);
+                        (ctx.CreateSolidColorBrush(&D2D1_COLOR_F { a: if held { 0.75 } else { 1.0 }, ..accent }, None)?, 11.0)
+                    } else {
+                        (brush(a)?, 4.0)
+                    };
                     ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + inset, top: r.top + inset, right: r.right - inset, bottom: r.bottom - inset }, radiusX: 4.0 * s, radiusY: 4.0 * s },
-                        &brush(a)?,
+                        &D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + inset, top: r.top + inset, right: r.right - inset, bottom: r.bottom - inset }, radiusX: round * s, radiusY: round * s },
+                        &fill,
                     );
                 }
                 let props = D2D1_BITMAP_PROPERTIES1 {
@@ -546,7 +568,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if let (Some(key), true) = (key, outside) {
                     crate::tray::set_promoted(&key, true);
                     // Next to the clock where it was dropped.
-                    let side=crate::config::Config::load().0.layout.dock_edge.side();
+                    let cfg=crate::config::Config::load().0;
+                    let side=cfg.layout.dock_edge.side() && !cfg.bar();
                     crate::tray::move_to(&key, if side { pt.y } else { pt.x },side);
                 } else {
                     with(|o| o.draw());
@@ -572,12 +595,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         // which stays until the menu is done.
                         let found = with(|o| {
                             o.menu_pid = crate::tray::owner_pid(&key);
-                            (o.gfx.engine(), o.hwnd, o.stage.panel().top)
+                            (o.gfx.engine(), o.hwnd, o.stage.panel(), o.hangs())
                         });
-                        if let Some((engine, owner, top)) = found {
-                            crate::traymenu::right_click(&engine, owner, &key, at, at.x, top);
+                        if let Some((engine, owner, panel, hangs)) = found {
+                            crate::traymenu::right_click(&engine, owner, &key, at, at.x, if hangs { panel.bottom } else { panel.top }, hangs);
                         }
                     } else {
+                        // The panel is gone by the time the dock's own menu comes: that opens from "^".
+                        if let Some(button) = button() {
+                            crate::tray::from_button(&key, button);
+                        }
                         close();
                         crate::tray::click(&key, crate::tray::Click::Left, at);
                     }

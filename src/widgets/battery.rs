@@ -41,6 +41,17 @@ pub struct Device {
     pub hidden: bool,
 }
 
+/// What kind of device it is, as a picture.
+fn symbol(kind: Kind) -> crate::symbols::Symbol {
+    use crate::symbols::Symbol;
+    match kind {
+        Kind::Keyboard => Symbol::Keyboard,
+        Kind::Mouse => Symbol::Mouse,
+        Kind::Headset => Symbol::Headphones,
+        Kind::Controller => Symbol::Controller,
+    }
+}
+
 /// BatteryHub writes device ids as UTF-32, each character as 8 hex digits.
 pub fn decode_id(hex: &str) -> Option<String> {
     if hex.is_empty() || hex.len() % 8 != 0 {
@@ -254,12 +265,15 @@ pub struct BatteryWidget {
     /// Its devices gliding to their places as it's made wider or narrower, and the first it last drew.
     flow: super::flow::Flow,
     drawn_first: usize,
+    /// How the liquid that shows the levels swings, and whether the look it last drew has any.
+    slosh: super::slosh::Slosh,
+    liquid: bool,
 }
 
 impl Default for BatteryWidget {
     fn default() -> Self {
         WANTED.fetch_add(1, Ordering::Relaxed);
-        BatteryWidget { devices: None, shown: 0, first: 0, scrolls: false, flow: Default::default(), drawn_first: 0 }
+        BatteryWidget { devices: None, shown: 0, first: 0, scrolls: false, flow: Default::default(), drawn_first: 0, slosh: Default::default(), liquid: false }
     }
 }
 
@@ -300,6 +314,7 @@ impl Widget for BatteryWidget {
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
         let s = ctx.s;
+        self.liquid = false;
         let (pad, gap, size, icon) = (14.0 * s, 14.0 * s, 13.0 * s, 20.0 * s);
         let devices = self.devices.clone().unwrap_or_default();
         let message = match &self.devices {
@@ -325,6 +340,16 @@ impl Widget for BatteryWidget {
                     super::paint::Detail::Meter(d.percent as f32 / 100., colour), &[("Device", &d.name), second]);
             }
             return super::paint::rail_tile(ctx, surface, "Battery", Face::Text, if self.devices.is_none() { "…" } else { "None" }, 0);
+        }
+        if let (Some(look), None) = (ctx.cfg.dock_look(), message) {
+            use crate::cards::win::chips;
+            self.liquid = look != crate::config::WidgetStyle::Flyouts && ctx.animate();
+            let swing = self.slosh.at(std::time::Instant::now());
+            let chips: Vec<_> = devices.iter().map(|d| chips::Chip::Battery { symbol: symbol(d.kind), percent: d.percent.min(100) as u8, charging: d.charging, swing }).collect();
+            let turn = chips::Turn { first: &mut self.first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
+            let shown = chips::draw(ctx, surface, look, &chips, turn)?;
+            (self.shown, self.scrolls) = (shown.items.len(), !shown.all);
+            return Ok(shown.drawn);
         }
         // Each device: its icon, (a bolt), its %.
         let bolt = 12.0 * s;
@@ -362,11 +387,7 @@ impl Widget for BatteryWidget {
             }
         }
         let parts = self.flow.at(&target, std::time::Instant::now(), ctx.animate(), s);
-        let (hover, pressed) = (ctx.hover == Some(0), ctx.pressed == Some(0));
         paint(ctx, surface, w, |p| {
-            if hover {
-                p.hover(0.0, w, pressed)?;
-            }
             let mid = (p.h / 2.0).round();
             if let Some(m) = message {
                 let x = ((w - msg_w) / 2.0).round();
@@ -390,11 +411,21 @@ impl Widget for BatteryWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: shown as u8, page: if all { 0 } else { self.first as u32 } })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: shown as u8, page: if all { 0 } else { self.first as u32 }, ..Default::default() })
     }
 
     fn moving(&self) -> bool {
+        self.rearranging() || (self.liquid && self.slosh.moving())
+    }
+
+    fn rearranging(&self) -> bool {
         self.flow.moving(std::time::Instant::now())
+    }
+
+    fn knock(&mut self, dx: f32, dy: f32) {
+        if self.liquid {
+            self.slosh.knock(dx, dy, std::time::Instant::now());
+        }
     }
 
     fn scroll(&mut self, steps: i32) -> bool {
@@ -404,6 +435,29 @@ impl Widget for BatteryWidget {
         }
         self.first = super::pages::scrolled(self.first, n, steps);
         true
+    }
+
+    fn brief(&self) -> super::Brief {
+        use crate::symbols::Symbol;
+        // The one that runs out first, then the others.
+        let mut all: Vec<&Device> = self.devices.iter().flatten().collect();
+        all.sort_by_key(|d| d.percent);
+        let one = |d: &&Device| super::Brief { symbol: Some(symbol(d.kind)), text: format!("{}%", d.percent), ..Default::default() };
+        match all.first() {
+            Some(d) => super::Brief { more: all.iter().skip(1).map(one).collect(), ..one(d) },
+            None => super::Brief { symbol: Some(Symbol::Battery), ..Default::default() },
+        }
+    }
+
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
+        use crate::menu::Entry;
+        let rings: Vec<_> = self.devices.iter().flatten().map(|d| crate::cards::Ring { symbol: symbol(d.kind), name: d.name.clone(), value: format!("{}%", d.percent), full: d.percent as f32 / 100.0, charging: d.charging }).collect();
+        let mut e = vec![Entry::Header("Batteries".into())];
+        e.extend(rings.chunks(4).map(|row| Entry::Card { id: None, card: crate::cards::Card::Rings(row.to_vec()) }));
+        if rings.is_empty() {
+            e.push(Entry::Label(if self.devices.is_none() { "Loading\u{2026}" } else { "No wireless devices lately" }.into()));
+        }
+        (e, Some("Open BatteryHub"))
     }
 
     fn click(&mut self, _zone: usize) {

@@ -46,6 +46,8 @@ struct Pending {
     at: POINT,
     centre_x: i32,
     dock_top: i32,
+    /// The icons are in the bar at the top (or its panel), whose bottom `dock_top` is: menus go below.
+    below: bool,
     owner: HWND,
     engine: Rc<Engine>,
     since: Instant,
@@ -91,8 +93,8 @@ fn log_with(line: impl FnOnce() -> String) {
 
 /// A tray icon was right-clicked: ask its app for its menu, ready to show it as glass.
 /// `at` is the icon's centre on screen; the glass menu goes above `dock_top`, centred on
-/// `centre_x`. `owner` is the window it was clicked in (for its DPI).
-pub fn right_click(engine: &Rc<Engine>, owner: HWND, key: &str, at: POINT, centre_x: i32, dock_top: i32) {
+/// `centre_x`, or below it when the icon is in the bar at the top (`below`). `owner` is the window it was clicked in (for its DPI).
+pub fn right_click(engine: &Rc<Engine>, owner: HWND, key: &str, at: POINT, centre_x: i32, dock_top: i32, below: bool) {
     let pid = crate::tray::owner_pid(key);
     if pid == std::process::id() {
         expect(None);
@@ -107,6 +109,7 @@ pub fn right_click(engine: &Rc<Engine>, owner: HWND, key: &str, at: POINT, centr
         at,
         centre_x,
         dock_top,
+        below,
         owner,
         engine: engine.clone(),
         since: Instant::now(),
@@ -218,39 +221,41 @@ fn unhide(menu: HWND, rect: RECT) {
 
 /// Where an app's own menu goes: like the glass ones, just above the dock or the hidden icons'
 /// panel (`dock_top`), centred on the icon. On a dock at the side of the screen, whose icons have
-/// nothing above them to clear, it stays where it is.
-fn clear_of_icons(menu: RECT, centre_x: i32, dock_top: i32, screen: RECT, gap: i32) -> RECT {
+/// nothing above them to clear, it stays where it is. For icons in the bar at the top, it goes `below`.
+fn clear_of_icons(menu: RECT, centre_x: i32, dock_top: i32, below: bool, screen: RECT, gap: i32) -> RECT {
     let (w, h) = (menu.right - menu.left, menu.bottom - menu.top);
     if dock_top == screen.bottom || w <= 0 || h <= 0 {
         return menu;
     }
     let left = crate::gfx::fit(centre_x - w / 2, screen.left + gap, screen.right - w - gap);
-    let top = (dock_top - gap - h).max(screen.top + gap);
+    // Below the bar it's kept above the bottom of the screen (a long menu then covers the bar).
+    let top = if below { (dock_top + gap).min(screen.bottom - gap - h).max(screen.top + gap) } else { (dock_top - gap - h).max(screen.top + gap) };
     RECT { left, top, right: left + w, bottom: top + h }
 }
 
 /// `clear_of_icons`, for the menu asked for last.
 fn own_place(menu: RECT) -> RECT {
-    let Some((centre_x, dock_top, owner)) = PENDING.with(|p| p.borrow().as_ref().map(|p| (p.centre_x, p.dock_top, p.owner))) else { return menu };
+    let Some((centre_x, dock_top, below, owner)) = PENDING.with(|p| p.borrow().as_ref().map(|p| (p.centre_x, p.dock_top, p.below, p.owner))) else { return menu };
     unsafe {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(MonitorFromPoint(POINT { x: centre_x, y: dock_top - 1 }, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
             return menu;
         }
         let gap = 10 * windows::Win32::UI::HiDpi::GetDpiForWindow(owner).max(96) as i32 / 96;
-        clear_of_icons(menu, centre_x, dock_top, mi.rcMonitor, gap)
+        clear_of_icons(menu, centre_x, dock_top, below, mi.rcMonitor, gap)
     }
 }
 
 /// The same for a window that's only probably the menu (an app can open others): moved only if it
-/// reaches over the icons and there's room for all of it above them.
-fn clear_if_over(menu: RECT, to: RECT, dock_top: i32) -> Option<RECT> {
-    (menu.bottom > dock_top && to.bottom < dock_top && to != menu).then_some(to)
+/// reaches over the icons and there's room for all of it above them (or `below`).
+fn clear_if_over(menu: RECT, to: RECT, dock_top: i32, below: bool) -> Option<RECT> {
+    let over = if below { menu.top < dock_top } else { menu.bottom > dock_top && to.bottom < dock_top };
+    (over && to != menu).then_some(to)
 }
 
 fn own_window_place(menu: RECT) -> Option<RECT> {
-    let dock_top = PENDING.with(|p| p.borrow().as_ref().map(|p| p.dock_top))?;
-    clear_if_over(menu, own_place(menu), dock_top)
+    let (dock_top, below) = PENDING.with(|p| p.borrow().as_ref().map(|p| (p.dock_top, p.below)))?;
+    clear_if_over(menu, own_place(menu), dock_top, below)
 }
 
 /// A menu the app draws in a window of its own (BitChord's), being kept clear of the icons while
@@ -506,13 +511,17 @@ unsafe extern "system" fn show_glass(_: HWND, _: u32, id: usize, _: u32) {
     unsafe {
         let _ = KillTimer(None, id);
         let Some((entries, ids)) = READY.with(|r| r.borrow_mut().take()) else { return };
-        let Some((engine, owner, centre_x, dock_top, at)) = PENDING.with(|p| p.borrow().as_ref().map(|p| (p.engine.clone(), p.owner, p.centre_x, p.dock_top, p.at))) else {
+        let Some((engine, owner, centre_x, dock_top, below, at)) = PENDING.with(|p| p.borrow().as_ref().map(|p| (p.engine.clone(), p.owner, p.centre_x, p.dock_top, p.below, p.at))) else {
             return;
         };
         // It grows out of the icon right-clicked.
         let half = (20.0 * windows::Win32::UI::HiDpi::GetDpiForWindow(owner).max(96) as f32 / 96.0) as i32;
         crate::menu::grow_from(RECT { left: at.x - half, top: at.y - half, right: at.x + half, bottom: at.y + half });
-        let picked = crate::menu::run(&engine, owner, entries, centre_x, dock_top);
+        let picked = if below {
+            crate::menu::run_with(&engine, owner, entries, crate::menu::Place::Below { centre_x, top: dock_top + half / 2 }, &mut |_| crate::menu::Reply::Pass)
+        } else {
+            crate::menu::run(&engine, owner, entries, centre_x, dock_top)
+        };
         let Some((path, texts)) = picked.and_then(|i| ids.get(i).cloned()) else {
             PENDING.with(|p| p.borrow_mut().take());
             return;
@@ -902,17 +911,28 @@ fn an_apps_own_menu_opens_clear_of_the_icons() {
     let screen = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
     // At the mouse, over the hidden icons' panel (its top at 1200).
     let menu = RECT { left: 2300, top: 1000, right: 2500, bottom: 1250 };
-    assert_eq!(clear_of_icons(menu, 2290, 1200, screen, 12), RECT { left: 2190, top: 938, right: 2390, bottom: 1188 });
+    assert_eq!(clear_of_icons(menu, 2290, 1200, false, screen, 12), RECT { left: 2190, top: 938, right: 2390, bottom: 1188 });
     // Kept on the screen at the side, and at the top when it's taller than the room there is.
-    assert_eq!(clear_of_icons(menu, 2550, 1200, screen, 12).right, 2548);
-    assert_eq!(clear_of_icons(menu, 2290, 200, screen, 12).top, 12);
+    assert_eq!(clear_of_icons(menu, 2550, 1200, false, screen, 12).right, 2548);
+    assert_eq!(clear_of_icons(menu, 2290, 200, false, screen, 12).top, 12);
+    // Below the bar at the top, and kept above the bottom of the screen when it's long.
+    assert_eq!(clear_of_icons(menu, 2290, 32, true, screen, 12).top, 44);
+    assert_eq!(clear_of_icons(menu, 2290, 1300, true, screen, 12).bottom, 1428);
+    let tall = RECT { bottom: menu.top + 1420, ..menu };
+    assert_eq!(clear_of_icons(tall, 2290, 32, true, screen, 12).top, 12);
     // A window that may not be the menu: only when it's over the icons and fits above them.
-    let over = |menu, top| clear_if_over(menu, clear_of_icons(menu, 2290, top, screen, 12), top);
+    let over = |menu, top| clear_if_over(menu, clear_of_icons(menu, 2290, top, false, screen, 12), top, false);
     assert_eq!(over(menu, 1200), Some(RECT { left: 2190, top: 938, right: 2390, bottom: 1188 }));
     assert_eq!(over(menu, 1250), None);
     assert_eq!(over(menu, 200), None);
+    // Icons in the bar at the top (its bottom at 38): below them, and only if it's over the bar.
+    let up = RECT { left: 2300, top: 20, right: 2500, bottom: 270 };
+    let to = clear_of_icons(up, 2290, 38, true, screen, 12);
+    assert_eq!(to, RECT { left: 2190, top: 50, right: 2390, bottom: 300 });
+    assert_eq!(clear_if_over(up, to, 38, true), Some(to));
+    assert_eq!(clear_if_over(to, to, 38, true), None);
     // A dock at the side passes the screen's bottom.
-    assert_eq!(clear_of_icons(menu, 40, 1440, screen, 12), menu);
+    assert_eq!(clear_of_icons(menu, 40, 1440, false, screen, 12), menu);
 }
 
 #[test]

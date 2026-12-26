@@ -602,6 +602,8 @@ fn app_name(stem: &str) -> String {
 #[derive(Default)]
 pub struct SteamWidget {
     downloads: Vec<Download>,
+    /// Its name coming in as it's made wide enough for it.
+    flow: super::flow::Flow,
 }
 
 impl Widget for SteamWidget {
@@ -624,7 +626,7 @@ impl Widget for SteamWidget {
         let s = ctx.s;
         let (pad, size, icon) = (12.0 * s, 13.0 * s, 30.0 * s);
         let Some(first) = self.downloads.first().cloned() else {
-            return Ok(Drawn { w: 0.0, zones: vec![], min: 0.0, max: 0.0, form: 0, page: 0 });
+            return Ok(Drawn { w: 0.0, zones: vec![], min: 0.0, max: 0.0, form: 0, page: 0, ..Default::default() });
         };
         // A browser download's size isn't known: how much has come, and how fast, instead.
         let known = first.total > 0;
@@ -641,6 +643,17 @@ impl Widget for SteamWidget {
             return super::paint::rail_details(ctx, surface, "\u{E896}", Face::Icon, &status, 0, detail,
                 &[("Download", &first.name), ("Speed", &rate)]);
         }
+        if let Some(look) = ctx.cfg.dock_look() {
+            use crate::cards::win::chips;
+            let chip = chips::Chip::Load {
+                pic: first.icon.clone(), badge: first.badge.clone(), name: names(&first).swap_remove(0), value: status,
+                detail: if first.speed > 0 { format!("{}/s", super::files::size_text(first.speed)) } else { String::new() },
+                full: (known || first.phase != Phase::Downloading).then_some(match first.phase { Phase::Downloading => first.frac, Phase::Preparing => 0.0, _ => 1.0 }),
+                more: self.downloads.len() - 1,
+            };
+            let turn = chips::Turn { first: &mut 0, drawn_first: &mut 0, flow: &mut self.flow };
+            return chips::draw(ctx, surface, look, &[chip], turn).map(|s| s.drawn);
+        }
         let more = if self.downloads.len() > 1 { format!("+{}", self.downloads.len() - 1) } else { String::new() };
         // Room for the size as it grows, so the widget doesn't change width every second.
         let status_w = measure(ctx, &status, Face::Bold, size).ceil().max(if known { 0.0 } else { measure(ctx, "000 MB", Face::Bold, size).ceil() });
@@ -652,16 +665,12 @@ impl Widget for SteamWidget {
         let natural = 2.0 * pad + icon + gap + name_w.max(90.0 * s) + 8.0 * s + status_w + more_w;
         let max = (natural).ceil().min(520.0 * s).max(min);
         let w = ctx.width.unwrap_or(natural).clamp(min, max).round();
-        let (hover, pressed) = (ctx.hover == Some(0), ctx.pressed == Some(0));
         let frac = match first.phase {
             Phase::Downloading => first.frac,
             Phase::Installing | Phase::Verifying => 1.0,
             Phase::Preparing => 0.0,
         };
         paint(ctx, surface, w, |p| {
-            if hover {
-                p.hover(0.0, w, pressed)?;
-            }
             let mid = (p.h / 2.0).round();
             // The game's (or the browser's) icon.
             let top_y = mid - icon / 2.0;
@@ -702,7 +711,28 @@ impl Widget for SteamWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: 0, page: 0 })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: 0, page: 0, ..Default::default() })
+    }
+
+    fn moving(&self) -> bool {
+        self.flow.moving(std::time::Instant::now())
+    }
+
+    fn brief(&self) -> super::Brief {
+        let first = self.downloads.first();
+        let known = first.is_some_and(|d| d.total > 0 && matches!(d.phase, Phase::Downloading));
+        let text = match first {
+            Some(d) if known => format!("{:.0}%", (d.frac * 100.0).floor()),
+            Some(d) if matches!(d.phase, Phase::Downloading) => super::files::size_text(d.done),
+            Some(d) => d.phase.label().into(),
+            None => String::new(),
+        };
+        // Kept even before the size is known, so nothing beside it moves once it is.
+        super::Brief { symbol: Some(crate::symbols::Symbol::Download), text, room: "88%", ..Default::default() }
+    }
+
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
+        (self.list(true).unwrap_or_default(), None)
     }
 
     fn click(&mut self, _zone: usize) {

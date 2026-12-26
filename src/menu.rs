@@ -26,21 +26,35 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 // Layout, in DIPs.
-const PAD: f32 = 5.0;
-const ROW_H: f32 = 34.0;
 const SEP_H: f32 = 9.0;
-const HEAD_H: f32 = 38.0;
-const LABEL_H: f32 = 26.0;
-const INSET: f32 = 5.0;
 const GLYPH_W: f32 = 36.0;
 const TRAIL_W: f32 = 56.0;
 const INDENT: f32 = 16.0;
+/// With liquid glass: room before the text for ticks.
+const TICK_W: f32 = 26.0;
 const FONT: f32 = 13.0;
 const RADIUS: f32 = 8.0;
+/// With liquid glass: rounder, and the rows a little closer together.
+const SOFT_RADIUS: f32 = 13.0;
+/// The room a menu gives its rows.
+struct Steps {
+    /// Round all of them.
+    pad: f32,
+    row: f32,
+    /// A row with a text box.
+    field: f32,
+    head: f32,
+    label: f32,
+}
+/// (Windows' own steps of 4.)
+const STEPS: Steps = Steps { pad: 4.0, row: 36.0, field: 36.0, head: 40.0, label: 28.0 };
+const SOFT_STEPS: Steps = Steps { pad: 5.0, row: 28.0, field: 34.0, head: 38.0, label: 26.0 };
 const MIN_W: f32 = 220.0;
 const MAX_W: f32 = 420.0;
 
 const TIMER_HIDE: usize = 1;
+/// Draws a panel that keeps moving (the weather) again, about 30 times a second.
+const TIMER_LIVE: usize = 2;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Posted once per screen frame while something in the menu moves (see `crate::frames`).
 const WM_APP_FRAME: u32 = WM_APP + 1;
@@ -81,6 +95,8 @@ pub enum Reply {
 pub enum Place {
     /// Rising out of the dock: centred over `centre_x`, its bottom at `bottom` (screen pixels).
     Above { centre_x: i32, bottom: i32 },
+    /// Hanging from the bar at the top of the screen: centred under `centre_x`, its top at `top`.
+    Below { centre_x: i32, top: i32 },
     /// Next to a control (screen pixels), at least `min_w` DIPs wide.
     Dropdown { anchor: RECT, min_w: f32 },
     Side { anchor: RECT, left: bool },
@@ -115,17 +131,108 @@ pub enum Entry {
     Rich { id: usize, pic: Option<Pic>, badge: Option<Pic>, title: String, detail: String, frac: Option<f32> },
     /// A read-only usage window with a determinate progress bar.
     Meter { title: String, detail: String, fraction: f32 },
+    /// Part of a widget's panel (see `cards`), clickable if it has an id.
+    Card { id: Option<usize>, card: crate::cards::Card },
+    /// A widget's whole panel, filling the menu (see `cards::win`), followed by its `Spot`s.
+    Panel(Rc<crate::cards::win::Panel>),
+    /// A part of the panel that can be clicked.
+    Spot(crate::cards::win::Spot),
     /// A launch tile in a dock folder. Dragging it out reports a separate action.
+    /// A round button with only a symbol, up to three in a row (play and skip). The menu stays.
+    Button { id: usize, symbol: crate::symbols::Symbol, enabled: bool },
     Tile { id: usize, drag_id: usize, name: String, path: String, appearance: IconAppearance, drop_area: RECT },
+}
+
+/// Entry `at.0`, or item `at.1` of the group there.
+fn entry_at(entries: &[Entry], at: (usize, Option<usize>)) -> Option<&Entry> {
+    let top = entries.get(at.0)?;
+    match (top, at.1) {
+        (_, None) => Some(top),
+        (Entry::Group { entries, .. }, Some(j)) => entries.get(j),
+        _ => None,
+    }
+}
+
+/// Whether a click begun on `old` still means the same on `new`, which took its place. Its numbers
+/// and ticks may have changed. Ids alone don't tell: in some lists they only count the places.
+fn same_entry(old: &Entry, new: &Entry) -> bool {
+    use crate::cards::Card;
+    match (old, new) {
+        (Entry::Item { id: a, text: s, .. }, Entry::Item { id: b, text: t, .. })
+        | (Entry::Rich { id: a, title: s, .. }, Entry::Rich { id: b, title: t, .. })
+        | (Entry::Tile { id: a, path: s, .. }, Entry::Tile { id: b, path: t, .. }) => a == b && s == t,
+        (Entry::Group { text: s, .. }, Entry::Group { text: t, .. }) => s == t,
+        (Entry::Field { id: a, .. }, Entry::Field { id: b, .. }) | (Entry::Button { id: a, .. }, Entry::Button { id: b, .. }) => a == b,
+        (Entry::Card { id: a, card: s }, Entry::Card { id: b, card: t }) => a == b && match (s, t) {
+            (Card::Quote { symbol: s, .. }, Card::Quote { symbol: t, .. }) => s == t,
+            (Card::Link { title: s, .. }, Card::Link { title: t, .. })
+            | (Card::Graph { title: s, .. }, Card::Graph { title: t, .. })
+            | (Card::Dial { title: s, .. }, Card::Dial { title: t, .. }) => s == t,
+            // (Only one of these in a menu.)
+            _ => std::mem::discriminant(s) == std::mem::discriminant(t),
+        },
+        (Entry::Spot(a), Entry::Spot(b)) => a.id == b.id && a.what == b.what,
+        _ => false,
+    }
+}
+
+/// Items that go by [`title_case`] with liquid glass: those whose id is `ours` (not the names of
+/// apps, files and windows).
+pub fn titled(mut entries: Vec<Entry>, ours: impl Fn(usize) -> bool + Copy) -> Vec<Entry> {
+    for e in &mut entries {
+        match e {
+            Entry::Item { id, text, .. } if ours(*id) => *text = title_case(text),
+            Entry::Group { text, entries, .. } => {
+                *text = title_case(text);
+                *entries = titled(std::mem::take(entries), ours);
+            }
+            _ => {}
+        }
+    }
+    entries
+}
+
+/// "Hide the dock automatically" as a title: "Hide the Dock Automatically".
+pub fn title_case(text: &str) -> String {
+    const SMALL: [&str; 14] = ["a", "an", "and", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with"];
+    let mut words = text.split(' ').enumerate().map(|(i, w)| {
+        if i > 0 && SMALL.contains(&w) {
+            return w.to_string();
+        }
+        let mut c = w.chars();
+        c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+    });
+    let first = words.next().unwrap_or_default();
+    words.fold(first, |a, w| a + " " + &w)
+}
+
+#[test]
+fn menu_items_become_titles() {
+    let cases = [("Hide the dock automatically", "Hide the Dock Automatically"), ("Keep in the dock", "Keep in the Dock"), ("Choose a Wi-Fi network…", "Choose a Wi-Fi Network…"), ("", ""), ("Close all 3 Notepad windows", "Close All 3 Notepad Windows")];
+    for (from, to) in cases {
+        assert_eq!(title_case(from), to);
+    }
 }
 
 /// A picture for a `Rich` item, as premultiplied BGRA pixels.
 pub type Pic = std::sync::Arc<(Vec<u8>, u32, u32)>;
 
+/// The contents of the menu before, fading out when another of the bar's menus follows it.
+struct Contents {
+    surface: CompositionDrawingSurface,
+    content: SpriteVisual,
+    brush: CompositionSurfaceBrush,
+    sized: (i32, i32),
+}
+
+/// How much room below the bar its menus' window has at least (DIPs): most of them fit, so the
+/// window rarely grows on the way from one to the next.
+const HANG_ROOM: f32 = 420.0;
 /// How tall a `Rich` item is (DIPs).
 const RICH_H: f32 = 52.0;
 const TILE_H: f32 = 72.0;
 const TILE_COLS: usize = 3;
+const BUTTON_H: f32 = 44.0;
 
 #[derive(Default)]
 struct FolderIcons {
@@ -134,7 +241,7 @@ struct FolderIcons {
 }
 
 /// Draws `px` fitted in the square at (l, t), `side` across, with rounded corners (pixels).
-fn picture(ctx: &ID2D1DeviceContext, px: &Pic, l: f32, t: f32, side: f32, radius: f32) -> Result<()> {
+pub fn picture(ctx: &ID2D1DeviceContext, px: &Pic, l: f32, t: f32, side: f32, radius: f32) -> Result<()> {
     use std::mem::ManuallyDrop;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     let (pixels, iw, ih) = &**px;
@@ -164,6 +271,15 @@ fn picture(ctx: &ID2D1DeviceContext, px: &Pic, l: f32, t: f32, side: f32, radius
 }
 
 impl Entry {
+    /// A widget's panel and what can be clicked in it.
+    pub fn panel(p: crate::cards::win::Panel) -> Vec<Entry> {
+        let spots = p.plan().1;
+        std::iter::once(Entry::Panel(Rc::new(p))).chain(spots.into_iter().map(Entry::Spot)).collect()
+    }
+    /// It grows into place as the menu opens.
+    fn grows(&self) -> bool {
+        matches!(self, Entry::Card { .. } | Entry::Panel(_))
+    }
     pub fn item(id: usize, text: &str, glyph: Option<char>) -> Entry {
         Entry::Item { id, text: text.to_string(), glyph, mark: Mark::None, enabled: true, indent: false }
     }
@@ -203,16 +319,20 @@ struct Row {
     top: f32,
     h: f32,
     column: Option<usize>,
+    /// Part of a panel: from where to where across. It lies on the panel and takes no room.
+    spot: Option<(f32, f32)>,
 }
 
 impl Row {
-    fn bounds(self, width: f32) -> (f32, f32) {
-        if let Some(col) = self.column {
-            let cell = (width - 2.0 * INSET) / TILE_COLS as f32;
-            let x = INSET + col as f32 * cell;
+    fn bounds(self, width: f32, pad: f32) -> (f32, f32) {
+        if let Some(across) = self.spot {
+            across
+        } else if let Some(col) = self.column {
+            let cell = (width - 2.0 * pad) / TILE_COLS as f32;
+            let x = pad + col as f32 * cell;
             (x + 2.0, x + cell - 2.0)
         } else {
-            (INSET, width - INSET)
+            (pad, width - pad)
         }
     }
 }
@@ -242,12 +362,17 @@ fn started_at(e: f32) -> std::time::Instant {
 /// Where each row is drawn, and how tall the content is: rows of a group that is unfolding or
 /// folding (`reveal`: 0 folded .. 1 open, `fade`: how visible a row is) take only the room
 /// opened so far, and the rows after them move along.
-fn place_rows(rows: &[Row], reveal: impl Fn(usize) -> f32, fade: impl Fn((usize, Option<usize>), f32) -> f32) -> (Vec<Placed>, f32) {
+fn place_rows(rows: &[Row], pad: f32, reveal: impl Fn(usize) -> f32, fade: impl Fn((usize, Option<usize>), f32) -> f32) -> (Vec<Placed>, f32) {
     let mut out = Vec::with_capacity(rows.len());
-    let mut y = PAD;
+    let mut y = pad;
     let mut i = 0;
     while i < rows.len() {
         let row = rows[i];
+        if row.spot.is_some() {
+            out.push(Placed { top: row.top, clip: (f32::MIN, f32::MAX), alpha: 1.0 });
+            i += 1;
+            continue;
+        }
         if row.at.1.is_none() {
             let n = if row.column.is_some() {
                 1 + rows[i + 1..].iter().take_while(|r| r.column.is_some_and(|col| col != 0)).count()
@@ -270,15 +395,15 @@ fn place_rows(rows: &[Row], reveal: impl Fn(usize) -> f32, fade: impl Fn((usize,
         y += shown;
         i += n;
     }
-    (out, y + PAD)
+    (out, y + pad)
 }
 
-fn scroll_to_row(offset: f32, row: &Row, viewport: f32, content: f32) -> f32 {
+fn scroll_to_row(offset: f32, row: &Row, pad: f32, viewport: f32, content: f32) -> f32 {
     let max_scroll = (content - viewport).max(0.0);
-    if row.top < offset + PAD {
-        (row.top - PAD).max(0.0)
+    if row.top < offset + pad {
+        (row.top - pad).max(0.0)
     } else {
-        offset.max(row.top + row.h + PAD - viewport).min(max_scroll)
+        offset.max(row.top + row.h + pad - viewport).min(max_scroll)
     }
 }
 
@@ -385,11 +510,19 @@ struct Menu {
     /// The panel's contents, and their picture.
     content: SpriteVisual,
     brush: CompositionSurfaceBrush,
+    /// The size of their picture (pixels).
+    sized: (i32, i32),
+    /// The contents of the bar's menu before this one, on their way out.
+    last: Contents,
+    /// How far down the window of the bar's menus reaches (screen pixels), while one shows.
+    deep: i32,
     /// Where the window and panel are, and the panel growing out of what was clicked.
     stage: crate::morph::Stage,
     /// What was clicked, on screen: the menu grows out of it.
     from: RECT,
     dwrite: IDWriteFactory,
+    /// The dock is liquid glass: the menu is drawn softer (see `SOFT_RADIUS`).
+    soft: bool,
     entries: Vec<Entry>,
     /// The group unfolded, if any (top-level index).
     unfolded: Option<usize>,
@@ -429,6 +562,8 @@ struct Menu {
     /// 0 = off .. 1 = on), ticks fading in or out (item id, how visible), and when the group
     /// unfolded last started unfolding.
     glows: Vec<((usize, Option<usize>), f32)>,
+    /// When it opened (its cards grow into place from then on).
+    born: std::time::Instant,
     knobs: Vec<(usize, f32)>,
     ticks: Vec<(usize, f32)>,
     unfolding: Option<std::time::Instant>,
@@ -451,10 +586,14 @@ thread_local! {
     static DONE: Cell<Option<Option<usize>>> = const { Cell::new(None) };
     /// Set when a switch or tick is clicked, for `run_with` to offer its caller.
     static TOGGLED: Cell<Option<usize>> = const { Cell::new(None) };
+    /// The menu ended for another of the bar's menus to follow: it still shows (see [`hand_over`]).
+    static HANDED: Cell<bool> = const { Cell::new(false) };
     /// `run_with` is waiting (a menu is up).
     static RUNNING: Cell<bool> = const { Cell::new(false) };
     /// What the next menu grows out of (screen pixels), if its caller knows better than `run`.
     static ORIGIN: Cell<Option<RECT>> = const { Cell::new(None) };
+    /// What the last menu grew out of, if something was chosen in it, and when.
+    static CHOSEN: Cell<Option<(RECT, std::time::Instant)>> = const { Cell::new(None) };
     static TILE_DROP: Cell<Option<POINT>> = const { Cell::new(None) };
     /// The next menu asks something that matters: see [`careful`].
     static CAREFUL: Cell<bool> = const { Cell::new(false) };
@@ -478,6 +617,11 @@ pub fn grow_from(r: RECT) {
     ORIGIN.with(|o| o.set(Some(r)));
 }
 
+/// What the menu something was just chosen in grew out of (screen pixels), once.
+pub fn chosen_from() -> Option<RECT> {
+    CHOSEN.take().filter(|(_, at)| at.elapsed().as_millis() < 1000).map(|(r, _)| r)
+}
+
 /// The next menu asks something that matters (shut down?): it only takes a press made once it's
 /// fully open and a double-click's time has passed, so a quick second click can't answer it.
 pub fn careful() {
@@ -491,6 +635,11 @@ fn default_origin(place: Place, s: f32) -> RECT {
             let half = (22.0 * s) as i32;
             let top = bottom + (18.0 * s) as i32;
             RECT { left: centre_x - half, top, right: centre_x + half, bottom: top + 2 * half }
+        }
+        Place::Below { centre_x, top } => {
+            let half = (12.0 * s) as i32;
+            let bottom = top - (8.0 * s) as i32;
+            RECT { left: centre_x - half, top: bottom - 2 * half, right: centre_x + half, bottom }
         }
         Place::Side { anchor, .. } | Place::Dropdown { anchor, .. } => anchor,
     }
@@ -585,6 +734,16 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
     let from = ORIGIN.with(|o| o.take()).unwrap_or_else(|| default_origin(place, s));
     let careful = CAREFUL.with(|c| c.replace(false));
     let hwnd = with(|m| {
+        // Another of the bar's menus is showing, or just going: its glass glides on to this one.
+        let showing = m.open || unsafe { IsWindowVisible(m.hwnd) }.as_bool();
+        let follows = showing && m.stage.hangs() && crate::topbar::holds(from);
+        if follows {
+            m.swap_contents();
+        } else {
+            m.stage.aim(from);
+            m.deep = 0;
+        }
+        m.open = false;
         m.s = s;
         m.from = from;
         m.entries = entries;
@@ -599,6 +758,7 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
         });
         m.scroll = 0.0;
         m.place = place;
+        m.born = std::time::Instant::now();
         m.glows.clear();
         m.knobs.clear();
         m.ticks.clear();
@@ -609,14 +769,32 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
         m.shown_px = (-1, -1);
         m.region = (-1, -1, -1);
         if !m.layout() {
+            unsafe {
+                let _ = ShowWindow(m.hwnd, SW_HIDE);
+            }
             return None;
+        }
+        // Hanging, the contents ride in the middle of the glass as its width changes.
+        for b in [&m.brush, &m.last.brush] {
+            let _ = b.SetHorizontalAlignmentRatio(if m.stage.hangs() { 0.5 } else { 0.0 });
         }
         m.open = true;
         m.draw();
         unsafe {
             let _ = KillTimer(m.hwnd, TIMER_HIDE);
         }
-        m.stage.grow(m.hwnd, &m.gfx.compositor, &m.glass(), true);
+        if follows && m.stage.glide(m.hwnd, &m.gfx.compositor, &m.glass()) {
+            m.blend();
+        } else {
+            let _ = m.last.content.SetIsVisible(false);
+            m.stage.grow(m.hwnd, &m.gfx.compositor, &m.glass(), true);
+        }
+        if m.entries.iter().any(Entry::grows) {
+            m.start_anim();
+        }
+        if m.lively() {
+            unsafe { SetTimer(m.hwnd, TIMER_LIVE, 33, None) };
+        }
         Some(m.hwnd)
     }).flatten()?;
     unsafe {
@@ -673,6 +851,9 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
     RUNNING.with(|r| r.set(false));
     with(|m| {
         m.frames.stop();
+        unsafe {
+            let _ = KillTimer(m.hwnd, TIMER_LIVE);
+        }
         m.last_frame = None;
         m.tile_drag = None;
         // The close animation uses the already-painted menu surface.
@@ -680,7 +861,46 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
         m.rows.clear();
         *m.folder_icons.get_mut() = FolderIcons::default();
     });
+    CHOSEN.set(picked.map(|_| (from, std::time::Instant::now())));
     picked
+}
+
+/// `run_with` is waiting on a menu.
+pub fn is_running() -> bool {
+    RUNNING.with(|r| r.get())
+}
+
+/// Ends the bar's menu that's open (`run_with` returns None) for another of the bar's to follow:
+/// it goes on showing, and the next one glides on from it. Without a next one, call [`let_go`].
+pub fn hand_over() {
+    if !is_running() {
+        return;
+    }
+    if with(|m| m.open && m.stage.hangs()).unwrap_or(false) {
+        HANDED.with(|h| h.set(true));
+        DONE.with(|d| d.set(Some(None)));
+    } else {
+        finish(None);
+    }
+}
+
+/// The menu that just returned was handed over (asked once).
+pub fn handed_over() -> bool {
+    HANDED.with(|h| h.take())
+}
+
+/// No menu follows the one handed over after all: it closes.
+pub fn let_go() {
+    if !is_running() {
+        finish(None);
+    }
+}
+
+/// Closes the menu that's open, as a press outside it does.
+pub fn dismiss() {
+    if RUNNING.with(|r| r.get()) {
+        finish(None);
+    }
 }
 
 /// Ends the menu: it sinks back into the dock, and `run` returns `picked`.
@@ -706,6 +926,27 @@ fn finish(picked: Option<usize>) {
     if DONE.with(|d| d.get()).is_none() {
         DONE.with(|d| d.set(Some(picked)));
     }
+}
+
+/// Makes the menus' window ahead of the first one, unseen, and has it draw a line of each kind of
+/// text, so the first menu opens as quickly as the ones after it.
+pub fn warm(engine: &Rc<Engine>, zone: RECT) {
+    if WIN.with(|w| w.borrow().is_some()) {
+        return;
+    }
+    let Some(m) = create(engine) else { return };
+    WIN.with(|w| *w.borrow_mut() = Some(m));
+    with(|m| {
+        m.s = unsafe { GetDpiForWindow(m.hwnd) }.max(96) as f32 / 96.0;
+        m.entries = vec![Entry::Header("Dock".into()), Entry::Item { id: 0, text: "Settings".into(), glyph: Some('\u{E713}'), mark: Mark::None, enabled: true, indent: false }];
+        m.place = Place::Above { centre_x: (zone.left + zone.right) / 2, bottom: zone.top };
+        if m.layout() {
+            m.draw();
+        }
+        m.entries.clear();
+        m.shown_px = (-1, -1);
+        m.region = (-1, -1, -1);
+    });
 }
 
 fn create(engine: &Rc<Engine>) -> Option<Menu> {
@@ -762,6 +1003,19 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
         let _ = sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0));
         panel.Children().ok()?.InsertAtTop(&sprite).ok()?;
         gfx.root.Children().ok()?.InsertAtTop(&panel).ok()?;
+        let last = {
+            let surface = gfx.new_surface(1.0, 1.0).ok()?;
+            let brush = c.CreateSurfaceBrushWithSurface(&surface).ok()?;
+            let _ = brush.SetStretch(CompositionStretch::None);
+            let _ = brush.SetHorizontalAlignmentRatio(0.5);
+            let _ = brush.SetVerticalAlignmentRatio(0.0);
+            let content = c.CreateSpriteVisual().ok()?;
+            let _ = content.SetBrush(&brush);
+            let _ = content.SetRelativeSizeAdjustment(v2(1.0, 1.0));
+            let _ = content.SetIsVisible(false);
+            panel.Children().ok()?.InsertAtTop(&content).ok()?;
+            Contents { surface, content, brush, sized: (1, 1) }
+        };
         let stage = crate::morph::Stage::new(&c).ok()?;
         let dwrite = gfx.dwrite();
         Some(Menu {
@@ -772,9 +1026,13 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
             surface,
             content: sprite,
             brush,
+            sized: (1, 1),
+            last,
+            deep: 0,
             stage,
             from: RECT::default(),
             dwrite,
+            soft: false,
             entries: Vec::new(),
             unfolded: None,
             rows: Vec::new(),
@@ -797,6 +1055,7 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
             drops_down: false,
             open: false,
             glows: Vec::new(),
+            born: std::time::Instant::now(),
             knobs: Vec::new(),
             ticks: Vec::new(),
             unfolding: None,
@@ -810,13 +1069,42 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
 }
 
 impl Menu {
-    fn entry(&self, at: (usize, Option<usize>)) -> Option<&Entry> {
-        let top = self.entries.get(at.0)?;
-        match (top, at.1) {
-            (_, None) => Some(top),
-            (Entry::Group { entries, .. }, Some(j)) => entries.get(j),
-            _ => None,
+    /// Another menu follows this one: its contents stay on, to fade, and the new ones are drawn
+    /// on the other layer.
+    fn swap_contents(&mut self) {
+        std::mem::swap(&mut self.surface, &mut self.last.surface);
+        std::mem::swap(&mut self.content, &mut self.last.content);
+        std::mem::swap(&mut self.brush, &mut self.last.brush);
+        std::mem::swap(&mut self.sized, &mut self.last.sized);
+    }
+
+    /// The contents of the menu before fade out while this one's fade in.
+    fn blend(&self) {
+        let c = &self.gfx.compositor;
+        let opacity = HSTRING::from("Opacity");
+        let _ = self.last.content.SetIsVisible(true);
+        let _ = self.content.SetIsVisible(true);
+        let _ = self.content.StopAnimation(&opacity);
+        let _ = self.content.SetOpacity(0.0);
+        let fade = |v: &SpriteVisual, to: f32, wait: u32, dur: u32| -> Result<()> {
+            let quick = |t: u32| crate::motion::ms(t, crate::motion::Kind::Popup).max(1);
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertExpressionKeyFrame(0.0, &HSTRING::from("this.StartingValue"))?;
+            a.InsertKeyFrame(1.0, to)?;
+            a.SetDuration(crate::gfx::ms(quick(dur)))?;
+            a.SetDelayTime(crate::gfx::ms(quick(wait)))?;
+            v.StartAnimation(&opacity, &a)
+        };
+        if fade(&self.last.content, 0.0, 0, 90).is_err() {
+            let _ = self.last.content.SetOpacity(0.0);
         }
+        if fade(&self.content, 1.0, 0, 110).is_err() {
+            let _ = self.content.SetOpacity(1.0);
+        }
+    }
+
+    fn entry(&self, at: (usize, Option<usize>)) -> Option<&Entry> {
+        entry_at(&self.entries, at)
     }
 
     fn text_width(&self, txt: &str, weight: DWRITE_FONT_WEIGHT) -> f32 {
@@ -834,42 +1122,66 @@ impl Menu {
     /// Room before an item's text: its glyph's column, or (dropping down from a box, whose
     /// choices have no glyphs) a small inset that lines the text up with the box's own.
     fn lead(&self) -> f32 {
+        if self.soft {
+            // No glyphs. Ticks stand in front, in a column of their own. Under a title or a card,
+            // items start where it does.
+            let ticks = |e: &Entry| matches!(e, Entry::Item { mark: Mark::Tick(_), .. });
+            let any = self.entries.iter().any(|e| ticks(e) || matches!(e, Entry::Group { entries, .. } if entries.iter().any(ticks)));
+            return if any { TICK_W } else { 12.0 };
+        }
         if matches!(self.place, Place::Dropdown { .. }) { 8.0 } else { GLYPH_W }
+    }
+
+    fn steps(&self) -> &'static Steps {
+        if self.soft { &SOFT_STEPS } else { &STEPS }
     }
 
     /// Works out the rows, the size, and puts the window in place.
     fn layout(&mut self) -> bool {
+        self.soft = crate::config::Config::load().0.glass().liquid;
+        let steps = self.steps();
+        let line_h = steps.row;
+        let lead = self.lead();
         let (entries, open) = (&self.entries, self.unfolded);
         self.folding.retain(|&(f, _, _)| matches!(entries.get(f), Some(Entry::Group { .. })) && open != Some(f));
         let mut rows = Vec::new();
-        let mut y = PAD;
+        let mut y = steps.pad;
         let mut widest: f32 = 0.0;
         // The content's height when settled (only the open group's items count), and the
         // tallest any group's items make it.
-        let mut settled = PAD * 2.0;
+        let mut settled = steps.pad * 2.0;
         let mut tallest_group: f32 = 0.0;
         let mut tile_index = 0;
         for (i, e) in self.entries.iter().enumerate() {
-            if matches!(e, Entry::Tile { .. }) {
+            if let Entry::Tile { .. } | Entry::Button { .. } = e {
                 let col = tile_index % TILE_COLS;
+                let h = if matches!(e, Entry::Button { .. }) { BUTTON_H } else { TILE_H };
                 if col == 0 {
-                    y += TILE_H;
-                    settled += TILE_H;
+                    y += h;
+                    settled += h;
                 }
-                rows.push(Row { at: (i, None), top: y - TILE_H, h: TILE_H, column: Some(col) });
+                rows.push(Row { at: (i, None), top: y - h, h, column: Some(col), spot: None });
                 tile_index += 1;
                 widest = widest.max(235.0);
                 continue;
             }
             tile_index = 0;
+            if let Entry::Spot(p) = e {
+                rows.push(Row { at: (i, None), top: p.area.top, h: p.area.bottom - p.area.top, column: None, spot: Some((p.area.left, p.area.right)) });
+                continue;
+            }
             let h = match e {
+                // (It reaches over the menu's own edges.)
+                Entry::Panel(p) => p.plan().0 - 2.0 * steps.pad,
                 Entry::Separator => SEP_H,
-                Entry::Header(_) | Entry::FolderTitle(_) => HEAD_H,
-                Entry::Label(_) => LABEL_H,
+                Entry::Header(_) | Entry::FolderTitle(_) => steps.head,
+                Entry::Label(_) => steps.label,
                 Entry::Rich { .. } | Entry::Meter { .. } => RICH_H,
-                _ => ROW_H,
+                Entry::Card { card, .. } => card.height(),
+                Entry::Field { .. } => steps.field,
+                _ => line_h,
             };
-            rows.push(Row { at: (i, None), top: y, h, column: None });
+            rows.push(Row { at: (i, None), top: y, h, column: None, spot: None });
             y += h;
             settled += h;
             match e {
@@ -882,7 +1194,7 @@ impl Menu {
                             widest = widest.max(self.text_width(text, DWRITE_FONT_WEIGHT_NORMAL) + INDENT);
                         }
                     }
-                    let sub_h = |sub: &Entry| if matches!(sub, Entry::Separator) { SEP_H } else { ROW_H };
+                    let sub_h = |sub: &Entry| if matches!(sub, Entry::Separator) { SEP_H } else { line_h };
                     let all: f32 = entries.iter().map(sub_h).sum();
                     tallest_group = tallest_group.max(all);
                     if self.unfolded == Some(i) {
@@ -892,38 +1204,40 @@ impl Menu {
                     if self.unfolded == Some(i) || self.is_folding(i) {
                         for (j, sub) in entries.iter().enumerate() {
                             let h = sub_h(sub);
-                            rows.push(Row { at: (i, Some(j)), top: y, h, column: None });
+                            rows.push(Row { at: (i, Some(j)), top: y, h, column: None, spot: None });
                             y += h;
                         }
                     }
                 }
                 Entry::Label(text) => widest = widest.max(self.text_width(text, DWRITE_FONT_WEIGHT_SEMI_BOLD) - GLYPH_W + 12.0),
                 Entry::Separator => {}
+                Entry::Card { card, .. } => widest = widest.max(card.width() - lead - TRAIL_W),
+                Entry::Panel(p) => widest = widest.max(p.width() - 2.0 * steps.pad - lead - TRAIL_W),
                 // Room for the picture beside the text, and for a bar.
                 Entry::Rich { title, detail, .. } => widest = widest.max(self.text_width(title, DWRITE_FONT_WEIGHT_SEMI_BOLD).max(self.text_width(detail, DWRITE_FONT_WEIGHT_NORMAL)).max(200.0) + 6.0),
                 Entry::Meter { title, detail, .. } => widest = widest.max(self.text_width(title, DWRITE_FONT_WEIGHT_SEMI_BOLD).max(self.text_width(detail, DWRITE_FONT_WEIGHT_NORMAL)).max(174.0)),
                 // Room for a city or a few stock symbols.
                 Entry::Field { text, hint, .. } => widest = widest.max(self.text_width(text, DWRITE_FONT_WEIGHT_NORMAL).max(self.text_width(hint, DWRITE_FONT_WEIGHT_NORMAL)).max(150.0)),
-                Entry::Tile { .. } => unreachable!("tiles were laid out above"),
+                Entry::Button { .. } | Entry::Tile { .. } | Entry::Spot(_) => unreachable!("tiles and spots were laid out above"),
             }
         }
         self.rows = rows;
         let min_w = match self.place {
-            Place::Above { .. } | Place::Side { .. } => MIN_W,
+            Place::Above { .. } | Place::Below { .. } | Place::Side { .. } => MIN_W,
             Place::Dropdown { min_w, .. } => min_w.max(120.0),
         };
-        let w = (INSET * 2.0 + self.lead() + widest + TRAIL_W).max(min_w).min(MAX_W.max(min_w));
+        let w = (steps.pad * 2.0 + lead + widest + TRAIL_W).max(min_w).min(MAX_W.max(min_w));
         self.content_h = settled;
         // The window has room for the tallest group open (the open one's items already count).
         let open_h = self.unfolded.and_then(|i| match self.entries.get(i) {
-            Some(Entry::Group { entries, .. }) => Some(entries.iter().map(|e| if matches!(e, Entry::Separator) { SEP_H } else { ROW_H }).sum::<f32>()),
+            Some(Entry::Group { entries, .. }) => Some(entries.iter().map(|e| if matches!(e, Entry::Separator) { SEP_H } else { line_h }).sum::<f32>()),
             _ => None,
         });
         let room_h = settled - open_h.unwrap_or(0.0) + tallest_group;
         unsafe {
             let s = self.s;
             let anchor = match self.place {
-                Place::Above { centre_x, bottom } => POINT { x: centre_x, y: bottom },
+                Place::Above { centre_x, bottom: y } | Place::Below { centre_x, top: y } => POINT { x: centre_x, y },
                 Place::Side { anchor, .. } | Place::Dropdown { anchor, .. } => POINT { x: anchor.left + (anchor.right - anchor.left) / 2, y: anchor.top + (anchor.bottom - anchor.top) / 2 },
             };
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -942,6 +1256,10 @@ impl Menu {
                     let bottom = crate::gfx::fit(bottom, top_edge + 1, bottom_edge);
                     let height = desired.min(bottom - top_edge);
                     (centre_x - pw / 2, bottom - height, height, false)
+                }
+                Place::Below { centre_x, top } => {
+                    let top = crate::gfx::fit(top, top_edge, bottom_edge - 1);
+                    (centre_x - pw / 2, top, desired.min(bottom_edge - top), true)
                 }
                 Place::Side { anchor, left } => {
                     let height = desired.min(bottom_edge - top_edge);
@@ -963,8 +1281,17 @@ impl Menu {
             self.w = pw as f32 / s;
             self.room = ph as f32 / s;
             let room = RECT { left: x, top: y, right: x + pw, bottom: y + ph };
-            let moved = self.stage.place(self.hwnd, self.from, 0.0, room, room, s);
-            if (self.win.2, self.win.3) != (pw, ph) {
+            // One of the bar's menus may be followed by any other: its window spans the display, so
+            // the glass can glide along the bar without the window moving.
+            let reach = if self.stage.hangs() {
+                self.deep = self.deep.max(room.bottom).max(y + (HANG_ROOM * s) as i32).min(bottom_edge);
+                RECT { left: mi.rcMonitor.left, top: y, right: mi.rcMonitor.right, bottom: self.deep }
+            } else {
+                room
+            };
+            let moved = self.stage.place(self.hwnd, self.from, 0.0, room, reach, s);
+            if self.sized != (pw, ph) {
+                self.sized = (pw, ph);
                 let _ = self.surface.Resize(SizeInt32 { Width: pw, Height: ph });
             }
             if self.win != (x, y, pw, ph) || moved {
@@ -975,7 +1302,7 @@ impl Menu {
             self.region = (-1, -1, -1);
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            let _ = self.round.fit(&self.gfx, &self.panel, RADIUS * s, self.s.max(1.0).round(), edge);
+            let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { SOFT_RADIUS } else { RADIUS } * s, self.s.max(1.0).round(), edge);
         }
         self.fit_height();
         true
@@ -1037,10 +1364,11 @@ impl Menu {
     fn placed(&self, settled: bool) -> (Vec<Placed>, f32) {
         if settled {
             let open = self.unfolded;
-            return place_rows(&self.rows, |g| if Some(g) == open { 1.0 } else { 0.0 }, |_, _| 1.0);
+            return place_rows(&self.rows, self.steps().pad, |g| if Some(g) == open { 1.0 } else { 0.0 }, |_, _| 1.0);
         }
         place_rows(
             &self.rows,
+            self.steps().pad,
             |g| self.reveal(g),
             |at, r| if self.unfolded == Some(at.0) { self.unfold(at) } else { self.fold_fade(at, r) },
         )
@@ -1070,7 +1398,10 @@ impl Menu {
             let (x, y) = (self.win.0, self.win.1);
             self.stage.set_panel(RECT { left: x, top: y + top, right: x + pw, bottom: y + top + h });
             // Moving it ends the grow it may still be in (only a group clicked straight away).
-            if self.open {
+            // (One hanging from the bar glides to its new size instead, except for a group's own
+            // steps.)
+            let still = self.unfolding.is_none() && self.folding.is_empty();
+            if self.open && !(still && self.stage.glide(self.hwnd, &self.gfx.compositor, &self.glass())) {
                 self.stage.rest(&self.glass());
             }
         }
@@ -1123,13 +1454,17 @@ impl Menu {
             Entry::Group { .. } => true,
             Entry::Field { .. } => true,
             Entry::Rich { .. } | Entry::Tile { .. } => true,
+            Entry::Card { id, .. } => id.is_some(),
+            Entry::Spot(_) => true,
+            Entry::Button { enabled, .. } => *enabled,
             _ => false,
         })
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<usize> {
         let (x, y) = (x / self.s, y / self.s - self.panel_top());
-        if x < INSET || x >= self.w - INSET || !(0.0..self.h).contains(&y) {
+        let pad = self.steps().pad;
+        if x < pad || x >= self.w - pad || !(0.0..self.h).contains(&y) {
             return None;
         }
         let y = y + self.scroll;
@@ -1137,8 +1472,9 @@ impl Menu {
         placed
             .iter()
             .zip(&self.rows)
-            .position(|(p, r)| {
-                let (left, right) = r.bounds(self.w);
+            // (The last one: what can be clicked in a panel lies on it, buttons over cards.)
+            .rposition(|(p, r)| {
+                let (left, right) = r.bounds(self.w, pad);
                 x >= left && x < right && y >= p.top && y < p.top + r.h && y >= p.clip.0 && y < p.clip.1
             })
             .filter(|&i| self.active(i) && self.visible(i, &placed))
@@ -1150,13 +1486,13 @@ impl Menu {
         let (placed, content) = self.placed(true);
         if let (Some(p), Some(r)) = (placed.get(i), self.rows.get(i)) {
             let row = Row { top: p.top, ..*r };
-            self.scroll = scroll_to_row(self.scroll, &row, content.min(self.room), content);
+            self.scroll = scroll_to_row(self.scroll, &row, self.steps().pad, content.min(self.room), content);
         }
     }
 
     fn scroll_wheel(&mut self, delta: i16, x: f32, y: f32) {
         let max_scroll = (self.placed(false).1 - self.h).max(0.0);
-        let scroll = (self.scroll - delta as f32 / 120.0 * ROW_H * 3.0).clamp(0.0, max_scroll);
+        let scroll = (self.scroll - delta as f32 / 120.0 * self.steps().field * 3.0).clamp(0.0, max_scroll);
         if scroll != self.scroll {
             self.scroll = scroll;
             self.pressed = None;
@@ -1166,13 +1502,17 @@ impl Menu {
     }
 
     fn draw(&self) {
-        if self.open { let _ = self.paint(); }
+        // (Handed over, it has no entries left, but what it showed is still fading.)
+        if self.open && !self.entries.is_empty() { let _ = self.paint(); }
     }
 
     fn paint(&self) -> Result<()> {
         let s = self.s;
         let (dark, accent) = crate::settings::theme();
-        let ink = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
+        let accent = if self.soft { crate::settings::soft_accent(dark) } else { accent };
+        // On a softly drawn menu's coloured highlight, a row's letters turn white.
+        let plain = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
+        let ink = Cell::new(plain);
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
@@ -1186,7 +1526,10 @@ impl Menu {
             let result = (|| -> Result<()> {
                 // How visible the row being drawn is (rows fade in as their group unfolds).
                 let fade = Cell::new(1.0f32);
-                let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a: a * fade.get() }, None);
+                let brush = |a: f32| {
+                    let ink = ink.get();
+                    ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a: a * fade.get() }, None)
+                };
                 let tinted = |c: D2D1_COLOR_F, a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { a: c.a * a * fade.get(), ..c }, None);
                 let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush, font: PCWSTR| -> Result<()> {
                     let fmt = self.dwrite.CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, w!("en-us"))?;
@@ -1202,7 +1545,7 @@ impl Menu {
                 let ui = w!("Segoe UI Variable Text");
                 let icons = w!("Segoe Fluent Icons");
                 let on_accent_c = if dark { D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } };
-                let w = self.w;
+                let (w, pad) = (self.w, self.steps().pad);
                 let origin = Matrix3x2::translation(off.x as f32, off.y as f32);
                 let (placed, _) = self.placed(false);
                 for (i, (row, p)) in self.rows.iter().zip(&placed).enumerate() {
@@ -1224,39 +1567,54 @@ impl Menu {
                     let rect = |l: f32, r: f32| D2D_RECT_F { left: l * s, top: row.top * s, right: r * s, bottom: (row.top + row.h) * s };
                     let nested = row.at.1.is_some();
                     let lit = self.glow(row.at);
+                    ink.set(plain);
+                    // A folder's tiles and a widget's cards keep the quiet highlight: the blue would
+                    // fight their pictures.
+                    let bold = self.soft && row.column.is_none() && !matches!(e, Entry::Card { .. });
                     if lit > 0.0 {
                         // The highlight fades in and out, and darkens while held down.
                         let held = self.pressed == Some(i) && self.hover == Some(i);
                         let base = if dark { 0.08 } else { 0.06 } * if held { 1.8 } else { 1.0 };
-                        let (left, right) = row.bounds(w);
+                        let (left, right) = row.bounds(w, pad);
                         let bounds = rect(left, right);
                         let bounds = if row.column.is_some() {
                             D2D_RECT_F { top: bounds.top + 2.0 * s, bottom: bounds.bottom - 2.0 * s, ..bounds }
                         } else {
                             bounds
                         };
-                        let hl = D2D1_ROUNDED_RECT { rect: bounds, radiusX: 4.0 * s, radiusY: 4.0 * s };
-                        ctx.FillRoundedRectangle(&hl, &brush(base * lit)?);
+                        let round = if self.soft { SOFT_RADIUS - pad } else { 4.0 } * s;
+                        let hl = D2D1_ROUNDED_RECT { rect: bounds, radiusX: round, radiusY: round };
+                        if bold {
+                            ctx.FillRoundedRectangle(&hl, &tinted(accent, lit)?);
+                            if held {
+                                ctx.FillRoundedRectangle(&hl, &tinted(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.14 }, lit)?);
+                            }
+                            let c = plain.0 + (1.0 - plain.0) * lit;
+                            ink.set((c, c, c));
+                        } else {
+                            ctx.FillRoundedRectangle(&hl, &brush(base * lit)?);
+                        }
                     }
                     match e {
                         Entry::Separator => {
                             let y = (row.top + row.h / 2.0) * s;
-                            ctx.FillRectangle(&D2D_RECT_F { left: 0.0, top: y.floor(), right: w * s, bottom: y.floor() + 1.0 }, &brush(if dark { 0.09 } else { 0.08 })?);
+                            let side = if self.soft { pad + 9.0 } else { 0.0 };
+                            ctx.FillRectangle(&D2D_RECT_F { left: side * s, top: y.floor(), right: (w - side) * s, bottom: y.floor() + 1.0 }, &brush(if dark { 0.09 } else { 0.08 })?);
                         }
                         Entry::Header(t) | Entry::FolderTitle(t) => {
                             let align = if matches!(e, Entry::FolderTitle(_)) { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING };
-                            text(t, rect(INSET + 12.0, w - INSET - 12.0), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, align, &brush(0.95)?.cast()?, ui)?;
+                            text(t, rect(pad + 12.0, w - pad - 12.0), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, align, &brush(0.95)?.cast()?, ui)?;
                         }
                         Entry::Label(t) => {
-                            text(t, D2D_RECT_F { top: (row.top + 4.0) * s, ..rect(INSET + 12.0, w - INSET - 12.0) }, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6)?.cast()?, ui)?;
+                            text(t, D2D_RECT_F { top: (row.top + 4.0) * s, ..rect(pad + 12.0, w - pad - 12.0) }, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6)?.cast()?, ui)?;
                         }
                         Entry::Item { text: t, glyph, mark, enabled, indent, .. } => {
                             let alpha = if *enabled { 0.92 } else { 0.38 };
                             let shift = if *indent || nested { INDENT } else { 0.0 };
-                            if let Some(g) = glyph {
-                                text(&g.to_string(), rect(INSET + shift, INSET + shift + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(alpha * 0.9)?.cast()?, icons)?;
+                            if let Some(g) = glyph.filter(|_| !self.soft) {
+                                text(&g.to_string(), rect(pad + shift, pad + shift + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(alpha * 0.9)?.cast()?, icons)?;
                             }
-                            text(t, rect(INSET + shift + self.lead(), w - INSET - TRAIL_W + 8.0), FONT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(alpha)?.cast()?, ui)?;
+                            text(t, rect(pad + shift + self.lead(), w - pad - TRAIL_W + 8.0), FONT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(alpha)?.cast()?, ui)?;
                             match mark {
                                 Mark::Switch(on) => {
                                     // A small toggle switch, like Windows Settings. Its knob
@@ -1268,7 +1626,7 @@ impl Menu {
                                     let t = self.knobs.iter().find(|k| k.0 == id).map(|k| k.1).unwrap_or(if *on { 1.0 } else { 0.0 });
                                     let held = self.pressed == Some(i) && self.hover == Some(i);
                                     let (sw, sh) = (36.0 * s, 18.0 * s);
-                                    let cx = (w - INSET - 12.0) * s - sw;
+                                    let cx = (w - pad - 12.0) * s - sw;
                                     let cy = (row.top + row.h / 2.0) * s - sh / 2.0;
                                     let pill = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: cx, top: cy, right: cx + sw, bottom: cy + sh }, radiusX: sh / 2.0, radiusY: sh / 2.0 };
                                     let knob_r = (5.0 + t + if lit > 0.0 { 0.6 * lit } else { 0.0 }) * s;
@@ -1281,7 +1639,18 @@ impl Menu {
                                         radiusX: knob_r,
                                         radiusY: knob_r,
                                     };
-                                    if *enabled {
+                                    if self.soft {
+                                        // Filled, green when on, with a white knob.
+                                        let a = if *enabled { 1.0 } else { 0.45 };
+                                        let green = if dark { D2D1_COLOR_F { r: 0.19, g: 0.77, b: 0.32, a: 1.0 } } else { D2D1_COLOR_F { r: 0.18, g: 0.70, b: 0.31, a: 1.0 } };
+                                        ctx.FillRoundedRectangle(&pill, &brush(if dark { 0.24 } else { 0.18 } * a * (1.0 - t))?);
+                                        ctx.FillRoundedRectangle(&pill, &tinted(green, t * a)?);
+                                        let (kw, kh) = ((9.5 + if held { 1.5 } else { 0.0 }) * s, 7.0 * s);
+                                        let (from_x, to_x) = (cx + kw + 2.0 * s, cx + sw - kw - 2.0 * s);
+                                        let (x, y) = (from_x + (to_x - from_x) * t, cy + sh / 2.0);
+                                        let knob = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x - kw, top: y - kh, right: x + kw, bottom: y + kh }, radiusX: kh, radiusY: kh };
+                                        ctx.FillRoundedRectangle(&knob, &tinted(D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, 0.5 + 0.5 * a)?);
+                                    } else if *enabled {
                                         if t < 1.0 {
                                             ctx.DrawRoundedRectangle(&pill, &brush(alpha * 0.7 * (1.0 - t))?, 1.0 * s, None);
                                             ctx.FillRoundedRectangle(&knob, &brush(alpha * 0.8 * (1.0 - t))?);
@@ -1306,9 +1675,9 @@ impl Menu {
                                     let t = self.ticks.iter().find(|k| k.0 == id).map(|k| k.1).unwrap_or(if *on { 1.0 } else { 0.0 });
                                     if t > 0.0 {
                                         // Fades in while dropping into place.
-                                        let r = rect(w - INSET - 40.0, w - INSET - 8.0);
+                                        let r = if self.soft { rect(pad + shift + 3.0, pad + shift + TICK_W - 2.0) } else { rect(w - pad - 40.0, w - pad - 8.0) };
                                         let lift = (1.0 - t) * 4.0 * s;
-                                        text("\u{E73E}", D2D_RECT_F { top: r.top - lift, bottom: r.bottom - lift, ..r }, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &tinted(accent, t)?.cast()?, icons)?;
+                                        text("\u{E73E}", D2D_RECT_F { top: r.top - lift, bottom: r.bottom - lift, ..r }, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &if bold { brush(0.92 * t)? } else { tinted(accent, t)? }.cast()?, icons)?;
                                     }
                                 }
                                 _ => {}
@@ -1318,7 +1687,7 @@ impl Menu {
                             // The picture, a logo on its corner over a soft shadow, then the
                             // name, a line under it and the bar.
                             let side = 34.0;
-                            let (pl, pt) = (INSET + 8.0, row.top + (row.h - side) / 2.0);
+                            let (pl, pt) = (pad + 8.0, row.top + (row.h - side) / 2.0);
                             match pic {
                                 Some(px) => picture(&ctx, px, pl * s, pt * s, side * s, 7.0 * s)?,
                                 None => text("\u{E896}", D2D_RECT_F { left: pl * s, top: pt * s, right: (pl + side) * s, bottom: (pt + side) * s }, 18.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?,
@@ -1328,7 +1697,7 @@ impl Menu {
                                 let (bl, bt) = (pl + side - bs + 4.0, pt + side - bs + 4.0);
                                 picture(&ctx, b, bl * s, bt * s, bs * s, bs * 0.3 * s)?;
                             }
-                            let (tl, tr) = (pl + side + 12.0, w - INSET - 12.0);
+                            let (tl, tr) = (pl + side + 12.0, w - pad - 12.0);
                             let at = |t: f32, b: f32| D2D_RECT_F { left: tl * s, top: (row.top + t) * s, right: tr * s, bottom: (row.top + b) * s };
                             text(title, at(6.0, 24.0), FONT, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.95)?.cast()?, ui)?;
                             text(detail, at(23.0, 39.0), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.62)?.cast()?, ui)?;
@@ -1347,7 +1716,7 @@ impl Menu {
                             let track = |top: f32, bottom: f32| D2D_RECT_F {
                                 top: (row.top + top) * s,
                                 bottom: (row.top + bottom) * s,
-                                ..rect(INSET + 12.0, w - INSET - 12.0)
+                                ..rect(pad + 12.0, w - pad - 12.0)
                             };
                             text(title, track(2.0, 22.0), FONT, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.96)?.cast()?, ui)?;
                             text(detail, track(22.0, 40.0), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.72)?.cast()?, ui)?;
@@ -1360,8 +1729,22 @@ impl Menu {
                                 ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right, ..bg }, radiusX: radius, radiusY: radius }, &tinted(accent, 1.0)?);
                             }
                         }
+                        Entry::Card { card, .. } => {
+                            let pen = crate::cards::Pen { ctx: &ctx, dwrite: &self.dwrite, s, dark, accent };
+                            card.draw(&pen, D2D_RECT_F { left: pad, top: row.top, right: w - pad, bottom: row.top + row.h }, self.born.elapsed().as_secs_f32())?;
+                        }
+                        Entry::Panel(panel) => {
+                            let pen = crate::cards::Pen { ctx: &ctx, dwrite: &self.dwrite, s, dark, accent };
+                            panel.draw(&pen, row.top - pad, row.h + 2.0 * pad, self.born.elapsed().as_secs_f32())?;
+                        }
+                        Entry::Spot(_) => {}
+                        Entry::Button { symbol, enabled, .. } => {
+                            let (left, right) = row.bounds(w, pad);
+                            let r = D2D_RECT_F { left: left * s, top: row.top * s, right: right * s, bottom: (row.top + row.h) * s };
+                            crate::symbols::draw(&ctx, *symbol, r, 24.0 * s, &brush(if *enabled { 0.92 } else { 0.3 })?.cast()?)?;
+                        }
                         Entry::Tile { id, name, path, drag_id, appearance, .. } => {
-                            let (left, right) = row.bounds(w);
+                            let (left, right) = row.bounds(w, pad);
                             let (mid, top) = ((left + right) / 2.0, row.top);
                             visible_tiles.push(*id);
                             if self.tile_drag.as_ref().is_some_and(|drag| drag.id == *drag_id && drag.ghost.is_some()) {
@@ -1379,26 +1762,26 @@ impl Menu {
                             text(name, title, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.95)?.cast()?, ui)?;
                         }
                         Entry::Group { text: t, glyph, .. } => {
-                            if let Some(g) = glyph {
-                                text(&g.to_string(), rect(INSET, INSET + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
+                            if let Some(g) = glyph.filter(|_| !self.soft) {
+                                text(&g.to_string(), rect(pad, pad + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
                             }
-                            text(t, rect(INSET + GLYPH_W, w - INSET - 40.0), FONT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.92)?.cast()?, ui)?;
+                            text(t, rect(pad + if self.soft { self.lead() } else { GLYPH_W }, w - pad - 40.0), FONT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.92)?.cast()?, ui)?;
                             // The chevron turns over as the group unfolds.
                             let turn = self.reveal(row.at.0);
-                            let r = rect(w - INSET - 40.0, w - INSET - 8.0);
+                            let r = rect(w - pad - 40.0, w - pad - 8.0);
                             let centre = D2D_POINT_2F { x: (r.left + r.right) / 2.0, y: (r.top + r.bottom) / 2.0 };
                             ctx.SetTransform(&(Matrix3x2::rotation(180.0 * turn, centre.x, centre.y) * Matrix3x2::translation(off.x as f32, off.y as f32 + offset * s)));
                             text("\u{E70D}", r, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.7)?.cast()?, icons)?;
                         }
                         Entry::Field { id, text: t, hint, glyph } => {
                             let shift = if nested { INDENT } else { 0.0 };
-                            if let Some(g) = glyph {
-                                text(&g.to_string(), rect(INSET + shift, INSET + shift + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.83)?.cast()?, icons)?;
+                            if let Some(g) = glyph.filter(|_| !self.soft) {
+                                text(&g.to_string(), rect(pad + shift, pad + shift + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.83)?.cast()?, icons)?;
                             }
                             // The box, like Settings' text boxes: a line under it in the accent
                             // colour while typing.
                             let typing = self.editing.as_ref().filter(|e| e.0 == *id).map(|e| &e.1);
-                            let (bl, br) = (INSET + shift + self.lead(), w - INSET - 8.0);
+                            let (bl, br) = (pad + shift + self.lead(), w - pad - 8.0);
                             let (bt, bb) = (row.top + 4.0, row.top + row.h - 4.0);
                             let boxr = D2D_RECT_F { left: bl * s, top: bt * s, right: br * s, bottom: bb * s };
                             let rr = D2D1_ROUNDED_RECT { rect: boxr, radiusX: 4.0 * s, radiusY: 4.0 * s };
@@ -1488,8 +1871,29 @@ impl Menu {
             if self.pressed.is_some() && self.pressed != h {
                 self.pressed = None;
             }
+            self.lights_moved();
+        }
+    }
+
+    /// The highlight went to another row. With liquid glass it's there at once and leaves nothing
+    /// behind (only a folder's tiles fade); otherwise it fades in and out.
+    fn lights_moved(&mut self) {
+        let fades = self.hover.and_then(|h| self.rows.get(h)).is_some_and(|r| r.column.is_some()) || !self.glows.is_empty();
+        if self.soft {
+            self.draw();
+        }
+        if !self.soft || fades {
             self.start_anim();
         }
+    }
+
+    /// One of its cards keeps moving.
+    fn lively(&self) -> bool {
+        self.entries.iter().any(|e| match e {
+            Entry::Card { card, .. } => card.lively(),
+            Entry::Panel(p) => p.lively(),
+            _ => false,
+        })
     }
 
     fn move_tile(&mut self, at: POINT) {
@@ -1530,7 +1934,10 @@ impl Menu {
                 None
             }
             Entry::Item { id, enabled: true, mark, .. } => Some((*id, *mark != Mark::None)),
+            Entry::Button { id, enabled: true, .. } => Some((*id, true)),
             Entry::Rich { id, .. } | Entry::Tile { id, .. } => Some((*id, false)),
+            Entry::Card { id, .. } => id.map(|id| (id, false)),
+            Entry::Spot(p) => Some((p.id, p.stay)),
             Entry::Group { .. } => {
                 // Each carries on from where it is, if clicked again while still moving.
                 let g = at.0;
@@ -1654,7 +2061,17 @@ impl Menu {
     fn replace(&mut self, entries: Vec<Entry>) {
         let old = self.marks();
         let at = self.hover.and_then(|h| self.rows.get(h)).map(|r| r.at);
-        self.entries = entries;
+        let held = self.pressed.and_then(|h| self.rows.get(h)).map(|r| r.at);
+        let before = std::mem::replace(&mut self.entries, entries);
+        // A chart's scale glides from what it was.
+        for (new, old) in self.entries.iter_mut().zip(&before) {
+            use crate::cards::Card::Graph;
+            if let (Entry::Card { card: Graph { title, shown, .. }, .. }, Entry::Card { card: Graph { title: t, shown: was, .. }, .. }) = (new, old)
+                && title == t
+            {
+                *shown = *was;
+            }
+        }
         for (id, mark) in self.marks() {
             match (old.iter().find(|o| o.0 == id).map(|o| o.1), mark) {
                 (Some(Mark::Switch(a)), Mark::Switch(b)) if a != b => {
@@ -1673,9 +2090,14 @@ impl Menu {
         if self.unfolded.is_some_and(|i| !matches!(self.entries.get(i), Some(Entry::Group { .. }))) {
             self.unfolded = None;
         }
+        if self.lively() {
+            unsafe { SetTimer(self.hwnd, TIMER_LIVE, 33, None) };
+        }
         self.layout();
         self.hover = at.and_then(|at| self.rows.iter().position(|r| r.at == at)).filter(|&i| self.active(i));
-        self.pressed = None;
+        // A button held down meanwhile still counts, if what it's on is still there.
+        let held = held.filter(|&at| matches!((entry_at(&before, at), self.entry(at)), (Some(a), Some(b)) if same_entry(a, b)));
+        self.pressed = held.and_then(|at| self.rows.iter().position(|r| r.at == at)).filter(|&i| self.active(i));
         self.draw();
         self.start_anim();
     }
@@ -1693,7 +2115,8 @@ impl Menu {
         let now = std::time::Instant::now();
         let dt = self.last_frame.map(|t| now.saturating_duration_since(t).as_secs_f32()).unwrap_or(0.0);
         self.last_frame = Some(now);
-        let mut busy = false;
+        // (The widgets' cards take 0.7 s to grow into place.)
+        let mut busy = self.born.elapsed().as_millis() < 750 && self.entries.iter().any(Entry::grows);
         let mut ease = |v: &mut f32, target: f32, rate: f32| {
             *v = eased_value(*v, target, rate, dt);
             if (target - *v).abs() < 0.01 {
@@ -1702,7 +2125,15 @@ impl Menu {
                 busy = true;
             }
         };
-        let lit = self.hover.and_then(|h| self.rows.get(h)).map(|r| r.at);
+        for e in &mut self.entries {
+            if let Entry::Card { card: crate::cards::Card::Graph { top, shown, .. }, .. } = e {
+                // (By share: the scale can be anything.)
+                let mut share = *shown / top.max(1e-6);
+                ease(&mut share, 1.0, 9.0);
+                *shown = share * *top;
+            }
+        }
+        let lit = self.hover.and_then(|h| self.rows.get(h)).filter(|r| !self.soft || r.column.is_some()).map(|r| r.at);
         if let Some(at) = lit {
             if !self.glows.iter().any(|g| g.0 == at) {
                 self.glows.push((at, 0.0));
@@ -1762,6 +2193,9 @@ impl Menu {
 
     /// How lit a row's highlight is (0..1).
     fn glow(&self, at: (usize, Option<usize>)) -> f32 {
+        if self.soft && self.hover.and_then(|h| self.rows.get(h)).is_some_and(|r| r.at == at && r.column.is_none()) {
+            return 1.0;
+        }
         self.glows.iter().find(|g| g.0 == at).map(|g| g.1).unwrap_or(0.0)
     }
 
@@ -1789,7 +2223,7 @@ impl Menu {
             if self.active(row_i) && self.visible(row_i, &placed) {
                 self.hover = Some(i as usize);
                 self.scroll_to(i as usize);
-                self.start_anim();
+                self.lights_moved();
                 return;
             }
         }
@@ -1828,7 +2262,7 @@ impl Menu {
         if let Some(target) = target {
             self.hover = Some(target);
             self.scroll_to(target);
-            self.start_anim();
+            self.lights_moved();
         }
         true
     }
@@ -1874,7 +2308,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     m.tracking = false;
                     m.hover = None;
                     m.pressed = None;
-                    m.start_anim();
+                    m.lights_moved();
                 });
                 LRESULT(0)
             }
@@ -1960,6 +2394,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 Some(Some(r)) => r,
                 _ => DefWindowProcW(hwnd, msg, wp, lp),
             },
+            WM_TIMER if wp.0 == TIMER_LIVE => {
+                // (While something else moves too, its frames draw this as well.)
+                with(|m| if m.last_frame.is_none() { m.draw() });
+                LRESULT(0)
+            }
             WM_TIMER if wp.0 == TIMER_HIDE => {
                 let _ = KillTimer(hwnd, TIMER_HIDE);
                 if !with(|m| m.open).unwrap_or(false) {
@@ -1987,7 +2426,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 match VIRTUAL_KEY(wp.0 as u16) {
                     VK_ESCAPE => finish(None),
                     key @ (VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT) if with(|m| m.step_tile(key)).unwrap_or(false) => {}
-                    VK_TAB if with(|m| m.rows.iter().any(|r| r.column.is_some())).unwrap_or(false) => {
+                    // In a panel, left and right step through its parts too.
+                    key @ (VK_LEFT | VK_RIGHT) if with(|m| m.rows.iter().any(|r| r.spot.is_some())).unwrap_or(false) => {
+                        with(|m| m.step(if key == VK_LEFT { -1 } else { 1 }));
+                    }
+                    VK_TAB if with(|m| m.rows.iter().any(|r| r.column.is_some() || r.spot.is_some())).unwrap_or(false) => {
                         let by = if GetKeyState(VK_SHIFT.0 as i32) < 0 { -1 } else { 1 };
                         with(|m| m.step(by));
                     }
@@ -2086,6 +2529,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_held_click_survives_new_numbers_but_not_another_item() {
+        let item = |id, text: &str, on| Entry::Item { id, text: text.into(), glyph: None, mark: Mark::Tick(on), enabled: true, indent: false };
+        assert!(same_entry(&item(1, "Small", false), &item(1, "Small", true)));
+        assert!(!same_entry(&item(1, "Small", false), &item(2, "Small", false)));
+        assert!(!same_entry(&item(1, "Small", false), &item(1, "Large", false)));
+        let load = |title: &str, frac| Entry::Rich { id: 5, pic: None, badge: None, title: title.into(), detail: format!("{frac}"), frac: Some(frac) };
+        assert!(same_entry(&load("Game", 0.1), &load("Game", 0.2)));
+        assert!(!same_entry(&load("Game", 0.1), &load("Film", 0.1)));
+        let quote = |symbol: &str, price: &str| Entry::Card { id: Some(3), card: crate::cards::Card::Quote { symbol: symbol.into(), name: String::new(), price: price.into(), change: String::new(), up: true, points: vec![], before: 0.0 } };
+        assert!(same_entry(&quote("AAPL", "1"), &quote("AAPL", "2")));
+        assert!(!same_entry(&quote("AAPL", "1"), &quote("MSFT", "1")));
+        let spot = |what: &str, top| Entry::Spot(crate::cards::win::Spot { id: 7, what: what.into(), stay: false, area: D2D_RECT_F { left: 0.0, top, right: 9.0, bottom: top + 9.0 } });
+        assert!(same_entry(&spot("AAPL", 0.0), &spot("AAPL", 4.0)));
+        assert!(!same_entry(&spot("AAPL", 0.0), &spot("MSFT", 0.0)));
+        // Nothing to click, or something else altogether.
+        assert!(!same_entry(&Entry::Separator, &Entry::Separator));
+        assert!(!same_entry(&item(7, "AAPL", false), &spot("AAPL", 0.0)));
+        // In a group too.
+        let menu = [Entry::Group { text: "Size".into(), glyph: None, entries: vec![item(1, "Small", true)] }];
+        assert!(matches!(entry_at(&menu, (0, Some(0))), Some(Entry::Item { id: 1, .. })));
+        assert!(entry_at(&menu, (0, Some(1))).is_none() && entry_at(&menu, (1, None)).is_none());
+    }
+
+    const PAD: f32 = STEPS.pad;
+    const ROW_H: f32 = STEPS.row;
+    const HEAD_H: f32 = STEPS.head;
+
+    #[test]
     fn menu_easing_follows_elapsed_time_across_refresh_rates_and_stalls() {
         for hz in [60, 90, 120, 144, 165, 240] {
             for rate in [14.0, 16.0, 18.0, 30.0] {
@@ -2158,21 +2629,21 @@ mod tests {
     fn a_half_open_group_makes_half_its_room_and_the_rows_after_follow() {
         // A group (row 0) with two items, then one more row.
         let rows = [
-            Row { at: (0, None), top: PAD, h: ROW_H, column: None },
-            Row { at: (0, Some(0)), top: PAD + ROW_H, h: ROW_H, column: None },
-            Row { at: (0, Some(1)), top: PAD + ROW_H * 2.0, h: ROW_H, column: None },
-            Row { at: (1, None), top: PAD + ROW_H * 3.0, h: ROW_H, column: None },
+            Row { at: (0, None), top: PAD, h: ROW_H, column: None, spot: None },
+            Row { at: (0, Some(0)), top: PAD + ROW_H, h: ROW_H, column: None, spot: None },
+            Row { at: (0, Some(1)), top: PAD + ROW_H * 2.0, h: ROW_H, column: None, spot: None },
+            Row { at: (1, None), top: PAD + ROW_H * 3.0, h: ROW_H, column: None, spot: None },
         ];
-        let (open, h_open) = place_rows(&rows, |_| 1.0, |_, r| r);
+        let (open, h_open) = place_rows(&rows, PAD, |_| 1.0, |_, r| r);
         assert_eq!(h_open, PAD * 2.0 + ROW_H * 4.0);
         assert_eq!(open[3].top, rows[3].top);
-        let (half, h_half) = place_rows(&rows, |_| 0.5, |_, r| r);
+        let (half, h_half) = place_rows(&rows, PAD, |_| 0.5, |_, r| r);
         assert_eq!(h_half, PAD * 2.0 + ROW_H * 3.0);
         assert_eq!(half[3].top, PAD + ROW_H * 2.0);
         // The items slide out from under the group, cut to the room made so far.
         assert_eq!(half[1].clip, (PAD + ROW_H, PAD + ROW_H * 2.0));
         assert_eq!(half[2].top + ROW_H, PAD + ROW_H * 2.0);
-        let (_, h_shut) = place_rows(&rows, |_| 0.0, |_, r| r);
+        let (_, h_shut) = place_rows(&rows, PAD, |_| 0.0, |_, r| r);
         assert_eq!(h_shut, PAD * 2.0 + ROW_H * 2.0);
     }
 
@@ -2199,17 +2670,18 @@ mod tests {
             top: PAD + HEAD_H + (n / TILE_COLS) as f32 * TILE_H,
             h: TILE_H,
             column: Some(n % TILE_COLS),
+            spot: None,
         };
-        let header = Row { at: (0, None), top: PAD, h: HEAD_H, column: None };
-        let action = Row { at: (5, None), top: PAD + HEAD_H + 2.0 * TILE_H, h: ROW_H, column: None };
+        let header = Row { at: (0, None), top: PAD, h: HEAD_H, column: None, spot: None };
+        let action = Row { at: (5, None), top: PAD + HEAD_H + 2.0 * TILE_H, h: ROW_H, column: None, spot: None };
         let rows = [header, tile(0), tile(1), tile(2), tile(3), action];
-        let (placed, h) = place_rows(&rows, |_| 0.0, |_, _| 1.0);
+        let (placed, h) = place_rows(&rows, PAD, |_| 0.0, |_, _| 1.0);
         assert_eq!(placed[1].top, placed[2].top);
         assert_eq!(placed[2].top, placed[3].top);
         assert_eq!(placed[4].top, placed[1].top + TILE_H);
         assert_eq!(placed[5].top, action.top);
         assert_eq!(h, PAD * 2.0 + HEAD_H + 2.0 * TILE_H + ROW_H);
-        assert!(rows[1].bounds(290.0).1 < rows[2].bounds(290.0).0);
+        assert!(rows[1].bounds(290.0, PAD).1 < rows[2].bounds(290.0, PAD).0);
     }
 
     #[test]
@@ -2235,7 +2707,7 @@ mod tests {
         menu.paint().unwrap();
         assert_eq!(menu.folder_icons.borrow().bitmaps[&0].as_ref(), Some(&bitmap));
         let row = menu.rows[4];
-        let (left, right) = row.bounds(menu.w);
+        let (left, right) = row.bounds(menu.w, menu.steps().pad);
         let point = ((left + right) * menu.s / 2.0, (row.top + row.h / 2.0 + menu.panel_top()) * menu.s);
         assert_eq!(menu.hit(point.0, point.1), Some(4));
         menu.hover = Some(0);
@@ -2256,14 +2728,14 @@ mod tests {
 
     #[test]
     fn viewport_scrolls_to_reveal_a_row_below_the_fold() {
-        let last = Row { at: (0, None), top: 533.0, h: ROW_H, column: None };
+        let last = Row { at: (0, None), top: 533.0, h: ROW_H, column: None, spot: None };
         let viewport = 510.0;
         let content = 751.0;
-        let offset = scroll_to_row(0.0, &last, viewport, content);
+        let offset = scroll_to_row(0.0, &last, PAD, viewport, content);
         assert!(last.top + last.h <= offset + viewport - PAD);
-        assert_eq!(scroll_to_row(offset, &last, viewport, content), offset);
-        let first = Row { at: (0, None), top: PAD, h: ROW_H, column: None };
-        assert_eq!(scroll_to_row(offset, &first, viewport, content), 0.0);
+        assert_eq!(scroll_to_row(offset, &last, PAD, viewport, content), offset);
+        let first = Row { at: (0, None), top: PAD, h: ROW_H, column: None, spot: None };
+        assert_eq!(scroll_to_row(offset, &first, PAD, viewport, content), 0.0);
     }
 }
 

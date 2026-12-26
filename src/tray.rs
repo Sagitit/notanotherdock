@@ -569,6 +569,22 @@ pub fn open_from_tray(exe: &str, at: POINT) -> bool {
     true
 }
 
+thread_local! {
+    static OWN_BUTTON: std::cell::Cell<Option<(RECT, std::time::Instant)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The dock's own icon is about to be clicked in (or behind) `button`, on screen: the menu it
+/// brings, which only comes once the click has gone round through Windows, opens from there.
+pub fn from_button(key: &str, button: RECT) {
+    let own = owner_pid(key) == std::process::id();
+    OWN_BUTTON.set(own.then(|| (button, std::time::Instant::now())));
+}
+
+/// Where the dock's own icon was clicked just now, once.
+pub fn own_button() -> Option<RECT> {
+    OWN_BUTTON.take().filter(|(_, at)| at.elapsed().as_millis() < 1000).map(|(r, _)| r)
+}
+
 /// Sends an icon's app the messages the taskbar sends when its icon is clicked.
 /// `at` is the icon's centre on screen (where the app opens its menu or window).
 pub fn click(key: &str, kind: Click, at: POINT) {

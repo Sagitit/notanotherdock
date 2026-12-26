@@ -9,6 +9,7 @@ pub mod names;
 pub mod paint;
 pub mod pages;
 pub mod resources;
+pub mod slosh;
 pub mod slot;
 pub mod steam;
 pub mod stocks;
@@ -27,6 +28,8 @@ pub struct Ctx<'a> {
     pub gfx: &'a Gfx,
     pub c: &'a Compositor,
     pub cfg: &'a Config,
+    /// The widget being drawn.
+    pub id: WidgetId,
     /// The dock's height and the widget's scale (the display's, sized with the dock).
     pub h: f32,
     pub s: f32,
@@ -50,9 +53,12 @@ impl Ctx<'_> {
 }
 
 /// A widget as drawn: its width and its clickable parts' [left, right].
+#[derive(Default)]
 pub struct Drawn {
     pub w: f32,
     pub zones: Vec<[f32; 2]>,
+    /// What lights up under the mouse for each part, as [left, right]s (none: the part itself).
+    pub lights: Vec<Vec<[f32; 2]>>,
     /// How narrow and how wide it can be made (resizing), its own pixels.
     pub min: f32,
     pub max: f32,
@@ -60,7 +66,86 @@ pub struct Drawn {
     pub form: u8,
     /// The first of its items on show, when they don't all fit (0 otherwise): a change slides.
     pub page: u32,
+    /// What comes and goes as it's made wider or narrower does so by itself, inside its picture.
+    pub eases: bool,
+    /// With liquid glass, the two shades it stands on instead of its look's own colour.
+    pub ground: Option<(crate::cards::Rgb, crate::cards::Rgb)>,
 }
+
+/// A widget as it stands in the bar along the top: a small picture and a few letters.
+#[derive(Clone, Default)]
+pub struct Brief {
+    pub symbol: Option<crate::symbols::Symbol>,
+    /// A picture instead (the album art).
+    pub pic: Option<std::sync::Arc<(Vec<u8>, u32, u32)>>,
+    /// A ring filled this far instead (0-1).
+    pub ring: Option<f32>,
+    pub text: String,
+    /// The longest its text gets while it counts: that much room is kept, so nothing beside it
+    /// moves.
+    pub room: &'static str,
+    /// It needs setting up first (no city chosen): a click goes to its settings.
+    pub setup: bool,
+    /// What it shows as well when it's large: the other batteries, the other numbers.
+    pub more: Vec<Brief>,
+}
+
+impl Brief {
+    /// The same with its `by`th item first, at most `most` of them. What says whose they are (a
+    /// logo, or the one symbol they share) stays in front.
+    pub fn turned(mut self, by: usize, most: usize) -> Brief {
+        let mut rest = std::mem::take(&mut self.more);
+        if by > 0 && !rest.is_empty() {
+            let (pic, symbol) = (self.pic.take(), self.symbol);
+            let shared = rest.iter().all(|b| b.symbol.is_none() && b.ring.is_none());
+            if shared {
+                self.symbol = None;
+            }
+            let setup = std::mem::take(&mut self.setup);
+            rest.insert(0, self);
+            let n = rest.len();
+            rest.rotate_left(by % n);
+            self = rest.remove(0);
+            (self.pic, self.setup) = (pic, setup);
+            if shared {
+                self.symbol = symbol;
+            }
+        }
+        rest.truncate(most.saturating_sub(1));
+        self.more = rest;
+        self
+    }
+}
+
+#[test]
+fn a_turned_widget_starts_with_another_item() {
+    use crate::symbols::Symbol;
+    let b = |t: &str, symbol| Brief { text: t.into(), symbol, ..Default::default() };
+    // Stocks share one symbol, which stays in front.
+    let stocks = Brief { more: vec![b("B", None), b("C", None), b("D", None)], ..b("A", Some(Symbol::Stocks)) };
+    let t = stocks.clone().turned(1, 3);
+    assert_eq!((t.text.as_str(), t.symbol), ("B", Some(Symbol::Stocks)));
+    assert_eq!(t.more.iter().map(|m| (m.text.as_str(), m.symbol)).collect::<Vec<_>>(), [("C", None), ("D", None)]);
+    assert_eq!(stocks.turned(4, 9).text, "A");
+    // The others each have their own.
+    let parts = Brief { more: vec![b("2", Some(Symbol::Memory))], ..b("1", Some(Symbol::Processor)) };
+    let t = parts.turned(3, 4);
+    assert_eq!((t.symbol, t.more[0].symbol), (Some(Symbol::Memory), Some(Symbol::Processor)));
+}
+
+impl PartialEq for Brief {
+    fn eq(&self, o: &Brief) -> bool {
+        let pic = |b: &Brief| b.pic.as_ref().map(std::sync::Arc::as_ptr);
+        (self.symbol, self.ring, &self.text, self.room, self.setup, pic(self), &self.more) == (o.symbol, o.ring, &o.text, o.room, o.setup, pic(o), &o.more)
+    }
+}
+
+/// Seen on the bar and in its menu for what's playing.
+pub const PREVIOUS: usize = usize::MAX - 10;
+pub const PLAY_PAUSE: usize = usize::MAX - 11;
+pub const NEXT: usize = usize::MAX - 12;
+/// Do what a click on the widget does.
+pub const OPEN: usize = usize::MAX - 13;
 
 /// One kind of widget: what it shows and what it does. Its place on the dock, glass, hover
 /// and dragging are the slot's (see `slot`).
@@ -86,6 +171,10 @@ pub trait Widget {
     fn leaving(&mut self) {}
     fn accepts_point(&self, _zone: usize, _v: f32, _h: f32, _s: f32) -> bool { true }
     fn click(&mut self, zone: usize);
+    /// How it looks in the bar along the top (see `topbar`).
+    fn brief(&self) -> Brief;
+    /// What its menu there says, and what the click it offers is called.
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>);
     /// A list to show instead of the click (several downloads, say): its entries, and what
     /// to do with the one picked. `open`: the list is already showing (it's being kept up to
     /// date), so it stays even if there's just one thing left in it.
@@ -93,6 +182,14 @@ pub trait Widget {
         None
     }
     fn picked(&mut self, _id: usize) {}
+    /// Which of its items the part `zone` shows.
+    fn item(&self, _zone: usize) -> usize {
+        0
+    }
+    /// How much of the time of each allowance it shows has gone (0-1), where it's known.
+    fn pace(&self) -> Vec<Option<f32>> {
+        Vec::new()
+    }
     fn tip(&self, zone: usize) -> String;
     /// Pressed at (u, v) from its top-left: true if it takes the drag itself (a slider).
     fn on_press(&mut self, _u: f32, _v: f32, _s: f32) -> bool {
@@ -109,11 +206,20 @@ pub trait Widget {
     fn moving(&self) -> bool {
         false
     }
+    /// Those parts are the ones that share its width, so its picture as a whole doesn't slide or
+    /// fade as well.
+    fn rearranging(&self) -> bool {
+        self.moving()
+    }
+    /// It was moved `dx` px to the right or `dy` up (by the mouse, or a turn of the wheel).
+    fn knock(&mut self, _dx: f32, _dy: f32) {}
 }
 
 /// The docks tucked away (by window): widgets pause only when every dock is.
 static HIDDEN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 static DOCKS_SEEN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+/// The top bars on screen.
+static BARS_SHOWN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 
 /// When a widget was last being resized (widgets that take turns wait while one is).
 static RESIZED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
@@ -148,12 +254,32 @@ pub fn resized_within(d: std::time::Duration) -> bool {
     RESIZED.lock().ok().and_then(|r| *r).is_some_and(|t| t.elapsed() < d)
 }
 
-/// Whether the dock is showing (widgets that read things in the background pause while it's
-/// tucked away).
+/// Whether a dock or a top bar is showing (widgets that read things in the background pause while
+/// there's none to see them in).
 pub fn dock_shown() -> bool {
-    let hidden = HIDDEN.lock().map(|h| h.len()).unwrap_or(0);
-    let seen = DOCKS_SEEN.lock().map(|s| s.len()).unwrap_or(0);
-    hidden == 0 || hidden < seen
+    let count = |of: &std::sync::Mutex<Vec<isize>>| of.lock().map(|l| l.len()).unwrap_or(0);
+    any_shown(count(&HIDDEN), count(&DOCKS_SEEN), count(&BARS_SHOWN))
+}
+
+fn any_shown(hidden: usize, docks: usize, bars: usize) -> bool {
+    bars > 0 || hidden == 0 || hidden < docks
+}
+
+#[test]
+fn widgets_read_while_a_dock_or_a_bar_shows() {
+    assert!(any_shown(0, 1, 0) && any_shown(1, 2, 0) && !any_shown(2, 2, 0));
+    // The dock tucked away, the top bar still there.
+    assert!(any_shown(1, 1, 1));
+}
+
+/// A top bar shows, or went away (for a full-screen window, or for good).
+pub fn set_bar_shown(bar: isize, shown: bool) {
+    if let Ok(mut b) = BARS_SHOWN.lock() {
+        b.retain(|&b| b != bar);
+        if shown {
+            b.push(bar);
+        }
+    }
 }
 
 pub fn set_dock_shown(dock: isize, shown: bool) {
@@ -250,7 +376,27 @@ pub enum Strip {
     Right,
 }
 
-/// The widget is switched on in Settings.
+/// This widget is in the notification center (with liquid glass): it's shown in one place only, so
+/// the dock and the top bar don't offer it.
+pub fn in_center(cfg: &Config, id: WidgetId) -> bool {
+    use crate::cards::tile::Tile;
+    let list = cfg.widgets.center_widgets.iter().flatten();
+    cfg.glass().liquid && !enabled(cfg, id) && list.filter_map(|w| Tile::read(w, 0)).any(|t| t.kind.widget() == Some(id))
+}
+
+#[test]
+fn a_widget_is_in_one_place_only() {
+    let mut cfg = Config::default();
+    cfg.widgets.center_widgets = Some(vec!["weather-medium".into(), "clock-small".into(), "stocks-small".into()]);
+    cfg.widgets.stocks = true;
+    // Only liquid glass has a notification center with widgets.
+    assert!(!in_center(&cfg, WidgetId::Weather));
+    cfg.appearance.background_color = "liquid".into();
+    assert!(in_center(&cfg, WidgetId::Weather) && !in_center(&cfg, WidgetId::Battery));
+    // One that's on the dock already stays there.
+    assert!(!in_center(&cfg, WidgetId::Stocks));
+}
+
 /// Switches a widget on or off (its setting).
 pub fn set_enabled(cfg: &mut Config, id: WidgetId, on: bool) {
     match id {
@@ -459,6 +605,28 @@ pub fn px(saved: f32, s: f32) -> f32 {
     (saved * s).round()
 }
 
+/// How wide each widget on one side of the apps gets in `room` pixels (gaps included): as wide as
+/// it was made if they all fit, so the apps stay in the middle. Otherwise the widest give way, down
+/// to their narrowest, and the one being made wider (`first`) last of all.
+pub fn share(items: &[StripItem], first: Option<WidgetId>, gap: f32, room: f32) -> Vec<f32> {
+    let mut widths: Vec<f32> = items.iter().map(|i| i.want.max(i.min)).collect();
+    let mut excess = widths.iter().map(|w| w + gap).sum::<f32>() - room;
+    for turn in [false, true] {
+        while excess > 0.5 {
+            let open: Vec<usize> = (0..items.len()).filter(|&k| (Some(items[k].id) == first) == turn && widths[k] > items[k].min).collect();
+            let Some(&widest) = open.iter().max_by(|&&a, &&b| widths[a].total_cmp(&widths[b])) else { break };
+            // Down to the next widest, if that's enough.
+            let next = open.iter().map(|&k| widths[k]).filter(|&w| w < widths[widest]).fold(0.0, f32::max);
+            let alike = open.iter().filter(|&&k| widths[k] > widths[widest] - 1.0).count() as f32;
+            let step = (widths[widest] - next.max(items[widest].min)).min(excess / alike).max(1.0).ceil();
+            let to = (widths[widest] - step).max(items[widest].min);
+            excess -= widths[widest] - to;
+            widths[widest] = to;
+        }
+    }
+    widths
+}
+
 /// Lays out both sides of widgets around the apps (centred on a `screen_w` wide screen) with
 /// the clock and tray (`tray_w`, 0 for none) after the right side. When it doesn't all fit:
 /// first the whole row slides along, then the widest widgets get narrower (down to their
@@ -528,6 +696,22 @@ pub fn fit(left: &[StripItem], right: &[StripItem], apps_w: f32, tray_w: f32, ga
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn widgets_beside_the_apps_share_the_room_there_is() {
+        use WidgetId::{ClaudeUsage, CodexUsage, Music};
+        let item = |id, want, min| StripItem { id, want, min };
+        let two = [item(ClaudeUsage, 300.0, 130.0), item(CodexUsage, 280.0, 130.0)];
+        // Room for both as they were made.
+        assert_eq!(share(&two, None, 10.0, 600.0), [300.0, 280.0]);
+        // The one being made wider keeps its width as long as the other can give way.
+        assert_eq!(share(&two, Some(ClaudeUsage), 10.0, 500.0), [300.0, 180.0]);
+        assert_eq!(share(&two, Some(ClaudeUsage), 10.0, 400.0), [250.0, 130.0]);
+        // Otherwise the widest gives way first, and nobody goes under their narrowest.
+        let v = share(&[two[0], two[1], item(Music, 100.0, 60.0)], None, 10.0, 500.0);
+        assert!(v[2] == 100.0 && (v[0] - v[1]).abs() <= 1.0 && v.iter().sum::<f32>() <= 470.5, "{v:?}");
+        assert_eq!(share(&two, None, 10.0, 100.0), [130.0, 130.0]);
+    }
 
     #[test]
     fn a_widget_being_resized_counts_as_lately_resized() {

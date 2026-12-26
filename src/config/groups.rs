@@ -83,6 +83,10 @@ pub struct AppearanceConfig {
     pub liquid_bend: f32,
     pub liquid_rim: f32,
     pub liquid_dark: f32,
+    /// The light on the glass's edge gathers near the pointer and follows it along the dock.
+    pub liquid_follow: bool,
+    /// With liquid glass: a slim bar along the top of the screen, with menus, status and the clock.
+    pub top_bar: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -101,9 +105,11 @@ impl Default for AppearanceConfig {
             icon_theme: "auto".into(),
             liquid_blur: 1.6,
             liquid_vivid: 1.45,
-            liquid_bend: 12.0,
-            liquid_rim: 43.0,
+            liquid_bend: 24.0,
+            liquid_rim: 65.0,
             liquid_dark: 12.0,
+            liquid_follow: true,
+            top_bar: true,
         }
     }
 }
@@ -365,6 +371,10 @@ impl Default for StatusConfig {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct WidgetsConfig {
+    /// How the widgets look: "board", "flyouts" or "tiles".
+    pub widget_style: String,
+    /// How they look with liquid glass: "color" (each on its own) or "glass".
+    pub liquid_widgets: String,
     /// What's playing (any music or video app) on its own glass left of the apps, with the album
     /// art and play/pause, next and previous buttons.
     pub now_playing: bool,
@@ -412,11 +422,20 @@ pub struct WidgetsConfig {
     pub claude_usage: bool,
     /// The Claude widget asks Claude for the plan's usage with Claude Code's sign-in on this PC.
     pub claude_usage_signin: bool,
+    /// The widgets in the notification center (with liquid glass), in order: "weather-medium",
+    /// "clock-small"… None until it's first opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center_widgets: Option<Vec<String>>,
+    /// Private calendar links (iCalendar) its calendar shows events from, separated by commas.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub calendar_links: String,
 }
 
 impl Default for WidgetsConfig {
     fn default() -> Self {
         Self {
+            widget_style: "board".into(),
+            liquid_widgets: "color".into(),
             now_playing: true,
             now_playing_art: true,
             now_playing_controls: true,
@@ -445,6 +464,61 @@ impl Default for WidgetsConfig {
             codex_usage: false,
             claude_usage: false,
             claude_usage_signin: true,
+            center_widgets: None,
+            calendar_links: String::new(),
+        }
+    }
+}
+
+/// The bar along the top (with liquid glass).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct BarConfig {
+    /// Its background: "clear", "blur", "progressive" (fading out towards its lower edge) or "solid".
+    #[serde(rename = "bar_style")]
+    pub style: String,
+    /// "small", "medium" or "large".
+    #[serde(rename = "bar_size")]
+    pub size: String,
+    /// What's at its start and opens the dock's menu: "dock", "windows" or "picture".
+    #[serde(rename = "bar_icon")]
+    pub icon: String,
+    /// The dock's copy of the person's own picture for it.
+    #[serde(rename = "bar_picture")]
+    pub picture: String,
+    #[serde(rename = "bar_search")]
+    pub search: bool,
+    #[serde(rename = "bar_window_menu")]
+    pub window_menu: bool,
+    #[serde(rename = "bar_date")]
+    pub date: bool,
+    /// How much each widget shows in it, by the widget's name: "small", "medium" or "large".
+    #[serde(rename = "bar_widgets")]
+    pub widgets: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for BarConfig {
+    fn default() -> Self {
+        Self { style: "clear".into(), size: "medium".into(), icon: "dock".into(), picture: String::new(), search: true, window_menu: true, date: true, widgets: Default::default() }
+    }
+}
+
+impl BarConfig {
+    /// How much the widget called `name` shows. Batteries and resources start with all of theirs.
+    pub fn widget(&self, name: &str) -> &str {
+        match self.widgets.get(name).map(String::as_str) {
+            Some(size @ ("small" | "medium" | "large")) => size,
+            _ if matches!(name, "battery" | "resources") => "large",
+            _ => "medium",
+        }
+    }
+
+    /// How much bigger or smaller than usual everything in it is.
+    pub fn scale(&self) -> f32 {
+        match self.size.as_str() {
+            "small" => 0.88,
+            "large" => 1.2,
+            _ => 1.0,
         }
     }
 }

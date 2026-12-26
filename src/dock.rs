@@ -64,6 +64,8 @@ pub const TIMER_DROP_LEAVE: usize = 21;
 pub const TIMER_BOUNCE: usize = 22;
 pub const TIMER_VISIBILITY: usize = 23;
 pub const TIMER_DESKTOP_ICONS: usize = 24;
+/// The last background has faded out.
+pub const TIMER_FADED: usize = 25;
 /// The Recycle Bin's picture, as an icon "path": BIN_ICON + "full" or "empty".
 pub(crate) const BIN_ICON: &str = "::bin-";
 
@@ -321,6 +323,13 @@ struct LiveLayout {
     radius: f32,
 }
 
+struct Leaving {
+    ghost: ContainerVisual,
+    _copy: Option<crate::liquid::Liquid>,
+    /// Where the middle of the apps was.
+    middle: f32,
+}
+
 #[derive(Default)]
 struct DockVisuals {
     live: Option<LiveLayout>,
@@ -330,6 +339,8 @@ struct DockVisuals {
     assembling: bool,
     #[cfg(test)]
     region_updates: std::cell::Cell<usize>,
+    /// All of the dock (its plate and what's on it).
+    whole: Option<ContainerVisual>,
     scene: Option<ContainerVisual>,
     app_layer: Option<ContainerVisual>,
     anims: Option<ImplicitAnimationCollection>,
@@ -338,6 +349,10 @@ struct DockVisuals {
     g: Option<CompositionPropertySet>,
     /// Liquid glass's live copy of the screen behind the dock (only while that theme is on).
     liquid: Option<crate::liquid::Liquid>,
+    /// Which background was last built, and what's left of the one before while it fades out (with
+    /// the copy of the screen it shows).
+    kind: String,
+    leaving: Option<Leaving>,
     /// Mica's blurred wallpaper, sized and placed like the display behind the dock window.
     mica: Option<ContainerVisual>,
     /// Acrylic's fine grain, as big as the dock window.
@@ -508,6 +523,8 @@ pub struct Dock {
     scale: f32,
     win_w: f32,
     rail_scale: f32,
+    /// Where the display and its free room were when the dock was placed (see `room`).
+    placed_in: Option<(RECT, RECT, u32)>,
     desktop_rail: Option<RECT>,
     /// Quick looks left after an icon was dropped on the desktop.
     desktop_soon: std::cell::Cell<u8>,
@@ -608,6 +625,7 @@ impl Dock {
             scale: 1.0,
             win_w: 0.0,
             rail_scale: 1.,
+            placed_in: None,
             desktop_rail: None,
             desktop_soon: std::cell::Cell::new(0),
             monitor: RECT::default(),
@@ -708,6 +726,10 @@ impl Dock {
         };
         self.refresh();
         self.visuals.assembling = false;
+        if let Err(e) = self.fade_over() {
+            crate::health::log(&format!("one background couldn't fade into the other: {}", e.message()));
+            self.faded();
+        }
         self.publish_tray_spots();
         if self.previewing_layout { return; }
         unsafe {
@@ -754,6 +776,9 @@ impl Dock {
     /// The wallpaper changed: only Mica's blurred picture follows it (the other looks see the
     /// screen behind them as it is). The new picture takes the old one's place.
     pub fn wallpaper_changed(&mut self) {
+        if let Some(l) = &self.visuals.liquid {
+            l.wallpaper_changed();
+        }
         let Some(holder) = self.visuals.mica.clone() else { return };
         let swap = || -> Result<()> {
             let fresh = self.make_mica()?;
@@ -793,6 +818,29 @@ impl Dock {
             Edge::Bottom => (x,y), Edge::Left => (y/self.rail_scale,self.depth() as f32-x/self.rail_scale),
             Edge::Right => (y/self.rail_scale,self.depth() as f32-(self.depth() as f32-x)/self.rail_scale)
         }
+    }
+
+    /// The display, the part of it free for windows and its scale, as far as they place the dock.
+    fn room(&self) -> Option<(RECT, RECT, u32)> {
+        unsafe {
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(self.hmon, &mut mi).as_bool() {
+                return None;
+            }
+            let (mut dx, mut dy) = (96u32, 96u32);
+            let _ = GetDpiForMonitor(self.hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            let mut work = mi.rcWork;
+            if self.cfg.layout.dock_edge == config::Edge::Bottom {
+                // What's taken at the top doesn't move a dock at the bottom.
+                work.top = mi.rcMonitor.top;
+            }
+            Some((mi.rcMonitor, work, dx))
+        }
+    }
+
+    /// Whether the dock still sits right for the room its display has.
+    pub fn fits(&self) -> bool {
+        self.built && self.placed_in.is_some() && self.placed_in == self.room()
     }
 
     fn place_window(&mut self) -> bool {
@@ -836,7 +884,10 @@ impl Dock {
             };
             self.rail_scale = 1.;
             self.win_w = if edge.side() {h} else {w} as f32;
-            w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE).is_ok()
+            self.placed_in = self.room();
+            let placed = w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE).is_ok();
+            crate::calendar::keep_front();
+            placed
         }
     }
 
@@ -886,6 +937,28 @@ impl Dock {
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
         let root = self.gfx.root.clone();
+        // Another kind of background: the dock as it was stays on top, and fades out.
+        let kind = self.cfg.background_kind();
+        let fades = self.built && !self.visuals.kind.is_empty() && self.visuals.kind != kind
+            && self.search.bar.is_none() && self.cfg.dock_ms() > 0 && !crate::motion::reduced();
+        self.visuals.kind = kind;
+        let before = match self.visuals.leaving.take() {
+            // (Changed again before it was gone: its copy of the screen may be of use.)
+            Some(l) => { let _ = root.Children()?.Remove(&l.ghost); l._copy }
+            None => None,
+        };
+        let ghost = if fades {
+            let was: Vec<Visual> = root.Children()?.into_iter().collect();
+            let ghost = c.CreateContainerVisual()?;
+            ghost.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            root.Children()?.RemoveAll()?;
+            for v in &was {
+                ghost.Children()?.InsertAtTop(v)?;
+            }
+            Some(ghost)
+        } else { None };
+        let mut gone = None;
+        let middle = (self.rest.left + self.rest.right) / 2.0;
         root.Children()?.RemoveAll()?;
         self.gfx.orient_dock(axis_matrix(self.cfg.layout.dock_edge,self.depth() as f32,false))?;
         // Liquid glass and steady blur capture the screen behind the dock; the other looks
@@ -894,6 +967,9 @@ impl Dock {
             if self.visuals.liquid.as_ref().is_some_and(|l| l.visible != self.cfg.behavior.show_in_recordings) {
                 // "Show in recordings" changed: the old copy goes first (it shares the window).
                 self.visuals.liquid = None;
+            }
+            if self.visuals.liquid.is_none() {
+                self.visuals.liquid = before.filter(|l| l.visible == self.cfg.behavior.show_in_recordings);
             }
             if self.visuals.liquid.is_none() {
                 self.visuals.liquid = crate::liquid::Liquid::new(&c, self.hwnd, m.s, self.cfg.behavior.show_in_recordings)
@@ -909,11 +985,11 @@ impl Dock {
                 (STEADY_BLUR, STEADY_VIVID)
             };
             if let Some(l) = self.visuals.liquid.as_mut() {
-                l.set_look(blur, vivid);
+                l.set_look(blur, vivid, look.liquid && look.light);
                 l.redraw();
             }
         } else {
-            self.visuals.liquid = None;
+            gone = self.visuals.liquid.take().or(before).filter(|_| ghost.is_some());
         }
         self.visuals.mica = if !self.cfg.layout.dock_edge.side() && self.cfg.glass().mica { self.make_mica().inspect_err(|e| crate::health::log(&format!("mica couldn't start: {}", e.message()))).ok() } else { None };
         self.visuals.grain = if self.cfg.glass().grain { self.make_grain().ok() } else { None };
@@ -935,7 +1011,7 @@ impl Dock {
         self.strip.slots.clear();
         self.strip.held = None;
         crate::widgets::set_resize_held(false);
-        for (k, v) in [("H", 0.0), ("L", mid), ("R", mid), ("ML", 0.0), ("MR", 0.0), ("SR", 0.0), ("SC", 0.0), ("SR2", 0.0), ("SC2", 0.0), ("TL", mid), ("TM", 0.0)] {
+        for (k, v) in [("H", 0.0), ("L", mid), ("R", mid), ("ML", 0.0), ("MR", 0.0), ("SR", 0.0), ("SC", 0.0), ("SR2", 0.0), ("SC2", 0.0), ("TL", mid), ("TM", 0.0), ("PX", mid), ("PY", 0.0)] {
             g.InsertScalar(&HSTRING::from(k), v)?;
         }
         self.visuals.h = 0.0;
@@ -979,10 +1055,13 @@ impl Dock {
         }
         root.SetOffset(v3(0.0, 0.0, 0.0))?;
         root.SetImplicitAnimations(&anims)?;
-        root.Children()?.InsertAtTop(&plate)?;
+        let whole = c.CreateContainerVisual()?;
+        whole.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        root.Children()?.InsertAtTop(&whole)?;
+        whole.Children()?.InsertAtTop(&plate)?;
         let scene=c.CreateContainerVisual()?;
         let apps=c.CreateContainerVisual()?;
-        root.Children()?.InsertAtTop(&scene)?;
+        whole.Children()?.InsertAtTop(&scene)?;
         scene.Children()?.InsertAtTop(&apps)?;
         if self.search.bar.is_some(){
             if self.search.whole && !self.search.squash{scene.SetOpacity(0.)?}else{apps.SetOpacity(0.)?}
@@ -1027,13 +1106,20 @@ impl Dock {
         }
         scene.Children()?.InsertAtTop(&label)?;
 
+        if let Some(ghost) = ghost {
+            // (It starts once the new one is laid out: see `fade_over`.)
+            root.Children()?.InsertAtTop(&ghost)?;
+            whole.SetOpacity(0.0)?;
+            self.visuals.leaving = Some(Leaving { ghost, _copy: gone, middle });
+        }
+        self.visuals.whole = Some(whole);
         self.visuals.plate = Some(plate);
         self.visuals.separator = Some(sep);
         self.tooltip.label = Some(label);
         self.tooltip.label_surface = Some(label_surface);
         self.visuals.anims = Some(anims);
         self.tooltip.label_anims = Some(label_anims);
-        if self.cfg.status.status_area {
+        if self.cfg.status.status_area && !self.cfg.bar() {
             let _ = self.make_status();
         }
         self.widgets_changed();
@@ -1659,7 +1745,10 @@ impl Dock {
     /// Positions every icon. Icons near the cursor grow and the row widens so the icon under it stays put.
     // Keep all islands on a short screen and invert the same scale for input.
     fn fit_rail(&mut self) {
-        if !self.cfg.layout.dock_edge.side() { return; }
+        if !self.cfg.layout.dock_edge.side() {
+            self.share_room();
+            return;
+        }
         let m = self.metrics();
         let physical = self.win_w * self.rail_scale;
         let apps = self.display_order().iter().map(|k| match k {
@@ -1680,6 +1769,28 @@ impl Dock {
             self.rail_scale = scale;
             self.win_w = physical/scale;
         }
+    }
+
+    /// How much room the widgets have left and right of the apps with the apps in the middle of
+    /// the screen, and the gap between them.
+    pub(super) fn widget_room(&self) -> ([f32; 2], f32) {
+        let m = self.metrics();
+        let order = self.display_order();
+        let icons: f32 = order.iter().map(|k| if matches!(k, Slot::Item(_) | Slot::Gap) { m.base } else { (m.s * 2.0).round() }).sum();
+        let apps = (icons + m.gap * order.len().saturating_sub(1) as f32).max(m.base) + 2.0 * self.side_pad(&m);
+        let gap = crate::widgets::px(self.cfg.layout.pill_spacing, m.s);
+        let tray = self.status_width();
+        // (With room for the icons to grow under the mouse, so nothing's pushed off the screen then.)
+        let mut x = 0.0;
+        let centers: Vec<f32> = order.iter().filter_map(|k| {
+            let icon = matches!(k, Slot::Item(_) | Slot::Gap);
+            let w = if icon { m.base } else { (m.s * 2.0).round() };
+            x += w + m.gap;
+            icon.then_some(x - m.gap - w / 2.0)
+        }).collect();
+        let grows = room_to_grow(most_growth(&centers, m.base, self.cfg.layout.magnify_range * (m.base + m.gap), m.mag), self.win_w);
+        let beside = (self.win_w - 2.0 * m.pad - apps - grows) / 2.0;
+        ([beside, beside - if tray > 0.0 { tray + gap } else { 0.0 }], gap)
     }
 
     fn compute(&self, mouse: Option<f32>) -> Layout {
@@ -1757,13 +1868,17 @@ impl Dock {
                 mx
             }
         });
+        // On a dock so full that there's no room for it, the icons grow less.
+        let mag = if self.cfg.layout.dock_edge.side() { m.mag } else {
+            let centers: Vec<f32> = kinds.iter().zip(&rest_start).filter(|(k, _)| matches!(k, Slot::Item(_) | Slot::Gap)).map(|(_, x)| x + m.base / 2.0).collect();
+            fitting_mag(m.mag, most_growth(&centers, m.base, range, m.mag), end - start)
+        };
         let scales: Vec<f32> = kinds
             .iter()
             .enumerate()
             .map(|(i, k)| match (k, mouse_mag) {
                 (Slot::Item(_) | Slot::Gap, Some(mx)) => {
-                    let t = ((mx - (x0 + rest_start[i] + m.base / 2.0)).abs() / range).min(1.0);
-                    1.0 + (m.mag - 1.0) * (0.5 + 0.5 * (std::f32::consts::PI * t).cos())
+                    grown(mx - (x0 + rest_start[i] + m.base / 2.0), range, mag)
                 }
                 _ => 1.0,
             })
@@ -1941,8 +2056,9 @@ impl Dock {
             let room = !rest_l.is_nan();
             let moving = matches!(self.strip.held, Some(Held::Move { n, .. }) if n == w.n);
             let _ = w.island.SetIsVisible(room && !(joined && moving));
-            let _ = w.sprite.SetIsVisible(room);
-            let _ = w.ghost.SetIsVisible(room);
+            for v in w.content() {
+                let _ = v.SetIsVisible(room);
+            }
             if !room {
                 continue;
             }
@@ -2118,7 +2234,12 @@ impl Dock {
             let old = CreateRectRgn(0,0,0,0);
             let same = GetWindowRgn(self.hwnd, old).0 > 0 && EqualRgn(old, region).as_bool();
             let _ = DeleteObject(HGDIOBJ(old.0));
-            if same || SetWindowRgn(self.hwnd, region, false) == 0 { let _ = DeleteObject(HGDIOBJ(region.0)); }
+            if same || SetWindowRgn(self.hwnd, region, false) == 0 {
+                let _ = DeleteObject(HGDIOBJ(region.0));
+            } else if let Some(liquid) = &self.visuals.liquid {
+                // The glass copies only what the region shows.
+                liquid.cover();
+            }
         }
     }
 
@@ -2388,6 +2509,10 @@ impl Dock {
         }
     }
 
+    pub fn oled_care(&self) -> bool {
+        self.cfg.behavior.oled_care
+    }
+
     /// OLED care is on here, or still has something to put back (dimmed, drifted).
     pub fn oled_active(&self) -> bool {
         self.cfg.behavior.oled_care || self.oled.dim || self.oled.step != 0
@@ -2596,6 +2721,11 @@ impl Dock {
             // Moved off the side, or up past the top of the magnified icons.
             self.on_mouse_leave();
             return;
+        }
+        if self.cfg.glass().liquid && let Some(g) = &self.visuals.g {
+            // The light on the glass's edge follows the pointer (see `liquid_shine`).
+            set(g, "PX", x);
+            set(g, "PY", y);
         }
         self.pointer.mouse = (x, y);
         self.apply(Some(x));
@@ -3590,11 +3720,17 @@ impl Dock {
         }
         // Asked for from the hidden icons (the dock's own icon is one of them): above their panel,
         // which would otherwise be covered.
-        let over = crate::overflow::panel().filter(|r| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom);
-        let place = if let Some(panel) = over {
+        let button = crate::tray::own_button();
+        let over = crate::overflow::panel().filter(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom);
+        let place = if let Some((panel, hangs)) = over {
             let half = (20.0 * m.s) as i32;
             crate::menu::grow_from(RECT { left: pt.x - half, top: pt.y - half, right: pt.x + half, bottom: pt.y + half });
-            Place::Above { centre_x: pt.x, bottom: panel.top - (10.0 * m.s) as i32 }
+            let gap = (10.0 * m.s) as i32;
+            if hangs { Place::Below { centre_x: pt.x, top: panel.bottom + gap } } else { Place::Above { centre_x: pt.x, bottom: panel.top - gap } }
+        } else if let Some(r) = button.filter(|r| crate::topbar::holds(*r)) {
+            // From the dock's icon in the bar at the top, or from the hidden icons there.
+            crate::menu::grow_from(r);
+            Place::Below { centre_x: (r.left + r.right) / 2, top: r.bottom + (r.bottom - r.top) / 3 }
         } else if self.cfg.layout.dock_edge.side() {
             let left = self.cfg.layout.dock_edge == config::Edge::Left;
             let mut anchor = self.glass_rect();
@@ -3603,7 +3739,8 @@ impl Dock {
             Place::Side {anchor,left}
         } else { Place::Above { centre_x: centre_x.unwrap_or(pt.x), bottom: dock_top - (10.0 * m.s) as i32 } };
         let (engine, hwnd) = (self.gfx.engine(), self.hwnd);
-        crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
+        let hidden = over.and_then(|_| crate::overflow::button());
+        let picked = crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
             // The clock keeps ticking while the menu is open.
             Event::Timer(id) if id == TIMER_STATUS => {
                 unsafe {
@@ -3639,7 +3776,10 @@ impl Dock {
                 let cfg = self.cfg.clone();
                 let Some(w) = self.strip.slots.get_mut(i) else { return Reply::Handled };
                 w.widget.update(&cfg.widgets);
-                let entries = w.widget.list(true);
+                let entries = match PANEL_PICK.get() {
+                    Some(_) => self.panel_entries(i),
+                    None => self.strip.slots[i].widget.list(true),
+                };
                 // The widget under the list too.
                 if self.redraw_widget(i) {
                     self.relayout_islands();
@@ -3651,7 +3791,12 @@ impl Dock {
                 None => Reply::Pass,
             },
             _ => Reply::Pass,
-        })
+        });
+        // (Opened from this menu, the settings go back to the button of the hidden icons.)
+        if let Some(button) = hidden.filter(|_| picked.is_some()) {
+            crate::settings::belongs_to(button);
+        }
+        picked
     }
 
     /// Not Another Dock's tray icon was clicked: the dock comes up (if hidden) with its own menu
@@ -3711,7 +3856,9 @@ impl Dock {
             e.push(Entry::switch(HIDE_TASKBAR, "Hide Windows taskbar", d.cfg.behavior.hide_taskbar));
             e.push(Entry::switch(PREVIEWS, "Window previews", d.cfg.previews.window_previews));
             e.push(Entry::switch(LAMP, "Magic-lamp minimize", d.cfg.animation.magic_lamp));
-            e.push(Entry::switch(STATUS, "Clock and tray", d.cfg.status.status_area));
+            if !d.cfg.bar() {
+                e.push(Entry::switch(STATUS, "Clock and tray", d.cfg.status.status_area));
+            }
             if cfg!(feature = "store") {
                 e.push(Entry::item(STARTUP, "Windows startup settings", Some('\u{E7E8}')));
             } else {
@@ -3862,7 +4009,13 @@ impl Dock {
                 e = dock_entries(self);
             }
             // The dock's own menu stays open while its switches and choices are flipped.
-            let keep: Option<fn(&mut Dock, usize) -> Option<Vec<Entry>>> = if item.is_none() { Some(|d, k| toggle(d, k).then(|| dock_entries(d))) } else { None };
+            let keep: Option<fn(&mut Dock, usize) -> Option<Vec<Entry>>> = if item.is_none() { Some(|d, k| {
+                toggle(d, k).then(|| if d.cfg.glass().liquid { crate::menu::titled(dock_entries(d), |_| true) } else { dock_entries(d) })
+            }) } else { None };
+            if self.cfg.glass().liquid {
+                // (Tasks are named by their app.)
+                e = crate::menu::titled(e, |id| id < TASK0);
+            }
             let picked = self.run_menu(e, centre, keep);
             if !self.pointer.hovering {
                 self.schedule_tuck();
@@ -3881,20 +4034,8 @@ impl Dock {
                     self.rebuild();
                 }
             }
-            (PIN, Some(i)) => {
-                let it = &self.items[i];
-                let entry = PinnedApp { name: it.name.clone(), path: it.launch.clone(), args: it.args.clone(), ..PinnedApp::default() };
-                if self.edit_config(|cfg| cfg.pinned.push(entry)) {
-                    self.refresh();
-                }
-            }
-            (UNPIN, Some(i)) => {
-                if let Some(p) = self.items[i].pin_index {
-                    if p < self.cfg.pinned.len() && self.edit_config(|cfg| { cfg.pinned.remove(p); }) {
-                        self.refresh();
-                    }
-                }
-            }
+            (PIN, Some(i)) => self.pin(i),
+            (UNPIN, Some(i)) => self.unpin(i),
             (CLOSE, Some(i)) => self.items[i].windows.iter().for_each(|w| apps::close(*w)),
             (END_TASK, Some(i)) => {
                 apps::end_task(&self.items[i].windows);
@@ -3908,6 +4049,45 @@ impl Dock {
             },
             _ => {}
         }
+    }
+
+    fn pin(&mut self, i: usize) {
+        let it = &self.items[i];
+        let entry = PinnedApp { name: it.name.clone(), path: it.launch.clone(), args: it.args.clone(), ..PinnedApp::default() };
+        if self.edit_config(|cfg| cfg.pinned.push(entry)) {
+            self.refresh();
+        }
+    }
+
+    fn unpin(&mut self, i: usize) {
+        if let Some(p) = self.items[i].pin_index {
+            if p < self.cfg.pinned.len() && self.edit_config(|cfg| { cfg.pinned.remove(p); }) {
+                self.refresh();
+            }
+        }
+    }
+
+    // For the top bar's menus.
+
+    fn item_of(&self, w: HWND) -> Option<usize> {
+        self.items.iter().position(|i| i.windows.contains(&w))
+    }
+
+    pub fn app_of(&self, w: HWND) -> Option<(String, bool, Vec<HWND>)> {
+        self.item_of(w).map(|i| &self.items[i]).map(|i| (i.name.clone(), i.pin_index.is_some(), i.windows.clone()))
+    }
+
+    pub fn open_app_of(&mut self, w: HWND) -> bool {
+        self.item_of(w).map(|i| self.launch(i)).is_some()
+    }
+
+    pub fn keep_app_of(&mut self, w: HWND, keep: bool) -> bool {
+        self.item_of(w).map(|i| if keep { self.pin(i) } else { self.unpin(i) }).is_some()
+    }
+
+    pub fn toggle_auto_hide(&mut self) {
+        self.reload_config();
+        self.set_auto_hide(!self.cfg.behavior.auto_hide);
     }
 
     /// Applies an edit only after it has reached disk.
@@ -4009,8 +4189,7 @@ impl Dock {
         if let Some(tint) = &self.visuals.tint { tint.SetColor(color(cfg.glass().tint))?; }
         let scale = v3(ratio, height, 1.);
         for w in &self.strip.slots {
-            w.sprite.SetScale(scale)?;
-            w.ghost.SetScale(scale)?;
+            for v in w.content() { v.SetScale(scale)?; }
         }
         if let Some(st) = &self.status {
             st.sprite.SetScale(scale)?;
@@ -4042,7 +4221,8 @@ impl Dock {
                 }
                 "liquid_blur" | "liquid_vivid" => {
                     if let Some(liquid) = self.visuals.liquid.as_mut() {
-                        liquid.set_look(cfg.appearance.liquid_blur, cfg.appearance.liquid_vivid);
+                        let look = cfg.glass();
+                        liquid.set_look(cfg.appearance.liquid_blur, cfg.appearance.liquid_vivid, look.liquid && look.light);
                         liquid.redraw();
                         self.cfg.clone_from(cfg);
                         return;
@@ -4061,6 +4241,45 @@ impl Dock {
         }
         let finish = self.visuals.live.take().is_some();
         self.apply_values(cfg, finish);
+    }
+
+    /// The background before this one has faded out.
+    pub fn faded(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_FADED);
+        }
+        if let Some(l) = self.visuals.leaving.take() {
+            let _ = self.gfx.root.Children().and_then(|c| c.Remove(&l.ghost));
+        }
+        if let Some(whole) = &self.visuals.whole {
+            let _ = whole.StopAnimation(h!("Opacity"));
+            let _ = whole.StopAnimation(h!("Offset"));
+            let _ = whole.SetOpacity(1.0);
+            let _ = whole.SetOffset(v3(0.0, 0.0, 0.0));
+        }
+    }
+
+    /// The dock as it was fades into the new one. With another width (widgets that moved up to the
+    /// bar) both glide along, so the apps' icons stay on top of each other all the way.
+    fn fade_over(&self) -> Result<()> {
+        let (Some(l), Some(whole)) = (&self.visuals.leaving, &self.visuals.whole) else { return Ok(()) };
+        self.gfx.cross_fade(&l.ghost.cast()?, &[&whole.cast()?])?;
+        let by = (self.rest.left + self.rest.right) / 2.0 - l.middle;
+        if by.abs() >= 1.0 {
+            let c = &self.gfx.compositor;
+            let ease = c.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(0.2, 1.0))?;
+            let glide = |v: &ContainerVisual, from: f32, to: f32| -> Result<()> {
+                let a = c.CreateVector3KeyFrameAnimation()?;
+                a.InsertKeyFrame(0.0, v3(from, 0.0, 0.0))?;
+                a.InsertKeyFrameWithEasingFunction(1.0, v3(to, 0.0, 0.0), &ease)?;
+                a.SetDuration(ms(crate::gfx::CROSS_FADE_MS))?;
+                v.StartAnimation(h!("Offset"), &a)
+            };
+            glide(whole, -by, 0.0)?;
+            glide(&l.ghost, 0.0, by)?;
+        }
+        unsafe { SetTimer(self.hwnd, TIMER_FADED, crate::gfx::CROSS_FADE_MS + 60, None) };
+        Ok(())
     }
 
     pub fn apply_config(&mut self, cfg: &Config, text: &str) {
@@ -4401,20 +4620,77 @@ fn bind<T: Interface>(c: &Compositor, target: &T, property: &str, expr: &str, re
     target.cast::<CompositionObject>()?.StartAnimation(&HSTRING::from(property), &ex)
 }
 
-/// A widget's new picture coming in as its `f.P` goes from 0 to 1, and the one before going.
-const TAKEOVER_IN: &str = "Clamp(f.P * 1.6, 0, 1)";
-const TAKEOVER_OUT: &str = "1 - Clamp(f.P * 1.6, 0, 1)";
+/// How big an icon is `away` px from the mouse.
+fn grown(away: f32, range: f32, mag: f32) -> f32 {
+    let t = (away.abs() / range.max(1.0)).min(1.0);
+    1.0 + (mag - 1.0) * (0.5 + 0.5 * (std::f32::consts::PI * t).cos())
+}
 
-/// The new picture slides in from `f.D` px away (below if more than zero) as the one before
-/// slides off the other way. Both follow the same `f.P`, so swapping which brush is which
-/// mid-way carries on smoothly.
-fn bind_takeover(c: &Compositor, incoming: &CompositionSurfaceBrush, outgoing: &CompositionSurfaceBrush, fx: &CompositionPropertySet, side:bool) -> Result<()> {
-    if side {
-        bind(c,incoming,"Offset","Vector2(f.D * (1 - f.P), 0)",&[("f",fx)])?;
-        return bind(c,outgoing,"Offset","Vector2(-f.D * f.P, 0)",&[("f",fx)]);
+/// How much wider icons `base` wide with their middles at `centers` get at most, wherever the mouse is.
+fn most_growth(centers: &[f32], base: f32, range: f32, mag: f32) -> f32 {
+    if mag <= 1.0 {
+        return 0.0;
     }
-    bind(c, incoming, "Offset", "Vector2(0, f.D * (1 - f.P))", &[("f", fx)])?;
-    bind(c, outgoing, "Offset", "Vector2(0, -f.D * f.P)", &[("f", fx)])
+    let at = |mouse: f32| centers.iter().map(|c| (grown(mouse - c, range, mag) - 1.0) * base).sum::<f32>();
+    centers.iter().copied().chain(centers.windows(2).map(|p| (p[0] + p[1]) / 2.0)).map(at).fold(0.0, f32::max)
+}
+
+/// How much of a dock `width` wide its widgets leave free for icons that grow by `growth` px (no
+/// more than a tenth: on a full dock the icons then grow less, instead of the widgets going).
+fn room_to_grow(growth: f32, width: f32) -> f32 {
+    growth.min(width * 0.1).ceil()
+}
+
+/// The most the icons can grow (up to `mag`) when that takes `growth` px and there are `room`.
+fn fitting_mag(mag: f32, growth: f32, room: f32) -> f32 {
+    if growth <= room || growth <= 0.0 { mag } else { 1.0 + (mag - 1.0) * (room / growth).clamp(0.0, 1.0) }
+}
+
+#[test]
+fn icons_grow_only_as_far_as_theres_room() {
+    let centers: Vec<f32> = (0..9).map(|i| 24.0 + i as f32 * 56.0).collect();
+    let growth = most_growth(&centers, 48.0, 140.0, 2.0);
+    assert!(growth > 48.0 && growth < 9.0 * 48.0, "{growth}");
+    assert_eq!(most_growth(&centers, 48.0, 140.0, 1.0), 0.0);
+    assert_eq!(fitting_mag(2.0, growth, growth + 1.0), 2.0);
+    let less = fitting_mag(2.0, growth, growth / 3.0);
+    assert!((most_growth(&centers, 48.0, 140.0, less) - growth / 3.0).abs() < 0.5);
+    assert_eq!(fitting_mag(2.0, growth, -5.0), 1.0);
+}
+
+#[test]
+fn a_full_dock_on_a_small_screen_stays_on_it() {
+    // Widgets on both sides take all but the room to grow, whatever the icons' size and number.
+    for (base, icons) in [(36.0, 5), (48.0, 9), (64.0, 12)] {
+        let centers: Vec<f32> = (0..icons).map(|i| base / 2.0 + i as f32 * (base + 8.0)).collect();
+        for mag in [1.0, 1.25, 1.6, 2.5, 4.0] {
+            let range = 2.5 * (base + 8.0);
+            let free = room_to_grow(most_growth(&centers, base, range, mag), 1366.0);
+            let mag = fitting_mag(mag, most_growth(&centers, base, range, mag), free);
+            assert!(most_growth(&centers, base, range, mag) <= free + 0.5, "{base} {icons} {mag}");
+        }
+    }
+}
+
+/// How much a widget's new picture shows as it takes over, and the one before. One fades into the
+/// other as `f.P` goes from 0 to 1, unless they slide (`f.T` isn't 0): then both show in full.
+const TAKEOVER_IN: &str = "(f.T == 0) ? Clamp(f.P * 1.6, 0, 1) : 1";
+const TAKEOVER_OUT: &str = "(f.T == 0) ? (1 - Clamp(f.P * 1.6, 0, 1)) : ((Abs(f.Y) > 0.01) ? 1 : 0)";
+
+/// How much of what it stands on shows (it comes in with the widget, and stays as pictures change).
+const GROUND_IN: &str = "f.B";
+
+/// Where a sliding widget's pictures are: the new one `f.Y` px from its place, going to 0, and
+/// the one before right behind it, `f.T` px away (above if more than zero), like a list turned by
+/// the wheel. They never lie over each other.
+pub(crate) const SLIDE_IN: &str = "f.Y";
+pub(crate) const SLIDE_OUT: &str = "f.Y - f.T";
+
+fn bind_takeover(c: &Compositor, incoming: &CompositionSurfaceBrush, outgoing: &CompositionSurfaceBrush, fx: &CompositionPropertySet, side: bool) -> Result<()> {
+    for (brush, at) in [(incoming, SLIDE_IN), (outgoing, SLIDE_OUT)] {
+        bind(c, brush, "Offset", &if side { format!("Vector2({at}, 0)") } else { format!("Vector2(0, {at})") }, &[("f", fx)])?;
+    }
+    Ok(())
 }
 
 /// Writes a live value immediately (shown on the next frame).
@@ -4601,6 +4877,8 @@ thread_local! {
     /// The widget whose right-click menu is open.
     static MENU_WIDGET: std::cell::Cell<Option<crate::widgets::WidgetId>> = const { std::cell::Cell::new(None) };
     /// The widget whose list is open (by its place), kept up to date by `TIMER_LIST`.
+    /// The widget whose list shows (`LIST_WIDGET`) shows as a whole panel, this item large.
+    static PANEL_PICK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static LIST_WIDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
@@ -4628,8 +4906,17 @@ pub fn flyout_dpi(zone: RECT) -> f32 {
     x.max(96) as f32 / 96.
 }
 
+/// Whether a panel opens below the button at `zone`, from a bar along the top of the screen: that
+/// one gives its own bottom edge as the limit.
+pub fn opens_down(zone: RECT, limit: i32, screen: RECT) -> bool {
+    limit == zone.bottom && limit < (screen.top + screen.bottom) / 2
+}
+
 pub fn flyout_space(zone: RECT, limit: i32, screen: RECT, dpi: f32) -> (i32, i32) {
     let gap = (10. * dpi).ceil() as i32;
+    if opens_down(zone, limit, screen) {
+        return ((screen.right - screen.left - 2 * gap).max(1), (screen.bottom - limit - 2 * gap).max(1));
+    }
     let width = if limit == screen.bottom && zone.top != limit {
         (screen.right - zone.right).max(zone.left - screen.left)
     } else { screen.right - screen.left };
@@ -4650,9 +4937,12 @@ fn flyouts_reserve_both_margins_and_side_rail() {
 /// Center the panel on the clicked zone, sliding only as far as necessary
 /// to keep it visible. Bottom docks already supply their preferred bounds.
 pub fn flyout_rect(zone: RECT, limit: i32, screen: RECT, margin: i32, normal: RECT) -> RECT {
-    if limit != screen.bottom || zone.top == limit { return normal; }
     let w = normal.right - normal.left;
     let h = normal.bottom - normal.top;
+    if opens_down(zone, limit, screen) {
+        return RECT { top: limit + margin, bottom: limit + margin + h, ..normal };
+    }
+    if limit != screen.bottom || zone.top == limit { return normal; }
     let x = if zone.left + zone.right < screen.left + screen.right {
         zone.right + margin
     } else {
@@ -4662,6 +4952,19 @@ pub fn flyout_rect(zone: RECT, limit: i32, screen: RECT, margin: i32, normal: RE
     let left = crate::gfx::fit(x, screen.left + margin, screen.right - w - margin);
     let top = crate::gfx::fit(y, screen.top + margin, screen.bottom - h - margin);
     RECT { left, top, right: left + w, bottom: top + h }
+}
+
+#[test]
+fn flyouts_from_the_top_bar_open_below_it() {
+    let screen = RECT { left: 0, top: -1080, right: 1920, bottom: 0 };
+    let zone = RECT { left: 1700, top: -1077, right: 1740, bottom: -1050 };
+    assert!(opens_down(zone, zone.bottom, screen));
+    assert_eq!(flyout_space(zone, zone.bottom, screen, 1.), (1900, 1030));
+    let above = RECT { left: 1540, top: -1560, right: 1900, bottom: -1060 };
+    assert_eq!(flyout_rect(zone, zone.bottom, screen, 10, above), RECT { left: 1540, top: -1040, right: 1900, bottom: -540 });
+    // A dock's own buttons keep opening upwards, and a side dock's sideways.
+    let low = RECT { left: 1700, top: -50, right: 1740, bottom: -10 };
+    assert!(!opens_down(low, -60, screen) && !opens_down(low, screen.bottom, screen) && !opens_down(low, low.bottom, screen));
 }
 
 #[test]
@@ -4714,8 +5017,8 @@ fn widget_scale(cfg: &Config, m: &Metrics) -> f32 {
     m.s * ((cfg.layout.icon_size + 2. * cfg.layout.padding) / 70.).clamp(0.6, 1.4)
 }
 
-fn widget_ctx<'a>(gfx: &'a Gfx, cfg: &'a Config, m: &Metrics, c: &'a Compositor, hover: Option<usize>, pressed: Option<usize>, width: Option<f32>) -> crate::widgets::Ctx<'a> {
-    crate::widgets::Ctx { gfx, c, cfg, h: m.plate_h, s: widget_scale(cfg, m), radius: (cfg.layout.corner_radius * m.s).min(m.plate_h / 2.0), light: cfg.glass().light, hover, pressed, width, preferred_form: None }
+fn widget_ctx<'a>(gfx: &'a Gfx, cfg: &'a Config, m: &Metrics, c: &'a Compositor, id: crate::widgets::WidgetId, hover: Option<usize>, pressed: Option<usize>, width: Option<f32>) -> crate::widgets::Ctx<'a> {
+    crate::widgets::Ctx { gfx, c, cfg, id, h: m.plate_h, s: widget_scale(cfg, m), radius: (cfg.layout.corner_radius * m.s).min(m.plate_h / 2.0), light: cfg.glass().light && !crate::cards::win::chips::on_colour(cfg, id), hover, pressed, width, preferred_form: None }
 }
 
 mod squash;
@@ -4865,7 +5168,7 @@ fn show_desktop() {
 }
 
 /// Milliseconds until just after the next whole second, so a clock showing seconds ticks on time.
-fn next_second() -> u32 {
+pub fn next_second() -> u32 {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_millis()).unwrap_or(0);
     1000 - ms + 15
 }
@@ -5018,14 +5321,14 @@ fn hidden_dock_search_layers(){
             assert_eq!(d.items.iter().filter(|item| item.bin).count(), usize::from(enabled));
             assert_eq!(d.visuals.plate.as_ref(),Some(&plate));
         }
-        assert_eq!(plate.Parent().unwrap(),d.gfx.root);
+        assert_eq!(Some(plate.Parent().unwrap()),d.visuals.whole);
         assert_eq!(d.items[0].slot.Parent().unwrap(),*d.visuals.app_layer.as_ref().unwrap());
         if d.cfg.status.status_area && !d.cfg.layout.dock_edge.side(){assert!(d.status.is_some());}
         for whole in [false,true]{
             d.cfg.search.whole_dock=whole;
             d.search_visible(Some(d.search_anchor().0));
             assert!(d.search.bar.is_some());
-            assert_eq!(plate.Parent().unwrap(),d.gfx.root);
+            assert_eq!(Some(plate.Parent().unwrap()),d.visuals.whole);
             d.search_visible(None);
             assert!(d.search.bar.is_none());
             assert_eq!(d.visuals.plate.as_ref(),Some(&plate));
