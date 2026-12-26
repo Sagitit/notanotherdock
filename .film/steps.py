@@ -49,7 +49,7 @@ def key(vk=0, scan=0, flags=0):
 def choose(name):
     for again in range(3):
         if os.path.exists(parts): break
-        s = u.GetDpiForWindow(C.c_void_p(u.FindWindowW("HarborDockSettings", None))) / 96
+        front(); s = u.GetDpiForWindow(C.c_void_p(u.FindWindowW("HarborDockSettings", None))) / 96
         click(int(100 * s), int(113 * s), 1); click(int(100 * s), int(149 * s), 6)
     if not os.path.exists(parts):
         img = ImageGrab.grab(); send("lost", img.resize((img.width // 2, img.height // 2)))
@@ -82,6 +82,8 @@ subprocess.run(r'reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v Disa
 for n in ("UserOOBEBroker.exe", "WWAHost.exe", "CloudExperienceHostBroker.exe"): print("closing", n, subprocess.run(["taskkill", "/F", "/IM", n], capture_output=True).returncode)
 # The virtual machine would put its own time back over the test's.
 for service in ("vmictimesync", "w32time"): print("stop", service, subprocess.run(["sc", "stop", service], capture_output=True).returncode)
+# (Its console asks about WSL for a minute after it boots: let that pass.)
+if "Server" not in platform.release(): time.sleep(90)
 config(); print("python", sys.version)
 resolution(1920, 1080)
 if "Server" in platform.release():
