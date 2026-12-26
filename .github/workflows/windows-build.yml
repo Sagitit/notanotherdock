@@ -25,4 +25,4 @@ jobs:
           copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
           python -m pip -q install pillow
           Copy-Item D:\film .film -Recurse -Force
-          python .film\pull.py
+          python .film\back.py
