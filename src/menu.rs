@@ -637,8 +637,8 @@ pub fn take_tile_drop() -> Option<POINT> {
 }
 
 /// The next menu grows out of `r` (screen pixels): the icon or button clicked. Without it, a
-/// menu above the dock grows out of an icon-sized spot on the dock below it, and one dropping
-/// down from a box out of the box.
+/// menu above the dock rises from the dock's top edge (see `top_line`), and one dropping down
+/// from a box grows out of the box.
 pub fn grow_from(r: RECT) {
     ORIGIN.with(|o| o.set(Some(r)));
 }

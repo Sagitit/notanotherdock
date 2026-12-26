@@ -1007,7 +1007,6 @@ impl Dock {
             return;
         }
         let Some(slot) = self.strip.slots.get(i) else { return };
-        let of = |c: crate::cards::Rgb, a: f32| colour(c, a);
         let sky_there = entries.iter_mut().find_map(|e| match e {
             crate::menu::Entry::Card { card: Card::Weather(w), .. } => {
                 w.bare = true;
@@ -1016,13 +1015,13 @@ impl Dock {
             _ => None,
         });
         crate::menu::stand_on(if let Some((a, b)) = slot.song {
-            crate::gfx::Ground { top: of(a, 1.0), foot: of(b, 1.0), across: true, deep: true }
+            crate::gfx::Ground { top: colour(a, 1.0), foot: colour(b, 1.0), across: true, deep: true }
         } else if let Some((code, day)) = sky_there {
             let (top, foot) = sky(code, day);
-            crate::gfx::Ground { top: of(darker(top, 0.88), 1.0), foot: of(darker(foot, if day { 0.70 } else { 1.0 }), 1.0), across: false, deep: true }
+            crate::gfx::Ground { top: colour(darker(top, 0.88), 1.0), foot: colour(darker(foot, if day { 0.70 } else { 1.0 }), 1.0), across: false, deep: true }
         } else {
             let Some((c, a)) = chips::base(Soft, !crate::settings::theme().0) else { return };
-            crate::gfx::Ground { top: of(c, a), foot: of(c, a), across: false, deep: false }
+            crate::gfx::Ground { top: colour(c, a), foot: colour(c, a), across: false, deep: false }
         });
     }
 

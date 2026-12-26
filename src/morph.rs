@@ -118,6 +118,19 @@ const SIDES: [&str; 4] = ["LeftInset", "TopInset", "RightInset", "BottomInset"];
 /// How far past its edges a panel is uncovered as it opens (pixels).
 const EDGE_ROOM: f32 = 24.0;
 
+/// Where an open, lifted panel's cover sets off from when it closes: just around its pieces, but
+/// no further out than it was left (`slack`), so it never steps outwards first.
+fn at_edges(lead: f32, slack: f32) -> [f32; 4] {
+    let room = EDGE_ROOM.min(slack);
+    [0.0, lead, 0.0, 0.0].map(|v| v - room)
+}
+
+#[test]
+fn closing_sets_off_without_a_step_outwards() {
+    assert_eq!(at_edges(0.0, 0.0), [0.0; 4]);
+    assert_eq!(at_edges(30.0, 4000.0), [0.0, 30.0, 0.0, 0.0].map(|v| v - EDGE_ROOM));
+}
+
 /// How far in from its left, top, right and bottom edge `panel` is covered when only `from` shows.
 /// (Less than nothing on the sides where `from` is past the panel.)
 fn covered(from: RECT, panel: RECT) -> [f32; 4] {
@@ -492,7 +505,7 @@ impl Stage {
         }
         if !open && self.settled() {
             // (Open, it may be uncovered far past its edges: it sets off from them.)
-            self.insets([0.0, self.lead.get(), 0.0, 0.0].map(|v| v - EDGE_ROOM));
+            self.insets(at_edges(self.lead.get(), self.slack));
         }
         self.opened.set(open.then(Instant::now));
         self.waiting.set(open && fresh);

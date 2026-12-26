@@ -611,7 +611,8 @@ impl Shelf {
         turn(c, p, &tile::faces(t.kind, t.size), self.turning);
         // The old ones give way to them. (Those before are covered by now.)
         for v in p.last.drain(..) {
-            kids.Remove(&v)?;
+            // (One that won't go stays behind the new ones: no reason to leave the card half drawn.)
+            let _ = kids.Remove(&v);
         }
         kids.InsertBelow(&body, &p.grip)?;
         match p.body.replace(body.clone()) {
