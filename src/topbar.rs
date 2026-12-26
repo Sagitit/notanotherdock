@@ -193,7 +193,7 @@ impl Stretch {
 fn a_widget_dragged_by_its_edge_takes_the_nearest_size() {
     let mut s = Stretch { from: 70.0, wide: 70.0, sizes: [35.0, 70.0, 180.0], was: 1, now: 1 };
     let mut at = |by: f32| {
-        s.to(-by);
+        s.to(by);
         (s.now, s.shown().round())
     };
     assert_eq!([at(5.0), at(30.0), at(-80.0)], [(1, 65.0), (0, 40.0), (2, 150.0)]);

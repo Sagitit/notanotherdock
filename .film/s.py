@@ -53,7 +53,7 @@ for name in bar():
         for i in range(1, 16): u.SetCursorPos(x - 8 * i, y); time.sleep(.03)
         time.sleep(.6); pic(f"bar-{name}-{side}", (900, 0, 1920, 50)); u.mouse_event(4, 0, 0, 0, 0); time.sleep(1.5)
         u.SetCursorPos(300, 500); time.sleep(1)
-        saved = json.load(open(cfgd + r"\config.json")).get("top_bar", {}).get("widgets")
+        saved = {k: v for k, v in json.load(open(cfgd + r"\config.json")).items() if "bar" in k and isinstance(v, dict)}
         print("Z STAT bar", name, side, "cursor", cur, "before", before, "after", bar()[name][:2], "saved", saved)
 stop(p)
 logs(out)
