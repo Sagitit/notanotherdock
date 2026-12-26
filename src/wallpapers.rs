@@ -776,6 +776,11 @@ pub fn remove_unused() {
 
 // ---------------------------------------------------------------- the small pictures
 
+/// Whether the small picture of `id` cut to `w` x `h` is here (it isn't asked for).
+pub fn has_picture(id: &str, w: u32, h: u32) -> bool {
+    store().pictures.contains_key(&(id.to_string(), w.max(1), h.max(1)))
+}
+
 /// The small picture of `id` cut to `w` x `h`. None while it's being fetched.
 pub fn picture(id: &str, w: u32, h: u32) -> Option<Arc<Picture>> {
     let key = (id.to_string(), w.max(1), h.max(1));

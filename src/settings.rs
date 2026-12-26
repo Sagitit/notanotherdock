@@ -3712,16 +3712,22 @@ impl Settings {
         self.paint_on(&self.art.canvas.still.cast()?, Layer::Still, part, all, 0)
     }
 
-    /// Paints `part` of the (unscrolled) page, where it's drawn already.
+    /// Paints `part` of the (unscrolled) page where it shows.
     fn paint_page(&mut self, part: D2D_RECT_F) -> Result<()> {
-        let Some(mut drawn) = self.art.canvas.drawn else { return Ok(()) };
+        let Some(drawn) = self.art.canvas.drawn else { return Ok(()) };
         let (top, bottom) = self.showing();
         if (part.top < top as f32 && drawn.0 < top) || (part.bottom > bottom as f32 && drawn.1 > bottom) {
             // It goes on out of sight: that's drawn again once it's scrolled to.
-            drawn = (drawn.0.max(top), drawn.1.min(bottom));
+            let drawn = (drawn.0.max(top), drawn.1.min(bottom));
             self.art.canvas.drawn = (drawn.0 < drawn.1).then_some(drawn);
         }
-        let area = RECT { top: drawn.0, bottom: drawn.1, ..self.page_area() };
+        self.paint_drawn(part)
+    }
+
+    /// Paints `part` of the page, wherever it's drawn already.
+    fn paint_drawn(&self, part: D2D_RECT_F) -> Result<()> {
+        let Some((top, bottom)) = self.art.canvas.drawn else { return Ok(()) };
+        let area = RECT { top, bottom, ..self.page_area() };
         self.paint_on(&self.art.canvas.page.cast()?, Layer::Page, Some(part), area, area.left)
     }
 
@@ -4672,7 +4678,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     if s.navigation.page == WALLPAPERS_PAGE {
                         // (Small pictures change nothing's place: painting is enough.)
                         if wp.0 == 1 {
-                            s.repaint();
+                            s.wall_arrived();
                             // (A big picture on its way in can start now.)
                             s.start_anim();
                         } else {

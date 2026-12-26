@@ -434,6 +434,34 @@ impl Settings {
         self.draw();
     }
 
+    /// Pictures have arrived: paints only their places, so a page that fills in while it's
+    /// scrolled isn't painted whole for each.
+    pub(super) fn wall_arrived(&self) {
+        let new = |id: &str, r: &D2D_RECT_F| {
+            let (w, h) = ((r.right - r.left).round() as u32, (r.bottom - r.top).round() as u32);
+            !self.art.walls.borrow().contains_key(&(id.to_string(), w, h)) && wp::has_picture(id, w, h)
+        };
+        for p in &self.rows.placed {
+            match &p.row.kind {
+                Kind::Wall(Wall::Hero) => {
+                    let whole = self.hero_parts(p.card).frame;
+                    if self.motion.wall.as_ref().is_some_and(|m| m.pictures.iter().any(|(id, _)| new(id, &whole))) {
+                        let _ = self.paint_drawn(p.card);
+                    }
+                }
+                Kind::Wall(Wall::Tiles(ids)) => {
+                    for (k, id) in ids.iter().enumerate() {
+                        let r = self.tile_rect(p.card, k);
+                        if new(id, &r) {
+                            let _ = self.paint_drawn(grown(r, 6.0 * self.s));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// The small picture of `id` for a box of `r`'s size, once it's here.
     fn wall_bitmap(&self, ctx: &ID2D1DeviceContext, id: &str, r: D2D_RECT_F) -> Option<ID2D1Bitmap1> {
         let (w, h) = ((r.right - r.left).round() as u32, (r.bottom - r.top).round() as u32);
