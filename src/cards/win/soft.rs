@@ -159,26 +159,64 @@ impl Pen<'_> {
     }
 
     /// `full` of `r` filled from the left, with a wave at its edge that swings with `swing`.
-    fn level(&self, r: D2D_RECT_F, full: f32, swing: [f32; 2], c: Rgb, a: f32) -> Result<()> {
+    fn level(&self, r: D2D_RECT_F, full: f32, swing: [f32; 2], time: Option<f32>, c: Rgb, a: f32) -> Result<()> {
         let x = mix(r.left, r.right, full.clamp(0.0, 1.0));
         // (An empty or a full one has no edge to wave.)
         let k = ((x - r.left) / 8.0).min((r.right - x) / 8.0).clamp(0.0, 1.0);
         let start = if full > 0.0 { r.left - PAST } else { r.left };
         let more = if full >= 1.0 { PAST } else { 0.0 };
-        for (turn, by, a) in [(0.55, -0.6, a * 0.42), (0.0, 1.0, a)] {
+        // Charging, its edge runs by itself, and it's deeper at the far end.
+        let run = time.map_or(0.0, |t| t * 0.55);
+        let high = if time.is_some() { 2.9 } else { 2.4 };
+        let deep: Option<ID2D1Brush> = match time {
+            Some(_) => Some(self.gradient((r.left, 0.0), (x.max(r.left + 1.0), 0.0), &[(0.0, crate::widgets::fizz::mix(c, (0.55, 0.05, 0.0), 0.18), a), (1.0, c, a)])?),
+            None => None,
+        };
+        for (turn, by, a, front) in [(0.55 - run, -0.6, a * 0.42, false), (run, 1.0, a, true)] {
             unsafe {
                 let shape = self.ctx.GetFactory()?.CreatePathGeometry()?;
                 let sink = shape.Open()?;
                 sink.BeginFigure(self.at(start, r.top), D2D1_FIGURE_BEGIN_FILLED);
                 for i in 0..=24 {
                     let t = i as f32 / 24.0;
-                    let wave = 2.4 * ((t * 1.15 + turn) * std::f32::consts::TAU).sin() + by * crate::widgets::slosh::rise(swing, t);
+                    let wave = high * ((t * 1.15 + turn) * std::f32::consts::TAU).sin() + by * crate::widgets::slosh::rise(swing, t);
                     sink.AddLine(self.at((x + k * wave).clamp(r.left, r.right) + more, mix(r.top, r.bottom, t)));
                 }
                 sink.AddLine(self.at(start, r.bottom));
                 sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                 sink.Close()?;
-                self.ctx.FillGeometry(&shape, &self.brush(c, a)?, None);
+                match &deep {
+                    Some(deep) if front => self.ctx.FillGeometry(&shape, deep, None),
+                    _ => self.ctx.FillGeometry(&shape, &self.brush(c, a)?, None),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Charging: bubbles streaming to the edge of the level `level` drew, and drops jumping past it.
+    fn stream(&self, r: D2D_RECT_F, full: f32, t: f32, c: Rgb, seed: usize) -> Result<()> {
+        use crate::widgets::fizz::{bubble, mix as blend, size};
+        let x = mix(r.left, r.right, full.clamp(0.0, 1.0));
+        let (w, h) = (x - r.left, r.bottom - r.top);
+        if w < 10.0 {
+            return Ok(());
+        }
+        for i in 0..(w / 9.0).clamp(5.0, 14.0) as usize {
+            let (q, own) = bubble(t, seed, i);
+            let rad = size(q, own[2]);
+            let bx = r.left + w * (own[2] * 0.55 + q * (0.5 + 0.45 * own[0]));
+            let by = r.top + h * (1.0 - q * (0.5 + 0.6 * own[1])) + (t * 5.8 + i as f32).sin() * 1.4;
+            if bx > r.left + 8.0 && bx < x - rad - 1.0 && by > r.top + rad + 1.0 && by < r.bottom - rad - 1.0 {
+                self.bubble(bx, by, rad, q, own[2])?;
+            }
+        }
+        for i in 0..4 {
+            let (q, own) = bubble(t * 2.3, seed + 5, i);
+            let bx = x + 2.0 + (5.0 + 9.0 * own[0]) * q;
+            let by = r.top + h * (0.12 + 0.76 * own[1]) - (q * std::f32::consts::PI).sin() * 3.0;
+            if bx < r.right - 3.0 {
+                self.dot(bx, by, 0.7 + 1.2 * own[2] * (1.0 - q), &self.brush(blend(c, (1.0, 1.0, 1.0), 0.3), 0.95 * (1.0 - q * q))?.cast()?);
             }
         }
         Ok(())
@@ -225,22 +263,31 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             middle(number, x, mid + 2.0, 17.0, 650, ink, 0.97)?;
             middle(unit, x, mid + 20.0, 11.0, 650, ink, dim)
         }
-        Chip::Battery { symbol, percent, charging, swing } => {
+        Chip::Battery { symbol, percent, charging, swing, time } => {
+            use crate::widgets::fizz::{bubble, mix as blend};
             let low = *percent <= 20 && !charging;
-            let (full, c) = (*percent as f32 / 100.0, if low { RED } else { GREEN });
+            let (full, c) = (*percent as f32 / 100.0, if *charging { crate::widgets::fizz::colour(*percent as u32, GREEN) } else if low { RED } else { GREEN });
+            // Still on its way up: bubbles.
+            let fizz = time.filter(|_| *charging && *percent < 100);
+            let seed = *symbol as usize;
             // By itself with room to spare its level fills the pill; otherwise it's a ring.
             let wide = ease(0, at.alone && room >= 92.0);
             let badge = |x: f32, y: f32, a: f32| -> Result<()> {
                 if !low && !charging || a <= 0.0 {
                     return Ok(());
                 }
-                pen.dot(x, y, 7.5, &pen.brush(if low { RED } else { GREEN }, a)?.cast()?);
-                if low { middle("!", x, y - 0.5, 12.0, 700, WHITE, a) } else { pen.symbol(Symbol::Bolt, rect(x - 6.0, y - 6.0, x + 6.0, y + 6.0), 11.0, WHITE, a) }
+                // (On its own level the sign is white with the colour in it, so it stands out.)
+                let (dot, sign) = if wide > 0.5 && *charging { (WHITE, c) } else if low { (RED, WHITE) } else { (c, WHITE) };
+                pen.dot(x, y, 7.5, &pen.brush(dot, a)?.cast()?);
+                if low { middle("!", x, y - 0.5, 12.0, 700, WHITE, a) } else { pen.symbol(Symbol::Bolt, rect(x - 6.0, y - 6.0, x + 6.0, y + 6.0), 11.0, sign, a) }
             };
             let (gone, come) = steps(wide);
             if come > 0.0 {
                 pen.faded(come, |pen| {
-                    pen.level(at.pill, full, *swing, c, if look == Look::SoftGlass { 0.66 } else { 0.92 })?;
+                    pen.level(at.pill, full, *swing, fizz, c, if look == Look::SoftGlass { 0.66 } else { 0.92 })?;
+                    if let Some(t) = fizz {
+                        pen.stream(at.pill, full, t, c, seed)?;
+                    }
                     let words = format!("{percent}%");
                     let marked = if low || *charging { 21.0 } else { 0.0 };
                     let left = x - (26.0 + 9.0 + m(&words, 22.0, 650) + marked) / 2.0;
@@ -253,7 +300,28 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 pen.faded(1.0 - gone, |pen| {
                     pen.arc(x, mid, 23.6, 5.0, 0.0, 1.0, ink, TRACK)?;
                     if *percent > 0 {
+                        if let Some(t) = fizz {
+                            // A glow that breathes.
+                            pen.arc(x, mid, 23.6, 9.0, 0.0, full, c, 0.22 + 0.10 * (t * 3.2).sin())?;
+                        }
                         pen.arc(x, mid, 23.6, 5.0, 0.0, full, c, 1.0)?;
+                    }
+                    if let Some(t) = fizz {
+                        let on = |turn: f32, out: f32| {
+                            let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+                            (x + (23.6 + out) * sin, mid - (23.6 + out) * cos)
+                        };
+                        // Bubbles running up the ring, and a little spray at its head.
+                        for i in 0..6 {
+                            let (q, own) = bubble(t * 0.6, seed, i);
+                            let (bx, by) = on(full * q, (own[2] - 0.5) * 3.0);
+                            pen.dot(bx, by, 0.7 + 1.1 * own[1], &pen.brush((1.0, 0.97, 0.89), 0.92)?.cast()?);
+                        }
+                        for i in 0..4 {
+                            let (q, own) = bubble(t * 2.0, seed + 9, i);
+                            let (bx, by) = on(full + (own[0] - 0.3) * 0.055 + q * 0.025, q * if own[2] > 0.5 { 8.0 } else { -7.0 });
+                            pen.dot(bx, by, 0.6 + 1.2 * own[1] * (1.0 - q), &pen.brush(blend(c, WHITE, 0.3), 1.0 - q)?.cast()?);
+                        }
                     }
                     pen.symbol(*symbol, rect(x - 13.0, mid - 13.0, x + 13.0, mid + 13.0), 24.0, ink, 0.96)?;
                     badge(x + 15.0, mid + 15.0, 1.0)
@@ -432,7 +500,7 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             if come > 0.0 {
                 pen.faded(come * fits(need.min(140.0)), |pen| {
                     if let Some(f) = full {
-                        pen.level(at.pill, *f, [0.0; 2], under, if on_glass { if s.dark() { 0.78 } else { 0.6 } } else if s.dark() { 0.85 } else { 0.62 })?;
+                        pen.level(at.pill, *f, [0.0; 2], None, under, if on_glass { if s.dark() { 0.78 } else { 0.6 } } else if s.dark() { 0.85 } else { 0.62 })?;
                     }
                     let l = r.left + SIDE;
                     pen.symbol(Symbol::Download, rect(l - 1.0, mid - 13.0, l + 25.0, mid + 13.0), 24.0, ink, 1.0)?;

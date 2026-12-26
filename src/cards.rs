@@ -367,6 +367,22 @@ impl Pen<'_> {
         Ok(())
     }
 
+    fn stroke(&self, points: &[D2D_POINT_2F], c: Rgb, width: f32, a: f32) -> Result<()> {
+        let b = self.brush(c, a)?;
+        for pair in points.windows(2) {
+            unsafe { self.ctx.DrawLine(self.at(pair[0].x, pair[0].y), self.at(pair[1].x, pair[1].y), &b, width * self.s, None) };
+        }
+        Ok(())
+    }
+
+    /// A bubble in liquid: clear, with a bright rim.
+    fn bubble(&self, x: f32, y: f32, r: f32, q: f32, own: f32) -> Result<()> {
+        self.dot(x, y, r, &self.brush((1.0, 0.91, 0.75), 0.24 + 0.2 * own)?.cast()?);
+        let rim = self.brush((1.0, 0.98, 0.92), 0.55 + 0.35 * q)?;
+        unsafe { self.ctx.DrawEllipse(&D2D1_ELLIPSE { point: self.at(x, y), radiusX: r * self.s, radiusY: r * self.s }, &rim, 0.8 * self.s, None) };
+        Ok(())
+    }
+
     fn cloud(&self, x: f32, y: f32, k: f32, c: Rgb) -> Result<()> {
         let b: ID2D1Brush = self.brush(c, 1.0)?.cast()?;
         self.dot(x - 0.22 * k, y + 0.10 * k, 0.17 * k, &b);
@@ -514,7 +530,7 @@ impl Pen<'_> {
         let cell = (r.right - r.left) / rings.len().max(1) as f32;
         for (i, g) in rings.iter().enumerate() {
             let x = r.left + (i as f32 + 0.5) * cell;
-            let c = if g.charging || g.full > 0.2 { green(self.dark) } else { RED };
+            let c = if g.charging { crate::widgets::fizz::colour((g.full * 100.0).round() as u32, green(self.dark)) } else if g.full > 0.2 { green(self.dark) } else { RED };
             self.ring(x, r.top + 34.0, 24.0, 5.5, g.full * grown, c)?;
             self.symbol(g.symbol, rect(x - 12.0, r.top + 22.0, x + 12.0, r.top + 46.0), 21.0, self.ink(), 0.9)?;
             if g.charging {

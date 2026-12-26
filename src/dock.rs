@@ -66,6 +66,10 @@ pub const TIMER_VISIBILITY: usize = 23;
 pub const TIMER_DESKTOP_ICONS: usize = 24;
 /// The last background has faded out.
 pub const TIMER_FADED: usize = 25;
+/// Widgets whose contents keep gently moving are drawn again (see `Dock::on_lively`).
+pub const TIMER_LIVELY: usize = 26;
+/// How often (ms): about thirty pictures a second.
+pub const LIVELY_MS: u32 = 33;
 /// The Recycle Bin's picture, as an icon "path": BIN_ICON + "full" or "empty".
 pub(crate) const BIN_ICON: &str = "::bin-";
 
@@ -474,6 +478,8 @@ struct WidgetStrip {
     wheel_acc: i32,
     /// Frames in step with the screen while widgets' parts move (see `WM_APP_WIDGET_FRAME`).
     flow_frames: crate::frames::FrameClock,
+    /// The clock for what keeps gently moving is running (see `TIMER_LIVELY`).
+    lively_on: bool,
     /// A widget is held, or gliding back after being let go: the window spans the whole screen
     /// width until then, so it isn't cut off past the dock's ends.
     wide_until: Option<std::time::Instant>,
@@ -657,6 +663,7 @@ impl Dock {
                 held: None,
                 wheel_acc: 0,
                 flow_frames: crate::frames::FrameClock::new(),
+                lively_on: false,
                 wide_until: None,
             },
             pointer: DockPointer::default(),

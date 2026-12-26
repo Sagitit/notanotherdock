@@ -22,8 +22,6 @@ pub const PICKS: usize = 60;
 
 pub const BLUE: Rgb = (0.04, 0.40, 0.72);
 pub const BLUE_FULL: Rgb = (0.0, 0.47, 0.83);
-pub const AMBER: Rgb = (0.56, 0.26, 0.0);
-pub const AMBER_FULL: Rgb = (0.72, 0.35, 0.04);
 pub const CLAY: Rgb = (0.54, 0.24, 0.13);
 pub const CLAY_FULL: Rgb = (0.73, 0.34, 0.18);
 pub const RISE: Rgb = (0.11, 0.48, 0.18);
@@ -587,19 +585,68 @@ impl Sheet<'_> {
 
     /// Liquid in `r`, `full` of it filled, its surface swinging (see `slosh`): behind it, fainter,
     /// the far side of the surface, which swings the other way. At rest there's one level line.
-    fn liquid(&self, r: D2D_RECT_F, full: f32, swing: [f32; 2], c: Rgb, a: f32) -> Result<()> {
+    /// `swell`: (seconds, how high, how fast) of the slow movement it has by itself.
+    fn liquid(&self, r: D2D_RECT_F, full: f32, swing: [f32; 2], swell: Option<(f32, f32, f32)>, c: Rgb, a: f32) -> Result<()> {
         let level = mix(r.bottom, r.top, full.clamp(0.0, 1.0));
-        let Some(p) = self.ground().filter(|_| swing != [0.0; 2] && full > 0.0) else {
+        let Some(p) = self.ground().filter(|_| (swing != [0.0; 2] || swell.is_some()) && full > 0.0) else {
             return self.fill(rect(r.left, level, r.right, r.bottom), 0.0, c, a);
         };
-        // (It never leaves the glass, and a little liquid makes little waves.)
-        let k = ((r.bottom - level) / 14.0).min(1.0);
-        for (way, a) in [([-0.7 * swing[0], 0.8 * swing[1]], a * 0.45), (swing, a)] {
+        for (way, back, a) in [([-0.7 * swing[0], 0.8 * swing[1]], true, a * 0.45), (swing, false, a)] {
             let points: Vec<_> = (0..=20).map(|i| {
                 let x = i as f32 / 20.0;
-                D2D_POINT_2F { x: mix(r.left, r.right, x), y: (level - k * crate::widgets::slosh::rise(way, x)).clamp(r.top, r.bottom) }
+                D2D_POINT_2F { x: mix(r.left, r.right, x), y: surface(r, full, way, swell, back, x) }
             }).collect();
             p.water(&points, r.bottom, c, a)?;
+        }
+        Ok(())
+    }
+
+    /// Charging: bubbles rising through the liquid `liquid` drew, a light line along its surface,
+    /// and drops jumping off it.
+    fn fizz(&self, r: D2D_RECT_F, full: f32, swing: [f32; 2], swell: (f32, f32, f32), c: Rgb, seed: usize) -> Result<()> {
+        use crate::widgets::fizz::{bubble, mix as blend, size};
+        let Some(p) = self.ground().filter(|_| full > 0.0) else { return Ok(()) };
+        let (t, width) = (swell.0, r.right - r.left);
+        let at = |x: f32| surface(r, full, swing, Some(swell), false, x);
+        let line: Vec<_> = (0..=20).map(|i| {
+            let x = i as f32 / 20.0;
+            D2D_POINT_2F { x: mix(r.left, r.right, x), y: at(x) }
+        }).collect();
+        p.stroke(&line, (1.0, 0.93, 0.80), 1.2, 0.85)?;
+        for i in 0..5 {
+            let (q, own) = bubble(t, seed, i);
+            let rad = size(q, own[2]);
+            let x = 0.1 + 0.8 * own[0];
+            let y = mix(r.bottom, at(x) + rad, q);
+            if y - rad >= at(x) - 0.5 {
+                p.bubble(mix(r.left, r.right, x), y, rad, q, own[2])?;
+            }
+        }
+        for i in 0..3 {
+            let (q, own) = bubble(t * 2.3, seed + 5, i);
+            let x = 0.1 + 0.8 * own[1];
+            let y = at(x) - (5.0 + 8.0 * own[0]) * (q * std::f32::consts::PI).sin();
+            let x = mix(r.left, r.right, x) + (own[0] - 0.5) * 8.0 * q;
+            if y > r.top && x > r.left + 2.0 && x < r.left + width - 2.0 {
+                p.dot(x, y, 0.7 + 1.2 * own[2] * (1.0 - q), &p.brush(blend(c, (1.0, 1.0, 1.0), 0.55), 0.95 * (1.0 - q * q))?.cast()?);
+            }
+        }
+        Ok(())
+    }
+
+    /// A small tube filled `full` of the way in `c`, fizzing at `time`.
+    fn tube(&self, r: D2D_RECT_F, full: f32, c: Rgb, time: Option<f32>, seed: usize) -> Result<()> {
+        use crate::widgets::fizz::{bubble, size};
+        let round = (r.bottom - r.top) / 2.0;
+        self.fill(r, round, self.ink(), 0.13)?;
+        let end = mix(r.left, r.right, full.clamp(0.0, 1.0)).max(r.left + 2.0 * round);
+        self.fill(rect(r.left, r.top, end, r.bottom), round, c, 1.0)?;
+        let (Some(p), Some(t)) = (self.ground(), time) else { return Ok(()) };
+        for i in 0..4 {
+            let (q, own) = bubble(t, seed, i);
+            let rad = (size(q, own[2]) * 0.6).min(round - 0.5);
+            let x = mix(r.left + round, end - rad, q);
+            p.bubble(x, mix(r.bottom - rad - 0.5, r.top + rad + 0.5, own[1]), rad, q, own[2])?;
         }
         Ok(())
     }
@@ -617,6 +664,16 @@ impl Sheet<'_> {
         self.spot(id, false, r);
         Ok(())
     }
+}
+
+/// Where the surface of liquid filling `full` of `r` is at `x` (0 to 1 across), knocked by `swing`
+/// and swelling by itself (see `Sheet::liquid`).
+fn surface(r: D2D_RECT_F, full: f32, swing: [f32; 2], swell: Option<(f32, f32, f32)>, back: bool, x: f32) -> f32 {
+    let level = mix(r.bottom, r.top, full.clamp(0.0, 1.0));
+    // (It never leaves the glass, and a little liquid makes little waves. A full glass is flat.)
+    let k = ((r.bottom - level) / 14.0).min(1.0) * ((level - r.top) / 6.0).min(1.0);
+    let own = swell.map_or(0.0, |(t, most, speed)| crate::widgets::fizz::swell(t, x, most, speed, back));
+    (level - k * (crate::widgets::slosh::rise(swing, x) + own)).clamp(r.top, r.bottom)
 }
 
 impl Pen<'_> {
@@ -771,7 +828,7 @@ impl Panel {
             }
             Content::Rings(all) => {
                 for g in all {
-                    let c = if g.charging || g.full > 0.2 { s.accent() } else if g.full > 0.1 { caution(s.dark()) } else { up_down(false, s.dark()) };
+                    let c = if g.charging { crate::widgets::fizz::colour((g.full * 100.0).round() as u32, s.accent()) } else if g.full > 0.2 { s.accent() } else if g.full > 0.1 { caution(s.dark()) } else { up_down(false, s.dark()) };
                     s.icon(icon(g.symbol), rect(l, y, l + 22.0, y + 40.0), 19.0, s.ink(), 0.92)?;
                     s.body(&g.name, rect(l + 32.0, y + 1.0, r - 60.0, y + 20.0), 14.0, 400, -1)?;
                     s.body(&g.value, rect(r - 60.0, y + 1.0, r, y + 20.0), 14.0, 600, 1)?;
@@ -995,7 +1052,7 @@ impl Panel {
                     let x = l + (i % 2) as f32 * (half + 4.0);
                     let card = rect(x, y, if wide { r } else { x + half }, y + 64.0);
                     s.card(card)?;
-                    let c = if g.charging || g.full > 0.2 { (0.16, 0.62, 0.27) } else { (0.85, 0.42, 0.07) };
+                    let c = if g.charging { crate::widgets::fizz::colour((g.full * 100.0).round() as u32, (0.16, 0.62, 0.27)) } else if g.full > 0.2 { (0.16, 0.62, 0.27) } else { (0.86, 0.22, 0.19) };
                     let to = mix(card.left, card.right, g.full * s.grown);
                     s.fill(rect(card.left, card.top, to.max(card.left + 6.0), card.bottom), 4.0, c, if s.dark() { 0.78 } else { 0.42 })?;
                     s.icon(icon(g.symbol), rect(x + 12.0, y, x + 34.0, card.bottom), 21.0, s.ink(), 0.96)?;
@@ -1210,7 +1267,11 @@ impl Panel {
                     let r = at(i % 2 * 2, row, if wide { 4 } else { 2 }, 1.35);
                     let low = g.full <= 0.2 && !g.charging;
                     s.turn(i, r, |s| {
-                        s.tile(r, if low { AMBER } else { BLUE }, if low { AMBER_FULL } else { BLUE_FULL }, g.full)?;
+                        let orange = crate::widgets::fizz::colour((g.full * 100.0).round() as u32, (0.16, 0.60, 0.27));
+                        let (ground, more) = if g.charging {
+                            (crate::widgets::fizz::mix(orange, (0.0, 0.0, 0.0), 0.45), crate::widgets::fizz::mix(orange, (0.0, 0.0, 0.0), 0.10))
+                        } else if low { ((0.52, 0.10, 0.09), (0.86, 0.22, 0.19)) } else { (BLUE, BLUE_FULL) };
+                        s.tile(r, ground, more, g.full)?;
                         s.icon(icon(g.symbol), rect(r.left + 8.0, r.top + 9.0, r.left + 33.0, r.top + 33.0), 20.0, WHITE, 1.0)?;
                         if g.charging {
                             s.icon("\u{E945}", rect(r.right - 30.0, r.top + 10.0, r.right - 10.0, r.top + 32.0), 15.0, WHITE, 1.0)?;

@@ -3,6 +3,7 @@
 
 pub mod battery;
 pub mod files;
+pub mod fizz;
 pub mod flow;
 pub mod music;
 pub mod names;
@@ -210,6 +211,11 @@ pub trait Widget {
     /// fade as well.
     fn rearranging(&self) -> bool {
         self.moving()
+    }
+    /// Something in it keeps gently moving (a charging battery's bubbles): it's drawn again a few
+    /// dozen times a second while the dock shows.
+    fn lively(&self) -> bool {
+        false
     }
     /// It was moved `dx` px to the right or `dy` up (by the mouse, or a turn of the wheel).
     fn knock(&mut self, _dx: f32, _dy: f32) {}

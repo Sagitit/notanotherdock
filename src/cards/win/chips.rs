@@ -13,7 +13,7 @@ pub enum Chip {
     Reading { symbol: Symbol, value: String, full: Option<f32>, points: Vec<f32> },
     Quote { symbol: String, price: String, change: String, up: bool, points: Vec<f32>, old: bool },
     /// `swing`: how its level's surface swings (see `slosh`).
-    Battery { symbol: Symbol, percent: u8, charging: bool, swing: [f32; 2] },
+    Battery { symbol: Symbol, percent: u8, charging: bool, swing: [f32; 2], time: Option<f32> },
     /// `left`: when it starts afresh ("2h 10m left"). `name`: stands in for the logo when there's none. `clay`: the provider's own colour is Claude's.
     Limit { logo: Option<Pic>, name: &'static str, label: String, value: String, full: Option<f32>, gone: Option<f32>, clay: bool, left: Option<String> },
     /// Both of a provider's limits as one, the shorter first (liquid glass).
@@ -159,6 +159,19 @@ struct Size {
 /// Sizes of letters on a tile: what it is, and its number.
 const TILE_NAME: f32 = 14.0;
 const TILE_VALUE: f32 = 18.0;
+/// A battery running low, where orange means charging: red (the tile's ground, and its level).
+const LOW: Rgb = (0.52, 0.10, 0.09);
+const LOW_FULL: Rgb = (0.86, 0.22, 0.19);
+
+/// Each kind of device fizzes its own way.
+fn icon_seed(symbol: Symbol) -> u8 {
+    match symbol {
+        Symbol::Mouse => 1,
+        Symbol::Keyboard => 2,
+        Symbol::Headphones => 3,
+        _ => 4,
+    }
+}
 /// The narrowest tile: they line up as one row.
 const TILE: f32 = 64.0;
 /// The logo before a limit's name.
@@ -545,9 +558,11 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             middle(s, symbol, x, mid - 9.0, 14.0, 600, s.ink(), 0.96)?;
             middle(s, change, x, mid + 9.0, 12.0, 400, c, if *old { 0.6 } else { 1.0 })
         }
-        (_, Chip::Battery { symbol, percent, charging, swing }) => {
+        (_, Chip::Battery { symbol, percent, charging, swing, time }) => {
             let (full, low, words) = (*percent as f32 / 100.0, *percent <= 20 && !charging, format!("{percent}%"));
             // Charging: a bolt before the percentage, the two of them in the middle.
+            // Still on its way up: bubbles.
+            let fizz = *charging && *percent < 100;
             let number = |y: f32, size: f32, weight: i32, ink: Rgb, bolt: Rgb| -> Result<()> {
                 let aside = if *charging { size } else { 0.0 };
                 let left = x - (aside + m(&words, size, weight)) / 2.0;
@@ -560,12 +575,27 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                 Look::Flyouts => {
                     // (Deeper than the bars' on light glass: it's small text.)
                     let c = match (low, s.dark()) { (false, _) => s.ink(), (_, true) => caution(true), _ => (0.53, 0.25, 0.0) };
-                    s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0, x + 14.0, mid + 2.0), 18.0, c, 0.95)?;
-                    number(mid + 13.0, 12.0, 400, c, up_down(true, s.dark()))
+                    let lift = if *charging { 3.0 } else { 0.0 };
+                    s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0 - lift, x + 14.0, mid + 2.0 - lift), 18.0, c, 0.95)?;
+                    let bolt = crate::widgets::fizz::colour(*percent as u32, up_down(true, s.dark()));
+                    number(mid + 13.0 - 1.5 * lift, 12.0, 400, c, if *charging { bolt } else { up_down(true, s.dark()) })?;
+                    if *charging {
+                        // No liquid to fizz in this style: a small tube of it under the number.
+                        s.tube(rect(x - 14.0, mid + 17.0, x + 14.0, mid + 23.0), full, bolt, fizz.then_some(*time).flatten(), usize::from(icon_seed(*symbol)))?;
+                    }
+                    Ok(())
                 }
                 Look::Board => {
                     s.fill(r, 0.0, s.ink(), 0.09)?;
-                    s.liquid(r, full, *swing, if low { (0.85, 0.42, 0.07) } else { (0.16, 0.60, 0.27) }, if s.dark() { 0.92 } else { 0.55 })?;
+                    let green = (0.16, 0.60, 0.27);
+                    let c = if *charging { crate::widgets::fizz::colour(*percent as u32, green) } else if low { LOW_FULL } else { green };
+                    let a = if s.dark() { 0.92 } else if *charging { 0.75 } else { 0.55 };
+                    // (The board's levels are never quite still.)
+                    let swell = time.map(|t| if fizz { (t, 2.1, 4.2) } else { (t, 0.9, 1.5) });
+                    s.liquid(r, full, *swing, swell, c, a)?;
+                    if let (true, Some(t)) = (fizz, *time) {
+                        s.fizz(r, full, *swing, (t, 2.1, 4.2), c, usize::from(icon_seed(*symbol)))?;
+                    }
                     if !first {
                         // Several share one glass, with a thin wall between them.
                         s.fill(rect(l - 0.5, r.top, l + 0.5, r.bottom), 0.0, s.ink(), if s.dark() { 0.30 } else { 0.22 })?;
@@ -574,8 +604,16 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                     number(mid + 15.0, 12.0, 400, s.ink(), s.ink())
                 }
                 _ => {
-                    s.fill(r, 0.0, if low { AMBER } else { BLUE }, 1.0)?;
-                    s.liquid(r, full, *swing, if low { AMBER_FULL } else { BLUE_FULL }, 1.0)?;
+                    let orange = crate::widgets::fizz::colour(*percent as u32, (0.16, 0.60, 0.27));
+                    let (ground, c) = if *charging {
+                        (crate::widgets::fizz::mix(orange, (0.0, 0.0, 0.0), 0.45), crate::widgets::fizz::mix(orange, (0.0, 0.0, 0.0), 0.10))
+                    } else if low { (LOW, LOW_FULL) } else { (BLUE, BLUE_FULL) };
+                    s.fill(r, 0.0, ground, 1.0)?;
+                    let swell = time.filter(|_| fizz).map(|t| (t, 2.1, 4.2));
+                    s.liquid(r, full, *swing, swell, c, 1.0)?;
+                    if let Some(swell) = swell {
+                        s.fizz(r, full, *swing, swell, c, usize::from(icon_seed(*symbol)))?;
+                    }
                     s.icon(icon(*symbol), rect(x - 14.0, name_y - 13.0, x + 14.0, name_y + 13.0), 19.0, WHITE, 1.0)?;
                     number(value_y, if *charging && *percent == 100 { 14.0 } else { TILE_VALUE }, 600, WHITE, WHITE)
                 }
@@ -692,7 +730,7 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
     let read = |symbol, title: &str, value: &str, detail: &str, i: usize, full| Reading { symbol, title: title.into(), value: value.into(), detail: detail.into(), points: past[i].clone(), full };
     let chip_of = |symbol, value: &str, i: usize, full| Chip::Reading { symbol, value: value.into(), full: Some(full), points: past[i].clone() };
     let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: "Partly cloudy".into(), range: "High 15\u{B0}, low 6\u{B0}".into(), hint: Some("Rain from 6 PM".into()), brief: String::new(), hours: vec![], old: false };
-    let battery = |symbol, percent| Chip::Battery { symbol, percent, charging: false, swing: [0.0; 2] };
+    let battery = |symbol, percent| Chip::Battery { symbol, percent, charging: false, swing: [0.0; 2], time: None };
     // Each island with its widths.
     let sizes = match look { Look::Flyouts => [116.0, 42.0, 34.0], Look::Board => [188.0, 92.0, 42.0], _ => [104.0, 64.0, 64.0] };
     let islands: [Vec<Chip>; 3] = [

@@ -918,6 +918,8 @@ SETTINGS
   battery_hub        true/false (default false): BatteryHub widget (your wireless devices'
                      batteries, from the BatteryHub app).
   battery_hub_hidden true/false (default true): also show devices you hid in BatteryHub.
+  battery_motion     true/false (default true): bubbles while charging and the levels' gentle
+                     movement. Also still with Windows' "Animation effects" off.
   steam_downloads    true/false (default false): downloads widget (shows while a game
                      downloads or updates, or a browser downloads a file).
   downloads_browsers true/false (default true): browser downloads in it too.

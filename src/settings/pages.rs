@@ -559,6 +559,7 @@ impl View<'_> {
                     vec![
                         row("battery_hub", "\u{E83F}", "Show device batteries", "Your wireless keyboard, mouse, headset and controller, from the BatteryHub app", Toggle),
                         sub(c.widgets.battery_hub, row("battery_hub_hidden", "\u{E7B3}", "Include devices hidden in BatteryHub", "Show them here even if BatteryHub keeps them out of the taskbar", Toggle)),
+                        sub(c.widgets.battery_hub, row("battery_motion", "\u{E7B3}", "Battery animations", "Bubbles while charging and moving levels. Off, batteries stay still", Toggle)),
                         sub(c.widgets.battery_hub, width("width:battery")),
                     ],
                 ),

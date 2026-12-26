@@ -417,6 +417,9 @@ pub struct WidgetsConfig {
     /// The BatteryHub widget also shows devices you hid in BatteryHub (say, to keep them out of
     /// its taskbar widget).
     pub battery_hub_hidden: bool,
+    /// Bubbles while charging and the levels' gentle movement. (Windows' "Animation effects"
+    /// switched off stills them too.)
+    pub battery_motion: bool,
     pub steam_downloads: bool,
     /// The downloads widget also shows browser downloads (from the Downloads folder).
     pub downloads_browsers: bool,
@@ -462,6 +465,7 @@ impl Default for WidgetsConfig {
             stocks_symbols: "AAPL, MSFT".into(),
             battery_hub: false,
             battery_hub_hidden: true,
+            battery_motion: true,
             steam_downloads: false,
             downloads_browsers: true,
             codex_usage: false,

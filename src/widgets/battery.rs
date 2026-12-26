@@ -268,12 +268,19 @@ pub struct BatteryWidget {
     /// How the liquid that shows the levels swings, and whether the look it last drew has any.
     slosh: super::slosh::Slosh,
     liquid: bool,
+    /// Its bubbles and swell: whether they may move (the setting, and Windows'), whether the look it
+    /// last drew has any moving now, and the clock they go by.
+    motion: bool,
+    lively: bool,
+    born: std::time::Instant,
+    /// The devices charging when it last looked: one plugged in splashes.
+    charging: Vec<String>,
 }
 
 impl Default for BatteryWidget {
     fn default() -> Self {
         WANTED.fetch_add(1, Ordering::Relaxed);
-        BatteryWidget { devices: None, shown: 0, first: 0, scrolls: false, flow: Default::default(), drawn_first: 0, slosh: Default::default(), liquid: false }
+        BatteryWidget { devices: None, shown: 0, first: 0, scrolls: false, flow: Default::default(), drawn_first: 0, slosh: Default::default(), liquid: false, motion: false, lively: false, born: std::time::Instant::now(), charging: Vec::new() }
     }
 }
 
@@ -300,21 +307,28 @@ impl Widget for BatteryWidget {
     fn update(&mut self, cfg: &WidgetsConfig) -> bool {
         start();
         if let Some(d) = DEVICES.lock().ok().and_then(|d| d.clone()) {
-            self.devices = Some(on_show(&d, cfg.battery_hub_hidden));
+            let devices = on_show(&d, cfg.battery_hub_hidden);
+            let charging: Vec<String> = devices.iter().filter(|d| d.charging).map(|d| d.id.clone()).collect();
+            if self.devices.is_some() && self.liquid && charging.iter().any(|id| !self.charging.contains(id)) {
+                self.slosh.knock(0.0, 6.0, std::time::Instant::now());
+            }
+            self.charging = charging;
+            self.devices = Some(devices);
         }
+        self.motion = cfg.battery_motion && crate::motion::windows_animates();
         true
     }
 
     fn key(&self, _ctx: &Ctx) -> String {
         match &self.devices {
             None => "loading".into(),
-            Some(d) => format!("{}#{}", self.first, d.iter().map(|x| format!("{}={}{}", x.id, x.percent, x.charging)).collect::<Vec<_>>().join(",")),
+            Some(d) => format!("{}{}#{}", self.first, self.motion, d.iter().map(|x| format!("{}={}{}", x.id, x.percent, x.charging)).collect::<Vec<_>>().join(",")),
         }
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
         let s = ctx.s;
-        self.liquid = false;
+        (self.liquid, self.lively) = (false, false);
         let (pad, gap, size, icon) = (14.0 * s, 14.0 * s, 13.0 * s, 20.0 * s);
         let devices = self.devices.clone().unwrap_or_default();
         let message = match &self.devices {
@@ -329,7 +343,7 @@ impl Widget for BatteryWidget {
             self.shown = devices.len().min(1);
             if let Some(d) = devices.get(self.first) {
                 let value = format!("{}{}%", if d.charging { "+" } else { "" }, d.percent);
-                let colour = if d.charging { (0.24, 0.80, 0.45) } else if d.percent <= 20 {
+                let colour = if d.charging { super::fizz::colour(d.percent, (0.24, 0.80, 0.45)) } else if d.percent <= 20 {
                     (1., 0.35, 0.28)
                 } else if ctx.light { (0.08, 0.31, 0.70) } else { (0.55, 0.84, 1.) };
                 let state = if d.charging { "Charging" } else if d.percent <= 20 { "Low" } else { "In use" };
@@ -343,9 +357,17 @@ impl Widget for BatteryWidget {
         }
         if let (Some(look), None) = (ctx.cfg.dock_look(), message) {
             use crate::cards::win::chips;
-            self.liquid = look != crate::config::WidgetStyle::Flyouts && ctx.animate();
+            let moves = self.motion && ctx.animate();
+            self.liquid = look != crate::config::WidgetStyle::Flyouts && moves;
+            if !self.liquid {
+                self.slosh = Default::default();
+            }
             let swing = self.slosh.at(std::time::Instant::now());
-            let chips: Vec<_> = devices.iter().map(|d| chips::Chip::Battery { symbol: symbol(d.kind), percent: d.percent.min(100) as u8, charging: d.charging, swing }).collect();
+            // (An hour round and round: the clock stays fine enough to draw by.)
+            let time = moves.then(|| (self.born.elapsed().as_secs_f64() % 3600.0) as f32);
+            // Bubbles where one is charging; the board's levels swell gently all the time.
+            self.lively = moves && devices.iter().any(|d| d.charging && d.percent < 100 || look == crate::config::WidgetStyle::Board && (1..100).contains(&d.percent));
+            let chips: Vec<_> = devices.iter().map(|d| chips::Chip::Battery { symbol: symbol(d.kind), percent: d.percent.min(100) as u8, charging: d.charging, swing, time }).collect();
             let turn = chips::Turn { first: &mut self.first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;
             (self.shown, self.scrolls) = (shown.items.len(), !shown.all);
@@ -402,7 +424,7 @@ impl Widget for BatteryWidget {
                 p.text(glyph(d.kind), x, mid, x + icon + 2.0, Face::Icon, 16.0 * s, p.ink(), 0.9 * a)?;
                 x += icon + 4.0 * s;
                 if d.charging {
-                    p.text("\u{E945}", x, mid, x + bolt + 2.0, Face::Icon, 11.0 * s, (0.35, 0.85, 0.45), a)?;
+                    p.text("\u{E945}", x, mid, x + bolt + 2.0, Face::Icon, 11.0 * s, super::fizz::colour(d.percent, (0.35, 0.85, 0.45)), a)?;
                     x += bolt;
                 }
                 let t = format!("{}%", d.percent);
@@ -420,6 +442,10 @@ impl Widget for BatteryWidget {
 
     fn rearranging(&self) -> bool {
         self.flow.moving(std::time::Instant::now())
+    }
+
+    fn lively(&self) -> bool {
+        self.lively
     }
 
     fn knock(&mut self, dx: f32, dy: f32) {

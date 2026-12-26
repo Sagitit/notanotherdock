@@ -705,13 +705,13 @@ fn stocks(pen: &Pen, quotes: &[Card], size: Size) -> Result<()> {
 
 fn batteries(pen: &Pen, rings: &[Ring], size: Size) -> Result<()> {
     let ink = pen.ink();
-    let colour = |g: &Ring| if g.charging || g.full > 0.2 { green(pen.dark) } else { RED };
+    let colour = |g: &Ring| if g.charging { crate::widgets::fizz::colour((g.full * 100.0).round() as u32, green(pen.dark)) } else if g.full > 0.2 { green(pen.dark) } else { RED };
     let one = |g: &Ring, x: f32, y: f32| -> Result<()> {
         pen.ring(x, y, 27.0, 5.5, g.full, colour(g))?;
         pen.symbol(g.symbol, rect(x - 13.0, y - 13.0, x + 13.0, y + 13.0), 24.0, ink, 0.9)?;
         if g.charging {
             pen.dot(x, y - 27.0, 8.0, &pen.brush(ground(pen.dark), 1.0)?.cast()?);
-            pen.symbol(Symbol::Bolt, rect(x - 7.0, y - 34.0, x + 7.0, y - 20.0), 13.0, green(pen.dark), 1.0)?;
+            pen.symbol(Symbol::Bolt, rect(x - 7.0, y - 34.0, x + 7.0, y - 20.0), 13.0, colour(g), 1.0)?;
         }
         Ok(())
     };

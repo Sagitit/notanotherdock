@@ -469,6 +469,10 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 }
             }
             match id {
+                TIMER_LIVELY => {
+                    with_dock(hwnd, |d| d.on_lively());
+                    true
+                }
                 TIMER_FADED => {
                     // (Busy: the timer comes again.)
                     with_dock(hwnd, |d| d.faded());
