@@ -24,14 +24,11 @@ use windows::core::{Error, HSTRING, PCWSTR};
 use crate::dynamic::{Now, Plan};
 use crate::mica::Picture;
 
-const LIST: &str = "https://sagitit.github.io/afterimage-wallpapers/wallpapers.json";
-/// Where else the list may send us for a picture (the big files may move to these).
-const ALSO: [&str; 3] = [
-    // Where the site keeps its full-size pictures.
-    "https://afterimage-art.sagitit.workers.dev/wallpapers/",
-    "https://github.com/sagitit/afterimage-wallpapers/releases/download/",
-    "https://raw.githubusercontent.com/sagitit/afterimage-wallpapers/",
-];
+const LIST: &str = "https://sagitit.pages.dev/afterimage-wallpapers/wallpapers.json";
+/// Where the site keeps its full-size pictures, beside the list's own folder.
+const FULL: &str = "https://sagitit.pages.dev/wallpapers/";
+/// Where they were before: a list kept from then points there.
+const FULL_WAS: &str = "https://afterimage-art.sagitit.workers.dev/wallpapers/";
 const LIST_MAX: usize = 512 * 1024;
 const THUMB_MAX: usize = 600 * 1024;
 const FULL_MAX: usize = 40 * 1024 * 1024;
@@ -365,7 +362,10 @@ fn resolve(list_url: &str, address: &str) -> Option<String> {
         return None;
     }
     if address.starts_with("https://") {
-        return (address.starts_with(base) || ALSO.iter().any(|a| address.starts_with(a))).then(|| address.to_string());
+        if let Some(name) = address.strip_prefix(FULL_WAS) {
+            return Some(format!("{FULL}{name}"));
+        }
+        return (address.starts_with(base) || address.starts_with(FULL)).then(|| address.to_string());
     }
     if address.is_empty() || address.starts_with('/') || address.contains(':') {
         return None;
@@ -1420,7 +1420,7 @@ fn add(path: &Path) -> Result<Own, Refused> {
 mod tests {
     use super::*;
 
-    const URL: &str = "https://sagitit.github.io/afterimage-wallpapers/wallpapers.json";
+    const URL: &str = "https://sagitit.pages.dev/afterimage-wallpapers/wallpapers.json";
 
     fn item(id: &str) -> Item {
         Item { id: id.into(), name: id.into(), collection: String::new(), thumb: "t.jpg".into(), file: "f.png".into(), bytes: 0 }
@@ -1428,13 +1428,12 @@ mod tests {
 
     #[test]
     fn the_list_only_points_at_the_site_and_its_files() {
-        let base = "https://sagitit.github.io/afterimage-wallpapers/";
+        let base = "https://sagitit.pages.dev/afterimage-wallpapers/";
         assert_eq!(resolve(URL, "thumbs/a.jpg"), Some(format!("{base}thumbs/a.jpg")));
-        let release = "https://github.com/sagitit/afterimage-wallpapers/releases/download/v1/a.png";
-        assert_eq!(resolve(URL, release), Some(release.into()));
-        let full = "https://afterimage-art.sagitit.workers.dev/wallpapers/a-4k.png";
+        let full = "https://sagitit.pages.dev/wallpapers/a-4k.png";
         assert_eq!(resolve(URL, full), Some(full.into()));
-        for bad in ["https://afterimage-art.sagitit.workers.dev.evil.example/wallpapers/a.png", "", "/a.png", "../a.png", "a\\b.png", "//evil.example/a.png", "http://sagitit.github.io/afterimage-wallpapers/a.png", "https://evil.example/a.png", "file:c.png"] {
+        assert_eq!(resolve(URL, "https://afterimage-art.sagitit.workers.dev/wallpapers/a-4k.png"), Some(full.into()));
+        for bad in ["https://sagitit.pages.dev.evil.example/wallpapers/a.png", "https://sagitit.pages.dev/other/a.png", "https://sagitit.github.io/afterimage-wallpapers/a.png", "", "/a.png", "../a.png", "a\\b.png", "//evil.example/a.png", "http://sagitit.pages.dev/wallpapers/a.png", "https://evil.example/a.png", "file:c.png"] {
             assert_eq!(resolve(URL, bad), None, "{bad}");
         }
     }
