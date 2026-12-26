@@ -63,7 +63,7 @@ else:
     def one(n, width):
         c = cfg([n]); c["widget_widths"] = {KEY.get(n, n): width}; return c
     three = "MX mouse:84:1,MX keys:62:0,PlayStation controller:15:0"
-    cases = (("weather", "weather", None, (20, 180, 260, 900)), ("three", "battery_hub", three, (20, 180, 320, 900)), ("one", "battery_hub", "PlayStation controller:84:1", (20, 140, 180, 900)))
+    cases = (("three", "battery_hub", three, (320, 900)),)
     got = {}
     for which in ("before", "after"):
         for tag, n, devs, ws in cases:
@@ -74,9 +74,9 @@ else:
                 r = hover()
                 if r:
                     r = list(r.values())[0]; c = (r[0] + r[2]) // 2
-                    got[which, tag, width] = ImageGrab.grab((max(c - 300, 0), 990, min(c + 300, 1920), 1080))
+                    got[which, tag, width] = ImageGrab.grab((max(c - 460, 0), 990, min(c + 460, 1920), 1080))
                     print("Z STAT grow", look, which, tag, width, round((r[2] - r[0]) / 1.25))
-                else: got[which, tag, width] = Image.new("RGB", (600, 90))
+                else: got[which, tag, width] = Image.new("RGB", (920, 90))
             stop(p)
     for tag, n, devs, ws in cases:
         stack(f"more-{look}-{tag}", [row([label(f"{tag} {wh}")] + [got[wh, tag, w] for w in ws]) for wh in ("before", "after")])
