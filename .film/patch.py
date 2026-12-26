@@ -31,6 +31,7 @@ sub("src/settings.rs", "    fn hit(&self, x: f32, y: f32) -> Option<Hit> {\n", '
         {
             let mut out: String = self.rows.tabs.iter().map(|t| format!("tab|{}|{}|{}|{}|{}\\n", t.1, t.2.left, t.2.top, t.2.right, t.2.bottom)).collect();
             for p in &self.rows.placed {
+                if matches!(p.row.kind, Kind::Slider { .. }) { out += &format!("slider|{}|{}|{}|{}|{}\\n", p.row.key, p.ctl.left, p.ctl.top - self.navigation.scroll, p.ctl.right, p.ctl.bottom - self.navigation.scroll); }
                 if matches!(p.row.kind, Kind::Toggle) { out += &format!("toggle|{}|{}|{}|{}|{}\\n", p.row.key, p.ctl.left, p.ctl.top - self.navigation.scroll, p.ctl.right, p.ctl.bottom - self.navigation.scroll); }
             }
             let _ = std::fs::write("D:\\\\tabs.txt", out);
@@ -44,4 +45,14 @@ sub("src/calendar/soft.rs", "    pub(super) fn soft_button(&self, hit: Hit) -> D
             let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut w) };
             let _ = std::fs::write("D:\\\\edit.txt", format!("{}|{}\\n", w.left + (bx + (e.left + e.right) / 2.0) as i32, w.top + (by + (e.top + e.bottom) / 2.0) as i32));
         }
+''')
+sub("src/settings.rs", "    fn paint(&self, part: Option<D2D_RECT_F>) -> Result<()> {\n", '''    fn paint(&self, part: Option<D2D_RECT_F>) -> Result<()> {
+        let t = Instant::now();
+        let done = self.paint_timed(part);
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("D:\\\\paint.txt") { let _ = writeln!(f, "{:.3}|{}", t.elapsed().as_secs_f64() * 1000.0, self.motion.tab.1); }
+        done
+    }
+
+    fn paint_timed(&self, part: Option<D2D_RECT_F>) -> Result<()> {
 ''')

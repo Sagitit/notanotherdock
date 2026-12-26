@@ -121,9 +121,10 @@ jobs:
       - name: Look
         run: |
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
-          mkdir D:\run\after -Force | Out-Null
+          mkdir D:\run\after,D:\run\before -Force | Out-Null
           Copy-Item .film D:\film -Recurse
-          foreach ($v in @('after')) {
+          foreach ($v in @('after','before')) {
+            if ($v -eq 'before') { git checkout -q -f 46fc5e2 }
             python D:\film\patch.py
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             cargo "+$env:RUST_TOOLCHAIN" build --release
