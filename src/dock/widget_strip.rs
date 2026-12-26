@@ -421,10 +421,12 @@ impl Dock {
     pub fn on_lively(&mut self) {
         if !self.strip.slots.iter().any(|w| w.widget.lively()) {
             self.strip.lively_on = false;
-            let _ = unsafe { KillTimer(self.hwnd, TIMER_LIVELY) };
             return;
         }
-        if self.visibility.hidden || self.visibility.stowed || !unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
+        // (Every firing ends a timer, so it's set again each time: seldom while the dock is away.)
+        let away = self.visibility.hidden || self.visibility.stowed || !unsafe { IsWindowVisible(self.hwnd) }.as_bool();
+        unsafe { SetTimer(self.hwnd, TIMER_LIVELY, if away { 500 } else { LIVELY_MS }, None) };
+        if away {
             return;
         }
         let mut grew = false;

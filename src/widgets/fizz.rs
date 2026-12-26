@@ -9,7 +9,26 @@ const ORANGE: Rgb = (1.0, 0.52, 0.10);
 /// Orange up to 80%, then turning to `green`, all of it from 95%.
 pub fn colour(percent: u32, green: Rgb) -> Rgb {
     let t = ((percent as f32 - 80.0) / 15.0).clamp(0.0, 1.0);
-    mix(ORANGE, green, t * t * (3.0 - 2.0 * t))
+    let t = t * t * (3.0 - 2.0 * t);
+    // (Round the colour wheel, by way of yellow: straight across would pass through a muddy olive.)
+    let ((h, s, v), (gh, gs, gv)) = (to_hsv(ORANGE), to_hsv(green));
+    from_hsv(h + (gh - h) * t, s + (gs - s) * t, v + (gv - v) * t)
+}
+
+/// Hue (in sixths of a turn), saturation and brightness.
+fn to_hsv((r, g, b): Rgb) -> (f32, f32, f32) {
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    let h = if d <= 0.0 { 0.0 } else if max == r { ((g - b) / d).rem_euclid(6.0) } else if max == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+    (h, if max <= 0.0 { 0.0 } else { d / max }, max)
+}
+
+fn from_hsv(h: f32, s: f32, v: f32) -> Rgb {
+    let f = |n: f32| {
+        let k = (n + h) % 6.0;
+        v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)
+    };
+    (f(5.0), f(3.0), f(1.0))
 }
 
 pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
@@ -48,10 +67,12 @@ mod tests {
     #[test]
     fn orange_until_nearly_full_then_green() {
         let green = (0.2, 0.7, 0.3);
-        assert_eq!(colour(0, green), ORANGE);
-        assert_eq!(colour(80, green), ORANGE);
-        assert_eq!(colour(95, green), green);
-        assert_eq!(colour(100, green), green);
+        let close = |a: Rgb, b: Rgb| (a.0 - b.0).abs() + (a.1 - b.1).abs() + (a.2 - b.2).abs() < 1e-5;
+        assert!(close(colour(0, green), ORANGE) && close(colour(80, green), ORANGE));
+        for p in [95, 100] {
+            let c = colour(p, green);
+            assert!(close(c, green));
+        }
         let between = colour(88, green);
         assert!(between.0 < ORANGE.0 && between.0 > green.0);
     }
