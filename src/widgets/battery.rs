@@ -546,7 +546,7 @@ impl Widget for BatteryWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: shown as u8, page: if all { 0 } else { self.first as u32 }, ..Default::default() })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: shown as u8, page: if all { 0 } else { self.first as u32 }, eases: true, ..Default::default() })
     }
 
     fn moving(&self) -> bool {

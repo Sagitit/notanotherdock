@@ -455,7 +455,7 @@ impl Widget for WeatherWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: if show_extra { 2 } else if show_word { 1 } else { 0 }, page: 0, ..Default::default() })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: if show_extra { 2 } else if show_word { 1 } else { 0 }, page: 0, eases: true, ..Default::default() })
     }
 
     fn brief(&self) -> super::Brief {

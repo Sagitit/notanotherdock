@@ -531,24 +531,24 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
                     continue;
                 }
                 // Opening or closing between the others: its ground is as wide as it's open, so there's
-                // never a hole, and its words grow or shrink with it, whole, as they fade.
+                // never a hole, and its words fade, drawing in only a little: never a sliver of them.
                 let open = (r - l) / need;
                 let mut ease = |i: u32, _: bool| flow.ease(k as u32 * 8 + i, false, now, animate);
                 if soft {
-                    let shown = ((open - 0.35) / 0.65).clamp(0.0, 1.0);
+                    let shown = ((open - 0.6) / 0.4).clamp(0.0, 1.0);
                     let mid = (l + r) / 2.0;
                     let place = super::soft::Place { r: px(mid - need / 2.0, mid + need / 2.0), pill: glass, alone: false };
-                    pen.faded(shown, |pen| pen.scaled(open, mid / s, p.h / s / 2.0, || {
+                    pen.faded(shown, |pen| pen.scaled(open.max(0.85), mid / s, p.h / s / 2.0, || {
                         super::soft::chip(&Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part: Part::All }, look, c, &place, &mut ease)
                     }))?;
                     continue;
                 }
                 let part = |part| Sheet { pen: Some(pen), w: w / s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part };
                 pen.cut(seen, round.min((r - l) / s / 2.0), true, || chip(&part(Part::Ground), look, c, px(l, r), begins, face, &mut ease))?;
-                let shown = ((open - 0.35) / 0.65).clamp(0.0, 1.0);
+                let shown = ((open - 0.6) / 0.4).clamp(0.0, 1.0);
                 if shown > 0.0 {
                     let mid = (l + r) / 2.0;
-                    pen.faded(shown, |pen| pen.scaled(open, mid / s, p.h / s / 2.0, || {
+                    pen.faded(shown, |pen| pen.scaled(open.max(0.85), mid / s, p.h / s / 2.0, || {
                         chip(&part(Part::Words), look, c, px(mid - need / 2.0, mid + need / 2.0), begins, face, &mut ease)
                     }))?;
                 }
@@ -748,55 +748,24 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             // Charging: a bolt before the percentage, the two of them in the middle.
             // Still on its way up: bubbles.
             let fizz = *charging && *percent < 100;
-            // Made wider, a bigger sign with its name over a big percentage beside it.
+            // Made wider, a bigger sign with its name over a big percentage beside it. The sign
+            // and the percentage are on show at every width and move from one place to the other.
             let room = rt - l + 0.5;
             let want = named(&m, name);
-            let (gone, come) = steps(ease(0, room >= want));
-            let come = come * fits(room, want);
-            // (`lift`: how far off the middle the group stands, over a tube.)
-            let beside = |ink: Rgb, bolt: Rgb, lift: f32| -> Result<()> {
-                let text_w = m(name, 12.0, 400).min(120.0).max(m("100%", BIG_NUMBER, 600) + 14.0);
-                let left = x - (BIG_ICON + 8.0 + text_w) / 2.0;
-                let mid = mid - lift;
-                s.icon(icon(*symbol), rect(left, mid - 15.0, left + BIG_ICON, mid + 15.0), 28.0, ink, come)?;
-                let at = left + BIG_ICON + 8.0;
-                s.text(name, rect(at, mid - 19.0, at + text_w + 1.0, mid - 3.0), 12.0, 400, -1, ink, 0.9 * come)?;
-                let aside = if *charging { 14.0 } else { 0.0 };
-                if *charging {
-                    s.icon("\u{E945}", rect(at - 1.0, mid + 2.0, at + 13.0, mid + 18.0), 13.0, bolt, come)?;
-                }
-                from(&words, at + aside, mid + 10.0, BIG_NUMBER, 600, ink, 0.97 * come)
-            };
-            let small = 1.0 - gone;
-            let number = |y: f32, size: f32, weight: i32, ink: Rgb, bolt: Rgb| -> Result<()> {
-                if small <= 0.0 {
-                    return Ok(());
-                }
-                let aside = if *charging { size } else { 0.0 };
-                let left = x - (aside + m(&words, size, weight)) / 2.0;
-                if *charging {
-                    s.icon("\u{E945}", rect(left - 1.0, y - 7.0, left + aside - 1.0, y + 7.0), size * 0.8, bolt, small)?;
-                }
-                from(&words, left + aside, y, size, weight, ink, 0.97 * small)
-            };
-            match look {
+            let wide = ease(0, room >= want);
+            // How it stands without its name: the sign over the percentage. Its ink, and for
+            // charging, the bolt's.
+            let (icon_y, icon_size, number_y, size, weight, ink, bolt, lift) = match look {
                 Look::Flyouts => {
                     // (Deeper than the bars' on light glass: it's small text.)
                     let c = if low { low_ink(s.dark()) } else { s.ink() };
                     let lift = if *charging { 3.0 } else { 0.0 };
-                    if small > 0.0 {
-                        s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0 - lift, x + 14.0, mid + 2.0 - lift), 18.0, c, 0.95 * small)?;
-                    }
-                    let bolt = crate::widgets::fizz::colour(*percent as u32, up_down(true, s.dark()));
-                    number(mid + 13.0 - 1.5 * lift, 12.0, 400, c, if *charging { bolt } else { up_down(true, s.dark()) })?;
-                    if come > 0.0 {
-                        beside(c, if *charging { bolt } else { up_down(true, s.dark()) }, lift)?;
-                    }
+                    let bolt = if *charging { crate::widgets::fizz::colour(*percent as u32, up_down(true, s.dark())) } else { up_down(true, s.dark()) };
                     if *charging {
                         // No liquid to fizz in this style: a small tube of it under the number.
-                        s.tube(rect(x - 14.0, mid + 17.0, x + 14.0, mid + 23.0), full, bolt, fizz.then_some(*time).flatten(), usize::from(icon_seed(*symbol)))?;
+                        s.tube(rect(x - 14.0, mid + 17.0, x + 14.0, mid + 23.0), full, crate::widgets::fizz::colour(*percent as u32, up_down(true, s.dark())), fizz.then_some(*time).flatten(), usize::from(icon_seed(*symbol)))?;
                     }
-                    Ok(())
+                    (mid - 10.0 - lift, 18.0, mid + 13.0 - 1.5 * lift, 12.0, 400, c, bolt, lift)
                 }
                 Look::Board => {
                     board_battery(s, r, *percent, *charging, *swing, *time, usize::from(icon_seed(*symbol)))?;
@@ -804,21 +773,37 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                         // Several share one glass, with a thin wall between them.
                         s.fill(rect(l - 0.5, r.top, l + 0.5, r.bottom), 0.0, s.ink(), if s.dark() { 0.30 } else { 0.22 })?;
                     }
-                    if small > 0.0 {
-                        s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0, x + 14.0, mid + 4.0), 19.0, s.ink(), small)?;
-                    }
-                    number(mid + 15.0, 12.0, 400, s.ink(), s.ink())?;
-                    if come > 0.0 { beside(s.ink(), s.ink(), 0.0) } else { Ok(()) }
+                    (mid - 9.0, 19.0, mid + 15.0, 12.0, 400, s.ink(), s.ink(), 0.0)
                 }
                 _ => {
                     tile_battery(s, r, *percent, *charging, *swing, *time, usize::from(icon_seed(*symbol)))?;
-                    if small > 0.0 {
-                        s.icon(icon(*symbol), rect(x - 14.0, name_y - 13.0, x + 14.0, name_y + 13.0), 19.0, WHITE, small)?;
-                    }
-                    number(value_y, if *charging && *percent == 100 { 14.0 } else { TILE_VALUE }, 600, WHITE, WHITE)?;
-                    if come > 0.0 { beside(WHITE, WHITE, 0.0) } else { Ok(()) }
+                    (name_y, 19.0, value_y, if *charging && *percent == 100 { 14.0 } else { TILE_VALUE }, 600, WHITE, WHITE, 0.0)
                 }
+            };
+            let text_w = m(name, 12.0, 400).min(120.0).max(m("100%", BIG_NUMBER, 600) + 14.0);
+            let left = x - (BIG_ICON + 8.0 + text_w) / 2.0;
+            let at = left + BIG_ICON + 8.0;
+            let mid = mid - lift;
+            // The sign.
+            let (cx, cy) = (mix(x, left + BIG_ICON / 2.0, wide), mix(icon_y, mid, wide));
+            let (hw, hh) = (mix(14.0, BIG_ICON / 2.0, wide), mix(13.0, 15.0, wide));
+            s.icon(icon(*symbol), rect(cx - hw, cy - hh, cx + hw, cy + hh), mix(icon_size, 28.0, wide), ink, if look == Look::Flyouts { mix(0.95, 1.0, wide) } else { 1.0 })?;
+            // The percentage, with its bolt.
+            let size_now = mix(size, BIG_NUMBER, wide);
+            let weight_now = if wide > 0.5 { 600 } else { weight };
+            let aside = if *charging { mix(size, 14.0, wide) } else { 0.0 };
+            let y = mix(number_y, mid + 10.0, wide);
+            let words_at = mix(x - (aside + m(&words, size_now, weight_now)) / 2.0 + aside, at + aside, wide);
+            if *charging {
+                s.icon("\u{E945}", rect(words_at - aside - 1.0, y - 8.0, words_at - 1.0, y + 8.0), mix(size * 0.8, 13.0, wide), bolt, 1.0)?;
             }
+            from(&words, words_at, y, size_now, weight_now, ink, 0.97)?;
+            // Its name joins once there's room.
+            let come = ((wide - 0.6) / 0.4).clamp(0.0, 1.0) * fits(room, want);
+            if come > 0.0 {
+                s.text(name, rect(at, mid - 19.0, at + text_w + 1.0, mid - 3.0), 12.0, 400, -1, ink, 0.9 * come)?;
+            }
+            Ok(())
         }
         (_, Chip::Limit { logo, name, label, value, full, gone, clay }) => {
             let (mut l, mut rt) = (l, rt);
@@ -886,19 +871,23 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             }
             let (a, b) = (x + 42.0, if own { rt - 10.0 } else { rt });
             let named = ease(0, b - a + 0.5 >= WORDS);
-            let (number_a, (_, name_a)) = (1.0 - (named * 2.0).min(1.0), steps(named));
+            let name_a = ((named - 0.4) / 0.6).clamp(0.0, 1.0);
             // How many more there are, once the name has its room.
             let (counted, count_a) = steps(ease(1, *more > 0 && b - a + 0.5 >= (m(name, 14.0, 600) + 1.0 + COUNT).min(170.0)));
             let at = |y: f32, b: f32| rect(a, y - 10.0, b, y + 10.0);
-            // Beside its picture only the number, in the middle over its bar; with room, its name too.
-            if number_a > 0.0 {
-                s.text(value, at(mid + if full.is_some() { -3.0 } else { 0.0 }, b), 14.0, 600, 0, ink, 0.97 * number_a)?;
-            }
+            // Beside its picture only the number, in the middle over its bar; with room it moves
+            // down to the left, under the name that joins it.
+            let size = mix(14.0, 12.0, named);
+            let weight = if named > 0.5 { 400 } else { 600 };
+            let value_at = mix((a + b - m(value, size, weight)) / 2.0, a, named);
+            from(value, value_at, mix(mid + if full.is_some() { -3.0 } else { 0.0 }, mid + 3.0, named), size, weight, ink, mix(0.97, 0.86, named))?;
             if name_a > 0.0 {
                 s.text(name, at(mid - 13.0, b - COUNT * counted), 14.0, 600, -1, ink, 0.97 * name_a)?;
                 s.text(&count, at(mid - 13.0, b), 12.0, 400, 1, ink, 0.8 * name_a * count_a)?;
-                let words = if detail.is_empty() { value.clone() } else { format!("{value}, {detail}") };
-                s.text(&words, at(mid + 3.0, b), 12.0, 400, -1, ink, 0.86 * name_a)?;
+                if !detail.is_empty() {
+                    let after = rect(a + m(value, 12.0, 400), mid - 7.0, b, mid + 13.0);
+                    s.text(&format!(", {detail}"), after, 12.0, 400, -1, ink, 0.86 * name_a)?;
+                }
             }
             foot(a, b, mid + mix(9.0, 15.0, named), 3.0, if own { WHITE } else { s.accent() })
         }
