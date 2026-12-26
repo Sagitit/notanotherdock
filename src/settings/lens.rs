@@ -60,14 +60,22 @@ impl Lens {
     /// doesn't make smaller. (Red, green, blue, how solid; premultiplied, for a page that's glass
     /// itself.)
     pub fn draw(&self, at: (f32, f32), under: &dyn Fn((f32, f32), (f32, f32)) -> [f32; 4]) -> Drop {
+        let whole = (at.0.floor(), at.1.floor());
+        self.map((at.0 - whole.0, at.1 - whole.1)).paint(whole, under)
+    }
+
+    /// Where the glass looks, for its middle `part` of a pixel past a whole one. It's the same for
+    /// as long as the shape and the state are, so one that's dragged about works it out once.
+    pub fn map(&self, part: (f32, f32)) -> Map {
         let unit = self.s * self.k;
         let room = (12.0 * unit).ceil();
-        let (left, top) = ((at.0 - self.half.0 - room).floor(), (at.1 - self.half.1 - room).floor());
-        let (w, h) = (((at.0 + self.half.0 + room).ceil() - left) as usize, ((at.1 + self.half.1 + room).ceil() - top) as usize);
-        let (middle, page) = ((at.0 - left, at.1 - top), at);
-        let mut pixels = vec![0u8; w * h * 4];
+        let (left, top) = ((part.0 - self.half.0 - room).floor(), (part.1 - self.half.1 - room).floor());
+        let (w, h) = (((part.0 + self.half.0 + room).ceil() - left) as usize, ((part.1 + self.half.1 + room).ceil() - top) as usize);
+        let middle = (part.0 - left, part.1 - top);
         let glass = self.glass.clamp(0.0, 1.0);
         let solid = self.body[3] * (1.0 - glass * 1.4).clamp(0.0, 1.0);
+        let mut pixels = Vec::with_capacity(w * h);
+        let mut looks = Vec::with_capacity(w * h * 3);
         for j in 0..h {
             for i in 0..w {
                 let (x, y) = (i as f32 + 0.5 - middle.0, j as f32 + 0.5 - middle.1);
@@ -79,10 +87,11 @@ impl Lens {
                 let side = way.0 * way.0;
                 let line = (1.0 - (d + 0.5).abs() / (0.9 * self.s.max(1.0))).max(0.0) * if self.dark { 0.38 + 0.25 * side } else { 0.10 + 0.13 * side } * glass;
                 let dim = 1.0 - (1.0 - shadow) * (1.0 - line);
-                let mut seen = [0.0f32; 4];
+                let first = looks.len() as u32;
+                let (mut shade, mut light) = (0.0, 0.0);
                 if cover > 0.0 {
                     let deep = d / unit;
-                    let see = |x: f32, y: f32| -> [f32; 4] {
+                    let mut see = |x: f32, y: f32, share: f32| {
                         let (d, way) = inside(self.half, x, y);
                         let deep = d / unit;
                         // Out: between the rim's own way and that of an ellipse, so the ends draw in
@@ -102,47 +111,109 @@ impl Lens {
                         let fold = fold * glass;
                         // The colours part a little near the rim.
                         let split = 0.9 * (1.0 - deep / 7.0).clamp(0.0, 1.0) * glass;
-                        let look = |by: f32| {
+                        let mut look = |by: f32, channels: u8| {
                             let by = by * unit;
                             // (Sideways it looks less far: past the end of a switch there's only page.)
-                            let at = (x + nx * by * (0.25 + 0.75 * along), (y * (1.0 - flare) + ny * by * along) * (1.0 - 0.5 * fold));
+                            let off = (x + nx * by * (0.25 + 0.75 * along), (y * (1.0 - flare) + ny * by * along) * (1.0 - 0.5 * fold));
+                            let at = (part.0 + off.0, part.1 + off.1);
                             let zoom = 0.10 * glass;
-                            under((page.0 + at.0 + x * zoom, page.1 + at.1 + y * zoom), (page.0 + at.0, page.1 + at.1))
+                            looks.push(Look { page: (at.0 + x * zoom, at.1 + y * zoom), words: at, share, channels });
                         };
-                        let mut seen = look(pull);
                         if split > 0.02 {
-                            (seen[0], seen[2]) = (look(pull + split)[0], look(pull - split)[2]);
-                            seen[3] = seen[3].max(seen[0]).max(seen[2]);
+                            look(pull, GREEN | SOLID);
+                            look(pull + split, RED);
+                            look(pull - split, BLUE);
+                        } else {
+                            look(pull, RED | GREEN | BLUE | SOLID);
                         }
-                        seen
                     };
                     // Near the rim it's drawn together so much that one look a pixel gives steps.
-                    seen = if deep < 14.0 && glass > 0.0 {
-                        let (a, b) = (see(x - 0.25, y - 0.25), see(x + 0.25, y + 0.25));
-                        std::array::from_fn(|c| (a[c] + b[c]) / 2.0)
-                    } else { see(x, y) };
+                    if deep < 8.0 && glass > 0.0 {
+                        see(x - 0.25, y - 0.25, 0.5);
+                        see(x + 0.25, y + 0.25, 0.5);
+                    } else {
+                        see(x, y, 1.0);
+                    }
                     let v = y / self.half.1;
                     // Lit from below, a little shade under its top; a trace of milk in the dark.
                     let above = (0.75 - 0.75 * way.1).min(1.0) * (1.0 - smooth(0.0, 0.8, v));
-                    let shade = if self.dark { 0.17 } else { 0.09 } * above * (0.45 + 0.55 * smooth(1.0, 8.0, deep)) * (1.0 - smooth(9.0, 18.0, deep));
+                    shade = if self.dark { 0.17 } else { 0.09 } * above * (0.45 + 0.55 * smooth(1.0, 8.0, deep)) * (1.0 - smooth(9.0, 18.0, deep)) * glass;
                     let rim = (1.0 - (d - 0.6 * self.s) / self.s).clamp(0.0, 1.0) * way.1 * way.1;
-                    let light = if self.dark { self.milk + 0.10 * rim } else { 0.0 };
-                    for (c, v) in seen.iter_mut().enumerate() {
-                        let whole = if c == 3 { 1.0 } else { self.body[c] };
-                        let clear = *v * (1.0 - shade * glass) + if c == 3 { shade * glass } else { 0.0 };
-                        let clear = clear + (1.0 - clear) * light * glass;
-                        *v = clear + (whole - clear) * solid;
+                    light = if self.dark { self.milk + 0.10 * rim } else { 0.0 } * glass;
+                }
+                pixels.push(Pixel { cover, line, dim, shade, light, first, count: (looks.len() as u32 - first) as u8 });
+            }
+        }
+        Map { w, h, corner: (left, top), body: [self.body[0], self.body[1], self.body[2]], solid, pixels, looks }
+    }
+}
+
+const RED: u8 = 1;
+const GREEN: u8 = 2;
+const BLUE: u8 = 4;
+const SOLID: u8 = 8;
+
+/// One place a pixel of the drop looks at, from the drop's middle, and what it takes from there.
+struct Look {
+    page: (f32, f32),
+    words: (f32, f32),
+    share: f32,
+    channels: u8,
+}
+
+struct Pixel {
+    cover: f32,
+    line: f32,
+    dim: f32,
+    shade: f32,
+    light: f32,
+    first: u32,
+    count: u8,
+}
+
+/// Everything about a drop that doesn't depend on what's under it (see [`Lens::map`]).
+pub struct Map {
+    w: usize,
+    h: usize,
+    corner: (f32, f32),
+    body: [f32; 3],
+    solid: f32,
+    pixels: Vec<Pixel>,
+    looks: Vec<Look>,
+}
+
+impl Map {
+    /// The drop with its middle at the whole pixel `at` (and the part it was made for), over `under`.
+    pub fn paint<F: Fn((f32, f32), (f32, f32)) -> [f32; 4] + ?Sized>(&self, at: (f32, f32), under: &F) -> Drop {
+        let (w, h) = (self.w, self.h);
+        let (left, top) = (at.0 + self.corner.0, at.1 + self.corner.1);
+        let mut pixels = vec![0u8; w * h * 4];
+        for (p, out) in self.pixels.iter().zip(pixels.chunks_exact_mut(4)) {
+            let mut seen = [0.0f32; 4];
+            if p.cover > 0.0 {
+                for l in &self.looks[p.first as usize..p.first as usize + p.count as usize] {
+                    let c = under((at.0 + l.page.0, at.1 + l.page.1), (at.0 + l.words.0, at.1 + l.words.1));
+                    for (i, sum) in seen.iter_mut().enumerate() {
+                        if l.channels & (1 << i) != 0 {
+                            *sum += c[i] * l.share;
+                        }
                     }
                 }
-                let at = (j * w + i) * 4;
-                // The hairline lies over the drop's own edge too.
-                let edge = 1.0 - line * cover;
-                for c in 0..3 {
-                    pixels[at + 2 - c] = (seen[c] * edge * cover * 255.0 + 0.5) as u8;
+                seen[3] = seen[3].max(seen[0]).max(seen[2]);
+                for (c, v) in seen.iter_mut().enumerate() {
+                    let whole = if c == 3 { 1.0 } else { self.body[c] };
+                    let clear = *v * (1.0 - p.shade) + if c == 3 { p.shade } else { 0.0 };
+                    let clear = clear + (1.0 - clear) * p.light;
+                    *v = clear + (whole - clear) * self.solid;
                 }
-                let solid = 1.0 - (1.0 - seen[3]) * edge;
-                pixels[at + 3] = ((solid * cover + dim * (1.0 - cover)) * 255.0 + 0.5) as u8;
             }
+            // The hairline lies over the drop's own edge too.
+            let edge = 1.0 - p.line * p.cover;
+            for c in 0..3 {
+                out[2 - c] = (seen[c] * edge * p.cover * 255.0 + 0.5) as u8;
+            }
+            let solid = 1.0 - (1.0 - seen[3]) * edge;
+            out[3] = ((solid * p.cover + p.dim * (1.0 - p.cover)) * 255.0 + 0.5) as u8;
         }
         Drop { pixels, w, h, left, top }
     }

@@ -63,6 +63,87 @@ pub(crate) fn lay(ctx: &ID2D1DeviceContext, d: &lens::Drop, a: f32) -> Result<()
     Ok(())
 }
 
+/// The tabs' names as pictures, for the glass to bend: premultiplied BGRA, from the bar's corner,
+/// once all plain and once all bright.
+pub(super) struct Words {
+    plain: Vec<u8>,
+    bright: Vec<u8>,
+    w: usize,
+    h: usize,
+    /// How many names there are.
+    count: usize,
+}
+
+/// What a held pill keeps from one picture to the next: the names (and what they were made for),
+/// and where its glass looks in the shapes it has taken.
+#[derive(Default)]
+pub(super) struct TabDrop {
+    pub words: Option<([u32; 4], Words)>,
+    maps: Vec<([u32; 5], lens::Map)>,
+}
+
+impl TabDrop {
+    /// Let go: nothing is kept.
+    pub fn rest(&mut self) {
+        *self = TabDrop::default();
+    }
+}
+
+impl Words {
+    /// Has `draw` write on an empty picture of this size, plain and then (`true`) bright.
+    pub fn new(ctx: &ID2D1DeviceContext, w: f32, h: f32, count: usize, draw: &dyn Fn(&ID2D1RenderTarget, bool) -> Result<()>) -> Result<Words> {
+        use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapCacheOnLoad};
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+        let (w, h) = (w.ceil().max(1.0) as u32, h.ceil().max(1.0) as u32);
+        let picture = |bright: bool| -> Result<Vec<u8>> {
+            let mut pixels = vec![0u8; (w * h * 4) as usize];
+            unsafe {
+                let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+                let picture = wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
+                let looks = D2D1_RENDER_TARGET_PROPERTIES { dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+                let target = ctx.GetFactory()?.CreateWicBitmapRenderTarget(&picture, &looks)?;
+                target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                target.BeginDraw();
+                target.Clear(None);
+                let drawn = draw(&target, bright);
+                target.EndDraw(None, None)?;
+                drawn?;
+                picture.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
+            }
+            Ok(pixels)
+        };
+        Ok(Words { plain: picture(false)?, bright: picture(true)?, w: w as usize, h: h as usize, count })
+    }
+
+    /// The words at a point (from the bar's corner), over `base`.
+    fn over(&self, base: [f32; 3], x: f32, y: f32, bright: bool) -> [f32; 3] {
+        let (x, y) = (x - 0.5, y - 0.5);
+        if !(x >= 0.0 && y >= 0.0) {
+            return base;
+        }
+        let (x0, y0) = (x as usize, y as usize);
+        if x0 + 1 >= self.w || y0 + 1 >= self.h {
+            return base;
+        }
+        let pixels = if bright { &self.bright } else { &self.plain };
+        let (at, row) = ((y0 * self.w + x0) * 4, self.w * 4);
+        let four = [at, at + 4, at + row, at + row + 4];
+        // (Most of the bar has no words on it.)
+        if four.iter().all(|i| pixels[i + 3] == 0) {
+            return base;
+        }
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let parts = [(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy];
+        let mut sum = [0.0f32; 4];
+        for (i, part) in four.into_iter().zip(parts) {
+            for (sum, v) in sum.iter_mut().zip(&pixels[i..i + 4]) {
+                *sum += *v as f32 * (part / 255.0);
+            }
+        }
+        std::array::from_fn(|c| base[c] * (1.0 - sum[3]) + sum[2 - c])
+    }
+}
+
 pub(super) fn accent(dark: bool) -> D2D1_COLOR_F {
     hex(if dark { 0x2F80F0 } else { 0x0A6BE8 })
 }
@@ -226,20 +307,60 @@ impl Pen<'_> {
         self.fill(bar, 99.0 * self.s, self.pal.text, if self.dark { 0.09 } else { 0.065 } * a)
     }
 
-    /// The raised pill on the tab on show (`on`). `lifted`, 0..1: held, it's a little bigger and
-    /// brighter, with one edge. (Plain shapes: it has to keep up with the screen while dragged.)
-    pub fn tab_pill(&self, on: D2D_RECT_F, lifted: f32, a: f32) -> Result<()> {
-        let (s, t) = (self.s, lift(lifted));
-        let (gx, gy) = ((2.0 - 5.0 * t) * s, (2.0 - 4.0 * t) * s);
-        let r = rect(on.left + gx, on.top + gy, on.right - gx, on.bottom - gy);
-        self.shadow(r, [(2.0 * lifted, 2.5, 0.04 * lifted), (1.0 * lifted, 1.5, 0.06 * lifted), (0.0, 1.0, 0.10)], a)?;
-        let white = if self.dark { rgba(1.0, 1.0, 1.0, mix(0.22, 0.34, lifted)) } else { WHITE };
-        self.fill(r, 99.0 * s, white, a)?;
-        if lifted > 0.0 {
-            let edge = if self.dark { rgba(1.0, 1.0, 1.0, 0.55) } else { rgba(0.0, 0.0, 0.0, 0.14) };
-            self.line(r, 99.0 * s, s.max(1.0), edge, lifted * a)?;
-        }
-        Ok(())
+    /// The raised pill on the tab on show (`on`) in its `bar`.
+    pub fn tab_pill(&self, on: D2D_RECT_F, a: f32) -> Result<()> {
+        let g = 2.0 * self.s;
+        let r = rect(on.left + g, on.top + g, on.right - g, on.bottom - g);
+        self.fill(rect(r.left, r.top + self.s, r.right, r.bottom + self.s), 99.0 * self.s, rgba(0.0, 0.0, 0.0, 1.0), 0.10 * a)?;
+        self.fill(r, 99.0 * self.s, if self.dark { rgba(1.0, 1.0, 1.0, 0.22) } else { WHITE }, a)
+    }
+
+    /// The same pill on its way to a drop of clear glass (`glass`), over the bar and the tabs'
+    /// names (from `held`, where the one numbered `lit` is the bright one). `lag`: how far it
+    /// still has to go, in tabs: it stretches on the way.
+    ///
+    /// It has to keep up with a fast screen while dragged, so only the drop is worked out, and
+    /// where it looks is kept for each shape it takes: the shapes are a few steps apart.
+    pub fn tab_drop(&self, on: D2D_RECT_F, bar: D2D_RECT_F, held: &mut TabDrop, lit: usize, glass: f32, lag: f32, a: f32) -> Result<()> {
+        let TabDrop { words: Some((_, words)), maps } = held else { return Ok(()) };
+        let s = self.s;
+        let glass = (glass * 16.0).ceil().clamp(1.0, 16.0) / 16.0;
+        let lag = (lag.min(1.0) * 8.0).round() / 8.0 * glass;
+        let t = lift(glass);
+        let half = ((on.right - on.left) / 2.0 + (9.0 * t - 2.0) * s, (on.bottom - on.top) / 2.0 + (7.2 * t - 2.0) * s);
+        let half = ((half.0 * (1.0 + 0.14 * lag) * 2.0).round() / 2.0, (half.1 * (1.0 - 0.09 * lag) * 2.0).round() / 2.0);
+        let (page, _) = self.grounds();
+        let text = plain(self.pal.text);
+        let fill = if self.dark { 0.09 } else { 0.065 };
+        // (The pill's own colour goes under the words, so it's not the drop's to add.)
+        let solid = if self.dark { 0.22 } else { 1.0 } * (1.0 - glass * 1.4).clamp(0.0, 1.0);
+        let key = [half.0.to_bits(), half.1.to_bits(), glass.to_bits(), s.to_bits(), self.dark as u32];
+        let at = match maps.iter().position(|m| m.0 == key) {
+            Some(i) => i,
+            None => {
+                if maps.len() >= 24 {
+                    maps.remove(0);
+                }
+                let lens = lens::Lens { half, s, dark: self.dark, k: (bar.bottom - bar.top) / (32.0 * s), glass, body: [0.0; 4], milk: 0.02 };
+                maps.push((key, lens.map((0.0, 0.0))));
+                maps.len() - 1
+            }
+        };
+        // The bar: a capsule. (Most looks are into its straight part, which is quicker to tell.)
+        let (left, top, right, bottom) = (bar.left, bar.top, bar.right, bar.bottom);
+        let round = (bottom - top) / 2.0;
+        let cover = |p: (f32, f32)| {
+            if p.0 > left + round && p.0 < right - round { (round - (p.1 - (top + bottom) / 2.0).abs() + 0.5).clamp(0.0, 1.0) } else { lens::covers((left, top, right, bottom), round, p) }
+        };
+        let corner = (left.floor(), top.floor());
+        let each = (right - left) / words.count.max(1) as f32;
+        let middle = (((on.left + on.right) / 2.0).round(), ((on.top + on.bottom) / 2.0).round());
+        let drop = maps[at].1.paint(middle, &|p: (f32, f32), q: (f32, f32)| {
+            let on_bar = lens::over(page, text, fill * cover(p));
+            let name = ((q.0 - left) / each).floor();
+            lens::whole(words.over(lens::over(on_bar, [1.0; 3], solid), q.0 - corner.0, q.1 - corner.1, name == lit as f32))
+        });
+        lay(self.ctx, &drop, a)
     }
 
     /// A row's part of its group's background (`first` and `last` of the group have its round
