@@ -301,6 +301,7 @@ pub struct ResourcesWidget {
     /// there are others to move on to.
     first: usize,
     scrolls: bool,
+    restored: bool,
     /// Drawn in one of the widget styles.
     together: bool,
     /// Its readings gliding to their places as it's made wider or narrower, and the first it last drew.
@@ -311,7 +312,7 @@ pub struct ResourcesWidget {
 impl Default for ResourcesWidget {
     fn default() -> Self {
         WANTED.fetch_add(1, Ordering::Relaxed);
-        ResourcesWidget { usage: None, items: Vec::new(), shown: Shown::default(), first: 0, scrolls: false, together: false, flow: Default::default(), drawn_first: 0 }
+        ResourcesWidget { usage: None, items: Vec::new(), shown: Shown::default(), first: 0, scrolls: false, restored: false, together: false, flow: Default::default(), drawn_first: 0 }
     }
 }
 
@@ -349,6 +350,10 @@ impl Widget for ResourcesWidget {
         self.shown = Shown { cpu: cfg.resources_cpu, memory: cfg.resources_memory, gpu: cfg.resources_gpu, network: cfg.resources_network };
         start();
         self.usage = USAGE.lock().ok().and_then(|u| u.clone());
+        // What was scrolled to last time is first again.
+        if !std::mem::replace(&mut self.restored, true) {
+            self.first = cfg.widget_first.get(WidgetId::Resources.key()).copied().unwrap_or(self.first);
+        }
         let u = self.usage.clone().unwrap_or_default();
         let ready = self.usage.is_some();
         let pct = |v: f32| if ready { format!("{v:.0}%") } else { "\u{2013}".into() };
@@ -411,7 +416,7 @@ impl Widget for ResourcesWidget {
             let chips = self.chips();
             let turn = chips::Turn { first: &mut self.first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;
-            self.scrolls = !shown.all;
+            self.scrolls = self.chips().len() > 1;
             return Ok(shown.drawn);
         }
         let item_w: Vec<f32> = self.items.iter().map(|i| icon_w + 6.0 * s + measure(ctx, i.widest, Face::Bold, size).ceil()).collect();
@@ -423,13 +428,10 @@ impl Widget for ResourcesWidget {
         // As many as fit, in order (from wherever the mouse wheel moved them on to).
         let n = item_w.len();
         let all = super::pages::shown(&item_w, 0, w - 2.0 * pad, gap).len() == n;
-        if all {
-            self.first = 0;
-        }
         let on_show = super::pages::shown(&item_w, self.first, w - 2.0 * pad, gap);
         let shown = on_show.len();
         let used = 2.0 * pad + on_show.iter().map(|&k| item_w[k]).sum::<f32>() + gap * shown.saturating_sub(1) as f32;
-        self.scrolls = !all;
+        self.scrolls = n > 1;
         // What's shown sits in the middle of the glass; made wider or narrower, each glides to its
         // place (scrolled on to others, they slide in whole instead).
         let x0 = ((w - used) / 2.0 + pad).round();
@@ -470,6 +472,10 @@ impl Widget for ResourcesWidget {
 
     fn moving(&self) -> bool {
         self.flow.moving(std::time::Instant::now())
+    }
+
+    fn first_item(&self) -> Option<usize> {
+        Some(self.first)
     }
 
     fn scroll(&mut self, steps: i32) -> bool {
