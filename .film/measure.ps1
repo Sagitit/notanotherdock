@@ -54,7 +54,7 @@ function Run($tag, $exe, $style) {
   $script:h = [W]::FindWindowW('HarborDockSettings', [NullString]::Value)
   if ($script:h -eq [IntPtr]::Zero) { throw "no Settings window from $exe" }
   [void][W]::SetForegroundWindow($script:h); $s = [W]::GetDpiForWindow($script:h) / 96.0
-  foreach ($page in 'Appearance','Wallpapers') {
+  foreach ($page in $(if ($style -eq 'Liquid') { 'Appearance' }), 'Wallpapers' | Where-Object { $_ }) { # (Board's Appearance page fits its window: nothing to scroll.)
     $y = if ($style -eq 'Liquid') { @{ Appearance = 113; Wallpapers = 149 }[$page] } else { @{ Appearance = 150; Wallpapers = 194 }[$page] }
     $r = Rect; To ($r.L + [int](100 * $s)) ($r.T + [int]($y * $s)); Start-Sleep -Milliseconds 200
     [W]::mouse_event(2,0,0,0,[IntPtr]::Zero); [W]::mouse_event(4,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds 100

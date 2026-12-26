@@ -1,5 +1,5 @@
 # Every Settings page at rest, before against after, in one look and theme; and the page mid-scroll.
-import base64, ctypes, io, json, os, subprocess, sys, time, winreg
+import base64, ctypes, io, json, os, shutil, subprocess, sys, time, winreg
 import numpy as np
 from ctypes import wintypes as wt
 from PIL import Image, ImageGrab
@@ -14,6 +14,9 @@ look = {"glass_theme": sys.argv[2], "background_color": "liquid"} if style == "l
 def wheel(n): u.mouse_event(0x800, 0, 0, ctypes.c_ulong(n * 120 & 0xffffffff), 0)
 def run(exe, moving):
     json.dump(look, open(cfg + "/config.json", "w")); open(cfg + "/run-without-installing.txt", "w").write(exe); open(cfg + "/setup-done", "w").write("1")
+    for root in ("APPDATA", "LOCALAPPDATA"):
+        for d, _, _ in os.walk(os.environ[root]):
+            if d.endswith("thumbs") and "HarborDock" in d: print("Z cleared", len(os.listdir(d))); shutil.rmtree(d, ignore_errors=True)
     p = subprocess.Popen([exe, "--settings"]); time.sleep(6)
     h = u.FindWindowW("HarborDockSettings", None); assert h, "no window"
     u.SetForegroundWindow(h); r = wt.RECT(); u.GetWindowRect(h, ctypes.byref(r))
@@ -40,6 +43,12 @@ def run(exe, moving):
                 wheel(-1 if n < 24 else 1); time.sleep(.03)
                 if n % 5 == 4: film.append(grab())
             time.sleep(.6)
+        if i == 1:
+            for _ in range(60): wheel(1); time.sleep(.005)
+            time.sleep(.8)
+            for stop in range(9):
+                for _ in range(4): wheel(-1); time.sleep(.02)
+                time.sleep(1.2); shot(f"stop {stop}"); u.SetCursorPos(*over); time.sleep(.1)
         for _ in range(40): wheel(-1); time.sleep(.005)
         time.sleep(.8); shot("end")
         u.SetCursorPos(*over); time.sleep(.1)
