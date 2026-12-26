@@ -76,10 +76,12 @@ def clicks():
     press("t:Wifi"); press("t:Wifi", 1.3); press("t:Bluetooth"); press("t:Bluetooth"); press("t:Mute"); press("t:Mute")
     press("media1"); press("media1"); press("media2"); press("media0"); press("volume"); press("volume")
     press("t:DarkMode", 1.4); press("t:DarkMode", 1.4)
+def on():
+    if "spare0" not in read(r"D:\qs.txt"): press("edit", 1.0)
 def editmode():
     open_panel()
     for n in (1.0, 1.0, 1.0, .16, .16, .16, .16, 1.0): press("edit", n)
-    press("edit", 1.0); press("t:Snip", 1.0); press("spare0", 1.0); press("edit", 1.2)
+    on(); press("t:Snip", 1.0); press("spare0", 1.0); press("edit", 1.2)
     try: print("Z STAT edit-frames", open(r"D:\edit.txt").read().replace("\n", "; "), flush=True)
     except FileNotFoundError: print("Z STAT edit-frames none")
     move((900, 500)); click(); time.sleep(1.5)
@@ -142,10 +144,10 @@ def docked():
         if os.path.exists(r"D:\qs.txt"): break
     if not os.path.exists(r"D:\qs.txt"):
         send("docked-fail", ImageGrab.grab()); return
-    R = (1920 - 480, 1080 - 860, 1920, 1080); still("docked")
+    x = read(r"D:\qs.txt")["edit"][0]; R = (x - 230, 1080 - 900, x + 250, 1080); still("docked")
     for n in (1.0, 1.0, .16, .16, .16, 1.0): press("edit", n)
     still("docked-editing")
-    press("t:Snip", 1.0); press("spare0", 1.0); press("t:Wifi", 1.0); press("spare0", 1.0); press("edit", 1.2)
+    on(); press("t:Snip", 1.0); press("spare0", 1.0); press("t:Wifi", 1.0); press("spare0", 1.0); press("edit", 1.2)
     print("Z STAT docked-frames", open(r"D:\edit.txt").read().replace("\n", "; "), flush=True)
 scene("docked", docked)
 print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True)
