@@ -3108,6 +3108,9 @@ impl Lamp {
         let (ix, iy, iw, ih) = icon_box;
         let start = along(ix, iy);
         let funnel = genie().then(|| Genie::new(minimizing, (from, from + along(ww, wh)), (start, start + along(iw, ih))));
+        // The dock's glass begins a little ahead of the icon's slot.
+        let (depth, dock) = (along(slot.2, slot.3), along(slot.2, slot.3) * 0.4);
+        let funnel = funnel.map(|g| g.into_dock((start - to).abs() + dock));
 
         let kids = self.gfx.root.Children()?;
         kids.RemoveAll()?;
@@ -3167,8 +3170,6 @@ impl Lamp {
                 draw(&moving, n, None)?;
                 if let Some(glass) = glass {
                     // A window already behind the dock narrows before it shows over the glass.
-                    let depth = along(slot.2, slot.3);
-                    let dock = depth * 0.4;
                     let behind = from < to + depth + dock && from + along(ww, wh) > to - dock;
                     let band = (glass.band.0.max(along(l, t)), glass.band.1.min(along(r, b)));
                     if glass.pieces.SetClip(&clip).and_then(|_| glass.pieces.Children()).and_then(|kids| draw(&kids, extra, Some(band)))
