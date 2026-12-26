@@ -45,7 +45,7 @@ jobs:
           cargo "+$env:RUST_TOOLCHAIN" build --locked --release; if ($LASTEXITCODE) { exit 1 }
           Copy-Item "$env:CARGO_TARGET_DIR/release/not-another-dock.exe" dock.exe
           cargo "+$env:RUST_TOOLCHAIN" test --locked --release --no-run; if ($LASTEXITCODE) { exit 1 }
-          Get-ChildItem "$env:CARGO_TARGET_DIR/release/deps/not_another_dock-*.exe" | Sort-Object LastWriteTime | Select-Object -Last 1 | Copy-Item -Destination tests.exe
+          Get-ChildItem $env:CARGO_TARGET_DIR -Recurse -Filter not_another_dock-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1 | Copy-Item -Destination tests.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: film-exe
