@@ -1,5 +1,6 @@
 import sys
 from kit import *
+import subprocess
 from PIL import ImageDraw
 look = sys.argv[1]
 out = r"D:\out\sm"
@@ -30,7 +31,26 @@ def row(ims):
     im = Image.new("RGB", (sum(i.width + 6 for i in ims), max(i.height for i in ims)), (255, 0, 255)); x = 0
     for i in ims: im.paste(i, (x, 0)); x += i.width + 6
     return im
-if look != "bar":
+if look == "set":
+    for bg in ("liquid", "system"):
+        look = "color" if bg == "liquid" else "board"
+        rows = {}
+        for which in ("before", "after"):
+            for page in ("5:0", "0:0", "0:1"):
+                os.environ["PAGE"] = page
+                c = cfg(["weather"])
+                p = start(which, out, **c); subprocess.Popen([rf"D:\run\{which}\dockhunt.exe", "--settings"], env=dict(os.environ, TEMP=out, TMP=out)); time.sleep(6)
+                for big in (False, True):
+                    h = u.FindWindowW("HarborDockSettings", None)
+                    if not h: continue
+                    if big: u.ShowWindow(H(h), 3)
+                    else: u.SetWindowPos(H(h), H(0), 60, 20, 900, 860, 0x14)
+                    time.sleep(2.5); r = rect("HarborDockSettings")
+                    rows[page, big, which] = ImageGrab.grab((max(r[0], 0), max(r[1], 0), min(r[2], 1920), min(r[3], 1040)))
+                u.PostMessageW(H(u.FindWindowW("HarborDockSettings", None)), 0x10, 0, 0); time.sleep(1); stop(p)
+        for (page, big, which), im in rows.items():
+            pic(f"set-{bg}-{page.replace(':', '')}-{'wide' if big else 'narrow'}-{which}", None) if False else send(f"set-{bg}-{page.replace(':', '')}-{'wide' if big else 'narrow'}-{which}", im)
+elif look != "bar":
     got = {}
     for which in ("before", "after"):
         p = start(which, out, **cfg(["stocks"], 20)); time.sleep(6)
