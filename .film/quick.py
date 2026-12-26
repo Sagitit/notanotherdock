@@ -20,7 +20,7 @@ def resize(look, name, part, flag):
     p = start("after", r"D:\out\w-" + look + name, **common_(**dict(look_of(look), **{flag: True, "widget_order": ["left:" + name], "widget_widths": {name: 90}, "pinned": base["pinned"][:4]})))
     try:
         time.sleep(6)
-        r = hover()[part]; x, y = r[0] + 3, (r[1] + r[3]) // 2
+        r = hover()[part]; x, y = r[0] + 3, r[3] - 36
         R = (max(0, r[0] - 420), r[1], r[2] + 20, r[3])
         u.SetCursorPos(x, y); time.sleep(.5); down(); time.sleep(.2); rec(.3)
         at_ = (x, y)
@@ -31,7 +31,7 @@ def resize(look, name, part, flag):
     except Exception: traceback.print_exc(); frames.clear()
     stop(p)
 paper()
-for look in ("color", "flyouts", "board", "tiles"):
+for look in ("color",):
     for name, part, flag in (("stocks", "Stocks", "stocks"), ("weather", "Weather", "weather"), ("battery", "Battery", "battery_hub"), ("resources", "Resources", "resources")):
         resize(look, name, part, flag)
 # A tile carried out of the Windows looks' panel.
@@ -40,8 +40,9 @@ def carry():
     global R
     for f in (r"D:\qs.txt", r"D:\spots.txt", cfgd + r"\quick-layout.txt", cfgd + r"\quick-tiles.txt"):
         if os.path.exists(f): os.remove(f)
-    p = start("after", r"D:\out\carry", **common_(background_color="acrylic"))
+    p = start("after", r"D:\out\carry", **common_(background_color="acrylic", weather=True))
     try:
+        time.sleep(5); hover(); print("Z STAT spots", read(r"D:\spots.txt"), flush=True)
         for z, at_ in sorted(read(r"D:\spots.txt").items()):
             move(at_); time.sleep(.8); click(); time.sleep(2.5)
             if os.path.exists(r"D:\qs.txt"): break
@@ -55,13 +56,45 @@ def carry():
     except Exception: traceback.print_exc()
     stop(p)
 carry()
-# The smallest dock, and white words over a light wallpaper.
-def strip(n): send(n, ImageGrab.grab((300, 980, 1620, 1080)))
-for look in ("tiles", "color", "flyouts"):
-    p = start("after", r"D:\out\small-" + look, **common_(**dict(look_of(look), icon_size=32.0, padding=0.0, weather=True, stocks=True, now_playing=True, resources=True, pinned=base["pinned"][:3])))
-    time.sleep(8); strip("small-" + look); stop(p)
-Image.new("RGB", (1920, 1080), (236, 236, 240)).save(r"D:\light.bmp"); u.SystemParametersInfoW(20, 0, r"D:\light.bmp", 3); time.sleep(2)
-for look in ("color",):
-    p = start("after", r"D:\out\light-" + look, **common_(**dict(look_of(look), weather=True, stocks=True, resources=True, pinned=base["pinned"][:3])))
-    time.sleep(9); strip("light-" + look); stop(p)
+# The weather panel's sky, at real size, and what keeping it moving costs.
+def cpu(p):
+    r = subprocess.run(["powershell", "-NoProfile", "-c", f"(Get-Process -Id {p.pid}).TotalProcessorTime.TotalMilliseconds"], capture_output=True, text=True)
+    return float(r.stdout.strip() or 0)
+def sky(look, wx):
+    global R
+    os.environ["WX"] = wx
+    p = start("after", r"D:\out\sky-" + look, **common_(**dict(look_of(look), weather=True, widget_order=["left:weather"], pinned=base["pinned"][:4])))
+    try:
+        time.sleep(6)
+        r = hover()["Weather"]; u.SetCursorPos((r[0] + r[2]) // 2, r[3] - 36); time.sleep(.4); click(); time.sleep(2.0)
+        c0 = cpu(p); time.sleep(8); c1 = cpu(p)
+        print("Z STAT", "sky-" + look, "cpu-ms-in-8s-panel-open", round(c1 - c0), flush=True)
+        send("sky-" + look, ImageGrab.grab().resize((1280, 720)))
+        R = (max(0, r[0] - 190), 560, r[0] + 330, r[1]); rec(5.0); clip("sky-" + look)
+        u.SetCursorPos(1700, 300); click(); time.sleep(2)
+        c0 = cpu(p); time.sleep(8); c1 = cpu(p)
+        print("Z STAT", "sky-" + look, "cpu-ms-in-8s-panel-closed", round(c1 - c0), flush=True)
+    except Exception: traceback.print_exc(); frames.clear()
+    stop(p); os.environ.pop("WX", None)
+for look, wx in (("color", "2,0"), ("board", "2,0"), ("flyouts", "61,1"), ("tiles", "45,0")): sky(look, wx)
+# Settings: a menu open over it, and the rows a switch shows and hides.
+def settings(look):
+    global R
+    if os.path.exists(r"D:\set.txt"): os.remove(r"D:\set.txt")
+    p = start("after", r"D:\out\set-" + look, **common_(**look_of(look)))
+    try:
+        subprocess.Popen([r"D:\run\after\dockhunt.exe", "--settings"], env=dict(os.environ, TEMP=r"D:\out\set-" + look, TMP=r"D:\out\set-" + look)); time.sleep(5)
+        move(read(r"D:\set.txt")["nav9"]); time.sleep(.3); click(); time.sleep(6)
+        def spot_(k): return read(r"D:\set.txt")[k]
+        print("Z STAT set-" + look, sorted(read(r"D:\set.txt")), flush=True)
+        send("set-" + look, ImageGrab.grab().resize((1280, 720)))
+        if "wp_from" not in read(r"D:\set.txt"): move(spot_("wp_daily")); time.sleep(.3); click(); time.sleep(1.5)
+        move(spot_("wp_from")); time.sleep(.5); R = (0, 0, 1920, 1080); click()
+        for i in range(10): frames.append((time.time(), ImageGrab.grab().resize((640, 360)))); time.sleep(.01)
+        time.sleep(1.0); send("set-" + look + "-menu", ImageGrab.grab().resize((1280, 720)))
+        clip("set-" + look + "-menu")
+        u.keybd_event(0x1B, 0, 0, 0); u.keybd_event(0x1B, 0, 2, 0); time.sleep(.8); send("set-" + look + "-after", ImageGrab.grab().resize((1280, 720)))
+    except Exception: traceback.print_exc(); frames.clear()
+    stop(p)
+for look in ("color", "board"): settings(look)
 logs(r"D:\out\dockafter1")

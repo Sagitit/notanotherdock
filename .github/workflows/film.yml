@@ -30,3 +30,4 @@ jobs:
           copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
           python -m pip -q install pillow
           python .film\quick.py
+# run: weather, settings, colour widgets, carry

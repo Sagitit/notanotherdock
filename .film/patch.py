@@ -110,6 +110,8 @@ sub("src/dock/widget_strip.rs", "    pub(super) fn update_widget_hover(&mut self
         {
             let mut at = RECT::default();
             let _ = unsafe { GetWindowRect(self.hwnd, &mut at) };
+            let zones: String = (0..12).filter(|&i| self.status.as_ref().is_some_and(|s| i < s.zones.len()) && matches!(self.zone_kind(i), Some(Zone::System))).map(|i| format!("zone{}|{}|{}\\n", i, at.left + self.zone_center(i) as i32, at.top + (self.rows().0 + self.metrics().base / 2.0) as i32)).collect();
+            if !zones.is_empty() { let _ = std::fs::write("D:\\\\spots.txt", zones); }
             let _ = std::fs::write("D:\\\\parts.txt", self.strip.slots.iter().zip(&self.layout.widget_left).map(|(s, x)| format!("{:?}|{}|{}|{}|{}\\n", s.widget.id(), at.left + *x as i32, at.top, at.left + (*x + s.state.w) as i32, at.bottom)).collect::<String>());
         }
 ''')
@@ -119,3 +121,25 @@ sub("src/widgets/battery.rs", "fn read_devices() -> Option<Vec<Device>> {", '''f
         return Some(set.split(',').filter_map(|d| { let mut f = d.split(':'); let (n, p, c) = (f.next()?, f.next()?.parse().ok()?, f.next()? == "1");
             Some(Device { id: n.into(), name: n.into(), percent: p, charging: c, kind: kind(n), hidden: false }) }).collect());
     }''')
+
+# A chosen sky, whatever London's is like today.
+sub("src/widgets/weather.rs", "pub fn parse_now(json: &[u8]) -> Option<Weather> {\n", '''pub fn parse_now(json: &[u8]) -> Option<Weather> {
+    if !cfg!(test) {
+        if let Some((c, d)) = std::env::var("WX").ok().as_deref().and_then(|w| w.split_once(',')) {
+            return Some(Weather { temp: 7.0, code: c.parse().ok()?, is_day: d == "1", high: 13.0, low: 6.0 });
+        }
+    }
+''')
+# Where Settings' pages and controls are.
+sub("src/settings.rs", "        self.layout();\n        let _ = self.prepare_pictures();\n", '''        self.layout();
+        {
+            let mut o = windows::Win32::Foundation::POINT::default();
+            let _ = unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut o) };
+            let at = |n: String, r: D2D_RECT_F, dy: f32| format!("{n}|{}|{}\\n", o.x + ((r.left + r.right) / 2.0) as i32, o.y + ((r.top + r.bottom) / 2.0 + dy) as i32);
+            let mut out = String::new();
+            for i in 0..PAGES.len() { out += &at(format!("nav{i}"), self.nav_rect(i), 0.0); }
+            for p in &self.rows.placed { out += &at(p.row.key.to_string(), p.ctl, -self.navigation.scroll); }
+            let _ = std::fs::write("D:\\\\set.txt", out);
+        }
+        let _ = self.prepare_pictures();
+''')
