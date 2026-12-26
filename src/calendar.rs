@@ -1401,6 +1401,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     if !c.soft_move(lp) {
                         c.on_move(x, y)
                     }
+                    // Windows asked for the pointer before this move was looked at.
+                    if let Some(Ok(p)) = c.shelf.pointer().filter(|_| c.soft).map(|p| LoadCursorW(None, p)) {
+                        SetCursor(p);
+                    }
                 });
                 LRESULT(0)
             }
