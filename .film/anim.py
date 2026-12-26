@@ -52,10 +52,7 @@ for edge in ("left", "right"):
             time.sleep(4); icons = spots(r"D:\icons.txt"); print("Z STAT icons", n, icons, flush=True)
             x, y = icons["Notepad"]; R = (max(0, x - 130), y - 90, min(1920, x + 130), y + 90)
             u.SetCursorPos(x, y); time.sleep(.9); rec(.2); down(); rec(.6); up(); rec(1.4); clip(f"{n}-press")
-            os.system("taskkill /F /IM notepad.exe >NUL 2>&1"); u.SetCursorPos(960, 300); time.sleep(2)
-            R = S; send(f"{n}-dock", ImageGrab.grab(R))
-            rec(.2); write(dict(cfg, pinned=pins[:3] + pins[4:])); rec(1.8); write(cfg); rec(1.8); clip(f"{n}-app")
-            rec(.2); write(dict(cfg, weather=False)); rec(1.8); write(cfg); rec(1.6); clip(f"{n}-widget")
+            os.system("taskkill /F /IM notepad.exe >NUL 2>&1")
         except Exception:
             traceback.print_exc(); frames.clear()
         print("alive", n, p.poll() is None, flush=True)
