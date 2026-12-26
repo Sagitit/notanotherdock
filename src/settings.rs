@@ -36,6 +36,10 @@ const WM_APP_FRAME: u32 = WM_APP + 43;
 /// The wallpaper for the pictures of the glass types has been read.
 const WM_APP_PICTURES: u32 = WM_APP + 44;
 const WM_APP_WALLPAPERS: u32 = WM_APP + 45;
+/// A city looked up for the clock was found (or not).
+const WM_APP_CITIES: u32 = WM_APP + 46;
+const CITY_ROWS: [&str; 4] = ["clock_city_0", "clock_city_1", "clock_city_2", "clock_city_3"];
+const CITY_HITS: [&str; 6] = ["clock_hit_0", "clock_hit_1", "clock_hit_2", "clock_hit_3", "clock_hit_4", "clock_hit_5"];
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const NAV_W: f32 = 214.0;
 /// A choice shown as pictures side by side.
@@ -878,6 +882,16 @@ pub fn open_widget(engine: &Rc<Engine>, id: crate::widgets::WidgetId) {
     open_on(engine, WIDGETS_PAGE, card);
 }
 
+/// Opens it on the Clock card's cities.
+pub fn open_clock(engine: &Rc<Engine>) {
+    let cfg = crate::config::Config::load().0;
+    crate::calendar::cities::change(None);
+    crate::calendar::cities::search("", || {});
+    // (After the widgets, and the calendar where there is one.)
+    let card = crate::widgets::WidgetId::ALL.len() + usize::from(cfg.glass().liquid);
+    open_on(engine, WIDGETS_PAGE, Some(card));
+}
+
 /// Opens it on the notification center's calendar.
 pub fn open_calendar(engine: &Rc<Engine>) {
     open_on(engine, WIDGETS_PAGE, Some(crate::widgets::WidgetId::ALL.len()));
@@ -1364,6 +1378,7 @@ impl View<'_> {
             "addon_url" => self.cfg.search.addon_url.clone(),
             "search_sync_folder" => self.cfg.search.sync_folder.clone(),
             "weather_city" => self.cfg.widgets.weather_city.clone(),
+            "clock_search" => crate::calendar::cities::search_now().words,
             "stocks_symbols" => self.cfg.widgets.stocks_symbols.clone(),
             "calendar_links" => self.cfg.widgets.calendar_links.clone(),
             _ => String::new(),
@@ -1373,6 +1388,8 @@ impl View<'_> {
     fn get_choice(&self, key: &str) -> String {
         let c = &self.cfg;
         match key {
+            "clock_small" => c.widgets.clock_small_city.clone(),
+            k if k.starts_with("clock_city_") => "keep".into(),
             "wp_from" => if crate::wallpapers::page().from_saved { "saved" } else { "all" }.into(),
             "search_mode" => if c.search.floating {"floating"} else if c.search.whole_dock {"whole"} else {"dock"}.into(),
             "dock_edge" => c.layout.dock_edge.key().into(),
@@ -1702,6 +1719,14 @@ impl Settings {
             "addon_url" => self.document.cfg.search.addon_url = v,
             "search_sync_folder" => self.document.cfg.search.sync_folder = v.trim_matches('"').to_string(),
             "weather_city" => self.document.cfg.widgets.weather_city = v,
+            "clock_search" => {
+                // (Looked up, not saved: it's picked from what's found.)
+                let hwnd = self.hwnd.0 as isize;
+                crate::calendar::cities::search(&v, move || unsafe {
+                    let _ = PostMessageW(HWND(hwnd as *mut _), WM_APP_CITIES, WPARAM(0), LPARAM(0));
+                });
+                return;
+            }
             "stocks_symbols" => self.document.cfg.widgets.stocks_symbols = v,
             "calendar_links" => self.document.cfg.widgets.calendar_links = v,
             _ => return,
@@ -1744,6 +1769,16 @@ impl Settings {
                 self.document.cfg.appearance.glass_theme = self.document.cfg.glass_mode().into();
                 self.document.cfg.appearance.background_color = b.2.into();
                 self.document.cfg.appearance.background_blur = b.3;
+            }
+            "clock_small" => self.document.cfg.widgets.clock_small_city = v.into(),
+            _ if key.starts_with("clock_city_") => {
+                let Some(i) = CITY_ROWS.iter().position(|k| *k == key) else { return };
+                if v == "change" {
+                    crate::calendar::cities::change(Some(i));
+                    return;
+                }
+                crate::calendar::cities::change(None);
+                crate::calendar::cities::edit(&mut self.document.cfg.widgets, i, v);
             }
             "widget_style" => self.document.cfg.widgets.widget_style = v.into(),
             "liquid_widgets" => self.document.cfg.widgets.liquid_widgets = v.into(),
@@ -1925,6 +1960,8 @@ impl Settings {
                 c.widgets.widget_order = d.widgets.widget_order.clone();
                 c.widgets.center_widgets = d.widgets.center_widgets.clone();
                 c.widgets.desktop_widgets = d.widgets.desktop_widgets.clone();
+                c.widgets.clock_cities = d.widgets.clock_cities.clone();
+                c.widgets.clock_small_city = d.widgets.clock_small_city.clone();
                 c.widgets.calendar_links = d.widgets.calendar_links.clone();
                 self.input.editing = None;
             }
@@ -3186,6 +3223,15 @@ impl Settings {
                             let path = &self.rows.placed[i].row.desc;
                             self.document.cfg.search.excluded_folders.retain(|folder| folder != path);
                             self.save();
+                        }
+                        Kind::Button(_) if key.starts_with("clock_hit_") => {
+                            let found = crate::calendar::cities::search_now().found.unwrap_or_default();
+                            let picked = CITY_HITS.iter().position(|k| *k == key).and_then(|i| found.get(i));
+                            if let Some(f) = picked && crate::calendar::cities::put(&mut self.document.cfg.widgets, &f.city) {
+                                crate::calendar::cities::change(None);
+                                crate::calendar::cities::search("", || {});
+                                self.save();
+                            }
                         }
                         Kind::Button(_) => action = Some(Action::Button(key)),
                         _ => {}
@@ -4457,6 +4503,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with(|s| s.on_wheel(delta));
                 LRESULT(0)
             }
+            WM_APP_CITIES => {
+                with(|s| s.draw());
+                LRESULT(0)
+            }
             WM_APP_WALLPAPERS => {
                 with(|s| {
                     if s.navigation.page == WALLPAPERS_PAGE {
@@ -4708,8 +4758,8 @@ mod tests {
         assert_eq!(titles(6), ["General", "Sources", "Excluded folders", "Add-ons", "Shortcuts"]);
         // One card per widget, in the dock's own order, each with its switch.
         let widgets = v.page(WIDGETS_PAGE).cards;
-        // (And the notification center's calendar after them.)
-        assert_eq!(widgets.len(), crate::widgets::WidgetId::ALL.len() + 1);
+        // (And the notification center's calendar and clock after them.)
+        assert_eq!(widgets.len(), crate::widgets::WidgetId::ALL.len() + 2);
         for (card, id) in widgets.iter().zip(crate::widgets::WidgetId::ALL) {
             assert_eq!(card.title, id.title());
             assert!(card.switch.is_some());

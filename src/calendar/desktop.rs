@@ -844,6 +844,7 @@ fn menu(hwnd: HWND) {
     const CENTER: usize = 20;
     const DOCK: usize = 21;
     const REMOVE: usize = 22;
+    const CITIES: usize = 23;
     let Some(Some((engine, kind, size))) = with(|d| d.cards.iter().find(|c| c.hwnd == hwnd).map(|c| (d.engine.clone(), c.kind, c.size))) else { return };
     let cfg = Config::load().0;
     let mut entries: Vec<Entry> = kind.sizes().iter().enumerate().map(|(i, s)| Entry::tick(i + 1, s.name(), *s == size)).collect();
@@ -855,6 +856,9 @@ fn menu(hwnd: HWND) {
         entries.push(Entry::item(DOCK, if cfg.bar() { "Move to Top Bar" } else { "Move to Dock" }, None));
     }
     entries.push(Entry::item(REMOVE, "Remove Widget", None));
+    if kind == Kind::Clock {
+        entries.extend([Entry::Separator, Entry::item(CITIES, "Edit Cities\u{2026}", None)]);
+    }
     let p = cursor();
     let anchor = RECT { left: p.x, top: p.y, right: p.x + 1, bottom: p.y + 1 };
     unsafe {
@@ -868,6 +872,7 @@ fn menu(hwnd: HWND) {
         Some(CENTER) => later(kind, Some(Place::Center), Some(size)),
         Some(DOCK) => later(kind, Some(Place::Dock), None),
         Some(REMOVE) => later(kind, None, None),
+        Some(CITIES) => crate::settings::open_clock(&engine),
         Some(i) => {
             if let Some(size) = kind.sizes().get(i - 1) {
                 // It keeps off the others at its new size.

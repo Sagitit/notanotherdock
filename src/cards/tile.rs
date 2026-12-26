@@ -281,6 +281,8 @@ pub struct Facts {
     /// (`Card::Quote`s.)
     pub quotes: std::result::Result<Vec<Card>, String>,
     pub rings: std::result::Result<Vec<Ring>, String>,
+    /// The clocks' cities: the wide one's, and the small one's.
+    pub cities: (Vec<crate::calendar::cities::City>, Option<crate::calendar::cities::City>),
     /// What the other kinds show: a song, graphs, downloads or allowances.
     pub other: Vec<(Kind, std::result::Result<Vec<Card>, String>)>,
 }
@@ -290,9 +292,6 @@ impl Facts {
         self.other.iter().find(|o| o.0 == kind).map(|o| &o.1)
     }
 }
-
-/// The cities of the wide clock, and their time zones as Windows calls them.
-const CITIES: [(&str, &str); 4] = [("New York", "Eastern Standard Time"), ("London", "GMT Standard Time"), ("Dubai", "Arabian Standard Time"), ("Tokyo", "Tokyo Standard Time")];
 
 /// A clock's face on a card: its middle and half its width (DIPs), and the time it shows, in
 /// seconds since midnight.
@@ -323,8 +322,13 @@ fn time_here() -> windows::Win32::Foundation::SYSTEMTIME {
 
 /// The cities and the time there now. One whose zone this Windows doesn't know is left out: its
 /// clock would be wrong.
-fn cities() -> Vec<(&'static str, windows::Win32::Foundation::SYSTEMTIME)> {
-    CITIES.iter().filter_map(|(name, zone)| Some((*name, time_in(zone)?))).collect()
+fn cities() -> Vec<(String, windows::Win32::Foundation::SYSTEMTIME)> {
+    crate::calendar::cities::shown().0.into_iter().filter_map(|(name, zone)| Some((name, time_in(&zone)?))).collect()
+}
+
+/// The time on the small clock: here, or in the city chosen for it.
+fn small_time() -> windows::Win32::Foundation::SYSTEMTIME {
+    crate::calendar::cities::shown().1.and_then(|c| time_in(&c.1)).unwrap_or_else(time_here)
 }
 
 /// The time now in one of Windows' time zones, if it's there.
@@ -363,8 +367,13 @@ fn seconds(t: &windows::Win32::Foundation::SYSTEMTIME) -> f32 {
 /// The clock faces on a card.
 pub fn faces(kind: Kind, size: Size) -> Vec<Face> {
     match (kind, size) {
-        (Kind::Clock, Size::Small) => vec![Face { x: 82.0, y: 82.0, half: 71.0, seconds: seconds(&time_here()) }],
-        (Kind::Clock, _) => cities().iter().enumerate().map(|(i, c)| Face { x: 10.0 + (i as f32 + 0.5) * 81.0, y: 58.0, half: 33.0, seconds: seconds(&c.1) }).collect(),
+        (Kind::Clock, Size::Small) => vec![Face { x: 82.0, y: 82.0, half: 71.0, seconds: seconds(&small_time()) }],
+        (Kind::Clock, _) => {
+            let there = cities();
+            // Fewer than four share the width evenly.
+            let cell = 324.0 / there.len().max(1) as f32;
+            there.iter().enumerate().map(|(i, c)| Face { x: 10.0 + (i as f32 + 0.5) * cell, y: 58.0, half: 33.0, seconds: seconds(&c.1) }).collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -419,10 +428,14 @@ pub fn hand(pen: &Pen, which: usize, half: f32, night: bool) -> Result<()> {
 /// The words and faces of a card's clocks as they are now: it's drawn again when they change.
 pub fn clock_words(size: Size) -> String {
     if size == Size::Small {
-        return String::new();
+        return faces(Kind::Clock, size).iter().map(|f| format!("{}{:?}", f.night(), facts_city())).collect();
     }
     let here = time_here();
     faces(Kind::Clock, size).iter().zip(cities()).map(|(f, c)| format!("{:?}{}", apart(&c.1, &here), f.night())).collect()
+}
+
+fn facts_city() -> Option<String> {
+    crate::calendar::cities::shown().1.map(|c| c.0)
 }
 
 pub fn face_is_dark(f: &Face) -> bool {
@@ -494,6 +507,11 @@ pub fn draw_contents(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bo
                     for (which, turn) in f.turns().into_iter().enumerate() {
                         turned(pen, f, turn, |p| hand(p, which, f.half, f.night()))?;
                     }
+                }
+                if size == Size::Small && let Some(city) = facts_city() {
+                    // Its name, on the face under the middle.
+                    let ink = if f.night() { WHITE } else { (0.1, 0.1, 0.11) };
+                    pen.text(&city, rect(f.x - 48.0, f.y + 20.0, f.x + 48.0, f.y + 36.0), 12.0, 600, 0, ink, 0.7)?;
                 }
                 if size != Size::Small && let Some((city, time)) = there.get(i) {
                     let (l, rt) = (f.x - 40.0, f.x + 40.0);

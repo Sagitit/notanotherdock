@@ -308,7 +308,7 @@ fn agenda() -> Option<Agenda> {
 }
 
 pub(super) fn no_facts() -> Facts {
-    Facts { shown: Month::default(), month: Month::default(), agenda: None, weather: Err(String::new()), quotes: Err(String::new()), rings: Err(String::new()), other: Vec::new() }
+    Facts { shown: Month::default(), month: Month::default(), agenda: None, weather: Err(String::new()), quotes: Err(String::new()), rings: Err(String::new()), cities: Default::default(), other: Vec::new() }
 }
 
 pub(super) type Readers = Vec<(WidgetId, Box<dyn Widget>)>;
@@ -323,6 +323,9 @@ pub(super) fn read_facts(facts: &mut Facts, readers: &mut Readers, cfg: &Config,
         if !readers.iter().any(|r| r.0 == id) {
             readers.extend(crate::widgets::make(id).map(|w| (id, w)));
         }
+    }
+    if wanted.contains(&Kind::Clock) {
+        facts.cities = super::cities::set(&cfg.widgets);
     }
     if wanted.contains(&Kind::Calendar) {
         let t = today();
@@ -378,7 +381,7 @@ pub(super) fn read_facts(facts: &mut Facts, readers: &mut Readers, cfg: &Config,
 fn same(kind: Kind, a: &Facts, b: &Facts) -> bool {
     match kind {
         Kind::Calendar => (&a.shown, &a.month, &a.agenda) == (&b.shown, &b.month, &b.agenda),
-        Kind::Clock => true,
+        Kind::Clock => a.cities == b.cities,
         Kind::Weather => a.weather == b.weather,
         Kind::Stocks => a.quotes == b.quotes,
         Kind::Batteries => a.rings == b.rings,

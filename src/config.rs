@@ -935,6 +935,8 @@ SETTINGS
   widget_priority    The widgets you sized, the last first: when there isn't room for them all,
                      the others give way to it.
   widget_first       Which of its items each widget starts with: the one you scrolled to.
+  clock_cities       the Clock card's cities (1-4), as "Name|Windows time zone"; clock_small_city
+                     the small clock's (empty: the time here)
   weather            true/false (default false): weather widget. weather_city = your city,
                      weather_fahrenheit = true for °F.
   resources          true/false (default false): CPU and memory widget. resources_cpu,

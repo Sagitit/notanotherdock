@@ -570,6 +570,7 @@ pub(super) fn widget_menu(lp: LPARAM) {
     const EDIT: usize = 11;
     const MOVE: usize = 12;
     const DESK: usize = 13;
+    const CITIES: usize = 14;
     let Some(Some((engine, hwnd, tile, p))) = with(|c| {
         let (x, y) = c.spot(lp);
         if !c.soft || c.shelf.holding() {
@@ -592,6 +593,9 @@ pub(super) fn widget_menu(lp: LPARAM) {
     }
     entries.push(Entry::item(DESK, "Move to Desktop", None));
     entries.push(Entry::item(REMOVE, "Remove Widget", None));
+    if tile.kind == crate::cards::tile::Kind::Clock {
+        entries.extend([Entry::Separator, Entry::item(CITIES, "Edit Cities\u{2026}", None)]);
+    }
     if with(|c| c.shelf.editing) == Some(false) {
         entries.extend([Entry::Separator, Entry::item(EDIT, "Edit Widgets\u{2026}", None)]);
     }
@@ -605,6 +609,7 @@ pub(super) fn widget_menu(lp: LPARAM) {
             // (Off the list first; it's put on the desktop with the panel let go of.)
             Some(DESK) => c.shelf_do(|b, at| b.moved_away(at, tile.id)),
             Some(EDIT) => c.edit(true),
+            Some(CITIES) => {}
             Some(MOVE) => c.shelf_do(|b, at| b.moved_away(at, tile.id)),
             Some(i) => if let Some(size) = sizes.get(i - 1) { c.shelf_do(|b, at| b.resize(at, tile.id, *size)) },
             None => {}
@@ -626,6 +631,12 @@ pub(super) fn widget_menu(lp: LPARAM) {
         // (The dock that saved it takes the file as already seen: it's told to show the widget.)
         crate::show_widgets();
         refill();
+    }
+    if picked == Some(CITIES) {
+        // (The panel goes, and Settings come.)
+        close();
+        crate::settings::open_clock(&engine);
+        return;
     }
     if picked == Some(DESK) {
         desktop::send_card(tile.kind, tile.size);

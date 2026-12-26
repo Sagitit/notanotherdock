@@ -440,6 +440,12 @@ pub struct WidgetsConfig {
     /// The widgets on the desktop, each with where it is: "weather-medium@1200,80".
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub desktop_widgets: Vec<String>,
+    /// The wide clock's cities, one to four: "Amman|Jordan Standard Time" (the name, then
+    /// Windows' name for its time zone).
+    pub clock_cities: Vec<String>,
+    /// The small clock's city, written the same way (empty: the time here).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub clock_small_city: String,
     /// The note that widgets can be moved has been seen.
     pub move_hint_seen: bool,
     /// Private calendar links (iCalendar) its calendar shows events from, separated by commas.
@@ -467,6 +473,8 @@ impl Default for WidgetsConfig {
             widget_first: Default::default(),
             weather: false,
             weather_city: String::new(),
+            clock_cities: crate::calendar::cities::usual(),
+            clock_small_city: String::new(),
             weather_fahrenheit: false,
             resources: false,
             resources_cpu: true,
