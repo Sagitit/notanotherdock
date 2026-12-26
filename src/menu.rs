@@ -652,13 +652,18 @@ pub fn careful() {
     CAREFUL.with(|c| c.set(true));
 }
 
-/// An icon-sized spot on the dock below a menu above it, or the box a menu drops down from.
+/// The thin strip lying on `top`, the top edge of the dock (or of a panel), that a menu above it
+/// rises from: the same as for quick settings and the calendar.
+pub fn top_line(left: i32, right: i32, top: i32, s: f32) -> RECT {
+    RECT { left, top: top - (6.0 * s).round().max(2.0) as i32, right, bottom: top }
+}
+
+/// The top edge of what a menu is above, as wide as an icon, or the box a menu drops down from.
 fn default_origin(place: Place, s: f32) -> RECT {
     match place {
         Place::Above { centre_x, bottom } => {
             let half = (22.0 * s) as i32;
-            let top = bottom + (18.0 * s) as i32;
-            RECT { left: centre_x - half, top, right: centre_x + half, bottom: top + 2 * half }
+            top_line(centre_x - half, centre_x + half, bottom + (10.0 * s) as i32, s)
         }
         Place::Below { centre_x, top } => {
             let half = (12.0 * s) as i32;
@@ -2679,6 +2684,16 @@ mod tests {
         let (y, h, below) = dropdown_vertical(anchor, 8, 230, 4, 316).unwrap();
         assert!(below);
         assert_eq!((y, h), (96, 134));
+    }
+
+    #[test]
+    fn menus_above_the_dock_rise_from_its_top_edge() {
+        for s in [1.0f32, 1.25, 1.5, 2.0] {
+            let dock_top = 1000;
+            let from = default_origin(Place::Above { centre_x: 500, bottom: dock_top - (10.0 * s) as i32 }, s);
+            assert_eq!((from.bottom, from.left + from.right), (dock_top, 1000), "at {s}");
+            assert_eq!(from.bottom - from.top, (6.0 * s).round() as i32);
+        }
     }
 
     #[test]

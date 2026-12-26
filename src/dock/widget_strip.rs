@@ -949,6 +949,7 @@ impl Dock {
                             unsafe {
                                 SetTimer(self.hwnd, TIMER_LIST, 1000, None);
                             }
+                            self.lift_from_widget(i, centre);
                             let picked = self.run_menu(entries, Some(centre), None);
                             unsafe {
                                 let _ = KillTimer(self.hwnd, TIMER_LIST);
@@ -991,6 +992,16 @@ impl Dock {
         crate::cards::win::Panel::new(look, widget, picked).map(crate::menu::Entry::panel)
     }
 
+    /// The next menu rises from the dock's top edge, as wide as widget `i` (its middle at `centre`
+    /// on screen). At the side of the screen it opens beside the dock, as ever.
+    fn lift_from_widget(&self, i: usize, centre: i32) {
+        if self.cfg.layout.dock_edge.side() {
+            return;
+        }
+        let half = (self.strip.slots[i].state.w / 2.0) as i32;
+        crate::menu::grow_from(crate::menu::top_line(centre - half, centre + half, self.glass_rect().top, self.metrics().s));
+    }
+
     /// Opens widget `i`'s panel over it, in the chosen style. False: there's none to open (a widget still to be set up, or a button on it was clicked).
     fn open_panel(&mut self, i: usize, zone: usize) -> bool {
         use crate::widgets::{OPEN, WidgetId};
@@ -1009,11 +1020,7 @@ impl Dock {
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
         let centre = wr.left + (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32;
-        if self.cfg.glass().liquid && !self.cfg.layout.dock_edge.side() {
-            // It grows out of the widget.
-            let (glass, half) = (self.glass_rect(), (self.strip.slots[i].state.w / 2.0) as i32);
-            crate::menu::grow_from(RECT { left: centre - half, right: centre + half, ..glass });
-        }
+        self.lift_from_widget(i, centre);
         LIST_WIDGET.with(|l| l.set(Some(i)));
         unsafe {
             SetTimer(self.hwnd, TIMER_LIST, 1000, None);
@@ -1087,6 +1094,7 @@ impl Dock {
         let entries = self.widget_menu_entries(id);
         let strip = self.strip.slots[i].strip;
         MENU_WIDGET.with(|m| m.set(Some(id)));
+        self.lift_from_widget(i, centre);
         let picked = self.run_menu(entries, Some(centre), Some(Dock::widget_option_picked));
         MENU_WIDGET.with(|m| m.set(None));
         match picked {
