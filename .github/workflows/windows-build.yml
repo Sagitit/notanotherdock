@@ -118,8 +118,4 @@ jobs:
       - name: Look
         run: |
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
-          cargo "+$env:RUST_TOOLCHAIN" build --release; if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          copy D:\t\release\not-another-dock.exe dock.exe
-          python -m pip -q install pillow
-          python .film\steps.py
           cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --test-threads=1 hidden_behaviour_tabs; if ($LASTEXITCODE) { exit $LASTEXITCODE }
