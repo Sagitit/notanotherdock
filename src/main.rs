@@ -1057,7 +1057,10 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => unsafe {
-            if msg == WM_DISPLAYCHANGE { quick::warm_brightness(); }
+            if msg == WM_DISPLAYCHANGE {
+                quick::warm_brightness();
+                wallpapers::screens_changed();
+            }
             // "Text size", "Transparency effects" or a contrast theme.
             access::refresh();
             // A wallpaper slideshow sends these every few minutes (the new picture, then the
