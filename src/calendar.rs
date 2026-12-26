@@ -501,6 +501,7 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         unsafe {
             let _ = KillTimer(c.hwnd, TIMER_HIDE);
         }
+        c.stage.how = crate::morph::How::Center;
         c.stage.grow(c.hwnd, &c.gfx.compositor, &c.glass(), true);
         c.hwnd
     });

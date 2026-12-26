@@ -808,6 +808,7 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
             let _ = KillTimer(c.hwnd, TIMER_HIDE);
             SetTimer(c.hwnd, TIMER_POLL, 1000, None);
         }
+        c.stage.how = crate::morph::How::Quick;
         c.stage.grow(c.hwnd, &c.gfx.compositor, &c.glass(), true);
         refresh_async(shown, c.opts.brightness_scope());
         c.hwnd
