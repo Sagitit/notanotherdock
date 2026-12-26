@@ -874,23 +874,20 @@ fn room_at(at: POINT) -> (RECT, f32) {
     (clear_of(work, mon, docks_on(mon)), s)
 }
 
-/// Whether the dock along the foot of this screen is where the mouse is: on it, or in the box
-/// that's drawn for it (which stands a little taller).
-fn on_dock(at: POINT, mon: RECT, s: f32) -> bool {
+/// Whether the mouse is on the dock, or in the box that's drawn for it at the foot of the screen
+/// (which stands taller than the dock).
+fn on_dock(cfg: &Config, at: POINT, mon: RECT, s: f32) -> bool {
     let near = (8.0 * s) as i32;
-    docks_on(mon).any(|d| {
-        let on = unsafe { PtInRect(&RECT { left: d.left - near, top: d.top - near, right: d.right + near, bottom: d.bottom + near }, at) }.as_bool();
-        let foot = d.right - d.left >= d.bottom - d.top && d.top + d.bottom > mon.top + mon.bottom;
-        let across = (mon.right - mon.left) * 15 / 100;
-        on || (foot && at.y > mon.bottom - (110.0 * s) as i32 && at.x > mon.left + across && at.x < mon.right - across)
-    })
+    let across = (mon.right - mon.left) * 15 / 100;
+    (!cfg.bar() && at.y > mon.bottom - (110.0 * s) as i32 && at.x > mon.left + across && at.x < mon.right - across)
+        || docks_on(mon).any(|d| unsafe { PtInRect(&RECT { left: d.left - near, top: d.top - near, right: d.right + near, bottom: d.bottom + near }, at) }.as_bool())
 }
 
 /// The top bar, the dock, the notification center or the desktop: what's at this point.
 fn zone_at(cfg: &Config, at: POINT, kind: Kind) -> Zone {
     let (mon, _, s) = screen(at);
     let bar = cfg.bar() && at.y < mon.top + (34.0 * s) as i32;
-    if kind.widget().is_some() && (bar || on_dock(at, mon, s)) {
+    if kind.widget().is_some() && (bar || on_dock(cfg, at, mon, s)) {
         Zone::Dock
     } else if cfg.glass().liquid && (super::open_at().is_some_and(|r| unsafe { PtInRect(&r, at) }.as_bool()) || at.x > mon.right - (60.0 * s) as i32) {
         Zone::Center
