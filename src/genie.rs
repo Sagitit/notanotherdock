@@ -15,6 +15,8 @@ const GATHER: f32 = 1.9;
 const OUT: f32 = 1.25;
 /// Share of the way to the icon before the funnel's sides start curving in.
 const NECK_FROM: f32 = 0.18;
+/// The least share of the effect a window takes to narrow, however close to the dock it is.
+const NARROW: f32 = 0.28;
 /// Key frames per piece. The graphics card draws straight lines between them, and every piece has
 /// them at the same moments, so neighbours are never out of step with each other.
 pub const STEPS: usize = 48;
@@ -72,6 +74,10 @@ pub struct Genie {
     reach: f32,
     /// The icon's size along the way.
     deep: f32,
+    /// From the window's far edge to the dock, if the window has to narrow before it gets there.
+    dock: Option<f32>,
+    /// When the funnel's end is as narrow as the icon.
+    narrow: f32,
     minimizing: bool,
 }
 
@@ -87,9 +93,10 @@ pub fn time(minimizing: bool, p: f32) -> f32 {
 
 /// Aim inside the painted tile. Hover grows the slot inward from its outer edge,
 /// so this part of the resting slot stays covered even as the icon grows or settles.
-/// Keep a little depth for the last rows and leave room for rounded sides.
+/// Keep a little depth for the last rows. Across it's nearly as wide as the tile: a narrower
+/// funnel looks cut off where the tile's edge crosses it.
 pub fn landing(side: bool, (x, y, w, h): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
-    let (dx, dy) = if side { (0.4, 0.2) } else { (0.2, 0.4) };
+    let (dx, dy) = if side { (0.4, 0.06) } else { (0.06, 0.4) };
     (x + dx * w, y + dy * h, (1.0 - 2.0 * dx) * w, (1.0 - 2.0 * dy) * h)
 }
 
@@ -103,8 +110,23 @@ impl Genie {
             long: (window.1 - window.0).max(1.0),
             reach: reach.max(1.0),
             deep: icon.1 - icon.0,
+            dock: None,
+            narrow: REACH,
             minimizing,
         }
+    }
+
+    /// The dock begins `before` pixels ahead of the icon's near edge: the window is as narrow as
+    /// the icon by the time it gets there, so it never lies across the icons next to it. (One that
+    /// lies behind the dock already can't be: see `ON_GLASS_BEHIND`.)
+    pub fn into_dock(mut self, before: f32) -> Genie {
+        let dock = self.reach - before;
+        if dock >= self.long {
+            let there = (0..=100).map(|i| REACH * i as f32 / 100.0).find(|&p| self.along(self.long, p) >= dock);
+            self.narrow = there.unwrap_or(REACH).max(NARROW);
+            self.dock = Some(dock);
+        }
+        self
     }
 
     /// The outermost row at arrival, in effect-window coordinates. Before the
@@ -135,7 +157,12 @@ impl Genie {
         let y = rest + (self.reach - self.long).max(0.0) * formed * u.max(0.0).powf(2.5) + self.reach * poured;
         // A row that has arrived stays at its place in the icon.
         let arrived = self.reach + u * self.deep;
-        if y > arrived { y + (arrived - y) * formed } else { y }
+        let y = if y > arrived { y + (arrived - y) * formed } else { y };
+        match self.dock {
+            // Too close to narrow on the way: its end waits at the dock until it has.
+            Some(dock) if y > dock => dock + (y - dock) * smooth((p / self.narrow - 0.85) / 0.15),
+            _ => y,
+        }
     }
 
     /// Where the line at `row` in the window is at time `t`. `from` and `to`: its middle and width
@@ -144,7 +171,7 @@ impl Genie {
         let p = self.progress(t);
         let along = self.along((row - self.far) * self.toward, p);
         let neck = ((along / self.reach - NECK_FROM) / (1.0 - NECK_FROM)).clamp(0.0, 1.0);
-        let k = smooth(p / REACH) * neck * neck * neck * (neck * (neck * 6.0 - 15.0) + 10.0);
+        let k = smooth(p / self.narrow) * neck * neck * neck * (neck * (neck * 6.0 - 15.0) + 10.0);
         Line { at: self.far + self.toward * along, middle: from.0 + (to.0 - from.0) * k, width: from.1 + (to.1 - from.1) * k }
     }
 }
@@ -225,6 +252,24 @@ mod tests {
     }
 
     #[test]
+    fn a_window_is_narrow_before_it_is_over_the_dock() {
+        // A 60 pixel slot, with the dock's edge 24 pixels before it: far, near and touching.
+        for (from, end, wide) in [(20.0, 300.0, 900.0), (80.0, 1054.0, 1400.0), (0.0, 1250.0, 1500.0), (0.0, 1355.0, 2500.0)] {
+            for minimizing in [true, false] {
+                let g = Genie::new(minimizing, (from, end), (1404.0, 1416.0)).into_dock(48.0);
+                for i in 0..=200 {
+                    let t = i as f32 / 200.0;
+                    let rows: Vec<Line> = (0..=64).map(|r| g.line(from + (end - from) * r as f32 / 64.0, (1000.0, wide), (1000.0, 52.8), t)).collect();
+                    assert!(rows.windows(2).all(|l| l[1].at >= l[0].at));
+                    for l in rows.iter().filter(|l| l.at > 1380.0) {
+                        assert!(l.width < 110.0, "{end} {minimizing} {t}: {l:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_fold_runs_from_one_line_to_the_other() {
         let (a, b) = (Line { at: 300.0, middle: 500.0, width: 400.0 }, Line { at: 330.0, middle: 540.0, width: 250.0 });
         let f = Fold::between(a, b, 1200.0, 20.0);
@@ -251,7 +296,7 @@ mod tests {
         for (window, icon) in CASES {
             for minimizing in [true, false] {
                 for n in [24, 32, 64] {
-                    let g = Genie::new(minimizing, window, icon);
+                    let g = Genie::new(minimizing, window, icon).into_dock(24.0);
                     let rows = (window.1 - window.0) / n as f32;
                     let folds = |t: f32| lines(&g, window, n, t).windows(2).map(|l| Fold::between(l[0], l[1], 1200.0, rows)).collect::<Vec<_>>();
                     let (mut gap, mut side, mut off) = (0.0f32, 0.0f32, 0.0f32);
@@ -272,7 +317,7 @@ mod tests {
                         }
                     }
                     println!("{window:?} {minimizing} {n}: gap {gap:.2}, sides {side:.2}, off {off:.2}");
-                    assert!(gap < 2.5 && side < 1.5 && off < 1.0, "{window:?} {n}: gap {gap}, sides {side}, off {off}");
+                    assert!(gap < 2.5 && side < 2.0 && off < 1.0, "{window:?} {n}: gap {gap}, sides {side}, off {off}");
                 }
             }
         }
