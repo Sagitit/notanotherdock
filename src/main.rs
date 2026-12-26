@@ -10,6 +10,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod a11y;
 mod access;
 mod apps;
 mod artwork;
@@ -383,6 +384,9 @@ fn status_timer_survives_another_docks_menu() {
 
 /// Messages for a dock window: mouse input and that dock's own timers.
 extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = a11y::message(hwnd, &dock::KEYBOARD, msg, wp, lp) {
+        return done;
+    }
     // Only the side islands receive mouse events while search owns the app strip.
     if search::replaced(hwnd) {
         match msg {
@@ -663,6 +667,10 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_APP_KEYBOARD => {
             unsafe { SetTimer(hwnd, TIMER_KEYBOARD, 60, None) };
+            LRESULT(0)
+        }
+        a11y::WM_APP_TO_DOCK => {
+            keyboard_to_dock();
             LRESULT(0)
         }
         search::TOGGLE | WM_HOTKEY if msg == search::TOGGLE || wp.0 == search::ID as usize => {
@@ -1366,6 +1374,34 @@ pub fn edit_config(edit: impl FnOnce(&mut config::Config)) {
         }
     });
     apply_settings_soon();
+}
+
+/// The windows the keyboard can be brought to, in F6 order: the docks, the top bars, the
+/// widgets on the desktop.
+pub fn keyboard_places() -> Vec<(HWND, &'static a11y::Surface)> {
+    let mut all: Vec<_> = dock::dock_windows().into_iter().map(|h| (h, &dock::KEYBOARD)).collect();
+    all.sort_by_key(|(h, _)| h.0 as isize);
+    all.extend(topbar::keyboard_places());
+    all.extend(calendar::desktop::keyboard_places());
+    all.retain(|(h, _)| a11y::visible(*h));
+    all
+}
+
+/// The keyboard comes to the dock on the display in use (again: on to the next place).
+pub fn keyboard_to_dock() {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+    let all = keyboard_places();
+    let front = unsafe { GetForegroundWindow() };
+    if let Some(i) = all.iter().position(|(h, _)| *h == front) {
+        let (to, surface) = all[(i + 1) % all.len()];
+        a11y::take(to, surface);
+        return;
+    }
+    let near = |w: HWND| unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) };
+    let here = near(front);
+    if let Some(&(h, surface)) = all.iter().find(|(h, _)| near(*h) == here).or(all.first()) {
+        a11y::take(h, surface);
+    }
 }
 
 /// The docks show the widgets their settings have now.

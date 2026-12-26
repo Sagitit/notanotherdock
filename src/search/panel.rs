@@ -27,6 +27,8 @@ const ROW: f32 = 48.;
 /// Half the room between the highlight and the results' glass, or the row beside it.
 const PAD: f32 = 2.;
 const SOFT_PAD: f32 = 3.;
+mod a11y;
+
 fn pad(cfg: &Config) -> f32 {
     if cfg.glass().liquid { SOFT_PAD } else { PAD }
 }
@@ -788,6 +790,7 @@ impl DockSearch {
         }
     }
     fn receive(&mut self) {
+        crate::a11y::follow_later(self.hwnd);
         let mut changed = false;
         let mut artwork_changed = false;
         while let Some(update) = self.catalog.rx.as_ref().and_then(|r| r.try_recv().ok()) {
@@ -857,6 +860,7 @@ impl DockSearch {
         }
     }
     fn changed(&mut self) {
+        crate::a11y::follow_later(self.hwnd);
         self.reset_caret();
         self.list.first = 0;
         if self.list.selected != 0 {
@@ -1719,6 +1723,9 @@ fn launch(index: Option<usize>) {
     }
 }
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
+        return done;
+    }
     unsafe {
         match msg {
             WM_TIMER if wp.0 == HIDE => {

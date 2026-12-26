@@ -14,12 +14,12 @@ pub(super) enum Wall {
 }
 
 // The big picture's parts, as `Hit::Sample`s (under them: the screens).
-const SET: usize = 100;
-const HEART: usize = 101;
+pub(super) const SET: usize = 100;
+pub(super) const HEART: usize = 101;
 /// The fits, from here (under it: the screens).
-const FITS: usize = 50;
+pub(super) const FITS: usize = 50;
 /// Through the day or still, from here.
-const MOVES: usize = 80;
+pub(super) const MOVES: usize = 80;
 pub(super) const PICTURE: usize = 102;
 
 const GAP: f32 = 12.0;

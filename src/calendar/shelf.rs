@@ -993,6 +993,41 @@ impl Shelf {
         found(0.0).or_else(|| found(out))
     }
 
+    /// Every card, where it is in the window (pixels), in reading order.
+    pub(super) fn places(&self, at: &At) -> Vec<(Tile, D2D_RECT_F)> {
+        let (ox, oy) = self.origin(at);
+        let spots = tile::pack(self.tiles.iter().map(|t| t.size)).0;
+        let mut all: Vec<(Tile, D2D_RECT_F)> = self.tiles.iter().zip(spots).map(|(t, (l, u))| {
+            let (w, h) = t.size.dips();
+            let (left, top) = (ox + l * at.s, oy + u * at.s);
+            (*t, D2D_RECT_F { left, top, right: left + w * at.s, bottom: top + h * at.s })
+        }).collect();
+        all.sort_by_key(|x| (x.1.top as i32, x.1.left as i32));
+        all
+    }
+
+    /// What Enter on card `id` asks for: a click on it (a player: play or pause).
+    pub(super) fn pressed(&mut self, at: &At, cfg: &Config, id: u32) -> Ask {
+        let Some(t) = self.tiles.iter().copied().find(|t| t.id == id) else { return Ask::Nothing };
+        if t.kind == Kind::Music {
+            return Ask::Part(WidgetId::Music, 2);
+        }
+        let (w, _) = t.size.dips();
+        self.click(at, cfg, t, w / 2.0, 24.0)
+    }
+
+    /// Moves card `id` one place on or back.
+    pub(super) fn shift_card(&mut self, at: &At, id: u32, by: i32) {
+        let Some(i) = self.tiles.iter().position(|t| t.id == id) else { return };
+        let j = (i as i32 + by).clamp(0, self.tiles.len() as i32 - 1) as usize;
+        if i != j {
+            self.past.push(self.tiles.clone());
+            self.tiles.swap(i, j);
+            self.save(at.gfx.hwnd);
+            self.lay(at, false);
+        }
+    }
+
     /// The mouse is on something of the widgets' here.
     pub fn holds(&self, at: &At, x: f32, y: f32) -> bool {
         self.held.is_some() || self.editing || self.card_at(at, x, y).is_some()

@@ -26,6 +26,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 /// Posted once per frame of the display while something moves.
+mod a11y;
+
 const WM_APP_FRAME: u32 = WM_APP + 44;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const PAGES: usize = 5;
@@ -67,6 +69,22 @@ const FINAL_CARDS: [Card; 3] = [
     ("bounce_on_launch", "\u{E768}", "Bounce when opening an app", "The app's icon hops while the app starts"),
     ("startup", "\u{E7E8}", "Start with Windows", "Not Another Dock is there every time you sign in"),
 ];
+
+const PLACE_CARDS: [Card; 2] = [
+    ("hover_glide", "\u{E7C9}", "Animate highlights", "Slide the highlight between nearby controls"),
+    ("reserve_space", "\u{E8A7}", "Keep windows above the dock", "Reserves space along the dock edge and turns off auto-hide."),
+];
+
+/// A page's title and what it's about.
+fn page_words(page: usize) -> (&'static str, &'static str) {
+    match page {
+        0 => ("Welcome to Not Another Dock", "Choose a look, place your dock and decide how it works with Windows. Changes apply as you go."),
+        1 => ("Pick a look", "How the dock's glass looks. You can change it any time in Settings."),
+        2 => ("Make it your taskbar", "Not Another Dock can stand in for the Windows taskbar."),
+        3 => ("Place your dock", "Choose the bottom, left or right edge for your apps, widgets, clock and tray."),
+        _ => ("Ready to go", "Drag a shortcut onto the dock to pin it. Right-click the dock to open Settings."),
+    }
+}
 
 pub(crate) struct Fonts {
     pub(crate) scale: f32,
@@ -557,13 +575,7 @@ impl Setup {
                 // Step caption and title.
                 let step = if self.page == 0 { "WELCOME".to_string() } else { format!("STEP {} OF {}", self.page, PAGES - 1) };
                 p.text(&step, &f.step, rect(left, 36.0 * s, right, 54.0 * s), pal.accent, a, false)?;
-                let (title, sub) = match self.page {
-                    0 => ("Welcome to Not Another Dock", "Choose a look, place your dock and decide how it works with Windows. Changes apply as you go."),
-                    1 => ("Pick a look", "How the dock's glass looks. You can change it any time in Settings."),
-                    2 => ("Make it your taskbar", "Not Another Dock can stand in for the Windows taskbar."),
-                    3 => ("Place your dock", "Choose the bottom, left or right edge for your apps, widgets, clock and tray."),
-                    _ => ("Ready to go", "Drag a shortcut onto the dock to pin it. Right-click the dock to open Settings."),
-                };
+                let (title, sub) = page_words(self.page);
                 p.text(title, &f.title, rect(left, 56.0 * s, right, 100.0 * s), pal.text, a, false)?;
                 let sub_h = p.measure(sub, &f.body, right - left);
                 p.text(sub, &f.body, rect(left, 104.0 * s, right, 104.0 * s + sub_h + 4.0), pal.text2, a, false)?;
@@ -608,10 +620,7 @@ impl Setup {
                         let cards: &[Card] = if self.page == 2 {
                             &TASKBAR_CARDS
                         } else if self.page == 3 {
-                            &[
-                                ("hover_glide", "\u{E7C9}", "Animate highlights", "Slide the highlight between nearby controls"),
-                                ("reserve_space", "\u{E8A7}", "Keep windows above the dock", "Reserves space along the dock edge and turns off auto-hide."),
-                            ]
+                            &PLACE_CARDS
                         } else if cfg!(feature = "store") {
                             &FINAL_CARDS[..2]
                         } else {
@@ -942,6 +951,9 @@ fn finish(hwnd: HWND) {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
+        return done;
+    }
     unsafe {
         match msg {
             WM_SIZE => {

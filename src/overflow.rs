@@ -22,6 +22,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
+mod a11y;
+
 const CELL: f32 = 40.0;
 const PAD: f32 = 8.0;
 const TIP_H: f32 = 30.0;
@@ -520,7 +522,32 @@ impl Overflow {
     }
 }
 
+/// A click on the icon of `key`, which is at `at` on screen.
+fn press(key: String, at: POINT, right: bool) {
+    if right {
+        // Like Windows: the app's menu opens over the panel (as glass, when it can), which stays
+        // until the menu is done.
+        let found = with(|o| {
+            o.menu_pid = crate::tray::owner_pid(&key);
+            (o.gfx.engine(), o.hwnd, o.stage.panel(), o.hangs())
+        });
+        if let Some((engine, owner, panel, hangs)) = found {
+            crate::traymenu::right_click(&engine, owner, &key, at, at.x, if hangs { panel.bottom } else { panel.top }, hangs);
+        }
+    } else {
+        // The panel is gone by the time the dock's own menu comes: that opens from "^".
+        if let Some(button) = button() {
+            crate::tray::from_button(&key, button);
+        }
+        close();
+        crate::tray::click(&key, crate::tray::Click::Left, at);
+    }
+}
+
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
+        return done;
+    }
     unsafe {
         match msg {
             WM_MOUSEMOVE => {
@@ -616,24 +643,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     let _ = ReleaseCapture();
                 }
                 if let Some((key, at)) = target {
-                    if msg == WM_RBUTTONUP {
-                        // Like Windows: the app's menu opens over the panel (as glass, when it can),
-                        // which stays until the menu is done.
-                        let found = with(|o| {
-                            o.menu_pid = crate::tray::owner_pid(&key);
-                            (o.gfx.engine(), o.hwnd, o.stage.panel(), o.hangs())
-                        });
-                        if let Some((engine, owner, panel, hangs)) = found {
-                            crate::traymenu::right_click(&engine, owner, &key, at, at.x, if hangs { panel.bottom } else { panel.top }, hangs);
-                        }
-                    } else {
-                        // The panel is gone by the time the dock's own menu comes: that opens from "^".
-                        if let Some(button) = button() {
-                            crate::tray::from_button(&key, button);
-                        }
-                        close();
-                        crate::tray::click(&key, crate::tray::Click::Left, at);
-                    }
+                    press(key, at, msg == WM_RBUTTONUP);
                 }
                 LRESULT(0)
             }

@@ -6,6 +6,7 @@
 //! monitor itself (DDC/CI; the slider only shows when the monitor answers). Those can take a
 //! moment, so they run on a helper thread and the panel redraws when they're done.
 
+mod a11y;
 mod fx;
 mod soft;
 
@@ -2863,7 +2864,26 @@ fn device_menu(mic: bool) {
     }
 }
 
+/// A click (or Enter): does it, and opens what it asks for.
+fn click(x: f32, y: f32, right: bool) {
+    match with(|c| c.on_click(x, y, right)) {
+        Some(Some(POWER)) => power_menu(),
+        Some(Some(POWER_MODE)) => power_mode_menu(),
+        Some(Some(SIZES)) => size_menu(),
+        Some(Some(SPEAKERS)) => device_menu(false),
+        Some(Some(MICS)) => device_menu(true),
+        Some(Some(uri)) => {
+            close();
+            crate::tiles::open_page(uri);
+        }
+        _ => {}
+    }
+}
+
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
+        return done;
+    }
     unsafe {
         match msg {
             WM_MOUSEMOVE => {
@@ -2921,18 +2941,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         return LRESULT(0);
                     }
                 }
-                match with(|c| c.on_click(x, y, msg == WM_RBUTTONUP)) {
-                    Some(Some(POWER)) => power_menu(),
-                    Some(Some(POWER_MODE)) => power_mode_menu(),
-                    Some(Some(SIZES)) => size_menu(),
-                    Some(Some(SPEAKERS)) => device_menu(false),
-                    Some(Some(MICS)) => device_menu(true),
-                    Some(Some(uri)) => {
-                        close();
-                        crate::tiles::open_page(uri);
-                    }
-                    _ => {}
-                }
+                click(x, y, msg == WM_RBUTTONUP);
                 LRESULT(0)
             }
             WM_MOUSEWHEEL => {

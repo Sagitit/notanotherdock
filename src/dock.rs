@@ -2709,7 +2709,7 @@ impl Dock {
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_AUTOHIDE);
         }
-        if self.search.bar.is_some() || !self.cfg.behavior.auto_hide || self.visibility.tucked || self.pointer.hovering || self.pointer.drag.is_some() || self.preview_visible() || crate::menu::is_open() {
+        if self.search.bar.is_some() || !self.cfg.behavior.auto_hide || self.visibility.tucked || self.pointer.hovering || self.pointer.drag.is_some() || self.preview_visible() || crate::menu::is_open() || crate::a11y::holding(self.hwnd) {
             return;
         }
         if self.cfg.behavior.smart_hide {
@@ -4288,12 +4288,14 @@ impl Dock {
         const BIN_EMPTY: usize = 24;
         const BIN_HIDE: usize = 25;
         const RESTORE_PINS: usize = 26;
+        const KEYBOARD: usize = 27;
 
         /// The dock's own menu (right-click on empty space), showing the current settings.
         fn dock_entries(d: &Dock) -> Vec<crate::menu::Entry> {
             use crate::menu::Entry;
             let mut e = Vec::new();
             e.push(Entry::item(CUSTOMIZE, "Settings", Some('\u{E713}')));
+            e.push(Entry::item(KEYBOARD, crate::a11y::words::USE_WITH_KEYBOARD, Some('\u{E765}')));
             e.push(Entry::Separator);
             if !d.cfg.recovered_pins.is_empty() {
                 e.push(Entry::item(RESTORE_PINS, "Restore missing pins", None));
@@ -4488,6 +4490,10 @@ impl Dock {
                 apps::end_task(&self.items[i].windows);
             }
             (CUSTOMIZE, _) => crate::settings::open(&self.gfx.engine()),
+            // (Once the menu has gone.)
+            (KEYBOARD, _) => unsafe {
+                let _ = PostMessageW(crate::controller(), crate::a11y::WM_APP_TO_DOCK, WPARAM(0), LPARAM(0));
+            },
             (k, None) if toggle(self, k) => {}
             (QUIT, _) => unsafe { PostQuitMessage(0) },
             (RESTART, _) => unsafe {
@@ -5500,7 +5506,9 @@ fn widget_ctx<'a>(gfx: &'a Gfx, cfg: &'a Config, m: &Metrics, c: &'a Compositor,
     crate::widgets::Ctx { gfx, c, cfg, id, h: m.plate_h, s: widget_scale(cfg, m), radius: (cfg.layout.corner_radius * m.s).min(m.plate_h / 2.0), light: cfg.glass().light && !crate::cards::win::chips::on_colour(cfg, id), hover, pressed, width, preferred_form: None }
 }
 
+mod a11y;
 pub(crate) mod pour;
+pub(crate) use a11y::SURFACE as KEYBOARD;
 mod squash;
 mod widget_strip;
 

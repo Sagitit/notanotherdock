@@ -30,6 +30,8 @@ const WM_APP_FRAME: u32 = WM_APP + 60;
 const WM_APP_DONE: u32 = WM_APP + 61;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
+mod a11y;
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Install,
@@ -67,6 +69,19 @@ enum Target {
     Secondary,
     Tertiary,
     Check,
+}
+
+fn primary_label(view: &View, kind: Kind) -> &'static str {
+    match (view, kind) {
+        (View::Ask, Kind::Install) => "Install",
+        (View::Ask, Kind::Update) => "Update",
+        (View::Ask, Kind::Uninstall) => "Uninstall",
+        _ => "Close",
+    }
+}
+
+fn secondary_label(kind: Kind) -> &'static str {
+    if kind == Kind::Uninstall { "Cancel" } else { "Just run it" }
 }
 
 struct Win {
@@ -515,17 +530,12 @@ impl Win {
                         p.fill_rr(rect(x0, track.top, x1, track.bottom), 1.5 * s, pal.accent, 1.0)?;
                     }
                 } else {
-                    let primary_label = match (&self.view, self.kind) {
-                        (View::Ask, Kind::Install) => "Install",
-                        (View::Ask, Kind::Update) => "Update",
-                        (View::Ask, Kind::Uninstall) => "Uninstall",
-                        _ => "Close",
-                    };
+                    let primary_label = primary_label(&self.view, self.kind);
                     let primary = rect(right - 130.0 * s, cy - bh / 2.0, right, cy + bh / 2.0);
                     p.accent_button(primary, primary_label, self.hover == Some(Target::Primary), self.pressed == Some(Target::Primary), self.dark)?;
                     hits.push((primary, Target::Primary));
                     if self.view == View::Ask {
-                        let secondary_label = if self.kind == Kind::Uninstall { "Cancel" } else { "Just run it" };
+                        let secondary_label = secondary_label(self.kind);
                         let secondary = rect(primary.left - 8.0 * s - 120.0 * s, primary.top, primary.left - 8.0 * s, primary.bottom);
                         p.button(secondary, secondary_label, self.hover == Some(Target::Secondary), self.pressed == Some(Target::Secondary), false)?;
                         hits.push((secondary, Target::Secondary));
@@ -567,6 +577,9 @@ fn close(hwnd: HWND) {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
+        return done;
+    }
     unsafe {
         match msg {
             WM_SIZE => {

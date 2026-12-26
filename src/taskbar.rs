@@ -299,7 +299,9 @@ pub fn apply(hide: bool) {
         WE_SET_AUTOHIDE.store(owned, Ordering::Relaxed);
         HIDDEN.store(true, Ordering::Relaxed);
         rehide();
+        crate::a11y::win_t::set(true);
     } else if HIDDEN.swap(false, Ordering::Relaxed) {
+        crate::a11y::win_t::set(false);
         for h in taskbars() {
             unsafe {
                 let _ = ShowWindow(h, SW_SHOWNA);

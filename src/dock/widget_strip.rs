@@ -1171,41 +1171,46 @@ impl Dock {
                     self.relayout_islands();
                 }
                 if let Some(zone) = pressed.filter(|&z| self.widget_at(x, y) == Some((i, Some(z)))) {
-                    if self.open_panel(i, zone) {
-                        return true;
-                    }
-                    match self.strip.slots[i].widget.list(false) {
-                        // A small list over the widget (several downloads, say): open the one picked.
-                        Some(mut entries) => {
-                            self.colour_panel(i, &mut entries);
-                            let mut wr = RECT::default();
-                            unsafe {
-                                let _ = GetWindowRect(self.hwnd, &mut wr);
-                            }
-                            let centre = wr.left + (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32;
-                            // Kept up to date while open.
-                            LIST_WIDGET.with(|l| l.set(Some(i)));
-                            unsafe {
-                                SetTimer(self.hwnd, TIMER_LIST, 1000, None);
-                            }
-                            self.lift_from_widget(i, centre);
-                            let picked = self.run_menu(entries, Some(centre), None);
-                            unsafe {
-                                let _ = KillTimer(self.hwnd, TIMER_LIST);
-                            }
-                            LIST_WIDGET.with(|l| l.set(None));
-                            if let Some(id) = picked {
-                                if let Some(w) = self.strip.slots.get_mut(i) {
-                                    w.widget.picked(id);
-                                }
-                            }
-                        }
-                        None => self.click_widget(i, zone),
-                    }
+                    self.use_widget(i, zone);
                 }
             }
         }
         true
+    }
+
+    /// What a click on part `zone` of widget `i` does: its panel, its list, or its own action.
+    pub(super) fn use_widget(&mut self, i: usize, zone: usize) {
+        if self.open_panel(i, zone) {
+            return;
+        }
+        match self.strip.slots[i].widget.list(false) {
+            // A small list over the widget (several downloads, say): open the one picked.
+            Some(mut entries) => {
+                self.colour_panel(i, &mut entries);
+                let mut wr = RECT::default();
+                unsafe {
+                    let _ = GetWindowRect(self.hwnd, &mut wr);
+                }
+                let centre = wr.left + (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32;
+                // Kept up to date while open.
+                LIST_WIDGET.with(|l| l.set(Some(i)));
+                unsafe {
+                    SetTimer(self.hwnd, TIMER_LIST, 1000, None);
+                }
+                self.lift_from_widget(i, centre);
+                let picked = self.run_menu(entries, Some(centre), None);
+                unsafe {
+                    let _ = KillTimer(self.hwnd, TIMER_LIST);
+                }
+                LIST_WIDGET.with(|l| l.set(None));
+                if let Some(id) = picked {
+                    if let Some(w) = self.strip.slots.get_mut(i) {
+                        w.widget.picked(id);
+                    }
+                }
+            }
+            None => self.click_widget(i, zone),
+        }
     }
 
     /// Does what a click on widget `i` does: opens its app or page.
@@ -1426,12 +1431,12 @@ impl Dock {
     }
 
     /// A right-click offers a widget's three sizes (liquid glass; dragging its edge works too).
-    fn sizes(&self) -> bool {
+    pub(super) fn sizes(&self) -> bool {
         self.cfg.glass().liquid && !self.cfg.layout.dock_edge.side()
     }
 
     /// How wide (pixels) each of the three is.
-    fn sizes_of(&self, slot: &crate::widgets::slot::WidgetSlot) -> [f32; 3] {
+    pub(super) fn sizes_of(&self, slot: &crate::widgets::slot::WidgetSlot) -> [f32; 3] {
         let s = widget_scale(&self.cfg, &self.metrics());
         crate::cards::win::chips::three_sizes(slot.widget.id()).map(|w| (w * s).round().clamp(slot.state.min, slot.state.max.max(slot.state.min)))
     }
@@ -1491,14 +1496,7 @@ impl Dock {
         use crate::widgets::Opt;
         let id = MENU_WIDGET.with(|m| m.get())?;
         if (SIZE..SIZE + 3).contains(&at) {
-            let slot = d.strip.slots.iter().find(|w| w.widget.id() == id)?;
-            let width = d.sizes_of(slot)[at - SIZE] / d.metrics().s;
-            d.edit_config(|c| {
-                c.widgets.widget_widths.insert(id.key().into(), width);
-                c.widgets.widget_forms.insert(id.key().into(), 0);
-                crate::widgets::size_first(&mut c.widgets.widget_priority, id.key());
-            });
-            d.widgets_changed();
+            d.set_widget_size(id, at - SIZE)?;
             return Some(d.widget_menu_entries(id));
         }
         let opt = *crate::widgets::options(id).get(at.checked_sub(300)?)?;
@@ -1517,6 +1515,19 @@ impl Dock {
             d.widgets_changed();
         }
         Some(d.widget_menu_entries(id))
+    }
+
+    /// Makes widget `id` small, medium or large (`to`: 0 to 2).
+    pub(super) fn set_widget_size(&mut self, id: crate::widgets::WidgetId, to: usize) -> Option<()> {
+        let slot = self.strip.slots.iter().find(|w| w.widget.id() == id)?;
+        let width = self.sizes_of(slot)[to] / self.metrics().s;
+        self.edit_config(|c| {
+            c.widgets.widget_widths.insert(id.key().into(), width);
+            c.widgets.widget_forms.insert(id.key().into(), 0);
+            crate::widgets::size_first(&mut c.widgets.widget_priority, id.key());
+        });
+        self.widgets_changed();
+        Some(())
     }
 
     /// The label over a widget's part: its identity, its text, and where it goes (centre x).

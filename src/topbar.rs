@@ -447,6 +447,9 @@ struct Bar {
     wallpaper: std::sync::Arc<std::sync::OnceLock<crate::mica::Picture>>,
 }
 
+mod a11y;
+pub(crate) use a11y::keyboard_places;
+
 thread_local! {
     static BARS: RefCell<Vec<Bar>> = const { RefCell::new(Vec::new()) };
     /// The widgets the bars show (every bar the same), and how they looked when last asked.
@@ -2502,6 +2505,9 @@ fn hovered(hwnd: HWND, part: Option<Part>) {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
+        return done;
+    }
     let at = || with(hwnd, |b| b.part_at((lp.0 & 0xFFFF) as u16 as i16 as f32)).flatten();
     match msg {
         WM_MOUSEMOVE => {
