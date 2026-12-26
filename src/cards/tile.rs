@@ -322,6 +322,19 @@ fn time_here() -> windows::Win32::Foundation::SYSTEMTIME {
 
 /// The cities and the time there now. One whose zone this Windows doesn't know is left out: its
 /// clock would be wrong.
+pub(super) fn cities_now() -> Vec<(String, windows::Win32::Foundation::SYSTEMTIME)> {
+    cities()
+}
+
+pub(super) fn time_now() -> windows::Win32::Foundation::SYSTEMTIME {
+    time_here()
+}
+
+/// The city the small clock shows instead of here, and the time there.
+pub(super) fn small_city() -> Option<(String, windows::Win32::Foundation::SYSTEMTIME)> {
+    facts_city().map(|name| (name, small_time()))
+}
+
 fn cities() -> Vec<(String, windows::Win32::Foundation::SYSTEMTIME)> {
     crate::calendar::cities::shown().0.into_iter().filter_map(|(name, zone)| Some((name, time_in(&zone)?))).collect()
 }
@@ -385,7 +398,7 @@ fn a_city_without_its_time_zone_has_no_time() {
 }
 
 /// "Today", "+4HRS": a city's day and how far its clock is from this one.
-fn apart(there: &windows::Win32::Foundation::SYSTEMTIME, here: &windows::Win32::Foundation::SYSTEMTIME) -> (&'static str, String) {
+pub(super) fn apart(there: &windows::Win32::Foundation::SYSTEMTIME, here: &windows::Win32::Foundation::SYSTEMTIME) -> (&'static str, String) {
     let day = |t: &windows::Win32::Foundation::SYSTEMTIME| (t.wYear, t.wMonth, t.wDay);
     let (word, days) = match day(there).cmp(&day(here)) {
         std::cmp::Ordering::Less => ("Yesterday", -1),

@@ -6,7 +6,7 @@
 use super::shelf::{Readers, no_facts, read_facts};
 use crate::cards::Pen;
 use crate::cards::tile::{self, Facts, GAP, Kind, ROUND, SHADOW, Size};
-use crate::config::Config;
+use crate::config::{Config, WidgetStyle};
 use crate::gfx::Engine;
 use crate::widgets::{Place, WidgetId};
 use std::cell::{Cell, RefCell};
@@ -112,6 +112,28 @@ fn lightness(p: &crate::mica::Picture, mon: RECT, r: RECT) -> f32 {
     sum / n
 }
 
+/// The blurred wallpaper right behind `r` of a card at `at`, cut to its corners.
+fn behind(pen: &Pen, wall: &Wall, at: POINT, r: D2D_RECT_F, round: f32) -> Result<()> {
+    let Some(p) = &wall.picture else { return Ok(()) };
+    unsafe {
+        let size = D2D_SIZE_U { width: p.w, height: p.h };
+        let looks = crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE);
+        let bitmap = pen.ctx.CreateBitmap(size, Some(p.pixels.as_ptr().cast()), p.w * 4, &looks)?;
+        let mon = wall.screen;
+        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+        };
+        let brush = pen.ctx.CreateBitmapBrush(&bitmap, Some(&props), None)?;
+        // (The picture covers the whole screen; the card shows what's right behind it.)
+        let (sx, sy) = ((mon.right - mon.left) as f32 / p.w as f32, (mon.bottom - mon.top) as f32 / p.h as f32);
+        brush.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: (mon.left - at.x) as f32, M32: (mon.top - at.y) as f32 });
+        pen.fill(r, round, &brush.cast()?);
+    }
+    Ok(())
+}
+
 /// A card of glass on the desktop: the wallpaper behind it, blurred, under a tint and an edge. It's
 /// a picture like the rest, so it costs nothing while nothing changes.
 fn frosted(pen: &Pen, wall: &Wall, at: POINT, size: Size) -> Result<()> {
@@ -120,24 +142,12 @@ fn frosted(pen: &Pen, wall: &Wall, at: POINT, size: Size) -> Result<()> {
     tile::shadow(pen, w, h)?;
     let shade = if pen.dark { (0.0, 0.0, 0.0) } else { (1.0, 1.0, 1.0) };
     let strength = match &wall.picture {
-        Some(p) => unsafe {
-            let size = D2D_SIZE_U { width: p.w, height: p.h };
-            let looks = crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE);
-            let bitmap = pen.ctx.CreateBitmap(size, Some(p.pixels.as_ptr().cast()), p.w * 4, &looks)?;
+        Some(p) => {
+            behind(pen, wall, at, r, ROUND)?;
             let mon = wall.screen;
-            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-                extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-            };
-            let brush = pen.ctx.CreateBitmapBrush(&bitmap, Some(&props), None)?;
-            // (The picture covers the whole screen; the card shows what's right behind it.)
-            let (sx, sy) = ((mon.right - mon.left) as f32 / p.w as f32, (mon.bottom - mon.top) as f32 / p.h as f32);
-            brush.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: (mon.left - at.x) as f32, M32: (mon.top - at.y) as f32 });
-            pen.fill(r, ROUND, &brush.cast()?);
-            let behind = RECT { left: at.x, top: at.y, right: at.x + (w * pen.s) as i32, bottom: at.y + (h * pen.s) as i32 };
-            tint(pen.dark, lightness(p, mon, behind))
-        },
+            let under = RECT { left: at.x, top: at.y, right: at.x + (w * pen.s) as i32, bottom: at.y + (h * pen.s) as i32 };
+            tint(pen.dark, lightness(p, mon, under))
+        }
         // (No wallpaper to be had: all but solid.)
         None => 0.85,
     };
@@ -146,8 +156,58 @@ fn frosted(pen: &Pen, wall: &Wall, at: POINT, size: Size) -> Result<()> {
     tile::edge(pen, w, h)
 }
 
+/// How the desktop's cards are dressed, as the settings have it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Style {
+    /// One of the Windows looks. None: liquid glass, with its own.
+    look: Option<WidgetStyle>,
+    /// The wallpaper shows through.
+    glass: bool,
+}
+
+impl Style {
+    fn of(cfg: &Config) -> Style {
+        match cfg.widget_look() {
+            // (As the dock's background is: see-through, or solid.)
+            Some(look) => Style { look: Some(look), glass: cfg.glass().tint.3 < 255 },
+            None => Style { look: None, glass: cfg.glass().liquid && !cfg.liquid_colour() },
+        }
+    }
+}
+
+/// A Windows look's surface: the colour of its panels, over the wallpaper when it's see-through.
+fn pane(pen: &Pen, wall: Option<(&Wall, POINT)>, size: Size) -> Result<()> {
+    let (w, h) = size.dips();
+    let round = crate::cards::win::desk::CORNER;
+    let r = D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h };
+    for i in 0..8 {
+        let far = i as f32 * 1.6;
+        pen.fill(D2D_RECT_F { left: -far, top: 2.0 - far, right: w + far, bottom: h + 2.0 + far }, round + far, &pen.brush((0.0, 0.0, 0.0), 0.014)?.cast()?);
+    }
+    let shade = if pen.dark { (0.15, 0.15, 0.17) } else { (0.95, 0.95, 0.97) };
+    let through = match wall {
+        Some((wall, at)) if wall.picture.is_some() => {
+            behind(pen, wall, at, r, round)?;
+            0.82
+        }
+        _ => 1.0,
+    };
+    pen.fill(r, round, &pen.brush(shade, through)?.cast()?);
+    let line = 0.5 / pen.s;
+    let edge = D2D1_ROUNDED_RECT { rect: pen.px(D2D_RECT_F { left: line, top: line, right: w - line, bottom: h - line }), radiusX: round * pen.s, radiusY: round * pen.s };
+    let colour = if pen.dark { ((1.0, 1.0, 1.0), 0.10) } else { ((0.0, 0.0, 0.0), 0.10) };
+    unsafe { pen.ctx.DrawRoundedRectangle(&edge, &pen.brush(colour.0, colour.1)?, 1.0, None) };
+    Ok(())
+}
+
 /// A card as it looks at `at` (screen pixels), of glass or in its own colour.
-fn card(pen: &Pen, facts: &Facts, kind: Kind, size: Size, glass: Option<(&Wall, POINT)>) -> Result<()> {
+fn card(pen: &Pen, facts: &Facts, kind: Kind, size: Size, style: Style, glass: Option<(&Wall, POINT)>) -> Result<()> {
+    if let Some(look) = style.look {
+        // (Windows' accent, as that look's panels wear it.)
+        let pen = &Pen { accent: crate::settings::accent_on(pen.dark), ..*pen };
+        pane(pen, glass, size)?;
+        return crate::cards::win::desk::draw(pen, look, facts, kind, size);
+    }
     match glass {
         Some((wall, at)) => {
             frosted(pen, wall, at, size)?;
@@ -365,18 +425,18 @@ impl Card {
         if !anyway && self.drawn.as_ref().is_some_and(|d| d.0 == self.facts && d.1 == time && d.2 == dark) {
             return;
         }
-        if self.paint(canvas, walls, glassy(cfg)) {
+        if self.paint(canvas, walls, Style::of(cfg)) {
             self.drawn = Some((self.facts.clone(), time, dark));
         }
     }
 
     /// What was last read, drawn where the card is now.
-    fn shot(&self, canvas: &Canvas, walls: &mut Vec<Wall>, glass: bool) -> Option<Shot> {
+    fn shot(&self, canvas: &Canvas, walls: &mut Vec<Wall>, style: Style) -> Option<Shot> {
         let (w, h) = pixels_of(self.size, self.s);
         let room = (SHADOW * self.s).round() as i32;
         let (kind, size, facts, at) = (self.kind, self.size, &self.facts, POINT { x: self.at.0, y: self.at.1 });
-        let glass = glass.then(|| (wall(walls, POINT { x: at.x + w / 2, y: at.y + h / 2 }), at));
-        match canvas.picture(w + 2 * room, h + 2 * room, self.s, room as f32, |pen| card(pen, facts, kind, size, glass)) {
+        let glass = style.glass.then(|| (wall(walls, POINT { x: at.x + w / 2, y: at.y + h / 2 }), at));
+        match canvas.picture(w + 2 * room, h + 2 * room, self.s, room as f32, |pen| card(pen, facts, kind, size, style, glass)) {
             Ok(pixels) => Some(Shot { pixels, w: w + 2 * room, h: h + 2 * room, at: POINT { x: at.x - room, y: at.y - room } }),
             Err(e) => {
                 crate::health::log(&format!("a desktop widget couldn't be drawn: {}", e.message()));
@@ -386,8 +446,8 @@ impl Card {
     }
 
     /// Draws what was last read, where the card is now.
-    fn paint(&self, canvas: &Canvas, walls: &mut Vec<Wall>, glass: bool) -> bool {
-        self.shot(canvas, walls, glass).inspect(|s| present(self.hwnd, &s.pixels, s.w, s.h, s.at)).is_some()
+    fn paint(&self, canvas: &Canvas, walls: &mut Vec<Wall>, style: Style) -> bool {
+        self.shot(canvas, walls, style).inspect(|s| present(self.hwnd, &s.pixels, s.w, s.h, s.at)).is_some()
     }
 
     /// The next picture of its way to a new size; the last one ends it.
@@ -404,11 +464,6 @@ impl Card {
             present(self.hwnd, &s.pixels, s.w, s.h, s.at);
         }
     }
-}
-
-/// Liquid glass with its widgets set to Glass.
-fn glassy(cfg: &Config) -> bool {
-    cfg.glass().liquid && !cfg.liquid_colour()
 }
 
 /// Where something carried would go.
@@ -522,12 +577,12 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
                 continue;
             }
             // A card that changes size is seen to, from how it looked to how it will.
-            let from = (!fresh && c.size != tile.size && !crate::motion::reduced()).then(|| c.shot(&d.canvas, &mut d.walls, glassy(cfg))).flatten();
+            let from = (!fresh && c.size != tile.size && !crate::motion::reduced()).then(|| c.shot(&d.canvas, &mut d.walls, Style::of(cfg))).flatten();
             (c.size, c.saved, c.at, c.s, c.drawn, c.grow) = (tile.size, (x, y), at, s, None, None);
             match from {
                 Some(from) => {
                     read_facts(&mut c.facts, &mut c.readers, cfg, &[c.kind], 0, true);
-                    if let Some(to) = c.shot(&d.canvas, &mut d.walls, glassy(cfg)) {
+                    if let Some(to) = c.shot(&d.canvas, &mut d.walls, Style::of(cfg)) {
                         let frames = crate::frames::FrameClock::new();
                         frames.start(c.hwnd, WM_APP_GROW);
                         c.grow = Some(Grow { from, to, since: std::time::Instant::now(), frames });
@@ -551,9 +606,9 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
 pub(crate) fn wallpaper_changed() {
     with(|d| {
         d.walls.clear();
-        if glassy(&d.cfg) {
+        if Style::of(&d.cfg).glass {
             for c in &d.cards {
-                c.paint(&d.canvas, &mut d.walls, true);
+                c.paint(&d.canvas, &mut d.walls, Style::of(&d.cfg));
             }
         }
     });
@@ -733,7 +788,8 @@ pub(crate) fn carry_card(kind: Kind, size: Size, own: Option<HWND>) {
         let at = cursor();
         let (_, _, s) = screen(at);
         let (w, h) = pixels_of(size, s);
-        let glass = glassy(&d.cfg);
+        let style = Style::of(&d.cfg);
+        let glass = style.glass;
         let Some(c) = &mut d.carry else { return };
         c.under = own;
         let new = own.is_none() && c.ghost.is_none();
@@ -753,7 +809,7 @@ pub(crate) fn carry_card(kind: Kind, size: Size, own: Option<HWND>) {
             if new || glass {
                 // (Glass shows what's behind it, so it's drawn again wherever it goes.)
                 let behind = glass.then(|| (wall(&mut d.walls, at), left));
-                if let Ok(px) = d.canvas.picture(w + 2 * room, h + 2 * room, s, room as f32, |pen| card(pen, &c.facts, kind, size, behind)) {
+                if let Ok(px) = d.canvas.picture(w + 2 * room, h + 2 * room, s, room as f32, |pen| card(pen, &c.facts, kind, size, style, behind)) {
                     present(g, &px, w + 2 * room, h + 2 * room, POINT { x: left.x - room, y: left.y - room });
                 }
             }
@@ -950,8 +1006,9 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
             if c.slot.is_none() && let Some(hwnd) = window(WS_EX_TRANSPARENT | WS_EX_TOPMOST) {
                 let line = |pen: &Pen| -> Result<()> {
                     let r = D2D_RECT_F { left: 0.0, top: 0.0, right: w as f32 / pen.s, bottom: h as f32 / pen.s };
-                    pen.fill(r, ROUND, &pen.brush((1.0, 1.0, 1.0), 0.18)?.cast()?);
-                    let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: 1.0, top: 1.0, right: w as f32 - 1.0, bottom: h as f32 - 1.0 }, radiusX: ROUND * pen.s, radiusY: ROUND * pen.s };
+                    let round = if Style::of(&d.cfg).look.is_some() { crate::cards::win::desk::CORNER } else { ROUND };
+                    pen.fill(r, round, &pen.brush((1.0, 1.0, 1.0), 0.18)?.cast()?);
+                    let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: 1.0, top: 1.0, right: w as f32 - 1.0, bottom: h as f32 - 1.0 }, radiusX: round * pen.s, radiusY: round * pen.s };
                     unsafe { pen.ctx.DrawRoundedRectangle(&edge, &pen.brush((1.0, 1.0, 1.0), 0.8)?, 2.0 * pen.s, None) };
                     Ok(())
                 };
@@ -1066,7 +1123,11 @@ fn click(hwnd: HWND, u: f32, v: f32) {
         let c = d.cards.iter().find(|c| c.hwnd == hwnd)?;
         let (rows, high) = tile::stock_rows(c.size);
         let row = if c.size == Size::Small { 0 } else { ((v - 17.0) / high).max(0.0) as usize };
-        Some((d.engine.clone(), c.kind, c.size, c.facts.weather.is_err(), (row < rows).then_some(row)))
+        let row = match Style::of(&d.cfg).look {
+            Some(look) => crate::cards::win::desk::stock_at(look, c.size, c.facts.quotes.as_ref().map_or(0, Vec::len), v),
+            None => (row < rows).then_some(row),
+        };
+        Some((d.engine.clone(), c.kind, c.size, c.facts.weather.is_err(), row))
     }) else {
         return;
     };
@@ -1191,8 +1252,8 @@ fn moved(hwnd: HWND) {
         d.cards[i].at = at;
         areas(d, at);
         // Glass shows what's behind it: drawn again as it goes.
-        if glassy(&d.cfg) {
-            d.cards[i].paint(&d.canvas, &mut d.walls, true);
+        if Style::of(&d.cfg).glass {
+            d.cards[i].paint(&d.canvas, &mut d.walls, Style::of(&d.cfg));
         }
         let room = (SHADOW * s).round() as i32;
         Some((at.0 - room, at.1 - room))
@@ -1355,4 +1416,93 @@ fn a_card_changing_size_goes_from_one_picture_to_the_other() {
     // Halfway, the frame is halfway and the picture is mostly the new one, with no holes.
     let half = between(&from, &to, 0.5);
     assert!(half.w == 20 && half.h == 15 && half.at.x == 20 && half.pixels.iter().all(|p| (100..130).contains(p)), "{:?}", half.pixels[0]);
+}
+
+/// Every card, every size, in every look there is to choose, light and dark, over a picture of a
+/// wallpaper: `GRID_DIR` gets one sheet per theme (raw BGRA, its size in its name).
+#[test]
+#[ignore = "draws pictures to be looked at"]
+fn every_desktop_card_in_every_look() {
+    use crate::cards::{Ahead, Card as Panel, Ring, Weather};
+    use crate::symbols::Symbol;
+    use super::cities;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+    let Ok(dir) = std::env::var("GRID_DIR") else { return };
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let wave = |from: f32, by: f32, step: f32| -> Vec<f32> { (0..60).map(|i| from + by * ((i as f32 * step).sin() + (i as f32 * step * 2.7).sin() * 0.6)).collect() };
+    let ahead = |name: &str, code, day, low, high| Ahead { name: name.into(), code, day, low, high };
+    let graph = |symbol, title: &str, value: &str, detail: &str, from| Panel::Graph { symbol, title: title.into(), value: value.into(), room: "100%", detail: detail.into(), points: wave(from, 0.12, 0.4), top: 1.0, shown: 1.0, color: (0.3, 0.6, 1.0) };
+    let song = Panel::Song { pic: None, title: "Weightless".into(), artist: "Marconi Union".into(), at: Some((0.4, "2:41".into(), "-5:19".into())) };
+    let download = |title: &str, detail: &str, full| Panel::Song { pic: None, title: title.into(), artist: detail.into(), at: Some((full, String::new(), String::new())) };
+    let dial = |title: &str, detail: &str, value: &str, full| Panel::Dial { title: title.into(), detail: detail.into(), value: value.into(), full };
+    let quote = |symbol: &str, name: &str, price: &str, change: &str, up, from| Panel::Quote { symbol: symbol.into(), name: name.into(), price: price.into(), change: change.into(), up, points: wave(from, 0.2, 0.3), before: from };
+    let ring = |symbol, name: &str, percent: u32, charging| Ring { symbol, name: name.into(), value: format!("{percent}%"), full: percent as f32 / 100.0, charging, fizzes: false };
+    let mut facts = no_facts();
+    facts.month = super::shelf::month(2026, 12);
+    facts.month.today = Some(26);
+    facts.shown = facts.month.clone();
+    facts.cities = cities::set(&Config::default().widgets);
+    facts.weather = Ok(Weather {
+        city: "Amman".into(), temp: "14\u{B0}".into(), word: "Partly cloudy".into(), range: "H:15\u{B0} L:6\u{B0}".into(), code: 2, day: true,
+        hours: ["1 PM", "2 PM", "3 PM", "4 PM", "5 PM"].iter().enumerate().map(|(i, n)| ahead(n, [2, 2, 3, 61, 3][i], i < 4, 12.0, 15.0 - i as f32)).collect(),
+        days: ["Sun", "Mon", "Tue", "Wed", "Thu"].iter().enumerate().map(|(i, n)| ahead(n, [1, 61, 3, 0, 2][i], true, 5.0 + i as f32, 13.0 + (i % 3) as f32 * 2.0)).collect(),
+        note: None, bare: false,
+    });
+    facts.quotes = Ok(vec![quote("MSFT", "Microsoft", "486.12", "+1.24%", true, 0.4), quote("AAPL", "Apple", "262.30", "-0.62%", false, 0.6), quote("NVDA", "NVIDIA", "188.05", "+2.10%", true, 0.3), quote("TSLA", "Tesla", "421.90", "-1.85%", false, 0.7), quote("AMZN", "Amazon", "231.44", "+0.31%", true, 0.5), quote("GOOG", "Alphabet", "318.02", "+0.88%", true, 0.45)]);
+    facts.rings = Ok(vec![ring(Symbol::Mouse, "MX Master 3S", 78, false), ring(Symbol::Headphones, "WH-1000XM5", 14, false), ring(Symbol::Keyboard, "Keychron K8", 55, true), ring(Symbol::Controller, "Xbox controller", 92, false)]);
+    facts.other = vec![
+        (Kind::Music, Ok(vec![song])),
+        (Kind::Usage, Ok(vec![graph(Symbol::Processor, "Processor", "29%", "4.2 GHz", 0.3), graph(Symbol::Memory, "Memory", "42%", "13.4 of 32 GB", 0.42), graph(Symbol::Graphics, "Graphics", "18%", "RTX 4070", 0.2), graph(Symbol::Download, "Network", "17 MB/s", "0.6 MB/s up", 0.5)])),
+        (Kind::Downloads, Ok(vec![download("Hollow Knight: Silksong", "3.1 of 7.8 GB", 0.4), download("Baldur's Gate 3", "Queued", 0.0), download("Update", "1.2 of 1.4 GB", 0.86)])),
+        (Kind::Codex, Ok(vec![dial("5 hour limit", "Resets in 2 h 10 min", "34%", 0.34), dial("Weekly limit", "Resets Monday", "61%", 0.61)])),
+        (Kind::Claude, Ok(vec![dial("Current session", "Resets in 3 h", "48%", 0.48), dial("All models", "Resets Thursday", "92%", 0.92)])),
+    ];
+    let canvas = Canvas::new().unwrap();
+    let looks = [(Some(WidgetStyle::Board), true), (Some(WidgetStyle::Flyouts), true), (Some(WidgetStyle::Tiles), true), (None, false), (None, true)];
+    let (column, row) = (164 + 344 + 344 + 4 * 24, 344 + 24);
+    let (w, h) = (column * looks.len() as i32, row * Kind::ALL.len() as i32);
+    for dark in [false, true] {
+        // A wallpaper: a sunset's colours with a few hard edges, to see through the glass.
+        let (pw, ph) = (w as u32 / 8, h as u32 / 8);
+        let paper = |x: i32, y: i32| -> [u8; 4] {
+            let t = y as f32 / h as f32 * 10.0;
+            let (band, f) = (t as i32 % 2, t.fract());
+            let stripe = if (x + y / 2) % 220 < 40 { 40.0 } else { 0.0 };
+            let c = if band == 0 { [190.0 - 80.0 * f, 120.0 + 40.0 * f, 90.0 + 140.0 * f] } else { [110.0 + 80.0 * f, 160.0 - 40.0 * f, 230.0 - 140.0 * f] };
+            [(c[0] + stripe) as u8, (c[1] + stripe) as u8, (c[2] + stripe).min(255.0) as u8, 255]
+        };
+        let blurred: Vec<u8> = (0..ph as i32).flat_map(|y| (0..pw as i32).flat_map(move |x| paper(x * 8, y * 8))).collect();
+        let wall = Wall { screen: RECT { left: 0, top: 0, right: w, bottom: h }, picture: Some(crate::mica::Picture { w: pw, h: ph, pixels: blurred }) };
+        let mut sheet: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| paper(x, y))).collect();
+        for (c, &(look, glass)) in looks.iter().enumerate() {
+            for (r, kind) in Kind::ALL.into_iter().enumerate() {
+                let mut x = c as i32 * column + 24;
+                for &size in kind.sizes() {
+                    let y = r as i32 * row + 12;
+                    let (cw, ch) = pixels_of(size, 1.0);
+                    let room = SHADOW as i32;
+                    let at = POINT { x, y };
+                    let pixels = canvas
+                        .picture(cw + 2 * room, ch + 2 * room, 1.0, room as f32, |pen| {
+                            let pen = Pen { dark, accent: crate::settings::soft_accent(dark), ..*pen };
+                            card(&pen, &facts, kind, size, Style { look, glass }, glass.then_some((&wall, at)))
+                        })
+                        .unwrap();
+                    for (py, line) in pixels.chunks_exact((cw + 2 * room) as usize * 4).enumerate() {
+                        for (px, p) in line.chunks_exact(4).enumerate() {
+                            let (sx, sy) = (x - room + px as i32, y - room + py as i32);
+                            if (0..w).contains(&sx) && (0..h).contains(&sy) {
+                                let o = ((sy * w + sx) * 4) as usize;
+                                for k in 0..3 {
+                                    sheet[o + k] = (p[k] as u32 + sheet[o + k] as u32 * (255 - p[3] as u32) / 255).min(255) as u8;
+                                }
+                            }
+                        }
+                    }
+                    x += cw + 24;
+                }
+            }
+        }
+        std::fs::write(format!("{dir}/{}-{w}x{h}.bgra", if dark { "dark" } else { "light" }), sheet).unwrap();
+    }
 }

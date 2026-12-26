@@ -249,7 +249,7 @@ fn words(tiles: &[Tile]) -> Vec<String> {
     tiles.iter().map(Tile::words).collect()
 }
 
-fn month(year: i32, m: u32) -> Month {
+pub(super) fn month(year: i32, m: u32) -> Month {
     let (t, one) = (today(), Date { y: year, m, d: 1 });
     let next = if m == 12 { Date { y: year + 1, m: 1, d: 1 } } else { Date { y: year, m: m + 1, d: 1 } };
     let (names, first) = (day_names(), first_weekday());
