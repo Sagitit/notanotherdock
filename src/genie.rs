@@ -214,7 +214,7 @@ mod tests {
                     let finish = if minimizing { 1.0 } else { 0.0 };
                     assert!((at(finish) - end).abs() < 0.01);
                     assert!(at(1.0 - finish) < low || at(1.0 - finish) > high);
-                    // Even a circular tile, inset by 4%, covers both ends of the line.
+                    // Even a circular tile, inset by 4%, covers the last line from its left end to its right.
                     for zoom in [1.0, 1.6, 2.5, 4.0] {
                         let centre = if back { start + 30.0 * zoom } else { start + 60.0 - 30.0 * zoom };
                         assert!((end - centre).hypot(width / 2.0) < 0.46 * 60.0 * zoom);
