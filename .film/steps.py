@@ -2,6 +2,7 @@ exec(open(".film/shots.py").read())
 import shutil, sys, datetime, winreg
 parts = os.environ["TEMP"] + r"\parts.txt"
 heic = os.path.abspath("assets/test")
+import platform
 def part(k):
     for line in open(parts):
         a = line.split()
@@ -13,17 +14,21 @@ def config():
     json.dump(dict(background_color="liquid", theme="dark", glass_theme="dark", hide_taskbar=True, smart_hide=False, auto_hide=False, top_bar=False), open(cfgd + r"\config.json", "w"))
     open(cfgd + r"\run-without-installing.txt", "w").write(exe); open(cfgd + r"\setup-done", "w").write("1")
 def clear():
-    # The runner's own console windows sit over everything on this machine.
-    for image in ("wsl.exe", "WindowsTerminal.exe", "OpenConsole.exe"): subprocess.run(["taskkill", "/F", "/IM", image], capture_output=True)
+    # The Windows 11 runner opens its own console windows over everything.
+    if "Server" in platform.release(): return
+    subprocess.run(["taskkill", "/F", "/IM", "wsl.exe"], capture_output=True)
     for cls in ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"):
         h = u.FindWindowW(cls, None)
-        if h: u.ShowWindow(C.c_void_p(h), 6)
+        if h: u.ShowWindow(C.c_void_p(h), 0)
+def front():
+    clear()
+    h = u.FindWindowW("HarborDockSettings", None)
+    u.SetWindowPos(C.c_void_p(h), C.c_void_p(-1), 0, 0, 0, 0, 3); u.SetForegroundWindow(C.c_void_p(h)); time.sleep(1)
 def start(page=True):
     if os.path.exists(parts): os.remove(parts)
-    clear()
     p = subprocess.Popen([exe, "--settings"] if page else [exe]); time.sleep(12)
-    clear()
     if page:
+        front()
         s = u.GetDpiForWindow(C.c_void_p(u.FindWindowW("HarborDockSettings", None))) / 96
         print("window", window(), "scale", s, "alive", p.poll() is None)
         click(int(100 * s), int(149 * s), 9)
@@ -60,7 +65,7 @@ def now_up(tag, want=None):
     s = state(); frames = [x["frame"] for x in s["screens"].values()]
     print("STATE", tag, "clock", time.strftime("%H:%M:%S"), "frame", frames, "want", want, "paper", os.path.basename(paper())[:40])
 def desk(name):
-    h = C.c_void_p(u.FindWindowW("HarborDockSettings", None)); u.ShowWindow(h, 0); time.sleep(2); img = ImageGrab.grab(); send(name, img.resize((img.width // 3, img.height // 3))); u.ShowWindow(h, 5); time.sleep(1.5)
+    clear(); h = C.c_void_p(u.FindWindowW("HarborDockSettings", None)); u.ShowWindow(h, 0); time.sleep(2); img = ImageGrab.grab(); send(name, img.resize((img.width // 3, img.height // 3))); u.ShowWindow(h, 5); time.sleep(1.5)
 def tell(topic=None):
     r = C.c_size_t()
     if topic: u.SendMessageTimeoutW(C.c_void_p(0xffff), 0x1A, 0, C.c_wchar_p(topic), 2, 2000, C.byref(r))
@@ -75,7 +80,6 @@ subprocess.run(r'reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v Disa
 for n in ("UserOOBEBroker.exe", "WWAHost.exe", "CloudExperienceHostBroker.exe"): print("closing", n, subprocess.run(["taskkill", "/F", "/IM", n], capture_output=True).returncode)
 config(); print("python", sys.version)
 resolution(1920, 1080)
-import platform
 if "Server" in platform.release():
     p = start(); choose("day"); shot("miss-1-heif"); print("STATE heif-missing own", len(state().get("own", [])))
     print(subprocess.run("winget install --id 9PMMSR1CGPWG --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity", shell=True, capture_output=True, text=True, errors="replace").stdout[-200:])
