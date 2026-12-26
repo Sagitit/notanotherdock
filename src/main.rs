@@ -412,6 +412,10 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             }
             true
         }
+        calendar::desktop::WM_APP_VISIT => {
+            with_dock(hwnd, |d| d.visit(wp.0, lp.0));
+            true
+        }
         crate::dock::WM_APP_WIDGET_FRAME => {
             // Busy (a menu open): this frame keeps the animation going, so it's sent again
             // shortly rather than lost (the frame clock waits for it).

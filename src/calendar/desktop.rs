@@ -679,6 +679,16 @@ fn put_pending() {
     if let Some(engine) = with(|d| d.engine.clone()) {
         sync(&engine, &cfg);
     }
+    // (A card the dock hid and couldn't take is shown again.)
+    with(|d| {
+        for c in &d.cards {
+            unsafe {
+                if !IsWindowVisible(c.hwnd).as_bool() {
+                    let _ = ShowWindow(c.hwnd, SW_SHOWNA);
+                }
+            }
+        }
+    });
 }
 
 /// Where this kind of widget's card is now, and how big.
@@ -766,16 +776,71 @@ fn size_for(kind: Kind) -> Size {
     if matches!(kind, Kind::Music | Kind::Weather | Kind::Stocks) { sizes[1.min(sizes.len() - 1)] } else { sizes[0] }
 }
 
+/// Posted to a dock: a card is over it, has left it, or was let go on it (see `Dock::visit`).
+pub(crate) const WM_APP_VISIT: u32 = WM_APP + 64;
+pub(crate) const VISIT_LEAVE: usize = 0x100;
+pub(crate) const VISIT_KEEP: usize = 0x200;
+
+thread_local! {
+    /// The dock a card is visiting, and the widget it is there.
+    static VISITING: Cell<Option<(isize, usize)>> = const { Cell::new(None) };
+}
+
+/// The dock along the top or foot of the screen `at` is on.
+fn dock_at(at: POINT) -> Option<HWND> {
+    let (mon, ..) = screen(at);
+    let mut last = HWND::default();
+    while let Ok(hwnd) = unsafe { FindWindowExW(None, last, w!("HarborDockWindow"), None) } {
+        last = hwnd;
+        let (mut pid, mut r) = (0, RECT::default());
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == std::process::id() && unsafe { IsWindowVisible(hwnd) }.as_bool() && unsafe { GetWindowRect(hwnd, &mut r) }.is_ok() && unsafe { PtInRect(&mon, POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }) }.as_bool() {
+            return Some(hwnd);
+        }
+    }
+    None
+}
+
+/// Over the dock, a card becomes one of its widgets; off it, a card again.
+fn visit(cfg: &Config, kind: Kind, card: HWND) {
+    let at = cursor();
+    let (mon, _, s) = screen(at);
+    let bar = cfg.bar() && at.y < mon.top + (34.0 * s) as i32;
+    let id = kind.widget().and_then(|id| crate::widgets::WidgetId::ALL.iter().position(|w| *w == id));
+    let dock = id.filter(|_| !bar && zone_at(cfg, at, kind) == Zone::Dock).and_then(|_| dock_at(at));
+    if VISITING.get().is_some_and(|v| dock.is_none_or(|d| d.0 as isize != v.0)) {
+        end_visit(false);
+    }
+    let (Some(dock), Some(id)) = (dock, id) else { return };
+    VISITING.set(Some((dock.0 as isize, id)));
+    unsafe {
+        let _ = PostMessageW(dock, WM_APP_VISIT, WPARAM(id), LPARAM(card.0 as isize));
+    }
+}
+
+fn end_visit(keep: bool) {
+    if let Some((dock, id)) = VISITING.take() {
+        unsafe {
+            let _ = PostMessageW(HWND(dock as *mut _), WM_APP_VISIT, WPARAM(id | if keep { VISIT_KEEP } else { VISIT_LEAVE }), LPARAM(0));
+        }
+    }
+}
+
 /// A widget of the dock or the top bar is being carried away from it.
 pub(crate) fn carry(id: WidgetId) {
     if let Some(kind) = crate::widgets::center_kind(id) {
-        carry_card(kind, size_for(kind), None);
+        carried(kind, size_for(kind), None, false);
     }
 }
 
 /// A card is being carried outside where it came from. `own`: the window that's still showing it
 /// under the mouse (without one, a picture of it is).
 pub(crate) fn carry_card(kind: Kind, size: Size, own: Option<HWND>) {
+    carried(kind, size, own, true);
+}
+
+/// `visits`: it isn't the dock's own, so over the dock it becomes one of its widgets.
+fn carried(kind: Kind, size: Size, own: Option<HWND>, visits: bool) {
     with(|d| {
         if d.carry.as_ref().is_none_or(|c| c.kind != kind) {
             if let Some(mut c) = d.carry.take() {
@@ -822,11 +887,15 @@ pub(crate) fn carry_card(kind: Kind, size: Size, own: Option<HWND>) {
         }
         let shown = if own.is_some() { (at.x - w / 2, at.y - h / 2) } else { (x, y) };
         areas(d, shown);
+        if visits && let Some(g) = d.carry.as_ref().and_then(|c| c.ghost) {
+            visit(&d.cfg, kind, g);
+        }
     });
 }
 
 /// Nothing is carried any more.
 pub(crate) fn uncarry() {
+    end_visit(false);
     with(|d| {
         if let Some(mut c) = d.carry.take() {
             c.close();
@@ -834,12 +903,16 @@ pub(crate) fn uncarry() {
     });
 }
 
-/// A widget of the dock or the top bar was let go away from it.
-pub(crate) fn drop_widget(id: WidgetId) {
+/// A widget of the dock or the top bar was let go away from it. True if it goes elsewhere.
+pub(crate) fn drop_widget(id: WidgetId) -> bool {
+    let mut gone = false;
     if let Some(kind) = crate::widgets::center_kind(id) {
+        let at = cursor();
+        gone = with(|d| zone_at(&d.cfg, at, kind) != Zone::Dock).unwrap_or(false);
         drop_card(kind, size_for(kind));
     }
     uncarry();
+    gone
 }
 
 /// A card was let go outside the notification center.
@@ -856,6 +929,7 @@ fn drop_card(kind: Kind, size: Size) -> bool {
     let (w, h) = pixels_of(size, s);
     let Some(cfg) = with(|d| d.cfg.clone()) else { return false };
     let zone = zone_at(&cfg, at, kind);
+    end_visit(zone == Zone::Dock);
     match zone {
         // (Over the dock it came from, or the panel: it stays where it was.)
         Zone::Dock => later(kind, kind.widget().map(|_| Place::Dock), Some(size)),
@@ -1251,6 +1325,7 @@ fn moved(hwnd: HWND) {
         let at = magnet(d, kind, size, (p_at.0 + dx, p_at.1 + dy));
         d.cards[i].at = at;
         areas(d, at);
+        visit(&d.cfg, kind, hwnd);
         // Glass shows what's behind it: drawn again as it goes.
         if Style::of(&d.cfg).glass {
             d.cards[i].paint(&d.canvas, &mut d.walls, Style::of(&d.cfg));
@@ -1292,7 +1367,9 @@ fn release(hwnd: HWND, cancel: bool) {
     } else {
         // (Where the card itself is, not where the mouse holds it.)
         let Some(cfg) = with(|d| d.cfg.clone()) else { return };
-        match zone_at(&cfg, cursor(), kind) {
+        let zone = zone_at(&cfg, cursor(), kind);
+        end_visit(zone == Zone::Dock);
+        match zone {
             Zone::Dock => later(kind, Some(Place::Dock), Some(size)),
             Zone::Center => later(kind, Some(Place::Center), Some(size)),
             Zone::Desktop => {

@@ -982,6 +982,8 @@ impl Bar {
         let held = self.held.as_ref().filter(|h| h.moving && h.stretch.is_none());
         if let Some(h) = held {
             match h.part {
+                // (Pulled off, it's a card under the mouse: its place closes.)
+                Part::Widget(id) if h.out => widgets.retain(|w| w.0 != id),
                 Part::Widget(id) => put(&mut widgets, |w| w.0 == id, h.at),
                 _ => put(&mut tray, |t| t.key == h.key, h.at),
             }
@@ -1082,7 +1084,10 @@ impl Bar {
         // From here on it follows the pointer frame by frame.
         self.frames.start(self.hwnd, WM_APP_FRAME);
         h.x = (now.x - self.monitor.left) as f32;
-        h.out = matches!(h.part, Part::Tray(_)) && now.y > self.monitor.top + self.size.1 + (22.0 * self.s) as i32;
+        h.out = match h.part {
+            Part::Widget(id) => self.pulled_off() && crate::widgets::center_kind(id).is_some(),
+            part => matches!(part, Part::Tray(_)) && now.y > self.monitor.top + self.size.1 + (22.0 * self.s) as i32,
+        };
         // A widget pulled down off the bar can be let go on the desktop.
         if let Part::Widget(id) = h.part {
             if self.pulled_off() {
