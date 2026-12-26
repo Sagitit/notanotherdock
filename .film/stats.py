@@ -72,7 +72,7 @@ sub("src/calendar/soft.rs", ("        if self.through.replace(on) == on {\n     
 sub("src/dock/widget_strip.rs", ("        self.apply(mouse);\n", """        self.apply(mouse);
         { let mut wr = RECT::default(); unsafe { let _ = GetWindowRect(self.hwnd, &mut wr); } let g = self.glass_rect();
           let t: String = self.strip.slots.iter().enumerate().map(|(i, w)| { let l = self.layout.widget_left.get(i).copied().unwrap_or(0.0); format!("{}|{}|{}|{}|{}|{:.0}|{:.0}\\n", w.widget.id().key(), wr.left + l as i32, g.top, wr.left + (l + w.state.w) as i32, g.bottom, w.state.min, w.state.max) }).collect();
-          if wr.left >= 0 { let _ = std::fs::write("D:\\\\slots.txt", t); } }
+          if wr.right > 0 { let _ = std::fs::write("D:\\\\slots.txt", t); } }
 """))
 sub("src/widgets/steam.rs", ("        !self.downloads.is_empty()", """        if !cfg!(test) { self.downloads = vec![Download { id: 1, name: "Ubuntu 24.04 desktop.iso".into(), phase: Phase::Downloading, frac: 0.64, done: 3_700_000_000, total: 5_800_000_000, icon: None, badge: None, speed: 12_400_000, app: String::new(), folder: None }]; }
         !self.downloads.is_empty()"""))
