@@ -2031,7 +2031,9 @@ impl Settings {
         let s = self.s;
         let (across, h, _) = self.picture_grid(card.right - card.left, count);
         let step = (card.right - card.left - 2.0 * self.picture_inset() + PICTURE_GAP * s) / across as f32;
-        let x = card.left + self.picture_inset() + (k % across) as f32 * step;
+        // (A row that isn't full sits in the middle.)
+        let here = (count - k / across * across).min(across);
+        let x = card.left + self.picture_inset() + ((k % across) as f32 * step + (across - here) as f32 * step / 2.0).round();
         let y = card.top + 12.0 * s + (k / across) as f32 * (h + PICTURE_NAME * s);
         rect(x, y, x + step - PICTURE_GAP * s, y + h)
     }
