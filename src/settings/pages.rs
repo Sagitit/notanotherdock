@@ -553,6 +553,34 @@ impl View<'_> {
         }
     }
 
+    /// Where BatteryHub is, and the button to open or get it.
+    fn hub_row(&self) -> Row {
+        use crate::widgets::battery::{HUB_NOTE, Hub, hub};
+        let (title, said, button) = match hub() {
+            Hub::Running => ("BatteryHub", "Its alerts, icons and taskbar are set in its own menu", "Open"),
+            Hub::Installed => ("BatteryHub is closed", HUB_NOTE, "Open"),
+            Hub::Missing => ("Get BatteryHub", HUB_NOTE, "Get it"),
+        };
+        row("battery_hub_open", "\u{E946}", title, said, Button(button))
+    }
+
+    /// Each device: whether it's shown, and what it's called here.
+    fn device_rows(&self) -> Vec<Row> {
+        use crate::widgets::battery::{seen, shown};
+        let w = &self.cfg.widgets;
+        if !w.battery_hub {
+            return Vec::new();
+        }
+        seen().iter().flat_map(|d| {
+            let name = w.battery_names.get(&d.id).unwrap_or(&d.name);
+            let how = if shown(d, w) { "Shown" } else { "Left out" };
+            [
+                row(super::device_key("battery_show", &d.id), "\u{E83F}", name, &format!("{how} \u{B7} {}%", d.percent), Toggle),
+                row(super::device_key("battery_name", &d.id), "\u{E8AC}", &format!("Name for {}", d.name), "Only in the dock. Empty keeps its own", Text("Type a name")),
+            ]
+        }).collect()
+    }
+
     fn widgets_page(&self) -> Page {
         let c = self.cfg;
         let width = |key: &'static str| if c.bar() {
@@ -642,13 +670,14 @@ impl View<'_> {
                     "\u{E83F}",
                     W::Battery,
                     "battery_hub",
-                    "Your wireless devices, from the BatteryHub app".into(),
+                    "Your wireless keyboard, mouse, headset and controller".into(),
                     vec![
-                        row("battery_hub", "\u{E83F}", "Show device batteries", "Your wireless keyboard, mouse, headset and controller, from the BatteryHub app", Toggle),
+                        row("battery_hub", "\u{E83F}", "Show device batteries", "Bluetooth devices, and others through the BatteryHub app", Toggle),
+                        self.hub_row(),
                         sub(c.widgets.battery_hub, row("battery_hub_hidden", "\u{E7B3}", "Include devices hidden in BatteryHub", "Show them here even if BatteryHub keeps them out of the taskbar", Toggle)),
                         sub(c.widgets.battery_hub, row("battery_motion", "\u{E7B3}", "Battery animations", "Bubbles while charging and moving levels. Off, batteries stay still", Toggle)),
                         sub(c.widgets.battery_hub, width("width:battery")),
-                    ],
+                    ].into_iter().chain(self.device_rows()).collect(),
                 ),
                 widget(
                     "\u{E896}",

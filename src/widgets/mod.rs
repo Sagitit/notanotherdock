@@ -1,7 +1,8 @@
 //! Dock widgets: glanceable bits of information on the dock bar (now playing, weather,
-//! resources, stocks, BatteryHub, Steam), each in its own glass island beside the apps.
+//! resources, stocks, batteries, Steam), each in its own glass island beside the apps.
 
 pub mod battery;
+mod bluetooth;
 pub mod files;
 pub mod fizz;
 pub mod flow;
@@ -360,7 +361,7 @@ impl WidgetId {
             WidgetId::Weather => "Weather",
             WidgetId::Resources => "Resources",
             WidgetId::Stocks => "Stocks",
-            WidgetId::Battery => "BatteryHub",
+            WidgetId::Battery => "Batteries",
             WidgetId::Steam => "Downloads",
             WidgetId::CodexUsage => "Codex Usage",
             WidgetId::ClaudeUsage => "Claude Usage",

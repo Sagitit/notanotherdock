@@ -358,7 +358,7 @@ impl Panel {
             Content::Weather(w) => w.city.clone(),
             Content::Readings(_) => "Updates every second".into(),
             Content::Quotes(_) => "Change since the last close".into(),
-            Content::Rings(_) => "From BatteryHub".into(),
+            Content::Rings(_) => "Your devices".into(),
             Content::Limits(_) => String::new(),
             Content::Song(_) => "Now playing".into(),
             Content::Loads(l) => if l.len() == 1 { "1 download".into() } else { format!("{} downloads", l.len()) },

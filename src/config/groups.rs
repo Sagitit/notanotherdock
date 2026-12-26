@@ -421,6 +421,12 @@ pub struct WidgetsConfig {
     /// The BatteryHub widget also shows devices you hid in BatteryHub (say, to keep them out of
     /// its taskbar widget).
     pub battery_hub_hidden: bool,
+    /// Names given to devices here, and whether each is shown (by the device's id). BatteryHub's
+    /// own settings are left alone.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub battery_names: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub battery_shown: std::collections::BTreeMap<String, bool>,
     /// Bubbles while charging and the levels' gentle movement. (Windows' "Animation effects"
     /// switched off stills them too.)
     pub battery_motion: bool,
@@ -485,6 +491,8 @@ impl Default for WidgetsConfig {
             stocks_symbols: "AAPL, MSFT".into(),
             battery_hub: false,
             battery_hub_hidden: true,
+            battery_names: Default::default(),
+            battery_shown: Default::default(),
             battery_motion: true,
             stocks_scroll: true,
             steam_downloads: false,
