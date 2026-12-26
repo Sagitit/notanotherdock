@@ -249,7 +249,8 @@ pub enum How {
     Grow,
     /// A menu: comes quickly out of the spot that was clicked, and fades away.
     Menu,
-    /// A panel of the dock's pill: comes out of it as a menu does, and goes back into it.
+    /// A panel of the dock's pill, the hidden icons or a folder: comes out of what was clicked as a
+    /// menu does, and goes back into it.
     Rise,
     /// A widget's panel: from a bit over half its size, a touch past it, and settled.
     Pop,

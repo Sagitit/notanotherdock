@@ -209,6 +209,8 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         unsafe {
             let _ = KillTimer(o.hwnd, TIMER_HIDE);
         }
+        // With liquid glass it comes out of its button and goes back into it, like the other panels.
+        o.stage.how = crate::morph::How::Rise;
         o.stage.grow(o.hwnd, &o.gfx.compositor, &o.glass(), true);
         o.hwnd
     });
