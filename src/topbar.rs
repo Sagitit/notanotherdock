@@ -124,6 +124,9 @@ struct Words {
     pulled: Option<bool>,
     /// Dark letters (for a light wallpaper) instead of white.
     ink: bool,
+    /// How strong the shade behind the letters is (percent), where the wallpaper alone would
+    /// leave them hard to read.
+    shade: u8,
 }
 
 #[derive(Clone)]
@@ -422,6 +425,7 @@ struct Bar {
     frost: SpriteVisual,
     fade: SpriteVisual,
     veil: SpriteVisual,
+    shade: SpriteVisual,
     held: Option<Held>,
     frost_tint: CompositionColorBrush,
     shown: Words,
@@ -637,7 +641,7 @@ pub fn wallpaper_changed() {
 
 pub fn theme_changed() {
     each(|b| {
-        b.tint();
+        b.frosted();
         b.refresh();
     });
 }
@@ -735,8 +739,11 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
     let text = c.CreateSpriteVisual()?;
     text.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
     text.SetBrush(&brush)?;
+    let shade = c.CreateSpriteVisual()?;
+    shade.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+    shade.SetOpacity(0.0)?;
     let layers = gfx.root.Children()?;
-    for layer in [&frost, &fade, &veil] {
+    for layer in [&shade, &frost, &fade, &veil] {
         layers.InsertAtTop(layer)?;
     }
     // What stays in one place all day, together, so OLED care can move it.
@@ -767,6 +774,7 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         frost,
         fade,
         veil,
+        shade,
         held: None,
         frost_tint,
         shown: Words::default(),
@@ -835,7 +843,7 @@ impl Bar {
             if m != self.monitor || self.size == (0, 0) {
                 let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, m.left, m.top, m.right - m.left, 30, SWP_NOACTIVATE);
             }
-            let s = GetDpiForWindow(self.hwnd).max(96) as f32 / 96.0 * BAR_CFG.with(|c| c.borrow().scale());
+            let s = GetDpiForWindow(self.hwnd).max(96) as f32 / 96.0 * BAR_CFG.with(|c| c.borrow().scale()) * crate::access::text_scale();
             let size = (m.right - m.left, (HEIGHT * s).round() as i32);
             if self.reservation.place_top(m, size.1).is_none() {
                 crate::health::log("the top bar couldn't keep windows below it");
@@ -896,7 +904,7 @@ impl Bar {
 
     /// The background its style asks for. A clear one frosts over while a window reaches under it.
     fn frosted(&self) {
-        let style = BAR_CFG.with(|c| c.borrow().style.clone());
+        let style = bar_style();
         let full = matches!(style.as_str(), "blur") || self.covered;
         let progressive = style == "progressive";
         let _ = self.frost.SetOpacity(if full && !progressive && style != "solid" { 1.0 } else { 0.0 });
@@ -907,7 +915,7 @@ impl Bar {
 
     fn tint(&self) {
         let (r, g, b) = if crate::settings::panel_dark() { (28, 28, 30) } else { (246, 246, 248) };
-        let style = BAR_CFG.with(|c| c.borrow().style.clone());
+        let style = bar_style();
         let strength = match style.as_str() {
             "solid" => 255,
             "blur" => 120,
@@ -932,6 +940,27 @@ impl Bar {
         let _ = veil();
     }
 
+    /// A soft shade under the letters, dark under white ones and light under dark ones, fading
+    /// out at the bar's lower edge. It stands still: drawn only when it changes.
+    fn shade_behind(&self, percent: u8, dark_letters: bool) {
+        let _ = (|| -> Result<()> {
+            if percent == 0 {
+                return self.shade.SetOpacity(0.0);
+            }
+            let c = &self.gfx.compositor;
+            let v = if dark_letters { 255 } else { 0 };
+            let a = (percent as f32 * 2.55).round() as u8;
+            let fade = c.CreateLinearGradientBrush()?;
+            fade.SetStartPoint(v2(0.0, 0.0))?;
+            fade.SetEndPoint(v2(0.0, 1.0))?;
+            for (at, share) in [(0.0, 1.0), (0.72, 1.0), (1.0, 0.0)] {
+                fade.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color((v, v, v, (a as f32 * share) as u8)))?)?;
+            }
+            self.shade.SetBrush(&fade)?;
+            self.shade.SetOpacity(1.0)
+        })();
+    }
+
     /// Its letters stand on its own background (the theme decides their colour), not on the
     /// wallpaper.
     fn backed(&self) -> bool {
@@ -942,6 +971,7 @@ impl Bar {
         let now = crate::status::read();
         let icons = crate::tray::visible();
         let mut look = BAR_CFG.with(|c| c.borrow().clone());
+        look.style = bar_style();
         if let Some(h) = &self.held && let (Part::Widget(id), Some(stretch)) = (h.part, &h.stretch) {
             look.widgets.insert(id.key().into(), SIZES[stretch.now].0.into());
         }
@@ -957,6 +987,9 @@ impl Bar {
             }
         }
         let backed = self.covered || look.style != "clear";
+        // On the frost the theme decides, over the wallpaper what's behind it.
+        let ink = if backed { !crate::settings::panel_dark() } else { self.wallpaper.get().is_some_and(light_on_top) };
+        let shade = if backed { 0 } else { self.wallpaper.get().map_or(0, |p| shade_for(p, ink)) };
         Words {
             app: front_name(),
             widgets,
@@ -973,8 +1006,8 @@ impl Bar {
             battery: now.battery,
             clock: if look.date { format!("{}   {}", short_date(), now.time) } else { now.time },
             look,
-            // On the frost the theme decides, over the wallpaper what's behind it.
-            ink: if backed { !crate::settings::panel_dark() } else { self.wallpaper.get().is_some_and(light_on_top) },
+            ink,
+            shade,
         }
     }
 
@@ -993,6 +1026,9 @@ impl Bar {
         }
         let words = self.words();
         if words != self.shown && self.size.1 > 0 {
+            if (words.shade, words.ink) != (self.shown.shade, self.shown.ink) {
+                self.shade_behind(words.shade, words.ink);
+            }
             self.shown = words;
             match self.draw() {
                 Ok(()) => {
@@ -1631,6 +1667,34 @@ fn ring(ctx: &ID2D1DeviceContext, full: f32, r: &D2D_RECT_F, s: f32, ink: &ID2D1
 /// Whether the top of the wallpaper is so light that white letters would be hard to read.
 fn light_on_top(p: &crate::mica::Picture) -> bool {
     light_at(p, [0.0, 0.0, 1.0, 1.0 / 24.0])
+}
+
+/// The bar's background: as chosen, or solid when nothing may show through ("Transparency
+/// effects" off, or a contrast theme).
+fn bar_style() -> String {
+    if crate::access::opaque() { "solid".into() } else { BAR_CFG.with(|c| c.borrow().style.clone()) }
+}
+
+/// The least contrast small letters should have with what's behind them.
+const READABLE: f32 = 4.5;
+/// The most the shade may cover, so the wallpaper stays the wallpaper.
+const MOST_SHADE: f32 = 0.4;
+
+/// How strong (percent) a shade the bar's letters need over the top of this wallpaper: measured
+/// against its hardest parts (the brightest under white letters, the darkest under dark ones).
+fn shade_for(p: &crate::mica::Picture, dark_letters: bool) -> u8 {
+    let rows = ((p.h as usize) / 24).max(1).min(p.h as usize);
+    let mut greys: Vec<u8> = p.pixels.chunks_exact(4).take(rows * p.w as usize).map(|c| (0.0722 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.2126 * c[2] as f32) as u8).collect();
+    if greys.is_empty() {
+        return 0;
+    }
+    greys.sort_unstable();
+    let hardest = greys[(greys.len() - 1) * if dark_letters { 1 } else { 9 } / 10] as f32;
+    // The grey the letters read on, from the contrast formula.
+    let linear = if dark_letters { READABLE * 0.05 - 0.05 } else { 1.05 / READABLE - 0.05 };
+    let wanted = 255.0 * (1.055 * linear.powf(1.0 / 2.4) - 0.055);
+    let needed = if dark_letters { (wanted - hardest) / (255.0 - hardest).max(1.0) } else { (hardest - wanted) / hardest.max(1.0) };
+    (needed.clamp(0.0, MOST_SHADE) * 100.0).round() as u8
 }
 
 /// The same for a part of it: left, top, right and bottom, as shares (0-1) of the display.
@@ -2507,6 +2571,16 @@ fn the_bar_frosts_only_for_windows_reaching_under_it() {
     assert!(!reaches(&at(0, 29, 1920, 1080), &bar));
     assert!(reaches(&at(300, 10, 900, 700), &bar));
     assert!(!reaches(&at(1920, 0, 3840, 1080), &bar), "one on the next display");
+}
+
+#[test]
+fn a_shade_only_where_the_letters_are_hard_to_read() {
+    let of = |v: u8| crate::mica::Picture { pixels: [v, v, v, 255].repeat(160 * 90), w: 160, h: 90 };
+    assert_eq!(shade_for(&of(40), false), 0);
+    assert_eq!(shade_for(&of(230), true), 0);
+    // A beige wallpaper: white letters need some help, not much more than a quarter.
+    assert!((25..=32).contains(&shade_for(&of(167), false)), "{}", shade_for(&of(167), false));
+    assert_eq!(shade_for(&of(255), false), 40);
 }
 
 #[test]
