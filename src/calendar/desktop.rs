@@ -28,6 +28,7 @@ use windows::core::*;
 const CLASS: PCWSTR = w!("HarborDockDesktopWidget");
 const WM_APP_PUT: u32 = WM_APP + 61;
 const WM_APP_LOOK: u32 = WM_APP + 62;
+const WM_APP_GROW: u32 = WM_APP + 63;
 const TIMER_TICK: usize = 1;
 const TIMER_HINT: usize = 2;
 const TIMER_ROOM: usize = 3;
@@ -273,6 +274,63 @@ struct Card {
     readers: Readers,
     /// What its picture was drawn from.
     drawn: Option<(Facts, String, bool)>,
+    /// On its way from one size to another.
+    grow: Option<Grow>,
+}
+
+/// A card's picture, shadow room and all, and where its corner goes.
+struct Shot {
+    pixels: Vec<u8>,
+    w: i32,
+    h: i32,
+    at: POINT,
+}
+
+/// A change of size as it's seen: the card's frame goes from one to the other while the old
+/// picture fades into the new one. Both are drawn once; each frame only mixes them.
+struct Grow {
+    from: Shot,
+    to: Shot,
+    since: std::time::Instant,
+    frames: crate::frames::FrameClock,
+}
+
+/// `shot` drawn `w` x `h`, added into `out` at `share` of 256.
+fn mix(out: &mut [u8], w: i32, h: i32, shot: &Shot, share: u32) {
+    if share == 0 {
+        return;
+    }
+    // Where each column reads from, in 256ths.
+    let along = |i: i32, to: i32, from: i32| {
+        let at = ((i as i64 * 2 + 1) * from as i64 * 128 / to as i64 - 128).clamp(0, (from as i64 - 1) * 256) as usize;
+        (at >> 8, (at >> 8).min(from as usize - 1), ((at >> 8) + 1).min(from as usize - 1), (at & 255) as u32)
+    };
+    let columns: Vec<_> = (0..w).map(|x| along(x, w, shot.w)).collect();
+    let line = shot.w as usize * 4;
+    for (y, row) in out.chunks_exact_mut(w as usize * 4).enumerate().take(h as usize) {
+        let (_, y0, y1, fy) = along(y as i32, h, shot.h);
+        let (a, b) = (&shot.pixels[y0 * line..][..line], &shot.pixels[y1 * line..][..line]);
+        for (px, &(_, x0, x1, fx)) in row.chunks_exact_mut(4).zip(&columns) {
+            for c in 0..4 {
+                let top = a[x0 * 4 + c] as u32 * (256 - fx) + a[x1 * 4 + c] as u32 * fx;
+                let foot = b[x0 * 4 + c] as u32 * (256 - fx) + b[x1 * 4 + c] as u32 * fx;
+                let v = (top * (256 - fy) + foot * fy) >> 16;
+                px[c] = (px[c] as u32 + ((v * share) >> 8)).min(255) as u8;
+            }
+        }
+    }
+}
+
+/// The picture `t` (0-1) of the way from `from` to `to`.
+fn between(from: &Shot, to: &Shot, t: f32) -> Shot {
+    let lerp = |a: i32, b: i32| a + ((b - a) as f32 * t).round() as i32;
+    let (w, h) = (lerp(from.w, to.w), lerp(from.h, to.h));
+    let mut pixels = vec![0; (w * h * 4) as usize];
+    // (The old one is gone by the time the frame is most of the way there.)
+    let new = ((t * 1.6).min(1.0) * 256.0) as u32;
+    mix(&mut pixels, w, h, from, 256 - new);
+    mix(&mut pixels, w, h, to, new);
+    Shot { pixels, w, h, at: POINT { x: lerp(from.at.x, to.at.x), y: lerp(from.at.y, to.at.y) } }
 }
 
 impl Card {
@@ -301,6 +359,9 @@ impl Card {
             String::new()
         };
         let dark = crate::settings::theme().0;
+        if !anyway && self.grow.is_some() {
+            return;
+        }
         if !anyway && self.drawn.as_ref().is_some_and(|d| d.0 == self.facts && d.1 == time && d.2 == dark) {
             return;
         }
@@ -309,21 +370,38 @@ impl Card {
         }
     }
 
-    /// Draws what was last read, where the card is now.
-    fn paint(&self, canvas: &Canvas, walls: &mut Vec<Wall>, glass: bool) -> bool {
+    /// What was last read, drawn where the card is now.
+    fn shot(&self, canvas: &Canvas, walls: &mut Vec<Wall>, glass: bool) -> Option<Shot> {
         let (w, h) = pixels_of(self.size, self.s);
         let room = (SHADOW * self.s).round() as i32;
         let (kind, size, facts, at) = (self.kind, self.size, &self.facts, POINT { x: self.at.0, y: self.at.1 });
         let glass = glass.then(|| (wall(walls, POINT { x: at.x + w / 2, y: at.y + h / 2 }), at));
         match canvas.picture(w + 2 * room, h + 2 * room, self.s, room as f32, |pen| card(pen, facts, kind, size, glass)) {
-            Ok(pixels) => {
-                present(self.hwnd, &pixels, w + 2 * room, h + 2 * room, POINT { x: at.x - room, y: at.y - room });
-                true
-            }
+            Ok(pixels) => Some(Shot { pixels, w: w + 2 * room, h: h + 2 * room, at: POINT { x: at.x - room, y: at.y - room } }),
             Err(e) => {
                 crate::health::log(&format!("a desktop widget couldn't be drawn: {}", e.message()));
-                false
+                None
             }
+        }
+    }
+
+    /// Draws what was last read, where the card is now.
+    fn paint(&self, canvas: &Canvas, walls: &mut Vec<Wall>, glass: bool) -> bool {
+        self.shot(canvas, walls, glass).inspect(|s| present(self.hwnd, &s.pixels, s.w, s.h, s.at)).is_some()
+    }
+
+    /// The next picture of its way to a new size; the last one ends it.
+    fn step(&mut self) {
+        let Some(g) = &self.grow else { return };
+        let lasts = crate::motion::msf(260.0, crate::motion::Kind::Popup).max(1.0);
+        let t = (g.since.elapsed().as_secs_f32() * 1000.0 / lasts).min(1.0);
+        if t >= 1.0 {
+            present(self.hwnd, &g.to.pixels, g.to.w, g.to.h, g.to.at);
+            self.grow = None;
+        } else {
+            // (Quick away, gently into place.)
+            let s = between(&g.from, &g.to, 1.0 - (1.0 - t).powi(3));
+            present(self.hwnd, &s.pixels, s.w, s.h, s.at);
         }
     }
 }
@@ -432,14 +510,32 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
                 Some(i) => i,
                 None => {
                     let Some(hwnd) = window(WINDOW_EX_STYLE(0)) else { continue };
-                    d.cards.push(Card { hwnd, kind: tile.kind, size: tile.size, saved: (x, y), at, s, facts: no_facts(), readers: Vec::new(), drawn: None });
+                    d.cards.push(Card { hwnd, kind: tile.kind, size: tile.size, saved: (x, y), at, s, facts: no_facts(), readers: Vec::new(), drawn: None, grow: None });
                     d.cards.len() - 1
                 }
             };
             let c = &mut d.cards[i];
             let fresh = c.drawn.is_none();
-            (c.size, c.saved, c.at, c.s, c.drawn) = (tile.size, (x, y), at, s, None);
-            c.draw(&d.canvas, &mut d.walls, cfg, true);
+            // (Already on its way there: let it arrive.)
+            if c.grow.is_some() && (c.size, c.at, c.s) == (tile.size, at, s) {
+                c.saved = (x, y);
+                continue;
+            }
+            // A card that changes size is seen to, from how it looked to how it will.
+            let from = (!fresh && c.size != tile.size && !crate::motion::reduced()).then(|| c.shot(&d.canvas, &mut d.walls, glassy(cfg))).flatten();
+            (c.size, c.saved, c.at, c.s, c.drawn, c.grow) = (tile.size, (x, y), at, s, None, None);
+            match from {
+                Some(from) => {
+                    read_facts(&mut c.facts, &mut c.readers, cfg, &[c.kind], 0, true);
+                    if let Some(to) = c.shot(&d.canvas, &mut d.walls, glassy(cfg)) {
+                        let frames = crate::frames::FrameClock::new();
+                        frames.start(c.hwnd, WM_APP_GROW);
+                        c.grow = Some(Grow { from, to, since: std::time::Instant::now(), frames });
+                        c.drawn = Some((c.facts.clone(), String::new(), crate::settings::theme().0));
+                    }
+                }
+                None => c.draw(&d.canvas, &mut d.walls, cfg, true),
+            }
             if fresh {
                 show(c.hwnd);
                 order(c.hwnd);
@@ -648,9 +744,12 @@ pub(crate) fn carry_card(kind: Kind, size: Size, own: Option<HWND>) {
         } else if new {
             c.ghost = window(WS_EX_TRANSPARENT | WS_EX_TOPMOST);
         }
+        // (Near a place it'd line up with, it goes there itself.)
+        let (x, y) = magnet(d, kind, size, (at.x - w / 2, at.y - h / 2));
+        let Some(c) = &mut d.carry else { return };
         if let Some(g) = c.ghost {
             let room = (SHADOW * s).round() as i32;
-            let left = POINT { x: at.x - w / 2, y: at.y - h / 2 };
+            let left = POINT { x, y };
             if new || glass {
                 // (Glass shows what's behind it, so it's drawn again wherever it goes.)
                 let behind = glass.then(|| (wall(&mut d.walls, at), left));
@@ -665,7 +764,8 @@ pub(crate) fn carry_card(kind: Kind, size: Size, own: Option<HWND>) {
                 show(g);
             }
         }
-        areas(d, (at.x - w / 2, at.y - h / 2));
+        let shown = if own.is_some() { (at.x - w / 2, at.y - h / 2) } else { (x, y) };
+        areas(d, shown);
     });
 }
 
@@ -799,6 +899,18 @@ fn zone_at(cfg: &Config, at: POINT, kind: Kind) -> Zone {
     }
 }
 
+/// Where what's carried is shown: at the mouse, or, close to where it'd come to rest on the
+/// desktop, there.
+fn magnet(d: &Desk, kind: Kind, size: Size, at: (i32, i32)) -> (i32, i32) {
+    if zone_at(&d.cfg, cursor(), kind) != Zone::Desktop {
+        return at;
+    }
+    let (_, _, s) = screen(cursor());
+    let to = landing(d, kind, size, at);
+    let near = (20.0 * s) as i32;
+    if (to.0 - at.0).abs() <= near && (to.1 - at.1).abs() <= near { to } else { at }
+}
+
 /// Shows the places something carried can go, and lights the one it's over.
 fn areas(d: &mut Desk, at: (i32, i32)) {
     let Some(carry) = &d.carry else { return };
@@ -831,8 +943,9 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
             }
         }
     }
-    // Where on the desktop it'd come to rest.
-    let spot = (zone == Zone::Desktop).then(|| landing(d, kind, size, at));
+    // Where on the desktop it'd come to rest, outlined when that's somewhere else than it is:
+    // under the card itself the outline only makes it look like two.
+    let spot = (zone == Zone::Desktop).then(|| landing(d, kind, size, at)).filter(|spot| *spot != at);
     let (w, h) = pixels_of(size, s);
     let Some(c) = &mut d.carry else { return };
     match spot {
@@ -1065,9 +1178,9 @@ fn moved(hwnd: HWND) {
             return None;
         }
         p.moved = true;
-        let at = (p.at.0 + dx, p.at.1 + dy);
-        d.cards[i].at = at;
+        let p_at = p.at;
         let (kind, size) = (d.cards[i].kind, d.cards[i].size);
+        d.cards[i].grow = None;
         if d.carry.is_none() {
             d.carry = Some(Carry { kind, size, ghost: None, facts: no_facts(), zones: None, under: Some(hwnd), slot: None });
             // It lets the mouse through while it's carried, to see what's under it, and comes
@@ -1077,6 +1190,8 @@ fn moved(hwnd: HWND) {
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
+        let at = magnet(d, kind, size, (p_at.0 + dx, p_at.1 + dy));
+        d.cards[i].at = at;
         areas(d, at);
         // Glass shows what's behind it: drawn again as it goes.
         if glassy(&d.cfg) {
@@ -1192,6 +1307,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
         }
         WM_APP_PUT => put_pending(),
+        WM_APP_GROW => {
+            with(|d| {
+                if let Some(c) = d.cards.iter_mut().find(|c| c.hwnd == hwnd)
+                    && c.grow.as_ref().is_some_and(|g| g.frames.arrived(hwnd, WM_APP_GROW, wp.0))
+                {
+                    c.step();
+                }
+            });
+        }
         WM_APP_LOOK => look(),
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
@@ -1221,4 +1345,17 @@ fn cards_keep_out_from_under_the_dock_and_the_bar() {
     let left = RECT { left: 0, top: 100, right: 70, bottom: 600 };
     let got = clear_of(mon, mon, [dock, bar, left].into_iter());
     assert_eq!((got.left, got.top, got.right, got.bottom), (70, 30, 1000, 620));
+}
+
+#[test]
+fn a_card_changing_size_goes_from_one_picture_to_the_other() {
+    let shot = |w: i32, h: i32, v: u8, x: i32| Shot { pixels: vec![v; (w * h * 4) as usize], w, h, at: POINT { x, y: 0 } };
+    let (from, to) = (shot(10, 10, 200, 0), shot(30, 20, 100, 40));
+    let start = between(&from, &to, 0.0);
+    assert!(start.w == 10 && start.h == 10 && start.pixels.iter().all(|p| *p == 200));
+    let end = between(&from, &to, 1.0);
+    assert!(end.w == 30 && end.h == 20 && end.at.x == 40 && end.pixels.iter().all(|p| *p == 100));
+    // Halfway, the frame is halfway and the picture is mostly the new one, with no holes.
+    let half = between(&from, &to, 0.5);
+    assert!(half.w == 20 && half.h == 15 && half.at.x == 20 && half.pixels.iter().all(|p| (100..130).contains(p)), "{:?}", half.pixels[0]);
 }
