@@ -31,9 +31,15 @@ pub const TIMER_RESUME_FADE: usize = 5;
 
 /// Motion (ms), close to WinUI's: flyouts open in ~250 ms with a strong ease-out.
 fn open_ms() -> u32 {
+    if crate::motion::soft() {
+        return crate::motion::ms(320, crate::motion::Kind::Preview);
+    }
     crate::motion::ms(pop_spring().1.round() as u32, crate::motion::Kind::Preview)
 }
 fn close_ms() -> u32 {
+    if crate::motion::soft() {
+        return crate::motion::ms(80, crate::motion::Kind::Preview);
+    }
     crate::motion::ms(170, crate::motion::Kind::Preview)
 }
 
@@ -576,7 +582,7 @@ impl Preview {
             // (Still going away: it turns round from where it is. Reduce motion: no growing.)
             let closing = self.closing_until.is_some_and(|t| Instant::now() < t);
             if !closing {
-                let k = if self.fade_only() { 1.0 } else { 0.35 };
+                let k = if self.fade_only() { 1.0 } else if crate::motion::soft() { 0.6 } else { 0.35 };
                 let _ = self.panel.SetScale(v3(k, k, 1.0));
                 let _ = self.panel.SetOpacity(0.0);
             }
@@ -954,6 +960,14 @@ impl Preview {
                 a.SetDuration(ms(1))?;
                 fade.InsertKeyFrame(1.0, 1.0)?;
                 fade.SetDuration(ms(crate::motion::ms(160, crate::motion::Kind::Preview)))?;
+            } else if open && crate::motion::soft() {
+                // To a touch past its width, and back.
+                let soft = c.CreateCubicBezierEasingFunction(v2(0.2, 0.7), v2(0.3, 1.0))?;
+                a.InsertKeyFrameWithEasingFunction(0.52, v3(1.019, 1.0, 1.0), &soft)?;
+                a.InsertKeyFrameWithEasingFunction(1.0, v3(1.0, 1.0, 1.0), &soft)?;
+                a.SetDuration(ms(open_ms()))?;
+                fade.InsertKeyFrame(1.0, 1.0)?;
+                fade.SetDuration(ms(crate::motion::ms(100, crate::motion::Kind::Preview)))?;
             } else if open {
                 let linear = c.CreateLinearEasingFunction()?;
                 for &(t, k) in frames.iter().skip(1) {
@@ -967,7 +981,7 @@ impl Preview {
                 fade.SetDuration(ms(crate::motion::ms(80, crate::motion::Kind::Preview)))?;
             } else {
                 let ease = c.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(0.9, 0.5))?;
-                let k = if still { 1.0 } else { 0.4 };
+                let k = if still || crate::motion::soft() { 1.0 } else { 0.4 };
                 a.InsertKeyFrameWithEasingFunction(1.0, v3(k, k, 1.0), &ease)?;
                 a.SetDuration(ms(close_ms()))?;
                 fade.InsertKeyFrame(1.0, 0.0)?;

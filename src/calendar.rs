@@ -501,6 +501,7 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         unsafe {
             let _ = KillTimer(c.hwnd, TIMER_HIDE);
         }
+        c.stage.how = crate::morph::How::Center;
         c.stage.grow(c.hwnd, &c.gfx.compositor, &c.glass(), true);
         c.hwnd
     });
@@ -702,6 +703,11 @@ impl Calendar {
             } else {
                 RECT { top: panel.bottom - most.max(h), ..panel }
             };
+            // With liquid glass the notification center is at the screen's right edge, with or
+            // without the bar at the top, and slides in from there.
+            if self.soft && !self.down && !crate::config::Config::load().0.layout.dock_edge.side() {
+                panel = RECT { left: screen.right - w, right: screen.right, ..panel };
+            }
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, room, s);
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             self.win_h = h as f32;

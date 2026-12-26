@@ -224,8 +224,52 @@ fn ltwh(r: RECT) -> [f32; 4] {
     [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32]
 }
 
+/// The visual everything in the pop-up's window hangs from.
+fn window_of(g: &Glass) -> Option<ContainerVisual> {
+    let mut v = g.panel.clone();
+    while let Ok(parent) = v.Parent() {
+        v = parent;
+    }
+    Some(v)
+}
+
+/// Puts the window's picture `x` pixels to the right.
+fn slide_window(g: &Glass, x: f32) {
+    if let Some(window) = window_of(g) {
+        let _ = window.StopAnimation(&HSTRING::from("Offset"));
+        let _ = window.SetOffset(v3(x, 0.0, 0.0));
+    }
+}
+
+/// How a pop-up comes and goes with liquid glass (see [`Stage::soft_move`]).
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum How {
+    /// Grows out of what was clicked, as with every other glass.
+    #[default]
+    Grow,
+    /// A menu: there at once, and fades away.
+    Menu,
+    /// A widget's panel: from a bit over half its size, a touch past it, and settled.
+    Pop,
+    /// Quick settings: fades in, almost in place.
+    Quick,
+    /// The notification center: slides in from the edge of the screen.
+    Center,
+}
+
+/// Coming and going, in ms at normal speed.
+const POP_MS: (u32, u32) = (320, 80);
+const QUICK_MS: (u32, u32) = (300, 200);
+const CENTER_MS: (u32, u32) = (380, 230);
+const MENU_AWAY_MS: u32 = 120;
+
 /// Where a pop-up's window and panel are, and its grow and shrink.
 pub struct Stage {
+    pub how: How,
+    /// The glass is where it sets off from, not yet moving.
+    posed: Cell<bool>,
+    /// How long the last [`Stage::soft_move`] takes (ms).
+    lasts: Cell<u32>,
     pub dock_search: bool,
     pub rise:bool,
     search_return:CubicBezierEasingFunction,
@@ -297,6 +341,9 @@ impl Stage {
             open_ease: c.CreateCubicBezierEasingFunction(v2(0.25, 1.0), v2(0.3, 1.08))?,
             // Speeds up as it sinks back into the shape (the contents gone first).
             close_ease: c.CreateCubicBezierEasingFunction(v2(0.45, 0.0), v2(0.8, 0.45))?,
+            how: How::Grow,
+            posed: Cell::new(false),
+            lasts: Cell::new(0),
             // Quick to start, gentle to land, no overshoot (it must stay inside the window).
             slide_ease: c.CreateCubicBezierEasingFunction(v2(0.2, 0.9), v2(0.3, 1.0))?,
         })
@@ -398,7 +445,7 @@ impl Stage {
 
     /// Still growing.
     pub fn moving(&self) -> bool {
-        let lasts = if self.hang { (self.flight.get().lasts() as u32).max(open_ms()) } else { open_ms() };
+        let lasts = if self.soft_how() != How::Grow { self.lasts.get() } else if self.hang { (self.flight.get().lasts() as u32).max(open_ms()) } else { open_ms() };
         self.opened.get().is_some_and(|t| t.elapsed().as_millis() < lasts as u128)
     }
 
@@ -555,6 +602,8 @@ impl Stage {
 
     /// Puts the panel straight in place, open, with nothing moving.
     pub fn rest(&self, g: &Glass) {
+        self.posed.set(false);
+        slide_window(g, 0.0);
         let _ = g.panel.StopAnimation(&HSTRING::from("Opacity"));
         let _ = g.panel.SetOpacity(1.0);
         let _ = g.panel.StopAnimation(&HSTRING::from(SCALE));
@@ -613,6 +662,146 @@ impl Stage {
         };
         if run().is_err() {
             self.rest(g);
+        }
+    }
+
+    fn soft_how(&self) -> How {
+        if !crate::motion::soft() || self.dock_search { How::Grow } else { self.how }
+    }
+
+    /// Liquid glass's own comings and goings. Only the finished glass is moved, scaled or faded:
+    /// its bend is never worked out again on the way. (For the slide, the whole window's picture
+    /// moves, so each piece of glass keeps the view of where it lands.)
+    fn soft_move(&self, hwnd: HWND, c: &Compositor, g: &Glass, how: How, open: bool) {
+        let still = crate::motion::reduced();
+        let width = (self.panel.right - self.panel.left) as f32;
+        let height = (self.panel.bottom - self.panel.top) as f32;
+        // Only a panel at the side of the screen slides in from there.
+        let screen = unsafe {
+            let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromRect(&self.panel, MONITOR_DEFAULTTONEAREST), &mut info);
+            info.rcMonitor
+        };
+        let how = if how == How::Center && screen.right - self.panel.right > width as i32 / 4 { How::Quick } else { how };
+        let out = (self.frame.right - self.panel.left) as f32;
+        let (coming, going) = match how {
+            How::Pop => POP_MS,
+            How::Quick => QUICK_MS,
+            How::Center => CENTER_MS,
+            _ => (0, MENU_AWAY_MS),
+        };
+        let time = |v: u32| crate::motion::ms(v, crate::motion::Kind::Popup).max(1);
+        // Pop-ups grow from the side of what was clicked.
+        let above = self.panel.bottom <= self.from.top;
+        let middle = v3(width / 2.0, if above { height } else { 0.0 }, 0.0);
+        let small = match how {
+            How::Pop if !still => 0.6,
+            How::Quick if !still => 0.92,
+            _ => 1.0,
+        };
+        let fresh = self.jumped.replace(false) || !unsafe { IsWindowVisible(hwnd) }.as_bool();
+        if open {
+            if fresh {
+                self.rest(g);
+                self.clip(hwnd, None);
+                self.opened.set(Some(Instant::now()));
+                if how != How::Menu {
+                    let _ = g.panel.SetCenterPoint(middle);
+                    let _ = g.panel.SetScale(v3(small, small, 1.0));
+                    let _ = g.panel.SetOpacity(0.0);
+                    if how == How::Center && !still {
+                        slide_window(g, out);
+                    }
+                    self.posed.set(true);
+                    self.waiting.set(true);
+                    soon(hwnd);
+                    return;
+                }
+            }
+            // (Not yet started, or already on its way: only its size may have changed.)
+            let posed = self.posed.get();
+            if self.waiting.get() || (!posed && self.opened.get().is_some()) {
+                self.hold(g);
+                if how == How::Menu {
+                    unsafe { SetTimer(hwnd, TIMER_SETTLE, 20, None) };
+                }
+                return;
+            }
+        }
+        unsafe {
+            let _ = KillTimer(hwnd, TIMER_START);
+            let _ = KillTimer(hwnd, TIMER_SETTLE);
+        }
+        self.posed.set(false);
+        self.waiting.set(false);
+        self.opened.set(open.then(Instant::now));
+        self.clip(hwnd, None);
+        if open {
+            self.hold(g);
+            if how == How::Menu {
+                let _ = g.panel.StopAnimation(&HSTRING::from(SCALE));
+                let _ = g.panel.StopAnimation(&HSTRING::from("Opacity"));
+                let _ = g.panel.SetScale(v3(1.0, 1.0, 1.0));
+                let _ = g.panel.SetOpacity(1.0);
+                self.lasts.set(0);
+                unsafe { SetTimer(hwnd, TIMER_SETTLE, 20, None) };
+                return;
+            }
+        }
+        let lasts = time(if still { 140 } else if open { coming } else { going });
+        self.lasts.set(if open { lasts } else { 0 });
+        if open {
+            unsafe { SetTimer(hwnd, TIMER_SETTLE, lasts + 20, None) };
+        }
+        let start = HSTRING::from("this.StartingValue");
+        let run = || -> Result<()> {
+            let ease = |a: f32, b: f32, x: f32, y: f32| c.CreateCubicBezierEasingFunction(v2(a, b), v2(x, y));
+            let out_ease = ease(0.2, 0.7, 0.3, 1.0)?;
+            let alpha = c.CreateScalarKeyFrameAnimation()?;
+            alpha.InsertExpressionKeyFrame(0.0, &start)?;
+            if open {
+                // Pop: solid by 100 of its 320 ms.
+                alpha.InsertKeyFrame(match how { How::Pop if !still => 0.31, How::Center if !still => 0.02, _ => 1.0 }, 1.0)?;
+            } else {
+                if how == How::Center && !still {
+                    alpha.InsertExpressionKeyFrame(0.98, &start)?;
+                }
+                alpha.InsertKeyFrame(1.0, 0.0)?;
+            }
+            alpha.SetDuration(ms(lasts))?;
+            if open && how == How::Pop && !still {
+                let grow = c.CreateVector3KeyFrameAnimation()?;
+                grow.InsertExpressionKeyFrame(0.0, &start)?;
+                grow.InsertKeyFrameWithEasingFunction(0.52, v3(1.019, 1.019, 1.0), &out_ease)?;
+                grow.InsertKeyFrameWithEasingFunction(1.0, v3(1.0, 1.0, 1.0), &ease(0.4, 0.0, 0.3, 1.0)?)?;
+                grow.SetDuration(ms(lasts))?;
+                g.panel.StartAnimation(&HSTRING::from(SCALE), &grow)?;
+            }
+            if open && how == How::Quick && !still {
+                let grow = c.CreateVector3KeyFrameAnimation()?;
+                grow.InsertExpressionKeyFrame(0.0, &start)?;
+                grow.InsertKeyFrameWithEasingFunction(1.0, v3(1.0, 1.0, 1.0), &out_ease)?;
+                grow.SetDuration(ms(time(175)))?;
+                g.panel.StartAnimation(&HSTRING::from(SCALE), &grow)?;
+            }
+            if how == How::Center && !still {
+                if let Some(window) = window_of(g) {
+                    let slide = c.CreateVector3KeyFrameAnimation()?;
+                    slide.InsertExpressionKeyFrame(0.0, &start)?;
+                    let curve = if open { ease(0.2, 0.8, 0.2, 1.0)? } else { ease(0.4, 0.0, 0.8, 0.4)? };
+                    slide.InsertKeyFrameWithEasingFunction(1.0, v3(if open { 0.0 } else { out }, 0.0, 0.0), &curve)?;
+                    slide.SetDuration(ms(lasts))?;
+                    window.StartAnimation(&HSTRING::from("Offset"), &slide)?;
+                }
+            }
+            g.panel.StartAnimation(&HSTRING::from("Opacity"), &alpha)
+        };
+        if run().is_err() {
+            if open {
+                self.rest(g);
+            } else {
+                let _ = g.panel.SetOpacity(0.0);
+            }
         }
     }
 
@@ -801,6 +990,10 @@ impl Stage {
     /// showing yet (or moved since) starts right at the shape; one showing carries on, or turns
     /// round, from where it is.
     pub fn grow(&self, hwnd: HWND, c: &Compositor, g: &Glass, open: bool) {
+        let how = self.soft_how();
+        if how != How::Grow {
+            return self.soft_move(hwnd, c, g, how, open);
+        }
         if self.hang {
             return self.drop(hwnd, c, g, open);
         }
