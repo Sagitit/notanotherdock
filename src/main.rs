@@ -1066,6 +1066,11 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         // Woken from sleep, or the clock was changed: the right picture at once.
         WM_POWERBROADCAST | WM_TIMECHANGE => unsafe {
             scene_look(hwnd);
+            // Back from sleep: the displays may not be what they were, and the bar along the
+            // top may have to be made again.
+            if msg == WM_POWERBROADCAST && (wp.0 as u32 == PBT_APMRESUMEAUTOMATIC || wp.0 as u32 == PBT_APMRESUMESUSPEND) {
+                sync_soon();
+            }
             DefWindowProcW(hwnd, msg, wp, lp)
         },
         WM_APP_SYNC_DOCKS => {

@@ -479,6 +479,8 @@ thread_local! {
     static BRIEFS: RefCell<Vec<(WidgetId, Brief)>> = const { RefCell::new(Vec::new()) };
     static WIDGET_CFG: RefCell<WidgetsConfig> = RefCell::default();
     static CAPSULES: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Times in a row a display that should have a bar didn't get one.
+    static TRIES: Cell<u32> = const { Cell::new(0) };
     static BAR_CFG: RefCell<BarConfig> = RefCell::default();
     /// Bars on their way out.
     static LEAVING: RefCell<Vec<Bar>> = const { RefCell::new(Vec::new()) };
@@ -535,13 +537,17 @@ pub fn sync(engine: &Rc<Engine>, cfg: &Config, docks: &[HMONITOR]) {
                     Ok(bar) => bars.push(bar),
                     Err(e) => {
                         crate::health::log(&format!("top bar couldn't be made: {}", e.message()));
-                        // The display went just now (asleep, unplugged): look again which there are.
-                        if !has_info(*mon) {
-                            crate::sync_soon();
-                        }
                     }
                 }
             }
+        }
+        // A display still waking up (or one that just went) has no bar yet: look again shortly,
+        // for up to a minute.
+        let missing = wanted.iter().any(|mon| !bars.iter().any(|b| b.hmon == *mon));
+        let tries = if missing { TRIES.get().saturating_add(1) } else { 0 };
+        TRIES.set(tries);
+        if (1..=60).contains(&tries) {
+            crate::sync_soon();
         }
         BAR_CFG.with(|c| *c.borrow_mut() = cfg.top_bar.clone());
         bars.iter_mut().for_each(Bar::place);
