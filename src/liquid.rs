@@ -153,9 +153,9 @@ struct Feed {
     /// Blur radius (at 100% scaling) and colour boost, from the settings.
     blur: f32,
     vivid: f32,
-    /// Light liquid glass: the dark parts of the copy are raised (see `lift_table`).
-    lift: bool,
-    /// The blur, colour and lift steps, made at the first draw and kept for the next.
+    /// How liquid glass bends the copy's brightness, to keep words readable.
+    tone: Tone,
+    /// The blur, colour and tone steps, made at the first draw and kept for the next.
     effects: std::cell::RefCell<Option<Effects>>,
 }
 
@@ -163,6 +163,7 @@ struct Effects {
     blur: ID2D1Effect,
     vivid: ID2D1Effect,
     lift: ID2D1Effect,
+    shade: ID2D1Effect,
 }
 
 impl Effects {
@@ -172,13 +173,17 @@ impl Effects {
             set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
             let vivid = ctx.CreateEffect(&CLSID_D2D1Saturation)?;
             vivid.SetInput(0, &blur.GetOutput()?, true);
-            let lift = ctx.CreateEffect(&CLSID_D2D1TableTransfer)?;
-            lift.SetInput(0, &vivid.GetOutput()?, true);
-            let table: Vec<u8> = lift_table().iter().flat_map(|v| v.to_le_bytes()).collect();
-            for colour in [D2D1_TABLETRANSFER_PROP_RED_TABLE, D2D1_TABLETRANSFER_PROP_GREEN_TABLE, D2D1_TABLETRANSFER_PROP_BLUE_TABLE] {
-                lift.SetValue(colour.0 as u32, D2D1_PROPERTY_TYPE_BLOB, &table)?;
-            }
-            Ok(Effects { blur, vivid, lift })
+            let curve = |table: [f32; 5]| -> Result<ID2D1Effect> {
+                let e = ctx.CreateEffect(&CLSID_D2D1TableTransfer)?;
+                e.SetInput(0, &vivid.GetOutput()?, true);
+                let table: Vec<u8> = table.iter().flat_map(|v| v.to_le_bytes()).collect();
+                for colour in [D2D1_TABLETRANSFER_PROP_RED_TABLE, D2D1_TABLETRANSFER_PROP_GREEN_TABLE, D2D1_TABLETRANSFER_PROP_BLUE_TABLE] {
+                    e.SetValue(colour.0 as u32, D2D1_PROPERTY_TYPE_BLOB, &table)?;
+                }
+                Ok(e)
+            };
+            let (lift, shade) = (curve(lift_table())?, curve(shade_table())?);
+            Ok(Effects { blur, vivid, lift, shade })
         }
     }
 }
@@ -247,6 +252,27 @@ fn lift_table() -> [f32; 5] {
 }
 
 const LIFT: f32 = 0.18;
+
+/// Its twin for dark liquid glass: what's bright behind the glass is lowered by up to `SHADE`, so
+/// white words stay readable over a pale or busy background while dark ones show as clear as before.
+fn shade_table() -> [f32; 5] {
+    [0.0, 0.25, 0.5, 0.75, 1.0].map(|x: f32| x - SHADE * x * x)
+}
+
+const SHADE: f32 = 0.22;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tone {
+    /// The other looks' steady blur: as it is.
+    Plain,
+    /// Light liquid glass (see `lift_table`).
+    Lift,
+    /// Dark liquid glass (see `shade_table`).
+    Shade,
+}
+
+/// Menus and panels hold words, so their glass is frostier than the dock's: this much more blur.
+const POPUP_FROST: f32 = 2.4;
 
 /// The part of window rectangle `window` (screen pixels) that shows, given the bounds of its
 /// window region (window pixels), with `pad` pixels round it.
@@ -413,22 +439,23 @@ impl Feed {
     /// The pieces of glass on this display, and the part of it each one shows (display pixels).
     fn pieces(&self) -> Vec<(isize, RECT)> {
         // The blur draws in what's just outside.
-        let soft = (self.blur * self.s * 3.0).ceil() as i32 + 1;
+        let soft = |frost: f32| (self.blur * frost * self.s * 3.0).ceil() as i32 + 1;
+        let popup = if self.tone == Tone::Plain { 1.0 } else { POPUP_FROST };
         let m = self.monitor;
         let display = RECT { left: 0, top: 0, right: m.right - m.left, bottom: m.bottom - m.top };
-        let part = |hwnd: isize, wr: RECT| {
+        let part = |hwnd: isize, wr: RECT, soft: i32| {
             let size = (wr.right - wr.left, wr.bottom - wr.top);
             let (x, y) = (wr.left - self.origin.x, wr.top - self.origin.y);
             let r = RECT { left: x - soft, top: y - soft, right: x + size.0 + soft, bottom: y + size.1 + soft };
             overlap(&r, &display).then(|| (hwnd, RECT { left: r.left.max(0), top: r.top.max(0), right: r.right.min(display.right), bottom: r.bottom.min(display.bottom) }))
         };
-        let mut all: Vec<_> = dock_rects(HWND(self.hwnd as *mut _), self.s).and_then(|(_, shown)| part(self.hwnd, shown)).into_iter().collect();
+        let mut all: Vec<_> = dock_rects(HWND(self.hwnd as *mut _), self.s).and_then(|(_, shown)| part(self.hwnd, shown, soft(1.0))).into_iter().collect();
         AREAS.with(|a| {
             let a = a.borrow();
             all.extend(a.values().filter(|a| unsafe { IsWindowVisible(a.hwnd) }.as_bool()).filter_map(|a| {
                 let mut wr = RECT::default();
                 unsafe { GetWindowRect(a.hwnd, &mut wr) }.ok()?;
-                part(a.hwnd.0 as isize, wr)
+                part(a.hwnd.0 as isize, wr, soft(popup))
             }));
         });
         all
@@ -728,7 +755,7 @@ impl Liquid {
                 s,
                 blur: 1.6,
                 vivid: 1.45,
-                lift: false,
+                tone: Tone::Plain,
                 effects: Default::default(),
             }));
             FEEDS.with(|f| f.borrow_mut().push(feed.clone()));
@@ -813,11 +840,11 @@ impl Liquid {
     }
 
     /// The blur and colour boost from the settings.
-    pub fn set_look(&self, blur: f32, vivid: f32, lift: bool) {
+    pub fn set_look(&self, blur: f32, vivid: f32, tone: Tone) {
         if let Ok(mut f) = self.feed.try_borrow_mut() {
             f.blur = blur;
             f.vivid = vivid;
-            f.lift = lift;
+            f.tone = tone;
         }
     }
 
@@ -899,7 +926,7 @@ impl Liquid {
             spare.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
         }
         let at = POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y };
-        paint(f, spare, None, at, size)?;
+        paint(f, spare, None, at, size, 1.0)?;
         let brush = old.Brush()?;
         old.SetBrush(&self.visual.Brush()?)?;
         self.visual.SetBrush(&brush)?;
@@ -928,7 +955,7 @@ impl Liquid {
         let whole = holds(&shown, &wr);
         // The part of the display behind it.
         let at = POINT { x: shown.left - f.origin.x, y: shown.top - f.origin.y };
-        paint(f, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top))?;
+        paint(f, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top), 1.0)?;
         self.drawn.set(Some(shown));
         Ok(())
     }
@@ -961,7 +988,7 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
                 a.visual.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
                 a.size.set(size);
             }
-            paint(f, &a.surface, None, POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y }, size)?;
+            paint(f, &a.surface, None, POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y }, size, if f.tone == Tone::Plain { 1.0 } else { POPUP_FROST })?;
         }
     }
     Ok(())
@@ -969,7 +996,7 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
 
 /// Draws the part of the display at `at` (display pixels), `size` big, blurred and made more
 /// vivid, onto `surface`: over `part` of it (the rest stays as it was), or all of it.
-fn paint(f: &Feed, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32)) -> Result<()> {
+fn paint(f: &Feed, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32), frost: f32) -> Result<()> {
     unsafe {
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut off = POINT::default();
@@ -997,9 +1024,13 @@ fn paint(f: &Feed, surface: &CompositionDrawingSurface, part: Option<&RECT>, at:
                 *kept = Some(Effects::new(&ctx)?);
             }
             let Some(e) = kept.as_ref() else { return Err(Error::from(E_FAIL)) };
-            set_f32(&e.blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, f.blur * f.s)?;
+            set_f32(&e.blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, f.blur * frost * f.s)?;
             set_f32(&e.vivid, D2D1_SATURATION_PROP_SATURATION.0 as u32, f.vivid)?;
-            let output = if f.lift { e.lift.GetOutput()? } else { e.vivid.GetOutput()? };
+            let output = match f.tone {
+                Tone::Plain => e.vivid.GetOutput()?,
+                Tone::Lift => e.lift.GetOutput()?,
+                Tone::Shade => e.shade.GetOutput()?,
+            };
             e.blur.SetInput(0, &screen, true);
             let (x, y) = (at.x as f32, at.y as f32);
             let area = D2D_RECT_F { left: x, top: y, right: x + size.0 as f32, bottom: y + size.1 as f32 };
@@ -1113,6 +1144,13 @@ fn only_what_the_region_shows_is_copied() {
     let region = RECT { left: 200, top: 120, right: 600, bottom: 200 };
     assert_eq!(shown_part(window, region, 10), RECT { left: 290, top: 910, right: 710, bottom: 1000 });
     assert!(holds(&window, &shown_part(window, region, 10)) && !holds(&shown_part(window, region, 10), &window));
+}
+
+#[test]
+fn dark_glass_lowers_only_the_bright() {
+    let t = shade_table();
+    assert_eq!((t[0], t[4]), (0.0, 1.0 - SHADE));
+    assert!(t.windows(2).all(|w| w[0] < w[1]) && 0.25 - t[1] < 0.02);
 }
 
 #[test]

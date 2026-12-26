@@ -88,6 +88,16 @@ fn bin_icon_key(full: bool) -> String {
     format!("{BIN_ICON}{}", if full { "full" } else { "empty" })
 }
 
+/// How the screen copy's brightness is bent for `look` (liquid glass only).
+fn glass_tone(look: &crate::config::Glass) -> crate::liquid::Tone {
+    use crate::liquid::Tone;
+    match (look.liquid, look.light) {
+        (false, _) => Tone::Plain,
+        (true, true) => Tone::Lift,
+        (true, false) => Tone::Shade,
+    }
+}
+
 /// Steady blur's strength and colour boost, matched to Windows' own blur.
 const STEADY_BLUR: f32 = 20.0;
 const STEADY_VIVID: f32 = 1.25;
@@ -1076,7 +1086,7 @@ impl Dock {
                 (STEADY_BLUR, STEADY_VIVID)
             };
             if let Some(l) = self.visuals.liquid.as_mut() {
-                l.set_look(blur, vivid, look.liquid && look.light);
+                l.set_look(blur, vivid, glass_tone(&look));
                 l.redraw();
             }
         } else {
@@ -4623,7 +4633,7 @@ impl Dock {
                 "liquid_blur" | "liquid_vivid" => {
                     if let Some(liquid) = self.visuals.liquid.as_mut() {
                         let look = cfg.glass();
-                        liquid.set_look(cfg.appearance.liquid_blur, cfg.appearance.liquid_vivid, look.liquid && look.light);
+                        liquid.set_look(cfg.appearance.liquid_blur, cfg.appearance.liquid_vivid, glass_tone(&look));
                         liquid.redraw();
                         self.cfg.clone_from(cfg);
                         return;

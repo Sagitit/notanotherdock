@@ -254,7 +254,24 @@ fn frosted(pen: &Pen, wall: &Wall, at: POINT, size: Size) -> Result<()> {
     };
     let shade = if wall.picture.is_some() { shade } else if pen.dark { (0.11, 0.11, 0.12) } else { (0.96, 0.96, 0.97) };
     pen.fill(r, ROUND, &pen.brush(shade, strength)?.cast()?);
-    tile::edge(pen, w, h)
+    lit_edge(pen, w, h)
+}
+
+/// The edge of a card of glass, lit from above and a little from the left, with a fainter answer
+/// from the far side (the same light as the dock's glass, see `rim`).
+fn lit_edge(pen: &Pen, w: f32, h: f32) -> Result<()> {
+    let white = |position: f32, a: f32| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a } };
+    let bright = if pen.dark { 0.55 } else { 0.9 };
+    let stops = [white(0.0, bright), white(0.3, bright * 0.25), white(0.7, bright * 0.2), white(1.0, bright * 0.6)];
+    let line = 0.5 / pen.s;
+    let edge = D2D1_ROUNDED_RECT { rect: pen.px(D2D_RECT_F { left: line, top: line, right: w - line, bottom: h - line }), radiusX: ROUND * pen.s, radiusY: ROUND * pen.s };
+    unsafe {
+        let plain: ID2D1RenderTarget = pen.ctx.cast()?;
+        let stops = plain.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        let along = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: edge.rect.left, y: edge.rect.top }, endPoint: D2D_POINT_2F { x: edge.rect.left + (edge.rect.right - edge.rect.left) * 0.4, y: edge.rect.bottom } };
+        pen.ctx.DrawRoundedRectangle(&edge, &plain.CreateLinearGradientBrush(&along, None, &stops)?, 1.0, None);
+    }
+    Ok(())
 }
 
 /// How the desktop's cards are dressed, as the settings have it.
