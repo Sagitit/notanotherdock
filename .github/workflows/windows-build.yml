@@ -1,28 +1,13 @@
-# TEMPORARY: films this branch. Put back before it is handed on.
+# TEMPORARY: asks Windows which addresses have an app. Put back before it is handed on.
 name: Windows build
 on: workflow_dispatch
 permissions:
   contents: read
-env:
-  RUST_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
 jobs:
-  film:
+  probe:
     runs-on: windows-2025
-    timeout-minutes: 30
-    env: { CARGO_TARGET_DIR: 'D:\t', CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: { persist-credentials: false }
-      - name: Look
-        run: |
-          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
-          mkdir D:\run\after,D:\run\before -Force | Out-Null
-          Copy-Item .film D:\film -Recurse
-          python D:\film\patch.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:RUST_TOOLCHAIN" build --release
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
-          python -m pip -q install pillow
-          Copy-Item D:\film .film -Recurse -Force
-          python .film\glass.py
+      - run: python .film\probe.py
