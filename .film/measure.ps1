@@ -30,7 +30,7 @@ foreach ($n in 'config.json','run-without-installing.txt','setup-done') { Remove
 
 function Rect { $r = New-Object W+RECT; [void][W]::GetWindowRect($script:h, [ref]$r); $r }
 function Click($x, $y) { $r = Rect; [void][W]::SetCursorPos($r.L + [int]($x * $script:s), $r.T + [int]($y * $script:s)); Start-Sleep -Milliseconds 300; [W]::mouse_event(2,0,0,0,[IntPtr]::Zero); [W]::mouse_event(4,0,0,0,[IntPtr]::Zero) }
-function Wheel($dir) { [W]::mouse_event(0x800, 0, 0, $dir * 120, [IntPtr]::Zero) }
+function Wheel([int]$dir) { [W]::mouse_event(0x800, 0, 0, $dir * 120, [IntPtr]::Zero) }
 function OverPage { $r = Rect; [void][W]::SetCursorPos([int](($r.L + $r.R) / 2 + 100 * $script:s), [int](($r.T + $r.B) / 2)) }
 function Cpu($p) { if ($p) { $p.Refresh(); $p.TotalProcessorTime.TotalMilliseconds } else { 0 } }
 function Shot { $r = Rect; $b = New-Object Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T); $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen($r.L, $r.T, 0, 0, $b.Size); $g.Dispose(); $b }
