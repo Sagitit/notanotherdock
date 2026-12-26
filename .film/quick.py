@@ -76,6 +76,11 @@ def clicks():
     press("t:Wifi"); press("t:Wifi", 1.3); press("t:Bluetooth"); press("t:Bluetooth"); press("t:Mute"); press("t:Mute")
     press("media1"); press("media1"); press("media2"); press("media0"); press("volume"); press("volume")
     press("t:DarkMode", 1.4); press("t:DarkMode", 1.4)
+def editmode():
+    for n in (1.0, 1.0, 1.0, .16, .16, .16, .16, 1.0, 1.0): press("edit", n)
+    press("edit", 1.0); press("t:Snip", 1.0); press("spare0", 1.0); press("edit", 1.2)
+    try: print("Z STAT edit-frames", open(r"D:\edit.txt").read().replace("\n", "; "), flush=True)
+    except FileNotFoundError: print("Z STAT edit-frames none")
 def resizing():
     press("edit", 1.2); still("editing")
     pull("g:t:Snip", (76, 0)); still("snip-medium")
@@ -96,7 +101,7 @@ def arranging():
     pull("g:t:Bluetooth", (0, 76)); still("kept-large")
     press("edit", 1.2); still("done")
     move((900, 500)); click(); time.sleep(1.5); open_panel(); still("reopened")
-for n, fn in [("clicks", clicks), ("resizing", resizing), ("arranging", arranging)]: scene(n, fn)
+for n, fn in [("editmode", editmode), ("clicks", clicks), ("resizing", resizing), ("arranging", arranging)]: scene(n, fn)
 print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True)
 # The Windows look: the same clicks.
 time.sleep(2)
@@ -115,6 +120,7 @@ def windows():
     q = rect_of()
     R = (q[0] - 10, q[1] - 10, q[2] + 10, q[3] + 10); still("windows-look")
     press("t:Wifi"); press("t:Wifi"); press("t:Mute"); press("t:Mute"); press("volume"); press("volume"); press("t:DarkMode", 1.4); press("t:DarkMode", 1.4)
+    press("edit", 1.0); press("edit", 1.0); press("edit", .16); press("edit", 1.0)
 def rect_of():
     u.FindWindowW.restype = H; h = u.FindWindowW("HarborDockQuickSettings", None); r = W.RECT(); u.GetWindowRect(H(h), C.byref(r)); return r.left, r.top, r.right, r.bottom
 scene("windows", windows)
