@@ -1867,12 +1867,9 @@ impl Quick {
 
     /// Starts `key` moving, unless animations are off.
     fn play(&self, key: Key, m: Move) {
-        // (The Windows look has its own, quieter movements, and follows Windows' own switch.)
-        let m = match m {
-            Move::Light | Move::Turn => m,
-            _ if !self.soft => Move::Press,
-            _ => m,
-        };
+        // (The Windows look moves the same way but never past its size, and follows Windows'
+        // own switch.)
+        let m = if !self.soft && m == Move::Bounce { Move::Press } else { m };
         if !crate::motion::reduced() && (self.soft || crate::motion::windows_animates()) {
             self.moves_on.borrow_mut().start(key, m, crate::motion::msf(m.ms(), crate::motion::Kind::Popup));
             self.frames.start(self.hwnd, WM_APP_FRAME);
@@ -1910,19 +1907,19 @@ impl Quick {
         let (key, m) = match hit {
             Hit::Tile(_) => {
                 let Some(Item::Tile(tile)) = self.item_of(hit) else { return };
-                let m = match tile {
-                    Tile::Mute | Tile::NightLight | Tile::Snip => Move::Shake,
-                    Tile::DarkMode => Move::Turn,
-                    _ => Move::Bounce,
-                };
-                (Key::Item(Item::Tile(tile)), m)
+                let key = Key::Item(Item::Tile(tile));
+                // (As it shows now: a click turns it the other way.)
+                let on = self.shown.borrow().iter().any(|x| x.0 == key && x.2);
+                (key, fx::for_tile(tile, on))
             }
-            Hit::Icon(sl @ (Slider::Volume | Slider::Mic)) => (Key::Level(sl), Move::Shake),
+            Hit::Icon(sl @ Slider::Volume) => (Key::Level(sl), Move::Sweep),
+            Hit::Icon(sl @ Slider::Mic) => (Key::Level(sl), Move::Bob),
             Hit::Media(0) => (Key::Media(0), Move::Back),
             Hit::Media(2) => (Key::Media(2), Move::Forward),
             Hit::Media(i) => (Key::Media(i), Move::Bounce),
             Hit::Settings => (Key::Hit(hit), Move::Turn),
-            Hit::Power | Hit::Devices(_) => (Key::Hit(hit), Move::Bounce),
+            Hit::Devices(_) => (Key::Hit(hit), Move::Sway),
+            Hit::Power => (Key::Hit(hit), Move::Bounce),
             _ => return,
         };
         self.play(key, m);
@@ -2030,18 +2027,7 @@ impl Quick {
                 // Draws a symbol in `r` as it is at this moment after a click.
                 let posed = |key: Key, r: D2D_RECT_F, draw: &mut dyn FnMut() -> Result<()>| -> Result<()> {
                     let pose = self.moves_on.borrow().pose(key);
-                    if pose == fx::REST {
-                        return draw();
-                    }
-                    let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-                    let k = pose.scale;
-                    let mut was = Matrix3x2::default();
-                    ctx.GetTransform(&mut was);
-                    let sized = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cx * (1.0 - k), M32: cy * (1.0 - k) };
-                    ctx.SetTransform(&(sized * Matrix3x2::rotation(pose.turn, cx, cy) * was));
-                    let done = draw();
-                    ctx.SetTransform(&was);
-                    done
+                    fx::posed(&ctx, pose, r, 18.0 * s, &mut |_| draw())
                 };
 
                 // Your tiles, then (while choosing) the ones you could add, fading in.

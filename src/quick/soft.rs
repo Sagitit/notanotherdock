@@ -533,35 +533,15 @@ impl Quick {
         let s = self.s;
         let moves = self.moves_on.borrow();
         let pose = moves.pose(key);
-        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         let one = |symbol: Option<Symbol>, scale: f32, strength: f32| -> Result<()> {
-            let k = pose.scale * scale;
-            let mut was = Matrix3x2::default();
-            unsafe {
-                pen.ctx.GetTransform(&mut was);
-                let sized = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cx * (1.0 - k), M32: cy * (1.0 - k) };
-                pen.ctx.SetTransform(&(sized * Matrix3x2::rotation(pose.turn, cx, cy) * Matrix3x2::translation(pose.dx * size * s, 0.0) * was));
-            }
-            let done = draw(symbol, r, size, D2D1_COLOR_F { a: c.a * strength, ..c });
-            unsafe { pen.ctx.SetTransform(&was) };
-            done
+            let pose = fx::Pose { scale: pose.scale * scale, ..pose };
+            fx::posed(pen.ctx, pose, r, size * s, &mut |k| draw(symbol, r, size, D2D1_COLOR_F { a: c.a * strength * k, ..c }))
         };
         match moves.change(key) {
             Some((Move::Swap(old), t)) => {
                 let ((old_size, old_strength), (new_size, new_strength)) = fx::swap(t);
                 one(Some(old), old_size, old_strength)?;
                 one(None, new_size, new_strength)
-            }
-            Some((Move::Fill, t)) => {
-                one(None, 1.0, 0.3)?;
-                // Lit from the dot upwards.
-                let lit = (t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0);
-                let half = size * s / 2.0;
-                let clip = D2D_RECT_F { left: cx - size * s, right: cx + size * s, top: cy + half - 2.0 * half * lit, bottom: cy + size * s };
-                unsafe { pen.ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
-                let done = one(None, 1.0, 1.0);
-                unsafe { pen.ctx.PopAxisAlignedClip() };
-                done
             }
             _ => one(None, 1.0, 1.0),
         }
@@ -639,8 +619,6 @@ impl Quick {
         // Between two sizes, it's drawn as both, one fading into the other.
         let across = between(w, CELL + 8.0, WIDE_W - 8.0);
         let tall = between(h, CELL + 8.0, CELL + STEP - 8.0);
-        // (The button gives a little with its symbol.)
-        let r = scaled_about(r, 1.0 + (self.moves_on.borrow().pose(key).scale - 1.0) * 0.22);
         let round = ((r.bottom - r.top) / 2.0).min(if tall > 0.0 { TALL_ROUND * s } else { f32::MAX });
         // (The theme is always one or the other: as a round button, neither is "on".)
         let round_lit = if tile == Tile::DarkMode { 0.0 } else { lit };
