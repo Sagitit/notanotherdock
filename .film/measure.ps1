@@ -2,7 +2,7 @@
 #   powershell -ExecutionPolicy Bypass -File measure.ps1
 # (before.exe and after.exe beside this file.) Takes about 3 minutes; don't touch the PC meanwhile.
 # Closes a running dock, puts its settings back afterwards and starts it again.
-param([string]$Before = "$PSScriptRoot\before.exe", [string]$After = "$PSScriptRoot\after.exe", [switch]$Check)
+param([string]$Before = "$PSScriptRoot\before.exe", [string]$After = "$PSScriptRoot\after.exe", [switch]$Check, [string]$Only)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
@@ -77,8 +77,8 @@ function Run($tag, $exe, $style) {
       foreach ($i in 1..3) { Wheel -1; Start-Sleep -Milliseconds 70 }
       [void][W]::SetCursorPos((Rect).R + 40, (Rect).T + 40); Start-Sleep 3
       $a = Shot; [void][W]::SendMessageW($script:h, 0x31A, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 3; $b = Shot
-      $diff = 0; for ($y = 0; $y -lt $a.Height; $y++) { for ($x = 0; $x -lt $a.Width; $x++) { if ($a.GetPixel($x, $y) -ne $b.GetPixel($x, $y)) { $diff++ } } }
-      "CHECK $tag $style $page : $diff pixels differ from a full redraw"
+      $diff = 0; $x0 = 99999; $y0 = 99999; $x1 = 0; $y1 = 0; for ($y = 0; $y -lt $a.Height; $y++) { for ($x = 0; $x -lt $a.Width; $x++) { if ($a.GetPixel($x, $y) -ne $b.GetPixel($x, $y)) { $diff++; $x0 = [math]::Min($x0,$x); $y0 = [math]::Min($y0,$y); $x1 = [math]::Max($x1,$x); $y1 = [math]::Max($y1,$y) } } }
+      "CHECK $tag $style $page : $diff pixels differ from a full redraw, within $x0,$y0 to $x1,$y1"
       $a.Save("$PSScriptRoot\$tag-$style-$page-moved.png"); $b.Save("$PSScriptRoot\$tag-$style-$page-whole.png")
       foreach ($i in 1..30) { OverPage; Wheel 1; Start-Sleep -Milliseconds 20 }
     }
@@ -88,7 +88,7 @@ function Run($tag, $exe, $style) {
 }
 
 try {
-  foreach ($style in 'liquid','system') { Run 'before' $Before $style; Run 'after' $After $style }
+  if ($Only) { Run 'after' $After $Only } else { foreach ($style in 'liquid','system') { Run 'before' $Before $style; Run 'after' $After $style } }
 } finally {
   foreach ($n in 'config.json','run-without-installing.txt','setup-done') { if (Test-Path "$keep\$n") { Copy-Item "$keep\$n" "$cfgDir\$n" -Force } else { Remove-Item "$cfgDir\$n" -ErrorAction SilentlyContinue } }
   $env:HARBOR_FRAME_LOG = $null

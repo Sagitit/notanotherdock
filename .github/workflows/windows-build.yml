@@ -51,9 +51,9 @@ jobs:
       - name: Measure and check
         shell: powershell
         run: |
-          .\out\measure.ps1 -Check
+          .\out\measure.ps1 -Check -Only liquid
           Add-Type -AssemblyName System.Drawing
-          foreach ($f in Get-ChildItem out\after-*-moved.png) {
+          foreach ($f in Get-ChildItem out\after-*.png) {
             $img = [Drawing.Image]::FromFile($f.FullName); $small = New-Object Drawing.Bitmap $img, ([int]($img.Width*0.6)), ([int]($img.Height*0.6))
             $m = New-Object IO.MemoryStream; $small.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg); $t = [Convert]::ToBase64String($m.ToArray())
             for ($i = 0; $i -lt $t.Length; $i += 4000) { "Z PIC $($f.BaseName) " + $t.Substring($i, [math]::Min(4000, $t.Length - $i)) }
