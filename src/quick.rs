@@ -63,7 +63,14 @@ const TIMER_POLL: usize = 2;
 const TIMER_EDIT: usize = 3;
 /// How long that change takes (ms).
 fn edit_ms() -> f32 {
-    crate::motion::msf(320.0, crate::motion::Kind::Popup)
+    crate::motion::msf(420.0, crate::motion::Kind::Popup)
+}
+
+/// How a movement gets from 0 to 1: like a spring that doesn't bounce. It starts gently (or it
+/// looks like a jump) and settles softly.
+fn spring(t: f32) -> f32 {
+    let at = |t: f32| 1.0 - (1.0 + 8.0 * t) * (-8.0 * t).exp();
+    at(t.clamp(0.0, 1.0)) / at(1.0)
 }
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// The helper thread finished something: redraw.
@@ -1258,7 +1265,10 @@ impl Quick {
     /// the small touches are redrawn: the "Add" tiles fade, the badges pop and the pencil
     /// turns into a tick.
     fn toggle_editing(&mut self) {
+        // Pressed again while it's still changing, it turns round from where it is.
+        let from = self.edit_t;
         self.finish_edit();
+        self.edit_t = from;
         if self.drag.take().is_some_and(|d| d.started) | self.resizing.take().is_some() {
             self.keep();
         }
@@ -1278,8 +1288,11 @@ impl Quick {
             self.layout();
             self.add_open = self.edit_t;
             self.stage.rest(&self.glass());
-            self.frames.start(self.hwnd, WM_APP_FRAME);
+            // Getting ready (the window, the new pieces of glass) takes a while: the movement
+            // is timed from when that's on screen, or its start would be skipped.
             self.draw();
+            self.edit_anim = Some((std::time::Instant::now(), from));
+            self.frames.start(self.hwnd, WM_APP_FRAME);
             return;
         }
         self.layout();
@@ -1370,7 +1383,7 @@ impl Quick {
     /// How far tiles have glided to their new places (0 to 1, eased: quick to start, a soft landing).
     fn moved(&self) -> f32 {
         let t = self.move_anim.map_or(1.0, |since| (since.elapsed().as_secs_f32() * 1000.0 / tile_ms()).min(1.0));
-        1.0 - (1.0 - t).powi(3)
+        if self.soft { spring(t) } else { 1.0 - (1.0 - t).powi(3) }
     }
 
     /// Where the "Add" heading is drawn now (window pixels), gliding with the tiles.
@@ -1590,8 +1603,9 @@ impl Quick {
         let Some((since, from)) = self.edit_anim else { return };
         let to = if self.editing { 1.0 } else { 0.0 };
         let t = (since.elapsed().as_secs_f32() * 1000.0 / edit_ms()).min(1.0);
-        // Quick to start, gentle to land (like the glass's curve).
-        let eased = 1.0 - (1.0 - t).powi(3);
+        // The loose pieces start and land softly; the Windows look's small touches keep step
+        // with its sliding panel, quick to start.
+        let eased = if self.soft { spring(t) } else { 1.0 - (1.0 - t).powi(3) };
         self.edit_t = from + (to - from) * eased;
         if self.soft {
             self.add_open = self.edit_t;
@@ -1678,11 +1692,17 @@ impl Quick {
     fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         // Nothing is where it's laid out while the panel changes size for choosing tiles (a
         // third of a second), while tiles glide to new places, or while it closes: no clicking what's
-        // hidden or moving (a click on a gliding tile could take away the one under it).
-        if self.edit_anim.is_some() || self.move_anim.is_some() || !self.open {
+        // hidden or moving (a click on a gliding tile could take away the one under it). "Edit"
+        // and "Done" stay put, and can be pressed again at once.
+        if self.move_anim.is_some() || !self.open {
             return None;
         }
         let inside = |r: D2D_RECT_F| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        if self.edit_anim.is_some() {
+            let r = self.rect(Hit::Edit);
+            let lift = self.lift();
+            return (self.soft && inside(D2D_RECT_F { top: r.top + lift, bottom: r.bottom + lift, ..r })).then_some(Hit::Edit);
+        }
         let mut all: Vec<Hit> = Vec::new();
         if self.editing && self.soft {
             // (The corners first: they reach a little past their controls.)
@@ -1897,7 +1917,7 @@ impl Quick {
                 let in_add = |draw: &mut dyn FnMut() -> Result<()>| -> Result<()> {
                     if !clipped || self.soft {
                         // (Loose pieces: the sliders have made room by then.)
-                        return faded(if self.soft { ((et - 0.5) * 2.0).max(0.0) } else { et }, draw);
+                        return faded(if self.soft { ((et - 0.25) / 0.75).clamp(0.0, 1.0) } else { et }, draw);
                     }
                     ctx.PushAxisAlignedClip(&opened, D2D1_ANTIALIAS_MODE_ALIASED);
                     let done = faded(et, draw);
@@ -2370,6 +2390,16 @@ const SIZES: &str = "harbor:sizes";
 
 #[cfg(test)]
 mod tile_tests {
+    #[test]
+    fn spring_starts_gently_and_lands() {
+        assert_eq!(super::spring(0.0), 0.0);
+        assert!((super::spring(1.0) - 1.0).abs() < 1e-6);
+        // Gently at first, most of the way by half time, and never past the end.
+        assert!(super::spring(0.05) < 0.1);
+        assert!(super::spring(0.5) > 0.85);
+        assert!((0..100).all(|i| super::spring(i as f32 / 100.0) <= super::spring((i + 1) as f32 / 100.0)));
+    }
+
     use super::*;
     use crate::power::{Mode, Supply};
     use crate::tiles::Tile;

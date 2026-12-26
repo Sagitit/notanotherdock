@@ -698,8 +698,8 @@ impl Quick {
         let r = button(Hit::Edit)?;
         let look = Type { size: 13.0, bold: false, centred: true };
         let words = |t: &str, a: f32| if a > 0.0 { pen.text(t, r, look, pen.ink(0.9 * a)) } else { Ok(()) };
-        words("Edit Controls", (1.0 - t * 2.0).max(0.0))?;
-        words("Done", (t * 2.0 - 1.0).max(0.0))?;
+        words("Edit Controls", (1.0 - t * 1.6).max(0.0))?;
+        words("Done", (t * 1.6 - 0.6).max(0.0))?;
         self.moving_symbol(pen, Key::Hit(Hit::Settings), Symbol::Gear, button(Hit::Settings)?, 14.0, pen.ink(0.9))?;
         self.moving_symbol(pen, Key::Hit(Hit::Power), Symbol::Power, button(Hit::Power)?, 14.0, pen.ink(0.9))
     }
@@ -719,7 +719,11 @@ impl Quick {
         }
         self.soft_recent(&pen)?;
         let mut cells: Vec<(Hit, Item)> = self.placed().into_iter().filter_map(|x| self.hit_of(x.0).map(|h| (h, x.0))).collect();
-        if et > 0.0 {
+        // (While it changes, from the very first frame: their glass is made before anything moves.)
+        let adding = et > 0.0 || self.edit_anim.is_some();
+        // How far the buttons to add have appeared: they fade and grow in once there's room.
+        let appear = between(et, 0.25, 1.0);
+        if adding {
             let spares = self.spare_items();
             cells.extend(spares.iter().enumerate().map(|(i, &t)| (Hit::Spare(i), t)));
             let top = self.add_y();
@@ -747,13 +751,18 @@ impl Quick {
         // A button to add waits until the sliders are out of its way (its name's too).
         let below = if self.sliders.is_empty() { f32::MAX } else { self.scaled(card(0, self.sliders_y())).top };
         let room = |r: &D2D_RECT_F| ((below - r.bottom - (NAME_H - 2.0) * s) / (10.0 * s)).clamp(0.0, 1.0);
+        // The glass of the buttons to add is laid last, so that everything else keeps the piece
+        // it has (making one takes long enough to drop frames).
+        let mut later = Vec::new();
         for (hit, item) in cells {
             let spare = matches!(hit, Hit::Spare(_));
+            let pieces = pen.pieces.borrow().len();
             let lifted = dragged.filter(|d| d.item == item);
             let r = match lifted {
                 Some(d) => grown(self.drag_rect(&d), 2.0 * s),
                 None => rects.iter().find(|x| x.0 == item).map_or_else(|| self.rect(hit), |x| x.1),
             };
+            let r = if spare && self.edit_anim.is_some() { scaled_about(r, 0.8 + 0.2 * appear) } else { r };
             let round = ((r.bottom - r.top) / 2.0).min(if r.bottom - r.top > (CELL + 8.0) * s { TALL_ROUND * s } else { f32::MAX });
             let mut draw = || -> Result<()> {
                 if lifted.is_some() {
@@ -762,7 +771,7 @@ impl Quick {
                     // Solid underneath, so what it passes over doesn't show through.
                     pen.fill(r, round, hex(0x6A6A70, 0.92))?;
                 }
-                pen.alpha.set(if spare { ((et - 0.5) * 2.0).max(0.0) * room(&r) } else { 1.0 });
+                pen.alpha.set(if spare { appear * room(&r) } else { 1.0 });
                 let label = match item {
                     Item::Tile(tile) => {
                         self.soft_tile(&pen, tile, r, hit, &l, et, spare)?;
@@ -804,13 +813,19 @@ impl Quick {
                 }
                 Ok(())
             };
-            if spare { in_add(&mut || crate::gfx::faded(ctx, room(&r), &mut draw))? } else { draw()? }
+            if spare {
+                in_add(&mut || crate::gfx::faded(ctx, room(&r), &mut draw))?;
+                later.extend(pen.pieces.borrow_mut().drain(pieces..));
+            } else {
+                draw()?
+            }
         }
         pen.alpha.set(1.0);
         for (i, &sl) in self.sliders.iter().enumerate() {
             self.soft_slider(&pen, i, sl)?;
         }
         self.soft_foot(&pen, et)?;
+        pen.pieces.borrow_mut().append(&mut later);
         // (Laid down once this drawing is done: glass is drawn as well, and only one goes on at a time.)
         *self.pieces.borrow_mut() = pen.pieces.into_inner();
         Ok(())
