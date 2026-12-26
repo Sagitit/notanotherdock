@@ -130,7 +130,7 @@ pub(super) fn pulled(item: Item, p: (f32, f32), from: (f32, f32), col: usize, no
     let beyond = |d: f32, line: f32, was: bool| d > line + if was { -EASE } else { EASE };
     let half = CELL + STEP / 2.0 - 2.0;
     let tall = beyond(p.1 - from.1, half, matches!(now, Size::Large | Size::Wide) && !(item == Item::Playing && now == Size::Wide));
-    let past = |held: bool| p.0 > SIDE + GRID + if held { -24.0 } else { 4.0 };
+    let past = |held: bool| p.0 > SIDE + GRID + if held { -6.0 } else { 4.0 };
     match item {
         Item::Tile(_) => {
             let across = if col == 3 { past(now != Size::Small) } else { beyond(p.0 - from.0, half, now != Size::Small) };

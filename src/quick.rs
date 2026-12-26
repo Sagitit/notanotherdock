@@ -1267,7 +1267,7 @@ impl Quick {
             let adding = (self.add_h() * (1.0 - self.add_open) * s).round() as i32;
             // While editing, also room for a control to be carried past the sides, and for rows
             // that resizing adds: a window that moves mid-drag shows a frame out of place.
-            let (side, grow) = if self.soft && self.editing { ((soft::CELL * 2.0 * s) as i32, (soft::STEP * 4.0 * s) as i32) } else { (0, 0) };
+            let (side, grow) = if self.soft && self.editing { ((soft::W * s) as i32, (soft::STEP * 4.0 * s) as i32) } else { (0, 0) };
             let mut room = if crate::dock::opens_down(self.zone, self.dock_top, screen) {
                 RECT { bottom: panel.bottom + spare + adding + grow, ..panel }
             } else {
@@ -2314,7 +2314,9 @@ impl Quick {
                 let first = soft::cell((0, 0), Size::Small);
                 let place = |v: f32, from: f32| ((v - from) / soft::STEP).round().max(0.0) as usize;
                 let panel = self.stage.panel();
-                let grab = (x / self.s, (y - self.lift()) / self.s - self.head());
+                // Measured from the corner itself, wherever on it the mouse took hold: back to
+                // where it started is back to the size it was.
+                let grab = (r.right - 8.0, r.bottom - 8.0);
                 let at = (panel.left as f32 + x, panel.top as f32 + y);
                 self.resizing = Some(Resize { item, col: place(r.left, first.left), row: place(r.top, first.top), grab, at });
                 unsafe {
