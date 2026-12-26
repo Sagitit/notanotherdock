@@ -4955,7 +4955,7 @@ fn bounce_axis(c: &Compositor, sprite: &SpriteVisual, base: f32, rest: Vector3, 
     let up = c.CreateVector3KeyFrameAnimation()?;
     let squash = c.CreateVector3KeyFrameAnimation()?;
     for &(t, y, sx, sy) in &frames {
-        up.InsertKeyFrameWithEasingFunction(t, if side {v3(rest.X+y*0.58,rest.Y,rest.Z)} else {v3(rest.X, rest.Y + y, rest.Z)}, &linear)?;
+        up.InsertKeyFrameWithEasingFunction(t, if side {v3(rest.X,rest.Y+y*0.58,rest.Z)} else {v3(rest.X, rest.Y + y, rest.Z)}, &linear)?;
         squash.InsertKeyFrameWithEasingFunction(t, v3(sx, sy, 1.0), &linear)?;
     }
     for a in [&up, &squash] {
