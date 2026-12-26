@@ -32,10 +32,8 @@ impl Menu {
             return Vec::new();
         }
         let s = self.s;
-        let mut window = RECT::default();
-        unsafe {
-            let _ = GetWindowRect(self.hwnd, &mut window);
-        }
+        // (Where the menu is laid out, which its window can be larger than.)
+        let (window_left, window_top) = (self.win.0, self.win.1);
         let (placed, _) = self.placed(true);
         let top = self.panel_top();
         let pad = self.steps().pad;
@@ -49,10 +47,10 @@ impl Menu {
             let (left, right) = r.bounds(self.w, pad);
             let y = p.top - self.scroll + top;
             let rect = RECT {
-                left: window.left + (left * s).round() as i32,
-                top: window.top + (y * s).round() as i32,
-                right: window.left + (right * s).round() as i32,
-                bottom: window.top + ((y + r.h) * s).round() as i32,
+                left: window_left + (left * s).round() as i32,
+                top: window_top + (y * s).round() as i32,
+                right: window_left + (right * s).round() as i32,
+                bottom: window_top + ((y + r.h) * s).round() as i32,
             };
             let key = a11y::id(ROW, r.at);
             let node = |role, name: &str| Node::new(key, role, name, rect).round(6.0 * s);
