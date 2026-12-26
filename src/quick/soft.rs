@@ -4,6 +4,7 @@
 //! other glass types keep the Windows 11 look, drawn in `quick.rs`.)
 
 use super::*;
+use crate::gfx::Engine;
 use super::fx::{self, Move};
 use crate::gfx::Shard;
 use crate::power::Mode;
@@ -264,15 +265,118 @@ fn hex(c: u32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: part(16), g: part(8), b: part(0), a }
 }
 
+fn moved_by(r: D2D_RECT_F, x: f32, y: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y }
+}
+
+/// How round a control in `r` is (pixels): a circle or a pill, less so when two places tall.
+fn corner(r: D2D_RECT_F, s: f32) -> f32 {
+    ((r.bottom - r.top) / 2.0).min(if r.bottom - r.top > (CELL + 8.0) * s { TALL_ROUND * s } else { f32::MAX })
+}
+
 fn grown(r: D2D_RECT_F, by: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: r.left - by, top: r.top - by, right: r.right + by, bottom: r.bottom + by }
 }
 
-/// The held control as drawn: where its surface is (window pixels), its glass, and its place.
+/// The held control as drawn: how big (pixels).
 pub(super) struct Held {
-    at: (f32, f32),
+    size: (f32, f32),
+}
+
+/// The window a held control is shown in, click-through and over the panel.
+pub(super) struct Carry {
+    hwnd: HWND,
+    pub(super) gfx: Gfx,
+    root: ContainerVisual,
+    pub(super) shards: RefCell<crate::gfx::Shards>,
+    sprite: SpriteVisual,
+}
+
+impl Carry {
+    pub(super) fn new(engine: &std::rc::Rc<Engine>, over: HWND, picture: &CompositionDrawingSurface) -> Result<Carry> {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
+                w!("STATIC"), PCWSTR::null(), WS_POPUP, 0, 0, 1, 1, over, None, None, None,
+            )?;
+            let on = BOOL(1);
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as *const _, 4);
+            let no_round = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &no_round as *const _ as *const _, 4);
+            let gfx = Gfx::new(engine, hwnd)?;
+            let c = gfx.compositor.clone();
+            let root = c.CreateContainerVisual()?;
+            root.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            gfx.root.Children()?.InsertAtTop(&root)?;
+            // Its glass, then what's on it.
+            let shards = RefCell::new(crate::gfx::Shards::over(&c, &root)?);
+            let brush = c.CreateSurfaceBrushWithSurface(picture)?;
+            brush.SetStretch(CompositionStretch::None)?;
+            brush.SetHorizontalAlignmentRatio(0.0)?;
+            brush.SetVerticalAlignmentRatio(0.0)?;
+            let sprite = c.CreateSpriteVisual()?;
+            sprite.SetBrush(&brush)?;
+            sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            root.Children()?.InsertAtTop(&sprite)?;
+            Ok(Carry { hwnd, gfx, root, shards, sprite })
+        }
+    }
+
+    /// Shows it (or moves it) with its top left at `at` on the screen, `size` big.
+    fn place(&self, at: (i32, i32), size: (i32, i32)) {
+        // (Already on screen, it keeps its place over the others: less to do at every move.)
+        let keep = if unsafe { IsWindowVisible(self.hwnd) }.as_bool() { SWP_NOZORDER } else { SWP_SHOWWINDOW };
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, at.0, at.1, size.0, size.1, SWP_NOACTIVATE | keep);
+        }
+        // (The liquid glass copies what's behind it: there's something else there now.)
+        crate::liquid::moved(self.hwnd);
+    }
+
+    fn hide(&self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+}
+
+/// One control's own picture, for while it glides.
+struct CellPic {
+    item: Item,
+    surface: CompositionDrawingSurface,
+    sprite: SpriteVisual,
+    size: (i32, i32),
+    /// How big the control was when drawn (quarter pixels); none: draw it again.
+    drawn: Option<(i32, i32)>,
+    /// Its glass, from the control's own left and top.
     pieces: Vec<Shard>,
-    rect: D2D_RECT_F,
+}
+
+/// The controls on their own pictures while they glide, and what of the panel stays as drawn.
+pub(super) struct Glide {
+    layer: ContainerVisual,
+    cells: Vec<CellPic>,
+    /// The panel's own picture, as last drawn without the controls: where its parts were, and
+    /// its glass.
+    main: Option<[i32; 3]>,
+    rest: Vec<Shard>,
+    shown: bool,
+    /// Something changed: everything is drawn again.
+    pub(super) stale: bool,
+}
+
+impl Glide {
+    pub(super) fn new(layer: ContainerVisual) -> Glide {
+        Glide { layer, cells: Vec::new(), main: None, rest: Vec::new(), shown: false, stale: true }
+    }
+
+    pub(super) fn hide(&mut self) {
+        if std::mem::take(&mut self.shown) {
+            let _ = self.layer.SetIsVisible(false);
+            self.main = None;
+            self.cells.iter_mut().for_each(|c| c.drawn = None);
+        }
+    }
 }
 
 struct Pen<'a> {
@@ -328,6 +432,28 @@ impl Pen<'_> {
         let (shade, ink) = if self.dark_words { (0xFFFFFF, hex(0x000000, a * 0.85)) } else { (0x000000, hex(0xFFFFFF, a)) };
         for (dy, c) in [(1.4, hex(shade, 0.14)), (0.7, hex(shade, 0.28)), (0.0, ink)] {
             self.text(t, D2D_RECT_F { top: r.top + dy * self.s, bottom: r.bottom + dy * self.s, ..r }, look, c)?;
+        }
+        Ok(())
+    }
+
+    /// A thick curve with round ends: part of the circle round `at`, clockwise between two
+    /// angles (degrees from the right).
+    fn arc(&self, at: (f32, f32), radius: f32, (from, to): (f32, f32), thick: f32, c: D2D1_COLOR_F) -> Result<()> {
+        let point = |degrees: f32| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            D2D_POINT_2F { x: at.0 + radius * cos, y: at.1 + radius * sin }
+        };
+        unsafe {
+            let factory = self.ctx.GetFactory()?;
+            let shape = factory.CreatePathGeometry()?;
+            let sink = shape.Open()?;
+            sink.BeginFigure(point(from), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT { point: point(to), size: D2D_SIZE_F { width: radius, height: radius }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            let ends = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, miterLimit: 1.0, ..Default::default() };
+            let ends = factory.CreateStrokeStyle(&ends, None)?;
+            self.ctx.DrawGeometry(&shape, &self.brush(c)?, thick, &ends);
         }
         Ok(())
     }
@@ -409,35 +535,15 @@ impl Quick {
         let s = self.s;
         let moves = self.moves_on.borrow();
         let pose = moves.pose(key);
-        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         let one = |symbol: Option<Symbol>, scale: f32, strength: f32| -> Result<()> {
-            let k = pose.scale * scale;
-            let mut was = Matrix3x2::default();
-            unsafe {
-                pen.ctx.GetTransform(&mut was);
-                let sized = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cx * (1.0 - k), M32: cy * (1.0 - k) };
-                pen.ctx.SetTransform(&(sized * Matrix3x2::rotation(pose.turn, cx, cy) * Matrix3x2::translation(pose.dx * size * s, 0.0) * was));
-            }
-            let done = draw(symbol, r, size, D2D1_COLOR_F { a: c.a * strength, ..c });
-            unsafe { pen.ctx.SetTransform(&was) };
-            done
+            let pose = fx::Pose { scale: pose.scale * scale, ..pose };
+            fx::posed(pen.ctx, pose, r, size * s, &mut |k| draw(symbol, r, size, D2D1_COLOR_F { a: c.a * strength * k, ..c }))
         };
         match moves.change(key) {
             Some((Move::Swap(old), t)) => {
                 let ((old_size, old_strength), (new_size, new_strength)) = fx::swap(t);
                 one(Some(old), old_size, old_strength)?;
                 one(None, new_size, new_strength)
-            }
-            Some((Move::Fill, t)) => {
-                one(None, 1.0, 0.3)?;
-                // Lit from the dot upwards.
-                let lit = (t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0);
-                let half = size * s / 2.0;
-                let clip = D2D_RECT_F { left: cx - size * s, right: cx + size * s, top: cy + half - 2.0 * half * lit, bottom: cy + size * s };
-                unsafe { pen.ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
-                let done = one(None, 1.0, 1.0);
-                unsafe { pen.ctx.PopAxisAlignedClip() };
-                done
             }
             _ => one(None, 1.0, 1.0),
         }
@@ -515,8 +621,6 @@ impl Quick {
         // Between two sizes, it's drawn as both, one fading into the other.
         let across = between(w, CELL + 8.0, WIDE_W - 8.0);
         let tall = between(h, CELL + 8.0, CELL + STEP - 8.0);
-        // (The button gives a little with its symbol.)
-        let r = scaled_about(r, 1.0 + (self.moves_on.borrow().pose(key).scale - 1.0) * 0.22);
         let round = ((r.bottom - r.top) / 2.0).min(if tall > 0.0 { TALL_ROUND * s } else { f32::MAX });
         // (The theme is always one or the other: as a round button, neither is "on".)
         let round_lit = if tile == Tile::DarkMode { 0.0 } else { lit };
@@ -755,11 +859,10 @@ impl Quick {
 
     /// Draws the whole panel. `et`: how far into choosing buttons; `in_add` draws what belongs to
     /// the "Add" part, as far as that has opened.
-    pub(super) fn paint_soft(&self, ctx: &ID2D1DeviceContext, et: f32, in_add: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>) -> Result<()> {
+    pub(super) fn paint_soft(&self, ctx: &ID2D1DeviceContext, et: f32, in_add: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>, controls: bool) -> Result<()> {
         let s = self.s;
-        let l = live();
         let lift = self.lift();
-        let pen = Pen { ctx, write: &self.dwrite, s, lift, alpha: std::cell::Cell::new(1.0), dark_words: crate::topbar::dark_words(self.stage.panel()), pieces: RefCell::default() };
+        let pen = self.pen(ctx, lift);
         unsafe {
             let mut m = Matrix3x2::identity();
             ctx.GetTransform(&mut m);
@@ -767,14 +870,12 @@ impl Quick {
             ctx.SetTransform(&m);
         }
         self.soft_recent(&pen)?;
-        let mut cells: Vec<(Hit, Item)> = self.placed().into_iter().filter_map(|x| self.hit_of(x.0).map(|h| (h, x.0))).collect();
         // (While it changes, from the very first frame: their glass is made before anything moves.)
         let adding = et > 0.0 || self.edit_anim.is_some();
         // How far the buttons to add have appeared: they fade and grow in once there's room.
         let appear = between(et, 0.25, 1.0);
         if adding {
             let spares = self.spare_items();
-            cells.extend(spares.iter().enumerate().map(|(i, &t)| (Hit::Spare(i), t)));
             let top = self.add_y();
             in_add(&mut || {
                 let title = if spares.is_empty() { "Every Control Is Shown" } else { "Add a Control" };
@@ -792,57 +893,25 @@ impl Quick {
                 }
             }
         }
-        let rects = self.tile_rects();
-        let dragged = self.drag.filter(|d| d.started);
-        cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.item == *t));
         self.held_at.set(None);
-        // A button to add waits until the sliders are out of its way (its name's too).
-        let below = if self.sliders.is_empty() { f32::MAX } else { self.scaled(card(0, self.sliders_y())).top };
-        let room = |r: &D2D_RECT_F| ((below - r.bottom - (NAME_H - 2.0) * s) / (10.0 * s)).clamp(0.0, 1.0);
         // The glass of the buttons to add is laid last, so that everything else keeps the piece
         // it has (making one takes long enough to drop frames).
         let mut later = Vec::new();
-        for (hit, item) in cells {
+        for (hit, item, r) in if controls { self.soft_cells(et) } else { Vec::new() } {
             let spare = matches!(hit, Hit::Spare(_));
             let pieces = pen.pieces.borrow().len();
-            let lifted = dragged.filter(|d| d.item == item);
-            let r = match lifted {
-                Some(d) => grown(self.drag_rect(&d), 2.0 * s),
-                None => rects.iter().find(|x| x.0 == item).map_or_else(|| self.rect(hit), |x| x.1),
-            };
-            let r = if spare && self.edit_anim.is_some() { scaled_about(r, 0.8 + 0.2 * appear) } else { r };
-            let round = ((r.bottom - r.top) / 2.0).min(if r.bottom - r.top > (CELL + 8.0) * s { TALL_ROUND * s } else { f32::MAX });
             // What's held is drawn on its own, over the panel, so it's whole past its edges.
-            if lifted.is_some() {
+            if self.carried(item) {
                 self.held_at.set(Some((hit, item, r)));
                 continue;
             }
+            let room = self.room_for(&r);
             let mut draw = || -> Result<()> {
-                pen.alpha.set(if spare { appear * room(&r) } else { 1.0 });
-                let label = match item {
-                    Item::Tile(tile) => {
-                        self.soft_tile(&pen, tile, r, hit, &l, et, spare)?;
-                        crate::menu::title_case(tile.label())
-                    }
-                    Item::Playing if spare => {
-                        pen.glass(r, round, self.hover == Some(hit), self.pressed == Some(hit))?;
-                        pen.symbol(Symbol::Music, r, 26.0, pen.ink(0.75))?;
-                        "Now Playing".into()
-                    }
-                    Item::Playing => {
-                        self.soft_playing(&pen, r, hit)?;
-                        String::new()
-                    }
-                };
-                if spare {
-                    let name = D2D_RECT_F { left: r.left - 6.0 * s, top: r.bottom + 1.0 * s, right: r.right + 6.0 * s, bottom: r.bottom + (NAME_H + 1.0) * s };
-                    pen.loose(&label, name, SMALL, 0.9)?;
-                }
-                self.soft_marks(&pen, r, round, spare, et)?;
-                Ok(())
+                pen.alpha.set(if spare { appear * room } else { 1.0 });
+                self.soft_cell(&pen, hit, item, r, et)
             };
             if spare {
-                in_add(&mut || crate::gfx::faded(ctx, room(&r), &mut draw))?;
+                in_add(&mut || crate::gfx::faded(ctx, room, &mut draw))?;
                 later.extend(pen.pieces.borrow_mut().drain(pieces..));
             } else {
                 draw()?
@@ -859,6 +928,180 @@ impl Quick {
         Ok(())
     }
 
+    fn pen<'a>(&'a self, ctx: &'a ID2D1DeviceContext, lift: f32) -> Pen<'a> {
+        Pen { ctx, write: &self.dwrite, s: self.s, lift, alpha: std::cell::Cell::new(1.0), dark_words: crate::topbar::dark_words(self.stage.panel()), pieces: RefCell::default() }
+    }
+
+    /// The controls as they are now (window pixels): yours, then while editing the ones to add;
+    /// the held one last.
+    fn soft_cells(&self, et: f32) -> Vec<(Hit, Item, D2D_RECT_F)> {
+        let s = self.s;
+        let mut cells: Vec<(Hit, Item)> = self.placed().into_iter().filter_map(|x| self.hit_of(x.0).map(|h| (h, x.0))).collect();
+        // (While it changes, from the very first frame: their glass is made before anything moves.)
+        if et > 0.0 || self.edit_anim.is_some() {
+            cells.extend(self.spare_items().into_iter().enumerate().map(|(i, t)| (Hit::Spare(i), t)));
+        }
+        let appear = between(et, 0.25, 1.0);
+        let rects = self.tile_rects();
+        let dragged = self.drag.filter(|d| d.started);
+        cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.item == *t));
+        cells
+            .into_iter()
+            .map(|(hit, item)| {
+                let r = match dragged.filter(|d| d.item == item) {
+                    Some(d) => grown(self.drag_rect(&d), 2.0 * s),
+                    None => rects.iter().find(|x| x.0 == item).map_or_else(|| self.rect(hit), |x| x.1),
+                };
+                let r = if self.returning == Some(item) { grown(r, 2.0 * s) } else { r };
+                let r = if matches!(hit, Hit::Spare(_)) && self.edit_anim.is_some() { scaled_about(r, 0.8 + 0.2 * appear) } else { r };
+                (hit, item, r)
+            })
+            .collect()
+    }
+
+    /// A button to add waits until the sliders are out of its way (its name's too): how much
+    /// of it shows.
+    fn room_for(&self, r: &D2D_RECT_F) -> f32 {
+        let s = self.s;
+        let below = if self.sliders.is_empty() { f32::MAX } else { self.scaled(card(0, self.sliders_y())).top };
+        ((below - r.bottom - (NAME_H - 2.0) * s) / (10.0 * s)).clamp(0.0, 1.0)
+    }
+
+    /// One control in `r`, with what belongs to it: its name if it's one to add, and the marks
+    /// for editing.
+    fn soft_cell(&self, pen: &Pen, hit: Hit, item: Item, r: D2D_RECT_F, et: f32) -> Result<()> {
+        let s = self.s;
+        let spare = matches!(hit, Hit::Spare(_));
+        let round = corner(r, s);
+        let label = match item {
+            Item::Tile(tile) => {
+                self.soft_tile(pen, tile, r, hit, &live(), et, spare)?;
+                crate::menu::title_case(tile.label())
+            }
+            Item::Playing if spare => {
+                pen.glass(r, round, self.hover == Some(hit), self.pressed == Some(hit))?;
+                pen.symbol(Symbol::Music, r, 26.0, pen.ink(0.75))?;
+                "Now Playing".into()
+            }
+            Item::Playing => {
+                self.soft_playing(pen, r, hit)?;
+                String::new()
+            }
+        };
+        if spare {
+            let name = D2D_RECT_F { left: r.left - 6.0 * s, top: r.bottom + 1.0 * s, right: r.right + 6.0 * s, bottom: r.bottom + (NAME_H + 1.0) * s };
+            pen.loose(&label, name, SMALL, 0.9)?;
+        }
+        self.soft_marks(pen, r, round, spare, et)
+    }
+
+    /// A frame while controls glide: each is on a picture of its own that Windows moves. Only
+    /// what's new or changed size is drawn (all of it, the first time).
+    pub(super) fn paint_gliding(&self) -> Result<()> {
+        let (s, lift) = (self.s, self.lift());
+        let et = self.edit_t.clamp(0.0, 1.0);
+        let stale = self.glide.borrow().stale;
+        // The rest of the panel only changes when its height does.
+        let main = [lift as i32, (self.sliders_y() * s * 2.0).round() as i32, (self.add_y() * 2.0).round() as i32];
+        if stale || self.glide.borrow().main != Some(main) {
+            self.paint(false)?;
+            let mut glide = self.glide.borrow_mut();
+            glide.rest = self.pieces.borrow().clone();
+            glide.main = Some(main);
+        }
+        // Room round a control for its badge, and the name under one to add.
+        let edge = ((NAME_H + 4.0) * s).ceil();
+        let appear = between(et, 0.25, 1.0);
+        let (mut under, mut over) = (Vec::new(), Vec::new());
+        let mut held = None;
+        {
+            let glide = &mut *self.glide.borrow_mut();
+            if stale {
+                glide.cells.iter_mut().for_each(|c| c.drawn = None);
+            }
+            let mut there = Vec::new();
+            for (hit, item, r) in self.soft_cells(et) {
+                if self.carried(item) {
+                    held = Some((hit, item, r));
+                    continue;
+                }
+                let i = match glide.cells.iter().position(|c| c.item == item) {
+                    Some(i) => i,
+                    None => {
+                        let compositor = &self.gfx.compositor;
+                        let surface = self.gfx.new_surface(1.0, 1.0)?;
+                        let brush = compositor.CreateSurfaceBrushWithSurface(&surface)?;
+                        brush.SetStretch(CompositionStretch::None)?;
+                        brush.SetHorizontalAlignmentRatio(0.0)?;
+                        brush.SetVerticalAlignmentRatio(0.0)?;
+                        let sprite = compositor.CreateSpriteVisual()?;
+                        sprite.SetBrush(&brush)?;
+                        glide.layer.Children()?.InsertAtTop(&sprite)?;
+                        glide.cells.push(CellPic { item, surface, sprite, size: (0, 0), drawn: None, pieces: Vec::new() });
+                        glide.cells.len() - 1
+                    }
+                };
+                there.push(item);
+                let pic = &mut glide.cells[i];
+                let spare = matches!(hit, Hit::Spare(_));
+                let shows = if spare { self.room_for(&r) } else { 1.0 };
+                let now = (((r.right - r.left) * 4.0).round() as i32, ((r.bottom - r.top) * 4.0).round() as i32);
+                if pic.drawn != Some(now) {
+                    let size = ((r.right - r.left + edge * 2.0).ceil() as i32, (r.bottom - r.top + edge * 2.0).ceil() as i32);
+                    if pic.size != size {
+                        pic.surface.Resize(windows::Graphics::SizeInt32 { Width: size.0, Height: size.1 })?;
+                        pic.sprite.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
+                        pic.size = size;
+                    }
+                    let interop: ICompositionDrawingSurfaceInterop = pic.surface.cast()?;
+                    let mut off = POINT::default();
+                    let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+                    let pen = self.pen(&ctx, lift);
+                    unsafe {
+                        ctx.SetDpi(96.0, 96.0);
+                        ctx.SetTransform(&Matrix3x2::translation(off.x as f32 - (r.left - edge), off.y as f32 - (r.top - edge)));
+                        ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+                    }
+                    let result = self.soft_cell(&pen, hit, item, r, et);
+                    drawing.end()?;
+                    result?;
+                    pic.pieces = pen.pieces.into_inner();
+                    for p in &mut pic.pieces {
+                        p.rect = moved_by(p.rect, -r.left, -(r.top + lift));
+                    }
+                    pic.drawn = Some(now);
+                }
+                let strength = if spare { appear * shows } else { 1.0 };
+                pic.sprite.SetOffset(windows::Foundation::Numerics::Vector3 { X: r.left - edge, Y: r.top + lift - edge, Z: 0.0 })?;
+                pic.sprite.SetOpacity(if spare { shows } else { 1.0 })?;
+                let to = if spare { &mut over } else { &mut under };
+                to.extend(pic.pieces.iter().map(|p| Shard { rect: moved_by(p.rect, r.left, r.top + lift), alpha: strength, ..*p }));
+            }
+            for pic in &glide.cells {
+                if !there.contains(&pic.item) {
+                    pic.sprite.SetOpacity(0.0)?;
+                }
+            }
+            under.append(&mut glide.rest.clone());
+            under.append(&mut over);
+            if !std::mem::replace(&mut glide.shown, true) {
+                glide.layer.SetIsVisible(true)?;
+            }
+        }
+        *self.pieces.borrow_mut() = under;
+        self.shards.borrow_mut().show(&self.gfx, &self.panel, &self.pieces.borrow());
+        // The held one has its own picture already: moved, unless something changed.
+        self.held_at.set(held);
+        if held.is_none() {
+            self.hide_held();
+        } else if stale || self.held_drawn.borrow().is_none() {
+            self.paint_held()?;
+        } else {
+            self.place_held();
+        }
+        Ok(())
+    }
+
     /// While editing: the badge that takes a control away (or adds it), and the corner to pull.
     fn soft_marks(&self, pen: &Pen, r: D2D_RECT_F, round: f32, spare: bool, et: f32) -> Result<()> {
         let s = self.s;
@@ -872,23 +1115,39 @@ impl Quick {
             pen.symbol(if spare { Symbol::Plus } else { Symbol::Minus }, badge, 12.0 * pop, if spare { hex(0xFFFFFF, 1.0) } else { hex(0x3A3638, 1.0) })?;
         }
         if !spare && et > 0.05 {
-            // The thick curve on the corner: pull it to resize. (Dots close together,
-            // faded as one.)
-            crate::gfx::faded(pen.ctx, et * 0.82, || {
-                let (cx, cy, out) = (r.right - round, r.bottom - round, round - s);
-                for step in 0..=20 {
-                    let a = (18.0 + step as f32 * 2.7f32).to_radians();
-                    let (x, y) = (cx + out * a.cos(), cy + out * a.sin());
-                    pen.fill(D2D_RECT_F { left: x - 3.5 * s, top: y - 3.5 * s, right: x + 3.5 * s, bottom: y + 3.5 * s }, 3.5 * s, hex(0xFFFFFF, 1.0))?;
-                }
-                Ok(())
-            })?;
+            // The thick curve on the corner: pull it to resize.
+            let (cx, cy, out) = (r.right - round, r.bottom - round, round - s);
+            pen.arc((cx, cy), out, (18.0, 72.0), 7.0 * s, hex(0xFFFFFF, et * 0.82))?;
         }
         Ok(())
     }
 
-    /// Draws the held control on its own surface, with its own piece of glass under it, over
-    /// everything else. (After the panel: only one drawing at a time.)
+    /// This one is shown in the carry window: held, or on its way home.
+    fn carried(&self, item: Item) -> bool {
+        self.returning == Some(item) || self.drag.is_some_and(|d| d.started && d.item == item)
+    }
+
+    /// Where the carry window goes for a control in `r`, its margin included.
+    fn carry_at(&self, r: D2D_RECT_F) -> (i32, i32) {
+        let (panel, edge) = (self.stage.panel(), (12.0 * self.s).ceil());
+        (panel.left + (r.left - edge).round() as i32, panel.top + (r.top + self.lift() - edge).round() as i32)
+    }
+
+    /// How big the Windows looks' carried tile's window is: a margin, and its name under it.
+    pub(super) fn win_held_size(&self, r: D2D_RECT_F) -> (i32, i32) {
+        let edge = (12.0 * self.s).ceil();
+        ((r.right - r.left + edge * 2.0).ceil() as i32, (r.bottom - r.top + edge * 2.0 + super::LABEL_H * self.s).ceil() as i32)
+    }
+
+    pub(super) fn show_win_held(&self, r: D2D_RECT_F, size: (i32, i32)) {
+        self.carry.shards.borrow_mut().show(&self.carry.gfx, &self.carry.root, &[]);
+        let _ = self.carry.sprite.SetOpacity(1.0);
+        self.carry.place(self.carry_at(r), size);
+        *self.held_drawn.borrow_mut() = Some(Held { size: (r.right - r.left, r.bottom - r.top) });
+    }
+
+    /// Draws the held control on its own surface, with its own piece of glass under it, in its
+    /// own window. (After the panel: only one drawing at a time.)
     pub(super) fn paint_held(&self) -> Result<()> {
         let Some((hit, item, r)) = self.held_at.get() else {
             self.hide_held();
@@ -908,7 +1167,7 @@ impl Quick {
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32 - (r.left - edge), off.y as f32 - (r.top - edge)));
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
         }
-        let round = ((r.bottom - r.top) / 2.0).min(if r.bottom - r.top > (CELL + 8.0) * s { TALL_ROUND * s } else { f32::MAX });
+        let round = corner(r, s);
         let result = (|| -> Result<()> {
             match item {
                 Item::Tile(tile) => self.soft_tile(&pen, tile, r, hit, &l, 1.0, false)?,
@@ -918,41 +1177,41 @@ impl Quick {
         })();
         drawing.end()?;
         result?;
-        let pieces = pen.pieces.into_inner();
-        self.held_shards.borrow_mut().show(&self.gfx, &self.panel, &pieces);
-        let at = (r.left - edge, r.top + lift - edge);
-        self.held_sprite.SetSize(windows::Foundation::Numerics::Vector2 { X: w, Y: h })?;
-        self.held_sprite.SetOffset(windows::Foundation::Numerics::Vector3 { X: at.0, Y: at.1, Z: 0.0 })?;
-        self.held_sprite.SetOpacity(1.0)?;
-        *self.held_drawn.borrow_mut() = Some(Held { at, pieces, rect: r });
+        // (The glass, from the carry window's own corner.)
+        let mut pieces = pen.pieces.into_inner();
+        for p in &mut pieces {
+            p.rect = moved_by(p.rect, edge - r.left, edge - (r.top + lift));
+        }
+        self.carry.root.SetOffset(windows::Foundation::Numerics::Vector3 { X: 0.0, Y: 0.0, Z: 0.0 })?;
+        self.carry.shards.borrow_mut().show(&self.carry.gfx, &self.carry.root, &pieces);
+        self.carry.sprite.SetOpacity(1.0)?;
+        self.carry.place(self.carry_at(r), (w as i32, h as i32));
+        *self.held_drawn.borrow_mut() = Some(Held { size: (r.right - r.left, r.bottom - r.top) });
         Ok(())
     }
 
-    /// The held control follows the mouse: moved, not drawn again.
+    /// The held control follows the mouse: its window moves, nothing is drawn again.
     pub(super) fn place_held(&self) {
-        let Some(d) = self.drag.filter(|d| d.started) else { return };
-        let r = grown(self.drag_rect(&d), 2.0 * self.s);
-        let lift = self.lift();
-        let mut drawn = self.held_drawn.borrow_mut();
-        let Some(held) = drawn.as_mut().filter(|h| ((h.rect.right - h.rect.left) - (r.right - r.left)).abs() < 0.5 && ((h.rect.bottom - h.rect.top) - (r.bottom - r.top)).abs() < 0.5) else {
-            drop(drawn);
+        let r = match self.drag.filter(|d| d.started) {
+            Some(d) => grown(self.drag_rect(&d), 2.0 * self.s),
+            None => {
+                let Some((_, _, r)) = self.held_at.get() else { return };
+                r
+            }
+        };
+        let size = (r.right - r.left, r.bottom - r.top);
+        let same = self.held_drawn.borrow().as_ref().is_some_and(|h| (h.size.0 - size.0).abs() < 0.5 && (h.size.1 - size.1).abs() < 0.5);
+        if !same {
             self.draw();
             return;
-        };
-        let (dx, dy) = (r.left - held.rect.left, r.top + lift - (held.at.1 + (12.0 * self.s).ceil()));
-        for piece in &mut held.pieces {
-            piece.rect = D2D_RECT_F { left: piece.rect.left + dx, top: piece.rect.top + dy, right: piece.rect.right + dx, bottom: piece.rect.bottom + dy };
         }
-        held.at = (held.at.0 + dx, held.at.1 + dy);
-        held.rect = D2D_RECT_F { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-        self.held_shards.borrow_mut().show(&self.gfx, &self.panel, &held.pieces);
-        let _ = self.held_sprite.SetOffset(windows::Foundation::Numerics::Vector3 { X: held.at.0, Y: held.at.1, Z: 0.0 });
+        let edge = (12.0 * self.s).ceil();
+        self.carry.place(self.carry_at(r), ((size.0 + edge * 2.0).ceil() as i32, (size.1 + edge * 2.0).ceil() as i32));
     }
 
     pub(super) fn hide_held(&self) {
         if self.held_drawn.borrow_mut().take().is_some() {
-            let _ = self.held_sprite.SetOpacity(0.0);
-            self.held_shards.borrow_mut().show(&self.gfx, &self.panel, &[]);
+            self.carry.hide();
         }
     }
 

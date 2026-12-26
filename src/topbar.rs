@@ -2377,7 +2377,26 @@ fn wheel(hwnd: HWND, part: Part, delta: i32) {
 fn tick(hwnd: HWND) {
     unsafe { SetTimer(hwnd, TIMER_TICK, crate::dock::next_second(), None) };
     freshen();
+    move_on();
     look();
+}
+
+/// Stocks that don't all fit move on by themselves, as the dock's do (see `stocks_scroll`):
+/// every 5 s, and not while the mouse is on them.
+fn move_on() {
+    thread_local! {
+        static SINCE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    }
+    let id = WidgetId::Stocks;
+    let wanted = WIDGET_CFG.with(|c| c.borrow().stocks_scroll) && !crate::motion::reduced() && CUT.with(|c| c.borrow().contains(&id));
+    let pointed = BARS.with(|b| b.try_borrow().is_ok_and(|bars| bars.iter().any(|b| b.hover == Some(Part::Widget(id)))));
+    let due = SINCE.get().is_some_and(|t| t.elapsed().as_secs_f32() >= 4.9);
+    if !wanted || pointed || due || SINCE.get().is_none() {
+        SINCE.set(Some(std::time::Instant::now()));
+    }
+    if wanted && !pointed && due && turn(id, 1) {
+        widgets_changed();
+    }
 }
 
 /// A held tray icon or widget was let go: a click if it wasn't moved, otherwise it stays where it is.

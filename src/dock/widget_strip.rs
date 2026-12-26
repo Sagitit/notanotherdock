@@ -292,6 +292,7 @@ impl Dock {
             if !busy {
                 slot.widget.leaving();
             }
+            let _shade = crate::cards::Shade::under_words(ctx.cfg, ctx.light);
             if let Ok(drawn) = slot.widget.draw(&ctx, &target) {
                 slot.drawn = key;
                 // The new picture takes over: it shows on the widget, the last on the ghost.

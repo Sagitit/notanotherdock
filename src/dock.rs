@@ -5447,7 +5447,7 @@ fn side_rails_keep_their_reveal_strip_at_the_outer_edge() {
 }
 
 fn widget_scale(cfg: &Config, m: &Metrics) -> f32 {
-    m.s * ((cfg.layout.icon_size + 2. * cfg.layout.padding) / 70.).clamp(0.6, 1.4)
+    m.s * ((cfg.layout.icon_size + 2. * cfg.layout.padding) / 70.).clamp(0.45, 1.4)
 }
 
 fn widget_ctx<'a>(gfx: &'a Gfx, cfg: &'a Config, m: &Metrics, c: &'a Compositor, id: crate::widgets::WidgetId, hover: Option<usize>, pressed: Option<usize>, width: Option<f32>) -> crate::widgets::Ctx<'a> {

@@ -494,7 +494,7 @@ impl Default for WidgetsConfig {
             battery_names: Default::default(),
             battery_shown: Default::default(),
             battery_motion: true,
-            stocks_scroll: true,
+            stocks_scroll: false,
             steam_downloads: false,
             downloads_browsers: true,
             codex_usage: false,

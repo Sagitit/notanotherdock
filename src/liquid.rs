@@ -121,6 +121,22 @@ pub fn refresh() {
     });
 }
 
+/// Only `hwnd`'s copy is out of date: it moved. (Cheap enough to say at every mouse move;
+/// `refresh` would have every pop-up's copy drawn again.)
+pub fn moved(hwnd: HWND) {
+    let Some(a) = AREAS.with(|a| a.borrow().get(&(hwnd.0 as isize)).cloned()) else { return };
+    // (Already asked for and not yet drawn: the dock's been told.)
+    if a.wanted.replace(true) {
+        return;
+    }
+    FEEDS.with(|f| {
+        for h in f.borrow().iter().filter_map(|f| f.try_borrow().ok().map(|f| f.hwnd)) {
+            unsafe {
+                let _ = PostMessageW(HWND(h as *mut _), WM_APP_LIQUID, WPARAM(0), LPARAM(0));
+            }
+        }
+    });
+}
 
 type Frame = windows::Graphics::Capture::Direct3D11CaptureFrame;
 

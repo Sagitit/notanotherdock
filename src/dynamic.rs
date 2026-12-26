@@ -1,0 +1,345 @@
+//! A Mac "dynamic" wallpaper: one HEIC file holding several pictures, with notes saying when
+//! each one shows (by the clock, by where the sun is, or light and dark). Only the notes are read
+//! here; Windows unpacks the pictures.
+//!
+//! The notes are a binary property list, written in base64 into the file's XMP as
+//! `apple_desktop:solar`, `apple_desktop:h24` or `apple_desktop:apr`.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+/// When each picture shows. The numbers are places of pictures in the file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Plan {
+    /// One picture, set like any other.
+    #[default]
+    Plain,
+    /// From a time of day on (0 is midnight, 0.5 noon), earliest first.
+    Hours(Vec<(f64, u32)>),
+    /// The sun's height and compass direction (degrees) each picture was made for.
+    Sun(Vec<(f64, f64, u32)>),
+    /// Windows' light or dark mode.
+    Looks { light: u32, dark: u32 },
+}
+
+/// What decides which picture shows now.
+#[derive(Clone, Copy)]
+pub struct Now {
+    /// Seconds since 1970.
+    pub unix: u64,
+    /// The time of day here, 0 to 1.
+    pub day: f64,
+    /// Latitude and longitude.
+    pub place: (f64, f64),
+    pub dark: bool,
+}
+
+impl Plan {
+    pub fn changes(&self) -> bool {
+        *self != Plan::Plain
+    }
+
+    pub fn words(&self) -> &'static str {
+        match self {
+            Plan::Plain => "one picture",
+            Plan::Hours(_) => "changes with the time of day",
+            Plan::Sun(_) => "changes with the sun",
+            Plan::Looks { .. } => "follows light and dark mode",
+        }
+    }
+
+    /// The picture that shows at `now`.
+    pub fn frame(&self, now: Now) -> u32 {
+        match self {
+            Plan::Plain => 0,
+            // (Before the first time of the day, the last one is still up.)
+            Plan::Hours(at) => at.iter().rev().find(|x| x.0 <= now.day + 1e-9).or(at.last()).map_or(0, |x| x.1),
+            Plan::Sun(at) => {
+                let here = direction(sun(now.unix, now.place));
+                let near = |x: &(f64, f64, u32)| direction((x.0, x.1)).iter().zip(here).map(|(a, b)| a * b).sum::<f64>();
+                at.iter().max_by(|a, b| near(a).total_cmp(&near(b))).map_or(0, |x| x.2)
+            }
+            Plan::Looks { light, dark } => if now.dark { *dark } else { *light },
+        }
+    }
+
+    /// The picture that stands for the file on the page: the one of the day.
+    pub fn cover(&self) -> u32 {
+        match self {
+            Plan::Plain => 0,
+            Plan::Hours(at) => at.iter().min_by(|a, b| (a.0 - 0.5).abs().total_cmp(&(b.0 - 0.5).abs())).map_or(0, |x| x.1),
+            Plan::Sun(at) => at.iter().max_by(|a, b| a.0.total_cmp(&b.0)).map_or(0, |x| x.2),
+            Plan::Looks { light, .. } => *light,
+        }
+    }
+
+    /// Seconds until the picture next changes by the clock or the sun. None if it won't.
+    pub fn next(&self, now: Now) -> Option<u64> {
+        match self {
+            Plan::Plain | Plan::Looks { .. } => None,
+            Plan::Hours(at) => {
+                let up = self.frame(now);
+                at.iter()
+                    .filter(|x| x.1 != up)
+                    .map(|x| ((x.0 - now.day).rem_euclid(1.0) * 86_400.0).ceil() as u64 + 1)
+                    .min()
+            }
+            Plan::Sun(_) => {
+                let up = self.frame(now);
+                (1..=2 * 24 * 60).map(|m| m * 60).find(|&secs| self.frame(Now { unix: now.unix + secs, ..now }) != up)
+            }
+        }
+    }
+
+    /// Drops what points past the file's `count` pictures.
+    pub fn within(self, count: u32) -> Plan {
+        match self {
+            Plan::Hours(mut at) => {
+                at.retain(|x| x.1 < count);
+                if at.is_empty() { Plan::Plain } else { Plan::Hours(at) }
+            }
+            Plan::Sun(mut at) => {
+                at.retain(|x| x.2 < count);
+                if at.is_empty() { Plan::Plain } else { Plan::Sun(at) }
+            }
+            Plan::Looks { light, dark } if light >= count || dark >= count => Plan::Plain,
+            other => other,
+        }
+    }
+}
+
+/// Where the sun is at `unix` seen from `place`: its height over the horizon and its compass
+/// direction from north, in degrees. (The astronomical almanac's short formula.)
+pub fn sun(unix: u64, (lat, lon): (f64, f64)) -> (f64, f64) {
+    let d = unix as f64 / 86_400.0 - 10_957.5;
+    let g = (357.529 + 0.985_600_28 * d).to_radians();
+    let q = 280.459 + 0.985_647_36 * d;
+    let l = (q + 1.915 * g.sin() + 0.020 * (2.0 * g).sin()).to_radians();
+    let e = (23.439 - 0.000_000_36 * d).to_radians();
+    let ra = (e.cos() * l.sin()).atan2(l.cos());
+    let dec = (e.sin() * l.sin()).asin();
+    let hour = ((18.697_374_558 + 24.065_709_824_419_08 * d) * 15.0 + lon).to_radians() - ra;
+    let lat = lat.to_radians();
+    let height = (lat.sin() * dec.sin() + lat.cos() * dec.cos() * hour.cos()).asin();
+    let north = (-hour.sin()).atan2(dec.tan() * lat.cos() - lat.sin() * hour.cos());
+    (height.to_degrees(), north.to_degrees().rem_euclid(360.0))
+}
+
+fn direction((height, north): (f64, f64)) -> [f64; 3] {
+    let (h, n) = (height.to_radians(), north.to_radians());
+    [h.cos() * n.cos(), h.cos() * n.sin(), h.sin()]
+}
+
+// ---------------------------------------------------------------- reading the notes
+
+/// The notes of the file in `bytes`. Plain when it has none that can be read.
+pub fn read(bytes: &[u8]) -> Plan {
+    let get = |name: &str| note(bytes, name).and_then(|text| base64(&text)).and_then(|b| Value::read(&b));
+    if let Some(list) = get("apple_desktop:solar").as_ref().and_then(|v| v.get("si")).and_then(Value::list) {
+        let at: Vec<_> = list.iter().filter_map(|x| Some((x.number("a")?, x.number("z")?, x.index("i")?))).collect();
+        if !at.is_empty() {
+            return Plan::Sun(at);
+        }
+    }
+    if let Some(list) = get("apple_desktop:h24").as_ref().and_then(|v| v.get("ti")).and_then(Value::list) {
+        let mut at: Vec<_> = list.iter().filter_map(|x| Some((x.number("t")?.rem_euclid(1.0), x.index("i")?))).collect();
+        at.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if !at.is_empty() {
+            return Plan::Hours(at);
+        }
+    }
+    if let Some(v) = get("apple_desktop:apr")
+        && let (Some(light), Some(dark)) = (v.index("l"), v.index("d"))
+    {
+        return Plan::Looks { light, dark };
+    }
+    Plan::Plain
+}
+
+fn find(all: &[u8], what: &[u8]) -> Option<usize> {
+    all.windows(what.len()).position(|w| w == what)
+}
+
+/// The text of the XMP tag `name`, written as an attribute or as an element.
+fn note(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
+    let mut from = 0;
+    while let Some(k) = find(&bytes[from..], name.as_bytes()) {
+        let rest = &bytes[from + k + name.len()..];
+        from += k + name.len();
+        let (text, end) = match rest {
+            [b'=', quote @ (b'"' | b'\''), text @ ..] => (text, *quote),
+            [b'>', text @ ..] => (text, b'<'),
+            _ => continue,
+        };
+        return text.iter().take(100_000).position(|&c| c == end).map(|n| text[..n].to_vec());
+    }
+    None
+}
+
+fn base64(text: &[u8]) -> Option<Vec<u8>> {
+    let (mut out, mut held, mut bits) = (Vec::new(), 0u32, 0);
+    for &c in text.iter().filter(|c| !c.is_ascii_whitespace() && **c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        held = (held << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((held >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// What a binary property list holds, as far as the notes use it.
+enum Value {
+    Number(f64),
+    List(Vec<Value>),
+    Map(HashMap<String, Value>),
+    Other,
+}
+
+impl Value {
+    fn get(&self, key: &str) -> Option<&Value> {
+        match self {
+            Value::Map(m) => m.get(key),
+            _ => None,
+        }
+    }
+    fn list(&self) -> Option<&Vec<Value>> {
+        match self {
+            Value::List(l) => Some(l),
+            _ => None,
+        }
+    }
+    fn number(&self, key: &str) -> Option<f64> {
+        match self.get(key) {
+            Some(Value::Number(n)) if n.is_finite() => Some(*n),
+            _ => None,
+        }
+    }
+    fn index(&self, key: &str) -> Option<u32> {
+        self.number(key).filter(|n| (0.0..1000.0).contains(n)).map(|n| n as u32)
+    }
+
+    fn read(b: &[u8]) -> Option<Value> {
+        if !b.starts_with(b"bplist00") || b.len() < 40 {
+            return None;
+        }
+        let tail = &b[b.len() - 32..];
+        let list = List { b, offset: tail[6] as usize, reference: tail[7] as usize, table: int(&tail[24..32])? as usize };
+        // (A list that names itself can't go on for ever.)
+        list.object(int(&tail[16..24])? as usize, &mut 4000)
+    }
+}
+
+/// A big-endian whole number of up to eight bytes.
+fn int(b: &[u8]) -> Option<u64> {
+    (1..=8).contains(&b.len()).then(|| b.iter().fold(0, |n, &x| (n << 8) | x as u64))
+}
+
+struct List<'a> {
+    b: &'a [u8],
+    offset: usize,
+    reference: usize,
+    table: usize,
+}
+
+impl List<'_> {
+    fn part(&self, from: usize, len: usize) -> Option<&[u8]> {
+        self.b.get(from..from.checked_add(len)?)
+    }
+
+    fn object(&self, k: usize, left: &mut u32) -> Option<Value> {
+        *left = left.checked_sub(1)?;
+        let mut at = int(self.part(self.table.checked_add(k.checked_mul(self.offset)?)?, self.offset)?)? as usize;
+        let marker = *self.b.get(at)?;
+        at += 1;
+        let (kind, mut count) = (marker >> 4, (marker & 15) as usize);
+        if count == 15 && matches!(kind, 0x4 | 0x5 | 0x6 | 0xA | 0xD) {
+            let size = 1usize << (*self.b.get(at)? & 15).min(3);
+            count = int(self.part(at + 1, size)?)? as usize;
+            at += 1 + size;
+        }
+        if count > 4096 {
+            return None;
+        }
+        let item = |from: usize, n: usize| int(self.part(from + n * self.reference, self.reference)?).map(|k| k as usize);
+        Some(match kind {
+            0x1 => Value::Number(int(self.part(at, 1 << count.min(3))?)? as i64 as f64),
+            0x2 if count == 2 => Value::Number(f32::from_be_bytes(self.part(at, 4)?.try_into().ok()?) as f64),
+            0x2 if count == 3 => Value::Number(f64::from_be_bytes(self.part(at, 8)?.try_into().ok()?)),
+            0xA => Value::List((0..count).map(|n| self.object(item(at, n)?, left)).collect::<Option<_>>()?),
+            0xD => {
+                let mut map = HashMap::new();
+                for n in 0..count {
+                    let key = self.text(item(at, n)?)?;
+                    map.insert(key, self.object(item(at, count + n)?, left)?);
+                }
+                Value::Map(map)
+            }
+            _ => Value::Other,
+        })
+    }
+
+    fn text(&self, k: usize) -> Option<String> {
+        let at = int(self.part(self.table.checked_add(k.checked_mul(self.offset)?)?, self.offset)?)? as usize;
+        let marker = *self.b.get(at)?;
+        (marker >> 4 == 0x5 && marker & 15 != 15).then(|| String::from_utf8_lossy(self.part(at + 1, (marker & 15) as usize).unwrap_or_default()).into_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOON: Now = Now { unix: 1_782_205_200, day: 0.5, place: (31.95, 35.93), dark: false };
+
+    #[test]
+    fn our_own_test_files_are_read() {
+        let day = read(include_bytes!("../assets/test/day.heic"));
+        assert_eq!(day, Plan::Hours(vec![(0.0, 0), (0.25, 1), (0.5, 2), (0.75, 3)]));
+        let sun = read(include_bytes!("../assets/test/sun.heic"));
+        assert!(matches!(&sun, Plan::Sun(at) if at.len() == 4 && at[2] == (60.0, 180.0, 2)));
+        assert_eq!(read(include_bytes!("../assets/test/looks.heic")), Plan::Looks { light: 0, dark: 1 });
+        assert_eq!(read(include_bytes!("../assets/test/plain.heic")), Plan::Plain);
+        assert_eq!(read(b"apple_desktop:h24=\"YnBsaXN0MDA=\""), Plan::Plain);
+    }
+
+    #[test]
+    fn the_clock_picks_the_picture_and_says_when_the_next_one_is() {
+        let p = Plan::Hours(vec![(0.25, 1), (0.5, 2), (0.75, 3)]);
+        assert_eq!(p.frame(NOON), 2);
+        assert_eq!(p.frame(Now { day: 0.1, ..NOON }), 3);
+        assert_eq!(p.next(NOON), Some(21_601));
+        assert_eq!(p.cover(), 2);
+    }
+
+    #[test]
+    fn the_sun_is_where_it_should_be() {
+        // 23 June 2026, 09:00 UTC: just before noon in Amman, the sun high in the south-east.
+        let (height, north) = sun(NOON.unix, NOON.place);
+        assert!((76.0..82.0).contains(&height), "{height}");
+        assert!((100.0..180.0).contains(&north), "{north}");
+        let p = Plan::Sun(vec![(-30.0, 0.0, 0), (60.0, 180.0, 1)]);
+        assert_eq!(p.frame(NOON), 1);
+        assert_eq!(p.frame(Now { unix: NOON.unix + 12 * 3600, ..NOON }), 0);
+        let wait = p.next(NOON).unwrap();
+        assert!((3600..12 * 3600).contains(&wait), "{wait}");
+    }
+
+    #[test]
+    fn light_and_dark_follow_windows_and_missing_pictures_are_dropped() {
+        let p = Plan::Looks { light: 0, dark: 1 };
+        assert_eq!((p.frame(NOON), p.frame(Now { dark: true, ..NOON }), p.next(NOON)), (0, 1, None));
+        assert_eq!(p.within(1), Plan::Plain);
+    }
+}

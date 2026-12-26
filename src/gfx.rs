@@ -2115,13 +2115,16 @@ impl Gfx {
                 let glyph_size = if stacked { 18. * s } else if side { (step - 4.5 * s).min(17. * s).max(s) } else { 16. * s };
                 let glyphs = centred(w!("Segoe Fluent Icons"), glyph_size)?;
                 let mid = oy + h * 0.5;
+                // In a dock too low for two lines (the smallest icons, no thickness) they're drawn
+                // smaller, so the date stays clear of the edge.
+                let fit = if side { 1.0 } else { (h / (36. * s)).min(1.0) };
                 let sys_center = ox + (sz[0] + sz[1]) * 0.5;
                 if let Some((code, variant)) = look.language {
                     let z = zones[look.tail()];
                     let cx = ox + (z[0] + z[1]) * 0.5;
                     ctx.SetTransform(&upright(look.edge, cx, mid, 1.));
-                    let text = centred(w!("Segoe UI Variable Text"), LANGUAGE_FONT * s)?;
-                    let lines = if variant.is_empty() { vec![(code, 0.0)] } else { vec![(code, -8.5), (variant, 8.5)] };
+                    let text = centred(w!("Segoe UI Variable Text"), LANGUAGE_FONT * s * fit)?;
+                    let lines = if variant.is_empty() { vec![(code, 0.0)] } else { vec![(code, -8.5 * fit), (variant, 8.5 * fit)] };
                     for (t, dy) in lines {
                         let y = mid + dy * s;
                         let wide: Vec<u16> = t.encode_utf16().collect();
@@ -2174,12 +2177,12 @@ impl Gfx {
                         let measured = self.text_size(t, w!("Segoe UI Variable Text"), font).map_or(room, |m| m.0);
                         (font * (room / measured.max(1.)).min(1.), h, mid + dy * s)
                     } else {
-                        (font * s, cz[1] - cz[0], mid + dy * s)
+                        (font * s * fit, cz[1] - cz[0], mid + dy * s * fit)
                     };
                     let (bold, quiet) = (look.soft && i == 0, look.soft && i == 1);
                     let text = if bold { centred_in(w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, size)? } else { centred(w!("Segoe UI Variable Text"), size)? };
                     let wide: Vec<u16> = t.encode_utf16().collect();
-                    let rect = D2D_RECT_F { left: cx - width * 0.5, right: cx + width * 0.5, top: y - 8.5 * s, bottom: y + 8.5 * s };
+                    let rect = D2D_RECT_F { left: cx - width * 0.5, right: cx + width * 0.5, top: y - 8.5 * s * fit, bottom: y + 8.5 * s * fit };
                     ctx.DrawText(&wide, &text, &rect, if quiet { &dim } else { &white }, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 if look.dot {
@@ -2188,7 +2191,7 @@ impl Gfx {
                         (cx, mid + if split.is_some() { 24. } else { 18. } * s)
                     } else {
                         let tw = self.time_width(look, s).unwrap_or(40. * s);
-                        (cx + tw * 0.5 + 7. * s, mid + if look.soft { SOFT_CLOCK.1 } else { -8.5 } * s)
+                        (cx + tw * 0.5 + 7. * s, mid + if look.soft { SOFT_CLOCK.1 } else { -8.5 } * s * fit)
                     };
                     let (_, accent) = crate::settings::theme();
                     let dot = ctx.CreateSolidColorBrush(&accent, None)?;
@@ -3775,7 +3778,8 @@ impl Shards {
         let piece = Shard::new(D2D_RECT_F { left: 0.0, top: 0.0, right: 4.0 * round, bottom: 4.0 * round }, round, tint);
         let made = self.make(gfx, &piece, at, with)?;
         made.holder.SetOpacity(1.0)?;
-        made.tint.SetColor(tint)?;
+        // (Nothing shows through it with Windows' transparency effects off.)
+        made.tint.SetColor(if crate::access::opaque() { solid_tint(tint) } else { tint })?;
         Ok(made.holder)
     }
 
