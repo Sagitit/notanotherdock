@@ -24,7 +24,9 @@ use crate::mica::Picture;
 
 const LIST: &str = "https://sagitit.github.io/afterimage-wallpapers/wallpapers.json";
 /// Where else the list may send us for a picture (the big files may move to these).
-const ALSO: [&str; 2] = [
+const ALSO: [&str; 3] = [
+    // Where the site keeps its full-size pictures.
+    "https://afterimage-art.sagitit.workers.dev/wallpapers/",
     "https://github.com/sagitit/afterimage-wallpapers/releases/download/",
     "https://raw.githubusercontent.com/sagitit/afterimage-wallpapers/",
 ];
@@ -849,7 +851,9 @@ mod tests {
         assert_eq!(resolve(URL, "thumbs/a.jpg"), Some(format!("{base}thumbs/a.jpg")));
         let release = "https://github.com/sagitit/afterimage-wallpapers/releases/download/v1/a.png";
         assert_eq!(resolve(URL, release), Some(release.into()));
-        for bad in ["", "/a.png", "../a.png", "a\\b.png", "//evil.example/a.png", "http://sagitit.github.io/afterimage-wallpapers/a.png", "https://evil.example/a.png", "file:c.png"] {
+        let full = "https://afterimage-art.sagitit.workers.dev/wallpapers/a-4k.png";
+        assert_eq!(resolve(URL, full), Some(full.into()));
+        for bad in ["https://afterimage-art.sagitit.workers.dev.evil.example/wallpapers/a.png", "", "/a.png", "../a.png", "a\\b.png", "//evil.example/a.png", "http://sagitit.github.io/afterimage-wallpapers/a.png", "https://evil.example/a.png", "file:c.png"] {
             assert_eq!(resolve(URL, bad), None, "{bad}");
         }
     }
