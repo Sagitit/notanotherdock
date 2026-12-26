@@ -276,6 +276,7 @@ pub struct BatteryWidget {
     /// last drew has any moving now, and the clock they go by.
     motion: bool,
     lively: bool,
+    quick: bool,
     born: std::time::Instant,
     /// The devices charging when it last looked: one plugged in splashes.
     charging: Vec<String>,
@@ -284,7 +285,7 @@ pub struct BatteryWidget {
 impl Default for BatteryWidget {
     fn default() -> Self {
         WANTED.fetch_add(1, Ordering::Relaxed);
-        BatteryWidget { devices: None, shown: 0, first: 0, scrolls: false, flow: Default::default(), drawn_first: 0, slosh: Default::default(), liquid: false, motion: false, lively: false, born: std::time::Instant::now(), charging: Vec::new() }
+        BatteryWidget { devices: None, shown: 0, first: 0, scrolls: false, flow: Default::default(), drawn_first: 0, slosh: Default::default(), liquid: false, motion: false, lively: false, quick: false, born: std::time::Instant::now(), charging: Vec::new() }
     }
 }
 
@@ -332,7 +333,7 @@ impl Widget for BatteryWidget {
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
         let s = ctx.s;
-        (self.liquid, self.lively) = (false, false);
+        (self.liquid, self.lively, self.quick) = (false, false, false);
         let (pad, gap, size, icon) = (14.0 * s, 14.0 * s, 13.0 * s, 20.0 * s);
         let devices = self.devices.clone().unwrap_or_default();
         let message = match &self.devices {
@@ -370,7 +371,8 @@ impl Widget for BatteryWidget {
             // (An hour round and round: the clock stays fine enough to draw by.)
             let time = moves.then(|| (self.born.elapsed().as_secs_f64() % 3600.0) as f32);
             // Bubbles where one is charging; the board's levels swell gently all the time.
-            self.lively = moves && devices.iter().any(|d| d.charging && d.percent < 100 || look == crate::config::WidgetStyle::Board && (1..100).contains(&d.percent));
+            self.quick = moves && devices.iter().any(|d| d.charging && d.percent < 100);
+            self.lively = self.quick || moves && look == crate::config::WidgetStyle::Board && devices.iter().any(|d| (1..100).contains(&d.percent));
             let chips: Vec<_> = devices.iter().map(|d| chips::Chip::Battery { symbol: symbol(d.kind), percent: d.percent.min(100) as u8, charging: d.charging, swing, time }).collect();
             let turn = chips::Turn { first: &mut self.first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;
@@ -452,6 +454,10 @@ impl Widget for BatteryWidget {
         self.lively
     }
 
+    fn quick(&self) -> bool {
+        self.quick
+    }
+
     fn knock(&mut self, dx: f32, dy: f32) {
         if self.liquid {
             self.slosh.knock(dx, dy, std::time::Instant::now());
@@ -481,7 +487,7 @@ impl Widget for BatteryWidget {
 
     fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
         use crate::menu::Entry;
-        let rings: Vec<_> = self.devices.iter().flatten().map(|d| crate::cards::Ring { symbol: symbol(d.kind), name: d.name.clone(), value: format!("{}%", d.percent), full: d.percent as f32 / 100.0, charging: d.charging }).collect();
+        let rings: Vec<_> = self.devices.iter().flatten().map(|d| crate::cards::Ring { symbol: symbol(d.kind), name: d.name.clone(), value: format!("{}%", d.percent), full: d.percent as f32 / 100.0, charging: d.charging, fizzes: self.motion && d.charging && d.percent < 100 }).collect();
         let mut e = vec![Entry::Header("Batteries".into())];
         e.extend(rings.chunks(4).map(|row| Entry::Card { id: None, card: crate::cards::Card::Rings(row.to_vec()) }));
         if rings.is_empty() {

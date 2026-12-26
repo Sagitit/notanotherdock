@@ -78,6 +78,8 @@ pub enum Event {
     Toggled(usize),
     /// The screen behind the owner changed (its liquid glass has a new frame to draw).
     Glass,
+    /// A frame for the owner's moving widgets (see `dock::WM_APP_WIDGET_FRAME`).
+    Frame(usize),
 }
 
 /// The caller's answer to an `Event`.
@@ -835,7 +837,7 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
             let _ = m.last.content.SetIsVisible(false);
             m.stage.grow(m.hwnd, &m.gfx.compositor, &m.glass(), true);
         }
-        if m.entries.iter().any(Entry::grows) {
+        if m.entries.iter().any(Entry::grows) || m.fizzes() {
             m.start_anim();
         }
         if m.lively() {
@@ -881,6 +883,10 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
                 }
                 Reply::Pass => {}
             }
+        }
+        // So do the owner's widgets.
+        if msg.message == crate::dock::WM_APP_WIDGET_FRAME && msg.hwnd == owner && matches!(on_event(Event::Frame(msg.wParam.0)), Reply::Handled) {
+            continue;
         }
         // The owner's glass keeps up with the screen while its menu is open.
         if msg.message == crate::liquid::WM_APP_LIQUID && msg.hwnd == owner {
@@ -2008,6 +2014,15 @@ impl Menu {
         })
     }
 
+    /// Bubbles run in one of its panels: it's drawn in step with the screen.
+    fn fizzes(&self) -> bool {
+        self.entries.iter().any(|e| match e {
+            Entry::Card { card, .. } => card.fizzes(),
+            Entry::Panel(p) => p.fizzes(),
+            _ => false,
+        })
+    }
+
     fn move_tile(&mut self, at: POINT) {
         let Some(mut drag) = self.tile_drag.take() else { return };
         let started = !drag.active && drag.moved(at, self.s);
@@ -2231,7 +2246,7 @@ impl Menu {
         let dt = self.last_frame.map(|t| now.saturating_duration_since(t).as_secs_f32()).unwrap_or(0.0);
         self.last_frame = Some(now);
         // (The widgets' cards take 0.7 s to grow into place.)
-        let mut busy = self.born.elapsed().as_millis() < 750 && self.entries.iter().any(Entry::grows);
+        let mut busy = self.born.elapsed().as_millis() < 750 && self.entries.iter().any(Entry::grows) || self.fizzes();
         let mut ease = |v: &mut f32, target: f32, rate: f32| {
             *v = eased_value(*v, target, rate, dt);
             if (target - *v).abs() < 0.01 {

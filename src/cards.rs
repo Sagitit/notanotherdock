@@ -86,6 +86,8 @@ pub struct Ring {
     pub value: String,
     pub full: f32,
     pub charging: bool,
+    /// Bubbles run in it (still on its way up, and battery animations are on).
+    pub fizzes: bool,
 }
 
 const NOW_H: f32 = 92.0;
@@ -123,7 +125,12 @@ impl Card {
 
     /// It keeps moving while it shows.
     pub fn lively(&self) -> bool {
-        matches!(self, Card::Weather(w) if !crate::motion::reduced() && sky_moves(w.code, w.day))
+        self.fizzes() || matches!(self, Card::Weather(w) if !crate::motion::reduced() && sky_moves(w.code, w.day))
+    }
+
+    /// Bubbles run in it: it's drawn in step with the screen.
+    pub fn fizzes(&self) -> bool {
+        matches!(self, Card::Rings(r) if r.iter().any(|g| g.fizzes))
     }
 
     /// Draws it in `r` (DIPs). `seconds`: since the panel opened.
@@ -132,7 +139,7 @@ impl Card {
         match self {
             Card::Weather(w) => pen.weather(w, r, grown, if crate::motion::reduced() { 0.0 } else { seconds }),
             Card::Quote { symbol, name, price, change, up, points, before } => pen.quote(r, [symbol, name, price, change], *up, points, *before, grown),
-            Card::Rings(rings) => pen.rings(rings, r, grown),
+            Card::Rings(rings) => pen.rings(rings, r, grown, seconds),
             Card::Link { symbol, title, detail, on } => pen.link(r, *symbol, title, detail, *on, grown),
             Card::Choice { symbol, title, on } => pen.choice(r, *symbol, title, *on, grown),
             Card::Graph { symbol, title, value, room, detail, points, shown, color, .. } => pen.graph(r, *symbol, [title, value, detail], room, points, *shown, *color, grown),
@@ -526,12 +533,21 @@ impl Pen<'_> {
         self.text(change, pill, 11.0, 650, 0, on, 1.0)
     }
 
-    fn rings(&self, rings: &[Ring], r: D2D_RECT_F, grown: f32) -> Result<()> {
+    fn rings(&self, rings: &[Ring], r: D2D_RECT_F, grown: f32, seconds: f32) -> Result<()> {
         let cell = (r.right - r.left) / rings.len().max(1) as f32;
         for (i, g) in rings.iter().enumerate() {
             let x = r.left + (i as f32 + 0.5) * cell;
             let c = if g.charging { crate::widgets::fizz::colour((g.full * 100.0).round() as u32, green(self.dark)) } else if g.full > 0.2 { green(self.dark) } else { RED };
             self.ring(x, r.top + 34.0, 24.0, 5.5, g.full * grown, c)?;
+            if g.fizzes {
+                // Bubbles running up the ring.
+                for k in 0..6 {
+                    let (q, own) = crate::widgets::fizz::bubble(seconds * 0.6, i * 11 + 3, k);
+                    let (sin, cos) = (g.full * grown * q * std::f32::consts::TAU).sin_cos();
+                    let out = 24.0 + (own[2] - 0.5) * 3.0;
+                    self.dot(x + out * sin, r.top + 34.0 - out * cos, 0.7 + 1.1 * own[1], &self.brush((1.0, 0.97, 0.89), 0.92)?.cast()?);
+                }
+            }
             self.symbol(g.symbol, rect(x - 12.0, r.top + 22.0, x + 12.0, r.top + 46.0), 21.0, self.ink(), 0.9)?;
             if g.charging {
                 // A bolt at the top, in a gap in the ring.

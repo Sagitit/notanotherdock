@@ -55,6 +55,8 @@ pub struct WidgetSlot {
     pub gw: f32,
     /// The layout it last drew (see `Drawn::form`); None before its first picture.
     pub form: Option<u8>,
+    /// The saved width it was drawn that way at (see `form`).
+    pub form_at: Option<f32>,
     /// The first item it last drew (see `Drawn::page`).
     pub page: Option<u32>,
     /// The picture before, on show only while the new one takes over (sliding or fading in).
@@ -87,6 +89,8 @@ pub struct WidgetSlot {
     pub scroll_dir: i32,
     /// How far (px) its edge is pulled past its narrowest or widest (see `stretch`).
     pub stretch: f32,
+    /// Until when its picture follows its glass's width: it's springing back from a stretch.
+    pub sprung: Option<std::time::Instant>,
     /// Last successful paint, before temporary edge resistance.
     pub content_width: f32,
     /// How wide it is with nothing in its way (and the width it was set to then), and how wide it

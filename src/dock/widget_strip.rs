@@ -186,6 +186,8 @@ impl Dock {
             rest_l: f32::NAN,
             gw: f32::NAN,
             form: None,
+            form_at: None,
+            sprung: None,
             page: None,
             ghost,
             ground,
@@ -248,7 +250,8 @@ impl Dock {
             ctx.preferred_form = Some(self.cfg.widgets.side_widget_forms.get(slot.widget.id().key()).copied().unwrap_or(1).clamp(1, 3));
         } else if saved.is_some() && slot.squeezed.is_none() && !matches!(self.strip.held, Some(Held::Resize { i: index, .. }) if index == i) {
             ctx.preferred_form = self.cfg.widgets.widget_forms.get(slot.widget.id().key()).copied()
-                .or_else(||slot.form.filter(|&f| f > 0));
+                // (Set to another width since, it shows what fits that one.)
+                .or_else(||slot.form.filter(|&f| f > 0 && slot.form_at == saved));
         }
         let on_top = crate::cards::win::chips::lights_blocks(&self.cfg, slot.widget.id());
         if slot.light_on_top != on_top && let Ok(kids) = self.visuals.scene.as_ref().unwrap_or(&self.gfx.root).Children() {
@@ -369,6 +372,7 @@ impl Dock {
                 }
                 slot.page = Some(drawn.page);
                 slot.form = Some(drawn.form);
+                slot.form_at = saved;
                 slot.state.min = drawn.min;
                 slot.state.max = drawn.max;
                 slot.content_width = drawn.w;
@@ -390,6 +394,19 @@ impl Dock {
             _ => slot.content_width,
         };
         let glass_w = crate::widgets::slot::elastic_width(extent, slot.stretch);
+        // Blocks with colours of their own stretch with their glass, and spring back with it: their
+        // picture is made as wide as it (the shape it's cut to keeps its corners). Liquid glass's
+        // fills are drawn past their ends instead.
+        if !self.cfg.layout.dock_edge.side() && self.cfg.dock_look().is_some_and(|l| !crate::cards::win::chips::soft(l)) {
+            let now = std::time::Instant::now();
+            if slot.stretch != 0.0 {
+                slot.sprung = Some(now + std::time::Duration::from_millis(2 * dur as u64));
+            }
+            let fill = slot.sprung.is_some_and(|until| until > now);
+            for b in [&slot.brush, &slot.spare_brush] {
+                let _ = b.SetStretch(if fill { CompositionStretch::Fill } else { CompositionStretch::None });
+            }
+        }
         let grew = slot.content_width > 0. && glass_w != slot.state.w;
         if grew {
             slot.state.redrawn(glass_w);
@@ -406,51 +423,69 @@ impl Dock {
             let _ = light_up(&c, slot, &ctx, dur);
         }
         slot.widget.sync(&ctx);
-        if slot.widget.moving() {
+        // (What keeps gently moving is drawn in step with the screen too: see `on_flow_frame`.)
+        if slot.widget.moving() || slot.widget.quick() {
             self.strip.flow_frames.start(self.hwnd, WM_APP_WIDGET_FRAME);
-        }
-        if slot.widget.lively() && !self.strip.lively_on {
+        } else if slot.widget.lively() && !self.strip.lively_on {
             self.strip.lively_on = true;
             unsafe { SetTimer(self.hwnd, TIMER_LIVELY, LIVELY_MS, None) };
         }
         grew
     }
 
-    /// The next picture of what keeps gently moving (see `Widget::lively`). Nothing is drawn while
-    /// the dock is away, and the clock stops once nothing is lively.
+    /// Nothing of the dock is on screen.
+    fn away(&self) -> bool {
+        self.visibility.hidden || self.visibility.stowed || !unsafe { IsWindowVisible(self.hwnd) }.as_bool()
+    }
+
+    /// What only sways gently (see `Widget::lively`) is drawn on a timer. What fizzes (see
+    /// `Widget::quick`) goes on the frame clock, which this starts again once the dock is back.
     pub fn on_lively(&mut self) {
+        self.strip.lively_on = false;
         if !self.strip.slots.iter().any(|w| w.widget.lively()) {
-            self.strip.lively_on = false;
             return;
         }
-        // (Every firing ends a timer, so it's set again each time: seldom while the dock is away.)
-        let away = self.visibility.hidden || self.visibility.stowed || !unsafe { IsWindowVisible(self.hwnd) }.as_bool();
-        unsafe { SetTimer(self.hwnd, TIMER_LIVELY, if away { 500 } else { LIVELY_MS }, None) };
-        if away {
-            return;
-        }
-        let mut grew = false;
-        for i in 0..self.strip.slots.len() {
-            let w = &self.strip.slots[i].widget;
-            // (One whose parts are moving is already drawn every frame.)
-            if w.lively() && !w.moving() {
-                self.strip.slots[i].drawn.clear();
-                grew |= self.redraw_widget(i);
+        if self.away() {
+            self.look_again(AWAY_MS);
+        } else if self.strip.slots.iter().any(|w| w.widget.quick()) {
+            self.strip.flow_frames.start(self.hwnd, WM_APP_WIDGET_FRAME);
+        } else {
+            // (Every firing ends a timer, so it's set again each time.)
+            self.look_again(LIVELY_MS);
+            let mut grew = false;
+            for i in 0..self.strip.slots.len() {
+                let w = &self.strip.slots[i].widget;
+                if w.lively() && !w.moving() {
+                    self.strip.slots[i].drawn.clear();
+                    grew |= self.redraw_widget(i);
+                }
             }
-        }
-        if grew {
-            self.relayout_islands();
+            if grew {
+                self.relayout_islands();
+            }
         }
     }
 
-    /// A frame of widgets' parts moving (see `WM_APP_WIDGET_FRAME`).
+    fn look_again(&mut self, ms: u32) {
+        self.strip.lively_on = true;
+        unsafe { SetTimer(self.hwnd, TIMER_LIVELY, ms, None) };
+    }
+
+    /// A frame of widgets' parts moving, or of bubbles fizzing (see `WM_APP_WIDGET_FRAME`).
     pub fn on_flow_frame(&mut self, generation: usize) {
         if !self.strip.flow_frames.arrived(self.hwnd, WM_APP_WIDGET_FRAME, generation) {
             return;
         }
+        let quick = self.strip.slots.iter().any(|w| w.widget.quick()) && !self.away();
+        // (Screens faster than 165 Hz get every other frame: 120 a second on one of 240.)
+        let due = quick && self.strip.lively_at.elapsed() >= LIVELY_GAP;
+        if due {
+            self.strip.lively_at = std::time::Instant::now();
+        }
         let mut grew = false;
         for i in 0..self.strip.slots.len() {
-            if self.strip.slots[i].widget.moving() {
+            let w = &self.strip.slots[i].widget;
+            if w.moving() || due && w.lively() {
                 self.strip.slots[i].drawn.clear();
                 grew |= self.redraw_widget(i);
             }
@@ -458,8 +493,11 @@ impl Dock {
         if grew {
             self.relayout_islands();
         }
-        if !self.strip.slots.iter().any(|w| w.widget.moving()) {
+        if !quick && !self.strip.slots.iter().any(|w| w.widget.moving()) {
             self.strip.flow_frames.stop();
+            if !self.strip.lively_on && self.strip.slots.iter().any(|w| w.widget.lively()) {
+                self.look_again(if self.away() { AWAY_MS } else { LIVELY_MS });
+            }
         }
     }
 
@@ -503,6 +541,17 @@ impl Dock {
         }
     }
 
+    /// Tells Settings how narrow and how wide each widget can be made here.
+    fn publish_widths(&self) {
+        if self.cfg.layout.dock_edge.side() || self.visuals.live.is_some() {
+            return;
+        }
+        let s = self.metrics().s;
+        for (i, w) in self.strip.slots.iter().enumerate().filter(|(_, w)| w.content_width > 0.0) {
+            crate::widgets::set_width_range(w.widget.id().key(), w.state.min / s, w.state.max.min(self.widest(i)) / s);
+        }
+    }
+
     /// The room on each side of the apps. A side that's too full even with its widgets at their
     /// narrowest pushes the apps over, into the other side's.
     fn rooms(&self) -> ([f32; 2], f32) {
@@ -541,6 +590,7 @@ impl Dock {
             self.set_hover_region();
         }
         self.sharpen_status();
+        self.publish_widths();
     }
 
     /// The widget and part under (x, y), dock-window pixels.

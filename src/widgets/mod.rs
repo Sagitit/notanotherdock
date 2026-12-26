@@ -217,6 +217,10 @@ pub trait Widget {
     fn lively(&self) -> bool {
         false
     }
+    /// Part of what's lively is quick (bubbles): it's drawn in step with the screen.
+    fn quick(&self) -> bool {
+        false
+    }
     /// It was moved `dx` px to the right or `dy` up (by the mouse, or a turn of the wheel).
     fn knock(&mut self, _dx: f32, _dy: f32) {}
 }
@@ -604,6 +608,21 @@ pub struct Placed {
     pub id: WidgetId,
     pub x: f32,
     pub w: f32,
+}
+
+/// The narrowest and widest each widget can be on the dock now (100%-scale pixels), for the
+/// Width slider in Settings.
+static RANGES: std::sync::Mutex<Vec<(&str, f32, f32)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_width_range(key: &'static str, narrowest: f32, widest: f32) {
+    if let Ok(mut all) = RANGES.lock() {
+        all.retain(|r| r.0 != key);
+        all.push((key, narrowest.ceil(), widest.max(narrowest).floor().max(narrowest.ceil())));
+    }
+}
+
+pub fn width_range(key: &str) -> Option<(f32, f32)> {
+    RANGES.lock().ok()?.iter().find(|r| r.0 == key).map(|r| (r.1, r.2))
 }
 
 /// A saved width (100%-scale pixels) on a display at scale `s`.

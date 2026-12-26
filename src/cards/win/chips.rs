@@ -15,7 +15,7 @@ pub enum Chip {
     /// `swing`: how its level's surface swings (see `slosh`).
     Battery { symbol: Symbol, percent: u8, charging: bool, swing: [f32; 2], time: Option<f32> },
     /// `left`: when it starts afresh ("2h 10m left"). `name`: stands in for the logo when there's none. `clay`: the provider's own colour is Claude's.
-    Limit { logo: Option<Pic>, name: &'static str, label: String, value: String, full: Option<f32>, gone: Option<f32>, clay: bool, left: Option<String> },
+    Limit { logo: Option<Pic>, name: &'static str, label: String, value: String, full: Option<f32>, gone: Option<f32>, clay: bool },
     /// Both of a provider's limits as one, the shorter first (liquid glass).
     Limits { logo: Option<Pic>, name: &'static str, clay: bool, parts: Vec<Share> },
     Load { pic: Option<Pic>, badge: Option<Pic>, name: String, value: String, detail: String, full: Option<f32>, more: usize },
@@ -27,7 +27,6 @@ pub struct Share {
     pub label: String,
     pub value: String,
     pub full: f32,
-    pub left: Option<String>,
 }
 
 /// Liquid glass's own looks (see `soft`).
@@ -154,6 +153,9 @@ struct Size {
     least: f32,
     whole: f32,
     most: f32,
+    /// For one that can give up some of its chart (or name) to let another in: the least it needs
+    /// beside another, and as the first of them. None: it joins only whole.
+    join: Option<(f32, f32)>,
 }
 
 /// Sizes of letters on a tile: what it is, and its number.
@@ -164,7 +166,7 @@ const LOW: Rgb = (0.52, 0.10, 0.09);
 const LOW_FULL: Rgb = (0.86, 0.22, 0.19);
 
 /// Each kind of device fizzes its own way.
-fn icon_seed(symbol: Symbol) -> u8 {
+pub(super) fn icon_seed(symbol: Symbol) -> u8 {
     match symbol {
         Symbol::Mouse => 1,
         Symbol::Keyboard => 2,
@@ -181,7 +183,8 @@ const LOGO: f32 = 20.0;
 fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool, one: bool) -> Size {
     if soft(look) {
         let (least, whole, most) = super::soft::size(m, c, one);
-        return Size { least, whole: whole.max(least), most: most.max(whole) };
+        let join = super::soft::join(m, c).map(|(beside, ahead)| (beside.min(whole), ahead.min(whole)));
+        return Size { least, whole: whole.max(least), most: most.max(whole), join };
     }
     let (least, whole, most) = match c {
         Chip::Weather { .. } => {
@@ -211,17 +214,16 @@ fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool, on
             let w = match look { Look::Flyouts => 34.0, Look::Board => 42.0, _ => TILE };
             (w, w, w)
         }
-        Chip::Limit { label, value, left, .. } => {
+        Chip::Limit { label, value, .. } => {
             let whose = whose(m, look, c, first);
-            let more = left.as_ref().map_or(0.0, |t| m(t, 12.0, 400) + 6.0);
             match look {
                 Look::Flyouts => {
                     let w = whose + 56.0;
-                    (w, w, w.max(whose + m(value, 14.0, 600) + more))
+                    (w, w, w.max(whose + m(value, 14.0, 600)))
                 }
                 Look::Board => {
                     let w = whose + 112.0;
-                    (w, w, w.max(whose + 22.0 + m(label, 12.0, 400) + m(value, 14.0, 600) + more))
+                    (w, w, w.max(whose + 22.0 + m(label, 12.0, 400) + m(value, 14.0, 600)))
                 }
                 _ => {
                     let w = (12.0 + whose + m(label, TILE_NAME, 400)).max(TILE);
@@ -242,7 +244,21 @@ fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool, on
         }
         Chip::Limits { .. } => (0.0, 0.0, 0.0),
     };
-    Size { least, whole, most }
+    let join = match c {
+        // (The board's chart shrinks, and goes; the other looks have none.)
+        Chip::Quote { symbol, change, .. } if look == Look::Board => {
+            let words = m(symbol, 14.0, 600).max(m(change, 12.0, 400));
+            Some((words + 16.0, words + 12.0 + 28.0 + 8.0))
+        }
+        // (The bar shrinks to the width of its words.)
+        Chip::Limit { label, value, .. } if look == Look::Board => {
+            let words = (m(label, 12.0, 400) + 6.0 + m(value, 14.0, 600).max(m("100%", 14.0, 600)) + 16.0).max(72.0);
+            Some((words, words + whose(m, look, c, first)))
+        }
+        Chip::Load { .. } if look != Look::Tiles => Some((least, least - 40.0 + WORDS)),
+        _ => None,
+    };
+    Size { least, whole, most, join }
 }
 
 /// Room beside a download's picture for its name, not only its number.
@@ -301,14 +317,14 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     if look == Look::Tiles && matches!(chips.first(), Some(Chip::Limit { .. })) {
         // (Tiles of one kind are as wide as each other, whatever name the first carries.)
         let widest = sizes.iter().map(|w| w.whole).fold(0.0, f32::max);
-        sizes.iter_mut().for_each(|w| (w.least, w.whole, w.most) = (widest, widest, widest));
+        sizes.iter_mut().for_each(|w| (w.least, w.whole, w.most, w.join) = (widest, widest, widest, None));
     }
     let mut each: Vec<f32> = sizes.iter().map(|w| px(w.whole)).collect();
     // (What one can't do without: the soft ones say less when there's less room.)
-    let needs: Vec<f32> = if soft { sizes.iter().map(|w| px(w.least)).collect() } else { each.clone() };
+    let needs: Vec<f32> = sizes.iter().map(|w| px(if soft { w.least } else { w.join.map_or(w.whole, |j| j.0) })).collect();
     let whole = (2.0 * pad + each.iter().sum::<f32>() + gap * each.len().saturating_sub(1) as f32).ceil();
     // (Any of them can be the first, so scrolling never changes how wide it is.)
-    let widest = if soft { needs.iter().copied().fold(0.0, f32::max) } else { chips.iter().map(|c| px(size(&m, look, c, true, false).whole)).fold(0.0, f32::max) };
+    let widest = if soft { needs.iter().copied().fold(0.0, f32::max) } else { chips.iter().map(|c| { let z = size(&m, look, c, true, false); px(z.join.map_or(z.whole, |j| j.1)) }).fold(0.0, f32::max) };
     let min = (2.0 * pad + if chips.len() == 1 { px(sizes[0].least) } else { widest }).ceil();
     // Made wider than for everything, each has the same room for more.
     let more = sizes.iter().map(|w| px(w.most) - px(w.whole)).fold(0.0, f32::max);
@@ -328,13 +344,28 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     if soft {
         each.iter_mut().for_each(|e| *e = e.min(w - 2.0 * pad));
     }
-    let all = pages::shown(&each, 0, w - 2.0 * pad, gap).len() == each.len();
+    // Which show from `first`, and what each of those needs: all of them its whole self (or enough
+    // of its chart or name), except that with room for only one, the next may join without.
+    // (Taken now: one by itself, or a soft one, has had its width cut to the room.)
+    let wanted: Vec<f32> = each.clone();
+    let pick = |first: usize, room: f32| -> (Vec<usize>, Vec<f32>) {
+        let mut need: Vec<f32> = sizes.iter().enumerate().map(|(k, z)| z.join.map_or(wanted[k], |j| px(j.1))).collect();
+        let mut items = pages::shown(&need, first, room, gap);
+        if items.len() == 1 && need.len() > 1 {
+            let next = (first + 1) % need.len();
+            if let Some(j) = sizes[next].join.filter(|j| need[first] + gap + px(j.0) <= room + 0.5) {
+                need[next] = px(j.0);
+                items.push(next);
+            }
+        }
+        (items, need)
+    };
+    let all = pick(0, w - 2.0 * pad).0.len() == each.len();
     if all {
         *turn.first = 0;
     }
     let first = (*turn.first).min(chips.len().saturating_sub(1));
-    let items = pages::shown(&each, first, w - 2.0 * pad, gap);
-    let used = items.iter().map(|&k| each[k]).sum::<f32>() + gap * items.len().saturating_sub(1) as f32;
+    let (items, lead) = pick(first, w - 2.0 * pad);
     // Scrolled on to others, they slide in whole; made wider or narrower, one that comes in or goes opens or closes between the others.
     if *turn.drawn_first != first {
         if !crate::widgets::resize_held() {
@@ -343,8 +374,16 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
         *turn.drawn_first = first;
     }
     // They share out the room there is.
+    // (The first gets back what it gave up first, then the others, then all alike.)
     if !items.is_empty() {
-        let more = ((w - 2.0 * pad - used) / items.len() as f32).max(0.0);
+        let used = items.iter().map(|&k| lead[k]).sum::<f32>() + gap * items.len().saturating_sub(1) as f32;
+        let mut spare = (w - 2.0 * pad - used).max(0.0);
+        for &k in &items {
+            let back = (each[k] - lead[k]).clamp(0.0, spare);
+            each[k] = lead[k] + back;
+            spare -= back;
+        }
+        let more = spare / items.len() as f32;
         items.iter().for_each(|&k| each[k] += more);
     }
     let used = items.iter().map(|&k| each[k]).sum::<f32>() + gap * items.len().saturating_sub(1) as f32;
@@ -552,8 +591,11 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             if look == Look::Board {
                 s.card(r)?;
                 let words = m(symbol, 14.0, 600).max(m(change, 12.0, 400));
-                x = l + 8.0 + words / 2.0;
-                s.chart(points, None, rect(l + words + 20.0, mid - 14.0, rt, mid + 14.0), r.bottom, c)?;
+                // (With no room for its chart, the words take the middle.)
+                if rt - (l + words + 20.0) > 14.0 {
+                    x = l + 8.0 + words / 2.0;
+                    s.chart(points, None, rect(l + words + 20.0, mid - 14.0, rt, mid + 14.0), r.bottom, c)?;
+                }
             }
             middle(s, symbol, x, mid - 9.0, 14.0, 600, s.ink(), 0.96)?;
             middle(s, change, x, mid + 9.0, 12.0, 400, c, if *old { 0.6 } else { 1.0 })
@@ -619,7 +661,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                 }
             }
         }
-        (_, Chip::Limit { logo, name, label, value, full, gone, clay, left }) => {
+        (_, Chip::Limit { logo, name, label, value, full, gone, clay }) => {
             let (mut l, mut rt) = (l, rt);
             let whose = whose(&m, look, c, first);
             // The logo (or the name), as wide as `whose` says.
@@ -644,15 +686,10 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             l += whose;
             let x = (l + rt) / 2.0;
             let (f, hot) = (full.unwrap_or(0.0), full.is_some_and(|f| f > 0.75 || gone.is_some_and(|g| g > 0.02 && f > 0.1 && f / g > 1.0)));
-            // With room for it, when it starts afresh stands after the number.
-            let left = left.as_deref().unwrap_or("");
-            let (named, valued, more) = (if look == Look::Board { m(label, 12.0, 400) + 6.0 } else { 0.0 }, m(value, 14.0, 600), m(left, 12.0, 400) + 6.0);
-            let (aside, told) = steps(ease(0, !left.is_empty() && rt - l + 0.5 >= named + valued + more));
-            let at = x - (named + valued + (more * aside).min(rt - l - named - valued).max(0.0)) / 2.0;
-            let told = told * fits(rt - l, named + valued + more);
+            let named = if look == Look::Board { m(label, 12.0, 400) + 6.0 } else { 0.0 };
+            let at = x - (named + m(value, 14.0, 600)) / 2.0;
             let y = if look == Look::Board { mid - 9.0 } else { mid + 3.0 };
             from(value, at + named, y, 14.0, 600, s.ink(), 0.96)?;
-            from(left, at + named + valued + 6.0, y, 12.0, 400, s.ink(), quiet * if s.dark() { 0.8 } else { 1.0 } * told)?;
             if look == Look::Flyouts {
                 middle(s, label, x, mid - 14.0, 12.0, 400, s.ink(), quiet)?;
                 return s.bar(rect(l, mid + 16.0, rt, mid + 19.0), f, if hot { caution(s.dark()) } else { s.accent() });
@@ -995,7 +1032,7 @@ fn liquid_glass_has_looks_of_its_own_only_in_a_dock_at_the_bottom() {
 #[test]
 fn a_soft_widget_never_needs_more_room_to_say_less() {
     let m = |t: &str, size: f32, _: i32| t.chars().count() as f32 * size * 0.55;
-    let share = |label: &str| Share { label: label.into(), value: "34%".into(), full: 0.34, left: Some("2h 1m left".into()) };
+    let share = |label: &str| Share { label: label.into(), value: "34%".into(), full: 0.34 };
     let limits = |parts| Chip::Limits { logo: None, name: "Claude", clay: true, parts };
     let quote = Chip::Quote { symbol: "AAPL".into(), price: "296.42".into(), change: "+0.51%".into(), up: true, points: vec![], old: false };
     let load = Chip::Load { pic: None, badge: None, name: "Something with a rather long name.iso".into(), value: "64%".into(), detail: "12 MB/s".into(), full: Some(0.64), more: 0 };
