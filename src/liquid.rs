@@ -516,6 +516,24 @@ fn take_blend(until: &mut Option<std::time::Instant>, fresh: bool, now: std::tim
     fresh && until.take().is_some_and(|end| now < end)
 }
 
+/// How long the glass takes from one picture to the next as a window leaves (see `Liquid::blend`).
+const BLEND_MS: u32 = 90;
+
+/// Is the picture from before a transition begun at `since` still on the screen? (A few frames more
+/// than it takes: it starts with the next frame, not at once.)
+fn still_fading(since: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    since.is_some_and(|at| now.duration_since(at).as_millis() < BLEND_MS as u128 + 50)
+}
+
+#[test]
+fn a_picture_fading_out_is_not_painted_over() {
+    let t0 = std::time::Instant::now();
+    let at = |ms| t0 + std::time::Duration::from_millis(ms);
+    assert!(!still_fading(None, t0));
+    assert!(still_fading(Some(t0), t0) && still_fading(Some(t0), at(BLEND_MS as u64)));
+    assert!(!still_fading(Some(t0), at(200)));
+}
+
 #[test]
 fn only_live_glass_on_the_effects_display_blends_once() {
     let screen = RECT { left: -2560, top: 0, right: 0, bottom: 1440 };
@@ -609,6 +627,8 @@ pub struct Liquid {
     /// Reuse the previous picture for the next transition instead of allocating
     /// a dock-wide surface for every minimize.
     previous: Option<(CompositionDrawingSurface, SpriteVisual)>,
+    /// When the last transition started: `previous` shows until it has faded out.
+    blended: Option<std::time::Instant>,
     /// The copy, laid out like the dock window (not shown itself: the glass pieces take their
     /// parts of it).
     pub visual: SpriteVisual,
@@ -712,7 +732,7 @@ impl Liquid {
                 effects: Default::default(),
             }));
             FEEDS.with(|f| f.borrow_mut().push(feed.clone()));
-            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, token, surface, previous: None, visual, size: std::cell::Cell::new(size), drawn: Default::default(), visible, device })
+            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, token, surface, previous: None, blended: None, visual, size: std::cell::Cell::new(size), drawn: Default::default(), visible, device })
         }
     }
 
@@ -854,7 +874,9 @@ impl Liquid {
     fn blend(&mut self, f: &Feed) -> Result<()> {
         let (wr, shown) = dock_rects(self.hwnd, f.s).ok_or_else(|| Error::from(E_FAIL))?;
         let size = (wr.right - wr.left, wr.bottom - wr.top);
-        if self.size.get() != size || self.drawn.get().is_none_or(|old| !holds(&old, &shown)) {
+        // (During a transition the spare surface is still on the screen, fading out: the new
+        // picture goes straight into the one coming in.)
+        if self.size.get() != size || self.drawn.get().is_none_or(|old| !holds(&old, &shown)) || still_fading(self.blended, std::time::Instant::now()) {
             return self.draw(f);
         }
         let c = self.visual.Compositor()?;
@@ -871,7 +893,7 @@ impl Liquid {
         let fade = c.CreateScalarKeyFrameAnimation()?;
         fade.InsertKeyFrame(0.0, 1.0)?;
         fade.InsertKeyFrame(1.0, 0.0)?;
-        fade.SetDuration(crate::gfx::ms(90))?;
+        fade.SetDuration(crate::gfx::ms(BLEND_MS))?;
         let dimensions = spare.Size()?;
         if dimensions.Width != size.0 as f32 || dimensions.Height != size.1 as f32 {
             spare.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
@@ -883,6 +905,7 @@ impl Liquid {
         self.visual.SetBrush(&brush)?;
         std::mem::swap(spare, &mut self.surface);
         old.StartAnimation(h!("Opacity"), &fade)?;
+        self.blended = Some(std::time::Instant::now());
         self.drawn.set(Some(wr));
         Ok(())
     }
