@@ -43,7 +43,7 @@ for which in ("before", "after"):
     time.sleep(1.5); x0, y0, l, t, r, b = where()
     print("Z STAT slider", which, x0, y0, l, t, r, b)
     send(f"settings-{look}-{which}", ImageGrab.grab((60, 10, 1060, 910)))
-    left, right, y = int(x0 + l * 1.25), int(x0 + r * 1.25), int(y0 + (t + b) / 2 * 1.25)
+    left, right, y = int(x0 + l) + 6, int(x0 + r) - 6, int(y0 + (t + b) / 2)
     frames = []
     u.SetCursorPos(left + 4, y); time.sleep(.5); down(); time.sleep(.8)
     for a, z in ((left + 4, right - 4), (right - 4, left + 4)):
@@ -54,27 +54,4 @@ for which in ("before", "after"):
     print("Z STAT config", which, json.load(open(cfgd + r"\config.json")).get("widget_widths"))
     stack(f"slide-{look}-{which}", [label(f"{which} {i}", frames[i].crop((300, 0, 1900, 90))) for i in range(0, len(frames), 2)])
     u.PostMessageW(H(h), 0x10, 0, 0); time.sleep(1); stop(p)
-# Its edge dragged: outwards and back.
-for which in ("before", "after"):
-    p = start(which, out, **cfg(["now_playing", "weather"], **pair)); time.sleep(6)
-    r = hover()["Music"]; edge = r[2] - 3; frames = []
-    u.SetCursorPos(edge, 1040); time.sleep(.5); down(); time.sleep(.2)
-    for d in list(range(0, 220, 20)) + list(range(220, -100, -20)):
-        u.SetCursorPos(edge + d, 1040); time.sleep(.04); frames.append(bottom())
-    up(); time.sleep(1.5); frames.append(bottom())
-    stack(f"edge-{look}-{which}", [label(f"{which} {i}", frames[i].crop((300, 0, 1900, 90))) for i in range(0, len(frames), 3)])
-    stop(p)
-# The wheel: nothing with everything on show, moving on when something's hidden.
-for which in ("before", "after"):
-    rows = []
-    for width in (900, 100):
-        p = start(which, out, **cfg(["stocks"], widget_widths={"stocks": width})); time.sleep(8)
-        r = hover()["Stocks"]; cx = (r[0] + r[2]) // 2
-        box = (max(cx - 320, 0), 990, min(cx + 320, 1920), 1080)
-        a = ImageGrab.grab(box)
-        u.SetCursorPos(cx, 1040); time.sleep(.8); u.mouse_event(0x800, 0, 0, -120, 0); time.sleep(1.5); u.SetCursorPos(1700, 500); time.sleep(1.2)
-        c = ImageGrab.grab(box)
-        print("Z STAT wheel", look, which, width, "kept", json.load(open(cfgd + r"\config.json")).get("widget_first"))
-        rows += [label(f"{which} {width}", a), label("after wheel", c)]; stop(p)
-    stack(f"wheel-{look}-{which}", rows)
 logs(out)
