@@ -352,7 +352,9 @@ impl Moving {
         let go = |(a, b): (f32, f32), t: f32| a + (b - a) * t;
         // What leaves is gone before the rest has closed up; what comes waits for its room.
         let whole = if self.whole.1 < self.whole.0 { go(self.whole, (eased * 1.5).min(1.0)) } else { go(self.whole, ((eased - 0.25) / 0.75).max(0.0)) };
-        (go(self.left, eased), whole, go(self.words, eased))
+        // A longer name comes in once what's beside it has moved out of its way.
+        let words = if self.item.name == "app" && self.words.0 < self.words.1 { ((eased - 0.6) / 0.4).max(0.0) } else { eased };
+        (go(self.left, eased), whole, go(self.words, words))
     }
 }
 
@@ -1258,7 +1260,9 @@ impl Bar {
             }
             let (layout, width) = line(text, weight, NAME_MOST)?;
             let r = pill(x, width.ceil() + 2.0 * pad);
-            items.push(item(if part == Part::App { "app" } else { "window" }, r, vec![Mark::Line(layout, pad + self.centring(&dwrite, text, weight, NAME_MOST, width.ceil()))]));
+            // (Another app's name fades over from the last one's.)
+            let says = if part == Part::App { text.to_string() } else { String::new() };
+            items.push(Item { says, ..item(if part == Part::App { "app" } else { "window" }, r, vec![Mark::Line(layout, pad + self.centring(&dwrite, text, weight, NAME_MOST, width.ceil()))]) });
             parts.push((part, r));
             x = r.right;
         }
@@ -1642,7 +1646,7 @@ pub fn dark_words(r: RECT) -> bool {
 }
 
 /// "Wed 23 Dec", in Windows' own language and order.
-fn short_date() -> String {
+pub fn short_date() -> String {
     unsafe {
         let mut buf = [0u16; 64];
         let n = GetDateFormatEx(PCWSTR::null(), windows::Win32::Globalization::ENUM_DATE_FORMATS_FLAGS(0), None, w!("ddd d MMM"), Some(&mut buf), PCWSTR::null());
@@ -1762,7 +1766,7 @@ const LANGUAGE_NAME: usize = 18;
 const KEYBOARD_SETTINGS: usize = 19;
 const POWER: usize = 100;
 const WINDOW: usize = 1000;
-const WIDGET_SETTINGS: usize = usize::MAX - 1;
+pub const WIDGET_SETTINGS: usize = usize::MAX - 1;
 const WIDGET_OFF: usize = usize::MAX - 2;
 /// The three sizes of a widget.
 const SIZE: usize = usize::MAX - 9;
@@ -1774,19 +1778,29 @@ fn size_menu(id: WidgetId) -> Vec<Entry> {
     let mut e = vec![Entry::Header(crate::menu::title_case(id.title()))];
     e.extend(SIZES.iter().enumerate().map(|(i, (key, name))| Entry::tick(SIZE + i, name, *key == now)));
     e.push(Entry::Separator);
-    e.push(Entry::item(WIDGET_OFF, "Remove from the bar", None));
-    e.push(Entry::item(WIDGET_SETTINGS, &format!("{} settings…", id.title()), None));
+    e.push(Entry::item(WIDGET_OFF, "Remove from the Bar", None));
+    e.push(Entry::item(WIDGET_SETTINGS, &crate::menu::title_case(&format!("{} settings…", id.title())), None));
     e
 }
 
 /// What a widget knows, and what can be done with it.
 fn widget_menu(id: WidgetId) -> Vec<Entry> {
-    let (mut e, open) = widget(id, |w| w.details()).unwrap_or_default();
+    widget(id, |w| details(w)).unwrap_or_default()
+}
+
+/// The player's buttons as the widget's parts (see `Widget::click`).
+pub fn play_part(id: usize) -> Option<usize> {
+    [PREVIOUS, PLAY_PAUSE, NEXT].iter().position(|k| *k == id).map(|k| k + 1)
+}
+
+/// `widget_menu` of a widget, wherever it is.
+pub fn details(w: &dyn crate::widgets::Widget) -> Vec<Entry> {
+    let (id, (mut e, open)) = (w.id(), w.details());
     e.push(Entry::Separator);
     if let Some(open) = open {
-        e.push(Entry::item(OPEN, open, None));
+        e.push(Entry::item(OPEN, &crate::menu::title_case(open), None));
     }
-    e.push(Entry::item(WIDGET_SETTINGS, &format!("{} settings…", id.title()), None));
+    e.push(Entry::item(WIDGET_SETTINGS, &crate::menu::title_case(&format!("{} settings…", id.title())), None));
     e
 }
 
@@ -2050,8 +2064,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
             crate::toggle_auto_hide();
             Reply::Keep(dock_menu())
         }
-        Event::Toggled(k @ (PREVIOUS | PLAY_PAUSE | NEXT)) if part == Part::Widget(WidgetId::Music) => {
-            let zone = if k == PREVIOUS { 1 } else if k == PLAY_PAUSE { 2 } else { 3 };
+        Event::Toggled(k) if part == Part::Widget(WidgetId::Music) && let Some(zone) = play_part(k) => {
             widget(WidgetId::Music, |w| w.click(zone));
             Reply::Keep(widget_menu(WidgetId::Music))
         }

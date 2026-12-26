@@ -185,6 +185,13 @@ pub fn nearest(kind: Kind, w: f32, h: f32) -> Size {
     kind.sizes().iter().copied().min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(Size::Small)
 }
 
+/// How far (pixels, `s` to a DIP) a corner pulled `by` to the right counts as pulled, with `room` for
+/// the mouse before the screen ends: near the edge it counts for more, so every size can be reached.
+pub fn pull(by: f32, room: f32, s: f32) -> f32 {
+    // (Halfway to the next size is 90; it's there a little before the edge.)
+    if by > 0.0 { by * (112.0 * s / room.max(4.0)).max(1.0) } else { by }
+}
+
 /// A month, and today.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Month {
@@ -220,6 +227,8 @@ pub struct Agenda {
     pub next: (String, u32),
     /// Why there may be none.
     pub why: Option<String>,
+    /// That some of the calendars couldn't be read.
+    pub failed: Option<String>,
 }
 
 /// What the cards show. Words in place of something say why it isn't there.
@@ -543,7 +552,11 @@ fn agenda(pen: &Pen, m: &Month, a: &Agenda, size: Size, red: Rgb) -> Result<()> 
     if rest.is_empty() {
         nothing(a.why.as_deref().unwrap_or("No more events today"), left, 73.3)?;
     }
-    rest = plans(pen, rest, left, 73.3, wide, foot, size != Size::Small)?;
+    let mut end = if rest.is_empty() { 91.0 } else { 73.3 };
+    (rest, end) = plans(pen, rest, left, 73.3, wide, foot, size != Size::Small).map(|(r, y)| (r, y.max(end)))?;
+    if let Some(failed) = a.failed.as_ref().filter(|_| end + 14.0 <= foot + 4.0) {
+        pen.text(failed, rect(left, foot - 11.0, left + wide, foot + 4.0), 11.0, 500, -1, ink, 0.6)?;
+    }
     match size {
         Size::Small => Ok(()),
         Size::Medium if !rest.is_empty() => plans(pen, rest, right, 17.0, wide, foot, true).map(|_| ()),
@@ -558,8 +571,8 @@ fn agenda(pen: &Pen, m: &Month, a: &Agenda, size: Size, red: Rgb) -> Result<()> 
     }
 }
 
-/// Writes as many of `list` as fit from (x, y) down to `foot`; the rest are left over.
-fn plans<'a>(pen: &Pen, list: &'a [Plan], x: f32, mut y: f32, wide: f32, foot: f32, places: bool) -> Result<&'a [Plan]> {
+/// Writes as many of `list` as fit from (x, y) down to `foot`; the rest are left over. And where they end.
+fn plans<'a>(pen: &Pen, list: &'a [Plan], x: f32, mut y: f32, wide: f32, foot: f32, places: bool) -> Result<(&'a [Plan], f32)> {
     const LINE: f32 = 12.3;
     let ink = pen.ink();
     for (i, p) in list.iter().enumerate() {
@@ -567,7 +580,7 @@ fn plans<'a>(pen: &Pen, list: &'a [Plan], x: f32, mut y: f32, wide: f32, foot: f
         let place = places && !whole && !p.place.is_empty();
         let high = 5.0 + LINE * if whole { 1.0 } else if place { 3.0 } else { 2.0 };
         if y + high > foot {
-            return Ok(&list[i..]);
+            return Ok((&list[i..], y));
         }
         let (strong, soft) = (blend(ink, p.color, 0.52), blend(ink, p.color, 0.78));
         pen.fill(rect(x, y, x + wide, y + high), if whole { 8.0 } else { 4.0 }, &pen.brush(p.color, if pen.dark { 0.16 } else { 0.08 })?.cast()?);
@@ -586,7 +599,7 @@ fn plans<'a>(pen: &Pen, list: &'a [Plan], x: f32, mut y: f32, wide: f32, foot: f
         }
         y += high + 4.5;
     }
-    Ok(&[])
+    Ok((&[], y))
 }
 
 fn weather(pen: &Pen, w: &Weather, size: Size) -> Result<()> {
@@ -758,6 +771,15 @@ mod tests {
         for bad in ["", "weather", "clock-large", "toaster-small"] {
             assert_eq!(Tile::read(bad, 1), None);
         }
+    }
+
+    #[test]
+    fn near_the_screens_edge_a_short_pull_reaches_the_next_size() {
+        let at = |by: f32, room: f32| nearest(Kind::Weather, Size::Small.dips().0 + pull(by, room, 1.0), 164.0);
+        assert_eq!(at(17.0, 18.0), Size::Medium);
+        assert_eq!(at(3.0, 18.0), Size::Small);
+        assert_eq!(at(17.0, 600.0), Size::Small);
+        assert_eq!(pull(-40.0, 18.0, 1.0), -40.0);
     }
 
     #[test]

@@ -1347,6 +1347,7 @@ impl View<'_> {
                 }.into()
             }
             "widget_style" => crate::config::WidgetStyle::from_key(&c.widgets.widget_style).key().into(),
+            "liquid_widgets" => if c.liquid_colour() { "color" } else { "glass" }.into(),
             "startup_mode" => crate::startup::mode(),
             "glass_theme" => c.glass_mode().into(),
             "icon_theme" => match c.appearance.icon_theme.trim().to_ascii_lowercase().as_str() {
@@ -1674,6 +1675,7 @@ impl Settings {
                 self.document.cfg.appearance.background_blur = b.3;
             }
             "widget_style" => self.document.cfg.widgets.widget_style = v.into(),
+            "liquid_widgets" => self.document.cfg.widgets.liquid_widgets = v.into(),
             "display" => self.document.cfg.layout.display = v.into(),
             "glass_theme" => self.document.cfg.appearance.glass_theme = v.into(),
             "icon_theme" => self.document.cfg.appearance.icon_theme = v.into(),
@@ -1817,6 +1819,7 @@ impl Settings {
             }
             5 => {
                 c.widgets.widget_style = d.widgets.widget_style.clone();
+                c.widgets.liquid_widgets = d.widgets.liquid_widgets.clone();
                 c.widgets.now_playing = d.widgets.now_playing;
                 c.widgets.now_playing_art = d.widgets.now_playing_art;
                 c.widgets.now_playing_controls = d.widgets.now_playing_controls;
@@ -4422,7 +4425,7 @@ mod tests {
         "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "keyboard_language", "stack_status_icons", "native_tray_menus",
         "tip_delay_ms", "hide_taskbar", "tips", "magic_lamp", "lamp_style", "bounce_on_launch", "reduce_motion", "anim_speed", "animation_ms", "popup_speed", "lamp_speed",
         "preview_speed", "display", "only_this_display_apps", "qs_brightness", "qs_brightness_all", "qs_volume", "qs_mic", "qs_devices", "qs_battery", "qs_tips",
-        "widget_style", "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "bar:music", "weather",
+        "widget_style", "liquid_widgets", "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "bar:music", "weather",
         "weather_city", "weather_fahrenheit", "bar:weather", "resources", "resources_cpu", "resources_memory", "resources_gpu", "resources_network",
         "bar:resources", "stocks", "stocks_symbols", "bar:stocks", "battery_hub", "battery_hub_hidden", "bar:battery", "steam_downloads", "downloads_browsers", "bar:steam", "codex_usage",
         "codex_usage_setup", "bar:codex_usage", "claude_usage", "claude_usage_signin", "claude_usage_setup", "bar:claude_usage", "calendar_links", "widgets_tips", "widgets_tips2", "about", "auto_update", "check_update", "diagnostics_record",
@@ -4463,8 +4466,11 @@ mod tests {
         let mut sorted = seen.clone();
         sorted.sort();
         let mut want = ALL_KEYS.to_vec();
-        // (These three are for the other glass types.)
-        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style"));
+        // (These three are for the other glass types, and the last for a dock without the bar.)
+        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style" | "liquid_widgets"));
+        let mut barless = liquid();
+        barless.appearance.top_bar = false;
+        assert!(View { cfg: &barless, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "liquid_widgets");
         let other = Config::default();
         assert!(View { cfg: &other, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "widget_style");
         let background = View { cfg: &other, startup: true, displays: &[] }.page(0).cards.swap_remove(2);

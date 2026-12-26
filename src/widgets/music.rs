@@ -88,7 +88,7 @@ impl MusicWidget {
         let s = ctx.s;
         let bounds = if i == 0 {
             // (On a block of its own colour, all of the block.)
-            let end = if ctx.cfg.widget_look().is_some() && self.across > 0.0 { self.across } else if self.zones.len() == 1 { z[1] + 8. * s } else { z[1] + 4. * s };
+            let end = if ctx.cfg.dock_look().is_some() && self.across > 0.0 { self.across } else if self.zones.len() == 1 { z[1] + 8. * s } else { z[1] + 4. * s };
             let (gap, radius) = super::paint::hover_shape(ctx.radius, s, ctx.h, end);
             [gap, gap, (end - gap * 2.).max(1.), ctx.h - gap * 2., radius]
         } else {
@@ -358,13 +358,22 @@ impl Widget for MusicWidget {
             bar: self.shows_bar(&ctx.cfg.widgets),
             width: ctx.width,
             ink: ctx.light,
-            behind: ctx.cfg.widget_look().and_then(|l| crate::cards::win::chips::backdrop(l, WidgetId::Music, n.art.as_deref().map(crate::cards::win::tint))).map(|c| (c, ctx.radius)),
+            behind: ctx.cfg.dock_look().and_then(|l| crate::cards::win::chips::backdrop(l, WidgetId::Music, n.art.as_deref().map(crate::cards::win::tint))).map(|c| (c, ctx.radius)),
             symbols: ctx.cfg.widget_look().is_some(),
             named: 1.0,
+            soft: ctx.cfg.dock_look().filter(|l| crate::cards::win::chips::soft(*l)).map(|_| ctx.radius),
+            others: [1.0; 2],
         };
         if !look.edge.side() {
-            let roomy = ctx.gfx.music_layout(&look, ctx.h, ctx.s).roomy;
-            look.named = self.flow.ease(0, roomy, std::time::Instant::now(), ctx.animate());
+            let place = ctx.gfx.music_layout(&look, ctx.h, ctx.s);
+            let now = std::time::Instant::now();
+            // (Liquid glass: the cover alone, then the song beside it, then one more button at a time.)
+            if look.soft.is_some() {
+                look.named = self.flow.ease(0, place.fits[0], now, ctx.animate());
+                look.others = [1, 2].map(|k| self.flow.ease(k as u32, place.fits[k], now, ctx.animate()));
+            } else {
+                look.named = self.flow.ease(0, place.roomy, now, ctx.animate());
+            }
         }
         let place = ctx.gfx.draw_music(surface, &look, ctx.h, ctx.s)?;
         self.volume_bar = place.volume_bar;
@@ -372,7 +381,7 @@ impl Widget for MusicWidget {
         self.across = place.w;
         let _ = self.place_bar(ctx.c, place.bar, ctx.light);
         if let Some(bar) = &self.bar_box {
-            let _ = bar.SetOpacity(place.text_a);
+            let _ = bar.SetOpacity(place.bar_a);
         }
         self.jump |= self.drawn.session != self.now.session;
         self.drawn = self.now.clone();

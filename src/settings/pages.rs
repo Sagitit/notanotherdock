@@ -603,7 +603,7 @@ impl View<'_> {
                 Card {
                     summary: if links.is_empty() { "Show your events in the notification center".into() } else if let [(i, why), ..] = failed[..] {
                         // (Which one, when there are more.)
-                        if links.contains([',', ' ']) { format!("Link {}: {why}", i + 1) } else { why.into() }
+                        if crate::calendar::links::split(links).len() > 1 { format!("Link {}: {why}", i + 1) } else { why.into() }
                     } else { "Your events, from your calendar link".into() },
                     ..card("\u{E787}", "Calendar", None, one(vec![
                         row("calendar_links", "\u{E71B}", "Private calendar link", "From Google Calendar or Outlook. It stays on this PC", Text("Paste the link (iCal)")),
@@ -614,7 +614,10 @@ impl View<'_> {
             sections: c.widget_look().map(|_| Section {
                 header: Some("Widget style"),
                 rows: vec![row("widget_style", "\u{E790}", "Widget style", "How the widgets look in the dock, and what opens when you click one", Choice(crate::config::WidgetStyle::ALL.iter().map(|s| (s.1.to_string(), s.2.to_string())).collect()))],
-            }).into_iter().chain([Section {
+            }).or_else(|| (!c.bar() && !c.layout.dock_edge.side()).then(|| Section {
+                header: Some("Widget style"),
+                rows: vec![row("liquid_widgets", "\u{E790}", "Widget style", "In colour, or see-through like the rest of the dock", Choice(vec![("color".into(), "Colour".into()), ("glass".into(), "Glass".into())]))],
+            })).into_iter().chain([Section {
                 header: Some("Tips"),
                 rows: vec![
                     row(

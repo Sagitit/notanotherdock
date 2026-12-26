@@ -341,7 +341,7 @@ impl Widget for BatteryWidget {
             }
             return super::paint::rail_tile(ctx, surface, "Battery", Face::Text, if self.devices.is_none() { "…" } else { "None" }, 0);
         }
-        if let (Some(look), None) = (ctx.cfg.widget_look(), message) {
+        if let (Some(look), None) = (ctx.cfg.dock_look(), message) {
             use crate::cards::win::chips;
             self.liquid = look != crate::config::WidgetStyle::Flyouts && ctx.animate();
             let swing = self.slosh.at(std::time::Instant::now());

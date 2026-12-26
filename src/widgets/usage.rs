@@ -153,7 +153,7 @@ impl Widget for UsageWidget {
         let used = quota_windows(&self.reading, unix_now()).map(|window| window.map(|window| (window.minutes, window.used)));
         let minute = if _ctx.cfg.layout.dock_edge.side() && _ctx.preferred_form.unwrap_or(1) > 1 { unix_now() / 60 } else { 0 };
         // The mark for how much of the time has passed moves on, a hundredth at a time.
-        let gone = _ctx.cfg.widget_look().map(|_| quota_windows(&self.reading, unix_now()).map(|w| gone_step(w, unix_now())));
+        let gone = _ctx.cfg.dock_look().map(|_| quota_windows(&self.reading, unix_now()).map(|w| gone_step(w, unix_now())));
         format!("{:?}|{used:?}|{minute}|{gone:?}", self.page)
     }
 
@@ -182,7 +182,7 @@ impl Widget for UsageWidget {
             return super::paint::rail_details(ctx, surface, heading, Face::Bold, &value, selected,
                 super::paint::Detail::Quota(self.logo.as_deref(), used, usage_accent(ctx.light)), &[first, second]);
         }
-        if let Some(look) = ctx.cfg.widget_look() {
+        if let Some(look) = ctx.cfg.dock_look() {
             use crate::cards::win::chips;
             let now = unix_now();
             let clay = matches!(self.provider, Provider::Claude);
@@ -196,7 +196,23 @@ impl Widget for UsageWidget {
                 clay,
                 left: w.and_then(|w| w.resets_at).map(|t| format!("{} left", duration(t.saturating_sub(now), true))),
             }).collect();
-            let mut first = selected;
+            // Liquid glass shows both periods at once.
+            let chips = if chips::soft(look) {
+                vec![chips::Chip::Limits {
+                    logo: self.logo.clone(),
+                    name: self.name(),
+                    clay,
+                    parts: windows.iter().zip(&labels).filter_map(|(w, label)| w.map(|w| chips::Share {
+                        label: match label.as_ref() { "5-hour" => "5 hours", "Weekly" => "This week", other => other }.into(),
+                        value: percentage(w.used),
+                        full: w.used as f32 / 100.0,
+                        left: w.resets_at.map(|t| format!("{} left", duration(t.saturating_sub(now), true))),
+                    })).collect(),
+                }]
+            } else {
+                chips
+            };
+            let mut first = if chips.len() == 1 { 0 } else { selected };
             let turn = chips::Turn { first: &mut first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;
             self.wide = shown.all;

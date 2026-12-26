@@ -394,6 +394,9 @@ impl Dock {
         let across = if self.cfg.layout.dock_edge.side() { reach - crate::gfx::whole_pixel(reach, density) } else { 0. };
         let Some(st) = self.status.as_mut() else { return };
         st.lit = lit;
+        // ("Thu 24 Dec", like the bar's.)
+        let soft = self.cfg.glass().liquid && !self.cfg.layout.dock_edge.side();
+        let soft_date = if soft { crate::topbar::short_date() } else { String::new() };
         let look = crate::gfx::StatusLook {
             edge: self.cfg.layout.dock_edge,
             overflow,
@@ -405,7 +408,8 @@ impl Dock {
             end_r,
             language: keyboard.as_ref().map(|k| (k.code.as_str(), k.variant.as_str())),
             time: &self.sys.time,
-            date: &self.sys.date,
+            date: if soft { &soft_date } else { &self.sys.date },
+            soft,
             dot: crate::notes::count() > 0,
             hover: st.hover,
             lit,
