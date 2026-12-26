@@ -192,17 +192,24 @@ pub struct Layout {
     /// How many of your buttons come before what's playing; None: you took it away.
     pub playing_at: Option<usize>,
     pub playing: Size,
+    /// Where each was last shown, as (column, row): it stays there unless something else needs
+    /// the room, so resizing one control doesn't shuffle the rest.
+    pub places: Vec<(Item, usize, usize)>,
 }
 
 impl Default for Layout {
     fn default() -> Layout {
-        Layout { sizes: Vec::new(), playing_at: Some(1), playing: Size::Large }
+        Layout { sizes: Vec::new(), playing_at: Some(1), playing: Size::Large, places: Vec::new() }
     }
 }
 
 impl Layout {
     pub fn size(&self, tile: Tile) -> Option<Size> {
         self.sizes.iter().find(|x| x.0 == tile).map(|x| x.1)
+    }
+
+    pub fn place(&self, item: Item) -> Option<(usize, usize)> {
+        self.places.iter().find(|x| x.0 == item).map(|x| (x.1, x.2))
     }
 
     pub fn set(&mut self, item: Item, size: Size) {
@@ -227,13 +234,21 @@ impl Layout {
                 && let Some(size) = size.filter(|s| item.sizes().contains(s))
             {
                 out.set(item, size);
+                if let (Some(Ok(col)), Some(Ok(row))) = (words.next().map(str::parse), words.next().map(str::parse))
+                    && col < 4 && row < 64
+                {
+                    out.places.push((item, col, row));
+                }
             }
         }
         out
     }
 
     fn text(&self) -> String {
-        let line = |item: Item, size: Size| format!("{} {}\n", item.id(), size.label().split(' ').next().unwrap_or_default().to_lowercase());
+        let line = |item: Item, size: Size| {
+            let at = self.place(item).map(|(col, row)| format!(" {col} {row}")).unwrap_or_default();
+            format!("{} {}{at}\n", item.id(), size.label().split(' ').next().unwrap_or_default().to_lowercase())
+        };
         let at = self.playing_at.map_or_else(|| "off".to_string(), |i| i.to_string());
         let mut out = format!("playing-at {at}\n{}", line(Item::Playing, self.playing));
         out.extend(self.sizes.iter().map(|&(t, s)| line(Item::Tile(t), s)));
@@ -292,6 +307,9 @@ mod tests {
         layout.playing = Size::Wide;
         layout.set(Item::Tile(Tile::Wifi), Size::Large);
         layout.set(Item::Tile(Tile::Mute), Size::Small);
+        assert_eq!(Layout::parse(&layout.text()), layout);
+        // Where they were is kept too.
+        layout.places = vec![(Item::Playing, 2, 0), (Item::Tile(Tile::Wifi), 0, 3)];
         assert_eq!(Layout::parse(&layout.text()), layout);
         // A size the control can't be, or nonsense, is left out.
         assert_eq!(Layout::parse("wifi full\nplaying small\nmute huge\n\n"), Layout::default());

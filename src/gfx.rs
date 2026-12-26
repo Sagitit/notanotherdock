@@ -3674,6 +3674,13 @@ impl Shards {
         Ok(Shards { root, made: Vec::new(), look: Default::default(), area: None })
     }
 
+    /// Over everything on `panel` so far: for a piece that's picked up and carried.
+    pub fn over(c: &Compositor, panel: &ContainerVisual) -> Result<Shards> {
+        let root = c.CreateContainerVisual()?;
+        panel.Children()?.InsertAtTop(&root)?;
+        Ok(Shards { root, made: Vec::new(), look: Default::default(), area: None })
+    }
+
     /// Takes over the settings and the scale. Call when the panel is laid out.
     pub fn dress(&mut self, gfx: &Gfx, cfg: &crate::config::Config, s: f32) {
         self.area = crate::liquid::area(&gfx.compositor, gfx.hwnd);
@@ -3699,9 +3706,23 @@ impl Shards {
 
     /// Shows `pieces`, the later ones over the earlier.
     pub fn show(&mut self, gfx: &Gfx, panel: &ContainerVisual, pieces: &[Shard]) {
+        // Making a piece takes long enough to drop frames, so one that's nearly as round (less
+        // than anyone can see) is moved and sized instead, from wherever it is in the list.
+        let near = 2.0 * f32::from_bits(self.look.3);
         for (i, piece) in pieces.iter().enumerate() {
-            // A piece as round as one of these already is needs only moving.
-            if self.made.get(i).is_none_or(|m| m.shown.round != piece.round) {
+            let fits = |m: &MadeShard| (m.shown.round - piece.round).abs() <= near;
+            if self.made.get(i).is_some_and(|m| !fits(m))
+                && let Some(j) = (i + 1..self.made.len()).find(|&j| fits(&self.made[j]))
+            {
+                self.made.swap(i, j);
+                // (Later pieces stay over earlier ones.)
+                let kids = self.root.Children();
+                let _ = kids.and_then(|k| {
+                    k.Remove(&self.made[i].holder)?;
+                    if i == 0 { k.InsertAtBottom(&self.made[i].holder) } else { k.InsertAbove(&self.made[i].holder, &self.made[i - 1].holder) }
+                });
+            }
+            if self.made.get(i).is_none_or(|m| !fits(m)) {
                 let on: Result<CompositionObject> = panel.cast();
                 match on.and_then(|p| self.make(gfx, piece, ["p.Offset.X", "p.Offset.Y"], &[("p", &p)])) {
                     Ok(new) => {
@@ -3729,7 +3750,8 @@ impl Shards {
             let _ = m.holder.SetSize(v2(r.right - r.left, r.bottom - r.top));
             let _ = m.holder.SetOpacity(piece.alpha.clamp(0.0, 1.0));
             let _ = m.tint.SetColor(piece.tint);
-            m.shown = *piece;
+            // (Its corners stay as they were made.)
+            m.shown = Shard { round: m.shown.round, ..*piece };
         }
         for m in self.made.iter_mut().skip(pieces.len()) {
             if m.shown.alpha != 0.0 {
