@@ -40,6 +40,7 @@ mod effects;
 mod liquid;
 mod language;
 mod mica;
+mod wallpapers;
 mod widgets;
 mod frames;
 mod notes;
@@ -249,6 +250,8 @@ static KEYBOARD_LOOKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU
 const TIMER_TRAY: usize = 60;
 /// The panels are made ready one by one, a moment after the start (see [`make_ready`]).
 const TIMER_READY: usize = 63;
+/// Controller timer: is it time for another wallpaper? (Only does anything with that switched on.)
+const TIMER_WALLPAPERS_DAILY: usize = 64;
 /// Health checks in a row that found a dock hidden by Windows.
 static CLOAKED_CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The dock window seen hidden by Windows on the last health check (0: none).
@@ -812,6 +815,10 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     update::tick();
                     SetTimer(hwnd, TIMER_UPDATE, update::tick_every_ms(), None);
                 },
+                TIMER_WALLPAPERS_DAILY => {
+                    wallpapers::daily_look();
+                    unsafe { SetTimer(hwnd, TIMER_WALLPAPERS_DAILY, 30 * 60 * 1000, None) };
+                }
                 TIMER_READY => {
                     // (Not while a menu is open: it's asked again a little later.)
                     let busy = DOCKS.with(|d| d.try_borrow_mut().is_err()) || menu::is_open();
@@ -1576,6 +1583,8 @@ fn main() {
         settings::set_panel_mode(cfg.glass_mode());
         media::keep_paused(cfg.widgets.now_playing_paused);
         media::start(ctl);
+        // (A little after starting, so it isn't in the way of that.)
+        SetTimer(ctl, TIMER_WALLPAPERS_DAILY, 90 * 1000, None);
 
         let engine = gfx::Engine::new().unwrap_or_else(|e| {
             diagnostics::graphics_error(e.code().0 as u32);

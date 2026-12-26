@@ -36,8 +36,40 @@ impl View<'_> {
             5 => self.widgets_page(),
             6 => self.search_page(),
             7 => self.profiles_page(),
+            9 => self.wallpapers_page(),
             _ => self.about_page(),
         }
+    }
+
+    fn wallpapers_page(&self) -> Page {
+        let page = crate::wallpapers::page();
+        let none = |key: &'static str, title: &str, desc: &str| row(key, "\u{E91B}", title, desc, Note);
+        let wall = |key: &'static str, wall: walls::Wall| row(key, "\u{E91B}", "", "", Wall(wall));
+        let daily = self.get_bool("wp_daily");
+        let mut top = Vec::new();
+        // (No pictures and nothing to filter by: say why.)
+        if page.empty.is_none() || !page.tab.is_empty() {
+            top.push(wall("wp_hero", walls::Wall::Hero));
+        }
+        top.extend([
+            row("wp_daily", "\u{E823}", "Change it by itself", "A different one every day", Toggle),
+            Row { enabled: daily, ..row("wp_from", "\u{EB51}", "Pick from", "Saved means the ones with a heart", Choice(vec![("all".into(), "All".into()), ("saved".into(), "Saved".into())])) },
+        ]);
+        let mut sections = vec![Section { header: None, rows: top }];
+        if !page.new.is_empty() {
+            sections.push(Section { header: Some("New since you last looked"), rows: vec![wall("wp_new", walls::Wall::Tiles(page.new))] });
+        }
+        let mut pictures = Vec::new();
+        if page.empty.is_none() || !page.tab.is_empty() {
+            pictures.push(wall("wp_chips", walls::Wall::Chips(page.tabs)));
+        }
+        pictures.push(match page.empty {
+            Some((title, desc)) => none("wp_all", title, desc),
+            None => wall("wp_all", walls::Wall::Tiles(page.shown)),
+        });
+        sections.push(Section { header: None, rows: pictures });
+        sections.push(Section { header: None, rows: vec![row("wp_clear", "\u{E74D}", "Kept on this PC", &page.disk, Button("Remove unused"))] });
+        Page { cards: Vec::new(), sections }
     }
 
     fn appearance_page(&self) -> Page {

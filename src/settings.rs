@@ -6,6 +6,7 @@
 use crate::config::Config;
 mod grow;
 mod library;
+mod walls;
 pub(crate) mod soft;
 use crate::gfx::{Engine, Gfx, v2};
 use std::cell::RefCell;
@@ -34,6 +35,7 @@ use windows::core::*;
 const WM_APP_FRAME: u32 = WM_APP + 43;
 /// The wallpaper for the pictures of the glass types has been read.
 const WM_APP_PICTURES: u32 = WM_APP + 44;
+const WM_APP_WALLPAPERS: u32 = WM_APP + 45;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const NAV_W: f32 = 214.0;
 /// A choice shown as pictures side by side.
@@ -51,7 +53,7 @@ const ENTER_STAGGER_MS: f32 = 24.0;
 /// How long a setting found by search stays lit (it fades over the second half).
 const FLASH_MS: f32 = 1600.0;
 
-const PAGES: [(&str, &str); 9] = [
+const PAGES: [(&str, &str); 10] = [
     ("\u{E771}", "Appearance"),
     ("\u{E713}", "Behaviour"),
     ("\u{E945}", "Animations"),
@@ -61,7 +63,12 @@ const PAGES: [(&str, &str); 9] = [
     ("\u{E721}", "Search"),
     ("\u{E8B7}", "Profiles"),
     ("\u{E946}", "About"),
+    ("\u{E91B}", "Wallpapers"),
 ];
+
+/// The pages in the order the sidebar lists them (a page's number is its place in `PAGES`).
+const NAV_ORDER: [usize; PAGES.len()] = [0, 9, 1, 2, 3, 4, 5, 6, 7, 8];
+const WALLPAPERS_PAGE: usize = 9;
 
 /// Dock background presets: id, name, colour, blur.
 pub(crate) const BACKGROUNDS: [(&str, &str, &str, bool); 7] = [
@@ -116,6 +123,8 @@ enum Kind {
     /// A one-line text box (what it shows while empty).
     Text(&'static str),
     Note,
+    /// Part of the Wallpapers page, drawn in its own way.
+    Wall(walls::Wall),
 }
 
 /// A widget width slider at its left end: "Auto" (fits what it shows).
@@ -461,6 +470,8 @@ struct SettingsInput {
     tracking: bool,
     /// The text box being typed in: its setting and what's in it so far.
     editing: Option<(&'static str, crate::textedit::TextEdit)>,
+    /// A tall screen's picture held: where the pointer was, and the part shown then.
+    pan: Option<(f32, f32)>,
 }
 
 /// A switch or the tabs' pill pressed in the soft look: it follows the pointer once that moves.
@@ -566,6 +577,9 @@ struct SettingsMotion {
 
 #[derive(Default)]
 struct PageLayout {
+    /// The Wallpapers page's big picture and the collection on show, as last laid out.
+    hero: Option<crate::wallpapers::Hero>,
+    tab: String,
     tabs: Vec<(usize, &'static str, D2D_RECT_F)>,
     placed: Vec<Placed>,
     /// On a card's own page: see [`Settings::find_breadcrumb`].
@@ -696,6 +710,8 @@ struct Pictures {
 
 struct SettingsArtwork {
     pictures: Pictures,
+    /// The Wallpapers page's small pictures.
+    walls: RefCell<std::collections::HashMap<(String, u32, u32), ID2D1Bitmap1>>,
     logo: Option<ID2D1Bitmap1>,
     samples: Vec<ID2D1Bitmap1>,
     sample_dark: bool,
@@ -1095,6 +1111,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             rows: PageLayout::default(),
             art: SettingsArtwork {
                 pictures: Pictures::default(),
+                walls: RefCell::default(),
                 logo: None,
                 samples: Vec::new(),
                 sample_dark: false,
@@ -1188,6 +1205,7 @@ impl View<'_> {
     fn get_bool(&self, key: &str) -> bool {
         let c = &self.cfg;
         match key {
+            "wp_daily" => crate::wallpapers::daily(),
             "show_widget_labels" => c.labels.show_widget_labels,
             "show_status_labels" => c.labels.show_status_labels,
             "show_labels" => c.labels.show_labels,
@@ -1323,6 +1341,7 @@ impl View<'_> {
     fn get_choice(&self, key: &str) -> String {
         let c = &self.cfg;
         match key {
+            "wp_from" => if crate::wallpapers::page().from_saved { "saved" } else { "all" }.into(),
             "search_mode" => if c.search.floating {"floating"} else if c.search.whole_dock {"whole"} else {"dock"}.into(),
             "dock_edge" => c.layout.dock_edge.key().into(),
             "search_shortcut" => c.search.shortcut.clone(),
@@ -1429,7 +1448,7 @@ fn search(v: &View, query: &str) -> Vec<Found> {
         }
         for (card, place, sections) in groups {
             for r in sections.into_iter().flat_map(|s| s.rows) {
-                if matches!(r.kind, Kind::Note) {
+                if matches!(r.kind, Kind::Note | Kind::Wall(_)) {
                     continue;
                 }
                 let exact = r.title.trim().eq_ignore_ascii_case(query.trim());
@@ -1479,6 +1498,10 @@ impl Settings {
     }
 
     fn set_bool(&mut self, key: &str, v: bool) {
+        if key == "wp_daily" {
+            crate::wallpapers::set_daily(v);
+            return;
+        }
         let c = &mut self.document.cfg;
         match key {
             "show_widget_labels" => c.labels.show_widget_labels = v,
@@ -1653,6 +1676,10 @@ impl Settings {
     }
 
     fn set_choice(&mut self, key: &str, v: &str) {
+        if key == "wp_from" {
+            crate::wallpapers::set_from_saved(v == "saved");
+            return;
+        }
         match key {
             "search_mode" => {
                 self.document.cfg.search.floating = v == "floating";
@@ -1897,6 +1924,8 @@ impl Settings {
 
     fn nav_rect(&self, i: usize) -> D2D_RECT_F {
         let s = self.s;
+        // (`i`: the page; where it is in the list.)
+        let i = NAV_ORDER.iter().position(|&p| p == i).unwrap_or(i);
         if self.soft() {
             let top = (96.0 + i as f32 * 36.0) * s;
             return rect(12.0 * s, top, (NAV_W - 12.0) * s, top + 34.0 * s);
@@ -2198,6 +2227,10 @@ impl Settings {
         if has_tabs(page) && self.navigation.sub.is_some_and(|k| k >= self.view().page(page).cards.len()) {
             self.navigation.sub = Some(first_tab(page));
         }
+        if self.navigation.page == WALLPAPERS_PAGE {
+            self.rows.hero = crate::wallpapers::hero();
+            self.rows.tab = crate::wallpapers::page().tab;
+        }
         let sections = self.sections();
         let (left, card_w) = self.column();
         let mut y = 28.0 * s + 40.0 * s + 20.0 * s;
@@ -2256,7 +2289,7 @@ impl Settings {
                     Kind::Choice(_) => 240.0,
                     Kind::Button(_) => 140.0,
                     Kind::Text(_) => 240.0,
-                    Kind::Note => 0.0,
+                    Kind::Note | Kind::Wall(_) => 0.0,
                     Kind::Open { switch, .. } => if switch { 110.0 + 28.0 } else { 28.0 },
                     Kind::Jump { .. } => 28.0,
                 } * s;
@@ -2275,7 +2308,9 @@ impl Settings {
                 let desc_h = if r.desc.is_empty() { 0.0 } else { self.measure(&r.desc, &fonts.caption, text_w) };
                 let text_h = title_h + if desc_h > 0.0 { desc_h + s } else { 0.0 };
                 let pictures = pictured(&r);
-                let card_h = if let (true, Kind::Choice(options)) = (pictures, &r.kind) {
+                let card_h = if let Kind::Wall(wall) = &r.kind {
+                    self.wall_height(wall, card_w)
+                } else if let (true, Kind::Choice(options)) = (pictures, &r.kind) {
                     let (_, pic, rows) = self.picture_grid(card_w, options.len());
                     (rows as f32 * (pic + PICTURE_NAME * s) + 12.0 * s).round()
                 } else if picker && r.key == "icon_style" { (if soft { 148.0 } else { 138.0 }) * s } else { (text_h + if soft { 24.0 } else { 20.0 } * s).max(if soft { 52.0 } else { 56.0 } * s).round() };
@@ -2289,7 +2324,7 @@ impl Settings {
                     Kind::Choice(_) => rect(xr - 240.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Text(_) => rect(xr - 240.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
                     Kind::Button(_) => rect(xr - 120.0 * s, cy - 16.0 * s, xr, cy + 16.0 * s),
-                    Kind::Note => rect(0.0, 0.0, 0.0, 0.0),
+                    Kind::Note | Kind::Wall(_) => rect(0.0, 0.0, 0.0, 0.0),
                     Kind::Open { switch, .. } => if switch { rect(xr - 138.0 * s, cy - 16.0 * s, xr - 28.0 * s, cy + 16.0 * s) } else { rect(xr - 28.0 * s, cy, xr - 28.0 * s, cy) },
                     Kind::Jump { .. } => rect(xr - 28.0 * s, cy, xr - 28.0 * s, cy),
                 };
@@ -2387,6 +2422,9 @@ impl Settings {
             if opacity <= 0.0 || !p.row.enabled || matches!(p.row.kind, Kind::Note) || self.entrance_x(i + 1).abs() >= 1.0 {
                 return None;
             }
+            if let Kind::Wall(wall) = &p.row.kind {
+                return self.wall_hit(i, wall, shifted(&p.card, -self.navigation.scroll + entrance_y), x, y);
+            }
             if matches!(p.row.kind, Kind::Jump { .. }) {
                 return inside(&shifted(&p.card, -self.navigation.scroll + entrance_y), x, y).then_some(Hit::Open(i));
             }
@@ -2427,6 +2465,10 @@ impl Settings {
             unsafe {
                 let _ = TrackMouseEvent(&mut tme);
             }
+        }
+        if let Some(from) = self.input.pan {
+            self.wall_drag(from, x);
+            return;
         }
         if let Some(i) = self.input.dragging {
             self.slide_to(i, x);
@@ -2519,6 +2561,12 @@ impl Settings {
         let searched = !self.navigation.query.is_empty();
         self.navigation.query.clear();
         let same = page == self.navigation.page;
+        if page == WALLPAPERS_PAGE {
+            crate::wallpapers::open(self.hwnd, WM_APP_WALLPAPERS);
+        } else if self.navigation.page == WALLPAPERS_PAGE {
+            crate::wallpapers::close();
+            self.art.walls.borrow_mut().clear();
+        }
         let y = if same && sub.is_none() && self.navigation.sub.is_some() { self.navigation.parent_scroll } else { 0.0 };
         self.navigation.parent_scroll = if same && sub.is_some() && self.navigation.sub.is_none() && !searched { self.navigation.scroll_to } else if searched { 0.0 } else if sub.is_some() { self.navigation.parent_scroll } else { 0.0 };
         self.navigation.page = page;
@@ -2923,6 +2971,15 @@ impl Settings {
                 _ => {}
             }
         }
+        if let Some(Hit::Sample(i, walls::PICTURE)) = self.input.pressed
+            && matches!(self.rows.placed[i].row.kind, Kind::Wall(walls::Wall::Hero))
+            && let Some(hero) = &self.rows.hero
+        {
+            self.input.pan = Some((x, hero.pan));
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+        }
         if let Some(Hit::Row(i)) = self.input.pressed {
             if matches!(self.rows.placed[i].row.kind, Kind::Slider { .. }) {
                 self.input.dragging = Some(i);
@@ -2946,6 +3003,13 @@ impl Settings {
         }
         let pressed = self.input.pressed.take();
         self.start_anim();
+        if self.input.pan.take().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            self.draw();
+            return None;
+        }
         let toggle = self.input.toggle_drag.take();
         let tab = self.input.tab_drag.take();
         if toggle.is_some() || tab.is_some() {
@@ -3017,6 +3081,10 @@ impl Settings {
                 Some(Hit::Reset) => action = Some(Action::Button("reset")),
                 Some(Hit::Sample(i, index)) => {
                     let key = self.rows.placed[i].row.key;
+                    if let Kind::Wall(wall) = self.rows.placed[i].row.kind.clone() {
+                        self.wall_press(&wall, index);
+                        return None;
+                    }
                     if let (true, Kind::Choice(options)) = (pictured(&self.rows.placed[i].row), &self.rows.placed[i].row.kind) {
                         if let Some(value) = options.get(index).map(|o| o.0.clone()) {
                             self.set_choice(key, &value);
@@ -3291,6 +3359,7 @@ impl Settings {
                 let card = card(i)?;
                 let row = &self.rows.placed[i].row;
                 match &row.kind {
+                    Kind::Wall(_) => Some(card),
                     Kind::Choice(options) if pictured(row) => {
                         let r = self.picture_rect(card, options.len(), k);
                         Some(around(rect(r.left, r.top, r.right, r.bottom + PICTURE_NAME * s), 7.0))
@@ -3582,11 +3651,22 @@ impl Settings {
                     if !seen(r) {
                         continue;
                     }
+                    let new = if i == WALLPAPERS_PAGE { crate::wallpapers::new_count() } else { 0 };
+                    let badge = || -> Result<()> {
+                        if new > 0 {
+                            let cy = (r.top + r.bottom) / 2.0;
+                            let b = rect(r.right - 30.0 * s, cy - 9.0 * s, r.right - 8.0 * s, cy + 9.0 * s);
+                            fill_rr(b, 9.0 * s, rgba(1.0, 0.27, 0.23, 1.0), 1.0)?;
+                            text(&new.min(99).to_string(), &f.caption, b, white, 1.0, centre, true)?;
+                        }
+                        Ok(())
+                    };
                     if soft {
                         let active = self.navigation.page == i;
                         let tile = pen.page(i, r, active, self.glow(Hit::Nav(i)))?;
                         text(icon, &f.chevron, tile, white, 1.0, centre, true)?;
                         text(name, &f.body, rect(r.left + 38.0 * s, r.top, r.right, r.bottom), if active { white } else { pal.text }, 1.0, lead, true)?;
+                        badge()?;
                         continue;
                     }
                     // The hover highlight fades in and out; the page on show keeps it.
@@ -3602,6 +3682,7 @@ impl Settings {
                     text(icon, &f.nav_icon, rect(r.left + nudge, r.top, r.left + 42.0*s, r.bottom), tint, 1.0, centre, true)?;
                     let font = if active { &f.section } else { &f.body };
                     text(name, font, rect(r.left + 44.0*s, r.top, r.right, r.bottom), pal.text, 1.0, lead, true)?;
+                    badge()?;
                 }
                 // Main settings surface.
                 let nav_w = NAV_W * s;
@@ -3762,7 +3843,10 @@ impl Settings {
                     }
                     let a = if p.row.enabled { 1.0 } else { 0.4 } * ea;
                     let link = matches!(p.row.kind, Kind::Open { .. } | Kind::Jump { .. });
-                    if soft {
+                    // The collections and small pictures sit straight on the page.
+                    let bare = matches!(p.row.kind, Kind::Wall(walls::Wall::Chips(_) | walls::Wall::Tiles(_)));
+                    if bare {
+                    } else if soft {
                         let lit = if link { self.glow(Hit::Open(i)) + if self.input.pressed == Some(Hit::Open(i)) { 0.8 } else { 0.0 } } else { 0.0 };
                         pen.row(card, p.ends.0, p.ends.1, lit, ea)?;
                     } else if link {
@@ -3772,6 +3856,10 @@ impl Settings {
                     }
                     // (Round a row with no card of its own: the words start at the column's edge.)
                     let lit_r = if soft || link { card } else { rect(card.left - 8.0 * s, card.top, card.right + 8.0 * s, card.bottom) };
+                    if let Kind::Wall(wall) = &p.row.kind {
+                        self.wall_paint(&ctx, &pen, i, wall, card, a)?;
+                        continue;
+                    }
                     // Cards you can use light up softly under the mouse.
                     let g = if p.row.enabled && !matches!(p.row.kind, Kind::Note) { self.glow(Hit::Row(i)).max(self.glow(Hit::Open(i))) } else { 0.0 };
                     if soft {
@@ -3981,7 +4069,7 @@ impl Settings {
                             stroke_rr(ctl, 4.0 * s, pal.ctl_stroke, a)?;
                             text(label, &f.body, ctl, if pressed { pal.text2 } else { pal.text }, a, centre, true)?;
                         }
-                        Kind::Note | Kind::Open { .. } | Kind::Jump { .. } => {}
+                        Kind::Note | Kind::Open { .. } | Kind::Jump { .. } | Kind::Wall(_) => {}
                     }
                 }
                 ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
@@ -4040,6 +4128,10 @@ fn run(hwnd: HWND, action: Action) {
             },
             _ => {}
         },
+        Action::Button("wp_clear") => {
+            crate::wallpapers::remove_unused();
+            with(|s| s.draw());
+        }
         Action::Button("bar_picture") => match library::bar_picture(hwnd) {
             Ok(Some(file)) => {
                 match crate::barmark::keep(&file) {
@@ -4242,6 +4334,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_CAPTURECHANGED => {
                 with(|s| {
                     s.input.bar_drag = None;
+                    s.input.pan = None;
                     // A switch or the pill taken away mid-drag goes back to where it was.
                     if s.input.toggle_drag.take().is_some() | s.input.tab_drag.take().is_some() {
                         s.input.pressed = None;
@@ -4311,6 +4404,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xFFFF) as i16;
                 with(|s| s.on_wheel(delta));
+                LRESULT(0)
+            }
+            WM_APP_WALLPAPERS => {
+                with(|s| {
+                    if s.navigation.page == WALLPAPERS_PAGE {
+                        s.draw();
+                    }
+                });
                 LRESULT(0)
             }
             WM_APP_PICTURES => {
@@ -4410,6 +4511,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     s.commit_text();
                     if s.input.dragging.take().is_some() { s.save(); }
                 });
+                if with(|s| s.navigation.page) == Some(WALLPAPERS_PAGE) {
+                    crate::wallpapers::close();
+                }
                 crate::apply_settings_soon();
                 crate::refresh_soon();
                 let old = WIN.with(|w| w.try_borrow_mut().ok().and_then(|mut w| w.take()));
@@ -4427,6 +4531,7 @@ mod tests {
 
     /// Every setting the window had before the pages were split into cards.
     const ALL_KEYS: &[&str] = &[
+        "wp_daily", "wp_from", "wp_clear",
         "save_profile", "load_profile", "preset_compact", "preset_focus", "preset_side",
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
@@ -4476,6 +4581,8 @@ mod tests {
                 seen.extend(card.sections.iter().flat_map(|s| s.rows.iter().map(|r| r.key)));
             }
         }
+        // (The pictures' rows come and go with what the site has.)
+        seen.retain(|key| !matches!(*key, "wp_hero" | "wp_chips" | "wp_new" | "wp_all"));
         let mut sorted = seen.clone();
         sorted.sort();
         let mut want = ALL_KEYS.to_vec();
