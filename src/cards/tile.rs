@@ -227,6 +227,8 @@ pub struct Agenda {
     pub next: (String, u32),
     /// Why there may be none.
     pub why: Option<String>,
+    /// That some of the calendars couldn't be read.
+    pub failed: Option<String>,
 }
 
 /// What the cards show. Words in place of something say why it isn't there.
@@ -550,7 +552,11 @@ fn agenda(pen: &Pen, m: &Month, a: &Agenda, size: Size, red: Rgb) -> Result<()> 
     if rest.is_empty() {
         nothing(a.why.as_deref().unwrap_or("No more events today"), left, 73.3)?;
     }
-    rest = plans(pen, rest, left, 73.3, wide, foot, size != Size::Small)?;
+    let mut end = if rest.is_empty() { 91.0 } else { 73.3 };
+    (rest, end) = plans(pen, rest, left, 73.3, wide, foot, size != Size::Small).map(|(r, y)| (r, y.max(end)))?;
+    if let Some(failed) = a.failed.as_ref().filter(|_| end + 14.0 <= foot + 4.0) {
+        pen.text(failed, rect(left, foot - 11.0, left + wide, foot + 4.0), 11.0, 500, -1, ink, 0.6)?;
+    }
     match size {
         Size::Small => Ok(()),
         Size::Medium if !rest.is_empty() => plans(pen, rest, right, 17.0, wide, foot, true).map(|_| ()),
@@ -565,8 +571,8 @@ fn agenda(pen: &Pen, m: &Month, a: &Agenda, size: Size, red: Rgb) -> Result<()> 
     }
 }
 
-/// Writes as many of `list` as fit from (x, y) down to `foot`; the rest are left over.
-fn plans<'a>(pen: &Pen, list: &'a [Plan], x: f32, mut y: f32, wide: f32, foot: f32, places: bool) -> Result<&'a [Plan]> {
+/// Writes as many of `list` as fit from (x, y) down to `foot`; the rest are left over. And where they end.
+fn plans<'a>(pen: &Pen, list: &'a [Plan], x: f32, mut y: f32, wide: f32, foot: f32, places: bool) -> Result<(&'a [Plan], f32)> {
     const LINE: f32 = 12.3;
     let ink = pen.ink();
     for (i, p) in list.iter().enumerate() {
@@ -574,7 +580,7 @@ fn plans<'a>(pen: &Pen, list: &'a [Plan], x: f32, mut y: f32, wide: f32, foot: f
         let place = places && !whole && !p.place.is_empty();
         let high = 5.0 + LINE * if whole { 1.0 } else if place { 3.0 } else { 2.0 };
         if y + high > foot {
-            return Ok(&list[i..]);
+            return Ok((&list[i..], y));
         }
         let (strong, soft) = (blend(ink, p.color, 0.52), blend(ink, p.color, 0.78));
         pen.fill(rect(x, y, x + wide, y + high), if whole { 8.0 } else { 4.0 }, &pen.brush(p.color, if pen.dark { 0.16 } else { 0.08 })?.cast()?);
@@ -593,7 +599,7 @@ fn plans<'a>(pen: &Pen, list: &'a [Plan], x: f32, mut y: f32, wide: f32, foot: f
         }
         y += high + 4.5;
     }
-    Ok(&[])
+    Ok((&[], y))
 }
 
 fn weather(pen: &Pen, w: &Weather, size: Size) -> Result<()> {

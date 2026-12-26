@@ -346,7 +346,9 @@ impl Moving {
         let go = |(a, b): (f32, f32), t: f32| a + (b - a) * t;
         // What leaves is gone before the rest has closed up; what comes waits for its room.
         let whole = if self.whole.1 < self.whole.0 { go(self.whole, (eased * 1.5).min(1.0)) } else { go(self.whole, ((eased - 0.25) / 0.75).max(0.0)) };
-        (go(self.left, eased), whole, go(self.words, eased))
+        // A longer name comes in once what's beside it has moved out of its way.
+        let words = if self.item.name == "app" && self.words.0 < self.words.1 { ((eased - 0.6) / 0.4).max(0.0) } else { eased };
+        (go(self.left, eased), whole, go(self.words, words))
     }
 }
 
@@ -1754,8 +1756,8 @@ fn size_menu(id: WidgetId) -> Vec<Entry> {
     let mut e = vec![Entry::Header(crate::menu::title_case(id.title()))];
     e.extend(SIZES.iter().enumerate().map(|(i, (key, name))| Entry::tick(SIZE + i, name, *key == now)));
     e.push(Entry::Separator);
-    e.push(Entry::item(WIDGET_OFF, "Remove from the bar", None));
-    e.push(Entry::item(WIDGET_SETTINGS, &format!("{} settings…", id.title()), None));
+    e.push(Entry::item(WIDGET_OFF, "Remove from the Bar", None));
+    e.push(Entry::item(WIDGET_SETTINGS, &crate::menu::title_case(&format!("{} settings…", id.title())), None));
     e
 }
 
@@ -1774,9 +1776,9 @@ pub fn details(w: &dyn crate::widgets::Widget) -> Vec<Entry> {
     let (id, (mut e, open)) = (w.id(), w.details());
     e.push(Entry::Separator);
     if let Some(open) = open {
-        e.push(Entry::item(OPEN, open, None));
+        e.push(Entry::item(OPEN, &crate::menu::title_case(open), None));
     }
-    e.push(Entry::item(WIDGET_SETTINGS, &format!("{} settings…", id.title()), None));
+    e.push(Entry::item(WIDGET_SETTINGS, &crate::menu::title_case(&format!("{} settings…", id.title())), None));
     e
 }
 

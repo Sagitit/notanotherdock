@@ -24,6 +24,9 @@ pub fn surface(light: bool) -> (Rgb, f32) {
     if light { (WHITE, 0.95) } else { ((0.118, 0.114, 0.133), 0.95) }
 }
 
+/// What light glass has under a widget, so its words can be read over a dark wallpaper.
+pub const FROST: (Rgb, f32) = (WHITE, 0.26);
+
 pub fn gap(c: Option<&Chip>) -> f32 {
     if matches!(c, Some(Chip::Quote { .. })) { 22.0 } else { 12.0 }
 }
@@ -184,7 +187,9 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
     let Some(pen) = s.pen else { return Ok(()) };
     let r = at.r;
     let (mid, x, room) = ((r.top + r.bottom) / 2.0, (r.left + r.right) / 2.0, r.right - r.left);
-    let (ink, dim) = (s.ink(), if s.dark() { 0.74 } else if look == Look::Soft { 0.66 } else { 0.84 });
+    // (On light glass small words are as dark as they get: a dark wallpaper shows through.)
+    let on_glass = look == Look::SoftGlass;
+    let (ink, dim) = if on_glass && !s.dark() { ((0.0, 0.0, 0.0), 0.94) } else { (s.ink(), if s.dark() { 0.74 } else { 0.66 }) };
     let m = |t: &str, size: f32, weight: i32| pen.width(t, size, weight).unwrap_or(0.0);
     let from = |t: &str, x: f32, y: f32, size: f32, weight: i32, c: Rgb, a: f32| {
         if a <= 0.0 { return Ok(()) }
@@ -244,12 +249,10 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             Ok(())
         }
         Chip::Quote { symbol, price, change, up, points, old } => {
-            let Some((c, on)) = [(true, true), (true, false), (false, true), (false, false)].into_iter().zip([
-                ((0.19, 0.82, 0.35), (0.02, 0.17, 0.06)), ((0.09, 0.50, 0.19), WHITE), ((1.0, 0.41, 0.38), (0.22, 0.02, 0.02)), ((0.78, 0.13, 0.11), WHITE),
-            ]).find(|c| c.0 == (*up, s.dark())).map(|c| c.1) else { return Ok(()) };
+            let (c, on) = crate::cards::badge(*up, s.dark());
             let a = if *old { 0.6 } else { 1.0 };
             let names = m(symbol, 15.0, 650).max(m(price, 17.0, 600));
-            let need = names + 14.0 + 52.0 + 2.0 * SIDE;
+            let need = names + 14.0 + 46.0 + 2.0 * SIDE;
             let wide = ease(0, room + 0.5 >= need);
             if wide > 0.0 {
                 let a = a * wide * fits(need);
@@ -260,7 +263,12 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 if chart.right - chart.left > 20.0 && a > 0.02 {
                     pen.faded(a, |_| s.chart(points, None, chart, chart.bottom + 3.0, c))?;
                 }
-                s.text(change, rect(l + names + 8.0, mid + 3.5, rt, mid + 21.5), 12.0, 650, 1, c, a)?;
+                if on_glass {
+                    s.fill(rect(rt - m(change, 12.0, 650) - 10.0, mid + 4.5, rt, mid + 22.0), 6.0, c, a)?;
+                    s.text(change, rect(l + names, mid + 4.0, rt - 5.0, mid + 22.0), 12.0, 650, 1, on, a)?;
+                } else {
+                    s.text(change, rect(l + names + 8.0, mid + 3.5, rt, mid + 21.5), 12.0, 650, 1, c, a)?;
+                }
             }
             if wide < 1.0 {
                 let a = a * (1.0 - wide);
@@ -275,38 +283,50 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let a = if *old { 0.65 } else { 1.0 };
             let own = look == Look::Soft;
             let ink = if own { WHITE } else { ink };
-            let sign = |code: u32, day: bool, x: f32, y: f32, k: f32| if own { s.sky(code, day, x, y, k, false) } else { s.sign(code, day, x, y, k) };
+            // (The panel's own signs; white ones don't show on light glass.)
+            let sign = |code: u32, day: bool, x: f32, y: f32, k: f32| if own || s.dark() { pen.sky_picture(code, day, x, y, k, 0.0) } else { s.sign(code, day, x, y, k) };
             let [words, _] = weather(&m, c);
+            let big = m(temp, 32.0, 300);
+            // The sign over the temperature, then beside it, then the words too.
+            let aside = ease(6, room + 0.5 >= 36.0 + 8.0 + big + 14.0);
             let wide = ease(0, room + 0.5 >= words);
-            // As many hours as there's room for, each coming in by itself (at least two: one says little).
+            // As many hours as there's room for, each coming in by itself.
             let fit = ((room + 0.5 - words - 12.0) / HOUR).floor().max(0.0) as usize;
             let mut come = [0.0; 5];
             for (i, c) in come.iter_mut().enumerate().take(hours.len()) {
-                *c = ease(1 + i as u32, fit >= 2 && fit > i);
+                *c = ease(1 + i as u32, fit > i);
             }
-            let more = come[0];
+            let (more, count) = (come[0], come.iter().sum::<f32>());
             if wide < 1.0 {
                 pen.faded(1.0 - wide, |_| {
-                    sign(*code, *day, x, mid - 11.0, 30.0)?;
-                    middle(temp, x + 2.0, mid + 15.0, 18.0, 650, ink, a)
+                    let k = mix(1.0, ((room - 14.0) / (44.0 + big)).clamp(1.0, 1.15), aside);
+                    let between = mix(0.0, 8.0 + ((room - (44.0 + big) * k) / 3.0).clamp(0.0, 14.0), aside);
+                    let all = 36.0 * k + between + big * k;
+                    sign(*code, *day, mix(x, x - all / 2.0 + 18.0 * k, aside), mid - 11.0 * (1.0 - aside), mix(30.0, 36.0 * k, aside))?;
+                    middle(temp, mix(x + 2.0, x + all / 2.0 - big * k / 2.0 + 2.0, aside), mid + mix(15.0, -1.0, aside), mix(18.0, 32.0 * k, aside), if aside > 0.5 { 300 } else { 650 }, ink, a * (2.0 * aside - 1.0).abs())
                 })?;
             }
             if wide > 0.0 {
                 let seen = wide * fits(words);
-                let all = words + if more > 0.0 { 12.0 * more + HOUR * come.iter().sum::<f32>() } else { 0.0 };
-                let left = x - all / 2.0 + SIDE;
-                let t = m(temp, 36.0, 300);
-                from(temp, left, mid - 1.0, 36.0, 300, ink, a * seen)?;
-                let l = left + t + 10.0;
-                pen.faded(seen, |_| sign(*code, *day, l + 9.0, mid - 17.0, 21.0))?;
-                from(word, l, mid + 1.0, 14.0, 650, ink, a * seen)?;
-                from(brief, l, mid + 17.5, 12.0, 600, ink, a * seen * 0.95)?;
+                // Room to spare goes to bigger words first, then between the parts and around them.
+                let k = mix((room / words).clamp(1.0, 1.1), 1.0, more);
+                let spare = (room - words * k - 12.0 * more - HOUR * count).max(0.0) / (3.0 + count);
+                let (apart, hour) = (spare.min(16.0), HOUR + spare.min(12.0));
+                let all = words * k + apart * (1.0 + more) + 12.0 * more + hour * count;
+                let left = x - all / 2.0 + SIDE * k;
+                let t = m(temp, 36.0 * k, 300);
+                from(temp, left, mid - 1.0, 36.0 * k, 300, ink, a * seen)?;
+                let l = left + t + 10.0 * k + apart;
+                pen.faded(seen, |_| sign(*code, *day, l + 9.0 * k, mid - 17.0 * k, 22.0 * k))?;
+                from(word, l, mid + 1.0, 14.0 * k, 650, ink, a * seen)?;
+                from(brief, l, mid + 17.5 * k, 12.0 * k, 600, ink, a * seen * 0.95)?;
                 let shown = more * wide;
                 if shown > 0.0 {
-                    let l = left - SIDE + words;
+                    let l = x - all / 2.0 + words * k + apart * 1.5;
                     s.fill(rect(l, mid - 20.0, l + 1.0, mid + 20.0), 0.0, ink, 0.3 * shown)?;
-                    hours.iter().enumerate().filter(|(i, _)| come.get(*i).is_some_and(|c| *c > 0.5)).try_for_each(|(i, h)| pen.faded((come[i] * 2.0 - 1.0) * (1.0 + (r.right - l - 8.0 - (i + 1) as f32 * HOUR + 4.0) / 14.0).clamp(0.0, 1.0), |_| {
-                        let x = l + 8.0 + (i as f32 + 0.5) * HOUR;
+                    let l = l + 8.0 + apart * 0.5;
+                    hours.iter().enumerate().filter(|(i, _)| come.get(*i).is_some_and(|c| *c > 0.5)).try_for_each(|(i, h)| pen.faded((come[i] * 2.0 - 1.0) * (1.0 + (r.right - l - (i + 1) as f32 * hour + 6.0) / 14.0).clamp(0.0, 1.0), |_| {
+                        let x = l + (i as f32 + 0.5) * hour;
                         middle(&h.name, x, mid - 21.0, 11.0, 600, ink, 0.92)?;
                         sign(h.code, h.day, x, mid, 24.0)?;
                         middle(&format!("{:.0}\u{B0}", h.high), x + 2.0, mid + 21.0, 13.0, 650, ink, a)
@@ -327,9 +347,17 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let others = parts.iter().skip(1).map(|p| 16.0 + told(&m, p, false)).sum::<f32>();
             let left_too = parts.first().map_or(0.0, |p| told(&m, p, true) - told(&m, p, false));
             let wide = ease(0, room + 0.5 >= whole);
+            // (How much stands beside the ring before there's room for what it's of.)
+            let big = parts.first().map_or(0.0, |p| m(&p.value, 22.0, 650));
+            let brief = parts.first().map_or(f32::MAX, |p| RING + 8.0 + m(&p.value, 17.0, 650) + 6.0);
+            let aside = ease(3, room + 0.5 >= brief.min(whole));
             let both = ease(1, others > 0.0 && room + 0.5 >= whole + others);
             let more = ease(2, left_too > 0.0 && room + 0.5 >= whole + others + left_too);
-            let left = x - mix(RING, whole + others * both + left_too * more, wide) / 2.0;
+            let size = mix(17.0, 22.0, ((room - brief) / (whole - brief).max(1.0)).clamp(0.0, 1.0).max(wide));
+            let full = mix(RING + (whole - RING - words_w + big * size / 22.0) * aside, whole + others * both + left_too * more, wide);
+            // Room to spare goes between them and around them.
+            let apart = ((room - full) / (2.0 + aside + both)).clamp(0.0, 18.0) * aside;
+            let left = x - (full + apart * (1.0 + both)) / 2.0;
             let ring = left + RING / 2.0;
             match parts.as_slice() {
                 [] => {
@@ -355,19 +383,19 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 None => middle(&name[..name.len().min(2)], ring, mid, 13.0, 650, ink, 0.95)?,
             }
             let shown = wide * fits(whole);
-            let l = left + RING + 11.0;
+            let l = left + RING + mix(8.0, 11.0, wide) + apart;
             let Some(p) = parts.first() else {
                 from(&none(name), l, mid - 9.0, 14.0, 650, ink, 0.97 * shown)?;
                 return from(SIGN_IN, l, mid + 9.5, 12.0, 400, ink, dim * shown);
             };
-            from(&p.value, l, mid - 8.0, 22.0, 650, ink, 0.97 * shown)?;
+            from(&p.value, l, mid - 8.0 * wide, size, 650, ink, 0.97 * aside * fits(brief.min(whole)))?;
             from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * shown)?;
             if let Some(left) = p.left.as_ref().filter(|_| more > 0.5) {
                 let a = (more * 2.0 - 1.0) * shown * fits(whole + others + left_too);
                 from(&format!(", {left}"), l + m(&words(p, false), 12.0, 400), mid + 13.0, 12.0, 400, ink, dim * a)?;
             }
             let a = (both * 2.0 - 1.0).max(0.0) * shown * fits(whole + others);
-            let mut l = l + told(&m, p, false) + left_too * more + 16.0;
+            let mut l = l + told(&m, p, false) + left_too * more + 16.0 + apart;
             for p in &parts[1..] {
                 from(&p.value, l, mid - 8.0, 22.0, 650, ink, 0.97 * a)?;
                 from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * a)?;
@@ -377,13 +405,15 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
         }
         Chip::Load { name, value, detail, full, .. } => {
             let blue = (0.16, 0.55, 1.0);
+            // (Deep enough for white words.)
+            let under = if s.dark() { (0.09, 0.45, 0.92) } else { blue };
             let words = below(value, detail);
             let need = 2.0 * SIDE + 34.0 + m(name, 14.0, 650).min(150.0).max(m(&words, 12.0, 400));
             let wide = ease(0, room + 0.5 >= need.min(140.0));
             if wide > 0.0 {
                 pen.faded(wide * fits(need.min(140.0)), |pen| {
                     if let Some(f) = full {
-                        pen.level(at.pill, *f, [0.0; 2], blue, if look == Look::SoftGlass { 0.6 } else if s.dark() { 0.85 } else { 0.62 })?;
+                        pen.level(at.pill, *f, [0.0; 2], under, if on_glass { if s.dark() { 0.78 } else { 0.6 } } else if s.dark() { 0.85 } else { 0.62 })?;
                     }
                     let l = r.left + SIDE;
                     pen.symbol(Symbol::Download, rect(l - 1.0, mid - 13.0, l + 25.0, mid + 13.0), 24.0, ink, 1.0)?;
@@ -392,7 +422,15 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 })?;
             }
             if wide < 1.0 {
+                // How much stands beside the ring as soon as there's room.
+                let much = full.map(|f| format!("{:.0}%", f * 100.0)).unwrap_or_default();
+                let brief = RING + 8.0 + m(&much, 17.0, 650) + 6.0;
+                let aside = ease(1, !much.is_empty() && room + 0.5 >= brief);
+                let size = 17.0 + ((room - brief) / 20.0).clamp(0.0, 1.0) * 4.0;
+                let apart = ((room - brief) / 3.0).clamp(0.0, 16.0);
+                let x = x - (8.0 + apart + m(&much, size, 650)) / 2.0 * aside;
                 pen.faded(1.0 - wide, |pen| {
+                    from(&much, x + RING / 2.0 + 8.0 + apart, mid, size, 650, ink, 0.97 * aside * fits(brief))?;
                     pen.arc(x, mid, 23.6, 5.0, 0.0, 1.0, ink, TRACK)?;
                     if let Some(f) = full.filter(|f| *f > 0.0) {
                         pen.arc(x, mid, 23.6, 5.0, 0.0, f, blue, 1.0)?;

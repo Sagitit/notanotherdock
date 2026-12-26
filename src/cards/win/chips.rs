@@ -37,7 +37,16 @@ pub fn soft(look: Look) -> bool {
 
 /// The colour all of a widget stands on, if its look gives it one.
 pub fn base(look: Look, light: bool) -> Option<(Rgb, f32)> {
-    (look == Look::Soft).then(|| super::soft::surface(light))
+    match look {
+        Look::Soft => Some(super::soft::surface(light)),
+        Look::SoftGlass if light => Some(super::soft::FROST),
+        _ => None,
+    }
+}
+
+/// What light glass has under a widget.
+pub fn frost() -> (Rgb, f32) {
+    super::soft::FROST
 }
 
 /// How wide (DIPs) a widget's small, medium and large are with liquid glass (never past its own
@@ -48,7 +57,7 @@ pub fn three_sizes(id: WidgetId) -> [f32; 3] {
         WidgetId::Battery => [70.0, 140.0, 280.0],
         WidgetId::Stocks => [90.0, 180.0, 372.0],
         WidgetId::Weather => [70.0, 170.0, 520.0],
-        WidgetId::Music => [70.0, 176.0, 340.0],
+        WidgetId::Music => [70.0, 256.0, 340.0],
         WidgetId::Steam => [70.0, 210.0, 320.0],
         _ => [70.0, 170.0, 520.0],
     }

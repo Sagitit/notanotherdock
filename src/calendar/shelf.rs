@@ -273,11 +273,10 @@ fn agenda() -> Option<Agenda> {
     for list in [&mut a.today, &mut a.tomorrow] {
         list.sort_by_key(|p| !p.time.is_empty());
     }
-    // (The other calendars' events are there, so it's the last thing said.)
+    // (The other calendars' events are there: this never takes the place of one.)
     let failed = links::failed().len();
     if failed > 0 {
-        let title = if failed == 1 { "1 calendar failed".into() } else { format!("{failed} calendars failed") };
-        a.today.push(Plan { color: (0.95, 0.55, 0.10), title, time: String::new(), place: String::new() });
+        a.failed = Some(if failed == 1 { "1 calendar failed".into() } else { format!("{failed} calendars failed") });
     }
     Some(a)
 }

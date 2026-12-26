@@ -502,6 +502,8 @@ impl Dock {
             (!left.is_nan() && x >= left && x < left + w.state.w).then(|| {
                 let s = widget_scale(&self.cfg, &m);
                 let zone = w.zone_at(x - left).filter(|&z| w.widget.accepts_point(z, y - (m.win_h - m.plate_h), m.plate_h, s));
+                // (With liquid glass a widget has no dead spots beside its buttons.)
+                let zone = zone.or((self.sizes() && w.widget.id() == crate::widgets::WidgetId::Music).then_some(0));
                 (i, zone)
             })
         })
@@ -1142,8 +1144,8 @@ impl Dock {
         let mut entries = vec![Entry::Header(if self.cfg.glass().liquid { crate::menu::title_case(id.title()) } else { id.title().to_string() })];
         if let (true, Some(slot)) = (self.sizes(), self.strip.slots.iter().find(|w| w.widget.id() == id)) {
             let to = self.sizes_of(slot);
-            // (As it was asked for: short of room it may be narrower for now.)
-            let now = to.iter().position(|w| (w - slot.want.0).abs() < 3.0);
+            // The nearest, as it was asked for: short of room it may be narrower for now.
+            let now = (0..3).min_by(|a, b| (to[*a] - slot.want.0).abs().total_cmp(&(to[*b] - slot.want.0).abs()));
             entries.extend(["Small", "Medium", "Large"].into_iter().enumerate().map(|(k, name)| Entry::tick(SIZE + k, name, now == Some(k))));
             entries.push(Entry::Separator);
         }
