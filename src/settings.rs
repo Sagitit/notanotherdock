@@ -464,6 +464,8 @@ struct SettingsInput {
 }
 
 /// A switch or the tabs' pill pressed in the soft look: it follows the pointer once that moves.
+/// Pressed somewhere else (another tab, the switch's empty end) it's a click, and the pill is on
+/// its way there from the press.
 struct Drag {
     /// The switch's row.
     row: usize,
@@ -472,11 +474,13 @@ struct Drag {
     /// Where the pointer is.
     x: f32,
     moved: bool,
+    /// Pressed on the pill or the knob itself: only then is it lifted before it's dragged.
+    on_knob: bool,
 }
 
 impl Drag {
     fn new(row: usize, key: &'static str, x: f32) -> Drag {
-        Drag { row, key, start: x, x, moved: false }
+        Drag { row, key, start: x, x, moved: false, on_knob: false }
     }
 
     /// The pointer is at `x` now. A press becomes a drag once it has gone `slack` away.
@@ -484,6 +488,21 @@ impl Drag {
         self.x = x;
         self.moved |= (x - self.start).abs() > slack;
     }
+
+    /// Whether the glass is lifted under the pointer.
+    fn lifted(&self) -> bool {
+        self.moved || self.on_knob
+    }
+}
+
+/// How stiff the tabs' pill's spring is, a millisecond.
+const GLIDE: f32 = 0.024;
+
+/// One step of that spring, which starts gently and doesn't overshoot: `x` short of (or past) where
+/// it's going at speed `v`, `dt` milliseconds later.
+fn glide(x: f32, v: f32, dt: f32) -> (f32, f32) {
+    let (b, e) = (v + GLIDE * x, (-GLIDE * dt).exp());
+    ((x + b * dt) * e, (v - GLIDE * b * dt) * e)
 }
 
 /// How far from off (0) to on (1) the pointer at `x` puts a switch whose knob runs from `left`
@@ -529,6 +548,15 @@ fn a_held_switch_and_pill_follow_the_pointer() {
     drag.to(110.0, 4.0);
     drag.to(100.0, 4.0);
     assert!(drag.moved, "coming back doesn't make it a click again");
+    // A click's slide starts gently, only goes forwards and arrives in about a quarter second.
+    let (mut x, mut v, mut steps) = (-1.0f32, 0.0, Vec::new());
+    for _ in 0..50 {
+        let was = x;
+        (x, v) = glide(x, v, 1000.0 / 144.0);
+        assert!(x >= was && x <= 0.0);
+        steps.push(x - was);
+    }
+    assert!(steps[0] < steps[5] && x > -0.01);
     assert_eq!([0.0, 17.0, 90.0].map(|x| switch_at(x, 10.0, 14.0)), [0.0, 0.5, 1.0]);
     assert_eq!([0.0, 150.0, 250.0, 900.0].map(|x| tab_under(x, 100.0, 100.0, 4)), [0.0, 0.0, 1.0, 3.0]);
 }
@@ -552,6 +580,8 @@ struct SettingsMotion {
     /// Where the raised part of the tabs' bar is, sliding to the tab on show (in tabs from the
     /// left), and on which page.
     tab: (usize, f32),
+    /// The pill's speed on its way, in tabs a millisecond.
+    tab_speed: f32,
     /// When the page on show started coming in (its title and cards slide up and fade in, one
     /// after another); None once they're all in.
     entered: Option<Instant>,
@@ -1085,6 +1115,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 glows: Vec::new(),
                 holds: Vec::new(),
                 tab: (usize::MAX, 0.0),
+                tab_speed: 0.0,
                 entered: None,
                 tab_fade: false,
                 frames: crate::frames::FrameClock::new(),
@@ -2242,6 +2273,7 @@ impl Settings {
         }
         if self.motion.tab.0 != self.navigation.page && let Some(t) = self.tab_on() {
             self.motion.tab = (self.navigation.page, t);
+            self.motion.tab_speed = 0.0;
         }
         for (k, sec) in sections.into_iter().enumerate() {
             if let Some(hd) = sec.header {
@@ -2912,13 +2944,19 @@ impl Settings {
         if self.soft() {
             match self.input.pressed {
                 Some(Hit::Row(i)) if matches!(self.rows.placed[i].row.kind, Kind::Toggle | Kind::Open { switch: true, .. }) => {
-                    self.input.toggle_drag = Some(Drag::new(i, self.rows.placed[i].row.key, x));
+                    let p = &self.rows.placed[i];
+                    let knob = p.ctl.right - (soft::SWITCH_OFF - soft::SWITCH_TRAVEL * self.knob(p.row.key)) * self.s;
+                    let mut drag = Drag::new(i, p.row.key, x);
+                    drag.on_knob = (x - knob).abs() <= 15.0 * self.s;
+                    self.input.toggle_drag = Some(drag);
                     unsafe {
                         SetCapture(self.hwnd);
                     }
                 }
-                Some(Hit::Tab(_)) => {
-                    self.input.tab_drag = Some(Drag::new(0, "tabs", x));
+                Some(Hit::Tab(index)) => {
+                    let mut drag = Drag::new(0, "tabs", x);
+                    drag.on_knob = self.navigation.sub == Some(index);
+                    self.input.tab_drag = Some(drag);
                     unsafe {
                         SetCapture(self.hwnd);
                     }
@@ -3131,6 +3169,22 @@ impl Settings {
                 crate::apply_settings_soon();
             }
         }
+        // The tabs' pill: close behind the pointer while dragged, else on a spring, which a page
+        // that's slow to build can't make jump.
+        if let Some(to) = self.pill_at() {
+            let dragged = self.input.tab_drag.as_ref().is_some_and(|d| d.moved);
+            let (short, speed) = match (self.document.cfg.animation.reduce_motion, dragged) {
+                (true, _) => (0.0, 0.0),
+                (_, true) => ((self.motion.tab.1 - to) * (1.0 - k), 0.0),
+                _ => glide(self.motion.tab.1 - to, self.motion.tab_speed, dt.min(20.0)),
+            };
+            if short.abs() < 0.002 && speed.abs() < 0.0002 {
+                (self.motion.tab.1, self.motion.tab_speed) = (to, 0.0);
+            } else {
+                (self.motion.tab.1, self.motion.tab_speed) = (to + short, speed);
+                busy = true;
+            }
+        }
         let mut ease = |v: &mut f32, target: f32, snap: f32| {
             let d = target - *v;
             if d.abs() < snap {
@@ -3151,16 +3205,18 @@ impl Settings {
                 None => self.motion.knobs.push((key, t)),
             }
         }
-        let targets: Vec<f32> = self.motion.knobs.iter().map(|k| self.get_bool(k.0) as u8 as f32).collect();
+        // A switch pressed away from its knob: the knob is on its way over already.
+        let ahead = self.input.toggle_drag.as_ref().filter(|d| !d.lifted()).map(|d| d.key);
+        if let Some(key) = ahead.filter(|key| !self.motion.knobs.iter().any(|k| k.0 == *key)) {
+            self.motion.knobs.push((key, self.get_bool(key) as u8 as f32));
+        }
+        let targets: Vec<f32> = self.motion.knobs.iter().map(|k| (self.get_bool(k.0) != (ahead == Some(k.0))) as u8 as f32).collect();
         for (k, t) in self.motion.knobs.iter_mut().zip(targets) {
             if dragged.is_none_or(|d| d.0 != k.0) {
                 ease(&mut k.1, t, 0.01);
             }
         }
         ease(&mut self.navigation.scroll, self.navigation.scroll_to, 0.5);
-        if let Some(t) = self.pill_at() {
-            ease(&mut self.motion.tab.1, t, 0.002);
-        }
         let held = self.held();
         if let Some(key) = held.filter(|key| !self.motion.holds.iter().any(|h| h.0 == *key)) {
             self.motion.holds.push((key, 0.0));
@@ -3169,7 +3225,7 @@ impl Settings {
             ease(&mut h.1, if held == Some(h.0) { 1.0 } else { 0.0 }, 0.01);
         }
         self.motion.holds.retain(|h| h.1 > 0.0 || held == Some(h.0));
-        self.motion.knobs.retain(|k| (k.1 != 0.0 && k.1 != 1.0) || dragged.is_some_and(|d| d.0 == k.0));
+        self.motion.knobs.retain(|k| (k.1 != 0.0 && k.1 != 1.0) || dragged.is_some_and(|d| d.0 == k.0) || ahead == Some(k.0));
         // Hover highlights fade in and out (a little quicker than the rest).
         if let Some(h) = self.input.hover {
             if !self.motion.glows.iter().any(|g| g.0 == h) {
@@ -3306,8 +3362,9 @@ impl Settings {
 
     /// The row whose switch or slider is held down.
     fn held(&self) -> Option<&'static str> {
-        if self.input.tab_drag.is_some() {
-            return Some("tabs");
+        if let Some(drag) = self.input.tab_drag.as_ref().or(self.input.toggle_drag.as_ref()) {
+            // (A click elsewhere: nothing's lifted while the pill or knob slides there.)
+            return drag.lifted().then_some(drag.key);
         }
         let i = match (self.input.dragging, self.input.pressed) {
             (Some(i), _) | (None, Some(Hit::Row(i))) => i,
@@ -3326,11 +3383,15 @@ impl Settings {
         self.rows.tabs.iter().position(|t| Some(t.0) == self.navigation.sub).map(|i| i as f32)
     }
 
-    /// Where the pill is going: under the pointer while it's dragged, else to the tab on show.
+    /// Where the pill is going: under the pointer while it's dragged, to a tab while that's
+    /// pressed, else to the tab on show.
     fn pill_at(&self) -> Option<f32> {
         match (self.input.tab_drag.as_ref().filter(|d| d.moved), self.rows.tabs.first()) {
             (Some(d), Some((_, _, first))) => Some(tab_under(d.x, first.left, first.right - first.left, self.rows.tabs.len())),
-            _ => self.tab_on(),
+            _ => match self.input.pressed {
+                Some(Hit::Tab(index)) => self.rows.tabs.iter().position(|t| t.0 == index).map(|i| i as f32),
+                _ => self.tab_on(),
+            },
         }
     }
 
@@ -3707,9 +3768,9 @@ impl Settings {
                             let x = self.motion.tab.1 * (a.2.right - a.2.left);
                             let on = shifted(&rect(a.2.left + x, a.2.top, a.2.right + x, a.2.bottom), offset);
                             let bar = shifted(&rect(a.2.left, a.2.top, b.2.right, a.2.bottom), offset);
-                            // Glass while it's held, and on its way to another tab.
-                            let away = self.tab_on().map_or(0.0, |t| ((t - self.motion.tab.1).abs() * 2.0).min(1.0));
-                            let glass = self.swell("tabs").max(away);
+                            // Glass only while the pill itself is held or dragged: a click just
+                            // slides it over.
+                            let glass = self.swell("tabs");
                             pen.tab_bar(bar, ta)?;
                             if glass <= 0.0 {
                                 pen.tab_pill(on, ta)?;
