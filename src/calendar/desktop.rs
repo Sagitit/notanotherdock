@@ -29,6 +29,11 @@ const CLASS: PCWSTR = w!("HarborDockDesktopWidget");
 const WM_APP_PUT: u32 = WM_APP + 61;
 const WM_APP_LOOK: u32 = WM_APP + 62;
 const WM_APP_GROW: u32 = WM_APP + 63;
+const WM_APP_FADE: u32 = WM_APP + 65;
+/// How long a card takes to come and to go, and how solid it is while pressed (of 255).
+const COME_MS: u32 = 250;
+const GO_MS: u32 = 167;
+const PRESSED: u8 = 215;
 const TIMER_TICK: usize = 1;
 const TIMER_HINT: usize = 2;
 const TIMER_ROOM: usize = 3;
@@ -335,7 +340,8 @@ fn present(hwnd: HWND, pixels: &[u8], w: i32, h: i32, at: POINT) {
                 std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
                 let old = SelectObject(dc, bmp);
                 let size = SIZE { cx: w, cy: h };
-                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                let alpha = SOLID.with_borrow(|s| s.get(&(hwnd.0 as isize)).copied().unwrap_or(255));
+                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
                 let _ = UpdateLayeredWindow(hwnd, screen, Some(&at), Some(&size), dc, Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
                 SelectObject(dc, old);
             }
@@ -357,7 +363,83 @@ fn window(extra: WINDOW_EX_STYLE) -> Option<HWND> {
     }
 }
 
+/// How solid a window's picture is drawn from now on (255: as it is).
+fn keep_solid(hwnd: HWND, alpha: u8) {
+    SOLID.with_borrow_mut(|s| if alpha == 255 { s.remove(&(hwnd.0 as isize)) } else { s.insert(hwnd.0 as isize, alpha) });
+}
+
+/// The same, for the picture it already shows (nothing is drawn again).
+fn set_solid(hwnd: HWND, alpha: u8) {
+    keep_solid(hwnd, alpha);
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
+    unsafe {
+        let _ = UpdateLayeredWindow(hwnd, None, None, None, None, None, COLORREF(0), Some(&blend), ULW_ALPHA);
+    }
+}
+
+/// A window on its way in or out.
+struct Fade {
+    hwnd: HWND,
+    from: u8,
+    to: u8,
+    since: std::time::Instant,
+    lasts: f32,
+    frames: crate::frames::FrameClock,
+}
+
+fn fade_window(hwnd: HWND, from: u8, to: u8, lasts: u32) {
+    let frames = crate::frames::FrameClock::new();
+    frames.start(hwnd, WM_APP_FADE);
+    let lasts = crate::motion::msf(lasts as f32, crate::motion::Kind::Popup).max(1.0);
+    FADES.with_borrow_mut(|f| f.push(Fade { hwnd, from, to, since: std::time::Instant::now(), lasts, frames }));
+}
+
+/// A frame of it. A window that has faded right out is closed.
+fn fade_step(hwnd: HWND, generation: usize) {
+    let step = FADES.with_borrow(|f| {
+        let f = f.iter().find(|f| f.hwnd == hwnd)?;
+        f.frames.arrived(hwnd, WM_APP_FADE, generation).then(|| (f.from, f.to, (f.since.elapsed().as_secs_f32() * 1000.0 / f.lasts).min(1.0)))
+    });
+    let Some((from, to, t)) = step else { return };
+    // (Coming: quick, then gently. Going: the other way about.)
+    let part = if to > from { 1.0 - (1.0 - t).powi(3) } else { t.powi(3) };
+    set_solid(hwnd, (f32::from(from) + (f32::from(to) - f32::from(from)) * part).round() as u8);
+    if t >= 1.0 {
+        FADES.with_borrow_mut(|f| {
+            f.retain(|f| {
+                if f.hwnd == hwnd {
+                    f.frames.stop();
+                }
+                f.hwnd != hwnd
+            })
+        });
+        if to == 0 {
+            destroy(hwnd);
+        }
+    }
+}
+
+/// Windows fade unless its animations are off.
+fn fades(cfg: &Config) -> bool {
+    cfg.dock_ms() > 0 && !crate::motion::still()
+}
+
+/// A card taken off the desktop fades where it was.
+fn see_off(cfg: &Config, hwnd: HWND) {
+    if !fades(cfg) || !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        return destroy(hwnd);
+    }
+    unsafe {
+        let _ = KillTimer(hwnd, TIMER_TICK);
+        let _ = KillTimer(hwnd, TIMER_LIVELY);
+        SetWindowLongW(hwnd, GWL_EXSTYLE, GetWindowLongW(hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT.0 as i32);
+    }
+    let from = SOLID.with_borrow(|s| s.get(&(hwnd.0 as isize)).copied().unwrap_or(255));
+    fade_window(hwnd, from, 0, GO_MS);
+}
+
 fn destroy(hwnd: HWND) {
+    keep_solid(hwnd, 255);
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
@@ -700,6 +782,11 @@ struct Desk {
 
 thread_local! {
     static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) };
+    /// Windows drawn less than solid, and those on their way in or out.
+    static SOLID: RefCell<std::collections::HashMap<isize, u8>> = RefCell::new(Default::default());
+    static FADES: RefCell<Vec<Fade>> = const { RefCell::new(Vec::new()) };
+    /// The card just let go on the desktop by hand.
+    static DROPPED: Cell<Option<Kind>> = const { Cell::new(None) };
     /// The desktop is what's showing: the cards are over it rather than under everything.
     static RAISED: Cell<bool> = const { Cell::new(false) };
     /// What's to be moved once everyone is done with their own work.
@@ -731,7 +818,7 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
         d.cards.retain(|c| {
             let keep = wanted.iter().any(|w| w.0.kind == c.kind);
             if !keep {
-                destroy(c.hwnd);
+                see_off(cfg, c.hwnd);
             }
             keep
         });
@@ -740,15 +827,26 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
             let (work, s) = room_at(POINT { x, y });
             let (w, h) = pixels_of(tile.size, s);
             let at = (x.clamp(work.left, (work.right - w).max(work.left)), y.clamp(work.top, (work.bottom - h).max(work.top)));
+            let mut made = false;
             let i = match d.cards.iter().position(|c| c.kind == tile.kind) {
                 Some(i) => i,
                 None => {
                     let Some(hwnd) = window(WINDOW_EX_STYLE(0)) else { continue };
+                    made = true;
                     d.cards.push(Card { hwnd, kind: tile.kind, size: tile.size, saved: (x, y), at, s, facts: no_facts(), readers: Vec::new(), drawn: None, grow: None, slosh: Default::default(), moving: Default::default(), born: std::time::Instant::now(), layers: None });
                     d.cards.len() - 1
                 }
             };
             let c = &mut d.cards[i];
+            // (One let go there by hand is already where it was carried.)
+            let carried_here = made && DROPPED.get() == Some(tile.kind);
+            if carried_here {
+                DROPPED.set(None);
+            }
+            let comes = made && !carried_here && fades(cfg);
+            if comes {
+                keep_solid(c.hwnd, 0);
+            }
             let fresh = c.drawn.is_none();
             // (Already on its way there: let it arrive.)
             if c.grow.is_some() && (c.size, c.at, c.s) == (tile.size, at, s) {
@@ -776,6 +874,9 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
             if fresh {
                 show(c.hwnd);
                 order(c.hwnd);
+                if comes {
+                    fade_window(c.hwnd, 0, 255, COME_MS);
+                }
                 // The first time it's soon drawn again: what it shows may still be on its way.
                 unsafe { SetTimer(c.hwnd, TIMER_TICK, 1000, None) };
             }
@@ -1119,6 +1220,7 @@ fn drop_card(kind: Kind, size: Size) -> bool {
         Zone::Center => later(kind, Some(Place::Center), Some(size)),
         Zone::Desktop => {
             if let Some((x, y)) = with(|d| landing(d, kind, size, (at.x - w / 2, at.y - h / 2))) {
+                DROPPED.set(Some(kind));
                 later(kind, Some(Place::Desktop(x, y)), Some(size));
             }
         }
@@ -1558,6 +1660,7 @@ fn press(hwnd: HWND) {
         Some(())
     });
     if held.flatten().is_some() {
+        set_solid(hwnd, PRESSED);
         unsafe { SetCapture(hwnd) };
     }
 }
@@ -1571,6 +1674,9 @@ fn moved(hwnd: HWND) {
         let s = d.cards[i].s;
         if !p.moved && (dx as f32).hypot(dy as f32) < 5.0 * s {
             return None;
+        }
+        if !p.moved {
+            set_solid(hwnd, 255);
         }
         p.moved = true;
         let p_at = p.at;
@@ -1610,6 +1716,7 @@ fn moved(hwnd: HWND) {
 
 fn release(hwnd: HWND, cancel: bool) {
     let Some(press) = with(|d| d.press.take()).flatten() else { return };
+    set_solid(hwnd, 255);
     unsafe {
         if !cancel {
             let _ = ReleaseCapture();
@@ -1684,6 +1791,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         };
     }
     match msg {
+        WM_APP_FADE => fade_step(hwnd, wp.0),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONDOWN if !hint => press(hwnd),
         WM_MOUSEMOVE if !hint => moved(hwnd),
