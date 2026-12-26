@@ -1044,7 +1044,7 @@ impl Dock {
         self.visuals.g = Some(g.clone());
         let (_, dot_d, dot_y) = self.rows();
         for (key, value) in [("Top", m.win_h - m.plate_h), ("Height", m.plate_h),
-            ("Zoom", 1.), ("SideScale", 1.), ("SideHeight", 1.),
+            ("RestX", 0.), ("RestY", 0.), ("Zoom", 1.), ("SideScale", 1.), ("SideHeight", 1.),
             ("DotY", dot_y + (dot_d / 2.).round()), ("SepY", (m.win_h - m.plate_h / 2. - (m.base * 0.62).round() / 2.).round())] {
             g.InsertScalar(&HSTRING::from(key), value)?;
         }
@@ -2468,7 +2468,7 @@ impl Dock {
                 SetTimer(self.hwnd, TIMER_REVEAL, REVEAL_WAIT_MS, None);
             }
         } else {
-            let _ = self.gfx.root.SetOffset(self.rest_offset());
+            self.go_to_rest();
         }
     }
 
@@ -2478,7 +2478,7 @@ impl Dock {
             let _ = KillTimer(self.hwnd, TIMER_REVEAL);
         }
         if std::mem::take(&mut self.visibility.reveal_slide) && !self.visibility.tucked {
-            let _ = self.gfx.root.SetOffset(self.rest_offset());
+            self.go_to_rest();
         }
         if std::mem::take(&mut self.visibility.reveal_show) && !self.visibility.hidden {
             unsafe {
@@ -2537,9 +2537,20 @@ impl Dock {
         self.cfg.behavior.oled_care || self.oled.dim || self.oled.step != 0
     }
 
+    /// Sends the dock to where it rests. Its glass shows what's behind that place all along (see
+    /// `liquid_lens`).
+    fn go_to_rest(&self) {
+        let rest = self.rest_offset();
+        if let Some(g) = &self.visuals.g {
+            let _ = g.InsertScalar(h!("RestX"), rest.X);
+            let _ = g.InsertScalar(h!("RestY"), rest.Y);
+        }
+        let _ = self.gfx.root.SetOffset(rest);
+    }
+
     fn move_to_rest(&self) {
         if !self.visibility.tucked {
-            let _ = self.gfx.root.SetOffset(self.rest_offset());
+            self.go_to_rest();
             // The visible area moves with it (while the mouse is away; hovering lifts it).
             if !self.pointer.hovering && self.pointer.drag.is_none() {
                 self.set_rest_region();
