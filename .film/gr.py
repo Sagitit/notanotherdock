@@ -59,56 +59,14 @@ else:
     KEY = {"battery_hub": "battery"}
     def one(n, width):
         c = cfg([n]); c["widget_widths"] = {KEY.get(n, n): width}; return c
-    # Smallest, middle, largest.
-    got = {}
+    # Made widest then narrow again, by the settings file.
     for which in ("before", "after"):
-        p = start(which, out, **one("weather", 20)); time.sleep(6)
-        for n in ("weather", "battery_hub"):
-            for width in (20, 180, 900):
-                conf(**one(n, width)); time.sleep(2.5)
-                r = hover()
-                if r:
-                    r = list(r.values())[0]; c = (r[0] + r[2]) // 2
-                    got[which, n, width] = ImageGrab.grab((max(c - 260, 0), 990, min(c + 260, 1920), 1080))
-                    print("Z STAT grow", look, which, n, width, round((r[2] - r[0]) / 1.25))
-                else: got[which, n, width] = Image.new("RGB", (520, 90))
+        def one(width): return dict(cfg(["stocks"], width), stocks_scroll=False)
+        p = start(which, out, **one(100)); time.sleep(8)
+        for k, width in enumerate((100, 260, 900, 100, 260, 100, 900, 180)):
+            conf(**one(width)); time.sleep(2)
+            a = widths(); time.sleep(5); b = widths()
+            print("Z STAT narrow", which, k, width, a.get("Stocks"), b.get("Stocks"))
+            r = hover()["Stocks"]; pic(f"narrow-{which}-{k}-{width}", (0, 990, 1920, 1080))
         stop(p)
-    stack(f"grow2-{look}", [row([label(f"{n} {wh}")] + [got[wh, n, w] for w in (20, 180, 900)]) for n in ("weather", "battery_hub") for wh in ("before", "after")])
-    def bottom(): return ImageGrab.grab((0, 990, 1920, 1080))
-    def pull(n, by):
-        edge, d, r = outer(n); y = 1040
-        u.SetCursorPos(edge, y); time.sleep(.5); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.2)
-        for i in range(1, 21): u.SetCursorPos(edge + d * by * i // 20, y); time.sleep(.04)
-        time.sleep(1); im = bottom(); u.mouse_event(4, 0, 0, 0, 0); u.SetCursorPos(300, 500); time.sleep(3)
-        return im
-    # A resize stays once let go, and after a restart: one made smaller, one made bigger.
-    four = ["weather", "stocks", "resources", "battery_hub"]
-    for name, n, by in (("smaller", "Weather", -220), ("bigger", "Resources", 260)):
-        for which in ("before", "after"):
-            c = cfg(four, **{}); c.update(pinned=base["pinned"][:5], icon_size=64, widget_widths={"weather": 330, "stocks": 260, "resources": 200, "battery": 180})
-            p = start(which, out, **c); time.sleep(8)
-            w0 = widths(); first = bottom()
-            held = pull(n, by); w1 = widths(); let = bottom()
-            saved = json.load(open(cfgd + r"\config.json")); stop(p)
-            p = start(which, out, **saved); time.sleep(8); w2 = widths(); again = bottom(); stop(p)
-            print("Z STAT resize", look, name, which, "start", w0, "let go", w1, "restart", w2, "priority", saved.get("widget_priority"))
-            stack(f"keep2-{look}-{name}-{which}", [first, held, let, again])
-    # The stock scrolled to stays first: wider, narrower, and after a restart.
-    for which in ("before", "after"):
-        shots = []
-        p = start(which, out, **dict(one("stocks", 100), stocks_scroll=False)); time.sleep(8)
-        def shot():
-            r = hover()["Stocks"]; c = (r[0] + r[2]) // 2
-            shots.append(ImageGrab.grab((max(c - 260, 0), 990, min(c + 260, 1920), 1080)))
-            return r
-        r = shot()
-        u.SetCursorPos((r[0] + r[2]) // 2, 1040); time.sleep(.8); u.mouse_event(0x800, 0, 0, -120, 0); time.sleep(1.5); u.SetCursorPos(300, 500); time.sleep(1)
-        shot()
-        saved = json.load(open(cfgd + r"\config.json"))
-        for width in (260, 900, 100):
-            conf(**dict(saved, widget_widths={"stocks": width})); time.sleep(2.5); shot()
-        stop(p)
-        p = start(which, out, **dict(saved, widget_widths={"stocks": 260})); time.sleep(8); shot(); stop(p)
-        print("Z STAT stock", look, which, "kept", saved.get("widget_first"))
-        stack(f"stock-{look}-{which}", [row([label(f"{t} {which}")] + [im]) for t, im in zip(("start", "scrolled", "wider", "widest", "narrow", "restarted"), shots)])
 logs(out)
