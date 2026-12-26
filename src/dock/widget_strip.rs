@@ -76,7 +76,9 @@ impl Dock {
         for i in 0..self.strip.slots.len() {
             changed |= self.redraw_widget(i);
         }
-        if changed && !self.visuals.assembling {
+        // (One squeezed into less room is drawn at that until the room is shared again, so a
+        // narrower width set for it wouldn't show.)
+        if (changed || self.strip.slots.iter().any(|w| w.squeezed.is_some())) && !self.visuals.assembling {
             self.relayout_islands();
         }
     }
