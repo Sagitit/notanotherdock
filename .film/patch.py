@@ -1,0 +1,96 @@
+# Filming only: never part of the dock.
+def sub(p, a, b):
+    s = open(p, encoding="utf8").read().replace("\r\n", "\n"); assert a in s, (p, a)
+    open(p, "w", encoding="utf8", newline="\n").write(s.replace(a, b, 1))
+sub("src/topbar.rs", "    fn draw(&mut self) -> Result<()> {\n", '''    fn draw(&mut self) -> Result<()> {
+        {
+            let out: String = self.parts.iter().filter_map(|(p, _)| { let r = self.rect_of(*p)?; if *p != Part::Controls { return None; }
+                Some(format!("controls|{}|{}\\n", (r.left + r.right) / 2, (r.top + r.bottom) / 2)) }).collect();
+            if !out.is_empty() { let _ = std::fs::write("D:\\\\bar.txt", out); }
+        }
+''')
+sub("src/quick.rs", "        let _ = self.paint();\n", '''        let _ = self.paint();
+        if self.open {
+            let p = self.stage.panel();
+            let lift = self.lift();
+            let at = |n: String, r: D2D_RECT_F| format!("{n}|{}|{}\\n", p.left + ((r.left + r.right) / 2.0) as i32, p.top + ((r.top + r.bottom) / 2.0 + lift) as i32);
+            let mut out = at("edit".into(), self.rect(Hit::Edit));
+            out += &at("volume".into(), self.rect(Hit::Icon(Slider::Volume)));
+            if self.soft {
+                for (item, r, _) in self.placed() {
+                    let n = match item { Item::Playing => "playing".to_string(), Item::Tile(t) => format!("t:{t:?}") };
+                    out += &at(n.clone(), self.scaled(r));
+                    out += &at(format!("g:{n}"), self.rect(Hit::Grip(item)));
+                }
+                for i in 0..3 { out += &at(format!("media{i}"), self.rect(Hit::Media(i))); }
+                if self.editing { for i in 0..self.spare_items().len() { out += &at(format!("spare{i}"), self.rect(Hit::Spare(i))); } }
+            } else {
+                for (i, t) in self.visible_tiles() { out += &at(format!("t:{t:?}"), self.rect(Hit::Tile(i))); }
+                out += &at("settings".into(), self.rect(Hit::Settings));
+            }
+            let _ = std::fs::write("D:\\\\qs.txt", out);
+        }
+''')
+# A song, and radios the runner doesn't have.
+sub("src/media.rs", "pub fn current() -> Option<Now> {", '''pub fn current() -> Option<Now> {
+    if !cfg!(test) && std::path::Path::new("D:\\\\song.txt").exists() {
+        let art = (0..96 * 96).flat_map(|i| { let (x, y) = (i % 96, i / 96); [(60 + y) as u8, (40 + x / 2) as u8, (230 - y) as u8, 255u8] }).collect::<Vec<u8>>();
+        let mut now = Now::default(); now.title = "Midnight Drive".into(); now.artist = "The Quiet Hours".into(); now.playing = !PAUSED.load(std::sync::atomic::Ordering::Relaxed); now.can_prev = true; now.can_next = true; now.can_toggle = true; now.art = Some(Arc::new((art, 96u32, 96u32)));
+        return Some(now);
+    }''')
+sub("src/media.rs", "pub fn current() -> Option<Now> {", 'pub static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);\npub fn current() -> Option<Now> {')
+sub("src/quick.rs", "                use crate::media::Button;\n", '''                use crate::media::Button;
+                if i == 1 { crate::media::PAUSED.fetch_xor(true, Ordering::Relaxed); crate::quick::PENDING.store(true, Ordering::Relaxed); }
+''')
+sub("src/quick.rs", "static OPENING: AtomicUsize", "static PENDING: AtomicBool = AtomicBool::new(false);\nstatic OPENING: AtomicUsize")
+sub("src/quick.rs", "    let h = PANEL.load(Ordering::Relaxed);\n", "    let h = PANEL.load(Ordering::Relaxed);\n")
+sub("src/quick.rs", "        self.draw();\n        None\n    }\n\n    fn on_wheel", '''        if PENDING.swap(false, Ordering::Relaxed) { self.now = crate::media::current(); }
+        self.draw();
+        None
+    }
+
+    fn on_wheel''')
+sub("src/quick.rs", "fn switch_radio(wifi: bool, on: bool) {\n", '''fn switch_radio(wifi: bool, on: bool) {
+    if !cfg!(test) {
+        if let Ok(mut l) = LIVE.lock() { if wifi { l.wifi = Some(on) } else { l.bluetooth = Some(on) } }
+        return;
+    }
+''')
+sub("src/quick.rs", "fn read_radios() -> (Option<bool>, Option<bool>) {\n", '''fn read_radios() -> (Option<bool>, Option<bool>) {
+    if !cfg!(test) { let l = live(); return (l.wifi.or(Some(true)), l.bluetooth.or(Some(true))); }
+''')
+sub("src/dock.rs", "    fn publish_icon_spots(&self) {\n", '''    fn publish_icon_spots(&self) {
+        {
+            let mut at = RECT::default();
+            let _ = unsafe { GetWindowRect(self.hwnd, &mut at) };
+            let y = at.top + (self.rows().0 + self.metrics().base / 2.0) as i32;
+            let out: String = (0..12).filter(|&i| self.status.as_ref().is_some_and(|s| i < s.zones.len()) && matches!(self.zone_kind(i), Some(Zone::System))).map(|i| format!("zone{}|{}|{}\\n", i, at.left + self.zone_center(i) as i32, y)).collect();
+            let _ = std::fs::write("D:\\\\spots.txt", out);
+        }
+''')
+sub("src/dock/tray.rs", "    fn zone_kind(", "    pub(super) fn zone_kind(")
+
+
+# Measuring: every picture's cost, every piece of glass made, every layout and screen copy.
+add = lambda p, t: open(p, "a", encoding="utf8", newline="\n").write(t)
+add("src/health.rs", """
+pub fn perf(line: std::fmt::Arguments) {
+    use std::io::Write;
+    static F: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
+    static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    if cfg!(test) { return; }
+    let t = T.get_or_init(std::time::Instant::now).elapsed().as_micros();
+    let mut f = F.lock().unwrap();
+    if f.is_none() { *f = std::fs::OpenOptions::new().create(true).append(true).open("D:\\\\perf.txt").ok(); }
+    if let Some(f) = f.as_mut() { let _ = writeln!(f, "{t} {line}"); }
+}
+""")
+sub("src/quick.rs", "    fn draw(&self) {\n        let _ = self.paint();\n", "    fn draw(&self) {\n        let began = std::time::Instant::now();\n        let _ = self.paint();\n        crate::health::perf(format_args!(\"paint {}\", began.elapsed().as_micros()));\n        let _timer = Timed(\"draw\", began);\n")
+add("src/quick.rs", """
+struct Timed(&'static str, std::time::Instant);
+impl Drop for Timed { fn drop(&mut self) { crate::health::perf(format_args!("{} {}", self.0, self.1.elapsed().as_micros())); } }
+""")
+sub("src/quick.rs", "    fn layout(&mut self) -> bool {\n", "    fn layout(&mut self) -> bool {\n        let _timer = Timed(\"layout\", std::time::Instant::now());\n")
+sub("src/gfx.rs", "    fn make(&self, gfx: &Gfx, piece: &Shard, at: [&str; 2], with: &[(&str, &CompositionObject)]) -> Result<MadeShard> {\n", "    fn make(&self, gfx: &Gfx, piece: &Shard, at: [&str; 2], with: &[(&str, &CompositionObject)]) -> Result<MadeShard> {\n        crate::health::perf(format_args!(\"glass-made {}\", piece.round));\n")
+sub("src/liquid.rs", "            paint(f, &a.surface, None,", "            crate::health::perf(format_args!(\"screen-copy {} {}\", size.0, size.1));\n            paint(f, &a.surface, None,")
+sub("src/quick.rs", "    fn on_move(&mut self, x: f32, y: f32) {\n", "    fn on_move(&mut self, x: f32, y: f32) {\n        if self.drag.is_some() || self.resizing.is_some() { crate::health::perf(format_args!(\"mouse 0\")); }\n")
