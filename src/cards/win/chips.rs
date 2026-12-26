@@ -300,7 +300,8 @@ fn weather(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip) -> [f32; 3] 
         Look::Flyouts => {
             let t = m(temp, 14.0, 600);
             let w = 32.0 + t.max(m(word, 12.0, 400));
-            [32.0 + t, w, w]
+            // (Wider, the word joins the temperature and what's coming takes its line.)
+            [32.0 + t, w, w.max(32.0 + (t + 6.0 + m(word, 12.0, 400)).max(m(hint, 12.0, 400)))]
         }
         Look::Board => {
             let small = 40.0 + m(temp, 20.0, 600);
@@ -367,6 +368,12 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let px = |v: f32| (v * s).ceil() + 1.0;
     let sizes: Vec<Size> = chips.iter().enumerate().map(|(i, c)| size(&m, look, c, i == (*turn.first).min(chips.len() - 1), chips.len() == 1)).collect();
     let mut sizes = sizes;
+    // (Batteries share the room alike: each can be given what the longest name takes, or that one
+    // would never show its own.)
+    if chips.len() > 1 && matches!(chips.first(), Some(Chip::Battery { .. })) {
+        let most = sizes.iter().map(|z| z.most).fold(0.0, f32::max);
+        sizes.iter_mut().for_each(|z| z.most = most);
+    }
     if look == Look::Tiles && matches!(chips.first(), Some(Chip::Limit { .. })) {
         // (Tiles of one kind are as wide as each other, whatever name the first carries.)
         let widest = sizes.iter().map(|w| w.whole).fold(0.0, f32::max);
@@ -558,7 +565,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             let a = if *old { 0.6 } else { 1.0 };
             // As many hours to come as fit whole after that, each coming in by itself; what was
             // there moves along to make room for them.
-            let base = match look { Look::Flyouts => sizes[1], _ => sizes[2] };
+            let base = sizes[2];
             let fit = ((room - base - BEFORE_HOURS) / HOUR).floor().max(0.0) as usize;
             let mut come = [0.0; 5];
             for (i, c) in come.iter_mut().enumerate().take(hours.len()) {
@@ -572,10 +579,18 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             let face = if fit > 0 && !hours.is_empty() { 0 } else { face };
             match look {
                 Look::Flyouts => {
-                    let left = x - mix(sizes[0] * k, sizes[1].min(room), worded) / 2.0;
+                    let (more, hint_a) = steps(ease(1, room >= sizes[2]));
+                    let (moved, beside_a) = (more, if sizes[2] > sizes[1] { hint_a * fits(room, sizes[2]) } else { 0.0 });
+                    let left = x - mix(sizes[0] * k, mix(sizes[1], sizes[2], moved).min(room), worded) / 2.0;
                     s.sign(*code, *day, left + 13.0 * k, mid, 26.0 * k)?;
                     from(temp, left + 32.0 * k, mid - 9.0 * worded, 14.0 * k, 600, s.ink(), 0.96 * a)?;
-                    from(word, left + 32.0, mid + 9.0, 12.0, 400, s.ink(), quiet * a * word_a)
+                    let under = if sizes[2] > sizes[1] { 1.0 - more } else { 1.0 };
+                    from(word, left + 32.0, mid + 9.0, 12.0, 400, s.ink(), quiet * a * word_a * under)?;
+                    if beside_a > 0.0 {
+                        from(word, left + 32.0 + m(temp, 14.0, 600) + 6.0, mid - 9.0, 12.0, 400, s.ink(), quiet * a * beside_a)?;
+                        from(hint, left + 32.0, mid + 9.0, 12.0, 400, s.ink(), quiet * a * beside_a)?;
+                    }
+                    Ok(())
                 }
                 Look::Board => {
                     let (more, hint_a) = steps(ease(1, room >= sizes[2]));
