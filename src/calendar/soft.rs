@@ -638,7 +638,12 @@ pub(super) fn widget_menu(lp: LPARAM) {
         });
     };
     if let (Some(MOVE), Some(id)) = (picked, widget) {
-        crate::edit_config(|c| crate::widgets::move_widget(c, id, false));
+        let mut sent = None;
+        crate::edit_config(|c| {
+            sent = crate::widgets::center_kind(id).map(|k| (k, super::desktop::place_of(c, k)));
+            crate::widgets::move_widget(c, id, false);
+        });
+        super::desktop::watch_room(sent);
         // (The dock that saved it takes the file as already seen: it's told to show the widget.)
         crate::show_widgets();
         refill();

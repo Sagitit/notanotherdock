@@ -799,6 +799,27 @@ pub fn share(items: &[StripItem], first: Option<WidgetId>, gap: f32, room: f32) 
     widths
 }
 
+thread_local!(static LEFT_OUT: std::cell::RefCell<Vec<(isize, Vec<WidgetId>)>> = const { std::cell::RefCell::new(Vec::new()) });
+
+/// The dock or bar `place` says which of its widgets it's too full to show (None: it has none).
+pub fn left_out(place: isize, ids: Option<Vec<WidgetId>>) {
+    LEFT_OUT.with(|l| {
+        let mut l = l.borrow_mut();
+        l.retain(|p| p.0 != place);
+        if let Some(ids) = ids {
+            l.push((place, ids));
+        }
+    });
+}
+
+/// No dock or bar has room for this widget.
+pub fn no_room(id: WidgetId) -> bool {
+    LEFT_OUT.with(|l| {
+        let l = l.borrow();
+        !l.is_empty() && l.iter().all(|p| p.1.contains(&id))
+    })
+}
+
 /// Lays out both sides of widgets around the apps (centred on a `screen_w` wide screen) with
 /// the clock and tray (`tray_w`, 0 for none) after the right side. When it doesn't all fit:
 /// first the whole row slides along, then the widest widgets get narrower (down to their

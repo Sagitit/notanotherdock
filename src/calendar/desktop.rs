@@ -30,6 +30,7 @@ const WM_APP_PUT: u32 = WM_APP + 61;
 const WM_APP_LOOK: u32 = WM_APP + 62;
 const TIMER_TICK: usize = 1;
 const TIMER_HINT: usize = 2;
+const TIMER_ROOM: usize = 3;
 
 /// What draws the pictures.
 struct Canvas {
@@ -391,6 +392,10 @@ thread_local! {
     static RAISED: Cell<bool> = const { Cell::new(false) };
     /// What's to be moved once everyone is done with their own work.
     static PENDING: RefCell<Vec<(Kind, Option<Place>, Option<Size>)>> = const { RefCell::new(Vec::new()) };
+    /// Just sent to the dock: what, and where it came from.
+    static SENT: Cell<Option<(Kind, Option<(Place, Size)>)>> = const { Cell::new(None) };
+    /// The note on screen that the dock has no room.
+    static NOTE: Cell<Option<HWND>> = const { Cell::new(None) };
 }
 
 fn with<R>(f: impl FnOnce(&mut Desk) -> R) -> Option<R> {
@@ -419,7 +424,8 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
             keep
         });
         for (tile, x, y) in wanted {
-            let (_, work, s) = screen(POINT { x, y });
+            // (One that was left under the dock comes out above it.)
+            let (work, s) = room_at(POINT { x, y });
             let (w, h) = pixels_of(tile.size, s);
             let at = (x.clamp(work.left, (work.right - w).max(work.left)), y.clamp(work.top, (work.bottom - h).max(work.top)));
             let i = match d.cards.iter().position(|c| c.kind == tile.kind) {
@@ -507,16 +513,73 @@ fn put_pending() {
     }
     crate::edit_config(|c| {
         for (kind, to, size) in &moves {
+            if *to == Some(Place::Dock) {
+                SENT.set(Some((*kind, place_of(c, *kind))));
+            }
             crate::widgets::put(c, *kind, *to, *size);
         }
         c.widgets.move_hint_seen = true;
     });
     // (The dock that saved it takes the file as already seen.)
     crate::show_widgets();
+    watch_room(None);
     super::refresh();
     let cfg = Config::load().0;
     if let Some(engine) = with(|d| d.engine.clone()) {
         sync(&engine, &cfg);
+    }
+}
+
+/// Where this kind of widget's card is now, and how big.
+pub(super) fn place_of(cfg: &Config, kind: Kind) -> Option<(Place, Size)> {
+    if let Some((t, x, y)) = crate::widgets::desktop_cards(cfg).into_iter().find(|c| c.0.kind == kind) {
+        return Some((Place::Desktop(x, y), t.size));
+    }
+    kind.widget().filter(|id| crate::widgets::in_center(cfg, *id))?;
+    let listed = cfg.widgets.center_widgets.iter().flatten().filter_map(|w| tile::Tile::read(w, 0)).find(|t| t.kind == kind);
+    Some((Place::Center, listed.map_or(kind.sizes()[0], |t| t.size)))
+}
+
+/// Something went to the dock (from `sent`): soon it's looked whether it found room there.
+pub(super) fn watch_room(sent: Option<(Kind, Option<(Place, Size)>)>) {
+    if sent.is_some() {
+        SENT.set(sent);
+    }
+    if SENT.get().is_some() && let Some(home) = with(|d| d.home) {
+        unsafe { SetTimer(home, TIMER_ROOM, 700, None) };
+    }
+}
+
+/// A widget the dock or the bar is too full to show would be nowhere: it goes back where it was,
+/// with a word on why.
+fn look_for_room() {
+    let Some((kind, from)) = SENT.take() else { return };
+    let (Some(id), Some((from, size))) = (kind.widget(), from) else { return };
+    if !crate::widgets::no_room(id) {
+        return;
+    }
+    let mut bar = false;
+    crate::edit_config(|c| {
+        bar = c.bar();
+        crate::widgets::put(c, kind, Some(from), Some(size));
+    });
+    crate::show_widgets();
+    super::refresh();
+    let cfg = Config::load().0;
+    let Some(engine) = with(|d| d.engine.clone()) else { return };
+    sync(&engine, &cfg);
+    close_note();
+    let title = if bar { "No room in the top bar." } else { "No room in the dock." };
+    let note = with(|d| banner(d, title, "Remove a widget there, or make one smaller.")).flatten();
+    if let Some(h) = note {
+        unsafe { SetTimer(h, TIMER_HINT, 8_000, None) };
+        NOTE.set(note);
+    }
+}
+
+fn close_note() {
+    if let Some(h) = NOTE.take() {
+        destroy(h);
     }
 }
 
@@ -527,7 +590,7 @@ fn others(d: &Desk, kind: Kind) -> Vec<RECT> {
 
 /// A free place for a card that was sent to the desktop: down its right side.
 fn free_spot(d: &Desk, kind: Kind, size: Size) -> (i32, i32) {
-    let (_, work, s) = screen(POINT::default());
+    let (work, s) = room_at(POINT::default());
     let (w, h) = pixels_of(size, s);
     let gap = (GAP * s) as i32;
     snap((work.right - w - gap, work.top + gap + (30.0 * s) as i32), (w, h), work, &others(d, kind), gap, 0)
@@ -651,18 +714,83 @@ fn drop_card(kind: Kind, size: Size) -> bool {
 }
 
 fn landing(d: &Desk, kind: Kind, size: Size, at: (i32, i32)) -> (i32, i32) {
-    let (_, work, s) = screen(cursor());
+    let (work, s) = room_at(cursor());
     snap(at, pixels_of(size, s), work, &others(d, kind), (GAP * s) as i32, (20.0 * s) as i32)
 }
 
-/// The top bar, the dock, the notification center or the desktop: what's at this point. (What's
-/// carried lets the mouse through, so it isn't in the way.)
+/// The part of each of our docks and top bars that shows (screen pixels). Found by where they
+/// are, not by what's under the mouse: the card being carried or the panel may be over them.
+fn docks() -> Vec<RECT> {
+    let mut all = Vec::new();
+    for class in [w!("HarborDockWindow"), w!("HarborDockTopBar")] {
+        let mut last = HWND::default();
+        while let Ok(hwnd) = unsafe { FindWindowExW(None, last, class, None) } {
+            last = hwnd;
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            let (mut window, mut region) = (RECT::default(), RECT::default());
+            if pid != std::process::id() || !unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { GetWindowRect(hwnd, &mut window) }.is_err() {
+                continue;
+            }
+            if unsafe { GetWindowRgnBox(hwnd, &mut region) }.0 > NULLREGION.0 {
+                window = RECT { left: window.left + region.left, top: window.top + region.top, right: window.left + region.right, bottom: window.top + region.bottom };
+            }
+            all.push(window);
+        }
+    }
+    all
+}
+
+/// The docks and bars on the screen `mon`.
+fn docks_on(mon: RECT) -> impl Iterator<Item = RECT> {
+    docks().into_iter().filter(move |r| {
+        let middle = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+        unsafe { PtInRect(&mon, middle) }.as_bool()
+    })
+}
+
+/// `area` without what the docks and bars cover: a card let go there would lie under them.
+fn clear_of(area: RECT, mon: RECT, docks: impl Iterator<Item = RECT>) -> RECT {
+    let mut a = area;
+    for d in docks {
+        if d.right - d.left >= d.bottom - d.top {
+            if d.top + d.bottom > mon.top + mon.bottom {
+                a.bottom = a.bottom.min(d.top);
+            } else {
+                a.top = a.top.max(d.bottom);
+            }
+        } else if d.left + d.right > mon.left + mon.right {
+            a.right = a.right.min(d.left);
+        } else {
+            a.left = a.left.max(d.right);
+        }
+    }
+    a
+}
+
+/// A screen's room for cards, and its scale.
+fn room_at(at: POINT) -> (RECT, f32) {
+    let (mon, work, s) = screen(at);
+    (clear_of(work, mon, docks_on(mon)), s)
+}
+
+/// Whether the dock along the foot of this screen is where the mouse is: on it, or in the box
+/// that's drawn for it (which stands a little taller).
+fn on_dock(at: POINT, mon: RECT, s: f32) -> bool {
+    let near = (8.0 * s) as i32;
+    docks_on(mon).any(|d| {
+        let on = unsafe { PtInRect(&RECT { left: d.left - near, top: d.top - near, right: d.right + near, bottom: d.bottom + near }, at) }.as_bool();
+        let foot = d.right - d.left >= d.bottom - d.top && d.top + d.bottom > mon.top + mon.bottom;
+        let across = (mon.right - mon.left) * 15 / 100;
+        on || (foot && at.y > mon.bottom - (110.0 * s) as i32 && at.x > mon.left + across && at.x < mon.right - across)
+    })
+}
+
+/// The top bar, the dock, the notification center or the desktop: what's at this point.
 fn zone_at(cfg: &Config, at: POINT, kind: Kind) -> Zone {
     let (mon, _, s) = screen(at);
-    let under = unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) };
-    let class = crate::apps::class_name(under);
     let bar = cfg.bar() && at.y < mon.top + (34.0 * s) as i32;
-    if kind.widget().is_some() && (bar || matches!(class.as_str(), "HarborDockWindow" | "HarborDockTopBar")) {
+    if kind.widget().is_some() && (bar || on_dock(at, mon, s)) {
         Zone::Dock
     } else if cfg.glass().liquid && (super::open_at().is_some_and(|r| unsafe { PtInRect(&r, at) }.as_bool()) || at.x > mon.right - (60.0 * s) as i32) {
         Zone::Center
@@ -787,23 +915,31 @@ fn hint(d: &mut Desk, cfg: &Config) {
     if d.hint.is_some() {
         return;
     }
-    let Some(hwnd) = window(WS_EX_TOPMOST) else { return };
+    if let Some(hwnd) = banner(d, "You can move widgets.", "Drag one to the desktop, or right-click it.") {
+        unsafe { SetTimer(hwnd, TIMER_HINT, 30_000, None) };
+        d.hint = Some(hwnd);
+    }
+}
+
+/// A short note near the foot of the main screen.
+fn banner(d: &mut Desk, title: &str, line: &str) -> Option<HWND> {
+    let hwnd = window(WS_EX_TOPMOST)?;
     let (_, work, s) = screen(POINT::default());
     let (w, h) = ((360.0 * s) as i32, (62.0 * s) as i32);
     let words = |pen: &Pen| -> Result<()> {
         pen.fill(D2D_RECT_F { left: 0.0, top: 0.0, right: 360.0, bottom: 62.0 }, 16.0, &pen.brush((0.04, 0.46, 0.92), 1.0)?.cast()?);
         let white = (1.0, 1.0, 1.0);
-        pen.text("You can move widgets.", D2D_RECT_F { left: 16.0, top: 9.0, right: 344.0, bottom: 29.0 }, 13.0, 650, -1, white, 1.0)?;
-        pen.text("Drag one to the desktop, or right-click it.", D2D_RECT_F { left: 16.0, top: 31.0, right: 310.0, bottom: 51.0 }, 12.0, 400, -1, white, 0.92)?;
+        pen.text(title, D2D_RECT_F { left: 16.0, top: 9.0, right: 344.0, bottom: 29.0 }, 13.0, 650, -1, white, 1.0)?;
+        pen.text(line, D2D_RECT_F { left: 16.0, top: 31.0, right: 310.0, bottom: 51.0 }, 12.0, 400, -1, white, 0.92)?;
         pen.text("\u{2715}", D2D_RECT_F { left: 326.0, top: 20.0, right: 350.0, bottom: 42.0 }, 13.0, 600, 0, white, 0.9)
     };
     if let Ok(px) = d.canvas.picture(w, h, s, 0.0, words) {
         present(hwnd, &px, w, h, POINT { x: (work.left + work.right - w) / 2, y: work.bottom - h - (150.0 * s) as i32 });
         show(hwnd);
-        unsafe { SetTimer(hwnd, TIMER_HINT, 30_000, None) };
-        d.hint = Some(hwnd);
+        Some(hwnd)
     } else {
         destroy(hwnd);
+        None
     }
 }
 
@@ -895,7 +1031,7 @@ fn menu(hwnd: HWND) {
             if let Some(size) = kind.sizes().get(i - 1) {
                 // It keeps off the others at its new size.
                 let at = with(|d| {
-                    let (_, work, s) = screen(POINT { x, y });
+                    let (work, s) = room_at(POINT { x, y });
                     snap((x, y), pixels_of(*size, s), work, &others(d, kind), (GAP * s) as i32, 0)
                 });
                 if let Some((x, y)) = at {
@@ -1017,6 +1153,16 @@ fn tick(hwnd: HWND) {
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let hint = with(|d| d.hint == Some(hwnd)).unwrap_or(false);
+    if NOTE.get() == Some(hwnd) {
+        return match msg {
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_LBUTTONUP | WM_TIMER => {
+                close_note();
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        };
+    }
     match msg {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONDOWN if !hint => press(hwnd),
@@ -1029,6 +1175,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             menu(hwnd);
         }
         WM_TIMER if wp.0 == TIMER_HINT => hint_seen(),
+        WM_TIMER if wp.0 == TIMER_ROOM => {
+            unsafe {
+                let _ = KillTimer(hwnd, TIMER_ROOM);
+            }
+            look_for_room();
+        }
         WM_TIMER => {
             if with(|d| d.home == hwnd).unwrap_or(false) {
                 unsafe {
@@ -1059,4 +1211,14 @@ fn a_card_lines_up_and_keeps_off_the_others() {
     assert!(!overlaps(&RECT { left: got.0, top: got.1, right: got.0 + 164, bottom: got.1 + 164 }, &one), "{got:?}");
     // It never leaves the screen.
     assert_eq!(snap((-500, 900), (164, 164), area, &[], 16, 20), (0, 536));
+}
+
+#[test]
+fn cards_keep_out_from_under_the_dock_and_the_bar() {
+    let mon = RECT { left: 0, top: 0, right: 1000, bottom: 700 };
+    let dock = RECT { left: 200, top: 620, right: 800, bottom: 700 };
+    let bar = RECT { left: 0, top: 0, right: 1000, bottom: 30 };
+    let left = RECT { left: 0, top: 100, right: 70, bottom: 600 };
+    let got = clear_of(mon, mon, [dock, bar, left].into_iter());
+    assert_eq!((got.left, got.top, got.right, got.bottom), (70, 30, 1000, 620));
 }

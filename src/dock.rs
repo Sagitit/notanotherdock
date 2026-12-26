@@ -2189,6 +2189,8 @@ impl Dock {
     fn apply(&mut self, mouse: Option<f32>) {
         let l = self.compute(mouse);
         let rest = if mouse.is_some() { self.compute(None) } else { l.clone() };
+        let slots = &self.strip.slots;
+        crate::widgets::left_out(self.hwnd.0 as isize, (!slots.is_empty()).then(|| slots.iter().zip(&rest.widget_left).filter(|(_, x)| x.is_nan()).map(|(w, _)| w.widget.id()).collect()));
         let m = self.metrics();
         let (mut icon_y, _, _) = self.rows();
         // The sprite scales around the bottom center of its original slot.

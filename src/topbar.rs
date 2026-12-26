@@ -1368,8 +1368,12 @@ impl Bar {
         {
             (widest.2, widest.3) = (false, self.lay(&dwrite, widest.1, "medium")?);
         }
+        let (any, mut out) = (!widgets.is_empty(), Vec::new());
         for (id, _, _, (laid, total)) in widgets {
-            let Some(r) = from_right(Part::Widget(*id), total) else { continue };
+            let Some(r) = from_right(Part::Widget(*id), total) else {
+                out.push(*id);
+                continue;
+            };
             let r = follow(Part::Widget(*id), r);
             // (Each part by itself, so it glides when a number beside it gets longer.)
             for (k, Laid { bit, x, wide, icon, between, text }) in laid.into_iter().enumerate() {
@@ -1388,6 +1392,7 @@ impl Bar {
             }
         }
 
+        crate::widgets::left_out(self.hwnd.0 as isize, any.then_some(out));
         if let Some(h) = &held {
             self.held_at = h.x;
         }
