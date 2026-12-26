@@ -127,6 +127,9 @@ struct Words {
     /// How strong the shade behind the letters is (percent), where the wallpaper alone would
     /// leave them hard to read.
     shade: u8,
+    /// With liquid glass, each widget stands in a capsule like it does on the dock: of its own
+    /// colour (Some(true)) or of glass (Some(false)).
+    capsules: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -255,6 +258,26 @@ enum Mark {
 }
 
 /// The colour of the bar's letters and symbols (red, green, blue, opacity), dark or white.
+/// How far a widget's capsule reaches past what it says (at 100% scaling).
+const CAPSULE_PAD: f32 = 7.0;
+
+/// An item drawn for widget `id`: they're named after it, one for each of its parts.
+fn of_widget(name: &str, id: WidgetId) -> bool {
+    name.strip_prefix(id.key()).is_some_and(|rest| rest.starts_with(' '))
+}
+
+/// What fills a widget's capsule, and its edge. `dark_words`: the bar's letters are dark.
+fn capsule(id: WidgetId, coloured: bool, dark_words: bool) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
+    let c = |r: f32, g: f32, b: f32, a: f32| D2D1_COLOR_F { r, g, b, a };
+    match (coloured, dark_words) {
+        // As on the dock: the sky for the weather, graphite for the rest.
+        (true, _) if id == WidgetId::Weather => (c(0.15, 0.29, 0.50, 0.92), c(1.0, 1.0, 1.0, 0.14)),
+        (true, _) => (c(0.11, 0.12, 0.14, 0.90), c(1.0, 1.0, 1.0, 0.14)),
+        (false, false) => (c(1.0, 1.0, 1.0, 0.13), c(1.0, 1.0, 1.0, 0.26)),
+        (false, true) => (c(1.0, 1.0, 1.0, 0.45), c(0.0, 0.0, 0.0, 0.12)),
+    }
+}
+
 fn ink(dark: bool) -> [f32; 4] {
     if dark { [0.05, 0.1, 0.14, 0.95] } else { [1.0; 4] }
 }
@@ -457,6 +480,9 @@ thread_local! {
     static WHEEL: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
     static BRIEFS: RefCell<Vec<(WidgetId, Brief)>> = const { RefCell::new(Vec::new()) };
     static WIDGET_CFG: RefCell<WidgetsConfig> = RefCell::default();
+    static CAPSULES: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Times in a row a display that should have a bar didn't get one.
+    static TRIES: Cell<u32> = const { Cell::new(0) };
     static BAR_CFG: RefCell<BarConfig> = RefCell::default();
     /// Bars on their way out.
     static LEAVING: RefCell<Vec<Bar>> = const { RefCell::new(Vec::new()) };
@@ -513,13 +539,17 @@ pub fn sync(engine: &Rc<Engine>, cfg: &Config, docks: &[HMONITOR]) {
                     Ok(bar) => bars.push(bar),
                     Err(e) => {
                         crate::health::log(&format!("top bar couldn't be made: {}", e.message()));
-                        // The display went just now (asleep, unplugged): look again which there are.
-                        if !has_info(*mon) {
-                            crate::sync_soon();
-                        }
                     }
                 }
             }
+        }
+        // A display still waking up (or one that just went) has no bar yet: look again shortly,
+        // for up to a minute.
+        let missing = wanted.iter().any(|mon| !bars.iter().any(|b| b.hmon == *mon));
+        let tries = if missing { TRIES.get().saturating_add(1) } else { 0 };
+        TRIES.set(tries);
+        if (1..=60).contains(&tries) {
+            crate::sync_soon();
         }
         BAR_CFG.with(|c| *c.borrow_mut() = cfg.top_bar.clone());
         bars.iter_mut().for_each(Bar::place);
@@ -532,6 +562,7 @@ pub fn sync(engine: &Rc<Engine>, cfg: &Config, docks: &[HMONITOR]) {
 /// Has the widgets that are switched on, in their order on the dock, while there's a bar.
 fn bring_widgets(cfg: &Config) {
     WIDGET_CFG.with(|c| *c.borrow_mut() = cfg.widgets.clone());
+    CAPSULES.set(cfg.glass().liquid.then(|| cfg.liquid_colour()));
     let on = BARS.with(|b| b.try_borrow().is_ok_and(|b| !b.is_empty()));
     WIDGETS.with(|w| {
         let Ok(mut w) = w.try_borrow_mut() else { return };
@@ -1019,6 +1050,7 @@ impl Bar {
             look,
             ink,
             shade,
+            capsules: CAPSULES.get(),
         }
     }
 
@@ -1516,6 +1548,15 @@ impl Bar {
         }
     }
 
+    /// From where to where widget `id`'s parts are, `t` of the way to their places, and how
+    /// much of it there is.
+    fn span(&self, id: WidgetId, t: f32) -> Option<(f32, f32, f32)> {
+        self.items.iter().filter(|m| of_widget(&m.item.name, id)).filter_map(|m| {
+            let (left, whole, _) = m.at(t);
+            (whole > 0.0).then_some((left, left + m.item.rect.right - m.item.rect.left, whole))
+        }).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1), a.2.max(b.2)))
+    }
+
     fn paint(&mut self) -> Result<()> {
         let (s, (w, h)) = (self.s, self.size);
         let dwrite = self.gfx.dwrite();
@@ -1539,12 +1580,30 @@ impl Bar {
                 let any: ID2D1Brush = brush.cast()?;
                 let round = |l: f32, t: f32, w: f32, h: f32, r: f32| D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: l, top: t, right: l + w, bottom: t + h }, radiusX: r, radiusY: r };
                 let mid = h as f32 * 0.5;
+                if let Some(coloured) = self.shown.capsules {
+                    for (id, _) in &self.shown.widgets {
+                        let Some((left, right, whole)) = self.span(*id, t) else { continue };
+                        let out = (CAPSULE_PAD * s).round();
+                        let tall = (PILL * s).round();
+                        let top = ((h as f32 - tall) * 0.5).round();
+                        let pill = round(left - out, top, right - left + 2.0 * out, tall, tall * 0.5);
+                        let (fill, rim) = capsule(*id, coloured, self.shown.ink);
+                        brush.SetOpacity(whole);
+                        brush.SetColor(&fill);
+                        ctx.FillRoundedRectangle(&pill, &brush);
+                        brush.SetColor(&rim);
+                        ctx.DrawRoundedRectangle(&pill, &brush, 1.0, None);
+                    }
+                    brush.SetColor(&ink);
+                }
                 for m in &self.items {
                     let (left, whole, words) = m.at(t);
                     if whole <= 0.0 {
                         continue;
                     }
                     let width = m.item.rect.right - m.item.rect.left;
+                    let own = self.shown.capsules == Some(true) && self.shown.widgets.iter().any(|w| of_widget(&m.item.name, w.0));
+                    brush.SetColor(&if own { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } } else { ink });
                     // Coming or going it's smaller too, about its middle.
                     let k = 0.6 + 0.4 * whole;
                     let to = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: off.x as f32 + left + width * 0.5 * (1.0 - k), M32: off.y as f32 + mid * (1.0 - k) };
@@ -2658,4 +2717,16 @@ fn letters_are_dark_only_on_a_light_wallpaper() {
 fn long_window_titles_are_cut_short() {
     assert_eq!(shorten("Notes", 10), "Notes");
     assert_eq!(shorten("A rather long title", 9), "A rather…");
+}
+
+#[cfg(test)]
+mod capsule_tests {
+    use super::{WidgetId, of_widget};
+
+    #[test]
+    fn a_widgets_parts_are_told_from_the_rest_of_the_bar() {
+        let key = WidgetId::Weather.key();
+        assert!(of_widget(&format!("{key} 0"), WidgetId::Weather));
+        assert!(!of_widget(key, WidgetId::Weather) && !of_widget("clock", WidgetId::Weather) && !of_widget(&format!("{key}er 0"), WidgetId::Weather));
+    }
 }

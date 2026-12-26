@@ -1047,7 +1047,10 @@ impl Quick {
                 let shows = if spare { self.room_for(&r) } else { 1.0 };
                 let now = (((r.right - r.left) * 4.0).round() as i32, ((r.bottom - r.top) * 4.0).round() as i32);
                 if pic.drawn != Some(now) {
-                    let size = ((r.right - r.left + edge * 2.0).ceil() as i32, (r.bottom - r.top + edge * 2.0).ceil() as i32);
+                    // In steps, and never smaller: a new picture for every frame of a control
+                    // that's growing costs more than drawing it.
+                    let room = |v: f32| ((v + edge * 2.0) / 64.0).ceil() as i32 * 64;
+                    let size = (room(r.right - r.left).max(pic.size.0), room(r.bottom - r.top).max(pic.size.1));
                     if pic.size != size {
                         pic.surface.Resize(windows::Graphics::SizeInt32 { Width: size.0, Height: size.1 })?;
                         pic.sprite.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;

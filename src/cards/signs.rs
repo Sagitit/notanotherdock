@@ -63,8 +63,8 @@ impl Pen<'_> {
         } else {
             (((1.0, 1.0, 1.0), (0.80, 0.87, 0.97)), ((0.94, 0.96, 0.99), (0.67, 0.75, 0.86)), ((0.78, 0.84, 0.93), (0.60, 0.68, 0.80)))
         };
-        let star = |x: f32, y: f32, k: f32| if day { self.sun(x, y, k, t * 0.25, light) } else { self.crescent(x, y, k, light) };
-        let bob = (t * 0.6).sin() * 0.02 * k;
+        let star = |x: f32, y: f32, k: f32| if day { self.sun(x, y, k, t * 0.4, light) } else { self.crescent(x, y + super::afloat(t, k), k, light) };
+        let bob = super::drift(t, k);
         match sign {
             Sign::Clear => star(x, y, k),
             Sign::MostlyClear => {
@@ -84,7 +84,7 @@ impl Pen<'_> {
                 let b: ID2D1Brush = self.brush(if light { (0.34, 0.43, 0.57) } else { (0.86, 0.91, 0.97) }, 1.0)?.cast()?;
                 for (i, (from, to)) in [(-0.40, 0.30), (-0.26, 0.40)].into_iter().enumerate() {
                     let y = y + (0.225 + i as f32 * 0.165) * k;
-                    let drift = (t * 0.5 + i as f32 * 2.0).sin() * if t > 0.0 { 0.03 * k } else { 0.0 };
+                    let drift = super::drift(t, k) * if i == 0 { 1.0 } else { -1.0 };
                     self.fill(rect(x + from * k + drift, y, x + to * k + drift, y + 0.08 * k), 0.04 * k, &b);
                 }
                 Ok(())
@@ -102,10 +102,10 @@ impl Pen<'_> {
                         _ => unsafe { self.ctx.DrawLine(self.at(px + 0.035 * k, py - 0.06 * k), self.at(px - 0.035 * k, py + 0.08 * k), &b, 0.075 * k * self.s, &self.round_line()?) },
                     }
                 }
-                self.puff(x, y - 0.13 * k, 0.92 * k, dull)
+                self.puff(x + 0.5 * bob, y - 0.13 * k, 0.92 * k, dull)
             }
             Sign::Thunder => {
-                self.puff(x, y - 0.13 * k, 0.92 * k, dull)?;
+                self.puff(x + 0.5 * bob, y - 0.13 * k, 0.92 * k, dull)?;
                 let flash = if t > 0.0 && (t * 0.7).fract() < 0.06 { 0.45 } else { 1.0 };
                 let at = [(0.07, -0.04), (-0.17, 0.23), (-0.02, 0.23), (-0.08, 0.46), (0.17, 0.14), (0.02, 0.14)];
                 self.faded(flash, |p| p.polygon(&at.map(|(u, v)| (x + u * k, y + v * k)), &p.gradient((x, y - 0.04 * k), (x, y + 0.46 * k), &[(0.0, SUN_TOP, 1.0), (1.0, SUN_FOOT, 1.0)])?))
