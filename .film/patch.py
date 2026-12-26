@@ -1,0 +1,56 @@
+# Filming only: never part of the dock.
+def sub(p, a, b):
+    s = open(p, encoding="utf8").read().replace("\r\n", "\n"); assert a in s, (p, a)
+    open(p, "w", encoding="utf8", newline="\n").write(s.replace(a, b, 1))
+sub("src/topbar.rs", "    fn draw(&mut self) -> Result<()> {\n", '''    fn draw(&mut self) -> Result<()> {
+        {
+            let out: String = self.parts.iter().filter_map(|(p, _)| { let r = self.rect_of(*p)?; if *p != Part::Controls { return None; }
+                Some(format!("controls|{}|{}\\n", (r.left + r.right) / 2, (r.top + r.bottom) / 2)) }).collect();
+            if !out.is_empty() { let _ = std::fs::write("D:\\\\bar.txt", out); }
+        }
+''')
+sub("src/quick.rs", "        let _ = self.paint();\n", '''        let _ = self.paint();
+        if self.soft && self.open {
+            let p = self.stage.panel();
+            let lift = self.lift();
+            let at = |n: String, r: D2D_RECT_F| format!("{n}|{}|{}\\n", p.left + ((r.left + r.right) / 2.0) as i32, p.top + ((r.top + r.bottom) / 2.0 + lift) as i32);
+            let mut out = at("edit".into(), self.rect(Hit::Edit));
+            out += &at("volume".into(), self.rect(Hit::Icon(Slider::Volume)));
+            for (item, r, _) in self.placed() {
+                let n = match item { Item::Playing => "playing".to_string(), Item::Tile(t) => format!("t:{t:?}") };
+                out += &at(n.clone(), self.scaled(r));
+                out += &at(format!("g:{n}"), self.rect(Hit::Grip(item)));
+            }
+            for i in 0..3 { out += &at(format!("media{i}"), self.rect(Hit::Media(i))); }
+            if self.editing { for i in 0..self.spare_items().len() { out += &at(format!("spare{i}"), self.rect(Hit::Spare(i))); } }
+            let _ = std::fs::write("D:\\\\qs.txt", out);
+        }
+''')
+# A song, and radios the runner doesn't have.
+sub("src/media.rs", "pub fn current() -> Option<Now> {", '''pub fn current() -> Option<Now> {
+    if !cfg!(test) && std::path::Path::new("D:\\\\song.txt").exists() {
+        let art = (0..96 * 96).flat_map(|i| { let (x, y) = (i % 96, i / 96); [(60 + y) as u8, (40 + x / 2) as u8, (230 - y) as u8, 255u8] }).collect::<Vec<u8>>();
+        let mut now = Now::default(); now.title = "Midnight Drive".into(); now.artist = "The Quiet Hours".into(); now.playing = !PAUSED.load(std::sync::atomic::Ordering::Relaxed); now.can_prev = true; now.can_next = true; now.can_toggle = true; now.art = Some(Arc::new((art, 96u32, 96u32)));
+        return Some(now);
+    }''')
+sub("src/media.rs", "pub fn current() -> Option<Now> {", 'pub static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);\npub fn current() -> Option<Now> {')
+sub("src/quick.rs", "                use crate::media::Button;\n", '''                use crate::media::Button;
+                if i == 1 { crate::media::PAUSED.fetch_xor(true, Ordering::Relaxed); crate::quick::PENDING.store(true, Ordering::Relaxed); }
+''')
+sub("src/quick.rs", "static OPENING: AtomicUsize", "static PENDING: AtomicBool = AtomicBool::new(false);\nstatic OPENING: AtomicUsize")
+sub("src/quick.rs", "    let h = PANEL.load(Ordering::Relaxed);\n", "    let h = PANEL.load(Ordering::Relaxed);\n")
+sub("src/quick.rs", "        self.draw();\n        None\n    }\n\n    fn on_wheel", '''        if PENDING.swap(false, Ordering::Relaxed) { self.now = crate::media::current(); }
+        self.draw();
+        None
+    }
+
+    fn on_wheel''')
+sub("src/quick.rs", "fn switch_radio(wifi: bool, on: bool) {\n", '''fn switch_radio(wifi: bool, on: bool) {
+    if !cfg!(test) {
+        if let Ok(mut l) = LIVE.lock() { if wifi { l.wifi = Some(on) } else { l.bluetooth = Some(on) } }
+        return;
+    }
+''')
+sub("src/quick.rs", "fn read_radios() -> (Option<bool>, Option<bool>) {\n", '''fn read_radios() -> (Option<bool>, Option<bool>) {
+    if !cfg!(test) { let l = live(); return (l.wifi.or(Some(true)), l.bluetooth.or(Some(true))); }
+''')
