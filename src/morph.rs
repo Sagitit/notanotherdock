@@ -109,9 +109,10 @@ impl Step {
     /// How see-through and how big `passed` ms in, and whether that's the end of it.
     fn at(&self, passed: f32) -> (f32, f32, bool) {
         let t = (passed / self.lasts.max(1.0)).clamp(0.0, 1.0);
-        let eased = 1.0 - (1.0 - t).powi(3);
         let between = |r: (f32, f32), k: f32| r.0 + (r.1 - r.0) * k;
-        (between(self.alpha, t), between(self.scale, eased), t >= 1.0)
+        // Coming: solid early, so the growing is seen. Going: solid while it starts to shrink.
+        let (shown, moved) = if self.alpha.1 > self.alpha.0 { ((t / 0.4).min(1.0), 1.0 - (1.0 - t).powi(2)) } else { (((t - 0.3) / 0.7).max(0.0), t) };
+        (between(self.alpha, shown), between(self.scale, moved), t >= 1.0)
     }
 
     fn now(&self) -> (f32, f32) {
@@ -293,6 +294,9 @@ const QUICK_MS: (u32, u32) = (300, 200);
 const CENTER_MS: (u32, u32) = (380, 230);
 const MENU_AWAY_MS: u32 = 120;
 const MENU_IN_MS: u32 = 150;
+/// A plain menu, drawn step by step: long enough to be seen.
+const STEP_IN_MS: u32 = 220;
+const STEP_AWAY_MS: u32 = 180;
 
 /// Where a pop-up's window and panel are, and its grow and shrink.
 pub struct Stage {
@@ -743,7 +747,8 @@ impl Stage {
         let _ = g.panel.SetCenterPoint(middle);
         let _ = g.panel.SetOpacity(from.0);
         let _ = g.panel.SetScale(v3(from.1, from.1, 1.0));
-        let to = if open { (1.0, 1.0) } else { (0.0, from.1) };
+        // Going, it shrinks back into what it came from.
+        let to = if open { (1.0, 1.0) } else { (0.0, small) };
         self.step.set(Some(Step { since: None, lasts: lasts as f32, alpha: (from.0, to.0), scale: (from.1, to.1) }));
         self.frames.start(hwnd, WM_STEP);
     }
@@ -803,14 +808,16 @@ impl Stage {
             v3(width / 2.0, if above { height } else { 0.0 }, 0.0)
         };
         let small = match how {
-            How::Menu | How::Rise if !still => 0.85,
+            // (By about 50 px, so a small menu is seen to grow and a tall one doesn't lurch.)
+            How::Menu if !still => (1.0 - 50.0 / width.max(height).max(1.0)).clamp(0.6, 0.85),
+            How::Rise if !still => 0.85,
             How::Pop if !still => 0.6,
             How::Quick if !still => 0.92,
             _ => 1.0,
         };
         let fresh = self.jumped.replace(false) || !unsafe { IsWindowVisible(hwnd) }.as_bool();
         if how == How::Menu && !still {
-            let lasts = time(if open { coming } else { going });
+            let lasts = time(if open { STEP_IN_MS } else { STEP_AWAY_MS });
             return self.step_menu(hwnd, g, open, fresh, middle, small, lasts);
         }
         self.stop_steps();
@@ -1333,7 +1340,10 @@ mod step_tests {
         let open = Step { since: None, lasts: 150.0, alpha: (0.0, 1.0), scale: (0.85, 1.0) };
         assert_eq!(open.at(0.0), (0.0, 0.85, false));
         let (alpha, scale, done) = open.at(75.0);
-        assert!(alpha == 0.5 && scale > 0.85 && scale < 1.0 && !done);
+        assert!(alpha == 1.0 && scale > 0.85 && scale < 1.0 && !done);
         assert_eq!(open.at(400.0), (1.0, 1.0, true));
+        let shut = Step { since: None, lasts: 100.0, alpha: (1.0, 0.0), scale: (1.0, 0.6) };
+        let (alpha, scale, _) = shut.at(20.0);
+        assert!(alpha == 1.0 && scale < 1.0);
     }
 }
