@@ -2196,6 +2196,13 @@ impl Dock {
         let l = self.compute(mouse);
         let rest = if mouse.is_some() { self.compute(None) } else { l.clone() };
         let slots = &self.strip.slots;
+        let along = !self.cfg.layout.dock_edge.side() && self.visuals.live.is_none();
+        let mut window = RECT::default();
+        let glass = (along && unsafe { GetWindowRect(self.hwnd, &mut window) }.is_ok()).then(|| {
+            let m = self.metrics();
+            RECT { left: window.left + rest.outer_left as i32, top: window.top + (m.win_h - m.plate_h) as i32, right: window.left + rest.outer_right as i32, bottom: window.top + m.win_h as i32 }
+        });
+        crate::calendar::desktop::dock_shows(self.hwnd, glass);
         crate::widgets::left_out(self.hwnd.0 as isize, (!slots.is_empty()).then(|| slots.iter().zip(&rest.widget_left).filter(|(w, x)| x.is_nan() && self.strip.out != Some(w.n)).map(|(w, _)| w.widget.id()).collect()));
         let m = self.metrics();
         let (mut icon_y, _, _) = self.rows();

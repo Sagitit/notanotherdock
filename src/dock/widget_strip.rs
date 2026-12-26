@@ -887,6 +887,7 @@ impl Dock {
             }
             self.widget_landing();
             self.relayout_islands();
+            crate::calendar::desktop::dock_resized();
             return;
         }
         let (mut at, mut window) = (POINT::default(), RECT::default());
@@ -927,6 +928,7 @@ impl Dock {
             unsafe {
                 let _ = ShowWindow(card_window, SW_HIDE);
             }
+            crate::calendar::desktop::dock_resized();
             return;
         }
         if let Some(Held::Move { n, .. }) = self.strip.held

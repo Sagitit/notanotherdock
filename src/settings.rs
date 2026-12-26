@@ -477,7 +477,8 @@ struct SettingsInput {
     /// The text box being typed in: its setting and what's in it so far.
     editing: Option<(&'static str, crate::textedit::TextEdit)>,
     /// A tall screen's picture held: where the pointer was, and the part shown then.
-    pan: Option<(f32, f32)>,
+    /// The wallpaper's picture held: the pointer and the part shown when it was.
+    pan: Option<(f32, f32, f32, f32)>,
 }
 
 /// A switch or the tabs' pill pressed in the soft look: it follows the pointer once that moves.
@@ -597,6 +598,8 @@ struct SettingsMotion {
     /// Where the raised part of the tabs' bar is, sliding to the tab on show (in tabs from the
     /// left), and on which page.
     tab: (usize, f32),
+    /// What's moving on the Wallpapers page; None until it's been laid out.
+    wall: Option<walls::Motion>,
     /// The pill's speed on its way, in tabs a millisecond.
     tab_speed: f32,
     /// When the page on show started coming in (its title and cards slide up and fade in, one
@@ -748,6 +751,11 @@ struct SettingsArtwork {
     pictures: Pictures,
     /// The Wallpapers page's small pictures.
     walls: RefCell<std::collections::HashMap<(String, u32, u32), ID2D1Bitmap1>>,
+    /// What the tabs' pill keeps while it's held, as glass.
+    drop: RefCell<soft::TabDrop>,
+    /// How wide each collection's name is (by name, look and scale): measuring is slow, and
+    /// every movement of the mouse asks.
+    names: RefCell<std::collections::HashMap<(String, bool, u32), f32>>,
     logo: Option<ID2D1Bitmap1>,
     samples: Vec<ID2D1Bitmap1>,
     sample_dark: bool,
@@ -1147,6 +1155,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 glows: Vec::new(),
                 holds: Vec::new(),
                 tab: (usize::MAX, 0.0),
+                wall: None,
                 tab_speed: 0.0,
                 entered: None,
                 tab_fade: false,
@@ -1158,7 +1167,9 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             rows: PageLayout::default(),
             art: SettingsArtwork {
                 pictures: Pictures::default(),
+                drop: Default::default(),
                 walls: RefCell::default(),
+                names: RefCell::default(),
                 logo: None,
                 samples: Vec::new(),
                 sample_dark: false,
@@ -2418,7 +2429,11 @@ impl Settings {
         self.navigation.content_h = y + 36.0 * s;
         self.navigation.max_scroll = (self.navigation.content_h - self.h).max(0.0);
         self.navigation.scroll_to = self.navigation.scroll_to.clamp(0.0, self.navigation.max_scroll);
-        self.navigation.scroll = self.navigation.scroll.clamp(0.0, self.navigation.max_scroll);
+        // (A shorter collection of wallpapers: the page eases up to its new end, without a jump.)
+        let eased = self.navigation.page == WALLPAPERS_PAGE && !self.wall_still();
+        let end = if eased { self.navigation.max_scroll.max(self.navigation.scroll) } else { self.navigation.max_scroll };
+        self.navigation.scroll = self.navigation.scroll.clamp(0.0, end);
+        self.wall_follow();
     }
 
     /// The scroll bar: its top, its length, and the track's length (None: the page fits).
@@ -2547,7 +2562,7 @@ impl Settings {
             }
         }
         if let Some(from) = self.input.pan {
-            self.wall_drag(from, x);
+            self.wall_drag(from, x, y);
             return;
         }
         if let Some(i) = self.input.dragging {
@@ -3061,7 +3076,7 @@ impl Settings {
             && matches!(self.rows.placed[i].row.kind, Kind::Wall(walls::Wall::Hero))
             && let Some(hero) = &self.rows.hero
         {
-            self.input.pan = Some((x, hero.pan));
+            self.input.pan = Some((x, y, hero.pan.0, hero.pan.1));
             unsafe {
                 SetCapture(self.hwnd);
             }
@@ -3293,6 +3308,8 @@ impl Settings {
                 crate::apply_settings_soon();
             }
         }
+        let (walls_moved, walls_busy) = self.wall_tick(dt);
+        busy |= walls_busy;
         // The tabs' pill: close behind the pointer while dragged, else on a spring, which a page
         // that's slow to build can't make jump.
         if let Some(to) = self.pill_at() {
@@ -3398,7 +3415,7 @@ impl Settings {
                 // what only fades, about 60 times a second.
                 let keys = changed(&knobs, &self.motion.knobs);
                 let moved = tab != self.motion.tab.1;
-                let urgent = slid.is_some() || moved || !keys.is_empty();
+                let urgent = slid.is_some() || moved || !keys.is_empty() || !walls_moved.is_empty();
                 let mut part = None;
                 let mut add = |r: Option<D2D_RECT_F>| {
                     if let Some(r) = r {
@@ -3408,7 +3425,7 @@ impl Settings {
                 for hit in changed(&glows, &self.motion.glows) {
                     add(self.lit_area(hit));
                 }
-                for key in changed(&holds, &self.motion.holds).into_iter().chain(keys).chain(slid) {
+                for key in changed(&holds, &self.motion.holds).into_iter().chain(keys).chain(slid).chain(walls_moved) {
                     add(if key == "tabs" { self.tabs_area() } else { self.row_area(key) });
                 }
                 if moved {
@@ -3911,10 +3928,42 @@ impl Settings {
                             let x = self.motion.tab.1 * (a.2.right - a.2.left);
                             let on = shifted(&rect(a.2.left + x, a.2.top, a.2.right + x, a.2.bottom), offset);
                             let bar = shifted(&rect(a.2.left, a.2.top, b.2.right, a.2.bottom), offset);
+                            // Glass only while the pill itself is held or dragged: a click just
+                            // slides it over.
+                            let glass = self.swell("tabs");
                             pen.tab_bar(bar, ta)?;
-                            // Lifted only while the pill itself is held or dragged.
-                            pen.tab_pill(on, self.swell("tabs"), ta)?;
+                            if glass <= 0.0 {
+                                pen.tab_pill(on, ta)?;
+                                self.art.drop.borrow_mut().rest();
+                            }
                             names()?;
+                            if glass > 0.0 {
+                                // The words under the glass bend with the rest: it needs them as a
+                                // picture, made once for as long as it's held.
+                                let mut held = self.art.drop.borrow_mut();
+                                let size = (bar.right - bar.left + 1.0, bar.bottom - bar.top + 1.0);
+                                let key = [self.navigation.page as u32, size.0.to_bits(), size.1.to_bits(), self.dark as u32];
+                                if held.words.as_ref().is_none_or(|w| w.0 != key) {
+                                    let words = soft::Words::new(&ctx, size.0, size.1, self.rows.tabs.len(), &|to, bright| {
+                                        let brush = to.CreateSolidColorBrush(if bright { &pal.text } else { &pal.text2 }, None)?;
+                                        f.body.SetTextAlignment(centre)?;
+                                        f.body.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                                        f.body.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                                        for (_, title, tab) in &self.rows.tabs {
+                                            let at = shifted(tab, offset);
+                                            // (Pixel for pixel where the page has them, so they stay as sharp.)
+                                            let (x, y) = (bar.left.floor(), bar.top.floor());
+                                            let at = rect(at.left - x, at.top - y, at.right - x, at.bottom - y);
+                                            to.DrawText(&wide(title), &f.body, &at, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                                        }
+                                        Ok(())
+                                    })?;
+                                    held.words = Some((key, words));
+                                }
+                                let lag = (self.pill_at().unwrap_or(self.motion.tab.1) - self.motion.tab.1).abs();
+                                let lit = self.motion.tab.1.round().max(0.0) as usize;
+                                pen.tab_drop(on, bar, &mut held, lit, glass, lag, ta)?;
+                            }
                         }
                         _ => {
                             fill_rr(rect(left, base-s, left+self.column().1, base), 0.0, pal.text, 0.10*ta)?;
@@ -4522,9 +4571,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_APP_WALLPAPERS => {
+                if wp.0 == 1 {
+                    crate::wallpapers::pictures_taken();
+                }
                 with(|s| {
                     if s.navigation.page == WALLPAPERS_PAGE {
-                        s.draw();
+                        // (Small pictures change nothing's place: painting is enough.)
+                        if wp.0 == 1 {
+                            s.repaint();
+                            // (A big picture on its way in can start now.)
+                            s.start_anim();
+                        } else {
+                            s.draw();
+                        }
                     }
                 });
                 LRESULT(0)
