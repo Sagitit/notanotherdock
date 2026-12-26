@@ -1283,6 +1283,7 @@ fn sync_configured_docks(cfg: &config::Config) {
         }
     });
     topbar::sync(&engine, cfg, &wanted);
+    calendar::desktop::sync(&engine, cfg);
 }
 
 /// The app window `w` belongs to, if the dock shows it: its name, whether it's kept in the dock,

@@ -1040,6 +1040,14 @@ impl Bar {
         self.frames.start(self.hwnd, WM_APP_FRAME);
         h.x = (now.x - self.monitor.left) as f32;
         h.out = matches!(h.part, Part::Tray(_)) && now.y > self.monitor.top + self.size.1 + (22.0 * self.s) as i32;
+        // A widget pulled down off the bar can be let go on the desktop.
+        if let Part::Widget(id) = h.part {
+            if now.y > self.monitor.top + self.size.1 + (40.0 * self.s) as i32 {
+                crate::calendar::desktop::carry(id);
+            } else {
+                crate::calendar::desktop::uncarry();
+            }
+        }
         // Its place: after the others whose middle it has passed.
         let centre = h.centre() as f32;
         let me = |p: &Part| match (p, h.part) {
@@ -1765,7 +1773,8 @@ const POWER: usize = 100;
 const WINDOW: usize = 1000;
 pub const WIDGET_SETTINGS: usize = usize::MAX - 1;
 const WIDGET_OFF: usize = usize::MAX - 2;
-const WIDGET_TO_CENTER: usize = usize::MAX - 12;
+const WIDGET_TO_CENTER: usize = usize::MAX - 20;
+const WIDGET_TO_DESKTOP: usize = usize::MAX - 21;
 /// The three sizes of a widget.
 const SIZE: usize = usize::MAX - 9;
 const SIZES: [(&str, &str); 3] = [("small", "Small"), ("medium", "Medium"), ("large", "Large")];
@@ -1779,6 +1788,7 @@ fn size_menu(id: WidgetId) -> Vec<Entry> {
     if crate::widgets::center_kind(id).is_some() {
         e.push(Entry::item(WIDGET_TO_CENTER, "Move to Notification Center", None));
     }
+    e.push(Entry::item(WIDGET_TO_DESKTOP, "Move to Desktop", None));
     e.push(Entry::item(WIDGET_OFF, "Remove from the Bar", None));
     e.push(Entry::item(WIDGET_SETTINGS, &crate::menu::title_case(&format!("{} settings…", id.title())), None));
     e
@@ -2123,6 +2133,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         match picked {
             Some(WIDGET_OFF) => crate::edit_config(|c| crate::widgets::set_enabled(c, id, false)),
             Some(WIDGET_TO_CENTER) => crate::edit_config(|c| crate::widgets::move_widget(c, id, true)),
+            Some(WIDGET_TO_DESKTOP) => crate::calendar::desktop::send(id),
             Some(OPEN) => {
                 widget(id, |w| w.click(0));
             }

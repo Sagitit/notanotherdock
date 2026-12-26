@@ -1,0 +1,892 @@
+//! Widgets on the desktop: each card in a small window of its own that keeps under every app's
+//! window. It's only drawn again when what's on it changes, and not at all while it's covered.
+//! Cards are carried there (and back to the dock, the top bar and the notification center) by
+//! dragging them.
+
+use super::shelf::{Readers, no_facts, read_facts};
+use crate::cards::Pen;
+use crate::cards::tile::{self, Facts, GAP, Kind, ROUND, SHADOW, Size};
+use crate::config::Config;
+use crate::gfx::Engine;
+use crate::widgets::{Place, WidgetId};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+const CLASS: PCWSTR = w!("HarborDockDesktopWidget");
+const WM_APP_PUT: u32 = WM_APP + 61;
+const WM_APP_LOOK: u32 = WM_APP + 62;
+const TIMER_TICK: usize = 1;
+const TIMER_HINT: usize = 2;
+
+/// What draws the pictures.
+struct Canvas {
+    d2d: ID2D1Factory1,
+    dwrite: IDWriteFactory,
+    wic: IWICImagingFactory,
+}
+
+impl Canvas {
+    fn new() -> Result<Canvas> {
+        unsafe {
+            Ok(Canvas {
+                d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+                dwrite: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+                wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
+            })
+        }
+    }
+
+    /// A picture `w` by `h` pixels, drawn `s` pixels to a DIP with `off` pixels before its corner.
+    fn picture(&self, w: i32, h: i32, s: f32, off: f32, draw: impl FnOnce(&Pen) -> Result<()>) -> Result<Vec<u8>> {
+        let (w, h) = (w.max(1) as u32, h.max(1) as u32);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        unsafe {
+            let bitmap = self.wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
+            let looks = D2D1_RENDER_TARGET_PROPERTIES { dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+            let target = self.d2d.CreateWicBitmapRenderTarget(&bitmap, &looks)?;
+            let ctx: ID2D1DeviceContext = target.cast()?;
+            ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            ctx.BeginDraw();
+            ctx.Clear(None);
+            ctx.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(off, off));
+            let dark = crate::settings::theme().0;
+            let drawn = draw(&Pen { ctx: &ctx, dwrite: &self.dwrite, s, dark, accent: crate::settings::soft_accent(dark) });
+            ctx.EndDraw(None, None)?;
+            drawn?;
+            bitmap.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
+        }
+        Ok(pixels)
+    }
+}
+
+/// Puts a picture (premultiplied BGRA) on a layered window at `at`.
+fn present(hwnd: HWND, pixels: &[u8], w: i32, h: i32, at: POINT) {
+    unsafe {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(screen);
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        if let Ok(bmp) = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            if !bits.is_null() && pixels.len() == (w * h * 4) as usize {
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
+                let old = SelectObject(dc, bmp);
+                let size = SIZE { cx: w, cy: h };
+                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                let _ = UpdateLayeredWindow(hwnd, screen, Some(&at), Some(&size), dc, Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
+                SelectObject(dc, old);
+            }
+            let _ = DeleteObject(bmp);
+        }
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+    }
+}
+
+fn window(extra: WINDOW_EX_STYLE) -> Option<HWND> {
+    thread_local!(static REGISTERED: Cell<bool> = const { Cell::new(false) });
+    unsafe {
+        let instance = GetModuleHandleW(None).ok()?;
+        if !REGISTERED.with(|r| r.replace(true)) {
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: HINSTANCE(instance.0), lpszClassName: CLASS, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() });
+        }
+        CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | extra, CLASS, w!("Widget"), WS_POPUP, 0, 0, 1, 1, None, None, HINSTANCE(instance.0), None).ok()
+    }
+}
+
+fn destroy(hwnd: HWND) {
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+fn show(hwnd: HWND) {
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
+
+/// The screen a point is on (the nearest): its whole and its work area, and pixels to a DIP.
+fn screen(at: POINT) -> (RECT, RECT, f32) {
+    let mut m = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let (mut dx, mut dy) = (96, 96);
+    unsafe {
+        let mon = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
+        let _ = GetMonitorInfoW(mon, &mut m);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+    }
+    (m.rcMonitor, m.rcWork, dx.max(96) as f32 / 96.0)
+}
+
+fn cursor() -> POINT {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    p
+}
+
+fn pixels_of(size: Size, s: f32) -> (i32, i32) {
+    let (w, h) = size.dips();
+    ((w * s).round() as i32, (h * s).round() as i32)
+}
+
+fn overlaps(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+/// Where a card `size` let go at `at` comes to rest: lined up with the screen's edges and the
+/// other cards when it's near them, inside `area`, and on top of none of them.
+fn snap(at: (i32, i32), size: (i32, i32), area: RECT, others: &[RECT], gap: i32, reach: i32) -> (i32, i32) {
+    let (w, h) = size;
+    let fit = |x: i32, y: i32| (x.clamp(area.left, (area.right - w).max(area.left)), y.clamp(area.top, (area.bottom - h).max(area.top)));
+    let mut xs = vec![area.left + gap, area.right - gap - w];
+    let mut ys = vec![area.top + gap, area.bottom - gap - h];
+    for o in others {
+        xs.extend([o.left, o.right - w, o.right + gap, o.left - gap - w]);
+        ys.extend([o.top, o.bottom - h, o.bottom + gap, o.top - gap - h]);
+    }
+    let near = |v: i32, to: &[i32]| to.iter().copied().filter(|t| (t - v).abs() <= reach).min_by_key(|t| (t - v).abs()).unwrap_or(v);
+    let free = |(x, y): (i32, i32)| {
+        let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
+        !others.iter().any(|o| overlaps(&r, o))
+    };
+    let first = fit(near(at.0, &xs), near(at.1, &ys));
+    if free(first) {
+        return first;
+    }
+    xs.push(at.0);
+    ys.push(at.1);
+    let far = |p: &(i32, i32)| ((p.0 - at.0) as i64).pow(2) + ((p.1 - at.1) as i64).pow(2);
+    xs.iter().flat_map(|x| ys.iter().map(|y| fit(*x, *y))).filter(|p| free(*p)).min_by_key(far).unwrap_or(first)
+}
+
+struct Card {
+    hwnd: HWND,
+    kind: Kind,
+    size: Size,
+    /// Where the settings have it, and where it is on screen (which differs while its screen is
+    /// unplugged).
+    saved: (i32, i32),
+    at: (i32, i32),
+    s: f32,
+    facts: Facts,
+    readers: Readers,
+    /// What its picture was drawn from.
+    drawn: Option<(Facts, String, bool)>,
+}
+
+impl Card {
+    fn rect(&self) -> RECT {
+        let (w, h) = pixels_of(self.size, self.s);
+        RECT { left: self.at.0, top: self.at.1, right: self.at.0 + w, bottom: self.at.1 + h }
+    }
+
+    /// Nothing of it can be seen: another window is over its middle and all its corners.
+    fn covered(&self) -> bool {
+        let r = self.rect();
+        let in_ = (22.0 * self.s) as i32;
+        [((r.left + r.right) / 2, (r.top + r.bottom) / 2), (r.left + in_, r.top + in_), (r.right - in_, r.top + in_), (r.left + in_, r.bottom - in_), (r.right - in_, r.bottom - in_)]
+            .into_iter()
+            .all(|(x, y)| unsafe { WindowFromPoint(POINT { x, y }) } != self.hwnd)
+    }
+
+    /// Reads what it shows and draws it if that changed (`anyway`: even so).
+    fn draw(&mut self, canvas: &Canvas, cfg: &Config, anyway: bool) {
+        read_facts(&mut self.facts, &mut self.readers, cfg, &[self.kind], 0, true);
+        // (Its clocks' hands move, so its picture does.)
+        let time = if self.kind == Kind::Clock {
+            let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+            format!("{}:{}:{}", t.wHour, t.wMinute, t.wSecond)
+        } else {
+            String::new()
+        };
+        let dark = crate::settings::theme().0;
+        if !anyway && self.drawn.as_ref().is_some_and(|d| d.0 == self.facts && d.1 == time && d.2 == dark) {
+            return;
+        }
+        let (w, h) = pixels_of(self.size, self.s);
+        let room = (SHADOW * self.s).round() as i32;
+        let (kind, size, facts) = (self.kind, self.size, &self.facts);
+        match canvas.picture(w + 2 * room, h + 2 * room, self.s, room as f32, |pen| tile::draw(pen, facts, kind, size, true)) {
+            Ok(pixels) => {
+                present(self.hwnd, &pixels, w + 2 * room, h + 2 * room, POINT { x: self.at.0 - room, y: self.at.1 - room });
+                self.drawn = Some((self.facts.clone(), time, dark));
+            }
+            Err(e) => crate::health::log(&format!("a desktop widget couldn't be drawn: {}", e.message())),
+        }
+    }
+}
+
+/// Where something carried would go.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Zone {
+    Dock,
+    Center,
+    Desktop,
+}
+
+/// What's being carried by the mouse: the drop areas, and where on the desktop it'd land.
+struct Carry {
+    kind: Kind,
+    size: Size,
+    /// A picture of it under the mouse (a card of the desktop moves itself).
+    ghost: Option<HWND>,
+    zones: Option<(HWND, Zone, RECT)>,
+    slot: Option<(HWND, i32, i32)>,
+}
+
+impl Carry {
+    fn close(&mut self) {
+        for h in [self.ghost.take(), self.zones.take().map(|z| z.0), self.slot.take().map(|s| s.0)].into_iter().flatten() {
+            destroy(h);
+        }
+    }
+}
+
+struct Press {
+    hwnd: HWND,
+    from: POINT,
+    at: (i32, i32),
+    moved: bool,
+}
+
+struct Desk {
+    engine: Rc<Engine>,
+    canvas: Canvas,
+    /// A window of its own for messages to itself.
+    home: HWND,
+    /// The settings as they were when last given.
+    cfg: Config,
+    cards: Vec<Card>,
+    press: Option<Press>,
+    carry: Option<Carry>,
+    /// The note that widgets can be moved.
+    hint: Option<HWND>,
+}
+
+thread_local! {
+    static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) };
+    /// The desktop is what's showing: the cards are over it rather than under everything.
+    static RAISED: Cell<bool> = const { Cell::new(false) };
+    /// What's to be moved once everyone is done with their own work.
+    static PENDING: RefCell<Vec<(Kind, Option<Place>, Option<Size>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn with<R>(f: impl FnOnce(&mut Desk) -> R) -> Option<R> {
+    DESK.with(|d| d.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+/// Puts the desktop's cards where the settings have them.
+pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
+    if DESK.with(|d| d.try_borrow().is_ok_and(|d| d.is_none())) {
+        let (Ok(canvas), Some(home)) = (Canvas::new(), window(WINDOW_EX_STYLE(0))) else { return };
+        DESK.with(|d| *d.borrow_mut() = Some(Desk { engine: engine.clone(), canvas, home, cfg: cfg.clone(), cards: Vec::new(), press: None, carry: None, hint: None }));
+        unsafe {
+            SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(front_changed), 0, 0, WINEVENT_OUTOFCONTEXT);
+        }
+    }
+    with(|d| {
+        (d.engine, d.cfg) = (engine.clone(), cfg.clone());
+        let wanted = crate::widgets::desktop_cards(cfg);
+        d.cards.retain(|c| {
+            let keep = wanted.iter().any(|w| w.0.kind == c.kind);
+            if !keep {
+                destroy(c.hwnd);
+            }
+            keep
+        });
+        for (tile, x, y) in wanted {
+            let (_, work, s) = screen(POINT { x, y });
+            let (w, h) = pixels_of(tile.size, s);
+            let at = (x.clamp(work.left, (work.right - w).max(work.left)), y.clamp(work.top, (work.bottom - h).max(work.top)));
+            let i = match d.cards.iter().position(|c| c.kind == tile.kind) {
+                Some(i) => i,
+                None => {
+                    let Some(hwnd) = window(WINDOW_EX_STYLE(0)) else { continue };
+                    d.cards.push(Card { hwnd, kind: tile.kind, size: tile.size, saved: (x, y), at, s, facts: no_facts(), readers: Vec::new(), drawn: None });
+                    d.cards.len() - 1
+                }
+            };
+            let c = &mut d.cards[i];
+            let fresh = c.drawn.is_none();
+            (c.size, c.saved, c.at, c.s, c.drawn) = (tile.size, (x, y), at, s, None);
+            c.draw(&d.canvas, cfg, true);
+            if fresh {
+                show(c.hwnd);
+                order(c.hwnd);
+                // The first time it's soon drawn again: what it shows may still be on its way.
+                unsafe { SetTimer(c.hwnd, TIMER_TICK, 1000, None) };
+            }
+        }
+        hint(d, cfg);
+    });
+}
+
+/// Under every window, or over the desktop when that's what's showing.
+fn order(hwnd: HWND) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    unsafe {
+        if RAISED.get() {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        } else {
+            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, flags);
+        }
+    }
+}
+
+/// Win+D brings the desktop up over everything: the cards come with it, and go back under once a
+/// window is in front again.
+fn look() {
+    let front = unsafe { GetForegroundWindow() };
+    let showing = crate::apps::desktop_showing(front);
+    if showing != RAISED.get() {
+        RAISED.set(showing);
+        if let Some(all) = with(|d| d.cards.iter().map(|c| c.hwnd).collect::<Vec<_>>()) {
+            all.into_iter().for_each(order);
+        }
+    }
+}
+
+unsafe extern "system" fn front_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    if let Some(home) = with(|d| d.home) {
+        // (The other windows are still on their way down.)
+        unsafe { SetTimer(home, TIMER_TICK, 250, None) };
+    }
+}
+
+/// Moves it once whoever asked is done (they may be holding the dock or the panel).
+fn later(kind: Kind, to: Option<Place>, size: Option<Size>) {
+    PENDING.with(|p| p.borrow_mut().push((kind, to, size)));
+    if let Some(home) = with(|d| d.home) {
+        unsafe {
+            let _ = PostMessageW(home, WM_APP_PUT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn put_pending() {
+    let moves: Vec<_> = PENDING.with(|p| p.borrow_mut().drain(..).collect());
+    if moves.is_empty() {
+        return;
+    }
+    crate::edit_config(|c| {
+        for (kind, to, size) in &moves {
+            crate::widgets::put(c, *kind, *to, *size);
+        }
+        c.widgets.move_hint_seen = true;
+    });
+    // (The dock that saved it takes the file as already seen.)
+    crate::show_widgets();
+    super::refresh();
+    let cfg = Config::load().0;
+    if let Some(engine) = with(|d| d.engine.clone()) {
+        sync(&engine, &cfg);
+    }
+}
+
+/// The other cards on the desktop.
+fn others(d: &Desk, kind: Kind) -> Vec<RECT> {
+    d.cards.iter().filter(|c| c.kind != kind).map(Card::rect).collect()
+}
+
+/// A free place for a card that was sent to the desktop: down its right side.
+fn free_spot(d: &Desk, kind: Kind, size: Size) -> (i32, i32) {
+    let (_, work, s) = screen(POINT::default());
+    let (w, h) = pixels_of(size, s);
+    let gap = (GAP * s) as i32;
+    snap((work.right - w - gap, work.top + gap + (30.0 * s) as i32), (w, h), work, &others(d, kind), gap, 0)
+}
+
+/// "Move to Desktop" in a widget's menu.
+pub(crate) fn send(id: WidgetId) {
+    if let Some(kind) = crate::widgets::center_kind(id) {
+        send_card(kind, size_for(kind));
+    }
+}
+
+pub(crate) fn send_card(kind: Kind, size: Size) {
+    if let Some((x, y)) = with(|d| free_spot(d, kind, size)) {
+        later(kind, Some(Place::Desktop(x, y)), Some(size));
+    }
+}
+
+/// The size a widget off the dock takes on the desktop.
+fn size_for(kind: Kind) -> Size {
+    let sizes = kind.sizes();
+    if matches!(kind, Kind::Music | Kind::Weather | Kind::Stocks) { sizes[1.min(sizes.len() - 1)] } else { sizes[0] }
+}
+
+/// A widget of the dock or the top bar is being carried away from it.
+pub(crate) fn carry(id: WidgetId) {
+    if let Some(kind) = crate::widgets::center_kind(id) {
+        carry_card(kind, size_for(kind));
+    }
+}
+
+/// A card is being carried outside where it came from.
+pub(crate) fn carry_card(kind: Kind, size: Size) {
+    with(|d| {
+        if d.carry.as_ref().is_none_or(|c| c.kind != kind) {
+            if let Some(mut c) = d.carry.take() {
+                c.close();
+            }
+            let ghost = window(WS_EX_TRANSPARENT | WS_EX_TOPMOST);
+            d.carry = Some(Carry { kind, size, ghost, zones: None, slot: None });
+            if let Some(g) = ghost {
+                let (_, _, s) = screen(cursor());
+                let (w, h) = pixels_of(size, s);
+                let room = (SHADOW * s).round() as i32;
+                let (mut facts, mut readers) = (no_facts(), Vec::new());
+                read_facts(&mut facts, &mut readers, &Config::load().0, &[kind], 0, false);
+                if let Ok(px) = d.canvas.picture(w + 2 * room, h + 2 * room, s, room as f32, |pen| tile::draw(pen, &facts, kind, size, true)) {
+                    let at = cursor();
+                    present(g, &px, w + 2 * room, h + 2 * room, POINT { x: at.x - w / 2 - room, y: at.y - h / 2 - room });
+                    show(g);
+                }
+            }
+        }
+        let at = cursor();
+        let (_, _, s) = screen(at);
+        let (w, h) = pixels_of(size, s);
+        if let Some(g) = d.carry.as_ref().and_then(|c| c.ghost) {
+            let room = (SHADOW * s).round() as i32;
+            unsafe {
+                let _ = SetWindowPos(g, HWND_TOPMOST, at.x - w / 2 - room, at.y - h / 2 - room, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        areas(d, (at.x - w / 2, at.y - h / 2));
+    });
+}
+
+/// Nothing is carried any more.
+pub(crate) fn uncarry() {
+    with(|d| {
+        if let Some(mut c) = d.carry.take() {
+            c.close();
+        }
+    });
+}
+
+/// A widget of the dock or the top bar was let go away from it.
+pub(crate) fn drop_widget(id: WidgetId) {
+    if let Some(kind) = crate::widgets::center_kind(id) {
+        drop_card(kind, size_for(kind));
+    }
+    uncarry();
+}
+
+/// A card was let go outside the notification center.
+pub(super) fn drop_later(_: HWND, kind: Kind, size: Size) {
+    drop_card(kind, size);
+    uncarry();
+}
+
+fn drop_card(kind: Kind, size: Size) {
+    let at = cursor();
+    let (_, _, s) = screen(at);
+    let (w, h) = pixels_of(size, s);
+    let Some(cfg) = with(|d| d.cfg.clone()) else { return };
+    match zone_at(&cfg, at, kind) {
+        // (Over the dock it came from, or the panel: it stays where it was.)
+        Zone::Dock => later(kind, kind.widget().map(|_| Place::Dock), Some(size)),
+        Zone::Center => later(kind, Some(Place::Center), Some(size)),
+        Zone::Desktop => {
+            if let Some((x, y)) = with(|d| landing(d, kind, size, (at.x - w / 2, at.y - h / 2))) {
+                later(kind, Some(Place::Desktop(x, y)), Some(size));
+            }
+        }
+    }
+}
+
+fn landing(d: &Desk, kind: Kind, size: Size, at: (i32, i32)) -> (i32, i32) {
+    let (_, work, s) = screen(cursor());
+    snap(at, pixels_of(size, s), work, &others(d, kind), (GAP * s) as i32, (20.0 * s) as i32)
+}
+
+/// The top bar, the dock, the notification center or the desktop: what's at this point. (What's
+/// carried lets the mouse through, so it isn't in the way.)
+fn zone_at(cfg: &Config, at: POINT, kind: Kind) -> Zone {
+    let (mon, _, s) = screen(at);
+    let under = unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) };
+    let class = crate::apps::class_name(under);
+    let bar = cfg.bar() && at.y < mon.top + (34.0 * s) as i32;
+    if kind.widget().is_some() && (bar || matches!(class.as_str(), "HarborDockWindow" | "HarborDockTopBar")) {
+        Zone::Dock
+    } else if cfg.glass().liquid && (super::open_at().is_some_and(|r| unsafe { PtInRect(&r, at) }.as_bool()) || at.x > mon.right - (60.0 * s) as i32) {
+        Zone::Center
+    } else {
+        Zone::Desktop
+    }
+}
+
+/// Shows the places something carried can go, and lights the one it's over.
+fn areas(d: &mut Desk, at: (i32, i32)) {
+    let Some(carry) = &d.carry else { return };
+    let (kind, size) = (carry.kind, carry.size);
+    let pt = cursor();
+    let zone = zone_at(&d.cfg, pt, kind);
+    let (mon, _, s) = screen(pt);
+    let cfg = &d.cfg;
+    if d.carry.as_ref().is_some_and(|c| c.zones.as_ref().is_none_or(|z| z.1 != zone || z.2 != mon)) {
+        let hwnd = d.carry.as_ref().and_then(|c| c.zones.as_ref().map(|z| z.0)).or_else(|| window(WS_EX_TRANSPARENT | WS_EX_TOPMOST));
+        let Some(hwnd) = hwnd else { return };
+        let (w, h) = (mon.right - mon.left, mon.bottom - mon.top);
+        if let Ok(px) = d.canvas.picture(w, h, s, 0.0, |pen| draw_areas(pen, cfg, kind, zone, (w as f32 / s, h as f32 / s))) {
+            present(hwnd, &px, w, h, POINT { x: mon.left, y: mon.top });
+            show(hwnd);
+        }
+        if let Some(c) = &mut d.carry {
+            c.zones = Some((hwnd, zone, mon));
+            // What's carried stays over them.
+            if let Some(g) = c.ghost {
+                unsafe {
+                    let _ = SetWindowPos(g, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+        }
+    }
+    // Where on the desktop it'd come to rest.
+    let spot = (zone == Zone::Desktop).then(|| landing(d, kind, size, at));
+    let (w, h) = pixels_of(size, s);
+    let Some(c) = &mut d.carry else { return };
+    match spot {
+        Some((x, y)) => {
+            if c.slot.is_none() && let Some(hwnd) = window(WS_EX_TRANSPARENT | WS_EX_TOPMOST) {
+                let line = |pen: &Pen| -> Result<()> {
+                    let r = D2D_RECT_F { left: 0.0, top: 0.0, right: w as f32 / pen.s, bottom: h as f32 / pen.s };
+                    pen.fill(r, ROUND, &pen.brush((1.0, 1.0, 1.0), 0.18)?.cast()?);
+                    let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: 1.0, top: 1.0, right: w as f32 - 1.0, bottom: h as f32 - 1.0 }, radiusX: ROUND * pen.s, radiusY: ROUND * pen.s };
+                    unsafe { pen.ctx.DrawRoundedRectangle(&edge, &pen.brush((1.0, 1.0, 1.0), 0.8)?, 2.0 * pen.s, None) };
+                    Ok(())
+                };
+                if let Ok(px) = d.canvas.picture(w, h, s, 0.0, line) {
+                    present(hwnd, &px, w, h, POINT { x, y });
+                    show(hwnd);
+                    c.slot = Some((hwnd, x, y));
+                }
+            }
+            if let Some((hwnd, ..)) = c.slot {
+                c.slot = Some((hwnd, x, y));
+                unsafe {
+                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+        }
+        None => {
+            if let Some((hwnd, ..)) = c.slot.take() {
+                destroy(hwnd);
+            }
+        }
+    }
+}
+
+fn draw_areas(pen: &Pen, cfg: &Config, kind: Kind, over: Zone, (w, h): (f32, f32)) -> Result<()> {
+    let blue = (0.04, 0.52, 1.0);
+    let label = |words: &str, x: f32, y: f32, on: bool| -> Result<()> {
+        let wide = pen.width(words, 13.0, 600)? + 28.0;
+        let l = (x - wide / 2.0).clamp(6.0, (w - wide - 6.0).max(6.0));
+        pen.fill(D2D_RECT_F { left: l, top: y, right: l + wide, bottom: y + 30.0 }, 15.0, &pen.brush(if on { blue } else { (0.11, 0.11, 0.12) }, 0.95)?.cast()?);
+        pen.text(words, D2D_RECT_F { left: l, top: y, right: l + wide, bottom: y + 30.0 }, 13.0, 600, 0, (1.0, 1.0, 1.0), 1.0)
+    };
+    let area = |r: D2D_RECT_F, on: bool| -> Result<()> {
+        if on {
+            pen.fill(r, 16.0, &pen.brush(blue, 0.18)?.cast()?);
+        }
+        let edge = D2D1_ROUNDED_RECT { rect: pen.px(r), radiusX: 16.0 * pen.s, radiusY: 16.0 * pen.s };
+        unsafe { pen.ctx.DrawRoundedRectangle(&edge, &pen.brush(if on { blue } else { (1.0, 1.0, 1.0) }, if on { 1.0 } else { 0.45 })?, 2.0 * pen.s, None) };
+        Ok(())
+    };
+    let bar = cfg.bar();
+    let center = cfg.glass().liquid;
+    if kind.widget().is_some() {
+        let (r, at) = if bar {
+            (D2D_RECT_F { left: 4.0, top: 3.0, right: w - 4.0, bottom: 34.0 }, 42.0)
+        } else {
+            (D2D_RECT_F { left: w * 0.15, top: h - 110.0, right: w * 0.85, bottom: h - 4.0 }, h - 148.0)
+        };
+        area(r, over == Zone::Dock)?;
+        label(if bar { "Top Bar" } else { "Dock" }, w / 2.0, at, over == Zone::Dock)?;
+    }
+    if center {
+        area(D2D_RECT_F { left: w - 60.0, top: 42.0, right: w - 4.0, bottom: h - 56.0 }, over == Zone::Center)?;
+        label("Notification Center", w - 90.0, h / 2.0, over == Zone::Center)?;
+    }
+    label("Desktop", w / 2.0, h / 2.0, over == Zone::Desktop)
+}
+
+/// The note that widgets can be moved, once, near the foot of the main screen.
+fn hint(d: &mut Desk, cfg: &Config) {
+    let any = !d.cards.is_empty() || WidgetId::ALL.into_iter().any(|w| crate::widgets::enabled(cfg, w));
+    if cfg.widgets.move_hint_seen || !any {
+        if let Some(h) = d.hint.take() {
+            destroy(h);
+        }
+        return;
+    }
+    if d.hint.is_some() {
+        return;
+    }
+    let Some(hwnd) = window(WS_EX_TOPMOST) else { return };
+    let (_, work, s) = screen(POINT::default());
+    let (w, h) = ((360.0 * s) as i32, (62.0 * s) as i32);
+    let words = |pen: &Pen| -> Result<()> {
+        pen.fill(D2D_RECT_F { left: 0.0, top: 0.0, right: 360.0, bottom: 62.0 }, 16.0, &pen.brush((0.04, 0.46, 0.92), 1.0)?.cast()?);
+        let white = (1.0, 1.0, 1.0);
+        pen.text("You can move widgets.", D2D_RECT_F { left: 16.0, top: 9.0, right: 344.0, bottom: 29.0 }, 13.0, 650, -1, white, 1.0)?;
+        pen.text("Drag one to the desktop, or right-click it.", D2D_RECT_F { left: 16.0, top: 31.0, right: 310.0, bottom: 51.0 }, 12.0, 400, -1, white, 0.92)?;
+        pen.text("\u{2715}", D2D_RECT_F { left: 326.0, top: 20.0, right: 350.0, bottom: 42.0 }, 13.0, 600, 0, white, 0.9)
+    };
+    if let Ok(px) = d.canvas.picture(w, h, s, 0.0, words) {
+        present(hwnd, &px, w, h, POINT { x: (work.left + work.right - w) / 2, y: work.bottom - h - (150.0 * s) as i32 });
+        show(hwnd);
+        unsafe { SetTimer(hwnd, TIMER_HINT, 30_000, None) };
+        d.hint = Some(hwnd);
+    } else {
+        destroy(hwnd);
+    }
+}
+
+fn hint_seen() {
+    crate::edit_config(|c| c.widgets.move_hint_seen = true);
+    if let Some(h) = with(|d| d.hint.take()).flatten() {
+        destroy(h);
+    }
+}
+
+/// A click on a card (at u, v in DIPs): what a click on it in the notification center does.
+fn click(hwnd: HWND, u: f32, v: f32) {
+    let Some(Some((engine, kind, size, weather_missing, row))) = with(|d| {
+        let c = d.cards.iter().find(|c| c.hwnd == hwnd)?;
+        let (rows, high) = tile::stock_rows(c.size);
+        let row = if c.size == Size::Small { 0 } else { ((v - 17.0) / high).max(0.0) as usize };
+        Some((d.engine.clone(), c.kind, c.size, c.facts.weather.is_err(), (row < rows).then_some(row)))
+    }) else {
+        return;
+    };
+    let act = |f: &dyn Fn(&mut dyn crate::widgets::Widget)| {
+        with(|d| {
+            if let Some(c) = d.cards.iter_mut().find(|c| c.hwnd == hwnd) {
+                for (_, w) in &mut c.readers {
+                    f(w.as_mut());
+                }
+            }
+        });
+    };
+    match kind {
+        Kind::Calendar if Config::load().0.widgets.calendar_links.trim().is_empty() => crate::settings::open_calendar(&engine),
+        Kind::Calendar => crate::status::open("outlookcal:"),
+        Kind::Clock => crate::status::open("ms-clock:"),
+        Kind::Weather if weather_missing => crate::settings::open_widget(&engine, WidgetId::Weather),
+        Kind::Stocks => {
+            if let Some(i) = row {
+                act(&|w| w.picked(100 + i));
+            }
+        }
+        Kind::Music => act(&|w| w.click(tile::music_part(size, u, v))),
+        _ => act(&|w| w.click(0)),
+    }
+}
+
+/// A right-click on a card: its sizes and where else it can go.
+fn menu(hwnd: HWND) {
+    use crate::menu::Entry;
+    const CENTER: usize = 20;
+    const DOCK: usize = 21;
+    const REMOVE: usize = 22;
+    let Some(Some((engine, kind, size))) = with(|d| d.cards.iter().find(|c| c.hwnd == hwnd).map(|c| (d.engine.clone(), c.kind, c.size))) else { return };
+    let cfg = Config::load().0;
+    let mut entries: Vec<Entry> = kind.sizes().iter().enumerate().map(|(i, s)| Entry::tick(i + 1, s.name(), *s == size)).collect();
+    entries.push(Entry::Separator);
+    if cfg.glass().liquid {
+        entries.push(Entry::item(CENTER, "Move to Notification Center", None));
+    }
+    if kind.widget().is_some() {
+        entries.push(Entry::item(DOCK, if cfg.bar() { "Move to Top Bar" } else { "Move to Dock" }, None));
+    }
+    entries.push(Entry::item(REMOVE, "Remove Widget", None));
+    let p = cursor();
+    let anchor = RECT { left: p.x, top: p.y, right: p.x + 1, bottom: p.y + 1 };
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+    }
+    crate::menu::grow_from(anchor);
+    let picked = crate::menu::drop_down(&engine, hwnd, entries, anchor, 190.0);
+    order(hwnd);
+    let Some((x, y)) = with(|d| d.cards.iter().find(|c| c.hwnd == hwnd).map(|c| c.saved)).flatten() else { return };
+    match picked {
+        Some(CENTER) => later(kind, Some(Place::Center), Some(size)),
+        Some(DOCK) => later(kind, Some(Place::Dock), None),
+        Some(REMOVE) => later(kind, None, None),
+        Some(i) => {
+            if let Some(size) = kind.sizes().get(i - 1) {
+                // It keeps off the others at its new size.
+                let at = with(|d| {
+                    let (_, work, s) = screen(POINT { x, y });
+                    snap((x, y), pixels_of(*size, s), work, &others(d, kind), (GAP * s) as i32, 0)
+                });
+                if let Some((x, y)) = at {
+                    later(kind, Some(Place::Desktop(x, y)), Some(*size));
+                }
+            }
+        }
+        None => {}
+    }
+}
+
+fn press(hwnd: HWND) {
+    let held = with(|d| {
+        let c = d.cards.iter().find(|c| c.hwnd == hwnd)?;
+        d.press = Some(Press { hwnd, from: cursor(), at: c.at, moved: false });
+        Some(())
+    });
+    if held.flatten().is_some() {
+        unsafe { SetCapture(hwnd) };
+    }
+}
+
+fn moved(hwnd: HWND) {
+    let step = with(|d| {
+        let p = d.press.as_mut().filter(|p| p.hwnd == hwnd)?;
+        let now = cursor();
+        let (dx, dy) = (now.x - p.from.x, now.y - p.from.y);
+        let i = d.cards.iter().position(|c| c.hwnd == hwnd)?;
+        let s = d.cards[i].s;
+        if !p.moved && (dx as f32).hypot(dy as f32) < 5.0 * s {
+            return None;
+        }
+        p.moved = true;
+        let at = (p.at.0 + dx, p.at.1 + dy);
+        d.cards[i].at = at;
+        let (kind, size) = (d.cards[i].kind, d.cards[i].size);
+        if d.carry.is_none() {
+            d.carry = Some(Carry { kind, size, ghost: None, zones: None, slot: None });
+            // It lets the mouse through while it's carried, to see what's under it.
+            unsafe { SetWindowLongW(hwnd, GWL_EXSTYLE, GetWindowLongW(hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT.0 as i32) };
+        }
+        areas(d, at);
+        let room = (SHADOW * s).round() as i32;
+        Some((at.0 - room, at.1 - room))
+    });
+    if let Some(Some((x, y))) = step {
+        unsafe {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+}
+
+fn release(hwnd: HWND, cancel: bool) {
+    let Some(press) = with(|d| d.press.take()).flatten() else { return };
+    unsafe {
+        if !cancel {
+            let _ = ReleaseCapture();
+        }
+    }
+    let Some(Some((kind, size, at, s))) = with(|d| d.cards.iter().find(|c| c.hwnd == hwnd).map(|c| (c.kind, c.size, c.at, c.s))) else { return };
+    if !press.moved {
+        if !cancel {
+            let p = cursor();
+            click(hwnd, (p.x - at.0) as f32 / s, (p.y - at.1) as f32 / s);
+        }
+        return;
+    }
+    unsafe { SetWindowLongW(hwnd, GWL_EXSTYLE, GetWindowLongW(hwnd, GWL_EXSTYLE) & !(WS_EX_TRANSPARENT.0 as i32)) };
+    if cancel {
+        with(|d| {
+            if let Some(c) = d.cards.iter_mut().find(|c| c.hwnd == hwnd) {
+                c.at = press.at;
+                c.drawn = None;
+            }
+        });
+        tick(hwnd);
+    } else {
+        // (Where the card itself is, not where the mouse holds it.)
+        let Some(cfg) = with(|d| d.cfg.clone()) else { return };
+        match zone_at(&cfg, cursor(), kind) {
+            Zone::Dock => later(kind, Some(Place::Dock), Some(size)),
+            Zone::Center => later(kind, Some(Place::Center), Some(size)),
+            Zone::Desktop => {
+                if let Some((x, y)) = with(|d| landing(d, kind, size, at)) {
+                    later(kind, Some(Place::Desktop(x, y)), Some(size));
+                }
+            }
+        }
+    }
+    uncarry();
+    order(hwnd);
+}
+
+fn tick(hwnd: HWND) {
+    with(|d| {
+        if d.press.as_ref().is_some_and(|p| p.hwnd == hwnd) {
+            return;
+        }
+        if let Some(c) = d.cards.iter_mut().find(|c| c.hwnd == hwnd) {
+            if c.drawn.is_none() || !c.covered() {
+                c.draw(&d.canvas, &d.cfg, false);
+            }
+        }
+    });
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let hint = with(|d| d.hint == Some(hwnd)).unwrap_or(false);
+    match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_LBUTTONDOWN if !hint => press(hwnd),
+        WM_MOUSEMOVE if !hint => moved(hwnd),
+        WM_LBUTTONUP if hint => hint_seen(),
+        WM_LBUTTONUP => release(hwnd, false),
+        WM_CAPTURECHANGED => release(hwnd, true),
+        WM_RBUTTONUP if !hint => {
+            hint_seen();
+            menu(hwnd);
+        }
+        WM_TIMER if wp.0 == TIMER_HINT => hint_seen(),
+        WM_TIMER => {
+            if with(|d| d.home == hwnd).unwrap_or(false) {
+                unsafe {
+                    let _ = KillTimer(hwnd, TIMER_TICK);
+                    let _ = PostMessageW(hwnd, WM_APP_LOOK, WPARAM(0), LPARAM(0));
+                }
+            } else {
+                tick(hwnd);
+            }
+        }
+        WM_APP_PUT => put_pending(),
+        WM_APP_LOOK => look(),
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+    LRESULT(0)
+}
+
+#[test]
+fn a_card_lines_up_and_keeps_off_the_others() {
+    let area = RECT { left: 0, top: 0, right: 1000, bottom: 700 };
+    // Near the screen's edge it lines up with it, a gap in.
+    assert_eq!(snap((830, 10), (164, 164), area, &[], 16, 20), (820, 16));
+    // Beside another card it lines up with it.
+    let one = RECT { left: 820, top: 16, right: 984, bottom: 180 };
+    assert_eq!(snap((830, 190), (164, 164), area, &[one], 16, 20), (820, 196));
+    // Let go on top of it, it goes beside it instead.
+    let got = snap((815, 30), (164, 164), area, &[one], 16, 20);
+    assert!(!overlaps(&RECT { left: got.0, top: got.1, right: got.0 + 164, bottom: got.1 + 164 }, &one), "{got:?}");
+    // It never leaves the screen.
+    assert_eq!(snap((-500, 900), (164, 164), area, &[], 16, 20), (0, 536));
+}

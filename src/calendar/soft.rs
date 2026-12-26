@@ -431,6 +431,10 @@ impl Calendar {
         if !self.soft || self.drag.is_some() || !self.shelf_do(|b, at| b.moved(at, x, y)) {
             return false;
         }
+        match self.shelf.carried().filter(|_| !self.holds(screen_point(lp))) {
+            Some((kind, size)) => desktop::carry_card(kind, size),
+            None => desktop::uncarry(),
+        }
         self.wake();
         true
     }
@@ -442,7 +446,17 @@ impl Calendar {
         }
         let (x, y) = self.spot(lp);
         let cfg = crate::config::Config::load().0;
-        let ask = self.shelf_do(|b, at| b.release(at, &cfg, x, y));
+        // A card let go outside the panel goes to the desktop.
+        let carried = self.shelf.carried().filter(|_| !self.holds(screen_point(lp)));
+        let ask = match carried {
+            Some((kind, size)) => {
+                self.shelf_do(|b, at| b.cancel(at));
+                desktop::drop_later(self.hwnd, kind, size);
+                Some(Ask::Nothing)
+            }
+            None => self.shelf_do(|b, at| b.release(at, &cfg, x, y)),
+        };
+        desktop::uncarry();
         unsafe {
             let _ = ReleaseCapture();
         }
@@ -510,6 +524,11 @@ pub(super) fn answer(ask: Ask) {
     if ask == Ask::Nothing {
         return;
     }
+    // (Play and skip leave the panel as it is.)
+    if matches!(ask, Ask::Part(_, part) if part > 0) {
+        with(|c| c.shelf.act(&ask));
+        return;
+    }
     let Some((engine, button)) = with(|c| (c.gfx.engine(), c.stage.from())) else { return };
     close();
     if matches!(ask, Ask::Setup(_)) {
@@ -531,6 +550,7 @@ pub(super) fn widget_menu(lp: LPARAM) {
     const REMOVE: usize = 10;
     const EDIT: usize = 11;
     const MOVE: usize = 12;
+    const DESK: usize = 13;
     let Some(Some((engine, hwnd, tile, p))) = with(|c| {
         let (x, y) = c.spot(lp);
         if !c.soft || c.shelf.holding() {
@@ -551,6 +571,7 @@ pub(super) fn widget_menu(lp: LPARAM) {
         let to = if crate::config::Config::load().0.bar() { "Move to Top Bar" } else { "Move to Dock" };
         entries.push(Entry::item(MOVE, to, None));
     }
+    entries.push(Entry::item(DESK, "Move to Desktop", None));
     entries.push(Entry::item(REMOVE, "Remove Widget", None));
     if with(|c| c.shelf.editing) == Some(false) {
         entries.extend([Entry::Separator, Entry::item(EDIT, "Edit Widgets\u{2026}", None)]);
@@ -562,6 +583,8 @@ pub(super) fn widget_menu(lp: LPARAM) {
         c.menu_up = false;
         match picked {
             Some(REMOVE) => c.shelf_do(|b, at| b.remove(at, tile.id)),
+            // (Off the list first; it's put on the desktop with the panel let go of.)
+            Some(DESK) => c.shelf_do(|b, at| b.moved_away(at, tile.id)),
             Some(EDIT) => c.edit(true),
             Some(MOVE) => c.shelf_do(|b, at| b.moved_away(at, tile.id)),
             Some(i) => if let Some(size) = sizes.get(i - 1) { c.shelf_do(|b, at| b.resize(at, tile.id, *size)) },
@@ -571,16 +594,23 @@ pub(super) fn widget_menu(lp: LPARAM) {
         picked.is_none() && crate::menu::last_press_outside().is_some_and(|p| !c.holds(p))
     });
     // (The settings are written with the panel let go of.)
-    if let (Some(MOVE), Some(id)) = (picked, widget) {
-        crate::edit_config(|c| crate::widgets::move_widget(c, id, false));
-        // (The dock that saved it takes the file as already seen: it's told to show the widget.)
-        crate::show_widgets();
+    let refill = || {
         with(|c| {
             if c.shelf.editing {
                 let cfg = crate::config::Config::load().0;
                 c.shelf_do(|b, at| b.fill_sheet(at, &cfg));
             }
         });
+    };
+    if let (Some(MOVE), Some(id)) = (picked, widget) {
+        crate::edit_config(|c| crate::widgets::move_widget(c, id, false));
+        // (The dock that saved it takes the file as already seen: it's told to show the widget.)
+        crate::show_widgets();
+        refill();
+    }
+    if picked == Some(DESK) {
+        desktop::send_card(tile.kind, tile.size);
+        refill();
     }
     if outside == Some(true) {
         close();

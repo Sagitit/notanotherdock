@@ -119,6 +119,8 @@ pub(super) enum Ask {
     /// Closes the panel and does what a click on the widget does, or opens one of its rows.
     Click(WidgetId),
     Row(WidgetId, usize),
+    /// A part of the widget was clicked (play, skip): the panel stays.
+    Part(WidgetId, usize),
     /// Closes the panel and opens the widget's settings (None: the calendar's).
     Setup(Option<WidgetId>),
 }
@@ -226,7 +228,7 @@ pub(super) fn fade(c: &Compositor, v: &Visual, to: f32, ms: u32) {
 
 /// This widget may be in the notification center: it isn't on the dock or in the top bar.
 fn free(cfg: &Config, kind: Kind) -> bool {
-    kind.widget().is_none_or(|w| !crate::widgets::enabled(cfg, w))
+    kind.widget().is_none_or(|w| !crate::widgets::enabled(cfg, w)) && !crate::widgets::on_desktop(cfg, kind)
 }
 
 /// The kinds there are to choose from.
@@ -298,8 +300,69 @@ fn agenda() -> Option<Agenda> {
     Some(a)
 }
 
-fn no_facts() -> Facts {
-    Facts { shown: Month::default(), month: Month::default(), agenda: None, weather: Err(String::new()), quotes: Err(String::new()), rings: Err(String::new()) }
+pub(super) fn no_facts() -> Facts {
+    Facts { shown: Month::default(), month: Month::default(), agenda: None, weather: Err(String::new()), quotes: Err(String::new()), rings: Err(String::new()), other: Vec::new() }
+}
+
+pub(super) type Readers = Vec<(WidgetId, Box<dyn Widget>)>;
+
+/// Brings `facts` up to date for cards of the `wanted` kinds. `months`: how far from this month a
+/// large calendar is turned.
+pub(super) fn read_facts(facts: &mut Facts, readers: &mut Readers, cfg: &Config, wanted: &[Kind], months: i32, seen: bool) {
+    use crate::cards::Card;
+    use crate::menu::Entry;
+    readers.retain(|(id, _)| wanted.iter().any(|k| k.widget() == Some(*id)));
+    for id in wanted.iter().filter_map(|k| k.widget()) {
+        if !readers.iter().any(|r| r.0 == id) {
+            readers.extend(crate::widgets::make(id).map(|w| (id, w)));
+        }
+    }
+    if wanted.contains(&Kind::Calendar) {
+        let t = today();
+        let m = t.y * 12 + t.m as i32 - 1 + months;
+        facts.month = month(t.y, t.m);
+        facts.shown = month(m.div_euclid(12), m.rem_euclid(12) as u32 + 1);
+        links::keep(&cfg.widgets.calendar_links, seen);
+        facts.agenda = agenda();
+    }
+    for (id, w) in readers {
+        w.update(&cfg.widgets);
+        let setup = w.brief().setup;
+        let (entries, _) = w.details();
+        let why = entries.iter().rev().find_map(|e| match e {
+            Entry::Label(l) => Some(l.clone()),
+            _ => None,
+        });
+        // (The downloads are a list of rows: each is made a card of its own.)
+        let cards: Vec<Card> = entries.into_iter().filter_map(|e| match e {
+            Entry::Card { card, .. } => Some(card),
+            Entry::Rich { pic, title, detail, frac, .. } => Some(Card::Song { pic, title, artist: detail, at: frac.map(|f| (f, String::new(), String::new())) }),
+            _ => None,
+        }).collect();
+        let why = |setting: &str| if setup { setting.to_string() } else { why.clone().unwrap_or_else(|| "Loading\u{2026}".into()) };
+        match id {
+            WidgetId::Weather => facts.weather = cards.into_iter().find_map(|c| if let Card::Weather(w) = c { Some(w) } else { None }).ok_or_else(|| why("Choose a city in Settings")),
+            WidgetId::Stocks => facts.quotes = if cards.is_empty() { Err(why("Add stocks in Settings")) } else { Ok(cards) },
+            WidgetId::Battery => {
+                let rings: Vec<_> = cards.into_iter().flat_map(|c| if let Card::Rings(r) = c { r } else { Vec::new() }).collect();
+                facts.rings = if rings.is_empty() { Err(why("")) } else { Ok(rings) };
+            }
+            _ => {
+                let Some(kind) = Kind::ALL.into_iter().find(|k| k.widget() == Some(*id)) else { continue };
+                let got = if !cards.is_empty() {
+                    Ok(cards)
+                } else {
+                    Err(match id {
+                        WidgetId::Music => "Nothing playing".to_string(),
+                        WidgetId::Steam => "Nothing downloading".to_string(),
+                        _ => why("Set it up in Settings"),
+                    })
+                };
+                facts.other.retain(|o| o.0 != kind);
+                facts.other.push((kind, got));
+            }
+        }
+    }
 }
 
 /// Whether a card of this kind looks the same with either.
@@ -310,6 +373,7 @@ fn same(kind: Kind, a: &Facts, b: &Facts) -> bool {
         Kind::Weather => a.weather == b.weather,
         Kind::Stocks => a.quotes == b.quotes,
         Kind::Batteries => a.rings == b.rings,
+        _ => a.other_of(kind) == b.other_of(kind),
     }
 }
 
@@ -362,43 +426,7 @@ impl Shelf {
     /// Reads what the cards show from the same places as the dock's own widgets.
     fn read(&mut self, cfg: &Config, seen: bool) {
         let wanted: Vec<Kind> = if self.sheet.is_some() { kinds(cfg) } else { self.tiles.iter().map(|t| t.kind).collect() };
-        self.readers.retain(|(id, _)| wanted.iter().any(|k| k.widget() == Some(*id)));
-        for id in wanted.iter().filter_map(|k| k.widget()) {
-            if !self.readers.iter().any(|r| r.0 == id) {
-                self.readers.extend(crate::widgets::make(id).map(|w| (id, w)));
-            }
-        }
-        let t = today();
-        let m = t.y * 12 + t.m as i32 - 1 + self.months;
-        self.facts.month = month(t.y, t.m);
-        self.facts.shown = month(m.div_euclid(12), m.rem_euclid(12) as u32 + 1);
-        links::keep(&cfg.widgets.calendar_links, seen);
-        self.facts.agenda = agenda();
-        for (id, w) in &mut self.readers {
-            use crate::cards::Card;
-            use crate::menu::Entry;
-            w.update(&cfg.widgets);
-            let setup = w.brief().setup;
-            let (entries, _) = w.details();
-            let why = entries.iter().rev().find_map(|e| match e {
-                Entry::Label(l) => Some(l.clone()),
-                _ => None,
-            });
-            let cards: Vec<Card> = entries.into_iter().filter_map(|e| match e {
-                Entry::Card { card, .. } => Some(card),
-                _ => None,
-            }).collect();
-            let why = |setting: &str| if setup { setting.to_string() } else { why.clone().unwrap_or_else(|| "Loading\u{2026}".into()) };
-            match id {
-                WidgetId::Weather => self.facts.weather = cards.into_iter().find_map(|c| if let Card::Weather(w) = c { Some(w) } else { None }).ok_or_else(|| why("Choose a city in Settings")),
-                WidgetId::Stocks => self.facts.quotes = if cards.is_empty() { Err(why("Add stocks in Settings")) } else { Ok(cards) },
-                WidgetId::Battery => {
-                    let rings: Vec<_> = cards.into_iter().flat_map(|c| if let Card::Rings(r) = c { r } else { Vec::new() }).collect();
-                    self.facts.rings = if rings.is_empty() { Err(why("")) } else { Ok(rings) };
-                }
-                _ => {}
-            }
-        }
+        read_facts(&mut self.facts, &mut self.readers, cfg, &wanted, self.months, seen);
     }
 
     /// The cards' top left corner in the window (pixels).
@@ -426,6 +454,11 @@ impl Shelf {
             Some(Held::Drag { tile, .. }) => Some(*tile),
             _ => None,
         }
+    }
+
+    /// The card being dragged: its kind and size.
+    pub(super) fn carried(&self) -> Option<(Kind, Size)> {
+        self.dragged().map(|t| (t.kind, t.size))
     }
 
     pub fn holding(&self) -> bool {
@@ -1193,6 +1226,11 @@ impl Shelf {
                 Err(_) => Ask::Setup(t.kind.widget()),
             },
             Kind::Batteries => Ask::Click(WidgetId::Battery),
+            Kind::Music => Ask::Part(WidgetId::Music, tile::music_part(t.size, u, v)),
+            Kind::Usage => Ask::Click(WidgetId::Resources),
+            Kind::Downloads => Ask::Click(WidgetId::Steam),
+            Kind::Codex => Ask::Click(WidgetId::CodexUsage),
+            Kind::Claude => Ask::Click(WidgetId::ClaudeUsage),
         }
     }
 
@@ -1201,6 +1239,7 @@ impl Shelf {
             match ask {
                 Ask::Click(k) if k == id => w.click(0),
                 Ask::Row(k, i) if k == id => w.picked(100 + i),
+                Ask::Part(k, part) if k == id => w.click(*part),
                 _ => {}
             }
         }

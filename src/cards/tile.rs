@@ -11,6 +11,12 @@ pub enum Kind {
     Weather,
     Stocks,
     Batteries,
+    Music,
+    /// Processor, memory and the rest.
+    Usage,
+    Downloads,
+    Codex,
+    Claude,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -38,7 +44,7 @@ pub const SHADOW: f32 = 14.0;
 const EDGE: f32 = 18.0;
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Calendar, Kind::Clock, Kind::Weather, Kind::Stocks, Kind::Batteries];
+    pub const ALL: [Kind; 10] = [Kind::Calendar, Kind::Clock, Kind::Weather, Kind::Stocks, Kind::Batteries, Kind::Music, Kind::Usage, Kind::Downloads, Kind::Codex, Kind::Claude];
 
     fn key(self) -> &'static str {
         match self {
@@ -47,6 +53,11 @@ impl Kind {
             Kind::Weather => "weather",
             Kind::Stocks => "stocks",
             Kind::Batteries => "batteries",
+            Kind::Music => "music",
+            Kind::Usage => "usage",
+            Kind::Downloads => "downloads",
+            Kind::Codex => "codex",
+            Kind::Claude => "claude",
         }
     }
 
@@ -57,6 +68,11 @@ impl Kind {
             Kind::Weather => "Weather",
             Kind::Stocks => "Stocks",
             Kind::Batteries => "Batteries",
+            Kind::Music => "Now Playing",
+            Kind::Usage => "Computer Usage",
+            Kind::Downloads => "Downloads",
+            Kind::Codex => "Codex Usage",
+            Kind::Claude => "Claude Usage",
         }
     }
 
@@ -67,6 +83,10 @@ impl Kind {
             Kind::Weather => "Now, the next hours and the days ahead.",
             Kind::Stocks => "One price, or your whole list.",
             Kind::Batteries => "How full your devices are.",
+            Kind::Music => "The song, with its buttons.",
+            Kind::Usage => "Processor, memory and graphics.",
+            Kind::Downloads => "What is downloading now.",
+            Kind::Codex | Kind::Claude => "How much of your limit is used.",
         }
     }
 
@@ -77,12 +97,17 @@ impl Kind {
             Kind::Weather => (Symbol::Cloud, (0.18, 0.53, 0.87)),
             Kind::Stocks => (Symbol::Stocks, (0.15, 0.15, 0.17)),
             Kind::Batteries => (Symbol::Battery, (0.15, 0.65, 0.27)),
+            Kind::Music => (Symbol::Music, (0.91, 0.27, 0.49)),
+            Kind::Usage => (Symbol::Processor, (0.23, 0.44, 0.85)),
+            Kind::Downloads => (Symbol::Download, (0.16, 0.28, 0.37)),
+            Kind::Codex => (Symbol::Gauge, CODEX),
+            Kind::Claude => (Symbol::Gauge, CLAUDE),
         }
     }
 
     pub fn sizes(self) -> &'static [Size] {
         match self {
-            Kind::Clock => &[Size::Small, Size::Medium],
+            Kind::Clock | Kind::Music | Kind::Codex | Kind::Claude => &[Size::Small, Size::Medium],
             _ => &[Size::Small, Size::Medium, Size::Large],
         }
     }
@@ -94,6 +119,11 @@ impl Kind {
             Kind::Weather => Some(WidgetId::Weather),
             Kind::Stocks => Some(WidgetId::Stocks),
             Kind::Batteries => Some(WidgetId::Battery),
+            Kind::Music => Some(WidgetId::Music),
+            Kind::Usage => Some(WidgetId::Resources),
+            Kind::Downloads => Some(WidgetId::Steam),
+            Kind::Codex => Some(WidgetId::CodexUsage),
+            Kind::Claude => Some(WidgetId::ClaudeUsage),
             Kind::Calendar | Kind::Clock => None,
         }
     }
@@ -251,6 +281,14 @@ pub struct Facts {
     /// (`Card::Quote`s.)
     pub quotes: std::result::Result<Vec<Card>, String>,
     pub rings: std::result::Result<Vec<Ring>, String>,
+    /// What the other kinds show: a song, graphs, downloads or allowances.
+    pub other: Vec<(Kind, std::result::Result<Vec<Card>, String>)>,
+}
+
+impl Facts {
+    pub fn other_of(&self, kind: Kind) -> Option<&std::result::Result<Vec<Card>, String>> {
+        self.other.iter().find(|o| o.0 == kind).map(|o| &o.1)
+    }
 }
 
 /// The cities of the wide clock, and their time zones as Windows calls them.
@@ -458,7 +496,193 @@ pub fn draw_contents(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bo
             Ok(_) => missing(pen, kind, "No wireless devices lately", w, h),
             Err(why) => missing(pen, kind, why, w, h),
         },
+        Kind::Music | Kind::Usage | Kind::Downloads | Kind::Codex | Kind::Claude => match facts.other_of(kind) {
+            Some(Ok(cards)) => match kind {
+                Kind::Music => music(pen, cards, size),
+                Kind::Usage => graphs(pen, cards, size),
+                Kind::Downloads => downloads(pen, cards, size),
+                _ => allowances(pen, kind, cards, size),
+            },
+            Some(Err(why)) => missing(pen, kind, why, w, h),
+            None => missing(pen, kind, "Loading\u{2026}", w, h),
+        },
     }
+}
+
+const CODEX: Rgb = (0.10, 0.70, 0.56);
+const CLAUDE: Rgb = (0.91, 0.51, 0.35);
+
+/// Which of the player's parts a click at (u, v) is on: 1 back, 2 play or pause, 3 on, 0 the rest.
+pub fn music_part(size: Size, u: f32, v: f32) -> usize {
+    match size {
+        Size::Small if (u - 132.0).hypot(v - 36.0) < 24.0 => 2,
+        Size::Medium if (100.0..148.0).contains(&v) => [192.0, 246.0, 300.0].iter().position(|x| (u - x).abs() < 26.0).map_or(0, |i| i + 1),
+        _ => 0,
+    }
+}
+
+/// A triangle `side` wide pointing right (`back`: left), with its middle at (x, y).
+fn triangle(pen: &Pen, x: f32, y: f32, side: f32, back: bool, c: Rgb) -> Result<()> {
+    let d = if back { -1.0 } else { 1.0 };
+    unsafe {
+        let shape = pen.ctx.GetFactory()?.CreatePathGeometry()?;
+        let sink = shape.Open()?;
+        sink.BeginFigure(pen.at(x - d * side * 0.4, y - side * 0.5), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddLine(pen.at(x + d * side * 0.5, y));
+        sink.AddLine(pen.at(x - d * side * 0.4, y + side * 0.5));
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close()?;
+        pen.ctx.FillGeometry(&shape, &pen.brush(c, 1.0)?, None);
+    }
+    Ok(())
+}
+
+fn cover(pen: &Pen, pic: Option<&crate::menu::Pic>, x: f32, y: f32, side: f32, round: f32) -> Result<()> {
+    match pic {
+        Some(pic) => crate::menu::picture(pen.ctx, pic, x * pen.s, y * pen.s, side * pen.s, round * pen.s),
+        None => {
+            pen.fill(rect(x, y, x + side, y + side), round, &pen.brush(pen.ink(), 0.10)?.cast()?);
+            pen.symbol(Symbol::Music, rect(x, y, x + side, y + side), side * 0.44, pen.ink(), 0.6)
+        }
+    }
+}
+
+/// A level: a track, filled up to `full`.
+fn level(pen: &Pen, l: f32, t: f32, r: f32, full: f32, c: Rgb) -> Result<()> {
+    pen.fill(rect(l, t, r, t + 5.0), 2.5, &pen.brush(pen.ink(), 0.14)?.cast()?);
+    if full > 0.005 {
+        pen.fill(rect(l, t, l + (r - l) * full.clamp(0.02, 1.0), t + 5.0), 2.5, &pen.brush(c, 1.0)?.cast()?);
+    }
+    Ok(())
+}
+
+fn music(pen: &Pen, cards: &[Card], size: Size) -> Result<()> {
+    let Some(Card::Song { pic, title, artist, at }) = cards.iter().find(|c| matches!(c, Card::Song { .. })) else { return Ok(()) };
+    let ink = pen.ink();
+    if size == Size::Small {
+        cover(pen, pic.as_ref(), EDGE, EDGE, 62.0, 12.0)?;
+        triangle(pen, 132.0, 36.0, 18.0, false, ink)?;
+        pen.text(title, rect(EDGE, 98.0, SIDE - 12.0, 118.0), 14.0, 650, -1, ink, 1.0)?;
+        return pen.text(artist, rect(EDGE, 118.0, SIDE - 12.0, 136.0), 12.0, 400, -1, ink, 0.6);
+    }
+    cover(pen, pic.as_ref(), EDGE, EDGE, 128.0, 14.0)?;
+    let (l, r) = (162.0, WIDE - EDGE);
+    pen.text(title, rect(l, 22.0, r, 42.0), 14.0, 650, -1, ink, 1.0)?;
+    pen.text(artist, rect(l, 42.0, r, 60.0), 12.0, 400, -1, ink, 0.6)?;
+    if let Some((full, done, left)) = at {
+        level(pen, l, 72.0, r, *full, ink)?;
+        pen.text(done, rect(l, 80.0, l + 60.0, 96.0), 11.0, 400, -1, ink, 0.6)?;
+        pen.text(left, rect(r - 60.0, 80.0, r, 96.0), 11.0, 400, 1, ink, 0.6)?;
+    }
+    triangle(pen, 186.0, 124.0, 13.0, true, ink)?;
+    triangle(pen, 198.0, 124.0, 13.0, true, ink)?;
+    // (Play or pause: it doesn't say which it's doing.)
+    triangle(pen, 240.0, 124.0, 18.0, false, ink)?;
+    pen.fill(rect(250.0, 115.0, 254.0, 133.0), 1.5, &pen.brush(ink, 1.0)?.cast()?);
+    pen.fill(rect(257.0, 115.0, 261.0, 133.0), 1.5, &pen.brush(ink, 1.0)?.cast()?);
+    triangle(pen, 296.0, 124.0, 13.0, false, ink)?;
+    triangle(pen, 308.0, 124.0, 13.0, false, ink)
+}
+
+fn graphs(pen: &Pen, cards: &[Card], size: Size) -> Result<()> {
+    let ink = pen.ink();
+    let all: Vec<_> = cards.iter().filter_map(|c| match c {
+        Card::Graph { title, value, points, top, color, .. } => Some((title, value, points, *top, *color)),
+        _ => None,
+    }).collect();
+    // One box: its name, its value, and the last while as a line.
+    let boxed = |g: &(&String, &String, &Vec<f32>, f32, Rgb), l: f32, t: f32, r: f32, b: f32| -> Result<()> {
+        pen.text(g.0, rect(l, t, r - 44.0, t + 16.0), 12.0, 650, -1, ink, 1.0)?;
+        pen.text(g.1, rect(r - 60.0, t, r, t + 16.0), 12.0, 650, 1, g.4, 1.0)?;
+        let points = &g.2[g.2.len().saturating_sub(60)..];
+        if points.len() < 2 {
+            return Ok(());
+        }
+        let step = (r - l) / (points.len() - 1) as f32;
+        let high = |v: f32| b - (b - t - 20.0).max(4.0) * (v / g.3.max(0.01)).clamp(0.0, 1.0);
+        let brush = pen.brush(g.4, 1.0)?;
+        for (i, pair) in points.windows(2).enumerate() {
+            unsafe { pen.ctx.DrawLine(pen.at(l + i as f32 * step, high(pair[0])), pen.at(l + (i + 1) as f32 * step, high(pair[1])), &brush, 1.6 * pen.s, None) };
+        }
+        Ok(())
+    };
+    match size {
+        Size::Small => {
+            for (i, g) in all.iter().take(3).enumerate() {
+                let y = 22.0 + i as f32 * 44.0;
+                pen.text(g.0, rect(EDGE, y, 100.0, y + 16.0), 12.0, 600, -1, ink, 1.0)?;
+                pen.text(g.1, rect(80.0, y, SIDE - EDGE, y + 16.0), 12.0, 650, 1, ink, 0.7)?;
+                level(pen, EDGE, y + 22.0, SIDE - EDGE, g.2.last().copied().unwrap_or(0.0), g.4)?;
+            }
+        }
+        Size::Medium => {
+            for (i, g) in all.iter().take(2).enumerate() {
+                let l = EDGE + i as f32 * 162.0;
+                boxed(g, l, 20.0, l + 146.0, SIDE - 20.0)?;
+            }
+        }
+        Size::Large => {
+            let n = all.len().clamp(1, 4) as f32;
+            let each = (WIDE - 36.0) / n;
+            for (i, g) in all.iter().take(4).enumerate() {
+                let t = 18.0 + i as f32 * each;
+                boxed(g, EDGE, t, WIDE - EDGE, t + each - 14.0)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn downloads(pen: &Pen, cards: &[Card], size: Size) -> Result<()> {
+    let ink = pen.ink();
+    let all: Vec<_> = cards.iter().filter_map(|c| match c {
+        Card::Song { pic, title, artist, at } => Some((pic, title, artist, at.as_ref().map_or(0.0, |a| a.0))),
+        _ => None,
+    }).collect();
+    let blue = (0.23, 0.55, 1.0);
+    if size == Size::Small {
+        let Some((_, title, _, full)) = all.first() else { return Ok(()) };
+        pen.ring(SIDE / 2.0, 66.0, 40.0, 7.0, *full, blue)?;
+        pen.text(&format!("{:.0}%", full * 100.0), rect(40.0, 56.0, SIDE - 40.0, 76.0), 16.0, 650, 0, ink, 1.0)?;
+        return pen.text(title, rect(12.0, 126.0, SIDE - 12.0, 144.0), 12.0, 600, 0, ink, 1.0);
+    }
+    let rows = if size == Size::Medium { 2 } else { 6 };
+    pen.text("Downloads", rect(EDGE, 14.0, WIDE - EDGE, 32.0), 13.0, 650, -1, ink, 0.65)?;
+    for (i, (pic, title, detail, full)) in all.iter().take(rows).enumerate() {
+        let y = 40.0 + i as f32 * 49.0;
+        cover(pen, pic.as_ref(), EDGE, y + 2.0, 36.0, 8.0)?;
+        let l = EDGE + 48.0;
+        pen.text(title, rect(l, y, WIDE - EDGE, y + 16.0), 12.0, 650, -1, ink, 1.0)?;
+        level(pen, l, y + 20.0, WIDE - EDGE, *full, blue)?;
+        pen.text(detail, rect(l, y + 27.0, WIDE - EDGE, y + 42.0), 11.0, 400, -1, ink, 0.6)?;
+    }
+    Ok(())
+}
+
+fn allowances(pen: &Pen, kind: Kind, cards: &[Card], size: Size) -> Result<()> {
+    let ink = pen.ink();
+    let colour = kind.symbol().1;
+    let name = if kind == Kind::Codex { "Codex" } else { "Claude" };
+    let all: Vec<_> = cards.iter().filter_map(|c| match c {
+        Card::Dial { title, detail, value, full } => Some((title, detail, value, *full)),
+        _ => None,
+    }).collect();
+    if size == Size::Small {
+        let Some((_, detail, value, full)) = all.first() else { return Ok(()) };
+        pen.ring(SIDE / 2.0, 62.0, 40.0, 7.0, *full, colour)?;
+        pen.text(value, rect(40.0, 52.0, SIDE - 40.0, 72.0), 16.0, 650, 0, ink, 1.0)?;
+        pen.text(name, rect(12.0, 114.0, SIDE - 12.0, 130.0), 13.0, 650, 0, ink, 1.0)?;
+        return pen.text(detail, rect(8.0, 132.0, SIDE - 8.0, 148.0), 11.0, 400, 0, ink, 0.6);
+    }
+    pen.text(name, rect(EDGE, 14.0, WIDE - EDGE, 34.0), 14.0, 650, -1, colour, 1.0)?;
+    for (i, (title, detail, value, full)) in all.iter().take(2).enumerate() {
+        let y = 42.0 + i as f32 * 56.0;
+        pen.text(title, rect(EDGE, y, 260.0, y + 16.0), 12.0, 650, -1, ink, 1.0)?;
+        pen.text(value, rect(260.0, y, WIDE - EDGE, y + 16.0), 12.0, 650, 1, ink, 1.0)?;
+        level(pen, EDGE, y + 22.0, WIDE - EDGE, *full, colour)?;
+        pen.text(detail, rect(EDGE, y + 30.0, WIDE - EDGE, y + 45.0), 11.0, 400, -1, ink, 0.6)?;
+    }
+    Ok(())
 }
 
 fn ground(dark: bool) -> Rgb {

@@ -1863,6 +1863,7 @@ impl Settings {
                 c.widgets.side_widget_forms = d.widgets.side_widget_forms.clone();
                 c.widgets.widget_order = d.widgets.widget_order.clone();
                 c.widgets.center_widgets = d.widgets.center_widgets.clone();
+                c.widgets.desktop_widgets = d.widgets.desktop_widgets.clone();
                 c.widgets.calendar_links = d.widgets.calendar_links.clone();
                 self.input.editing = None;
             }
