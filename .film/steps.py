@@ -31,7 +31,9 @@ def start(page=True):
         front()
         s = u.GetDpiForWindow(C.c_void_p(u.FindWindowW("HarborDockSettings", None))) / 96
         print("window", window(), "scale", s, "alive", p.poll() is None)
-        click(int(100 * s), int(149 * s), 9)
+        for again in range(5):
+            front(); click(int(100 * s), int(149 * s), 9)
+            if os.path.exists(parts): break
     return p
 def said():
     for root in (os.environ["TEMP"],):
