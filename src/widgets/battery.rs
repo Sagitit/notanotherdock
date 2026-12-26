@@ -266,6 +266,7 @@ pub struct BatteryWidget {
     /// there are others to move on to.
     first: usize,
     scrolls: bool,
+    restored: bool,
     /// Its devices gliding to their places as it's made wider or narrower, and the first it last drew.
     flow: super::flow::Flow,
     drawn_first: usize,
@@ -285,7 +286,7 @@ pub struct BatteryWidget {
 impl Default for BatteryWidget {
     fn default() -> Self {
         WANTED.fetch_add(1, Ordering::Relaxed);
-        BatteryWidget { devices: None, shown: 0, first: 0, scrolls: false, flow: Default::default(), drawn_first: 0, slosh: Default::default(), liquid: false, motion: false, lively: false, quick: false, born: std::time::Instant::now(), charging: Vec::new() }
+        BatteryWidget { devices: None, shown: 0, first: 0, scrolls: false, restored: false, flow: Default::default(), drawn_first: 0, slosh: Default::default(), liquid: false, motion: false, lively: false, quick: false, born: std::time::Instant::now(), charging: Vec::new() }
     }
 }
 
@@ -321,6 +322,10 @@ impl Widget for BatteryWidget {
             self.devices = Some(on_show(&d, cfg.battery_hub_hidden));
         }
         self.motion = cfg.battery_motion && crate::motion::windows_animates();
+        // What was scrolled to last time is first again.
+        if !std::mem::replace(&mut self.restored, true) {
+            self.first = cfg.widget_first.get(WidgetId::Battery.key()).copied().unwrap_or(self.first);
+        }
         true
     }
 
@@ -376,7 +381,7 @@ impl Widget for BatteryWidget {
             let chips: Vec<_> = devices.iter().map(|d| chips::Chip::Battery { symbol: symbol(d.kind), percent: d.percent.min(100) as u8, charging: d.charging, swing, time, name: d.name.clone() }).collect();
             let turn = chips::Turn { first: &mut self.first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;
-            (self.shown, self.scrolls) = (shown.items.len(), !shown.all);
+            (self.shown, self.scrolls) = (shown.items.len(), devices.len() > 1);
             return Ok(shown.drawn);
         }
         // Each device: its icon, (a bolt), its %.
@@ -393,14 +398,11 @@ impl Widget for BatteryWidget {
         let w = ctx.width.unwrap_or(natural).max(keep).clamp(min, max).round();
         // As many devices as fit (from wherever the mouse wheel moved them on to).
         let all = super::pages::shown(&widths, 0, w - 2.0 * pad, gap).len() == widths.len();
-        if all {
-            self.first = 0;
-        }
         let on_show = super::pages::shown(&widths, self.first, w - 2.0 * pad, gap);
         let shown = on_show.len();
         let used = 2.0 * pad + on_show.iter().map(|&k| widths[k]).sum::<f32>() + gap * shown.saturating_sub(1) as f32;
         self.shown = shown;
-        self.scrolls = !all;
+        self.scrolls = devices.len() > 1;
         // Made wider or narrower, each device glides to its place (scrolled on, they slide in whole).
         if self.first != self.drawn_first {
             self.flow.jump();
@@ -456,6 +458,10 @@ impl Widget for BatteryWidget {
 
     fn quick(&self) -> bool {
         self.quick
+    }
+
+    fn first_item(&self) -> Option<usize> {
+        Some(self.first)
     }
 
     fn knock(&mut self, dx: f32, dy: f32) {

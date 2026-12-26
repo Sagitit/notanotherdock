@@ -401,6 +401,8 @@ pub struct WidgetsConfig {
     pub widget_widths: std::collections::HashMap<String, f32>,
     /// The widgets you sized, the last one first: short of room, it's the last to give way.
     pub widget_priority: Vec<String>,
+    /// For those showing several things: which you scrolled to, shown first.
+    pub widget_first: std::collections::HashMap<String, usize>,
     /// Weather widget: on, the city, and °F instead of °C.
     pub weather: bool,
     pub weather_city: String,
@@ -457,6 +459,7 @@ impl Default for WidgetsConfig {
             side_widget_forms: Default::default(),
             widget_widths: Default::default(),
             widget_priority: Default::default(),
+            widget_first: Default::default(),
             weather: false,
             weather_city: String::new(),
             weather_fahrenheit: false,

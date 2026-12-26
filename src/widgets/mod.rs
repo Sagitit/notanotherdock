@@ -221,6 +221,10 @@ pub trait Widget {
     fn quick(&self) -> bool {
         false
     }
+    /// The first of its items on show, for one with several (kept for the next start).
+    fn first_item(&self) -> Option<usize> {
+        None
+    }
     /// The mouse came onto it, or left.
     fn hovered(&mut self, _on: bool) {}
     /// It was moved `dx` px to the right or `dy` up (by the mouse, or a turn of the wheel).

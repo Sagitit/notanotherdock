@@ -1075,6 +1075,12 @@ impl Dock {
                     if self.redraw_widget(i) {
                         self.relayout_islands();
                     }
+                    // Kept: it's the first from now on, and after a restart.
+                    let w = &self.strip.slots[i].widget;
+                    if let Some(first) = w.first_item() {
+                        let key = w.id().key().to_string();
+                        self.edit_config(|c| { c.widgets.widget_first.insert(key, first); });
+                    }
                     // What's under the mouse now, and its label.
                     self.strip.slots[i].hover = None;
                     self.update_widget_hover(x, y);

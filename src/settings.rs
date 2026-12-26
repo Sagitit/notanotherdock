@@ -1861,6 +1861,7 @@ impl Settings {
                 c.widgets.claude_usage_signin = d.widgets.claude_usage_signin;
                 c.widgets.widget_widths = d.widgets.widget_widths.clone();
                 c.widgets.widget_priority = d.widgets.widget_priority.clone();
+                c.widgets.widget_first = d.widgets.widget_first.clone();
                 c.widgets.widget_forms = d.widgets.widget_forms.clone();
                 c.widgets.side_widget_forms = d.widgets.side_widget_forms.clone();
                 c.widgets.widget_order = d.widgets.widget_order.clone();

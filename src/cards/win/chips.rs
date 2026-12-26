@@ -365,7 +365,7 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let dwrite = ctx.gfx.dwrite();
     let m = |t: &str, size: f32, weight: i32| crate::cards::text_width(&dwrite, t, size * s, weight, size > 19.0).unwrap_or(0.0) / s;
     let px = |v: f32| (v * s).ceil() + 1.0;
-    let sizes: Vec<Size> = chips.iter().enumerate().map(|(i, c)| size(&m, look, c, i == *turn.first || i == 0, chips.len() == 1)).collect();
+    let sizes: Vec<Size> = chips.iter().enumerate().map(|(i, c)| size(&m, look, c, i == (*turn.first).min(chips.len() - 1), chips.len() == 1)).collect();
     let mut sizes = sizes;
     if look == Look::Tiles && matches!(chips.first(), Some(Chip::Limit { .. })) {
         // (Tiles of one kind are as wide as each other, whatever name the first carries.)
@@ -404,9 +404,6 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let joins: Vec<Option<(f32, f32)>> = sizes.iter().map(|z| z.join.map(|j| (px(j.0), px(j.1)))).collect();
     let pick = |first: usize, room: f32| picked(&wanted, &joins, first, room, gap);
     let all = pick(0, w - 2.0 * pad).0.len() == each.len();
-    if all {
-        *turn.first = 0;
-    }
     let first = (*turn.first).min(chips.len().saturating_sub(1));
     let (items, lead) = pick(first, w - 2.0 * pad);
     // Scrolled on to others, they slide in whole; made wider or narrower, one that comes in or goes opens or closes between the others.
@@ -476,7 +473,7 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
                 let px = |l: f32, r: f32| rect(l / s, edge / s, r / s, (p.h - edge) / s);
                 let seen = if blocks { px(l, r) } else { rect(l / s, 0.0, r / s, p.h / s) };
                 let round = if blocks && parts.len() > 1 && !one_glass { corner(ctx, look) } else { 0.0 };
-                let begins = if one_glass { l <= edge + 1.0 } else { k == 0 || Some(&k) == items.first() };
+                let begins = if one_glass { l <= edge + 1.0 } else { Some(&k) == items.first() };
                 if chips.len() == 1 || r - l >= need - 1.0 {
                     let mut ease = |i: u32, on: bool| flow.ease(k as u32 * 8 + i, on, now, animate);
                     if soft {
@@ -515,7 +512,7 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     flow.keep_eased(|id| parts.iter().any(|p| p.0 == id / 8));
     let form = if chips.len() == 1 { if w + 0.5 >= whole { 2 } else { 1 } } else { items.len() as u8 };
     // A single live tile turns over by itself now and then.
-    let page = if all { if matches!(chips, [Chip::Weather { .. }]) { face as u32 } else { 0 } } else { first as u32 };
+    let page = if matches!(chips, [Chip::Weather { .. }]) { face as u32 } else { first as u32 };
     Ok(Shown { drawn: Drawn { w, zones: vec![[0.0, w]], lights, min, max, form, page, eases: true, ground: None }, items, all })
 }
 

@@ -934,6 +934,7 @@ SETTINGS
                      its content. Easier: drag a widget's outer edge.
   widget_priority    The widgets you sized, the last first: when there isn't room for them all,
                      the others give way to it.
+  widget_first       Which of its items each widget starts with: the one you scrolled to.
   weather            true/false (default false): weather widget. weather_city = your city,
                      weather_fahrenheit = true for °F.
   resources          true/false (default false): CPU and memory widget. resources_cpu,

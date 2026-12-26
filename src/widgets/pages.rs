@@ -1,16 +1,12 @@
 //! Widgets with more than fits (stocks, resources, device batteries): which items show, and
 //! moving on through the rest (the mouse wheel, or stocks taking turns).
 
-/// Which items show in `room` pixels (`widths` in order, `gap` between them): all of them if
-/// they fit; otherwise as many as fit starting at `first` and wrapping round, at least one.
+/// Which items show in `room` pixels (`widths` in order, `gap` between them), from `first` and
+/// wrapping round: as many as fit, at least one.
 pub fn shown(widths: &[f32], first: usize, room: f32, gap: f32) -> Vec<usize> {
     let n = widths.len();
     if n == 0 {
         return Vec::new();
-    }
-    let all = widths.iter().sum::<f32>() + gap * (n - 1) as f32;
-    if all <= room + 0.5 {
-        return (0..n).collect();
     }
     let first = first % n;
     let mut v = vec![first];
@@ -39,8 +35,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn everything_shows_when_it_fits_whatever_was_scrolled() {
-        assert_eq!(shown(&[50.0, 50.0, 50.0], 2, 170.0, 10.0), vec![0, 1, 2]);
+    fn everything_shows_when_it_fits_still_from_the_one_scrolled_to() {
+        assert_eq!(shown(&[50.0, 50.0, 50.0], 2, 170.0, 10.0), vec![2, 0, 1]);
     }
 
     #[test]
