@@ -644,19 +644,19 @@ fn weather(pen: &Pen, w: &Weather, size: Size, ink: Rgb) -> Result<()> {
     pen.text(&w.city, rect(EDGE, 16.0, 146.0 + if size == Size::Small { 0.0 } else { 30.0 }, 36.0), 15.0, 600, -1, ink, 1.0)?;
     pen.text(&w.temp, rect(EDGE - 2.0, 33.0, 200.0, 83.0), 42.0, 300, -1, ink, 1.0)?;
     if size == Size::Small {
-        pen.sky_picture(w.code, w.day, EDGE + 11.0, 104.0, 24.0, 0.0, ink)?;
+        pen.sky_beside(w.code, w.day, EDGE + 11.0, 104.0, 24.0, 0.0, ink)?;
         pen.text(&w.word, rect(EDGE, 117.0, 158.0, 133.0), 12.0, 600, -1, ink, 1.0)?;
         return pen.text(&w.range, rect(EDGE, 132.0, 158.0, 148.0), 12.0, 600, -1, ink, 1.0);
     }
     let rt = WIDE - EDGE;
-    pen.sky_picture(w.code, w.day, rt - 13.0, 27.0, 26.0, 0.0, ink)?;
+    pen.sky_beside(w.code, w.day, rt - 13.0, 27.0, 26.0, 0.0, ink)?;
     pen.text(&w.word, rect(150.0, 43.0, rt, 59.0), 12.0, 600, 1, ink, 1.0)?;
     pen.text(&w.range, rect(150.0, 58.0, rt, 74.0), 12.0, 600, 1, ink, 1.0)?;
     let cell = (WIDE - 24.0) / w.hours.len().max(1) as f32;
     for (i, h) in w.hours.iter().enumerate() {
         let l = 12.0 + i as f32 * cell;
         pen.text(&h.name, rect(l, 91.0, l + cell, 106.0), 11.0, 600, 0, ink, 0.75)?;
-        pen.sky_picture(h.code, h.day, l + cell / 2.0, 119.0, 23.0, 0.0, ink)?;
+        pen.sky_beside(h.code, h.day, l + cell / 2.0, 119.0, 23.0, 0.0, ink)?;
         pen.text(&format!("{:.0}\u{B0}", h.high), rect(l + 3.0, 133.0, l + cell, 149.0), 12.0, 600, 0, ink, 1.0)?;
     }
     if size == Size::Large {
@@ -667,7 +667,7 @@ fn weather(pen: &Pen, w: &Weather, size: Size, ink: Rgb) -> Result<()> {
             let row = |a: f32, b: f32| rect(a, y, b, y + 33.0);
             pen.fill(rect(EDGE, y, rt, y + 1.0 / pen.s), 0.0, &pen.brush(ink, 0.25)?.cast()?);
             pen.text(&d.name, row(EDGE, 74.0), 13.0, 600, -1, ink, 1.0)?;
-            pen.sky_picture(d.code, true, 88.0, y + 16.5, 22.0, 0.0, ink)?;
+            pen.sky_beside(d.code, true, 88.0, y + 16.5, 22.0, 0.0, ink)?;
             pen.text(&format!("{:.0}\u{B0}", d.low), row(100.0, 136.0), 13.0, 600, 1, ink, 0.7)?;
             pen.text(&format!("{:.0}\u{B0}", d.high), row(rt - 34.0, rt), 13.0, 600, 1, ink, 1.0)?;
             let (x0, x1, mid) = (148.0, rt - 40.0, y + 16.5);
