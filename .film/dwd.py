@@ -1,11 +1,11 @@
 import sys
 from dw import *
-sets = {"a": [("music", "color", "dark"), ("weather", "color", "dark"), ("claude_usage", "color", "dark")], "b": [("music", "glass", "light"), ("steam", "color", "dark"), ("stocks", "glass", "light"), ("resources", "glass", "light")]}
+sets = {"a": [("music", "color", "dark"), ("weather", "color", "dark"), ("claude_usage", "color", "dark")], "b": [("steam", "color", "dark"), ("music", "glass", "light"), ("stocks", "glass", "light"), ("resources", "glass", "light")]}
 def main(which):
     p = None
     for n, lk, th in sets[which]:
         c = cfg([n], lk, th, 0)
-        if p is None: p = start("after", r"D:\out\dw", **c); time.sleep(8)
+        if p is None: p = start("after", r"D:\out\dw", **c); time.sleep(8); print("Z STAT alive", p.poll()); logs(r"D:\out\dw"); send("start", ImageGrab.grab((0, sh - 300, sw, sh)))
         else: conf(**c)
         s = slots()[n]; mx = s[5]; y = s[1] + 12; ims = []; x0 = s[0] + 1; u.SetCursorPos(x0, y); time.sleep(.5); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.2); N = 13
         for i in range(N + 1):

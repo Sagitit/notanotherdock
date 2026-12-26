@@ -1253,7 +1253,9 @@ impl Bar {
             }
             let (layout, width) = line(text, weight, NAME_MOST)?;
             let r = pill(x, width.ceil() + 2.0 * pad);
-            items.push(item(if part == Part::App { "app" } else { "window" }, r, vec![Mark::Line(layout, pad + self.centring(&dwrite, text, weight, NAME_MOST, width.ceil()))]));
+            // (Another app's name fades over from the last one's.)
+            let says = if part == Part::App { text.to_string() } else { String::new() };
+            items.push(Item { says, ..item(if part == Part::App { "app" } else { "window" }, r, vec![Mark::Line(layout, pad + self.centring(&dwrite, text, weight, NAME_MOST, width.ceil()))]) });
             parts.push((part, r));
             x = r.right;
         }
