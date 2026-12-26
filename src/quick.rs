@@ -633,8 +633,15 @@ struct Quick {
     held_at: std::cell::Cell<Option<(Hit, Item, D2D_RECT_F)>>,
     held_drawn: RefCell<Option<soft::Held>>,
     held_surface: CompositionDrawingSurface,
-    held_sprite: SpriteVisual,
-    held_shards: RefCell<crate::gfx::Shards>,
+    /// The window a held control is shown in: it goes wherever the mouse does, past the panel
+    /// and on to another screen, so nothing cuts it off.
+    carry: soft::Carry,
+    /// Let go of, and still gliding home from wherever that was.
+    returning: Option<Item>,
+    /// Where it was let go of, until the glide home is set up.
+    dropped: Option<(Item, D2D_RECT_F)>,
+    /// While controls glide: each has a picture of its own, moved instead of drawn again.
+    glide: RefCell<soft::Glide>,
     /// It names the app that used the camera or the microphone just now.
     recent: Option<crate::recent::Used>,
     /// While its buttons are chosen or moved: how tall it's kept (0: as tall as it is), and how
@@ -955,17 +962,13 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             let _ = lower.StartAnimation(&HSTRING::from("Opacity"), &ex);
         }
         panel.Children().ok()?.InsertAtTop(&lower).ok()?;
-        // Over all of it, a control that's been picked up: its glass, then what's on it.
-        let held_shards = RefCell::new(crate::gfx::Shards::over(&c, &panel).ok()?);
+        // Over that, the controls while they glide, each on a picture of its own.
+        let glide_layer = c.CreateContainerVisual().ok()?;
+        let _ = glide_layer.SetIsVisible(false);
+        panel.Children().ok()?.InsertAtTop(&glide_layer).ok()?;
+        // A control that's been picked up: its picture, in a window of its own over this one.
         let held_surface = gfx.new_surface(1.0, 1.0).ok()?;
-        let held_brush = c.CreateSurfaceBrushWithSurface(&held_surface).ok()?;
-        let _ = held_brush.SetStretch(CompositionStretch::None);
-        let _ = held_brush.SetHorizontalAlignmentRatio(0.0);
-        let _ = held_brush.SetVerticalAlignmentRatio(0.0);
-        let held_sprite = c.CreateSpriteVisual().ok()?;
-        let _ = held_sprite.SetBrush(&held_brush);
-        let _ = held_sprite.SetOpacity(0.0);
-        panel.Children().ok()?.InsertAtTop(&held_sprite).ok()?;
+        let carry = soft::Carry::new(engine, hwnd, &held_surface).ok()?;
         gfx.root.Children().ok()?.InsertAtTop(&panel).ok()?;
         let stage = crate::morph::Stage::new(&c).ok()?;
         let dwrite = gfx.dwrite();
@@ -1026,8 +1029,10 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             held_at: Default::default(),
             held_drawn: RefCell::default(),
             held_surface,
-            held_sprite,
-            held_shards,
+            carry,
+            returning: None,
+            dropped: None,
+            glide: RefCell::new(soft::Glide::new(glide_layer)),
             recent: None,
             hold: 0.0,
             low_from: 0.0,
@@ -1265,16 +1270,14 @@ impl Quick {
             let spare = (self.slider_h() * may_come as f32 * s).round() as i32;
             // And room for the "Add" section to open in without moving the window.
             let adding = (self.add_h() * (1.0 - self.add_open) * s).round() as i32;
-            // While editing, also room for a control to be carried past the sides, and for rows
-            // that resizing adds: a window that moves mid-drag shows a frame out of place.
-            let (side, grow) = if self.soft && self.editing { ((soft::W * s) as i32, (soft::STEP * 4.0 * s) as i32) } else { (0, 0) };
-            let mut room = if crate::dock::opens_down(self.zone, self.dock_top, screen) {
+            // While editing, also room for rows that resizing adds: a window that moves mid-drag
+            // shows a frame out of place. (A carried control has a window of its own.)
+            let grow = if self.soft && self.editing { (soft::STEP * 4.0 * s) as i32 } else { 0 };
+            let room = if crate::dock::opens_down(self.zone, self.dock_top, screen) {
                 RECT { bottom: panel.bottom + spare + adding + grow, ..panel }
             } else {
                 RECT { top: panel.top - spare - adding - grow, ..panel }
             };
-            room.left -= side;
-            room.right += side;
             let was = self.stage.panel();
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, room, s);
             if let Some(d) = &mut self.drag {
@@ -1287,14 +1290,16 @@ impl Quick {
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
             let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 1.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
             self.round.bare(self.soft);
-            if self.soft {
+            // (Not while a control is carried or pulled: it reads the settings off the disk
+            // and copies the screen behind, and neither changes mid-drag.)
+            if self.soft && (self.drag.is_none() && self.resizing.is_none()) {
                 let cfg = crate::config::Config::load().0;
                 self.shards.get_mut().dress(&self.gfx, &cfg, s);
-                self.held_shards.get_mut().dress(&self.gfx, &cfg, s);
-            } else {
+                self.carry.shards.get_mut().dress(&self.carry.gfx, &cfg, s);
+            } else if !self.soft {
                 self.shards.get_mut().clear();
-                self.held_shards.get_mut().clear();
                 self.hide_held();
+                self.carry.shards.get_mut().clear();
             }
             moved
         }
@@ -1400,7 +1405,7 @@ impl Quick {
                     self.stage.rest(&self.glass());
                 }
             }
-            self.draw();
+            self.render();
         }
         let turning = self.turn_knob();
         // (One more frame after the last movement, to draw it at rest.)
@@ -1506,6 +1511,11 @@ impl Quick {
                 (from != *to).then_some((*tile, from))
             })
             .collect();
+        if let Some(dropped) = self.dropped.take() {
+            // (This one glides from where it was dropped, whether or not its place changed.)
+            self.moves.retain(|(t, _)| *t != dropped.0);
+            self.moves.push(dropped);
+        }
         self.add_from = Some(add_before + dy);
         self.move_grows = dy != 0.0;
         if self.move_grows {
@@ -1519,12 +1529,15 @@ impl Quick {
         self.move_anim = Some(std::time::Instant::now());
         self.frames.start(self.hwnd, WM_APP_FRAME);
         self.draw();
+        // (Making those pictures takes a moment: timed from here, its start isn't skipped.)
+        self.move_anim = Some(std::time::Instant::now());
     }
 
     /// Tiles on the move are put where they're going (the caller draws).
     fn finish_moves(&mut self) {
         self.moves.clear();
         self.move_anim = None;
+        self.returning = None;
         self.hold = 0.0;
         self.low_from = 0.0;
         self.add_from = None;
@@ -1558,7 +1571,13 @@ impl Quick {
             (w, h) = (r.right - r.left, r.bottom - r.top);
             (grab_x, grab_y) = (grab_x.min(w - h * 0.3), grab_y.min(h));
         }
-        let (l, t) = (d.at.0 - grab_x, d.at.1 - grab_y - self.lift());
+        let (mut l, mut t) = (d.at.0 - grab_x, d.at.1 - grab_y - self.lift());
+        if !self.soft {
+            // (This look draws on the panel alone: the tile stays inside it, never cut off.)
+            let panel = self.stage.panel();
+            let room = |v: f32, size: f32, all: i32| v.clamp(size * 0.03, (all as f32 - size * 1.03).max(size * 0.03));
+            (l, t) = (room(l, w, panel.right - panel.left), room(t, h, panel.bottom - panel.top));
+        }
         D2D_RECT_F { left: l, top: t, right: l + w, bottom: t + h }
     }
 
@@ -1630,11 +1649,8 @@ impl Quick {
         }
         let dropped = self.drag_rect(&d);
         self.keep();
-        self.move_tiles(|_| {});
-        // (Nothing moved, so the change above glides nothing: this one tile glides home.)
-        self.moves.retain(|(t, _)| *t != d.item);
-        self.moves.push((d.item, dropped));
-        self.draw();
+        self.dropped = Some((d.item, dropped));
+        self.move_tiles(|q| q.returning = q.soft.then_some(d.item));
         true
     }
 
@@ -1851,12 +1867,9 @@ impl Quick {
 
     /// Starts `key` moving, unless animations are off.
     fn play(&self, key: Key, m: Move) {
-        // (The Windows look has its own, quieter movements, and follows Windows' own switch.)
-        let m = match m {
-            Move::Light | Move::Turn => m,
-            _ if !self.soft => Move::Press,
-            _ => m,
-        };
+        // (The Windows look moves the same way but never past its size, and follows Windows'
+        // own switch.)
+        let m = if !self.soft && m == Move::Bounce { Move::Press } else { m };
         if !crate::motion::reduced() && (self.soft || crate::motion::windows_animates()) {
             self.moves_on.borrow_mut().start(key, m, crate::motion::msf(m.ms(), crate::motion::Kind::Popup));
             self.frames.start(self.hwnd, WM_APP_FRAME);
@@ -1894,33 +1907,48 @@ impl Quick {
         let (key, m) = match hit {
             Hit::Tile(_) => {
                 let Some(Item::Tile(tile)) = self.item_of(hit) else { return };
-                let m = match tile {
-                    Tile::Mute | Tile::NightLight | Tile::Snip => Move::Shake,
-                    Tile::DarkMode => Move::Turn,
-                    _ => Move::Bounce,
-                };
-                (Key::Item(Item::Tile(tile)), m)
+                let key = Key::Item(Item::Tile(tile));
+                // (As it shows now: a click turns it the other way.)
+                let on = self.shown.borrow().iter().any(|x| x.0 == key && x.2);
+                (key, fx::for_tile(tile, on))
             }
-            Hit::Icon(sl @ (Slider::Volume | Slider::Mic)) => (Key::Level(sl), Move::Shake),
+            Hit::Icon(sl @ Slider::Volume) => (Key::Level(sl), Move::Sweep),
+            Hit::Icon(sl @ Slider::Mic) => (Key::Level(sl), Move::Bob),
             Hit::Media(0) => (Key::Media(0), Move::Back),
             Hit::Media(2) => (Key::Media(2), Move::Forward),
             Hit::Media(i) => (Key::Media(i), Move::Bounce),
             Hit::Settings => (Key::Hit(hit), Move::Turn),
-            Hit::Power | Hit::Devices(_) => (Key::Hit(hit), Move::Bounce),
+            Hit::Devices(_) => (Key::Hit(hit), Move::Sway),
+            Hit::Power => (Key::Hit(hit), Move::Bounce),
             _ => return,
         };
         self.play(key, m);
     }
 
+    /// Draws it all again: something on it changed.
     fn draw(&self) {
-        let _ = self.paint();
-        if self.soft {
-            self.shards.borrow_mut().show(&self.gfx, &self.panel, &self.pieces.borrow());
-            let _ = self.paint_held();
-        }
+        self.glide.borrow_mut().stale = true;
+        self.render();
     }
 
-    fn paint(&self) -> Result<()> {
+    /// Shows it as it is now. While the soft look's controls glide, only where they are has
+    /// changed (and the size of one being resized), so the rest of the pictures are kept.
+    fn render(&self) {
+        if self.soft && self.move_anim.is_some() && self.edit_anim.is_none() && !self.moves_on.borrow().busy() {
+            let _ = self.paint_gliding();
+        } else {
+            self.glide.borrow_mut().hide();
+            let _ = self.paint(true);
+            if self.soft {
+                self.shards.borrow_mut().show(&self.gfx, &self.panel, &self.pieces.borrow());
+                let _ = self.paint_held();
+            }
+        }
+        self.glide.borrow_mut().stale = false;
+    }
+
+    /// Draws the panel's own picture; `controls`: the soft look's controls on it.
+    fn paint(&self, controls: bool) -> Result<()> {
         let s = self.s;
         let (dark, accent) = crate::settings::theme();
         // How round the tiles and buttons are.
@@ -1994,23 +2022,12 @@ impl Quick {
                 };
 
                 if self.soft {
-                    return self.paint_soft(&ctx, et, &in_add);
+                    return self.paint_soft(&ctx, et, &in_add, controls);
                 }
                 // Draws a symbol in `r` as it is at this moment after a click.
                 let posed = |key: Key, r: D2D_RECT_F, draw: &mut dyn FnMut() -> Result<()>| -> Result<()> {
                     let pose = self.moves_on.borrow().pose(key);
-                    if pose == fx::REST {
-                        return draw();
-                    }
-                    let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-                    let k = pose.scale;
-                    let mut was = Matrix3x2::default();
-                    ctx.GetTransform(&mut was);
-                    let sized = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cx * (1.0 - k), M32: cy * (1.0 - k) };
-                    ctx.SetTransform(&(sized * Matrix3x2::rotation(pose.turn, cx, cy) * was));
-                    let done = draw();
-                    ctx.SetTransform(&was);
-                    done
+                    fx::posed(&ctx, pose, r, 18.0 * s, &mut |_| draw())
                 };
 
                 // Your tiles, then (while choosing) the ones you could add, fading in.
@@ -2504,7 +2521,7 @@ mod tile_tests {
         let r = panel.rect(Hit::Spare(panel.spares().len() - 1));
         assert_eq!(panel.hit((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0), Some(Hit::Spare(panel.spares().len() - 1)));
         assert!(r.bottom <= (panel.stage.panel().bottom - panel.stage.panel().top) as f32);
-        panel.paint().unwrap();
+        panel.paint(true).unwrap();
 
         panel.toggle_editing();
         assert_eq!(panel.s, normal_scale);
@@ -2535,7 +2552,7 @@ mod tile_tests {
         panel.layout();
         for mode in Mode::ALL {
             panel.power_mode = Some(ConfiguredMode { supply: Supply::PluggedIn, mode });
-            panel.paint().unwrap();
+            panel.paint(true).unwrap();
         }
         let r = panel.rect(Hit::Tile(1));
         let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
