@@ -967,13 +967,35 @@ fn thumb_file(id: &str, url: &str) -> PathBuf {
     dir().join("thumbs").join(format!("{id}-{stamp:016x}"))
 }
 
+/// A download that fails is tried twice more, a little later each time: a moment without a
+/// connection shouldn't leave a picture grey until the page is opened again.
+fn tried_again<T>(mut get: impl FnMut() -> Result<T, String>, mut wait: impl FnMut(u64)) -> Result<T, String> {
+    get().or_else(|_| {
+        wait(1_000);
+        get()
+    }).or_else(|_| {
+        wait(4_000);
+        get()
+    })
+}
+
+#[test]
+fn a_failed_download_is_tried_twice_more() {
+    let mut calls = 0;
+    let got = tried_again(|| { calls += 1; if calls < 3 { Err("no".to_string()) } else { Ok(calls) } }, |_| ());
+    assert_eq!(got, Ok(3));
+    calls = 0;
+    assert!(tried_again(|| -> Result<(), String> { calls += 1; Err("no".into()) }, |_| ()).is_err());
+    assert_eq!(calls, 3);
+}
+
 fn small((id, w, h): &(String, u32, u32), url: &str) -> Result<Picture, String> {
     // (A file of one's own has its small picture made when it's added.)
     let path = if id.starts_with(OWN) { dir().join("thumbs").join(id) } else { thumb_file(id, url) };
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(_) => {
-            let bytes = crate::net::get(url, THUMB_MAX, "image/*")?;
+            let bytes = tried_again(|| crate::net::get(url, THUMB_MAX, "image/*"), |ms| std::thread::sleep(std::time::Duration::from_millis(ms)))?;
             let _ = std::fs::create_dir_all(dir().join("thumbs"));
             let _ = write(&path, &bytes);
             bytes
