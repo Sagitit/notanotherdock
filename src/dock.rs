@@ -78,8 +78,9 @@ const SOFT_SLIDE_MS: u32 = 300;
 /// How often (ms): about thirty pictures a second.
 const LIVELY_MS: u32 = 33;
 const AWAY_MS: u32 = 500;
-/// The least time between two pictures of them (see `Dock::on_flow_frame`).
-const LIVELY_GAP: std::time::Duration = std::time::Duration::from_micros(5500);
+/// The least time between two pictures of bubbles: at most 60 a second, evenly spaced on any
+/// screen (every 4th frame at 240 Hz, every 3rd, so 48, at 144).
+pub(crate) const LIVELY_GAP: std::time::Duration = std::time::Duration::from_micros(14_500);
 /// The Recycle Bin's picture, as an icon "path": BIN_ICON + "full" or "empty".
 pub(crate) const BIN_ICON: &str = "::bin-";
 

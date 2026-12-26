@@ -598,6 +598,8 @@ struct Menu {
     folding: Vec<(usize, std::time::Instant, f32)>,
     frames: crate::frames::FrameClock,
     last_frame: Option<std::time::Instant>,
+    /// When the menu's frame clock last drew it.
+    drawn_at: std::time::Instant,
     /// The text box being typed in: its id and its text so far.
     editing: Option<(usize, crate::textedit::TextEdit)>,
     /// The key that opened a text box (Space, Enter, an arrow), until it's let go: the spaces
@@ -1114,6 +1116,7 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
             folding: Vec::new(),
             frames: crate::frames::FrameClock::new(),
             last_frame: None,
+            drawn_at: std::time::Instant::now(),
             editing: None,
             opener: None,
         })
@@ -2246,7 +2249,7 @@ impl Menu {
         let dt = self.last_frame.map(|t| now.saturating_duration_since(t).as_secs_f32()).unwrap_or(0.0);
         self.last_frame = Some(now);
         // (The widgets' cards take 0.7 s to grow into place.)
-        let mut busy = self.born.elapsed().as_millis() < 750 && self.entries.iter().any(Entry::grows) || self.fizzes();
+        let mut busy = self.born.elapsed().as_millis() < 750 && self.entries.iter().any(Entry::grows);
         let mut ease = |v: &mut f32, target: f32, rate: f32| {
             *v = eased_value(*v, target, rate, dt);
             if (target - *v).abs() < 0.01 {
@@ -2313,9 +2316,14 @@ impl Menu {
                 self.pressed = held.and_then(|at| self.rows.iter().position(|r| r.at == at));
             }
         }
-        self.fit_height();
-        self.draw();
-        if !busy {
+        // (With nothing but bubbles moving, it's drawn no more often than they are on the dock.)
+        let fizzing = self.fizzes();
+        if busy || !fizzing || self.drawn_at.elapsed() >= crate::dock::LIVELY_GAP {
+            self.drawn_at = now;
+            self.fit_height();
+            self.draw();
+        }
+        if !busy && !fizzing {
             self.frames.stop();
             self.last_frame = None;
         }

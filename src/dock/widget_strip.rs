@@ -477,7 +477,6 @@ impl Dock {
             return;
         }
         let quick = self.strip.slots.iter().any(|w| w.widget.quick()) && !self.away();
-        // (Screens faster than 165 Hz get every other frame: 120 a second on one of 240.)
         let due = quick && self.strip.lively_at.elapsed() >= LIVELY_GAP;
         if due {
             self.strip.lively_at = std::time::Instant::now();
