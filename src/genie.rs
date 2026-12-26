@@ -85,6 +85,14 @@ pub fn time(minimizing: bool, p: f32) -> f32 {
     if minimizing { p } else { 1.0 - p.powf(1.0 / OUT) }
 }
 
+/// Aim inside the painted tile. Hover grows the slot inward from its outer edge,
+/// so this part of the resting slot stays covered even as the icon grows or settles.
+/// Keep a little depth for the last rows and leave room for rounded sides.
+pub fn landing(side: bool, (x, y, w, h): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+    let (dx, dy) = if side { (0.4, 0.2) } else { (0.2, 0.4) };
+    (x + dx * w, y + dy * h, (1.0 - 2.0 * dx) * w, (1.0 - 2.0 * dy) * h)
+}
+
 impl Genie {
     pub fn new(minimizing: bool, window: (f32, f32), icon: (f32, f32)) -> Genie {
         let back = icon.0 + icon.1 < window.0 + window.1;
@@ -96,6 +104,18 @@ impl Genie {
             reach: reach.max(1.0),
             deep: icon.1 - icon.0,
             minimizing,
+        }
+    }
+
+    /// The outermost row at arrival, in effect-window coordinates. Before the
+    /// funnel forms even a whole window can extend past it, as can overlapping folds.
+    pub fn clip(&self, side: bool, w: f32, h: f32) -> (f32, f32, f32, f32) {
+        let end = self.far + self.toward * (self.reach + self.deep);
+        match (side, self.toward < 0.0) {
+            (false, false) => (0.0, 0.0, w, end),
+            (false, true) => (0.0, end, w, h),
+            (true, false) => (0.0, 0.0, end, h),
+            (true, true) => (end, 0.0, w, h),
         }
     }
 
@@ -169,6 +189,36 @@ mod tests {
                     assert!((lines[0].at - area.0).abs() < 0.05 && (lines[64].at - area.1).abs() < 0.05, "{window:?} {area:?} {lines:?}");
                     assert!(lines.iter().all(|l| (l.width - width).abs() < 1.0));
                     assert!(lines.windows(2).all(|l| l[1].at >= l[0].at));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_funnel_and_its_clip_end_inside_the_tile_on_every_edge() {
+        // A 48 DIP slot at 125%. The open window extends all the way behind the dock.
+        for side in [false, true] {
+            for back in [false, true] {
+                let start = if back { 12.0 } else { 928.0 };
+                let slot = if side { (start, 470.0, 60.0, 60.0) } else { (470.0, start, 60.0, 60.0) };
+                let (x, y, w, h) = landing(side, slot);
+                let (near, depth, width) = if side { (x, w, h) } else { (y, h, w) };
+                for minimizing in [false, true] {
+                    let g = Genie::new(minimizing, (0.0, 1000.0), (near, near + depth));
+                    let (l, t, r, b) = g.clip(side, 1000.0, 1000.0);
+                    let (low, high) = if side { (l, r) } else { (t, b) };
+                    let end = if back { low } else { high };
+                    assert_eq!(if back { high } else { low }, if back { 1000.0 } else { 0.0 });
+                    let row = if back { 0.0 } else { 1000.0 };
+                    let at = |time| g.line(row, (500.0, 1000.0), (500.0, width), time).at;
+                    let finish = if minimizing { 1.0 } else { 0.0 };
+                    assert!((at(finish) - end).abs() < 0.01);
+                    assert!(at(1.0 - finish) < low || at(1.0 - finish) > high);
+                    // Even a circular tile, inset by 4%, covers both ends of the line.
+                    for zoom in [1.0, 1.6, 2.5, 4.0] {
+                        let centre = if back { start + 30.0 * zoom } else { start + 60.0 - 30.0 * zoom };
+                        assert!((end - centre).hypot(width / 2.0) < 0.46 * 60.0 * zoom);
+                    }
                 }
             }
         }

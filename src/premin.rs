@@ -182,8 +182,8 @@ pub fn start() {
                 if let Ok(mut frames) = FRAMES.lock() {
                     frames.press = Some((root.0 as isize, pressed, tabbed(&crate::apps::class_name(root))));
                 }
-                crate::minanim::quiet_windows_animation();
-                crate::premin_pressed(root);
+                let press = crate::minanim::quiet_windows_animation();
+                crate::premin_pressed(root, press);
                 // Only likely the button: the cover is ready for when the window goes, but isn't shown
                 // before (it would hide what the click does instead).
                 if !sure { continue; }

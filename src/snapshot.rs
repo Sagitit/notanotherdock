@@ -768,7 +768,8 @@ pub fn screen(area: RECT, dock: HWND) -> Option<Snap> {
 pub enum Purpose {
     Preview,
     Foreground,
-    PreMinimize,
+    /// Which temporary suspension of Windows animation this press belongs to.
+    PreMinimize(u32),
 }
 
 #[derive(Default)]
@@ -789,9 +790,19 @@ const CAPTURE_STALL: Duration = Duration::from_secs(2);
 const CAPTURE_THREADS: usize = 6;
 
 impl CaptureQueue {
+    /// The minimize event may beat the worker's posted message to the main thread.
+    /// Take only a finished press capture for this window. Leave all other jobs alone.
+    fn take_press(&mut self, window: isize) -> Option<(u32, Snap)> {
+        let (Purpose::PreMinimize(_), _) = self.in_flight.get(&window)? else { return None };
+        let index = self.ready.iter().position(|(h, _, snap, _)| *h == window && snap.is_some())?;
+        let (_, pid, snap, _) = self.ready.remove(index)?;
+        self.in_flight.remove(&window);
+        Some((pid, snap?))
+    }
+
     fn begin(&mut self, window: isize, purpose: Purpose) -> bool {
         if let Some((current, _)) = self.in_flight.get_mut(&window) {
-            if purpose == Purpose::PreMinimize || *current == Purpose::Preview {
+            if matches!(purpose, Purpose::PreMinimize(_)) || *current == Purpose::Preview {
                 *current = purpose;
             }
             return false;
@@ -807,16 +818,20 @@ impl CaptureQueue {
 
 /// PrintWindow can wait for the target's UI thread. Keep at most one worker per target
 /// and bound the total so a stalled window can't block Not Another Dock's own UI or spawn workers indefinitely.
-pub fn capture_soon(hwnd: HWND, notify: HWND, msg: u32, purpose: Purpose) {
-    if !CAPTURE_WINDOWS.load(Ordering::Relaxed) || crate::apps::is_dock_settings(hwnd) { return; }
+/// True when a worker will report back, including one already working for this window.
+pub fn capture_soon(hwnd: HWND, notify: HWND, msg: u32, purpose: Purpose) -> bool {
+    if !CAPTURE_WINDOWS.load(Ordering::Relaxed) || crate::apps::is_dock_settings(hwnd) { return false; }
     let pid = owner_pid(hwnd);
     // A window that has stopped responding would only tie up a worker.
     if pid == 0 || unsafe { IsIconic(hwnd).as_bool() || IsHungAppWindow(hwnd).as_bool() } {
-        return;
+        return false;
     }
     let (h, n) = (hwnd.0 as isize, notify.0 as isize);
-    if !CAPTURES.lock().unwrap().begin(h, purpose) {
-        return;
+    {
+        let mut queue = CAPTURES.lock().unwrap();
+        if !queue.begin(h, purpose) {
+            return queue.in_flight.contains_key(&h);
+        }
     }
     let worker = std::thread::Builder::new().name("Harbor window capture".into()).spawn(move || {
         let hwnd = HWND(h as *mut _);
@@ -839,23 +854,37 @@ pub fn capture_soon(hwnd: HWND, notify: HWND, msg: u32, purpose: Purpose) {
     });
     if worker.is_err() {
         CAPTURES.lock().unwrap().in_flight.remove(&h);
+        return false;
+    }
+    true
+}
+
+/// Pick up a picture already taken before minimize, without waiting for PrintWindow.
+pub fn collect_press(hwnd: HWND) {
+    let taken = CAPTURES.lock().ok().and_then(|mut q| q.take_press(hwnd.0 as isize));
+    if let Some((pid, snap)) = taken
+        && owner_pid(hwnd) == pid && crate::premin::current(hwnd, snap.taken)
+        && newer(cached(hwnd, pid).map(|c| c.taken), snap.taken) {
+        keep(hwnd, pid, Arc::new(snap));
+        crate::minanim::log("minimize: collected window capture at event");
     }
 }
 
 /// Keeps a finished window-only capture on the main thread.
 pub fn take_ready() -> Option<(HWND, Purpose, bool)> {
-    let (h, pid, snap, purpose) = {
+    let (h, pid, snap, started, purpose) = {
         let mut pending = CAPTURES.lock().ok()?;
-        let (h, pid, snap, _) = pending.ready.pop_front()?;
+        let (h, pid, snap, started) = pending.ready.pop_front()?;
         let (purpose, _) = pending.in_flight.remove(&h)?;
-        (h, pid, snap, purpose)
+        (h, pid, snap, started, purpose)
     };
     let hwnd = HWND(h as *mut _);
-    if purpose == Purpose::PreMinimize && snap.as_ref().is_some_and(|s| !crate::premin::current(hwnd, s.taken)) {
-        // An earlier in-flight capture was promoted to PreMinimize. Retry
-        // once its worker slot is free, without blocking the input thread.
+    if let Purpose::PreMinimize(press) = purpose && !crate::premin::current(hwnd, started) {
+        // A promoted worker started before the press. Even a failed attempt belongs to
+        // the old tab: give the actual press its own chance once the slot is free.
         if owner_pid(hwnd) == pid && !unsafe { IsIconic(hwnd) }.as_bool() {
-            crate::premin_pressed(hwnd);
+            crate::minanim::log("minimize button: retrying pre-press capture");
+            crate::premin_pressed(hwnd, press);
         }
         return Some((hwnd, Purpose::Preview, false));
     }
@@ -1444,11 +1473,31 @@ mod tests {
     }
 
     #[test]
+    fn minimize_collects_only_its_completed_press() {
+        let mut q = CaptureQueue::default();
+        assert!(q.begin(1, Purpose::Preview));
+        assert!(q.begin(2, Purpose::PreMinimize(7)));
+        assert!(q.take_press(2).is_none());
+        for h in [1, 2] {
+            q.ready.push_back((h, h as u32, Some(frame(16, 12, 100)), Instant::now()));
+        }
+        assert!(q.take_press(1).is_none());
+        assert_eq!(q.take_press(2).unwrap().0, 2);
+        assert!(q.take_press(2).is_none());
+        assert!(q.in_flight.contains_key(&1) && !q.in_flight.contains_key(&2));
+        assert_eq!(q.ready.len(), 1);
+        assert_eq!(q.ready[0].0, 1);
+    }
+
+    #[test]
     fn capture_queue_deduplicates_targets_and_bounds_worker_count() {
         let mut queue = CaptureQueue::default();
         assert!(queue.begin(1, Purpose::Preview));
-        assert!(!queue.begin(1, Purpose::PreMinimize));
-        assert!(queue.in_flight[&1].0 == Purpose::PreMinimize);
+        assert!(!queue.begin(1, Purpose::PreMinimize(1)));
+        assert!(queue.in_flight[&1].0 == Purpose::PreMinimize(1));
+        assert!(!queue.begin(1, Purpose::PreMinimize(2)));
+        assert!(!queue.begin(1, Purpose::Foreground));
+        assert!(queue.in_flight[&1].0 == Purpose::PreMinimize(2));
         assert!(queue.begin(2, Purpose::Foreground));
         assert!(queue.begin(3, Purpose::Foreground));
         assert!(queue.begin(4, Purpose::Foreground));
@@ -1563,8 +1612,8 @@ mod tests {
         for key in 1..=CAPTURE_THREADS as isize {
             queue.in_flight.insert(key, (Purpose::Foreground, long_ago));
         }
-        assert!(!queue.begin(99, Purpose::PreMinimize));
+        assert!(!queue.begin(99, Purpose::PreMinimize(1)));
         queue.in_flight.remove(&1);
-        assert!(queue.begin(99, Purpose::PreMinimize));
+        assert!(queue.begin(99, Purpose::PreMinimize(1)));
     }
 }
