@@ -12,3 +12,6 @@ sub("src/widgets/battery.rs", "fn read_devices() -> Option<Vec<Device>> {", '''f
         return Some(set.split(',').filter_map(|d| { let mut f = d.split(':'); let (n, p, c) = (f.next()?, f.next()?.parse().ok()?, f.next()? == "1");
             Some(Device { id: n.into(), name: n.into(), percent: p, charging: c, kind: kind(n), hidden: false }) }).collect());
     }''')
+sub("src/settings.rs", "            navigation: Navigation {\n                page: 0,\n                sub: Some(first_tab(0)),", """            navigation: Navigation {
+                page: std::env::var("PAGE").ok().and_then(|p| p.split(':').next()?.parse().ok()).unwrap_or(0),
+                sub: match std::env::var("PAGE") { Ok(p) => p.split(':').nth(1).and_then(|c| c.parse().ok()), Err(_) => Some(first_tab(0)) },""")
