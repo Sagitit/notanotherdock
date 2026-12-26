@@ -4,7 +4,7 @@ look = sys.argv[1]
 out = r"D:\out\d"
 u.SystemParametersInfoW(0x9F, 1, None, 1); time.sleep(4)
 u.SystemParametersInfoW(0x1043, 0, H(1), 0)
-os.environ["DEVS"] = "MX mouse:84:0"
+os.environ["DEVS"] = "MX mouse:84:0,MX keys:62:0,Headset:35:0"
 off = {k: False for k in wid if isinstance(wid[k], bool)}
 def cfg(name):
     m = dict(background_color="liquid", liquid_widgets=look, liquid_bend=23.0, liquid_blur=1.0, liquid_rim=45.0, liquid_dark=9.0) if look in ("color", "glass") else dict(background_color="system", widget_style=look)
@@ -18,7 +18,7 @@ for name, key_ in (("weather", "Weather"), ("battery_hub", "Battery"), ("stocks"
         left = (r[0] + r[2]) / 2 < 960
         edge = r[0] + 2 if left else r[2] - 3
         out_ = -1 if left else 1
-        box = (max(r[0] - 70, 0), 1005, min(r[2] + 70, 1920), 1080)
+        box = (max(r[0] - 160, 0), 1005, min(r[2] + 160, 1920), 1080)
         shots = []
         for dist in (500, -500):
             u.SetCursorPos(edge, y); time.sleep(.4); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.15)
