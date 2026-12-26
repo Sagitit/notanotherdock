@@ -4821,7 +4821,7 @@ fn hidden_behaviour_tabs() {
         assert!(matches!(page.keyboard_activate(), Some(Action::Button("save_profile"))));
         page.focus_next(true);
         assert!(matches!(page.keyboard_activate(), Some(Action::Button("import_settings"))));
-        for i in 1..PAGES.len() {assert!(page.nav_rect(i-1).bottom <= page.nav_rect(i).top);}
+        for pair in NAV_ORDER.windows(2) {assert!(page.nav_rect(pair[0]).bottom <= page.nav_rect(pair[1]).top);}
         // On every page the three window buttons hand their command back to be sent after the
         // page has drawn, never from inside it.
         for p in 0..PAGES.len() {
