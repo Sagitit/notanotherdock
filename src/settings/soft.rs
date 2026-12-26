@@ -355,8 +355,11 @@ impl Pen<'_> {
         let corner = (left.floor(), top.floor());
         let each = (right - left) / words.count.max(1) as f32;
         let middle = (((on.left + on.right) / 2.0).round(), ((on.top + on.bottom) / 2.0).round());
+        // (The bar's own colour, worked out once: nearly every look is well inside it.)
+        let inside = lens::over(page, text, fill);
         let drop = maps[at].1.paint(middle, &|p: (f32, f32), q: (f32, f32)| {
-            let on_bar = lens::over(page, text, fill * cover(p));
+            let covered = cover(p);
+            let on_bar = if covered >= 1.0 { inside } else { lens::over(page, text, fill * covered) };
             let name = ((q.0 - left) / each).floor();
             lens::whole(words.over(lens::over(on_bar, [1.0; 3], solid), q.0 - corner.0, q.1 - corner.1, name == lit as f32))
         });

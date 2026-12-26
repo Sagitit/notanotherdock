@@ -193,6 +193,13 @@ impl Map {
             if p.cover > 0.0 {
                 for l in &self.looks[p.first as usize..p.first as usize + p.count as usize] {
                     let c = under((at.0 + l.page.0, at.1 + l.page.1), (at.0 + l.words.0, at.1 + l.words.1));
+                    // (Most of the drop is one look that takes everything.)
+                    if l.channels == RED | GREEN | BLUE | SOLID {
+                        for (sum, v) in seen.iter_mut().zip(c) {
+                            *sum += v * l.share;
+                        }
+                        continue;
+                    }
                     for (i, sum) in seen.iter_mut().enumerate() {
                         if l.channels & (1 << i) != 0 {
                             *sum += c[i] * l.share;
