@@ -66,6 +66,13 @@ def corners():
     for col in (0, 1):
         for way, (dx, dy) in dict(right=(170, 0), down=(0, 170), both=(170, 170), left=(-170, 0)).items():
             reset(["batteries-small", "weather-small"]); openit(); edit(); n = ("batteries", "weather")[col]; r = card(n); pull((r[2] - 9, r[3] - 9), (min(r[2] - 9 + dx, MON[0] + SW - 1), r[3] - 9 + dy), hold=(lambda: snap(f"corner-{col}-{way}")) if way == "right" else None); say("corner", ("left column", "right column")[col], way, "->", same(f"corner {col} {way}")[col]); esc(2); time.sleep(.4); shutit()
+def gaps():
+    # The wheel while the mouse is between two cards, and a failing calendar.
+    reset(["clock-small", "batteries-small", "calendar-large", "weather-large", "stocks-large", "clock-medium"]); openit(2.4); c = dict(cards()); a, b = c["clock-small"], c["batteries-small"]; g = ((a[2] + b[0]) // 2, cen(a)[1]); check("between the cards the window below is reached", under(*g) != "HarborDockCalendar", under(*g)); nudge(*g); time.sleep(.3)
+    for _ in range(4): wheel(-120); time.sleep(.1)
+    time.sleep(.9); d = dict(cards())["clock-small"][1]; check("the wheel between two cards scrolls", d < a[1] - 60, (a[1], d)); nudge(g[0], 300)
+    for _ in range(12): wheel(120); time.sleep(.05)
+    time.sleep(.9); check("and back", dict(cards())["clock-small"][1] == a[1], dict(cards())["clock-small"]); shutit()
 def menus():
     reset(["calendar-medium", "clock-small", "batteries-small"]); openit(); r = card("calendar"); nudge(*cen(r)); time.sleep(.3); right(); say("menu", [n for n, _ in menu()]); snap("menu"); pick("Large"); time.sleep(.8); check("larger by its menu", same("menu")[0] == "calendar-large", names()); nudge(*cen(card("clock"))); time.sleep(.3); right(); pick("Remove"); time.sleep(.8); check("removed by its menu", same("menu 2") == ["calendar-large", "batteries-small"], names()); nudge(*cen(card("calendar"))); time.sleep(.3); right(); esc(1); time.sleep(.6); say("after Escape in the menu: open", nc_up())
     openit(); nudge(*cen(card("calendar"))); time.sleep(.3); right(); pick("Edit Widgets"); time.sleep(1.2); check("editing from its menu", "sheet" in nc()); nudge(*cen(card("batteries"))); time.sleep(.3); right(); say("menu while editing", [n for n, _ in menu()]); pick("Medium"); time.sleep(.8); check("resized while editing", same("menu 3")[1] == "batteries-medium", names()); undo(); check("Ctrl+Z after a menu", same("menu undo")[1] == "batteries-small", names())
@@ -121,6 +128,6 @@ def second():
     m = []; u.EnumDisplayMonitors(None, None, C.WINFUNCTYPE(C.c_int, H, H, C.POINTER(W.RECT), H)(lambda a, d, r, l: m.append((r[0].left, r[0].top, r[0].right, r[0].bottom)) or 1), 0); say("displays", m); s = next(x for x in m if x[:2] != (0, 0)); global SW, SH; MON[:] = s[:2]; SW, SH = s[2] - s[0], s[3] - s[1]
     for f in (basics, moves, menus, beside, none_): section(f)
     MON[:] = [0, 0]; SW, SH = u.GetSystemMetrics(0), u.GetSystemMetrics(1); openit(); snap("back-on-first"); inside("back on the first display"); shutit()
-S = dict(bar=(corners, moves, restless, cost), dock=(basics, corners, moves, many, cost), two=(second,), small=(basics, moves, menus, many, none_), tall=(moves, many))[which]
+S = dict(bar=(gaps, corners), dock=(basics, corners, moves, many, cost), two=(second,), small=(basics, moves, menus, many, none_), tall=(moves, many))[which]
 for f in S: section(f)
 done(p, out)

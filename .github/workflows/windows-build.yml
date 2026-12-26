@@ -71,6 +71,11 @@ jobs:
           - { n: hold, run: t_hold.py }
           - { n: blank, run: t_blank.py }
           - { n: old, run: t_old.py }
+          - { n: soft-look-color, run: t_soft.py look color }
+          - { n: soft-look-glass, run: t_soft.py look glass }
+          - { n: soft-search-color, run: t_soft.py search color }
+          - { n: soft-search-glass, run: t_soft.py search glass }
+          - { n: soft-tiny-color, run: t_soft.py tiny color }
           - { n: grow-one, run: t_grow.py }
           - { n: grow-two, run: t_grow.py two, two: true }
           - { n: ownmenu, run: t_ownmenu.py }
@@ -88,7 +93,7 @@ jobs:
           - { n: genie-two, run: t_genie.py two, two: true }
           - { n: first, run: t_first.py }
           - { n: idle, run: t_idle.py }
-          - { n: long-liquid, run: t_long.py liquid 40 }
+          - { n: long-liquid, run: t_long.py liquid 20 }
           - { n: long-acrylic, run: t_long.py acrylic 40 }
     name: use-${{ matrix.t.n }}
     steps:

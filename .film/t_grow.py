@@ -138,5 +138,5 @@ def shootall(name, act, secs=1.2):
     keep = keep[:12]; w, h = VW // 4, VH // 4; sh = Image.new("RGB", (4 * (w + 4), -(-len(keep) // 4) * (h + 4)))
     for i, g in enumerate(keep): sh.paste(g.resize((w, h), Image.LANCZOS), (i % 4 * (w + 4), i // 4 * (h + 4)))
     send(name, sh)
-for f in ((second,) if two else (often,)): section(f)
+for f in ((second,) if two else (ways, typing)): section(f)
 done(p, out)

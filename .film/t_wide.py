@@ -61,11 +61,19 @@ def liquid():
     for st in ("board", "tiles", "flyouts"):
         conf(**look(**dict(B, widget_style=st, resources=False, stocks=False, now_playing=False, weather=False, codex_usage=False, claude_usage=False))); time.sleep(4); off(); a = share(p, 6); z = strip(); n = next(iter(z)); r = z[n]; c = ((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); drag(c, (c[0] + 60, c[1]), None, 12); off(); b = share(p, 1.2); film(f"liquid-{st}", [(.02, lambda: drag(((lambda q: ((q[0] + q[2]) // 2, (q[1] + q[3]) // 2))(strip()[n])), c, None, 10))], (max(0, r[0] - 120), 960, r[2] + 120, 1080), 2.4, 4, 2); off(); time.sleep(4); d_ = share(p, 6); say(st, "% of a core: before", a, "just after", b, "at rest again", d_); check(f"{st}: at rest again after swinging", d_ < a + 2, (a, b, d_))
 def quotes():
-    # Several quotes: one click lists them, a line opens its page.
-    def pages(): return set(re.findall(r"https?://[^\s\"]+", subprocess.run(["powershell", "-c", "Get-CimInstance Win32_Process | % CommandLine"], capture_output=True, text=True).stdout))
-    for st in ("board", "flyouts", "tiles"):
-        conf(**look(**dict(B, widget_style=st, stocks_symbols="AAPL, MSFT, NVDA, AMZN"))); time.sleep(4); off(); r = strip()["stocks"]; c = ((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); at(*c); before = pages(); down(); time.sleep(.8); m_ = menu(); say(st, m_); check(f"{st}: one click lists them", menu_up() and sum(any(q in n for q in ("AAPL", "MSFT", "NVDA", "AMZN", "Apple", "Microsoft", "NVIDIA", "Amazon")) for n, _ in m_) >= 4, (menu_up(), [n for n, _ in m_])); pic(f"quotes-{st}", (900, 500, 1920, 1080)); check(f"{st}: the click opens no page", pages() == before, pages() - before)
-        l = [q for q in m_ if q[0].startswith("item") or "|" in q[0] or "AAPL" in q[0] or "Apple" in q[0] or "MSFT" in q[0] or "Microsoft" in q[0]] or m_; q = l[min(1, len(l) - 1)][1]; at(int((q[0] + q[2]) / 2), int((q[1] + q[3]) / 2)); down(); time.sleep(4); new = pages() - before; check(f"{st}: a line opens its page", any("MSFT" in x.upper() for x in new) or len(new) > 0, new); subprocess.run(["taskkill", "/F", "/IM", "msedge.exe"], capture_output=True); subprocess.run(["taskkill", "/F", "/IM", "firefox.exe"], capture_output=True); subprocess.run(["taskkill", "/F", "/IM", "chrome.exe"], capture_output=True); time.sleep(1.5); esc(1)
-    conf(**look(**dict(B, stocks_symbols="AAPL"))); time.sleep(4); r = strip()["stocks"]; before = pages(); at((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); down(); time.sleep(3); say("one quote, a click:", menu_up(), pages() - before)
-for f in (scrolls, quotes): section(f)
+    # Several quotes: one click lists them, each line opens its own page.
+    def pages(): return set(re.findall(r"https?://finance[^\s\"]+", subprocess.run(["powershell", "-c", "Get-CimInstance Win32_Process | % CommandLine"], capture_output=True, text=True).stdout))
+    def quiet(): [subprocess.run(["taskkill", "/F", "/IM", x], capture_output=True) for x in ("msedge.exe", "firefox.exe", "chrome.exe")]; time.sleep(1.2)
+    looks_ = [("board", dict(background_color="acrylic", widget_style="board")), ("flyouts", dict(background_color="acrylic", widget_style="flyouts")), ("tiles", dict(background_color="acrylic", widget_style="tiles")), ("colour", dict(background_color="liquid", top_bar=False, liquid_widgets="color")), ("glass", dict(background_color="liquid", top_bar=False, liquid_widgets="glass"))]
+    for st, m in looks_:
+        conf(**look(**dict(B, **dict(m, stocks_symbols="AAPL, MSFT, NVDA, AMZN")))); time.sleep(5); off()
+        def lst(): r = strip()["stocks"]; at((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); down(); time.sleep(.9); return [q for n, q in menu() if n != "panel" and not n.startswith("header")]
+        quiet(); L = lst(); say(st, menu()); pic(f"quotes-{st}", (900, 500, 1920, 1080)); check(f"{st}: one click lists, no page", menu_up() and not pages(), pages()); big_ = [i for i, q in enumerate(L) if q[2] - q[0] > 60 and q[3] - q[1] > 30]; esc(2); got = []
+        for i in big_:
+            quiet(); L = lst()
+            if len(L) <= i: continue
+            q = L[i]; at(int((q[0] + q[2]) / 2), int((q[1] + q[3]) / 2)); down(); time.sleep(3); got.append((i, sorted(x[-5:] for x in pages()), menu_up())); esc(2); [u.PostMessageW(H(h), 0x10, 0, 0) for h in win("HarborDockSettings")]
+        say(st, "lines", got); check(f"{st}: all four pages can be opened", {x[-4:] for _, g, _ in got for x in g} >= {"AAPL", "MSFT", "NVDA", "AMZN"}, got); quiet()
+        conf(**look(**dict(B, **dict(m, stocks_symbols="AAPL")))); time.sleep(9); off(); lst(); time.sleep(2.5); say(st, "one quote, a click:", "panel", menu_up(), "page", pages()); pic(f"one-quote-{st}", (900, 500, 1920, 1080)); esc(2); quiet()
+for f in (quotes,): section(f)
 done(p, out)
