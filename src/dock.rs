@@ -1657,7 +1657,6 @@ impl Dock {
                 };
                 glide_firm(&c, &it.props, "R", &mut it.r, to, dur);
                 glide_firm(&c, &it.props, "A", &mut it.appear, 0.0, dur);
-                set(&it.props, "C", 0.0);
             }
             self.gone.push(it);
         }
