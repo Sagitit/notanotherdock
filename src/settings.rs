@@ -4368,13 +4368,27 @@ impl Settings {
     }
 }
 
+thread_local! {
+    /// One of this window's own menus is showing.
+    static OWN_MENU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Shows a drop-down's choices in the dock's own glass menu, dropping down from the box;
 /// returns the one picked.
 fn choose(hwnd: HWND, options: &[(String, String)], current: &str, anchor: RECT, min_w: f32) -> Option<String> {
     let engine = with(|s| s.gfx.engine())?;
     let entries = options.iter().enumerate().map(|(k, (value, label))| crate::menu::Entry::tick(k + 1, label, value == current)).collect();
-    let picked = crate::menu::drop_down(&engine, hwnd, entries, anchor, min_w)?;
-    picked.checked_sub(1).and_then(|k| options.get(k)).map(|o| o.0.clone())
+    // The menu takes the keyboard, but it's part of this window: the window goes on looking
+    // like the one in use. (Gone to another app instead, it's told so afterwards.)
+    OWN_MENU.with(|m| m.set(true));
+    let picked = crate::menu::drop_down(&engine, hwnd, entries, anchor, min_w);
+    OWN_MENU.with(|m| m.set(false));
+    unsafe {
+        if GetForegroundWindow() != hwnd {
+            SendMessageW(hwnd, WM_NCACTIVATE, WPARAM(0), LPARAM(0));
+        }
+    }
+    picked?.checked_sub(1).and_then(|k| options.get(k)).map(|o| o.0.clone())
 }
 
 fn run(hwnd: HWND, action: Action) {
@@ -4592,6 +4606,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
                 result
             }
+            // Its own menu taking the keyboard doesn't make it the window left behind.
+            WM_NCACTIVATE if wp.0 == 0 && OWN_MENU.with(std::cell::Cell::get) => DefWindowProcW(hwnd, msg, WPARAM(1), lp),
             WM_SIZE => {
                 with(|s| {
                     if wp.0==SIZE_MINIMIZED as usize {
