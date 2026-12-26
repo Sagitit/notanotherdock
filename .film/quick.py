@@ -78,7 +78,7 @@ def clicks():
     press("t:DarkMode", 1.4); press("t:DarkMode", 1.4)
 def editmode():
     open_panel()
-    for n in (1.0, 1.0, 1.0, .16, .16, .16, .16, 1.0, 1.0): press("edit", n)
+    for n in (1.0, 1.0, 1.0, .16, .16, .16, .16, 1.0): press("edit", n)
     press("edit", 1.0); press("t:Snip", 1.0); press("spare0", 1.0); press("edit", 1.2)
     try: print("Z STAT edit-frames", open(r"D:\edit.txt").read().replace("\n", "; "), flush=True)
     except FileNotFoundError: print("Z STAT edit-frames none")
@@ -128,3 +128,24 @@ def rect_of():
 scene("windows", windows)
 print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True)
 logs(r"D:\out\qs")
+# Liquid glass again, grown up from the dock (no bar at the top): Edit Controls, adding, removing.
+time.sleep(2)
+for f in (r"D:\qs.txt", r"D:\spots.txt", r"D:\edit.txt"):
+    if os.path.exists(f): os.remove(f)
+p = start("after", r"D:\out\dock", weather=False, stocks=False, battery_hub=False, resources=False, claude_usage=False, codex_usage=False,
+    background_color="liquid", liquid_dark=9.0, glass_theme="dark", theme="dark", top_bar=False, show_in_recordings=True, magnification=1.0, auto_hide=False, show_running_apps=False)
+def docked():
+    global R
+    spots = read(r"D:\spots.txt")
+    for z, at_ in sorted(spots.items()):
+        move(at_); time.sleep(.8); click(); time.sleep(2.5)
+        if os.path.exists(r"D:\qs.txt"): break
+    if not os.path.exists(r"D:\qs.txt"):
+        send("docked-fail", ImageGrab.grab()); return
+    R = (1920 - 480, 1080 - 860, 1920, 1080); still("docked")
+    for n in (1.0, 1.0, .16, .16, .16, 1.0): press("edit", n)
+    still("docked-editing")
+    press("t:Snip", 1.0); press("spare0", 1.0); press("t:Wifi", 1.0); press("spare0", 1.0); press("edit", 1.2)
+    print("Z STAT docked-frames", open(r"D:\edit.txt").read().replace("\n", "; "), flush=True)
+scene("docked", docked)
+print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True)
