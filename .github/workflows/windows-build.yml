@@ -7,10 +7,6 @@ on:
         type: boolean
         description: Run offscreen tests on an interactive Windows runner
         default: false
-      film:
-        type: boolean
-        description: TEMPORARY, film and measure the charging batteries
-        default: false
   pull_request:
     branches: [main]
   push:
@@ -105,27 +101,3 @@ jobs:
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --test-threads=1 hidden_install_ui hidden_setup offscreen_notification_bounce hidden_dock_search_layers hidden_music_hover hidden_dropdown folder_grid_hit_testing compact_edit_mode_keeps hdr_support_controls the_power_mode_tile search::panel::hidden review_pin_args_follow_edits
-
-  # TEMPORARY: film and measure the charging batteries. Removed before this is merged.
-  film:
-    if: github.event_name == 'workflow_dispatch' && inputs.film
-    runs-on: windows-2025
-    timeout-minutes: 45
-    strategy: { fail-fast: false, matrix: { what: [charge, settings] } }
-    env: { CARGO_TARGET_DIR: 'D:\t', CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false, fetch-depth: 0 }
-      - name: Look
-        run: |
-          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
-          git fetch -q origin claude/project-thread-jhb9p8
-          git checkout -q FETCH_HEAD -- .film/common.py .film/kit.py .film/config.json
-          python .film\patch.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:RUST_TOOLCHAIN" build --release
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          mkdir D:\run\after -Force | Out-Null
-          copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
-          python -m pip -q install pillow
-          python .film\${{ matrix.what }}.py
