@@ -1350,14 +1350,16 @@ fn knows_heic() -> bool {
 /// The file's pictures tried out and its small picture made. Ok: its size and notes.
 fn take_in(bytes: &[u8], id: &str) -> Result<((u32, u32), Plan), Refused> {
     let heic = bytes.get(4..8) == Some(b"ftyp") && bytes.get(8..12).is_some_and(|b| [b"heic", b"heix", b"heim", b"heis", b"mif1", b"msf1"].iter().any(|x| b == *x));
-    let decoder = open_picture(bytes).map_err(|e| {
+    let unreadable = |e: windows::core::Error| {
         crate::health::log(&format!("own wallpaper: {e}"));
+        // (Without the HEIF component Windows has nothing that reads the file at all.)
         if heic && !knows_heic() { Refused::Missing(Missing::Heif) } else { Refused::Unreadable }
-    })?;
-    let count = decoder.FrameCount().map_err(|_| Refused::Unreadable)?;
+    };
+    let decoder = open_picture(bytes).map_err(unreadable)?;
+    let count = decoder.FrameCount().map_err(unreadable)?;
     let plan = crate::dynamic::read(bytes).within(count);
     let frame = plan.cover();
-    let picture = decoder.GetFrameAsync(frame).and_then(|f| f.get()).map_err(|_| Refused::Unreadable)?;
+    let picture = decoder.GetFrameAsync(frame).and_then(|f| f.get()).map_err(unreadable)?;
     let (w, h) = (picture.PixelWidth().map_err(|_| Refused::Unreadable)?, picture.PixelHeight().map_err(|_| Refused::Unreadable)?);
     let (tw, th) = (960, (960 * h / w.max(1)).max(1));
     // (The notes and the boxes read; unpacking the picture itself is what wants HEVC.)
