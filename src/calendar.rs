@@ -239,6 +239,8 @@ struct Calendar {
     win_h: f32,
     /// It hangs below its button (from the top bar) instead of standing on the dock.
     down: bool,
+    /// How far above the window's lower edge the gallery ends (DIPs).
+    under: f32,
     /// A card being swiped with the mouse, or springing back.
     drag: Option<Drag>,
     back: Option<Back>,
@@ -590,6 +592,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
             from_r: 0.0,
             win_h: 0.0,
             down: false,
+            under: 16.0,
             drag: None,
             back: None,
             frames: crate::frames::FrameClock::new(),
