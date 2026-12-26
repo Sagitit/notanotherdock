@@ -1,6 +1,6 @@
 import sys
 from dw import *
-sets = {"a": [("music", "color", "dark"), ("weather", "color", "dark"), ("claude_usage", "color", "dark")], "b": [("steam", "color", "dark"), ("music", "glass", "light"), ("stocks", "glass", "light"), ("resources", "glass", "light")]}
+sets = {"a": [("music", "color", "dark"), ("weather", "color", "dark"), ("claude_usage", "color", "dark")], "b": [("resources", "color", "dark"), ("steam", "color", "dark"), ("battery", "glass", "dark")]}
 def main(which):
     p = None
     for n, lk, th in sets[which]:
@@ -24,7 +24,7 @@ def main(which):
             conf(**cfg(["music", "weather", "stocks"], "glass", "light", k)); time.sleep(1); rows.append(strip())
         stack("mix-glass", rows)
     if which == "b":
-        conf(**cfg(["stocks", "music", "weather"], "color", "dark", 1)); time.sleep(1)
+        conf(**cfg(["stocks", "music", "weather"], "color", "dark", 1)); time.sleep(4); print("Z STAT", slots())
         r = slots()["stocks"]; c = cen(r); u.SetCursorPos(*c); time.sleep(.8); right(); send("menu", ImageGrab.grab((max(0, c[0] - 330), sh - 760, c[0] + 330, sh))); key(0x1B); time.sleep(.8)
         for n in ("stocks", "music"):
             r = slots()[n]; c = cen(r); u.SetCursorPos(r[0] + 20, c[1]); time.sleep(.8); down(); time.sleep(1); send("panel-" + n, ImageGrab.grab((max(0, c[0] - 330), sh - 640, c[0] + 330, sh))); key(0x1B); time.sleep(.8)

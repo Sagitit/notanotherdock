@@ -1395,7 +1395,7 @@ fn soft_place(look: &MusicLook, h: f32, s: f32, needed: f32, given: Option<f32>)
     let min = h.round();
     let max = (chrome(3.0) + needed).max(340.0 * s).min(520.0 * s).ceil();
     let w = given.unwrap_or((chrome(2.0) + needed.min(190.0 * s)).ceil()).clamp(min, max).round();
-    let enough = needed.min(74.0 * s);
+    let enough = needed.min(110.0 * s);
     // (The others come once the words are whole, so none of them cuts a name.)
     let fits = [w + 0.5 >= chrome(1.0) + enough, w + 0.5 >= chrome(2.0) + needed.min(150.0 * s), w + 0.5 >= chrome(3.0) + needed.min(150.0 * s)];
     let (n, [next, back]) = (look.named.clamp(0.0, 1.0), look.others);
