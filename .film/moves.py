@@ -126,7 +126,7 @@ def gallery():
         spot = {l[0]: (int(l[1]), int(l[2])) for l in lines(r"D:\bar.txt") if len(l) == 3}
         move(*spot["clock"]); time.sleep(.4); click(); time.sleep(6); move(1100, 600); time.sleep(1)
         send(f"{bg}-{theme}-center", ImageGrab.grab((1180, 30, 1920, 1080)))
-        move(1715, 1053); time.sleep(.5); click(); time.sleep(5); move(300, 60); time.sleep(.5)
+        move(1715, 693); time.sleep(.5); click(); time.sleep(5); move(300, 60); time.sleep(.5)
         send(f"{bg}-{theme}-gallery-glass", ImageGrab.grab().resize((1440, 810)))
         json.dump(dict(base, **dict(cfg, liquid_widgets="color")), open(cfgd + r"\config.json", "w")); time.sleep(4)
         send(f"{bg}-{theme}-gallery-colour", ImageGrab.grab().resize((1440, 810)))
