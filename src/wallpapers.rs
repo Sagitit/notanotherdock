@@ -1353,7 +1353,9 @@ fn take_in(bytes: &[u8], id: &str) -> Result<((u32, u32), Plan), Refused> {
     let unreadable = |e: windows::core::Error| {
         crate::health::log(&format!("own wallpaper: {e}"));
         // (Without the HEIF component Windows has nothing that reads the file at all.)
-        if heic && !knows_heic() { Refused::Missing(Missing::Heif) } else { Refused::Unreadable }
+        // (Windows Server has its name for it and still can't start it: "component" errors.)
+        let no_part = [0x8898_2F50, 0x8898_2F8B].contains(&(e.code().0 as u32));
+        if heic && (no_part || !knows_heic()) { Refused::Missing(Missing::Heif) } else { Refused::Unreadable }
     };
     let decoder = open_picture(bytes).map_err(unreadable)?;
     let count = decoder.FrameCount().map_err(unreadable)?;
