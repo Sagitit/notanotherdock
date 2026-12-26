@@ -3750,7 +3750,9 @@ impl Settings {
                     let names = || -> Result<()> {
                         for &(index, title, tab) in &self.rows.tabs {
                             let tab = shifted(&tab, offset);
-                            let active = Some(index) == self.navigation.sub;
+                            // In the soft look the name under the pill is the lit one, as it passes.
+                            let under = self.rows.tabs.get(self.motion.tab.1.round().max(0.0) as usize).map(|t| t.0);
+                            let active = if soft { Some(index) == under } else { Some(index) == self.navigation.sub };
                             let tint = if active { pal.accent } else if self.input.hover == Some(Hit::Tab(index)) { pal.text } else { pal.text2 };
                             if soft {
                                 text(title, &f.body, tab, if active { pal.text } else { tint }, ta, centre, true)?;
@@ -3768,35 +3770,10 @@ impl Settings {
                             let x = self.motion.tab.1 * (a.2.right - a.2.left);
                             let on = shifted(&rect(a.2.left + x, a.2.top, a.2.right + x, a.2.bottom), offset);
                             let bar = shifted(&rect(a.2.left, a.2.top, b.2.right, a.2.bottom), offset);
-                            // Glass only while the pill itself is held or dragged: a click just
-                            // slides it over.
-                            let glass = self.swell("tabs");
                             pen.tab_bar(bar, ta)?;
-                            if glass <= 0.0 {
-                                pen.tab_pill(on, ta)?;
-                            }
+                            // Lifted only while the pill itself is held or dragged.
+                            pen.tab_pill(on, self.swell("tabs"), ta)?;
                             names()?;
-                            if glass > 0.0 {
-                                // The words under the glass bend with the rest: it needs them as a picture.
-                                let lag = (self.pill_at().unwrap_or(self.motion.tab.1) - self.motion.tab.1).abs();
-                                let words = soft::Words::new(&ctx, bar.right - bar.left + 1.0, bar.bottom - bar.top + 1.0, &|to| {
-                                    let brush = to.CreateSolidColorBrush(&pal.text, None)?;
-                                    f.body.SetTextAlignment(centre)?;
-                                    f.body.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                                    f.body.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                                    for (index, title, tab) in &self.rows.tabs {
-                                        let lit = Some(*index) == self.navigation.sub || self.input.hover == Some(Hit::Tab(*index));
-                                        brush.SetColor(if lit { &pal.text } else { &pal.text2 });
-                                        let at = shifted(tab, offset);
-                                        // (Pixel for pixel where the page has them, so they stay as sharp.)
-                                        let (x, y) = (bar.left.floor(), bar.top.floor());
-                                        let at = rect(at.left - x, at.top - y, at.right - x, at.bottom - y);
-                                        to.DrawText(&wide(title), &f.body, &at, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-                                    }
-                                    Ok(())
-                                })?;
-                                pen.tab_drop(on, bar, &words, glass, lag, ta)?;
-                            }
                         }
                         _ => {
                             fill_rr(rect(left, base-s, left+self.column().1, base), 0.0, pal.text, 0.10*ta)?;
