@@ -62,7 +62,7 @@ fn weather(m: &dyn Fn(&str, f32, i32) -> f32, c: &Chip) -> [f32; 2] {
     let Chip::Weather { temp, word, brief, hint, hours, .. } = c else { return [0.0; 2] };
     // (What's coming, when something is, in place of the day's high and low.)
     let below = hint.as_ref().unwrap_or(brief);
-    let words = SIDE + m(temp, 36.0, 300) + 10.0 + m(word, 14.0, 600).max(m(below, 12.0, 500)) + SIDE;
+    let words = SIDE + m(temp, 36.0, 400) + 10.0 + m(word, 14.0, 600).max(m(below, 12.0, 500)) + SIDE;
     [words, if hours.is_empty() { words } else { words + 12.0 + HOUR * hours.len() as f32 }]
 }
 /// How wide a battery's words are: its percentage over its name.
@@ -418,7 +418,7 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             // (The panel's own signs; white ones don't show on light glass.)
             let sign = |code: u32, day: bool, x: f32, y: f32, k: f32| if own || s.dark() { pen.sky_picture(code, day, x, y, k, 0.0) } else { s.sign(code, day, x, y, k) };
             let [words, _] = weather(&m, c);
-            let big = m(temp, 32.0, 300);
+            let big = m(temp, 32.0, 400);
             // The sign over the temperature, then beside it, then the words too.
             let aside = ease(6, room + 0.5 >= 36.0 + 8.0 + big + 14.0);
             let wide = ease(0, room + 0.5 >= words);
@@ -436,7 +436,7 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                     let between = mix(0.0, 8.0 + ((room - (44.0 + big) * k) / 3.0).clamp(0.0, 14.0), aside);
                     let all = 36.0 * k + between + big * k;
                     sign(*code, *day, mix(x, x - all / 2.0 + 18.0 * k, aside), mid - 11.0 * (1.0 - aside), mix(30.0, 36.0 * k, aside))?;
-                    middle(temp, mix(x + 2.0, x + all / 2.0 - big * k / 2.0 + 2.0, aside), mid + mix(15.0, -1.0, aside), mix(18.0, 32.0 * k, aside), mix(400.0, 300.0, aside) as i32, ink, a * ((2.0 * aside - 1.0).abs() * 1.6 - 0.6).max(0.0))
+                    middle(temp, mix(x + 2.0, x + all / 2.0 - big * k / 2.0 + 2.0, aside), mid + mix(15.0, -1.0, aside), mix(18.0, 32.0 * k, aside), 400, ink, a * ((2.0 * aside - 1.0).abs() * 1.6 - 0.6).max(0.0))
                 })?;
             }
             if wide > 0.0 {
@@ -447,8 +447,8 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                 let (apart, hour) = (spare.min(16.0), HOUR + spare.min(12.0));
                 let all = words * k + apart * (1.0 + more) + 12.0 * more + hour * count;
                 let left = x - all / 2.0 + SIDE * k;
-                let t = m(temp, 36.0 * k, 300);
-                from(temp, left, mid - 1.0, 36.0 * k, 300, ink, a * seen)?;
+                let t = m(temp, 36.0 * k, 400);
+                from(temp, left, mid - 1.0, 36.0 * k, 400, ink, a * seen)?;
                 let l = left + t + 10.0 * k + apart;
                 pen.faded(seen, |_| sign(*code, *day, l + 9.0 * k, mid - 17.0 * k, 22.0 * k))?;
                 from(word, l, mid + 1.0, 14.0 * k, 600, ink, a * seen)?;
