@@ -79,7 +79,9 @@ impl Settings {
         chips
             .iter()
             .map(|(_, name)| {
-                let w = (self.text_width(name, &f.body) + 28.0 * s).ceil();
+                let key = (name.clone(), self.soft(), s.to_bits());
+                let measured = *self.art.names.borrow_mut().entry(key).or_insert_with(|| self.text_width(name, &f.body));
+                let w = (measured + 28.0 * s).ceil();
                 if x > left && x + w > right {
                     x = left;
                     y += (CHIP + 6.0) * s;
@@ -159,6 +161,10 @@ impl Settings {
             Wall::Chips(c) => c.len(),
             Wall::Tiles(t) => t.len(),
         };
+        // (Each collection's place depends on those before it: laid out once, not once each.)
+        if let Wall::Chips(chips) = wall {
+            return self.chip_rects(card, chips).iter().position(|r| inside(r, x, y)).map(|k| Hit::Sample(i, k));
+        }
         (0..count).find(|&k| self.wall_part(wall, card, k).is_some_and(|r| inside(&r, x, y))).map(|k| Hit::Sample(i, k))
     }
 

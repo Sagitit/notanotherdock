@@ -94,6 +94,8 @@ struct Store {
     checking: bool,
     checked: Option<Instant>,
     failed: bool,
+    /// What's kept on this PC, in words. Counted off the window's thread (see `count_disk`).
+    disk: String,
     /// The screens as the desktop knows them (see `look_at_screens`).
     monitors: Vec<(String, RECT)>,
     /// The wallpaper being downloaded or put up.
@@ -119,6 +121,7 @@ static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
         checking: false,
         checked: None,
         failed: false,
+        disk: String::new(),
         monitors: Vec::new(),
         busy: None,
         set_failed: false,
@@ -131,6 +134,8 @@ static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
 /// The window to tell when something here has changed, and with which message.
 static NOTIFY: AtomicIsize = AtomicIsize::new(0);
 static NOTIFY_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// A "pictures arrived" message is on its way: the next ones needn't send another.
+static PICTURES_SENT: AtomicBool = AtomicBool::new(false);
 static CHANGING: AtomicBool = AtomicBool::new(false);
 
 fn store() -> MutexGuard<'static, Store> {
@@ -176,6 +181,23 @@ fn notify() {
             let _ = PostMessageW(HWND(hwnd as *mut _), NOTIFY_MSG.load(Ordering::Relaxed), WPARAM(0), LPARAM(0));
         }
     }
+}
+
+/// Small pictures arrived: nothing moves, so the page is only painted again, and once for all
+/// that arrive before it gets to it. (The message's `WPARAM` is 1.)
+fn notify_pictures() {
+    let window = NOTIFY.load(Ordering::Relaxed);
+    if window != 0 && !PICTURES_SENT.swap(true, Ordering::SeqCst) {
+        let sent = unsafe { PostMessageW(HWND(window as *mut _), NOTIFY_MSG.load(Ordering::Relaxed), WPARAM(1), LPARAM(0)) };
+        if sent.is_err() {
+            PICTURES_SENT.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The window has the "pictures arrived" message: later ones send a new one.
+pub fn pictures_taken() {
+    PICTURES_SENT.store(false, Ordering::SeqCst);
 }
 
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
@@ -253,7 +275,9 @@ fn take(s: &mut Store, items: Vec<Item>) {
 pub fn open(hwnd: HWND, msg: u32) {
     NOTIFY.store(hwnd.0 as isize, Ordering::Relaxed);
     NOTIFY_MSG.store(msg, Ordering::Relaxed);
+    pictures_taken();
     look_at_screens();
+    count_disk();
     let mut s = store();
     if s.checking || s.checked.is_some_and(|t| t.elapsed().as_secs() < FRESH_SECS && !s.failed) {
         return;
@@ -396,8 +420,24 @@ pub fn page() -> Page {
         tab: s.tab.clone(),
         empty,
         from_saved: s.state.from_saved,
-        disk: disk_line(),
+        disk: s.disk.clone(),
     }
+}
+
+/// Reading the folders takes milliseconds: never while the page is being drawn.
+fn count_disk() {
+    spawn("wallpaper folders", || {
+        let line = disk_line();
+        let changed = {
+            let mut s = store();
+            let changed = s.disk != line;
+            s.disk = line;
+            changed
+        };
+        if changed {
+            notify();
+        }
+    });
 }
 
 fn files(folder: &str) -> Vec<(PathBuf, u64)> {
@@ -593,6 +633,7 @@ pub fn remove_unused() {
             let _ = std::fs::remove_file(path);
         }
     }
+    count_disk();
 }
 
 // ---------------------------------------------------------------- the small pictures
@@ -629,7 +670,7 @@ fn work() {
         match small(&key, &url) {
             Ok(p) => {
                 store().pictures.insert(key, Arc::new(p));
-                notify();
+                notify_pictures();
             }
             // (Left in `queued`: not asked again until the page is opened again.)
             Err(e) => crate::health::log(&format!("wallpaper picture: {e}")),

@@ -748,6 +748,9 @@ struct SettingsArtwork {
     pictures: Pictures,
     /// The Wallpapers page's small pictures.
     walls: RefCell<std::collections::HashMap<(String, u32, u32), ID2D1Bitmap1>>,
+    /// How wide each collection's name is (by name, look and scale): measuring is slow, and
+    /// every movement of the mouse asks.
+    names: RefCell<std::collections::HashMap<(String, bool, u32), f32>>,
     logo: Option<ID2D1Bitmap1>,
     samples: Vec<ID2D1Bitmap1>,
     sample_dark: bool,
@@ -1159,6 +1162,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             art: SettingsArtwork {
                 pictures: Pictures::default(),
                 walls: RefCell::default(),
+                names: RefCell::default(),
                 logo: None,
                 samples: Vec::new(),
                 sample_dark: false,
@@ -4522,9 +4526,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_APP_WALLPAPERS => {
+                if wp.0 == 1 {
+                    crate::wallpapers::pictures_taken();
+                }
                 with(|s| {
                     if s.navigation.page == WALLPAPERS_PAGE {
-                        s.draw();
+                        // (Small pictures change nothing's place: painting is enough.)
+                        if wp.0 == 1 { s.repaint() } else { s.draw() }
                     }
                 });
                 LRESULT(0)
