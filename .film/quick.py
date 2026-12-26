@@ -27,33 +27,43 @@ def open_panel():
 def forget():
     for f in (cfgd + r"\quick-layout.txt", cfgd + r"\quick-tiles.txt", r"D:\perf.txt"):
         if os.path.exists(f): os.remove(f)
-# Liquid glass: resizing controls, with where each frame's time goes.
-def resizes(tag, shown):
+# Settings: the "Pick from" menu coming and going, the rows a switch hides and shows, and a
+# dock menu to see it still feels quick.
+def settings(look):
     global R
-    spots_open(); forget()
-    p = start("after", r"D:\out\rz" + tag, **common_(**dict(look_of("color"), show_in_recordings=shown, weather=True)))
+    for f in (r"D:\set.txt", r"D:\perf.txt"):
+        if os.path.exists(f): os.remove(f)
+    p = start("after", r"D:\out\set-" + look, **common_(**look_of(look)))
     try:
-        open_panel(); move(spot("edit")); time.sleep(.3); click(); time.sleep(1.5)
-        x = spot("edit")[0]; R = (x - 300, 180, x + 320, 1080)
-        for n, path in (("g:t:Bluetooth", [(0, 50, .6), (0, 0, .5), (0, 90, .5), (0, 0, .5)]), ("g:t:Snip", [(80, 0, .5), (0, 0, .5), (80, 80, .5), (0, 0, .7)]), ("g:t:Wifi", [(0, 90, .6), (0, 0, .6)])):
-            pull(n, path, False, measure="rz" + tag + "-" + n[4:])
-            time.sleep(.6)
-        send("rz" + tag, ImageGrab.grab(R))
-    except Exception: traceback.print_exc()
-    stop(p)
-for tag, shown in (("-recorded", True), ("-hidden", False)): resizes(tag, shown)
-# The same, watched: what the pictures look like while they glide.
-def watched():
-    global R
-    spots_open(); forget()
-    p = start("after", r"D:\out\rzseen", **common_(**dict(look_of("color"), show_in_recordings=True, weather=True)))
-    try:
-        open_panel(); move(spot("edit")); time.sleep(.3); click(); time.sleep(1.5)
-        x = spot("edit")[0]; R = (x - 300, 180, x + 320, 1080)
-        for n, path in (("g:t:Bluetooth", [(0, 90, .8), (0, 0, .8)]), ("g:t:Wifi", [(0, 90, .8), (0, 0, .8)])):
-            pull(n, path, True); clip("seen-" + n[4:])
+        subprocess.Popen([r"D:\run\after\dockhunt.exe", "--settings"], env=dict(os.environ, TEMP=r"D:\out\set-" + look, TMP=r"D:\out\set-" + look)); time.sleep(5)
+        def spot_(k): return read(r"D:\set.txt")[k]
+        move(spot_("nav9")); time.sleep(.3); click(); time.sleep(6)
+        if "wp_from" not in read(r"D:\set.txt"): move(spot_("wp_daily")); time.sleep(.3); click(); time.sleep(1.5)
+        x, y = spot_("wp_from"); R = (x - 420, y - 60, x + 140, y + 250)
+        def esc(): u.keybd_event(0x1B, 0, 0, 0); u.keybd_event(0x1B, 0, 2, 0)
+        move((x, y)); time.sleep(3.0); rec(.15); click(); rec(.6); clip(f"set-{look}-open")
+        time.sleep(3.0); rec(.15); esc(); rec(.6); clip(f"set-{look}-close")
+        x, y = spot_("wp_daily"); R = (x - 820, y - 90, x + 120, y + 330)
+        move((x, y)); time.sleep(1.0); rec(.15); click(); rec(.7); clip(f"rows-{look}-off")
+        send(f"rows-{look}-off-end", ImageGrab.grab(R))
+        time.sleep(1.0); rec(.15); click(); rec(.7); clip(f"rows-{look}-on")
+        send(f"rows-{look}-on-end", ImageGrab.grab(R))
+        try: steps = [l for l in open(r"D:\perf.txt").read().split("\n") if " step " in l]
+        except FileNotFoundError: steps = []
+        print("Z STAT", "steps-" + look, len(steps), "|", " ; ".join(f"{l.split()[0]}:{l.split()[2]}" for l in steps)[:4000], flush=True)
     except Exception: traceback.print_exc(); frames.clear()
     stop(p)
-watched()
+for look in ("color", "board"): settings(look)
+def dockmenu():
+    global R
+    p = start("after", r"D:\out\menu", **common_(**look_of("color")))
+    try:
+        R = (660, 560, 1260, 1080)
+        move((960, 1045)); time.sleep(1.0); rec(.15); rclick(); rec(.7); clip("dockmenu-open")
+        send("dockmenu", ImageGrab.grab(R))
+        time.sleep(1.5); rec(.15); u.keybd_event(0x1B, 0, 0, 0); u.keybd_event(0x1B, 0, 2, 0); rec(.6); clip("dockmenu-close")
+    except Exception: traceback.print_exc(); frames.clear()
+    stop(p)
+dockmenu()
 logs(r"D:\out\dockafter1")
 u.SystemParametersInfoW(0x1043, 0, H(1), 3); u.SystemParametersInfoW(0x49, 8, (C.c_uint * 2)(8, 1), 3)
