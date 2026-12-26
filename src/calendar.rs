@@ -1463,6 +1463,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     }
                     if c.soft && c.shelf.holding() {
                         c.shelf_do(|b, at| b.cancel(at));
+                        desktop::uncarry();
                         c.wake();
                     }
                 });
