@@ -401,7 +401,9 @@ impl Pen<'_> {
 
     /// The weather `code` as a small coloured picture around (x, y), `k` across. `t`: seconds, for
     /// the sun's turning and the falling drops.
-    fn sky_picture(&self, code: u32, day: bool, x: f32, y: f32, k: f32, t: f32) -> Result<()> {
+    /// `ink`: what's written beside it. Where that's dark it stands on light glass, and its white
+    /// clouds are greyed to be seen.
+    fn sky_picture(&self, code: u32, day: bool, x: f32, y: f32, k: f32, t: f32, ink: Rgb) -> Result<()> {
         let sun = |x: f32, y: f32, k: f32| -> Result<()> {
             let b: ID2D1Brush = self.brush(SUN, 1.0)?.cast()?;
             self.dot(x, y, 0.21 * k, &b);
@@ -413,17 +415,18 @@ impl Pen<'_> {
             Ok(())
         };
         let moon = |x: f32, y: f32, k: f32| self.symbol(Symbol::Moon, rect(x - k / 2.0, y - k / 2.0, x + k / 2.0, y + k / 2.0), 0.8 * k, (0.98, 0.92, 0.70), 1.0);
-        let grey = (0.90, 0.93, 0.97);
+        let dim = (ink != WHITE).then_some((0.60, 0.66, 0.75));
+        let (white, grey) = (dim.unwrap_or(WHITE), dim.unwrap_or((0.90, 0.93, 0.97)));
         match code {
             0 => if day { sun(x, y, k) } else { moon(x, y, k) },
             1 | 2 => {
                 let (dx, dy, small) = (0.17 * k, -0.15 * k, 0.72 * k);
                 if day { sun(x + dx, y + dy, small)? } else { moon(x + dx, y + dy, small)? }
-                self.cloud(x - 0.08 * k + (t * 0.6).sin() * 0.02 * k, y + 0.10 * k, k * 0.92, WHITE)
+                self.cloud(x - 0.08 * k + (t * 0.6).sin() * 0.02 * k, y + 0.10 * k, k * 0.92, white)
             }
             45 | 48 => {
                 self.cloud(x, y - 0.10 * k, k * 0.9, grey)?;
-                let b: ID2D1Brush = self.brush(WHITE, 0.75)?.cast()?;
+                let b: ID2D1Brush = self.brush(white, 0.75)?.cast()?;
                 for (i, half) in [0.32, 0.22].into_iter().enumerate() {
                     let top = y + (0.24 + i as f32 * 0.13) * k;
                     self.fill(rect(x - half * k, top, x + half * k, top + 0.06 * k), 0.03 * k, &b);
@@ -432,7 +435,7 @@ impl Pen<'_> {
             }
             51.. => {
                 let snow = matches!(code, 71..=77 | 85 | 86);
-                let b: ID2D1Brush = self.brush(if snow { WHITE } else { DROP }, 0.95)?.cast()?;
+                let b: ID2D1Brush = self.brush(if snow { white } else { DROP }, 0.95)?.cast()?;
                 let line = self.round_line()?;
                 for i in 0..3 {
                     // Each falls in its own time, and is hidden by the cloud as it starts again.
@@ -465,7 +468,7 @@ impl Pen<'_> {
         self.text(&w.city, rect(l, r.top + 10.0, rt - 70.0, r.top + 28.0), 13.5, 600, -1, fg, 1.0)?;
         self.text(&w.temp, rect(l - 1.0, r.top + 25.0, rt - 70.0, r.top + 67.0), 38.0, 300, -1, fg, 1.0)?;
         self.text(&format!("{}   {}", w.word, w.range), rect(l, r.top + 66.0, rt, r.top + 84.0), 12.0, 500, -1, fg, 0.9)?;
-        self.sky_picture(w.code, w.day, rt - 28.0, r.top + 40.0, 58.0, t)?;
+        self.sky_picture(w.code, w.day, rt - 28.0, r.top + 40.0, 58.0, t, fg)?;
         let mut y = r.top + NOW_H;
         let rule = |y: f32| -> Result<()> {
             self.fill(rect(l, y, rt, y + 1.0 / self.s), 0.0, &self.brush(fg, 0.22)?.cast()?);
@@ -479,7 +482,7 @@ impl Pen<'_> {
                 let a = ((grown * 1.6) - i as f32 * 0.1).clamp(0.0, 1.0);
                 let x = l - 6.0 + i as f32 * cell;
                 self.text(&h.name, rect(x, y + 8.0, x + cell, y + 23.0), 11.0, 500, 0, fg, 0.8 * a)?;
-                self.sky_picture(h.code, h.day, x + cell / 2.0, y + 37.0, 22.0, 0.0)?;
+                self.sky_picture(h.code, h.day, x + cell / 2.0, y + 37.0, 22.0, 0.0, fg)?;
                 self.text(&format!("{:.0}\u{B0}", h.high), rect(x + 3.0, y + 51.0, x + cell, y + 67.0), 12.5, 600, 0, fg, a)?;
             }
             y += HOURS_H;
@@ -492,7 +495,7 @@ impl Pen<'_> {
             for d in &w.days {
                 let row = |a: f32, b: f32| rect(a, y, b, y + DAY_H);
                 self.text(&d.name, row(l, l + 54.0), 12.5, 600, -1, fg, 1.0)?;
-                self.sky_picture(d.code, true, l + 72.0, y + DAY_H / 2.0, 21.0, 0.0)?;
+                self.sky_picture(d.code, true, l + 72.0, y + DAY_H / 2.0, 21.0, 0.0, fg)?;
                 self.text(&format!("{:.0}\u{B0}", d.low), row(l + 88.0, l + 122.0), 12.5, 500, 1, fg, 0.72)?;
                 self.text(&format!("{:.0}\u{B0}", d.high), row(rt - 34.0, rt), 12.5, 600, 1, fg, 1.0)?;
                 let (x0, x1, mid) = (l + 132.0, rt - 40.0, y + DAY_H / 2.0);
