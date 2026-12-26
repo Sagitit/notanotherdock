@@ -343,6 +343,8 @@ impl Widget for MusicWidget {
                     else if name.is_empty() { "1 player".into() } else { name.into() });
             }
         }
+        let behind = ctx.cfg.dock_look().and_then(|l| crate::cards::win::chips::backdrop(l, WidgetId::Music, n.art.as_deref().map(crate::cards::win::tint)));
+        let soft = ctx.cfg.dock_look().filter(|l| crate::cards::win::chips::soft(*l)).map(|_| ctx.radius);
         let mut look = crate::gfx::MusicLook {
             rail_lines: &lines,
             edge: ctx.cfg.layout.dock_edge,
@@ -358,10 +360,10 @@ impl Widget for MusicWidget {
             bar: self.shows_bar(&ctx.cfg.widgets),
             width: ctx.width,
             ink: ctx.light,
-            behind: ctx.cfg.dock_look().and_then(|l| crate::cards::win::chips::backdrop(l, WidgetId::Music, n.art.as_deref().map(crate::cards::win::tint))).map(|c| (c, ctx.radius)),
+            behind: behind.filter(|_| soft.is_none()).map(|c| (c, ctx.radius)),
             symbols: ctx.cfg.widget_look().is_some(),
             named: 1.0,
-            soft: ctx.cfg.dock_look().filter(|l| crate::cards::win::chips::soft(*l)).map(|_| ctx.radius),
+            soft,
             others: [1.0; 2],
         };
         if !look.edge.side() {
@@ -393,6 +395,8 @@ impl Widget for MusicWidget {
             form: if ctx.cfg.layout.dock_edge.side() { 1 + lines.len() as u8 } else { 0 },
             page: self.now.source as u32,
             eases: true,
+            // (The dock lays it, so it stands still as one player's song scrolls to another's.)
+            ground: behind.filter(|_| soft.is_some()),
             ..Default::default()
         })
     }
