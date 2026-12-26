@@ -64,7 +64,8 @@ sub("src/dock.rs", "    fn publish_icon_spots(&self) {\n", '''    fn publish_ico
             let mut at = RECT::default();
             let _ = unsafe { GetWindowRect(self.hwnd, &mut at) };
             let y = at.top + (self.rows().0 + self.metrics().base / 2.0) as i32;
-            let out: String = (0..12).filter(|&i| self.status.as_ref().is_some_and(|s| i < s.zones.len())).map(|i| format!("zone{}|{}|{}\\n", i, at.left + self.zone_center(i) as i32, y)).collect();
+            let out: String = (0..12).filter(|&i| self.status.as_ref().is_some_and(|s| i < s.zones.len()) && matches!(self.zone_kind(i), Some(crate::status::Zone::System))).map(|i| format!("zone{}|{}|{}\\n", i, at.left + self.zone_center(i) as i32, y)).collect();
             let _ = std::fs::write("D:\\\\spots.txt", out);
         }
 ''')
+sub("src/dock/tray.rs", "    fn zone_kind(", "    pub(super) fn zone_kind(")

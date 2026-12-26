@@ -106,9 +106,12 @@ p = start("after", r"D:\out\win", weather=False, stocks=False, battery_hub=False
     background_color="acrylic", theme="dark", top_bar=False, show_in_recordings=True, magnification=1.0, auto_hide=False, show_running_apps=False)
 def windows():
     global R
-    for z, at_ in sorted(read(r"D:\spots.txt").items()):
-        move(at_); time.sleep(.8); click(); time.sleep(2)
+    spots = read(r"D:\spots.txt"); print("Z STAT spots", spots, flush=True)
+    for z, at_ in sorted(spots.items()):
+        move(at_); time.sleep(.8); click(); time.sleep(2.5)
         if os.path.exists(r"D:\qs.txt"): break
+    if not os.path.exists(r"D:\qs.txt"):
+        send("windows-fail", ImageGrab.grab()); return
     q = rect_of()
     R = (q[0] - 10, q[1] - 10, q[2] + 10, q[3] + 10); still("windows-look")
     press("t:Wifi"); press("t:Wifi"); press("t:Mute"); press("t:Mute"); press("volume"); press("volume"); press("t:DarkMode", 1.4); press("t:DarkMode", 1.4)
