@@ -1765,6 +1765,7 @@ const POWER: usize = 100;
 const WINDOW: usize = 1000;
 pub const WIDGET_SETTINGS: usize = usize::MAX - 1;
 const WIDGET_OFF: usize = usize::MAX - 2;
+const WIDGET_TO_CENTER: usize = usize::MAX - 12;
 /// The three sizes of a widget.
 const SIZE: usize = usize::MAX - 9;
 const SIZES: [(&str, &str); 3] = [("small", "Small"), ("medium", "Medium"), ("large", "Large")];
@@ -1775,6 +1776,9 @@ fn size_menu(id: WidgetId) -> Vec<Entry> {
     let mut e = vec![Entry::Header(crate::menu::title_case(id.title()))];
     e.extend(SIZES.iter().enumerate().map(|(i, (key, name))| Entry::tick(SIZE + i, name, *key == now)));
     e.push(Entry::Separator);
+    if crate::widgets::center_kind(id).is_some() {
+        e.push(Entry::item(WIDGET_TO_CENTER, "Move to Notification Center", None));
+    }
     e.push(Entry::item(WIDGET_OFF, "Remove from the Bar", None));
     e.push(Entry::item(WIDGET_SETTINGS, &crate::menu::title_case(&format!("{} settings…", id.title())), None));
     e
@@ -2118,6 +2122,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         }
         match picked {
             Some(WIDGET_OFF) => crate::edit_config(|c| crate::widgets::set_enabled(c, id, false)),
+            Some(WIDGET_TO_CENTER) => crate::edit_config(|c| crate::widgets::move_widget(c, id, true)),
             Some(OPEN) => {
                 widget(id, |w| w.click(0));
             }

@@ -530,6 +530,7 @@ pub(super) fn widget_menu(lp: LPARAM) {
     use crate::menu::Entry;
     const REMOVE: usize = 10;
     const EDIT: usize = 11;
+    const MOVE: usize = 12;
     let Some(Some((engine, hwnd, tile, p))) = with(|c| {
         let (x, y) = c.spot(lp);
         if !c.soft || c.shelf.holding() {
@@ -544,7 +545,13 @@ pub(super) fn widget_menu(lp: LPARAM) {
     };
     let sizes = tile.kind.sizes();
     let mut entries: Vec<Entry> = sizes.iter().enumerate().map(|(i, s)| Entry::tick(i + 1, s.name(), *s == tile.size)).collect();
-    entries.extend([Entry::Separator, Entry::item(REMOVE, "Remove Widget", None)]);
+    entries.push(Entry::Separator);
+    let widget = tile.kind.widget();
+    if widget.is_some() {
+        let to = if crate::config::Config::load().0.bar() { "Move to Top Bar" } else { "Move to Dock" };
+        entries.push(Entry::item(MOVE, to, None));
+    }
+    entries.push(Entry::item(REMOVE, "Remove Widget", None));
     if with(|c| c.shelf.editing) == Some(false) {
         entries.extend([Entry::Separator, Entry::item(EDIT, "Edit Widgets\u{2026}", None)]);
     }
@@ -556,12 +563,25 @@ pub(super) fn widget_menu(lp: LPARAM) {
         match picked {
             Some(REMOVE) => c.shelf_do(|b, at| b.remove(at, tile.id)),
             Some(EDIT) => c.edit(true),
+            Some(MOVE) => c.shelf_do(|b, at| b.moved_away(at, tile.id)),
             Some(i) => if let Some(size) = sizes.get(i - 1) { c.shelf_do(|b, at| b.resize(at, tile.id, *size)) },
             None => {}
         }
         c.wake();
         picked.is_none() && crate::menu::last_press_outside().is_some_and(|p| !c.holds(p))
     });
+    // (The settings are written with the panel let go of.)
+    if let (Some(MOVE), Some(id)) = (picked, widget) {
+        crate::edit_config(|c| crate::widgets::move_widget(c, id, false));
+        // (The dock that saved it takes the file as already seen: it's told to show the widget.)
+        crate::show_widgets();
+        with(|c| {
+            if c.shelf.editing {
+                let cfg = crate::config::Config::load().0;
+                c.shelf_do(|b, at| b.fill_sheet(at, &cfg));
+            }
+        });
+    }
     if outside == Some(true) {
         close();
     } else {
