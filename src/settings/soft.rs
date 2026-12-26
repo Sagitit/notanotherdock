@@ -26,7 +26,7 @@ pub(super) const SWITCH_OFF: f32 = SWITCH.0 - SWITCH_FROM;
 const WHITE: D2D1_COLOR_F = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
 
 /// Each page's icon colour in the sidebar.
-const PAGE_COLORS: [u32; 9] = [0x1E7BF0, 0x7D8088, 0xE8772E, 0x3C3D45, 0x6A5BE0, 0xC94389, 0x2A9486, 0x3A9149, 0x8A8C95];
+const PAGE_COLORS: [u32; 10] = [0x1E7BF0, 0x7D8088, 0xE8772E, 0x3C3D45, 0x6A5BE0, 0xC94389, 0x2A9486, 0x3A9149, 0x8A8C95, 0x17A2B8];
 
 fn hex(c: u32) -> D2D1_COLOR_F {
     let part = |shift: u32| ((c >> shift) & 255) as f32 / 255.0;
