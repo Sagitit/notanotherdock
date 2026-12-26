@@ -499,7 +499,8 @@ fn list(s: &Sheet, look: Look, kind: Kind, size: Size, all: &[Item], h: f32) -> 
                 None => Ok(()),
             }
         };
-        if tall >= 96.0 {
+        // (The picture over the name wants the height for it.)
+        if tall >= 112.0 {
             let y = r.top + 10.0;
             s.picture(i.pic.as_ref(), l, y, 44.0, 6.0, ink)?;
             badge(s, l + 28.0, y + 28.0, 20.0)?;
