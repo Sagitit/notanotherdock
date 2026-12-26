@@ -31,3 +31,4 @@ jobs:
           python -m pip -q install pillow
           python .film\quick.py
 # run: weather, settings, colour widgets, carry
+# run: control center fixes, bar capsules, settings rows and middle button

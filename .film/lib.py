@@ -68,7 +68,7 @@ def sh(n, lines):
     out = []
     for k_, v in sorted(by.items()):
         s = sorted(v)
-        if k_ in ("draw", "layout"): out.append(f"{k_} n={len(v)} median={s[len(s)//2]/1000:.1f}ms p95={s[int(len(s)*.95)]/1000:.1f}ms max={s[-1]/1000:.1f}ms")
+        if k_ in ("draw", "layout", "main", "cell", "shards"): out.append(f"{k_} n={len(v)} median={s[len(s)//2]/1000:.1f}ms p95={s[int(len(s)*.95)]/1000:.1f}ms max={s[-1]/1000:.1f}ms")
         else: out.append(f"{k_} n={len(v)}")
     d = [int(l.split()[0]) for l in lines if l.split()[1] == "draw"]
     g = sorted((b - a) / 1000 for a, b in zip(d, d[1:]) if b - a < 200000)

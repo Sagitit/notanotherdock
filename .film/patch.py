@@ -97,12 +97,15 @@ pub fn perf(line: std::fmt::Arguments) {
 }
 """)
 add("src/quick.rs", """
-struct Timed(&'static str, std::time::Instant);
+pub(crate) struct Timed(pub &'static str, pub std::time::Instant);
 impl Drop for Timed { fn drop(&mut self) { crate::health::perf(format_args!("{} {}", self.0, self.1.elapsed().as_micros())); } }
 """)
 sub("src/quick.rs", "    fn layout(&mut self) -> bool {\n", "    fn layout(&mut self) -> bool {\n        let _timer = Timed(\"layout\", std::time::Instant::now());\n")
 sub("src/gfx.rs", "    fn make(&self, gfx: &Gfx, piece: &Shard, at: [&str; 2], with: &[(&str, &CompositionObject)]) -> Result<MadeShard> {\n", "    fn make(&self, gfx: &Gfx, piece: &Shard, at: [&str; 2], with: &[(&str, &CompositionObject)]) -> Result<MadeShard> {\n        crate::health::perf(format_args!(\"glass-made {}\", piece.round));\n")
-sub("src/liquid.rs", "            paint(f, &a.surface, None,", "            crate::health::perf(format_args!(\"screen-copy {} {}\", size.0, size.1));\n            paint(f, &a.surface, None,")
+# Where a gliding frame's time goes.
+sub("src/quick/soft.rs", "            self.paint(false)?;\n", "            let _main = crate::quick::Timed(\"main\", std::time::Instant::now());\n            self.paint(false)?;\n            drop(_main);\n")
+sub("src/quick/soft.rs", "                if pic.drawn != Some(now) {\n", "                if pic.drawn != Some(now) {\n                    let _cell = crate::quick::Timed(\"cell\", std::time::Instant::now());\n")
+sub("src/quick/soft.rs", "        *self.pieces.borrow_mut() = under;\n        self.shards", "        *self.pieces.borrow_mut() = under;\n        let _shards = crate::quick::Timed(\"shards\", std::time::Instant::now());\n        self.shards")
 sub("src/quick.rs", "    fn on_move(&mut self, x: f32, y: f32) {\n", "    fn on_move(&mut self, x: f32, y: f32) {\n        if self.drag.is_some() || self.resizing.is_some() { crate::health::perf(format_args!(\"mouse 0\")); }\n")
 
 # The widgets on the dock and where they are; batteries the runner doesn't have.
