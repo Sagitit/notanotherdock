@@ -258,6 +258,8 @@ struct Calendar {
     soft: bool,
     /// Its glass: a piece for every card and button.
     shards: RefCell<crate::gfx::Shards>,
+    /// The widgets are glass, not colours of their own.
+    glass_widgets: bool,
     /// Those the last drawing asked for.
     pieces: RefCell<Vec<crate::gfx::Shard>>,
     /// How many lines of text each notification takes there (by its id and words).
@@ -605,6 +607,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
             hover: None,
             soft: false,
             shards,
+            glass_widgets: false,
             pieces: RefCell::default(),
             lines: RefCell::default(),
             shelf,
@@ -716,7 +719,9 @@ impl Calendar {
             let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 1.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
             self.round.bare(self.soft);
             if self.soft {
-                self.shards.get_mut().dress(&self.gfx, &crate::config::Config::load().0, s);
+                let cfg = crate::config::Config::load().0;
+                self.glass_widgets = !cfg.liquid_colour();
+                self.shards.get_mut().dress(&self.gfx, &cfg, s);
                 let _ = self.panel.SetClip(&self.stage.cover);
             } else {
                 self.shards.get_mut().clear();

@@ -278,6 +278,8 @@ struct Look {
 
 pub struct WeatherWidget {
     look: Look,
+    /// With liquid glass its widgets are glass: so is the panel's card.
+    glass: bool,
     engine: Option<Rc<crate::gfx::Engine>>,
     /// Its parts gliding to their places as it's made wider or narrower.
     flow: super::flow::Flow,
@@ -286,7 +288,7 @@ pub struct WeatherWidget {
 impl Default for WeatherWidget {
     fn default() -> Self {
         WANTED.fetch_add(1, Ordering::Relaxed);
-        WeatherWidget { look: Look::default(), engine: None, flow: Default::default() }
+        WeatherWidget { look: Look::default(), glass: false, engine: None, flow: Default::default() }
     }
 }
 
@@ -322,6 +324,7 @@ impl Widget for WeatherWidget {
 
     fn update(&mut self, cfg: &WidgetsConfig) -> bool {
         start();
+        self.glass = cfg.liquid_widgets.trim().eq_ignore_ascii_case("glass");
         let want = (cfg.weather_city.trim().to_string(), cfg.weather_fahrenheit);
         let look = with_state(|st| {
             if st.want != want {
@@ -483,7 +486,7 @@ impl Widget for WeatherWidget {
                     hours: self.look.ahead.hours.clone(),
                     days: self.look.ahead.days.clone(),
                     note: self.look.stale.then(|| "Couldn't update just now".into()),
-                    bare: false,
+                    bare: self.glass,
                 };
                 vec![Entry::Card { id: None, card: crate::cards::Card::Weather(card) }]
             }

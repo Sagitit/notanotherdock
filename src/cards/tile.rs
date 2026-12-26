@@ -392,9 +392,28 @@ pub fn face_is_dark(f: &Face) -> bool {
 }
 
 /// Draws a card with its top left corner at (0, 0). `hands`: with the time on its clocks.
-pub fn draw(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bool) -> Result<()> {
-    draw_ground(pen, facts, kind, size)?;
-    draw_contents(pen, facts, kind, size, hands)
+/// `glass`: of glass, not a colour of its own.
+pub fn draw(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bool, glass: bool) -> Result<()> {
+    if glass {
+        draw_pane(pen, size)?;
+    } else {
+        draw_ground(pen, facts, kind, size)?;
+    }
+    draw_contents(pen, facts, kind, size, hands, glass)
+}
+
+/// A card of glass on glass (in the gallery): a faint pane with an edge.
+fn draw_pane(pen: &Pen, size: Size) -> Result<()> {
+    let (w, h) = size.dips();
+    pen.fill(rect(0.0, 0.0, w, h), ROUND, &pen.brush(pen.ink(), 0.08)?.cast()?);
+    edge(pen, w, h)
+}
+
+fn edge(pen: &Pen, w: f32, h: f32) -> Result<()> {
+    let line = 0.5 / pen.s;
+    let edge = D2D1_ROUNDED_RECT { rect: pen.px(rect(line, line, w - line, h - line)), radiusX: (ROUND - line) * pen.s, radiusY: (ROUND - line) * pen.s };
+    unsafe { pen.ctx.DrawRoundedRectangle(&edge, &pen.brush(WHITE, if pen.dark { 0.16 } else { 0.5 })?, 1.0, None) };
+    Ok(())
 }
 
 /// The card itself, with its shadow and its edge, and nothing on it.
@@ -414,15 +433,14 @@ pub fn draw_ground(pen: &Pen, facts: &Facts, kind: Kind, size: Size) -> Result<(
         (Kind::Clock, _) => pen.fill(r, ROUND, &pen.brush((0.11, 0.11, 0.118), 1.0)?.cast()?),
         _ => pen.fill(r, ROUND, &pen.brush(ground(pen.dark), 1.0)?.cast()?),
     }
-    let line = 0.5 / pen.s;
-    let edge = D2D1_ROUNDED_RECT { rect: pen.px(rect(line, line, w - line, h - line)), radiusX: (ROUND - line) * pen.s, radiusY: (ROUND - line) * pen.s };
-    unsafe { pen.ctx.DrawRoundedRectangle(&edge, &pen.brush(WHITE, if pen.dark { 0.16 } else { 0.5 })?, 1.0, None) };
-    Ok(())
+    edge(pen, w, h)
 }
 
 /// What's on the card.
-pub fn draw_contents(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bool) -> Result<()> {
+pub fn draw_contents(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bool, glass: bool) -> Result<()> {
     let (w, h) = size.dips();
+    // What's white on a coloured card is the glass's own ink on glass.
+    let light = if glass { pen.ink() } else { WHITE };
     match kind {
         Kind::Calendar => calendar(pen, facts, size),
         Kind::Clock => {
@@ -437,15 +455,15 @@ pub fn draw_contents(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bo
                 if size != Size::Small && let Some((city, time)) = there.get(i) {
                     let (l, rt) = (f.x - 40.0, f.x + 40.0);
                     let (day, off) = apart(time, &time_here());
-                    pen.text(city, rect(l, 99.0, rt, 115.0), 12.0, 600, 0, WHITE, 1.0)?;
-                    pen.text(day, rect(l, 114.0, rt, 128.0), 11.0, 400, 0, WHITE, 0.6)?;
-                    pen.text(&off, rect(l, 128.0, rt, 142.0), 11.0, 400, 0, WHITE, 0.6)?;
+                    pen.text(city, rect(l, 99.0, rt, 115.0), 12.0, 600, 0, light, 1.0)?;
+                    pen.text(day, rect(l, 114.0, rt, 128.0), 11.0, 400, 0, light, 0.6)?;
+                    pen.text(&off, rect(l, 128.0, rt, 142.0), 11.0, 400, 0, light, 0.6)?;
                 }
             }
             Ok(())
         }
         Kind::Weather => match &facts.weather {
-            Ok(now) => weather(pen, now, size),
+            Ok(now) => weather(pen, now, size, light),
             Err(why) => missing(pen, kind, why, w, h),
         },
         Kind::Stocks => match &facts.quotes {
@@ -622,24 +640,24 @@ fn plans<'a>(pen: &Pen, list: &'a [Plan], x: f32, mut y: f32, wide: f32, foot: f
     Ok((&[], y))
 }
 
-fn weather(pen: &Pen, w: &Weather, size: Size) -> Result<()> {
-    pen.text(&w.city, rect(EDGE, 16.0, 146.0 + if size == Size::Small { 0.0 } else { 30.0 }, 36.0), 15.0, 600, -1, WHITE, 1.0)?;
-    pen.text(&w.temp, rect(EDGE - 2.0, 33.0, 200.0, 83.0), 42.0, 300, -1, WHITE, 1.0)?;
+fn weather(pen: &Pen, w: &Weather, size: Size, ink: Rgb) -> Result<()> {
+    pen.text(&w.city, rect(EDGE, 16.0, 146.0 + if size == Size::Small { 0.0 } else { 30.0 }, 36.0), 15.0, 600, -1, ink, 1.0)?;
+    pen.text(&w.temp, rect(EDGE - 2.0, 33.0, 200.0, 83.0), 42.0, 300, -1, ink, 1.0)?;
     if size == Size::Small {
         pen.sky_picture(w.code, w.day, EDGE + 11.0, 104.0, 24.0, 0.0)?;
-        pen.text(&w.word, rect(EDGE, 117.0, 158.0, 133.0), 12.0, 600, -1, WHITE, 1.0)?;
-        return pen.text(&w.range, rect(EDGE, 132.0, 158.0, 148.0), 12.0, 600, -1, WHITE, 1.0);
+        pen.text(&w.word, rect(EDGE, 117.0, 158.0, 133.0), 12.0, 600, -1, ink, 1.0)?;
+        return pen.text(&w.range, rect(EDGE, 132.0, 158.0, 148.0), 12.0, 600, -1, ink, 1.0);
     }
     let rt = WIDE - EDGE;
     pen.sky_picture(w.code, w.day, rt - 13.0, 27.0, 26.0, 0.0)?;
-    pen.text(&w.word, rect(150.0, 43.0, rt, 59.0), 12.0, 600, 1, WHITE, 1.0)?;
-    pen.text(&w.range, rect(150.0, 58.0, rt, 74.0), 12.0, 600, 1, WHITE, 1.0)?;
+    pen.text(&w.word, rect(150.0, 43.0, rt, 59.0), 12.0, 600, 1, ink, 1.0)?;
+    pen.text(&w.range, rect(150.0, 58.0, rt, 74.0), 12.0, 600, 1, ink, 1.0)?;
     let cell = (WIDE - 24.0) / w.hours.len().max(1) as f32;
     for (i, h) in w.hours.iter().enumerate() {
         let l = 12.0 + i as f32 * cell;
-        pen.text(&h.name, rect(l, 91.0, l + cell, 106.0), 11.0, 600, 0, WHITE, 0.75)?;
+        pen.text(&h.name, rect(l, 91.0, l + cell, 106.0), 11.0, 600, 0, ink, 0.75)?;
         pen.sky_picture(h.code, h.day, l + cell / 2.0, 119.0, 23.0, 0.0)?;
-        pen.text(&format!("{:.0}\u{B0}", h.high), rect(l + 3.0, 133.0, l + cell, 149.0), 12.0, 600, 0, WHITE, 1.0)?;
+        pen.text(&format!("{:.0}\u{B0}", h.high), rect(l + 3.0, 133.0, l + cell, 149.0), 12.0, 600, 0, ink, 1.0)?;
     }
     if size == Size::Large {
         let (low, high) = w.days.iter().fold((f32::MAX, f32::MIN), |(l, h), d| (l.min(d.low), h.max(d.high)));
@@ -647,11 +665,11 @@ fn weather(pen: &Pen, w: &Weather, size: Size) -> Result<()> {
         for (i, d) in w.days.iter().take(5).enumerate() {
             let y = 164.0 + i as f32 * 33.0;
             let row = |a: f32, b: f32| rect(a, y, b, y + 33.0);
-            pen.fill(rect(EDGE, y, rt, y + 1.0 / pen.s), 0.0, &pen.brush(WHITE, 0.25)?.cast()?);
-            pen.text(&d.name, row(EDGE, 74.0), 13.0, 600, -1, WHITE, 1.0)?;
+            pen.fill(rect(EDGE, y, rt, y + 1.0 / pen.s), 0.0, &pen.brush(ink, 0.25)?.cast()?);
+            pen.text(&d.name, row(EDGE, 74.0), 13.0, 600, -1, ink, 1.0)?;
             pen.sky_picture(d.code, true, 88.0, y + 16.5, 22.0, 0.0)?;
-            pen.text(&format!("{:.0}\u{B0}", d.low), row(100.0, 136.0), 13.0, 600, 1, WHITE, 0.7)?;
-            pen.text(&format!("{:.0}\u{B0}", d.high), row(rt - 34.0, rt), 13.0, 600, 1, WHITE, 1.0)?;
+            pen.text(&format!("{:.0}\u{B0}", d.low), row(100.0, 136.0), 13.0, 600, 1, ink, 0.7)?;
+            pen.text(&format!("{:.0}\u{B0}", d.high), row(rt - 34.0, rt), 13.0, 600, 1, ink, 1.0)?;
             let (x0, x1, mid) = (148.0, rt - 40.0, y + 16.5);
             pen.fill(rect(x0, mid - 2.0, x1, mid + 2.0), 2.0, &pen.brush((0.0, 0.0, 0.0), 0.2)?.cast()?);
             let (from, to) = ((d.low - low) / span, (d.high - low) / span);

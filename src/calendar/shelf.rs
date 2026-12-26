@@ -33,6 +33,10 @@ pub(super) struct At<'a> {
     pub foot: f32,
     /// How far above the window's lower edge the gallery ends (DIPs).
     pub under: f32,
+    /// The widgets are glass, not colours of their own.
+    pub glass: bool,
+    /// What their glass is made of.
+    pub shards: &'a std::cell::RefCell<crate::gfx::Shards>,
 }
 
 /// A number on its way to another.
@@ -81,7 +85,7 @@ struct Piece {
     /// "Size", in pixels.
     size: CompositionPropertySet,
     /// The card, and what's on it with the clocks' hands.
-    ground: Option<SpriteVisual>,
+    ground: Option<ContainerVisual>,
     body: Option<ContainerVisual>,
     /// Those before them, fading out.
     last: Vec<Visual>,
@@ -91,7 +95,8 @@ struct Piece {
     hands: Vec<SpriteVisual>,
     grip: SpriteVisual,
     badge: SpriteVisual,
-    shown: (Kind, Size, bool, u32),
+    /// (The two flags: dark, and of glass.)
+    shown: (Kind, Size, (bool, bool), u32),
     facts: Facts,
     clock: String,
 }
@@ -149,6 +154,8 @@ pub(super) struct Shelf {
     gone: Vec<(VisualCollection, ContainerVisual, Instant)>,
     pub sheet: Option<Sheet>,
     /// The marks of edit mode (remove, add, resize), at one scale.
+    /// The widgets were last laid out as glass.
+    glass: bool,
     marks: Option<(u32, [CompositionSurfaceBrush; 3])>,
     /// The month a large calendar shows, away from this one.
     pub months: i32,
@@ -327,7 +334,7 @@ impl Shelf {
             tiles: Vec::new(), pieces: HashMap::new(), next: 0,
             facts: no_facts(), readers: Vec::new(),
             high: Glide::still(NONE_H), lag: Glide::still(0.0), top: 0.0, scroll: 0.0, scroll_to: 0.0,
-            editing: false, past: Vec::new(), held: None, gone: Vec::new(), sheet: None, marks: None, months: 0, turning: false, ticked: Instant::now(), hot: None,
+            editing: false, past: Vec::new(), held: None, gone: Vec::new(), sheet: None, marks: None, glass: false, months: 0, turning: false, ticked: Instant::now(), hot: None,
         })
     }
 
@@ -351,6 +358,10 @@ impl Shelf {
         }
         self.read(cfg, seen);
         self.lay(at, now);
+        // (Colour or glass was just chosen: the gallery too.)
+        if std::mem::replace(&mut self.glass, at.glass) != at.glass {
+            self.fill_sheet(at, cfg);
+        }
         first
     }
 
@@ -551,13 +562,15 @@ impl Shelf {
         };
         let (size, grip, badge) = (c.CreatePropertySet()?, mark(2, 40.0)?, mark(0, 32.0)?);
         size.InsertVector3(h!("Size"), extent_of(t.size, s))?;
+        // 1 while it's carried, off the layer the others are on.
+        size.InsertScalar(h!("Loose"), 0.0)?;
         follow(c, &grip.cast()?, "Offset", &format!("Vector3(z.Size.X - {0}, z.Size.Y - {0}, 0)", 35.0 * s), &size)?;
         badge.SetOffset(v3(-11.0 * s, -11.0 * s, 0.0))?;
         let kids = holder.Children()?;
         for v in [&grip, &badge] {
             kids.InsertAtTop(v)?;
         }
-        let mut piece = Piece { holder, size, ground: None, body: None, last: Vec::new(), loose: false, hands: Vec::new(), grip, badge, shown: (t.kind, t.size, at.dark, 0), facts: no_facts(), clock: String::new() };
+        let mut piece = Piece { holder, size, ground: None, body: None, last: Vec::new(), loose: false, hands: Vec::new(), grip, badge, shown: (t.kind, t.size, (at.dark, at.glass), 0), facts: no_facts(), clock: String::new() };
         self.dress(at, &mut piece, t)?;
         if self.editing {
             mark_piece(c, &piece, t.kind, true);
@@ -568,7 +581,7 @@ impl Shelf {
     /// Draws a card again if it would look different: the old picture gives way to the new.
     fn dress(&self, at: &At, p: &mut Piece, t: &Tile) -> Result<()> {
         let (c, s) = (&at.gfx.compositor, at.s);
-        let look = (t.kind, t.size, at.dark, s.to_bits());
+        let look = (t.kind, t.size, (at.dark, at.glass), s.to_bits());
         let clock = if t.kind == Kind::Clock { tile::clock_words(t.size) } else { String::new() };
         if p.shown == look && same(t.kind, &p.facts, &self.facts) && p.clock == clock {
             return Ok(());
@@ -576,20 +589,25 @@ impl Shelf {
         let fresh = p.shown.3 == 0;
         let (w, h) = t.size.dips();
         let kids = p.holder.Children()?;
-        // The card: its corners as they are, its middle stretched to the size it is now.
-        let picture_of = picture(at, s, [w, h, SHADOW], |pen| tile::draw_ground(pen, &self.facts, t.kind, t.size))?;
-        let (_, _, room) = extent(s, [w, h, SHADOW]);
-        let nine = c.CreateNineGridBrush()?;
-        nine.SetSource(&picture_of)?;
-        nine.SetInsets(room + (tile::ROUND * s).ceil() + 2.0)?;
-        let ground = c.CreateSpriteVisual()?;
-        ground.SetBrush(&nine)?;
-        ground.SetOffset(v3(-room, -room, 0.0))?;
-        follow(c, &ground.cast()?, "Size", &format!("Vector2(z.Size.X + {0}, z.Size.Y + {0})", 2.0 * room), &p.size)?;
+        let ground: ContainerVisual = if at.glass {
+            self.pane(at, p)?
+        } else {
+            // The card: its corners as they are, its middle stretched to the size it is now.
+            let picture_of = picture(at, s, [w, h, SHADOW], |pen| tile::draw_ground(pen, &self.facts, t.kind, t.size))?;
+            let (_, _, room) = extent(s, [w, h, SHADOW]);
+            let nine = c.CreateNineGridBrush()?;
+            nine.SetSource(&picture_of)?;
+            nine.SetInsets(room + (tile::ROUND * s).ceil() + 2.0)?;
+            let ground = c.CreateSpriteVisual()?;
+            ground.SetBrush(&nine)?;
+            ground.SetOffset(v3(-room, -room, 0.0))?;
+            follow(c, &ground.cast()?, "Size", &format!("Vector2(z.Size.X + {0}, z.Size.Y + {0})", 2.0 * room), &p.size)?;
+            ground.cast()?
+        };
         // What's on it: as large as fits, in the middle, and never out of shape.
         let body = c.CreateContainerVisual()?;
         let words = c.CreateSpriteVisual()?;
-        words.SetBrush(&picture(at, s, [w, h, 0.0], |pen| tile::draw_contents(pen, &self.facts, t.kind, t.size, false))?)?;
+        words.SetBrush(&picture(at, s, [w, h, 0.0], |pen| tile::draw_contents(pen, &self.facts, t.kind, t.size, false, at.glass))?)?;
         let (wide, high, _) = extent(s, [w, h, 0.0]);
         words.SetSize(v2(wide, high))?;
         body.Children()?.InsertAtTop(&words)?;
@@ -639,6 +657,17 @@ impl Shelf {
         }
         (p.shown, p.facts, p.clock) = (look, self.facts.clone(), clock);
         Ok(())
+    }
+
+    /// A card's own piece of glass, which goes and stretches with it. Frosted as much as the
+    /// notifications above, so it reads over anything.
+    fn pane(&self, at: &At, p: &Piece) -> Result<ContainerVisual> {
+        let panel: CompositionObject = self.list.Parent()?.cast()?;
+        let (list, holder, size): (CompositionObject, CompositionObject, CompositionObject) = (self.list.cast()?, p.holder.cast()?, p.size.cast()?);
+        let on = |axis: &str| format!("(1.0 - z.Loose) * (p.Offset.{axis} + l.Offset.{axis}) + h.Offset.{axis}");
+        let glass = at.shards.borrow().follower(at.gfx, tile::ROUND * at.s, super::soft::card_tint(at.dark), [&on("X"), &on("Y")], &[("p", &panel), ("l", &list), ("h", &holder), ("z", &size)])?;
+        follow(&at.gfx.compositor, &glass.cast()?, "Size", "Vector2(z.Size.X, z.Size.Y)", &p.size)?;
+        Ok(glass)
     }
 
     /// The clocks go, or stand still while nobody sees them.
@@ -1019,6 +1048,7 @@ impl Shelf {
                 on.Children()?.Remove(&p.holder)?;
             }
             p.holder.StopAnimation(h!("Offset"))?;
+            p.size.InsertScalar(h!("Loose"), 1.0)?;
             p.holder.SetCenterPoint(v3(grab.0 * s, grab.1 * s, 0.0))?;
             p.holder.SetScale(v3(k, k, 1.0))?;
             self.over.Children()?.InsertAtTop(&p.holder)?;
@@ -1077,6 +1107,7 @@ impl Shelf {
                     self.over.Children()?.Remove(&p.holder)?;
                     p.holder.SetOffset(v3(x - grab.0 * s - ox, y - grab.1 * s - oy, 0.0))?;
                     self.list.Children()?.InsertAtTop(&p.holder)?;
+                    p.size.InsertScalar(h!("Loose"), 0.0)?;
                     spring(c, &p.holder.cast()?, "Scale", v3(1.0, 1.0, 1.0));
                     Ok(())
                 };

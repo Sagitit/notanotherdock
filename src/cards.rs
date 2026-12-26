@@ -455,18 +455,20 @@ impl Pen<'_> {
     }
 
     fn weather(&self, w: &Weather, r: D2D_RECT_F, grown: f32, t: f32) -> Result<()> {
+        // Without its sky it stands on the glass, in the glass's ink.
+        let fg = if w.bare { self.ink() } else { WHITE };
         if !w.bare {
             let (top, bottom) = sky(w.code, w.day);
             self.fill(r, 9.0, &self.gradient((r.left, r.top), (r.left, r.bottom), &[(0.0, top, 0.94), (1.0, bottom, 0.94)])?);
         }
         let (l, rt) = (r.left + 14.0, r.right - 14.0);
-        self.text(&w.city, rect(l, r.top + 10.0, rt - 70.0, r.top + 28.0), 13.5, 600, -1, WHITE, 1.0)?;
-        self.text(&w.temp, rect(l - 1.0, r.top + 25.0, rt - 70.0, r.top + 67.0), 38.0, 300, -1, WHITE, 1.0)?;
-        self.text(&format!("{}   {}", w.word, w.range), rect(l, r.top + 66.0, rt, r.top + 84.0), 12.0, 500, -1, WHITE, 0.9)?;
+        self.text(&w.city, rect(l, r.top + 10.0, rt - 70.0, r.top + 28.0), 13.5, 600, -1, fg, 1.0)?;
+        self.text(&w.temp, rect(l - 1.0, r.top + 25.0, rt - 70.0, r.top + 67.0), 38.0, 300, -1, fg, 1.0)?;
+        self.text(&format!("{}   {}", w.word, w.range), rect(l, r.top + 66.0, rt, r.top + 84.0), 12.0, 500, -1, fg, 0.9)?;
         self.sky_picture(w.code, w.day, rt - 28.0, r.top + 40.0, 58.0, t)?;
         let mut y = r.top + NOW_H;
         let rule = |y: f32| -> Result<()> {
-            self.fill(rect(l, y, rt, y + 1.0 / self.s), 0.0, &self.brush(WHITE, 0.22)?.cast()?);
+            self.fill(rect(l, y, rt, y + 1.0 / self.s), 0.0, &self.brush(fg, 0.22)?.cast()?);
             Ok(())
         };
         if !w.hours.is_empty() {
@@ -476,9 +478,9 @@ impl Pen<'_> {
                 // One after another.
                 let a = ((grown * 1.6) - i as f32 * 0.1).clamp(0.0, 1.0);
                 let x = l - 6.0 + i as f32 * cell;
-                self.text(&h.name, rect(x, y + 8.0, x + cell, y + 23.0), 11.0, 500, 0, WHITE, 0.8 * a)?;
+                self.text(&h.name, rect(x, y + 8.0, x + cell, y + 23.0), 11.0, 500, 0, fg, 0.8 * a)?;
                 self.sky_picture(h.code, h.day, x + cell / 2.0, y + 37.0, 22.0, 0.0)?;
-                self.text(&format!("{:.0}\u{B0}", h.high), rect(x + 3.0, y + 51.0, x + cell, y + 67.0), 12.5, 600, 0, WHITE, a)?;
+                self.text(&format!("{:.0}\u{B0}", h.high), rect(x + 3.0, y + 51.0, x + cell, y + 67.0), 12.5, 600, 0, fg, a)?;
             }
             y += HOURS_H;
         }
@@ -489,10 +491,10 @@ impl Pen<'_> {
             let span = (high - low).max(1.0);
             for d in &w.days {
                 let row = |a: f32, b: f32| rect(a, y, b, y + DAY_H);
-                self.text(&d.name, row(l, l + 54.0), 12.5, 600, -1, WHITE, 1.0)?;
+                self.text(&d.name, row(l, l + 54.0), 12.5, 600, -1, fg, 1.0)?;
                 self.sky_picture(d.code, true, l + 72.0, y + DAY_H / 2.0, 21.0, 0.0)?;
-                self.text(&format!("{:.0}\u{B0}", d.low), row(l + 88.0, l + 122.0), 12.5, 500, 1, WHITE, 0.72)?;
-                self.text(&format!("{:.0}\u{B0}", d.high), row(rt - 34.0, rt), 12.5, 600, 1, WHITE, 1.0)?;
+                self.text(&format!("{:.0}\u{B0}", d.low), row(l + 88.0, l + 122.0), 12.5, 500, 1, fg, 0.72)?;
+                self.text(&format!("{:.0}\u{B0}", d.high), row(rt - 34.0, rt), 12.5, 600, 1, fg, 1.0)?;
                 let (x0, x1, mid) = (l + 132.0, rt - 40.0, y + DAY_H / 2.0);
                 self.fill(rect(x0, mid - 2.0, x1, mid + 2.0), 2.0, &self.brush((0.0, 0.0, 0.0), 0.2)?.cast()?);
                 let (from, to) = ((d.low - low) / span, (d.high - low) / span);
@@ -503,7 +505,7 @@ impl Pen<'_> {
             y += 7.0;
         }
         if let Some(note) = &w.note {
-            self.text(note, rect(l, y - 4.0, rt, y + NOTE_H - 6.0), 11.0, 500, -1, WHITE, 0.8)?;
+            self.text(note, rect(l, y - 4.0, rt, y + NOTE_H - 6.0), 11.0, 500, -1, fg, 0.8)?;
         }
         Ok(())
     }

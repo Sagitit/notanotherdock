@@ -46,6 +46,11 @@ fn hex(c: u32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: part(16), g: part(8), b: part(0), a }
 }
 
+/// The tint of a card of glass that's read on.
+pub(super) fn card_tint(dark: bool) -> Color {
+    if dark { Color { A: 150, R: 38, G: 38, B: 42 } } else { Color { A: 166, R: 255, G: 255, B: 255 } }
+}
+
 struct Pen<'a> {
     ctx: &'a ID2D1DeviceContext,
     s: f32,
@@ -72,7 +77,7 @@ impl Pen<'_> {
 
     /// A card of glass, frosted enough to read on.
     fn card(&self, r: D2D_RECT_F, round: f32, hovered: bool, alpha: f32) -> Result<()> {
-        let tint = if self.dark { Color { A: 150, R: 38, G: 38, B: 42 } } else { Color { A: 166, R: 255, G: 255, B: 255 } };
+        let tint = card_tint(self.dark);
         self.pieces.borrow_mut().push(Shard { alpha, ..Shard::new(r, round * self.s, tint) });
         if hovered { self.fill(r, round, hex(0xFFFFFF, if self.dark { 0.06 } else { 0.25 } * alpha)) } else { Ok(()) }
     }
@@ -324,7 +329,7 @@ impl Calendar {
     /// Lets the widgets do something, with all they're drawn with.
     pub(super) fn shelf_do<R>(&mut self, f: impl FnOnce(&mut Shelf, &At) -> R) -> R {
         self.shelf.top = self.shelf_top();
-        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h, self.under);
+        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h, self.under, (self.glass_widgets, &self.shards));
         f(&mut self.shelf, &at)
     }
 
@@ -339,6 +344,7 @@ impl Calendar {
             return;
         }
         let cfg = crate::config::Config::load().0;
+        self.glass_widgets = !cfg.liquid_colour();
         let seen = self.open;
         if self.shelf_do(|b, at| b.ready(at, &cfg, now, seen)) {
             // From now on they're there, so the dock and the bar don't offer them as well.
@@ -390,7 +396,7 @@ impl Calendar {
         let (f, (bx, by)) = (self.stage.frame(), self.stage.base());
         let (x, y) = ((pt.x - f.left) as f32, (pt.y - f.top) as f32);
         let inside = pt.x >= f.left && pt.x < f.right && pt.y >= f.top && pt.y < f.bottom;
-        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h, self.under);
+        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h, self.under, (self.glass_widgets, &self.shards));
         self.shelf.holding() || inside && (self.shelf.holds(&at, x, y) || self.stage.on_panel(pt) && (self.shards.borrow().hold(x - bx, y - by) || self.hit(x - bx, y - by).is_some()))
     }
 
@@ -500,9 +506,9 @@ impl Calendar {
     }
 }
 
-fn at<'a>(gfx: &'a Gfx, dwrite: &'a IDWriteFactory, stage: &crate::morph::Stage, s: f32, high: f32, under: f32) -> At<'a> {
+fn at<'a>(gfx: &'a Gfx, dwrite: &'a IDWriteFactory, stage: &crate::morph::Stage, s: f32, high: f32, under: f32, (glass, shards): (bool, &'a RefCell<crate::gfx::Shards>)) -> At<'a> {
     let (f, base) = (stage.frame(), stage.base());
-    At { gfx, dwrite, s, dark: crate::settings::panel_dark(), base, win: ((f.right - f.left) as f32, (f.bottom - f.top) as f32), foot: base.1 + high, under }
+    At { gfx, dwrite, s, dark: crate::settings::panel_dark(), base, win: ((f.right - f.left) as f32, (f.bottom - f.top) as f32), foot: base.1 + high, under, glass, shards }
 }
 
 /// Does what a click on a widget asked for.

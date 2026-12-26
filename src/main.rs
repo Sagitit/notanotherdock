@@ -741,6 +741,8 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     }
                     for_each_dock(|d| d.apply_config(&cfg, &text));
                     sync_configured_docks(&cfg);
+                    // An open notification center changes with it (its widgets' colour or glass).
+                    calendar::refresh();
                     // Not while it stands in for a dock that doesn't work (see `keep_a_dock`).
                     let hide = cfg.behavior.hide_taskbar && !TASKBAR_LENT.load(Ordering::Relaxed);
                     if hide != taskbar::is_hidden() { taskbar::apply(hide); }
