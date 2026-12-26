@@ -1,1 +1,1 @@
-from dwm import *; main(["resources", "steam", "battery"], True)
+from dwm import *; main(["battery", "weather"], True)

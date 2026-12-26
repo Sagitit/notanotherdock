@@ -1,1 +1,1 @@
-from dwm import *; main(["stocks", "weather", "claude_usage", "music"], False)
+from dwm import *; main(["music", "claude_usage", "steam"], False)

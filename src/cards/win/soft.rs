@@ -413,9 +413,11 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let a = (both * 2.0 - 1.0).max(0.0) * shown * fits(whole + others);
             let mut l = l + told(&m, p, false) + left_too * more + 16.0 + apart;
             for p in &parts[1..] {
+                let wide = told(&m, p, false);
+                let a = a * inside(l, wide);
                 from(&p.value, l, mid - 8.0, 22.0, 650, ink, 0.97 * a)?;
                 from(&words(p, false), l, mid + 13.0, 12.0, 400, ink, dim * a)?;
-                l += told(&m, p, false) + 16.0;
+                l += wide + 16.0;
             }
             Ok(())
         }
