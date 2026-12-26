@@ -584,7 +584,10 @@ pub fn message(hwnd: HWND, surface: &'static Surface, msg: u32, wp: WPARAM, lp: 
                 unsafe {
                     let _ = PostMessageW(hwnd, WM_APP_A11Y, WPARAM(0), LPARAM(0));
                 }
-                if matches!(vk, VK_ESCAPE | VK_RETURN | VK_SPACE) && matches!(surface.kind, Kind::Menu | Kind::Panel) {
+                // (Enter in the search goes to what was found, so only its Esc comes back.)
+                if (vk == VK_ESCAPE && matches!(surface.kind, Kind::Menu | Kind::Panel))
+                    || (matches!(vk, VK_RETURN | VK_SPACE) && surface.kind == Kind::Menu)
+                {
                     after_close(hwnd);
                 }
                 return None;

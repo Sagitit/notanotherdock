@@ -5,7 +5,7 @@ use super::*;
 use crate::a11y::{self, Act, Kind, Node, Role, Surface, words};
 
 pub(super) static SURFACE: Surface = Surface {
-    kind: Kind::Window,
+    kind: Kind::Panel,
     name: |_| words::SEARCH.into(),
     nodes: |_| with(|p| p.a11y_nodes()),
     act,
