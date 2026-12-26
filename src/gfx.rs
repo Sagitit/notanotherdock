@@ -3647,8 +3647,9 @@ pub struct Shard {
 pub struct Shards {
     root: ContainerVisual,
     made: Vec<MadeShard>,
-    /// What the pieces were made with: the screen copy, the edge's bend and light, the scale.
-    look: (usize, u32, u32, u32),
+    /// What the pieces were made with: the screen copy, the edge's bend and light, the scale, and
+    /// whether they're solid.
+    look: (usize, u32, u32, u32, bool),
     area: Option<std::rc::Rc<crate::liquid::Area>>,
 }
 
@@ -3687,7 +3688,7 @@ impl Shards {
         if self.area.is_some() {
             crate::liquid::refresh();
         }
-        let look = (self.area.as_ref().map_or(0, |a| std::rc::Rc::as_ptr(a) as usize), cfg.appearance.liquid_bend.to_bits(), cfg.appearance.liquid_rim.to_bits(), s.to_bits());
+        let look = (self.area.as_ref().map_or(0, |a| std::rc::Rc::as_ptr(a) as usize), cfg.appearance.liquid_bend.to_bits(), cfg.appearance.liquid_rim.to_bits(), s.to_bits(), crate::access::opaque());
         if look != self.look {
             self.look = look;
             self.clear();
@@ -3749,7 +3750,7 @@ impl Shards {
             let _ = m.holder.SetOffset(v3(r.left, r.top, 0.0));
             let _ = m.holder.SetSize(v2(r.right - r.left, r.bottom - r.top));
             let _ = m.holder.SetOpacity(piece.alpha.clamp(0.0, 1.0));
-            let _ = m.tint.SetColor(piece.tint);
+            let _ = m.tint.SetColor(if crate::access::opaque() { solid_tint(piece.tint) } else { piece.tint });
             // (Its corners stay as they were made.)
             m.shown = Shard { round: m.shown.round, ..*piece };
         }
@@ -3807,7 +3808,7 @@ impl Shards {
             }
             None => body.SetBrush(&crate::effects::vivid_masked(c, &c.CreateHostBackdropBrush()?.cast()?, &mask, 1.7)?)?,
         }
-        let tint = c.CreateColorBrushWithColor(piece.tint)?;
+        let tint = c.CreateColorBrushWithColor(if crate::access::opaque() { solid_tint(piece.tint) } else { piece.tint })?;
         let film = c.CreateSpriteVisual()?;
         film.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
         let shaped = c.CreateMaskBrush()?;
@@ -3888,6 +3889,22 @@ pub fn liquid_rim(gfx: &Gfx, panel: &ContainerVisual, r: f32, s: f32, rim: f32) 
 }
 
 const LIGHT_PANEL: Color = Color { A: 170, R: 243, G: 243, B: 243 };
+
+/// `tint` as it looks over solid dark glass: what a piece floating on the desktop is painted
+/// when nothing may show through it.
+fn solid_tint(tint: Color) -> Color {
+    let a = tint.A as u32;
+    let over = |c: u8, under: u32| ((c as u32 * a + under * (255 - a)) / 255) as u8;
+    Color { A: 255, R: over(tint.R, 36), G: over(tint.G, 35), B: over(tint.B, 36) }
+}
+
+#[test]
+fn a_solid_piece_keeps_its_look_over_dark_glass() {
+    let card = solid_tint(Color { A: 66, R: 36, G: 35, B: 36 });
+    assert_eq!((card.A, card.R, card.G, card.B), (255, 36, 35, 36));
+    let lit = solid_tint(Color { A: 255, R: 255, G: 255, B: 255 });
+    assert_eq!((lit.R, lit.G, lit.B), (255, 255, 255));
+}
 /// The least tint of a panel over the dock's own glass, so its text reads.
 const PANEL_LEAST: u8 = 102;
 
@@ -3904,7 +3921,8 @@ pub fn panel_tint_for(cfg: &crate::config::Config, dark: bool) -> Color {
     if !dark {
         // Liquid glass stays clear in the light theme: its panels are as thin as the dark ones
         // (what keeps the text readable is the copy behind them, see `liquid::lift_table`).
-        return if look.liquid { Color { A: look.tint.3.max(PANEL_LEAST), ..LIGHT_PANEL } } else { LIGHT_PANEL };
+        let a = if crate::access::opaque() { 255 } else { LIGHT_PANEL.A };
+        return if look.liquid { Color { A: look.tint.3.max(PANEL_LEAST), ..LIGHT_PANEL } } else { Color { A: a, ..LIGHT_PANEL } };
     }
     // Light or nearly clear dock glass: the panels keep the dark glass, so their text reads.
     let (r, g, b, a) = if look.light { crate::config::DARK_GLASS } else { look.tint };

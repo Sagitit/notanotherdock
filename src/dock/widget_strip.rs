@@ -1411,7 +1411,8 @@ fn lay_ground(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: 
     use crate::cards::win::chips;
     let look = ctx.cfg.dock_look().filter(|l| chips::soft(*l) && !ctx.cfg.layout.dock_edge.side());
     let to = look.map(|l| crate::widgets::slot::Ground {
-        colour: chips::base(l, ctx.light).filter(|_| slot.song.is_none()),
+        // (Light glass's frost is under every pill of the dock: see `glass_plate`.)
+        colour: chips::base(l, ctx.light).filter(|_| slot.song.is_none() && l != crate::config::WidgetStyle::SoftGlass),
         shaded: slot.song,
         round: ctx.radius,
         rim: chips::rim(l, ctx.id, ctx.light).map(|(a, w)| (a, w * ctx.s)),

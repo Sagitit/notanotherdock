@@ -640,8 +640,8 @@ impl Pen<'_> {
             let y = r.top + 86.0;
             self.fill(rect(l, y - 2.5, rt, y + 2.5), 2.5, &self.brush(ink, 0.16)?.cast()?);
             self.fill(rect(l, y - 2.5, mix(l, rt, *full).max(l + 5.0), y + 2.5), 2.5, &self.brush(ink, 0.72)?.cast()?);
-            self.text(gone, rect(l, y + 5.0, l + 60.0, y + 21.0), 10.5, 500, -1, ink, 0.6)?;
-            self.text(left, rect(rt - 60.0, y + 5.0, rt, y + 21.0), 10.5, 500, 1, ink, 0.6)?;
+            self.text(gone, rect(l, y + 5.0, l + 60.0, y + 21.0), 11.0, 500, -1, ink, 0.72)?;
+            self.text(left, rect(rt - 60.0, y + 5.0, rt, y + 21.0), 11.0, 500, 1, ink, 0.72)?;
         }
         Ok(())
     }

@@ -316,7 +316,7 @@ pub fn set_panel_mode(mode: &str) -> bool {
 }
 
 pub fn panel_dark() -> bool {
-    PANEL_DARK.get().unwrap_or_else(crate::tiles::dark_mode)
+    crate::access::contrast().or(PANEL_DARK.get()).unwrap_or_else(crate::tiles::dark_mode)
 }
 
 pub fn theme() -> (bool, D2D1_COLOR_F) {
@@ -4325,7 +4325,7 @@ fn run(hwnd: HWND, action: Action) {
 
 // Keep the sidebar, caption and widest control reachable on short work areas.
 fn layout_scale(dpi: f32, width: i32, height: i32) -> f32 {
-    dpi.min(width.max(1) as f32 / 760.).min(height.max(1) as f32 / 480.).max(0.1)
+    (dpi * crate::access::text_scale()).min(width.max(1) as f32 / 760.).min(height.max(1) as f32 / 480.).max(0.1)
 }
 
 #[test]
