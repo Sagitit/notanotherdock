@@ -3702,7 +3702,8 @@ impl Shards {
         for (i, piece) in pieces.iter().enumerate() {
             // A piece as round as one of these already is needs only moving.
             if self.made.get(i).is_none_or(|m| m.shown.round != piece.round) {
-                match self.make(gfx, panel, piece) {
+                let on: Result<CompositionObject> = panel.cast();
+                match on.and_then(|p| self.make(gfx, piece, ["p.Offset.X", "p.Offset.Y"], &[("p", &p)])) {
                     Ok(new) => {
                         let kids = self.root.Children();
                         if let Some(old) = self.made.get(i) {
@@ -3738,7 +3739,19 @@ impl Shards {
         }
     }
 
-    fn make(&self, gfx: &Gfx, panel: &ContainerVisual, piece: &Shard) -> Result<MadeShard> {
+    /// A piece of this glass for something that moves by itself: it goes in that one's layer, and
+    /// is as large and placed as its owner makes it. `at`: where that layer is in the window, x and
+    /// y, as expressions of what `with` names.
+    pub fn follower(&self, gfx: &Gfx, round: f32, tint: Color, at: [&str; 2], with: &[(&str, &CompositionObject)]) -> Result<ContainerVisual> {
+        // (Its size is its owner's to say.)
+        let piece = Shard::new(D2D_RECT_F { left: 0.0, top: 0.0, right: 4.0 * round, bottom: 4.0 * round }, round, tint);
+        let made = self.make(gfx, &piece, at, with)?;
+        made.holder.SetOpacity(1.0)?;
+        made.tint.SetColor(tint)?;
+        Ok(made.holder)
+    }
+
+    fn make(&self, gfx: &Gfx, piece: &Shard, at: [&str; 2], with: &[(&str, &CompositionObject)]) -> Result<MadeShard> {
         let c = &gfx.compositor;
         let s = f32::from_bits(self.look.3);
         let r = piece.round;
@@ -3756,12 +3769,14 @@ impl Shards {
                 let patch = c.CreateVisualSurface()?;
                 patch.SetSourceVisual(&area.visual)?;
                 for (prop, expr) in [
-                    ("SourceOffset", format!("Vector2(p.Offset.X + q.Offset.X + {depth}, p.Offset.Y + q.Offset.Y + {depth})")),
+                    ("SourceOffset", format!("Vector2({} + q.Offset.X + {depth}, {} + q.Offset.Y + {depth})", at[0], at[1])),
                     ("SourceSize", format!("Vector2(Max(q.Size.X - {0}, 1), Max(q.Size.Y - {0}, 1))", 2.0 * depth)),
                 ] {
                     let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
                     if prop == "SourceOffset" {
-                        ex.SetReferenceParameter(&HSTRING::from("p"), panel)?;
+                        for (name, object) in with {
+                            ex.SetReferenceParameter(&HSTRING::from(*name), *object)?;
+                        }
                     }
                     ex.SetReferenceParameter(&HSTRING::from("q"), &holder)?;
                     patch.StartAnimation(&HSTRING::from(prop), &ex)?;

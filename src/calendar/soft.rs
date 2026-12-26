@@ -46,6 +46,11 @@ fn hex(c: u32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: part(16), g: part(8), b: part(0), a }
 }
 
+/// The tint of a card of glass that's read on.
+pub(super) fn card_tint(dark: bool) -> Color {
+    if dark { Color { A: 150, R: 38, G: 38, B: 42 } } else { Color { A: 166, R: 255, G: 255, B: 255 } }
+}
+
 struct Pen<'a> {
     ctx: &'a ID2D1DeviceContext,
     s: f32,
@@ -72,7 +77,7 @@ impl Pen<'_> {
 
     /// A card of glass, frosted enough to read on.
     fn card(&self, r: D2D_RECT_F, round: f32, hovered: bool, alpha: f32) -> Result<()> {
-        let tint = if self.dark { Color { A: 150, R: 38, G: 38, B: 42 } } else { Color { A: 166, R: 255, G: 255, B: 255 } };
+        let tint = card_tint(self.dark);
         self.pieces.borrow_mut().push(Shard { alpha, ..Shard::new(r, round * self.s, tint) });
         if hovered { self.fill(r, round, hex(0xFFFFFF, if self.dark { 0.06 } else { 0.25 } * alpha)) } else { Ok(()) }
     }
@@ -324,7 +329,7 @@ impl Calendar {
     /// Lets the widgets do something, with all they're drawn with.
     pub(super) fn shelf_do<R>(&mut self, f: impl FnOnce(&mut Shelf, &At) -> R) -> R {
         self.shelf.top = self.shelf_top();
-        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h, self.under);
+        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h, self.under, (self.glass_widgets, &self.shards));
         f(&mut self.shelf, &at)
     }
 
@@ -339,6 +344,7 @@ impl Calendar {
             return;
         }
         let cfg = crate::config::Config::load().0;
+        self.glass_widgets = !cfg.liquid_colour();
         let seen = self.open;
         if self.shelf_do(|b, at| b.ready(at, &cfg, now, seen)) {
             // From now on they're there, so the dock and the bar don't offer them as well.
@@ -390,7 +396,7 @@ impl Calendar {
         let (f, (bx, by)) = (self.stage.frame(), self.stage.base());
         let (x, y) = ((pt.x - f.left) as f32, (pt.y - f.top) as f32);
         let inside = pt.x >= f.left && pt.x < f.right && pt.y >= f.top && pt.y < f.bottom;
-        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h, self.under);
+        let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h, self.under, (self.glass_widgets, &self.shards));
         self.shelf.holding() || inside && (self.shelf.holds(&at, x, y) || self.stage.on_panel(pt) && (self.shards.borrow().hold(x - bx, y - by) || self.hit(x - bx, y - by).is_some()))
     }
 
@@ -431,6 +437,10 @@ impl Calendar {
         if !self.soft || self.drag.is_some() || !self.shelf_do(|b, at| b.moved(at, x, y)) {
             return false;
         }
+        match self.shelf.carried().filter(|_| !self.holds(screen_point(lp))) {
+            Some((kind, size)) => desktop::carry_card(kind, size),
+            None => desktop::uncarry(),
+        }
         self.wake();
         true
     }
@@ -442,7 +452,21 @@ impl Calendar {
         }
         let (x, y) = self.spot(lp);
         let cfg = crate::config::Config::load().0;
-        let ask = self.shelf_do(|b, at| b.release(at, &cfg, x, y));
+        // A card let go outside the panel goes to the desktop.
+        let carried = self.shelf.carried().filter(|_| !self.holds(screen_point(lp)));
+        let ask = match carried {
+            Some((kind, size)) => {
+                let id = self.shelf.carried_id();
+                self.shelf_do(|b, at| b.cancel(at));
+                // Gone from here, unless it's only been let go beside the panel.
+                if desktop::drop_later(kind, size) && let Some(id) = id {
+                    self.shelf_do(|b, at| b.moved_away(at, id));
+                }
+                Some(Ask::Nothing)
+            }
+            None => self.shelf_do(|b, at| b.release(at, &cfg, x, y)),
+        };
+        desktop::uncarry();
         unsafe {
             let _ = ReleaseCapture();
         }
@@ -500,14 +524,19 @@ impl Calendar {
     }
 }
 
-fn at<'a>(gfx: &'a Gfx, dwrite: &'a IDWriteFactory, stage: &crate::morph::Stage, s: f32, high: f32, under: f32) -> At<'a> {
+fn at<'a>(gfx: &'a Gfx, dwrite: &'a IDWriteFactory, stage: &crate::morph::Stage, s: f32, high: f32, under: f32, (glass, shards): (bool, &'a RefCell<crate::gfx::Shards>)) -> At<'a> {
     let (f, base) = (stage.frame(), stage.base());
-    At { gfx, dwrite, s, dark: crate::settings::panel_dark(), base, win: ((f.right - f.left) as f32, (f.bottom - f.top) as f32), foot: base.1 + high, under }
+    At { gfx, dwrite, s, dark: crate::settings::panel_dark(), base, win: ((f.right - f.left) as f32, (f.bottom - f.top) as f32), foot: base.1 + high, under, glass, shards }
 }
 
 /// Does what a click on a widget asked for.
 pub(super) fn answer(ask: Ask) {
     if ask == Ask::Nothing {
+        return;
+    }
+    // (Play and skip leave the panel as it is.)
+    if matches!(ask, Ask::Part(_, part) if part > 0) {
+        with(|c| c.shelf.act(&ask));
         return;
     }
     let Some((engine, button)) = with(|c| (c.gfx.engine(), c.stage.from())) else { return };
@@ -531,6 +560,7 @@ pub(super) fn widget_menu(lp: LPARAM) {
     const REMOVE: usize = 10;
     const EDIT: usize = 11;
     const MOVE: usize = 12;
+    const DESK: usize = 13;
     let Some(Some((engine, hwnd, tile, p))) = with(|c| {
         let (x, y) = c.spot(lp);
         if !c.soft || c.shelf.holding() {
@@ -551,6 +581,7 @@ pub(super) fn widget_menu(lp: LPARAM) {
         let to = if crate::config::Config::load().0.bar() { "Move to Top Bar" } else { "Move to Dock" };
         entries.push(Entry::item(MOVE, to, None));
     }
+    entries.push(Entry::item(DESK, "Move to Desktop", None));
     entries.push(Entry::item(REMOVE, "Remove Widget", None));
     if with(|c| c.shelf.editing) == Some(false) {
         entries.extend([Entry::Separator, Entry::item(EDIT, "Edit Widgets\u{2026}", None)]);
@@ -562,6 +593,8 @@ pub(super) fn widget_menu(lp: LPARAM) {
         c.menu_up = false;
         match picked {
             Some(REMOVE) => c.shelf_do(|b, at| b.remove(at, tile.id)),
+            // (Off the list first; it's put on the desktop with the panel let go of.)
+            Some(DESK) => c.shelf_do(|b, at| b.moved_away(at, tile.id)),
             Some(EDIT) => c.edit(true),
             Some(MOVE) => c.shelf_do(|b, at| b.moved_away(at, tile.id)),
             Some(i) => if let Some(size) = sizes.get(i - 1) { c.shelf_do(|b, at| b.resize(at, tile.id, *size)) },
@@ -571,16 +604,23 @@ pub(super) fn widget_menu(lp: LPARAM) {
         picked.is_none() && crate::menu::last_press_outside().is_some_and(|p| !c.holds(p))
     });
     // (The settings are written with the panel let go of.)
-    if let (Some(MOVE), Some(id)) = (picked, widget) {
-        crate::edit_config(|c| crate::widgets::move_widget(c, id, false));
-        // (The dock that saved it takes the file as already seen: it's told to show the widget.)
-        crate::show_widgets();
+    let refill = || {
         with(|c| {
             if c.shelf.editing {
                 let cfg = crate::config::Config::load().0;
                 c.shelf_do(|b, at| b.fill_sheet(at, &cfg));
             }
         });
+    };
+    if let (Some(MOVE), Some(id)) = (picked, widget) {
+        crate::edit_config(|c| crate::widgets::move_widget(c, id, false));
+        // (The dock that saved it takes the file as already seen: it's told to show the widget.)
+        crate::show_widgets();
+        refill();
+    }
+    if picked == Some(DESK) {
+        desktop::send_card(tile.kind, tile.size);
+        refill();
     }
     if outside == Some(true) {
         close();
