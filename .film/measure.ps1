@@ -45,7 +45,7 @@ function Run($tag, $exe, $style) {
   $env:HARBOR_FRAME_LOG = $log
   $p = Start-Process $exe -ArgumentList '--settings' -PassThru
   Start-Sleep 8
-  $script:h = [W]::FindWindowW('HarborDockSettings', $null)
+  $script:h = [W]::FindWindowW('HarborDockSettings', [NullString]::Value)
   if ($script:h -eq [IntPtr]::Zero) { throw "no Settings window from $exe" }
   [void][W]::SetForegroundWindow($script:h); $script:s = [W]::GetDpiForWindow($script:h) / 96.0
   $pages = if ($style -eq 'liquid') { @{ Appearance = 113; Wallpapers = 149 } } else { @{ Appearance = 150; Wallpapers = 194 } }
