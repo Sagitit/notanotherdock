@@ -825,7 +825,7 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
         m.stage.how = if m.entries.iter().any(|e| matches!(e, Entry::Card { .. })) {
             crate::morph::How::Pop
         } else if m.entries.iter().any(|e| matches!(e, Entry::FolderTitle(_))) {
-            crate::morph::How::Grow
+            crate::morph::How::Rise
         } else {
             crate::morph::How::Menu
         };

@@ -205,7 +205,7 @@ impl Sheet {
         for (kind, size, x, y) in places {
             let (w, h) = size.dips();
             let layer = c.CreateSpriteVisual()?;
-            layer.SetBrush(&picture(at, s * SMALL, [w, h, SHADOW], |pen| tile::draw(pen, facts, kind, size, true))?)?;
+            layer.SetBrush(&picture(at, s * SMALL, [w, h, SHADOW], |pen| tile::draw(pen, facts, kind, size, true, at.glass))?)?;
             let k = SMALL * s;
             let (wide, high, room) = extent(k, [w, h, SHADOW]);
             layer.SetSize(v2(wide, high))?;
