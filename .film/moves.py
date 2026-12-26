@@ -41,10 +41,13 @@ def pick(at_, label, tag):
     hit = next((v for k_, v in m.items() if k_.lower() == label.lower()), None)
     small(tag + "-menu")
     if hit is None: print("Z STAT", tag, "NO ITEM", label); close(); return False
-    move(*hit); time.sleep(.4); click(); time.sleep(3); return True
+    rm(r"D:\picked.txt"); rm(r"D:\moved.txt"); move(*hit); time.sleep(.6); print("Z STAT", tag, "click at", hit, "items", m, flush=True); small(tag + "-hover"); click(); time.sleep(3)
+    for f in (r"D:\picked.txt", r"D:\moved.txt"):
+        print("Z STAT", tag, f, open(f).read() if os.path.exists(f) else None, flush=True)
+    return True
 def small(n): send(n, ImageGrab.grab((0, 0, 1920, 1080)).resize((960, 540), Image.LANCZOS))
 out = r"D:\out\moves"
-for top in (False, True):
+for top in [t for t in (False, True) if not os.environ.get("SCENES") or ("bar" if t else "nobar") in os.environ["SCENES"].split()]:
     bar = "bar" if top else "nobar"
     for f in (r"D:\spots.txt", r"D:\bar.txt"): rm(f)
     p = start("after", out, weather=True, weather_city="London", stocks=True, battery_hub=True, resources=False, now_playing=False, claude_usage=False, codex_usage=False,

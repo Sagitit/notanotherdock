@@ -57,3 +57,7 @@ sub("src/calendar/shelf.rs", "    fn origin(&self, at: &At) -> (f32, f32) {\n", 
 
     fn origin(&self, at: &At) -> (f32, f32) {
 """)
+
+# Filming only: what a dock widget's menu answered, and what became of the save.
+sub("src/dock/widget_strip.rs", "        MENU_WIDGET.with(|m| m.set(None));\n        match picked {\n", "        MENU_WIDGET.with(|m| m.set(None));\n        { let disk = std::fs::read_to_string(crate::config::config_path()).ok(); println!(\"picked {picked:?} same {}\", disk.as_deref() == Some(self.cfg_text.as_str())); let _ = std::fs::write(\"D:\\\\picked.txt\", format!(\"picked {picked:?} disk_is_mine {}\", disk.as_deref() == Some(self.cfg_text.as_str()))); }\n        match picked {\n")
+sub("src/dock/widget_strip.rs", "                if self.edit_config(|c| crate::widgets::move_widget(c, id, true)) {\n", "                let moved = self.edit_config(|c| crate::widgets::move_widget(c, id, true));\n                let _ = std::fs::write(\"D:\\\\moved.txt\", format!(\"moved {moved} enabled {}\", crate::widgets::enabled(&self.cfg, id)));\n                if moved {\n")
