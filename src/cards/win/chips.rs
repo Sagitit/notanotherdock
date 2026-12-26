@@ -324,10 +324,21 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
     let mut each: Vec<f32> = sizes.iter().map(|w| px(w.whole)).collect();
     // (What one can't do without: the soft ones say less when there's less room.)
     let needs: Vec<f32> = sizes.iter().map(|w| px(if soft { w.least } else { w.join.map_or(w.whole, |j| j.0) })).collect();
-    // What each needs to be on show when `first` leads: the one after it may join without its
-    // chart, and further ones only with theirs, so what is on show keeps its own.
+    // Which show from `first`, and what each of those needs: all of them its whole self (or enough
+    // of its chart or name), except that with room for only one, the next may join without.
     let wanted: Vec<f32> = each.clone();
-    let fit = |first: usize| -> Vec<f32> { sizes.iter().enumerate().map(|(k, z)| z.join.map_or(wanted[k], |j| px(if k == (first + 1) % sizes.len() && k != first { j.0 } else { j.1 }))).collect() };
+    let pick = |first: usize, room: f32| -> (Vec<usize>, Vec<f32>) {
+        let mut need: Vec<f32> = sizes.iter().enumerate().map(|(k, z)| z.join.map_or(wanted[k], |j| px(j.1))).collect();
+        let mut items = pages::shown(&need, first, room, gap);
+        if items.len() == 1 && need.len() > 1 {
+            let next = (first + 1) % need.len();
+            if let Some(j) = sizes[next].join.filter(|j| need[first] + gap + px(j.0) <= room + 0.5) {
+                need[next] = px(j.0);
+                items.push(next);
+            }
+        }
+        (items, need)
+    };
     let whole = (2.0 * pad + each.iter().sum::<f32>() + gap * each.len().saturating_sub(1) as f32).ceil();
     // (Any of them can be the first, so scrolling never changes how wide it is.)
     let widest = if soft { needs.iter().copied().fold(0.0, f32::max) } else { chips.iter().map(|c| { let z = size(&m, look, c, true, false); px(z.join.map_or(z.whole, |j| j.1)) }).fold(0.0, f32::max) };
@@ -344,19 +355,18 @@ pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &
         each[0] = w - 2.0 * pad;
         w
     } else {
-        let keep = pages::room_for(&fit(0), ctx.preferred_form.unwrap_or(0) as usize, pad, gap);
+        let keep = pages::room_for(&needs, ctx.preferred_form.unwrap_or(0) as usize, pad, gap);
         ctx.width.unwrap_or(natural).max(keep).clamp(min, max).round()
     };
     if soft {
         each.iter_mut().for_each(|e| *e = e.min(w - 2.0 * pad));
     }
-    let all = pages::shown(&fit(0), 0, w - 2.0 * pad, gap).len() == each.len();
+    let all = pick(0, w - 2.0 * pad).0.len() == each.len();
     if all {
         *turn.first = 0;
     }
     let first = (*turn.first).min(chips.len().saturating_sub(1));
-    let lead = fit(first);
-    let items = pages::shown(&lead, first, w - 2.0 * pad, gap);
+    let (items, lead) = pick(first, w - 2.0 * pad);
     // Scrolled on to others, they slide in whole; made wider or narrower, one that comes in or goes opens or closes between the others.
     if *turn.drawn_first != first {
         if !crate::widgets::resize_held() {
