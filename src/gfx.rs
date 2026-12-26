@@ -1409,7 +1409,7 @@ fn soft_place(look: &MusicLook, h: f32, s: f32, needed: f32, given: Option<f32>)
     let all = if look.controls { 3.0 } else { 0.0 };
     let chrome = |buttons: f32| tx + before + buttons.min(all) * bw + end;
     let min = h.round();
-    let max = (chrome(3.0) + needed).max(340.0 * s).min(520.0 * s).ceil();
+    let max = (chrome(3.0) + needed).max(340.0 * s).min(520.0 * s).ceil().max(min);
     let w = given.unwrap_or((chrome(2.0) + needed.min(190.0 * s)).ceil()).clamp(min, max).round();
     let enough = needed.min(74.0 * s);
     // (The others come once the words are whole, so none of them cuts a name.)
@@ -1439,6 +1439,29 @@ fn soft_place(look: &MusicLook, h: f32, s: f32, needed: f32, given: Option<f32>)
         [zones[1][0] + 7.0 * s, bottom - 3.0 * s, zones[3][1] - 7.0 * s, bottom]
     });
     MusicPlace { w, min, max, roomy: fits[0], text_a, bar_a, fits, zones, volume_bar, cover: if a > 0.0 { cover } else { [0.0; 4] }, art: [pad, pad, a], text: if text_a > 0.0 { [tx, right] } else { [0.0; 2] }, mid, bar }
+}
+
+/// How round a cover is that's `inside` round by its glass (no more than half its own `side`: with
+/// the smallest icons it's only a few pixels across).
+fn cover_corner(inside: f32, side: f32, s: f32) -> f32 {
+    inside.max(6.0 * s).min(side / 2.0)
+}
+
+#[test]
+fn liquid_music_fits_the_smallest_dock() {
+    for h in 16..=70 {
+        for s in [0.1, 0.4, 1.0, 1.25, 2.0] {
+            for named in [0.0, 0.5, 1.0] {
+                let look = MusicLook {
+                    rail_lines: &[], edge: crate::config::Edge::Bottom, title: "", artist: "", playing: true, art: None, show_art: true, app_icon: None, controls: true, volume: None,
+                    enabled: [true; 3], bar: true, width: None, ink: false, behind: None, symbols: false, named, soft: Some(22.0), others: [named; 2],
+                };
+                let p = soft_place(&look, h as f32, s, 100.0 * s, None);
+                let r = cover_corner(22.0 - p.cover[1], p.cover[2].min(p.cover[3]), s);
+                assert!(p.w >= p.min && p.w <= p.max && r <= p.cover[2].min(p.cover[3]) / 2.0 + 0.01, "{h} {s} {named}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1658,7 +1681,7 @@ impl Gfx {
                 if a > 0.0 {
                     let r = D2D_RECT_F { left: ox + al, top: oy + at, right: ox + al + aw, bottom: oy + at + ah };
                     // (Following the glass's own corners.)
-                    let corner = look.soft.map_or(6.0 * s, |round| (round - at).clamp(6.0 * s, aw.min(ah) / 2.0));
+                    let corner = look.soft.map_or(6.0 * s, |round| cover_corner(round - at, aw.min(ah), s));
                     let round = D2D1_ROUNDED_RECT { rect: r, radiusX: corner, radiusY: corner };
                     let drawn = look.art.is_some_and(|(px, iw, ih)| {
                         if !valid_bgra(px, *iw, *ih) { return false; }
