@@ -724,6 +724,9 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
 /// A picture `size` pixels big (`s` to a DIP) of the look: some widgets in a dock with a panel
 /// over them, on whatever is there.
 pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, size: (f32, f32), s: f32, dark: bool, accent: D2D1_COLOR_F) -> Result<()> {
+    if soft(look) {
+        return soft_example(ctx, dwrite, look, size, s, dark, accent);
+    }
     let (w, h) = (size.0 / s, size.1 / s);
     let wave = |from: f32, by: f32, step: f32| -> Vec<f32> { (0..60).map(|i| from + by * ((i as f32 * step).sin() + (i as f32 * step * 2.7).sin() * 0.6)).collect() };
     let past = [wave(0.32, 0.13, 0.5), wave(0.42, 0.02, 0.2), wave(0.24, 0.10, 0.4), wave(0.5, 0.2, 0.7)];
@@ -782,6 +785,84 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
             sheet(&big, false).fill(all, 0.0, glass.0, 0.95)?;
             panel.draw(&big, 0.0, ph, 9.0)
         });
+        ctx.SetTransform(&was);
+        drawn
+    }
+}
+
+/// `example` for liquid glass's two looks: its own widgets, and a panel of the kind they open.
+fn soft_example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, size: (f32, f32), s: f32, dark: bool, accent: D2D1_COLOR_F) -> Result<()> {
+    use crate::cards::Card;
+    let (w, h) = (size.0 / s, size.1 / s);
+    let wave = |from: f32, by: f32, step: f32| -> Vec<f32> { (0..60).map(|i| from + by * ((i as f32 * step).sin() + (i as f32 * step * 2.7).sin() * 0.6)).collect() };
+    let chip_of = |symbol, value: &str, full| Chip::Reading { symbol, value: value.into(), full: Some(full), points: vec![] };
+    let battery = |symbol, percent, charging| Chip::Battery { symbol, percent, charging, swing: [0.0; 2], time: None };
+    let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: "Partly cloudy".into(), range: "High 15\u{B0}, low 6\u{B0}".into(), hint: None, brief: "H:15\u{B0} L:6\u{B0}".into(), hours: vec![], old: false };
+    // Each island's widgets, and how wide each is.
+    let islands: [(Vec<Chip>, f32); 3] = [
+        (vec![sky], 140.0),
+        (vec![chip_of(Symbol::Processor, "29", 0.29), chip_of(Symbol::Memory, "42", 0.42)], 64.0),
+        (vec![battery(Symbol::Mouse, 46, true), battery(Symbol::Headphones, 78, false)], 64.0),
+    ];
+    let (pad, between, high) = (6.0, 8.0, 64.0);
+    let wide = |i: usize| islands[i].1 * islands[i].0.len() as f32 + 2.0 * pad;
+    let total: f32 = (0..3).map(wide).sum::<f32>() + 2.0 * between;
+    let k = ((w - 20.0) / total).min(h * 0.28 / high);
+    // What a pill stands on: its colour, or (see-through) just enough to be seen by.
+    let (ground, alpha) = base(look, !dark).unwrap_or(((0.10, 0.10, 0.14), 0.30));
+    let edge = if look == Look::Soft { if dark { 0.20 } else { 0.7 } } else { 0.40 };
+    unsafe {
+        let small = Pen { ctx, dwrite, s: s * k, dark, accent };
+        let sheet = |pen| Sheet { pen: Some(pen), w: 0.0, top: 0.0, spots: vec![], seconds: 9.0, grown: 1.0, dock: true, part: Part::All };
+        let on = sheet(&small);
+        let pill = |pen: &Pen, on: &Sheet, r: D2D_RECT_F, round: f32, a: f32| -> Result<()> {
+            on.fill(rect(r.left - 0.8, r.top - 0.8, r.right + 0.8, r.bottom + 0.8), round + 0.8, (1.0, 1.0, 1.0), edge * 0.5)?;
+            pen.fill(r, round, &pen.brush(ground, a)?.cast()?);
+            Ok(())
+        };
+        let mut x = (w / k - total) / 2.0;
+        let y = (h - 8.0) / k - high;
+        for (i, (chips, each)) in islands.iter().enumerate() {
+            let glass = rect(x, y, x + wide(i), y + high);
+            pill(&small, &on, glass, 20.0, alpha)?;
+            small.rounded(glass, 20.0, || {
+                super::soft::under(&on, look, chips, glass, &[])?;
+                let mut cx = x + pad;
+                for c in chips {
+                    let place = super::soft::Place { r: rect(cx, y, cx + each, y + high), pill: glass, alone: chips.len() == 1 };
+                    super::soft::chip(&on, look, c, &place, &mut |_, on| if on { 1.0 } else { 0.0 })?;
+                    cx += each;
+                }
+                Ok(())
+            })?;
+            x += wide(i) + between;
+        }
+        // The panel over it.
+        let cards = [
+            Card::Graph { symbol: Symbol::Processor, title: "Processor".into(), value: "29%".into(), room: "100%", detail: String::new(), points: wave(0.32, 0.13, 0.5), top: 1.0, shown: 1.0, color: super::soft::colour(Symbol::Processor) },
+            Card::Graph { symbol: Symbol::Memory, title: "Memory".into(), value: "42%".into(), room: "100%", detail: "13.4 of 32 GB".into(), points: wave(0.42, 0.02, 0.2), top: 1.0, shown: 1.0, color: super::soft::colour(Symbol::Memory) },
+        ];
+        let (pw, ph) = (302.0, 36.0 + cards.iter().map(|c| c.height() + 6.0).sum::<f32>());
+        let pk = ((h - 8.0 - high * k - 16.0) / ph).min((w - 20.0) / pw);
+        let big = Pen { ctx, dwrite, s: s * pk, dark, accent };
+        let (px, py) = ((w - pw * pk) / 2.0, 8.0);
+        let mut was = Matrix3x2::default();
+        ctx.GetTransform(&mut was);
+        ctx.SetTransform(&(Matrix3x2::translation(px * s, py * s) * was));
+        let all = rect(0.0, 0.0, pw, ph);
+        let draw = || -> Result<()> {
+            // (A panel is more solid than the dock, see-through or not.)
+            let see = if look == Look::Soft { 0.96 } else if dark { 0.55 } else { 0.60 };
+            pill(&big, &sheet(&big), all, 16.0, see)?;
+            big.text("Resources", rect(14.0, 8.0, pw - 14.0, 32.0), 14.0, 600, -1, big.ink(), 0.96)?;
+            let mut y = 34.0;
+            for c in &cards {
+                c.draw(&big, rect(6.0, y, pw - 6.0, y + c.height()), 9.0)?;
+                y += c.height() + 6.0;
+            }
+            Ok(())
+        };
+        let drawn = draw();
         ctx.SetTransform(&was);
         drawn
     }

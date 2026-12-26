@@ -450,15 +450,14 @@ impl Pen<'_> {
         let dock = rect(x, r.bottom - h * 0.11 - app - 2.0 * pad, x + wide, r.bottom - h * 0.11);
         let (body, solid) = match kind {
             "liquid" => (WHITE, 0.36),
-            "clear" => (WHITE, 0.14),
             "acrylic" => (hex(0x35303A), 0.84),
             "mica" => (hex(0x2E2E36), 1.0),
             "black" => (hex(0x000000), 1.0),
             _ => (hex(0x2B2A2E), 0.62),
         };
         self.fill(dock, app * 0.6, body, solid * a)?;
-        if matches!(kind, "liquid" | "clear") {
-            self.line(dock, app * 0.6, s, WHITE, if kind == "liquid" { 0.9 } else { 0.35 } * a)?;
+        if kind == "liquid" {
+            self.line(dock, app * 0.6, s, WHITE, 0.9 * a)?;
         }
         for i in 0..4 {
             let left = x + (wide - 4.0 * app - 3.0 * gap) / 2.0 + i as f32 * (app + gap);
@@ -525,7 +524,6 @@ pub(super) fn cover(src: &crate::mica::Picture, w: u32, h: u32) -> crate::mica::
 pub(super) enum Look {
     Liquid,
     Glass,
-    Clear,
     Acrylic,
     Mica,
     Solid,
@@ -535,7 +533,6 @@ impl Look {
     pub fn of(kind: &str) -> Look {
         match kind {
             "liquid" => Look::Liquid,
-            "clear" => Look::Clear,
             "acrylic" => Look::Acrylic,
             "mica" => Look::Mica,
             "black" => Look::Solid,
@@ -564,7 +561,7 @@ pub(super) fn scene(bg: &crate::mica::Picture, look: Look, tint: (u8, u8, u8, u8
     let round = (b - t) * 0.36;
     // What shows through the dock: the wallpaper, blurred as much as this glass blurs.
     let soften = match look {
-        Look::Liquid | Look::Clear | Look::Solid => 0,
+        Look::Liquid | Look::Solid => 0,
         Look::Glass => (s.round() as usize).max(1),
         Look::Acrylic => (h / 16).max(2),
         Look::Mica => (h / 4).max(4),
@@ -576,7 +573,6 @@ pub(super) fn scene(bg: &crate::mica::Picture, look: Look, tint: (u8, u8, u8, u8
     let (tr, tg, tb, ta) = tint;
     let (colour, solid) = match look {
         Look::Liquid => ([255.0; 3], 0.04),
-        Look::Clear => ([255.0; 3], 0.09),
         // A thinner coat than the dock's own: the picture is small.
         Look::Glass => ([tb, tg, tr].map(f32::from), ta as f32 / 255.0 * 0.6),
         Look::Acrylic => ([tb, tg, tr].map(f32::from), ta as f32 / 255.0),
@@ -628,7 +624,7 @@ pub(super) fn scene(bg: &crate::mica::Picture, look: Look, tint: (u8, u8, u8, u8
                 let facing = (way.0 * 0.6 + way.1 * 0.8).abs();
                 let light = rim * match look {
                     Look::Liquid => 0.25 + 0.7 * facing * facing,
-                    Look::Glass | Look::Clear => 0.3 * (0.5 + facing / 2.0),
+                    Look::Glass => 0.3 * (0.5 + facing / 2.0),
                     _ => 0.12,
                 };
                 for c in 0..3 {

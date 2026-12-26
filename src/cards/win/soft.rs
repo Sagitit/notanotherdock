@@ -48,7 +48,7 @@ fn short(s: Symbol) -> &'static str {
     }
 }
 
-fn colour(s: Symbol) -> Rgb {
+pub(super) fn colour(s: Symbol) -> Rgb {
     match s {
         Symbol::Memory => (0.20, 0.78, 0.35),
         Symbol::Graphics => (0.75, 0.35, 0.95),

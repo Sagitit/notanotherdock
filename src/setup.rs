@@ -30,12 +30,11 @@ const WM_APP_FRAME: u32 = WM_APP + 44;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const PAGES: usize = 5;
 /// The looks offered on the "Pick a look" page (ids from the settings' backgrounds).
-const LOOKS: [(&str, &str); 6] = [
+const LOOKS: [(&str, &str); 5] = [
     ("system", "Match Windows"),
     ("liquid", "Liquid glass"),
     ("dark", "Dark glass"),
     ("light", "Light glass"),
-    ("clear", "Clear glass"),
     ("black", "Solid black"),
 ];
 
@@ -584,7 +583,9 @@ impl Setup {
                         let tile_h = ((bottom - top - gap) / 2.0).min(tile_w * 0.82);
                         let chosen = self.look();
                         for (i, (id, name)) in LOOKS.iter().enumerate() {
-                            let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+                            // (The second row, not full, in the middle.)
+                            let short = (i >= LOOKS.len() / 3 * 3) as u8 as f32 * (3 - LOOKS.len() % 3) as f32 / 2.0;
+                            let (col, row) = ((i % 3) as f32 + short, (i / 3) as f32);
                             let r = rect(left + col * (tile_w + gap), top + row * (tile_h + gap), left + col * (tile_w + gap) + tile_w, top + row * (tile_h + gap) + tile_h);
                             let hovered = self.hover == Some(Target::Look(i));
                             let pressed = self.pressed == Some(Target::Look(i));
@@ -886,7 +887,6 @@ impl Painter<'_> {
                 "liquid" => (rgba(1.0, 1.0, 1.0, 0.10), rgba(1.0, 1.0, 1.0, 0.70), true),
                 "dark" => (rgba(0.11, 0.11, 0.12, 0.62), rgba(1.0, 1.0, 1.0, 0.14), false),
                 "light" => (rgba(0.95, 0.95, 0.97, 0.72), rgba(0.0, 0.0, 0.0, 0.10), false),
-                "clear" => (rgba(1.0, 1.0, 1.0, 0.12), rgba(1.0, 1.0, 1.0, 0.30), false),
                 "black" => (rgba(0.0, 0.0, 0.0, 1.0), rgba(1.0, 1.0, 1.0, 0.10), false),
                 _ if dark => (rgba(0.11, 0.11, 0.12, 0.62), rgba(1.0, 1.0, 1.0, 0.14), false),
                 _ => (rgba(0.95, 0.95, 0.97, 0.72), rgba(0.0, 0.0, 0.0, 0.10), false),
