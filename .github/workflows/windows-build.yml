@@ -1,142 +1,103 @@
-# TEMPORARY: a check on this branch only. Put back before review.
 name: Windows build
+
 on:
   workflow_dispatch:
     inputs:
-      only: { type: string, default: '' }
+      desktop_tests:
+        type: boolean
+        description: Run offscreen tests on an interactive Windows runner
+        default: false
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'packaging/signing/update.pub'
+      - 'assets/**'
+      - 'docs/claude-usage-statusline.ps1'
+      - '.cargo/**'
+      - '.github/workflows/windows-build.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+
 permissions:
   contents: read
-env: { TC: 1.100.1-x86_64-pc-windows-gnu }
+
+env:
+  RUST_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+  HARBOR_DIAGNOSTICS_ENDPOINT: https://harbor-dock-diagnostics.sagitit.workers.dev/v1/reports
+
 jobs:
   build:
     runs-on: windows-2025
-    timeout-minutes: 30
-    strategy: { fail-fast: false, matrix: { which: [before, after] } }
-    env: { CARGO_TARGET_DIR: 'D:\t', CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false, fetch-depth: 0 }
-      - name: Build
+        with:
+          persist-credentials: false
+
+      - name: Install Rust GNU toolchain
         run: |
-          rustup toolchain install $env:TC --profile minimal
-          mkdir D:\w, D:\out | Out-Null
-          if ('${{ matrix.which }}' -eq 'before') { git worktree add -f D:\w\src v1.5.0; $env:OLD = '1' } else { git worktree add -f --detach D:\w\src HEAD }
-          copy .film\stats.py D:\w\stats.py
-          cd D:\w\src
-          python D:\w\stats.py
+          "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'not-another-dock-target')" >> $env:GITHUB_ENV
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+
+      - name: Validate the update signing configuration
+        env:
+          SIGNER: ${{ vars.DOCK_UPDATE_SIGNER_SHA256 }}
+        run: |
+          if ($env:SIGNER) {
+            if ($env:SIGNER -cnotmatch '\A[0-9A-Fa-f]{64}\z') { throw 'Invalid signing certificate fingerprint' }
+            "DOCK_UPDATE_SIGNER_SHA256=$env:SIGNER" >> $env:GITHUB_ENV
+          } else {
+            Write-Host 'Updates require Minisign, digest and version. No additional Authenticode pin.'
+          }
+
+      - name: Run tests
+        run: cargo "+$env:RUST_TOOLCHAIN" test --locked
+
+      - name: Run Store tests
+        run: cargo "+$env:RUST_TOOLCHAIN" test --locked --features store
+
+      - name: Build and check installer
+        run: |
+          cargo "+$env:RUST_TOOLCHAIN" build --locked --release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:TC" build --locked --release
+          $manifest = cargo "+$env:RUST_TOOLCHAIN" metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          copy D:\t\release\not-another-dock.exe D:\out\dockhunt.exe
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with: { name: 'dock-${{ matrix.which }}', path: 'D:\out\dockhunt.exe', retention-days: 1 }
-  hidden:
-    if: contains(inputs.only, 'hidden')
-    runs-on: windows-2025
-    timeout-minutes: 45
-    env: { CARGO_TARGET_DIR: 'D:\t' }
+          $app = $manifest.packages | Where-Object name -eq 'not-another-dock'
+          $binary = Join-Path $env:CARGO_TARGET_DIR 'release\not-another-dock.exe'
+          $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
+          if ($version.ProductName -ne 'Not Another Dock' -or $version.ProductVersion -ne $app.version -or $version.FileVersion -ne $app.version) {
+            throw 'Installer version metadata does not match the Cargo package.'
+          }
+          $address = $env:HARBOR_DIAGNOSTICS_ENDPOINT
+          if ($address -notmatch '^https://[a-zA-Z0-9.-]+/v1/reports$' -or
+              ![Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($binary)).Contains($address)) {
+            throw 'The standalone installer is missing the automatic diagnostics address.'
+          }
+          Copy-Item -LiteralPath $binary -Destination 'NotAnotherDock.exe'
+
+      - name: Upload unsigned installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-not-another-dock
+          path: NotAnotherDock.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  desktop:
+    if: github.event_name == 'workflow_dispatch' && inputs.desktop_tests && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, interactive]
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false }
-      - run: |
-          rustup toolchain install $env:TC --profile minimal
-          cargo "+$env:TC" test --locked hidden_dock_search_layers -- --ignored --nocapture
-  use:
-    needs: build
-    runs-on: windows-2025
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        t:
-          - { n: lang, run: t_lang.py }
-          - { n: bar, run: t_bar.py }
-          - { n: panels, run: t_panels.py }
-          - { n: types, run: t_types.py }
-          - { n: screens, run: t_screens.py, two: true }
-          - { n: mini, run: t_mini.py }
-          - { n: sets-liquid-a, run: t_sets.py liquid a }
-          - { n: sets-liquid-b, run: t_sets.py liquid b }
-          - { n: sets-acrylic-a, run: t_sets.py acrylic a }
-          - { n: sets-acrylic-b, run: t_sets.py acrylic b }
-          - { n: tick, run: t_tick.py }
-          - { n: win, run: t_win.py }
-          - { n: new, run: t_new.py }
-          - { n: again, run: t_again.py }
-          - { n: styles, run: t_styles.py }
-          - { n: fade-one, run: t_fade.py }
-          - { n: fade-two, run: t_fade.py two, two: true }
-          - { n: closing, run: t_close.py }
-          - { n: wide, run: t_wide.py }
-          - { n: hold, run: t_hold.py }
-          - { n: blank, run: t_blank.py }
-          - { n: old, run: t_old.py }
-          - { n: soft-look-color, run: t_soft.py look color }
-          - { n: soft-look-glass, run: t_soft.py look glass }
-          - { n: soft-search-color, run: t_soft.py search color }
-          - { n: soft-search-glass, run: t_soft.py search glass }
-          - { n: soft-tiny-color, run: t_soft.py tiny color }
-          - { n: grow-one, run: t_grow.py }
-          - { n: grow-two, run: t_grow.py two, two: true }
-          - { n: ownmenu, run: t_ownmenu.py }
-          - { n: large, run: t_large.py }
-          - { n: edge-new, run: t_edge.py after }
-          - { n: edge-old, run: t_edge.py before }
-          - { n: shelf-bar, run: t_shelf.py bar }
-          - { n: shelf-dock, run: t_shelf.py dock }
-          - { n: shelf-two, run: t_shelf.py two, two: true }
-          - { n: shelf-small, run: t_shelf.py small }
-          - { n: shelf-tall, run: t_shelf.py tall }
-          - { n: place, run: t_place.py }
-          - { n: calendar, run: t_cal.py }
-          - { n: genie-one, run: t_genie.py }
-          - { n: genie-two, run: t_genie.py two, two: true }
-          - { n: first, run: t_first.py }
-          - { n: idle, run: t_idle.py }
-          - { n: long-liquid, run: t_long.py liquid 20 }
-          - { n: long-acrylic, run: t_long.py acrylic 40 }
-    name: use-${{ matrix.t.n }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        if: inputs.only == '' || contains(inputs.only, matrix.t.n)
-        with: { persist-credentials: false }
-      - uses: actions/download-artifact@v6
-        if: inputs.only == '' || contains(inputs.only, matrix.t.n)
-        with: { path: 'D:\dl' }
-      - name: Put in place
-        if: inputs.only == '' || contains(inputs.only, matrix.t.n)
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Exercise offscreen UI
+        shell: pwsh
         run: |
-          foreach ($w in 'before', 'after') { mkdir D:\run\$w -Force | Out-Null; copy D:\dl\dock-$w\dockhunt.exe D:\run\$w\dockhunt.exe }
-          python -m pip -q install pillow
-      - name: Second display
-        if: matrix.t.two && (inputs.only == '' || contains(inputs.only, matrix.t.n))
-        run: |
-          mkdir D:\vdd, D:\nef, C:\VirtualDisplayDriver -Force | Out-Null
-          curl.exe -sL -o D:\vdd.zip https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/24.12.24/Signed-Driver-v24.12.24-x64.zip
-          Expand-Archive D:\vdd.zip D:\vdd -Force
-          $a = (Invoke-RestMethod -Headers @{ Authorization = 'Bearer ${{ github.token }}' } https://api.github.com/repos/nefarius/nefcon/releases/latest).assets
-          $a | % { "$($_.name) $($_.browser_download_url)" }
-          $z = $a | ? name -like '*.zip' | select -First 1
-          curl.exe -sL -o D:\nef.zip $z.browser_download_url
-          Expand-Archive D:\nef.zip D:\nef -Force
-          Get-ChildItem D:\vdd, D:\nef -Recurse -File | % FullName
-          $inf = (Get-ChildItem D:\vdd -Recurse -Filter *.inf | select -First 1).FullName
-          $cat = (Get-ChildItem D:\vdd -Recurse -Filter *.cat | select -First 1).FullName
-          Get-Content $inf | Select-String 'Root\\|Class' 
-          Get-ChildItem D:\vdd -Recurse -Filter vdd_settings.xml | select -First 1 | copy -Destination C:\VirtualDisplayDriver
-          $c = (Get-AuthenticodeSignature $cat).SignerCertificate; $c.Subject
-          Export-Certificate -Cert $c -FilePath D:\c.cer | Out-Null
-          Import-Certificate D:\c.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
-          $n = (Get-ChildItem D:\nef -Recurse -Filter nefconc.exe | ? FullName -match 'x64' | select -First 1).FullName
-          & $n --create-device-node --hardware-id Root\MttVDD --class-name Display --class-guid 4d36e968-e325-11ce-bfc1-08002be10318
-          & $n --install-driver --inf-path $inf
-          Start-Sleep 8
-          DisplaySwitch.exe /extend
-          Start-Sleep 5
-          Get-PnpDevice -Class Display, Monitor | Format-Table Status,FriendlyName,InstanceId
-          Add-Type -AssemblyName System.Windows.Forms
-          [System.Windows.Forms.Screen]::AllScreens | Format-List DeviceName,Bounds,Primary
-          exit 0
-      - name: Use it
-        if: inputs.only == '' || contains(inputs.only, matrix.t.n)
-        run: python .film\${{ matrix.t.run }}
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --test-threads=1 hidden_install_ui hidden_setup offscreen_notification_bounce hidden_dock_search_layers hidden_music_hover hidden_dropdown folder_grid_hit_testing compact_edit_mode_keeps hdr_support_controls the_power_mode_tile search::panel::hidden review_pin_args_follow_edits
