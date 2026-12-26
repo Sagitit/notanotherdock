@@ -92,6 +92,33 @@ pub const TIMER_SETTLE: usize = 0x4D50;
 pub const TIMER_START: usize = 0x4D51;
 /// About how long that is at most.
 pub const START_AFTER_MS: u32 = 25;
+/// A frame of a menu's own coming or going (see [`Stage::step`]); wParam: the clock's run.
+pub const WM_STEP: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x51;
+
+/// A menu coming or going, moved frame by frame: how see-through and how big, from and to.
+#[derive(Clone, Copy)]
+struct Step {
+    /// None until its first frame: what it took to get the window up doesn't count.
+    since: Option<Instant>,
+    lasts: f32,
+    alpha: (f32, f32),
+    scale: (f32, f32),
+}
+
+impl Step {
+    /// How see-through and how big `passed` ms in, and whether that's the end of it.
+    fn at(&self, passed: f32) -> (f32, f32, bool) {
+        let t = (passed / self.lasts.max(1.0)).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let between = |r: (f32, f32), k: f32| r.0 + (r.1 - r.0) * k;
+        (between(self.alpha, t), between(self.scale, eased), t >= 1.0)
+    }
+
+    fn now(&self) -> (f32, f32) {
+        let (alpha, scale, _) = self.at(self.since.map_or(0.0, |s| s.elapsed().as_secs_f32() * 1000.0));
+        (alpha, scale)
+    }
+}
 
 /// Has [`TIMER_START`] come as soon as the window has been shown. (Posted: a real timer is 10-45 ms
 /// late, which is felt at every click. [`Stage::start`] itself waits for the frame.)
@@ -274,6 +301,8 @@ pub struct Stage {
     posed: Cell<bool>,
     /// How long the last [`Stage::soft_move`] takes (ms).
     lasts: Cell<u32>,
+    frames: crate::frames::FrameClock,
+    step: Cell<Option<Step>>,
     pub dock_search: bool,
     pub rise:bool,
     search_return:CubicBezierEasingFunction,
@@ -322,6 +351,8 @@ impl Stage {
     pub fn new(c: &Compositor) -> Result<Stage> {
         Ok(Stage {
             dock_search: false,
+            frames: crate::frames::FrameClock::new(),
+            step: Cell::new(None),
             rise:false,
             search_return:c.CreateCubicBezierEasingFunction(v2(0.7,0.),v2(0.8,0.1))?,
             hang: false,
@@ -606,6 +637,7 @@ impl Stage {
 
     /// Puts the panel straight in place, open, with nothing moving.
     pub fn rest(&self, g: &Glass) {
+        self.stop_steps();
         self.posed.set(false);
         slide_window(g, 0.0);
         let _ = g.panel.StopAnimation(&HSTRING::from("Opacity"));
@@ -669,6 +701,72 @@ impl Stage {
         }
     }
 
+    fn stop_steps(&self) {
+        if self.step.take().is_some() {
+            self.frames.stop();
+        }
+    }
+
+    /// A menu comes and goes frame by frame, on the dock's own time. An animation handed to
+    /// Windows counts from the last picture it drew, and over a window where nothing has moved
+    /// for a while that can be long ago: the menu was simply there, open.
+    #[allow(clippy::too_many_arguments)]
+    fn step_menu(&self, hwnd: HWND, g: &Glass, open: bool, fresh: bool, middle: windows::Foundation::Numerics::Vector3, small: f32, lasts: u32) {
+        // (Already open, or opening: only its size may have changed.)
+        if open && !fresh && self.opened.get().is_some() {
+            self.hold(g);
+            return;
+        }
+        let from = match self.step.get() {
+            Some(step) if !fresh => step.now(),
+            _ if open => (0.0, small),
+            _ => (1.0, 1.0),
+        };
+        if fresh {
+            self.rest(g);
+        }
+        unsafe {
+            let _ = KillTimer(hwnd, TIMER_START);
+            let _ = KillTimer(hwnd, TIMER_SETTLE);
+        }
+        self.posed.set(false);
+        self.waiting.set(false);
+        self.opened.set(open.then(Instant::now));
+        self.lasts.set(if open { lasts } else { 0 });
+        self.clip(hwnd, None);
+        if open {
+            self.hold(g);
+            unsafe { SetTimer(hwnd, TIMER_SETTLE, lasts + 60, None) };
+        }
+        let _ = g.panel.StopAnimation(&HSTRING::from("Opacity"));
+        let _ = g.panel.StopAnimation(&HSTRING::from(SCALE));
+        let _ = g.panel.SetCenterPoint(middle);
+        let _ = g.panel.SetOpacity(from.0);
+        let _ = g.panel.SetScale(v3(from.1, from.1, 1.0));
+        let to = if open { (1.0, 1.0) } else { (0.0, from.1) };
+        self.step.set(Some(Step { since: None, lasts: lasts as f32, alpha: (from.0, to.0), scale: (from.1, to.1) }));
+        self.frames.start(hwnd, WM_STEP);
+    }
+
+    /// [`WM_STEP`] came: the menu is drawn a frame further.
+    pub fn step(&self, hwnd: HWND, g: &Glass, run: usize) {
+        if !self.frames.arrived(hwnd, WM_STEP, run) {
+            return;
+        }
+        let Some(mut step) = self.step.get() else {
+            self.frames.stop();
+            return;
+        };
+        let since = *step.since.get_or_insert_with(Instant::now);
+        let (alpha, scale, done) = step.at(since.elapsed().as_secs_f32() * 1000.0);
+        let _ = g.panel.SetOpacity(alpha);
+        let _ = g.panel.SetScale(v3(scale, scale, 1.0));
+        self.step.set((!done).then_some(step));
+        if done {
+            self.frames.stop();
+        }
+    }
+
     fn soft_how(&self) -> How {
         if !crate::motion::soft() || self.dock_search { How::Grow } else { self.how }
     }
@@ -711,6 +809,11 @@ impl Stage {
             _ => 1.0,
         };
         let fresh = self.jumped.replace(false) || !unsafe { IsWindowVisible(hwnd) }.as_bool();
+        if how == How::Menu && !still {
+            let lasts = time(if open { coming } else { going });
+            return self.step_menu(hwnd, g, open, fresh, middle, small, lasts);
+        }
+        self.stop_steps();
         if open {
             if fresh {
                 self.rest(g);
@@ -1218,5 +1321,19 @@ mod tests {
         let panel = RECT { left: 1500, top: 700, right: 1890, bottom: 1336 };
         let f = frame_for(island, panel, 30);
         assert_eq!(f, RECT { left: 1470, top: 670, right: 1920, bottom: 1460 });
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::Step;
+
+    #[test]
+    fn a_menu_is_part_way_in_between_and_whole_at_the_end() {
+        let open = Step { since: None, lasts: 150.0, alpha: (0.0, 1.0), scale: (0.85, 1.0) };
+        assert_eq!(open.at(0.0), (0.0, 0.85, false));
+        let (alpha, scale, done) = open.at(75.0);
+        assert!(alpha == 0.5 && scale > 0.85 && scale < 1.0 && !done);
+        assert_eq!(open.at(400.0), (1.0, 1.0, true));
     }
 }
