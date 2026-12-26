@@ -1443,7 +1443,7 @@ fn cover_corner(inside: f32, side: f32, s: f32) -> f32 {
 fn liquid_music_fits_the_smallest_dock() {
     for h in 16..=70 {
         for s in [0.1, 0.4, 1.0, 1.25, 2.0] {
-            for named in [0.0, 0.5, 1.0] {
+            for named in [0.0, 0.3, 0.5, 0.71, 0.8, 1.0] {
                 let look = MusicLook {
                     rail_lines: &[], edge: crate::config::Edge::Bottom, title: "", artist: "", playing: true, art: None, show_art: true, app_icon: None, controls: true, volume: None,
                     enabled: [true; 3], bar: true, width: None, ink: false, behind: None, symbols: false, named, soft: Some(22.0), others: [named; 2],
@@ -1451,6 +1451,7 @@ fn liquid_music_fits_the_smallest_dock() {
                 let p = soft_place(&look, h as f32, s, 100.0 * s, None);
                 let r = cover_corner(22.0 - p.cover[1], p.cover[2].min(p.cover[3]), s);
                 assert!(p.w >= p.min && p.w <= p.max && r <= p.cover[2].min(p.cover[3]) / 2.0 + 0.01, "{h} {s} {named}");
+                assert!(p.text[1] == 0.0 || p.cover[0] + p.cover[2] <= p.text[0] + 0.01, "the song starts on its cover: {h} {s} {named}");
             }
         }
     }

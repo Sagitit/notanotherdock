@@ -318,7 +318,7 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
                     let between = mix(0.0, 8.0 + ((room - (44.0 + big) * k) / 3.0).clamp(0.0, 14.0), aside);
                     let all = 36.0 * k + between + big * k;
                     sign(*code, *day, mix(x, x - all / 2.0 + 18.0 * k, aside), mid - 11.0 * (1.0 - aside), mix(30.0, 36.0 * k, aside))?;
-                    middle(temp, mix(x + 2.0, x + all / 2.0 - big * k / 2.0 + 2.0, aside), mid + mix(15.0, -1.0, aside), mix(18.0, 32.0 * k, aside), if aside > 0.5 { 300 } else { 650 }, ink, a * (2.0 * aside - 1.0).abs())
+                    middle(temp, mix(x + 2.0, x + all / 2.0 - big * k / 2.0 + 2.0, aside), mid + mix(15.0, -1.0, aside), mix(18.0, 32.0 * k, aside), if aside > 0.5 { 300 } else { 650 }, ink, a * ((2.0 * aside - 1.0).abs() * 1.6 - 0.6).max(0.0))
                 })?;
             }
             if wide > 0.0 {
