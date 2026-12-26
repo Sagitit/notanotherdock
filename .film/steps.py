@@ -12,17 +12,25 @@ def config():
     os.makedirs(cfgd, exist_ok=True)
     json.dump(dict(background_color="liquid", theme="dark", glass_theme="dark", hide_taskbar=True, smart_hide=False, auto_hide=False, top_bar=False), open(cfgd + r"\config.json", "w"))
     open(cfgd + r"\run-without-installing.txt", "w").write(exe); open(cfgd + r"\setup-done", "w").write("1")
+def clear():
+    # The runner's own console windows sit over everything on this machine.
+    for image in ("wsl.exe", "WindowsTerminal.exe", "OpenConsole.exe"): subprocess.run(["taskkill", "/F", "/IM", image], capture_output=True)
+    for cls in ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"):
+        h = u.FindWindowW(cls, None)
+        if h: u.ShowWindow(C.c_void_p(h), 6)
 def start(page=True):
     if os.path.exists(parts): os.remove(parts)
+    clear()
     p = subprocess.Popen([exe, "--settings"] if page else [exe]); time.sleep(12)
+    clear()
     if page:
         s = u.GetDpiForWindow(C.c_void_p(u.FindWindowW("HarborDockSettings", None))) / 96
         print("window", window(), "scale", s, "alive", p.poll() is None)
         click(int(100 * s), int(149 * s), 9)
     return p
 def said():
-    for root in (os.environ["APPDATA"], os.environ["LOCALAPPDATA"]):
-        for f in glob.glob(root + r"\HarborDock\**\harbor-dock.log", recursive=True):
+    for root in (os.environ["TEMP"],):
+        for f in glob.glob(root + r"\HarborDock\harbor-dock.log"):
             for line in open(f, errors="replace").read().splitlines():
                 if "wallpaper" in line: print("LOG", line)
 def end(p): said(); print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True); time.sleep(3)
