@@ -49,6 +49,9 @@ struct Own {
     name: String,
     size: (u32, u32),
     plan: Plan,
+    /// The site's file it was downloaded from; empty for a file added by hand.
+    #[serde(default)]
+    from: String,
 }
 
 /// What Windows lacks to open a HEIC file, and where the Store has it.
@@ -90,6 +93,9 @@ pub struct Item {
     pub file: String,
     #[serde(default)]
     pub bytes: u64,
+    /// Where the version that changes through the day is (from the site's page).
+    #[serde(skip)]
+    pub days: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -221,6 +227,8 @@ struct Store {
     /// The part dragged to and the fit picked, not yet put on the screen.
     pan: Option<(f32, f32)>,
     fit: Option<Fit>,
+    /// The changing version or the still one, picked for a wallpaper that has both.
+    moving: Option<bool>,
     checking: bool,
     checked: Option<Instant>,
     failed: bool,
@@ -243,7 +251,8 @@ struct Store {
 
 static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
     let state: State = std::fs::read(dir().join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let items = std::fs::read(dir().join("list.json")).ok().and_then(|b| parse(&b, &source()).ok()).unwrap_or_default();
+    let mut items = std::fs::read(dir().join("list.json")).ok().and_then(|b| parse(&b, &source()).ok()).unwrap_or_default();
+    add_days(&mut items, &kept_days());
     Mutex::new(Store {
         screen: if state.both { usize::MAX } else { 0 },
         state,
@@ -252,6 +261,7 @@ static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
         pick: String::new(),
         pan: None,
         fit: None,
+        moving: None,
         checking: false,
         checked: None,
         failed: false,
@@ -406,7 +416,38 @@ fn fetch_list() -> Result<Vec<Item>, String> {
     let items = parse(&bytes, &url)?;
     let _ = std::fs::create_dir_all(dir());
     let _ = write(&dir().join("list.json"), &bytes);
+    let mut items = items;
+    add_days(&mut items, &fetch_days(&url));
     Ok(items)
+}
+
+fn kept_days() -> BTreeMap<String, String> {
+    std::fs::read(dir().join("days.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Which wallpapers have a version that changes, from the site's page beside the list.
+fn fetch_days(list_url: &str) -> BTreeMap<String, String> {
+    let base = &list_url[..list_url.rfind('/').map_or(0, |k| k + 1)];
+    match crate::net::get(base, crate::days::PAGE_MAX, "text/html") {
+        Ok(page) => {
+            let found = crate::days::on_page(&String::from_utf8_lossy(&page), base);
+            if let Ok(bytes) = serde_json::to_vec(&found) {
+                let _ = write(&dir().join("days.json"), &bytes);
+            }
+            found
+        }
+        // (The last ones known.)
+        Err(e) => {
+            crate::health::log(&format!("wallpapers through the day: {e}"));
+            kept_days()
+        }
+    }
+}
+
+fn add_days(items: &mut [Item], days: &BTreeMap<String, String>) {
+    for item in items {
+        item.days = days.get(&item.id).cloned();
+    }
 }
 
 /// Takes in a fresh list. The very first one has nothing "new" in it.
@@ -422,13 +463,29 @@ impl Store {
     /// The wallpaper called `id`, from the site or from this PC.
     fn item(&self, id: &str) -> Option<Item> {
         if let Some(own) = self.state.own.iter().find(|o| o.id == id) {
-            return Some(Item { id: own.id.clone(), name: own.name.clone(), collection: "yours".into(), thumb: String::new(), file: String::new(), bytes: 0 });
+            return Some(Item { id: own.id.clone(), name: own.name.clone(), collection: "yours".into(), thumb: String::new(), file: String::new(), bytes: 0, days: None });
         }
         self.items.iter().find(|i| i.id == id).cloned()
     }
 
     fn own(&self, id: &str) -> Option<&Own> {
         self.state.own.iter().find(|o| o.id == id)
+    }
+
+    /// The copy of the site's changing file at `url` that's on this PC.
+    fn day_copy(&self, url: &str) -> Option<&Own> {
+        self.state.own.iter().find(|o| o.from == url)
+    }
+
+    /// The site's wallpaper that `id` on a screen was downloaded for.
+    fn site_of(&self, id: &str) -> Option<Item> {
+        let from = &self.own(id)?.from;
+        self.items.iter().find(|i| i.days.as_ref() == Some(from)).cloned()
+    }
+
+    /// Whether the wallpaper on the page called `id` can change through the day.
+    fn changes(&self, id: &str) -> bool {
+        self.own(id).is_some_and(|o| o.plan.changes()) || self.items.iter().any(|i| i.id == id && i.days.is_some())
     }
 
     fn size(&self, id: &str) -> (f32, f32) {
@@ -591,16 +648,20 @@ pub fn page() -> Page {
             tabs.push((c.clone(), title(c)));
         }
     }
-    if !s.state.own.is_empty() {
+    let own: Vec<Item> = s.state.own.iter().filter(|o| o.from.is_empty()).filter_map(|o| s.item(&o.id)).collect();
+    if !own.is_empty() {
         tabs.insert(2, ("yours".into(), "Yours".into()));
     }
-    let own: Vec<Item> = s.state.own.iter().filter_map(|o| s.item(&o.id)).collect();
+    if own.iter().chain(&s.items).any(|i| s.changes(&i.id)) {
+        tabs.insert(2, ("day".into(), "Through the day".into()));
+    }
     let shown: Vec<String> = own
         .iter()
         .chain(&s.items)
         .filter(|i| match s.tab.as_str() {
             "" => true,
             "saved" => s.state.saved.contains(&i.id),
+            "day" => s.changes(&i.id),
             c => i.collection == c,
         })
         .map(|i| i.id.clone())
@@ -650,7 +711,7 @@ fn files(folder: &str) -> Vec<(PathBuf, u64)> {
 
 fn disk_line() -> String {
     let full = files("full");
-    let all: u64 = ["full", "applied", "thumbs"].iter().flat_map(|f| files(f)).map(|f| f.1).sum();
+    let all: u64 = ["full", "own", "applied", "thumbs"].iter().flat_map(|f| files(f)).map(|f| f.1).sum();
     let n = full.len();
     format!("{n} full wallpaper{}, {} MB in all", if n == 1 { "" } else { "s" }, all.div_ceil(1_000_000))
 }
@@ -675,6 +736,8 @@ pub struct Hero {
     pub button: &'static str,
     pub can_set: bool,
     pub saved: bool,
+    /// For a wallpaper with both: whether the one that changes through the day is picked.
+    pub moving: Option<bool>,
     /// The picture's height for its width.
     pub aspect: f32,
 }
@@ -737,17 +800,23 @@ pub fn hero() -> Option<Hero> {
     let first = on.first()?.clone();
     let item = s
         .item(&s.pick)
+        .or_else(|| s.site_of(&first.id))
         .or_else(|| s.item(&first.id))
         .or_else(|| s.items.first().cloned())
         .or_else(|| s.state.own.first().and_then(|o| s.item(&o.id)))?;
-    let own = s.own(&item.id);
+    // (The still one only if that's what is up, or was picked.)
+    let moving = item.days.as_ref().map(|_| s.moving.unwrap_or(first.id != item.id));
+    let day = item.days.as_deref().filter(|_| moving == Some(true));
+    // What would be put on the screen: the wallpaper itself, or its changing file once it's here.
+    let what = day.and_then(|url| s.day_copy(url)).map_or_else(|| item.id.clone(), |o| o.id.clone());
+    let own = s.own(&what);
     let fit = match s.fit.unwrap_or(first.fit) {
         Fit::Across if !both => Fit::Fill,
         fit => fit,
     };
-    let pan = s.pan.unwrap_or(if first.id == item.id { (first.pan, first.tilt) } else { (0.5, 0.5) });
+    let pan = s.pan.unwrap_or(if first.id == what { (first.pan, first.tilt) } else { (0.5, 0.5) });
     let near = |a: f32, b: f32| (a - b).abs() < 0.005;
-    let is_on = on.iter().all(|x| x.id == item.id && x.fit == fit && near(x.pan, pan.0) && near(x.tilt, pan.1));
+    let is_on = on.iter().all(|x| x.id == what && x.fit == fit && near(x.pan, pan.0) && near(x.tilt, pan.1));
     let chosen: Vec<Area> = picked.iter().map(|&i| displays[i]).collect();
     let desk = around(&chosen);
     let every = around(&displays);
@@ -755,12 +824,12 @@ pub fn hero() -> Option<Hero> {
     let panes = chosen
         .iter()
         .map(|a| {
-            let (image, off) = lay(s.size(&item.id), *a, every, fit, pan);
+            let (image, off) = lay(s.size(&what), *a, every, fit, pan);
             room = (room.0.max(off.0), room.1.max(off.1));
             ([a[0] - desk[0], a[1] - desk[1], a[2], a[3]], image)
         })
         .collect();
-    let kept = own.is_some() || dir().join("full").join(&item.id).exists();
+    let kept = own.is_some() || (day.is_none() && dir().join("full").join(&item.id).exists());
     let busy = s.busy.is_some();
     let changes = own.is_some_and(|o| o.plan.changes());
     let button = if s.busy.as_deref() == Some(&item.id) {
@@ -778,6 +847,8 @@ pub fn hero() -> Option<Hero> {
     }
     if let Some(o) = own {
         info.push(o.plan.words().into());
+    } else if day.is_some() {
+        info.push("changes through the day".into());
     }
     // (Without a city the sun's times are only rough.)
     if changes && matches!(own.map(|o| &o.plan), Some(Plan::Sun(_))) && s.state.place.is_none() && crate::widgets::weather::known_place().is_none() {
@@ -787,11 +858,17 @@ pub fn hero() -> Option<Hero> {
     if item.file.contains("-4k.") {
         info.push("4K".into());
     }
-    if item.bytes > 0 {
+    // (The list only knows the still one's size.)
+    if item.bytes > 0 && day.is_none() {
         info.push(format!("{:.1} MB", item.bytes as f64 / 1e6));
     }
     if kept && own.is_none() {
         info.push("on this PC".into());
+    }
+    if let Some(Refused::Missing(m)) = s.refused
+        && day.is_some()
+    {
+        info = vec![m.words().into()];
     }
     let mut screens: Vec<String> = names.into_iter().take(count).map(|s| s.name).collect();
     let mut fits = vec![Fit::Fill, Fit::Fit, Fit::Stretch, Fit::Center];
@@ -803,7 +880,8 @@ pub fn hero() -> Option<Hero> {
     }
     Some(Hero {
         saved: s.state.saved.contains(&item.id),
-        aspect: { let (w, h) = s.size(&item.id); h / w },
+        aspect: { let (w, h) = s.size(&what); h / w },
+        moving,
         can_set: !busy && !is_on,
         id: item.id,
         name: item.name,
@@ -818,6 +896,10 @@ pub fn hero() -> Option<Hero> {
         room,
         button,
     })
+}
+
+pub fn changes(id: &str) -> bool {
+    store().changes(id)
 }
 
 pub fn name(id: &str) -> String {
@@ -838,6 +920,7 @@ pub fn pick(id: &str) {
     let mut s = store();
     s.pick = id.into();
     s.pan = None;
+    s.moving = None;
     s.set_failed = false;
 }
 
@@ -846,12 +929,20 @@ pub fn set_screen(screen: usize) {
     s.screen = screen;
     s.pan = None;
     s.fit = None;
+    s.moving = None;
 }
 
 pub fn set_fit(fit: Fit) {
     let mut s = store();
     s.fit = Some(fit);
     s.pan = None;
+}
+
+pub fn set_moving(moving: bool) {
+    let mut s = store();
+    s.moving = Some(moving);
+    s.pan = None;
+    s.set_failed = false;
 }
 
 pub fn drag_to(pan: f32, tilt: f32) {
@@ -896,7 +987,8 @@ pub fn set_from_saved(saved: bool) {
 /// Deletes the full pictures that are neither saved nor on a screen.
 pub fn remove_unused() {
     let mut s = store();
-    let unused: Vec<String> = s.state.own.iter().map(|o| o.id.clone()).filter(|id| !s.state.saved.contains(id) && s.state.screens.values().all(|x| x.id != *id)).collect();
+    let saved = |o: &Own| s.state.saved.contains(&o.id) || s.items.iter().any(|i| i.days.as_ref() == Some(&o.from) && s.state.saved.contains(&i.id));
+    let unused: Vec<String> = s.state.own.iter().filter(|o| !saved(o) && s.state.screens.values().all(|x| x.id != o.id)).map(|o| o.id.clone()).collect();
     if !unused.is_empty() {
         for id in &unused {
             let _ = std::fs::remove_file(dir().join("own").join(id));
@@ -1135,12 +1227,35 @@ pub fn set_picked() {
     let Some(item) = s.item(&hero.id) else { return };
     s.busy = Some(item.id.clone());
     s.set_failed = false;
+    s.refused = None;
     s.pick = item.id.clone();
     let both = hero.screens.len() > 1 && hero.screen == hero.screens.len() - 1;
     s.state.both = both;
     let now = moment(&mut s.state);
-    let how = Shown { id: item.id.clone(), pan: hero.pan.0, tilt: hero.pan.1, fit: hero.fit, frame: s.frame(&item.id, now) };
+    let mut how = Shown { id: item.id.clone(), pan: hero.pan.0, tilt: hero.pan.1, fit: hero.fit, frame: s.frame(&item.id, now) };
+    let day = item.days.clone().filter(|_| hero.moving == Some(true));
     let started = spawn("wallpaper", move || {
+        // The changing one is a file of its own, downloaded the first time and kept.
+        let item = match day.map(|url| day_item(&url, &item.name)) {
+            None => item,
+            Some(Ok(copy)) => {
+                let mut s = store();
+                how.id = copy.id.clone();
+                let now = moment(&mut s.state);
+                how.frame = s.frame(&copy.id, now);
+                copy
+            }
+            Some(Err(why)) => {
+                {
+                    let mut s = store();
+                    s.busy = None;
+                    s.set_failed = true;
+                    s.refused = Some(why);
+                }
+                notify();
+                return;
+            }
+        };
         let found = monitors();
         let every = around(&found.iter().map(|m| area(&m.1)).collect::<Vec<_>>());
         let mut result = if both || found.len() > hero.screen { Ok(()) } else { Err("the screen has gone".to_string()) };
@@ -1167,6 +1282,31 @@ pub fn set_picked() {
     if !started {
         s.busy = None;
     }
+}
+
+/// The site's changing file at `url` as a wallpaper on this PC.
+fn day_item(url: &str, name: &str) -> Result<Item, Refused> {
+    let kept = {
+        let s = store();
+        s.day_copy(url).filter(|o| dir().join("own").join(&o.id).exists()).map(|o| o.id.clone())
+    };
+    let id = match kept {
+        Some(id) => id,
+        None => {
+            let bytes = crate::days::download(url).map_err(|e| {
+                crate::health::log(&format!("wallpaper through the day: {e}"));
+                Refused::Unreadable
+            })?;
+            let own = Own { from: url.into(), ..keep(&bytes, name.into())? };
+            let id = own.id.clone();
+            let mut s = store();
+            s.state.own.retain(|o| o.id != id && o.from != url);
+            s.state.own.push(own);
+            save(&s.state);
+            id
+        }
+    };
+    store().item(&id).ok_or(Refused::Unreadable)
 }
 
 /// Screens came, went or changed size. Windows keeps each one's own picture; one that goes over
@@ -1436,14 +1576,18 @@ fn add(path: &Path) -> Result<Own, Refused> {
         return Err(Refused::Unreadable);
     }
     let bytes = std::fs::read(path).map_err(|_| Refused::Unreadable)?;
+    keep(&bytes, path.file_stem().map(|n| n.to_string_lossy().chars().take(40).collect()).unwrap_or_else(|| "Your picture".into()))
+}
+
+/// Takes the file's contents in, under `name`.
+fn keep(bytes: &[u8], name: String) -> Result<Own, Refused> {
     // Named after what's in it, so the same file added twice is one.
     let stamp = bytes.iter().step_by(61).fold(0xcbf29ce484222325u64 ^ bytes.len() as u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3));
     let id = format!("{OWN}{stamp:016x}");
-    let (size, plan) = take_in(&bytes, &id)?;
+    let (size, plan) = take_in(bytes, &id)?;
     let folder = dir().join("own");
-    std::fs::create_dir_all(&folder).and_then(|_| write(&folder.join(&id), &bytes)).map_err(|_| Refused::Unreadable)?;
-    let name = path.file_stem().map(|n| n.to_string_lossy().chars().take(40).collect()).unwrap_or_else(|| "Your picture".into());
-    Ok(Own { id, name, size, plan })
+    std::fs::create_dir_all(&folder).and_then(|_| write(&folder.join(&id), bytes)).map_err(|_| Refused::Unreadable)?;
+    Ok(Own { id, name, size, plan, from: String::new() })
 }
 
 #[cfg(test)]
@@ -1453,7 +1597,7 @@ mod tests {
     const URL: &str = "https://sagitit.pages.dev/afterimage-wallpapers/wallpapers.json";
 
     fn item(id: &str) -> Item {
-        Item { id: id.into(), name: id.into(), collection: String::new(), thumb: "t.jpg".into(), file: "f.png".into(), bytes: 0 }
+        Item { id: id.into(), name: id.into(), collection: String::new(), thumb: "t.jpg".into(), file: "f.png".into(), bytes: 0, days: None }
     }
 
     #[test]
