@@ -16,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: { persist-credentials: false, fetch-depth: 0 }
+      # again
       - name: Test
         run: |
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
@@ -24,7 +25,7 @@ jobs:
         run: |
           mkdir D:\run\after,D:\run\before -Force | Out-Null
           git worktree add D:\old 091ab55
-          foreach ($pair in @(@('D:\old','before'), @('.','after'))) {
+          foreach ($pair in @(,@('.','after'))) {
             $tools = (Resolve-Path .film).Path
             pushd $pair[0]
             python "$tools\patch.py"

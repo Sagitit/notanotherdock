@@ -39,8 +39,9 @@ pins = base["pinned"][:5]
 common_ = dict(glass_theme="dark", theme="dark", show_in_recordings=True, top_bar=False, auto_hide=False, show_running_apps=True, pinned=pins, weather=True, resources=True, now_playing=False, stocks=False, battery_hub=False, claude_usage=False, codex_usage=False, desktop_widgets=[], status_area=True)
 cfgf = cfgd + r"\config.json"
 def write(c): json.dump(c, open(cfgf, "w"))
-for which in ("before", "after"):
+for which in ("after",):
     for look, more in LOOKS.items():
+        u.SetCursorPos(1200, 300)
         cfg = dict(base, **common_); cfg.update(more)
         for f in (r"D:\icons.txt", r"D:\bar.txt"):
             if os.path.exists(f): os.remove(f)
@@ -51,28 +52,18 @@ for which in ("before", "after"):
             icons = spots(r"D:\icons.txt"); print("Z STAT icons", icons, flush=True)
             x, y = icons["Notepad"]; R = (x - 330, y - 110, x + 450, y + 45)
             used = cpu(p)
-            # press and hold, let go (Notepad opens: bounce, running mark)
-            u.SetCursorPos(x, y); time.sleep(.9); rec(.2); down(); rec(.6); up(); rec(1.6); clip(f"{which}-{look}-press")
-            os.system("taskkill /F /IM notepad.exe >NUL 2>&1"); u.SetCursorPos(960, 300); time.sleep(2)
-            # an app taken off the dock, and put back
-            x, y = spots(r"D:\icons.txt")["Paint"]; R = (x - 420, y - 60, x + 420, y + 45)
-            rec(.2); write(dict(cfg, pinned=pins[:3] + pins[4:])); rec(1.8); write(cfg); rec(1.6); clip(f"{which}-{look}-app")
             # a widget taken off, and put back
             W = ImageGrab.grab((0, 960, 1920, 1080)); send(f"{which}-{look}-dock", W)
             R = (200, 985, 1720, 1080); rec(.2); write(dict(cfg, weather=False)); rec(1.8); write(cfg); rec(1.6); clip(f"{which}-{look}-widget")
-            # a desktop card comes and goes, and is pressed
-            R = (150, 150, 700, 520); u.SetCursorPos(1200, 300)
-            rec(.2); write(dict(cfg, desktop_widgets=["clock-small@250,230", "batteries-small@460,230"])); rec(2.0)
-            write(dict(cfg, desktop_widgets=["clock-small@250,230"])); rec(1.6); write(cfg); rec(1.4); clip(f"{which}-{look}-card")
-            print("Z STAT", which, look, "actions cpu s", round(cpu(p) - used, 2), flush=True)
         except Exception as e:
             import traceback; traceback.print_exc(); frames.clear()
         stop(p)
+        if look != "liquid": continue
         # the top bar: a press on the quick settings button
         p = start(which, rf"D:\out\{which}-{look}-bar", **dict(common_, **dict(more, top_bar=True)))
         try:
             time.sleep(4); bar = spots(r"D:\bar.txt"); print("Z STAT bar", bar, flush=True)
-            n = next(n for n in bar if "ontrol" in n or "uick" in n)
+            n = "" if "" in bar else max(bar, key=lambda n: bar[n][0])
             x, y = bar[n]; R = (x - 260, 0, min(1920, x + 160), 44)
             u.SetCursorPos(x, 300); rec(.2); u.SetCursorPos(x, y); rec(.5); down(); rec(.5); up(); rec(.6); clip(f"{which}-{look}-bar")
         except Exception:
