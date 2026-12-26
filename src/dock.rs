@@ -68,6 +68,13 @@ pub const TIMER_DESKTOP_ICONS: usize = 24;
 pub const TIMER_FADED: usize = 25;
 /// Widgets whose contents keep gently moving are drawn again (see `Dock::on_lively`).
 pub const TIMER_LIVELY: usize = 26;
+/// Dock timer: the icons that left have shrunk or puffed away.
+pub const TIMER_GONE: usize = 27;
+/// Dock timer: the mouse has waited at the screen edge long enough for the hidden dock.
+pub const TIMER_DWELL: usize = 28;
+/// How long it waits there, and how long the dock takes to slide, with liquid glass (ms).
+const DWELL_MS: u32 = 280;
+const SOFT_SLIDE_MS: u32 = 300;
 /// How often (ms): about thirty pictures a second.
 pub const LIVELY_MS: u32 = 33;
 /// The Recycle Bin's picture, as an icon "path": BIN_ICON + "full" or "empty".
@@ -306,6 +313,8 @@ pub struct Item {
     sprite_rest: Vector3,
     artwork: Option<CompositionDrawingSurface>,
     bounce_until: Option<std::time::Instant>,
+    /// Hopping while its app starts: how many windows it had then.
+    hops: Option<usize>,
     bounce_window: Option<BounceWindow>,
     /// The running-app mark: a group of up to three dots or bars (`marks`), one per window.
     dot: ContainerVisual,
@@ -543,6 +552,12 @@ struct DockPointer {
     preview_quiet: Option<String>,
     /// Something being dragged in from Explorer, the desktop or Start.
     file_drop: Option<FileDrop>,
+    /// The icon held down, and the shade on it.
+    pressed: Option<(SpriteVisual, SpriteVisual)>,
+    /// The mouse is at the edge under the hidden dock, not yet long enough.
+    dwelling: bool,
+    /// The app just dragged off the dock: it puffs away.
+    poof: Option<String>,
 }
 
 struct AppWindows {
@@ -583,6 +598,8 @@ pub struct Dock {
     desktop_soon: std::cell::Cell<u8>,
     monitor: RECT,
     items: Vec<Item>,
+    /// Icons on their way out.
+    gone: Vec<Item>,
     /// Windows' colours as the dock was last drawn with them (see `theme_key`).
     built_theme: String,
     layout: Layout,
@@ -683,6 +700,7 @@ impl Dock {
             desktop_soon: std::cell::Cell::new(0),
             monitor: RECT::default(),
             items: Vec::new(),
+            gone: Vec::new(),
             built_theme: String::new(),
             layout: Layout::default(),
             rest: Layout::default(),
@@ -746,7 +764,7 @@ impl Dock {
             plate_h: base + pad * 2.0,
             mag,
             win_h: self.visuals.live.map_or_else(
-                || (pad + base * mag + (52.0 * s).max(bounce_room)).ceil(),
+                || (pad + base * mag + (if crate::motion::soft() { 84.0 * s } else { 52.0 * s }).max(bounce_room)).ceil(),
                 |live| live.depth as f32 - self.margin_px()),
         }
     }
@@ -1050,6 +1068,7 @@ impl Dock {
         self.visuals.mica = if !self.cfg.layout.dock_edge.side() && self.cfg.glass().mica { self.make_mica().inspect_err(|e| crate::health::log(&format!("mica couldn't start: {}", e.message()))).ok() } else { None };
         self.visuals.grain = if self.cfg.glass().grain { self.make_grain().ok() } else { None };
         self.items.clear();
+        self.gone.clear();
         self.tooltip.label_for = None;
         self.pointer.hovering = false;
         self.prepare_icons();
@@ -1361,6 +1380,7 @@ impl Dock {
             sprite_rest,
             artwork,
             bounce_until: None,
+            hops: None,
             bounce_window: None,
             dot,
             marks,
@@ -1528,6 +1548,7 @@ impl Dock {
         let alerts = crate::notes::alerts(&focused);
         let mut old: HashMap<String, Item> = self.items.drain(..).map(|i| (i.key.clone(), i)).collect();
         let mut items = Vec::with_capacity(specs.len());
+        let mut hop_ends = false;
         for (_, live) in self.icons.sources.values_mut() { *live = false; }
         for (spec, windows) in specs.into_iter().zip(win_lists) {
             let ids: Vec<_> = spec.target.aumid.as_deref().into_iter()
@@ -1566,15 +1587,41 @@ impl Dock {
                 }
             }
             item.alert = alert;
+            if item.hops.is_some_and(|had| item.windows.len() > had) && let Some(end) = item.bounce_until {
+                let hop = std::time::Duration::from_millis(u64::from(crate::motion::ms_dock(crate::motion::HOP_MS)));
+                let started = end - hop * crate::motion::HOPS_MOST as u32;
+                let done = (started.elapsed().as_secs_f32() / hop.as_secs_f32()).ceil().max(1.0) as u32;
+                // (The settle timer adds two frames: take them off, so no new hop shows.)
+                item.bounce_until = Some(end.min(started + hop * done - std::time::Duration::from_millis(34)));
+                item.hops = None;
+                hop_ends = true;
+            }
             let open = item.windows.len().max(usize::from(pending));
             self.layout_marks(&mut item, open);
             let _ = item.dot.SetOpacity(if open == 0 || self.indicator_hidden() { 0.0 } else { 1.0 });
             items.push(item);
         }
+        // With liquid glass, an icon that leaves shrinks away where it was (or puffs, if it was
+        // dragged off).
+        let lingers = crate::motion::soft() && !crate::motion::reduced() && self.cfg.dock_ms() > 0 && self.built
+            && !self.visibility.hidden && !self.visibility.tucked;
+        let poof = self.pointer.poof.take();
+        let mut going = Vec::new();
         if let Ok(children) = self.visuals.app_layer.as_ref().unwrap_or(&self.gfx.root).Children() {
-            for (_, gone) in old {
-                let _ = children.Remove(&gone.slot);
-                let _ = children.Remove(&gone.dot);
+            for (_, mut gone) in old {
+                if lingers {
+                    gone.end_bounce();
+                    // Between the icons that were on either side of it.
+                    let beside = |left: bool| items.iter().enumerate()
+                        .filter(|(_, it): &(usize, &Item)| it.r.is_finite() && (it.r < gone.r) == left)
+                        .min_by(|a, b| (a.1.r - gone.r).abs().total_cmp(&(b.1.r - gone.r).abs()))
+                        .map(|(i, _)| i);
+                    let sides = (beside(true), beside(false));
+                    going.push((gone, sides));
+                } else {
+                    let _ = children.Remove(&gone.slot);
+                    let _ = children.Remove(&gone.dot);
+                }
             }
         }
         self.items = items;
@@ -1588,6 +1635,10 @@ impl Dock {
         self.rest = self.compute(None);
         let mouse = self.pointer.hovering.then_some(self.pointer.mouse.0);
         self.apply(mouse);
+        self.let_go_of(going, poof);
+        if hop_ends {
+            self.on_bounce_timer();
+        }
         if self.pointer.hovering {
             self.update_label();
             self.set_hover_region();
@@ -1606,6 +1657,117 @@ impl Dock {
         self.schedule_desktop_icons();
         self.sync_alert_bounces();
         self.sharpen_status();
+    }
+
+    /// Sends off the icons that left (see [`Dock::refresh`]).
+    fn let_go_of(&mut self, going: Vec<(Item, (Option<usize>, Option<usize>))>, poof: Option<String>) {
+        if going.is_empty() {
+            return;
+        }
+        let m = self.metrics();
+        let c = self.gfx.compositor.clone();
+        let dur = self.cfg.dock_ms();
+        for (mut it, sides) in going {
+            let puffs = poof.as_ref() == Some(&it.key);
+            let lasts = if puffs { 220 } else { 300 };
+            let fade = || -> Result<()> {
+                for v in [&it.slot.cast::<Visual>()?, &it.dot.cast::<Visual>()?] {
+                    let a = c.CreateScalarKeyFrameAnimation()?;
+                    a.InsertKeyFrame(1.0, 0.0)?;
+                    a.SetDuration(ms(crate::motion::ms_dock(lasts).max(1)))?;
+                    v.StartAnimation(h!("Opacity"), &a)?;
+                }
+                Ok(())
+            };
+            let _ = fade();
+            if puffs {
+                glide_firm(&c, &it.props, "Lift", &mut it.lift, 0.5, dur);
+            } else {
+                let at = |i: usize| self.rest.centers[i];
+                let to = match sides {
+                    (Some(a), Some(b)) => (at(a) + at(b)) / 2.0,
+                    (Some(a), None) => at(a) + (m.base + m.gap) / 2.0,
+                    (None, Some(b)) => at(b) - (m.base + m.gap) / 2.0,
+                    (None, None) => it.r,
+                };
+                glide_firm(&c, &it.props, "R", &mut it.r, to, dur);
+                glide_firm(&c, &it.props, "A", &mut it.appear, 0.0, dur);
+            }
+            self.gone.push(it);
+        }
+        unsafe { SetTimer(self.hwnd, TIMER_GONE, return_ms(dur), None); }
+    }
+
+    pub fn on_gone_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_GONE);
+        }
+        if let Ok(children) = self.visuals.app_layer.as_ref().unwrap_or(&self.gfx.root).Children() {
+            for it in self.gone.drain(..) {
+                let _ = children.Remove(&it.slot);
+                let _ = children.Remove(&it.dot);
+            }
+        }
+        self.gone.clear();
+    }
+
+    /// Shades the icon held down (liquid glass).
+    fn press(&mut self, i: usize) {
+        self.unpress();
+        if !crate::motion::soft() {
+            return;
+        }
+        let it = &self.items[i];
+        let c = &self.gfx.compositor;
+        let shade = || -> Result<SpriteVisual> {
+            let mask = c.CreateMaskBrush()?;
+            mask.SetSource(&c.CreateColorBrushWithColor(color((0, 0, 0, 102)))?)?;
+            mask.SetMask(&it.sprite.Brush()?)?;
+            let shade = c.CreateSpriteVisual()?;
+            shade.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            shade.SetBrush(&mask)?;
+            it.sprite.Children()?.InsertAtTop(&shade)?;
+            Ok(shade)
+        };
+        self.pointer.pressed = shade().ok().map(|s| (it.sprite.clone(), s));
+    }
+
+    fn unpress(&mut self) {
+        if let Some((sprite, shade)) = self.pointer.pressed.take() {
+            let _ = sprite.Children().and_then(|c| c.Remove(&shade));
+        }
+    }
+
+    /// "Remove" over an icon dragged off the dock (liquid glass).
+    fn remove_tag(&mut self, d: Drag) {
+        if !crate::motion::soft() {
+            return;
+        }
+        let m = self.metrics();
+        let Some(label) = self.tooltip.label.clone() else { return };
+        if !d.remove {
+            if self.tooltip.label_for.take().is_some() {
+                let _ = label.SetOpacity(0.0);
+            }
+            return;
+        }
+        if self.tooltip.label_for.is_none() {
+            if let Some(surface) = &self.tooltip.label_surface
+                && let Ok((w, h)) = self.gfx.draw_label(surface, "Remove", m.s, self.cfg.glass().liquid)
+            {
+                let _ = label.SetSize(v2(w, h));
+            }
+            self.tooltip.label_for = Some("remove".into());
+        }
+        let _ = label.SetImplicitAnimations(None::<&ImplicitAnimationCollection>);
+        let size = label.Size().unwrap_or_default();
+        let top = (d.pos.1 - m.base / 2.0).clamp(remove_room(m.s), self.rows().0);
+        let x = (d.pos.0 - size.X / 2.0).clamp(0.0, (self.win_w - size.X).max(0.0)).round();
+        let _ = label.SetOffset(v3(x, (top - 6.0 * m.s - size.Y).max(0.0).round(), 0.0));
+        if let Some(a) = &self.tooltip.label_anims {
+            let _ = label.SetImplicitAnimations(a);
+        }
+        let _ = label.SetOpacity(1.0);
     }
 
     /// Records where each open window's icon sits (see icon_spot).
@@ -2053,9 +2215,10 @@ impl Dock {
                 // ghost so it doesn't obscure the folder artwork under the pointer.
                 snap(p, "R", &mut it.r, d.pos.0);
                 set(p, "C", 0.0);
-                snap(p, "Y", &mut it.y, (d.pos.1 - m.base / 2.0).clamp(0.0, icon_y));
+                let room = if d.remove && crate::motion::soft() { remove_room(m.s) } else { 0.0 };
+                snap(p, "Y", &mut it.y, (d.pos.1 - m.base / 2.0).clamp(room, icon_y));
                 snap(p, "Lift", &mut it.lift, 0.08);
-                let _ = it.slot.SetOpacity(if previewing_folder { 0.0 } else if d.remove { 0.4 } else { 1.0 });
+                let _ = it.slot.SetOpacity(if previewing_folder { 0.0 } else if d.remove && !crate::motion::soft() { 0.4 } else { 1.0 });
                 continue;
             }
             if it.fresh {
@@ -2177,6 +2340,8 @@ impl Dock {
 
     fn update_label(&mut self) {
         if self.cfg.layout.dock_edge.side() { return; }
+        // (Dragging an icon off, "Remove" has the label: see `remove_tag`.)
+        if crate::motion::soft() && self.pointer.drag.is_some_and(|d| d.active) { return; }
         let Some(label) = self.tooltip.label.clone() else { return };
         // The previews show the app's windows with their titles, so the name label steps aside.
         let m = self.metrics();
@@ -2469,16 +2634,16 @@ impl Dock {
         crate::widgets::set_dock_shown(self.hwnd.0 as isize, false);
         self.visibility.reveal_slide = false;
         let rest = self.rest_offset();
-        let _ = self.gfx.root.SetOffset(v3(rest.X, m.plate_h + self.margin_px() + 4.0 * m.s, 0.0));
+        self.slide_root(v3(rest.X, m.plate_h + self.margin_px() + 4.0 * m.s, 0.0));
         unsafe {
             // Shrink the input area to the edge strip once the slide has finished; until then the
             // mouse goes through (see `watch_slide`).
-            self.visibility.sliding_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(return_ms(self.cfg.dock_ms()) as u64));
+            self.visibility.sliding_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(return_ms(self.cfg.dock_ms()).max(self.slide_ms() + 64) as u64));
             self.set_click_through(true);
             SetTimer(self.hwnd, TIMER_REGION, SLIDE_WATCH_MS, None);
             // The glass keeps following the screen while it slides away, however slow the
             // animation is set; it stops once out of sight (see `on_stow_timer`).
-            SetTimer(self.hwnd, TIMER_STOW, (self.cfg.dock_ms() as f32 * 1.6) as u32 + 120, None);
+            SetTimer(self.hwnd, TIMER_STOW, ((self.cfg.dock_ms() as f32 * 1.6) as u32 + 120).max(self.slide_ms() + 60), None);
         }
     }
 
@@ -2513,7 +2678,63 @@ impl Dock {
                 SetTimer(self.hwnd, TIMER_REVEAL, REVEAL_WAIT_MS, None);
             }
         } else {
-            self.go_to_rest();
+            self.go_to_rest(true);
+        }
+    }
+
+    /// How long the liquid glass dock takes to slide away or back (0: it doesn't slide this way).
+    fn slide_ms(&self) -> u32 {
+        if !crate::motion::soft() || crate::motion::reduced() || self.cfg.dock_ms() == 0 {
+            return 0;
+        }
+        crate::motion::ms_dock(SOFT_SLIDE_MS)
+    }
+
+    /// Moves the whole dock: with liquid glass, on a slower, even slide.
+    fn slide_root(&self, to: windows::Foundation::Numerics::Vector3) {
+        let lasts = self.slide_ms();
+        let run = || -> Result<()> {
+            let c = &self.gfx.compositor;
+            let a = c.CreateVector3KeyFrameAnimation()?;
+            a.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
+            a.InsertKeyFrameWithEasingFunction(1.0, to, &c.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(0.3, 1.0))?)?;
+            a.SetDuration(ms(lasts))?;
+            self.gfx.root.StartAnimation(h!("Offset"), &a)
+        };
+        if lasts == 0 || run().is_err() {
+            let _ = self.gfx.root.SetOffset(to);
+        }
+    }
+
+    /// The mouse reached the edge under the hidden dock: it comes up, with liquid glass once the
+    /// mouse has stayed a moment.
+    fn call_up(&mut self) -> bool {
+        if self.slide_ms() == 0 || cfg!(test) {
+            self.untuck();
+            return true;
+        }
+        if !self.pointer.dwelling {
+            self.pointer.dwelling = true;
+            unsafe { SetTimer(self.hwnd, TIMER_DWELL, DWELL_MS, None); }
+        }
+        false
+    }
+
+    pub fn on_dwell_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_DWELL);
+        }
+        self.pointer.dwelling = false;
+        if !self.visibility.tucked || !self.mouse_at_edge() {
+            return;
+        }
+        self.untuck();
+        // As though the mouse had moved there once more.
+        let mut at = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut at).is_ok() && windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut at).as_bool() {
+                let _ = PostMessageW(self.hwnd, WM_MOUSEMOVE, WPARAM(0), LPARAM((at.x as u16 as u32 | ((at.y as u16 as u32) << 16)) as isize));
+            }
         }
     }
 
@@ -2523,7 +2744,7 @@ impl Dock {
             let _ = KillTimer(self.hwnd, TIMER_REVEAL);
         }
         if std::mem::take(&mut self.visibility.reveal_slide) && !self.visibility.tucked {
-            self.go_to_rest();
+            self.go_to_rest(true);
         }
         if std::mem::take(&mut self.visibility.reveal_show) && !self.visibility.hidden {
             unsafe {
@@ -2584,18 +2805,22 @@ impl Dock {
 
     /// Sends the dock to where it rests. Its glass shows what's behind that place all along (see
     /// `liquid_lens`).
-    fn go_to_rest(&self) {
+    fn go_to_rest(&self, sliding: bool) {
         let rest = self.rest_offset();
         if let Some(g) = &self.visuals.g {
             let _ = g.InsertScalar(h!("RestX"), rest.X);
             let _ = g.InsertScalar(h!("RestY"), rest.Y);
         }
-        let _ = self.gfx.root.SetOffset(rest);
+        if sliding {
+            self.slide_root(rest);
+        } else {
+            let _ = self.gfx.root.SetOffset(rest);
+        }
     }
 
     fn move_to_rest(&self) {
         if !self.visibility.tucked {
-            self.go_to_rest();
+            self.go_to_rest(false);
             // The visible area moves with it (while the mouse is away; hovering lifts it).
             if !self.pointer.hovering && self.pointer.drag.is_none() {
                 self.set_rest_region();
@@ -2772,7 +2997,9 @@ impl Dock {
         }
         if self.visibility.tucked {
             // Mouse reached the screen edge under the hidden dock: slide it back up.
-            self.untuck();
+            if !self.call_up() {
+                return;
+            }
         }
         if !self.pointer.hovering {
             let in_plate = x >= self.rest.outer_left && x <= self.rest.outer_right && y >= m.win_h - m.plate_h;
@@ -3127,6 +3354,7 @@ impl Dock {
         if self.on_grip(x, y).is_some() && self.widget_press(x, y) { return; }
         if let Some(i) = self.hit(x, y) {
             self.pointer.drag = Some(Drag { item: i, start: (x, y), pos: (x, y), active: false, target: None, group: None, remove: false });
+            self.press(i);
             unsafe {
                 SetCapture(self.hwnd);
             }
@@ -3157,13 +3385,26 @@ impl Dock {
         if self.pointer.drag.is_some_and(|d| d.active && d.pos != (x, y)) {
             self.update_drag(x, y);
         }
+        self.unpress();
         let Some(d) = self.pointer.drag.take() else { return };
         unsafe {
             let _ = ReleaseCapture();
         }
         if d.active {
+            if d.remove {
+                self.pointer.poof = self.items.get(d.item).map(|it| it.key.clone());
+                if let Some(label) = self.tooltip.label.as_ref().filter(|_| crate::motion::soft()) {
+                    let _ = label.SetOpacity(0.0);
+                    self.tooltip.label_for = None;
+                }
+            }
             self.finish_drag(d);
             self.after_drag(x, y);
+            self.pointer.poof = None;
+            if !self.gone.is_empty() && d.remove {
+                // Room for the puff above the dock.
+                self.set_whole_region();
+            }
         } else if self.hit(x, y) == Some(d.item) {
             self.pointer.preview_quiet = self.items.get(d.item).map(|it| it.key.clone());
             self.activate_or_launch(d.item);
@@ -3172,6 +3413,7 @@ impl Dock {
 
     /// Capture lost mid-drag (e.g. Alt+Tab): put everything back.
     pub fn cancel_drag(&mut self) {
+        self.unpress();
         self.widget_lost_mouse();
         if let Some((_, _, true)) = self.status.as_mut().and_then(|s| s.tray_drag.take()) {
             if let Some(st) = self.status.as_mut() {
@@ -3191,6 +3433,7 @@ impl Dock {
     }
 
     fn start_drag(&mut self, item: usize) {
+        self.unpress();
         // Follow the mouse directly (no easing lag) and allow drawing anywhere in the window.
         let slot = self.items[item].slot.clone();
         let _ = slot.SetImplicitAnimations(None::<&ImplicitAnimationCollection>);
@@ -3203,6 +3446,11 @@ impl Dock {
             }
         }
         self.tooltip.label_for = None;
+        self.set_whole_region();
+    }
+
+    /// The whole window shows and takes the mouse.
+    fn set_whole_region(&self) {
         let m = self.metrics();
         unsafe {
             let area = self.physical(RECT{left:0,top:0,right:self.win_w as i32,bottom:(m.win_h+self.margin_px()) as i32});
@@ -3243,6 +3491,7 @@ impl Dock {
         self.update_folder_preview(d);
         self.pointer.drag = Some(d);
         self.apply(None);
+        self.remove_tag(d);
     }
 
     fn end_drag_visuals(&mut self, item: usize) {
@@ -3628,6 +3877,7 @@ impl Dock {
             }
         }
         it.looping = repeat;
+        it.hops = (!repeat && crate::motion::soft()).then_some(it.windows.len());
         if !repeat { self.on_bounce_timer(); }
     }
 
@@ -4297,6 +4547,7 @@ impl Dock {
                 // These affect the next interaction, not the resting layout.
                 "magnification" | "animation_ms" | "anim_speed" => {
                     crate::motion::apply(&cfg.animation);
+                    crate::motion::set_soft(cfg.glass().liquid);
                     return;
                 }
                 "background_opacity" | "liquid_dark" => {
@@ -4382,6 +4633,7 @@ impl Dock {
         let mut before = std::mem::replace(&mut self.cfg, cfg.clone());
         let cfg = &self.cfg;
         crate::motion::apply(&cfg.animation);
+        crate::motion::set_soft(cfg.glass().liquid);
         crate::minanim::set_enabled(cfg.lamp());
         crate::minanim::set_style(&cfg.animation.lamp_style, cfg.layout.dock_edge);
         crate::preview::set_title_style(cfg.previews.preview_title_size, cfg.previews.preview_title_bold);
@@ -4513,6 +4765,7 @@ impl Item {
         }
         self.looping = false;
         self.bounce_until = None;
+        self.hops = None;
         if let Some(overlay) = self.bounce_window.take() {
             let _ = self.sprite.SetIsVisible(true);
             drop(overlay);
@@ -4537,7 +4790,9 @@ fn bounce_axis(c: &Compositor, sprite: &SpriteVisual, base: f32, rest: Vector3, 
     if until.is_some_and(|end| now < end) {
         return Ok(());
     }
-    let (frames, total) = crate::motion::bounce_path(base);
+    // With liquid glass, a starting app hops evenly until its window shows.
+    let hops = !repeat && crate::motion::soft();
+    let (frames, total) = if hops { (crate::motion::hop_path(base), crate::motion::ms_dock(crate::motion::HOP_MS) as f32) } else { crate::motion::bounce_path(base) };
     let duration = total.round() as u32;
     let linear = c.CreateLinearEasingFunction()?;
     // Keep the original resting position even if a previous animation moved the sprite.
@@ -4552,6 +4807,7 @@ fn bounce_axis(c: &Compositor, sprite: &SpriteVisual, base: f32, rest: Vector3, 
     for a in [&up, &squash] {
         a.SetDuration(ms(duration))?;
         if repeat { a.SetIterationBehavior(AnimationIterationBehavior::Forever)?; }
+        if hops { a.SetIterationCount(crate::motion::HOPS_MOST)?; }
         a.SetStopBehavior(AnimationStopBehavior::SetToFinalValue)?;
     }
     sprite.StartAnimation(&HSTRING::from("Offset"), &up)?;
@@ -4559,7 +4815,8 @@ fn bounce_axis(c: &Compositor, sprite: &SpriteVisual, base: f32, rest: Vector3, 
         let _ = sprite.StopAnimation(&HSTRING::from("Offset"));
         return Err(error);
     }
-    *until = (!repeat).then(|| now + std::time::Duration::from_millis(u64::from(duration)));
+    let times = if hops { crate::motion::HOPS_MOST as u64 } else { 1 };
+    *until = (!repeat).then(|| now + std::time::Duration::from_millis(u64::from(duration) * times));
     Ok(())
 }
 
@@ -4861,6 +5118,11 @@ fn glide_on(c: &Compositor, p: &CompositionPropertySet, name: &str, last: &mut f
     if run().is_err() {
         snap(p, name, last, v);
     }
+}
+
+/// How near the top of its window an icon dragged off the dock stops, leaving room for "Remove".
+fn remove_room(s: f32) -> f32 {
+    34.0 * s
 }
 
 /// The spring things on the dock slide on (worked out once).

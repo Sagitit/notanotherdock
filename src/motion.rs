@@ -6,6 +6,7 @@
 
 use crate::config::AnimationConfig;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
 
 #[derive(Clone, Copy)]
 pub enum Kind {
@@ -23,6 +24,28 @@ static LAMP: AtomicU32 = AtomicU32::new(100);
 static PREVIEW: AtomicU32 = AtomicU32::new(100);
 static REDUCE: AtomicBool = AtomicBool::new(false);
 static HOVER_GLIDE: AtomicBool = AtomicBool::new(true);
+static SOFT: AtomicBool = AtomicBool::new(false);
+
+/// Liquid glass has its own movements (see [`soft`]).
+pub fn set_soft(on: bool) {
+    SOFT.store(on, Relaxed);
+}
+
+/// With liquid glass: menus, pop-ups and the dock's icons move the liquid glass way.
+pub fn soft() -> bool {
+    SOFT.load(Relaxed)
+}
+
+/// With liquid glass, Windows' own "Animation effects" switch stills everything.
+pub fn still() -> bool {
+    // (Test runners have the switch off.)
+    if cfg!(test) || !soft() {
+        return false;
+    }
+    let mut on = windows::Win32::Foundation::BOOL(1);
+    let asked = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    asked.is_ok() && !on.as_bool()
+}
 
 /// Takes the speeds from the settings (called whenever they're loaded).
 pub fn apply(cfg: &AnimationConfig) {
@@ -49,10 +72,14 @@ pub fn windows_animates() -> bool {
 
 /// Big moves are swapped for short fades.
 pub fn reduced() -> bool {
-    REDUCE.load(Relaxed)
+    REDUCE.load(Relaxed) || still()
 }
 
 /// How long an animation of `kind` that takes `base` ms at normal speed takes now.
+pub fn ms_dock(base: u32) -> u32 {
+    scaled(base as f32, OVERALL.load(Relaxed) as f32, 100.0).round() as u32
+}
+
 pub fn ms(base: u32, kind: Kind) -> u32 {
     msf(base as f32, kind).round() as u32
 }
@@ -70,6 +97,20 @@ pub fn msf(base: f32, kind: Kind) -> f32 {
 pub fn scaled(base: f32, overall: f32, each: f32) -> f32 {
     let speed = (overall.clamp(25.0, 400.0) / 100.0) * (each.clamp(25.0, 400.0) / 100.0);
     base / speed
+}
+
+/// Liquid glass's bounce while an app starts: even hops, each this long, until its window shows
+/// (and no more than [`HOPS_MOST`]).
+pub(crate) const HOP_MS: u32 = 700;
+pub(crate) const HOPS_MOST: i32 = 8;
+
+/// One of those hops: up and back down under gravity, a quarter of the icon high. Points along
+/// it, as in [`bounce_path`].
+pub fn hop_path(base: f32) -> Vec<(f32, f32, f32, f32)> {
+    (0..=44).map(|i| {
+        let t = i as f32 / 44.0;
+        (t, -0.25 * base * 4.0 * t * (1.0 - t), 1.0, 1.0)
+    }).collect()
 }
 
 /// The first hop's height relative to the icon side.
@@ -139,6 +180,13 @@ mod tests {
         assert!(frames.iter().all(|f| f.3 >= 0.88 && f.2 <= 1.07));
         assert!(frames.iter().any(|f| f.3 < 0.95));
         assert!(frames.windows(2).all(|w| w[1].0 > w[0].0));
+    }
+
+    #[test]
+    fn a_hop_leaves_and_lands_where_it_stood() {
+        let hop = hop_path(48.0);
+        assert_eq!((hop[0].1.abs(), hop.last().unwrap().1.abs()), (0.0, 0.0));
+        assert!((hop.iter().map(|f| f.1).fold(0.0f32, f32::min) + 12.0).abs() < 0.1);
     }
 
     #[test]

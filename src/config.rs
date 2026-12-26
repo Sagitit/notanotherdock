@@ -421,6 +421,7 @@ impl Config {
     fn sanitized(self) -> Config {
         let cfg = self.normalized();
         crate::motion::apply(&cfg.animation);
+        crate::motion::set_soft(cfg.glass().liquid);
         crate::settings::set_icon_theme(&cfg.appearance.icon_theme);
         cfg
     }
@@ -468,12 +469,15 @@ impl Config {
 
     /// How long the dock's icon animations take, with the overall speed (0 = none).
     pub fn dock_ms(&self) -> u32 {
+        if crate::motion::still() {
+            return 0;
+        }
         crate::motion::scaled(self.animation.animation_ms as f32, self.animation.anim_speed, 100.0).round() as u32
     }
 
     /// Whether app icons bounce on launch.
     pub fn bounces(&self) -> bool {
-        self.animation.bounce_on_launch && !self.animation.reduce_motion
+        self.animation.bounce_on_launch && !self.animation.reduce_motion && !crate::motion::still()
     }
 
     /// The magic-lamp minimize (off with Reduce motion: windows just shrink into their icon).

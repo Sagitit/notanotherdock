@@ -497,6 +497,8 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     true
                 }
                 TIMER_AUTOHIDE => with_dock_or_later(hwnd, id, |d| d.tuck()),
+                crate::dock::TIMER_GONE => with_dock_or_later(hwnd, id, |d| d.on_gone_timer()),
+                crate::dock::TIMER_DWELL => with_dock_or_later(hwnd, id, |d| d.on_dwell_timer()),
                 TIMER_PREVIEW => with_dock_or_later(hwnd, id, |d| d.on_preview_timer()),
                 TIMER_PREVIEW_HIDE => with_dock_or_later(hwnd, id, |d| d.on_preview_hide_timer()),
                 TIMER_STATUS => {
