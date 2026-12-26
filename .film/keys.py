@@ -59,24 +59,24 @@ def section(name, config, body):
     except Exception:
         import traceback; traceback.print_exc()
     stop(p); logs(rf"D:\out\{name}")
+def away():
+    """A click on the empty desktop: the keyboard starts from nowhere again."""
+    u.SetCursorPos(1800, 500); time.sleep(.3); u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(1.2)
 def bar_panel(target, label):
-    press("Win+T", "win", "t", wait=1.2); press("F6", "f6", wait=1)
+    away(); press("Win+T", "win", "t", wait=1.2); press("F6", "f6", wait=1)
     if until(target):
-        press("Enter " + label, "enter", wait=2); h = front()[0]; tree(h, label); 
+        press("Enter " + label, "enter", wait=2.5); h = front()[0]; tree(h, label)
         for n in range(3): press(None, "tab")
         snap("liquid-" + label)
         return True
 def liquid():
-    if bar_panel("Quick settings", "quick"):
-        if until("Volume"): press(None, "right"); press(None, "right")
-        press(None, "esc", wait=1.5)
     if bar_panel("Clock and", "center"):
-        press("menu key", "shift", "f10", wait=1.5); tree(front()[0], "widget menu"); press(None, "esc", wait=1.5); press(None, "esc", wait=1.5)
-    if bar_panel("hidden icons", "hidden"): press(None, "esc", wait=1.5)
+        press("menu key", "shift", "f10", wait=1.5); tree(front()[0], "widget menu"); snap("liquid-center-menu"); press(None, "esc", wait=1.5); press("esc again", "esc", wait=1.5)
+    if bar_panel("hidden icons", "hidden"): press("esc", "esc", wait=1.5)
     if bar_panel("Search", "search"):
         u.keybd_event(0x4E, 0, 0, 0); u.keybd_event(0x4E, 0, 2, 0); u.keybd_event(0x4F, 0, 0, 0); u.keybd_event(0x4F, 0, 2, 0); time.sleep(2)
-        tree(front()[0], "search typed"); press(None, "down"); press(None, "up"); snap("liquid-search-typed"); press(None, "esc", wait=1.5); press(None, "esc", wait=1.5)
-    press("Win+T", "win", "t", wait=1.2); dump_menu("liquid-app")
+        press(None, "down"); press("esc", "esc", wait=2); snap("liquid-search-back"); press("tab", "tab")
+    away(); press("Win+T", "win", "t", wait=1.2)
     if until("Dock menu"):
         press("Enter menu", "enter", wait=1.5)
         if until("Settings"):
@@ -84,27 +84,8 @@ def liquid():
             st = u.FindWindowW("HarborDockSettings", None)
             if until("Behaviour"):
                 press(None, "enter", wait=1.5)
-                if until("Automatically hide"): press("Space on", "space", wait=1.5); press("Space off", "space", wait=1.5)
-                if until("Hide delay"): press(None, "right", wait=1); press(None, "right", wait=1); press(None, "left", wait=1)
-                press("shift+tab", "shift", "tab"); snap("liquid-behaviour")
-            if until("Search"):
-                u.keybd_event(0x44, 0, 0, 0); u.keybd_event(0x44, 0, 2, 0)
+                if until("Automatically hide"): press("Space on", "space", wait=1.5)
+                if until("Hide delay"): press("right", "right", wait=1); press("right", "right", wait=1); press("left", "left", wait=1); snap("liquid-slider")
+                if until("Automatically hide"): press("Space off", "space", wait=1.5)
             u.PostMessageW(H(st), 0x10, 0, 0); time.sleep(2)
-    press("Win+T", "win", "t", wait=1.2); press("F6", "f6"); press("F6", "f6", wait=1); tree(front()[0], "after two F6"); snap("liquid-desktop-widgets")
-    press(None, "tab"); press("menu key", "shift", "f10", wait=1.5); tree(front()[0], "desktop widget menu"); press(None, "esc", wait=1.5)
-    press("ctrl+right", "ctrl", "right", wait=1); press("esc", "esc")
 section("liquid", dict(desktop_widgets=["clock-small@300,200", "weather-medium@600,200"]), liquid)
-def looks(name):
-    def body():
-        press("Win+T", "win", "t", wait=1.5); dump_menu(name + "-widget")
-        for n in range(3): press(None, "tab")
-        dump_menu(name + "-app")
-    return body
-for name in ("flyouts", "board"):
-    section(name, LOOKS[name], looks(name))
-def smart():
-    press("Win+T hidden dock", "win", "t", wait=2); snap("smart-1"); press(None, "tab"); time.sleep(3); snap("smart-2"); press(None, "esc", wait=2); snap("smart-3")
-section("smart", dict(auto_hide=True), smart)
-def taskbar():
-    press("Win+T taskbar shown", "win", "t", wait=1.5); snap("taskbar-winT")
-section("taskbar", dict(hide_taskbar=False), taskbar)
