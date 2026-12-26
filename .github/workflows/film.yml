@@ -1,0 +1,19 @@
+name: Temporary
+on:
+  push:
+    branches: [claude/smooth-settings-scroll]
+    paths: ['.github/workflows/film.yml']
+permissions: {contents: read, actions: read}
+jobs:
+  tiles:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy: {fail-fast: false, matrix: {style: [liquid, board]}}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@v7
+        with: {pattern: scroll-*, merge-multiple: true, path: out, run-id: '51995961923', github-token: '${{ github.token }}'}
+      - run: |
+          pip install -q numpy pillow
+          python .film/tiles.py ${{ matrix.style }} out
