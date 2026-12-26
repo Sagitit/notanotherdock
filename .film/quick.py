@@ -49,6 +49,16 @@ def clip(name):
     print("Z STAT", name, len(frames), "grabbed", len(kept), "kept", len(s), "chars", flush=True)
     for i in range(0, len(s), 4000): print("Z CLIP", name, s[i:i + 4000], flush=True)
     frames = []
+def paper():
+    # A warm, softly folded wallpaper like the one in the reference pictures.
+    import math
+    w, h = 480, 270; im = Image.new("RGB", (w, h)); px = im.load()
+    for y in range(h):
+        for x in range(w):
+            t = (x * .8 + y) / 90; v = .5 + .5 * math.sin(t + 1.6 * math.sin(x / 95 - y / 60)); v = v ** 1.6
+            px[x, y] = (int(78 + 130 * v), int(68 + 132 * v), int(62 + 128 * v))
+    im = im.resize((1920, 1080), Image.BICUBIC); f = r"D:\paper.bmp"; im.save(f)
+    u.SystemParametersInfoW(20, 0, f, 3); time.sleep(1.5)
 def scene(name, fn):
     try: fn()
     except Exception: traceback.print_exc()
