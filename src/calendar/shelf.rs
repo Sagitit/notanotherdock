@@ -13,7 +13,7 @@ use std::time::Instant;
 use windows::Foundation::Numerics::Vector3;
 
 /// What the notification center starts with.
-const START: [&str; 5] = ["calendar-medium", "clock-small", "batteries-small", "weather-medium", "stocks-medium"];
+pub(crate) const START: [&str; 5] = ["calendar-medium", "clock-small", "batteries-small", "weather-medium", "stocks-medium"];
 /// How tall the words are that stand in for no widgets at all.
 const NONE_H: f32 = 90.0;
 /// A picked-up card is this much larger.
@@ -780,6 +780,12 @@ impl Shelf {
         self.change(at, |b| b.tiles.retain(|t| t.id != id));
     }
 
+    /// A card moved to the dock or the top bar: it goes, and can't be taken back from here.
+    pub fn moved_away(&mut self, at: &At, id: u32) {
+        self.remove(at, id);
+        self.past.clear();
+    }
+
     pub fn resize(&mut self, at: &At, id: u32, size: Size) {
         if self.tiles.iter().any(|t| t.id == id && t.size != size) {
             self.change(at, |b| b.set_size(id, size));
@@ -834,7 +840,10 @@ impl Shelf {
     pub fn fill_sheet(&mut self, at: &At, cfg: &Config) {
         let plus = self.plus(at);
         if let Some(sheet) = &mut self.sheet {
-            if let Err(e) = sheet.fill(at, &self.facts, &kinds(cfg), plus) {
+            let kinds = kinds(cfg);
+            // (Says why some aren't offered.)
+            sheet.note = (kinds.len() < Kind::ALL.len()).then(|| if cfg.bar() { "Widgets in the top bar aren't listed here." } else { "Widgets in the dock aren't listed here." });
+            if let Err(e) = sheet.fill(at, &self.facts, &kinds, plus) {
                 crate::health::log(&format!("the widget gallery couldn't be drawn: {}", e.message()));
             }
         }

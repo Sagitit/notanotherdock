@@ -34,6 +34,7 @@ mod events;
 pub mod links;
 mod sheet;
 mod shelf;
+pub(crate) use shelf::START;
 use soft::{answer, screen_point, widget_menu};
 
 // Layout, in DIPs.
