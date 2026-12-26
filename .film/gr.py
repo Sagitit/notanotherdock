@@ -30,7 +30,7 @@ pair = dict(widget_order=["left:weather", "right:music"])
 # The width slider in Settings, to its widest and back.
 for which in ("before", "after"):
     os.environ["PAGE"] = "5:0"
-    p = start(which, out, **cfg(["music", "weather"], **pair)); time.sleep(3)
+    p = start(which, out, **cfg(["now_playing", "weather"], **pair)); time.sleep(3)
     s = subprocess.Popen([rf"D:\run\{which}\dockhunt.exe", "--settings"], env=dict(os.environ, TEMP=out, TMP=out)); time.sleep(6)
     h = u.FindWindowW("HarborDockSettings", None)
     u.SetWindowPos(H(h), H(0), 60, 10, 1000, 900, 0x14); time.sleep(2)
@@ -56,7 +56,7 @@ for which in ("before", "after"):
     u.PostMessageW(H(h), 0x10, 0, 0); time.sleep(1); stop(p)
 # Its edge dragged: outwards and back.
 for which in ("before", "after"):
-    p = start(which, out, **cfg(["music", "weather"], **pair)); time.sleep(6)
+    p = start(which, out, **cfg(["now_playing", "weather"], **pair)); time.sleep(6)
     r = hover()["Music"]; edge = r[2] - 3; frames = []
     u.SetCursorPos(edge, 1040); time.sleep(.5); down(); time.sleep(.2)
     for d in list(range(0, 220, 20)) + list(range(220, -100, -20)):
