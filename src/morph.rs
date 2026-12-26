@@ -114,6 +114,15 @@ pub struct Glass<'a> {
 }
 
 const SCALE: &str = "Scale";
+const SIDES: [&str; 4] = ["LeftInset", "TopInset", "RightInset", "BottomInset"];
+/// How far past its edges a panel is uncovered as it opens (pixels).
+const EDGE_ROOM: f32 = 24.0;
+
+/// How far in from its left, top, right and bottom edge `panel` is covered when only `from` shows.
+/// (Less than nothing on the sides where `from` is past the panel.)
+fn covered(from: RECT, panel: RECT) -> [f32; 4] {
+    [from.left - panel.left, from.top - panel.top, panel.right - from.right, panel.bottom - from.bottom].map(|v| v as f32)
+}
 
 /// The window, on screen, that holds both `from` and `room`, with `pad` pixels round them for
 /// the curve's give.
@@ -211,6 +220,15 @@ pub struct Stage {
     hang: bool,
     /// Its glass is loose pieces, so it comes in whole wherever it opens from.
     pub loose: bool,
+    /// Loose, but it opens from the dock: all of it is uncovered from the clicked shape on the
+    /// same curve the dock's menus grow on (see [`Stage::uncover`]).
+    pub lift: bool,
+    /// How far down the panel what's on it starts (pixels): it's uncovered up to there.
+    pub lead: Cell<f32>,
+    /// How far past the panel's edges it may show when it's open (pixels).
+    pub slack: f32,
+    /// What covers a panel that lifts. (The panel's own clip: whoever owns the panel sets it.)
+    pub cover: InsetClip,
     /// Hanging, it slides in from the side of the screen instead.
     pub side: bool,
     /// Where it's sliding to, once it has set off.
@@ -247,6 +265,10 @@ impl Stage {
             search_return:c.CreateCubicBezierEasingFunction(v2(0.7,0.),v2(0.8,0.1))?,
             hang: false,
             loose: false,
+            lift: false,
+            lead: Cell::new(0.0),
+            slack: 0.0,
+            cover: c.CreateInsetClip()?,
             side: false,
             slid: Cell::new(None),
             flight: Cell::new(Flight::still([0.0; 4])),
@@ -429,6 +451,92 @@ impl Stage {
         }
         if self.opened.get().is_some() {
             self.clip(hwnd, Some(self.local(self.panel)));
+            self.insets([-self.slack; 4]);
+        }
+    }
+
+    /// Covers the panel this far in from its left, top, right and bottom edge, at once.
+    fn insets(&self, to: [f32; 4]) {
+        for (side, to) in SIDES.into_iter().zip(to) {
+            let _ = self.cover.StopAnimation(&HSTRING::from(side));
+            let _ = match side {
+                "LeftInset" => self.cover.SetLeftInset(to),
+                "TopInset" => self.cover.SetTopInset(to),
+                "RightInset" => self.cover.SetRightInset(to),
+                _ => self.cover.SetBottomInset(to),
+            };
+        }
+    }
+
+    /// Lifts the panel off the dock's edge: like [`Stage::grow`], but it's loose pieces, with no
+    /// glass between them to stretch. So they all stay where they are and are uncovered instead,
+    /// from the clicked shape outwards, on the same curves. Closing covers them again.
+    fn uncover(&self, hwnd: HWND, c: &Compositor, g: &Glass, open: bool, fresh: bool) {
+        let shut = covered(self.from, self.panel);
+        if fresh {
+            self.rest(g);
+            self.insets(shut);
+            let _ = g.panel.SetOpacity(0.0);
+        }
+        if open && !fresh {
+            // (It may have changed size meanwhile.)
+            self.lay(g);
+            if self.waiting.get() {
+                self.insets(shut);
+                return;
+            }
+        }
+        unsafe {
+            let _ = KillTimer(hwnd, TIMER_START);
+            let _ = KillTimer(hwnd, TIMER_SETTLE);
+        }
+        if !open && self.settled() {
+            // (Open, it may be uncovered far past its edges: it sets off from them.)
+            self.insets([0.0, self.lead.get(), 0.0, 0.0].map(|v| v - EDGE_ROOM));
+        }
+        self.opened.set(open.then(Instant::now));
+        self.waiting.set(open && fresh);
+        if open && fresh {
+            soon(hwnd);
+            return;
+        }
+        let lasts = if open { open_ms() } else { close_ms() };
+        if open {
+            unsafe { SetTimer(hwnd, TIMER_SETTLE, lasts + 20, None) };
+        }
+        let (frames, total) = open_spring();
+        let run = || -> Result<()> {
+            let start = HSTRING::from("this.StartingValue");
+            let linear = c.CreateLinearEasingFunction()?;
+            let to = if open { [0.0, self.lead.get(), 0.0, 0.0] } else { shut };
+            for (side, to) in SIDES.into_iter().zip(to) {
+                let a = c.CreateScalarKeyFrameAnimation()?;
+                a.InsertExpressionKeyFrame(0.0, &start)?;
+                if open {
+                    // (A little past the edge, for what's drawn right on it.)
+                    let to = to - EDGE_ROOM;
+                    for &(t, x) in frames.iter().skip(1) {
+                        a.InsertExpressionKeyFrameWithEasingFunction(t, &HSTRING::from(format!("this.StartingValue + ({to:.3} - this.StartingValue) * {x:.5}")), &linear)?;
+                    }
+                } else {
+                    a.InsertKeyFrameWithEasingFunction(1.0, to, &self.close_ease)?;
+                }
+                a.SetDuration(ms(lasts))?;
+                self.cover.StartAnimation(&HSTRING::from(side), &a)?;
+            }
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertExpressionKeyFrame(0.0, &start)?;
+            if open {
+                a.InsertKeyFrame((GLASS_IN_MS / total).min(1.0), 1.0)?;
+            } else {
+                a.InsertExpressionKeyFrame(0.25, &start)?;
+                a.InsertKeyFrame(1.0, 0.0)?;
+            }
+            a.SetDuration(ms(lasts))?;
+            g.panel.StartAnimation(&HSTRING::from("Opacity"), &a)
+        };
+        if run().is_err() && open {
+            self.rest(g);
         }
     }
 
@@ -444,6 +552,12 @@ impl Stage {
     /// Like [`Stage::rest`], but however see-through the panel is now, it stays (and carries on
     /// if it's fading).
     pub fn hold(&self, g: &Glass) {
+        self.insets([-self.slack; 4]);
+        self.lay(g);
+    }
+
+    /// The panel and its contents in place, covered as they are.
+    fn lay(&self, g: &Glass) {
         self.jumped.set(false);
         for p in ["Offset", "Size"] {
             let _ = g.panel.StopAnimation(&HSTRING::from(p));
@@ -498,6 +612,9 @@ impl Stage {
         let fresh = self.jumped.replace(false) || !unsafe { IsWindowVisible(hwnd) }.as_bool();
         if self.side && !still {
             return self.sweep(hwnd, c, g, open, fresh);
+        }
+        if self.lift && !still {
+            return self.uncover(hwnd, c, g, open, fresh);
         }
         // (From the side of what it belongs to.)
         let above = self.panel.bottom <= self.from.top;
@@ -838,6 +955,18 @@ impl Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panel_that_lifts_starts_with_none_of_it_showing() {
+        // Over a dock along the bottom, and beside one at the side.
+        let panel = RECT { left: 600, top: 100, right: 900, bottom: 790 };
+        for from in [RECT { left: 700, top: 794, right: 760, bottom: 800 }, RECT { left: 520, top: 300, right: 590, bottom: 340 }] {
+            let [l, t, r, b] = covered(from, panel);
+            let shows = RECT { left: panel.left + l as i32, top: panel.top + t as i32, right: panel.right - r as i32, bottom: panel.bottom - b as i32 };
+            assert_eq!(shows, from);
+            assert!(shows.top >= panel.bottom || shows.right <= panel.left);
+        }
+    }
 
     #[test]
     fn a_spring_speeds_up_settles_and_ends_where_it_should() {

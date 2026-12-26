@@ -483,6 +483,7 @@ impl Widget for WeatherWidget {
                     hours: self.look.ahead.hours.clone(),
                     days: self.look.ahead.days.clone(),
                     note: self.look.stale.then(|| "Couldn't update just now".into()),
+                    bare: false,
                 };
                 vec![Entry::Card { id: None, card: crate::cards::Card::Weather(card) }]
             }

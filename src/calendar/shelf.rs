@@ -71,9 +71,20 @@ impl Glide {
 }
 
 /// A card on screen.
+///
+/// Everything on it follows one number, `size`: the card's own picture stretches to it (its corners
+/// don't), what's on it is scaled evenly and stays in the middle, and the grip keeps to the corner.
 struct Piece {
     holder: ContainerVisual,
-    skin: SpriteVisual,
+    /// "Size", in pixels.
+    size: CompositionPropertySet,
+    /// The card, and what's on it with the clocks' hands.
+    ground: Option<SpriteVisual>,
+    body: Option<ContainerVisual>,
+    /// Those before them, fading out.
+    last: Vec<Visual>,
+    /// The mouse had its size: it's to go to its own again.
+    loose: bool,
     /// Each clock's three hands.
     hands: Vec<SpriteVisual>,
     grip: SpriteVisual,
@@ -91,7 +102,9 @@ enum Held {
     /// A card on its way somewhere: where on it it's held (DIPs), and where it came from in the
     /// window if that's the gallery.
     Drag { tile: Tile, grab: (f32, f32), from: Option<(f32, f32)>, x: f32, y: f32 },
-    Size { id: u32, x: f32, y: f32, was: Size },
+    /// `now` and `goal`: where the card is and how large, and where it's following the mouse to
+    /// (left, top, width, height in DIPs).
+    Size { id: u32, x: f32, y: f32, was: Size, now: [f32; 4], goal: [f32; 4] },
     Sheet { spot: Spot, x: f32, y: f32 },
 }
 
@@ -139,6 +152,8 @@ pub(super) struct Shelf {
     pub months: i32,
     turning: bool,
     ticked: Instant,
+    /// The mark the mouse is on: whose, and whether it's the grip.
+    hot: Option<(u32, bool)>,
 }
 
 /// How large (pixels) a picture `w` by `h` DIPs is, and how far in it starts: whole pixels, so what's
@@ -310,7 +325,7 @@ impl Shelf {
             tiles: Vec::new(), pieces: HashMap::new(), next: 0,
             facts: no_facts(), readers: Vec::new(),
             high: Glide::still(NONE_H), lag: Glide::still(0.0), top: 0.0, scroll: 0.0, scroll_to: 0.0,
-            editing: false, past: Vec::new(), held: None, gone: Vec::new(), sheet: None, marks: None, months: 0, turning: false, ticked: Instant::now(),
+            editing: false, past: Vec::new(), held: None, gone: Vec::new(), sheet: None, marks: None, months: 0, turning: false, ticked: Instant::now(), hot: None,
         })
     }
 
@@ -415,6 +430,65 @@ impl Shelf {
         self.held.is_some()
     }
 
+    /// The card whose corner is held.
+    fn sizing(&self) -> Option<u32> {
+        match self.held {
+            Some(Held::Size { id, .. }) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The pointer for what the mouse is on, if it isn't the usual arrow.
+    pub fn pointer(&self) -> Option<PCWSTR> {
+        let id = self.sizing().or(self.hot.filter(|h| h.1).map(|h| h.0))?;
+        let kind = self.tiles.iter().find(|t| t.id == id)?.kind;
+        // (Some only get wider.)
+        Some(if kind.sizes().iter().all(|s| s.dips().1 == Size::Small.dips().1) { IDC_SIZEWE } else { IDC_SIZENWSE })
+    }
+
+    /// Whether a spot on a card (DIPs) is on its remove mark or its grip.
+    fn mark_at(&self, t: &Tile, u: f32, v: f32) -> Option<bool> {
+        let (w, h) = t.size.dips();
+        if !self.editing {
+            None
+        } else if (u - 5.0).hypot(v - 5.0) < 17.0 {
+            Some(false)
+        } else {
+            (t.kind.sizes().len() > 1 && u > w - 32.0 && v > h - 32.0).then_some(true)
+        }
+    }
+
+    /// The marks answer the mouse: the one it's on grows, a held grip more, a pressed remove mark
+    /// gives way. While a card is resized the other cards' marks step back.
+    fn feel(&self, c: &Compositor) {
+        if !self.editing {
+            return;
+        }
+        let sizing = self.sizing();
+        let pressed = if let Some(Held::Badge(id)) = self.held { Some(id) } else { None };
+        for (id, p) in &self.pieces {
+            let faint = sizing.is_some_and(|s| s != *id);
+            for (v, grip) in [(&p.badge, false), (&p.grip, true)] {
+                if grip && p.shown.0.sizes().len() < 2 {
+                    continue;
+                }
+                let k = if grip && sizing == Some(*id) { 1.35 } else if !grip && pressed == Some(*id) { 0.85 } else if sizing.is_none() && self.hot == Some((*id, grip)) { 1.2 } else { 1.0 };
+                if let Ok(v) = v.cast::<Visual>() {
+                    spring(c, &v, "Scale", v3(k, k, 1.0));
+                    fade(c, &v, if faint { 0.2 } else { 1.0 }, 140);
+                }
+            }
+        }
+    }
+
+    /// The mouse is on this mark now (None: on none).
+    pub fn point(&mut self, c: &Compositor, hot: Option<(u32, bool)>) {
+        if self.hot != hot {
+            self.hot = hot;
+            self.feel(c);
+        }
+    }
+
     fn marks(&mut self, at: &At) -> Option<[CompositionSurfaceBrush; 3]> {
         let key = at.s.to_bits();
         if self.marks.as_ref().is_none_or(|m| m.0 != key) {
@@ -473,13 +547,15 @@ impl Shelf {
             v.SetOpacity(0.0)?;
             Ok(v)
         };
-        let (skin, grip, badge) = (c.CreateSpriteVisual()?, mark(2, 40.0)?, mark(0, 32.0)?);
+        let (size, grip, badge) = (c.CreatePropertySet()?, mark(2, 40.0)?, mark(0, 32.0)?);
+        size.InsertVector3(h!("Size"), extent_of(t.size, s))?;
+        follow(c, &grip.cast()?, "Offset", &format!("Vector3(z.Size.X - {0}, z.Size.Y - {0}, 0)", 35.0 * s), &size)?;
         badge.SetOffset(v3(-11.0 * s, -11.0 * s, 0.0))?;
         let kids = holder.Children()?;
-        for v in [&skin, &grip, &badge] {
+        for v in [&grip, &badge] {
             kids.InsertAtTop(v)?;
         }
-        let mut piece = Piece { holder, skin, hands: Vec::new(), grip, badge, shown: (t.kind, t.size, at.dark, 0), facts: no_facts(), clock: String::new() };
+        let mut piece = Piece { holder, size, ground: None, body: None, last: Vec::new(), loose: false, hands: Vec::new(), grip, badge, shown: (t.kind, t.size, at.dark, 0), facts: no_facts(), clock: String::new() };
         self.dress(at, &mut piece, t)?;
         if self.editing {
             mark_piece(c, &piece, t.kind, true);
@@ -496,66 +572,68 @@ impl Shelf {
             return Ok(());
         }
         let fresh = p.shown.3 == 0;
-        let ((w, h), (w0, h0)) = (t.size.dips(), p.shown.1.dips());
-        let brush = picture(at, s, [w, h, SHADOW], |pen| tile::draw(pen, &self.facts, t.kind, t.size, false))?;
-        let skin = c.CreateSpriteVisual()?;
-        skin.SetBrush(&brush)?;
-        let (wide, high, room) = extent(s, [w, h, SHADOW]);
-        skin.SetSize(v2(wide, high))?;
-        skin.SetOffset(v3(-room, -room, 0.0))?;
-        skin.SetCenterPoint(v3(room, room, 0.0))?;
+        let (w, h) = t.size.dips();
         let kids = p.holder.Children()?;
-        kids.InsertAbove(&skin, &p.skin)?;
-        let old = std::mem::replace(&mut p.skin, skin);
-        if fresh {
-            kids.Remove(&old)?;
-        } else {
-            // The new one starts at the old one's size, and both grow together.
-            if (w, h) != (w0, h0) {
-                p.skin.SetScale(v3(w0 / w, h0 / h, 1.0))?;
-                spring(c, &p.skin.cast()?, "Scale", v3(1.0, 1.0, 1.0));
-                spring(c, &old.cast()?, "Scale", v3(w / w0, h / h0, 1.0));
-            }
-            at.gfx.cross_fade(&old.cast()?, &[&p.skin.cast()?])?;
-            // (Those before it are covered by now.)
-            let mut behind: Vec<Visual> = Vec::new();
-            let it = kids.First()?;
-            while it.HasCurrent()? {
-                let v = it.Current()?;
-                if v == old.cast::<Visual>()? {
-                    break;
-                }
-                behind.push(v);
-                it.MoveNext()?;
-            }
-            for v in behind {
-                kids.Remove(&v)?;
+        // The card: its corners as they are, its middle stretched to the size it is now.
+        let picture_of = picture(at, s, [w, h, SHADOW], |pen| tile::draw_ground(pen, &self.facts, t.kind, t.size))?;
+        let (_, _, room) = extent(s, [w, h, SHADOW]);
+        let nine = c.CreateNineGridBrush()?;
+        nine.SetSource(&picture_of)?;
+        nine.SetInsets(room + (tile::ROUND * s).ceil() + 2.0)?;
+        let ground = c.CreateSpriteVisual()?;
+        ground.SetBrush(&nine)?;
+        ground.SetOffset(v3(-room, -room, 0.0))?;
+        follow(c, &ground.cast()?, "Size", &format!("Vector2(z.Size.X + {0}, z.Size.Y + {0})", 2.0 * room), &p.size)?;
+        // What's on it: as large as fits, in the middle, and never out of shape.
+        let body = c.CreateContainerVisual()?;
+        let words = c.CreateSpriteVisual()?;
+        words.SetBrush(&picture(at, s, [w, h, 0.0], |pen| tile::draw_contents(pen, &self.facts, t.kind, t.size, false))?)?;
+        let (wide, high, _) = extent(s, [w, h, 0.0]);
+        words.SetSize(v2(wide, high))?;
+        body.Children()?.InsertAtTop(&words)?;
+        let full = extent_of(t.size, s);
+        let fits = format!("Min(z.Size.X / {}, z.Size.Y / {})", full.X, full.Y);
+        follow(c, &body.cast()?, "Scale", &format!("Vector3({fits}, {fits}, 1)"), &p.size)?;
+        follow(c, &body.cast()?, "Offset", &format!("Vector3((z.Size.X - {} * {fits}) / 2, (z.Size.Y - {} * {fits}) / 2, 0)", full.X, full.Y), &p.size)?;
+        p.hands.clear();
+        for f in tile::faces(t.kind, t.size) {
+            for which in 0..3 {
+                let hand = c.CreateSpriteVisual()?;
+                let side = (2.0 * f.half * s).ceil();
+                hand.SetBrush(&picture(at, s, [2.0 * f.half, 2.0 * f.half, 0.0], |pen| tile::hand(pen, which, f.half, tile::face_is_dark(&f)))?)?;
+                hand.SetSize(v2(side, side))?;
+                hand.SetOffset(v3((f.x - f.half) * s, (f.y - f.half) * s, 0.0))?;
+                hand.SetCenterPoint(v3(f.half * s, f.half * s, 0.0))?;
+                body.Children()?.InsertAtTop(&hand)?;
+                p.hands.push(hand);
             }
         }
-        if p.shown != look || p.clock != clock || fresh {
-            for hand in p.hands.drain(..) {
-                kids.Remove(&hand)?;
-            }
-            for f in tile::faces(t.kind, t.size) {
-                for which in 0..3 {
-                    let hand = c.CreateSpriteVisual()?;
-                    let side = (2.0 * f.half * s).ceil();
-                    hand.SetBrush(&picture(at, s, [2.0 * f.half, 2.0 * f.half, 0.0], |pen| tile::hand(pen, which, f.half, tile::face_is_dark(&f)))?)?;
-                    hand.SetSize(v2(side, side))?;
-                    hand.SetOffset(v3((f.x - f.half) * s, (f.y - f.half) * s, 0.0))?;
-                    hand.SetCenterPoint(v3(f.half * s, f.half * s, 0.0))?;
-                    kids.InsertBelow(&hand, &p.grip)?;
-                    if !fresh {
-                        hand.SetOpacity(0.0)?;
-                        fade(c, &hand.cast()?, 1.0, 260);
-                    }
-                    p.hands.push(hand);
-                }
-            }
-            turn(c, p, &tile::faces(t.kind, t.size), self.turning);
+        turn(c, p, &tile::faces(t.kind, t.size), self.turning);
+        // The old ones give way to them. (Those before are covered by now.)
+        for v in p.last.drain(..) {
+            kids.Remove(&v)?;
         }
-        p.grip.SetOffset(v3((w - 35.0) * s, (h - 35.0) * s, 0.0))?;
-        p.holder.SetSize(v2(w * s, h * s))?;
+        kids.InsertBelow(&body, &p.grip)?;
+        match p.body.replace(body.clone()) {
+            Some(old) => {
+                kids.InsertAbove(&ground, &old)?;
+                kids.Remove(&old)?;
+                kids.InsertAbove(&old, &ground)?;
+                at.gfx.cross_fade(&old.cast()?, &[&body.cast()?])?;
+                p.last.push(old.cast()?);
+            }
+            None => kids.InsertAtBottom(&ground)?,
+        }
+        if let Some(old) = p.ground.replace(ground.clone()) {
+            at.gfx.cross_fade(&old.cast()?, &[&ground.cast()?])?;
+            p.last.push(old.cast()?);
+        }
+        if fresh || p.shown.3 != look.3 {
+            p.size.StopAnimation(h!("Size"))?;
+            p.size.InsertVector3(h!("Size"), full)?;
+        } else if p.shown.1 != t.size && self.sizing() != Some(t.id) {
+            to_size(c, p, full);
+        }
         (p.shown, p.facts, p.clock) = (look, self.facts.clone(), clock);
         Ok(())
     }
@@ -590,7 +668,14 @@ impl Shelf {
                 crate::health::log(&format!("a widget couldn't be drawn: {}", e.message()));
             }
             let to = v3((x * s).round(), (y * s).round(), 0.0);
-            if dragged.is_some_and(|d| d.id == t.id) {
+            let sized = self.sizing() == Some(t.id);
+            if !sized && std::mem::take(&mut p.loose) {
+                to_size(c, &p, extent_of(t.size, s));
+            }
+            if sized && !now {
+                // It follows the mouse; this is where it'll be once let go of.
+                hole = Some((to, t.size));
+            } else if dragged.is_some_and(|d| d.id == t.id) {
                 hole = Some((to, t.size));
             } else if new || now {
                 let _ = p.holder.StopAnimation(h!("Offset"));
@@ -726,6 +811,7 @@ impl Shelf {
             return;
         }
         self.editing = on;
+        self.hot = None;
         let c = &at.gfx.compositor;
         for p in self.pieces.values() {
             mark_piece(c, p, p.shown.0, on);
@@ -779,11 +865,27 @@ impl Shelf {
                 self.drag_to(at, x, y);
             }
         }
+        if let Some(Held::Size { id, now, goal, .. }) = &mut self.held {
+            // Close behind the mouse, and smoothly to another row.
+            let k = if crate::motion::reduced() { 1.0 } else { 1.0 - (-dt / 28.0).exp() };
+            for (n, g) in now.iter_mut().zip(*goal) {
+                *n = if (g - *n).abs() < 0.05 { g } else { *n + (g - *n) * k };
+            }
+            if let Some(p) = self.pieces.get_mut(id) {
+                let [x, y, w, h] = now.map(|v| v * at.s);
+                p.loose = true;
+                for (on, name) in [(p.holder.cast::<CompositionObject>(), h!("Offset")), (p.size.cast(), h!("Size"))] {
+                    let _ = on.and_then(|o| o.StopAnimation(name));
+                }
+                let _ = p.holder.SetOffset(v3(x, y, 0.0));
+                let _ = p.size.InsertVector3(h!("Size"), v3(w, h, 0.0));
+            }
+        }
         self.scroll_to = self.scroll_to.clamp(0.0, most);
         let left = self.scroll_to - self.scroll;
         self.scroll = if left.abs() < 0.3 || crate::motion::reduced() { self.scroll_to } else { self.scroll + left * nearer(dt) };
         let sheet = self.sheet.as_mut().is_some_and(|s| s.tick(at, dt));
-        sheet || self.scroll != self.scroll_to || self.high.moving() || self.lag.moving() || !self.gone.is_empty() || self.dragged().is_some()
+        sheet || self.scroll != self.scroll_to || self.high.moving() || self.lag.moving() || !self.gone.is_empty() || self.dragged().is_some() || self.sizing().is_some()
     }
 
     /// The card at a spot in the window, and where on it (DIPs).
@@ -812,16 +914,31 @@ impl Shelf {
             return true;
         }
         let Some((t, u, v)) = self.card_at(at, x, y) else { return false };
-        let (w, h) = t.size.dips();
-        self.held = Some(if self.editing && (u - 5.0).hypot(v - 5.0) < 17.0 {
-            Held::Badge(t.id)
-        } else if self.editing && t.kind.sizes().len() > 1 && u > w - 32.0 && v > h - 32.0 {
-            self.past.push(self.tiles.clone());
-            Held::Size { id: t.id, x, y, was: t.size }
-        } else {
-            Held::Card { id: t.id, x, y }
+        self.held = Some(match self.mark_at(&t, u, v) {
+            Some(false) => Held::Badge(t.id),
+            Some(true) => {
+                self.past.push(self.tiles.clone());
+                let (w, h) = t.size.dips();
+                let (l, top) = self.spot_of(t.id).unwrap_or_default();
+                // Over the others, which it may grow across before they make way.
+                if let (Some(p), Ok(kids)) = (self.pieces.get(&t.id), self.list.Children()) {
+                    let _ = kids.Remove(&p.holder).and_then(|_| kids.InsertAtTop(&p.holder));
+                }
+                Held::Size { id: t.id, x, y, was: t.size, now: [l, top, w, h], goal: [l, top, w, h] }
+            }
+            None => Held::Card { id: t.id, x, y },
         });
+        self.feel(&at.gfx.compositor);
+        if self.sizing().is_some() {
+            self.lay(at, false);
+        }
         true
+    }
+
+    /// Where a card's place is among the others (DIPs).
+    fn spot_of(&self, id: u32) -> Option<(f32, f32)> {
+        let i = self.tiles.iter().position(|t| t.id == id)?;
+        tile::pack(self.tiles.iter().map(|t| t.size)).0.get(i).copied()
     }
 
     /// The mouse moved. True if something here is held.
@@ -829,10 +946,14 @@ impl Shelf {
         let far = |x0: f32, y0: f32| (x - x0).hypot(y - y0) > 5.0 * at.s;
         match self.held {
             None => {
+                let mut on_sheet = false;
                 if let Some(sheet) = &mut self.sheet {
                     let spot = sheet.spot(at, x, y);
+                    on_sheet = spot.is_some();
                     sheet.light(at, spot);
                 }
+                let on = if on_sheet || !self.editing { None } else { self.card_at(at, x, y) };
+                self.point(&at.gfx.compositor, on.and_then(|(t, u, v)| Some((t.id, self.mark_at(&t, u, v)?))));
                 return false;
             }
             Some(Held::Card { id, x: x0, y: y0 }) if far(x0, y0) => {
@@ -849,13 +970,20 @@ impl Shelf {
                 self.drag_to(at, x, y);
             }
             Some(Held::Drag { .. }) => self.drag_to(at, x, y),
-            Some(Held::Size { id, x: x0, y: y0, was }) => {
+            Some(Held::Size { id, x: x0, y: y0, was, .. }) => {
                 let Some(t) = self.tiles.iter().find(|t| t.id == id).copied() else { return true };
                 let (w, h) = was.dips();
-                let size = tile::nearest(t.kind, w + tile::pull(x - x0, room_right(at.gfx.hwnd, x0), at.s) / at.s, h + (y - y0) / at.s);
+                let (w, h) = (w + tile::pull(x - x0, room_right(at.gfx.hwnd, x0), at.s) / at.s, h + (y - y0) / at.s);
+                let size = tile::nearest(t.kind, w, h, t.size);
                 if size != t.size {
                     self.set_size(id, size);
                     self.lay(at, false);
+                }
+                let (w, h) = tile::within(t.kind, w, h);
+                let spot = self.spot_of(id).unwrap_or_default();
+                if let Some(Held::Size { goal, .. }) = &mut self.held {
+                    // (One in the right column has room only to its left.)
+                    *goal = [spot.0.min(tile::WIDE - w), spot.1, w, h];
                 }
             }
             _ => {}
@@ -962,6 +1090,7 @@ impl Shelf {
                 self.held = None;
                 self.tiles = self.past.pop().unwrap_or_default();
                 self.lay(at, false);
+                self.feel(&at.gfx.compositor);
             }
             Some(_) => self.held = None,
             None => return false,
@@ -983,10 +1112,14 @@ impl Shelf {
                     self.save(at.gfx.hwnd);
                     self.reveal(at, id);
                 }
+                // From wherever it is to its place and its size.
+                self.lay(at, false);
+                self.feel(&at.gfx.compositor);
             }
             Some(Held::Badge(id)) => {
                 let id = *id;
                 self.held = None;
+                self.feel(&at.gfx.compositor);
                 if self.card_at(at, x, y).is_some_and(|(t, u, v)| t.id == id && (u - 5.0).hypot(v - 5.0) < 17.0) {
                     self.remove(at, id);
                 }
@@ -1067,6 +1200,37 @@ impl Shelf {
             return None;
         }
         self.card_at(at, x, y).map(|c| c.0)
+    }
+}
+
+/// A card's size in whole pixels.
+fn extent_of(size: Size, s: f32) -> Vector3 {
+    let (w, h) = size.dips();
+    v3((w * s).round(), (h * s).round(), 0.0)
+}
+
+/// `prop` of a layer is always what `expr` makes of a card's size (`z.Size`).
+fn follow(c: &Compositor, v: &Visual, prop: &str, expr: &str, size: &CompositionPropertySet) -> Result<()> {
+    let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
+    ex.SetReferenceParameter(h!("z"), size)?;
+    v.StartAnimation(&HSTRING::from(prop), &ex)
+}
+
+/// A card goes to another size on a spring, from whatever it is now.
+fn to_size(c: &Compositor, p: &Piece, to: Vector3) {
+    let run = || -> Result<()> {
+        if crate::motion::reduced() {
+            p.size.StopAnimation(h!("Size"))?;
+            return p.size.InsertVector3(h!("Size"), to);
+        }
+        let a = c.CreateSpringVector3Animation()?;
+        a.SetDampingRatio(0.84)?;
+        a.SetPeriod(crate::gfx::ms(crate::motion::ms(62, crate::motion::Kind::Popup)))?;
+        a.SetFinalValue(&crate::boxed::vector3(to))?;
+        p.size.StartAnimation(h!("Size"), &a)
+    };
+    if run().is_err() {
+        let _ = p.size.InsertVector3(h!("Size"), to);
     }
 }
 

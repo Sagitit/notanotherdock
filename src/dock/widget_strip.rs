@@ -938,7 +938,8 @@ impl Dock {
                     }
                     match self.strip.slots[i].widget.list(false) {
                         // A small list over the widget (several downloads, say): open the one picked.
-                        Some(entries) => {
+                        Some(mut entries) => {
+                            self.colour_panel(i, &mut entries);
                             let mut wr = RECT::default();
                             unsafe {
                                 let _ = GetWindowRect(self.hwnd, &mut wr);
@@ -987,9 +988,42 @@ impl Dock {
     /// What widget `i`'s panel shows now. None: it has none (see `Panel::new`).
     pub(super) fn panel_entries(&self, i: usize) -> Option<Vec<crate::menu::Entry>> {
         let widget = self.strip.slots.get(i)?.widget.as_ref();
-        let Some(look) = self.cfg.widget_look() else { return Some(crate::topbar::details(widget)) };
+        let Some(look) = self.cfg.widget_look() else {
+            let mut entries = crate::topbar::details(widget);
+            self.colour_panel(i, &mut entries);
+            return Some(entries);
+        };
         let picked = PANEL_PICK.get().unwrap_or(0);
         crate::cards::win::Panel::new(look, widget, picked).map(crate::menu::Entry::panel)
+    }
+
+    /// With widgets in colour, the panel widget `i` opens stands on the widget's own colour too:
+    /// a song's, the sky, or the plain dark (or light) one.
+    fn colour_panel(&self, i: usize, entries: &mut [crate::menu::Entry]) {
+        use crate::cards::win::{chips, darker};
+        use crate::config::WidgetStyle::Soft;
+        use crate::cards::{Card, sky};
+        if self.cfg.dock_look() != Some(Soft) || self.cfg.layout.dock_edge.side() {
+            return;
+        }
+        let Some(slot) = self.strip.slots.get(i) else { return };
+        let of = |c: crate::cards::Rgb, a: f32| colour(c, a);
+        let sky_there = entries.iter_mut().find_map(|e| match e {
+            crate::menu::Entry::Card { card: Card::Weather(w), .. } => {
+                w.bare = true;
+                Some((w.code, w.day))
+            }
+            _ => None,
+        });
+        crate::menu::stand_on(if let Some((a, b)) = slot.song {
+            crate::gfx::Ground { top: of(a, 1.0), foot: of(b, 1.0), across: true, deep: true }
+        } else if let Some((code, day)) = sky_there {
+            let (top, foot) = sky(code, day);
+            crate::gfx::Ground { top: of(darker(top, 0.88), 1.0), foot: of(darker(foot, if day { 0.70 } else { 1.0 }), 1.0), across: false, deep: true }
+        } else {
+            let Some((c, a)) = chips::base(Soft, !crate::settings::theme().0) else { return };
+            crate::gfx::Ground { top: of(c, a), foot: of(c, a), across: false, deep: false }
+        });
     }
 
     /// The next menu rises from the dock's top edge, as wide as widget `i` (its middle at `centre`
@@ -1256,6 +1290,11 @@ fn still(fx: &CompositionPropertySet) -> Result<()> {
     Ok(())
 }
 
+fn colour((r, g, b): crate::cards::Rgb, a: f32) -> windows::UI::Color {
+    let v = |v: f32| (v * 255.0).round() as u8;
+    windows::UI::Color { A: v(a), R: v(r), G: v(g), B: v(b) }
+}
+
 /// Gives a widget of liquid glass what it stands on (see `WidgetSlot::ground`), and the others none.
 fn lay_ground(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: &crate::widgets::Ctx) -> Result<()> {
     use crate::cards::win::chips;
@@ -1275,10 +1314,7 @@ fn lay_ground(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: 
         slot.ground.SetBrush(None::<&CompositionBrush>)?;
         return slot.rim.SetBrush(None::<&CompositionBrush>);
     };
-    let of = |(r, g, b): crate::cards::Rgb, a: f32| {
-        let v = |v: f32| (v * 255.0).round() as u8;
-        windows::UI::Color { A: v(a), R: v(r), G: v(g), B: v(b) }
-    };
+    let of = colour;
     // Another song: its colours come in over the last one's.
     if let (Some(was), Some(shades), Some((a, b))) = (was, &slot.shades, to.shaded)
         && was.round == to.round && was.rim == to.rim

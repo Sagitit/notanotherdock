@@ -616,6 +616,8 @@ thread_local! {
     static RUNNING: Cell<bool> = const { Cell::new(false) };
     /// What the next menu grows out of (screen pixels), if its caller knows better than `run`.
     static ORIGIN: Cell<Option<RECT>> = const { Cell::new(None) };
+    /// What the next menu, or the open one's next entries, stand on (see [`stand_on`]).
+    static GROUND: Cell<Option<crate::gfx::Ground>> = const { Cell::new(None) };
     /// What the last menu grew out of, if something was chosen in it, and when.
     static CHOSEN: Cell<Option<(RECT, std::time::Instant)>> = const { Cell::new(None) };
     static TILE_DROP: Cell<Option<POINT>> = const { Cell::new(None) };
@@ -672,6 +674,12 @@ fn default_origin(place: Place, s: f32) -> RECT {
         }
         Place::Side { anchor, .. } | Place::Dropdown { anchor, .. } => anchor,
     }
+}
+
+/// Gives the next menu a colour of its own: the panel of a widget in colour. While that's open,
+/// call it again before handing it new entries if the colour may have changed.
+pub fn stand_on(ground: crate::gfx::Ground) {
+    GROUND.with(|g| g.set(Some(ground)));
 }
 
 /// Where and when a press outside last closed the menu.
@@ -749,6 +757,7 @@ pub fn just_closed_by_press_in(r: RECT) -> bool {
 pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Place, on_event: &mut dyn FnMut(Event) -> Reply) -> Option<usize> {
     // Asked again while one is up (a right-click on the dock with its menu showing gets here
     // before the press closes the menu): the press closes it and opens nothing, like Windows.
+    let ground = GROUND.with(|g| g.take());
     if RUNNING.with(|r| r.get()) {
         finish(None);
         return None;
@@ -775,6 +784,7 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
         m.open = false;
         m.s = s;
         m.from = from;
+        m.round.ground = ground;
         m.entries = entries;
         m.unfolded = None;
         m.hover = None;
@@ -1553,6 +1563,8 @@ impl Menu {
     fn paint(&self) -> Result<()> {
         let s = self.s;
         let (dark, accent) = crate::settings::theme();
+        let deep = self.round.ground.is_some_and(|g| g.deep);
+        let dark = dark || deep;
         let accent = if self.soft { crate::settings::soft_accent(dark) } else { accent };
         // On a softly drawn menu's coloured highlight, a row's letters turn white.
         let plain = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
@@ -1613,8 +1625,8 @@ impl Menu {
                     let lit = self.glow(row.at);
                     ink.set(plain);
                     // A folder's tiles and a widget's cards keep the quiet highlight: the blue would
-                    // fight their pictures.
-                    let bold = self.soft && row.column.is_none() && !matches!(e, Entry::Card { .. });
+                    // fight their pictures. (And a panel's own colours.)
+                    let bold = self.soft && !deep && row.column.is_none() && !matches!(e, Entry::Card { .. });
                     if let Entry::Footer { .. } = e {
                         // Darker, down to the panel's rounded lower edge.
                         let strip = rect(0.0, w);
@@ -1626,7 +1638,7 @@ impl Menu {
                     if lit > 0.0 && !matches!(e, Entry::Footer { .. }) {
                         // The highlight fades in and out, and darkens while held down.
                         let held = self.pressed == Some(i) && self.hover == Some(i);
-                        let base = if dark { 0.08 } else { 0.06 } * if held { 1.8 } else { 1.0 };
+                        let base = if deep { 0.16 } else if dark { 0.08 } else { 0.06 } * if held { 1.8 } else { 1.0 };
                         let (left, right) = row.bounds(w, pad);
                         let bounds = rect(left, right);
                         let bounds = if row.column.is_some() {
@@ -2152,6 +2164,9 @@ impl Menu {
     /// Shows new entries in place (after a switch or tick was applied): what changed slides or
     /// fades to its new state, and the group unfolded and the row under the mouse stay.
     fn replace(&mut self, entries: Vec<Entry>) {
+        if let Some(ground) = GROUND.with(|g| g.take()) {
+            self.round.ground = Some(ground);
+        }
         let old = self.marks();
         let at = self.hover.and_then(|h| self.rows.get(h)).map(|r| r.at);
         let held = self.pressed.and_then(|h| self.rows.get(h)).map(|r| r.at);

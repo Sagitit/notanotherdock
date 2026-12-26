@@ -179,10 +179,18 @@ pub fn moved(list: &[Tile], id: u32, x: f32, y: f32) -> Vec<Tile> {
     rest
 }
 
-/// The size of `kind` nearest to `w` by `h` DIPs.
-pub fn nearest(kind: Kind, w: f32, h: f32) -> Size {
-    let far = |s: &Size| (s.dips().0 - w).hypot(s.dips().1 - h);
+/// The size of `kind` nearest to `w` by `h` DIPs. It stays `now` unless another is clearly nearer, so
+/// a hand that isn't quite still halfway doesn't have it going back and forth.
+pub fn nearest(kind: Kind, w: f32, h: f32, now: Size) -> Size {
+    let far = |s: &Size| (s.dips().0 - w).hypot(s.dips().1 - h) - if *s == now { 14.0 } else { 0.0 };
     kind.sizes().iter().copied().min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(Size::Small)
+}
+
+/// `w` by `h` DIPs, kept between the smallest and the largest size of `kind`.
+pub fn within(kind: Kind, w: f32, h: f32) -> (f32, f32) {
+    let all = kind.sizes().iter().map(|s| s.dips());
+    let (small, large) = all.fold(((f32::MAX, f32::MAX), (0.0f32, 0.0f32)), |(a, b), d| ((a.0.min(d.0), a.1.min(d.1)), (b.0.max(d.0), b.1.max(d.1))));
+    (w.clamp(small.0, large.0), h.clamp(small.1, large.1))
 }
 
 /// How far (pixels, `s` to a DIP) a corner pulled `by` to the right counts as pulled, with `room` for
@@ -385,6 +393,12 @@ pub fn face_is_dark(f: &Face) -> bool {
 
 /// Draws a card with its top left corner at (0, 0). `hands`: with the time on its clocks.
 pub fn draw(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bool) -> Result<()> {
+    draw_ground(pen, facts, kind, size)?;
+    draw_contents(pen, facts, kind, size, hands)
+}
+
+/// The card itself, with its shadow and its edge, and nothing on it.
+pub fn draw_ground(pen: &Pen, facts: &Facts, kind: Kind, size: Size) -> Result<()> {
     let (w, h) = size.dips();
     let r = rect(0.0, 0.0, w, h);
     // Its shadow, a little below it.
@@ -403,6 +417,12 @@ pub fn draw(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bool) -> Re
     let line = 0.5 / pen.s;
     let edge = D2D1_ROUNDED_RECT { rect: pen.px(rect(line, line, w - line, h - line)), radiusX: (ROUND - line) * pen.s, radiusY: (ROUND - line) * pen.s };
     unsafe { pen.ctx.DrawRoundedRectangle(&edge, &pen.brush(WHITE, if pen.dark { 0.16 } else { 0.5 })?, 1.0, None) };
+    Ok(())
+}
+
+/// What's on the card.
+pub fn draw_contents(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bool) -> Result<()> {
+    let (w, h) = size.dips();
     match kind {
         Kind::Calendar => calendar(pen, facts, size),
         Kind::Clock => {
@@ -775,7 +795,7 @@ mod tests {
 
     #[test]
     fn near_the_screens_edge_a_short_pull_reaches_the_next_size() {
-        let at = |by: f32, room: f32| nearest(Kind::Weather, Size::Small.dips().0 + pull(by, room, 1.0), 164.0);
+        let at = |by: f32, room: f32| nearest(Kind::Weather, Size::Small.dips().0 + pull(by, room, 1.0), 164.0, Size::Small);
         assert_eq!(at(17.0, 18.0), Size::Medium);
         assert_eq!(at(3.0, 18.0), Size::Small);
         assert_eq!(at(17.0, 600.0), Size::Small);
@@ -784,10 +804,17 @@ mod tests {
 
     #[test]
     fn pulling_the_corner_picks_the_nearest_size() {
-        assert_eq!(nearest(Kind::Weather, 200.0, 170.0), Size::Small);
-        assert_eq!(nearest(Kind::Weather, 330.0, 200.0), Size::Medium);
-        assert_eq!(nearest(Kind::Weather, 330.0, 300.0), Size::Large);
-        assert_eq!(nearest(Kind::Clock, 330.0, 300.0), Size::Medium);
+        assert_eq!(nearest(Kind::Weather, 200.0, 170.0, Size::Medium), Size::Small);
+        assert_eq!(nearest(Kind::Weather, 330.0, 200.0, Size::Small), Size::Medium);
+        assert_eq!(nearest(Kind::Weather, 330.0, 300.0, Size::Small), Size::Large);
+        assert_eq!(nearest(Kind::Clock, 330.0, 300.0, Size::Small), Size::Medium);
+        // Halfway it stays what it is, from either side.
+        for now in [Size::Small, Size::Medium] {
+            assert_eq!(nearest(Kind::Clock, 252.0, 164.0, now), now);
+            assert_eq!(nearest(Kind::Clock, 256.0, 164.0, now), now);
+        }
+        assert_eq!(within(Kind::Clock, 400.0, 300.0), (WIDE, SIDE));
+        assert_eq!(within(Kind::Weather, 100.0, 300.0), (SIDE, 300.0));
     }
 
     #[test]
