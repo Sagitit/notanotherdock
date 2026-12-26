@@ -77,8 +77,9 @@ function Run($tag, $exe, $style) {
       foreach ($i in 1..3) { Wheel -1; Start-Sleep -Milliseconds 70 }
       [void][W]::SetCursorPos((Rect).R + 40, (Rect).T + 40); Start-Sleep 3
       $a = Shot; [void][W]::SendMessageW($script:h, 0x31A, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 3; $b = Shot
-      $diff = 0; $x0 = 99999; $y0 = 99999; $x1 = 0; $y1 = 0; for ($y = 0; $y -lt $a.Height; $y++) { for ($x = 0; $x -lt $a.Width; $x++) { if ($a.GetPixel($x, $y) -ne $b.GetPixel($x, $y)) { $diff++; $x0 = [math]::Min($x0,$x); $y0 = [math]::Min($y0,$y); $x1 = [math]::Max($x1,$x); $y1 = [math]::Max($y1,$y) } } }
-      "CHECK $tag $style $page : $diff pixels differ from a full redraw, within $x0,$y0 to $x1,$y1"
+      $d = New-Object Drawing.Bitmap $a.Width, $a.Height; $max = 0; $big = 0; $diff = 0; $x0 = 99999; $y0 = 99999; $x1 = 0; $y1 = 0; for ($y = 0; $y -lt $a.Height; $y++) { for ($x = 0; $x -lt $a.Width; $x++) { $p1 = $a.GetPixel($x, $y); $p2 = $b.GetPixel($x, $y); if ($p1 -ne $p2) { $m = [math]::Max([math]::Abs($p1.R - $p2.R), [math]::Max([math]::Abs($p1.G - $p2.G), [math]::Abs($p1.B - $p2.B))); $max = [math]::Max($max, $m); if ($m -gt 6) { $big++ }; $d.SetPixel($x, $y, [Drawing.Color]::White); $diff++; $x0 = [math]::Min($x0,$x); $y0 = [math]::Min($y0,$y); $x1 = [math]::Max($x1,$x); $y1 = [math]::Max($y1,$y) } } }
+      "CHECK $tag $style $page : $diff pixels differ from a full redraw, within $x0,$y0 to $x1,$y1; largest difference $max of 255, $big over 6"
+      $d.Save("$PSScriptRoot\$tag-$style-$page-diff.png")
       $a.Save("$PSScriptRoot\$tag-$style-$page-moved.png"); $b.Save("$PSScriptRoot\$tag-$style-$page-whole.png")
       foreach ($i in 1..30) { OverPage; Wheel 1; Start-Sleep -Milliseconds 20 }
     }
