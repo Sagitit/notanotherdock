@@ -4,6 +4,7 @@
 //! engine as the dock. Every change is saved to config.json at once and the dock applies it live.
 
 use crate::config::Config;
+mod a11y;
 mod auto;
 mod grow;
 mod library;
@@ -480,7 +481,6 @@ struct Navigation {
 
 #[derive(Default)]
 struct SettingsInput {
-    focus: Option<(usize, &'static str)>,
     hover: Option<Hit>,
     pressed: Option<Hit>,
     dragging: Option<usize>,
@@ -2690,7 +2690,6 @@ impl Settings {
     }
 
     fn show(&mut self, page: usize, sub: Option<usize>, slide: f32) {
-        self.input.focus = None;
         self.commit_text();
         // A slider or the scroll bar held: let go of it first (its row is about to go).
         let pulled = self.input.toggle_drag.take().is_some() | self.input.tab_drag.take().is_some();
@@ -2888,7 +2887,6 @@ impl Settings {
 
     /// A click in the search box: type there, the caret at the end.
     fn click_search(&mut self, x: f32) {
-        self.input.focus = None;
         if !matches!(self.input.editing, Some(("search", _))) {
             self.commit_text();
             let mut t = crate::textedit::TextEdit::new(&self.navigation.query);
@@ -2989,41 +2987,6 @@ impl Settings {
         true
     }
 
-    fn focus_next(&mut self, reverse: bool) {
-        self.commit_text();
-        self.layout();
-        let mut rows: Vec<_> = self.rows.placed.iter().enumerate()
-            .filter(|(_, p)| p.row.enabled && !matches!(p.row.kind, Kind::Note))
-            .map(|(i,p)| (i,p.row.key)).collect();
-        if reverse { rows.reverse(); }
-        let next = self.input.focus.and_then(|f| rows.iter().position(|p| *p == f)).map_or(0, |i| i+1);
-        self.input.focus = rows.get(next).or_else(||rows.first()).copied();
-        if let Some((i,_)) = self.input.focus {
-            let r = self.rows.placed[i].card;
-            let top = if self.rows.tabs.is_empty() { 32. } else { 120. };
-            let y = self.navigation.scroll.max(r.bottom + 15.*self.s - self.h)
-                .min(r.top - top*self.s).clamp(0.,self.navigation.max_scroll);
-            self.navigation.scroll = y;
-            self.navigation.scroll_to = y;
-        }
-        self.draw();
-    }
-
-    fn keyboard_activate(&mut self) -> Option<Action> {
-        let (i, key) = self.input.focus?;
-        let p = self.rows.placed.get(i)?;
-        if !p.row.enabled || p.row.key != key { return None; }
-        match p.row.kind {
-            Kind::Text(_) => {
-                self.click_text(i, p.ctl.right);
-                self.draw();
-                None
-            }
-            Kind::Open{..} | Kind::Jump{..} => self.activate(Some(Hit::Open(i))),
-            _ => self.activate(Some(Hit::Row(i))),
-        }
-    }
-
     fn on_key(&mut self, vk: u16) -> bool {
         let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
@@ -3052,20 +3015,6 @@ impl Settings {
                 _ => {}
             }
         }
-        if vk == VK_TAB.0 {
-            self.focus_next(extend);
-            return true;
-        }
-        if self.input.editing.is_none() && matches!(VIRTUAL_KEY(vk), VK_LEFT | VK_RIGHT)
-            && let Some((i, key)) = self.input.focus
-            && let Some(p) = self.rows.placed.get(i).filter(|p| p.row.key == key && p.row.enabled)
-            && let Kind::Slider {min, max, step, ..} = p.row.kind {
-            let delta = if vk == VK_LEFT.0 { -step } else { step };
-            self.set_num(key, (self.get_num(key)+delta).clamp(min,max), step);
-            self.save();
-            self.draw();
-            return true;
-        }
         let Some((key, t)) = self.input.editing.as_mut() else { return false };
         let searching = *key == "search";
         match VIRTUAL_KEY(vk) {
@@ -3089,7 +3038,6 @@ impl Settings {
     }
 
     fn on_down(&mut self, x: f32, y: f32) {
-        self.input.focus = None;
         // The scroll bar: grab it where it was pressed, or (on the track) jump there.
         if y >= 28.0 * self.s && self.on_bar_strip(x) {
             if let Some((top, bar, _)) = self.bar() {
@@ -4203,9 +4151,6 @@ impl Settings {
                         fill_rr(lit_r, 4.0 * s, pal.subtle, g * 0.7 * ea)?;
                     }
                     if link && !soft { stroke_rr(card, 7.0 * s, pal.card_stroke, ea)?; }
-                    if self.input.focus == Some((i,p.row.key)) && p.row.enabled {
-                        stroke_rr(lit_r, 6.0*s, pal.accent, ea)?;
-                    }
                     // Just found by search: lit up in the accent colour, then fading.
                     if let Some(lit) = self.navigation.flash.filter(|f| f.0 == p.row.key).map(|f| 1.0 - ((f.1.elapsed().as_secs_f32() * 1000.0 - FLASH_MS / 2.0) / (FLASH_MS / 2.0)).clamp(0.0, 1.0)) {
                         fill_rr(lit_r, 4.0 * s, pal.accent, 0.14 * lit * ea)?;
@@ -4599,6 +4544,17 @@ fn xy(lp: LPARAM) -> (f32, f32) {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // While typing in a box the keys are the box's, but for Tab, which moves on.
+    let typing = matches!(msg, WM_KEYDOWN | WM_CHAR) && with(|s| s.input.editing.is_some()) == Some(true);
+    let leaving = typing && msg == WM_KEYDOWN && wp.0 as u16 == VK_TAB.0 && unsafe { GetKeyState(VK_CONTROL.0 as i32) } >= 0;
+    if leaving {
+        with(Settings::commit_text);
+    }
+    if (!typing || leaving)
+        && let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp)
+    {
+        return done;
+    }
     unsafe {
         match msg {
             WM_NCCALCSIZE if wp.0 != 0 => {
@@ -4742,12 +4698,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_CHAR => {
-                if matches!(wp.0, 13 | 32) && with(|s| s.input.editing.is_none() && s.input.focus.is_some()) == Some(true) {
-                    if lp.0 & (1 << 30) == 0 && let Some(Some(action)) = with(Settings::keyboard_activate) {
-                        run(hwnd, action);
-                    }
-                    return LRESULT(0);
-                }
                 if with(|s| s.on_char(wp.0 as u32)) == Some(true) {
                     return LRESULT(0);
                 }
@@ -5166,10 +5116,10 @@ fn hidden_behaviour_tabs() {
         page.layout();
         assert!(page.rows.placed.iter().any(|p|p.row.key=="save_profile"));
         assert!(page.rows.placed.iter().any(|p|p.row.key=="import_settings"));
-        page.focus_next(false);
-        assert!(matches!(page.keyboard_activate(), Some(Action::Button("save_profile"))));
-        page.focus_next(true);
-        assert!(matches!(page.keyboard_activate(), Some(Action::Button("import_settings"))));
+        for key in ["save_profile", "import_settings"] {
+            let i = page.rows.placed.iter().position(|p| p.row.key == key).unwrap();
+            assert!(matches!(page.activate(Some(Hit::Row(i))), Some(Action::Button(k)) if k == key));
+        }
         for pair in NAV_ORDER.windows(2) {assert!(page.nav_rect(pair[0]).bottom <= page.nav_rect(pair[1]).top);}
         // On every page the three window buttons hand their command back to be sent after the
         // page has drawn, never from inside it.

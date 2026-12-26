@@ -703,3 +703,28 @@ fn a_chart_reaches_from_its_lowest_to_its_highest() {
     let (p, _) = chart(&[5.0, 5.0], Some(5.0), r);
     assert_eq!((p[0].y, p[1].y), (25.0, 25.0));
 }
+
+impl Card {
+    /// What a card says, for someone who can't see it.
+    pub fn spoken(&self) -> String {
+        let join = |parts: &[&str]| parts.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(", ");
+        match self {
+            Card::Weather(w) => {
+                let mut parts = vec![join(&[&w.city, &w.temp, &w.word, &w.range])];
+                parts.extend(w.days.iter().map(|d| format!("{} {:.0} to {:.0}\u{b0}", d.name, d.low, d.high)));
+                parts.extend(w.note.clone());
+                parts.join(". ")
+            }
+            Card::Quote { symbol, name, price, change, .. } => join(&[name, symbol, price, change]),
+            Card::Rings(rings) => rings.iter().map(|r| join(&[&r.name, &r.value])).collect::<Vec<_>>().join(". "),
+            Card::Link { title, detail, .. } => join(&[title, detail]),
+            Card::Choice { title, .. } => title.clone(),
+            Card::Graph { title, value, detail, .. } => join(&[title, value, detail]),
+            Card::Dial { title, value, detail, .. } => join(&[title, value, detail]),
+            Card::Song { title, artist, at, .. } => {
+                let at = at.as_ref().map(|a| format!("{} of {}", a.1, a.2)).unwrap_or_default();
+                join(&[title, artist, &at])
+            }
+        }
+    }
+}

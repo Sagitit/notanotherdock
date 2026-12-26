@@ -9,6 +9,9 @@ use crate::cards::tile::{self, Facts, GAP, Kind, ROUND, SHADOW, Size};
 use crate::config::{Config, WidgetStyle};
 use crate::gfx::Engine;
 use crate::widgets::{Place, WidgetId};
+mod a11y;
+pub(crate) use a11y::keyboard_places;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Win32::Foundation::*;
@@ -1779,6 +1782,12 @@ fn tick(hwnd: HWND) {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // (Its cards only: not the note, or its window for messages to itself.)
+    if with(|d| d.cards.iter().any(|c| c.hwnd == hwnd)) == Some(true)
+        && let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp)
+    {
+        return done;
+    }
     let hint = with(|d| d.hint == Some(hwnd)).unwrap_or(false);
     if NOTE.get() == Some(hwnd) {
         return match msg {
