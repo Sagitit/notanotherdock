@@ -7,10 +7,6 @@ on:
         type: boolean
         description: Run offscreen tests on an interactive Windows runner
         default: false
-      film:
-        type: boolean
-        description: TEMPORARY, film
-        default: false
   pull_request:
     branches: [main]
   push:
@@ -105,34 +101,3 @@ jobs:
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --test-threads=1 hidden_install_ui hidden_setup offscreen_notification_bounce hidden_dock_search_layers hidden_music_hover hidden_dropdown folder_grid_hit_testing compact_edit_mode_keeps hdr_support_controls the_power_mode_tile search::panel::hidden review_pin_args_follow_edits
-
-  # TEMPORARY. Removed before this is merged.
-  film:
-    if: github.event_name == 'workflow_dispatch' && inputs.film
-    runs-on: windows-2025
-    timeout-minutes: 45
-    strategy: { fail-fast: false, matrix: { what: [board] } }
-    env: { CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false, fetch-depth: 0 }
-      - name: Look
-        run: |
-          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
-          git fetch -q origin claude/project-thread-jhb9p8
-          git checkout -q FETCH_HEAD -- .film/common.py .film/kit.py .film/config.json
-          git worktree add D:\b 724b38c
-          foreach ($side in 'before','after') {
-            $src = if ($side -eq 'before') { 'D:\b' } else { $pwd.Path }
-            Push-Location $src
-            python "$env:GITHUB_WORKSPACE\.film\patch.py"
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            $env:CARGO_TARGET_DIR = 'D:\t'
-            cargo "+$env:RUST_TOOLCHAIN" build --release
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            mkdir D:\run\$side -Force | Out-Null
-            copy D:\t\release\not-another-dock.exe D:\run\$side\dockhunt.exe
-            Pop-Location
-          }
-          python -m pip -q install pillow
-          python .film\s.py ${{ matrix.what }}
