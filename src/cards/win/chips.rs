@@ -1074,8 +1074,17 @@ impl Pen<'_> {
 /// Liquid in a battery's block on the board: green (charging: on its way from orange, fizzing), red
 /// when low. `time`: when it moves, the seconds its swell goes by.
 pub(super) fn board_battery(s: &Sheet, r: D2D_RECT_F, percent: u8, charging: bool, swing: [f32; 2], time: Option<f32>, seed: usize) -> Result<()> {
+    board_ground(s, r)?;
+    board_liquid(s, r, percent, charging, swing, time, seed)
+}
+
+/// The block that liquid stands in.
+pub(super) fn board_ground(s: &Sheet, r: D2D_RECT_F) -> Result<()> {
+    s.fill(r, 0.0, s.ink(), 0.09)
+}
+
+pub(super) fn board_liquid(s: &Sheet, r: D2D_RECT_F, percent: u8, charging: bool, swing: [f32; 2], time: Option<f32>, seed: usize) -> Result<()> {
     let (full, fizz, low) = (percent as f32 / 100.0, charging && percent < 100, percent <= 20 && !charging);
-    s.fill(r, 0.0, s.ink(), 0.09)?;
     let green = (0.16, 0.60, 0.27);
     let c = if charging { crate::widgets::fizz::colour(percent as u32, green) } else if low { LOW_FULL } else { green };
     let a = if s.dark() { 0.92 } else if charging { 0.75 } else { 0.55 };
@@ -1090,12 +1099,24 @@ pub(super) fn board_battery(s: &Sheet, r: D2D_RECT_F, percent: u8, charging: boo
 
 /// The same as a tile: blue (orange charging, red low), filled to its level.
 pub(super) fn tile_battery(s: &Sheet, r: D2D_RECT_F, percent: u8, charging: bool, swing: [f32; 2], time: Option<f32>, seed: usize) -> Result<()> {
-    let (full, fizz, low) = (percent as f32 / 100.0, charging && percent < 100, percent <= 20 && !charging);
+    tile_ground(s, r, percent, charging)?;
+    tile_liquid(s, r, percent, charging, swing, time, seed)
+}
+
+/// A battery tile's colour, and its liquid's.
+fn tile_colours(percent: u8, charging: bool) -> (Rgb, Rgb) {
     let orange = crate::widgets::fizz::colour(percent as u32, (0.16, 0.60, 0.27));
-    let (ground, c) = if charging {
+    if charging {
         (crate::widgets::fizz::mix(orange, (0.0, 0.0, 0.0), 0.45), crate::widgets::fizz::mix(orange, (0.0, 0.0, 0.0), 0.10))
-    } else if low { (LOW, LOW_FULL) } else { (BLUE, BLUE_FULL) };
-    s.fill(r, 0.0, ground, 1.0)?;
+    } else if percent <= 20 { (LOW, LOW_FULL) } else { (BLUE, BLUE_FULL) }
+}
+
+pub(super) fn tile_ground(s: &Sheet, r: D2D_RECT_F, percent: u8, charging: bool) -> Result<()> {
+    s.fill(r, 0.0, tile_colours(percent, charging).0, 1.0)
+}
+
+pub(super) fn tile_liquid(s: &Sheet, r: D2D_RECT_F, percent: u8, charging: bool, swing: [f32; 2], time: Option<f32>, seed: usize) -> Result<()> {
+    let (full, fizz, c) = (percent as f32 / 100.0, charging && percent < 100, tile_colours(percent, charging).1);
     let swell = time.filter(|_| fizz).map(|t| (t, 2.1, 4.2));
     s.liquid(r, full, swing, swell, c, 1.0)?;
     if let Some(swell) = swell {

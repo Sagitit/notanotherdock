@@ -4,7 +4,7 @@
 //! `calendar/desktop.rs`).
 
 use super::super::tile::{Facts, Kind, Plan, Size, WIDE, cities_now, small_city, time_now};
-use super::chips::{busy, board_battery, icon_seed, limit_hot, limit_track, load_bar, low_ink, quote_ink, short, tile_battery};
+use super::chips::{busy, board_ground, board_liquid, icon_seed, limit_hot, limit_track, load_bar, low_ink, quote_ink, short, tile_ground, tile_liquid};
 use super::*;
 use windows::Win32::Foundation::SYSTEMTIME;
 
@@ -29,6 +29,16 @@ pub fn lively(look: Look, kind: Kind, facts: &Facts) -> bool {
     kind == Kind::Batteries && facts.rings.as_ref().is_ok_and(|r| {
         r.iter().any(|g| (g.charging && g.full < 1.0) || (look == Look::Board && g.full > 0.0 && g.full < 1.0))
     })
+}
+
+/// A card with liquid moving on it is drawn in three: what's under the liquid, the liquid that
+/// moves, and what's over it, so that only the second is drawn again and again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    All,
+    Under,
+    Moving,
+    Over,
 }
 
 /// The type size that lets `t` stand in `room`: `size`, or smaller for a long name or number.
@@ -80,22 +90,27 @@ fn percent(s: &Sheet, words: &str, x: f32, y: f32, size: f32, charging: bool, in
     line(s, words, left + aside, left + aside + wide + 1.0, y, size, weight, -1, ink, 0.97)
 }
 
-fn batteries(s: &Sheet, look: Look, rings: &[crate::cards::Ring], size: Size, h: f32, moving: Moving) -> Result<()> {
+/// `spots` is given where something moves.
+#[allow(clippy::too_many_arguments)]
+fn batteries(s: &Sheet, look: Look, rings: &[crate::cards::Ring], size: Size, h: f32, moving: Moving, layer: Layer, spots: &mut Vec<D2D_RECT_F>) -> Result<()> {
+    let under = matches!(layer, Layer::All | Layer::Under);
+    let moves = matches!(layer, Layer::All | Layer::Moving);
+    let over = matches!(layer, Layer::All | Layer::Over);
     let n = rings.len().min(if size == Size::Large { 6 } else { 4 });
     let (cols, rows) = match size {
         Size::Medium => (n, 1),
         _ if n <= 2 => (n, 1),
         _ => (2, n.div_ceil(2)),
     };
-    let top = if size == Size::Large { heading(s, look, Kind::Batteries)? } else { 8.0 };
+    let top = if size != Size::Large { 8.0 } else if over { heading(s, look, Kind::Batteries)? } else if look == Look::Tiles { 8.0 } else { 36.0 };
     // (The flyouts' large card is a list.)
     let flyout_list = look == Look::Flyouts && size == Size::Large;
-    let spots = match look {
+    let places_of = match look {
         _ if flyout_list => places(s.w, top, h - 10.0, PAD, 6.0, 1, n, n),
         Look::Flyouts => places(s.w, top, h - 8.0, 8.0, 4.0, cols, rows, n),
         _ => places(s.w, top, h - 8.0, 8.0, 4.0, cols, rows, n),
     };
-    for (g, r) in rings.iter().zip(spots) {
+    for (g, r) in rings.iter().zip(places_of) {
         let value = (g.full * 100.0).round().clamp(0.0, 100.0) as u8;
         let (words, low) = (format!("{value}%"), value <= 20 && !g.charging);
         let (x, w, tall) = ((r.left + r.right) / 2.0, r.right - r.left, r.bottom - r.top);
@@ -107,36 +122,62 @@ fn batteries(s: &Sheet, look: Look, rings: &[crate::cards::Ring], size: Size, h:
             let bolt = if g.charging { crate::widgets::fizz::colour(u32::from(value), green) } else { green };
             let level = if low { low_ink(s.dark()) } else { bolt };
             let time = moving.time.filter(|_| fizz);
+            // (Only a charging one's bubbles ever move.)
+            let tube = |spots: &mut Vec<D2D_RECT_F>, r: D2D_RECT_F| -> Result<()> {
+                if time.is_some() {
+                    spots.push(r);
+                }
+                if if time.is_some() { moves } else { under } { s.tube(r, g.full, level, time, seed) } else { Ok(()) }
+            };
             if flyout_list {
                 let mid = (r.top + r.bottom) / 2.0;
-                s.icon(icon(g.symbol), rect(r.left, mid - 14.0, r.left + 28.0, mid + 14.0), 19.0, ink, 0.95)?;
                 let (l, rt) = (r.left + 36.0, r.right);
-                line(s, &g.name, l, rt - 64.0, mid - 8.0, 12.0, 600, -1, s.ink(), 0.96)?;
-                percent(s, &words, rt - 24.0, mid - 8.0, 14.0, g.charging, ink, bolt)?;
-                s.tube(rect(l, mid + 6.0, rt, mid + 14.0), g.full, level, time, seed)?;
+                if over {
+                    s.icon(icon(g.symbol), rect(r.left, mid - 14.0, r.left + 28.0, mid + 14.0), 19.0, ink, 0.95)?;
+                    line(s, &g.name, l, rt - 64.0, mid - 8.0, 12.0, 600, -1, s.ink(), 0.96)?;
+                    percent(s, &words, rt - 24.0, mid - 8.0, 14.0, g.charging, ink, bolt)?;
+                }
+                tube(spots, rect(l, mid + 6.0, rt, mid + 14.0))?;
                 continue;
             }
             let named = size == Size::Medium;
             let group = if named { 90.0 } else { 52.0 };
             let t = r.top + ((tall - group) / 2.0).max(0.0);
-            s.icon(icon(g.symbol), rect(x - 14.0, t, x + 14.0, t + 24.0), 19.0, ink, 0.95)?;
-            percent(s, &words, x, t + 34.0, if named { 18.0 } else { 13.0 }, g.charging, ink, bolt)?;
+            if over {
+                s.icon(icon(g.symbol), rect(x - 14.0, t, x + 14.0, t + 24.0), 19.0, ink, 0.95)?;
+                percent(s, &words, x, t + 34.0, if named { 18.0 } else { 13.0 }, g.charging, ink, bolt)?;
+            }
             let half = (w / 2.0 - 8.0).min(28.0);
             let y = t + if named { 50.0 } else { 46.0 };
-            s.tube(rect(x - half, y, x + half, y + 6.0), g.full, level, time, seed)?;
-            if named {
+            tube(spots, rect(x - half, y, x + half, y + 6.0))?;
+            if named && over {
                 line(s, &g.name, r.left + 4.0, r.right - 4.0, t + 72.0, 11.0, 400, 0, s.ink(), 0.8)?;
             }
             continue;
         }
         let tiles = look == Look::Tiles;
-        cut(s, r, 4.0, || {
-            if tiles {
-                tile_battery(s, r, value, g.charging, moving.swing, moving.time, seed)
-            } else {
-                board_battery(s, r, value, g.charging, moving.swing, moving.time, seed)
+        // The board's levels swell, a tile's only while it charges; knocked, both swing.
+        let live = value > 0 && (moving.swing != [0.0; 2] || (moving.time.is_some() && (fizz || (!tiles && value < 100))));
+        let liquid = || if tiles {
+            tile_liquid(s, r, value, g.charging, moving.swing, moving.time, seed)
+        } else {
+            board_liquid(s, r, value, g.charging, moving.swing, moving.time, seed)
+        };
+        if under {
+            cut(s, r, 4.0, || {
+                if tiles { tile_ground(s, r, value, g.charging) } else { board_ground(s, r) }?;
+                if live { Ok(()) } else { liquid() }
+            })?;
+        }
+        if live {
+            spots.push(r);
+            if moves {
+                cut(s, r, 4.0, liquid)?;
             }
-        })?;
+        }
+        if !over {
+            continue;
+        }
         let ink = if tiles { WHITE } else { s.ink() };
         if tall >= 110.0 {
             s.icon(icon(g.symbol), rect(x - 22.0, r.top + tall * 0.13, x + 22.0, r.top + tall * 0.13 + 34.0), 28.0, ink, 1.0)?;
@@ -789,6 +830,16 @@ fn calendar(s: &Sheet, look: Look, facts: &Facts, size: Size, h: f32) -> Result<
     }
 }
 
+/// One layer of the batteries' card, as `draw` draws it whole; `spots` is given where it moves.
+pub fn draw_layer(pen: &Pen, look: Look, facts: &Facts, size: Size, moving: Moving, layer: Layer, spots: &mut Vec<D2D_RECT_F>) -> Result<()> {
+    let (w, h) = size.dips();
+    let s = Sheet { pen: Some(pen), w, top: 0.0, spots: vec![], seconds: 9.0, grown: 1.0, dock: false, part: Part::All };
+    match &facts.rings {
+        Ok(all) => batteries(&s, look, all, size, h, moving, layer, spots),
+        Err(_) => Ok(()),
+    }
+}
+
 /// What's on a card of this look, drawn with its top left corner at (0, 0) on the card's surface.
 pub fn draw(pen: &Pen, look: Look, facts: &Facts, kind: Kind, size: Size, moving: Moving) -> Result<()> {
     let (w, h) = size.dips();
@@ -823,7 +874,7 @@ pub fn draw(pen: &Pen, look: Look, facts: &Facts, kind: Kind, size: Size, moving
             None => missing(&s, "Loading\u{2026}"),
         },
         Kind::Batteries => match &facts.rings {
-            Ok(all) if !all.is_empty() => batteries(&s, look, all, size, h, moving),
+            Ok(all) if !all.is_empty() => batteries(&s, look, all, size, h, moving, Layer::All, &mut Vec::new()),
             Ok(_) => missing(&s, nothing),
             Err(why) => missing(&s, why),
         },
