@@ -3327,14 +3327,27 @@ pub(crate) fn create_d3d_device() -> Result<ID3D11Device> {
     }
 }
 
+/// A panel's own colour: from its top (or top left corner) to its foot (or bottom right).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Ground {
+    pub top: Color,
+    pub foot: Color,
+    /// From corner to corner.
+    pub across: bool,
+    /// A sky or a song's colours, deep enough for white words whatever the theme.
+    pub deep: bool,
+}
+
 /// Smooth rounded corners for a glass panel (a container of full-size layers: blur, tint,
 /// content). Windows' rounded clips come out jagged, so instead each layer is cut by the smooth
 /// Direct2D mask from `rounded_brush`, and the outline is drawn the same way. Both stretch with
 /// the panel, so they only need redoing when the radius or colour changes.
 pub struct Rounded {
+    /// What the panel stands on instead of the usual tint. Takes effect with the next `fit`.
+    pub ground: Option<Ground>,
     layers: Vec<(SpriteVisual, CompositionBrush)>,
     border: Vec<SpriteVisual>,
-    look: Option<(f32, f32, (u8, u8, u8, u8), bool, (u32, u32), usize, (u8, u8, u8, u8))>,
+    look: Option<(f32, f32, (u8, u8, u8, u8), bool, (u32, u32), usize, (u8, u8, u8, u8), Option<Ground>)>,
     /// "Scale": how big the corners are against the radius fitted (1: as fitted). Every corner
     /// piece follows it, so a panel growing out of a rounder shape can start with its corners.
     corners: Option<CompositionPropertySet>,
@@ -3470,7 +3483,7 @@ impl Rounded {
         if let Some(p) = &corners {
             let _ = p.InsertScalar(&HSTRING::from("Scale"), 1.0);
         }
-        Rounded { layers, border: Vec::new(), look: None, corners, radius: 0.0 }
+        Rounded { ground: None, layers, border: Vec::new(), look: None, corners, radius: 0.0 }
     }
 
     /// Without the panel's own glass (its blur, tint and edge): only what's drawn on it shows.
@@ -3534,7 +3547,7 @@ impl Rounded {
         // The tint follows the dock's glass type, so a switch in Settings (dark to acrylic, say)
         // reaches a pop-up that was made under the old one.
         let tint = panel_tint_for(cfg, crate::settings::panel_dark());
-        let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, (cfg.appearance.liquid_rim.round() as u32, cfg.appearance.liquid_bend.round() as u32), lens_key, (tint.A, tint.R, tint.G, tint.B));
+        let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, (cfg.appearance.liquid_rim.round() as u32, cfg.appearance.liquid_bend.round() as u32), lens_key, (tint.A, tint.R, tint.G, tint.B), self.ground);
         if self.look == Some(look) {
             return Ok(());
         }
@@ -3561,7 +3574,18 @@ impl Rounded {
                 sprite.SetBrush(&shaped)?;
             } else {
                 let m = c.CreateMaskBrush()?;
-                m.SetSource(brush)?;
+                match self.ground.filter(|_| brush.cast::<CompositionColorBrush>().is_ok()) {
+                    Some(g) => {
+                        let shades = c.CreateLinearGradientBrush()?;
+                        shades.SetStartPoint(v2(0.0, 0.0))?;
+                        shades.SetEndPoint(v2(if g.across { 1.0 } else { 0.0 }, 1.0))?;
+                        for (at, colour) in [(0.0, g.top), (1.0, g.foot)] {
+                            shades.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, colour)?)?;
+                        }
+                        m.SetSource(&shades)?;
+                    }
+                    None => m.SetSource(brush)?,
+                }
                 m.SetMask(&mask)?;
                 sprite.SetBrush(&m)?;
             }

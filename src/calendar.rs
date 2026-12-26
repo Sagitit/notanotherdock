@@ -687,6 +687,7 @@ impl Calendar {
             self.down = crate::dock::opens_down(self.zone, dock_top, screen);
             self.stage.loose = self.soft;
             self.stage.side = self.soft && self.down;
+            self.stage.lift = self.soft && !self.down;
             if self.stage.side {
                 // From the bar it comes in at the screen's side, and stays by it.
                 // What's on it scrolls out over the screen's lower edge.
@@ -710,9 +711,7 @@ impl Calendar {
             self.round.bare(self.soft);
             if self.soft {
                 self.shards.get_mut().dress(&self.gfx, &crate::config::Config::load().0, s);
-                if let Ok(clip) = self.gfx.compositor.CreateInsetClip() {
-                    let _ = self.panel.SetClip(&clip);
-                }
+                let _ = self.panel.SetClip(&self.stage.cover);
             } else {
                 self.shards.get_mut().clear();
                 let _ = self.panel.SetClip(None);
@@ -1107,12 +1106,18 @@ impl Calendar {
                 self.reshape();
             }
         }
+        let led = self.stage.lead.get();
         self.draw();
+        if self.open && self.stage.lift && self.stage.moving() && led != self.stage.lead.get() {
+            // Still opening, and there's more (or less) to uncover now.
+            self.stage.grow(self.hwnd, &self.gfx.compositor, &self.glass(), true);
+        }
     }
 
     fn draw(&self) {
         let _ = self.paint();
         if self.soft {
+            self.stage.lead.set(self.shift().max(0.0));
             self.shards.borrow_mut().show(&self.gfx, &self.panel, &self.pieces.borrow());
             self.shelf.stand(self.s, self.shelf_top());
         }
@@ -1396,13 +1401,29 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     if !c.soft_move(lp) {
                         c.on_move(x, y)
                     }
+                    // Windows asked for the pointer before this move was looked at.
+                    if let Some(Ok(p)) = c.shelf.pointer().filter(|_| c.soft).map(|p| LoadCursorW(None, p)) {
+                        SetCursor(p);
+                    }
                 });
                 LRESULT(0)
+            }
+            WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+                match with(|c| c.shelf.pointer().filter(|_| c.soft)).flatten().map(|p| LoadCursorW(None, p)) {
+                    Some(Ok(p)) => {
+                        SetCursor(p);
+                        LRESULT(1)
+                    }
+                    _ => DefWindowProcW(hwnd, msg, wp, lp),
+                }
             }
             WM_MOUSELEAVE => {
                 with(|c| {
                     c.tracking = false;
                     c.hover = None;
+                    if !c.shelf.holding() {
+                        c.shelf.point(&c.gfx.compositor, None);
+                    }
                     c.draw();
                 });
                 LRESULT(0)

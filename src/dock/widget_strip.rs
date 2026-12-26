@@ -938,7 +938,8 @@ impl Dock {
                     }
                     match self.strip.slots[i].widget.list(false) {
                         // A small list over the widget (several downloads, say): open the one picked.
-                        Some(entries) => {
+                        Some(mut entries) => {
+                            self.colour_panel(i, &mut entries);
                             let mut wr = RECT::default();
                             unsafe {
                                 let _ = GetWindowRect(self.hwnd, &mut wr);
@@ -949,6 +950,7 @@ impl Dock {
                             unsafe {
                                 SetTimer(self.hwnd, TIMER_LIST, 1000, None);
                             }
+                            self.lift_from_widget(i, centre);
                             let picked = self.run_menu(entries, Some(centre), None);
                             unsafe {
                                 let _ = KillTimer(self.hwnd, TIMER_LIST);
@@ -986,9 +988,51 @@ impl Dock {
     /// What widget `i`'s panel shows now. None: it has none (see `Panel::new`).
     pub(super) fn panel_entries(&self, i: usize) -> Option<Vec<crate::menu::Entry>> {
         let widget = self.strip.slots.get(i)?.widget.as_ref();
-        let Some(look) = self.cfg.widget_look() else { return Some(crate::topbar::details(widget)) };
+        let Some(look) = self.cfg.widget_look() else {
+            let mut entries = crate::topbar::details(widget);
+            self.colour_panel(i, &mut entries);
+            return Some(entries);
+        };
         let picked = PANEL_PICK.get().unwrap_or(0);
         crate::cards::win::Panel::new(look, widget, picked).map(crate::menu::Entry::panel)
+    }
+
+    /// With widgets in colour, the panel widget `i` opens stands on the widget's own colour too:
+    /// a song's, the sky, or the plain dark (or light) one.
+    fn colour_panel(&self, i: usize, entries: &mut [crate::menu::Entry]) {
+        use crate::cards::win::{chips, darker};
+        use crate::config::WidgetStyle::Soft;
+        use crate::cards::{Card, sky};
+        if self.cfg.dock_look() != Some(Soft) || self.cfg.layout.dock_edge.side() {
+            return;
+        }
+        let Some(slot) = self.strip.slots.get(i) else { return };
+        let sky_there = entries.iter_mut().find_map(|e| match e {
+            crate::menu::Entry::Card { card: Card::Weather(w), .. } => {
+                w.bare = true;
+                Some((w.code, w.day))
+            }
+            _ => None,
+        });
+        crate::menu::stand_on(if let Some((a, b)) = slot.song {
+            crate::gfx::Ground { top: colour(a, 1.0), foot: colour(b, 1.0), across: true, deep: true }
+        } else if let Some((code, day)) = sky_there {
+            let (top, foot) = sky(code, day);
+            crate::gfx::Ground { top: colour(darker(top, 0.88), 1.0), foot: colour(darker(foot, if day { 0.70 } else { 1.0 }), 1.0), across: false, deep: true }
+        } else {
+            let Some((c, a)) = chips::base(Soft, !crate::settings::theme().0) else { return };
+            crate::gfx::Ground { top: colour(c, a), foot: colour(c, a), across: false, deep: false }
+        });
+    }
+
+    /// The next menu rises from the dock's top edge, as wide as widget `i` (its middle at `centre`
+    /// on screen). At the side of the screen it opens beside the dock, as ever.
+    fn lift_from_widget(&self, i: usize, centre: i32) {
+        if self.cfg.layout.dock_edge.side() {
+            return;
+        }
+        let half = (self.strip.slots[i].state.w / 2.0) as i32;
+        crate::menu::grow_from(crate::menu::top_line(centre - half, centre + half, self.glass_rect().top, self.metrics().s));
     }
 
     /// Opens widget `i`'s panel over it, in the chosen style. False: there's none to open (a widget still to be set up, or a button on it was clicked).
@@ -1009,11 +1053,7 @@ impl Dock {
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
         let centre = wr.left + (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32;
-        if self.cfg.glass().liquid && !self.cfg.layout.dock_edge.side() {
-            // It grows out of the widget.
-            let (glass, half) = (self.glass_rect(), (self.strip.slots[i].state.w / 2.0) as i32);
-            crate::menu::grow_from(RECT { left: centre - half, right: centre + half, ..glass });
-        }
+        self.lift_from_widget(i, centre);
         LIST_WIDGET.with(|l| l.set(Some(i)));
         unsafe {
             SetTimer(self.hwnd, TIMER_LIST, 1000, None);
@@ -1087,6 +1127,7 @@ impl Dock {
         let entries = self.widget_menu_entries(id);
         let strip = self.strip.slots[i].strip;
         MENU_WIDGET.with(|m| m.set(Some(id)));
+        self.lift_from_widget(i, centre);
         let picked = self.run_menu(entries, Some(centre), Some(Dock::widget_option_picked));
         MENU_WIDGET.with(|m| m.set(None));
         match picked {
@@ -1248,6 +1289,11 @@ fn still(fx: &CompositionPropertySet) -> Result<()> {
     Ok(())
 }
 
+fn colour((r, g, b): crate::cards::Rgb, a: f32) -> windows::UI::Color {
+    let v = |v: f32| (v * 255.0).round() as u8;
+    windows::UI::Color { A: v(a), R: v(r), G: v(g), B: v(b) }
+}
+
 /// Gives a widget of liquid glass what it stands on (see `WidgetSlot::ground`), and the others none.
 fn lay_ground(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: &crate::widgets::Ctx) -> Result<()> {
     use crate::cards::win::chips;
@@ -1267,10 +1313,7 @@ fn lay_ground(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: 
         slot.ground.SetBrush(None::<&CompositionBrush>)?;
         return slot.rim.SetBrush(None::<&CompositionBrush>);
     };
-    let of = |(r, g, b): crate::cards::Rgb, a: f32| {
-        let v = |v: f32| (v * 255.0).round() as u8;
-        windows::UI::Color { A: v(a), R: v(r), G: v(g), B: v(b) }
-    };
+    let of = colour;
     // Another song: its colours come in over the last one's.
     if let (Some(was), Some(shades), Some((a, b))) = (was, &slot.shades, to.shaded)
         && was.round == to.round && was.rim == to.rim
