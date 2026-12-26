@@ -247,7 +247,7 @@ pub enum How {
     /// Grows out of what was clicked, as with every other glass.
     #[default]
     Grow,
-    /// A menu: there at once, and fades away.
+    /// A menu: comes quickly out of the spot that was clicked, and fades away.
     Menu,
     /// A widget's panel: from a bit over half its size, a touch past it, and settled.
     Pop,
@@ -262,6 +262,7 @@ const POP_MS: (u32, u32) = (320, 80);
 const QUICK_MS: (u32, u32) = (300, 200);
 const CENTER_MS: (u32, u32) = (380, 230);
 const MENU_AWAY_MS: u32 = 120;
+const MENU_IN_MS: u32 = 150;
 
 /// Where a pop-up's window and panel are, and its grow and shrink.
 pub struct Stage {
@@ -688,13 +689,20 @@ impl Stage {
             How::Pop => POP_MS,
             How::Quick => QUICK_MS,
             How::Center => CENTER_MS,
-            _ => (0, MENU_AWAY_MS),
+            _ => (MENU_IN_MS, MENU_AWAY_MS),
         };
         let time = |v: u32| crate::motion::ms(v, crate::motion::Kind::Popup).max(1);
         // Pop-ups grow from the side of what was clicked.
         let above = self.panel.bottom <= self.from.top;
-        let middle = v3(width / 2.0, if above { height } else { 0.0 }, 0.0);
+        // (A menu from the very spot: the point of it nearest what was clicked.)
+        let middle = if how == How::Menu {
+            let near = |a: i32, b: i32, low: i32, size: f32| ((a + b) as f32 / 2.0 - low as f32).clamp(0.0, size);
+            v3(near(self.from.left, self.from.right, self.panel.left, width), near(self.from.top, self.from.bottom, self.panel.top, height), 0.0)
+        } else {
+            v3(width / 2.0, if above { height } else { 0.0 }, 0.0)
+        };
         let small = match how {
+            How::Menu if !still => 0.85,
             How::Pop if !still => 0.6,
             How::Quick if !still => 0.92,
             _ => 1.0,
@@ -705,26 +713,21 @@ impl Stage {
                 self.rest(g);
                 self.clip(hwnd, None);
                 self.opened.set(Some(Instant::now()));
-                if how != How::Menu {
-                    let _ = g.panel.SetCenterPoint(middle);
-                    let _ = g.panel.SetScale(v3(small, small, 1.0));
-                    let _ = g.panel.SetOpacity(0.0);
-                    if how == How::Center && !still {
-                        slide_window(g, out);
-                    }
-                    self.posed.set(true);
-                    self.waiting.set(true);
-                    soon(hwnd);
-                    return;
+                let _ = g.panel.SetCenterPoint(middle);
+                let _ = g.panel.SetScale(v3(small, small, 1.0));
+                let _ = g.panel.SetOpacity(0.0);
+                if how == How::Center && !still {
+                    slide_window(g, out);
                 }
+                self.posed.set(true);
+                self.waiting.set(true);
+                soon(hwnd);
+                return;
             }
             // (Not yet started, or already on its way: only its size may have changed.)
             let posed = self.posed.get();
             if self.waiting.get() || (!posed && self.opened.get().is_some()) {
                 self.hold(g);
-                if how == How::Menu {
-                    unsafe { SetTimer(hwnd, TIMER_SETTLE, 20, None) };
-                }
                 return;
             }
         }
@@ -738,15 +741,6 @@ impl Stage {
         self.clip(hwnd, None);
         if open {
             self.hold(g);
-            if how == How::Menu {
-                let _ = g.panel.StopAnimation(&HSTRING::from(SCALE));
-                let _ = g.panel.StopAnimation(&HSTRING::from("Opacity"));
-                let _ = g.panel.SetScale(v3(1.0, 1.0, 1.0));
-                let _ = g.panel.SetOpacity(1.0);
-                self.lasts.set(0);
-                unsafe { SetTimer(hwnd, TIMER_SETTLE, 20, None) };
-                return;
-            }
         }
         let lasts = time(if still { 140 } else if open { coming } else { going });
         self.lasts.set(if open { lasts } else { 0 });
@@ -777,11 +771,11 @@ impl Stage {
                 grow.SetDuration(ms(lasts))?;
                 g.panel.StartAnimation(&HSTRING::from(SCALE), &grow)?;
             }
-            if open && how == How::Quick && !still {
+            if open && matches!(how, How::Menu | How::Quick) && !still {
                 let grow = c.CreateVector3KeyFrameAnimation()?;
                 grow.InsertExpressionKeyFrame(0.0, &start)?;
                 grow.InsertKeyFrameWithEasingFunction(1.0, v3(1.0, 1.0, 1.0), &out_ease)?;
-                grow.SetDuration(ms(time(175)))?;
+                grow.SetDuration(ms(if how == How::Menu { lasts } else { time(175) }))?;
                 g.panel.StartAnimation(&HSTRING::from(SCALE), &grow)?;
             }
             if how == How::Center && !still {
