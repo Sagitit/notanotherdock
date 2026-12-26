@@ -199,6 +199,15 @@ pub(crate) fn restore_spot(hwnd: HWND) -> Option<(RECT, HWND)> {
     })
 }
 
+/// A minimize builds its folds after the click, when the dock is free again.
+pub(crate) fn hovered_icon(hwnd: HWND, spot: RECT) -> Option<RECT> {
+    crate::DOCKS.with(|d| {
+        let docks = d.try_borrow().ok()?;
+        let dock = docks.iter().find(|d| d.pointer.hovering && d.icon_rect_for(hwnd) == Some(spot))?;
+        dock.icon_rect(hwnd, &dock.layout)
+    })
+}
+
 /// Every dock window (one per display it's on).
 pub fn dock_windows() -> Vec<HWND> {
     ICON_SPOTS.with(|s| s.borrow().keys().map(|h| HWND(*h as *mut _)).collect())
@@ -2832,11 +2841,17 @@ impl Dock {
     /// Where on screen the icon of the app that owns `hwnd` sits, so minimizing that window
     /// shrinks it into its own icon, and restoring grows it back out of it.
     fn icon_rect_for(&self, hwnd: HWND) -> Option<RECT> {
+        self.icon_rect(hwnd, &self.rest)
+    }
+
+    // Keep published spots stable for waiting covers. At playback follow the hovered
+    // centre across the dock, keeping the base size about the fixed bottom pivot.
+    fn icon_rect(&self, hwnd: HWND, layout: &Layout) -> Option<RECT> {
         let i = self.items.iter().position(|it| it.windows.contains(&hwnd))?;
         let m = self.metrics();
         let mut wr = RECT::default();
         unsafe { GetWindowRect(self.hwnd, &mut wr) }.ok()?;
-        let c = *self.rest.centers.get(i)?;
+        let c = *layout.centers.get(i)?;
         let bottom = m.win_h - m.pad;
         let half = m.base / 2.0;
         Some(self.screen_rect(wr, RECT {
@@ -3501,7 +3516,7 @@ impl Dock {
         if unsafe { IsIconic(hwnd) }.as_bool() {
             let local = || {
                 (unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) } == self.hmon)
-                    .then(|| self.icon_rect_for(hwnd).map(|r| (r, self.hwnd))).flatten()
+                    .then(|| self.icon_rect(hwnd, if crate::minanim::genie() { &self.layout } else { &self.rest }).map(|r| (r, self.hwnd))).flatten()
             };
             if let Some((r, dock)) = local().or_else(|| restore_spot(hwnd)) {
                 if crate::minanim::restore(&self.gfx.engine(), hwnd, r, dock) {

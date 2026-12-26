@@ -35,6 +35,44 @@ const MAX_SHADOW_PIECES: usize = 96;
 /// How far (pixels) a piece reaches under the next one, so no seams show between them.
 const OVERLAP: f32 = 3.0;
 
+/// Only the end of the funnel shows on the glass. A coarser copy there shares the same
+/// surface and piece budget, without a second shadow.
+fn glass_pieces(windows: usize) -> usize {
+    16.min(MAX_PIECES / windows.max(1) / 4)
+}
+
+/// Hold a piece just outside the dock until it can show (or after it leaves on restore).
+/// Keep the key either side of the crossing so interpolation there is exactly the same.
+fn hold_outside(folds: &mut [[f32; 6]], rows: f32, (lo, hi): (f32, f32)) {
+    let side = |&[_, _, _, long, top, lean]: &[f32; 6]| {
+        let d = 1.0 + lean * rows;
+        let end = long * rows + top;
+        if d > 0.0 && top < lo && end < lo * d { -1 }
+        else if d > 0.0 && top > hi && end > hi * d { 1 }
+        else { 0 }
+    };
+    let last = folds.len() - 1;
+    let (first_side, last_side) = (side(&folds[0]), side(&folds[last]));
+    if first_side != 0 {
+        let i = folds.iter().take_while(|f| side(f) == first_side).count() - 1;
+        let still = folds[i];
+        folds[..i].fill(still);
+    }
+    if last_side != 0 {
+        let i = folds.len() - folds.iter().rev().take_while(|f| side(f) == last_side).count();
+        let still = folds[i];
+        folds[i..].fill(still);
+    }
+}
+
+#[test]
+fn glass_keeps_both_keys_at_the_edge_in_either_direction() {
+    // A ten-row piece with perspective: the end lies at (top + 20) / 1.1.
+    let mut folds = [0., 20., 40., 50., 70., 90., 110., 130.].map(|top| [1., 0., 0., 2., top, 0.01]);
+    hold_outside(&mut folds, 10., (60., 100.));
+    assert_eq!(folds.map(|f| f[4]), [40., 40., 40., 50., 70., 90., 110., 110.]);
+}
+
 /// How many pieces a window (or its shadow) this long is cut into, with `windows` playing together.
 fn piece_count(length: f32, each: f32, most: usize, windows: usize) -> usize {
     ((length / each) as usize).min(most / windows.max(1)).max(12)
@@ -45,7 +83,10 @@ fn windows_playing_together_share_the_pieces() {
     assert_eq!(piece_count(1080.0, PIECE_PX, MAX_PIECES, 1), 67);
     assert_eq!(piece_count(100.0, PIECE_PX, MAX_PIECES, 8), 12);
     for windows in 1..=SLOTS {
-        assert!(windows * piece_count(2160.0, PIECE_PX, MAX_PIECES, windows) <= MAX_PIECES);
+        let glass = glass_pieces(windows);
+        let picture = piece_count(4320.0, PIECE_PX, MAX_PIECES - windows * glass, windows);
+        assert!((8..=16).contains(&glass));
+        assert!(picture >= 24 && windows * (picture + glass) <= MAX_PIECES);
         assert!(windows * piece_count(2160.0, SHADOW_PIECE_PX, MAX_SHADOW_PIECES, windows) <= MAX_SHADOW_PIECES);
         assert!(piece_count(1080.0, PIECE_PX, MAX_PIECES, windows) >= 24);
     }
@@ -634,7 +675,7 @@ pub fn set_style(style: &str, edge: crate::config::Edge) {
     SIDE.store(edge.side(), Ordering::Relaxed);
 }
 
-fn genie() -> bool {
+pub(crate) fn genie() -> bool {
     GENIE.load(Ordering::Relaxed)
 }
 
@@ -678,21 +719,21 @@ static QUIETED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
 /// for a moment, or it would play its shrink on top of the lamp. It's on the rest of the time,
 /// for everything else it animates: maximizing, opening and closing windows.
 /// Only when it's on in the user's settings. Any thread.
-pub fn quiet_windows_animation() {
+pub fn quiet_windows_animation() -> u32 {
     if !HELD.load(Ordering::Relaxed) || !ENABLED.load(Ordering::Relaxed) {
-        return;
+        return 0;
     }
-    let Ok(mut off) = QUIETED.lock() else { return };
+    let Ok(mut off) = QUIETED.lock() else { return 0 };
     // Given back while this waited (the effect was turned off).
     if !HELD.load(Ordering::Relaxed) {
-        return;
+        return 0;
     }
     // Off, but not by the dock: the user turned it off since, so it's theirs again.
     if !*off && !windows_animation() {
         HELD.store(false, Ordering::Relaxed);
         let _ = std::fs::remove_file(held_marker());
         log("windows animation: turned off in Windows' settings");
-        return;
+        return 0;
     }
     let n = QUIET.fetch_add(1, Ordering::AcqRel) + 1;
     set_windows_animation(false);
@@ -707,6 +748,7 @@ pub fn quiet_windows_animation() {
             *off = false;
         }
     });
+    n
 }
 
 /// How long Windows' own animation keeps out of a minimize: the minimize itself (the button let
@@ -726,6 +768,7 @@ pub fn play(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
         return true;
     }
     if windows_animation() {
+        log("minimize: skipped, Windows animation on");
         // A cover shown for it that didn't fit any more (too old) goes away too, instead of
         // staying on the screen over whatever comes next.
         LAMP.with(|l| {
@@ -742,14 +785,21 @@ pub fn play(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
 }
 
 fn play_minimized(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
-    if !unsafe { IsIconic(target) }.as_bool() { return true; }
-    let Some(win) = restored_rect(target) else { return true };
+    if !unsafe { IsIconic(target) }.as_bool() {
+        log("minimize: skipped, not iconic at event");
+        return true;
+    }
+    let Some(win) = restored_rect(target) else {
+        log("minimize: skipped, no restored rectangle");
+        return true;
+    };
     log(&format!("minimize starts, windows animation on: {}", windows_animation()));
     // Already running for this window.
     let recent = LAMP.with(|l| {
         l.borrow().as_ref().and_then(|l| l.last).is_some_and(|(h, m, t)| h == target.0 as isize && m && t.elapsed().as_millis() < 400)
     });
     if recent {
+        log("minimize: skipped, recent minimize");
         return true;
     }
     let t0 = Instant::now();
@@ -765,6 +815,7 @@ fn play_minimized(engine: &Rc<Engine>, target: HWND, icon: RECT) -> bool {
         }
         return true;
     }
+    snapshot::collect_press(target);
     let Some(snap) = snapshot::minimize_frame(target)
         .filter(|s| crate::premin::current(target, s.taken) && has_content(s)) else {
         // Not over another window's own picture still on its way: Win+M and Win+D minimize
@@ -1542,7 +1593,11 @@ pub fn on_build() {
         let Ok(mut l) = l.try_borrow_mut() else { return };
         let Some(lamp) = l.as_mut() else { return };
         if let Some((snap, win, icon, picture)) = lamp.queued.take() {
-            let _ = lamp.run(&snap, win, icon, true, Some(picture));
+            let icon = lamp.last.filter(|_| genie()).and_then(|(h, _, _)| crate::dock::hovered_icon(HWND(h as *mut _), icon)).unwrap_or(icon);
+            match lamp.run(&snap, win, icon, true, Some(picture)) {
+                Ok(_) => log("minimize: effect submitted"),
+                Err(e) => log(&format!("minimize: effect build failed: {e:?}")),
+            }
         }
     });
 }
@@ -1590,7 +1645,10 @@ pub fn stand_by(engine: &Rc<Engine>, target: HWND, pressed: Option<Arc<snapshot:
     let spot = crate::dock::icon_spot(target);
     let snap = pressed.or_else(|| snapshot::animation_frame(target))
         .filter(|s| snapshot::freshness(target, s).as_millis() < 1000 && crate::premin::current(target, s.taken));
-    if snap.is_none() { return; }
+    if snap.is_none() {
+        log("stand by: no current picture under one second");
+        return;
+    }
     let (true, Some(place), Some(icon), Some(snap)) = (usable, place_now(target), spot, snap) else {
         log(&format!("stand by: no (usable {usable}, icon {}, picture {})", spot.is_some(), snapshot::get(target).map(|s| format!("{:?} old", s.taken.elapsed())).unwrap_or("none".into())));
         return stand_down_all();
@@ -1602,6 +1660,7 @@ pub fn stand_by(engine: &Rc<Engine>, target: HWND, pressed: Option<Arc<snapshot:
         }
         let Some(lamp) = l.as_mut() else { return };
         if lamp.busy() {
+            log("stand by: effect busy");
             return;
         }
         let win = visible_part(&snap, place);
@@ -1906,12 +1965,35 @@ fn held_marker() -> std::path::PathBuf {
 /// Win+D is about to bring the windows back, or minimize one the effect has no picture of:
 /// that's for Windows' own animation, which may still be off for the minimize before. Any thread.
 pub fn let_windows_animate() {
+    give_back_animation(None);
+}
+
+/// A late capture failure must not switch Windows' animation on over a newer minimize.
+pub fn capture_failed(hwnd: HWND, press: u32) {
+    if snapshot::get(hwnd).is_none() {
+        log("minimize button: no cached picture after capture failure");
+        give_back_animation(Some(press));
+    }
+}
+
+fn can_give_back(off: bool, press: Option<u32>, latest: u32) -> bool {
+    off && press.is_none_or(|n| n == latest)
+}
+
+#[test]
+fn failed_capture_only_releases_its_own_suspension() {
+    assert!(can_give_back(true, Some(7), 7));
+    assert!(!can_give_back(true, Some(7), 8));
+    assert!(!can_give_back(false, Some(7), 7));
+    assert!(can_give_back(true, None, 8));
+}
+
+fn give_back_animation(press: Option<u32>) {
     if !HELD.load(Ordering::Relaxed) || !ENABLED.load(Ordering::Relaxed) {
         return;
     }
     let Ok(mut off) = QUIETED.lock() else { return };
-    // Already on, or turned off by the user.
-    if !*off {
+    if !can_give_back(*off, press, QUIET.load(Ordering::Acquire)) {
         return;
     }
     QUIET.fetch_add(1, Ordering::AcqRel);
@@ -2343,8 +2425,6 @@ impl Lamp {
             let off = BOOL(1);
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as *const _, 4);
             let gfx = Gfx::new(engine, hwnd).ok()?;
-            // A container around the effect's, for the dock to show (see `dock::pour`).
-            let _ = gfx.contain();
             // Layered and see-through to the mouse: it can wait over a window, invisible (see
             // `stand_by`), and be made visible in an instant.
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
@@ -2395,6 +2475,11 @@ impl Lamp {
     fn take_standby(&mut self, target: HWND, place: RECT, icon: RECT) -> bool {
         let fits = self.standby.as_ref().is_some_and(|s| s.target == target.0 as isize && s.place == place && s.icon == icon && crate::premin::current(target, s.snap.taken) && snapshot::freshness(target, &s.snap).as_millis() < 3000);
         if !fits {
+            if logging() && let Some(s) = &self.standby
+                && s.target == target.0 as isize && crate::premin::pressed_tabbed(target)
+                && !crate::premin::current(target, s.snap.taken) {
+                log("minimize: waiting cover predates tabbed press");
+            }
             log(&match self.standby.as_ref() {
                 None => "minimize: no cover waiting".to_string(),
                 Some(s) => format!(
@@ -2589,7 +2674,8 @@ impl Lamp {
 
     /// Shows the effect window over the windows, just under the docks and the effects of windows
     /// in front of this one.
-    fn show_at(&self, (x, y, w, h): (i32, i32, i32, i32)) {
+    fn show_at(&self, (x, y, w, h): (i32, i32, i32, i32), moving: bool) {
+        crate::liquid::lamp(self.hwnd, RECT { left: x, top: y, right: x + w, bottom: y + h }, genie(), if moving { duration_ms() } else { 0 });
         let mine = SLOT.with(|s| s.get());
         let front = self.others().into_iter().filter(|&(slot, w, _)| slot < mine && unsafe { IsWindowVisible(w) }.as_bool()).last();
         unsafe {
@@ -2882,7 +2968,7 @@ impl Lamp {
     /// one at the side, and folds each into its part of the funnel all the way between the boxes
     /// `from` and `to` (x, y, width, height). Every piece reaches `overlap` pixels under the next.
     #[allow(clippy::too_many_arguments)]
-    fn pour(&self, kids: &VisualCollection, picture: &CompositionDrawingSurface, pw: u32, ph: u32, n: usize, from: (f32, f32, f32, f32), to: (f32, f32, f32, f32), genie: &Genie, side: bool, linear: &LinearEasingFunction, overlap: f32) -> Result<()> {
+    fn pour(&self, kids: &VisualCollection, picture: &CompositionDrawingSurface, pw: u32, ph: u32, n: usize, from: (f32, f32, f32, f32), to: (f32, f32, f32, f32), genie: &Genie, side: bool, linear: &LinearEasingFunction, overlap: f32, glass: Option<(f32, f32)>) -> Result<()> {
         use windows::Foundation::Numerics::Matrix4x4;
         let c = &self.gfx.compositor;
         let axes = |x: f32, y: f32| if side { (y, x) } else { (x, y) };
@@ -2927,12 +3013,13 @@ impl Lamp {
             let more = if i + 1 == n { 0.0 } else { (overlap * ph as f32 / fh).min(count) };
             let (w, h) = axes(pw as f32, count + more);
             piece.SetSize(v2(w, h))?;
-            let folds: Vec<[f32; 6]> = lines[i]
+            let mut folds: Vec<[f32; 6]> = lines[i]
                 .iter()
                 .zip(&lines[i + 1])
                 .map(|(a, b)| Fold::between(*a, *b, pw as f32, count))
                 .map(|f| [f.wide, f.slant, f.left, f.long, f.top, f.lean])
                 .collect();
+            if let Some(band) = glass { hold_outside(&mut folds, count + more, band); }
             let [wide, slant, left, long, top, lean] = folds[0];
             let still = Matrix4x4 { M33: 1.0, M44: 1.0, ..Default::default() };
             piece.SetTransformMatrix(if side {
@@ -2943,6 +3030,10 @@ impl Lamp {
             for (k, name) in names.into_iter().enumerate() {
                 let anim = c.CreateScalarKeyFrameAnimation()?;
                 for (s, fold) in folds.iter().enumerate() {
+                    // Once rows have arrived in the icon, only the ends of a flat stretch matter.
+                    if s > 0 && s < genie::STEPS && folds[s - 1][k] == fold[k] && folds[s + 1][k] == fold[k] {
+                        continue;
+                    }
                     anim.InsertKeyFrameWithEasingFunction(s as f32 / genie::STEPS as f32, fold[k], linear)?;
                 }
                 anim.SetDuration(ms(duration_ms()))?;
@@ -2998,7 +3089,7 @@ impl Lamp {
         *self.pieces.borrow_mut() = None;
         *self.line.borrow_mut() = None;
         kids.InsertAtTop(&self.framed_picture(&picture, x, y, w, h)?)?;
-        self.show_at((bx, by, bw, bh));
+        self.show_at((bx, by, bw, bh), false);
         Ok(picture)
     }
 
@@ -3012,7 +3103,11 @@ impl Lamp {
         let along = |x: f32, y: f32| if side { x } else { y };
         let windows = 1 + LAMPS.with(|l| l.iter().filter(|l| l.try_borrow().is_ok_and(|l| l.as_ref().is_some_and(|lamp| lamp.hwnd != self.hwnd && lamp.busy()))).count());
         let (from, to) = (along(wx, wy), along(ix, iy));
-        let funnel = genie().then(|| Genie::new(minimizing, (from, from + along(ww, wh)), (to, to + along(iw, ih))));
+        let slot = (ix, iy, iw, ih);
+        let icon_box = if genie() { genie::landing(side, slot) } else { slot };
+        let (ix, iy, iw, ih) = icon_box;
+        let start = along(ix, iy);
+        let funnel = genie().then(|| Genie::new(minimizing, (from, from + along(ww, wh)), (start, start + along(iw, ih))));
 
         let kids = self.gfx.root.Children()?;
         kids.RemoveAll()?;
@@ -3048,17 +3143,40 @@ impl Lamp {
             let to = (ix - m * kw, iy + (off - m) * kh, (ww + 2.0 * m) * kw, (wh + 2.0 * m) * kh);
             let under = shadow_box.Children()?;
             match &funnel {
-                Some(g) => self.pour(&under, &spic, sw, sh, piece_count(along(from.2, from.3), SHADOW_PIECE_PX, MAX_SHADOW_PIECES, windows), from, to, g, side, &linear, 0.0)?,
+                Some(g) => self.pour(&under, &spic, sw, sh, piece_count(along(from.2, from.3), SHADOW_PIECE_PX, MAX_SHADOW_PIECES, windows), from, to, g, side, &linear, 0.0, None)?,
                 None => self.shrink(&under, &spic, sw, sh, from, to, minimizing, &linear)?,
             }
         }
-        *self.shade.borrow_mut() = Some(shadow_box);
-        let (whole, icon_box) = ((wx, wy, ww, wh), (ix, iy, iw, ih));
+        *self.shade.borrow_mut() = Some(shadow_box.clone());
+        let whole = (wx, wy, ww, wh);
         let pieces = c.CreateContainerVisual()?;
         kids.InsertAtTop(&pieces)?;
         let moving = pieces.Children()?;
         match &funnel {
-            Some(g) => self.pour(&moving, &picture, snap.w, snap.h, piece_count(along(ww, wh), PIECE_PX, MAX_PIECES, windows), whole, icon_box, g, side, &linear, OVERLAP)?,
+            Some(g) => {
+                // All three containers use effect-window pixels. Clip the wide opening
+                // frames and the overlap between pieces at the very same line.
+                let (l, t, r, b) = g.clip(side, bw as f32, bh as f32);
+                let clip = c.CreateRectangleClipWithSides(l, t, r, b)?;
+                pieces.SetClip(&clip)?;
+                shadow_box.SetClip(&clip)?;
+                let glass = crate::dock::pour::onto_glass((bx, by), icon, side);
+                let extra = if glass.is_some() { glass_pieces(windows) } else { 0 };
+                let n = piece_count(along(ww, wh), PIECE_PX, MAX_PIECES - windows * extra, windows);
+                let draw = |kids: &VisualCollection, count, band| self.pour(kids, &picture, snap.w, snap.h, count, whole, icon_box, g, side, &linear, OVERLAP, band);
+                draw(&moving, n, None)?;
+                if let Some(glass) = glass {
+                    // A window already behind the dock narrows before it shows over the glass.
+                    let depth = along(slot.2, slot.3);
+                    let dock = depth * 0.4;
+                    let behind = from < to + depth + dock && from + along(ww, wh) > to - dock;
+                    let band = (glass.band.0.max(along(l, t)), glass.band.1.min(along(r, b)));
+                    if glass.pieces.SetClip(&clip).and_then(|_| glass.pieces.Children()).and_then(|kids| draw(&kids, extra, Some(band)))
+                        .and_then(|_| self.fade_glass(&glass.pieces, minimizing, behind, &linear)).is_ok() {
+                        *self.on_glass.borrow_mut() = Some(glass);
+                    }
+                }
+            }
             None => self.shrink(&moving, &picture, snap.w, snap.h, whole, icon_box, minimizing, &linear)?,
         }
         if !minimizing {
@@ -3097,13 +3215,7 @@ impl Lamp {
             *self.pieces.borrow_mut() = None;
             *self.line.borrow_mut() = None;
         }
-        if genie() {
-            // The window itself reaches the dock (whose glass starts a little before its icons).
-            let dock = along(iw, ih) * 0.4;
-            let behind = from < to + along(iw, ih) + dock && from + along(ww, wh) > to - dock;
-            self.pour_onto_glass((bx, by), icon, minimizing, behind, &linear);
-        }
-        self.show_at((bx, by, bw, bh));
+        self.show_at((bx, by, bw, bh), true);
         // The restore covers stay under the effects.
         self.backdrops_under();
         // Fade the last bit as it disappears into the icon (or appears out of it).
@@ -3137,27 +3249,20 @@ impl Lamp {
         Ok(picture)
     }
 
-    /// The effect goes on over the dock's glass, down to the icon (see `dock::pour`). The picture
-    /// on the glass comes in as the window sets off, and is gone by the time it's back: a window
-    /// is always under the glass. One that lies `behind` the dock would cover all of it until it
-    /// has narrowed towards its icon, so there the picture waits for that.
-    fn pour_onto_glass(&self, at: (i32, i32), icon: RECT, minimizing: bool, behind: bool, linear: &LinearEasingFunction) {
-        // (The container around the effect's own, which fades.)
-        let Some((pour, picture)) = self.gfx.root.Parent().ok().and_then(|whole| whole.cast::<Visual>().ok()).and_then(|whole| crate::dock::pour::onto_glass(&whole, at, icon)) else { return };
-        let fade = || -> Result<()> {
-            let c = &self.gfx.compositor;
-            let fade = c.CreateScalarKeyFrameAnimation()?;
-            let (none, all) = if behind { ON_GLASS_BEHIND } else { ON_GLASS };
-            let (none, all) = (genie::time(minimizing, none), genie::time(minimizing, all));
-            let keys = if minimizing { [(0.0, 0.0), (none, 0.0), (all, 1.0), (1.0, 1.0)] } else { [(0.0, 1.0), (all, 1.0), (none, 0.0), (1.0, 0.0)] };
-            for (at, value) in keys {
-                fade.InsertKeyFrameWithEasingFunction(at, value, linear)?;
-            }
-            fade.SetDuration(ms(duration_ms()))?;
-            picture.SetOpacity(if minimizing { 1.0 } else { 0.0 })?;
-            picture.StartAnimation(&HSTRING::from("Opacity"), &fade)
-        };
-        if fade().is_ok() { *self.on_glass.borrow_mut() = Some(pour); }
+    /// Fade in over the glass as the window leaves, and out with the effect at the icon.
+    fn fade_glass(&self, picture: &ContainerVisual, minimizing: bool, behind: bool, linear: &LinearEasingFunction) -> Result<()> {
+        let fade = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
+        let (none, all) = if behind { ON_GLASS_BEHIND } else { ON_GLASS };
+        let (none, all) = (genie::time(minimizing, none), genie::time(minimizing, all));
+        let keys = if minimizing { [(none, 0.0), (all, 1.0), (0.92, 1.0)] } else { [(0.08, 1.0), (all, 1.0), (none, 0.0)] };
+        fade.InsertKeyFrame(0.0, 0.0)?;
+        for (at, value) in keys {
+            fade.InsertKeyFrameWithEasingFunction(at, value, linear)?;
+        }
+        fade.InsertKeyFrame(1.0, 0.0)?;
+        fade.SetDuration(ms(duration_ms()))?;
+        picture.SetOpacity(0.0)?;
+        picture.StartAnimation(h!("Opacity"), &fade)
     }
 }
 

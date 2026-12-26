@@ -31,6 +31,13 @@ pub(super) fn forget(dock: HWND) {
     GLASS.with(|g| g.borrow_mut().remove(&(dock.0 as isize)));
 }
 
+/// Only while a pour is attached to this dock. Several windows can share the layer.
+pub(crate) fn playing(dock: isize) -> bool {
+    GLASS.with(|g| g.borrow().get(&dock).is_some_and(|inside| {
+        inside.Children().and_then(|kids| kids.Count()).is_ok_and(|n| n != 0)
+    }))
+}
+
 /// A layer for the effect, the shape of the glass (`plate`, with corners of radius `r`).
 pub(super) fn layer(dock: HWND, root: &ContainerVisual, plate: &ContainerVisual, r: f32, m: &Matrix4x4) -> Result<ContainerVisual> {
     let c = root.Compositor()?;
@@ -57,19 +64,23 @@ pub(super) fn layer(dock: HWND, root: &ContainerVisual, plate: &ContainerVisual,
 }
 
 /// The effect on a dock's glass, for as long as this is kept.
-pub(crate) struct Pour(SpriteVisual);
+pub(crate) struct Pour {
+    pub(crate) pieces: ContainerVisual,
+    /// The dock window along the funnel, in effect-window pixels.
+    pub(crate) band: (f32, f32),
+}
 
 impl Drop for Pour {
     fn drop(&mut self) {
-        if let Ok(parent) = self.0.Parent() {
-            let _ = parent.Children().and_then(|kids| kids.Remove(&self.0));
+        if let Ok(parent) = self.pieces.Parent() {
+            let _ = parent.Children().and_then(|kids| kids.Remove(&self.pieces));
         }
     }
 }
 
-/// Shows `effect`, whose top left corner is at `at` on the screen, on the glass of the dock with
-/// the icon at `icon`. Returns the picture, to fade in and out.
-pub(crate) fn onto_glass(effect: &Visual, at: (i32, i32), icon: RECT) -> Option<(Pour, SpriteVisual)> {
+/// A clipped place for the last part of the funnel. Its children use the same coordinates as
+/// the effect window, whose top left corner is at `at` on the screen.
+pub(crate) fn onto_glass(at: (i32, i32), icon: RECT, side: bool) -> Option<Pour> {
     let middle = POINT { x: (icon.left + icon.right) / 2, y: (icon.top + icon.bottom) / 2 };
     GLASS.with(|g| {
         let docks = g.borrow();
@@ -79,20 +90,11 @@ pub(crate) fn onto_glass(effect: &Visual, at: (i32, i32), icon: RECT) -> Option<
             unsafe { GetWindowRect(dock, &mut r).ok()? };
             (unsafe { IsWindowVisible(dock) }.as_bool() && unsafe { PtInRect(&r, middle) }.as_bool()).then_some((inside, r))
         })?;
-        let show = || -> Result<SpriteVisual> {
-            let c = inside.Compositor()?;
-            let size = v2((area.right - area.left) as f32, (area.bottom - area.top) as f32);
-            let part = c.CreateVisualSurface()?;
-            part.SetSourceVisual(effect)?;
-            part.SetSourceOffset(v2((area.left - at.0) as f32, (area.top - at.1) as f32))?;
-            part.SetSourceSize(size)?;
-            let sprite = c.CreateSpriteVisual()?;
-            sprite.SetBrush(&c.CreateSurfaceBrushWithSurface(&part)?)?;
-            sprite.SetSize(size)?;
-            inside.Children()?.InsertAtTop(&sprite)?;
-            Ok(sprite)
-        };
-        show().ok().map(|sprite| (Pour(sprite.clone()), sprite))
+        let pieces = inside.Compositor().ok()?.CreateContainerVisual().ok()?;
+        pieces.SetOffset(v3((at.0 - area.left) as f32, (at.1 - area.top) as f32, 0.0)).ok()?;
+        inside.Children().ok()?.InsertAtTop(&pieces).ok()?;
+        let band = if side { (area.left - at.0, area.right - at.0) } else { (area.top - at.1, area.bottom - at.1) };
+        Some(Pour { pieces, band: (band.0 as f32, band.1 as f32) })
     })
 }
 
