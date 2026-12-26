@@ -41,7 +41,10 @@ def cost(tag, p, secs=30):
     c0 = cpu(); time.sleep(secs); used = cpu() - c0
     r = subprocess.run(["powershell", "-NoProfile", "-c", f"$p=Get-Process -Id {p.pid}; \"$([int]($p.PrivateMemorySize64/1MB)) MB, $($p.HandleCount) handles\""], capture_output=True, text=True).stdout.strip()
     print("Z STAT COST", tag, f"{used / secs * 100:.2f}% of one core,", r, flush=True)
-def toggle_desktop(): subprocess.run(["powershell", "-NoProfile", "-c", "(New-Object -ComObject Shell.Application).ToggleDesktop()"]); time.sleep(3)
+def toggle_desktop():
+    for vk, f in [(0x5B, 0), (0x44, 0), (0x44, 2), (0x5B, 2)]: u.keybd_event(vk, 0, f, 0); time.sleep(.05)
+    time.sleep(4)
+    b = C.create_unicode_buffer(200); u.GetClassNameW(H(u.GetForegroundWindow()), b, 200); print("Z STAT front after Win+D", repr(b.value), flush=True)
 def stop(p): print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True); time.sleep(2)
 out = r"D:\out\desk"
 common = dict(weather=False, stocks=False, battery_hub=False, resources=False, now_playing=False, claude_usage=False, codex_usage=False, weather_city="London", stock_symbols="AAPL,MSFT,NVDA",
@@ -64,6 +67,10 @@ def cards(p):
     n.kill(); subprocess.run(["taskkill", "/F", "/IM", "charmap.exe"], capture_output=True)
 def none(p):
     move(960, 700); time.sleep(8); cost("no desktop cards", p)
+    n = subprocess.Popen([r"C:\Windows\System32\charmap.exe"]); time.sleep(3)
+    u.SetWindowPos(H(u.GetForegroundWindow()), None, 0, 0, 1920, 1080, 0x40); time.sleep(3)
+    cost("no desktop cards, window open", p)
+    n.kill(); subprocess.run(["taskkill", "/F", "/IM", "charmap.exe"], capture_output=True)
 def moving(p):
     move(960, 700); time.sleep(8); full("5-hint"); state("start")
     s = spots(); print("Z STAT dock widgets", s, flush=True)
@@ -73,7 +80,11 @@ def moving(p):
     drag((593, 170), (1915, 500), "11-dragging-to-center"); state("clock-to-center")
     move(820, 170); time.sleep(1)
     move(245, 170); btn(8); btn(16); time.sleep(2); full("12-card-menu"); esc(); time.sleep(1)
-    toggle_desktop(); full("13-show-desktop-bare")
+    drag((1394, 15), (700, 600), "13-dragging-from-bar"); state("bar-to-desktop"); full("13b-from-bar")
+def docked(p):
+    move(960, 700); time.sleep(8); s = spots(); print("Z STAT dock widgets", s, flush=True); full("15-dock-widgets")
+    if "Resources" in s: drag(s["Resources"], (600, 500), "16-dragging-from-dock"); state("dock-to-desktop"); full("17-on-desktop")
+scene("docked", docked, desktop_widgets=[], center_widgets=[], top_bar=False, resources=True, move_hint_seen=True)
 scene("none", none)
 scene("cards", cards, desktop_widgets=CARDS, center_widgets=[], move_hint_seen=True)
 scene("moving", moving, desktop_widgets=["calendar-medium@40,70", "clock-small@490,70", "weather-medium@720,70"], center_widgets=[], resources=True, move_hint_seen=False)
