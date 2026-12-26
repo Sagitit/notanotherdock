@@ -109,7 +109,7 @@ def panel():
         x, y = int(w[0][2]), int(w[0][3]); move(x, y); time.sleep(1); click(); time.sleep(3)
         got.append(ImageGrab.grab((max(x - 260, 0), y - 520, min(x + 260, 1920), y + 40))); stop(p)
     two = Image.new("RGB", (got[0].width + got[1].width + 10, got[0].height), (255, 0, 255)); two.paste(got[0], (0, 0)); two.paste(got[1], (got[0].width + 10, 0)); send("panel-colour-glass", two)
-for f in [lambda w=w, t=t: settings(w, t) for w in ("before", "after") for t in ("dark", "light")]:
+for f in [lambda w=w, t=t: settings(w, t) for w in ("after",) for t in ("dark", "light")]:
     try: f()
     except Exception: traceback.print_exc()
     subprocess.run(["taskkill", "/F", "/IM", "dockhunt.exe"], capture_output=True); time.sleep(2)

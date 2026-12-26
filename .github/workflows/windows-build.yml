@@ -103,10 +103,7 @@ jobs:
         run: |
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-<<<<<<< ours
           cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --test-threads=1 hidden_install_ui hidden_setup offscreen_notification_bounce hidden_dock_search_layers hidden_music_hover hidden_dropdown folder_grid_hit_testing compact_edit_mode_keeps hdr_support_controls the_power_mode_tile search::panel::hidden review_pin_args_follow_edits hidden_behaviour_tabs
-=======
-          cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --test-threads=1 hidden_install_ui hidden_setup offscreen_notification_bounce hidden_dock_search_layers hidden_music_hover hidden_dropdown folder_grid_hit_testing compact_edit_mode_keeps hdr_support_controls the_power_mode_tile search::panel::hidden review_pin_args_follow_edits
 
   film:
     if: github.event_name == 'workflow_dispatch' && inputs.film
@@ -121,7 +118,7 @@ jobs:
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
           mkdir D:\run\after,D:\run\before -Force | Out-Null
           Copy-Item .film D:\film -Recurse
-          foreach ($v in @('after','before')) {
+          foreach ($v in @('after')) {
             if ($v -eq 'before') { git checkout -q -f 46fc5e2 }
             python D:\film\patch.py
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -133,4 +130,3 @@ jobs:
           python -m pip -q install pillow
           Copy-Item D:\film .film -Recurse -Force
           python .film\moves.py
->>>>>>> theirs
