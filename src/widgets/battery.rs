@@ -373,7 +373,7 @@ impl Widget for BatteryWidget {
             // Bubbles where one is charging; the board's levels swell gently all the time.
             self.quick = moves && devices.iter().any(|d| d.charging && d.percent < 100);
             self.lively = self.quick || moves && look == crate::config::WidgetStyle::Board && devices.iter().any(|d| (1..100).contains(&d.percent));
-            let chips: Vec<_> = devices.iter().map(|d| chips::Chip::Battery { symbol: symbol(d.kind), percent: d.percent.min(100) as u8, charging: d.charging, swing, time }).collect();
+            let chips: Vec<_> = devices.iter().map(|d| chips::Chip::Battery { symbol: symbol(d.kind), percent: d.percent.min(100) as u8, charging: d.charging, swing, time, name: d.name.clone() }).collect();
             let turn = chips::Turn { first: &mut self.first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;
             (self.shown, self.scrolls) = (shown.items.len(), !shown.all);

@@ -271,7 +271,7 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             middle(number, x, mid + 2.0, 17.0, 650, ink, 0.97)?;
             middle(unit, x, mid + 20.0, 11.0, 650, ink, dim)
         }
-        Chip::Battery { symbol, percent, charging, swing, time } => {
+        Chip::Battery { symbol, percent, charging, swing, time, .. } => {
             use crate::widgets::fizz::{bubble, mix as blend};
             let low = *percent <= 20 && !charging;
             let (full, c) = (*percent as f32 / 100.0, if *charging { crate::widgets::fizz::colour(*percent as u32, GREEN) } else if low { RED } else { GREEN });

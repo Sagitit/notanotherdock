@@ -13,7 +13,7 @@ pub enum Chip {
     Reading { symbol: Symbol, value: String, full: Option<f32>, points: Vec<f32> },
     Quote { symbol: String, price: String, change: String, up: bool, points: Vec<f32>, old: bool },
     /// `swing`: how its level's surface swings (see `slosh`).
-    Battery { symbol: Symbol, percent: u8, charging: bool, swing: [f32; 2], time: Option<f32> },
+    Battery { symbol: Symbol, percent: u8, charging: bool, swing: [f32; 2], time: Option<f32>, name: String },
     /// `left`: when it starts afresh ("2h 10m left"). `name`: stands in for the logo when there's none. `clay`: the provider's own colour is Claude's.
     Limit { logo: Option<Pic>, name: &'static str, label: String, value: String, full: Option<f32>, gone: Option<f32>, clay: bool },
     /// Both of a provider's limits as one, the shorter first (liquid glass).
@@ -187,10 +187,12 @@ fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool, on
         return Size { least, whole: whole.max(least), most: most.max(whole), join };
     }
     let (least, whole, most) = match c {
-        Chip::Weather { .. } => {
+        Chip::Weather { hours, .. } => {
             let w = weather(m, look, c);
             let pad = if look == Look::Flyouts { 0.0 } else { 16.0 };
-            (w[0] + pad, w[2] + pad, w[2] + pad)
+            // (Made wider still, the hours to come.)
+            let to_come = if hours.is_empty() { 0.0 } else { BEFORE_HOURS + HOUR * hours.len() as f32 };
+            (w[0] + pad, w[2] + pad, w[2] + pad + to_come)
         }
         Chip::Reading { symbol, full, .. } => {
             let widest = if full.is_some() { "100%" } else { "999 KB/s" };
@@ -201,18 +203,26 @@ fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool, on
             };
             (w, w, w)
         }
-        Chip::Quote { symbol, change, .. } => {
+        Chip::Quote { symbol, price, change, .. } => {
             let words = m(symbol, 14.0, 600).max(m(change, 12.0, 400));
             let w = match look {
                 Look::Flyouts => words,
                 Look::Board => words + 12.0 + 62.0 + 8.0,
                 _ => (16.0 + m(symbol, TILE_NAME, 400).max(m(change, TILE_VALUE, 600))).max(76.0),
             };
-            (w, w, w)
+            // (Made wider, the price joins the symbol.)
+            let both = priced(symbol, price);
+            let most = match look {
+                Look::Flyouts => m(&both, 14.0, 600),
+                Look::Board => m(&both, 14.0, 600).max(words) + 12.0 + 62.0 + 8.0,
+                _ => 16.0 + m(&both, TILE_NAME, 400),
+            };
+            (w, w, most.max(w))
         }
-        Chip::Battery { .. } => {
+        Chip::Battery { name, .. } => {
             let w = match look { Look::Flyouts => 34.0, Look::Board => 42.0, _ => TILE };
-            (w, w, w)
+            // (Made wider, each grows into its name and a big number beside its sign.)
+            (w, w, named(m, name).max(w))
         }
         Chip::Limit { label, value, .. } => {
             let whose = whose(m, look, c, first);
@@ -260,6 +270,21 @@ fn size(m: &dyn Fn(&str, f32, i32) -> f32, look: Look, c: &Chip, first: bool, on
     };
     Size { least, whole, most, join }
 }
+
+fn priced(symbol: &str, price: &str) -> String {
+    format!("{symbol}  {price}")
+}
+
+/// Each hour of weather to come, and the room for the line before the first.
+const HOUR: f32 = 43.0;
+const BEFORE_HOURS: f32 = 12.0;
+
+/// How wide a battery is with its sign, and its name over a big percentage.
+fn named(m: &dyn Fn(&str, f32, i32) -> f32, name: &str) -> f32 {
+    (BIG_ICON + 8.0 + m(name, 12.0, 400).clamp(m("100%", BIG_NUMBER, 600) + 14.0, 120.0) + 20.0).ceil()
+}
+const BIG_ICON: f32 = 30.0;
+const BIG_NUMBER: f32 = 20.0;
 
 /// Room beside a download's picture for its name, not only its number.
 const WORDS: f32 = 70.0;
@@ -525,7 +550,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
     match (look, c) {
         // (See `soft`.)
         (_, Chip::Limits { .. }) => Ok(()),
-        (_, Chip::Weather { code, day, temp, word, range, hint, old, .. }) => {
+        (_, Chip::Weather { code, day, temp, word, range, hint, old, hours, .. }) => {
             let hint = hint.as_ref().unwrap_or(range);
             let sizes = weather(&m, look, c);
             let room = rt - l - if look == Look::Flyouts { 0.0 } else { 16.0 } + 0.5;
@@ -534,6 +559,20 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             // Until there's room for the word, the sign and the temperature grow into it.
             let k = 1.0 + (0.2 * ((room - sizes[0]) / (sizes[1] - sizes[0]).max(1.0)).clamp(0.0, 1.0)).min(room / sizes[0] - 1.0).max(0.0) * (1.0 - worded);
             let a = if *old { 0.6 } else { 1.0 };
+            // As many hours to come as fit whole after that, each coming in by itself; what was
+            // there moves along to make room for them.
+            let base = match look { Look::Flyouts => sizes[1], _ => sizes[2] };
+            let fit = ((room - base - BEFORE_HOURS) / HOUR).floor().max(0.0) as usize;
+            let mut come = [0.0; 5];
+            for (i, c) in come.iter_mut().enumerate().take(hours.len()) {
+                *c = ease(2 + i as u32, fit > i);
+            }
+            let (more, count) = (come[0], come.iter().sum::<f32>());
+            let all = base + BEFORE_HOURS * more + HOUR * count;
+            let middle_of_all = x;
+            let x = mix(x, middle_of_all - all / 2.0 + base / 2.0, more);
+            // (A tile with hours beside it doesn't turn over.)
+            let face = if fit > 0 && !hours.is_empty() { 0 } else { face };
             match look {
                 Look::Flyouts => {
                     let left = x - mix(sizes[0] * k, sizes[1].min(room), worded) / 2.0;
@@ -565,7 +604,28 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                         middle(s, if hint == range { word } else { range }, x, mid + 10.0, 12.0, 400, WHITE, 0.97)
                     }
                 }
+            }?;
+            if more <= 0.0 {
+                return Ok(());
             }
+            let (ink, faint) = if look == Look::Flyouts { (s.ink(), quiet) } else { (WHITE, 0.92) };
+            let from_x = x + base / 2.0 + BEFORE_HOURS;
+            s.fill(rect(from_x - BEFORE_HOURS / 2.0, mid - 20.0, from_x - BEFORE_HOURS / 2.0 + 1.0, mid + 20.0), 0.0, ink, 0.25 * more)?;
+            for (i, h) in hours.iter().enumerate().take(5) {
+                // (Only once it's whole inside.)
+                let x = from_x + (i as f32 + 0.5) * HOUR;
+                let shown = (come[i] * 2.0 - 1.0).max(0.0) * fits(r.right - x, HOUR / 2.0 - 4.0);
+                if shown <= 0.0 {
+                    continue;
+                }
+                middle(s, &h.name, x, mid - 19.0, 11.0, 400, ink, faint * shown)?;
+                match look {
+                    Look::Flyouts => s.sign(h.code, h.day, x, mid, 20.0 * come[i])?,
+                    _ => s.sky(h.code, h.day, x, mid, 22.0 * come[i], false)?,
+                }
+                middle(s, &format!("{:.0}\u{B0}", h.high), x + 1.0, mid + 19.0, 13.0, 600, ink, a * shown)?;
+            }
+            Ok(())
         }
         (Look::Flyouts, Chip::Reading { symbol, value, full, .. }) => {
             // (On the same lines with a bar or without.)
@@ -592,12 +652,14 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             middle(s, short(*symbol), x, name_y, TILE_NAME, 400, WHITE, 1.0)?;
             middle(s, value, x, value_y, TILE_VALUE, 600, WHITE, 1.0)
         }
-        (Look::Tiles, Chip::Quote { symbol, change, up, .. }) => {
+        (Look::Tiles, Chip::Quote { symbol, price, change, up, .. }) => {
             s.fill(r, 0.0, if *up { RISE } else { FALL }, 1.0)?;
-            middle(s, symbol, x, name_y, TILE_NAME, 400, WHITE, 1.0)?;
+            let both = priced(symbol, price);
+            let top = if ease(1, rt - l + 0.5 >= 16.0 + m(&both, TILE_NAME, 400)) > 0.5 { both.as_str() } else { symbol.as_str() };
+            middle(s, top, x, name_y, TILE_NAME, 400, WHITE, 1.0)?;
             middle(s, change, x, value_y, TILE_VALUE, 600, WHITE, 1.0)
         }
-        (_, Chip::Quote { symbol, change, up, points, old, .. }) => {
+        (_, Chip::Quote { symbol, price, change, up, points, old }) => {
             // (Brighter than in a panel, for the dock's thinner glass.)
             let c = match (*old, *up, s.dark()) {
                 (true, ..) => s.ink(),
@@ -606,6 +668,10 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                 (_, up, dark) => up_down(up, dark),
             };
             let mut x = x;
+            let both = priced(symbol, price);
+            // (The board keeps its chart's room beside it.)
+            let beside = if look == Look::Board { 12.0 + 62.0 + 8.0 } else { 0.0 };
+            let symbol = if ease(1, rt - l + 0.5 >= m(&both, 14.0, 600) + beside) > 0.5 { both.as_str() } else { symbol.as_str() };
             if look == Look::Board {
                 s.card(r)?;
                 let words = m(symbol, 14.0, 600).max(m(change, 12.0, 400));
@@ -618,27 +684,55 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             middle(s, symbol, x, mid - 9.0, 14.0, 600, s.ink(), 0.96)?;
             middle(s, change, x, mid + 9.0, 12.0, 400, c, if *old { 0.6 } else { 1.0 })
         }
-        (_, Chip::Battery { symbol, percent, charging, swing, time }) => {
+        (_, Chip::Battery { symbol, percent, charging, swing, time, name }) => {
             let (full, low, words) = (*percent as f32 / 100.0, *percent <= 20 && !charging, format!("{percent}%"));
             // Charging: a bolt before the percentage, the two of them in the middle.
             // Still on its way up: bubbles.
             let fizz = *charging && *percent < 100;
+            // Made wider, a bigger sign with its name over a big percentage beside it.
+            let room = rt - l + 0.5;
+            let want = named(&m, name);
+            let (gone, come) = steps(ease(0, room >= want));
+            let come = come * fits(room, want);
+            // (`lift`: how far off the middle the group stands, over a tube.)
+            let beside = |ink: Rgb, bolt: Rgb, lift: f32| -> Result<()> {
+                let text_w = m(name, 12.0, 400).min(120.0).max(m("100%", BIG_NUMBER, 600) + 14.0);
+                let left = x - (BIG_ICON + 8.0 + text_w) / 2.0;
+                let mid = mid - lift;
+                s.icon(icon(*symbol), rect(left, mid - 15.0, left + BIG_ICON, mid + 15.0), 28.0, ink, come)?;
+                let at = left + BIG_ICON + 8.0;
+                s.text(name, rect(at, mid - 19.0, at + text_w + 1.0, mid - 3.0), 12.0, 400, -1, ink, 0.9 * come)?;
+                let aside = if *charging { 14.0 } else { 0.0 };
+                if *charging {
+                    s.icon("\u{E945}", rect(at - 1.0, mid + 2.0, at + 13.0, mid + 18.0), 13.0, bolt, come)?;
+                }
+                from(&words, at + aside, mid + 10.0, BIG_NUMBER, 600, ink, 0.97 * come)
+            };
+            let small = 1.0 - gone;
             let number = |y: f32, size: f32, weight: i32, ink: Rgb, bolt: Rgb| -> Result<()> {
+                if small <= 0.0 {
+                    return Ok(());
+                }
                 let aside = if *charging { size } else { 0.0 };
                 let left = x - (aside + m(&words, size, weight)) / 2.0;
                 if *charging {
-                    s.icon("\u{E945}", rect(left - 1.0, y - 7.0, left + aside - 1.0, y + 7.0), size * 0.8, bolt, 1.0)?;
+                    s.icon("\u{E945}", rect(left - 1.0, y - 7.0, left + aside - 1.0, y + 7.0), size * 0.8, bolt, small)?;
                 }
-                from(&words, left + aside, y, size, weight, ink, 0.97)
+                from(&words, left + aside, y, size, weight, ink, 0.97 * small)
             };
             match look {
                 Look::Flyouts => {
                     // (Deeper than the bars' on light glass: it's small text.)
                     let c = match (low, s.dark()) { (false, _) => s.ink(), (_, true) => (1.0, 0.48, 0.44), _ => (0.70, 0.15, 0.12) };
                     let lift = if *charging { 3.0 } else { 0.0 };
-                    s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0 - lift, x + 14.0, mid + 2.0 - lift), 18.0, c, 0.95)?;
+                    if small > 0.0 {
+                        s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0 - lift, x + 14.0, mid + 2.0 - lift), 18.0, c, 0.95 * small)?;
+                    }
                     let bolt = crate::widgets::fizz::colour(*percent as u32, up_down(true, s.dark()));
                     number(mid + 13.0 - 1.5 * lift, 12.0, 400, c, if *charging { bolt } else { up_down(true, s.dark()) })?;
+                    if come > 0.0 {
+                        beside(c, if *charging { bolt } else { up_down(true, s.dark()) }, lift)?;
+                    }
                     if *charging {
                         // No liquid to fizz in this style: a small tube of it under the number.
                         s.tube(rect(x - 14.0, mid + 17.0, x + 14.0, mid + 23.0), full, bolt, fizz.then_some(*time).flatten(), usize::from(icon_seed(*symbol)))?;
@@ -660,8 +754,11 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                         // Several share one glass, with a thin wall between them.
                         s.fill(rect(l - 0.5, r.top, l + 0.5, r.bottom), 0.0, s.ink(), if s.dark() { 0.30 } else { 0.22 })?;
                     }
-                    s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0, x + 14.0, mid + 4.0), 19.0, s.ink(), 1.0)?;
-                    number(mid + 15.0, 12.0, 400, s.ink(), s.ink())
+                    if small > 0.0 {
+                        s.icon(icon(*symbol), rect(x - 14.0, mid - 22.0, x + 14.0, mid + 4.0), 19.0, s.ink(), small)?;
+                    }
+                    number(mid + 15.0, 12.0, 400, s.ink(), s.ink())?;
+                    if come > 0.0 { beside(s.ink(), s.ink(), 0.0) } else { Ok(()) }
                 }
                 _ => {
                     let orange = crate::widgets::fizz::colour(*percent as u32, (0.16, 0.60, 0.27));
@@ -674,8 +771,11 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                     if let Some(swell) = swell {
                         s.fizz(r, full, *swing, swell, c, usize::from(icon_seed(*symbol)))?;
                     }
-                    s.icon(icon(*symbol), rect(x - 14.0, name_y - 13.0, x + 14.0, name_y + 13.0), 19.0, WHITE, 1.0)?;
-                    number(value_y, if *charging && *percent == 100 { 14.0 } else { TILE_VALUE }, 600, WHITE, WHITE)
+                    if small > 0.0 {
+                        s.icon(icon(*symbol), rect(x - 14.0, name_y - 13.0, x + 14.0, name_y + 13.0), 19.0, WHITE, small)?;
+                    }
+                    number(value_y, if *charging && *percent == 100 { 14.0 } else { TILE_VALUE }, 600, WHITE, WHITE)?;
+                    if come > 0.0 { beside(WHITE, WHITE, 0.0) } else { Ok(()) }
                 }
             }
         }
@@ -788,7 +888,7 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
     let read = |symbol, title: &str, value: &str, detail: &str, i: usize, full| Reading { symbol, title: title.into(), value: value.into(), detail: detail.into(), points: past[i].clone(), full };
     let chip_of = |symbol, value: &str, i: usize, full| Chip::Reading { symbol, value: value.into(), full: Some(full), points: past[i].clone() };
     let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: "Partly cloudy".into(), range: "High 15\u{B0}, low 6\u{B0}".into(), hint: Some("Rain from 6 PM".into()), brief: String::new(), hours: vec![], old: false };
-    let battery = |symbol, percent| Chip::Battery { symbol, percent, charging: false, swing: [0.0; 2], time: None };
+    let battery = |symbol, percent| Chip::Battery { symbol, percent, charging: false, swing: [0.0; 2], time: None, name: String::new() };
     // Each island with its widths.
     let sizes = match look { Look::Flyouts => [116.0, 42.0, 34.0], Look::Board => [188.0, 92.0, 42.0], _ => [104.0, 64.0, 64.0] };
     let islands: [Vec<Chip>; 3] = [
@@ -851,7 +951,7 @@ fn soft_example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, s
     let (w, h) = (size.0 / s, size.1 / s);
     let wave = |from: f32, by: f32, step: f32| -> Vec<f32> { (0..60).map(|i| from + by * ((i as f32 * step).sin() + (i as f32 * step * 2.7).sin() * 0.6)).collect() };
     let chip_of = |symbol, value: &str, full| Chip::Reading { symbol, value: value.into(), full: Some(full), points: vec![] };
-    let battery = |symbol, percent, charging| Chip::Battery { symbol, percent, charging, swing: [0.0; 2], time: None };
+    let battery = |symbol, percent, charging| Chip::Battery { symbol, percent, charging, swing: [0.0; 2], time: None, name: String::new() };
     let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: "Partly cloudy".into(), range: "High 15\u{B0}, low 6\u{B0}".into(), hint: None, brief: "H:15\u{B0} L:6\u{B0}".into(), hours: vec![], old: false };
     // Each island's widgets, and how wide each is.
     let islands: [(Vec<Chip>, f32); 3] = [
