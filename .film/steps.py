@@ -13,13 +13,19 @@ def config():
     json.dump(dict(background_color="liquid", theme="dark", glass_theme="dark", hide_taskbar=True, smart_hide=False, auto_hide=False, top_bar=False), open(cfgd + r"\config.json", "w"))
     open(cfgd + r"\run-without-installing.txt", "w").write(exe); open(cfgd + r"\setup-done", "w").write("1")
 def start(page=True):
+    if os.path.exists(parts): os.remove(parts)
     p = subprocess.Popen([exe, "--settings"] if page else [exe]); time.sleep(12)
     if page:
         s = u.GetDpiForWindow(C.c_void_p(u.FindWindowW("HarborDockSettings", None))) / 96
         print("window", window(), "scale", s, "alive", p.poll() is None)
         click(int(100 * s), int(149 * s), 9)
     return p
-def end(p): print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True); time.sleep(3)
+def said():
+    for root in (os.environ["APPDATA"], os.environ["LOCALAPPDATA"]):
+        for f in glob.glob(root + r"\HarborDock\**\harbor-dock.log", recursive=True):
+            for line in open(f, errors="replace").read().splitlines():
+                if "wallpaper" in line: print("LOG", line)
+def end(p): said(); print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True); time.sleep(3)
 class KI(C.Structure): _fields_ = [("vk", C.c_ushort), ("scan", C.c_ushort), ("flags", C.c_uint), ("time", C.c_uint), ("extra", C.c_size_t)]
 class IN(C.Structure):
     class U(C.Union): _fields_ = [("ki", KI), ("pad", C.c_byte * 32)]
@@ -28,6 +34,10 @@ def key(vk=0, scan=0, flags=0):
     for up in (0, 2):
         i = IN(type=1); i.ki = KI(vk, scan, flags | up, 0, 0); u.SendInput(1, C.byref(i), C.sizeof(IN))
 def choose(name):
+    for again in range(3):
+        if os.path.exists(parts): break
+        s = u.GetDpiForWindow(C.c_void_p(u.FindWindowW("HarborDockSettings", None))) / 96
+        click(int(100 * s), int(113 * s), 1); click(int(100 * s), int(149 * s), 6)
     if not os.path.exists(parts):
         img = ImageGrab.grab(); send("lost", img.resize((img.width // 2, img.height // 2)))
         for f in glob.glob(cfgd + r"\*.log"): print("LOG", f, open(f, errors="replace").read()[-3000:])
@@ -59,7 +69,7 @@ config(); print("python", sys.version)
 resolution(1920, 1080)
 import platform
 if "Server" in platform.release():
-    p = start(); choose("day"); shot("miss-1-heif"); [print("LOG", open(f, errors="replace").read()[-600:]) for f in glob.glob(cfgd + r"\*.log")]; print("STATE heif-missing own", len(state().get("own", [])))
+    p = start(); choose("day"); shot("miss-1-heif"); print("STATE heif-missing own", len(state().get("own", [])))
     print(subprocess.run("winget install --id 9PMMSR1CGPWG --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity", shell=True, capture_output=True, text=True, errors="replace").stdout[-200:])
     time.sleep(5); choose("day"); shot("miss-2-hevc"); print("STATE hevc-missing own", len(state().get("own", []))); end(p)
     sys.exit()
