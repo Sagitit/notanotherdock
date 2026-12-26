@@ -16,6 +16,8 @@ pub(super) enum Wall {
 // The big picture's parts, as `Hit::Sample`s (under them: the screens).
 const SET: usize = 100;
 const HEART: usize = 101;
+/// The fits, from here (under it: the screens).
+const FITS: usize = 50;
 pub(super) const PICTURE: usize = 102;
 
 const GAP: f32 = 12.0;
@@ -24,30 +26,60 @@ const TILE: f32 = 156.0;
 const CHIP: f32 = 30.0;
 
 struct Parts {
-    /// The room for the picture, and the picture in it (narrower for a tall screen).
+    /// The room for the picture.
     frame: D2D_RECT_F,
-    picture: D2D_RECT_F,
     name: D2D_RECT_F,
     info: D2D_RECT_F,
     screens: D2D_RECT_F,
+    fits: D2D_RECT_F,
     button: D2D_RECT_F,
     heart: D2D_RECT_F,
 }
 
+/// A spring: where a value is and how fast it's going.
+type Spring = (f32, f32);
+
+/// One screen in the big picture: its frame and where the picture lies (left, top, right, bottom
+/// from the room's corner), and how much of it shows.
+#[derive(Clone, Copy)]
+pub(super) struct Pane {
+    frame: [Spring; 4],
+    image: [Spring; 4],
+    shows: Spring,
+}
+
 /// What moves on the page, from how it looked to how it's set now.
 pub(super) struct Motion {
-    /// The screens' pill (in screens from the left), the picture's shape and the part of it on
-    /// show: each where it is and how fast it's going.
-    screen: (f32, f32),
-    shape: (f32, f32),
-    pan: (f32, f32),
+    /// The screens' and fits' pills (in places from the left).
+    screen: Spring,
+    fit: Spring,
+    panes: Vec<Pane>,
+    /// How much of the hint about dragging shows.
+    hint: Spring,
     /// The big pictures on top of each other, the newest last, and how much of each shows.
     pictures: Vec<(String, f32)>,
     /// The collections' pill, from the card's corner: left, top, right, bottom.
-    chip: [(f32, f32); 4],
+    chip: [Spring; 4],
     tab: String,
     /// How much of the small pictures shows, after another collection is picked.
     tiles: f32,
+}
+
+/// Where the screens picked go in a room `w` x `h`: each one's frame and picture, from its corner.
+fn placed(hero: &wp::Hero, w: f32, h: f32) -> Vec<([f32; 4], [f32; 4])> {
+    let k = (w / hero.desk.0).min(h / hero.desk.1);
+    let (x, y) = ((w - hero.desk.0 * k) / 2.0, (h - hero.desk.1 * k) / 2.0);
+    // (A thin gap between screens side by side.)
+    let gap = if hero.panes.len() > 1 { 1.5 } else { 0.0 };
+    hero.panes
+        .iter()
+        .map(|(screen, image)| {
+            let (l, t) = (x + screen[0] * k, y + screen[1] * k);
+            let frame = [l + gap, t + gap, l + screen[2] * k - gap, t + screen[3] * k - gap];
+            let (il, it) = (l + image[0] * k, t + image[1] * k);
+            (frame, [il, it, il + image[2] * k, it + image[3] * k])
+        })
+        .collect()
 }
 
 /// How long one picture takes to fade into the next, and the small pictures to come in (ms).
@@ -107,15 +139,26 @@ impl Settings {
             self.motion.wall = None;
             return;
         }
-        let Some(hero) = self.rows.hero.as_ref() else { return };
-        let chip = self.chip_at();
         let still = self.wall_still();
+        let chip = self.chip_at();
+        let (w, h, _) = self.hero_size(self.column().1);
+        let Some(hero) = self.rows.hero.as_ref() else { return };
+        let targets = placed(hero, w, h);
+        let at = |v: [f32; 4]| v.map(|v| (v, 0.0));
         match self.motion.wall.as_mut().filter(|_| !still) {
             Some(m) => {
                 turn_to(&mut m.pictures, &hero.id);
+                // Another screen comes out of the first.
+                while m.panes.len() < targets.len() {
+                    let mut pane = m.panes[0];
+                    pane.shows = (0.0, 0.0);
+                    m.panes.push(pane);
+                }
                 // (A dragged picture stays under the pointer.)
                 if self.input.pan.is_some() {
-                    m.pan = (hero.pan, 0.0);
+                    for (pane, to) in m.panes.iter_mut().zip(&targets) {
+                        pane.image = at(to.1);
+                    }
                 }
                 if m.tab != self.rows.tab {
                     m.tab.clone_from(&self.rows.tab);
@@ -124,16 +167,17 @@ impl Settings {
                 if let Some(chip) = chip
                     && m.chip[2].0 == 0.0
                 {
-                    m.chip = chip.map(|v| (v, 0.0));
+                    m.chip = at(chip);
                 }
             }
             None => {
                 self.motion.wall = Some(Motion {
                     screen: (hero.screen as f32, 0.0),
-                    shape: (hero.shape, 0.0),
-                    pan: (hero.pan, 0.0),
+                    fit: (hero.fits.iter().position(|f| *f == hero.fit).unwrap_or(0) as f32, 0.0),
+                    panes: targets.iter().map(|t| Pane { frame: at(t.0), image: at(t.1), shows: (1.0, 0.0) }).collect(),
+                    hint: ((hero.room.0 + hero.room.1 > 1.0) as u8 as f32, 0.0),
                     pictures: vec![(hero.id.clone(), 1.0)],
-                    chip: chip.unwrap_or_default().map(|v| (v, 0.0)),
+                    chip: at(chip.unwrap_or_default()),
                     tab: self.rows.tab.clone(),
                     tiles: 1.0,
                 });
@@ -152,10 +196,27 @@ impl Settings {
         let Some(hero) = self.rows.hero.as_ref() else { return (moved, false) };
         let Some(m) = self.motion.wall.as_mut() else { return (moved, false) };
         let mut busy = false;
-        let before = (m.screen.0, m.shape.0, m.pan.0, m.pictures.last().map_or(1.0, |p| p.1));
-        busy |= step(&mut m.screen, hero.screen as f32, dt, 0.002);
-        busy |= step(&mut m.shape, hero.shape, dt, 0.002);
-        busy |= step(&mut m.pan, hero.pan, dt, 0.002);
+        let mut changed = false;
+        let mut go = |v: &mut Spring, to: f32, near: f32| {
+            let was = v.0;
+            busy |= step(v, to, dt, near);
+            changed |= was != v.0;
+        };
+        go(&mut m.screen, hero.screen as f32, 0.002);
+        go(&mut m.fit, hero.fits.iter().position(|f| *f == hero.fit).unwrap_or(0) as f32, 0.002);
+        go(&mut m.hint, (hero.room.0 + hero.room.1 > 1.0) as u8 as f32, 0.002);
+        let targets = placed(hero, w, h);
+        for (i, pane) in m.panes.iter_mut().enumerate() {
+            go(&mut pane.shows, (i < targets.len()) as u8 as f32, 0.002);
+            if let Some((frame, image)) = targets.get(i) {
+                for (v, to) in pane.frame.iter_mut().zip(frame) {
+                    go(v, *to, 0.3);
+                }
+                for (v, to) in pane.image.iter_mut().zip(image) {
+                    go(v, *to, 0.3);
+                }
+            }
+        }
         // The new picture fades in once it's here (its arrival wakes the page again).
         let key = |id: &str| (id.to_string(), w.round() as u32, h.round() as u32);
         if let Some(top) = m.pictures.last_mut()
@@ -164,11 +225,12 @@ impl Settings {
         {
             top.1 = (top.1 + dt / FADE_MS).min(1.0);
             busy |= top.1 < 1.0;
+            changed = true;
         }
         if m.pictures.last().is_some_and(|p| p.1 >= 1.0) {
             m.pictures.drain(..m.pictures.len() - 1);
         }
-        if before != (m.screen.0, m.shape.0, m.pan.0, m.pictures.last().map_or(1.0, |p| p.1)) {
+        if changed {
             moved.push("wp_hero");
         }
         if let Some(chip) = chip {
@@ -201,26 +263,40 @@ impl Settings {
         (w, (w * 9.0 / 16.0).round(), beside)
     }
 
-    fn hero_parts(&self, card: D2D_RECT_F, shape: f32) -> Parts {
+    /// How tall the column beside the picture is.
+    fn side_height(&self) -> f32 {
+        let many = self.rows.hero.as_ref().is_some_and(|h| h.screens.len() > 1);
+        (if many { 178.0 } else { 140.0 }) * self.s
+    }
+
+    fn hero_parts(&self, card: D2D_RECT_F) -> Parts {
         let s = self.s;
+        let many = self.rows.hero.as_ref().is_some_and(|h| h.screens.len() > 1);
         let (w, h, beside) = self.hero_size(card.right - card.left);
         let (x, y) = (card.left + self.inset(), card.top + 12.0 * s);
         let frame = rect(x, y, x + w, y + h);
-        let narrow = (h * shape).round().min(w);
-        let picture = rect(x + ((w - narrow) / 2.0).round(), y, x + ((w - narrow) / 2.0).round() + narrow, y + h);
         let right = card.right - self.inset();
-        let (left, top) = if beside { (frame.right + 18.0 * s, y + (h / 2.0 - 78.0 * s).max(0.0)) } else { (x, frame.bottom + 14.0 * s) };
+        let (left, top) = if beside { (frame.right + 18.0 * s, y + 8.0 * s + ((h - self.side_height()) / 2.0).max(0.0)) } else { (x, frame.bottom + 36.0 * s) };
         let screens = rect(left, top + 56.0 * s, right, top + 86.0 * s);
-        let button = rect(left, top + 98.0 * s, left + (right - left - 46.0 * s).min(170.0 * s), top + 132.0 * s);
+        let fits_top = if many { top + 94.0 * s } else { screens.top };
+        let fits = rect(left, fits_top, right, fits_top + 30.0 * s);
+        let button = rect(left, fits.bottom + 12.0 * s, left + (right - left - 46.0 * s).min(170.0 * s), fits.bottom + 46.0 * s);
         Parts {
             frame,
-            picture,
             name: rect(left, top - 8.0 * s, right, top + 30.0 * s),
             info: rect(left, top + 30.0 * s, right, top + 50.0 * s),
             screens,
+            fits,
             button,
             heart: rect(button.right + 10.0 * s, button.top, button.right + 44.0 * s, button.bottom),
         }
+    }
+
+    /// The `k`th of `count` places on a segmented bar.
+    fn segment(&self, bar: D2D_RECT_F, k: usize, count: usize) -> D2D_RECT_F {
+        let each = (bar.right - bar.left).min(320.0 * self.s) / count.max(1) as f32;
+        let x = bar.left + k as f32 * each;
+        rect(x, bar.top, x + each, bar.bottom)
     }
 
     /// Where each collection's button sits, wrapping like words.
@@ -269,8 +345,8 @@ impl Settings {
         match wall {
             Wall::Hero => {
                 let (_, h, beside) = self.hero_size(width);
-                let tall = self.rows.hero.as_ref().is_some_and(|h| h.tallest < 1.7);
-                h + if beside { 24.0 } else { 172.0 } * s + if tall { 20.0 * s } else { 0.0 }
+                // (The hint's line is always kept, so nothing below ever moves.)
+                if beside { h.max(self.side_height()) + 44.0 * s } else { h + 56.0 * s + self.side_height() }
             }
             Wall::Chips(chips) => self.chip_rects(card, chips).last().map_or(0.0, |r| r.bottom + 10.0 * s),
             Wall::Tiles(ids) => {
@@ -286,17 +362,14 @@ impl Settings {
         match wall {
             Wall::Hero => {
                 let hero = self.rows.hero.as_ref()?;
-                let parts = self.hero_parts(card, hero.shape);
+                let parts = self.hero_parts(card);
                 match k {
                     SET => hero.can_set.then_some(parts.button),
                     HEART => Some(parts.heart),
-                    // (Only a picture wider than the screen has anything to drag to.)
-                    PICTURE => (hero.shape < 1.7).then_some(parts.picture),
-                    k if k < hero.screens.len() && hero.screens.len() > 1 => {
-                        let each = (parts.screens.right - parts.screens.left).min(300.0 * s) / hero.screens.len() as f32;
-                        let x = parts.screens.left + k as f32 * each;
-                        Some(rect(x, parts.screens.top, x + each, parts.screens.bottom))
-                    }
+                    // (Only a picture bigger than its screen has anything to drag to.)
+                    PICTURE => (hero.room.0 + hero.room.1 > 1.0).then_some(parts.frame),
+                    k if k >= FITS => (k - FITS < hero.fits.len()).then(|| self.segment(parts.fits, k - FITS, hero.fits.len())),
+                    k if k < hero.screens.len() && hero.screens.len() > 1 => Some(self.segment(parts.screens, k, hero.screens.len())),
                     _ => None,
                 }
             }
@@ -327,6 +400,11 @@ impl Settings {
                 SET => wp::set_picked(),
                 HEART => wp::toggle_saved(),
                 PICTURE => {}
+                k if k >= FITS => {
+                    if let Some(fit) = self.rows.hero.as_ref().and_then(|h| h.fits.get(k - FITS)) {
+                        wp::set_fit(*fit);
+                    }
+                }
                 k => wp::set_screen(k),
             },
             Wall::Chips(chips) => {
@@ -346,13 +424,13 @@ impl Settings {
         self.draw();
     }
 
-    /// A tall screen's picture dragged from `from` (the pointer and the part shown then) to `x`.
-    pub(super) fn wall_drag(&mut self, from: (f32, f32), x: f32) {
+    /// The picture dragged from `from` (the pointer and the part shown then) to `x`, `y`.
+    pub(super) fn wall_drag(&mut self, from: (f32, f32, f32, f32), x: f32, y: f32) {
         let Some(hero) = self.rows.hero.as_ref() else { return };
-        let (_, h, _) = self.hero_size(self.column().1);
-        // What the screen doesn't show, at the big picture's size.
-        let spare = (h * 16.0 / 9.0 - h * hero.shape).max(1.0);
-        wp::drag_to(from.1 - (x - from.0) / spare);
+        let (w, h, _) = self.hero_size(self.column().1);
+        let k = (w / hero.desk.0).min(h / hero.desk.1);
+        let moved = |from: f32, by: f32, room: f32| if room > 1.0 { from - by / (room * k) } else { from };
+        wp::drag_to(moved(from.2, x - from.0, hero.room.0), moved(from.3, y - from.1, hero.room.1));
         self.draw();
     }
 
@@ -404,63 +482,66 @@ impl Settings {
         let centre = DWRITE_TEXT_ALIGNMENT_CENTER;
         match wall {
             Wall::Hero => {
-                let Some(hero) = self.rows.hero.as_ref() else { return Ok(()) };
-                let (shape, pan) = moving.map_or((hero.shape, hero.pan), |m| (m.shape.0, m.pan.0.clamp(0.0, 1.0)));
-                let parts = self.hero_parts(card, shape);
-                let p = parts.picture;
-                fill(p, round, pal.text, 0.07)?;
-                // (A tall screen's is the whole wide picture, moved along behind its frame.)
+                let (Some(hero), Some(moving)) = (self.rows.hero.as_ref(), moving) else { return Ok(()) };
+                let parts = self.hero_parts(card);
                 let whole = parts.frame;
-                let shown = [(hero.id.clone(), 1.0)];
-                for (id, shows) in moving.map_or(&shown[..], |m| &m.pictures) {
-                    let Some(bitmap) = self.wall_bitmap(ctx, id, whole) else { continue };
-                    // The picture fills the screen's shape; what's cut off depends on where it was dragged.
-                    let (w, h) = (p.right - p.left, p.bottom - p.top);
-                    let k = (w / (whole.right - whole.left)).max(h / (whole.bottom - whole.top));
-                    let (bw, bh) = ((whole.right - whole.left) * k, (whole.bottom - whole.top) * k);
-                    let at = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: p.left - (bw - w) * pan, M32: p.top - (bh - h) / 2.0 };
-                    unsafe {
-                        let paint = ctx.CreateBitmapBrush(&bitmap, None, Some(&D2D1_BRUSH_PROPERTIES { opacity: a * smooth(*shows), transform: at }))?;
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: p, radiusX: round, radiusY: round }, &paint);
+                let black = rgba(0.0, 0.0, 0.0, 1.0);
+                for pane in moving.panes.iter().filter(|p| p.shows.0 > 0.01) {
+                    let shows = pane.shows.0.clamp(0.0, 1.0);
+                    let on_room = |v: &[Spring; 4]| rect(whole.left + v[0].0, whole.top + v[1].0, whole.left + v[2].0, whole.top + v[3].0);
+                    let (p, image) = (on_room(&pane.frame), on_room(&pane.image));
+                    let rounded = D2D1_ROUNDED_RECT { rect: p, radiusX: round, radiusY: round };
+                    // (What the picture doesn't cover is black, as on the screen.)
+                    fill(p, round, black, shows)?;
+                    for (id, faded) in &moving.pictures {
+                        let Some(bitmap) = self.wall_bitmap(ctx, id, whole) else { continue };
+                        unsafe {
+                            let size = bitmap.GetPixelSize();
+                            let at = Matrix3x2 { M11: (image.right - image.left) / size.width as f32, M12: 0.0, M21: 0.0, M22: (image.bottom - image.top) / size.height as f32, M31: image.left, M32: image.top };
+                            let paint = ctx.CreateBitmapBrush(&bitmap, None, Some(&D2D1_BRUSH_PROPERTIES { opacity: a * shows * smooth(*faded), transform: at }))?;
+                            ctx.PushAxisAlignedClip(&image, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                            ctx.FillRoundedRectangle(&rounded, &paint);
+                            ctx.PopAxisAlignedClip();
+                        }
+                    }
+                    // A little dock, so it looks like the desktop will.
+                    let app = ((p.right - p.left) * 0.035).max(5.0 * s).min(15.0 * s);
+                    let wide = 4.0 * app + 3.0 * app * 0.35 + app;
+                    let x = ((p.left + p.right - wide) / 2.0).round();
+                    let dock = rect(x, p.bottom - app * 2.6, x + wide, p.bottom - app * 0.7);
+                    fill(dock, app * 0.6, white, 0.28 * shows)?;
+                    for (n, c) in [(0.23, 0.63, 1.0), (1.0, 0.7, 0.25), (0.3, 0.82, 0.49), (0.77, 0.48, 1.0)].into_iter().enumerate() {
+                        let x = dock.left + app * 0.5 + n as f32 * app * 1.35;
+                        fill(rect(x, dock.top + app * 0.45, x + app, dock.top + app * 1.45), app * 0.28, rgba(c.0, c.1, c.2, 1.0), shows)?;
                     }
                 }
-                // A little dock, so it looks like the desktop will.
-                let app = ((p.right - p.left) * 0.035).max(7.0 * s).min(15.0 * s);
-                let wide = 4.0 * app + 3.0 * app * 0.35 + app;
-                let x = ((p.left + p.right - wide) / 2.0).round();
-                let dock = rect(x, p.bottom - app * 2.6, x + wide, p.bottom - app * 0.7);
-                fill(dock, app * 0.6, white, 0.28)?;
-                for (n, c) in [(0.23, 0.63, 1.0), (1.0, 0.7, 0.25), (0.3, 0.82, 0.49), (0.77, 0.48, 1.0)].into_iter().enumerate() {
-                    let x = dock.left + app * 0.5 + n as f32 * app * 1.35;
-                    fill(rect(x, dock.top + app * 0.45, x + app, dock.top + app * 1.45), app * 0.28, rgba(c.0, c.1, c.2, 1.0), 1.0)?;
-                }
-                // Its room is kept while any screen is tall: it only fades.
-                if hero.tallest < 1.7 {
-                    let shows = ((16.0 / 9.0 - shape) / (16.0 / 9.0 - hero.tallest)).clamp(0.0, 1.0);
-                    let r = rect(parts.frame.left, parts.frame.bottom + 2.0 * s, card.right, parts.frame.bottom + 22.0 * s);
-                    let ink = D2D1_COLOR_F { a: pal.text2.a * shows, ..pal.text2 };
-                    text("Drag the picture to choose what the screen shows.", &f.caption, r, ink, lead)?;
-                }
-                let named = moving.and_then(|m| m.pictures.last()).map_or(1.0, |p| smooth(p.1));
+                // Its room is always kept: it only fades.
+                let hint = D2D1_COLOR_F { a: pal.text2.a * moving.hint.0.clamp(0.0, 1.0), ..pal.text2 };
+                let line = rect(whole.left, whole.bottom + 4.0 * s, card.right, whole.bottom + 24.0 * s);
+                text("Drag the picture to choose what shows.", &f.caption, line, hint, lead)?;
+                let named = moving.pictures.last().map_or(1.0, |p| smooth(p.1));
                 let faded = |c: D2D1_COLOR_F| D2D1_COLOR_F { a: c.a * named, ..c };
                 text(&hero.name, &f.title, parts.name, faded(pal.text), lead)?;
                 text(&hero.info, &f.caption, parts.info, faded(pal.text2), lead)?;
-                if hero.screens.len() > 1 {
-                    let all = (0..hero.screens.len()).filter_map(|k| self.wall_part(wall, card, k)).fold(None, |all, r| Some(join(all, r)));
-                    if let Some(all) = all {
-                        fill(all, 15.0 * s, pal.text, 0.08)?;
+                let fit_names: Vec<&str> = hero.fits.iter().map(|f| f.name()).collect();
+                let screen_names: Vec<&str> = hero.screens.iter().map(String::as_str).collect();
+                let bars = [(parts.screens, screen_names, 0, hero.screen, moving.screen.0), (parts.fits, fit_names, FITS, hero.fits.iter().position(|f| *f == hero.fit).unwrap_or(0), moving.fit.0)];
+                for (bar, names, first, on, at) in bars {
+                    let count = names.len();
+                    if count < 2 {
+                        continue;
                     }
-                    if let (Some(first), Some(second)) = (self.wall_part(wall, card, 0), self.wall_part(wall, card, 1)) {
-                        let by = (second.left - first.left) * moving.map_or(hero.screen as f32, |m| m.screen.0);
-                        fill(rect(first.left + by + 2.0 * s, first.top + 2.0 * s, first.right + by - 2.0 * s, first.bottom - 2.0 * s), 13.0 * s, pal.text, 0.2)?;
-                    }
-                    for (k, name) in hero.screens.iter().enumerate() {
-                        let Some(r) = self.wall_part(wall, card, k) else { continue };
-                        let pill = rect(r.left + 2.0 * s, r.top + 2.0 * s, r.right - 2.0 * s, r.bottom - 2.0 * s);
-                        if k != hero.screen {
-                            fill(pill, 13.0 * s, pal.text, 0.06 * self.glow(Hit::Sample(i, k)))?;
+                    let all = rect(bar.left, bar.top, self.segment(bar, count - 1, count).right, bar.bottom);
+                    fill(all, 15.0 * s, pal.text, 0.08)?;
+                    let place = self.segment(bar, 0, count);
+                    let by = (place.right - place.left) * at.clamp(0.0, (count - 1) as f32);
+                    fill(rect(place.left + by + 2.0 * s, place.top + 2.0 * s, place.right + by - 2.0 * s, place.bottom - 2.0 * s), 13.0 * s, pal.text, 0.2)?;
+                    for (k, name) in names.iter().enumerate() {
+                        let r = self.segment(bar, k, count);
+                        if k != on {
+                            fill(rect(r.left + 2.0 * s, r.top + 2.0 * s, r.right - 2.0 * s, r.bottom - 2.0 * s), 13.0 * s, pal.text, 0.06 * self.glow(Hit::Sample(i, first + k)))?;
                         }
-                        text(name, &f.caption, pill, pal.text, centre)?;
+                        text(name, &f.caption, r, pal.text, centre)?;
                     }
                 }
                 let held = self.input.pressed == Some(Hit::Sample(i, SET));

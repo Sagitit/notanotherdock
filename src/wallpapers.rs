@@ -57,13 +57,92 @@ struct List {
     wallpapers: Vec<Item>,
 }
 
+/// How a picture is put on a screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fit {
+    #[default]
+    Fill,
+    Fit,
+    Stretch,
+    Center,
+    /// One picture over all the screens together.
+    Across,
+}
+
+impl Fit {
+    pub fn name(self) -> &'static str {
+        match self {
+            Fit::Fill => "Fill",
+            Fit::Fit => "Fit",
+            Fit::Stretch => "Stretch",
+            Fit::Center => "Center",
+            Fit::Across => "Across",
+        }
+    }
+}
+
 /// What's on one screen.
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Shown {
     id: String,
     /// Which part of a picture wider than the screen shows: 0 its left edge, 1 its right.
     pan: f32,
+    /// The same for one taller than the screen: 0 its top, 1 its bottom.
+    tilt: f32,
+    fit: Fit,
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        Shown { id: String::new(), pan: 0.5, tilt: 0.5, fit: Fit::Fill }
+    }
+}
+
+/// A rectangle on the desktop: left, top, width, height.
+pub type Area = [f32; 4];
+
+fn area(r: &RECT) -> Area {
+    [r.left as f32, r.top as f32, (r.right - r.left).max(1) as f32, (r.bottom - r.top).max(1) as f32]
+}
+
+/// The smallest area holding them all.
+fn around(all: &[Area]) -> Area {
+    let Some(first) = all.first() else { return [0.0, 0.0, 1.0, 1.0] };
+    let [l, t, r, b] = all.iter().fold([first[0], first[1], first[0], first[1]], |m, a| [m[0].min(a[0]), m[1].min(a[1]), m[2].max(a[0] + a[2]), m[3].max(a[1] + a[3])]);
+    [l, t, r - l, b - t]
+}
+
+/// Where a picture of `pic`'s size lies on `screen` (from the screen's corner: left, top, width,
+/// height), and how much of it is off to each side to drag to. `all`: every screen together.
+pub fn lay(pic: (f32, f32), screen: Area, all: Area, fit: Fit, pan: (f32, f32)) -> (Area, (f32, f32)) {
+    let (sw, sh) = (screen[2], screen[3]);
+    // In a box of this size: moved by `pan` where it's bigger, else in the middle.
+    let place = |w: f32, h: f32, bw: f32, bh: f32| {
+        let at = |size: f32, room: f32, pan: f32| if size > room { -(size - room) * pan } else { (room - size) / 2.0 };
+        ([at(w, bw, pan.0), at(h, bh, pan.1), w, h], ((w - bw).max(0.0), (h - bh).max(0.0)))
+    };
+    let scaled = |k: f32| ((pic.0 * k).round(), (pic.1 * k).round());
+    match fit {
+        Fit::Fill => {
+            let (w, h) = scaled((sw / pic.0).max(sh / pic.1));
+            place(w, h, sw, sh)
+        }
+        Fit::Fit => {
+            let (w, h) = scaled((sw / pic.0).min(sh / pic.1));
+            place(w, h, sw, sh)
+        }
+        Fit::Stretch => ([0.0, 0.0, sw, sh], (0.0, 0.0)),
+        Fit::Center => place(pic.0, pic.1, sw, sh),
+        Fit::Across => {
+            let (w, h) = scaled((all[2] / pic.0).max(all[3] / pic.1));
+            let (mut r, room) = place(w, h, all[2], all[3]);
+            r[0] -= screen[0] - all[0];
+            r[1] -= screen[1] - all[1];
+            (r, room)
+        }
+    }
 }
 
 /// What's remembered between runs.
@@ -75,6 +154,8 @@ struct State {
     saved: Vec<String>,
     daily: bool,
     from_saved: bool,
+    /// The last one was put on all the screens at once.
+    both: bool,
     /// When the daily change last happened (seconds since 1970).
     changed: u64,
     /// By the screen's Windows name.
@@ -88,9 +169,11 @@ struct Store {
     tab: String,
     /// The wallpaper in the big picture.
     pick: String,
+    /// The screen picked, from the left; one past the last is all of them.
     screen: usize,
-    /// The part dragged to and not yet put on the screen.
-    pan: Option<f32>,
+    /// The part dragged to and the fit picked, not yet put on the screen.
+    pan: Option<(f32, f32)>,
+    fit: Option<Fit>,
     checking: bool,
     checked: Option<Instant>,
     failed: bool,
@@ -112,12 +195,13 @@ static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
     let state: State = std::fs::read(dir().join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let items = std::fs::read(dir().join("list.json")).ok().and_then(|b| parse(&b, &source()).ok()).unwrap_or_default();
     Mutex::new(Store {
+        screen: if state.both { usize::MAX } else { 0 },
         state,
         items,
         tab: String::new(),
         pick: String::new(),
-        screen: 0,
         pan: None,
+        fit: None,
         checking: false,
         checked: None,
         failed: false,
@@ -333,6 +417,7 @@ pub fn close() {
     s.queued.clear();
     s.queue.clear();
     s.pan = None;
+    s.fit = None;
     s.set_failed = false;
 }
 
@@ -352,7 +437,6 @@ pub fn new_count() -> usize {
 
 pub struct Screen {
     pub name: String,
-    pub size: (u32, u32),
 }
 
 /// The screens, left to right.
@@ -365,7 +449,7 @@ pub fn screens() -> Vec<Screen> {
         .map(|(i, d)| {
             let size = ((d.rect.right - d.rect.left).max(1) as u32, (d.rect.bottom - d.rect.top).max(1) as u32);
             let shape = if size.1 > size.0 { " (tall)" } else { "" };
-            Screen { name: if many { format!("Screen {}{shape}", i + 1) } else { "This screen".into() }, size }
+            Screen { name: if many { format!("Screen {}{shape}", i + 1) } else { "This screen".into() } }
         })
         .collect()
 }
@@ -461,17 +545,25 @@ pub struct Hero {
     pub id: String,
     pub name: String,
     pub info: String,
+    /// What can be picked: each screen, and all of them when there's more than one.
     pub screens: Vec<String>,
     pub screen: usize,
-    /// The screen's width over its height.
-    pub shape: f32,
-    /// The narrowest of all the screens' shapes.
-    pub tallest: f32,
-    pub pan: f32,
+    pub fits: Vec<Fit>,
+    pub fit: Fit,
+    /// The screens picked: each one's place among them, and where the picture lies on it.
+    pub panes: Vec<(Area, Area)>,
+    /// All of those together.
+    pub desk: (f32, f32),
+    pub pan: (f32, f32),
+    /// How much of the picture is off the screen to each side (desktop pixels).
+    pub room: (f32, f32),
     pub button: &'static str,
     pub can_set: bool,
     pub saved: bool,
 }
+
+/// The size every picture on the site has (its list's builder sees to it).
+const PICTURE_SIZE: (f32, f32) = (3840.0, 2160.0);
 
 /// Asks the desktop for its screens on another thread. Never on the window's own: the question
 /// goes to Explorer, and Windows throws away a click on minimize, maximize or close that's
@@ -511,24 +603,49 @@ fn monitors() -> Vec<(String, RECT)> {
 
 /// The big picture: the one picked, else the one on the screen, else the first.
 pub fn hero() -> Option<Hero> {
-    let screens = screens();
-    let mut s = store();
-    let monitors = s.monitors.clone();
-    let screen = s.screen.min(screens.len().saturating_sub(1));
-    s.screen = screen;
-    let on = monitors.get(screen).and_then(|m| s.state.screens.get(&m.0)).cloned().unwrap_or_default();
-    let item = s.items.iter().find(|i| i.id == s.pick).or_else(|| s.items.iter().find(|i| i.id == on.id)).or_else(|| s.items.first())?.clone();
-    let size = screens.get(screen)?.size;
+    let names = screens();
+    let displays: Vec<Area> = crate::dock::list_displays().iter().map(|d| area(&d.rect)).collect();
+    let s = store();
+    let count = displays.len().min(names.len());
+    if count == 0 {
+        return None;
+    }
+    let screen = s.screen.min(if count > 1 { count } else { 0 });
+    let both = screen == count;
+    let picked: Vec<usize> = if both { (0..count).collect() } else { vec![screen] };
+    let on: Vec<Shown> = picked
+        .iter()
+        .map(|&i| s.monitors.get(i).and_then(|m| s.state.screens.get(&m.0)).cloned().unwrap_or_default())
+        .collect();
+    let first = on.first()?.clone();
+    let item = s.items.iter().find(|i| i.id == s.pick).or_else(|| s.items.iter().find(|i| i.id == first.id)).or_else(|| s.items.first())?.clone();
+    let fit = match s.fit.unwrap_or(first.fit) {
+        Fit::Across if !both => Fit::Fill,
+        fit => fit,
+    };
+    let pan = s.pan.unwrap_or(if first.id == item.id { (first.pan, first.tilt) } else { (0.5, 0.5) });
+    let near = |a: f32, b: f32| (a - b).abs() < 0.005;
+    let is_on = on.iter().all(|x| x.id == item.id && x.fit == fit && near(x.pan, pan.0) && near(x.tilt, pan.1));
+    let chosen: Vec<Area> = picked.iter().map(|&i| displays[i]).collect();
+    let desk = around(&chosen);
+    let every = around(&displays);
+    let mut room = (0.0f32, 0.0f32);
+    let panes = chosen
+        .iter()
+        .map(|a| {
+            let (image, off) = lay(PICTURE_SIZE, *a, every, fit, pan);
+            room = (room.0.max(off.0), room.1.max(off.1));
+            ([a[0] - desk[0], a[1] - desk[1], a[2], a[3]], image)
+        })
+        .collect();
     let kept = dir().join("full").join(&item.id).exists();
-    let pan = s.pan.unwrap_or(if on.id == item.id { on.pan } else { 0.5 });
-    let is_on = on.id == item.id && (pan - on.pan).abs() < 0.005;
     let busy = s.busy.is_some();
     let button = if s.busy.as_deref() == Some(&item.id) {
         if kept { "Setting it" } else { "Downloading" }
     } else if s.set_failed {
         "Try again"
     } else if is_on {
-        "On this screen"
+        if both { if count == 2 { "On both screens" } else { "On all screens" } } else { "On this screen" }
     } else {
         "Set as wallpaper"
     };
@@ -546,17 +663,28 @@ pub fn hero() -> Option<Hero> {
     if kept {
         info.push("on this PC".into());
     }
+    let mut screens: Vec<String> = names.into_iter().take(count).map(|s| s.name).collect();
+    let mut fits = vec![Fit::Fill, Fit::Fit, Fit::Stretch, Fit::Center];
+    if count > 1 {
+        screens.push(if count == 2 { "Both screens" } else { "All screens" }.into());
+    }
+    if both {
+        fits.push(Fit::Across);
+    }
     Some(Hero {
         saved: s.state.saved.contains(&item.id),
         can_set: !busy && !is_on,
         id: item.id,
         name: item.name,
         info: info.join(", "),
-        tallest: screens.iter().map(|s| s.size.0 as f32 / s.size.1 as f32).fold(f32::MAX, f32::min),
-        screens: screens.into_iter().map(|s| s.name).collect(),
+        screens,
         screen,
-        shape: size.0 as f32 / size.1 as f32,
+        fits,
+        fit,
+        panes,
+        desk: (desk[2], desk[3]),
         pan,
+        room,
         button,
     })
 }
@@ -586,10 +714,17 @@ pub fn set_screen(screen: usize) {
     let mut s = store();
     s.screen = screen;
     s.pan = None;
+    s.fit = None;
 }
 
-pub fn drag_to(pan: f32) {
-    store().pan = Some(pan.clamp(0.0, 1.0));
+pub fn set_fit(fit: Fit) {
+    let mut s = store();
+    s.fit = Some(fit);
+    s.pan = None;
+}
+
+pub fn drag_to(pan: f32, tilt: f32) {
+    store().pan = Some((pan.clamp(0.0, 1.0), tilt.clamp(0.0, 1.0)));
 }
 
 pub fn set_tab(tab: &str) {
@@ -698,7 +833,8 @@ fn small((id, w, h): &(String, u32, u32), url: &str) -> Result<Picture, String> 
             bytes
         }
     };
-    cut(&bytes, *w, *h, 0.5).map(|pixels| Picture { pixels, w: *w, h: *h }).map_err(|e| {
+    let screen = [0.0, 0.0, *w as f32, *h as f32];
+    cut(&bytes, *w, *h, |pic| lay(pic, screen, screen, Fit::Fill, (0.5, 0.5)).0).map(|pixels| Picture { pixels, w: *w, h: *h }).map_err(|e| {
         let _ = std::fs::remove_file(&path);
         e.to_string()
     })
@@ -706,17 +842,9 @@ fn small((id, w, h): &(String, u32, u32), url: &str) -> Result<Picture, String> 
 
 // ---------------------------------------------------------------- putting one up
 
-/// Where a `w` x `h` picture covering a `tw` x `th` screen is cut: its size once scaled, and the
-/// corner the screen's part starts at.
-fn crop(w: u32, h: u32, tw: u32, th: u32, pan: f32) -> (u32, u32, u32, u32) {
-    let k = (tw as f64 / w.max(1) as f64).max(th as f64 / h.max(1) as f64);
-    let (sw, sh) = (((w as f64 * k).ceil() as u32).max(tw), ((h as f64 * k).ceil() as u32).max(th));
-    let pan = pan.clamp(0.0, 1.0);
-    (sw, sh, ((sw - tw) as f32 * pan).round() as u32, (sh - th) / 2)
-}
+// ---------------------------------------------------------------- putting one up
 
-/// The picture in `bytes`, filling `tw` x `th`: BGRA pixels.
-fn cut(bytes: &[u8], tw: u32, th: u32, pan: f32) -> windows::core::Result<Vec<u8>> {
+fn cut(bytes: &[u8], tw: u32, th: u32, at: impl Fn((f32, f32)) -> Area) -> windows::core::Result<Vec<u8>> {
     let stream = InMemoryRandomAccessStream::new()?;
     let writer = DataWriter::CreateDataWriter(&stream)?;
     writer.WriteBytes(bytes)?;
@@ -729,20 +857,35 @@ fn cut(bytes: &[u8], tw: u32, th: u32, pan: f32) -> windows::core::Result<Vec<u8
     if w < 1 || h < 1 || w > 16_384 || h > 16_384 {
         return Err(Error::from(E_FAIL));
     }
-    let (sw, sh, x, y) = crop(w, h, tw, th, pan);
+    let [x, y, sw, sh] = at((w as f32, h as f32)).map(|v| v.round() as i64);
+    // The part of the screen the picture covers; the rest is black.
+    let (left, top) = (x.max(0), y.max(0));
+    let (wide, high) = ((x + sw).min(tw as i64) - left, (y + sh).min(th as i64) - top);
+    if wide < 1 || high < 1 || sw > 32_768 || sh > 32_768 {
+        return Err(Error::from(E_FAIL));
+    }
     let transform = BitmapTransform::new()?;
     transform.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
-    transform.SetScaledWidth(sw)?;
-    transform.SetScaledHeight(sh)?;
-    transform.SetBounds(BitmapBounds { X: x, Y: y, Width: tw, Height: th })?;
+    transform.SetScaledWidth(sw as u32)?;
+    transform.SetScaledHeight(sh as u32)?;
+    transform.SetBounds(BitmapBounds { X: (left - x) as u32, Y: (top - y) as u32, Width: wide as u32, Height: high as u32 })?;
     let data = decoder
         .GetPixelDataTransformedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Ignore, &transform, ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage)?
         .get()?;
     let px = data.DetachPixelData()?.to_vec();
-    if px.len() != tw as usize * th as usize * 4 {
+    let (wide, high) = (wide as usize, high as usize);
+    if px.len() != wide * high * 4 {
         return Err(Error::from(E_FAIL));
     }
-    Ok(px)
+    if wide == tw as usize && high == th as usize {
+        return Ok(px);
+    }
+    let mut whole = [0u8, 0, 0, 255].repeat(tw as usize * th as usize);
+    for (row, line) in px.chunks_exact(wide * 4).enumerate() {
+        let from = ((top as usize + row) * tw as usize + left as usize) * 4;
+        whole[from..from + wide * 4].copy_from_slice(line);
+    }
+    Ok(whole)
 }
 
 fn png(pixels: &[u8], w: u32, h: u32) -> windows::core::Result<Vec<u8>> {
@@ -771,15 +914,18 @@ fn full(item: &Item) -> Result<Vec<u8>, String> {
 }
 
 /// Puts `item` on the screen called `monitor`, showing the part at `pan`.
-fn put_up(item: &Item, monitor: &str, area: RECT, pan: f32) -> Result<(), String> {
+fn put_up(item: &Item, monitor: &str, screen: Area, every: Area, how: &Shown) -> Result<(), String> {
     let bytes = full(item)?;
-    let (w, h) = ((area.right - area.left).max(1) as u32, (area.bottom - area.top).max(1) as u32);
-    // Windows is handed a picture the screen's own size, so it can't cut it anywhere else.
+    let (w, h) = (screen[2] as u32, screen[3] as u32);
+    // Windows is handed a picture the screen's own size, so it can't fit or cut it its own way:
+    // each screen keeps its own fit. From the original, and kept without loss.
     // (A new name each time: Windows keeps what it has for a name it knows.)
+    let at = |pic| lay(pic, screen, every, how.fit, (how.pan, how.tilt)).0;
+    let [x, y, sw, sh] = at(PICTURE_SIZE);
     let folder = dir().join("applied");
-    let path = folder.join(format!("{}-{w}x{h}-{}.png", item.id, (pan * 1000.0).round() as u32));
+    let path = folder.join(format!("{}-{w}x{h}-{x}_{y}_{sw}x{sh}.png", item.id));
     if !path.exists() {
-        let made = cut(&bytes, w, h, pan).and_then(|px| png(&px, w, h)).map_err(|e| {
+        let made = cut(&bytes, w, h, at).and_then(|px| png(&px, w, h)).map_err(|e| {
             let _ = std::fs::remove_file(dir().join("full").join(&item.id));
             e.to_string()
         })?;
@@ -794,7 +940,7 @@ fn put_up(item: &Item, monitor: &str, area: RECT, pan: f32) -> Result<(), String
         wall.SetWallpaper(&HSTRING::from(monitor), &HSTRING::from(path.as_os_str())).map_err(|e| e.to_string())?;
     }
     let mut s = store();
-    s.state.screens.insert(monitor.into(), Shown { id: item.id.clone(), pan });
+    s.state.screens.insert(monitor.into(), Shown { id: item.id.clone(), ..how.clone() });
     save(&s.state);
     // The pictures made for what was on a screen before are done with.
     let used: Vec<String> = s.state.screens.values().map(|x| format!("{}-", x.id)).collect();
@@ -814,27 +960,66 @@ pub fn set_picked() {
     s.busy = Some(item.id.clone());
     s.set_failed = false;
     s.pick = item.id.clone();
+    let both = hero.screens.len() > 1 && hero.screen == hero.screens.len() - 1;
+    s.state.both = both;
+    let how = Shown { id: item.id.clone(), pan: hero.pan.0, tilt: hero.pan.1, fit: hero.fit };
     let started = spawn("wallpaper", move || {
-        let result = match monitors().get(hero.screen) {
-            Some((monitor, area)) => put_up(&item, monitor, *area, hero.pan),
-            None => Err("the screen has gone".into()),
-        };
+        let found = monitors();
+        let every = around(&found.iter().map(|m| area(&m.1)).collect::<Vec<_>>());
+        let mut result = if both || found.len() > hero.screen { Ok(()) } else { Err("the screen has gone".to_string()) };
+        for (i, (monitor, r)) in found.iter().enumerate() {
+            if both || i == hero.screen {
+                result = result.and(put_up(&item, monitor, area(r), every, &how));
+            }
+        }
         {
             let mut s = store();
             s.busy = None;
             match result {
-                Ok(()) => s.pan = None,
+                Ok(()) => (s.pan, s.fit) = (None, None),
                 Err(e) => {
                     s.set_failed = true;
                     crate::health::log(&format!("wallpaper: {e}"));
                 }
             }
         }
+        count_disk();
         notify();
     });
     if !started {
         s.busy = None;
     }
+}
+
+/// Screens came, went or changed size. Windows keeps each one's own picture; one that goes over
+/// all of them is cut for how they were, so it's cut again.
+pub fn screens_changed() {
+    let across = store().state.screens.values().find(|x| x.fit == Fit::Across).cloned();
+    let Some(how) = across else { return };
+    spawn("wallpaper over the screens", move || {
+        let found = monitors();
+        // (Not if a picture was since chosen elsewhere.)
+        let ours = dir().join("applied");
+        let still_ours = unsafe {
+            CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL).is_ok_and(|wall| {
+                found.iter().any(|m| {
+                    wall.GetWallpaper(&HSTRING::from(m.0.as_str())).is_ok_and(|p| {
+                        let path = p.to_string().unwrap_or_default();
+                        CoTaskMemFree(Some(p.0 as *const _));
+                        Path::new(&path).starts_with(&ours)
+                    })
+                })
+            })
+        };
+        let item = store().items.iter().find(|i| i.id == how.id).cloned();
+        let Some(item) = item.filter(|_| still_ours) else { return };
+        let every = around(&found.iter().map(|m| area(&m.1)).collect::<Vec<_>>());
+        for (monitor, r) in &found {
+            if let Err(e) = put_up(&item, monitor, area(r), every, &how) {
+                crate::health::log(&format!("wallpaper over the screens: {e}"));
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------- once a day
@@ -881,15 +1066,20 @@ fn change() {
         // Offline: the kept list, and the next look tries again.
         Err(e) => crate::health::log(&format!("wallpapers: {e}")),
     }
-    let (item, pans) = {
+    let (item, kept) = {
         let s = store();
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64 / 100);
         let Some(item) = next(&s.items, &s.state, seed).cloned() else { return };
         (item, s.state.screens.clone())
     };
     let mut done = false;
-    for (monitor, area) in monitors() {
-        match put_up(&item, &monitor, area, pans.get(&monitor).map_or(0.5, |x| x.pan)) {
+    let found = monitors();
+    let every = around(&found.iter().map(|m| area(&m.1)).collect::<Vec<_>>());
+    // (A screen that's new while one picture goes over them all joins in.)
+    let across = kept.values().find(|x| x.fit == Fit::Across);
+    for (monitor, r) in &found {
+        let how = across.or_else(|| kept.get(monitor)).cloned().unwrap_or_default();
+        match put_up(&item, monitor, area(r), every, &how) {
             Ok(()) => done = true,
             Err(e) => crate::health::log(&format!("daily wallpaper: {e}")),
         }
@@ -937,10 +1127,21 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_picture_on_a_tall_screen_is_cut_where_it_was_dragged() {
-        assert_eq!(crop(3840, 2160, 1080, 1920, 0.0), (3414, 1920, 0, 0));
-        assert_eq!(crop(3840, 2160, 1080, 1920, 1.0), (3414, 1920, 2334, 0));
-        assert_eq!(crop(3840, 2160, 2560, 1440, 0.5), (2560, 1440, 0, 0));
+    fn a_picture_is_laid_on_a_screen_each_way() {
+        let pic = (3840.0, 2160.0);
+        let tall = [0.0, 0.0, 1080.0, 1920.0];
+        let wide = [1080.0, 0.0, 1920.0, 1080.0];
+        let every = around(&[tall, wide]);
+        assert_eq!(every, [0.0, 0.0, 3000.0, 1920.0]);
+        assert_eq!(lay(pic, tall, every, Fit::Fill, (0.0, 0.5)).0, [0.0, 0.0, 3413.0, 1920.0]);
+        assert_eq!(lay(pic, tall, every, Fit::Fill, (1.0, 0.5)).0[0], -2333.0);
+        assert_eq!(lay(pic, tall, every, Fit::Fit, (0.5, 0.5)).0, [0.0, 656.0, 1080.0, 608.0]);
+        assert_eq!(lay(pic, tall, every, Fit::Stretch, (0.5, 0.5)).0, [0.0, 0.0, 1080.0, 1920.0]);
+        assert_eq!(lay(pic, wide, every, Fit::Center, (0.5, 0.5)), ([-960.0, -540.0, 3840.0, 2160.0], (1920.0, 1080.0)));
+        // Across: the two screens show neighbouring parts of one picture.
+        let (a, b) = (lay(pic, tall, every, Fit::Across, (0.5, 0.5)).0, lay(pic, wide, every, Fit::Across, (0.5, 0.5)).0);
+        assert_eq!((a[2], a[3]), (b[2], b[3]));
+        assert_eq!(a[0] - b[0], 1080.0);
     }
 
     #[test]
@@ -958,7 +1159,7 @@ mod tests {
         assert!(due(true, DAY * 9, DAY));
         let items = [item("a"), item("b"), item("c")];
         let mut state = State::default();
-        state.screens.insert("one".into(), Shown { id: "a".into(), pan: 0.5 });
+        state.screens.insert("one".into(), Shown { id: "a".into(), ..Default::default() });
         assert!((0..9).all(|seed| next(&items, &state, seed).unwrap().id != "a"));
         state.saved = vec!["b".into()];
         state.from_saved = true;

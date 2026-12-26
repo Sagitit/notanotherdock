@@ -477,7 +477,8 @@ struct SettingsInput {
     /// The text box being typed in: its setting and what's in it so far.
     editing: Option<(&'static str, crate::textedit::TextEdit)>,
     /// A tall screen's picture held: where the pointer was, and the part shown then.
-    pan: Option<(f32, f32)>,
+    /// The wallpaper's picture held: the pointer and the part shown when it was.
+    pan: Option<(f32, f32, f32, f32)>,
 }
 
 /// A switch or the tabs' pill pressed in the soft look: it follows the pointer once that moves.
@@ -2558,7 +2559,7 @@ impl Settings {
             }
         }
         if let Some(from) = self.input.pan {
-            self.wall_drag(from, x);
+            self.wall_drag(from, x, y);
             return;
         }
         if let Some(i) = self.input.dragging {
@@ -3072,7 +3073,7 @@ impl Settings {
             && matches!(self.rows.placed[i].row.kind, Kind::Wall(walls::Wall::Hero))
             && let Some(hero) = &self.rows.hero
         {
-            self.input.pan = Some((x, hero.pan));
+            self.input.pan = Some((x, y, hero.pan.0, hero.pan.1));
             unsafe {
                 SetCapture(self.hwnd);
             }
