@@ -286,7 +286,7 @@ pub fn hub() -> Hub {
 }
 
 /// What to say while BatteryHub isn't running (short: the panels give it one line).
-pub const HUB_NOTE: &str = "USB receivers need BatteryHub";
+pub const HUB_NOTE: &str = "Dongles need BatteryHub";
 
 /// What a connected device that shares no battery level shows in place of one.
 pub const NO_LEVEL: &str = "No level";
