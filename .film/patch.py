@@ -6,9 +6,8 @@ root, new = sys.argv[1], len(sys.argv) > 2
 s = root + "/src/settings.rs"
 for name, head in [("layout", "    fn layout(&mut self) {"), ("draw", "    fn draw(&mut self) {"), ("tick", "    fn tick(&mut self) {"), ("hit", "    fn hit(&self, x: f32, y: f32) -> Option<Hit> {")]:
     sub(s, head + "\n", head + '\n        let _t = Timed("' + name + '", std::time::Instant::now());\n')
+sub(s, "    fn paint(&self, part: Option<D2D_RECT_F>) -> Result<()> {", '    fn paint(&self, part: Option<D2D_RECT_F>) -> Result<()> {\n        let _t = Timed("paint", std::time::Instant::now());')
 text = open(s, encoding="utf-8", newline="").read()
-i = text.index("    fn paint(&mut self"); j = text.index("{", text.index(")", text.index("->", i))) + 1
-text = text[:j] + '\n        let _t = Timed("paint", std::time::Instant::now());' + text[j:]
 text += '''
 struct Timed(&'static str, std::time::Instant);
 impl Drop for Timed {
