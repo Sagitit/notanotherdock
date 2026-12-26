@@ -10,7 +10,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, claude/project-thread-edyxbn]
+    branches: [main]
     paths:
       - 'src/**'
       - 'packaging/signing/update.pub'
@@ -18,7 +18,6 @@ on:
       - 'docs/claude-usage-statusline.ps1'
       - '.cargo/**'
       - '.github/workflows/windows-build.yml'
-      - '.film/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'build.rs'
@@ -31,21 +30,7 @@ env:
   HARBOR_DIAGNOSTICS_ENDPOINT: https://harbor-dock-diagnostics.sagitit.workers.dev/v1/reports
 
 jobs:
-  probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-11-arm, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - shell: powershell
-        run: .film/probe.ps1
   build:
-    if: false
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
