@@ -42,7 +42,7 @@ def pick(k, i, name=None):
 def edit(p):
     u.SetCursorPos(960, 700); time.sleep(8); full("50-four")
     click(500, 300, right=True); full("51-menu"); click(580, 300 + 153); time.sleep(3); full("52-settings")
-    pick("clock_city_0", 1, "53-row-menu"); state("change-first"); time.sleep(1); full("54-changing")
+    pick("clock_city_0", 2, "53-row-menu"); state("change-first"); time.sleep(1); full("54-changing")
     if on("clock_search"):
         type_("Amman"); key(13); time.sleep(8); full("55-found")
         on("clock_hit_0"); state("used"); time.sleep(1); full("56-used")
@@ -54,8 +54,4 @@ def show(n):
     return run
 AMMAN, LONDON = "Amman|Jordan Standard Time", "London|GMT Standard Time"
 scene("edit", edit)
-scene("one", show("62-one"), clock_cities=[AMMAN])
-scene("two", show("63-two"), clock_cities=[AMMAN, LONDON])
-scene("small", show("64-small"), desktop_widgets=["clock-small@300,200"], clock_small_city=AMMAN)
-scene("small-light", show("65-small-light"), desktop_widgets=["clock-small@300,200"], clock_small_city="Tokyo|Tokyo Standard Time", glass_theme="light", theme="light")
 logs(out)
