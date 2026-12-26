@@ -94,6 +94,8 @@ thread_local! {
     /// Where each open window's app icon sits on screen, per dock: kept ready so Windows can be
     /// told at any moment (even mid-click, while a dock is busy) where a window minimizes to.
     static ICON_SPOTS: std::cell::RefCell<HashMap<isize, Vec<(isize, RECT)>>> = std::cell::RefCell::new(HashMap::new());
+    /// The same icons as they're drawn, by dock (see `live_icon`).
+    static LIVE_ICONS: std::cell::RefCell<HashMap<isize, LiveIcons>> = std::cell::RefCell::new(HashMap::new());
 }
 
 struct PendingLaunch {
@@ -174,6 +176,38 @@ fn move_to_display(hwnd: HWND, dest: HMONITOR) {
     }
 }
 
+struct LiveIcons {
+    root: ContainerVisual,
+    scale: f32,
+    half: f32,
+    slots: Vec<(isize, ContainerVisual)>,
+}
+
+/// How far a window's icon is from where the genie aims, at any moment: it moves with the icons
+/// next to it as they grow and shrink, and with the whole dock (OLED care). Along the dock, in
+/// screen pixels, that's `scale` * (slot.Offset.X + root.Offset.X + `from`).
+pub(crate) struct LiveIcon {
+    pub(crate) root: ContainerVisual,
+    pub(crate) slot: ContainerVisual,
+    pub(crate) scale: f32,
+    pub(crate) from: f32,
+}
+
+/// The icon of `hwnd` as it's drawn, for a genie that aims at the middle of `icon`.
+pub(crate) fn live_icon(hwnd: HWND, icon: RECT, side: bool) -> Option<LiveIcon> {
+    let middle = POINT { x: (icon.left + icon.right) / 2, y: (icon.top + icon.bottom) / 2 };
+    LIVE_ICONS.with(|l| {
+        l.borrow().iter().find_map(|(&dock, icons)| {
+            let mut r = RECT::default();
+            unsafe { GetWindowRect(HWND(dock as *mut _), &mut r).ok()? };
+            if !unsafe { PtInRect(&r, middle) }.as_bool() { return None; }
+            let (_, slot) = icons.slots.iter().find(|(window, _)| *window == hwnd.0 as isize)?;
+            let aim = if side { icon.top + icon.bottom - 2 * r.top } else { icon.left + icon.right - 2 * r.left } as f32 / 2.0;
+            Some(LiveIcon { root: icons.root.clone(), slot: slot.clone(), scale: icons.scale, from: icons.half - aim / icons.scale })
+        })
+    })
+}
+
 /// The dock icon a window minimizes into, if any dock shows its app.
 pub fn icon_spot(hwnd: HWND) -> Option<RECT> {
     restore_spot(hwnd).map(|(icon, _)| icon)
@@ -212,6 +246,7 @@ pub fn dock_windows() -> Vec<HWND> {
 /// A dock went away: forget its icon spots.
 pub fn forget_icon_spots(dock: HWND) {
     ICON_SPOTS.with(|s| s.borrow_mut().remove(&(dock.0 as isize)));
+    LIVE_ICONS.with(|l| l.borrow_mut().remove(&(dock.0 as isize)));
     pour::forget(dock);
 }
 
@@ -1575,6 +1610,9 @@ impl Dock {
             .filter_map(|&w| self.icon_rect_for(w).map(|r| (w.0 as isize, r)))
             .collect();
         ICON_SPOTS.with(|s| s.borrow_mut().insert(self.hwnd.0 as isize, spots));
+        let slots = self.items.iter().flat_map(|it| it.windows.iter().map(|w| (w.0 as isize, it.slot.clone()))).collect();
+        let icons = LiveIcons { root: self.gfx.root.clone(), scale: self.rail_scale, half: self.metrics().base / 2.0, slots };
+        LIVE_ICONS.with(|l| l.borrow_mut().insert(self.hwnd.0 as isize, icons));
     }
 
     fn schedule_desktop_icons(&mut self) {

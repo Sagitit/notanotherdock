@@ -93,10 +93,10 @@ pub fn time(minimizing: bool, p: f32) -> f32 {
 
 /// Aim inside the painted tile. Hover grows the slot inward from its outer edge,
 /// so this part of the resting slot stays covered even as the icon grows or settles.
-/// Keep a little depth for the last rows. Across it's nearly as wide as the tile: a narrower
-/// funnel looks cut off where the tile's edge crosses it.
+/// Keep a little depth for the last rows. Across it's a little narrower than the tile (which is
+/// 0.92 of its slot), so it stays behind it; much narrower, and it looks cut off at the tile's edge.
 pub fn landing(side: bool, (x, y, w, h): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
-    let (dx, dy) = if side { (0.4, 0.06) } else { (0.06, 0.4) };
+    let (dx, dy) = if side { (0.4, 0.1) } else { (0.1, 0.4) };
     (x + dx * w, y + dy * h, (1.0 - 2.0 * dx) * w, (1.0 - 2.0 * dy) * h)
 }
 
@@ -139,6 +139,18 @@ impl Genie {
             (true, false) => (0.0, 0.0, end, h),
             (true, true) => (end, 0.0, w, h),
         }
+    }
+
+    /// How much of the icon's own movement the funnel's end follows at time `t`: none as the
+    /// window, all of it once it's as narrow as the icon.
+    pub fn follow(&self, t: f32) -> f32 {
+        smooth(self.progress(t) / self.narrow)
+    }
+
+    /// The line that stays put while the end follows the icon, and how much of the icon's movement
+    /// each pixel from there on adds.
+    pub fn hinge(&self) -> (f32, f32) {
+        (self.far, self.toward / self.reach)
     }
 
     /// How far into the icon the effect is at time `t`: 0 = the window, 1 = the icon.
