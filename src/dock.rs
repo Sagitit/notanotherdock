@@ -72,6 +72,8 @@ pub const TIMER_LIVELY: usize = 26;
 pub const TIMER_GONE: usize = 27;
 /// Dock timer: the mouse has waited at the screen edge long enough for the hidden dock.
 pub const TIMER_DWELL: usize = 28;
+/// Dock timer: a picture that was being waited for is looked at again.
+pub const TIMER_ART: usize = 29;
 /// How long it waits there, and how long the dock takes to slide, with liquid glass (ms).
 const DWELL_MS: u32 = 280;
 const SOFT_SLIDE_MS: u32 = 300;
@@ -449,7 +451,8 @@ struct DockTooltip {
 
 #[derive(Default)]
 struct IconCache {
-    sources: HashMap<(String, bool), (crate::artwork::Ticket, bool)>,
+    /// Each picture asked for: the answer, whether it's still wanted, and since when.
+    sources: HashMap<(String, bool), (crate::artwork::Ticket, bool, std::time::Instant)>,
     surfaces: HashMap<String, CompositionDrawingSurface>,
     px: f32,
     /// Icon shape + tile colour the cache was drawn with.
@@ -459,15 +462,21 @@ struct IconCache {
 impl IconCache {
     fn source(&mut self, path: &str, running: bool) -> (u64, Option<std::sync::Arc<apps::IconPixels>>) {
         use std::collections::hash_map::Entry;
-        let (ticket, live) = match self.sources.entry((path.to_owned(), running)) {
+        let (ticket, live, _) = match self.sources.entry((path.to_owned(), running)) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let Some(ticket) = crate::artwork::request(path, running) else { return (0, None) };
-                entry.insert((ticket, true))
+                entry.insert((ticket, true, std::time::Instant::now()))
             }
         };
         *live = true;
         ticket.read()
+    }
+
+    /// Asked for a moment ago and not read yet: its place stays empty until it comes, rather than
+    /// showing a blank square first.
+    fn coming(&self, path: &str, running: bool) -> bool {
+        self.sources.get(&(path.to_owned(), running)).is_some_and(|(ticket, _, since)| ticket.read().0 == 0 && since.elapsed() < ART_WAIT)
     }
 
     fn prepare(&mut self, px: f32, style: String) {
@@ -1249,9 +1258,11 @@ impl Dock {
     fn icon_surface(&mut self, paths: &[String], running: bool) -> Option<CompositionDrawingSurface> {
         let px = self.icons.px;
         let mut pending = false;
+        let mut coming = false;
         for p in paths {
             let (revision, image) = self.icons.source(p, running);
             pending |= revision == 0;
+            coming |= self.icons.coming(p, running);
             let Some(image) = image else { continue };
             let key = format!("icon:{revision}");
             if let Some(s) = self.icons.surfaces.get(&key) { return Some(s.clone()); }
@@ -1262,11 +1273,31 @@ impl Dock {
             }
             crate::diagnostics::fault(crate::diagnostics::Fault::IconRender);
         }
+        if coming {
+            // (Looked at again in case it never comes: then the blank square after all.)
+            unsafe { SetTimer(self.hwnd, TIMER_ART, ART_WAIT.as_millis() as u32 + 50, None); }
+            return None;
+        }
         if let Some(s) = self.icons.surfaces.get("placeholder") { return Some(s.clone()); }
         if !pending { crate::diagnostics::fault(crate::diagnostics::Fault::DockPlaceholder); }
         let surface = self.gfx.placeholder_surface(px).ok()?;
         self.icons.insert("placeholder".into(), surface.clone());
         Some(surface)
+    }
+
+    /// An icon that's only just been read comes in gently.
+    fn fade_art_in(&self, sprite: &SpriteVisual) {
+        if self.cfg.dock_ms() == 0 || crate::motion::still() {
+            return;
+        }
+        let run = || -> Result<()> {
+            let a = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, 0.0)?;
+            a.InsertKeyFrame(1.0, 1.0)?;
+            a.SetDuration(ms(crate::motion::ms_dock(ART_IN_MS).max(1)))?;
+            sprite.StartAnimation(h!("Opacity"), &a)
+        };
+        let _ = run();
     }
 
     fn folder_surface(&mut self, paths: &[String]) -> Option<CompositionDrawingSurface> {
@@ -1576,7 +1607,7 @@ impl Dock {
         let mut old: HashMap<String, Item> = self.items.drain(..).map(|i| (i.key.clone(), i)).collect();
         let mut items = Vec::with_capacity(specs.len());
         let mut hop_ends = false;
-        for (_, live) in self.icons.sources.values_mut() { *live = false; }
+        for (_, live, _) in self.icons.sources.values_mut() { *live = false; }
         for (spec, windows) in specs.into_iter().zip(win_lists) {
             let ids: Vec<_> = spec.target.aumid.as_deref().into_iter()
                 .chain(wins.iter().filter(|w| windows.contains(&w.hwnd)).filter_map(|w| w.aumid.as_deref()))
@@ -1587,6 +1618,9 @@ impl Dock {
                 Some(mut it) => {
                     let art = self.item_art(&spec);
                     if art != it.artwork && let Ok(rest) = self.paint_icon(&it.sprite, art.as_ref()) {
+                        if it.artwork.is_none() {
+                            self.fade_art_in(&it.sprite);
+                        }
                         it.sprite_rest = rest;
                         it.artwork = art;
                     }
@@ -1652,7 +1686,7 @@ impl Dock {
             }
         }
         self.items = items;
-        self.icons.sources.retain(|_, (_, live)| *live);
+        self.icons.sources.retain(|_, (_, live, _)| *live);
         match bin_now {
             Some(full) => self.show_bin_state(full),
             None => self.bin_full = None,
@@ -4921,7 +4955,7 @@ fn bounce_axis(c: &Compositor, sprite: &SpriteVisual, base: f32, rest: Vector3, 
     let up = c.CreateVector3KeyFrameAnimation()?;
     let squash = c.CreateVector3KeyFrameAnimation()?;
     for &(t, y, sx, sy) in &frames {
-        up.InsertKeyFrameWithEasingFunction(t, if side {v3(rest.X+y*0.58,rest.Y,rest.Z)} else {v3(rest.X, rest.Y + y, rest.Z)}, &linear)?;
+        up.InsertKeyFrameWithEasingFunction(t, if side {v3(rest.X,rest.Y+y*0.58,rest.Z)} else {v3(rest.X, rest.Y + y, rest.Z)}, &linear)?;
         squash.InsertKeyFrameWithEasingFunction(t, v3(sx, sy, 1.0), &linear)?;
     }
     for a in [&up, &squash] {
@@ -5245,6 +5279,9 @@ fn remove_room(s: f32) -> f32 {
     34.0 * s
 }
 
+/// How long an icon's place waits for its picture, and how long the picture takes to come in.
+const ART_WAIT: std::time::Duration = std::time::Duration::from_millis(2000);
+const ART_IN_MS: u32 = 120;
 /// How much smaller an icon is drawn while held down, and how long it takes to get there.
 const DIP: f32 = 0.14;
 const PRESS_MS: u32 = 90;
