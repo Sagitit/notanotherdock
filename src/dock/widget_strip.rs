@@ -127,6 +127,10 @@ impl Dock {
         bind(&c, &sprite, "Size", &format!("Vector2(g.W{n}W, {})", m.plate_h), &[("g", &g)])?;
         let ghost = c.CreateSpriteVisual()?;
         ghost.SetBrush(&spare_cut)?;
+        // (Both pictures bring their words' soft shade with them on dark liquid glass.)
+        let dim = self.cfg.glass().liquid && !self.cfg.glass().light;
+        crate::gfx::halo(&sprite, &brush.cast()?, m.s, dim)?;
+        crate::gfx::halo(&ghost, &spare_brush.cast()?, m.s, dim)?;
         ghost.SetSize(v2(1.0, m.plate_h))?;
         bind(&c, &ghost, "Offset", &offset, &[("g", &g)])?;
         bind(&c, &ghost, "Size", &format!("Vector2(g.W{n}W, {})", m.plate_h), &[("g", &g)])?;

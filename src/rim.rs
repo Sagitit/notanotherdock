@@ -1,6 +1,7 @@
 //! The light on the edge of liquid glass, drawn once as a small picture that stretches to any
 //! piece (a nine-grid): how much light each spot gets follows the way the edge faces there, as on
-//! a thick slab lit from above and a little from the left, with a fainter answer from the far side.
+//! a thick slab lit from the top left, with an answer from the bottom right; in between the line
+//! all but goes, and a soft shade lies just inside.
 //!
 //! - a crisp bright line just inside the edge;
 //! - a soft glow further in, where the edge is lit;
@@ -12,21 +13,23 @@ use windows::Win32::Foundation::E_INVALIDARG;
 use windows::core::*;
 
 /// Towards the light (screen coordinates: y grows downwards).
-const LIGHT: (f32, f32) = (-0.5, -0.866);
+const LIGHT: (f32, f32) = (-std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2);
 /// What an edge facing away from both lights still catches.
-const SPLAY: f32 = 0.2;
+const SPLAY: f32 = 0.08;
 /// How strong the far side's answer is, against the lit side's.
-const BACK: f32 = 0.55;
+const BACK: f32 = 0.7;
 /// The soft glow just inside the lit edge, at its brightest.
 const GLOW: f32 = 0.22;
 /// The dark hairline at the very edge.
 const HAIR: f32 = 0.12;
+/// The soft shade just inside the edge where no light falls on it.
+const HOLLOW: f32 = 0.14;
 
 /// The light an edge facing `(x, y)` (a unit vector out of the glass) catches, `SPLAY` to 1.
 fn facing(x: f32, y: f32) -> f32 {
     let f = x * LIGHT.0 + y * LIGHT.1;
     let strength = if f > 0.0 { 1.0 - SPLAY } else { BACK };
-    SPLAY + strength * f * f
+    SPLAY + strength * (f * f * f).abs()
 }
 
 /// The picture for corners `radius` round at display scale `s`, lit as brightly as `rim` (0 to 1):
@@ -65,8 +68,10 @@ fn pixels(radius: f32, s: f32, rim: f32) -> (Vec<u8>, u32, f32) {
         let deep = (-d - hair - line).max(0.0);
         // (None past the inset: the middle stays clear.)
         let glow = if -d >= hair + line && -d <= k { GLOW * (-(deep * deep) / (2.0 * sigma * sigma)).exp() } else { 0.0 };
-        let white = (rim * lit * (1.25 * on_line.max(0.0) + glow)).clamp(0.0, 1.0);
+        let white = (rim * lit * (1.5 * on_line.max(0.0) + glow)).clamp(0.0, 1.0);
         let dark = HAIR * (inside - cover(d + hair)).max(0.0) * (1.0 - 0.6 * lit) * rim.min(0.65) / 0.65;
+        let hollow = if -d >= hair && -d <= k { HOLLOW * (1.0 - lit) * (-(d * d) / (2.0 * sigma * sigma * 2.0)).exp() * rim.min(0.65) / 0.65 } else { 0.0 };
+        let dark = dark + hollow * (1.0 - dark);
         let alpha = white + dark * (1.0 - white);
         let byte = |v: f32| (v * 255.0).round() as u8;
         px.copy_from_slice(&[byte(white), byte(white), byte(white), byte(alpha)]);
@@ -116,14 +121,16 @@ mod tests {
     }
 
     #[test]
-    fn the_edge_is_lit_from_above_and_left_with_an_answer_from_below() {
+    fn the_edge_is_lit_from_the_top_left_with_an_answer_from_the_bottom_right() {
+        assert!(facing(LIGHT.0, LIGHT.1) > facing(-LIGHT.0, -LIGHT.1));
+        assert!(facing(-LIGHT.0, -LIGHT.1) > 4.0 * facing(-LIGHT.0, LIGHT.1));
         let (px, side, k) = pixels(20.0, 1.0, 0.65);
         let mid = k as u32;
-        // The bright line, one pixel inside the edge.
-        let (top, foot, left) = (at(&px, side, mid, 1), at(&px, side, mid, side - 2), at(&px, side, 1, mid));
-        assert!(top[0] > foot[0] && foot[0] > left[0] && left[0] > 20, "{top:?} {foot:?} {left:?}");
-        // The very edge is darker than it's bright.
-        let edge = at(&px, side, mid, 0);
+        // The bright line, one pixel inside the edge: the top and the left alike, more than the right.
+        let (top, left, right) = (at(&px, side, mid, 1), at(&px, side, 1, mid), at(&px, side, side - 2, mid));
+        assert!(top[0] == left[0] && top[0] > right[0], "{top:?} {left:?} {right:?}");
+        // The very edge is darker than it's bright on the unlit side.
+        let edge = at(&px, side, side - 1, mid);
         assert!(edge[3] > edge[0], "{edge:?}");
     }
 

@@ -275,8 +275,10 @@ fn shade_table() -> [f32; 5] {
     [0.0, 0.25, 0.5, 0.75, 1.0].map(|x: f32| x - SHADE * x * x)
 }
 
-// (Strong enough for the clock's words over a nearly white wallpaper.)
-const SHADE: f32 = 0.45;
+// (Light, so the colour behind stays: the words bring a soft shade of their own, see `gfx::halo`.)
+const SHADE: f32 = 0.22;
+
+const LIVELY: f32 = 1.25;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tone {
@@ -1042,7 +1044,9 @@ fn paint(f: &Feed, surface: &CompositionDrawingSurface, part: Option<&RECT>, at:
             }
             let Some(e) = kept.as_ref() else { return Err(Error::from(E_FAIL)) };
             set_f32(&e.blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, f.blur * frost * f.s)?;
-            set_f32(&e.vivid, D2D1_SATURATION_PROP_SATURATION.0 as u32, f.vivid)?;
+            // Liquid glass gathers colour: what's behind it shows livelier than it is.
+            let lively = if f.tone == Tone::Plain { f.vivid } else { (f.vivid * LIVELY).min(2.0) };
+            set_f32(&e.vivid, D2D1_SATURATION_PROP_SATURATION.0 as u32, lively)?;
             let output = match f.tone {
                 Tone::Plain => e.vivid.GetOutput()?,
                 Tone::Lift => e.lift.GetOutput()?,
