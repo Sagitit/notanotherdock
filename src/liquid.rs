@@ -275,7 +275,8 @@ fn shade_table() -> [f32; 5] {
     [0.0, 0.25, 0.5, 0.75, 1.0].map(|x: f32| x - SHADE * x * x)
 }
 
-const SHADE: f32 = 0.22;
+// (Strong enough for the clock's words over a nearly white wallpaper.)
+const SHADE: f32 = 0.45;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tone {
@@ -1166,7 +1167,7 @@ fn only_what_the_region_shows_is_copied() {
 fn dark_glass_lowers_only_the_bright() {
     let t = shade_table();
     assert_eq!((t[0], t[4]), (0.0, 1.0 - SHADE));
-    assert!(t.windows(2).all(|w| w[0] < w[1]) && 0.25 - t[1] < 0.02);
+    assert!(t.windows(2).all(|w| w[0] < w[1]) && 0.25 - t[1] < 0.03);
 }
 
 #[test]
