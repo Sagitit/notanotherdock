@@ -203,7 +203,6 @@ Used up until it resets	مستنفد حتى يتجدد
 On track to run out before it resets	سينفد غالبًا قبل التجدد
 Just about on pace	الوتيرة مناسبة تقريبًا
 Well within your limit	ضمن حدك براحة
-On track	على المسار
 Doesn't share its battery level	لا يشارك مستوى بطاريته
 Charging	قيد الشحن
 Battery low	البطارية منخفضة
@@ -1224,3 +1223,4 @@ Clear##sky	صحو
 Choose a trusted export or a full config.json	اختر ملف تصدير موثوقًا أو ملف config.json كاملًا
 Choose a wallpaper	اختر خلفية
 Mac wallpapers (*.heic, *.heif)	خلفيات ماك (*.heic, *.heif)
+on this PC	على هذا الكمبيوتر

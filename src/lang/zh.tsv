@@ -203,7 +203,6 @@ Used up until it resets	已用完，重置后恢复
 On track to run out before it resets	按此速度会在重置前用完
 Just about on pace	用量刚好跟得上
 Well within your limit	远低于限额
-On track	进度正常
 Doesn't share its battery level	不提供电量信息
 Charging	正在充电
 Battery low	电量低
@@ -1224,3 +1223,4 @@ Clear##sky	晴
 Choose a trusted export or a full config.json	选择可信的导出文件或完整的 config.json
 Choose a wallpaper	选择壁纸
 Mac wallpapers (*.heic, *.heif)	Mac 壁纸 (*.heic, *.heif)
+on this PC	在此电脑上
