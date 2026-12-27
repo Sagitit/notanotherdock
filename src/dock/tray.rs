@@ -967,7 +967,7 @@ impl Dock {
                 let _ = GetWindowRect(self.hwnd, &mut wr);
             }
             let side = self.cfg.layout.dock_edge.side();
-            let coordinate = if side {wr.top+(x*self.rail_scale) as i32} else {wr.left+x as i32};
+            let coordinate = if side {wr.top+(x*self.rail_scale) as i32} else {crate::gfx::screen_x(self.hwnd,&wr,x as i32)};
             crate::tray::move_to(&key, coordinate,side);
         } else {
             crate::tray::set_promoted(&key, false);

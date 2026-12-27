@@ -1457,6 +1457,8 @@ fn room_right(hwnd: HWND, x: f32) -> f32 {
         let _ = GetWindowRect(hwnd, &mut r);
         let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut m);
     }
-    (m.rcMonitor.right - r.left) as f32 - x
+    // (A mirrored window counts towards the screen's left.)
+    let edge = if crate::gfx::is_mirrored(hwnd) { r.right - m.rcMonitor.left } else { m.rcMonitor.right - r.left };
+    edge as f32 - x
 }
 

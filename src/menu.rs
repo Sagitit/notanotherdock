@@ -1350,7 +1350,8 @@ impl Menu {
                     let Some((y, height, below)) = dropdown_vertical(anchor, top_edge, bottom_edge, (4.0 * s).round() as i32, desired) else {
                         return false;
                     };
-                    (anchor.left, y, height, below)
+                    // (From the title's near edge: the right one, mirrored.)
+                    (if crate::lang::rtl() { anchor.right - pw } else { anchor.left }, y, height, below)
                 }
             };
             let x = crate::gfx::fit(x, screen.left + margin, right_edge - pw);
@@ -1516,7 +1517,8 @@ impl Menu {
     /// A mouse message's position, in the room's pixels.
     fn xy(&self, lp: LPARAM) -> (f32, f32) {
         let f = self.stage.frame();
-        let (ox, oy) = ((self.win.0 - f.left) as f32, (self.win.1 - f.top) as f32);
+        let near = if crate::gfx::is_mirrored(self.hwnd) { f.right - (self.win.0 + self.win.2) } else { self.win.0 - f.left };
+        let (ox, oy) = (near as f32, (self.win.1 - f.top) as f32);
         ((lp.0 & 0xFFFF) as i16 as f32 - ox, ((lp.0 >> 16) & 0xFFFF) as i16 as f32 - oy)
     }
 

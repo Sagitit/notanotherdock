@@ -704,7 +704,8 @@ impl Calendar {
             if self.stage.side {
                 // From the bar it comes in at the screen's side, and stays by it.
                 // What's on it scrolls out over the screen's lower edge.
-                panel = RECT { left: screen.right - w, right: screen.right, bottom: screen.bottom.max(panel.bottom), ..panel };
+                let left = if crate::lang::rtl() { screen.left } else { screen.right - w };
+                panel = RECT { left, right: left + w, bottom: screen.bottom.max(panel.bottom), ..panel };
                 h = panel.bottom - panel.top;
             }
             let room = if self.soft {

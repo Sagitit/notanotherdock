@@ -167,10 +167,10 @@ impl Quick {
         if self.editing {
             let none = if self.soft { self.spare_items().is_empty() } else { self.spares().is_empty() };
             let name = match (self.soft, none) {
-                (true, true) => words::ALL_SHOWN,
-                (true, false) => words::ADD_CONTROL,
-                (false, true) => words::ALL_TILES,
-                (false, false) => words::ADD,
+                (true, true) => crate::lang::t(words::ALL_SHOWN),
+                (true, false) => crate::lang::t(words::ADD_CONTROL),
+                (false, true) => crate::lang::t(words::ALL_TILES),
+                (false, false) => crate::lang::t(words::ADD),
             };
             let p = self.stage.panel();
             let top = self.add_y();

@@ -2597,8 +2597,9 @@ impl Dock {
         self.search.bar=bar.map(|r|{
             let mut wr=RECT::default();
             unsafe{let _=GetWindowRect(self.hwnd,&mut wr);}
-            let x=wr.left+self.rest_offset().X.round() as i32;
-            (r.left-x,r.right-x)
+            let shift=self.rest_offset().X.round() as i32;
+            let (a,b)=(crate::gfx::local_x(self.hwnd,&wr,r.left),crate::gfx::local_x(self.hwnd,&wr,r.right));
+            (a.min(b)-shift,a.max(b)-shift)
         });
         if opening{self.hide_preview();self.on_mouse_leave();self.untuck();}
         self.apply(None);
@@ -3358,7 +3359,7 @@ impl Dock {
             return;
         }
         let it = &self.items[i];
-        let anchor = wr.left as f32 + self.layout.centers.get(i).copied().unwrap_or(0.0);
+        let anchor = crate::gfx::screen_x(self.hwnd, &wr, self.layout.centers.get(i).copied().unwrap_or(0.0) as i32) as f32;
         // Just above the top of the magnified icons.
         let bottom = wr.top as f32 + (m.win_h - m.pad - m.base * m.mag - 4.0 * m.s).max(0.0);
         // A side dock's window is wider than its glass (room for magnified icons): measure from

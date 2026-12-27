@@ -1267,7 +1267,8 @@ impl Quick {
             if self.soft && self.down {
                 // From the bar it's at the screen's side, right below the bar.
                 let top = self.dock_top + (3.0 * s).round() as i32;
-                panel = RECT { left: screen.right - w, top, right: screen.right, bottom: top + h };
+                let left = if crate::lang::rtl() { screen.left } else { screen.right - w };
+                panel = RECT { left, top, right: left + w, bottom: top + h };
             }
             let spare = (self.slider_h() * may_come as f32 * s).round() as i32;
             // And room for the "Add" section to open in without moving the window.

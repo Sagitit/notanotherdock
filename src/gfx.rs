@@ -321,6 +321,13 @@ impl Gfx {
         turn(&self.outer, mirrored)
     }
 
+    /// For a window that shows the screen's own pictures at the screen's own places (a
+    /// minimizing window, a window's preview): it stays as it is in every language.
+    pub fn never_mirrored(&self) {
+        WINDOWS_MADE.with_borrow_mut(|all| all.retain(|w| w.0 != self.hwnd.0 as isize));
+        let _ = self.set_mirrored(false);
+    }
+
     pub fn mirrored(&self) -> bool {
         is_mirrored(self.hwnd)
     }

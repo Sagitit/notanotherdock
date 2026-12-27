@@ -1276,7 +1276,7 @@ impl Quick {
         let add_y = self.add_y();
         let heading = adding.then(|| wide(add_y, add_y + ADD_H * s));
         self.glide_part(glide, HEADING, heading, lift, between(et, 0.25, 1.0), none as u64, &|pen| {
-            let title = if none { "Every Control Is Shown" } else { "Add a Control" };
+            let title = if none { crate::lang::t("Every Control Is Shown") } else { crate::lang::t("Add a Control") };
             pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: add_y + 2.0 * s, right: (W - SIDE) * s, bottom: add_y + (ADD_H - 4.0) * s }, NAME, 0.92)
         })?;
         // The sliders and the buttons under them move together.
@@ -1385,7 +1385,9 @@ impl Quick {
     /// Where the carry window goes for a control in `r`, its margin included.
     fn carry_at(&self, r: D2D_RECT_F) -> (i32, i32) {
         let (panel, edge) = (self.stage.panel(), (12.0 * self.s).ceil());
-        (panel.left + (r.left - edge).round() as i32, panel.top + (r.top + self.lift() - edge).round() as i32)
+        // (In a mirrored panel `r` counts from the right, and the carry window reaches that far too.)
+        let left = if crate::gfx::is_mirrored(self.hwnd) { panel.right - (r.right + edge).round() as i32 } else { panel.left + (r.left - edge).round() as i32 };
+        (left, panel.top + (r.top + self.lift() - edge).round() as i32)
     }
 
     /// How big the Windows looks' carried tile's window is: a margin, and its name under it.

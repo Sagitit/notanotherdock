@@ -1222,7 +1222,10 @@ impl Bar {
     fn rect_of(&self, part: Part) -> Option<RECT> {
         let r = self.parts.iter().find(|(p, _)| *p == part)?.1;
         let m = self.monitor;
-        Some(RECT { left: m.left + r.left as i32, top: m.top + r.top as i32, right: m.left + r.right as i32, bottom: m.top + r.bottom as i32 })
+        // (A mirrored bar counts across from the right.)
+        let x = |x: f32| crate::gfx::screen_x(self.hwnd, &m, x as i32);
+        let (a, b) = (x(r.left), x(r.right));
+        Some(RECT { left: a.min(b), top: m.top + r.top as i32, right: a.max(b), bottom: m.top + r.bottom as i32 })
     }
 
     /// Puts the pill behind what's open or under the mouse. It glides from one to the next, and
@@ -2521,8 +2524,8 @@ fn let_go(hwnd: HWND, held: Held) {
         }
         _ if held.out => crate::tray::set_promoted(&held.key, false),
         _ => {
-            let left = with(hwnd, |b| b.monitor.left).unwrap_or(0);
-            crate::tray::move_to(&held.key, left + held.centre(), false);
+            let m = with(hwnd, |b| b.monitor).unwrap_or_default();
+            crate::tray::move_to(&held.key, crate::gfx::screen_x(hwnd, &m, held.centre()), false);
         }
     }
     with(hwnd, |b| {
@@ -2667,7 +2670,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_MOUSEWHEEL => {
             // (The wheel's place is on the screen, not in the window.)
             let x = (lp.0 & 0xFFFF) as u16 as i16 as i32;
-            if let Some(part) = with(hwnd, |b| b.part_at((x - b.monitor.left) as f32)).flatten() {
+            if let Some(part) = with(hwnd, |b| b.part_at(crate::gfx::local_x(hwnd, &b.monitor, x) as f32)).flatten() {
                 wheel(hwnd, part, ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as i32);
             }
             LRESULT(0)
