@@ -126,6 +126,23 @@ pub fn id(kind: u32, which: impl std::hash::Hash) -> u64 {
     ((kind as u64) << 32) | (h.finish() & 0xffff_ffff)
 }
 
+/// Gives nodes that would share a key one each. A screen reader steps from one node to the next
+/// by key, so two alike would send it round the same part of the list for ever.
+pub fn unique<'a>(nodes: impl Iterator<Item = &'a mut Node>) {
+    let mut seen = std::collections::HashMap::<u64, u64>::new();
+    for n in nodes {
+        let before = seen.entry(n.key).or_default();
+        n.key |= *before << 48;
+        *before += 1;
+    }
+}
+
+/// The key `by` places along `list` from `key`.
+fn sibling(list: &[Node], key: u64, by: isize) -> Option<u64> {
+    let i = list.iter().position(|n| n.key == key)?.checked_add_signed(by)?;
+    list.get(i).map(|n| n.key)
+}
+
 /// What can be asked of a node.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
@@ -235,6 +252,9 @@ fn surface(hwnd: HWND) -> Option<&'static Surface> {
 fn nodes(hwnd: HWND) -> Vec<Node> {
     let Some(surface) = surface(hwnd) else { return Vec::new() };
     let mut fresh = (surface.nodes)(hwnd);
+    if let Some(list) = fresh.as_mut() {
+        unique(list.iter_mut());
+    }
     // (A mirrored window's places are counted from its right edge.)
     if let Some(list) = fresh.as_mut().filter(|_| crate::gfx::is_mirrored(hwnd)) {
         let mut w = windows::Win32::Foundation::RECT::default();
@@ -333,6 +353,21 @@ fn pressed(openers: &mut Vec<(isize, u64)>, window: isize, key: u64) {
 /// Which press opened `popup` (its place in `openers`): the latest one outside it.
 fn opened(openers: &[(isize, u64)], popup: isize) -> Option<usize> {
     openers.iter().rposition(|o| o.0 != popup)
+}
+
+#[test]
+fn a_walk_along_the_list_ends_even_when_two_are_alike() {
+    let mut list: Vec<Node> = [1, 2, 1, 2, 3].into_iter().map(|k| Node::new(id(4, k), Role::Text, "", RECT::default())).collect();
+    unique(list.iter_mut());
+    for (from, by, end) in [(0, 1, 4), (4, -1, 0)] {
+        let mut at = list[from].key;
+        let mut steps = 0;
+        while let Some(next) = sibling(&list, at, by) {
+            (at, steps) = (next, steps + 1);
+            assert!(steps < list.len(), "went round");
+        }
+        assert_eq!((at, steps), (list[end].key, 4));
+    }
 }
 
 #[test]

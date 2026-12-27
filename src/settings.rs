@@ -2943,9 +2943,9 @@ impl Settings {
 
     /// Text box `i`: where its text starts (window pixels, as drawn now) and how far it's
     /// scrolled left (so the caret stays in view).
-    fn text_view(&self, i: usize) -> (f32, f32) {
+    /// (The row is handed in: one on its way out is drawn too, and isn't among `rows.placed`.)
+    fn text_view(&self, i: usize, p: &Placed) -> (f32, f32) {
         let s = self.s;
-        let p = &self.rows.placed[i];
         let (entrance_y, _) = self.entrance(i + 1);
         let ctl = shifted(&p.ctl, -self.navigation.scroll + entrance_y);
         let (left, room) = (ctl.left + 10.0 * s, ctl.right - ctl.left - 22.0 * s);
@@ -2974,7 +2974,7 @@ impl Settings {
                 let _ = SetFocus(self.hwnd);
             }
         }
-        let (left, shift) = self.text_view(i);
+        let (left, shift) = self.text_view(i, &self.rows.placed[i]);
         let Some(f) = self.art.fonts.as_ref() else { return };
         let Some((_, t)) = self.input.editing.as_ref() else { return };
         let n = t.text().chars().count();
@@ -4456,7 +4456,7 @@ impl Settings {
                             if editing.is_some() && !soft {
                                 fill_rr(rect(ctl.left + 1.0 * s, ctl.bottom - 2.0 * s, ctl.right - 1.0 * s, ctl.bottom), 1.0 * s, pal.accent, a)?;
                             }
-                            let (_, shift) = self.text_view(i);
+                            let (_, shift) = self.text_view(i, p);
                             let inner = rect(ctl.left + 8.0 * s, ctl.top + 2.0 * s, ctl.right - 8.0 * s, ctl.bottom - 2.0 * s);
                             ctx.PushAxisAlignedClip(&inner, D2D1_ANTIALIAS_MODE_ALIASED);
                             let fmt = &f.body;
@@ -5296,6 +5296,23 @@ fn hidden_behaviour_tabs() {
                 assert!(matches!(page.activate(Some(Hit::Caption(button))), Some(Action::Window(c)) if c == command), "{}", PAGES[p].1);
             }
         }
+        // A screen reader can walk every page: no two things on one share a key (a key with
+        // anything in its top bits had to be told apart from another).
+        let mut shared = Vec::new();
+        for p in 0..PAGES.len() {
+            page.go(p, None, 0.0);
+            page.layout();
+            for sub in std::iter::once(None).chain((0..page.rows.tabs.len()).map(Some)) {
+                page.navigation.sub = sub;
+                page.layout();
+                let alike: Vec<String> = page.a11y_names_alike();
+                if !alike.is_empty() {
+                    shared.push(format!("{} {sub:?}: {alike:?}", PAGES[p].1));
+                }
+            }
+        }
+        assert!(shared.is_empty(), "{shared:?}");
+        page.navigation.sub = None;
         page.navigation.page = 8;
         page.layout();
         let row = page.rows.placed.iter().find(|p|p.row.key=="diagnostics_record").unwrap();
