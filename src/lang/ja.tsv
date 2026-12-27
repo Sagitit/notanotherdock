@@ -842,6 +842,7 @@ Paste the link (iCal)	リンクを貼り付け（iCal）
 Widget style	ウィジェットのスタイル
 How the widgets look in the dock, and what opens when you click one	ドックでの見た目と、クリックで開く内容
 In colour, or see-through like the rest of the dock	カラー、またはドックと同じ半透明
+In colour, or see-through like the top bar	カラー、またはトップバーと同じ半透明
 Colour	カラー
 Moving and sizing widgets	ウィジェットの移動とサイズ変更
 Drag a widget along the top bar to move it. Click it for its details, right-click it for its size and options.	トップバー上でドラッグして移動。クリックで詳細、右クリックでサイズと設定。
