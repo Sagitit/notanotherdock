@@ -1392,7 +1392,10 @@ fn zone_of(cfg: &Config, kind: Kind, size: Size, at: (i32, i32), own: bool) -> Z
     // sends it to the bar. (Only the dock's glass counts then, not the wide box round it.)
     let on = if cfg.bar() {
         let staying = STAYING.get();
-        covers_bar(card.top, mon.top, s, staying) || dock_glass(mon).is_some_and(|dock| covers(card, dock, s, staying))
+        // (As high as the box that stands for the dock with the bar off, but only as wide as
+        // the dock is.)
+        let high = mon.bottom - (110.0 * s) as i32;
+        covers_bar(card.top, mon.top, s, staying) || dock_glass(mon).is_some_and(|g| covers(card, RECT { top: g.top.min(high), ..g }, s, staying))
     } else {
         covers(card, dock_box(mon, s).0, s, VISITING.get().is_some())
     };
