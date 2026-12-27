@@ -193,6 +193,17 @@ fn version_metadata_stays_inside_its_buffer() {
     assert!(version_bytes(&data, base + 1, usize::MAX).is_none());
 }
 
+/// Whether `exe` is the Windows program that draws the frame around Store apps' windows.
+pub fn frames_store_apps(exe: &str) -> bool {
+    file_name(exe).eq_ignore_ascii_case("ApplicationFrameHost.exe")
+}
+
+#[test]
+fn the_frame_around_store_apps_is_known_by_its_file() {
+    assert!(frames_store_apps(r"C:\Windows\System32\ApplicationFrameHost.exe"));
+    assert!(!frames_store_apps(r"C:\Apps\Notepad.exe"));
+}
+
 /// A friendly name for a program: its "File description", or else its file name.
 pub fn friendly_name(exe_path: &str) -> String {
     let fallback = || {

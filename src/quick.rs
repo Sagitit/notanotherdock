@@ -144,13 +144,34 @@ struct Live {
     /// Radio on/off; None when there's no such radio (or Windows won't say).
     wifi: Option<bool>,
     bluetooth: Option<bool>,
-    /// How you're online: the Wi-Fi network's name, or "Ethernet" for a cable.
-    network: String,
+    /// How you're online.
+    network: Network,
     /// The Bluetooth devices connected now (their names).
     paired: Vec<String>,
     /// The displays whose brightness can be set (left to right): which, and how bright 0..1.
     brightness: Vec<(isize, f32)>,
     internal: Vec<isize>,
+}
+
+/// How the PC is online. (A kind, not the word shown for it: that changes with the language.)
+#[derive(Clone, Default, PartialEq, Debug)]
+enum Network {
+    #[default]
+    None,
+    Cable,
+    /// The Wi-Fi network's name (empty if it has none).
+    Wifi(String),
+}
+
+impl Network {
+    /// What it's called on screen, if it has anything to be called.
+    fn name(&self) -> Option<String> {
+        match self {
+            Network::Cable => Some(crate::lang::t("Ethernet").into()),
+            Network::Wifi(name) if !name.is_empty() => Some(name.clone()),
+            _ => None,
+        }
+    }
 }
 
 impl Live {
@@ -173,7 +194,7 @@ fn opening_on_another_display_keeps_the_first_slider_ready() {
     assert_eq!(live.brightness, [(1, 0.75)]);
 }
 
-static LIVE: Mutex<Live> = Mutex::new(Live { wifi: None, bluetooth: None, network: String::new(), paired: Vec::new(), brightness: Vec::new(), internal: Vec::new() });
+static LIVE: Mutex<Live> = Mutex::new(Live { wifi: None, bluetooth: None, network: Network::None, paired: Vec::new(), brightness: Vec::new(), internal: Vec::new() });
 static PANEL: AtomicIsize = AtomicIsize::new(0);
 /// Brightness waiting to be sent to the displays: which display, how bright.
 static BRIGHT_WANT: Mutex<Vec<(isize, f32, bool, usize)>> = Mutex::new(Vec::new());
@@ -214,23 +235,24 @@ fn read_radios() -> (Option<bool>, Option<bool>) {
     out
 }
 
-fn read_network() -> String {
+fn read_network() -> Network {
     use windows::Networking::Connectivity::NetworkInformation;
-    let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return String::new() };
+    let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return Network::None };
     if p.IsWlanConnectionProfile().unwrap_or(false) {
-        return p.ProfileName().map(|n| n.to_string()).unwrap_or_default();
+        return Network::Wifi(p.ProfileName().map(|n| n.to_string()).unwrap_or_default());
     }
     // Online through a cable (IANA type 6 is Ethernet).
     match p.NetworkAdapter().and_then(|a| a.IanaInterfaceType()) {
-        Ok(6) => "Ethernet".into(),
-        _ => String::new(),
+        Ok(6) => Network::Cable,
+        _ => Network::None,
     }
 }
 
-/// Wi-Fi on or off (None: the PC has none) and the name of the network, as last read.
+/// Wi-Fi on or off (None: the PC has none) and the Wi-Fi network's name ("" if not on one), as
+/// last read.
 pub fn network_state() -> (Option<bool>, String) {
     let l = live();
-    (l.wifi, l.network)
+    (l.wifi, match l.network { Network::Wifi(name) => name, _ => String::new() })
 }
 
 /// Turns Wi-Fi on or off.
@@ -2131,9 +2153,13 @@ impl Quick {
                     let power_mode = if tile == Tile::PowerMode { self.power_mode.map(|p| p.mode) } else { None };
                     let (glyph, label, state): (Option<&str>, String, Option<bool>) = match tile {
                         Tile::Wifi => {
-                            let name = if l.network == crate::lang::t("Ethernet") || (l.wifi == Some(true) && !l.network.is_empty()) { short(&l.network) } else { crate::lang::t("Wi-Fi").into() };
+                            let cable = l.network == Network::Cable;
+                            let name = match l.network.name() {
+                                Some(name) if cable || l.wifi == Some(true) => short(&name),
+                                _ => crate::lang::t("Wi-Fi").into(),
+                            };
                             // (Windows' sign for a cable.)
-                            (if l.network == crate::lang::t("Ethernet") { Some("\u{E839}") } else { tile.glyph() }, name, l.wifi)
+                            (if cable { Some("\u{E839}") } else { tile.glyph() }, name, l.wifi)
                         }
                         Tile::Bluetooth => {
                             let name = match (l.bluetooth, l.paired.as_slice()) {
@@ -2287,7 +2313,7 @@ impl Quick {
                         if self.hover == Some(Hit::Devices(sl)) {
                             ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dr, radiusX: button_r, radiusY: button_r }, &hover_fill);
                         }
-                        posed(Key::Hit(Hit::Devices(sl)), dr, &mut || text("\u{E76C}", dr, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons))?;
+                        posed(Key::Hit(Hit::Devices(sl)), dr, &mut || text(crate::lang::more(), dr, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons))?;
                     }
                 }
 

@@ -1411,7 +1411,7 @@ impl DockSearch {
             }
         };
     if actions::available(item) {
-        text("\u{E76C}", f.icon, rect(w - 40., y, w - 10., ROW), 0.57)?;
+        text(crate::lang::more(), f.icon, rect(w - 40., y, w - 10., ROW), 0.57)?;
     }
     let glyph = match item.kind {
         "Calculator" | "Conversion" => "\u{E8EF}",

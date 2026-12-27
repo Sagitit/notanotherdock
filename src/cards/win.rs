@@ -437,7 +437,7 @@ fn verdict(l: &Limit) -> Option<&'static str> {
 }
 
 fn running_out(l: &Limit) -> bool {
-    l.full > 0.75 || verdict(l).is_some_and(|v| v.starts_with(crate::lang::t("On track")))
+    l.full > 0.75 || verdict(l).is_some_and(|v| v == crate::lang::t("On track to run out before it resets"))
 }
 
 /// What a panel is laid out on. Without a pen it only measures and notes where to click.

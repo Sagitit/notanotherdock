@@ -237,7 +237,7 @@ impl Value {
         let tail = &b[b.len() - 32..];
         let list = List { b, offset: tail[6] as usize, reference: tail[7] as usize, table: int(&tail[24..32])? as usize };
         // (A list that names itself can't go on for ever.)
-        list.object(int(&tail[16..24])? as usize, &mut 4000)
+        list.object(int(&tail[16..24])? as usize, &mut 4000, 0)
     }
 }
 
@@ -258,8 +258,12 @@ impl List<'_> {
         self.b.get(from..from.checked_add(len)?)
     }
 
-    fn object(&self, k: usize, left: &mut u32) -> Option<Value> {
+    fn object(&self, k: usize, left: &mut u32, deep: u32) -> Option<Value> {
         *left = left.checked_sub(1)?;
+        // (The notes go three deep. A file that goes on and on would use up the thread's stack.)
+        if deep > 8 {
+            return None;
+        }
         let mut at = int(self.part(self.table.checked_add(k.checked_mul(self.offset)?)?, self.offset)?)? as usize;
         let marker = *self.b.get(at)?;
         at += 1;
@@ -277,12 +281,12 @@ impl List<'_> {
             0x1 => Value::Number(int(self.part(at, 1 << count.min(3))?)? as i64 as f64),
             0x2 if count == 2 => Value::Number(f32::from_be_bytes(self.part(at, 4)?.try_into().ok()?) as f64),
             0x2 if count == 3 => Value::Number(f64::from_be_bytes(self.part(at, 8)?.try_into().ok()?)),
-            0xA => Value::List((0..count).map(|n| self.object(item(at, n)?, left)).collect::<Option<_>>()?),
+            0xA => Value::List((0..count).map(|n| self.object(item(at, n)?, left, deep + 1)).collect::<Option<_>>()?),
             0xD => {
                 let mut map = HashMap::new();
                 for n in 0..count {
                     let key = self.text(item(at, n)?)?;
-                    map.insert(key, self.object(item(at, count + n)?, left)?);
+                    map.insert(key, self.object(item(at, count + n)?, left, deep + 1)?);
                 }
                 Value::Map(map)
             }
@@ -312,6 +316,20 @@ mod tests {
         assert_eq!(read(include_bytes!("../assets/test/looks.heic")), Plan::Looks { light: 0, dark: 1 });
         assert_eq!(read(include_bytes!("../assets/test/plain.heic")), Plan::Plain);
         assert_eq!(read(b"apple_desktop:h24=\"YnBsaXN0MDA=\""), Plan::Plain);
+    }
+
+    #[test]
+    fn notes_that_hold_themselves_are_left_alone() {
+        // A list whose only item is itself.
+        let mut b = b"bplist00".to_vec();
+        b.extend([0xA1, 0x00, 0x08]);
+        let table = 10u64;
+        b.extend([0u8; 6]);
+        b.extend([1, 1]);
+        for n in [1u64, 0, table] {
+            b.extend(n.to_be_bytes());
+        }
+        assert!(Value::read(&b).is_none());
     }
 
     #[test]

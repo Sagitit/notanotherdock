@@ -984,11 +984,16 @@ pub fn open_clock(engine: &Rc<Engine>) {
     crate::calendar::cities::change(None);
     crate::calendar::cities::search("", || {});
     // (After the widgets, and the calendar where there is one.)
-    let card = crate::widgets::WidgetId::ALL.len() + usize::from(cfg.glass().liquid);
+    let card = crate::widgets::WidgetId::ALL.len() + usize::from(calendar_card(&cfg));
     open_on(engine, WIDGETS_PAGE, Some(card));
 }
 
-/// Opens it on the notification center's calendar.
+/// The Widgets page has a Calendar card (it takes the calendar link): wherever a calendar can be.
+fn calendar_card(c: &Config) -> bool {
+    c.glass().liquid || crate::widgets::on_desktop(c, crate::cards::tile::Kind::Calendar)
+}
+
+/// Opens it on that calendar.
 pub fn open_calendar(engine: &Rc<Engine>) {
     open_on(engine, WIDGETS_PAGE, Some(crate::widgets::WidgetId::ALL.len()));
 }
@@ -4120,12 +4125,12 @@ impl Settings {
                             fill_rr(arrow, 4.0 * s, c, lit * ta)?;
                         }
                         if !soft {
-                            text("\u{E72B}", &f.nav_icon, arrow, pal.text, ta, centre, true)?;
+                            text(if crate::lang::rtl() { "\u{E72A}" } else { "\u{E72B}" }, &f.nav_icon, arrow, pal.text, ta, centre, true)?;
                         }
                         let x = if soft { title_left } else { left + 48.0 * s };
                         text(crate::lang::t(PAGES[self.navigation.page].1), &f.title, rect(x, t0, x + parent_w + 4.0 * s, t1), if lit > 0.5 { pal.text } else { pal.text2 }, ta, lead, true)?;
                         let x = x + parent_w;
-                        text("\u{E76C}", &f.nav_icon, rect(x + 6.0 * s, t0 + 4.0 * s, x + 34.0 * s, t1), pal.text2, ta, centre, true)?;
+                        text(crate::lang::more(), &f.nav_icon, rect(x + 6.0 * s, t0 + 4.0 * s, x + 34.0 * s, t1), pal.text2, ta, centre, true)?;
                         text(child, &f.title, rect(x + 40.0 * s, t0, self.w, t1), pal.text, ta, lead, true)?;
                     }
                     None if title_seen => {
@@ -4357,7 +4362,7 @@ impl Settings {
                     let cy = (ctl.top + ctl.bottom) / 2.0;
                     // A card that opens its own page: an arrow at its right end.
                     if matches!(p.row.kind, Kind::Open { .. } | Kind::Jump { .. }) {
-                        text("\u{E76C}", &f.chevron, rect(card.right - 40.0 * s, card.top, card.right - 16.0 * s, card.bottom), pal.text2, a, centre, true)?;
+                        text(crate::lang::more(), &f.chevron, rect(card.right - 40.0 * s, card.top, card.right - 16.0 * s, card.bottom), pal.text2, a, centre, true)?;
                     }
                     match &p.row.kind {
                         Kind::Toggle | Kind::Open { switch: true, .. } if soft => {

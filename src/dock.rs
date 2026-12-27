@@ -1924,12 +1924,16 @@ impl Dock {
 
     fn running_spec(&mut self, key: String, w: &WinInfo) -> ItemSpec {
         let shell_path = w.aumid_raw.as_ref().map(|a| format!("{APPS_FOLDER}{a}"));
-        let launch = if w.packaged { shell_path.clone().unwrap_or_default() } else { w.exe_raw.clone() };
+        // A Store app's window can be seen before the app itself is in it (while it loads): all
+        // that shows then is the Windows program that frames it, which isn't the app's name and
+        // wouldn't open it.
+        let by_shell = w.packaged || (shell_path.is_some() && apps::frames_store_apps(&w.exe_raw));
+        let launch = if by_shell { shell_path.clone().unwrap_or_default() } else { w.exe_raw.clone() };
         let name = self
             .windows.names
             .entry(key.clone())
             .or_insert_with(|| {
-                if w.packaged {
+                if by_shell {
                     shell_path.as_deref().and_then(apps::shell_display_name).unwrap_or_else(|| apps::friendly_name(&w.exe_raw))
                 } else {
                     apps::friendly_name(&w.exe_raw)
