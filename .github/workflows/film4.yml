@@ -1,4 +1,4 @@
-# TEMPORARY: search and the whole test suite. Removed before this is done.
+# TEMPORARY: two panel tests without this branch's search change, and the Store tests. Removed before this is done.
 name: Film 4
 on:
   push:
@@ -14,31 +14,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false }
+        with: { persist-credentials: false, fetch-depth: 20 }
       - run: |
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
-          cargo "+$env:RUST_TOOLCHAIN" test --locked
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --test-threads=1 search::panel::hidden
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo "+$env:RUST_TOOLCHAIN" test --locked --features store
-  ring:
-    runs-on: windows-2025
-    timeout-minutes: 30
-    env: { CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false, fetch-depth: 10 }
-      - name: Film
-        run: |
-          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
-          mkdir D:\run\after, D:\run\before -Force | Out-Null
-          cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
           git checkout b0fdec7 -- src
-          cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          copy D:\t\release\not-another-dock.exe D:\run\before\dockhunt.exe
-          python -m pip -q install pillow
-          python .film\ring.py
+          cargo "+$env:RUST_TOOLCHAIN" test --locked -- --ignored --test-threads=1 search::panel::hidden
