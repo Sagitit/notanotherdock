@@ -83,7 +83,7 @@ impl Dock {
         }
         let tint = c.CreateSpriteVisual()?;
         let tint_brush = c.CreateMaskBrush()?;
-        if shared && let Some(brush) = &self.visuals.tint {
+        if let Some(brush) = &self.visuals.tint {
             tint_brush.SetSource(brush)?;
         } else {
             tint_brush.SetSource(&c.CreateColorBrushWithColor(color(look.tint))?)?;
@@ -253,8 +253,30 @@ impl Dock {
     /// The light on the edge of a piece of liquid glass. On the dock's own pieces (`follow`) it
     /// also gathers near the pointer and moves along with it.
     fn liquid_shine(&self, plate: &ContainerVisual, r: f32, s: f32, follow: bool) -> Result<()> {
+        // On a layer of its own, which is lit again when the sliders move (see `relight`).
+        let on = self.gfx.compositor.CreateContainerVisual()?;
+        on.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        plate.Children()?.InsertAtTop(&on)?;
+        let mut shines = self.visuals.shines.borrow_mut();
+        shines.retain(|p| p.on.upgrade().is_some());
+        shines.push(Shine { on: on.downgrade()?, plate: plate.downgrade()?, r, s, follow });
+        self.light_edge(&on, plate, r, s, follow)
+    }
+
+    /// Every lit edge of the dock's glass again, as its sliders are now.
+    pub(super) fn relight(&self) {
+        for p in self.visuals.shines.borrow().iter() {
+            let (Some(on), Some(plate)) = (p.on.upgrade(), p.plate.upgrade()) else { continue };
+            let lit = on.Children().and_then(|c| c.RemoveAll()).and_then(|()| self.light_edge(&on, &plate, p.r, p.s, p.follow));
+            if let Err(e) = lit {
+                crate::health::log(&format!("the glass's edge couldn't be lit: {}", e.message()));
+            }
+        }
+    }
+
+    fn light_edge(&self, on: &ContainerVisual, plate: &ContainerVisual, r: f32, s: f32, follow: bool) -> Result<()> {
         let rim = self.cfg.appearance.liquid_rim / 100.0;
-        crate::rim::lit_edge(&self.gfx, &plate.Children()?, r, s, rim, &|_| {})?;
+        crate::rim::lit_edge(&self.gfx, &on.Children()?, r, s, rim, &|_| {})?;
         let Some(g) = self.visuals.g.as_ref().filter(|_| follow && self.cfg.appearance.liquid_follow && rim > 0.0 && !self.cfg.animation.reduce_motion) else { return Ok(()) };
         let c = &self.gfx.compositor;
         let reach = self.metrics().plate_h;
@@ -277,7 +299,7 @@ impl Dock {
         layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
         // It comes and goes with the magnification.
         bind(c, &layer, "Opacity", "g.H", &[("g", g)])?;
-        plate.Children()?.InsertAtTop(&layer)?;
+        on.Children()?.InsertAtTop(&layer)?;
         Ok(())
     }
 

@@ -378,6 +378,20 @@ fn set_lens_look(cfg: &Config) {
     });
 }
 
+/// Tells the copy of the screen, and the lenses drawn from it, how the glass is to look.
+fn dress(liquid: &mut crate::liquid::Liquid, cfg: &Config) {
+    let look = cfg.glass();
+    let (blur, vivid) = if look.liquid {
+        (cfg.appearance.liquid_blur, cfg.appearance.liquid_vivid)
+    } else if look.grain {
+        (ACRYLIC_BLUR, STEADY_VIVID)
+    } else {
+        (STEADY_BLUR, STEADY_VIVID)
+    };
+    liquid.set_look(blur, vivid, look.liquid && look.light);
+    set_lens_look(cfg);
+}
+
 /// Sizes in physical pixels for the current display scaling.
 #[derive(Clone, Copy)]
 struct Metrics {
@@ -398,11 +412,22 @@ struct LiveLayout {
     radius: f32,
 }
 
+/// A lit edge of a piece of the dock's glass (see `Dock::relight`).
+struct Shine {
+    on: windows::core::Weak<ContainerVisual>,
+    plate: windows::core::Weak<ContainerVisual>,
+    r: f32,
+    s: f32,
+    follow: bool,
+}
+
 struct Leaving {
     ghost: ContainerVisual,
     _copy: Option<crate::liquid::Liquid>,
     /// Where the middle of the apps was.
     middle: f32,
+    /// The two cross-fade (another background); if not, the new one just takes its place.
+    fades: bool,
 }
 
 #[derive(Default)]
@@ -410,6 +435,12 @@ struct DockVisuals {
     live: Option<LiveLayout>,
     tint: Option<CompositionColorBrush>,
     clips: std::cell::RefCell<Vec<windows::core::Weak<RectangleClip>>>,
+    /// The lit edges of the dock's glass, to light again when their sliders move: the layer
+    /// they're on, its piece of glass, the corners, the scale, and whether the pointer's light
+    /// gathers on it.
+    shines: std::cell::RefCell<Vec<Shine>>,
+    /// How high the dock window was when the scene on screen was built.
+    built_h: f32,
     mask: Option<CompositionNineGridBrush>,
     assembling: bool,
     #[cfg(test)]
@@ -840,7 +871,9 @@ impl Dock {
         };
         self.refresh();
         self.visuals.assembling = false;
-        if let Err(e) = self.fade_over() {
+        if self.visuals.leaving.as_ref().is_some_and(|l| !l.fades) {
+            self.faded();
+        } else if let Err(e) = self.fade_over() {
             crate::health::log(&format!("one background couldn't fade into the other: {}", e.message()));
             self.faded();
         }
@@ -1069,7 +1102,16 @@ impl Dock {
             None => None,
         };
         crate::lens::retire(self.hwnd);
-        let ghost = if fades {
+        // The dock as it was stays on screen until the new one is whole: Windows may show what
+        // there is at any moment of the build, and half a dock must never be it.
+        let covers = self.built && self.search.bar.is_none();
+        let ghost = if covers {
+            if let Some(whole) = &self.visuals.whole {
+                let _ = whole.StopAnimation(h!("Opacity"));
+                let _ = whole.StopAnimation(h!("Offset"));
+                whole.SetOpacity(1.0)?;
+                whole.SetOffset(v3(0.0, 0.0, 0.0))?;
+            }
             let was: Vec<Visual> = root.Children()?.into_iter().collect();
             let ghost = c.CreateContainerVisual()?;
             ghost.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
@@ -1077,11 +1119,20 @@ impl Dock {
             for v in &was {
                 ghost.Children()?.InsertAtTop(v)?;
             }
+            // The window's bottom stays where it is: a taller or shorter one moves its top.
+            if !self.cfg.layout.dock_edge.side() && self.visuals.built_h > 0.0 {
+                ghost.SetOffset(v3(0.0, m.win_h - self.visuals.built_h, 0.0))?;
+            }
             Some(ghost)
         } else { None };
+        self.visuals.built_h = m.win_h;
         let mut gone = None;
         let middle = (self.rest.left + self.rest.right) / 2.0;
         root.Children()?.RemoveAll()?;
+        if let Some(ghost) = &ghost {
+            root.Children()?.InsertAtTop(ghost)?;
+            self.visuals.leaving = Some(Leaving { ghost: ghost.clone(), _copy: None, middle, fades });
+        }
         // (A side dock runs up and down: nothing in it changes places.)
         self.gfx.set_mirrored(crate::lang::rtl() && !self.cfg.layout.dock_edge.side())?;
         self.gfx.orient_dock(axis_matrix(self.cfg.layout.dock_edge,self.depth() as f32,false))?;
@@ -1100,21 +1151,15 @@ impl Dock {
                     .inspect_err(|e| crate::health::log(&format!("liquid glass couldn't start: {}", e.message())))
                     .ok();
             }
-            let look = self.cfg.glass();
-            let (blur, vivid) = if look.liquid {
-                (self.cfg.appearance.liquid_blur, self.cfg.appearance.liquid_vivid)
-            } else if look.grain {
-                (ACRYLIC_BLUR, STEADY_VIVID)
-            } else {
-                (STEADY_BLUR, STEADY_VIVID)
-            };
             if let Some(l) = self.visuals.liquid.as_mut() {
-                l.set_look(blur, vivid, look.liquid && look.light);
+                dress(l, &self.cfg);
                 l.redraw();
             }
-            set_lens_look(&self.cfg);
         } else {
             gone = self.visuals.liquid.take().or(before).filter(|_| ghost.is_some());
+        }
+        if let Some(leaving) = &mut self.visuals.leaving {
+            leaving._copy = gone;
         }
         self.visuals.mica = if !self.cfg.layout.dock_edge.side() && self.cfg.glass().mica { self.make_mica().inspect_err(|e| crate::health::log(&format!("mica couldn't start: {}", e.message()))).ok() } else { None };
         self.visuals.grain = if self.cfg.glass().grain { self.make_grain().ok() } else { None };
@@ -1152,6 +1197,7 @@ impl Dock {
         // Dock background ("plate"): blurred backdrop + tint, rounded.
         let radius = self.corner_px(&m);
         self.visuals.clips.get_mut().clear();
+        self.visuals.shines.get_mut().clear();
         self.visuals.mask = Some(self.gfx.rounded_brush(radius, None)?);
         self.visuals.tint = Some(c.CreateColorBrushWithColor(color(self.cfg.glass().tint))?);
         self.visuals.g = Some(g.clone());
@@ -1184,7 +1230,12 @@ impl Dock {
         root.SetImplicitAnimations(&anims)?;
         let whole = c.CreateContainerVisual()?;
         whole.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-        root.Children()?.InsertAtTop(&whole)?;
+        if ghost.is_some() {
+            whole.SetOpacity(0.0)?;
+        }
+        // (Under the old one, while that still covers it.)
+        root.Children()?.InsertAtBottom(&whole)?;
+        self.visuals.whole = Some(whole.clone());
         whole.Children()?.InsertAtTop(&plate)?;
         // Between the glass and the icons: windows on their way to and from their icon.
         if let Ok(pour) = pour::layer(self.hwnd, &root, &plate, radius, &axis_matrix(self.cfg.layout.dock_edge, self.depth() as f32, false)) {
@@ -1237,13 +1288,6 @@ impl Dock {
         }
         scene.Children()?.InsertAtTop(&label)?;
 
-        if let Some(ghost) = ghost {
-            // (It starts once the new one is laid out: see `fade_over`.)
-            root.Children()?.InsertAtTop(&ghost)?;
-            whole.SetOpacity(0.0)?;
-            self.visuals.leaving = Some(Leaving { ghost, _copy: gone, middle });
-        }
-        self.visuals.whole = Some(whole);
         self.visuals.plate = Some(plate);
         self.visuals.separator = Some(sep);
         self.tooltip.label = Some(label);
@@ -4760,10 +4804,9 @@ impl Dock {
                 }
                 "liquid_blur" | "liquid_vivid" => {
                     if let Some(liquid) = self.visuals.liquid.as_mut() {
-                        let look = cfg.glass();
-                        liquid.set_look(cfg.appearance.liquid_blur, cfg.appearance.liquid_vivid, look.liquid && look.light);
+                        dress(liquid, cfg);
                         liquid.redraw();
-                        set_lens_look(cfg);
+                        crate::lens::stale();
                         self.cfg.clone_from(cfg);
                         return;
                     }
@@ -4832,6 +4875,26 @@ impl Dock {
         Ok(())
     }
 
+    /// The glass's own sliders moved: the pieces that are there take the new look. Nothing is
+    /// made again, so nothing leaves the screen.
+    fn restyle_glass(&mut self) {
+        if let Some(tint) = &self.visuals.tint {
+            let _ = tint.SetColor(color(self.cfg.glass().tint));
+        }
+        if let Some(liquid) = self.visuals.liquid.as_mut() {
+            dress(liquid, &self.cfg);
+            liquid.redraw();
+            crate::lens::stale();
+            crate::liquid::refresh();
+        }
+        self.relight();
+        // (Made again on the next hover, with the new glass.)
+        if self.preview.as_ref().is_some_and(|p| !p.visible()) {
+            self.preview = None;
+        }
+        self.built_theme = self.theme_key();
+    }
+
     pub fn apply_config(&mut self, cfg: &Config, text: &str) {
         // Reconcile even when the slider returned to the original file value.
         self.visuals.live = None;
@@ -4862,6 +4925,10 @@ impl Dock {
             if !self.built { crate::diagnostics::fault(crate::diagnostics::Fault::SettingsApply); }
             return;
         }
+        if before.glass_differs(cfg) {
+            self.restyle_glass();
+        }
+        let cfg = &self.cfg;
         let bin_changed = before.behavior.recycle_bin != cfg.behavior.recycle_bin;
         if bin_changed {
             unsafe {
@@ -6055,6 +6122,79 @@ fn offscreen_notification_bounce_and_acknowledgment() {
         assert!(d.items[0].bounce_until.is_none());
         assert!(!d.items[0].looping);
         crate::notes::simulate_alert(None);
+        drop(d);
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+/// A look slider dragged in Settings must never take anything off the dock: the pieces that are
+/// there take the new look. (Once, every step built the whole dock again, and only the clock was on
+/// screen while the slider moved.)
+#[test]
+#[ignore = "Needs interactive Windows composition"]
+fn glass_sliders_restyle_the_dock_that_is_there() {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        let engine = crate::gfx::Engine::new().unwrap();
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, w!("STATIC"), w!(""), WS_POPUP, -30000, -30000, 1, 1, None, None, None, None).unwrap();
+        let gfx = Gfx::new(&engine, hwnd).unwrap();
+        let mut d = Dock::new(hwnd, gfx, MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY));
+        let mut cfg = d.cfg.clone();
+        cfg.layout.dock_edge = config::Edge::Bottom;
+        cfg.appearance.background_color = "liquid".into();
+        cfg.behavior.show_in_recordings = true;
+        cfg.status.status_area = true;
+        cfg.pinned = vec![PinnedApp { path: std::env::current_exe().unwrap().to_string_lossy().into_owned(), ..Default::default() }];
+        type Set = fn(&mut Config);
+        let sliders: [(&str, Set); 7] = [
+            ("liquid_rim", |c| c.appearance.liquid_rim = 92.0),
+            ("liquid_bend", |c| c.appearance.liquid_bend = 3.0),
+            ("liquid_follow", |c| c.appearance.liquid_follow = !c.appearance.liquid_follow),
+            ("liquid_blur", |c| c.appearance.liquid_blur = 7.0),
+            ("liquid_vivid", |c| c.appearance.liquid_vivid = 2.0),
+            ("liquid_dark", |c| c.appearance.liquid_dark = 40.0),
+            ("liquid_rim", |c| c.appearance.liquid_rim = 0.0),
+        ];
+        for recordings in [true, false] {
+            cfg.behavior.show_in_recordings = recordings;
+            d.apply_config(&cfg, if recordings { "shown" } else { "hidden" });
+            let (plate, whole) = (d.visuals.plate.clone().unwrap(), d.visuals.whole.clone().unwrap());
+            let slot = d.items[0].slot.clone();
+            let island = d.status.as_ref().unwrap().island.clone();
+            let same = |d: &Dock, key: &str| {
+                assert!(d.visuals.plate.as_ref() == Some(&plate) && d.visuals.whole.as_ref() == Some(&whole), "{key}: the dock was built again");
+                assert!(d.items[0].slot == slot && d.status.as_ref().unwrap().island == island, "{key}: something on the dock was made again");
+                assert_eq!(d.gfx.root.Children().unwrap().Count().unwrap(), 1, "{key}");
+            };
+            // The edge's light is on layers of its own, lit again in place.
+            let lit = |d: &Dock| d.visuals.shines.borrow().iter().filter_map(|p| p.on.upgrade())
+                .map(|on| on.Children().unwrap().Count().unwrap()).sum::<i32>();
+            assert!(lit(&d) > 0);
+            for (key, set) in sliders {
+                let mut next = d.cfg.clone();
+                set(&mut next);
+                d.preview_settings(&next, key);
+                same(&d, key);
+                assert!(!d.previewing_layout, "{key}: it would be built again when let go");
+                d.apply_config(&next, key);
+                same(&d, key);
+            }
+            assert_eq!(lit(&d), 0, "no highlight asked for");
+            d.apply_config(&cfg, "back");
+            same(&d, "reset");
+            assert!(lit(&d) > 0);
+        }
+        // What does need a new scene swaps it in whole: nothing of the old one is left behind,
+        // and the new one shows.
+        d.cfg.animation.reduce_motion = true;
+        let mut next = d.cfg.clone();
+        next.layout.reserve_space = !next.layout.reserve_space;
+        let was = d.visuals.whole.clone();
+        d.apply_config(&next, "rebuilt");
+        assert!(d.visuals.whole != was);
+        assert!(d.visuals.leaving.is_none());
+        assert_eq!(d.gfx.root.Children().unwrap().Count().unwrap(), 1);
+        assert_eq!(d.visuals.whole.as_ref().unwrap().Opacity().unwrap(), 1.0);
         drop(d);
         let _ = DestroyWindow(hwnd);
     }
