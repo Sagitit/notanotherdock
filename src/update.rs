@@ -179,14 +179,14 @@ pub fn status_text() -> String {
     let status = with(|s| s.status.clone()).unwrap_or(Status::NotChecked);
     let me = show(version());
     match status {
-        Status::NotChecked if !crate::install::is_installed_copy() => format!("Version {me}. Updates install by themselves once you install the dock"),
-        Status::NotChecked => format!("Version {me}"),
-        Status::Checking => "Checking\u{2026}".into(),
-        Status::UpToDate => format!("Version {me} is the latest"),
-        Status::Available(v) => format!("Version {v} is out. Download it from GitHub and install it to get it"),
-        Status::Downloading(v) => format!("Downloading version {v}\u{2026}"),
-        Status::Ready(v) => format!("Version {v} is ready. It goes in when you're away from the PC, or the next time Not Another Dock starts"),
-        Status::Failed(why) => format!("Couldn't update: {why}. It tries again later"),
+        Status::NotChecked if !crate::install::is_installed_copy() => crate::lang::tf("Version {me}. Updates install by themselves once you install the dock", &[&(me)]),
+        Status::NotChecked => crate::lang::tf("Version {me}", &[&(me)]),
+        Status::Checking => crate::lang::t("Checking\u{2026}").into(),
+        Status::UpToDate => crate::lang::tf("Version {me} is the latest", &[&(me)]),
+        Status::Available(v) => crate::lang::tf("Version {v} is out. Download it from GitHub and install it to get it", &[&(v)]),
+        Status::Downloading(v) => crate::lang::tf("Downloading version {v}\u{2026}", &[&(v)]),
+        Status::Ready(v) => crate::lang::tf("Version {v} is ready. It goes in when you're away from the PC, or the next time Not Another Dock starts", &[&(v)]),
+        Status::Failed(why) => crate::lang::tf("Couldn't update: {why}. It tries again later", &[&(why)]),
     }
 }
 
@@ -333,12 +333,12 @@ fn check_and_download(activity: Option<&crate::diagnostics::Activity>, asked: bo
     };
     let unavailable_storage = || {
         diagnostics::step_issue(activity, StepIssue::UpdateStorage);
-        "no place to keep the download".to_string()
+        crate::lang::t("no place to keep the download").to_string()
     };
     let body = crate::net::get_tracked(&feed(), 1024 * 1024, "application/vnd.github+json", activity, NetworkStep::UpdateFeed)?;
     let release: serde_json::Value = serde_json::from_slice(&body).map_err(|_| manifest("GitHub's answer didn't make sense"))?;
-    let tag = release["tag_name"].as_str().ok_or_else(|| manifest("no version in GitHub's answer"))?;
-    let latest = parse_version(tag).ok_or_else(|| manifest("no version in GitHub's answer"))?;
+    let tag = release["tag_name"].as_str().ok_or_else(|| manifest(crate::lang::t("no version in GitHub's answer")))?;
+    let latest = parse_version(tag).ok_or_else(|| manifest(crate::lang::t("no version in GitHub's answer")))?;
     if latest <= version() {
         clear_downloads();
         return Ok(Status::UpToDate);
@@ -356,7 +356,7 @@ fn check_and_download(activity: Option<&crate::diagnostics::Activity>, asked: bo
     }
     if !asked && resting(last_failure(), latest, now_secs()) {
         crate::health::log(&format!("update: version {v} couldn't be put in lately; waiting before the next try"));
-        return Ok(Status::Failed(format!("version {v} didn't start on this PC")));
+        return Ok(Status::Failed(crate::lang::tf("version {v} didn't start on this PC", &[&(v)])));
     }
     if pending() == Some(latest) {
         return Ok(Status::Ready(v));
@@ -366,16 +366,16 @@ fn check_and_download(activity: Option<&crate::diagnostics::Activity>, asked: bo
         .and_then(|assets| ASSETS.iter().find_map(|name| {
             assets.iter().find(|asset| asset["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
         }))
-        .ok_or_else(|| manifest("the release has no Not Another Dock installer"))?;
-    let url = asset["browser_download_url"].as_str().ok_or_else(|| manifest("the release has no download link"))?;
+        .ok_or_else(|| manifest(crate::lang::t("the release has no Not Another Dock installer")))?;
+    let url = asset["browser_download_url"].as_str().ok_or_else(|| manifest(crate::lang::t("the release has no download link")))?;
     // GitHub lists each file's SHA-256: the download must match it exactly.
-    let want = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).and_then(parse_sha256).ok_or_else(|| manifest("the release lists no valid checksum"))?;
+    let want = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).and_then(parse_sha256).ok_or_else(|| manifest(crate::lang::t("the release lists no valid checksum")))?;
     let signature_url = signature_url(&release, asset).ok_or_else(|| {
         diagnostics::step_issue(activity, StepIssue::UpdateVerification);
-        "missing or ambiguous Minisign update signature".to_string()
+        crate::lang::t("missing or ambiguous Minisign update signature").to_string()
     })?;
     let signature = crate::net::get_tracked(signature_url, MAX_SIGNATURE, "application/octet-stream", activity, NetworkStep::UpdateInstaller)?;
-    let signature = std::str::from_utf8(&signature).map_err(|_| manifest("invalid update signature encoding"))?;
+    let signature = std::str::from_utf8(&signature).map_err(|_| manifest(crate::lang::t("invalid update signature encoding")))?;
     set_status(Status::Downloading(v.clone()));
     crate::health::log(&format!("update: downloading version {v}"));
     let dir = update_dir().ok_or_else(unavailable_storage)?;
@@ -387,7 +387,7 @@ fn check_and_download(activity: Option<&crate::diagnostics::Activity>, asked: bo
     let staged = downloaded.and_then(|_| {
         if verified_update(&part, latest, want, signature, pin, false).is_none() {
             diagnostics::step_issue(activity, StepIssue::UpdateVerification);
-            return Err("the installer failed signature, checksum or version verification".into());
+            return Err(crate::lang::t("the installer failed signature, checksum or version verification").into());
         }
         std::fs::rename(&part, &file).map_err(storage)
     });

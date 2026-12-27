@@ -930,7 +930,7 @@ impl Dock {
         if unsafe { GetCursorPos(&mut at) }.is_err() || unsafe { GetWindowRect(self.hwnd, &mut window) }.is_err() {
             return;
         }
-        let x = (at.x - window.left) as f32;
+        let x = crate::gfx::local_x(self.hwnd, &window, at.x) as f32;
         if self.strip.visitor.is_none() {
             if self.strip.held.is_some() || self.visuals.live.is_some() || self.cfg.layout.dock_edge.side() || self.away() || self.strip.slots.iter().any(|w| w.widget.id() == id) {
                 return;
@@ -1191,7 +1191,7 @@ impl Dock {
                 unsafe {
                     let _ = GetWindowRect(self.hwnd, &mut wr);
                 }
-                let centre = wr.left + (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32;
+                let centre = crate::gfx::screen_x(self.hwnd, &wr, (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32);
                 // Kept up to date while open.
                 LIST_WIDGET.with(|l| l.set(Some(i)));
                 unsafe {
@@ -1295,7 +1295,7 @@ impl Dock {
         unsafe {
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
-        let centre = wr.left + (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32;
+        let centre = crate::gfx::screen_x(self.hwnd, &wr, (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32);
         self.lift_from_widget(i, centre);
         LIST_WIDGET.with(|l| l.set(Some(i)));
         unsafe {
@@ -1366,7 +1366,7 @@ impl Dock {
         unsafe {
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
-        let centre = wr.left + (left + self.strip.slots[i].state.w / 2.0) as i32;
+        let centre = crate::gfx::screen_x(self.hwnd, &wr, (left + self.strip.slots[i].state.w / 2.0) as i32);
         let entries = self.widget_menu_entries(id);
         let strip = self.strip.slots[i].strip;
         MENU_WIDGET.with(|m| m.set(Some(id)));
@@ -1457,32 +1457,32 @@ impl Dock {
             let to = self.sizes_of(slot);
             // The nearest, as it was asked for: short of room it may be narrower for now.
             let now = (0..3).min_by(|a, b| (to[*a] - slot.want.0).abs().total_cmp(&(to[*b] - slot.want.0).abs()));
-            entries.extend(["Small", "Medium", "Large"].into_iter().enumerate().map(|(k, name)| Entry::tick(SIZE + k, name, now == Some(k))));
+            entries.extend([crate::lang::t("Small"), crate::lang::t("Medium"), crate::lang::t("Large")].into_iter().enumerate().map(|(k, name)| Entry::tick(SIZE + k, name, now == Some(k))));
             entries.push(Entry::Separator);
         }
         let opts = crate::widgets::options(id);
         for (k, o) in opts.iter().enumerate() {
             let at = 300 + k;
             entries.push(match *o {
-                Opt::Switch { key, label } => Entry::switch(at, label, crate::widgets::flag(&self.cfg, key).unwrap_or(false)),
-                Opt::Choice { key, label, value } => Entry::tick(at, label, crate::widgets::flag(&self.cfg, key) == Some(value)),
-                Opt::Text { key, hint, glyph } => Entry::field(at, &crate::widgets::text(&self.cfg, key).unwrap_or_default(), hint, Some(glyph)),
+                Opt::Switch { key, label } => Entry::switch(at, crate::lang::t(label), crate::widgets::flag(&self.cfg, key).unwrap_or(false)),
+                Opt::Choice { key, label, value } => Entry::tick(at, crate::lang::t(label), crate::widgets::flag(&self.cfg, key) == Some(value)),
+                Opt::Text { key, hint, glyph } => Entry::field(at, &crate::widgets::text(&self.cfg, key).unwrap_or_default(), crate::lang::t(hint), Some(glyph)),
             });
         }
         if !opts.is_empty() {
             entries.push(Entry::Separator);
         }
-        entries.push(Entry::item(1, "More settings\u{2026}", Some('\u{E713}')));
+        entries.push(Entry::item(1, crate::lang::t("More settings\u{2026}"), Some('\u{E713}')));
         if self.cfg.glass().liquid && crate::widgets::center_kind(id).is_some() {
-            entries.push(Entry::item(3, "Move to Notification Center", Some('\u{E7ED}')));
+            entries.push(Entry::item(3, crate::lang::t("Move to Notification Center"), Some('\u{E7ED}')));
         }
-        entries.push(Entry::item(4, "Move to Desktop", Some('\u{E7F4}')));
-        entries.push(Entry::item(2, "Remove widget", Some('\u{E711}')));
+        entries.push(Entry::item(4, crate::lang::t("Move to Desktop"), Some('\u{E7F4}')));
+        entries.push(Entry::item(2, crate::lang::t("Remove widget"), Some('\u{E711}')));
         let off = self.widgets_off();
         if !off.is_empty() {
             entries.push(Entry::Separator);
             entries.push(Entry::Group {
-                text: "Add widget".into(),
+                text: crate::lang::t("Add widget").into(),
                 glyph: Some('\u{E710}'),
                 entries: off.iter().map(|w| Entry::item(100 + crate::widgets::WidgetId::ALL.iter().position(|a| a == w).unwrap_or(0), w.title(), None)).collect(),
             });

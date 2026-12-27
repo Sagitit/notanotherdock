@@ -456,7 +456,7 @@ pub fn probe_bin(hwnd: HWND) {
     use std::sync::atomic::Ordering;
     if BIN_BUSY.swap(true, Ordering::AcqRel) { return; }
     let window = hwnd.0 as isize;
-    if std::thread::Builder::new().name("Recycle Bin".into()).spawn(move || {
+    if std::thread::Builder::new().name(crate::lang::t("Recycle Bin").into()).spawn(move || {
         unsafe {
             use windows::Win32::System::Com::*;
             let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();

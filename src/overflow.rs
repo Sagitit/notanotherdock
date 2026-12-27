@@ -1,6 +1,7 @@
 //! The tray overflow: the small acrylic panel above the dock's "^" button with the tray icons
 //! Windows doesn't show next to the clock, like the taskbar's "Show hidden icons".
 
+use crate::gfx::{Upright as _, Formats as _};
 use crate::gfx::{Engine, Gfx, v2};
 use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
@@ -410,7 +411,7 @@ impl Overflow {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
@@ -465,19 +466,19 @@ impl Overflow {
                     // Sharp: near-size icons pixel for pixel, on whole pixels.
                     let size = if (*iw as f32) <= icon && (*iw as f32) >= icon * 0.8 && iw == ih { *iw as f32 } else { icon };
                     let (x, y) = (((r.left + r.right - size) / 2.0).round(), ((r.top + r.bottom - size) / 2.0).round());
-                    ctx.DrawBitmap(&bmp, Some(&D2D_RECT_F { left: x, top: y, right: x + size, bottom: y + size }), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                    ctx.show_bitmap(&bmp, Some(&D2D_RECT_F { left: x, top: y, right: x + size, bottom: y + size }), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None);
                 }
                 // The hovered icon's name (what the taskbar shows as a tooltip).
                 let tip = self.hover.and_then(|i| self.icons.get(i)).map(|t| t.tip.lines().next().unwrap_or("").trim().to_string());
                 let (text, alpha) = match tip {
                     Some(t) if !t.is_empty() => (t, 0.95),
-                    _ => ("Hidden icons".to_string(), 0.6),
+                    _ => (crate::lang::t("Hidden icons").to_string(), 0.6),
                 };
                 let cached = self.tip_format.borrow().as_ref().filter(|(k, _)| *k == s).map(|(_, f)| f.clone());
                 let fmt = match cached {
                     Some(f) => f,
                     None => {
-                        let fmt = self.dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * s, w!("en-us"))?;
+                        let fmt = self.dwrite.text_format(w!("Segoe UI Variable Text"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * s, crate::lang::locale())?;
                         fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                         fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                         fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -488,7 +489,7 @@ impl Overflow {
                     }
                 };
                 let wide: Vec<u16> = text.encode_utf16().collect();
-                ctx.DrawText(&wide, &fmt, &D2D_RECT_F { left: 8.0 * s, top: h - (TIP_H + PAD / 2.0) * s, right: w - 8.0 * s, bottom: h - PAD / 2.0 * s }, &brush(alpha)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                ctx.say(&wide, &fmt, &D2D_RECT_F { left: 8.0 * s, top: h - (TIP_H + PAD / 2.0) * s, right: w - 8.0 * s, bottom: h - PAD / 2.0 * s }, &brush(alpha)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 Ok(())
             })();
             drawing.end()?;
@@ -518,7 +519,7 @@ impl Overflow {
         let (w, _) = self.size();
         let r = self.cell_rect(i, w);
         let panel = self.stage.panel();
-        POINT { x: panel.left + ((r.left + r.right) / 2.0) as i32, y: panel.top + ((r.top + r.bottom) / 2.0) as i32 }
+        POINT { x: crate::gfx::screen_x(self.hwnd, &panel, ((r.left + r.right) / 2.0) as i32), y: panel.top + ((r.top + r.bottom) / 2.0) as i32 }
     }
 }
 

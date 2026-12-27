@@ -357,14 +357,14 @@ impl WidgetId {
     /// Its name, as menus show it.
     pub fn title(self) -> &'static str {
         match self {
-            WidgetId::Music => "Now playing",
-            WidgetId::Weather => "Weather",
-            WidgetId::Resources => "Resources",
-            WidgetId::Stocks => "Stocks",
-            WidgetId::Battery => "Batteries",
-            WidgetId::Steam => "Downloads",
-            WidgetId::CodexUsage => "Codex Usage",
-            WidgetId::ClaudeUsage => "Claude Usage",
+            WidgetId::Music => crate::lang::t("Now playing"),
+            WidgetId::Weather => crate::lang::t("Weather"),
+            WidgetId::Resources => crate::lang::t("Resources"),
+            WidgetId::Stocks => crate::lang::t("Stocks"),
+            WidgetId::Battery => crate::lang::t("Batteries"),
+            WidgetId::Steam => crate::lang::t("Downloads"),
+            WidgetId::CodexUsage => crate::lang::t("Codex Usage"),
+            WidgetId::ClaudeUsage => crate::lang::t("Claude Usage"),
         }
     }
 
@@ -577,27 +577,27 @@ pub fn options(id: WidgetId) -> &'static [Opt] {
     use Opt::*;
     match id {
         WidgetId::Music => &[
-            Switch { key: "now_playing_art", label: "Album art" },
-            Switch { key: "now_playing_app_icon", label: "App logo" },
-            Switch { key: "now_playing_controls", label: "Play buttons" },
-            Switch { key: "now_playing_volume", label: "Volume bar" },
-            Switch { key: "now_playing_bar", label: "Progress bar" },
-            Switch { key: "now_playing_paused", label: "Keep it when paused" },
+            Switch { key: "now_playing_art", label: crate::lang::nt!("Album art") },
+            Switch { key: "now_playing_app_icon", label: crate::lang::nt!("App logo") },
+            Switch { key: "now_playing_controls", label: crate::lang::nt!("Play buttons") },
+            Switch { key: "now_playing_volume", label: crate::lang::nt!("Volume bar") },
+            Switch { key: "now_playing_bar", label: crate::lang::nt!("Progress bar") },
+            Switch { key: "now_playing_paused", label: crate::lang::nt!("Keep it when paused") },
         ],
         WidgetId::Weather => &[
-            Text { key: "weather_city", hint: "Type a city, like London", glyph: '\u{E707}' },
-            Choice { key: "weather_fahrenheit", label: "Celsius (\u{B0}C)", value: false },
-            Choice { key: "weather_fahrenheit", label: "Fahrenheit (\u{B0}F)", value: true },
+            Text { key: "weather_city", hint: crate::lang::nt!("Type a city, like London"), glyph: '\u{E707}' },
+            Choice { key: "weather_fahrenheit", label: crate::lang::nt!("Celsius (\u{B0}C)"), value: false },
+            Choice { key: "weather_fahrenheit", label: crate::lang::nt!("Fahrenheit (\u{B0}F)"), value: true },
         ],
         WidgetId::Resources => &[
-            Switch { key: "resources_cpu", label: "Processor" },
-            Switch { key: "resources_memory", label: "Memory" },
-            Switch { key: "resources_gpu", label: "Graphics" },
-            Switch { key: "resources_network", label: "Network" },
+            Switch { key: "resources_cpu", label: crate::lang::nt!("Processor") },
+            Switch { key: "resources_memory", label: crate::lang::nt!("Memory") },
+            Switch { key: "resources_gpu", label: crate::lang::nt!("Graphics") },
+            Switch { key: "resources_network", label: crate::lang::nt!("Network") },
         ],
-        WidgetId::Stocks => &[Text { key: "stocks_symbols", hint: "Symbols, like AAPL, MSFT", glyph: '\u{E8EC}' }],
-        WidgetId::Steam => &[Switch { key: "downloads_browsers", label: "Browser downloads" }],
-        WidgetId::ClaudeUsage => &[Switch { key: "claude_usage_signin", label: "Ask Claude with your sign-in" }],
+        WidgetId::Stocks => &[Text { key: "stocks_symbols", hint: crate::lang::nt!("Symbols, like AAPL, MSFT"), glyph: '\u{E8EC}' }],
+        WidgetId::Steam => &[Switch { key: "downloads_browsers", label: crate::lang::nt!("Browser downloads") }],
+        WidgetId::ClaudeUsage => &[Switch { key: "claude_usage_signin", label: crate::lang::nt!("Ask Claude with your sign-in") }],
         WidgetId::Battery | WidgetId::CodexUsage => &[],
     }
 }

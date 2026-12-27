@@ -79,6 +79,7 @@ impl Canvas {
         let mut pixels = vec![0u8; (w * h * 4) as usize];
         unsafe {
             let (bitmap, ctx) = self.surface(w, h)?;
+            let _words = crate::gfx::Plain::as_the_language();
             ctx.BeginDraw();
             ctx.Clear(None);
             ctx.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(off, off));
@@ -165,6 +166,7 @@ impl Layers {
                 ctx.PopAxisAlignedClip();
             }
             ctx.SetTransform(&Matrix3x2::translation(room, room));
+            let _words = crate::gfx::Plain::as_the_language();
             let pen = Pen { ctx, dwrite: &canvas.dwrite, s, dark: self.dark, accent: self.accent };
             let drawn = draw_layer(&pen, self.look, facts, self.key.2, moving, Layer::Moving, &mut Vec::new());
             ctx.SetTransform(&Matrix3x2::identity());
@@ -237,7 +239,9 @@ fn behind(pen: &Pen, wall: &Wall, at: POINT, r: D2D_RECT_F, round: f32) -> Resul
         let brush = pen.ctx.CreateBitmapBrush(&bitmap, Some(&props), None)?;
         // (The picture covers the whole screen; the card shows what's right behind it.)
         let (sx, sy) = ((mon.right - mon.left) as f32 / p.w as f32, (mon.bottom - mon.top) as f32 / p.h as f32);
-        brush.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: (mon.left - at.x) as f32, M32: (mon.top - at.y) as f32 });
+        // (A card that will be turned over gets the wallpaper turned over first.)
+        let (kx, x) = if crate::lang::rtl() { (-sx, (r.left + r.right) * pen.s - (mon.left - at.x) as f32) } else { (sx, (mon.left - at.x) as f32) };
+        brush.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: kx, M12: 0.0, M21: 0.0, M22: sy, M31: x, M32: (mon.top - at.y) as f32 });
         pen.fill(r, round, &brush.cast()?);
     }
     Ok(())
@@ -330,6 +334,16 @@ fn card(pen: &Pen, facts: &Facts, kind: Kind, size: Size, style: Style, glass: O
 
 /// Puts a picture (premultiplied BGRA) on a layered window at `at`.
 fn present(hwnd: HWND, pixels: &[u8], w: i32, h: i32, at: POINT) {
+    // In Arabic the whole picture is turned over (its words were drawn turned, so they come out
+    // right), and the window counts the mouse from its right edge to match.
+    let turned: Vec<u8>;
+    let pixels = if crate::lang::rtl() && pixels.len() == (w * h * 4) as usize {
+        turned = pixels.chunks_exact(w as usize * 4).flat_map(|row| row.chunks_exact(4).rev().flatten().copied()).collect();
+        &turned[..]
+    } else {
+        pixels
+    };
+    crate::gfx::lay_out(hwnd, crate::lang::rtl());
     unsafe {
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(screen);
@@ -1017,8 +1031,8 @@ fn look_for_room() {
     let Some(engine) = with(|d| d.engine.clone()) else { return };
     sync(&engine, &cfg);
     close_note();
-    let title = if bar { "No room in the top bar." } else { "No room in the dock." };
-    let note = with(|d| banner(d, title, "Remove a widget there, or make one smaller.")).flatten();
+    let title = if bar { crate::lang::t("No room in the top bar.") } else { crate::lang::t("No room in the dock.") };
+    let note = with(|d| banner(d, title, crate::lang::t("Remove a widget there, or make one smaller."))).flatten();
     if let Some(h) = note {
         unsafe { SetTimer(h, TIMER_HINT, 8_000, None) };
         NOTE.set(note);
@@ -1380,7 +1394,7 @@ fn zone_at(cfg: &Config, at: POINT, kind: Kind) -> Zone {
     let bar = cfg.bar() && at.y < mon.top + (34.0 * s) as i32;
     if kind.widget().is_some() && (bar || on_dock(cfg, at, mon, s)) {
         Zone::Dock
-    } else if cfg.glass().liquid && (super::open_at().is_some_and(|r| unsafe { PtInRect(&r, at) }.as_bool()) || at.x > mon.right - (60.0 * s) as i32) {
+    } else if cfg.glass().liquid && (super::open_at().is_some_and(|r| unsafe { PtInRect(&r, at) }.as_bool()) || if crate::lang::rtl() { at.x < mon.left + (60.0 * s) as i32 } else { at.x > mon.right - (60.0 * s) as i32 }) {
         Zone::Center
     } else {
         Zone::Desktop
@@ -1416,7 +1430,7 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
         let hwnd = d.carry.as_ref().and_then(|c| c.zones.as_ref().map(|z| z.0)).or_else(|| window(WS_EX_TRANSPARENT | WS_EX_TOPMOST));
         let Some(hwnd) = hwnd else { return };
         let (w, h) = (mon.right - mon.left, mon.bottom - mon.top);
-        if let Ok(px) = d.canvas.picture(w, h, s, 0.0, |pen| draw_areas(pen, cfg, kind, zone, (w as f32 / s, h as f32 / s), D2D_RECT_F { left: (dock.left - mon.left) as f32 / s, top: (dock.top - mon.top) as f32 / s, right: (dock.right - mon.left) as f32 / s, bottom: h as f32 / s - 4.0 })) {
+        if let Ok(px) = d.canvas.picture(w, h, s, 0.0, |pen| draw_areas(pen, cfg, kind, zone, (w as f32 / s, h as f32 / s), D2D_RECT_F { left: if crate::lang::rtl() { (mon.right - dock.right) as f32 / s } else { (dock.left - mon.left) as f32 / s }, top: (dock.top - mon.top) as f32 / s, right: if crate::lang::rtl() { (mon.right - dock.left) as f32 / s } else { (dock.right - mon.left) as f32 / s }, bottom: h as f32 / s - 4.0 })) {
             present(hwnd, &px, w, h, POINT { x: mon.left, y: mon.top });
             // (Under the card from the first: over it for even a moment, it would blink.)
             if let Some(u) = d.carry.as_ref().and_then(|c| c.under) {
@@ -1503,13 +1517,13 @@ fn draw_areas(pen: &Pen, cfg: &Config, kind: Kind, over: Zone, (w, h): (f32, f32
             (dock, dock.top - 38.0)
         };
         area(r, over == Zone::Dock)?;
-        label(if bar { "Top Bar" } else { "Dock" }, w / 2.0, at, over == Zone::Dock)?;
+        label(if bar { crate::lang::t("Top Bar") } else { crate::lang::t("Dock") }, w / 2.0, at, over == Zone::Dock)?;
     }
     if center {
         area(D2D_RECT_F { left: w - 60.0, top: 42.0, right: w - 4.0, bottom: h - 56.0 }, over == Zone::Center)?;
-        label("Notification Center", w - 90.0, h / 2.0, over == Zone::Center)?;
+        label(crate::lang::t("Notification Center"), w - 90.0, h / 2.0, over == Zone::Center)?;
     }
-    label("Desktop", w / 2.0, h / 2.0, over == Zone::Desktop)
+    label(crate::lang::t("Desktop"), w / 2.0, h / 2.0, over == Zone::Desktop)
 }
 
 /// The note that widgets can be moved, once, near the foot of the main screen.
@@ -1524,7 +1538,7 @@ fn hint(d: &mut Desk, cfg: &Config) {
     if d.hint.is_some() {
         return;
     }
-    if let Some(hwnd) = banner(d, "You can move widgets.", "Drag one to the desktop, or right-click it.") {
+    if let Some(hwnd) = banner(d, crate::lang::t("You can move widgets."), crate::lang::t("Drag one to the desktop, or right-click it.")) {
         unsafe { SetTimer(hwnd, TIMER_HINT, 30_000, None) };
         d.hint = Some(hwnd);
     }
@@ -1534,13 +1548,15 @@ fn hint(d: &mut Desk, cfg: &Config) {
 fn banner(d: &mut Desk, title: &str, line: &str) -> Option<HWND> {
     let hwnd = window(WS_EX_TOPMOST)?;
     let (_, work, s) = screen(POINT::default());
-    let (w, h) = ((360.0 * s) as i32, (62.0 * s) as i32);
+    // (Other languages' words are longer.)
+    let wide = if line == "Drag one to the desktop, or right-click it." { 360.0 } else { 500.0 };
+    let (w, h) = ((wide * s) as i32, (62.0 * s) as i32);
     let words = |pen: &Pen| -> Result<()> {
-        pen.fill(D2D_RECT_F { left: 0.0, top: 0.0, right: 360.0, bottom: 62.0 }, 16.0, &pen.brush((0.04, 0.46, 0.92), 1.0)?.cast()?);
+        pen.fill(D2D_RECT_F { left: 0.0, top: 0.0, right: wide, bottom: 62.0 }, 16.0, &pen.brush((0.04, 0.46, 0.92), 1.0)?.cast()?);
         let white = (1.0, 1.0, 1.0);
-        pen.text(title, D2D_RECT_F { left: 16.0, top: 9.0, right: 344.0, bottom: 29.0 }, 13.0, 650, -1, white, 1.0)?;
-        pen.text(line, D2D_RECT_F { left: 16.0, top: 31.0, right: 310.0, bottom: 51.0 }, 12.0, 400, -1, white, 0.92)?;
-        pen.text("\u{2715}", D2D_RECT_F { left: 326.0, top: 20.0, right: 350.0, bottom: 42.0 }, 13.0, 600, 0, white, 0.9)
+        pen.text(title, D2D_RECT_F { left: 16.0, top: 9.0, right: wide - 16.0, bottom: 29.0 }, 13.0, 650, -1, white, 1.0)?;
+        pen.text(line, D2D_RECT_F { left: 16.0, top: 31.0, right: wide - 50.0, bottom: 51.0 }, 12.0, 400, -1, white, 0.92)?;
+        pen.text("\u{2715}", D2D_RECT_F { left: wide - 34.0, top: 20.0, right: wide - 10.0, bottom: 42.0 }, 13.0, 600, 0, white, 0.9)
     };
     if let Ok(px) = d.canvas.picture(w, h, s, 0.0, words) {
         present(hwnd, &px, w, h, POINT { x: (work.left + work.right - w) / 2, y: work.bottom - h - (150.0 * s) as i32 });
@@ -1617,14 +1633,14 @@ fn menu(hwnd: HWND) {
     let mut entries: Vec<Entry> = kind.sizes().iter().enumerate().map(|(i, s)| Entry::tick(i + 1, s.name(), *s == size)).collect();
     entries.push(Entry::Separator);
     if cfg.glass().liquid {
-        entries.push(Entry::item(CENTER, "Move to Notification Center", None));
+        entries.push(Entry::item(CENTER, crate::lang::t("Move to Notification Center"), None));
     }
     if kind.widget().is_some() {
-        entries.push(Entry::item(DOCK, if cfg.bar() { "Move to Top Bar" } else { "Move to Dock" }, None));
+        entries.push(Entry::item(DOCK, if cfg.bar() { crate::lang::t("Move to Top Bar") } else { crate::lang::t("Move to Dock") }, None));
     }
-    entries.push(Entry::item(REMOVE, "Remove Widget", None));
+    entries.push(Entry::item(REMOVE, crate::lang::t("Remove Widget"), None));
     if kind == Kind::Clock {
-        entries.extend([Entry::Separator, Entry::item(CITIES, "Edit Cities\u{2026}", None)]);
+        entries.extend([Entry::Separator, Entry::item(CITIES, crate::lang::t("Edit Cities\u{2026}"), None)]);
     }
     let p = cursor();
     let anchor = RECT { left: p.x, top: p.y, right: p.x + 1, bottom: p.y + 1 };
@@ -1729,7 +1745,8 @@ fn release(hwnd: HWND, cancel: bool) {
     if !press.moved {
         if !cancel {
             let p = cursor();
-            click(hwnd, (p.x - at.0) as f32 / s, (p.y - at.1) as f32 / s);
+            let across = if crate::lang::rtl() { at.0 + pixels_of(size, s).0 - p.x } else { p.x - at.0 };
+            click(hwnd, across as f32 / s, (p.y - at.1) as f32 / s);
         }
         return;
     }
@@ -1914,19 +1931,19 @@ fn every_desktop_card_in_every_look() {
     facts.shown = facts.month.clone();
     facts.cities = cities::set(&Config::default().widgets);
     facts.weather = Ok(Weather {
-        city: "Amman".into(), temp: "14\u{B0}".into(), word: "Partly cloudy".into(), range: "H:15\u{B0} L:6\u{B0}".into(), code: 2, day: true,
+        city: "Amman".into(), temp: "14\u{B0}".into(), word: crate::lang::t("Partly cloudy").into(), range: "H:15\u{B0} L:6\u{B0}".into(), code: 2, day: true,
         hours: ["1 PM", "2 PM", "3 PM", "4 PM", "5 PM"].iter().enumerate().map(|(i, n)| ahead(n, [2, 2, 3, 61, 3][i], i < 4, 12.0, 15.0 - i as f32)).collect(),
-        days: ["Sun", "Mon", "Tue", "Wed", "Thu"].iter().enumerate().map(|(i, n)| ahead(n, [1, 61, 3, 0, 2][i], true, 5.0 + i as f32, 13.0 + (i % 3) as f32 * 2.0)).collect(),
+        days: [crate::lang::t("Sun"), crate::lang::t("Mon"), crate::lang::t("Tue"), crate::lang::t("Wed"), crate::lang::t("Thu")].iter().enumerate().map(|(i, n)| ahead(n, [1, 61, 3, 0, 2][i], true, 5.0 + i as f32, 13.0 + (i % 3) as f32 * 2.0)).collect(),
         note: None, bare: false,
     });
     facts.quotes = Ok(vec![quote("MSFT", "Microsoft", "486.12", "+1.24%", true, 0.4), quote("AAPL", "Apple", "262.30", "-0.62%", false, 0.6), quote("NVDA", "NVIDIA", "188.05", "+2.10%", true, 0.3), quote("TSLA", "Tesla", "421.90", "-1.85%", false, 0.7), quote("AMZN", "Amazon", "231.44", "+0.31%", true, 0.5), quote("GOOG", "Alphabet", "318.02", "+0.88%", true, 0.45)]);
     facts.rings = Ok(vec![ring(Symbol::Mouse, "MX Master 3S", 78, false), ring(Symbol::Headphones, "WH-1000XM5", 14, false), ring(Symbol::Keyboard, "Keychron K8", 55, true), ring(Symbol::Controller, "Xbox controller", 92, false)]);
     facts.other = vec![
         (Kind::Music, Ok(vec![song])),
-        (Kind::Usage, Ok(vec![graph(Symbol::Processor, "Processor", "29%", "4.2 GHz", 0.3), graph(Symbol::Memory, "Memory", "42%", "13.4 of 32 GB", 0.42), graph(Symbol::Graphics, "Graphics", "18%", "RTX 4070", 0.2), graph(Symbol::Download, "Network", "17 MB/s", "0.6 MB/s up", 0.5)])),
-        (Kind::Downloads, Ok(vec![download("Hollow Knight: Silksong", "3.1 of 7.8 GB", 0.4), download("Baldur's Gate 3", "Queued", 0.0), download("Update", "1.2 of 1.4 GB", 0.86)])),
-        (Kind::Codex, Ok(vec![dial("5 hour limit", "Resets in 2 h 10 min", "34%", 0.34), dial("Weekly limit", "Resets Monday", "61%", 0.61)])),
-        (Kind::Claude, Ok(vec![dial("Current session", "Resets in 3 h", "48%", 0.48), dial("All models", "Resets Thursday", "92%", 0.92)])),
+        (Kind::Usage, Ok(vec![graph(Symbol::Processor, crate::lang::t("Processor"), "29%", "4.2 GHz", 0.3), graph(Symbol::Memory, crate::lang::t("Memory"), "42%", crate::lang::t("13.4 of 32 GB"), 0.42), graph(Symbol::Graphics, crate::lang::t("Graphics"), "18%", "RTX 4070", 0.2), graph(Symbol::Download, crate::lang::t("Network"), "17 MB/s", crate::lang::t("0.6 MB/s up"), 0.5)])),
+        (Kind::Downloads, Ok(vec![download("Hollow Knight: Silksong", "3.1 of 7.8 GB", 0.4), download("Baldur's Gate 3", crate::lang::t("Queued"), 0.0), download(crate::lang::t("Update"), crate::lang::t("1.2 of 1.4 GB"), 0.86)])),
+        (Kind::Codex, Ok(vec![dial(crate::lang::t("5 hour limit"), crate::lang::t("Resets in 2 h 10 min"), "34%", 0.34), dial(crate::lang::t("Weekly limit"), crate::lang::t("Resets Monday"), "61%", 0.61)])),
+        (Kind::Claude, Ok(vec![dial(crate::lang::t("Current session"), crate::lang::t("Resets in 3 h"), "48%", 0.48), dial(crate::lang::t("All models"), crate::lang::t("Resets Thursday"), "92%", 0.92)])),
     ];
     let canvas = Canvas::new().unwrap();
     let looks = [(Some(WidgetStyle::Board), false), (Some(WidgetStyle::Board), true), (Some(WidgetStyle::Flyouts), false), (Some(WidgetStyle::Flyouts), true), (Some(WidgetStyle::Tiles), false), (Some(WidgetStyle::Tiles), true), (None, false), (None, true)];

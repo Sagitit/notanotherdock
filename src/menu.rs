@@ -4,6 +4,7 @@
 //! `run` shows the menu and waits (like Windows' TrackPopupMenu) until you pick something or
 //! dismiss it, then returns the id of what you picked.
 
+use crate::gfx::{Upright as _, Formats as _};
 use crate::gfx::{Engine, Gfx, IconAppearance, v2};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -214,6 +215,10 @@ pub fn titled(mut entries: Vec<Entry>, ours: impl Fn(usize) -> bool + Copy) -> V
 
 /// "Hide the dock automatically" as a title: "Hide the Dock Automatically".
 pub fn title_case(text: &str) -> String {
+    // (A habit of English; other languages keep their own capitals.)
+    if crate::lang::current().code != "en" {
+        return text.to_string();
+    }
     const SMALL: [&str; 14] = ["a", "an", "and", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with"];
     let mut words = text.split(' ').enumerate().map(|(i, w)| {
         if i > 0 && SMALL.contains(&w) {
@@ -994,7 +999,7 @@ pub fn warm(engine: &Rc<Engine>, zone: RECT) {
     WIN.with(|w| *w.borrow_mut() = Some(m));
     with(|m| {
         m.s = unsafe { GetDpiForWindow(m.hwnd) }.max(96) as f32 / 96.0 * crate::access::text_scale();
-        m.entries = vec![Entry::Header("Dock".into()), Entry::Item { id: 0, text: "Settings".into(), glyph: Some('\u{E713}'), mark: Mark::None, enabled: true, indent: false }];
+        m.entries = vec![Entry::Header(crate::lang::t("Dock").into()), Entry::Item { id: 0, text: crate::lang::t("Settings").into(), glyph: Some('\u{E713}'), mark: Mark::None, enabled: true, indent: false }];
         m.place = Place::Above { centre_x: (zone.left + zone.right) / 2, bottom: zone.top };
         if m.layout() {
             m.draw();
@@ -1166,9 +1171,9 @@ impl Menu {
 
     fn text_width(&self, txt: &str, weight: DWRITE_FONT_WEIGHT) -> f32 {
         let run = || -> Result<f32> {
-            let fmt = unsafe { self.dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, FONT, w!("en-us"))? };
+            let fmt = unsafe { self.dwrite.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, FONT, crate::lang::locale())? };
             let wide: Vec<u16> = txt.encode_utf16().collect();
-            let layout = unsafe { self.dwrite.CreateTextLayout(&wide, &fmt, 10_000.0, 100.0)? };
+            let layout = unsafe { self.dwrite.text_layout(&wide, &fmt, 10_000.0, 100.0)? };
             let mut m = DWRITE_TEXT_METRICS::default();
             unsafe { layout.GetMetrics(&mut m)? };
             Ok(m.widthIncludingTrailingWhitespace)
@@ -1345,7 +1350,8 @@ impl Menu {
                     let Some((y, height, below)) = dropdown_vertical(anchor, top_edge, bottom_edge, (4.0 * s).round() as i32, desired) else {
                         return false;
                     };
-                    (anchor.left, y, height, below)
+                    // (From the title's near edge: the right one, mirrored.)
+                    (if crate::lang::rtl() { anchor.right - pw } else { anchor.left }, y, height, below)
                 }
             };
             let x = crate::gfx::fit(x, screen.left + margin, right_edge - pw);
@@ -1511,7 +1517,8 @@ impl Menu {
     /// A mouse message's position, in the room's pixels.
     fn xy(&self, lp: LPARAM) -> (f32, f32) {
         let f = self.stage.frame();
-        let (ox, oy) = ((self.win.0 - f.left) as f32, (self.win.1 - f.top) as f32);
+        let near = if crate::gfx::is_mirrored(self.hwnd) { f.right - (self.win.0 + self.win.2) } else { self.win.0 - f.left };
+        let (ox, oy) = (near as f32, (self.win.1 - f.top) as f32);
         ((lp.0 & 0xFFFF) as i16 as f32 - ox, ((lp.0 >> 16) & 0xFFFF) as i16 as f32 - oy)
     }
 
@@ -1590,7 +1597,7 @@ impl Menu {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
@@ -1606,14 +1613,14 @@ impl Menu {
                 };
                 let tinted = |c: D2D1_COLOR_F, a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { a: c.a * a * fade.get(), ..c }, None);
                 let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush, font: PCWSTR| -> Result<()> {
-                    let fmt = self.dwrite.CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, w!("en-us"))?;
+                    let fmt = self.dwrite.text_format(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, crate::lang::locale())?;
                     fmt.SetTextAlignment(align)?;
                     fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                     let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
                     let _ = fmt.SetTrimming(&trim, None);
                     let wide: Vec<u16> = txt.encode_utf16().collect();
-                    ctx.DrawText(&wide, &fmt, &r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.say(&wide, &fmt, &r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     Ok(())
                 };
                 let ui = w!("Segoe UI Variable Text");
@@ -1876,7 +1883,7 @@ impl Menu {
                                 let half = bitmap.GetSize().width / 2.0;
                                 let (x, y) = (mid * s, (top + 25.0) * s);
                                 let bounds = D2D_RECT_F { left: x - half, top: y - half, right: x + half, bottom: y + half };
-                                ctx.DrawBitmap(&bitmap, Some(&bounds), p.alpha, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                                ctx.show_bitmap(&bitmap, Some(&bounds), p.alpha, D2D1_INTERPOLATION_MODE_LINEAR, None);
                             } else {
                                 let icon = D2D_RECT_F { top: (top + 10.0) * s, bottom: (top + 40.0) * s, ..rect(left, right) };
                                 text("\u{E8B7}", icon, 22.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.88)?.cast()?, icons)?;

@@ -299,18 +299,18 @@ pub struct Shown {
 pub fn tip_text(u: &Usage, show: Shown) -> String {
     let mut parts = Vec::new();
     if show.memory {
-        parts.push(format!("Memory {:.0}% ({:.1} of {:.0} GB)", u.mem, u.mem_used_gb, u.mem_total_gb));
+        parts.push(crate::lang::tf("Memory {}% ({} of {} GB)", &[&(format!("{:.0}", u.mem)), &(format!("{:.1}", u.mem_used_gb)), &(format!("{:.0}", u.mem_total_gb))]));
     }
     if show.gpu {
         if let Some(g) = u.gpu {
-            parts.push(format!("GPU {g:.0}%"));
+            parts.push(crate::lang::tf("GPU {g}%", &[&(format!("{:.0}", g))]));
         }
     }
     if show.network {
         parts.push(format!("\u{2193} {}  \u{2191} {}", speed(u.down_bps), speed(u.up_bps)));
     }
     if show.cpu || parts.is_empty() {
-        parts.insert(0, format!("CPU {:.0}%", u.cpu));
+        parts.insert(0, crate::lang::tf("CPU {}%", &[&(format!("{:.0}", u.cpu))]));
     }
     parts.join(" \u{B7} ")
 }
@@ -422,7 +422,7 @@ impl Widget for ResourcesWidget {
                 let detail = it.frac.map_or(super::paint::Detail::Plain, |f| super::paint::Detail::Meter(f, colour));
                 let label = |item: &Item| match item.icon {
                     '\u{E950}' => "CPU", '\u{E964}' => "RAM", '\u{E7F4}' => "GPU",
-                    '\u{E896}' => "Down", _ => "Up",
+                    '\u{E896}' => crate::lang::t("Down"), _ => crate::lang::t("Up"),
                 };
                 let available = it.frac.map(|v| format!("{:.0}%", 100. * (1. - v))).unwrap_or_default();
                 let mut rows = Vec::new();
@@ -431,10 +431,10 @@ impl Widget for ResourcesWidget {
                     rows.push((label(other), other.value.as_str()));
                 }
                 if rows.is_empty() { rows.push(("Counter", label(it))); }
-                if rows.len() < 2 && it.frac.is_some() { rows.push(("Free", available.as_str())); }
+                if rows.len() < 2 && it.frac.is_some() { rows.push((crate::lang::t("Free"), available.as_str())); }
                 return super::paint::rail_details(ctx, surface, &it.icon.to_string(), Face::Icon, &it.value, self.first, detail, &rows);
             }
-            return super::paint::rail_tile(ctx, surface, "System", Face::Text, "—", 0);
+            return super::paint::rail_tile(ctx, surface, crate::lang::t("System"), Face::Text, "—", 0);
         }
         if let Some(look) = ctx.cfg.dock_look() {
             use crate::cards::win::chips;
@@ -548,13 +548,13 @@ impl Widget for ResourcesWidget {
                 e.push(Entry::Card { id: None, card: crate::cards::Card::Graph { symbol, title: title.into(), value: format!("{percent:.0}%"), room: "100%", detail, points, top, shown: top, color } });
             };
             if self.shown.cpu {
-                add(0, Symbol::Processor, "Processor", String::new(), u.cpu);
+                add(0, Symbol::Processor, crate::lang::t("Processor"), String::new(), u.cpu);
             }
             if self.shown.memory {
-                add(1, Symbol::Memory, "Memory", format!("{:.1} of {:.0} GB", u.mem_used_gb, u.mem_total_gb), u.mem);
+                add(1, Symbol::Memory, crate::lang::t("Memory"), crate::lang::tf("{} of {} GB", &[&(format!("{:.1}", u.mem_used_gb)), &(format!("{:.0}", u.mem_total_gb))]), u.mem);
             }
             if self.shown.gpu && let Some(g) = u.gpu {
-                add(2, Symbol::Graphics, "Graphics", String::new(), g);
+                add(2, Symbol::Graphics, crate::lang::t("Graphics"), String::new(), g);
             }
             if self.shown.network {
                 // (Nothing read yet is drawn as nothing: the first number says little about before.)
@@ -562,12 +562,12 @@ impl Widget for ResourcesWidget {
                 // (Never so tall that a trickle looks like a flood.)
                 let top = (points.iter().copied().fold(0.0, f32::max) * 1.25).max(0.1);
                 e.push(Entry::Card { id: None, card: crate::cards::Card::Graph {
-                    symbol: Symbol::Download, title: "Download".into(), value: speed(u.down_bps), room: "999 KB/s",
-                    detail: format!("Upload {}", speed(u.up_bps)), points, top, shown: top, color: (0.98, 0.55, 0.12),
+                    symbol: Symbol::Download, title: crate::lang::t("Download").into(), value: speed(u.down_bps), room: crate::lang::t("999 KB/s"),
+                    detail: crate::lang::tf("Upload {}", &[&(speed(u.up_bps))]), points, top, shown: top, color: (0.98, 0.55, 0.12),
                 } });
             }
         }
-        (e, Some("Open Task Manager"))
+        (e, Some(crate::lang::t("Open Task Manager")))
     }
 
     fn click(&mut self, _zone: usize) {
@@ -575,7 +575,7 @@ impl Widget for ResourcesWidget {
     }
 
     fn tip(&self, _zone: usize) -> String {
-        let Some(u) = &self.usage else { return "Resources".into() };
+        let Some(u) = &self.usage else { return crate::lang::t("Resources").into() };
         tip_text(u, self.shown)
     }
 }

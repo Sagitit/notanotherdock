@@ -1,3 +1,4 @@
+use crate::gfx::{Upright as _, Formats as _};
 use crate::gfx::{Engine, Gfx, v2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -106,7 +107,7 @@ struct RowFormats<'a> {
 /// 125 % names moved a pixel up or down whenever the list was redrawn.
 unsafe fn draw_line(ctx: &ID2D1DeviceContext, dw: &IDWriteFactory, s: f32, text: &str, format: &IDWriteTextFormat, r: D2D_RECT_F, brush: &ID2D1SolidColorBrush) -> Result<()> {
     unsafe {
-        let layout = dw.CreateTextLayout(&text.encode_utf16().collect::<Vec<_>>(), format, ((r.right - r.left) * s).max(0.), ((r.bottom - r.top) * s).max(0.))?;
+        let layout = dw.text_layout(&text.encode_utf16().collect::<Vec<_>>(), format, ((r.right - r.left) * s).max(0.), ((r.bottom - r.top) * s).max(0.))?;
         let mut size = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut size)?;
         let mut line = [DWRITE_LINE_METRICS::default()];
@@ -119,7 +120,7 @@ unsafe fn draw_line(ctx: &ID2D1DeviceContext, dw: &IDWriteFactory, s: f32, text:
         ctx.GetTransform(&mut place);
         ctx.SetDpi(96., 96.);
         ctx.SetTransform(&Matrix3x2::translation((place.M31 * s).round(), (place.M32 * s).round()));
-        ctx.DrawTextLayout(D2D_POINT_2F { x: r.left * s, y: top }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        ctx.say_layout(D2D_POINT_2F { x: r.left * s, y: top }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         ctx.SetDpi(96. * s, 96. * s);
         ctx.SetTransform(&place);
         Ok(())
@@ -966,9 +967,9 @@ impl DockSearch {
         } else if let Some(terms) = addons::work_terms(&query, self.cfg.search.work) {
             let mut rows: Vec<Item> = addons::work_link(&query).into_iter().collect();
             if self.sync.partial && let Some(row) = rows.first_mut() {
-                row.name = "Partial local results · Search Microsoft 365 online".into();
+                row.name = crate::lang::t("Partial local results · Search Microsoft 365 online").into();
             } else if self.sync.found == Some(false) && let Some(row) = rows.first_mut() {
-                row.name = "No synced folder found · Search Microsoft 365 online".into();
+                row.name = crate::lang::t("No synced folder found · Search Microsoft 365 online").into();
             }
             let usage = self.catalog.usage.as_deref().map(|h| (h, learning::hour()));
             rows.extend(super::ranked(&self.catalog.items[count..], terms, super::SCROLLBACK - 1, usage));
@@ -1261,7 +1262,7 @@ impl DockSearch {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.visuals.surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96. * s, 96. * s);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32 / s, off.y as f32 / s));
             ctx.Clear(Some(&D2D1_COLOR_F::default()));
@@ -1275,14 +1276,14 @@ impl DockSearch {
                     bottom: top + h,
                 };
                 let format = |size, font, weight| -> Result<IDWriteTextFormat> {
-                    let f = dw.CreateTextFormat(
+                    let f = dw.text_format(
                         font,
                         None,
                         weight,
                         DWRITE_FONT_STYLE_NORMAL,
                         DWRITE_FONT_STRETCH_NORMAL,
                         size * s,
-                        w!("en-us"),
+                        crate::lang::locale(),
                     )?;
                     f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                     f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -1316,15 +1317,15 @@ impl DockSearch {
                 if self.rows() > 0 {
                     if self.list.hits.is_empty() {
                         let status = if self.catalog.loading || self.catalog.pending || self.sync.pending {
-                            "Searching…"
+                            crate::lang::t("Searching…")
                         } else if self.sync.partial && self.search_synced() {
-                            "No match in scanned folders · Synced search incomplete"
+                            crate::lang::t("No match in scanned folders · Synced search incomplete")
                         } else if self.catalog.index_failed {
-                            "Windows Search is unavailable"
+                            crate::lang::t("Windows Search is unavailable")
                         } else if !(self.cfg.search.apps || self.cfg.search.settings || self.cfg.search.files || self.cfg.search.contents || self.cfg.search.work) {
-                            "Choose a search source in Search settings"
+                            crate::lang::t("Choose a search source in Search settings")
                         } else {
-                            "No matches"
+                            crate::lang::t("No matches")
                         };
                         text(status, &title, rect(22., if floating { field } else { results - ROW }, w - 18., ROW), 0.7)?;
                     }
@@ -1350,7 +1351,7 @@ impl DockSearch {
                     );
                 }
                 if q.is_empty() {
-                    text("Search", &input, rect(59., bar, w - 52., field), 0.55)?
+                    text(crate::lang::t("Search"), &input, rect(59., bar, w - 52., field), 0.55)?
                 } else {
                     ctx.PushAxisAlignedClip(&rect(55., bar, w - 52., field), D2D1_ANTIALIAS_MODE_ALIASED);
                     let run = text(&q, &input, rect(x, bar, w - 52., field), 1.);
@@ -1377,7 +1378,7 @@ impl DockSearch {
     fn row_formats(&self) -> Result<(IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat)> {
         let dw = self.gfx.dwrite();
         let format = |size, font, weight| -> Result<IDWriteTextFormat> {
-            let f = unsafe { dw.CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!("en-us"))? };
+            let f = unsafe { dw.text_format(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, crate::lang::locale())? };
             unsafe {
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -1436,24 +1437,24 @@ impl DockSearch {
     }
     text(&item.name, f.title, rect(56., y + 5., w - 48., 22.), 0.98)?;
     let detail = match item.kind {
-        "App" | "Tool" if q.trim().is_empty() => "Frequently used",
+        "App" | "Tool" if q.trim().is_empty() => crate::lang::t("Frequently used"),
         "File" | "Folder" => &item.target,
-        "Power" => "Power command · Confirmation required",
-        "Cancel" => "Go back to results",
-        "Confirm" => "Select to confirm",
-        "Tool" => "Windows tool",
-        "Setting" => "Windows Settings",
-        "Calculator" | "Conversion" => "Enter to copy",
-        "Shortcut" if addons::work_terms(&q, self.cfg.search.work).is_some() => "Online search · Opens in your browser",
-        "Shortcut" => "Open in browser",
-        "Action" if item.target == "uninstall" => "Manage in Installed apps",
+        "Power" => crate::lang::t("Power command · Confirmation required"),
+        "Cancel" => crate::lang::t("Go back to results"),
+        "Confirm" => crate::lang::t("Select to confirm"),
+        "Tool" => crate::lang::t("Windows tool"),
+        "Setting" => crate::lang::t("Windows Settings"),
+        "Calculator" | "Conversion" => crate::lang::t("Enter to copy"),
+        "Shortcut" if addons::work_terms(&q, self.cfg.search.work).is_some() => crate::lang::t("Online search · Opens in your browser"),
+        "Shortcut" => crate::lang::t("Open in browser"),
+        "Action" if item.target == "uninstall" => crate::lang::t("Manage in Installed apps"),
         "Action" => self.list.advanced.as_ref().map_or("", |(app, _)| app.name.as_str()),
-        _ => "Application",
+        _ => crate::lang::t("Application"),
     };
     let coverage;
     let detail = if self.sync.partial && self.search_synced() && self.list.advanced.is_none()
         && self.list.hits.get(self.list.first).is_some_and(|row| row.target == item.target) && item.kind != "Shortcut" {
-        coverage = format!("Partial synced search · {detail}");
+        coverage = crate::lang::tf("Partial synced search · {detail}", &[&(detail)]);
         &coverage
     } else { detail };
     text(detail, f.small, rect(56., y + 25., w - 48., 18.), 0.65)?;
@@ -1496,7 +1497,7 @@ impl DockSearch {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = v.overscan_surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96. * s, 96. * s);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32 / s, off.y as f32 / s + reach));
             ctx.Clear(Some(&D2D1_COLOR_F::default()));
@@ -1519,11 +1520,11 @@ impl DockSearch {
     fn confirm_power(&mut self, item: Item, index: usize) {
         let Some(command) = actions::power_command(&item) else { return };
         let question = command.question().unwrap_or(match command {
-            crate::power::Action::Sleep => "Put this PC to sleep?",
-            _ => "Lock this PC?",
+            crate::power::Action::Sleep => crate::lang::t("Put this PC to sleep?"),
+            _ => crate::lang::t("Lock this PC?"),
         });
         self.list.hits = vec![
-            Item::new("Cancel", "cancel", "Cancel", ""),
+            Item::new(crate::lang::t("Cancel"), "cancel", "Cancel", ""),
             Item::new(question, "confirm-power", "Confirm", ""),
         ];
         self.list.advanced = Some((item,index));
@@ -2336,7 +2337,7 @@ fn hidden_text_stays_on_its_pixels() {
         let mut moved = vec![];
         for (points, weight, box_top, box_height) in [(14., DWRITE_FONT_WEIGHT_SEMI_BOLD, 5., 22.), (12., DWRITE_FONT_WEIGHT_NORMAL, 25., 18.)] {
             for s in [1., 1.25, 1.5, 1.75, 2.] {
-                let format = dw.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, points * s, w!("en-us")).unwrap();
+                let format = dw.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, points * s, crate::lang::locale()).unwrap();
                 format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).unwrap();
                 format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER).unwrap();
                 ctx.SetDpi(96. * s, 96. * s);

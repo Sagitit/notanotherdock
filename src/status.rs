@@ -69,15 +69,15 @@ impl State {
     /// Words for the system icons' tooltip.
     pub fn system_tip(&self) -> String {
         let mut parts = vec![match self.net {
-            Net::Wifi => "Wi-Fi connected".to_string(),
-            Net::Wired => "Ethernet connected".to_string(),
-            Net::Offline => "No internet".to_string(),
+            Net::Wifi => crate::lang::t("Wi-Fi connected").to_string(),
+            Net::Wired => crate::lang::t("Ethernet connected").to_string(),
+            Net::Offline => crate::lang::t("No internet").to_string(),
         }];
         if let Some((v, muted)) = self.volume {
-            parts.push(if muted { "Sound muted".to_string() } else { format!("Volume {}%", (v * 100.0).round()) });
+            parts.push(if muted { crate::lang::t("Sound muted").to_string() } else { crate::lang::tf("Volume {}%", &[&((v * 100.0).round())]) });
         }
         if let Some((pct, plugged)) = self.battery {
-            parts.push(format!("Battery {pct}%{}", if plugged { " (plugged in)" } else { "" }));
+            parts.push(crate::lang::tf("Battery {pct}%{}", &[&(pct), &(if plugged { crate::lang::t(" (plugged in)") } else { "" })]));
         }
         parts.join("  ·  ")
     }

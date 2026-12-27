@@ -43,10 +43,10 @@ impl Plan {
 
     pub fn words(&self) -> &'static str {
         match self {
-            Plan::Plain => "one picture",
-            Plan::Hours(_) => "changes with the time of day",
-            Plan::Sun(_) => "changes with the sun",
-            Plan::Looks { .. } => "follows light and dark mode",
+            Plan::Plain => crate::lang::t("one picture"),
+            Plan::Hours(_) => crate::lang::t("changes with the time of day"),
+            Plan::Sun(_) => crate::lang::t("changes with the sun"),
+            Plan::Looks { .. } => crate::lang::t("follows light and dark mode"),
         }
     }
 

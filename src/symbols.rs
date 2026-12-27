@@ -78,6 +78,15 @@ const SIDE: f32 = 256.0;
 
 /// Draws `symbol` in the middle of `r`, `size` pixels across.
 pub fn draw(ctx: &ID2D1DeviceContext, symbol: Symbol, r: D2D_RECT_F, size: f32, ink: &ID2D1Brush) -> Result<()> {
+    // Play, the skip buttons and the pictures of things look the same in Arabic; only the
+    // speaker's waves and the arrows that point along the line turn with it.
+    if matches!(symbol, Symbol::Muted | Symbol::Quiet | Symbol::Loud | Symbol::Left | Symbol::Right) {
+        return fill(ctx, symbol, r, size, ink);
+    }
+    crate::gfx::righted(ctx, (r.left + r.right) / 2.0, || fill(ctx, symbol, r, size, ink))
+}
+
+fn fill(ctx: &ID2D1DeviceContext, symbol: Symbol, r: D2D_RECT_F, size: f32, ink: &ID2D1Brush) -> Result<()> {
     thread_local! {
         static SHAPES: RefCell<HashMap<(usize, Symbol), ID2D1PathGeometry>> = RefCell::default();
     }

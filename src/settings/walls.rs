@@ -291,7 +291,7 @@ impl Settings {
         let both = self.rows.hero.as_ref().is_some_and(|h| h.moving.is_some());
         let moves = rect(left, fits.bottom + 8.0 * s, right, fits.bottom + 38.0 * s);
         let under = if both { moves.bottom } else { fits.bottom };
-        let button = rect(left, under + 12.0 * s, left + (right - left - 46.0 * s).min(170.0 * s), under + 46.0 * s);
+        let button = rect(left, under + 12.0 * s, left + (right - left - 46.0 * s).min(if crate::lang::t("Set as wallpaper") == "Set as wallpaper" { 170.0 } else { 250.0 } * s), under + 46.0 * s);
         Parts {
             frame,
             name: rect(left, top - 8.0 * s, right, top + 30.0 * s),
@@ -520,7 +520,7 @@ impl Settings {
                 fmt.SetTextAlignment(align)?;
                 fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                 fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                ctx.DrawText(&wide(t), fmt, &r, &brush(c, 1.0)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                ctx.say(&wide(t), fmt, &r, &brush(c, 1.0)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
             }
             Ok(())
@@ -567,14 +567,14 @@ impl Settings {
                 // Its room is always kept: it only fades.
                 let hint = D2D1_COLOR_F { a: pal.text2.a * moving.hint.0.clamp(0.0, 1.0), ..pal.text2 };
                 let line = rect(whole.left, whole.bottom + 4.0 * s, card.right, whole.bottom + 24.0 * s);
-                text("Drag the picture to choose what shows.", &f.caption, line, hint, lead)?;
+                text(crate::lang::t("Drag the picture to choose what shows."), &f.caption, line, hint, lead)?;
                 let named = moving.pictures.last().map_or(1.0, |p| smooth(p.1));
                 let faded = |c: D2D1_COLOR_F| D2D1_COLOR_F { a: c.a * named, ..c };
                 text(&hero.name, &f.title, parts.name, faded(pal.text), lead)?;
                 text(&hero.info, &f.caption, parts.info, faded(pal.text2), lead)?;
                 let fit_names: Vec<&str> = hero.fits.iter().map(|f| f.name()).collect();
                 let screen_names: Vec<&str> = hero.screens.iter().map(String::as_str).collect();
-                let ways = if hero.moving.is_some() { vec!["Through the day", "Still"] } else { Vec::new() };
+                let ways = if hero.moving.is_some() { vec![crate::lang::t("Through the day"), crate::lang::t("Still")] } else { Vec::new() };
                 let bars = [(parts.moves, ways, MOVES, (hero.moving == Some(false)) as usize, moving.moves.0), (parts.screens, screen_names, 0, hero.screen, moving.screen.0), (parts.fits, fit_names, FITS, hero.fits.iter().position(|f| *f == hero.fit).unwrap_or(0), moving.fit.0)];
                 for (bar, names, first, on, at) in bars {
                     let count = names.len();
@@ -650,12 +650,14 @@ impl Settings {
                     if wp::is_new(id) {
                         let tag = rect(r.left + 6.0 * s, r.top + 6.0 * s, r.left + 44.0 * s, r.top + 23.0 * s);
                         fill(tag, 8.0 * s, rgba(1.0, 0.27, 0.23, 1.0), 1.0)?;
-                        text("New", &f.caption, tag, white, centre)?;
+                        text(crate::lang::t("New"), &f.caption, tag, white, centre)?;
                     }
                     if wp::changes(id) {
-                        let tag = rect(r.right - 66.0 * s, r.bottom - 23.0 * s, r.right - 6.0 * s, r.bottom - 6.0 * s);
+                        // (As wide as its word: longer in some languages.)
+                        let wide = (crate::lang::t("Changes").chars().count() as f32 * 7.0 + 12.0).max(60.0) * s;
+                        let tag = rect((r.right - 6.0 * s - wide).max(r.left + 2.0 * s), r.bottom - 23.0 * s, r.right - 6.0 * s, r.bottom - 6.0 * s);
                         fill(tag, 8.0 * s, rgba(0.0, 0.0, 0.0, 1.0), 0.55)?;
-                        text("Changes", &f.caption, tag, white, centre)?;
+                        text(crate::lang::t("Changes"), &f.caption, tag, white, centre)?;
                     }
                     text(&wp::name(id), &f.caption, rect(r.left, r.bottom + 5.0 * s, r.right, r.bottom + 24.0 * s), pal.text, lead)?;
                 }

@@ -294,9 +294,9 @@ impl Widget for StocksWidget {
         let s = ctx.s;
         let (pad, gap, size) = (14.0 * s, 18.0 * s, 13.0 * s);
         let message = if self.want == 0 {
-            Some("Add symbols")
+            Some(crate::lang::t("Add symbols"))
         } else if self.quotes.is_empty() {
-            Some(if self.stale { "Can't update" } else { "Loading\u{2026}" })
+            Some(if self.stale { crate::lang::t("Can't update") } else { crate::lang::t("Loading\u{2026}") })
         } else {
             None
         };
@@ -307,8 +307,8 @@ impl Widget for StocksWidget {
             self.hidden = message.is_none() && self.quotes.len() > 1 + usize::from(super::paint::rail_extra(ctx) >= 2);
             ROTATE.store(self.hidden, Ordering::Relaxed);
             if message.is_some() {
-                let value = if self.want == 0 { "Set up" } else if self.stale { "Offline" } else { "…" };
-                return super::paint::rail_tile(ctx, surface, "Stocks", Face::Text, value, 0);
+                let value = if self.want == 0 { crate::lang::t("Set up") } else if self.stale { crate::lang::t("Offline") } else { "…" };
+                return super::paint::rail_tile(ctx, surface, crate::lang::t("Stocks"), Face::Text, value, 0);
             }
             let index = self.turn % self.quotes.len();
             self.shown.push(index);
@@ -319,15 +319,15 @@ impl Widget for StocksWidget {
                 (false, true) => (0.42, 0.94, 0.60),
                 (false, false) => (1., 0.58, 0.54),
             };
-            let delta = if self.stale { "Stale".into() } else { change(q.change_pct) };
-            let market = if q.market_open { "Open" } else { "Closed" };
+            let delta = if self.stale { crate::lang::t("Stale").into() } else { change(q.change_pct) };
+            let market = if q.market_open { crate::lang::t("Open") } else { crate::lang::t("Closed") };
             let next = &self.quotes[(index + 1) % self.quotes.len()];
             let next_price = price(next.price);
             let second = if self.quotes.len() > 1 { (next.symbol.as_str(), next_price.as_str()) }
-                         else { ("Company", q.name.as_str()) };
+                         else { (crate::lang::t("Company"), q.name.as_str()) };
             return super::paint::rail_details(ctx, surface, &q.symbol, Face::Bold, &price(q.price), index,
                 super::paint::Detail::Change(&delta, if self.stale { (0.75, 0.58, 0.32) } else { colour }),
-                &[("Market", market), second]);
+                &[(crate::lang::t("Market"), market), second]);
         }
         if let Some(m) = message {
             self.hidden = false;
@@ -450,7 +450,7 @@ impl Widget for StocksWidget {
 
     fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
         use crate::menu::Entry;
-        let mut e = vec![Entry::Header("Stocks".into())];
+        let mut e = vec![Entry::Header(crate::lang::t("Stocks").into())];
         e.extend(self.quotes.iter().enumerate().map(|(i, q)| Entry::Card {
             id: Some(QUOTE + i),
             card: crate::cards::Card::Quote {
@@ -464,9 +464,9 @@ impl Widget for StocksWidget {
             },
         }));
         if self.quotes.is_empty() {
-            e.push(Entry::Label("Waiting for prices\u{2026}".into()));
+            e.push(Entry::Label(crate::lang::t("Waiting for prices\u{2026}").into()));
         } else if self.stale {
-            e.push(Entry::Label("Couldn't update just now".into()));
+            e.push(Entry::Label(crate::lang::t("Couldn't update just now").into()));
         }
         (e, None)
     }
@@ -491,12 +491,12 @@ impl Widget for StocksWidget {
     fn tip(&self, _zone: usize) -> String {
         let on_show: Vec<&Quote> = self.shown.iter().filter_map(|&k| self.quotes.get(k)).collect();
         let mut t = match on_show[..] {
-            [] => return if self.want == 0 { "Stocks: add symbols in Settings".into() } else { "Stocks".into() },
-            [q] => format!("{} \u{B7} {} \u{B7} {} \u{B7} as of {}", q.name, price(q.price), change(q.change_pct), clock(q.time)),
+            [] => return if self.want == 0 { crate::lang::t("Stocks: add symbols in Settings").into() } else { crate::lang::t("Stocks").into() },
+            [q] => crate::lang::tf("{} \u{B7} {} \u{B7} {} \u{B7} as of {}", &[&(q.name), &(price(q.price)), &(change(q.change_pct)), &(clock(q.time))]),
             _ => on_show.iter().map(|q| format!("{} {} {}", q.symbol, price(q.price), change(q.change_pct))).collect::<Vec<_>>().join(" \u{B7} "),
         };
         if self.stale {
-            t.push_str(" \u{B7} couldn't update");
+            t.push_str(crate::lang::t(" \u{B7} couldn't update"));
         }
         t
     }

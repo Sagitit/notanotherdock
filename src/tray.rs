@@ -235,7 +235,11 @@ pub fn move_to(key: &str, coordinate: i32, vertical: bool) {
     let before = shown
         .iter()
         .filter(|t| t.promoted && t.key != key)
-        .find(|t| spots.get(&t.key).is_some_and(|r| coordinate < if vertical { (r.top+r.bottom)/2 } else { (r.left+r.right)/2 }))
+        .find(|t| spots.get(&t.key).is_some_and(|r| {
+            let middle = if vertical { (r.top+r.bottom)/2 } else { (r.left+r.right)/2 };
+            // (Mirrored, the order runs from the right.)
+            if !vertical && crate::lang::rtl() { coordinate > middle } else { coordinate < middle }
+        }))
         .and_then(|t| ids.get(&t.key));
     let at = match before {
         Some(id) => order.iter().position(|o| o == id).unwrap_or(order.len()),

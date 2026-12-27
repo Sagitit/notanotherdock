@@ -10,6 +10,7 @@ mod a11y;
 mod fx;
 mod soft;
 
+use crate::gfx::{Upright as _, Formats as _};
 use crate::diagnostics::{self, BrightnessError, BrightnessEvent, BrightnessScope, Operation, Outcome};
 use crate::gfx::{Engine, Gfx, v2};
 use crate::power::ConfiguredMode;
@@ -1289,7 +1290,8 @@ impl Quick {
             if self.soft && self.down {
                 // From the bar it's at the screen's side, right below the bar.
                 let top = self.dock_top + (3.0 * s).round() as i32;
-                panel = RECT { left: screen.right - w, top, right: screen.right, bottom: top + h };
+                let left = if crate::lang::rtl() { screen.left } else { screen.right - w };
+                panel = RECT { left, top, right: left + w, bottom: top + h };
             }
             let spare = (self.slider_h() * may_come as f32 * s).round() as i32;
             // And room for the "Add" section to open in without moving the window.
@@ -2002,7 +2004,7 @@ impl Quick {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96.0, 96.0);
             // (One tile by itself: from its own corner, a margin round it.)
             let shift = only.map_or((0.0, 0.0), |(_, _, r)| {
@@ -2016,14 +2018,14 @@ impl Quick {
                 let accent_b = ctx.CreateSolidColorBrush(&accent, None)?;
                 let on_accent = ctx.CreateSolidColorBrush(&if dark { D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }, None)?;
                 let text = |txt: &str, r: D2D_RECT_F, size: f32, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush, font: PCWSTR| -> Result<()> {
-                    let fmt = self.dwrite.CreateTextFormat(font, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, w!("en-us"))?;
+                    let fmt = self.dwrite.text_format(font, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, crate::lang::locale())?;
                     fmt.SetTextAlignment(align)?;
                     fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                     let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
                     let _ = fmt.SetTrimming(&trim, None);
                     let wide: Vec<u16> = txt.encode_utf16().collect();
-                    ctx.DrawText(&wide, &fmt, &r, b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.say(&wide, &fmt, &r, b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     Ok(())
                 };
                 let ui = w!("Segoe UI Variable Text");
@@ -2086,7 +2088,7 @@ impl Quick {
                     let ay = self.add_y();
                     in_add(&mut || {
                         ctx.FillRectangle(&D2D_RECT_F { left: SIDE * s, top: ay + 4.0 * s, right: (W - SIDE) * s, bottom: ay + 4.0 * s + 1.0 }, &brush(0.1)?);
-                        let title = if spares.is_empty() { "All tiles are shown" } else { "Add" };
+                        let title = if spares.is_empty() { crate::lang::t("All tiles are shown") } else { crate::lang::t("Add") };
                         text(title, D2D_RECT_F { left: SIDE * s, top: ay + 6.0 * s, right: (W - SIDE) * s, bottom: ay + ADD_H * s }, 12.0, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6)?.cast()?, ui)
                     })?;
                 }
@@ -2129,9 +2131,9 @@ impl Quick {
                     let power_mode = if tile == Tile::PowerMode { self.power_mode.map(|p| p.mode) } else { None };
                     let (glyph, label, state): (Option<&str>, String, Option<bool>) = match tile {
                         Tile::Wifi => {
-                            let name = if l.network == "Ethernet" || (l.wifi == Some(true) && !l.network.is_empty()) { short(&l.network) } else { "Wi-Fi".into() };
+                            let name = if l.network == crate::lang::t("Ethernet") || (l.wifi == Some(true) && !l.network.is_empty()) { short(&l.network) } else { crate::lang::t("Wi-Fi").into() };
                             // (Windows' sign for a cable.)
-                            (if l.network == "Ethernet" { Some("\u{E839}") } else { tile.glyph() }, name, l.wifi)
+                            (if l.network == crate::lang::t("Ethernet") { Some("\u{E839}") } else { tile.glyph() }, name, l.wifi)
                         }
                         Tile::Bluetooth => {
                             let name = match (l.bluetooth, l.paired.as_slice()) {
@@ -2141,7 +2143,7 @@ impl Quick {
                             };
                             (tile.glyph(), name, l.bluetooth)
                         }
-                        Tile::Mute => (Some(if muted { "\u{E74F}" } else { "\u{E767}" }), if muted { "Muted".into() } else { "Mute".into() }, self.volume.map(|(_, m)| m)),
+                        Tile::Mute => (Some(if muted { "\u{E74F}" } else { "\u{E767}" }), if muted { crate::lang::t("Muted").into() } else { crate::lang::t("Mute").into() }, self.volume.map(|(_, m)| m)),
                         Tile::Hdr => (None, tile.label().into(), self.hdr),
                         Tile::PowerMode => (tile.glyph(), tile.label().into(), power_mode.map(|_| true)),
                         Tile::DarkMode => (tile.glyph(), tile.label().into(), Some(crate::tiles::dark_mode())),
@@ -2193,11 +2195,11 @@ impl Quick {
                         (Some(g), None) => text(g, r, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &gb, icons),
                         // HDR has no icon: the word itself, small and bold.
                         (None, _) => {
-                            let fmt = self.dwrite.CreateTextFormat(ui, None, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * s, w!("en-us"))?;
+                            let fmt = self.dwrite.text_format(ui, None, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * s, crate::lang::locale())?;
                             fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                             fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                             let wide: Vec<u16> = "HDR".encode_utf16().collect();
-                            ctx.DrawText(&wide, &fmt, &r, &gb, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            ctx.say(&wide, &fmt, &r, &gb, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                             Ok(())
                         }
                     })?;
@@ -2678,10 +2680,10 @@ fn power_mode_menu() {
         c.power_mode = Some(current);
         c.draw();
     });
-    let mut entries = vec![Entry::Label(format!("Power mode · {}", current.supply.label()))];
+    let mut entries = vec![Entry::Label(crate::lang::tf("Power mode · {}", &[&(current.supply.label())]))];
     entries.extend(Mode::ALL.iter().enumerate().map(|(i, &mode)| Entry::tick(i + 1, mode.label(), mode == current.mode)));
     if crate::settings::soft_look() {
-        entries = vec![Entry::Header("Power Mode".into()), Entry::Label(current.supply.label().into())];
+        entries = vec![Entry::Header(crate::lang::t("Power Mode").into()), Entry::Label(current.supply.label().into())];
         entries.extend(Mode::ALL.iter().enumerate().map(|(i, &mode)| choice(i + 1, mode.symbol(), mode.label(), mode == current.mode)));
     }
     let picked = crate::menu::drop_down(&engine, hwnd, entries, button, 220.0);
@@ -2691,7 +2693,7 @@ fn power_mode_menu() {
         diagnostics::record_operation(Operation::PowerMode, Outcome::result(applied));
         if !applied {
             unsafe {
-                MessageBoxW(hwnd, w!("Windows didn't apply that power mode. Check System > Power & battery."), w!("Not Another Dock"), MB_OK | MB_ICONWARNING);
+                MessageBoxW(hwnd, &windows::core::HSTRING::from(crate::lang::t("Windows didn't apply that power mode. Check System > Power & battery.")), w!("Not Another Dock"), MB_OK | MB_ICONWARNING);
             }
         }
     }
@@ -2726,12 +2728,12 @@ fn size_menu() {
     const REMOVE: usize = 99;
     let name = match item {
         Item::Tile(tile) => crate::menu::title_case(tile.label()),
-        Item::Playing => "Now Playing".into(),
+        Item::Playing => crate::lang::t("Now Playing").into(),
     };
     let mut entries = vec![Entry::Label(name)];
     entries.extend(item.sizes().iter().enumerate().map(|(i, &s)| Entry::tick(i + 1, s.label(), s == size)));
     entries.push(Entry::Separator);
-    entries.push(Entry::item(REMOVE, "Remove", None));
+    entries.push(Entry::item(REMOVE, crate::lang::t("Remove"), None));
     let picked = crate::menu::drop_down(&engine, hwnd, entries, button, 180.0);
     with(|c| {
         c.menu_up = false;
@@ -2797,7 +2799,7 @@ fn power_menu() {
     let picked = ask(Action::ALL.iter().map(|&a| row(a.id(), a)).collect()).and_then(Action::from_id);
     let go = picked.filter(|a| match a.question() {
         None => true,
-        Some(q) => ask_carefully(vec![Entry::Header(q.to_string()), row(1, *a), if soft { choice(2, Symbol::Close, "Cancel", false) } else { Entry::item(2, "Cancel", Some('\u{E711}')) }]) == Some(1),
+        Some(q) => ask_carefully(vec![Entry::Header(q.to_string()), row(1, *a), if soft { choice(2, Symbol::Close, crate::lang::t("Cancel"), false) } else { Entry::item(2, crate::lang::t("Cancel"), Some('\u{E711}')) }]) == Some(1),
     });
     with(|c| c.menu_up = false);
     if let Some(a) = go {
@@ -2844,15 +2846,15 @@ fn device_menu(mic: bool) {
     let list = crate::audio::devices(mic);
     let now = crate::audio::current(mic);
     const SETTINGS: usize = 9999;
-    let mut entries = vec![Entry::Label(if mic { "Microphone" } else { "Sound output" }.to_string())];
+    let mut entries = vec![Entry::Label(if mic { crate::lang::t("Microphone") } else { crate::lang::t("Sound output") }.to_string())];
     if list.is_empty() {
-        entries.push(Entry::item(0, if mic { "No microphone found" } else { "No speakers found" }, None).enabled(false));
+        entries.push(Entry::item(0, if mic { crate::lang::t("No microphone found") } else { crate::lang::t("No speakers found") }, None).enabled(false));
     }
     for (i, d) in list.iter().enumerate() {
         entries.push(Entry::tick(i + 1, &d.name, now.as_deref() == Some(d.id.as_str())));
     }
     entries.push(Entry::Separator);
-    entries.push(Entry::item(SETTINGS, "Sound settings", Some('\u{E713}')));
+    entries.push(Entry::item(SETTINGS, crate::lang::t("Sound settings"), Some('\u{E713}')));
     if crate::settings::soft_look() { entries = crate::menu::titled(entries, |id| id == SETTINGS); }
     crate::menu::grow_from(button);
     LAST_DEVICE_MENU.with(|l| l.set(Some(mic)));
