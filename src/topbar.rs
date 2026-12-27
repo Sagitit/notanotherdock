@@ -506,6 +506,18 @@ fn each(f: impl FnMut(&mut Bar)) {
     });
 }
 
+/// Where a widget coming to the bar of the screen `mon` is headed (screen pixels): just before
+/// the widgets it has, or before Quick Settings' button.
+pub fn widget_spot(mon: RECT) -> Option<POINT> {
+    BARS.with(|b| {
+        let b = b.try_borrow().ok()?;
+        let bar = b.iter().find(|b| b.monitor == mon)?;
+        let widgets = bar.parts.iter().filter(|(p, _)| matches!(p, Part::Widget(_))).filter_map(|(p, _)| bar.rect_of(*p));
+        let r = widgets.min_by_key(|r| r.left).or_else(|| bar.rect_of(Part::Controls))?;
+        Some(POINT { x: r.left, y: (r.top + r.bottom) / 2 })
+    })
+}
+
 /// `r`, on screen, is a spot on one of the bars.
 pub fn holds(r: RECT) -> bool {
     let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);

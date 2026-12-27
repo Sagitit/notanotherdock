@@ -561,6 +561,8 @@ struct Grow {
     to: Shot,
     since: std::time::Instant,
     frames: crate::frames::FrameClock,
+    /// It's leaving for the top bar (with this size): at the end it moves there.
+    away: Option<(Kind, Size)>,
 }
 
 /// `shot` drawn `w` x `h`, added into `out` at `share` of 256.
@@ -587,6 +589,18 @@ fn mix(out: &mut [u8], w: i32, h: i32, shot: &Shot, share: u32) {
             }
         }
     }
+}
+
+/// The picture `t` (0-1) of the way of a card flying off: from `from` to the box `to` (screen
+/// pixels), shrinking, and fading only as it arrives.
+fn flight(from: &Shot, to: RECT, t: f32) -> Shot {
+    // (Off gently, then quickly, and gently in.)
+    let e = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
+    let lerp = |a: i32, b: i32| a + ((b - a) as f32 * e).round() as i32;
+    let (w, h) = (lerp(from.w, to.right - to.left).max(1), lerp(from.h, to.bottom - to.top).max(1));
+    let mut pixels = vec![0; (w * h * 4) as usize];
+    mix(&mut pixels, w, h, from, ((1.0 - e * e * e * e) * 256.0) as u32);
+    Shot { pixels, w, h, at: POINT { x: lerp(from.at.x, to.left), y: lerp(from.at.y, to.top) } }
 }
 
 /// The picture `t` (0-1) of the way from `from` to `to`.
@@ -724,11 +738,26 @@ impl Card {
         self.shot(canvas, walls, style).inspect(|s| present(self.hwnd, &s.pixels, s.w, s.h, s.at)).is_some()
     }
 
-    /// The next picture of its way to a new size; the last one ends it.
-    fn step(&mut self) {
-        let Some(g) = &self.grow else { return };
-        let lasts = crate::motion::msf(260.0, crate::motion::Kind::Popup).max(1.0);
+    /// The next picture of its way to a new size, or off to the bar; the last one ends it. Says
+    /// where a card that has arrived is to be moved (once the desk is free again).
+    fn step(&mut self) -> Option<(Kind, Size)> {
+        let g = self.grow.as_ref()?;
+        let lasts = crate::motion::msf(if g.away.is_some() { 340.0 } else { 260.0 }, crate::motion::Kind::Popup).max(1.0);
         let t = (g.since.elapsed().as_secs_f32() * 1000.0 / lasts).min(1.0);
+        if let Some((kind, size)) = g.away {
+            let to = RECT { left: g.to.at.x, top: g.to.at.y, right: g.to.at.x + g.to.w, bottom: g.to.at.y + g.to.h };
+            let s = flight(&g.from, to, t);
+            present(self.hwnd, &s.pixels, s.w, s.h, s.at);
+            if t >= 1.0 {
+                g.frames.stop();
+                self.grow = None;
+                unsafe {
+                    let _ = ShowWindow(self.hwnd, SW_HIDE);
+                }
+                return Some((kind, size));
+            }
+            return None;
+        }
         if t >= 1.0 {
             present(self.hwnd, &g.to.pixels, g.to.w, g.to.h, g.to.at);
             self.grow = None;
@@ -737,7 +766,37 @@ impl Card {
             let s = between(&g.from, &g.to, 1.0 - (1.0 - t).powi(3));
             present(self.hwnd, &s.pixels, s.w, s.h, s.at);
         }
+        None
     }
+}
+
+/// Starts a card's flight from where it is into the top bar of its screen. False: it can't be
+/// shown (or movement is off), so it's to be moved at once.
+fn fly_to_bar(hwnd: HWND, kind: Kind, size: Size) -> bool {
+    if crate::motion::reduced() || kind.widget().is_none() {
+        return false;
+    }
+    let (mon, _, s) = screen(cursor());
+    let Some(spot) = crate::topbar::widget_spot(mon) else { return false };
+    with(|d| {
+        let c = d.cards.iter_mut().find(|c| c.hwnd == hwnd)?;
+        let from = c.shot(&d.canvas, &mut d.walls, Style::of(&d.cfg))?;
+        // (About as tall as the bar's widgets, and the card's own shape.)
+        let h = (24.0 * s).round() as i32;
+        let w = from.w * h / from.h.max(1);
+        let to = Shot { pixels: Vec::new(), w, h, at: POINT { x: spot.x - w, y: spot.y - h / 2 } };
+        let frames = crate::frames::FrameClock::new();
+        frames.start(c.hwnd, WM_APP_GROW);
+        c.grow = Some(Grow { from, to, since: std::time::Instant::now(), frames, away: Some((kind, size)) });
+        // (Over the bar as it gets there, and out of the mouse's way.)
+        unsafe {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, GetWindowLongW(hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT.0 as i32);
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        Some(())
+    })
+    .flatten()
+    .is_some()
 }
 
 /// Where something carried would go.
@@ -882,7 +941,7 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
                     if let Some(to) = c.shot(&d.canvas, &mut d.walls, Style::of(cfg)) {
                         let frames = crate::frames::FrameClock::new();
                         frames.start(c.hwnd, WM_APP_GROW);
-                        c.grow = Some(Grow { from, to, since: std::time::Instant::now(), frames });
+                        c.grow = Some(Grow { from, to, since: std::time::Instant::now(), frames, away: None });
                         c.drawn = Some((c.facts.clone(), String::new(), crate::settings::theme().0));
                     }
                 }
@@ -1794,6 +1853,12 @@ fn release(hwnd: HWND, cancel: bool) {
         let Some(cfg) = with(|d| d.cfg.clone()) else { return };
         let zone = zone_of(&cfg, kind, size, at, true);
         end_visit(zone == Zone::Dock);
+        // With the bar on it's seen flying up there, so it doesn't just vanish from over the
+        // dock. (It stays on top until it's there.)
+        if zone == Zone::Dock && cfg.bar() && fly_to_bar(hwnd, kind, size) {
+            uncarry();
+            return;
+        }
         match zone {
             Zone::Dock => later(kind, Some(Place::Dock), Some(size)),
             Zone::Center => later(kind, Some(Place::Center), Some(size)),
@@ -1884,13 +1949,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         WM_APP_PUT => put_pending(),
         WM_APP_GROW => {
-            with(|d| {
-                if let Some(c) = d.cards.iter_mut().find(|c| c.hwnd == hwnd)
-                    && c.grow.as_ref().is_some_and(|g| g.frames.arrived(hwnd, WM_APP_GROW, wp.0))
-                {
-                    c.step();
+            let arrived = with(|d| {
+                let c = d.cards.iter_mut().find(|c| c.hwnd == hwnd)?;
+                if !c.grow.as_ref()?.frames.arrived(hwnd, WM_APP_GROW, wp.0) {
+                    return None;
                 }
+                c.step()
             });
+            if let Some((kind, size)) = arrived.flatten() {
+                later(kind, Some(Place::Dock), Some(size));
+            }
         }
         WM_APP_LOOK => look(),
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -2047,4 +2115,16 @@ fn a_card_pushed_into_the_top_bar_is_on_it_and_one_resting_under_it_isnt() {
     assert!(covers_bar(36, 0, 1.0, true) && !covers_bar(36, 0, 1.0, false));
     // On a screen lower down, at 150%.
     assert!(covers_bar(1100, 1080, 1.5, false) && !covers_bar(1160, 1080, 1.5, false));
+}
+
+#[test]
+fn a_card_flying_to_the_bar_shrinks_into_it_and_is_gone_at_the_end() {
+    let from = Shot { pixels: vec![200; 100 * 80 * 4], w: 100, h: 80, at: POINT { x: 400, y: 700 } };
+    let to = RECT { left: 1500, top: 3, right: 1530, bottom: 27 };
+    let start = flight(&from, to, 0.0);
+    assert_eq!((start.w, start.h, start.at.x, start.at.y, start.pixels[3]), (100, 80, 400, 700, 200));
+    let half = flight(&from, to, 0.5);
+    assert!(half.w < 100 && half.w > 30 && half.at.y < 700 && half.pixels[3] > 150);
+    let end = flight(&from, to, 1.0);
+    assert_eq!((end.w, end.h, end.at.x, end.at.y, end.pixels[3]), (30, 24, 1500, 3, 0));
 }
