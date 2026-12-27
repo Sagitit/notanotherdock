@@ -278,6 +278,12 @@ pub fn dock_shown() -> bool {
     any_shown(count(&HIDDEN), count(&DOCKS_SEEN), count(&BARS_SHOWN))
 }
 
+/// How long to wait after the `misses`th failed try in a row: soon at first (the network is
+/// often not up yet just after starting or waking), then every 2 minutes.
+pub(crate) fn retry_after(misses: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(match misses { 0 | 1 => 10, 2 => 30, 3 => 60, _ => 120 })
+}
+
 fn any_shown(hidden: usize, docks: usize, bars: usize) -> bool {
     bars > 0 || hidden == 0 || hidden < docks
 }

@@ -123,19 +123,25 @@ pub(super) fn cell((col, row): (usize, usize), size: Size) -> D2D_RECT_F {
 /// How far past a line (DIPs) a corner is pulled before the size changes.
 const EASE: f32 = 12.0;
 
+/// The height or width a corner passes for the next size, and how far back it goes to undo that:
+/// the others make room as soon as the control reaches them, and on release it takes whichever
+/// size is nearest.
+pub(super) const ROOM: (f32, f32) = (CELL + GAP + 2.0, 6.0);
+pub(super) const NEAREST: (f32, f32) = (CELL + STEP / 2.0 - 2.0, 0.0);
+
 /// The size a control is pulled to: the pointer is at `p` (DIPs, in the panel), the control's
 /// left and top are at `from`, in column `col`, and it's `now` big. Down is for two places tall,
 /// right for two across; one in the last column, or what's playing at the side, is pulled past the
 /// panel's edge.
-pub(super) fn pulled(item: Item, p: (f32, f32), from: (f32, f32), col: usize, now: Size) -> Size {
+pub(super) fn pulled(item: Item, p: (f32, f32), from: (f32, f32), col: usize, now: Size, line: (f32, f32)) -> Size {
     // A little further to change than to stay, or a hand resting on the line makes it flicker.
-    let beyond = |d: f32, line: f32, was: bool| d > line + if was { -EASE } else { EASE };
-    let half = CELL + STEP / 2.0 - 2.0;
-    let tall = beyond(p.1 - from.1, half, matches!(now, Size::Large | Size::Wide) && !(item == Item::Playing && now == Size::Wide));
+    let (half, ease) = line;
+    let beyond = |d: f32, line: f32, was: bool, ease: f32| d > line + if was { -ease } else { ease };
+    let tall = beyond(p.1 - from.1, half, matches!(now, Size::Large | Size::Wide) && !(item == Item::Playing && now == Size::Wide), ease);
     let past = |held: bool| p.0 > SIDE + GRID + if held { -6.0 } else { 4.0 };
     match item {
         Item::Tile(_) => {
-            let across = if col == 3 { past(now != Size::Small) } else { beyond(p.0 - from.0, half, now != Size::Small) };
+            let across = if col == 3 { past(now != Size::Small) } else { beyond(p.0 - from.0, half, now != Size::Small, ease) };
             match (tall, across) {
                 (true, _) => Size::Large,
                 (false, true) => Size::Medium,
@@ -143,7 +149,7 @@ pub(super) fn pulled(item: Item, p: (f32, f32), from: (f32, f32), col: usize, no
             }
         }
         Item::Playing => {
-            let full = if col == 0 { beyond(p.0 - SIDE, WIDE_W + STEP, now == Size::Wide) } else { past(now == Size::Wide) };
+            let full = if col == 0 { beyond(p.0 - SIDE, WIDE_W + STEP, now == Size::Wide, EASE) } else { past(now == Size::Wide) };
             match (full, tall) {
                 (true, _) => Size::Wide,
                 (false, true) => Size::Large,
@@ -151,6 +157,29 @@ pub(super) fn pulled(item: Item, p: (f32, f32), from: (f32, f32), col: usize, no
             }
         }
     }
+}
+
+/// A length being pulled: free between `min` and `max`, and past them it gives only a little.
+fn give(v: f32, min: f32, max: f32, most: f32) -> f32 {
+    if v < min {
+        min - ((min - v) * GIVE).min(most)
+    } else if v > max {
+        max + ((v - max) * GIVE).min(most)
+    } else {
+        v
+    }
+}
+
+/// How much of the pull past the smallest or largest size shows, and the most that does (DIPs).
+const GIVE: f32 = 0.3;
+const GIVE_MOST: f32 = 12.0;
+
+#[test]
+fn a_pulled_corner_follows_between_the_sizes_and_resists_past_them() {
+    assert_eq!(give(100.0, 64.0, 140.0, 12.0), 100.0);
+    assert_eq!(give(150.0, 64.0, 140.0, 12.0), 143.0);
+    assert_eq!(give(500.0, 64.0, 140.0, 12.0), 152.0);
+    assert_eq!(give(54.0, 64.0, 140.0, 12.0), 61.0);
 }
 
 /// The corner you pull to resize the control in `r`.
@@ -289,16 +318,16 @@ pub(super) struct Held {
 }
 
 /// The window a held control is shown in, click-through and over the panel.
-pub(super) struct Carry {
+pub(crate) struct Carry {
     hwnd: HWND,
-    pub(super) gfx: Gfx,
-    root: ContainerVisual,
-    pub(super) shards: RefCell<crate::gfx::Shards>,
+    pub(crate) gfx: Gfx,
+    pub(crate) root: ContainerVisual,
+    pub(crate) shards: RefCell<crate::gfx::Shards>,
     sprite: SpriteVisual,
 }
 
 impl Carry {
-    pub(super) fn new(engine: &std::rc::Rc<Engine>, over: HWND, picture: &CompositionDrawingSurface) -> Result<Carry> {
+    pub(crate) fn new(engine: &std::rc::Rc<Engine>, over: HWND, picture: &CompositionDrawingSurface) -> Result<Carry> {
         unsafe {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
@@ -328,7 +357,7 @@ impl Carry {
     }
 
     /// Shows it (or moves it) with its top left at `at` on the screen, `size` big.
-    fn place(&self, at: (i32, i32), size: (i32, i32)) {
+    pub(crate) fn place(&self, at: (i32, i32), size: (i32, i32)) {
         // (Already on screen, it keeps its place over the others: less to do at every move.)
         let keep = if unsafe { IsWindowVisible(self.hwnd) }.as_bool() { SWP_NOZORDER } else { SWP_SHOWWINDOW };
         unsafe {
@@ -338,7 +367,7 @@ impl Carry {
         crate::liquid::moved(self.hwnd);
     }
 
-    fn hide(&self) {
+    pub(crate) fn hide(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
@@ -611,6 +640,25 @@ impl Quick {
         self.placed().into_iter().find(|x| x.0 == item).map_or((D2D_RECT_F::default(), Size::Small), |x| (x.1, x.2))
     }
 
+    /// A control on a held corner, as the mouse has it (window pixels): `r` is its place, the
+    /// corner goes where it's pulled. Any other control: `r`.
+    pub(super) fn pulled_rect(&self, item: Item, r: D2D_RECT_F) -> D2D_RECT_F {
+        let Some(held) = self.resizing.filter(|h| h.item == item) else { return r };
+        let s = self.s;
+        let start = self.scaled(held.start);
+        let size = |size: Size| {
+            let c = cell((0, 0), size);
+            ((c.right - c.left) * s, (c.bottom - c.top) * s)
+        };
+        let (min, max) = match item {
+            Item::Tile(_) => (size(Size::Small), size(Size::Large)),
+            Item::Playing => (size(Size::Medium), size(Size::Wide)),
+        };
+        let w = give(start.right + held.pull.0 * s - r.left, min.0, max.0, GIVE_MOST * s);
+        let h = give(start.bottom + held.pull.1 * s - r.top, min.1, max.1, GIVE_MOST * s);
+        D2D_RECT_F { right: r.left + w, bottom: r.top + h, ..r }
+    }
+
     /// How far down the controls reach, in rows.
     pub(super) fn soft_rows(&self) -> f32 {
         self.placed().iter().map(|x| ((x.1.bottom - TOP + GAP) / STEP).round()).fold(0.0, f32::max)
@@ -734,38 +782,38 @@ impl Quick {
         if across < 1.0 && round_lit > 0.0 {
             pen.fill(r, round, hex(0xFFFFFF, round_lit * (1.0 - across) * if held { 0.78 } else if hovered { 1.0 } else { 0.95 }))?;
         }
-        // One look is gone before the other comes: two sets of words over each other read as a glitch.
-        let part = |k: f32, draw: &dyn Fn() -> Result<()>| {
-            let k = between(k, 0.35, 1.0);
-            if k > 0.01 { crate::gfx::faded(pen.ctx, k, draw) } else { Ok(()) }
-        };
-        part(1.0 - across, &|| if layer == BARE { Ok(()) } else { sign(r, 26.0, coloured(round_lit)) })?;
-        let dot = |from: f32, side: f32, size: f32| -> Result<()> {
-            if layer == BARE {
-                return Ok(());
+        // One icon and one set of words, which move from one form's place to the next one's as
+        // the control changes. (Down before across: the words pass under the icon, not over it.)
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let (down, over) = (between(tall, 0.0, 0.6), between(tall, 0.5, 1.0));
+        if layer != BARE {
+            let side = lerp(36.0, 48.0, tall) * s;
+            let mid = lerp(14.0, 16.0, tall) * s + side / 2.0;
+            let c = (lerp((r.left + r.right) / 2.0, r.left + mid, across), lerp((r.top + r.bottom) / 2.0, r.top + mid, across));
+            let square = |side: f32| D2D_RECT_F { left: c.0 - side / 2.0, top: c.1 - side / 2.0, right: c.0 + side / 2.0, bottom: c.1 + side / 2.0 };
+            if across > 0.01 {
+                pen.fill(square(side), side, D2D1_COLOR_F { a: circle.a * across, ..circle })?;
             }
-            let d = D2D_RECT_F { left: r.left + from * s, top: r.top + from * s, right: r.left + (from + side) * s, bottom: r.top + (from + side) * s };
-            pen.fill(d, side * s, circle)?;
-            sign(d, size, coloured(lit))
-        };
-        let right = r.right - 5.0 * s;
-        part(across * (1.0 - tall), &|| {
-            dot(14.0, 36.0, 21.0)?;
-            let (x, cy) = (r.left + 57.0 * s, (r.top + r.bottom) / 2.0);
-            // (What only opens something has no state to tell.)
-            if detail.is_empty() {
-                return pen.text(&name, D2D_RECT_F { left: x, top: r.top, right, bottom: r.bottom }, NAME, pen.ink(0.95));
-            }
-            pen.text(&name, D2D_RECT_F { left: x, top: cy - 16.0 * s, right, bottom: cy + 1.0 * s }, NAME, pen.ink(0.95))?;
-            pen.text(&detail, D2D_RECT_F { left: x, top: cy + 1.0 * s, right, bottom: cy + 17.0 * s }, DETAIL, pen.ink(0.85))
-        })?;
-        part(across * tall, &|| {
-            dot(16.0, 48.0, 28.0)?;
-            let x = r.left + 18.0 * s;
+            let size = lerp(26.0, lerp(21.0, 28.0, tall), across);
+            sign(square(side), size, coloured(if across < 0.5 { round_lit } else { lit }))?;
+        }
+        // (What only opens something has no state to tell.)
+        let words = between(across, 0.4, 1.0);
+        if words > 0.01 {
+            let right = r.right - 5.0 * s;
+            let cy = (r.top + r.bottom) / 2.0;
+            let x = r.left + lerp(57.0, 18.0, over) * s;
             let under = if detail.is_empty() { 0.0 } else { 17.0 };
-            pen.text(&name, D2D_RECT_F { left: x, top: r.bottom - (under + 34.0) * s, right, bottom: r.bottom - (under + 15.0) * s }, Type { size: 14.0, ..NAME }, pen.ink(0.95))?;
-            pen.text(&detail, D2D_RECT_F { left: x, top: r.bottom - 32.0 * s, right, bottom: r.bottom - 15.0 * s }, DETAIL, pen.ink(0.85))
-        })
+            let beside = cy - if detail.is_empty() { 8.5 } else { 16.0 } * s;
+            let top = lerp(beside, r.bottom - (under + 34.0) * s, down);
+            let title = Type { size: lerp(13.0, 14.0, tall), ..NAME };
+            pen.text(&name, D2D_RECT_F { left: x, top, right, bottom: top + lerp(17.0, 19.0, tall) * s }, title, pen.ink(0.95 * words))?;
+            if !detail.is_empty() {
+                let top = lerp(cy + 1.0 * s, r.bottom - 32.0 * s, down);
+                pen.text(&detail, D2D_RECT_F { left: x, top, right, bottom: top + lerp(16.0, 17.0, tall) * s }, DETAIL, pen.ink(0.85 * words))?;
+            }
+        }
+        Ok(())
     }
 
     /// The card for what's playing, in `card`.
@@ -1051,13 +1099,14 @@ impl Quick {
         let appear = between(et, 0.25, 1.0);
         let rects = self.tile_rects();
         let dragged = self.drag.filter(|d| d.started);
-        cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.item == *t));
+        // (The held one is over the others.)
+        cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.item == *t) || self.resizing.is_some_and(|h| h.item == *t));
         cells
             .into_iter()
             .map(|(hit, item)| {
                 let r = match dragged.filter(|d| d.item == item) {
                     Some(d) => grown(self.drag_rect(&d), 2.0 * s),
-                    None => rects.iter().find(|x| x.0 == item).map_or_else(|| self.rect(hit), |x| x.1),
+                    None => self.pulled_rect(item, rects.iter().find(|x| x.0 == item).map_or_else(|| self.rect(hit), |x| x.1)),
                 };
                 let r = if self.returning == Some(item) { grown(r, 2.0 * s) } else { r };
                 let r = if matches!(hit, Hit::Spare(_)) && self.edit_anim.is_some() { scaled_about(r, 0.8 + 0.2 * appear) } else { r };
@@ -1644,18 +1693,18 @@ fn a_corner_is_pulled_to_each_size() {
     let tile = Item::Tile(Tile::Wifi);
     let from = (SIDE, TOP);
     let at = |x: f32, y: f32| (from.0 + x, from.1 + y);
-    assert_eq!(pulled(tile, at(60.0, 60.0), from, 0, Size::Medium), Size::Small);
-    assert_eq!(pulled(tile, at(140.0, 60.0), from, 0, Size::Small), Size::Medium);
-    assert_eq!(pulled(tile, at(140.0, 140.0), from, 0, Size::Small), Size::Large);
+    assert_eq!(pulled(tile, at(60.0, 60.0), from, 0, Size::Medium, ROOM), Size::Small);
+    assert_eq!(pulled(tile, at(140.0, 60.0), from, 0, Size::Small, ROOM), Size::Medium);
+    assert_eq!(pulled(tile, at(140.0, 140.0), from, 0, Size::Small, ROOM), Size::Large);
     // In the last column: down for large, past the edge for wide.
     let last = (SIDE + 3.0 * STEP, TOP);
-    assert_eq!(pulled(tile, (SIDE + GRID, TOP + 60.0), last, 3, Size::Small), Size::Small);
-    assert_eq!(pulled(tile, (SIDE + GRID + 8.0, TOP + 60.0), last, 3, Size::Small), Size::Medium);
-    assert_eq!(pulled(tile, (SIDE + GRID, TOP + 140.0), last, 3, Size::Small), Size::Large);
+    assert_eq!(pulled(tile, (SIDE + GRID, TOP + 60.0), last, 3, Size::Small, ROOM), Size::Small);
+    assert_eq!(pulled(tile, (SIDE + GRID + 8.0, TOP + 60.0), last, 3, Size::Small, ROOM), Size::Medium);
+    assert_eq!(pulled(tile, (SIDE + GRID, TOP + 140.0), last, 3, Size::Small, ROOM), Size::Large);
     let side = (SIDE + 2.0 * STEP, TOP);
-    assert_eq!(pulled(Item::Playing, (SIDE + GRID, TOP + 140.0), side, 2, Size::Large), Size::Large);
-    assert_eq!(pulled(Item::Playing, (SIDE + GRID + 8.0, TOP + 140.0), side, 2, Size::Large), Size::Wide);
-    assert_eq!(pulled(Item::Playing, (SIDE + GRID - 40.0, TOP + 60.0), side, 2, Size::Wide), Size::Medium);
+    assert_eq!(pulled(Item::Playing, (SIDE + GRID, TOP + 140.0), side, 2, Size::Large, ROOM), Size::Large);
+    assert_eq!(pulled(Item::Playing, (SIDE + GRID + 8.0, TOP + 140.0), side, 2, Size::Large, ROOM), Size::Wide);
+    assert_eq!(pulled(Item::Playing, (SIDE + GRID - 40.0, TOP + 60.0), side, 2, Size::Wide, ROOM), Size::Medium);
 }
 
 #[test]

@@ -193,7 +193,7 @@ pub fn link_speed() -> Option<u64> {
     }
 }
 
-fn network_now() -> Net {
+pub(crate) fn network_now() -> Net {
     unsafe {
         let mut index = 0u32;
         // Which connection would reach the internet (8.8.8.8)? None: offline.

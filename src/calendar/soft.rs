@@ -175,19 +175,78 @@ impl Calendar {
         n
     }
 
+    /// One notification's card at `r`, as `fade` as it is.
+    fn soft_note(&self, pen: &Pen, i: usize, note: &Note, r: D2D_RECT_F, fade: f32, hot: bool) -> Result<()> {
+        let (ctx, s, dark) = (pen.ctx, pen.s, pen.dark);
+        let (normal, bold) = (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        let (leading, trailing) = (DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, c: D2D1_COLOR_F| self.soft_words(pen, txt, r, size, weight, align, c);
+        let hovered = |hit: Hit| self.hover == Some(hit);
+        pen.card(r, ROUND, hot, fade)?;
+        let card = || -> Result<()> {
+            let (x, right) = (r.left + TEXT_X * s, r.right - 14.0 * s);
+            let line = |dy: f32, h: f32, from: f32, to: f32| D2D_RECT_F { left: from, top: r.top + dy * s, right: to, bottom: r.top + (dy + h) * s };
+            let high = (r.bottom - r.top) / s;
+            let icon = line((high - ICON) / 2.0, ICON, r.left + ICON_X * s, r.left + (ICON_X + ICON) * s);
+            let mut title = note.title.clone();
+            match &note.icon {
+                Some(pic) => crate::menu::picture(ctx, pic, icon.left, icon.top, icon.right - icon.left, 8.0 * s)?,
+                None => {
+                    pen.fill(icon, 8.0, pen.ink(0.1))?;
+                    pen.symbol(Symbol::Bell, icon, 19.0, pen.ink(0.55))?;
+                    // Without its icon, the app's name says whose it is.
+                    if !note.app.is_empty() && note.app != note.title {
+                        title = format!("{} · {}", note.app, note.title);
+                    }
+                }
+            }
+            // Title and words together, in the middle of a card with room to spare.
+            let words = TITLE_H + self.lines_of(note) as f32 * LINE_H;
+            let top = ((high - words) / 2.0).min(PAD.0).max(PAD.0.min((high - words) / 2.0));
+            let ago = crate::notes::ago(note);
+            text(&ago, line(top, TITLE_H, right - 76.0 * s, right), 12.0, normal, trailing, pen.ink(0.55))?;
+            text(&title, line(top, TITLE_H, x, right - (ago.chars().count() as f32 * 6.6 + 8.0) * s), 13.0, bold, leading, pen.ink(0.95))?;
+            if !note.body.is_empty() {
+                let at = D2D_POINT_2F { x, y: r.top + (top + TITLE_H) * s };
+                ctx.say_layout(at, &self.body(note)?, &pen.brush(pen.ink(0.88))?, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            }
+            if hot {
+                let x = self.button(Hit::Dismiss(i));
+                pen.fill(x, 99.0, if dark { hex(0x5A5A5E, 1.0) } else { hex(0xF2F2F4, 1.0) })?;
+                if hovered(Hit::Dismiss(i)) {
+                    pen.fill(x, 99.0, pen.ink(0.14))?;
+                }
+                pen.symbol(Symbol::Close, x, 10.0, pen.ink(0.85))?;
+            }
+            Ok(())
+        };
+        faded(ctx, fade, card)?;
+        Ok(())
+    }
+
+    /// One line, cut off with "…" when it doesn't fit.
+    #[allow(clippy::too_many_arguments)]
+    fn soft_words(&self, pen: &Pen, txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, c: D2D1_COLOR_F) -> Result<()> {
+        let fmt = self.format(w!("Segoe UI Variable Text"), weight, align, size * pen.s, true)?;
+        let wide: Vec<u16> = txt.encode_utf16().collect();
+        pen.ctx.say(&wide, &fmt, &r, &pen.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+        Ok(())
+    }
+
+    /// A card for a window of its own (see `flight.rs`), with the glass it asks for.
+    pub(super) fn soft_flying(&self, ctx: &ID2D1DeviceContext, i: usize, note: &Note, r: D2D_RECT_F, dark: bool) -> Result<Vec<Shard>> {
+        let pen = Pen { ctx, s: self.s, dark, pieces: RefCell::default() };
+        self.soft_note(&pen, i, note, r, 1.0, false)?;
+        Ok(pen.pieces.into_inner())
+    }
+
     pub(super) fn paint_soft(&self, ctx: &ID2D1DeviceContext, dark: bool) -> Result<()> {
         let s = self.s;
         let pen = Pen { ctx, s, dark, pieces: RefCell::default() };
-        let ui = w!("Segoe UI Variable Text");
         let (normal, bold) = (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        let (leading, centre, trailing) = (DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        let (leading, centre) = (DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_CENTER);
         // One line, cut off with "…" when it doesn't fit.
-        let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, c: D2D1_COLOR_F| -> Result<()> {
-            let fmt = self.format(ui, weight, align, size * s, true)?;
-            let wide: Vec<u16> = txt.encode_utf16().collect();
-            ctx.say(&wide, &fmt, &r, &pen.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-            Ok(())
-        };
+        let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, c: D2D1_COLOR_F| self.soft_words(&pen, txt, r, size, weight, align, c);
         let at = |l: f32, t: f32, w: f32, h: f32| D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + h) * s };
         let hovered = |hit: Hit| self.hover == Some(hit);
 
@@ -237,45 +296,10 @@ impl Calendar {
                     continue;
                 }
                 let hot = !fading && matches!(self.hover, Some(Hit::Note(k)) | Some(Hit::Dismiss(k)) if k == i);
-                pen.card(r, ROUND, hot, fade)?;
-                let card = || -> Result<()> {
-                    let (x, right) = (r.left + TEXT_X * s, r.right - 14.0 * s);
-                    let line = |dy: f32, h: f32, from: f32, to: f32| D2D_RECT_F { left: from, top: r.top + dy * s, right: to, bottom: r.top + (dy + h) * s };
-                    let high = (r.bottom - r.top) / s;
-                    let icon = line((high - ICON) / 2.0, ICON, r.left + ICON_X * s, r.left + (ICON_X + ICON) * s);
-                    let mut title = note.title.clone();
-                    match &note.icon {
-                        Some(pic) => crate::menu::picture(ctx, pic, icon.left, icon.top, icon.right - icon.left, 8.0 * s)?,
-                        None => {
-                            pen.fill(icon, 8.0, pen.ink(0.1))?;
-                            pen.symbol(Symbol::Bell, icon, 19.0, pen.ink(0.55))?;
-                            // Without its icon, the app's name says whose it is.
-                            if !note.app.is_empty() && note.app != note.title {
-                                title = format!("{} · {}", note.app, note.title);
-                            }
-                        }
-                    }
-                    // Title and words together, in the middle of a card with room to spare.
-                    let words = TITLE_H + self.lines_of(note) as f32 * LINE_H;
-                    let top = ((high - words) / 2.0).min(PAD.0).max(PAD.0.min((high - words) / 2.0));
-                    let ago = crate::notes::ago(note);
-                    text(&ago, line(top, TITLE_H, right - 76.0 * s, right), 12.0, normal, trailing, pen.ink(0.55))?;
-                    text(&title, line(top, TITLE_H, x, right - (ago.chars().count() as f32 * 6.6 + 8.0) * s), 13.0, bold, leading, pen.ink(0.95))?;
-                    if !note.body.is_empty() {
-                        let at = D2D_POINT_2F { x, y: r.top + (top + TITLE_H) * s };
-                        ctx.say_layout(at, &self.body(note)?, &pen.brush(pen.ink(0.88))?, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                    }
-                    if hot {
-                        let x = self.button(Hit::Dismiss(i));
-                        pen.fill(x, 99.0, if dark { hex(0x5A5A5E, 1.0) } else { hex(0xF2F2F4, 1.0) })?;
-                        if hovered(Hit::Dismiss(i)) {
-                            pen.fill(x, 99.0, pen.ink(0.14))?;
-                        }
-                        pen.symbol(Symbol::Close, x, 10.0, pen.ink(0.85))?;
-                    }
-                    Ok(())
-                };
-                faded(ctx, fade, card)?;
+                // (One being swiped is in a window of its own.)
+                if !self.flies(note.id) {
+                    self.soft_note(&pen, i, note, r, fade, hot)?;
+                }
             }
             // "N more" is there once the cards are where they stay.
             if more > 0 && !fading {
@@ -462,11 +486,19 @@ impl Calendar {
         if !self.soft || self.drag.is_some() || !self.shelf_do(|b, at| b.moved(at, x, y)) {
             return false;
         }
+        let f = self.stage.frame();
+        let whole = self.in_window() && self.shelf.carried_within(self.s, (f.right - f.left) as f32, (f.bottom - f.top) as f32);
         match self.shelf.carried().filter(|_| self.shelf.away) {
-            // (The panel's own card goes with the mouse as far as its window reaches: a second
-            // picture of it would show double.)
-            Some((kind, size)) => desktop::carry_card(kind, size, Some(self.hwnd).filter(|_| self.in_window())),
-            None => desktop::uncarry(),
+            // (The panel's own card goes with the mouse while its window holds all of it; past
+            // that, a window of its own shows it and the panel's is hidden, or it'd show double.)
+            Some((kind, size)) => {
+                desktop::carry_card(kind, size, Some(self.hwnd).filter(|_| whole));
+                self.shelf.show_carried(whole);
+            }
+            None => {
+                desktop::uncarry();
+                self.shelf.show_carried(true);
+            }
         }
         self.wake();
         true
@@ -479,6 +511,7 @@ impl Calendar {
         }
         let (x, y) = self.spot(lp);
         let cfg = crate::config::Config::load().0;
+        self.shelf.show_carried(true);
         // A card let go outside the panel goes to the desktop.
         let carried = self.shelf.carried().filter(|_| self.off_panel());
         let ask = match carried {

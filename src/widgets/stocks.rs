@@ -1,7 +1,8 @@
 //! Stocks: price and today's change for the symbols set in Settings, from Yahoo Finance's
 //! public chart data (no key; it may stop working one day). Fetched on a thread of its own:
-//! every minute while a market is open, every 15 otherwise; when it can't update, the last
-//! prices stay, greyed. Narrower than its quotes, it shows them one at a time, every 5 s.
+//! every minute while a market is open, every 15 otherwise. When it can't update, the last
+//! prices stay; one is greyed only once it's really out of date (see `Quote::fresh_until`).
+//! Narrower than its quotes, it shows them one at a time, every 5 s.
 
 use super::paint::{Face, measure, paint};
 use super::{Ctx, Drawn, Widget, WidgetId};
@@ -37,6 +38,29 @@ pub struct Quote {
     /// The day's prices so far, and yesterday's last.
     pub points: Vec<f32>,
     pub before: f32,
+    /// When it was fetched (seconds since 1970).
+    pub got: i64,
+    /// Until when it counts as up to date without another fetch: 15 minutes with the market
+    /// open; closed, until 15 minutes into the next day of trading.
+    pub fresh_until: i64,
+    /// The last try for it failed. (In a widget's copy: and it's out of date, so shown greyed.)
+    pub missed: bool,
+}
+
+/// How long a price is up to date with the market trading.
+const FRESH: i64 = 15 * 60;
+
+/// When the market next opens, as far as can be told from `start`, the trading day Yahoo gave.
+/// (Holidays aren't known: a price is then greyed a day early, and only if fetching also fails.)
+fn next_open(symbol: &str, start: i64, offset: i64, now: i64) -> i64 {
+    // The days it's shut, 0 being Sunday: Friday and Saturday on several Arab exchanges.
+    let shut: [i64; 2] = if [".SR", ".QA", ".KW", ".CA", ".TA"].iter().any(|x| symbol.ends_with(x)) { [5, 6] } else { [6, 0] };
+    let mut at = start;
+    // (1 January 1970 was a Thursday.)
+    while at <= now || shut.contains(&(((at + offset).div_euclid(86_400) + 4).rem_euclid(7))) {
+        at += 86_400;
+    }
+    at
 }
 
 fn now_secs() -> i64 {
@@ -62,7 +86,12 @@ pub fn parse_quote_at(json: &[u8], now: i64) -> Option<Quote> {
     let time = meta.get("regularMarketTime").and_then(|t| t.as_i64()).unwrap_or(now);
     let day = v["chart"]["result"][0]["indicators"]["quote"][0]["close"].as_array();
     let points = day.into_iter().flatten().filter_map(|p| p.as_f64()).map(|p| p as f32).collect();
-    Some(Quote { symbol, name, price, change_pct, market_open, time, points, before: prev as f32 })
+    let offset = meta.get("gmtoffset").and_then(|t| t.as_i64()).unwrap_or(0);
+    let fresh_until = FRESH + match at("start") {
+        Some(start) if !market_open => next_open(&symbol, start, offset, now),
+        _ => now,
+    };
+    Some(Quote { symbol, name, price, change_pct, market_open, time, points, before: prev as f32, got: now, fresh_until, missed: false })
 }
 
 /// A price, short: 2 decimals, none past 10,000 (with a thousands comma), 4 under 1.
@@ -89,7 +118,7 @@ fn change(pct: f64) -> String {
 }
 
 /// "15:32", local time.
-fn clock(secs: i64) -> String {
+pub(super) fn clock(secs: i64) -> String {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     let ticks = (secs as u64 + 11_644_473_600) * 10_000_000;
@@ -111,6 +140,9 @@ struct State {
     /// The symbols last fetched (a missing one is retried on the normal schedule, not at once).
     asked: Vec<String>,
     failed: bool,
+    /// Failed tries in a row, and whether the last found no internet.
+    misses: u32,
+    offline: bool,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -146,7 +178,7 @@ fn start() {
             let job = with_state(|st| {
                 let changed = st.want != st.asked;
                 let open = st.quotes.iter().any(|q| q.market_open);
-                let every = if st.failed { Duration::from_secs(120) } else if open { Duration::from_secs(60) } else { Duration::from_secs(15 * 60) };
+                let every = if st.misses > 0 { super::retry_after(st.misses) } else if open { Duration::from_secs(60) } else { Duration::from_secs(15 * 60) };
                 let due = st.fetched.is_none_or(|t| t.elapsed() >= every);
                 (changed || due).then(|| st.want.clone())
             })
@@ -192,15 +224,29 @@ fn fetch(want: &[String]) {
         }
     }
     diagnostics::finish_activity(activity, Outcome::result(missed.is_empty()));
+    let offline = !missed.is_empty() && crate::status::network_now() == crate::status::Net::Offline;
     with_state(|st| {
         st.fetched = Some(Instant::now());
         st.asked = want.to_vec();
         // A symbol that never had a price is most likely mistyped: the others are still up to date.
         st.failed = got.is_empty() && !missed.is_empty() || missed.iter().any(|s| st.quotes.iter().any(|q| &q.symbol == s));
-        // Keep the last price of any that didn't come (greyed), in the order asked for.
-        let old = std::mem::take(&mut st.quotes);
+        st.misses = if st.failed { st.misses.saturating_add(1) } else { 0 };
+        st.offline = offline;
+        // Keep the last price of any that didn't come, in the order asked for.
+        let mut old = std::mem::take(&mut st.quotes);
+        old.iter_mut().for_each(|q| q.missed |= missed.contains(&q.symbol));
         st.quotes = want.iter().filter_map(|s| got.iter().chain(old.iter()).find(|q| &q.symbol == s).cloned()).collect();
     });
+}
+
+/// Why a greyed price is old.
+fn why(q: &Quote, offline: bool) -> String {
+    let at = clock(q.got);
+    if offline {
+        crate::lang::tf("Old price from {}: no internet connection", &[&at])
+    } else {
+        crate::lang::tf("Old price from {}: the price service isn't answering", &[&at])
+    }
 }
 
 /// A quote picked in the panel: this and its place in the list.
@@ -214,7 +260,9 @@ pub struct StocksWidget {
     /// Not all of them are on show: the wheel moves them on.
     hidden: bool,
     quotes: Vec<Quote>,
+    /// The last fetch failed (said when there's no price to show at all).
     stale: bool,
+    offline: bool,
     want: usize,
     /// The quotes on show, and where each is (for clicks and labels).
     shown: Vec<usize>,
@@ -227,7 +275,7 @@ pub struct StocksWidget {
 impl Default for StocksWidget {
     fn default() -> Self {
         WANTED.fetch_add(1, Ordering::Relaxed);
-        StocksWidget { quotes: Vec::new(), stale: false, want: 0, shown: Vec::new(), turn: 0, flow: Default::default(), drawn_first: 0, hidden: false }
+        StocksWidget { quotes: Vec::new(), stale: false, offline: false, want: 0, shown: Vec::new(), turn: 0, flow: Default::default(), drawn_first: 0, hidden: false }
     }
 }
 
@@ -275,18 +323,21 @@ impl Widget for StocksWidget {
                 st.want = want.clone();
                 NUDGE.store(true, Ordering::Relaxed);
             }
-            (st.quotes.iter().filter(|q| want.contains(&q.symbol)).cloned().collect::<Vec<_>>(), st.failed)
+            (st.quotes.iter().filter(|q| want.contains(&q.symbol)).cloned().collect::<Vec<_>>(), st.failed, st.offline)
         });
-        if let Some((quotes, stale)) = got {
+        if let Some((mut quotes, stale, offline)) = got {
+            let now = now_secs();
+            quotes.iter_mut().for_each(|q| q.missed &= now >= q.fresh_until);
             self.quotes = quotes;
             self.stale = stale;
+            self.offline = offline;
         }
         self.turn = TURN.load(Ordering::Relaxed);
         true
     }
 
     fn key(&self, _ctx: &Ctx) -> String {
-        let q: Vec<String> = self.quotes.iter().map(|q| format!("{}{}{:.3}{}{}", q.symbol, price(q.price), q.change_pct, q.market_open, q.name)).collect();
+        let q: Vec<String> = self.quotes.iter().map(|q| format!("{}{}{:.3}{}{}{}", q.symbol, price(q.price), q.change_pct, q.market_open, q.name, q.missed)).collect();
         format!("{}|{}|{}|{}", q.join(","), self.stale, self.want, self.turn)
     }
 
@@ -319,14 +370,14 @@ impl Widget for StocksWidget {
                 (false, true) => (0.42, 0.94, 0.60),
                 (false, false) => (1., 0.58, 0.54),
             };
-            let delta = if self.stale { crate::lang::t("Stale").into() } else { change(q.change_pct) };
+            let delta = if q.missed { crate::lang::t("Stale").into() } else { change(q.change_pct) };
             let market = if q.market_open { crate::lang::t("Open") } else { crate::lang::t("Closed") };
             let next = &self.quotes[(index + 1) % self.quotes.len()];
             let next_price = price(next.price);
             let second = if self.quotes.len() > 1 { (next.symbol.as_str(), next_price.as_str()) }
                          else { (crate::lang::t("Company"), q.name.as_str()) };
             return super::paint::rail_details(ctx, surface, &q.symbol, Face::Bold, &price(q.price), index,
-                super::paint::Detail::Change(&delta, if self.stale { (0.75, 0.58, 0.32) } else { colour }),
+                super::paint::Detail::Change(&delta, if q.missed { (0.75, 0.58, 0.32) } else { colour }),
                 &[(crate::lang::t("Market"), market), second]);
         }
         if let Some(m) = message {
@@ -344,7 +395,7 @@ impl Widget for StocksWidget {
         }
         if let Some(look) = ctx.cfg.dock_look() {
             use crate::cards::win::chips;
-            let chips: Vec<_> = self.quotes.iter().map(|q| chips::Chip::Quote { symbol: q.symbol.clone(), price: price(q.price), change: change(q.change_pct), up: q.change_pct >= 0.0, points: q.points.clone(), old: self.stale }).collect();
+            let chips: Vec<_> = self.quotes.iter().map(|q| chips::Chip::Quote { symbol: q.symbol.clone(), price: price(q.price), change: change(q.change_pct), up: q.change_pct >= 0.0, points: q.points.clone(), old: q.missed }).collect();
             let mut first = self.turn % chips.len();
             let turn = chips::Turn { first: &mut first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;
@@ -389,21 +440,20 @@ impl Widget for StocksWidget {
         }
         let target: Vec<(u32, f32, f32)> = self.shown.iter().zip(&spots).map(|(&k, x)| (k as u32, x - w / 2.0, 0.0)).collect();
         let parts = self.flow.at(&target, std::time::Instant::now(), ctx.animate(), s);
-        let alpha = if self.stale { 0.5 } else { 0.96 };
         let quotes = &self.quotes;
         paint(ctx, surface, w, |p| {
             let mid = (p.h / 2.0).round();
             for part in &parts {
                 let k = part.id as usize;
                 let (Some(q), Some(&cw)) = (quotes.get(k), widths.get(k)) else { continue };
-                let (x, a) = (part.x + w / 2.0, alpha * part.a);
+                let (x, a) = (part.x + w / 2.0, if q.missed { 0.5 } else { 0.96 } * part.a);
                 // Each line in the middle of its quote.
                 let top = measure(ctx, &q.symbol, Face::Bold, size) + 8.0 * s + measure(ctx, &price(q.price), Face::Text, size);
                 let tx = x + centred(0.0, cw, top).round();
                 let sw = p.text(&q.symbol, tx, mid - 8.0 * s, x + cw, Face::Bold, size, p.ink(), a)?;
                 p.text(&price(q.price), tx + sw + 8.0 * s, mid - 8.0 * s, x + cw + 2.0 * s, Face::Text, size, p.ink(), a * 0.85)?;
                 let colour = if q.change_pct >= 0.0 { (0.33, 0.85, 0.47) } else { (1.0, 0.42, 0.4) };
-                let colour = if self.stale { p.ink() } else { colour };
+                let colour = if q.missed { p.ink() } else { colour };
                 let ch = change(q.change_pct);
                 let cx = x + centred(0.0, cw, measure(ctx, &ch, Face::Text, 11.5 * s)).round();
                 p.text(&ch, cx, mid + 9.0 * s, x + cw + 2.0 * s, Face::Text, 11.5 * s, colour, a)?;
@@ -465,8 +515,8 @@ impl Widget for StocksWidget {
         }));
         if self.quotes.is_empty() {
             e.push(Entry::Label(crate::lang::t("Waiting for prices\u{2026}").into()));
-        } else if self.stale {
-            e.push(Entry::Label(crate::lang::t("Couldn't update just now").into()));
+        } else if let Some(q) = self.quotes.iter().find(|q| q.missed) {
+            e.push(Entry::Label(why(q, self.offline)));
         }
         (e, None)
     }
@@ -495,8 +545,12 @@ impl Widget for StocksWidget {
             [q] => crate::lang::tf("{} \u{B7} {} \u{B7} {} \u{B7} as of {}", &[&(q.name), &(price(q.price)), &(change(q.change_pct)), &(clock(q.time))]),
             _ => on_show.iter().map(|q| format!("{} {} {}", q.symbol, price(q.price), change(q.change_pct))).collect::<Vec<_>>().join(" \u{B7} "),
         };
-        if self.stale {
-            t.push_str(crate::lang::t(" \u{B7} couldn't update"));
+        if let Some(q) = on_show.iter().find(|q| q.missed) {
+            // (With several on show, which one.)
+            if on_show.len() > 1 {
+                t.push_str(&format!(" \u{B7} {}", q.symbol));
+            }
+            t.push_str(&format!(" \u{B7} {}", why(q, self.offline)));
         }
         t
     }
@@ -552,5 +606,20 @@ mod tests {
         assert_eq!(price(189.234), "189.23");
         assert_eq!(price(23_456.7), "23,457");
         assert_eq!(price(0.51234), "0.5123");
+    }
+
+    #[test]
+    fn a_closed_markets_price_is_the_latest_until_it_opens_again() {
+        // Friday's session in New York, 09:30 to 16:00 (gmtoffset -5 h): asked after the close.
+        let (start, end) = (1_765_549_800, 1_765_573_200);
+        let json = format!(r#"{{"chart":{{"result":[{{"meta":{{"symbol":"AAPL","regularMarketPrice":1.0,"chartPreviousClose":1.0,"gmtoffset":-18000,"currentTradingPeriod":{{"regular":{{"start":{start},"end":{end}}}}}}}}}],"error":null}}}}"#);
+        let q = parse_quote_at(json.as_bytes(), end + 60).unwrap();
+        // Monday's opening, and 15 minutes.
+        assert_eq!(q.fresh_until, start + 3 * 86_400 + FRESH);
+        // With the market open it's 15 minutes from the fetch.
+        assert_eq!(parse_quote_at(json.as_bytes(), start + 60).unwrap().fresh_until, start + 60 + FRESH);
+        // Saturday in Riyadh: Sunday trades.
+        let thursday = 1_765_436_400 - 3 * 3600;
+        assert_eq!(next_open("2222.SR", thursday, 3 * 3600, thursday + 2 * 86_400), thursday + 3 * 86_400);
     }
 }
