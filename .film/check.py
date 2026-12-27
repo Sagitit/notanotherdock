@@ -50,8 +50,9 @@ def run(tag, do):
     try:
         if os.path.exists(r"D:\t.txt"): os.remove(r"D:\t.txt")
         filmed(tag, do, 1.0); panel_report(tag); state(tag)
-    except Exception: traceback.print_exc()
-    u.mouse_event(4, 0, 0, 0, 0); time.sleep(.8)
+    except Exception:
+        traceback.print_exc(); u.mouse_event(4, 0, 0, 0, 0)
+    time.sleep(.8)
 for W, Hh in ((1920, 1080), (1280, 720)):
     AREA = (0, 0, W, Hh)
     dm.w, dm.h, dm.fields = W, Hh, 0x180000; print("resolution", W, Hh, u.ChangeDisplaySettingsW(C.byref(dm), 1), flush=True); time.sleep(3)
