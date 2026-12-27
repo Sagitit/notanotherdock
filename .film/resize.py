@@ -73,11 +73,11 @@ def filmed(name, act, seconds=1.2):
     began = time.time(); act(); time.sleep(seconds); stop_at[0] = 0; t.join()
     keep = [got[0]]
     for g in got[1:]:
-        if g[1].crop((0, 150, 520, 650)).tobytes() != keep[-1][1].crop((0, 150, 520, 650)).tobytes(): keep.append(g)
+        if g[1].crop((0, 40, 520, 650)).tobytes() != keep[-1][1].crop((0, 40, 520, 650)).tobytes(): keep.append(g)
     print(name, "grabbed", len(got), "different", len(keep), [int((g[0] - began) * 1000) for g in keep], flush=True)
     step = max(1, len(keep) // 16); pick = keep[::step][:15] + [keep[-1]]
-    sheet = Image.new("RGB", (8 * 300, 2 * 440))
-    for i, (_, im) in enumerate(pick): sheet.paste(im.crop((60, 100, 520, 775)).resize((300, 440)), (i % 8 * 300, i // 8 * 440))
+    sheet = Image.new("RGB", (8 * 300, 2 * 509))
+    for i, (_, im) in enumerate(pick): sheet.paste(im.crop((60, 0, 520, 780)).resize((300, 509)), (i % 8 * 300, i // 8 * 509))
     send(name, sheet)
 def drag(to_dx, to_dy, start_at):
     u.mouse_event(2, 0, 0, 0, 0)
@@ -92,7 +92,7 @@ for theme in ("dark", "light"):
         print("names", [l.split("|")[0] for l in open(r"D:\qs.txt")], flush=True)
         filmed(f"{theme}-2done", lambda: click(qs("edit")))
         click(qs("edit")); time.sleep(1.5)
-        for tile in ("t:Wifi", "t:Mute"):
+        for tile in ("t:Wifi",):
             n = tile[2:]
             move((700, 600)); print(n, "away: cursor", cursor()); send(f"{theme}-{n}-3away", ImageGrab.grab(AREA))
             g = qs("g:" + tile); move(g); print(n, "on the corner: cursor", cursor(), flush=True); send(f"{theme}-{n}-4corner", ImageGrab.grab(AREA))
