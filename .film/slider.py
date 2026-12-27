@@ -30,7 +30,7 @@ def run(which, rec):
     tag = f"{which} recordings {'on' if rec else 'off'}"
     wall = r"D:\wall.bmp"; u.SystemParametersInfoW(20, 0, wall, 3); time.sleep(1.5)
     bare = ImageGrab.grab(BOX).convert("RGB")
-    p = start(which, rf"D:\out\{which}{int(rec)}", background_color="liquid", show_in_recordings=rec, liquid_bend=3.0, liquid_rim=62.0)
+    p = start(which, rf"D:\out\{which}{int(rec)}", background_color="liquid", show_in_recordings=rec, liquid_bend=3.0, liquid_rim=62.0, top_bar=False)
     exe = rf"D:\run\{which}\dockhunt.exe"; subprocess.Popen([exe, "--settings"]); time.sleep(5)
     h = u.FindWindowW("HarborDockSettings", None)
     if not h: print("Z STAT", tag, "no settings window"); stop(p); return

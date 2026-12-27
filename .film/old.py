@@ -22,7 +22,7 @@ def center_open():
     h = u.FindWindowW("HarborDockCalendar", None); return bool(h and u.IsWindowVisible(H(h)))
 for which in ["before", "after"]:
     u.SystemParametersInfoW(20, 0, r"D:\wall.bmp", 3); time.sleep(1.5)
-    more = dict(background_color="liquid", liquid_bend=3.0, clock_seconds=False, resources=False, now_playing=False, weather=False)
+    more = dict(background_color="liquid", liquid_bend=3.0, clock_seconds=False, resources=False, now_playing=False, weather=False, top_bar=False)
     p = start(which, rf"D:\out\old{which}", show_in_recordings=True, **more)
     d = u.FindWindowW("HarborDockWindow", None)
     es = names(d)

@@ -29,9 +29,15 @@ jobs:
         run: |
           python -m pip -q install pillow
           python .film\glass.py
+          python .film\rebuild.py
+          python .film\old.py
+          python .film\slider.py
       - name: Test
         if: always()
         run: |
+          # The tests read the dock's settings: none of the films' may be left, nor a dock running.
+          Get-Process dockhunt -ErrorAction SilentlyContinue | Stop-Process -Force
+          Remove-Item -Recurse -Force "$env:APPDATA\HarborDock" -ErrorAction SilentlyContinue
           cargo "+$env:TC" test --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo "+$env:TC" test --locked -- --ignored --test-threads=1 glass_sliders glass_keeps_no_old_copy review_pin_args windows_takes_the_bent_glass
