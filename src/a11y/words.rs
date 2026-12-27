@@ -64,6 +64,11 @@ pub const NEXT: &str = "Next";
 pub const MUTE: &str = "Mute sound";
 pub const MUTE_MIC: &str = "Mute microphone";
 pub const DISPLAY_SETTINGS: &str = "Display settings";
+/// The headings over what can be added to quick settings.
+pub const ADD_CONTROL: &str = "Add a Control";
+pub const ADD: &str = "Add";
+pub const ALL_SHOWN: &str = "Every Control Is Shown";
+pub const ALL_TILES: &str = "All tiles are shown";
 pub const CHOOSE_MIC: &str = "Choose microphone";
 pub const CHOOSE_SPEAKERS: &str = "Choose speakers";
 pub const DONE: &str = "Done editing";

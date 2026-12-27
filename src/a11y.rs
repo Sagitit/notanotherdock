@@ -67,6 +67,8 @@ pub struct Node {
     pub on: Option<bool>,
     pub expanded: Option<bool>,
     pub enabled: bool,
+    /// Text that names what follows it.
+    pub heading: bool,
     /// Screen pixels.
     pub rect: RECT,
     /// How round its corners are (pixels), for the focus ring.
@@ -76,7 +78,7 @@ pub struct Node {
 impl Node {
     pub fn new(key: u64, role: Role, name: impl Into<String>, rect: RECT) -> Node {
         Node { key, role, name: name.into(), help: String::new(), value: String::new(), range: None, on: None,
-            expanded: None, enabled: true, rect, round: 6.0 }
+            expanded: None, enabled: true, heading: false, rect, round: 6.0 }
     }
     pub fn help(mut self, help: impl Into<String>) -> Node {
         self.help = help.into();
@@ -104,6 +106,10 @@ impl Node {
     }
     pub fn round(mut self, r: f32) -> Node {
         self.round = r;
+        self
+    }
+    pub fn heading(mut self) -> Node {
+        self.heading = true;
         self
     }
     /// Text is read but never takes the keyboard.
@@ -194,8 +200,9 @@ struct State {
     current: isize,
     /// Where the keyboard was before it came to the dock.
     before: isize,
-    /// What opened the panel or menu that's up (window, node).
-    opener: Option<(isize, u64)>,
+    /// What was pressed to get to where the keyboard is (window, node), one for each window on
+    /// the way, the latest last.
+    openers: Vec<(isize, u64)>,
     /// The panel or menu that's closing.
     closing: isize,
     /// A pending value or text for [`Act::Set`] and [`Act::Text`].
@@ -280,7 +287,7 @@ fn do_act(hwnd: HWND, key: u64, act: Act) {
     let Some(surface) = surface(hwnd) else { return };
     let before = node(hwnd, key);
     if matches!(act, Act::Press | Act::Menu) && state(|s| s.keyboard).unwrap_or(false) {
-        state(|s| s.opener = Some((hwnd.0 as isize, key)));
+        state(|s| pressed(&mut s.openers, hwnd.0 as isize, key));
     }
     let show = act == Act::Show;
     // (This may show a menu and not return until it's closed.)
@@ -303,6 +310,34 @@ fn do_act(hwnd: HWND, key: u64, act: Act) {
         }
     }
     ring::follow();
+}
+
+/// `key` of `window` was pressed, and may open something. Only the last press in each window
+/// counts, so a panel's own buttons don't replace the one that opened the panel.
+fn pressed(openers: &mut Vec<(isize, u64)>, window: isize, key: u64) {
+    if let Some(i) = openers.iter().position(|o| o.0 == window) {
+        openers.truncate(i);
+    }
+    openers.push((window, key));
+}
+
+/// Which press opened `popup` (its place in `openers`): the latest one outside it.
+fn opened(openers: &[(isize, u64)], popup: isize) -> Option<usize> {
+    openers.iter().rposition(|o| o.0 != popup)
+}
+
+#[test]
+fn closing_goes_back_to_what_opened_it_whatever_was_pressed_inside() {
+    let mut all = Vec::new();
+    pressed(&mut all, 1, 10); // the bar opens a panel
+    pressed(&mut all, 2, 20); // Edit, in the panel
+    pressed(&mut all, 2, 21); // Done
+    assert_eq!(opened(&all, 2).map(|i| all[i]), Some((1, 10)));
+    pressed(&mut all, 2, 22); // a list from the panel
+    pressed(&mut all, 3, 30); // picked in it
+    assert_eq!(opened(&all, 3).map(|i| all[i]), Some((2, 22)));
+    pressed(&mut all, 1, 11);
+    assert_eq!(all, [(1, 11)]);
 }
 
 /// Puts the keyboard on `key` of `hwnd`.
@@ -344,6 +379,7 @@ pub fn take(hwnd: HWND, surface: &'static Surface) {
         // (Moving between the dock's own windows keeps where it first came from.)
         if !(s.keyboard && s.wins.contains_key(&(before.0 as isize))) {
             s.before = before.0 as isize;
+            s.openers.clear();
         }
         s.keyboard = true;
         s.current = hwnd.0 as isize;
@@ -382,7 +418,7 @@ unsafe extern "system" fn back_to_opener(_: HWND, _: u32, timer: usize, _: u32) 
     if surface(popup).is_some_and(|s| (s.open)(popup)) {
         return;
     }
-    let Some(Some((from, key))) = state(|s| s.opener.filter(|_| s.keyboard)) else { return };
+    let Some(Some((at, (from, key)))) = state(|s| opened(&s.openers, popup.0 as isize).filter(|_| s.keyboard).map(|i| (i, s.openers[i]))) else { return };
     let from = hwnd_of(from);
     if from == popup || !visible(from) {
         return;
@@ -392,7 +428,7 @@ unsafe extern "system" fn back_to_opener(_: HWND, _: u32, timer: usize, _: u32) 
     if !front.is_invalid() && front != popup && front != from && visible(front) {
         return;
     }
-    state(|s| s.opener = None);
+    state(|s| s.openers.truncate(at));
     if let Some(surface) = surface(from) {
         (surface.arrive)(from);
     }

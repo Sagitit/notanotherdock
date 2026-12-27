@@ -633,8 +633,14 @@ struct Shift {
     rows: Vec<(&'static str, f32, bool)>,
     /// Rows that are gone, where they were, each with the row that now closes over it.
     gone: Vec<(Placed, Option<&'static str>)>,
-    /// Rows that keep a square foot until a gone row under them has left.
-    open_below: Vec<&'static str>,
+    /// Rows of a group that lost one: the group's background is drawn whole, round all the way.
+    lost: Vec<&'static str>,
+    /// Rows that are now first in a group whose head is gone.
+    headless: Vec<&'static str>,
+    /// Gone rows whose group is still there (it draws their background).
+    covered: Vec<&'static str>,
+    /// How much lower the page ended before.
+    grew: f32,
 }
 
 /// How much of the way a gone row takes to fade.
@@ -2518,17 +2524,26 @@ impl Settings {
         }).collect();
         let stays = |key| placed.iter().any(|p| p.row.key == key);
         let mut gone = Vec::new();
-        let mut open_below = Vec::new();
+        let (mut lost, mut headless, mut covered) = (Vec::new(), Vec::new(), Vec::new());
         for (i, o) in old.iter().enumerate() {
             if stays(o.row.key) || matches!(o.row.kind, Kind::Wall(_)) {
                 continue;
             }
             gone.push((o.clone(), old[i + 1..].iter().map(|n| n.row.key).find(|&k| stays(k))));
-            if !o.ends.0 && i > 0 {
-                open_below.push(old[i - 1].row.key);
+            let head = old[..=i].iter().rposition(|x| x.ends.0).unwrap_or(0);
+            let foot = old[i..].iter().position(|x| x.ends.1).map_or(old.len() - 1, |n| i + n);
+            let kept: Vec<_> = old[head..=foot].iter().map(|x| x.row.key).filter(|&k| stays(k)).collect();
+            if let Some(&first) = kept.first() {
+                covered.push(o.row.key);
+                if !stays(old[head].row.key) {
+                    headless.push(first);
+                }
+                lost.extend(kept);
             }
         }
-        self.motion.shift = Some(Shift { since: Instant::now(), rows, gone, open_below });
+        let end = |rows: &[Placed]| rows.last().map_or(0.0, |p| p.card.bottom);
+        let grew = end(old) - end(placed);
+        self.motion.shift = Some(Shift { since: Instant::now(), rows, gone, lost, headless, covered, grew });
         self.start_anim();
     }
 
@@ -2537,6 +2552,37 @@ impl Settings {
     fn top_now(&self, key: &str) -> Option<f32> {
         let (i, p) = self.rows.placed.iter().enumerate().find(|(_, p)| p.row.key == key)?;
         Some(p.card.top + self.entrance(i + 1).0)
+    }
+
+    /// While rows come or go: each group they belong to, as one background from where it begins
+    /// now to where it ends now, so its corners are round the whole way. (Its key: its first
+    /// row's; with the rect, unscrolled, and how much of it there is.)
+    fn moving_groups(&self) -> Vec<(Vec<&'static str>, D2D_RECT_F, f32)> {
+        let Some(shift) = &self.motion.shift else { return Vec::new() };
+        let t = (shift.since.elapsed().as_secs_f32() * 1000.0 / SHIFT_MS).min(1.0);
+        let e = 1.0 - (1.0 - t).powi(3);
+        let placed = &self.rows.placed;
+        let new = |key| shift.rows.iter().any(|r| r.0 == key && r.2);
+        // How far a row that was already there still has to go.
+        let offset = |i: usize| self.entrance(i + 1).0;
+        let mut groups = Vec::new();
+        let mut a = 0;
+        while a < placed.len() {
+            let b = placed[a..].iter().position(|p| p.ends.1).map_or(placed.len() - 1, |n| a + n);
+            let keys: Vec<_> = placed[a..=b].iter().map(|p| p.row.key).collect();
+            let bare = matches!(placed[a].row.kind, Kind::Wall(walls::Wall::Chips(_) | walls::Wall::Tiles(_)));
+            if !bare && keys.iter().any(|&k| new(k) || shift.lost.contains(&k)) {
+                let fixed_top = new(keys[0]) || shift.headless.contains(&keys[0]);
+                let above = if fixed_top { (0..a).rev().find(|&i| !new(placed[i].row.key)).map_or(0.0, offset) } else { offset(a) };
+                let below = (b + 1..placed.len()).find(|&i| !new(placed[i].row.key)).map_or(shift.grew * (1.0 - e), offset);
+                let (first, last) = (placed[a].card, placed[b].card);
+                let top = first.top + above;
+                let alpha = if keys.iter().all(|&k| new(k)) { t } else { 1.0 };
+                groups.push((keys, rect(first.left, top, first.right, (last.bottom + below).max(top)), alpha));
+            }
+            a = b + 1;
+        }
+        groups
     }
 
     /// The scroll bar: its top, its length, and the track's length (None: the page fits).
@@ -4163,6 +4209,12 @@ impl Settings {
                 let shift = self.motion.shift.as_ref().filter(|_| layer != Layer::Still);
                 let t = shift.map_or(1.0, |sh| (sh.since.elapsed().as_secs_f32() * 1000.0 / SHIFT_MS).min(1.0));
                 let gone = shift.map_or(&[][..], |sh| &sh.gone[..]);
+                let groups = if soft && shift.is_some() { self.moving_groups() } else { Vec::new() };
+                for (keys, group, a) in &groups {
+                    let first = self.rows.placed.iter().position(|p| p.row.key == keys[0]).unwrap_or(0);
+                    slide_to(first + 1);
+                    pen.row(shifted(group, dy), true, true, 0.0, *a)?;
+                }
                 let all = placed.iter().map(|p| (p, None)).chain(gone.iter().filter(|_| t < GONE).map(|(p, after)| (p, Some(*after))));
                 for (i, (p, leaving)) in all.enumerate() {
                     let (ey, mut ea) = if leaving.is_some() { (0.0, 1.0 - t / GONE) } else { self.entrance(i + 1) };
@@ -4189,8 +4241,16 @@ impl Settings {
                     if bare {
                     } else if soft {
                         let lit = if link { self.glow(Hit::Open(i)) + if self.input.pressed == Some(Hit::Open(i)) { 0.8 } else { 0.0 } } else { 0.0 };
-                        let square = shift.is_some_and(|sh| sh.open_below.contains(&p.row.key));
-                        pen.row(card, p.ends.0, p.ends.1 && !square, lit, ea)?;
+                        let drawn = match leaving {
+                            Some(_) => shift.is_some_and(|sh| sh.covered.contains(&p.row.key)),
+                            None => groups.iter().any(|g| g.0.contains(&p.row.key)),
+                        };
+                        if !drawn {
+                            // (A group on its way out ends where the room does, still round.)
+                            let cut = leaving.and(room).map(|to| (to + dy).clamp(card.top, card.bottom));
+                            let body = rect(card.left, card.top, card.right, cut.unwrap_or(card.bottom));
+                            pen.row(body, p.ends.0, p.ends.1 || cut.is_some_and(|c| c < card.bottom), lit, ea)?;
+                        }
                     } else if link {
                         fill_rr(card, 7.0 * s, pal.card, ea)?;
                     } else if i > 0 {
