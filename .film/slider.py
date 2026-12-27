@@ -6,20 +6,24 @@ import common; common.TEST = "1"
 BOX = (0, 940, 1920, 1080)
 FIND = r'''
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-$w=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$env:HW)
-$all=$w.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
-foreach($x in $all){ $r=$x.Current.BoundingRectangle; "{0}|{1}|{2}|{3}|{4}|{5}|{6}" -f $x.Current.Name,$x.Current.ControlType.ProgrammaticName,$r.X,$r.Y,$r.Width,$r.Height,$x.Current.IsOffscreen }
+while (($l = [Console]::In.ReadLine()) -ne $null) {
+  $w=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][int64]$l)
+  $all=$w.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+  foreach($x in $all){ $r=$x.Current.BoundingRectangle; [Console]::Out.WriteLine(("{0}|{1}|{2}|{3}|{4}|{5}|{6}" -f $x.Current.Name,$x.Current.ControlType.ProgrammaticName,$r.X,$r.Y,$r.Width,$r.Height,$x.Current.IsOffscreen)) }
+  [Console]::Out.WriteLine("END"); [Console]::Out.Flush()
+}
 '''
+open(r".film\find.ps1", "w").write(FIND)
+asker = subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", r".film\find.ps1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, errors="replace")
 def elements(h):
-    r = subprocess.run(["powershell", "-NoProfile", "-Command", FIND], env=dict(os.environ, HW=str(h)), capture_output=True, text=True)
-    out = []
-    for l in r.stdout.splitlines():
-        p = l.split("|")
+    asker.stdin.write(f"{h}\n"); asker.stdin.flush(); out = []
+    while True:
+        l = asker.stdout.readline()
+        if not l or l.strip() == "END": return out
+        p = l.strip().split("|")
         if len(p) == 7:
             try: out.append((p[0], p[1], float(p[2]), float(p[3]), float(p[4]), float(p[5]), p[6] == "True"))
             except ValueError: pass
-    if not out: print("uia", r.stderr[-600:])
-    return out
 def near(a, b, tol):
     return ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v < tol else 0)
 def run(which, rec):
@@ -41,7 +45,7 @@ def run(which, rec):
     listed = False
     for name in ["Edge highlight", "Edge bending", "Blur", "Tint strength", "Colour boost"]:
         found = None
-        for turn in range(14):
+        for turn in range(10):
             es = elements(h)
             if not listed:
                 for e in es: print("UIA", e)
@@ -81,6 +85,5 @@ def run(which, rec):
         total = mask.histogram()[255]
     logs(rf"D:\out\{which}{int(rec)}")
     stop(p)
-for which in ["released", "before", "after"]:
-    for rec in [True, False]:
-        run(which, rec)
+for which, rec in [("released", True), ("before", True), ("after", True), ("after", False)]:
+    run(which, rec)

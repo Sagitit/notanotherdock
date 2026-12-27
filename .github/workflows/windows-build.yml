@@ -28,8 +28,9 @@ jobs:
       - name: Sliders
         run: |
           python -m pip -q install pillow
-          python .film\slider.py
+          python .film\rebuild.py
           python .film\old.py
+          python .film\slider.py
       - name: Test
         if: always()
         run: |
