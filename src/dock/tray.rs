@@ -306,10 +306,6 @@ impl Dock {
         let tail_brush = c.CreateSurfaceBrushWithSurface(&tail_surface)?;
         tail_brush.SetStretch(CompositionStretch::Fill)?;
         tail.SetBrush(&tail_brush)?;
-        // (White words on clear dark liquid glass bring their own soft shade.)
-        let dim = self.cfg.glass().liquid && !self.cfg.glass().light;
-        crate::gfx::halo(&sprite, &sprite.Brush()?, m.s, dim)?;
-        crate::gfx::halo(&tail, &tail_brush.cast()?, m.s, dim)?;
         tail.SetSize(v2(1.0, m.plate_h))?;
         bind(&c, &tail, "Offset", &format!("Vector3({STATUS_LEFT} + g.TX * g.SideScale, g.Top + g.TY, 0)"), &[("g", &g)])?;
         let pod = c.CreateContainerVisual()?;

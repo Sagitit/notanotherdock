@@ -2174,7 +2174,7 @@ impl Gfx {
                 // shade just behind the time and date (none of the glass turns grey for them).
                 let shaded = look.soft && !look.ink;
                 if shaded {
-                    soft_shade(&ctx, D2D_POINT_2F { x: cx, y: mid }, (cz[1] - cz[0]) * 0.62, h * 0.5, 0.34)?;
+                    soft_shade(&ctx, D2D_POINT_2F { x: cx, y: mid }, (cz[1] - cz[0]) * 0.62, h * 0.5, 0.3)?;
                 }
                 let under = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.34 }, None)?;
                 for (i, (t, font, dy)) in lines.into_iter().enumerate() {
