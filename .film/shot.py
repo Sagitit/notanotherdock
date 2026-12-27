@@ -103,11 +103,14 @@ for lang in langs:
         p = run(lang, dict(background_color="liquid"), False, ["--settings"])
         h = u.FindWindowW("HarborDockSettings", None); assert h, "no settings window"
         u.SetForegroundWindow(H(h)); time.sleep(1); box = rect(h)
-        tabs = [c for c in items("HarborDockSettings") if c.ControlTypeName == "TabItemControl"]
+        # (The sidebar's: read where they are once, as the list is made anew on each page.)
+        tabs = [mid(c) for c in items("HarborDockSettings") if c.ControlTypeName == "TabItemControl"]
+        side = tabs[0][0]
+        tabs = [at for at in tabs if abs(at[0] - side) < 8]
         print("TABS", lang, len(tabs), flush=True)
         for i, c in enumerate(tabs):
             def one():
-                mouse(*mid(c)); mouse(box[2] + 30, box[1] + 300, click=False); time.sleep(2.5); pic(f"{lang}-page{i}", box, 1000)
+                mouse(*c); mouse(box[2] + 30, box[1] + 300, click=False); time.sleep(2.5); pic(f"{lang}-page{i}", box, 1000)
                 mouse((box[0] + box[2]) // 2, (box[1] + box[3]) // 2, click=False)
                 for _ in range(8): u.mouse_event(0x800, 0, 0, C.c_uint(-120 & 0xffffffff), 0); time.sleep(.05)
                 time.sleep(1.5); pic(f"{lang}-page{i}b", box, 1000)

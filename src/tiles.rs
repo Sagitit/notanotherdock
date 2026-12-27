@@ -150,6 +150,16 @@ impl Size {
         }
     }
 
+    /// What it's called in the layout file: the same in every language.
+    fn key(self) -> &'static str {
+        match self {
+            Size::Small => "small",
+            Size::Medium => "medium",
+            Size::Large => "large",
+            Size::Wide => "full",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Size::Small => crate::lang::t("Small"),
@@ -227,7 +237,7 @@ impl Layout {
         for line in text.lines() {
             let mut words = line.split_whitespace();
             let (Some(id), Some(what)) = (words.next(), words.next()) else { continue };
-            let size = [Size::Small, Size::Medium, Size::Large, Size::Wide].into_iter().find(|s| s.label().split(' ').next().is_some_and(|w| w.eq_ignore_ascii_case(what)));
+            let size = [Size::Small, Size::Medium, Size::Large, Size::Wide].into_iter().find(|s| s.key().eq_ignore_ascii_case(what));
             if id == "playing-at" {
                 out.playing_at = what.parse().ok();
             } else if let Some(item) = ALL.iter().map(|&t| Item::Tile(t)).chain([Item::Playing]).find(|i| i.id() == id)
@@ -247,7 +257,7 @@ impl Layout {
     fn text(&self) -> String {
         let line = |item: Item, size: Size| {
             let at = self.place(item).map(|(col, row)| format!(" {col} {row}")).unwrap_or_default();
-            format!("{} {}{at}\n", item.id(), size.label().split(' ').next().unwrap_or_default().to_lowercase())
+            format!("{} {}{at}\n", item.id(), size.key())
         };
         let at = self.playing_at.map_or_else(|| "off".to_string(), |i| i.to_string());
         let mut out = format!("playing-at {at}\n{}", line(Item::Playing, self.playing));

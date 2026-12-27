@@ -131,6 +131,15 @@ impl Kind {
 }
 
 impl Size {
+    /// What it's called in the settings file: the same in every language.
+    fn key(self) -> &'static str {
+        match self {
+            Size::Small => "small",
+            Size::Medium => "medium",
+            Size::Large => "large",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Size::Small => crate::lang::t("Small"),
@@ -152,13 +161,13 @@ impl Size {
 impl Tile {
     /// As the settings file has it: "weather-medium".
     pub fn words(&self) -> String {
-        format!("{}-{}", self.kind.key(), self.size.name().to_ascii_lowercase())
+        format!("{}-{}", self.kind.key(), self.size.key())
     }
 
     pub fn read(words: &str, id: u32) -> Option<Tile> {
         let (kind, size) = words.trim().split_once('-')?;
         let kind = Kind::ALL.into_iter().find(|k| k.key().eq_ignore_ascii_case(kind))?;
-        let size = kind.sizes().iter().copied().find(|s| s.name().eq_ignore_ascii_case(size))?;
+        let size = kind.sizes().iter().copied().find(|s| s.key().eq_ignore_ascii_case(size))?;
         Some(Tile { id, kind, size })
     }
 }
