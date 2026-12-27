@@ -468,6 +468,13 @@ impl Stage {
         self.panel
     }
 
+    /// The panel as the window counts it, from its left corner on screen: the same as
+    /// [`Stage::panel`], unless the window is mirrored. (For what is mirrored again later.)
+    pub fn laid(&self) -> RECT {
+        let at = self.local(self.panel);
+        RECT { left: self.frame.left + at.left, top: self.frame.top + at.top, right: self.frame.left + at.right, bottom: self.frame.top + at.bottom }
+    }
+
     /// The window on screen.
     pub fn frame(&self) -> RECT {
         self.frame

@@ -73,7 +73,7 @@ impl Quick {
     }
 
     fn screen(&self, r: D2D_RECT_F) -> RECT {
-        let p = self.stage.panel();
+        let p = self.stage.laid();
         let down = self.lift();
         RECT {
             left: p.left + r.left as i32,

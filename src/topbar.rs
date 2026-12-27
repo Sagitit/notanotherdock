@@ -1219,6 +1219,14 @@ impl Bar {
         crate::tray::set_spots(spots);
     }
 
+    /// A part's place counted from the window's left corner, mirrored or not (for what is
+    /// mirrored again later).
+    fn laid_rect(&self, part: Part) -> Option<RECT> {
+        let r = self.parts.iter().find(|(p, _)| *p == part)?.1;
+        let m = self.monitor;
+        Some(RECT { left: m.left + r.left as i32, top: m.top + r.top as i32, right: m.left + r.right as i32, bottom: m.top + r.bottom as i32 })
+    }
+
     fn rect_of(&self, part: Part) -> Option<RECT> {
         let r = self.parts.iter().find(|(p, _)| *p == part)?.1;
         let m = self.monitor;

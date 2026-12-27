@@ -35,7 +35,7 @@ impl Bar {
         parts
             .iter()
             .filter_map(|&(part, _)| {
-                let rect = self.rect_of(part)?;
+                let rect = self.laid_rect(part)?;
                 let (name, value) = match part {
                     Part::Dock => (crate::lang::t(words::DOCK_MENU).to_string(), String::new()),
                     Part::App => (shown.app.clone(), crate::lang::t(words::MENU).to_string()),

@@ -22,7 +22,7 @@ impl Overflow {
             return Vec::new();
         }
         let (w, _) = self.size();
-        let panel = self.stage.panel();
+        let panel = self.stage.laid();
         self.icons
             .iter()
             .enumerate()
