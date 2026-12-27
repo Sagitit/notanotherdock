@@ -67,12 +67,16 @@ pub struct Material {
     pub bend: f32,
     pub dim: f32,
     pub milk: f32,
+    /// How strong the dark tint is (%).
+    pub tint: f32,
+    /// How bright the edge's highlight is (%), and whether it follows the mouse.
+    pub rim: f32,
+    pub follow: bool,
     /// Added to the dock's tint (of 255).
     pub extra_tint: u8,
 }
 
-/// `part`'s glass as the settings have it. (Its rim and the light that follows the mouse are read
-/// from `cfg.appearance` where they're drawn: the same for all.)
+/// `part`'s glass as the settings have it.
 pub fn of(part: Part, cfg: &Config) -> Material {
     let a = &cfg.appearance;
     let words = !matches!(part, Part::Dock | Part::TopBar | Part::Desktop);
@@ -83,6 +87,9 @@ pub fn of(part: Part, cfg: &Config) -> Material {
         bend: a.liquid_bend,
         dim: DIM,
         milk: MILK,
+        tint: a.liquid_dark,
+        rim: a.liquid_rim,
+        follow: a.liquid_follow,
         extra_tint: if words { WORDS_TINT } else { 0 },
     }
 }

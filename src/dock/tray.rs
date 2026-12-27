@@ -275,9 +275,10 @@ impl Dock {
     }
 
     fn light_edge(&self, on: &ContainerVisual, plate: &ContainerVisual, r: f32, s: f32, follow: bool) -> Result<()> {
-        let rim = self.cfg.appearance.liquid_rim / 100.0;
+        let material = crate::material::of(crate::material::Part::Dock, &self.cfg);
+        let rim = material.rim / 100.0;
         crate::rim::lit_edge(&self.gfx, &on.Children()?, r, s, rim, &|_| {})?;
-        let Some(g) = self.visuals.g.as_ref().filter(|_| follow && self.cfg.appearance.liquid_follow && rim > 0.0 && !self.cfg.animation.reduce_motion) else { return Ok(()) };
+        let Some(g) = self.visuals.g.as_ref().filter(|_| follow && material.follow && rim > 0.0 && !self.cfg.animation.reduce_motion) else { return Ok(()) };
         let c = &self.gfx.compositor;
         let reach = self.metrics().plate_h;
         let light = c.CreateRadialGradientBrush()?;

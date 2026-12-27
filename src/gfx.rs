@@ -3788,8 +3788,10 @@ impl Rounded {
         let lens_key = area.as_ref().map(|a| std::rc::Rc::as_ptr(a) as usize).unwrap_or(0);
         // The tint follows the dock's glass type, so a switch in Settings (dark to acrylic, say)
         // reaches a pop-up that was made under the old one.
-        let tint = panel_tint_for(cfg, crate::settings::popup_dark());
-        let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, (cfg.appearance.liquid_rim.round() as u32, cfg.appearance.liquid_bend.round() as u32), lens_key, (tint.A, tint.R, tint.G, tint.B), self.ground);
+        let part = crate::material::Part::of(gfx.hwnd);
+        let material = crate::material::of(part, cfg);
+        let tint = panel_tint_of(part, cfg, crate::settings::popup_dark());
+        let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, (material.rim.round() as u32, material.bend.round() as u32), lens_key, (tint.A, tint.R, tint.G, tint.B), self.ground);
         if self.look == Some(look) {
             return Ok(());
         }
@@ -3843,7 +3845,7 @@ impl Rounded {
         }
         if liquid {
             // (Sized by this panel's own scale: `thick`.)
-            self.border = crate::rim::lit_edge(gfx, &panel.Children()?, r, thick, cfg.appearance.liquid_rim / 100.0, &follow)?;
+            self.border = crate::rim::lit_edge(gfx, &panel.Children()?, r, thick, material.rim / 100.0, &follow)?;
         } else {
             let border = c.CreateSpriteVisual()?;
             let line = gfx.rounded_brush(r, Some((thick, edge)))?;
@@ -3941,7 +3943,8 @@ impl Shards {
         if self.area.is_some() {
             crate::liquid::refresh();
         }
-        let look = (self.area.as_ref().map_or(0, |a| std::rc::Rc::as_ptr(a) as usize), cfg.appearance.liquid_bend.to_bits(), cfg.appearance.liquid_rim.to_bits(), s.to_bits(), crate::access::opaque());
+        let material = crate::material::of(crate::material::Part::of(gfx.hwnd), cfg);
+        let look = (self.area.as_ref().map_or(0, |a| std::rc::Rc::as_ptr(a) as usize), material.bend.to_bits(), material.rim.to_bits(), s.to_bits(), crate::access::opaque());
         if look != self.look {
             self.look = look;
             self.clear();
@@ -4131,18 +4134,24 @@ pub fn panel_tint(dark: bool) -> Color {
 
 /// [`panel_tint`] for the dock's glass as `cfg` sets it.
 pub fn panel_tint_for(cfg: &crate::config::Config, dark: bool) -> Color {
+    panel_tint_of(crate::material::Part::Panel, cfg, dark)
+}
+
+/// [`panel_tint_for`] the glass of `part`.
+pub fn panel_tint_of(part: crate::material::Part, cfg: &crate::config::Config, dark: bool) -> Color {
     let look = cfg.glass_themed();
+    let material = crate::material::of(part, cfg);
     if !dark {
         // Liquid glass stays clear in the light theme: its panels are as thin as the dark ones
         // (what keeps the text readable is the copy behind them, see `liquid::lift_table`).
         let a = if crate::access::opaque() { 255 } else { LIGHT_PANEL.A };
-        let thin = look.tint.3.saturating_add(crate::material::of(crate::material::Part::Menu, cfg).extra_tint);
+        let thin = look.tint.3.saturating_add(material.extra_tint);
         return if look.liquid { Color { A: if crate::access::opaque() { 255 } else { thin }, ..LIGHT_PANEL } } else { Color { A: a, ..LIGHT_PANEL } };
     }
     // Liquid glass is the dock's own, with a little more of its tint under small words.
-    let words = crate::material::of(crate::material::Part::Menu, cfg).extra_tint;
+    let words = material.extra_tint;
     if look.liquid {
-        let (r, g, b, a) = if look.light { let (r, g, b, _) = crate::config::DARK_GLASS; (r, g, b, (cfg.appearance.liquid_dark * 2.55).round() as u8) } else { look.tint };
+        let (r, g, b, a) = if look.light { let (r, g, b, _) = crate::config::DARK_GLASS; (r, g, b, (material.tint * 2.55).round() as u8) } else { look.tint };
         let a = if crate::access::opaque() { 255 } else { a.saturating_add(words) };
         return Color { A: a, R: r, G: g, B: b };
     }
