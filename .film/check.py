@@ -33,7 +33,7 @@ def pulls(grip, legs):
     for dx, dy, secs, hold in legs:
         to = (g[0] + dx, g[1] + dy); path([(at, to, secs)], .012); at = to; time.sleep(hold)
     up(); time.sleep(.8)
-for which in ("before", "after"):
+for which in ("after",):
     for f in (r"D:\qs.txt", r"D:\bar.txt", r"D:\t.txt"):
         if os.path.exists(f): os.remove(f)
     try:
@@ -47,12 +47,13 @@ for which in ("before", "after"):
         film(which + "-edit", toggles, BOX)
         click(where()["edit"]); time.sleep(2)
         print("GRIPS", [k for k in where() if k.startswith("g:")], flush=True)
+        film("after-wide", lambda: pulls("g:playing", [(70, 0, 1.0, .5)]), BOX)
+        film("after-back", lambda: pulls("g:playing", [(-200, 0, 1.0, .4)]), BOX)
+        time.sleep(1)
         film(which + "-slow", lambda: pulls("g:t:Mute", [(0, 110, 1.4, .5), (110, 110, 1.2, .5), (-120, -90, 1.6, .5), (10, 10, 1.0, .3)]), BOX)
         film(which + "-quick", lambda: pulls("g:t:Mute", [(100, 100, .2, .6)]), BOX)
         film(which + "-small", lambda: pulls("g:t:Mute", [(-130, -100, .2, .6)]), BOX)
-        if which == "after":
-            film("after-playing", lambda: pulls("g:playing", [(0, -90, 1.0, .4), (70, 0, 1.0, .4), (0, 0, .8, .3)]), BOX)
-            film("after-round", lambda: pulls("g:t:DarkMode", [(90, 0, 1.0, .3), (90, 90, 1.0, .3), (0, 0, 1.0, .3)]), BOX)
+        film("after-playing", lambda: pulls("g:playing", [(0, -90, 1.0, .4), (70, 0, 1.0, .4), (0, 0, .8, .3)]), BOX)
         for l in open(r"D:\t.txt"): print("TIME", which, l.strip(), flush=True)
         stop(p)
     except Exception: traceback.print_exc()
