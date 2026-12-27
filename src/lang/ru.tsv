@@ -226,17 +226,11 @@ Flyouts	Всплывающие
 Tiles	Плитки
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	Параметры изменены в другом месте. Файл загружен заново. Повторите изменение.
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock не удалось сохранить параметры.\n\n{}\n{error}
-Settings...	Параметры...
 Auto-hide dock	Автоматически скрывать док
 Only hide when a window is in the way	Скрывать, только когда мешает окно
 Glyph colour	Цвет значков
 Hide Windows taskbar	Скрыть панель задач Windows
-Show window previews	Показывать эскизы окон
 End task	Снять задачу
-Magic-lamp minimize effect	Эффект «джинн» при сворачивании
-Show clock and tray	Показывать часы и область уведомлений
-Animation effects	Эффекты анимации
-Show dock on	Показывать док на
 Keep in dock	Оставить в доке
 Recycle Bin	Корзина
 Remove	Удалить

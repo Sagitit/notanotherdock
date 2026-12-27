@@ -8,9 +8,9 @@
 
 Pin your apps, search your files and control what's playing from the bottom or either side of your screen.
 
-[![A Windows desktop with a weather widget, magnified app icons, system tray and clock. Click to watch the silent trailer.](docs/tour/dock.jpg)](https://sagitit.github.io/projects/not-another-dock/media/trailer.mp4)
+[![A Windows desktop with a weather widget, magnified app icons, system tray and clock. Click to watch the silent trailer.](docs/tour/dock.jpg)](https://sagitit.pages.dev/projects/not-another-dock/media/trailer.mp4)
 
-**[Download for Windows 11 (.exe)](https://github.com/Sagitit/notanotherdock/releases/latest/download/NotAnotherDock.exe)** &nbsp; · &nbsp; **[Try the browser demo](https://sagitit.github.io/projects/not-another-dock/)** &nbsp; · &nbsp; [Watch the trailer](https://sagitit.github.io/projects/not-another-dock/media/trailer.mp4)
+**[Download for Windows 11 (.exe)](https://github.com/Sagitit/notanotherdock/releases/latest/download/NotAnotherDock.exe)** &nbsp; · &nbsp; **[Try the browser demo](https://sagitit.pages.dev/projects/not-another-dock/)** &nbsp; · &nbsp; [Watch the trailer](https://sagitit.pages.dev/projects/not-another-dock/media/trailer.mp4)
 
 [Release notes](https://github.com/Sagitit/notanotherdock/releases/latest) &nbsp; · &nbsp; [User guide](GUIDE.md) &nbsp; · &nbsp; [Keyboard controls](GUIDE.md#keyboard-controls) &nbsp; · &nbsp; [Report a bug](https://github.com/Sagitit/notanotherdock/issues)
 
@@ -54,7 +54,7 @@ In **Settings → Profiles**, choose **Save a profile** to capture your pins, wi
 
 Choose from eight icon styles, including **Raised** for thick tiles, **Glass** for full colour and **Clear** for transparent icons. Adjust the shape and magnification separately.
 
-[Tour Settings](https://sagitit.github.io/projects/not-another-dock/media/settings.mp4) · [Save and restore profiles](GUIDE.md#desktop-profiles-and-backups) · [Customize the dock](GUIDE.md#customizing)
+[Tour Settings](https://sagitit.pages.dev/projects/not-another-dock/media/settings.mp4) · [Save and restore profiles](GUIDE.md#desktop-profiles-and-backups) · [Customize the dock](GUIDE.md#customizing)
 
 *The screenshots use fictional apps to demonstrate the dock.*
 

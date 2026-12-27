@@ -226,17 +226,11 @@ Flyouts	フライアウト
 Tiles	タイル
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	別の場所で設定が変更されたため再読み込みしました。もう一度変更してください。
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock は設定を保存できませんでした。\n\n{}\n{error}
-Settings...	設定...
 Auto-hide dock	ドックを自動的に隠す
 Only hide when a window is in the way	ウィンドウが重なるときだけ隠す
 Glyph colour	グリフの色
 Hide Windows taskbar	Windows のタスク バーを隠す
-Show window previews	ウィンドウのプレビューを表示
 End task	タスクを終了
-Magic-lamp minimize effect	ジニー効果で最小化
-Show clock and tray	時計とトレイを表示
-Animation effects	アニメーション効果
-Show dock on	ドックの表示先
 Keep in dock	ドックに残す
 Recycle Bin	ごみ箱
 Remove	削除

@@ -689,7 +689,7 @@ impl Gfx {
             let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-            let result = righted(&ctx, off.x as f32 + px / 2.0, || draw_tile(&ctx, (off.x as f32, off.y as f32), art, px, shape, tile, style, tint, dark, accent));
+            let result = righted(&ctx, off.x as f32 + spill + px / 2.0, || draw_tile(&ctx, (off.x as f32, off.y as f32), art, px, shape, tile, style, tint, dark, accent));
             drawing.end()?;
             result?;
         }
