@@ -1151,6 +1151,12 @@ impl Dock {
             self.placed_in = self.room();
             // With search open in the dock, the dock stays below it: its glass would cover the field.
             let order = if self.search.bar.is_some() { SWP_NOZORDER } else { SET_WINDOW_POS_FLAGS(0) };
+            let mut was = RECT::default();
+            if self.built && self.visuals.built_edge == Some(edge) && GetWindowRect(self.hwnd, &mut was).is_ok()
+                && was != (RECT { left: x, top: y, right: x + w, bottom: y + h })
+            {
+                self.let_go_of_region();
+            }
             let placed = w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | order).is_ok();
             crate::calendar::keep_front();
             placed
@@ -1250,8 +1256,9 @@ impl Dock {
                     (ghost, self.visuals.built_h)
                 }
             };
-            // The window's bottom stays where it is: a taller or shorter one moves its top.
-            if !self.cfg.layout.dock_edge.side() && h > 0.0 {
+            // The screen's edge stays where it is: a deeper or shallower window moves its far side.
+            // (A side dock is drawn the same way up, then turned: see `axis_matrix`.)
+            if h > 0.0 {
                 ghost.SetOffset(v3(0.0, m.win_h - h, 0.0))?;
             }
             Some((ghost, h))
@@ -1268,6 +1275,7 @@ impl Dock {
         // (A side dock runs up and down: nothing in it changes places.)
         self.gfx.set_mirrored(crate::lang::rtl() && !self.cfg.layout.dock_edge.side())?;
         self.gfx.orient_dock(axis_matrix(self.cfg.layout.dock_edge,self.depth() as f32,false))?;
+        self.hold_to_edge(self.depth())?;
         // Liquid glass and steady blur capture the screen behind the dock; the other looks
         // use Windows' blur.
         if self.self_blur() {
@@ -2838,6 +2846,21 @@ impl Dock {
         (self.cfg.layout.bottom_margin * self.scale).round()
     }
 
+    fn hold_to_edge(&self, depth: i32) -> Result<()> {
+        let along = match self.cfg.layout.dock_edge {
+            config::Edge::Bottom => (0.0, 1.0),
+            config::Edge::Right => (1.0, 0.0),
+            config::Edge::Left => (0.0, 0.0),
+        };
+        self.gfx.anchor(along, depth as f32)
+    }
+
+    /// The window is about to be resized. Its region is measured from the window's own corner
+    /// and would cut what's on screen until the new one is set.
+    fn let_go_of_region(&self) {
+        unsafe { SetWindowRgn(self.hwnd, HRGN::default(), false) };
+    }
+
     /// At rest only the dock background takes mouse clicks; everything around it is click-through.
     /// With auto-hide, the gap below the dock is included; when hidden, only a thin strip
     /// along the bottom edge remains, to catch the mouse.
@@ -2955,6 +2978,10 @@ impl Dock {
         };
         let area = if self.visibility.tucked {
             self.edge_strip(l)
+        } else if self.visuals.leaving.is_some() {
+            // The dock as it was is still up over the new one, and may be the larger of the
+            // two: nothing is cut while it is. (`faded` sets the region once it's gone.)
+            RECT { left: 0, top: 0, right: self.win_w as i32, bottom }
         } else {
             RECT { left, top, right, bottom: if self.cfg.behavior.auto_hide { bottom } else { m.win_h as i32 + below } }
         };
@@ -4926,9 +4953,11 @@ impl Dock {
                 unsafe {
                     let mut rect = RECT::default();
                     GetWindowRect(self.hwnd, &mut rect)?;
+                    self.let_go_of_region();
                     SetWindowPos(self.hwnd, HWND::default(), rect.left, rect.bottom - depth,
                         rect.right - rect.left, depth, SWP_NOACTIVATE | SWP_NOZORDER)?;
                 }
+                self.hold_to_edge(depth)?;
                 live.depth = depth;
             }
         }
@@ -5079,6 +5108,9 @@ impl Dock {
         }
         if let Some(l) = self.visuals.leaving.take() {
             let _ = self.gfx.root.Children().and_then(|c| c.Remove(&l.ghost));
+            if self.built {
+                self.set_rest_region();
+            }
         }
         if let Some(whole) = &self.visuals.whole {
             let _ = whole.StopAnimation(h!("Opacity"));

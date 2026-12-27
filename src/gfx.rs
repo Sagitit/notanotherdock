@@ -337,6 +337,14 @@ impl Gfx {
         // Keep the auto-hide and drift animations in dock coordinates.
         self.contain()?.SetTransformMatrix(matrix)
     }
+    /// Holds what's drawn to the window's bottom (`along` = (0, 1)) or right edge ((1, 0)),
+    /// `extent` being the window's size that way. Windows resizes a window at once but shows
+    /// what we draw for it later: held like this, nothing moves on screen in between.
+    pub fn anchor(&self, along: (f32, f32), extent: f32) -> Result<()> {
+        let frame = self.contain()?;
+        frame.SetRelativeOffsetAdjustment(v3(along.0, along.1, 0.0))?;
+        frame.SetOffset(v3(-along.0 * extent, -along.1 * extent, 0.0))
+    }
     /// The container around `root` (made the first time).
     pub fn contain(&self) -> Result<ContainerVisual> {
         if let Ok(parent) = self.root.Parent()
