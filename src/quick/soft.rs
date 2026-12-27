@@ -352,13 +352,30 @@ struct CellPic {
     pieces: Vec<Shard>,
 }
 
+/// A part of the panel that moves as one while controls glide, on its own picture.
+struct PartPic {
+    surface: CompositionDrawingSurface,
+    sprite: SpriteVisual,
+    size: (i32, i32),
+    /// What it showed when drawn; none: draw it again.
+    drawn: Option<u64>,
+    /// Its glass, from the part's own left and top.
+    pieces: Vec<Shard>,
+}
+
+/// The faint empty places, "Add a Control", and the sliders with the buttons under them.
+const PLACES: usize = 0;
+const HEADING: usize = 1;
+const BELOW: usize = 2;
+
 /// The controls on their own pictures while they glide, and what of the panel stays as drawn.
 pub(super) struct Glide {
     layer: ContainerVisual,
     cells: Vec<CellPic>,
-    /// The panel's own picture, as last drawn without the controls: where its parts were, and
-    /// its glass.
-    main: Option<[i32; 3]>,
+    parts: [Option<PartPic>; 3],
+    /// The panel's own picture, as last drawn with nothing that moves: where it was, and its
+    /// glass.
+    main: Option<i32>,
     rest: Vec<Shard>,
     shown: bool,
     /// Something changed: everything is drawn again.
@@ -367,7 +384,7 @@ pub(super) struct Glide {
 
 impl Glide {
     pub(super) fn new(layer: ContainerVisual) -> Glide {
-        Glide { layer, cells: Vec::new(), main: None, rest: Vec::new(), shown: false, stale: true }
+        Glide { layer, cells: Vec::new(), parts: [None, None, None], main: None, rest: Vec::new(), shown: false, stale: true }
     }
 
     pub(super) fn hide(&mut self) {
@@ -375,6 +392,7 @@ impl Glide {
             let _ = self.layer.SetIsVisible(false);
             self.main = None;
             self.cells.iter_mut().for_each(|c| c.drawn = None);
+            self.parts.iter_mut().flatten().for_each(|p| p.drawn = None);
         }
     }
 }
@@ -870,6 +888,12 @@ impl Quick {
             ctx.SetTransform(&m);
         }
         self.soft_recent(&pen)?;
+        // (Gliding, everything else has its own picture, which Windows moves.)
+        if !controls {
+            self.held_at.set(None);
+            *self.pieces.borrow_mut() = pen.pieces.into_inner();
+            return Ok(());
+        }
         // (While it changes, from the very first frame: their glass is made before anything moves.)
         let adding = et > 0.0 || self.edit_anim.is_some();
         // How far the buttons to add have appeared: they fade and grow in once there's room.
@@ -897,7 +921,7 @@ impl Quick {
         // The glass of the buttons to add is laid last, so that everything else keeps the piece
         // it has (making one takes long enough to drop frames).
         let mut later = Vec::new();
-        for (hit, item, r) in if controls { self.soft_cells(et) } else { Vec::new() } {
+        for (hit, item, r) in self.soft_cells(et) {
             let spare = matches!(hit, Hit::Spare(_));
             let pieces = pen.pieces.borrow().len();
             // What's held is drawn on its own, over the panel, so it's whole past its edges.
@@ -1001,8 +1025,8 @@ impl Quick {
         let (s, lift) = (self.s, self.lift());
         let et = self.edit_t.clamp(0.0, 1.0);
         let stale = self.glide.borrow().stale;
-        // The rest of the panel only changes when its height does.
-        let main = [lift as i32, (self.sliders_y() * s * 2.0).round() as i32, (self.add_y() * 2.0).round() as i32];
+        // The panel's own picture now holds only who used the camera or microphone, if anyone.
+        let main = if self.recent.is_some() { lift as i32 } else { 0 };
         if stale || self.glide.borrow().main != Some(main) {
             self.paint(false)?;
             let mut glide = self.glide.borrow_mut();
@@ -1014,11 +1038,14 @@ impl Quick {
         let appear = between(et, 0.25, 1.0);
         let (mut under, mut over) = (Vec::new(), Vec::new());
         let mut held = None;
+        let below;
         {
             let glide = &mut *self.glide.borrow_mut();
             if stale {
                 glide.cells.iter_mut().for_each(|c| c.drawn = None);
+                glide.parts.iter_mut().flatten().for_each(|p| p.drawn = None);
             }
+            below = self.glide_parts(glide, et, lift)?;
             let mut there = Vec::new();
             for (hit, item, r) in self.soft_cells(et) {
                 if self.carried(item) {
@@ -1028,14 +1055,7 @@ impl Quick {
                 let i = match glide.cells.iter().position(|c| c.item == item) {
                     Some(i) => i,
                     None => {
-                        let compositor = &self.gfx.compositor;
-                        let surface = self.gfx.new_surface(1.0, 1.0)?;
-                        let brush = compositor.CreateSurfaceBrushWithSurface(&surface)?;
-                        brush.SetStretch(CompositionStretch::None)?;
-                        brush.SetHorizontalAlignmentRatio(0.0)?;
-                        brush.SetVerticalAlignmentRatio(0.0)?;
-                        let sprite = compositor.CreateSpriteVisual()?;
-                        sprite.SetBrush(&brush)?;
+                        let (surface, sprite) = self.picture()?;
                         glide.layer.Children()?.InsertAtTop(&sprite)?;
                         glide.cells.push(CellPic { item, surface, sprite, size: (0, 0), drawn: None, pieces: Vec::new() });
                         glide.cells.len() - 1
@@ -1086,6 +1106,7 @@ impl Quick {
                 }
             }
             under.append(&mut glide.rest.clone());
+            under.extend(below);
             under.append(&mut over);
             if !std::mem::replace(&mut glide.shown, true) {
                 glide.layer.SetIsVisible(true)?;
@@ -1103,6 +1124,112 @@ impl Quick {
             self.place_held();
         }
         Ok(())
+    }
+
+    /// The parts round the controls, each drawn only when what it shows changes and moved
+    /// otherwise. Returns their glass, where it is now.
+    fn glide_parts(&self, glide: &mut Glide, et: f32, lift: f32) -> Result<Vec<Shard>> {
+        let s = self.s;
+        let adding = et > 0.0;
+        let wide = |top: f32, bottom: f32| D2D_RECT_F { left: 0.0, top, right: (W * s).ceil(), bottom };
+        // The faint circles in the places that are empty: they stay put.
+        let rows = self.soft_rows() as usize;
+        let mut empty = 0u64;
+        if adding {
+            let taken = self.placed();
+            for i in 0..(rows * 4).min(64) {
+                let c = cell((i % 4, i / 4), Size::Small);
+                let mid = ((c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
+                if !taken.iter().any(|(_, r, _)| mid.0 > r.left && mid.0 < r.right && mid.1 > r.top && mid.1 < r.bottom) {
+                    empty |= 1 << i;
+                }
+            }
+        }
+        let places = (empty != 0).then(|| wide(self.scaled(cell((0, 0), Size::Small)).top.floor(), self.scaled(cell((3, rows - 1), Size::Small)).bottom.ceil()));
+        self.glide_part(glide, PLACES, places, lift, 1.0, empty, &|pen| {
+            for i in (0..64).filter(|i| empty & (1 << i) != 0) {
+                pen.fill(self.scaled(cell((i % 4, i / 4), Size::Small)), 99.0 * s, hex(0xFFFFFF, 0.07 * et))?;
+            }
+            Ok(())
+        })?;
+        let none = adding && self.spare_items().is_empty();
+        let add_y = self.add_y();
+        let heading = adding.then(|| wide(add_y, add_y + ADD_H * s));
+        self.glide_part(glide, HEADING, heading, lift, between(et, 0.25, 1.0), none as u64, &|pen| {
+            let title = if none { "Every Control Is Shown" } else { "Add a Control" };
+            pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: add_y + 2.0 * s, right: (W - SIDE) * s, bottom: add_y + (ADD_H - 4.0) * s }, NAME, 0.92)
+        })?;
+        // The sliders and the buttons under them move together.
+        let edit = self.rect(Hit::Edit);
+        let top = if self.sliders.is_empty() { edit.top } else { self.scaled(card(0, self.sliders_y())).top };
+        let under = wide(top - 8.0 * s, edit.bottom + 8.0 * s);
+        self.glide_part(glide, BELOW, Some(under), lift, 1.0, self.sliders.len() as u64, &|pen| {
+            for (i, &sl) in self.sliders.iter().enumerate() {
+                self.soft_slider(pen, i, sl)?;
+            }
+            self.soft_foot(pen, et)
+        })
+    }
+
+    /// Shows a part in `r` (before the lift), or hides it (none).
+    #[allow(clippy::too_many_arguments)]
+    fn glide_part(&self, glide: &mut Glide, at: usize, r: Option<D2D_RECT_F>, lift: f32, opacity: f32, shows: u64, draw: &dyn Fn(&Pen) -> Result<()>) -> Result<Vec<Shard>> {
+        let Some(r) = r else {
+            if let Some(part) = &glide.parts[at] {
+                part.sprite.SetOpacity(0.0)?;
+            }
+            return Ok(Vec::new());
+        };
+        if glide.parts[at].is_none() {
+            let (surface, sprite) = self.picture()?;
+            // (Under the controls: one being added passes over the sliders.)
+            glide.layer.Children()?.InsertAtBottom(&sprite)?;
+            glide.parts[at] = Some(PartPic { surface, sprite, size: (0, 0), drawn: None, pieces: Vec::new() });
+        }
+        let Some(part) = glide.parts[at].as_mut() else { return Ok(Vec::new()) };
+        let room = |v: f32| (v / 64.0).ceil().max(1.0) as i32 * 64;
+        let size = (room(r.right - r.left).max(part.size.0), room(r.bottom - r.top).max(part.size.1));
+        if part.size != size {
+            part.surface.Resize(windows::Graphics::SizeInt32 { Width: size.0, Height: size.1 })?;
+            part.sprite.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
+            part.size = size;
+            part.drawn = None;
+        }
+        if part.drawn != Some(shows) {
+            let interop: ICompositionDrawingSurfaceInterop = part.surface.cast()?;
+            let mut off = POINT::default();
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let pen = self.pen(&ctx, lift);
+            unsafe {
+                ctx.SetDpi(96.0, 96.0);
+                ctx.SetTransform(&Matrix3x2::translation(off.x as f32 - r.left, off.y as f32 - r.top));
+                ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            }
+            let result = draw(&pen);
+            drawing.end()?;
+            result?;
+            part.pieces = pen.pieces.into_inner();
+            for p in &mut part.pieces {
+                p.rect = moved_by(p.rect, -r.left, -(r.top + lift));
+            }
+            part.drawn = Some(shows);
+        }
+        part.sprite.SetOffset(windows::Foundation::Numerics::Vector3 { X: r.left, Y: r.top + lift, Z: 0.0 })?;
+        part.sprite.SetOpacity(opacity)?;
+        Ok(part.pieces.iter().map(|p| Shard { rect: moved_by(p.rect, r.left, r.top + lift), ..*p }).collect())
+    }
+
+    /// An empty picture, shown from its own top left corner.
+    fn picture(&self) -> Result<(CompositionDrawingSurface, SpriteVisual)> {
+        let compositor = &self.gfx.compositor;
+        let surface = self.gfx.new_surface(1.0, 1.0)?;
+        let brush = compositor.CreateSurfaceBrushWithSurface(&surface)?;
+        brush.SetStretch(CompositionStretch::None)?;
+        brush.SetHorizontalAlignmentRatio(0.0)?;
+        brush.SetVerticalAlignmentRatio(0.0)?;
+        let sprite = compositor.CreateSpriteVisual()?;
+        sprite.SetBrush(&brush)?;
+        Ok((surface, sprite))
     }
 
     /// While editing: the badge that takes a control away (or adds it), and the corner to pull.

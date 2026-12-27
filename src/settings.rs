@@ -193,6 +193,7 @@ struct Page {
 }
 
 /// A card on the page, where it was laid out (unscrolled pixels).
+#[derive(Clone)]
 struct Placed {
     row: Row,
     card: D2D_RECT_F,
@@ -559,6 +560,22 @@ fn join(a: Option<D2D_RECT_F>, b: D2D_RECT_F) -> D2D_RECT_F {
     a.map_or(b, |a| rect(a.left.min(b.left), a.top.min(b.top), a.right.max(b.right), a.bottom.max(b.bottom)))
 }
 
+/// Drawing cut to a rectangle for as long as this lives.
+struct Clipped<'a>(&'a ID2D1DeviceContext);
+
+impl<'a> Clipped<'a> {
+    fn new(ctx: &'a ID2D1DeviceContext, to: D2D_RECT_F) -> Self {
+        unsafe { ctx.PushAxisAlignedClip(&to, D2D1_ANTIALIAS_MODE_ALIASED) };
+        Clipped(ctx)
+    }
+}
+
+impl Drop for Clipped<'_> {
+    fn drop(&mut self) {
+        unsafe { self.0.PopAxisAlignedClip() };
+    }
+}
+
 fn grown(r: D2D_RECT_F, by: f32) -> D2D_RECT_F {
     rect(r.left - by, r.top - by, r.right + by, r.bottom + by)
 }
@@ -614,7 +631,14 @@ struct Shift {
     since: Instant,
     /// Each row on the move: its key, how far below its place it starts, and whether it's new.
     rows: Vec<(&'static str, f32, bool)>,
+    /// Rows that are gone, where they were, each with the row that now closes over it.
+    gone: Vec<(Placed, Option<&'static str>)>,
+    /// Rows that keep a square foot until a gone row under them has left.
+    open_below: Vec<&'static str>,
 }
+
+/// How much of the way a gone row takes to fade.
+const GONE: f32 = 0.6;
 
 /// How long rows take to glide to their places.
 const SHIFT_MS: f32 = 220.0;
@@ -2487,12 +2511,32 @@ impl Settings {
         if same || still || old.is_empty() || self.motion.entered.is_some() {
             return;
         }
+        // (A new one doesn't move: it's uncovered as the rows under it make room.)
         let rows = placed.iter().filter_map(|p| match old.iter().find(|o| o.row.key == p.row.key) {
             Some(o) => (o.card.top != p.card.top).then_some((p.row.key, o.card.top - p.card.top, false)),
-            None => Some((p.row.key, -8.0 * self.s, true)),
+            None => Some((p.row.key, 0.0, true)),
         }).collect();
-        self.motion.shift = Some(Shift { since: Instant::now(), rows });
+        let stays = |key| placed.iter().any(|p| p.row.key == key);
+        let mut gone = Vec::new();
+        let mut open_below = Vec::new();
+        for (i, o) in old.iter().enumerate() {
+            if stays(o.row.key) || matches!(o.row.kind, Kind::Wall(_)) {
+                continue;
+            }
+            gone.push((o.clone(), old[i + 1..].iter().map(|n| n.row.key).find(|&k| stays(k))));
+            if !o.ends.0 && i > 0 {
+                open_below.push(old[i - 1].row.key);
+            }
+        }
+        self.motion.shift = Some(Shift { since: Instant::now(), rows, gone, open_below });
         self.start_anim();
+    }
+
+    /// How far down row `key` begins now (unscrolled pixels): its place, and what it has still
+    /// to glide.
+    fn top_now(&self, key: &str) -> Option<f32> {
+        let (i, p) = self.rows.placed.iter().enumerate().find(|(_, p)| p.row.key == key)?;
+        Some(p.card.top + self.entrance(i + 1).0)
     }
 
     /// The scroll bar: its top, its length, and the track's length (None: the page fits).
@@ -4167,12 +4211,28 @@ impl Settings {
                     }
                     text(hd, &f.section, rect(left + if soft { soft::INSET * s } else { 0.0 }, y + dy + hy, self.w, y + 20.0 * s + dy + hy), pal.text, ha, lead, false)?;
                 }
-                for (i, p) in placed.iter().enumerate() {
-                    let (ey, ea) = self.entrance(i + 1);
+                // (And those on their way out, fading where they were while the rest close up.)
+                let shift = self.motion.shift.as_ref().filter(|_| layer != Layer::Still);
+                let t = shift.map_or(1.0, |sh| (sh.since.elapsed().as_secs_f32() * 1000.0 / SHIFT_MS).min(1.0));
+                let gone = shift.map_or(&[][..], |sh| &sh.gone[..]);
+                let all = placed.iter().map(|p| (p, None)).chain(gone.iter().filter(|_| t < GONE).map(|(p, after)| (p, Some(*after))));
+                for (i, (p, leaving)) in all.enumerate() {
+                    let (ey, mut ea) = if leaving.is_some() { (0.0, 1.0 - t / GONE) } else { self.entrance(i + 1) };
                     slide_to(i + 1);
                     let card = shifted(&p.card, dy + ey);
                     if !seen(card) {
                         continue;
+                    }
+                    // A row coming or going shows only in the room there is for it.
+                    let new = shift.is_some_and(|sh| sh.rows.iter().any(|r| r.0 == p.row.key && r.2));
+                    let room = match leaving {
+                        Some(after) => after.and_then(|k| self.top_now(k)),
+                        None if new => placed.iter().skip(i + 1).find(|n| !shift.is_some_and(|sh| sh.rows.iter().any(|r| r.0 == n.row.key && r.2))).and_then(|n| self.top_now(n.row.key)),
+                        None => None,
+                    };
+                    let _room = room.map(|to| Clipped::new(&ctx, rect(card.left - 8.0 * s, card.top, card.right + 8.0 * s, (to + dy).clamp(card.top, card.bottom))));
+                    if new {
+                        ea = ea.min(t);
                     }
                     let a = if p.row.enabled { 1.0 } else { 0.4 } * ea;
                     let link = matches!(p.row.kind, Kind::Open { .. } | Kind::Jump { .. });
@@ -4181,7 +4241,8 @@ impl Settings {
                     if bare {
                     } else if soft {
                         let lit = if link { self.glow(Hit::Open(i)) + if self.input.pressed == Some(Hit::Open(i)) { 0.8 } else { 0.0 } } else { 0.0 };
-                        pen.row(card, p.ends.0, p.ends.1, lit, ea)?;
+                        let square = shift.is_some_and(|sh| sh.open_below.contains(&p.row.key));
+                        pen.row(card, p.ends.0, p.ends.1 && !square, lit, ea)?;
                     } else if link {
                         fill_rr(card, 7.0 * s, pal.card, ea)?;
                     } else if i > 0 {

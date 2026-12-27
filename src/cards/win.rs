@@ -323,7 +323,7 @@ impl Panel {
 
     /// It keeps moving while it shows.
     pub fn lively(&self) -> bool {
-        self.fizzes() || self.look != Look::Flyouts && !crate::motion::reduced() && matches!(&self.content, Content::Weather(_))
+        self.fizzes() || !crate::motion::reduced() && matches!(&self.content, Content::Weather(_))
     }
 
     /// Bubbles run in it: it's drawn in step with the screen.
@@ -478,6 +478,11 @@ impl Sheet<'_> {
     /// The weather's sign on the glass itself.
     fn sign(&self, code: u32, day: bool, x: f32, y: f32, k: f32) -> Result<()> {
         self.words().map_or(Ok(()), |p| p.sign(code, day, x, y + self.top, k, 1.0, !self.dark(), 0.0))
+    }
+
+    /// The one for right now, on the glass itself, moving.
+    fn live_sign(&self, code: u32, day: bool, x: f32, y: f32, k: f32) -> Result<()> {
+        self.words().map_or(Ok(()), |p| p.sign(code, day, x, y + self.top, k, 1.0, !self.dark(), if crate::motion::reduced() { 0.0 } else { self.seconds }))
     }
 
     /// The same on a piece of sky.
@@ -762,7 +767,7 @@ impl Panel {
         match &self.content {
             Content::Nothing => y += 4.0,
             Content::Weather(w) => {
-                s.sign(w.code, w.day, l + 25.0, y + 30.0, 50.0)?;
+                s.live_sign(w.code, w.day, l + 25.0, y + 30.0, 50.0)?;
                 s.body(&w.temp, rect(l + 58.0, y + 2.0, l + 156.0, y + 58.0), 40.0, 600, -1)?;
                 let x = l + 72.0 + w.temp.chars().map(|c| if c.is_ascii_digit() { 22.0 } else { 15.0 }).sum::<f32>();
                 s.body(&w.word, rect(x, y + 11.0, r, y + 30.0), 14.0, 600, -1)?;
