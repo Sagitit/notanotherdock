@@ -56,4 +56,6 @@ jobs:
           # (src is as the last build left it: the set being tested.)
           cargo "+$env:TC" test --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$env:TC" test --locked --features store
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo "+$env:TC" test --locked -- --ignored --test-threads=1 glass_sliders glass_keeps_no_old_copy review_pin_args windows_takes_the_bent_glass
