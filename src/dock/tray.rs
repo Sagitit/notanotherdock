@@ -708,7 +708,7 @@ impl Dock {
         st.zones.iter().position(|z| u >= z[0] && u < z[1])
     }
 
-    fn zone_kind(&self, i: usize) -> Option<Zone> {
+    pub(super) fn zone_kind(&self, i: usize) -> Option<Zone> {
         let st = self.status.as_ref()?;
         let first = st.overflow as usize;
         let n = st.tray_keys.len();
@@ -726,6 +726,21 @@ impl Dock {
         } else {
             Zone::Clock
         })
+    }
+
+    /// A zone's identity, name and reading, for the keyboard and screen readers.
+    pub(super) fn a11y_zone(&self, i: usize) -> (String, String, String) {
+        use crate::a11y::words;
+        let tip = || self.status.as_ref().and_then(|s| s.tray_tips.get(i - s.overflow as usize).cloned()).unwrap_or_default();
+        match self.zone_kind(i) {
+            Some(Zone::Overflow) => ("overflow".into(), words::SHOW_HIDDEN_ICONS.into(), String::new()),
+            Some(Zone::Tray(key)) => (format!("tray {key:?}"), tip(), String::new()),
+            Some(Zone::Language) => ("language".into(), words::LANGUAGE.into(),
+                self.sys.keyboards.as_ref().map(crate::language::Keyboards::tip).unwrap_or_default()),
+            Some(Zone::System) => ("system".into(), words::NETWORK_SOUND_BATTERY.into(), self.sys.system_tip()),
+            Some(Zone::Clock) => ("clock".into(), words::CLOCK.into(), self.sys.long_date.clone()),
+            None => Default::default(),
+        }
     }
 
     /// The tooltip for a zone.

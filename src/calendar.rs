@@ -28,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 /// How it's drawn and laid out while the dock is liquid glass.
+mod a11y;
 mod soft;
 /// Its widgets there, their gallery, and the events they show.
 mod events;
@@ -1406,6 +1407,11 @@ impl Calendar {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // (A space typed into the gallery's search stays a space.)
+    let typing = msg == WM_CHAR && wp.0 == 32 && with(|c| c.shelf.sheet.as_ref().is_some_and(|s| !s.query.is_empty())) == Some(true);
+    if !typing && let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
+        return done;
+    }
     unsafe {
         match msg {
             WM_MOUSEMOVE => {

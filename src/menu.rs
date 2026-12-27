@@ -159,6 +159,8 @@ pub enum Entry {
     Tile { id: usize, drag_id: usize, name: String, path: String, appearance: IconAppearance, drop_area: RECT },
 }
 
+mod a11y;
+
 /// Entry `at.0`, or item `at.1` of the group there.
 fn entry_at(entries: &[Entry], at: (usize, Option<usize>)) -> Option<&Entry> {
     let top = entries.get(at.0)?;
@@ -2417,6 +2419,9 @@ fn picked_row(p: Option<(usize, bool)>) {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
+        return done;
+    }
     unsafe {
         match msg {
             WM_MOUSEMOVE => {
@@ -2572,7 +2577,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     key @ (VK_LEFT | VK_RIGHT) if with(|m| m.rows.iter().any(|r| r.spot.is_some())).unwrap_or(false) => {
                         with(|m| m.step(if key == VK_LEFT { -1 } else { 1 }));
                     }
-                    VK_TAB if with(|m| m.rows.iter().any(|r| r.column.is_some() || r.spot.is_some())).unwrap_or(false) => {
+                    VK_TAB => {
                         let by = if GetKeyState(VK_SHIFT.0 as i32) < 0 { -1 } else { 1 };
                         with(|m| m.step(by));
                     }

@@ -326,6 +326,11 @@ impl Calendar {
         self.shift() / self.s + self.nh + self.shelf.lag.now() + BETWEEN
     }
 
+    /// All the widgets are drawn with, to ask them where things are.
+    pub(super) fn at(&self) -> At<'_> {
+        at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h, self.under, (self.glass_widgets, &self.shards))
+    }
+
     /// Lets the widgets do something, with all they're drawn with.
     pub(super) fn shelf_do<R>(&mut self, f: impl FnOnce(&mut Shelf, &At) -> R) -> R {
         self.shelf.top = self.shelf_top();
@@ -576,6 +581,12 @@ pub(super) fn answer(ask: Ask) {
 
 /// A right-click on a widget: its sizes, removing it, and changing them all.
 pub(super) fn widget_menu(lp: LPARAM) {
+    let Some((x, y)) = with(|c| c.spot(lp)) else { return };
+    widget_menu_at(x, y);
+}
+
+/// The menu of the widget at (x, y) in the window.
+pub(super) fn widget_menu_at(x: f32, y: f32) {
     use crate::menu::Entry;
     const REMOVE: usize = 10;
     const EDIT: usize = 11;
@@ -583,7 +594,6 @@ pub(super) fn widget_menu(lp: LPARAM) {
     const DESK: usize = 13;
     const CITIES: usize = 14;
     let Some(Some((engine, hwnd, tile, p))) = with(|c| {
-        let (x, y) = c.spot(lp);
         if !c.soft || c.shelf.holding() {
             return None;
         }

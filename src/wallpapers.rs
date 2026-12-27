@@ -945,6 +945,11 @@ pub fn set_moving(moving: bool) {
     s.set_failed = false;
 }
 
+/// What the wallpaper `id` is called.
+pub fn name_of(id: &str) -> String {
+    store().item(id).map(|i| i.name).unwrap_or_default()
+}
+
 pub fn drag_to(pan: f32, tilt: f32) {
     store().pan = Some((pan.clamp(0.0, 1.0), tilt.clamp(0.0, 1.0)));
 }

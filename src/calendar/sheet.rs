@@ -309,6 +309,35 @@ impl Sheet {
         }).map_or(Spot::Nothing, |w| Spot::Show(w.kind, w.size)))
     }
 
+    /// Everything in it that can be pressed, where it is in the window (pixels) and what it's
+    /// called, in reading order. (Widgets scrolled out of sight are there too.)
+    pub fn spots(&self, at: &At) -> Vec<(Spot, D2D_RECT_F, String)> {
+        let px = |b: [f32; 4]| r(self.place.0 + b[0] * at.s, self.place.1 + b[1] * at.s, b[2] * at.s, b[3] * at.s);
+        let search = if self.query.is_empty() { crate::a11y::words::SEARCH.into() } else { self.query.clone() };
+        let mut all = vec![(Spot::Search, px(FIND), search)];
+        for i in 0..=self.kinds.len() {
+            let kind = i.checked_sub(1).map(|k| self.kinds[k]);
+            let name = kind.map_or(crate::a11y::words::ALL_WIDGETS, |k| k.name());
+            all.push((Spot::Group(kind), px([10.0, GROUP_Y + i as f32 * GROUP_H, SIDEBAR - 20.0, GROUP_H]), name.into()));
+        }
+        all.extend(self.shows.iter().map(|w| {
+            let (wide, high) = w.size.dips();
+            let place = [SIDEBAR + w.at.0, w.at.1 - self.scroll, wide * SMALL, high * SMALL];
+            (Spot::Show(w.kind, w.size), px(place), crate::a11y::words::add(&format!("{}, {}", w.kind.name(), w.size.name())))
+        }));
+        all.push((Spot::Done, px(self.done()), crate::a11y::words::DONE.into()));
+        all
+    }
+
+    /// Scrolls so that the widget for `kind` in `size` can be seen.
+    pub fn reveal_show(&mut self, kind: Kind, size: Size) {
+        if let Some(w) = self.shows.iter().find(|w| (w.kind, w.size) == (kind, size)) {
+            let (top, bottom) = (w.at.1 - 8.0, w.at.1 + w.size.dips().1 * SMALL + 30.0);
+            let room = self.size.1 - BOTTOM;
+            self.scroll_to = self.scroll_to.max(bottom - room).min(top).max(0.0);
+        }
+    }
+
     /// Where a widget in it is in the window (pixels).
     pub fn place(&self, at: &At, kind: Kind, size: Size) -> Option<(f32, f32)> {
         let w = self.shows.iter().find(|w| (w.kind, w.size) == (kind, size))?;

@@ -310,6 +310,57 @@ impl Panel {
         Some(p)
     }
 
+    /// All it says, for a screen reader.
+    pub fn spoken(&self) -> String {
+        let mut all = vec![self.title.clone()];
+        let mut add = |parts: &[&str]| {
+            all.push(parts.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(", "));
+        };
+        match &self.content {
+            Content::Nothing => {}
+            Content::Weather(w) => {
+                add(&[&w.temp, &w.word, &w.range]);
+                for d in &w.days {
+                    add(&[&format!("{} {:.0} to {:.0}\u{b0}", d.name, d.low, d.high)]);
+                }
+            }
+            Content::Readings(list) => list.iter().for_each(|r| add(&[&r.title, &r.value, &r.detail])),
+            Content::Quotes(list) => list.iter().for_each(|q| add(&[&q.name, &q.price, &q.change])),
+            Content::Rings(list) => list.iter().for_each(|r| add(&[&r.name, &r.value])),
+            Content::Limits(list) => list.iter().for_each(|l| add(&[&l.title, &l.value, &l.detail])),
+            Content::Loads(list) => list.iter().for_each(|l| add(&[&l.title, &l.detail])),
+            Content::Song(song) => add(&[&song.title, &song.artist]),
+        }
+        all.extend(self.note.clone());
+        all.join(". ")
+    }
+
+    /// What a place to click is called.
+    pub fn spot_name(&self, spot: &Spot) -> String {
+        if !spot.what.is_empty() {
+            return spot.what.clone();
+        }
+        match &self.content {
+            Content::Quotes(list) => {
+                if let Some(q) = list.iter().find(|q| q.id == spot.id && spot.id != OPEN) {
+                    return format!("{}, {}, {}", q.name, q.price, q.change);
+                }
+            }
+            Content::Loads(list) => {
+                if let Some(l) = list.iter().find(|l| l.id == spot.id) {
+                    return format!("{}, {}", l.title, l.detail);
+                }
+            }
+            Content::Song(song) => {
+                if let Some(b) = song.buttons.iter().find(|b| b.0 == spot.id) {
+                    return crate::a11y::words::symbol(b.1).into();
+                }
+            }
+            _ => {}
+        }
+        self.open.clone().unwrap_or_else(|| self.title.clone())
+    }
+
     pub fn width(&self) -> f32 {
         if self.look == Look::Tiles { 336.0 } else { 360.0 }
     }
