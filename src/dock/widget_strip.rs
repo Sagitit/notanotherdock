@@ -40,7 +40,8 @@ impl Dock {
                     slot
                 }
                 None => {
-                    let Some(mut widget) = crate::widgets::make(id) else { continue };
+                    let kept = self.strip.kept.iter().position(|w| w.id() == id).map(|i| self.strip.kept.remove(i));
+                    let Some(mut widget) = kept.or_else(|| crate::widgets::make(id)) else { continue };
                     if !widget.update(&self.cfg.widgets) {
                         continue;
                     }

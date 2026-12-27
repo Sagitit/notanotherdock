@@ -1106,6 +1106,11 @@ impl Liquid {
         }
     }
 
+    /// It has drawn its first copy.
+    pub fn drawn_yet(&self) -> bool {
+        self.ready
+    }
+
     /// Still showing the screen from before a pause (no new frame drawn since it ended).
     pub fn stale(&self) -> bool {
         self.stale
