@@ -67,6 +67,8 @@ impl Dock {
         };
         let plate = m.win_h - m.plate_h;
         let round = 8.0 * m.s;
+        // What stands on the dock's pills follows their corners.
+        let pill = ((self.cfg.layout.corner_radius * m.s).min(m.plate_h / 2.0) - 4.0 * m.s).max(round);
         let mut parts: Vec<(f32, Node, Part)> = Vec::new();
         for (i, it) in self.items.iter().enumerate() {
             let (Some(&c), Some(&s)) = (self.layout.centers.get(i), self.layout.scales.get(i)) else { continue };
@@ -106,7 +108,7 @@ impl Dock {
                     (title.to_string(), if tip.is_empty() { reading.join(", ") } else { tip })
                 };
                 let node = Node::new(a11y::id(WIDGET, (id.key(), z)), Role::Button, name, at(left + l, top, left + r, bottom))
-                    .value(value).round(round);
+                    .value(value).round(if zones > 1 { round } else { pill });
                 parts.push((left + l, node, Part::Widget(i, z)));
             }
         }
@@ -115,7 +117,7 @@ impl Dock {
                 let (l, r) = (self.layout.status_left + z[0], self.layout.status_left + z[1]);
                 let (key, name, value) = self.a11y_zone(i);
                 let node = Node::new(a11y::id(STATUS, key), Role::Button, name, at(l, plate + 4.0 * m.s, r, m.win_h - 4.0 * m.s))
-                    .value(value).round(round);
+                    .value(value).round(pill);
                 parts.push((l, node, Part::Status(i)));
             }
         }

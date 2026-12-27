@@ -98,7 +98,7 @@ impl Calendar {
                 let says = self.card_says(t.kind);
                 let n = Node::new(a11y::id(3, t.id), Role::Button, &format!("{}, {}", t.kind.name(), t.size.name()), self.a11y_rect(r))
                     .help(if self.shelf.editing { words::join(&says, words::MOVE_KEYS) } else { says })
-                    .round(tile::SHADOW.min(16.0) * s);
+                    .round(tile::ROUND * s);
                 top.push((n, What::Card(t.id)));
             }
             if let Some(sheet) = self.shelf.sheet.as_ref().filter(|_| self.shelf.editing) {
