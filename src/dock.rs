@@ -2553,7 +2553,8 @@ impl Dock {
 
         let joined = self.cfg.layout.pill_spacing == 0.0;
         // In the joined layout, the section edges and the shared plate settle on the same curve.
-        let glide_section = if joined { glide_firm } else { glide };
+        // So do they when an app comes or goes: a springier edge would run into the apps' glass.
+        let glide_section = if joined || row_changed { glide_firm } else { glide };
         let live = self.visuals.live.is_some();
         let align = |x: f32| if live { x } else { x.round() };
         for (i, w) in self.strip.slots.iter_mut().enumerate() {

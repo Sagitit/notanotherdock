@@ -675,6 +675,15 @@ fn shares((w, h): (i32, i32), s: f32, sizes: &[Size]) -> [f32; 3] {
     }
 }
 
+// Two layouts at once are hard to read: one is gone before the next comes.
+fn seen(shares: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| {
+        let next = (0..3).filter(|&k| k != i).map(|k| shares[k]).fold(0.0, f32::max);
+        let t = ((shares[i] - next) / 0.24).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    })
+}
+
 fn progress(since: std::time::Instant, away: bool) -> f32 {
     let lasts = crate::motion::msf(if away { 340.0 } else { 260.0 }, crate::motion::Kind::Popup).max(1.0);
     (since.elapsed().as_secs_f32() * 1000.0 / lasts).min(1.0)
@@ -799,15 +808,14 @@ impl Pull {
             } else {
                 tile::ground_at(pen, &c.facts, c.kind, dims)
             };
-            for (picture, alpha) in self.pictures.iter().zip(shares((w, h), s, c.kind.sizes())) {
+            for (picture, alpha) in self.pictures.iter().zip(seen(shares((w, h), s, c.kind.sizes()))) {
                 if alpha <= 0.0 {
                     continue;
                 }
                 let size = picture.GetPixelSize();
                 let k = (w as f32 / size.width as f32).min(h as f32 / size.height as f32);
-                let x = (w as f32 - size.width as f32 * k) * 0.5;
-                let y = (h as f32 - size.height as f32 * k) * 0.5;
-                let fit = D2D_RECT_F { left: x, top: y, right: w as f32 - x, bottom: h as f32 - y };
+                // (From the corner that stays put, so a heading stays put with it.)
+                let fit = D2D_RECT_F { left: 0.0, top: 0.0, right: size.width as f32 * k, bottom: size.height as f32 * k };
                 ctx.DrawBitmap(picture, Some(&fit), alpha, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
             }
             ctx.PopAxisAlignedClip();
@@ -820,6 +828,12 @@ impl Pull {
         present(c.hwnd, &self.pixels, pw, ph, POINT { x: r.left - room, y: r.top - room });
         self.last = Some(r);
         Ok(())
+    }
+
+    /// What it shows now, to fade out of.
+    fn shot(self, s: f32) -> Option<Shot> {
+        let (r, room) = (self.last?, (SHADOW * s).round() as i32);
+        Some(Shot { pixels: self.pixels, w: r.right - r.left + 2 * room, h: r.bottom - r.top + 2 * room, at: POINT { x: r.left - room, y: r.top - room } })
     }
 }
 
@@ -2123,7 +2137,7 @@ fn pull_rect(c: &Card, press: &Press, now: POINT) -> RECT {
 // Keep the saved size until the last frame. Then sync sees a card already in place.
 fn finish_pull(d: &mut Desk, i: usize, target: Option<(Size, RECT)>) -> Option<(Kind, Place, Size)> {
     let c = &mut d.cards[i];
-    c.pull = None;
+    let from = c.pull.take().filter(|_| !crate::motion::reduced()).and_then(|p| p.shot(c.s));
     c.layers = None;
     c.corner = Corner::Off;
     let save = target.filter(|(size, _)| *size != c.size).map(|(size, r)| {
@@ -2133,7 +2147,16 @@ fn finish_pull(d: &mut Desk, i: usize, target: Option<(Size, RECT)>) -> Option<(
         (c.kind, Place::Desktop(r.left, r.top), size)
     });
     c.drawn = None;
-    c.draw(&d.canvas, &mut d.walls, &d.cfg, true);
+    // At rest it has its lens, and may be dark where it was light: it fades into that.
+    let to = from.is_some().then(|| c.shot(&d.canvas, &mut d.walls, Style::of(&d.cfg))).flatten();
+    if let (Some(from), Some(to)) = (from, to) {
+        let frames = crate::frames::FrameClock::new();
+        frames.start(c.hwnd, WM_APP_GROW);
+        c.grow = Some(Grow { from, to, since: std::time::Instant::now(), frames, away: None });
+        c.drawn = Some((c.facts.clone(), String::new(), crate::settings::theme().0));
+    } else {
+        c.draw(&d.canvas, &mut d.walls, &d.cfg, true);
+    }
     c.keep_moving(&d.cfg, true);
     save
 }
@@ -2506,6 +2529,16 @@ fn layout_fades_follow_both_axes() {
     assert_eq!(weights(209, 299), [0.5, 0.0, 0.5]);
     assert_eq!(shares((254, 254), 1.0, &[Size::Small, Size::Large]), [0.5, 0.5, 0.0]);
     assert_eq!(shares((254, 195), 1.0, Kind::Clock.sizes()), [0.5, 0.5, 0.0]);
+    // Never two to be read at once, and whole at each size.
+    for i in 0..=100 {
+        for k in 0..=100 {
+            let a = seen(weights(164 + i * 180 / 100, 164 + k * 180 / 100));
+            assert!(a.iter().filter(|a| **a > 0.0).count() < 2);
+        }
+    }
+    for (w, h) in [(164, 164), (344, 164), (344, 344)] {
+        assert_eq!(seen(weights(w, h)), weights(w, h));
+    }
 }
 
 #[test]
