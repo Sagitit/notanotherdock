@@ -106,7 +106,7 @@ fn optics(kind: Kind, look: Look, radius: f32, w: f32, h: f32, s: f32) -> Optics
     let drop = 3.0 * s;
     let reach = (margin(kind, s) - drop).max(1.0);
     let rim = if kind == Kind::Bar { 0.6 } else { 0.0 };
-    Optics { radius, band, thick, sigma, clear: (0.5, 0.0), ring: true, tone, shade: [strength, reach, drop, rim] }
+    Optics { radius, band, thick, sigma, clear: (0.8, 0.0), ring: true, tone, shade: [strength, reach, drop, rim] }
 }
 
 /// How thick the glass is for the slider's `bend`. It shows from the first few steps (at 3,

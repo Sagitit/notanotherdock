@@ -50,6 +50,8 @@ impl Part {
     }
 }
 
+/// How soft the glass is for each step of the Blur slider (Gaussian sigma, px at 100%).
+const FROST: f32 = 2.0;
 /// How much of what's behind, when bright, dark glass takes off so white words and pictures read.
 const DIM: f32 = 0.24;
 /// How milky light glass is, under dark words.
@@ -81,7 +83,8 @@ pub fn of(part: Part, cfg: &Config) -> Material {
     let a = &cfg.appearance;
     let words = !matches!(part, Part::Dock | Part::TopBar | Part::Desktop);
     Material {
-        blur: a.liquid_blur,
+        // (The frost the dock has had at rest: twice the slider's number.)
+        blur: a.liquid_blur * FROST,
         // (The calmer colours: a little livelier than what's behind, no more.)
         vivid: a.liquid_vivid * 1.12,
         bend: a.liquid_bend,
