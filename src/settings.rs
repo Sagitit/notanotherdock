@@ -2933,9 +2933,9 @@ impl Settings {
 
     /// Text box `i`: where its text starts (window pixels, as drawn now) and how far it's
     /// scrolled left (so the caret stays in view).
-    fn text_view(&self, i: usize) -> (f32, f32) {
+    /// (The row is handed in: one on its way out is drawn too, and isn't among `rows.placed`.)
+    fn text_view(&self, i: usize, p: &Placed) -> (f32, f32) {
         let s = self.s;
-        let p = &self.rows.placed[i];
         let (entrance_y, _) = self.entrance(i + 1);
         let ctl = shifted(&p.ctl, -self.navigation.scroll + entrance_y);
         let (left, room) = (ctl.left + 10.0 * s, ctl.right - ctl.left - 22.0 * s);
@@ -2964,7 +2964,7 @@ impl Settings {
                 let _ = SetFocus(self.hwnd);
             }
         }
-        let (left, shift) = self.text_view(i);
+        let (left, shift) = self.text_view(i, &self.rows.placed[i]);
         let Some(f) = self.art.fonts.as_ref() else { return };
         let Some((_, t)) = self.input.editing.as_ref() else { return };
         let n = t.text().chars().count();
@@ -4446,7 +4446,7 @@ impl Settings {
                             if editing.is_some() && !soft {
                                 fill_rr(rect(ctl.left + 1.0 * s, ctl.bottom - 2.0 * s, ctl.right - 1.0 * s, ctl.bottom), 1.0 * s, pal.accent, a)?;
                             }
-                            let (_, shift) = self.text_view(i);
+                            let (_, shift) = self.text_view(i, p);
                             let inner = rect(ctl.left + 8.0 * s, ctl.top + 2.0 * s, ctl.right - 8.0 * s, ctl.bottom - 2.0 * s);
                             ctx.PushAxisAlignedClip(&inner, D2D1_ANTIALIAS_MODE_ALIASED);
                             let fmt = &f.body;
