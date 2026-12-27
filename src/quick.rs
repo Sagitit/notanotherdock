@@ -1396,6 +1396,9 @@ impl Quick {
         self.editing = !self.editing;
         self.hover = None;
         self.edit_anim = Some((std::time::Instant::now(), self.edit_t));
+        // Should no frame come to finish the change, this does: the badges, the handles and
+        // "Done" must show (or go) either way. Ending the change takes the timer with it.
+        unsafe { SetTimer(self.hwnd, TIMER_EDIT, edit_ms() as u32 + 100, None) };
         // Laid out with the whole "Add" section while it changes: the panel at its tallest.
         self.add_open = 1.0;
         if self.soft {
