@@ -222,6 +222,7 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
             UIA_HasKeyboardFocusPropertyId => VARIANT::from(focused(self.hwnd) == Some(n.key)),
             UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => VARIANT::from(true),
             UIA_IsOffscreenPropertyId => VARIANT::from(offscreen(self.hwnd, &n)),
+            UIA_HeadingLevelPropertyId if n.heading => VARIANT::from(HeadingLevel2.0),
             _ => VARIANT::default(),
         })
     }
