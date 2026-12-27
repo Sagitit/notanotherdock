@@ -1342,6 +1342,14 @@ impl DockSearch {
                         text(status, &title, rect(22., if floating { field } else { results - ROW }, w - 18., ROW), 0.7)?;
                     }
                 }
+                // In the dock the field stands on the dock's own glass, which is light over a pale
+                // backdrop whatever the theme: its words follow that glass.
+                let ink = if !floating && self.cfg.glass().liquid { if self.cfg.glass().light { 0. } else { 1. } } else { ink };
+                let brush = |a| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink, g: ink, b: ink, a }, None);
+                let text = |t: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, a: f32| -> Result<()> {
+                    draw_line(&ctx, &dw, s, t, f, r, &brush(a)?)?;
+                    Ok(())
+                };
                 text("\u{E721}", &icon, rect(21., bar, 48., field), 0.85)?;
                 text("Esc", &small, rect(w - 43., bar, w - 10., field), 0.6)?;
                 let measure = |n| -> Result<f32> {
