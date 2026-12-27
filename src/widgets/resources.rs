@@ -4,8 +4,8 @@
 use super::paint::{Face, measure, paint};
 use super::{Ctx, Drawn, Widget, WidgetId};
 use crate::config::WidgetsConfig;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use windows::UI::Composition::CompositionDrawingSurface;
 use windows::core::*;
@@ -62,9 +62,24 @@ static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
 static HISTORY: Mutex<std::collections::VecDeque<[f32; 4]>> = Mutex::new(std::collections::VecDeque::new());
 /// How many readings there have been.
 static READINGS: AtomicUsize = AtomicUsize::new(0);
-/// How many Resources widgets there are (the reader stops when there are none).
-static WANTED: AtomicUsize = AtomicUsize::new(0);
-static STARTED: AtomicBool = AtomicBool::new(false);
+// One sampler serves all monitors. Keep the shutdown decision and the
+// running flag under the same lock so a new widget cannot miss a restart.
+#[derive(Default)]
+struct Demand {
+    widgets: usize,
+    gpu: usize,
+    network: usize,
+    running: bool,
+}
+
+impl Demand {
+    fn change(&mut self, before: Shown, after: Shown) {
+        self.gpu = self.gpu - usize::from(before.gpu) + usize::from(after.gpu);
+        self.network = self.network - usize::from(before.network) + usize::from(after.network);
+    }
+}
+
+static WANTED: LazyLock<Mutex<Demand>> = LazyLock::new(Default::default);
 
 /// How many readings the charts show.
 const MINUTE: usize = 60;
@@ -78,24 +93,30 @@ fn forget() {
 
 /// Reads the numbers once a second while wanted and the dock shows; tells the dock when they
 /// change.
-fn start() {
-    if STARTED.swap(true, Ordering::Relaxed) {
-        return;
-    }
+fn start(before: Shown, after: Shown) {
+    let mut demand = WANTED.lock().unwrap();
+    demand.change(before, after);
+    if demand.running { return; }
+    demand.running = true;
+    drop(demand);
     std::thread::spawn(|| {
-        let mut sampler = Sampler::new();
+        let mut sampler = Sampler::default();
         // (Left from an earlier time the widget was there.)
         forget();
         let mut away = 0;
         loop {
             std::thread::sleep(Duration::from_millis(1000));
-            if WANTED.load(Ordering::Relaxed) == 0 {
-                if let Ok(mut u) = USAGE.lock() {
-                    *u = None;
+            let (gpu, network) = {
+                let mut demand = WANTED.lock().unwrap();
+                if demand.widgets == 0 {
+                    if let Ok(mut u) = USAGE.lock() { *u = None; }
+                    demand.running = false;
+                    return;
                 }
-                STARTED.store(false, Ordering::Relaxed);
-                return;
-            }
+                (demand.gpu != 0, demand.network != 0)
+            };
+            if !gpu { sampler.gpu = None; }
+            if !network { sampler.net = None; }
             if !super::dock_shown() {
                 sampler.pause();
                 away += 1;
@@ -105,7 +126,7 @@ fn start() {
                 continue;
             }
             away = 0;
-            let Some(next) = sampler.read() else { continue };
+            let Some(next) = sampler.read(gpu, network) else { continue };
             if let Ok(mut h) = HISTORY.lock() {
                 // (A graphics reading that didn't come is no drop to nothing.)
                 let gpu = next.gpu.map(|g| g / 100.0).or(h.back().map(|v| v[2])).unwrap_or(0.0);
@@ -128,24 +149,22 @@ fn start() {
 }
 
 /// Keeps the previous readings to work out rates.
+#[derive(Default)]
 struct Sampler {
     cpu: Option<(u64, u64, u64)>,
     net: Option<(u64, u64, Instant)>,
-    gpu: Option<Gpu>,
+    // Remember a failed open until toggled off, avoiding a retry every second.
+    gpu: Option<Option<Gpu>>,
 }
 
 impl Sampler {
-    fn new() -> Sampler {
-        Sampler { cpu: None, net: None, gpu: Gpu::open() }
-    }
-
     /// The dock is hidden: the next reading starts afresh.
     fn pause(&mut self) {
         self.cpu = None;
         self.net = None;
     }
 
-    fn read(&mut self) -> Option<Usage> {
+    fn read(&mut self, want_gpu: bool, want_network: bool) -> Option<Usage> {
         use windows::Win32::Foundation::FILETIME;
         use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
         use windows::Win32::System::Threading::GetSystemTimes;
@@ -160,7 +179,8 @@ impl Sampler {
         let gb = |b: u64| (b as f64 / 1_073_741_824.0) as f32;
         let total = gb(m.ullTotalPhys);
         let used = gb(m.ullTotalPhys.saturating_sub(m.ullAvailPhys));
-        let (down, up) = match (network_bytes(), self.net) {
+        let counters = if want_network { network_bytes() } else { None };
+        let (down, up) = match (counters, self.net) {
             (Some((rx, tx)), Some((prx, ptx, t))) => {
                 let dt = t.elapsed().as_secs_f64().max(0.1);
                 self.net = Some((rx, tx, Instant::now()));
@@ -172,7 +192,9 @@ impl Sampler {
             }
             _ => (0.0, 0.0),
         };
-        let gpu = self.gpu.as_mut().and_then(|g| g.read());
+        let gpu = if want_gpu {
+            self.gpu.get_or_insert_with(Gpu::open).as_mut().and_then(Gpu::read)
+        } else { None };
         Some(Usage { cpu: cpu?, mem: m.dwMemoryLoad as f32, mem_used_gb: used, mem_total_gb: total, gpu, down_bps: down, up_bps: up })
     }
 }
@@ -311,14 +333,16 @@ pub struct ResourcesWidget {
 
 impl Default for ResourcesWidget {
     fn default() -> Self {
-        WANTED.fetch_add(1, Ordering::Relaxed);
+        WANTED.lock().unwrap().widgets += 1;
         ResourcesWidget { usage: None, items: Vec::new(), shown: Shown::default(), first: 0, scrolls: false, restored: false, together: false, flow: Default::default(), drawn_first: 0 }
     }
 }
 
 impl Drop for ResourcesWidget {
     fn drop(&mut self) {
-        WANTED.fetch_sub(1, Ordering::Relaxed);
+        let mut demand = WANTED.lock().unwrap();
+        demand.change(self.shown, Shown::default());
+        demand.widgets -= 1;
     }
 }
 
@@ -347,8 +371,9 @@ impl Widget for ResourcesWidget {
     }
 
     fn update(&mut self, cfg: &WidgetsConfig) -> bool {
-        self.shown = Shown { cpu: cfg.resources_cpu, memory: cfg.resources_memory, gpu: cfg.resources_gpu, network: cfg.resources_network };
-        start();
+        let shown = Shown { cpu: cfg.resources_cpu, memory: cfg.resources_memory, gpu: cfg.resources_gpu, network: cfg.resources_network };
+        start(self.shown, shown);
+        self.shown = shown;
         self.usage = USAGE.lock().ok().and_then(|u| u.clone());
         // What was scrolled to last time is first again.
         if !std::mem::replace(&mut self.restored, true) {
@@ -558,6 +583,22 @@ impl Widget for ResourcesWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampler_counts_only_requested_counters_across_displays() {
+        let mut demand = Demand::default();
+        let off = Shown::default();
+        let both = Shown { gpu: true, network: true, ..off };
+        let net = Shown { network: true, ..off };
+        demand.change(off, both);
+        demand.change(off, net);
+        demand.change(both, both);
+        assert_eq!((demand.gpu, demand.network), (1, 2));
+        demand.change(both, off);
+        assert_eq!((demand.gpu, demand.network), (0, 1));
+        demand.change(net, off);
+        assert_eq!((demand.gpu, demand.network), (0, 0));
+    }
 
     #[test]
     fn tip_lists_only_what_is_switched_on() {

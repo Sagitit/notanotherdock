@@ -5,7 +5,7 @@
 //! "UserNotificationListener"); it can turn that off in Settings > Privacy > Notifications.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
@@ -158,8 +158,17 @@ impl Alerts {
         }
     }
 
+    fn unchanged(&self, next: &[Toast]) -> bool {
+        self.initialized && self.entries.len() == next.len() && next.iter().all(|key| self.entries.contains_key(key))
+    }
+
+    /// Whether `apps` have an alert that `acknowledge` would still quieten.
+    fn waits_for(&self, apps: &[&str]) -> bool {
+        self.entries.iter().any(|(toast, state)| *state != Alert::Quiet && apps.iter().any(|app| app.eq_ignore_ascii_case(&toast.app)))
+    }
+
     fn update(&mut self, next: Vec<Toast>) -> bool {
-        if self.initialized && self.entries.len() == next.len() && next.iter().all(|key| self.entries.contains_key(key)) {
+        if self.unchanged(&next) {
             return false;
         }
         // The first successful read is history, even if it is empty.
@@ -192,7 +201,8 @@ impl Alerts {
     }
 }
 
-static ALERTS: std::sync::LazyLock<Mutex<Alerts>> = std::sync::LazyLock::new(Default::default);
+// Each dock can read the same snapshot without copying every toast and app ID.
+static ALERTS: std::sync::LazyLock<Mutex<Arc<Alerts>>> = std::sync::LazyLock::new(Default::default);
 static PENDING_PATH: std::sync::LazyLock<std::path::PathBuf> =
     std::sync::LazyLock::new(|| crate::config::config_dir().join("pending-alerts.json"));
 
@@ -201,9 +211,10 @@ pub(crate) fn simulate_alert(app: Option<&str>) {
     update_alerts(app.into_iter().map(|app| Toast { app: app.into(), id: 1, time: 1 }).collect());
 }
 
-pub(crate) fn alerts(foreground: &[&str]) -> Alerts {
-    let Ok(mut alerts) = ALERTS.lock() else { return Alerts::default() };
-    if alerts.acknowledge(foreground) && !cfg!(test) {
+pub(crate) fn alerts(foreground: &[&str]) -> Arc<Alerts> {
+    let Ok(mut alerts) = ALERTS.lock() else { return Arc::default() };
+    // Copy the shared list only when there is something to change in it.
+    if alerts.waits_for(foreground) && Arc::make_mut(&mut alerts).acknowledge(foreground) && !cfg!(test) {
         alerts.save(&PENDING_PATH);
     }
     alerts.clone()
@@ -211,8 +222,8 @@ pub(crate) fn alerts(foreground: &[&str]) -> Alerts {
 
 fn update_alerts(next: Vec<Toast>) {
     if let Ok(mut alerts) = ALERTS.lock() {
-        if !alerts.initialized && !cfg!(test) { alerts.restore(&PENDING_PATH); }
-        if !alerts.update(next) { return; }
+        if !alerts.initialized && !cfg!(test) { Arc::make_mut(&mut alerts).restore(&PENDING_PATH); }
+        if alerts.unchanged(&next) || !Arc::make_mut(&mut alerts).update(next) { return; }
         if !cfg!(test) { alerts.save(&PENDING_PATH); }
         drop(alerts);
         crate::refresh_soon();
@@ -402,6 +413,20 @@ mod alert_tests {
 
     fn toast(app: &str, id: u32, time: i64) -> Toast {
         Toast { app: app.into(), id, time }
+    }
+
+    #[test]
+    fn acknowledging_a_notification_preserves_the_previous_readers_view() {
+        let mut state = Arc::new(Alerts::default());
+        Arc::make_mut(&mut state).update(vec![]);
+        Arc::make_mut(&mut state).update(vec![toast("mail", 1, 2)]);
+        let reader = state.clone();
+        assert!(Arc::make_mut(&mut state).acknowledge(&["mail"]));
+        assert_eq!(reader.indicator(&["mail"]), Alert::Pending);
+        assert_eq!(state.indicator(&["mail"]), Alert::Quiet);
+        // Nothing left to quieten and nothing new: neither is a reason to copy the list.
+        assert!(!state.waits_for(&["mail"]) && !state.waits_for(&[]));
+        assert!(state.unchanged(&[toast("mail", 1, 2)]));
     }
 
     #[test]

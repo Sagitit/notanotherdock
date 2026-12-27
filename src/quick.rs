@@ -305,7 +305,30 @@ fn with_monitor<R>(hmon: isize, f: impl FnOnce(HANDLE) -> R) -> std::result::Res
     }
 }
 
+/// A monitor's brightness channel (DDC/CI) now and then garbles or misses a message.
+fn passing_fault(error: BrightnessError) -> bool {
+    // ERROR_GRAPHICS_I2C_* and ERROR_GRAPHICS_DDCCI_INVALID_*.
+    matches!(error, BrightnessError::Read(0xC026_2582..=0xC026_258B))
+}
+
+/// Reads a monitor's brightness, asking once more if the first answer got lost.
 fn read_brightness(hmon: isize) -> std::result::Result<f32, BrightnessError> {
+    read_once(hmon).or_else(|error| {
+        if !passing_fault(error) { return Err(error); }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        read_once(hmon)
+    })
+}
+
+#[test]
+fn only_a_garbled_answer_is_asked_again() {
+    assert!(passing_fault(BrightnessError::Read(0xC026_2589)));
+    // "A device attached to the system is not functioning": a laptop's own screen.
+    assert!(!passing_fault(BrightnessError::Read(0x1F)));
+    assert!(!passing_fault(BrightnessError::InvalidRange));
+}
+
+fn read_once(hmon: isize) -> std::result::Result<f32, BrightnessError> {
     use windows::Win32::Devices::Display::*;
     with_monitor(hmon, |h| unsafe {
         let (mut lo, mut cur, mut hi) = (0u32, 0u32, 0u32);
