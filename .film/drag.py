@@ -41,7 +41,7 @@ def run(which, kind, size, look, bar, how, film=False):
         dips = dict(small=(164, 164), medium=(344, 164), large=(344, 344))[size]
         # Where the mouse ends up: the card (held by its middle) just covering the dock, on the dock
         # itself, or, for the bar, the card's top against it and the mouse on it.
-        tx, ty = dict(cover=(960, 1074 - dips[1] // 2), on=(960, 1045), barcover=(960, dips[1] // 2 + 2), baron=(960, 15))[how]
+        tx, ty = dict(cover=(960, 1074 - dips[1] // 2), on=(960, 1045), barcover=(960, dips[1] // 2 + 2), baron=(960, 15), rest=(960, 900 - dips[1] // 2), under=(960, 50 + dips[1] // 2))[how]
         move(sx, sy); time.sleep(.3); u.mouse_event(2, 0, 0, 0, 0); frames = []
         for i in range(1, 61):
             move(sx + (tx - sx) * i / 60, sy + (ty - sy) * i / 60); time.sleep(.012)
@@ -61,12 +61,12 @@ def run(which, kind, size, look, bar, how, film=False):
             send(tag + "-frames", sheet)
     except Exception: traceback.print_exc(); print("RESULT", tag, "ERROR", flush=True)
     print("alive", p.poll() is None, flush=True); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True); time.sleep(1.5)
-for which in ("before", "after"):
-    for bar in (False, True):
-        for kind in ("weather", "batteries", "resources"):
-            for size in ("small", "large"):
-                for how in (("cover", "on") if not bar else ("barcover", "baron", "cover", "on")):
-                    if kind != "batteries" and size == "small": continue
-                    run(which, kind, size, "liquid", bar, how, film=(kind == "batteries" and size == "large" and which == "after" and how in ("cover", "barcover")))
-    for look in ("board", "flyouts", "tiles"):
-        for how in ("cover", "on"): run(which, "batteries", "large", look, False, how)
+for bar in (False, True):
+    for kind in ("weather", "batteries"):
+        for size in ("small", "large"):
+            for how in (("cover", "on", "rest") if not bar else ("barcover", "baron", "cover", "on", "rest", "under")):
+                if kind != "batteries" and size == "small": continue
+                run("after", kind, size, "liquid", bar, how, film=(kind == "batteries" and size == "large" and how in ("cover", "barcover")))
+for look in ("board", "flyouts", "tiles"):
+    for bar in (False,):
+        for how in ("cover", "on"): run("after", "batteries", "large", look, bar, how)

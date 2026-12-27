@@ -19,15 +19,12 @@ jobs:
       - name: Film
         run: |
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          cargo "+$env:RUST_TOOLCHAIN" test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           mkdir D:\run\after,D:\run\before -Force | Out-Null
-          git worktree add D:\old 5a634e5
           python .film\patch.py .
-          python .film\patch.py D:\old
           cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
-          cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t --manifest-path D:\old\Cargo.toml
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          copy D:\t\release\not-another-dock.exe D:\run\before\dockhunt.exe
           python -m pip -q install pillow
           python .film\drag.py
