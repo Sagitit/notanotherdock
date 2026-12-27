@@ -29,11 +29,15 @@ a = "        self.paint_on(&self.held_surface, true, Some((hit, tile, r)))?;\n"
 sub(a, "        let t0 = std::time::Instant::now();\n" + a + '''        { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("D:/held.txt") { let _ = writeln!(f, "{} {:.1} {:.1} {} {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis(), (r.right - r.left) / self.s, (r.bottom - r.top) / self.s, t0.elapsed().as_micros(), if self.resizing.is_some() { "pull" } else { "glide" }); } }
 ''')
 open(p, "w", encoding="utf8", newline="\n").write(s)
-p = "src/topbar.rs"
+p = "src/dock/tray.rs"
 s = open(p, encoding="utf8").read().replace("\r\n", "\n")
-sub("    fn draw(&mut self) -> Result<()> {\n", '''    fn draw(&mut self) -> Result<()> {
-        if let Some(r) = self.parts.iter().find(|(p, _)| matches!(p, Part::Controls)).and_then(|(p, _)| self.rect_of(*p)) {
-            let _ = std::fs::write("D:\\\\bar.txt", format!("controls|{}|{}\\n", (r.left + r.right) / 2, (r.top + r.bottom) / 2));
+sub("    pub fn on_status_timer(&mut self) {\n", '''    pub fn on_status_timer(&mut self) {
+        for i in 0..12 {
+            if matches!(self.zone_kind(i), Some(Zone::System)) {
+                let (z, top) = self.zone_screen_rect(i);
+                let _ = std::fs::write("D:\\\\bar.txt", format!("controls|{}|{}\\n", (z.left + z.right) / 2, (z.top + z.bottom) / 2));
+                let _ = std::fs::write("D:\\\\top.txt", format!("{top}"));
+            }
         }
 ''')
 open(p, "w", encoding="utf8", newline="\n").write(s)

@@ -23,7 +23,7 @@ u.EnumWindows(EP(hide), None)
 cfgd = os.environ["APPDATA"] + r"\HarborDock"; os.makedirs(cfgd, exist_ok=True)
 
 base = json.load(open(r".film\config.json"))
-base.update(hide_taskbar=True, status_area=True, window_previews=False, show_running_apps=False, magnification=1.0, glass_theme="dark", theme="dark", show_in_recordings=True, move_hint_seen=True, top_bar=True, now_playing=False, weather=False, weather_city="London")
+base.update(hide_taskbar=True, status_area=True, window_previews=False, show_running_apps=False, magnification=1.0, glass_theme="dark", theme="dark", show_in_recordings=True, move_hint_seen=True, now_playing=False, weather=False, weather_city="London")
 class RECT(C.Structure): _fields_ = [(n, C.c_long) for n in ("l", "t", "r", "b")]
 class PT(C.Structure): _fields_ = [("x", C.c_long), ("y", C.c_long)]
 class CI(C.Structure): _fields_ = [("size", C.c_uint), ("flags", C.c_uint), ("cursor", H), ("x", C.c_long), ("y", C.c_long)]
@@ -62,11 +62,11 @@ def go(a, b, secs):
         time.sleep(.004)
 def shot(name):
     d = spots(); x, y = d["panel"]; w, h = d["size"]
-    ImageGrab.grab((max(0, x - 30), max(0, y - 20), min(1920, x + w + 30), min(1080, y + h + 40))).save(rf"D:\film\{name}.png")
+    ImageGrab.grab((max(0, x - 30), max(0, y - 20), min(1920, x + w + 30), 1080)).save(rf"D:\film\{name}.png")
 def film(name, act, wait=1.2, box=None):
     """Films the panel while `act` runs. Returns nothing: prints what the held button did."""
     d = spots(); x, y = d["panel"]; w, h = d["size"]
-    box = box or (max(0, x - 60), max(0, y - 40), min(1920, x + w + 60), min(1080, y + h + 260))
+    box = box or (max(0, x - 60), max(0, y - 240), min(1920, x + w + 60), 1080)
     held0 = os.path.getsize(r"D:\held.txt") if os.path.exists(r"D:\held.txt") else 0
     got, on = [], [True]
     def grab():
@@ -114,7 +114,7 @@ for look, more in LOOKS.items():
     rtl = "arabic" in look
     d = start(background_color="system", **more)
     try:
-        click(spots(r"D:\bar.txt")["controls"]); time.sleep(2.5); print("#####", look, spots(), flush=True); shot(look + "-0closed")
+        click(spots(r"D:\bar.txt")["controls"]); time.sleep(2.5); print("#####", look, spots(), "dock top", open(r"D:\\top.txt").read(), flush=True); shot(look + "-0closed")
         click(spots()["edit"]); time.sleep(1.5); shot(look + "-0edit")
         names = [k[2:] for k in spots() if k.startswith("t:")]; first, second, third = names[0], names[1], names[2]
         for name, tile, stops in [
