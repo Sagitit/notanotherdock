@@ -110,15 +110,18 @@ def quiet():
     for n in ("msedge.exe", "notepad.exe", "Taskmgr.exe"): subprocess.run(["taskkill", "/f", "/im", n], capture_output=True)
     time.sleep(1.5)
 quiet()
-for lang in ("de", "ru", "fr", "es", "pt", "ar", "en"):
+def settings_page(lang, n, tag):
+    p = run(lang, dict(background_color="liquid", desktop_widgets=[]), False, ["--settings"])
+    h = u.FindWindowW("HarborDockSettings", None); assert h, "no settings window"
+    u.SetForegroundWindow(H(h)); time.sleep(1); box = rect(h)
+    tabs = [mid(c) for c in items("HarborDockSettings") if c.ControlTypeName == "TabItemControl"]
+    side = tabs[0][0]; tabs = [at for at in tabs if abs(at[0] - side) < 8]
+    mouse(*tabs[n]); mouse(box[2] + 30, box[1] + 300, click=False); time.sleep(3)
+    pic(tag, box, 900); stop(p)
+step("w", lambda: settings_page("ar", 6, "ar-widgets"))
+step("wp", lambda: settings_page("fr", 1, "fr-wallpapers"))
+for look, extra, bar, name in (("liquid", dict(background_color="liquid"), "HarborDockTopBar", "Quick settings"), ("flyouts", dict(background_color="system", widget_style="board", top_bar=False), "HarborDockWindow", "Network, sound and battery")):
     def one():
-        p = run(lang, dict(background_color="liquid", desktop_widgets=[]), False, ["--settings"])
-        h = u.FindWindowW("HarborDockSettings", None); assert h, "no settings window"
-        u.SetForegroundWindow(H(h)); time.sleep(1); box = rect(h)
-        tabs = [mid(c) for c in items("HarborDockSettings") if c.ControlTypeName == "TabItemControl"]
-        side = tabs[0][0]; tabs = [at for at in tabs if abs(at[0] - side) < 8]
-        mouse(*tabs[2]); time.sleep(2); mouse(box[2] + 30, box[1] + 300, click=False); time.sleep(1)
-        print("TABS", lang, [c.Name for c in items("HarborDockSettings") if c.ControlTypeName == "TabItemControl"], box, flush=True)
-        pic(f"{lang}-behaviour", (box[0], box[1], box[2], box[1] + (box[3] - box[1]) * 2 // 5), 1100)
-        stop(p)
-    step("behaviour", one)
+        p = run("ar", dict(extra, desktop_widgets=[]), False)
+        mouse(*mid(find(bar, words("ar")(name)))); time.sleep(2.5); pic(f"ar-{look}-quick", width=960); stop(p)
+    step("q", one)
