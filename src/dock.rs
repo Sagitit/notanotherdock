@@ -1055,7 +1055,11 @@ impl Dock {
         let c = self.gfx.compositor.clone();
         let root = self.gfx.root.clone();
         // Another kind of background: the dock as it was stays on top, and fades out.
-        let kind = self.cfg.background_kind();
+        // (Light or dark glass for what's behind counts as another one.)
+        let mut kind = self.cfg.background_kind();
+        if self.cfg.glass().liquid && crate::lens::pale() {
+            kind.push_str(" pale");
+        }
         let fades = self.built && !self.visuals.kind.is_empty() && self.visuals.kind != kind
             && self.search.bar.is_none() && self.cfg.dock_ms() > 0 && !crate::motion::reduced();
         self.visuals.kind = kind;
@@ -1064,6 +1068,7 @@ impl Dock {
             Some(l) => { let _ = root.Children()?.Remove(&l.ghost); l._copy }
             None => None,
         };
+        crate::lens::retire(self.hwnd);
         let ghost = if fades {
             let was: Vec<Visual> = root.Children()?.into_iter().collect();
             let ghost = c.CreateContainerVisual()?;

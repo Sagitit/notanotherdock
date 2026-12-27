@@ -272,6 +272,12 @@ pub fn covers(hwnd: isize) -> bool {
     })
 }
 
+/// The glass now in window `hwnd` is on its way out (the window is being built afresh): it
+/// keeps the pictures it has for as long as it shows, and is never drawn again.
+pub fn retire(hwnd: HWND) {
+    PIECES.with(|p| p.borrow_mut().retain(|p| p.hwnd != hwnd.0 as isize));
+}
+
 /// What the lenses are drawn from is a new picture altogether: all of them are out of date.
 pub fn stale() {
     PIECES.with(|p| p.borrow().iter().for_each(|p| p.painted.set(None)));
@@ -779,7 +785,16 @@ pub fn popup_over(panel: RECT) {
 /// [`judge`].
 static PALE: AtomicBool = AtomicBool::new(false);
 thread_local! {
-    static LEANING: Cell<Option<Instant>> = const { Cell::new(None) };
+    static WATCH: Cell<Watch> = Cell::new(Watch::default());
+}
+
+/// What `judge` remembers between looks.
+#[derive(Clone, Copy, Default)]
+struct Watch {
+    /// The brightness, evened out over time, and when it was last looked at.
+    even: Option<(f32, Instant)>,
+    leaning: Option<Instant>,
+    turned: Option<Instant>,
 }
 
 /// The wallpaper (or whatever is behind the dock) is so pale that the glass and its words are
@@ -792,8 +807,12 @@ pub fn pale() -> bool {
 /// backdrop near either doesn't switch to and fro.
 const PALE_ABOVE: f32 = 0.70;
 const DARK_BELOW: f32 = 0.58;
-/// The new brightness has to last this long.
-const STEADY: Duration = Duration::from_millis(600);
+/// The new brightness has to last this long, and the glass keeps a look at least this long: a
+/// video or a window dragged past doesn't make it flicker.
+const STEADY: Duration = Duration::from_millis(1200);
+const HOLD: Duration = Duration::from_secs(4);
+/// How fast the brightness that counts follows the one seen.
+const EVEN: f32 = 0.8;
 
 /// Whether glass that is `pale` now should be the other way over a backdrop this bright (0 to 1).
 fn turns(pale: bool, brightness: f32) -> bool {
@@ -814,20 +833,38 @@ pub fn brightness(pixels: &[u8]) -> Option<f32> {
 /// What's behind the dock is this bright now. True while a change is being waited out (look
 /// again shortly).
 pub fn judge(brightness: f32) -> bool {
-    let pale = PALE.load(Ordering::Relaxed);
-    if !turns(pale, brightness) {
-        LEANING.set(None);
-        return false;
+    let (mut watch, now) = (WATCH.get(), Instant::now());
+    let turn = watch.look(PALE.load(Ordering::Relaxed), brightness, now);
+    WATCH.set(watch);
+    if turn == Some(true) {
+        PALE.fetch_xor(true, Ordering::Relaxed);
+        crate::request_theme_refresh();
     }
-    let since = LEANING.get().unwrap_or_else(Instant::now);
-    LEANING.set(Some(since));
-    if since.elapsed() < STEADY {
-        return true;
+    turn == Some(false)
+}
+
+impl Watch {
+    /// Takes in one look at glass that is `pale` now. `Some(true)`: it should turn over now;
+    /// `Some(false)`: it may soon, look again; `None`: all is well.
+    fn look(&mut self, pale: bool, brightness: f32, now: Instant) -> Option<bool> {
+        let even = match self.even {
+            None => brightness,
+            // (A long pause counts as a short one: looks only come when something changes.)
+            Some((even, at)) => even + (brightness - even) * (1.0 - (-now.duration_since(at).as_secs_f32().min(0.1) / EVEN).exp()),
+        };
+        self.even = Some((even, now));
+        if !turns(pale, even) {
+            self.leaning = None;
+            // (Still on its way to the other side of the line?)
+            return turns(pale, brightness).then_some(false);
+        }
+        let since = *self.leaning.get_or_insert(now);
+        if now.duration_since(since) < STEADY || self.turned.is_some_and(|t| now.duration_since(t) < HOLD) {
+            return Some(false);
+        }
+        (self.leaning, self.turned) = (None, Some(now));
+        Some(true)
     }
-    LEANING.set(None);
-    PALE.store(!pale, Ordering::Relaxed);
-    crate::request_theme_refresh();
-    false
 }
 
 #[cfg(test)]
