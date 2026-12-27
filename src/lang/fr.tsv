@@ -1140,10 +1140,8 @@ Stale	Périmé
 Closed	Fermé
 Company	Société
 Market	Marché
-Couldn't update just now	Mise à jour impossible pour le moment
 Stocks: add symbols in Settings	Bourse : ajoutez des symboles dans les paramètres
 {} · {} · {} · as of {}	{} · {} · {} · au {}
- · couldn't update	 · mise à jour impossible
 Weekly	Hebdo
 Reading usage…	Lecture de l’utilisation…
 Codex CLI is required	Codex CLI est requis
@@ -1219,3 +1217,7 @@ Choose a trusted export or a full config.json	Choisissez un export fiable ou un 
 Choose a wallpaper	Choisir un fond d’écran
 Mac wallpapers (*.heic, *.heif)	Fonds d’écran Mac (*.heic, *.heif)
 on this PC	sur ce PC
+Old price from {}: no internet connection	Ancien cours de {} : pas de connexion Internet
+Old price from {}: the price service isn't answering	Ancien cours de {} : le service des cours ne répond pas
+Old reading from {}: no internet connection	Ancien relevé de {} : pas de connexion Internet
+Old reading from {}: the weather service isn't answering	Ancien relevé de {} : le service météo ne répond pas

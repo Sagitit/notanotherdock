@@ -1140,10 +1140,8 @@ Stale	Устарело
 Closed	Закрыт
 Company	Компания
 Market	Рынок
-Couldn't update just now	Сейчас не удалось обновить
 Stocks: add symbols in Settings	Акции: добавьте тикеры в параметрах
 {} · {} · {} · as of {}	{} · {} · {} · на {}
- · couldn't update	 · не обновлено
 Weekly	Неделя
 Reading usage…	Чтение расхода…
 Codex CLI is required	Нужен Codex CLI
@@ -1219,3 +1217,7 @@ Choose a trusted export or a full config.json	Выберите надёжный 
 Choose a wallpaper	Выберите обои
 Mac wallpapers (*.heic, *.heif)	Обои Mac (*.heic, *.heif)
 on this PC	на этом ПК
+Old price from {}: no internet connection	Старая цена за {}: нет подключения к интернету
+Old price from {}: the price service isn't answering	Старая цена за {}: служба котировок не отвечает
+Old reading from {}: no internet connection	Старые данные за {}: нет подключения к интернету
+Old reading from {}: the weather service isn't answering	Старые данные за {}: служба погоды не отвечает
