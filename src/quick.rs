@@ -137,6 +137,13 @@ struct Resize {
     /// the pull is how far the mouse has gone since, however the panel grows meanwhile.
     grab: (f32, f32),
     at: (f32, f32),
+    /// How far the mouse has pulled (DIPs): the corner goes with it.
+    pull: (f32, f32),
+    /// The control as it was taken (DIPs), and the panel's top and height then (pixels). While
+    /// the corner is held the panel stays by its top, so nothing above moves under the mouse.
+    start: D2D_RECT_F,
+    top: i32,
+    tall: i32,
 }
 
 /// What the helper thread found out.
@@ -1248,7 +1255,7 @@ impl Quick {
     /// How far down everything is drawn (pixels) while the panel is kept taller than it is:
     /// above the dock, what's at the bottom stays put.
     fn lift(&self) -> f32 {
-        if self.hold == 0.0 || self.down { 0.0 } else { ((self.hold - self.height()) * self.s).round() }
+        if self.hold == 0.0 || self.down || self.resizing.is_some() { 0.0 } else { ((self.hold - self.height()) * self.s).round() }
     }
 
     /// The layers that move as it opens and closes.
@@ -1319,6 +1326,10 @@ impl Quick {
                 let left = if crate::lang::rtl() { screen.left } else { screen.right - w };
                 panel = RECT { left, top, right: left + w, bottom: top + h };
             }
+            // A corner is held: the panel keeps its top (it settles above the dock on release).
+            if let Some(held) = self.resizing.filter(|_| !self.down) {
+                panel = RECT { top: held.top, bottom: held.top + h, ..panel };
+            }
             let spare = (self.slider_h() * may_come as f32 * s).round() as i32;
             // And room for the "Add" section to open in without moving the window.
             let adding = (self.add_h() * (1.0 - self.add_open) * s).round() as i32;
@@ -1328,7 +1339,10 @@ impl Quick {
             let room = if crate::dock::opens_down(self.zone, self.dock_top, screen) {
                 RECT { bottom: panel.bottom + spare + adding + grow, ..panel }
             } else {
-                RECT { top: panel.top - spare - adding - grow, ..panel }
+                // (Below too: rows added by a held corner go down until it's let go. The same
+                // for as long as it's held, so the window stays where it is.)
+                let bottom = self.resizing.map_or(panel.bottom, |held| held.top + held.tall) + grow;
+                RECT { top: panel.top - spare - adding - grow, bottom, ..panel }
             };
             let was = self.stage.panel();
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, room, s);
@@ -1543,7 +1557,9 @@ impl Quick {
         let (old_h, old_panel, old_scale) = (self.height(), self.stage.panel(), self.s);
         let old_sliders = self.sliders_y();
         self.finish_moves();
+        let was_held = self.resizing.is_some();
         change(self);
+        let let_go = was_held && self.resizing.is_none();
         if self.soft {
             self.hold = old_h.max(self.height());
         }
@@ -1559,6 +1575,9 @@ impl Quick {
         // The new picture is held by its bottom: the old places, moved by the change in height.
         // (The soft look's isn't: its pieces move by themselves, from the top.)
         let dy = if self.soft { 0.0 } else { ((self.height() - old_h) * s).round() };
+        // (Let go of a corner: where things were on the screen, in the panel's new terms.)
+        let shift = if let_go { old_panel.top as f32 - (self.stage.panel().top as f32 + self.lift()) } else { 0.0 };
+        let dy = dy + shift;
         let now = self.tile_rects();
         self.moves = now
             .iter()
@@ -1571,7 +1590,8 @@ impl Quick {
         if let Some(dropped) = self.dropped.take() {
             // (This one glides from where it was dropped, whether or not its place changed.)
             self.moves.retain(|(t, _)| *t != dropped.0);
-            self.moves.push(dropped);
+            let r = dropped.1;
+            self.moves.push((dropped.0, D2D_RECT_F { top: r.top + shift, bottom: r.bottom + shift, ..r }));
         }
         self.add_from = Some(add_before + dy);
         self.move_grows = dy != 0.0;
@@ -1580,7 +1600,7 @@ impl Quick {
             self.stage.slide(&self.gfx.compositor, &self.glass(), old_panel, tile_ms() as u32);
         }
         if self.soft {
-            self.low_from = old_sliders - self.sliders_y();
+            self.low_from = old_sliders - self.sliders_y() + shift / s;
             self.stage.rest(&self.glass());
         }
         self.move_anim = Some(std::time::Instant::now());
@@ -1710,11 +1730,18 @@ impl Quick {
         let Some(held) = self.resizing else { return };
         let now = self.place_of(held.item).1;
         let panel = self.stage.panel();
-        let p = (held.grab.0 + (panel.left as f32 + x - held.at.0) / self.s, held.grab.1 + (panel.top as f32 + y - held.at.1) / self.s);
+        let pull = ((panel.left as f32 + x - held.at.0) / self.s, (panel.top as f32 + y - held.at.1) / self.s);
+        let p = (held.grab.0 + pull.0, held.grab.1 + pull.1);
+        if let Some(held) = &mut self.resizing {
+            held.pull = pull;
+        }
         let from = soft::cell((held.col, held.row), Size::Small);
         let size = soft::pulled(held.item, p, (from.left, from.top), held.col, now);
         if size != now {
+            // The others make room as it nears the next size.
             self.move_tiles(|q| q.arranged.set(held.item, size));
+        } else if held.pull != pull {
+            self.draw();
         }
     }
 
@@ -1724,6 +1751,8 @@ impl Quick {
             return false;
         }
         let places = self.places();
+        // It glides to its size from where the corner was let go.
+        self.dropped = self.tile_rects().into_iter().find(|x| Some(x.0) == self.resizing.map(|r| r.item)).map(|x| (x.0, self.pulled_rect(x.0, x.1)));
         self.move_tiles(|q| {
             q.resizing = None;
             q.settle(places);
@@ -1985,7 +2014,8 @@ impl Quick {
     /// Shows it as it is now. While the soft look's controls glide, only where they are has
     /// changed (and the size of one being resized), so the rest of the pictures are kept.
     fn render(&self) {
-        if self.soft && self.move_anim.is_some() && self.edit_anim.is_none() && !self.moves_on.borrow().busy() {
+        // (A control on a held corner changes size at every move: it's all drawn then.)
+        if self.soft && self.move_anim.is_some() && self.resizing.is_none() && self.edit_anim.is_none() && !self.moves_on.borrow().busy() {
             let _ = self.paint_gliding();
         } else {
             self.glide.borrow_mut().hide();
@@ -2438,7 +2468,8 @@ impl Quick {
                 // where it started is back to the size it was.
                 let grab = (r.right - 8.0, r.bottom - 8.0);
                 let at = (panel.left as f32 + x, panel.top as f32 + y);
-                self.resizing = Some(Resize { item, col: place(r.left, first.left), row: place(r.top, first.top), grab, at });
+                let tall = panel.bottom - panel.top;
+                self.resizing = Some(Resize { item, col: place(r.left, first.left), row: place(r.top, first.top), grab, at, pull: (0.0, 0.0), start: r, top: panel.top, tall });
                 unsafe {
                     let _ = SetCapture(self.hwnd);
                 }
