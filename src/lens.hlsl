@@ -27,8 +27,8 @@ cbuffer Piece : register(b0)
     // Shadow strength, shadow reach (px), shadow drop (px), and how much of a rim-only piece's
     // edge shows (0: the whole piece is drawn).
     float4 shade;
-    // How much of the sharp picture shows at the very edge, how much in the middle, and whether
-    // the window shows it flipped left to right.
+    // How much of the sharp picture shows at the very edge, how much in the middle, whether the
+    // window shows it flipped left to right, and whether only the rim is drawn.
     float4 clear;
 };
 
@@ -111,6 +111,10 @@ float4 lens(Screen i) : SV_Target
     float cover = saturate(0.5 - sd);
     if (cover <= 0.0)
         return float4(0, 0, 0, under);
+    // Only the bent rim: further in, the live copy underneath shows, which is the same glass.
+    float ring = clear.w > 0.5 ? 1.0 - smoothstep(0.6, 1.0, depth / max(shape.y, 1.0)) : 1.0;
+    if (ring <= 0.0)
+        return float4(0, 0, 0, 0);
 
     // The bevel: a quarter of a circle in section. How far the light is turned there follows from
     // how steep it is (Snell's law), most of all at the very edge.
@@ -146,11 +150,15 @@ float4 lens(Screen i) : SV_Target
     }
     col = saturate_colour(col, tone.x);
 
-    // White words stay readable on dark glass: what's bright behind is turned down, colours kept.
-    float l = dot(col, float3(0.2126, 0.7152, 0.0722));
-    col *= 1.0 - tone.y * smoothstep(0.55, 0.92, l);
-    // Light glass is milky.
-    col = lerp(col, float3(0.97, 0.97, 0.985), tone.z);
+    // The same shade as the live copy (`liquid::tone_table`). White words stay readable on dark
+    // glass: what's bright behind is turned down.
+    col *= 1.0 - tone.y * smoothstep(0.55, 0.92, col);
+    // Light glass lifts what's dark, for dark words, and is milky.
+    if (tone.z > 0.0)
+    {
+        col += 0.18 * (1.0 - col) * (1.0 - col);
+        col = lerp(col, float3(0.97, 0.97, 0.985), tone.z);
+    }
 
     // Light gathered along the edge, from the top left and, fainter, from the far side, in the
     // colour of what's behind.
@@ -171,5 +179,6 @@ float4 lens(Screen i) : SV_Target
         float there = cover * shade.w * rim * rim;
         return float4(col * (tone.z > 0.0 ? 1.0 : 0.75) * there, there);
     }
-    return float4(col * cover, cover + under * (1.0 - cover));
+    float there = cover * ring;
+    return float4(col * there, there + under * (1.0 - cover));
 }

@@ -20,6 +20,7 @@ use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::Graphics::SizeInt32;
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::*;
+use crate::material::{Part, PARTS};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -43,6 +44,7 @@ pub const WM_APP_LIQUID: u32 = WM_APP + 40;
 /// copying from its `visual`, so a new screen copy draws into the same one, never beside it.
 pub struct Area {
     hwnd: HWND,
+    part: Part,
     /// The picture, and the graphics device it's on.
     surface: std::cell::RefCell<(CompositionDrawingSurface, CompositionGraphicsDevice)>,
     pub visual: SpriteVisual,
@@ -177,7 +179,7 @@ pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
     }
-    let a = std::rc::Rc::new(Area { hwnd, surface: std::cell::RefCell::new((surface, device)), visual, size: std::cell::Cell::new((1, 1)), wanted: std::cell::Cell::new(true), blank: std::cell::Cell::new(true) });
+    let a = std::rc::Rc::new(Area { hwnd, part: Part::of(hwnd), surface: std::cell::RefCell::new((surface, device)), visual, size: std::cell::Cell::new((1, 1)), wanted: std::cell::Cell::new(true), blank: std::cell::Cell::new(true) });
     AREAS.with(|m| {
         let mut m = m.borrow_mut();
         m.retain(|k, _| unsafe { IsWindow(HWND(*k as *mut _)) }.as_bool());
@@ -276,11 +278,8 @@ struct Feed {
     s: f32,
     /// "Show in recordings": the glass shows this instead of what's captured.
     wall: Option<Wall>,
-    /// Blur radius (at 100% scaling) and colour boost, from the settings.
-    blur: f32,
-    vivid: f32,
-    /// Light liquid glass: the dark parts of the copy are raised (see `lift_table`).
-    lift: bool,
+    /// How each part's glass looks (see `material`).
+    looks: [crate::lens::Look; PARTS],
     /// The blur, colour and lift steps, made at the first draw and kept for the next.
     effects: std::cell::RefCell<Option<Effects>>,
 }
@@ -288,25 +287,89 @@ struct Feed {
 struct Effects {
     blur: ID2D1Effect,
     vivid: ID2D1Effect,
-    lift: ID2D1Effect,
+    tone: ID2D1Effect,
 }
+
+/// Where the colour matrix and the tone tables are worked out from.
+const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 impl Effects {
     fn new(ctx: &ID2D1DeviceContext) -> Result<Effects> {
         unsafe {
             let blur = ctx.CreateEffect(&CLSID_D2D1GaussianBlur)?;
             set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
-            let vivid = ctx.CreateEffect(&CLSID_D2D1Saturation)?;
+            // (A matrix of our own, not Windows' saturation effect: that one stops at "as it is".)
+            let vivid = ctx.CreateEffect(&CLSID_D2D1ColorMatrix)?;
             vivid.SetInput(0, &blur.GetOutput()?, true);
-            let lift = ctx.CreateEffect(&CLSID_D2D1TableTransfer)?;
-            lift.SetInput(0, &vivid.GetOutput()?, true);
-            let table: Vec<u8> = lift_table().iter().flat_map(|v| v.to_le_bytes()).collect();
-            for colour in [D2D1_TABLETRANSFER_PROP_RED_TABLE, D2D1_TABLETRANSFER_PROP_GREEN_TABLE, D2D1_TABLETRANSFER_PROP_BLUE_TABLE] {
-                lift.SetValue(colour.0 as u32, D2D1_PROPERTY_TYPE_BLOB, &table)?;
-            }
-            Ok(Effects { blur, vivid, lift })
+            let clamp = 1u32.to_le_bytes();
+            vivid.SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT.0 as u32, D2D1_PROPERTY_TYPE_BOOL, &clamp)?;
+            let tone = ctx.CreateEffect(&CLSID_D2D1TableTransfer)?;
+            tone.SetInput(0, &vivid.GetOutput()?, true);
+            Ok(Effects { blur, vivid, tone })
         }
     }
+
+    /// Sets the steps to `look`, for light or dark glass.
+    fn set(&self, look: &crate::lens::Look, light: bool, s: f32) -> Result<()> {
+        set_f32(&self.blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, look.blur * s)?;
+        let matrix = saturation(look.vivid);
+        let bytes: Vec<u8> = matrix.iter().flat_map(|v| v.to_le_bytes()).collect();
+        unsafe {
+            self.vivid.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &bytes)?;
+            for (channel, table) in [D2D1_TABLETRANSFER_PROP_RED_TABLE, D2D1_TABLETRANSFER_PROP_GREEN_TABLE, D2D1_TABLETRANSFER_PROP_BLUE_TABLE].into_iter().enumerate() {
+                let bytes: Vec<u8> = tone_table(look, light, channel).iter().flat_map(|v| v.to_le_bytes()).collect();
+                self.tone.SetValue(table.0 as u32, D2D1_PROPERTY_TYPE_BLOB, &bytes)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Colour strength `k` as Direct2D's 5 by 4 matrix (rows: what red, green, blue and alpha give
+/// to each), the same sum the lens's shader does.
+fn saturation(k: f32) -> [f32; 20] {
+    let mut m = [0.0; 20];
+    for from in 0..3 {
+        for to in 0..3 {
+            m[from * 4 + to] = (1.0 - k) * LUMA[from] + if from == to { k } else { 0.0 };
+        }
+    }
+    m[15] = 1.0;
+    m
+}
+
+/// The curve each channel goes through, as the lens's shader has it: dark glass turns down what's
+/// bright, light glass lifts what's dark and is milky.
+fn tone_table(look: &crate::lens::Look, light: bool, channel: usize) -> [f32; 17] {
+    let milk = [0.97, 0.97, 0.985][channel];
+    std::array::from_fn(|i| {
+        let v = i as f32 / 16.0;
+        if light && look.milk > 0.0 {
+            let v = v + 0.18 * (1.0 - v) * (1.0 - v);
+            v + (milk - v) * look.milk
+        } else if light {
+            v
+        } else {
+            let t = ((v - 0.55) / (0.92 - 0.55)).clamp(0.0, 1.0);
+            v * (1.0 - look.dim * t * t * (3.0 - 2.0 * t))
+        }
+    })
+}
+
+#[test]
+fn the_live_copy_is_shaded_as_the_lens_is() {
+    let look = crate::lens::Look::default();
+    // Grey stays grey however strong the colours are, and nothing is added to it.
+    let m = saturation(1.6);
+    for to in 0..3 {
+        assert!(((m[to] + m[4 + to] + m[8 + to]) - 1.0).abs() < 1e-5);
+    }
+    // Dark glass turns down only what's bright; light glass lifts what's dark, and nothing
+    // passes white.
+    let dark = tone_table(&look, false, 0);
+    assert!(dark[0] == 0.0 && (dark[8] - 0.5).abs() < 1e-5 && (dark[16] - 0.76).abs() < 1e-5);
+    let light = tone_table(&look, true, 0);
+    assert!(light[0] > 0.2 && light.iter().all(|v| *v <= 1.0) && light.windows(2).all(|w| w[1] >= w[0]));
 }
 
 /// The wallpaper of one display, for glass that has to show in recordings.
@@ -394,14 +457,6 @@ impl Wall {
 fn retry_pause(tried: usize) -> Option<std::time::Duration> {
     [1, 4, 15].get(tried).map(|&s| std::time::Duration::from_secs(s))
 }
-
-/// The curve that keeps dark words readable on light liquid glass: what's dark behind the glass
-/// is raised by up to `LIFT`, what's light is left alone, so the glass stays clear.
-fn lift_table() -> [f32; 5] {
-    [0.0, 0.25, 0.5, 0.75, 1.0].map(|x: f32| x + LIFT * (1.0 - x) * (1.0 - x))
-}
-
-const LIFT: f32 = 0.18;
 
 /// The part of window rectangle `window` (screen pixels) that shows, given the bounds of its
 /// window region (window pixels), with `pad` pixels round it.
@@ -578,8 +633,8 @@ impl Feed {
 
     /// The pieces of glass on this display, and the part of it each one shows (display pixels).
     fn pieces(&self) -> Vec<(isize, RECT)> {
-        // The blur draws in what's just outside.
-        let soft = (self.blur * self.s * 3.0).ceil() as i32 + 1;
+        // The blur and the bent rim draw in what's just outside.
+        let soft = crate::lens::draws_in(self.looks[Part::Dock as usize], self.s);
         let m = self.monitor;
         let display = RECT { left: 0, top: 0, right: m.right - m.left, bottom: m.bottom - m.top };
         let part = |hwnd: isize, wr: RECT| {
@@ -696,7 +751,6 @@ fn take_blend(until: &mut Option<std::time::Instant>, fresh: bool, now: std::tim
 }
 
 /// How often the dock's flat copy is drawn while its lenses cover it.
-const COVERED_COPY: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// How long the glass takes from one picture to the next as a window leaves (see `Liquid::blend`).
 const BLEND_MS: u32 = 90;
@@ -888,7 +942,6 @@ pub struct Liquid {
     /// until the first new frame is drawn.
     stale: bool,
     /// When the flat copy was last drawn for a new frame.
-    copied: std::cell::Cell<Option<std::time::Instant>>,
     token: windows::Foundation::EventRegistrationToken,
     surface: CompositionDrawingSurface,
     /// Reuse the previous picture for the next transition instead of allocating
@@ -993,9 +1046,7 @@ impl Liquid {
                 monitor: mi.rcMonitor,
                 wall: shown.then(|| Wall::new(mi.rcMonitor, hwnd.0 as isize)),
                 s,
-                blur: 1.6,
-                vivid: 1.45,
-                lift: false,
+                looks: [crate::lens::Look::default(); PARTS],
                 effects: Default::default(),
             }));
             FEEDS.with(|f| f.borrow_mut().push(feed.clone()));
@@ -1004,7 +1055,7 @@ impl Liquid {
                 a.retain(|k, _| IsWindow(HWND(*k as *mut _)).as_bool());
                 a.values().for_each(|a| a.revive(&device));
             });
-            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, copied: Default::default(), token, surface, previous: None, blended: None, visual, size: std::cell::Cell::new(size), drawn: Default::default(), visible, device })
+            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, token, surface, previous: None, blended: None, visual, size: std::cell::Cell::new(size), drawn: Default::default(), visible, device })
         }
     }
 
@@ -1116,12 +1167,10 @@ impl Liquid {
         self.stale
     }
 
-    /// The blur and colour boost from the settings.
-    pub fn set_look(&self, blur: f32, vivid: f32, lift: bool) {
+    /// How each part's glass looks, from the settings.
+    pub fn set_look(&self, looks: [crate::lens::Look; PARTS]) {
         if let Ok(mut f) = self.feed.try_borrow_mut() {
-            f.blur = blur;
-            f.vivid = vivid;
-            f.lift = lift;
+            f.looks = looks;
         }
     }
 
@@ -1141,15 +1190,8 @@ impl Liquid {
     /// The screen behind the dock changed: redraw the copy from the newest frame.
     pub fn on_frame(&mut self, skip: bool) {
         let fresh = self.feed.try_borrow().map(|f| f.fresh).unwrap_or(false);
-        // With the glass's own pictures over all of it, the flat copy is only for what has none
-        // yet (a name label, say): a few times a second is plenty, and it saves the dock work
-        // while a video plays behind it.
-        if fresh && !self.stale && crate::lens::covers(self.hwnd.0 as isize) && self.copied.get().is_some_and(|t| t.elapsed() < COVERED_COPY) {
-            return;
-        }
         // Only a picture really drawn ends the wait for a current one.
         if fresh && !skip && self.redraw() {
-            self.copied.set(Some(std::time::Instant::now()));
             self.stale = false;
         }
     }
@@ -1210,7 +1252,7 @@ impl Liquid {
             spare.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
         }
         let at = POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y };
-        paint(f, None, spare, None, at, size, crate::gfx::is_mirrored(self.hwnd).then_some(size.0))?;
+        paint(f, (Part::Dock, false), None, spare, None, at, size, crate::gfx::is_mirrored(self.hwnd).then_some(size.0))?;
         let brush = old.Brush()?;
         old.SetBrush(&self.visual.Brush()?)?;
         self.visual.SetBrush(&brush)?;
@@ -1239,7 +1281,7 @@ impl Liquid {
         let whole = holds(&shown, &wr);
         // The part of the display behind it.
         let at = POINT { x: shown.left - f.origin.x, y: shown.top - f.origin.y };
-        paint(f, None, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top), crate::gfx::is_mirrored(self.hwnd).then_some(size.0))?;
+        paint(f, (Part::Dock, false), None, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top), crate::gfx::is_mirrored(self.hwnd).then_some(size.0))?;
         self.drawn.set(Some(shown));
         Ok(())
     }
@@ -1285,17 +1327,17 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
                 let part = (part.right - part.left < wr.right - wr.left || part.bottom - part.top < wr.bottom - wr.top).then_some(part);
                 let flip = crate::gfx::is_mirrored(a.hwnd).then_some(wr.right - wr.left);
                 if m == f.monitor {
-                    paint(f, None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
+                    paint(f, (a.part, true), None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
                     a.blank.set(false);
                 } else if let Some(other) = others.iter().filter_map(|o| o.try_borrow().ok()).find(|o| o.monitor == m && o.ready()) {
-                    paint(&other, None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
+                    paint(&other, (a.part, true), None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
                     a.blank.set(false);
                 } else {
                     // No copy of that display: its wallpaper.
                     let wall = OTHER_WALLS.with(|w| w.borrow_mut().entry((m.left, m.top, m.right, m.bottom)).or_insert_with(|| std::rc::Rc::new(Wall::new(m, f.hwnd))).clone());
                     if wall.read.get().is_some() {
                         // (If it couldn't be read, this display's copy stands in.)
-                        let _ = paint(f, Some(&wall), &a.surface.borrow().0, part.as_ref(), at, size, flip);
+                        let _ = paint(f, (a.part, true), Some(&wall), &a.surface.borrow().0, part.as_ref(), at, size, flip);
                         a.blank.set(false);
                     } else {
                         // Drawn again once it's read.
@@ -1326,7 +1368,8 @@ fn displays_under(wr: RECT) -> Vec<RECT> {
 
 /// Draws the part of the display at `at` (display pixels), `size` big, blurred and made more
 /// vivid, onto `surface`: over `part` of it (the rest stays as it was), or all of it.
-fn paint(f: &Feed, instead: Option<&Wall>, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32), flip: Option<i32>) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn paint(f: &Feed, of: (Part, bool), instead: Option<&Wall>, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32), flip: Option<i32>) -> Result<()> {
     // A mirrored window shows its glass mirrored: the picture is drawn mirrored to come out right
     // (`flip`: the width of the whole surface then).
     let other_side = flip.zip(part).map(|(w, p)| RECT { left: w - p.right, top: p.top, right: w - p.left, bottom: p.bottom });
@@ -1358,9 +1401,11 @@ fn paint(f: &Feed, instead: Option<&Wall>, surface: &CompositionDrawingSurface, 
                 *kept = Some(Effects::new(&ctx)?);
             }
             let Some(e) = kept.as_ref() else { return Err(Error::from(E_FAIL)) };
-            set_f32(&e.blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, f.blur * f.s)?;
-            set_f32(&e.vivid, D2D1_SATURATION_PROP_SATURATION.0 as u32, f.vivid)?;
-            let output = if f.lift { e.lift.GetOutput()? } else { e.vivid.GetOutput()? };
+            // (`of`: whose glass, and whether it's a pop-up's: those go light or dark by the
+            // theme, the dock's by what's behind it.)
+            let look = f.looks[of.0 as usize];
+            e.set(&look, if of.1 { look.panels_light } else { look.light }, f.s)?;
+            let output = e.tone.GetOutput()?;
             e.blur.SetInput(0, &screen, true);
             let (x, y) = (at.x as f32, at.y as f32);
             let area = D2D_RECT_F { left: x, top: y, right: x + size.0 as f32, bottom: y + size.1 as f32 };
@@ -1478,13 +1523,6 @@ fn only_what_the_region_shows_is_copied() {
     let region = RECT { left: 200, top: 120, right: 600, bottom: 200 };
     assert_eq!(shown_part(window, region, 10), RECT { left: 290, top: 910, right: 710, bottom: 1000 });
     assert!(holds(&window, &shown_part(window, region, 10)) && !holds(&shown_part(window, region, 10), &window));
-}
-
-#[test]
-fn light_glass_raises_only_the_dark() {
-    let t = lift_table();
-    assert_eq!((t[0], t[4]), (LIFT, 1.0));
-    assert!(t.windows(2).all(|w| w[0] < w[1]) && t[2] - 0.5 < 0.05);
 }
 
 #[test]
