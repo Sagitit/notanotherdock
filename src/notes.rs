@@ -4,7 +4,8 @@
 //! Windows lets any app you run read the notifications in its notification centre (the
 //! "UserNotificationListener"); it can turn that off in Settings > Privacy > Notifications.
 
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
@@ -25,6 +26,10 @@ pub struct Note {
     pub body: String,
     /// When it came: the time today, or the date before that.
     pub when: String,
+    /// The same as Windows gives it: 100 ns since 1601 (0: unknown).
+    pub time: i64,
+    /// The app's icon (read for the soft look only).
+    pub icon: Option<crate::menu::Pic>,
 }
 
 /// What a background read left for the calendar to pick up: None until it's done, Some(None)
@@ -33,7 +38,7 @@ static RESULT: Mutex<Option<Option<Vec<Note>>>> = Mutex::new(None);
 static READ_VERSION: AtomicUsize = AtomicUsize::new(0);
 
 enum CalendarJob {
-    Read { window: isize, message: u32, version: usize },
+    Read { window: isize, message: u32, version: usize, icons: bool },
     Remove(Vec<u32>),
 }
 
@@ -46,16 +51,42 @@ fn enqueue(job: CalendarJob) {
         std::thread::spawn(move || {
             use windows::Win32::System::Com::*;
             let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+            // Each app's icon, once read.
+            let mut known: HashMap<String, Option<crate::menu::Pic>> = HashMap::new();
             for job in rx {
                 match job {
-                    CalendarJob::Read { window, message, version } => {
-                        let notes = read().ok().flatten();
-                        if let Ok(mut result) = RESULT.lock() {
-                            if version != READ_VERSION.load(Ordering::Acquire) { continue; }
-                            if let Some(list) = &notes { COUNT.store(list.len(), Ordering::Relaxed); }
-                            *result = Some(notes);
+                    CalendarJob::Read { window, message, version, icons } => {
+                        let mut notes = read().ok().flatten();
+                        if icons && let Some(list) = &mut notes {
+                            give_icons(list, &known);
                         }
-                        unsafe { let _ = PostMessageW(HWND(window as *mut _), message, WPARAM(0), LPARAM(0)); }
+                        // Hands a list over, unless it's out of date by now.
+                        let publish = |notes: Option<Vec<Note>>| {
+                            if let Ok(mut result) = RESULT.lock() {
+                                if version != READ_VERSION.load(Ordering::Acquire) { return false; }
+                                if let Some(list) = &notes { COUNT.store(list.len(), Ordering::Relaxed); }
+                                *result = Some(notes);
+                            }
+                            unsafe { let _ = PostMessageW(HWND(window as *mut _), message, WPARAM(0), LPARAM(0)); }
+                            true
+                        };
+                        if !publish(notes.clone()) || !icons {
+                            continue;
+                        }
+                        // The list shows at once; icons not seen before follow.
+                        let Some(mut list) = notes else { continue };
+                        let mut found = false;
+                        for note in &list {
+                            if !note.aumid.is_empty() && !known.contains_key(&note.aumid) {
+                                let pic = crate::apps::load_icon_now(&format!("{}{}", crate::apps::APPS_FOLDER, note.aumid), 64).map(std::sync::Arc::new);
+                                found |= pic.is_some();
+                                known.insert(note.aumid.clone(), pic);
+                            }
+                        }
+                        if found {
+                            give_icons(&mut list, &known);
+                            publish(Some(list));
+                        }
                     }
                     CalendarJob::Remove(ids) => {
                         if let Ok(listener) = UserNotificationListener::Current() {
@@ -69,6 +100,12 @@ fn enqueue(job: CalendarJob) {
         tx
     });
     let _ = QUEUE.send(job);
+}
+
+fn give_icons(list: &mut [Note], known: &HashMap<String, Option<crate::menu::Pic>>) {
+    for note in list {
+        note.icon = known.get(&note.aumid).cloned().flatten();
+    }
 }
 
 fn invalidate_read() -> usize {
@@ -121,8 +158,17 @@ impl Alerts {
         }
     }
 
+    fn unchanged(&self, next: &[Toast]) -> bool {
+        self.initialized && self.entries.len() == next.len() && next.iter().all(|key| self.entries.contains_key(key))
+    }
+
+    /// Whether `apps` have an alert that `acknowledge` would still quieten.
+    fn waits_for(&self, apps: &[&str]) -> bool {
+        self.entries.iter().any(|(toast, state)| *state != Alert::Quiet && apps.iter().any(|app| app.eq_ignore_ascii_case(&toast.app)))
+    }
+
     fn update(&mut self, next: Vec<Toast>) -> bool {
-        if self.initialized && self.entries.len() == next.len() && next.iter().all(|key| self.entries.contains_key(key)) {
+        if self.unchanged(&next) {
             return false;
         }
         // The first successful read is history, even if it is empty.
@@ -155,7 +201,8 @@ impl Alerts {
     }
 }
 
-static ALERTS: std::sync::LazyLock<Mutex<Alerts>> = std::sync::LazyLock::new(Default::default);
+// Each dock can read the same snapshot without copying every toast and app ID.
+static ALERTS: std::sync::LazyLock<Mutex<Arc<Alerts>>> = std::sync::LazyLock::new(Default::default);
 static PENDING_PATH: std::sync::LazyLock<std::path::PathBuf> =
     std::sync::LazyLock::new(|| crate::config::config_dir().join("pending-alerts.json"));
 
@@ -164,9 +211,10 @@ pub(crate) fn simulate_alert(app: Option<&str>) {
     update_alerts(app.into_iter().map(|app| Toast { app: app.into(), id: 1, time: 1 }).collect());
 }
 
-pub(crate) fn alerts(foreground: &[&str]) -> Alerts {
-    let Ok(mut alerts) = ALERTS.lock() else { return Alerts::default() };
-    if alerts.acknowledge(foreground) && !cfg!(test) {
+pub(crate) fn alerts(foreground: &[&str]) -> Arc<Alerts> {
+    let Ok(mut alerts) = ALERTS.lock() else { return Arc::default() };
+    // Copy the shared list only when there is something to change in it.
+    if alerts.waits_for(foreground) && Arc::make_mut(&mut alerts).acknowledge(foreground) && !cfg!(test) {
         alerts.save(&PENDING_PATH);
     }
     alerts.clone()
@@ -174,8 +222,8 @@ pub(crate) fn alerts(foreground: &[&str]) -> Alerts {
 
 fn update_alerts(next: Vec<Toast>) {
     if let Ok(mut alerts) = ALERTS.lock() {
-        if !alerts.initialized && !cfg!(test) { alerts.restore(&PENDING_PATH); }
-        if !alerts.update(next) { return; }
+        if !alerts.initialized && !cfg!(test) { Arc::make_mut(&mut alerts).restore(&PENDING_PATH); }
+        if alerts.unchanged(&next) || !Arc::make_mut(&mut alerts).update(next) { return; }
         if !cfg!(test) { alerts.save(&PENDING_PATH); }
         drop(alerts);
         crate::refresh_soon();
@@ -248,9 +296,9 @@ pub fn recount() {
 }
 
 /// Reads the notifications in the background, then posts `msg` to `hwnd`; the result is in
-/// [`take`].
-pub fn fetch(hwnd: HWND, msg: u32) {
-    enqueue(CalendarJob::Read { window: hwnd.0 as isize, message: msg, version: invalidate_read() });
+/// [`take`]. `icons`: with each app's icon (which may arrive in a second message).
+pub fn fetch(hwnd: HWND, msg: u32, icons: bool) {
+    enqueue(CalendarJob::Read { window: hwnd.0 as isize, message: msg, version: invalidate_read(), icons });
 }
 
 /// The finished read, if there is one.
@@ -289,7 +337,33 @@ fn to_note(n: &UserNotification) -> Option<(i64, Note)> {
     let title = lines.first().cloned().unwrap_or_else(|| app.clone());
     let body = lines.iter().skip(1).map(|s| s.replace(['\r', '\n'], " ")).collect::<Vec<_>>().join(" ");
     let time = n.CreationTime().map(|t| t.UniversalTime).unwrap_or(0);
-    Some((time, Note { id, app, aumid, title, body, when: when(time) }))
+    Some((time, Note { id, app, aumid, title, body, when: when(time), time, icon: None }))
+}
+
+/// How long ago a notification came, in short: "now", "32m ago", "5h ago", "Yesterday", "3d ago".
+/// The date after a week.
+pub fn ago(note: &Note) -> String {
+    let now = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+    let now = ((now.dwHighDateTime as i64) << 32) | now.dwLowDateTime as i64;
+    if note.time == 0 { note.when.clone() } else { short_ago((now - note.time) / 600_000_000).unwrap_or_else(|| note.when.clone()) }
+}
+
+fn short_ago(minutes: i64) -> Option<String> {
+    Some(match minutes {
+        ..1 => "now".into(),
+        1..60 => crate::lang::tf("{minutes}m ago", &[&(minutes)]),
+        60..1440 => crate::lang::tf("{}h ago", &[&(minutes / 60)]),
+        1440..2880 => crate::lang::t("Yesterday").into(),
+        2880..10080 => crate::lang::tf("{}d ago", &[&(minutes / 1440)]),
+        _ => return None,
+    })
+}
+
+#[test]
+fn times_are_told_as_how_long_ago() {
+    let say = |m| short_ago(m).unwrap_or_default();
+    assert_eq!([0, 32, 60, 1439, 1440, 4320].map(say), ["now", "32m ago", "1h ago", "23h ago", "Yesterday", "3d ago"]);
+    assert_eq!(short_ago(10080), None);
 }
 
 /// "4:44 PM" for today, the short date before that.
@@ -339,6 +413,20 @@ mod alert_tests {
 
     fn toast(app: &str, id: u32, time: i64) -> Toast {
         Toast { app: app.into(), id, time }
+    }
+
+    #[test]
+    fn acknowledging_a_notification_preserves_the_previous_readers_view() {
+        let mut state = Arc::new(Alerts::default());
+        Arc::make_mut(&mut state).update(vec![]);
+        Arc::make_mut(&mut state).update(vec![toast("mail", 1, 2)]);
+        let reader = state.clone();
+        assert!(Arc::make_mut(&mut state).acknowledge(&["mail"]));
+        assert_eq!(reader.indicator(&["mail"]), Alert::Pending);
+        assert_eq!(state.indicator(&["mail"]), Alert::Quiet);
+        // Nothing left to quieten and nothing new: neither is a reason to copy the list.
+        assert!(!state.waits_for(&["mail"]) && !state.waits_for(&[]));
+        assert!(state.unchanged(&[toast("mail", 1, 2)]));
     }
 
     #[test]

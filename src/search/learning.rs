@@ -382,7 +382,7 @@ fn benchmark_search_learning() {
     bench("Personalized", &|| {
         super::personalized(&apps, "te", 6, &usage, 1000)
     });
-    bench("Frequent apps", &|| usage.frequent(&apps, 6, 1000));
+    bench(crate::lang::t("Frequent apps"), &|| usage.frequent(&apps, 6, 1000));
     let paths: Vec<_> = (0..64)
         .map(|i| {
             Item::new(

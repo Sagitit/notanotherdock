@@ -329,7 +329,12 @@ pub fn freshness(_hwnd: HWND, snap: &Snap) -> Duration {
 
 /// Drop snapshots of windows that no longer exist.
 pub fn keep_only(alive: &[HWND]) {
-    SNAPS.with(|s| s.borrow_mut().frames.retain(|k, _| alive.iter().any(|h| h.0 as isize == *k)));
+    let removed = SNAPS.with_borrow_mut(|cache| {
+        let before = cache.frames.len();
+        cache.frames.retain(|k, _| alive.iter().any(|h| h.0 as isize == *k));
+        cache.frames.len() != before
+    });
+    if removed { publish_playable(); }
     // Every dock asks on each refresh; the folder is looked through at most every 10 seconds,
     // away from the UI.
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
@@ -341,7 +346,13 @@ pub fn keep_only(alive: &[HWND]) {
         due
     });
     if due {
-        let _ = std::thread::Builder::new().name("Harbor snapshot tidy".into()).spawn(|| prune_disk(&folder()));
+        let _ = std::thread::Builder::new().name("Harbor snapshot tidy".into()).spawn(|| {
+            // Skip a periodic pass instead of queuing threads behind slow storage.
+            // An explicit switch to memory-only still waits for the writer.
+            if let Ok(_swap) = DISK_SWAP.try_lock() {
+                prune_locked(&folder());
+            }
+        });
     }
 }
 
@@ -382,7 +393,12 @@ fn skip_unused_window_snapshots_even_with_reduce_motion() {
 }
 
 pub fn configure(cfg: &crate::config::Config) {
-    CAPTURE_WINDOWS.store(needs_window_snapshots(cfg), Ordering::Relaxed);
+    let enabled = needs_window_snapshots(cfg);
+    if CAPTURE_WINDOWS.swap(enabled, Ordering::AcqRel) && !enabled {
+        SNAPS.with_borrow_mut(|cache| CAPTURES.lock().unwrap().disable(cache));
+        PRESSED.set(None);
+        publish_playable();
+    }
     let on = cfg.previews.memory_only_previews;
     if MEMORY_ONLY.swap(on, Ordering::AcqRel) != on && on {
         let _ = std::thread::Builder::new().name("Clear saved previews".into()).spawn(|| prune_disk(&folder()));
@@ -391,6 +407,10 @@ pub fn configure(cfg: &crate::config::Config) {
 
 fn prune_disk(dir: &Path) {
     let _swap = DISK_SWAP.lock();
+    prune_locked(dir);
+}
+
+fn prune_locked(dir: &Path) {
     let budget = if MEMORY_ONLY.load(Ordering::Acquire) { 0 } else { DISK_BUDGET };
     let _ = make_room(dir, None, budget, true);
 }
@@ -625,7 +645,7 @@ fn load_recovery(hwnd: HWND, expected_owner: u32, limit: u32, min_edge: u32) -> 
 }
 
 fn open_recovery(hwnd: HWND, expected_owner: u32) -> Option<(std::fs::File, (u32, u32))> {
-    if MEMORY_ONLY.load(Ordering::Acquire) { return None; }
+    if !CAPTURE_WINDOWS.load(Ordering::Acquire) || MEMORY_ONLY.load(Ordering::Acquire) { return None; }
     let mut file = std::fs::File::open(folder().join(format!("{:x}.bin", hwnd.0 as isize))).ok()?;
     if file.metadata().ok()?.modified().ok()?.elapsed().ok()? > DISK_MAX_AGE { return None; }
     let dimensions = read_cache_header(&mut file, expected_owner)?;
@@ -696,12 +716,16 @@ fn a_window_across_two_displays_shows_whole_only_without_a_gap() {
     assert!(!on_displays(rect(-1, 100, 900, 700), &displays));
 }
 
+fn capture_excluded(hwnd: HWND) -> bool {
+    let mut affinity = 0;
+    unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.is_ok() && affinity != WDA_NONE.0
+}
+
 /// A copy of `hwnd` off the screen, if it shows all of it.
 pub fn screen_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
     unsafe {
         if IsIconic(hwnd).as_bool() { return None; }
-        let mut affinity = 0;
-        if GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok() && affinity != WDA_NONE.0 { return None; }
+        if capture_excluded(hwnd) { return None; }
         let mut wr = RECT::default();
         GetWindowRect(hwnd, &mut wr).ok()?;
         let mut area = RECT::default();
@@ -768,11 +792,13 @@ pub fn screen(area: RECT, dock: HWND) -> Option<Snap> {
 pub enum Purpose {
     Preview,
     Foreground,
-    PreMinimize,
+    /// Which temporary suspension of Windows animation this press belongs to.
+    PreMinimize(u32),
 }
 
 #[derive(Default)]
 struct CaptureQueue {
+    generation: usize,
     /// Windows being captured: why, and since when.
     in_flight: HashMap<isize, (Purpose, Instant)>,
     /// Finished captures: window, owner, picture (if it worked), and when it started.
@@ -789,9 +815,34 @@ const CAPTURE_STALL: Duration = Duration::from_secs(2);
 const CAPTURE_THREADS: usize = 6;
 
 impl CaptureQueue {
+    /// The minimize event may beat the worker's posted message to the main thread.
+    /// Take only a finished press capture for this window. Leave all other jobs alone.
+    fn take_press(&mut self, window: isize) -> Option<(u32, Snap)> {
+        let (Purpose::PreMinimize(_), _) = self.in_flight.get(&window)? else { return None };
+        let index = self.ready.iter().position(|(h, _, snap, _)| *h == window && snap.is_some())?;
+        let (_, pid, snap, _) = self.ready.remove(index)?;
+        self.in_flight.remove(&window);
+        Some((pid, snap?))
+    }
+
+    fn disable(&mut self, cache: &mut FrameCache) {
+        cache.frames.clear();
+        self.generation = self.generation.wrapping_add(1);
+        for (window, ..) in self.ready.drain(..) {
+            self.in_flight.remove(&window);
+        }
+    }
+
+    // Keep blocked PrintWindow workers counted until they actually return.
+    fn accept_completion(&mut self, window: isize, generation: usize) -> bool {
+        if generation == self.generation { return true; }
+        self.in_flight.remove(&window);
+        false
+    }
+
     fn begin(&mut self, window: isize, purpose: Purpose) -> bool {
         if let Some((current, _)) = self.in_flight.get_mut(&window) {
-            if purpose == Purpose::PreMinimize || *current == Purpose::Preview {
+            if matches!(purpose, Purpose::PreMinimize(_)) || *current == Purpose::Preview {
                 *current = purpose;
             }
             return false;
@@ -807,17 +858,22 @@ impl CaptureQueue {
 
 /// PrintWindow can wait for the target's UI thread. Keep at most one worker per target
 /// and bound the total so a stalled window can't block Not Another Dock's own UI or spawn workers indefinitely.
-pub fn capture_soon(hwnd: HWND, notify: HWND, msg: u32, purpose: Purpose) {
-    if !CAPTURE_WINDOWS.load(Ordering::Relaxed) || crate::apps::is_dock_settings(hwnd) { return; }
+/// True when a worker will report back, including one already working for this window.
+pub fn capture_soon(hwnd: HWND, notify: HWND, msg: u32, purpose: Purpose) -> bool {
+    if !CAPTURE_WINDOWS.load(Ordering::Relaxed) || crate::apps::is_dock_settings(hwnd) { return false; }
     let pid = owner_pid(hwnd);
     // A window that has stopped responding would only tie up a worker.
     if pid == 0 || unsafe { IsIconic(hwnd).as_bool() || IsHungAppWindow(hwnd).as_bool() } {
-        return;
+        return false;
     }
     let (h, n) = (hwnd.0 as isize, notify.0 as isize);
-    if !CAPTURES.lock().unwrap().begin(h, purpose) {
-        return;
-    }
+    let generation = {
+        let mut queue = CAPTURES.lock().unwrap();
+        if !queue.begin(h, purpose) {
+            return queue.in_flight.contains_key(&h);
+        }
+        queue.generation
+    };
     let worker = std::thread::Builder::new().name("Harbor window capture".into()).spawn(move || {
         let hwnd = HWND(h as *mut _);
         let started = std::time::Instant::now();
@@ -830,6 +886,7 @@ pub fn capture_soon(hwnd: HWND, notify: HWND, msg: u32, purpose: Purpose) {
             s.taken = started;
         }
         let mut pending = CAPTURES.lock().unwrap();
+        if !pending.accept_completion(h, generation) { return; }
         if unsafe { PostMessageW(HWND(n as *mut _), msg, WPARAM(0), LPARAM(0)) }.is_ok() {
             // The message handler takes the same lock before reading the completion.
             pending.ready.push_back((h, pid, snap, started));
@@ -839,23 +896,37 @@ pub fn capture_soon(hwnd: HWND, notify: HWND, msg: u32, purpose: Purpose) {
     });
     if worker.is_err() {
         CAPTURES.lock().unwrap().in_flight.remove(&h);
+        return false;
+    }
+    true
+}
+
+/// Pick up a picture already taken before minimize, without waiting for PrintWindow.
+pub fn collect_press(hwnd: HWND) {
+    let taken = CAPTURES.lock().ok().and_then(|mut q| q.take_press(hwnd.0 as isize));
+    if let Some((pid, snap)) = taken
+        && owner_pid(hwnd) == pid && crate::premin::current(hwnd, snap.taken)
+        && newer(cached(hwnd, pid).map(|c| c.taken), snap.taken) {
+        keep(hwnd, pid, Arc::new(snap));
+        crate::minanim::log("minimize: collected window capture at event");
     }
 }
 
 /// Keeps a finished window-only capture on the main thread.
 pub fn take_ready() -> Option<(HWND, Purpose, bool)> {
-    let (h, pid, snap, purpose) = {
+    let (h, pid, snap, started, purpose) = {
         let mut pending = CAPTURES.lock().ok()?;
-        let (h, pid, snap, _) = pending.ready.pop_front()?;
+        let (h, pid, snap, started) = pending.ready.pop_front()?;
         let (purpose, _) = pending.in_flight.remove(&h)?;
-        (h, pid, snap, purpose)
+        (h, pid, snap, started, purpose)
     };
     let hwnd = HWND(h as *mut _);
-    if purpose == Purpose::PreMinimize && snap.as_ref().is_some_and(|s| !crate::premin::current(hwnd, s.taken)) {
-        // An earlier in-flight capture was promoted to PreMinimize. Retry
-        // once its worker slot is free, without blocking the input thread.
+    if let Purpose::PreMinimize(press) = purpose && !crate::premin::current(hwnd, started) {
+        // A promoted worker started before the press. Even a failed attempt belongs to
+        // the old tab: give the actual press its own chance once the slot is free.
         if owner_pid(hwnd) == pid && !unsafe { IsIconic(hwnd) }.as_bool() {
-            crate::premin_pressed(hwnd);
+            crate::minanim::log("minimize button: retrying pre-press capture");
+            crate::premin_pressed(hwnd, press);
         }
         return Some((hwnd, Purpose::Preview, false));
     }
@@ -956,6 +1027,7 @@ pub fn capture_before_minimize(hwnd: HWND, notify: HWND, msg: u32, wait: Duratio
 
 /// Pictures of several windows, a few at a time, waiting at most `wait` for them all. Main thread.
 pub fn capture_now(windows: &[HWND], notify: HWND, msg: u32, wait: Duration) -> Vec<(HWND, Arc<Snap>)> {
+    if !CAPTURE_WINDOWS.load(Ordering::Acquire) { return Vec::new(); }
     let until = Instant::now() + wait;
     let mut left = windows.to_vec();
     let mut taken = Vec::new();
@@ -1014,7 +1086,7 @@ fn is_blank(pixels: &[u8], w: usize) -> bool {
 unsafe fn grab(hwnd: HWND, area: Option<RECT>) -> Option<Snap> {
     unsafe {
         let from_screen = area.is_some();
-        if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() {
+        if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() || (!from_screen && capture_excluded(hwnd)) {
             return None;
         }
         let mut wr = RECT::default();
@@ -1374,6 +1446,29 @@ mod tests {
         assert_eq!(first_channels, [0, 2, 4, 6, 16, 18, 20, 22]);
     }
 
+    #[test]
+    fn disabling_capture_releases_live_frames_and_invalidates_unfinished_work() {
+        let mut cache = FrameCache::default();
+        let image = Arc::new(frame(640, 360, 7));
+        let weak = Arc::downgrade(&image);
+        cache.insert(1, 42, image, true);
+        assert_eq!(cache.pixel_bytes(), 640 * 360 * 4);
+        let mut queue = CaptureQueue::default();
+        assert!(queue.begin(1, Purpose::Preview));
+        assert!(queue.begin(2, Purpose::Foreground));
+        let old = queue.generation;
+        queue.ready.push_back((1, 42, Some(frame(100, 100, 7)), Instant::now()));
+        queue.disable(&mut cache);
+        assert!(weak.upgrade().is_none());
+        assert!(queue.ready.is_empty());
+        assert!(!queue.in_flight.contains_key(&1));
+        // A stuck worker still counts against the limit, even after re-enabling.
+        assert!(!queue.begin(2, Purpose::Preview));
+        assert!(!queue.accept_completion(2, old));
+        assert!(queue.begin(2, Purpose::Preview));
+        assert!(queue.accept_completion(2, queue.generation));
+    }
+
     fn frame(w: u32, h: u32, value: u8) -> Snap {
         Snap {
             pixels: vec![value; (w * h * 4) as usize],
@@ -1444,11 +1539,31 @@ mod tests {
     }
 
     #[test]
+    fn minimize_collects_only_its_completed_press() {
+        let mut q = CaptureQueue::default();
+        assert!(q.begin(1, Purpose::Preview));
+        assert!(q.begin(2, Purpose::PreMinimize(7)));
+        assert!(q.take_press(2).is_none());
+        for h in [1, 2] {
+            q.ready.push_back((h, h as u32, Some(frame(16, 12, 100)), Instant::now()));
+        }
+        assert!(q.take_press(1).is_none());
+        assert_eq!(q.take_press(2).unwrap().0, 2);
+        assert!(q.take_press(2).is_none());
+        assert!(q.in_flight.contains_key(&1) && !q.in_flight.contains_key(&2));
+        assert_eq!(q.ready.len(), 1);
+        assert_eq!(q.ready[0].0, 1);
+    }
+
+    #[test]
     fn capture_queue_deduplicates_targets_and_bounds_worker_count() {
         let mut queue = CaptureQueue::default();
         assert!(queue.begin(1, Purpose::Preview));
-        assert!(!queue.begin(1, Purpose::PreMinimize));
-        assert!(queue.in_flight[&1].0 == Purpose::PreMinimize);
+        assert!(!queue.begin(1, Purpose::PreMinimize(1)));
+        assert!(queue.in_flight[&1].0 == Purpose::PreMinimize(1));
+        assert!(!queue.begin(1, Purpose::PreMinimize(2)));
+        assert!(!queue.begin(1, Purpose::Foreground));
+        assert!(queue.in_flight[&1].0 == Purpose::PreMinimize(2));
         assert!(queue.begin(2, Purpose::Foreground));
         assert!(queue.begin(3, Purpose::Foreground));
         assert!(queue.begin(4, Purpose::Foreground));
@@ -1563,8 +1678,8 @@ mod tests {
         for key in 1..=CAPTURE_THREADS as isize {
             queue.in_flight.insert(key, (Purpose::Foreground, long_ago));
         }
-        assert!(!queue.begin(99, Purpose::PreMinimize));
+        assert!(!queue.begin(99, Purpose::PreMinimize(1)));
         queue.in_flight.remove(&1);
-        assert!(queue.begin(99, Purpose::PreMinimize));
+        assert!(queue.begin(99, Purpose::PreMinimize(1)));
     }
 }

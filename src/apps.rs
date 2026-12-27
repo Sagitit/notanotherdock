@@ -193,6 +193,17 @@ fn version_metadata_stays_inside_its_buffer() {
     assert!(version_bytes(&data, base + 1, usize::MAX).is_none());
 }
 
+/// Whether `exe` is the Windows program that draws the frame around Store apps' windows.
+pub fn frames_store_apps(exe: &str) -> bool {
+    file_name(exe).eq_ignore_ascii_case("ApplicationFrameHost.exe")
+}
+
+#[test]
+fn the_frame_around_store_apps_is_known_by_its_file() {
+    assert!(frames_store_apps(r"C:\Windows\System32\ApplicationFrameHost.exe"));
+    assert!(!frames_store_apps(r"C:\Apps\Notepad.exe"));
+}
+
 /// A friendly name for a program: its "File description", or else its file name.
 pub fn friendly_name(exe_path: &str) -> String {
     let fallback = || {
@@ -474,6 +485,23 @@ pub fn open_windows() -> Vec<HWND> {
     tops
 }
 
+/// The apps' windows that are minimized.
+pub fn minimized_windows() -> Vec<HWND> {
+    unsafe extern "system" fn look(hwnd: HWND, found: LPARAM) -> BOOL {
+        unsafe {
+            if IsIconic(hwnd).as_bool() && is_app_window(hwnd, std::process::id()) {
+                (*(found.0 as *mut Vec<HWND>)).push(hwnd);
+            }
+            TRUE
+        }
+    }
+    let mut found: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(look), LPARAM(&mut found as *mut _ as isize));
+    }
+    found
+}
+
 /// Has Win+D put `hwnd` away? A window that can't be minimized (one with a dialog open) stays, and
 /// the desktop comes up over it.
 pub fn put_away(hwnd: HWND) -> bool {
@@ -670,6 +698,56 @@ fn open_target(path: &str, args: &str, dir: &str, com: bool) -> std::result::Res
     }
 }
 
+/// The part before the colon, if this is an address some app has to take (and not a file, a
+/// folder or a place in the shell).
+fn scheme(target: &str) -> Option<&str> {
+    let (scheme, _) = target.split_once(':')?;
+    let named = scheme.len() > 1 && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+    (named && !scheme.eq_ignore_ascii_case("shell")).then_some(scheme)
+}
+
+/// What Windows says opens `of` (a scheme, or a file's ending).
+fn opener(of: &str, flags: ASSOCF, what: ASSOCSTR) -> Option<String> {
+    let of = HSTRING::from(of);
+    let mut out = [0u16; 600];
+    let mut len = out.len() as u32;
+    unsafe { AssocQueryStringW(flags, what, &of, w!("open"), PWSTR(out.as_mut_ptr()), &mut len).ok().ok()? };
+    let said = String::from_utf16_lossy(&out[..(len as usize).saturating_sub(1).min(out.len())]);
+    (!said.is_empty()).then_some(said)
+}
+
+/// True if there's an app for this address. (Without one, Windows answers with an error box.)
+pub fn has_app(target: &str) -> bool {
+    scheme(target).is_none_or(|s| opener(s, ASSOCF_IS_PROTOCOL, ASSOCSTR_FRIENDLYAPPNAME).is_some())
+}
+
+/// Starts the calendar app: Outlook's calendar, or whatever opens calendar files. False if this PC
+/// has neither.
+pub fn open_calendar_app() -> bool {
+    if has_app("outlookcal:") {
+        launch("outlookcal:", "");
+        return true;
+    }
+    if let Some(id) = opener(".ics", ASSOCF_NONE, ASSOCSTR_APPID) {
+        launch(&format!("{APPS_FOLDER}{id}"), "");
+        return true;
+    }
+    let exe = opener(".ics", ASSOCF_NONE, ASSOCSTR_EXECUTABLE).filter(|e| {
+        let name = std::path::Path::new(e).file_name().map(|n| n.to_string_lossy().to_lowercase());
+        name.is_some_and(|n| !["openwith.exe", "notepad.exe", "rundll32.exe", "launchwinapp.exe"].contains(&n.as_str()))
+    });
+    exe.inspect(|e| launch(e, "")).is_some()
+}
+
+#[test]
+fn only_addresses_are_asked_about() {
+    assert_eq!(scheme("ms-clock:"), Some("ms-clock"));
+    assert_eq!(scheme("https://example.org"), Some("https"));
+    assert_eq!(scheme(r"C:\Windows\explorer.exe"), None);
+    assert_eq!(scheme(r"shell:AppsFolder\x"), None);
+    assert_eq!(scheme("osk.exe"), None);
+}
+
 pub(crate) fn launch_in(path: &str, args: &str, dir: &str, success: impl FnOnce() + Send + 'static) {
     use crate::diagnostics::{self, Operation, Outcome};
     let explorer = std::path::Path::new(path).file_name()
@@ -750,6 +828,22 @@ pub fn minimize(engine: &std::rc::Rc<crate::gfx::Engine>, hwnd: HWND) {
         let _ = ShowWindow(hwnd, SW_MINIMIZE);
     }
     crate::minanim::after_minimize(hwnd, shown);
+}
+
+/// Switches to a window. A minimized one comes back out of its dock icon, if it has one.
+pub fn bring_back(engine: &std::rc::Rc<crate::gfx::Engine>, hwnd: HWND) {
+    if is_admin_window(hwnd) {
+        // (The dock may not restore it itself, but Windows does.)
+        unsafe { SwitchToThisWindow(hwnd, true) };
+        return;
+    }
+    if unsafe { IsIconic(hwnd) }.as_bool()
+        && let Some((icon, dock)) = crate::dock::restore_spot(hwnd)
+        && crate::minanim::restore(engine, hwnd, icon, dock)
+    {
+        return;
+    }
+    activate(hwnd);
 }
 
 pub fn close(hwnd: HWND) {
@@ -1397,15 +1491,33 @@ pub fn restore_minimized(exe: &str) -> bool {
     true
 }
 
-/// Ends the programs that own these windows straight away (the taskbar's "End task"), never
-/// the dock itself. Returns how many were ended.
+/// The program to end for a window. None if ending it would take more than its app with it: File
+/// Explorer is also the desktop and the taskbar, and one program shows every Store app's window.
+fn ends_with(hwnd: HWND) -> Option<u32> {
+    let owner = |h: HWND| {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        pid
+    };
+    let pid = owner(hwnd);
+    if class_name(hwnd) == "ApplicationFrameWindow" {
+        return hosted_core_window_pid(hwnd, pid);
+    }
+    (pid != owner(unsafe { GetShellWindow() })).then_some(pid)
+}
+
+/// Ends the programs of these windows straight away (the taskbar's "End task"), never the dock
+/// itself. A window whose program does more than its app is closed instead. Returns how many
+/// were ended.
 pub fn end_task(windows: &[HWND]) -> usize {
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
     let mut pids: Vec<u32> = windows
         .iter()
-        .map(|&h| {
-            let mut pid = 0u32;
-            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        .filter_map(|&h| {
+            let pid = ends_with(h);
+            if pid.is_none() {
+                close(h);
+            }
             pid
         })
         .filter(|&p| p != 0 && p != std::process::id())

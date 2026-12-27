@@ -3,6 +3,7 @@
 //! its own thread with its own drawing engine, before the dock itself starts (or instead of it),
 //! and does the work on another thread while a progress bar runs.
 
+use crate::gfx::{Formats as _};
 use crate::gfx::{Engine, Gfx, v2};
 use crate::settings::{Pal, apply_window_theme, inside, palette, rect, rgba, theme};
 use crate::setup::{Fonts, Painter, make_fonts, on_accent};
@@ -29,6 +30,8 @@ const WM_APP_FRAME: u32 = WM_APP + 60;
 /// The work finished (its result is in `Win::outcome`).
 const WM_APP_DONE: u32 = WM_APP + 61;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+
+mod a11y;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -67,6 +70,19 @@ enum Target {
     Secondary,
     Tertiary,
     Check,
+}
+
+fn primary_label(view: &View, kind: Kind) -> &'static str {
+    match (view, kind) {
+        (View::Ask, Kind::Install) => crate::lang::t("Install"),
+        (View::Ask, Kind::Update) => crate::lang::t("Update"),
+        (View::Ask, Kind::Uninstall) => crate::lang::t("Uninstall"),
+        _ => crate::lang::t("Close"),
+    }
+}
+
+fn secondary_label(kind: Kind) -> &'static str {
+    if kind == Kind::Uninstall { crate::lang::t("Cancel") } else { crate::lang::t("Just run it") }
 }
 
 struct Win {
@@ -256,7 +272,7 @@ impl Win {
         }
         self.fonts = Some(make_fonts(&self.dwrite, self.s)?);
         self.check_font = Some(unsafe {
-            self.dwrite.CreateTextFormat(w!("Segoe Fluent Icons"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * self.s, w!("en-us"))?
+            self.dwrite.text_format(w!("Segoe Fluent Icons"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * self.s, crate::lang::locale())?
         });
         Ok(())
     }
@@ -352,7 +368,7 @@ impl Win {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             }
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(delete))).unwrap_or_else(|_| Err("Something went wrong.".into()));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(delete))).unwrap_or_else(|_| Err(crate::lang::t("Something went wrong.").into()));
             if let Ok(mut o) = outcome.lock() {
                 *o = Some(r);
             }
@@ -372,7 +388,7 @@ impl Win {
     fn on_done(&mut self) -> bool {
         self.frames.stop();
         self.focus = Target::Primary;
-        let r = self.outcome.lock().ok().and_then(|mut o| o.take()).unwrap_or(Err("Something went wrong.".into()));
+        let r = self.outcome.lock().ok().and_then(|mut o| o.take()).unwrap_or(Err(crate::lang::t("Something went wrong.").into()));
         match r {
             Ok(()) if self.kind == Kind::Uninstall => {
                 self.view = View::Finished;
@@ -399,23 +415,23 @@ impl Win {
         let v = &self.version;
         let (title, sub) = match (&self.view, self.kind) {
             (View::Ask, Kind::Install) => (
-                "Install Not Another Dock".to_string(),
-                "After installation, choose a look and decide whether to keep the Windows taskbar.".to_string(),
+                crate::lang::t("Install Not Another Dock").to_string(),
+                crate::lang::t("After installation, choose a look and decide whether to keep the Windows taskbar.").to_string(),
             ),
             (View::Ask, Kind::Update) => (
-                format!("Update to version {v}"),
-                "The dock will close briefly and reopen with your pinned apps and settings.".to_string(),
+                crate::lang::tf("Update to version {v}", &[&(v)]),
+                crate::lang::t("The dock will close briefly and reopen with your pinned apps and settings.").to_string(),
             ),
             (View::Ask, Kind::Uninstall) => (
-                "Uninstall Not Another Dock".to_string(),
-                "This removes Not Another Dock from this PC and brings back the Windows taskbar.".to_string(),
+                crate::lang::t("Uninstall Not Another Dock").to_string(),
+                crate::lang::t("This removes Not Another Dock from this PC and brings back the Windows taskbar.").to_string(),
             ),
-            (View::Working, Kind::Install) => ("Installing\u{2026}".to_string(), "This only takes a moment.".to_string()),
-            (View::Working, Kind::Update) => ("Updating\u{2026}".to_string(), "Not Another Dock closes for a moment and starts again.".to_string()),
-            (View::Working, Kind::Uninstall) => ("Uninstalling\u{2026}".to_string(), "This only takes a moment.".to_string()),
-            (View::Finished, _) => ("Not Another Dock is uninstalled".to_string(), "Thanks for trying it. The Windows taskbar is back.".to_string()),
-            (View::Failed(e), Kind::Uninstall) => ("Couldn't uninstall Not Another Dock".to_string(), e.clone()),
-            (View::Failed(e), _) => ("Couldn't install Not Another Dock".to_string(), e.clone()),
+            (View::Working, Kind::Install) => (crate::lang::t("Installing\u{2026}").to_string(), crate::lang::t("This only takes a moment.").to_string()),
+            (View::Working, Kind::Update) => (crate::lang::t("Updating\u{2026}").to_string(), crate::lang::t("Not Another Dock closes for a moment and starts again.").to_string()),
+            (View::Working, Kind::Uninstall) => (crate::lang::t("Uninstalling\u{2026}").to_string(), crate::lang::t("This only takes a moment.").to_string()),
+            (View::Finished, _) => (crate::lang::t("Not Another Dock is uninstalled").to_string(), crate::lang::t("Thanks for trying it. The Windows taskbar is back.").to_string()),
+            (View::Failed(e), Kind::Uninstall) => (crate::lang::t("Couldn't uninstall Not Another Dock").to_string(), e.clone()),
+            (View::Failed(e), _) => (crate::lang::t("Couldn't install Not Another Dock").to_string(), e.clone()),
         };
         (title, sub)
     }
@@ -429,7 +445,7 @@ impl Win {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
             ctx.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
@@ -467,9 +483,9 @@ impl Win {
                         p.stroke_rr(bx, 4.0 * s, pal.strong, 1.0, s.max(1.0).round())?;
                     }
                     let tx = card.left + 54.0 * s;
-                    p.text("Also delete my settings", &f.body, rect(tx, card.top + 14.0 * s, card.right - 16.0 * s, card.top + 34.0 * s), pal.text, 1.0, false)?;
+                    p.text(crate::lang::t("Also delete my settings"), &f.body, rect(tx, card.top + 14.0 * s, card.right - 16.0 * s, card.top + 34.0 * s), pal.text, 1.0, false)?;
                     p.text(
-                        "Your look, pinned apps and other choices. Leave this off to keep them for next time.",
+                        crate::lang::t("Your look, pinned apps and other choices. Leave this off to keep them for next time."),
                         &f.caption,
                         rect(tx, card.top + 34.0 * s, card.right - 16.0 * s, card.bottom - 6.0 * s),
                         pal.text2,
@@ -483,7 +499,7 @@ impl Win {
                 if self.view == View::Ask && self.kind != Kind::Uninstall && bottom - top > 146.*s {
                     let card = rect(left, bottom - 64.*s, right, bottom);
                     p.fill_rr(card, 8.*s, pal.card, 1.)?;
-                    let label = if self.kind == Kind::Install { "Only for your Windows account" } else { "Update in place" };
+                    let label = if self.kind == Kind::Install { crate::lang::t("Only for your Windows account") } else { crate::lang::t("Update in place") };
                     p.text(label, &f.body, rect(left+16.*s,card.top+10.*s,right-16.*s,card.top+32.*s),pal.text,1.,false)?;
                     p.text("%LOCALAPPDATA%\\Programs\\Harbor Dock", &f.caption,
                         rect(left+16.*s,card.top+34.*s,right-16.*s,bottom-6.*s),pal.text2,1.,false)?;
@@ -515,23 +531,18 @@ impl Win {
                         p.fill_rr(rect(x0, track.top, x1, track.bottom), 1.5 * s, pal.accent, 1.0)?;
                     }
                 } else {
-                    let primary_label = match (&self.view, self.kind) {
-                        (View::Ask, Kind::Install) => "Install",
-                        (View::Ask, Kind::Update) => "Update",
-                        (View::Ask, Kind::Uninstall) => "Uninstall",
-                        _ => "Close",
-                    };
+                    let primary_label = primary_label(&self.view, self.kind);
                     let primary = rect(right - 130.0 * s, cy - bh / 2.0, right, cy + bh / 2.0);
                     p.accent_button(primary, primary_label, self.hover == Some(Target::Primary), self.pressed == Some(Target::Primary), self.dark)?;
                     hits.push((primary, Target::Primary));
                     if self.view == View::Ask {
-                        let secondary_label = if self.kind == Kind::Uninstall { "Cancel" } else { "Just run it" };
+                        let secondary_label = secondary_label(self.kind);
                         let secondary = rect(primary.left - 8.0 * s - 120.0 * s, primary.top, primary.left - 8.0 * s, primary.bottom);
                         p.button(secondary, secondary_label, self.hover == Some(Target::Secondary), self.pressed == Some(Target::Secondary), false)?;
                         hits.push((secondary, Target::Secondary));
                         if self.kind != Kind::Uninstall {
                             let cancel = rect(left - 12.0 * s, primary.top, left - 12.0 * s + 90.0 * s, primary.bottom);
-                            p.button(cancel, "Cancel", self.hover == Some(Target::Tertiary), self.pressed == Some(Target::Tertiary), true)?;
+                            p.button(cancel, crate::lang::t("Cancel"), self.hover == Some(Target::Tertiary), self.pressed == Some(Target::Tertiary), true)?;
                             hits.push((cancel, Target::Tertiary));
                         }
                     }
@@ -567,6 +578,9 @@ fn close(hwnd: HWND) {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
+        return done;
+    }
     unsafe {
         match msg {
             WM_SIZE => {

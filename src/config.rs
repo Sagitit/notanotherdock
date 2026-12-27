@@ -7,6 +7,21 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Edge { #[default] Bottom, Left, Right }
 
+/// How the dock's widgets and what they open look. `Soft` and `SoftGlass` are liquid glass's own: in
+/// colour, or on the glass (see `Config::dock_look`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WidgetStyle { #[default] Board, Flyouts, Tiles, Soft, SoftGlass }
+
+impl WidgetStyle {
+    pub const ALL: [(Self, &'static str, &'static str); 3] = [(Self::Board, "board", crate::lang::nt!("Board")), (Self::Flyouts, "flyouts", crate::lang::nt!("Flyouts")), (Self::Tiles, "tiles", crate::lang::nt!("Tiles"))];
+    pub fn key(self) -> &'static str {
+        Self::ALL.iter().find(|s| s.0 == self).map_or("board", |s| s.1)
+    }
+    pub fn from_key(key: &str) -> Self {
+        Self::ALL.iter().find(|s| s.1.eq_ignore_ascii_case(key.trim())).map_or(Self::Board, |s| s.0)
+    }
+}
+
 impl Edge {
     pub fn side(self) -> bool { self != Self::Bottom }
     pub fn key(self) -> &'static str {
@@ -40,6 +55,8 @@ pub struct Config {
     pub status: StatusConfig,
     #[serde(flatten)]
     pub widgets: WidgetsConfig,
+    #[serde(flatten)]
+    pub top_bar: BarConfig,
     #[serde(default)]
     /// Your pinned apps, in order.
     pub pinned: Vec<PinnedApp>,
@@ -250,6 +267,21 @@ mod tests {
     }
 }
 
+impl AppearanceConfig {
+    /// Liquid glass's own sliders are where they started.
+    pub fn liquid_as_made(&self) -> bool {
+        let mut made = self.clone();
+        made.reset_liquid();
+        made == *self
+    }
+
+    /// Puts liquid glass's own sliders back to where they started, and nothing else.
+    pub fn reset_liquid(&mut self) {
+        let AppearanceConfig { liquid_bend, liquid_blur, liquid_vivid, liquid_dark, liquid_rim, .. } = Self::default();
+        *self = AppearanceConfig { liquid_bend, liquid_blur, liquid_vivid, liquid_dark, liquid_rim, ..self.clone() };
+    }
+}
+
 impl Config {
     pub const MAX_PILL_SPACING: f32 = 40.0;
 
@@ -275,11 +307,36 @@ impl Config {
     /// Loads the config, creating a default one (seeded from the taskbar's pins) on first run.
     /// Returns the config and the raw text it was loaded from.
     pub fn load() -> (Config, String) {
-        let path = config_path();
-        match std::fs::read_to_string(&path) {
+        let mut read = std::fs::read_to_string(config_path());
+        // It's there but can't be read: the settings from before stay.
+        if let Some(last) = read.as_ref().is_err_and(|e| e.kind() != io::ErrorKind::NotFound).then(last_good).flatten() {
+            // (In use for a moment is no fault: it's read again soon.)
+            if !read.as_ref().is_err_and(held_up) {
+                crate::diagnostics::fault(crate::diagnostics::Fault::SettingsRead);
+            }
+            return last;
+        }
+        if read.as_ref().is_err_and(held_up) {
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                read = std::fs::read_to_string(config_path());
+                if !read.as_ref().is_err_and(held_up) {
+                    break;
+                }
+            }
+        }
+        Self::loaded(read)
+    }
+
+    fn loaded(read: io::Result<String>) -> (Config, String) {
+        match read {
             // Some editors put an invisible byte-order mark at the start; JSON readers reject it.
             Ok(text) => match serde_json::from_str::<Config>(text.trim_start_matches('\u{feff}')) {
-                Ok(cfg) => (cfg.sanitized(), text),
+                Ok(cfg) => {
+                    let cfg = cfg.sanitized();
+                    keep_good(&cfg, &text);
+                    (cfg, text)
+                }
                 // A typo in the file must not kill the dock: keep defaults but don't overwrite the file.
                 // Damaged (say, by a power cut): the copy from the save before, else defaults.
                 Err(_) => {
@@ -303,6 +360,7 @@ impl Config {
 
     pub fn save_checked(&self, revision: &str, durable: bool, committed: Option<&str>) -> io::Result<String> {
         self.checked_at(&config_path(), revision, durable, committed)
+            .inspect(|text| keep_good(self, text))
             .inspect_err(|_| { crate::diagnostics::fault(crate::diagnostics::Fault::SettingsSave); })
     }
 
@@ -317,7 +375,7 @@ impl Config {
         match may_save(disk.as_deref(), revision) {
             SaveCheck::ChangedElsewhere => {
                 crate::diagnostics::fault(crate::diagnostics::Fault::SettingsConflict);
-                Err(io::Error::other("Settings changed elsewhere. Reloaded the file. Please repeat your change."))
+                Err(io::Error::other(crate::lang::t("Settings changed elsewhere. Reloaded the file. Please repeat your change.")))
             }
             SaveCheck::Broken => Err(io::Error::other("Fix config.json before saving. The file has been preserved.")),
             SaveCheck::Ok => self.save_with(path, durable, committed),
@@ -363,12 +421,18 @@ impl Config {
     fn sanitized(self) -> Config {
         let cfg = self.normalized();
         crate::motion::apply(&cfg.animation);
+        crate::motion::set_soft(cfg.glass().liquid);
         crate::settings::set_icon_theme(&cfg.appearance.icon_theme);
         cfg
     }
 
     // Validating a file in the picker must not apply it before confirmation.
     pub(crate) fn normalized(mut self) -> Config {
+        // "Clear glass" is no longer offered: its dock gets the plain glass.
+        let background = self.appearance.background_color.trim().to_ascii_lowercase();
+        if background.starts_with("#ffffff") && parse_color(&background, DARK_GLASS).3 < 96 {
+            self.appearance.background_color = "system".into();
+        }
         // Earlier menus allowed both flags and silently ignored the reservation.
         self.set_reserved(self.layout.reserve_space);
         // Older builds could leave a single launcher wrapped in a dock folder.
@@ -405,12 +469,15 @@ impl Config {
 
     /// How long the dock's icon animations take, with the overall speed (0 = none).
     pub fn dock_ms(&self) -> u32 {
+        if crate::motion::still() {
+            return 0;
+        }
         crate::motion::scaled(self.animation.animation_ms as f32, self.animation.anim_speed, 100.0).round() as u32
     }
 
     /// Whether app icons bounce on launch.
     pub fn bounces(&self) -> bool {
-        self.animation.bounce_on_launch && !self.animation.reduce_motion
+        self.animation.bounce_on_launch && !self.animation.reduce_motion && !crate::motion::still()
     }
 
     /// The magic-lamp minimize (off with Reduce motion: windows just shrink into their icon).
@@ -485,10 +552,50 @@ pub(crate) fn write_atomic_bytes(path: &Path, bytes: &[u8], durable: bool) -> io
 pub fn report_save_error(owner: windows::Win32::Foundation::HWND, error: &io::Error) {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
     use windows::core::{HSTRING, w};
-    let message = HSTRING::from(format!("Not Another Dock couldn't save the settings.\n\n{}\n{error}", config_path().display()));
+    let message = HSTRING::from(crate::lang::tf("Not Another Dock couldn't save the settings.\n\n{}\n{error}", &[&(config_path().display()), &(error)]));
     unsafe {
         MessageBoxW(owner, &message, w!("Not Another Dock"), MB_ICONERROR);
     }
+}
+
+/// Another program (a backup, a sync) has the settings file open: it can be read again soon.
+fn held_up(error: &io::Error) -> bool {
+    use windows::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+    error.raw_os_error().is_some_and(|code| [ERROR_SHARING_VIOLATION.0, ERROR_LOCK_VIOLATION.0].contains(&(code as u32)))
+}
+
+/// The settings file can't be read just now: whoever follows it should look again shortly.
+pub fn busy() -> bool {
+    std::fs::File::open(config_path()).is_err_and(|e| held_up(&e))
+}
+
+/// The settings last read, and the text they came from.
+static LAST_GOOD: std::sync::Mutex<Option<(Config, String)>> = std::sync::Mutex::new(None);
+
+fn last_good() -> Option<(Config, String)> {
+    LAST_GOOD.lock().ok()?.clone()
+}
+
+fn keep_good(cfg: &Config, text: &str) {
+    if let Ok(mut last) = LAST_GOOD.lock() {
+        if last.as_ref().is_none_or(|l| l.1 != text) {
+            *last = Some((cfg.clone(), text.to_string()));
+        }
+    }
+}
+
+#[test]
+fn a_file_in_use_is_not_a_missing_or_damaged_one() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(format!("hd-config-in-use-{}", std::process::id()));
+    std::fs::write(&path, "{}").unwrap();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    assert!(held_up(&std::fs::read_to_string(&path).unwrap_err()));
+    drop(held);
+    std::fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+    assert!(!held_up(&std::fs::read_to_string(&path).unwrap_err()));
+    std::fs::remove_file(&path).unwrap();
+    assert!(!held_up(&std::fs::read_to_string(&path).unwrap_err()));
 }
 
 fn backup() -> Option<Config> {
@@ -523,6 +630,25 @@ pub struct Glass {
     pub light: bool,
 }
 
+impl Glass {
+    /// Nothing shows through it. `colour`: in place of its own.
+    fn opaque(self, colour: Option<(u8, u8, u8)>, light: bool) -> Glass {
+        let (r, g, b) = colour.unwrap_or((self.tint.0, self.tint.1, self.tint.2));
+        Glass { tint: (r, g, b, 255), blur: false, grain: false, mica: false, light, ..self }
+    }
+}
+
+#[test]
+fn opaque_glass_keeps_its_look_and_hides_whats_behind() {
+    let mut cfg = Config::default();
+    cfg.appearance.background_color = "liquid".into();
+    let (clear, again) = (cfg.glass(), cfg.glass());
+    let light = clear.light;
+    let solid = clear.opaque(None, light);
+    assert_eq!((solid.tint.3, solid.blur, solid.liquid), (255, false, true));
+    assert_eq!(again.opaque(Some((0, 0, 0)), false).tint, (0, 0, 0, 255));
+}
+
 #[test]
 fn glass_modes_are_independent_of_material_and_icons() {
     let mut cfg = Config::default();
@@ -536,6 +662,19 @@ fn glass_modes_are_independent_of_material_and_icons() {
             assert_eq!((g.grain, g.mica, g.liquid), (material == "acrylic", material == "mica", material == "liquid"));
             assert_eq!(cfg.appearance.icon_theme, "dark");
         }
+    }
+}
+
+#[test]
+fn clear_glass_becomes_the_plain_glass() {
+    let with = |c: &str| {
+        let mut cfg = Config::default();
+        cfg.appearance.background_color = c.into();
+        cfg.normalized().appearance.background_color
+    };
+    assert_eq!(with("#FFFFFF14"), "system");
+    for kept in ["#F2F2F799", "#1C1C1E66", "#000000FF", "liquid", "acrylic", "#FFFFFFC0"] {
+        assert_eq!(with(kept), kept);
     }
 }
 
@@ -556,12 +695,48 @@ impl Config {
         }
     }
 
+    /// The bar along the top is on. It shows the widgets, the clock and the tray icons, so the
+    /// dock doesn't.
+    pub fn bar(&self) -> bool {
+        self.appearance.top_bar && self.glass().liquid
+    }
+
+    /// The tray icons show somewhere: in the dock or in the bar along the top.
+    pub fn shows_tray(&self) -> bool {
+        self.status.status_area || self.bar()
+    }
+
+    /// The style of the dock's widgets. None: liquid glass, which keeps its own.
+    pub fn widget_look(&self) -> Option<WidgetStyle> {
+        (!self.glass().liquid).then(|| WidgetStyle::from_key(&self.widgets.widget_style))
+    }
+
+    /// The same for the widgets themselves, which with liquid glass have looks of their own in a dock
+    /// at the bottom.
+    pub fn dock_look(&self) -> Option<WidgetStyle> {
+        self.widget_look().or_else(|| {
+            (!self.layout.dock_edge.side()).then_some(if self.liquid_colour() { WidgetStyle::Soft } else { WidgetStyle::SoftGlass })
+        })
+    }
+
+    /// Liquid glass's widgets have a colour of their own, instead of standing on the glass.
+    pub fn liquid_colour(&self) -> bool {
+        !self.widgets.liquid_widgets.trim().eq_ignore_ascii_case("glass")
+    }
+
+    /// Which background it has, whatever its colour's opacity: going to another one is a big
+    /// change, that fades over.
+    pub fn background_kind(&self) -> String {
+        let kind = self.appearance.background_color.trim().to_ascii_lowercase();
+        if kind.starts_with('#') { kind.chars().take(7).collect() } else { kind }
+    }
+
     pub fn glass(&self) -> Glass {
-        let dark = match self.glass_mode() {
+        let dark = crate::access::contrast().unwrap_or_else(|| match self.glass_mode() {
             "light" => false,
             "dark" => true,
             _ => crate::tiles::dark_mode(),
-        };
+        });
         let border = parse_color(&self.appearance.border_color, (255, 255, 255, 46));
         let kind = self.appearance.background_color.trim().to_ascii_lowercase();
         let (tint, liquid) = match kind.as_str() {
@@ -589,7 +764,13 @@ impl Config {
         let (grain, mica) = (kind == "acrylic", kind == "mica");
         let preset = matches!(kind.get(..7), Some("#ffffff" | "#000000" | "#1c1c1e" | "#f2f2f7"));
         let light = if liquid || (preset && !self.appearance.glass_theme.is_empty()) { !dark } else { light };
-        Glass { tint, border, blur: (self.appearance.background_blur || liquid || grain) && !mica, liquid, grain, mica, light }
+        let glass = Glass { tint, border, blur: (self.appearance.background_blur || liquid || grain) && !mica, liquid, grain, mica, light };
+        // Windows' "Transparency effects" off, or a contrast theme: the same look, nothing through it.
+        match crate::access::contrast() {
+            Some(dark) => glass.opaque(Some(if dark { (0, 0, 0) } else { (255, 255, 255) }), !dark),
+            None if crate::access::opaque() => glass.opaque(None, light),
+            None => glass,
+        }
     }
 }
 
@@ -630,7 +811,7 @@ pub fn write_help_file() {
     let help = r##"NOT ANOTHER DOCK - HOW TO CUSTOMIZE
 ================================
 
-Right-click the dock and choose "Settings..." for the settings window, or edit this file (config.json).
+Right-click the dock and choose crate::lang::t("Settings...") for the settings window, or edit this file (config.json).
 Change a value, save the file, and the dock updates instantly.
 If you make a typo the dock keeps working with default settings until you fix it.
 
@@ -692,12 +873,12 @@ SETTINGS
   hover_glide        Slide highlights between controls and apps (default true).
   auto_hide          true/false: slide the dock away when you're not using it. Push the mouse
                      to the bottom edge of the screen to bring it back.
-                     (Also in the right-click menu: "Auto-hide dock".)
+                     (Also in the right-click menu: crate::lang::t("Auto-hide dock").)
   auto_hide_delay_ms How long to wait before hiding after the mouse leaves. 400 = default.
   smart_hide         true/false (default true). With auto_hide on, only hide when a window is
                      in the dock's way, e.g. a maximized app. When nothing covers the dock it
                      stays visible. false = always hide when the mouse leaves.
-                     (Also in the right-click menu: "Only hide when a window is in the way".)
+                     (Also in the right-click menu: crate::lang::t("Only hide when a window is in the way").)
   icon_shape         Give every app icon the same outline:
                        "squircle"  smooth rounded square (default)
                        "rounded"   classic rounded square
@@ -725,21 +906,21 @@ SETTINGS
                        "plain"     no colour: white, black and greys
                        "accent"    tones of the Windows accent colour (like tinted phone icons)
                        "app"       each app in tones of its own colour
-                     (Also in Settings, Appearance: "Glyph colour".)
+                     (Also in Settings, Appearance: crate::lang::t("Glyph colour").)
   hide_taskbar       true/false: hide the Windows taskbar while the dock runs. It comes back
                      when you quit the dock or turn this off.
-                     (Also in the right-click menu: "Hide Windows taskbar".)
+                     (Also in the right-click menu: crate::lang::t("Hide Windows taskbar").)
   memory_only_previews  Keep window images in RAM only and clear disk previews (default true).
   window_previews    true/false (default true): rest the mouse on an open app to see a live
                      picture of each of its windows. Click one to switch to it, or its x to
-                     close it. (Also in the right-click menu: "Show window previews".)
-  end_task           true/false (default true): "End task" in an open app's right-click menu,
+                     close it. (Also in the right-click menu: crate::lang::t("Show window previews").)
+  end_task           true/false (default true): crate::lang::t("End task") in an open app's right-click menu,
                      which ends the app straight away (unsaved work is lost), like the
                      Windows taskbar's.
   magic_lamp         true/false (default true): minimizing a window bends it into a funnel that
                      pours into its dock icon, and restoring pours it back out (like Compiz's
                      magic lamp). Off: windows shrink straight into the icon instead.
-                     (Also in the right-click menu: "Magic-lamp minimize effect".)
+                     (Also in the right-click menu: crate::lang::t("Magic-lamp minimize effect").)
   lamp_style         How it looks: "scale" (default; the window shrinks straight into its icon)
                      or "genie" (it bends into a funnel and pours in).
   oled_care          true/false (default false): for OLED screens. The dock (with the clock and
@@ -751,10 +932,12 @@ SETTINGS
                      sound and battery icons at the right end of the dock. Click the clock for
                      notifications and the calendar, the network/sound/battery icons for Quick
                      Settings, and tray icons as on the taskbar. Scroll on them to change volume.
-                     (Also in the right-click menu: "Show clock and tray".)
+                     (Also in the right-click menu: crate::lang::t("Show clock and tray").)
   native_tray_menus  Keep apps' original tray commands and submenus instead of glass menus
                      (default false).
   clock_seconds      true/false (default false): show seconds in the clock.
+  keyboard_language  true/false (default true): with two or more keyboard languages, show the
+                     one in use next to the clock. Click it to switch.
   stack_status_icons true/false (default true): on a side dock, stack the network, sound and
                      battery icons one above the other, bigger, instead of in one row.
   now_playing        true/false (default true): what's playing in any music or video app
@@ -774,19 +957,38 @@ SETTINGS
   widget_forms       The detail level or number of values selected with a resize grip.
   widget_widths      Widths you sized widgets to, e.g. {"music": 260}. Leave a widget out to fit
                      its content. Easier: drag a widget's outer edge.
+  widget_priority    The widgets you sized, the last first: when there isn't room for them all,
+                     the others give way to it.
+  widget_first       Which of its items each widget starts with: the one you scrolled to.
+  clock_cities       the Clock card's cities (1-4), as "Name|Windows time zone"; clock_small_city
+                     the small clock's (empty: the time here)
   weather            true/false (default false): weather widget. weather_city = your city,
                      weather_fahrenheit = true for °F.
   resources          true/false (default false): CPU and memory widget. resources_cpu,
                      resources_memory, resources_gpu, resources_network choose what it shows.
   stocks             true/false (default false): stocks widget. stocks_symbols = "AAPL, MSFT".
-  battery_hub        true/false (default false): BatteryHub widget (your wireless devices'
-                     batteries, from the BatteryHub app).
+  stocks_scroll      true/false (default false): when the stocks don't all fit, move on to the
+                     next by itself (not with animations off).
+  battery_hub        true/false (default false): Batteries widget (your wireless devices'
+                     batteries: Bluetooth ones, others from the BatteryHub app).
+  battery_names      names given to devices, by id.
+  battery_shown      devices shown (true) or left out (false), by id.
   battery_hub_hidden true/false (default true): also show devices you hid in BatteryHub.
+  battery_motion     true/false (default true): bubbles while charging and the levels' gentle
+                     movement. Also still with Windows' crate::lang::t("Animation effects") off.
   steam_downloads    true/false (default false): downloads widget (shows while a game
                      downloads or updates, or a browser downloads a file).
   downloads_browsers true/false (default true): browser downloads in it too.
   claude_usage_signin true/false (default true): the Claude usage widget asks Anthropic for
                      your plan's usage with the Claude Code sign-in on this PC.
+  center_widgets     The widgets in the notification center (liquid glass), in order, with their
+                     size, e.g. ["calendar-medium", "clock-small"]. Easier: Edit Widgets there.
+                     One that's on the dock or the top bar isn't shown there as well.
+  desktop_widgets    The widgets on the desktop, each with its place on the screens, e.g.
+                     ["clock-small@1600,60"]. Easier: drag one there.
+  move_hint_seen     true once the note about moving widgets has been closed.
+  calendar_links     Private calendar links (iCal addresses) its calendar shows events from,
+                     separated by commas. Whoever has such a link can read that calendar.
   tip_delay_ms      How long to rest the mouse on the clock or a tray icon before its label
                      shows, in ms. 500 = default, 0 = straight away.
   qs_brightness      true/false: brightness sliders in Quick Settings (for screens that allow it).
@@ -801,7 +1003,7 @@ SETTINGS
   preview_title_bold true/false (default true): bold window titles over the previews.
   display            Which screen(s) get a dock: "main", "all", or a display number such as "2"
                      (displays are numbered left to right). Easier: right-click the dock and use
-                     "Show dock on".
+                     crate::lang::t("Show dock on").
   only_this_display_apps
                      true/false: with a dock on every display, each dock only shows apps whose
                      windows are on that display (pinned apps always show).
@@ -811,7 +1013,7 @@ SETTINGS
                      to open it, right-click to empty it, drop files on it to recycle them.
 
 PINNED APPS
-  Easiest: right-click any open app on the dock and choose "Keep in dock", or drag a
+  Easiest: right-click any open app on the dock and choose crate::lang::t("Keep in dock"), or drag a
   file, shortcut or app from Explorer, the desktop or Start onto the dock.
   Or edit the "pinned" list. Each entry has a "name" and a "path":
     {"name": "Notepad", "path": "C:\\Windows\\notepad.exe"}
@@ -893,6 +1095,7 @@ mod compatibility {
         let saved: Value = serde_json::from_str(&serde_json::to_string(&sparse).unwrap()).unwrap();
         for (key, value) in old.as_object().unwrap() {
             if key == "memory_only_previews" { continue; } // Deliberate privacy default change.
+            if key.starts_with("liquid_") { continue; } // Liquid glass was redrawn: its defaults changed on purpose.
             assert_eq!(saved.get(key), Some(value), "{key}");
         }
     }

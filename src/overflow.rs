@@ -1,6 +1,7 @@
 //! The tray overflow: the small acrylic panel above the dock's "^" button with the tray icons
 //! Windows doesn't show next to the clock, like the taskbar's "Show hidden icons".
 
+use crate::gfx::{Upright as _, Formats as _};
 use crate::gfx::{Engine, Gfx, v2};
 use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
@@ -21,6 +22,8 @@ use windows::UI::Color;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
+
+mod a11y;
 
 const CELL: f32 = 40.0;
 const PAD: f32 = 8.0;
@@ -60,6 +63,8 @@ struct Overflow {
     zone: RECT,
     dock_top: i32,
     s: f32,
+    /// The soft look that goes with liquid glass.
+    soft: bool,
     cols: usize,
     tracking: bool,
     /// Where the left button went down (window pixels).
@@ -101,9 +106,14 @@ pub fn is_open() -> bool {
     WIN.with(|w| w.try_borrow().ok().is_some_and(|w| w.as_ref().is_some_and(|o| o.open)))
 }
 
-/// Where the panel is on screen, while it's open.
-pub fn panel() -> Option<RECT> {
-    with(|o| o.open.then(|| o.stage.panel())).flatten()
+/// Where the panel is on screen, while it's open, and whether it hangs from the bar at the top.
+pub fn panel() -> Option<(RECT, bool)> {
+    with(|o| o.open.then(|| (o.stage.panel(), o.hangs()))).flatten()
+}
+
+/// The "^" button the panel opened from, on screen.
+pub fn button() -> Option<RECT> {
+    with(|o| o.open.then(|| o.stage.from())).flatten()
 }
 
 /// The "^" button was clicked. The panel grows out of `from`, the button on screen.
@@ -136,7 +146,25 @@ fn hidden_icons() -> Vec<crate::tray::Shown> {
     crate::tray::visible().into_iter().filter(|t| !t.promoted).collect()
 }
 
+/// Calls off a press or a drag that was going on (the panel is closing, or the mouse was taken).
+fn let_go() {
+    let Some((hwnd, dragged)) = with(|o| {
+        o.down = None;
+        o.pressed = None;
+        (o.hwnd, o.dragging.take().is_some())
+    }) else { return };
+    if dragged {
+        crate::ghost::drop(false);
+    }
+    unsafe {
+        if GetCapture() == hwnd {
+            let _ = ReleaseCapture();
+        }
+    }
+}
+
 pub fn close() {
+    let_go();
     // Sinks back into the dock, then the window goes.
     let h = with(|o| {
         if !o.open {
@@ -184,6 +212,8 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         unsafe {
             let _ = KillTimer(o.hwnd, TIMER_HIDE);
         }
+        // With liquid glass it comes out of its button and goes back into it, like the other panels.
+        o.stage.how = crate::morph::How::Rise;
         o.stage.grow(o.hwnd, &o.gfx.compositor, &o.glass(), true);
         o.hwnd
     });
@@ -275,6 +305,7 @@ fn create(engine: &Rc<Engine>) -> Option<Overflow> {
             zone: RECT::default(),
             dock_top: 0,
             s: 1.0,
+            soft: false,
             cols: 1,
             tracking: false,
             down: None,
@@ -319,7 +350,8 @@ impl Overflow {
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             let (dark, _) = crate::settings::theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
-            let _ = self.round.fit(&self.gfx, &self.panel, RADIUS * s, s.max(1.0).round(), edge);
+            self.soft = crate::settings::soft_look();
+            let _ = self.round.fit(&self.gfx, &self.panel, crate::settings::panel_round(RADIUS) * s, s.max(1.0).round(), edge);
             moved
         }
     }
@@ -354,6 +386,11 @@ impl Overflow {
         ((r.right - r.left) as f32, (r.bottom - r.top) as f32)
     }
 
+    /// Opened from the bar at the top, whose bottom is `dock_top`.
+    fn hangs(&self) -> bool {
+        self.zone.bottom == self.dock_top
+    }
+
     fn hit(&self, x: f32, y: f32) -> Option<usize> {
         let (w, _) = self.size();
         (0..self.icons.len()).find(|&i| {
@@ -374,7 +411,7 @@ impl Overflow {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
@@ -382,11 +419,19 @@ impl Overflow {
                 let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a }, None);
                 if let Some(i) = self.hover {
                     let r = self.cell_rect(i, w);
-                    let a = if self.pressed == Some(i) { if dark { 0.04 } else { 0.024 } } else if dark { 0.08 } else { 0.05 };
+                    let held = self.pressed == Some(i);
+                    let a = if held { if dark { 0.04 } else { 0.024 } } else if dark { 0.08 } else { 0.05 };
                     let inset = 2.0 * s;
+                    // The soft look: the accent colour, rounder (a little see-through while held).
+                    let (fill, round) = if self.soft {
+                        let accent = crate::settings::soft_accent(dark);
+                        (ctx.CreateSolidColorBrush(&D2D1_COLOR_F { a: if held { 0.75 } else { 1.0 }, ..accent }, None)?, 11.0)
+                    } else {
+                        (brush(a)?, 4.0)
+                    };
                     ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + inset, top: r.top + inset, right: r.right - inset, bottom: r.bottom - inset }, radiusX: 4.0 * s, radiusY: 4.0 * s },
-                        &brush(a)?,
+                        &D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + inset, top: r.top + inset, right: r.right - inset, bottom: r.bottom - inset }, radiusX: round * s, radiusY: round * s },
+                        &fill,
                     );
                 }
                 let props = D2D1_BITMAP_PROPERTIES1 {
@@ -421,19 +466,19 @@ impl Overflow {
                     // Sharp: near-size icons pixel for pixel, on whole pixels.
                     let size = if (*iw as f32) <= icon && (*iw as f32) >= icon * 0.8 && iw == ih { *iw as f32 } else { icon };
                     let (x, y) = (((r.left + r.right - size) / 2.0).round(), ((r.top + r.bottom - size) / 2.0).round());
-                    ctx.DrawBitmap(&bmp, Some(&D2D_RECT_F { left: x, top: y, right: x + size, bottom: y + size }), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                    ctx.show_bitmap(&bmp, Some(&D2D_RECT_F { left: x, top: y, right: x + size, bottom: y + size }), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None);
                 }
                 // The hovered icon's name (what the taskbar shows as a tooltip).
                 let tip = self.hover.and_then(|i| self.icons.get(i)).map(|t| t.tip.lines().next().unwrap_or("").trim().to_string());
                 let (text, alpha) = match tip {
                     Some(t) if !t.is_empty() => (t, 0.95),
-                    _ => ("Hidden icons".to_string(), 0.6),
+                    _ => (crate::lang::t("Hidden icons").to_string(), 0.6),
                 };
                 let cached = self.tip_format.borrow().as_ref().filter(|(k, _)| *k == s).map(|(_, f)| f.clone());
                 let fmt = match cached {
                     Some(f) => f,
                     None => {
-                        let fmt = self.dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * s, w!("en-us"))?;
+                        let fmt = self.dwrite.text_format(w!("Segoe UI Variable Text"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * s, crate::lang::locale())?;
                         fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                         fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                         fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -444,7 +489,7 @@ impl Overflow {
                     }
                 };
                 let wide: Vec<u16> = text.encode_utf16().collect();
-                ctx.DrawText(&wide, &fmt, &D2D_RECT_F { left: 8.0 * s, top: h - (TIP_H + PAD / 2.0) * s, right: w - 8.0 * s, bottom: h - PAD / 2.0 * s }, &brush(alpha)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                ctx.say(&wide, &fmt, &D2D_RECT_F { left: 8.0 * s, top: h - (TIP_H + PAD / 2.0) * s, right: w - 8.0 * s, bottom: h - PAD / 2.0 * s }, &brush(alpha)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 Ok(())
             })();
             drawing.end()?;
@@ -474,11 +519,36 @@ impl Overflow {
         let (w, _) = self.size();
         let r = self.cell_rect(i, w);
         let panel = self.stage.panel();
-        POINT { x: panel.left + ((r.left + r.right) / 2.0) as i32, y: panel.top + ((r.top + r.bottom) / 2.0) as i32 }
+        POINT { x: crate::gfx::screen_x(self.hwnd, &panel, ((r.left + r.right) / 2.0) as i32), y: panel.top + ((r.top + r.bottom) / 2.0) as i32 }
+    }
+}
+
+/// A click on the icon of `key`, which is at `at` on screen.
+fn press(key: String, at: POINT, right: bool) {
+    if right {
+        // Like Windows: the app's menu opens over the panel (as glass, when it can), which stays
+        // until the menu is done.
+        let found = with(|o| {
+            o.menu_pid = crate::tray::owner_pid(&key);
+            (o.gfx.engine(), o.hwnd, o.stage.panel(), o.hangs())
+        });
+        if let Some((engine, owner, panel, hangs)) = found {
+            crate::traymenu::right_click(&engine, owner, &key, at, at.x, if hangs { panel.bottom } else { panel.top }, hangs);
+        }
+    } else {
+        // The panel is gone by the time the dock's own menu comes: that opens from "^".
+        if let Some(button) = button() {
+            crate::tray::from_button(&key, button);
+        }
+        close();
+        crate::tray::click(&key, crate::tray::Click::Left, at);
     }
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
+        return done;
+    }
     unsafe {
         match msg {
             WM_MOUSEMOVE => {
@@ -508,6 +578,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 });
                 LRESULT(0)
             }
+            WM_CAPTURECHANGED => {
+                let_go();
+                LRESULT(0)
+            }
             WM_MOUSELEAVE => {
                 with(|o| {
                     o.tracking = false;
@@ -532,13 +606,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_LBUTTONUP if with(|o| o.dragging.is_some()) == Some(true) => {
-                let _ = ReleaseCapture();
                 let key = with(|o| {
                     o.down = None;
                     o.pressed = None;
                     o.dragging.take()
                 })
                 .flatten();
+                let _ = ReleaseCapture();
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 let outside = !with(|o| o.stage.on_panel(pt)).unwrap_or(false);
@@ -546,7 +620,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if let (Some(key), true) = (key, outside) {
                     crate::tray::set_promoted(&key, true);
                     // Next to the clock where it was dropped.
-                    let side=crate::config::Config::load().0.layout.dock_edge.side();
+                    let cfg=crate::config::Config::load().0;
+                    let side=cfg.layout.dock_edge.side() && !cfg.bar();
                     crate::tray::move_to(&key, if side { pt.y } else { pt.x },side);
                 } else {
                     with(|o| o.draw());
@@ -554,33 +629,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_LBUTTONUP | WM_RBUTTONUP => {
-                if msg == WM_LBUTTONUP {
-                    let _ = ReleaseCapture();
-                    with(|o| o.down = None);
-                }
                 let (x, y) = with(|o| o.stage.xy(lp)).unwrap_or_default();
                 // Close first, so the app's window or menu that opens next gets the front.
                 let target = with(|o| {
                     let hit = o.hit(x, y).filter(|&i| o.pressed == Some(i));
                     o.pressed = None;
+                    if msg == WM_LBUTTONUP {
+                        o.down = None;
+                    }
                     hit.and_then(|i| o.icons.get(i).map(|t| (t.key.clone(), o.cell_screen(i))))
                 })
                 .flatten();
+                if msg == WM_LBUTTONUP {
+                    let _ = ReleaseCapture();
+                }
                 if let Some((key, at)) = target {
-                    if msg == WM_RBUTTONUP {
-                        // Like Windows: the app's menu opens over the panel (as glass, when it can),
-                        // which stays until the menu is done.
-                        let found = with(|o| {
-                            o.menu_pid = crate::tray::owner_pid(&key);
-                            (o.gfx.engine(), o.hwnd, o.stage.panel().top)
-                        });
-                        if let Some((engine, owner, top)) = found {
-                            crate::traymenu::right_click(&engine, owner, &key, at, at.x, top);
-                        }
-                    } else {
-                        close();
-                        crate::tray::click(&key, crate::tray::Click::Left, at);
-                    }
+                    press(key, at, msg == WM_RBUTTONUP);
                 }
                 LRESULT(0)
             }

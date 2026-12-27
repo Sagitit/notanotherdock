@@ -31,12 +31,29 @@ fn staged_exe(target: &Path) -> PathBuf {
     target.with_extension(format!("exe.{}.new", std::process::id()))
 }
 
-fn is_staged(name: &str) -> bool {
-    // Exactly "HarborDock.exe.<number>.new", as `staged_exe` names them.
+/// A copy an update made beside the program: the new one on its way in, or the old one kept in
+/// case the new one doesn't start.
+fn is_leftover(name: &str) -> bool {
+    // Exactly "HarborDock.exe.<number>.new" or ".rollback", as `staged_exe` and
+    // `install_quietly` name them.
     let n = name.to_lowercase();
     n.strip_prefix("harbordock.exe.")
-        .and_then(|r| r.strip_suffix(".new"))
+        .and_then(|r| r.strip_suffix(".new").or_else(|| r.strip_suffix(".rollback")))
         .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The copies updates left beside the installed program.
+fn leftovers(exe: &Path) -> Vec<PathBuf> {
+    let entries = exe.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
+    entries.filter(|e| is_leftover(&e.file_name().to_string_lossy()) && e.file_type().is_ok_and(|t| t.is_file())).map(|e| e.path()).collect()
+}
+
+/// Removes them: once the new program is known to work, or when uninstalling. One that can't go
+/// just now doesn't stop either.
+pub(crate) fn clear_leftovers(exe: &Path) {
+    for path in leftovers(exe) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// One install, update or uninstall at a time: waits for any other to finish. Held until this
@@ -111,7 +128,7 @@ pub fn handle_start() -> bool {
         Choice::Done => {
             let args: Vec<String> = std::env::args().skip(1).collect();
             if std::process::Command::new(&target).args(args).spawn().is_err() {
-                ask("Not Another Dock was installed, but couldn't be started. Start it from the Start menu.", MB_OK | MB_ICONWARNING);
+                ask(crate::lang::t("Not Another Dock was installed, but couldn't be started. Start it from the Start menu."), MB_OK | MB_ICONWARNING);
             }
             false
         }
@@ -146,7 +163,7 @@ fn offer_plainly(me: &Path, target: &Path, kind: Kind) -> Choice {
         } {
             Ok(()) => Choice::Done,
             Err(e) => {
-                ask(&format!("Not Another Dock couldn't be installed:\n{e}"), MB_OK | MB_ICONWARNING);
+                ask(&crate::lang::tf("Not Another Dock couldn't be installed:\n{e}", &[&(e)]), MB_OK | MB_ICONWARNING);
                 Choice::Failed
             }
         },
@@ -195,7 +212,7 @@ fn install(me: &Path, target: &Path) -> std::io::Result<()> {
     }
     let Ok(was_running) = stop_running() else {
         let _ = std::fs::remove_file(&staged);
-        return Err(std::io::Error::other(STILL_RUNNING));
+        return Err(std::io::Error::other(crate::lang::t(STILL_RUNNING)));
     };
     // The old copy may take a moment to let go of its file.
     let mut tries = 0;
@@ -222,7 +239,7 @@ fn install(me: &Path, target: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-const STILL_RUNNING: &str = "Not Another Dock is still running and couldn't be closed. Quit it (right-click the dock > Quit), then try again.";
+const STILL_RUNNING: &str = crate::lang::nt!("Not Another Dock is still running and couldn't be closed. Quit it (right-click the dock > Quit), then try again.");
 
 /// Asks a running Not Another Dock to quit, and waits for it (ending it if it doesn't). Ok once no
 /// other copy is running, with the program of the one it stopped, if any.
@@ -337,20 +354,20 @@ fn uninstall() {
 
 /// The uninstall with plain message boxes, for when the installer's window can't be shown.
 fn uninstall_plainly(later: &Arc<Mutex<Option<PathBuf>>>) -> Choice {
-    if ask("Uninstall Not Another Dock?", MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if ask(crate::lang::t("Uninstall Not Another Dock?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Choice::Cancel;
     }
-    let delete_settings = ask("Also delete your Not Another Dock settings?", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+    let delete_settings = ask(crate::lang::t("Also delete your Not Another Dock settings?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
     match uninstall_work(delete_settings) {
         Ok(exe) => {
             if let Ok(mut l) = later.lock() {
                 *l = exe;
             }
-            ask("Not Another Dock was uninstalled.", MB_OK | MB_ICONINFORMATION);
+            ask(crate::lang::t("Not Another Dock was uninstalled."), MB_OK | MB_ICONINFORMATION);
             Choice::Done
         }
         Err(e) => {
-            ask(&format!("Not Another Dock couldn't be uninstalled:\n{e}"), MB_OK | MB_ICONWARNING);
+            ask(&crate::lang::tf("Not Another Dock couldn't be uninstalled:\n{e}", &[&(e)]), MB_OK | MB_ICONWARNING);
             Choice::Failed
         }
     }
@@ -363,10 +380,10 @@ fn uninstall_work(delete_settings: bool) -> std::result::Result<Option<PathBuf>,
     // needs the Windows prompt, and if that's turned down, everything stays as it is (the dock
     // too), to try again.
     if !crate::startup::remove_all() {
-        return Err("Not Another Dock starts with Windows as a service, and that couldn't be taken away (the Windows prompt was turned down?). Nothing was uninstalled: try again and choose Yes in the prompt.".into());
+        return Err(crate::lang::t("Not Another Dock starts with Windows as a service, and that couldn't be taken away (the Windows prompt was turned down?). Nothing was uninstalled: try again and choose Yes in the prompt.").into());
     }
     if stop_running().is_err() {
-        return Err(STILL_RUNNING.into());
+        return Err(crate::lang::t(STILL_RUNNING).into());
     }
     // Then its files: if they can't go, it stays listed in Settings > Apps to try again.
     let delete_later = remove_files().map_err(|e| e.to_string())?;
@@ -411,7 +428,7 @@ fn delete_after_exit(exe: &Path) {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
     if started.is_err() {
-        ask("Not Another Dock's program couldn't be removed. Uninstall it again from Settings > Apps.", MB_OK | MB_ICONWARNING);
+        ask(crate::lang::t("Not Another Dock's program couldn't be removed. Uninstall it again from Settings > Apps."), MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -420,13 +437,7 @@ fn delete_after_exit(exe: &Path) {
 fn remove_files() -> std::io::Result<Option<PathBuf>> {
     let Some(exe) = installed_exe() else { return Ok(None) };
     // Copies an update left half-way.
-    if let Some(entries) = exe.parent().and_then(|d| std::fs::read_dir(d).ok()) {
-        for e in entries.flatten() {
-            if is_staged(&e.file_name().to_string_lossy()) && e.file_type().is_ok_and(|t| t.is_file()) {
-                std::fs::remove_file(e.path())?;
-            }
-        }
-    }
+    clear_leftovers(&exe);
     if !exe.is_file() {
         return Ok(None);
     }
@@ -438,4 +449,12 @@ fn remove_files() -> std::io::Result<Option<PathBuf>> {
         let _ = std::fs::remove_dir(dir);
     }
     Ok(None)
+}
+
+#[test]
+fn only_an_updates_own_copies_are_leftovers() {
+    assert!(is_leftover("HarborDock.exe.1234.new") && is_leftover("harbordock.exe.1234.rollback"));
+    for name in ["HarborDock.exe", "HarborDock.exe.new", "HarborDock.exe.12a.rollback", "HarborDock.exe.12.bak", "other.exe.12.new"] {
+        assert!(!is_leftover(name), "{name}");
+    }
 }

@@ -182,8 +182,8 @@ pub fn start() {
                 if let Ok(mut frames) = FRAMES.lock() {
                     frames.press = Some((root.0 as isize, pressed, tabbed(&crate::apps::class_name(root))));
                 }
-                crate::minanim::quiet_windows_animation();
-                crate::premin_pressed(root);
+                let press = crate::minanim::quiet_windows_animation();
+                crate::premin_pressed(root, press);
                 // Only likely the button: the cover is ready for when the window goes, but isn't shown
                 // before (it would hide what the click does instead).
                 if !sure { continue; }
@@ -231,6 +231,10 @@ fn tabbed(class: &str) -> bool {
 /// right under it is asked first: some apps draw their title bar as a window of its own inside
 /// theirs (File Explorer), and only that one knows where its buttons are.
 ///
+/// Only until it's pressed, though: a few milliseconds later that window says its minimize button
+/// is title bar, and a look that came too late missed the press. Where the window itself draws its
+/// buttons doesn't change, so that's asked too.
+///
 /// A window with an ordinary Windows title bar is also asked where its buttons are drawn, and
 /// that wins: on some Windows builds the hit test still uses the old, narrower button sizes, so
 /// the left part of the minimize button reads as title bar, and the left part of the maximize
@@ -251,8 +255,10 @@ unsafe fn hit_test(pt: POINT) -> (Option<u32>, bool) {
         let root = GetAncestor(under, GA_ROOT);
         let own = ask(under, pt);
         let caption = |hit: Option<u32>| matches!(hit, Some(HTMINBUTTON | HTMAXBUTTON | HTCLOSE | HTCAPTION));
+        let own_bar = own != Some(HTMINBUTTON) && (crate::apps::class_name(root) == "CabinetWClass"
+            || crate::apps::class_name(under) == "TITLE_BAR_SCAFFOLDING_WINDOW_CLASS");
         // An answer from a title bar window of the app's own (File Explorer) stands as it is.
-        if under != root && caption(own) {
+        if under != root && caption(own) && !own_bar {
             return (own, true);
         }
         let hit = if under == root { own } else { ask(root, pt) };
@@ -269,19 +275,22 @@ unsafe fn hit_test(pt: POINT) -> (Option<u32>, bool) {
                 return (Some(HTMINBUTTON), true);
             }
         }
-        if hit == Some(HTCLIENT) && let Some(known) = likely_minimize(root, pt, &ask) {
+        if !own_bar && hit == Some(HTCLIENT) && let Some(known) = likely_minimize(root, pt, &ask) {
             return (Some(HTMINBUTTON), known);
         }
-        if caption(hit) {
+        if caption(hit) || own_bar {
             let mut info = TITLEBARINFOEX { cbSize: std::mem::size_of::<TITLEBARINFOEX>() as u32, ..Default::default() };
             let ok = SendMessageTimeoutW(root, WM_GETTITLEBARINFOEX, WPARAM(0), LPARAM(&mut info as *mut _ as isize), SMTO_ABORTIFHUNG, 300, None);
             if ok.0 != 0 {
                 if let Some(drawn) = drawn_button(&info.rgrect, &info.rgstate, pt) {
+                    if own_bar && crate::minanim::logging() {
+                        crate::minanim::log(&format!("title bar button {drawn} found where it's drawn: {} said {own:?}, the window {hit:?}", crate::apps::class_name(under)));
+                    }
                     return (Some(drawn), true);
                 }
             }
         }
-        (hit, true)
+        (if own_bar && under != root && caption(own) { own } else { hit }, true)
     }
 }
 

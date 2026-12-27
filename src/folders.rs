@@ -44,7 +44,7 @@ pub fn group(pins: &mut Vec<PinnedApp>, from: usize, onto: usize) -> bool {
         dest.folder.push(source);
     } else {
         let path = new_path.expect("a new folder needs an identifier");
-        let member = std::mem::replace(dest, PinnedApp { name: "New folder".into(), path, ..PinnedApp::default() });
+        let member = std::mem::replace(dest, PinnedApp { name: crate::lang::t("New folder").into(), path, ..PinnedApp::default() });
         dest.folder.extend([member, source]);
     }
     true

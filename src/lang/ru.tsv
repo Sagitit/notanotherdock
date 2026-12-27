@@ -1,0 +1,1227 @@
+Dock	Док
+Dock menu	Меню дока
+Top bar	Верхняя панель
+Quick settings	Быстрые параметры
+Hidden icons	Скрытые значки
+Show hidden icons	Показать скрытые значки
+Menu	Меню
+Not Another Dock Settings	Параметры Not Another Dock
+Calendar and notifications	Календарь и уведомления
+Desktop widget	Виджет на рабочем столе
+Search	Поиск
+Minimize	Свернуть
+Maximize	Развернуть
+Close	Закрыть
+Back	Назад
+Previous page	Предыдущая страница
+Next page	Следующая страница
+Reset this page	Сбросить эту страницу
+Running	Запущено
+Wants your attention	Требует внимания
+Folder	Папка
+Moved back	Перемещено назад
+Moved forward	Перемещено вперёд
+Network, sound and battery	Сеть, звук и аккумулятор
+Clock and notifications	Часы и уведомления
+Keyboard language	Язык клавиатуры
+1 window|{n} windows	{n} окно|{n} окна|{n} окон
+Position {at} of {of}	Позиция {at} из {of}
+Network	Сеть
+Battery	Аккумулятор
+Notifications	Уведомления
+Previous	Предыдущий
+Next	Далее
+Play	Воспроизвести
+Pause	Пауза
+Button	Кнопка
+Volume	Громкость
+Microphone	Микрофон
+Brightness	Яркость
+Now playing	Сейчас играет
+Play or pause	Воспроизвести или пауза
+Mute sound	Выключить звук
+Mute microphone	Выключить микрофон
+Display settings	Параметры дисплея
+Choose microphone	Выбрать микрофон
+Choose speakers	Выбрать динамики
+Done editing	Завершить изменение
+Edit buttons	Изменить кнопки
+Enter removes. Control and arrows move. Control, Shift and arrows resize.	Enter — удалить. Ctrl и стрелки — переместить. Ctrl, Shift и стрелки — изменить размер.
+Windows Settings	Параметры Windows
+Power	Питание
+Camera was used	Камера использовалась
+Microphone was used	Микрофон использовался
+Add {name}	Добавить: {name}
+Remove {name}	Удалить: {name}
+{charge}%, plugged in	{charge}%, от сети
+Restore	Восстановить
+Through the day	В течение дня
+Still	Статичные
+Saved	Сохранённые
+{name}. Control and arrows move what shows.	{name}. Ctrl и стрелки перемещают изображение.
+All widgets	Все виджеты
+Previous month	Предыдущий месяц
+Next month	Следующий месяц
+Open notification center	Открыть центр уведомлений
+Date and time settings	Параметры даты и времени
+Clear all notifications	Очистить все уведомления
+More notifications	Другие уведомления
+Allow notifications	Разрешить уведомления
+Edit widgets	Изменить виджеты
+Control and arrows move. Control, Shift and arrows resize.	Ctrl и стрелки — переместить. Ctrl, Shift и стрелки — изменить размер.
+Dismiss {title}	Закрыть: {title}
+Not Another Dock setup	Установка Not Another Dock
+Get started	Начать
+Finish	Готово
+Skip for now	Пропустить
+Cancel	Отмена
+Also delete my settings	Удалить и мои параметры
+Use with keyboard	Управлять с клавиатуры
+This file couldn't be opened as a picture. Try a PNG, JPG or ICO file.	Не удалось открыть файл как изображение. Попробуйте PNG, JPG или ICO.
+This picture is too big. It can have up to 110 megapixels.	Изображение слишком большое. Допускается до 110 мегапикселей.
+The picture couldn't be copied to the dock's folder.	Не удалось скопировать изображение в папку дока.
+it's too big	слишком большой файл
+Turned off for apps in Windows: click to allow	Отключено для приложений в Windows: нажмите, чтобы разрешить
+No new notifications	Нет новых уведомлений
+Clear all	Очистить все
+Notification	Уведомление
+1 more in the notification centre|{n} more in the notification centre	Ещё {n} в центре уведомлений|Ещё {n} в центре уведомлений|Ещё {n} в центре уведомлений
+No room in the top bar.	В верхней панели нет места.
+No room in the dock.	В доке нет места.
+Remove a widget there, or make one smaller.	Удалите там виджет или уменьшите один из них.
+Top Bar	Верхняя панель
+Notification Center	Центр уведомлений
+Desktop	Рабочий стол
+You can move widgets.	Виджеты можно перемещать.
+Drag one to the desktop, or right-click it.	Перетащите виджет на рабочий стол или щёлкните его правой кнопкой.
+Move to Notification Center	Переместить в центр уведомлений
+Move to Top Bar	Переместить на верхнюю панель
+Move to Dock	Переместить в док
+Remove Widget	Удалить виджет
+Edit Cities…	Изменить города…
+Partly cloudy	Переменная облачность
+Sun	вс
+Mon	пн
+Tue	вт
+Wed	ср
+Thu	чт
+Processor	Процессор
+Memory	Память
+13.4 of 32 GB	13,4 из 32 ГБ
+Graphics	Графика
+0.6 MB/s up	0,6 МБ/с отдача
+Queued	В очереди
+Update	Обновление
+1.2 of 1.4 GB	1,2 из 1,4 ГБ
+5 hour limit	Лимит на 5 часов
+Resets in 2 h 10 min	Сброс через 2 ч 10 мин
+Weekly limit	Недельный лимит
+Resets Monday	Сброс в понедельник
+Current session	Текущий сеанс
+Resets in 3 h	Сброс через 3 ч
+All models	Все модели
+Resets Thursday	Сброс в четверг
+This link isn't right	Неверная ссылка
+The link must be https	Ссылка должна быть https
+Couldn't read the calendar	Не удалось прочитать календарь
+This link isn't a calendar	По ссылке нет календаря
+Reading your calendar…	Чтение календаря…
+No widgets found	Виджеты не найдены
+Try calendar, clock, weather, stocks or batteries.	Попробуйте: календарь, часы, погода, акции, аккумуляторы.
+Search widgets	Поиск виджетов
+All Widgets	Все виджеты
+Drag a widget to where you want it, or click it to add it at the end.	Перетащите виджет в нужное место или щёлкните, чтобы добавить в конец.
+Done	Готово
+Busy	Занят
+1 calendar failed|{n} calendars failed	{n} календарь не загружен|{n} календаря не загружены|{n} календарей не загружено
+Loading…	Загрузка…
+Choose a city in Settings	Выберите город в параметрах
+Add stocks in Settings	Добавьте акции в параметрах
+No battery levels yet	Данных о заряде пока нет
+Nothing playing	Ничего не играет
+Nothing downloading	Нет загрузок
+Set it up in Settings	Настройте в параметрах
+Widgets in the top bar aren't listed here.	Виджеты верхней панели здесь не показаны.
+Widgets in the dock aren't listed here.	Виджеты дока здесь не показаны.
+Notifications are turned off in Windows. Click to allow.	Уведомления отключены. Нажмите для включения.
+{more} more	ещё {more}
+No widgets yet. Drag one here.	Виджетов пока нет. Перетащите сюда.
+No widgets yet. Choose Edit Widgets to add some.	Виджетов пока нет. Выберите «Изменить виджеты», чтобы добавить.
+Edit Widgets	Изменить виджеты
+Move to Desktop	Переместить на рабочий стол
+Edit Widgets…	Изменить виджеты…
+{} {} to {}°	{} от {} до {}°
+{} of {}	{} из {}
+Calendar	Календарь
+Clock	Часы
+Weather	Погода
+Stocks	Акции
+Batteries	Аккумуляторы
+Now Playing	Сейчас играет
+Computer Usage	Нагрузка на ПК
+Downloads	Загрузки
+Codex Usage	Расход Codex
+Claude Usage	Расход Claude
+Your day and what comes next.	Ваш день и планы.
+The time here, or in four cities.	Время здесь или в четырёх городах.
+Now, the next hours and the days ahead.	Сейчас, ближайшие часы и дни.
+One price, or your whole list.	Одна котировка или весь список.
+USB dongles need BatteryHub.	Устройствам с USB-приёмником нужен BatteryHub.
+How full your devices are.	Заряд ваших устройств.
+The song, with its buttons.	Песня и кнопки управления.
+Processor, memory and graphics.	Процессор, память и графика.
+What is downloading now.	Что загружается сейчас.
+How much of your limit is used.	Сколько лимита израсходовано.
+Small	Маленький
+Medium	Средний
+Large	Большой
+Yesterday	Вчера
+Today	Сегодня
+Tomorrow	Завтра
+{}{}HRS	{}{} Ч
+Waiting for prices…	Ожидание котировок…
+No wireless devices lately	Беспроводных устройств не было
+Codex	Codex
+Claude	Claude
+No more events today	Сегодня больше нет событий
+Nothing planned	Ничего не запланировано
+Snow	Снег
+Storms	Грозы
+Rain	Дождь
+{} until {}	{} до {}
+{} from {}	{} с {}
+Resources	Ресурсы
+{up} up	{up} отдача
+Open the player	Открыть плеер
+Nothing to show right now	Сейчас показывать нечего
+Updates every second	Обновляется каждую секунду
+Change since the last close	Изменение с последнего закрытия
+Your devices	Ваши устройства
+High 	Макс. 
+, low 	, мин. 
+Used up until it resets	Израсходовано до сброса
+On track to run out before it resets	Может закончиться до сброса
+Just about on pace	Примерно в графике
+Well within your limit	Заметно в пределах лимита
+Doesn't share its battery level	Не сообщает заряд
+Charging	Заряжается
+Battery low	Низкий заряд
+{} used	Израсходовано {}
+{}, charging	{}, заряжается
+The upright line is how much of the time has passed.	Вертикальная черта — сколько времени прошло.
+Settings	Параметры
+Net	Сеть
+High 15°, low 6°	Макс. 15°, мин. 6°
+Rain from 6 PM	Дождь с 18:00
+17 MB/s	17 МБ/с
+Open Task Manager	Открыть диспетчер задач
+5 hours	5 часов
+This week	Эта неделя
+Local time	Местное время
+Down	Приём
+No {name} reading	Нет данных: {name}
+Click to see why	Нажмите, чтобы узнать причину
+Board	Доска
+Flyouts	Всплывающие
+Tiles	Плитки
+Settings changed elsewhere. Reloaded the file. Please repeat your change.	Параметры изменены в другом месте. Файл загружен заново. Повторите изменение.
+Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock не удалось сохранить параметры.\n\n{}\n{error}
+Settings...	Параметры...
+Auto-hide dock	Автоматически скрывать док
+Only hide when a window is in the way	Скрывать, только когда мешает окно
+Glyph colour	Цвет значков
+Hide Windows taskbar	Скрыть панель задач Windows
+Show window previews	Показывать эскизы окон
+End task	Снять задачу
+Magic-lamp minimize effect	Эффект «джинн» при сворачивании
+Show clock and tray	Показывать часы и область уведомлений
+Animation effects	Эффекты анимации
+Show dock on	Показывать док на
+Keep in dock	Оставить в доке
+Recycle Bin	Корзина
+Remove	Удалить
+This folder is empty	Папка пуста
+Folder name	Имя папки
+Move to dock	Переместить в док
+Ungroup folder	Разгруппировать папку
+Restore missing pins	Восстановить пропавшие значки
+Only when a window is in the way	Только когда мешает окно
+Window previews	Эскизы окон
+Magic-lamp minimize	Сворачивание «джинном»
+Clock and tray	Часы и область уведомлений
+Windows startup settings	Параметры автозагрузки Windows
+Start with Windows	Запускать вместе с Windows
+Restart Not Another Dock	Перезапустить Not Another Dock
+Quit Not Another Dock	Выйти из Not Another Dock
+Open	Открыть
+Empty Recycle Bin	Очистить корзину
+Remove from dock	Убрать из дока
+Frequent and recent	Частые и недавние
+New window	Новое окно
+Unpin from dock	Открепить от дока
+Close window	Закрыть окно
+Close all {n} windows	Закрыть все окна ({n})
+Keyboard and language settings	Параметры клавиатуры и языка
+Typing settings	Параметры ввода
+Sound settings	Параметры звука
+Volume mixer	Микшер громкости
+Network and internet settings	Параметры сети и Интернета
+Power and battery settings	Параметры питания и батареи
+Adjust date and time	Настройка даты и времени
+Notification settings	Параметры уведомлений
+Task Manager	Диспетчер задач
+Show desktop	Показать рабочий стол
+More keyboard settings	Другие параметры клавиатуры
+More settings…	Другие параметры…
+Remove widget	Удалить виджет
+Add widget	Добавить виджет
+one picture	одно изображение
+changes with the time of day	меняется по времени суток
+changes with the sun	меняется по солнцу
+follows light and dark mode	зависит от светлого и тёмного режима
+New folder	Новая папка
+Squircle	Суперэллипс
+Rounded square	Скруглённый квадрат
+Square	Квадрат
+Circle	Круг
+Hexagon	Шестиугольник
+Teardrop	Капля
+Leaf	Лист
+Style's own	Как в стиле
+Plain (no colour)	Без цвета
+Windows accent colour	Цвет элементов Windows
+Each app's own colour	Цвет каждого приложения
+Filled	Сплошные
+Clear	Прозрачные
+Glass	Стекло
+Clay	Пластилин
+Raised	Объёмные
+Mono	Одноцветные
+Material You	Material You
+Freeform	Свободные
+Not Another Dock was installed, but couldn't be started. Start it from the Start menu.	Not Another Dock установлен, но не запустился. Запустите его из меню «Пуск».
+Not Another Dock couldn't be installed:\n{e}	Не удалось установить Not Another Dock:\n{e}
+Not Another Dock is still running and couldn't be closed. Quit it (right-click the dock > Quit), then try again.	Not Another Dock всё ещё запущен и не закрылся. Выйдите из него (правая кнопка на доке > Выход) и повторите попытку.
+Uninstall Not Another Dock?	Удалить Not Another Dock?
+Also delete your Not Another Dock settings?	Удалить и параметры Not Another Dock?
+Not Another Dock was uninstalled.	Not Another Dock удалён.
+Not Another Dock couldn't be uninstalled:\n{e}	Не удалось удалить Not Another Dock:\n{e}
+Not Another Dock starts with Windows as a service, and that couldn't be taken away (the Windows prompt was turned down?). Nothing was uninstalled: try again and choose Yes in the prompt.	Not Another Dock запускается с Windows как служба, и удалить её не удалось (вы отклонили запрос Windows?). Ничего не удалено: повторите попытку и выберите «Да».
+Not Another Dock's program couldn't be removed. Uninstall it again from Settings > Apps.	Не удалось удалить программу Not Another Dock. Удалите её ещё раз: Параметры > Приложения.
+Install	Установить
+Uninstall	Удалить
+Just run it	Просто запустить
+Something went wrong.	Что-то пошло не так.
+Install Not Another Dock	Установить Not Another Dock
+After installation, choose a look and decide whether to keep the Windows taskbar.	После установки выберите оформление и решите, оставить ли панель задач Windows.
+Update to version {v}	Обновить до версии {v}
+The dock will close briefly and reopen with your pinned apps and settings.	Док ненадолго закроется и откроется с вашими значками и параметрами.
+Uninstall Not Another Dock	Удаление Not Another Dock
+This removes Not Another Dock from this PC and brings back the Windows taskbar.	Not Another Dock будет удалён с этого ПК, а панель задач Windows вернётся.
+Installing…	Установка…
+This only takes a moment.	Это займёт немного времени.
+Updating…	Обновление…
+Not Another Dock closes for a moment and starts again.	Not Another Dock на мгновение закроется и запустится снова.
+Uninstalling…	Удаление…
+Not Another Dock is uninstalled	Not Another Dock удалён
+Thanks for trying it. The Windows taskbar is back.	Спасибо, что попробовали. Панель задач Windows вернулась.
+Couldn't uninstall Not Another Dock	Не удалось удалить Not Another Dock
+Couldn't install Not Another Dock	Не удалось установить Not Another Dock
+Your look, pinned apps and other choices. Leave this off to keep them for next time.	Оформление, значки и другие настройки. Не отмечайте, чтобы сохранить их на будущее.
+Only for your Windows account	Только для вашей учётной записи Windows
+Update in place	Обновить на месте
+the download broke off	загрузка прервана
+no connection	нет подключения
+support log is too big	журнал поддержки слишком большой
+the server answered {code}	сервер ответил {code}
+the download is too big	загрузка слишком большая
+{minutes}m ago	{minutes} мин назад
+{}h ago	{} ч назад
+{}d ago	{} дн. назад
+Best power efficiency	Максимальная экономия
+Balanced	Сбалансированный
+Best performance	Максимальная производительность
+Efficiency	Экономия
+Performance	Производительность
+Plugged in	От сети
+On battery	От батареи
+Lock	Заблокировать
+Sleep	Сон
+Sign out	Выйти
+Restart	Перезагрузка
+Shut down	Завершение работы
+Sign out of Windows?	Выйти из Windows?
+Restart your PC?	Перезагрузить компьютер?
+Shut down your PC?	Выключить компьютер?
+All tiles are shown	Показаны все плитки
+Add	Добавить
+Ethernet	Ethernet
+Wi-Fi	Wi-Fi
+Muted	Без звука
+Mute	Без звука
+Power mode · {}	Режим питания · {}
+Power Mode	Питание
+Sound output	Вывод звука
+No microphone found	Микрофон не найден
+No speakers found	Динамики не найдены
+On	Вкл.
+Off	Выкл.
+Not found	Не найдено
+Connected	Подключено
+Not Playing	Ничего не играет
+Sound	Звук
+Edit Controls	Изменить элементы
+Every Control Is Shown	Показаны все элементы
+Add a Control	Добавить элемент
+Display {}	Дисплей {}
+Display	Дисплей
+Run as administrator	Запуск от имени администратора
+Pin to dock	Закрепить в доке
+App settings	Параметры приложения
+App properties	Свойства приложения
+Uninstall…	Удалить…
+Open file location	Расположение файла
+Search add-ons	Расширения поиска
+Shortcut saved. Type its keyword and a search term in dock search.	Ярлык сохранён. Введите в поиске дока ключевое слово и запрос.
+That keyword already exists. Choose a different keyword or edit the JSON in Manage add-ons.	Такое ключевое слово уже есть. Выберите другое или измените JSON в «Управление расширениями».
+Could not write the shortcut file.	Не удалось записать файл ярлыка.
+Search Microsoft 365	Поиск в Microsoft 365
+Frequent apps	Частые приложения
+Partial local results · Search Microsoft 365 online	Локальные результаты неполны · Искать в Microsoft 365 в Интернете
+No synced folder found · Search Microsoft 365 online	Нет синхронизированной папки · Искать в Microsoft 365 в Интернете
+Searching…	Поиск…
+No match in scanned folders · Synced search incomplete	Нет совпадений в проверенных папках · Поиск неполный
+Windows Search is unavailable	Поиск Windows недоступен
+Choose a search source in Search settings	Выберите источник в параметрах поиска
+No matches	Нет совпадений
+Frequently used	Часто используется
+Power command · Confirmation required	Команда питания · Требуется подтверждение
+Go back to results	Назад к результатам
+Select to confirm	Выберите для подтверждения
+Windows tool	Средство Windows
+Enter to copy	Enter — копировать
+Online search · Opens in your browser	Поиск в Интернете · Откроется в браузере
+Open in browser	Открыть в браузере
+Manage in Installed apps	Управление в «Установленных приложениях»
+Application	Приложение
+Partial synced search · {detail}	Неполный поиск · {detail}
+Put this PC to sleep?	Перевести компьютер в сон?
+Lock this PC?	Заблокировать компьютер?
+Disk Management	Управление дисками
+Computer Management	Управление компьютером
+Device Manager	Диспетчер устройств
+Event Viewer	Просмотр событий
+Services	Службы
+Task Scheduler	Планировщик заданий
+Local Group Policy Editor	Редактор локальной групповой политики
+System Configuration	Конфигурация системы
+System Information	Сведения о системе
+Disk Cleanup	Очистка диска
+Night light	Ночной свет
+Focus	Фокусировка
+Power and battery	Питание и батарея
+Storage settings	Параметры памяти
+Multitasking	Многозадачность
+About your PC	О вашем компьютере
+Bluetooth settings	Параметры Bluetooth
+Mouse settings	Параметры мыши
+Touchpad settings	Параметры сенсорной панели
+Printers and scanners	Принтеры и сканеры
+Network and internet	Сеть и Интернет
+Wi-Fi settings	Параметры Wi-Fi
+Ethernet settings	Параметры Ethernet
+VPN settings	Параметры VPN
+Mobile hotspot	Мобильный хот-спот
+Personalization	Персонализация
+Background settings	Параметры фона
+Colors	Цвета
+Themes	Темы
+Lock screen	Экран блокировки
+Taskbar settings	Параметры панели задач
+Start settings	Параметры меню «Пуск»
+Installed apps	Установленные приложения
+Default apps	Приложения по умолчанию
+Startup apps	Автозагрузка приложений
+Date and time	Дата и время
+Language and region	Язык и регион
+Accessibility settings	Параметры специальных возможностей
+Text size	Размер текста
+Windows Update	Центр обновления Windows
+Search indexing settings	Параметры индексирования
+Privacy and security	Конфиденциальность и защита
+Windows Security	Безопасность Windows
+Sign-in options	Варианты входа
+Game Mode	Игровой режим
+Troubleshoot	Устранение неполадок
+Appearance	Внешний вид
+Behaviour	Поведение
+Animations	Анимация
+Clock & tray	Часы и трей
+Quick Settings	Быстрые параметры
+Widgets	Виджеты
+Profiles	Профили
+About	О программе
+Wallpapers	Обои
+Liquid glass	Жидкое стекло
+Acrylic	Акрил
+Mica	Mica
+Dark glass	Тёмное стекло
+Light glass	Светлое стекло
+Solid	Сплошной
+White	Белый
+Blue	Синий
+Green	Зелёный
+Orange	Оранжевый
+Pink	Розовый
+Purple	Фиолетовый
+Yellow	Жёлтый
+Custom	Свой
+Icons	Значки
+Running app mark	Метка запущенных
+Background	Фон
+Shape & spacing	Форма и отступы
+Display {} ({} x {}{main})	Дисплей {} ({} x {}{main})
+Compact	Компактный
+Standard	Обычный
+Expanded	Расширенный
+Auto	Авто
+Nothing found	Ничего не найдено
+Try another word, like "blur" or "weather"	Попробуйте другое слово, например «размытие» или «погода»
+Put the settings on this page back to how they started	Вернуть параметры этой страницы к исходным
+Reset	Сбросить
+Put the {name} settings back to how they started?	Вернуть параметры «{name}» к исходным?
+Reset section	Сбросить раздел
+Reset page	Сбросить страницу
+Running apps	Запущенные приложения
+Shape	Форма
+Not Another Dock	Not Another Dock
+Find  ·  Ctrl+F	Найти  ·  Ctrl+F
+Search results	Результаты поиска
+Could not clear search usage.\n\n{error}	Не удалось очистить статистику поиска.\n\n{error}
+Couldn't change the diagnostics setting.\n\n{error}	Не удалось изменить параметр диагностики.\n\n{error}
+Send diagnostics automatically	Отправлять диагностику автоматически
+Record diagnostics	Записывать диагностику
+Settings exceed 4 MiB.	Параметры больше 4 МиБ.
+Choose a different file from the active configuration.	Выберите файл, отличный от текущей конфигурации.
+Could not allocate a backup filename.	Не удалось подобрать имя резервной копии.
+File exceeds 4 MiB.	Файл больше 4 МиБ.
+Wrong file type or unsupported version.	Неверный тип файла или неподдерживаемая версия.
+Choose a saved desktop profile.	Выберите сохранённый профиль.
+This file is missing required dock settings.	В файле нет обязательных параметров дока.
+Check the number of pins, paths and folder contents.	Проверьте число значков, пути и содержимое папок.
+The operation could not be completed.\n\n{e}	Не удалось выполнить операцию.\n\n{e}
+Backups	Резервные копии
+Settings backed up to\n{}	Резервная копия сохранена в\n{}
+Left rail	Слева
+Apply the {name} layout? Your pins and widgets stay in place.	Применить макет «{name}»? Значки и виджеты останутся.
+Save a named desktop profile	Сохранить профиль с именем
+Choose a desktop profile	Выбрать профиль
+Restore a settings backup	Восстановить из копии
+Export dock settings	Экспорт параметров дока
+Import dock settings	Импорт параметров дока
+Saved to\n{}	Сохранено в\n{}
+Switch layout, appearance, widgets and pins	Сменить макет, вид, виджеты и значки
+Replace dock settings and pins	Заменить параметры и значки дока
+{scope} using this file?\n{}\n\n{} top-level pins. Only use trusted files. Pins may include program paths and launch arguments.	{scope} из этого файла?\n{}\n\nЗначков верхнего уровня: {}. Используйте только надёжные файлы. Значки могут содержать пути и параметры запуска.
+These settings are already active.	Эти параметры уже действуют.
+{label}\n\nYour current settings will be backed up first.	{label}\n\nСначала будет создана копия текущих параметров.
+Your own picture	Своё изображение
+Choose a file	Выбрать файл
+Then choose the file again	Затем выберите файл снова
+Opens Microsoft Store	Откроет Microsoft Store
+Open Store	Открыть Store
+Change it by itself	Менять автоматически
+A different one every day	Каждый день новое
+Pick from	Выбирать из
+Saved means the ones with a heart	Сохранённые — отмеченные сердечком
+All	Все
+New since you last looked	Новое с прошлого раза
+Kept on this PC	Хранится на этом ПК
+Remove unused	Удалить неиспользуемые
+Icon size	Размер значков
+How big the app icons are	Насколько крупные значки приложений
+Magnification	Увеличение
+How much the icon under the mouse grows	Насколько растёт значок под мышью
+Magnification spread	Охват увеличения
+How many neighbouring icons grow with it	Сколько соседних значков растёт вместе
+ icons	 значков
+Icon style	Стиль значков
+How the tiles are drawn	Как рисуются плитки
+Icon theme	Тема значков
+Set the background for icons with transparent edges. Full tiles keep their colours.	Фон для значков с прозрачными краями. Сплошные плитки сохраняют цвета.
+Follow Windows	Как в Windows
+Light	Светлая
+Dark	Тёмная
+For Monochrome and Material You: plain, the Windows accent colour, or each app's own colour	Для одноцветного и Material You: без цвета, цвет Windows или цвет приложения
+Icon shape	Форма значков
+Give every app icon the same outline	Одинаковый контур для всех значков
+Show app names	Показывать названия
+Show the name above the icon under the mouse	Название над значком под мышью
+App label delay	Задержка названия
+Wait before showing an app name	Пауза перед показом названия
+Show widget labels	Показывать подписи виджетов
+Show a label above the widget under the pointer	Подпись над виджетом под указателем
+Widget label delay	Задержка подписи виджета
+Wait before showing a widget label	Пауза перед показом подписи
+What shows under apps that are open	Что показывать под открытыми приложениями
+Dot	Точка
+Line	Черта
+None	Нет
+Mark colour	Цвет метки
+Glass type	Тип стекла
+Acrylic adds frost, Mica uses your wallpaper, and Liquid glass bends the view behind the dock.	Акрил добавляет матовость, Mica берёт обои, а жидкое стекло искривляет вид за доком.
+Color mode	Режим цвета
+Applies to the dock, Settings and popups. Icons have their own theme.	Для дока, параметров и всплывающих окон. У значков своя тема.
+Steady blur	Постоянное размытие
+Not Another Dock draws the blur itself, so it never flickers to see-through	Not Another Dock рисует размытие сам, без мерцания прозрачностью
+Show the dock in recordings	Показывать док в записях
+Steady blur and Liquid glass hide the dock from screenshots and recordings. On: the dock shows, and its glass shows your wallpaper	Размытие и жидкое стекло скрывают док на снимках и записях. Вкл.: док виден, а в стекле — обои
+Background opacity	Непрозрачность фона
+Lower lets more of what's behind the dock show through	Чем ниже, тем лучше видно за доком
+Edge bending	Искривление краёв
+How strongly the glass bends what's behind its edges	Насколько стекло искривляет вид у краёв
+Blur	Размытие
+0 = crystal clear	0 — кристально чисто
+Tint strength	Сила оттенка
+More tint makes names easier to read	Чем сильнее оттенок, тем легче читать
+Edge highlight	Блик на краях
+How bright the light along the edge is	Яркость света вдоль края
+Light follows the mouse	Свет следует за мышью
+A brighter spot on the dock's edge moves along with the pointer	Яркое пятно на краю движется за указателем
+Colour boost	Усиление цвета
+How vivid things behind the glass look (1 = as they are)	Насыщенность за стеклом (1 — как есть)
+Reset Liquid glass	Сбросить жидкое стекло
+Puts only the five sliders above back to how they started	Возвращает только пять ползунков выше
+A slim bar along the top of the screen, with menus, widgets, status and the clock	Тонкая панель вверху экрана: меню, виджеты, статус и часы
+Corner roundness	Скругление углов
+Dock thickness	Толщина дока
+Space between the icons and the dock's edge	Отступ значков от края дока
+Space between icons	Расстояние между значками
+Space between pills	Расстояние между блоками
+Set to 0 to join the dock sections	0 — объединить части дока
+Dock position	Положение дока
+Left and right stack apps, compact widgets, clock and tray vertically.	Слева и справа приложения, виджеты, часы и трей идут вертикально.
+Bottom	Снизу
+Left	Слева
+Right	Справа
+Edge gap	Отступ от края
+Distance from the screen edge	Расстояние от края экрана
+Corners {}	Углы {}
+{}. A shape in one colour takes the colour of the bar's letters.	{}. Одноцветный значок берёт цвет текста панели.
+A picture from your PC. PNG with a see-through background looks best.	Картинка с вашего ПК. Лучше всего PNG с прозрачным фоном.
+Style	Стиль
+Clear shows your wallpaper as it is. Progressive blur fades out towards the lower edge.	«Прозрачные» показывает обои как есть. Плавное размытие гаснет к нижнему краю.
+Progressive blur	Плавное размытие
+Size	Размер
+Its height, and how big the words and pictures in it are	Высота, размер букв и картинок
+What it shows	Что показывать
+Icon	Значок
+At the start of the bar. It opens the dock's menu.	В начале панели. Открывает меню дока.
+Windows	Windows
+Your own	Свой
+Your own icon	Свой значок
+Choose	Выбрать
+Window menu	Меню окон
+Your open windows, beside the app's name	Открытые окна рядом с названием приложения
+Search button	Кнопка поиска
+The magnifying glass. Your search shortcut works without it.	Значок лупы. Сочетание клавиш поиска работает и без него.
+Date	Дата
+Beside the time	Рядом со временем
+When Windows has two or more. Click it to switch.	Если в Windows их две и более. Нажмите, чтобы переключить.
+Tips	Подсказки
+Arranging the bar	Расстановка на панели
+Drag widgets and app icons in the bar to change their order. Drag an app icon down out of the bar to tuck it away behind the arrow. Right-click a widget for its size.	Перетаскивайте виджеты и значки, чтобы менять порядок. Потяните значок вниз, чтобы убрать его за стрелку. Правый щелчок по виджету — размер.
+Hiding	Скрытие
+Automatically hide the dock	Автоматически скрывать док
+Push the mouse to the bottom edge of the screen to bring it back	Подведите мышь к нижнему краю, чтобы вернуть
+When nothing covers the dock, it stays visible	Пока ничто не перекрывает, док виден
+Hide delay	Задержка скрытия
+How long to wait after the mouse leaves	Сколько ждать после ухода мыши
+Keep maximized windows above the dock	Развёрнутые окна — над доком
+Reserve this edge and turn off automatic hiding	Зарезервировать край и отключить автоскрытие
+Hide during full-screen apps	Скрывать в полноэкранных приложениях
+Games and videos get the whole screen	Игры и видео занимают весь экран
+Always shown	Всегда виден
+Hides when a window is in the way	Скрывается, когда мешает окно
+Hides when the mouse leaves	Скрывается, когда мышь уходит
+Apps & previews	Приложения и эскизы
+Show open apps that aren't pinned	Показывать незакреплённые открытые
+They appear after a divider	Показываются после разделителя
+Drag to pin	Закрепление перетаскиванием
+Drop a file, shortcut or app from Explorer, the desktop or Start onto the dock to keep it there	Перетащите файл, ярлык или приложение из Проводника, со стола или из «Пуска» на док
+At the end of the dock. Drop files on it to recycle them; right-click to empty it	В конце дока. Перетащите файлы, чтобы удалить; правый щелчок — очистить
+Rest the mouse on an open app to see each of its windows	Задержите мышь на приложении, чтобы увидеть его окна
+Keep previews in memory only	Эскизы только в памяти
+Clear saved window images. Minimized previews may be missing after a restart.	Удалить сохранённые снимки. После перезапуска эскизы свёрнутых окон могут отсутствовать.
+Preview title size	Размер заголовка эскиза
+How big window names are over the previews	Крупность названий над эскизами
+Bold preview titles	Жирные заголовки эскизов
+Window names over the previews in bold	Названия окон жирным шрифтом
+In an open app's right-click menu: ends the app straight away, like the taskbar's	В меню открытого приложения: завершает его сразу, как панель задач
+Open apps shown	Открытые приложения видны
+Pinned apps only	Только закреплённые
+Starting	Запуск
+Manage Not Another Dock in Windows Startup apps	Управление в автозагрузке Windows
+Open Not Another Dock when you sign in	Открывать Not Another Dock при входе
+How it starts	Способ запуска
+About the ways to start	О способах запуска
+Normal starts with your other startup apps. Early starts first, without their wait. Service starts the dock the moment you sign in, before anything else. Early and Service may show a Windows prompt asking for your OK.	«Обычный» — вместе с другой автозагрузкой. «Ранний» — первым, без ожидания. «Служба» — сразу при входе, раньше всего. «Ранний» и «Служба» могут показать запрос Windows.
+Managed by Windows	Управляется Windows
+Starts with Windows · {}	Запуск с Windows · {}
+Doesn't start with Windows	Не запускается с Windows
+Main display	Основной дисплей
+All displays	Все дисплеи
+Displays	Дисплеи
+Show the dock on	Показывать док на
+Each dock shows only apps on its display	Каждый док — только приложения своего дисплея
+With the dock on all displays	Когда док на всех дисплеях
+Drifts and dims so the dock can't burn into an OLED screen	Сдвигается и тускнеет, чтобы не выжечь OLED-экран
+OLED care	Защита OLED
+The dock and the top bar drift a few pixels every couple of minutes and dim when you're away, so they can't burn into an OLED screen	Док и верхняя панель сдвигаются на несколько пикселей раз в пару минут и тускнеют без вас
+The dock drifts a few pixels every couple of minutes and dims when you're away, so it can't burn into an OLED screen	Док сдвигается на несколько пикселей раз в пару минут и тускнеет без вас
+Reduced motion	Меньше движения
+Magic lamp	Эффект «джинн»
+Bounce	Подпрыгивание
+No effects	Без эффектов
+Effects	Эффекты
+Windows pour into their dock icon when minimized, and back out when restored	Окна втекают в значок при сворачивании и выливаются при восстановлении
+Minimize style	Стиль сворачивания
+Scale: the window shrinks straight into its icon. Genie: it bends into a funnel and pours in	Масштаб: окно сжимается в значок. Джинн: изгибается воронкой и втекает
+Scale	Масштаб
+Genie	Джинн
+Bounce when launching an app	Подпрыгивать при запуске
+Slide hover highlights	Скользящая подсветка
+Move the highlight between window previews, playback and tray controls	Подсветка перемещается между эскизами, плеером и треем
+Reduce motion	Уменьшить движение
+Short fades instead of big moves: pop-ups fade in place, no magic lamp, no bouncing	Короткое затухание вместо больших движений: без «джинна» и прыжков
+Speed	Скорость
+Overall speed	Общая скорость
+Every animation at once. Higher is faster: 200 % takes half the time	Все анимации сразу. Больше — быстрее: 200 % вдвое быстрее
+Dock icons	Значки дока
+How long icons take to grow, slide and settle. Lower is snappier, 0 turns it off	Сколько значки растут и скользят. Меньше — бодрее, 0 — выкл.
+Pop-ups	Всплывающие окна
+Quick Settings, the calendar and menus opening and closing	Открытие и закрытие быстрых параметров, календаря и меню
+Windows minimizing into the dock and coming back	Сворачивание окон в док и обратно
+Previews opening, closing and gliding between apps	Открытие, закрытие и переход эскизов между приложениями
+Overall {}	Общая {}
+Show clock and tray icons	Показывать часы и значки трея
+Time, date, tray icons, network, sound and battery at the right end of the dock	Время, дата, значки, сеть, звук и батарея в конце дока
+Use original tray menus	Исходные меню значков
+Show all commands and submenus provided by each app. Turn off for glass menus.	Все команды и подменю приложения. Выключите для стеклянных меню.
+Show seconds	Показывать секунды
+The clock shows seconds too	Часы показывают и секунды
+Show keyboard language	Показывать язык клавиатуры
+Next to the clock, when Windows has two or more. Click it to switch.	Рядом с часами, если языков два и более. Нажмите для смены.
+Stack network, sound and battery	Сеть, звук и батарея столбиком
+On a side dock, one above the other and bigger, instead of side by side	На боковом доке — друг под другом и крупнее
+Show clock and tray labels	Подписи часов и значков
+Include Quick Settings and hidden icons	Включая быстрые параметры и скрытые значки
+Label delay	Задержка подписи
+How long to rest the mouse on the clock or a tray icon before its label shows	Сколько держать мышь, прежде чем появится подпись
+Hide the Windows taskbar	Скрыть панель задач Windows
+It comes back when you quit Not Another Dock	Вернётся после выхода из Not Another Dock
+Using the clock and tray	Работа с часами и треем
+Click the clock for notifications and the calendar. Click the network or volume icons for Quick Settings, or scroll over them to change the volume. Right-click either one for more.	Щелчок по часам — уведомления и календарь. По значку сети или звука — быстрые параметры; прокрутка меняет громкость. Правый щелчок — ещё.
+Sliders	Ползунки
+For screens whose brightness can be set from Windows	Для экранов, яркость которых меняет Windows
+A slider for every display	Ползунок для каждого дисплея
+Off: only the display Quick Settings opens on	Выкл.: только дисплей, где открыта панель
+Its level; click its icon to mute it	Уровень; щелчок по значку выключает
+Choose the sound device	Выбор звукового устройства
+An arrow by the volume and microphone sliders to pick the speakers or microphone	Стрелка у ползунков — выбор динамиков или микрофона
+Bottom bar	Нижняя строка
+On PCs with a battery	На ПК с батареей
+Choosing the tiles	Выбор плиток
+Click Edit Controls at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it.	Нажмите «Изменить элементы» внизу панели, чтобы добавить или убрать плитки. Перетаскивайте для перемещения.
+Click the pencil at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it.	Нажмите карандаш внизу панели, чтобы добавить или убрать плитки. Перетаскивайте для перемещения.
+Edit	Изменить
+Move Left	Влево
+Move Right	Вправо
+Change City	Изменить город
+On the wide clock	На широких часах
+Add a city	Добавить город
+Change {}	Изменить: {}
+Four is the most. Change or remove one first	Не больше четырёх. Сначала измените или удалите один
+Type its name and press Enter	Введите название и нажмите Enter
+Couldn't look it up. Check the connection and try again	Не удалось найти. Проверьте подключение
+Looking…	Поиск…
+No city by that name	Такого города нет
+Pick the one you mean	Выберите нужный
+Type a city, like Amman	Введите город, например Амман
+Use	Использовать
+This PC	Этот компьютер
+Small clock	Маленькие часы
+Which city's time the small clock shows	Время какого города показывают маленькие часы
+BatteryHub	BatteryHub
+Its alerts, icons and taskbar are set in its own menu	Оповещения, значки и панель настраиваются в его меню
+BatteryHub is closed	BatteryHub закрыт
+Get BatteryHub	Получить BatteryHub
+Get it	Получить
+Shown	Показано
+Left out	Скрыто
+Name for {}	Имя: {}
+Only in the dock. Empty keeps its own	Только в доке. Пусто — своё имя
+Type a name	Введите имя
+Size in the top bar	Размер на верхней панели
+Small is just its picture, large shows all it has. Or right-click it in the bar.	Маленький — только значок, большой — всё. Или правый щелчок на панели.
+Detail	Подробность
+Drag the top or bottom edge to change how much is shown.	Тяните верхний или нижний край, чтобы менять объём.
+Width	Ширина
+Or drag its outer edge on the dock. All the way left: Auto (fits what it shows)	Или тяните внешний край на доке. До упора влево: авто (по содержимому)
+It's in the notification center. Remove it there to show it here	Он в центре уведомлений. Уберите оттуда, чтобы показать здесь
+It's on the desktop. Right-click it there to move it back	Он на рабочем столе. Вернуть — правый щелчок по нему
+In the notification center	В центре уведомлений
+The song from any music app	Песня из любого приложения
+Show what's playing	Показывать, что играет
+The song from any music app (Spotify, a browser, Apple Music…) on the dock	Песня из любого приложения (Spotify, браузер, Apple Music…) на доке
+Album art	Обложка
+The cover next to the song	Обложка рядом с названием
+App logo	Логотип приложения
+A small logo of the app that's playing, on the cover	Маленький логотип приложения на обложке
+Play buttons	Кнопки плеера
+Previous, play/pause and next	Назад, пуск/пауза и вперёд
+Volume bar	Полоса громкости
+Adjust only the playing app when Windows exposes its audio session	Меняет громкость только этого приложения, если Windows позволяет
+Progress bar	Полоса прогресса
+A thin bar showing how far through the song it is	Тонкая полоса: сколько песни прошло
+Keep it when paused	Оставлять на паузе
+Off: it goes away when the music stops	Выкл.: исчезает, когда музыка остановлена
+Where you are	Где вы находитесь
+Show the weather	Показывать погоду
+The temperature and sky where you are	Температура и небо там, где вы
+City	Город
+Where to show the weather for	Для какого места показывать погоду
+Type a city, like London	Введите город, например Лондон
+Fahrenheit	Фаренгейт
+Off: Celsius	Выкл.: Цельсий
+Nothing chosen	Ничего не выбрано
+Show resources	Показывать ресурсы
+How busy your PC is	Насколько загружен ПК
+CPU use	Загрузка ЦП
+How much memory is in use	Сколько памяти занято
+GPU use	Загрузка ГП
+Download and upload speed	Скорость приёма и отдачи
+No symbols yet	Тикеров пока нет
+Show stocks	Показывать акции
+Prices and how much they moved today	Цены и изменение за сегодня
+Symbols	Тикеры
+Separated by commas	Через запятую
+Scroll by itself	Автопрокрутка
+When they don't all fit, move on to the next every few seconds. Waits while the mouse is on it	Если не помещаются, переключается раз в несколько секунд. Под мышью ждёт
+Your wireless keyboard, mouse, headset and controller	Беспроводные клавиатура, мышь, гарнитура и геймпад
+Show device batteries	Показывать заряд устройств
+Bluetooth devices, and others through the BatteryHub app	Устройства Bluetooth и другие через BatteryHub
+Include devices hidden in BatteryHub	Включая скрытые в BatteryHub
+Show them here even if BatteryHub keeps them out of the taskbar	Показывать здесь, даже если BatteryHub убрал их с панели задач
+Battery animations	Анимация аккумуляторов
+Bubbles while charging and moving levels. Off, batteries stay still	Пузырьки при зарядке и движущиеся уровни. Выкл. — неподвижно
+Only while something downloads	Только во время загрузки
+Show downloads	Показывать загрузки
+Only while Steam or a browser downloads something	Только когда качает Steam или браузер
+Browser downloads	Загрузки браузера
+Files coming into your Downloads folder. Off: Steam only	Файлы в папке «Загрузки». Выкл.: только Steam
+Rate limits for the ChatGPT account used by Codex CLI	Лимиты учётной записи ChatGPT для Codex CLI
+Show Codex usage	Показывать расход Codex
+Reads usage windows from your signed-in Codex CLI	Читает данные из Codex CLI с вашим входом
+Codex CLI setup	Настройка Codex CLI
+Install Codex CLI and sign in with ChatGPT	Установите Codex CLI и войдите через ChatGPT
+Open guide	Открыть инструкцию
+Rate limits for the Claude plan signed in on this PC	Лимиты тарифа Claude на этом ПК
+Show Claude usage	Показывать расход Claude
+Reads your plan's usage from Claude, the Claude app or your Claude Code status line	Читает расход из Claude, приложения или строки состояния Claude Code
+Ask Claude with your sign-in	Запрашивать Claude с вашим входом
+Uses the Claude Code sign-in on this PC to ask Anthropic every 5 minutes. Off: local readings only	Запрашивает Anthropic каждые 5 минут с входом Claude Code. Выкл.: только локальные данные
+Claude Code setup	Настройка Claude Code
+Configure the optional local status line helper	Настроить необязательный помощник строки состояния
+Show your events in the notification center	Показывать события в центре уведомлений
+Link {}: {why}	Ссылка {}: {why}
+Your events, from your calendar link	Ваши события по ссылке на календарь
+Private calendar link	Личная ссылка на календарь
+From Google Calendar or Outlook. It stays on this PC	Из Google Календаря или Outlook. Остаётся на этом ПК
+Paste the link (iCal)	Вставьте ссылку (iCal)
+Widget style	Стиль виджетов
+How the widgets look in the dock, and what opens when you click one	Вид виджетов в доке и что открывается по щелчку
+In colour, or see-through like the rest of the dock	Цветные или прозрачные, как весь док
+In colour, or see-through like the top bar	Цветные или прозрачные, как верхняя панель
+Colour	Цветные
+Moving and sizing widgets	Перемещение и размер виджетов
+Drag a widget along the top bar to move it. Click it for its details, right-click it for its size and options.	Перетаскивайте виджет по панели. Щелчок — подробности, правый — размер и параметры.
+Click a widget for its details. Drag it on the dock to move it to either side of the apps. Drag the outer edge on a bottom dock, or either end on a side dock to change detail. Right-click it for its options.	Щелчок — подробности. Перетащите по любую сторону от приложений. Тяните внешний край (снизу) или любой конец (сбоку), чтобы менять объём. Правый щелчок — параметры.
+Using Now playing	Как пользоваться «Сейчас играет»
+Click the song for its cover and play buttons, then the cover to go to the app that's playing it. It works with any app that shows in Windows' own media controls.	Щелчок по песне — обложка и кнопки, по обложке — переход в приложение. Работает со всеми приложениями из мультимедиа-панели Windows.
+Click the song to go to the app that's playing it. It works with any app that shows in Windows' own media controls.	Щелчок по песне — переход в приложение. Работает со всеми приложениями из мультимедиа-панели Windows.
+Exclude a folder	Исключить папку
+Hide the folder and its contents from search and frequent items.	Скрыть папку и содержимое из поиска и частых.
+Add folder	Добавить папку
+General	Общие
+Open dock search	Открыть поиск дока
+Win replaces Start when pressed alone	Одна клавиша Win заменяет «Пуск»
+Visible results	Видимые результаты
+Scroll for more. Best match appears closest to the dock	Прокрутите для остальных. Лучшее совпадение — ближе к доку
+Search placement	Расположение поиска
+Keep side pills, hide them, or float above the desktop	Оставить боковые блоки, скрыть их или показать над столом
+Replace app strip	Вместо ряда приложений
+Hide side pills	Скрыть боковые блоки
+Floating	Парящий
+Show result icons	Значки в результатах
+Show app, tool and file icons and cached photo previews	Значки приложений, средств, файлов и эскизы фото
+Learn from app launches	Учитывать запуски приложений
+Prioritize apps opened from Search. Scores stay on this PC.	Выше — запущенные из поиска. Данные остаются на этом ПК.
+Learn from files and folders	Учитывать файлы и папки
+Remember local paths opened from Search, encrypted for your Windows account	Запоминать открытые пути, зашифрованные для вашей учётной записи
+Show frequent items	Показывать частые
+Show up to five items from enabled learning sources before you type	До пяти пунктов из включённых источников до ввода
+Clear app history	Очистить историю приложений
+Reset app rankings	Сбросить рейтинг приложений
+Clear file and folder history	Очистить историю файлов и папок
+Forget saved paths and rankings without deleting your files	Забыть пути и рейтинги, не удаляя файлы
+Sources	Источники
+Apps	Приложения
+Installed desktop and Store apps	Установленные приложения и из Store
+Find settings and power commands such as restart or shutdown	Поиск параметров и команд питания, например перезагрузки
+Indexing options	Параметры индексирования
+Choose indexed folders and file types or rebuild the Windows index	Выбор индексируемых папок и типов или перестроение индекса
+Manage	Управление
+App index	Индекс приложений
+Refresh installed apps for dock search	Обновить список приложений для поиска
+Refresh	Обновить
+OneDrive and SharePoint	OneDrive и SharePoint
+Search synced names, or type work budget for synced results and Microsoft 365 online.	Ищите по именам или введите work budget для результатов и Microsoft 365 в Интернете.
+Extra sync folder	Дополнительная папка синхронизации
+Optional. Paste a local folder path from Explorer if a library is missing.	Необязательно. Вставьте путь из Проводника, если библиотеки нет.
+Automatic detection	Автоматическое определение
+Files and folders	Файлы и папки
+Search names in the Windows index	Поиск имён в индексе Windows
+File contents	Содержимое файлов
+Include text from indexed documents	Учитывать текст проиндексированных документов
+Excluded folders	Исключённые папки
+Add-ons	Расширения
+Calculator	Калькулятор
+Try 12 * (5 + 2). Press Enter to copy the answer.	Попробуйте 12 * (5 + 2). Enter копирует ответ.
+Unit converter	Конвертер единиц
+Try 10 km to mi, 72 f to c or 5 kg to lb.	Например, 10 km to mi, 72 f to c или 5 kg to lb.
+Custom shortcuts	Свои ярлыки
+Open a web search only when you choose its result.	Поиск в Интернете открывается, только если выбрать его результат.
+Manage add-ons	Управление расширениями
+Add or remove shortcut JSON files here. Changes apply the next time search opens.	Добавляйте или удаляйте JSON-файлы здесь. Изменения — при следующем открытии поиска.
+Open folder	Открыть папку
+Shortcuts	Ярлыки
+Name	Имя
+Shown in results	Видно в результатах
+Example: Wikipedia	Пример: Википедия
+Keyword	Ключевое слово
+Type the keyword and a space before your search.	Перед запросом введите ключевое слово и пробел.
+HTTPS address	Адрес HTTPS
+Use {query} where the search text belongs.	Вставьте {query} там, где должен быть запрос.
+Create add-on	Создать расширение
+Save a shareable JSON file in your add-ons folder.	Сохраняет JSON-файл для обмена в папке расширений.
+Create	Создать
+Desktop profiles	Профили рабочего стола
+Save a profile	Сохранить профиль
+Name this layout, appearance, widget setup and set of pins	Назовите этот макет, оформление, виджеты и значки
+Save as	Сохранить как
+Switch profile	Сменить профиль
+Keep your current search, privacy and Windows taskbar settings	Параметры поиска, конфиденциальности и панели задач сохраняются
+Layout presets	Готовые макеты
+Bottom edge, small icons and close spacing	Снизу, мелкие значки, малые отступы
+Apply	Применить
+Hide the bottom dock until you reach the edge	Скрывать нижний док, пока не подведёте мышь к краю
+Keep the dock visible along the left edge	Док всегда виден слева
+Settings and pins	Параметры и закреплённое
+Back up now	Создать копию сейчас
+Keep a dated copy on this PC	Хранить копию с датой на этом ПК
+Back up	Создать копию
+Restore backup	Восстановить копию
+A backup is also made before applying any profile, preset or import	Копия создаётся и перед применением профиля, макета или импортом
+Export settings	Экспорт параметров
+Includes personal paths and launch arguments. Keep the file private.	Содержит личные пути и аргументы запуска. Не передавайте файл.
+Export	Экспорт
+Import settings	Импорт параметров
+Import	Импорт
+Not Another Dock {}	Not Another Dock {}
+A lightweight dock for Windows	Лёгкий док для Windows
+Updates	Обновления
+Microsoft Store updates	Обновления Microsoft Store
+Manage Not Another Dock updates in the Microsoft Store	Управление обновлениями в Microsoft Store
+Automatic updates	Автообновление
+Download updates in the background and install them when you're away	Загружать в фоне и устанавливать, когда вас нет
+Check for updates	Проверить обновления
+Check now	Проверить сейчас
+Diagnostics	Диагностика
+Sending the support log…	Отправка журнала поддержки…
+Part of the report was sent. Remaining events are queued for retry.	Отчёт отправлен частично. Остальное будет повторено.
+Last batch sent to the private GitHub inbox.	Последняя порция отправлена в закрытый ящик GitHub.
+Delivery could not be confirmed. The dock will retry automatically.	Доставка не подтверждена. Док повторит попытку.
+Review the report before sharing it.	Проверьте отчёт перед отправкой.
+Automatically reports detected problems, memory usage and a random session ID. Stays on until you turn it off.	Сам сообщает о проблемах, памяти и случайном ID сеанса. Работает, пока не выключите.
+Turn off	Отключить
+Send versions, events, memory, errors, crash locations and a random session ID to a private GitHub inbox. No screenshots or typed text.	Отправлять версии, события, память, ошибки, места сбоев и случайный ID в закрытый ящик GitHub. Без снимков и набранного текста.
+Opt in	Участвовать
+Recording. Reproduce the issue in Not Another Dock.	Идёт запись. Повторите проблему в Not Another Dock.
+Stop	Стоп
+Start a local support log. It is cleared when Not Another Dock quits.	Начать локальный журнал. Удаляется при выходе из Not Another Dock.
+Start	Начать
+Copy support log	Копировать журнал
+Copy	Копировать
+Discard recording	Удалить запись
+Clear the current recording without sending a report.	Очистить запись без отправки отчёта.
+Discard	Удалить
+More	Ещё
+Run setup again	Запустить настройку заново
+The short guide from the first start: look, taskbar and extras	Краткое руководство первого запуска: вид, панель задач и прочее
+Settings file	Файл параметров
+The Windows taskbar comes back	Панель задач Windows вернётся
+Quit	Выйти
+Drag the picture to choose what shows.	Перетащите картинку, чтобы выбрать видимую часть.
+New	Новое
+Changes	Изменения
+Match Windows	Как в Windows
+Solid black	Чёрный
+Not Another Dock takes its place. The taskbar comes back when you quit.	Not Another Dock займёт её место. Панель вернётся после выхода.
+Clock and tray in the dock	Часы и трей в доке
+Time, notifications, tray icons, network, sound and battery at the dock's right end	Время, уведомления, значки, сеть, звук и батарея у правого края дока
+Hide the dock until you need it	Скрывать док, пока не нужен
+It slides away and comes back when you move the mouse to the dock’s screen edge	Он уезжает и возвращается, когда мышь у его края
+Pictures of an app's windows when you point at its icon	Снимки окон при наведении на значок
+Bounce when opening an app	Подпрыгивание при открытии
+The app's icon hops while the app starts	Значок прыгает, пока приложение запускается
+Not Another Dock is there every time you sign in	Not Another Dock будет на месте при каждом входе
+Animate highlights	Анимировать подсветку
+Slide the highlight between nearby controls	Подсветка скользит между соседними элементами
+Keep windows above the dock	Окна выше дока
+Reserves space along the dock edge and turns off auto-hide.	Резервирует место у края дока и отключает автоскрытие.
+Welcome to Not Another Dock	Добро пожаловать в Not Another Dock
+Choose a look, place your dock and decide how it works with Windows. Changes apply as you go.	Выберите вид, расположение дока и его работу с Windows. Изменения применяются сразу.
+Pick a look	Выберите вид
+How the dock's glass looks. You can change it any time in Settings.	Вид стекла дока. Его можно изменить в параметрах.
+Make it your taskbar	Сделать панелью задач
+Not Another Dock can stand in for the Windows taskbar.	Not Another Dock может заменить панель задач Windows.
+Place your dock	Разместите док
+Choose the bottom, left or right edge for your apps, widgets, clock and tray.	Выберите низ, левый или правый край для приложений, виджетов, часов и трея.
+Ready to go	Всё готово
+Drag a shortcut onto the dock to pin it. Right-click the dock to open Settings.	Перетащите ярлык на док, чтобы закрепить. Правый щелчок по доку — параметры.
+STEP {} OF {}	ШАГ {} ИЗ {}
+Normal	Обычный
+Starts with your other startup apps	Запускается вместе с другой автозагрузкой
+Early (before other apps)	Ранний (раньше других)
+Early	Ранний
+Starts before your other startup apps, without their wait	Запускается раньше других, без ожидания
+Service (first of all)	Служба (самым первым)
+Service	Служба
+A small Windows service starts it the moment you sign in, before anything else	Небольшая служба Windows запускает его сразу при входе, раньше всего
+Wi-Fi connected	Wi-Fi подключён
+Ethernet connected	Ethernet подключён
+No internet	Нет Интернета
+Sound muted	Звук выключен
+Volume {}%	Громкость {}%
+Battery {pct}%{}	Батарея {pct}%{}
+ (plugged in)	 (подключено)
+Bluetooth	Bluetooth
+Power mode	Питание
+Dark mode	Тёмный режим
+Screen snip	Ножницы
+Project	Проецировать
+Cast	Трансляция
+Accessibility	Специальные возможности
+Live captions	Живые субтитры
+Full width	Во всю ширину
+Window	Окно
+Remove from the Bar	Убрать с панели
+{} settings…	Параметры: {}…
+Ethernet cable	Кабель Ethernet
+Not connected to a network	Нет подключения к сети
+Connected  ·  {}	Подключено  ·  {}
+Download	Приём
+Upload {}	Отдача {}
+Choose a Wi-Fi network…	Выбрать сеть Wi-Fi…
+Network settings…	Параметры сети…
+Show Emoji & Symbols	Эмодзи и символы
+Show On-Screen Keyboard	Экранная клавиатура
+Hide language name	Скрыть название языка
+Show language name	Показать название языка
+Keyboard settings…	Параметры клавиатуры…
+About Not Another Dock	О программе Not Another Dock
+Dock settings…	Параметры дока…
+Hide the dock automatically	Автоматически скрывать док
+Restart PC…	Перезагрузить ПК…
+Remove from the dock	Убрать из дока
+Keep in the dock	Оставить в доке
+Close all {open} {} windows	Закрыть все окна {} ({open})
+Restore Size	Восстановить размер
+Version {me}. Updates install by themselves once you install the dock	Версия {me}. Обновления ставятся сами после установки дока
+Version {me}	Версия {me}
+Checking…	Проверка…
+Version {me} is the latest	Версия {me} — последняя
+Version {v} is out. Download it from GitHub and install it to get it	Вышла версия {v}. Скачайте её с GitHub и установите
+Downloading version {v}…	Загрузка версии {v}…
+Version {v} is ready. It goes in when you're away from the PC, or the next time Not Another Dock starts	Версия {v} готова. Установится, когда вас нет, или при следующем запуске
+Couldn't update: {why}. It tries again later	Не удалось обновить: {why}. Повторит позже
+no place to keep the download	некуда сохранить загрузку
+no version in GitHub's answer	в ответе GitHub нет версии
+version {v} didn't start on this PC	версия {v} не запустилась на этом ПК
+the release has no Not Another Dock installer	в выпуске нет установщика Not Another Dock
+the release has no download link	в выпуске нет ссылки для загрузки
+the release lists no valid checksum	в выпуске нет действительной контрольной суммы
+missing or ambiguous Minisign update signature	подпись Minisign отсутствует или неоднозначна
+invalid update signature encoding	неверная кодировка подписи обновления
+the installer failed signature, checksum or version verification	установщик не прошёл проверку подписи, суммы или версии
+Windows needs HEIF Image Extensions (free) to open this	Чтобы открыть, нужны расширения HEIF (бесплатно)
+Windows needs HEVC Video Extensions (about US$0.99) to open this	Чтобы открыть, нужны расширения HEVC (около 0,99 $)
+Fill	Заполнить
+Fit	Вписать
+Stretch	Растянуть
+Center	По центру
+Across	Расположить
+From Afterimage	Из Afterimage
+couldn't check just now	сейчас не удалось проверить
+checked {}	проверено {}
+From Afterimage, {checked}	Из Afterimage, {checked}
+just now	только что
+1 minute ago|{n} minutes ago	{n} минуту назад|{n} минуты назад|{n} минут назад
+1 hour ago|{n} hours ago	{n} час назад|{n} часа назад|{n} часов назад
+ (tall)	 (книжный)
+Screen {}{shape}	Экран {}{shape}
+This screen	Этот экран
+Gradients	Градиенты
+Yours	Ваши
+Nothing saved yet	Пока ничего не сохранено
+Press the heart on a wallpaper to keep it here	Нажмите сердечко на обоях, чтобы сохранить здесь
+Looking at Afterimage	Смотрим в Afterimage
+This takes a moment the first time	В первый раз это займёт немного времени
+Afterimage couldn't be reached	Afterimage недоступен
+Check the internet connection, then open this page again	Проверьте подключение и откройте страницу снова
+{}, {} MB in all	{}, всего {} МБ
+1 full wallpaper|{n} full wallpapers	{n} полные обои|{n} полных обоев|{n} полных обоев
+Setting it	Установка
+Downloading	Загрузка
+Try again	Повторить
+On both screens	На обоих экранах
+On all screens	На всех экранах
+On this screen	На этом экране
+Set as wallpaper	Сделать обоями
+changes through the day	меняется в течение дня
+no weather city	город для погоды не задан
+Both screens	Оба экрана
+All screens	Все экраны
+Opening your file	Открываем ваш файл
+That file couldn't be opened	Не удалось открыть этот файл
+A Mac .heic changes through the day by itself	Файл .heic с Mac сам меняется в течение дня
+Your picture	Ваша картинка
+Dongles need BatteryHub	Нужен BatteryHub
+No level	Нет данных
+No devices	Нет устройств
+Low	Низкий
+In use	Используется
+Device	Устройство
+Open BatteryHub	Открыть BatteryHub
+No devices. {HUB_NOTE}	Нет устройств. {HUB_NOTE}
+ (charging)	 (заряжается)
+Celsius (°C)	Цельсий (°C)
+Fahrenheit (°F)	Фаренгейт (°F)
+Symbols, like AAPL, MSFT	Тикеры, например AAPL, MSFT
+Playing	Играет
+Paused	Пауза
+1 player	1 плеер
+{} · {} of {} · Scroll to switch players	{} · {} из {} · Прокрутка меняет плеер
+Memory {}% ({} of {} GB)	Память {}% ({} из {} ГБ)
+GPU {g}%	ГП {g}%
+CPU {}%	ЦП {}%
+Up	Отдача
+Free	Свободно
+System	Система
+{} of {} GB	{} из {} ГБ
+999 KB/s	999 КБ/с
+Preparing…	Подготовка…
+Verifying…	Проверка…
+Waiting	Ожидание
+000 MB	000 МБ
+Waiting…	Ожидание…
+Nothing downloading now	Сейчас ничего не загружается
+{} so far	{} на данный момент
+Add symbols	Добавьте тикеры
+Can't update	Не обновляется
+Set up	Настроить
+Offline	Не в сети
+Stale	Устарело
+Closed	Закрыт
+Company	Компания
+Market	Рынок
+Couldn't update just now	Сейчас не удалось обновить
+Stocks: add symbols in Settings	Акции: добавьте тикеры в параметрах
+{} · {} · {} · as of {}	{} · {} · {} · на {}
+ · couldn't update	 · не обновлено
+Weekly	Неделя
+Reading usage…	Чтение расхода…
+Codex CLI is required	Нужен Codex CLI
+Waiting for a Claude reading	Ждём данные от Claude
+Check Codex CLI sign-in or connection	Проверьте вход в Codex CLI или подключение
+No Claude usage available	Данные о расходе Claude недоступны
+Waiting for the next usage reading	Ждём следующие данные
+Usage	Расход
+Provider	Поставщик
+Status	Состояние
+No data	Нет данных
+Week	Неделя
+Usage window {}	Период расхода {}
+used so far	израсходовано
+Resets in {}	Сброс через {}
+Updated just now	Обновлено только что
+Updated {} ago	Обновлено {} назад
+Reset time unavailable	Время сброса неизвестно
+{window_name}  ·  {} used	{window_name}  ·  израсходовано {}
+Reading saved just now	Данные сохранены только что
+Setup instructions	Инструкция по настройке
+ · Scroll to switch	 · Прокрутка — переключить
+{}-day window	Период {} дн.
+{}-hour window	Период {} ч
+{minutes}-minute window	Период {minutes} мин
+Mostly clear	Преимущественно ясно
+Cloudy	Облачно
+Fog	Туман
+Drizzle	Морось
+Thunderstorm	Гроза
+Set city	Указать город
+City not found	Город не найден
+No city	Нет города
+High / low	Макс. / мин.
+High {}, low {}	Макс. {}, мин. {}
+Waiting for the weather…	Ожидание погоды…
+Open the forecast	Открыть прогноз
+Weather: click to choose a city	Погода: щёлкните, чтобы выбрать город
+Couldn't find “{}”: click to change it	«{}» не найден: щёлкните, чтобы изменить
+Weather for {}	Погода: {}
+, main	, основной
+5-hour	5 часов
+1 device|{n} devices	{n} устройство|{n} устройства|{n} устройств
+1 download|{n} downloads	{n} загрузка|{n} загрузки|{n} загрузок
+1 download · click to see it|{n} downloads · click to see them all	{n} загрузка · щёлкните, чтобы увидеть|{n} загрузки · щёлкните, чтобы увидеть|{n} загрузок · щёлкните, чтобы увидеть
+Language	Язык
+The language the dock speaks	Язык дока
+BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings.	BitChord запущен, но его значок в области уведомлений недоступен. Откройте его из области уведомлений Windows или включите «Часы и область уведомлений» в параметрах дока.
+Couldn’t reopen BitChord	Не удалось снова открыть BitChord
+Windows didn't apply that power mode. Check System > Power & battery.	Windows не применил этот режим питания. Проверьте «Система > Питание и батарея».
+Clear file and folder history on this PC? Your files will stay untouched.	Очистить журнал файлов и папок на этом компьютере? Сами файлы не изменятся.
+Clear frequently used apps and reset learned app rankings on this PC?	Очистить часто используемые приложения и сбросить изученный порядок на этом компьютере?
+Support log copied. Review it before sharing.	Журнал поддержки скопирован. Проверьте его, прежде чем отправлять.
+Couldn't copy the support log. Try again when the clipboard is free.	Не удалось скопировать журнал поддержки. Повторите, когда буфер обмена освободится.
+To start as a service, install Not Another Dock first, then choose Service in Settings.	Чтобы запускать как службу, сначала установите Not Another Dock, затем выберите «Служба» в параметрах.
+Not Another Dock couldn't be set to start that way, so it will start the normal way for now.\n\nStarting as a service needs your OK in the Windows prompt (an administrator's, on some PCs).	Не удалось настроить такой запуск Not Another Dock, поэтому пока он будет запускаться обычным образом.\n\nДля запуска как службы нужно ваше согласие в запросе Windows (на некоторых компьютерах — администратора).
+Not Another Dock's way of starting wasn't changed.\n\nStarting as a service, or stopping it, needs your OK in the Windows prompt (an administrator's, on some PCs).	Способ запуска Not Another Dock не изменён.\n\nЧтобы запускать его как службу или отключить это, нужно ваше согласие в запросе Windows (на некоторых компьютерах — администратора).
+Set up Not Another Dock	Настройка Not Another Dock
+Windows did not provide a local location for this app.	Windows не сообщил расположение этого приложения на компьютере.
+Windows could not start this app as administrator.	Windows не удалось запустить это приложение от имени администратора.
+This shortcut is unavailable. Choose another in Settings > Search.	Это сочетание клавиш недоступно. Выберите другое в разделе «Параметры > Поиск».
+Dock search	Поиск дока
+Exclude folder from dock search	Исключить папку из поиска дока
+Exclude folder	Исключить папку
+Choose an icon for the top bar	Выберите значок для верхней панели
+Dock profiles and backups	Профили и резервные копии дока
+Apply changes?	Применить изменения?
+Every option, including your pinned apps, is in config.json	Все настройки, включая закреплённые приложения, находятся в config.json
+The usage setup guide couldn’t be saved in your Windows user profile.	Не удалось сохранить руководство по настройке в профиле пользователя Windows.
+Clear##history	Очистить
+Clear##sky	Ясно
+Choose a trusted export or a full config.json	Выберите надёжный экспорт или полный config.json
+Choose a wallpaper	Выберите обои
+Mac wallpapers (*.heic, *.heif)	Обои Mac (*.heic, *.heif)
+on this PC	на этом ПК

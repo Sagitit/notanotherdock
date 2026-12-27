@@ -1,0 +1,1227 @@
+Dock	程序坞
+Dock menu	程序坞菜单
+Top bar	顶部栏
+Quick settings	快速设置
+Hidden icons	隐藏的图标
+Show hidden icons	显示隐藏的图标
+Menu	菜单
+Not Another Dock Settings	Not Another Dock 设置
+Calendar and notifications	日历和通知
+Desktop widget	桌面小组件
+Search	搜索
+Minimize	最小化
+Maximize	最大化
+Close	关闭
+Back	返回
+Previous page	上一页
+Next page	下一页
+Reset this page	重置此页
+Running	正在运行
+Wants your attention	需要注意
+Folder	文件夹
+Moved back	已后移
+Moved forward	已前移
+Network, sound and battery	网络、声音和电池
+Clock and notifications	时钟和通知
+Keyboard language	键盘语言
+1 window|{n} windows	{n} 个窗口
+Position {at} of {of}	第 {at} 个，共 {of} 个
+Network	网络
+Battery	电池
+Notifications	通知
+Previous	上一个
+Next	下一步
+Play	播放
+Pause	暂停
+Button	按钮
+Volume	音量
+Microphone	麦克风
+Brightness	亮度
+Now playing	正在播放
+Play or pause	播放或暂停
+Mute sound	静音
+Mute microphone	将麦克风静音
+Display settings	显示设置
+Choose microphone	选择麦克风
+Choose speakers	选择扬声器
+Done editing	完成编辑
+Edit buttons	编辑按钮
+Enter removes. Control and arrows move. Control, Shift and arrows resize.	按 Enter 移除。Ctrl+方向键移动。Ctrl+Shift+方向键调整大小。
+Windows Settings	Windows 设置
+Power	电源
+Camera was used	摄像头已使用
+Microphone was used	麦克风已使用
+Add {name}	添加{name}
+Remove {name}	移除{name}
+{charge}%, plugged in	{charge}%，已接通电源
+Restore	还原
+Through the day	随时间变化
+Still	静态
+Saved	已保存
+{name}. Control and arrows move what shows.	{name}。Ctrl+方向键移动显示内容。
+All widgets	所有小组件
+Previous month	上个月
+Next month	下个月
+Open notification center	打开通知中心
+Date and time settings	日期和时间设置
+Clear all notifications	清除所有通知
+More notifications	更多通知
+Allow notifications	允许通知
+Edit widgets	编辑小组件
+Control and arrows move. Control, Shift and arrows resize.	Ctrl+方向键移动。Ctrl+Shift+方向键调整大小。
+Dismiss {title}	忽略{title}
+Not Another Dock setup	Not Another Dock 安装程序
+Get started	开始使用
+Finish	完成
+Skip for now	暂时跳过
+Cancel	取消
+Also delete my settings	同时删除我的设置
+Use with keyboard	使用键盘操作
+This file couldn't be opened as a picture. Try a PNG, JPG or ICO file.	无法将此文件作为图片打开。请尝试 PNG、JPG 或 ICO 文件。
+This picture is too big. It can have up to 110 megapixels.	此图片过大。最多支持 1.1 亿像素。
+The picture couldn't be copied to the dock's folder.	无法将图片复制到程序坞的文件夹。
+it's too big	文件过大
+Turned off for apps in Windows: click to allow	Windows 已关闭应用通知：单击以允许
+No new notifications	没有新通知
+Clear all	全部清除
+Notification	通知
+1 more in the notification centre|{n} more in the notification centre	通知中心还有 {n} 条
+No room in the top bar.	顶部栏没有空间了。
+No room in the dock.	程序坞没有空间了。
+Remove a widget there, or make one smaller.	请移除那里的一个小组件，或缩小其中一个。
+Top Bar	顶部栏
+Notification Center	通知中心
+Desktop	桌面
+You can move widgets.	可以移动小组件。
+Drag one to the desktop, or right-click it.	将小组件拖到桌面，或右键单击它。
+Move to Notification Center	移到通知中心
+Move to Top Bar	移到顶部栏
+Move to Dock	移到程序坞
+Remove Widget	移除小组件
+Edit Cities…	编辑城市…
+Partly cloudy	局部多云
+Sun	周日
+Mon	周一
+Tue	周二
+Wed	周三
+Thu	周四
+Processor	处理器
+Memory	内存
+13.4 of 32 GB	13.4/32 GB
+Graphics	显卡
+0.6 MB/s up	上传 0.6 MB/s
+Queued	排队中
+Update	更新
+1.2 of 1.4 GB	1.2/1.4 GB
+5 hour limit	5 小时限额
+Resets in 2 h 10 min	2 小时 10 分钟后重置
+Weekly limit	每周限额
+Resets Monday	周一重置
+Current session	当前会话
+Resets in 3 h	3 小时后重置
+All models	所有模型
+Resets Thursday	周四重置
+This link isn't right	此链接不正确
+The link must be https	链接必须是 https
+Couldn't read the calendar	无法读取日历
+This link isn't a calendar	此链接不是日历
+Reading your calendar…	正在读取日历…
+No widgets found	未找到小组件
+Try calendar, clock, weather, stocks or batteries.	试试日历、时钟、天气、股票或电池。
+Search widgets	搜索小组件
+All Widgets	所有小组件
+Drag a widget to where you want it, or click it to add it at the end.	将小组件拖到所需位置，或单击将其添加到末尾。
+Done	完成
+Busy	忙碌
+1 calendar failed|{n} calendars failed	{n} 个日历加载失败
+Loading…	正在加载…
+Choose a city in Settings	在设置中选择城市
+Add stocks in Settings	在设置中添加股票
+No battery levels yet	尚无电量信息
+Nothing playing	未在播放
+Nothing downloading	没有正在下载的内容
+Set it up in Settings	在设置中进行设置
+Widgets in the top bar aren't listed here.	顶部栏中的小组件不在此列出。
+Widgets in the dock aren't listed here.	程序坞中的小组件不在此列出。
+Notifications are turned off in Windows. Click to allow.	Windows 中已关闭通知。单击以允许。
+{more} more	另外 {more} 条
+No widgets yet. Drag one here.	还没有小组件。拖一个到这里。
+No widgets yet. Choose Edit Widgets to add some.	还没有小组件。选择“编辑小组件”添加。
+Edit Widgets	编辑小组件
+Move to Desktop	移到桌面
+Edit Widgets…	编辑小组件…
+{} {} to {}°	{} {} 至 {}°
+{} of {}	第 {} 个，共 {} 个
+Calendar	日历
+Clock	时钟
+Weather	天气
+Stocks	股票
+Batteries	电池
+Now Playing	正在播放
+Computer Usage	电脑使用情况
+Downloads	下载
+Codex Usage	Codex 用量
+Claude Usage	Claude 用量
+Your day and what comes next.	今天和接下来的安排。
+The time here, or in four cities.	本地时间，或四个城市的时间。
+Now, the next hours and the days ahead.	当前、未来几小时和几天。
+One price, or your whole list.	单只股票或整个列表。
+USB dongles need BatteryHub.	USB 接收器设备需要 BatteryHub。
+How full your devices are.	设备的电量。
+The song, with its buttons.	歌曲和播放按钮。
+Processor, memory and graphics.	处理器、内存和显卡。
+What is downloading now.	当前正在下载的内容。
+How much of your limit is used.	已用了多少限额。
+Small	小
+Medium	中
+Large	大
+Yesterday	昨天
+Today	今天
+Tomorrow	明天
+{}{}HRS	{}{}小时
+Waiting for prices…	正在等待价格…
+No wireless devices lately	最近没有无线设备
+Codex	Codex
+Claude	Claude
+No more events today	今天没有更多日程
+Nothing planned	没有安排
+Snow	雪
+Storms	雷暴
+Rain	雨
+{} until {}	{}持续到 {}
+{} from {}	{}从 {} 开始
+Resources	资源
+{up} up	上传 {up}
+Open the player	打开播放器
+Nothing to show right now	目前没有可显示的内容
+Updates every second	每秒更新
+Change since the last close	相对上次收盘的变化
+Your devices	你的设备
+High 	最高 
+, low 	，最低 
+Used up until it resets	已用完，重置后恢复
+On track to run out before it resets	按此速度会在重置前用完
+Just about on pace	用量刚好跟得上
+Well within your limit	远低于限额
+Doesn't share its battery level	不提供电量信息
+Charging	正在充电
+Battery low	电量低
+{} used	已用 {}
+{}, charging	{}，正在充电
+The upright line is how much of the time has passed.	竖线表示时间已过去多少。
+Settings	设置
+Net	网络
+High 15°, low 6°	最高 15°，最低 6°
+Rain from 6 PM	下午 6 点起有雨
+17 MB/s	17 MB/s
+Open Task Manager	打开任务管理器
+5 hours	5 小时
+This week	本周
+Local time	本地时间
+Down	下载
+No {name} reading	没有{name}读数
+Click to see why	单击查看原因
+Board	面板
+Flyouts	浮出控件
+Tiles	磁贴
+Settings changed elsewhere. Reloaded the file. Please repeat your change.	设置在其他位置被更改。已重新加载文件。请再次进行更改。
+Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock 无法保存设置。\n\n{}\n{error}
+Settings...	设置...
+Auto-hide dock	自动隐藏程序坞
+Only hide when a window is in the way	仅当窗口遮挡时隐藏
+Glyph colour	图形颜色
+Hide Windows taskbar	隐藏 Windows 任务栏
+Show window previews	显示窗口预览
+End task	结束任务
+Magic-lamp minimize effect	神灯最小化效果
+Show clock and tray	显示时钟和托盘
+Animation effects	动画效果
+Show dock on	程序坞显示位置
+Keep in dock	保留在程序坞
+Recycle Bin	回收站
+Remove	移除
+This folder is empty	此文件夹为空
+Folder name	文件夹名称
+Move to dock	移到程序坞
+Ungroup folder	解散文件夹
+Restore missing pins	恢复丢失的固定项
+Only when a window is in the way	仅当窗口遮挡时
+Window previews	窗口预览
+Magic-lamp minimize	神灯最小化
+Clock and tray	时钟和托盘
+Windows startup settings	Windows 启动设置
+Start with Windows	开机启动
+Restart Not Another Dock	重启 Not Another Dock
+Quit Not Another Dock	退出 Not Another Dock
+Open	打开
+Empty Recycle Bin	清空回收站
+Remove from dock	从程序坞移除
+Frequent and recent	常用和最近
+New window	新建窗口
+Unpin from dock	从程序坞取消固定
+Close window	关闭窗口
+Close all {n} windows	关闭全部 {n} 个窗口
+Keyboard and language settings	键盘和语言设置
+Typing settings	输入设置
+Sound settings	声音设置
+Volume mixer	音量合成器
+Network and internet settings	网络和 Internet 设置
+Power and battery settings	电源和电池设置
+Adjust date and time	调整日期和时间
+Notification settings	通知设置
+Task Manager	任务管理器
+Show desktop	显示桌面
+More keyboard settings	更多键盘设置
+More settings…	更多设置…
+Remove widget	移除小组件
+Add widget	添加小组件
+one picture	单张图片
+changes with the time of day	随时间变化
+changes with the sun	随太阳变化
+follows light and dark mode	跟随浅色和深色模式
+New folder	新建文件夹
+Squircle	超椭圆
+Rounded square	圆角方形
+Square	方形
+Circle	圆形
+Hexagon	六边形
+Teardrop	水滴形
+Leaf	叶形
+Style's own	样式默认
+Plain (no colour)	纯色（无彩色）
+Windows accent colour	Windows 强调色
+Each app's own colour	各应用自己的颜色
+Filled	填充
+Clear	透明
+Glass	玻璃
+Clay	黏土
+Raised	浮雕
+Mono	单色
+Material You	Material You
+Freeform	自由形状
+Not Another Dock was installed, but couldn't be started. Start it from the Start menu.	Not Another Dock 已安装，但无法启动。请从“开始”菜单启动。
+Not Another Dock couldn't be installed:\n{e}	无法安装 Not Another Dock：\n{e}
+Not Another Dock is still running and couldn't be closed. Quit it (right-click the dock > Quit), then try again.	Not Another Dock 仍在运行且无法关闭。请退出它（右键单击程序坞 > 退出），然后重试。
+Uninstall Not Another Dock?	要卸载 Not Another Dock 吗？
+Also delete your Not Another Dock settings?	同时删除 Not Another Dock 设置吗？
+Not Another Dock was uninstalled.	Not Another Dock 已卸载。
+Not Another Dock couldn't be uninstalled:\n{e}	无法卸载 Not Another Dock：\n{e}
+Not Another Dock starts with Windows as a service, and that couldn't be taken away (the Windows prompt was turned down?). Nothing was uninstalled: try again and choose Yes in the prompt.	Not Another Dock 以服务方式随 Windows 启动，但无法移除该服务（是否拒绝了 Windows 提示？）。未卸载任何内容：请重试并在提示中选择“是”。
+Not Another Dock's program couldn't be removed. Uninstall it again from Settings > Apps.	无法删除 Not Another Dock 程序。请在“设置 > 应用”中再次卸载。
+Install	安装
+Uninstall	卸载
+Just run it	直接运行
+Something went wrong.	出错了。
+Install Not Another Dock	安装 Not Another Dock
+After installation, choose a look and decide whether to keep the Windows taskbar.	安装后，选择外观并决定是否保留 Windows 任务栏。
+Update to version {v}	更新到版本 {v}
+The dock will close briefly and reopen with your pinned apps and settings.	程序坞将短暂关闭，然后带着固定的应用和设置重新打开。
+Uninstall Not Another Dock	卸载 Not Another Dock
+This removes Not Another Dock from this PC and brings back the Windows taskbar.	这将从此电脑删除 Not Another Dock 并恢复 Windows 任务栏。
+Installing…	正在安装…
+This only takes a moment.	只需片刻。
+Updating…	正在更新…
+Not Another Dock closes for a moment and starts again.	Not Another Dock 会关闭片刻后重新启动。
+Uninstalling…	正在卸载…
+Not Another Dock is uninstalled	Not Another Dock 已卸载
+Thanks for trying it. The Windows taskbar is back.	感谢试用。Windows 任务栏已恢复。
+Couldn't uninstall Not Another Dock	无法卸载 Not Another Dock
+Couldn't install Not Another Dock	无法安装 Not Another Dock
+Your look, pinned apps and other choices. Leave this off to keep them for next time.	外观、固定的应用和其他选择。不勾选则保留供下次使用。
+Only for your Windows account	仅限你的 Windows 帐户
+Update in place	原位更新
+the download broke off	下载中断
+no connection	无网络连接
+support log is too big	支持日志过大
+the server answered {code}	服务器返回 {code}
+the download is too big	下载内容过大
+{minutes}m ago	{minutes}分钟前
+{}h ago	{}小时前
+{}d ago	{}天前
+Best power efficiency	最佳能效
+Balanced	平衡
+Best performance	最佳性能
+Efficiency	能效
+Performance	性能
+Plugged in	接通电源
+On battery	使用电池
+Lock	锁定
+Sleep	睡眠
+Sign out	注销
+Restart	重启
+Shut down	关机
+Sign out of Windows?	要注销 Windows 吗？
+Restart your PC?	要重启电脑吗？
+Shut down your PC?	要关闭电脑吗？
+All tiles are shown	已显示所有磁贴
+Add	添加
+Ethernet	以太网
+Wi-Fi	WLAN
+Muted	已静音
+Mute	静音
+Power mode · {}	电源模式 · {}
+Power Mode	电源模式
+Sound output	声音输出
+No microphone found	未找到麦克风
+No speakers found	未找到扬声器
+On	开
+Off	关
+Not found	未找到
+Connected	已连接
+Not Playing	未在播放
+Sound	声音
+Edit Controls	编辑控件
+Every Control Is Shown	已显示所有控件
+Add a Control	添加控件
+Display {}	显示器 {}
+Display	显示器
+Run as administrator	以管理员身份运行
+Pin to dock	固定到程序坞
+App settings	应用设置
+App properties	应用属性
+Uninstall…	卸载…
+Open file location	打开文件所在的位置
+Search add-ons	搜索插件
+Shortcut saved. Type its keyword and a search term in dock search.	快捷方式已保存。在程序坞搜索中输入关键字和搜索词。
+That keyword already exists. Choose a different keyword or edit the JSON in Manage add-ons.	该关键字已存在。请换一个，或在“管理插件”中编辑 JSON。
+Could not write the shortcut file.	无法写入快捷方式文件。
+Search Microsoft 365	搜索 Microsoft 365
+Frequent apps	常用应用
+Partial local results · Search Microsoft 365 online	本地结果不完整 · 在线搜索 Microsoft 365
+No synced folder found · Search Microsoft 365 online	未找到同步文件夹 · 在线搜索 Microsoft 365
+Searching…	正在搜索…
+No match in scanned folders · Synced search incomplete	扫描的文件夹中无匹配 · 同步搜索不完整
+Windows Search is unavailable	Windows 搜索不可用
+Choose a search source in Search settings	请在搜索设置中选择搜索来源
+No matches	无匹配结果
+Frequently used	常用
+Power command · Confirmation required	电源命令 · 需要确认
+Go back to results	返回结果
+Select to confirm	选择以确认
+Windows tool	Windows 工具
+Enter to copy	按 Enter 复制
+Online search · Opens in your browser	在线搜索 · 在浏览器中打开
+Open in browser	在浏览器中打开
+Manage in Installed apps	在“已安装的应用”中管理
+Application	应用
+Partial synced search · {detail}	同步搜索不完整 · {detail}
+Put this PC to sleep?	要让电脑睡眠吗？
+Lock this PC?	要锁定此电脑吗？
+Disk Management	磁盘管理
+Computer Management	计算机管理
+Device Manager	设备管理器
+Event Viewer	事件查看器
+Services	服务
+Task Scheduler	任务计划程序
+Local Group Policy Editor	本地组策略编辑器
+System Configuration	系统配置
+System Information	系统信息
+Disk Cleanup	磁盘清理
+Night light	夜间模式
+Focus	专注
+Power and battery	电源和电池
+Storage settings	存储设置
+Multitasking	多任务处理
+About your PC	关于此电脑
+Bluetooth settings	蓝牙设置
+Mouse settings	鼠标设置
+Touchpad settings	触摸板设置
+Printers and scanners	打印机和扫描仪
+Network and internet	网络和 Internet
+Wi-Fi settings	WLAN 设置
+Ethernet settings	以太网设置
+VPN settings	VPN 设置
+Mobile hotspot	移动热点
+Personalization	个性化
+Background settings	背景设置
+Colors	颜色
+Themes	主题
+Lock screen	锁屏界面
+Taskbar settings	任务栏设置
+Start settings	开始菜单设置
+Installed apps	已安装的应用
+Default apps	默认应用
+Startup apps	启动应用
+Date and time	日期和时间
+Language and region	语言和区域
+Accessibility settings	辅助功能设置
+Text size	文本大小
+Windows Update	Windows 更新
+Search indexing settings	搜索索引设置
+Privacy and security	隐私和安全性
+Windows Security	Windows 安全中心
+Sign-in options	登录选项
+Game Mode	游戏模式
+Troubleshoot	疑难解答
+Appearance	外观
+Behaviour	行为
+Animations	动画
+Clock & tray	时钟和托盘
+Quick Settings	快速设置
+Widgets	小组件
+Profiles	配置文件
+About	关于
+Wallpapers	壁纸
+Liquid glass	液态玻璃
+Acrylic	亚克力
+Mica	云母
+Dark glass	深色玻璃
+Light glass	浅色玻璃
+Solid	纯色
+White	白色
+Blue	蓝色
+Green	绿色
+Orange	橙色
+Pink	粉色
+Purple	紫色
+Yellow	黄色
+Custom	自定义
+Icons	图标
+Running app mark	运行中应用标记
+Background	背景
+Shape & spacing	形状和间距
+Display {} ({} x {}{main})	显示器 {}（{} x {}{main}）
+Compact	紧凑
+Standard	标准
+Expanded	扩展
+Auto	自动
+Nothing found	未找到任何内容
+Try another word, like "blur" or "weather"	换个词试试，例如“模糊”或“天气”
+Put the settings on this page back to how they started	将此页设置恢复为初始值
+Reset	重置
+Put the {name} settings back to how they started?	要将“{name}”设置恢复为初始值吗？
+Reset section	重置此部分
+Reset page	重置页面
+Running apps	正在运行的应用
+Shape	形状
+Not Another Dock	Not Another Dock
+Find  ·  Ctrl+F	查找  ·  Ctrl+F
+Search results	搜索结果
+Could not clear search usage.\n\n{error}	无法清除搜索使用记录。\n\n{error}
+Couldn't change the diagnostics setting.\n\n{error}	无法更改诊断设置。\n\n{error}
+Send diagnostics automatically	自动发送诊断数据
+Record diagnostics	记录诊断数据
+Settings exceed 4 MiB.	设置超过 4 MiB。
+Choose a different file from the active configuration.	请选择当前配置文件以外的文件。
+Could not allocate a backup filename.	无法分配备份文件名。
+File exceeds 4 MiB.	文件超过 4 MiB。
+Wrong file type or unsupported version.	文件类型错误或版本不受支持。
+Choose a saved desktop profile.	请选择已保存的桌面配置文件。
+This file is missing required dock settings.	此文件缺少必需的程序坞设置。
+Check the number of pins, paths and folder contents.	请检查固定项数量、路径和文件夹内容。
+The operation could not be completed.\n\n{e}	无法完成操作。\n\n{e}
+Backups	备份
+Settings backed up to\n{}	设置已备份到\n{}
+Left rail	左侧栏
+Apply the {name} layout? Your pins and widgets stay in place.	要应用“{name}”布局吗？固定项和小组件保持不变。
+Save a named desktop profile	保存命名的桌面配置文件
+Choose a desktop profile	选择桌面配置文件
+Restore a settings backup	还原设置备份
+Export dock settings	导出程序坞设置
+Import dock settings	导入程序坞设置
+Saved to\n{}	已保存到\n{}
+Switch layout, appearance, widgets and pins	切换布局、外观、小组件和固定项
+Replace dock settings and pins	替换程序坞设置和固定项
+{scope} using this file?\n{}\n\n{} top-level pins. Only use trusted files. Pins may include program paths and launch arguments.	用此文件{scope}吗？\n{}\n\n{} 个顶层固定项。只使用可信文件。固定项可能包含程序路径和启动参数。
+These settings are already active.	这些设置已在使用中。
+{label}\n\nYour current settings will be backed up first.	{label}\n\n将先备份当前设置。
+Your own picture	自己的图片
+Choose a file	选择文件
+Then choose the file again	然后重新选择文件
+Opens Microsoft Store	打开 Microsoft Store
+Open Store	打开应用商店
+Change it by itself	自动更换
+A different one every day	每天换一张
+Pick from	从中选取
+Saved means the ones with a heart	已保存指带爱心的壁纸
+All	全部
+New since you last looked	上次查看后的新内容
+Kept on this PC	保存在此电脑上
+Remove unused	删除未使用项
+Icon size	图标大小
+How big the app icons are	应用图标的大小
+Magnification	放大
+How much the icon under the mouse grows	鼠标下图标的放大程度
+Magnification spread	放大范围
+How many neighbouring icons grow with it	相邻几个图标一起放大
+ icons	 个图标
+Icon style	图标样式
+How the tiles are drawn	图标底板的绘制方式
+Icon theme	图标主题
+Set the background for icons with transparent edges. Full tiles keep their colours.	为带透明边缘的图标设置背景。完整磁贴保持原色。
+Follow Windows	跟随 Windows
+Light	浅色
+Dark	深色
+For Monochrome and Material You: plain, the Windows accent colour, or each app's own colour	用于单色和 Material You：纯色、Windows 强调色或各应用自己的颜色
+Icon shape	图标形状
+Give every app icon the same outline	让所有应用图标使用同一轮廓
+Show app names	显示应用名称
+Show the name above the icon under the mouse	在鼠标下的图标上方显示名称
+App label delay	应用名称延迟
+Wait before showing an app name	显示应用名称前的等待时间
+Show widget labels	显示小组件标签
+Show a label above the widget under the pointer	在指针下的小组件上方显示标签
+Widget label delay	小组件标签延迟
+Wait before showing a widget label	显示小组件标签前的等待时间
+What shows under apps that are open	已打开应用下方显示什么
+Dot	圆点
+Line	横线
+None	无
+Mark colour	标记颜色
+Glass type	玻璃类型
+Acrylic adds frost, Mica uses your wallpaper, and Liquid glass bends the view behind the dock.	亚克力增加磨砂感，云母使用壁纸，液态玻璃弯折程序坞后的画面。
+Color mode	颜色模式
+Applies to the dock, Settings and popups. Icons have their own theme.	应用于程序坞、设置和弹出窗口。图标有单独的主题。
+Steady blur	稳定模糊
+Not Another Dock draws the blur itself, so it never flickers to see-through	由 Not Another Dock 自行绘制模糊，不会闪成透明
+Show the dock in recordings	在录屏中显示程序坞
+Steady blur and Liquid glass hide the dock from screenshots and recordings. On: the dock shows, and its glass shows your wallpaper	稳定模糊和液态玻璃会让程序坞不出现在截图和录屏中。开启后：程序坞会显示，玻璃透出壁纸
+Background opacity	背景不透明度
+Lower lets more of what's behind the dock show through	数值越低，越能看到程序坞后面的内容
+Edge bending	边缘弯折
+How strongly the glass bends what's behind its edges	玻璃弯折边缘后方画面的强度
+Blur	模糊
+0 = crystal clear	0 = 完全透明
+Tint strength	着色强度
+More tint makes names easier to read	着色越深，名称越易读
+Edge highlight	边缘高光
+How bright the light along the edge is	沿边缘光线的亮度
+Light follows the mouse	光线跟随鼠标
+A brighter spot on the dock's edge moves along with the pointer	程序坞边缘更亮的光点随指针移动
+Colour boost	色彩增强
+How vivid things behind the glass look (1 = as they are)	玻璃后画面的鲜艳度（1 = 原样）
+Reset Liquid glass	重置液态玻璃
+Puts only the five sliders above back to how they started	仅将上面五个滑块恢复初始值
+A slim bar along the top of the screen, with menus, widgets, status and the clock	屏幕顶部的细长栏，含菜单、小组件、状态和时钟
+Corner roundness	圆角程度
+Dock thickness	程序坞厚度
+Space between the icons and the dock's edge	图标与程序坞边缘的间距
+Space between icons	图标间距
+Space between pills	胶囊间距
+Set to 0 to join the dock sections	设为 0 可将程序坞各部分连在一起
+Dock position	程序坞位置
+Left and right stack apps, compact widgets, clock and tray vertically.	左侧和右侧时，应用、小组件、时钟和托盘纵向排列。
+Bottom	底部
+Left	左侧
+Right	右侧
+Edge gap	边缘间隙
+Distance from the screen edge	距屏幕边缘的距离
+Corners {}	圆角 {}
+{}. A shape in one colour takes the colour of the bar's letters.	{}。单色图形采用顶部栏文字的颜色。
+A picture from your PC. PNG with a see-through background looks best.	电脑中的图片。透明背景的 PNG 效果最佳。
+Style	样式
+Clear shows your wallpaper as it is. Progressive blur fades out towards the lower edge.	“透明”原样显示壁纸。“渐变模糊”向下边缘逐渐淡出。
+Progressive blur	渐变模糊
+Size	大小
+Its height, and how big the words and pictures in it are	高度，以及其中文字和图片的大小
+What it shows	显示内容
+Icon	图标
+At the start of the bar. It opens the dock's menu.	位于顶部栏开头。单击打开程序坞菜单。
+Windows	Windows
+Your own	自定义
+Your own icon	自己的图标
+Choose	选择
+Window menu	窗口菜单
+Your open windows, beside the app's name	打开的窗口，位于应用名称旁
+Search button	搜索按钮
+The magnifying glass. Your search shortcut works without it.	放大镜按钮。没有它搜索快捷键也可用。
+Date	日期
+Beside the time	位于时间旁
+When Windows has two or more. Click it to switch.	当 Windows 有两种或更多键盘时。单击切换。
+Tips	提示
+Arranging the bar	排列顶部栏
+Drag widgets and app icons in the bar to change their order. Drag an app icon down out of the bar to tuck it away behind the arrow. Right-click a widget for its size.	在顶部栏中拖动小组件和应用图标可更改顺序。将应用图标向下拖出即可收到箭头后。右键单击小组件可调整大小。
+Hiding	隐藏
+Automatically hide the dock	自动隐藏程序坞
+Push the mouse to the bottom edge of the screen to bring it back	将鼠标移到屏幕底边可唤回
+When nothing covers the dock, it stays visible	没有遮挡时保持显示
+Hide delay	隐藏延迟
+How long to wait after the mouse leaves	鼠标离开后的等待时间
+Keep maximized windows above the dock	最大化窗口保持在程序坞上方
+Reserve this edge and turn off automatic hiding	保留该边缘并关闭自动隐藏
+Hide during full-screen apps	全屏应用时隐藏
+Games and videos get the whole screen	游戏和视频占用整个屏幕
+Always shown	始终显示
+Hides when a window is in the way	窗口遮挡时隐藏
+Hides when the mouse leaves	鼠标离开时隐藏
+Apps & previews	应用和预览
+Show open apps that aren't pinned	显示未固定的已打开应用
+They appear after a divider	显示在分隔线之后
+Drag to pin	拖动即可固定
+Drop a file, shortcut or app from Explorer, the desktop or Start onto the dock to keep it there	将文件、快捷方式或应用从资源管理器、桌面或“开始”拖到程序坞即可固定
+At the end of the dock. Drop files on it to recycle them; right-click to empty it	位于程序坞末尾。拖放文件即可删除；右键单击可清空
+Rest the mouse on an open app to see each of its windows	将鼠标停在已打开的应用上查看各窗口
+Keep previews in memory only	预览仅保存在内存中
+Clear saved window images. Minimized previews may be missing after a restart.	清除已保存的窗口图像。重启后最小化窗口可能没有预览。
+Preview title size	预览标题大小
+How big window names are over the previews	预览上方窗口名称的大小
+Bold preview titles	预览标题加粗
+Window names over the previews in bold	预览上方的窗口名称加粗
+In an open app's right-click menu: ends the app straight away, like the taskbar's	在已打开应用的右键菜单中：像任务栏一样立即结束应用
+Open apps shown	显示已打开应用
+Pinned apps only	仅固定应用
+Starting	启动
+Manage Not Another Dock in Windows Startup apps	在 Windows 启动应用中管理 Not Another Dock
+Open Not Another Dock when you sign in	登录时打开 Not Another Dock
+How it starts	启动方式
+About the ways to start	关于启动方式
+Normal starts with your other startup apps. Early starts first, without their wait. Service starts the dock the moment you sign in, before anything else. Early and Service may show a Windows prompt asking for your OK.	“普通”与其他启动应用一起启动。“提前”无需等待它们、率先启动。“服务”在登录瞬间最先启动程序坞。“提前”和“服务”可能弹出 Windows 提示请求确认。
+Managed by Windows	由 Windows 管理
+Starts with Windows · {}	随 Windows 启动 · {}
+Doesn't start with Windows	不随 Windows 启动
+Main display	主显示器
+All displays	所有显示器
+Displays	显示器
+Show the dock on	程序坞显示在
+Each dock shows only apps on its display	每个程序坞仅显示所在显示器的应用
+With the dock on all displays	程序坞显示在所有显示器时
+Drifts and dims so the dock can't burn into an OLED screen	轻微移动并变暗，避免 OLED 烧屏
+OLED care	OLED 保护
+The dock and the top bar drift a few pixels every couple of minutes and dim when you're away, so they can't burn into an OLED screen	程序坞和顶部栏每隔几分钟移动几个像素，离开时变暗，避免 OLED 烧屏
+The dock drifts a few pixels every couple of minutes and dims when you're away, so it can't burn into an OLED screen	程序坞每隔几分钟移动几个像素，离开时变暗，避免 OLED 烧屏
+Reduced motion	减弱动画
+Magic lamp	神灯效果
+Bounce	弹跳
+No effects	无效果
+Effects	效果
+Windows pour into their dock icon when minimized, and back out when restored	最小化时窗口倒入程序坞图标，还原时再涌出
+Minimize style	最小化样式
+Scale: the window shrinks straight into its icon. Genie: it bends into a funnel and pours in	缩放：窗口直接缩进图标。神奇效果：弯成漏斗倒入
+Scale	缩放
+Genie	神奇效果
+Bounce when launching an app	启动应用时弹跳
+Slide hover highlights	滑动高亮
+Move the highlight between window previews, playback and tray controls	高亮在窗口预览、播放和托盘控件间滑动
+Reduce motion	减少动画
+Short fades instead of big moves: pop-ups fade in place, no magic lamp, no bouncing	用短暂淡化代替大幅移动：弹窗原地淡入，无神灯效果、无弹跳
+Speed	速度
+Overall speed	整体速度
+Every animation at once. Higher is faster: 200 % takes half the time	同时调整所有动画。越高越快：200 % 用时减半
+Dock icons	程序坞图标
+How long icons take to grow, slide and settle. Lower is snappier, 0 turns it off	图标放大、滑动和归位的时长。越小越利落，0 为关闭
+Pop-ups	弹出窗口
+Quick Settings, the calendar and menus opening and closing	快速设置、日历和菜单的打开与关闭
+Windows minimizing into the dock and coming back	窗口最小化到程序坞及还原
+Previews opening, closing and gliding between apps	预览的打开、关闭及在应用间滑动
+Overall {}	整体 {}
+Show clock and tray icons	显示时钟和托盘图标
+Time, date, tray icons, network, sound and battery at the right end of the dock	时间、日期、托盘图标、网络、声音和电池位于程序坞右端
+Use original tray menus	使用原始托盘菜单
+Show all commands and submenus provided by each app. Turn off for glass menus.	显示各应用提供的全部命令和子菜单。关闭则使用玻璃菜单。
+Show seconds	显示秒
+The clock shows seconds too	时钟同时显示秒数
+Show keyboard language	显示键盘语言
+Next to the clock, when Windows has two or more. Click it to switch.	有两种或更多语言时显示在时钟旁。单击切换。
+Stack network, sound and battery	纵向堆叠网络、声音和电池
+On a side dock, one above the other and bigger, instead of side by side	侧边程序坞上：上下排列并放大，而非并排
+Show clock and tray labels	显示时钟和托盘标签
+Include Quick Settings and hidden icons	包括快速设置和隐藏的图标
+Label delay	标签延迟
+How long to rest the mouse on the clock or a tray icon before its label shows	鼠标停在时钟或托盘图标上多久显示标签
+Hide the Windows taskbar	隐藏 Windows 任务栏
+It comes back when you quit Not Another Dock	退出 Not Another Dock 后恢复
+Using the clock and tray	时钟和托盘的用法
+Click the clock for notifications and the calendar. Click the network or volume icons for Quick Settings, or scroll over them to change the volume. Right-click either one for more.	单击时钟打开通知和日历。单击网络或音量图标打开快速设置，或滚动滚轮调节音量。右键单击查看更多。
+Sliders	滑块
+For screens whose brightness can be set from Windows	适用于可由 Windows 调节亮度的屏幕
+A slider for every display	每个显示器一个滑块
+Off: only the display Quick Settings opens on	关闭：仅打开快速设置所在的显示器
+Its level; click its icon to mute it	显示音量；单击图标静音
+Choose the sound device	选择声音设备
+An arrow by the volume and microphone sliders to pick the speakers or microphone	音量和麦克风滑块旁的箭头用于选择扬声器或麦克风
+Bottom bar	底部栏
+On PCs with a battery	适用于带电池的电脑
+Choosing the tiles	选择磁贴
+Click Edit Controls at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it.	单击快速设置底部的“编辑控件”添加或移除磁贴。拖动磁贴可移动。
+Click the pencil at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it.	单击快速设置底部的铅笔添加或移除磁贴。拖动磁贴可移动。
+Edit	编辑
+Move Left	左移
+Move Right	右移
+Change City	更改城市
+On the wide clock	在宽版时钟上
+Add a city	添加城市
+Change {}	更改{}
+Four is the most. Change or remove one first	最多四个。请先更改或移除一个
+Type its name and press Enter	输入名称后按 Enter
+Couldn't look it up. Check the connection and try again	无法查询。请检查网络后重试
+Looking…	正在查找…
+No city by that name	没有这个城市
+Pick the one you mean	请选择所指城市
+Type a city, like Amman	输入城市，例如安曼
+Use	使用
+This PC	此电脑
+Small clock	小时钟
+Which city's time the small clock shows	小时钟显示哪个城市的时间
+BatteryHub	BatteryHub
+Its alerts, icons and taskbar are set in its own menu	其提醒、图标和任务栏在它自己的菜单中设置
+BatteryHub is closed	BatteryHub 已关闭
+Get BatteryHub	获取 BatteryHub
+Get it	获取
+Shown	已显示
+Left out	已省略
+Name for {}	{}的名称
+Only in the dock. Empty keeps its own	仅用于程序坞。留空则保持原名
+Type a name	输入名称
+Size in the top bar	在顶部栏中的大小
+Small is just its picture, large shows all it has. Or right-click it in the bar.	“小”仅显示图片，“大”显示全部。也可在栏中右键单击。
+Detail	详细程度
+Drag the top or bottom edge to change how much is shown.	拖动上边或下边可改变显示内容多少。
+Width	宽度
+Or drag its outer edge on the dock. All the way left: Auto (fits what it shows)	或在程序坞上拖动其外侧边缘。拉到最左：自动（适应内容）
+It's in the notification center. Remove it there to show it here	它在通知中心。在那里移除后才会显示在此
+It's on the desktop. Right-click it there to move it back	它在桌面上。在桌面右键单击可移回
+In the notification center	在通知中心
+The song from any music app	任意音乐应用中的歌曲
+Show what's playing	显示正在播放
+The song from any music app (Spotify, a browser, Apple Music…) on the dock	在程序坞显示任意音乐应用的歌曲（Spotify、浏览器、Apple Music…）
+Album art	专辑封面
+The cover next to the song	歌曲旁的封面
+App logo	应用徽标
+A small logo of the app that's playing, on the cover	封面上显示正在播放应用的小徽标
+Play buttons	播放按钮
+Previous, play/pause and next	上一首、播放/暂停和下一首
+Volume bar	音量条
+Adjust only the playing app when Windows exposes its audio session	仅在 Windows 提供其音频会话时调节该应用音量
+Progress bar	进度条
+A thin bar showing how far through the song it is	显示歌曲进度的细条
+Keep it when paused	暂停时保留
+Off: it goes away when the music stops	关闭：音乐停止时消失
+Where you are	你所在的位置
+Show the weather	显示天气
+The temperature and sky where you are	你所在地的气温和天气
+City	城市
+Where to show the weather for	显示哪里的天气
+Type a city, like London	输入城市，例如伦敦
+Fahrenheit	华氏度
+Off: Celsius	关闭：摄氏度
+Nothing chosen	未选择任何项
+Show resources	显示资源
+How busy your PC is	电脑的繁忙程度
+CPU use	CPU 使用率
+How much memory is in use	内存使用量
+GPU use	GPU 使用率
+Download and upload speed	下载和上传速度
+No symbols yet	尚无代码
+Show stocks	显示股票
+Prices and how much they moved today	价格及今日涨跌
+Symbols	代码
+Separated by commas	用逗号分隔
+Scroll by itself	自动滚动
+When they don't all fit, move on to the next every few seconds. Waits while the mouse is on it	放不下时每隔几秒切换下一个。鼠标停在上面时暂停
+Your wireless keyboard, mouse, headset and controller	无线键盘、鼠标、耳机和手柄
+Show device batteries	显示设备电量
+Bluetooth devices, and others through the BatteryHub app	蓝牙设备，其他设备通过 BatteryHub 应用
+Include devices hidden in BatteryHub	包括在 BatteryHub 中隐藏的设备
+Show them here even if BatteryHub keeps them out of the taskbar	即使 BatteryHub 不在任务栏显示，也在此显示
+Battery animations	电池动画
+Bubbles while charging and moving levels. Off, batteries stay still	充电时冒泡、电量液面波动。关闭后静止
+Only while something downloads	仅在下载时
+Show downloads	显示下载
+Only while Steam or a browser downloads something	仅当 Steam 或浏览器下载时
+Browser downloads	浏览器下载
+Files coming into your Downloads folder. Off: Steam only	进入“下载”文件夹的文件。关闭：仅 Steam
+Rate limits for the ChatGPT account used by Codex CLI	Codex CLI 所用 ChatGPT 账户的速率限制
+Show Codex usage	显示 Codex 用量
+Reads usage windows from your signed-in Codex CLI	从已登录的 Codex CLI 读取用量
+Codex CLI setup	Codex CLI 设置
+Install Codex CLI and sign in with ChatGPT	安装 Codex CLI 并用 ChatGPT 登录
+Open guide	打开指南
+Rate limits for the Claude plan signed in on this PC	此电脑所登录 Claude 套餐的速率限制
+Show Claude usage	显示 Claude 用量
+Reads your plan's usage from Claude, the Claude app or your Claude Code status line	从 Claude、Claude 应用或 Claude Code 状态行读取套餐用量
+Ask Claude with your sign-in	用你的登录询问 Claude
+Uses the Claude Code sign-in on this PC to ask Anthropic every 5 minutes. Off: local readings only	使用此电脑的 Claude Code 登录每 5 分钟向 Anthropic 查询。关闭：仅本地读数
+Claude Code setup	Claude Code 设置
+Configure the optional local status line helper	配置可选的本地状态行助手
+Show your events in the notification center	在通知中心显示你的日程
+Link {}: {why}	链接 {}：{why}
+Your events, from your calendar link	来自日历链接的日程
+Private calendar link	私密日历链接
+From Google Calendar or Outlook. It stays on this PC	来自 Google 日历或 Outlook。仅保存在此电脑
+Paste the link (iCal)	粘贴链接（iCal）
+Widget style	小组件样式
+How the widgets look in the dock, and what opens when you click one	小组件在程序坞中的外观及单击后打开的内容
+In colour, or see-through like the rest of the dock	彩色，或像程序坞其余部分一样通透
+In colour, or see-through like the top bar	彩色，或像顶部栏一样通透
+Colour	彩色
+Moving and sizing widgets	移动和调整小组件
+Drag a widget along the top bar to move it. Click it for its details, right-click it for its size and options.	沿顶部栏拖动小组件可移动。单击查看详情，右键单击设置大小和选项。
+Click a widget for its details. Drag it on the dock to move it to either side of the apps. Drag the outer edge on a bottom dock, or either end on a side dock to change detail. Right-click it for its options.	单击小组件查看详情。拖动可移到应用任一侧。底部程序坞拖动外缘、侧边程序坞拖动任一端可改变详细程度。右键单击查看选项。
+Using Now playing	使用“正在播放”
+Click the song for its cover and play buttons, then the cover to go to the app that's playing it. It works with any app that shows in Windows' own media controls.	单击歌曲显示封面和播放按钮，再单击封面转到播放它的应用。适用于所有出现在 Windows 媒体控件中的应用。
+Click the song to go to the app that's playing it. It works with any app that shows in Windows' own media controls.	单击歌曲转到播放它的应用。适用于所有出现在 Windows 媒体控件中的应用。
+Exclude a folder	排除文件夹
+Hide the folder and its contents from search and frequent items.	在搜索和常用项中隐藏该文件夹及其内容。
+Add folder	添加文件夹
+General	常规
+Open dock search	打开程序坞搜索
+Win replaces Start when pressed alone	单独按 Win 键时代替“开始”
+Visible results	可见结果数
+Scroll for more. Best match appears closest to the dock	滚动查看更多。最佳匹配最靠近程序坞
+Search placement	搜索位置
+Keep side pills, hide them, or float above the desktop	保留两侧胶囊、隐藏它们或悬浮于桌面之上
+Replace app strip	替换应用栏
+Hide side pills	隐藏两侧胶囊
+Floating	悬浮
+Show result icons	显示结果图标
+Show app, tool and file icons and cached photo previews	显示应用、工具、文件图标和缓存的照片预览
+Learn from app launches	从应用启动中学习
+Prioritize apps opened from Search. Scores stay on this PC.	优先显示从搜索打开的应用。评分仅存于此电脑。
+Learn from files and folders	从文件和文件夹中学习
+Remember local paths opened from Search, encrypted for your Windows account	记住从搜索打开的本地路径，并用你的 Windows 账户加密
+Show frequent items	显示常用项
+Show up to five items from enabled learning sources before you type	输入前显示最多五个来自已启用学习来源的项目
+Clear app history	清除应用历史
+Reset app rankings	重置应用排序
+Clear file and folder history	清除文件和文件夹历史
+Forget saved paths and rankings without deleting your files	忘记已保存的路径和排序，不删除文件
+Sources	来源
+Apps	应用
+Installed desktop and Store apps	已安装的桌面和应用商店应用
+Find settings and power commands such as restart or shutdown	查找设置和重启、关机等电源命令
+Indexing options	索引选项
+Choose indexed folders and file types or rebuild the Windows index	选择索引的文件夹和文件类型，或重建 Windows 索引
+Manage	管理
+App index	应用索引
+Refresh installed apps for dock search	刷新供程序坞搜索的已安装应用
+Refresh	刷新
+OneDrive and SharePoint	OneDrive 和 SharePoint
+Search synced names, or type work budget for synced results and Microsoft 365 online.	搜索已同步的名称，或输入 work budget 查看同步结果和 Microsoft 365 在线结果。
+Extra sync folder	额外的同步文件夹
+Optional. Paste a local folder path from Explorer if a library is missing.	可选。如缺少某个库，从资源管理器粘贴本地文件夹路径。
+Automatic detection	自动检测
+Files and folders	文件和文件夹
+Search names in the Windows index	在 Windows 索引中搜索名称
+File contents	文件内容
+Include text from indexed documents	包含已索引文档中的文本
+Excluded folders	排除的文件夹
+Add-ons	插件
+Calculator	计算器
+Try 12 * (5 + 2). Press Enter to copy the answer.	试试 12 * (5 + 2)。按 Enter 复制结果。
+Unit converter	单位换算
+Try 10 km to mi, 72 f to c or 5 kg to lb.	试试 10 km to mi、72 f to c 或 5 kg to lb。
+Custom shortcuts	自定义快捷方式
+Open a web search only when you choose its result.	仅在选择其结果时打开网页搜索。
+Manage add-ons	管理插件
+Add or remove shortcut JSON files here. Changes apply the next time search opens.	在此添加或删除快捷方式 JSON 文件。下次打开搜索时生效。
+Open folder	打开文件夹
+Shortcuts	快捷方式
+Name	名称
+Shown in results	显示在结果中
+Example: Wikipedia	例如：维基百科
+Keyword	关键字
+Type the keyword and a space before your search.	在搜索内容前输入关键字和空格。
+HTTPS address	HTTPS 地址
+Use {query} where the search text belongs.	在应放搜索文字处使用 {query}。
+Create add-on	创建插件
+Save a shareable JSON file in your add-ons folder.	在插件文件夹中保存可分享的 JSON 文件。
+Create	创建
+Desktop profiles	桌面配置
+Save a profile	保存配置
+Name this layout, appearance, widget setup and set of pins	为此布局、外观、小组件和固定项命名
+Save as	另存为
+Switch profile	切换配置
+Keep your current search, privacy and Windows taskbar settings	保留当前的搜索、隐私和 Windows 任务栏设置
+Layout presets	布局预设
+Bottom edge, small icons and close spacing	底部、小图标、紧凑间距
+Apply	应用
+Hide the bottom dock until you reach the edge	隐藏底部程序坞，到达边缘时显示
+Keep the dock visible along the left edge	程序坞固定显示在左侧
+Settings and pins	设置和固定项
+Back up now	立即备份
+Keep a dated copy on this PC	在此电脑保留带日期的副本
+Back up	备份
+Restore backup	还原备份
+A backup is also made before applying any profile, preset or import	应用任何配置、预设或导入前也会备份
+Export settings	导出设置
+Includes personal paths and launch arguments. Keep the file private.	包含个人路径和启动参数。请勿公开该文件。
+Export	导出
+Import settings	导入设置
+Import	导入
+Not Another Dock {}	Not Another Dock {}
+A lightweight dock for Windows	适用于 Windows 的轻量程序坞
+Updates	更新
+Microsoft Store updates	Microsoft Store 更新
+Manage Not Another Dock updates in the Microsoft Store	在 Microsoft Store 中管理 Not Another Dock 更新
+Automatic updates	自动更新
+Download updates in the background and install them when you're away	在后台下载更新，离开时安装
+Check for updates	检查更新
+Check now	立即检查
+Diagnostics	诊断
+Sending the support log…	正在发送支持日志…
+Part of the report was sent. Remaining events are queued for retry.	报告已部分发送。其余事件将重试。
+Last batch sent to the private GitHub inbox.	最后一批已发送到私有 GitHub 收件箱。
+Delivery could not be confirmed. The dock will retry automatically.	无法确认是否送达。程序坞会自动重试。
+Review the report before sharing it.	分享前请先查看报告。
+Automatically reports detected problems, memory usage and a random session ID. Stays on until you turn it off.	自动报告检测到的问题、内存用量和随机会话 ID。在关闭前保持开启。
+Turn off	关闭
+Send versions, events, memory, errors, crash locations and a random session ID to a private GitHub inbox. No screenshots or typed text.	向私有 GitHub 收件箱发送版本、事件、内存、错误、崩溃位置和随机会话 ID。不含截图或输入的文字。
+Opt in	同意加入
+Recording. Reproduce the issue in Not Another Dock.	正在记录。请在 Not Another Dock 中重现问题。
+Stop	停止
+Start a local support log. It is cleared when Not Another Dock quits.	开始本地支持日志。退出 Not Another Dock 时清除。
+Start	开始
+Copy support log	复制支持日志
+Copy	复制
+Discard recording	放弃记录
+Clear the current recording without sending a report.	清除当前记录，不发送报告。
+Discard	放弃
+More	更多
+Run setup again	重新运行设置向导
+The short guide from the first start: look, taskbar and extras	首次启动时的简短向导：外观、任务栏和其他
+Settings file	设置文件
+The Windows taskbar comes back	Windows 任务栏将恢复
+Quit	退出
+Drag the picture to choose what shows.	拖动图片选择显示区域。
+New	新建
+Changes	更改
+Match Windows	跟随 Windows
+Solid black	纯黑
+Not Another Dock takes its place. The taskbar comes back when you quit.	Not Another Dock 代替它。退出后任务栏恢复。
+Clock and tray in the dock	程序坞中的时钟和托盘
+Time, notifications, tray icons, network, sound and battery at the dock's right end	时间、通知、托盘图标、网络、声音和电池位于程序坞右端
+Hide the dock until you need it	不用时隐藏程序坞
+It slides away and comes back when you move the mouse to the dock’s screen edge	滑出屏幕，鼠标移到程序坞所在边缘时返回
+Pictures of an app's windows when you point at its icon	指向应用图标时显示其窗口画面
+Bounce when opening an app	打开应用时弹跳
+The app's icon hops while the app starts	应用启动时图标跳动
+Not Another Dock is there every time you sign in	每次登录时 Not Another Dock 都在
+Animate highlights	高亮动画
+Slide the highlight between nearby controls	高亮在相邻控件间滑动
+Keep windows above the dock	窗口保持在程序坞上方
+Reserves space along the dock edge and turns off auto-hide.	在程序坞边缘预留空间并关闭自动隐藏。
+Welcome to Not Another Dock	欢迎使用 Not Another Dock
+Choose a look, place your dock and decide how it works with Windows. Changes apply as you go.	选择外观、放置程序坞，并决定它如何配合 Windows。更改即时生效。
+Pick a look	选择外观
+How the dock's glass looks. You can change it any time in Settings.	程序坞玻璃的外观。可随时在设置中更改。
+Make it your taskbar	用作任务栏
+Not Another Dock can stand in for the Windows taskbar.	Not Another Dock 可以代替 Windows 任务栏。
+Place your dock	放置程序坞
+Choose the bottom, left or right edge for your apps, widgets, clock and tray.	为应用、小组件、时钟和托盘选择底部、左侧或右侧。
+Ready to go	一切就绪
+Drag a shortcut onto the dock to pin it. Right-click the dock to open Settings.	将快捷方式拖到程序坞即可固定。右键单击程序坞打开设置。
+STEP {} OF {}	第 {} 步，共 {} 步
+Normal	普通
+Starts with your other startup apps	与其他启动应用一起启动
+Early (before other apps)	提前（先于其他应用）
+Early	提前
+Starts before your other startup apps, without their wait	先于其他启动应用启动，无需等待
+Service (first of all)	服务（最先启动）
+Service	服务
+A small Windows service starts it the moment you sign in, before anything else	一个小型 Windows 服务在登录瞬间启动它，先于一切
+Wi-Fi connected	Wi-Fi 已连接
+Ethernet connected	以太网已连接
+No internet	无 Internet
+Sound muted	声音已静音
+Volume {}%	音量 {}%
+Battery {pct}%{}	电池 {pct}%{}
+ (plugged in)	（已接通电源）
+Bluetooth	蓝牙
+Power mode	电源模式
+Dark mode	深色模式
+Screen snip	屏幕截图
+Project	投影
+Cast	投放
+Accessibility	辅助功能
+Live captions	实时字幕
+Full width	全宽
+Window	窗口
+Remove from the Bar	从顶部栏移除
+{} settings…	{}设置…
+Ethernet cable	以太网电缆
+Not connected to a network	未连接到网络
+Connected  ·  {}	已连接  ·  {}
+Download	下载
+Upload {}	上传 {}
+Choose a Wi-Fi network…	选择 Wi-Fi 网络…
+Network settings…	网络设置…
+Show Emoji & Symbols	显示表情符号和符号
+Show On-Screen Keyboard	显示屏幕键盘
+Hide language name	隐藏语言名称
+Show language name	显示语言名称
+Keyboard settings…	键盘设置…
+About Not Another Dock	关于 Not Another Dock
+Dock settings…	程序坞设置…
+Hide the dock automatically	自动隐藏程序坞
+Restart PC…	重启电脑…
+Remove from the dock	从程序坞移除
+Keep in the dock	保留在程序坞
+Close all {open} {} windows	关闭全部 {open} 个{}窗口
+Restore Size	恢复大小
+Version {me}. Updates install by themselves once you install the dock	版本 {me}。安装程序坞后，更新会自动安装
+Version {me}	版本 {me}
+Checking…	正在检查…
+Version {me} is the latest	版本 {me} 已是最新
+Version {v} is out. Download it from GitHub and install it to get it	版本 {v} 已发布。请从 GitHub 下载并安装
+Downloading version {v}…	正在下载版本 {v}…
+Version {v} is ready. It goes in when you're away from the PC, or the next time Not Another Dock starts	版本 {v} 已就绪。将在您离开电脑时或下次启动 Not Another Dock 时安装
+Couldn't update: {why}. It tries again later	无法更新：{why}。稍后重试
+no place to keep the download	没有保存下载的位置
+no version in GitHub's answer	GitHub 的回应中没有版本号
+version {v} didn't start on this PC	版本 {v} 未能在此电脑启动
+the release has no Not Another Dock installer	该发布版本没有 Not Another Dock 安装程序
+the release has no download link	该发布版本没有下载链接
+the release lists no valid checksum	该发布版本未列出有效校验和
+missing or ambiguous Minisign update signature	Minisign 更新签名缺失或不明确
+invalid update signature encoding	更新签名编码无效
+the installer failed signature, checksum or version verification	安装程序未通过签名、校验和或版本验证
+Windows needs HEIF Image Extensions (free) to open this	Windows 需要 HEIF 图像扩展（免费）才能打开
+Windows needs HEVC Video Extensions (about US$0.99) to open this	Windows 需要 HEVC 视频扩展（约 0.99 美元）才能打开
+Fill	填充
+Fit	适应
+Stretch	拉伸
+Center	居中
+Across	跨区
+From Afterimage	来自 Afterimage
+couldn't check just now	暂时无法检查
+checked {}	{}检查
+From Afterimage, {checked}	来自 Afterimage，{checked}
+just now	刚刚
+1 minute ago|{n} minutes ago	{n} 分钟前
+1 hour ago|{n} hours ago	{n} 小时前
+ (tall)	（竖屏）
+Screen {}{shape}	屏幕 {}{shape}
+This screen	此屏幕
+Gradients	渐变
+Yours	你的
+Nothing saved yet	还没有收藏
+Press the heart on a wallpaper to keep it here	点击壁纸上的爱心即可收藏到这里
+Looking at Afterimage	正在查看 Afterimage
+This takes a moment the first time	首次需要一点时间
+Afterimage couldn't be reached	无法连接 Afterimage
+Check the internet connection, then open this page again	请检查网络连接后重新打开此页
+{}, {} MB in all	{}，共 {} MB
+1 full wallpaper|{n} full wallpapers	{n} 张完整壁纸
+Setting it	正在设置
+Downloading	正在下载
+Try again	重试
+On both screens	在两个屏幕上
+On all screens	在所有屏幕上
+On this screen	在此屏幕上
+Set as wallpaper	设为壁纸
+changes through the day	随时间变化
+no weather city	没有天气城市
+Both screens	两个屏幕
+All screens	所有屏幕
+Opening your file	正在打开文件
+That file couldn't be opened	无法打开该文件
+A Mac .heic changes through the day by itself	Mac 的 .heic 文件会随时间自动变化
+Your picture	你的图片
+Dongles need BatteryHub	接收器需要 BatteryHub
+No level	无电量
+No devices	没有设备
+Low	电量低
+In use	使用中
+Device	设备
+Open BatteryHub	打开 BatteryHub
+No devices. {HUB_NOTE}	没有设备。{HUB_NOTE}
+ (charging)	（充电中）
+Celsius (°C)	摄氏度 (°C)
+Fahrenheit (°F)	华氏度 (°F)
+Symbols, like AAPL, MSFT	代码，如 AAPL, MSFT
+Playing	正在播放
+Paused	已暂停
+1 player	1 个播放器
+{} · {} of {} · Scroll to switch players	{} · {}/{} · 滚动切换播放器
+Memory {}% ({} of {} GB)	内存 {}%（{}/{} GB）
+GPU {g}%	GPU {g}%
+CPU {}%	CPU {}%
+Up	上传
+Free	可用
+System	系统
+{} of {} GB	{}/{} GB
+999 KB/s	999 KB/s
+Preparing…	正在准备…
+Verifying…	正在验证…
+Waiting	等待中
+000 MB	000 MB
+Waiting…	正在等待…
+Nothing downloading now	当前没有下载
+{} so far	已下载 {}
+Add symbols	添加代码
+Can't update	无法更新
+Set up	设置
+Offline	离线
+Stale	已过时
+Closed	休市
+Company	公司
+Market	市场
+Couldn't update just now	暂时无法更新
+Stocks: add symbols in Settings	股票：请在设置中添加代码
+{} · {} · {} · as of {}	{} · {} · {} · 截至 {}
+ · couldn't update	 · 无法更新
+Weekly	每周
+Reading usage…	正在读取用量…
+Codex CLI is required	需要 Codex CLI
+Waiting for a Claude reading	正在等待 Claude 读数
+Check Codex CLI sign-in or connection	请检查 Codex CLI 登录或网络
+No Claude usage available	没有可用的 Claude 用量
+Waiting for the next usage reading	正在等待下一次读数
+Usage	用量
+Provider	提供方
+Status	状态
+No data	无数据
+Week	周
+Usage window {}	用量周期 {}
+used so far	目前已用
+Resets in {}	{}后重置
+Updated just now	刚刚更新
+Updated {} ago	{}前更新
+Reset time unavailable	重置时间不可用
+{window_name}  ·  {} used	{window_name}  ·  已用 {}
+Reading saved just now	刚刚保存的读数
+Setup instructions	设置说明
+ · Scroll to switch	 · 滚动切换
+{}-day window	{} 天周期
+{}-hour window	{} 小时周期
+{minutes}-minute window	{minutes} 分钟周期
+Mostly clear	大部晴朗
+Cloudy	多云
+Fog	雾
+Drizzle	毛毛雨
+Thunderstorm	雷暴
+Set city	设置城市
+City not found	未找到城市
+No city	未设城市
+High / low	最高 / 最低
+High {}, low {}	最高 {}，最低 {}
+Waiting for the weather…	正在等待天气…
+Open the forecast	打开天气预报
+Weather: click to choose a city	天气：单击选择城市
+Couldn't find “{}”: click to change it	找不到“{}”：单击更改
+Weather for {}	{}天气
+, main	，主显示器
+5-hour	5 小时
+1 device|{n} devices	{n} 台设备
+1 download|{n} downloads	{n} 个下载
+1 download · click to see it|{n} downloads · click to see them all	{n} 个下载 · 单击查看全部
+Language	语言
+The language the dock speaks	程序坞使用的语言
+BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings.	BitChord 正在运行，但其托盘图标不可用。请从 Windows 通知区域打开它，或在程序坞设置中启用“时钟和托盘”。
+Couldn’t reopen BitChord	无法重新打开 BitChord
+Windows didn't apply that power mode. Check System > Power & battery.	Windows 未应用该电源模式。请检查“系统 > 电源和电池”。
+Clear file and folder history on this PC? Your files will stay untouched.	要清除此电脑上的文件和文件夹历史记录吗？你的文件不会受影响。
+Clear frequently used apps and reset learned app rankings on this PC?	要清除此电脑上的常用应用并重置学习到的应用排序吗？
+Support log copied. Review it before sharing.	已复制支持日志。分享前请先查看。
+Couldn't copy the support log. Try again when the clipboard is free.	无法复制支持日志。请在剪贴板空闲时重试。
+To start as a service, install Not Another Dock first, then choose Service in Settings.	要以服务方式启动，请先安装 Not Another Dock，然后在设置中选择“服务”。
+Not Another Dock couldn't be set to start that way, so it will start the normal way for now.\n\nStarting as a service needs your OK in the Windows prompt (an administrator's, on some PCs).	无法将 Not Another Dock 设为这种启动方式，暂时将按普通方式启动。\n\n以服务方式启动需要在 Windows 提示中确认（某些电脑上需要管理员确认）。
+Not Another Dock's way of starting wasn't changed.\n\nStarting as a service, or stopping it, needs your OK in the Windows prompt (an administrator's, on some PCs).	Not Another Dock 的启动方式未更改。\n\n以服务方式启动或停止服务需要在 Windows 提示中确认（某些电脑上需要管理员确认）。
+Set up Not Another Dock	设置 Not Another Dock
+Windows did not provide a local location for this app.	Windows 未提供此应用的本地位置。
+Windows could not start this app as administrator.	Windows 无法以管理员身份启动此应用。
+This shortcut is unavailable. Choose another in Settings > Search.	此快捷键不可用。请在“设置 > 搜索”中另选一个。
+Dock search	程序坞搜索
+Exclude folder from dock search	从程序坞搜索中排除文件夹
+Exclude folder	排除文件夹
+Choose an icon for the top bar	为顶部栏选择图标
+Dock profiles and backups	程序坞配置文件和备份
+Apply changes?	要应用更改吗？
+Every option, including your pinned apps, is in config.json	所有选项（包括固定的应用）都在 config.json 中
+The usage setup guide couldn’t be saved in your Windows user profile.	无法将用量设置指南保存到你的 Windows 用户配置文件。
+Clear##history	清除
+Clear##sky	晴
+Choose a trusted export or a full config.json	选择可信的导出文件或完整的 config.json
+Choose a wallpaper	选择壁纸
+Mac wallpapers (*.heic, *.heif)	Mac 壁纸 (*.heic, *.heif)
+on this PC	在此电脑上
