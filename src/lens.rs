@@ -144,6 +144,9 @@ struct Piece {
     drawn: Cell<bool>,
     /// Not to show (its panel has no glass of its own for now).
     hidden: Cell<bool>,
+    /// Light or dark by itself, whatever the dock is (a capsule on the top bar, whose words
+    /// follow the wallpaper under the bar).
+    light: Cell<Option<bool>>,
     born: Instant,
     /// Something changed behind it since its picture was drawn, and when that was.
     due: Cell<bool>,
@@ -218,6 +221,7 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
             changed: Cell::new(Instant::now()),
             drawn: Cell::new(false),
             hidden: Cell::new(false),
+            light: Cell::new(was.as_ref().and_then(|p| p.light.get())),
             born: Instant::now(),
             due: Cell::new(false),
             at_time: Cell::new(Instant::now()),
@@ -250,6 +254,23 @@ fn remove(host: &ContainerVisual) -> Option<Rc<Piece>> {
 /// `host`'s glass is no longer liquid: no lens on it.
 pub fn forget(host: &ContainerVisual) {
     remove(host);
+}
+
+/// `host`'s glass is light (under dark words) or dark, whatever the dock's is.
+pub fn light(host: &ContainerVisual, light: bool) {
+    let changed = PIECES.with(|p| p.borrow().iter().find(|p| p.host == *host).is_some_and(|p| p.light.replace(Some(light)) != Some(light)));
+    if changed {
+        crate::liquid::nudge();
+    }
+}
+
+/// The windows other than docks and pop-ups that have glass of their own (the top bar), to be
+/// watched for changes behind them.
+pub fn windows_of_their_own() -> Vec<isize> {
+    let mut all: Vec<isize> = PIECES.with(|p| p.borrow().iter().filter(|p| p.light.get().is_some()).map(|p| p.hwnd).collect());
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 /// Shows or hides `host`'s lens.
@@ -403,6 +424,10 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
         if piece.seen.replace(Some(under)).is_some_and(|was| was != under) {
             piece.changed.set(Instant::now());
         }
+        let look = match piece.light.get() {
+            Some(light) => Look { light, ..look },
+            None => look,
+        };
         let painted = piece.painted.get();
         if changed.contains(&piece.hwnd) {
             piece.due.set(true);

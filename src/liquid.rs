@@ -60,6 +60,28 @@ thread_local! {
     static VISIBLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Can `hwnd`, a window that is neither dock nor pop-up (the top bar), have glass of its own?
+/// Only where a dock's glass copies its display; the window is then left out of the copy, like
+/// the dock (unless everything shows in recordings).
+pub fn own_glass(hwnd: HWND) -> bool {
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(monitor, &mut mi) }.as_bool() {
+        return false;
+    }
+    let fed = FEEDS.with(|f| f.borrow().iter().any(|f| f.try_borrow().is_ok_and(|f| f.monitor == mi.rcMonitor)));
+    if fed {
+        let affinity = if VISIBLE.with(|v| v.get()) { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
+        unsafe {
+            let mut current = 0;
+            if GetWindowDisplayAffinity(hwnd, &mut current).is_err() || current != affinity.0 {
+                let _ = SetWindowDisplayAffinity(hwnd, affinity);
+            }
+        }
+    }
+    fed
+}
+
 /// Whether the docks and pop-ups show in screenshots and recordings (`visible`), or hide from
 /// them so their glass can copy what's right behind them. Also for the open pop-ups.
 fn set_visible(visible: bool) {
@@ -511,6 +533,13 @@ impl Feed {
                 part(a.hwnd.0 as isize, wr)
             }));
         });
+        for hwnd in crate::lens::windows_of_their_own() {
+            let window = HWND(hwnd as *mut _);
+            let mut wr = RECT::default();
+            if unsafe { IsWindowVisible(window).as_bool() && GetWindowRect(window, &mut wr).is_ok() } {
+                all.extend(part(hwnd, wr));
+            }
+        }
         all
     }
 

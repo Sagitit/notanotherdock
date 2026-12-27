@@ -441,6 +441,9 @@ struct Bar {
     held_at: f32,
     /// The text and the pill.
     marks: ContainerVisual,
+    /// Under them: the widgets' capsules of Liquid glass, each with its lens (`lens.rs`).
+    under: ContainerVisual,
+    capsules: Vec<(WidgetId, ContainerVisual)>,
     /// Behind the text: the pill under the mouse or an open menu, and the frost.
     pill: SpriteVisual,
     pill_brush: CompositionColorBrush,
@@ -791,6 +794,8 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
     // What stays in one place all day, together, so OLED care can move it.
     let marks = c.CreateContainerVisual()?;
     marks.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+    let under = c.CreateContainerVisual()?;
+    marks.Children()?.InsertAtTop(&under)?;
     marks.Children()?.InsertAtTop(&pill)?;
     marks.Children()?.InsertAtTop(&text)?;
     layers.InsertAtTop(&marks)?;
@@ -810,6 +815,8 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         frames: crate::frames::FrameClock::new(),
         held_at: 0.0,
         marks,
+        under,
+        capsules: Vec::new(),
         pill,
         pill_brush,
         glide,
@@ -1580,6 +1587,9 @@ impl Bar {
             self.surface.Resize(SizeInt32 { Width: w, Height: h })?;
             self.drawn_size = (w, h);
         }
+        // Where each widget's capsule of glass is, and how much of it there is.
+        let lensed = self.shown.capsules == Some(false) && crate::liquid::own_glass(self.hwnd);
+        let mut glass: Vec<(WidgetId, [f32; 4], f32)> = Vec::new();
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
@@ -1602,7 +1612,12 @@ impl Bar {
                         let tall = (PILL * s).round();
                         let top = ((h as f32 - tall) * 0.5).round();
                         let pill = round(left - out, top, right - left + 2.0 * out, tall, tall * 0.5);
-                        let (fill, rim) = capsule(*id, coloured, self.shown.ink);
+                        let (mut fill, rim) = capsule(*id, coloured, self.shown.ink);
+                        if !coloured && lensed {
+                            // (The lens under it is the glass: only a breath of fill over it.)
+                            glass.push((*id, [left - out, top, right - left + 2.0 * out, tall], whole));
+                            fill.a *= 0.4;
+                        }
                         brush.SetOpacity(whole);
                         brush.SetColor(&fill);
                         ctx.FillRoundedRectangle(&pill, &brush);
@@ -1688,6 +1703,41 @@ impl Bar {
             ctx.SetTransform(&Matrix3x2::identity());
             drawing.end()?;
             result?;
+        }
+        self.dress_capsules(&glass)
+    }
+
+    /// Puts a lens under each of `glass`'s capsules (x, y, width, height), and takes away the
+    /// ones that have gone.
+    fn dress_capsules(&mut self, glass: &[(WidgetId, [f32; 4], f32)]) -> Result<()> {
+        let under = self.under.Children()?;
+        self.capsules.retain(|(id, host)| {
+            let stays = glass.iter().any(|g| g.0 == *id);
+            if !stays {
+                crate::lens::forget(host);
+                let _ = under.Remove(host);
+            }
+            stays
+        });
+        let c = self.gfx.compositor.clone();
+        for &(id, rect, whole) in glass {
+            let host = match self.capsules.iter().find(|h| h.0 == id) {
+                Some((_, host)) => host.clone(),
+                None => {
+                    let host = c.CreateContainerVisual()?;
+                    let body = c.CreateSpriteVisual()?;
+                    host.Children()?.InsertAtTop(&body)?;
+                    under.InsertAtTop(&host)?;
+                    crate::lens::add(&c, self.hwnd, &host, &body, crate::lens::Kind::Dock, rect[3] * 0.5, self.s);
+                    self.capsules.push((id, host.clone()));
+                    host
+                }
+            };
+            host.SetOffset(v3(rect[0], rect[1], 0.0))?;
+            host.SetSize(v2(rect[2], rect[3]))?;
+            host.SetOpacity(whole)?;
+            crate::lens::light(&host, self.shown.ink);
+            crate::lens::place(&host, rect);
         }
         Ok(())
     }
