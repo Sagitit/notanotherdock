@@ -5296,6 +5296,23 @@ fn hidden_behaviour_tabs() {
                 assert!(matches!(page.activate(Some(Hit::Caption(button))), Some(Action::Window(c)) if c == command), "{}", PAGES[p].1);
             }
         }
+        // A screen reader can walk every page: no two things on one share a key (a key with
+        // anything in its top bits had to be told apart from another).
+        let mut shared = Vec::new();
+        for p in 0..PAGES.len() {
+            page.go(p, None, 0.0);
+            page.layout();
+            for sub in std::iter::once(None).chain((0..page.rows.tabs.len()).map(Some)) {
+                page.navigation.sub = sub;
+                page.layout();
+                let alike: Vec<String> = page.a11y_names_alike();
+                if !alike.is_empty() {
+                    shared.push(format!("{} {sub:?}: {alike:?}", PAGES[p].1));
+                }
+            }
+        }
+        assert!(shared.is_empty(), "{shared:?}");
+        page.navigation.sub = None;
         page.navigation.page = 8;
         page.layout();
         let row = page.rows.placed.iter().find(|p|p.row.key=="diagnostics_record").unwrap();
