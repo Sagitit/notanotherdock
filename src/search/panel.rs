@@ -947,8 +947,9 @@ impl DockSearch {
         }
     }
     fn settle_height(&mut self) {
-        // More rows may still come. The timer keeps running until they have.
-        if self.open && (self.catalog.pending || self.sync.pending) { return; }
+        // While nothing new has turned up, the answer may still come: the timer keeps running.
+        // With rows of its own to show, the panel doesn't stand half empty for a slow search.
+        if self.open && (self.catalog.pending || self.sync.pending) && !self.list.hits.iter().any(|i| !i.held) { return; }
         unsafe { let _ = KillTimer(self.hwnd, SHRINK); }
         if self.open && self.slots() > self.rows() {
             self.list.tall = self.rows();
