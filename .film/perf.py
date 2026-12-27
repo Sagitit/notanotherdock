@@ -148,7 +148,7 @@ def bar_film(which):
         def grab(secs):
             t0 = time.time()
             while time.time() - t0 < secs: shots.append(ImageGrab.grab(box)); time.sleep(.02)
-        u.mouse_event(2, 0, 0, 0, 0); x = l + 2
+        u.mouse_event(2, 0, 0, 0, 0); x = l + 2; time.sleep(.3)
         for step in (60, 120, 190, 260, 190, 120, 60, 0):
             to = l + 2 + step
             for k_ in range(1, 9):
