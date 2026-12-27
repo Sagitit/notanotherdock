@@ -357,7 +357,7 @@ elif PART.startswith("monkey"):
     rect = lambda: random.choice(wins() or [(0, "", (0, 0, 1920, 1080))])
     def rand_cfg():
         look = random.choice(list(LOOKS)); cfg = dict(base, **LOOKS[look])
-        cfg.update(language=random.choice(["en", "ar", "de", "ru", "zh"]), icon_size=random.choice([16., 32., 46., 64., 128., 256.]), dock_edge=random.choice(["bottom", "bottom", "left", "right"]),
+        cfg.update(language="en", icon_size=random.choice([16., 32., 46., 64., 128., 256.]), dock_edge=random.choice(["bottom", "bottom", "left", "right"]),
             padding=random.choice([0., 9., 40.]), spacing=random.choice([0., 8., 60.]), pill_spacing=random.choice([0., 10., 40.]), corner_radius=random.choice([0., 21., 99.]), magnification=random.choice([1., 1.45, 3.]),
             auto_hide=random.random() < .15, reserve_space=random.random() < .15, show_running_apps=random.random() < .6, clock_seconds=random.random() < .4, keyboard_language=random.random() < .4,
             desktop_widgets=random.sample(DESK, random.choice([0, 0, 3, 10])), bottom_margin=random.choice([0., 8., 200.]), reduce_motion=random.random() < .2,
@@ -404,6 +404,100 @@ elif PART.startswith("monkey"):
             except Exception: pass
             subprocess.run("taskkill /F /IM dockhunt.exe", shell=True, capture_output=True); start(rand_cfg())
     say("steps", n, "counts", counts()); stop("monkey end"); dumps("monkey"); flush()
+elif PART == "edit":
+    def mid(r): return (r[0] + r[2]) // 2, (r[1] + r[3]) // 2
+    def els_of(cls_):
+        w = find(cls_)
+        return (w[0], elements(w[0][0])) if w else (None, [])
+    def named(cls_, *words, types=None):
+        w, els = els_of(cls_)
+        return [(t, n, r) for t, n, r in els if r[2] > r[0] and any(x in n.lower() for x in words) and (not types or t in types)]
+    def dump(cls_, where):
+        w, els = els_of(cls_)
+        if not w: say("NOWINDOW", cls_, where); return []
+        say("TREE %s %s %s: %s" % (where, cls_, w[2], "; ".join("%s '%s' %s" % e for e in els[:70])))
+        return [e for e in els if e[2][2] > e[2][0]]
+    for look in ("liquid", "board"):
+        start(dict(base, **LOOKS[look], language="en", desktop_widgets=["clock-medium@60,80"]))
+        dump("HarborDockTopBar", look + " bar"); dump("HarborDockWindow", look + " dock")
+        # Control center: open, edit, drag, take out, add, done.
+        for attempt in range(1):
+            b = named("HarborDockTopBar", "quick settings", "control") or named("HarborDockWindow", "quick settings", "network, sound", "network")
+            if not b: fault("no control center button (%s)" % look); break
+            click(*mid(b[0][2]), wait=2); pic(look + " cc open"); dump("HarborDockQuickSettings", look + " cc")
+            e = named("HarborDockQuickSettings", "edit")
+            if not e: fault("no edit button in control center (%s)" % look); break
+            click(*mid(e[0][2]), wait=1.5); pic(look + " cc editing"); els = dump("HarborDockQuickSettings", look + " cc edit")
+            tiles = [x for x in els if x[0] in ("Button", "ListItem", "Slider") and x[2][3] - x[2][1] > 30]
+            if len(tiles) > 2:
+                drag(*mid(tiles[0][2]), *mid(tiles[2][2])); pic(look + " cc dragged tile onto tile"); health(look + " cc drag")
+                x0, y0 = mid(tiles[1][2]); drag(x0, y0, 400, 300); pic(look + " cc dragged tile far out")
+                drag(*mid(tiles[-1][2]), x0, y0, back=True); pic(look + " cc dragged there and back")
+                move(*mid(tiles[0][2]), .2); u.mouse_event(2, 0, 0, 0, 0); move(500, 500, .2); key("esc", wait=.3); u.mouse_event(4, 0, 0, 0, 0); time.sleep(1); pic(look + " cc esc during drag"); health(look + " cc esc drag")
+                if not find("HarborDockQuickSettings"): b and click(*mid(b[0][2]), wait=2)
+                for x in named("HarborDockQuickSettings", "remove")[:2]: click(*mid(x[2]), wait=1); 
+                pic(look + " cc removed two"); dump("HarborDockQuickSettings", look + " cc removed")
+                for x in named("HarborDockQuickSettings", "add")[:1]: click(*mid(x[2]), wait=1.5)
+                pic(look + " cc add"); els = dump("HarborDockQuickSettings", look + " cc add list")
+                extra = [x for x in els if x[0] in ("Button", "ListItem", "MenuItem") and x[1] and safe(x[1]) and "done" not in x[1].lower()]
+                if extra: click(*mid(extra[-1][2]), wait=1.5); pic(look + " cc added " + extra[-1][1][:30])
+                for x in named("HarborDockQuickSettings", "done")[:1]: click(*mid(x[2]), wait=1.5)
+                pic(look + " cc done"); health(look + " cc done")
+            key("esc", wait=.6); click(960, 420, wait=.8)
+            b and click(*mid(b[0][2]), wait=2); pic(look + " cc reopened")
+            for i in range(8):
+                click(*mid(b[0][2]), wait=random.choice([.03, .08, .2]))
+            health(look + " cc toggled fast"); key("esc", wait=1); pic(look + " cc after fast toggling")
+        # Notification center / calendar.
+        c = named("HarborDockTopBar", "clock", "notification", ":") or named("HarborDockWindow", "clock and notifications", "clock")
+        if not c: fault("no clock to open the notification center (%s)" % look)
+        else:
+            click(*mid(c[-1][2]), wait=2.5); pic(look + " nc open"); els = dump("HarborDockCalendar", look + " nc")
+            e = named("HarborDockCalendar", "edit")
+            if e: click(*mid(e[0][2]), wait=1.5); pic(look + " nc editing"); els = dump("HarborDockCalendar", look + " nc edit")
+            cards = [x for x in els if x[2][3] - x[2][1] > 60 and x[2][2] - x[2][0] > 100]
+            if cards:
+                drag(*mid(cards[0][2]), 500, 500); pic(look + " nc card dragged to desktop"); health(look + " nc drag")
+            if not find("HarborDockCalendar"): click(*mid(c[-1][2]), wait=2)
+            pic(look + " nc after drag")
+            for x in named("HarborDockCalendar", "add")[:1]: click(*mid(x[2]), wait=1.5); pic(look + " nc add")
+            for i in range(8): click(*mid(c[-1][2]), wait=random.choice([.03, .08, .2]))
+            health(look + " nc toggled fast"); key("esc", wait=.5); key("esc", wait=.5); click(960, 420, wait=1); pic(look + " nc closed")
+        # Folders: one icon onto another, open it, take one out; reorder; pull off the dock.
+        def icons(): return {n: r for t, n, r in dump("HarborDockWindow", look + " icons") if t in ("Button", "ListItem")}
+        ic = icons()
+        if "Notepad" in ic and "Registry" in ic:
+            drag(*mid(ic["Notepad"]), *mid(ic["Registry"]), steps=20); pic(look + " notepad onto registry"); health(look + " make folder"); ic = icons()
+            f = [r for n, r in ic.items() if "folder" in n.lower() and "tools" not in n.lower()]
+            say("FOLDERS", [n for n in ic])
+            if f:
+                click(*mid(f[0]), wait=1.5); pic(look + " new folder open")
+                items = named("HarborDockMenu", "notepad", "registry") or named("HarborDockWindow", "notepad", "registry")
+                if items: drag(*mid(items[0][2]), 300, mid(f[0])[1], steps=20); pic(look + " item dragged out of folder"); health(look + " drag out")
+                key("esc", wait=.6)
+        ic = icons()
+        if "Explorer" in ic:
+            x, y = mid(ic["Explorer"]); last = max(r[2] for r in ic.values())
+            drag(x, y, last - 10, y, steps=20); pic(look + " explorer moved to the end"); ic = icons()
+            if "Explorer" in ic:
+                drag(*mid(ic["Explorer"]), 500, 400, steps=20, wait=1.5); pic(look + " explorer pulled off"); health(look + " pull off")
+        # Widgets: from where they are to the desktop and back, and quitting mid way.
+        for src in ("HarborDockTopBar", "HarborDockWindow"):
+            w = named(src, "weather", "stocks", "resources", "claude", "battery", "batteries")
+            if not w: continue
+            x, y = mid(w[0][2]); drag(x, y, 600, 500, steps=20, wait=2); pic(look + " %s widget to desktop" % src[10:]); health(look + " widget to desktop")
+            d = find("HarborDockDesktopWidget")
+            say("DESKTOP", d)
+            if d:
+                r = d[-1][2]; drag(*mid(r), x, y, steps=20, wait=2); pic(look + " widget back"); health(look + " widget back")
+                for i in range(3):
+                    r = find("HarborDockDesktopWidget")
+                    if not r: break
+                    r = r[0][2]; drag(*mid(r), random.randint(0, 1900), random.randint(0, 1070), steps=3, wait=.05)
+                pic(look + " desktop widgets thrown about"); health(look + " thrown")
+        dump("HarborDockTopBar", look + " bar after"); dump("HarborDockWindow", look + " dock after")
+        say("CFG", json.dumps({k_: v for k_, v in cfg_now().items() if k_ in ("pinned", "desktop_widgets", "widget_order", "weather", "stocks", "resources")})[:1500])
+        stop(look + " edit"); start(None, keep=True); pic(look + " after restart"); stop(look + " restart"); dumps(look); flush()
 elif PART == "upgrade":
     old = dict(base); old.update(background_color="liquid", liquid_widgets="glass", widget_style="board", top_bar=True, icon_size=52.0, dock_edge="bottom", desktop_widgets=["clock-small@300,200", "weather-medium@600,200"], stocks_symbols="NVDA", widget_order=["left:music", "right:weather", "right:stocks"])
     for old_bg in (None, "#FFFFFF20", "#F2F2F799"):

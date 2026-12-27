@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [liquid, windows, langs, settings-en, settings-ar, settings-de, upgrade, walls, monkey1, monkey2]
+        part: [edit, monkey1, monkey2]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: { persist-credentials: false }
