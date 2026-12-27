@@ -18,17 +18,24 @@ def measure(p, secs, move=False):
         if move: u.SetCursorPos(int(960 + 300 * math.sin(t * 2)), 1030)
         dwm.DwmFlush(); n += 1
     return (times(dp) - a) / secs / 10, (times(p.pid) - b) / secs / 10, n / secs
-mine = dict(background_color="liquid", theme="dark", glass_theme="dark", top_bar=True, resources=False, clock_seconds=False, show_in_recordings=False)
-looks = ["before", "after"]
-for turn, widgets in [(t, w) for t in range(3) for w in ("color", "glass")]:
-    for which in (looks if turn % 2 == 0 else looks[::-1]):
-        p = start(which, rf"D:\out\cost{which}", **dict(mine, liquid_widgets=widgets)); idle = measure(p, 6); hov = measure(p, 6, True); u.SetCursorPos(960, 300); time.sleep(1.5)
-        got = [("idle", idle), ("pointer moving", hov)]
-        for what, y in (("moving behind the dock", 580), ("moving elsewhere", 60), ("moving behind the bar", 0)):
-            w = subprocess.Popen([sys.executable, "w.py", str(y)], creationflags=0x08000000); time.sleep(3); got.append((what, measure(p, 8))); w.kill(); time.sleep(1)
-        for what, v in got: res.setdefault((what, widgets, which), []).append(v)
+mine = dict(background_color="liquid", theme="dark", glass_theme="dark", top_bar=True, resources=False, clock_seconds=False, show_in_recordings=False, liquid_widgets="color")
+def count(out):
+    text = "".join(open(f, errors="replace").read() for f in glob.glob(cfgd + r"\**\*.log", recursive=True) + glob.glob(out + r"\**\*.log", recursive=True))
+    return (text.count("lens drew"), text.count("glass msg"), text.count("changed 1") + text.count("changed 2"), len(text))
+cases = [("before", "before", {}), ("after", "after", {}), ("after, lens not drawn", "after", {"HARBOR_LENS_NODRAW": "1"}), ("after, counted", "after", {"HARBOR_LENS_TRACE": "1"})]
+for turn in range(3):
+    for name, which, env in (cases if turn % 2 == 0 else cases[::-1]):
+        os.environ.update(env); out = rf"D:\out\cost{which}{turn}{len(env)}{''.join(env)}"
+        p = start(which, out, **mine); got = [("idle", measure(p, 6))]; time.sleep(1)
+        for what, y in (("moving behind the dock", 580), ("moving elsewhere", 60)):
+            w = subprocess.Popen([sys.executable, "w.py", str(y)], creationflags=0x08000000); time.sleep(8)
+            n0 = count(out); got.append((what, measure(p, 8))); n1 = count(out)
+            if "HARBOR_LENS_TRACE" in env: print("Z STAT counts in 8 s,", what, ": lens draws", n1[0] - n0[0], "frames handled", n1[1] - n0[1], "with a change", n1[2] - n0[2], "log", n0[3], n1[3], flush=True)
+            w.kill(); time.sleep(1)
+        for what, v in got: res.setdefault((what, name), []).append(v)
         stop(p)
-logs(r"D:\out\costafter")
+        for k_ in env: del os.environ[k_]
+logs(r"D:\out\costafter00")
 for key, v in sorted(res.items()):
     m = [sorted(x)[len(x) // 2] for x in zip(*v)]
     print(f"COST {key}: Windows' drawing {m[0]:.1f}% of a core, dock {m[1]:.1f}%, {m[2]:.0f} frames/s; all {[tuple(round(y, 1) for y in x) for x in v]}", flush=True)

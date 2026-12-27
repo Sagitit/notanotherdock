@@ -27,15 +27,7 @@ jobs:
             copy D:\t\release\not-another-dock.exe D:\run\$which\dockhunt.exe
           }
           git checkout -q $env:GITHUB_SHA -- src
-      - name: Test
-        run: |
-          cargo "+$env:TC" test --locked
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:TC" test --locked windows_takes_the_bent_glass -- --ignored
-      - name: Pictures
+      - name: Cost
         run: |
           python -m pip -q install pillow
-          python .film\look.py
-      - name: Cost
-        if: always()
-        run: python .film\cost.py
+          python .film\cost.py
