@@ -187,7 +187,8 @@ impl Quick {
             let Some((_, col, row)) = self.places().into_iter().find(|x| x.0 == item) else { return };
             let (col, row) = ((col as i32 + dx).max(0) as usize, (row as i32 + dy).max(0) as usize);
             // As a corner being pulled holds it in place: the others make room.
-            self.resizing = Some(Resize { item, col, row, grab: (0.0, 0.0), at: (0.0, 0.0) });
+            let panel = self.stage.panel();
+            self.resizing = Some(Resize { item, col, row, grab: (0.0, 0.0), at: (0.0, 0.0), pull: (0.0, 0.0), start: D2D_RECT_F::default(), top: panel.top, tall: panel.bottom - panel.top });
             let places = self.places();
             self.move_tiles(|q| {
                 q.resizing = None;

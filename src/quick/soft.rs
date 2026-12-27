@@ -153,6 +153,29 @@ pub(super) fn pulled(item: Item, p: (f32, f32), from: (f32, f32), col: usize, no
     }
 }
 
+/// A length being pulled: free between `min` and `max`, and past them it gives only a little.
+fn give(v: f32, min: f32, max: f32, most: f32) -> f32 {
+    if v < min {
+        min - ((min - v) * GIVE).min(most)
+    } else if v > max {
+        max + ((v - max) * GIVE).min(most)
+    } else {
+        v
+    }
+}
+
+/// How much of the pull past the smallest or largest size shows, and the most that does (DIPs).
+const GIVE: f32 = 0.3;
+const GIVE_MOST: f32 = 12.0;
+
+#[test]
+fn a_pulled_corner_follows_between_the_sizes_and_resists_past_them() {
+    assert_eq!(give(100.0, 64.0, 140.0, 12.0), 100.0);
+    assert_eq!(give(150.0, 64.0, 140.0, 12.0), 143.0);
+    assert_eq!(give(500.0, 64.0, 140.0, 12.0), 152.0);
+    assert_eq!(give(54.0, 64.0, 140.0, 12.0), 61.0);
+}
+
 /// The corner you pull to resize the control in `r`.
 pub(super) fn grip(r: D2D_RECT_F) -> D2D_RECT_F {
     at(r.right - 22.0, r.bottom - 22.0, 28.0, 28.0)
@@ -611,6 +634,25 @@ impl Quick {
         self.placed().into_iter().find(|x| x.0 == item).map_or((D2D_RECT_F::default(), Size::Small), |x| (x.1, x.2))
     }
 
+    /// A control on a held corner, as the mouse has it (window pixels): `r` is its place, the
+    /// corner goes where it's pulled. Any other control: `r`.
+    pub(super) fn pulled_rect(&self, item: Item, r: D2D_RECT_F) -> D2D_RECT_F {
+        let Some(held) = self.resizing.filter(|h| h.item == item) else { return r };
+        let s = self.s;
+        let start = self.scaled(held.start);
+        let size = |size: Size| {
+            let c = cell((0, 0), size);
+            ((c.right - c.left) * s, (c.bottom - c.top) * s)
+        };
+        let (min, max) = match item {
+            Item::Tile(_) => (size(Size::Small), size(Size::Large)),
+            Item::Playing => (size(Size::Medium), size(Size::Wide)),
+        };
+        let w = give(start.right + held.pull.0 * s - r.left, min.0, max.0, GIVE_MOST * s);
+        let h = give(start.bottom + held.pull.1 * s - r.top, min.1, max.1, GIVE_MOST * s);
+        D2D_RECT_F { right: r.left + w, bottom: r.top + h, ..r }
+    }
+
     /// How far down the controls reach, in rows.
     pub(super) fn soft_rows(&self) -> f32 {
         self.placed().iter().map(|x| ((x.1.bottom - TOP + GAP) / STEP).round()).fold(0.0, f32::max)
@@ -1051,13 +1093,14 @@ impl Quick {
         let appear = between(et, 0.25, 1.0);
         let rects = self.tile_rects();
         let dragged = self.drag.filter(|d| d.started);
-        cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.item == *t));
+        // (The held one is over the others.)
+        cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.item == *t) || self.resizing.is_some_and(|h| h.item == *t));
         cells
             .into_iter()
             .map(|(hit, item)| {
                 let r = match dragged.filter(|d| d.item == item) {
                     Some(d) => grown(self.drag_rect(&d), 2.0 * s),
-                    None => rects.iter().find(|x| x.0 == item).map_or_else(|| self.rect(hit), |x| x.1),
+                    None => self.pulled_rect(item, rects.iter().find(|x| x.0 == item).map_or_else(|| self.rect(hit), |x| x.1)),
                 };
                 let r = if self.returning == Some(item) { grown(r, 2.0 * s) } else { r };
                 let r = if matches!(hit, Hit::Spare(_)) && self.edit_anim.is_some() { scaled_about(r, 0.8 + 0.2 * appear) } else { r };
