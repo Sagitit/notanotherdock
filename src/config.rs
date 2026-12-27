@@ -1085,6 +1085,11 @@ impl Config {
             != (b.liquid_bend, b.liquid_blur, b.liquid_vivid, b.liquid_rim, b.liquid_dark, b.liquid_follow)
             || a.background_color != b.background_color
     }
+    /// The icons are to look different.
+    pub fn icons_differ(&self, next:&Self)->bool {
+        let (a, b) = (&self.appearance, &next.appearance);
+        (&a.icon_shape, &a.icon_style, &a.icon_tint, &a.icon_theme) != (&b.icon_shape, &b.icon_style, &b.icon_tint, &b.icon_theme)
+    }
     pub fn widgets_differ(&self, next:&Self)->bool {
         self.widgets != next.widgets
     }

@@ -578,6 +578,10 @@ mod revisions {
         next.appearance.liquid_follow = !next.appearance.liquid_follow;
         assert!(base.glass_differs(&next));
         assert!(!base.needs_rebuild(&next));
+        assert!(!base.icons_differ(&next));
+        let mut tinted = base.clone();
+        tinted.appearance.icon_tint.push('0');
+        assert!(base.icons_differ(&tinted));
         let mut glass = base.clone();
         glass.appearance.background_color = "liquid".into();
         let mut tinted = glass.clone();

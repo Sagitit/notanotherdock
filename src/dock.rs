@@ -5149,7 +5149,8 @@ impl Dock {
         crate::minanim::set_style(&cfg.animation.lamp_style, cfg.layout.dock_edge);
         crate::preview::set_title_style(cfg.previews.preview_title_size, cfg.previews.preview_title_bold);
         // Repaint existing sprites without tearing down widgets, plate or hover state.
-        let icons_changed = before.appearance != cfg.appearance;
+        // (Not for the glass's sliders: the icons would all pop at each step of them.)
+        let icons_changed = before.icons_differ(cfg);
         if icons_changed {
             before.appearance.icon_shape.clone_from(&cfg.appearance.icon_shape);
             before.appearance.icon_style.clone_from(&cfg.appearance.icon_style);
