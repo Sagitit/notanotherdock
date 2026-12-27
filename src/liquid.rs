@@ -1404,6 +1404,12 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
                 a.surface.borrow().0.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
                 a.visual.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
                 a.size.set(size);
+                a.blank.set(true);
+            }
+            // (A surface's first draw must be all of it, and a window reaching off its display,
+            // as one at the screen's side does with the room round it, is drawn only in part.)
+            if a.blank.get() {
+                clear(&a.surface.borrow().0)?;
             }
             // Across two displays, each draws its own part.
             for m in displays_under(wr) {
