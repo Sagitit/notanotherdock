@@ -1588,7 +1588,7 @@ impl Bar {
             self.drawn_size = (w, h);
         }
         // Where each widget's capsule of glass is, and how much of it there is.
-        let lensed = self.shown.capsules == Some(false) && crate::liquid::own_glass(self.hwnd);
+        let lensed = crate::liquid::own_glass(self.hwnd, self.shown.capsules == Some(false));
         let mut glass: Vec<(WidgetId, [f32; 4], f32)> = Vec::new();
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
