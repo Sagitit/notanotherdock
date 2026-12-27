@@ -6395,6 +6395,8 @@ fn glass_sliders_restyle_the_dock_that_is_there() {
             cfg.behavior.show_in_recordings = recordings;
             d.apply_config(&cfg, if recordings { "shown" } else { "hidden" });
             assert!(d.built, "the dock couldn't be drawn");
+            // (A dock built again takes the old one's place a moment later.)
+            swapped(&mut d);
             let (plate, whole) = (d.visuals.plate.clone().unwrap(), d.visuals.whole.clone().unwrap());
             let slot = d.items[0].slot.clone();
             let island = d.status.as_ref().unwrap().island.clone();
@@ -6630,6 +6632,9 @@ fn review_pin_args_follow_edits() {
         d.animate_open().unwrap();
         assert_eq!(d.gfx.root.CenterPoint().unwrap().Y, d.metrics().win_h);
         // Made narrower, the window isn't cut down to it until the glass is there.
+        // (Nothing still held from the sizes tried above.)
+        d.visuals.region_last.set(None);
+        d.visuals.region_held.set(None);
         let wide = d.rest.outer_right;
         d.region_span();
         d.rest.outer_right -= 100.0;
