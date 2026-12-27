@@ -636,7 +636,8 @@ pub struct Page {
 fn title(collection: &str) -> String {
     match collection {
         "gradient" => crate::lang::t("Gradients").into(),
-        c => c.split('-').map(|w| w[..1].to_uppercase() + &w[1..]).collect::<Vec<_>>().join(" "),
+        // (The word comes from the site: it may be empty between two hyphens, or in any script.)
+        c => c.split('-').filter_map(|w| w.chars().next().map(|first| first.to_uppercase().chain(w[first.len_utf8()..].chars()).collect::<String>())).collect::<Vec<_>>().join(" "),
     }
 }
 
@@ -1603,6 +1604,13 @@ mod tests {
 
     fn item(id: &str) -> Item {
         Item { id: id.into(), name: id.into(), collection: String::new(), thumb: "t.jpg".into(), file: "f.png".into(), bytes: 0, days: None }
+    }
+
+    #[test]
+    fn any_collection_word_gets_a_title() {
+        assert_eq!(title("big-cities"), "Big Cities");
+        assert_eq!(title("a--b-"), "A B");
+        assert_eq!(title("éclair"), "Éclair");
     }
 
     #[test]

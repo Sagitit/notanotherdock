@@ -984,11 +984,16 @@ pub fn open_clock(engine: &Rc<Engine>) {
     crate::calendar::cities::change(None);
     crate::calendar::cities::search("", || {});
     // (After the widgets, and the calendar where there is one.)
-    let card = crate::widgets::WidgetId::ALL.len() + usize::from(cfg.glass().liquid);
+    let card = crate::widgets::WidgetId::ALL.len() + usize::from(calendar_card(&cfg));
     open_on(engine, WIDGETS_PAGE, Some(card));
 }
 
-/// Opens it on the notification center's calendar.
+/// The Widgets page has a Calendar card (it takes the calendar link): wherever a calendar can be.
+fn calendar_card(c: &Config) -> bool {
+    c.glass().liquid || crate::widgets::on_desktop(c, crate::cards::tile::Kind::Calendar)
+}
+
+/// Opens it on that calendar.
 pub fn open_calendar(engine: &Rc<Engine>) {
     open_on(engine, WIDGETS_PAGE, Some(crate::widgets::WidgetId::ALL.len()));
 }

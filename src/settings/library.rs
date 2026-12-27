@@ -248,8 +248,9 @@ pub(super) fn wallpaper_file(hwnd: HWND) -> windows::core::Result<Option<PathBuf
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_FILEMUSTEXIST)?;
-        dialog.SetTitle(w!("Choose a wallpaper"))?;
-        dialog.SetFileTypes(&[Common::COMDLG_FILTERSPEC { pszName: w!("Mac wallpapers (*.heic, *.heif)"), pszSpec: w!("*.heic;*.heif") }])?;
+        dialog.SetTitle(&windows::core::HSTRING::from(crate::lang::t("Choose a wallpaper")))?;
+        let kind = windows::core::HSTRING::from(crate::lang::t("Mac wallpapers (*.heic, *.heif)"));
+        dialog.SetFileTypes(&[Common::COMDLG_FILTERSPEC { pszName: windows::core::PCWSTR(kind.as_ptr()), pszSpec: w!("*.heic;*.heif") }])?;
         dialog_path(hwnd, &dialog.cast()?)
     }
 }
