@@ -1445,18 +1445,19 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
     Ok(())
 }
 
-/// The displays window rectangle `wr` reaches onto.
+/// The displays window rectangle `wr` reaches onto. (All of them: one as large as its display,
+/// with the room round it, has every corner off it.)
 fn displays_under(wr: RECT) -> Vec<RECT> {
-    let mut found: Vec<RECT> = Vec::new();
-    for (x, y) in [(wr.left, wr.top), (wr.right - 1, wr.top), (wr.left, wr.bottom - 1), (wr.right - 1, wr.bottom - 1)] {
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let got = unsafe {
-            let m = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL);
-            !m.is_invalid() && GetMonitorInfoW(m, &mut mi).as_bool()
-        };
-        if got && !found.contains(&mi.rcMonitor) {
-            found.push(mi.rcMonitor);
+        if unsafe { GetMonitorInfoW(monitor, &mut mi) }.as_bool() {
+            unsafe { &mut *(list.0 as *mut Vec<RECT>) }.push(mi.rcMonitor);
         }
+        true.into()
+    }
+    let mut found: Vec<RECT> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(HDC::default(), Some(&wr), Some(each), LPARAM(&mut found as *mut _ as isize));
     }
     found
 }
@@ -1610,6 +1611,16 @@ fn set_f32(e: &ID2D1Effect, index: u32, v: f32) -> Result<()> {
 
 fn set_u32(e: &ID2D1Effect, index: u32, v: u32) -> Result<()> {
     unsafe { e.SetValue(index, D2D1_PROPERTY_TYPE_ENUM, &v.to_le_bytes()) }
+}
+
+#[test]
+fn a_window_larger_than_its_display_is_still_on_it() {
+    // (The first display: it holds the desktop's origin.)
+    let one = displays_under(RECT { left: 0, top: 0, right: 1, bottom: 1 });
+    assert_eq!(one.len(), 1);
+    let m = one[0];
+    let around = RECT { left: m.left - 30, top: m.top - 30, right: m.right + 30, bottom: m.bottom + 30 };
+    assert!(displays_under(around).contains(&m), "{around:?}");
 }
 
 #[test]
