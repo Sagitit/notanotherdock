@@ -1,4 +1,4 @@
-# TEMPORARY: resizing filmed, old and new; and the tests. Removed before this is done.
+# TEMPORARY: resizing filmed again, old and new; and the tests. Removed before this is done.
 name: Film 10
 on:
   push:
