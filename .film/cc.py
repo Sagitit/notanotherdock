@@ -25,12 +25,24 @@ foreach($x in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,[Sys
             except ValueError: pass
     return got
 BOX = (1380, 30, 1920, 1040)
+def drawn():
+    got = {"lens": [], "copy": []}
+    for f in glob.glob(r"D:\out\**\harbor-dock.log", recursive=True):
+        for l in open(f, errors="replace"):
+            for k in got:
+                if "Z DRAW " + k in l: got[k].append(l)
+    return {k: len(v) for k, v in got.items()}
+def forget():
+    for f in glob.glob(r"D:\out\**\harbor-dock.log", recursive=True):
+        try: os.remove(f)
+        except OSError: pass
 def film(name, act, secs, n=18):
     frames = []; done = threading.Event()
     def watch():
         while not done.is_set(): frames.append((time.time(), ImageGrab.grab(BOX).convert("RGB")))
     t = threading.Thread(target=watch); t.start(); time.sleep(.3)
-    t0 = time.time(); act(); time.sleep(secs); done.set(); t.join()
+    forget(); t0 = time.time(); act(); time.sleep(secs); done.set(); t.join()
+    print("Z STAT", name, "glass drawn", drawn())
     steps, last = [], frames[0][1]
     for i, (_, f) in enumerate(frames):
         if ImageChops.difference(f, last).convert("L").point(lambda v: 255 if v > 24 else 0).histogram()[255] > 400: steps.append(i)
@@ -60,13 +72,22 @@ for which in [w for w in ("before", "full") if os.path.exists(rf"D:\run\{w}\dock
     e = edit[-1]; spot = (int(e[1] + e[3] / 2), int(e[2] + e[4] / 2))
     def click(): u.SetCursorPos(*spot); time.sleep(.2); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.05); u.mouse_event(4, 0, 0, 0, 0); u.SetCursorPos(1300, 500)
     film(f"edit-{which}", click, 2.0)
+    # The controls the person saw go dark: added, then each made another size and back.
     es = names(h)
-    mute = [e for e in es if e[0].startswith("Mute")] or [e for e in es if e[0].startswith("Bluetooth")]
-    if not mute: print("Z STAT", which, "no tile to resize"); stop(p); continue
-    e = mute[0]; grip = (int(e[1] + e[3] - 6), int(e[2] + e[4] - 6))
-    print("Z STAT", which, "resizing", e)
-    film(f"grow-{which}", lambda: drag(grip, (grip[0] + 20, grip[1] + 110)), 1.6)
-    es = names(h); e = [x for x in es if x[0] == e[0]][0]; grip = (int(e[1] + e[3] - 6), int(e[2] + e[4] - 6))
-    film(f"shrink-{which}", lambda: drag(grip, (int(e[1] + 50), int(e[2] + 40))), 1.6)
+    for x in es: print("UIA edit", which, x)
+    def tap(x, y): u.SetCursorPos(x, y); time.sleep(.2); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.05); u.mouse_event(4, 0, 0, 0, 0); u.SetCursorPos(1300, 500)
+    for label, spot_ in (("night", (1648, 396)), ("access", (1874, 396))):
+        film(f"add{label}-{which}", lambda: tap(*spot_), 1.4, 12)
+        for x in names(h): print("UIA added", which, label, x)
+        pic(f"added{label}-{which}", BOX)
+    def tile(word, fallback):
+        got = [x for x in names(h) if word in x[0].lower() and x[4] >= 40]
+        return got[0][1:] if got else fallback
+    for label, word, fallback, by in (("night", "night", (1768, 266, 64, 64), (80, 0)), ("dark", "dark mode", (1768, 190, 64, 64), (80, 0)), ("power", "power mode", (1616, 266, 140, 64), (-80, 0)), ("access", "accessib", (1844, 266, 64, 64), (0, 90))):
+        x, y, wide, tall = tile(word, fallback); grip = (int(x + wide - 8), int(y + tall - 8))
+        print("Z STAT", which, "resizing", label, (x, y, wide, tall))
+        film(f"size{label}-{which}", lambda: drag(grip, (grip[0] + by[0], grip[1] + by[1])), 1.6, 18)
+        x, y, wide, tall = tile(word, (x, y, wide + by[0], tall + by[1])); grip = (int(x + wide - 8), int(y + tall - 8))
+        film(f"back{label}-{which}", lambda: drag(grip, (grip[0] - by[0], grip[1] - by[1])), 1.6, 18)
     u.SetCursorPos(1300, 500); time.sleep(2); pic(f"after-{which}", BOX)
     logs(rf"D:\out\cc{which}"); stop(p)

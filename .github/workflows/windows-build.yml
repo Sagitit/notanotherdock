@@ -30,6 +30,7 @@ jobs:
             Remove-Item -Recurse src
             git checkout -q $(if ($which -eq 'full') { $env:GITHUB_SHA } else { '598204a' }) -- src
             if ($which -eq 'after') { git apply .film/handover.patch; if ($LASTEXITCODE) { exit 1 } }
+            python .film/count.py; if ($LASTEXITCODE) { exit 1 }
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
             cargo "+$env:TC" build --locked --release
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
