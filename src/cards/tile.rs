@@ -63,31 +63,31 @@ impl Kind {
 
     pub fn name(self) -> &'static str {
         match self {
-            Kind::Calendar => "Calendar",
-            Kind::Clock => "Clock",
-            Kind::Weather => "Weather",
-            Kind::Stocks => "Stocks",
-            Kind::Batteries => "Batteries",
-            Kind::Music => "Now Playing",
-            Kind::Usage => "Computer Usage",
-            Kind::Downloads => "Downloads",
-            Kind::Codex => "Codex Usage",
-            Kind::Claude => "Claude Usage",
+            Kind::Calendar => crate::lang::t("Calendar"),
+            Kind::Clock => crate::lang::t("Clock"),
+            Kind::Weather => crate::lang::t("Weather"),
+            Kind::Stocks => crate::lang::t("Stocks"),
+            Kind::Batteries => crate::lang::t("Batteries"),
+            Kind::Music => crate::lang::t("Now Playing"),
+            Kind::Usage => crate::lang::t("Computer Usage"),
+            Kind::Downloads => crate::lang::t("Downloads"),
+            Kind::Codex => crate::lang::t("Codex Usage"),
+            Kind::Claude => crate::lang::t("Claude Usage"),
         }
     }
 
     pub fn about(self) -> &'static str {
         match self {
-            Kind::Calendar => "Your day and what comes next.",
-            Kind::Clock => "The time here, or in four cities.",
-            Kind::Weather => "Now, the next hours and the days ahead.",
-            Kind::Stocks => "One price, or your whole list.",
-            Kind::Batteries if crate::widgets::battery::hub() != crate::widgets::battery::Hub::Running => "USB dongles need BatteryHub.",
-            Kind::Batteries => "How full your devices are.",
-            Kind::Music => "The song, with its buttons.",
-            Kind::Usage => "Processor, memory and graphics.",
-            Kind::Downloads => "What is downloading now.",
-            Kind::Codex | Kind::Claude => "How much of your limit is used.",
+            Kind::Calendar => crate::lang::t("Your day and what comes next."),
+            Kind::Clock => crate::lang::t("The time here, or in four cities."),
+            Kind::Weather => crate::lang::t("Now, the next hours and the days ahead."),
+            Kind::Stocks => crate::lang::t("One price, or your whole list."),
+            Kind::Batteries if crate::widgets::battery::hub() != crate::widgets::battery::Hub::Running => crate::lang::t("USB dongles need BatteryHub."),
+            Kind::Batteries => crate::lang::t("How full your devices are."),
+            Kind::Music => crate::lang::t("The song, with its buttons."),
+            Kind::Usage => crate::lang::t("Processor, memory and graphics."),
+            Kind::Downloads => crate::lang::t("What is downloading now."),
+            Kind::Codex | Kind::Claude => crate::lang::t("How much of your limit is used."),
         }
     }
 
@@ -133,9 +133,9 @@ impl Kind {
 impl Size {
     pub fn name(self) -> &'static str {
         match self {
-            Size::Small => "Small",
-            Size::Medium => "Medium",
-            Size::Large => "Large",
+            Size::Small => crate::lang::t("Small"),
+            Size::Medium => crate::lang::t("Medium"),
+            Size::Large => crate::lang::t("Large"),
         }
     }
 
@@ -402,14 +402,14 @@ fn a_city_without_its_time_zone_has_no_time() {
 pub(super) fn apart(there: &windows::Win32::Foundation::SYSTEMTIME, here: &windows::Win32::Foundation::SYSTEMTIME) -> (&'static str, String) {
     let day = |t: &windows::Win32::Foundation::SYSTEMTIME| (t.wYear, t.wMonth, t.wDay);
     let (word, days) = match day(there).cmp(&day(here)) {
-        std::cmp::Ordering::Less => ("Yesterday", -1),
-        std::cmp::Ordering::Equal => ("Today", 0),
-        std::cmp::Ordering::Greater => ("Tomorrow", 1),
+        std::cmp::Ordering::Less => (crate::lang::t("Yesterday"), -1),
+        std::cmp::Ordering::Equal => (crate::lang::t("Today"), 0),
+        std::cmp::Ordering::Greater => (crate::lang::t("Tomorrow"), 1),
     };
     let minutes = |t: &windows::Win32::Foundation::SYSTEMTIME| t.wHour as i32 * 60 + t.wMinute as i32;
     let off = days * 1440 + minutes(there) - minutes(here);
     let hours = off.abs() as f32 / 60.0;
-    (word, format!("{}{}HRS", if off < 0 { "\u{2212}" } else { "+" }, (hours * 4.0).round() / 4.0))
+    (word, crate::lang::tf("{}{}HRS", &[&(if off < 0 { "\u{2212}" } else { "+" }), &((hours * 4.0).round() / 4.0)]))
 }
 
 /// Which hand of a clock: half a face wide each way, pointing up. Drawn on its own, so it can turn
@@ -543,12 +543,12 @@ pub fn draw_contents(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bo
         },
         Kind::Stocks => match &facts.quotes {
             Ok(q) if !q.is_empty() => stocks(pen, q, size),
-            Ok(_) => missing(pen, kind, "Waiting for prices\u{2026}", w, h),
+            Ok(_) => missing(pen, kind, crate::lang::t("Waiting for prices\u{2026}"), w, h),
             Err(why) => missing(pen, kind, why, w, h),
         },
         Kind::Batteries => match &facts.rings {
             Ok(rings) if !rings.is_empty() => batteries(pen, rings, size),
-            Ok(_) => missing(pen, kind, "No wireless devices lately", w, h),
+            Ok(_) => missing(pen, kind, crate::lang::t("No wireless devices lately"), w, h),
             Err(why) => missing(pen, kind, why, w, h),
         },
         Kind::Music | Kind::Usage | Kind::Downloads | Kind::Codex | Kind::Claude => match facts.other_of(kind) {
@@ -559,7 +559,7 @@ pub fn draw_contents(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bo
                 _ => allowances(pen, kind, cards, size),
             },
             Some(Err(why)) => missing(pen, kind, why, w, h),
-            None => missing(pen, kind, "Loading\u{2026}", w, h),
+            None => missing(pen, kind, crate::lang::t("Loading\u{2026}"), w, h),
         },
     }
 }
@@ -702,7 +702,7 @@ fn downloads(pen: &Pen, cards: &[Card], size: Size) -> Result<()> {
         return pen.text(title, rect(12.0, 126.0, SIDE - 12.0, 144.0), 12.0, 600, 0, ink, 1.0);
     }
     let rows = if size == Size::Medium { 2 } else { 6 };
-    pen.text("Downloads", rect(EDGE, 14.0, WIDE - EDGE, 32.0), 13.0, 650, -1, ink, 0.65)?;
+    pen.text(crate::lang::t("Downloads"), rect(EDGE, 14.0, WIDE - EDGE, 32.0), 13.0, 650, -1, ink, 0.65)?;
     for (i, (pic, title, detail, full)) in all.iter().take(rows).enumerate() {
         let y = 40.0 + i as f32 * 49.0;
         cover(pen, pic.as_ref(), EDGE, y + 2.0, 36.0, 8.0)?;
@@ -717,7 +717,7 @@ fn downloads(pen: &Pen, cards: &[Card], size: Size) -> Result<()> {
 fn allowances(pen: &Pen, kind: Kind, cards: &[Card], size: Size) -> Result<()> {
     let ink = pen.ink();
     let colour = kind.symbol().1;
-    let name = if kind == Kind::Codex { "Codex" } else { "Claude" };
+    let name = if kind == Kind::Codex { crate::lang::t("Codex") } else { crate::lang::t("Claude") };
     let all: Vec<_> = cards.iter().filter_map(|c| match c {
         Card::Dial { title, detail, value, full, .. } => Some((title, detail, value, *full)),
         _ => None,
@@ -849,7 +849,7 @@ fn agenda(pen: &Pen, m: &Month, a: &Agenda, size: Size, red: Rgb) -> Result<()> 
     let nothing = |words: &str, x: f32, y: f32| pen.text(words, rect(x, y, x + wide, y + 16.0), 11.5, 500, -1, ink, 0.5);
     let mut rest = a.today.as_slice();
     if rest.is_empty() {
-        nothing(a.why.as_deref().unwrap_or("No more events today"), left, 73.3)?;
+        nothing(a.why.as_deref().unwrap_or(crate::lang::t("No more events today")), left, 73.3)?;
     }
     let mut end = if rest.is_empty() { 91.0 } else { 73.3 };
     (rest, end) = plans(pen, rest, left, 73.3, wide, foot, size != Size::Small).map(|(r, y)| (r, y.max(end)))?;
@@ -863,7 +863,7 @@ fn agenda(pen: &Pen, m: &Month, a: &Agenda, size: Size, red: Rgb) -> Result<()> 
         _ => {
             day_head(pen, &a.next.0, a.next.1, right, ink, 0.55)?;
             if a.tomorrow.is_empty() && a.why.is_none() {
-                nothing("Nothing planned", right, 73.3)?;
+                nothing(crate::lang::t("Nothing planned"), right, 73.3)?;
             }
             plans(pen, &a.tomorrow, right, 73.3, wide, foot, true).map(|_| ())
         }

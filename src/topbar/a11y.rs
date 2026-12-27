@@ -7,7 +7,7 @@ const PART: u32 = 1;
 
 pub(crate) static SURFACE: Surface = Surface {
     kind: Kind::Toolbar,
-    name: |_| words::TOP_BAR.into(),
+    name: |_| crate::lang::t(words::TOP_BAR).into(),
     nodes,
     act,
     own_focus: None,
@@ -37,9 +37,9 @@ impl Bar {
             .filter_map(|&(part, _)| {
                 let rect = self.rect_of(part)?;
                 let (name, value) = match part {
-                    Part::Dock => (words::DOCK_MENU.to_string(), String::new()),
-                    Part::App => (shown.app.clone(), words::MENU.to_string()),
-                    Part::Windows => ("Windows".to_string(), words::MENU.to_string()),
+                    Part::Dock => (crate::lang::t(words::DOCK_MENU).to_string(), String::new()),
+                    Part::App => (shown.app.clone(), crate::lang::t(words::MENU).to_string()),
+                    Part::Windows => ("Windows".to_string(), crate::lang::t(words::MENU).to_string()),
                     Part::Widget(id) => {
                         let text = shown.widgets.iter().find(|w| w.0 == id).map(|(_, b)| {
                             let mut all = vec![b.text.clone()];
@@ -53,14 +53,14 @@ impl Bar {
                         let key = &shown.tray.get(i)?.key;
                         (tips.iter().find(|t| &t.key == key).map(|t| t.tip.clone()).unwrap_or_default(), String::new())
                     }
-                    Part::Hidden => (words::SHOW_HIDDEN_ICONS.to_string(), String::new()),
-                    Part::Language => (words::LANGUAGE.to_string(), shown.language.as_ref().map(|l| l.0.clone()).unwrap_or_default()),
-                    Part::Network => (words::NETWORK.to_string(), String::new()),
-                    Part::Search => (words::SEARCH.to_string(), String::new()),
-                    Part::Controls => (words::QUICK_SETTINGS.to_string(), String::new()),
-                    Part::Battery => (words::BATTERY.to_string(), shown.battery.map(|(p, _)| format!("{p}%")).unwrap_or_default()),
-                    Part::Bell => (words::NOTIFICATIONS.to_string(), shown.notes.to_string()),
-                    Part::Clock => (words::CLOCK.to_string(), shown.clock.clone()),
+                    Part::Hidden => (crate::lang::t(words::SHOW_HIDDEN_ICONS).to_string(), String::new()),
+                    Part::Language => (crate::lang::t(words::LANGUAGE).to_string(), shown.language.as_ref().map(|l| l.0.clone()).unwrap_or_default()),
+                    Part::Network => (crate::lang::t(words::NETWORK).to_string(), String::new()),
+                    Part::Search => (crate::lang::t(words::SEARCH).to_string(), String::new()),
+                    Part::Controls => (crate::lang::t(words::QUICK_SETTINGS).to_string(), String::new()),
+                    Part::Battery => (crate::lang::t(words::BATTERY).to_string(), shown.battery.map(|(p, _)| format!("{p}%")).unwrap_or_default()),
+                    Part::Bell => (crate::lang::t(words::NOTIFICATIONS).to_string(), shown.notes.to_string()),
+                    Part::Clock => (crate::lang::t(words::CLOCK).to_string(), shown.clock.clone()),
                 };
                 Some(Node::new(key_of(part, shown), Role::Button, name, rect).value(value).round((rect.bottom - rect.top) as f32 / 2.0))
             })
@@ -117,7 +117,7 @@ fn move_widget(hwnd: HWND, id: WidgetId, by: i32) {
         b.refresh();
         b.light();
     });
-    a11y::announce(hwnd, if by < 0 { words::MOVED_BACK } else { words::MOVED_ON });
+    a11y::announce(hwnd, if by < 0 { crate::lang::t(words::MOVED_BACK) } else { crate::lang::t(words::MOVED_ON) });
 }
 
 pub(crate) fn keyboard_places() -> Vec<(HWND, &'static Surface)> {

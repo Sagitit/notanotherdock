@@ -1,0 +1,1197 @@
+Dock	ドック
+Dock menu	ドックのメニュー
+Top bar	トップバー
+Quick settings	クイック設定
+Hidden icons	隠れたアイコン
+Show hidden icons	隠れたアイコンを表示
+Menu	メニュー
+Not Another Dock Settings	Not Another Dock の設定
+Calendar and notifications	カレンダーと通知
+Desktop widget	デスクトップ ウィジェット
+Search	検索
+Minimize	最小化
+Maximize	最大化
+Close	閉じる
+Back	戻る
+Previous page	前のページ
+Next page	次のページ
+Reset this page	このページをリセット
+Running	実行中
+Wants your attention	確認が必要
+Folder	フォルダー
+Moved back	後ろへ移動しました
+Moved forward	前へ移動しました
+Network, sound and battery	ネットワーク、サウンド、バッテリー
+Clock and notifications	時計と通知
+Keyboard language	キーボードの言語
+1 window|{n} windows	{n} 個のウィンドウ
+Position {at} of {of}	{of} 個中 {at} 番目
+Network	ネットワーク
+Battery	バッテリー
+Notifications	通知
+Previous	前へ
+Next	次へ
+Play	再生
+Pause	一時停止
+Button	ボタン
+Volume	音量
+Microphone	マイク
+Brightness	明るさ
+Now playing	再生中
+Play or pause	再生/一時停止
+Mute sound	サウンドをミュート
+Mute microphone	マイクをミュート
+Display settings	ディスプレイ設定
+Choose microphone	マイクを選択
+Choose speakers	スピーカーを選択
+Done editing	編集を完了
+Edit buttons	ボタンを編集
+Enter removes. Control and arrows move. Control, Shift and arrows resize.	Enter で削除。Ctrl+方向キーで移動。Ctrl+Shift+方向キーでサイズ変更。
+Windows Settings	Windows の設定
+Power	電源
+Camera was used	カメラが使用されました
+Microphone was used	マイクが使用されました
+Add {name}	{name} を追加
+Remove {name}	{name} を削除
+{charge}%, plugged in	{charge}%、電源に接続中
+Restore	元に戻す
+Through the day	一日を通して
+Still	静止画
+Saved	保存済み
+{name}. Control and arrows move what shows.	{name}。Ctrl+方向キーで表示位置を移動します。
+All widgets	すべてのウィジェット
+Previous month	前の月
+Next month	次の月
+Open notification center	通知センターを開く
+Date and time settings	日付と時刻の設定
+Clear all notifications	すべての通知をクリア
+More notifications	その他の通知
+Allow notifications	通知を許可
+Edit widgets	ウィジェットを編集
+Control and arrows move. Control, Shift and arrows resize.	Ctrl+方向キーで移動。Ctrl+Shift+方向キーでサイズ変更。
+Dismiss {title}	{title} を消去
+Not Another Dock setup	Not Another Dock のセットアップ
+Get started	始める
+Finish	完了
+Skip for now	今はスキップ
+Cancel	キャンセル
+Also delete my settings	設定も削除する
+Use with keyboard	キーボードで操作
+This file couldn't be opened as a picture. Try a PNG, JPG or ICO file.	このファイルは画像として開けませんでした。PNG、JPG、ICO のファイルをお試しください。
+This picture is too big. It can have up to 110 megapixels.	画像が大きすぎます。上限は 1 億 1000 万画素です。
+The picture couldn't be copied to the dock's folder.	画像をドックのフォルダーにコピーできませんでした。
+it's too big	大きすぎます
+Turned off for apps in Windows: click to allow	Windows でアプリの通知がオフです。クリックして許可
+No new notifications	新しい通知はありません
+Clear all	すべてクリア
+Notification	通知
+1 more in the notification centre|{n} more in the notification centre	通知センターに他 {n} 件
+No room in the top bar.	トップバーに空きがありません。
+No room in the dock.	ドックに空きがありません。
+Remove a widget there, or make one smaller.	そこのウィジェットを削除するか小さくしてください。
+Top Bar	トップバー
+Notification Center	通知センター
+Desktop	デスクトップ
+You can move widgets.	ウィジェットは移動できます。
+Drag one to the desktop, or right-click it.	デスクトップへドラッグするか、右クリックしてください。
+Move to Notification Center	通知センターへ移動
+Move to Top Bar	トップバーへ移動
+Move to Dock	ドックへ移動
+Remove Widget	ウィジェットを削除
+Edit Cities…	都市を編集…
+Partly cloudy	晴れ時々曇り
+Sun	日
+Mon	月
+Tue	火
+Wed	水
+Thu	木
+Processor	プロセッサ
+Memory	メモリ
+13.4 of 32 GB	13.4/32 GB
+Graphics	グラフィックス
+0.6 MB/s up	上り 0.6 MB/s
+Queued	待機中
+Update	更新
+1.2 of 1.4 GB	1.2/1.4 GB
+5 hour limit	5 時間の上限
+Resets in 2 h 10 min	2 時間 10 分後にリセット
+Weekly limit	週間上限
+Resets Monday	月曜日にリセット
+Current session	現在のセッション
+Resets in 3 h	3 時間後にリセット
+All models	すべてのモデル
+Resets Thursday	木曜日にリセット
+This link isn't right	リンクが正しくありません
+The link must be https	リンクは https である必要があります
+Couldn't read the calendar	カレンダーを読み込めません
+This link isn't a calendar	このリンクはカレンダーではありません
+Reading your calendar…	カレンダーを読み込んでいます…
+No widgets found	ウィジェットが見つかりません
+Try calendar, clock, weather, stocks or batteries.	カレンダー、時計、天気、株価、バッテリーで検索してみてください。
+Search widgets	ウィジェットを検索
+All Widgets	すべてのウィジェット
+Drag a widget to where you want it, or click it to add it at the end.	好きな場所へドラッグするか、クリックして末尾に追加します。
+Done	完了
+Busy	予定あり
+1 calendar failed|{n} calendars failed	{n} 件のカレンダーを読み込めません
+Loading…	読み込み中…
+Choose a city in Settings	設定で都市を選択
+Add stocks in Settings	設定で銘柄を追加
+No battery levels yet	バッテリー残量はまだありません
+Nothing playing	再生していません
+Nothing downloading	ダウンロードはありません
+Set it up in Settings	設定でセットアップ
+Widgets in the top bar aren't listed here.	トップバーのウィジェットはここに表示されません。
+Widgets in the dock aren't listed here.	ドックのウィジェットはここに表示されません。
+Notifications are turned off in Windows. Click to allow.	Windows で通知がオフです。クリックして許可します。
+{more} more	他 {more} 件
+No widgets yet. Drag one here.	ウィジェットはまだありません。ここへドラッグしてください。
+No widgets yet. Choose Edit Widgets to add some.	ウィジェットはまだありません。「ウィジェットを編集」で追加します。
+Edit Widgets	ウィジェットを編集
+Move to Desktop	デスクトップへ移動
+Edit Widgets…	ウィジェットを編集…
+{} {} to {}°	{} {}～{}°
+{} of {}	{}/{}
+Calendar	カレンダー
+Clock	時計
+Weather	天気
+Stocks	株価
+Batteries	バッテリー
+Now Playing	再生中
+Computer Usage	PC の使用状況
+Downloads	ダウンロード
+Codex Usage	Codex の使用量
+Claude Usage	Claude の使用量
+Your day and what comes next.	今日とこの先の予定。
+The time here, or in four cities.	現在地、または 4 都市の時刻。
+Now, the next hours and the days ahead.	現在、数時間後、数日後の予報。
+One price, or your whole list.	1 銘柄、またはリスト全体。
+USB dongles need BatteryHub.	USB レシーバーの機器には BatteryHub が必要です。
+How full your devices are.	機器の充電残量。
+The song, with its buttons.	曲と操作ボタン。
+Processor, memory and graphics.	プロセッサ、メモリ、グラフィックス。
+What is downloading now.	ダウンロード中の項目。
+How much of your limit is used.	上限をどれだけ使ったか。
+Small	小
+Medium	中
+Large	大
+Yesterday	昨日
+Today	今日
+Tomorrow	明日
+{}{}HRS	{}{}時間
+Waiting for prices…	株価を待っています…
+No wireless devices lately	最近のワイヤレス機器はありません
+Codex	Codex
+Claude	Claude
+No more events today	今日の予定は以上です
+Nothing planned	予定はありません
+Snow	雪
+Storms	雷雨
+Rain	雨
+{} until {}	{}（{}まで）
+{} from {}	{}（{}から）
+Resources	リソース
+{up} up	上り {up}
+Open the player	プレーヤーを開く
+Nothing to show right now	表示する項目はありません
+Updates every second	1 秒ごとに更新
+Change since the last close	前回終値からの変化
+Your devices	お使いの機器
+High 	最高
+, low 	、最低
+Used up until it resets	リセットまで使い切りました
+On track to run out before it resets	リセット前に使い切るペースです
+Just about on pace	ほぼペースどおりです
+Well within your limit	上限に余裕があります
+On track	順調
+Doesn't share its battery level	バッテリー残量を通知しません
+Charging	充電中
+Battery low	バッテリー残量低下
+{} used	{} 使用済み
+{}, charging	{}、充電中
+The upright line is how much of the time has passed.	縦線は経過した時間を示します。
+Settings	設定
+Net	通信
+High 15°, low 6°	最高 15°、最低 6°
+Rain from 6 PM	18 時から雨
+17 MB/s	17 MB/s
+Open Task Manager	タスク マネージャーを開く
+5 hours	5 時間
+This week	今週
+Local time	現地時刻
+Down	下り
+No {name} reading	{name} の値がありません
+Click to see why	クリックして理由を表示
+Board	ボード
+Flyouts	フライアウト
+Tiles	タイル
+Settings changed elsewhere. Reloaded the file. Please repeat your change.	別の場所で設定が変更されたため再読み込みしました。もう一度変更してください。
+Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock は設定を保存できませんでした。\n\n{}\n{error}
+Settings...	設定...
+Auto-hide dock	ドックを自動的に隠す
+Only hide when a window is in the way	ウィンドウが重なるときだけ隠す
+Glyph colour	グリフの色
+Hide Windows taskbar	Windows のタスク バーを隠す
+Show window previews	ウィンドウのプレビューを表示
+End task	タスクを終了
+Magic-lamp minimize effect	ジニー効果で最小化
+Show clock and tray	時計とトレイを表示
+Animation effects	アニメーション効果
+Show dock on	ドックの表示先
+Keep in dock	ドックに残す
+Recycle Bin	ごみ箱
+Remove	削除
+This folder is empty	このフォルダーは空です
+Folder name	フォルダー名
+Move to dock	ドックへ移動
+Ungroup folder	フォルダーを解除
+Restore missing pins	失われたピン留めを復元
+Only when a window is in the way	ウィンドウが重なるときのみ
+Window previews	ウィンドウのプレビュー
+Magic-lamp minimize	ジニー効果で最小化
+Clock and tray	時計とトレイ
+Windows startup settings	Windows のスタートアップ設定
+Start with Windows	Windows 起動時に開始
+Restart Not Another Dock	Not Another Dock を再起動
+Quit Not Another Dock	Not Another Dock を終了
+Open	開く
+Empty Recycle Bin	ごみ箱を空にする
+Remove from dock	ドックから削除
+Frequent and recent	よく使う項目と最近の項目
+New window	新しいウィンドウ
+Unpin from dock	ドックからピン留めを外す
+Close window	ウィンドウを閉じる
+Close all {n} windows	{n} 個のウィンドウをすべて閉じる
+Keyboard and language settings	キーボードと言語の設定
+Typing settings	入力の設定
+Sound settings	サウンドの設定
+Volume mixer	音量ミキサー
+Network and internet settings	ネットワークとインターネットの設定
+Power and battery settings	電源とバッテリーの設定
+Adjust date and time	日付と時刻の調整
+Notification settings	通知設定
+Task Manager	タスク マネージャー
+Show desktop	デスクトップを表示
+More keyboard settings	その他のキーボード設定
+More settings…	その他の設定…
+Remove widget	ウィジェットを削除
+Add widget	ウィジェットを追加
+one picture	1 枚の画像
+changes with the time of day	時間帯で変化
+changes with the sun	太陽の位置で変化
+follows light and dark mode	ライト/ダーク モードに連動
+New folder	新しいフォルダー
+Squircle	角丸四角（スクワークル）
+Rounded square	角丸四角
+Square	四角
+Circle	円
+Hexagon	六角形
+Teardrop	しずく形
+Leaf	葉形
+Style's own	スタイル標準
+Plain (no colour)	無彩色
+Windows accent colour	Windows のアクセント カラー
+Each app's own colour	各アプリの色
+Filled	塗りつぶし
+Clear	クリア
+Glass	ガラス
+Clay	クレイ
+Raised	立体
+Mono	モノクロ
+Material You	Material You
+Freeform	フリーフォーム
+Not Another Dock was installed, but couldn't be started. Start it from the Start menu.	Not Another Dock はインストールされましたが起動できませんでした。スタート メニューから起動してください。
+Not Another Dock couldn't be installed:\n{e}	Not Another Dock をインストールできませんでした:\n{e}
+Not Another Dock is still running and couldn't be closed. Quit it (right-click the dock > Quit), then try again.	Not Another Dock がまだ実行中で閉じられませんでした。終了（ドックを右クリック > 終了）してからもう一度お試しください。
+Uninstall Not Another Dock?	Not Another Dock をアンインストールしますか?
+Also delete your Not Another Dock settings?	Not Another Dock の設定も削除しますか?
+Not Another Dock was uninstalled.	Not Another Dock をアンインストールしました。
+Not Another Dock couldn't be uninstalled:\n{e}	Not Another Dock をアンインストールできませんでした:\n{e}
+Not Another Dock starts with Windows as a service, and that couldn't be taken away (the Windows prompt was turned down?). Nothing was uninstalled: try again and choose Yes in the prompt.	Not Another Dock はサービスとして Windows と一緒に起動しますが、サービスを削除できませんでした（Windows の確認を拒否しましたか?）。何もアンインストールされていません。もう一度実行して確認で「はい」を選んでください。
+Not Another Dock's program couldn't be removed. Uninstall it again from Settings > Apps.	Not Another Dock のプログラムを削除できませんでした。「設定 > アプリ」からもう一度アンインストールしてください。
+Install	インストール
+Uninstall	アンインストール
+Just run it	実行のみ
+Something went wrong.	問題が発生しました。
+Install Not Another Dock	Not Another Dock をインストール
+After installation, choose a look and decide whether to keep the Windows taskbar.	インストール後、外観を選び、Windows のタスク バーを残すか決めます。
+Update to version {v}	バージョン {v} に更新
+The dock will close briefly and reopen with your pinned apps and settings.	ドックはいったん閉じ、ピン留めしたアプリと設定のまま再び開きます。
+Uninstall Not Another Dock	Not Another Dock のアンインストール
+This removes Not Another Dock from this PC and brings back the Windows taskbar.	この PC から Not Another Dock を削除し、Windows のタスク バーを元に戻します。
+Installing…	インストールしています…
+This only takes a moment.	すぐに終わります。
+Updating…	更新しています…
+Not Another Dock closes for a moment and starts again.	Not Another Dock はいったん閉じて再起動します。
+Uninstalling…	アンインストールしています…
+Not Another Dock is uninstalled	Not Another Dock をアンインストールしました
+Thanks for trying it. The Windows taskbar is back.	お試しいただきありがとうございました。Windows のタスク バーは元に戻りました。
+Couldn't uninstall Not Another Dock	Not Another Dock をアンインストールできませんでした
+Couldn't install Not Another Dock	Not Another Dock をインストールできませんでした
+Your look, pinned apps and other choices. Leave this off to keep them for next time.	外観、ピン留めしたアプリなどの設定です。次回のために残す場合はオフのままにします。
+Only for your Windows account	現在の Windows アカウントのみ
+Update in place	上書き更新
+the download broke off	ダウンロードが中断されました
+no connection	接続がありません
+support log is too big	サポート ログが大きすぎます
+the server answered {code}	サーバーの応答: {code}
+the download is too big	ダウンロードが大きすぎます
+{minutes}m ago	{minutes}分前
+{}h ago	{}時間前
+{}d ago	{}日前
+Best power efficiency	トップ クラスの電力効率
+Balanced	バランス
+Best performance	最適なパフォーマンス
+Efficiency	効率
+Performance	パフォーマンス
+Plugged in	電源接続時
+On battery	バッテリー使用時
+Lock	ロック
+Sleep	スリープ
+Sign out	サインアウト
+Restart	再起動
+Shut down	シャットダウン
+Sign out of Windows?	Windows からサインアウトしますか?
+Restart your PC?	PC を再起動しますか?
+Shut down your PC?	PC をシャットダウンしますか?
+All tiles are shown	すべてのタイルを表示中
+Add	追加
+Ethernet	イーサネット
+Wi-Fi	Wi-Fi
+Muted	ミュート中
+Mute	ミュート
+Power mode · {}	電源モード · {}
+Power Mode	電源モード
+Sound output	サウンド出力
+No microphone found	マイクが見つかりません
+No speakers found	スピーカーが見つかりません
+On	オン
+Off	オフ
+Not found	なし
+Connected	接続済み
+Not Playing	再生していません
+Sound	サウンド
+Edit Controls	コントロールを編集
+Every Control Is Shown	すべてのコントロールを表示中
+Add a Control	コントロールを追加
+Display {}	ディスプレイ {}
+Display	ディスプレイ
+Run as administrator	管理者として実行
+Pin to dock	ドックにピン留めする
+App settings	アプリの設定
+App properties	アプリのプロパティ
+Uninstall…	アンインストール…
+Open file location	ファイルの場所を開く
+Search add-ons	検索アドオン
+Shortcut saved. Type its keyword and a search term in dock search.	ショートカットを保存しました。ドックの検索にキーワードと検索語を入力してください。
+That keyword already exists. Choose a different keyword or edit the JSON in Manage add-ons.	そのキーワードは既にあります。別のキーワードにするか、「アドオンの管理」で JSON を編集してください。
+Could not write the shortcut file.	ショートカット ファイルを書き込めませんでした。
+Search Microsoft 365	Microsoft 365 を検索
+Frequent apps	よく使うアプリ
+Partial local results · Search Microsoft 365 online	ローカル結果は一部です · Microsoft 365 をオンライン検索
+No synced folder found · Search Microsoft 365 online	同期フォルダーがありません · Microsoft 365 をオンライン検索
+Searching…	検索中…
+No match in scanned folders · Synced search incomplete	スキャンしたフォルダーに該当なし · 同期検索は未完了
+Windows Search is unavailable	Windows Search を利用できません
+Choose a search source in Search settings	検索設定で検索対象を選んでください
+No matches	一致する項目はありません
+Frequently used	よく使う項目
+Power command · Confirmation required	電源コマンド · 確認が必要
+Go back to results	結果に戻る
+Select to confirm	選択して確定
+Windows tool	Windows ツール
+Enter to copy	Enter でコピー
+Online search · Opens in your browser	オンライン検索 · ブラウザーで開きます
+Open in browser	ブラウザーで開く
+Manage in Installed apps	「インストールされているアプリ」で管理
+Application	アプリ
+Partial synced search · {detail}	同期検索は一部 · {detail}
+Put this PC to sleep?	PC をスリープしますか?
+Lock this PC?	この PC をロックしますか?
+Disk Management	ディスクの管理
+Computer Management	コンピューターの管理
+Device Manager	デバイス マネージャー
+Event Viewer	イベント ビューアー
+Services	サービス
+Task Scheduler	タスク スケジューラ
+Local Group Policy Editor	ローカル グループ ポリシー エディター
+System Configuration	システム構成
+System Information	システム情報
+Disk Cleanup	ディスク クリーンアップ
+Night light	夜間モード
+Focus	フォーカス
+Power and battery	電源とバッテリー
+Storage settings	ストレージの設定
+Multitasking	マルチタスク
+About your PC	PC の詳細情報
+Bluetooth settings	Bluetooth の設定
+Mouse settings	マウスの設定
+Touchpad settings	タッチパッドの設定
+Printers and scanners	プリンターとスキャナー
+Network and internet	ネットワークとインターネット
+Wi-Fi settings	Wi-Fi の設定
+Ethernet settings	イーサネットの設定
+VPN settings	VPN の設定
+Mobile hotspot	モバイル ホットスポット
+Personalization	個人用設定
+Background settings	背景の設定
+Colors	色
+Themes	テーマ
+Lock screen	ロック画面
+Taskbar settings	タスク バーの設定
+Start settings	スタートの設定
+Installed apps	インストールされているアプリ
+Default apps	既定のアプリ
+Startup apps	スタートアップ アプリ
+Date and time	日付と時刻
+Language and region	言語と地域
+Accessibility settings	アクセシビリティの設定
+Text size	テキストのサイズ
+Windows Update	Windows Update
+Search indexing settings	検索インデックスの設定
+Privacy and security	プライバシーとセキュリティ
+Windows Security	Windows セキュリティ
+Sign-in options	サインイン オプション
+Game Mode	ゲーム モード
+Troubleshoot	トラブルシューティング
+Appearance	外観
+Behaviour	動作
+Animations	アニメーション
+Clock & tray	時計とトレイ
+Quick Settings	クイック設定
+Widgets	ウィジェット
+Profiles	プロファイル
+About	バージョン情報
+Wallpapers	壁紙
+Liquid glass	リキッド ガラス
+Acrylic	アクリル
+Mica	マイカ
+Dark glass	ダーク ガラス
+Light glass	ライト ガラス
+Solid	単色
+White	白
+Blue	青
+Green	緑
+Orange	オレンジ
+Pink	ピンク
+Purple	紫
+Yellow	黄
+Custom	カスタム
+Icons	アイコン
+Running app mark	実行中の印
+Background	背景
+Shape & spacing	形状と間隔
+Display {} ({} x {}{main})	ディスプレイ {}（{} x {}{main}）
+Compact	コンパクト
+Standard	標準
+Expanded	拡張
+Auto	自動
+Nothing found	見つかりません
+Try another word, like "blur" or "weather"	「ぼかし」や「天気」など別の言葉でお試しください
+Put the settings on this page back to how they started	このページの設定を初期状態に戻します
+Reset	リセット
+Put the {name} settings back to how they started?	{name} の設定を初期状態に戻しますか?
+Reset section	セクションをリセット
+Reset page	ページをリセット
+Running apps	実行中のアプリ
+Shape	形状
+Not Another Dock	Not Another Dock
+Find  ·  Ctrl+F	検索  ·  Ctrl+F
+Search results	検索結果
+Could not clear search usage.\n\n{error}	検索の利用履歴を消去できませんでした。\n\n{error}
+Couldn't change the diagnostics setting.\n\n{error}	診断の設定を変更できませんでした。\n\n{error}
+Send diagnostics automatically	診断データを自動送信
+Record diagnostics	診断を記録
+Settings exceed 4 MiB.	設定が 4 MiB を超えています。
+Choose a different file from the active configuration.	使用中の設定とは別のファイルを選んでください。
+Could not allocate a backup filename.	バックアップのファイル名を作れませんでした。
+File exceeds 4 MiB.	ファイルが 4 MiB を超えています。
+Wrong file type or unsupported version.	ファイルの種類が違うか、対応していないバージョンです。
+Choose a saved desktop profile.	保存済みのプロファイルを選んでください。
+This file is missing required dock settings.	このファイルには必要なドック設定がありません。
+Check the number of pins, paths and folder contents.	ピン留めの数、パス、フォルダーの中身を確認してください。
+The operation could not be completed.\n\n{e}	操作を完了できませんでした。\n\n{e}
+Backups	バックアップ
+Settings backed up to\n{}	設定のバックアップ先:\n{}
+Left rail	左側
+Apply the {name} layout? Your pins and widgets stay in place.	レイアウト「{name}」を適用しますか? ピン留めとウィジェットはそのままです。
+Save a named desktop profile	名前を付けてプロファイルを保存
+Choose a desktop profile	プロファイルを選択
+Restore a settings backup	バックアップから復元
+Export dock settings	ドック設定をエクスポート
+Import dock settings	ドック設定をインポート
+Saved to\n{}	保存先:\n{}
+Switch layout, appearance, widgets and pins	レイアウト、外観、ウィジェット、ピン留めを切り替える
+Replace dock settings and pins	ドック設定とピン留めを置き換える
+{scope} using this file?\n{}\n\n{} top-level pins. Only use trusted files. Pins may include program paths and launch arguments.	このファイルで{scope}しますか?\n{}\n\nピン留め {} 件。信頼できるファイルだけを使ってください。プログラムのパスや起動引数が含まれることがあります。
+These settings are already active.	この設定はすでに使用中です。
+{label}\n\nYour current settings will be backed up first.	{label}\n\n先に現在の設定をバックアップします。
+Your own picture	自分の画像
+Choose a file	ファイルを選択
+Then choose the file again	その後ファイルを選び直してください
+Opens Microsoft Store	Microsoft Store を開きます
+Open Store	ストアを開く
+Change it by itself	自動で切り替え
+A different one every day	毎日ちがう壁紙
+Pick from	選ぶ範囲
+Saved means the ones with a heart	保存済みはハートを付けた壁紙です
+All	すべて
+New since you last looked	前回以降の新着
+Kept on this PC	この PC に保存
+Remove unused	未使用分を削除
+Icon size	アイコンのサイズ
+How big the app icons are	アプリ アイコンの大きさ
+Magnification	拡大
+How much the icon under the mouse grows	マウス下のアイコンが大きくなる度合い
+Magnification spread	拡大の範囲
+How many neighbouring icons grow with it	一緒に大きくなる周りのアイコン数
+ icons	 個
+Icon style	アイコンのスタイル
+How the tiles are drawn	タイルの描き方
+Icon theme	アイコンのテーマ
+Set the background for icons with transparent edges. Full tiles keep their colours.	縁が透明なアイコンの背景を設定します。全面タイルは元の色のままです。
+Follow Windows	Windows に合わせる
+Light	ライト
+Dark	ダーク
+For Monochrome and Material You: plain, the Windows accent colour, or each app's own colour	モノクロと Material You 用: 無彩色、Windows のアクセント カラー、各アプリの色
+Icon shape	アイコンの形
+Give every app icon the same outline	すべてのアプリ アイコンを同じ形にします
+Show app names	アプリ名を表示
+Show the name above the icon under the mouse	マウス下のアイコンの上に名前を表示します
+App label delay	アプリ名の表示遅延
+Wait before showing an app name	アプリ名を表示するまでの時間
+Show widget labels	ウィジェットのラベルを表示
+Show a label above the widget under the pointer	ポインター下のウィジェットの上にラベルを表示します
+Widget label delay	ウィジェット ラベルの遅延
+Wait before showing a widget label	ラベルを表示するまでの時間
+What shows under apps that are open	開いているアプリの下に表示するもの
+Dot	ドット
+Line	線
+None	なし
+Mark colour	印の色
+Glass type	ガラスの種類
+Acrylic adds frost, Mica uses your wallpaper, and Liquid glass bends the view behind the dock.	アクリルはすりガラス風、マイカは壁紙を使用、リキッド ガラスはドックの背後を屈折させます。
+Color mode	カラー モード
+Applies to the dock, Settings and popups. Icons have their own theme.	ドック、設定、ポップアップに適用します。アイコンには別のテーマがあります。
+Steady blur	安定したぼかし
+Not Another Dock draws the blur itself, so it never flickers to see-through	Not Another Dock が自分でぼかすので、透けてちらつくことがありません
+Show the dock in recordings	録画にドックを表示
+Steady blur and Liquid glass hide the dock from screenshots and recordings. On: the dock shows, and its glass shows your wallpaper	安定したぼかしとリキッド ガラスはドックを録画に写しません。オンにするとドックが写り、ガラスには壁紙が映ります
+Background opacity	背景の不透明度
+Lower lets more of what's behind the dock show through	低いほどドックの背後が透けて見えます
+Edge bending	縁の屈折
+How strongly the glass bends what's behind its edges	ガラスが縁の背後を曲げる強さ
+Blur	ぼかし
+0 = crystal clear	0 = 完全に透明
+Tint strength	色味の強さ
+More tint makes names easier to read	色味が強いほど名前が読みやすくなります
+Edge highlight	縁のハイライト
+How bright the light along the edge is	縁に沿った光の明るさ
+Light follows the mouse	光がマウスを追う
+A brighter spot on the dock's edge moves along with the pointer	ドックの縁の明るい点がポインターと一緒に動きます
+Colour boost	色の強調
+How vivid things behind the glass look (1 = as they are)	ガラス越しの鮮やかさ（1 = そのまま）
+Reset Liquid glass	リキッド ガラスをリセット
+Puts only the five sliders above back to how they started	上の 5 つのスライダーだけを初期値に戻します
+A slim bar along the top of the screen, with menus, widgets, status and the clock	画面上端の細いバー。メニュー、ウィジェット、状態、時計を表示
+Corner roundness	角の丸み
+Dock thickness	ドックの厚み
+Space between the icons and the dock's edge	アイコンとドックの縁の間隔
+Space between icons	アイコンの間隔
+Space between pills	ピル同士の間隔
+Set to 0 to join the dock sections	0 にするとドックの区画がつながります
+Dock position	ドックの位置
+Left and right stack apps, compact widgets, clock and tray vertically.	左右ではアプリ、ウィジェット、時計、トレイが縦に並びます。
+Bottom	下
+Left	左
+Right	右
+Edge gap	画面端のすき間
+Distance from the screen edge	画面の端からの距離
+Corners {}	角 {}
+{}. A shape in one colour takes the colour of the bar's letters.	{}。単色の図形はバーの文字色になります。
+A picture from your PC. PNG with a see-through background looks best.	PC 内の画像。背景が透明な PNG が最適です。
+Style	スタイル
+Clear shows your wallpaper as it is. Progressive blur fades out towards the lower edge.	クリアは壁紙をそのまま表示します。段階的ぼかしは下端に向かって薄れます。
+Progressive blur	段階的ぼかし
+Size	サイズ
+Its height, and how big the words and pictures in it are	高さと、文字や画像の大きさ
+What it shows	表示する内容
+Icon	アイコン
+At the start of the bar. It opens the dock's menu.	バーの先頭。ドックのメニューを開きます。
+Windows	Windows
+Your own	自分の画像
+Your own icon	独自のアイコン
+Choose	選択
+Window menu	ウィンドウ メニュー
+Your open windows, beside the app's name	アプリ名の横に開いているウィンドウを表示
+Search button	検索ボタン
+The magnifying glass. Your search shortcut works without it.	虫眼鏡。検索ショートカットはこれがなくても使えます。
+Date	日付
+Beside the time	時刻の横
+When Windows has two or more. Click it to switch.	Windows に 2 つ以上あるとき。クリックで切り替え。
+Tips	ヒント
+Arranging the bar	バーの並べ替え
+Drag widgets and app icons in the bar to change their order. Drag an app icon down out of the bar to tuck it away behind the arrow. Right-click a widget for its size.	ウィジェットやアイコンをドラッグして並べ替えます。アイコンを下へ引き出すと矢印の中にしまえます。サイズはウィジェットを右クリック。
+Hiding	隠す
+Automatically hide the dock	ドックを自動的に隠す
+Push the mouse to the bottom edge of the screen to bring it back	マウスを画面下端へ動かすと再表示します
+When nothing covers the dock, it stays visible	何も重ならなければ表示されたままです
+Hide delay	隠すまでの時間
+How long to wait after the mouse leaves	マウスが離れてから待つ時間
+Keep maximized windows above the dock	最大化ウィンドウをドックに重ねない
+Reserve this edge and turn off automatic hiding	この端を確保して自動的に隠す機能をオフにします
+Hide during full-screen apps	全画面アプリ中は隠す
+Games and videos get the whole screen	ゲームや動画は画面全体を使います
+Always shown	常に表示
+Hides when a window is in the way	ウィンドウが重なると隠れます
+Hides when the mouse leaves	マウスが離れると隠れます
+Apps & previews	アプリとプレビュー
+Show open apps that aren't pinned	ピン留めしていない実行中アプリも表示
+They appear after a divider	区切りの後ろに表示されます
+Drag to pin	ドラッグしてピン留め
+Drop a file, shortcut or app from Explorer, the desktop or Start onto the dock to keep it there	エクスプローラー、デスクトップ、スタートからドックへドロップすると固定されます
+At the end of the dock. Drop files on it to recycle them; right-click to empty it	ドックの末尾。ファイルをドロップして削除、右クリックで空にします
+Rest the mouse on an open app to see each of its windows	実行中アプリにマウスを合わせるとウィンドウを一覧表示
+Keep previews in memory only	プレビューはメモリにのみ保持
+Clear saved window images. Minimized previews may be missing after a restart.	保存した画像を消去します。再起動後、最小化ウィンドウのプレビューがない場合があります。
+Preview title size	プレビューの見出しサイズ
+How big window names are over the previews	プレビュー上のウィンドウ名の大きさ
+Bold preview titles	見出しを太字
+Window names over the previews in bold	ウィンドウ名を太字で表示
+In an open app's right-click menu: ends the app straight away, like the taskbar's	実行中アプリの右クリックで、タスク バーと同様にすぐ終了します
+Open apps shown	実行中アプリを表示
+Pinned apps only	ピン留めのみ
+Starting	起動
+Manage Not Another Dock in Windows Startup apps	Windows のスタートアップ アプリで Not Another Dock を管理
+Open Not Another Dock when you sign in	サインイン時に Not Another Dock を開く
+How it starts	起動方法
+About the ways to start	起動方法について
+Normal starts with your other startup apps. Early starts first, without their wait. Service starts the dock the moment you sign in, before anything else. Early and Service may show a Windows prompt asking for your OK.	「通常」は他のスタートアップ アプリと一緒に、「早期」は待たずに最初に起動します。「サービス」はサインイン直後、何よりも先にドックを起動します。早期とサービスでは Windows の確認が出ることがあります。
+Managed by Windows	Windows が管理
+Starts with Windows · {}	Windows と一緒に起動 · {}
+Doesn't start with Windows	Windows と一緒には起動しません
+Main display	メイン ディスプレイ
+All displays	すべてのディスプレイ
+Displays	ディスプレイ
+Show the dock on	ドックの表示先
+Each dock shows only apps on its display	各ドックはそのディスプレイのアプリだけを表示
+With the dock on all displays	全ディスプレイにドックを表示する場合
+Drifts and dims so the dock can't burn into an OLED screen	OLED の焼き付きを防ぐため少し動いて暗くなります
+OLED care	OLED の保護
+The dock and the top bar drift a few pixels every couple of minutes and dim when you're away, so they can't burn into an OLED screen	ドックとトップバーは数分ごとに数ピクセル動き、離席中は暗くなります
+The dock drifts a few pixels every couple of minutes and dims when you're away, so it can't burn into an OLED screen	ドックは数分ごとに数ピクセル動き、離席中は暗くなります
+Reduced motion	視覚効果を軽減
+Magic lamp	ジニー効果
+Bounce	バウンド
+No effects	効果なし
+Effects	効果
+Windows pour into their dock icon when minimized, and back out when restored	最小化でウィンドウがアイコンに吸い込まれ、復元で出てきます
+Minimize style	最小化のスタイル
+Scale: the window shrinks straight into its icon. Genie: it bends into a funnel and pours in	スケール: アイコンへそのまま縮小。ジニー: 漏斗状に曲がって吸い込まれます
+Scale	スケール
+Genie	ジニー
+Bounce when launching an app	アプリ起動時にバウンド
+Slide hover highlights	強調表示をスライド
+Move the highlight between window previews, playback and tray controls	プレビュー、再生、トレイの間で強調表示が移動します
+Reduce motion	アニメーションを減らす
+Short fades instead of big moves: pop-ups fade in place, no magic lamp, no bouncing	大きな動きの代わりに短いフェード。ジニー効果もバウンドもなし
+Speed	速度
+Overall speed	全体の速度
+Every animation at once. Higher is faster: 200 % takes half the time	すべてのアニメーションに適用。大きいほど速く、200 % で時間は半分
+Dock icons	ドックのアイコン
+How long icons take to grow, slide and settle. Lower is snappier, 0 turns it off	拡大や移動にかける時間。小さいほどきびきび、0 でオフ
+Pop-ups	ポップアップ
+Quick Settings, the calendar and menus opening and closing	クイック設定、カレンダー、メニューの開閉
+Windows minimizing into the dock and coming back	ウィンドウの最小化と復元
+Previews opening, closing and gliding between apps	プレビューの開閉とアプリ間の移動
+Overall {}	全体 {}
+Show clock and tray icons	時計とトレイ アイコンを表示
+Time, date, tray icons, network, sound and battery at the right end of the dock	ドックの端に時刻、日付、トレイ、ネットワーク、サウンド、バッテリーを表示
+Use original tray menus	元のトレイ メニューを使う
+Show all commands and submenus provided by each app. Turn off for glass menus.	各アプリのすべての項目を表示。ガラス風メニューにするにはオフ。
+Show seconds	秒を表示
+The clock shows seconds too	時計に秒も表示します
+Show keyboard language	キーボードの言語を表示
+Next to the clock, when Windows has two or more. Click it to switch.	2 つ以上あるとき時計の横に表示。クリックで切り替え。
+Stack network, sound and battery	ネットワーク、音量、電池を縦に並べる
+On a side dock, one above the other and bigger, instead of side by side	左右のドックでは横並びでなく縦に大きく表示
+Show clock and tray labels	時計とトレイのラベルを表示
+Include Quick Settings and hidden icons	クイック設定と隠れたアイコンも含みます
+Label delay	ラベルの遅延
+How long to rest the mouse on the clock or a tray icon before its label shows	ラベルが出るまでマウスを止める時間
+Hide the Windows taskbar	Windows のタスク バーを隠す
+It comes back when you quit Not Another Dock	Not Another Dock を終了すると戻ります
+Using the clock and tray	時計とトレイの使い方
+Click the clock for notifications and the calendar. Click the network or volume icons for Quick Settings, or scroll over them to change the volume. Right-click either one for more.	時計をクリックで通知とカレンダー。ネットワークや音量アイコンでクイック設定、スクロールで音量調整。右クリックで他の操作。
+Sliders	スライダー
+For screens whose brightness can be set from Windows	Windows から明るさを調整できる画面向け
+A slider for every display	ディスプレイごとのスライダー
+Off: only the display Quick Settings opens on	オフ: クイック設定を開いた画面のみ
+Its level; click its icon to mute it	レベル表示。アイコンをクリックでミュート
+Choose the sound device	サウンド デバイスを選択
+An arrow by the volume and microphone sliders to pick the speakers or microphone	スライダー横の矢印でスピーカーやマイクを選択
+Bottom bar	下部のバー
+On PCs with a battery	バッテリー搭載 PC のみ
+Choosing the tiles	タイルの選び方
+Click Edit Controls at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it.	クイック設定下部の「コントロールを編集」で追加や削除。ドラッグで移動。
+Click the pencil at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it.	クイック設定下部の鉛筆で追加や削除。ドラッグで移動。
+Edit	編集
+Move Left	左へ移動
+Move Right	右へ移動
+Change City	都市を変更
+On the wide clock	横長の時計に表示
+Add a city	都市を追加
+Change {}	{} を変更
+Four is the most. Change or remove one first	最大 4 つです。先にどれかを変更か削除してください
+Type its name and press Enter	名前を入力して Enter
+Couldn't look it up. Check the connection and try again	検索できませんでした。接続を確認してもう一度
+Looking…	検索中…
+No city by that name	該当する都市がありません
+Pick the one you mean	目的の都市を選んでください
+Type a city, like Amman	都市名を入力（例: アンマン）
+Use	使う
+This PC	この PC
+Small clock	小さい時計
+Which city's time the small clock shows	小さい時計に表示する都市
+BatteryHub	BatteryHub
+Its alerts, icons and taskbar are set in its own menu	通知、アイコン、タスク バーは本体のメニューで設定します
+BatteryHub is closed	BatteryHub は閉じています
+Get BatteryHub	BatteryHub を入手
+Get it	入手
+Shown	表示
+Left out	非表示
+Name for {}	{} の名前
+Only in the dock. Empty keeps its own	ドック内のみ。空欄なら元の名前
+Type a name	名前を入力
+Size in the top bar	トップバーでのサイズ
+Small is just its picture, large shows all it has. Or right-click it in the bar.	小は絵のみ、大はすべて表示。バーで右クリックでも変更できます。
+Detail	詳細度
+Drag the top or bottom edge to change how much is shown.	上端か下端をドラッグして表示量を変えます。
+Width	幅
+Or drag its outer edge on the dock. All the way left: Auto (fits what it shows)	ドック上で外側の端をドラッグしても可。左端: 自動（内容に合わせる）
+It's in the notification center. Remove it there to show it here	通知センターにあります。ここに表示するにはそこから削除します
+It's on the desktop. Right-click it there to move it back	デスクトップにあります。右クリックで戻せます
+In the notification center	通知センター内
+The song from any music app	どの音楽アプリの曲でも
+Show what's playing	再生中の曲を表示
+The song from any music app (Spotify, a browser, Apple Music…) on the dock	Spotify、ブラウザー、Apple Music などの曲をドックに表示
+Album art	アルバム アート
+The cover next to the song	曲の横にジャケット
+App logo	アプリのロゴ
+A small logo of the app that's playing, on the cover	ジャケットに再生中アプリの小さなロゴ
+Play buttons	再生ボタン
+Previous, play/pause and next	前へ、再生/一時停止、次へ
+Volume bar	音量バー
+Adjust only the playing app when Windows exposes its audio session	Windows が対応する場合、再生中アプリの音量だけを調整
+Progress bar	進行状況バー
+A thin bar showing how far through the song it is	曲の再生位置を示す細いバー
+Keep it when paused	一時停止中も表示
+Off: it goes away when the music stops	オフ: 音楽が止まると消えます
+Where you are	現在地
+Show the weather	天気を表示
+The temperature and sky where you are	現在地の気温と空模様
+City	都市
+Where to show the weather for	天気を表示する場所
+Type a city, like London	都市名を入力（例: ロンドン）
+Fahrenheit	華氏
+Off: Celsius	オフ: 摂氏
+Nothing chosen	未選択
+Show resources	リソースを表示
+How busy your PC is	PC の混み具合
+CPU use	CPU 使用率
+How much memory is in use	使用中のメモリ量
+GPU use	GPU 使用率
+Download and upload speed	ダウンロードとアップロードの速度
+No symbols yet	銘柄がまだありません
+Show stocks	株価を表示
+Prices and how much they moved today	株価と今日の値動き
+Symbols	銘柄コード
+Separated by commas	カンマ区切り
+Scroll by itself	自動スクロール
+When they don't all fit, move on to the next every few seconds. Waits while the mouse is on it	収まらない場合は数秒ごとに次を表示。マウスを置くと停止
+Your wireless keyboard, mouse, headset and controller	ワイヤレスのキーボード、マウス、ヘッドセット、コントローラー
+Show device batteries	機器のバッテリーを表示
+Bluetooth devices, and others through the BatteryHub app	Bluetooth 機器と、BatteryHub アプリ経由の機器
+Include devices hidden in BatteryHub	BatteryHub で非表示の機器も含める
+Show them here even if BatteryHub keeps them out of the taskbar	BatteryHub がタスク バーに出さない機器もここに表示
+Battery animations	バッテリーのアニメーション
+Bubbles while charging and moving levels. Off, batteries stay still	充電中の泡と揺れる残量表示。オフで静止
+Only while something downloads	ダウンロード中のみ
+Show downloads	ダウンロードを表示
+Only while Steam or a browser downloads something	Steam かブラウザーのダウンロード中のみ
+Browser downloads	ブラウザーのダウンロード
+Files coming into your Downloads folder. Off: Steam only	ダウンロード フォルダーに届くファイル。オフ: Steam のみ
+Rate limits for the ChatGPT account used by Codex CLI	Codex CLI が使う ChatGPT アカウントの利用上限
+Show Codex usage	Codex の使用量を表示
+Reads usage windows from your signed-in Codex CLI	サインイン済みの Codex CLI から使用量を読み取ります
+Codex CLI setup	Codex CLI のセットアップ
+Install Codex CLI and sign in with ChatGPT	Codex CLI を入れて ChatGPT でサインイン
+Open guide	ガイドを開く
+Rate limits for the Claude plan signed in on this PC	この PC でサインイン中の Claude プランの利用上限
+Show Claude usage	Claude の使用量を表示
+Reads your plan's usage from Claude, the Claude app or your Claude Code status line	Claude、Claude アプリ、Claude Code のステータス行から読み取ります
+Ask Claude with your sign-in	サインイン情報で Claude に問い合わせる
+Uses the Claude Code sign-in on this PC to ask Anthropic every 5 minutes. Off: local readings only	Claude Code のサインインで 5 分ごとに Anthropic に問い合わせます。オフ: ローカルのみ
+Claude Code setup	Claude Code のセットアップ
+Configure the optional local status line helper	任意のステータス行ヘルパーを設定
+Show your events in the notification center	通知センターに予定を表示
+Link {}: {why}	リンク {}: {why}
+Your events, from your calendar link	カレンダーのリンクから予定を取得
+Private calendar link	カレンダーの非公開リンク
+From Google Calendar or Outlook. It stays on this PC	Google カレンダーや Outlook のリンク。この PC にのみ保存
+Paste the link (iCal)	リンクを貼り付け（iCal）
+Widget style	ウィジェットのスタイル
+How the widgets look in the dock, and what opens when you click one	ドックでの見た目と、クリックで開く内容
+In colour, or see-through like the rest of the dock	カラー、またはドックと同じ半透明
+Colour	カラー
+Moving and sizing widgets	ウィジェットの移動とサイズ変更
+Drag a widget along the top bar to move it. Click it for its details, right-click it for its size and options.	トップバー上でドラッグして移動。クリックで詳細、右クリックでサイズと設定。
+Click a widget for its details. Drag it on the dock to move it to either side of the apps. Drag the outer edge on a bottom dock, or either end on a side dock to change detail. Right-click it for its options.	クリックで詳細。ドラッグでアプリの左右に移動。下のドックは外側の端、横のドックは両端をドラッグで詳細度を変更。右クリックで設定。
+Using Now playing	「再生中」の使い方
+Click the song for its cover and play buttons, then the cover to go to the app that's playing it. It works with any app that shows in Windows' own media controls.	曲をクリックするとジャケットと再生ボタン、ジャケットをクリックで再生アプリへ。Windows のメディア コントロールに出るアプリで使えます。
+Click the song to go to the app that's playing it. It works with any app that shows in Windows' own media controls.	曲をクリックで再生アプリへ移動。Windows のメディア コントロールに出るアプリで使えます。
+Exclude a folder	フォルダーを除外
+Hide the folder and its contents from search and frequent items.	フォルダーと中身を検索とよく使う項目から隠します。
+Add folder	フォルダーを追加
+General	全般
+Open dock search	ドック検索を開く
+Win replaces Start when pressed alone	Win キー単独でスタートの代わりに開く
+Visible results	表示する結果数
+Scroll for more. Best match appears closest to the dock	スクロールで続きを表示。最適な結果がドックの近くに出ます
+Search placement	検索の表示位置
+Keep side pills, hide them, or float above the desktop	左右のピルを残すか隠すか、デスクトップ上に浮かせます
+Replace app strip	アプリ列と入れ替え
+Hide side pills	左右のピルを隠す
+Floating	フローティング
+Show result icons	結果のアイコンを表示
+Show app, tool and file icons and cached photo previews	アプリ、ツール、ファイルのアイコンと写真のプレビューを表示
+Learn from app launches	アプリの起動から学習
+Prioritize apps opened from Search. Scores stay on this PC.	検索から開いたアプリを優先します。データはこの PC に保存。
+Learn from files and folders	ファイルとフォルダーから学習
+Remember local paths opened from Search, encrypted for your Windows account	検索から開いたパスを記憶し、Windows アカウント用に暗号化
+Show frequent items	よく使う項目を表示
+Show up to five items from enabled learning sources before you type	入力前に、有効な学習元から最大 5 件を表示
+Clear app history	アプリの履歴を消去
+Reset app rankings	アプリの順位をリセット
+Clear file and folder history	ファイルとフォルダーの履歴を消去
+Forget saved paths and rankings without deleting your files	ファイルは削除せず、保存したパスと順位を忘れます
+Sources	検索対象
+Apps	アプリ
+Installed desktop and Store apps	インストール済みのデスクトップ アプリとストア アプリ
+Find settings and power commands such as restart or shutdown	設定や、再起動・シャットダウンなどの電源操作を検索
+Indexing options	インデックスのオプション
+Choose indexed folders and file types or rebuild the Windows index	インデックス対象の選択や再構築
+Manage	管理
+App index	アプリのインデックス
+Refresh installed apps for dock search	ドック検索用のアプリ一覧を更新
+Refresh	更新
+OneDrive and SharePoint	OneDrive と SharePoint
+Search synced names, or type work budget for synced results and Microsoft 365 online.	同期済みの名前を検索。work budget と入力すると同期結果と Microsoft 365 を表示。
+Extra sync folder	追加の同期フォルダー
+Optional. Paste a local folder path from Explorer if a library is missing.	任意。ライブラリが出ない場合はフォルダーのパスを貼り付けます。
+Automatic detection	自動検出
+Files and folders	ファイルとフォルダー
+Search names in the Windows index	Windows インデックスで名前を検索
+File contents	ファイルの内容
+Include text from indexed documents	インデックス済み文書の本文も検索
+Excluded folders	除外フォルダー
+Add-ons	アドオン
+Calculator	電卓
+Try 12 * (5 + 2). Press Enter to copy the answer.	12 * (5 + 2) を試してください。Enter で答えをコピー。
+Unit converter	単位換算
+Try 10 km to mi, 72 f to c or 5 kg to lb.	10 km to mi、72 f to c、5 kg to lb を試してください。
+Custom shortcuts	カスタム ショートカット
+Open a web search only when you choose its result.	結果を選んだときだけ Web 検索を開きます。
+Manage add-ons	アドオンの管理
+Add or remove shortcut JSON files here. Changes apply the next time search opens.	ショートカットの JSON ファイルをここで追加・削除。次に検索を開くと反映されます。
+Open folder	フォルダーを開く
+Shortcuts	ショートカット
+Name	名前
+Shown in results	結果に表示される名前
+Example: Wikipedia	例: ウィキペディア
+Keyword	キーワード
+Type the keyword and a space before your search.	検索語の前にキーワードとスペースを入力します。
+HTTPS address	HTTPS アドレス
+Use {query} where the search text belongs.	検索語が入る場所に {query} を使います。
+Create add-on	アドオンを作成
+Save a shareable JSON file in your add-ons folder.	共有できる JSON ファイルをアドオン フォルダーに保存します。
+Create	作成
+Desktop profiles	デスクトップ プロファイル
+Save a profile	プロファイルを保存
+Name this layout, appearance, widget setup and set of pins	この配置、外観、ウィジェット、ピンの組に名前を付けます
+Save as	名前を付けて保存
+Switch profile	プロファイルの切り替え
+Keep your current search, privacy and Windows taskbar settings	現在の検索、プライバシー、タスク バーの設定は保持されます
+Layout presets	レイアウトのプリセット
+Bottom edge, small icons and close spacing	下端、小さいアイコン、狭い間隔
+Apply	適用
+Hide the bottom dock until you reach the edge	端に触れるまで下のドックを隠します
+Keep the dock visible along the left edge	ドックを左端に常に表示します
+Settings and pins	設定とピン留め
+Back up now	今すぐバックアップ
+Keep a dated copy on this PC	日付付きのコピーをこの PC に保存
+Back up	バックアップ
+Restore backup	バックアップを復元
+A backup is also made before applying any profile, preset or import	プロファイル、プリセット、インポートの適用前にもバックアップします
+Export settings	設定のエクスポート
+Includes personal paths and launch arguments. Keep the file private.	個人のパスと起動引数が含まれます。ファイルは公開しないでください。
+Export	エクスポート
+Import settings	設定のインポート
+Import	インポート
+Not Another Dock {}	Not Another Dock {}
+A lightweight dock for Windows	Windows 向けの軽いドック
+Updates	更新
+Microsoft Store updates	Microsoft Store の更新
+Manage Not Another Dock updates in the Microsoft Store	更新は Microsoft Store で管理します
+Automatic updates	自動更新
+Download updates in the background and install them when you're away	バックグラウンドで取得し、離席中にインストールします
+Check for updates	更新の確認
+Check now	今すぐ確認
+Diagnostics	診断
+Sending the support log…	サポート ログを送信中…
+Part of the report was sent. Remaining events are queued for retry.	レポートの一部を送信しました。残りは再試行します。
+Last batch sent to the private GitHub inbox.	最後の分を非公開の GitHub 受信箱へ送信しました。
+Delivery could not be confirmed. The dock will retry automatically.	送信を確認できませんでした。ドックが自動で再試行します。
+Review the report before sharing it.	共有する前にレポートを確認してください。
+Automatically reports detected problems, memory usage and a random session ID. Stays on until you turn it off.	検出した問題、メモリ使用量、ランダムなセッション ID を自動送信。オフにするまで有効。
+Turn off	オフにする
+Send versions, events, memory, errors, crash locations and a random session ID to a private GitHub inbox. No screenshots or typed text.	バージョン、イベント、メモリ、エラー、クラッシュ箇所、ランダム ID を非公開の GitHub へ送信。画面や入力内容は送りません。
+Opt in	参加する
+Recording. Reproduce the issue in Not Another Dock.	記録中。Not Another Dock で問題を再現してください。
+Stop	停止
+Start a local support log. It is cleared when Not Another Dock quits.	ローカルのサポート ログを開始。Not Another Dock の終了時に消去されます。
+Start	開始
+Copy support log	サポート ログをコピー
+Copy	コピー
+Discard recording	記録を破棄
+Clear the current recording without sending a report.	レポートを送らず記録を消去します。
+Discard	破棄
+More	その他
+Run setup again	セットアップをやり直す
+The short guide from the first start: look, taskbar and extras	初回起動時のガイド: 見た目、タスク バー、その他
+Settings file	設定ファイル
+The Windows taskbar comes back	Windows のタスク バーが戻ります
+Quit	終了
+Drag the picture to choose what shows.	画像をドラッグして表示範囲を選びます。
+New	新規
+Changes	変更
+Match Windows	Windows に合わせる
+Solid black	黒一色
+Not Another Dock takes its place. The taskbar comes back when you quit.	Not Another Dock が代わりになります。終了するとタスク バーが戻ります。
+Clock and tray in the dock	ドックに時計とトレイ
+Time, notifications, tray icons, network, sound and battery at the dock's right end	ドックの右端に時刻、通知、トレイ、ネットワーク、音、バッテリー
+Hide the dock until you need it	必要になるまでドックを隠す
+It slides away and comes back when you move the mouse to the dock’s screen edge	隠れて、ドック側の画面端にマウスを動かすと戻ります
+Pictures of an app's windows when you point at its icon	アイコンを指すとアプリのウィンドウを表示
+Bounce when opening an app	アプリを開くときにバウンド
+The app's icon hops while the app starts	起動中はアイコンが跳ねます
+Not Another Dock is there every time you sign in	サインインのたびに Not Another Dock が起動します
+Animate highlights	強調表示をアニメーション
+Slide the highlight between nearby controls	近くの操作間で強調表示を滑らせます
+Keep windows above the dock	ウィンドウをドックに重ねない
+Reserves space along the dock edge and turns off auto-hide.	ドック側に場所を確保し、自動的に隠す機能をオフにします。
+Welcome to Not Another Dock	Not Another Dock へようこそ
+Choose a look, place your dock and decide how it works with Windows. Changes apply as you go.	見た目、ドックの位置、Windows との使い方を選びます。変更はすぐに反映されます。
+Pick a look	見た目を選ぶ
+How the dock's glass looks. You can change it any time in Settings.	ドックのガラスの見た目。いつでも設定で変更できます。
+Make it your taskbar	タスク バーとして使う
+Not Another Dock can stand in for the Windows taskbar.	Not Another Dock は Windows のタスク バーの代わりになります。
+Place your dock	ドックの位置
+Choose the bottom, left or right edge for your apps, widgets, clock and tray.	アプリ、ウィジェット、時計、トレイを下・左・右のどこに置くか選びます。
+Ready to go	準備完了
+Drag a shortcut onto the dock to pin it. Right-click the dock to open Settings.	ショートカットをドラッグしてピン留め。右クリックで設定を開きます。
+STEP {} OF {}	ステップ {} / {}
+Normal	通常
+Starts with your other startup apps	他のスタートアップ アプリと一緒に起動
+Early (before other apps)	早期（他のアプリより先）
+Early	早期
+Starts before your other startup apps, without their wait	他より先に、待たずに起動
+Service (first of all)	サービス（最優先）
+Service	サービス
+A small Windows service starts it the moment you sign in, before anything else	小さな Windows サービスがサインイン直後、真っ先に起動します
+Wi-Fi connected	Wi-Fi 接続済み
+Ethernet connected	イーサネット接続済み
+No internet	インターネットなし
+Sound muted	ミュート中
+Volume {}%	音量 {}%
+Battery {pct}%{}	バッテリー {pct}%{}
+ (plugged in)	（電源接続中）
+Bluetooth	Bluetooth
+Power mode	電源モード
+Dark mode	ダーク モード
+Screen snip	画面領域の切り取り
+Project	表示
+Cast	キャスト
+Accessibility	アクセシビリティ
+Live captions	ライブ キャプション
+Full width	全幅
+Window	ウィンドウ
+Remove from the Bar	バーから削除
+{} settings…	{} の設定…
+Ethernet cable	イーサネット ケーブル
+Not connected to a network	ネットワーク未接続
+Connected  ·  {}	接続済み  ·  {}
+Download	ダウンロード
+Upload {}	アップロード {}
+Choose a Wi-Fi network…	Wi-Fi ネットワークを選択…
+Network settings…	ネットワークの設定…
+Show Emoji & Symbols	絵文字と記号を表示
+Show On-Screen Keyboard	スクリーン キーボードを表示
+Hide language name	言語名を隠す
+Show language name	言語名を表示
+Keyboard settings…	キーボードの設定…
+About Not Another Dock	Not Another Dock について
+Dock settings…	ドックの設定…
+Hide the dock automatically	ドックを自動的に隠す
+Restart PC…	PC を再起動…
+Remove from the dock	ドックから削除
+Keep in the dock	ドックに残す
+Close all {open} {} windows	{} のウィンドウをすべて閉じる（{open}）
+Restore Size	サイズを元に戻す
+Version {me}. Updates install by themselves once you install the dock	バージョン {me}。ドックをインストールすると更新は自動で適用されます
+Version {me}	バージョン {me}
+Checking…	確認中…
+Version {me} is the latest	バージョン {me} は最新です
+Version {v} is out. Download it from GitHub and install it to get it	バージョン {v} が公開されました。GitHub から取得してインストールしてください
+Downloading version {v}…	バージョン {v} をダウンロード中…
+Version {v} is ready. It goes in when you're away from the PC, or the next time Not Another Dock starts	バージョン {v} の準備ができました。離席中か次の起動時に適用されます
+Couldn't update: {why}. It tries again later	更新できませんでした: {why}。後で再試行します
+no place to keep the download	ダウンロードの保存先がありません
+no version in GitHub's answer	GitHub の応答にバージョンがありません
+version {v} didn't start on this PC	バージョン {v} はこの PC で起動しませんでした
+the release has no Not Another Dock installer	リリースに Not Another Dock のインストーラーがありません
+the release has no download link	リリースにダウンロード リンクがありません
+the release lists no valid checksum	リリースに有効なチェックサムがありません
+missing or ambiguous Minisign update signature	Minisign の更新署名がないか不明確です
+invalid update signature encoding	更新署名の形式が無効です
+the installer failed signature, checksum or version verification	インストーラーが署名、チェックサム、バージョンの検証に失敗しました
+Windows needs HEIF Image Extensions (free) to open this	開くには HEIF 画像拡張機能（無料）が必要です
+Windows needs HEVC Video Extensions (about US$0.99) to open this	開くには HEVC ビデオ拡張機能（約 US$0.99）が必要です
+Fill	ページ幅に合わせる
+Fit	画面に合わせる
+Stretch	拡大して表示
+Center	中央に表示
+Across	スパン
+From Afterimage	Afterimage から
+couldn't check just now	今は確認できませんでした
+checked {}	{}に確認
+From Afterimage, {checked}	Afterimage から、{checked}
+just now	たった今
+1 minute ago|{n} minutes ago	{n} 分前
+1 hour ago|{n} hours ago	{n} 時間前
+ (tall)	（縦向き）
+Screen {}{shape}	画面 {}{shape}
+This screen	この画面
+Gradients	グラデーション
+Yours	自分の画像
+Nothing saved yet	保存したものはまだありません
+Press the heart on a wallpaper to keep it here	壁紙のハートを押すとここに保存されます
+Looking at Afterimage	Afterimage を確認中
+This takes a moment the first time	初回は少し時間がかかります
+Afterimage couldn't be reached	Afterimage に接続できませんでした
+Check the internet connection, then open this page again	接続を確認してこのページを開き直してください
+{}, {} MB in all	{}、合計 {} MB
+1 full wallpaper|{n} full wallpapers	フル壁紙 {n} 枚
+Setting it	設定中
+Downloading	ダウンロード中
+Try again	再試行
+On both screens	両方の画面に
+On all screens	すべての画面に
+On this screen	この画面に
+Set as wallpaper	壁紙に設定
+changes through the day	時間帯で変わります
+no weather city	天気の都市がありません
+Both screens	両方の画面
+All screens	すべての画面
+Opening your file	ファイルを開いています
+That file couldn't be opened	そのファイルは開けませんでした
+A Mac .heic changes through the day by itself	Mac の .heic は時間帯で自動的に変わります
+Your picture	自分の画像
+Dongles need BatteryHub	ドングル機器には BatteryHub が必要
+No level	残量不明
+No devices	機器がありません
+Low	残量少
+In use	使用中
+Device	機器
+Open BatteryHub	BatteryHub を開く
+No devices. {HUB_NOTE}	機器がありません。{HUB_NOTE}
+ (charging)	（充電中）
+Celsius (°C)	摂氏（°C）
+Fahrenheit (°F)	華氏（°F）
+Symbols, like AAPL, MSFT	銘柄コード（例: AAPL, MSFT）
+Playing	再生中
+Paused	一時停止
+1 player	プレーヤー 1 個
+{} · {} of {} · Scroll to switch players	{} · {}/{} · スクロールで切り替え
+Memory {}% ({} of {} GB)	メモリ {}%（{}/{} GB）
+GPU {g}%	GPU {g}%
+CPU {}%	CPU {}%
+Up	上り
+Free	空き
+System	システム
+{} of {} GB	{}/{} GB
+999 KB/s	999 KB/s
+Preparing…	準備中…
+Verifying…	検証中…
+Waiting	待機中
+000 MB	000 MB
+Waiting…	待機中…
+Nothing downloading now	ダウンロードはありません
+{} so far	{} 取得済み
+Add symbols	銘柄を追加
+Can't update	更新できません
+Set up	設定する
+Offline	オフライン
+Stale	古いデータ
+Closed	終了
+Company	企業
+Market	市場
+Couldn't update just now	今は更新できませんでした
+Stocks: add symbols in Settings	株価: 設定で銘柄を追加してください
+{} · {} · {} · as of {}	{} · {} · {} · {} 時点
+ · couldn't update	 · 更新できず
+Weekly	週間
+Reading usage…	使用量を読み込み中…
+Codex CLI is required	Codex CLI が必要です
+Waiting for a Claude reading	Claude の読み取り待ち
+Check Codex CLI sign-in or connection	Codex CLI のサインインか接続を確認
+No Claude usage available	Claude の使用量がありません
+Waiting for the next usage reading	次の読み取りを待っています
+Usage	使用量
+Provider	提供元
+Status	状態
+No data	データなし
+Week	週
+Usage window {}	使用期間 {}
+used so far	これまでの使用分
+Resets in {}	{} 後にリセット
+Updated just now	たった今更新
+Updated {} ago	{}前に更新
+Reset time unavailable	リセット時刻は不明
+{window_name}  ·  {} used	{window_name}  ·  {} 使用
+Reading saved just now	たった今保存した読み取り
+Setup instructions	セットアップ手順
+ · Scroll to switch	 · スクロールで切り替え
+{}-day window	{} 日間の枠
+{}-hour window	{} 時間の枠
+{minutes}-minute window	{minutes} 分間の枠
+Mostly clear	おおむね晴れ
+Cloudy	くもり
+Fog	霧
+Drizzle	霧雨
+Thunderstorm	雷雨
+Set city	都市を設定
+City not found	都市が見つかりません
+No city	都市未設定
+High / low	最高 / 最低
+High {}, low {}	最高 {}、最低 {}
+Waiting for the weather…	天気を待っています…
+Open the forecast	予報を開く
+Weather: click to choose a city	天気: クリックして都市を選択
+Couldn't find “{}”: click to change it	「{}」が見つかりません: クリックして変更
+Weather for {}	{} の天気
+, main	、メイン
+5-hour	5 時間
+1 device|{n} devices	{n} 台のデバイス
+1 download|{n} downloads	{n} 件のダウンロード
+1 download · click to see it|{n} downloads · click to see them all	{n} 件のダウンロード · クリックですべて表示

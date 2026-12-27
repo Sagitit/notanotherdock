@@ -11,7 +11,7 @@ const DOCK: u32 = 4;
 
 pub(crate) static SURFACE: Surface = Surface {
     kind: Kind::Toolbar,
-    name: |_| words::DOCK.into(),
+    name: |_| crate::lang::t(words::DOCK).into(),
     nodes,
     act,
     own_focus: None,
@@ -73,13 +73,13 @@ impl Dock {
             let size = m.base * s;
             let mut help = Vec::new();
             if self.folder_at(i).is_some() {
-                help.push(words::FOLDER.to_string());
+                help.push(crate::lang::t(words::FOLDER).to_string());
             }
             if !it.windows.is_empty() {
-                help.push(format!("{}, {}", words::RUNNING, words::windows(it.windows.len())));
+                help.push(format!("{}, {}", crate::lang::t(words::RUNNING), words::windows(it.windows.len())));
             }
             if it.alert != crate::notes::Alert::default() {
-                help.push(words::WANTS_ATTENTION.into());
+                help.push(crate::lang::t(words::WANTS_ATTENTION).into());
             }
             let rect = at(c - size / 2.0, m.win_h - m.pad - size, c + size / 2.0, m.win_h - m.pad);
             let node = Node::new(a11y::id(APP, &it.key), Role::Button, it.name.clone(), rect).help(help.join(". ")).round(round);
@@ -123,7 +123,7 @@ impl Dock {
         let mut parts: Vec<_> = parts.into_iter().map(|(_, n, p)| (n, p)).collect();
         // The dock's own menu, on the sliver at its end.
         let end = self.layout.outer_right.max(self.layout.right);
-        let node = Node::new(a11y::id(DOCK, 0), Role::Button, words::DOCK_MENU, at(end - m.pad, plate, end, m.win_h)).round(round);
+        let node = Node::new(a11y::id(DOCK, 0), Role::Button, crate::lang::t(words::DOCK_MENU), at(end - m.pad, plate, end, m.win_h)).round(round);
         parts.push((node, Part::Menu));
         parts
     }
@@ -167,7 +167,7 @@ impl Dock {
         let of = pinned.len();
         if self.edit_config(|cfg| cfg.pinned = pinned) {
             self.refresh();
-            let words = if by < 0 { words::MOVED_BACK } else { words::MOVED_ON };
+            let words = if by < 0 { crate::lang::t(words::MOVED_BACK) } else { crate::lang::t(words::MOVED_ON) };
             a11y::announce(self.hwnd, &format!("{words}. {}", words::position(to as usize + 1, of)));
         }
     }
@@ -190,7 +190,7 @@ impl Dock {
         let entries = crate::widgets::merge_order(&self.cfg.widgets.widget_order, &order);
         if self.edit_config(|c| c.widgets.widget_order = entries) {
             self.widgets_changed();
-            a11y::announce(self.hwnd, if by < 0 { words::MOVED_BACK } else { words::MOVED_ON });
+            a11y::announce(self.hwnd, if by < 0 { crate::lang::t(words::MOVED_BACK) } else { crate::lang::t(words::MOVED_ON) });
         }
     }
 
@@ -204,7 +204,7 @@ impl Dock {
         let now = (0..3).min_by(|a, b| (to[*a] - slot.want.0).abs().total_cmp(&(to[*b] - slot.want.0).abs())).unwrap_or(1);
         let next = (now as i32 + by).clamp(0, 2) as usize;
         if next != now && self.set_widget_size(id, next).is_some() {
-            a11y::announce(self.hwnd, ["Small", "Medium", "Large"][next]);
+            a11y::announce(self.hwnd, [crate::lang::t("Small"), crate::lang::t("Medium"), crate::lang::t("Large")][next]);
         }
     }
 }

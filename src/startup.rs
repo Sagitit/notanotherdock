@@ -31,9 +31,9 @@ pub const WM_APP_STARTUP_CHANGED: u32 = WM_APP + 28;
 
 /// The ways to start: setting, name in Settings, short name (setup), what it does.
 pub const MODES: [(&str, &str, &str, &str); 3] = [
-    ("normal", "Normal", "Normal", "Starts with your other startup apps"),
-    ("early", "Early (before other apps)", "Early", "Starts before your other startup apps, without their wait"),
-    ("service", "Service (first of all)", "Service", "A small Windows service starts it the moment you sign in, before anything else"),
+    ("normal", crate::lang::nt!("Normal"), crate::lang::nt!("Normal"), crate::lang::nt!("Starts with your other startup apps")),
+    ("early", crate::lang::nt!("Early (before other apps)"), crate::lang::nt!("Early"), crate::lang::nt!("Starts before your other startup apps, without their wait")),
+    ("service", crate::lang::nt!("Service (first of all)"), crate::lang::nt!("Service"), crate::lang::nt!("A small Windows service starts it the moment you sign in, before anything else")),
 ];
 
 /// The argument a dock started at sign-in gets.

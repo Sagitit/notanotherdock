@@ -42,6 +42,7 @@ mod boxed;
 mod calendar;
 mod effects;
 mod liquid;
+mod lang;
 mod language;
 mod mica;
 mod wallpapers;

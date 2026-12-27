@@ -64,8 +64,8 @@ pub enum Missing {
 impl Missing {
     pub fn words(self) -> &'static str {
         match self {
-            Missing::Heif => "Windows needs HEIF Image Extensions (free) to open this",
-            Missing::Hevc => "Windows needs HEVC Video Extensions (about US$0.99) to open this",
+            Missing::Heif => crate::lang::t("Windows needs HEIF Image Extensions (free) to open this"),
+            Missing::Hevc => crate::lang::t("Windows needs HEVC Video Extensions (about US$0.99) to open this"),
         }
     }
     pub fn store(self) -> &'static str {
@@ -120,11 +120,11 @@ pub enum Fit {
 impl Fit {
     pub fn name(self) -> &'static str {
         match self {
-            Fit::Fill => "Fill",
-            Fit::Fit => "Fit",
-            Fit::Stretch => "Stretch",
-            Fit::Center => "Center",
-            Fit::Across => "Across",
+            Fit::Fill => crate::lang::t("Fill"),
+            Fit::Fit => crate::lang::t("Fit"),
+            Fit::Stretch => crate::lang::t("Stretch"),
+            Fit::Center => crate::lang::t("Center"),
+            Fit::Across => crate::lang::t("Across"),
         }
     }
 }
@@ -557,20 +557,20 @@ pub fn status() -> String {
     let s = store();
     let checked = match s.checked {
         _ if s.checking => "checking now".into(),
-        None => return "From Afterimage".into(),
-        Some(_) if s.failed => "couldn't check just now".into(),
-        Some(at) => format!("checked {}", ago(at.elapsed().as_secs())),
+        None => return crate::lang::t("From Afterimage").into(),
+        Some(_) if s.failed => crate::lang::t("couldn't check just now").into(),
+        Some(at) => crate::lang::tf("checked {}", &[&(ago(at.elapsed().as_secs()))]),
     };
-    format!("From Afterimage, {checked}")
+    crate::lang::tf("From Afterimage, {checked}", &[&(checked)])
 }
 
 fn ago(secs: u64) -> String {
     let (n, unit) = match secs {
-        0..60 => return "just now".into(),
-        60..3600 => (secs / 60, "minute"),
-        _ => (secs / 3600, "hour"),
+        0..60 => return crate::lang::t("just now").into(),
+        60..3600 => (secs / 60, crate::lang::nt!("1 minute ago|{n} minutes ago")),
+        _ => (secs / 3600, crate::lang::nt!("1 hour ago|{n} hours ago")),
     };
-    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+    crate::lang::plural(n as usize, unit)
 }
 
 /// The page is left: what was new has been seen, and the pictures are let go.
@@ -616,8 +616,8 @@ pub fn screens() -> Vec<Screen> {
         .enumerate()
         .map(|(i, d)| {
             let size = ((d.rect.right - d.rect.left).max(1) as u32, (d.rect.bottom - d.rect.top).max(1) as u32);
-            let shape = if size.1 > size.0 { " (tall)" } else { "" };
-            Screen { name: if many { format!("Screen {}{shape}", i + 1) } else { "This screen".into() } }
+            let shape = if size.1 > size.0 { crate::lang::t(" (tall)") } else { "" };
+            Screen { name: if many { crate::lang::tf("Screen {}{shape}", &[&(i + 1), &(shape)]) } else { crate::lang::t("This screen").into() } }
         })
         .collect()
 }
@@ -635,14 +635,14 @@ pub struct Page {
 
 fn title(collection: &str) -> String {
     match collection {
-        "gradient" => "Gradients".into(),
+        "gradient" => crate::lang::t("Gradients").into(),
         c => c.split('-').map(|w| w[..1].to_uppercase() + &w[1..]).collect::<Vec<_>>().join(" "),
     }
 }
 
 pub fn page() -> Page {
     let s = store();
-    let mut tabs: Vec<(String, String)> = vec![("".into(), "All".into()), ("saved".into(), "Saved".into())];
+    let mut tabs: Vec<(String, String)> = vec![("".into(), crate::lang::t("All").into()), ("saved".into(), crate::lang::t("Saved").into())];
     for c in s.items.iter().map(|i| &i.collection).filter(|c| !c.is_empty() && c.is_ascii()) {
         if !tabs.iter().any(|t| t.0 == *c) {
             tabs.push((c.clone(), title(c)));
@@ -650,10 +650,10 @@ pub fn page() -> Page {
     }
     let own: Vec<Item> = s.state.own.iter().filter(|o| o.from.is_empty()).filter_map(|o| s.item(&o.id)).collect();
     if !own.is_empty() {
-        tabs.insert(2, ("yours".into(), "Yours".into()));
+        tabs.insert(2, ("yours".into(), crate::lang::t("Yours").into()));
     }
     if own.iter().chain(&s.items).any(|i| s.changes(&i.id)) {
-        tabs.insert(2, ("day".into(), "Through the day".into()));
+        tabs.insert(2, ("day".into(), crate::lang::t("Through the day").into()));
     }
     let shown: Vec<String> = own
         .iter()
@@ -667,11 +667,11 @@ pub fn page() -> Page {
         .map(|i| i.id.clone())
         .collect();
     let empty = if !s.items.is_empty() || !s.state.own.is_empty() {
-        (shown.is_empty()).then_some(("Nothing saved yet", "Press the heart on a wallpaper to keep it here"))
+        (shown.is_empty()).then_some((crate::lang::t("Nothing saved yet"), crate::lang::t("Press the heart on a wallpaper to keep it here")))
     } else if s.checking {
-        Some(("Looking at Afterimage", "This takes a moment the first time"))
+        Some((crate::lang::t("Looking at Afterimage"), crate::lang::t("This takes a moment the first time")))
     } else {
-        Some(("Afterimage couldn't be reached", "Check the internet connection, then open this page again"))
+        Some((crate::lang::t("Afterimage couldn't be reached"), crate::lang::t("Check the internet connection, then open this page again")))
     };
     Page {
         new: if s.tab.is_empty() { new_ids(&s) } else { Vec::new() },
@@ -713,7 +713,7 @@ fn disk_line() -> String {
     let full = files("full");
     let all: u64 = ["full", "own", "applied", "thumbs"].iter().flat_map(|f| files(f)).map(|f| f.1).sum();
     let n = full.len();
-    format!("{n} full wallpaper{}, {} MB in all", if n == 1 { "" } else { "s" }, all.div_ceil(1_000_000))
+    crate::lang::tf("{}, {} MB in all", &[&(crate::lang::plural(n, "1 full wallpaper|{n} full wallpapers")), &(all.div_ceil(1_000_000))])
 }
 
 /// What the big picture's side says.
@@ -833,13 +833,13 @@ pub fn hero() -> Option<Hero> {
     let busy = s.busy.is_some();
     let changes = own.is_some_and(|o| o.plan.changes());
     let button = if s.busy.as_deref() == Some(&item.id) {
-        if kept { "Setting it" } else { "Downloading" }
+        if kept { crate::lang::t("Setting it") } else { crate::lang::t("Downloading") }
     } else if s.set_failed {
-        "Try again"
+        crate::lang::t("Try again")
     } else if is_on {
-        if both { if count == 2 { "On both screens" } else { "On all screens" } } else { "On this screen" }
+        if both { if count == 2 { crate::lang::t("On both screens") } else { crate::lang::t("On all screens") } } else { crate::lang::t("On this screen") }
     } else {
-        "Set as wallpaper"
+        crate::lang::t("Set as wallpaper")
     };
     let mut info = Vec::new();
     if !item.collection.is_empty() {
@@ -848,11 +848,11 @@ pub fn hero() -> Option<Hero> {
     if let Some(o) = own {
         info.push(o.plan.words().into());
     } else if day.is_some() {
-        info.push("changes through the day".into());
+        info.push(crate::lang::t("changes through the day").into());
     }
     // (Without a city the sun's times are only rough.)
     if changes && matches!(own.map(|o| &o.plan), Some(Plan::Sun(_))) && s.state.place.is_none() && crate::widgets::weather::known_place().is_none() {
-        info.push("no weather city".into());
+        info.push(crate::lang::t("no weather city").into());
     }
     // (The site says so in the file's name.)
     if item.file.contains("-4k.") {
@@ -873,7 +873,7 @@ pub fn hero() -> Option<Hero> {
     let mut screens: Vec<String> = names.into_iter().take(count).map(|s| s.name).collect();
     let mut fits = vec![Fit::Fill, Fit::Fit, Fit::Stretch, Fit::Center];
     if count > 1 {
-        screens.push(if count == 2 { "Both screens" } else { "All screens" }.into());
+        screens.push(if count == 2 { crate::lang::t("Both screens") } else { crate::lang::t("All screens") }.into());
     }
     if both {
         fits.push(Fit::Across);
@@ -1495,10 +1495,10 @@ fn turn(due: Vec<(String, Shown)>) {
 pub fn adding() -> (&'static str, Option<Missing>) {
     let s = store();
     match s.refused {
-        _ if s.adding => ("Opening your file", None),
+        _ if s.adding => (crate::lang::t("Opening your file"), None),
         Some(Refused::Missing(m)) => (m.words(), Some(m)),
-        Some(Refused::Unreadable) => ("That file couldn't be opened", None),
-        None => ("A Mac .heic changes through the day by itself", None),
+        Some(Refused::Unreadable) => (crate::lang::t("That file couldn't be opened"), None),
+        None => (crate::lang::t("A Mac .heic changes through the day by itself"), None),
     }
 }
 
@@ -1581,7 +1581,7 @@ fn add(path: &Path) -> Result<Own, Refused> {
         return Err(Refused::Unreadable);
     }
     let bytes = std::fs::read(path).map_err(|_| Refused::Unreadable)?;
-    keep(&bytes, path.file_stem().map(|n| n.to_string_lossy().chars().take(40).collect()).unwrap_or_else(|| "Your picture".into()))
+    keep(&bytes, path.file_stem().map(|n| n.to_string_lossy().chars().take(40).collect()).unwrap_or_else(|| crate::lang::t("Your picture").into()))
 }
 
 /// Takes the file's contents in, under `name`.

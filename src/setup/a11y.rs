@@ -5,7 +5,7 @@ use crate::a11y::{self, Act, Kind, Node, Role, Surface, words};
 
 pub(super) static SURFACE: Surface = Surface {
     kind: Kind::Dialog,
-    name: |_| words::SETUP.into(),
+    name: |_| crate::lang::t(words::SETUP).into(),
     nodes: |_| with(|s| s.a11y_nodes()),
     act,
     own_focus: Some(|_| with(|s| s.focus.map(|t| s.a11y_key(t))).flatten()),
@@ -42,19 +42,19 @@ impl Setup {
         for &(r, t) in self.hits.borrow().iter() {
             let n = |role, name: &str| Node::new(self.a11y_key(t), role, name, screen(r)).round(6.0 * self.s);
             nodes.push(match t {
-                Target::Next => n(Role::Button, if self.page == 0 { words::GET_STARTED } else if self.page + 1 == PAGES { words::FINISH } else { words::NEXT }),
-                Target::Back => n(Role::Button, words::BACK),
-                Target::Skip => n(Role::Button, words::SKIP),
-                Target::Look(i) => n(Role::Choice, LOOKS[i].1).on(self.look() == Some(i)),
-                Target::Position(p) => n(Role::Choice, p.key()).on(self.cfg.layout.dock_edge == p),
+                Target::Next => n(Role::Button, if self.page == 0 { crate::lang::t(words::GET_STARTED) } else if self.page + 1 == PAGES { crate::lang::t(words::FINISH) } else { crate::lang::t(words::NEXT) }),
+                Target::Back => n(Role::Button, crate::lang::t(words::BACK)),
+                Target::Skip => n(Role::Button, crate::lang::t(words::SKIP)),
+                Target::Look(i) => n(Role::Choice, crate::lang::t(LOOKS[i].1)).on(self.look() == Some(i)),
+                Target::Position(p) => n(Role::Choice, crate::lang::t(match p { crate::config::Edge::Left => crate::lang::nt!("Left"), crate::config::Edge::Right => crate::lang::nt!("Right"), _ => crate::lang::nt!("Bottom") })).on(self.cfg.layout.dock_edge == p),
                 Target::Toggle(k) => {
                     let card = TASKBAR_CARDS.iter().chain(&FINAL_CARDS).chain(&PLACE_CARDS).find(|c| c.0 == k);
-                    n(Role::Toggle, card.map_or(k, |c| c.2)).help(card.map_or("", |c| c.3).to_string()).on(self.get_bool(k))
+                    n(Role::Toggle, card.map_or(k, |c| crate::lang::t(c.2))).help(card.map_or("", |c| crate::lang::t(c.3)).to_string()).on(self.get_bool(k))
                 }
                 Target::Dot(i) => n(Role::Tab, &words::position(i + 1, PAGES)).on(i == self.page),
                 Target::Mode(i) => {
                     let m = crate::startup::MODES[i];
-                    n(Role::Choice, m.1).help(m.3.to_string()).on(crate::startup::mode() == m.0)
+                    n(Role::Choice, crate::lang::t(m.1)).help(crate::lang::t(m.3).to_string()).on(crate::startup::mode() == m.0)
                 }
             });
         }

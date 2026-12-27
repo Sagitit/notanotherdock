@@ -1017,8 +1017,8 @@ fn look_for_room() {
     let Some(engine) = with(|d| d.engine.clone()) else { return };
     sync(&engine, &cfg);
     close_note();
-    let title = if bar { "No room in the top bar." } else { "No room in the dock." };
-    let note = with(|d| banner(d, title, "Remove a widget there, or make one smaller.")).flatten();
+    let title = if bar { crate::lang::t("No room in the top bar.") } else { crate::lang::t("No room in the dock.") };
+    let note = with(|d| banner(d, title, crate::lang::t("Remove a widget there, or make one smaller."))).flatten();
     if let Some(h) = note {
         unsafe { SetTimer(h, TIMER_HINT, 8_000, None) };
         NOTE.set(note);
@@ -1503,13 +1503,13 @@ fn draw_areas(pen: &Pen, cfg: &Config, kind: Kind, over: Zone, (w, h): (f32, f32
             (dock, dock.top - 38.0)
         };
         area(r, over == Zone::Dock)?;
-        label(if bar { "Top Bar" } else { "Dock" }, w / 2.0, at, over == Zone::Dock)?;
+        label(if bar { crate::lang::t("Top Bar") } else { crate::lang::t("Dock") }, w / 2.0, at, over == Zone::Dock)?;
     }
     if center {
         area(D2D_RECT_F { left: w - 60.0, top: 42.0, right: w - 4.0, bottom: h - 56.0 }, over == Zone::Center)?;
-        label("Notification Center", w - 90.0, h / 2.0, over == Zone::Center)?;
+        label(crate::lang::t("Notification Center"), w - 90.0, h / 2.0, over == Zone::Center)?;
     }
-    label("Desktop", w / 2.0, h / 2.0, over == Zone::Desktop)
+    label(crate::lang::t("Desktop"), w / 2.0, h / 2.0, over == Zone::Desktop)
 }
 
 /// The note that widgets can be moved, once, near the foot of the main screen.
@@ -1524,7 +1524,7 @@ fn hint(d: &mut Desk, cfg: &Config) {
     if d.hint.is_some() {
         return;
     }
-    if let Some(hwnd) = banner(d, "You can move widgets.", "Drag one to the desktop, or right-click it.") {
+    if let Some(hwnd) = banner(d, crate::lang::t("You can move widgets."), crate::lang::t("Drag one to the desktop, or right-click it.")) {
         unsafe { SetTimer(hwnd, TIMER_HINT, 30_000, None) };
         d.hint = Some(hwnd);
     }
@@ -1617,14 +1617,14 @@ fn menu(hwnd: HWND) {
     let mut entries: Vec<Entry> = kind.sizes().iter().enumerate().map(|(i, s)| Entry::tick(i + 1, s.name(), *s == size)).collect();
     entries.push(Entry::Separator);
     if cfg.glass().liquid {
-        entries.push(Entry::item(CENTER, "Move to Notification Center", None));
+        entries.push(Entry::item(CENTER, crate::lang::t("Move to Notification Center"), None));
     }
     if kind.widget().is_some() {
-        entries.push(Entry::item(DOCK, if cfg.bar() { "Move to Top Bar" } else { "Move to Dock" }, None));
+        entries.push(Entry::item(DOCK, if cfg.bar() { crate::lang::t("Move to Top Bar") } else { crate::lang::t("Move to Dock") }, None));
     }
-    entries.push(Entry::item(REMOVE, "Remove Widget", None));
+    entries.push(Entry::item(REMOVE, crate::lang::t("Remove Widget"), None));
     if kind == Kind::Clock {
-        entries.extend([Entry::Separator, Entry::item(CITIES, "Edit Cities\u{2026}", None)]);
+        entries.extend([Entry::Separator, Entry::item(CITIES, crate::lang::t("Edit Cities\u{2026}"), None)]);
     }
     let p = cursor();
     let anchor = RECT { left: p.x, top: p.y, right: p.x + 1, bottom: p.y + 1 };
@@ -1914,19 +1914,19 @@ fn every_desktop_card_in_every_look() {
     facts.shown = facts.month.clone();
     facts.cities = cities::set(&Config::default().widgets);
     facts.weather = Ok(Weather {
-        city: "Amman".into(), temp: "14\u{B0}".into(), word: "Partly cloudy".into(), range: "H:15\u{B0} L:6\u{B0}".into(), code: 2, day: true,
+        city: "Amman".into(), temp: "14\u{B0}".into(), word: crate::lang::t("Partly cloudy").into(), range: "H:15\u{B0} L:6\u{B0}".into(), code: 2, day: true,
         hours: ["1 PM", "2 PM", "3 PM", "4 PM", "5 PM"].iter().enumerate().map(|(i, n)| ahead(n, [2, 2, 3, 61, 3][i], i < 4, 12.0, 15.0 - i as f32)).collect(),
-        days: ["Sun", "Mon", "Tue", "Wed", "Thu"].iter().enumerate().map(|(i, n)| ahead(n, [1, 61, 3, 0, 2][i], true, 5.0 + i as f32, 13.0 + (i % 3) as f32 * 2.0)).collect(),
+        days: [crate::lang::t("Sun"), crate::lang::t("Mon"), crate::lang::t("Tue"), crate::lang::t("Wed"), crate::lang::t("Thu")].iter().enumerate().map(|(i, n)| ahead(n, [1, 61, 3, 0, 2][i], true, 5.0 + i as f32, 13.0 + (i % 3) as f32 * 2.0)).collect(),
         note: None, bare: false,
     });
     facts.quotes = Ok(vec![quote("MSFT", "Microsoft", "486.12", "+1.24%", true, 0.4), quote("AAPL", "Apple", "262.30", "-0.62%", false, 0.6), quote("NVDA", "NVIDIA", "188.05", "+2.10%", true, 0.3), quote("TSLA", "Tesla", "421.90", "-1.85%", false, 0.7), quote("AMZN", "Amazon", "231.44", "+0.31%", true, 0.5), quote("GOOG", "Alphabet", "318.02", "+0.88%", true, 0.45)]);
     facts.rings = Ok(vec![ring(Symbol::Mouse, "MX Master 3S", 78, false), ring(Symbol::Headphones, "WH-1000XM5", 14, false), ring(Symbol::Keyboard, "Keychron K8", 55, true), ring(Symbol::Controller, "Xbox controller", 92, false)]);
     facts.other = vec![
         (Kind::Music, Ok(vec![song])),
-        (Kind::Usage, Ok(vec![graph(Symbol::Processor, "Processor", "29%", "4.2 GHz", 0.3), graph(Symbol::Memory, "Memory", "42%", "13.4 of 32 GB", 0.42), graph(Symbol::Graphics, "Graphics", "18%", "RTX 4070", 0.2), graph(Symbol::Download, "Network", "17 MB/s", "0.6 MB/s up", 0.5)])),
-        (Kind::Downloads, Ok(vec![download("Hollow Knight: Silksong", "3.1 of 7.8 GB", 0.4), download("Baldur's Gate 3", "Queued", 0.0), download("Update", "1.2 of 1.4 GB", 0.86)])),
-        (Kind::Codex, Ok(vec![dial("5 hour limit", "Resets in 2 h 10 min", "34%", 0.34), dial("Weekly limit", "Resets Monday", "61%", 0.61)])),
-        (Kind::Claude, Ok(vec![dial("Current session", "Resets in 3 h", "48%", 0.48), dial("All models", "Resets Thursday", "92%", 0.92)])),
+        (Kind::Usage, Ok(vec![graph(Symbol::Processor, crate::lang::t("Processor"), "29%", "4.2 GHz", 0.3), graph(Symbol::Memory, crate::lang::t("Memory"), "42%", crate::lang::t("13.4 of 32 GB"), 0.42), graph(Symbol::Graphics, crate::lang::t("Graphics"), "18%", "RTX 4070", 0.2), graph(Symbol::Download, crate::lang::t("Network"), "17 MB/s", crate::lang::t("0.6 MB/s up"), 0.5)])),
+        (Kind::Downloads, Ok(vec![download("Hollow Knight: Silksong", "3.1 of 7.8 GB", 0.4), download("Baldur's Gate 3", crate::lang::t("Queued"), 0.0), download(crate::lang::t("Update"), crate::lang::t("1.2 of 1.4 GB"), 0.86)])),
+        (Kind::Codex, Ok(vec![dial(crate::lang::t("5 hour limit"), crate::lang::t("Resets in 2 h 10 min"), "34%", 0.34), dial(crate::lang::t("Weekly limit"), crate::lang::t("Resets Monday"), "61%", 0.61)])),
+        (Kind::Claude, Ok(vec![dial(crate::lang::t("Current session"), crate::lang::t("Resets in 3 h"), "48%", 0.48), dial(crate::lang::t("All models"), crate::lang::t("Resets Thursday"), "92%", 0.92)])),
     ];
     let canvas = Canvas::new().unwrap();
     let looks = [(Some(WidgetStyle::Board), false), (Some(WidgetStyle::Board), true), (Some(WidgetStyle::Flyouts), false), (Some(WidgetStyle::Flyouts), true), (Some(WidgetStyle::Tiles), false), (Some(WidgetStyle::Tiles), true), (None, false), (None, true)];

@@ -293,7 +293,7 @@ fn agenda() -> Option<Agenda> {
         let on_it = events.iter().filter(|e| e.start < from + 1440 && (e.end > from.max(now) || (e.start == e.end && e.start >= from.max(now))));
         on_it.map(|e| Plan {
             color: COLORS[e.link % COLORS.len()],
-            title: if e.title.is_empty() { "Busy".into() } else { e.title.clone() },
+            title: if e.title.is_empty() { crate::lang::t("Busy").into() } else { e.title.clone() },
             // (One that goes on all through the day says no more than that.)
             time: if e.all_day || (e.start <= from && e.end >= from + 1440) { String::new() } else { events::span(e.start, e.end, whole) },
             place: e.place.clone(),
@@ -307,7 +307,7 @@ fn agenda() -> Option<Agenda> {
     // (The other calendars' events are there: this never takes the place of one.)
     let failed = links::failed().len();
     if failed > 0 {
-        a.failed = Some(if failed == 1 { "1 calendar failed".into() } else { format!("{failed} calendars failed") });
+        a.failed = Some(crate::lang::plural(failed, "1 calendar failed|{n} calendars failed"));
     }
     Some(a)
 }
@@ -354,16 +354,16 @@ pub(super) fn read_facts(facts: &mut Facts, readers: &mut Readers, cfg: &Config,
             Entry::Rich { pic, badge, title, detail, frac, .. } => Some(Card::Song { pic, badge, title, artist: detail, at: frac.map(|f| (f, String::new(), String::new())) }),
             _ => None,
         }).collect();
-        let why = |setting: &str| if setup { setting.to_string() } else { why.clone().unwrap_or_else(|| "Loading\u{2026}".into()) };
+        let why = |setting: &str| if setup { setting.to_string() } else { why.clone().unwrap_or_else(|| crate::lang::t("Loading\u{2026}").into()) };
         match id {
-            WidgetId::Weather => facts.weather = cards.into_iter().find_map(|c| if let Card::Weather(w) = c { Some(w) } else { None }).ok_or_else(|| why("Choose a city in Settings")),
-            WidgetId::Stocks => facts.quotes = if cards.is_empty() { Err(why("Add stocks in Settings")) } else { Ok(cards) },
+            WidgetId::Weather => facts.weather = cards.into_iter().find_map(|c| if let Card::Weather(w) = c { Some(w) } else { None }).ok_or_else(|| why(crate::lang::t("Choose a city in Settings"))),
+            WidgetId::Stocks => facts.quotes = if cards.is_empty() { Err(why(crate::lang::t("Add stocks in Settings"))) } else { Ok(cards) },
             WidgetId::Battery => {
                 let mut rings: Vec<_> = cards.into_iter().flat_map(|c| if let Card::Rings(r) = c { r } else { Vec::new() }).collect();
                 // (A card shows levels: a device that shares none is only named in the panel.)
                 let all = rings.len();
-                rings.retain(|r| r.value != crate::widgets::battery::NO_LEVEL);
-                facts.rings = if !rings.is_empty() { Ok(rings) } else if all > 0 { Err("No battery levels yet".into()) } else { Err(why("")) };
+                rings.retain(|r| r.value != crate::lang::t(crate::widgets::battery::NO_LEVEL));
+                facts.rings = if !rings.is_empty() { Ok(rings) } else if all > 0 { Err(crate::lang::t("No battery levels yet").into()) } else { Err(why("")) };
             }
             _ => {
                 let Some(kind) = Kind::ALL.into_iter().find(|k| k.widget() == Some(*id)) else { continue };
@@ -373,9 +373,9 @@ pub(super) fn read_facts(facts: &mut Facts, readers: &mut Readers, cfg: &Config,
                     Ok(cards)
                 } else {
                     Err(match id {
-                        WidgetId::Music => "Nothing playing".to_string(),
-                        WidgetId::Steam => "Nothing downloading".to_string(),
-                        _ => why("Set it up in Settings"),
+                        WidgetId::Music => crate::lang::t("Nothing playing").to_string(),
+                        WidgetId::Steam => crate::lang::t("Nothing downloading").to_string(),
+                        _ => why(crate::lang::t("Set it up in Settings")),
                     })
                 };
                 facts.other.retain(|o| o.0 != kind);
@@ -921,7 +921,7 @@ impl Shelf {
         if let Some(sheet) = &mut self.sheet {
             let kinds = kinds(cfg);
             // (Says why some aren't offered.)
-            sheet.note = (kinds.len() < Kind::ALL.len()).then(|| if cfg.bar() { "Widgets in the top bar aren't listed here." } else { "Widgets in the dock aren't listed here." });
+            sheet.note = (kinds.len() < Kind::ALL.len()).then(|| if cfg.bar() { crate::lang::t("Widgets in the top bar aren't listed here.") } else { crate::lang::t("Widgets in the dock aren't listed here.") });
             if let Err(e) = sheet.fill(at, &self.facts, &kinds, plus) {
                 crate::health::log(&format!("the widget gallery couldn't be drawn: {}", e.message()));
             }

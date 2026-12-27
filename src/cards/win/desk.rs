@@ -307,7 +307,7 @@ struct Reading<'a> {
 impl Reading<'_> {
     fn name(&self) -> &'static str {
         match self.symbol {
-            Symbol::Download => "Network",
+            Symbol::Download => crate::lang::t("Network"),
             s => short(s),
         }
     }
@@ -433,7 +433,7 @@ fn items(facts: &Facts, kind: Kind) -> std::result::Result<Vec<Item>, String> {
             (i.detail, i.up) = (format!("{change}  {name}"), up);
             Some(i)
         }).collect(),
-        _ => facts.other_of(kind).cloned().unwrap_or_else(|| Err("Loading\u{2026}".into()))?.into_iter().filter_map(|c| {
+        _ => facts.other_of(kind).cloned().unwrap_or_else(|| Err(crate::lang::t("Loading\u{2026}").into()))?.into_iter().filter_map(|c| {
             let Card::Song { pic, badge, title, artist, at } = c else { return None };
             let full = at.map_or(0.0, |a| a.0);
             let mut i = item(&title, &format!("{:.0}%", (full * 100.0).floor()));
@@ -459,7 +459,7 @@ fn grid(kind: Kind, size: Size, n: usize) -> (usize, usize, usize) {
 /// A card's name at the top; gives where the rest starts.
 fn heading(s: &Sheet, look: Look, kind: Kind) -> Result<f32> {
     let name = match kind {
-        Kind::Usage => "Resources",
+        Kind::Usage => crate::lang::t("Resources"),
         _ => kind.name(),
     };
     Ok(match look {
@@ -721,7 +721,7 @@ fn clock(s: &Sheet, look: Look, size: Size, h: f32) -> Result<()> {
     let weight = if look == Look::Board { 600 } else { 350 };
     let here = time_now();
     if size == Size::Small {
-        let (city, t) = match small_city() { Some((name, t)) => (name, t), None => ("Local time".into(), here) };
+        let (city, t) = match small_city() { Some((name, t)) => (name, t), None => (crate::lang::t("Local time").into(), here) };
         block(s, rect(8.0, 8.0, s.w - 8.0, h - 8.0))?;
         s.text(&time_of(&t), rect(4.0, 44.0, s.w - 4.0, 96.0), 34.0, weight, 0, ink, 1.0)?;
         return s.text(&city, rect(10.0, 100.0, s.w - 10.0, 120.0), 13.0, 600, 0, ink, 0.85);
@@ -793,7 +793,7 @@ fn calendar(s: &Sheet, look: Look, facts: &Facts, size: Size, h: f32) -> Result<
             }
             Ok(())
         };
-        let why = a.why.as_deref().unwrap_or("No more events today");
+        let why = a.why.as_deref().unwrap_or(crate::lang::t("No more events today"));
         let left = if size == Size::Small { s.w - 8.0 } else { s.w / 2.0 - 2.0 };
         block(s, rect(8.0, 8.0, left, h - 8.0))?;
         day(s, &m.weekday, m.day, 17.0)?;
@@ -802,7 +802,7 @@ fn calendar(s: &Sheet, look: Look, facts: &Facts, size: Size, h: f32) -> Result<
             let x = s.w / 2.0 + 2.0;
             block(s, rect(x, 8.0, s.w - 8.0, h - 8.0))?;
             day(s, &a.next.0, a.next.1, x + 9.0)?;
-            plans(s, &a.tomorrow, x + 9.0, 78.0, s.w - x - 25.0, "Nothing planned")?;
+            plans(s, &a.tomorrow, x + 9.0, 78.0, s.w - x - 25.0, crate::lang::t("Nothing planned"))?;
         }
         return Ok(());
     }
@@ -859,8 +859,8 @@ pub fn draw(pen: &Pen, look: Look, facts: &Facts, kind: Kind, size: Size, moving
         }
         Ok(())
     };
-    let nothing = "Nothing to show right now";
-    let cards = || facts.other_of(kind).cloned().unwrap_or_else(|| Err("Loading\u{2026}".into()));
+    let nothing = crate::lang::t("Nothing to show right now");
+    let cards = || facts.other_of(kind).cloned().unwrap_or_else(|| Err(crate::lang::t("Loading\u{2026}").into()));
     match kind {
         Kind::Calendar => calendar(&s, look, facts, size, h),
         Kind::Clock => clock(&s, look, size, h),
@@ -871,7 +871,7 @@ pub fn draw(pen: &Pen, look: Look, facts: &Facts, kind: Kind, size: Size, moving
         Kind::Music => match facts.other_of(kind) {
             Some(Ok(cards)) => cards.first().map_or(Ok(()), |c| music(&mut s, look, c, size, h)),
             Some(Err(why)) => missing(&s, why),
-            None => missing(&s, "Loading\u{2026}"),
+            None => missing(&s, crate::lang::t("Loading\u{2026}")),
         },
         Kind::Batteries => match &facts.rings {
             Ok(all) if !all.is_empty() => batteries(&s, look, all, size, h, moving, Layer::All, &mut Vec::new()),

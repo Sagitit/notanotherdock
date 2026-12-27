@@ -114,9 +114,9 @@ pub fn darker(c: Rgb, k: f32) -> Rgb {
 /// When the rain (or snow) starts or stops, going by the hours ahead.
 pub fn next_change(code: u32, hours: &[Ahead]) -> Option<String> {
     let wet = |c: u32| c >= 51;
-    let what = |c: u32| if matches!(c, 71..=77 | 85 | 86) { "Snow" } else if c >= 95 { "Storms" } else { "Rain" };
+    let what = |c: u32| if matches!(c, 71..=77 | 85 | 86) { crate::lang::t("Snow") } else if c >= 95 { crate::lang::t("Storms") } else { crate::lang::t("Rain") };
     let h = hours.iter().skip(1).find(|h| wet(h.code) != wet(code))?;
-    Some(if wet(code) { format!("{} until {}", what(code), h.name) } else { format!("{} from {}", what(h.code), h.name) })
+    Some(if wet(code) { crate::lang::tf("{} until {}", &[&(what(code)), &(h.name)]) } else { crate::lang::tf("{} from {}", &[&(what(h.code)), &(h.name)]) })
 }
 
 /// What the top of a chart stands for: enough above the highest point to see what's going on. A
@@ -286,14 +286,14 @@ impl Panel {
             }
         }
         if w.id() == WidgetId::Resources {
-            p.title = "Resources".into();
+            p.title = crate::lang::t("Resources").into();
             if network && let Some((down, up, points)) = crate::widgets::resources::network() {
-                readings.push(Reading { symbol: Symbol::Download, title: "Network".into(), value: down, detail: format!("{up} up"), points, full: None });
+                readings.push(Reading { symbol: Symbol::Download, title: crate::lang::t("Network").into(), value: down, detail: crate::lang::tf("{up} up", &[&(up)]), points, full: None });
             }
         }
         if let Some(mut s) = song {
             s.buttons = buttons;
-            p.open = Some("Open the player".into());
+            p.open = Some(crate::lang::t("Open the player").into());
             p.content = Content::Song(s);
         } else if !readings.is_empty() {
             p.content = Content::Readings(readings);
@@ -321,7 +321,7 @@ impl Panel {
             Content::Weather(w) => {
                 add(&[&w.temp, &w.word, &w.range]);
                 for d in &w.days {
-                    add(&[&format!("{} {:.0} to {:.0}\u{b0}", d.name, d.low, d.high)]);
+                    add(&[&crate::lang::tf("{} {} to {}\u{b0}", &[&(d.name), &(format!("{:.0}", d.low)), &(format!("{:.0}", d.high))])]);
                 }
             }
             Content::Readings(list) => list.iter().for_each(|r| add(&[&r.title, &r.value, &r.detail])),
@@ -405,38 +405,38 @@ impl Panel {
 
     fn words(&self) -> String {
         self.note.clone().unwrap_or_else(|| match &self.content {
-            Content::Nothing => "Nothing to show right now".into(),
+            Content::Nothing => crate::lang::t("Nothing to show right now").into(),
             Content::Weather(w) => w.city.clone(),
-            Content::Readings(_) => "Updates every second".into(),
-            Content::Quotes(_) => "Change since the last close".into(),
-            Content::Rings(_) => "Your devices".into(),
+            Content::Readings(_) => crate::lang::t("Updates every second").into(),
+            Content::Quotes(_) => crate::lang::t("Change since the last close").into(),
+            Content::Rings(_) => crate::lang::t("Your devices").into(),
             Content::Limits(_) => String::new(),
-            Content::Song(_) => "Now playing".into(),
-            Content::Loads(l) => if l.len() == 1 { "1 download".into() } else { format!("{} downloads", l.len()) },
+            Content::Song(_) => crate::lang::t("Now playing").into(),
+            Content::Loads(l) => crate::lang::plural(l.len(), "1 download|{n} downloads"),
         })
     }
 }
 
 fn high_low(w: &Weather) -> String {
-    w.range.replace("H:", "High ").replace("  L:", ", low ")
+    w.range.replace("H:", crate::lang::t("High ")).replace("  L:", crate::lang::t(", low "))
 }
 
 /// How a limit is going: used faster than its time passes?
 fn verdict(l: &Limit) -> Option<&'static str> {
     let gone = l.gone?;
     Some(if l.full >= 0.995 {
-        "Used up until it resets"
+        crate::lang::t("Used up until it resets")
     } else if gone > 0.02 && l.full / gone > 1.0 && l.full > 0.1 {
-        "On track to run out before it resets"
+        crate::lang::t("On track to run out before it resets")
     } else if l.full > 0.75 || (gone > 0.02 && l.full / gone >= 0.8 && l.full > 0.1) {
-        "Just about on pace"
+        crate::lang::t("Just about on pace")
     } else {
-        "Well within your limit"
+        crate::lang::t("Well within your limit")
     })
 }
 
 fn running_out(l: &Limit) -> bool {
-    l.full > 0.75 || verdict(l).is_some_and(|v| v.starts_with("On track"))
+    l.full > 0.75 || verdict(l).is_some_and(|v| v.starts_with(crate::lang::t("On track")))
 }
 
 /// What a panel is laid out on. Without a pen it only measures and notes where to click.
@@ -906,7 +906,7 @@ impl Panel {
                     } else {
                         s.bar(rect(l + 32.0, y + 25.0, r, y + 28.0), g.full, c)?;
                     }
-                    let state = if g.value == crate::widgets::battery::NO_LEVEL { "Doesn't share its battery level" } else if g.charging { "Charging" } else if g.full <= 0.2 { "Battery low" } else { "" };
+                    let state = if g.value == crate::lang::t(crate::widgets::battery::NO_LEVEL) { crate::lang::t("Doesn't share its battery level") } else if g.charging { crate::lang::t("Charging") } else if g.full <= 0.2 { crate::lang::t("Battery low") } else { "" };
                     if state.is_empty() {
                         y += 44.0;
                     } else {
@@ -919,7 +919,7 @@ impl Panel {
                 for g in all {
                     let c = if running_out(g) { caution(s.dark()) } else { s.accent() };
                     s.body(&g.title, rect(l, y, r - 100.0, y + 22.0), 14.0, 400, -1)?;
-                    s.body(&format!("{} used", g.value), rect(r - 100.0, y, r, y + 22.0), 14.0, 600, 1)?;
+                    s.body(&crate::lang::tf("{} used", &[&(g.value)]), rect(r - 100.0, y, r, y + 22.0), 14.0, 600, 1)?;
                     s.bar(rect(l, y + 27.0, r, y + 30.0), g.full, c)?;
                     s.quiet(&g.detail, rect(l, y + 34.0, r, y + 51.0), 12.0, -1)?;
                     y += 64.0;
@@ -1125,7 +1125,7 @@ impl Panel {
                     let x = l + (i % 2) as f32 * (half + 4.0);
                     let card = rect(x, y, if wide { r } else { x + half }, y + 64.0);
                     s.card(card)?;
-                    let c = if g.charging { crate::widgets::fizz::colour((g.full * 100.0).round() as u32, (0.16, 0.62, 0.27)) } else if g.full > 0.2 { (0.16, 0.62, 0.27) } else if g.value == crate::widgets::battery::NO_LEVEL { (0.55, 0.55, 0.55) } else { (0.86, 0.22, 0.19) };
+                    let c = if g.charging { crate::widgets::fizz::colour((g.full * 100.0).round() as u32, (0.16, 0.62, 0.27)) } else if g.full > 0.2 { (0.16, 0.62, 0.27) } else if g.value == crate::lang::t(crate::widgets::battery::NO_LEVEL) { (0.55, 0.55, 0.55) } else { (0.86, 0.22, 0.19) };
                     let to = mix(card.left, card.right, g.full * s.grown);
                     s.fill(rect(card.left, card.top, to.max(card.left + 6.0), card.bottom), 4.0, c, if s.dark() { 0.78 } else { 0.42 })?;
                     if g.fizzes {
@@ -1133,7 +1133,7 @@ impl Panel {
                     }
                     s.icon(icon(g.symbol), rect(x + 12.0, y, x + 34.0, card.bottom), 21.0, s.ink(), 0.96)?;
                     s.body(&g.name, rect(x + 44.0, y + 13.0, card.right - 8.0, y + 32.0), 12.0, 400, -1)?;
-                    s.body(&if g.charging { format!("{}, charging", g.value) } else { g.value.clone() }, rect(x + 44.0, y + 32.0, card.right - 8.0, y + 52.0), 14.0, 600, -1)?;
+                    s.body(&if g.charging { crate::lang::tf("{}, charging", &[&(g.value)]) } else { g.value.clone() }, rect(x + 44.0, y + 32.0, card.right - 8.0, y + 52.0), 14.0, 600, -1)?;
                     if i % 2 == 1 || wide {
                         y += 68.0;
                     }
@@ -1162,7 +1162,7 @@ impl Panel {
                     y = card.bottom + 4.0;
                 }
                 if all.iter().any(|g| g.gone.is_some()) {
-                    s.quiet("The upright line is how much of the time has passed.", rect(l, y, r, y + 20.0), 12.0, -1)?;
+                    s.quiet(crate::lang::t("The upright line is how much of the time has passed."), rect(l, y, r, y + 20.0), 12.0, -1)?;
                     y += 24.0;
                 }
             }
@@ -1341,7 +1341,7 @@ impl Panel {
                 for (i, g) in all.iter().enumerate() {
                     let wide = i % 2 == 0 && i + 1 == all.len();
                     let r = at(i % 2 * 2, row, if wide { 4 } else { 2 }, 1.35);
-                    let low = g.full <= 0.2 && !g.charging && g.value != crate::widgets::battery::NO_LEVEL;
+                    let low = g.full <= 0.2 && !g.charging && g.value != crate::lang::t(crate::widgets::battery::NO_LEVEL);
                     s.turn(i, r, |s| {
                         let orange = crate::widgets::fizz::colour((g.full * 100.0).round() as u32, (0.16, 0.60, 0.27));
                         let (ground, more) = if g.charging {
@@ -1414,7 +1414,7 @@ impl Panel {
         if let Some(open) = &self.open {
             quiet(s, rect(l, y, split - GAP / 2.0, y + 34.0), "\u{E8A7}", open, OPEN)?;
         }
-        quiet(s, rect(split + GAP / 2.0, y, r, y + 34.0), "\u{E713}", "Settings", SETTINGS)?;
+        quiet(s, rect(split + GAP / 2.0, y, r, y + 34.0), "\u{E713}", crate::lang::t("Settings"), SETTINGS)?;
         if let (Some(note), None) = (note, &self.open) {
             s.quiet(note, rect(l + 8.0, y, split - GAP, y + 34.0), 12.0, -1)?;
         }

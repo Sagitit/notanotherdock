@@ -79,18 +79,18 @@ impl Tile {
 
     pub fn label(self) -> &'static str {
         match self {
-            Tile::Wifi => "Wi-Fi",
-            Tile::Bluetooth => "Bluetooth",
-            Tile::Mute => "Mute",
+            Tile::Wifi => crate::lang::t("Wi-Fi"),
+            Tile::Bluetooth => crate::lang::t("Bluetooth"),
+            Tile::Mute => crate::lang::t("Mute"),
             Tile::Hdr => "HDR",
-            Tile::PowerMode => "Power mode",
-            Tile::DarkMode => "Dark mode",
-            Tile::NightLight => "Night light",
-            Tile::Snip => "Screen snip",
-            Tile::Project => "Project",
-            Tile::Cast => "Cast",
-            Tile::Accessibility => "Accessibility",
-            Tile::LiveCaptions => "Live captions",
+            Tile::PowerMode => crate::lang::t("Power mode"),
+            Tile::DarkMode => crate::lang::t("Dark mode"),
+            Tile::NightLight => crate::lang::t("Night light"),
+            Tile::Snip => crate::lang::t("Screen snip"),
+            Tile::Project => crate::lang::t("Project"),
+            Tile::Cast => crate::lang::t("Cast"),
+            Tile::Accessibility => crate::lang::t("Accessibility"),
+            Tile::LiveCaptions => crate::lang::t("Live captions"),
         }
     }
 
@@ -152,10 +152,10 @@ impl Size {
 
     pub fn label(self) -> &'static str {
         match self {
-            Size::Small => "Small",
-            Size::Medium => "Medium",
-            Size::Large => "Large",
-            Size::Wide => "Full width",
+            Size::Small => crate::lang::t("Small"),
+            Size::Medium => crate::lang::t("Medium"),
+            Size::Large => crate::lang::t("Large"),
+            Size::Wide => crate::lang::t("Full width"),
         }
     }
 }

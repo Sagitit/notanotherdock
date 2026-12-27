@@ -2281,13 +2281,13 @@ pub enum IconShape {
 impl IconShape {
     /// Every shape: what the settings file calls it, and what the menus call it.
     pub const ALL: [(IconShape, &'static str, &'static str); 7] = [
-        (IconShape::Squircle, "squircle", "Squircle"),
-        (IconShape::Rounded, "rounded", "Rounded square"),
-        (IconShape::Square, "square", "Square"),
-        (IconShape::Circle, "circle", "Circle"),
-        (IconShape::Hexagon, "hexagon", "Hexagon"),
-        (IconShape::Teardrop, "teardrop", "Teardrop"),
-        (IconShape::Leaf, "leaf", "Leaf"),
+        (IconShape::Squircle, "squircle", crate::lang::nt!("Squircle")),
+        (IconShape::Rounded, "rounded", crate::lang::nt!("Rounded square")),
+        (IconShape::Square, "square", crate::lang::nt!("Square")),
+        (IconShape::Circle, "circle", crate::lang::nt!("Circle")),
+        (IconShape::Hexagon, "hexagon", crate::lang::nt!("Hexagon")),
+        (IconShape::Teardrop, "teardrop", crate::lang::nt!("Teardrop")),
+        (IconShape::Leaf, "leaf", crate::lang::nt!("Leaf")),
     ];
 
     pub fn from_setting(s: &str) -> IconShape {
@@ -3025,10 +3025,10 @@ pub enum IconTint {
 impl IconTint {
     /// Every tint: (tint, its setting, the name shown).
     pub const ALL: [(IconTint, &'static str, &'static str); 4] = [
-        (IconTint::Auto, "auto", "Style's own"),
-        (IconTint::Plain, "plain", "Plain (no colour)"),
-        (IconTint::Accent, "accent", "Windows accent colour"),
-        (IconTint::App, "app", "Each app's own colour"),
+        (IconTint::Auto, "auto", crate::lang::nt!("Style's own")),
+        (IconTint::Plain, "plain", crate::lang::nt!("Plain (no colour)")),
+        (IconTint::Accent, "accent", crate::lang::nt!("Windows accent colour")),
+        (IconTint::App, "app", crate::lang::nt!("Each app's own colour")),
     ];
 
     pub fn from_setting(s: &str) -> IconTint {
@@ -3966,14 +3966,14 @@ pub enum IconStyle {
 impl IconStyle {
     /// Every style: (style, its setting, the name shown).
     pub const ALL: [(IconStyle, &'static str, &'static str); 8] = [
-        (IconStyle::Flat, "flat", "Filled"),
-        (IconStyle::Glass, "glass", "Clear"),
-        (IconStyle::GlassColor, "glass-color", "Glass"),
-        (IconStyle::Clay, "clay", "Clay"),
-        (IconStyle::Raised, "raised", "Raised"),
-        (IconStyle::Mono, "mono", "Mono"),
-        (IconStyle::Material, "material", "Material You"),
-        (IconStyle::Freeform, "freeform", "Freeform"),
+        (IconStyle::Flat, "flat", crate::lang::nt!("Filled")),
+        (IconStyle::Glass, "glass", crate::lang::nt!("Clear")),
+        (IconStyle::GlassColor, "glass-color", crate::lang::nt!("Glass")),
+        (IconStyle::Clay, "clay", crate::lang::nt!("Clay")),
+        (IconStyle::Raised, "raised", crate::lang::nt!("Raised")),
+        (IconStyle::Mono, "mono", crate::lang::nt!("Mono")),
+        (IconStyle::Material, "material", crate::lang::nt!("Material You")),
+        (IconStyle::Freeform, "freeform", crate::lang::nt!("Freeform")),
     ];
 
     pub fn from_setting(s: &str) -> IconStyle {

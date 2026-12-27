@@ -733,12 +733,12 @@ impl Dock {
         use crate::a11y::words;
         let tip = || self.status.as_ref().and_then(|s| s.tray_tips.get(i - s.overflow as usize).cloned()).unwrap_or_default();
         match self.zone_kind(i) {
-            Some(Zone::Overflow) => ("overflow".into(), words::SHOW_HIDDEN_ICONS.into(), String::new()),
+            Some(Zone::Overflow) => ("overflow".into(), crate::lang::t(words::SHOW_HIDDEN_ICONS).into(), String::new()),
             Some(Zone::Tray(key)) => (format!("tray {key:?}"), tip(), String::new()),
-            Some(Zone::Language) => ("language".into(), words::LANGUAGE.into(),
+            Some(Zone::Language) => ("language".into(), crate::lang::t(words::LANGUAGE).into(),
                 self.sys.keyboards.as_ref().map(crate::language::Keyboards::tip).unwrap_or_default()),
-            Some(Zone::System) => ("system".into(), words::NETWORK_SOUND_BATTERY.into(), self.sys.system_tip()),
-            Some(Zone::Clock) => ("clock".into(), words::CLOCK.into(), self.sys.long_date.clone()),
+            Some(Zone::System) => ("system".into(), crate::lang::t(words::NETWORK_SOUND_BATTERY).into(), self.sys.system_tip()),
+            Some(Zone::Clock) => ("clock".into(), crate::lang::t(words::CLOCK).into(), self.sys.long_date.clone()),
             None => Default::default(),
         }
     }
@@ -746,7 +746,7 @@ impl Dock {
     /// The tooltip for a zone.
     pub(super) fn zone_tip(&self, i: usize) -> String {
         match self.zone_kind(i) {
-            Some(Zone::Overflow) => if crate::overflow::is_open() { String::new() } else { "Show hidden icons".into() },
+            Some(Zone::Overflow) => if crate::overflow::is_open() { String::new() } else { crate::lang::t("Show hidden icons").into() },
             Some(Zone::Tray(_)) => self.status.as_ref().and_then(|s| s.tray_tips.get(i - s.overflow as usize).cloned()).unwrap_or_default(),
             Some(Zone::Language) => self.sys.keyboards.as_ref().map(crate::language::Keyboards::tip).unwrap_or_default(),
             Some(Zone::System) => self.sys.system_tip(),
@@ -1003,8 +1003,8 @@ impl Dock {
             }
             Some(Zone::Tray(key)) => crate::tray::click(&key, crate::tray::Click::Left, at),
             Some(Zone::Language) if right => self.small_menu(&[
-                ("Keyboard and language settings", "ms-settings:regionlanguage"),
-                ("Typing settings", "ms-settings:typing"),
+                (crate::lang::t("Keyboard and language settings"), "ms-settings:regionlanguage"),
+                (crate::lang::t("Typing settings"), "ms-settings:typing"),
             ]),
             Some(Zone::Language) => self.language_menu((zone.left + zone.right) / 2),
             Some(Zone::System) if !right => {
@@ -1020,16 +1020,16 @@ impl Dock {
                 self.redraw_status();
             }
             Some(Zone::System) => self.small_menu(&[
-                ("Sound settings", "ms-settings:sound"),
-                ("Volume mixer", "ms-settings:apps-volume"),
-                ("Network and internet settings", "ms-settings:network"),
-                ("Power and battery settings", "ms-settings:powersleep"),
+                (crate::lang::t("Sound settings"), "ms-settings:sound"),
+                (crate::lang::t("Volume mixer"), "ms-settings:apps-volume"),
+                (crate::lang::t("Network and internet settings"), "ms-settings:network"),
+                (crate::lang::t("Power and battery settings"), "ms-settings:powersleep"),
             ]),
             Some(Zone::Clock) => self.small_menu(&[
-                ("Adjust date and time", "ms-settings:dateandtime"),
-                ("Notification settings", "ms-settings:notifications"),
-                ("Task Manager", "taskmgr.exe"),
-                ("Show desktop", "desktop"),
+                (crate::lang::t("Adjust date and time"), "ms-settings:dateandtime"),
+                (crate::lang::t("Notification settings"), "ms-settings:notifications"),
+                (crate::lang::t("Task Manager"), "taskmgr.exe"),
+                (crate::lang::t("Show desktop"), "desktop"),
             ]),
             None => return false,
         }
@@ -1042,7 +1042,7 @@ impl Dock {
         let Some(keyboards) = crate::language::read() else { return };
         self.on_mouse_leave();
         let mut entries: Vec<Entry> = keyboards.all.iter().enumerate().map(|(i, k)| Entry::Source { id: i + 1, lead: Lead::Code(k.code.clone()), title: k.language.clone(), detail: k.keyboard.clone(), on: i == keyboards.at }).collect();
-        entries.push(Entry::Footer { id: usize::MAX, text: "More keyboard settings".into() });
+        entries.push(Entry::Footer { id: usize::MAX, text: crate::lang::t("More keyboard settings").into() });
         match self.run_menu(entries, Some(centre_x), None) {
             Some(usize::MAX) => crate::language::open_settings(),
             Some(k) => crate::language::switch(&keyboards.all, k - 1),

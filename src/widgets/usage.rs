@@ -15,7 +15,7 @@ use windows::core::Result;
 
 const HELP: usize = 1;
 const DONE: usize = 2;
-const PERIODS: [(u64, &str); 2] = [(300, "5-hour"), (10_080, "Weekly")];
+const PERIODS: [(u64, &str); 2] = [(300, crate::lang::nt!("5-hour")), (10_080, crate::lang::nt!("Weekly"))];
 const CLAUDE_HELPER: &str = include_str!("../../docs/claude-usage-statusline.ps1");
 const CLAUDE_POWERSHELL_OPTIONS: &str = " -NonInteractive -ExecutionPolicy RemoteSigned";
 const CLAUDE_POLICY_GUIDE: &str = "If you used the dock's earlier example, replace only its statusLine command with the one above. RemoteSigned applies to this PowerShell process. If your organization uses Group Policy to block the helper, ask your administrator about a permitted status line helper.\r\n\r\n";
@@ -48,12 +48,12 @@ impl UsageWidget {
 
     fn message(&self) -> &'static str {
         match (&self.reading, self.provider) {
-            (Reading::Loading, _) => "Reading usage…",
-            (Reading::MissingCli, _) => "Codex CLI is required",
-            (Reading::MissingSnapshot, _) => "Waiting for a Claude reading",
-            (Reading::Unavailable, Provider::Codex) => "Check Codex CLI sign-in or connection",
-            (Reading::Unavailable, Provider::Claude) => "No Claude usage available",
-            (Reading::Ready(_), _) => "Waiting for the next usage reading",
+            (Reading::Loading, _) => crate::lang::t("Reading usage…"),
+            (Reading::MissingCli, _) => crate::lang::t("Codex CLI is required"),
+            (Reading::MissingSnapshot, _) => crate::lang::t("Waiting for a Claude reading"),
+            (Reading::Unavailable, Provider::Codex) => crate::lang::t("Check Codex CLI sign-in or connection"),
+            (Reading::Unavailable, Provider::Claude) => crate::lang::t("No Claude usage available"),
+            (Reading::Ready(_), _) => crate::lang::t("Waiting for the next usage reading"),
         }
     }
 }
@@ -81,12 +81,12 @@ fn quota_windows(reading: &Reading, now: u64) -> [Option<&UsageWindow>; PERIODS.
 }
 
 fn quota_label(period: usize, window: Option<&UsageWindow>) -> Cow<'static, str> {
-    let Some(window) = window else { return PERIODS[period].1.into() };
+    let Some(window) = window else { return crate::lang::t(PERIODS[period].1).into() };
     match window.minutes {
-        None => "Usage".into(),
+        None => crate::lang::t("Usage").into(),
         Some(minutes) => {
             if let Some((_, label)) = PERIODS.iter().find(|(known, _)| *known == minutes) {
-                return (*label).into();
+                return crate::lang::t(label).into();
             }
             let (length, unit) = if minutes.is_multiple_of(1440) {
                 (minutes / 1440, 'd')
@@ -178,9 +178,9 @@ impl Widget for UsageWidget {
             // (Both on show from the second row, or there's no other to show.)
             self.wide = windows[other].is_none() || super::paint::rail_extra(ctx) >= 2;
             let pct = windows[other].map(|w| percentage(w.used)).unwrap_or_else(|| "N/A".into());
-            let first = ("Provider", self.name());
+            let first = (crate::lang::t("Provider"), self.name());
             let second = if windows[other].is_some() { (labels[other].as_ref(), pct.as_str()) }
-                else { ("Status", if used.is_some() { "In use" } else { "No data" }) };
+                else { (crate::lang::t("Status"), if used.is_some() { crate::lang::t("In use") } else { crate::lang::t("No data") }) };
             return super::paint::rail_details(ctx, surface, heading, Face::Bold, &value, selected,
                 super::paint::Detail::Quota(self.logo.as_deref(), used, usage_accent(ctx.light)), &[first, second]);
         }
@@ -190,8 +190,8 @@ impl Widget for UsageWidget {
             let clay = matches!(self.provider, Provider::Claude);
             let chips: Vec<_> = windows.iter().zip(&labels).map(|(w, label)| chips::Chip::Limit {
                 logo: self.logo.clone(),
-                name: if clay { "Claude" } else { "Codex" },
-                label: match label.as_ref() { "5-hour" => "5h", "Weekly" => "Week", other => other }.into(),
+                name: if clay { crate::lang::t("Claude") } else { crate::lang::t("Codex") },
+                label: match label.as_ref() { "5-hour" => "5h", "Weekly" => crate::lang::t("Week"), other => other }.into(),
                 value: w.map_or_else(|| "N/A".into(), |w| percentage(w.used)),
                 full: w.map(|w| w.used as f32 / 100.0),
                 gone: w.and_then(|w| time_gone(w, now)),
@@ -200,7 +200,7 @@ impl Widget for UsageWidget {
             // Liquid glass shows both periods at once.
             let chips = if chips::soft(look) {
                 let mut parts: Vec<_> = windows.iter().zip(&labels).filter_map(|(w, label)| w.map(|w| chips::Share {
-                    label: match label.as_ref() { "5-hour" => "5 hours", "Weekly" => "This week", other => other }.into(),
+                    label: match label.as_ref() { "5-hour" => crate::lang::t("5 hours"), "Weekly" => crate::lang::t("This week"), other => other }.into(),
                     value: percentage(w.used),
                     full: w.used as f32 / 100.0,
                 })).collect();
@@ -320,12 +320,12 @@ impl Widget for UsageWidget {
                 id: None,
                 card: crate::cards::Card::Dial {
                     title: match window.minutes {
-                        Some(10_080) => "This week".into(),
+                        Some(10_080) => crate::lang::t("This week").into(),
                         Some(minutes) => window_title(minutes),
-                        None => format!("Usage window {}", i + 1),
+                        None => crate::lang::tf("Usage window {}", &[&(i + 1)]),
                     },
                     // (Some plans don't say when.)
-                    detail: window.resets_at.map_or_else(|| "used so far".into(), |reset| format!("Resets in {}", duration(reset.saturating_sub(now), true))),
+                    detail: window.resets_at.map_or_else(|| crate::lang::t("used so far").into(), |reset| crate::lang::tf("Resets in {}", &[&(duration(reset.saturating_sub(now), true))])),
                     value: format!("{:.0}%", window.used),
                     full: window.used as f32 / 100.0,
                     pic: self.logo.clone(),
@@ -337,7 +337,7 @@ impl Widget for UsageWidget {
             entries.push(Entry::Label(self.message().into()));
         }
         let elapsed = now.saturating_sub(snapshot.observed_at);
-        entries.push(Entry::Label(if elapsed < 60 { "Updated just now".into() } else { format!("Updated {} ago", duration(elapsed, false)) }));
+        entries.push(Entry::Label(if elapsed < 60 { crate::lang::t("Updated just now").into() } else { crate::lang::tf("Updated {} ago", &[&(duration(elapsed, false))]) }));
         (entries, None)
     }
 
@@ -358,13 +358,13 @@ impl Widget for UsageWidget {
         let mut entries = vec![Entry::Header(self.id().title().into())];
         if let Reading::Ready(snapshot) = &self.reading {
             for (i, window) in snapshot.active(now).enumerate() {
-                let window_name = window.minutes.map_or_else(|| format!("Usage window {}", i + 1), window_title);
+                let window_name = window.minutes.map_or_else(|| crate::lang::tf("Usage window {}", &[&(i + 1)]), window_title);
                 let reset = window.resets_at.map_or_else(
-                    || "Reset time unavailable".into(),
-                    |reset| format!("Resets in {}", duration(reset.saturating_sub(now), true)),
+                    || crate::lang::t("Reset time unavailable").into(),
+                    |reset| crate::lang::tf("Resets in {}", &[&(duration(reset.saturating_sub(now), true))]),
                 );
                 entries.push(Entry::Meter {
-                    title: format!("{window_name}  ·  {} used", percentage(window.used)),
+                    title: crate::lang::tf("{window_name}  ·  {} used", &[&(window_name), &(percentage(window.used))]),
                     detail: reset,
                     fraction: window.used as f32 / 100.0,
                 });
@@ -375,19 +375,19 @@ impl Widget for UsageWidget {
             let elapsed = now.saturating_sub(snapshot.observed_at);
             entries.push(Entry::Separator);
             entries.push(Entry::Label(if elapsed < 60 {
-                "Reading saved just now".into()
+                crate::lang::t("Reading saved just now").into()
             } else {
                 format!("Reading saved {} ago", duration(elapsed, false))
             }));
         } else {
             entries.push(Entry::Label(self.message().into()));
             if !matches!(self.reading, Reading::Loading) {
-                entries.push(Entry::item(HELP, "Setup instructions", Some('\u{E897}')));
+                entries.push(Entry::item(HELP, crate::lang::t("Setup instructions"), Some('\u{E897}')));
             }
         }
         // (With liquid glass there's no way out needed: a click anywhere closes it.)
         if !crate::settings::soft_look() {
-            entries.push(Entry::item(DONE, "Done", Some('\u{E73E}')));
+            entries.push(Entry::item(DONE, crate::lang::t("Done"), Some('\u{E73E}')));
         }
         Some(entries)
     }
@@ -406,11 +406,11 @@ impl Widget for UsageWidget {
         for period in visible {
             let window = windows[period];
             let label = quota_label(period, window);
-            let usage = window.map_or_else(|| "unavailable".into(), |window| format!("{} used", percentage(window.used)));
+            let usage = window.map_or_else(|| "unavailable".into(), |window| crate::lang::tf("{} used", &[&(percentage(window.used))]));
             tip.push_str(&format!(" · {label} {usage}"));
         }
         if !self.wide {
-            tip.push_str(" · Scroll to switch");
+            tip.push_str(crate::lang::t(" · Scroll to switch"));
         }
         tip
     }
@@ -506,11 +506,11 @@ fn percentage(used: f64) -> String {
 
 fn window_title(minutes: u64) -> String {
     if minutes.is_multiple_of(1440) {
-        format!("{}-day window", minutes / 1440)
+        crate::lang::tf("{}-day window", &[&(minutes / 1440)])
     } else if minutes.is_multiple_of(60) {
-        format!("{}-hour window", minutes / 60)
+        crate::lang::tf("{}-hour window", &[&(minutes / 60)])
     } else {
-        format!("{minutes}-minute window")
+        crate::lang::tf("{minutes}-minute window", &[&(minutes)])
     }
 }
 

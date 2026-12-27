@@ -62,16 +62,16 @@ const ENTER_STAGGER_MS: f32 = 24.0;
 const FLASH_MS: f32 = 1600.0;
 
 const PAGES: [(&str, &str); 10] = [
-    ("\u{E771}", "Appearance"),
-    ("\u{E713}", "Behaviour"),
-    ("\u{E945}", "Animations"),
-    ("\u{E823}", "Clock & tray"),
-    ("\u{E9E9}", "Quick Settings"),
-    ("\u{ECA5}", "Widgets"),
-    ("\u{E721}", "Search"),
-    ("\u{E8B7}", "Profiles"),
-    ("\u{E946}", "About"),
-    ("\u{E91B}", "Wallpapers"),
+    ("\u{E771}", crate::lang::nt!("Appearance")),
+    ("\u{E713}", crate::lang::nt!("Behaviour")),
+    ("\u{E945}", crate::lang::nt!("Animations")),
+    ("\u{E823}", crate::lang::nt!("Clock & tray")),
+    ("\u{E9E9}", crate::lang::nt!("Quick Settings")),
+    ("\u{ECA5}", crate::lang::nt!("Widgets")),
+    ("\u{E721}", crate::lang::nt!("Search")),
+    ("\u{E8B7}", crate::lang::nt!("Profiles")),
+    ("\u{E946}", crate::lang::nt!("About")),
+    ("\u{E91B}", crate::lang::nt!("Wallpapers")),
 ];
 
 /// The pages in the order the sidebar lists them (a page's number is its place in `PAGES`).
@@ -80,25 +80,25 @@ const WALLPAPERS_PAGE: usize = 9;
 
 /// Dock background presets: id, name, colour, blur.
 pub(crate) const BACKGROUNDS: [(&str, &str, &str, bool); 7] = [
-    ("system", "Glass", "system", true),
-    ("liquid", "Liquid glass", "liquid", true),
-    ("acrylic", "Acrylic", "acrylic", true),
-    ("mica", "Mica", "mica", false),
-    ("dark", "Dark glass", "#1C1C1E66", true),
-    ("light", "Light glass", "#F2F2F799", true),
-    ("black", "Solid", "#000000FF", false),
+    ("system", crate::lang::nt!("Glass"), "system", true),
+    ("liquid", crate::lang::nt!("Liquid glass"), "liquid", true),
+    ("acrylic", crate::lang::nt!("Acrylic"), "acrylic", true),
+    ("mica", crate::lang::nt!("Mica"), "mica", false),
+    ("dark", crate::lang::nt!("Dark glass"), "#1C1C1E66", true),
+    ("light", crate::lang::nt!("Light glass"), "#F2F2F799", true),
+    ("black", crate::lang::nt!("Solid"), "#000000FF", false),
 ];
 
 
 /// Colours for the running-app mark: (choice, label, setting).
 const MARK_COLORS: [(&str, &str, &str); 7] = [
-    ("white", "White", "#FFFFFFE0"),
-    ("blue", "Blue", "#0A84FFFF"),
-    ("green", "Green", "#30D158FF"),
-    ("orange", "Orange", "#FF9F0AFF"),
-    ("pink", "Pink", "#FF375FFF"),
-    ("purple", "Purple", "#BF5AF2FF"),
-    ("yellow", "Yellow", "#FFD60AFF"),
+    ("white", crate::lang::nt!("White"), "#FFFFFFE0"),
+    ("blue", crate::lang::nt!("Blue"), "#0A84FFFF"),
+    ("green", crate::lang::nt!("Green"), "#30D158FF"),
+    ("orange", crate::lang::nt!("Orange"), "#FF9F0AFF"),
+    ("pink", crate::lang::nt!("Pink"), "#FF375FFF"),
+    ("purple", crate::lang::nt!("Purple"), "#BF5AF2FF"),
+    ("yellow", crate::lang::nt!("Yellow"), "#FFD60AFF"),
 ];
 
 /// The dock's outline: (choice, label, setting).
@@ -110,9 +110,9 @@ fn preset(presets: &[(&str, &str, &str)], value: &str) -> String {
 
 /// The dropdown entries for `presets`, plus "Custom" while the settings file holds another value.
 fn choices(presets: &[(&str, &str, &str)], current: &str) -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = presets.iter().map(|p| (p.0.to_string(), p.1.to_string())).collect();
+    let mut v: Vec<(String, String)> = presets.iter().map(|p| (p.0.to_string(), crate::lang::t(p.1).to_string())).collect();
     if current == "custom" {
-        v.push(("custom".into(), "Custom".into()));
+        v.push(("custom".into(), crate::lang::t("Custom").into()));
     }
     v
 }
@@ -851,7 +851,7 @@ fn first_tab(page: usize) -> usize {
 /// Puts what's on one card of the Appearance page back to how it started.
 fn reset_look(c: &mut Config, d: Config, card: &str) {
     match card {
-        "Icons" => {
+        c_ if c_ == crate::lang::t("Icons") => {
             c.labels.show_labels = d.labels.show_labels;
             c.labels.show_widget_labels = d.labels.show_widget_labels;
             c.labels.app_label_delay_ms = d.labels.app_label_delay_ms;
@@ -864,11 +864,11 @@ fn reset_look(c: &mut Config, d: Config, card: &str) {
             c.appearance.icon_tint = d.appearance.icon_tint;
             c.appearance.icon_shape = d.appearance.icon_shape;
         }
-        "Running app mark" => {
+        c_ if c_ == crate::lang::t("Running app mark") => {
             c.appearance.indicator_style = d.appearance.indicator_style;
             c.appearance.indicator_color = d.appearance.indicator_color;
         }
-        "Background" => {
+        c_ if c_ == crate::lang::t("Background") => {
             c.appearance.glass_theme = d.appearance.glass_theme;
             c.appearance.background_color = d.appearance.background_color;
             c.appearance.background_blur = d.appearance.background_blur;
@@ -878,7 +878,7 @@ fn reset_look(c: &mut Config, d: Config, card: &str) {
             c.appearance.liquid_follow = d.appearance.liquid_follow;
             c.appearance.top_bar = d.appearance.top_bar;
         }
-        "Shape & spacing" => {
+        c_ if c_ == crate::lang::t("Shape & spacing") => {
             c.layout.corner_radius = d.layout.corner_radius;
             c.layout.spacing = d.layout.spacing;
             c.layout.pill_spacing = d.layout.pill_spacing;
@@ -886,7 +886,7 @@ fn reset_look(c: &mut Config, d: Config, card: &str) {
             c.layout.dock_edge = d.layout.dock_edge;
             c.layout.bottom_margin = d.layout.bottom_margin;
         }
-        "Top bar" => c.top_bar = d.top_bar.clone(),
+        c_ if c_ == crate::lang::t("Top bar") => c.top_bar = d.top_bar.clone(),
         _ => {}
     }
 }
@@ -1112,8 +1112,8 @@ fn display_names() -> Vec<String> {
         .iter()
         .enumerate()
         .map(|(i, d)| {
-            let main = if d.primary { ", main" } else { "" };
-            format!("Display {} ({} x {}{main})", i + 1, d.rect.right - d.rect.left, d.rect.bottom - d.rect.top)
+            let main = if d.primary { crate::lang::t(", main") } else { "" };
+            crate::lang::tf("Display {} ({} x {}{main})", &[&(i + 1), &(d.rect.right - d.rect.left), &(d.rect.bottom - d.rect.top), &(main)])
         })
         .collect()
 }
@@ -1491,9 +1491,9 @@ impl View<'_> {
             }
             Kind::Slider { unit, decimals, .. } => {
                 let v = self.get_num(key);
-                if key.starts_with("width:") && v <= 3. { ["Compact", "Standard", "Expanded"][(v as usize).clamp(1, 3)-1].to_string() } else if key.starts_with("width:") && v <= width_ends(&key[6..]).0 + 0.5 { "Auto".into() } else { format!("{v:.prec$}{unit}", prec = *decimals) }
+                if key.starts_with("width:") && v <= 3. { [crate::lang::t("Compact"), crate::lang::t("Standard"), crate::lang::t("Expanded")][(v as usize).clamp(1, 3)-1].to_string() } else if key.starts_with("width:") && v <= width_ends(&key[6..]).0 + 0.5 { crate::lang::t("Auto").into() } else { format!("{v:.prec$}{unit}", prec = *decimals) }
             }
-            Kind::Toggle => if self.get_bool(key) { "On" } else { "Off" }.into(),
+            Kind::Toggle => if self.get_bool(key) { crate::lang::t("On") } else { crate::lang::t("Off") }.into(),
             Kind::Text(_) => self.get_text(key),
             _ => String::new(),
         }
@@ -1532,9 +1532,9 @@ fn search(v: &View, query: &str) -> Vec<Found> {
     let mut found: Vec<(u8, Found)> = Vec::new();
     for p in 0..PAGES.len() {
         let page = v.page(p);
-        let mut groups: Vec<(Option<usize>, String, Vec<Section>)> = vec![(None, PAGES[p].1.to_string(), page.sections)];
+        let mut groups: Vec<(Option<usize>, String, Vec<Section>)> = vec![(None, crate::lang::t(PAGES[p].1).to_string(), page.sections)];
         for (k, c) in page.cards.into_iter().enumerate() {
-            groups.push((Some(k), format!("{} › {}", PAGES[p].1, c.title), c.sections));
+            groups.push((Some(k), format!("{} › {}", crate::lang::t(PAGES[p].1), c.title), c.sections));
         }
         for (card, place, sections) in groups {
             for r in sections.into_iter().flat_map(|s| s.rows) {
@@ -1868,7 +1868,7 @@ impl Settings {
                 .map(|f| row(f.key, f.icon, &f.title, &f.place, Kind::Jump { page: f.page, card: f.card }))
                 .collect();
             if rows.is_empty() {
-                return vec![Section { header: None, rows: vec![row("none", "\u{E721}", "Nothing found", "Try another word, like \"blur\" or \"weather\"", Kind::Note)] }];
+                return vec![Section { header: None, rows: vec![row("none", "\u{E721}", crate::lang::t("Nothing found"), crate::lang::t("Try another word, like \"blur\" or \"weather\""), Kind::Note)] }];
             }
             return vec![Section { header: None, rows }];
         }
@@ -1897,7 +1897,7 @@ impl Settings {
         if self.navigation.page < 7 {
             sections.push(Section {
                 header: None,
-                rows: vec![row("reset", "\u{E777}", "Reset this page", "Put the settings on this page back to how they started", Kind::Button("Reset"))],
+                rows: vec![row("reset", "\u{E777}", crate::lang::t("Reset this page"), crate::lang::t("Put the settings on this page back to how they started"), Kind::Button(crate::lang::t("Reset")))],
             });
         }
         sections
@@ -1910,9 +1910,9 @@ impl Settings {
             let Some(card) = cards.get(self.navigation.sub.unwrap_or(0)) else { return };
             card.title
         } else {
-            PAGES[self.navigation.page].1
+            crate::lang::t(PAGES[self.navigation.page].1)
         };
-        let ask = HSTRING::from(format!("Put the {name} settings back to how they started?"));
+        let ask = HSTRING::from(crate::lang::tf("Put the {name} settings back to how they started?", &[&(name)]));
         if unsafe { MessageBoxW(self.hwnd, &ask, w!("Not Another Dock"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
             return;
         }
@@ -2145,7 +2145,7 @@ impl Settings {
     }
 
     fn reset_label(&self) -> &'static str {
-        if self.navigation.page == 0 { "Reset section" } else { "Reset page" }
+        if self.navigation.page == 0 { crate::lang::t("Reset section") } else { crate::lang::t("Reset page") }
     }
 
     fn sample_rect(&self, card: D2D_RECT_F, style: bool, index: usize) -> D2D_RECT_F {
@@ -2378,8 +2378,8 @@ impl Settings {
             let gap = ((card_w - total) / (order.len()-1) as f32).clamp(6.0*s, if soft { 22.0 } else { 24.0 } * s);
             for &index in order {
                 let title = match (self.navigation.page, index) {
-                    (0, 1) => "Running apps",
-                    (0, 3) if soft => "Shape",
+                    (0, 1) => crate::lang::t("Running apps"),
+                    (0, 3) if soft => crate::lang::t("Shape"),
                     _ => cards[index].title,
                 };
                 let width = self.text_width(title, &fonts.body) + 4.0 * s;
@@ -2530,7 +2530,7 @@ impl Settings {
         let k = self.navigation.sub?;
         let title = self.view().page(self.navigation.page).cards.get(k)?.title;
         let f = self.art.fonts.as_ref()?;
-        Some((title, self.text_width(PAGES[self.navigation.page].1, &f.title)))
+        Some((title, self.text_width(crate::lang::t(PAGES[self.navigation.page].1), &f.title)))
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<Hit> {
@@ -3858,7 +3858,7 @@ impl Settings {
                         ctx.DrawBitmap(logo, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
                     }
                     if !soft {
-                        text("Not Another Dock", &f.section, rect(58.0 * s, 20.0 * s, 212.0 * s, 62.0 * s), pal.text, 1.0, lead, true)?;
+                        text(crate::lang::t("Not Another Dock"), &f.section, rect(58.0 * s, 20.0 * s, 212.0 * s, 62.0 * s), pal.text, 1.0, lead, true)?;
                     }
                     // The search box, like Windows Settings' "Find a setting".
                     if seen(self.search_rect()) {
@@ -3896,7 +3896,7 @@ impl Settings {
                             }
                         }
                         let value = self.query_now();
-                        let (shown, colour) = if value.is_empty() && typing.is_none() { (if soft { "Search" } else { "Find  ·  Ctrl+F" }.to_string(), pal.text2) } else { (value, pal.text) };
+                        let (shown, colour) = if value.is_empty() && typing.is_none() { (if soft { crate::lang::t("Search") } else { crate::lang::t("Find  ·  Ctrl+F") }.to_string(), pal.text2) } else { (value, pal.text) };
                         fmt.SetTextAlignment(lead)?;
                         fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                         fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -4011,13 +4011,13 @@ impl Settings {
                             text("\u{E72B}", &f.nav_icon, arrow, pal.text, ta, centre, true)?;
                         }
                         let x = if soft { title_left } else { left + 48.0 * s };
-                        text(PAGES[self.navigation.page].1, &f.title, rect(x, t0, x + parent_w + 4.0 * s, t1), if lit > 0.5 { pal.text } else { pal.text2 }, ta, lead, true)?;
+                        text(crate::lang::t(PAGES[self.navigation.page].1), &f.title, rect(x, t0, x + parent_w + 4.0 * s, t1), if lit > 0.5 { pal.text } else { pal.text2 }, ta, lead, true)?;
                         let x = x + parent_w;
                         text("\u{E76C}", &f.nav_icon, rect(x + 6.0 * s, t0 + 4.0 * s, x + 34.0 * s, t1), pal.text2, ta, centre, true)?;
                         text(child, &f.title, rect(x + 40.0 * s, t0, self.w, t1), pal.text, ta, lead, true)?;
                     }
                     None if title_seen => {
-                        let title = if self.query_now().trim().is_empty() { PAGES[self.navigation.page].1 } else { "Search results" };
+                        let title = if self.query_now().trim().is_empty() { crate::lang::t(PAGES[self.navigation.page].1) } else { crate::lang::t("Search results") };
                         text(title, &f.title, rect(title_left, t0, self.w, t1), pal.text, ta, lead, true)?;
                         if self.navigation.page == WALLPAPERS_PAGE && self.query_now().trim().is_empty() {
                             let (column, width) = self.column();
@@ -4196,7 +4196,7 @@ impl Settings {
                             let dst = rect(cx-half, cy-half, cx+half, cy+half);
                             ctx.DrawBitmap(bitmap, Some(&dst), a, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
                             if style {
-                                text(crate::gfx::IconStyle::ALL[k].2, &f.caption, rect(r.left, r.bottom-32.0*s, r.right, r.bottom-4.0*s), tint, a, centre, true)?;
+                                text(crate::lang::t(crate::gfx::IconStyle::ALL[k].2), &f.caption, rect(r.left, r.bottom-32.0*s, r.right, r.bottom-4.0*s), tint, a, centre, true)?;
                             }
                         }
                         continue;
@@ -4224,7 +4224,7 @@ impl Settings {
                             let on = self.get_bool(p.row.key);
                             let t = self.knob(p.row.key);
                             let sw = rect(ctl.right - 40.0 * s, cy - 10.0 * s, ctl.right, cy + 10.0 * s);
-                            text(if on { "On" } else { "Off" }, &f.body, rect(ctl.left, ctl.top, sw.left - 12.0 * s, ctl.bottom), pal.text, a, trail, true)?;
+                            text(if on { crate::lang::t("On") } else { crate::lang::t("Off") }, &f.body, rect(ctl.left, ctl.top, sw.left - 12.0 * s, ctl.bottom), pal.text, a, trail, true)?;
                             // The track's colour blends from off to on as the knob slides over.
                             if t < 1.0 {
                                 fill_rr(sw, 10.0 * s, pal.subtle, g * a * (1.0 - t))?;
@@ -4246,7 +4246,7 @@ impl Settings {
                         }
                         Kind::Slider { min, max, unit, decimals, .. } => {
                             let v = self.slider_value(p.row.key);
-                            let label = if p.row.key.starts_with("width:") && v <= 3. { ["Compact", "Standard", "Expanded"][(v as usize).clamp(1, 3)-1].to_string() } else if p.row.key.starts_with("width:") && v <= width_ends(&p.row.key[6..]).0 + 0.5 { "Auto".to_string() } else { format!("{v:.prec$}{unit}", prec = *decimals) };
+                            let label = if p.row.key.starts_with("width:") && v <= 3. { [crate::lang::t("Compact"), crate::lang::t("Standard"), crate::lang::t("Expanded")][(v as usize).clamp(1, 3)-1].to_string() } else if p.row.key.starts_with("width:") && v <= width_ends(&p.row.key[6..]).0 + 0.5 { crate::lang::t("Auto").to_string() } else { format!("{v:.prec$}{unit}", prec = *decimals) };
                             text(&label, &f.body, rect(ctl.right + 4.0 * s, ctl.top, ctl.right + 90.0 * s, ctl.bottom), pal.text2, a, trail, true)?;
                             let (x0, x1) = (ctl.left + 10.0 * s, ctl.right - 10.0 * s);
                             let frac = ((v - min) / (max - min)).clamp(0.0, 1.0);
@@ -4466,7 +4466,7 @@ fn run(hwnd: HWND, action: Action) {
                 else { w!("Clear frequently used apps and reset learned app rankings on this PC?") };
             if unsafe { MessageBoxW(hwnd, question, w!("Search"), MB_YESNO | MB_ICONQUESTION) } == IDYES
                 && let Err(error) = crate::search::learning::reset(files) {
-                let message = HSTRING::from(format!("Could not clear search usage.\n\n{error}"));
+                let message = HSTRING::from(crate::lang::tf("Could not clear search usage.\n\n{error}", &[&(error)]));
                 unsafe { MessageBoxW(hwnd, &message, w!("Search"), MB_OK | MB_ICONWARNING); }
             }
         }
@@ -4486,7 +4486,7 @@ fn run(hwnd: HWND, action: Action) {
         Action::Button("store_startup") => crate::apps::launch("ms-settings:startupapps", ""),
         Action::Button("diagnostics_record") => {
             if let Err(error) = crate::diagnostics::toggle() {
-                let message = HSTRING::from(format!("Couldn't change the diagnostics setting.\n\n{error}"));
+                let message = HSTRING::from(crate::lang::tf("Couldn't change the diagnostics setting.\n\n{error}", &[&(error)]));
                 unsafe { MessageBoxW(hwnd, &message, w!("Not Another Dock Diagnostics"), MB_OK | MB_ICONWARNING) };
             } else {
                 crate::sample_diagnostic_capabilities();
@@ -5134,8 +5134,8 @@ fn hidden_behaviour_tabs() {
         page.layout();
         let row = page.rows.placed.iter().find(|p|p.row.key=="diagnostics_record").unwrap();
         let expected = if crate::diagnostics::delivery_available() {
-            "Send diagnostics automatically"
-        } else { "Record diagnostics" };
+            crate::lang::t("Send diagnostics automatically")
+        } else { crate::lang::t("Record diagnostics") };
         assert_eq!(row.row.title, expected);
         println!("Diagnostics setting: {expected}");
         assert!(!IsWindowVisible(page.hwnd).as_bool());

@@ -44,7 +44,7 @@ fn encode(cfg: &Config, profile: bool) -> io::Result<String> {
         "version":1, "settings":settings
     }))?;
     if text.len() as u64 > LIMIT {
-        return Err(invalid("Settings exceed 4 MiB."));
+        return Err(invalid(crate::lang::t("Settings exceed 4 MiB.")));
     }
     Ok(text)
 }
@@ -59,7 +59,7 @@ fn write(path: &Path, cfg: &Config, profile: bool) -> io::Result<()> {
     let live = config::config_path();
     if path.exists() && live.exists() && fs::canonicalize(path)? == fs::canonicalize(live)? {
         return Err(invalid(
-            "Choose a different file from the active configuration.",
+            crate::lang::t("Choose a different file from the active configuration."),
         ));
     }
     config::write_atomic(path, &encode(cfg, profile)?, true)
@@ -80,7 +80,7 @@ fn snapshot(dir: &Path, cfg: &Config) -> io::Result<PathBuf> {
             return Ok(path);
         }
     }
-    Err(invalid("Could not allocate a backup filename."))
+    Err(invalid(crate::lang::t("Could not allocate a backup filename.")))
 }
 
 fn read(path: &Path, current: &Config, profile: bool) -> io::Result<Config> {
@@ -89,7 +89,7 @@ fn read(path: &Path, current: &Config, profile: bool) -> io::Result<Config> {
         .take(LIMIT + 1)
         .read_to_string(&mut text)?;
     if text.len() as u64 > LIMIT {
-        return Err(invalid("File exceeds 4 MiB."));
+        return Err(invalid(crate::lang::t("File exceeds 4 MiB.")));
     }
     let doc: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
     let data = if doc.get("format").is_some() {
@@ -99,11 +99,11 @@ fn read(path: &Path, current: &Config, profile: bool) -> io::Result<Config> {
             "harbor-settings"
         };
         if doc["format"] != expected || doc["version"] != 1 {
-            return Err(invalid("Wrong file type or unsupported version."));
+            return Err(invalid(crate::lang::t("Wrong file type or unsupported version.")));
         }
         &doc["settings"]
     } else if profile {
-        return Err(invalid("Choose a saved desktop profile."));
+        return Err(invalid(crate::lang::t("Choose a saved desktop profile.")));
     } else {
         &doc
     };
@@ -112,7 +112,7 @@ fn read(path: &Path, current: &Config, profile: bool) -> io::Result<Config> {
         || !data["icon_shape"].is_string()
         || (!profile && !data["animation_ms"].is_number())
     {
-        return Err(invalid("This file is missing required dock settings."));
+        return Err(invalid(crate::lang::t("This file is missing required dock settings.")));
     }
     let cfg: Config = serde_json::from_value(data.clone())?;
     if cfg.pinned.len() > 512
@@ -126,7 +126,7 @@ fn read(path: &Path, current: &Config, profile: bool) -> io::Result<Config> {
         })
     {
         return Err(invalid(
-            "Check the number of pins, paths and folder contents.",
+            crate::lang::t("Check the number of pins, paths and folder contents."),
         ));
     }
     if !profile {
@@ -273,7 +273,7 @@ pub(super) fn run(hwnd: HWND, key: &str) {
         Ok(None) => return,
         Ok(Some(message)) => (message, MB_ICONINFORMATION),
         Err(e) => (
-            format!("The operation could not be completed.\n\n{e}"),
+            crate::lang::tf("The operation could not be completed.\n\n{e}", &[&(e)]),
             MB_ICONWARNING,
         ),
     };
@@ -296,29 +296,29 @@ fn manage(hwnd: HWND, key: &str) -> io::Result<Option<String>> {
         return Ok(None);
     };
     let (cfg, revision) = result?;
-    let backups = config::config_dir().join("Backups");
-    let profiles = config::config_dir().join("Profiles");
+    let backups = config::config_dir().join(crate::lang::t("Backups"));
+    let profiles = config::config_dir().join(crate::lang::t("Profiles"));
     if key == "back_up" {
         let path = snapshot(&backups, &cfg)?;
-        return Ok(Some(format!("Settings backed up to\n{}", path.display())));
+        return Ok(Some(crate::lang::tf("Settings backed up to\n{}", &[&(path.display())])));
     }
     let (next, label) = if key.starts_with("preset_") {
         let name = match key {
-            "preset_side" => "Left rail",
-            "preset_focus" => "Focus",
-            _ => "Compact",
+            "preset_side" => crate::lang::t("Left rail"),
+            "preset_focus" => crate::lang::t("Focus"),
+            _ => crate::lang::t("Compact"),
         };
         (
             preset(&cfg, key),
-            format!("Apply the {name} layout? Your pins and widgets stay in place."),
+            crate::lang::tf("Apply the {name} layout? Your pins and widgets stay in place.", &[&(name)]),
         )
     } else {
         let (save, profile, title, dir) = match key {
-            "save_profile" => (true, true, "Save a named desktop profile", Some(&profiles)),
-            "load_profile" => (false, true, "Choose a desktop profile", Some(&profiles)),
-            "recover_backup" => (false, false, "Restore a settings backup", Some(&backups)),
-            "export_settings" => (true, false, "Export dock settings", None),
-            "import_settings" => (false, false, "Import dock settings", None),
+            "save_profile" => (true, true, crate::lang::t("Save a named desktop profile"), Some(&profiles)),
+            "load_profile" => (false, true, crate::lang::t("Choose a desktop profile"), Some(&profiles)),
+            "recover_backup" => (false, false, crate::lang::t("Restore a settings backup"), Some(&backups)),
+            "export_settings" => (true, false, crate::lang::t("Export dock settings"), None),
+            "import_settings" => (false, false, crate::lang::t("Import dock settings"), None),
             _ => return Ok(None),
         };
         if let Some(dir) = dir {
@@ -331,25 +331,21 @@ fn manage(hwnd: HWND, key: &str) -> io::Result<Option<String>> {
         };
         if save {
             write(&path, &cfg, profile)?;
-            return Ok(Some(format!("Saved to\n{}", path.display())));
+            return Ok(Some(crate::lang::tf("Saved to\n{}", &[&(path.display())])));
         }
         let next = read(&path, &cfg, profile)?;
         let scope = if profile {
-            "Switch layout, appearance, widgets and pins"
+            crate::lang::t("Switch layout, appearance, widgets and pins")
         } else {
-            "Replace dock settings and pins"
+            crate::lang::t("Replace dock settings and pins")
         };
-        let label = format!(
-            "{scope} using this file?\n{}\n\n{} top-level pins. Only use trusted files. Pins may include program paths and launch arguments.",
-            path.display(),
-            next.pinned.len()
-        );
+        let label = crate::lang::tf("{scope} using this file?\n{}\n\n{} top-level pins. Only use trusted files. Pins may include program paths and launch arguments.", &[&(scope), &(path.display()), &(next.pinned.len())]);
         (next, label)
     };
     if next == cfg {
-        return Ok(Some("These settings are already active.".into()));
+        return Ok(Some(crate::lang::t("These settings are already active.").into()));
     }
-    let question = format!("{label}\n\nYour current settings will be backed up first.");
+    let question = crate::lang::tf("{label}\n\nYour current settings will be backed up first.", &[&(label)]);
     if unsafe {
         MessageBoxW(
             hwnd,

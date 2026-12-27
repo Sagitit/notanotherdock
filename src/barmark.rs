@@ -48,14 +48,14 @@ pub fn picture(path: &str, side: u32, ink: [f32; 4]) -> Option<Arc<Pixels>> {
 /// Copies the picture at `from` to the dock's own folder, instead of the one there, so it stays when
 /// the file is moved or its drive goes. Returns where the copy is, or what to tell the person.
 pub fn keep(from: &Path) -> std::result::Result<PathBuf, &'static str> {
-    const BROKEN: &str = "This file couldn't be opened as a picture. Try a PNG, JPG or ICO file.";
-    let path = from.to_str().ok_or(BROKEN)?;
-    let factory = wic().map_err(|_| BROKEN)?;
-    let (_, w, h) = biggest(&factory, path).map_err(|_| BROKEN)?;
+    const BROKEN: &str = crate::lang::nt!("This file couldn't be opened as a picture. Try a PNG, JPG or ICO file.");
+    let path = from.to_str().ok_or(crate::lang::t(BROKEN))?;
+    let factory = wic().map_err(|_| crate::lang::t(BROKEN))?;
+    let (_, w, h) = biggest(&factory, path).map_err(|_| crate::lang::t(BROKEN))?;
     if too_big(w, h) {
-        return Err("This picture is too big. It can have up to 110 megapixels.");
+        return Err(crate::lang::t("This picture is too big. It can have up to 110 megapixels."));
     }
-    load(path, 32).map_err(|_| BROKEN)?;
+    load(path, 32).map_err(|_| crate::lang::t(BROKEN))?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_nanos());
     let folder = crate::config::config_dir().join("bar-icon");
     // Of a big one a smaller copy is enough, and quicker to read each time.
@@ -63,7 +63,7 @@ pub fn keep(from: &Path) -> std::result::Result<PathBuf, &'static str> {
     let name = if small { from.with_extension("png") } else { from.to_path_buf() };
     copy(&name, &folder, now, |to| if small { shrink(path, to).map_err(std::io::Error::other) } else { std::fs::copy(from, to).map(|_| ()) }).map_err(|e| {
         crate::health::log(&format!("the top bar's picture couldn't be copied: {e}"));
-        "The picture couldn't be copied to the dock's folder."
+        crate::lang::t("The picture couldn't be copied to the dock's folder.")
     })
 }
 
@@ -114,7 +114,7 @@ fn opened(factory: &IWICImagingFactory, path: &str) -> Result<IWICBitmap> {
     unsafe {
         let (frame, w, h) = biggest(factory, path)?;
         if too_big(w, h) {
-            return Err(Error::new(windows::Win32::Foundation::E_INVALIDARG, "it's too big"));
+            return Err(Error::new(windows::Win32::Foundation::E_INVALIDARG, crate::lang::t("it's too big")));
         }
         // Which way a phone was held is only noted in its photos.
         let turned = frame.GetMetadataQueryReader().and_then(|m| {

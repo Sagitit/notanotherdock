@@ -559,18 +559,18 @@ impl Quick {
     fn about(&self, tile: Tile, l: &Live) -> (String, String, Option<bool>) {
         let name = crate::menu::title_case(tile.label());
         let say = |on: Option<bool>| match on {
-            Some(true) => "On".to_string(),
-            Some(false) => "Off".to_string(),
-            None => "Not found".to_string(),
+            Some(true) => crate::lang::t("On").to_string(),
+            Some(false) => crate::lang::t("Off").to_string(),
+            None => crate::lang::t("Not found").to_string(),
         };
         match tile {
             // On a cable, that's how you're online, whatever Wi-Fi does.
-            Tile::Wifi if l.network == "Ethernet" && l.wifi != Some(true) => (l.network.clone(), "Connected".into(), Some(true)),
+            Tile::Wifi if l.network == crate::lang::t("Ethernet") && l.wifi != Some(true) => (l.network.clone(), crate::lang::t("Connected").into(), Some(true)),
             Tile::Wifi => (name, if l.wifi == Some(true) && !l.network.is_empty() { l.network.clone() } else { say(l.wifi) }, l.wifi),
             Tile::Bluetooth => {
                 let detail = match (l.bluetooth, l.paired.as_slice()) {
                     (Some(true), [one]) => one.clone(),
-                    (Some(true), [_, _, ..]) => format!("{} devices", l.paired.len()),
+                    (Some(true), [_, _, ..]) => crate::lang::plural(l.paired.len(), "1 device|{n} devices"),
                     (on, _) => say(on),
                 };
                 (name, detail, l.bluetooth)
@@ -605,7 +605,7 @@ impl Quick {
             Some((shape, hue)) => (Some(shape), hue),
             None => (symbol(tile), color(tile)),
         };
-        if tile == Tile::Wifi && l.network == "Ethernet" && l.wifi != Some(true) {
+        if tile == Tile::Wifi && l.network == crate::lang::t("Ethernet") && l.wifi != Some(true) {
             shape = Some(Symbol::Wired);
         } else if tile == Tile::Wifi && l.wifi == Some(false) {
             shape = Some(Symbol::WifiOff);
@@ -713,7 +713,7 @@ impl Quick {
                     pen.text(&n.title, line(left, top, right, 17.0), NAME, pen.ink(0.95))?;
                     pen.text(&n.artist, line(left, top + 16.0, right, 16.0), DETAIL, pen.ink(0.8))
                 }
-                None => pen.text("Not Playing", line(left, top + 8.0, right, 20.0), NAME, pen.ink(0.95)),
+                None => pen.text(crate::lang::t("Not Playing"), line(left, top + 8.0, right, 20.0), NAME, pen.ink(0.95)),
             }
         };
         // One look is gone before the other comes: two sets of words over each other read as a glitch.
@@ -751,8 +751,8 @@ impl Quick {
         let title = match sl {
             // With more than one display, a number says which one (left to right).
             Slider::Brightness(_) => display_title(&self.sliders, sl),
-            Slider::Volume => "Sound".into(),
-            Slider::Mic => "Microphone".into(),
+            Slider::Volume => crate::lang::t("Sound").into(),
+            Slider::Mic => crate::lang::t("Microphone").into(),
         };
         pen.text(&title, D2D_RECT_F { left: card.left + 16.0 * s, top: card.top + 9.0 * s, right: card.right - 16.0 * s, bottom: card.top + 27.0 * s }, NAME, pen.ink(0.95))?;
         let line = self.line(sl);
@@ -851,8 +851,8 @@ impl Quick {
         let r = button(Hit::Edit)?;
         let look = Type { size: 13.0, bold: false, centred: true };
         let words = |t: &str, a: f32| if a > 0.0 { pen.text(t, r, look, pen.ink(0.9 * a)) } else { Ok(()) };
-        words("Edit Controls", (1.0 - t * 1.6).max(0.0))?;
-        words("Done", (t * 1.6 - 0.6).max(0.0))?;
+        words(crate::lang::t("Edit Controls"), (1.0 - t * 1.6).max(0.0))?;
+        words(crate::lang::t("Done"), (t * 1.6 - 0.6).max(0.0))?;
         self.moving_symbol(pen, Key::Hit(Hit::Settings), Symbol::Gear, button(Hit::Settings)?, 14.0, pen.ink(0.9))?;
         self.moving_symbol(pen, Key::Hit(Hit::Power), Symbol::Power, button(Hit::Power)?, 14.0, pen.ink(0.9))
     }
@@ -878,7 +878,7 @@ impl Quick {
             let spares = self.spare_items();
             let top = self.add_y();
             in_add(&mut || {
-                let title = if spares.is_empty() { "Every Control Is Shown" } else { "Add a Control" };
+                let title = if spares.is_empty() { crate::lang::t("Every Control Is Shown") } else { crate::lang::t("Add a Control") };
                 pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (W - SIDE) * s, bottom: top + (ADD_H - 4.0) * s }, NAME, 0.92)
             })?;
             // Faint circles in the places that are empty.
@@ -981,7 +981,7 @@ impl Quick {
             Item::Playing if spare => {
                 pen.glass(r, round, self.hover == Some(hit), self.pressed == Some(hit))?;
                 pen.symbol(Symbol::Music, r, 26.0, pen.ink(0.75))?;
-                "Now Playing".into()
+                crate::lang::t("Now Playing").into()
             }
             Item::Playing => {
                 self.soft_playing(pen, r, hit)?;
@@ -1229,8 +1229,8 @@ impl Quick {
 fn display_title(sliders: &[Slider], sl: Slider) -> String {
     let screens = || sliders.iter().filter(|x| matches!(x, Slider::Brightness(_)));
     match screens().position(|&x| x == sl) {
-        Some(i) if screens().count() > 1 => format!("Display {}", i + 1),
-        _ => "Display".into(),
+        Some(i) if screens().count() > 1 => crate::lang::tf("Display {}", &[&(i + 1)]),
+        _ => crate::lang::t("Display").into(),
     }
 }
 

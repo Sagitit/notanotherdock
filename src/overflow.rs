@@ -471,7 +471,7 @@ impl Overflow {
                 let tip = self.hover.and_then(|i| self.icons.get(i)).map(|t| t.tip.lines().next().unwrap_or("").trim().to_string());
                 let (text, alpha) = match tip {
                     Some(t) if !t.is_empty() => (t, 0.95),
-                    _ => ("Hidden icons".to_string(), 0.6),
+                    _ => (crate::lang::t("Hidden icons").to_string(), 0.6),
                 };
                 let cached = self.tip_format.borrow().as_ref().filter(|(k, _)| *k == s).map(|(_, f)| f.clone());
                 let fmt = match cached {

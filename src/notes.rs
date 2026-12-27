@@ -340,10 +340,10 @@ pub fn ago(note: &Note) -> String {
 fn short_ago(minutes: i64) -> Option<String> {
     Some(match minutes {
         ..1 => "now".into(),
-        1..60 => format!("{minutes}m ago"),
-        60..1440 => format!("{}h ago", minutes / 60),
-        1440..2880 => "Yesterday".into(),
-        2880..10080 => format!("{}d ago", minutes / 1440),
+        1..60 => crate::lang::tf("{minutes}m ago", &[&(minutes)]),
+        60..1440 => crate::lang::tf("{}h ago", &[&(minutes / 60)]),
+        1440..2880 => crate::lang::t("Yesterday").into(),
+        2880..10080 => crate::lang::tf("{}d ago", &[&(minutes / 1440)]),
         _ => return None,
     })
 }

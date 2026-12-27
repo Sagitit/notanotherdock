@@ -214,6 +214,10 @@ pub fn titled(mut entries: Vec<Entry>, ours: impl Fn(usize) -> bool + Copy) -> V
 
 /// "Hide the dock automatically" as a title: "Hide the Dock Automatically".
 pub fn title_case(text: &str) -> String {
+    // (A habit of English; other languages keep their own capitals.)
+    if crate::lang::current().code != "en" {
+        return text.to_string();
+    }
     const SMALL: [&str; 14] = ["a", "an", "and", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with"];
     let mut words = text.split(' ').enumerate().map(|(i, w)| {
         if i > 0 && SMALL.contains(&w) {
@@ -994,7 +998,7 @@ pub fn warm(engine: &Rc<Engine>, zone: RECT) {
     WIN.with(|w| *w.borrow_mut() = Some(m));
     with(|m| {
         m.s = unsafe { GetDpiForWindow(m.hwnd) }.max(96) as f32 / 96.0 * crate::access::text_scale();
-        m.entries = vec![Entry::Header("Dock".into()), Entry::Item { id: 0, text: "Settings".into(), glyph: Some('\u{E713}'), mark: Mark::None, enabled: true, indent: false }];
+        m.entries = vec![Entry::Header(crate::lang::t("Dock").into()), Entry::Item { id: 0, text: crate::lang::t("Settings").into(), glyph: Some('\u{E713}'), mark: Mark::None, enabled: true, indent: false }];
         m.place = Place::Above { centre_x: (zone.left + zone.right) / 2, bottom: zone.top };
         if m.layout() {
             m.draw();

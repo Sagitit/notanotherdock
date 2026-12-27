@@ -33,11 +33,11 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const PAGES: usize = 5;
 /// The looks offered on the "Pick a look" page (ids from the settings' backgrounds).
 const LOOKS: [(&str, &str); 5] = [
-    ("system", "Match Windows"),
-    ("liquid", "Liquid glass"),
-    ("dark", "Dark glass"),
-    ("light", "Light glass"),
-    ("black", "Solid black"),
+    ("system", crate::lang::nt!("Match Windows")),
+    ("liquid", crate::lang::nt!("Liquid glass")),
+    ("dark", crate::lang::nt!("Dark glass")),
+    ("light", crate::lang::nt!("Light glass")),
+    ("black", crate::lang::nt!("Solid black")),
 ];
 
 /// Something on the page that can be clicked.
@@ -58,31 +58,31 @@ enum Target {
 type Card = (&'static str, &'static str, &'static str, &'static str);
 
 const TASKBAR_CARDS: [Card; 4] = [
-    ("hide_taskbar", "\u{E7C4}", "Hide the Windows taskbar", "Not Another Dock takes its place. The taskbar comes back when you quit."),
-    ("status_area", "\u{E823}", "Clock and tray in the dock", "Time, notifications, tray icons, network, sound and battery at the dock's right end"),
-    ("auto_hide", "\u{E8A0}", "Hide the dock until you need it", "It slides away and comes back when you move the mouse to the dock’s screen edge"),
-    ("window_previews", "\u{E8A9}", "Window previews", "Pictures of an app's windows when you point at its icon"),
+    ("hide_taskbar", "\u{E7C4}", crate::lang::nt!("Hide the Windows taskbar"), crate::lang::nt!("Not Another Dock takes its place. The taskbar comes back when you quit.")),
+    ("status_area", "\u{E823}", crate::lang::nt!("Clock and tray in the dock"), crate::lang::nt!("Time, notifications, tray icons, network, sound and battery at the dock's right end")),
+    ("auto_hide", "\u{E8A0}", crate::lang::nt!("Hide the dock until you need it"), crate::lang::nt!("It slides away and comes back when you move the mouse to the dock’s screen edge")),
+    ("window_previews", "\u{E8A9}", crate::lang::nt!("Window previews"), crate::lang::nt!("Pictures of an app's windows when you point at its icon")),
 ];
 
 const FINAL_CARDS: [Card; 3] = [
-    ("magic_lamp", "\u{E945}", "Magic-lamp minimize", "Windows pour into their dock icon when minimized, and back out when restored"),
-    ("bounce_on_launch", "\u{E768}", "Bounce when opening an app", "The app's icon hops while the app starts"),
-    ("startup", "\u{E7E8}", "Start with Windows", "Not Another Dock is there every time you sign in"),
+    ("magic_lamp", "\u{E945}", crate::lang::nt!("Magic-lamp minimize"), crate::lang::nt!("Windows pour into their dock icon when minimized, and back out when restored")),
+    ("bounce_on_launch", "\u{E768}", crate::lang::nt!("Bounce when opening an app"), crate::lang::nt!("The app's icon hops while the app starts")),
+    ("startup", "\u{E7E8}", crate::lang::nt!("Start with Windows"), crate::lang::nt!("Not Another Dock is there every time you sign in")),
 ];
 
 const PLACE_CARDS: [Card; 2] = [
-    ("hover_glide", "\u{E7C9}", "Animate highlights", "Slide the highlight between nearby controls"),
-    ("reserve_space", "\u{E8A7}", "Keep windows above the dock", "Reserves space along the dock edge and turns off auto-hide."),
+    ("hover_glide", "\u{E7C9}", crate::lang::nt!("Animate highlights"), crate::lang::nt!("Slide the highlight between nearby controls")),
+    ("reserve_space", "\u{E8A7}", crate::lang::nt!("Keep windows above the dock"), crate::lang::nt!("Reserves space along the dock edge and turns off auto-hide.")),
 ];
 
 /// A page's title and what it's about.
 fn page_words(page: usize) -> (&'static str, &'static str) {
     match page {
-        0 => ("Welcome to Not Another Dock", "Choose a look, place your dock and decide how it works with Windows. Changes apply as you go."),
-        1 => ("Pick a look", "How the dock's glass looks. You can change it any time in Settings."),
-        2 => ("Make it your taskbar", "Not Another Dock can stand in for the Windows taskbar."),
-        3 => ("Place your dock", "Choose the bottom, left or right edge for your apps, widgets, clock and tray."),
-        _ => ("Ready to go", "Drag a shortcut onto the dock to pin it. Right-click the dock to open Settings."),
+        0 => (crate::lang::t("Welcome to Not Another Dock"), crate::lang::t("Choose a look, place your dock and decide how it works with Windows. Changes apply as you go.")),
+        1 => (crate::lang::t("Pick a look"), crate::lang::t("How the dock's glass looks. You can change it any time in Settings.")),
+        2 => (crate::lang::t("Make it your taskbar"), crate::lang::t("Not Another Dock can stand in for the Windows taskbar.")),
+        3 => (crate::lang::t("Place your dock"), crate::lang::t("Choose the bottom, left or right edge for your apps, widgets, clock and tray.")),
+        _ => (crate::lang::t("Ready to go"), crate::lang::t("Drag a shortcut onto the dock to pin it. Right-click the dock to open Settings.")),
     }
 }
 
@@ -573,7 +573,7 @@ impl Setup {
                 let mut add = |r: D2D_RECT_F, t: Target| hits.push((rect(r.left + shift, r.top, r.right + shift, r.bottom), t));
 
                 // Step caption and title.
-                let step = if self.page == 0 { "WELCOME".to_string() } else { format!("STEP {} OF {}", self.page, PAGES - 1) };
+                let step = if self.page == 0 { "WELCOME".to_string() } else { crate::lang::tf("STEP {} OF {}", &[&(self.page), &(PAGES - 1)]) };
                 p.text(&step, &f.step, rect(left, 36.0 * s, right, 54.0 * s), pal.accent, a, false)?;
                 let (title, sub) = page_words(self.page);
                 p.text(title, &f.title, rect(left, 56.0 * s, right, 100.0 * s), pal.text, a, false)?;
@@ -604,7 +604,7 @@ impl Setup {
                             p.fill_rr(r, 6.0 * s, if hovered { pal.ctl_hover } else { pal.card }, a)?;
                             let pic = rect(r.left + 6.0 * s, r.top + 6.0 * s, r.right - 6.0 * s, r.bottom - 36.0 * s);
                             p.scene(pic, id, self.dark, 0.8, a * if pressed { 0.85 } else { 1.0 })?;
-                            p.text(name, &f.body, rect(r.left + 12.0 * s, r.bottom - 34.0 * s, r.right - 12.0 * s, r.bottom - 4.0 * s), pal.text, a, true)?;
+                            p.text(crate::lang::t(name), &f.body, rect(r.left + 12.0 * s, r.bottom - 34.0 * s, r.right - 12.0 * s, r.bottom - 4.0 * s), pal.text, a, true)?;
                             if chosen == Some(i) {
                                 p.stroke_rr(r, 6.0 * s, pal.accent, a, 2.0 * s)?;
                                 let (cx, cy) = (pic.right - 12.0 * s, pic.top + 12.0 * s);
@@ -629,7 +629,7 @@ impl Setup {
                         let mut y = top;
                         if self.page == 3 {
                             let width = (right - left + 8. * s) / 3.;
-                            for (i, (pos, name)) in [(crate::config::Edge::Left, "Left"), (crate::config::Edge::Bottom, "Bottom"), (crate::config::Edge::Right, "Right")].into_iter().enumerate() {
+                            for (i, (pos, name)) in [(crate::config::Edge::Left, crate::lang::t("Left")), (crate::config::Edge::Bottom, crate::lang::t("Bottom")), (crate::config::Edge::Right, crate::lang::t("Right"))].into_iter().enumerate() {
                                 let x = left + width * i as f32;
                                 let b = rect(x, y, x + width - 8.*s, y + 44.*s);
                                 let target = Target::Position(pos);
@@ -649,8 +649,8 @@ impl Setup {
                             p.stroke_rr(card, 4.0 * s, pal.card_stroke, a, s.max(1.0).round())?;
                             p.text_c(icon, &f.card_icon, rect(card.left + 14.0 * s, card.top, card.left + 44.0 * s, card.bottom), pal.text, a)?;
                             let tr = card.right - 150.0 * s;
-                            p.text(title, &f.body, rect(card.left + 58.0 * s, card.top + 14.0 * s, tr, card.top + 34.0 * s), pal.text, a, false)?;
-                            p.text(desc, &f.caption, rect(card.left + 58.0 * s, card.top + 34.0 * s, tr, card.bottom - 6.0 * s), pal.text2, a, false)?;
+                            p.text(crate::lang::t(title), &f.body, rect(card.left + 58.0 * s, card.top + 14.0 * s, tr, card.top + 34.0 * s), pal.text, a, false)?;
+                            p.text(crate::lang::t(desc), &f.caption, rect(card.left + 58.0 * s, card.top + 34.0 * s, tr, card.bottom - 6.0 * s), pal.text2, a, false)?;
                             p.toggle(card, self.get_bool(key), self.knob(key), hovered, pressed, a)?;
                             add(card, Target::Toggle(key));
                             y += 72.0 * s;
@@ -668,8 +668,8 @@ impl Setup {
                             let (bw, gap) = (92.0 * s, 6.0 * s);
                             let bx = card.right - 16.0 * s - 3.0 * bw - 2.0 * gap;
                             let tr = bx - 12.0 * s;
-                            let desc = modes.iter().find(|m| m.0 == chosen).map_or("", |m| m.3);
-                            p.text("How it starts", &f.body, rect(card.left + 58.0 * s, card.top + 14.0 * s, tr, card.top + 34.0 * s), pal.text, ca, false)?;
+                            let desc = modes.iter().find(|m| m.0 == chosen).map_or("", |m| crate::lang::t(m.3));
+                            p.text(crate::lang::t("How it starts"), &f.body, rect(card.left + 58.0 * s, card.top + 14.0 * s, tr, card.top + 34.0 * s), pal.text, ca, false)?;
                             p.text(desc, &f.caption, rect(card.left + 58.0 * s, card.top + 34.0 * s, tr, card.bottom - 4.0 * s), pal.text2, ca, false)?;
                             let cy = (card.top + card.bottom) / 2.0;
                             for (i, m) in modes.iter().enumerate() {
@@ -678,11 +678,11 @@ impl Setup {
                                 let pressed = on && self.pressed == Some(Target::Mode(i));
                                 if m.0 == chosen {
                                     p.fill_rr(b, 4.0 * s, pal.accent, ca * if pressed { 0.8 } else if hovered { 0.9 } else { 1.0 })?;
-                                    p.text_c(m.2, &f.body, b, on_accent(self.dark), ca)?;
+                                    p.text_c(crate::lang::t(m.2), &f.body, b, on_accent(self.dark), ca)?;
                                 } else {
                                     p.fill_rr(b, 4.0 * s, if pressed { pal.ctl_press } else if hovered { pal.ctl_hover } else { pal.ctl }, ca)?;
                                     p.stroke_rr(b, 4.0 * s, pal.ctl_stroke, ca, s.max(1.0).round())?;
-                                    p.text_c(m.2, &f.body, b, pal.text, ca)?;
+                                    p.text_c(crate::lang::t(m.2), &f.body, b, pal.text, ca)?;
                                 }
                                 if on {
                                     add(b, Target::Mode(i));
@@ -711,19 +711,19 @@ impl Setup {
                 let bh = 32.0 * s;
                 let next = rect(right - 130.0 * s, cy - bh / 2.0, right, cy + bh / 2.0);
                 let label = match self.page {
-                    0 => "Get started",
-                    p if p + 1 == PAGES => "Finish",
-                    _ => "Next",
+                    0 => crate::lang::t("Get started"),
+                    p if p + 1 == PAGES => crate::lang::t("Finish"),
+                    _ => crate::lang::t("Next"),
                 };
                 p.accent_button(next, label, self.hover == Some(Target::Next), self.pressed == Some(Target::Next), self.dark)?;
                 hits.push((next, Target::Next));
                 if self.page == 0 {
                     let skip = rect(next.left - 8.0 * s - 120.0 * s, next.top, next.left - 8.0 * s, next.bottom);
-                    p.button(skip, "Skip for now", self.hover == Some(Target::Skip), self.pressed == Some(Target::Skip), true)?;
+                    p.button(skip, crate::lang::t("Skip for now"), self.hover == Some(Target::Skip), self.pressed == Some(Target::Skip), true)?;
                     hits.push((skip, Target::Skip));
                 } else {
                     let back = rect(next.left - 8.0 * s - 110.0 * s, next.top, next.left - 8.0 * s, next.bottom);
-                    p.button(back, "Back", self.hover == Some(Target::Back), self.pressed == Some(Target::Back), false)?;
+                    p.button(back, crate::lang::t("Back"), self.hover == Some(Target::Back), self.pressed == Some(Target::Back), false)?;
                     hits.push((back, Target::Back));
                 }
                 if let Some((area, _)) = hits.iter().find(|(_, t)| Some(*t) == self.focus) {
@@ -833,7 +833,7 @@ impl Painter<'_> {
         let cy = (card.top + card.bottom) / 2.0;
         let xr = card.right - 16.0 * s;
         let sw = rect(xr - 40.0 * s, cy - 10.0 * s, xr, cy + 10.0 * s);
-        self.draw_text(if on { "On" } else { "Off" }, &self.f.body, rect(sw.left - 60.0 * s, card.top, sw.left - 12.0 * s, card.bottom), p.text, a, DWRITE_TEXT_ALIGNMENT_TRAILING, true)?;
+        self.draw_text(if on { crate::lang::t("On") } else { crate::lang::t("Off") }, &self.f.body, rect(sw.left - 60.0 * s, card.top, sw.left - 12.0 * s, card.bottom), p.text, a, DWRITE_TEXT_ALIGNMENT_TRAILING, true)?;
         if t > 0.5 {
             self.fill_rr(sw, 10.0 * s, p.accent, a)?;
         } else {

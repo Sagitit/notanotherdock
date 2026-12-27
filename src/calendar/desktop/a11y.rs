@@ -7,7 +7,7 @@ const CARD: u32 = 1;
 
 pub(crate) static SURFACE: Surface = Surface {
     kind: Window::Toolbar,
-    name: |_| words::DESKTOP_WIDGET.into(),
+    name: |_| crate::lang::t(words::DESKTOP_WIDGET).into(),
     nodes,
     act,
     own_focus: None,

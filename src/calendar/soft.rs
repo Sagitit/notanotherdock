@@ -217,14 +217,14 @@ impl Calendar {
         };
         let heading = at(SIDE + 1.0, HEAD_Y - 13.0, CARD_W - 40.0, 26.0);
         if !self.notes_allowed {
-            bare("Notification Center", heading, 17.0, bold, leading, 1.0)?;
+            bare(crate::lang::t("Notification Center"), heading, 17.0, bold, leading, 1.0)?;
             let r = at(SIDE, NOTE_HEAD, CARD_W, EMPTY_H);
             pen.card(r, ROUND, hovered(Hit::More), 1.0)?;
-            text("Notifications are turned off in Windows. Click to allow.", r, 13.0, normal, centre, pen.ink(0.7))?;
+            text(crate::lang::t("Notifications are turned off in Windows. Click to allow."), r, 13.0, normal, centre, pen.ink(0.7))?;
         } else if n > 0 {
             // (With the last of them, the heading goes too: only the widgets are left.)
             let emptying = fading && left == 0;
-            bare("Notification Center", heading, 17.0, bold, leading, if emptying { 1.0 - q } else { 1.0 })?;
+            bare(crate::lang::t("Notification Center"), heading, 17.0, bold, leading, if emptying { 1.0 - q } else { 1.0 })?;
             if !emptying {
                 round_button(Hit::ClearAll, Symbol::Close, 10.0)?;
             }
@@ -278,18 +278,18 @@ impl Calendar {
             if more > 0 && !fading {
                 let r = self.button(Hit::More);
                 pen.button(r, hovered(Hit::More))?;
-                text(&format!("{more} more"), r, 12.0, normal, centre, pen.ink(0.8))?;
+                text(&crate::lang::tf("{more} more", &[&(more)]), r, 12.0, normal, centre, pen.ink(0.8))?;
             }
         }
 
         if self.shelf.tiles.is_empty() {
             let r = at(SIDE, self.nh + BETWEEN + 26.0, CARD_W, 20.0);
-            bare(if self.shelf.editing { "No widgets yet. Drag one here." } else { "No widgets yet. Choose Edit Widgets to add some." }, r, 13.0, normal, centre, 1.0)?;
+            bare(if self.shelf.editing { crate::lang::t("No widgets yet. Drag one here.") } else { crate::lang::t("No widgets yet. Choose Edit Widgets to add some.") }, r, 13.0, normal, centre, 1.0)?;
         }
         if !self.shelf.editing {
             let r = self.button(Hit::Edit);
             pen.button(r, hovered(Hit::Edit))?;
-            text("Edit Widgets", r, 12.0, normal, centre, pen.ink(0.85))?;
+            text(crate::lang::t("Edit Widgets"), r, 12.0, normal, centre, pen.ink(0.85))?;
             round_button(Hit::Close, Symbol::Close, 11.0)?;
         }
         // (Laid down once this drawing is done: glass is drawn as well, and only one goes on at a time.)
@@ -609,16 +609,16 @@ pub(super) fn widget_menu_at(x: f32, y: f32) {
     entries.push(Entry::Separator);
     let widget = tile.kind.widget();
     if widget.is_some() {
-        let to = if crate::config::Config::load().0.bar() { "Move to Top Bar" } else { "Move to Dock" };
+        let to = if crate::config::Config::load().0.bar() { crate::lang::t("Move to Top Bar") } else { crate::lang::t("Move to Dock") };
         entries.push(Entry::item(MOVE, to, None));
     }
-    entries.push(Entry::item(DESK, "Move to Desktop", None));
-    entries.push(Entry::item(REMOVE, "Remove Widget", None));
+    entries.push(Entry::item(DESK, crate::lang::t("Move to Desktop"), None));
+    entries.push(Entry::item(REMOVE, crate::lang::t("Remove Widget"), None));
     if tile.kind == crate::cards::tile::Kind::Clock {
-        entries.extend([Entry::Separator, Entry::item(CITIES, "Edit Cities\u{2026}", None)]);
+        entries.extend([Entry::Separator, Entry::item(CITIES, crate::lang::t("Edit Cities\u{2026}"), None)]);
     }
     if with(|c| c.shelf.editing) == Some(false) {
-        entries.extend([Entry::Separator, Entry::item(EDIT, "Edit Widgets\u{2026}", None)]);
+        entries.extend([Entry::Separator, Entry::item(EDIT, crate::lang::t("Edit Widgets\u{2026}"), None)]);
     }
     let anchor = RECT { left: p.x, top: p.y, right: p.x + 1, bottom: p.y + 1 };
     crate::menu::grow_from(anchor);

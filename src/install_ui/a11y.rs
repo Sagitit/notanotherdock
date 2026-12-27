@@ -5,7 +5,7 @@ use crate::a11y::{self, Act, Kind as Window, Node, Role, Surface, words};
 
 pub(super) static SURFACE: Surface = Surface {
     kind: Window::Dialog,
-    name: |_| words::SETUP.into(),
+    name: |_| crate::lang::t(words::SETUP).into(),
     nodes: |_| with(|w| w.a11y_nodes()),
     act,
     own_focus: Some(|_| with(|w| w.focus_shown.then(|| key_of(w.focus))).flatten()),
@@ -34,8 +34,8 @@ impl Win {
             nodes.push(match t {
                 Target::Primary => n(Role::Button, primary_label(&self.view, self.kind)),
                 Target::Secondary => n(Role::Button, secondary_label(self.kind)),
-                Target::Tertiary => n(Role::Button, words::CANCEL),
-                Target::Check => n(Role::Toggle, words::DELETE_SETTINGS).on(self.delete_settings),
+                Target::Tertiary => n(Role::Button, crate::lang::t(words::CANCEL)),
+                Target::Check => n(Role::Toggle, crate::lang::t(words::DELETE_SETTINGS)).on(self.delete_settings),
             });
         }
         nodes

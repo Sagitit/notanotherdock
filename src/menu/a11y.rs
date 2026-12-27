@@ -9,7 +9,7 @@ const PANEL: u32 = 2;
 
 pub(super) static SURFACE: Surface = Surface {
     kind: Kind::Menu,
-    name: |_| words::MENU.into(),
+    name: |_| crate::lang::t(words::MENU).into(),
     nodes: |_| with(|m| m.a11y_nodes()),
     act,
     own_focus: Some(|_| with(|m| m.hover.and_then(|h| m.rows.get(h)).map(|r| a11y::id(ROW, r.at))).flatten()),

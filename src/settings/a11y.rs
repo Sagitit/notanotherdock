@@ -7,7 +7,7 @@ use crate::a11y::{self, Act, Kind as Window, Node, Role, Surface, words};
 
 pub(super) static SURFACE: Surface = Surface {
     kind: Window::Window,
-    name: |_| words::SETTINGS.into(),
+    name: |_| crate::lang::t(words::SETTINGS).into(),
     nodes: |hwnd| with(|s| (s.hwnd == hwnd).then(|| s.a11y_nodes().into_iter().map(|x| x.0).collect())).flatten(),
     act,
     own_focus: None,
@@ -50,17 +50,17 @@ impl Settings {
 
         // Down the side.
         let search = typed.as_ref().filter(|t| t.0 == "search").map_or_else(|| self.navigation.query.clone(), |t| t.1.clone());
-        out.push((node(a11y::id(1, "search"), Role::Edit, words::SEARCH, self.search_rect()).value(search), What::Hit(Hit::Search)));
+        out.push((node(a11y::id(1, "search"), Role::Edit, crate::lang::t(words::SEARCH), self.search_rect()).value(search), What::Hit(Hit::Search)));
         for &i in NAV_ORDER.iter() {
             let on = i == page && self.navigation.query.is_empty();
-            out.push((node(a11y::id(2, i), Role::Tab, PAGES[i].1, self.nav_rect(i)).on(on), What::Hit(Hit::Nav(i))));
+            out.push((node(a11y::id(2, i), Role::Tab, crate::lang::t(PAGES[i].1), self.nav_rect(i)).on(on), What::Hit(Hit::Nav(i))));
         }
 
         // The top of the page.
         let fixed = !self.rows.tabs.is_empty();
         let head = self.entrance(0).0 - if fixed { 0.0 } else { self.navigation.scroll };
         if self.soft() {
-            for (hit, there, name) in [(Hit::Past, &self.navigation.past, words::PREVIOUS_PAGE), (Hit::Future, &self.navigation.future, words::NEXT_PAGE)] {
+            for (hit, there, name) in [(Hit::Past, &self.navigation.past, crate::lang::t(words::PREVIOUS_PAGE)), (Hit::Future, &self.navigation.future, crate::lang::t(words::NEXT_PAGE))] {
                 if !there.is_empty() {
                     let r = shifted(&soft::arrow_rect(hit == Hit::Future, self.column().0, s), head);
                     out.push((node(a11y::id(1, name), Role::Button, name, r), What::Hit(hit)));
@@ -70,11 +70,11 @@ impl Settings {
         if let Some((_, parent_w)) = self.rows.crumb {
             let left = self.column().0 + if self.soft() { soft::ARROWS * s } else { 0.0 };
             let r = shifted(&rect(left, 28.0 * s, left + 48.0 * s + parent_w, 68.0 * s), -self.navigation.scroll + self.entrance(0).0);
-            out.push((node(a11y::id(1, "back"), Role::Button, words::BACK, r), What::Hit(Hit::Back)));
+            out.push((node(a11y::id(1, "back"), Role::Button, crate::lang::t(words::BACK), r), What::Hit(Hit::Back)));
         }
         if fixed {
             let dy = self.entrance(0).0;
-            out.push((node(a11y::id(1, "reset"), Role::Button, words::RESET_PAGE, shifted(&self.reset_rect(), dy)), What::Hit(Hit::Reset)));
+            out.push((node(a11y::id(1, "reset"), Role::Button, crate::lang::t(words::RESET_PAGE), shifted(&self.reset_rect(), dy)), What::Hit(Hit::Reset)));
             for &(index, name, r) in &self.rows.tabs {
                 out.push((node(a11y::id(3, (page, index)), Role::Tab, name, shifted(&r, dy)).on(sub == Some(index)), What::Hit(Hit::Tab(index))));
             }
@@ -108,9 +108,9 @@ impl Settings {
                 Kind::Slider { min, max, step, unit, decimals } => {
                     let v = self.get_num(row.key);
                     let shown = if row.key.starts_with("width:") && v <= 3.0 {
-                        ["Compact", "Standard", "Expanded"][(v as usize).clamp(1, 3) - 1].to_string()
+                        [crate::lang::t("Compact"), crate::lang::t("Standard"), crate::lang::t("Expanded")][(v as usize).clamp(1, 3) - 1].to_string()
                     } else if row.key.starts_with("width:") && v <= width_ends(&row.key[6..]).0 + 0.5 {
-                        "Auto".into()
+                        crate::lang::t("Auto").into()
                     } else {
                         format!("{v:.prec$}{unit}", prec = *decimals)
                     };
@@ -166,7 +166,7 @@ impl Settings {
 
         // The window's own buttons.
         let zoomed = unsafe { IsZoomed(self.hwnd) }.as_bool();
-        for (i, name) in [words::MINIMIZE, if zoomed { words::RESTORE } else { words::MAXIMIZE }, words::CLOSE].into_iter().enumerate() {
+        for (i, name) in [crate::lang::t(words::MINIMIZE), if zoomed { crate::lang::t(words::RESTORE) } else { crate::lang::t(words::MAXIMIZE) }, crate::lang::t(words::CLOSE)].into_iter().enumerate() {
             out.push((node(a11y::id(5, i), Role::Button, name, self.caption_rect(i)), What::Hit(Hit::Caption(i))));
         }
         out
@@ -192,13 +192,13 @@ impl Settings {
                 for (k, fit) in hero.fits.iter().enumerate() {
                     push(super::walls::FITS + k, a11y::id(6, ("fit", k)), Role::Choice, fit.name().into(), Some(*fit == hero.fit));
                 }
-                for (k, name) in [words::THROUGH_THE_DAY, words::STILL].into_iter().enumerate() {
+                for (k, name) in [crate::lang::t(words::THROUGH_THE_DAY), crate::lang::t(words::STILL)].into_iter().enumerate() {
                     push(super::walls::MOVES + k, a11y::id(6, ("moves", k)), Role::Choice, name.into(), hero.moving.map(|m| m == (k == 0)));
                 }
                 push(super::walls::PICTURE, a11y::id(6, "picture"), Role::Button, words::picture(&hero.name), None);
                 let set = if hero.can_set { hero.button.to_string() } else { String::new() };
                 push(super::walls::SET, a11y::id(6, "set"), Role::Button, set, None);
-                push(super::walls::HEART, a11y::id(6, "heart"), Role::Toggle, words::SAVED.into(), Some(hero.saved));
+                push(super::walls::HEART, a11y::id(6, "heart"), Role::Toggle, crate::lang::t(words::SAVED).into(), Some(hero.saved));
             }
             Wall::Chips(chips) => {
                 let tab = crate::wallpapers::page().tab;

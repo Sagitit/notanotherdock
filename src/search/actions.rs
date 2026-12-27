@@ -196,23 +196,23 @@ fn is_executable(path: &str) -> bool {
 pub fn list(item: &Item, cfg: &Config) -> Vec<Item> {
     let mut rows = vec![];
     let mut add = |name: &str, key: &str| rows.push(Item::new(name, key, "Action", ""));
-    add("Open", "open");
+    add(crate::lang::t("Open"), "open");
     if item.kind == "App" {
         let executable = path(item);
         if executable.as_deref().is_some_and(is_executable) || AdminVerb::for_app(item).is_some() {
-            add("Run as administrator", "admin")
+            add(crate::lang::t("Run as administrator"), "admin")
         }
         if !cfg.pinned.iter().any(|p| p.path.eq_ignore_ascii_case(&item.target)) {
-            add("Pin to dock", "pin")
+            add(crate::lang::t("Pin to dock"), "pin")
         }
         if settings_uri(&item.target).is_some() {
-            add("App settings", "settings")
+            add(crate::lang::t("App settings"), "settings")
         } else if executable.is_some() {
-            add("App properties", "properties")
+            add(crate::lang::t("App properties"), "properties")
         }
-        add("Uninstall…", "uninstall");
+        add(crate::lang::t("Uninstall…"), "uninstall");
     }
-    add("Open file location", "location");
+    add(crate::lang::t("Open file location"), "location");
     rows
 }
 pub fn power_command(item: &Item) -> Option<crate::power::Action> {

@@ -1366,7 +1366,7 @@ impl Bar {
         items.push(item("dock", mark, vec![sign]));
         x = mark.right;
         let pad = (10.0 * s).round();
-        for (part, text, weight) in [(Part::App, self.shown.app.as_str(), DWRITE_FONT_WEIGHT_BOLD), (Part::Windows, "Window", DWRITE_FONT_WEIGHT_MEDIUM)] {
+        for (part, text, weight) in [(Part::App, self.shown.app.as_str(), DWRITE_FONT_WEIGHT_BOLD), (Part::Windows, crate::lang::t("Window"), DWRITE_FONT_WEIGHT_MEDIUM)] {
             if part == Part::Windows && !self.shown.look.window_menu {
                 continue;
             }
@@ -1945,20 +1945,20 @@ const WIDGET_TO_CENTER: usize = usize::MAX - 20;
 const WIDGET_TO_DESKTOP: usize = usize::MAX - 21;
 /// The three sizes of a widget.
 const SIZE: usize = usize::MAX - 9;
-const SIZES: [(&str, &str); 3] = [("small", "Small"), ("medium", "Medium"), ("large", "Large")];
+const SIZES: [(&str, &str); 3] = [("small", crate::lang::nt!("Small")), ("medium", crate::lang::nt!("Medium")), ("large", crate::lang::nt!("Large"))];
 
 /// A right-click on a widget: how much of it shows in the bar.
 fn size_menu(id: WidgetId) -> Vec<Entry> {
     let now = BAR_CFG.with(|c| c.borrow().widget(id.key()).to_string());
     let mut e = vec![Entry::Header(crate::menu::title_case(id.title()))];
-    e.extend(SIZES.iter().enumerate().map(|(i, (key, name))| Entry::tick(SIZE + i, name, *key == now)));
+    e.extend(SIZES.iter().enumerate().map(|(i, (key, name))| Entry::tick(SIZE + i, crate::lang::t(name), *key == now)));
     e.push(Entry::Separator);
     if crate::widgets::center_kind(id).is_some() {
-        e.push(Entry::item(WIDGET_TO_CENTER, "Move to Notification Center", None));
+        e.push(Entry::item(WIDGET_TO_CENTER, crate::lang::t("Move to Notification Center"), None));
     }
-    e.push(Entry::item(WIDGET_TO_DESKTOP, "Move to Desktop", None));
-    e.push(Entry::item(WIDGET_OFF, "Remove from the Bar", None));
-    e.push(Entry::item(WIDGET_SETTINGS, &crate::menu::title_case(&format!("{} settings…", id.title())), None));
+    e.push(Entry::item(WIDGET_TO_DESKTOP, crate::lang::t("Move to Desktop"), None));
+    e.push(Entry::item(WIDGET_OFF, crate::lang::t("Remove from the Bar"), None));
+    e.push(Entry::item(WIDGET_SETTINGS, &crate::menu::title_case(&crate::lang::tf("{} settings…", &[&(id.title())])), None));
     e
 }
 
@@ -1979,7 +1979,7 @@ pub fn details(w: &dyn crate::widgets::Widget) -> Vec<Entry> {
     if let Some(open) = open {
         e.push(Entry::item(OPEN, &crate::menu::title_case(open), None));
     }
-    e.push(Entry::item(WIDGET_SETTINGS, &crate::menu::title_case(&format!("{} settings…", id.title())), None));
+    e.push(Entry::item(WIDGET_SETTINGS, &crate::menu::title_case(&crate::lang::tf("{} settings…", &[&(id.title())])), None));
     e
 }
 
@@ -2031,13 +2031,13 @@ fn network_menu(traffic: &mut Traffic) -> Vec<Entry> {
     let title = match net {
         Net::Wifi if !name.is_empty() && name != "Ethernet" => name,
         Net::Wifi => "Wi-Fi".into(),
-        Net::Wired => "Ethernet cable".into(),
-        Net::Offline => "No internet".into(),
+        Net::Wired => crate::lang::t("Ethernet cable").into(),
+        Net::Offline => crate::lang::t("No internet").into(),
     };
     let detail = match (net, crate::status::link_speed()) {
-        (Net::Offline, _) => "Not connected to a network".into(),
-        (_, Some(bits)) => format!("Connected  \u{B7}  {}", link_words(bits)),
-        _ => "Connected".into(),
+        (Net::Offline, _) => crate::lang::t("Not connected to a network").into(),
+        (_, Some(bits)) => crate::lang::tf("Connected  \u{B7}  {}", &[&(link_words(bits))]),
+        _ => crate::lang::t("Connected").into(),
     };
     let symbol = match net {
         Net::Wifi => Symbol::Wifi,
@@ -2054,9 +2054,9 @@ fn network_menu(traffic: &mut Traffic) -> Vec<Entry> {
             id: None,
             card: Card::Graph {
                 symbol: Symbol::Download,
-                title: "Download".into(),
+                title: crate::lang::t("Download").into(),
                 value: speed(traffic.now.0),
-                detail: format!("Upload {}", speed(traffic.now.1)),
+                detail: crate::lang::tf("Upload {}", &[&(speed(traffic.now.1))]),
                 room: "999 KB/s",
                 // (In MB a second, so the scale can glide.)
                 points: traffic.down.iter().map(|v| (v / 1e6) as f32).collect(),
@@ -2070,10 +2070,10 @@ fn network_menu(traffic: &mut Traffic) -> Vec<Entry> {
     if let Some(on) = wifi {
         e.push(Entry::switch(WIFI, "Wi-Fi", on));
         if on {
-            e.push(Entry::item(WIFI_PICK, "Choose a Wi-Fi network…", None));
+            e.push(Entry::item(WIFI_PICK, crate::lang::t("Choose a Wi-Fi network…"), None));
         }
     }
-    e.push(Entry::item(NETWORK_SETTINGS, "Network settings…", None));
+    e.push(Entry::item(NETWORK_SETTINGS, crate::lang::t("Network settings…"), None));
     e
 }
 
@@ -2085,59 +2085,59 @@ fn language_menu(keyboards: &crate::language::Keyboards) -> Vec<Entry> {
     let extra = |id, symbol, title: &str| Entry::Source { id, lead: Lead::Symbol(symbol), title: title.into(), detail: String::new(), on: false };
     e.extend([
         Entry::Separator,
-        extra(EMOJI, Symbol::Smiley, "Show Emoji & Symbols"),
-        extra(SCREEN_KEYBOARD, Symbol::Keyboard, "Show On-Screen Keyboard"),
+        extra(EMOJI, Symbol::Smiley, crate::lang::t("Show Emoji & Symbols")),
+        extra(SCREEN_KEYBOARD, Symbol::Keyboard, crate::lang::t("Show On-Screen Keyboard")),
         Entry::Separator,
-        Entry::item(LANGUAGE_NAME, if named { "Hide language name" } else { "Show language name" }, None),
+        Entry::item(LANGUAGE_NAME, if named { crate::lang::t("Hide language name") } else { crate::lang::t("Show language name") }, None),
         Entry::Separator,
-        Entry::item(KEYBOARD_SETTINGS, "Keyboard settings…", None),
+        Entry::item(KEYBOARD_SETTINGS, crate::lang::t("Keyboard settings…"), None),
     ]);
     e
 }
 
 fn dock_menu() -> Vec<Entry> {
     let mut e = vec![
-        Entry::item(ABOUT, "About Not Another Dock", None),
+        Entry::item(ABOUT, crate::lang::t("About Not Another Dock"), None),
         Entry::Separator,
-        Entry::item(SETTINGS, "Dock settings…", None),
+        Entry::item(SETTINGS, crate::lang::t("Dock settings…"), None),
         Entry::Separator,
-        Entry::switch(AUTO_HIDE, "Hide the dock automatically", Config::load().0.behavior.auto_hide),
+        Entry::switch(AUTO_HIDE, crate::lang::t("Hide the dock automatically"), Config::load().0.behavior.auto_hide),
         Entry::Separator,
     ];
     for a in Action::ALL {
         // The ones that ask first say so with the dots.
         let text = match a {
-            Action::Restart => "Restart PC…".to_string(),
+            Action::Restart => crate::lang::t("Restart PC…").to_string(),
             _ => format!("{}{}", a.label(), if a.question().is_some() { "…" } else { "" }),
         };
         e.push(Entry::item(POWER + a.id(), &text, None));
     }
     e.push(Entry::Separator);
-    e.push(Entry::item(RESTART_DOCK, "Restart Not Another Dock", None));
-    e.push(Entry::item(QUIT_DOCK, "Quit Not Another Dock", None));
+    e.push(Entry::item(RESTART_DOCK, crate::lang::t("Restart Not Another Dock"), None));
+    e.push(Entry::item(QUIT_DOCK, crate::lang::t("Quit Not Another Dock"), None));
     e
 }
 
 fn app_menu(front: HWND) -> Vec<Entry> {
     if front.is_invalid() {
-        return vec![Entry::item(NEW_WINDOW, "New window", None)];
+        return vec![Entry::item(NEW_WINDOW, crate::lang::t("New window"), None)];
     }
     let name = app_name(front);
     if crate::apps::is_dock_settings(front) {
-        return vec![Entry::item(ABOUT, "About Not Another Dock", None), Entry::Separator, Entry::item(CLOSE, "Close window", None)];
+        return vec![Entry::item(ABOUT, crate::lang::t("About Not Another Dock"), None), Entry::Separator, Entry::item(CLOSE, crate::lang::t("Close window"), None)];
     }
-    let mut e = vec![Entry::item(NEW_WINDOW, "New window", None)];
+    let mut e = vec![Entry::item(NEW_WINDOW, crate::lang::t("New window"), None)];
     let open = match crate::app_on_dock(front) {
         Some((_, pinned, windows)) => {
-            e.push(if pinned { Entry::item(UNPIN, "Remove from the dock", None) } else { Entry::item(PIN, "Keep in the dock", None) });
+            e.push(if pinned { Entry::item(UNPIN, crate::lang::t("Remove from the dock"), None) } else { Entry::item(PIN, crate::lang::t("Keep in the dock"), None) });
             windows.len()
         }
         None => 1,
     };
     e.push(Entry::Separator);
-    e.push(Entry::item(CLOSE, "Close window", None));
+    e.push(Entry::item(CLOSE, crate::lang::t("Close window"), None));
     if open > 1 {
-        e.push(Entry::item(CLOSE_ALL, &format!("Close all {open} {} windows", shorten(&name, 24)), None));
+        e.push(Entry::item(CLOSE_ALL, &crate::lang::tf("Close all {open} {} windows", &[&(open), &(shorten(&name, 24))]), None));
     }
     e
 }
@@ -2147,8 +2147,8 @@ fn windows_menu(front: HWND) -> (Vec<Entry>, Vec<HWND>) {
     let zoomed = any && unsafe { IsZoomed(front) }.as_bool();
     let style = if any { unsafe { GetWindowLongPtrW(front, GWL_STYLE) as u32 } } else { 0 };
     let mut e = vec![
-        Entry::item(MINIMIZE, "Minimize", None).enabled(style & WS_MINIMIZEBOX.0 != 0),
-        Entry::item(ZOOM, if zoomed { "Restore Size" } else { "Maximize" }, None).enabled(style & WS_MAXIMIZEBOX.0 != 0),
+        Entry::item(MINIMIZE, crate::lang::t("Minimize"), None).enabled(style & WS_MINIMIZEBOX.0 != 0),
+        Entry::item(ZOOM, if zoomed { crate::lang::t("Restore Size") } else { crate::lang::t("Maximize") }, None).enabled(style & WS_MAXIMIZEBOX.0 != 0),
     ];
     let mut list = crate::apps::open_windows();
     list.truncate(14);
@@ -2278,7 +2278,7 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         let sure = a.question().is_none_or(|q| {
             crate::menu::careful();
             crate::menu::grow_from(anchor);
-            let ask = titled(part, vec![Entry::Header(q.into()), Entry::item(1, a.label(), None), Entry::item(2, "Cancel", None)]);
+            let ask = titled(part, vec![Entry::Header(q.into()), Entry::item(1, a.label(), None), Entry::item(2, crate::lang::t("Cancel"), None)]);
             crate::menu::run_with(&engine, hwnd, ask, place, &mut |_| Reply::Pass) == Some(1)
         });
         if sure {

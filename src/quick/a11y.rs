@@ -10,7 +10,7 @@ const OTHER: u32 = 3;
 
 pub(super) static SURFACE: Surface = Surface {
     kind: Kind::Panel,
-    name: |_| words::QUICK_SETTINGS.into(),
+    name: |_| crate::lang::t(words::QUICK_SETTINGS).into(),
     nodes: |_| with(|c| c.a11y_nodes()),
     act,
     own_focus: None,
@@ -85,13 +85,13 @@ impl Quick {
 
     fn slider_name(&self, sl: Slider) -> String {
         match sl {
-            Slider::Volume => words::VOLUME.into(),
-            Slider::Mic => words::MICROPHONE.into(),
+            Slider::Volume => crate::lang::t(words::VOLUME).into(),
+            Slider::Mic => crate::lang::t(words::MICROPHONE).into(),
             Slider::Brightness(_) => {
                 let all: Vec<Slider> = self.sliders.iter().copied().filter(|s| matches!(s, Slider::Brightness(_))).collect();
                 match all.iter().position(|&s| s == sl) {
-                    Some(i) if all.len() > 1 => format!("{} {}", words::BRIGHTNESS, i + 1),
-                    _ => words::BRIGHTNESS.into(),
+                    Some(i) if all.len() > 1 => format!("{} {}", crate::lang::t(words::BRIGHTNESS), i + 1),
+                    _ => crate::lang::t(words::BRIGHTNESS).into(),
                 }
             }
         }
@@ -113,7 +113,7 @@ impl Quick {
                         let Some(&tile) = self.tiles.get(i) else { return node(Role::Button, String::new()) };
                         let shown = self.shown.borrow().iter().any(|x| x.0 == Key::Item(Item::Tile(tile)) && x.2);
                         if self.editing {
-                            node(Role::Button, words::take_away(tile.label())).help(words::EDIT_KEYS)
+                            node(Role::Button, words::take_away(tile.label())).help(crate::lang::t(words::EDIT_KEYS))
                         } else if matches!(tile, Tile::Wifi | Tile::Bluetooth | Tile::Mute | Tile::Hdr | Tile::DarkMode) {
                             node(Role::Toggle, tile.label().into()).on(shown)
                         } else {
@@ -123,19 +123,19 @@ impl Quick {
                     Hit::Playing => {
                         let song = self.now.as_ref().map(|n| format!("{}, {}", n.title, n.artist)).unwrap_or_default();
                         if self.editing {
-                            node(Role::Button, words::take_away(words::NOW_PLAYING)).help(words::EDIT_KEYS)
+                            node(Role::Button, words::take_away(crate::lang::t(words::NOW_PLAYING))).help(crate::lang::t(words::EDIT_KEYS))
                         } else {
-                            node(Role::Button, words::NOW_PLAYING.into()).help(song)
+                            node(Role::Button, crate::lang::t(words::NOW_PLAYING).into()).help(song)
                         }
                     }
                     Hit::Spare(i) => node(Role::Button, words::add(&self.spare_at(i).map(item_name).unwrap_or_default())),
-                    Hit::Media(0) => node(Role::Button, words::PREVIOUS.into()),
-                    Hit::Media(1) => node(Role::Button, words::PLAY_PAUSE.into()),
-                    Hit::Media(_) => node(Role::Button, words::NEXT.into()),
+                    Hit::Media(0) => node(Role::Button, crate::lang::t(words::PREVIOUS).into()),
+                    Hit::Media(1) => node(Role::Button, crate::lang::t(words::PLAY_PAUSE).into()),
+                    Hit::Media(_) => node(Role::Button, crate::lang::t(words::NEXT).into()),
                     Hit::Icon(sl) => match sl {
-                        Slider::Volume => node(Role::Toggle, words::MUTE.into()).on(self.volume.is_some_and(|v| v.1)),
-                        Slider::Mic => node(Role::Toggle, words::MUTE_MIC.into()).on(self.mic.is_some_and(|v| v.1)),
-                        Slider::Brightness(_) => node(Role::Button, words::DISPLAY_SETTINGS.into()),
+                        Slider::Volume => node(Role::Toggle, crate::lang::t(words::MUTE).into()).on(self.volume.is_some_and(|v| v.1)),
+                        Slider::Mic => node(Role::Toggle, crate::lang::t(words::MUTE_MIC).into()).on(self.mic.is_some_and(|v| v.1)),
+                        Slider::Brightness(_) => node(Role::Button, crate::lang::t(words::DISPLAY_SETTINGS).into()),
                     },
                     Hit::Track(sl) => {
                         let now = (self.value(sl) * 100.0).round() as f64;
@@ -145,18 +145,18 @@ impl Quick {
                         n.round = 8.0 * self.s;
                         n
                     }
-                    Hit::Devices(Slider::Mic) => node(Role::Button, words::CHOOSE_MIC.into()),
-                    Hit::Devices(_) => node(Role::Button, words::CHOOSE_SPEAKERS.into()),
+                    Hit::Devices(Slider::Mic) => node(Role::Button, crate::lang::t(words::CHOOSE_MIC).into()),
+                    Hit::Devices(_) => node(Role::Button, crate::lang::t(words::CHOOSE_SPEAKERS).into()),
                     Hit::Battery => {
                         let (charge, plugged) = self.battery().unwrap_or_default();
-                        node(Role::Button, words::BATTERY.into()).value(words::battery(charge, plugged))
+                        node(Role::Button, crate::lang::t(words::BATTERY).into()).value(words::battery(charge, plugged))
                     }
-                    Hit::Edit => node(Role::Button, if self.editing { words::DONE } else { words::EDIT_BUTTONS }.into()),
-                    Hit::Settings => node(Role::Button, words::WINDOWS_SETTINGS.into()),
-                    Hit::Power => node(Role::Button, words::POWER.into()),
+                    Hit::Edit => node(Role::Button, if self.editing { crate::lang::t(words::DONE) } else { crate::lang::t(words::EDIT_BUTTONS) }.into()),
+                    Hit::Settings => node(Role::Button, crate::lang::t(words::WINDOWS_SETTINGS).into()),
+                    Hit::Power => node(Role::Button, crate::lang::t(words::POWER).into()),
                     Hit::Recent => {
                         let r = self.recent.as_ref();
-                        node(Role::Button, if r.is_some_and(|r| r.camera) { words::CAMERA_USED } else { words::MIC_USED }.into())
+                        node(Role::Button, if r.is_some_and(|r| r.camera) { crate::lang::t(words::CAMERA_USED) } else { crate::lang::t(words::MIC_USED) }.into())
                     }
                     Hit::Grip(_) => node(Role::Button, String::new()),
                 }
@@ -203,7 +203,7 @@ impl Quick {
 fn item_name(item: Item) -> String {
     match item {
         Item::Tile(t) => t.label().into(),
-        Item::Playing => words::NOW_PLAYING.into(),
+        Item::Playing => crate::lang::t(words::NOW_PLAYING).into(),
     }
 }
 

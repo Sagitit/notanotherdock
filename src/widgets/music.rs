@@ -334,13 +334,13 @@ impl Widget for MusicWidget {
             if form >= 2 {
                 let secs = n.length as u64;
                 lines.push(if secs > 0 { format!("{}:{:02}", secs / 60, secs % 60) }
-                    else if n.playing { "Playing".into() } else { "Paused".into() });
+                    else if n.playing { crate::lang::t("Playing").into() } else { crate::lang::t("Paused").into() });
             }
             if form >= 3 {
                 let app = n.app.split('!').next().unwrap_or("").split('_').next().unwrap_or("");
                 let name = app.trim_end_matches(".exe").rsplit('.').next().unwrap_or("");
-                lines.push(if n.sources > 1 { format!("{} of {}", n.source + 1, n.sources) }
-                    else if name.is_empty() { "1 player".into() } else { name.into() });
+                lines.push(if n.sources > 1 { crate::lang::tf("{} of {}", &[&(n.source + 1), &(n.sources)]) }
+                    else if name.is_empty() { crate::lang::t("1 player").into() } else { name.into() });
             }
         }
         let behind = ctx.cfg.dock_look().and_then(|l| crate::cards::win::chips::backdrop(l, WidgetId::Music, n.art.as_deref().map(crate::cards::win::tint)));
@@ -488,12 +488,12 @@ impl Widget for MusicWidget {
     fn tip(&self, zone: usize) -> String {
         let n = &self.now;
         match zone {
-            0 if n.sources > 1 => format!("{} · {} of {} · Scroll to switch players", n.title, n.source + 1, n.sources),
+            0 if n.sources > 1 => crate::lang::tf("{} · {} of {} · Scroll to switch players", &[&(n.title), &(n.source + 1), &(n.sources)]),
             0 if n.artist.is_empty() => n.title.clone(),
             0 => format!("{} – {}", n.title, n.artist),
-            1 => "Previous".into(),
-            2 => (if n.playing { "Pause" } else { "Play" }).into(),
-            _ => "Next".into(),
+            1 => crate::lang::t("Previous").into(),
+            2 => (if n.playing { crate::lang::t("Pause") } else { crate::lang::t("Play") }).into(),
+            _ => crate::lang::t("Next").into(),
         }
     }
 

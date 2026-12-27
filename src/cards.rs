@@ -711,7 +711,7 @@ impl Card {
         match self {
             Card::Weather(w) => {
                 let mut parts = vec![join(&[&w.city, &w.temp, &w.word, &w.range])];
-                parts.extend(w.days.iter().map(|d| format!("{} {:.0} to {:.0}\u{b0}", d.name, d.low, d.high)));
+                parts.extend(w.days.iter().map(|d| crate::lang::tf("{} {} to {}\u{b0}", &[&(d.name), &(format!("{:.0}", d.low)), &(format!("{:.0}", d.high))])));
                 parts.extend(w.note.clone());
                 parts.join(". ")
             }
@@ -722,7 +722,7 @@ impl Card {
             Card::Graph { title, value, detail, .. } => join(&[title, value, detail]),
             Card::Dial { title, value, detail, .. } => join(&[title, value, detail]),
             Card::Song { title, artist, at, .. } => {
-                let at = at.as_ref().map(|a| format!("{} of {}", a.1, a.2)).unwrap_or_default();
+                let at = at.as_ref().map(|a| crate::lang::tf("{} of {}", &[&(a.1), &(a.2)])).unwrap_or_default();
                 join(&[title, artist, &at])
             }
         }

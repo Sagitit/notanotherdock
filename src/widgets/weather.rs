@@ -47,7 +47,7 @@ pub fn parse_ahead(json: &[u8], clock: impl Fn(&str) -> String, weekday: impl Fn
     });
     let (dates, high, low, codes) = (list("daily", "time"), list("daily", "temperature_2m_max"), list("daily", "temperature_2m_min"), list("daily", "weather_code"));
     let days = (0..dates.len()).take(5).filter_map(|i| {
-        Some(Ahead { name: if i == 0 { "Today".into() } else { weekday(dates[i].as_str()?) }, code: num(&codes, i)? as u32, day: true, low: num(&low, i)?, high: num(&high, i)? })
+        Some(Ahead { name: if i == 0 { crate::lang::t("Today").into() } else { weekday(dates[i].as_str()?) }, code: num(&codes, i)? as u32, day: true, low: num(&low, i)?, high: num(&high, i)? })
     });
     Some(Forecast { hours: hours.collect(), days: days.collect() })
 }
@@ -103,15 +103,15 @@ pub fn parse_now(json: &[u8]) -> Option<Weather> {
 /// A weather code (WMO) in words.
 pub fn describe(code: u32) -> &'static str {
     match crate::cards::signs::sign(code) {
-        Sign::Clear => "Clear",
-        Sign::MostlyClear => "Mostly clear",
-        Sign::PartlyCloudy => "Partly cloudy",
-        Sign::Cloudy => "Cloudy",
-        Sign::Fog => "Fog",
-        Sign::Drizzle => "Drizzle",
-        Sign::Rain => "Rain",
-        Sign::Snow => "Snow",
-        Sign::Thunder => "Thunderstorm",
+        Sign::Clear => crate::lang::t("Clear"),
+        Sign::MostlyClear => crate::lang::t("Mostly clear"),
+        Sign::PartlyCloudy => crate::lang::t("Partly cloudy"),
+        Sign::Cloudy => crate::lang::t("Cloudy"),
+        Sign::Fog => crate::lang::t("Fog"),
+        Sign::Drizzle => crate::lang::t("Drizzle"),
+        Sign::Rain => crate::lang::t("Rain"),
+        Sign::Snow => crate::lang::t("Snow"),
+        Sign::Thunder => crate::lang::t("Thunderstorm"),
     }
 }
 
@@ -370,11 +370,11 @@ impl Widget for WeatherWidget {
         let (temp, word, range) = self.words();
         // Without a reading: a short message in place of the temperature.
         let message = if l.city.is_empty() {
-            Some("Set city")
+            Some(crate::lang::t("Set city"))
         } else if l.unknown {
-            Some("City not found")
+            Some(crate::lang::t("City not found"))
         } else if l.now.is_none() {
-            Some(if l.stale { "Can't update" } else { "Loading\u{2026}" })
+            Some(if l.stale { crate::lang::t("Can't update") } else { crate::lang::t("Loading\u{2026}") })
         } else {
             None
         };
@@ -382,21 +382,21 @@ impl Widget for WeatherWidget {
         if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
             let value = match message {
-                Some("City not found") => "No city",
-                Some("Can't update") => "Offline",
+                Some(m) if m == crate::lang::t("City not found") => crate::lang::t("No city"),
+                Some(m) if m == crate::lang::t("Can't update") => crate::lang::t("Offline"),
                 Some(m) => m,
                 None => &temp,
             };
             if l.now.is_none() { return super::paint::rail_tile(ctx, surface, icon, Face::Emoji, value, 0); }
             let sky = l.now.map_or(super::paint::Detail::Plain, |w| super::paint::Detail::Sky(w.code, w.is_day));
             return super::paint::rail_details(ctx, surface, "", Face::Text, value, 0, sky,
-                &[(&l.city, &word), ("High / low", &range)]);
+                &[(&l.city, &word), (crate::lang::t("High / low"), &range)]);
         }
         if let (Some(look), Some(now), None) = (ctx.cfg.dock_look(), l.now, message) {
             use crate::cards::win::{chips, next_change};
             let chip = chips::Chip::Weather {
                 code: now.code, day: now.is_day, temp: temp.clone(), word: word.clone(), old: l.stale,
-                range: format!("High {}, low {}", degrees(now.high), degrees(now.low)),
+                range: crate::lang::tf("High {}, low {}", &[&(degrees(now.high)), &(degrees(now.low))]),
                 hint: next_change(now.code, &l.ahead.hours),
                 brief: format!("H:{} L:{}", degrees(now.high), degrees(now.low)),
                 hours: l.ahead.hours.iter().take(5).cloned().collect(),
@@ -490,14 +490,14 @@ impl Widget for WeatherWidget {
                     day: w.is_day,
                     hours: self.look.ahead.hours.clone(),
                     days: self.look.ahead.days.clone(),
-                    note: self.look.stale.then(|| "Couldn't update just now".into()),
+                    note: self.look.stale.then(|| crate::lang::t("Couldn't update just now").into()),
                     bare: self.glass,
                 };
                 vec![Entry::Card { id: None, card: crate::cards::Card::Weather(card) }]
             }
-            None => vec![Entry::Header(self.look.city.clone()), Entry::Label("Waiting for the weather\u{2026}".into())],
+            None => vec![Entry::Header(self.look.city.clone()), Entry::Label(crate::lang::t("Waiting for the weather\u{2026}").into())],
         };
-        (e, Some("Open the forecast"))
+        (e, Some(crate::lang::t("Open the forecast")))
     }
 
     fn click(&mut self, _zone: usize) {
@@ -520,18 +520,18 @@ impl Widget for WeatherWidget {
     fn tip(&self, _zone: usize) -> String {
         let l = &self.look;
         if l.city.is_empty() {
-            return "Weather: click to choose a city".into();
+            return crate::lang::t("Weather: click to choose a city").into();
         }
         if l.unknown {
-            return format!("Couldn't find \u{201C}{}\u{201D}: click to change it", l.city);
+            return crate::lang::tf("Couldn't find \u{201C}{}\u{201D}: click to change it", &[&(l.city)]);
         }
         if l.now.is_none() {
-            return format!("Weather for {}", l.city);
+            return crate::lang::tf("Weather for {}", &[&(l.city)]);
         }
         let (temp, word, range) = self.words();
         let mut t = format!("{word} \u{B7} {temp} \u{B7} {range} \u{B7} {}", l.city);
         if l.stale {
-            t.push_str(" \u{B7} couldn't update");
+            t.push_str(crate::lang::t(" \u{B7} couldn't update"));
         }
         t
     }
