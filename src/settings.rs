@@ -812,7 +812,7 @@ struct Pictures {
     wall: Option<(RECT, std::sync::Arc<std::sync::OnceLock<crate::mica::Picture>>)>,
     made: Option<(PictureKey, Vec<ID2D1Bitmap1>)>,
     /// The widget styles: their size, scale, light or dark and accent, and the pictures.
-    styles: Option<((u32, u32, f32, bool, [u8; 3], bool), Vec<ID2D1Bitmap1>)>,
+    styles: Option<((u32, u32, f32, bool, [u8; 3], bool, bool), Vec<ID2D1Bitmap1>)>,
 }
 
 struct SettingsArtwork {
@@ -2350,7 +2350,9 @@ impl Settings {
         let (w, h) = ((r.right - r.left).round().max(1.0) as u32, (r.bottom - r.top).round().max(1.0) as u32);
         let (_, accent) = theme();
         let light = self.document.cfg.glass().light;
-        let key = (w, h, self.s, light, [accent.r, accent.g, accent.b].map(|v| (v * 255.0) as u8), liquid);
+        // (With the bar on, the widgets the pictures show are the bar's.)
+        let bar = self.document.cfg.bar();
+        let key = (w, h, self.s, light, [accent.r, accent.g, accent.b].map(|v| (v * 255.0) as u8), liquid, bar);
         if self.art.pictures.styles.as_ref().is_some_and(|m| m.0 == key) {
             return Ok(());
         }
@@ -2366,7 +2368,7 @@ impl Settings {
                 ctx.SetDpi(96.0, 96.0);
                 ctx.BeginDraw();
                 ctx.show_bitmap(&under, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
-                let drawn = crate::cards::win::chips::example(&ctx, &self.art.dwrite, style, (w as f32, h as f32), self.s, !light, accent);
+                let drawn = crate::cards::win::chips::example(&ctx, &self.art.dwrite, style, (w as f32, h as f32), self.s, !light, accent, bar);
                 let ended = ctx.EndDraw(None, None);
                 ctx.SetTarget(None::<&ID2D1Image>);
                 drawn?;
@@ -5100,11 +5102,16 @@ mod tests {
         let mut sorted = seen.clone();
         sorted.sort();
         let mut want = ALL_KEYS.to_vec();
-        // (These three are for the other glass types, and the last for a dock without the bar.)
-        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style" | "liquid_widgets" | "wp_from" | "wp_store"));
-        let mut barless = liquid();
-        barless.appearance.top_bar = false;
-        assert!(View { cfg: &barless, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "liquid_widgets");
+        // (These three are for the other glass types.)
+        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style" | "wp_from" | "wp_store"));
+        // Colour or glass: for liquid glass's widgets in a dock at the bottom or in the bar, not
+        // for a dock on a side by itself (its widgets have one look).
+        for (bar, edge, there) in [(true, crate::config::Edge::Bottom, true), (true, crate::config::Edge::Left, true), (false, crate::config::Edge::Bottom, true), (false, crate::config::Edge::Left, false)] {
+            let mut c = liquid();
+            (c.appearance.top_bar, c.layout.dock_edge) = (bar, edge);
+            let page = View { cfg: &c, startup: true, displays: &[] }.page(WIDGETS_PAGE);
+            assert_eq!(page.sections[0].rows[0].key == "liquid_widgets", there, "{bar} {edge:?}");
+        }
         let other = Config::default();
         assert!(View { cfg: &other, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "widget_style");
         let background = View { cfg: &other, startup: true, displays: &[] }.page(0).cards.swap_remove(2);

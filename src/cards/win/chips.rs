@@ -896,9 +896,9 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
 
 /// A picture `size` pixels big (`s` to a DIP) of the look: some widgets in a dock with a panel
 /// over them, on whatever is there.
-pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, size: (f32, f32), s: f32, dark: bool, accent: D2D1_COLOR_F) -> Result<()> {
+pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, size: (f32, f32), s: f32, dark: bool, accent: D2D1_COLOR_F, bar: bool) -> Result<()> {
     if soft(look) {
-        return soft_example(ctx, dwrite, look, size, s, dark, accent);
+        return soft_example(ctx, dwrite, look, size, s, dark, accent, bar);
     }
     let (w, h) = (size.0 / s, size.1 / s);
     let wave = |from: f32, by: f32, step: f32| -> Vec<f32> { (0..60).map(|i| from + by * ((i as f32 * step).sin() + (i as f32 * step * 2.7).sin() * 0.6)).collect() };
@@ -964,7 +964,7 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
 }
 
 /// `example` for liquid glass's two looks: its own widgets, and a panel of the kind they open.
-fn soft_example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, size: (f32, f32), s: f32, dark: bool, accent: D2D1_COLOR_F) -> Result<()> {
+fn soft_example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, size: (f32, f32), s: f32, dark: bool, accent: D2D1_COLOR_F, bar: bool) -> Result<()> {
     use crate::cards::Card;
     let (w, h) = (size.0 / s, size.1 / s);
     let wave = |from: f32, by: f32, step: f32| -> Vec<f32> { (0..60).map(|i| from + by * ((i as f32 * step).sin() + (i as f32 * step * 2.7).sin() * 0.6)).collect() };
@@ -993,32 +993,39 @@ fn soft_example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, s
             pen.fill(r, round, &pen.brush(ground, a)?.cast()?);
             Ok(())
         };
-        let mut x = (w / k - total) / 2.0;
-        let y = (h - 8.0) / k - high;
-        for (i, (chips, each)) in islands.iter().enumerate() {
-            let glass = rect(x, y, x + wide(i), y + high);
-            pill(&small, &on, glass, 20.0, alpha)?;
-            small.rounded(glass, 20.0, || {
-                super::soft::under(&on, look, chips, glass, &[])?;
-                let mut cx = x + pad;
-                for c in chips {
-                    let place = super::soft::Place { r: rect(cx, y, cx + each, y + high), pill: glass, alone: chips.len() == 1 };
-                    super::soft::chip(&on, look, c, &place, &mut |_, on| if on { 1.0 } else { 0.0 })?;
-                    cx += each;
-                }
-                Ok(())
-            })?;
-            x += wide(i) + between;
-        }
+        // The widgets: in the dock along the bottom, or in the bar along the top. The room they
+        // leave for the panel is between `from` and `to`.
+        let (from, to) = if bar {
+            (example_bar(ctx, &small, look, w, h, s, dark)?, h - 8.0)
+        } else {
+            let mut x = (w / k - total) / 2.0;
+            let y = (h - 8.0) / k - high;
+            for (i, (chips, each)) in islands.iter().enumerate() {
+                let glass = rect(x, y, x + wide(i), y + high);
+                pill(&small, &on, glass, 20.0, alpha)?;
+                small.rounded(glass, 20.0, || {
+                    super::soft::under(&on, look, chips, glass, &[])?;
+                    let mut cx = x + pad;
+                    for c in chips {
+                        let place = super::soft::Place { r: rect(cx, y, cx + each, y + high), pill: glass, alone: chips.len() == 1 };
+                        super::soft::chip(&on, look, c, &place, &mut |_, on| if on { 1.0 } else { 0.0 })?;
+                        cx += each;
+                    }
+                    Ok(())
+                })?;
+                x += wide(i) + between;
+            }
+            (8.0, h - 8.0 - high * k - 16.0)
+        };
         // The panel over it.
         let cards = [
             Card::Graph { symbol: Symbol::Processor, title: crate::lang::t("Processor").into(), value: "29%".into(), room: "100%", detail: String::new(), points: wave(0.32, 0.13, 0.5), top: 1.0, shown: 1.0, color: super::soft::colour(Symbol::Processor) },
             Card::Graph { symbol: Symbol::Memory, title: crate::lang::t("Memory").into(), value: "42%".into(), room: "100%", detail: crate::lang::t("13.4 of 32 GB").into(), points: wave(0.42, 0.02, 0.2), top: 1.0, shown: 1.0, color: super::soft::colour(Symbol::Memory) },
         ];
         let (pw, ph) = (302.0, 36.0 + cards.iter().map(|c| c.height() + 6.0).sum::<f32>());
-        let pk = ((h - 8.0 - high * k - 16.0) / ph).min((w - 20.0) / pw);
+        let pk = ((to - from) / ph).min((w - 20.0) / pw);
         let big = Pen { ctx, dwrite, s: s * pk, dark, accent };
-        let (px, py) = ((w - pw * pk) / 2.0, 8.0);
+        let (px, py) = ((w - pw * pk) / 2.0, from);
         let mut was = Matrix3x2::default();
         ctx.GetTransform(&mut was);
         ctx.SetTransform(&(Matrix3x2::translation(px * s, py * s) * was));
@@ -1039,6 +1046,49 @@ fn soft_example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, s
         ctx.SetTransform(&was);
         drawn
     }
+}
+
+/// The top of `soft_example` with the bar on: a piece of the bar, with widgets in their capsules,
+/// coloured or see-through, as `topbar` draws them. Says how far down the panel can start.
+fn example_bar(ctx: &ID2D1DeviceContext, pen: &Pen, look: Look, w: f32, h: f32, s: f32, dark: bool) -> Result<f32> {
+    use crate::topbar::{capsule, CAPSULE_PAD, HEIGHT, PILL};
+    use crate::widgets::WidgetId;
+    // Each capsule: whose it is, and what it says.
+    let capsules: [(WidgetId, &[(Symbol, &str)]); 3] = [
+        (WidgetId::Weather, &[(Symbol::CloudSun, "14\u{B0}")]),
+        (WidgetId::Resources, &[(Symbol::Processor, "29%"), (Symbol::Memory, "42%")]),
+        (WidgetId::Battery, &[(Symbol::Mouse, "46%"), (Symbol::Headphones, "78%")]),
+    ];
+    let (each, between) = (52.0, 6.0);
+    let wide = |n: usize| each * n as f32 + 2.0 * CAPSULE_PAD;
+    let total: f32 = capsules.iter().map(|c| wide(c.1.len())).sum::<f32>() + between * (capsules.len() - 1) as f32;
+    let k = (w / (total + 16.0)).min(h * 0.17 / HEIGHT);
+    let pen = Pen { s: s * k, ..*pen };
+    let across = w / k;
+    let ground = if dark { (0.10, 0.10, 0.14) } else { (0.95, 0.95, 0.97) };
+    pen.fill(rect(0.0, 0.0, across, HEIGHT), 0.0, &pen.brush(ground, 0.45)?.cast()?);
+    let dark_words = !dark;
+    let coloured = look == Look::Soft;
+    let mut x = (across - total) / 2.0;
+    let top = (HEIGHT - PILL) / 2.0;
+    for (id, items) in capsules {
+        let pill = rect(x, top, x + wide(items.len()), top + PILL);
+        let (fill, rim) = capsule(id, coloured, dark_words);
+        let brush = |c: D2D1_COLOR_F| pen.brush((c.r, c.g, c.b), c.a);
+        pen.fill(rect(pill.left - 0.5, pill.top - 0.5, pill.right + 0.5, pill.bottom + 0.5), PILL / 2.0 + 0.5, &brush(rim)?.cast()?);
+        pen.fill(pill, PILL / 2.0, &brush(fill)?.cast()?);
+        // White on a colour of its own.
+        let ink = if coloured || !dark_words { (1.0, 1.0, 1.0) } else { (0.05, 0.1, 0.14) };
+        let mut cx = x + CAPSULE_PAD;
+        for (symbol, value) in items {
+            let sign = rect(cx, top, cx + 18.0, top + PILL);
+            crate::symbols::draw(ctx, *symbol, pen.px(sign), 14.0 * pen.s, &pen.brush(ink, 0.96)?.cast()?)?;
+            pen.text(value, rect(cx + 21.0, top, cx + each, top + PILL), 12.0, 600, -1, ink, 0.96)?;
+            cx += each;
+        }
+        x += wide(items.len()) + between;
+    }
+    Ok(HEIGHT * k + 6.0)
 }
 
 /// A reading that's close to its most: amber, then red.

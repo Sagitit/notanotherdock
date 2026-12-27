@@ -33,8 +33,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 // Sizes in DIPs.
-const HEIGHT: f32 = 30.0;
-const PILL: f32 = 24.0;
+pub(crate) const HEIGHT: f32 = 30.0;
+pub(crate) const PILL: f32 = 24.0;
 const SIDE: f32 = 8.0;
 const FONT: f32 = 13.0;
 /// The longest an app's name gets before it's cut short.
@@ -260,7 +260,7 @@ enum Mark {
 
 /// The colour of the bar's letters and symbols (red, green, blue, opacity), dark or white.
 /// How far a widget's capsule reaches past what it says (at 100% scaling).
-const CAPSULE_PAD: f32 = 7.0;
+pub(crate) const CAPSULE_PAD: f32 = 7.0;
 
 /// An item drawn for widget `id`: they're named after it, one for each of its parts.
 fn of_widget(name: &str, id: WidgetId) -> bool {
@@ -268,7 +268,7 @@ fn of_widget(name: &str, id: WidgetId) -> bool {
 }
 
 /// What fills a widget's capsule, and its edge. `dark_words`: the bar's letters are dark.
-fn capsule(id: WidgetId, coloured: bool, dark_words: bool) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
+pub(crate) fn capsule(id: WidgetId, coloured: bool, dark_words: bool) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
     let c = |r: f32, g: f32, b: f32, a: f32| D2D1_COLOR_F { r, g, b, a };
     match (coloured, dark_words) {
         // As on the dock: the sky for the weather, graphite for the rest.
