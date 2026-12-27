@@ -962,8 +962,10 @@ impl Dock {
                 self.visit(VISIT_LEAVE, 0);
                 return;
             }
+            // (Without a change of the window in front: a card whose menu was used is that window,
+            // and hiding it the plain way hands the front to another, which ends the drag.)
             unsafe {
-                let _ = ShowWindow(card_window, SW_HIDE);
+                let _ = SetWindowPos(card_window, None, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
             crate::calendar::desktop::dock_resized();
             return;
