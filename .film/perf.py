@@ -160,6 +160,7 @@ def bar_film(which):
         sheet = Image.new("RGB", (w_ * 2, h_ * ((len(keep) + 1) // 2)), "white")
         for i, f in enumerate(keep):
             sheet.paste(f, ((i % 2) * w_, (i // 2) * h_)); ImageDraw.Draw(sheet).text(((i % 2) * w_ + 2, (i // 2) * h_ + h_ - 12), str(i), fill="red")
+        print("Z PERF", which, "hold", open(r"D:\\hold.txt").read(), "part", l, t, r, b, flush=True)
         send(f"{which}-barfilm", sheet)
     except Exception: traceback.print_exc()
     stop(p)
@@ -199,16 +200,4 @@ def covered(which, look, **more):
     except Exception: traceback.print_exc()
     stop(p)
 os.environ["DEVS"] = "Keyboard:76:0,MX Master:42:1,AirPods Pro:18:0"
-for w in WHICH:
-    covered(w, "color"); covered(w, "color", top_bar=True)
 for w in WHICH: bar_film(w)
-for w in WHICH: settings_still(w, "board")
-for w in WHICH: startup(w)
-for w in WHICH:
-    for look in ("color", "board"): stretch_stocks(w, look)
-for w in WHICH: edit(w, "color")
-for w in WHICH:
-    rest(w, "plain", **look_of("color"))
-    rest(w, "widgets", **dict(look_of("color"), weather=True, stocks=True, resources=True, battery_hub=True, claude_usage=True, codex_usage=True, now_playing=True, top_bar=True, clock_seconds=True))
-for w in WHICH: churn(w)
-logs(r"D:\out\afterc")

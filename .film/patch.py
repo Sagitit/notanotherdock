@@ -91,3 +91,5 @@ sub("src/widgets/battery.rs", "fn read_devices() -> Option<Vec<Device>> {", '''f
         return Some(set.split(',').filter_map(|d| { let mut f = d.split(':'); let (n, p, c) = (f.next()?, f.next()?.parse().ok()?, f.next()? == "1");
             Some(Device { id: n.into(), name: n.into(), percent: p, charging: c, kind: kind(n), hidden: false }) }).collect());
     }''')
+sub("src/topbar.rs", "        self.held = Some(Held { part, key, from, grip:", '''        let _ = std::fs::write("D:\\\\hold.txt", format!("x={x} l={} r={} stretch={} sizes={:?}", r.left, r.right, stretch.is_some(), stretch.as_ref().map(|s| s.sizes)));
+        self.held = Some(Held { part, key, from, grip:''')
