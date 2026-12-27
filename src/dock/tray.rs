@@ -138,7 +138,27 @@ impl Dock {
         // is light work for Windows in every frame; the bend it did itself wasn't).
         if !self.cfg.layout.dock_edge.side() {
             let body = self.copy_body(plate, mask, &liquid.visual.cast()?)?;
-            crate::lens::add(c, self.hwnd, plate, &body, crate::lens::Kind::Dock, r, s, &[&self.gfx.root]);
+            // The bend for while the dock widens or slides: Windows draws it, until the lens's
+            // picture is on the piece again. (Beyond the window's edge there's nothing to pull
+            // in: the flat copy shows there.)
+            let size = plate.Size()?;
+            let (band, out) = crate::lens::moving_rim(r, size.X.max(4.0 * r), size.Y.max(4.0 * r), s, self.cfg.appearance.liquid_bend);
+            let edge = (|| -> Result<SpriteVisual> {
+                let patch = c.CreateVisualSurface()?;
+                patch.SetSourceVisual(&liquid.visual)?;
+                for (prop, expr) in [
+                    ("SourceOffset", format!("Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41 - {out} * p.TransformMatrix._11, w.Offset.Y + p.Offset.Y + p.TransformMatrix._42 - {out} * p.TransformMatrix._22)")),
+                    ("SourceSize", format!("Vector2((p.Size.X + {0}) * p.TransformMatrix._11, (p.Size.Y + {0}) * p.TransformMatrix._22)", 2.0 * out)),
+                ] {
+                    let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
+                    ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
+                    ex.SetReferenceParameter(&HSTRING::from("w"), &self.gfx.root)?;
+                    patch.StartAnimation(&HSTRING::from(prop), &ex)?;
+                }
+                crate::gfx::rim(c, plate, &patch, band, out, mask)
+            })();
+            let edge = edge.inspect_err(|e| crate::health::log(&format!("liquid glass: the dock's edge can't bend on the move: {}", e.message()))).ok();
+            crate::lens::add(c, self.hwnd, plate, &body, edge, crate::lens::Kind::Dock, r, s, &[&self.gfx.root]);
             return Ok(());
         }
         let patch = c.CreateVisualSurface()?;

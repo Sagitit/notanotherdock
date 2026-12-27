@@ -85,13 +85,25 @@ struct Optics {
     shade: [f32; 4],
 }
 
+/// The bevel's width: as wide as the corner is round, within reason, and never past the middle.
+/// (Small pieces get a band wide enough to see.)
+fn band(radius: f32, half: f32, s: f32) -> f32 {
+    (radius.min(half).max(0.0) * 0.9).clamp(12.0 * s, 24.0 * s).min(half).max(1.0)
+}
+
+/// The bend Windows draws for a piece `w` by `h` while the lens's picture isn't on it: the band it
+/// lies in, and how far out from under the glass the rim shows what's there (about what the lens
+/// does across that band).
+pub fn moving_rim(radius: f32, w: f32, h: f32, s: f32, bend: f32) -> (f32, f32) {
+    let band = band(radius, w.min(h) * 0.5, s);
+    (band, (0.4 * band * 1.3 * bent(bend)).min(band))
+}
+
 /// Everything about how a piece `w` by `h`, with corners `radius` round, is drawn at scale `s`.
 fn optics(kind: Kind, look: Look, radius: f32, w: f32, h: f32, s: f32) -> Optics {
     let half = w.min(h) * 0.5;
     let radius = radius.min(half).max(0.0);
-    // The bevel: as wide as the corner is round, within reason, and never past the middle. (Small
-    // pieces get a band wide enough to see.)
-    let band = (radius * 0.9).clamp(12.0 * s, 24.0 * s).min(half).max(1.0);
+    let band = band(radius, half, s);
     let thick = band * 1.3 * bent(look.bend);
     let own = matches!(kind, Kind::Dock | Kind::Bar);
     let light = if own { look.light } else { look.panels_light };
@@ -159,6 +171,8 @@ struct Piece {
     part: Part,
     /// Where the picture was drawn for (X, Y, W, H), which its showing is tied to.
     drawn_for: Option<CompositionPropertySet>,
+    /// The bend Windows draws itself, under the lens's picture.
+    rim: Option<SpriteVisual>,
     sprite: SpriteVisual,
     nine: CompositionNineGridBrush,
     surface: CompositionDrawingSurface,
@@ -211,12 +225,18 @@ pub fn set_look(looks: [Look; PARTS]) {
 /// Gives the piece of glass `host`, whose live copy of the screen is `body`, a lens: its picture
 /// of the bent rim lies just over `body`, under the tint and the lit edge. `radius`: its corners
 /// (px). `under`: what `host` hangs from that may move it in the window (its window's whole picture,
-/// a panel it lies in).
+/// a panel it lies in). `rim`: the bend Windows draws itself (see `gfx::rim`), which shows
+/// whenever the lens's picture isn't where the piece is, so the edge stays bent on the move.
 #[allow(clippy::too_many_arguments)]
-pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisual, kind: Kind, radius: f32, s: f32, under: &[&ContainerVisual]) {
+pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisual, rim: Option<SpriteVisual>, kind: Kind, radius: f32, s: f32, under: &[&ContainerVisual]) {
     // Glass made anew (a new look, say) replaces its old lens and keeps its place.
     let was = remove(host);
-    if FAILED.get() || crate::access::opaque() {
+    if crate::access::opaque() {
+        return;
+    }
+    // (In with the glass even if no lens comes: the edge is bent either way.)
+    let rim = rim.filter(|r| host.Children().and_then(|k| k.InsertAbove(r, body)).is_ok());
+    if FAILED.get() {
         return;
     }
     let made = (|| -> Result<Piece> {
@@ -237,14 +257,18 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
         sprite.SetSize(crate::gfx::v2(2.0 * m, 2.0 * m))?;
         sprite.SetOffset(crate::gfx::v3(-m, -m, 0.0))?;
         sprite.SetIsVisible(false)?;
-        host.Children()?.InsertAbove(&sprite, body)?;
+        match &rim {
+            Some(rim) => host.Children()?.InsertAbove(&sprite, rim)?,
+            None => host.Children()?.InsertAbove(&sprite, body)?,
+        }
         // (A capsule on the top bar stays where it is.)
-        let drawn_for = (kind != Kind::Bar).then(|| tie(c, &sprite, host, under)).transpose()?;
+        let drawn_for = (kind != Kind::Bar).then(|| tie(c, &sprite, rim.as_ref(), host, under)).transpose()?;
         Ok(Piece {
             host: host.clone(),
             hwnd: hwnd.0 as isize,
             part: Part::of(hwnd),
             drawn_for,
+            rim,
             sprite,
             nine,
             surface,
@@ -280,13 +304,16 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
 const NEAR: f32 = 1.0;
 const GONE: f32 = 4.0;
 
-/// Has `sprite` show only while `host` is where, and as big as, its picture was drawn for. The
-/// compositor sees to it in every picture, whatever moves the piece.
-fn tie(c: &Compositor, sprite: &SpriteVisual, host: &ContainerVisual, under: &[&ContainerVisual]) -> Result<CompositionPropertySet> {
+/// Has `sprite` show only while `host` is where, and as big as, its picture was drawn for, and
+/// `rim` only while it doesn't. The compositor sees to it in every picture, whatever moves the
+/// piece.
+fn tie(c: &Compositor, sprite: &SpriteVisual, rim: Option<&SpriteVisual>, host: &ContainerVisual, under: &[&ContainerVisual]) -> Result<CompositionPropertySet> {
     let drawn_for = c.CreatePropertySet()?;
     for name in ["X", "Y", "W", "H"] {
         drawn_for.InsertScalar(&HSTRING::from(name), -100_000.0)?;
     }
+    // (How far the picture has faded in.)
+    drawn_for.InsertScalar(&HSTRING::from("F"), 1.0)?;
     let shift = |axis: &str, at: &str, m: &str| {
         let carried: String = (0..under.len()).map(|i| format!("u{i}.Offset.{axis} + ")).collect();
         format!("Abs({carried}p.Offset.{axis} + p.TransformMatrix.{m} - q.{at})")
@@ -296,13 +323,17 @@ fn tie(c: &Compositor, sprite: &SpriteVisual, host: &ContainerVisual, under: &[&
         shift("X", "X", "_41"),
         shift("Y", "Y", "_42"),
     );
-    let shows = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Clamp(({GONE:.1} - {far}) / {:.1}, 0, 1)", GONE - NEAR)))?;
-    shows.SetReferenceParameter(&HSTRING::from("p"), host)?;
-    shows.SetReferenceParameter(&HSTRING::from("q"), &drawn_for)?;
-    for (i, carrier) in under.iter().enumerate() {
-        shows.SetReferenceParameter(&HSTRING::from(format!("u{i}")), *carrier)?;
+    let shows = format!("q.F * Clamp(({GONE:.1} - {far}) / {:.1}, 0, 1)", GONE - NEAR);
+    for (sprite, expr) in [(Some(sprite), shows.clone()), (rim, format!("1 - {shows}"))] {
+        let Some(sprite) = sprite else { continue };
+        let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
+        ex.SetReferenceParameter(&HSTRING::from("p"), host)?;
+        ex.SetReferenceParameter(&HSTRING::from("q"), &drawn_for)?;
+        for (i, carrier) in under.iter().enumerate() {
+            ex.SetReferenceParameter(&HSTRING::from(format!("u{i}")), *carrier)?;
+        }
+        sprite.StartAnimation(&HSTRING::from("Opacity"), &ex)?;
     }
-    sprite.StartAnimation(&HSTRING::from("Opacity"), &shows)?;
     Ok(drawn_for)
 }
 
@@ -315,6 +346,9 @@ fn remove(host: &ContainerVisual) -> Option<Rc<Piece>> {
     })?;
     if let Ok(children) = host.Children() {
         let _ = children.Remove(&piece.sprite);
+        if let Some(rim) = &piece.rim {
+            let _ = children.Remove(rim);
+        }
     }
     Some(piece)
 }
@@ -347,6 +381,9 @@ pub fn show(host: &ContainerVisual, visible: bool) {
         if let Some(p) = p.borrow().iter().find(|p| p.host == *host) {
             p.hidden.set(!visible);
             let _ = p.sprite.SetIsVisible(visible && p.drawn.get());
+            if let Some(rim) = &p.rim {
+                let _ = rim.SetIsVisible(visible);
+            }
         }
     });
 }
@@ -424,11 +461,31 @@ pub fn panel_at(hwnd: HWND, rect: [f32; 4]) {
 }
 
 impl Piece {
+    /// Its picture is for somewhere else than where it is: the compositor's own bend shows.
+    fn unplaced(&self) {
+        if let Some(drawn_for) = &self.drawn_for {
+            let _ = drawn_for.InsertScalar(&HSTRING::from("X"), -100_000.0);
+        }
+    }
+
+    /// Fades the new picture in over the compositor's own bend, gently enough not to be seen.
+    fn fade_in(&self) {
+        let Some(drawn_for) = &self.drawn_for else { return };
+        let _ = (|| -> Result<()> {
+            let fade = drawn_for.Compositor()?.CreateScalarKeyFrameAnimation()?;
+            fade.InsertKeyFrame(0.0, 0.0)?;
+            fade.InsertKeyFrame(1.0, 1.0)?;
+            fade.SetDuration(windows::Foundation::TimeSpan { Duration: FADE_IN.as_nanos() as i64 / 100 })?;
+            drawn_for.StartAnimation(&HSTRING::from("F"), &fade)
+        })();
+    }
+
     /// Throws its picture away: it's of something that may be gone.
     fn forget(&self) {
         if !self.drawn.replace(false) {
             return;
         }
+        self.unplaced();
         let _ = self.sprite.SetIsVisible(false);
         self.painted.set(None);
         self.due.set(false);
@@ -469,6 +526,8 @@ pub struct Screen<'a> {
 /// A piece that just moved is drawn once it has stayed put this long, past the end of any glide
 /// (its picture goes with it meanwhile): drawing during a movement costs the screen a frame.
 const SETTLE: Duration = Duration::from_millis(100);
+/// How long the lens's picture takes to fade in once it's drawn anew.
+const FADE_IN: Duration = Duration::from_millis(120);
 
 /// Draws the pictures that are out of date, for the pieces on `screen`'s display: all of window
 /// `changed`'s (something changed behind it), and any that rest somewhere new. True while some
@@ -533,8 +592,13 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
         }
         // On the move: drawn again once it rests (its picture is out of sight until then).
         if painted.is_some_and(|(was, l)| l == look && was != under) && piece.changed.get().elapsed() < SETTLE {
-            // (The window it's on may be what moves, which the compositor can't see.)
-            let _ = piece.sprite.SetIsVisible(false);
+            // (The window it's on may be what moves, which the compositor can't see. Its picture
+            // counts for nowhere now, so that it's drawn again even back where it was.)
+            piece.unplaced();
+            if piece.drawn_for.is_none() {
+                let _ = piece.sprite.SetIsVisible(false);
+            }
+            piece.painted.set(Some(([i32::MIN; 4], look)));
             waiting = true;
             continue;
         }
@@ -552,6 +616,10 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
         if let (Kind::Card, Some(drawn_for), Some(at)) = (piece.kind, &piece.drawn_for, piece.at.get()) {
             let _ = drawn_for.InsertScalar(&HSTRING::from("X"), at[0]);
             let _ = drawn_for.InsertScalar(&HSTRING::from("Y"), at[1]);
+        }
+        // (Not when only what's behind it changed.)
+        if painted.is_none_or(|(was, _)| was != under) {
+            piece.fade_in();
         }
         piece.painted.set(Some((under, look)));
         piece.drawn.set(true);

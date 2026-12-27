@@ -3599,14 +3599,28 @@ fn follow_corners(c: &Compositor, nine: &CompositionNineGridBrush, corners: &Com
 /// on (`inside`). The bent rim is the lens's, drawn over it.
 fn copy_of(gfx: &Gfx, panel: &ContainerVisual, inside: Option<&ContainerVisual>, area: &crate::liquid::Area, mask: &CompositionBrush) -> Result<CompositionBrush> {
     let c = &gfx.compositor;
+    let patch = patch_of(gfx, panel, inside, area, 0.0)?;
+    let picture = c.CreateSurfaceBrushWithSurface(&patch)?;
+    picture.SetStretch(CompositionStretch::Fill)?;
+    let shaped = c.CreateMaskBrush()?;
+    shaped.SetSource(&picture)?;
+    shaped.SetMask(mask)?;
+    shaped.cast()
+}
+
+/// What `area` has behind `panel`, and `out` pixels further all round, wherever the panel goes.
+fn patch_of(gfx: &Gfx, panel: &ContainerVisual, inside: Option<&ContainerVisual>, area: &crate::liquid::Area, out: f32) -> Result<CompositionVisualSurface> {
+    let c = &gfx.compositor;
     let patch = c.CreateVisualSurface()?;
     patch.SetSourceVisual(&area.visual)?;
     let on = if inside.is_some() { "o.Offset" } else { "Vector2(0, 0)" };
     // (And with the whole window's picture, which slides a panel in from the side.)
     let at = format!(
-        "Vector2(r.Offset.X + w.Offset.X + {on}.X + p.Offset.X + p.CenterPoint.X * (1 - p.Scale.X), r.Offset.Y + w.Offset.Y + {on}.Y + p.Offset.Y + p.CenterPoint.Y * (1 - p.Scale.Y))"
+        "Vector2(r.Offset.X + w.Offset.X + {on}.X + p.Offset.X + p.CenterPoint.X * (1 - p.Scale.X) + {pad} - {out} * p.Scale.X, r.Offset.Y + w.Offset.Y + {on}.Y + p.Offset.Y + p.CenterPoint.Y * (1 - p.Scale.Y) + {pad} - {out} * p.Scale.Y)",
+        pad = area.pad,
     );
-    for (prop, expr) in [("SourceOffset", at.as_str()), ("SourceSize", "Vector2(Max(p.Size.X * p.Scale.X, 1), Max(p.Size.Y * p.Scale.Y, 1))")] {
+    let size = format!("Vector2(Max((p.Size.X + {0}) * p.Scale.X, 1), Max((p.Size.Y + {0}) * p.Scale.Y, 1))", 2.0 * out);
+    for (prop, expr) in [("SourceOffset", at.as_str()), ("SourceSize", size.as_str())] {
         let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
         ex.SetReferenceParameter(&HSTRING::from("p"), panel)?;
         if prop == "SourceOffset" {
@@ -3618,12 +3632,7 @@ fn copy_of(gfx: &Gfx, panel: &ContainerVisual, inside: Option<&ContainerVisual>,
         }
         patch.StartAnimation(&HSTRING::from(prop), &ex)?;
     }
-    let picture = c.CreateSurfaceBrushWithSurface(&patch)?;
-    picture.SetStretch(CompositionStretch::Fill)?;
-    let shaped = c.CreateMaskBrush()?;
-    shaped.SetSource(&picture)?;
-    shaped.SetMask(mask)?;
-    shaped.cast()
+    Ok(patch)
 }
 
 /// Bends `patch`, the picture behind `piece` less `depth` pixels all round, like the rounded edge
@@ -3690,6 +3699,20 @@ fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurfac
         flat.cast()
     };
     crate::effects::split_masked(c, &[color(1.0 + FRINGE)?, color(1.0)?, color(1.0 - FRINGE)?], mask)?.cast()
+}
+
+/// The bend Windows draws itself round a lensed piece of glass: `patch`, a picture of what's
+/// behind `piece` and `out` pixels further all round, drawn into it, so that the band `band` wide
+/// inside its edge shows what's just outside, pulled in. It costs nothing but while it shows, and
+/// goes wherever the piece goes (see `lens::add`).
+pub fn rim(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, out: f32, mask: &CompositionBrush) -> Result<SpriteVisual> {
+    let bent = c.CreateMaskBrush()?;
+    bent.SetSource(&stretched(c, piece, patch, -out, 0.0, band)?)?;
+    bent.SetMask(mask)?;
+    let sprite = c.CreateSpriteVisual()?;
+    sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+    sprite.SetBrush(&bent)?;
+    Ok(sprite)
 }
 
 /// How far the colours part at the rim of liquid glass.
@@ -3816,7 +3839,11 @@ impl Rounded {
             if let (true, Some(a)) = (brush.cast::<CompositionBackdropBrush>().is_ok(), area.as_ref()) {
                 sprite.SetBrush(&copy_of(gfx, panel, self.inside.as_ref(), a, &mask)?)?;
                 let under: Vec<&ContainerVisual> = [&gfx.root, &gfx.outer].into_iter().chain(self.inside.as_ref()).collect();
-                crate::lens::add(c, gfx.hwnd, panel, sprite, crate::lens::Kind::Panel, r, scale, &under);
+                let size = panel.Size()?;
+                let (band, out) = crate::lens::moving_rim(r, size.X.max(4.0 * r), size.Y.max(4.0 * r), scale, material.bend);
+                let edge = patch_of(gfx, panel, self.inside.as_ref(), a, out).and_then(|patch| rim(c, panel, &patch, band, out, &mask));
+                let edge = edge.inspect_err(|e| crate::health::log(&format!("liquid glass: a panel's edge can't bend on the move: {}", e.message()))).ok();
+                crate::lens::add(c, gfx.hwnd, panel, sprite, edge, crate::lens::Kind::Panel, r, scale, &under);
                 crate::lens::show(panel, !self.bare.get());
             } else if brush.cast::<CompositionBackdropBrush>().is_ok() {
                 // Windows' mask brush won't take the blur: an alpha-mask effect will.
@@ -4057,7 +4084,7 @@ impl Shards {
                 let patch = c.CreateVisualSurface()?;
                 patch.SetSourceVisual(&area.visual)?;
                 for (prop, expr) in [
-                    ("SourceOffset", format!("Vector2(rt.Offset.X + wn.Offset.X + {} + q.Offset.X + {depth}, rt.Offset.Y + wn.Offset.Y + {} + q.Offset.Y + {depth})", at[0], at[1])),
+                    ("SourceOffset", format!("Vector2(rt.Offset.X + wn.Offset.X + {} + q.Offset.X + {pad} + {depth}, rt.Offset.Y + wn.Offset.Y + {} + q.Offset.Y + {pad} + {depth})", at[0], at[1], pad = area.pad)),
                     ("SourceSize", format!("Vector2(Max(q.Size.X - {0}, 1), Max(q.Size.Y - {0}, 1))", 2.0 * depth)),
                 ] {
                     let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
@@ -4094,8 +4121,31 @@ impl Shards {
         let kids = holder.Children()?;
         kids.InsertAtTop(&body)?;
         kids.InsertAtTop(&film)?;
-        if self.area.is_some() && lensed {
-            crate::lens::add(c, gfx.hwnd, &holder, &body, crate::lens::Kind::Card, r, s, &[&gfx.root, &gfx.outer]);
+        if let Some(area) = self.area.as_ref().filter(|_| lensed) {
+            // The bend for while it's on the move: what's behind it and a little further out.
+            let (band, out) = crate::lens::moving_rim(r, w.max(4.0 * r), h.max(4.0 * r), s, f32::from_bits(self.look.1));
+            let edge = (|| -> Result<SpriteVisual> {
+                let patch = c.CreateVisualSurface()?;
+                patch.SetSourceVisual(&area.visual)?;
+                for (prop, expr) in [
+                    ("SourceOffset", format!("Vector2(rt.Offset.X + wn.Offset.X + {} + q.Offset.X + {pad} - {out}, rt.Offset.Y + wn.Offset.Y + {} + q.Offset.Y + {pad} - {out})", at[0], at[1], pad = area.pad)),
+                    ("SourceSize", format!("Vector2(q.Size.X + {0}, q.Size.Y + {0})", 2.0 * out)),
+                ] {
+                    let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
+                    if prop == "SourceOffset" {
+                        for (name, object) in with {
+                            ex.SetReferenceParameter(&HSTRING::from(*name), *object)?;
+                        }
+                        ex.SetReferenceParameter(&HSTRING::from("rt"), &gfx.root)?;
+                        ex.SetReferenceParameter(&HSTRING::from("wn"), &gfx.outer)?;
+                    }
+                    ex.SetReferenceParameter(&HSTRING::from("q"), &holder)?;
+                    patch.StartAnimation(&HSTRING::from(prop), &ex)?;
+                }
+                rim(c, &holder, &patch, band, out, &mask)
+            })();
+            let edge = edge.inspect_err(|e| crate::health::log(&format!("liquid glass: a card's edge can't bend on the move: {}", e.message()))).ok();
+            crate::lens::add(c, gfx.hwnd, &holder, &body, edge, crate::lens::Kind::Card, r, s, &[&gfx.root, &gfx.outer]);
         }
         // Its lit edge (see `rim`).
         let rim = f32::from_bits(self.look.2) / 100.0;

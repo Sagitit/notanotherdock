@@ -44,6 +44,9 @@ pub const WM_APP_LIQUID: u32 = WM_APP + 40;
 /// There is one for as long as the window is: glass made once (a widget's card, say) goes on
 /// copying from its `visual`, so a new screen copy draws into the same one, never beside it.
 pub struct Area {
+    /// How far (px) the copy reaches past the window all round, for bends that pull in what's
+    /// just outside a piece at the window's edge.
+    pub pad: i32,
     hwnd: HWND,
     part: Part,
     /// The picture, and the graphics device it's on.
@@ -180,7 +183,9 @@ pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
     }
-    let a = std::rc::Rc::new(Area { hwnd, part: Part::of(hwnd), surface: std::cell::RefCell::new((surface, device)), visual, size: std::cell::Cell::new((1, 1)), wanted: std::cell::Cell::new(true), blank: std::cell::Cell::new(true) });
+    // (The widest bend: see `lens::moving_rim`.)
+    let pad = (26.0 * unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0).round() as i32;
+    let a = std::rc::Rc::new(Area { pad, hwnd, part: Part::of(hwnd), surface: std::cell::RefCell::new((surface, device)), visual, size: std::cell::Cell::new((1, 1)), wanted: std::cell::Cell::new(true), blank: std::cell::Cell::new(true) });
     AREAS.with(|m| {
         let mut m = m.borrow_mut();
         m.retain(|k, _| unsafe { IsWindow(HWND(*k as *mut _)) }.as_bool());
@@ -1384,6 +1389,8 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
             if GetWindowRect(a.hwnd, &mut wr).is_err() {
                 continue;
             }
+            // (With room round it: see `Area::pad`.)
+            wr = RECT { left: wr.left - a.pad, top: wr.top - a.pad, right: wr.right + a.pad, bottom: wr.bottom + a.pad };
             // Drawn by a copy of a display it's on, or if none of them is, by any.
             let copied = |m: &RECT| overlap(&wr, m);
             if !copied(&f.monitor) && others.iter().any(|o| o.try_borrow().is_ok_and(|o| copied(&o.monitor) && o.ready())) {
