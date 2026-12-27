@@ -3,7 +3,7 @@ exec(open(r".film\glass.py").read().split("# (The last:")[0])
 exec("def names(h):" + open(r".film\cc.py").read().split("def names(h):")[1].split("BOX = ")[0])
 def shots(which, tag, **more):
     u.SystemParametersInfoW(20, 0, r"D:\wall.bmp", 3); time.sleep(1.5)
-    p = start(which, rf"D:\out\{tag}", **opts(**more))
+    p = start(which, rf"D:\out\{tag}", **opts(move_hint_seen=True, **more))
     u.SetCursorPos(960, 300); time.sleep(1.5)
     send(f"dock-{tag}", ImageGrab.grab(DOCK).convert("RGB"))
     u.SetCursorPos(760, 1040); time.sleep(1.2); menu(); time.sleep(1.2)
@@ -31,22 +31,20 @@ def saved():
     c = json.load(open(cfgd + r"\config.json"))
     return {k: c.get(k) for k in ("liquid_same", "liquid_parts", "liquid_bend", "liquid_dark")}
 u.SystemParametersInfoW(20, 0, r"D:\wall.bmp", 3); time.sleep(1.5)
-p = start("full", r"D:\out\ui", **opts())
+p = start("full", r"D:\out\ui", **opts(move_hint_seen=True))
 subprocess.Popen([r"D:\run\full\dockhunt.exe", "--settings"], env=dict(os.environ, TEMP=r"D:\out\ui", TMP=r"D:\out\ui", HARBOR_LIQUID_TEST="1"))
 h = window("HarborDockSettings"); print("Z STAT settings window", bool(h)); time.sleep(3)
 r = W.RECT(); u.GetWindowRect(H(h), C.byref(r)); box = (r.left, r.top, r.right, r.bottom)
 def snap(name): time.sleep(.6); send(name, ImageGrab.grab(box).convert("RGB"))
 def show(word):
-    # Scrolls until the row is on the page.
-    for _ in range(14):
+    # Scrolls until the row is on the page, whichever way it is.
+    for _ in range(20):
         n = find(h, word)
-        if n and box[1] + 90 < n[2] and n[2] + n[4] < box[3] - 20: return n
-        u.SetCursorPos((box[0] + box[2]) // 2 + 150, (box[1] + box[3]) // 2); u.mouse_event(0x800, 0, 0, C.c_ulong(-240 & 0xffffffff), 0); time.sleep(.7)
-    return find(h, word)
+        if n and box[1] + 130 < n[2] and n[2] + n[4] < box[3] - 30: return n
+        down = not n or n[2] + n[4] >= box[3] - 30
+        u.SetCursorPos((box[0] + box[2]) // 2 + 150, (box[1] + box[3]) // 2); u.mouse_event(0x800, 0, 0, C.c_ulong((-120 if down else 120) & 0xffffffff), 0); time.sleep(.7)
+    print("Z STAT not on the page:", word)
 snap("ui-page")
-card = show("Background")
-if card: middle(card)
-snap("ui-background")
 n = show("Same glass everywhere"); snap("ui-same")
 if n: middle(n, .97)
 print("Z STAT switch off:", saved()); snap("ui-off")

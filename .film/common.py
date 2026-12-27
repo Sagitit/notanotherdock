@@ -26,7 +26,7 @@ cfgd = os.environ["APPDATA"] + r"\HarborDock"; os.makedirs(cfgd, exist_ok=True);
 base.update(hide_taskbar=True, smart_hide=False, clock_seconds=True, resources=True, now_playing=True, weather=True, weather_city='London', status_area=True, window_previews=False, magnification=1.45, show_running_apps=False, corner_radius=21.0, pinned=[dict(name=n, path=p) for n, p in [('Explorer', r'C:\Windows\explorer.exe'), ('Edge', r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'), ('Notepad', r'C:\Windows\System32\notepad.exe'), ('Paint', r'C:\Windows\System32\charmap.exe'), ('Tasks', r'C:\Windows\System32\Taskmgr.exe'), ('Terminal', r'C:\Windows\System32\cmd.exe'), ('Registry', r'C:\Windows\regedit.exe')]])
 def start(which, out, **more):
     exe = rf"D:\run\{which}\dockhunt.exe"; json.dump(dict(base, **more), open(cfgd + r"\config.json", "w"))
-    open(cfgd + r"\run-without-installing.txt", "w").write("D:\\run\\before\\dockhunt.exe\nD:\\run\\after\\dockhunt.exe\nD:\\run\\full\\dockhunt.exe"); open(cfgd + r"\setup-done", "w").write("1")
+    open(cfgd + r"\run-without-installing.txt", "w").write("D:\\run\\before\\dockhunt.exe\nD:\\run\\after\\dockhunt.exe\nD:\\run\\full\\dockhunt.exe\nD:\\run\\dark\\dockhunt.exe"); open(cfgd + r"\setup-done", "w").write("1")
     os.makedirs(out, exist_ok=True); u.SetCursorPos(960, 300)
     p = subprocess.Popen([exe], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LIQUID_TEST=TEST)); time.sleep(10); return p
 def stop(p): 
