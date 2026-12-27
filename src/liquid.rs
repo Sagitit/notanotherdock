@@ -38,13 +38,73 @@ pub const WM_APP_LIQUID: u32 = WM_APP + 40;
 
 /// The copy of the screen behind one pop-up window (a menu, the previews, the calendar…), so
 /// its glass is the same liquid glass as the dock's. Drawn from the dock's own screen capture.
+///
+/// There is one for as long as the window is: glass made once (a widget's card, say) goes on
+/// copying from its `visual`, so a new screen copy draws into the same one, never beside it.
 pub struct Area {
     hwnd: HWND,
-    surface: CompositionDrawingSurface,
+    /// The picture, and the graphics device it's on.
+    surface: std::cell::RefCell<(CompositionDrawingSurface, CompositionGraphicsDevice)>,
     pub visual: SpriteVisual,
     size: std::cell::Cell<(i32, i32)>,
     /// Asked to be drawn (it may not be showing yet: it asks just before it opens).
     wanted: std::cell::Cell<bool>,
+    /// Nothing of the screen is on it: not drawn yet, or wiped.
+    blank: std::cell::Cell<bool>,
+}
+
+impl Area {
+    /// Takes the picture off it: what was on the screen then must not show again.
+    fn wipe(&self) {
+        if !self.blank.get() && let Ok(s) = self.surface.try_borrow() {
+            match clear(&s.0) {
+                Ok(()) => self.blank.set(true),
+                Err(e) => crate::health::log(&format!("liquid glass: an old copy couldn't be cleared: {}", e.message())),
+            }
+        }
+    }
+
+    /// Ready for the screen copy that has just started: left out of the capture (or not), on
+    /// its graphics device, and to be drawn.
+    fn revive(&self, device: &CompositionGraphicsDevice) {
+        unsafe {
+            let _ = SetWindowDisplayAffinity(self.hwnd, if VISIBLE.with(|v| v.get()) { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE });
+        }
+        if let Ok(mut s) = self.surface.try_borrow_mut() && s.1 != *device {
+            let mut made = || -> Result<()> {
+                let c = self.visual.Compositor()?;
+                let (w, h) = self.size.get();
+                let (surface, brush) = copy_surface(&c, device, (w, h))?;
+                unscaled(&brush);
+                self.visual.SetBrush(&brush)?;
+                *s = (surface, device.clone());
+                Ok(())
+            };
+            if let Err(e) = made() {
+                crate::health::log(&format!("liquid glass: a pop-up's copy couldn't move to the new device: {}", e.message()));
+            }
+            self.blank.set(true);
+        }
+        self.wanted.set(true);
+    }
+}
+
+/// Shown pixel for pixel from the top left.
+fn unscaled(brush: &CompositionSurfaceBrush) {
+    let _ = brush.SetStretch(CompositionStretch::None);
+    let _ = brush.SetHorizontalAlignmentRatio(0.0);
+    let _ = brush.SetVerticalAlignmentRatio(0.0);
+}
+
+/// Leaves nothing on `surface`.
+fn clear(surface: &CompositionDrawingSurface) -> Result<()> {
+    unsafe {
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+        let mut off = POINT::default();
+        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, false)?;
+        ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+        drawing.end()
+    }
 }
 
 thread_local! {
@@ -97,11 +157,11 @@ fn set_visible(visible: bool) {
 
 /// The screen copy for pop-up window `hwnd`, if a dock is capturing the screen (liquid glass on).
 pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
-    if let Some(a) = AREAS.with(|a| a.borrow().get(&(hwnd.0 as isize)).cloned()) {
-        return Some(a);
-    }
     if FEEDS.with(|f| f.borrow().is_empty()) {
         return None;
+    }
+    if let Some(a) = AREAS.with(|a| a.borrow().get(&(hwnd.0 as isize)).cloned()) {
+        return Some(a);
     }
     let device = DEVICE.with(|d| d.borrow().clone())?;
     let surface = device
@@ -109,9 +169,7 @@ pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
         .ok()?;
     let visual = c.CreateSpriteVisual().ok()?;
     let brush = c.CreateSurfaceBrushWithSurface(&surface).ok()?;
-    let _ = brush.SetStretch(CompositionStretch::None);
-    let _ = brush.SetHorizontalAlignmentRatio(0.0);
-    let _ = brush.SetVerticalAlignmentRatio(0.0);
+    unscaled(&brush);
     let _ = visual.SetBrush(&brush);
     unsafe {
         // Like the dock: left out of the capture, or it would see its own glass.
@@ -119,7 +177,7 @@ pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
     }
-    let a = std::rc::Rc::new(Area { hwnd, surface, visual, size: std::cell::Cell::new((1, 1)), wanted: std::cell::Cell::new(true) });
+    let a = std::rc::Rc::new(Area { hwnd, surface: std::cell::RefCell::new((surface, device)), visual, size: std::cell::Cell::new((1, 1)), wanted: std::cell::Cell::new(true), blank: std::cell::Cell::new(true) });
     AREAS.with(|m| {
         let mut m = m.borrow_mut();
         m.retain(|k, _| unsafe { IsWindow(HWND(*k as *mut _)) }.as_bool());
@@ -941,6 +999,11 @@ impl Liquid {
                 effects: Default::default(),
             }));
             FEEDS.with(|f| f.borrow_mut().push(feed.clone()));
+            AREAS.with(|a| {
+                let mut a = a.borrow_mut();
+                a.retain(|k, _| IsWindow(HWND(*k as *mut _)).as_bool());
+                a.values().for_each(|a| a.revive(&device));
+            });
             Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, copied: Default::default(), token, surface, previous: None, blended: None, visual, size: std::cell::Cell::new(size), drawn: Default::default(), visible, device })
         }
     }
@@ -962,6 +1025,9 @@ impl Liquid {
         if paused {
             if let Some(s) = self.session.take() {
                 let _ = s.Close();
+                // Nothing of the screen is kept while nobody looks: it may be long gone by
+                // the time the glass shows again.
+                self.forget();
             }
         } else if self.session.is_none() {
             // A frame pool takes one capture session only: the next one needs a fresh pool.
@@ -973,6 +1039,28 @@ impl Liquid {
             // return waits out its short limit).
             self.stale = true;
         }
+    }
+
+    /// Throws away every picture of the screen: the kept frame, what's been copied from it
+    /// (the dock's and the pop-ups' copies, the lenses') and what was seen behind the glass.
+    fn forget(&mut self) {
+        if let Ok(mut f) = self.feed.try_borrow_mut() {
+            f.last = None;
+            f.fresh = false;
+            f.blend_until = None;
+            f.probes.clear();
+            if let Some(old) = f.retired.take() {
+                let _ = old.Close();
+            }
+        }
+        self.previous = None;
+        let _ = self.visual.Children().and_then(|c| c.RemoveAll());
+        if let Err(e) = clear(&self.surface) {
+            crate::health::log(&format!("liquid glass: an old copy couldn't be cleared: {}", e.message()));
+        }
+        self.drawn.set(None);
+        AREAS.with(|a| a.borrow().values().for_each(|a| a.wipe()));
+        crate::lens::discard();
     }
 
     /// A new frame pool and capture session in place of the paused ones. The old pool is kept
@@ -1014,7 +1102,13 @@ impl Liquid {
             f.wall = Some(Wall::new(f.monitor, f.hwnd));
             // (All of the glass is drawn again once it's there.)
             f.probes.clear();
+            AREAS.with(|a| a.borrow().values().for_each(|a| a.wanted.set(true)));
         }
+    }
+
+    /// It has drawn its first copy.
+    pub fn drawn_yet(&self) -> bool {
+        self.ready
     }
 
     /// Still showing the screen from before a pause (no new frame drawn since it ended).
@@ -1176,7 +1270,7 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
             }
             let size = ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
             if size != a.size.get() {
-                a.surface.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
+                a.surface.borrow().0.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
                 a.visual.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
                 a.size.set(size);
             }
@@ -1191,15 +1285,18 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
                 let part = (part.right - part.left < wr.right - wr.left || part.bottom - part.top < wr.bottom - wr.top).then_some(part);
                 let flip = crate::gfx::is_mirrored(a.hwnd).then_some(wr.right - wr.left);
                 if m == f.monitor {
-                    paint(f, None, &a.surface, part.as_ref(), at, size, flip)?;
+                    paint(f, None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
+                    a.blank.set(false);
                 } else if let Some(other) = others.iter().filter_map(|o| o.try_borrow().ok()).find(|o| o.monitor == m && o.ready()) {
-                    paint(&other, None, &a.surface, part.as_ref(), at, size, flip)?;
+                    paint(&other, None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
+                    a.blank.set(false);
                 } else {
                     // No copy of that display: its wallpaper.
                     let wall = OTHER_WALLS.with(|w| w.borrow_mut().entry((m.left, m.top, m.right, m.bottom)).or_insert_with(|| std::rc::Rc::new(Wall::new(m, f.hwnd))).clone());
                     if wall.read.get().is_some() {
                         // (If it couldn't be read, this display's copy stands in.)
-                        let _ = paint(f, Some(&wall), &a.surface, part.as_ref(), at, size, flip);
+                        let _ = paint(f, Some(&wall), &a.surface.borrow().0, part.as_ref(), at, size, flip);
+                        a.blank.set(false);
                     } else {
                         // Drawn again once it's read.
                         a.wanted.set(true);
@@ -1295,21 +1392,21 @@ impl Drop for Liquid {
             let _ = s.Close();
         }
         let _ = self.pool.Close();
-        if let Some(old) = self.feed.try_borrow_mut().ok().and_then(|mut f| f.retired.take()) {
-            let _ = old.Close();
-        }
-        let me = self.hwnd.0 as isize;
-        FEEDS.with(|f| f.borrow_mut().retain(|f| f.try_borrow().map(|f| f.hwnd != me).unwrap_or(true)));
+        // (By which feed it is: one that's busy just now must not stay behind.)
+        FEEDS.with(|f| f.borrow_mut().retain(|f| !std::rc::Rc::ptr_eq(f, &self.feed)));
+        self.forget();
         if FEEDS.with(|f| f.borrow().is_empty()) {
             // Liquid glass is off: the pop-ups go back to Windows' blur, and to screenshots.
             // The graphics device is kept for next time: a graphics driver may hold on to hundreds
             // of handles and tens of megabytes for every one made, also after it's let go, and
             // displays waking up or a setting changed starts liquid glass afresh.
-            for (k, _) in AREAS.with(|a| std::mem::take(&mut *a.borrow_mut())) {
-                unsafe {
-                    let _ = SetWindowDisplayAffinity(HWND(k as *mut _), WDA_NONE);
+            AREAS.with(|a| {
+                for k in a.borrow().keys() {
+                    unsafe {
+                        let _ = SetWindowDisplayAffinity(HWND(*k as *mut _), WDA_NONE);
+                    }
                 }
-            }
+            });
         }
         unsafe {
             let _ = SetWindowDisplayAffinity(self.hwnd, WDA_NONE);
@@ -1403,4 +1500,43 @@ fn areas_touch_each_other() {
     assert!(overlap(&glass, &at(690, 950, 50, 10)));
     assert!(!overlap(&glass, &at(700, 900, 50, 50)) && !overlap(&glass, &at(0, 0, 1920, 900)));
     assert!(!overlap(&RECT::default(), &glass));
+}
+
+/// Old screen copies must not come back: a widget's card once showed, for as long as the dock
+/// ran, the page that had been on the screen when "Show the dock in recordings" was switched.
+#[test]
+#[ignore = "Needs interactive Windows composition"]
+fn glass_keeps_no_old_copy_of_the_screen() {
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP};
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        let engine = crate::gfx::Engine::new().unwrap();
+        let window = || CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, windows::core::w!("STATIC"), windows::core::w!(""), WS_POPUP, 0, 0, 200, 80, None, None, None, None).unwrap();
+        let (dock, popup) = (window(), window());
+        let gfx = crate::gfx::Gfx::new(&engine, dock).unwrap();
+        let c = gfx.compositor.clone();
+        let mut copying = Liquid::new(&c, dock, 1.0, false).unwrap();
+        let card = area(&c, popup).expect("a pop-up's copy");
+        // As if it had been drawn from the screen.
+        card.blank.set(false);
+        copying.set_paused(true);
+        assert!(card.blank.get(), "paused: nothing of the screen is kept");
+        assert!(copying.feed.borrow().last.is_none() && copying.feed.borrow().probes.is_empty());
+        copying.set_paused(false);
+        card.blank.set(false);
+        drop(copying);
+        assert!(card.blank.get(), "the copy is gone, and so is what it drew");
+        assert!(FEEDS.with(|f| f.borrow().is_empty()));
+        assert!(area(&c, popup).is_none(), "no liquid glass, no copy");
+        // Started again (with the dock in recordings): glass that was made before draws from
+        // the same picture as glass made now, so it can't stay with the old one.
+        let shown = Liquid::new(&c, dock, 1.0, true).unwrap();
+        let again = area(&c, popup).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&card, &again));
+        assert!(again.wanted.get() && again.blank.get());
+        assert!(shown.feed.borrow().wall.is_some() && shown.session.is_none(), "the wallpaper, not the screen");
+        drop(shown);
+        let _ = DestroyWindow(popup);
+        let _ = DestroyWindow(dock);
+    }
 }
