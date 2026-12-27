@@ -353,7 +353,11 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
             continue;
         }
         // The display pixels under it.
-        let (left, top) = (window.left + x.round() as i32 - m.left, window.top + y.round() as i32 - m.top);
+        // (In Arabic the window is mirrored: places in it are counted from its right edge, and
+        // what's drawn in it shows flipped.)
+        let mirrored = crate::gfx::is_mirrored(HWND(piece.hwnd as *mut _));
+        let across = if mirrored { window.right - (x + w).round() as i32 } else { window.left + x.round() as i32 };
+        let (left, top) = (across - m.left, window.top + y.round() as i32 - m.top);
         let under = [left, top, w.round() as i32, h.round() as i32];
         let centre = (left + under[2] / 2, top + under[3] / 2);
         if centre.0 < 0 || centre.1 < 0 || centre.0 >= m.right - m.left || centre.1 >= m.bottom - m.top {
@@ -372,7 +376,7 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
             waiting = true;
             continue;
         }
-        if let Err(e) = draw(device, screen.texture, &piece, under, look) {
+        if let Err(e) = draw(device, screen.texture, &piece, under, mirrored, look) {
             crate::health::log(&format!("liquid glass: a lens couldn't be drawn: {}", e.message()));
             return false;
         }
@@ -529,7 +533,7 @@ impl Gpu {
 
     /// Draws the picture of a piece over the display pixels `under`, `m` of room round it.
     /// Returns it and its size.
-    fn render(&mut self, screen: &ID3D11Texture2D, under: [i32; 4], m: i32, o: &Optics, s: f32) -> Result<(Texture, (u32, u32))> {
+    fn render(&mut self, screen: &ID3D11Texture2D, under: [i32; 4], m: i32, o: &Optics, s: f32, mirrored: bool) -> Result<(Texture, (u32, u32))> {
         let [left, top, w, h] = under;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { screen.GetDesc(&mut desc) };
@@ -583,7 +587,7 @@ impl Gpu {
                 shape: [o.radius, o.band, o.thick, s],
                 tone: o.tone,
                 shade: o.shade,
-                clear: [o.clear.0, o.clear.1, 0.0, 0.0],
+                clear: [o.clear.0, o.clear.1, if mirrored { 1.0 } else { 0.0 }, 0.0],
                 ..Default::default()
             };
             self.pass(&ctx, &self.lens, &c, [Some(&sharp.view), Some(&half[0].view)], &out.target, size);
@@ -593,7 +597,7 @@ impl Gpu {
 }
 
 /// Draws `piece`'s picture of what's in `screen` under it, and puts it on its surface.
-fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [i32; 4], look: Look) -> Result<()> {
+fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [i32; 4], mirrored: bool, look: Look) -> Result<()> {
     let (w, h) = (under[2] as f32, under[3] as f32);
     let o = optics(piece.kind, look, piece.radius, w, h, piece.s);
     let m = margin(piece.kind, piece.s);
@@ -602,7 +606,7 @@ fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [
         if g.as_ref().is_none_or(|g| g.device != *device) {
             *g = Some(Gpu::new(device).inspect_err(|_| FAILED.set(true))?);
         }
-        g.as_mut().ok_or_else(|| Error::from(E_FAIL))?.render(screen, under, m as i32, &o, piece.s)
+        g.as_mut().ok_or_else(|| Error::from(E_FAIL))?.render(screen, under, m as i32, &o, piece.s, mirrored)
     })?;
     piece.surface.Resize(windows::Graphics::SizeInt32 { Width: size.0 as i32, Height: size.1 as i32 })?;
     let (across, down) = (inset(m, o.radius, w), inset(m, o.radius, h));
@@ -610,7 +614,7 @@ fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [
     unsafe {
         let interop: ICompositionDrawingSurfaceInterop = piece.surface.cast()?;
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, false)?;
         let done = (|| -> Result<()> {
             ctx.SetDpi(96.0, 96.0);
             let dxgi: IDXGISurface = picture.texture.cast()?;

@@ -1023,7 +1023,7 @@ impl Liquid {
             spare.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
         }
         let at = POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y };
-        paint(f, None, spare, None, at, size)?;
+        paint(f, None, spare, None, at, size, crate::gfx::is_mirrored(self.hwnd).then_some(size.0))?;
         let brush = old.Brush()?;
         old.SetBrush(&self.visual.Brush()?)?;
         self.visual.SetBrush(&brush)?;
@@ -1052,7 +1052,7 @@ impl Liquid {
         let whole = holds(&shown, &wr);
         // The part of the display behind it.
         let at = POINT { x: shown.left - f.origin.x, y: shown.top - f.origin.y };
-        paint(f, None, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top))?;
+        paint(f, None, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top), crate::gfx::is_mirrored(self.hwnd).then_some(size.0))?;
         self.drawn.set(Some(shown));
         Ok(())
     }
@@ -1096,16 +1096,17 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
                 let part = RECT { left: on.left - wr.left, top: on.top - wr.top, right: on.right - wr.left, bottom: on.bottom - wr.top };
                 let (at, size) = (POINT { x: on.left - m.left, y: on.top - m.top }, (on.right - on.left, on.bottom - on.top));
                 let part = (part.right - part.left < wr.right - wr.left || part.bottom - part.top < wr.bottom - wr.top).then_some(part);
+                let flip = crate::gfx::is_mirrored(a.hwnd).then_some(wr.right - wr.left);
                 if m == f.monitor {
-                    paint(f, None, &a.surface, part.as_ref(), at, size)?;
+                    paint(f, None, &a.surface, part.as_ref(), at, size, flip)?;
                 } else if let Some(other) = others.iter().filter_map(|o| o.try_borrow().ok()).find(|o| o.monitor == m && o.ready()) {
-                    paint(&other, None, &a.surface, part.as_ref(), at, size)?;
+                    paint(&other, None, &a.surface, part.as_ref(), at, size, flip)?;
                 } else {
                     // No copy of that display: its wallpaper.
                     let wall = OTHER_WALLS.with(|w| w.borrow_mut().entry((m.left, m.top, m.right, m.bottom)).or_insert_with(|| std::rc::Rc::new(Wall::new(m, f.hwnd))).clone());
                     if wall.read.get().is_some() {
                         // (If it couldn't be read, this display's copy stands in.)
-                        let _ = paint(f, Some(&wall), &a.surface, part.as_ref(), at, size);
+                        let _ = paint(f, Some(&wall), &a.surface, part.as_ref(), at, size, flip);
                     } else {
                         // Drawn again once it's read.
                         a.wanted.set(true);
@@ -1135,11 +1136,15 @@ fn displays_under(wr: RECT) -> Vec<RECT> {
 
 /// Draws the part of the display at `at` (display pixels), `size` big, blurred and made more
 /// vivid, onto `surface`: over `part` of it (the rest stays as it was), or all of it.
-fn paint(f: &Feed, instead: Option<&Wall>, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32)) -> Result<()> {
+fn paint(f: &Feed, instead: Option<&Wall>, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32), flip: Option<i32>) -> Result<()> {
+    // A mirrored window shows its glass mirrored: the picture is drawn mirrored to come out right
+    // (`flip`: the width of the whole surface then).
+    let other_side = flip.zip(part).map(|(w, p)| RECT { left: w - p.right, top: p.top, right: w - p.left, bottom: p.bottom });
+    let part = other_side.as_ref().or(part);
     unsafe {
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw_part(&interop, part, &mut off)?;
+        let (ctx, drawing) = crate::gfx::begin_draw_part(&interop, part, &mut off, false)?;
         let result = (|| -> Result<()> {
             ctx.SetDpi(96.0, 96.0);
             let props = D2D1_BITMAP_PROPERTIES1 {
@@ -1169,6 +1174,9 @@ fn paint(f: &Feed, instead: Option<&Wall>, surface: &CompositionDrawingSurface, 
             e.blur.SetInput(0, &screen, true);
             let (x, y) = (at.x as f32, at.y as f32);
             let area = D2D_RECT_F { left: x, top: y, right: x + size.0 as f32, bottom: y + size.1 as f32 };
+            if flip.is_some() {
+                ctx.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: -1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: (2 * off.x + size.0) as f32, M32: 0.0 });
+            }
             ctx.DrawImage(
                 &output,
                 Some(&D2D_POINT_2F { x: off.x as f32, y: off.y as f32 }),
@@ -1176,6 +1184,7 @@ fn paint(f: &Feed, instead: Option<&Wall>, surface: &CompositionDrawingSurface, 
                 D2D1_INTERPOLATION_MODE_LINEAR,
                 D2D1_COMPOSITE_MODE_SOURCE_COPY,
             );
+            ctx.SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
             // Drawn now, and the frame let go of: the capture needs its buffers back.
             let flushed = ctx.Flush(None, None);
             e.blur.SetInput(0, None::<&ID2D1Image>, true);

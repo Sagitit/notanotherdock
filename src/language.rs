@@ -1,6 +1,7 @@
 //! The keyboard languages Windows has set up: which one the app in front types in, and switching
 //! it. The dock's status area and the bar along the top show it once there are two or more.
 
+use crate::gfx::{Upright as _, Formats as _};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Win32::Foundation::*;
@@ -441,7 +442,7 @@ pub fn draw_badge(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, letters: &s
         let wide: Vec<u16> = letters.encode_utf16().collect();
         // A letter on its own (ع, あ) can fill the badge.
         let size = if letters.chars().count() == 1 { 15.0 } else { 11.0 };
-        let format = dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, w!("en-us"))?;
+        let format = dwrite.text_format(w!("Segoe UI Variable Text"), None, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, w!("en-us"))?;
         format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         let text = dwrite.CreateTextLayout(&wide, &format, w, h)?;
         // By the ink, not the line: a letter such as ع hangs below it and would sit too low.
@@ -462,7 +463,7 @@ pub fn draw_badge(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, letters: &s
         plate.EndDraw(None, None)?;
 
         let (x, y) = (((r.left + r.right - w) * 0.5).round(), ((r.top + r.bottom - h) * 0.5).round());
-        ctx.DrawBitmap(&plate.GetBitmap()?, Some(&D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+        ctx.show_bitmap(&plate.GetBitmap()?, Some(&D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None);
     }
     Ok(())
 }

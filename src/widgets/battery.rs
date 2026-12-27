@@ -286,10 +286,10 @@ pub fn hub() -> Hub {
 }
 
 /// What to say while BatteryHub isn't running (short: the panels give it one line).
-pub const HUB_NOTE: &str = "Dongles need BatteryHub";
+pub const HUB_NOTE: &str = crate::lang::nt!("Dongles need BatteryHub");
 
 /// What a connected device that shares no battery level shows in place of one.
-pub const NO_LEVEL: &str = "No level";
+pub const NO_LEVEL: &str = crate::lang::nt!("No level");
 
 const HUB_DOWNLOAD: &str = "https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/releases/latest";
 
@@ -446,8 +446,8 @@ impl Widget for BatteryWidget {
         let (pad, gap, size, icon) = (14.0 * s, 14.0 * s, 13.0 * s, 20.0 * s);
         let devices = self.devices.clone().unwrap_or_default();
         let message = match &self.devices {
-            None => Some("Loading\u{2026}"),
-            Some(d) if d.is_empty() => Some("No devices"),
+            None => Some(crate::lang::t("Loading\u{2026}")),
+            Some(d) if d.is_empty() => Some(crate::lang::t("No devices")),
             _ => None,
         };
         if ctx.cfg.layout.dock_edge.side() {
@@ -461,14 +461,14 @@ impl Widget for BatteryWidget {
                 let colour = if d.charging { super::fizz::colour(d.percent, (0.24, 0.80, 0.45)) } else if d.percent <= 20 {
                     (1., 0.35, 0.28)
                 } else if ctx.light { (0.08, 0.31, 0.70) } else { (0.55, 0.84, 1.) };
-                let state = if d.charging { "Charging" } else if d.percent <= 20 { "Low" } else { "In use" };
+                let state = if d.charging { crate::lang::t("Charging") } else if d.percent <= 20 { crate::lang::t("Low") } else { crate::lang::t("In use") };
                 let next = &devices[(self.first + 1) % devices.len()];
                 let pct = format!("{}%", next.percent);
-                let second = if devices.len() > 1 { (next.name.as_str(), pct.as_str()) } else { ("Power", state) };
+                let second = if devices.len() > 1 { (next.name.as_str(), pct.as_str()) } else { (crate::lang::t("Power"), state) };
                 return super::paint::rail_details(ctx, surface, glyph(d.kind), Face::Icon, &value, self.first,
-                    super::paint::Detail::Meter(d.percent as f32 / 100., colour), &[("Device", &d.name), second]);
+                    super::paint::Detail::Meter(d.percent as f32 / 100., colour), &[(crate::lang::t("Device"), &d.name), second]);
             }
-            return super::paint::rail_tile(ctx, surface, "Battery", Face::Text, if self.devices.is_none() { "…" } else { "None" }, 0);
+            return super::paint::rail_tile(ctx, surface, crate::lang::t("Battery"), Face::Text, if self.devices.is_none() { "…" } else { crate::lang::t("None") }, 0);
         }
         if let (Some(look), None) = (ctx.cfg.dock_look(), message) {
             use crate::cards::win::chips;
@@ -601,19 +601,19 @@ impl Widget for BatteryWidget {
         let rings: Vec<_> = self.devices.iter().flatten().map(|d| crate::cards::Ring { symbol: symbol(d.kind), name: d.name.clone(), value: format!("{}%", d.percent), full: d.percent as f32 / 100.0, charging: d.charging, fizzes: self.motion && d.charging && d.percent < 100 }).collect();
         let mut rings = rings;
         for name in SILENT.lock().map(|s| s.clone()).unwrap_or_default() {
-            rings.push(crate::cards::Ring { symbol: symbol(kind(&name)), name, value: NO_LEVEL.into(), full: 0.0, charging: false, fizzes: false });
+            rings.push(crate::cards::Ring { symbol: symbol(kind(&name)), name, value: crate::lang::t(NO_LEVEL).into(), full: 0.0, charging: false, fizzes: false });
         }
-        let mut e = vec![Entry::Header("Batteries".into())];
+        let mut e = vec![Entry::Header(crate::lang::t("Batteries").into())];
         e.extend(rings.chunks(4).map(|row| Entry::Card { id: None, card: crate::cards::Card::Rings(row.to_vec()) }));
         let hub = hub();
         if self.devices.is_none() {
-            e.push(Entry::Label("Loading\u{2026}".into()));
+            e.push(Entry::Label(crate::lang::t("Loading\u{2026}").into()));
         } else if hub != Hub::Running {
-            e.push(Entry::Label(HUB_NOTE.into()));
+            e.push(Entry::Label(crate::lang::t(HUB_NOTE).into()));
         } else if rings.is_empty() {
-            e.push(Entry::Label("No wireless devices lately".into()));
+            e.push(Entry::Label(crate::lang::t("No wireless devices lately").into()));
         }
-        (e, Some(if hub == Hub::Missing { "Get BatteryHub" } else { "Open BatteryHub" }))
+        (e, Some(if hub == Hub::Missing { crate::lang::t("Get BatteryHub") } else { crate::lang::t("Open BatteryHub") }))
     }
 
     fn click(&mut self, _zone: usize) {
@@ -622,12 +622,12 @@ impl Widget for BatteryWidget {
 
     fn tip(&self, _zone: usize) -> String {
         match &self.devices {
-            None => "Batteries".into(),
-            Some(d) if d.is_empty() && hub() != Hub::Running => format!("No devices. {HUB_NOTE}"),
-            Some(d) if d.is_empty() => "No wireless devices lately".into(),
+            None => crate::lang::t("Batteries").into(),
+            Some(d) if d.is_empty() && hub() != Hub::Running => crate::lang::tf("No devices. {HUB_NOTE}", &[&(crate::lang::t(HUB_NOTE))]),
+            Some(d) if d.is_empty() => crate::lang::t("No wireless devices lately").into(),
             Some(d) => d
                 .iter()
-                .map(|x| format!("{} {}%{}", x.name, x.percent, if x.charging { " (charging)" } else { "" }))
+                .map(|x| format!("{} {}%{}", x.name, x.percent, if x.charging { crate::lang::t(" (charging)") } else { "" }))
                 .collect::<Vec<_>>()
                 .join(" \u{B7} "),
         }

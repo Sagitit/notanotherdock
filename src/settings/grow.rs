@@ -81,8 +81,7 @@ fn make(engine: &Rc<Engine>, window: HWND, picture: &CompositionDrawingSurface, 
     let hwnd = unsafe {
         // (What's drawn: the frame round it to pull at can't be seen.)
         GetClientRect(window, &mut at)?;
-        let mut corner = POINT::default();
-        windows::Win32::Graphics::Gdi::ClientToScreen(window, &mut corner).ok()?;
+        let corner = crate::gfx::origin(window);
         at = RECT { left: corner.x, top: corner.y, right: corner.x + at.right, bottom: corner.y + at.bottom };
         let instance = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: HINSTANCE(instance.0), lpszClassName: w!("HarborDockGrow"), ..Default::default() });
@@ -95,9 +94,9 @@ fn make(engine: &Rc<Engine>, window: HWND, picture: &CompositionDrawingSurface, 
             w!("HarborDockGrow"), w!(""), WS_POPUP, l, t, r - l, b - t, None, None, HINSTANCE(instance.0), None,
         )?;
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-        (hwnd, l, t)
+        (hwnd, l, t, r)
     };
-    let (hwnd, l, t) = hwnd;
+    let (hwnd, l, t, r) = hwnd;
     let built = (|| -> Result<Grow> {
         let gfx = Gfx::new(engine, hwnd)?;
         let c = gfx.compositor.clone();
@@ -105,7 +104,9 @@ fn make(engine: &Rc<Engine>, window: HWND, picture: &CompositionDrawingSurface, 
         let panel = c.CreateContainerVisual()?;
         panel.SetSize(v2(w, h))?;
         panel.SetCenterPoint(v3(w / 2.0, h / 2.0, 0.0))?;
-        panel.SetOffset(v3((at.left - l) as f32, (at.top - t) as f32, 0.0))?;
+        // (Mirrored, the window counts across from its right edge.)
+        let mirrored = crate::gfx::is_mirrored(hwnd);
+        panel.SetOffset(v3(if mirrored { r - at.right } else { at.left - l } as f32, (at.top - t) as f32, 0.0))?;
         let shade = c.CreateSpriteVisual()?;
         shade.SetSize(v2(w, h))?;
         let shadow = c.CreateDropShadow()?;
@@ -130,7 +131,7 @@ fn make(engine: &Rc<Engine>, window: HWND, picture: &CompositionDrawingSurface, 
         }
         gfx.root.Children()?.InsertAtTop(&panel)?;
         let (from, to) = (middle(place), middle(at));
-        Ok(Grow { hwnd, window, gfx, panel, away: (from.0 - to.0, from.1 - to.1), small: smallest(place, (w, h)), opening })
+        Ok(Grow { hwnd, window, gfx, panel, away: ((from.0 - to.0) * if mirrored { -1.0 } else { 1.0 }, from.1 - to.1), small: smallest(place, (w, h)), opening })
     })();
     unsafe {
         match &built {

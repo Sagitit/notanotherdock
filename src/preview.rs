@@ -310,6 +310,7 @@ impl Preview {
             let no_round = DWMWCP_DONOTROUND;
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &no_round as *const _ as *const _, 4);
             let gfx = Gfx::new(&dock_gfx.engine(), hwnd).ok()?;
+            gfx.never_mirrored();
             let c = gfx.compositor.clone();
             let build = || -> Result<(ContainerVisual, crate::gfx::Rounded, [Layer; 2], ContainerVisual)> {
                 // The panel: acrylic = blurred backdrop + tint, rounded, with a hairline border.

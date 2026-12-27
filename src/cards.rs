@@ -7,6 +7,7 @@ pub mod tile;
 pub mod signs;
 pub mod win;
 
+use crate::gfx::{Upright as _, Formats as _};
 use crate::symbols::Symbol;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -261,8 +262,8 @@ fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
 fn text_width(dwrite: &IDWriteFactory, t: &str, size: f32, weight: i32, large: bool) -> Result<f32> {
     unsafe {
         let family = if large { w!("Segoe UI Variable Display") } else { w!("Segoe UI Variable Text") };
-        let f = dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
-        let layout = dwrite.CreateTextLayout(&t.encode_utf16().collect::<Vec<u16>>(), &f, 9999.0, 99.0)?;
+        let f = dwrite.text_format(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
+        let layout = dwrite.text_layout(&t.encode_utf16().collect::<Vec<u16>>(), &f, 9999.0, 99.0)?;
         let mut m = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut m)?;
         Ok(m.widthIncludingTrailingWhitespace)
@@ -300,7 +301,7 @@ impl Pen<'_> {
     pub(crate) fn text(&self, t: &str, r: D2D_RECT_F, size: f32, weight: i32, align: i32, c: Rgb, a: f32) -> Result<()> {
         unsafe {
             let family = if size > 19.0 { w!("Segoe UI Variable Display") } else { w!("Segoe UI Variable Text") };
-            let f = self.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!("en-us"))?;
+            let f = self.dwrite.text_format(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, crate::lang::locale())?;
             f.SetTextAlignment(match align {
                 -1 => DWRITE_TEXT_ALIGNMENT_LEADING,
                 0 => DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -312,9 +313,9 @@ impl Pen<'_> {
             let wide: Vec<u16> = t.encode_utf16().collect();
             for &(down, strength) in shade(c) {
                 let under = rect(r.left, r.top + down, r.right, r.bottom + down);
-                self.ctx.DrawText(&wide, &f, &self.px(under), &self.brush((0.0, 0.0, 0.0), strength * a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                self.ctx.say(&wide, &f, &self.px(under), &self.brush((0.0, 0.0, 0.0), strength * a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
-            self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            self.ctx.say(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
         Ok(())
     }
@@ -631,11 +632,13 @@ impl Pen<'_> {
         let step = (area.right - area.left) / 59.0;
         let line: Vec<_> = points.iter().rev().take(60).enumerate().map(|(i, p)| D2D_POINT_2F { x: area.right - i as f32 * step, y: mix(area.bottom, area.top, (p / top.max(0.001)).clamp(0.0, 1.0) * grown) }).collect();
         self.fill(rect(area.left, area.bottom - 1.0 / self.s, area.right, area.bottom), 0.0, &self.brush(ink, 0.16)?.cast()?);
-        // Before the first number there's no telling: that one is carried back, faintly.
-        if let Some(first) = line.last().filter(|p| p.x > area.left + 0.5) {
-            self.curve(&[D2D_POINT_2F { x: area.left, y: first.y }, *first], area.bottom, c, 1.6, 0.5)?;
-        }
-        self.curve(&line, area.bottom, c, 1.6, 1.0)
+        crate::gfx::righted(&self.ctx, (area.left + area.right) / 2.0 * self.s, || {
+            // Before the first number there's no telling: that one is carried back, faintly.
+            if let Some(first) = line.last().filter(|p| p.x > area.left + 0.5) {
+                self.curve(&[D2D_POINT_2F { x: area.left, y: first.y }, *first], area.bottom, c, 1.6, 0.5)?;
+            }
+            self.curve(&line, area.bottom, c, 1.6, 1.0)
+        })
     }
 
     fn link(&self, r: D2D_RECT_F, symbol: Symbol, title: &str, detail: &str, on: bool, grown: f32) -> Result<()> {
@@ -711,7 +714,7 @@ impl Card {
         match self {
             Card::Weather(w) => {
                 let mut parts = vec![join(&[&w.city, &w.temp, &w.word, &w.range])];
-                parts.extend(w.days.iter().map(|d| format!("{} {:.0} to {:.0}\u{b0}", d.name, d.low, d.high)));
+                parts.extend(w.days.iter().map(|d| crate::lang::tf("{} {} to {}\u{b0}", &[&(d.name), &(format!("{:.0}", d.low)), &(format!("{:.0}", d.high))])));
                 parts.extend(w.note.clone());
                 parts.join(". ")
             }
@@ -722,7 +725,7 @@ impl Card {
             Card::Graph { title, value, detail, .. } => join(&[title, value, detail]),
             Card::Dial { title, value, detail, .. } => join(&[title, value, detail]),
             Card::Song { title, artist, at, .. } => {
-                let at = at.as_ref().map(|a| format!("{} of {}", a.1, a.2)).unwrap_or_default();
+                let at = at.as_ref().map(|a| crate::lang::tf("{} of {}", &[&(a.1), &(a.2)])).unwrap_or_default();
                 join(&[title, artist, &at])
             }
         }

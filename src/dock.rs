@@ -923,7 +923,8 @@ impl Dock {
 
     fn screen_rect(&self, wr: RECT, rect: RECT) -> RECT {
         let p = self.physical(rect);
-        RECT { left: wr.left+p.left, top: wr.top+p.top, right: wr.left+p.right, bottom: wr.top+p.bottom }
+        let (a, b) = (crate::gfx::screen_x(self.hwnd, &wr, p.left), crate::gfx::screen_x(self.hwnd, &wr, p.right));
+        RECT { left: a.min(b), top: wr.top+p.top, right: a.max(b), bottom: wr.top+p.bottom }
     }
 
     fn local(&self, x:f32,y:f32) -> (f32,f32) {
@@ -1076,6 +1077,8 @@ impl Dock {
         let mut gone = None;
         let middle = (self.rest.left + self.rest.right) / 2.0;
         root.Children()?.RemoveAll()?;
+        // (A side dock runs up and down: nothing in it changes places.)
+        self.gfx.set_mirrored(crate::lang::rtl() && !self.cfg.layout.dock_edge.side())?;
         self.gfx.orient_dock(axis_matrix(self.cfg.layout.dock_edge,self.depth() as f32,false))?;
         // Liquid glass and steady blur capture the screen behind the dock; the other looks
         // use Windows' blur.
@@ -1596,7 +1599,7 @@ impl Dock {
         if let Some(full) = bin_now {
             specs.push(ItemSpec {
                 key: "bin".into(),
-                name: "Recycle Bin".into(),
+                name: crate::lang::t("Recycle Bin").into(),
                 launch: crate::filedrop::BIN_PATH.into(),
                 args: String::new(),
                 icon_paths: vec![bin_icon_key(full)],
@@ -1862,7 +1865,7 @@ impl Dock {
         }
         if self.tooltip.label_for.is_none() {
             if let Some(surface) = &self.tooltip.label_surface
-                && let Ok((w, h)) = self.gfx.draw_label(surface, "Remove", m.s * crate::access::text_scale(), self.cfg.glass().liquid, self.cfg.glass().light)
+                && let Ok((w, h)) = self.gfx.draw_label(surface, crate::lang::t("Remove"), m.s * crate::access::text_scale(), self.cfg.glass().liquid, self.cfg.glass().light)
             {
                 let _ = label.SetSize(v2(w, h));
             }
@@ -2296,7 +2299,8 @@ impl Dock {
         let mut window = RECT::default();
         let glass = (along && unsafe { GetWindowRect(self.hwnd, &mut window) }.is_ok()).then(|| {
             let m = self.metrics();
-            RECT { left: window.left + rest.outer_left as i32, top: window.top + (m.win_h - m.plate_h) as i32, right: window.left + rest.outer_right as i32, bottom: window.top + m.win_h as i32 }
+            let (a, b) = (crate::gfx::screen_x(self.hwnd, &window, rest.outer_left as i32), crate::gfx::screen_x(self.hwnd, &window, rest.outer_right as i32));
+            RECT { left: a.min(b), top: window.top + (m.win_h - m.plate_h) as i32, right: a.max(b), bottom: window.top + m.win_h as i32 }
         });
         crate::calendar::desktop::dock_shows(self.hwnd, glass);
         crate::widgets::left_out(self.hwnd.0 as isize, (!slots.is_empty()).then(|| slots.iter().zip(&rest.widget_left).filter(|(w, x)| x.is_nan() && self.strip.out != Some(w.n)).map(|(w, _)| w.widget.id()).collect()));
@@ -2629,8 +2633,9 @@ impl Dock {
         self.search.bar=bar.map(|r|{
             let mut wr=RECT::default();
             unsafe{let _=GetWindowRect(self.hwnd,&mut wr);}
-            let x=wr.left+self.rest_offset().X.round() as i32;
-            (r.left-x,r.right-x)
+            let shift=self.rest_offset().X.round() as i32;
+            let (a,b)=(crate::gfx::local_x(self.hwnd,&wr,r.left),crate::gfx::local_x(self.hwnd,&wr,r.right));
+            (a.min(b)-shift,a.max(b)-shift)
         });
         if opening{self.hide_preview();self.on_mouse_leave();self.untuck();}
         self.apply(None);
@@ -3391,7 +3396,7 @@ impl Dock {
             return;
         }
         let it = &self.items[i];
-        let anchor = wr.left as f32 + self.layout.centers.get(i).copied().unwrap_or(0.0);
+        let anchor = crate::gfx::screen_x(self.hwnd, &wr, self.layout.centers.get(i).copied().unwrap_or(0.0) as i32) as f32;
         // Just above the top of the magnified icons.
         let bottom = wr.top as f32 + (m.win_h - m.pad - m.base * m.mag - 4.0 * m.s).max(0.0);
         // A side dock's window is wider than its glass (room for magnified icons): measure from
@@ -3914,7 +3919,7 @@ impl Dock {
                 if apps::requires_tray_activation(&exe) {
                     if !opened_from_tray {
                         unsafe {
-                            MessageBoxW(self.hwnd, w!("BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings."), w!("Couldn’t reopen BitChord"), MB_OK | MB_ICONINFORMATION);
+                            MessageBoxW(self.hwnd, &windows::core::HSTRING::from(crate::lang::t("BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings.")), &windows::core::HSTRING::from(crate::lang::t("Couldn’t reopen BitChord")), MB_OK | MB_ICONINFORMATION);
                         }
                     }
                     return;
@@ -4081,7 +4086,7 @@ impl Dock {
         const DISSOLVE: usize = 2;
         const MEMBER: usize = 10;
         let folder = self.cfg.pinned[index].clone();
-        let name = if folder.name.is_empty() { "Folder" } else { &folder.name };
+        let name = if folder.name.is_empty() { crate::lang::t("Folder") } else { &folder.name };
         let mut entries = vec![Entry::FolderTitle(name.to_string())];
         let mut move_items = Vec::new();
         let appearance = crate::gfx::IconAppearance::from_config(&self.cfg);
@@ -4093,17 +4098,17 @@ impl Dock {
             move_items.push(Entry::item(id + 1, label, Some('\u{E8B7}')));
         }
         if move_items.is_empty() {
-            entries.push(Entry::Label("This folder is empty".into()));
+            entries.push(Entry::Label(crate::lang::t("This folder is empty").into()));
         }
         entries.push(Entry::Separator);
-        entries.push(Entry::field(RENAME, name, "Folder name", Some('\u{E8AC}')));
+        entries.push(Entry::field(RENAME, name, crate::lang::t("Folder name"), Some('\u{E8AC}')));
         if !move_items.is_empty() {
-            entries.push(Entry::group("Move to dock", Some('\u{E8A7}'), move_items));
+            entries.push(Entry::group(crate::lang::t("Move to dock"), Some('\u{E8A7}'), move_items));
         }
-        entries.push(Entry::item(DISSOLVE, "Ungroup folder", Some('\u{E8A9}')));
+        entries.push(Entry::item(DISSOLVE, crate::lang::t("Ungroup folder"), Some('\u{E8A9}')));
         let mut wr = RECT::default();
         let _ = unsafe { GetWindowRect(self.hwnd, &mut wr) };
-        let centre = self.rest.centers.get(icon).map(|x| wr.left + *x as i32);
+        let centre = self.rest.centers.get(icon).map(|x| crate::gfx::screen_x(self.hwnd, &wr, *x as i32));
         // The flyout already shows the members. Keep the glass tile in place, but avoid
         // showing a second copy of its thumbnails while the menu is open.
         let key = self.items.get(icon).map(|item| item.key.clone());
@@ -4148,7 +4153,7 @@ impl Dock {
                     false
                 } else {
                     let gap = if let Some(at) = drop {
-                        let x = self.local((at.x - wr.left) as f32, (at.y - wr.top) as f32).0 - self.rest_offset().X;
+                        let x = self.local(crate::gfx::local_x(self.hwnd, &wr, at.x) as f32, (at.y - wr.top) as f32).0 - self.rest_offset().X;
                         let plate = self.glass_rect();
                         let across = if self.cfg.layout.dock_edge.side() { at.x >= plate.left && at.x < plate.right } else { at.y >= plate.top && at.y < plate.bottom };
                         if !across || x < self.rest.outer_left || x > self.rest.outer_right {
@@ -4176,10 +4181,10 @@ impl Dock {
                 if !self.cfg.animation.reduce_motion && !crate::motion::reduced() && self.cfg.dock_ms() > 0 {
                     let (icon_y, _, _) = self.rows();
                     let base = self.metrics().base;
-                    let folder_x = centre.map_or(self.win_w / 2.0, |x| (x - wr.left) as f32);
+                    let folder_x = centre.map_or(self.win_w / 2.0, |x| crate::gfx::local_x(self.hwnd, &wr, x) as f32);
                     let offset = self.rest_offset();
                     let (origin_x, origin_y) = drop.map_or((folder_x, icon_y - base * 0.24), |p| {
-                        let (x, y) = self.local((p.x - wr.left) as f32, (p.y - wr.top) as f32);
+                        let (x, y) = self.local(crate::gfx::local_x(self.hwnd, &wr, p.x) as f32, (p.y - wr.top) as f32);
                         (x - offset.X, y - offset.Y - base / 2.0)
                     });
                     let c = self.gfx.compositor.clone();
@@ -4365,28 +4370,28 @@ impl Dock {
         fn dock_entries(d: &Dock) -> Vec<crate::menu::Entry> {
             use crate::menu::Entry;
             let mut e = Vec::new();
-            e.push(Entry::item(CUSTOMIZE, "Settings", Some('\u{E713}')));
-            e.push(Entry::item(KEYBOARD, crate::a11y::words::USE_WITH_KEYBOARD, Some('\u{E765}')));
+            e.push(Entry::item(CUSTOMIZE, crate::lang::t("Settings"), Some('\u{E713}')));
+            e.push(Entry::item(KEYBOARD, crate::lang::t(crate::a11y::words::USE_WITH_KEYBOARD), Some('\u{E765}')));
             e.push(Entry::Separator);
             if !d.cfg.recovered_pins.is_empty() {
-                e.push(Entry::item(RESTORE_PINS, "Restore missing pins", None));
+                e.push(Entry::item(RESTORE_PINS, crate::lang::t("Restore missing pins"), None));
             }
-            e.push(Entry::switch(AUTOHIDE, "Auto-hide dock", d.cfg.behavior.auto_hide));
-            e.push(Entry::switch(SMART, "Only when a window is in the way", d.cfg.behavior.smart_hide).enabled(d.cfg.behavior.auto_hide).indented());
-            e.push(Entry::switch(HIDE_TASKBAR, "Hide Windows taskbar", d.cfg.behavior.hide_taskbar));
-            e.push(Entry::switch(PREVIEWS, "Window previews", d.cfg.previews.window_previews));
-            e.push(Entry::switch(LAMP, "Magic-lamp minimize", d.cfg.animation.magic_lamp));
+            e.push(Entry::switch(AUTOHIDE, crate::lang::t("Auto-hide dock"), d.cfg.behavior.auto_hide));
+            e.push(Entry::switch(SMART, crate::lang::t("Only when a window is in the way"), d.cfg.behavior.smart_hide).enabled(d.cfg.behavior.auto_hide).indented());
+            e.push(Entry::switch(HIDE_TASKBAR, crate::lang::t("Hide Windows taskbar"), d.cfg.behavior.hide_taskbar));
+            e.push(Entry::switch(PREVIEWS, crate::lang::t("Window previews"), d.cfg.previews.window_previews));
+            e.push(Entry::switch(LAMP, crate::lang::t("Magic-lamp minimize"), d.cfg.animation.magic_lamp));
             if !d.cfg.bar() {
-                e.push(Entry::switch(STATUS, "Clock and tray", d.cfg.status.status_area));
+                e.push(Entry::switch(STATUS, crate::lang::t("Clock and tray"), d.cfg.status.status_area));
             }
             if cfg!(feature = "store") {
-                e.push(Entry::item(STARTUP, "Windows startup settings", Some('\u{E7E8}')));
+                e.push(Entry::item(STARTUP, crate::lang::t("Windows startup settings"), Some('\u{E7E8}')));
             } else {
-                e.push(Entry::switch(STARTUP, "Start with Windows", startup_enabled()));
+                e.push(Entry::switch(STARTUP, crate::lang::t("Start with Windows"), startup_enabled()));
             }
             e.push(Entry::Separator);
-            e.push(Entry::item(RESTART, "Restart Not Another Dock", Some('\u{E72C}')));
-            e.push(Entry::item(QUIT, "Quit Not Another Dock", Some('\u{E7E8}')));
+            e.push(Entry::item(RESTART, crate::lang::t("Restart Not Another Dock"), Some('\u{E72C}')));
+            e.push(Entry::item(QUIT, crate::lang::t("Quit Not Another Dock"), Some('\u{E7E8}')));
             e
         }
 
@@ -4452,16 +4457,16 @@ impl Dock {
             if let Some(i) = item.filter(|&i| self.items[i].bin) {
                 // The Recycle Bin's own menu.
                 let full = crate::filedrop::bin_full().unwrap_or(true);
-                e.push(Entry::Header("Recycle Bin".into()));
-                e.push(Entry::item(OPEN, "Open", Some('\u{E8A7}')));
-                e.push(Entry::Item { id: BIN_EMPTY, text: "Empty Recycle Bin".into(), glyph: Some('\u{E74D}'), mark: crate::menu::Mark::None, enabled: full, indent: false });
+                e.push(Entry::Header(crate::lang::t("Recycle Bin").into()));
+                e.push(Entry::item(OPEN, crate::lang::t("Open"), Some('\u{E8A7}')));
+                e.push(Entry::Item { id: BIN_EMPTY, text: crate::lang::t("Empty Recycle Bin").into(), glyph: Some('\u{E74D}'), mark: crate::menu::Mark::None, enabled: full, indent: false });
                 e.push(Entry::Separator);
-                e.push(Entry::item(BIN_HIDE, "Remove from dock", Some('\u{E77A}')));
+                e.push(Entry::item(BIN_HIDE, crate::lang::t("Remove from dock"), Some('\u{E77A}')));
                 let mut wr = RECT::default();
                 unsafe {
                     let _ = GetWindowRect(self.hwnd, &mut wr);
                 }
-                centre = self.rest.centers.get(i).map(|c| wr.left + *c as i32);
+                centre = self.rest.centers.get(i).map(|c| crate::gfx::screen_x(self.hwnd, &wr, *c as i32));
             } else if let Some(i) = item {
                 let it = &self.items[i];
                 let n = it.windows.len();
@@ -4503,28 +4508,28 @@ impl Dock {
                         tasks.push(t);
                     }
                     if !links.is_empty() {
-                        e.push(Entry::group("Frequent and recent", Some('\u{E81C}'), links));
+                        e.push(Entry::group(crate::lang::t("Frequent and recent"), Some('\u{E81C}'), links));
                     }
                 }
-                e.push(Entry::item(OPEN, if n > 0 { "New window" } else { "Open" }, Some(if n > 0 { '\u{E78B}' } else { '\u{E8A7}' })));
+                e.push(Entry::item(OPEN, if n > 0 { crate::lang::t("New window") } else { crate::lang::t("Open") }, Some(if n > 0 { '\u{E78B}' } else { '\u{E8A7}' })));
                 if it.pin_index.is_some() {
-                    e.push(Entry::item(UNPIN, "Unpin from dock", Some('\u{E77A}')));
+                    e.push(Entry::item(UNPIN, crate::lang::t("Unpin from dock"), Some('\u{E77A}')));
                 } else {
-                    e.push(Entry::item(PIN, "Keep in dock", Some('\u{E718}')));
+                    e.push(Entry::item(PIN, crate::lang::t("Keep in dock"), Some('\u{E718}')));
                 }
                 if n > 0 {
-                    let text = if n == 1 { "Close window".to_string() } else { format!("Close all {n} windows") };
+                    let text = if n == 1 { crate::lang::t("Close window").to_string() } else { crate::lang::tf("Close all {n} windows", &[&(n)]) };
                     e.push(Entry::Separator);
                     e.push(Entry::item(CLOSE, &text, Some('\u{E8BB}')));
                     if self.cfg.previews.end_task {
-                        e.push(Entry::item(END_TASK, "End task", Some('\u{E733}')));
+                        e.push(Entry::item(END_TASK, crate::lang::t("End task"), Some('\u{E733}')));
                     }
                 }
                 let mut wr = RECT::default();
                 unsafe {
                     let _ = GetWindowRect(self.hwnd, &mut wr);
                 }
-                centre = self.rest.centers.get(i).map(|c| wr.left + *c as i32);
+                centre = self.rest.centers.get(i).map(|c| crate::gfx::screen_x(self.hwnd, &wr, *c as i32));
             } else {
                 e = dock_entries(self);
             }
@@ -5100,7 +5105,7 @@ impl ItemSpec {
         ItemSpec {
             // Keyed by path (not position) so a reordered icon keeps its visual and glides.
             key: format!("pin:{}", p.path.to_lowercase()),
-            name: if p.name.is_empty() && crate::folders::is_folder(p) { "Folder".into() } else if p.name.is_empty() { p.path.clone() } else { p.name.clone() },
+            name: if p.name.is_empty() && crate::folders::is_folder(p) { crate::lang::t("Folder").into() } else if p.name.is_empty() { p.path.clone() } else { p.name.clone() },
             launch: p.path.clone(),
             args: p.args.clone(),
             icon_paths,

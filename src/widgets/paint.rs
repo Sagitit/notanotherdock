@@ -1,6 +1,7 @@
 //! Drawing shared by the widgets: text, icons, small bars and the hover pill, in the dock's
 //! ink (white, or black on light glass), sized with the dock.
 
+use crate::gfx::{Upright as _, Formats as _};
 use super::Ctx;
 use windows::Graphics::SizeInt32;
 use windows::UI::Composition::CompositionDrawingSurface;
@@ -29,7 +30,7 @@ pub fn format(dwrite: &IDWriteFactory, face: Face, size: f32) -> Result<IDWriteT
         Face::Emoji => (w!("Segoe UI Emoji"), DWRITE_FONT_WEIGHT_NORMAL),
     };
     unsafe {
-        let f = dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+        let f = dwrite.text_format(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
         f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
         // Text that doesn't fit ends in "…" rather than being cut off mid-letter.
@@ -47,7 +48,7 @@ pub fn measure(ctx: &Ctx, t: &str, face: Face, size: f32) -> f32 {
     let Ok(f) = format(&dwrite, face, size) else { return 0.0 };
     let wide: Vec<u16> = t.encode_utf16().collect();
     unsafe {
-        let Ok(layout) = dwrite.CreateTextLayout(&wide, &f, 10_000.0, 1_000.0) else { return 0.0 };
+        let Ok(layout) = dwrite.text_layout(&wide, &f, 10_000.0, 1_000.0) else { return 0.0 };
         let mut m = DWRITE_TEXT_METRICS::default();
         let _ = layout.GetMetrics(&mut m);
         m.widthIncludingTrailingWhitespace
@@ -129,16 +130,16 @@ impl Paint<'_> {
         let f = format(&self.dwrite, face, size)?;
         let wide: Vec<u16> = t.encode_utf16().collect();
         unsafe {
-            let layout = self.dwrite.CreateTextLayout(&wide, &f, (right - x).max(1.0), size * 2.0)?;
+            let layout = self.dwrite.text_layout(&wide, &f, (right - x).max(1.0), size * 2.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m)?;
             let clip = D2D_RECT_F { left: self.ox + x, top: self.oy, right: self.ox + right, bottom: self.oy + self.h };
             self.d.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
             // (Not under emoji: drawn twice they would show in colour twice.)
             for &(down, strength) in if matches!(face, Face::Emoji) { &[][..] } else { crate::cards::shade(colour) } {
-                self.d.DrawTextLayout(D2D_POINT_2F { x: self.ox + x, y: self.oy + mid - size + down * self.s }, &layout, &self.brush((0.0, 0.0, 0.0), strength * a)?, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                self.d.say_layout(D2D_POINT_2F { x: self.ox + x, y: self.oy + mid - size + down * self.s }, &layout, &self.brush((0.0, 0.0, 0.0), strength * a)?, D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
-            self.d.DrawTextLayout(D2D_POINT_2F { x: self.ox + x, y: self.oy + mid - size }, &layout, &self.brush(colour, a)?, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            self.d.say_layout(D2D_POINT_2F { x: self.ox + x, y: self.oy + mid - size }, &layout, &self.brush(colour, a)?, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             self.d.PopAxisAlignedClip();
             Ok(m.widthIncludingTrailingWhitespace)
         }
@@ -220,7 +221,7 @@ pub fn paint(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, f: impl FnO
         surface.Resize(SizeInt32 { Width: (w*density).ceil().max(1.0) as i32, Height: (ctx.h*density).ceil() as i32 })?;
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut off = POINT::default();
-        let (d, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+        let (d, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
         d.SetDpi(96.0*density, 96.0*density);
         d.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
         // The dock rotates the surface. Swap the drawing bounds about its

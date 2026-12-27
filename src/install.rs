@@ -128,7 +128,7 @@ pub fn handle_start() -> bool {
         Choice::Done => {
             let args: Vec<String> = std::env::args().skip(1).collect();
             if std::process::Command::new(&target).args(args).spawn().is_err() {
-                ask("Not Another Dock was installed, but couldn't be started. Start it from the Start menu.", MB_OK | MB_ICONWARNING);
+                ask(crate::lang::t("Not Another Dock was installed, but couldn't be started. Start it from the Start menu."), MB_OK | MB_ICONWARNING);
             }
             false
         }
@@ -163,7 +163,7 @@ fn offer_plainly(me: &Path, target: &Path, kind: Kind) -> Choice {
         } {
             Ok(()) => Choice::Done,
             Err(e) => {
-                ask(&format!("Not Another Dock couldn't be installed:\n{e}"), MB_OK | MB_ICONWARNING);
+                ask(&crate::lang::tf("Not Another Dock couldn't be installed:\n{e}", &[&(e)]), MB_OK | MB_ICONWARNING);
                 Choice::Failed
             }
         },
@@ -212,7 +212,7 @@ fn install(me: &Path, target: &Path) -> std::io::Result<()> {
     }
     let Ok(was_running) = stop_running() else {
         let _ = std::fs::remove_file(&staged);
-        return Err(std::io::Error::other(STILL_RUNNING));
+        return Err(std::io::Error::other(crate::lang::t(STILL_RUNNING)));
     };
     // The old copy may take a moment to let go of its file.
     let mut tries = 0;
@@ -239,7 +239,7 @@ fn install(me: &Path, target: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-const STILL_RUNNING: &str = "Not Another Dock is still running and couldn't be closed. Quit it (right-click the dock > Quit), then try again.";
+const STILL_RUNNING: &str = crate::lang::nt!("Not Another Dock is still running and couldn't be closed. Quit it (right-click the dock > Quit), then try again.");
 
 /// Asks a running Not Another Dock to quit, and waits for it (ending it if it doesn't). Ok once no
 /// other copy is running, with the program of the one it stopped, if any.
@@ -354,20 +354,20 @@ fn uninstall() {
 
 /// The uninstall with plain message boxes, for when the installer's window can't be shown.
 fn uninstall_plainly(later: &Arc<Mutex<Option<PathBuf>>>) -> Choice {
-    if ask("Uninstall Not Another Dock?", MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if ask(crate::lang::t("Uninstall Not Another Dock?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Choice::Cancel;
     }
-    let delete_settings = ask("Also delete your Not Another Dock settings?", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+    let delete_settings = ask(crate::lang::t("Also delete your Not Another Dock settings?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
     match uninstall_work(delete_settings) {
         Ok(exe) => {
             if let Ok(mut l) = later.lock() {
                 *l = exe;
             }
-            ask("Not Another Dock was uninstalled.", MB_OK | MB_ICONINFORMATION);
+            ask(crate::lang::t("Not Another Dock was uninstalled."), MB_OK | MB_ICONINFORMATION);
             Choice::Done
         }
         Err(e) => {
-            ask(&format!("Not Another Dock couldn't be uninstalled:\n{e}"), MB_OK | MB_ICONWARNING);
+            ask(&crate::lang::tf("Not Another Dock couldn't be uninstalled:\n{e}", &[&(e)]), MB_OK | MB_ICONWARNING);
             Choice::Failed
         }
     }
@@ -380,10 +380,10 @@ fn uninstall_work(delete_settings: bool) -> std::result::Result<Option<PathBuf>,
     // needs the Windows prompt, and if that's turned down, everything stays as it is (the dock
     // too), to try again.
     if !crate::startup::remove_all() {
-        return Err("Not Another Dock starts with Windows as a service, and that couldn't be taken away (the Windows prompt was turned down?). Nothing was uninstalled: try again and choose Yes in the prompt.".into());
+        return Err(crate::lang::t("Not Another Dock starts with Windows as a service, and that couldn't be taken away (the Windows prompt was turned down?). Nothing was uninstalled: try again and choose Yes in the prompt.").into());
     }
     if stop_running().is_err() {
-        return Err(STILL_RUNNING.into());
+        return Err(crate::lang::t(STILL_RUNNING).into());
     }
     // Then its files: if they can't go, it stays listed in Settings > Apps to try again.
     let delete_later = remove_files().map_err(|e| e.to_string())?;
@@ -428,7 +428,7 @@ fn delete_after_exit(exe: &Path) {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
     if started.is_err() {
-        ask("Not Another Dock's program couldn't be removed. Uninstall it again from Settings > Apps.", MB_OK | MB_ICONWARNING);
+        ask(crate::lang::t("Not Another Dock's program couldn't be removed. Uninstall it again from Settings > Apps."), MB_OK | MB_ICONWARNING);
     }
 }
 

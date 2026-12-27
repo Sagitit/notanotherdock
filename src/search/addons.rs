@@ -15,7 +15,7 @@ pub(super) struct Shortcut {
 }
 
 fn directory() -> std::path::PathBuf {
-    config::config_dir().join("Search add-ons")
+    config::config_dir().join(crate::lang::t("Search add-ons"))
 }
 pub fn folder() {
     let path = directory();
@@ -74,15 +74,15 @@ pub fn create(hwnd: HWND, cfg: &SearchConfig) {
             .and_then(|_| std::fs::File::create_new(path))
             .and_then(|mut f| f.write_all(&serde_json::to_vec_pretty(&entry)?));
         match result {
-            Ok(()) => "Shortcut saved. Type its keyword and a search term in dock search.",
+            Ok(()) => crate::lang::t("Shortcut saved. Type its keyword and a search term in dock search."),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                "That keyword already exists. Choose a different keyword or edit the JSON in Manage add-ons."
+                crate::lang::t("That keyword already exists. Choose a different keyword or edit the JSON in Manage add-ons.")
             }
-            Err(_) => "Could not write the shortcut file.",
+            Err(_) => crate::lang::t("Could not write the shortcut file."),
         }
     };
     unsafe {
-        MessageBoxW(hwnd, &HSTRING::from(msg), w!("Search add-ons"), MB_OK);
+        MessageBoxW(hwnd, &HSTRING::from(msg), &windows::core::HSTRING::from(crate::lang::t("Search add-ons")), MB_OK);
     }
 }
 pub(super) fn load() -> Vec<Shortcut> {
@@ -108,7 +108,7 @@ pub(super) fn work_terms(q: &str, enabled: bool) -> Option<&str> {
 pub(super) fn work_link(q: &str) -> Option<Item> {
     Shortcut {
         keyword: "work".into(),
-        name: "Search Microsoft 365".into(),
+        name: crate::lang::t("Search Microsoft 365").into(),
         url: "https://m365.cloud.microsoft/search/?q={query}".into(),
     }.result(&format!("work {}", work_terms(q, true)?))
 }

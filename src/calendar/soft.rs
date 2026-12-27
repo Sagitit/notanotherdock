@@ -34,7 +34,10 @@ const BETWEEN: f32 = 4.0;
 const FOOT_GAP: f32 = 16.0;
 const FOOT_H: f32 = 24.0;
 const FOOT_END: f32 = 14.0;
-const EDIT_W: f32 = 96.0;
+/// (Other languages' words are longer.)
+fn edit_w() -> f32 {
+    if crate::lang::t("Edit Widgets") == "Edit Widgets" { 96.0 } else { 172.0 }
+}
 
 /// How tall a notification's card is with `lines` lines under its title.
 pub(super) fn card_h(lines: usize) -> f32 {
@@ -109,8 +112,8 @@ impl Calendar {
             // (Only the other look has these.)
             Hit::Settings | Hit::Prev | Hit::Next | Hit::Day(_) => r(0.0, 0.0, 0.0, 0.0),
             Hit::ClearAll => r(W - SIDE - SMALL, HEAD_Y - SMALL / 2.0, SMALL, SMALL),
-            Hit::Edit => r((W - EDIT_W - 9.0 - FOOT_H) / 2.0, foot, EDIT_W, FOOT_H),
-            Hit::Close => r((W + EDIT_W + 9.0 - FOOT_H) / 2.0, foot, FOOT_H, FOOT_H),
+            Hit::Edit => r((W - edit_w() - 9.0 - FOOT_H) / 2.0, foot, edit_w(), FOOT_H),
+            Hit::Close => r((W + edit_w() + 9.0 - FOOT_H) / 2.0, foot, FOOT_H, FOOT_H),
             Hit::More | Hit::Notifications => {
                 let (n, _) = self.cards();
                 if self.notes_allowed && n > 0 {
@@ -131,7 +134,7 @@ impl Calendar {
             unsafe {
                 let fmt = self.format(w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, 13.0 * s, false)?;
                 let wide: Vec<u16> = t.encode_utf16().collect();
-                let l = self.dwrite.CreateTextLayout(&wide, &fmt, width, height)?;
+                let l = self.dwrite.text_layout(&wide, &fmt, width, height)?;
                 l.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
                 l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
                 l.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, LINE_H * s, LINE_H * 0.79 * s)?;
@@ -182,7 +185,7 @@ impl Calendar {
         let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, c: D2D1_COLOR_F| -> Result<()> {
             let fmt = self.format(ui, weight, align, size * s, true)?;
             let wide: Vec<u16> = txt.encode_utf16().collect();
-            unsafe { ctx.DrawText(&wide, &fmt, &r, &pen.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL) };
+            ctx.say(&wide, &fmt, &r, &pen.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             Ok(())
         };
         let at = |l: f32, t: f32, w: f32, h: f32| D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + h) * s };
@@ -217,14 +220,14 @@ impl Calendar {
         };
         let heading = at(SIDE + 1.0, HEAD_Y - 13.0, CARD_W - 40.0, 26.0);
         if !self.notes_allowed {
-            bare("Notification Center", heading, 17.0, bold, leading, 1.0)?;
+            bare(crate::lang::t("Notification Center"), heading, 17.0, bold, leading, 1.0)?;
             let r = at(SIDE, NOTE_HEAD, CARD_W, EMPTY_H);
             pen.card(r, ROUND, hovered(Hit::More), 1.0)?;
-            text("Notifications are turned off in Windows. Click to allow.", r, 13.0, normal, centre, pen.ink(0.7))?;
+            text(crate::lang::t("Notifications are turned off in Windows. Click to allow."), r, 13.0, normal, centre, pen.ink(0.7))?;
         } else if n > 0 {
             // (With the last of them, the heading goes too: only the widgets are left.)
             let emptying = fading && left == 0;
-            bare("Notification Center", heading, 17.0, bold, leading, if emptying { 1.0 - q } else { 1.0 })?;
+            bare(crate::lang::t("Notification Center"), heading, 17.0, bold, leading, if emptying { 1.0 - q } else { 1.0 })?;
             if !emptying {
                 round_button(Hit::ClearAll, Symbol::Close, 10.0)?;
             }
@@ -260,7 +263,7 @@ impl Calendar {
                     text(&title, line(top, TITLE_H, x, right - (ago.chars().count() as f32 * 6.6 + 8.0) * s), 13.0, bold, leading, pen.ink(0.95))?;
                     if !note.body.is_empty() {
                         let at = D2D_POINT_2F { x, y: r.top + (top + TITLE_H) * s };
-                        unsafe { ctx.DrawTextLayout(at, &self.body(note)?, &pen.brush(pen.ink(0.88))?, D2D1_DRAW_TEXT_OPTIONS_NONE) };
+                        ctx.say_layout(at, &self.body(note)?, &pen.brush(pen.ink(0.88))?, D2D1_DRAW_TEXT_OPTIONS_NONE);
                     }
                     if hot {
                         let x = self.button(Hit::Dismiss(i));
@@ -278,18 +281,18 @@ impl Calendar {
             if more > 0 && !fading {
                 let r = self.button(Hit::More);
                 pen.button(r, hovered(Hit::More))?;
-                text(&format!("{more} more"), r, 12.0, normal, centre, pen.ink(0.8))?;
+                text(&crate::lang::tf("{more} more", &[&(more)]), r, 12.0, normal, centre, pen.ink(0.8))?;
             }
         }
 
         if self.shelf.tiles.is_empty() {
             let r = at(SIDE, self.nh + BETWEEN + 26.0, CARD_W, 20.0);
-            bare(if self.shelf.editing { "No widgets yet. Drag one here." } else { "No widgets yet. Choose Edit Widgets to add some." }, r, 13.0, normal, centre, 1.0)?;
+            bare(if self.shelf.editing { crate::lang::t("No widgets yet. Drag one here.") } else { crate::lang::t("No widgets yet. Choose Edit Widgets to add some.") }, r, 13.0, normal, centre, 1.0)?;
         }
         if !self.shelf.editing {
             let r = self.button(Hit::Edit);
             pen.button(r, hovered(Hit::Edit))?;
-            text("Edit Widgets", r, 12.0, normal, centre, pen.ink(0.85))?;
+            text(crate::lang::t("Edit Widgets"), r, 12.0, normal, centre, pen.ink(0.85))?;
             round_button(Hit::Close, Symbol::Close, 11.0)?;
         }
         // (Laid down once this drawing is done: glass is drawn as well, and only one goes on at a time.)
@@ -399,7 +402,7 @@ impl Calendar {
             return true;
         }
         let (f, (bx, by)) = (self.stage.frame(), self.stage.base());
-        let (x, y) = ((pt.x - f.left) as f32, (pt.y - f.top) as f32);
+        let (x, y) = (crate::gfx::local_x(self.gfx.hwnd, &f, pt.x) as f32, (pt.y - f.top) as f32);
         let inside = pt.x >= f.left && pt.x < f.right && pt.y >= f.top && pt.y < f.bottom;
         let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h, self.under, (self.glass_widgets, &self.shards));
         self.shelf.holding() || inside && (self.shelf.holds(&at, x, y) || self.stage.on_panel(pt) && (self.shards.borrow().hold(x - bx, y - by) || self.hit(x - bx, y - by).is_some()))
@@ -501,7 +504,7 @@ impl Calendar {
     pub(super) fn soft_wheel(&mut self, lp: LPARAM, delta: i16) {
         // (A wheel message says where on the screen it is.)
         let (p, f) = (screen_point(lp), self.stage.frame());
-        let (x, y) = ((p.x - f.left) as f32, (p.y - f.top) as f32);
+        let (x, y) = (crate::gfx::local_x(self.gfx.hwnd, &f, p.x) as f32, (p.y - f.top) as f32);
         let by = -(delta as f32) / 120.0 * 96.0;
         self.shelf_do(|b, at| match &mut b.sheet {
             Some(sheet) if sheet.spot(at, x, y).is_some() => sheet.wheel(by),
@@ -600,7 +603,7 @@ pub(super) fn widget_menu_at(x: f32, y: f32) {
         let tile = c.shelf_do(|b, at| b.tile_at(at, x, y))?;
         c.menu_up = true;
         let f = c.stage.frame();
-        Some((c.gfx.engine(), c.hwnd, tile, POINT { x: f.left + x as i32, y: f.top + y as i32 }))
+        Some((c.gfx.engine(), c.hwnd, tile, POINT { x: crate::gfx::screen_x(c.hwnd, &f, x as i32), y: f.top + y as i32 }))
     }) else {
         return;
     };
@@ -609,16 +612,16 @@ pub(super) fn widget_menu_at(x: f32, y: f32) {
     entries.push(Entry::Separator);
     let widget = tile.kind.widget();
     if widget.is_some() {
-        let to = if crate::config::Config::load().0.bar() { "Move to Top Bar" } else { "Move to Dock" };
+        let to = if crate::config::Config::load().0.bar() { crate::lang::t("Move to Top Bar") } else { crate::lang::t("Move to Dock") };
         entries.push(Entry::item(MOVE, to, None));
     }
-    entries.push(Entry::item(DESK, "Move to Desktop", None));
-    entries.push(Entry::item(REMOVE, "Remove Widget", None));
+    entries.push(Entry::item(DESK, crate::lang::t("Move to Desktop"), None));
+    entries.push(Entry::item(REMOVE, crate::lang::t("Remove Widget"), None));
     if tile.kind == crate::cards::tile::Kind::Clock {
-        entries.extend([Entry::Separator, Entry::item(CITIES, "Edit Cities\u{2026}", None)]);
+        entries.extend([Entry::Separator, Entry::item(CITIES, crate::lang::t("Edit Cities\u{2026}"), None)]);
     }
     if with(|c| c.shelf.editing) == Some(false) {
-        entries.extend([Entry::Separator, Entry::item(EDIT, "Edit Widgets\u{2026}", None)]);
+        entries.extend([Entry::Separator, Entry::item(EDIT, crate::lang::t("Edit Widgets\u{2026}"), None)]);
     }
     let anchor = RECT { left: p.x, top: p.y, right: p.x + 1, bottom: p.y + 1 };
     crate::menu::grow_from(anchor);

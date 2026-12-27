@@ -6,7 +6,7 @@ use crate::a11y::{self, Act, Kind, Node, Role, Surface, words};
 
 pub(super) static SURFACE: Surface = Surface {
     kind: Kind::Panel,
-    name: |_| words::SEARCH.into(),
+    name: |_| crate::lang::t(words::SEARCH).into(),
     nodes: |_| with(|p| p.a11y_nodes()),
     act,
     own_focus: Some(|_| with(|p| (p.open && !p.list.hits.is_empty()).then(|| p.a11y_key(p.list.selected))).flatten()),
@@ -34,7 +34,7 @@ impl DockSearch {
             bottom: panel.top + ((top + height) * s) as i32,
         };
         let field = if self.cfg.search.floating { 0.0 } else { self.result_height() };
-        let mut nodes = vec![Node::new(a11y::id(1, "field"), Role::Edit, words::SEARCH, rect(field, self.bar_h)).value(self.input.edit.text().to_string())];
+        let mut nodes = vec![Node::new(a11y::id(1, "field"), Role::Edit, crate::lang::t(words::SEARCH), rect(field, self.bar_h)).value(self.input.edit.text().to_string())];
         let shown = self.list.first..self.list.hits.len().min(self.list.first + self.list.capacity());
         for i in shown {
             let x = &self.list.hits[i];

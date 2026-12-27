@@ -26,7 +26,8 @@ cbuffer Piece : register(b0)
     float4 tone;
     // Shadow strength, shadow spread (px), shadow drop (px), unused.
     float4 shade;
-    // How much of the sharp picture shows at the very edge, how much in the middle.
+    // How much of the sharp picture shows at the very edge, how much in the middle, and whether
+    // the window shows it flipped left to right.
     float4 clear;
 };
 
@@ -123,7 +124,11 @@ float4 lens(Screen i) : SV_Target
     float spread[3] = { 0.93, 1.0, 1.07 };
     [unroll] for (int k = 0; k < 3; k++)
     {
-        float2 at = clamp(origin.xy + p + n * shift * spread[k], 0.5, origin.zw);
+        float2 from = p + n * shift * spread[k];
+        // (Flipped on screen: read what's behind where each spot will show.)
+        if (clear.z > 0.5)
+            from.x = 2.0 * mid.x - from.x;
+        float2 at = clamp(origin.xy + from, 0.5, origin.zw);
         float frost = soft.SampleLevel(smooth_, at * texel.zw, 0)[k];
         float crisp = sharp.SampleLevel(smooth_, at * texel.xy, 0)[k];
         col[k] = lerp(frost, crisp, sharpness);

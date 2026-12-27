@@ -10,7 +10,7 @@ use crate::cards::tile::{self, Kind};
 
 pub(super) static SURFACE: Surface = Surface {
     kind: Window::Panel,
-    name: |_| words::CALENDAR.into(),
+    name: |_| crate::lang::t(words::CALENDAR).into(),
     nodes: |_| with(|c| c.a11y_nodes().into_iter().map(|x| x.0).collect()),
     act,
     own_focus: None,
@@ -62,14 +62,14 @@ impl Calendar {
             let node = |role, name: &str| Node::new(a11y::id(1, format!("{hit:?}")), role, name, r).round(8.0 * s);
             let note = |i: usize| self.notes.get(i);
             let n = match hit {
-                Hit::Prev => node(Role::Button, words::PREVIOUS_MONTH),
-                Hit::Next => node(Role::Button, words::NEXT_MONTH),
-                Hit::Notifications => node(Role::Button, words::ALL_NOTIFICATIONS),
-                Hit::Settings => node(Role::Button, words::DATE_SETTINGS),
-                Hit::ClearAll => node(Role::Button, words::CLEAR_ALL),
-                Hit::More => node(Role::Button, if self.notes_allowed { words::MORE_NOTIFICATIONS } else { words::ALLOW_NOTIFICATIONS }),
-                Hit::Edit => node(Role::Button, words::EDIT_WIDGETS),
-                Hit::Close => node(Role::Button, words::CLOSE),
+                Hit::Prev => node(Role::Button, crate::lang::t(words::PREVIOUS_MONTH)),
+                Hit::Next => node(Role::Button, crate::lang::t(words::NEXT_MONTH)),
+                Hit::Notifications => node(Role::Button, crate::lang::t(words::ALL_NOTIFICATIONS)),
+                Hit::Settings => node(Role::Button, crate::lang::t(words::DATE_SETTINGS)),
+                Hit::ClearAll => node(Role::Button, crate::lang::t(words::CLEAR_ALL)),
+                Hit::More => node(Role::Button, if self.notes_allowed { crate::lang::t(words::MORE_NOTIFICATIONS) } else { crate::lang::t(words::ALLOW_NOTIFICATIONS) }),
+                Hit::Edit => node(Role::Button, crate::lang::t(words::EDIT_WIDGETS)),
+                Hit::Close => node(Role::Button, crate::lang::t(words::CLOSE)),
                 Hit::Dismiss(i) => {
                     let Some(x) = note(i) else { continue };
                     let mut n = node(Role::Button, &words::dismiss(&x.title));
@@ -97,7 +97,7 @@ impl Calendar {
             for (t, r) in self.shelf.places(&at) {
                 let says = self.card_says(t.kind);
                 let n = Node::new(a11y::id(3, t.id), Role::Button, &format!("{}, {}", t.kind.name(), t.size.name()), self.a11y_rect(r))
-                    .help(if self.shelf.editing { words::join(&says, words::MOVE_KEYS) } else { says })
+                    .help(if self.shelf.editing { words::join(&says, crate::lang::t(words::MOVE_KEYS)) } else { says })
                     .round(tile::ROUND * s);
                 top.push((n, What::Card(t.id)));
             }
@@ -113,7 +113,7 @@ impl Calendar {
                         n = n.on(sheet.group == g && sheet.query.is_empty());
                     }
                     if spot == Spot::Search {
-                        n.name = words::SEARCH.into();
+                        n.name = crate::lang::t(words::SEARCH).into();
                         n = n.value(sheet.query.clone());
                     }
                     top.push((n, What::Sheet(spot)));

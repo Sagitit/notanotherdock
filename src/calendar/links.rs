@@ -68,13 +68,13 @@ pub fn keep(setting: &str, soon: bool) {
             .enumerate()
             .map(|(i, link)| {
                 let bytes = crate::net::get(link, MOST, "text/calendar").map_err(|e| match e.as_str() {
-                    "bad address" => "This link isn't right",
-                    "not a secure address" => "The link must be https",
-                    _ => "Couldn't read the calendar",
+                    "bad address" => crate::lang::t("This link isn't right"),
+                    "not a secure address" => crate::lang::t("The link must be https"),
+                    _ => crate::lang::t("Couldn't read the calendar"),
                 })?;
                 let text = String::from_utf8_lossy(&bytes);
                 if !text.contains("BEGIN:VCALENDAR") {
-                    return Err("This link isn't a calendar");
+                    return Err(crate::lang::t("This link isn't a calendar"));
                 }
                 Ok(events::read(&text, i, first, 4, &here))
             })
@@ -106,7 +106,7 @@ pub fn events() -> Option<std::result::Result<Vec<Event>, &'static str>> {
     let state = STATE.lock().ok()?;
     let state = state.as_ref().filter(|s| !s.links.is_empty())?;
     if state.got.is_empty() {
-        return Some(Err("Reading your calendar\u{2026}"));
+        return Some(Err(crate::lang::t("Reading your calendar\u{2026}")));
     }
     if let Some(Err(why)) = state.got.iter().find(|g| g.is_err()).filter(|_| state.got.iter().all(|g| g.is_err())) {
         return Some(Err(why));

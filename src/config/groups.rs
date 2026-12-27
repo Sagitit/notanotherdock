@@ -185,6 +185,8 @@ impl Default for AnimationConfig {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct BehaviorConfig {
+    /// The dock's language ("en", "ar" …); empty: the one Windows shows itself in.
+    pub language: String,
     /// With steady blur or liquid glass: copy the screen just above the dock instead of behind
     /// it, so the dock needn't hide and shows in screenshots and recordings.
     pub show_in_recordings: bool,
@@ -216,6 +218,7 @@ pub struct BehaviorConfig {
 impl Default for BehaviorConfig {
     fn default() -> Self {
         Self {
+            language: String::new(),
             show_in_recordings: false,
             show_running_apps: true,
             hide_in_fullscreen: true,

@@ -79,18 +79,18 @@ impl Tile {
 
     pub fn label(self) -> &'static str {
         match self {
-            Tile::Wifi => "Wi-Fi",
-            Tile::Bluetooth => "Bluetooth",
-            Tile::Mute => "Mute",
+            Tile::Wifi => crate::lang::t("Wi-Fi"),
+            Tile::Bluetooth => crate::lang::t("Bluetooth"),
+            Tile::Mute => crate::lang::t("Mute"),
             Tile::Hdr => "HDR",
-            Tile::PowerMode => "Power mode",
-            Tile::DarkMode => "Dark mode",
-            Tile::NightLight => "Night light",
-            Tile::Snip => "Screen snip",
-            Tile::Project => "Project",
-            Tile::Cast => "Cast",
-            Tile::Accessibility => "Accessibility",
-            Tile::LiveCaptions => "Live captions",
+            Tile::PowerMode => crate::lang::t("Power mode"),
+            Tile::DarkMode => crate::lang::t("Dark mode"),
+            Tile::NightLight => crate::lang::t("Night light"),
+            Tile::Snip => crate::lang::t("Screen snip"),
+            Tile::Project => crate::lang::t("Project"),
+            Tile::Cast => crate::lang::t("Cast"),
+            Tile::Accessibility => crate::lang::t("Accessibility"),
+            Tile::LiveCaptions => crate::lang::t("Live captions"),
         }
     }
 
@@ -150,12 +150,22 @@ impl Size {
         }
     }
 
+    /// What it's called in the layout file: the same in every language.
+    fn key(self) -> &'static str {
+        match self {
+            Size::Small => "small",
+            Size::Medium => "medium",
+            Size::Large => "large",
+            Size::Wide => "full",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
-            Size::Small => "Small",
-            Size::Medium => "Medium",
-            Size::Large => "Large",
-            Size::Wide => "Full width",
+            Size::Small => crate::lang::t("Small"),
+            Size::Medium => crate::lang::t("Medium"),
+            Size::Large => crate::lang::t("Large"),
+            Size::Wide => crate::lang::t("Full width"),
         }
     }
 }
@@ -227,7 +237,7 @@ impl Layout {
         for line in text.lines() {
             let mut words = line.split_whitespace();
             let (Some(id), Some(what)) = (words.next(), words.next()) else { continue };
-            let size = [Size::Small, Size::Medium, Size::Large, Size::Wide].into_iter().find(|s| s.label().split(' ').next().is_some_and(|w| w.eq_ignore_ascii_case(what)));
+            let size = [Size::Small, Size::Medium, Size::Large, Size::Wide].into_iter().find(|s| s.key().eq_ignore_ascii_case(what));
             if id == "playing-at" {
                 out.playing_at = what.parse().ok();
             } else if let Some(item) = ALL.iter().map(|&t| Item::Tile(t)).chain([Item::Playing]).find(|i| i.id() == id)
@@ -247,7 +257,7 @@ impl Layout {
     fn text(&self) -> String {
         let line = |item: Item, size: Size| {
             let at = self.place(item).map(|(col, row)| format!(" {col} {row}")).unwrap_or_default();
-            format!("{} {}{at}\n", item.id(), size.label().split(' ').next().unwrap_or_default().to_lowercase())
+            format!("{} {}{at}\n", item.id(), size.key())
         };
         let at = self.playing_at.map_or_else(|| "off".to_string(), |i| i.to_string());
         let mut out = format!("playing-at {at}\n{}", line(Item::Playing, self.playing));

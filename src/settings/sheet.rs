@@ -260,7 +260,7 @@ impl Canvas {
         self.thumb_picture.Resize(size)?;
         self.thumb.SetSize(v2(size.Width as f32, size.Height as f32))?;
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw(&self.thumb_picture.cast()?, &mut off)?;
+        let (ctx, drawing) = crate::gfx::begin_draw(&self.thumb_picture.cast()?, &mut off, crate::lang::rtl())?;
         unsafe {
             ctx.SetDpi(96.0, 96.0);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));

@@ -159,7 +159,7 @@ mod tests {
 pub(crate) const SCROLLBACK: usize = 40;
 
 pub const SHORTCUTS: &[(&str, &str)] = &[
-    ("off", "Off"),
+    ("off", crate::lang::nt!("Off")),
     ("win", "Win"),
     ("alt_space", "Alt + Space"),
     ("ctrl_space", "Ctrl + Space"),
@@ -212,7 +212,8 @@ impl Item {
             name: name.into(),
             target: target.into(),
             kind,
-            terms: format!("{name} {aliases}").to_lowercase(),
+            // (Also found by its English name, whatever language it is shown in.)
+            terms: format!("{name} {aliases} {}", crate::lang::english_of(name).unwrap_or("")).trim_end().to_lowercase(),
             guess: false,
             held: false,
             fit: UNRANKED,
