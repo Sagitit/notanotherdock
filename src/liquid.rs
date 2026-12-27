@@ -710,7 +710,7 @@ impl Feed {
     /// The pieces of glass on this display, and the part of it each one shows (display pixels).
     fn pieces(&self) -> Vec<(isize, RECT)> {
         // The blur and the bent rim draw in what's just outside.
-        let soft = crate::lens::draws_in(self.looks[Part::Dock as usize], self.s);
+        let soft = self.looks.iter().map(|look| crate::lens::draws_in(*look, self.s)).max().unwrap_or_default();
         let m = self.monitor;
         let display = RECT { left: 0, top: 0, right: m.right - m.left, bottom: m.bottom - m.top };
         let part = |hwnd: isize, wr: RECT| {

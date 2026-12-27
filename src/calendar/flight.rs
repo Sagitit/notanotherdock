@@ -80,7 +80,7 @@ impl Calendar {
                 self.soft_flying(&ctx, i, note, r, dark)
             } else {
                 // The panel's own colour under it: there's no panel behind it out there.
-                let t = crate::gfx::panel_tint(dark);
+                let t = crate::gfx::panel_tint(crate::material::Part::NotificationCenter, dark);
                 let back = D2D1_COLOR_F { r: t.R as f32 / 255.0, g: t.G as f32 / 255.0, b: t.B as f32 / 255.0, a: 0.97 };
                 unsafe {
                     let brush = ctx.CreateSolidColorBrush(&back, None)?;

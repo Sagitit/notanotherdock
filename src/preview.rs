@@ -325,7 +325,7 @@ impl Preview {
                 }
                 // Keep the tint in sync with the title and button colors.
                 let tint = c.CreateSpriteVisual()?;
-                tint.SetBrush(&c.CreateColorBrushWithColor(crate::gfx::panel_tint(crate::settings::popup_dark()))?)?;
+                tint.SetBrush(&c.CreateColorBrushWithColor(crate::gfx::panel_tint(crate::material::Part::Panel, crate::settings::popup_dark()))?)?;
                 tint.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
                 panel.Children()?.InsertAtTop(&tint)?;
                 // Contents of another size than the panel's now are cut at its edges.

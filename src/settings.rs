@@ -935,6 +935,8 @@ fn reset_look(c: &mut Config, d: Config, card: &str) {
             c.behavior.show_in_recordings = d.behavior.show_in_recordings;
             c.appearance.reset_liquid();
             c.appearance.liquid_follow = d.appearance.liquid_follow;
+            c.appearance.liquid_same = d.appearance.liquid_same;
+            c.appearance.liquid_parts.clear();
             c.appearance.top_bar = d.appearance.top_bar;
         }
         c_ if c_ == crate::lang::t("Shape & spacing") => {
@@ -1428,6 +1430,7 @@ impl View<'_> {
             "hide_taskbar" => c.behavior.hide_taskbar,
             "magic_lamp" => c.animation.magic_lamp,
             "liquid_follow" => c.appearance.liquid_follow,
+            "liquid_same" => c.appearance.liquid_same,
             "oled_care" => c.behavior.oled_care,
             "auto_update" => c.behavior.auto_update,
             "bounce_on_launch" => c.animation.bounce_on_launch,
@@ -1448,6 +1451,19 @@ impl View<'_> {
         match key {
             "icon_size" => c.layout.icon_size,
             "preview_title_size" => c.previews.preview_title_size,
+            // (A slider of one part's: what it has of its own, or the dock's.)
+            k if k.starts_with("liquid_") && k.contains(':') => {
+                let (setting, part) = k.split_once(':').unwrap_or((k, ""));
+                let part = if part == "widgets" { "panel" } else { part };
+                let own = c.appearance.liquid_parts.get(part).copied().unwrap_or_default();
+                match setting {
+                    "liquid_bend" => own.bend.unwrap_or(c.appearance.liquid_bend),
+                    "liquid_blur" => own.blur.unwrap_or(c.appearance.liquid_blur),
+                    "liquid_vivid" => own.vivid.unwrap_or(c.appearance.liquid_vivid),
+                    "liquid_rim" => own.rim.unwrap_or(c.appearance.liquid_rim),
+                    _ => own.dark.unwrap_or(c.appearance.liquid_dark),
+                }
+            }
             "liquid_blur" => c.appearance.liquid_blur,
             "liquid_vivid" => c.appearance.liquid_vivid,
             "liquid_bend" => c.appearance.liquid_bend,
@@ -1499,6 +1515,7 @@ impl View<'_> {
         let c = &self.cfg;
         match key {
             "clock_small" => c.widgets.clock_small_city.clone(),
+            "liquid_part" => pages::glass_part().into(),
             k if k.starts_with("clock_city_") => "keep".into(),
             "wp_from" => if crate::wallpapers::page().from_saved { "saved" } else { "all" }.into(),
             "search_mode" => if c.search.floating {"floating"} else if c.search.whole_dock {"whole"} else {"dock"}.into(),
@@ -1732,6 +1749,7 @@ impl Settings {
             "hide_taskbar" => c.behavior.hide_taskbar = v,
             "magic_lamp" => c.animation.magic_lamp = v,
             "liquid_follow" => c.appearance.liquid_follow = v,
+            "liquid_same" => c.appearance.liquid_same = v,
             "oled_care" => c.behavior.oled_care = v,
             "auto_update" => c.behavior.auto_update = v,
             "bounce_on_launch" => c.animation.bounce_on_launch = v,
@@ -1783,6 +1801,20 @@ impl Settings {
             }
             "icon_size" => c.layout.icon_size = v,
             "preview_title_size" => c.previews.preview_title_size = v,
+            k if k.starts_with("liquid_") && k.contains(':') => {
+                let (setting, part) = k.split_once(':').unwrap_or((k, ""));
+                let keys: &[&str] = if part == "widgets" { &["panel", "top_bar", "desktop"] } else { std::slice::from_ref(&part) };
+                for key in keys {
+                    let own = c.appearance.liquid_parts.entry(key.to_string()).or_default();
+                    *match setting {
+                        "liquid_bend" => &mut own.bend,
+                        "liquid_blur" => &mut own.blur,
+                        "liquid_vivid" => &mut own.vivid,
+                        "liquid_rim" => &mut own.rim,
+                        _ => &mut own.dark,
+                    } = Some(v);
+                }
+            }
             "liquid_blur" => c.appearance.liquid_blur = v,
             "liquid_vivid" => c.appearance.liquid_vivid = v,
             "liquid_bend" => c.appearance.liquid_bend = v,
@@ -1853,6 +1885,11 @@ impl Settings {
     fn set_choice(&mut self, key: &str, v: &str) {
         if key == "wp_from" {
             crate::wallpapers::set_from_saved(v == "saved");
+            return;
+        }
+        // (Which part the glass sliders set: the page's own, nothing to save.)
+        if key == "liquid_part" {
+            pages::set_glass_part(v);
             return;
         }
         match key {
@@ -4676,6 +4713,15 @@ fn run(hwnd: HWND, action: Action) {
                 s.draw();
             });
         }
+        Action::Button("liquid_match") => {
+            with(|s| {
+                for part in pages::part_keys(pages::glass_part()) {
+                    s.document.cfg.appearance.liquid_parts.remove(part);
+                }
+                s.save();
+                s.draw();
+            });
+        }
         Action::Button("quit") => unsafe { PostQuitMessage(0) },
         Action::Button("reset") => {
             with(|s| {
@@ -5061,7 +5107,7 @@ mod tests {
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "glass_theme", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
-        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_follow", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_icon", "bar_picture", "bar_window_menu", "bar_search", "bar_date", "bar_language", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
+        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_same", "liquid_follow", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_icon", "bar_picture", "bar_window_menu", "bar_search", "bar_date", "bar_language", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "language",
