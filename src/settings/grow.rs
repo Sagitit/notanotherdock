@@ -77,6 +77,7 @@ pub(super) fn stop() {
 }
 
 fn make(engine: &Rc<Engine>, window: HWND, picture: &CompositionDrawingSurface, dark: bool, s: f32, place: RECT, opening: bool) -> Result<Grow> {
+    crate::liquid::gliding(600);
     let mut at = RECT::default();
     let hwnd = unsafe {
         // (What's drawn: the frame round it to pull at can't be seen.)

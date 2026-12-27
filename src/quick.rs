@@ -1596,6 +1596,7 @@ impl Quick {
         self.finish_moves();
         let was_held = self.resizing.is_some();
         change(self);
+        crate::liquid::gliding(350);
         let let_go = was_held && self.resizing.is_none();
         if self.soft {
             self.hold = old_h.max(self.height());
