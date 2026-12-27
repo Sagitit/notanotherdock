@@ -1,0 +1,38 @@
+# TEMPORARY: films apps opening and closing on the dock. Only ever on the film branch.
+name: Film icons
+on:
+  push:
+    branches: [claude/film-icons]
+permissions:
+  contents: read
+env:
+  RUST_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+  BEFORE: 5816fd8eacde88d1bfd40b4f0b0145e9b60de4a1
+jobs:
+  film:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env: { CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Build both
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          foreach ($which in 'after', 'before') {
+            mkdir "D:\run\$which" -Force | Out-Null
+            if ($which -eq 'before') { git checkout -q -- src; git checkout -q $env:BEFORE -- src; if ($LASTEXITCODE) { exit 1 } }
+            python .film\patch.py .
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            copy D:\t\release\not-another-dock.exe "D:\run\$which\dockhunt.exe"
+          }
+      - name: Film
+        run: |
+          python -m pip -q install pillow imageio-ffmpeg
+          mkdir D:\film | Out-Null
+          python .film\film.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with: { name: film, path: 'D:\film', retention-days: 5 }
