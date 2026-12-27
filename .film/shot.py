@@ -117,7 +117,7 @@ pic("quick", width=960)
 edit = [c for c in listed if c.Name.startswith("تحرير")]
 mouse(*mid(edit[0])); time.sleep(2.5); pic("quick-edit", width=960)
 listed = list(walk(auto.ControlFromHandle(h))); print("NAMES edit", [(c.Name, c.ControlTypeName, mid(c)) for c in listed], flush=True)
-a = [mid(c) for c in listed if c.Name.startswith("Wi-Fi")][0]
+a = [mid(c) for c in listed if c.Name.endswith("Wi-Fi")][0]
 drag(a, (a[0] - 70, a[1] + 190), "drag-tile")
 print("NAMES after", [(c.Name, mid(c)) for c in walk(auto.ControlFromHandle(h))], flush=True)
 stop(p)
