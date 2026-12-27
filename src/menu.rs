@@ -2529,6 +2529,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 });
                 LRESULT(0)
             }
+            crate::morph::WM_STEP => {
+                with(|m| m.stage.step(hwnd, &m.glass(), wp.0));
+                LRESULT(0)
+            }
             WM_TIMER if wp.0 == crate::morph::TIMER_START => {
                 with(|m| m.stage.start(hwnd, &m.gfx.compositor, &m.glass()));
                 LRESULT(0)
