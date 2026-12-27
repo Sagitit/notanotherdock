@@ -27,6 +27,12 @@ enum What {
     Read,
 }
 
+/// The key of the `k`th thing on a row. (The title too: cards that open other pages have no
+/// setting of their own, and some have no words under them either.)
+fn row_key(page: usize, sub: Option<usize>, row: &Row, k: usize) -> u64 {
+    a11y::id(4, (page, sub, row.key, row.title.as_str(), row.desc.as_str(), k))
+}
+
 impl Settings {
     /// `r` (in the window) on the screen.
     fn a11y_rect(&self, r: D2D_RECT_F) -> RECT {
@@ -86,7 +92,7 @@ impl Settings {
             let down = -self.navigation.scroll + self.entrance(i + 1).0;
             let card = shifted(&p.card, down);
             let ctl = shifted(&p.ctl, down);
-            let key = |k: usize| a11y::id(4, (page, sub, row.key, row.desc.as_str(), k));
+            let key = |k: usize| row_key(page, sub, row, k);
             let title = row.title.as_str();
             let help = row.desc.clone();
             match &row.kind {
@@ -283,7 +289,7 @@ fn act(hwnd: HWND, key: u64, act: Act) {
                     s.layout();
                     let from = s.rows.placed.iter().find(|p| matches!(p.row.kind, Kind::Open { card: c, .. } if c == card));
                     if let Some(p) = from {
-                        a11y::focus_on(s.hwnd, a11y::id(4, (page, None::<usize>, p.row.key, p.row.desc.as_str(), 0usize)));
+                        a11y::focus_on(s.hwnd, row_key(page, None, &p.row, 0));
                     }
                 }
                 return action;

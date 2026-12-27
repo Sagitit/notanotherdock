@@ -5298,6 +5298,7 @@ fn hidden_behaviour_tabs() {
         }
         // A screen reader can walk every page: no two things on one share a key (a key with
         // anything in its top bits had to be told apart from another).
+        let mut shared = Vec::new();
         for p in 0..PAGES.len() {
             page.go(p, None, 0.0);
             page.layout();
@@ -5305,9 +5306,12 @@ fn hidden_behaviour_tabs() {
                 page.navigation.sub = sub;
                 page.layout();
                 let alike: Vec<String> = page.a11y_names_alike();
-                assert!(alike.is_empty(), "{} {sub:?}: {alike:?}", PAGES[p].1);
+                if !alike.is_empty() {
+                    shared.push(format!("{} {sub:?}: {alike:?}", PAGES[p].1));
+                }
             }
         }
+        assert!(shared.is_empty(), "{shared:?}");
         page.navigation.sub = None;
         page.navigation.page = 8;
         page.layout();
