@@ -289,16 +289,16 @@ pub(super) struct Held {
 }
 
 /// The window a held control is shown in, click-through and over the panel.
-pub(super) struct Carry {
+pub(crate) struct Carry {
     hwnd: HWND,
-    pub(super) gfx: Gfx,
-    root: ContainerVisual,
-    pub(super) shards: RefCell<crate::gfx::Shards>,
+    pub(crate) gfx: Gfx,
+    pub(crate) root: ContainerVisual,
+    pub(crate) shards: RefCell<crate::gfx::Shards>,
     sprite: SpriteVisual,
 }
 
 impl Carry {
-    pub(super) fn new(engine: &std::rc::Rc<Engine>, over: HWND, picture: &CompositionDrawingSurface) -> Result<Carry> {
+    pub(crate) fn new(engine: &std::rc::Rc<Engine>, over: HWND, picture: &CompositionDrawingSurface) -> Result<Carry> {
         unsafe {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
@@ -328,7 +328,7 @@ impl Carry {
     }
 
     /// Shows it (or moves it) with its top left at `at` on the screen, `size` big.
-    fn place(&self, at: (i32, i32), size: (i32, i32)) {
+    pub(crate) fn place(&self, at: (i32, i32), size: (i32, i32)) {
         // (Already on screen, it keeps its place over the others: less to do at every move.)
         let keep = if unsafe { IsWindowVisible(self.hwnd) }.as_bool() { SWP_NOZORDER } else { SWP_SHOWWINDOW };
         unsafe {
@@ -338,7 +338,7 @@ impl Carry {
         crate::liquid::moved(self.hwnd);
     }
 
-    fn hide(&self) {
+    pub(crate) fn hide(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }

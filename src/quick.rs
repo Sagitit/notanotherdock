@@ -9,6 +9,7 @@
 mod a11y;
 mod fx;
 mod soft;
+pub(crate) use soft::Carry;
 
 use crate::gfx::{Upright as _, Formats as _};
 use crate::diagnostics::{self, BrightnessError, BrightnessEvent, BrightnessScope, Operation, Outcome};

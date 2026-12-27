@@ -39,7 +39,7 @@ pub struct Gfx {
     pub compositor: Compositor,
     pub root: ContainerVisual,
     pub hwnd: HWND,
-    engine: Rc<Engine>,
+    pub(crate) engine: Rc<Engine>,
     outer: ContainerVisual,
     _target: DesktopWindowTarget,
 }
