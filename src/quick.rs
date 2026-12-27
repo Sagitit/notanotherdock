@@ -607,6 +607,8 @@ struct Quick {
     hover: Option<Hit>,
     /// What the mouse is held down on (shown in the soft look).
     pressed: Option<Hit>,
+    /// Which part of a tile is being drawn (see [`soft`]).
+    layer: std::cell::Cell<u8>,
     /// The soft look that goes with liquid glass: round tiles, thick sliders.
     soft: bool,
     /// (Soft look.) The sizes chosen, and where what's playing is.
@@ -1036,6 +1038,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             dwrite,
             hover: None,
             pressed: None,
+            layer: std::cell::Cell::new(soft::WHOLE),
             soft: false,
             arranged: crate::tiles::Layout::default(),
             resizing: None,
@@ -2404,6 +2407,11 @@ impl Quick {
         }
     }
 
+    /// The pointer is on a control's corner, or pulling it.
+    fn on_corner(&self) -> bool {
+        self.resizing.is_some() || matches!(self.hover, Some(Hit::Grip(_)))
+    }
+
     fn on_down(&mut self, x: f32, y: f32) {
         let hit = self.hit(x, y);
         self.pressed = hit.filter(|h| !matches!(h, Hit::Track(_)));
@@ -2941,10 +2949,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     unsafe {
         match msg {
             WM_MOUSEMOVE => {
-                with(|c| {
+                let corner = with(|c| {
                     let (x, y) = c.stage.xy(lp);
-                    c.on_move(x, y)
+                    let was = c.on_corner();
+                    c.on_move(x, y);
+                    (was, c.on_corner())
                 });
+                match corner {
+                    Some((_, true)) => corner_cursor(hwnd),
+                    Some((true, false)) => {
+                        SetCursor(LoadCursorW(None, IDC_ARROW).unwrap_or_default());
+                    }
+                    _ => {}
+                }
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
@@ -2957,6 +2974,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     }
                 });
                 LRESULT(0)
+            }
+            WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT && with(|c| c.on_corner()) == Some(true) => {
+                corner_cursor(hwnd);
+                LRESULT(1)
             }
             WM_LBUTTONDOWN => {
                 let off = with(|c| {
@@ -3124,6 +3145,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_MOUSEACTIVATE => LRESULT(MA_ACTIVATE as isize),
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
+    }
+}
+
+/// The two-headed arrow along the corner that can be pulled (the other way in a mirrored panel).
+fn corner_cursor(hwnd: HWND) {
+    let shape = if crate::gfx::is_mirrored(hwnd) { IDC_SIZENESW } else { IDC_SIZENWSE };
+    if let Ok(cursor) = unsafe { LoadCursorW(None, shape) } {
+        unsafe { SetCursor(cursor) };
     }
 }
 
