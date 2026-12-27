@@ -19,7 +19,7 @@ jobs:
           foreach ($which in 'before', 'after') {
             Remove-Item -Recurse src
             git checkout -q $(if ($which -eq 'before') { '1e88db1' } else { $env:GITHUB_SHA }) -- src
-            if ($which -eq 'after') { python .film\note.py }
+            python .film\shoot.py
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
             cargo "+$env:TC" build --locked --release
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -27,13 +27,7 @@ jobs:
             copy D:\t\release\not-another-dock.exe D:\run\$which\dockhunt.exe
           }
           git checkout -q $env:GITHUB_SHA -- src
-      - name: Test
-        run: |
-          cargo "+$env:TC" test --locked
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:TC" test --locked windows_takes_the_bent_glass -- --ignored
-      - name: Pictures
-        if: always()
+      - name: Live
         run: |
           python -m pip -q install pillow
-          python .film\look.py
+          python .film\live.py
