@@ -102,7 +102,7 @@ def startup(which):
         p = subprocess.Popen([rf"D:\run\{which}\dockhunt.exe"], env=dict(os.environ, TEMP=out, TMP=out))
         h = None
         while time.time() - t0 < 30:
-            h = u.FindWindowW("HarborDock", None)
+            h = u.FindWindowW("HarborDockWindow", None)
             if h and u.IsWindowVisible(H(h)): break
             time.sleep(.005)
         shown = time.time() - t0
