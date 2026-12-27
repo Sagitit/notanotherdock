@@ -5,7 +5,15 @@
 
 use super::*;
 use crate::gfx::{color, ms, v3};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use windows::Foundation::TypedEventHandler;
 
+/// Windows has shown a movement to its end: which one (as its timer) and whose. The timers of
+/// those only make sure the window can't stay hidden if Windows never says so.
+const WM_ENDED: u32 = WM_APP + 1;
+/// How much later than the movement should have ended its timer comes: Windows may begin it late.
+const GRACE_MS: u32 = 1500;
 /// The moving's done.
 const TIMER_THERE: usize = 1;
 /// The picture has given way to the window, or is gone.
@@ -24,6 +32,15 @@ pub(super) struct Grow {
     away: (f32, f32),
     small: f32,
     opening: bool,
+    /// Which one this is: a window's handle can be used again.
+    id: isize,
+    /// What it's waiting for, so that an end is taken once.
+    next: Cell<usize>,
+}
+
+/// Whether the end that came (`end`, of the one called `id`) is the one being waited for.
+fn expected(end: usize, id: isize, next: usize, this: isize) -> bool {
+    end == next && id == this
 }
 
 thread_local! {
@@ -55,7 +72,12 @@ pub(super) fn start(engine: &Rc<Engine>, window: HWND, picture: &CompositionDraw
     let hwnd = g.hwnd;
     if opening {
         cloak(window, true);
-        let _ = g.go();
+        if g.go().is_err() {
+            // (Not left waiting out of sight: it's just there.)
+            GROW.with(|w| *w.borrow_mut() = Some(g));
+            stop();
+            return false;
+        }
     }
     GROW.with(|w| *w.borrow_mut() = Some(g));
     if !opening {
@@ -132,7 +154,10 @@ fn make(engine: &Rc<Engine>, window: HWND, picture: &CompositionDrawingSurface, 
         }
         gfx.root.Children()?.InsertAtTop(&panel)?;
         let (from, to) = (middle(place), middle(at));
-        Ok(Grow { hwnd, window, gfx, panel, away: ((from.0 - to.0) * if mirrored { -1.0 } else { 1.0 }, from.1 - to.1), small: smallest(place, (w, h)), opening })
+        static LAST: AtomicIsize = AtomicIsize::new(0);
+        let id = LAST.fetch_add(1, Ordering::Relaxed) + 1;
+        let next = Cell::new(if opening { TIMER_THERE } else { TIMER_LEAVE });
+        Ok(Grow { id, next, hwnd, window, gfx, panel, away: ((from.0 - to.0) * if mirrored { -1.0 } else { 1.0 }, from.1 - to.1), small: smallest(place, (w, h)), opening })
     })();
     unsafe {
         match &built {
@@ -152,9 +177,37 @@ impl Grow {
         crate::motion::ms(if self.opening { 380 } else { 270 }, crate::motion::Kind::Popup).max(1)
     }
 
+    /// Starts what `movement` starts, and has `end` told when Windows has shown all of it. By our
+    /// own clock it could be over before it was seen: Windows begins once it gets round to it.
+    fn until(&self, end: usize, lasts: u32, movement: impl FnOnce() -> Result<()>) -> Result<()> {
+        self.next.set(end);
+        unsafe { SetTimer(self.hwnd, end, lasts + GRACE_MS, None) };
+        let batch = self.gfx.compositor.CreateScopedBatch(CompositionBatchTypes::Animation);
+        if let Ok(batch) = &batch {
+            let (h, id) = (self.hwnd.0 as isize, self.id);
+            // (Sent on as a message: nothing here may be in use when it's taken.)
+            batch.Completed(&TypedEventHandler::new(move |_, _| {
+                unsafe { PostMessageW(HWND(h as *mut _), WM_ENDED, WPARAM(end), LPARAM(id)) }
+            }))?;
+        }
+        let started = movement();
+        match batch {
+            Ok(batch) => batch.End()?,
+            Err(_) => unsafe {
+                SetTimer(self.hwnd, end, lasts + 20, None);
+            },
+        }
+        started
+    }
+
     fn go(&self) -> Result<()> {
+        let (end, lasts) = (if self.opening { TIMER_THERE } else { TIMER_OVER }, self.lasts());
+        self.until(end, lasts, || self.travel(lasts))
+    }
+
+    fn travel(&self, lasts: u32) -> Result<()> {
         let c = &self.gfx.compositor;
-        let (whole, lasts) = (self.opening, self.lasts());
+        let whole = self.opening;
         // Off gently, and settling; back, it gathers speed on the way.
         let ease = if whole { c.CreateCubicBezierEasingFunction(v2(0.22, 0.75), v2(0.2, 1.0))? } else { c.CreateCubicBezierEasingFunction(v2(0.45, 0.0), v2(0.7, 0.6))? };
         let line = c.CreateLinearEasingFunction()?;
@@ -174,13 +227,16 @@ impl Grow {
             a.InsertKeyFrameWithEasingFunction(at, seen, &line)?;
         }
         a.SetDuration(ms(lasts))?;
-        self.panel.StartAnimation(&HSTRING::from("Opacity"), &a)?;
-        unsafe { SetTimer(self.hwnd, if whole { TIMER_THERE } else { TIMER_OVER }, lasts + 20, None) };
-        Ok(())
+        self.panel.StartAnimation(&HSTRING::from("Opacity"), &a)
     }
 
-    /// The picture gives way to the window.
+    /// The picture gives way to the window. It lies exactly on it by now, and waits a moment
+    /// first: the window is shown again by another road, and has to be there before it goes.
     fn fade(&self) -> Result<()> {
+        self.until(TIMER_OVER, 20 + FADE_MS, || self.give_way())
+    }
+
+    fn give_way(&self) -> Result<()> {
         let c = &self.gfx.compositor;
         let a = c.CreateScalarKeyFrameAnimation()?;
         a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &c.CreateLinearEasingFunction()?)?;
@@ -192,25 +248,36 @@ impl Grow {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        if msg != WM_TIMER {
+        if msg != WM_TIMER && msg != WM_ENDED {
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
-        let _ = KillTimer(hwnd, wp.0);
-        if wp.0 == TIMER_OVER {
+        let end = wp.0;
+        let ours = GROW.with(|g| g.borrow().as_ref().is_some_and(|g| {
+            g.hwnd == hwnd && expected(end, if msg == WM_ENDED { lp.0 } else { g.id }, g.next.get(), g.id)
+        }));
+        if !ours {
+            return LRESULT(0);
+        }
+        let _ = KillTimer(hwnd, end);
+        if end == TIMER_OVER {
             stop();
             return LRESULT(0);
         }
         GROW.with(|g| {
             let g = g.borrow();
-            let Some(g) = g.as_ref().filter(|g| g.hwnd == hwnd) else { return };
+            let Some(g) = g.as_ref() else { return };
             cloak(g.window, !g.opening);
-            if g.opening {
+            // (Failing, it's over at once rather than left lying there.)
+            let gone = if g.opening {
                 // (The dock lists only what can be seen.)
                 crate::refresh_soon();
-                let _ = g.fade();
-                SetTimer(hwnd, TIMER_OVER, FADE_MS + 40, None);
+                g.fade()
             } else {
-                let _ = g.go();
+                g.go()
+            };
+            if gone.is_err() {
+                g.next.set(TIMER_OVER);
+                SetTimer(hwnd, TIMER_OVER, 1, None);
             }
         });
         LRESULT(0)
@@ -224,4 +291,13 @@ fn it_starts_as_small_as_the_place_it_comes_from() {
     // Never too small to see, or so large that it seems to appear there.
     assert_eq!(smallest(icon(1), (1300.0, 800.0)), 0.03);
     assert_eq!(smallest(icon(900), (1300.0, 800.0)), 0.25);
+}
+
+#[test]
+fn an_end_is_taken_once_and_only_by_the_one_it_belongs_to() {
+    assert!(expected(TIMER_THERE, 7, TIMER_THERE, 7));
+    // Told twice (by Windows and by the timer), or after the next one began.
+    assert!(!expected(TIMER_THERE, 7, TIMER_OVER, 7));
+    // From one that was stopped, whose window's handle is used again.
+    assert!(!expected(TIMER_OVER, 6, TIMER_OVER, 7));
 }
