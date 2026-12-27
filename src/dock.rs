@@ -367,6 +367,17 @@ impl Layout {
     }
 }
 
+/// How Liquid glass's lenses look, as the settings have it.
+fn set_lens_look(cfg: &Config) {
+    crate::lens::set_look(crate::lens::Look {
+        blur: cfg.appearance.liquid_blur,
+        vivid: cfg.appearance.liquid_vivid,
+        bend: cfg.appearance.liquid_bend,
+        light: cfg.glass().light,
+        panels_light: !crate::settings::panel_dark(),
+    });
+}
+
 /// Sizes in physical pixels for the current display scaling.
 #[derive(Clone, Copy)]
 struct Metrics {
@@ -1044,7 +1055,11 @@ impl Dock {
         let c = self.gfx.compositor.clone();
         let root = self.gfx.root.clone();
         // Another kind of background: the dock as it was stays on top, and fades out.
-        let kind = self.cfg.background_kind();
+        // (Light or dark glass for what's behind counts as another one.)
+        let mut kind = self.cfg.background_kind();
+        if self.cfg.glass().liquid && crate::lens::pale() {
+            kind.push_str(" pale");
+        }
         let fades = self.built && !self.visuals.kind.is_empty() && self.visuals.kind != kind
             && self.search.bar.is_none() && self.cfg.dock_ms() > 0 && !crate::motion::reduced();
         self.visuals.kind = kind;
@@ -1053,6 +1068,7 @@ impl Dock {
             Some(l) => { let _ = root.Children()?.Remove(&l.ghost); l._copy }
             None => None,
         };
+        crate::lens::retire(self.hwnd);
         let ghost = if fades {
             let was: Vec<Visual> = root.Children()?.into_iter().collect();
             let ghost = c.CreateContainerVisual()?;
@@ -1096,6 +1112,7 @@ impl Dock {
                 l.set_look(blur, vivid, look.liquid && look.light);
                 l.redraw();
             }
+            set_lens_look(&self.cfg);
         } else {
             gone = self.visuals.liquid.take().or(before).filter(|_| ghost.is_some());
         }
@@ -1853,7 +1870,7 @@ impl Dock {
         }
         if self.tooltip.label_for.is_none() {
             if let Some(surface) = &self.tooltip.label_surface
-                && let Ok((w, h)) = self.gfx.draw_label(surface, crate::lang::t("Remove"), m.s * crate::access::text_scale(), self.cfg.glass().liquid)
+                && let Ok((w, h)) = self.gfx.draw_label(surface, crate::lang::t("Remove"), m.s * crate::access::text_scale(), self.cfg.glass().liquid, self.cfg.glass().light)
             {
                 let _ = label.SetSize(v2(w, h));
             }
@@ -2442,6 +2459,30 @@ impl Dock {
         self.layout = l;
         // Pills that came, moved or resized while search is open stay inside the dock.
         if self.search.bar.is_some() { self.follow_squash(); }
+        self.place_lenses();
+    }
+
+    /// Tells Liquid glass's lenses where each piece of the dock's glass rests.
+    fn place_lenses(&self) {
+        if self.visuals.liquid.is_none() || self.cfg.layout.dock_edge.side() {
+            return;
+        }
+        let m = self.metrics();
+        let off = self.rest_offset();
+        let put = |host: &ContainerVisual, left: f32, width: f32| {
+            if left.is_finite() && width.is_finite() {
+                crate::lens::place(host, [left + off.X, m.win_h - m.plate_h + off.Y, width, m.plate_h]);
+            }
+        };
+        if let Some(plate) = &self.visuals.plate {
+            put(plate, self.visuals.pl, self.visuals.pr - self.visuals.pl);
+        }
+        if let Some(st) = &self.status {
+            put(&st.island, st.tl, st.tw);
+        }
+        for w in &self.strip.slots {
+            put(&w.island, w.rest_l, w.gw);
+        }
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<usize> {
@@ -2520,7 +2561,7 @@ impl Dock {
         if self.tooltip.label_for.as_ref() != Some(&key) {
             let first_show = self.tooltip.label_for.is_none() || label.Opacity().unwrap_or(0.0) < 0.01;
             if let Some(surface) = &self.tooltip.label_surface {
-                if let Ok((w, h)) = self.gfx.draw_label(surface, &text, m.s * crate::access::text_scale(), self.cfg.glass().liquid) {
+                if let Ok((w, h)) = self.gfx.draw_label(surface, &text, m.s * crate::access::text_scale(), self.cfg.glass().liquid, self.cfg.glass().light) {
                     let _ = label.SetSize(v2(w, h));
                 }
             }
@@ -2955,6 +2996,7 @@ impl Dock {
         } else {
             let _ = self.gfx.root.SetOffset(rest);
         }
+        self.place_lenses();
     }
 
     fn move_to_rest(&self) {
@@ -4721,6 +4763,7 @@ impl Dock {
                         let look = cfg.glass();
                         liquid.set_look(cfg.appearance.liquid_blur, cfg.appearance.liquid_vivid, look.liquid && look.light);
                         liquid.redraw();
+                        set_lens_look(cfg);
                         self.cfg.clone_from(cfg);
                         return;
                     }

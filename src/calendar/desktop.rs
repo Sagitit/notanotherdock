@@ -189,13 +189,36 @@ impl Layers {
 struct Wall {
     screen: RECT,
     picture: Option<crate::mica::Picture>,
+    /// The sharp one, on the graphics card, for Liquid glass's lens: read when a card first
+    /// needs it.
+    lens: std::cell::OnceCell<Option<crate::lens::Backdrop>>,
+    /// The last glass drawn: cards are drawn again and again where they are.
+    drawn: std::cell::RefCell<Vec<([i32; 4], std::rc::Rc<Vec<u8>>)>>,
+}
+
+impl Wall {
+    /// The glass over `under` (screen pixels) as Liquid glass's lens has it.
+    fn glass(&self, under: RECT, radius: f32, s: f32) -> Option<std::rc::Rc<Vec<u8>>> {
+        let under = [under.left - self.screen.left, under.top - self.screen.top, under.right - under.left, under.bottom - under.top];
+        if let Some(d) = self.drawn.borrow().iter().find(|d| d.0 == under) {
+            return Some(d.1.clone());
+        }
+        let backdrop = self.lens.get_or_init(|| crate::lens::backdrop(self.screen)).as_ref()?;
+        let pixels = std::rc::Rc::new(crate::lens::still(backdrop, under, radius, s, crate::lang::rtl())?);
+        let mut drawn = self.drawn.borrow_mut();
+        if drawn.len() >= 8 {
+            drawn.remove(0);
+        }
+        drawn.push((under, pixels.clone()));
+        Some(pixels)
+    }
 }
 
 /// The wallpaper of the screen under `at`, read once until `walls` is emptied.
 fn wall(walls: &mut Vec<Wall>, at: POINT) -> &Wall {
     let (mon, ..) = screen(at);
     let i = walls.iter().position(|w| w.screen == mon).unwrap_or_else(|| {
-        walls.push(Wall { screen: mon, picture: crate::mica::picture(mon) });
+        walls.push(Wall { screen: mon, picture: crate::mica::picture(mon), lens: Default::default(), drawn: Default::default() });
         walls.len() - 1
     });
     &walls[i]
@@ -254,13 +277,24 @@ fn frosted(pen: &Pen, wall: &Wall, at: POINT, size: Size) -> Result<()> {
     let r = D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h };
     tile::shadow(pen, w, h)?;
     let shade = if pen.dark { (0.0, 0.0, 0.0) } else { (1.0, 1.0, 1.0) };
+    let under = RECT { left: at.x, top: at.y, right: at.x + (w * pen.s) as i32, bottom: at.y + (h * pen.s) as i32 };
     let strength = match &wall.picture {
-        Some(p) => {
-            behind(pen, wall, at, r, ROUND)?;
-            let mon = wall.screen;
-            let under = RECT { left: at.x, top: at.y, right: at.x + (w * pen.s) as i32, bottom: at.y + (h * pen.s) as i32 };
-            tint(pen.dark, lightness(p, mon, under))
-        }
+        Some(p) => match wall.glass(under, ROUND * pen.s, pen.s) {
+            // Bent at its edges, as the dock's pieces are, and tinted like the flat blur.
+            Some(glass) => {
+                let (pw, ph) = ((under.right - under.left) as u32, (under.bottom - under.top) as u32);
+                unsafe {
+                    let looks = crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE);
+                    let bitmap = pen.ctx.CreateBitmap(D2D_SIZE_U { width: pw, height: ph }, Some(glass.as_ptr().cast()), pw * 4, &looks)?;
+                    pen.ctx.DrawBitmap(&bitmap, Some(&pen.px(r)), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                }
+                tint(pen.dark, lightness(p, wall.screen, under))
+            }
+            None => {
+                behind(pen, wall, at, r, ROUND)?;
+                tint(pen.dark, lightness(p, wall.screen, under))
+            }
+        },
         // (No wallpaper to be had: all but solid.)
         None => 0.85,
     };
@@ -325,6 +359,14 @@ fn card(pen: &Pen, facts: &Facts, kind: Kind, size: Size, style: Style, glass: O
     }
     match glass {
         Some((wall, at)) => {
+            // Over a pale piece of wallpaper the card is light glass with dark words.
+            let (w, h) = size.dips();
+            let under = RECT { left: at.x, top: at.y, right: at.x + (w * pen.s) as i32, bottom: at.y + (h * pen.s) as i32 };
+            let pale = wall.picture.as_ref().is_some_and(|p| lightness(p, wall.screen, under) > 178.0);
+            let pen = &match pale && pen.dark {
+                true => Pen { dark: false, accent: crate::settings::soft_accent(false), ..*pen },
+                false => Pen { ..*pen },
+            };
             frosted(pen, wall, at, size)?;
             tile::draw_contents(pen, facts, kind, size, true, true)
         }
@@ -2061,7 +2103,7 @@ fn every_desktop_card_in_every_look() {
             [(c[0] + stripe) as u8, (c[1] + stripe) as u8, (c[2] + stripe).min(255.0) as u8, 255]
         };
         let blurred: Vec<u8> = (0..ph as i32).flat_map(|y| (0..pw as i32).flat_map(move |x| paper(x * 8, y * 8))).collect();
-        let wall = Wall { screen: RECT { left: 0, top: 0, right: w, bottom: h }, picture: Some(crate::mica::Picture { w: pw, h: ph, pixels: blurred }) };
+        let wall = Wall { lens: Default::default(), drawn: Default::default(), screen: RECT { left: 0, top: 0, right: w, bottom: h }, picture: Some(crate::mica::Picture { w: pw, h: ph, pixels: blurred }) };
         let mut sheet: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| paper(x, y))).collect();
         for (c, &(look, glass)) in looks.iter().enumerate() {
             for (r, kind) in Kind::ALL.into_iter().enumerate() {

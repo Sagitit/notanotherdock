@@ -151,6 +151,10 @@ impl Dock {
         body.SetBrush(&crate::gfx::bend(c, plate, &patch, band, depth, mask)?)?;
         body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
         plate.Children()?.InsertAtTop(&body)?;
+        // Over that flat bend, the lens (a side dock keeps the bend alone).
+        if !self.cfg.layout.dock_edge.side() {
+            crate::lens::add(c, self.hwnd, plate, &body, crate::lens::Kind::Dock, r, s);
+        }
         Ok(())
     }
 
@@ -250,7 +254,7 @@ impl Dock {
     /// also gathers near the pointer and moves along with it.
     fn liquid_shine(&self, plate: &ContainerVisual, r: f32, s: f32, follow: bool) -> Result<()> {
         let rim = self.cfg.appearance.liquid_rim / 100.0;
-        crate::gfx::liquid_rim(&self.gfx, plate, r, s, rim)?;
+        crate::rim::lit_edge(&self.gfx, &plate.Children()?, r, s, rim, &|_| {})?;
         let Some(g) = self.visuals.g.as_ref().filter(|_| follow && self.cfg.appearance.liquid_follow && rim > 0.0 && !self.cfg.animation.reduce_motion) else { return Ok(()) };
         let c = &self.gfx.compositor;
         let reach = self.metrics().plate_h;
@@ -392,6 +396,11 @@ impl Dock {
 
     /// Redraws the status area; if its width changed, the dock re-lays itself out around it.
     pub fn redraw_status(&mut self) {
+        self.draw_status_now();
+        self.place_lenses();
+    }
+
+    fn draw_status_now(&mut self) {
         if self.visuals.live.is_some() { return; }
         let m = self.metrics();
         // Like the taskbar: icons Windows shows next to the clock are here, the rest behind "^".

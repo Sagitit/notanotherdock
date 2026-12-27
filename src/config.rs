@@ -731,11 +731,23 @@ impl Config {
         if kind.starts_with('#') { kind.chars().take(7).collect() } else { kind }
     }
 
+    /// The dock's glass as it is now: over a very pale backdrop Liquid glass turns light, under
+    /// dark words, whatever the colour mode.
     pub fn glass(&self) -> Glass {
+        self.glass_over(crate::lens::pale())
+    }
+
+    /// The same for the pop-ups, which look at what's behind them as they open.
+    pub fn glass_themed(&self) -> Glass {
+        self.glass_over(crate::lens::popup_pale())
+    }
+
+    fn glass_over(&self, pale: bool) -> Glass {
+        let pale = pale && self.appearance.background_color.trim().eq_ignore_ascii_case("liquid");
         let dark = crate::access::contrast().unwrap_or_else(|| match self.glass_mode() {
             "light" => false,
-            "dark" => true,
-            _ => crate::tiles::dark_mode(),
+            "dark" => !pale,
+            _ => crate::tiles::dark_mode() && !pale,
         });
         let border = parse_color(&self.appearance.border_color, (255, 255, 255, 46));
         let kind = self.appearance.background_color.trim().to_ascii_lowercase();

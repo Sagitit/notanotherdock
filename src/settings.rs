@@ -338,6 +338,17 @@ pub fn panel_dark() -> bool {
     crate::access::contrast().or(PANEL_DARK.get()).unwrap_or_else(crate::tiles::dark_mode)
 }
 
+/// [`panel_dark`] for a pop-up: over a pale backdrop Liquid glass's pop-ups are light, like its
+/// dock (see `lens::popup_over`).
+pub fn popup_dark() -> bool {
+    crate::access::contrast().unwrap_or_else(|| panel_dark() && !crate::lens::popup_pale())
+}
+
+pub fn popup_theme() -> (bool, D2D1_COLOR_F) {
+    let dark = popup_dark();
+    (dark, accent_on(dark))
+}
+
 pub fn theme() -> (bool, D2D1_COLOR_F) {
     let ui = UISettings::new().ok();
     let dark = panel_dark();
