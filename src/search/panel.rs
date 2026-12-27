@@ -25,6 +25,8 @@ use super::{Item, actions, addons, learning, providers};
 use crate::{config::Config, morph, textedit::TextEdit};
 use std::sync::mpsc::{self, Receiver, Sender};
 const ROW: f32 = 48.;
+/// The least width of the field and its results: names have about 316 between the icon and the buttons.
+const NARROWEST: f32 = 420.;
 /// Half the room between the highlight and the results' glass, or the row beside it.
 const PAD: f32 = 2.;
 const SOFT_PAD: f32 = 3.;
@@ -407,9 +409,39 @@ pub(super) fn toggle() {
         }
     }
 }
+fn field_span(from: RECT, work: RECT, monitor: RECT, s: f32, floating: bool, whole: bool) -> (i32, i32) {
+    let width = if floating {
+        (620. * s).round() as i32
+    } else {
+        (from.right - from.left).max((NARROWEST * s).round() as i32)
+    }.clamp(1, (work.right - work.left).max(1));
+    let anchor = if floating || whole { monitor } else { from };
+    let left = crate::gfx::fit((anchor.left + anchor.right - width) / 2, work.left, work.right - width);
+    (left, width)
+}
+
+#[test]
+fn search_field_fits_the_work_area() {
+    let monitor = RECT { left: -1920, right: 0, ..Default::default() };
+    let work = RECT { left: -1870, right: -20, ..monitor };
+    let apps = RECT { left: -1320, right: -1240, ..monitor };
+    assert_eq!(field_span(apps, work, monitor, 1.5, false, false), (-1595, 630));
+    assert_eq!(field_span(apps, work, monitor, 1.5, false, true), (-1275, 630));
+    assert_eq!(field_span(apps, work, monitor, 1.5, true, false), (-1425, 930));
+    let wide = RECT { right: -619, ..apps };
+    assert_eq!(field_span(wide, work, monitor, 1.5, false, false), (-1320, 701));
+    let small = RECT { left: -500, ..work };
+    for floating in [false, true] {
+        assert_eq!(field_span(apps, small, monitor, 2., floating, false), (-500, 480));
+    }
+    let edge = RECT { left: -80, right: -20, ..work };
+    assert_eq!(field_span(edge, work, monitor, 1., false, false), (-440, 420));
+}
+
 fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32) {
     p.s = s;
     let floating = p.cfg.search.floating;
+    let (left, width) = field_span(from, screen, monitor, s, floating, p.cfg.search.whole_dock);
     let align = if floating { 0. } else { 1. };
     let _ = p.visuals.brush.SetVerticalAlignmentRatio(align);
     let _ = p.visuals.lower_brush.SetVerticalAlignmentRatio(align);
@@ -427,14 +459,7 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
         let _ = p.visuals.lower.StartAnimation(&HSTRING::from("Offset"), &ex);
     }
     p.bar_h = (from.bottom - from.top) as f32 / s;
-    let width = if floating { (620. * s).round() as i32 } else { from.right - from.left }.clamp(1, (screen.right - screen.left).max(1));
     p.width = width as f32 / s;
-    let centre = if floating || p.cfg.search.whole_dock {
-        monitor.left + monitor.right
-    } else {
-        from.left + from.right
-    };
-    let left = crate::gfx::fit((centre - width) / 2, screen.left, screen.right - width);
     let mut bar = RECT {
         left,
         right: left + width,
