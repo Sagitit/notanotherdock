@@ -38,27 +38,31 @@ def strip(name, t0, frames, cols=4, n=16, scale=.5):
     send(name, sheet.resize((int(sheet.width * scale), int(sheet.height * scale))))
 DOCK = (300, 900, 1620, 1080)
 MENU = (560, 640, 1040, 1000)
+# The sliders as in the person's last video (2.0 blur, no tint, no edge highlight, colour 1.6).
+HIS = dict(liquid_blur=2.0, liquid_dark=0.0, liquid_rim=0.0, liquid_vivid=1.6)
 def opts(**more):
-    return dict(dict(background_color="liquid", theme="dark", glass_theme="dark", show_in_recordings=True, top_bar=True, liquid_follow=False, liquid_bend=3.0, search_shortcut="alt_space", liquid_widgets="glass", show_running_apps=True), **more)
+    return dict(dict(HIS, background_color="liquid", theme="dark", glass_theme="dark", show_in_recordings=True, top_bar=True, liquid_follow=False, liquid_bend=40.0, search_shortcut="alt_space", liquid_widgets="glass", show_running_apps=True), **more)
 def menu():
     u.mouse_event(8, 0, 0, 0, 0); u.mouse_event(16, 0, 0, 0, 0)
 def search():
     u.keybd_event(18, 0, 0, 0); key(32); u.keybd_event(18, 0, 2, 0)
-for which in [w for w in ("before", "full") if os.path.exists(rf"D:\run\{w}\dockhunt.exe")]:
+runs = [(w, b) for w, b in (("before", 40.0), ("full", 40.0), ("full", 3.0), ("full", 24.0)) if os.path.exists(rf"D:\run\{w}\dockhunt.exe")]
+for which, bend in runs:
     u.SystemParametersInfoW(20, 0, r"D:\stripes.bmp", 3); time.sleep(1.5)
-    p = start(which, rf"D:\out\gl{which}", **opts())
+    p = start(which, rf"D:\out\gl{which}", **opts(liquid_bend=bend))
+    tag = f"{which}{int(bend)}" 
     u.SetCursorPos(960, 300); time.sleep(1.5)
-    dock = ImageGrab.grab(DOCK).convert("RGB"); send(f"rest-{which}", dock)
+    dock = ImageGrab.grab(DOCK).convert("RGB"); send(f"rest-{tag}", dock)
     # An app that isn't pinned opens: the dock widens.
     cmd = "import tkinter as t; r=t.Tk(); r.geometry('300x200+200+100'); r.title('Stripes'); r.mainloop()"
     w = []
     t0, fr = film(DOCK, lambda: w.append(subprocess.Popen(["python", "-c", cmd])), 3.0)
-    strip(f"open-{which}", t0, fr, cols=2, n=20)
+    strip(f"open-{tag}", t0, fr, cols=2, n=20)
     time.sleep(1); w[0].kill(); time.sleep(2)
     # A right-click menu opening, picture by picture.
     u.SetCursorPos(760, 1040); time.sleep(1.2)
     t0, fr = film(MENU, menu)
-    strip(f"menu-{which}", t0, fr)
+    strip(f"menu-{tag}", t0, fr)
     shot_menu = ImageGrab.grab((480, 560, 1120, 1080)).convert("RGB"); esc(); esc()
     search(); time.sleep(2.0); shot_search = ImageGrab.grab((600, 480, 1320, 1080)).convert("RGB"); print("Z STAT", which, "search", seen("HarborDockSearch")); esc(); esc()
     u.SetCursorPos(960, 300); time.sleep(1)
@@ -69,5 +73,5 @@ for which in [w for w in ("before", "full") if os.path.exists(rf"D:\run\{w}\dock
     all_ = Image.new("RGB", (640 + 720 + 520 + 520 + 18, 1080 - 320), (255, 0, 255))
     x = 0
     for s in (shot_menu, shot_search, shot_quick, shot_note): all_.paste(s, (x, 0)); x += s.width + 6
-    send(f"four-{which}", all_.resize((all_.width * 2 // 3, all_.height * 2 // 3)))
+    send(f"four-{tag}", all_.resize((all_.width * 2 // 3, all_.height * 2 // 3)))
     logs(rf"D:\out\gl{which}"); stop(p)

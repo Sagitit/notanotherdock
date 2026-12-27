@@ -49,7 +49,7 @@ def drag(a, b, secs=.7):
     time.sleep(.3); u.mouse_event(4, 0, 0, 0, 0)
 for which in [w for w in ("before", "full") if os.path.exists(rf"D:\run\{w}\dockhunt.exe")]:
     u.SystemParametersInfoW(20, 0, r"D:\stripes.bmp", 3); time.sleep(1.5)
-    p = start(which, rf"D:\out\cc{which}", background_color="liquid", theme="dark", glass_theme="dark", show_in_recordings=True, top_bar=True, liquid_follow=False, liquid_bend=3.0, liquid_widgets="glass")
+    p = start(which, rf"D:\out\cc{which}", background_color="liquid", theme="dark", glass_theme="dark", show_in_recordings=True, top_bar=True, liquid_follow=False, liquid_bend=40.0, liquid_blur=2.0, liquid_dark=0.0, liquid_rim=0.0, liquid_vivid=1.6, liquid_widgets="glass")
     u.SetCursorPos(960, 300); time.sleep(1)
     print("Z STAT", which, "control center", openpanel("HarborDockQuickSettings")); u.SetCursorPos(1300, 500); time.sleep(2)
     h = u.FindWindowW("HarborDockQuickSettings", None)
