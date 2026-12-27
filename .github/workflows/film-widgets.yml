@@ -19,6 +19,8 @@ jobs:
         run: |
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
           mkdir D:\run\after, D:\film -Force | Out-Null
+          python .film\patch.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe

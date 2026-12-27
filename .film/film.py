@@ -123,3 +123,8 @@ for look, more in LOOKS.items():
         ImageGrab.grab().save(rf"D:\film\{look}-end.png")
     except Exception: traceback.print_exc()
     print("alive", d.poll() is None, flush=True); subprocess.run(["taskkill", "/F", "/PID", str(d.pid)], capture_output=True); time.sleep(2)
+
+try:
+    t = sorted(int(l.split()[1]) for l in open(r"D:\\draws.txt"))
+    print(f"== drawing: {len(t)} pictures, middle {t[len(t) // 2] / 1000:.1f} ms, slowest tenth from {t[len(t) * 9 // 10] / 1000:.1f} ms")
+except Exception: traceback.print_exc()
