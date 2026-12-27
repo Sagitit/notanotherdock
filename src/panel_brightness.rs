@@ -29,6 +29,12 @@ fn get(obj: &IWbemClassObject, name: PCWSTR) -> Option<VARIANT> {
     Some(v)
 }
 
+/// The call itself succeeded; this is what the display's driver gave back. Most give nothing
+/// (the method returns no value there), which is not a failure.
+fn accepted(return_value: Option<i32>) -> bool {
+    return_value.is_none_or(|code| code == 0)
+}
+
 pub fn access(h: isize, set: Option<f32>) -> Option<f32> {
     let key = monitor_key(h);
     let single = unsafe { windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
@@ -69,8 +75,8 @@ pub fn access(h: isize, set: Option<f32>) -> Option<f32> {
             let mut result = None;
             svc.ExecMethod(&path, &BSTR::from("WmiSetBrightness"), WBEM_FLAG_RETURN_WBEM_COMPLETE, None,
                 &params, Some(&mut result), None).ok()?;
-            if i32::try_from(&get(&result?, w!("ReturnValue"))?).ok()? != 0 { return None; }
-            Some(value)
+            let code = result.and_then(|r| get(&r, w!("ReturnValue"))).and_then(|v| i32::try_from(&v).ok());
+            accepted(code).then_some(value)
         } else {
             let level = i32::try_from(&get(&obj, w!("CurrentBrightness"))?).ok()?;
             (0..=100).contains(&level).then_some(level as f32 / 100.)
@@ -83,4 +89,11 @@ fn brightness_matches_the_exact_display() {
     assert!(matches_monitor(r"DISPLAY\BOE\ABC", r"display\boe\abc_0"));
     assert!(!matches_monitor(r"DISPLAY\BOE\ABC", r"DISPLAY\BOE\ABCD_0"));
     assert!(!matches_monitor(r"DISPLAY\BOE\ABC", r"DISPLAY\BOE\ABC_"));
+}
+
+#[test]
+fn a_driver_without_a_return_value_has_not_failed() {
+    assert!(accepted(None));
+    assert!(accepted(Some(0)));
+    assert!(!accepted(Some(5)));
 }
