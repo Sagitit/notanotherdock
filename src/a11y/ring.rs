@@ -84,17 +84,17 @@ fn window() -> Option<HWND> {
 
 /// The window and node the ring belongs on now.
 fn target() -> Option<(HWND, Node)> {
-    let (hwnd, key, surface, typing) = state(|s| {
+    let (hwnd, key, surface) = state(|s| {
         let w = s.wins.get(&s.current).filter(|_| s.keyboard)?;
-        Some((HWND(s.current as *mut _), w.focus?, w.surface, s.typing))
+        Some((HWND(s.current as *mut _), w.focus?, w.surface))
     })??;
     let kind = surface.kind;
     if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
         return None;
     }
-    // (The search has its own highlight: typing there needs no ring. A panel or menu that's
-    // closed, though its window may still be fading, has none either.)
-    if (typing && kind == Kind::Panel && surface.own_focus.is_some()) || (matches!(kind, Kind::Panel | Kind::Menu) && !(surface.open)(hwnd)) {
+    // (The search, a panel with its own highlight, has no ring. A panel or menu that's closed,
+    // though its window may still be fading, has none either.)
+    if (kind == Kind::Panel && surface.own_focus.is_some()) || (matches!(kind, Kind::Panel | Kind::Menu) && !(surface.open)(hwnd)) {
         return None;
     }
     // (A settings page or a panel that's no longer in front has no ring.)

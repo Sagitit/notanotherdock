@@ -2426,7 +2426,9 @@ fn picked_row(p: Option<(usize, bool)>) {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
+    // (Left and Right in a text box move its caret, not the keyboard's place.)
+    let caret = msg == WM_KEYDOWN && matches!(VIRTUAL_KEY(wp.0 as u16), VK_LEFT | VK_RIGHT) && with(|m| m.editing.is_some()) == Some(true);
+    if !caret && let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
         return done;
     }
     unsafe {
