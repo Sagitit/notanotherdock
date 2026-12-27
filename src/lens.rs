@@ -513,6 +513,8 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
         }
         // On the move: drawn again once it rests (its picture is out of sight until then).
         if painted.is_some_and(|(was, l)| l == look && was != under) && piece.changed.get().elapsed() < SETTLE {
+            // (The window it's on may be what moves, which the compositor can't see.)
+            let _ = piece.sprite.SetIsVisible(false);
             waiting = true;
             continue;
         }
