@@ -44,7 +44,7 @@ def menu():
     u.mouse_event(8, 0, 0, 0, 0); u.mouse_event(16, 0, 0, 0, 0)
 def search():
     u.keybd_event(18, 0, 0, 0); key(32); u.keybd_event(18, 0, 2, 0)
-for which in ["released", "before", "after"]:
+for which in [w for w in ("before", "full") if os.path.exists(rf"D:\run\{w}\dockhunt.exe")]:
     u.SystemParametersInfoW(20, 0, r"D:\stripes.bmp", 3); time.sleep(1.5)
     p = start(which, rf"D:\out\gl{which}", **opts())
     u.SetCursorPos(960, 300); time.sleep(1.5)

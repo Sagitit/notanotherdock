@@ -1,0 +1,72 @@
+# TEMPORARY: the control center while its controls move and change size, picture by picture.
+from common import *
+import common
+common.TEST = "1"
+u.FindWindowW.restype = H
+exec(open(r".film\glass.py").read().split("def seen(n):")[0].split("common.TEST = \"1\"")[1])   # the striped wallpaper
+def seen(n):
+    h = u.FindWindowW(n, None); return bool(h and u.IsWindowVisible(H(h)))
+def openpanel(cls):
+    for x in range(1890, 1300, -14):
+        at(x, 14); down()
+        if seen(cls): return True
+        if seen("HarborDockQuickSettings") or seen("HarborDockCalendar"): u.keybd_event(27, 0, 0, 0); u.keybd_event(27, 0, 2, 0); time.sleep(.8)
+    return False
+def names(h):
+    ps = r'''Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$w=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][int64]$env:HW)
+foreach($x in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)){ $r=$x.Current.BoundingRectangle; "{0}|{1}|{2}|{3}|{4}" -f $x.Current.Name,$r.X,$r.Y,$r.Width,$r.Height }'''
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=dict(os.environ, HW=str(h)), capture_output=True, text=True, errors="replace").stdout
+    got = []
+    for l in out.splitlines():
+        p = l.split("|")
+        if len(p) == 5:
+            try: got.append((p[0], float(p[1]), float(p[2]), float(p[3]), float(p[4])))
+            except ValueError: pass
+    return got
+BOX = (1380, 30, 1920, 1040)
+def film(name, act, secs, n=18):
+    frames = []; done = threading.Event()
+    def watch():
+        while not done.is_set(): frames.append((time.time(), ImageGrab.grab(BOX).convert("RGB")))
+    t = threading.Thread(target=watch); t.start(); time.sleep(.3)
+    t0 = time.time(); act(); time.sleep(secs); done.set(); t.join()
+    steps, last = [], frames[0][1]
+    for i, (_, f) in enumerate(frames):
+        if ImageChops.difference(f, last).convert("L").point(lambda v: 255 if v > 24 else 0).histogram()[255] > 400: steps.append(i)
+        last = f
+    pick = steps if len(steps) <= n else [steps[int(k * (len(steps) - 1) / (n - 1))] for k in range(n)]
+    pick = pick + [len(frames) - 1]
+    w, h = frames[0][1].size
+    sheet = Image.new("RGB", (6 * (w + 6), ((len(pick) + 5) // 6) * (h + 6)), (255, 0, 255))
+    for k, i in enumerate(pick): sheet.paste(frames[i][1], ((k % 6) * (w + 6), (k // 6) * (h + 6)))
+    print("Z STAT", name, "frames", len(frames), "changing", len(steps), "shown ms", [int((frames[i][0] - t0) * 1000) for i in pick])
+    send(name, sheet.resize((sheet.width // 2, sheet.height // 2)))
+def drag(a, b, secs=.7):
+    u.SetCursorPos(*a); time.sleep(.3); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.1)
+    for i in range(1, 41):
+        u.SetCursorPos(int(a[0] + (b[0] - a[0]) * i / 40), int(a[1] + (b[1] - a[1]) * i / 40)); time.sleep(secs / 40)
+    time.sleep(.3); u.mouse_event(4, 0, 0, 0, 0)
+for which in [w for w in ("before", "full") if os.path.exists(rf"D:\run\{w}\dockhunt.exe")]:
+    u.SystemParametersInfoW(20, 0, r"D:\stripes.bmp", 3); time.sleep(1.5)
+    p = start(which, rf"D:\out\cc{which}", background_color="liquid", theme="dark", glass_theme="dark", show_in_recordings=True, top_bar=True, liquid_follow=False, liquid_bend=3.0, liquid_widgets="glass")
+    u.SetCursorPos(960, 300); time.sleep(1)
+    print("Z STAT", which, "control center", openpanel("HarborDockQuickSettings")); u.SetCursorPos(1300, 500); time.sleep(2)
+    h = u.FindWindowW("HarborDockQuickSettings", None)
+    es = names(h)
+    for e in es: print("UIA cc", which, e)
+    edit = [e for e in es if e[0].startswith("Edit")]
+    if not edit: print("Z STAT", which, "no edit button"); stop(p); continue
+    e = edit[-1]; spot = (int(e[1] + e[3] / 2), int(e[2] + e[4] / 2))
+    def click(): u.SetCursorPos(*spot); time.sleep(.2); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.05); u.mouse_event(4, 0, 0, 0, 0); u.SetCursorPos(1300, 500)
+    film(f"edit-{which}", click, 2.0)
+    es = names(h)
+    mute = [e for e in es if e[0].startswith("Mute")] or [e for e in es if e[0].startswith("Bluetooth")]
+    if not mute: print("Z STAT", which, "no tile to resize"); stop(p); continue
+    e = mute[0]; grip = (int(e[1] + e[3] - 6), int(e[2] + e[4] - 6))
+    print("Z STAT", which, "resizing", e)
+    film(f"grow-{which}", lambda: drag(grip, (grip[0] + 20, grip[1] + 110)), 1.6)
+    es = names(h); e = [x for x in es if x[0] == e[0]][0]; grip = (int(e[1] + e[3] - 6), int(e[2] + e[4] - 6))
+    film(f"shrink-{which}", lambda: drag(grip, (int(e[1] + 50), int(e[2] + 40))), 1.6)
+    u.SetCursorPos(1300, 500); time.sleep(2); pic(f"after-{which}", BOX)
+    logs(rf"D:\out\cc{which}"); stop(p)

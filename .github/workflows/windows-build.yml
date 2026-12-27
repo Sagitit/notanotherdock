@@ -5,9 +5,15 @@ on:
 permissions:
   contents: read
 jobs:
-  slider:
+  film:
     runs-on: windows-2025
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # fixes: what's on the home PC with only the settings and old-picture fixes on it.
+        # full: all of this branch, the new glass included.
+        set: [fixes, full]
     env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16', PYTHONIOENCODING: utf-8, HARBOR_DIAGNOSTICS_ENDPOINT: 'https://harbor-dock-diagnostics.sagitit.workers.dev/v1/reports' }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -15,29 +21,34 @@ jobs:
       - name: Build
         run: |
           rustup toolchain install $env:TC --profile minimal
-          foreach ($which in 'released', 'before', 'after') {
+          $after = if ('${{ matrix.set }}' -eq 'fixes') { 'after' } else { 'full' }
+          foreach ($which in 'before', $after) {
             Remove-Item -Recurse src
-            git checkout -q $(if ($which -eq 'released') { '1e88db1' } elseif ($which -eq 'before') { '5816fd8' } else { $env:GITHUB_SHA }) -- src
+            git checkout -q $(if ($which -eq 'full') { $env:GITHUB_SHA } else { '598204a' }) -- src
+            if ($which -eq 'after') { git apply .film/handover.patch; if ($LASTEXITCODE) { exit 1 } }
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
             cargo "+$env:TC" build --locked --release
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             mkdir D:\run\$which -Force | Out-Null
             copy D:\t\release\not-another-dock.exe D:\run\$which\dockhunt.exe
           }
-          git checkout -q $env:GITHUB_SHA -- src
-      - name: Sliders
+      - name: Films
         run: |
           python -m pip -q install pillow
-          python .film\glass.py
-          python .film\rebuild.py
-          python .film\old.py
-          python .film\slider.py
+          if ('${{ matrix.set }}' -eq 'fixes') {
+            python .film\rebuild.py
+            python .film\old.py
+          } else {
+            python .film\glass.py
+            python .film\cc.py
+          }
       - name: Test
         if: always()
         run: |
           # The tests read the dock's settings: none of the films' may be left, nor a dock running.
           Get-Process dockhunt -ErrorAction SilentlyContinue | Stop-Process -Force
           Remove-Item -Recurse -Force "$env:APPDATA\HarborDock" -ErrorAction SilentlyContinue
+          # (src is as the last build left it: the set being tested.)
           cargo "+$env:TC" test --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo "+$env:TC" test --locked -- --ignored --test-threads=1 glass_sliders glass_keeps_no_old_copy review_pin_args windows_takes_the_bent_glass
