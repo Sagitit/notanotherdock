@@ -431,6 +431,7 @@ impl Stage {
         if frame != self.frame {
             self.clipped.set(Some(RECT { left: -1, top: -1, right: -1, bottom: -1 }));
         }
+        let shifted = frame != self.frame;
         self.frame = frame;
         self.panel = panel;
         self.window.set(hwnd.0 as isize);
@@ -439,6 +440,10 @@ impl Stage {
         self.from_r = from_r;
         unsafe {
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top, SWP_NOACTIVATE);
+        }
+        // (The window is left out of the capture: nothing else tells the glass it moved.)
+        if shifted {
+            crate::liquid::nudge();
         }
         if moved {
             self.jumped.set(true);

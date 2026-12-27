@@ -665,7 +665,8 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         let mut stage = crate::morph::Stage::new(&c).ok()?;
         stage.dock_search = true;
 
-        let round = crate::gfx::Rounded::new(&backdrop);
+        let mut round = crate::gfx::Rounded::new(&backdrop);
+        round.inside = Some(panel.clone());
         Some(DockSearch {
             hwnd,
             gfx,

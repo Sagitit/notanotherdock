@@ -130,6 +130,10 @@ struct Piece {
     hwnd: isize,
     /// The flat copy under the lens, taken away once the lens shows.
     body: SpriteVisual,
+    /// A pop-up panel's flat copy itself: it follows what's behind by Windows' own hand, so it
+    /// shows again while the panel moves or changes size (see `lift`).
+    flat: Option<CompositionBrush>,
+    lifted: Cell<bool>,
     sprite: SpriteVisual,
     nine: CompositionNineGridBrush,
     surface: CompositionDrawingSurface,
@@ -213,6 +217,8 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
             host: host.clone(),
             hwnd: hwnd.0 as isize,
             body: body.clone(),
+            flat: (kind == Kind::Panel).then(|| body.Brush().ok()).flatten(),
+            lifted: Cell::new(false),
             sprite,
             nine,
             surface,
@@ -283,7 +289,7 @@ pub fn show(host: &ContainerVisual, visible: bool) {
     PIECES.with(|p| {
         if let Some(p) = p.borrow().iter().find(|p| p.host == *host) {
             p.hidden.set(!visible);
-            let _ = p.sprite.SetIsVisible(visible && p.drawn.get());
+            let _ = p.sprite.SetIsVisible(visible && p.drawn.get() && !p.lifted.get());
         }
     });
 }
@@ -312,16 +318,20 @@ pub fn stale() {
 /// The piece `host` rests at `rect` (x, y, width, height, px): in the dock window, or on its
 /// panel.
 pub fn place(host: &ContainerVisual, rect: [f32; 4]) {
-    let moved = PIECES.with(|p| {
-        p.borrow().iter().find(|p| p.host == *host).is_some_and(|p| {
+    let (moved, lifted) = PIECES.with(|p| {
+        p.borrow().iter().find(|p| p.host == *host).map_or((false, false), |p| {
             let moved = p.at.get() != Some(rect);
             if moved {
                 p.at.set(Some(rect));
                 p.changed.set(Instant::now());
             }
-            moved
+            (moved, moved && p.lift())
         })
     });
+    if lifted {
+        // (The copy may be from before its window moved.)
+        crate::liquid::refresh();
+    }
     if moved {
         crate::liquid::nudge_later(SETTLE);
     }
@@ -340,13 +350,19 @@ pub fn on_panel(host: &ContainerVisual, at: (f32, f32)) {
 pub fn panel_at(hwnd: HWND, rect: [f32; 4]) {
     let new = PANELS.with(|p| p.borrow_mut().insert(hwnd.0 as isize, rect)) != Some(rect);
     if new {
-        let mut drawn = true;
+        let (mut drawn, mut lifted) = (true, false);
         PIECES.with(|p| {
             for p in p.borrow().iter().filter(|p| p.hwnd == hwnd.0 as isize) {
                 p.changed.set(Instant::now());
                 drawn &= p.drawn.get();
+                if p.at.get().is_none() {
+                    lifted |= p.lift();
+                }
             }
         });
+        if lifted {
+            crate::liquid::refresh();
+        }
         // (A panel just opening gets its first pictures at once.)
         if drawn {
             crate::liquid::nudge_later(SETTLE);
@@ -357,6 +373,18 @@ pub fn panel_at(hwnd: HWND, rect: [f32; 4]) {
 }
 
 impl Piece {
+    /// A pop-up panel on the move, or changing size: the picture it has is of somewhere else,
+    /// so the live copy shows instead until it rests. True if that's new.
+    fn lift(&self) -> bool {
+        let Some(flat) = &self.flat else { return false };
+        if !self.drawn.get() || self.lifted.get() || self.hidden.get() || self.body.SetBrush(flat).is_err() {
+            return false;
+        }
+        let _ = self.sprite.SetIsVisible(false);
+        self.lifted.set(true);
+        true
+    }
+
     /// Where it rests in its window (x, y, width, height).
     fn rest(&self) -> Option<[f32; 4]> {
         let panel = || PANELS.with(|p| p.borrow().get(&self.hwnd).copied());
@@ -437,7 +465,13 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
         if changed.contains(&piece.hwnd) {
             piece.due.set(true);
         }
-        if painted == Some((under, look)) {
+        if piece.lifted.get() {
+            // The live copy shows until it stops.
+            if piece.changed.get().elapsed() < SETTLE {
+                waiting = true;
+                continue;
+            }
+        } else if painted == Some((under, look)) {
             if !piece.due.get() {
                 continue;
             }
@@ -447,7 +481,7 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
             }
         }
         // On the move: the picture it has goes with it until it rests.
-        if painted.is_some_and(|(was, l)| l == look && was != under) && piece.changed.get().elapsed() < SETTLE {
+        if !piece.lifted.get() && painted.is_some_and(|(was, l)| l == look && was != under) && piece.changed.get().elapsed() < SETTLE {
             waiting = true;
             continue;
         }
@@ -457,6 +491,7 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
         }
         piece.painted.set(Some((under, look)));
         piece.drawn.set(true);
+        piece.lifted.set(false);
         piece.due.set(false);
         piece.at_time.set(Instant::now());
         if !piece.hidden.get() {

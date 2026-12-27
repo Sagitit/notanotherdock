@@ -3579,6 +3579,9 @@ pub struct Rounded {
     host: ContainerVisual,
     /// Without its own glass for now (see `bare`).
     bare: std::cell::Cell<bool>,
+    /// What `host` sits on, where that isn't the window's root (the search's results): the
+    /// glass copies what's behind where it is in the window, not on that.
+    pub inside: Option<ContainerVisual>,
 }
 
 /// The corner pieces of `nine` follow `corners`' "Scale".
@@ -3593,18 +3596,24 @@ fn follow_corners(c: &Compositor, nine: &CompositionNineGridBrush, corners: &Com
 
 /// Liquid glass for a pop-up panel: its part of the screen copy, bent at the edges and cut to
 /// the panel's rounded shape. Like
-/// the dock's glass (`Dock::liquid_lens`); it follows the panel as it slides and grows.
-fn lens(c: &Compositor, panel: &ContainerVisual, area: &crate::liquid::Area, r: f32, strength: f32, s: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
+/// the dock's glass (`Dock::liquid_lens`); it follows the panel as it slides and grows, and what
+/// it sits on (`inside`).
+#[allow(clippy::too_many_arguments)]
+fn lens(c: &Compositor, panel: &ContainerVisual, inside: Option<&ContainerVisual>, area: &crate::liquid::Area, r: f32, strength: f32, s: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
     let band = (r * 0.95).max(8.0 * s).round();
     let depth = bend_depth(band, strength * s);
     let patch = c.CreateVisualSurface()?;
     patch.SetSourceVisual(&area.visual)?;
-    for (prop, expr) in [
-        ("SourceOffset", format!("Vector2(p.Offset.X + {depth}, p.Offset.Y + {depth})")),
-        ("SourceSize", format!("Vector2(Max(p.Size.X - {0}, 1), Max(p.Size.Y - {0}, 1))", 2.0 * depth)),
-    ] {
+    let at = match inside {
+        Some(_) => format!("Vector2(o.Offset.X + p.Offset.X + {depth}, o.Offset.Y + p.Offset.Y + {depth})"),
+        None => format!("Vector2(p.Offset.X + {depth}, p.Offset.Y + {depth})"),
+    };
+    for (prop, expr) in [("SourceOffset", at), ("SourceSize", format!("Vector2(Max(p.Size.X - {0}, 1), Max(p.Size.Y - {0}, 1))", 2.0 * depth))] {
         let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
         ex.SetReferenceParameter(&HSTRING::from("p"), panel)?;
+        if let Some(on) = inside {
+            ex.SetReferenceParameter(&HSTRING::from("o"), on)?;
+        }
         patch.StartAnimation(&HSTRING::from(prop), &ex)?;
     }
     bend(c, panel, &patch, band, depth, mask)
@@ -3707,7 +3716,7 @@ impl Rounded {
         if let Some(p) = &corners {
             let _ = p.InsertScalar(&HSTRING::from("Scale"), 1.0);
         }
-        Rounded { ground: None, layers, border: Vec::new(), look: None, corners, radius: 0.0, host: panel.clone(), bare: Default::default() }
+        Rounded { ground: None, layers, border: Vec::new(), look: None, corners, radius: 0.0, host: panel.clone(), bare: Default::default(), inside: None }
     }
 
     /// Without the panel's own glass (its blur, tint and edge): only what's drawn on it shows.
@@ -3796,7 +3805,7 @@ impl Rounded {
         let mask: CompositionBrush = mask_grid.cast()?;
         for (sprite, brush) in &self.layers {
             if let (true, Some(a)) = (brush.cast::<CompositionBackdropBrush>().is_ok(), area.as_ref()) {
-                sprite.SetBrush(&lens(c, panel, a, r, cfg.appearance.liquid_bend, scale, &mask)?)?;
+                sprite.SetBrush(&lens(c, panel, self.inside.as_ref(), a, r, cfg.appearance.liquid_bend, scale, &mask)?)?;
                 crate::lens::add(c, gfx.hwnd, panel, sprite, crate::lens::Kind::Panel, r, scale);
                 crate::lens::show(panel, !self.bare.get());
             } else if brush.cast::<CompositionBackdropBrush>().is_ok() {
