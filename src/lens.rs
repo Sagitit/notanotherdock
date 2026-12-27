@@ -170,10 +170,6 @@ struct Piece {
     insets: Cell<(f32, f32)>,
 }
 
-/// While what's behind keeps changing (a video, say), a picture is drawn again no more often
-/// than this.
-const LIVE: Duration = Duration::from_millis(32);
-
 thread_local! {
     static PIECES: RefCell<Vec<Rc<Piece>>> = const { RefCell::new(Vec::new()) };
     /// Each pop-up's panel, where it rests in its window (x, y, width, height).
@@ -509,7 +505,8 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
             if !piece.due.get() {
                 continue;
             }
-            if piece.at_time.get().elapsed() < LIVE {
+            // (While what's behind keeps changing, a video say: as often as the live copy is.)
+            if piece.at_time.get().elapsed() < crate::liquid::pace() {
                 waiting = true;
                 continue;
             }

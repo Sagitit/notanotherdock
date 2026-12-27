@@ -21,6 +21,7 @@ use windows::Graphics::SizeInt32;
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::*;
 use crate::material::{Part, PARTS};
+use crate::power::Follow;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -282,6 +283,10 @@ struct Feed {
     looks: [crate::lens::Look; PARTS],
     /// The blur, colour and lift steps, made at the first draw and kept for the next.
     effects: std::cell::RefCell<Option<Effects>>,
+    /// The capture's session while it runs, and what its pace was last set for (the power, and
+    /// whether a genie was pouring).
+    session: Option<GraphicsCaptureSession>,
+    asked: (Follow, bool),
 }
 
 struct Effects {
@@ -483,29 +488,51 @@ fn holds(a: &RECT, b: &RECT) -> bool {
     a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom
 }
 
-/// How often the glass looks for something new behind it, at most. The compositor redraws every
-/// bent layer for each new picture, so following a 240 Hz screen would cost four times as much.
-const PACE: std::time::Duration = std::time::Duration::from_millis(15);
+/// The least time from one look behind the glass to the next: none, so it follows every picture
+/// Windows hands over (as often as something really changes, up to the screen's rate), unless a
+/// laptop is saving power.
+pub(crate) fn pace() -> std::time::Duration {
+    pace_for(crate::power::follow())
+}
 
-// Even excluded windows can cause dirty frames. Bound the cost of checking them
-// (and of painting if Windows won't exclude the effect window).
+fn pace_for(follow: Follow) -> std::time::Duration {
+    std::time::Duration::from_millis(match follow {
+        Follow::Screen => 0,
+        Follow::Thirty => 30,
+        Follow::Saving => 100,
+    })
+}
+
+/// How far apart Windows is asked to hand over frames. (Just under the pace, so one that's a
+/// little early isn't dropped for the next; never 0, which holds some PCs to about 50 a second.
+/// While a genie pours into the dock, no oftener than it's looked at then.)
+fn frames_every(follow: Follow, pouring: bool) -> windows::Foundation::TimeSpan {
+    let least = if pouring { 15 } else { 1 };
+    let every = pace_for(follow).saturating_sub(std::time::Duration::from_millis(3)).max(std::time::Duration::from_millis(least));
+    windows::Foundation::TimeSpan { Duration: every.as_micros() as i64 * 10 }
+}
+
+// Behind the dock a genie pouring into it changes every picture, and each new copy of the glass
+// costs the pour a little: it's looked at half as often then.
 // Keep the first sample on time, including after auto-hide, and leave pop-ups alone.
-fn probe_interval(dock: bool, seen: bool, pouring: impl FnOnce() -> bool) -> std::time::Duration {
-    if dock && seen && pouring() { PACE * 2 } else { PACE }
+fn probe_interval(pace: std::time::Duration, dock: bool, seen: bool, pouring: impl FnOnce() -> bool) -> std::time::Duration {
+    if dock && seen && pouring() { (pace * 2).max(std::time::Duration::from_millis(30)) } else { pace }
 }
 
 #[test]
 fn only_the_live_background_of_the_pouring_dock_slows_down() {
-    assert_eq!(probe_interval(true, true, || true), PACE * 2);
-    assert_eq!(probe_interval(true, false, || true), PACE);
-    assert_eq!(probe_interval(false, true, || true), PACE);
-    assert_eq!(probe_interval(true, true, || false), PACE);
+    let (full, half) = (std::time::Duration::ZERO, std::time::Duration::from_millis(30));
+    assert_eq!(probe_interval(full, true, true, || true), half);
+    assert_eq!(probe_interval(full, true, false, || true), full);
+    assert_eq!(probe_interval(full, false, true, || true), full);
+    assert_eq!(probe_interval(full, true, true, || false), full);
+    assert_eq!(probe_interval(half, true, true, || true), half * 2);
 }
 
 /// Windows doesn't always say where the screen changed (on Windows 11 24H2 half the changes in
 /// some places went unreported), so a new frame that says nothing about a piece still has it
 /// looked at, only no more often than this.
-const UNTOLD: std::time::Duration = std::time::Duration::from_millis(30);
+const UNTOLD: std::time::Duration = std::time::Duration::from_millis(8);
 
 const TIMER_PROBE: usize = 0x4C51;
 /// A look again for the lenses' sake (a piece still moving, a brightness still settling).
@@ -705,7 +732,7 @@ impl Feed {
             // A deferred change stays due. The timer below drains it even if the last
             // capture was the final frame of the animation.
             let interval = || {
-                let pace = probe_interval(hwnd == self.hwnd, !p.seen.is_empty(), || crate::dock::pour::playing(hwnd));
+                let pace = probe_interval(pace(), hwnd == self.hwnd, !p.seen.is_empty(), || crate::dock::pour::playing(hwnd));
                 if p.flagged { pace } else { pace.max(UNTOLD) }
             };
             if p.due && p.asked.is_none() && p.last.is_none_or(|l| l.elapsed() >= interval())
@@ -750,8 +777,6 @@ fn take_blend(until: &mut Option<std::time::Instant>, fresh: bool, now: std::tim
     fresh && until.take().is_some_and(|end| now < end)
 }
 
-/// How often the dock's flat copy is drawn while its lenses cover it.
-
 /// How long the glass takes from one picture to the next as a window leaves (see `Liquid::blend`).
 const BLEND_MS: u32 = 90;
 
@@ -778,11 +803,12 @@ fn only_live_glass_on_the_effects_display_blends_once() {
     assert!(!sees_lamp(screen, true, area));
     assert!(!sees_lamp(screen, false, RECT { left: 0, ..area }));
     let now = std::time::Instant::now();
-    let mut until = Some(now + PACE);
+    let later = std::time::Duration::from_millis(15);
+    let mut until = Some(now + later);
     assert!(!take_blend(&mut until, false, now));
     assert!(take_blend(&mut until, true, now));
     assert!(!take_blend(&mut until, true, now));
-    assert!(!take_blend(&mut Some(now), true, now + PACE));
+    assert!(!take_blend(&mut Some(now), true, now + later));
 }
 
 /// The sharp funnel already has its own layer above the glass. Keep the moving
@@ -819,6 +845,14 @@ pub fn on_message(hwnd: HWND) {
     let Some(feed) = FEEDS.with(|f| f.borrow().iter().find(|f| f.borrow().hwnd == hwnd.0 as isize).cloned()) else { return };
     let Ok(mut f) = feed.try_borrow_mut() else { return };
     f.waiting.store(false, Ordering::Release);
+    // (A laptop plugged in or unplugged counts without a restart.)
+    let asked = (crate::power::follow(), crate::dock::pour::playing(f.hwnd));
+    if f.asked != asked {
+        f.asked = asked;
+        if let Some(session) = &f.session {
+            let _ = session.SetMinUpdateInterval(frames_every(asked.0, asked.1));
+        }
+    }
     while let Ok(frame) = f.pool.TryGetNextFrame() {
         // The first one after a start or a pause: all of the glass needs it.
         if f.last.is_none() || f.retired.is_some() {
@@ -1048,6 +1082,8 @@ impl Liquid {
                 s,
                 looks: [crate::lens::Look::default(); PARTS],
                 effects: Default::default(),
+                session: session.clone(),
+                asked: (crate::power::follow(), false),
             }));
             FEEDS.with(|f| f.borrow_mut().push(feed.clone()));
             AREAS.with(|a| {
@@ -1100,6 +1136,7 @@ impl Liquid {
             f.fresh = false;
             f.blend_until = None;
             f.probes.clear();
+            f.session = None;
             if let Some(old) = f.retired.take() {
                 let _ = old.Close();
             }
@@ -1132,6 +1169,7 @@ impl Liquid {
         let old = std::mem::replace(&mut self.pool, pool.clone());
         self.token = token;
         f.pool = pool;
+        (f.session, f.asked) = (Some(session.clone()), (crate::power::follow(), false));
         if f.retired.is_some() {
             // The kept frame still comes from the pool retired before: the one just replaced
             // gave none, so it can go now.
@@ -1495,7 +1533,7 @@ fn start_session(pool: &Direct3D11CaptureFramePool, item: &GraphicsCaptureItem) 
     // No yellow frame around the screen (Windows 11).
     let _ = session.SetIsBorderRequired(false);
     // Newer Windows then hands over no more frames than the glass will look at.
-    let _ = session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: PACE.as_micros() as i64 * 10 });
+    let _ = session.SetMinUpdateInterval(frames_every(crate::power::follow(), false));
     session.StartCapture()?;
     Ok(session)
 }
