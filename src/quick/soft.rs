@@ -383,6 +383,11 @@ const PLATE: Color = Color { A: 66, R: 36, G: 35, B: 36 };
 /// Over a pale backdrop or in the light theme: milky glass, under dark words.
 const LIGHT_PLATE: Color = Color { A: 96, R: 255, G: 255, B: 255 };
 
+/// The tint of one piece of the panel's glass, resting or moving.
+fn plate(light: bool) -> Color {
+    if light { LIGHT_PLATE } else { PLATE }
+}
+
 /// A part of the panel that moves as one while controls glide, on its own picture.
 struct PartPic {
     surface: CompositionDrawingSurface,
@@ -475,7 +480,7 @@ impl Pen<'_> {
     /// A piece of clear glass, a little dark so that white words stand out on it.
     fn glass(&self, r: D2D_RECT_F, round: f32, hovered: bool, held: bool) -> Result<()> {
         let moved = D2D_RECT_F { top: r.top + self.lift, bottom: r.bottom + self.lift, ..r };
-        self.pieces.borrow_mut().push(Shard { alpha: self.alpha.get(), ..Shard::new(moved, round, if self.light { LIGHT_PLATE } else { PLATE }) });
+        self.pieces.borrow_mut().push(Shard { alpha: self.alpha.get(), ..Shard::new(moved, round, plate(self.light)) });
         match (hovered, held) {
             (_, true) => self.fill(r, round, self.wash(0.18)),
             (true, _) => self.fill(r, round, self.wash(0.08)),
@@ -1299,7 +1304,7 @@ impl Quick {
             }
         }
         let glass = D2D_RECT_F { top: r.top + lift, bottom: r.bottom + lift, ..r };
-        Ok(Shard::new(glass, corner(r, s), PLATE))
+        Ok(Shard::new(glass, corner(r, s), plate(!crate::settings::popup_dark())))
     }
 
     /// A new, empty picture in `group`: at the bottom (0) or on top of what's there.
