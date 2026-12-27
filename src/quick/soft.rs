@@ -67,11 +67,15 @@ pub(super) fn pack(sizes: &[Size], pin: Option<(usize, usize, usize)>) -> Vec<(u
 /// Like [`pack`], but each control stays where it was (`wanted`) if that's still free: only
 /// those in the way of another move, to the next free place down. Rows left empty close up.
 pub(super) fn pack_kept(sizes: &[Size], wanted: &[Option<(usize, usize)>], pin: Option<(usize, usize, usize)>) -> Vec<(usize, usize)> {
-    let mut used: Vec<[bool; 4]> = Vec::new();
+    pack_columns::<4>(sizes, wanted, pin)
+}
+
+pub(super) fn pack_columns<const N: usize>(sizes: &[Size], wanted: &[Option<(usize, usize)>], pin: Option<(usize, usize, usize)>) -> Vec<(usize, usize)> {
+    let mut used: Vec<[bool; N]> = Vec::new();
     let mut out = vec![(0, 0); sizes.len()];
-    let free = |used: &[[bool; 4]], (c, r): (usize, usize), (w, h): (usize, usize)| (r..r + h).all(|y| used.get(y).is_none_or(|row| !row[c..c + w].contains(&true)));
-    let take = |used: &mut Vec<[bool; 4]>, (c, r): (usize, usize), (w, h): (usize, usize)| {
-        used.resize(used.len().max(r + h), [false; 4]);
+    let free = |used: &[[bool; N]], (c, r): (usize, usize), (w, h): (usize, usize)| (r..r + h).all(|y| used.get(y).is_none_or(|row| !row[c..c + w].contains(&true)));
+    let take = |used: &mut Vec<[bool; N]>, (c, r): (usize, usize), (w, h): (usize, usize)| {
+        used.resize(used.len().max(r + h), [false; N]);
         for row in &mut used[r..r + h] {
             row[c..c + w].fill(true);
         }
@@ -79,7 +83,7 @@ pub(super) fn pack_kept(sizes: &[Size], wanted: &[Option<(usize, usize)>], pin: 
     let pin = pin.filter(|p| p.0 < sizes.len());
     if let Some((i, c, r)) = pin {
         let cells = sizes[i].cells();
-        out[i] = (c.min(4 - cells.0), r);
+        out[i] = (c.min(N - cells.0), r);
         take(&mut used, out[i], cells);
     }
     let pinned = |i: usize| pin.is_some_and(|p| p.0 == i);
@@ -88,7 +92,7 @@ pub(super) fn pack_kept(sizes: &[Size], wanted: &[Option<(usize, usize)>], pin: 
     for (i, size) in sizes.iter().enumerate() {
         let cells = size.cells();
         if let Some(&Some((c, r))) = wanted.get(i)
-            && !pinned(i) && c + cells.0 <= 4 && free(&used, (c, r), cells)
+            && !pinned(i) && c + cells.0 <= N && free(&used, (c, r), cells)
         {
             out[i] = (c, r);
             placed[i] = true;
@@ -101,7 +105,7 @@ pub(super) fn pack_kept(sizes: &[Size], wanted: &[Option<(usize, usize)>], pin: 
         }
         let cells = size.cells();
         let from = wanted.get(i).copied().flatten().map_or(0, |p| p.1);
-        let place = (from..).flat_map(|r| (0..=4 - cells.0).map(move |c| (c, r))).find(|&p| free(&used, p, cells)).unwrap_or_default();
+        let place = (from..).flat_map(|r| (0..=N - cells.0).map(move |c| (c, r))).find(|&p| free(&used, p, cells)).unwrap_or_default();
         out[i] = place;
         take(&mut used, place, cells);
     }
@@ -160,7 +164,7 @@ pub(super) fn pulled(item: Item, p: (f32, f32), from: (f32, f32), col: usize, no
 }
 
 /// A length being pulled: free between `min` and `max`, and past them it gives only a little.
-fn give(v: f32, min: f32, max: f32, most: f32) -> f32 {
+pub(super) fn give(v: f32, min: f32, max: f32, most: f32) -> f32 {
     if v < min {
         min - ((min - v) * GIVE).min(most)
     } else if v > max {
@@ -172,7 +176,7 @@ fn give(v: f32, min: f32, max: f32, most: f32) -> f32 {
 
 /// How much of the pull past the smallest or largest size shows, and the most that does (DIPs).
 const GIVE: f32 = 0.3;
-const GIVE_MOST: f32 = 12.0;
+pub(super) const GIVE_MOST: f32 = 12.0;
 
 #[test]
 fn a_pulled_corner_follows_between_the_sizes_and_resists_past_them() {
@@ -690,7 +694,7 @@ impl Quick {
 
     /// A button's name, what it says about itself, and whether it's on (None: there's no such
     /// thing here).
-    fn about(&self, tile: Tile, l: &Live) -> (String, String, Option<bool>) {
+    pub(super) fn about(&self, tile: Tile, l: &Live) -> (String, String, Option<bool>) {
         let name = crate::menu::title_case(tile.label());
         let say = |on: Option<bool>| match on {
             Some(true) => crate::lang::t("On").to_string(),

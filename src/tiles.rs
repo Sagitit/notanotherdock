@@ -274,6 +274,63 @@ impl Layout {
     }
 }
 
+/// Windows shares the button list, but never reads or writes the glass layout.
+#[derive(Default, Debug, PartialEq)]
+pub struct WindowsSizes(Vec<(Tile, Size)>);
+
+impl WindowsSizes {
+    pub fn get(&self, tile: Tile) -> Size {
+        self.0.iter().find(|x| x.0 == tile).map_or(Size::Small, |x| x.1)
+    }
+
+    pub fn set(&mut self, tile: Tile, size: Size) {
+        self.0.retain(|x| x.0 != tile);
+        if size != Size::Small && Item::Tile(tile).sizes().contains(&size) {
+            self.0.push((tile, size));
+        }
+    }
+
+    fn parse(text: &str) -> Self {
+        let mut out = Self::default();
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let Some(id) = words.next() else { continue };
+            let Some(&tile) = ALL.iter().find(|t| t.id() == id) else { continue };
+            let key = words.next();
+            let size = Item::Tile(tile).sizes().into_iter().find(|s| Some(s.key()) == key);
+            out.set(tile, size.filter(|_| words.next().is_none()).unwrap_or(Size::Small));
+        }
+        out
+    }
+
+    fn text(&self) -> String {
+        self.0.iter().map(|(t, s)| format!("{} {}\n", t.id(), s.key())).collect()
+    }
+
+    fn file() -> std::path::PathBuf {
+        crate::config::config_dir().join("quick-windows-sizes.txt")
+    }
+
+    pub fn load() -> Self {
+        std::fs::read_to_string(Self::file()).map_or_else(|_| Self::default(), |text| Self::parse(&text))
+    }
+
+    pub fn save(&self) {
+        crate::config::write_if_changed(&Self::file(), &self.text());
+    }
+}
+
+#[test]
+fn windows_sizes_round_trip_and_ignore_broken_lines() {
+    let mut sizes = WindowsSizes::default();
+    sizes.set(Tile::Wifi, Size::Medium);
+    sizes.set(Tile::Hdr, Size::Large);
+    assert_eq!(WindowsSizes::parse(&sizes.text()), sizes);
+    let damaged = WindowsSizes::parse("wifi large\nwifi full\nhdr medium bad\nmute\nplaying large\nunknown medium\nbluetooth huge");
+    assert_eq!(damaged, WindowsSizes::default());
+    assert!(ALL.iter().all(|&tile| damaged.get(tile) == Size::Small));
+}
+
 fn layout_file() -> std::path::PathBuf {
     crate::config::config_dir().join("quick-layout.txt")
 }
