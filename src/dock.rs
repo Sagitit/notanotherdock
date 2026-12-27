@@ -4979,6 +4979,11 @@ impl Dock {
 
     pub fn preview_settings(&mut self, cfg: &Config, key: &str) {
         if self.cfg == *cfg || self.dragging() { return; }
+        // (A glass slider set for one part of the dock does what the slider for all of it does.)
+        let key = match key.split_once(':') {
+            Some((setting, _)) if setting.starts_with("liquid_") => setting,
+            _ => key,
+        };
         self.previewing_layout |= self.cfg.needs_rebuild(cfg);
         if self.visuals.live.is_none() && self.built {
             match key {

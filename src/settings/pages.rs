@@ -25,6 +25,27 @@ const BAR_SIZES: [(&str, &str); 8] = [
     ("width:claude_usage", "bar:claude_usage"),
 ];
 
+thread_local! {
+    /// The part whose Liquid glass the sliders set (Settings' own, not saved).
+    static GLASS_PART: std::cell::Cell<&'static str> = const { std::cell::Cell::new("dock") };
+}
+
+pub(super) fn glass_part() -> &'static str {
+    GLASS_PART.get()
+}
+
+pub(super) fn set_glass_part(part: &str) {
+    if let Some(p) = ["dock", "menu", "search", "control_center", "notification_center", "widgets"].iter().find(|p| **p == part) {
+        GLASS_PART.set(p);
+    }
+}
+
+/// The parts (`material::Part::key`) a picked one stands for.
+pub(super) fn part_keys(part: &'static str) -> Vec<&'static str> {
+    use crate::material::Part;
+    if part == "widgets" { [Part::Panel, Part::TopBar, Part::Desktop].iter().map(|p| p.key()).collect() } else { vec![part] }
+}
+
 impl View<'_> {
     pub(super) fn page(&self, page: usize) -> Page {
         match page {
@@ -202,21 +223,36 @@ impl View<'_> {
                 options.sort_by_key(|o| o.0 != "liquid");
             }
             background[0].rows.push(types);
-            background.push(Section {
-                header: Some(crate::lang::t("Liquid glass")),
-                rows: vec![
-                    row("liquid_bend", "\u{E7AD}", crate::lang::t("Edge bending"), crate::lang::t("How strongly the glass bends what's behind its edges"), Slider { min: 0.0, max: 40.0, step: 1.0, unit: " px", decimals: 0 }),
-                    row("liquid_blur", "\u{E7B3}", crate::lang::t("Blur"), crate::lang::t("0 = crystal clear"), Slider { min: 0.0, max: 12.0, step: 0.2, unit: " px", decimals: 1 }),
-                    row("liquid_dark", "\u{E706}", crate::lang::t("Tint strength"), crate::lang::t("More tint makes names easier to read"), Slider { min: 0.0, max: 80.0, step: 1.0, unit: " %", decimals: 0 }),
-                    row("liquid_rim", "\u{E7E6}", crate::lang::t("Edge highlight"), crate::lang::t("How bright the light along the edge is"), pct),
-                    row("liquid_follow", "\u{E8B0}", crate::lang::t("Light follows the mouse"), crate::lang::t("A brighter spot on the dock's edge moves along with the pointer"), Toggle),
-                    row("liquid_vivid", "\u{E790}", crate::lang::t("Colour boost"), crate::lang::t("How vivid things behind the glass look (1 = as they are)"), Slider { min: 0.5, max: 2.5, step: 0.05, unit: "×", decimals: 2 }),
-                    Row {
-                        enabled: !c.appearance.liquid_as_made(),
-                        ..row("liquid_reset", "\u{E777}", crate::lang::t("Reset Liquid glass"), crate::lang::t("Puts only the five sliders above back to how they started"), Button(crate::lang::t("Reset")))
-                    },
-                ],
+            // With "Same glass everywhere" off, the sliders set the part picked above them. (The
+            // dock's are the settings' own, which the others follow until they're changed.)
+            let part = (!c.appearance.liquid_same).then(glass_part).filter(|p| *p != "dock");
+            let key = |setting: &'static str| part.map_or(setting, |p| device_key(setting, p));
+            let mut rows = vec![row("liquid_same", "\u{E8EE}", crate::lang::t("Same glass everywhere"), crate::lang::t("Off: menus, search and the rest can each look their own way"), Toggle)];
+            if !c.appearance.liquid_same {
+                let parts = [("dock", crate::lang::t("Dock")), ("menu", crate::lang::t("Menus")), ("search", crate::lang::t("Search")), ("control_center", crate::lang::t("Quick settings")), ("notification_center", crate::lang::t("Notification Center")), ("widgets", crate::lang::t("Widgets"))];
+                rows.push(row("liquid_part", "\u{E7C4}", crate::lang::t("Change the glass of"), crate::lang::t("Widgets are their pop-ups, the top bar and those on the desktop"), Choice(parts.iter().map(|p| (p.0.to_string(), p.1.to_string())).collect())));
+            }
+            rows.extend([
+                row(key("liquid_bend"), "\u{E7AD}", crate::lang::t("Edge bending"), crate::lang::t("How strongly the glass bends what's behind its edges"), Slider { min: 0.0, max: 40.0, step: 1.0, unit: " px", decimals: 0 }),
+                row(key("liquid_blur"), "\u{E7B3}", crate::lang::t("Blur"), crate::lang::t("0 = crystal clear"), Slider { min: 0.0, max: 12.0, step: 0.2, unit: " px", decimals: 1 }),
+                row(key("liquid_dark"), "\u{E706}", crate::lang::t("Tint strength"), crate::lang::t("More tint makes names easier to read"), Slider { min: 0.0, max: 80.0, step: 1.0, unit: " %", decimals: 0 }),
+                row(key("liquid_rim"), "\u{E7E6}", crate::lang::t("Edge highlight"), crate::lang::t("How bright the light along the edge is"), pct),
+            ]);
+            if part.is_none() {
+                rows.push(row("liquid_follow", "\u{E8B0}", crate::lang::t("Light follows the mouse"), crate::lang::t("A brighter spot on the dock's edge moves along with the pointer"), Toggle));
+            }
+            rows.push(row(key("liquid_vivid"), "\u{E790}", crate::lang::t("Colour boost"), crate::lang::t("How vivid things behind the glass look (1 = as they are)"), Slider { min: 0.5, max: 2.5, step: 0.05, unit: "×", decimals: 2 }));
+            rows.push(match part {
+                Some(p) => Row {
+                    enabled: part_keys(p).iter().any(|k| c.appearance.liquid_parts.contains_key(*k)),
+                    ..row("liquid_match", "\u{E777}", crate::lang::t("Match the dock"), crate::lang::t("This one looks like the dock's glass again"), Button(crate::lang::t("Match")))
+                },
+                None => Row {
+                    enabled: !c.appearance.liquid_as_made(),
+                    ..row("liquid_reset", "\u{E777}", crate::lang::t("Reset Liquid glass"), crate::lang::t("Puts only the five sliders above back to how they started"), Button(crate::lang::t("Reset")))
+                },
             });
+            background.push(Section { header: Some(crate::lang::t("Liquid glass")), rows });
             rest.insert(1, row("top_bar", "\u{E737}", crate::lang::t("Top bar"), crate::lang::t("A slim bar along the top of the screen, with menus, widgets, status and the clock"), Toggle));
             background.push(Section { header: None, rows: rest });
         }

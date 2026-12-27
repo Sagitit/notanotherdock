@@ -568,7 +568,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
             let _ = blur.SetRelativeSizeAdjustment(v2(1.0, 1.0));
             panel.Children().ok()?.InsertAtTop(&blur).ok()?;
         }
-        let tint = crate::gfx::panel_tint(dark);
+        let tint = crate::gfx::panel_tint(crate::material::Part::NotificationCenter, dark);
         let fill = c.CreateSpriteVisual().ok()?;
         let _ = fill.SetBrush(&c.CreateColorBrushWithColor(tint).ok()?);
         let _ = fill.SetRelativeSizeAdjustment(v2(1.0, 1.0));
