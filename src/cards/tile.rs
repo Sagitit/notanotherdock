@@ -492,7 +492,10 @@ pub(crate) fn edge(pen: &Pen, w: f32, h: f32) -> Result<()> {
 
 /// The card itself, with its shadow and its edge, and nothing on it.
 pub fn draw_ground(pen: &Pen, facts: &Facts, kind: Kind, size: Size) -> Result<()> {
-    let (w, h) = size.dips();
+    ground_at(pen, facts, kind, size.dips())
+}
+
+pub(crate) fn ground_at(pen: &Pen, facts: &Facts, kind: Kind, (w, h): (f32, f32)) -> Result<()> {
     let r = rect(0.0, 0.0, w, h);
     shadow(pen, w, h)?;
     match (kind, &facts.weather) {
