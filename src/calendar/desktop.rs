@@ -629,18 +629,21 @@ fn grip(pen: &Pen, size: Size, style: Style, corner: Corner) -> Result<()> {
     Ok(())
 }
 
-const GIVE: f32 = 36.0;
+/// How much of a pull past the smallest or largest size shows, and the most that does (DIPs), as
+/// the control center's controls give.
+const GIVE: f32 = 0.3;
+const GIVE_MOST: f32 = 12.0;
 
 fn rubber(value: f32, low: f32, high: f32, limit: f32) -> f32 {
     let edge = value.clamp(low, high);
     let extra = value - edge;
-    edge + extra / (1.0 + extra.abs() / limit)
+    edge + (extra * GIVE).clamp(-limit, limit)
 }
 
 fn pulled(start: RECT, dx: i32, dy: i32, rtl: bool, s: f32, sizes: &[Size]) -> RECT {
     let (min_w, min_h) = pixels_of(sizes[0], s);
     let (max_w, max_h) = pixels_of(sizes[sizes.len() - 1], s);
-    let give = |v: i32, lo: i32, hi: i32| rubber(v as f32, lo as f32, hi as f32, GIVE * s).round() as i32;
+    let give = |v: i32, lo: i32, hi: i32| rubber(v as f32, lo as f32, hi as f32, GIVE_MOST * s).round() as i32;
     let w = give(start.right - start.left + if rtl { -dx } else { dx }, min_w, max_w);
     let h = give(start.bottom - start.top + dy, min_h, max_h);
     let left = if rtl { start.right - w } else { start.left };
@@ -735,7 +738,7 @@ impl Pull {
         let s = c.s;
         let sizes = c.kind.sizes();
         let (w, h) = pixels_of(sizes[sizes.len() - 1], s);
-        let spare = ((GIVE + 2.0 * SHADOW) * s).ceil() as u32 + 2;
+        let spare = ((GIVE_MOST + 2.0 * SHADOW) * s).ceil() as u32 + 2;
         let (bitmap, ctx) = canvas.surface(w as u32 + spare, h as u32 + spare)?;
         let mut dark = crate::settings::theme().0;
         let mut strength = 0.85;
@@ -2501,19 +2504,19 @@ fn pull_keeps_the_far_corner_and_gives_only_outside_the_range() {
     let sizes = Kind::Weather.sizes();
     assert_eq!(pulled(start, 100, 30, false, 1.0, sizes), RECT { right: 100, bottom: 194, ..start });
     assert_eq!(pulled(start, -100, 30, true, 1.0, sizes), RECT { left: -264, bottom: 194, ..start });
-    let band = |n| rubber(n, 164.0, 344.0, 36.0);
+    let band = |n| rubber(n, 164.0, 344.0, GIVE_MOST);
     for i in -1000..1500 {
         let x = i as f32;
-        assert!(band(x) < band(x + 1.0));
-        assert!(band(x) > 128.0 && band(x) < 380.0);
+        assert!(band(x) <= band(x + 1.0));
+        assert!((152.0..=356.0).contains(&band(x)));
         if (164..=344).contains(&i) {
             assert_eq!(band(x), x);
         }
     }
     for edge in [164.0, 344.0] {
-        assert!((band(edge + 0.01) - band(edge - 0.01) - 0.02).abs() < 0.001);
+        assert!((band(edge + 0.01) - band(edge - 0.01)).abs() < 0.02);
     }
-    assert!(rubber(500.0, 164.0, 164.0, 36.0) < 200.0);
+    assert_eq!(rubber(500.0, 164.0, 164.0, GIVE_MOST), 176.0);
 }
 
 #[test]
