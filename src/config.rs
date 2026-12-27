@@ -1055,7 +1055,9 @@ impl Config {
             || self.layout.dock_edge != next.layout.dock_edge
             || self.layout.reserve_space != next.layout.reserve_space
             || self.layout.bottom_margin != next.layout.bottom_margin
-            || self.appearance != next.appearance
+            || self.scene_look() != next.scene_look()
+            // (Light or dark words and lines: a see-through colour turns from one to the other.)
+            || self.glass().light != next.glass().light
             || self.behavior.show_in_recordings != next.behavior.show_in_recordings
             || self.animation.animation_ms != next.animation.animation_ms
             || self.animation.anim_speed != next.animation.anim_speed
@@ -1064,6 +1066,24 @@ impl Config {
             || self.status.status_area != next.status.status_area
             || self.behavior.auto_hide != next.behavior.auto_hide
             || self.behavior.hide_taskbar != next.behavior.hide_taskbar
+    }
+    /// The looks the scene is made from: without the sliders that the glass already there
+    /// can take on (see `glass_differs`).
+    fn scene_look(&self)->AppearanceConfig {
+        AppearanceConfig {
+            liquid_bend: 0.0, liquid_blur: 0.0, liquid_vivid: 0.0, liquid_rim: 0.0,
+            liquid_dark: 0.0, liquid_follow: false,
+            // The colour without its opacity, which is only the tint.
+            background_color: self.background_kind(),
+            ..self.appearance.clone()
+        }
+    }
+    /// The glass is to look different, on the pieces it already has.
+    pub fn glass_differs(&self, next:&Self)->bool {
+        let (a, b) = (&self.appearance, &next.appearance);
+        (a.liquid_bend, a.liquid_blur, a.liquid_vivid, a.liquid_rim, a.liquid_dark, a.liquid_follow)
+            != (b.liquid_bend, b.liquid_blur, b.liquid_vivid, b.liquid_rim, b.liquid_dark, b.liquid_follow)
+            || a.background_color != b.background_color
     }
     pub fn widgets_differ(&self, next:&Self)->bool {
         self.widgets != next.widgets

@@ -43,6 +43,7 @@ mod calendar;
 mod effects;
 mod liquid;
 mod lang;
+mod material;
 mod language;
 mod lens;
 mod rim;
@@ -492,7 +493,7 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 TIMER_LIVELY => with_dock_or_later(hwnd, id, |d| d.on_lively()),
                 TIMER_FADED => {
                     // (Busy: the timer comes again.)
-                    with_dock(hwnd, |d| d.faded());
+                    with_dock(hwnd, |d| d.on_faded());
                     true
                 }
                 TIMER_VISIBILITY => {

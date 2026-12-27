@@ -1684,6 +1684,7 @@ impl Quick {
         self.finish_moves();
         let was_held = self.resizing.is_some();
         change(self);
+        crate::liquid::gliding(350);
         let let_go = was_held && self.resizing.is_none();
         let previewing = !self.soft && self.resizing.is_some();
         if self.skip_glide() {
