@@ -341,7 +341,7 @@ pub struct Item {
     appear: f32,
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 struct Layout {
     centers: Vec<f32>,
     scales: Vec<f32>,
@@ -412,6 +412,8 @@ struct DockVisuals {
     clips: std::cell::RefCell<Vec<windows::core::Weak<RectangleClip>>>,
     mask: Option<CompositionNineGridBrush>,
     assembling: bool,
+    /// While the row moves, pointer changes retarget the glide instead of cutting it short.
+    row_until: Option<std::time::Instant>,
     #[cfg(test)]
     region_updates: std::cell::Cell<usize>,
     /// The ends of the dock as last asked, and what's still held of where they were (left,
@@ -464,13 +466,54 @@ struct DockTooltip {
 struct IconCache {
     /// Each picture asked for: the answer, whether it's still wanted, and since when.
     sources: HashMap<(String, bool), (crate::artwork::Ticket, bool, std::time::Instant)>,
+    // Keep the tickets, so the artwork worker still checks for replacements.
+    recent: Vec<(String, Vec<String>)>,
+    waiting: HashMap<String, std::time::Instant>,
+    /// Pictures an app's place didn't wait any longer for: a blank square stands in until they come.
+    late: std::collections::HashSet<String>,
+    art_due: Option<std::time::Instant>,
     surfaces: HashMap<String, CompositionDrawingSurface>,
     px: f32,
     /// Icon shape + tile colour the cache was drawn with.
     style: String,
 }
 
+const KEPT_APPS: usize = 16;
+const SLOT_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+// A failed shell lookup can still have an executable on the way, or vice versa.
+fn awaiting_icon(sources: impl IntoIterator<Item = (u64, bool)>) -> bool {
+    let mut pending = false;
+    for (revision, ready) in sources {
+        if ready { return false; }
+        pending |= revision == 0;
+    }
+    pending
+}
+
 impl IconCache {
+    fn keep_recent(&mut self, mut recent: Vec<(String, Vec<String>)>) {
+        // The previous row comes before older closures. A reopened app leaves the spare list.
+        let live = recent.len();
+        for (key, paths) in self.recent.drain(..) {
+            if recent.len() == live + KEPT_APPS { break; }
+            if !recent[..live].iter().any(|(k, _)| *k == key) {
+                recent.push((key, paths));
+            }
+        }
+        self.sources.retain(|(path, running), (_, wanted, _)| *wanted
+            || *running && recent[live..].iter().any(|(_, paths)| paths.contains(path)));
+        self.recent = recent;
+    }
+
+    fn wait_for_slot(&mut self, key: &str, pending: bool, now: std::time::Instant) -> bool {
+        if pending && now < *self.waiting.entry(key.to_owned()).or_insert(now + SLOT_WAIT) {
+            return true;
+        }
+        self.waiting.remove(key);
+        false
+    }
+
     fn source(&mut self, path: &str, running: bool) -> (u64, Option<std::sync::Arc<apps::IconPixels>>) {
         use std::collections::hash_map::Entry;
         let (ticket, live, _) = match self.sources.entry((path.to_owned(), running)) {
@@ -484,10 +527,12 @@ impl IconCache {
         ticket.read()
     }
 
-    /// Asked for a moment ago and not read yet: its place stays empty until it comes, rather than
-    /// showing a blank square first.
-    fn coming(&self, path: &str, running: bool) -> bool {
-        self.sources.get(&(path.to_owned(), running)).is_some_and(|(ticket, _, since)| ticket.read().0 == 0 && since.elapsed() < ART_WAIT)
+    // SetTimer replaces the previous alarm. Never postpone another picture's deadline.
+    fn check_by(&mut self, hwnd: HWND, due: std::time::Instant) {
+        if self.art_due.is_some_and(|old| old <= due) { return; }
+        let delay = due.saturating_duration_since(std::time::Instant::now()).as_millis() as u32;
+        unsafe { SetTimer(hwnd, TIMER_ART, delay + 1, None); }
+        self.art_due = Some(due);
     }
 
     fn prepare(&mut self, px: f32, style: String) {
@@ -505,6 +550,60 @@ impl IconCache {
         }
         self.surfaces.insert(key, surface);
     }
+}
+
+#[test]
+fn either_running_picture_can_fill_the_slot() {
+    let pending = (0, false);
+    let failed = (1, false);
+    let ready = (2, true);
+    assert!(awaiting_icon([pending, failed]));
+    assert!(awaiting_icon([failed, pending]));
+    assert!(!awaiting_icon([pending, ready]));
+    assert!(!awaiting_icon([ready, pending]));
+    assert!(!awaiting_icon([failed, failed]));
+    assert!(!awaiting_icon([]));
+}
+
+#[test]
+fn new_apps_have_independent_deadlines() {
+    let mut icons = IconCache::default();
+    let start = std::time::Instant::now();
+    let later = start + SLOT_WAIT / 2;
+    assert!(icons.wait_for_slot("a", true, start));
+    assert!(icons.wait_for_slot("a", true, later));
+    assert!(icons.wait_for_slot("b", true, later));
+    assert!(!icons.wait_for_slot("a", true, start + SLOT_WAIT));
+    assert!(icons.wait_for_slot("b", true, start + SLOT_WAIT));
+    assert!(!icons.wait_for_slot("b", false, start + SLOT_WAIT));
+    assert!(icons.waiting.is_empty());
+}
+
+#[test]
+fn only_recently_closed_apps_keep_their_tickets() {
+    let mut icons = IconCache::default();
+    let app = |n: usize| (format!("app{n}"), vec![format!("shell{n}"), format!("exe{n}")]);
+    let now = std::time::Instant::now();
+    for n in 0..=KEPT_APPS {
+        let entry = app(n);
+        for path in &entry.1 {
+            icons.sources.insert((path.clone(), true), (Default::default(), true, now));
+        }
+        icons.keep_recent(vec![entry]);
+        for (_, wanted, _) in icons.sources.values_mut() { *wanted = false; }
+        icons.keep_recent(Vec::new());
+    }
+    assert_eq!(icons.sources.len(), 2 * KEPT_APPS);
+    for n in 1..=KEPT_APPS {
+        for path in app(n).1 { assert!(icons.sources.contains_key(&(path, true))); }
+    }
+    icons.sources.insert(("exe1".into(), false), (Default::default(), false, now));
+    for path in app(1).1 { icons.sources.get_mut(&(path, true)).unwrap().1 = true; }
+    icons.keep_recent(vec![app(1)]);
+    assert!(!icons.sources.contains_key(&("exe1".into(), false)));
+    assert_eq!(icons.recent.len(), KEPT_APPS);
+    assert_eq!(icons.recent[0], app(1));
+    assert_eq!(icons.recent[1], app(KEPT_APPS));
 }
 
 #[derive(Default)]
@@ -1278,11 +1377,16 @@ impl Dock {
     fn icon_surface(&mut self, paths: &[String], running: bool) -> Option<CompositionDrawingSurface> {
         let px = self.icons.px;
         let mut pending = false;
-        let mut coming = false;
+        let mut due = None;
         for p in paths {
             let (revision, image) = self.icons.source(p, running);
             pending |= revision == 0;
-            coming |= self.icons.coming(p, running);
+            // (Not one that has already held its app's place back: that gets the square now.)
+            if revision == 0 && !(running && self.icons.late.contains(p))
+                && let Some((_, _, since)) = self.icons.sources.get(&(p.clone(), running))
+                && since.elapsed() < ART_WAIT {
+                due = Some(due.unwrap_or(*since + ART_WAIT).min(*since + ART_WAIT));
+            }
             let Some(image) = image else { continue };
             let key = format!("icon:{revision}");
             if let Some(s) = self.icons.surfaces.get(&key) { return Some(s.clone()); }
@@ -1293,9 +1397,8 @@ impl Dock {
             }
             crate::diagnostics::fault(crate::diagnostics::Fault::IconRender);
         }
-        if coming {
-            // (Looked at again in case it never comes: then the blank square after all.)
-            unsafe { SetTimer(self.hwnd, TIMER_ART, ART_WAIT.as_millis() as u32 + 50, None); }
+        if let Some(due) = due {
+            self.icons.check_by(self.hwnd, due);
             return None;
         }
         if let Some(s) = self.icons.surfaces.get("placeholder") { return Some(s.clone()); }
@@ -1540,7 +1643,8 @@ impl Dock {
             }
             return;
         }
-        let mut wins = if force { self.windows.scanner.scan_now() } else { self.windows.scanner.scan() };
+        // A window may have gone away while its picture was being read.
+        let mut wins = if force || !self.icons.waiting.is_empty() { self.windows.scanner.scan_now() } else { self.windows.scanner.scan() };
         // Resolve focus before display filtering so every dock acknowledges the same app.
         let fg = unsafe { GetForegroundWindow() };
         let active = wins.iter().find(|w| w.hwnd == fg && !unsafe { IsIconic(fg) }.as_bool()).cloned();
@@ -1588,17 +1692,30 @@ impl Dock {
         // Keep the existing order of running apps; newcomers go to the end.
         let prev_order: Vec<String> = self.items.iter().filter(|i| i.pin_index.is_none()).map(|i| i.key.clone()).collect();
         extra.sort_by_key(|(k, _)| prev_order.iter().position(|p| p == k).unwrap_or(usize::MAX));
+        for (_, live, _) in self.icons.sources.values_mut() { *live = false; }
+        self.icons.waiting.retain(|key, _| extra_windows.contains_key(key));
+        let mut recent = Vec::with_capacity(extra.len() + KEPT_APPS);
         for (key, w) in extra {
-            let spec = self.running_spec(key, &w);
+            let (spec, pending) = self.running_spec(key, &w);
+            recent.push((spec.key.clone(), spec.icon_paths.clone()));
+            // A rebuild lays out the whole row together. Keep any wait already in progress.
+            let new = !prev_order.contains(&spec.key)
+                && (!self.visuals.assembling || self.icons.waiting.contains_key(&spec.key))
+                && !(force && apps::is_dock_settings(w.hwnd));
+            if self.icons.wait_for_slot(&spec.key, new && pending, std::time::Instant::now()) {
+                continue;
+            }
+            if new && pending { self.icons.late.extend(spec.icon_paths.iter().cloned()); }
+            win_lists.push(extra_windows.remove(&spec.key).unwrap_or_default());
             specs.push(spec);
         }
-        for (k, list) in extra_windows {
-            if let Some(i) = specs.iter().position(|s| s.key == k) {
-                if win_lists.len() <= i {
-                    win_lists.resize(i + 1, Vec::new());
-                }
-                win_lists[i] = list;
-            }
+        let wanted: std::collections::HashSet<_> = recent.iter().flat_map(|(_, paths)| paths).collect();
+        self.icons.late.retain(|path| wanted.contains(path));
+        self.icons.art_due = None;
+        if let Some(&deadline) = self.icons.waiting.values().min() {
+            // The reader requests a debounced refresh. Look sooner while an app has no slot.
+            let soon = std::time::Instant::now() + std::time::Duration::from_millis(65);
+            self.icons.check_by(self.hwnd, deadline.min(soon));
         }
         let bin_now = self.cfg.behavior.recycle_bin.then(|| crate::filedrop::bin_full().unwrap_or(false));
         if let Some(full) = bin_now {
@@ -1627,7 +1744,6 @@ impl Dock {
         let mut old: HashMap<String, Item> = self.items.drain(..).map(|i| (i.key.clone(), i)).collect();
         let mut items = Vec::with_capacity(specs.len());
         let mut hop_ends = false;
-        for (_, live, _) in self.icons.sources.values_mut() { *live = false; }
         for (spec, windows) in specs.into_iter().zip(win_lists) {
             let ids: Vec<_> = spec.target.aumid.as_deref().into_iter()
                 .chain(wins.iter().filter(|w| windows.contains(&w.hwnd)).filter_map(|w| w.aumid.as_deref()))
@@ -1706,7 +1822,7 @@ impl Dock {
             }
         }
         self.items = items;
-        self.icons.sources.retain(|_, (_, live, _)| *live);
+        self.icons.keep_recent(recent);
         match bin_now {
             Some(full) => self.show_bin_state(full),
             None => self.bin_full = None,
@@ -1939,13 +2055,22 @@ impl Dock {
         unsafe { SetTimer(self.hwnd, TIMER_DESKTOP_ICONS, next, None); }
     }
 
-    fn running_spec(&mut self, key: String, w: &WinInfo) -> ItemSpec {
+    fn running_spec(&mut self, key: String, w: &WinInfo) -> (ItemSpec, bool) {
         let shell_path = w.aumid_raw.as_ref().map(|a| format!("{APPS_FOLDER}{a}"));
         // A Store app's window can be seen before the app itself is in it (while it loads): all
         // that shows then is the Windows program that frames it, which isn't the app's name and
         // wouldn't open it.
         let by_shell = w.packaged || (shell_path.is_some() && apps::frames_store_apps(&w.exe_raw));
         let launch = if by_shell { shell_path.clone().unwrap_or_default() } else { w.exe_raw.clone() };
+        let mut icon_paths = Vec::new();
+        // Browser apps can share one executable but register distinct shell icons.
+        icon_paths.extend(shell_path.iter().cloned());
+        if !w.exe_raw.is_empty() { icon_paths.push(w.exe_raw.clone()); }
+        // Let the reader work while the shell looks up the name.
+        let pending = awaiting_icon(icon_paths.iter().map(|path| {
+            let (revision, image) = self.icons.source(path, true);
+            (revision, image.is_some())
+        }));
         let name = self
             .windows.names
             .entry(key.clone())
@@ -1957,11 +2082,7 @@ impl Dock {
                 }
             })
             .clone();
-        let mut icon_paths = Vec::new();
-        // Browser apps can share one executable but register distinct shell icons.
-        icon_paths.extend(shell_path);
-        if !w.exe_raw.is_empty() { icon_paths.push(w.exe_raw.clone()); }
-        ItemSpec {
+        let spec = ItemSpec {
             key,
             name,
             launch,
@@ -1970,7 +2091,8 @@ impl Dock {
             target: Target { exe: Some(w.exe.clone()), aumid: w.aumid.clone(), exe_name: Some(apps::file_name(&w.exe)) },
             pin_index: None,
             bin: false,
-        }
+        };
+        (spec, pending)
     }
 
     /// Meant to be on screen, but Windows is hiding ("cloaking") the window: it counts as shown,
@@ -2322,6 +2444,31 @@ impl Dock {
         // Resizing a widget: everything follows the mouse exactly (see `glide`).
         // A replacement scene has no previous positions to animate from.
         let dur = if self.visuals.assembling || self.visuals.live.is_some() { 0 } else { self.cfg.dock_ms() };
+        // Changing the row also changes the magnification offsets under a stationary mouse.
+        // Glide both parts of the position then. Ordinary pointer moves still track directly.
+        let row_changed = self.layout.centers.len() != l.centers.len();
+        let now = std::time::Instant::now();
+        if dur == 0 || crate::widgets::resize_held() || self.pointer.drag.is_some() {
+            self.visuals.row_until = None;
+        } else if row_changed {
+            self.visuals.row_until = mouse.map(|_| now + std::time::Duration::from_millis(return_ms(dur).into()));
+        }
+        let tracking = self.visuals.row_until.filter(|until| now < *until && mouse.is_some());
+        let retarget = tracking.is_some() && self.layout != l;
+        let magnify = |p: &CompositionPropertySet, name: &str, v: f32| {
+            if let Some(until) = tracking {
+                let mut last = f32::NAN;
+                if row_changed {
+                    glide_firm(&c, p, name, &mut last, v, dur);
+                } else if retarget {
+                    // Start at the visible offset. Finish by the same deadline, even on a long sweep.
+                    let left = (until - now).as_millis().clamp(1, 100) as u32;
+                    glide_eased(&c, p, name, &mut last, v, left, ((0.2, 0.8), (0.25, 1.0)));
+                }
+            } else {
+                set(p, name, v);
+            }
+        };
         let anims = self.visuals.anims.clone();
         let drag = self.pointer.drag.filter(|d| d.active);
         let previewing_folder = self.pointer.folder_preview.is_some();
@@ -2368,8 +2515,8 @@ impl Dock {
             }
             glide_firm(&c, p, "R", &mut it.r, rest.centers[i], dur);
             if mouse.is_some() {
-                set(p, "C", l.centers[i] - rest.centers[i]);
-                set(p, "S", l.scales[i]);
+                magnify(p, "C", l.centers[i] - rest.centers[i]);
+                magnify(p, "S", l.scales[i]);
             }
             let down = if self.pointer.dip == Some(i) { DIP } else { 0.0 };
             glide(&c, p, "Y", &mut it.y, icon_y - m.base * down / 2.0, dur);
@@ -2392,7 +2539,7 @@ impl Dock {
                         snap(&g, r_name, sr, rx);
                     }
                     if mouse.is_some() || !*visible {
-                        set(&g, c_name, x - rx);
+                        magnify(&g, c_name, x - rx);
                     }
                     *visible = true;
                     let _ = sep.SetOpacity(1.0);
@@ -2406,7 +2553,8 @@ impl Dock {
 
         let joined = self.cfg.layout.pill_spacing == 0.0;
         // In the joined layout, the section edges and the shared plate settle on the same curve.
-        let glide_section = if joined { glide_firm } else { glide };
+        // So do they when an app comes or goes: a springier edge would run into the apps' glass.
+        let glide_section = if joined || row_changed { glide_firm } else { glide };
         let live = self.visuals.live.is_some();
         let align = |x: f32| if live { x } else { x.round() };
         for (i, w) in self.strip.slots.iter_mut().enumerate() {
@@ -2431,7 +2579,7 @@ impl Dock {
                 glide_section(&c, &g, &w.left_name(), &mut w.rest_l, align(rest_l), dur);
             }
             if mouse.is_some() {
-                set(&g, &w.mag_name(), mag_l - align(rest_l));
+                magnify(&g, &w.mag_name(), mag_l - align(rest_l));
             }
         }
         self.pin_moving();
@@ -2445,7 +2593,7 @@ impl Dock {
                 glide_section(&c, &g, "TL", &mut st.tl, sharp(rest.status_left), dur);
             }
             if mouse.is_some() {
-                set(&g, "TM", sharp(l.status_left) - sharp(rest.status_left));
+                magnify(&g, "TM", sharp(l.status_left) - sharp(rest.status_left));
             }
         }
         let (left,right)=self.search.bar.filter(|_|self.search.whole && !self.search.squash).map(|(l,r)|(l as f32,r as f32)).unwrap_or_else(||rest.plate_edges(joined));
@@ -2453,8 +2601,8 @@ impl Dock {
         glide_firm(&c, &g, "R", &mut self.visuals.pr, align(right), dur);
         if mouse.is_some() {
             let (mag_left, mag_right) = l.plate_edges(joined);
-            set(&g, "ML", mag_left - left.round());
-            set(&g, "MR", mag_right - right.round());
+            magnify(&g, "ML", mag_left - left.round());
+            magnify(&g, "MR", mag_right - right.round());
         }
         self.layout = l;
         // Pills that came, moved or resized while search is open stay inside the dock.
@@ -2632,7 +2780,10 @@ impl Dock {
     // are squashed into the plate, and come back out of it.
     pub(crate) fn search_visible(&mut self, bar: Option<RECT>) {
         let opening=bar.is_some();
-        let whole=if opening{self.cfg.search.whole_dock}else{self.search.whole};
+        // A wider field needs the plate to grow and the neighbouring pills to move away.
+        let whole=if let Some(r)=bar{
+            self.cfg.search.whole_dock || r.right-r.left > (self.rest.right-self.rest.left).round() as i32 + 1
+        }else{self.search.whole};
         let squash=if opening{
             whole && self.cfg.dock_ms()>0 && !crate::motion::reduced() && !self.cfg.layout.dock_edge.side()
         }else{self.search.squash};

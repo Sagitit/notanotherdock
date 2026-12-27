@@ -24,7 +24,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
@@ -32,6 +32,8 @@ const CLASS: PCWSTR = w!("HarborDockDesktopWidget");
 const WM_APP_PUT: u32 = WM_APP + 61;
 const WM_APP_LOOK: u32 = WM_APP + 62;
 const WM_APP_GROW: u32 = WM_APP + 63;
+const WM_APP_PULL: u32 = WM_APP + 66;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_APP_FADE: u32 = WM_APP + 65;
 /// How long a card takes to come and to go, and how solid it is while pressed (of 255).
 const COME_MS: u32 = 250;
@@ -115,7 +117,7 @@ struct Layers {
 
 impl Layers {
     #[allow(clippy::too_many_arguments)]
-    fn new(canvas: &Canvas, walls: &mut Vec<Wall>, key: (i32, i32, Size, bool), style: Style, look: WidgetStyle, facts: &Facts, s: f32) -> Result<Layers> {
+    fn new(canvas: &Canvas, walls: &mut Vec<Wall>, key: (i32, i32, Size, bool), style: Style, look: WidgetStyle, facts: &Facts, s: f32, corner: Corner) -> Result<Layers> {
         use crate::cards::win::desk::{Layer, draw_layer};
         let (at, size) = (POINT { x: key.0, y: key.1 }, key.2);
         let (cw, ch) = pixels_of(size, s);
@@ -130,7 +132,10 @@ impl Layers {
             pane(pen, glass, size)?;
             draw_layer(pen, look, facts, size, style.moving, Layer::Under, &mut moving)
         })?;
-        let over = canvas.picture(w, h, s, room as f32, |pen| draw_layer(&Pen { accent, ..*pen }, look, facts, size, style.moving, Layer::Over, &mut Vec::new()))?;
+        let over = canvas.picture(w, h, s, room as f32, |pen| {
+            draw_layer(&Pen { accent, ..*pen }, look, facts, size, style.moving, Layer::Over, &mut Vec::new())?;
+            grip(pen, size, style, corner)
+        })?;
         let spots = moving.iter().map(|r| RECT {
             left: (room + (r.left * s).floor() as i32).clamp(0, w),
             top: (room + (r.top * s).floor() as i32).clamp(0, h),
@@ -248,20 +253,32 @@ fn lightness(p: &crate::mica::Picture, mon: RECT, r: RECT) -> f32 {
 
 /// The blurred wallpaper right behind `r` of a card at `at`, cut to its corners.
 fn behind(pen: &Pen, wall: &Wall, at: POINT, r: D2D_RECT_F, round: f32) -> Result<()> {
-    let Some(p) = &wall.picture else { return Ok(()) };
+    if let Some(p) = &wall.picture {
+        let brush = wallpaper(pen.ctx, p)?;
+        through(pen, &brush, wall.screen, at, r, round)?;
+    }
+    Ok(())
+}
+
+fn wallpaper(ctx: &ID2D1DeviceContext, p: &crate::mica::Picture) -> Result<ID2D1BitmapBrush1> {
     unsafe {
         let size = D2D_SIZE_U { width: p.w, height: p.h };
         let looks = crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE);
-        let bitmap = pen.ctx.CreateBitmap(size, Some(p.pixels.as_ptr().cast()), p.w * 4, &looks)?;
-        let mon = wall.screen;
+        let bitmap = ctx.CreateBitmap(size, Some(p.pixels.as_ptr().cast()), p.w * 4, &looks)?;
         let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
             extendModeX: D2D1_EXTEND_MODE_CLAMP,
             extendModeY: D2D1_EXTEND_MODE_CLAMP,
             interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
         };
-        let brush = pen.ctx.CreateBitmapBrush(&bitmap, Some(&props), None)?;
+        ctx.CreateBitmapBrush(&bitmap, Some(&props), None)
+    }
+}
+
+fn through(pen: &Pen, brush: &ID2D1BitmapBrush1, mon: RECT, at: POINT, r: D2D_RECT_F, round: f32) -> Result<()> {
+    unsafe {
+        let size = brush.GetBitmap()?.GetPixelSize();
         // (The picture covers the whole screen; the card shows what's right behind it.)
-        let (sx, sy) = ((mon.right - mon.left) as f32 / p.w as f32, (mon.bottom - mon.top) as f32 / p.h as f32);
+        let (sx, sy) = ((mon.right - mon.left) as f32 / size.width as f32, (mon.bottom - mon.top) as f32 / size.height as f32);
         // (A card that will be turned over gets the wallpaper turned over first.)
         let (kx, x) = if crate::lang::rtl() { (-sx, (r.left + r.right) * pen.s - (mon.left - at.x) as f32) } else { (sx, (mon.left - at.x) as f32) };
         brush.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: kx, M12: 0.0, M21: 0.0, M22: sy, M31: x, M32: (mon.top - at.y) as f32 });
@@ -327,6 +344,12 @@ impl Style {
 /// A Windows look's surface: the colour of its panels, over the wallpaper when it's see-through.
 fn pane(pen: &Pen, wall: Option<(&Wall, POINT)>, size: Size) -> Result<()> {
     let (w, h) = size.dips();
+    let brush = wall.and_then(|(wall, at)| wall.picture.as_ref().map(|p| (p, wall.screen, at)))
+        .map(|(p, mon, at)| wallpaper(pen.ctx, p).map(|b| (b, mon, at))).transpose()?;
+    pane_at(pen, brush.as_ref().map(|(b, mon, at)| (b, *mon, *at)), (w, h))
+}
+
+fn pane_at(pen: &Pen, glass: Option<(&ID2D1BitmapBrush1, RECT, POINT)>, (w, h): (f32, f32)) -> Result<()> {
     let round = crate::cards::win::desk::CORNER;
     let r = D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h };
     for i in 0..8 {
@@ -334,14 +357,14 @@ fn pane(pen: &Pen, wall: Option<(&Wall, POINT)>, size: Size) -> Result<()> {
         pen.fill(D2D_RECT_F { left: -far, top: 2.0 - far, right: w + far, bottom: h + 2.0 + far }, round + far, &pen.brush((0.0, 0.0, 0.0), 0.014)?.cast()?);
     }
     let shade = if pen.dark { (0.15, 0.15, 0.17) } else { (0.95, 0.95, 0.97) };
-    let through = match wall {
-        Some((wall, at)) if wall.picture.is_some() => {
-            behind(pen, wall, at, r, round)?;
+    let opacity = match glass {
+        Some((brush, mon, at)) => {
+            through(pen, brush, mon, at, r, round)?;
             0.82
         }
         _ => 1.0,
     };
-    pen.fill(r, round, &pen.brush(shade, through)?.cast()?);
+    pen.fill(r, round, &pen.brush(shade, opacity)?.cast()?);
     let line = 0.5 / pen.s;
     let edge = D2D1_ROUNDED_RECT { rect: pen.px(D2D_RECT_F { left: line, top: line, right: w - line, bottom: h - line }), radiusX: round * pen.s, radiusY: round * pen.s };
     let colour = if pen.dark { ((1.0, 1.0, 1.0), 0.10) } else { ((0.0, 0.0, 0.0), 0.10) };
@@ -565,6 +588,258 @@ fn snap(at: (i32, i32), size: (i32, i32), area: RECT, others: &[RECT], gap: i32,
     xs.iter().flat_map(|x| ys.iter().map(|y| fit(*x, *y))).filter(|p| free(*p)).min_by_key(far).unwrap_or(first)
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Corner {
+    Off,
+    Near,
+    Hot,
+}
+
+fn corner(r: RECT, p: POINT, s: f32, rtl: bool, sizes: &[Size]) -> Corner {
+    let x = if rtl { p.x - r.left } else { r.right - 1 - p.x };
+    let y = r.bottom - 1 - p.y;
+    if sizes.len() < 2 || x < 0 || y < 0 {
+        return Corner::Off;
+    }
+    match x.max(y) as f32 / s {
+        d if d < 22.0 => Corner::Hot,
+        d if d < 38.0 => Corner::Near,
+        _ => Corner::Off,
+    }
+}
+
+// A dark rim keeps the light stroke visible over pale cards. The picture itself mirrors.
+fn grip(pen: &Pen, size: Size, style: Style, corner: Corner) -> Result<()> {
+    if corner == Corner::Off {
+        return Ok(());
+    }
+    let (w, h) = size.dips();
+    let radius = if style.look.is_some() { 15.0 } else { ROUND };
+    let hot = corner == Corner::Hot;
+    let point = |i: i32| {
+        let a = (12.0 + i as f32 * 3.0).to_radians();
+        D2D_POINT_2F { x: (w - radius + (radius - 5.0) * a.cos()) * pen.s, y: (h - radius + (radius - 5.0) * a.sin()) * pen.s }
+    };
+    for (colour, alpha, width) in [((0.0, 0.0, 0.0), 0.48, 4.0), ((1.0, 1.0, 1.0), 0.95, 2.0)] {
+        let brush = pen.brush(colour, if hot { alpha } else { alpha * 0.65 })?;
+        for i in if hot { 0..22 } else { 3..19 } {
+            unsafe { pen.ctx.DrawLine(point(i), point(i + 1), &brush, width * pen.s, None) };
+        }
+    }
+    Ok(())
+}
+
+/// How much of a pull past the smallest or largest size shows, and the most that does (DIPs), as
+/// the control center's controls give.
+const GIVE: f32 = 0.3;
+const GIVE_MOST: f32 = 12.0;
+
+fn rubber(value: f32, low: f32, high: f32, limit: f32) -> f32 {
+    let edge = value.clamp(low, high);
+    let extra = value - edge;
+    edge + (extra * GIVE).clamp(-limit, limit)
+}
+
+fn pulled(start: RECT, dx: i32, dy: i32, rtl: bool, s: f32, sizes: &[Size]) -> RECT {
+    let (min_w, min_h) = pixels_of(sizes[0], s);
+    let (max_w, max_h) = pixels_of(sizes[sizes.len() - 1], s);
+    let give = |v: i32, lo: i32, hi: i32| rubber(v as f32, lo as f32, hi as f32, GIVE_MOST * s).round() as i32;
+    let w = give(start.right - start.left + if rtl { -dx } else { dx }, min_w, max_w);
+    let h = give(start.bottom - start.top + dy, min_h, max_h);
+    let left = if rtl { start.right - w } else { start.left };
+    RECT { left, top: start.top, right: left + w, bottom: start.top + h }
+}
+
+fn nearest(sizes: &[Size], (w, h): (i32, i32), s: f32) -> Size {
+    *sizes.iter().min_by_key(|&&size| {
+        let (x, y) = pixels_of(size, s);
+        (x - w).pow(2) + (y - h).pow(2)
+    }).unwrap()
+}
+
+// Across adds Medium, down turns it into Large. On the square diagonal the two
+// square pictures fade straight into each other, without a switch at the midpoint.
+fn shares((w, h): (i32, i32), s: f32, sizes: &[Size]) -> [f32; 3] {
+    let (a, b) = pixels_of(sizes[0], s);
+    let (c, d) = pixels_of(sizes[sizes.len() - 1], s);
+    let along = |n: i32, span: i32| (n as f32 / span as f32).clamp(0.0, 1.0);
+    if sizes.len() < 3 {
+        let span = (c - a).pow(2) + (d - b).pow(2);
+        let t = along((w - a) * (c - a) + (h - b) * (d - b), span.max(1));
+        return [1.0 - t, t, 0.0];
+    }
+    let x = along(w - a, c - a);
+    let y = along(h - b, d - b);
+    if y > x {
+        let t = (x + y) * 0.5;
+        [1.0 - t, 0.0, t]
+    } else {
+        [1.0 - x, x - y, y]
+    }
+}
+
+// Two layouts at once are hard to read: one is gone before the next comes.
+fn seen(shares: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| {
+        let next = (0..3).filter(|&k| k != i).map(|k| shares[k]).fold(0.0, f32::max);
+        let t = ((shares[i] - next) / 0.24).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    })
+}
+
+fn progress(since: std::time::Instant, away: bool) -> f32 {
+    let lasts = crate::motion::msf(if away { 340.0 } else { 260.0 }, crate::motion::Kind::Popup).max(1.0);
+    (since.elapsed().as_secs_f32() * 1000.0 / lasts).min(1.0)
+}
+
+fn ease_size(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+struct Glide {
+    from: RECT,
+    to: RECT,
+    size: Size,
+    since: Option<std::time::Instant>,
+}
+
+impl Glide {
+    fn frame(&mut self) -> RECT {
+        // A quick release can get ahead of the last picture the clock drew.
+        let Some(since) = self.since else {
+            self.since = Some(std::time::Instant::now());
+            return self.from;
+        };
+        let t = ease_size(progress(since, false));
+        let go = |a: i32, b: i32| a + ((b - a) as f32 * t).round() as i32;
+        let (a, b) = (self.from, self.to);
+        RECT { left: go(a.left, b.left), top: go(a.top, b.top), right: go(a.right, b.right), bottom: go(a.bottom, b.bottom) }
+    }
+}
+
+// One surface for the whole pull. Only the ground changes shape. The writing and
+// pictures keep their proportions, and the wallpaper stays still behind them.
+struct Pull {
+    frames: crate::frames::FrameClock,
+    glide: Option<Glide>,
+    last: Option<RECT>,
+    bitmap: IWICBitmap,
+    ctx: ID2D1DeviceContext,
+    pictures: Vec<ID2D1Bitmap1>,
+    glass: Option<(ID2D1BitmapBrush1, RECT)>,
+    dark: bool,
+    tint: f32,
+    style: Style,
+    pixels: Vec<u8>,
+}
+
+impl Pull {
+    fn new(c: &Card, canvas: &Canvas, walls: &mut Vec<Wall>, style: Style) -> Result<Pull> {
+        let s = c.s;
+        let sizes = c.kind.sizes();
+        let (w, h) = pixels_of(sizes[sizes.len() - 1], s);
+        let spare = ((GIVE_MOST + 2.0 * SHADOW) * s).ceil() as u32 + 2;
+        let (bitmap, ctx) = canvas.surface(w as u32 + spare, h as u32 + spare)?;
+        let mut dark = crate::settings::theme().0;
+        let mut strength = 0.85;
+        let mut glass = None;
+        if style.glass {
+            let wall = wall(walls, POINT { x: c.at.0, y: c.at.1 });
+            if let Some(p) = &wall.picture {
+                let light = lightness(p, wall.screen, c.rect());
+                if style.look.is_none() && light > 178.0 {
+                    dark = false;
+                }
+                strength = tint(dark, light);
+                glass = Some((wallpaper(&ctx, p)?, wall.screen));
+            }
+        }
+        let accent = if style.look.is_some() { crate::settings::accent_on(dark) } else { crate::settings::soft_accent(dark) };
+        let mut pictures = Vec::new();
+        for &size in sizes {
+            let (w, h) = pixels_of(size, s);
+            let pixels = canvas.picture(w, h, s, 0.0, |pen| {
+                let pen = &Pen { dark, accent, ..*pen };
+                match style.look {
+                    Some(look) => crate::cards::win::desk::draw(pen, look, &c.facts, c.kind, size, c.moving),
+                    None => tile::draw_contents(pen, &c.facts, c.kind, size, true, style.glass),
+                }
+            })?;
+            let dims = D2D_SIZE_U { width: w as u32, height: h as u32 };
+            pictures.push(unsafe { ctx.CreateBitmap(dims, Some(pixels.as_ptr().cast()), w as u32 * 4, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE))? });
+        }
+        let frames = crate::frames::FrameClock::new();
+        frames.start(c.hwnd, WM_APP_PULL);
+        Ok(Pull { frames, glide: None, last: None, bitmap, ctx, pictures, glass, dark, tint: strength, style, pixels: Vec::new() })
+    }
+
+    fn draw(&mut self, canvas: &Canvas, c: &Card, r: RECT) -> Result<()> {
+        if self.last == Some(r) {
+            return Ok(());
+        }
+        let style = self.style;
+        let (w, h, s) = (r.right - r.left, r.bottom - r.top, c.s);
+        let room = (SHADOW * s).round() as i32;
+        let (pw, ph) = (w + 2 * room, h + 2 * room);
+        let at = POINT { x: r.left, y: r.top };
+        let ctx = &self.ctx;
+        let pen = &Pen { ctx, dwrite: &canvas.dwrite, s, dark: self.dark, accent: crate::settings::soft_accent(self.dark) };
+        let dims = (w as f32 / s, h as f32 / s);
+        let glass = self.glass.as_ref().map(|(b, mon)| (b, *mon, at));
+        unsafe {
+            ctx.BeginDraw();
+            ctx.SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+            let clip = D2D_RECT_F { left: 0.0, top: 0.0, right: pw as f32, bottom: ph as f32 };
+            ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+            ctx.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(room as f32, room as f32));
+            ctx.Clear(None);
+            let ground = if style.look.is_some() {
+                pane_at(pen, glass, dims)
+            } else if style.glass {
+                // Use the flat blur while moving. The lens is made at the resting size.
+                (|| {
+                    let (w, h) = dims;
+                    let face = D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h };
+                    tile::shadow(pen, w, h)?;
+                    if let Some((brush, mon, at)) = glass {
+                        through(pen, brush, mon, at, face, ROUND)?;
+                    }
+                    let shade = if self.dark { (0.0, 0.0, 0.0) } else { (1.0, 1.0, 1.0) };
+                    pen.fill(face, ROUND, &pen.brush(shade, self.tint)?.cast()?);
+                    tile::edge(pen, w, h)
+                })()
+            } else {
+                tile::ground_at(pen, &c.facts, c.kind, dims)
+            };
+            for (picture, alpha) in self.pictures.iter().zip(seen(shares((w, h), s, c.kind.sizes()))) {
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let size = picture.GetPixelSize();
+                let k = (w as f32 / size.width as f32).min(h as f32 / size.height as f32);
+                // (From the corner that stays put, so a heading stays put with it.)
+                let fit = D2D_RECT_F { left: 0.0, top: 0.0, right: size.width as f32 * k, bottom: size.height as f32 * k };
+                ctx.DrawBitmap(picture, Some(&fit), alpha, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+            }
+            ctx.PopAxisAlignedClip();
+            ctx.EndDraw(None, None)?;
+            ground?;
+            self.pixels.resize((pw * ph * 4) as usize, 0);
+            let part = WICRect { X: 0, Y: 0, Width: pw, Height: ph };
+            self.bitmap.CopyPixels(&part, pw as u32 * 4, &mut self.pixels)?;
+        }
+        present(c.hwnd, &self.pixels, pw, ph, POINT { x: r.left - room, y: r.top - room });
+        self.last = Some(r);
+        Ok(())
+    }
+
+    /// What it shows now, to fade out of.
+    fn shot(self, s: f32) -> Option<Shot> {
+        let (r, room) = (self.last?, (SHADOW * s).round() as i32);
+        Some(Shot { pixels: self.pixels, w: r.right - r.left + 2 * room, h: r.bottom - r.top + 2 * room, at: POINT { x: r.left - room, y: r.top - room } })
+    }
+}
+
 struct Card {
     hwnd: HWND,
     kind: Kind,
@@ -580,6 +855,8 @@ struct Card {
     drawn: Option<(Facts, String, bool)>,
     /// On its way from one size to another.
     grow: Option<Grow>,
+    corner: Corner,
+    pull: Option<Pull>,
     /// Its liquid: knocked about as the card is, and how it's drawn right now.
     slosh: crate::widgets::slosh::Slosh,
     moving: crate::cards::win::desk::Moving,
@@ -684,7 +961,7 @@ impl Card {
         };
         let dark = crate::settings::theme().0;
         self.sway(cfg);
-        if !anyway && self.grow.is_some() {
+        if self.pull.is_some() || (!anyway && self.grow.is_some()) {
             return;
         }
         if !anyway && self.drawn.as_ref().is_some_and(|d| d.0 == self.facts && d.1 == time && d.2 == dark) {
@@ -715,7 +992,7 @@ impl Card {
     /// be seen.
     fn keep_moving(&mut self, cfg: &Config, seen: bool) {
         unsafe {
-            if self.sway(cfg) && seen {
+            if self.pull.is_none() && self.sway(cfg) && seen {
                 SetTimer(self.hwnd, TIMER_LIVELY, LIVELY_MS, None);
             } else {
                 let _ = KillTimer(self.hwnd, TIMER_LIVELY);
@@ -726,7 +1003,7 @@ impl Card {
     /// The next picture of what moves on it.
     fn frame(&mut self, canvas: &Canvas, walls: &mut Vec<Wall>, cfg: &Config) {
         let going = self.sway(cfg);
-        if self.grow.is_none() {
+        if self.grow.is_none() && self.pull.is_none() {
             // (The last one comes to rest level, drawn whole.)
             let drawn = match cfg.widget_look() {
                 Some(look) if going => self.layered(canvas, walls, cfg, look).inspect_err(|e| crate::health::log(&format!("a desktop widget's liquid couldn't be drawn: {}", e.message()))).is_ok(),
@@ -750,7 +1027,7 @@ impl Card {
         let fresh = self.layers.as_ref().is_none_or(|l| l.key != key || l.look != look);
         if fresh {
             let style = Style { moving: self.moving, ..Style::of(cfg) };
-            self.layers = Some(Layers::new(canvas, walls, key, style, look, &self.facts, self.s)?);
+            self.layers = Some(Layers::new(canvas, walls, key, style, look, &self.facts, self.s, self.corner)?);
         }
         let Some(l) = &mut self.layers else { return Ok(()) };
         l.draw(canvas, &self.facts, self.s, self.moving, fresh)?;
@@ -766,7 +1043,10 @@ impl Card {
         let (kind, size, facts, at) = (self.kind, self.size, &self.facts, POINT { x: self.at.0, y: self.at.1 });
         let glass = style.glass.then(|| (wall(walls, POINT { x: at.x + w / 2, y: at.y + h / 2 }), at));
         let style = Style { moving: self.moving, ..style };
-        match canvas.picture(w + 2 * room, h + 2 * room, self.s, room as f32, |pen| card(pen, facts, kind, size, style, glass)) {
+        match canvas.picture(w + 2 * room, h + 2 * room, self.s, room as f32, |pen| {
+            card(pen, facts, kind, size, style, glass)?;
+            grip(pen, size, style, self.corner)
+        }) {
             Ok(pixels) => Some(Shot { pixels, w: w + 2 * room, h: h + 2 * room, at: POINT { x: at.x - room, y: at.y - room } }),
             Err(e) => {
                 crate::health::log(&format!("a desktop widget couldn't be drawn: {}", e.message()));
@@ -784,8 +1064,7 @@ impl Card {
     /// where a card that has arrived is to be moved (once the desk is free again).
     fn step(&mut self) -> Option<(Kind, Size)> {
         let g = self.grow.as_ref()?;
-        let lasts = crate::motion::msf(if g.away.is_some() { 340.0 } else { 260.0 }, crate::motion::Kind::Popup).max(1.0);
-        let t = (g.since.elapsed().as_secs_f32() * 1000.0 / lasts).min(1.0);
+        let t = progress(g.since, g.away.is_some());
         if let Some((kind, size)) = g.away {
             let to = RECT { left: g.to.at.x, top: g.to.at.y, right: g.to.at.x + g.to.w, bottom: g.to.at.y + g.to.h };
             let s = flight(&g.from, to, t);
@@ -805,7 +1084,7 @@ impl Card {
             self.grow = None;
         } else {
             // (Quick away, gently into place.)
-            let s = between(&g.from, &g.to, 1.0 - (1.0 - t).powi(3));
+            let s = between(&g.from, &g.to, ease_size(t));
             present(self.hwnd, &s.pixels, s.w, s.h, s.at);
         }
         None
@@ -880,6 +1159,7 @@ struct Press {
     from: POINT,
     at: (i32, i32),
     moved: bool,
+    corner: bool,
 }
 
 struct Desk {
@@ -919,6 +1199,19 @@ fn with<R>(f: impl FnOnce(&mut Desk) -> R) -> Option<R> {
     DESK.with(|d| d.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
+// Settings took the card away or changed it under the pointer.
+fn cancel_corner(press: &mut Option<Press>, hwnd: HWND) {
+    if press.as_ref().is_some_and(|p| p.hwnd == hwnd && p.corner) {
+        *press = None;
+        set_solid(hwnd, 255);
+        unsafe {
+            if GetCapture() == hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+}
+
 /// Puts the desktop's cards where the settings have them.
 pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
     if DESK.with(|d| d.try_borrow().is_ok_and(|d| d.is_none())) {
@@ -929,6 +1222,7 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
         }
     }
     with(|d| {
+        let changed = d.cfg.widgets != cfg.widgets || d.cfg.behavior.language != cfg.behavior.language || Style::of(&d.cfg) != Style::of(cfg);
         (d.engine, d.cfg) = (engine.clone(), cfg.clone());
         // (The wallpaper is looked at afresh; it's only read again if it's another one.)
         d.walls.clear();
@@ -936,6 +1230,7 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
         d.cards.retain(|c| {
             let keep = wanted.iter().any(|w| w.0.kind == c.kind);
             if !keep {
+                cancel_corner(&mut d.press, c.hwnd);
                 see_off(cfg, c.hwnd);
             }
             keep
@@ -951,7 +1246,7 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
                 None => {
                     let Some(hwnd) = window(WINDOW_EX_STYLE(0)) else { continue };
                     made = true;
-                    d.cards.push(Card { hwnd, kind: tile.kind, size: tile.size, saved: (x, y), at, s, facts: no_facts(), readers: Vec::new(), drawn: None, grow: None, slosh: Default::default(), moving: Default::default(), born: std::time::Instant::now(), layers: None });
+                    d.cards.push(Card { hwnd, kind: tile.kind, size: tile.size, saved: (x, y), at, s, facts: no_facts(), readers: Vec::new(), drawn: None, grow: None, corner: Corner::Off, pull: None, slosh: Default::default(), moving: Default::default(), born: std::time::Instant::now(), layers: None });
                     d.cards.len() - 1
                 }
             };
@@ -965,6 +1260,15 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
             if comes {
                 keep_solid(c.hwnd, 0);
             }
+            if changed || (c.size, c.at, c.s) != (tile.size, at, s) {
+                cancel_corner(&mut d.press, c.hwnd);
+                if c.pull.take().is_some() {
+                    c.drawn = None;
+                }
+            } else if c.pull.is_some() {
+                continue;
+            }
+            c.corner = Corner::Off;
             let fresh = c.drawn.is_none();
             // (Already on its way there: let it arrive.)
             if c.grow.is_some() && (c.size, c.at, c.s) == (tile.size, at, s) {
@@ -1010,6 +1314,7 @@ pub(crate) fn wallpaper_changed() {
         if Style::of(&d.cfg).glass {
             for c in &mut d.cards {
                 c.layers = None;
+                if c.pull.is_some() || c.grow.is_some() { continue; }
                 c.paint(&d.canvas, &mut d.walls, Style::of(&d.cfg));
             }
         }
@@ -1805,21 +2110,147 @@ fn menu(hwnd: HWND) {
     }
 }
 
+fn hover(hwnd: HWND, here: bool) -> bool {
+    with(|d| {
+        if let Some(p) = &d.press {
+            return p.hwnd == hwnd && p.corner;
+        }
+        let Some(c) = d.cards.iter_mut().find(|c| c.hwnd == hwnd) else { return false };
+        if c.grow.is_some() || c.pull.is_some() {
+            return false;
+        }
+        let next = if here { corner(c.rect(), cursor(), c.s, crate::lang::rtl(), c.kind.sizes()) } else { Corner::Off };
+        if next != c.corner {
+            c.corner = next;
+            c.layers = None;
+            c.paint(&d.canvas, &mut d.walls, Style::of(&d.cfg));
+            if next != Corner::Off {
+                let mut event = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                unsafe { let _ = TrackMouseEvent(&mut event); }
+            }
+        }
+        next == Corner::Hot
+    }).unwrap_or(false)
+}
+
+fn pull_rect(c: &Card, press: &Press, now: POINT) -> RECT {
+    pulled(c.rect(), now.x - press.from.x, now.y - press.from.y, crate::lang::rtl(), c.s, c.kind.sizes())
+}
+
+// Keep the saved size until the last frame. Then sync sees a card already in place.
+fn finish_pull(d: &mut Desk, i: usize, target: Option<(Size, RECT)>) -> Option<(Kind, Place, Size)> {
+    let c = &mut d.cards[i];
+    let from = c.pull.take().filter(|_| !crate::motion::reduced()).and_then(|p| p.shot(c.s));
+    c.layers = None;
+    c.corner = Corner::Off;
+    let save = target.filter(|(size, _)| *size != c.size).map(|(size, r)| {
+        c.slosh.knock((size.dips().0 - c.size.dips().0) * 0.1, 0.0, std::time::Instant::now());
+        c.size = size;
+        c.at = (r.left, r.top);
+        (c.kind, Place::Desktop(r.left, r.top), size)
+    });
+    c.drawn = None;
+    // At rest it has its lens, and may be dark where it was light: it fades into that.
+    let to = from.is_some().then(|| c.shot(&d.canvas, &mut d.walls, Style::of(&d.cfg))).flatten();
+    if let (Some(from), Some(to)) = (from, to) {
+        let frames = crate::frames::FrameClock::new();
+        frames.start(c.hwnd, WM_APP_GROW);
+        c.grow = Some(Grow { from, to, since: std::time::Instant::now(), frames, away: None });
+        c.drawn = Some((c.facts.clone(), String::new(), crate::settings::theme().0));
+    } else {
+        c.draw(&d.canvas, &mut d.walls, &d.cfg, true);
+    }
+    c.keep_moving(&d.cfg, true);
+    save
+}
+
+fn let_go(d: &mut Desk, press: &Press, now: POINT, cancel: bool) -> Option<(Kind, Place, Size)> {
+    let i = d.cards.iter().position(|c| c.hwnd == press.hwnd)?;
+    let c = &d.cards[i];
+    if cancel || c.pull.is_none() {
+        return finish_pull(d, i, None);
+    }
+    let from = pull_rect(c, press, now);
+    let size = nearest(c.kind.sizes(), (from.right - from.left, from.bottom - from.top), c.s);
+    let mut to = c.rect();
+    if size != c.size {
+        let (area, s) = room_at(POINT { x: to.left, y: to.top });
+        let (w, h) = pixels_of(size, s);
+        let x = if crate::lang::rtl() { to.right - w } else { to.left };
+        let (left, top) = snap((x, to.top), (w, h), area, &others(d, c.kind), (GAP * s) as i32, 0);
+        to = RECT { left, top, right: left + w, bottom: top + h };
+    }
+    if crate::motion::reduced() || from == to {
+        return finish_pull(d, i, Some((size, to)));
+    }
+    let pull = d.cards[i].pull.as_mut()?;
+    let since = (pull.last == Some(from)).then(std::time::Instant::now);
+    pull.glide = Some(Glide { from, to, size, since });
+    None
+}
+
+fn pull_frame(d: &mut Desk, hwnd: HWND, generation: usize) -> Option<(Kind, Place, Size)> {
+    let i = d.cards.iter().position(|c| c.hwnd == hwnd)?;
+    let c = &mut d.cards[i];
+    let pull = c.pull.as_mut()?;
+    if !pull.frames.arrived(hwnd, WM_APP_PULL, generation) {
+        return None;
+    }
+    let r = match &mut pull.glide {
+        Some(g) => {
+            let r = g.frame();
+            if r == g.to {
+                let target = (g.size, g.to);
+                return finish_pull(d, i, Some(target));
+            }
+            r
+        }
+        None => pull_rect(c, d.press.as_ref()?, cursor()),
+    };
+    let mut pull = c.pull.take()?;
+    if let Err(e) = pull.draw(&d.canvas, c, r) {
+        crate::health::log(&format!("a desktop widget couldn't be resized: {}", e.message()));
+        return finish_pull(d, i, None);
+    }
+    c.pull = Some(pull);
+    None
+}
+
+fn save_pull(save: Option<(Kind, Place, Size)>) {
+    if let Some((kind, at, size)) = save {
+        later(kind, Some(at), Some(size));
+    }
+}
+
 fn press(hwnd: HWND) {
     let held = with(|d| {
         let c = d.cards.iter().find(|c| c.hwnd == hwnd)?;
-        d.press = Some(Press { hwnd, from: cursor(), at: c.at, moved: false });
+        if c.pull.is_some() || c.grow.as_ref().is_some_and(|g| g.away.is_some()) {
+            return None;
+        }
+        let from = cursor();
+        let corner = corner(c.rect(), from, c.s, crate::lang::rtl(), c.kind.sizes()) == Corner::Hot;
+        if corner && c.grow.is_some() {
+            return None;
+        }
+        d.press = Some(Press { hwnd, from, at: c.at, moved: false, corner });
         Some(())
     });
     if held.flatten().is_some() {
         set_solid(hwnd, PRESSED);
         unsafe { SetCapture(hwnd) };
+        if unsafe { GetCapture() } != hwnd {
+            release(hwnd, true);
+        }
     }
 }
 
 fn moved(hwnd: HWND) {
     let step = with(|d| {
         let p = d.press.as_mut().filter(|p| p.hwnd == hwnd)?;
+        if p.corner && p.moved {
+            return None;
+        }
         let now = cursor();
         let (dx, dy) = (now.x - p.from.x, now.y - p.from.y);
         let i = d.cards.iter().position(|c| c.hwnd == hwnd)?;
@@ -1831,6 +2262,24 @@ fn moved(hwnd: HWND) {
             set_solid(hwnd, 255);
         }
         p.moved = true;
+        let c = &mut d.cards[i];
+        if c.corner != Corner::Off {
+            c.corner = Corner::Off;
+            c.layers = None;
+            if !p.corner {
+                c.paint(&d.canvas, &mut d.walls, Style::of(&d.cfg));
+            }
+        }
+        if p.corner {
+            match Pull::new(c, &d.canvas, &mut d.walls, Style::of(&d.cfg)) {
+                Ok(pull) => {
+                    c.pull = Some(pull);
+                    c.keep_moving(&d.cfg, true);
+                }
+                Err(e) => crate::health::log(&format!("a desktop widget couldn't start resizing: {}", e.message())),
+            }
+            return None;
+        }
         let p_at = p.at;
         let (kind, size) = (d.cards[i].kind, d.cards[i].size);
         d.cards[i].grow = None;
@@ -1868,7 +2317,11 @@ fn moved(hwnd: HWND) {
 }
 
 fn release(hwnd: HWND, cancel: bool) {
-    let Some(press) = with(|d| d.press.take()).flatten() else { return };
+    let Some(press) = with(|d| {
+        d.press.as_ref().filter(|p| p.hwnd == hwnd)?;
+        d.press.take()
+    }).flatten() else { return };
+    let now = cursor();
     set_solid(hwnd, 255);
     unsafe {
         if !cancel {
@@ -1877,11 +2330,20 @@ fn release(hwnd: HWND, cancel: bool) {
     }
     let Some(Some((kind, size, at, s))) = with(|d| d.cards.iter().find(|c| c.hwnd == hwnd).map(|c| (c.kind, c.size, c.at, c.s))) else { return };
     if !press.moved {
-        if !cancel {
+        if cancel {
+            hover(hwnd, false);
+        } else {
             let p = cursor();
             let across = if crate::lang::rtl() { at.0 + pixels_of(size, s).0 - p.x } else { p.x - at.0 };
             click(hwnd, across as f32 / s, (p.y - at.1) as f32 / s);
         }
+        return;
+    }
+    if press.corner {
+        if !cancel && let Ok(arrow) = unsafe { LoadCursorW(None, IDC_ARROW) } {
+            unsafe { SetCursor(arrow) };
+        }
+        save_pull(with(|d| let_go(d, &press, now, cancel)).flatten());
         return;
     }
     unsafe { SetWindowLongW(hwnd, GWL_EXSTYLE, GetWindowLongW(hwnd, GWL_EXSTYLE) & !(WS_EX_TRANSPARENT.0 as i32)) };
@@ -1960,11 +2422,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_APP_FADE => fade_step(hwnd, wp.0),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONDOWN if !hint => press(hwnd),
+        WM_SETCURSOR if !hint && hover(hwnd, true) => {
+            let shape = if crate::lang::rtl() { IDC_SIZENESW } else { IDC_SIZENWSE };
+            if let Ok(pointer) = unsafe { LoadCursorW(None, shape) } {
+                unsafe { SetCursor(pointer) };
+                return LRESULT(1);
+            }
+        }
+        WM_MOUSELEAVE if !hint => { hover(hwnd, false); }
         WM_MOUSEMOVE if !hint => moved(hwnd),
         WM_LBUTTONUP if hint => hint_seen(),
         WM_LBUTTONUP => release(hwnd, false),
         WM_CAPTURECHANGED => release(hwnd, true),
-        WM_RBUTTONUP if !hint => {
+        WM_RBUTTONUP if !hint && !with(|d| d.cards.iter().any(|c| c.hwnd == hwnd && c.pull.is_some())).unwrap_or(false) => {
             hint_seen();
             menu(hwnd);
         }
@@ -1993,6 +2463,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
         }
         WM_APP_PUT => put_pending(),
+        WM_APP_PULL => save_pull(with(|d| pull_frame(d, hwnd, wp.0)).flatten()),
         WM_APP_GROW => {
             let arrived = with(|d| {
                 let c = d.cards.iter_mut().find(|c| c.hwnd == hwnd)?;
@@ -2009,6 +2480,81 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     LRESULT(0)
+}
+
+#[test]
+fn resize_corner_is_inside_the_face_and_mirrors() {
+    let r = RECT { left: -500, top: 20, right: -100, bottom: 420 };
+    for rtl in [false, true] {
+        let hit = |x, y| corner(r, POINT { x: if rtl { r.left + x } else { r.right - 1 - x }, y: r.bottom - 1 - y }, 1.5, rtl, Kind::Clock.sizes());
+        assert_eq!(hit(32, 32), Corner::Hot);
+        assert_eq!(hit(33, 0), Corner::Near);
+        assert_eq!(hit(0, 33), Corner::Near);
+        assert_eq!(hit(399, 0), Corner::Off);
+        assert_eq!(hit(-1, 0), Corner::Off);
+        assert_eq!(hit(0, -1), Corner::Off);
+        assert_eq!(hit(0, 57), Corner::Off);
+    }
+    assert_eq!(corner(r, POINT { x: -110, y: 410 }, 1.5, false, &[Size::Medium]), Corner::Off);
+}
+
+#[test]
+fn pull_keeps_the_far_corner_and_gives_only_outside_the_range() {
+    let start = RECT { left: -164, top: 0, right: 0, bottom: 164 };
+    let sizes = Kind::Weather.sizes();
+    assert_eq!(pulled(start, 100, 30, false, 1.0, sizes), RECT { right: 100, bottom: 194, ..start });
+    assert_eq!(pulled(start, -100, 30, true, 1.0, sizes), RECT { left: -264, bottom: 194, ..start });
+    let band = |n| rubber(n, 164.0, 344.0, GIVE_MOST);
+    for i in -1000..1500 {
+        let x = i as f32;
+        assert!(band(x) <= band(x + 1.0));
+        assert!((152.0..=356.0).contains(&band(x)));
+        if (164..=344).contains(&i) {
+            assert_eq!(band(x), x);
+        }
+    }
+    for edge in [164.0, 344.0] {
+        assert!((band(edge + 0.01) - band(edge - 0.01)).abs() < 0.02);
+    }
+    assert_eq!(rubber(500.0, 164.0, 164.0, GIVE_MOST), 176.0);
+}
+
+#[test]
+fn layout_fades_follow_both_axes() {
+    let weights = |w, h| shares((w, h), 1.0, Kind::Weather.sizes());
+    assert_eq!(weights(164, 164), [1.0, 0.0, 0.0]);
+    assert_eq!(weights(254, 164), [0.5, 0.5, 0.0]);
+    assert_eq!(weights(344, 164), [0.0, 1.0, 0.0]);
+    assert_eq!(weights(344, 254), [0.0, 0.5, 0.5]);
+    assert_eq!(weights(344, 400), [0.0, 0.0, 1.0]);
+    assert_eq!(weights(254, 254), [0.5, 0.0, 0.5]);
+    assert_eq!(weights(299, 209), [0.25, 0.5, 0.25]);
+    assert_eq!(weights(209, 299), [0.5, 0.0, 0.5]);
+    assert_eq!(shares((254, 254), 1.0, &[Size::Small, Size::Large]), [0.5, 0.5, 0.0]);
+    assert_eq!(shares((254, 195), 1.0, Kind::Clock.sizes()), [0.5, 0.5, 0.0]);
+    // Never two to be read at once, and whole at each size.
+    for i in 0..=100 {
+        for k in 0..=100 {
+            let a = seen(weights(164 + i * 180 / 100, 164 + k * 180 / 100));
+            assert!(a.iter().filter(|a| **a > 0.0).count() < 2);
+        }
+    }
+    for (w, h) in [(164, 164), (344, 164), (344, 344)] {
+        assert_eq!(seen(weights(w, h)), weights(w, h));
+    }
+}
+
+#[test]
+fn nearest_layout_is_one_the_card_has() {
+    use Size::*;
+    assert_eq!(nearest(&[Medium], (164, 164), 1.0), Medium);
+    assert_eq!(nearest(Kind::Clock.sizes(), (253, 344), 1.0), Small);
+    assert_eq!(nearest(Kind::Clock.sizes(), (344, 344), 1.0), Medium);
+    let sizes = Kind::Weather.sizes();
+    assert_eq!(nearest(sizes, (200, 200), 1.0), Small);
+    assert_eq!(nearest(sizes, (688, 507), 2.0), Medium);
+    assert_eq!(nearest(sizes, (688, 509), 2.0), Large);
+    assert_eq!(nearest(sizes, (250, 320), 1.0), Large);
 }
 
 #[test]
