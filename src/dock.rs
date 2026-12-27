@@ -64,6 +64,25 @@ pub const TIMER_DROP_LEAVE: usize = 21;
 pub const TIMER_BOUNCE: usize = 22;
 pub const TIMER_VISIBILITY: usize = 23;
 pub const TIMER_DESKTOP_ICONS: usize = 24;
+/// The last background has faded out.
+pub const TIMER_FADED: usize = 25;
+/// What keeps gently moving is drawn again, or looked for again (see `Dock::on_lively`).
+pub const TIMER_LIVELY: usize = 26;
+/// Dock timer: the icons that left have shrunk or puffed away.
+pub const TIMER_GONE: usize = 27;
+/// Dock timer: the mouse has waited at the screen edge long enough for the hidden dock.
+pub const TIMER_DWELL: usize = 28;
+/// Dock timer: a picture that was being waited for is looked at again.
+pub const TIMER_ART: usize = 29;
+/// How long it waits there, and how long the dock takes to slide, with liquid glass (ms).
+const DWELL_MS: u32 = 280;
+const SOFT_SLIDE_MS: u32 = 300;
+/// How often (ms): about thirty pictures a second.
+const LIVELY_MS: u32 = 33;
+const AWAY_MS: u32 = 500;
+/// The least time between two pictures of bubbles: at most 60 a second, evenly spaced on any
+/// screen (every 4th frame at 240 Hz, every 3rd, so 48, at 144).
+pub(crate) const LIVELY_GAP: std::time::Duration = std::time::Duration::from_micros(14_500);
 /// The Recycle Bin's picture, as an icon "path": BIN_ICON + "full" or "empty".
 pub(crate) const BIN_ICON: &str = "::bin-";
 
@@ -92,6 +111,8 @@ thread_local! {
     /// Where each open window's app icon sits on screen, per dock: kept ready so Windows can be
     /// told at any moment (even mid-click, while a dock is busy) where a window minimizes to.
     static ICON_SPOTS: std::cell::RefCell<HashMap<isize, Vec<(isize, RECT)>>> = std::cell::RefCell::new(HashMap::new());
+    /// The same icons as they're drawn, by dock (see `live_icon`).
+    static LIVE_ICONS: std::cell::RefCell<HashMap<isize, LiveIcons>> = std::cell::RefCell::new(HashMap::new());
 }
 
 struct PendingLaunch {
@@ -172,6 +193,38 @@ fn move_to_display(hwnd: HWND, dest: HMONITOR) {
     }
 }
 
+struct LiveIcons {
+    root: ContainerVisual,
+    scale: f32,
+    half: f32,
+    slots: Vec<(isize, ContainerVisual)>,
+}
+
+/// How far a window's icon is from where the genie aims, at any moment: it moves with the icons
+/// next to it as they grow and shrink, and with the whole dock (OLED care). Along the dock, in
+/// screen pixels, that's `scale` * (slot.Offset.X + root.Offset.X + `from`).
+pub(crate) struct LiveIcon {
+    pub(crate) root: ContainerVisual,
+    pub(crate) slot: ContainerVisual,
+    pub(crate) scale: f32,
+    pub(crate) from: f32,
+}
+
+/// The icon of `hwnd` as it's drawn, for a genie that aims at the middle of `icon`.
+pub(crate) fn live_icon(hwnd: HWND, icon: RECT, side: bool) -> Option<LiveIcon> {
+    let middle = POINT { x: (icon.left + icon.right) / 2, y: (icon.top + icon.bottom) / 2 };
+    LIVE_ICONS.with(|l| {
+        l.borrow().iter().find_map(|(&dock, icons)| {
+            let mut r = RECT::default();
+            unsafe { GetWindowRect(HWND(dock as *mut _), &mut r).ok()? };
+            if !unsafe { PtInRect(&r, middle) }.as_bool() { return None; }
+            let (_, slot) = icons.slots.iter().find(|(window, _)| *window == hwnd.0 as isize)?;
+            let aim = if side { icon.top + icon.bottom - 2 * r.top } else { icon.left + icon.right - 2 * r.left } as f32 / 2.0;
+            Some(LiveIcon { root: icons.root.clone(), slot: slot.clone(), scale: icons.scale, from: icons.half - aim / icons.scale })
+        })
+    })
+}
+
 /// The dock icon a window minimizes into, if any dock shows its app.
 pub fn icon_spot(hwnd: HWND) -> Option<RECT> {
     restore_spot(hwnd).map(|(icon, _)| icon)
@@ -193,6 +246,15 @@ pub(crate) fn restore_spot(hwnd: HWND) -> Option<(RECT, HWND)> {
     })
 }
 
+/// A minimize builds its folds after the click, when the dock is free again.
+pub(crate) fn hovered_icon(hwnd: HWND, spot: RECT) -> Option<RECT> {
+    crate::DOCKS.with(|d| {
+        let docks = d.try_borrow().ok()?;
+        let dock = docks.iter().find(|d| d.pointer.hovering && d.icon_rect_for(hwnd) == Some(spot))?;
+        dock.icon_rect(hwnd, &dock.layout)
+    })
+}
+
 /// Every dock window (one per display it's on).
 pub fn dock_windows() -> Vec<HWND> {
     ICON_SPOTS.with(|s| s.borrow().keys().map(|h| HWND(*h as *mut _)).collect())
@@ -201,6 +263,8 @@ pub fn dock_windows() -> Vec<HWND> {
 /// A dock went away: forget its icon spots.
 pub fn forget_icon_spots(dock: HWND) {
     ICON_SPOTS.with(|s| s.borrow_mut().remove(&(dock.0 as isize)));
+    LIVE_ICONS.with(|l| l.borrow_mut().remove(&(dock.0 as isize)));
+    pour::forget(dock);
 }
 
 pub struct Display {
@@ -255,6 +319,8 @@ pub struct Item {
     sprite_rest: Vector3,
     artwork: Option<CompositionDrawingSurface>,
     bounce_until: Option<std::time::Instant>,
+    /// Hopping while its app starts: how many windows it had then.
+    hops: Option<usize>,
     bounce_window: Option<BounceWindow>,
     /// The running-app mark: a group of up to three dots or bars (`marks`), one per window.
     dot: ContainerVisual,
@@ -321,6 +387,13 @@ struct LiveLayout {
     radius: f32,
 }
 
+struct Leaving {
+    ghost: ContainerVisual,
+    _copy: Option<crate::liquid::Liquid>,
+    /// Where the middle of the apps was.
+    middle: f32,
+}
+
 #[derive(Default)]
 struct DockVisuals {
     live: Option<LiveLayout>,
@@ -330,6 +403,12 @@ struct DockVisuals {
     assembling: bool,
     #[cfg(test)]
     region_updates: std::cell::Cell<usize>,
+    /// The ends of the dock as last asked, and what's still held of where they were (left,
+    /// right, until when): see `region_span`.
+    region_last: std::cell::Cell<Option<(f32, f32)>>,
+    region_held: std::cell::Cell<Option<(f32, f32, std::time::Instant)>>,
+    /// All of the dock (its plate and what's on it).
+    whole: Option<ContainerVisual>,
     scene: Option<ContainerVisual>,
     app_layer: Option<ContainerVisual>,
     anims: Option<ImplicitAnimationCollection>,
@@ -338,6 +417,10 @@ struct DockVisuals {
     g: Option<CompositionPropertySet>,
     /// Liquid glass's live copy of the screen behind the dock (only while that theme is on).
     liquid: Option<crate::liquid::Liquid>,
+    /// Which background was last built, and what's left of the one before while it fades out (with
+    /// the copy of the screen it shows).
+    kind: String,
+    leaving: Option<Leaving>,
     /// Mica's blurred wallpaper, sized and placed like the display behind the dock window.
     mica: Option<ContainerVisual>,
     /// Acrylic's fine grain, as big as the dock window.
@@ -368,7 +451,8 @@ struct DockTooltip {
 
 #[derive(Default)]
 struct IconCache {
-    sources: HashMap<(String, bool), (crate::artwork::Ticket, bool)>,
+    /// Each picture asked for: the answer, whether it's still wanted, and since when.
+    sources: HashMap<(String, bool), (crate::artwork::Ticket, bool, std::time::Instant)>,
     surfaces: HashMap<String, CompositionDrawingSurface>,
     px: f32,
     /// Icon shape + tile colour the cache was drawn with.
@@ -378,15 +462,21 @@ struct IconCache {
 impl IconCache {
     fn source(&mut self, path: &str, running: bool) -> (u64, Option<std::sync::Arc<apps::IconPixels>>) {
         use std::collections::hash_map::Entry;
-        let (ticket, live) = match self.sources.entry((path.to_owned(), running)) {
+        let (ticket, live, _) = match self.sources.entry((path.to_owned(), running)) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let Some(ticket) = crate::artwork::request(path, running) else { return (0, None) };
-                entry.insert((ticket, true))
+                entry.insert((ticket, true, std::time::Instant::now()))
             }
         };
         *live = true;
         ticket.read()
+    }
+
+    /// Asked for a moment ago and not read yet: its place stays empty until it comes, rather than
+    /// showing a blank square first.
+    fn coming(&self, path: &str, running: bool) -> bool {
+        self.sources.get(&(path.to_owned(), running)).is_some_and(|(ticket, _, since)| ticket.read().0 == 0 && since.elapsed() < ART_WAIT)
     }
 
     fn prepare(&mut self, px: f32, style: String) {
@@ -454,13 +544,23 @@ struct WidgetStrip {
     slot_seq: u32,
     /// A widget held down, and what the mouse is doing with it.
     held: Option<Held>,
+    /// The held widget that's out of the dock (it's a card under the mouse), and one that's
+    /// only visiting from the desktop (with the card it stands in for).
+    out: Option<u32>,
+    visitor: Option<(u32, isize)>,
     /// Mouse wheel turned over a widget, short of a notch (touchpads send it in small bits).
     wheel_acc: i32,
     /// Frames in step with the screen while widgets' parts move (see `WM_APP_WIDGET_FRAME`).
     flow_frames: crate::frames::FrameClock,
+    /// `TIMER_LIVELY` is running.
+    lively_on: bool,
+    /// When what keeps gently moving was last drawn.
+    lively_at: std::time::Instant,
     /// A widget is held, or gliding back after being let go: the window spans the whole screen
     /// width until then, so it isn't cut off past the dock's ends.
     wide_until: Option<std::time::Instant>,
+    /// Widgets on their way off the dock.
+    gone: Vec<crate::widgets::slot::WidgetSlot>,
 }
 
 #[derive(Default)]
@@ -477,6 +577,14 @@ struct DockPointer {
     preview_quiet: Option<String>,
     /// Something being dragged in from Explorer, the desktop or Start.
     file_drop: Option<FileDrop>,
+    /// The icon held down, and the shade on it.
+    pressed: Option<(SpriteVisual, SpriteVisual)>,
+    /// The icon drawn in while it's held down (the Windows looks).
+    dip: Option<usize>,
+    /// The mouse is at the edge under the hidden dock, not yet long enough.
+    dwelling: bool,
+    /// The app just dragged off the dock: it puffs away.
+    poof: Option<String>,
 }
 
 struct AppWindows {
@@ -494,8 +602,10 @@ struct SearchLayout {
     squash: bool,
     /// When the pills are in (or out again) and everything has settled.
     until: Option<std::time::Instant>,
+    /// The search field's ends the pills last went to or came from.
+    to: Option<(i32,i32)>,
     /// What the side pills follow, kept alive for as long as they do.
-    ties: std::cell::RefCell<Vec<squash::Tie>>,
+    tied: std::cell::RefCell<Option<squash::Tied>>,
 }
 
 pub struct Dock {
@@ -508,11 +618,15 @@ pub struct Dock {
     scale: f32,
     win_w: f32,
     rail_scale: f32,
+    /// Where the display and its free room were when the dock was placed (see `room`).
+    placed_in: Option<(RECT, RECT, u32)>,
     desktop_rail: Option<RECT>,
     /// Quick looks left after an icon was dropped on the desktop.
     desktop_soon: std::cell::Cell<u8>,
     monitor: RECT,
     items: Vec<Item>,
+    /// Icons on their way out.
+    gone: Vec<Item>,
     /// Windows' colours as the dock was last drawn with them (see `theme_key`).
     built_theme: String,
     layout: Layout,
@@ -608,10 +722,12 @@ impl Dock {
             scale: 1.0,
             win_w: 0.0,
             rail_scale: 1.,
+            placed_in: None,
             desktop_rail: None,
             desktop_soon: std::cell::Cell::new(0),
             monitor: RECT::default(),
             items: Vec::new(),
+            gone: Vec::new(),
             built_theme: String::new(),
             layout: Layout::default(),
             rest: Layout::default(),
@@ -636,7 +752,12 @@ impl Dock {
                 held: None,
                 wheel_acc: 0,
                 flow_frames: crate::frames::FrameClock::new(),
+                lively_on: false,
+                lively_at: std::time::Instant::now(),
                 wide_until: None,
+                gone: Vec::new(),
+                out: None,
+                visitor: None,
             },
             pointer: DockPointer::default(),
             windows: AppWindows {
@@ -674,7 +795,7 @@ impl Dock {
             plate_h: base + pad * 2.0,
             mag,
             win_h: self.visuals.live.map_or_else(
-                || (pad + base * mag + (52.0 * s).max(bounce_room)).ceil(),
+                || (pad + base * mag + (if crate::motion::soft() { 84.0 * s } else { 52.0 * s }).max(bounce_room)).ceil(),
                 |live| live.depth as f32 - self.margin_px()),
         }
     }
@@ -708,6 +829,10 @@ impl Dock {
         };
         self.refresh();
         self.visuals.assembling = false;
+        if let Err(e) = self.fade_over() {
+            crate::health::log(&format!("one background couldn't fade into the other: {}", e.message()));
+            self.faded();
+        }
         self.publish_tray_spots();
         if self.previewing_layout { return; }
         unsafe {
@@ -754,6 +879,9 @@ impl Dock {
     /// The wallpaper changed: only Mica's blurred picture follows it (the other looks see the
     /// screen behind them as it is). The new picture takes the old one's place.
     pub fn wallpaper_changed(&mut self) {
+        if let Some(l) = &self.visuals.liquid {
+            l.wallpaper_changed();
+        }
         let Some(holder) = self.visuals.mica.clone() else { return };
         let swap = || -> Result<()> {
             let fresh = self.make_mica()?;
@@ -784,7 +912,8 @@ impl Dock {
 
     fn screen_rect(&self, wr: RECT, rect: RECT) -> RECT {
         let p = self.physical(rect);
-        RECT { left: wr.left+p.left, top: wr.top+p.top, right: wr.left+p.right, bottom: wr.top+p.bottom }
+        let (a, b) = (crate::gfx::screen_x(self.hwnd, &wr, p.left), crate::gfx::screen_x(self.hwnd, &wr, p.right));
+        RECT { left: a.min(b), top: wr.top+p.top, right: a.max(b), bottom: wr.top+p.bottom }
     }
 
     fn local(&self, x:f32,y:f32) -> (f32,f32) {
@@ -793,6 +922,29 @@ impl Dock {
             Edge::Bottom => (x,y), Edge::Left => (y/self.rail_scale,self.depth() as f32-x/self.rail_scale),
             Edge::Right => (y/self.rail_scale,self.depth() as f32-(self.depth() as f32-x)/self.rail_scale)
         }
+    }
+
+    /// The display, the part of it free for windows and its scale, as far as they place the dock.
+    fn room(&self) -> Option<(RECT, RECT, u32)> {
+        unsafe {
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(self.hmon, &mut mi).as_bool() {
+                return None;
+            }
+            let (mut dx, mut dy) = (96u32, 96u32);
+            let _ = GetDpiForMonitor(self.hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            let mut work = mi.rcWork;
+            if self.cfg.layout.dock_edge == config::Edge::Bottom {
+                // What's taken at the top doesn't move a dock at the bottom.
+                work.top = mi.rcMonitor.top;
+            }
+            Some((mi.rcMonitor, work, dx))
+        }
+    }
+
+    /// Whether the dock still sits right for the room its display has.
+    pub fn fits(&self) -> bool {
+        self.built && self.placed_in.is_some() && self.placed_in == self.room()
     }
 
     fn place_window(&mut self) -> bool {
@@ -836,7 +988,12 @@ impl Dock {
             };
             self.rail_scale = 1.;
             self.win_w = if edge.side() {h} else {w} as f32;
-            w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE).is_ok()
+            self.placed_in = self.room();
+            // With search open in the dock, the dock stays below it: its glass would cover the field.
+            let order = if self.search.bar.is_some() { SWP_NOZORDER } else { SET_WINDOW_POS_FLAGS(0) };
+            let placed = w > 0 && h > 0 && SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | order).is_ok();
+            crate::calendar::keep_front();
+            placed
         }
     }
 
@@ -886,7 +1043,31 @@ impl Dock {
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
         let root = self.gfx.root.clone();
+        // Another kind of background: the dock as it was stays on top, and fades out.
+        let kind = self.cfg.background_kind();
+        let fades = self.built && !self.visuals.kind.is_empty() && self.visuals.kind != kind
+            && self.search.bar.is_none() && self.cfg.dock_ms() > 0 && !crate::motion::reduced();
+        self.visuals.kind = kind;
+        let before = match self.visuals.leaving.take() {
+            // (Changed again before it was gone: its copy of the screen may be of use.)
+            Some(l) => { let _ = root.Children()?.Remove(&l.ghost); l._copy }
+            None => None,
+        };
+        let ghost = if fades {
+            let was: Vec<Visual> = root.Children()?.into_iter().collect();
+            let ghost = c.CreateContainerVisual()?;
+            ghost.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            root.Children()?.RemoveAll()?;
+            for v in &was {
+                ghost.Children()?.InsertAtTop(v)?;
+            }
+            Some(ghost)
+        } else { None };
+        let mut gone = None;
+        let middle = (self.rest.left + self.rest.right) / 2.0;
         root.Children()?.RemoveAll()?;
+        // (A side dock runs up and down: nothing in it changes places.)
+        self.gfx.set_mirrored(crate::lang::rtl() && !self.cfg.layout.dock_edge.side())?;
         self.gfx.orient_dock(axis_matrix(self.cfg.layout.dock_edge,self.depth() as f32,false))?;
         // Liquid glass and steady blur capture the screen behind the dock; the other looks
         // use Windows' blur.
@@ -894,6 +1075,9 @@ impl Dock {
             if self.visuals.liquid.as_ref().is_some_and(|l| l.visible != self.cfg.behavior.show_in_recordings) {
                 // "Show in recordings" changed: the old copy goes first (it shares the window).
                 self.visuals.liquid = None;
+            }
+            if self.visuals.liquid.is_none() {
+                self.visuals.liquid = before.filter(|l| l.visible == self.cfg.behavior.show_in_recordings);
             }
             if self.visuals.liquid.is_none() {
                 self.visuals.liquid = crate::liquid::Liquid::new(&c, self.hwnd, m.s, self.cfg.behavior.show_in_recordings)
@@ -909,15 +1093,17 @@ impl Dock {
                 (STEADY_BLUR, STEADY_VIVID)
             };
             if let Some(l) = self.visuals.liquid.as_mut() {
-                l.set_look(blur, vivid);
+                l.set_look(blur, vivid, look.liquid && look.light);
                 l.redraw();
             }
         } else {
-            self.visuals.liquid = None;
+            gone = self.visuals.liquid.take().or(before).filter(|_| ghost.is_some());
         }
         self.visuals.mica = if !self.cfg.layout.dock_edge.side() && self.cfg.glass().mica { self.make_mica().inspect_err(|e| crate::health::log(&format!("mica couldn't start: {}", e.message()))).ok() } else { None };
         self.visuals.grain = if self.cfg.glass().grain { self.make_grain().ok() } else { None };
         self.items.clear();
+        self.gone.clear();
+        self.strip.gone.clear();
         self.tooltip.label_for = None;
         self.pointer.hovering = false;
         self.prepare_icons();
@@ -935,7 +1121,7 @@ impl Dock {
         self.strip.slots.clear();
         self.strip.held = None;
         crate::widgets::set_resize_held(false);
-        for (k, v) in [("H", 0.0), ("L", mid), ("R", mid), ("ML", 0.0), ("MR", 0.0), ("SR", 0.0), ("SC", 0.0), ("SR2", 0.0), ("SC2", 0.0), ("TL", mid), ("TM", 0.0)] {
+        for (k, v) in [("H", 0.0), ("L", mid), ("R", mid), ("ML", 0.0), ("MR", 0.0), ("SR", 0.0), ("SC", 0.0), ("SR2", 0.0), ("SC2", 0.0), ("TL", mid), ("TM", 0.0), ("PX", mid), ("PY", 0.0)] {
             g.InsertScalar(&HSTRING::from(k), v)?;
         }
         self.visuals.h = 0.0;
@@ -954,7 +1140,7 @@ impl Dock {
         self.visuals.g = Some(g.clone());
         let (_, dot_d, dot_y) = self.rows();
         for (key, value) in [("Top", m.win_h - m.plate_h), ("Height", m.plate_h),
-            ("Zoom", 1.), ("SideScale", 1.), ("SideHeight", 1.),
+            ("RestX", 0.), ("RestY", 0.), ("Zoom", 1.), ("SideScale", 1.), ("SideHeight", 1.),
             ("DotY", dot_y + (dot_d / 2.).round()), ("SepY", (m.win_h - m.plate_h / 2. - (m.base * 0.62).round() / 2.).round())] {
             g.InsertScalar(&HSTRING::from(key), value)?;
         }
@@ -979,10 +1165,17 @@ impl Dock {
         }
         root.SetOffset(v3(0.0, 0.0, 0.0))?;
         root.SetImplicitAnimations(&anims)?;
-        root.Children()?.InsertAtTop(&plate)?;
+        let whole = c.CreateContainerVisual()?;
+        whole.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        root.Children()?.InsertAtTop(&whole)?;
+        whole.Children()?.InsertAtTop(&plate)?;
+        // Between the glass and the icons: windows on their way to and from their icon.
+        if let Ok(pour) = pour::layer(self.hwnd, &root, &plate, radius, &axis_matrix(self.cfg.layout.dock_edge, self.depth() as f32, false)) {
+            whole.Children()?.InsertAtTop(&pour)?;
+        }
         let scene=c.CreateContainerVisual()?;
         let apps=c.CreateContainerVisual()?;
-        root.Children()?.InsertAtTop(&scene)?;
+        whole.Children()?.InsertAtTop(&scene)?;
         scene.Children()?.InsertAtTop(&apps)?;
         if self.search.bar.is_some(){
             if self.search.whole && !self.search.squash{scene.SetOpacity(0.)?}else{apps.SetOpacity(0.)?}
@@ -1027,13 +1220,20 @@ impl Dock {
         }
         scene.Children()?.InsertAtTop(&label)?;
 
+        if let Some(ghost) = ghost {
+            // (It starts once the new one is laid out: see `fade_over`.)
+            root.Children()?.InsertAtTop(&ghost)?;
+            whole.SetOpacity(0.0)?;
+            self.visuals.leaving = Some(Leaving { ghost, _copy: gone, middle });
+        }
+        self.visuals.whole = Some(whole);
         self.visuals.plate = Some(plate);
         self.visuals.separator = Some(sep);
         self.tooltip.label = Some(label);
         self.tooltip.label_surface = Some(label_surface);
         self.visuals.anims = Some(anims);
         self.tooltip.label_anims = Some(label_anims);
-        if self.cfg.status.status_area {
+        if self.cfg.status.status_area && !self.cfg.bar() {
             let _ = self.make_status();
         }
         self.widgets_changed();
@@ -1061,9 +1261,11 @@ impl Dock {
     fn icon_surface(&mut self, paths: &[String], running: bool) -> Option<CompositionDrawingSurface> {
         let px = self.icons.px;
         let mut pending = false;
+        let mut coming = false;
         for p in paths {
             let (revision, image) = self.icons.source(p, running);
             pending |= revision == 0;
+            coming |= self.icons.coming(p, running);
             let Some(image) = image else { continue };
             let key = format!("icon:{revision}");
             if let Some(s) = self.icons.surfaces.get(&key) { return Some(s.clone()); }
@@ -1074,11 +1276,31 @@ impl Dock {
             }
             crate::diagnostics::fault(crate::diagnostics::Fault::IconRender);
         }
+        if coming {
+            // (Looked at again in case it never comes: then the blank square after all.)
+            unsafe { SetTimer(self.hwnd, TIMER_ART, ART_WAIT.as_millis() as u32 + 50, None); }
+            return None;
+        }
         if let Some(s) = self.icons.surfaces.get("placeholder") { return Some(s.clone()); }
         if !pending { crate::diagnostics::fault(crate::diagnostics::Fault::DockPlaceholder); }
         let surface = self.gfx.placeholder_surface(px).ok()?;
         self.icons.insert("placeholder".into(), surface.clone());
         Some(surface)
+    }
+
+    /// An icon that's only just been read comes in gently.
+    fn fade_art_in(&self, sprite: &SpriteVisual) {
+        if self.cfg.dock_ms() == 0 || crate::motion::still() {
+            return;
+        }
+        let run = || -> Result<()> {
+            let a = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, 0.0)?;
+            a.InsertKeyFrame(1.0, 1.0)?;
+            a.SetDuration(ms(crate::motion::ms_dock(ART_IN_MS).max(1)))?;
+            sprite.StartAnimation(h!("Opacity"), &a)
+        };
+        let _ = run();
     }
 
     fn folder_surface(&mut self, paths: &[String]) -> Option<CompositionDrawingSurface> {
@@ -1175,6 +1397,10 @@ impl Dock {
             let mark = c.CreateSpriteVisual()?;
             mark.SetBrush(&brush)?;
             mark.SetOpacity(0.0)?;
+            // A second window's mark comes in and the first makes room, rather than jumping.
+            if let Some(a) = &self.visuals.anims {
+                mark.SetImplicitAnimations(a)?;
+            }
             dot.Children()?.InsertAtTop(&mark)?;
             marks.push(mark);
         }
@@ -1215,6 +1441,7 @@ impl Dock {
             sprite_rest,
             artwork,
             bounce_until: None,
+            hops: None,
             bounce_window: None,
             dot,
             marks,
@@ -1360,7 +1587,7 @@ impl Dock {
         if let Some(full) = bin_now {
             specs.push(ItemSpec {
                 key: "bin".into(),
-                name: "Recycle Bin".into(),
+                name: crate::lang::t("Recycle Bin").into(),
                 launch: crate::filedrop::BIN_PATH.into(),
                 args: String::new(),
                 icon_paths: vec![bin_icon_key(full)],
@@ -1382,7 +1609,8 @@ impl Dock {
         let alerts = crate::notes::alerts(&focused);
         let mut old: HashMap<String, Item> = self.items.drain(..).map(|i| (i.key.clone(), i)).collect();
         let mut items = Vec::with_capacity(specs.len());
-        for (_, live) in self.icons.sources.values_mut() { *live = false; }
+        let mut hop_ends = false;
+        for (_, live, _) in self.icons.sources.values_mut() { *live = false; }
         for (spec, windows) in specs.into_iter().zip(win_lists) {
             let ids: Vec<_> = spec.target.aumid.as_deref().into_iter()
                 .chain(wins.iter().filter(|w| windows.contains(&w.hwnd)).filter_map(|w| w.aumid.as_deref()))
@@ -1393,6 +1621,9 @@ impl Dock {
                 Some(mut it) => {
                     let art = self.item_art(&spec);
                     if art != it.artwork && let Ok(rest) = self.paint_icon(&it.sprite, art.as_ref()) {
+                        if it.artwork.is_none() {
+                            self.fade_art_in(&it.sprite);
+                        }
                         it.sprite_rest = rest;
                         it.artwork = art;
                     }
@@ -1420,19 +1651,45 @@ impl Dock {
                 }
             }
             item.alert = alert;
+            if item.hops.is_some_and(|had| item.windows.len() > had) && let Some(end) = item.bounce_until {
+                let hop = std::time::Duration::from_millis(u64::from(crate::motion::ms_dock(crate::motion::HOP_MS)));
+                let started = end - hop * crate::motion::HOPS_MOST as u32;
+                let done = (started.elapsed().as_secs_f32() / hop.as_secs_f32()).ceil().max(1.0) as u32;
+                // (The settle timer adds two frames: take them off, so no new hop shows.)
+                item.bounce_until = Some(end.min(started + hop * done - std::time::Duration::from_millis(34)));
+                item.hops = None;
+                hop_ends = true;
+            }
             let open = item.windows.len().max(usize::from(pending));
             self.layout_marks(&mut item, open);
             let _ = item.dot.SetOpacity(if open == 0 || self.indicator_hidden() { 0.0 } else { 1.0 });
             items.push(item);
         }
+        // An icon that leaves shrinks away where it was (with liquid glass it puffs, if it was
+        // dragged off).
+        let lingers = !crate::motion::reduced() && self.cfg.dock_ms() > 0 && self.built
+            && !self.visibility.hidden && !self.visibility.tucked;
+        let poof = self.pointer.poof.take();
+        let mut going = Vec::new();
         if let Ok(children) = self.visuals.app_layer.as_ref().unwrap_or(&self.gfx.root).Children() {
-            for (_, gone) in old {
-                let _ = children.Remove(&gone.slot);
-                let _ = children.Remove(&gone.dot);
+            for (_, mut gone) in old {
+                if lingers {
+                    gone.end_bounce();
+                    // Between the icons that were on either side of it.
+                    let beside = |left: bool| items.iter().enumerate()
+                        .filter(|(_, it): &(usize, &Item)| it.r.is_finite() && (it.r < gone.r) == left)
+                        .min_by(|a, b| (a.1.r - gone.r).abs().total_cmp(&(b.1.r - gone.r).abs()))
+                        .map(|(i, _)| i);
+                    let sides = (beside(true), beside(false));
+                    going.push((gone, sides));
+                } else {
+                    let _ = children.Remove(&gone.slot);
+                    let _ = children.Remove(&gone.dot);
+                }
             }
         }
         self.items = items;
-        self.icons.sources.retain(|_, (_, live)| *live);
+        self.icons.sources.retain(|_, (_, live, _)| *live);
         match bin_now {
             Some(full) => self.show_bin_state(full),
             None => self.bin_full = None,
@@ -1442,6 +1699,10 @@ impl Dock {
         self.rest = self.compute(None);
         let mouse = self.pointer.hovering.then_some(self.pointer.mouse.0);
         self.apply(mouse);
+        self.let_go_of(going, poof);
+        if hop_ends {
+            self.on_bounce_timer();
+        }
         if self.pointer.hovering {
             self.update_label();
             self.set_hover_region();
@@ -1462,6 +1723,153 @@ impl Dock {
         self.sharpen_status();
     }
 
+    /// Sends off the icons that left (see [`Dock::refresh`]).
+    fn let_go_of(&mut self, going: Vec<(Item, (Option<usize>, Option<usize>))>, poof: Option<String>) {
+        if going.is_empty() {
+            return;
+        }
+        let m = self.metrics();
+        let c = self.gfx.compositor.clone();
+        let dur = self.cfg.dock_ms();
+        // The Windows looks leave the way Windows' own things do: quicker, gathering speed.
+        let soft = crate::motion::soft();
+        for (mut it, sides) in going {
+            let dragged_off = poof.as_ref() == Some(&it.key);
+            let puffs = dragged_off && soft;
+            let lasts = if !soft { EXIT_MS } else if puffs { 220 } else { 300 };
+            let fade = || -> Result<()> {
+                for v in [&it.slot.cast::<Visual>()?, &it.dot.cast::<Visual>()?] {
+                    let a = c.CreateScalarKeyFrameAnimation()?;
+                    if soft {
+                        a.InsertKeyFrame(1.0, 0.0)?;
+                    } else {
+                        a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &c.CreateCubicBezierEasingFunction(v2(EXIT_CURVE.0.0, EXIT_CURVE.0.1), v2(EXIT_CURVE.1.0, EXIT_CURVE.1.1))?)?;
+                    }
+                    a.SetDuration(ms(crate::motion::ms_dock(lasts).max(1)))?;
+                    v.StartAnimation(h!("Opacity"), &a)?;
+                }
+                Ok(())
+            };
+            let _ = fade();
+            if puffs {
+                glide_firm(&c, &it.props, "Lift", &mut it.lift, 0.5, dur);
+            } else if !soft {
+                // (One dragged off shrinks where it was let go of; the others close up.)
+                let lasts = crate::motion::ms_dock(lasts);
+                glide_eased(&c, &it.props, "A", &mut it.appear, LEFT_SIZE, lasts, EXIT_CURVE);
+            } else {
+                let at = |i: usize| self.rest.centers[i];
+                let to = match sides {
+                    (Some(a), Some(b)) => (at(a) + at(b)) / 2.0,
+                    (Some(a), None) => at(a) + (m.base + m.gap) / 2.0,
+                    (None, Some(b)) => at(b) - (m.base + m.gap) / 2.0,
+                    (None, None) => it.r,
+                };
+                glide_firm(&c, &it.props, "R", &mut it.r, to, dur);
+                glide_firm(&c, &it.props, "A", &mut it.appear, 0.0, dur);
+            }
+            self.gone.push(it);
+        }
+        unsafe { SetTimer(self.hwnd, TIMER_GONE, return_ms(dur), None); }
+    }
+
+    pub fn on_gone_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_GONE);
+        }
+        if let Ok(children) = self.visuals.app_layer.as_ref().unwrap_or(&self.gfx.root).Children() {
+            for it in self.gone.drain(..) {
+                let _ = children.Remove(&it.slot);
+                let _ = children.Remove(&it.dot);
+            }
+        }
+        self.gone.clear();
+        for slot in std::mem::take(&mut self.strip.gone) {
+            self.drop_slot(&slot);
+        }
+    }
+
+    /// Shows the icon held down: shaded in liquid glass, drawn in a little in the Windows looks
+    /// (as on the taskbar; it springs back when let go).
+    fn press(&mut self, i: usize) {
+        self.unpress();
+        if !crate::motion::soft() {
+            if self.cfg.dock_ms() > 0 && !crate::motion::reduced() {
+                self.dip(i);
+            }
+            return;
+        }
+        let it = &self.items[i];
+        let c = &self.gfx.compositor;
+        let shade = || -> Result<SpriteVisual> {
+            let mask = c.CreateMaskBrush()?;
+            mask.SetSource(&c.CreateColorBrushWithColor(color((0, 0, 0, 102)))?)?;
+            mask.SetMask(&it.sprite.Brush()?)?;
+            let shade = c.CreateSpriteVisual()?;
+            shade.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            shade.SetBrush(&mask)?;
+            it.sprite.Children()?.InsertAtTop(&shade)?;
+            Ok(shade)
+        };
+        self.pointer.pressed = shade().ok().map(|s| (it.sprite.clone(), s));
+    }
+
+    fn dip(&mut self, i: usize) {
+        self.pointer.dip = Some(i);
+        let c = self.gfx.compositor.clone();
+        let (icon_y, _, _) = self.rows();
+        let down = icon_y - self.metrics().base * DIP / 2.0;
+        let lasts = crate::motion::ms_dock(PRESS_MS);
+        if let Some(it) = self.items.get_mut(i) {
+            // Quicker down than the spring back up.
+            let curve = ((0.0, 0.0), (0.0, 1.0));
+            glide_eased(&c, &it.props, "Lift", &mut it.lift, -DIP, lasts, curve);
+            glide_eased(&c, &it.props, "Y", &mut it.y, down, lasts, curve);
+        }
+    }
+
+    fn unpress(&mut self) {
+        if let Some((sprite, shade)) = self.pointer.pressed.take() {
+            let _ = sprite.Children().and_then(|c| c.Remove(&shade));
+        }
+        if self.pointer.dip.take().is_some() {
+            let mouse = self.pointer.hovering.then_some(self.pointer.mouse.0);
+            self.apply(mouse);
+        }
+    }
+
+    /// "Remove" over an icon dragged off the dock (liquid glass).
+    fn remove_tag(&mut self, d: Drag) {
+        if !crate::motion::soft() {
+            return;
+        }
+        let m = self.metrics();
+        let Some(label) = self.tooltip.label.clone() else { return };
+        if !d.remove {
+            if self.tooltip.label_for.take().is_some() {
+                let _ = label.SetOpacity(0.0);
+            }
+            return;
+        }
+        if self.tooltip.label_for.is_none() {
+            if let Some(surface) = &self.tooltip.label_surface
+                && let Ok((w, h)) = self.gfx.draw_label(surface, crate::lang::t("Remove"), m.s * crate::access::text_scale(), self.cfg.glass().liquid)
+            {
+                let _ = label.SetSize(v2(w, h));
+            }
+            self.tooltip.label_for = Some("remove".into());
+        }
+        let _ = label.SetImplicitAnimations(None::<&ImplicitAnimationCollection>);
+        let size = label.Size().unwrap_or_default();
+        let top = (d.pos.1 - m.base / 2.0).clamp(remove_room(m.s), self.rows().0);
+        let x = (d.pos.0 - size.X / 2.0).clamp(0.0, (self.win_w - size.X).max(0.0)).round();
+        let _ = label.SetOffset(v3(x, (top - 6.0 * m.s - size.Y).max(0.0).round(), 0.0));
+        if let Some(a) = &self.tooltip.label_anims {
+            let _ = label.SetImplicitAnimations(a);
+        }
+        let _ = label.SetOpacity(1.0);
+    }
+
     /// Records where each open window's icon sits (see icon_spot).
     fn publish_icon_spots(&self) {
         let spots: Vec<(isize, RECT)> = self
@@ -1471,6 +1879,9 @@ impl Dock {
             .filter_map(|&w| self.icon_rect_for(w).map(|r| (w.0 as isize, r)))
             .collect();
         ICON_SPOTS.with(|s| s.borrow_mut().insert(self.hwnd.0 as isize, spots));
+        let slots = self.items.iter().flat_map(|it| it.windows.iter().map(|w| (w.0 as isize, it.slot.clone()))).collect();
+        let icons = LiveIcons { root: self.gfx.root.clone(), scale: self.rail_scale, half: self.metrics().base / 2.0, slots };
+        LIVE_ICONS.with(|l| l.borrow_mut().insert(self.hwnd.0 as isize, icons));
     }
 
     fn schedule_desktop_icons(&mut self) {
@@ -1513,12 +1924,16 @@ impl Dock {
 
     fn running_spec(&mut self, key: String, w: &WinInfo) -> ItemSpec {
         let shell_path = w.aumid_raw.as_ref().map(|a| format!("{APPS_FOLDER}{a}"));
-        let launch = if w.packaged { shell_path.clone().unwrap_or_default() } else { w.exe_raw.clone() };
+        // A Store app's window can be seen before the app itself is in it (while it loads): all
+        // that shows then is the Windows program that frames it, which isn't the app's name and
+        // wouldn't open it.
+        let by_shell = w.packaged || (shell_path.is_some() && apps::frames_store_apps(&w.exe_raw));
+        let launch = if by_shell { shell_path.clone().unwrap_or_default() } else { w.exe_raw.clone() };
         let name = self
             .windows.names
             .entry(key.clone())
             .or_insert_with(|| {
-                if w.packaged {
+                if by_shell {
                     shell_path.as_deref().and_then(apps::shell_display_name).unwrap_or_else(|| apps::friendly_name(&w.exe_raw))
                 } else {
                     apps::friendly_name(&w.exe_raw)
@@ -1659,7 +2074,10 @@ impl Dock {
     /// Positions every icon. Icons near the cursor grow and the row widens so the icon under it stays put.
     // Keep all islands on a short screen and invert the same scale for input.
     fn fit_rail(&mut self) {
-        if !self.cfg.layout.dock_edge.side() { return; }
+        if !self.cfg.layout.dock_edge.side() {
+            self.share_room();
+            return;
+        }
         let m = self.metrics();
         let physical = self.win_w * self.rail_scale;
         let apps = self.display_order().iter().map(|k| match k {
@@ -1677,9 +2095,32 @@ impl Dock {
         matrix.M21 *= scale;
         matrix.M41 = if self.cfg.layout.dock_edge==config::Edge::Left {depth*scale} else {depth*(1.-scale)};
         if self.gfx.orient_dock(matrix).is_ok() {
+            pour::turn(self.hwnd, &matrix);
             self.rail_scale = scale;
             self.win_w = physical/scale;
         }
+    }
+
+    /// How much room the widgets have left and right of the apps with the apps in the middle of
+    /// the screen, and the gap between them.
+    pub(super) fn widget_room(&self) -> ([f32; 2], f32) {
+        let m = self.metrics();
+        let order = self.display_order();
+        let icons: f32 = order.iter().map(|k| if matches!(k, Slot::Item(_) | Slot::Gap) { m.base } else { (m.s * 2.0).round() }).sum();
+        let apps = (icons + m.gap * order.len().saturating_sub(1) as f32).max(m.base) + 2.0 * self.side_pad(&m);
+        let gap = crate::widgets::px(self.cfg.layout.pill_spacing, m.s);
+        let tray = self.status_width();
+        // (With room for the icons to grow under the mouse, so nothing's pushed off the screen then.)
+        let mut x = 0.0;
+        let centers: Vec<f32> = order.iter().filter_map(|k| {
+            let icon = matches!(k, Slot::Item(_) | Slot::Gap);
+            let w = if icon { m.base } else { (m.s * 2.0).round() };
+            x += w + m.gap;
+            icon.then_some(x - m.gap - w / 2.0)
+        }).collect();
+        let grows = room_to_grow(most_growth(&centers, m.base, self.cfg.layout.magnify_range * (m.base + m.gap), m.mag), self.win_w);
+        let beside = (self.win_w - 2.0 * m.pad - apps - grows) / 2.0;
+        ([beside, beside - if tray > 0.0 { tray + gap } else { 0.0 }], gap)
     }
 
     fn compute(&self, mouse: Option<f32>) -> Layout {
@@ -1702,7 +2143,7 @@ impl Dock {
         let strip_items = |strip: crate::widgets::Strip| -> Vec<crate::widgets::StripItem> {
             self.strip.slots
                 .iter()
-                .filter(|w| w.strip == strip)
+                .filter(|w| w.strip == strip && self.strip.out != Some(w.n))
                 .map(|w| crate::widgets::StripItem { id: w.widget.id(), want: w.state.w * ratio, min: w.state.w * ratio })
                 .collect()
         };
@@ -1757,13 +2198,17 @@ impl Dock {
                 mx
             }
         });
+        // On a dock so full that there's no room for it, the icons grow less.
+        let mag = if self.cfg.layout.dock_edge.side() { m.mag } else {
+            let centers: Vec<f32> = kinds.iter().zip(&rest_start).filter(|(k, _)| matches!(k, Slot::Item(_) | Slot::Gap)).map(|(_, x)| x + m.base / 2.0).collect();
+            fitting_mag(m.mag, most_growth(&centers, m.base, range, m.mag), end - start)
+        };
         let scales: Vec<f32> = kinds
             .iter()
             .enumerate()
             .map(|(i, k)| match (k, mouse_mag) {
                 (Slot::Item(_) | Slot::Gap, Some(mx)) => {
-                    let t = ((mx - (x0 + rest_start[i] + m.base / 2.0)).abs() / range).min(1.0);
-                    1.0 + (m.mag - 1.0) * (0.5 + 0.5 * (std::f32::consts::PI * t).cos())
+                    grown(mx - (x0 + rest_start[i] + m.base / 2.0), range, mag)
                 }
                 _ => 1.0,
             })
@@ -1841,6 +2286,16 @@ impl Dock {
     fn apply(&mut self, mouse: Option<f32>) {
         let l = self.compute(mouse);
         let rest = if mouse.is_some() { self.compute(None) } else { l.clone() };
+        let slots = &self.strip.slots;
+        let along = !self.cfg.layout.dock_edge.side() && self.visuals.live.is_none();
+        let mut window = RECT::default();
+        let glass = (along && unsafe { GetWindowRect(self.hwnd, &mut window) }.is_ok()).then(|| {
+            let m = self.metrics();
+            let (a, b) = (crate::gfx::screen_x(self.hwnd, &window, rest.outer_left as i32), crate::gfx::screen_x(self.hwnd, &window, rest.outer_right as i32));
+            RECT { left: a.min(b), top: window.top + (m.win_h - m.plate_h) as i32, right: a.max(b), bottom: window.top + m.win_h as i32 }
+        });
+        crate::calendar::desktop::dock_shows(self.hwnd, glass);
+        crate::widgets::left_out(self.hwnd.0 as isize, (!slots.is_empty()).then(|| slots.iter().zip(&rest.widget_left).filter(|(w, x)| x.is_nan() && self.strip.out != Some(w.n)).map(|(w, _)| w.widget.id()).collect()));
         let m = self.metrics();
         let (mut icon_y, _, _) = self.rows();
         // The sprite scales around the bottom center of its original slot.
@@ -1874,9 +2329,10 @@ impl Dock {
                 // ghost so it doesn't obscure the folder artwork under the pointer.
                 snap(p, "R", &mut it.r, d.pos.0);
                 set(p, "C", 0.0);
-                snap(p, "Y", &mut it.y, (d.pos.1 - m.base / 2.0).clamp(0.0, icon_y));
+                let room = if d.remove && crate::motion::soft() { remove_room(m.s) } else { 0.0 };
+                snap(p, "Y", &mut it.y, (d.pos.1 - m.base / 2.0).clamp(room, icon_y));
                 snap(p, "Lift", &mut it.lift, 0.08);
-                let _ = it.slot.SetOpacity(if previewing_folder { 0.0 } else if d.remove { 0.4 } else { 1.0 });
+                let _ = it.slot.SetOpacity(if previewing_folder { 0.0 } else if d.remove && !crate::motion::soft() { 0.4 } else { 1.0 });
                 continue;
             }
             if it.fresh {
@@ -1898,9 +2354,10 @@ impl Dock {
                 set(p, "C", l.centers[i] - rest.centers[i]);
                 set(p, "S", l.scales[i]);
             }
-            glide(&c, p, "Y", &mut it.y, icon_y, dur);
+            let down = if self.pointer.dip == Some(i) { DIP } else { 0.0 };
+            glide(&c, p, "Y", &mut it.y, icon_y - m.base * down / 2.0, dur);
             // Files held over the Recycle Bin: it rises a little to take them.
-            let lift = if it.bin && bin_target || drag.is_some_and(|d| d.group == Some(i)) { 0.12 } else { 0.0 };
+            let lift = if it.bin && bin_target || drag.is_some_and(|d| d.group == Some(i)) { 0.12 } else { -down };
             glide(&c, p, "Lift", &mut it.lift, lift, dur);
         }
 
@@ -1941,8 +2398,9 @@ impl Dock {
             let room = !rest_l.is_nan();
             let moving = matches!(self.strip.held, Some(Held::Move { n, .. }) if n == w.n);
             let _ = w.island.SetIsVisible(room && !(joined && moving));
-            let _ = w.sprite.SetIsVisible(room);
-            let _ = w.ghost.SetIsVisible(room);
+            for v in w.content() {
+                let _ = v.SetIsVisible(room);
+            }
             if !room {
                 continue;
             }
@@ -1997,6 +2455,8 @@ impl Dock {
 
     fn update_label(&mut self) {
         if self.cfg.layout.dock_edge.side() { return; }
+        // (Dragging an icon off, "Remove" has the label: see `remove_tag`.)
+        if crate::motion::soft() && self.pointer.drag.is_some_and(|d| d.active) { return; }
         let Some(label) = self.tooltip.label.clone() else { return };
         // The previews show the app's windows with their titles, so the name label steps aside.
         let m = self.metrics();
@@ -2060,7 +2520,7 @@ impl Dock {
         if self.tooltip.label_for.as_ref() != Some(&key) {
             let first_show = self.tooltip.label_for.is_none() || label.Opacity().unwrap_or(0.0) < 0.01;
             if let Some(surface) = &self.tooltip.label_surface {
-                if let Ok((w, h)) = self.gfx.draw_label(surface, &text, m.s, self.cfg.glass().liquid) {
+                if let Ok((w, h)) = self.gfx.draw_label(surface, &text, m.s * crate::access::text_scale(), self.cfg.glass().liquid) {
                     let _ = label.SetSize(v2(w, h));
                 }
             }
@@ -2118,7 +2578,12 @@ impl Dock {
             let old = CreateRectRgn(0,0,0,0);
             let same = GetWindowRgn(self.hwnd, old).0 > 0 && EqualRgn(old, region).as_bool();
             let _ = DeleteObject(HGDIOBJ(old.0));
-            if same || SetWindowRgn(self.hwnd, region, false) == 0 { let _ = DeleteObject(HGDIOBJ(region.0)); }
+            if same || SetWindowRgn(self.hwnd, region, false) == 0 {
+                let _ = DeleteObject(HGDIOBJ(region.0));
+            } else if let Some(liquid) = &self.visuals.liquid {
+                // The glass copies only what the region shows.
+                liquid.cover();
+            }
         }
     }
 
@@ -2136,8 +2601,9 @@ impl Dock {
         self.search.bar=bar.map(|r|{
             let mut wr=RECT::default();
             unsafe{let _=GetWindowRect(self.hwnd,&mut wr);}
-            let x=wr.left+self.rest_offset().X.round() as i32;
-            (r.left-x,r.right-x)
+            let shift=self.rest_offset().X.round() as i32;
+            let (a,b)=(crate::gfx::local_x(self.hwnd,&wr,r.left),crate::gfx::local_x(self.hwnd,&wr,r.right));
+            (a.min(b)-shift,a.max(b)-shift)
         });
         if opening{self.hide_preview();self.on_mouse_leave();self.untuck();}
         self.apply(None);
@@ -2157,11 +2623,34 @@ impl Dock {
         self.set_rest_region_over(None);
     }
 
+    /// The ends of the dock the window has to show: where the glass is going, and until it gets
+    /// there, where it was. The window's region cuts what's drawn with a hard edge, so it only
+    /// ever shrinks once everything stands still, whatever made the dock narrower.
+    fn region_span(&self) -> (f32, f32) {
+        let now = (self.rest.outer_left, self.rest.outer_right);
+        let time = std::time::Instant::now();
+        let mut held = self.visuals.region_held.get().filter(|h| time < h.2);
+        if let Some(was) = self.visuals.region_last.replace(Some(now))
+            && self.cfg.dock_ms() > 0
+            && (was.0 < now.0 - 0.5 || was.1 > now.1 + 0.5)
+        {
+            let (a, b) = held.map_or(was, |h| (h.0.min(was.0), h.1.max(was.1)));
+            held = Some((a, b, time + std::time::Duration::from_millis(return_ms(self.cfg.dock_ms()).into())));
+        }
+        self.visuals.region_held.set(held);
+        let Some((a, b, until)) = held else { return now };
+        unsafe { SetTimer(self.hwnd, TIMER_REGION, until.saturating_duration_since(time).as_millis() as u32 + 20, None); }
+        (now.0.min(a), now.1.max(b))
+    }
+
     /// Like `set_rest_region`, also keeping `span` (outer left and right edges, dock pixels)
     /// inside, so glass still gliding in from there isn't cut off.
     fn set_rest_region_over(&self, span: Option<(f32, f32)>) {
         let m = self.metrics();
         let mut l = self.rest.clone();
+        if !self.visibility.tucked {
+            (l.outer_left, l.outer_right) = self.region_span();
+        }
         if let Some((a, b)) = span {
             l.outer_left = l.outer_left.min(a);
             l.outer_right = l.outer_right.max(b);
@@ -2263,7 +2752,7 @@ impl Dock {
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_AUTOHIDE);
         }
-        if self.search.bar.is_some() || !self.cfg.behavior.auto_hide || self.visibility.tucked || self.pointer.hovering || self.pointer.drag.is_some() || self.preview_visible() || crate::menu::is_open() {
+        if self.search.bar.is_some() || !self.cfg.behavior.auto_hide || self.visibility.tucked || self.pointer.hovering || self.pointer.drag.is_some() || self.preview_visible() || crate::menu::is_open() || crate::a11y::holding(self.hwnd) {
             return;
         }
         if self.cfg.behavior.smart_hide {
@@ -2284,16 +2773,16 @@ impl Dock {
         crate::widgets::set_dock_shown(self.hwnd.0 as isize, false);
         self.visibility.reveal_slide = false;
         let rest = self.rest_offset();
-        let _ = self.gfx.root.SetOffset(v3(rest.X, m.plate_h + self.margin_px() + 4.0 * m.s, 0.0));
+        self.slide_root(v3(rest.X, m.plate_h + self.margin_px() + 4.0 * m.s, 0.0));
         unsafe {
             // Shrink the input area to the edge strip once the slide has finished; until then the
             // mouse goes through (see `watch_slide`).
-            self.visibility.sliding_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(return_ms(self.cfg.dock_ms()) as u64));
+            self.visibility.sliding_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(return_ms(self.cfg.dock_ms()).max(self.slide_ms() + 64) as u64));
             self.set_click_through(true);
             SetTimer(self.hwnd, TIMER_REGION, SLIDE_WATCH_MS, None);
             // The glass keeps following the screen while it slides away, however slow the
             // animation is set; it stops once out of sight (see `on_stow_timer`).
-            SetTimer(self.hwnd, TIMER_STOW, (self.cfg.dock_ms() as f32 * 1.6) as u32 + 120, None);
+            SetTimer(self.hwnd, TIMER_STOW, ((self.cfg.dock_ms() as f32 * 1.6) as u32 + 120).max(self.slide_ms() + 60), None);
         }
     }
 
@@ -2328,7 +2817,63 @@ impl Dock {
                 SetTimer(self.hwnd, TIMER_REVEAL, REVEAL_WAIT_MS, None);
             }
         } else {
-            let _ = self.gfx.root.SetOffset(self.rest_offset());
+            self.go_to_rest(true);
+        }
+    }
+
+    /// How long the liquid glass dock takes to slide away or back (0: it doesn't slide this way).
+    fn slide_ms(&self) -> u32 {
+        if !crate::motion::soft() || crate::motion::reduced() || self.cfg.dock_ms() == 0 {
+            return 0;
+        }
+        crate::motion::ms_dock(SOFT_SLIDE_MS)
+    }
+
+    /// Moves the whole dock: with liquid glass, on a slower, even slide.
+    fn slide_root(&self, to: windows::Foundation::Numerics::Vector3) {
+        let lasts = self.slide_ms();
+        let run = || -> Result<()> {
+            let c = &self.gfx.compositor;
+            let a = c.CreateVector3KeyFrameAnimation()?;
+            a.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
+            a.InsertKeyFrameWithEasingFunction(1.0, to, &c.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(0.3, 1.0))?)?;
+            a.SetDuration(ms(lasts))?;
+            self.gfx.root.StartAnimation(h!("Offset"), &a)
+        };
+        if lasts == 0 || run().is_err() {
+            let _ = self.gfx.root.SetOffset(to);
+        }
+    }
+
+    /// The mouse reached the edge under the hidden dock: it comes up, with liquid glass once the
+    /// mouse has stayed a moment.
+    fn call_up(&mut self) -> bool {
+        if self.slide_ms() == 0 || cfg!(test) {
+            self.untuck();
+            return true;
+        }
+        if !self.pointer.dwelling {
+            self.pointer.dwelling = true;
+            unsafe { SetTimer(self.hwnd, TIMER_DWELL, DWELL_MS, None); }
+        }
+        false
+    }
+
+    pub fn on_dwell_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_DWELL);
+        }
+        self.pointer.dwelling = false;
+        if !self.visibility.tucked || !self.mouse_at_edge() {
+            return;
+        }
+        self.untuck();
+        // As though the mouse had moved there once more.
+        let mut at = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut at).is_ok() && windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut at).as_bool() {
+                let _ = PostMessageW(self.hwnd, WM_MOUSEMOVE, WPARAM(0), LPARAM((at.x as u16 as u32 | ((at.y as u16 as u32) << 16)) as isize));
+            }
         }
     }
 
@@ -2338,7 +2883,7 @@ impl Dock {
             let _ = KillTimer(self.hwnd, TIMER_REVEAL);
         }
         if std::mem::take(&mut self.visibility.reveal_slide) && !self.visibility.tucked {
-            let _ = self.gfx.root.SetOffset(self.rest_offset());
+            self.go_to_rest(true);
         }
         if std::mem::take(&mut self.visibility.reveal_show) && !self.visibility.hidden {
             unsafe {
@@ -2388,14 +2933,33 @@ impl Dock {
         }
     }
 
+    pub fn oled_care(&self) -> bool {
+        self.cfg.behavior.oled_care
+    }
+
     /// OLED care is on here, or still has something to put back (dimmed, drifted).
     pub fn oled_active(&self) -> bool {
         self.cfg.behavior.oled_care || self.oled.dim || self.oled.step != 0
     }
 
+    /// Sends the dock to where it rests. Its glass shows what's behind that place all along (see
+    /// `liquid_lens`).
+    fn go_to_rest(&self, sliding: bool) {
+        let rest = self.rest_offset();
+        if let Some(g) = &self.visuals.g {
+            let _ = g.InsertScalar(h!("RestX"), rest.X);
+            let _ = g.InsertScalar(h!("RestY"), rest.Y);
+        }
+        if sliding {
+            self.slide_root(rest);
+        } else {
+            let _ = self.gfx.root.SetOffset(rest);
+        }
+    }
+
     fn move_to_rest(&self) {
         if !self.visibility.tucked {
-            let _ = self.gfx.root.SetOffset(self.rest_offset());
+            self.go_to_rest(false);
             // The visible area moves with it (while the mouse is away; hovering lifts it).
             if !self.pointer.hovering && self.pointer.drag.is_none() {
                 self.set_rest_region();
@@ -2524,7 +3088,8 @@ impl Dock {
     fn set_hover_region_with(&self, extra: Option<(f32, f32)>) {
         let m = self.metrics();
         let grow = (m.mag - 1.0) * m.base * (2.0 * self.cfg.layout.magnify_range + 1.0) + m.pad;
-        let (mut left, mut right) = ((self.rest.outer_left - grow).max(0.0), (self.rest.outer_right + grow).min(self.win_w));
+        let (from, to) = self.region_span();
+        let (mut left, mut right) = ((from - grow).max(0.0), (to + grow).min(self.win_w));
         if let Some((l, r)) = extra {
             left = left.min(l.floor().max(0.0));
             right = right.max(r.ceil().min(self.win_w));
@@ -2572,7 +3137,9 @@ impl Dock {
         }
         if self.visibility.tucked {
             // Mouse reached the screen edge under the hidden dock: slide it back up.
-            self.untuck();
+            if !self.call_up() {
+                return;
+            }
         }
         if !self.pointer.hovering {
             let in_plate = x >= self.rest.outer_left && x <= self.rest.outer_right && y >= m.win_h - m.plate_h;
@@ -2596,6 +3163,11 @@ impl Dock {
             // Moved off the side, or up past the top of the magnified icons.
             self.on_mouse_leave();
             return;
+        }
+        if self.cfg.glass().liquid && let Some(g) = &self.visuals.g {
+            // The light on the glass's edge follows the pointer (see `liquid_shine`).
+            set(g, "PX", x);
+            set(g, "PY", y);
         }
         self.pointer.mouse = (x, y);
         self.apply(Some(x));
@@ -2659,9 +3231,14 @@ impl Dock {
         if self.watch_slide() {
             return;
         }
+        // (Let go elsewhere and still here: it couldn't go there, so it's shown again.)
+        if !matches!(self.strip.held, Some(Held::Move { .. })) && self.strip.out.take().is_some() {
+            self.relayout_islands();
+        }
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_REGION);
         }
+        self.settle_squash();
         if !self.pointer.hovering {
             self.set_rest_region();
         } else {
@@ -2684,11 +3261,17 @@ impl Dock {
     /// Where on screen the icon of the app that owns `hwnd` sits, so minimizing that window
     /// shrinks it into its own icon, and restoring grows it back out of it.
     fn icon_rect_for(&self, hwnd: HWND) -> Option<RECT> {
+        self.icon_rect(hwnd, &self.rest)
+    }
+
+    // Keep published spots stable for waiting covers. At playback follow the hovered
+    // centre across the dock, keeping the base size about the fixed bottom pivot.
+    fn icon_rect(&self, hwnd: HWND, layout: &Layout) -> Option<RECT> {
         let i = self.items.iter().position(|it| it.windows.contains(&hwnd))?;
         let m = self.metrics();
         let mut wr = RECT::default();
         unsafe { GetWindowRect(self.hwnd, &mut wr) }.ok()?;
-        let c = *self.rest.centers.get(i)?;
+        let c = *layout.centers.get(i)?;
         let bottom = m.win_h - m.pad;
         let half = m.base / 2.0;
         Some(self.screen_rect(wr, RECT {
@@ -2780,7 +3363,7 @@ impl Dock {
             return;
         }
         let it = &self.items[i];
-        let anchor = wr.left as f32 + self.layout.centers.get(i).copied().unwrap_or(0.0);
+        let anchor = crate::gfx::screen_x(self.hwnd, &wr, self.layout.centers.get(i).copied().unwrap_or(0.0) as i32) as f32;
         // Just above the top of the magnified icons.
         let bottom = wr.top as f32 + (m.win_h - m.pad - m.base * m.mag - 4.0 * m.s).max(0.0);
         // A side dock's window is wider than its glass (room for magnified icons): measure from
@@ -2915,6 +3498,7 @@ impl Dock {
         if self.on_grip(x, y).is_some() && self.widget_press(x, y) { return; }
         if let Some(i) = self.hit(x, y) {
             self.pointer.drag = Some(Drag { item: i, start: (x, y), pos: (x, y), active: false, target: None, group: None, remove: false });
+            self.press(i);
             unsafe {
                 SetCapture(self.hwnd);
             }
@@ -2945,13 +3529,26 @@ impl Dock {
         if self.pointer.drag.is_some_and(|d| d.active && d.pos != (x, y)) {
             self.update_drag(x, y);
         }
+        self.unpress();
         let Some(d) = self.pointer.drag.take() else { return };
         unsafe {
             let _ = ReleaseCapture();
         }
         if d.active {
+            if d.remove {
+                self.pointer.poof = self.items.get(d.item).map(|it| it.key.clone());
+                if let Some(label) = self.tooltip.label.as_ref().filter(|_| crate::motion::soft()) {
+                    let _ = label.SetOpacity(0.0);
+                    self.tooltip.label_for = None;
+                }
+            }
             self.finish_drag(d);
             self.after_drag(x, y);
+            self.pointer.poof = None;
+            if !self.gone.is_empty() && d.remove {
+                // Room for the puff above the dock.
+                self.set_whole_region();
+            }
         } else if self.hit(x, y) == Some(d.item) {
             self.pointer.preview_quiet = self.items.get(d.item).map(|it| it.key.clone());
             self.activate_or_launch(d.item);
@@ -2960,6 +3557,7 @@ impl Dock {
 
     /// Capture lost mid-drag (e.g. Alt+Tab): put everything back.
     pub fn cancel_drag(&mut self) {
+        self.unpress();
         self.widget_lost_mouse();
         if let Some((_, _, true)) = self.status.as_mut().and_then(|s| s.tray_drag.take()) {
             if let Some(st) = self.status.as_mut() {
@@ -2979,6 +3577,7 @@ impl Dock {
     }
 
     fn start_drag(&mut self, item: usize) {
+        self.unpress();
         // Follow the mouse directly (no easing lag) and allow drawing anywhere in the window.
         let slot = self.items[item].slot.clone();
         let _ = slot.SetImplicitAnimations(None::<&ImplicitAnimationCollection>);
@@ -2991,6 +3590,11 @@ impl Dock {
             }
         }
         self.tooltip.label_for = None;
+        self.set_whole_region();
+    }
+
+    /// The whole window shows and takes the mouse.
+    fn set_whole_region(&self) {
         let m = self.metrics();
         unsafe {
             let area = self.physical(RECT{left:0,top:0,right:self.win_w as i32,bottom:(m.win_h+self.margin_px()) as i32});
@@ -3031,6 +3635,7 @@ impl Dock {
         self.update_folder_preview(d);
         self.pointer.drag = Some(d);
         self.apply(None);
+        self.remove_tag(d);
     }
 
     fn end_drag_visuals(&mut self, item: usize) {
@@ -3100,7 +3705,6 @@ impl Dock {
             self.set_hover_region();
         }
         self.hide_preview();
-        let recyclable = may.recycle && crate::filedrop::recyclable(items);
         let pinnable = may.pin && self.cfg.behavior.drag_to_pin && items.iter().any(|d| crate::filedrop::pin_for(d).is_some());
         // Where everything would be without the gap: what's under the mouse mustn't change
         // because the gap opened (the bin sliding under it would turn a pin into recycling).
@@ -3109,7 +3713,7 @@ impl Dock {
         self.pointer.file_drop = held;
         let m = self.metrics();
         let bin = self.items.iter().position(|it| it.bin);
-        let over_bin = recyclable
+        let over_bin = may.recycle
             && bin.is_some_and(|b| (x - steady.centers[b]).abs() <= m.base * steady.scales[b] / 2.0 + m.gap / 2.0);
         // Anywhere over the apps (not the widgets or the clock) pins it.
         let over_apps = x >= steady.left && x <= steady.right;
@@ -3140,7 +3744,7 @@ impl Dock {
     /// where the mouse is just before a drop): pinned where the gap was, or recycled on the bin.
     pub fn drop_here(&mut self, items: &[Dropped], may: Allowed) -> DropAction {
         let shown = self.pointer.file_drop.take().unwrap_or_default();
-        let action = if shown.bin && may.recycle && crate::filedrop::recyclable(items) {
+        let action = if shown.bin && may.recycle {
             crate::filedrop::recycle(items.iter().map(|d| d.parsing.clone()).collect(), self.hwnd);
             DropAction::Recycle
         } else if let Some(spot) = shown.gap.filter(|_| may.pin && self.cfg.behavior.drag_to_pin) {
@@ -3282,7 +3886,7 @@ impl Dock {
                 if apps::requires_tray_activation(&exe) {
                     if !opened_from_tray {
                         unsafe {
-                            MessageBoxW(self.hwnd, w!("BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings."), w!("Couldn’t reopen BitChord"), MB_OK | MB_ICONINFORMATION);
+                            MessageBoxW(self.hwnd, &windows::core::HSTRING::from(crate::lang::t("BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings.")), &windows::core::HSTRING::from(crate::lang::t("Couldn’t reopen BitChord")), MB_OK | MB_ICONINFORMATION);
                         }
                     }
                     return;
@@ -3354,7 +3958,7 @@ impl Dock {
         if unsafe { IsIconic(hwnd) }.as_bool() {
             let local = || {
                 (unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) } == self.hmon)
-                    .then(|| self.icon_rect_for(hwnd).map(|r| (r, self.hwnd))).flatten()
+                    .then(|| self.icon_rect(hwnd, if crate::minanim::genie() { &self.layout } else { &self.rest }).map(|r| (r, self.hwnd))).flatten()
             };
             if let Some((r, dock)) = local().or_else(|| restore_spot(hwnd)) {
                 if crate::minanim::restore(&self.gfx.engine(), hwnd, r, dock) {
@@ -3417,6 +4021,7 @@ impl Dock {
             }
         }
         it.looping = repeat;
+        it.hops = (!repeat && crate::motion::soft()).then_some(it.windows.len());
         if !repeat { self.on_bounce_timer(); }
     }
 
@@ -3448,7 +4053,7 @@ impl Dock {
         const DISSOLVE: usize = 2;
         const MEMBER: usize = 10;
         let folder = self.cfg.pinned[index].clone();
-        let name = if folder.name.is_empty() { "Folder" } else { &folder.name };
+        let name = if folder.name.is_empty() { crate::lang::t("Folder") } else { &folder.name };
         let mut entries = vec![Entry::FolderTitle(name.to_string())];
         let mut move_items = Vec::new();
         let appearance = crate::gfx::IconAppearance::from_config(&self.cfg);
@@ -3460,17 +4065,17 @@ impl Dock {
             move_items.push(Entry::item(id + 1, label, Some('\u{E8B7}')));
         }
         if move_items.is_empty() {
-            entries.push(Entry::Label("This folder is empty".into()));
+            entries.push(Entry::Label(crate::lang::t("This folder is empty").into()));
         }
         entries.push(Entry::Separator);
-        entries.push(Entry::field(RENAME, name, "Folder name", Some('\u{E8AC}')));
+        entries.push(Entry::field(RENAME, name, crate::lang::t("Folder name"), Some('\u{E8AC}')));
         if !move_items.is_empty() {
-            entries.push(Entry::group("Move to dock", Some('\u{E8A7}'), move_items));
+            entries.push(Entry::group(crate::lang::t("Move to dock"), Some('\u{E8A7}'), move_items));
         }
-        entries.push(Entry::item(DISSOLVE, "Ungroup folder", Some('\u{E8A9}')));
+        entries.push(Entry::item(DISSOLVE, crate::lang::t("Ungroup folder"), Some('\u{E8A9}')));
         let mut wr = RECT::default();
         let _ = unsafe { GetWindowRect(self.hwnd, &mut wr) };
-        let centre = self.rest.centers.get(icon).map(|x| wr.left + *x as i32);
+        let centre = self.rest.centers.get(icon).map(|x| crate::gfx::screen_x(self.hwnd, &wr, *x as i32));
         // The flyout already shows the members. Keep the glass tile in place, but avoid
         // showing a second copy of its thumbnails while the menu is open.
         let key = self.items.get(icon).map(|item| item.key.clone());
@@ -3515,9 +4120,10 @@ impl Dock {
                     false
                 } else {
                     let gap = if let Some(at) = drop {
-                        let x = (at.x - wr.left) as f32 - self.rest_offset().X;
+                        let x = self.local(crate::gfx::local_x(self.hwnd, &wr, at.x) as f32, (at.y - wr.top) as f32).0 - self.rest_offset().X;
                         let plate = self.glass_rect();
-                        if at.y < plate.top || at.y >= plate.bottom || x < self.rest.outer_left || x > self.rest.outer_right {
+                        let across = if self.cfg.layout.dock_edge.side() { at.x >= plate.left && at.x < plate.right } else { at.y >= plate.top && at.y < plate.bottom };
+                        if !across || x < self.rest.outer_left || x > self.rest.outer_right {
                             None
                         } else {
                             Some(drop_gap(&self.items, &self.rest, x))
@@ -3542,10 +4148,11 @@ impl Dock {
                 if !self.cfg.animation.reduce_motion && !crate::motion::reduced() && self.cfg.dock_ms() > 0 {
                     let (icon_y, _, _) = self.rows();
                     let base = self.metrics().base;
-                    let folder_x = centre.map_or(self.win_w / 2.0, |x| (x - wr.left) as f32);
+                    let folder_x = centre.map_or(self.win_w / 2.0, |x| crate::gfx::local_x(self.hwnd, &wr, x) as f32);
                     let offset = self.rest_offset();
                     let (origin_x, origin_y) = drop.map_or((folder_x, icon_y - base * 0.24), |p| {
-                        ((p.x - wr.left) as f32 - offset.X, (p.y - wr.top) as f32 - offset.Y - base / 2.0)
+                        let (x, y) = self.local(crate::gfx::local_x(self.hwnd, &wr, p.x) as f32, (p.y - wr.top) as f32);
+                        (x - offset.X, y - offset.Y - base / 2.0)
                     });
                     let c = self.gfx.compositor.clone();
                     let duration = self.cfg.dock_ms();
@@ -3590,11 +4197,21 @@ impl Dock {
         }
         // Asked for from the hidden icons (the dock's own icon is one of them): above their panel,
         // which would otherwise be covered.
-        let over = crate::overflow::panel().filter(|r| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom);
-        let place = if let Some(panel) = over {
-            let half = (20.0 * m.s) as i32;
-            crate::menu::grow_from(RECT { left: pt.x - half, top: pt.y - half, right: pt.x + half, bottom: pt.y + half });
-            Place::Above { centre_x: pt.x, bottom: panel.top - (10.0 * m.s) as i32 }
+        let button = crate::tray::own_button();
+        let over = crate::overflow::panel().filter(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom);
+        let place = if let Some((panel, hangs)) = over {
+            let gap = (10.0 * m.s) as i32;
+            if hangs {
+                let half = (20.0 * m.s) as i32;
+                crate::menu::grow_from(RECT { left: pt.x - half, top: pt.y - half, right: pt.x + half, bottom: pt.y + half });
+                Place::Below { centre_x: pt.x, top: panel.bottom + gap }
+            } else {
+                Place::Above { centre_x: pt.x, bottom: panel.top - gap }
+            }
+        } else if let Some(r) = button.filter(|r| crate::topbar::holds(*r)) {
+            // From the dock's icon in the bar at the top, or from the hidden icons there.
+            crate::menu::grow_from(r);
+            Place::Below { centre_x: (r.left + r.right) / 2, top: r.bottom + (r.bottom - r.top) / 3 }
         } else if self.cfg.layout.dock_edge.side() {
             let left = self.cfg.layout.dock_edge == config::Edge::Left;
             let mut anchor = self.glass_rect();
@@ -3603,7 +4220,8 @@ impl Dock {
             Place::Side {anchor,left}
         } else { Place::Above { centre_x: centre_x.unwrap_or(pt.x), bottom: dock_top - (10.0 * m.s) as i32 } };
         let (engine, hwnd) = (self.gfx.engine(), self.hwnd);
-        crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
+        let hidden = over.and_then(|_| crate::overflow::button());
+        let picked = crate::menu::run_with(&engine, hwnd, entries, place, &mut |ev| match ev {
             // The clock keeps ticking while the menu is open.
             Event::Timer(id) if id == TIMER_STATUS => {
                 unsafe {
@@ -3618,6 +4236,15 @@ impl Dock {
                 Reply::Handled
             }
             // So does the glass (and a return waiting for its first new picture finishes).
+            Event::Frame(generation) => {
+                self.on_flow_frame(generation);
+                Reply::Handled
+            }
+            Event::Timer(id) if id == TIMER_LIVELY => {
+                unsafe { let _ = KillTimer(hwnd, id); }
+                self.on_lively();
+                Reply::Handled
+            }
             Event::Glass => {
                 self.on_liquid_frame();
                 Reply::Handled
@@ -3639,7 +4266,10 @@ impl Dock {
                 let cfg = self.cfg.clone();
                 let Some(w) = self.strip.slots.get_mut(i) else { return Reply::Handled };
                 w.widget.update(&cfg.widgets);
-                let entries = w.widget.list(true);
+                let entries = match PANEL_PICK.get() {
+                    Some(_) => self.panel_entries(i),
+                    None => self.strip.slots[i].widget.list(true),
+                };
                 // The widget under the list too.
                 if self.redraw_widget(i) {
                     self.relayout_islands();
@@ -3651,7 +4281,12 @@ impl Dock {
                 None => Reply::Pass,
             },
             _ => Reply::Pass,
-        })
+        });
+        // (Opened from this menu, the settings go back to the button of the hidden icons.)
+        if let Some(button) = hidden.filter(|_| picked.is_some()) {
+            crate::settings::belongs_to(button);
+        }
+        picked
     }
 
     /// Not Another Dock's tray icon was clicked: the dock comes up (if hidden) with its own menu
@@ -3696,30 +4331,34 @@ impl Dock {
         const BIN_EMPTY: usize = 24;
         const BIN_HIDE: usize = 25;
         const RESTORE_PINS: usize = 26;
+        const KEYBOARD: usize = 27;
 
         /// The dock's own menu (right-click on empty space), showing the current settings.
         fn dock_entries(d: &Dock) -> Vec<crate::menu::Entry> {
             use crate::menu::Entry;
             let mut e = Vec::new();
-            e.push(Entry::item(CUSTOMIZE, "Settings", Some('\u{E713}')));
+            e.push(Entry::item(CUSTOMIZE, crate::lang::t("Settings"), Some('\u{E713}')));
+            e.push(Entry::item(KEYBOARD, crate::lang::t(crate::a11y::words::USE_WITH_KEYBOARD), Some('\u{E765}')));
             e.push(Entry::Separator);
             if !d.cfg.recovered_pins.is_empty() {
-                e.push(Entry::item(RESTORE_PINS, "Restore missing pins", None));
+                e.push(Entry::item(RESTORE_PINS, crate::lang::t("Restore missing pins"), None));
             }
-            e.push(Entry::switch(AUTOHIDE, "Auto-hide dock", d.cfg.behavior.auto_hide));
-            e.push(Entry::switch(SMART, "Only when a window is in the way", d.cfg.behavior.smart_hide).enabled(d.cfg.behavior.auto_hide).indented());
-            e.push(Entry::switch(HIDE_TASKBAR, "Hide Windows taskbar", d.cfg.behavior.hide_taskbar));
-            e.push(Entry::switch(PREVIEWS, "Window previews", d.cfg.previews.window_previews));
-            e.push(Entry::switch(LAMP, "Magic-lamp minimize", d.cfg.animation.magic_lamp));
-            e.push(Entry::switch(STATUS, "Clock and tray", d.cfg.status.status_area));
+            e.push(Entry::switch(AUTOHIDE, crate::lang::t("Auto-hide dock"), d.cfg.behavior.auto_hide));
+            e.push(Entry::switch(SMART, crate::lang::t("Only when a window is in the way"), d.cfg.behavior.smart_hide).enabled(d.cfg.behavior.auto_hide).indented());
+            e.push(Entry::switch(HIDE_TASKBAR, crate::lang::t("Hide Windows taskbar"), d.cfg.behavior.hide_taskbar));
+            e.push(Entry::switch(PREVIEWS, crate::lang::t("Window previews"), d.cfg.previews.window_previews));
+            e.push(Entry::switch(LAMP, crate::lang::t("Magic-lamp minimize"), d.cfg.animation.magic_lamp));
+            if !d.cfg.bar() {
+                e.push(Entry::switch(STATUS, crate::lang::t("Clock and tray"), d.cfg.status.status_area));
+            }
             if cfg!(feature = "store") {
-                e.push(Entry::item(STARTUP, "Windows startup settings", Some('\u{E7E8}')));
+                e.push(Entry::item(STARTUP, crate::lang::t("Windows startup settings"), Some('\u{E7E8}')));
             } else {
-                e.push(Entry::switch(STARTUP, "Start with Windows", startup_enabled()));
+                e.push(Entry::switch(STARTUP, crate::lang::t("Start with Windows"), startup_enabled()));
             }
             e.push(Entry::Separator);
-            e.push(Entry::item(RESTART, "Restart Not Another Dock", Some('\u{E72C}')));
-            e.push(Entry::item(QUIT, "Quit Not Another Dock", Some('\u{E7E8}')));
+            e.push(Entry::item(RESTART, crate::lang::t("Restart Not Another Dock"), Some('\u{E72C}')));
+            e.push(Entry::item(QUIT, crate::lang::t("Quit Not Another Dock"), Some('\u{E7E8}')));
             e
         }
 
@@ -3785,16 +4424,16 @@ impl Dock {
             if let Some(i) = item.filter(|&i| self.items[i].bin) {
                 // The Recycle Bin's own menu.
                 let full = crate::filedrop::bin_full().unwrap_or(true);
-                e.push(Entry::Header("Recycle Bin".into()));
-                e.push(Entry::item(OPEN, "Open", Some('\u{E8A7}')));
-                e.push(Entry::Item { id: BIN_EMPTY, text: "Empty Recycle Bin".into(), glyph: Some('\u{E74D}'), mark: crate::menu::Mark::None, enabled: full, indent: false });
+                e.push(Entry::Header(crate::lang::t("Recycle Bin").into()));
+                e.push(Entry::item(OPEN, crate::lang::t("Open"), Some('\u{E8A7}')));
+                e.push(Entry::Item { id: BIN_EMPTY, text: crate::lang::t("Empty Recycle Bin").into(), glyph: Some('\u{E74D}'), mark: crate::menu::Mark::None, enabled: full, indent: false });
                 e.push(Entry::Separator);
-                e.push(Entry::item(BIN_HIDE, "Remove from dock", Some('\u{E77A}')));
+                e.push(Entry::item(BIN_HIDE, crate::lang::t("Remove from dock"), Some('\u{E77A}')));
                 let mut wr = RECT::default();
                 unsafe {
                     let _ = GetWindowRect(self.hwnd, &mut wr);
                 }
-                centre = self.rest.centers.get(i).map(|c| wr.left + *c as i32);
+                centre = self.rest.centers.get(i).map(|c| crate::gfx::screen_x(self.hwnd, &wr, *c as i32));
             } else if let Some(i) = item {
                 let it = &self.items[i];
                 let n = it.windows.len();
@@ -3836,33 +4475,39 @@ impl Dock {
                         tasks.push(t);
                     }
                     if !links.is_empty() {
-                        e.push(Entry::group("Frequent and recent", Some('\u{E81C}'), links));
+                        e.push(Entry::group(crate::lang::t("Frequent and recent"), Some('\u{E81C}'), links));
                     }
                 }
-                e.push(Entry::item(OPEN, if n > 0 { "New window" } else { "Open" }, Some(if n > 0 { '\u{E78B}' } else { '\u{E8A7}' })));
+                e.push(Entry::item(OPEN, if n > 0 { crate::lang::t("New window") } else { crate::lang::t("Open") }, Some(if n > 0 { '\u{E78B}' } else { '\u{E8A7}' })));
                 if it.pin_index.is_some() {
-                    e.push(Entry::item(UNPIN, "Unpin from dock", Some('\u{E77A}')));
+                    e.push(Entry::item(UNPIN, crate::lang::t("Unpin from dock"), Some('\u{E77A}')));
                 } else {
-                    e.push(Entry::item(PIN, "Keep in dock", Some('\u{E718}')));
+                    e.push(Entry::item(PIN, crate::lang::t("Keep in dock"), Some('\u{E718}')));
                 }
                 if n > 0 {
-                    let text = if n == 1 { "Close window".to_string() } else { format!("Close all {n} windows") };
+                    let text = if n == 1 { crate::lang::t("Close window").to_string() } else { crate::lang::tf("Close all {n} windows", &[&(n)]) };
                     e.push(Entry::Separator);
                     e.push(Entry::item(CLOSE, &text, Some('\u{E8BB}')));
                     if self.cfg.previews.end_task {
-                        e.push(Entry::item(END_TASK, "End task", Some('\u{E733}')));
+                        e.push(Entry::item(END_TASK, crate::lang::t("End task"), Some('\u{E733}')));
                     }
                 }
                 let mut wr = RECT::default();
                 unsafe {
                     let _ = GetWindowRect(self.hwnd, &mut wr);
                 }
-                centre = self.rest.centers.get(i).map(|c| wr.left + *c as i32);
+                centre = self.rest.centers.get(i).map(|c| crate::gfx::screen_x(self.hwnd, &wr, *c as i32));
             } else {
                 e = dock_entries(self);
             }
             // The dock's own menu stays open while its switches and choices are flipped.
-            let keep: Option<fn(&mut Dock, usize) -> Option<Vec<Entry>>> = if item.is_none() { Some(|d, k| toggle(d, k).then(|| dock_entries(d))) } else { None };
+            let keep: Option<fn(&mut Dock, usize) -> Option<Vec<Entry>>> = if item.is_none() { Some(|d, k| {
+                toggle(d, k).then(|| if d.cfg.glass().liquid { crate::menu::titled(dock_entries(d), |_| true) } else { dock_entries(d) })
+            }) } else { None };
+            if self.cfg.glass().liquid {
+                // (Tasks are named by their app.)
+                e = crate::menu::titled(e, |id| id < TASK0);
+            }
             let picked = self.run_menu(e, centre, keep);
             if !self.pointer.hovering {
                 self.schedule_tuck();
@@ -3881,25 +4526,17 @@ impl Dock {
                     self.rebuild();
                 }
             }
-            (PIN, Some(i)) => {
-                let it = &self.items[i];
-                let entry = PinnedApp { name: it.name.clone(), path: it.launch.clone(), args: it.args.clone(), ..PinnedApp::default() };
-                if self.edit_config(|cfg| cfg.pinned.push(entry)) {
-                    self.refresh();
-                }
-            }
-            (UNPIN, Some(i)) => {
-                if let Some(p) = self.items[i].pin_index {
-                    if p < self.cfg.pinned.len() && self.edit_config(|cfg| { cfg.pinned.remove(p); }) {
-                        self.refresh();
-                    }
-                }
-            }
+            (PIN, Some(i)) => self.pin(i),
+            (UNPIN, Some(i)) => self.unpin(i),
             (CLOSE, Some(i)) => self.items[i].windows.iter().for_each(|w| apps::close(*w)),
             (END_TASK, Some(i)) => {
                 apps::end_task(&self.items[i].windows);
             }
             (CUSTOMIZE, _) => crate::settings::open(&self.gfx.engine()),
+            // (Once the menu has gone.)
+            (KEYBOARD, _) => unsafe {
+                let _ = PostMessageW(crate::controller(), crate::a11y::WM_APP_TO_DOCK, WPARAM(0), LPARAM(0));
+            },
             (k, None) if toggle(self, k) => {}
             (QUIT, _) => unsafe { PostQuitMessage(0) },
             (RESTART, _) => unsafe {
@@ -3908,6 +4545,45 @@ impl Dock {
             },
             _ => {}
         }
+    }
+
+    fn pin(&mut self, i: usize) {
+        let it = &self.items[i];
+        let entry = PinnedApp { name: it.name.clone(), path: it.launch.clone(), args: it.args.clone(), ..PinnedApp::default() };
+        if self.edit_config(|cfg| cfg.pinned.push(entry)) {
+            self.refresh();
+        }
+    }
+
+    fn unpin(&mut self, i: usize) {
+        if let Some(p) = self.items[i].pin_index {
+            if p < self.cfg.pinned.len() && self.edit_config(|cfg| { cfg.pinned.remove(p); }) {
+                self.refresh();
+            }
+        }
+    }
+
+    // For the top bar's menus.
+
+    fn item_of(&self, w: HWND) -> Option<usize> {
+        self.items.iter().position(|i| i.windows.contains(&w))
+    }
+
+    pub fn app_of(&self, w: HWND) -> Option<(String, bool, Vec<HWND>)> {
+        self.item_of(w).map(|i| &self.items[i]).map(|i| (i.name.clone(), i.pin_index.is_some(), i.windows.clone()))
+    }
+
+    pub fn open_app_of(&mut self, w: HWND) -> bool {
+        self.item_of(w).map(|i| self.launch(i)).is_some()
+    }
+
+    pub fn keep_app_of(&mut self, w: HWND, keep: bool) -> bool {
+        self.item_of(w).map(|i| if keep { self.pin(i) } else { self.unpin(i) }).is_some()
+    }
+
+    pub fn toggle_auto_hide(&mut self) {
+        self.reload_config();
+        self.set_auto_hide(!self.cfg.behavior.auto_hide);
     }
 
     /// Applies an edit only after it has reached disk.
@@ -4009,8 +4685,7 @@ impl Dock {
         if let Some(tint) = &self.visuals.tint { tint.SetColor(color(cfg.glass().tint))?; }
         let scale = v3(ratio, height, 1.);
         for w in &self.strip.slots {
-            w.sprite.SetScale(scale)?;
-            w.ghost.SetScale(scale)?;
+            for v in w.content() { v.SetScale(scale)?; }
         }
         if let Some(st) = &self.status {
             st.sprite.SetScale(scale)?;
@@ -4031,6 +4706,7 @@ impl Dock {
                 // These affect the next interaction, not the resting layout.
                 "magnification" | "animation_ms" | "anim_speed" => {
                     crate::motion::apply(&cfg.animation);
+                    crate::motion::set_soft(cfg.glass().liquid);
                     return;
                 }
                 "background_opacity" | "liquid_dark" => {
@@ -4042,7 +4718,8 @@ impl Dock {
                 }
                 "liquid_blur" | "liquid_vivid" => {
                     if let Some(liquid) = self.visuals.liquid.as_mut() {
-                        liquid.set_look(cfg.appearance.liquid_blur, cfg.appearance.liquid_vivid);
+                        let look = cfg.glass();
+                        liquid.set_look(cfg.appearance.liquid_blur, cfg.appearance.liquid_vivid, look.liquid && look.light);
                         liquid.redraw();
                         self.cfg.clone_from(cfg);
                         return;
@@ -4060,7 +4737,56 @@ impl Dock {
             return;
         }
         let finish = self.visuals.live.take().is_some();
+        // A widget's width slider: its picture is drawn at the new width at once, so its glass,
+        // the apps and the clock have to be there at once too, as when its edge is dragged.
+        // Gliding after each step of the slider, they'd trail behind and cut it off.
+        let sizing = key.starts_with("width:");
+        if sizing {
+            crate::widgets::set_resize_held(true);
+        }
         self.apply_values(cfg, finish);
+        if sizing {
+            crate::widgets::set_resize_held(false);
+        }
+    }
+
+    /// The background before this one has faded out.
+    pub fn faded(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_FADED);
+        }
+        if let Some(l) = self.visuals.leaving.take() {
+            let _ = self.gfx.root.Children().and_then(|c| c.Remove(&l.ghost));
+        }
+        if let Some(whole) = &self.visuals.whole {
+            let _ = whole.StopAnimation(h!("Opacity"));
+            let _ = whole.StopAnimation(h!("Offset"));
+            let _ = whole.SetOpacity(1.0);
+            let _ = whole.SetOffset(v3(0.0, 0.0, 0.0));
+        }
+    }
+
+    /// The dock as it was fades into the new one. With another width (widgets that moved up to the
+    /// bar) both glide along, so the apps' icons stay on top of each other all the way.
+    fn fade_over(&self) -> Result<()> {
+        let (Some(l), Some(whole)) = (&self.visuals.leaving, &self.visuals.whole) else { return Ok(()) };
+        self.gfx.cross_fade(&l.ghost.cast()?, &[&whole.cast()?])?;
+        let by = (self.rest.left + self.rest.right) / 2.0 - l.middle;
+        if by.abs() >= 1.0 {
+            let c = &self.gfx.compositor;
+            let ease = c.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(0.2, 1.0))?;
+            let glide = |v: &ContainerVisual, from: f32, to: f32| -> Result<()> {
+                let a = c.CreateVector3KeyFrameAnimation()?;
+                a.InsertKeyFrame(0.0, v3(from, 0.0, 0.0))?;
+                a.InsertKeyFrameWithEasingFunction(1.0, v3(to, 0.0, 0.0), &ease)?;
+                a.SetDuration(ms(crate::gfx::CROSS_FADE_MS))?;
+                v.StartAnimation(h!("Offset"), &a)
+            };
+            glide(whole, -by, 0.0)?;
+            glide(&l.ghost, 0.0, by)?;
+        }
+        unsafe { SetTimer(self.hwnd, TIMER_FADED, crate::gfx::CROSS_FADE_MS + 60, None) };
+        Ok(())
     }
 
     pub fn apply_config(&mut self, cfg: &Config, text: &str) {
@@ -4076,6 +4802,7 @@ impl Dock {
         let mut before = std::mem::replace(&mut self.cfg, cfg.clone());
         let cfg = &self.cfg;
         crate::motion::apply(&cfg.animation);
+        crate::motion::set_soft(cfg.glass().liquid);
         crate::minanim::set_enabled(cfg.lamp());
         crate::minanim::set_style(&cfg.animation.lamp_style, cfg.layout.dock_edge);
         crate::preview::set_title_style(cfg.previews.preview_title_size, cfg.previews.preview_title_bold);
@@ -4108,6 +4835,7 @@ impl Dock {
             || before.layout.only_this_display_apps != cfg.layout.only_this_display_apps;
         let widgets = before.widgets_differ(cfg);
         let clock = before.status.clock_seconds != cfg.status.clock_seconds
+            || before.status.keyboard_language != cfg.status.keyboard_language
             || before.status.stack_status_icons != cfg.status.stack_status_icons;
         let visibility = before.behavior.smart_hide != cfg.behavior.smart_hide || before.behavior.auto_hide_delay_ms != cfg.behavior.auto_hide_delay_ms
             || before.behavior.hide_in_fullscreen != cfg.behavior.hide_in_fullscreen;
@@ -4206,6 +4934,7 @@ impl Item {
         }
         self.looping = false;
         self.bounce_until = None;
+        self.hops = None;
         if let Some(overlay) = self.bounce_window.take() {
             let _ = self.sprite.SetIsVisible(true);
             drop(overlay);
@@ -4230,7 +4959,9 @@ fn bounce_axis(c: &Compositor, sprite: &SpriteVisual, base: f32, rest: Vector3, 
     if until.is_some_and(|end| now < end) {
         return Ok(());
     }
-    let (frames, total) = crate::motion::bounce_path(base);
+    // With liquid glass, a starting app hops evenly until its window shows.
+    let hops = !repeat && crate::motion::soft();
+    let (frames, total) = if hops { (crate::motion::hop_path(base), crate::motion::ms_dock(crate::motion::HOP_MS) as f32) } else { crate::motion::bounce_path(base) };
     let duration = total.round() as u32;
     let linear = c.CreateLinearEasingFunction()?;
     // Keep the original resting position even if a previous animation moved the sprite.
@@ -4239,12 +4970,13 @@ fn bounce_axis(c: &Compositor, sprite: &SpriteVisual, base: f32, rest: Vector3, 
     let up = c.CreateVector3KeyFrameAnimation()?;
     let squash = c.CreateVector3KeyFrameAnimation()?;
     for &(t, y, sx, sy) in &frames {
-        up.InsertKeyFrameWithEasingFunction(t, if side {v3(rest.X+y*0.58,rest.Y,rest.Z)} else {v3(rest.X, rest.Y + y, rest.Z)}, &linear)?;
+        up.InsertKeyFrameWithEasingFunction(t, if side {v3(rest.X,rest.Y+y*0.58,rest.Z)} else {v3(rest.X, rest.Y + y, rest.Z)}, &linear)?;
         squash.InsertKeyFrameWithEasingFunction(t, v3(sx, sy, 1.0), &linear)?;
     }
     for a in [&up, &squash] {
         a.SetDuration(ms(duration))?;
         if repeat { a.SetIterationBehavior(AnimationIterationBehavior::Forever)?; }
+        if hops { a.SetIterationCount(crate::motion::HOPS_MOST)?; }
         a.SetStopBehavior(AnimationStopBehavior::SetToFinalValue)?;
     }
     sprite.StartAnimation(&HSTRING::from("Offset"), &up)?;
@@ -4252,7 +4984,8 @@ fn bounce_axis(c: &Compositor, sprite: &SpriteVisual, base: f32, rest: Vector3, 
         let _ = sprite.StopAnimation(&HSTRING::from("Offset"));
         return Err(error);
     }
-    *until = (!repeat).then(|| now + std::time::Duration::from_millis(u64::from(duration)));
+    let times = if hops { crate::motion::HOPS_MOST as u64 } else { 1 };
+    *until = (!repeat).then(|| now + std::time::Duration::from_millis(u64::from(duration) * times));
     Ok(())
 }
 
@@ -4338,7 +5071,7 @@ impl ItemSpec {
         ItemSpec {
             // Keyed by path (not position) so a reordered icon keeps its visual and glides.
             key: format!("pin:{}", p.path.to_lowercase()),
-            name: if p.name.is_empty() && crate::folders::is_folder(p) { "Folder".into() } else if p.name.is_empty() { p.path.clone() } else { p.name.clone() },
+            name: if p.name.is_empty() && crate::folders::is_folder(p) { crate::lang::t("Folder").into() } else if p.name.is_empty() { p.path.clone() } else { p.name.clone() },
             launch: p.path.clone(),
             args: p.args.clone(),
             icon_paths,
@@ -4401,20 +5134,77 @@ fn bind<T: Interface>(c: &Compositor, target: &T, property: &str, expr: &str, re
     target.cast::<CompositionObject>()?.StartAnimation(&HSTRING::from(property), &ex)
 }
 
-/// A widget's new picture coming in as its `f.P` goes from 0 to 1, and the one before going.
-const TAKEOVER_IN: &str = "Clamp(f.P * 1.6, 0, 1)";
-const TAKEOVER_OUT: &str = "1 - Clamp(f.P * 1.6, 0, 1)";
+/// How big an icon is `away` px from the mouse.
+fn grown(away: f32, range: f32, mag: f32) -> f32 {
+    let t = (away.abs() / range.max(1.0)).min(1.0);
+    1.0 + (mag - 1.0) * (0.5 + 0.5 * (std::f32::consts::PI * t).cos())
+}
 
-/// The new picture slides in from `f.D` px away (below if more than zero) as the one before
-/// slides off the other way. Both follow the same `f.P`, so swapping which brush is which
-/// mid-way carries on smoothly.
-fn bind_takeover(c: &Compositor, incoming: &CompositionSurfaceBrush, outgoing: &CompositionSurfaceBrush, fx: &CompositionPropertySet, side:bool) -> Result<()> {
-    if side {
-        bind(c,incoming,"Offset","Vector2(f.D * (1 - f.P), 0)",&[("f",fx)])?;
-        return bind(c,outgoing,"Offset","Vector2(-f.D * f.P, 0)",&[("f",fx)]);
+/// How much wider icons `base` wide with their middles at `centers` get at most, wherever the mouse is.
+fn most_growth(centers: &[f32], base: f32, range: f32, mag: f32) -> f32 {
+    if mag <= 1.0 {
+        return 0.0;
     }
-    bind(c, incoming, "Offset", "Vector2(0, f.D * (1 - f.P))", &[("f", fx)])?;
-    bind(c, outgoing, "Offset", "Vector2(0, -f.D * f.P)", &[("f", fx)])
+    let at = |mouse: f32| centers.iter().map(|c| (grown(mouse - c, range, mag) - 1.0) * base).sum::<f32>();
+    centers.iter().copied().chain(centers.windows(2).map(|p| (p[0] + p[1]) / 2.0)).map(at).fold(0.0, f32::max)
+}
+
+/// How much of a dock `width` wide its widgets leave free for icons that grow by `growth` px (no
+/// more than a tenth: on a full dock the icons then grow less, instead of the widgets going).
+fn room_to_grow(growth: f32, width: f32) -> f32 {
+    growth.min(width * 0.1).ceil()
+}
+
+/// The most the icons can grow (up to `mag`) when that takes `growth` px and there are `room`.
+fn fitting_mag(mag: f32, growth: f32, room: f32) -> f32 {
+    if growth <= room || growth <= 0.0 { mag } else { 1.0 + (mag - 1.0) * (room / growth).clamp(0.0, 1.0) }
+}
+
+#[test]
+fn icons_grow_only_as_far_as_theres_room() {
+    let centers: Vec<f32> = (0..9).map(|i| 24.0 + i as f32 * 56.0).collect();
+    let growth = most_growth(&centers, 48.0, 140.0, 2.0);
+    assert!(growth > 48.0 && growth < 9.0 * 48.0, "{growth}");
+    assert_eq!(most_growth(&centers, 48.0, 140.0, 1.0), 0.0);
+    assert_eq!(fitting_mag(2.0, growth, growth + 1.0), 2.0);
+    let less = fitting_mag(2.0, growth, growth / 3.0);
+    assert!((most_growth(&centers, 48.0, 140.0, less) - growth / 3.0).abs() < 0.5);
+    assert_eq!(fitting_mag(2.0, growth, -5.0), 1.0);
+}
+
+#[test]
+fn a_full_dock_on_a_small_screen_stays_on_it() {
+    // Widgets on both sides take all but the room to grow, whatever the icons' size and number.
+    for (base, icons) in [(36.0, 5), (48.0, 9), (64.0, 12)] {
+        let centers: Vec<f32> = (0..icons).map(|i| base / 2.0 + i as f32 * (base + 8.0)).collect();
+        for mag in [1.0, 1.25, 1.6, 2.5, 4.0] {
+            let range = 2.5 * (base + 8.0);
+            let free = room_to_grow(most_growth(&centers, base, range, mag), 1366.0);
+            let mag = fitting_mag(mag, most_growth(&centers, base, range, mag), free);
+            assert!(most_growth(&centers, base, range, mag) <= free + 0.5, "{base} {icons} {mag}");
+        }
+    }
+}
+
+/// How much a widget's new picture shows as it takes over, and the one before. One fades into the
+/// other as `f.P` goes from 0 to 1, unless they slide (`f.T` isn't 0): then both show in full.
+const TAKEOVER_IN: &str = "(f.T == 0) ? Clamp(f.P * 1.6, 0, 1) : 1";
+const TAKEOVER_OUT: &str = "(f.T == 0) ? (1 - Clamp(f.P * 1.6, 0, 1)) : ((Abs(f.Y) > 0.01) ? 1 : 0)";
+
+/// How much of what it stands on shows (it comes in with the widget, and stays as pictures change).
+const GROUND_IN: &str = "f.B";
+
+/// Where a sliding widget's pictures are: the new one `f.Y` px from its place, going to 0, and
+/// the one before right behind it, `f.T` px away (above if more than zero), like a list turned by
+/// the wheel. They never lie over each other.
+pub(crate) const SLIDE_IN: &str = "f.Y";
+pub(crate) const SLIDE_OUT: &str = "f.Y - f.T";
+
+fn bind_takeover(c: &Compositor, incoming: &CompositionSurfaceBrush, outgoing: &CompositionSurfaceBrush, fx: &CompositionPropertySet, side: bool) -> Result<()> {
+    for (brush, at) in [(incoming, SLIDE_IN), (outgoing, SLIDE_OUT)] {
+        bind(c, brush, "Offset", &if side { format!("Vector2({at}, 0)") } else { format!("Vector2(0, {at})") }, &[("f", fx)])?;
+    }
+    Ok(())
 }
 
 /// Writes a live value immediately (shown on the next frame).
@@ -4498,6 +5288,23 @@ fn glide_on(c: &Compositor, p: &CompositionPropertySet, name: &str, last: &mut f
         snap(p, name, last, v);
     }
 }
+
+/// How near the top of its window an icon dragged off the dock stops, leaving room for "Remove".
+fn remove_room(s: f32) -> f32 {
+    34.0 * s
+}
+
+/// How long an icon's place waits for its picture, and how long the picture takes to come in.
+const ART_WAIT: std::time::Duration = std::time::Duration::from_millis(2000);
+const ART_IN_MS: u32 = 120;
+/// How much smaller an icon is drawn while held down, and how long it takes to get there.
+const DIP: f32 = 0.14;
+const PRESS_MS: u32 = 90;
+/// How long something takes to leave in the Windows looks, on Windows' own curve for that, and
+/// the size it's at when it's gone.
+const EXIT_MS: u32 = 167;
+const EXIT_CURVE: ((f32, f32), (f32, f32)) = ((0.7, 0.0), (1.0, 0.5));
+const LEFT_SIZE: f32 = 0.6;
 
 /// The spring things on the dock slide on (worked out once).
 fn return_ms(dur:u32)->u32 {
@@ -4601,6 +5408,8 @@ thread_local! {
     /// The widget whose right-click menu is open.
     static MENU_WIDGET: std::cell::Cell<Option<crate::widgets::WidgetId>> = const { std::cell::Cell::new(None) };
     /// The widget whose list is open (by its place), kept up to date by `TIMER_LIST`.
+    /// The widget whose list shows (`LIST_WIDGET`) shows as a whole panel, this item large.
+    static PANEL_PICK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static LIST_WIDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
@@ -4625,11 +5434,20 @@ pub fn flyout_dpi(zone: RECT) -> f32 {
         let _ = GetDpiForMonitor(MonitorFromRect(&zone, MONITOR_DEFAULTTONEAREST),
             MDT_EFFECTIVE_DPI, &mut x, &mut y);
     }
-    x.max(96) as f32 / 96.
+    x.max(96) as f32 / 96. * crate::access::text_scale()
+}
+
+/// Whether a panel opens below the button at `zone`, from a bar along the top of the screen: that
+/// one gives its own bottom edge as the limit.
+pub fn opens_down(zone: RECT, limit: i32, screen: RECT) -> bool {
+    limit == zone.bottom && limit < (screen.top + screen.bottom) / 2
 }
 
 pub fn flyout_space(zone: RECT, limit: i32, screen: RECT, dpi: f32) -> (i32, i32) {
     let gap = (10. * dpi).ceil() as i32;
+    if opens_down(zone, limit, screen) {
+        return ((screen.right - screen.left - 2 * gap).max(1), (screen.bottom - limit - 2 * gap).max(1));
+    }
     let width = if limit == screen.bottom && zone.top != limit {
         (screen.right - zone.right).max(zone.left - screen.left)
     } else { screen.right - screen.left };
@@ -4650,9 +5468,12 @@ fn flyouts_reserve_both_margins_and_side_rail() {
 /// Center the panel on the clicked zone, sliding only as far as necessary
 /// to keep it visible. Bottom docks already supply their preferred bounds.
 pub fn flyout_rect(zone: RECT, limit: i32, screen: RECT, margin: i32, normal: RECT) -> RECT {
-    if limit != screen.bottom || zone.top == limit { return normal; }
     let w = normal.right - normal.left;
     let h = normal.bottom - normal.top;
+    if opens_down(zone, limit, screen) {
+        return RECT { top: limit + margin, bottom: limit + margin + h, ..normal };
+    }
+    if limit != screen.bottom || zone.top == limit { return normal; }
     let x = if zone.left + zone.right < screen.left + screen.right {
         zone.right + margin
     } else {
@@ -4662,6 +5483,19 @@ pub fn flyout_rect(zone: RECT, limit: i32, screen: RECT, margin: i32, normal: RE
     let left = crate::gfx::fit(x, screen.left + margin, screen.right - w - margin);
     let top = crate::gfx::fit(y, screen.top + margin, screen.bottom - h - margin);
     RECT { left, top, right: left + w, bottom: top + h }
+}
+
+#[test]
+fn flyouts_from_the_top_bar_open_below_it() {
+    let screen = RECT { left: 0, top: -1080, right: 1920, bottom: 0 };
+    let zone = RECT { left: 1700, top: -1077, right: 1740, bottom: -1050 };
+    assert!(opens_down(zone, zone.bottom, screen));
+    assert_eq!(flyout_space(zone, zone.bottom, screen, 1.), (1900, 1030));
+    let above = RECT { left: 1540, top: -1560, right: 1900, bottom: -1060 };
+    assert_eq!(flyout_rect(zone, zone.bottom, screen, 10, above), RECT { left: 1540, top: -1040, right: 1900, bottom: -540 });
+    // A dock's own buttons keep opening upwards, and a side dock's sideways.
+    let low = RECT { left: 1700, top: -50, right: 1740, bottom: -10 };
+    assert!(!opens_down(low, -60, screen) && !opens_down(low, screen.bottom, screen) && !opens_down(low, low.bottom, screen));
 }
 
 #[test]
@@ -4711,13 +5545,16 @@ fn side_rails_keep_their_reveal_strip_at_the_outer_edge() {
 }
 
 fn widget_scale(cfg: &Config, m: &Metrics) -> f32 {
-    m.s * ((cfg.layout.icon_size + 2. * cfg.layout.padding) / 70.).clamp(0.6, 1.4)
+    m.s * ((cfg.layout.icon_size + 2. * cfg.layout.padding) / 70.).clamp(0.45, 1.4)
 }
 
-fn widget_ctx<'a>(gfx: &'a Gfx, cfg: &'a Config, m: &Metrics, c: &'a Compositor, hover: Option<usize>, pressed: Option<usize>, width: Option<f32>) -> crate::widgets::Ctx<'a> {
-    crate::widgets::Ctx { gfx, c, cfg, h: m.plate_h, s: widget_scale(cfg, m), radius: (cfg.layout.corner_radius * m.s).min(m.plate_h / 2.0), light: cfg.glass().light, hover, pressed, width, preferred_form: None }
+fn widget_ctx<'a>(gfx: &'a Gfx, cfg: &'a Config, m: &Metrics, c: &'a Compositor, id: crate::widgets::WidgetId, hover: Option<usize>, pressed: Option<usize>, width: Option<f32>) -> crate::widgets::Ctx<'a> {
+    crate::widgets::Ctx { gfx, c, cfg, id, h: m.plate_h, s: widget_scale(cfg, m), radius: (cfg.layout.corner_radius * m.s).min(m.plate_h / 2.0), light: cfg.glass().light && !crate::cards::win::chips::on_colour(cfg, id), hover, pressed, width, preferred_form: None }
 }
 
+mod a11y;
+pub(crate) mod pour;
+pub(crate) use a11y::SURFACE as KEYBOARD;
 mod squash;
 mod widget_strip;
 
@@ -4760,6 +5597,8 @@ pub struct StatusArea {
     /// Tray icon keys and tooltips shown next to the clock, in zone order.
     tray_keys: Vec<String>,
     tray_tips: Vec<String>,
+    /// The keyboard language shows between the tray icons and the system icons.
+    language: bool,
     hover: Option<usize>,
     pressed: Option<usize>,
     /// Resting left edge, as last given to the compositor.
@@ -4846,6 +5685,7 @@ fn fade_in(c: &Compositor, v: &SpriteVisual, dur: u32) {
 enum Zone {
     Overflow,
     Tray(String),
+    Language,
     System,
     Clock,
 }
@@ -4865,7 +5705,7 @@ fn show_desktop() {
 }
 
 /// Milliseconds until just after the next whole second, so a clock showing seconds ticks on time.
-fn next_second() -> u32 {
+pub fn next_second() -> u32 {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_millis()).unwrap_or(0);
     1000 - ms + 15
 }
@@ -5018,18 +5858,31 @@ fn hidden_dock_search_layers(){
             assert_eq!(d.items.iter().filter(|item| item.bin).count(), usize::from(enabled));
             assert_eq!(d.visuals.plate.as_ref(),Some(&plate));
         }
-        assert_eq!(plate.Parent().unwrap(),d.gfx.root);
+        assert_eq!(Some(plate.Parent().unwrap()),d.visuals.whole);
         assert_eq!(d.items[0].slot.Parent().unwrap(),*d.visuals.app_layer.as_ref().unwrap());
         if d.cfg.status.status_area && !d.cfg.layout.dock_edge.side(){assert!(d.status.is_some());}
         for whole in [false,true]{
             d.cfg.search.whole_dock=whole;
             d.search_visible(Some(d.search_anchor().0));
             assert!(d.search.bar.is_some());
-            assert_eq!(plate.Parent().unwrap(),d.gfx.root);
+            assert_eq!(Some(plate.Parent().unwrap()),d.visuals.whole);
             d.search_visible(None);
             assert!(d.search.bar.is_none());
             assert_eq!(d.visuals.plate.as_ref(),Some(&plate));
         }
+        // Drawn again while search is open, the dock stays below the search window.
+        let field=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,w!("STATIC"),w!(""),WS_POPUP,0,0,1,1,None,None,None,None).unwrap();
+        let below=|mut w: HWND| loop {
+            match GetWindow(w,GW_HWNDNEXT) { Ok(next) if next==hwnd => break true, Ok(next) => w=next, Err(_) => break false }
+        };
+        d.search_visible(Some(d.search_anchor().0));
+        assert!(below(field));
+        d.rebuild();
+        assert!(below(field));
+        d.search_visible(None);
+        d.rebuild();
+        assert!(!below(field));
+        DestroyWindow(field).unwrap();
         assert!(!IsWindowVisible(hwnd).as_bool());
         d.cfg.layout.reserve_space=false;
         // Leave room on both sides for the full grip travel. The live desktop
@@ -5313,6 +6166,14 @@ fn review_pin_args_follow_edits() {
         d.visibility.hidden = false;
         d.animate_open().unwrap();
         assert_eq!(d.gfx.root.CenterPoint().unwrap().Y, d.metrics().win_h);
+        // Made narrower, the window isn't cut down to it until the glass is there.
+        let wide = d.rest.outer_right;
+        d.region_span();
+        d.rest.outer_right -= 100.0;
+        assert_eq!(d.region_span().1, wide, "cut while the glass is still on its way");
+        d.visuals.region_held.set(None);
+        assert_eq!(d.region_span().1, wide - 100.0);
+        d.rest.outer_right = wide;
         cfg.animation = d.cfg.animation.clone();
         let bounds = (d.visuals.pl, d.visuals.pr, d.metrics().win_h);
         for style in ["flat", "glass", "soft", "mono", "material", "clay", "raised", "glass-color"] {

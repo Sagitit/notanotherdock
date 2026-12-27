@@ -37,17 +37,27 @@ impl Mode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Efficiency => "Best power efficiency",
-            Self::Balanced => "Balanced",
-            Self::Performance => "Best performance",
+            Self::Efficiency => crate::lang::t("Best power efficiency"),
+            Self::Balanced => crate::lang::t("Balanced"),
+            Self::Performance => crate::lang::t("Best performance"),
+        }
+    }
+
+    /// Its symbol in the soft look.
+    pub fn symbol(self) -> crate::symbols::Symbol {
+        use crate::symbols::Symbol;
+        match self {
+            Self::Efficiency => Symbol::Leaf,
+            Self::Balanced => Symbol::Gauge,
+            Self::Performance => Symbol::Bolt,
         }
     }
 
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::Efficiency => "Efficiency",
-            Self::Balanced => "Balanced",
-            Self::Performance => "Performance",
+            Self::Efficiency => crate::lang::t("Efficiency"),
+            Self::Balanced => crate::lang::t("Balanced"),
+            Self::Performance => crate::lang::t("Performance"),
         }
     }
 
@@ -77,8 +87,8 @@ impl Supply {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::PluggedIn => "Plugged in",
-            Self::Battery => "On battery",
+            Self::PluggedIn => crate::lang::t("Plugged in"),
+            Self::Battery => crate::lang::t("On battery"),
         }
     }
 
@@ -156,11 +166,11 @@ impl Action {
 
     pub fn label(self) -> &'static str {
         match self {
-            Action::Lock => "Lock",
-            Action::Sleep => "Sleep",
-            Action::SignOut => "Sign out",
-            Action::Restart => "Restart",
-            Action::ShutDown => "Shut down",
+            Action::Lock => crate::lang::t("Lock"),
+            Action::Sleep => crate::lang::t("Sleep"),
+            Action::SignOut => crate::lang::t("Sign out"),
+            Action::Restart => crate::lang::t("Restart"),
+            Action::ShutDown => crate::lang::t("Shut down"),
         }
     }
 
@@ -175,13 +185,25 @@ impl Action {
         }
     }
 
+    /// Its symbol in the soft look.
+    pub fn symbol(self) -> crate::symbols::Symbol {
+        use crate::symbols::Symbol;
+        match self {
+            Action::Lock => Symbol::Lock,
+            Action::Sleep => Symbol::Moon,
+            Action::SignOut => Symbol::SignOut,
+            Action::Restart => Symbol::Restart,
+            Action::ShutDown => Symbol::Power,
+        }
+    }
+
     /// The question asked once more before it happens: only for the ones that close your apps.
     pub fn question(self) -> Option<&'static str> {
         match self {
             Action::Lock | Action::Sleep => None,
-            Action::SignOut => Some("Sign out of Windows?"),
-            Action::Restart => Some("Restart your PC?"),
-            Action::ShutDown => Some("Shut down your PC?"),
+            Action::SignOut => Some(crate::lang::t("Sign out of Windows?")),
+            Action::Restart => Some(crate::lang::t("Restart your PC?")),
+            Action::ShutDown => Some(crate::lang::t("Shut down your PC?")),
         }
     }
 

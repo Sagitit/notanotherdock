@@ -86,6 +86,7 @@ fn watch(provider: Provider, interest: Weak<Shared>) {
     }
     let mut next = Instant::now();
     let mut visible_windows = 0;
+    let mut told = 0;
     let mut asked = ClaudeAsked::default();
     while interest.strong_count() > 0 {
         if Instant::now() >= next && super::dock_shown() {
@@ -115,7 +116,10 @@ fn watch(provider: Provider, interest: Weak<Shared>) {
             };
             next = Instant::now() + interval;
             let mut cached = shared.lock().unwrap_or_else(|e| e.into_inner());
-            if *cached != result || visible_windows != active_windows {
+            // (The mark for the time that has passed moves on, too.)
+            let minute = unix_now() / 60;
+            if *cached != result || visible_windows != active_windows || told != minute {
+                told = minute;
                 visible_windows = active_windows;
                 *cached = result;
                 drop(cached);

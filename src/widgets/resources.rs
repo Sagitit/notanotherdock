@@ -4,8 +4,8 @@
 use super::paint::{Face, measure, paint};
 use super::{Ctx, Drawn, Widget, WidgetId};
 use crate::config::WidgetsConfig;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use windows::UI::Composition::CompositionDrawingSurface;
 use windows::core::*;
@@ -34,6 +34,16 @@ pub fn speed(bytes_per_s: f64) -> String {
     }
 }
 
+/// The network now (down, up) and the last minute's downloads (0-1, the busiest second 1), while
+/// it's shown.
+pub fn network() -> Option<(String, String, Vec<f32>)> {
+    let u = USAGE.lock().ok()?.clone()?;
+    let t: Vec<f32> = HISTORY.lock().ok()?.iter().map(|v| v[3]).collect();
+    // (A trickle isn't drawn as if it were a flood.)
+    let most = t.iter().copied().fold(0.05, f32::max);
+    Some((speed(u.down_bps), speed(u.up_bps), t.iter().map(|v| v / most).collect()))
+}
+
 /// The latest reading.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Usage {
@@ -48,32 +58,84 @@ pub struct Usage {
 }
 
 static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
-/// How many Resources widgets there are (the reader stops when there are none).
-static WANTED: AtomicUsize = AtomicUsize::new(0);
-static STARTED: AtomicBool = AtomicBool::new(false);
+/// The last minute's processor, memory and graphics use (0-1) and download (MB a second), newest last.
+static HISTORY: Mutex<std::collections::VecDeque<[f32; 4]>> = Mutex::new(std::collections::VecDeque::new());
+/// How many readings there have been.
+static READINGS: AtomicUsize = AtomicUsize::new(0);
+// One sampler serves all monitors. Keep the shutdown decision and the
+// running flag under the same lock so a new widget cannot miss a restart.
+#[derive(Default)]
+struct Demand {
+    widgets: usize,
+    gpu: usize,
+    network: usize,
+    running: bool,
+}
+
+impl Demand {
+    fn change(&mut self, before: Shown, after: Shown) {
+        self.gpu = self.gpu - usize::from(before.gpu) + usize::from(after.gpu);
+        self.network = self.network - usize::from(before.network) + usize::from(after.network);
+    }
+}
+
+static WANTED: LazyLock<Mutex<Demand>> = LazyLock::new(Default::default);
+
+/// How many readings the charts show.
+const MINUTE: usize = 60;
+
+/// Empties the charts: what they hold is older than the minute they show.
+fn forget() {
+    if let Ok(mut h) = HISTORY.lock() {
+        h.clear();
+    }
+}
 
 /// Reads the numbers once a second while wanted and the dock shows; tells the dock when they
 /// change.
-fn start() {
-    if STARTED.swap(true, Ordering::Relaxed) {
-        return;
-    }
+fn start(before: Shown, after: Shown) {
+    let mut demand = WANTED.lock().unwrap();
+    demand.change(before, after);
+    if demand.running { return; }
+    demand.running = true;
+    drop(demand);
     std::thread::spawn(|| {
-        let mut sampler = Sampler::new();
+        let mut sampler = Sampler::default();
+        // (Left from an earlier time the widget was there.)
+        forget();
+        let mut away = 0;
         loop {
             std::thread::sleep(Duration::from_millis(1000));
-            if WANTED.load(Ordering::Relaxed) == 0 {
-                if let Ok(mut u) = USAGE.lock() {
-                    *u = None;
+            let (gpu, network) = {
+                let mut demand = WANTED.lock().unwrap();
+                if demand.widgets == 0 {
+                    if let Ok(mut u) = USAGE.lock() { *u = None; }
+                    demand.running = false;
+                    return;
                 }
-                STARTED.store(false, Ordering::Relaxed);
-                return;
-            }
+                (demand.gpu != 0, demand.network != 0)
+            };
+            if !gpu { sampler.gpu = None; }
+            if !network { sampler.net = None; }
             if !super::dock_shown() {
                 sampler.pause();
+                away += 1;
+                if away == MINUTE {
+                    forget();
+                }
                 continue;
             }
-            let Some(next) = sampler.read() else { continue };
+            away = 0;
+            let Some(next) = sampler.read(gpu, network) else { continue };
+            if let Ok(mut h) = HISTORY.lock() {
+                // (A graphics reading that didn't come is no drop to nothing.)
+                let gpu = next.gpu.map(|g| g / 100.0).or(h.back().map(|v| v[2])).unwrap_or(0.0);
+                h.push_back([next.cpu / 100.0, next.mem / 100.0, gpu, (next.down_bps / 1e6) as f32]);
+                if h.len() > MINUTE {
+                    h.pop_front();
+                }
+            }
+            READINGS.fetch_add(1, Ordering::Relaxed);
             let changed = USAGE.lock().map(|mut u| {
                 let changed = u.as_ref() != Some(&next);
                 *u = Some(next);
@@ -87,24 +149,22 @@ fn start() {
 }
 
 /// Keeps the previous readings to work out rates.
+#[derive(Default)]
 struct Sampler {
     cpu: Option<(u64, u64, u64)>,
     net: Option<(u64, u64, Instant)>,
-    gpu: Option<Gpu>,
+    // Remember a failed open until toggled off, avoiding a retry every second.
+    gpu: Option<Option<Gpu>>,
 }
 
 impl Sampler {
-    fn new() -> Sampler {
-        Sampler { cpu: None, net: None, gpu: Gpu::open() }
-    }
-
     /// The dock is hidden: the next reading starts afresh.
     fn pause(&mut self) {
         self.cpu = None;
         self.net = None;
     }
 
-    fn read(&mut self) -> Option<Usage> {
+    fn read(&mut self, want_gpu: bool, want_network: bool) -> Option<Usage> {
         use windows::Win32::Foundation::FILETIME;
         use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
         use windows::Win32::System::Threading::GetSystemTimes;
@@ -119,7 +179,8 @@ impl Sampler {
         let gb = |b: u64| (b as f64 / 1_073_741_824.0) as f32;
         let total = gb(m.ullTotalPhys);
         let used = gb(m.ullTotalPhys.saturating_sub(m.ullAvailPhys));
-        let (down, up) = match (network_bytes(), self.net) {
+        let counters = if want_network { network_bytes() } else { None };
+        let (down, up) = match (counters, self.net) {
             (Some((rx, tx)), Some((prx, ptx, t))) => {
                 let dt = t.elapsed().as_secs_f64().max(0.1);
                 self.net = Some((rx, tx, Instant::now()));
@@ -131,13 +192,15 @@ impl Sampler {
             }
             _ => (0.0, 0.0),
         };
-        let gpu = self.gpu.as_mut().and_then(|g| g.read());
+        let gpu = if want_gpu {
+            self.gpu.get_or_insert_with(Gpu::open).as_mut().and_then(Gpu::read)
+        } else { None };
         Some(Usage { cpu: cpu?, mem: m.dwMemoryLoad as f32, mem_used_gb: used, mem_total_gb: total, gpu, down_bps: down, up_bps: up })
     }
 }
 
 /// Bytes received and sent so far by the PC's real network adapters.
-fn network_bytes() -> Option<(u64, u64)> {
+pub fn network_bytes() -> Option<(u64, u64)> {
     use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
     unsafe {
         let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
@@ -236,18 +299,18 @@ pub struct Shown {
 pub fn tip_text(u: &Usage, show: Shown) -> String {
     let mut parts = Vec::new();
     if show.memory {
-        parts.push(format!("Memory {:.0}% ({:.1} of {:.0} GB)", u.mem, u.mem_used_gb, u.mem_total_gb));
+        parts.push(crate::lang::tf("Memory {}% ({} of {} GB)", &[&(format!("{:.0}", u.mem)), &(format!("{:.1}", u.mem_used_gb)), &(format!("{:.0}", u.mem_total_gb))]));
     }
     if show.gpu {
         if let Some(g) = u.gpu {
-            parts.push(format!("GPU {g:.0}%"));
+            parts.push(crate::lang::tf("GPU {g}%", &[&(format!("{:.0}", g))]));
         }
     }
     if show.network {
         parts.push(format!("\u{2193} {}  \u{2191} {}", speed(u.down_bps), speed(u.up_bps)));
     }
     if show.cpu || parts.is_empty() {
-        parts.insert(0, format!("CPU {:.0}%", u.cpu));
+        parts.insert(0, crate::lang::tf("CPU {}%", &[&(format!("{:.0}", u.cpu))]));
     }
     parts.join(" \u{B7} ")
 }
@@ -260,6 +323,9 @@ pub struct ResourcesWidget {
     /// there are others to move on to.
     first: usize,
     scrolls: bool,
+    restored: bool,
+    /// Drawn in one of the widget styles.
+    together: bool,
     /// Its readings gliding to their places as it's made wider or narrower, and the first it last drew.
     flow: super::flow::Flow,
     drawn_first: usize,
@@ -267,14 +333,35 @@ pub struct ResourcesWidget {
 
 impl Default for ResourcesWidget {
     fn default() -> Self {
-        WANTED.fetch_add(1, Ordering::Relaxed);
-        ResourcesWidget { usage: None, items: Vec::new(), shown: Shown::default(), first: 0, scrolls: false, flow: Default::default(), drawn_first: 0 }
+        WANTED.lock().unwrap().widgets += 1;
+        ResourcesWidget { usage: None, items: Vec::new(), shown: Shown::default(), first: 0, scrolls: false, restored: false, together: false, flow: Default::default(), drawn_first: 0 }
     }
 }
 
 impl Drop for ResourcesWidget {
     fn drop(&mut self) {
-        WANTED.fetch_sub(1, Ordering::Relaxed);
+        let mut demand = WANTED.lock().unwrap();
+        demand.change(self.shown, Shown::default());
+        demand.widgets -= 1;
+    }
+}
+
+impl ResourcesWidget {
+    /// What it shows in the dock, the network as one (its download speed).
+    fn chips(&self) -> Vec<crate::cards::win::chips::Chip> {
+        use crate::cards::win::chips::Chip;
+        use crate::symbols::Symbol;
+        let past: Vec<[f32; 4]> = HISTORY.lock().map(|h| h.iter().copied().collect()).unwrap_or_default();
+        self.items.iter().filter_map(|i| {
+            let (symbol, points) = match i.icon {
+                '\u{E950}' => (Symbol::Processor, past.iter().map(|p| p[0]).collect()),
+                '\u{E964}' => (Symbol::Memory, past.iter().map(|p| p[1]).collect()),
+                '\u{E7F4}' => (Symbol::Graphics, past.iter().map(|p| p[2]).collect()),
+                '\u{E896}' => (Symbol::Download, network().map(|n| n.2).unwrap_or_default()),
+                _ => return None,
+            };
+            Some(Chip::Reading { symbol, value: i.value.clone(), full: i.frac, points })
+        }).collect()
     }
 }
 
@@ -284,9 +371,14 @@ impl Widget for ResourcesWidget {
     }
 
     fn update(&mut self, cfg: &WidgetsConfig) -> bool {
-        self.shown = Shown { cpu: cfg.resources_cpu, memory: cfg.resources_memory, gpu: cfg.resources_gpu, network: cfg.resources_network };
-        start();
+        let shown = Shown { cpu: cfg.resources_cpu, memory: cfg.resources_memory, gpu: cfg.resources_gpu, network: cfg.resources_network };
+        start(self.shown, shown);
+        self.shown = shown;
         self.usage = USAGE.lock().ok().and_then(|u| u.clone());
+        // What was scrolled to last time is first again.
+        if !std::mem::replace(&mut self.restored, true) {
+            self.first = cfg.widget_first.get(WidgetId::Resources.key()).copied().unwrap_or(self.first);
+        }
         let u = self.usage.clone().unwrap_or_default();
         let ready = self.usage.is_some();
         let pct = |v: f32| if ready { format!("{v:.0}%") } else { "\u{2013}".into() };
@@ -312,22 +404,25 @@ impl Widget for ResourcesWidget {
     }
 
     fn key(&self, _ctx: &Ctx) -> String {
-        format!("{}#{}", self.first, self.items.iter().map(|i| format!("{}{}{:.2}", i.icon, i.value, i.frac.unwrap_or(-1.0))).collect::<Vec<_>>().join("|"))
+        // The board's charts move on with every reading.
+        let moves = if _ctx.cfg.dock_look() == Some(crate::config::WidgetStyle::Board) || self.shown.network && _ctx.cfg.dock_look().is_some() { READINGS.load(Ordering::Relaxed) } else { 0 };
+        format!("{moves}|{}#{}", self.first, self.items.iter().map(|i| format!("{}{}{:.2}", i.icon, i.value, i.frac.unwrap_or(-1.0))).collect::<Vec<_>>().join("|"))
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
         let s = ctx.s;
+        self.together = !ctx.cfg.layout.dock_edge.side() && ctx.cfg.dock_look().is_some();
         let (pad, gap, icon_w, size) = (14.0 * s, 16.0 * s, 18.0 * s, 13.0 * s);
         if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
-            self.scrolls = self.items.len() > 1;
+            self.scrolls = self.items.len() > 1 + super::paint::rail_extra(ctx);
             self.first %= self.items.len().max(1);
             if let Some(it) = self.items.get(self.first) {
                 let colour = if ctx.light { (0.08, 0.31, 0.70) } else { (0.55, 0.84, 1.) };
                 let detail = it.frac.map_or(super::paint::Detail::Plain, |f| super::paint::Detail::Meter(f, colour));
                 let label = |item: &Item| match item.icon {
                     '\u{E950}' => "CPU", '\u{E964}' => "RAM", '\u{E7F4}' => "GPU",
-                    '\u{E896}' => "Down", _ => "Up",
+                    '\u{E896}' => crate::lang::t("Down"), _ => crate::lang::t("Up"),
                 };
                 let available = it.frac.map(|v| format!("{:.0}%", 100. * (1. - v))).unwrap_or_default();
                 let mut rows = Vec::new();
@@ -336,10 +431,18 @@ impl Widget for ResourcesWidget {
                     rows.push((label(other), other.value.as_str()));
                 }
                 if rows.is_empty() { rows.push(("Counter", label(it))); }
-                if rows.len() < 2 && it.frac.is_some() { rows.push(("Free", available.as_str())); }
+                if rows.len() < 2 && it.frac.is_some() { rows.push((crate::lang::t("Free"), available.as_str())); }
                 return super::paint::rail_details(ctx, surface, &it.icon.to_string(), Face::Icon, &it.value, self.first, detail, &rows);
             }
-            return super::paint::rail_tile(ctx, surface, "System", Face::Text, "—", 0);
+            return super::paint::rail_tile(ctx, surface, crate::lang::t("System"), Face::Text, "—", 0);
+        }
+        if let Some(look) = ctx.cfg.dock_look() {
+            use crate::cards::win::chips;
+            let chips = self.chips();
+            let turn = chips::Turn { first: &mut self.first, drawn_first: &mut self.drawn_first, flow: &mut self.flow };
+            let shown = chips::draw(ctx, surface, look, &chips, turn)?;
+            self.scrolls = !shown.all;
+            return Ok(shown.drawn);
         }
         let item_w: Vec<f32> = self.items.iter().map(|i| icon_w + 6.0 * s + measure(ctx, i.widest, Face::Bold, size).ceil()).collect();
         let full = 2.0 * pad + item_w.iter().sum::<f32>() + gap * (item_w.len().saturating_sub(1)) as f32;
@@ -350,9 +453,6 @@ impl Widget for ResourcesWidget {
         // As many as fit, in order (from wherever the mouse wheel moved them on to).
         let n = item_w.len();
         let all = super::pages::shown(&item_w, 0, w - 2.0 * pad, gap).len() == n;
-        if all {
-            self.first = 0;
-        }
         let on_show = super::pages::shown(&item_w, self.first, w - 2.0 * pad, gap);
         let shown = on_show.len();
         let used = 2.0 * pad + on_show.iter().map(|&k| item_w[k]).sum::<f32>() + gap * shown.saturating_sub(1) as f32;
@@ -372,11 +472,7 @@ impl Widget for ResourcesWidget {
         }
         let parts = self.flow.at(&target, std::time::Instant::now(), ctx.animate(), s);
         let items = &self.items;
-        let (hover, pressed) = (ctx.hover == Some(0), ctx.pressed == Some(0));
         paint(ctx, surface, w, |p| {
-            if hover {
-                p.hover(0.0, w, pressed)?;
-            }
             let mid = (p.h / 2.0).round();
             for part in &parts {
                 let k = part.id as usize;
@@ -396,19 +492,82 @@ impl Widget for ResourcesWidget {
             }
             Ok(())
         })?;
-        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: shown as u8, page: if all { 0 } else { self.first as u32 } })
+        Ok(Drawn { w, zones: vec![[0.0, w]], min, max, form: shown as u8, page: if all { 0 } else { self.first as u32 }, eases: true, ..Default::default() })
     }
 
     fn moving(&self) -> bool {
         self.flow.moving(std::time::Instant::now())
     }
 
+    fn first_item(&self) -> Option<usize> {
+        Some(self.first)
+    }
+
     fn scroll(&mut self, steps: i32) -> bool {
         if !self.scrolls {
             return false;
         }
-        self.first = super::pages::scrolled(self.first, self.items.len(), steps);
+        // (Side docks and liquid glass show the upload speed as one of its own.)
+        self.first = super::pages::scrolled(self.first, if self.together { self.chips().len() } else { self.items.len() }, steps);
         true
+    }
+
+    fn brief(&self) -> super::Brief {
+        use crate::symbols::Symbol;
+        let one = |symbol: Symbol, value: Option<f32>| super::Brief { symbol: Some(symbol), text: value.map_or("\u{2013}".into(), |v| format!("{v:.0}%")), room: "88%", ..Default::default() };
+        let (u, s) = (self.usage.as_ref(), self.shown);
+        let mut all = Vec::new();
+        if s.cpu || !(s.memory || s.gpu || s.network) {
+            all.push(one(Symbol::Processor, u.map(|u| u.cpu)));
+        }
+        if s.memory {
+            all.push(one(Symbol::Memory, u.map(|u| u.mem)));
+        }
+        if s.gpu {
+            all.push(one(Symbol::Graphics, u.and_then(|u| u.gpu)));
+        }
+        if s.network {
+            all.push(super::Brief { symbol: Some(Symbol::Download), text: u.map_or("\u{2013}".into(), |u| speed(u.down_bps)), room: "999 KB/s", ..Default::default() });
+        }
+        let mut first = all.remove(0);
+        first.more = all;
+        first
+    }
+
+    fn details(&self) -> (Vec<crate::menu::Entry>, Option<&'static str>) {
+        use crate::menu::Entry;
+        let mut e = Vec::new();
+        if let Some(u) = &self.usage {
+            use crate::symbols::Symbol;
+            let past: Vec<[f32; 4]> = HISTORY.lock().map(|h| h.iter().copied().collect()).unwrap_or_default();
+            let mut add = |i: usize, symbol: Symbol, title: &str, detail: String, percent: f32| {
+                let color = [(0.20, 0.52, 0.98), (0.16, 0.70, 0.36), (0.66, 0.36, 0.92)][i];
+                let points: Vec<f32> = past.iter().map(|p| p[i]).collect();
+                // (Memory hardly moves, and how full it is says more.)
+                let top = if i == 1 { 1.0 } else { crate::cards::top_of(&points) };
+                e.push(Entry::Card { id: None, card: crate::cards::Card::Graph { symbol, title: title.into(), value: format!("{percent:.0}%"), room: "100%", detail, points, top, shown: top, color } });
+            };
+            if self.shown.cpu {
+                add(0, Symbol::Processor, crate::lang::t("Processor"), String::new(), u.cpu);
+            }
+            if self.shown.memory {
+                add(1, Symbol::Memory, crate::lang::t("Memory"), crate::lang::tf("{} of {} GB", &[&(format!("{:.1}", u.mem_used_gb)), &(format!("{:.0}", u.mem_total_gb))]), u.mem);
+            }
+            if self.shown.gpu && let Some(g) = u.gpu {
+                add(2, Symbol::Graphics, crate::lang::t("Graphics"), String::new(), g);
+            }
+            if self.shown.network {
+                // (Nothing read yet is drawn as nothing: the first number says little about before.)
+                let points: Vec<f32> = (past.len()..60).map(|_| 0.0).chain(past.iter().map(|p| p[3])).collect();
+                // (Never so tall that a trickle looks like a flood.)
+                let top = (points.iter().copied().fold(0.0, f32::max) * 1.25).max(0.1);
+                e.push(Entry::Card { id: None, card: crate::cards::Card::Graph {
+                    symbol: Symbol::Download, title: crate::lang::t("Download").into(), value: speed(u.down_bps), room: crate::lang::t("999 KB/s"),
+                    detail: crate::lang::tf("Upload {}", &[&(speed(u.up_bps))]), points, top, shown: top, color: (0.98, 0.55, 0.12),
+                } });
+            }
+        }
+        (e, Some(crate::lang::t("Open Task Manager")))
     }
 
     fn click(&mut self, _zone: usize) {
@@ -416,7 +575,7 @@ impl Widget for ResourcesWidget {
     }
 
     fn tip(&self, _zone: usize) -> String {
-        let Some(u) = &self.usage else { return "Resources".into() };
+        let Some(u) = &self.usage else { return crate::lang::t("Resources").into() };
         tip_text(u, self.shown)
     }
 }
@@ -424,6 +583,22 @@ impl Widget for ResourcesWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampler_counts_only_requested_counters_across_displays() {
+        let mut demand = Demand::default();
+        let off = Shown::default();
+        let both = Shown { gpu: true, network: true, ..off };
+        let net = Shown { network: true, ..off };
+        demand.change(off, both);
+        demand.change(off, net);
+        demand.change(both, both);
+        assert_eq!((demand.gpu, demand.network), (1, 2));
+        demand.change(both, off);
+        assert_eq!((demand.gpu, demand.network), (0, 1));
+        demand.change(net, off);
+        assert_eq!((demand.gpu, demand.network), (0, 0));
+    }
 
     #[test]
     fn tip_lists_only_what_is_switched_on() {

@@ -10,13 +10,19 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod a11y;
+mod access;
 mod apps;
 mod artwork;
 mod pin_cleanup;
 mod audio;
+mod barmark;
+mod cards;
 mod config;
 mod diagnostics;
 mod dock;
+mod days;
+mod dynamic;
 mod desktop_icons;
 mod genie;
 mod gfx;
@@ -32,10 +38,14 @@ mod net;
 mod menu;
 mod jumplist;
 mod tiles;
+mod boxed;
 mod calendar;
 mod effects;
 mod liquid;
+mod lang;
+mod language;
 mod mica;
+mod wallpapers;
 mod widgets;
 mod frames;
 mod notes;
@@ -43,6 +53,7 @@ mod ghost;
 mod overflow;
 mod panel_brightness;
 mod quick;
+mod recent;
 mod morph;
 mod motion;
 mod power;
@@ -57,8 +68,10 @@ mod tray;
 mod traymenu;
 mod snapshot;
 mod startup;
+mod symbols;
 mod taskbar;
 mod textedit;
+mod topbar;
 
 use dock::*;
 use std::cell::RefCell;
@@ -78,6 +91,8 @@ use windows::core::*;
 
 const WM_APP_CONFIG_CHANGED: u32 = WM_APP + 1;
 const WM_APP_REFRESH_APPS: u32 = WM_APP + 30;
+/// The keyboard language may have changed.
+const WM_APP_KEYBOARD: u32 = WM_APP + 31;
 /// Another copy was started with --settings: open the settings window.
 const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 20;
 /// Open the setup screen (first run, Settings' "Run setup again", or --setup from another copy).
@@ -94,12 +109,37 @@ static REPLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 static SMART_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Broadcast when Explorer (and so the taskbar) restarts.
 static TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Windows' message for its shell: among others, that the keyboard language changed.
+static SHELL_HOOK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 thread_local! {
     /// A widget frame that came while its dock was busy, per dock window: sent again shortly.
     static FRAME_RETRY: RefCell<std::collections::HashMap<isize, usize>> = RefCell::new(Default::default());
     static DOCKS: RefCell<Vec<Dock>> = const { RefCell::new(Vec::new()) };
     static ENGINE: RefCell<Option<Rc<gfx::Engine>>> = const { RefCell::new(None) };
+}
+
+/// Makes the next panel that isn't there yet, unseen: at the first click on it, making its window,
+/// fonts and pictures would hold up its opening. True while there are more to make.
+fn make_ready() -> bool {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let Some(engine) = ENGINE.with(|e| e.borrow().clone()) else { return false };
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi) }.as_bool() {
+        return false;
+    }
+    // Somewhere they could open from: the middle of the main screen's bottom edge.
+    let (r, middle) = (mi.rcMonitor, (mi.rcMonitor.left + mi.rcMonitor.right) / 2);
+    let zone = RECT { left: middle - 50, top: r.bottom - 60, right: middle + 50, bottom: r.bottom };
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    match next {
+        0 => menu::warm(&engine, zone),
+        1 => calendar::warm(&engine, zone),
+        2 => quick::warm(&engine, zone),
+        _ => return false,
+    }
+    true
 }
 
 /// Runs `f` on the dock that owns `hwnd`. Returns false if re-entered (e.g. while a menu is open).
@@ -114,6 +154,16 @@ fn with_dock(hwnd: HWND, f: impl FnOnce(&mut Dock)) -> bool {
         },
         Err(_) => false,
     })
+}
+
+/// For a one-shot timer: while the docks are busy (a menu open on another display), it goes off
+/// again shortly instead of being lost.
+fn with_dock_or_later(hwnd: HWND, timer: usize, f: impl FnOnce(&mut Dock)) -> bool {
+    if DOCKS.with(|d| d.try_borrow_mut().is_err()) {
+        unsafe { SetTimer(hwnd, timer, 150, None) };
+        return true;
+    }
+    with_dock(hwnd, f)
 }
 
 fn for_each_dock(mut f: impl FnMut(&mut Dock)) {
@@ -136,6 +186,16 @@ pub fn request_theme_refresh() {
 
 fn controller() -> HWND {
     HWND(CONTROLLER_HWND.load(Ordering::Relaxed) as *mut _)
+}
+
+/// Another keyboard language was chosen, or another app came to the front (each may have its own):
+/// shows it once the app has taken it.
+pub fn keyboard_changed() {
+    let c = controller();
+    if !c.is_invalid() {
+        // (Also called from other threads, which can't set a timer here.)
+        let _ = unsafe { PostMessageW(c, WM_APP_KEYBOARD, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 /// Has the docks look again at which apps are open soon (Not Another Dock's own windows, like
@@ -182,6 +242,24 @@ const TIMER_SETTINGS: usize = 47;
 const TIMER_DESKTOP_RELEASED: usize = 48;
 /// Win+D was pressed while windows were still on their way.
 const TIMER_SHOW_DESKTOP: usize = 49;
+const TIMER_WORK_AREA: usize = 50;
+/// The keyboard language may have changed: look at it again.
+const TIMER_KEYBOARD: usize = 51;
+/// Win+Space went through Windows' language list. (Windows sends this, though it isn't among the
+/// documented ones, and leaves out `HSHELL_LANGUAGE`; the status area's own second hand catches
+/// whatever neither of them tells.)
+const HSHELL_INPUT_SWITCH: u32 = 56;
+/// Looks at the keyboard language still to come after the next one.
+static KEYBOARD_LOOKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The tray icons changed while a menu was open.
+const TIMER_TRAY: usize = 60;
+/// The panels are made ready one by one, a moment after the start (see [`make_ready`]).
+const TIMER_READY: usize = 63;
+/// Controller timer: is it time for another wallpaper? (Only does anything with that switched on.)
+const TIMER_WALLPAPERS_DAILY: usize = 64;
+/// The next time a changing wallpaper has another picture to show.
+const TIMER_WALLPAPERS_SCENE: usize = 65;
+const WM_APP_SCENE: u32 = WM_APP + 121;
 /// Health checks in a row that found a dock hidden by Windows.
 static CLOAKED_CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The dock window seen hidden by Windows on the last health check (0: none).
@@ -214,9 +292,9 @@ pub fn show_desktop_soon() {
     }
 }
 
-pub fn premin_pressed(hwnd: HWND) {
+pub fn premin_pressed(hwnd: HWND, press: u32) {
     unsafe {
-        let _ = PostMessageW(controller(), WM_APP_PREMIN_PRESSED, WPARAM(hwnd.0 as usize), LPARAM(0));
+        let _ = PostMessageW(controller(), WM_APP_PREMIN_PRESSED, WPARAM(hwnd.0 as usize), LPARAM(press as isize));
     }
 }
 
@@ -307,6 +385,9 @@ fn status_timer_survives_another_docks_menu() {
 
 /// Messages for a dock window: mouse input and that dock's own timers.
 extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = a11y::message(hwnd, &dock::KEYBOARD, msg, wp, lp) {
+        return done;
+    }
     // Only the side islands receive mouse events while search owns the app strip.
     if search::replaced(hwnd) {
         match msg {
@@ -339,6 +420,10 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     SetTimer(hwnd, crate::dock::TIMER_LEAVE, 50, None);
                 }
             }
+            true
+        }
+        calendar::desktop::WM_APP_VISIT => {
+            with_dock(hwnd, |d| d.visit(wp.0, lp.0));
             true
         }
         crate::dock::WM_APP_WIDGET_FRAME => {
@@ -402,13 +487,19 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 }
             }
             match id {
+                TIMER_LIVELY => with_dock_or_later(hwnd, id, |d| d.on_lively()),
+                TIMER_FADED => {
+                    // (Busy: the timer comes again.)
+                    with_dock(hwnd, |d| d.faded());
+                    true
+                }
                 TIMER_VISIBILITY => {
                     if !with_dock(hwnd, |d| d.recheck_visibility()) {
                         unsafe { SetTimer(hwnd, id, 150, None); }
                     }
                     true
                 }
-                TIMER_REFRESH => with_dock(hwnd, |d| d.refresh()),
+                TIMER_REFRESH | crate::dock::TIMER_ART => with_dock_or_later(hwnd, id, |d| d.refresh()),
                 crate::dock::TIMER_DESKTOP_ICONS => {
                     // (Busy, a menu open: try again shortly.)
                     if !with_dock(hwnd, |d| d.make_room_on_desktop()) {
@@ -423,9 +514,11 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     }
                     true
                 }
-                TIMER_AUTOHIDE => with_dock(hwnd, |d| d.tuck()),
-                TIMER_PREVIEW => with_dock(hwnd, |d| d.on_preview_timer()),
-                TIMER_PREVIEW_HIDE => with_dock(hwnd, |d| d.on_preview_hide_timer()),
+                TIMER_AUTOHIDE => with_dock_or_later(hwnd, id, |d| d.tuck()),
+                crate::dock::TIMER_GONE => with_dock_or_later(hwnd, id, |d| d.on_gone_timer()),
+                crate::dock::TIMER_DWELL => with_dock_or_later(hwnd, id, |d| d.on_dwell_timer()),
+                TIMER_PREVIEW => with_dock_or_later(hwnd, id, |d| d.on_preview_timer()),
+                TIMER_PREVIEW_HIDE => with_dock_or_later(hwnd, id, |d| d.on_preview_hide_timer()),
                 TIMER_STATUS => {
                     // A menu on another monitor borrows all docks, but only ticks its own clock.
                     if !with_dock(hwnd, Dock::on_status_timer) {
@@ -433,7 +526,7 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     }
                     true
                 }
-                TIMER_TIP => with_dock(hwnd, |d| d.on_tip_timer()),
+                TIMER_TIP => with_dock_or_later(hwnd, id, |d| d.on_tip_timer()),
                 crate::dock::TIMER_FRAME_RETRY => {
                     if let Some(generation) = FRAME_RETRY.with(|r| r.borrow_mut().remove(&(hwnd.0 as isize))) {
                         unsafe {
@@ -573,6 +666,14 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             unsafe { SetTimer(hwnd, TIMER_REFRESH, 120, None); }
             LRESULT(0)
         }
+        WM_APP_KEYBOARD => {
+            unsafe { SetTimer(hwnd, TIMER_KEYBOARD, 60, None) };
+            LRESULT(0)
+        }
+        a11y::WM_APP_TO_DOCK => {
+            keyboard_to_dock();
+            LRESULT(0)
+        }
         search::TOGGLE | WM_HOTKEY if msg == search::TOGGLE || wp.0 == search::ID as usize => {
             search::toggle();
             return LRESULT(0);
@@ -583,7 +684,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 let _ = KillTimer(hwnd, id);
             }
             let id = if id == TIMER_SETTINGS { TIMER_CONFIG } else { id };
-            if matches!(id, TIMER_REFRESH | TIMER_CONFIG | TIMER_REBUILD | TIMER_MEDIA | TIMER_WALLPAPER | TIMER_THEME) && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
+            if matches!(id, TIMER_REFRESH | TIMER_CONFIG | TIMER_REBUILD | TIMER_WORK_AREA | TIMER_MEDIA | TIMER_WALLPAPER | TIMER_THEME | TIMER_KEYBOARD | TIMER_SMART | TIMER_TRAY) && DOCKS.with(|d| d.try_borrow_mut().is_err()) {
                 // The context menu pumps messages while borrowing the docks. Keep this
                 // notification pending until the menu releases them.
                 unsafe { SetTimer(hwnd, id, 150, None) };
@@ -593,7 +694,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // it was when the drag began (which app is at which place).
             // A drag whose button is no longer down is left over (its release went missing): it's
             // called off rather than holding reloads back for good.
-            if matches!(id, TIMER_CONFIG | TIMER_REBUILD) && !main_button_down() {
+            if matches!(id, TIMER_CONFIG | TIMER_REBUILD | TIMER_WORK_AREA) && !main_button_down() {
                 for_each_dock(|d| {
                     if d.dragging() {
                         unsafe {
@@ -603,14 +704,25 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     }
                 });
             }
-            if matches!(id, TIMER_CONFIG | TIMER_REBUILD | TIMER_THEME) && DOCKS.with(|d| d.try_borrow().is_ok_and(|docks| docks.iter().any(Dock::dragging))) {
+            if matches!(id, TIMER_CONFIG | TIMER_REBUILD | TIMER_WORK_AREA | TIMER_THEME) && DOCKS.with(|d| d.try_borrow().is_ok_and(|docks| docks.iter().any(Dock::dragging))) {
                 unsafe { SetTimer(hwnd, id, 150, None) };
                 return LRESULT(0);
             }
             match id {
                 TIMER_REFRESH => {
                     for_each_dock(|d| d.refresh());
+                    topbar::look();
                     settings::icons_changed();
+                }
+                TIMER_KEYBOARD => {
+                    let left = KEYBOARD_LOOKS.load(Ordering::Relaxed);
+                    if left > 0 {
+                        KEYBOARD_LOOKS.store(left - 1, Ordering::Relaxed);
+                        unsafe { SetTimer(hwnd, TIMER_KEYBOARD, 60 << (4 - left.min(3)), None) };
+                    }
+                    status::forget();
+                    for_each_dock(|d| d.keyboard_changed());
+                    topbar::look();
                 }
                 TIMER_SHOW_DESKTOP => {
                     if ENGINE.with(|e| e.borrow().clone()).is_some_and(|engine| minanim::presses_due(&engine)) {
@@ -624,25 +736,38 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 TIMER_MEDIA => unsafe {
                     let _ = KillTimer(hwnd, TIMER_MEDIA);
                     for_each_dock(|d| d.widgets_changed());
+                    topbar::widgets_changed();
+                    quick::media_changed();
+                    calendar::refresh();
                 },
                 TIMER_CONFIG => {
                     if settings::preview_active() {
                         unsafe { SetTimer(hwnd, TIMER_CONFIG, 100, None); }
                         return LRESULT(0);
                     }
+                    if config::busy() {
+                        // Another program has the settings file open: read it once it's let go.
+                        unsafe { SetTimer(hwnd, TIMER_CONFIG, 1000, None); }
+                        return LRESULT(0);
+                    }
                     let (cfg, text) = config::Config::load();
                     diagnostics::configured(&cfg);
+                    if lang::choose(&cfg.behavior.language) {
+                        language_changed();
+                    }
                     if settings::set_panel_mode(cfg.glass_mode()) { request_theme_refresh(); }
                     snapshot::configure(&cfg);
                     media::keep_paused(cfg.widgets.now_playing_paused);
                     search::configure(hwnd, &cfg.search.shortcut);
-                    if cfg.status.status_area {
+                    if cfg.shows_tray() {
                         tray::start(hwnd, WM_APP_TRAY);
                     } else {
                         tray::stop();
                     }
                     for_each_dock(|d| d.apply_config(&cfg, &text));
                     sync_configured_docks(&cfg);
+                    // An open notification center changes with it (its widgets' colour or glass).
+                    calendar::refresh();
                     // Not while it stands in for a dock that doesn't work (see `keep_a_dock`).
                     let hide = cfg.behavior.hide_taskbar && !TASKBAR_LENT.load(Ordering::Relaxed);
                     if hide != taskbar::is_hidden() { taskbar::apply(hide); }
@@ -653,7 +778,9 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         SetTimer(hwnd, TIMER_OLED, 500, None);
                     }
                 }
-                TIMER_TASKBAR => taskbar::rehide(),
+                TIMER_TASKBAR => {
+                    taskbar::appeared(config::Config::load().0.behavior.hide_taskbar && !TASKBAR_LENT.load(Ordering::Relaxed));
+                }
                 TIMER_SNAP => unsafe {
                     let fg = GetForegroundWindow();
                     // Not for full-screen games and videos: reading their picture costs them frames.
@@ -687,10 +814,15 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     // While a dock is busy (its menu is open), try again on the next tick: the
                     // docks couldn't be asked whether they still need it.
                     let mut needed = DOCKS.with(|d| d.try_borrow_mut().is_err());
+                    let mut on = None;
                     for_each_dock(|d| {
                         d.oled_tick(idle);
                         needed |= d.oled_active();
+                        on = Some(d.oled_care());
                     });
+                    if let Some(on) = on {
+                        needed |= topbar::oled_tick(on, idle);
+                    }
                     // Only while a dock uses it (a settings change starts it again).
                     if needed {
                         SetTimer(hwnd, TIMER_OLED, 500, None);
@@ -699,6 +831,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 TIMER_HEALTH => unsafe {
                     check_health();
                     notes::recount();
+                    calendar::keep_ready();
                     diagnostics::tick(hwnd);
                     SetTimer(hwnd, TIMER_HEALTH, HEALTH_EVERY_MS, None);
                 },
@@ -706,6 +839,19 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     update::tick();
                     SetTimer(hwnd, TIMER_UPDATE, update::tick_every_ms(), None);
                 },
+                TIMER_WALLPAPERS_DAILY => {
+                    wallpapers::daily_look();
+                    unsafe { SetTimer(hwnd, TIMER_WALLPAPERS_DAILY, 30 * 60 * 1000, None) };
+                }
+                TIMER_WALLPAPERS_SCENE => scene_look(hwnd),
+                TIMER_READY => {
+                    // (Not while a menu is open: it's asked again a little later.)
+                    let busy = DOCKS.with(|d| d.try_borrow_mut().is_err()) || menu::is_open();
+                    let more = busy || make_ready();
+                    if more {
+                        unsafe { SetTimer(hwnd, TIMER_READY, if busy { 1000 } else { 200 }, None) };
+                    }
+                }
                 TIMER_REPAIR => unsafe {
                     if DOCKS.with(|d| d.try_borrow_mut().is_err()) {
                         // A menu is open: once it closes.
@@ -725,20 +871,32 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     sync_docks();
                     for_each_dock(|d| d.rebuild());
                 }
-                TIMER_WALLPAPER => for_each_dock(|d| d.wallpaper_changed()),
+                TIMER_WORK_AREA => {
+                    sync_docks();
+                    for_each_dock(|d| if !d.fits() { d.rebuild() });
+                }
+                TIMER_WALLPAPER => {
+                    for_each_dock(|d| d.wallpaper_changed());
+                    topbar::wallpaper_changed();
+                    calendar::desktop::wallpaper_changed();
+                }
                 TIMER_THEME => {
+                    scene_look(controller());
                     for_each_dock(|d| d.theme_changed());
                     quick::theme_changed();
                     calendar::theme_changed();
                     overflow::theme_changed();
                     menu::theme_changed();
                     search::theme_changed();
+                    topbar::theme_changed();
                     settings::theme_changed();
                     setup::theme_changed();
                 }
+                TIMER_TRAY => for_each_dock(|d| d.redraw_status()),
                 TIMER_SMART => {
                     SMART_PENDING.store(false, Ordering::Relaxed);
                     for_each_dock(|d| d.update_smart_hide());
+                    topbar::look();
                 }
                 TIMER_OWN_TRAY => {
                     // Once Windows has listed the new icon, show it next to the clock (only the
@@ -761,12 +919,17 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         },
         WM_APP_TRAY => {
             overflow::refresh();
+            if DOCKS.with(|d| d.try_borrow_mut().is_err()) {
+                // A menu holds the docks: they show the change once it lets go.
+                unsafe { SetTimer(hwnd, TIMER_TRAY, 150, None) };
+            }
             for_each_dock(|d| d.redraw_status());
+            topbar::look();
             LRESULT(0)
         }
         WM_APP_OPEN_SETTINGS => {
             if let Some(engine) = ENGINE.with(|e| e.borrow().clone()) {
-                settings::open(&engine);
+                settings::open_by_itself(&engine);
             }
             LRESULT(0)
         }
@@ -819,7 +982,14 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_APP_SNAP_READY => {
             while let Some((w, purpose, got)) = snapshot::take_ready() {
                 let foreground = unsafe { GetForegroundWindow() } == w;
-                let for_cover = !unsafe { IsIconic(w) }.as_bool() && (purpose == snapshot::Purpose::PreMinimize
+                let up = !unsafe { IsIconic(w) }.as_bool();
+                if let snapshot::Purpose::PreMinimize(press) = purpose {
+                    if minanim::logging() {
+                        minanim::log(&format!("minimize button: window capture kept {got}, still up {up}"));
+                    }
+                    if up && !got { minanim::capture_failed(w, press); }
+                }
+                let for_cover = up && (matches!(purpose, snapshot::Purpose::PreMinimize(_))
                     || (purpose == snapshot::Purpose::Foreground && foreground));
                 if for_cover {
                     if let Some(engine) = ENGINE.with(|e| e.borrow().clone()).filter(|_| got) {
@@ -856,21 +1026,31 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_APP_PREMIN_PRESSED => {
             // Refresh even an existing cover: the active tab may have changed.
             let w = HWND(wp.0 as *mut _);
+            let press = lp.0 as u32;
             if minanim::enabled() && unsafe { IsWindow(w).as_bool() && !IsIconic(w).as_bool() } {
-                // Nothing to play (an app protected from capture): Windows' own animation does it.
-                if snapshot::get(w).is_none() { minanim::let_windows_animate(); }
+                if minanim::logging() {
+                    minanim::log(&format!("minimize button: Explorer {}, tabbed {}, cached {}, icon {}",
+                        apps::class_name(w) == "CabinetWClass", premin::pressed_tabbed(w), snapshot::preview_dimensions(w).is_some(), dock::icon_spot(w).is_some()));
+                }
                 let engine = ENGINE.with(|e| e.borrow().clone());
                 if let Some(engine) = engine
                     && let Some((_, dock)) = dock::restore_spot(w)
                     && let Some(frame) = snapshot::pressed_frame(w, dock) {
+                    minanim::log("minimize button: screen copy ready");
                     minanim::stand_by(&engine, w, Some(frame));
                     // The screen copy is for the effect only. The preview needs a picture from
                     // now too, or it keeps the tab that was open before.
                     if premin::pressed_tabbed(w) { request_window_snapshot(w); }
                 } else {
+                    // Give the window-only capture a chance even on a first click with no preview.
                     minanim::log("minimize button: no screen copy at the press, asking the window for a picture");
-                    snapshot::capture_soon(w, hwnd, WM_APP_SNAP_READY, snapshot::Purpose::PreMinimize);
+                    if !snapshot::capture_soon(w, hwnd, WM_APP_SNAP_READY, snapshot::Purpose::PreMinimize(press)) {
+                        minanim::log("minimize button: window capture unavailable");
+                        minanim::capture_failed(w, press);
+                    }
                 }
+            } else {
+                minanim::log("minimize button: disabled or window already gone");
             }
             LRESULT(0)
         }
@@ -891,17 +1071,38 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             PostQuitMessage(0);
             LRESULT(0)
         },
+        WM_APP_SCENE => {
+            scene_look(hwnd);
+            LRESULT(0)
+        }
+        // Woken from sleep, or the clock was changed: the right picture at once.
+        WM_POWERBROADCAST | WM_TIMECHANGE => unsafe {
+            scene_look(hwnd);
+            // Back from sleep: the displays may not be what they were, and the bar along the
+            // top may have to be made again.
+            if msg == WM_POWERBROADCAST && (wp.0 as u32 == PBT_APMRESUMEAUTOMATIC || wp.0 as u32 == PBT_APMRESUMESUSPEND) {
+                sync_soon();
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        },
         WM_APP_SYNC_DOCKS => {
             sync_docks();
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => unsafe {
-            if msg == WM_DISPLAYCHANGE { quick::warm_brightness(); }
+            if msg == WM_DISPLAYCHANGE {
+                quick::warm_brightness();
+                wallpapers::screens_changed();
+                scene_look(hwnd);
+            }
+            // "Text size", "Transparency effects" or a contrast theme.
+            access::refresh();
             // A wallpaper slideshow sends these every few minutes (the new picture, then the
             // accent colour that follows it): drawing the whole dock again would flash it.
             let timer = match setting_change(msg, wp, lp) {
                 SettingChange::Wallpaper => TIMER_WALLPAPER,
                 SettingChange::Colours => TIMER_THEME,
+                SettingChange::WorkArea => TIMER_WORK_AREA,
                 SettingChange::Other => TIMER_REBUILD,
             };
             SetTimer(hwnd, timer, if timer == TIMER_THEME { 45 } else { 400 }, None);
@@ -914,6 +1115,9 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 unsafe { SetTimer(hwnd, TIMER_MEDIA, 150, None) };
             } else {
                 for_each_dock(|d| d.widgets_changed());
+                topbar::widgets_changed();
+                quick::media_changed();
+                calendar::refresh();
             }
             LRESULT(0)
         }
@@ -921,6 +1125,15 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // Starting with Windows was changed (or couldn't be): show how it is now.
             settings::config_changed();
             setup::config_changed();
+            LRESULT(0)
+        }
+        // (The top bit only says the message came from a full-screen app.)
+        _ if msg != 0 && msg == SHELL_HOOK.load(Ordering::Relaxed) => {
+            if matches!(wp.0 as u32 & 0x7FFF, HSHELL_LANGUAGE | HSHELL_INPUT_SWITCH) {
+                // The app may take a moment to follow: a few looks, further and further apart.
+                KEYBOARD_LOOKS.store(3, Ordering::Relaxed);
+                keyboard_changed();
+            }
             LRESULT(0)
         }
         _ if msg != 0 && msg == TASKBAR_CREATED.load(Ordering::Relaxed) => unsafe {
@@ -936,13 +1149,30 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     }
 }
 
+/// Puts a changing wallpaper's picture of the moment up, and sets the timer for the next one.
+fn scene_look(hwnd: HWND) {
+    unsafe {
+        match wallpapers::scene_look(hwnd, WM_APP_SCENE) {
+            Some(ms) => {
+                SetTimer(hwnd, TIMER_WALLPAPERS_SCENE, ms, None);
+            }
+            None => {
+                let _ = KillTimer(hwnd, TIMER_WALLPAPERS_SCENE);
+            }
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum SettingChange {
     /// A new desktop picture.
     Wallpaper,
     /// Light or dark mode, or the accent colour.
     Colours,
-    /// Anything else (displays, scaling, the work area...): the docks are built again.
+    /// The room windows have (also when the dock's own top bar comes or goes): only docks it
+    /// moves are built again.
+    WorkArea,
+    /// Anything else (displays, scaling...): the docks are built again.
     Other,
 }
 
@@ -955,6 +1185,9 @@ fn setting_change(msg: u32, wp: WPARAM, lp: LPARAM) -> SettingChange {
     }
     if wp.0 == SPI_SETDESKWALLPAPER.0 as usize {
         return SettingChange::Wallpaper;
+    }
+    if wp.0 == SPI_SETWORKAREA.0 as usize {
+        return SettingChange::WorkArea;
     }
     let topic = if lp.0 == 0 { String::new() } else { unsafe { PCWSTR(lp.0 as *const u16).to_string().unwrap_or_default() } };
     if wp.0 == 0 && topic == "ImmersiveColorSet" { SettingChange::Colours } else { SettingChange::Other }
@@ -1069,9 +1302,32 @@ fn settle_taskbar() {
     }
 }
 
+/// The dock speaks another language: what is on screen is built again with its words.
+fn language_changed() {
+    gfx::language_changed();
+    search::warm();
+    crate::status::forget();
+    for_each_dock(|d| d.rebuild());
+    topbar::theme_changed();
+    topbar::widgets_changed();
+    quick::theme_changed();
+    calendar::theme_changed();
+    overflow::theme_changed();
+    menu::theme_changed();
+    search::theme_changed();
+    settings::language_changed();
+}
+
 /// Makes sure there is exactly one dock on each display the settings ask for.
 fn sync_docks() {
     sync_configured_docks(&config::Config::load().0);
+}
+
+/// The same in a second, when Windows has settled which displays there are.
+pub fn sync_soon() {
+    unsafe {
+        SetTimer(controller(), TIMER_SYNC, 1000, None);
+    }
 }
 
 fn sync_configured_docks(cfg: &config::Config) {
@@ -1101,13 +1357,88 @@ fn sync_configured_docks(cfg: &config::Config) {
             }
             keep
         });
-        for mon in wanted {
+        for &mon in &wanted {
             if docks.iter().any(|d| d.hmon == mon) {
                 continue;
             }
             if let Some(dock) = create_dock(&engine, mon) {
                 docks.push(dock);
             }
+        }
+    });
+    topbar::sync(&engine, cfg, &wanted);
+    calendar::desktop::sync(&engine, cfg);
+}
+
+/// The app window `w` belongs to, if the dock shows it: its name, whether it's kept in the dock,
+/// and its windows.
+pub fn app_on_dock(w: HWND) -> Option<(String, bool, Vec<HWND>)> {
+    DOCKS.with(|d| d.try_borrow().ok()?.iter().find_map(|d| d.app_of(w)))
+}
+
+/// Opens another window of the app `w` belongs to, as its dock icon's menu does. False if the dock
+/// doesn't show it.
+pub fn open_on_dock(w: HWND) -> bool {
+    let mut done = false;
+    for_each_dock(|d| done = done || d.open_app_of(w));
+    done
+}
+
+/// Keeps the app `w` belongs to in the dock, or takes it out.
+pub fn keep_on_dock(w: HWND, keep: bool) {
+    let mut done = false;
+    for_each_dock(|d| done = done || d.keep_app_of(w, keep));
+}
+
+/// Changes the settings the way a dock does, and has everything follow.
+pub fn edit_config(edit: impl FnOnce(&mut config::Config)) {
+    let mut edit = Some(edit);
+    for_each_dock(|d| {
+        if let Some(edit) = edit.take() {
+            d.edit_config(edit);
+        }
+    });
+    apply_settings_soon();
+}
+
+/// The windows the keyboard can be brought to, in F6 order: the docks, the top bars, the
+/// widgets on the desktop.
+pub fn keyboard_places() -> Vec<(HWND, &'static a11y::Surface)> {
+    let mut all: Vec<_> = dock::dock_windows().into_iter().map(|h| (h, &dock::KEYBOARD)).collect();
+    all.sort_by_key(|(h, _)| h.0 as isize);
+    all.extend(topbar::keyboard_places());
+    all.extend(calendar::desktop::keyboard_places());
+    all.retain(|(h, _)| a11y::visible(*h));
+    all
+}
+
+/// The keyboard comes to the dock on the display in use (again: on to the next place).
+pub fn keyboard_to_dock() {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+    let all = keyboard_places();
+    let front = unsafe { GetForegroundWindow() };
+    if let Some(i) = all.iter().position(|(h, _)| *h == front) {
+        let (to, surface) = all[(i + 1) % all.len()];
+        a11y::take(to, surface);
+        return;
+    }
+    let near = |w: HWND| unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) };
+    let here = near(front);
+    if let Some(&(h, surface)) = all.iter().find(|(h, _)| near(*h) == here).or(all.first()) {
+        a11y::take(h, surface);
+    }
+}
+
+/// The docks show the widgets their settings have now.
+pub fn show_widgets() {
+    for_each_dock(|d| d.widgets_changed());
+}
+
+pub fn toggle_auto_hide() {
+    let mut done = false;
+    for_each_dock(|d| {
+        if !std::mem::replace(&mut done, true) {
+            d.toggle_auto_hide();
         }
     });
 }
@@ -1188,6 +1519,9 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
             // Pour it into its dock icon (the magic lamp), from the picture the dock keeps fresh:
             // some apps vanish within milliseconds, so the effect has to be up at once.
             let spot = (dock::icon_spot(hwnd), ENGINE.with(|e| e.borrow().clone()));
+            if minanim::logging() && apps::class_name(hwnd) == "CabinetWClass" {
+                minanim::log(&format!("Explorer minimize event: icon {}, engine {}", spot.0.is_some(), spot.1.is_some()));
+            }
             let played = match &spot {
                 (Some(r), Some(engine)) => minanim::play(engine, hwnd, *r),
                 _ => false,
@@ -1208,6 +1542,13 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id
             SetTimer(controller(), TIMER_SNAP, BACK_SNAP_MS, None);
         }
         if event == EVENT_SYSTEM_FOREGROUND {
+            keyboard_changed();
+            topbar::look();
+            if taskbar::is_hidden() && taskbar::is_taskbar(hwnd) {
+                // With the last window gone, Windows hands the focus to its hidden taskbar, which
+                // would slide up over the dock.
+                SetTimer(controller(), TIMER_TASKBAR, 30, None);
+            }
             // Once it has settled in front, save how it looks for minimized-window previews.
             // One that has just come back may be minimized again at once (Win+D twice): sooner.
             SetTimer(controller(), TIMER_SNAP, if just_back() { BACK_SNAP_MS } else { 700 }, None);
@@ -1258,6 +1599,8 @@ fn fatal(msg: &str) -> ! {
 
 fn main() {
     unsafe {
+        // Windows' own language until the settings are read (the installer has no others).
+        lang::choose("");
         if !cfg!(feature = "store") {
             // The standalone build manages its own installer and sign-in service.
             if let Some(code) = startup::handle_start() {
@@ -1346,12 +1689,18 @@ fn main() {
             fatal(&format!("Could not start Not Another Dock.\n\n{e}"))
         });
         CONTROLLER_HWND.store(ctl.0 as isize, Ordering::Relaxed);
+        let _ = RegisterShellHookWindow(ctl);
         let cfg = config::Config::load().0;
+        lang::choose(&cfg.behavior.language);
         diagnostics::configured(&cfg);
         diagnostics::monitor(ctl);
         settings::set_panel_mode(cfg.glass_mode());
         media::keep_paused(cfg.widgets.now_playing_paused);
         media::start(ctl);
+        // (A little after starting, so it isn't in the way of that.)
+        SetTimer(ctl, TIMER_WALLPAPERS_DAILY, 90 * 1000, None);
+        // (A changing wallpaper's picture of the moment can't wait that long.)
+        SetTimer(ctl, TIMER_WALLPAPERS_SCENE, 2000, None);
 
         let engine = gfx::Engine::new().unwrap_or_else(|e| {
             diagnostics::graphics_error(e.code().0 as u32);
@@ -1369,8 +1718,9 @@ fn main() {
             taskbar::ensure_visible();
         }
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
+        SHELL_HOOK.store(RegisterWindowMessageW(w!("SHELLHOOK")), Ordering::Relaxed);
         SetTimer(ctl, TIMER_OLED, 500, None);
-        if cfg.status.status_area {
+        if cfg.shows_tray() {
             // Show the tray icons in the dock: apps now tell the dock about them too.
             tray::start(ctl, WM_APP_TRAY);
         }
@@ -1388,6 +1738,7 @@ fn main() {
         SetTimer(ctl, TIMER_SNAP, 700, None);
         notes::recount();
         quick::warm_brightness();
+        SetTimer(ctl, TIMER_READY, 1500, None);
         sync_docks();
         // No dock could be made: not without a taskbar too (and try again).
         keep_a_dock();
@@ -1436,6 +1787,7 @@ fn main() {
         search::configure(ctl, "off");
         trayicon::remove(ctl);
         DOCKS.with(|d| d.borrow_mut().clear());
+        topbar::clear();
         tray::stop();
         // Always give the taskbar back on the way out.
         taskbar::apply(false);
@@ -1479,7 +1831,7 @@ mod setting_change_tests {
         assert_eq!(setting_change(WM_SETTINGCHANGE, WPARAM(0), LPARAM(colours.as_ptr() as isize)), SettingChange::Colours);
         assert_eq!(setting_change(WM_DWMCOLORIZATIONCOLORCHANGED, WPARAM(0), LPARAM(0)), SettingChange::Colours);
         assert_eq!(setting_change(WM_SETTINGCHANGE, WPARAM(0), LPARAM(other.as_ptr() as isize)), SettingChange::Other);
-        assert_eq!(setting_change(WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0)), SettingChange::Other);
+        assert_eq!(setting_change(WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0)), SettingChange::WorkArea);
         assert_eq!(setting_change(WM_DISPLAYCHANGE, WPARAM(0), LPARAM(0)), SettingChange::Other);
     }
 }

@@ -83,6 +83,10 @@ pub struct AppearanceConfig {
     pub liquid_bend: f32,
     pub liquid_rim: f32,
     pub liquid_dark: f32,
+    /// The light on the glass's edge gathers near the pointer and follows it along the dock.
+    pub liquid_follow: bool,
+    /// With liquid glass: a slim bar along the top of the screen, with menus, status and the clock.
+    pub top_bar: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -101,9 +105,11 @@ impl Default for AppearanceConfig {
             icon_theme: "auto".into(),
             liquid_blur: 1.6,
             liquid_vivid: 1.45,
-            liquid_bend: 12.0,
-            liquid_rim: 43.0,
+            liquid_bend: 24.0,
+            liquid_rim: 65.0,
             liquid_dark: 12.0,
+            liquid_follow: true,
+            top_bar: true,
         }
     }
 }
@@ -179,6 +185,8 @@ impl Default for AnimationConfig {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct BehaviorConfig {
+    /// The dock's language ("en", "ar" …); empty: the one Windows shows itself in.
+    pub language: String,
     /// With steady blur or liquid glass: copy the screen just above the dock instead of behind
     /// it, so the dock needn't hide and shows in screenshots and recordings.
     pub show_in_recordings: bool,
@@ -210,6 +218,7 @@ pub struct BehaviorConfig {
 impl Default for BehaviorConfig {
     fn default() -> Self {
         Self {
+            language: String::new(),
             show_in_recordings: false,
             show_running_apps: true,
             hide_in_fullscreen: true,
@@ -330,6 +339,8 @@ pub struct StatusConfig {
     pub status_area: bool,
     /// Show seconds in the clock.
     pub clock_seconds: bool,
+    /// The keyboard language, once there are two or more.
+    pub keyboard_language: bool,
     /// On a side dock, stack the network, sound and battery icons one above the other
     /// (bigger) instead of side by side in one row.
     pub stack_status_icons: bool,
@@ -350,6 +361,7 @@ impl Default for StatusConfig {
         Self {
             status_area: true,
             clock_seconds: false,
+            keyboard_language: true,
             stack_status_icons: true,
             native_tray_menus: false,
             qs_brightness: true,
@@ -365,6 +377,10 @@ impl Default for StatusConfig {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct WidgetsConfig {
+    /// How the widgets look: "board", "flyouts" or "tiles".
+    pub widget_style: String,
+    /// How they look with liquid glass: "color" (each on its own) or "glass".
+    pub liquid_widgets: String,
     /// What's playing (any music or video app) on its own glass left of the apps, with the album
     /// art and play/pause, next and previous buttons.
     pub now_playing: bool,
@@ -386,6 +402,10 @@ pub struct WidgetsConfig {
     pub side_widget_forms: std::collections::HashMap<String, u8>,
     /// Widths the widgets were sized to (100%-scale pixels); a widget not listed fits its content.
     pub widget_widths: std::collections::HashMap<String, f32>,
+    /// The widgets you sized, the last one first: short of room, it's the last to give way.
+    pub widget_priority: Vec<String>,
+    /// For those showing several things: which you scrolled to, shown first.
+    pub widget_first: std::collections::HashMap<String, usize>,
     /// Weather widget: on, the city, and °F instead of °C.
     pub weather: bool,
     pub weather_city: String,
@@ -404,6 +424,16 @@ pub struct WidgetsConfig {
     /// The BatteryHub widget also shows devices you hid in BatteryHub (say, to keep them out of
     /// its taskbar widget).
     pub battery_hub_hidden: bool,
+    /// Names given to devices here, and whether each is shown (by the device's id). BatteryHub's
+    /// own settings are left alone.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub battery_names: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub battery_shown: std::collections::BTreeMap<String, bool>,
+    /// Bubbles while charging and the levels' gentle movement. (Windows' "Animation effects"
+    /// switched off stills them too.)
+    pub battery_motion: bool,
+    pub stocks_scroll: bool,
     pub steam_downloads: bool,
     /// The downloads widget also shows browser downloads (from the Downloads folder).
     pub downloads_browsers: bool,
@@ -412,11 +442,31 @@ pub struct WidgetsConfig {
     pub claude_usage: bool,
     /// The Claude widget asks Claude for the plan's usage with Claude Code's sign-in on this PC.
     pub claude_usage_signin: bool,
+    /// The widgets in the notification center (with liquid glass), in order: "weather-medium",
+    /// "clock-small"… None until it's first opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center_widgets: Option<Vec<String>>,
+    /// The widgets on the desktop, each with where it is: "weather-medium@1200,80".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub desktop_widgets: Vec<String>,
+    /// The wide clock's cities, one to four: "Amman|Jordan Standard Time" (the name, then
+    /// Windows' name for its time zone).
+    pub clock_cities: Vec<String>,
+    /// The small clock's city, written the same way (empty: the time here).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub clock_small_city: String,
+    /// The note that widgets can be moved has been seen.
+    pub move_hint_seen: bool,
+    /// Private calendar links (iCalendar) its calendar shows events from, separated by commas.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub calendar_links: String,
 }
 
 impl Default for WidgetsConfig {
     fn default() -> Self {
         Self {
+            widget_style: "board".into(),
+            liquid_widgets: "color".into(),
             now_playing: true,
             now_playing_art: true,
             now_playing_controls: true,
@@ -428,8 +478,12 @@ impl Default for WidgetsConfig {
             widget_forms: Default::default(),
             side_widget_forms: Default::default(),
             widget_widths: Default::default(),
+            widget_priority: Default::default(),
+            widget_first: Default::default(),
             weather: false,
             weather_city: String::new(),
+            clock_cities: crate::calendar::cities::usual(),
+            clock_small_city: String::new(),
             weather_fahrenheit: false,
             resources: false,
             resources_cpu: true,
@@ -440,11 +494,77 @@ impl Default for WidgetsConfig {
             stocks_symbols: "AAPL, MSFT".into(),
             battery_hub: false,
             battery_hub_hidden: true,
+            battery_names: Default::default(),
+            battery_shown: Default::default(),
+            battery_motion: true,
+            stocks_scroll: false,
             steam_downloads: false,
             downloads_browsers: true,
             codex_usage: false,
             claude_usage: false,
             claude_usage_signin: true,
+            center_widgets: None,
+            desktop_widgets: Vec::new(),
+            move_hint_seen: false,
+            calendar_links: String::new(),
+        }
+    }
+}
+
+/// The bar along the top (with liquid glass).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct BarConfig {
+    /// Its background: "clear", "blur", "progressive" (fading out towards its lower edge) or "solid".
+    #[serde(rename = "bar_style")]
+    pub style: String,
+    /// "small", "medium" or "large".
+    #[serde(rename = "bar_size")]
+    pub size: String,
+    /// What's at its start and opens the dock's menu: "dock", "windows" or "picture".
+    #[serde(rename = "bar_icon")]
+    pub icon: String,
+    /// The dock's copy of the person's own picture for it.
+    #[serde(rename = "bar_picture")]
+    pub picture: String,
+    #[serde(rename = "bar_search")]
+    pub search: bool,
+    #[serde(rename = "bar_window_menu")]
+    pub window_menu: bool,
+    #[serde(rename = "bar_date")]
+    pub date: bool,
+    /// The keyboard language, once there are two or more, and its name beside its letters.
+    #[serde(rename = "bar_language")]
+    pub language: bool,
+    #[serde(rename = "bar_language_name")]
+    pub language_name: bool,
+    /// How much each widget shows in it, by the widget's name: "small", "medium" or "large".
+    #[serde(rename = "bar_widgets")]
+    pub widgets: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for BarConfig {
+    fn default() -> Self {
+        Self { style: "clear".into(), size: "medium".into(), icon: "dock".into(), picture: String::new(), search: true, window_menu: true, date: true, language: true, language_name: false, widgets: Default::default() }
+    }
+}
+
+impl BarConfig {
+    /// How much the widget called `name` shows. Batteries and resources start with all of theirs.
+    pub fn widget(&self, name: &str) -> &str {
+        match self.widgets.get(name).map(String::as_str) {
+            Some(size @ ("small" | "medium" | "large")) => size,
+            _ if matches!(name, "battery" | "resources") => "large",
+            _ => "medium",
+        }
+    }
+
+    /// How much bigger or smaller than usual everything in it is.
+    pub fn scale(&self) -> f32 {
+        match self.size.as_str() {
+            "small" => 0.88,
+            "large" => 1.2,
+            _ => 1.0,
         }
     }
 }

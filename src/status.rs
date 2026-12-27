@@ -29,6 +29,8 @@ pub struct State {
     pub volume: Option<(f32, bool)>,
     /// Battery percent and plugged in; None on PCs without a battery.
     pub battery: Option<(u8, bool)>,
+    /// The keyboard languages, if there are two or more.
+    pub keyboards: Option<crate::language::Keyboards>,
 }
 
 impl State {
@@ -67,15 +69,15 @@ impl State {
     /// Words for the system icons' tooltip.
     pub fn system_tip(&self) -> String {
         let mut parts = vec![match self.net {
-            Net::Wifi => "Wi-Fi connected".to_string(),
-            Net::Wired => "Ethernet connected".to_string(),
-            Net::Offline => "No internet".to_string(),
+            Net::Wifi => crate::lang::t("Wi-Fi connected").to_string(),
+            Net::Wired => crate::lang::t("Ethernet connected").to_string(),
+            Net::Offline => crate::lang::t("No internet").to_string(),
         }];
         if let Some((v, muted)) = self.volume {
-            parts.push(if muted { "Sound muted".to_string() } else { format!("Volume {}%", (v * 100.0).round()) });
+            parts.push(if muted { crate::lang::t("Sound muted").to_string() } else { crate::lang::tf("Volume {}%", &[&((v * 100.0).round())]) });
         }
         if let Some((pct, plugged)) = self.battery {
-            parts.push(format!("Battery {pct}%{}", if plugged { " (plugged in)" } else { "" }));
+            parts.push(crate::lang::tf("Battery {pct}%{}", &[&(pct), &(if plugged { crate::lang::t(" (plugged in)") } else { "" })]));
         }
         parts.join("  ·  ")
     }
@@ -107,7 +109,7 @@ pub fn read() -> State {
         return s;
     }
     let (time, date, long_date) = clock();
-    let s = State { time, date, long_date, net: network(), volume: volume(), battery: battery() };
+    let s = State { time, date, long_date, net: network(), volume: volume(), battery: battery(), keyboards: crate::language::read() };
     LAST.with(|l| *l.borrow_mut() = Some((s.clone(), Instant::now())));
     s
 }
@@ -177,6 +179,18 @@ fn network() -> Net {
     let net = network_now();
     NET.with(|n| *n.borrow_mut() = Some((net, Instant::now())));
     net
+}
+
+/// How fast the connection to the internet can go (bits a second), if it says.
+pub fn link_speed() -> Option<u64> {
+    unsafe {
+        let mut index = 0u32;
+        if GetBestInterface(u32::from_ne_bytes([8, 8, 8, 8]), &mut index) != 0 {
+            return None;
+        }
+        let mut row = MIB_IF_ROW2 { InterfaceIndex: index, ..Default::default() };
+        GetIfEntry2(&mut row).is_ok().then_some(row.ReceiveLinkSpeed).filter(|v| (1_000_000..1_000_000_000_000).contains(v))
+    }
 }
 
 fn network_now() -> Net {
@@ -276,6 +290,16 @@ pub fn change_volume(delta: f32) {
 }
 
 /// Opens a Windows page or panel by its address, e.g. "ms-actioncenter:".
+/// Where no app takes it, there's no error box: the clock's own Windows settings open instead,
+/// and anything else is left alone.
 pub fn open(uri: &str) {
-    crate::apps::launch(uri, "");
+    if uri == "outlookcal:" {
+        crate::apps::open_calendar_app();
+    } else if crate::apps::has_app(uri) {
+        crate::apps::launch(uri, "");
+    } else if uri == "ms-clock:" {
+        crate::apps::launch("ms-settings:dateandtime", "");
+    } else {
+        crate::health::log(&format!("no app on this PC opens {uri}"));
+    }
 }

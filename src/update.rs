@@ -105,6 +105,44 @@ fn applied_file() -> Option<PathBuf> {
     update_dir().map(|d| d.join("applied.txt"))
 }
 
+/// The last version that couldn't be put in: its version, when (seconds since 1970) and how many
+/// times. It's left alone for a while, or the dock would download it and restart over and over.
+fn failed_file() -> Option<PathBuf> {
+    update_dir().map(|d| d.join("failed.txt"))
+}
+
+type Failure = ((u32, u32, u32), u64, u32);
+
+fn parse_failure(text: &str) -> Option<Failure> {
+    let mut lines = text.lines();
+    Some((parse_version(lines.next()?)?, lines.next()?.trim().parse().ok()?, lines.next()?.trim().parse().ok()?))
+}
+
+fn last_failure() -> Option<Failure> {
+    parse_failure(&std::fs::read_to_string(failed_file()?).ok()?)
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Whether `v` failed too recently to try again: a day after the first time, up to a week.
+fn resting(failure: Option<Failure>, v: (u32, u32, u32), now: u64) -> bool {
+    const DAY: u64 = 24 * 60 * 60;
+    failure.is_some_and(|(failed, at, times)| {
+        let wait = DAY * (1u64 << times.saturating_sub(1).min(3)).min(7);
+        // (A time still to come: the PC's clock was wrong then.)
+        failed == v && now >= at && now - at < wait
+    })
+}
+
+fn note_failure(v: (u32, u32, u32)) {
+    let times = last_failure().filter(|f| f.0 == v).map_or(1, |f| f.2.saturating_add(1));
+    if let Some(f) = failed_file() {
+        let _ = std::fs::write(f, format!("{}\n{}\n{times}", show(v), now_secs()));
+    }
+}
+
 pub fn version() -> (u32, u32, u32) {
     parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0))
 }
@@ -141,20 +179,20 @@ pub fn status_text() -> String {
     let status = with(|s| s.status.clone()).unwrap_or(Status::NotChecked);
     let me = show(version());
     match status {
-        Status::NotChecked if !crate::install::is_installed_copy() => format!("Version {me}. Updates install by themselves once you install the dock"),
-        Status::NotChecked => format!("Version {me}"),
-        Status::Checking => "Checking\u{2026}".into(),
-        Status::UpToDate => format!("Version {me} is the latest"),
-        Status::Available(v) => format!("Version {v} is out. Download it from GitHub and install it to get it"),
-        Status::Downloading(v) => format!("Downloading version {v}\u{2026}"),
-        Status::Ready(v) => format!("Version {v} is ready. It goes in when you're away from the PC, or the next time Not Another Dock starts"),
-        Status::Failed(why) => format!("Couldn't update: {why}. It tries again later"),
+        Status::NotChecked if !crate::install::is_installed_copy() => crate::lang::tf("Version {me}. Updates install by themselves once you install the dock", &[&(me)]),
+        Status::NotChecked => crate::lang::tf("Version {me}", &[&(me)]),
+        Status::Checking => crate::lang::t("Checking\u{2026}").into(),
+        Status::UpToDate => crate::lang::tf("Version {me} is the latest", &[&(me)]),
+        Status::Available(v) => crate::lang::tf("Version {v} is out. Download it from GitHub and install it to get it", &[&(v)]),
+        Status::Downloading(v) => crate::lang::tf("Downloading version {v}\u{2026}", &[&(v)]),
+        Status::Ready(v) => crate::lang::tf("Version {v} is ready. It goes in when you're away from the PC, or the next time Not Another Dock starts", &[&(v)]),
+        Status::Failed(why) => crate::lang::tf("Couldn't update: {why}. It tries again later", &[&(why)]),
     }
 }
 
 /// Asks GitHub now ("Check now" in Settings).
 pub fn check_now() {
-    start_check();
+    start_check(true);
 }
 
 /// Every minute or so (from the controller): ask GitHub when it's time, and switch to a
@@ -173,7 +211,7 @@ pub fn tick() {
     })
     .unwrap_or(false);
     if due {
-        start_check();
+        start_check(false);
     }
     if matches!(with(|s| s.status.clone()), Some(Status::Ready(_))) && idle_ms() >= if testing() { 0 } else { IDLE_BEFORE_SWITCH_MS } && !fullscreen() {
         let tried_lately = with(|s| s.last_switch_try.is_some_and(|t| t.elapsed() < Duration::from_secs(10 * 60))).unwrap_or(true);
@@ -220,7 +258,8 @@ fn set_status(status: Status) {
     }
 }
 
-fn start_check() {
+/// `asked`: the user wants it now, so a version that failed lately is tried again too.
+fn start_check(asked: bool) {
     let go = with(|s| {
         if s.busy {
             return false;
@@ -239,7 +278,7 @@ fn start_check() {
     }
     let activity = crate::diagnostics::begin_activity(crate::diagnostics::Operation::Updater);
     std::thread::spawn(move || {
-        let result = check_and_download(activity.as_ref());
+        let result = check_and_download(activity.as_ref(), asked);
         crate::diagnostics::finish_activity(activity, crate::diagnostics::Outcome::result(result.is_ok()));
         match result {
             Ok(s) => {
@@ -282,7 +321,7 @@ fn feed() -> String {
     FEED.to_string()
 }
 
-fn check_and_download(activity: Option<&crate::diagnostics::Activity>) -> std::result::Result<Status, String> {
+fn check_and_download(activity: Option<&crate::diagnostics::Activity>, asked: bool) -> std::result::Result<Status, String> {
     use crate::diagnostics::{self, NetworkStep, StepIssue};
     let manifest = |message: &str| {
         diagnostics::step_issue(activity, StepIssue::UpdateManifest);
@@ -294,12 +333,12 @@ fn check_and_download(activity: Option<&crate::diagnostics::Activity>) -> std::r
     };
     let unavailable_storage = || {
         diagnostics::step_issue(activity, StepIssue::UpdateStorage);
-        "no place to keep the download".to_string()
+        crate::lang::t("no place to keep the download").to_string()
     };
     let body = crate::net::get_tracked(&feed(), 1024 * 1024, "application/vnd.github+json", activity, NetworkStep::UpdateFeed)?;
     let release: serde_json::Value = serde_json::from_slice(&body).map_err(|_| manifest("GitHub's answer didn't make sense"))?;
-    let tag = release["tag_name"].as_str().ok_or_else(|| manifest("no version in GitHub's answer"))?;
-    let latest = parse_version(tag).ok_or_else(|| manifest("no version in GitHub's answer"))?;
+    let tag = release["tag_name"].as_str().ok_or_else(|| manifest(crate::lang::t("no version in GitHub's answer")))?;
+    let latest = parse_version(tag).ok_or_else(|| manifest(crate::lang::t("no version in GitHub's answer")))?;
     if latest <= version() {
         clear_downloads();
         return Ok(Status::UpToDate);
@@ -315,6 +354,10 @@ fn check_and_download(activity: Option<&crate::diagnostics::Activity>) -> std::r
         crate::health::log(&format!("update: version {v} was already put in; not again"));
         return Ok(Status::UpToDate);
     }
+    if !asked && resting(last_failure(), latest, now_secs()) {
+        crate::health::log(&format!("update: version {v} couldn't be put in lately; waiting before the next try"));
+        return Ok(Status::Failed(crate::lang::tf("version {v} didn't start on this PC", &[&(v)])));
+    }
     if pending() == Some(latest) {
         return Ok(Status::Ready(v));
     }
@@ -323,16 +366,16 @@ fn check_and_download(activity: Option<&crate::diagnostics::Activity>) -> std::r
         .and_then(|assets| ASSETS.iter().find_map(|name| {
             assets.iter().find(|asset| asset["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
         }))
-        .ok_or_else(|| manifest("the release has no Not Another Dock installer"))?;
-    let url = asset["browser_download_url"].as_str().ok_or_else(|| manifest("the release has no download link"))?;
+        .ok_or_else(|| manifest(crate::lang::t("the release has no Not Another Dock installer")))?;
+    let url = asset["browser_download_url"].as_str().ok_or_else(|| manifest(crate::lang::t("the release has no download link")))?;
     // GitHub lists each file's SHA-256: the download must match it exactly.
-    let want = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).and_then(parse_sha256).ok_or_else(|| manifest("the release lists no valid checksum"))?;
+    let want = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).and_then(parse_sha256).ok_or_else(|| manifest(crate::lang::t("the release lists no valid checksum")))?;
     let signature_url = signature_url(&release, asset).ok_or_else(|| {
         diagnostics::step_issue(activity, StepIssue::UpdateVerification);
-        "missing or ambiguous Minisign update signature".to_string()
+        crate::lang::t("missing or ambiguous Minisign update signature").to_string()
     })?;
     let signature = crate::net::get_tracked(signature_url, MAX_SIGNATURE, "application/octet-stream", activity, NetworkStep::UpdateInstaller)?;
-    let signature = std::str::from_utf8(&signature).map_err(|_| manifest("invalid update signature encoding"))?;
+    let signature = std::str::from_utf8(&signature).map_err(|_| manifest(crate::lang::t("invalid update signature encoding")))?;
     set_status(Status::Downloading(v.clone()));
     crate::health::log(&format!("update: downloading version {v}"));
     let dir = update_dir().ok_or_else(unavailable_storage)?;
@@ -344,7 +387,7 @@ fn check_and_download(activity: Option<&crate::diagnostics::Activity>) -> std::r
     let staged = downloaded.and_then(|_| {
         if verified_update(&part, latest, want, signature, pin, false).is_none() {
             diagnostics::step_issue(activity, StepIssue::UpdateVerification);
-            return Err("the installer failed signature, checksum or version verification".into());
+            return Err(crate::lang::t("the installer failed signature, checksum or version verification").into());
         }
         std::fs::rename(&part, &file).map_err(storage)
     });
@@ -505,8 +548,13 @@ pub fn run_update(me: &Path, target: &Path) {
     match result {
         Ok(()) => {
             if let Some(f) = applied_file() { let _ = std::fs::write(f, release); }
+            if let Some(f) = failed_file() { let _ = std::fs::remove_file(f); }
+            crate::install::clear_leftovers(target);
         }
-        Err(e) => crate::health::log(&format!("update: {e}")),
+        Err(e) => {
+            note_failure(version());
+            crate::health::log(&format!("update: {e}"));
+        }
     }
 }
 
@@ -730,6 +778,25 @@ mod tests {
         assert!(verified_update(&path, version, digest, &signature, Some([0; 32]), true).is_none());
         assert!(verified_update(&path, version, [0; 32], &signature, Some(pin), true).is_none());
         assert!(verified_update(&path, (version.0 + 1, version.1, version.2), digest, &signature, Some(pin), true).is_none());
+    }
+
+    #[test]
+    fn a_version_that_failed_is_left_alone_for_a_while() {
+        const DAY: u64 = 24 * 60 * 60;
+        let failed = parse_failure("1.6.0\n1000000\n1");
+        assert_eq!(failed, Some(((1, 6, 0), 1_000_000, 1)));
+        assert!(resting(failed, (1, 6, 0), 1_000_000));
+        assert!(!resting(failed, (1, 6, 0), 1_000_000 + DAY));
+        // Longer each time, a week at most.
+        let again = |times| Some(((1, 6, 0), 0, times));
+        assert!(resting(again(2), (1, 6, 0), DAY));
+        assert!(!resting(again(2), (1, 6, 0), 2 * DAY));
+        assert!(resting(again(u32::MAX), (1, 6, 0), 7 * DAY - 1));
+        assert!(!resting(again(u32::MAX), (1, 6, 0), 7 * DAY));
+        // Not a newer version, nor after the clock was put right.
+        assert!(!resting(failed, (1, 6, 1), 1_000_000));
+        assert!(!resting(failed, (1, 6, 0), 5));
+        assert!(parse_failure("1.6.0").is_none() && parse_failure("").is_none());
     }
 
     #[test]

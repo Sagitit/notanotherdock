@@ -40,6 +40,7 @@ pub struct Gfx {
     pub root: ContainerVisual,
     pub hwnd: HWND,
     engine: Rc<Engine>,
+    outer: ContainerVisual,
     _target: DesktopWindowTarget,
 }
 
@@ -75,10 +76,180 @@ impl Engine {
     }
 }
 
+thread_local! {
+    /// What is being drawn belongs to a mirrored window.
+    static MIRRORED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Which edge a window counts its mouse and client coordinates from.
+pub fn lay_out(hwnd: HWND, mirrored: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_LAYOUTRTL};
+    unsafe {
+        let now = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let bit = WS_EX_LAYOUTRTL.0 as isize;
+        let want = if mirrored { now | bit } else { now & !bit };
+        if want != now {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+        }
+    }
+}
+
+fn turn(outer: &ContainerVisual, mirrored: bool) -> Result<()> {
+    outer.SetRelativeOffsetAdjustment(v3(if mirrored { 1.0 } else { 0.0 }, 0.0, 0.0))?;
+    outer.SetScale(v3(if mirrored { -1.0 } else { 1.0 }, 1.0, 1.0))
+}
+
+thread_local! {
+    /// Every window drawn by `Gfx`, to turn when the language changes while it's up.
+    static WINDOWS_MADE: std::cell::RefCell<Vec<(isize, ContainerVisual)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The language changed: the windows that are already up change sides to match.
+/// (A side dock puts itself back when it's rebuilt.)
+pub fn language_changed() {
+    WINDOWS_MADE.with_borrow(|all| {
+        for (hwnd, outer) in all {
+            let hwnd = HWND(*hwnd as *mut _);
+            lay_out(hwnd, crate::lang::rtl());
+            let _ = turn(outer, crate::lang::rtl());
+        }
+    });
+}
+
+pub fn is_mirrored(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, WS_EX_LAYOUTRTL};
+    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYOUTRTL.0 as isize != 0 }
+}
+
+/// Where the top left of what's drawn in a borderless window is on the screen, before any
+/// mirroring: the point places are counted from by `GetCursorPos` arithmetic.
+pub fn origin(hwnd: HWND) -> POINT {
+    let mut w = RECT::default();
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut w) };
+    POINT { x: w.left, y: w.top }
+}
+
+/// Where `x`, counted the window's own way, is on the screen (a mirrored window counts from its
+/// right edge); `window` is where the window is.
+pub fn screen_x(hwnd: HWND, window: &RECT, x: i32) -> i32 {
+    if is_mirrored(hwnd) { window.right - x } else { window.left + x }
+}
+
+/// The other way: where on the window (counted its own way) the screen's `x` is.
+pub fn local_x(hwnd: HWND, window: &RECT, x: i32) -> i32 {
+    if is_mirrored(hwnd) { window.right - x } else { x - window.left }
+}
+
+/// While this is kept, drawing is for a picture that is used as it is, never mirrored (an icon).
+pub struct Plain(bool);
+
+impl Plain {
+    /// For a picture that's turned over afterwards in Arabic: its words are drawn turned.
+    pub fn as_the_language() -> Plain {
+        Plain(MIRRORED.replace(crate::lang::rtl()))
+    }
+
+    pub fn new() -> Plain {
+        Plain(MIRRORED.replace(false))
+    }
+}
+
+impl Drop for Plain {
+    fn drop(&mut self) {
+        MIRRORED.set(self.0);
+    }
+}
+
+/// `draw` with everything flipped left to right about `middle`, when the window is mirrored:
+/// what it draws then reads the right way round, in its mirrored place.
+pub fn righted<T>(ctx: &ID2D1DeviceContext, middle: f32, draw: impl FnOnce() -> T) -> T {
+    if !MIRRORED.get() {
+        return draw();
+    }
+    let mut was = Matrix3x2::default();
+    unsafe {
+        ctx.GetTransform(&mut was);
+        // (flip, then what was set.)
+        ctx.SetTransform(&Matrix3x2 { M11: -was.M11, M12: -was.M12, M21: was.M21, M22: was.M22, M31: 2.0 * middle * was.M11 + was.M31, M32: 2.0 * middle * was.M12 + was.M32 });
+    }
+    // (What `draw` itself draws is flipped with it: not again.)
+    MIRRORED.set(false);
+    let drawn = draw();
+    MIRRORED.set(true);
+    unsafe { ctx.SetTransform(&was) };
+    drawn
+}
+
+/// A line without a letter that reads from the right is kept in its own order ("24 px").
+fn in_order(text: &[u16]) -> std::borrow::Cow<'_, [u16]> {
+    let right_to_left = text.iter().any(|&c| matches!(c, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF));
+    if right_to_left || !text.iter().any(|&c| (0x30..=0x39).contains(&c)) || !crate::lang::rtl() {
+        return text.into();
+    }
+    std::iter::once(0x200E).chain(text.iter().copied()).collect::<Vec<_>>().into()
+}
+
+/// Text and pictures that stay the right way round in a mirrored window.
+pub trait Upright {
+    fn say<B: windows::core::Param<ID2D1Brush>>(&self, text: &[u16], format: &IDWriteTextFormat, rect: *const D2D_RECT_F, brush: B, options: D2D1_DRAW_TEXT_OPTIONS, measuring: DWRITE_MEASURING_MODE);
+    fn say_layout<B: windows::core::Param<ID2D1Brush>>(&self, at: D2D_POINT_2F, layout: &IDWriteTextLayout, brush: B, options: D2D1_DRAW_TEXT_OPTIONS);
+    fn show_bitmap(&self, bitmap: &ID2D1Bitmap, to: Option<*const D2D_RECT_F>, opacity: f32, interpolation: D2D1_INTERPOLATION_MODE, from: Option<*const D2D_RECT_F>);
+}
+
+impl Upright for ID2D1DeviceContext {
+    fn say<B: windows::core::Param<ID2D1Brush>>(&self, text: &[u16], format: &IDWriteTextFormat, rect: *const D2D_RECT_F, brush: B, options: D2D1_DRAW_TEXT_OPTIONS, measuring: DWRITE_MEASURING_MODE) {
+        let r = unsafe { *rect };
+        righted(self, (r.left + r.right) / 2.0, || unsafe { self.DrawText(&in_order(text), format, rect, brush, options, measuring) })
+    }
+
+    fn say_layout<B: windows::core::Param<ID2D1Brush>>(&self, at: D2D_POINT_2F, layout: &IDWriteTextLayout, brush: B, options: D2D1_DRAW_TEXT_OPTIONS) {
+        let middle = at.x + unsafe { layout.GetMaxWidth() } / 2.0;
+        righted(self, middle, || unsafe { self.DrawTextLayout(at, layout, brush, options) })
+    }
+
+    fn show_bitmap(&self, bitmap: &ID2D1Bitmap, to: Option<*const D2D_RECT_F>, opacity: f32, interpolation: D2D1_INTERPOLATION_MODE, from: Option<*const D2D_RECT_F>) {
+        let draw = || unsafe { self.DrawBitmap(bitmap, to, opacity, interpolation, from, None) };
+        // (With no place given it's a whole picture over a whole picture: as it is.)
+        match to {
+            Some(r) => righted(self, unsafe { ((*r).left + (*r).right) / 2.0 }, draw),
+            None => draw(),
+        }
+    }
+}
+
+/// Text formats that read the way the language does.
+pub trait Formats {
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn text_layout(&self, text: &[u16], format: &IDWriteTextFormat, width: f32, height: f32) -> Result<IDWriteTextLayout>;
+    unsafe fn text_format<F: windows::core::Param<IDWriteFontCollection>>(&self, family: PCWSTR, collection: F, weight: DWRITE_FONT_WEIGHT, style: DWRITE_FONT_STYLE, stretch: DWRITE_FONT_STRETCH, size: f32, locale: PCWSTR) -> Result<IDWriteTextFormat>;
+}
+
+impl Formats for IDWriteFactory {
+    unsafe fn text_layout(&self, text: &[u16], format: &IDWriteTextFormat, width: f32, height: f32) -> Result<IDWriteTextLayout> {
+        unsafe { self.CreateTextLayout(&in_order(text), format, width, height) }
+    }
+
+    unsafe fn text_format<F: windows::core::Param<IDWriteFontCollection>>(&self, family: PCWSTR, collection: F, weight: DWRITE_FONT_WEIGHT, style: DWRITE_FONT_STYLE, stretch: DWRITE_FONT_STRETCH, size: f32, locale: PCWSTR) -> Result<IDWriteTextFormat> {
+        unsafe {
+            let format = self.CreateTextFormat(family, collection, weight, style, stretch, size, locale)?;
+            if crate::lang::rtl() {
+                format.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT)?;
+            }
+            Ok(format)
+        }
+    }
+}
+
 /// Starts drawing onto a surface (every surface is drawn through here, so a lost graphics
 /// device is noticed and the dock can restart itself: see `health`).
-pub fn begin_draw(interop: &ICompositionDrawingSurfaceInterop, off: &mut POINT) -> Result<(ID2D1DeviceContext, Drawing)> {
-    match unsafe { interop.BeginDraw(None, off) } {
+pub fn begin_draw(interop: &ICompositionDrawingSurfaceInterop, off: &mut POINT, mirrored: bool) -> Result<(ID2D1DeviceContext, Drawing)> {
+    begin_draw_part(interop, None, off, mirrored)
+}
+
+/// [`begin_draw`] on `part` of the surface only (`None`: all of it); the rest stays as it was.
+pub fn begin_draw_part(interop: &ICompositionDrawingSurfaceInterop, part: Option<&RECT>, off: &mut POINT, mirrored: bool) -> Result<(ID2D1DeviceContext, Drawing)> {
+    MIRRORED.set(mirrored);
+    match unsafe { interop.BeginDraw(part.map(|p| p as *const RECT), off) } {
         Ok(ctx) => Ok((ctx, Drawing(Some(interop.clone())))),
         Err(e) => {
             crate::health::draw_failed(&e);
@@ -138,19 +309,46 @@ pub fn fit<T: PartialOrd>(v: T, lo: T, hi: T) -> T {
     }
 }
 
+/// How long one background takes to become another.
+pub const CROSS_FADE_MS: u32 = 340;
+
 impl Gfx {
+    /// Lays the window out from right to left (or back): what is in it is mirrored, and Windows
+    /// counts the mouse and its client coordinates from the right edge to match. Text and
+    /// pictures are drawn flipped about their own middles (see `Upright`), so they read right.
+    pub fn set_mirrored(&self, mirrored: bool) -> Result<()> {
+        lay_out(self.hwnd, mirrored);
+        turn(&self.outer, mirrored)
+    }
+
+    /// For a window that shows the screen's own pictures at the screen's own places (a
+    /// minimizing window, a window's preview): it stays as it is in every language.
+    pub fn never_mirrored(&self) {
+        WINDOWS_MADE.with_borrow_mut(|all| all.retain(|w| w.0 != self.hwnd.0 as isize));
+        let _ = self.set_mirrored(false);
+    }
+
+    pub fn mirrored(&self) -> bool {
+        is_mirrored(self.hwnd)
+    }
+
     pub fn orient_dock(&self, matrix: windows::Foundation::Numerics::Matrix4x4) -> Result<()> {
         // Keep the auto-hide and drift animations in dock coordinates.
-        let parent = if let Ok(parent) = self.root.Parent() {
-            parent
-        } else {
-            let frame = self.compositor.CreateContainerVisual()?;
-            frame.SetRelativeSizeAdjustment(v2(1.,1.))?;
-            self._target.SetRoot(&frame)?;
-            frame.Children()?.InsertAtTop(&self.root)?;
-            frame
-        };
-        parent.SetTransformMatrix(matrix)
+        self.contain()?.SetTransformMatrix(matrix)
+    }
+    /// The container around `root` (made the first time).
+    pub fn contain(&self) -> Result<ContainerVisual> {
+        if let Ok(parent) = self.root.Parent()
+            && parent != self.outer
+        {
+            return Ok(parent);
+        }
+        let frame = self.compositor.CreateContainerVisual()?;
+        frame.SetRelativeSizeAdjustment(v2(1.,1.))?;
+        self.outer.Children()?.Remove(&self.root)?;
+        self.outer.Children()?.InsertAtTop(&frame)?;
+        frame.Children()?.InsertAtTop(&self.root)?;
+        Ok(frame)
     }
     pub fn new_icon_context(&self) -> Result<ID2D1DeviceContext> {
         unsafe { self.engine.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE) }
@@ -162,8 +360,18 @@ impl Gfx {
             let target = desktop.CreateDesktopWindowTarget(hwnd, true)?;
             let root = compositor.CreateContainerVisual()?;
             root.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-            target.SetRoot(&root)?;
-            Ok(Gfx { compositor, root, hwnd, engine: engine.clone(), _target: target })
+            // `outer` is only ever mirrored (the root slides and scales by itself).
+            let outer = compositor.CreateContainerVisual()?;
+            outer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            outer.Children()?.InsertAtTop(&root)?;
+            target.SetRoot(&outer)?;
+            let gfx = Gfx { compositor, root, hwnd, engine: engine.clone(), outer, _target: target };
+            gfx.set_mirrored(crate::lang::rtl())?;
+            WINDOWS_MADE.with_borrow_mut(|all| {
+                all.retain(|w| windows::Win32::UI::WindowsAndMessaging::IsWindow(HWND(w.0 as *mut _)).as_bool() && w.0 != hwnd.0 as isize);
+                all.push((hwnd.0 as isize, gfx.outer.clone()));
+            });
+            Ok(gfx)
         }
     }
 
@@ -204,6 +412,31 @@ impl Gfx {
         Ok(coll)
     }
 
+    /// `old` gives way to `new`, both in the same place. The new comes in first and the old goes
+    /// last, so there's never less of the two than of one of them.
+    pub fn cross_fade(&self, old: &Visual, new: &[&Visual]) -> Result<()> {
+        let c = &self.compositor;
+        let ease = c.CreateCubicBezierEasingFunction(v2(0.4, 0.0), v2(0.4, 1.0))?;
+        let fade = |from: f32, to: f32, wait: f32, until: f32| -> Result<ScalarKeyFrameAnimation> {
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, from)?;
+            if wait > 0.0 {
+                a.InsertKeyFrame(wait, from)?;
+            }
+            a.InsertKeyFrameWithEasingFunction(until, to, &ease)?;
+            if until < 1.0 {
+                a.InsertKeyFrame(1.0, to)?;
+            }
+            a.SetDuration(ms(CROSS_FADE_MS))?;
+            Ok(a)
+        };
+        let come = fade(0.0, 1.0, 0.0, 0.7)?;
+        for v in new {
+            v.StartAnimation(h!("Opacity"), &come)?;
+        }
+        old.StartAnimation(h!("Opacity"), &fade(1.0, 0.0, 0.3, 1.0)?)
+    }
+
     pub fn engine(&self) -> Rc<Engine> {
         self.engine.clone()
     }
@@ -216,14 +449,14 @@ impl Gfx {
     /// Draws the titles in the window-preview panel, each centred along the top of its window's
     /// tile. (The panel, the highlight behind the window pointed at and its × are composition
     /// visuals; the live pictures are laid on top by Windows.)
-    pub fn draw_preview_titles(&self, surface: &CompositionDrawingSurface, w: f32, h: f32, s: f32, tiles: &[CardTile]) -> Result<()> {
+    pub fn draw_preview_titles(&self, surface: &CompositionDrawingSurface, w: f32, h: f32, s: f32, tiles: &[CardTile], white: bool) -> Result<()> {
         // WinUI type ramp: "Caption"/"Body" in Segoe UI Variable.
         let (title_pt, title_bold) = crate::preview::title_style();
         self.draw_preview_part(surface, (w.ceil() as i32, h.ceil() as i32), |ctx, (ox, oy)| unsafe {
             let format = self.preview_text(w!("Segoe UI Variable Text"), title_pt * s, if title_bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL })?;
             let ellipsis = self.engine.dwrite.CreateEllipsisTrimmingSign(&format)?;
             format.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, &ellipsis)?;
-            let ink = preview_ink(crate::settings::panel_dark(), false);
+            let ink = preview_ink(crate::settings::panel_dark(), white);
             let text = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink, g: ink, b: ink, a: 1.0 }, None)?;
             for t in tiles {
                 let [l, _, r, _] = t.rect;
@@ -231,7 +464,7 @@ impl Gfx {
                 // centred and doesn't shift when the × appears.
                 let side = r - t.close[0] + 4.0 * s;
                 let wide: Vec<u16> = t.title.encode_utf16().collect();
-                ctx.DrawText(
+                ctx.say(
                     &wide,
                     &format,
                     // A pixel up: the line box has more room under the letters than over them.
@@ -246,19 +479,26 @@ impl Gfx {
     }
 
     /// Draws a window preview's × button (`preview_close_px` big): plain, or on Windows 11's
-    /// caption close button `red`.
-    pub fn draw_preview_close(&self, surface: &CompositionDrawingSurface, s: f32, red: bool) -> Result<()> {
+    /// caption close button `red`. `soft`: round, as it sits on the soft look's highlight.
+    pub fn draw_preview_close(&self, surface: &CompositionDrawingSurface, s: f32, red: bool, soft: bool) -> Result<()> {
         let px = preview_close_px(s);
         self.draw_preview_part(surface, (px, px), |ctx, (ox, oy)| unsafe {
             let brush = |r: f32, g: f32, b: f32, a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None);
             let rect = D2D_RECT_F { left: ox, top: oy, right: ox + px as f32, bottom: oy + px as f32 };
+            if soft {
+                let dot = D2D_RECT_F { left: rect.left + 3.0 * s, top: rect.top + 3.0 * s, right: rect.right - 3.0 * s, bottom: rect.bottom - 3.0 * s };
+                let round = (dot.right - dot.left) / 2.0;
+                let fill = if red { brush(1.0, 0.231, 0.188, 1.0)? } else { brush(1.0, 1.0, 1.0, 0.24)? };
+                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dot, radiusX: round, radiusY: round }, &fill);
+                return crate::symbols::draw(ctx, crate::symbols::Symbol::Close, dot, 11.0 * s, &brush(1.0, 1.0, 1.0, 1.0)?.cast()?);
+            }
             if red {
                 ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush(0.769, 0.169, 0.110, 1.0)?);
             }
             let format = self.preview_text(w!("Segoe Fluent Icons"), 10.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             let ink = preview_ink(crate::settings::panel_dark(), red);
             let glyph: Vec<u16> = "\u{E8BB}".encode_utf16().collect();
-            ctx.DrawText(&glyph, &format, &rect, &brush(ink, ink, ink, if red { 1.0 } else { 0.786 })?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            ctx.say(&glyph, &format, &rect, &brush(ink, ink, ink, if red { 1.0 } else { 0.786 })?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
             Ok(())
         })
     }
@@ -266,7 +506,7 @@ impl Gfx {
     /// One line of text, centred both ways.
     fn preview_text(&self, family: PCWSTR, size: f32, weight: DWRITE_FONT_WEIGHT) -> Result<IDWriteTextFormat> {
         unsafe {
-            let f = self.engine.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+            let f = self.engine.dwrite.text_format(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
@@ -280,7 +520,7 @@ impl Gfx {
             surface.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = draw(&ctx, (off.x as f32, off.y as f32));
@@ -308,7 +548,7 @@ impl Gfx {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             let props = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
@@ -324,7 +564,7 @@ impl Gfx {
                 ctx.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED);
                 ctx.Clear(None);
                 ctx.PopAxisAlignedClip();
-                ctx.DrawBitmap(&bmp, Some(&D2D_RECT_F { left: x, top: y, right: x + w as f32, bottom: y + h as f32 }), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                ctx.show_bitmap(&bmp, Some(&D2D_RECT_F { left: x, top: y, right: x + w as f32, bottom: y + h as f32 }), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None);
             }
             drawing.end()?;
         }
@@ -336,13 +576,27 @@ impl Gfx {
     /// Filled white (for masks), or just its outline in `stroke` (width, colour) for a border.
     /// Windows' own rounded clips and shapes come out jagged in the dock, so the glass uses this.
     pub fn rounded_brush(&self, radius: f32, stroke: Option<(f32, Color)>) -> Result<CompositionNineGridBrush> {
-        let k = radius.ceil().max(1.0) + 1.0;
+        self.rounded_inside(radius, 0.0, stroke)
+    }
+
+    /// `rounded_brush`, in from the edge by `gap` (whole) pixels all round.
+    pub fn rounded_inside(&self, radius: f32, gap: f32, stroke: Option<(f32, Color)>) -> Result<CompositionNineGridBrush> {
+        self.rounded_shape(radius, gap, stroke, 0.0)
+    }
+
+    /// The filled one, fading out over the last `fade` px at its top and foot.
+    pub fn rounded_fading(&self, radius: f32, gap: f32, fade: f32) -> Result<CompositionNineGridBrush> {
+        self.rounded_shape(radius, gap, None, fade)
+    }
+
+    fn rounded_shape(&self, radius: f32, gap: f32, stroke: Option<(f32, Color)>, fade: f32) -> Result<CompositionNineGridBrush> {
+        let k = gap + radius.ceil().max(fade).max(1.0) + 1.0;
         let px = 2.0 * k + 1.0;
         let surface = self.new_surface(px, px)?;
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             let (x, y) = (off.x as f32, off.y as f32);
@@ -352,8 +606,17 @@ impl Gfx {
                 match stroke {
                     None => {
                         let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
-                        let rect = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x, top: y, right: x + px, bottom: y + px }, radiusX: radius, radiusY: radius };
-                        ctx.FillRoundedRectangle(&rect, &white);
+                        let rect = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x + gap, top: y + gap, right: x + px - gap, bottom: y + px - gap }, radiusX: radius, radiusY: radius };
+                        if fade > 0.0 {
+                            let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a } };
+                            let part = fade / (px - 2.0 * gap);
+                            let plain: ID2D1RenderTarget = ctx.cast()?;
+                            let stops = plain.CreateGradientStopCollection(&[stop(0.0, 0.0), stop(part, 1.0), stop(1.0 - part, 1.0), stop(1.0, 0.0)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+                            let down = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x, y: y + gap }, endPoint: D2D_POINT_2F { x, y: y + px - gap } };
+                            ctx.FillRoundedRectangle(&rect, &ctx.CreateLinearGradientBrush(&down, None, &stops)?);
+                        } else {
+                            ctx.FillRoundedRectangle(&rect, &white);
+                        }
                     }
                     Some((w, col)) => {
                         let c = D2D1_COLOR_F { r: col.R as f32 / 255.0, g: col.G as f32 / 255.0, b: col.B as f32 / 255.0, a: col.A as f32 / 255.0 };
@@ -386,6 +649,11 @@ impl Gfx {
         )
     }
 
+    /// A surface that may be far bigger than what's ever drawn of it: Windows keeps only that.
+    pub fn new_virtual_surface(&self, size: windows::Graphics::SizeInt32) -> Result<CompositionVirtualDrawingSurface> {
+        self.engine.device.CreateVirtualDrawingSurface(size, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)
+    }
+
     /// Draws an icon (premultiplied BGRA pixels) into a square surface of `px` pixels,
     /// either as-is or on a uniform tile so every app has the same outline.
     pub fn icon_surface(&self, pixels: &[u8], w: u32, h: u32, px: f32, shape: IconShape, tile: Option<(u8, u8, u8, u8)>, style: IconStyle, tint: IconTint) -> Result<CompositionDrawingSurface> {
@@ -398,7 +666,7 @@ impl Gfx {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let _ = draw_icon_image(&ctx, pixels, w, h, (off.x as f32, off.y as f32), px);
@@ -418,10 +686,10 @@ impl Gfx {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-            let result = draw_tile(&ctx, (off.x as f32, off.y as f32), art, px, shape, tile, style, tint, dark, accent);
+            let result = righted(&ctx, off.x as f32 + spill + px / 2.0, || draw_tile(&ctx, (off.x as f32, off.y as f32), art, px, shape, tile, style, tint, dark, accent));
             drawing.end()?;
             result?;
         }
@@ -435,10 +703,10 @@ impl Gfx {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(None);
-            let result = draw_folder(&ctx, (off.x as f32, off.y as f32), px, pictures, dark, accent, appearance);
+            let result = righted(&ctx, off.x as f32 + px / 2.0, || draw_folder(&ctx, (off.x as f32, off.y as f32), px, pictures, dark, accent, appearance));
             drawing.end()?;
             result?;
         }
@@ -474,6 +742,7 @@ impl IconAppearance {
         let px = px.round().max(1.0);
         let spill = tile_spill(px, self.style);
         let size = (px + 2.0 * spill) as u32;
+        let _plain = Plain::new();
         unsafe {
             let bitmap = ctx.CreateBitmap(D2D_SIZE_U { width: size, height: size }, None, 0, &icon_bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET))?;
             ctx.SetTarget(&bitmap);
@@ -499,7 +768,7 @@ impl IconAppearance {
         let Some(art) = IconArt::new(pixels, *w, *h) else { return Ok(false) };
         let (dark, accent) = crate::settings::icon_theme();
         let spill = tile_spill(px, self.style);
-        draw_tile(ctx, (origin.0 - spill, origin.1 - spill), &art, px, self.shape, self.background, self.style, self.tint, dark, [accent.r, accent.g, accent.b])?;
+        righted(ctx, origin.0 + px / 2.0, || draw_tile(ctx, (origin.0 - spill, origin.1 - spill), &art, px, self.shape, self.background, self.style, self.tint, dark, [accent.r, accent.g, accent.b]))?;
         Ok(true)
     }
 }
@@ -538,7 +807,7 @@ pub(crate) fn draw_icon_image(ctx: &ID2D1DeviceContext, pixels: &[u8], w: u32, h
         let (dw, dh) = (w as f32 * scale, h as f32 * scale);
         let (left, top) = (x + (px - dw) / 2.0, y + (px - dh) / 2.0);
         let rect = D2D_RECT_F { left, top, right: left + dw, bottom: top + dh };
-        ctx.DrawBitmap(&bitmap, Some(&rect), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+        ctx.show_bitmap(&bitmap, Some(&rect), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None);
     }
     Ok(())
 }
@@ -598,8 +867,8 @@ fn draw_folder(ctx: &ID2D1DeviceContext, (x, y): (f32, f32), px: f32, pictures: 
                     let dw = (r - l) * scale / 2.0;
                     let dh = (b - t) * scale / 2.0;
                     let bitmap = ctx.CreateBitmap(D2D_SIZE_U { width: *w, height: *h }, Some(pixels.as_ptr().cast()), w * 4, &props)?;
-                    ctx.DrawBitmap(&bitmap, Some(&rect(cx - dw, cy - dh, cx + dw, cy + dh)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                        Some(&D2D_RECT_F { left: l, top: t, right: r, bottom: b }), None);
+                    ctx.show_bitmap(&bitmap, Some(&rect(cx - dw, cy - dh, cx + dw, cy + dh)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                        Some(&D2D_RECT_F { left: l, top: t, right: r, bottom: b }));
                     continue;
                 }
             }
@@ -936,14 +1205,12 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                     let [pl, pt, pr, pb] = part;
                     let s = size / (pr - pl).max(pb - pt).max(1.0);
                     let (x, y) = (l + ts / 2.0 - (pl + pr) / 2.0 * s, t + (ts - lip) / 2.0 - (pt + pb) / 2.0 * s);
-                    ctx.DrawBitmap(
+                    ctx.show_bitmap(
                         &bmp,
                         Some(&D2D_RECT_F { left: x, top: y, right: x + w as f32 * s, bottom: y + h as f32 * s }),
                         1.0,
                         D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                        None,
-                        None,
-                    );
+                        None);
                 };
                 let content = loose_size(shape, bw, bh) * ts;
                 // A brand tile's mark keeps clear of the tile's edge, in shapes with little room
@@ -1119,7 +1386,7 @@ impl Gfx {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let brush = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.45, g: 0.47, b: 0.52, a: 1.0 }, None)?;
@@ -1142,17 +1409,17 @@ impl Gfx {
     pub fn draw_label(&self, surface: &CompositionDrawingSurface, text: &str, scale: f32, on_glass: bool) -> Result<(f32, f32)> {
         unsafe {
             let font = 12.5 * scale;
-            let format = self.engine.dwrite.CreateTextFormat(
+            let format = self.engine.dwrite.text_format(
                 w!("Segoe UI"),
                 None,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 font,
-                w!("en-us"),
+                crate::lang::locale(),
             )?;
             let wide: Vec<u16> = text.encode_utf16().collect();
-            let layout = self.engine.dwrite.CreateTextLayout(&wide, &format, 2000.0, 200.0)?;
+            let layout = self.engine.dwrite.text_layout(&wide, &format, 2000.0, 200.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m)?;
             let (padx, pady) = (10.0 * scale, 5.0 * scale);
@@ -1162,7 +1429,7 @@ impl Gfx {
 
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let (x, y) = (off.x as f32, off.y as f32);
@@ -1176,12 +1443,12 @@ impl Gfx {
             };
             if on_glass {
                 let shade = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.45 }, None)?;
-                ctx.DrawTextLayout(D2D_POINT_2F { x: x + padx, y: y + pady + scale.max(1.0) }, &layout, &shade, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                ctx.say_layout(D2D_POINT_2F { x: x + padx, y: y + pady + scale.max(1.0) }, &layout, &shade, D2D1_DRAW_TEXT_OPTIONS_NONE);
             } else {
                 ctx.FillRoundedRectangle(&pill, &bg);
                 ctx.DrawRoundedRectangle(&pill, &edge, 1.0, None);
             }
-            ctx.DrawTextLayout(D2D_POINT_2F { x: x + padx, y: y + pady }, &layout, &fg, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            ctx.say_layout(D2D_POINT_2F { x: x + padx, y: y + pady }, &layout, &fg, D2D1_DRAW_TEXT_OPTIONS_NONE);
             drawing.end()?;
             Ok((w, h))
         }
@@ -1206,6 +1473,8 @@ pub struct StatusLook<'a> {
     /// Side dock: the corner radius of the glass 4 px in (where the highlights sit), so the
     /// highlights at the pill's ends follow its curve there.
     pub end_r: f32,
+    /// The keyboard language, before the system icons: its letters, and a second line or "".
+    pub language: Option<(&'a str, &'a str)>,
     pub time: &'a str,
     pub date: &'a str,
     /// Zone under the mouse (tray icons first, then the system icons, then the clock).
@@ -1216,14 +1485,44 @@ pub struct StatusLook<'a> {
     pub lit: Option<usize>,
     /// Light glass: draw dark instead of white.
     pub ink: bool,
+    /// Liquid glass: the time large and bold over the date.
+    pub soft: bool,
 }
+
+impl StatusLook<'_> {
+    /// The zone of the keyboard language, or of the system icons without one.
+    fn tail(&self) -> usize {
+        self.overflow as usize + self.tray.len()
+    }
+
+    /// The zone of the system icons. The clock's comes after it.
+    pub fn system(&self) -> usize {
+        self.tail() + self.language.is_some() as usize
+    }
+}
+
+/// The time's font, weight, size and how far above the middle it is; the date's size and place.
+const SOFT_CLOCK: (f32, f32, f32, f32) = (17.0, -9.0, 12.5, 11.0);
 
 impl Gfx {
     fn text_size(&self, text: &str, family: PCWSTR, size: f32) -> Result<(f32, f32)> {
+        self.text_size_in(text, family, DWRITE_FONT_WEIGHT_NORMAL, size)
+    }
+
+    /// How wide the time is.
+    fn time_width(&self, look: &StatusLook, s: f32) -> Option<f32> {
+        if look.soft {
+            self.text_size_in(look.time, w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, SOFT_CLOCK.0 * s)
+        } else {
+            self.text_size(look.time, w!("Segoe UI Variable Text"), 12.5 * s)
+        }.ok().map(|m| m.0)
+    }
+
+    fn text_size_in(&self, text: &str, family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32) -> Result<(f32, f32)> {
         unsafe {
-            let f = self.engine.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+            let f = self.engine.dwrite.text_format(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
             let wide: Vec<u16> = text.encode_utf16().collect();
-            let layout = self.engine.dwrite.CreateTextLayout(&wide, &f, 2000.0, 200.0)?;
+            let layout = self.engine.dwrite.text_layout(&wide, &f, 2000.0, 200.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m)?;
             Ok((m.width, m.height))
@@ -1255,6 +1554,32 @@ pub struct MusicLook<'a> {
     pub width: Option<f32>,
     /// Light glass: draw dark instead of white.
     pub ink: bool,
+    /// The colours it stands on (across), and how round its glass is.
+    pub behind: Option<((crate::cards::Rgb, crate::cards::Rgb), f32)>,
+    /// Windows' own symbols on the buttons, and its sizes of text.
+    pub symbols: bool,
+    /// How far in (0 to 1) the song's name is, that shows only when there's room for it
+    /// (see `MusicPlace::roomy`).
+    pub named: f32,
+    /// Liquid glass's own look: how round its glass is. Its colour fills all of it.
+    pub soft: Option<f32>,
+    /// How far in (0 to 1) the next and the previous button are there: they come one at a time.
+    pub others: [f32; 2],
+}
+
+impl MusicLook<'_> {
+    /// How big the song and the artist are written.
+    fn text_sizes(&self) -> [f32; 2] {
+        if self.symbols || self.soft.is_some() { [14.0, 12.0] } else { [12.5, 11.5] }
+    }
+}
+
+/// Previous, play and next stay in that order in a mirrored window: the first and last change
+/// places (the zones are the song, then the three buttons).
+fn ltr_buttons(zones: &mut [[f32; 2]]) {
+    if crate::lang::rtl() && zones.len() >= 4 {
+        zones.swap(1, 3);
+    }
 }
 
 /// Where everything on the now-playing island goes, in its own pixels.
@@ -1274,6 +1599,121 @@ pub struct MusicPlace {
     /// The bar's track: left, top, right, bottom.
     pub bar: Option<[f32; 4]>,
     pub volume_bar: Option<[f32; 4]>,
+    /// There's room for the song's name, not only the picture and the buttons.
+    pub roomy: bool,
+    /// How opaque the name is, and its bar.
+    pub text_a: f32,
+    pub bar_a: f32,
+    /// The cover: left, top, width, height.
+    cover: [f32; 4],
+    /// Liquid glass: there's room for the name, for the next button too, and for all three.
+    pub fits: [bool; 3],
+}
+
+/// Where everything goes on liquid glass's own (see `Gfx::soft_music`). `needed`: for the words.
+fn soft_place(look: &MusicLook, h: f32, s: f32, needed: f32, given: Option<f32>) -> MusicPlace {
+    let pad = 8.0 * s;
+    let a = if look.show_art { h - 2.0 * pad } else { 0.0 };
+    let tx = if a > 0.0 { pad + a + 10.0 * s } else { pad + 9.0 * s };
+    let (bw, end, before) = (30.0 * s, 10.0 * s, 6.0 * s);
+    let all = if look.controls { 3.0 } else { 0.0 };
+    let chrome = |buttons: f32| tx + before + buttons.min(all) * bw + end;
+    let min = h.round();
+    let max = (chrome(3.0) + needed).max(340.0 * s).min(520.0 * s).ceil().max(min);
+    let w = given.unwrap_or((chrome(2.0) + needed.min(190.0 * s)).ceil()).clamp(min, max).round();
+    let enough = needed.min(74.0 * s);
+    // (The others come once the words are whole, so none of them cuts a name.)
+    let fits = [w + 0.5 >= chrome(1.0) + enough, w + 0.5 >= chrome(2.0) + needed.min(150.0 * s), w + 0.5 >= chrome(3.0) + needed.min(150.0 * s)];
+    let (n, [next, back]) = (cover_aside(look.named), look.others);
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let start = w - end - if look.controls { bw * (1.0 + next + back) } else { 0.0 };
+    let right = start - before;
+    let text_a = if right - tx < 24.0 * s { 0.0 } else { ((look.named - COVER_FIRST) / (1.0 - COVER_FIRST)).clamp(0.0, 1.0) * (1.0 + (right - tx - enough) / (24.0 * s)).clamp(0.0, 1.0) };
+    // The first button moves from the middle of the cover to its place at the end.
+    let play = lerp(w / 2.0, start + back * bw + bw / 2.0, n);
+    let mut zones = vec![[0.0, if look.controls { (play - bw / 2.0 - back * bw).max(0.0) } else { w }]];
+    if look.controls {
+        let (l, r) = (play - bw / 2.0, play + bw / 2.0);
+        zones.extend([[l - back * bw, l], [l, r], [r, r + next * bw]]);
+    }
+    let cover = [lerp(0.0, pad, n), lerp(0.0, pad, n), lerp(w, a, n), lerp(h, a, n)];
+    let bar_in = if look.controls { back } else { n };
+    let bar_a = text_a * (bar_in * 2.0 - 1.0).max(0.0);
+    let bar = (look.bar && bar_in > 0.0 && right - tx >= 24.0 * s).then(|| {
+        let (bh, bottom) = ((3.0 * s).round().max(2.0), (h - pad - s).round());
+        [tx, bottom - bh, right - 7.0 * s, bottom]
+    });
+    let mid = bar.map_or(h / 2.0, |b| lerp(h / 2.0, (pad + b[1] - 2.0 * s) / 2.0, bar_in));
+    let volume_bar = look.volume.filter(|_| look.controls && back >= 1.0 && next >= 1.0).map(|_| {
+        let bottom = bar.map_or((h / 2.0 + 18.0 * s).round(), |b| b[3]);
+        [zones[1][0] + 7.0 * s, bottom - 3.0 * s, zones[3][1] - 7.0 * s, bottom]
+    });
+    let mut zones = zones;
+    ltr_buttons(&mut zones);
+    MusicPlace { w, min, max, roomy: fits[0], text_a, bar_a, fits, zones, volume_bar, cover: if a > 0.0 { cover } else { [0.0; 4] }, art: [pad, pad, a], text: if text_a > 0.0 { [tx, right] } else { [0.0; 2] }, mid, bar }
+}
+
+/// The cover moves aside in the first part of the way, and the song comes in beside it in the rest.
+const COVER_FIRST: f32 = 0.7;
+
+fn cover_aside(named: f32) -> f32 {
+    let t = (named / COVER_FIRST).clamp(0.0, 1.0);
+    t * (2.0 - t)
+}
+
+/// How round a cover is that's `inside` round by its glass (no more than half its own `side`: with
+/// the smallest icons it's only a few pixels across).
+fn cover_corner(inside: f32, side: f32, s: f32) -> f32 {
+    inside.max(6.0 * s).min(side / 2.0)
+}
+
+#[test]
+fn liquid_music_fits_the_smallest_dock() {
+    for h in 16..=70 {
+        for s in [0.1, 0.4, 1.0, 1.25, 2.0] {
+            for named in [0.0, 0.3, 0.5, 0.71, 0.8, 1.0] {
+                let look = MusicLook {
+                    rail_lines: &[], edge: crate::config::Edge::Bottom, title: "", artist: "", playing: true, art: None, show_art: true, app_icon: None, controls: true, volume: None,
+                    enabled: [true; 3], bar: true, width: None, ink: false, behind: None, symbols: false, named, soft: Some(22.0), others: [named; 2],
+                };
+                let p = soft_place(&look, h as f32, s, 100.0 * s, None);
+                let r = cover_corner(22.0 - p.cover[1], p.cover[2].min(p.cover[3]), s);
+                assert!(p.w >= p.min && p.w <= p.max && r <= p.cover[2].min(p.cover[3]) / 2.0 + 0.01, "{h} {s} {named}");
+                assert!(p.text[1] == 0.0 || p.cover[0] + p.cover[2] <= p.text[0] + 0.01, "the song starts on its cover: {h} {s} {named}");
+            }
+        }
+    }
+}
+
+#[test]
+fn liquid_music_fills_its_width_at_every_size() {
+    let look = |width: f32, named: f32, others: [f32; 2]| MusicLook {
+        rail_lines: &[], edge: crate::config::Edge::Bottom, title: "", artist: "", playing: true, art: None, show_art: true, app_icon: None, controls: true, volume: None,
+        enabled: [true; 3], bar: true, width: Some(width), ink: false, behind: None, symbols: false, named, soft: Some(22.0), others,
+    };
+    for s in [1.0, 1.25, 2.0] {
+        for needed in [50.0, 100.0, 300.0] {
+            let mut last = 0;
+            for w in 70..=340 {
+                let w = w as f32 * s;
+                let fits = soft_place(&look(w, 0.0, [0.0; 2]), 70.0 * s, s, needed * s, Some(w)).fits;
+                let on = |b: bool| if b { 1.0 } else { 0.0 };
+                let p = soft_place(&look(w, on(fits[0]), [on(fits[1]), on(fits[2])]), 70.0 * s, s, needed * s, Some(w));
+                assert_eq!(p.w, w.round());
+                // More room never shows less, and nothing lies over anything else.
+                let shown = fits.iter().filter(|f| **f).count();
+                assert!(shown >= last && (fits[0] || !fits[1]) && (fits[1] || !fits[2]));
+                last = shown;
+                if fits[0] {
+                    assert!(p.text[0] >= p.cover[0] + p.cover[2] && p.text[1] <= p.zones[1][0] && p.zones[3][1] <= p.w && p.text_a == 1.0);
+                } else {
+                    assert_eq!(p.cover, [0.0, 0.0, p.w, 70.0 * s]);
+                    assert!(((p.zones[2][0] + p.zones[2][1]) / 2.0 - p.w / 2.0).abs() < 0.01);
+                }
+            }
+            assert_eq!(last, 3);
+        }
+    }
 }
 
 // The local x axis runs down the rail. Give the cover, two text lines
@@ -1296,7 +1736,8 @@ fn rail_music(h: f32, s: f32, art: bool, controls: bool, seek: bool, volume: boo
     let w = (cursor + pad).ceil();
     let track = |from, to| [from, h - 10. * s, to, h - 7. * s];
     MusicPlace {
-        w, min: w, max: w, zones,
+        w, min: w, max: w, roomy: true, text_a: 1.0, bar_a: 1.0, fits: [true; 3], zones,
+        cover: [pad, (h - side) / 2., side, side],
         art: [pad, (h - side) / 2., side],
         text: [center - text_half, center + text_half],
         mid: h / 2. - if seek { 3. * s } else { 0. },
@@ -1332,6 +1773,9 @@ impl Gfx {
             if let Some(bar) = &mut p.volume_bar { bar[0] += extra; bar[2] += extra; }
             return p;
         }
+        if look.soft.is_some() {
+            return self.soft_music(look, h, s);
+        }
         let a = if look.show_art { (h - 22.0 * s).round().max(16.0 * s) } else { 0.0 };
         let art_top = ((h - a) / 2.0).round();
         let pad = 8.0 * s;
@@ -1339,36 +1783,41 @@ impl Gfx {
             let f = if bold { w!("Segoe UI Variable Display") } else { w!("Segoe UI Variable Text") };
             self.text_size(t, f, size * s).map_or(0.0, |m| m.0)
         };
-        // Wide enough for most names, and never so narrow it looks squeezed; or as wide as
-        // it was made (narrow: just the picture and the buttons).
-        let tx = if a > 0.0 { pad + 4.0 * s + a + 10.0 * s } else { pad + 8.0 * s };
-        let buttons = if look.controls { 2.0 * s + 3.0 * 32.0 * s } else { 0.0 };
-        let needed = (measure(look.title, 12.5, true) + 4.0 * s)
-            .max(measure(look.artist, 11.5, false) + 2.0 * s).ceil().max(40.0 * s);
+        let bw = 32.0 * s;
+        let buttons = if look.controls { 2.0 * s + 3.0 * bw } else { 0.0 };
+        // Where the song's name begins, and where the picture's part ends without one.
+        let (tx, bare) = if a > 0.0 { (pad + 4.0 * s + a + 10.0 * s, pad + 4.0 * s + a + 4.0 * s) } else { (pad + 8.0 * s, pad + 8.0 * s) };
+        let [title, artist] = look.text_sizes();
+        let needed = (measure(look.title, title, true) + 4.0 * s)
+            .max(measure(look.artist, artist, false) + 2.0 * s).ceil().max(40.0 * s);
         let chrome = tx + 6.0 * s + buttons + pad;
-        let max = (chrome + needed).ceil().min(520.0 * s);
-        let text_w = match look.width {
-            Some(w) => {
-                let room = (w.min(max) - chrome).floor();
-                if room < 40.0 * s { 0.0 } else { room }
-            }
-            None => needed.min(190.0 * s),
-        };
-        let song_right = if text_w > 0.0 { tx + text_w + 6.0 * s } else if a > 0.0 { pad + 4.0 * s + a + 4.0 * s } else { pad + 8.0 * s };
-        let min = ((if a > 0.0 { pad + 4.0 * s + a + 4.0 * s } else { pad + 8.0 * s }) + buttons + pad).ceil();
-        let mut zones = vec![[pad, song_right + if look.controls { 2.0 * s } else { 0. }]];
-        let mut x = song_right;
+        let min = (bare + buttons + pad).ceil();
+        let max = (chrome + needed).ceil().min(520.0 * s).max(min);
+        // Wide enough for most names, or as wide as it was made.
+        let w = look.width.unwrap_or((chrome + needed.min(190.0 * s)).ceil()).clamp(min, max).round();
+        // (The name shows once all of it fits, or enough of it to know it by.)
+        let roomy = w - chrome >= needed.min(74.0 * s).floor();
+        let n = look.named.clamp(0.0, 1.0);
+        // First the buttons move aside, then the name comes in (and the other way round as it goes).
+        let (n, seen) = ((n * 2.0).min(1.0), (n * 2.0 - 1.0).max(0.0));
+        let song_right = tx + (w - chrome).floor().max(0.0) + 6.0 * s;
+        // Without the name the buttons share the room there is; with it they stand together at the end.
+        let spread = if look.controls { (w - min) / 3.0 } else { 0.0 };
+        let lerp = |a: f32, b: f32| a + (b - a) * n;
+        let each = lerp(bw + spread, bw);
+        let mut x = if look.controls { lerp(bare, song_right) + 2.0 * s } else { w - pad };
+        let mut zones = vec![[pad, x]];
         if look.controls {
-            x += 2.0 * s;
             for _ in 0..3 {
-                let bw = 32.0 * s;
-                zones.push([x, x + bw]);
-                x += bw;
+                zones.push([x, x + each]);
+                x += each;
             }
         }
-        let w = (x + pad).ceil();
+        let shows_text = n > 0.0 && song_right - 6.0 * s - tx >= 24.0 * s;
+        // (Gone as its room goes, too.)
+        let text_a = if shows_text { seen * (1.0 + (w - chrome - needed.min(74.0 * s)) / (24.0 * s)).clamp(0.0, 1.0) } else { 0.0 };
         // The bar along the bottom of the text and the buttons, level with the art's bottom.
-        let bar = (look.bar && text_w > 0.0).then(|| {
+        let bar = (look.bar && shows_text).then(|| {
             let bh = (3.0 * s).round().max(2.0);
             let bottom = if a > 0.0 { art_top + a - 1.0 * s } else { (h / 2.0 + 18.0 * s).round() };
             let right = song_right - 13.0 * s;
@@ -1379,11 +1828,25 @@ impl Gfx {
             Some(b) => ((if a > 0.0 { art_top } else { (h / 2.0 - 18.0 * s).round() }) + b[1] - 2.0 * s) / 2.0,
             None => h / 2.0,
         };
+        let art_left = pad + 4.0 * s;
         let volume_bar = look.volume.filter(|_|look.controls).map(|_|{
             let bottom = bar.map_or_else(||(h/2.0+18.0*s).round(), |b|b[3]);
             [zones[1][0]+7.0*s, bottom-3.0*s, zones[3][1]-7.0*s, bottom]
         });
-        MusicPlace { w, min, max: max.max(min), zones, volume_bar, art: [pad + 4.0 * s, art_top, a], text: [tx, song_right - 6.0 * s], mid, bar }
+        let mut zones = zones;
+        ltr_buttons(&mut zones);
+        MusicPlace { w, min, max, roomy, text_a, bar_a: text_a, fits: [true; 3], zones, volume_bar, cover: [art_left.round(), art_top, a, a], art: [art_left.round(), art_top, a], text: if shows_text { [tx, song_right - 6.0 * s] } else { [0.0; 2] }, mid, bar }
+    }
+
+    /// The same with liquid glass: the cover fills all of it with play on it; with room for it the
+    /// cover moves aside for the song, then the next button comes, then the previous one and the bar.
+    fn soft_music(&self, look: &MusicLook, h: f32, s: f32) -> MusicPlace {
+        let measure = |t: &str, f: PCWSTR, size: f32| self.text_size(t, f, size * s).map_or(0.0, |m| m.0);
+        let [title, artist] = look.text_sizes();
+        let needed = (measure(look.title, w!("Segoe UI Variable Display"), title) + 4.0 * s)
+            .max(measure(look.artist, w!("Segoe UI Variable Text"), artist) + 2.0 * s).ceil().max(40.0 * s);
+        let given = look.width;
+        soft_place(look, h, s, needed, given)
     }
 
     pub fn draw_music(&self, surface: &CompositionDrawingSurface, look: &MusicLook, h: f32, s: f32) -> Result<MusicPlace> {
@@ -1393,7 +1856,7 @@ impl Gfx {
             surface.Resize(SizeInt32 { Width: place.w.ceil() as i32, Height: h.ceil() as i32 })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = (|| -> Result<()> {
@@ -1405,7 +1868,7 @@ impl Gfx {
                 // The buttons sit in the middle, top to bottom.
                 let bmid = oy + h / 2.0 - if place.volume_bar.is_some() { 4.0*s } else { 0.0 };
                 let format = |family: PCWSTR, size: f32, weight: DWRITE_FONT_WEIGHT, centre: bool| -> Result<IDWriteTextFormat> {
-                    let f = self.engine.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+                    let f = self.engine.dwrite.text_format(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
                     f.SetTextAlignment(if centre { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING })?;
                     f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -1417,12 +1880,26 @@ impl Gfx {
                     }
                     Ok(f)
                 };
+                if let Some(((from, to), radius)) = look.behind {
+                    let (gap, r) = crate::widgets::paint::hover_shape(radius, s, h, place.w);
+                    let area = D2D_RECT_F { left: ox + gap, top: oy + gap, right: ox + place.w - gap, bottom: oy + h - gap };
+                    let stop = |position: f32, c: crate::cards::Rgb| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: 1.0 } };
+                    let plain: ID2D1RenderTarget = ctx.cast()?;
+                    let stops = plain.CreateGradientStopCollection(&[stop(0.0, from), stop(1.0, to)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+                    let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: area.left, y: area.top }, endPoint: D2D_POINT_2F { x: area.right, y: area.bottom } };
+                    ctx.SetTransform(&Matrix3x2::identity());
+                    ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: area, radiusX: r, radiusY: r }, &ctx.CreateLinearGradientBrush(&line, None, &stops)?);
+                }
                 // The album art (or a note), with rounded corners and a faint edge.
-                let [al, at, a] = place.art;
-                ctx.SetTransform(&upright(look.edge,ox+al+a*0.5,oy+at+a*0.5,1.));
+                let (a, [al, at, aw, ah]) = (place.art[2], place.cover);
+                // (How far the cover has moved aside for the song.)
+                let aside = if look.soft.is_some() { cover_aside(look.named) } else { 1.0 };
+                ctx.SetTransform(&upright(look.edge,ox+al+aw*0.5,oy+at+ah*0.5,1.));
                 if a > 0.0 {
-                    let r = D2D_RECT_F { left: ox + al, top: oy + at, right: ox + al + a, bottom: oy + at + a };
-                    let round = D2D1_ROUNDED_RECT { rect: r, radiusX: 6.0 * s, radiusY: 6.0 * s };
+                    let r = D2D_RECT_F { left: ox + al, top: oy + at, right: ox + al + aw, bottom: oy + at + ah };
+                    // (Following the glass's own corners.)
+                    let corner = look.soft.map_or(6.0 * s, |round| cover_corner(round - at, aw.min(ah), s));
+                    let round = D2D1_ROUNDED_RECT { rect: r, radiusX: corner, radiusY: corner };
                     let drawn = look.art.is_some_and(|(px, iw, ih)| {
                         if !valid_bgra(px, *iw, *ih) { return false; }
                         let props = D2D1_BITMAP_PROPERTIES1 {
@@ -1433,10 +1910,9 @@ impl Gfx {
                             colorContext: ManuallyDrop::new(None),
                         };
                         let Ok(bmp) = ctx.CreateBitmap(D2D_SIZE_U { width: *iw, height: *ih }, Some(px.as_ptr() as *const _), iw * 4, &props) else { return false };
-                        // Filled, cropped to a square from the middle.
-                        let side = (*iw).min(*ih) as f32;
-                        let k = a / side;
-                        let (cx, cy) = ((*iw as f32 - side) / 2.0, (*ih as f32 - side) / 2.0);
+                        // Filled, cropped from the middle.
+                        let k = (aw / *iw as f32).max(ah / *ih as f32);
+                        let (cx, cy) = ((*iw as f32 - aw / k) / 2.0, (*ih as f32 - ah / k) / 2.0);
                         let Ok(b) = ctx.CreateBitmapBrush(&bmp, None, None) else { return false };
                         b.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                         b.SetTransform(&(Matrix3x2::translation(-cx, -cy) * Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 } * Matrix3x2::translation(r.left, r.top)));
@@ -1447,13 +1923,17 @@ impl Gfx {
                         ctx.FillRoundedRectangle(&round, &brush(0.12)?);
                         let note = format(w!("Segoe Fluent Icons"), (a * 0.42).round(), DWRITE_FONT_WEIGHT_NORMAL, true)?;
                         let g: Vec<u16> = "\u{E8D6}".encode_utf16().collect();
-                        ctx.DrawText(&g, &note, &r, &brush(0.8)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                        ctx.say(&g, &note, &r, &brush(0.8 * aside)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     }
-                    let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radiusX: 6.0 * s, radiusY: 6.0 * s };
+                    let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radiusX: corner, radiusY: corner };
                     ctx.DrawRoundedRectangle(&edge, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 }, None)?, 1.0, None);
+                    if aside < 1.0 {
+                        // (So the button on it can be seen, whatever the cover.)
+                        ctx.FillRoundedRectangle(&round, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.32 * (1.0 - aside) }, None)?);
+                    }
                     // The playing app's logo: a small badge on the bottom-right corner, over a
                     // soft dark shadow so it shows on any cover.
-                    if let Some((px, iw, ih)) = look.app_icon {
+                    if let Some((px, iw, ih)) = look.app_icon.filter(|_| aside > 0.0) {
                         let side = (a * 0.42).round();
                         let (bl, bt) = (r.right - side + 3.0 * s, r.bottom - side + 3.0 * s);
                         for (grow, alpha) in [(3.0 * s, 0.18), (1.5 * s, 0.30)] {
@@ -1462,7 +1942,7 @@ impl Gfx {
                                 radiusX: side * 0.3 + grow,
                                 radiusY: side * 0.3 + grow,
                             };
-                            ctx.FillRoundedRectangle(&shadow, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: alpha }, None)?);
+                            ctx.FillRoundedRectangle(&shadow, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: alpha * aside }, None)?);
                         }
                         let props = D2D1_BITMAP_PROPERTIES1 {
                             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
@@ -1476,29 +1956,31 @@ impl Gfx {
                                 let k = side / (*iw).max(*ih) as f32;
                                 let (dw, dh) = (*iw as f32 * k, *ih as f32 * k);
                                 let dest = D2D_RECT_F { left: bl + (side - dw) / 2.0, top: bt + (side - dh) / 2.0, right: bl + (side + dw) / 2.0, bottom: bt + (side + dh) / 2.0 };
-                                ctx.DrawBitmap(&bmp, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                                ctx.show_bitmap(&bmp, Some(&dest), aside, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None);
                             }
                         }
                     }
                 }
                 // The song and the artist, one above the other.
-                if place.text[1] > place.text[0] {
+                let text_a = place.text_a;
+                if place.text[1] > place.text[0] && text_a > 0.0 {
+                    let [title, artist] = look.text_sizes();
                     let (left, right) = (ox + place.text[0], ox + place.text[1]);
                     ctx.SetTransform(&upright(look.edge,(left+right)*0.5,mid,((h-18.*s)/(right-left)).min(1.)));
-                    let title_f = format(w!("Segoe UI Variable Display"), 12.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
-                    let artist_f = format(w!("Segoe UI Variable Text"), 11.5 * s, DWRITE_FONT_WEIGHT_NORMAL, false)?;
+                    let title_f = format(w!("Segoe UI Variable Display"), title * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
+                    let artist_f = format(w!("Segoe UI Variable Text"), artist * s, DWRITE_FONT_WEIGHT_NORMAL, false)?;
                     if look.edge.side() {
                         title_f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                         artist_f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                     }
                     let both = !look.artist.is_empty();
-                    let title_box = if both { D2D_RECT_F { left, top: mid - 17.0 * s, right, bottom: mid + 0.5 * s } } else { D2D_RECT_F { left, top: mid - 10.0 * s, right, bottom: mid + 10.0 * s } };
+                    let title_box = if both { D2D_RECT_F { left, top: mid - 20.0 * s, right, bottom: mid + 3.5 * s } } else { D2D_RECT_F { left, top: mid - 13.0 * s, right, bottom: mid + 13.0 * s } };
                     let t: Vec<u16> = look.title.encode_utf16().collect();
-                    ctx.DrawText(&t, &title_f, &title_box, &brush(0.96)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.say(&t, &title_f, &title_box, &brush(0.96 * text_a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     if both {
                         let t: Vec<u16> = look.artist.encode_utf16().collect();
-                        let r = D2D_RECT_F { left, top: mid + 0.5 * s, right, bottom: mid + 17.0 * s };
-                        ctx.DrawText(&t, &artist_f, &r, &brush(0.62)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                        let r = D2D_RECT_F { left, top: mid - 2.0 * s, right, bottom: mid + 19.5 * s };
+                        ctx.say(&t, &artist_f, &r, &brush(if look.soft.is_some() && look.ink { 0.94 } else if look.symbols || look.soft.is_some() { 0.78 } else { 0.62 } * text_a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
                 }
                 for (i, line) in look.rail_lines.iter().enumerate() {
@@ -1508,7 +1990,7 @@ impl Gfx {
                     font.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                     let half = (place.text[1] - place.text[0]) * 0.5;
                     let rect = D2D_RECT_F { left:cx-half, right:cx+half, top:mid-10.*s, bottom:mid+10.*s };
-                    ctx.DrawText(&line.encode_utf16().collect::<Vec<_>>(), &font, &rect, &brush(0.83)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.say(&line.encode_utf16().collect::<Vec<_>>(), &font, &rect, &brush(0.83)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 // Previous, play/pause, next: solid, softly rounded shapes.
                 if look.controls {
@@ -1523,9 +2005,20 @@ impl Gfx {
                     };
                     for i in 0..3 {
                         let Some(z) = zones.get(i + 1) else { continue };
-                        let ink = brush(if look.enabled[i] { 0.96 } else { 0.3 })?;
+                        let there = if look.soft.is_none() { 1.0 } else { [(look.others[1] * 2.0 - 1.0).max(0.0), 1.0, (look.others[0] * 2.0 - 1.0).max(0.0)][i] };
+                        if there <= 0.0 { continue; }
+                        // (White on the cover, whatever it is beside it.)
+                        let v = if look.ink { 1.0 - aside } else { 1.0 };
+                        let ink = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: if look.enabled[i] { 0.96 } else { 0.3 } * there }, None)?;
                         let cx = ox + (z[0] + z[1]) / 2.0;
                         ctx.SetTransform(&upright(look.edge,cx,bmid,1.));
+                        if look.symbols {
+                            let sign: Vec<u16> = ["\u{F8AC}", if look.playing { "\u{F8AE}" } else { "\u{F5B0}" }, "\u{F8AD}"][i].encode_utf16().collect();
+                            let font = format(w!("Segoe Fluent Icons"), 16.0 * s, DWRITE_FONT_WEIGHT_NORMAL, true)?;
+                            let r = D2D_RECT_F { left: cx - 14.0 * s, top: bmid - 14.0 * s, right: cx + 14.0 * s, bottom: bmid + 14.0 * s };
+                            ctx.say(&sign, &font, &r, &ink, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            continue;
+                        }
                         let shapes: Vec<ID2D1PathGeometry> = match i {
                             0 => vec![tri(cx, cx - 8.5 * s, bmid, 5.8 * s)?, tri(cx + 8.5 * s, cx, bmid, 5.8 * s)?],
                             2 => vec![tri(cx - 8.5 * s, cx, bmid, 5.8 * s)?, tri(cx, cx + 8.5 * s, bmid, 5.8 * s)?],
@@ -1558,7 +2051,7 @@ impl Gfx {
                 if let Some(b) = place.bar {
                     let r = (b[3] - b[1]) / 2.0;
                     let rect = D2D_RECT_F { left: ox + b[0], top: oy + b[1], right: ox + b[2], bottom: oy + b[3] };
-                    ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r }, &brush(0.2)?);
+                    ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r }, &brush(0.2 * place.bar_a)?);
                 }
                 Ok(())
             })();
@@ -1605,7 +2098,7 @@ pub fn battery_colour(pct: u8, plugged: bool, ink: bool) -> D2D1_COLOR_F {
 /// greyscale smoothing so the font keeps its shape, but grid-fitted vertically and with extra
 /// greyscale contrast, so strokes come out solid white rather than half-grey. (GDI-classic
 /// rendering was crisp but made Segoe UI Variable thin and spindly.)
-unsafe fn crisp_text(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory) {
+pub(crate) unsafe fn crisp_text(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory) {
     unsafe {
         ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         if let Ok(f2) = dwrite.cast::<IDWriteFactory2>() {
@@ -1646,6 +2139,9 @@ fn side_arrow_zone(end_r: f32, s: f32) -> [f32; 2] {
     [4. * s, 4. * s + (2. * end_r + 8. * s).max(40. * s)]
 }
 
+/// The keyboard language's letters, as big as the clock's.
+const LANGUAGE_FONT: f32 = 12.5;
+
 /// Length of one stacked network/sound/battery row on a side dock, in DIPs.
 const SIDE_STACK_ROW: f32 = 28.0;
 
@@ -1671,6 +2167,17 @@ impl Gfx {
             zones.push([x, x + tray_step]);
             x += tray_step;
         }
+        // As wide as on Windows' taskbar, whichever language is in use: only long letters need more.
+        if let Some((code, variant)) = look.language {
+            let room = if look.edge.side() {
+                42. * s
+            } else {
+                let wide = [code, variant].map(|t| self.text_size(t, w!("Segoe UI Variable Text"), LANGUAGE_FONT * s).map_or(0.0, |t| t.0)).into_iter().fold(0.0, f32::max);
+                (44.0 * s).max(wide + 14.0 * s)
+            };
+            zones.push([x, x + room]);
+            x += room;
+        }
         // Side docks use a single Quick Settings row and a fixed clock cell.
         // A notification or a different number of digits must not move the dock.
         if look.edge.side() {
@@ -1690,7 +2197,7 @@ impl Gfx {
         zones.push([x, x + sys_w]);
         x += sys_w;
         let font = 12.5 * s;
-        let tw = self.text_size(look.time, w!("Segoe UI Variable Text"), font).map(|t| t.0).unwrap_or(40.0 * s);
+        let tw = self.time_width(look, s).unwrap_or(40.0 * s);
         let dw = self.text_size(look.date, w!("Segoe UI Variable Text"), font).map(|t| t.0).unwrap_or(60.0 * s);
         // Room either side of the time for the notifications dot (it sits just after the time).
         let clock_w = (dw.max(tw + 20.0 * s) + 8.0 * s).ceil();
@@ -1716,7 +2223,7 @@ impl Gfx {
             surface.Resize(SizeInt32 { Width: pw, Height: ph })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0 * density, 96.0 * density);
             crisp_text(&ctx, &self.engine.dwrite);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
@@ -1742,7 +2249,7 @@ impl Gfx {
                 }
                 let white = brush(0.96)?;
                 let centred = |family: PCWSTR, size: f32| -> Result<IDWriteTextFormat> {
-                    let f = self.engine.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+                    let f = self.engine.dwrite.text_format(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
                     f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                     f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -1759,7 +2266,7 @@ impl Gfx {
                         _ => "\u{E76B}",
                     };
                     let g: Vec<u16> = arrow.encode_utf16().collect();
-                    ctx.DrawText(&g, &chevron, &D2D_RECT_F { left: ox + z[0], top: oy, right: ox + z[1], bottom: oy + h }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.say(&g, &chevron, &D2D_RECT_F { left: ox + z[0], top: oy, right: ox + z[1], bottom: oy + h }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 Ok(())
             })();
@@ -1772,7 +2279,7 @@ impl Gfx {
     /// Where the piece with the system icons and the clock starts in the status area (on a
     /// whole pixel, so its text stays crisp), and how wide it is.
     pub fn status_tail_span(look: &StatusLook, zones: &[[f32; 2]]) -> (f32, f32) {
-        let sys = zones[look.overflow as usize + look.tray.len()];
+        let sys = zones[look.tail()];
         let end = zones.last().map_or(sys[1], |z| z[1]);
         let left = sys[0].floor();
         (left, (end - left).ceil() + 1.0)
@@ -1788,25 +2295,26 @@ impl Gfx {
             surface.Resize(SizeInt32 { Width: pw, Height: ph })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0*density, 96.0*density);
             crisp_text(&ctx, &self.engine.dwrite);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = (|| -> Result<()> {
                 // Zones are in status-area units; this piece starts at `left`.
                 let (ox, oy) = (off.x as f32 / density - left, off.y as f32 / density);
-                let first = look.overflow as usize;
                 let v = if look.ink { 0.0 } else { 1.0 };
                 let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 1.0 }, None)?;
-                let centred = |family: PCWSTR, size: f32| -> Result<IDWriteTextFormat> {
-                    let f = self.engine.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+                let dim = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 0.78 }, None)?;
+                let centred_in = |family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32| -> Result<IDWriteTextFormat> {
+                    let f = self.engine.dwrite.text_format(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
                     f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                     f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                     Ok(f)
                 };
+                let centred = |family: PCWSTR, size: f32| centred_in(family, DWRITE_FONT_WEIGHT_NORMAL, size);
                 let side = look.edge.side();
-                let sz = zones[first + look.tray.len()];
+                let sz = zones[look.system()];
                 let count = look.glyphs.len().max(1) as f32;
                 // Across a side rail the icons share one row: keep a clear gap between them
                 // (glyphs a few pixels smaller than their slots) rather than filling the row.
@@ -1816,7 +2324,22 @@ impl Gfx {
                 let glyph_size = if stacked { 18. * s } else if side { (step - 4.5 * s).min(17. * s).max(s) } else { 16. * s };
                 let glyphs = centred(w!("Segoe Fluent Icons"), glyph_size)?;
                 let mid = oy + h * 0.5;
+                // In a dock too low for two lines (the smallest icons, no thickness) they're drawn
+                // smaller, so the date stays clear of the edge.
+                let fit = if side { 1.0 } else { (h / (36. * s)).min(1.0) };
                 let sys_center = ox + (sz[0] + sz[1]) * 0.5;
+                if let Some((code, variant)) = look.language {
+                    let z = zones[look.tail()];
+                    let cx = ox + (z[0] + z[1]) * 0.5;
+                    ctx.SetTransform(&upright(look.edge, cx, mid, 1.));
+                    let text = centred(w!("Segoe UI Variable Text"), LANGUAGE_FONT * s * fit)?;
+                    let lines = if variant.is_empty() { vec![(code, 0.0)] } else { vec![(code, -8.5 * fit), (variant, 8.5 * fit)] };
+                    for (t, dy) in lines {
+                        let y = mid + dy * s;
+                        let wide: Vec<u16> = t.encode_utf16().collect();
+                        ctx.say(&wide, &text, &D2D_RECT_F { left: cx - 40.0 * s, right: cx + 40.0 * s, top: y - 8.5 * s, bottom: y + 8.5 * s }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    }
+                }
                 // Rotate the group as a unit so its icons share a horizontal row.
                 ctx.SetTransform(&upright(look.edge, sys_center, mid, 1.));
                 let last = look.glyphs.len().saturating_sub(1);
@@ -1837,14 +2360,14 @@ impl Gfx {
                             // colour, then the empty frame (with the plug's bolt) over it in
                             // white, so only the charge inside is coloured.
                             let fill = ctx.CreateSolidColorBrush(&battery_colour(pct, plugged, look.ink), None)?;
-                            ctx.DrawText(&wide, &glyphs, &rect, &fill, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            ctx.say(&wide, &glyphs, &rect, &fill, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                             let frame: Vec<u16> = (if plugged { "\u{EBAB}" } else { "\u{EBA0}" }).encode_utf16().collect();
-                            ctx.DrawText(&frame, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            ctx.say(&frame, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                         }
-                        None => ctx.DrawText(&wide, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL),
+                        None => ctx.say(&wide, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL),
                     }
                 }
-                let cz = zones[first + look.tray.len() + 1];
+                let cz = zones[look.system() + 1];
                 let cx = ox + (cz[0] + cz[1]) * 0.5;
                 ctx.SetTransform(&upright(look.edge, cx, mid, 1.));
                 // Across a side rail "12:53:53 PM" would have to shrink to fit: the time keeps
@@ -1853,29 +2376,31 @@ impl Gfx {
                 let lines: Vec<(&str, f32, f32)> = match (side, split) {
                     (true, Some((time, mark))) => vec![(time, 15., -17.), (mark, 10.5, -3.), (look.date, 11.5, 10.)],
                     (true, None) => vec![(look.time, 15., -12.), (look.date, 11.5, 5.)],
+                    _ if look.soft => vec![(look.time, SOFT_CLOCK.0, SOFT_CLOCK.1), (look.date, SOFT_CLOCK.2, SOFT_CLOCK.3)],
                     _ => vec![(look.time, 12.5, -8.5), (look.date, 12.5, 8.5)],
                 };
-                for (t, font, dy) in lines {
+                for (i, (t, font, dy)) in lines.into_iter().enumerate() {
                     let (size, width, y) = if side {
                         let font = font * s;
                         let room = (h - 4. * s).max(s);
                         let measured = self.text_size(t, w!("Segoe UI Variable Text"), font).map_or(room, |m| m.0);
                         (font * (room / measured.max(1.)).min(1.), h, mid + dy * s)
                     } else {
-                        (font * s, cz[1] - cz[0], mid + dy * s)
+                        (font * s * fit, cz[1] - cz[0], mid + dy * s * fit)
                     };
-                    let text = centred(w!("Segoe UI Variable Text"), size)?;
+                    let (bold, quiet) = (look.soft && i == 0, look.soft && i == 1);
+                    let text = if bold { centred_in(w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, size)? } else { centred(w!("Segoe UI Variable Text"), size)? };
                     let wide: Vec<u16> = t.encode_utf16().collect();
-                    let rect = D2D_RECT_F { left: cx - width * 0.5, right: cx + width * 0.5, top: y - 8.5 * s, bottom: y + 8.5 * s };
-                    ctx.DrawText(&wide, &text, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    let rect = D2D_RECT_F { left: cx - width * 0.5, right: cx + width * 0.5, top: y - 8.5 * s * fit, bottom: y + 8.5 * s * fit };
+                    ctx.say(&wide, &text, &rect, if quiet { &dim } else { &white }, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 if look.dot {
                     // Reserve space below the date instead of shrinking the time.
                     let (x, y) = if side {
                         (cx, mid + if split.is_some() { 24. } else { 18. } * s)
                     } else {
-                        let tw = self.text_size(look.time, w!("Segoe UI Variable Text"), 12.5 * s).map_or(40. * s, |m| m.0);
-                        (cx + tw * 0.5 + 7. * s, mid - 8.5 * s)
+                        let tw = self.time_width(look, s).unwrap_or(40. * s);
+                        (cx + tw * 0.5 + 7. * s, mid + if look.soft { SOFT_CLOCK.1 } else { -8.5 } * s * fit)
                     };
                     let (_, accent) = crate::settings::theme();
                     let dot = ctx.CreateSolidColorBrush(&accent, None)?;
@@ -1909,7 +2434,7 @@ impl Gfx {
             surface.Resize(SizeInt32 { Width: size as i32, Height: size as i32 })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let props = D2D1_BITMAP_PROPERTIES1 {
@@ -1921,7 +2446,7 @@ impl Gfx {
             };
             if let Ok(bmp) = ctx.CreateBitmap(D2D_SIZE_U { width: *iw, height: *ih }, Some(px.as_ptr() as *const _), iw * 4, &props) {
                 let (x, y) = (off.x as f32, off.y as f32);
-                ctx.DrawBitmap(&bmp, Some(&D2D_RECT_F { left: x, top: y, right: x + size, bottom: y + size }), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                ctx.show_bitmap(&bmp, Some(&D2D_RECT_F { left: x, top: y, right: x + size, bottom: y + size }), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None);
             }
             drawing.end()?;
         }
@@ -1965,13 +2490,13 @@ pub enum IconShape {
 impl IconShape {
     /// Every shape: what the settings file calls it, and what the menus call it.
     pub const ALL: [(IconShape, &'static str, &'static str); 7] = [
-        (IconShape::Squircle, "squircle", "Squircle"),
-        (IconShape::Rounded, "rounded", "Rounded square"),
-        (IconShape::Square, "square", "Square"),
-        (IconShape::Circle, "circle", "Circle"),
-        (IconShape::Hexagon, "hexagon", "Hexagon"),
-        (IconShape::Teardrop, "teardrop", "Teardrop"),
-        (IconShape::Leaf, "leaf", "Leaf"),
+        (IconShape::Squircle, "squircle", crate::lang::nt!("Squircle")),
+        (IconShape::Rounded, "rounded", crate::lang::nt!("Rounded square")),
+        (IconShape::Square, "square", crate::lang::nt!("Square")),
+        (IconShape::Circle, "circle", crate::lang::nt!("Circle")),
+        (IconShape::Hexagon, "hexagon", crate::lang::nt!("Hexagon")),
+        (IconShape::Teardrop, "teardrop", crate::lang::nt!("Teardrop")),
+        (IconShape::Leaf, "leaf", crate::lang::nt!("Leaf")),
     ];
 
     pub fn from_setting(s: &str) -> IconShape {
@@ -2709,10 +3234,10 @@ pub enum IconTint {
 impl IconTint {
     /// Every tint: (tint, its setting, the name shown).
     pub const ALL: [(IconTint, &'static str, &'static str); 4] = [
-        (IconTint::Auto, "auto", "Style's own"),
-        (IconTint::Plain, "plain", "Plain (no colour)"),
-        (IconTint::Accent, "accent", "Windows accent colour"),
-        (IconTint::App, "app", "Each app's own colour"),
+        (IconTint::Auto, "auto", crate::lang::nt!("Style's own")),
+        (IconTint::Plain, "plain", crate::lang::nt!("Plain (no colour)")),
+        (IconTint::Accent, "accent", crate::lang::nt!("Windows accent colour")),
+        (IconTint::App, "app", crate::lang::nt!("Each app's own colour")),
     ];
 
     pub fn from_setting(s: &str) -> IconTint {
@@ -3019,14 +3544,27 @@ pub(crate) fn create_d3d_device() -> Result<ID3D11Device> {
     }
 }
 
+/// A panel's own colour: from its top (or top left corner) to its foot (or bottom right).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Ground {
+    pub top: Color,
+    pub foot: Color,
+    /// From corner to corner.
+    pub across: bool,
+    /// A sky or a song's colours, deep enough for white words whatever the theme.
+    pub deep: bool,
+}
+
 /// Smooth rounded corners for a glass panel (a container of full-size layers: blur, tint,
 /// content). Windows' rounded clips come out jagged, so instead each layer is cut by the smooth
 /// Direct2D mask from `rounded_brush`, and the outline is drawn the same way. Both stretch with
 /// the panel, so they only need redoing when the radius or colour changes.
 pub struct Rounded {
+    /// What the panel stands on instead of the usual tint. Takes effect with the next `fit`.
+    pub ground: Option<Ground>,
     layers: Vec<(SpriteVisual, CompositionBrush)>,
     border: Vec<SpriteVisual>,
-    look: Option<(f32, f32, (u8, u8, u8, u8), bool, u32, usize, (u8, u8, u8, u8))>,
+    look: Option<(f32, f32, (u8, u8, u8, u8), bool, (u32, u32), usize, (u8, u8, u8, u8), Option<Ground>)>,
     /// "Scale": how big the corners are against the radius fitted (1: as fitted). Every corner
     /// piece follows it, so a panel growing out of a rounder shape can start with its corners.
     corners: Option<CompositionPropertySet>,
@@ -3044,33 +3582,98 @@ fn follow_corners(c: &Compositor, nine: &CompositionNineGridBrush, corners: &Com
     Ok(())
 }
 
-/// Liquid glass for a pop-up panel: its part of the screen copy, taken a little larger than
-/// the panel and squeezed at the edges (a nine-grid), cut to the panel's rounded shape. Like
+/// Liquid glass for a pop-up panel: its part of the screen copy, bent at the edges and cut to
+/// the panel's rounded shape. Like
 /// the dock's glass (`Dock::liquid_lens`); it follows the panel as it slides and grows.
-fn lens(c: &Compositor, panel: &ContainerVisual, area: &crate::liquid::Area, r: f32, reach: f32, s: f32, mask: &CompositionBrush) -> Result<CompositionMaskBrush> {
+fn lens(c: &Compositor, panel: &ContainerVisual, area: &crate::liquid::Area, r: f32, strength: f32, s: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
     let band = (r * 0.95).max(8.0 * s).round();
+    let depth = bend_depth(band, strength * s);
     let patch = c.CreateVisualSurface()?;
     patch.SetSourceVisual(&area.visual)?;
-    // The copy starts `area.reach` up and left of the window; the patch `reach` around the panel.
-    let shift = area.reach as f32 - reach;
     for (prop, expr) in [
-        ("SourceOffset", format!("Vector2(p.Offset.X + {shift}, p.Offset.Y + {shift})")),
-        ("SourceSize", format!("Vector2(p.Size.X + {}, p.Size.Y + {})", 2.0 * reach, 2.0 * reach)),
+        ("SourceOffset", format!("Vector2(p.Offset.X + {depth}, p.Offset.Y + {depth})")),
+        ("SourceSize", format!("Vector2(Max(p.Size.X - {0}, 1), Max(p.Size.Y - {0}, 1))", 2.0 * depth)),
     ] {
         let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
         ex.SetReferenceParameter(&HSTRING::from("p"), panel)?;
         patch.StartAnimation(&HSTRING::from(prop), &ex)?;
     }
-    let picture = c.CreateSurfaceBrushWithSurface(&patch)?;
+    bend(c, panel, &patch, band, depth, mask)
+}
+
+/// Bends `patch`, the picture behind `piece` less `depth` pixels all round, like the rounded edge
+/// of a thick slab of glass, and cuts it to `mask`. The light at such an edge turns inwards: the
+/// rim shows what's behind the glass `depth` pixels further in, stretched over a band `band`
+/// wide. The middle stays as it is, and nothing from outside the piece ever shows in it.
+///
+/// Red, green and blue bend over slightly different widths, for the faint colour fringe of real
+/// glass. It's all worked out by the compositor, so it follows the piece as it moves and grows.
+pub fn bend(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, depth: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
+    bent(c, piece, patch, band, depth, mask).or_else(|e| {
+        // Glass that bends evenly, without the colours, is better than a dock without glass.
+        crate::health::log(&format!("liquid glass bends plainly: {}", e.message()));
+        let plain = c.CreateMaskBrush()?;
+        plain.SetSource(&stretched(c, piece, patch, depth, 0.0, band)?)?;
+        plain.SetMask(mask)?;
+        plain.cast()
+    })
+}
+
+/// `patch`, a picture of `piece` less `from` pixels all round, stretched near its edges to end
+/// only `to` pixels inside it. The stretch is in a band `band` wide inside the piece.
+fn stretched(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, from: f32, to: f32, band: f32) -> Result<CompositionNineGridBrush> {
+    let picture = c.CreateSurfaceBrushWithSurface(patch)?;
     picture.SetStretch(CompositionStretch::Fill)?;
     let grid = c.CreateNineGridBrush()?;
     grid.SetSource(&picture)?;
-    grid.SetInsets(reach + band)?;
-    grid.SetInsetScales(band / (reach + band))?;
-    let shaped = c.CreateMaskBrush()?;
-    shaped.SetSource(&grid)?;
-    shaped.SetMask(mask)?;
-    Ok(shaped)
+    // Windows measures the insets on the picture as filled out to the size it's drawn at, not on
+    // the picture itself, so they depend on the size of the piece. (Taken as plain pixels of the
+    // picture, the middle would be stretched too: a short pill would show a smear of a few rows.)
+    for (sides, axis) in [(["Left", "Right"], "X"), (["Top", "Bottom"], "Y")] {
+        let inset = format!("({} * Max(p.Size.{axis} - {}, 1) / Max(p.Size.{axis} - {}, 1))", band - from, 2.0 * to, 2.0 * from);
+        for side in sides {
+            for (prop, expr) in [("Inset", inset.clone()), ("InsetScale", format!("{} / {inset}", band - to))] {
+                let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
+                ex.SetReferenceParameter(&HSTRING::from("p"), piece)?;
+                grid.StartAnimation(&HSTRING::from(format!("{side}{prop}")), &ex)?;
+            }
+        }
+    }
+    Ok(grid)
+}
+
+fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, depth: f32, mask: &CompositionBrush) -> Result<CompositionBrush> {
+    // (One stretch, straight from the picture. Stretches of stretches would curve more softly, but
+    // Windows gets their insets wrong, and every layer more costs time on every frame.)
+    //
+    // Each stretch is drawn on its own first, and only then are the colours and the shape put
+    // together. Stretched pictures in one brush are cut up along each other's lines, into so many
+    // pieces that a dock's worth of glass held up the whole screen for 15 ms each time it was drawn
+    // again (sliding in, or something moving behind it).
+    let color = |k: f32| -> Result<CompositionBrush> {
+        let drawn = c.CreateSpriteVisual()?;
+        drawn.SetBrush(&stretched(c, piece, patch, depth, 0.0, (band * k).max(depth + 1.0))?)?;
+        let picture = c.CreateVisualSurface()?;
+        picture.SetSourceVisual(&drawn)?;
+        for (target, prop) in [(drawn.cast::<CompositionObject>()?, h!("Size")), (picture.cast()?, h!("SourceSize"))] {
+            let ex = c.CreateExpressionAnimationWithExpression(h!("p.Size"))?;
+            ex.SetReferenceParameter(h!("p"), piece)?;
+            target.StartAnimation(prop, &ex)?;
+        }
+        let flat = c.CreateSurfaceBrushWithSurface(&picture)?;
+        flat.SetStretch(CompositionStretch::Fill)?;
+        flat.cast()
+    };
+    crate::effects::split_masked(c, &[color(1.0 + FRINGE)?, color(1.0)?, color(1.0 - FRINGE)?], mask)?.cast()
+}
+
+/// How far the colours part at the rim of liquid glass.
+const FRINGE: f32 = 0.1;
+
+/// How far in from the rim the glass bends light from, for a bend setting of `bend` pixels: more
+/// for a stronger bend, easing off at half the band, so a picture is never stretched to nothing.
+pub fn bend_depth(band: f32, bend: f32) -> f32 {
+    band * 0.5 * (1.0 - (-bend / band.max(1.0)).exp())
 }
 
 impl Rounded {
@@ -3095,10 +3698,20 @@ impl Rounded {
         if let Some(p) = &corners {
             let _ = p.InsertScalar(&HSTRING::from("Scale"), 1.0);
         }
-        Rounded { layers, border: Vec::new(), look: None, corners, radius: 0.0 }
+        Rounded { ground: None, layers, border: Vec::new(), look: None, corners, radius: 0.0 }
     }
 
-    /// The property set whose "Scale" sizes the corners (see [`Rounded::corner_scale`]).
+    /// Without the panel's own glass (its blur, tint and edge): only what's drawn on it shows.
+    pub fn bare(&self, bare: bool) {
+        for (sprite, _) in self.layers.iter().filter(|(_, b)| b.cast::<CompositionSurfaceBrush>().is_err()) {
+            let _ = sprite.SetIsVisible(!bare);
+        }
+        for edge in &self.border {
+            let _ = edge.SetIsVisible(!bare);
+        }
+    }
+
+    /// Gives the tint the colour that goes with the theme now.
     pub fn retint(&self) {
         self.retint_with(panel_tint(crate::settings::panel_dark()));
     }
@@ -3111,6 +3724,7 @@ impl Rounded {
         }
     }
 
+    /// The property set whose "Scale" sizes the corners (see [`Rounded::corner_scale`]).
     pub fn corners(&self) -> Option<&CompositionPropertySet> {
         self.corners.as_ref()
     }
@@ -3139,8 +3753,7 @@ impl Rounded {
         // The dock's own copy of the screen behind this pop-up, bent at its edges like the
         // dock's glass (not Windows' blur, which only hands out an already-blurred picture).
         let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(gfx.hwnd) }.max(96) as f32 / 96.0;
-        let reach = (cfg.appearance.liquid_bend * scale).round().max(0.0);
-        let area = if liquid { crate::liquid::area(&gfx.compositor, gfx.hwnd, reach as i32) } else { None };
+        let area = if liquid { crate::liquid::area(&gfx.compositor, gfx.hwnd) } else { None };
         if area.is_some() {
             // It may have moved or opened: bring its copy up to date.
             crate::liquid::refresh();
@@ -3149,7 +3762,7 @@ impl Rounded {
         // The tint follows the dock's glass type, so a switch in Settings (dark to acrylic, say)
         // reaches a pop-up that was made under the old one.
         let tint = panel_tint_for(cfg, crate::settings::panel_dark());
-        let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, cfg.appearance.liquid_rim.round() as u32, lens_key, (tint.A, tint.R, tint.G, tint.B));
+        let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, (cfg.appearance.liquid_rim.round() as u32, cfg.appearance.liquid_bend.round() as u32), lens_key, (tint.A, tint.R, tint.G, tint.B), self.ground);
         if self.look == Some(look) {
             return Ok(());
         }
@@ -3169,14 +3782,25 @@ impl Rounded {
         let mask: CompositionBrush = mask_grid.cast()?;
         for (sprite, brush) in &self.layers {
             if let (true, Some(a)) = (brush.cast::<CompositionBackdropBrush>().is_ok(), area.as_ref()) {
-                sprite.SetBrush(&lens(c, panel, a, r, reach, scale, &mask)?)?;
+                sprite.SetBrush(&lens(c, panel, a, r, cfg.appearance.liquid_bend, scale, &mask)?)?;
             } else if brush.cast::<CompositionBackdropBrush>().is_ok() {
                 // Windows' mask brush won't take the blur: an alpha-mask effect will.
                 let shaped = if liquid { crate::effects::vivid_masked(c, brush, &mask, 1.7)? } else { crate::effects::masked(c, brush, &mask)? };
                 sprite.SetBrush(&shaped)?;
             } else {
                 let m = c.CreateMaskBrush()?;
-                m.SetSource(brush)?;
+                match self.ground.filter(|_| brush.cast::<CompositionColorBrush>().is_ok()) {
+                    Some(g) => {
+                        let shades = c.CreateLinearGradientBrush()?;
+                        shades.SetStartPoint(v2(0.0, 0.0))?;
+                        shades.SetEndPoint(v2(if g.across { 1.0 } else { 0.0 }, 1.0))?;
+                        for (at, colour) in [(0.0, g.top), (1.0, g.foot)] {
+                            shades.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, colour)?)?;
+                        }
+                        m.SetSource(&shades)?;
+                    }
+                    None => m.SetSource(brush)?,
+                }
                 m.SetMask(&mask)?;
                 sprite.SetBrush(&m)?;
             }
@@ -3185,8 +3809,8 @@ impl Rounded {
             let _ = panel.Children()?.Remove(&old);
         }
         if liquid {
-            // The same light as the dock's glass (sized by this panel's own scale: `thick`).
-            self.border = liquid_rim_with(gfx, panel, r, thick, cfg.appearance.liquid_rim / 100.0, &follow)?;
+            // (Sized by this panel's own scale: `thick`.)
+            self.border = soft_edge(gfx, &panel.Children()?, r, thick, cfg.appearance.liquid_rim / 100.0, &follow)?;
         } else {
             let border = c.CreateSpriteVisual()?;
             let line = gfx.rounded_brush(r, Some((thick, edge)))?;
@@ -3201,22 +3825,264 @@ impl Rounded {
     }
 }
 
+/// Draws see-through (`k`: 0 to 1) as a whole: something on its way out, icon and all.
+pub fn faded(ctx: &ID2D1DeviceContext, k: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
+    if k >= 0.999 {
+        return draw();
+    }
+    let mut layer = D2D1_LAYER_PARAMETERS1 {
+        contentBounds: D2D_RECT_F { left: -1.0e7, top: -1.0e7, right: 1.0e7, bottom: 1.0e7 },
+        geometricMask: std::mem::ManuallyDrop::new(None),
+        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        maskTransform: Matrix3x2::identity(),
+        opacity: k.max(0.0),
+        opacityBrush: std::mem::ManuallyDrop::new(None),
+        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+    };
+    unsafe {
+        ctx.PushLayer(&layer, None::<&ID2D1Layer>);
+        std::mem::ManuallyDrop::drop(&mut layer.geometricMask);
+        std::mem::ManuallyDrop::drop(&mut layer.opacityBrush);
+    }
+    let done = draw();
+    unsafe { ctx.PopLayer() };
+    done
+}
+
+/// One piece of glass floating on its own: where it is on the panel, how round, and how it looks.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shard {
+    pub rect: D2D_RECT_F,
+    pub round: f32,
+    pub tint: Color,
+    /// 0 to 1, for one that comes or goes.
+    pub alpha: f32,
+}
+
+/// A panel's own glass as separate pieces, with nothing between them: each bends what's behind it
+/// and has its own lit edge.
+pub struct Shards {
+    root: ContainerVisual,
+    made: Vec<MadeShard>,
+    /// What the pieces were made with: the screen copy, the edge's bend and light, the scale, and
+    /// whether they're solid.
+    look: (usize, u32, u32, u32, bool),
+    area: Option<std::rc::Rc<crate::liquid::Area>>,
+}
+
+struct MadeShard {
+    holder: ContainerVisual,
+    tint: CompositionColorBrush,
+    shown: Shard,
+}
+
+impl Shard {
+    /// As round as `round`, or as fits. (Its corners are drawn a pixel wider than they are round.)
+    pub fn new(rect: D2D_RECT_F, round: f32, tint: Color) -> Shard {
+        let fits = ((rect.right - rect.left).min(rect.bottom - rect.top) / 2.0 - 1.0).floor();
+        Shard { rect, round: round.min(fits).max(1.0), tint, alpha: 1.0 }
+    }
+}
+
+impl Shards {
+    /// Under everything on `panel`.
+    pub fn new(c: &Compositor, panel: &ContainerVisual) -> Result<Shards> {
+        let root = c.CreateContainerVisual()?;
+        panel.Children()?.InsertAtBottom(&root)?;
+        Ok(Shards { root, made: Vec::new(), look: Default::default(), area: None })
+    }
+
+    /// Over everything on `panel` so far: for a piece that's picked up and carried.
+    pub fn over(c: &Compositor, panel: &ContainerVisual) -> Result<Shards> {
+        let root = c.CreateContainerVisual()?;
+        panel.Children()?.InsertAtTop(&root)?;
+        Ok(Shards { root, made: Vec::new(), look: Default::default(), area: None })
+    }
+
+    /// Takes over the settings and the scale. Call when the panel is laid out.
+    pub fn dress(&mut self, gfx: &Gfx, cfg: &crate::config::Config, s: f32) {
+        self.area = crate::liquid::area(&gfx.compositor, gfx.hwnd);
+        if self.area.is_some() {
+            crate::liquid::refresh();
+        }
+        let look = (self.area.as_ref().map_or(0, |a| std::rc::Rc::as_ptr(a) as usize), cfg.appearance.liquid_bend.to_bits(), cfg.appearance.liquid_rim.to_bits(), s.to_bits(), crate::access::opaque());
+        if look != self.look {
+            self.look = look;
+            self.clear();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.made.clear();
+        let _ = self.root.Children().and_then(|k| k.RemoveAll());
+    }
+
+    /// A spot on the panel (pixels) is on one of the pieces.
+    pub fn hold(&self, x: f32, y: f32) -> bool {
+        self.made.iter().any(|m| m.shown.alpha > 0.0 && x >= m.shown.rect.left && x < m.shown.rect.right && y >= m.shown.rect.top && y < m.shown.rect.bottom)
+    }
+
+    /// Shows `pieces`, the later ones over the earlier.
+    pub fn show(&mut self, gfx: &Gfx, panel: &ContainerVisual, pieces: &[Shard]) {
+        // Making a piece takes long enough to drop frames, so one that's nearly as round (less
+        // than anyone can see) is moved and sized instead, from wherever it is in the list.
+        let near = 2.0 * f32::from_bits(self.look.3);
+        for (i, piece) in pieces.iter().enumerate() {
+            let fits = |m: &MadeShard| (m.shown.round - piece.round).abs() <= near;
+            if self.made.get(i).is_some_and(|m| !fits(m))
+                && let Some(j) = (i + 1..self.made.len()).find(|&j| fits(&self.made[j]))
+            {
+                self.made.swap(i, j);
+                // (Later pieces stay over earlier ones.)
+                let kids = self.root.Children();
+                let _ = kids.and_then(|k| {
+                    k.Remove(&self.made[i].holder)?;
+                    if i == 0 { k.InsertAtBottom(&self.made[i].holder) } else { k.InsertAbove(&self.made[i].holder, &self.made[i - 1].holder) }
+                });
+            }
+            if self.made.get(i).is_none_or(|m| !fits(m)) {
+                let on: Result<CompositionObject> = panel.cast();
+                match on.and_then(|p| self.make(gfx, piece, ["p.Offset.X", "p.Offset.Y"], &[("p", &p)])) {
+                    Ok(new) => {
+                        let kids = self.root.Children();
+                        if let Some(old) = self.made.get(i) {
+                            let _ = kids.and_then(|k| k.InsertAbove(&new.holder, &old.holder).and_then(|_| k.Remove(&old.holder)));
+                            self.made[i] = new;
+                        } else {
+                            let _ = kids.and_then(|k| k.InsertAtTop(&new.holder));
+                            self.made.push(new);
+                        }
+                    }
+                    Err(e) => {
+                        crate::health::log(&format!("a piece of glass couldn't be made: {}", e.message()));
+                        return;
+                    }
+                }
+            }
+            let m = &mut self.made[i];
+            if m.shown == *piece {
+                continue;
+            }
+            let r = piece.rect;
+            let _ = m.holder.SetOffset(v3(r.left, r.top, 0.0));
+            let _ = m.holder.SetSize(v2(r.right - r.left, r.bottom - r.top));
+            let _ = m.holder.SetOpacity(piece.alpha.clamp(0.0, 1.0));
+            let _ = m.tint.SetColor(if crate::access::opaque() { solid_tint(piece.tint) } else { piece.tint });
+            // (Its corners stay as they were made.)
+            m.shown = Shard { round: m.shown.round, ..*piece };
+        }
+        for m in self.made.iter_mut().skip(pieces.len()) {
+            if m.shown.alpha != 0.0 {
+                m.shown.alpha = 0.0;
+                let _ = m.holder.SetOpacity(0.0);
+            }
+        }
+    }
+
+    /// A piece of this glass for something that moves by itself: it goes in that one's layer, and
+    /// is as large and placed as its owner makes it. `at`: where that layer is in the window, x and
+    /// y, as expressions of what `with` names.
+    pub fn follower(&self, gfx: &Gfx, round: f32, tint: Color, at: [&str; 2], with: &[(&str, &CompositionObject)]) -> Result<ContainerVisual> {
+        // (Its size is its owner's to say.)
+        let piece = Shard::new(D2D_RECT_F { left: 0.0, top: 0.0, right: 4.0 * round, bottom: 4.0 * round }, round, tint);
+        let made = self.make(gfx, &piece, at, with)?;
+        made.holder.SetOpacity(1.0)?;
+        // (Nothing shows through it with Windows' transparency effects off.)
+        made.tint.SetColor(if crate::access::opaque() { solid_tint(tint) } else { tint })?;
+        Ok(made.holder)
+    }
+
+    fn make(&self, gfx: &Gfx, piece: &Shard, at: [&str; 2], with: &[(&str, &CompositionObject)]) -> Result<MadeShard> {
+        let c = &gfx.compositor;
+        let s = f32::from_bits(self.look.3);
+        let r = piece.round;
+        let holder = c.CreateContainerVisual()?;
+        let (w, h) = (piece.rect.right - piece.rect.left, piece.rect.bottom - piece.rect.top);
+        holder.SetSize(v2(w, h))?;
+        holder.SetOffset(v3(piece.rect.left, piece.rect.top, 0.0))?;
+        let mask: CompositionBrush = gfx.rounded_brush(r, None)?.cast()?;
+        let body = c.CreateSpriteVisual()?;
+        body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        match &self.area {
+            Some(area) => {
+                let band = (r * 0.8).max(5.0 * s).min(w.min(h) * 0.34).max(1.0);
+                let depth = bend_depth(band, f32::from_bits(self.look.1) * s);
+                let patch = c.CreateVisualSurface()?;
+                patch.SetSourceVisual(&area.visual)?;
+                for (prop, expr) in [
+                    ("SourceOffset", format!("Vector2({} + q.Offset.X + {depth}, {} + q.Offset.Y + {depth})", at[0], at[1])),
+                    ("SourceSize", format!("Vector2(Max(q.Size.X - {0}, 1), Max(q.Size.Y - {0}, 1))", 2.0 * depth)),
+                ] {
+                    let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
+                    if prop == "SourceOffset" {
+                        for (name, object) in with {
+                            ex.SetReferenceParameter(&HSTRING::from(*name), *object)?;
+                        }
+                    }
+                    ex.SetReferenceParameter(&HSTRING::from("q"), &holder)?;
+                    patch.StartAnimation(&HSTRING::from(prop), &ex)?;
+                }
+                body.SetBrush(&bend(c, &holder, &patch, band, depth, &mask)?)?;
+            }
+            None => body.SetBrush(&crate::effects::vivid_masked(c, &c.CreateHostBackdropBrush()?.cast()?, &mask, 1.7)?)?,
+        }
+        let tint = c.CreateColorBrushWithColor(if crate::access::opaque() { solid_tint(piece.tint) } else { piece.tint })?;
+        let film = c.CreateSpriteVisual()?;
+        film.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        let shaped = c.CreateMaskBrush()?;
+        shaped.SetSource(&tint)?;
+        shaped.SetMask(&mask)?;
+        film.SetBrush(&shaped)?;
+        let kids = holder.Children()?;
+        kids.InsertAtTop(&body)?;
+        kids.InsertAtTop(&film)?;
+        // The edge: bright along the top and the bottom, faint down the sides, with a soft light
+        // just inside it.
+        let rim = f32::from_bits(self.look.2) / 100.0;
+        soft_edge(gfx, &kids, r, s, rim, &|_| {})?;
+        // (Not yet as asked: `show` sets the rest.)
+        Ok(MadeShard { holder, tint, shown: Shard { alpha: -1.0, ..*piece } })
+    }
+}
+
+/// The edge of a loose piece of liquid glass, a menu or a panel: bright along the top and the
+/// bottom, faint down the sides, never gone, with a soft light just inside it.
+fn soft_edge(gfx: &Gfx, on: &VisualCollection, r: f32, s: f32, rim: f32, each: &dyn Fn(&CompositionNineGridBrush)) -> Result<Vec<SpriteVisual>> {
+    let c = &gfx.compositor;
+    let mut layers = Vec::new();
+    for (thick, peak) in [(3.0 * s, 46.0), (s.max(1.0), 215.0)] {
+        let light = c.CreateLinearGradientBrush()?;
+        light.SetStartPoint(v2(0.0, 0.0))?;
+        light.SetEndPoint(v2(0.0, 1.0))?;
+        for (at, a) in [(0.0, 1.0), (0.16, 0.42), (0.5, 0.2), (0.84, 0.42), (1.0, 0.95)] {
+            let a = (a * peak * rim.sqrt()).round() as u8;
+            light.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: a, R: 255, G: 255, B: 255 })?)?;
+        }
+        let ring = gfx.rounded_brush(r, Some((thick, Color { A: 255, R: 255, G: 255, B: 255 })))?;
+        each(&ring);
+        let brush = c.CreateMaskBrush()?;
+        brush.SetSource(&ring)?;
+        brush.SetMask(&light)?;
+        let layer = c.CreateSpriteVisual()?;
+        layer.SetBrush(&brush)?;
+        layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        on.InsertAtTop(&layer)?;
+        layers.push(layer);
+    }
+    Ok(layers)
+}
+
 /// Liquid glass's light, like light bending through a thick slab of glass: the edge catches it
 /// brightly at the top-left and bottom-right corners and dimly elsewhere, with a soft lit band
 /// just inside the rim. `rim` is how bright (0 to 1); `s` the display scale. Returns its layers.
 pub fn liquid_rim(gfx: &Gfx, panel: &ContainerVisual, r: f32, s: f32, rim: f32) -> Result<Vec<SpriteVisual>> {
-    liquid_rim_with(gfx, panel, r, s, rim, &|_| {})
-}
-
-/// [`liquid_rim`], handing each rounded piece to `each` (to make its corners follow something).
-fn liquid_rim_with(gfx: &Gfx, panel: &ContainerVisual, r: f32, s: f32, rim: f32, each: &dyn Fn(&CompositionNineGridBrush)) -> Result<Vec<SpriteVisual>> {
     let c = &gfx.compositor;
     // How much light each part of the edge gets: corner to corner, across the glass.
     let light = |peak: f32| -> Result<CompositionLinearGradientBrush> {
         let g = c.CreateLinearGradientBrush()?;
         g.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         g.SetEndPoint(Vector2 { X: 1.0, Y: 1.0 })?;
-        for (at, a) in [(0.0, 1.0), (0.18, 0.35), (0.5, 0.12), (0.82, 0.3), (1.0, 0.8)] {
+        for (at, a) in [(0.0, 1.0), (0.18, 0.4), (0.5, 0.2), (0.82, 0.32), (1.0, 0.55)] {
             let a = (a * peak).round() as u8;
             g.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: a, R: 255, G: 255, B: 255 })?)?;
         }
@@ -3230,7 +4096,6 @@ fn liquid_rim_with(gfx: &Gfx, panel: &ContainerVisual, r: f32, s: f32, rim: f32,
         let layer = c.CreateSpriteVisual()?;
         let brush = c.CreateMaskBrush()?;
         let ring = gfx.rounded_brush(r, Some((thick, white)))?;
-        each(&ring);
         brush.SetSource(&ring)?;
         brush.SetMask(&light(peak)?)?;
         layer.SetBrush(&brush)?;
@@ -3243,25 +4108,43 @@ fn liquid_rim_with(gfx: &Gfx, panel: &ContainerVisual, r: f32, s: f32, rim: f32,
 
 const LIGHT_PANEL: Color = Color { A: 170, R: 243, G: 243, B: 243 };
 
+/// `tint` as it looks over solid dark glass: what a piece floating on the desktop is painted
+/// when nothing may show through it.
+fn solid_tint(tint: Color) -> Color {
+    let a = tint.A as u32;
+    let over = |c: u8, under: u32| ((c as u32 * a + under * (255 - a)) / 255) as u8;
+    Color { A: 255, R: over(tint.R, 36), G: over(tint.G, 35), B: over(tint.B, 36) }
+}
+
+#[test]
+fn a_solid_piece_keeps_its_look_over_dark_glass() {
+    let card = solid_tint(Color { A: 66, R: 36, G: 35, B: 36 });
+    assert_eq!((card.A, card.R, card.G, card.B), (255, 36, 35, 36));
+    let lit = solid_tint(Color { A: 255, R: 255, G: 255, B: 255 });
+    assert_eq!((lit.R, lit.G, lit.B), (255, 255, 255));
+}
+/// The least tint of a panel over the dock's own glass, so its text reads.
+const PANEL_LEAST: u8 = 102;
+
 /// The tint of the glass panels that rise out of the dock (menus, calendar, Quick Settings):
 /// in dark mode the dock's own background colour, so they look like the same glass.
 
 pub fn panel_tint(dark: bool) -> Color {
-    if !dark {
-        return LIGHT_PANEL;
-    }
-    panel_tint_for(&crate::config::Config::load().0, true)
+    panel_tint_for(&crate::config::Config::load().0, dark)
 }
 
 /// [`panel_tint`] for the dock's glass as `cfg` sets it.
 pub fn panel_tint_for(cfg: &crate::config::Config, dark: bool) -> Color {
-    if !dark {
-        return LIGHT_PANEL;
-    }
     let look = cfg.glass();
+    if !dark {
+        // Liquid glass stays clear in the light theme: its panels are as thin as the dark ones
+        // (what keeps the text readable is the copy behind them, see `liquid::lift_table`).
+        let a = if crate::access::opaque() { 255 } else { LIGHT_PANEL.A };
+        return if look.liquid { Color { A: look.tint.3.max(PANEL_LEAST), ..LIGHT_PANEL } } else { Color { A: a, ..LIGHT_PANEL } };
+    }
     // Light or nearly clear dock glass: the panels keep the dark glass, so their text reads.
     let (r, g, b, a) = if look.light { crate::config::DARK_GLASS } else { look.tint };
-    let a = a.max(102);
+    let a = a.max(PANEL_LEAST);
     Color { A: a, R: r, G: g, B: b }
 }
 
@@ -3292,14 +4175,14 @@ pub enum IconStyle {
 impl IconStyle {
     /// Every style: (style, its setting, the name shown).
     pub const ALL: [(IconStyle, &'static str, &'static str); 8] = [
-        (IconStyle::Flat, "flat", "Filled"),
-        (IconStyle::Glass, "glass", "Clear"),
-        (IconStyle::GlassColor, "glass-color", "Glass"),
-        (IconStyle::Clay, "clay", "Clay"),
-        (IconStyle::Raised, "raised", "Raised"),
-        (IconStyle::Mono, "mono", "Mono"),
-        (IconStyle::Material, "material", "Material You"),
-        (IconStyle::Freeform, "freeform", "Freeform"),
+        (IconStyle::Flat, "flat", crate::lang::nt!("Filled")),
+        (IconStyle::Glass, "glass", crate::lang::nt!("Clear")),
+        (IconStyle::GlassColor, "glass-color", crate::lang::nt!("Glass")),
+        (IconStyle::Clay, "clay", crate::lang::nt!("Clay")),
+        (IconStyle::Raised, "raised", crate::lang::nt!("Raised")),
+        (IconStyle::Mono, "mono", crate::lang::nt!("Mono")),
+        (IconStyle::Material, "material", crate::lang::nt!("Material You")),
+        (IconStyle::Freeform, "freeform", crate::lang::nt!("Freeform")),
     ];
 
     pub fn from_setting(s: &str) -> IconStyle {
@@ -4456,4 +5339,48 @@ mod status_highlight_tests {
             assert_eq!(status_highlight(true, &zones, 1, w, end_r, s)[2], 6. * s);
         }
     }
+}
+
+#[test]
+fn a_stronger_bend_goes_deeper_but_never_leaves_the_glass() {
+    let band = 16.0;
+    let depth = [0.0, 6.0, 12.0, 28.0, 40.0].map(|b| bend_depth(band, b));
+    assert_eq!(depth[0], 0.0);
+    assert!(depth.windows(2).all(|r| r[0] < r[1]) && depth[4] <= band * 0.5, "{depth:?}");
+    // Even the narrowest colour stretches a strip that's really there.
+    assert!(band * (1.0 - FRINGE) - depth[4] > 1.0);
+}
+
+#[test]
+#[ignore = "Needs interactive Windows composition"]
+fn windows_takes_the_bent_glass() {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        let engine = Engine::new().unwrap();
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
+        let gfx = Gfx::new(&engine, hwnd).unwrap();
+        let c = &gfx.compositor;
+        let piece = c.CreateContainerVisual().unwrap();
+        piece.SetSize(Vector2 { X: 200.0, Y: 60.0 }).unwrap();
+        let patch = c.CreateVisualSurface().unwrap();
+        patch.SetSourceVisual(&piece).unwrap();
+        let mask: CompositionBrush = gfx.rounded_brush(20.0, None).unwrap().cast().unwrap();
+        bent(c, &piece, &patch, 20.0, 16.0, &mask).unwrap();
+    }
+}
+
+#[test]
+fn light_liquid_panels_are_as_clear_as_dark_ones() {
+    let mut cfg = crate::config::Config::default();
+    cfg.appearance.background_color = "liquid".into();
+    for strength in [0.0, 12.0, 60.0] {
+        cfg.appearance.liquid_dark = strength;
+        cfg.appearance.glass_theme = "light".into();
+        let light = panel_tint_for(&cfg, false).A;
+        cfg.appearance.glass_theme = "dark".into();
+        assert_eq!(light, panel_tint_for(&cfg, true).A, "{strength}");
+    }
+    cfg.appearance.background_color = "acrylic".into();
+    assert_eq!(panel_tint_for(&cfg, false).A, 170);
 }

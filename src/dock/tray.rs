@@ -102,50 +102,53 @@ impl Dock {
             plate.Children()?.InsertAtTop(&specks)?;
         }
         if look.liquid {
-            self.liquid_shine(&plate, &mask, r, m.s)?;
+            // Light glass over a dark wallpaper needs a little white for the dark words on it:
+            // the same under every pill, so none is brighter than its neighbour.
+            use crate::{cards::win::chips, config::WidgetStyle};
+            if look.light && let Some(((red, green, blue), a)) = chips::base(WidgetStyle::SoftGlass, true) {
+                let v = |v: f32| (v * 255.0).round() as u8;
+                let white = c.CreateColorBrushWithColor(windows::UI::Color { A: v(a), R: v(red), G: v(green), B: v(blue) })?;
+                let shaped = c.CreateMaskBrush()?;
+                shaped.SetSource(&white)?;
+                shaped.SetMask(&mask)?;
+                let frost = c.CreateSpriteVisual()?;
+                frost.SetBrush(&shaped)?;
+                frost.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+                plate.Children()?.InsertAtTop(&frost)?;
+            }
+            self.liquid_shine(&plate, r, m.s, shared)?;
             return Ok(plate);
         }
         Ok(plate)
     }
 
-    /// Liquid glass's light, like light bending through a thick slab of glass: the edge catches
-    /// it brightly at the top-left and bottom-right corners and dimly elsewhere, with a soft lit
-    /// band just inside the rim.
     /// Liquid glass's body: the live copy of the screen behind this piece of glass, bent near
-    /// its edges like thick glass. The piece takes a slightly larger patch than it covers and
-    /// squeezes the outer band of it (a nine-grid stretch), so what's just outside the glass
-    /// shows, compressed, along its edges, while the middle stays as it is. The patch follows
-    /// the piece as it grows and slides, worked out by the compositor every frame.
+    /// its edges like thick glass (see `gfx::bend`). The patch follows the piece as it grows and slides, worked out by the
+    /// compositor every frame.
     fn liquid_lens(&self, plate: &ContainerVisual, mask: &CompositionBrush, r: f32, s: f32) -> Result<()> {
-        let Some(liquid) = self.visuals.liquid.as_ref() else { return Ok(()) };
+        let (Some(liquid), Some(g)) = (self.visuals.liquid.as_ref(), self.visuals.g.as_ref()) else { return Ok(()) };
         let c = &self.gfx.compositor;
-        // How far beyond the edge the glass gathers light from, and how wide the bent band is.
+        // How far in from the edge the glass bends light from, and how wide the bent band is.
         // Preserve an undistorted centre even for short, highly rounded pills.
         let half = self.metrics().plate_h * 0.5;
         let band = (r * 0.8).max(6.0*s).min(half*0.64).max(1.);
-        let reach = (band * 0.95 * (1.0 - (-self.cfg.appearance.liquid_bend * s / band.max(1.)).exp())).round();
+        let depth = crate::gfx::bend_depth(band, self.cfg.appearance.liquid_bend * s);
         let patch = c.CreateVisualSurface()?;
         patch.SetSourceVisual(&liquid.visual)?;
+        // The picture for where the dock rests, also while it slides in and out: following the
+        // slide, every piece's bend was worked out anew for each frame, more than a 240 Hz screen
+        // has time for.
         for (prop, expr) in [
-            ("SourceOffset", format!("Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41 - {reach} * p.TransformMatrix._11, w.Offset.Y + p.Offset.Y + p.TransformMatrix._42 - {reach} * p.TransformMatrix._22)")),
-            ("SourceSize", format!("Vector2((p.Size.X + {}) * p.TransformMatrix._11, (p.Size.Y + {}) * p.TransformMatrix._22)", 2.0 * reach, 2.0 * reach)),
+            ("SourceOffset", format!("Vector2(w.RestX + p.Offset.X + p.TransformMatrix._41 + {depth} * p.TransformMatrix._11, w.RestY + p.Offset.Y + p.TransformMatrix._42 + {depth} * p.TransformMatrix._22)")),
+            ("SourceSize", format!("Vector2(Max(p.Size.X - {0}, 1) * p.TransformMatrix._11, Max(p.Size.Y - {0}, 1) * p.TransformMatrix._22)", 2.0 * depth)),
         ] {
             let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
             ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
-            ex.SetReferenceParameter(&HSTRING::from("w"), &self.gfx.root)?;
+            ex.SetReferenceParameter(&HSTRING::from("w"), g)?;
             patch.StartAnimation(&HSTRING::from(prop), &ex)?;
         }
-        let picture = c.CreateSurfaceBrushWithSurface(&patch)?;
-        picture.SetStretch(CompositionStretch::Fill)?;
-        let lens = c.CreateNineGridBrush()?;
-        lens.SetSource(&picture)?;
-        lens.SetInsets(reach + band)?;
-        lens.SetInsetScales(band / (reach + band))?;
         let body = c.CreateSpriteVisual()?;
-        let shaped = c.CreateMaskBrush()?;
-        shaped.SetSource(&lens)?;
-        shaped.SetMask(mask)?;
-        body.SetBrush(&shaped)?;
+        body.SetBrush(&crate::gfx::bend(c, plate, &patch, band, depth, mask)?)?;
         body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
         plate.Children()?.InsertAtTop(&body)?;
         Ok(())
@@ -243,8 +246,34 @@ impl Dock {
         Ok(())
     }
 
-    fn liquid_shine(&self, plate: &ContainerVisual, _mask: &CompositionBrush, r: f32, s: f32) -> Result<()> {
-        crate::gfx::liquid_rim(&self.gfx, plate, r, s, self.cfg.appearance.liquid_rim / 100.0)?;
+    /// The light on the edge of a piece of liquid glass. On the dock's own pieces (`follow`) it
+    /// also gathers near the pointer and moves along with it.
+    fn liquid_shine(&self, plate: &ContainerVisual, r: f32, s: f32, follow: bool) -> Result<()> {
+        let rim = self.cfg.appearance.liquid_rim / 100.0;
+        crate::gfx::liquid_rim(&self.gfx, plate, r, s, rim)?;
+        let Some(g) = self.visuals.g.as_ref().filter(|_| follow && self.cfg.appearance.liquid_follow && rim > 0.0 && !self.cfg.animation.reduce_motion) else { return Ok(()) };
+        let c = &self.gfx.compositor;
+        let reach = self.metrics().plate_h;
+        let light = c.CreateRadialGradientBrush()?;
+        light.SetMappingMode(CompositionMappingMode::Absolute)?;
+        light.SetEllipseRadius(v2(reach * 2.2, reach * 1.5))?;
+        for (at, a) in [(0.0, 1.0), (0.4, 0.6), (1.0, 0.0)] {
+            let a = (a * rim.sqrt() * 255.0).round() as u8;
+            light.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color((255, 255, 255, a)))?)?;
+        }
+        let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from("Vector2(g.PX - p.Offset.X, g.PY - p.Offset.Y)"))?;
+        ex.SetReferenceParameter(&HSTRING::from("g"), g)?;
+        ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
+        light.StartAnimation(&HSTRING::from("EllipseCenter"), &ex)?;
+        let brush = c.CreateMaskBrush()?;
+        brush.SetSource(&self.gfx.rounded_brush(r, Some(((1.8 * s).max(1.0), color((255, 255, 255, 255)))))?)?;
+        brush.SetMask(&light)?;
+        let layer = c.CreateSpriteVisual()?;
+        layer.SetBrush(&brush)?;
+        layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        // It comes and goes with the magnification.
+        bind(c, &layer, "Opacity", "g.H", &[("g", g)])?;
+        plate.Children()?.InsertAtTop(&layer)?;
         Ok(())
     }
 
@@ -315,6 +344,7 @@ impl Dock {
             overflow: false,
             tray_keys: Vec::new(),
             tray_tips: Vec::new(),
+            language: false,
             hover: None,
             pressed: None,
             tl: f32::NAN,
@@ -370,7 +400,8 @@ impl Dock {
         let tray: Vec<_> = all.into_iter().filter(|t| t.promoted).collect();
         let glyphs = self.sys.glyphs();
         let overflow_open = crate::overflow::is_open();
-        let lit = self.lit_zone(overflow as usize + tray.len());
+        let keyboard = self.sys.keyboards.as_ref().filter(|_| self.cfg.status.keyboard_language).map(|k| k.now().clone());
+        let lit = self.lit_zone(overflow as usize + tray.len() + keyboard.is_some() as usize);
         let end_r = self.status_end_r();
         // A crowded side rail is shrunk by the compositor: draw at the size it is shown at, so
         // it is shown pixel for pixel (drawing bigger and letting it shrink looks soft).
@@ -380,6 +411,9 @@ impl Dock {
         let across = if self.cfg.layout.dock_edge.side() { reach - crate::gfx::whole_pixel(reach, density) } else { 0. };
         let Some(st) = self.status.as_mut() else { return };
         st.lit = lit;
+        // ("Thu 24 Dec", like the bar's.)
+        let soft = self.cfg.glass().liquid && !self.cfg.layout.dock_edge.side();
+        let soft_date = if soft { crate::topbar::short_date() } else { String::new() };
         let look = crate::gfx::StatusLook {
             edge: self.cfg.layout.dock_edge,
             overflow,
@@ -389,14 +423,17 @@ impl Dock {
             battery: self.sys.battery,
             stack: self.cfg.status.stack_status_icons,
             end_r,
+            language: keyboard.as_ref().map(|k| (k.code.as_str(), k.variant.as_str())),
             time: &self.sys.time,
-            date: &self.sys.date,
+            date: if soft { &soft_date } else { &self.sys.date },
+            soft,
             dot: crate::notes::count() > 0,
             hover: st.hover,
             lit,
             ink: self.cfg.glass().light,
         };
         let look_dot = look.dot;
+        let language = look.language.is_some();
         // The clock and tray grow and shrink with the dock (sized for the default 52 px icons).
         // Never smaller than Windows' own taskbar draws them, even on a small dock.
         let s = widget_scale(&self.cfg,&m).max(m.s);
@@ -424,7 +461,7 @@ impl Dock {
         // The system icons and the clock: drawn again only when what they show changes.
         let (tail_left, tail_w) = crate::gfx::Gfx::status_tail_span(&look, &zones);
         let tail_zones: Vec<[f32; 2]> = zones.iter().map(|z| [z[0] - tail_left, z[1] - tail_left]).collect();
-        let tail_now = format!("{}|{}|{:?}|{:?}|{}|{}|{s}|{text_density}|{:?}", look.time, look.date, look.glyphs, look.battery, look.dot, look.ink, &tail_zones[look.overflow as usize + look.tray.len()..]);
+        let tail_now = format!("{:?}|{}|{}|{:?}|{:?}|{}|{}|{s}|{text_density}|{:?}", look.language, look.time, look.date, look.glyphs, look.battery, look.dot, look.ink, &tail_zones[look.overflow as usize + look.tray.len()..]);
         if tail_now != st.tail_drawn && self.gfx.draw_status_tail(&st.tail_surface, &look, &zones, m.plate_h, s, text_density).is_ok() {
             st.tail_drawn = tail_now;
             let (tw, th) = crate::gfx::status_surface_size(tail_w, m.plate_h, text_density);
@@ -480,6 +517,7 @@ impl Dock {
         st.tray_tips = tray.into_iter().map(|t| t.tip).collect();
         st.zones = zones;
         st.dot = look_dot;
+        st.language = language;
         // The glass and the clock end slide to their new places with the icons.
         let dur = self.cfg.dock_ms();
         if let Some(g) = self.visuals.g.as_ref() {
@@ -639,7 +677,7 @@ impl Dock {
         }
         let dot_changed = st.dot != (crate::notes::count() > 0);
         // (A panel closed while the dock was busy, say in a menu: it missed the redraw then.)
-        let after = st.overflow as usize + st.tray_keys.len();
+        let after = st.overflow as usize + st.tray_keys.len() + st.language as usize;
         let lit_was = st.lit;
         let now = crate::status::read();
         let lit_changed = self.lit_zone(after) != lit_was;
@@ -670,7 +708,7 @@ impl Dock {
         st.zones.iter().position(|z| u >= z[0] && u < z[1])
     }
 
-    fn zone_kind(&self, i: usize) -> Option<Zone> {
+    pub(super) fn zone_kind(&self, i: usize) -> Option<Zone> {
         let st = self.status.as_ref()?;
         let first = st.overflow as usize;
         let n = st.tray_keys.len();
@@ -681,18 +719,36 @@ impl Dock {
             Zone::Overflow
         } else if i < first + n {
             Zone::Tray(st.tray_keys[i - first].clone())
-        } else if i == first + n {
+        } else if st.language && i == first + n {
+            Zone::Language
+        } else if i == first + n + st.language as usize {
             Zone::System
         } else {
             Zone::Clock
         })
     }
 
+    /// A zone's identity, name and reading, for the keyboard and screen readers.
+    pub(super) fn a11y_zone(&self, i: usize) -> (String, String, String) {
+        use crate::a11y::words;
+        let tip = || self.status.as_ref().and_then(|s| s.tray_tips.get(i - s.overflow as usize).cloned()).unwrap_or_default();
+        match self.zone_kind(i) {
+            Some(Zone::Overflow) => ("overflow".into(), crate::lang::t(words::SHOW_HIDDEN_ICONS).into(), String::new()),
+            Some(Zone::Tray(key)) => (format!("tray {key:?}"), tip(), String::new()),
+            Some(Zone::Language) => ("language".into(), crate::lang::t(words::LANGUAGE).into(),
+                self.sys.keyboards.as_ref().map(crate::language::Keyboards::tip).unwrap_or_default()),
+            Some(Zone::System) => ("system".into(), crate::lang::t(words::NETWORK_SOUND_BATTERY).into(), self.sys.system_tip()),
+            Some(Zone::Clock) => ("clock".into(), crate::lang::t(words::CLOCK).into(), self.sys.long_date.clone()),
+            None => Default::default(),
+        }
+    }
+
     /// The tooltip for a zone.
     pub(super) fn zone_tip(&self, i: usize) -> String {
         match self.zone_kind(i) {
-            Some(Zone::Overflow) => if crate::overflow::is_open() { String::new() } else { "Show hidden icons".into() },
+            Some(Zone::Overflow) => if crate::overflow::is_open() { String::new() } else { crate::lang::t("Show hidden icons").into() },
             Some(Zone::Tray(_)) => self.status.as_ref().and_then(|s| s.tray_tips.get(i - s.overflow as usize).cloned()).unwrap_or_default(),
+            Some(Zone::Language) => self.sys.keyboards.as_ref().map(crate::language::Keyboards::tip).unwrap_or_default(),
             Some(Zone::System) => self.sys.system_tip(),
             Some(Zone::Clock) => self.sys.long_date.clone(),
             None => String::new(),
@@ -716,7 +772,7 @@ impl Dock {
         unsafe {
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
-        POINT { x: wr.left + self.zone_center(i) as i32, y: wr.top + (m.win_h - m.plate_h / 2.0) as i32 }
+        POINT { x: crate::gfx::screen_x(self.hwnd, &wr, self.zone_center(i) as i32), y: wr.top + (m.win_h - m.plate_h / 2.0) as i32 }
     }
 
     /// Screen bounds of the glass replaced by search.
@@ -728,7 +784,8 @@ impl Dock {
         let bottom = wr.top + (m.win_h+drift.Y).round() as i32;
         let (l, r) = self.rest.plate_edges(false);
         let (l,r)=(l.round()+drift.X,r.round()+drift.X);
-        let plate = RECT { left: wr.left + l as i32, right: wr.left + r as i32,
+        let (a, b) = (crate::gfx::screen_x(self.hwnd, &wr, l as i32), crate::gfx::screen_x(self.hwnd, &wr, r as i32));
+        let plate = RECT { left: a.min(b), right: a.max(b),
             bottom, top: bottom - m.plate_h as i32 };
         if self.cfg.layout.dock_edge.side() {
             let mut cfg=self.cfg.clone();
@@ -753,7 +810,8 @@ impl Dock {
                 right:(self.layout.status_left+z[1]) as i32,top:top-wr.top,bottom:m.win_h as i32 });
             return (zone,self.monitor.bottom);
         }
-        let left = wr.left + (self.layout.status_left + z[0]) as i32;
+        let (a, b) = (crate::gfx::screen_x(self.hwnd, &wr, (self.layout.status_left + z[0]) as i32), crate::gfx::screen_x(self.hwnd, &wr, (self.layout.status_left + z[1]) as i32));
+        let left = a.min(b);
         (RECT { left, top, right: left + (z[1] - z[0]) as i32, bottom: top + m.plate_h as i32 }, top)
     }
 
@@ -761,8 +819,8 @@ impl Dock {
     fn zone_shape(&self, i: usize) -> (RECT, f32) {
         let (zone,top)=self.zone_screen_rect(i);
         if self.cfg.layout.dock_edge.side() {return (zone,6.*self.scale);}
-        let h=(6.*self.scale).round().max(2.) as i32;
-        (RECT{left:zone.left,right:zone.right,top:top-h,bottom:top},h as f32/2.)
+        let line=crate::menu::top_line(zone.left,zone.right,top,self.scale);
+        (line,(line.bottom-line.top) as f32/2.)
     }
 
     /// Mouse moved: highlight the zone under it.
@@ -843,7 +901,7 @@ impl Dock {
                     config::Edge::Right => (start.1,start.0),
                     _ => *start,
                 };
-                let home = POINT { x: wr.left + x as i32, y: wr.top + y as i32 };
+                let home = POINT { x: crate::gfx::screen_x(self.hwnd, &wr, x as i32), y: wr.top + y as i32 };
                 crate::ghost::show(&img, home, pt);
             }
             st.pressed = None;
@@ -909,7 +967,7 @@ impl Dock {
                 let _ = GetWindowRect(self.hwnd, &mut wr);
             }
             let side = self.cfg.layout.dock_edge.side();
-            let coordinate = if side {wr.top+(x*self.rail_scale) as i32} else {wr.left+x as i32};
+            let coordinate = if side {wr.top+(x*self.rail_scale) as i32} else {crate::gfx::screen_x(self.hwnd,&wr,x as i32)};
             crate::tray::move_to(&key, coordinate,side);
         } else {
             crate::tray::set_promoted(&key, false);
@@ -943,9 +1001,14 @@ impl Dock {
             }
             Some(Zone::Tray(key)) if right => {
                 self.on_mouse_leave();
-                crate::traymenu::right_click(&self.gfx.engine(), self.hwnd, &key, at, (zone.left + zone.right) / 2, dock_top);
+                crate::traymenu::right_click(&self.gfx.engine(), self.hwnd, &key, at, (zone.left + zone.right) / 2, dock_top, false);
             }
             Some(Zone::Tray(key)) => crate::tray::click(&key, crate::tray::Click::Left, at),
+            Some(Zone::Language) if right => self.small_menu(&[
+                (crate::lang::t("Keyboard and language settings"), "ms-settings:regionlanguage"),
+                (crate::lang::t("Typing settings"), "ms-settings:typing"),
+            ]),
+            Some(Zone::Language) => self.language_menu((zone.left + zone.right) / 2),
             Some(Zone::System) if !right => {
                 self.on_mouse_leave();
                 let (from, from_r) = self.zone_shape(i);
@@ -959,20 +1022,50 @@ impl Dock {
                 self.redraw_status();
             }
             Some(Zone::System) => self.small_menu(&[
-                ("Sound settings", "ms-settings:sound"),
-                ("Volume mixer", "ms-settings:apps-volume"),
-                ("Network and internet settings", "ms-settings:network"),
-                ("Power and battery settings", "ms-settings:powersleep"),
+                (crate::lang::t("Sound settings"), "ms-settings:sound"),
+                (crate::lang::t("Volume mixer"), "ms-settings:apps-volume"),
+                (crate::lang::t("Network and internet settings"), "ms-settings:network"),
+                (crate::lang::t("Power and battery settings"), "ms-settings:powersleep"),
             ]),
             Some(Zone::Clock) => self.small_menu(&[
-                ("Adjust date and time", "ms-settings:dateandtime"),
-                ("Notification settings", "ms-settings:notifications"),
-                ("Task Manager", "taskmgr.exe"),
-                ("Show desktop", "desktop"),
+                (crate::lang::t("Adjust date and time"), "ms-settings:dateandtime"),
+                (crate::lang::t("Notification settings"), "ms-settings:notifications"),
+                (crate::lang::t("Task Manager"), "taskmgr.exe"),
+                (crate::lang::t("Show desktop"), "desktop"),
             ]),
             None => return false,
         }
         true
+    }
+
+    /// The keyboard languages, to switch to another.
+    fn language_menu(&mut self, centre_x: i32) {
+        use crate::menu::{Entry, Lead};
+        let Some(keyboards) = crate::language::read() else { return };
+        self.on_mouse_leave();
+        let mut entries: Vec<Entry> = keyboards.all.iter().enumerate().map(|(i, k)| Entry::Source { id: i + 1, lead: Lead::Code(k.code.clone()), title: k.language.clone(), detail: k.keyboard.clone(), on: i == keyboards.at }).collect();
+        entries.push(Entry::Footer { id: usize::MAX, text: crate::lang::t("More keyboard settings").into() });
+        match self.run_menu(entries, Some(centre_x), None) {
+            Some(usize::MAX) => crate::language::open_settings(),
+            Some(k) => crate::language::switch(&keyboards.all, k - 1),
+            None => {}
+        }
+        if !self.pointer.hovering {
+            self.schedule_tuck();
+        }
+    }
+
+    /// Another keyboard language is in use, or another app is in front.
+    pub fn keyboard_changed(&mut self) {
+        if self.status.is_none() {
+            return;
+        }
+        let now = crate::status::read();
+        if now.keyboards != self.sys.keyboards {
+            self.sys = now;
+            self.redraw_status();
+            self.update_label();
+        }
     }
 
     /// A short menu of Windows pages to open.
@@ -1002,10 +1095,19 @@ impl Dock {
             if let Some((i, _)) = self.widget_at(x, y) {
                 let (steps, left) = crate::widgets::slot::wheel_steps(self.strip.wheel_acc, delta as i32);
                 self.strip.wheel_acc = left;
+                // (With everything on show, the wheel does nothing at all.)
                 if steps != 0 && self.strip.slots[i].widget.scroll(steps) {
+                    let k = self.metrics().s;
+                    self.knock(i, 0.0, steps.clamp(-2, 2) as f32 * 16.0 * k);
                     self.strip.slots[i].scroll_dir = steps.signum();
                     if self.redraw_widget(i) {
                         self.relayout_islands();
+                    }
+                    // Kept: it's the first from now on, and after a restart.
+                    let w = &self.strip.slots[i].widget;
+                    if let Some(first) = w.first_item() {
+                        let key = w.id().key().to_string();
+                        self.edit_config(|c| { c.widgets.widget_first.insert(key, first); });
                     }
                     // What's under the mouse now, and its label.
                     self.strip.slots[i].hover = None;
@@ -1040,7 +1142,8 @@ impl Dock {
                 return self.screen_rect(wr,RECT {left:(self.rest.status_left+z[0]) as i32, right:(self.rest.status_left+z[1]) as i32,
                     top:top-wr.top,bottom:m.win_h as i32});
             }
-            let l = wr.left + (self.rest.status_left + z[0]) as i32;
+            let (a, b) = (crate::gfx::screen_x(self.hwnd, &wr, (self.rest.status_left + z[0]) as i32), crate::gfx::screen_x(self.hwnd, &wr, (self.rest.status_left + z[1]) as i32));
+            let l = a.min(b);
             RECT { left: l, top, right: l + (z[1] - z[0]) as i32, bottom: top + m.plate_h as i32 }
         };
         let first = st.overflow as usize;

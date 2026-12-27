@@ -38,7 +38,7 @@ struct Trace { status: Option<u16>, failure: Option<Failure> }
 impl Trace {
     fn windows(&mut self, phase: Phase, error: windows::core::Error) -> String {
         self.failure = Some(Failure::Windows(phase, error.code().0 as u32));
-        if matches!(phase, Phase::Read) { "the download broke off" } else { "no connection" }.into()
+        if matches!(phase, Phase::Read) { crate::lang::t("the download broke off") } else { crate::lang::t("no connection") }.into()
     }
 }
 
@@ -82,7 +82,7 @@ pub fn get_into_tracked(url: &str, max: usize, accept: &str, out: impl Write, ac
 
 pub fn post_support_log(url: &str, report: &str) -> std::result::Result<(), String> {
     if report.len() > 24 * 1024 {
-        return Err("support log is too big".into());
+        return Err(crate::lang::t("support log is too big").into());
     }
     request(url, 0, "", "", Some(report.as_bytes()), std::io::sink(), &mut Trace::default())
 }
@@ -165,7 +165,7 @@ fn request(url: &str, max: usize, accept: &str, extra: &str, body: Option<&[u8]>
         trace.status = u16::try_from(code).ok().filter(|code| (100..=599).contains(code));
         if code != expected_code {
             trace.failure = Some(Failure::Http);
-            return Err(format!("the server answered {code}"));
+            return Err(crate::lang::tf("the server answered {code}", &[&(code)]));
         }
         if body.is_some() {
             return Ok(());
@@ -179,7 +179,7 @@ fn request(url: &str, max: usize, accept: &str, extra: &str, body: Option<&[u8]>
             if read == 0 {
                 break;
             }
-            remaining = remaining.checked_sub(read as usize).ok_or_else(|| { trace.failure = Some(Failure::TooLarge); "the download is too big" })?;
+            remaining = remaining.checked_sub(read as usize).ok_or_else(|| { trace.failure = Some(Failure::TooLarge); crate::lang::t("the download is too big") })?;
             out.write_all(&buffer[..read as usize]).map_err(|error| { trace.failure = Some(Failure::Write); error.to_string() })?;
         }
         Ok(())

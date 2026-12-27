@@ -186,6 +186,10 @@ pub fn stop() {
         unsafe {
             let _ = DestroyWindow(HWND(h as *mut _));
         }
+        // What becomes of the icons isn't heard any more. Turned on again, it asks for them all.
+        ICONS.with(|i| i.borrow_mut().clear());
+        SPOTS.with(|s| s.borrow_mut().clear());
+        ASKED.with(|a| a.borrow_mut().clear());
     }
 }
 
@@ -231,7 +235,11 @@ pub fn move_to(key: &str, coordinate: i32, vertical: bool) {
     let before = shown
         .iter()
         .filter(|t| t.promoted && t.key != key)
-        .find(|t| spots.get(&t.key).is_some_and(|r| coordinate < if vertical { (r.top+r.bottom)/2 } else { (r.left+r.right)/2 }))
+        .find(|t| spots.get(&t.key).is_some_and(|r| {
+            let middle = if vertical { (r.top+r.bottom)/2 } else { (r.left+r.right)/2 };
+            // (Mirrored, the order runs from the right.)
+            if !vertical && crate::lang::rtl() { coordinate > middle } else { coordinate < middle }
+        }))
         .and_then(|t| ids.get(&t.key));
     let at = match before {
         Some(id) => order.iter().position(|o| o == id).unwrap_or(order.len()),
@@ -567,6 +575,22 @@ pub fn open_from_tray(exe: &str, at: POINT) -> bool {
     };
     click(&key, Click::Open, at);
     true
+}
+
+thread_local! {
+    static OWN_BUTTON: std::cell::Cell<Option<(RECT, std::time::Instant)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The dock's own icon is about to be clicked in (or behind) `button`, on screen: the menu it
+/// brings, which only comes once the click has gone round through Windows, opens from there.
+pub fn from_button(key: &str, button: RECT) {
+    let own = owner_pid(key) == std::process::id();
+    OWN_BUTTON.set(own.then(|| (button, std::time::Instant::now())));
+}
+
+/// Where the dock's own icon was clicked just now, once.
+pub fn own_button() -> Option<RECT> {
+    OWN_BUTTON.take().filter(|(_, at)| at.elapsed().as_millis() < 1000).map(|(r, _)| r)
 }
 
 /// Sends an icon's app the messages the taskbar sends when its icon is clicked.
