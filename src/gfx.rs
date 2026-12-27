@@ -2170,6 +2170,13 @@ impl Gfx {
                     _ if look.soft => vec![(look.time, SOFT_CLOCK.0, SOFT_CLOCK.1), (look.date, SOFT_CLOCK.2, SOFT_CLOCK.3)],
                     _ => vec![(look.time, 12.5, -8.5), (look.date, 12.5, 8.5)],
                 };
+                // White words on clear dark liquid glass over a nearly white wallpaper: a soft
+                // shade just behind the time and date (none of the glass turns grey for them).
+                let shaded = look.soft && !look.ink;
+                if shaded {
+                    soft_shade(&ctx, D2D_POINT_2F { x: cx, y: mid }, (cz[1] - cz[0]) * 0.62, h * 0.5, 0.34)?;
+                }
+                let under = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.34 }, None)?;
                 for (i, (t, font, dy)) in lines.into_iter().enumerate() {
                     let (size, width, y) = if side {
                         let font = font * s;
@@ -2183,6 +2190,12 @@ impl Gfx {
                     let text = if bold { centred_in(w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, size)? } else { centred(w!("Segoe UI Variable Text"), size)? };
                     let wide: Vec<u16> = t.encode_utf16().collect();
                     let rect = D2D_RECT_F { left: cx - width * 0.5, right: cx + width * 0.5, top: y - 8.5 * s * fit, bottom: y + 8.5 * s * fit };
+                    if shaded {
+                        for (dx, dy) in [(0.0, 1.0), (-0.7, 0.3), (0.7, 0.3)] {
+                            let r = D2D_RECT_F { left: rect.left + dx * s, right: rect.right + dx * s, top: rect.top + dy * s, bottom: rect.bottom + dy * s };
+                            ctx.DrawText(&wide, &text, &r, &under, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                        }
+                    }
                     ctx.DrawText(&wide, &text, &rect, if quiet { &dim } else { &white }, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 if look.dot {
@@ -3634,6 +3647,20 @@ impl Rounded {
         self.look = Some(look);
         Ok(())
     }
+}
+
+/// A shadow with no edge: black, `strength` at `centre`, gone `rx` to the sides and `ry` up and
+/// down.
+fn soft_shade(ctx: &ID2D1DeviceContext, centre: D2D_POINT_2F, rx: f32, ry: f32, strength: f32) -> Result<()> {
+    let black = |a: f32| D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a };
+    let stops = [(0.0, strength), (0.55, strength * 0.7), (1.0, 0.0)].map(|(position, a)| D2D1_GRADIENT_STOP { position, color: black(a) });
+    unsafe {
+        let all = ctx.cast::<ID2D1RenderTarget>()?.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        let place = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: centre, gradientOriginOffset: Default::default(), radiusX: rx, radiusY: ry };
+        let brush = ctx.CreateRadialGradientBrush(&place, None, &all)?;
+        ctx.FillEllipse(&D2D1_ELLIPSE { point: centre, radiusX: rx, radiusY: ry }, &brush);
+    }
+    Ok(())
 }
 
 /// Draws see-through (`k`: 0 to 1) as a whole: something on its way out, icon and all.

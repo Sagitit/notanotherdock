@@ -275,7 +275,7 @@ fn shade_table() -> [f32; 5] {
     [0.0, 0.25, 0.5, 0.75, 1.0 - SHADE]
 }
 
-const SHADE: f32 = 0.14;
+const SHADE: f32 = 0.08;
 
 const LIVELY: f32 = 1.12;
 
