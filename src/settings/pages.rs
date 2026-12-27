@@ -728,8 +728,9 @@ impl View<'_> {
                         sub(c.widgets.claude_usage, width("width:claude_usage")),
                     ],
                 ),
-            ].into_iter().chain(c.glass().liquid.then(|| {
-                // (The notification center only has widgets with liquid glass.)
+            ].into_iter().chain(calendar_card(c).then(|| {
+                // (The notification center only has widgets with liquid glass; a calendar on the
+                // desktop is in every look.)
                 let links = c.widgets.calendar_links.trim();
                 let failed = crate::calendar::links::failed();
                 Card {
