@@ -139,11 +139,11 @@ struct Resize {
     at: (f32, f32),
     /// How far the mouse has pulled (DIPs): the corner goes with it.
     pull: (f32, f32),
-    /// The control as it was taken (DIPs), and the panel's top and height then (pixels). While
-    /// the corner is held the panel stays by its top, so nothing above moves under the mouse.
+    /// The control as it was taken (DIPs), and how many rows of controls there were then. While
+    /// the corner is held there stay that many: the panel and everything under the controls
+    /// don't move, and what the held one grows over makes way under it.
     start: D2D_RECT_F,
-    top: i32,
-    tall: i32,
+    rows: f32,
 }
 
 /// What the helper thread found out.
@@ -1228,7 +1228,8 @@ impl Quick {
         let n = self.visible_tiles().count();
         if self.soft {
             // (`sliders_y` leaves 4 more.)
-            return soft::TOP + self.soft_rows() * soft::STEP - 4.0;
+            let rows = self.resizing.map_or_else(|| self.soft_rows(), |held| held.rows);
+            return soft::TOP + rows * soft::STEP - 4.0;
         }
         TILE_Y + Self::rows(n) * PITCH
     }
@@ -1330,10 +1331,6 @@ impl Quick {
                 let left = if crate::lang::rtl() { screen.left } else { screen.right - w };
                 panel = RECT { left, top, right: left + w, bottom: top + h };
             }
-            // A corner is held: the panel keeps its top (it settles above the dock on release).
-            if let Some(held) = self.resizing.filter(|_| !self.down) {
-                panel = RECT { top: held.top, bottom: held.top + h, ..panel };
-            }
             let spare = (self.slider_h() * may_come as f32 * s).round() as i32;
             // And room for the "Add" section to open in without moving the window.
             let adding = (self.add_h() * (1.0 - self.add_open) * s).round() as i32;
@@ -1343,10 +1340,8 @@ impl Quick {
             let room = if crate::dock::opens_down(self.zone, self.dock_top, screen) {
                 RECT { bottom: panel.bottom + spare + adding + grow, ..panel }
             } else {
-                // (Below too: rows added by a held corner go down until it's let go. The same
-                // for as long as it's held, so the window stays where it is.)
-                let bottom = self.resizing.map_or(panel.bottom, |held| held.top + held.tall) + grow;
-                RECT { top: panel.top - spare - adding - grow, bottom, ..panel }
+                // (Below too: a held corner can be pulled past the panel.)
+                RECT { top: panel.top - spare - adding - grow, bottom: panel.bottom + grow, ..panel }
             };
             let was = self.stage.panel();
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, room, s);
@@ -1742,7 +1737,15 @@ impl Quick {
         }
         let from = soft::cell((held.col, held.row), Size::Small);
         let size = soft::pulled(held.item, p, (from.left, from.top), held.col, now, soft::ROOM);
-        if size != now {
+        // (Only as far as they can without another row: nothing under the controls moves
+        // while the corner is held. What it grows over until then makes way under it.)
+        let fits = size != now && {
+            self.arranged.set(held.item, size);
+            let rows = self.soft_rows();
+            self.arranged.set(held.item, now);
+            rows <= held.rows
+        };
+        if fits {
             // The others make room as it nears the next size.
             self.move_tiles(|q| q.arranged.set(held.item, size));
         } else if held.pull != pull {
@@ -2476,8 +2479,7 @@ impl Quick {
                 // where it started is back to the size it was.
                 let grab = (r.right - 8.0, r.bottom - 8.0);
                 let at = (panel.left as f32 + x, panel.top as f32 + y);
-                let tall = panel.bottom - panel.top;
-                self.resizing = Some(Resize { item, col: place(r.left, first.left), row: place(r.top, first.top), grab, at, pull: (0.0, 0.0), start: r, top: panel.top, tall });
+                self.resizing = Some(Resize { item, col: place(r.left, first.left), row: place(r.top, first.top), grab, at, pull: (0.0, 0.0), start: r, rows: self.soft_rows() });
                 unsafe {
                     let _ = SetCapture(self.hwnd);
                 }

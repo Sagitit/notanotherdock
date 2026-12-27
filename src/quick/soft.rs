@@ -587,12 +587,6 @@ fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }
 }
 
-fn scaled_about(r: D2D_RECT_F, k: f32) -> D2D_RECT_F {
-    let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-    let (w, h) = ((r.right - r.left) * k / 2.0, (r.bottom - r.top) * k / 2.0);
-    D2D_RECT_F { left: x - w, top: y - h, right: x + w, bottom: y + h }
-}
-
 /// 0 at `from`, 1 at `to`.
 fn between(v: f32, from: f32, to: f32) -> f32 {
     ((v - from) / (to - from)).clamp(0.0, 1.0)
@@ -1041,12 +1035,22 @@ impl Quick {
         let adding = et > 0.0 || self.edit_anim.is_some();
         // How far the buttons to add have appeared: they fade and grow in once there's room.
         let appear = between(et, 0.25, 1.0);
+        // A held corner reaches over the others: what it covers gives way, so that no words are
+        // ever on top of each other.
+        let held = self.resizing.and_then(|h| self.tile_rects().into_iter().find(|x| x.0 == h.item).map(|x| (h.item, self.pulled_rect(h.item, x.1))));
+        let clear = |item: Option<Item>, r: D2D_RECT_F| {
+            let Some((_, over)) = held.filter(|h| Some(h.0) != item) else { return 1.0 };
+            let across = (r.right.min(over.right) - r.left.max(over.left)).max(0.0);
+            let down = (r.bottom.min(over.bottom) - r.top.max(over.top)).max(0.0);
+            1.0 - between(across * down / ((r.right - r.left) * (r.bottom - r.top)).max(1.0), 0.0, 0.3)
+        };
         if adding {
             let spares = self.spare_items();
             let top = self.add_y();
+            let shows = clear(None, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (SIDE + 130.0) * s, bottom: top + (ADD_H - 4.0) * s });
             in_add(&mut || {
                 let title = if spares.is_empty() { crate::lang::t("Every Control Is Shown") } else { crate::lang::t("Add a Control") };
-                pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (W - SIDE) * s, bottom: top + (ADD_H - 4.0) * s }, NAME, 0.92)
+                pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (W - SIDE) * s, bottom: top + (ADD_H - 4.0) * s }, NAME, 0.92 * shows)
             })?;
             // Faint circles in the places that are empty.
             let taken = self.placed();
@@ -1073,13 +1077,17 @@ impl Quick {
                 continue;
             }
             let room = self.room_for(&r);
+            let shows = clear(Some(item), r);
             let mut draw = || -> Result<()> {
-                pen.alpha.set(if spare { appear * room } else { 1.0 });
+                pen.alpha.set(shows * if spare { appear * room } else { 1.0 });
                 self.soft_cell(&pen, hit, item, r, et, true)
             };
             if spare {
-                in_add(&mut || crate::gfx::faded(ctx, room, &mut draw))?;
+                in_add(&mut || crate::gfx::faded(ctx, room * shows, &mut draw))?;
                 later.extend(pen.pieces.borrow_mut().drain(pieces..));
+            } else if shows < 1.0 {
+                // (Even unseen it's drawn, so that its glass keeps its place in the list.)
+                crate::gfx::faded(ctx, shows, &mut draw)?
             } else {
                 draw()?
             }
@@ -1108,7 +1116,6 @@ impl Quick {
         if et > 0.0 || self.edit_anim.is_some() {
             cells.extend(self.spare_items().into_iter().enumerate().map(|(i, t)| (Hit::Spare(i), t)));
         }
-        let appear = between(et, 0.25, 1.0);
         let rects = self.tile_rects();
         let dragged = self.drag.filter(|d| d.started);
         // (The held one is over the others.)
@@ -1121,7 +1128,6 @@ impl Quick {
                     None => self.pulled_rect(item, rects.iter().find(|x| x.0 == item).map_or_else(|| self.rect(hit), |x| x.1)),
                 };
                 let r = if self.returning == Some(item) { grown(r, 2.0 * s) } else { r };
-                let r = if matches!(hit, Hit::Spare(_)) && self.edit_anim.is_some() { scaled_about(r, 0.8 + 0.2 * appear) } else { r };
                 (hit, item, r)
             })
             .collect()
