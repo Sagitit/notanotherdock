@@ -372,7 +372,24 @@ elif PART.startswith("monkey"):
             search_shortcut="alt_space", search_whole_dock=random.random() < .5, search_floating=random.random() < .5, anim_speed=random.choice([25., 100., 400.]))
         return cfg
     start(rand_cfg()); say("counts at start", counts()); log = []; end = time.time() + 60 * 32; n = 0; deaths = 0; first = None
+    import faulthandler, threading
+    beat = [time.time(), 0]
+    def watch():
+        while True:
+            time.sleep(10)
+            if time.time() - beat[0] < 120: continue
+            say("FAULT STALL at step", beat[1], "last:", log[-12:]); faulthandler.dump_traceback(all_threads=True); sys.stderr.flush()
+            p = PROC[0]
+            if p and p.poll() is None:
+                for h, c, r in wins(): say("window", c, r, "hung", bool(u.IsHungAppWindow(H(h))))
+                try:
+                    cdb = r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
+                    q = subprocess.run([cdb, "-pv", "-p", str(p.pid), "-y", r"D:\run", "-lines", "-c", "~*kn 30; qd"], capture_output=True, text=True, errors="replace", timeout=200); say(q.stdout[-14000:])
+                except Exception as e: say("cdb", e)
+            pic("stall"); flush(); say("SUMMARY", PART, "stalled"); sys.stdout.flush(); os._exit(1)
+    u.IsHungAppWindow.argtypes = [H]; threading.Thread(target=watch, daemon=True).start()
     while time.time() < end and deaths < 4:
+        beat[0], beat[1] = time.time(), n
         u.EnumWindows(EP(hide), None)
         if n % 20 == 0: subprocess.run("taskkill /F /IM Taskmgr.exe", shell=True, capture_output=True)
         n += 1; h, c, r = rect(); x = random.randint(r[0], max(r[0], r[2] - 1)); y = random.randint(r[1], max(r[1], r[3] - 1))
