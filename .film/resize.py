@@ -6,12 +6,12 @@ u.SystemParametersInfoW(0x1043, 0, H(1), 3); u.SystemParametersInfoW(0x49, 8, (C
 class DM(C.Structure):
     _fields_ = [("name", C.c_wchar * 32), ("v", C.c_ushort * 4), ("fields", C.c_uint), ("u", C.c_int * 4), ("c", C.c_short * 5), ("form", C.c_wchar * 32), ("lp", C.c_ushort), ("bpp", C.c_uint), ("w", C.c_uint), ("h", C.c_uint), ("rest", C.c_uint * 10)]
 dm = DM(); dm.v[2] = C.sizeof(DM); u.EnumDisplaySettingsW(None, -1, C.byref(dm)); dm.w, dm.h, dm.fields = 1920, 1080, 0x180000; print("resolution", u.ChangeDisplaySettingsW(C.byref(dm), 1)); time.sleep(2)
-im = Image.new("RGB", (480, 270)); px = im.load()
-for y in range(270):
-    for x in range(480):
-        v = (.5 + .5 * math.sin((x * .8 + y) / 90 + 1.6 * math.sin(x / 95 - y / 60))) ** 1.6
-        px[x, y] = (int(60 + 150 * v), int(80 + 120 * v), int(130 + 60 * v))
-im.resize((1920, 1080), Image.BICUBIC).save(r"D:\wall.bmp"); u.SystemParametersInfoW(20, 0, r"D:\wall.bmp", 3)
+im = Image.new("RGB", (1920, 1080)); dr = ImageDraw.Draw(im)
+for y in range(1080): dr.line((0, y, 1920, y), fill=(40 + y // 14, 55 + y // 12, 100 + y // 12))
+dr.ellipse((760, 90, 880, 210), fill=(215, 236, 255))
+for i, x in enumerate(range(700, 1900, 170)): dr.polygon([(x, 1080), (x + 60, 420 + i % 3 * 130), (x + 110, 440 + i % 3 * 130), (x + 170, 1080)], fill=(14, 20, 44))
+for y in range(640, 1080, 26): dr.line((0, y, 700, y), fill=(170, 195, 240), width=3)
+im.save(r"D:\wall.bmp"); u.SystemParametersInfoW(20, 0, r"D:\wall.bmp", 3)
 EP = C.WINFUNCTYPE(C.c_bool, H, H)
 def hide(h, _):
     b = C.create_unicode_buffer(200); u.GetClassNameW(H(h), b, 200)

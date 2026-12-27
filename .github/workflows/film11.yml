@@ -25,6 +25,10 @@ jobs:
           cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
+          git checkout -q . ; git checkout 598204a -- src
+          python .film\patch.py .
+          cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           copy D:\t\release\not-another-dock.exe D:\run\before\dockhunt.exe
           python .film\check.py
           git checkout -q HEAD -- src

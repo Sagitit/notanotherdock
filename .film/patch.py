@@ -30,3 +30,22 @@ sub("src/quick.rs", HEAD, HEAD + '''        if self.open {
         }
 ''')
 
+
+def note(expr):
+    return 'let _ = std::fs::OpenOptions::new().create(true).append(true).open("D:\\\\t.txt").and_then(|mut f| std::io::Write::write_fmt(&mut f, format_args!(' + expr + ')));'
+NOW = 'std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()'
+# Two more sliders, as tall as the two brightness sliders of a PC with two displays.
+sub("src/quick.rs", "        if self.opts.volume {\n", "        v.push(Slider::Volume);\n        v.push(Slider::Volume);\n        if self.opts.volume {\n")
+sub("src/quick.rs", "    fn on_frame(&mut self) {\n", "    fn on_frame(&mut self) {\n        let t0 = std::time::Instant::now();\n        let busy = (self.edit_anim.is_some(), self.move_anim.is_some());\n        self.on_frame_();\n        if busy.0 || busy.1 { " + note('"frame {} edit={} move={} took={}\\n", ' + NOW + ', busy.0 as u8, busy.1 as u8, t0.elapsed().as_millis()') + " }\n    }\n\n    fn on_frame_(&mut self) {\n")
+sub("src/quick.rs", "    fn toggle_editing(&mut self) {\n", "    fn toggle_editing(&mut self) {\n        " + note('"toggle {}\\n", ' + NOW) + "\n")
+sub("src/gfx.rs", "        let c = &gfx.compositor;\n        let s = f32::from_bits(self.look.3);\n        let r = piece.round;\n", "        " + note('"make {} {}\\n", ' + NOW + ', piece.round') + "\n        let c = &gfx.compositor;\n        let s = f32::from_bits(self.look.3);\n        let r = piece.round;\n")
+# Where the dock's network and sound pill is, which opens the control center.
+sub("src/dock/tray.rs", "        self.draw_status_now();\n        self.place_lenses();\n", """        self.draw_status_now();
+        self.place_lenses();
+        for i in 0..self.status.as_ref().map_or(0, |s| s.zones.len()) {
+            if let Some(Zone::System) = self.zone_kind(i) {
+                let r = self.zone_screen_rect(i).0;
+                let _ = std::fs::write("D:\\\\bar.txt", format!("controls|{}|{}\\n", (r.left + r.right) / 2, (r.top + r.bottom) / 2));
+            }
+        }
+""")

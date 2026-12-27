@@ -24,32 +24,35 @@ def film(tag, do, box):
     for ms, f in got:
         if last is None or ms - last >= 33: keep.append((ms, f)); last = ms
     print("FRAMES", tag, len(got), len(keep), flush=True)
-    for ms, f in keep: send(f"{tag}~{ms:05d}", f.resize((f.width * 2 // 3, f.height * 2 // 3), Image.LANCZOS))
+    for ms, f in keep: send(f"{tag}~{ms:05d}", f.resize((f.width * 3 // 5, f.height * 3 // 5), Image.LANCZOS))
 def down(): u.mouse_event(2, 0, 0, 0, 0)
 def up(): u.mouse_event(4, 0, 0, 0, 0)
-# Each kind of control: (dx, dy, seconds) of the corner from where it was taken, one after the other, held.
-RUNS = {
-    "wifi": ("g:t:Wifi", [(90, 90, 1.4), (-90, -30, 1.4), (10, 0, 1.0)]),
-    "playing": ("g:playing", [(0, -90, 1.2), (0, 0, 1.2), (70, 0, 1.2), (0, 0, 1.2)]),
-    "round": ("g:t:DarkMode", [(90, 0, 1.0), (90, 90, 1.0), (0, 0, 1.2)]),
-}
-for name, (grip, legs) in RUNS.items():
-    for f in (r"D:\qs.txt", r"D:\bar.txt"):
+def pulls(grip, legs):
+    g = where()[grip]
+    u.SetCursorPos(*g); time.sleep(.3); down(); at = g
+    for dx, dy, secs, hold in legs:
+        to = (g[0] + dx, g[1] + dy); path([(at, to, secs)], .012); at = to; time.sleep(hold)
+    up(); time.sleep(.8)
+for which in ("before", "after"):
+    for f in (r"D:\qs.txt", r"D:\bar.txt", r"D:\t.txt"):
         if os.path.exists(f): os.remove(f)
     try:
-        p = start("after", **LOOKS["liquid"])
-        click(spot(r"D:\bar.txt", "controls")); time.sleep(2.5)
-        click(spot(r"D:\qs.txt", "edit")); time.sleep(2)
-        d = where(); print("GRIPS", [k for k in d if k.startswith("g:")], flush=True)
-        g = d.get(grip)
-        if not g: print("MISSING", grip); stop(p); continue
-        xs = [v[0] for v in d.values()]
-        box = (min(xs) - 70, 0, max(xs) + 90, 640)
-        def act():
-            u.SetCursorPos(*g); time.sleep(.3); down(); at = g
-            for dx, dy, secs in legs:
-                to = (g[0] + dx, g[1] + dy); path([(at, to, secs)], .012); at = to; time.sleep(.25)
-            up(); time.sleep(.5)
-        film(name, act, box)
+        p = start(which, top_bar=False, **LOOKS["liquid"])
+        click(spot(r"D:\bar.txt", "controls")); time.sleep(3)
+        e = spot(r"D:\qs.txt", "edit")
+        BOX = (e[0] - 250, 200, e[0] + 250, 1080)
+        def toggles():
+            for i in range(4):
+                click(where()["edit"]); time.sleep(1.2)
+        film(which + "-edit", toggles, BOX)
+        click(where()["edit"]); time.sleep(2)
+        print("GRIPS", [k for k in where() if k.startswith("g:")], flush=True)
+        film(which + "-slow", lambda: pulls("g:t:Mute", [(0, 110, 1.4, .5), (110, 110, 1.2, .5), (-120, -90, 1.6, .5), (10, 10, 1.0, .3)]), BOX)
+        film(which + "-quick", lambda: pulls("g:t:Mute", [(100, 100, .2, .6)]), BOX)
+        film(which + "-small", lambda: pulls("g:t:Mute", [(-130, -100, .2, .6)]), BOX)
+        if which == "after":
+            film("after-playing", lambda: pulls("g:playing", [(0, -90, 1.0, .4), (70, 0, 1.0, .4), (0, 0, .8, .3)]), BOX)
+            film("after-round", lambda: pulls("g:t:DarkMode", [(90, 0, 1.0, .3), (90, 90, 1.0, .3), (0, 0, 1.0, .3)]), BOX)
+        for l in open(r"D:\t.txt"): print("TIME", which, l.strip(), flush=True)
         stop(p)
     except Exception: traceback.print_exc()
