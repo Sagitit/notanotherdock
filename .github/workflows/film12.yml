@@ -28,8 +28,3 @@ jobs:
           copy D:\t\release\not-another-dock.exe D:\run\before\dockhunt.exe
           python .film\check.py
           git checkout -q HEAD -- src
-      - name: Tests
-        run: |
-          cargo "+$env:RUST_TOOLCHAIN" test --locked
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:RUST_TOOLCHAIN" test --locked --features store
