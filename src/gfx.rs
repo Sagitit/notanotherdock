@@ -1209,7 +1209,9 @@ impl Gfx {
 
     /// Renders a pill-shaped name label into `surface` (resizing it); returns its size. On glass
     /// (`on_glass`) only the text is drawn, with a soft shadow so it reads on any background.
-    pub fn draw_label(&self, surface: &CompositionDrawingSurface, text: &str, scale: f32, on_glass: bool) -> Result<(f32, f32)> {
+    /// `on_glass`: just the words, for a piece of liquid glass under them; dark words if that
+    /// glass is `light`.
+    pub fn draw_label(&self, surface: &CompositionDrawingSurface, text: &str, scale: f32, on_glass: bool, light: bool) -> Result<(f32, f32)> {
         unsafe {
             let font = 12.5 * scale;
             let format = self.engine.dwrite.CreateTextFormat(
@@ -1238,14 +1240,16 @@ impl Gfx {
             let (x, y) = (off.x as f32, off.y as f32);
             let bg = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.12, g: 0.12, b: 0.13, a: 0.88 }, None)?;
             let edge = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 }, None)?;
-            let fg = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.96 }, None)?;
+            let ink = if on_glass && light { 0.08 } else { 1.0 };
+            let fg = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink, g: ink, b: ink, a: 0.96 }, None)?;
             let pill = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F { left: x + 0.5, top: y + 0.5, right: x + w - 0.5, bottom: y + h - 0.5 },
                 radiusX: (h - 1.0) / 2.0,
                 radiusY: (h - 1.0) / 2.0,
             };
             if on_glass {
-                let shade = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.45 }, None)?;
+                let under = 1.0 - ink.round();
+                let shade = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: under, g: under, b: under, a: 0.45 }, None)?;
                 ctx.DrawTextLayout(D2D_POINT_2F { x: x + padx, y: y + pady + scale.max(1.0) }, &layout, &shade, D2D1_DRAW_TEXT_OPTIONS_NONE);
             } else {
                 ctx.FillRoundedRectangle(&pill, &bg);

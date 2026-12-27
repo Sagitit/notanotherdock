@@ -5,7 +5,8 @@
 //! it or it comes to rest somewhere else. It's stretched by a nine-grid, so it follows its piece
 //! through every movement (sliding, magnifying, growing) with nothing redrawn: the rounded bevel
 //! keeps its shape and only the straight middle grows. Until a piece's first picture is drawn (or
-//! if it can't be), the flat copy underneath shows instead.
+//! if it can't be), a flat copy underneath shows instead; after that the copy is taken away, so a
+//! moving piece is one plain stretched picture to Windows, however many move at once.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -68,7 +69,7 @@ struct Optics {
     clear: (f32, f32),
     /// Colour boost, dimming of what's bright, milkiness, edge glow.
     tone: [f32; 4],
-    /// Shadow strength, spread, drop, and whether it may fall below the glass.
+    /// Shadow strength, spread, drop (the last isn't used).
     shade: [f32; 4],
 }
 
@@ -87,20 +88,19 @@ fn optics(kind: Kind, look: Look, radius: f32, w: f32, h: f32, s: f32) -> Optics
         Kind::Card => (0.65, 0.05),
         Kind::Panel => (0.5, 0.0),
     };
-    let dim = if light { 0.0 } else if kind == Kind::Dock { 0.24 } else { 0.34 };
-    let tone = [look.vivid * 1.12, dim, if light { 0.22 } else { 0.0 }, 0.55];
-    let (strength, below) = match kind {
-        Kind::Dock => (0.24, 0.0),
-        Kind::Card => (0.2, 1.0),
-        Kind::Panel => (0.0, 0.0),
-    };
+    // (Words on pop-ups need more taken off a white backdrop than the dock's pictures do.)
+    let dim = if light { 0.0 } else if kind == Kind::Dock { 0.24 } else { 0.5 };
+    let tone = [look.vivid * 1.12, dim, if light { 0.18 } else { 0.0 }, 0.42];
+    // Only loose pieces cast a shadow: the dock's window and a panel's end at their glass, and
+    // would cut it off square. A small piece casts less of one.
+    let strength = if kind == Kind::Card { 0.13 * (h / (56.0 * s)).min(1.0) } else { 0.0 };
     let strength = if light { strength * 0.7 } else { strength };
-    Optics { radius, band, thick, sigma, clear, tone, shade: [strength, 8.0 * s, 3.0 * s, below] }
+    Optics { radius, band, thick, sigma, clear, tone, shade: [strength, 10.0 * s, 3.0 * s, 0.0] }
 }
 
 /// The room a piece's picture has round it for its shadow (whole pixels).
 fn margin(kind: Kind, s: f32) -> f32 {
-    if kind == Kind::Panel { 0.0 } else { (14.0 * s).round() }
+    if kind == Kind::Card { (14.0 * s).round() } else { 0.0 }
 }
 
 /// The nine-grid inset along a side `side` long: the margin and the corner, never past the middle.
@@ -117,7 +117,7 @@ fn reach(o: &Optics) -> i32 {
 struct Piece {
     host: ContainerVisual,
     hwnd: isize,
-    /// The flat copy under the lens, hidden once the lens shows.
+    /// The flat copy under the lens, taken away once the lens shows.
     body: SpriteVisual,
     sprite: SpriteVisual,
     nine: CompositionNineGridBrush,
@@ -134,6 +134,8 @@ struct Piece {
     /// The display pixels it was last seen over, and when it last moved.
     seen: Cell<Option<[i32; 4]>>,
     changed: Cell<Instant>,
+    /// It has had a picture: the flat copy under it is gone.
+    drawn: Cell<bool>,
     /// Not to show (its panel has no glass of its own for now).
     hidden: Cell<bool>,
     born: Instant,
@@ -198,6 +200,7 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
             painted: Cell::new(None),
             seen: Cell::new(None),
             changed: Cell::new(Instant::now()),
+            drawn: Cell::new(false),
             hidden: Cell::new(false),
             born: Instant::now(),
         })
@@ -221,7 +224,6 @@ fn remove(host: &ContainerVisual) -> Option<Rc<Piece>> {
     if let Ok(children) = host.Children() {
         let _ = children.Remove(&piece.sprite);
     }
-    let _ = piece.body.SetIsVisible(true);
     Some(piece)
 }
 
@@ -235,7 +237,7 @@ pub fn show(host: &ContainerVisual, visible: bool) {
     PIECES.with(|p| {
         if let Some(p) = p.borrow().iter().find(|p| p.host == *host) {
             p.hidden.set(!visible);
-            let _ = p.sprite.SetIsVisible(visible && p.painted.get().is_some());
+            let _ = p.sprite.SetIsVisible(visible && p.drawn.get());
         }
     });
 }
@@ -259,7 +261,7 @@ pub fn place(host: &ContainerVisual, rect: [f32; 4]) {
         })
     });
     if moved {
-        crate::liquid::nudge();
+        crate::liquid::nudge_later(SETTLE);
     }
 }
 
@@ -276,8 +278,19 @@ pub fn on_panel(host: &ContainerVisual, at: (f32, f32)) {
 pub fn panel_at(hwnd: HWND, rect: [f32; 4]) {
     let new = PANELS.with(|p| p.borrow_mut().insert(hwnd.0 as isize, rect)) != Some(rect);
     if new {
-        PIECES.with(|p| p.borrow().iter().filter(|p| p.hwnd == hwnd.0 as isize).for_each(|p| p.changed.set(Instant::now())));
-        crate::liquid::nudge();
+        let mut drawn = true;
+        PIECES.with(|p| {
+            for p in p.borrow().iter().filter(|p| p.hwnd == hwnd.0 as isize) {
+                p.changed.set(Instant::now());
+                drawn &= p.drawn.get();
+            }
+        });
+        // (A panel just opening gets its first pictures at once.)
+        if drawn {
+            crate::liquid::nudge_later(SETTLE);
+        } else {
+            crate::liquid::nudge();
+        }
     }
 }
 
@@ -314,8 +327,9 @@ pub struct Screen<'a> {
     pub monitor: RECT,
 }
 
-/// A piece that just moved is drawn once it has stayed put this long (its picture goes with it).
-const SETTLE: Duration = Duration::from_millis(60);
+/// A piece that just moved is drawn once it has stayed put this long, past the end of any glide
+/// (its picture goes with it meanwhile): drawing during a movement costs the screen a frame.
+const SETTLE: Duration = Duration::from_millis(300);
 
 /// Draws the pictures that are out of date, for the pieces on `screen`'s display: all of window
 /// `changed`'s (something changed behind it), and any that rest somewhere new. True while some
@@ -363,10 +377,13 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
             return false;
         }
         piece.painted.set(Some((under, look)));
+        piece.drawn.set(true);
         if !piece.hidden.get() {
             let _ = piece.sprite.SetIsVisible(true);
-            let _ = piece.body.SetIsVisible(false);
         }
+        // The flat copy's work is done: taken away, not only hidden, with all it asks of Windows
+        // while the piece moves.
+        let _ = piece.body.SetBrush(None::<&CompositionBrush>);
     }
     waiting
 }
@@ -692,6 +709,8 @@ mod tests {
         let dark = Look::default();
         let light = Look { light: true, panels_light: true, ..dark };
         assert_eq!(optics(Kind::Panel, dark, 20.0, 300.0, 200.0, 1.0).shade[0], 0.0);
+        assert_eq!(optics(Kind::Dock, dark, 20.0, 300.0, 70.0, 1.0).shade[0], 0.0);
+        assert!(optics(Kind::Card, dark, 12.0, 100.0, 24.0, 1.0).shade[0] < optics(Kind::Card, dark, 20.0, 300.0, 64.0, 1.0).shade[0]);
         assert!(optics(Kind::Card, dark, 20.0, 300.0, 200.0, 1.0).shade[0] > 0.0);
         assert!(optics(Kind::Dock, dark, 20.0, 300.0, 70.0, 1.0).tone[1] > 0.0);
         assert_eq!(optics(Kind::Dock, light, 20.0, 300.0, 70.0, 1.0).tone[1], 0.0);

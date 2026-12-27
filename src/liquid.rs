@@ -124,6 +124,16 @@ pub fn nudge() {
     });
 }
 
+/// The same once nothing more has asked for `after`: for glass on the move, asked for at every
+/// step.
+pub fn nudge_later(after: std::time::Duration) {
+    FEEDS.with(|f| {
+        for h in f.borrow().iter().filter_map(|f| f.try_borrow().ok().map(|f| f.hwnd)) {
+            unsafe { SetTimer(HWND(h as *mut _), TIMER_LENS, after.as_millis() as u32 + 10, Some(probe_again)) };
+        }
+    });
+}
+
 /// A pop-up moved, resized or opened: redraw the pop-ups' copies from the newest frame (the
 /// pop-ups are left out of the capture, so nothing else would tell the dock).
 pub fn refresh() {
@@ -678,7 +688,7 @@ pub fn on_message(hwnd: HWND) {
         again |= crate::lens::paint(&device, &crate::lens::Screen { texture: &screen, monitor: f.monitor }, &changed);
     }
     if again {
-        unsafe { SetTimer(HWND(dock as *mut _), TIMER_LENS, 30, Some(probe_again)) };
+        unsafe { SetTimer(HWND(dock as *mut _), TIMER_LENS, 60, Some(probe_again)) };
     }
 }
 

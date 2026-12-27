@@ -1862,7 +1862,7 @@ impl Dock {
         }
         if self.tooltip.label_for.is_none() {
             if let Some(surface) = &self.tooltip.label_surface
-                && let Ok((w, h)) = self.gfx.draw_label(surface, "Remove", m.s * crate::access::text_scale(), self.cfg.glass().liquid)
+                && let Ok((w, h)) = self.gfx.draw_label(surface, "Remove", m.s * crate::access::text_scale(), self.cfg.glass().liquid, self.cfg.glass().light)
             {
                 let _ = label.SetSize(v2(w, h));
             }
@@ -2548,7 +2548,7 @@ impl Dock {
         if self.tooltip.label_for.as_ref() != Some(&key) {
             let first_show = self.tooltip.label_for.is_none() || label.Opacity().unwrap_or(0.0) < 0.01;
             if let Some(surface) = &self.tooltip.label_surface {
-                if let Ok((w, h)) = self.gfx.draw_label(surface, &text, m.s * crate::access::text_scale(), self.cfg.glass().liquid) {
+                if let Ok((w, h)) = self.gfx.draw_label(surface, &text, m.s * crate::access::text_scale(), self.cfg.glass().liquid, self.cfg.glass().light) {
                     let _ = label.SetSize(v2(w, h));
                 }
             }

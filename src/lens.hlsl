@@ -24,7 +24,7 @@ cbuffer Piece : register(b0)
     // Colour boost, how much bright ground is dimmed (dark glass), how much white is mixed in
     // (light glass), glow along the lit edge.
     float4 tone;
-    // Shadow strength, shadow spread (px), shadow drop (px), whether it may fall below the glass.
+    // Shadow strength, shadow spread (px), shadow drop (px), unused.
     float4 shade;
     // How much of the sharp picture shows at the very edge, how much in the middle.
     float4 clear;
@@ -105,9 +105,6 @@ float4 lens(Screen i) : SV_Target
     {
         float far = max(rounded(p - mid - float2(0, shade.z), half_, r).z, 0.0);
         under = shade.x * exp(-far * far / (shade.y * shade.y));
-        // (Where the window is cut off under the glass, none falls below it.)
-        if (shade.w < 0.5)
-            under *= saturate((glass.y + glass.w - p.y) / (6.0 * s));
     }
     float cover = saturate(0.5 - sd);
     if (cover <= 0.0)
@@ -135,7 +132,7 @@ float4 lens(Screen i) : SV_Target
 
     // White words stay readable on dark glass: what's bright behind is turned down, colours kept.
     float l = dot(col, float3(0.2126, 0.7152, 0.0722));
-    col *= 1.0 - tone.y * smoothstep(0.38, 0.92, l);
+    col *= 1.0 - tone.y * smoothstep(0.45, 0.92, l);
     // Light glass is milky.
     col = lerp(col, float3(0.97, 0.97, 0.985), tone.z);
 
