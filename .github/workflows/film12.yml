@@ -3,7 +3,7 @@ name: Film 12
 on:
   push:
     branches: [claude/project-thread-bfej0e]
-    paths: ['.github/workflows/film12.yml']
+    paths: ['.github/workflows/film12.yml', '.film/**']
 permissions:
   contents: read
 env:
