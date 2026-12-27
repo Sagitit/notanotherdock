@@ -1428,10 +1428,12 @@ impl Calendar {
             }
             Hit::Note(i) => {
                 if i < self.notes.len() {
-                    let note = self.notes.remove(i);
-                    crate::notes::open(&note);
-                    // Nothing more to open: just close the panel.
-                    return Some("");
+                    // (With nothing to open, it stays where it is.)
+                    if crate::notes::open(&self.notes[i]) {
+                        self.notes.remove(i);
+                        // Nothing more to open: just close the panel.
+                        return Some("");
+                    }
                 }
             }
             Hit::Edit => self.edit(true),
