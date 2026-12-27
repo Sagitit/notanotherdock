@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::System::WinRT::Composition::ICompositionDrawingSurfaceInterop;
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow, IsWindowVisible};
 use windows::core::*;
 
 /// What a piece of glass is.
@@ -130,6 +130,8 @@ struct Piece {
     hwnd: isize,
     /// The flat copy under the lens, taken away once the lens shows.
     body: SpriteVisual,
+    /// The flat copy's brush, to put back when its picture is thrown away.
+    under: Option<CompositionBrush>,
     /// A pop-up panel's flat copy itself: it follows what's behind by Windows' own hand, so it
     /// shows again while the panel moves or changes size (see `lift`).
     flat: Option<CompositionBrush>,
@@ -218,6 +220,7 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
             hwnd: hwnd.0 as isize,
             body: body.clone(),
             flat: (kind == Kind::Panel).then(|| body.Brush().ok()).flatten(),
+            under: body.Brush().ok(),
             lifted: Cell::new(false),
             sprite,
             nine,
@@ -310,6 +313,20 @@ pub fn retire(hwnd: HWND) {
     PIECES.with(|p| p.borrow_mut().retain(|p| p.hwnd != hwnd.0 as isize));
 }
 
+/// Throws every lens's picture away, and what the graphics card still holds of the screen: what
+/// they were drawn from is gone, and they must not go on showing it.
+pub fn discard() {
+    PIECES.with(|p| p.borrow().iter().for_each(|p| p.forget()));
+    GPU.with(|g| {
+        if let Ok(mut g) = g.try_borrow_mut()
+            && let Some(g) = g.as_mut()
+        {
+            (g.sharp, g.half, g.out) = (None, None, None);
+        }
+    });
+    crate::liquid::nudge();
+}
+
 /// What the lenses are drawn from is a new picture altogether: all of them are out of date.
 pub fn stale() {
     PIECES.with(|p| p.borrow().iter().for_each(|p| p.painted.set(None)));
@@ -373,6 +390,20 @@ pub fn panel_at(hwnd: HWND, rect: [f32; 4]) {
 }
 
 impl Piece {
+    /// Back to the flat copy: its picture is of something that may be gone.
+    fn forget(&self) {
+        if !self.drawn.replace(false) {
+            return;
+        }
+        let _ = self.sprite.SetIsVisible(false);
+        if let Some(under) = &self.under {
+            let _ = self.body.SetBrush(under);
+        }
+        self.painted.set(None);
+        self.lifted.set(false);
+        self.due.set(false);
+    }
+
     /// A pop-up panel on the move, or changing size: the picture it has is of somewhere else,
     /// so the live copy shows instead until it rests. True if that's new.
     fn lift(&self) -> bool {
@@ -434,6 +465,12 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
     let mut waiting = false;
     let m = screen.monitor;
     for piece in pieces {
+        // A window that's out of sight keeps no picture: it would be an old one by the time
+        // it shows again.
+        if !unsafe { IsWindowVisible(HWND(piece.hwnd as *mut _)) }.as_bool() {
+            piece.forget();
+            continue;
+        }
         let Some([x, y, w, h]) = piece.rest() else { continue };
         if w < 4.0 || h < 4.0 {
             continue;

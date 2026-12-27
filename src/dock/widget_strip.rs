@@ -40,7 +40,8 @@ impl Dock {
                     slot
                 }
                 None => {
-                    let Some(mut widget) = crate::widgets::make(id) else { continue };
+                    let kept = self.strip.kept.iter().position(|w| w.id() == id).map(|i| self.strip.kept.remove(i));
+                    let Some(mut widget) = kept.or_else(|| crate::widgets::make(id)) else { continue };
                     if !widget.update(&self.cfg.widgets) {
                         continue;
                     }
@@ -80,6 +81,11 @@ impl Dock {
         // narrower width set for it wouldn't show.)
         if (changed || self.strip.slots.iter().any(|w| w.squeezed.is_some())) && !self.visuals.assembling {
             self.relayout_islands();
+        }
+        // (The lit edges of pieces that left go with them. While the dock is built, pieces
+        // are still being put in.)
+        if !self.visuals.assembling {
+            self.visuals.shines.get_mut().retain(|p| p.plate.Parent().is_ok());
         }
     }
 
