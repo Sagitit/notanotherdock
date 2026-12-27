@@ -18,7 +18,7 @@ jobs:
           rustup toolchain install $env:TC --profile minimal
           foreach ($which in 'before', 'after') {
             Remove-Item -Recurse src
-            git checkout -q $(if ($which -eq 'before') { 'ec373f5' } else { $env:GITHUB_SHA }) -- src
+            git checkout -q $(if ($which -eq 'before') { 'ce10991' } else { $env:GITHUB_SHA }) -- src
             if ($which -eq 'after') { python .film\note.py }
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
             cargo "+$env:TC" build --locked --release

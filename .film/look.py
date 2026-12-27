@@ -50,6 +50,23 @@ for theme in ("dark", "light"):
         for y, row in enumerate(rows):
             for x, g in enumerate(row): im.paste(g, (x * (a.width + 8), y * (a.height + 8)))
         send(f"{part}-{theme}", im)
+# In Arabic the windows are mirrored: the glass must still show what is right behind it.
+for paper in ("busy", "tahoe"):
+    wall(paper)
+    for which in ("before", "after"):
+        p = start(which, rf"D:\out\arabic{which}{paper}", background_color="liquid", theme="dark", glass_theme="dark", show_in_recordings=True, top_bar=True, language="ar")
+        got["arabic", paper, which] = shot()
+        for x in range(30, 620, 14):
+            at(x, 14); down()
+            if seen("HarborDockQuickSettings"): break
+            if seen("HarborDockCalendar"): esc()
+        u.SetCursorPos(900, 500); time.sleep(1.5); got["arabic", paper, which, "quick"] = ImageGrab.grab((0, 0, 560, 860)); esc(); stop(p)
+for key, parts in (("arabic-dock", ()), ("arabic-quick", ("quick",))):
+    rows = [[got[("arabic", paper, w) + parts] for w in ("before", "after")] for paper in ("busy", "tahoe")]
+    a = rows[0][0]; im = Image.new("RGB", (a.width * 2 + 8, a.height * 2 + 8), (255, 0, 255))
+    for y, row in enumerate(rows):
+        for x, g in enumerate(row): im.paste(g, (x * (a.width + 8), y * (a.height + 8)))
+    send(key, im)
 wall("pale")
 for which in ("before", "after"):
     p = start(which, rf"D:\out\clock{which}", background_color="liquid", theme="dark", glass_theme="dark", show_in_recordings=True, top_bar=False); got["clock", which] = shot(); stop(p)
