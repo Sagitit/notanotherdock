@@ -41,7 +41,6 @@ def resizes(tag, shown):
         send("rz" + tag, ImageGrab.grab(R))
     except Exception: traceback.print_exc()
     stop(p)
-resizes("-recorded", True)
 # The same, watched: what the pictures look like while they glide.
 def watched():
     global R
@@ -54,7 +53,6 @@ def watched():
             pull(n, path, True); clip("seen-" + n[4:])
     except Exception: traceback.print_exc(); frames.clear()
     stop(p)
-watched()
 # Settings: the "Pick from" menu coming and going, the rows a switch hides and shows, and a
 # dock menu to see it still feels quick.
 def settings(look):

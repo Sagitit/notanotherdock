@@ -2570,7 +2570,7 @@ impl Settings {
         while a < placed.len() {
             let b = placed[a..].iter().position(|p| p.ends.1).map_or(placed.len() - 1, |n| a + n);
             let keys: Vec<_> = placed[a..=b].iter().map(|p| p.row.key).collect();
-            let bare = matches!(placed[a].row.kind, Kind::Wall(_));
+            let bare = matches!(placed[a].row.kind, Kind::Wall(walls::Wall::Chips(_) | walls::Wall::Tiles(_)));
             if !bare && keys.iter().any(|&k| new(k) || shift.lost.contains(&k)) {
                 let fixed_top = new(keys[0]) || shift.headless.contains(&keys[0]);
                 let above = if fixed_top { (0..a).rev().find(|&i| !new(placed[i].row.key)).map_or(0.0, offset) } else { offset(a) };
