@@ -82,7 +82,7 @@ pub fn create(hwnd: HWND, cfg: &SearchConfig) {
         }
     };
     unsafe {
-        MessageBoxW(hwnd, &HSTRING::from(msg), w!("Search add-ons"), MB_OK);
+        MessageBoxW(hwnd, &HSTRING::from(msg), &windows::core::HSTRING::from(crate::lang::t("Search add-ons")), MB_OK);
     }
 }
 pub(super) fn load() -> Vec<Shortcut> {

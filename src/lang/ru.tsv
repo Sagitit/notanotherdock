@@ -1197,3 +1197,25 @@ Weather for {}	Погода: {}
 1 download · click to see it|{n} downloads · click to see them all	{n} загрузка · щёлкните, чтобы увидеть|{n} загрузки · щёлкните, чтобы увидеть|{n} загрузок · щёлкните, чтобы увидеть
 Language	Язык
 The language the dock speaks	Язык дока
+BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings.	BitChord запущен, но его значок в области уведомлений недоступен. Откройте его из области уведомлений Windows или включите «Часы и область уведомлений» в параметрах дока.
+Couldn’t reopen BitChord	Не удалось снова открыть BitChord
+Windows didn't apply that power mode. Check System > Power & battery.	Windows не применил этот режим питания. Проверьте «Система > Питание и батарея».
+Clear file and folder history on this PC? Your files will stay untouched.	Очистить журнал файлов и папок на этом компьютере? Сами файлы не изменятся.
+Clear frequently used apps and reset learned app rankings on this PC?	Очистить часто используемые приложения и сбросить изученный порядок на этом компьютере?
+Support log copied. Review it before sharing.	Журнал поддержки скопирован. Проверьте его, прежде чем отправлять.
+Couldn't copy the support log. Try again when the clipboard is free.	Не удалось скопировать журнал поддержки. Повторите, когда буфер обмена освободится.
+To start as a service, install Not Another Dock first, then choose Service in Settings.	Чтобы запускать как службу, сначала установите Not Another Dock, затем выберите «Служба» в параметрах.
+Not Another Dock couldn't be set to start that way, so it will start the normal way for now.\n\nStarting as a service needs your OK in the Windows prompt (an administrator's, on some PCs).	Не удалось настроить такой запуск Not Another Dock, поэтому пока он будет запускаться обычным образом.\n\nДля запуска как службы нужно ваше согласие в запросе Windows (на некоторых компьютерах — администратора).
+Not Another Dock's way of starting wasn't changed.\n\nStarting as a service, or stopping it, needs your OK in the Windows prompt (an administrator's, on some PCs).	Способ запуска Not Another Dock не изменён.\n\nЧтобы запускать его как службу или отключить это, нужно ваше согласие в запросе Windows (на некоторых компьютерах — администратора).
+Set up Not Another Dock	Настройка Not Another Dock
+Windows did not provide a local location for this app.	Windows не сообщил расположение этого приложения на компьютере.
+Windows could not start this app as administrator.	Windows не удалось запустить это приложение от имени администратора.
+This shortcut is unavailable. Choose another in Settings > Search.	Это сочетание клавиш недоступно. Выберите другое в разделе «Параметры > Поиск».
+Dock search	Поиск дока
+Exclude folder from dock search	Исключить папку из поиска дока
+Exclude folder	Исключить папку
+Choose an icon for the top bar	Выберите значок для верхней панели
+Dock profiles and backups	Профили и резервные копии дока
+Apply changes?	Применить изменения?
+Every option, including your pinned apps, is in config.json	Все настройки, включая закреплённые приложения, находятся в config.json
+The usage setup guide couldn’t be saved in your Windows user profile.	Не удалось сохранить руководство по настройке в профиле пользователя Windows.

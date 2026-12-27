@@ -291,7 +291,7 @@ impl Settings {
         let both = self.rows.hero.as_ref().is_some_and(|h| h.moving.is_some());
         let moves = rect(left, fits.bottom + 8.0 * s, right, fits.bottom + 38.0 * s);
         let under = if both { moves.bottom } else { fits.bottom };
-        let button = rect(left, under + 12.0 * s, left + (right - left - 46.0 * s).min(170.0 * s), under + 46.0 * s);
+        let button = rect(left, under + 12.0 * s, left + (right - left - 46.0 * s).min(if crate::lang::t("Set as wallpaper") == "Set as wallpaper" { 170.0 } else { 250.0 } * s), under + 46.0 * s);
         Parts {
             frame,
             name: rect(left, top - 8.0 * s, right, top + 30.0 * s),

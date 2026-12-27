@@ -5,7 +5,7 @@ use windows::{
         System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
-    core::*,
+    
 };
 pub const ID: i32 = 0x5343;
 pub const TOGGLE: u32 = WM_APP + 116;
@@ -102,8 +102,8 @@ pub fn configure(hwnd: HWND, key: &str) {
         std::thread::spawn(|| unsafe {
             MessageBoxW(
                 HWND::default(),
-                w!("This shortcut is unavailable. Choose another in Settings > Search."),
-                w!("Dock search"),
+                &windows::core::HSTRING::from(crate::lang::t("This shortcut is unavailable. Choose another in Settings > Search.")),
+                &windows::core::HSTRING::from(crate::lang::t("Dock search")),
                 MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
             );
         });

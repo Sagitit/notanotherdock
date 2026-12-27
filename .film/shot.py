@@ -79,6 +79,11 @@ for lang in langs:
         light, extra = LOOKS[look]
         p = run(lang, dict(extra, desktop_widgets=["clock-small@200,160", "weather-medium@420,160", "resources-medium@760,160", "calendar-small@1100,160"]), light)
         tag = f"{lang}-{look}"
+        def listed(h, _):
+            b = C.create_unicode_buffer(100); u.GetClassNameW(H(h), b, 100)
+            if b.value == "HarborDockDesktopWidget": print("WIDGET", tag, rect(h), bool(u.IsWindowVisible(H(h))), flush=True)
+            return True
+        u.EnumWindows(EP(listed), None)
         pic(tag + "-rest")
         bar = "HarborDockTopBar" if extra.get("top_bar", True) else "HarborDockWindow"
         step("clock", lambda: panel(tag + "-center", bar, t("Clock and notifications"), None))

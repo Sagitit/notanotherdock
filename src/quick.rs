@@ -2669,7 +2669,7 @@ fn power_mode_menu() {
         diagnostics::record_operation(Operation::PowerMode, Outcome::result(applied));
         if !applied {
             unsafe {
-                MessageBoxW(hwnd, w!("Windows didn't apply that power mode. Check System > Power & battery."), w!("Not Another Dock"), MB_OK | MB_ICONWARNING);
+                MessageBoxW(hwnd, &windows::core::HSTRING::from(crate::lang::t("Windows didn't apply that power mode. Check System > Power & battery.")), w!("Not Another Dock"), MB_OK | MB_ICONWARNING);
             }
         }
     }

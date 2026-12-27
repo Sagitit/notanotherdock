@@ -3881,7 +3881,7 @@ impl Dock {
                 if apps::requires_tray_activation(&exe) {
                     if !opened_from_tray {
                         unsafe {
-                            MessageBoxW(self.hwnd, w!("BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings."), w!("Couldn’t reopen BitChord"), MB_OK | MB_ICONINFORMATION);
+                            MessageBoxW(self.hwnd, &windows::core::HSTRING::from(crate::lang::t("BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings.")), &windows::core::HSTRING::from(crate::lang::t("Couldn’t reopen BitChord")), MB_OK | MB_ICONINFORMATION);
                         }
                     }
                     return;

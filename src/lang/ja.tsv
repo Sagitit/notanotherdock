@@ -1197,3 +1197,25 @@ Weather for {}	{} の天気
 1 download · click to see it|{n} downloads · click to see them all	{n} 件のダウンロード · クリックですべて表示
 Language	言語
 The language the dock speaks	ドックの表示言語
+BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings.	BitChord は実行中ですが、トレイ アイコンを利用できません。Windows の通知領域から開くか、ドックの設定で「時計とトレイ」を有効にしてください。
+Couldn’t reopen BitChord	BitChord を開き直せませんでした
+Windows didn't apply that power mode. Check System > Power & battery.	Windows がその電源モードを適用しませんでした。[システム] > [電源とバッテリー] を確認してください。
+Clear file and folder history on this PC? Your files will stay untouched.	この PC のファイルとフォルダーの履歴を消去しますか? ファイル自体は変更されません。
+Clear frequently used apps and reset learned app rankings on this PC?	この PC のよく使うアプリを消去し、学習したアプリの順位をリセットしますか?
+Support log copied. Review it before sharing.	サポート ログをコピーしました。共有する前に内容を確認してください。
+Couldn't copy the support log. Try again when the clipboard is free.	サポート ログをコピーできませんでした。クリップボードが空いてからもう一度お試しください。
+To start as a service, install Not Another Dock first, then choose Service in Settings.	サービスとして開始するには、先に Not Another Dock をインストールしてから、設定で [サービス] を選んでください。
+Not Another Dock couldn't be set to start that way, so it will start the normal way for now.\n\nStarting as a service needs your OK in the Windows prompt (an administrator's, on some PCs).	Not Another Dock をその方法で開始するよう設定できなかったため、当面は通常の方法で開始します。\n\nサービスとして開始するには、Windows の確認画面で許可が必要です (PC によっては管理者の許可)。
+Not Another Dock's way of starting wasn't changed.\n\nStarting as a service, or stopping it, needs your OK in the Windows prompt (an administrator's, on some PCs).	Not Another Dock の開始方法は変更されませんでした。\n\nサービスとしての開始やその停止には、Windows の確認画面で許可が必要です (PC によっては管理者の許可)。
+Set up Not Another Dock	Not Another Dock のセットアップ
+Windows did not provide a local location for this app.	このアプリのローカルの場所が Windows から提供されませんでした。
+Windows could not start this app as administrator.	このアプリを管理者として開始できませんでした。
+This shortcut is unavailable. Choose another in Settings > Search.	このショートカットは使用できません。[設定] > [検索] で別のものを選んでください。
+Dock search	ドックの検索
+Exclude folder from dock search	ドックの検索からフォルダーを除外
+Exclude folder	フォルダーを除外
+Choose an icon for the top bar	上部バーのアイコンを選択
+Dock profiles and backups	ドックのプロファイルとバックアップ
+Apply changes?	変更を適用しますか?
+Every option, including your pinned apps, is in config.json	ピン留めしたアプリを含むすべての設定は config.json にあります
+The usage setup guide couldn’t be saved in your Windows user profile.	使用量の設定ガイドを Windows のユーザー プロファイルに保存できませんでした。

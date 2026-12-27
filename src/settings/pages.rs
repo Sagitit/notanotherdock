@@ -908,7 +908,7 @@ impl View<'_> {
                     header: Some(crate::lang::t("More")),
                     rows: vec![
                         row("setup", "\u{E8FC}", crate::lang::t("Run setup again"), crate::lang::t("The short guide from the first start: look, taskbar and extras"), Button(crate::lang::t("Open"))),
-                        row("open_file", "\u{E8E5}", crate::lang::t("Settings file"), "Every option, including your pinned apps, is in config.json", Button(crate::lang::t("Open"))),
+                        row("open_file", "\u{E8E5}", crate::lang::t("Settings file"), crate::lang::t("Every option, including your pinned apps, is in config.json"), Button(crate::lang::t("Open"))),
                         row("quit", "\u{E7E8}", crate::lang::t("Quit Not Another Dock"), crate::lang::t("The Windows taskbar comes back"), Button(crate::lang::t("Quit"))),
                     ],
                 },

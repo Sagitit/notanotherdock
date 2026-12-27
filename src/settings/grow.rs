@@ -81,8 +81,7 @@ fn make(engine: &Rc<Engine>, window: HWND, picture: &CompositionDrawingSurface, 
     let hwnd = unsafe {
         // (What's drawn: the frame round it to pull at can't be seen.)
         GetClientRect(window, &mut at)?;
-        let mut corner = POINT::default();
-        windows::Win32::Graphics::Gdi::ClientToScreen(window, &mut corner).ok()?;
+        let corner = crate::gfx::origin(window);
         at = RECT { left: corner.x, top: corner.y, right: corner.x + at.right, bottom: corner.y + at.bottom };
         let instance = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: HINSTANCE(instance.0), lpszClassName: w!("HarborDockGrow"), ..Default::default() });

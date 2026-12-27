@@ -3250,7 +3250,8 @@ impl Settings {
                             }
                             // A click on the box while its menu shows closes the menu (the
                             // press already did): don't open it again.
-                            let screen_box = RECT { left: top_left.x, top: top_left.y, right: bottom_right.x, bottom: bottom_right.y };
+                            // (A mirrored window's left is on the screen's right.)
+                            let screen_box = RECT { left: top_left.x.min(bottom_right.x), top: top_left.y, right: top_left.x.max(bottom_right.x), bottom: bottom_right.y };
                             if !crate::menu::just_closed_by_press_in(screen_box) {
                                 let min_w = (r.right - r.left) / self.s;
                                 action = Some(Action::Choose { key, options, current: self.get_choice(key), anchor: screen_box, min_w });
@@ -3819,10 +3820,12 @@ impl Settings {
                 && let Ok(bitmap) = ctx.CreateBitmap(D2D_SIZE_U { width: pic.w, height: pic.h },
                     Some(pic.pixels.as_ptr().cast()), pic.w * 4, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE))
             {
-                let mut origin = POINT::default();
-                if windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut origin).as_bool() {
+                let origin = crate::gfx::origin(self.hwnd);
+                {
                     let area = rect((monitor.left-origin.x) as f32, (monitor.top-origin.y) as f32,
                         (monitor.right-origin.x) as f32, (monitor.bottom-origin.y) as f32);
+                    // (Behind a mirrored window, the same place counted from its right edge.)
+                    let area = if self.gfx.mirrored() { rect(self.w - area.right, area.top, self.w - area.left, area.bottom) } else { area };
                     let amount = if self.backdrop.material == DWMSBT_MAINWINDOW { 0.16 } else { 0.40 };
                     ctx.show_bitmap(&bitmap, Some(&area), amount, D2D1_INTERPOLATION_MODE_LINEAR, None);
                 }
@@ -4428,7 +4431,7 @@ fn run(hwnd: HWND, action: Action) {
                 });
             }
             Err(error) => unsafe {
-                MessageBoxW(hwnd, &HSTRING::from(error.to_string()), w!("Excluded folders"), MB_OK | MB_ICONWARNING);
+                MessageBoxW(hwnd, &HSTRING::from(error.to_string()), &windows::core::HSTRING::from(crate::lang::t("Excluded folders")), MB_OK | MB_ICONWARNING);
             },
             _ => {}
         },
@@ -4459,24 +4462,24 @@ fn run(hwnd: HWND, action: Action) {
                         });
                     }
                     Err(why) => unsafe {
-                        MessageBoxW(hwnd, &HSTRING::from(why), w!("Your own icon"), MB_OK | MB_ICONWARNING);
+                        MessageBoxW(hwnd, &HSTRING::from(why), &windows::core::HSTRING::from(crate::lang::t("Your own icon")), MB_OK | MB_ICONWARNING);
                     },
                 }
             }
             Err(error) => unsafe {
-                MessageBoxW(hwnd, &HSTRING::from(error.to_string()), w!("Your own icon"), MB_OK | MB_ICONWARNING);
+                MessageBoxW(hwnd, &HSTRING::from(error.to_string()), &windows::core::HSTRING::from(crate::lang::t("Your own icon")), MB_OK | MB_ICONWARNING);
             },
             _ => {}
         },
         Action::Button("search_index") => crate::apps::launch(&crate::apps::system_program("control.exe"),"/name Microsoft.IndexingOptions"),
         Action::Button(key @ ("search_reset_learning" | "search_reset_files")) => {
             let files = key == "search_reset_files";
-            let question = if files { w!("Clear file and folder history on this PC? Your files will stay untouched.") }
-                else { w!("Clear frequently used apps and reset learned app rankings on this PC?") };
-            if unsafe { MessageBoxW(hwnd, question, w!("Search"), MB_YESNO | MB_ICONQUESTION) } == IDYES
+            let question = if files { &windows::core::HSTRING::from(crate::lang::t("Clear file and folder history on this PC? Your files will stay untouched.")) }
+                else { &windows::core::HSTRING::from(crate::lang::t("Clear frequently used apps and reset learned app rankings on this PC?")) };
+            if unsafe { MessageBoxW(hwnd, question, &windows::core::HSTRING::from(crate::lang::t("Search")), MB_YESNO | MB_ICONQUESTION) } == IDYES
                 && let Err(error) = crate::search::learning::reset(files) {
                 let message = HSTRING::from(crate::lang::tf("Could not clear search usage.\n\n{error}", &[&(error)]));
-                unsafe { MessageBoxW(hwnd, &message, w!("Search"), MB_OK | MB_ICONWARNING); }
+                unsafe { MessageBoxW(hwnd, &message, &windows::core::HSTRING::from(crate::lang::t("Search")), MB_OK | MB_ICONWARNING); }
             }
         }
         Action::Button("search_catalog") => crate::search::warm(),
@@ -4510,9 +4513,9 @@ fn run(hwnd: HWND, action: Action) {
             if let Some(report) = crate::diagnostics::report() {
                 let copied = crate::textedit::set_local_clipboard(hwnd, &report);
                 let (message, flags) = if copied {
-                    (w!("Support log copied. Review it before sharing."), MB_OK | MB_ICONINFORMATION)
+                    (&windows::core::HSTRING::from(crate::lang::t("Support log copied. Review it before sharing.")), MB_OK | MB_ICONINFORMATION)
                 } else {
-                    (w!("Couldn't copy the support log. Try again when the clipboard is free."), MB_OK | MB_ICONWARNING)
+                    (&windows::core::HSTRING::from(crate::lang::t("Couldn't copy the support log. Try again when the clipboard is free.")), MB_OK | MB_ICONWARNING)
                 };
                 unsafe { MessageBoxW(hwnd, message, w!("Not Another Dock Diagnostics"), flags) };
             }

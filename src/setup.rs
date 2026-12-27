@@ -240,7 +240,7 @@ fn create(engine: &Rc<Engine>) -> Option<Setup> {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
             w!("HarborDockSetup"),
-            w!("Set up Not Another Dock"),
+            &windows::core::HSTRING::from(crate::lang::t("Set up Not Another Dock")),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
             wa.left + (wa.right - wa.left - w) / 2,
             wa.top + (wa.bottom - wa.top - h) / 2,

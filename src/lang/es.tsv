@@ -1197,3 +1197,25 @@ Weather for {}	El tiempo en {}
 1 download · click to see it|{n} downloads · click to see them all	1 descarga · haz clic para verla|{n} descargas · haz clic para verlas
 Language	Idioma
 The language the dock speaks	El idioma del Dock
+BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings.	BitChord se está ejecutando, pero su icono de la bandeja no está disponible. Ábrelo desde el área de notificación de Windows o activa «Reloj y bandeja» en la configuración del Dock.
+Couldn’t reopen BitChord	No se pudo volver a abrir BitChord
+Windows didn't apply that power mode. Check System > Power & battery.	Windows no aplicó ese modo de energía. Revisa Sistema > Energía y batería.
+Clear file and folder history on this PC? Your files will stay untouched.	¿Borrar el historial de archivos y carpetas de este PC? Tus archivos no se tocarán.
+Clear frequently used apps and reset learned app rankings on this PC?	¿Borrar las aplicaciones más usadas y restablecer el orden aprendido en este PC?
+Support log copied. Review it before sharing.	Registro de soporte copiado. Revísalo antes de compartirlo.
+Couldn't copy the support log. Try again when the clipboard is free.	No se pudo copiar el registro de soporte. Inténtalo cuando el portapapeles esté libre.
+To start as a service, install Not Another Dock first, then choose Service in Settings.	Para iniciar como servicio, instala primero Not Another Dock y luego elige Servicio en Configuración.
+Not Another Dock couldn't be set to start that way, so it will start the normal way for now.\n\nStarting as a service needs your OK in the Windows prompt (an administrator's, on some PCs).	No se pudo configurar Not Another Dock para iniciarse así, por lo que de momento se iniciará de la forma normal.\n\nPara iniciarse como servicio necesita tu aprobación en el aviso de Windows (la de un administrador en algunos PC).
+Not Another Dock's way of starting wasn't changed.\n\nStarting as a service, or stopping it, needs your OK in the Windows prompt (an administrator's, on some PCs).	La forma de iniciar Not Another Dock no se cambió.\n\nIniciarlo como servicio, o dejar de hacerlo, necesita tu aprobación en el aviso de Windows (la de un administrador en algunos PC).
+Set up Not Another Dock	Configurar Not Another Dock
+Windows did not provide a local location for this app.	Windows no proporcionó una ubicación local para esta aplicación.
+Windows could not start this app as administrator.	Windows no pudo iniciar esta aplicación como administrador.
+This shortcut is unavailable. Choose another in Settings > Search.	Este método abreviado no está disponible. Elige otro en Configuración > Buscar.
+Dock search	Búsqueda del Dock
+Exclude folder from dock search	Excluir carpeta de la búsqueda del Dock
+Exclude folder	Excluir carpeta
+Choose an icon for the top bar	Elegir un icono para la barra superior
+Dock profiles and backups	Perfiles y copias de seguridad del Dock
+Apply changes?	¿Aplicar los cambios?
+Every option, including your pinned apps, is in config.json	Todas las opciones, incluidas las aplicaciones ancladas, están en config.json
+The usage setup guide couldn’t be saved in your Windows user profile.	No se pudo guardar la guía de configuración del uso en tu perfil de usuario de Windows.

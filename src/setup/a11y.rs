@@ -32,10 +32,7 @@ impl Setup {
     }
 
     fn a11y_nodes(&self) -> Vec<Node> {
-        let mut at = POINT::default();
-        unsafe {
-            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut at);
-        }
+        let at = crate::gfx::origin(self.hwnd);
         let screen = |r: D2D_RECT_F| RECT { left: at.x + r.left as i32, top: at.y + r.top as i32, right: at.x + r.right as i32, bottom: at.y + r.bottom as i32 };
         let (title, sub) = page_words(self.page);
         let mut nodes = vec![Node::new(a11y::id(2, self.page), Role::Text, title, screen(rect(40.0 * self.s, 56.0 * self.s, self.w - 40.0 * self.s, 104.0 * self.s))).help(sub.to_string())];

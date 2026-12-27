@@ -194,7 +194,7 @@ fn change(on: bool, want: String) {
         std::thread::spawn(|| unsafe {
             MessageBoxW(
                 None,
-                w!("To start as a service, install Not Another Dock first, then choose Service in Settings."),
+                &windows::core::HSTRING::from(crate::lang::t("To start as a service, install Not Another Dock first, then choose Service in Settings.")),
                 w!("Not Another Dock"),
                 MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
             );
@@ -254,9 +254,9 @@ fn change(on: bool, want: String) {
         notify();
         if !ok {
             let text = if fell_back {
-                w!("Not Another Dock couldn't be set to start that way, so it will start the normal way for now.\n\nStarting as a service needs your OK in the Windows prompt (an administrator's, on some PCs).")
+                &windows::core::HSTRING::from(crate::lang::t("Not Another Dock couldn't be set to start that way, so it will start the normal way for now.\n\nStarting as a service needs your OK in the Windows prompt (an administrator's, on some PCs)."))
             } else {
-                w!("Not Another Dock's way of starting wasn't changed.\n\nStarting as a service, or stopping it, needs your OK in the Windows prompt (an administrator's, on some PCs).")
+                &windows::core::HSTRING::from(crate::lang::t("Not Another Dock's way of starting wasn't changed.\n\nStarting as a service, or stopping it, needs your OK in the Windows prompt (an administrator's, on some PCs)."))
             };
             unsafe {
                 MessageBoxW(None, text, w!("Not Another Dock"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);

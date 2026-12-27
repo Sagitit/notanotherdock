@@ -81,7 +81,7 @@ This file couldn't be opened as a picture. Try a PNG, JPG or ICO file.	Diese Dat
 This picture is too big. It can have up to 110 megapixels.	Dieses Bild ist zu groß. Höchstens 110 Megapixel sind möglich.
 The picture couldn't be copied to the dock's folder.	Das Bild konnte nicht in den Ordner des Docks kopiert werden.
 it's too big	ist zu groß
-Turned off for apps in Windows: click to allow	In Windows für Apps deaktiviert: zum Zulassen klicken
+Turned off for apps in Windows: click to allow	In Windows deaktiviert: zum Zulassen klicken
 No new notifications	Keine neuen Benachrichtigungen
 Clear all	Alle löschen
 Notification	Benachrichtigung
@@ -367,7 +367,7 @@ No microphone found	Kein Mikrofon gefunden
 No speakers found	Keine Lautsprecher gefunden
 On	Ein
 Off	Aus
-Not found	Nicht gefunden
+Not found	Nicht da
 Connected	Verbunden
 Not Playing	Keine Wiedergabe
 Sound	Sound
@@ -974,7 +974,7 @@ The Windows taskbar comes back	Die Windows-Taskleiste kehrt zurück
 Quit	Beenden
 Drag the picture to choose what shows.	Bild ziehen, um den Ausschnitt zu wählen.
 New	Neu
-Changes	Änderungen
+Changes	Wechselt
 Match Windows	Wie Windows
 Solid black	Reines Schwarz
 Not Another Dock takes its place. The taskbar comes back when you quit.	Not Another Dock übernimmt. Die Taskleiste kehrt beim Beenden zurück.
@@ -1017,7 +1017,7 @@ Volume {}%	Lautstärke {} %
 Battery {pct}%{}	Akku {pct} %{}
  (plugged in)	 (am Netz)
 Bluetooth	Bluetooth
-Power mode	Energiemodus
+Power mode	Energie
 Dark mode	Dunkelmodus
 Screen snip	Bildschirm ausschneiden
 Project	Projizieren
@@ -1098,7 +1098,7 @@ Try again	Erneut versuchen
 On both screens	Auf beiden Bildschirmen
 On all screens	Auf allen Bildschirmen
 On this screen	Auf diesem Bildschirm
-Set as wallpaper	Als Hintergrundbild festlegen
+Set as wallpaper	Als Hintergrund
 changes through the day	ändert sich im Tagesverlauf
 no weather city	keine Wetterstadt
 Both screens	Beide Bildschirme
@@ -1197,3 +1197,25 @@ Weather for {}	Wetter für {}
 1 download · click to see it|{n} downloads · click to see them all	1 Download · Klicken zum Anzeigen|{n} Downloads · Klicken, um alle zu sehen
 Language	Sprache
 The language the dock speaks	Die Sprache des Docks
+BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings.	BitChord läuft, aber sein Infobereichssymbol ist nicht verfügbar. Öffnen Sie ihn über den Windows-Infobereich oder aktivieren Sie „Uhr und Infobereich“ in den Dock-Einstellungen.
+Couldn’t reopen BitChord	BitChord konnte nicht erneut geöffnet werden
+Windows didn't apply that power mode. Check System > Power & battery.	Windows hat diesen Energiemodus nicht übernommen. Prüfen Sie System > Netzbetrieb und Akku.
+Clear file and folder history on this PC? Your files will stay untouched.	Datei- und Ordnerverlauf auf diesem PC löschen? Ihre Dateien bleiben unverändert.
+Clear frequently used apps and reset learned app rankings on this PC?	Häufig verwendete Apps löschen und die gelernte Reihenfolge auf diesem PC zurücksetzen?
+Support log copied. Review it before sharing.	Supportprotokoll kopiert. Prüfen Sie es vor dem Teilen.
+Couldn't copy the support log. Try again when the clipboard is free.	Das Supportprotokoll konnte nicht kopiert werden. Versuchen Sie es erneut, wenn die Zwischenablage frei ist.
+To start as a service, install Not Another Dock first, then choose Service in Settings.	Um als Dienst zu starten, installieren Sie zuerst Not Another Dock und wählen dann in den Einstellungen „Dienst“.
+Not Another Dock couldn't be set to start that way, so it will start the normal way for now.\n\nStarting as a service needs your OK in the Windows prompt (an administrator's, on some PCs).	Not Another Dock konnte nicht für diesen Start eingerichtet werden und startet vorerst normal.\n\nDer Start als Dienst braucht Ihre Zustimmung in der Windows-Abfrage (auf manchen PCs die eines Administrators).
+Not Another Dock's way of starting wasn't changed.\n\nStarting as a service, or stopping it, needs your OK in the Windows prompt (an administrator's, on some PCs).	Die Startart von Not Another Dock wurde nicht geändert.\n\nDer Start als Dienst oder dessen Beenden braucht Ihre Zustimmung in der Windows-Abfrage (auf manchen PCs die eines Administrators).
+Set up Not Another Dock	Not Another Dock einrichten
+Windows did not provide a local location for this app.	Windows hat keinen lokalen Speicherort für diese App angegeben.
+Windows could not start this app as administrator.	Windows konnte diese App nicht als Administrator starten.
+This shortcut is unavailable. Choose another in Settings > Search.	Diese Tastenkombination ist nicht verfügbar. Wählen Sie eine andere unter Einstellungen > Suche.
+Dock search	Dock-Suche
+Exclude folder from dock search	Ordner von der Dock-Suche ausschließen
+Exclude folder	Ordner ausschließen
+Choose an icon for the top bar	Symbol für die obere Leiste auswählen
+Dock profiles and backups	Dock-Profile und -Sicherungen
+Apply changes?	Änderungen übernehmen?
+Every option, including your pinned apps, is in config.json	Alle Optionen, auch Ihre angehefteten Apps, stehen in config.json
+The usage setup guide couldn’t be saved in your Windows user profile.	Die Einrichtungsanleitung zur Nutzung konnte nicht in Ihrem Windows-Benutzerprofil gespeichert werden.

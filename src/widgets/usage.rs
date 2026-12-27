@@ -454,7 +454,7 @@ pub(crate) fn open_setup(id: WidgetId) {
         Err(_) => unsafe {
             use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW};
             use windows::core::w;
-            MessageBoxW(None, w!("The usage setup guide couldn’t be saved in your Windows user profile."), w!("Not Another Dock"), MB_OK | MB_ICONWARNING);
+            MessageBoxW(None, &windows::core::HSTRING::from(crate::lang::t("The usage setup guide couldn’t be saved in your Windows user profile.")), w!("Not Another Dock"), MB_OK | MB_ICONWARNING);
         },
     }
 }

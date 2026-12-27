@@ -30,10 +30,9 @@ enum What {
 impl Settings {
     /// `r` (in the window) on the screen.
     fn a11y_rect(&self, r: D2D_RECT_F) -> RECT {
-        let mut at = POINT { x: r.left as i32, y: r.top as i32 };
-        unsafe {
-            let _ = ClientToScreen(self.hwnd, &mut at);
-        }
+        // (As if not mirrored: the whole list is turned over afterwards.)
+        let o = crate::gfx::origin(self.hwnd);
+        let at = POINT { x: o.x + r.left as i32, y: o.y + r.top as i32 };
         RECT { left: at.x, top: at.y, right: at.x + (r.right - r.left) as i32, bottom: at.y + (r.bottom - r.top) as i32 }
     }
 

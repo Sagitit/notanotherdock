@@ -121,6 +121,14 @@ pub fn is_mirrored(hwnd: HWND) -> bool {
     unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYOUTRTL.0 as isize != 0 }
 }
 
+/// Where the top left of what's drawn in a borderless window is on the screen, before any
+/// mirroring: the point places are counted from by `GetCursorPos` arithmetic.
+pub fn origin(hwnd: HWND) -> POINT {
+    let mut w = RECT::default();
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut w) };
+    POINT { x: w.left, y: w.top }
+}
+
 /// Where `x`, counted the window's own way, is on the screen (a mirrored window counts from its
 /// right edge); `window` is where the window is.
 pub fn screen_x(hwnd: HWND, window: &RECT, x: i32) -> i32 {

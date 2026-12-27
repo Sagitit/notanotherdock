@@ -226,8 +226,8 @@ pub(super) fn excluded_folder(hwnd: HWND) -> windows::core::Result<Option<PathBu
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)?;
-        dialog.SetTitle(w!("Exclude folder from dock search"))?;
-        dialog.SetOkButtonLabel(w!("Exclude folder"))?;
+        dialog.SetTitle(&windows::core::HSTRING::from(crate::lang::t("Exclude folder from dock search")))?;
+        dialog.SetOkButtonLabel(&windows::core::HSTRING::from(crate::lang::t("Exclude folder")))?;
         dialog_path(hwnd, &dialog.cast()?)
     }
 }
@@ -237,7 +237,7 @@ pub(super) fn bar_picture(hwnd: HWND) -> windows::core::Result<Option<PathBuf>> 
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_FILEMUSTEXIST)?;
-        dialog.SetTitle(w!("Choose an icon for the top bar"))?;
+        dialog.SetTitle(&windows::core::HSTRING::from(crate::lang::t("Choose an icon for the top bar")))?;
         dialog.SetFileTypes(&[Common::COMDLG_FILTERSPEC { pszName: w!("Pictures (*.png, *.jpg, *.ico, *.bmp)"), pszSpec: w!("*.png;*.jpg;*.jpeg;*.ico;*.bmp") }])?;
         dialog_path(hwnd, &dialog.cast()?)
     }
@@ -281,7 +281,7 @@ pub(super) fn run(hwnd: HWND, key: &str) {
         MessageBoxW(
             hwnd,
             &HSTRING::from(text),
-            w!("Dock profiles and backups"),
+            &windows::core::HSTRING::from(crate::lang::t("Dock profiles and backups")),
             MB_OK | style,
         );
     }
@@ -350,7 +350,7 @@ fn manage(hwnd: HWND, key: &str) -> io::Result<Option<String>> {
         MessageBoxW(
             hwnd,
             &HSTRING::from(question),
-            w!("Apply changes?"),
+            &windows::core::HSTRING::from(crate::lang::t("Apply changes?")),
             MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
         )
     } != IDYES

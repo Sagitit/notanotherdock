@@ -1548,13 +1548,15 @@ fn hint(d: &mut Desk, cfg: &Config) {
 fn banner(d: &mut Desk, title: &str, line: &str) -> Option<HWND> {
     let hwnd = window(WS_EX_TOPMOST)?;
     let (_, work, s) = screen(POINT::default());
-    let (w, h) = ((360.0 * s) as i32, (62.0 * s) as i32);
+    // (Other languages' words are longer.)
+    let wide = if line == "Drag one to the desktop, or right-click it." { 360.0 } else { 500.0 };
+    let (w, h) = ((wide * s) as i32, (62.0 * s) as i32);
     let words = |pen: &Pen| -> Result<()> {
-        pen.fill(D2D_RECT_F { left: 0.0, top: 0.0, right: 360.0, bottom: 62.0 }, 16.0, &pen.brush((0.04, 0.46, 0.92), 1.0)?.cast()?);
+        pen.fill(D2D_RECT_F { left: 0.0, top: 0.0, right: wide, bottom: 62.0 }, 16.0, &pen.brush((0.04, 0.46, 0.92), 1.0)?.cast()?);
         let white = (1.0, 1.0, 1.0);
-        pen.text(title, D2D_RECT_F { left: 16.0, top: 9.0, right: 344.0, bottom: 29.0 }, 13.0, 650, -1, white, 1.0)?;
-        pen.text(line, D2D_RECT_F { left: 16.0, top: 31.0, right: 310.0, bottom: 51.0 }, 12.0, 400, -1, white, 0.92)?;
-        pen.text("\u{2715}", D2D_RECT_F { left: 326.0, top: 20.0, right: 350.0, bottom: 42.0 }, 13.0, 600, 0, white, 0.9)
+        pen.text(title, D2D_RECT_F { left: 16.0, top: 9.0, right: wide - 16.0, bottom: 29.0 }, 13.0, 650, -1, white, 1.0)?;
+        pen.text(line, D2D_RECT_F { left: 16.0, top: 31.0, right: wide - 50.0, bottom: 51.0 }, 12.0, 400, -1, white, 0.92)?;
+        pen.text("\u{2715}", D2D_RECT_F { left: wide - 34.0, top: 20.0, right: wide - 10.0, bottom: 42.0 }, 13.0, 600, 0, white, 0.9)
     };
     if let Ok(px) = d.canvas.picture(w, h, s, 0.0, words) {
         present(hwnd, &px, w, h, POINT { x: (work.left + work.right - w) / 2, y: work.bottom - h - (150.0 * s) as i32 });

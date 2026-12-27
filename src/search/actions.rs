@@ -97,8 +97,8 @@ fn reveal(item: &Item) {
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
                 HWND::default(),
-                w!("Windows did not provide a local location for this app."),
-                w!("Open file location"),
+                &windows::core::HSTRING::from(crate::lang::t("Windows did not provide a local location for this app.")),
+                &windows::core::HSTRING::from(crate::lang::t("Open file location")),
                 windows::Win32::UI::WindowsAndMessaging::MB_OK,
             );
         }
@@ -267,7 +267,7 @@ pub fn run(dock: HWND, item: Item, action: &str, choice: Option<super::learning:
             }
             if let Err(error) = result && error.code() != ERROR_CANCELLED.to_hresult() {
                 unsafe {
-                    let _ = wm::MessageBoxW(dock, w!("Windows could not start this app as administrator."),
+                    let _ = wm::MessageBoxW(dock, &windows::core::HSTRING::from(crate::lang::t("Windows could not start this app as administrator.")),
                         w!("Run as administrator"), wm::MB_OK | wm::MB_ICONWARNING);
                 }
             }

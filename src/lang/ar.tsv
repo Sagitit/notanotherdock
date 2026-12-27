@@ -1197,3 +1197,25 @@ Weather for {}	طقس {}
 1 download · click to see it|{n} downloads · click to see them all	لا تنزيلات · انقر للعرض|تنزيل واحد · انقر لعرضه|تنزيلان · انقر لعرضهما|{n} تنزيلات · انقر لعرضها|{n} تنزيلًا · انقر لعرضها|{n} تنزيل · انقر لعرضها
 Language	اللغة
 The language the dock speaks	لغة نصوص الشريط
+BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings.	‏BitChord قيد التشغيل، لكن رمزه في علبة النظام غير متاح. افتحه من ناحية الإعلام في Windows أو فعّل «الساعة وعلبة النظام» في إعدادات الشريط.
+Couldn’t reopen BitChord	تعذرت إعادة فتح BitChord
+Windows didn't apply that power mode. Check System > Power & battery.	لم يطبّق Windows وضع الطاقة هذا. تحقق من النظام > الطاقة والبطارية.
+Clear file and folder history on this PC? Your files will stay untouched.	هل تريد مسح محفوظات الملفات والمجلدات على هذا الكمبيوتر؟ ستبقى ملفاتك كما هي.
+Clear frequently used apps and reset learned app rankings on this PC?	هل تريد مسح التطبيقات المستخدمة بكثرة وإعادة تعيين ترتيب التطبيقات المتعلَّم على هذا الكمبيوتر؟
+Support log copied. Review it before sharing.	تم نسخ سجل الدعم. راجعه قبل مشاركته.
+Couldn't copy the support log. Try again when the clipboard is free.	تعذر نسخ سجل الدعم. حاول مرة أخرى عندما تكون الحافظة متاحة.
+To start as a service, install Not Another Dock first, then choose Service in Settings.	للبدء كخدمة، ثبّت Not Another Dock أولًا، ثم اختر «خدمة» في الإعدادات.
+Not Another Dock couldn't be set to start that way, so it will start the normal way for now.\n\nStarting as a service needs your OK in the Windows prompt (an administrator's, on some PCs).	تعذر ضبط Not Another Dock على البدء بهذه الطريقة، لذا سيبدأ بالطريقة العادية مؤقتًا.\n\nالبدء كخدمة يحتاج إلى موافقتك في مطالبة Windows (موافقة مسؤول في بعض الأجهزة).
+Not Another Dock's way of starting wasn't changed.\n\nStarting as a service, or stopping it, needs your OK in the Windows prompt (an administrator's, on some PCs).	لم تتغير طريقة بدء Not Another Dock.\n\nالبدء كخدمة أو إيقافها يحتاج إلى موافقتك في مطالبة Windows (موافقة مسؤول في بعض الأجهزة).
+Set up Not Another Dock	إعداد Not Another Dock
+Windows did not provide a local location for this app.	لم يوفّر Windows موقعًا محليًا لهذا التطبيق.
+Windows could not start this app as administrator.	تعذر على Windows تشغيل هذا التطبيق كمسؤول.
+This shortcut is unavailable. Choose another in Settings > Search.	هذا الاختصار غير متاح. اختر غيره من الإعدادات > البحث.
+Dock search	البحث في الشريط
+Exclude folder from dock search	استبعاد مجلد من بحث الشريط
+Exclude folder	استبعاد المجلد
+Choose an icon for the top bar	اختر رمزًا للشريط العلوي
+Dock profiles and backups	ملفات تعريف الشريط والنسخ الاحتياطية
+Apply changes?	هل تريد تطبيق التغييرات؟
+Every option, including your pinned apps, is in config.json	كل الخيارات، ومنها تطبيقاتك المثبتة، موجودة في config.json
+The usage setup guide couldn’t be saved in your Windows user profile.	تعذر حفظ دليل إعداد الاستخدام في ملف تعريف مستخدم Windows.

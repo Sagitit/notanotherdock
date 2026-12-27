@@ -21,10 +21,7 @@ fn key_of(t: Target) -> u64 {
 
 impl Win {
     fn a11y_nodes(&self) -> Vec<Node> {
-        let mut at = POINT::default();
-        unsafe {
-            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut at);
-        }
+        let at = crate::gfx::origin(self.hwnd);
         let screen = |r: D2D_RECT_F| RECT { left: at.x + r.left as i32, top: at.y + r.top as i32, right: at.x + r.right as i32, bottom: at.y + r.bottom as i32 };
         let (title, sub) = self.texts();
         let head = screen(rect(40.0 * self.s, 48.0 * self.s, self.w - 40.0 * self.s, 92.0 * self.s));
