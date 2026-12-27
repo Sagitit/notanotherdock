@@ -2041,7 +2041,7 @@ fn network_menu(traffic: &mut Traffic) -> Vec<Entry> {
     let net = crate::status::read().net;
     let (wifi, name) = crate::quick::network_state();
     let title = match net {
-        Net::Wifi if !name.is_empty() && name != "Ethernet" => name,
+        Net::Wifi if !name.is_empty() => name,
         Net::Wifi => "Wi-Fi".into(),
         Net::Wired => crate::lang::t("Ethernet cable").into(),
         Net::Offline => crate::lang::t("No internet").into(),

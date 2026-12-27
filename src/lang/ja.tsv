@@ -203,7 +203,6 @@ Used up until it resets	リセットまで使い切りました
 On track to run out before it resets	リセット前に使い切るペースです
 Just about on pace	ほぼペースどおりです
 Well within your limit	上限に余裕があります
-On track	順調
 Doesn't share its battery level	バッテリー残量を通知しません
 Charging	充電中
 Battery low	バッテリー残量低下
@@ -1222,3 +1221,6 @@ The usage setup guide couldn’t be saved in your Windows user profile.	使用�
 Clear##history	消去
 Clear##sky	快晴
 Choose a trusted export or a full config.json	信頼できるエクスポートか完全な config.json を選択
+Choose a wallpaper	壁紙を選択
+Mac wallpapers (*.heic, *.heif)	Mac の壁紙 (*.heic, *.heif)
+on this PC	この PC に保存済み

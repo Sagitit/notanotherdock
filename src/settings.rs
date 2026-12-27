@@ -874,9 +874,26 @@ fn with<R>(f: impl FnOnce(&mut Settings) -> R) -> Option<R> {
     })
 }
 
-/// The card a page with tabs opens on: the first tab.
+/// The card a page with tabs opens on: the first tab. (Behaviour opens on Hiding; Language, its
+/// card 0, is the last tab.)
 fn first_tab(page: usize) -> usize {
-    if page == 0 { 2 } else { 0 }
+    match page {
+        0 => 2,
+        1 => 1,
+        _ => 0,
+    }
+}
+
+/// A tabbed page's cards, in the order of their tabs. Every card has to be here.
+fn tab_order(page: usize, soft: bool, cards: usize) -> &'static [usize] {
+    match page {
+        // It starts with the pictures of each glass type.
+        0 if soft && cards > 4 => &[2, 4, 0, 3, 1],
+        0 => &[2, 0, 3, 1],
+        1 => &[1, 2, 3, 4, 5, 0],
+        6 => &[0, 1, 2, 3, 4],
+        _ => &[0, 1],
+    }
 }
 
 /// Puts what's on one card of the Appearance page back to how it started.
@@ -967,11 +984,16 @@ pub fn open_clock(engine: &Rc<Engine>) {
     crate::calendar::cities::change(None);
     crate::calendar::cities::search("", || {});
     // (After the widgets, and the calendar where there is one.)
-    let card = crate::widgets::WidgetId::ALL.len() + usize::from(cfg.glass().liquid);
+    let card = crate::widgets::WidgetId::ALL.len() + usize::from(calendar_card(&cfg));
     open_on(engine, WIDGETS_PAGE, Some(card));
 }
 
-/// Opens it on the notification center's calendar.
+/// The Widgets page has a Calendar card (it takes the calendar link): wherever a calendar can be.
+fn calendar_card(c: &Config) -> bool {
+    c.glass().liquid || crate::widgets::on_desktop(c, crate::cards::tile::Kind::Calendar)
+}
+
+/// Opens it on that calendar.
 pub fn open_calendar(engine: &Rc<Engine>) {
     open_on(engine, WIDGETS_PAGE, Some(crate::widgets::WidgetId::ALL.len()));
 }
@@ -2403,14 +2425,7 @@ impl Settings {
         self.rows.tabs.clear();
         if has_tabs(self.navigation.page) && self.query_now().trim().is_empty() {
             let cards = self.view().page(self.navigation.page).cards;
-            let order: &[usize] = match self.navigation.page {
-                // It starts with the pictures of each glass type.
-                0 if soft && cards.len() > 4 => &[2, 4, 0, 3, 1],
-                0 => &[2, 0, 3, 1],
-                1 => &[0, 1, 2, 3, 4],
-                6 => &[0, 1, 2, 3, 4],
-                _ => &[0, 1],
-            };
+            let order = tab_order(self.navigation.page, soft, cards.len());
             let mut x = left;
             let total: f32 = order.iter().map(|&i| self.text_width(cards[i].title, &fonts.body) + 4.0*s).sum();
             let gap = ((card_w - total) / (order.len()-1) as f32).clamp(6.0*s, if soft { 22.0 } else { 24.0 } * s);
@@ -4110,12 +4125,12 @@ impl Settings {
                             fill_rr(arrow, 4.0 * s, c, lit * ta)?;
                         }
                         if !soft {
-                            text("\u{E72B}", &f.nav_icon, arrow, pal.text, ta, centre, true)?;
+                            text(if crate::lang::rtl() { "\u{E72A}" } else { "\u{E72B}" }, &f.nav_icon, arrow, pal.text, ta, centre, true)?;
                         }
                         let x = if soft { title_left } else { left + 48.0 * s };
                         text(crate::lang::t(PAGES[self.navigation.page].1), &f.title, rect(x, t0, x + parent_w + 4.0 * s, t1), if lit > 0.5 { pal.text } else { pal.text2 }, ta, lead, true)?;
                         let x = x + parent_w;
-                        text("\u{E76C}", &f.nav_icon, rect(x + 6.0 * s, t0 + 4.0 * s, x + 34.0 * s, t1), pal.text2, ta, centre, true)?;
+                        text(crate::lang::more(), &f.nav_icon, rect(x + 6.0 * s, t0 + 4.0 * s, x + 34.0 * s, t1), pal.text2, ta, centre, true)?;
                         text(child, &f.title, rect(x + 40.0 * s, t0, self.w, t1), pal.text, ta, lead, true)?;
                     }
                     None if title_seen => {
@@ -4347,7 +4362,7 @@ impl Settings {
                     let cy = (ctl.top + ctl.bottom) / 2.0;
                     // A card that opens its own page: an arrow at its right end.
                     if matches!(p.row.kind, Kind::Open { .. } | Kind::Jump { .. }) {
-                        text("\u{E76C}", &f.chevron, rect(card.right - 40.0 * s, card.top, card.right - 16.0 * s, card.bottom), pal.text2, a, centre, true)?;
+                        text(crate::lang::more(), &f.chevron, rect(card.right - 40.0 * s, card.top, card.right - 16.0 * s, card.bottom), pal.text2, a, centre, true)?;
                     }
                     match &p.row.kind {
                         Kind::Toggle | Kind::Open { switch: true, .. } if soft => {
@@ -5140,6 +5155,23 @@ mod tests {
                 c.top_bar == d.top_bar,
             ];
             assert_eq!(back.iter().filter(|b| **b).count(), 1, "{title}");
+        }
+    }
+
+    #[test]
+    fn every_card_of_a_tabbed_page_has_its_tab() {
+        let cfg = liquid();
+        let v = View { cfg: &cfg, startup: true, displays: &[] };
+        for p in (0..PAGES.len()).filter(|&p| has_tabs(p)) {
+            let cards = v.page(p).cards.len();
+            for soft in [false, true] {
+                let mut order = tab_order(p, soft, cards).to_vec();
+                // (Without the Windows look, Appearance has no tab for the top bar.)
+                let shown = if p == 0 && !soft { cards.min(4) } else { cards };
+                order.sort_unstable();
+                assert_eq!(order, (0..shown).collect::<Vec<_>>(), "page {p}");
+                assert!(order.contains(&first_tab(p)), "page {p}");
+            }
         }
     }
 
