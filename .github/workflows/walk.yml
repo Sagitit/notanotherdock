@@ -2,7 +2,7 @@ name: Walk
 on:
   push:
     branches: [claude/project-thread-jaz17c]
-    paths: [.github/workflows/walk.yml]
+    paths: [.github/workflows/walk.yml, src/settings.rs, src/settings/a11y.rs]
 permissions:
   contents: read
 jobs:
