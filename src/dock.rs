@@ -1628,19 +1628,6 @@ impl Dock {
         let mut items = Vec::with_capacity(specs.len());
         let mut hop_ends = false;
         for (_, live, _) in self.icons.sources.values_mut() { *live = false; }
-        // An app that has just opened and whose icon isn't read yet waits for it: the dock then
-        // makes room and shows the icon at once, not an empty place first. (The reader asks for
-        // another refresh when it has it, and the timer covers one that never comes.)
-        let (specs, win_lists): (Vec<_>, Vec<_>) = specs.into_iter().zip(win_lists).filter(|(spec, _)| {
-            if !self.built || spec.pin_index.is_some() || spec.bin || old.contains_key(&spec.key) { return true; }
-            let mut waiting = !spec.icon_paths.is_empty();
-            for path in &spec.icon_paths {
-                let (_, image) = self.icons.source(path, true);
-                waiting &= image.is_none() && self.icons.coming(path, true);
-            }
-            if waiting { unsafe { SetTimer(self.hwnd, TIMER_ART, ART_WAIT.as_millis() as u32 + 50, None); } }
-            !waiting
-        }).unzip();
         for (spec, windows) in specs.into_iter().zip(win_lists) {
             let ids: Vec<_> = spec.target.aumid.as_deref().into_iter()
                 .chain(wins.iter().filter(|w| windows.contains(&w.hwnd)).filter_map(|w| w.aumid.as_deref()))
@@ -1719,9 +1706,7 @@ impl Dock {
             }
         }
         self.items = items;
-        // (The icons of a few apps that have closed are kept, to come back with them at once.)
-        let mut spare = KEPT_ICONS;
-        self.icons.sources.retain(|_, (_, live, _)| *live || { let keep = spare > 0; spare = spare.saturating_sub(1); keep });
+        self.icons.sources.retain(|_, (_, live, _)| *live);
         match bin_now {
             Some(full) => self.show_bin_state(full),
             None => self.bin_full = None,
@@ -5354,8 +5339,6 @@ fn remove_room(s: f32) -> f32 {
 
 /// How long an icon's place waits for its picture, and how long the picture takes to come in.
 const ART_WAIT: std::time::Duration = std::time::Duration::from_millis(2000);
-/// Icons of closed apps kept in memory.
-const KEPT_ICONS: usize = 16;
 const ART_IN_MS: u32 = 120;
 /// How much smaller an icon is drawn while held down, and how long it takes to get there.
 const DIP: f32 = 0.14;
