@@ -1105,10 +1105,10 @@ fn dock_at(at: POINT) -> Option<HWND> {
 /// Over the dock, a card becomes one of its widgets; off it, a card again.
 fn visit(cfg: &Config, kind: Kind, card: HWND, zone: Zone) {
     let at = cursor();
-    let (mon, _, s) = screen(at);
-    let bar = cfg.bar() && at.y < mon.top + (34.0 * s) as i32;
     let id = kind.widget().and_then(|id| crate::widgets::WidgetId::ALL.iter().position(|w| *w == id));
-    let dock = id.filter(|_| !bar && zone == Zone::Dock).and_then(|_| dock_at(at));
+    // (With the bar on the dock holds no widgets: a pill shown in it would only jump up to the
+    // bar when it's let go.)
+    let dock = id.filter(|_| !cfg.bar() && zone == Zone::Dock).and_then(|_| dock_at(at));
     if VISITING.get().is_some_and(|v| dock.is_none_or(|d| d.0 as isize != v.0)) {
         end_visit(false);
     }
@@ -1251,6 +1251,8 @@ fn landing(d: &Desk, kind: Kind, size: Size, at: (i32, i32)) -> (i32, i32) {
 }
 
 thread_local! {
+    /// What's carried is over the dock or the bar just now: less of it will do to stay there.
+    static STAYING: Cell<bool> = const { Cell::new(false) };
     /// Each dock along a screen's foot, and the glass it shows (screen pixels).
     static SHOWN: RefCell<Vec<(isize, RECT)>> = const { RefCell::new(Vec::new()) };
 }
@@ -1304,17 +1306,38 @@ fn covers(card: RECT, dock: RECT, s: f32, staying: bool) -> bool {
     across * 2 >= (card.right - card.left).min(dock.right - dock.left) && deep as f32 >= if staying { 28.0 } else { 55.0 } * s
 }
 
+/// The same for the top bar, which runs the screen's whole width: a card pushed up into it, at
+/// least half way across the bar's height, is on it. (A card resting under the bar isn't.)
+fn covers_bar(card_top: i32, screen_top: i32, s: f32, staying: bool) -> bool {
+    (card_top - screen_top) as f32 <= if staying { 40.0 } else { 20.0 } * s
+}
+
+/// The glass of the dock at the foot of the screen `mon`, if there is one.
+fn dock_glass(mon: RECT) -> Option<RECT> {
+    SHOWN.with(|all| all.borrow().iter().map(|d| d.1).find(|r| {
+        unsafe { PtInRect(&mon, POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }) }.as_bool()
+    }))
+}
+
 /// [`zone_at`] the mouse; a desktop card (`own`) is also on the dock when enough of it is.
 fn zone_of(cfg: &Config, kind: Kind, size: Size, at: (i32, i32), own: bool) -> Zone {
     let pt = cursor();
     let zone = zone_at(cfg, pt, kind);
-    if zone != Zone::Desktop || !own || cfg.bar() || kind.widget().is_none() {
+    if zone != Zone::Desktop || !own || kind.widget().is_none() {
         return zone;
     }
     let (mon, _, s) = screen(pt);
     let (w, h) = pixels_of(size, s);
     let card = RECT { left: at.0, top: at.1, right: at.0 + w, bottom: at.1 + h };
-    if covers(card, dock_box(mon, s).0, s, VISITING.get().is_some()) { Zone::Dock } else { zone }
+    // With the bar on, widgets live up there: pushing a card into the bar, or onto the dock,
+    // sends it to the bar. (Only the dock's glass counts then, not the wide box round it.)
+    let on = if cfg.bar() {
+        let staying = STAYING.get();
+        covers_bar(card.top, mon.top, s, staying) || dock_glass(mon).is_some_and(|dock| covers(card, dock, s, staying))
+    } else {
+        covers(card, dock_box(mon, s).0, s, VISITING.get().is_some())
+    };
+    if on { Zone::Dock } else { zone }
 }
 
 /// The part of each of our docks and top bars that shows (screen pixels). Found by where they
@@ -1420,6 +1443,7 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
     let own = carry.own_card;
     let pt = cursor();
     let zone = zone_of(&d.cfg, kind, size, at, own);
+    STAYING.set(zone == Zone::Dock);
     let (mon, _, s) = screen(pt);
     let (dock, _) = dock_box(mon, s);
     if let Some(c) = &mut d.carry {
@@ -1430,7 +1454,8 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
         let hwnd = d.carry.as_ref().and_then(|c| c.zones.as_ref().map(|z| z.0)).or_else(|| window(WS_EX_TRANSPARENT | WS_EX_TOPMOST));
         let Some(hwnd) = hwnd else { return };
         let (w, h) = (mon.right - mon.left, mon.bottom - mon.top);
-        if let Ok(px) = d.canvas.picture(w, h, s, 0.0, |pen| draw_areas(pen, cfg, kind, zone, (w as f32 / s, h as f32 / s), D2D_RECT_F { left: if crate::lang::rtl() { (mon.right - dock.right) as f32 / s } else { (dock.left - mon.left) as f32 / s }, top: (dock.top - mon.top) as f32 / s, right: if crate::lang::rtl() { (mon.right - dock.left) as f32 / s } else { (dock.right - mon.left) as f32 / s }, bottom: h as f32 / s - 4.0 })) {
+        let glass = dock_glass(mon).map(|g| D2D_RECT_F { left: (g.left - mon.left) as f32 / s - 8.0, top: (g.top - mon.top) as f32 / s - 8.0, right: (g.right - mon.left) as f32 / s + 8.0, bottom: h as f32 / s - 4.0 });
+        if let Ok(px) = d.canvas.picture(w, h, s, 0.0, |pen| draw_areas(pen, cfg, kind, zone, (w as f32 / s, h as f32 / s), D2D_RECT_F { left: if crate::lang::rtl() { (mon.right - dock.right) as f32 / s } else { (dock.left - mon.left) as f32 / s }, top: (dock.top - mon.top) as f32 / s, right: if crate::lang::rtl() { (mon.right - dock.left) as f32 / s } else { (dock.right - mon.left) as f32 / s }, bottom: h as f32 / s - 4.0 }, glass)) {
             present(hwnd, &px, w, h, POINT { x: mon.left, y: mon.top });
             // (Under the card from the first: over it for even a moment, it would blink.)
             if let Some(u) = d.carry.as_ref().and_then(|c| c.under) {
@@ -1492,7 +1517,7 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
     }
 }
 
-fn draw_areas(pen: &Pen, cfg: &Config, kind: Kind, over: Zone, (w, h): (f32, f32), dock: D2D_RECT_F) -> Result<()> {
+fn draw_areas(pen: &Pen, cfg: &Config, kind: Kind, over: Zone, (w, h): (f32, f32), dock: D2D_RECT_F, glass: Option<D2D_RECT_F>) -> Result<()> {
     let blue = (0.04, 0.52, 1.0);
     let label = |words: &str, x: f32, y: f32, on: bool| -> Result<()> {
         let wide = pen.width(words, 13.0, 600)? + 28.0;
@@ -1518,6 +1543,10 @@ fn draw_areas(pen: &Pen, cfg: &Config, kind: Kind, over: Zone, (w, h): (f32, f32
         };
         area(r, over == Zone::Dock)?;
         label(if bar { crate::lang::t("Top Bar") } else { crate::lang::t("Dock") }, w / 2.0, at, over == Zone::Dock)?;
+        if bar && let Some(glass) = glass {
+            area(glass, over == Zone::Dock)?;
+            label(crate::lang::t("Top Bar"), (glass.left + glass.right) / 2.0, glass.top - 38.0, over == Zone::Dock)?;
+        }
     }
     if center {
         area(D2D_RECT_F { left: w - 60.0, top: 42.0, right: w - 4.0, bottom: h - 56.0 }, over == Zone::Center)?;
@@ -1702,6 +1731,7 @@ fn moved(hwnd: HWND) {
         let (kind, size) = (d.cards[i].kind, d.cards[i].size);
         d.cards[i].grow = None;
         if d.carry.is_none() {
+            STAYING.set(false);
             d.carry = Some(Carry { kind, size, ghost: None, facts: no_facts(), zones: None, under: Some(hwnd), slot: None, shown: (0, 0), own_card: true });
             // It lets the mouse through while it's carried, to see what's under it, and comes
             // over everything before the drop areas show.
@@ -2008,3 +2038,13 @@ fn a_card_counts_as_on_the_dock_when_enough_of_it_covers_it() {
     assert!(!covers(RECT { left: 0, top: 600, right: 450, bottom: 1080 }, dock, 1.0, false));
 }
 
+#[test]
+fn a_card_pushed_into_the_top_bar_is_on_it_and_one_resting_under_it_isnt() {
+    // Resting under the bar: its 30, then the gap the cards keep.
+    assert!(!covers_bar(30 + GAP as i32, 0, 1.0, false));
+    assert!(covers_bar(20, 0, 1.0, false) && covers_bar(-100, 0, 1.0, false));
+    // Once on it, it takes a little more to leave.
+    assert!(covers_bar(36, 0, 1.0, true) && !covers_bar(36, 0, 1.0, false));
+    // On a screen lower down, at 150%.
+    assert!(covers_bar(1100, 1080, 1.5, false) && !covers_bar(1160, 1080, 1.5, false));
+}
