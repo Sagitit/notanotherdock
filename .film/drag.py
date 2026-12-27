@@ -61,12 +61,8 @@ def run(which, kind, size, look, bar, how, film=False):
             send(tag + "-frames", sheet)
     except Exception: traceback.print_exc(); print("RESULT", tag, "ERROR", flush=True)
     print("alive", p.poll() is None, flush=True); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True); time.sleep(1.5)
-for bar in (False, True):
-    for kind in ("weather", "batteries"):
-        for size in ("small", "large"):
-            for how in (("cover", "on", "rest") if not bar else ("barcover", "baron", "cover", "on", "rest", "under")):
-                if kind != "batteries" and size == "small": continue
-                run("after", kind, size, "liquid", bar, how, film=(kind == "batteries" and size == "large" and how in ("cover", "barcover")))
-for look in ("board", "flyouts", "tiles"):
-    for bar in (False,):
-        for how in ("cover", "on"): run("after", "batteries", "large", look, bar, how)
+for kind in ("weather", "batteries"):
+    for size in ("small", "medium", "large"):
+        for how in ("barcover", "baron", "cover", "on", "rest", "under"):
+            run("after", kind, size, "liquid", True, how)
+for how in ("cover", "rest"): run("after", "batteries", "medium", "liquid", False, how)
