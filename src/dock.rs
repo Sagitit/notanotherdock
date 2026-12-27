@@ -411,10 +411,11 @@ struct LiveLayout {
     radius: f32,
 }
 
-/// A lit edge of a piece of the dock's glass (see `Dock::relight`).
+/// A lit edge of a piece of the dock's glass (see `Dock::relight`). (Windows gives no weak hold
+/// on a visual: they're let go when their piece leaves the dock, or the dock is built again.)
 struct Shine {
-    on: windows::core::Weak<ContainerVisual>,
-    plate: windows::core::Weak<ContainerVisual>,
+    on: ContainerVisual,
+    plate: ContainerVisual,
     r: f32,
     s: f32,
     follow: bool,
@@ -6244,6 +6245,7 @@ fn glass_sliders_restyle_the_dock_that_is_there() {
         for recordings in [true, false] {
             cfg.behavior.show_in_recordings = recordings;
             d.apply_config(&cfg, if recordings { "shown" } else { "hidden" });
+            assert!(d.built, "the dock couldn't be drawn");
             let (plate, whole) = (d.visuals.plate.clone().unwrap(), d.visuals.whole.clone().unwrap());
             let slot = d.items[0].slot.clone();
             let island = d.status.as_ref().unwrap().island.clone();
@@ -6253,8 +6255,8 @@ fn glass_sliders_restyle_the_dock_that_is_there() {
                 assert_eq!(d.gfx.root.Children().unwrap().Count().unwrap(), 1, "{key}");
             };
             // The edge's light is on layers of its own, lit again in place.
-            let lit = |d: &Dock| d.visuals.shines.borrow().iter().filter_map(|p| p.on.upgrade())
-                .map(|on| on.Children().unwrap().Count().unwrap()).sum::<i32>();
+            let lit = |d: &Dock| d.visuals.shines.borrow().iter()
+                .map(|p| p.on.Children().unwrap().Count().unwrap()).sum::<i32>();
             assert!(lit(&d) > 0);
             for (key, set) in sliders {
                 let mut next = d.cfg.clone();

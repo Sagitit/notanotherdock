@@ -260,17 +260,14 @@ impl Dock {
         let on = self.gfx.compositor.CreateContainerVisual()?;
         on.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
         plate.Children()?.InsertAtTop(&on)?;
-        let mut shines = self.visuals.shines.borrow_mut();
-        shines.retain(|p| p.on.upgrade().is_some());
-        shines.push(Shine { on: on.downgrade()?, plate: plate.downgrade()?, r, s, follow });
+        self.visuals.shines.borrow_mut().push(Shine { on: on.clone(), plate: plate.clone(), r, s, follow });
         self.light_edge(&on, plate, r, s, follow)
     }
 
     /// Every lit edge of the dock's glass again, as its sliders are now.
     pub(super) fn relight(&self) {
         for p in self.visuals.shines.borrow().iter() {
-            let (Some(on), Some(plate)) = (p.on.upgrade(), p.plate.upgrade()) else { continue };
-            let lit = on.Children().and_then(|c| c.RemoveAll()).and_then(|()| self.light_edge(&on, &plate, p.r, p.s, p.follow));
+            let lit = p.on.Children().and_then(|c| c.RemoveAll()).and_then(|()| self.light_edge(&p.on, &p.plate, p.r, p.s, p.follow));
             if let Err(e) = lit {
                 crate::health::log(&format!("the glass's edge couldn't be lit: {}", e.message()));
             }

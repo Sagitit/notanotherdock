@@ -82,6 +82,11 @@ impl Dock {
         if (changed || self.strip.slots.iter().any(|w| w.squeezed.is_some())) && !self.visuals.assembling {
             self.relayout_islands();
         }
+        // (The lit edges of pieces that left go with them. While the dock is built, pieces
+        // are still being put in.)
+        if !self.visuals.assembling {
+            self.visuals.shines.get_mut().retain(|p| p.plate.Parent().is_ok());
+        }
     }
 
     /// A new widget's background or separator, and its picture (they fade in).
