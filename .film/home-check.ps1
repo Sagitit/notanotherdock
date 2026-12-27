@@ -55,7 +55,7 @@ $c = Get-Content "$env:APPDATA\HarborDock\config.json" -Raw | ConvertFrom-Json
 "show_in_recordings=$($c.behavior.show_in_recordings)$($c.show_in_recordings)"
 foreach ($n in 'background_color','liquid_blur','liquid_vivid','liquid_dark','liquid_bend','liquid_widgets','glass_theme') { "$n=$($c.appearance.$n)$($c.$n)" }
 "--- Dock process and its windows (affinity 17 = the glass copies the screen live; 0 = it does not: wallpaper or Windows blur)"
-foreach ($p in Get-Process | Where-Object { $_.Path -match 'Harbor Dock|not-another-dock|Not Another Dock|dockhunt' }) {
+foreach ($p in Get-Process | Where-Object { $_.Path -match 'Harbor Dock|not-another-dock|Not Another Dock|NotAnotherDock|dockhunt' }) {
   "$($p.ProcessName) $($p.FileVersion) started $($p.StartTime) from $($p.Path)"
   "parent: $((Get-Process -Id (Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)").ParentProcessId).ProcessName)"
   [Look]::Windows($p.Id)

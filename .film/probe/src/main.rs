@@ -19,6 +19,12 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 
 const STEP: usize = 8;
 
+/// Parts of a screen where the dock has glass (left, top, right, bottom), which it looks at
+/// only when Windows says something changed there.
+fn places(w: i32, h: i32) -> [(&'static str, (i32, i32, i32, i32)); 3] {
+    [("bottom strip", (0, h - 170, w, h)), ("top right", (w - 420, 30, w, 790)), ("middle", (w / 2 - 260, h / 2 - 210, w / 2 + 260, h / 2 + 210))]
+}
+
 unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
     unsafe { (*(list.0 as *mut Vec<isize>)).push(m.0 as isize) };
     true.into()
@@ -27,7 +33,7 @@ unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) 
 fn look(d3d: &ID3D11Device, winrt: &IDirect3DDevice, monitor: HMONITOR, throttled: bool) -> Result<String> {
     let interop: IGraphicsCaptureItemInterop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
     let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor)? };
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, item.Size()?)?;
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 4, item.Size()?)?;
     let session = pool.CreateCaptureSession(&item)?;
     let _ = session.SetIsCursorCaptureEnabled(false);
     let _ = session.SetIsBorderRequired(false);
@@ -37,7 +43,8 @@ fn look(d3d: &ID3D11Device, winrt: &IDirect3DDevice, monitor: HMONITOR, throttle
     }
     session.StartCapture()?;
     let ctx = unsafe { d3d.GetImmediateContext()? };
-    let (mut frames, mut none, mut unknown, mut changed_frames, mut blind, mut changed, mut missed) = (0, 0, 0, 0, 0, 0u64, 0u64);
+    let (mut frames, mut none, mut unknown) = (0, 0, 0);
+    let mut tally = [(0u32, 0u32); 3];
     let mut before: Vec<u32> = Vec::new();
     let mut staging: Option<(ID3D11Texture2D, u32, u32)> = None;
     let mut size = (0, 0);
@@ -60,7 +67,9 @@ fn look(d3d: &ID3D11Device, winrt: &IDirect3DDevice, monitor: HMONITOR, throttle
         unsafe { texture.GetDesc(&mut desc) };
         size = (desc.Width, desc.Height);
         if staging.as_ref().is_none_or(|s| (s.1, s.2) != size) {
-            let d = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..desc };
+            // (Only every eighth row is copied out: reading whole screens would be too slow to
+            // see every frame.)
+            let d = D3D11_TEXTURE2D_DESC { Height: desc.Height.div_ceil(STEP as u32), Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..desc };
             let mut t = None;
             unsafe { d3d.CreateTexture2D(&d, None, Some(&mut t))? };
             staging = t.map(|t| (t, desc.Width, desc.Height));
@@ -68,14 +77,17 @@ fn look(d3d: &ID3D11Device, winrt: &IDirect3DDevice, monitor: HMONITOR, throttle
         }
         let Some((copy, w, h)) = &staging else { continue };
         let now = unsafe {
-            ctx.CopyResource(copy, &texture);
+            for (row, y) in (0..*h).step_by(STEP).enumerate() {
+                let line = D3D11_BOX { left: 0, top: y, front: 0, right: *w, bottom: y + 1, back: 1 };
+                ctx.CopySubresourceRegion(copy, 0, 0, row as u32, 0, &texture, 0, Some(&line));
+            }
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             ctx.Map(copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-            let mut now = Vec::with_capacity((*w as usize / STEP + 1) * (*h as usize / STEP + 1));
-            for y in (0..*h as usize).step_by(STEP) {
-                let row = (map.pData as *const u8).add(y * map.RowPitch as usize) as *const u32;
+            let mut now = Vec::with_capacity((*w as usize).div_ceil(STEP) * (*h as usize).div_ceil(STEP));
+            for row in 0..(*h as usize).div_ceil(STEP) {
+                let line = (map.pData as *const u8).add(row * map.RowPitch as usize) as *const u32;
                 for x in (0..*w as usize).step_by(STEP) {
-                    now.push(row.add(x).read_unaligned());
+                    now.push(line.add(x).read_unaligned());
                 }
             }
             ctx.Unmap(copy, 0);
@@ -83,26 +95,24 @@ fn look(d3d: &ID3D11Device, winrt: &IDirect3DDevice, monitor: HMONITOR, throttle
         };
         if before.len() == now.len() {
             let across = (*w as usize).div_ceil(STEP);
-            let (mut here, mut out) = (0u64, 0u64);
-            for (i, (a, b)) in before.iter().zip(&now).enumerate() {
-                if a != b {
-                    here += 1;
-                    let (x, y) = (((i % across) * STEP) as i32, ((i / across) * STEP) as i32);
-                    if let Some(r) = &regions {
-                        out += u64::from(!r.iter().any(|r| x >= r.0 && y >= r.1 && x < r.2 && y < r.3));
-                    }
+            for (i, (_, at)) in places(*w as i32, *h as i32).iter().enumerate() {
+                let differs = before.iter().zip(&now).enumerate().any(|(k, (a, b))| {
+                    let (x, y) = (((k % across) * STEP) as i32, ((k / across) * STEP) as i32);
+                    a != b && x >= at.0 && y >= at.1 && x < at.2 && y < at.3
+                });
+                if differs {
+                    tally[i].0 += 1;
+                    let told = regions.as_ref().is_none_or(|r| r.iter().any(|r| r.0 < at.2 && r.2 > at.0 && r.1 < at.3 && r.3 > at.1));
+                    tally[i].1 += u32::from(!told);
                 }
             }
-            changed += here;
-            missed += out;
-            changed_frames += u32::from(here > 0);
-            blind += u32::from(here > 0 && out == here);
         }
         before = now;
     }
     let _ = session.Close();
     let _ = pool.Close();
-    Ok(format!("  asked for {interval}: {frames} frames in 4 s of {}x{}; {none} listed no changed part, {unknown} couldn't say; {changed_frames} really differed, {blind} of those entirely outside the listed parts; {changed} samples changed, {missed} outside", size.0, size.1))
+    let seen: Vec<String> = places(size.0 as i32, size.1 as i32).iter().zip(tally).map(|((name, _), (changed, untold))| format!("{name}: changed {changed} times, {untold} of them not reported")).collect();
+    Ok(format!("  asked for {interval}: {frames} frames in 4 s of {}x{}; {none} listed no changed part, {unknown} couldn't say. {}", size.0, size.1, seen.join("; ")))
 }
 
 fn main() -> Result<()> {
