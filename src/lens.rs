@@ -35,6 +35,9 @@ pub enum Kind {
     Card,
     /// A whole pop-up panel: more frosted for its words, and no shadow (its window ends at it).
     Panel,
+    /// A widget's capsule on the top bar, which has its own blur and shade behind it: only the
+    /// bent rim is drawn, and the bar shows through the middle.
+    Bar,
 }
 
 /// How the glass looks, the same for every piece.
@@ -69,7 +72,8 @@ struct Optics {
     clear: (f32, f32),
     /// Colour boost, dimming of what's bright, milkiness, edge glow.
     tone: [f32; 4],
-    /// Shadow strength, reach, drop (the last isn't used).
+    /// Shadow strength, reach, drop, and how much of a rim-only piece's edge shows (0: the whole
+    /// piece is drawn).
     shade: [f32; 4],
 }
 
@@ -81,19 +85,19 @@ fn optics(kind: Kind, look: Look, radius: f32, w: f32, h: f32, s: f32) -> Optics
     let band = (radius * 0.9).clamp(9.0 * s, 24.0 * s).min(half).max(1.0);
     let thick = band * 1.3 * (look.bend / 24.0).clamp(0.0, 1.6);
     let panel = kind == Kind::Panel;
-    let light = if kind == Kind::Dock { look.light } else { look.panels_light };
+    let own = matches!(kind, Kind::Dock | Kind::Bar);
+    let light = if own { look.light } else { look.panels_light };
     let sigma = if panel { (look.blur * 4.0).max(5.0) } else if kind == Kind::Card { (look.blur * 3.5).max(3.0) } else { look.blur * 2.0 } * s;
     let clear = match kind {
-        Kind::Dock => (0.8, 0.2),
+        Kind::Dock | Kind::Bar => (0.8, 0.2),
         Kind::Card => (0.65, 0.05),
         Kind::Panel => (0.5, 0.0),
     };
     // (Words on pop-ups need more taken off a white backdrop than the dock's pictures do.)
-    let dim = if light { 0.0 } else if kind == Kind::Dock { 0.24 } else { 0.5 };
-    // (A pop-up's loose pieces are small and their words large: more of the backdrop's colour
-    // and light comes through them.)
-    let (vivid, dim) = if kind == Kind::Card { (look.vivid * 1.32, dim * 0.7) } else { (look.vivid * 1.12, dim) };
-    let tone = [vivid, dim, if light { 0.18 } else { 0.0 }, 0.42];
+    let dim = if light { 0.0 } else if own { 0.24 } else { 0.5 };
+    // (A pop-up's loose pieces are small: less is taken off them.)
+    let dim = if kind == Kind::Card { dim * 0.7 } else { dim };
+    let tone = [look.vivid * 1.12, dim, if light { 0.18 } else { 0.0 }, 0.42];
     // Only loose pieces cast a shadow: the dock's window and a panel's end at their glass, and
     // would cut it off square. A small piece casts less of one.
     let strength = if kind == Kind::Card { 0.13 * (h / (56.0 * s)).min(1.0) } else { 0.0 };
@@ -101,7 +105,8 @@ fn optics(kind: Kind, look: Look, radius: f32, w: f32, h: f32, s: f32) -> Optics
     // (It has to be gone by the picture's edge, or the edge shows as a square step.)
     let drop = 3.0 * s;
     let reach = (margin(kind, s) - drop).max(1.0);
-    Optics { radius, band, thick, sigma, clear, tone, shade: [strength, reach, drop, 0.0] }
+    let rim = if kind == Kind::Bar { 0.6 } else { 0.0 };
+    Optics { radius, band, thick, sigma, clear, tone, shade: [strength, reach, drop, rim] }
 }
 
 /// The room a piece's picture has round it for its shadow (whole pixels).
@@ -267,7 +272,7 @@ pub fn light(host: &ContainerVisual, light: bool) {
 /// The windows other than docks and pop-ups that have glass of their own (the top bar), to be
 /// watched for changes behind them.
 pub fn windows_of_their_own() -> Vec<isize> {
-    let mut all: Vec<isize> = PIECES.with(|p| p.borrow().iter().filter(|p| p.light.get().is_some()).map(|p| p.hwnd).collect());
+    let mut all: Vec<isize> = PIECES.with(|p| p.borrow().iter().filter(|p| p.kind == Kind::Bar).map(|p| p.hwnd).collect());
     all.sort_unstable();
     all.dedup();
     all
@@ -356,7 +361,7 @@ impl Piece {
     fn rest(&self) -> Option<[f32; 4]> {
         let panel = || PANELS.with(|p| p.borrow().get(&self.hwnd).copied());
         match self.kind {
-            Kind::Dock => self.at.get(),
+            Kind::Dock | Kind::Bar => self.at.get(),
             Kind::Panel => self.at.get().or_else(panel),
             Kind::Card => {
                 let [x, y, w, h] = self.at.get()?;
@@ -502,15 +507,20 @@ pub fn backdrop(monitor: RECT) -> Option<Backdrop> {
 }
 
 /// The glass of a card over `under` (x, y, width, height, display pixels) of `backdrop`, its
-/// corners `radius` px round: premultiplied BGRA, `width` by `height`.
-pub fn still(backdrop: &Backdrop, under: [i32; 4], radius: f32, s: f32, light: bool, mirrored: bool) -> Option<Vec<u8>> {
+/// corners `radius` px round, not yet tinted: premultiplied BGRA, `width` by `height`.
+pub fn still(backdrop: &Backdrop, under: [i32; 4], radius: f32, s: f32, mirrored: bool) -> Option<Vec<u8>> {
     if FAILED.get() || under[2] < 4 || under[3] < 4 {
         return None;
     }
-    let look = Look { panels_light: light, ..LOOK.get() };
+    let look = LOOK.get();
     let mut o = optics(Kind::Card, look, radius, under[2] as f32, under[3] as f32, s);
     // (The card's picture has its own shadow round it.)
     o.shade[0] = 0.0;
+    // A desktop card is as soft as it always was, in the wallpaper's own colours (the card's tint
+    // goes over it); only its edge is sharp enough to show the bend.
+    o.sigma = 22.0 * s;
+    o.clear = (0.5, 0.0);
+    o.tone = [1.0, 0.0, 0.0, 0.3];
     let device = &backdrop.device;
     let drawn = GPU.with(|g| -> Result<Vec<u8>> {
         let mut g = g.borrow_mut();

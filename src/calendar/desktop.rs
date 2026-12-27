@@ -193,23 +193,23 @@ struct Wall {
     /// needs it.
     lens: std::cell::OnceCell<Option<crate::lens::Backdrop>>,
     /// The last glass drawn: cards are drawn again and again where they are.
-    drawn: std::cell::RefCell<Vec<([i32; 4], bool, std::rc::Rc<Vec<u8>>)>>,
+    drawn: std::cell::RefCell<Vec<([i32; 4], std::rc::Rc<Vec<u8>>)>>,
 }
 
 impl Wall {
     /// The glass over `under` (screen pixels) as Liquid glass's lens has it.
-    fn glass(&self, under: RECT, radius: f32, s: f32, light: bool) -> Option<std::rc::Rc<Vec<u8>>> {
+    fn glass(&self, under: RECT, radius: f32, s: f32) -> Option<std::rc::Rc<Vec<u8>>> {
         let under = [under.left - self.screen.left, under.top - self.screen.top, under.right - under.left, under.bottom - under.top];
-        if let Some(d) = self.drawn.borrow().iter().find(|d| d.0 == under && d.1 == light) {
-            return Some(d.2.clone());
+        if let Some(d) = self.drawn.borrow().iter().find(|d| d.0 == under) {
+            return Some(d.1.clone());
         }
         let backdrop = self.lens.get_or_init(|| crate::lens::backdrop(self.screen)).as_ref()?;
-        let pixels = std::rc::Rc::new(crate::lens::still(backdrop, under, radius, s, light, crate::lang::rtl())?);
+        let pixels = std::rc::Rc::new(crate::lens::still(backdrop, under, radius, s, crate::lang::rtl())?);
         let mut drawn = self.drawn.borrow_mut();
         if drawn.len() >= 8 {
             drawn.remove(0);
         }
-        drawn.push((under, light, pixels.clone()));
+        drawn.push((under, pixels.clone()));
         Some(pixels)
     }
 }
@@ -279,9 +279,8 @@ fn frosted(pen: &Pen, wall: &Wall, at: POINT, size: Size) -> Result<()> {
     let shade = if pen.dark { (0.0, 0.0, 0.0) } else { (1.0, 1.0, 1.0) };
     let under = RECT { left: at.x, top: at.y, right: at.x + (w * pen.s) as i32, bottom: at.y + (h * pen.s) as i32 };
     let strength = match &wall.picture {
-        Some(p) => match wall.glass(under, ROUND * pen.s, pen.s, !pen.dark) {
-            // Bent at its edges, as the dock's pieces are; the lens has already turned down what's
-            // bright (or made light glass milky), so little tint goes over it.
+        Some(p) => match wall.glass(under, ROUND * pen.s, pen.s) {
+            // Bent at its edges, as the dock's pieces are, and tinted like the flat blur.
             Some(glass) => {
                 let (pw, ph) = ((under.right - under.left) as u32, (under.bottom - under.top) as u32);
                 unsafe {
@@ -289,7 +288,7 @@ fn frosted(pen: &Pen, wall: &Wall, at: POINT, size: Size) -> Result<()> {
                     let bitmap = pen.ctx.CreateBitmap(D2D_SIZE_U { width: pw, height: ph }, Some(glass.as_ptr().cast()), pw * 4, &looks)?;
                     pen.ctx.DrawBitmap(&bitmap, Some(&pen.px(r)), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
                 }
-                if pen.dark { 0.28 } else { 0.4 }
+                tint(pen.dark, lightness(p, wall.screen, under))
             }
             None => {
                 behind(pen, wall, at, r, ROUND)?;

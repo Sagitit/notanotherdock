@@ -24,7 +24,8 @@ cbuffer Piece : register(b0)
     // Colour boost, how much bright ground is dimmed (dark glass), how much white is mixed in
     // (light glass), glow along the lit edge.
     float4 tone;
-    // Shadow strength, shadow reach (px), shadow drop (px), unused.
+    // Shadow strength, shadow reach (px), shadow drop (px), and how much of a rim-only piece's
+    // edge shows (0: the whole piece is drawn).
     float4 shade;
     // How much of the sharp picture shows at the very edge, how much in the middle, and whether
     // the window shows it flipped left to right.
@@ -156,11 +157,19 @@ float4 lens(Screen i) : SV_Target
     float facing = dot(n, float2(-0.64, -0.77));
     float lit = facing > 0.0 ? facing * facing : 0.7 * facing * facing;
     float glow = exp(-depth / (4.0 * s)) * (0.25 + 0.75 * lit);
-    float3 bright = saturate(saturate_colour(col, 1.5) * 1.25 + 0.3);
+    float3 bright = saturate(saturate_colour(col, 1.15) * 1.2 + 0.3);
     col = lerp(col, bright, saturate(glow * tone.w));
 
     // (A pinch of noise, or smooth skies band.)
     col += (frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
     col = saturate(col);
+    if (shade.w > 0.0)
+    {
+        // Only the rim, fading inwards: what the piece lies on shows through the middle. (Turned
+        // down on dark glass, to sit with that shade.)
+        float rim = saturate(1.0 - depth / band);
+        float there = cover * shade.w * rim * rim;
+        return float4(col * (tone.z > 0.0 ? 1.0 : 0.75) * there, there);
+    }
     return float4(col * cover, cover + under * (1.0 - cover));
 }

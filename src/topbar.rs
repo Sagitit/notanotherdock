@@ -1624,11 +1624,10 @@ impl Bar {
                         let tall = (PILL * s).round();
                         let top = ((h as f32 - tall) * 0.5).round();
                         let pill = round(left - out, top, right - left + 2.0 * out, tall, tall * 0.5);
-                        let (mut fill, rim) = capsule(*id, coloured, self.shown.ink);
+                        let (fill, rim) = capsule(*id, coloured, self.shown.ink);
                         if !coloured && lensed {
-                            // (The lens under it is the glass: only a breath of fill over it.)
+                            // (Under it, the rim that bends what's behind.)
                             glass.push((*id, [left - out, top, right - left + 2.0 * out, tall], whole));
-                            fill.a *= 0.4;
                         }
                         brush.SetOpacity(whole);
                         brush.SetColor(&fill);
@@ -1740,7 +1739,7 @@ impl Bar {
                     let body = c.CreateSpriteVisual()?;
                     host.Children()?.InsertAtTop(&body)?;
                     under.InsertAtTop(&host)?;
-                    crate::lens::add(&c, self.hwnd, &host, &body, crate::lens::Kind::Dock, rect[3] * 0.5, self.s);
+                    crate::lens::add(&c, self.hwnd, &host, &body, crate::lens::Kind::Bar, rect[3] * 0.5, self.s);
                     self.capsules.push((id, host.clone()));
                     host
                 }

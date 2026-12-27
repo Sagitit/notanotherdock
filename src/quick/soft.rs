@@ -375,7 +375,7 @@ impl CellPic {
 
 /// The dark glass behind a control: only a breath of it, the backdrop's colour is the point (what's
 /// bright behind is turned down where the lens draws it).
-const PLATE: Color = Color { A: 34, R: 36, G: 35, B: 36 };
+const PLATE: Color = Color { A: 66, R: 36, G: 35, B: 36 };
 /// Over a pale backdrop or in the light theme: milky glass, under dark words.
 const LIGHT_PLATE: Color = Color { A: 96, R: 255, G: 255, B: 255 };
 
