@@ -1158,7 +1158,7 @@ impl DockSearch {
                 R: v,
                 G: v,
                 B: v,
-                A: if v == 0 { 17 } else { 26 },
+                A: if v == 0 { 28 } else { 38 },
             })?;
             let kids = self.visuals.selection.Children()?;
             kids.RemoveAll()?;

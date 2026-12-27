@@ -213,9 +213,6 @@ struct State {
     wins: HashMap<isize, Win>,
     /// The keyboard is in use: the focus ring shows.
     keyboard: bool,
-    /// Only typing so far in the search: its own highlight shows the pick, so no ring until the
-    /// arrows or Tab move about.
-    typing: bool,
     /// The window it's on.
     current: isize,
     /// Where the keyboard was before it came to the dock.
@@ -512,6 +509,22 @@ fn toward(list: &[Node], from: &Node, arrow: VIRTUAL_KEY) -> Option<u64> {
         .map(|(_, k)| k)
 }
 
+/// Whether a key moves about in a window that moves its own highlight, rather than types.
+fn moves(vk: VIRTUAL_KEY, kind: Kind) -> bool {
+    matches!(vk, VK_UP | VK_DOWN | VK_TAB | VK_PRIOR | VK_NEXT) || (kind != Kind::Panel && matches!(vk, VK_LEFT | VK_RIGHT))
+}
+
+#[test]
+fn typing_is_not_moving_about() {
+    for kind in [Kind::Panel, Kind::Menu] {
+        for vk in [VK_A, VK_SPACE, VK_RETURN, VK_ESCAPE, VK_BACK, VK_SHIFT, VK_CONTROL, VK_HOME, VK_END] {
+            assert!(!moves(vk, kind), "{vk:?}");
+        }
+        assert!(moves(VK_DOWN, kind) && moves(VK_TAB, kind));
+    }
+    assert!(!moves(VK_LEFT, Kind::Panel) && moves(VK_LEFT, Kind::Menu));
+}
+
 /// A key in a window that leaves its keys to us. True if it was used.
 fn key(hwnd: HWND, surface: &'static Surface, vk: VIRTUAL_KEY, again: bool) -> bool {
     let (ctrl, shift) = (held(VK_CONTROL), held(VK_SHIFT));
@@ -660,13 +673,14 @@ pub fn message(hwnd: HWND, surface: &'static Surface, msg: u32, wp: WPARAM, lp: 
             }
             if surface.own_focus.is_some() {
                 // It moves its own highlight: follow it once it has.
-                let moving = matches!(vk, VK_UP | VK_DOWN | VK_TAB | VK_PRIOR | VK_NEXT);
+                let moving = moves(vk, surface.kind);
                 state(|s| {
-                    s.keyboard = true;
+                    // Typing isn't moving about: it never brings the outline up.
+                    s.keyboard |= moving;
                     s.current = hwnd.0 as isize;
-                    s.typing = !moving;
                 });
-                if !moving && surface.kind == Kind::Panel {
+                // (The search shows its pick by itself: no outline there, ever.)
+                if surface.kind == Kind::Panel {
                     ring::hide();
                 }
                 unsafe {
@@ -701,7 +715,6 @@ pub fn message(hwnd: HWND, surface: &'static Surface, msg: u32, wp: WPARAM, lp: 
                 }
             } else if matches!(surface.kind, Kind::Panel | Kind::Menu) {
                 register(hwnd, surface);
-                state(|s| s.typing = true);
                 // Opened from the keyboard: it starts inside.
                 if state(|s| s.keyboard).unwrap_or(false) {
                     state(|s| {
