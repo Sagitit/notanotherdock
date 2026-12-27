@@ -148,7 +148,9 @@ fn make(engine: &Rc<Engine>, window: HWND, picture: &CompositionDrawingSurface, 
         page.SetBrush(&brush)?;
         let round = c.CreateRoundedRectangleGeometry()?;
         round.SetSize(v2(w, h))?;
-        round.SetCornerRadius(v2(8.0 * s, 8.0 * s))?;
+        // (Over the whole screen the window has square corners.)
+        let corner = if unsafe { IsZoomed(window).as_bool() } { 0.0 } else { 8.0 * s };
+        round.SetCornerRadius(v2(corner, corner))?;
         page.SetClip(&c.CreateGeometricClipWithGeometry(&round)?)?;
         panel.Children()?.InsertAtTop(&page)?;
         if opening {
