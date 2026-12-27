@@ -143,6 +143,20 @@ pub fn fit<T: PartialOrd>(v: T, lo: T, hi: T) -> T {
     }
 }
 
+/// Lays a window out from right to left when the language in use reads that way (and back):
+/// Windows then mirrors what is drawn in it, and counts the mouse from its right edge.
+pub fn mirror(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_LAYOUTRTL};
+    unsafe {
+        let now = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let bit = WS_EX_LAYOUTRTL.0 as isize;
+        let want = if crate::lang::rtl() { now | bit } else { now & !bit };
+        if want != now {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+        }
+    }
+}
+
 /// How long one background takes to become another.
 pub const CROSS_FADE_MS: u32 = 340;
 
@@ -169,6 +183,7 @@ impl Gfx {
         unsafe {
             let compositor = engine.compositor.clone();
             let desktop: ICompositorDesktopInterop = compositor.cast()?;
+            mirror(hwnd);
             let target = desktop.CreateDesktopWindowTarget(hwnd, true)?;
             let root = compositor.CreateContainerVisual()?;
             root.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
