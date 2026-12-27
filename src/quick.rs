@@ -2015,9 +2015,11 @@ impl Quick {
         }
         let inside = |r: D2D_RECT_F| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
         if self.edit_anim.is_some() {
+            // (In the Windows looks too: the panel is moved on the same clock as its drawing, so
+            // the button is where it shows.)
             let r = self.rect(Hit::Edit);
             let lift = self.lift();
-            return (self.soft && inside(D2D_RECT_F { top: r.top + lift, bottom: r.bottom + lift, ..r })).then_some(Hit::Edit);
+            return inside(D2D_RECT_F { top: r.top + lift, bottom: r.bottom + lift, ..r }).then_some(Hit::Edit);
         }
         let mut all: Vec<Hit> = Vec::new();
         if self.soft {
