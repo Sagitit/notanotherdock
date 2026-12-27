@@ -1,0 +1,38 @@
+# TEMPORARY: pictures of the control center while edited, and of the Colour row. Removed before this is done.
+name: Film
+on:
+  push:
+    branches: [claude/project-thread-bfej0e]
+    paths: ['.github/workflows/film.yml']
+permissions:
+  contents: read
+env:
+  RUST_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+jobs:
+  film:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env: { CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Test
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          cargo "+$env:RUST_TOOLCHAIN" test --locked
+      - name: Film
+        run: |
+          mkdir D:\run\after,D:\run\before -Force | Out-Null
+          git worktree add D:\old c906a56
+          python .film\patch.py .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python .film\patch.py D:\old
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
+          cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t --manifest-path D:\old\Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          copy D:\t\release\not-another-dock.exe D:\run\before\dockhunt.exe
+          python -m pip -q install pillow
+          python .film\shot.py
