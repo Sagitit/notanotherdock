@@ -6228,6 +6228,8 @@ fn glass_sliders_restyle_the_dock_that_is_there() {
         cfg.appearance.background_color = "liquid".into();
         cfg.behavior.show_in_recordings = true;
         cfg.status.status_area = true;
+        // (With the top bar, the clock and the widgets live up there instead.)
+        cfg.appearance.top_bar = false;
         cfg.pinned = vec![PinnedApp { path: std::env::current_exe().unwrap().to_string_lossy().into_owned(), ..Default::default() }];
         type Set = fn(&mut Config);
         let sliders: [(&str, Set); 7] = [
