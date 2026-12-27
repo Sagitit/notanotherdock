@@ -92,8 +92,7 @@ fn optics(kind: Kind, look: Look, radius: f32, w: f32, h: f32, s: f32) -> Optics
     // The bevel: as wide as the corner is round, within reason, and never past the middle. (Small
     // pieces get a band wide enough to see.)
     let band = (radius * 0.9).clamp(12.0 * s, 24.0 * s).min(half).max(1.0);
-    // Most of the bend comes early on the slider: it shows from the first few steps.
-    let thick = band * 1.3 * (1.0 - (-look.bend.max(0.0) / 5.0).exp());
+    let thick = band * 1.3 * bent(look.bend);
     let own = matches!(kind, Kind::Dock | Kind::Bar);
     let light = if own { look.light } else { look.panels_light };
     // One material: the same frost, colour and shade whatever the piece is.
@@ -108,6 +107,27 @@ fn optics(kind: Kind, look: Look, radius: f32, w: f32, h: f32, s: f32) -> Optics
     let reach = (margin(kind, s) - drop).max(1.0);
     let rim = if kind == Kind::Bar { 0.6 } else { 0.0 };
     Optics { radius, band, thick, sigma, clear: (0.5, 0.0), ring: true, tone, shade: [strength, reach, drop, rim] }
+}
+
+/// How thick the glass is for the slider's `bend`. It shows from the first few steps (at 3,
+/// nearly half as much as at 24), every step further still adds some, and from 24 up it's in step
+/// with the slider.
+fn bent(bend: f32) -> f32 {
+    match bend.max(0.0) {
+        b if b <= 3.0 => b * 0.15,
+        b if b <= 24.0 => 0.45 + (b - 3.0) * (0.55 / 21.0),
+        b => (b / 24.0).min(2.0),
+    }
+}
+
+#[test]
+fn more_bend_on_the_slider_is_always_more_bend_and_never_less_than_before() {
+    let mut was = 0.0;
+    for step in 1..=48 {
+        let now = bent(step as f32);
+        assert!(now > was && now >= (step as f32 / 24.0).min(1.6), "{step}");
+        was = now;
+    }
 }
 
 /// The room a piece's picture has round it for its shadow (whole pixels).
