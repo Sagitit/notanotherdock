@@ -115,7 +115,7 @@ for look, more in LOOKS.items():
     d = start(background_color="system", **more)
     try:
         click(spots(r"D:\bar.txt")["controls"]); time.sleep(2.5); print("#####", look, spots(), "dock top", open(r"D:\\top.txt").read(), flush=True); shot(look + "-0closed")
-        click(spots()["edit"]); time.sleep(1.5); shot(look + "-0edit")
+        e = spots()["edit"]; film(look + "-0open", lambda: click(e)); time.sleep(.5); shot(look + "-0edit")
         names = [k[2:] for k in spots() if k.startswith("t:")]; first, second, third = names[0], names[1], names[2]
         for name, tile, stops in [
             ("1wide", first, [(54, 0, .5), (108, 0, .5)]),
@@ -129,6 +129,6 @@ for look, more in LOOKS.items():
                 a, b = spots()["t:" + third], spots()["t:" + first]; u.SetCursorPos(*a); time.sleep(.3); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.1); go(a, b, .8); time.sleep(.4); u.mouse_event(4, 0, 0, 0, 0)
             print("== board carry"); film("board-6carry", carry); after("board-6carry", third)
             click(spots()["t:" + second], True); time.sleep(1); ImageGrab.grab().save(r"D:\film\board-7menu.png"); u.keybd_event(27, 0, 0, 0); u.keybd_event(27, 0, 2, 0); time.sleep(.5)
-        click(spots()["edit"]); time.sleep(1.2); shot(look + "-8done")
+        e = spots()["edit"]; film(look + "-8done", lambda: click(e)); time.sleep(.3); shot(look + "-8done")
     except Exception: traceback.print_exc()
     print("alive", d.poll() is None, flush=True); subprocess.run(["taskkill", "/F", "/PID", str(d.pid)], capture_output=True); time.sleep(2)
