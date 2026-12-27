@@ -18,8 +18,8 @@ use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, RECT, SYSTEMTIME, WPARAM}
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use windows::Win32::UI::Shell::{DWPOS_FILL, DWPOS_SPAN, DesktopWallpaper, IDesktopWallpaper};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::{Error, HSTRING, PCWSTR};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW};
+use windows::core::{Error, HSTRING, PCWSTR, w};
 
 use crate::dynamic::{Now, Plan};
 use crate::mica::Picture;
@@ -1187,6 +1187,17 @@ fn full(item: &Item) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Without this, Windows mostly swaps a new wallpaper in at once. Asking the desktop's window
+/// for the layer it draws wallpaper changes on gets the change faded, as in Windows' own settings.
+/// (Not written down by Microsoft: where it does nothing, the picture just changes as before.)
+fn softly() {
+    unsafe {
+        if let Ok(desktop) = FindWindowW(w!("Progman"), None) {
+            SendMessageTimeoutW(desktop, 0x052C, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None);
+        }
+    }
+}
+
 /// Puts `item` on the screen called `monitor`, showing the part at `pan`.
 fn put_up(item: &Item, monitor: &str, screen: Area, every: Area, how: &Shown) -> Result<(), String> {
     let (w, h) = (screen[2] as u32, screen[3] as u32);
@@ -1211,6 +1222,7 @@ fn put_up(item: &Item, monitor: &str, screen: Area, every: Area, how: &Shown) ->
         if wall.GetPosition().is_ok_and(|p| p == DWPOS_SPAN) {
             let _ = wall.SetPosition(DWPOS_FILL);
         }
+        softly();
         wall.SetWallpaper(&HSTRING::from(monitor), &HSTRING::from(path.as_os_str())).map_err(|e| e.to_string())?;
     }
     let mut s = store();
