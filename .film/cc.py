@@ -76,7 +76,7 @@ for which in [w for w in ("before", "full") if os.path.exists(rf"D:\run\{w}\dock
     es = names(h)
     for x in es: print("UIA edit", which, x)
     def tap(x, y): u.SetCursorPos(x, y); time.sleep(.2); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.05); u.mouse_event(4, 0, 0, 0, 0); u.SetCursorPos(1300, 500)
-    for label, spot_ in (("night", (1648, 396)), ("access", (1874, 396))):
+    for label, spot_ in (("night", (1648, 396)), ("access", (1800, 398))):
         film(f"add{label}-{which}", lambda: tap(*spot_), 1.4, 12)
         for x in names(h): print("UIA added", which, label, x)
         pic(f"added{label}-{which}", BOX)
