@@ -109,64 +109,18 @@ def panels(lang, look, extra, light, tag, args=()):
 def quiet():
     for n in ("msedge.exe", "notepad.exe", "Taskmgr.exe"): subprocess.run(["taskkill", "/f", "/im", n], capture_output=True)
     time.sleep(1.5)
-def named(tag, cls, names):
-    for n, name in enumerate(names):
-        def one():
-            c = find(cls, name)
-            if not c: return
-            at = mid(c); mouse(*at); time.sleep(2.2); print("CLICK", f"{tag}-{n}", name, at, flush=True); pic(f"{tag}-{n}", width=960)
-            esc(); mouse(960, 500); time.sleep(.8)
-        step("click", one)
-if job == "arabic":
-    t = words("ar"); liquid = dict(background_color="liquid")
-    quiet()
-    status = [t("Weather"), t("Resources"), t("Dock Menu"), t("Show hidden icons")]
-    for edge in ("left", "right"):
-        p = run("ar", dict(liquid, dock_edge=edge, top_bar=False, desktop_widgets=[]), False)
-        print("NAMES", edge, [(c.Name, mid(c)) for c in items("HarborDockWindow")], flush=True)
-        def side():
-            listed = items("HarborDockWindow")
-            apps = [c for c in listed if c.Name in ("Explorer", "Edge", "Notepad", "Paint")]
-            mouse(*mid(apps[1]), click=False); time.sleep(1.8); pic(f"{edge}-hover", width=960)
-            mouse(*mid(apps[1]), right=True); time.sleep(1.8); pic(f"{edge}-menu", width=960); esc(); mouse(960, 400); time.sleep(.8)
-            drag(mid(apps[0]), mid(apps[2]), f"{edge}-drag")
-            print("NAMES after", edge, [c.Name for c in items("HarborDockWindow")], flush=True)
-        step("side", side)
-        step("status", lambda: named(edge, "HarborDockWindow", status))
-        stop(p)
-    p = run("ar", dict(background_color="system", widget_style="flyouts", top_bar=False), False)
-    print("NAMES flyouts", [(c.Name, mid(c)) for c in items("HarborDockWindow")], flush=True)
-    step("win", lambda: named("flyouts", "HarborDockWindow", status + [t("Network, sound and battery"), t("Clock and notifications")]))
-    stop(p)
-    p = run("ar", dict(liquid, desktop_widgets=["clock-small@200,160", "calendar-small@1100,160"]), False)
-    def desk():
-        before = widgets(); print("WIDGETS before", before, flush=True); pic("desk-before", width=960)
-        r = before[0]; a = ((r[0] + r[2]) // 2, (r[1] + r[3]) // 2)
-        drag(a, (a[0] + 300, a[1] + 250), "drag-desk"); print("WIDGETS after", widgets(), flush=True)
-    step("drag desk", desk)
-    def tiles():
-        mouse(*mid(find("HarborDockTopBar", t("Quick settings")))); time.sleep(2.5)
-        h = u.GetForegroundWindow(); listed = list(walk(auto.ControlFromHandle(h)))
-        print("NAMES quick", [(c.Name, mid(c)) for c in listed], flush=True)
-        edit = [c for c in listed if c.Name == t("Edit Controls")]
-        assert edit, "no edit button"
-        mouse(*mid(edit[0])); time.sleep(2); pic("quick-edit", width=960)
-        listed = list(walk(auto.ControlFromHandle(h))); print("NAMES edit", [(c.Name, c.ControlTypeName, mid(c)) for c in listed], flush=True)
-        wifi = [mid(c) for c in listed if c.Name.startswith("Wi-Fi")][0]
-        cut = [mid(c) for c in listed if t("Screen Snip") in c.Name or t("Snip") in c.Name]
-        drag(wifi, cut[0] if cut else (wifi[0] - 150, wifi[1] + 150), "drag-tile")
-        esc(); esc(); mouse(960, 400)
-    step("drag tile", tiles)
-    def center():
-        mouse(*mid(find("HarborDockTopBar", t("Clock and notifications")))); time.sleep(2.5); pic("center-open", width=960)
-        h = u.GetForegroundWindow(); listed = list(walk(auto.ControlFromHandle(h)))
-        print("NAMES center", [(c.Name, mid(c), (c.BoundingRectangle.right - c.BoundingRectangle.left)) for c in listed], flush=True)
-        big = [mid(c) for c in listed if c.BoundingRectangle.bottom - c.BoundingRectangle.top > 90 and c.BoundingRectangle.right - c.BoundingRectangle.left > 90]
-        if big: drag(big[-1], (900, 400), "drag-center"); print("WIDGETS after centre drag", widgets(), flush=True)
-        esc(); mouse(960, 600)
-    step("drag center", center)
-    stop(p)
-if job == "words":
-    quiet()
-    for lang in ("de", "ru", "es", "fr", "pt", "zh"):
-        step("p", lambda: panels(lang, "liquid", dict(background_color="liquid"), False, f"{lang}-liquid"))
+t = words("ar"); quiet()
+p = run("ar", dict(background_color="liquid", desktop_widgets=[]), False)
+mouse(*mid(find("HarborDockTopBar", t("Quick settings")))); time.sleep(2.5)
+h = u.GetForegroundWindow(); listed = list(walk(auto.ControlFromHandle(h)))
+pic("quick", width=960)
+edit = [c for c in listed if c.Name.startswith("تحرير")]
+mouse(*mid(edit[0])); time.sleep(2.5); pic("quick-edit", width=960)
+listed = list(walk(auto.ControlFromHandle(h))); print("NAMES edit", [(c.Name, c.ControlTypeName, mid(c)) for c in listed], flush=True)
+a = [mid(c) for c in listed if c.Name.startswith("Wi-Fi")][0]
+drag(a, (a[0] - 70, a[1] + 190), "drag-tile")
+print("NAMES after", [(c.Name, mid(c)) for c in walk(auto.ControlFromHandle(h))], flush=True)
+stop(p)
+p = run("fr", dict(background_color="liquid", desktop_widgets=[]), False)
+mouse(*mid(find("HarborDockTopBar", words("fr")("Quick settings")))); time.sleep(2.5); pic("fr-quick", width=960)
+stop(p)
