@@ -39,7 +39,7 @@ index 4ba83fd..0c5576c 100644
          self.widgets != next.widgets
      }
 diff --git a/src/dock.rs b/src/dock.rs
-index afca4ba..3dc3a65 100644
+index afca4ba..29aae11 100644
 --- a/src/dock.rs
 +++ b/src/dock.rs
 @@ -66,6 +66,8 @@ pub const TIMER_VISIBILITY: usize = 23;
@@ -458,7 +458,7 @@ index afca4ba..3dc3a65 100644
          let bin_changed = before.behavior.recycle_bin != cfg.behavior.recycle_bin;
          if bin_changed {
              unsafe {
-@@ -6208,6 +6363,125 @@ fn offscreen_notification_bounce_and_acknowledgment() {
+@@ -6208,6 +6363,127 @@ fn offscreen_notification_bounce_and_acknowledgment() {
      }
  }
  
@@ -496,6 +496,8 @@ index afca4ba..3dc3a65 100644
 +            cfg.behavior.show_in_recordings = recordings;
 +            d.apply_config(&cfg, if recordings { "shown" } else { "hidden" });
 +            assert!(d.built, "the dock couldn't be drawn");
++            // (A dock built again takes the old one's place a moment later.)
++            swapped(&mut d);
 +            let (plate, whole) = (d.visuals.plate.clone().unwrap(), d.visuals.whole.clone().unwrap());
 +            let slot = d.items[0].slot.clone();
 +            let island = d.status.as_ref().unwrap().island.clone();
@@ -584,6 +586,16 @@ index afca4ba..3dc3a65 100644
  #[test]
  fn review_exact_pin_beats_filename() {
      let mut w = WinInfo { pid: 10, hwnd: HWND::default(), exe:r"c:\b\tool.exe".into(), exe_raw:String::new(), aumid:None, aumid_raw:None, packaged:false };
+@@ -6358,6 +6634,9 @@ fn review_pin_args_follow_edits() {
+         d.animate_open().unwrap();
+         assert_eq!(d.gfx.root.CenterPoint().unwrap().Y, d.metrics().win_h);
+         // Made narrower, the window isn't cut down to it until the glass is there.
++        // (Nothing still held from the sizes tried above.)
++        d.visuals.region_last.set(None);
++        d.visuals.region_held.set(None);
+         let wide = d.rest.outer_right;
+         d.region_span();
+         d.rest.outer_right -= 100.0;
 diff --git a/src/dock/tray.rs b/src/dock/tray.rs
 index bdfd201..f4ea1a7 100644
 --- a/src/dock/tray.rs

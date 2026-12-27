@@ -7,7 +7,7 @@ import common; common.TEST = "0"
 RED = "import tkinter as t; r=t.Tk(); r.overrideredirect(True); r.configure(bg='#ff1010'); r.geometry('1000x980+920+40'); r.mainloop()"
 def names(h):
     ps = r'''Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-$w=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$env:HW)
+$w=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][int64]$env:HW)
 foreach($x in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)){ $r=$x.Current.BoundingRectangle; "{0}|{1}|{2}|{3}|{4}" -f $x.Current.Name,$r.X,$r.Y,$r.Width,$r.Height }'''
     out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=dict(os.environ, HW=str(h)), capture_output=True, text=True).stdout
     return [l.split("|") for l in out.splitlines() if l.count("|") == 4]
