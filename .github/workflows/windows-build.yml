@@ -1,4 +1,4 @@
-# TEMPORARY: builds the screen-copy probe and tries the read-only check. Put back before review.
+# TEMPORARY: pictures and tests of the glass on this branch only. Put back before review.
 name: Windows build
 on:
   push:
@@ -6,28 +6,35 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
+  glass:
     runs-on: windows-2025
-    timeout-minutes: 30
-    env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, PYTHONIOENCODING: utf-8, GH_TOKEN: '${{ github.token }}' }
+    timeout-minutes: 75
+    env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16', PYTHONIOENCODING: utf-8, HARBOR_DIAGNOSTICS_ENDPOINT: 'https://harbor-dock-diagnostics.sagitit.workers.dev/v1/reports' }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false }
-      - name: Probe
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Build
         run: |
           rustup toolchain install $env:TC --profile minimal
-          cargo "+$env:TC" build --release --manifest-path .film\probe\Cargo.toml
+          foreach ($which in 'before', 'after') {
+            Remove-Item -Recurse src
+            git checkout -q $(if ($which -eq 'before') { '1e88db1' } else { $env:GITHUB_SHA }) -- src
+            if ($which -eq 'after') { python .film\note.py }
+            python .film\shoot.py
+            (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
+            cargo "+$env:TC" build --locked --release
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            mkdir D:\run\$which -Force | Out-Null
+            copy D:\t\release\not-another-dock.exe D:\run\$which\dockhunt.exe
+          }
+          git checkout -q $env:GITHUB_SHA -- src
+      - name: Test
+        run: |
+          cargo "+$env:TC" test --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          mkdir D:\check | Out-Null
-          copy D:\t\release\glass-probe.exe D:\check\
-          copy .film\home-check.ps1 D:\check\
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: glass-check, path: 'D:\check' }
-      - name: Try it
+          cargo "+$env:TC" test --locked windows_takes_the_bent_glass -- --ignored
+      - name: Live
+        if: always()
         run: |
           python -m pip -q install pillow
-          gh release download v2.0.0 --repo $env:GITHUB_REPOSITORY --pattern NotAnotherDock.exe --dir D:\rel
-          mkdir D:\run\before, D:\run\after -Force | Out-Null
-          copy D:\rel\NotAnotherDock.exe D:\run\before\dockhunt.exe
-          copy D:\rel\NotAnotherDock.exe D:\run\after\dockhunt.exe
-          python .film\try.py
+          python .film\live.py

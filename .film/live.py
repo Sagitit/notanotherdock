@@ -70,3 +70,18 @@ for which in ("before", "after"):
     Image.new("RGB", (1920, 1080), (40, 170, 90)).save(r"D:\green.bmp"); u.SystemParametersInfoW(20, 0, r"D:\green.bmp", 3); time.sleep(5)
     rows.append([a, shoot((80, 80, 960, 340))]); stop(p)
 sheet("live-cards", rows)
+# How many lens pictures are drawn in 3 s with a moving window behind an open pop-up, and still.
+os.environ["HARBOR_LENS_TRACE"] = "1"; os.remove(SHOOT) if os.path.exists(SHOOT) else None
+def kinds(out):
+    t = "".join(open(f, errors="replace").read() for f in glob.glob(cfgd + r"\**\*.log", recursive=True) + glob.glob(out + r"\**\*.log", recursive=True))
+    return {k: t.count("lens drew " + k) for k in ("Panel", "Card", "Bar", "Dock")}
+cycle = "import tkinter as t,sys\nr=t.Tk();r.overrideredirect(True);r.geometry('1920x1000+0+60')\nc=['#c0392b','#2980b9','#27ae60','#f1c40f'];n=[0]\ndef step():\n n[0]+=1;r.configure(bg=c[n[0]%4]);r.after(80,step)\n" + "if len(sys.argv)>1: step()\nelse: r.configure(bg='#2980b9')\nr.after(60000,r.destroy);r.mainloop()"
+for name, opening in (("control center", "HarborDockQuickSettings"), ("notification center", "HarborDockCalendar")):
+    for moving in (False, True):
+        out = rf"D:\out\count{opening}{int(moving)}"
+        for f in glob.glob(cfgd + r"\**\*.log", recursive=True): os.remove(f)
+        p = run("after", out)
+        w = subprocess.Popen([sys.executable, "-c", cycle] + (["go"] if moving else [])); time.sleep(2)
+        openpanel(opening); u.SetCursorPos(500, 500); time.sleep(2); a = kinds(out); time.sleep(3); b = kinds(out)
+        print("Z STAT live", name, "behind moving" if moving else "behind still", "pictures drawn in 3 s", {k: b[k] - a[k] for k in b})
+        esc(); w.kill(); stop(p)
