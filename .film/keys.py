@@ -121,8 +121,8 @@ def heard(label, *keys, wait=2.5):
     key("ins", "ctrl", "x", wait=1.2)
     print(f"  HEARD {label:16} | {clip()!r} | focus {focus()}", flush=True)
 def narrator():
-    n = subprocess.Popen([r"C:\Windows\System32\Narrator.exe"], shell=False)
-    time.sleep(12); print("  narrator alive", n.poll() is None, flush=True); snap("narrator-start")
+    os.startfile(r"C:\Windows\System32\Narrator.exe")
+    time.sleep(12); print("  narrator alive", "Narrator.exe" in subprocess.run("tasklist", capture_output=True, text=True).stdout, flush=True); snap("narrator-start")
     away(); heard("Win+T", "win", "t"); heard("tab", "tab"); heard("tab", "tab"); heard("F6", "f6")
     if until("Quick settings"):
         heard("on quick button"); heard("open quick", "enter"); heard("tab", "tab"); heard("tab", "tab")
@@ -132,8 +132,11 @@ def narrator():
         heard("esc", "esc")
     subprocess.run("taskkill /F /IM Narrator.exe", shell=True, capture_output=True)
 top = dict(desktop_widgets=["clock-small@300,200", "weather-medium@600,200"])
-def liquid():
-    control_center("liquid"); dock_moves("liquid"); center_shapes(); volume()
-section("liquid", top, liquid)
-section("board", dict(LOOKS["board"], desktop_widgets=top["desktop_widgets"]), lambda: (control_center("board"), dock_moves("board"), away(), press("Win+T", "win", "t", wait=1.2), press("F6", "f6", wait=1), snap("board-desktop-ring")))
+def widgets():
+    away(); press("Win+T", "win", "t", wait=1.5)
+    for label, keys in (("Weather", ("right", "left", "left", "right")), ("Resources", ("right", "right", "left", "left"))):
+        if until(label):
+            for n, way in enumerate(keys):
+                press("ctrl+" + way, "ctrl", way, wait=2.5); print("  NOW", names()[:8], flush=True); snap(f"{label}-{n}", (480, 960, 1440, 1080))
+section("board", LOOKS["board"], widgets)
 section("narrator", {}, narrator)
