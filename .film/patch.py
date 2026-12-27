@@ -55,3 +55,7 @@ sub("src/dock/tray.rs", "        self.draw_status_now();\n        self.place_len
             }
         }
 """)
+
+sub("src/quick.rs", "pub fn close() {\n", "pub fn close() {\n    " + note('"close {}\\n", ' + NOW) + "\n")
+sub("src/quick.rs", "        c.editing = false;\n", "        " + note('"open {}\\n", ' + NOW) + "\n        c.editing = false;\n")
+sub("src/quick.rs", "                self.toggle_editing();\n", "                " + note('"clicked-edit {} {:?}\\n", ' + NOW + ', std::backtrace::Backtrace::disabled().status()') + "\n                self.toggle_editing();\n")

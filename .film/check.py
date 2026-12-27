@@ -46,10 +46,18 @@ def panel_report(tag):
         print("MODES", tag, sorted({(r[2], r[5], r[6]) for r in rows}), flush=True)
         print("PANEL", tag, "frames", len(rows), "bottoms", sorted({int(r[3]) for r in rows}), "top", min(tops), max(tops), "scales", sorted({r[4] for r in rows})[:6], flush=True)
     if os.path.exists(r"D:\t.txt"): os.remove(r"D:\t.txt")
-def run(tag, do):
+def events(tag):
+    if os.path.exists(r"D:\t.txt"):
+        print("EVENTS", tag, int(time.time() * 1000) % 1000000, [(l.split()[0], int(l.split()[1]) % 1000000) for l in open(r"D:\t.txt") if l.split()[0] in ("toggle", "open", "close", "clicked-edit")], flush=True)
+def editing():
+    return any(l.startswith("state|1|") for l in open(r"D:\qs.txt"))
+def run(tag, do, edit=False):
     try:
+        events("before " + tag); state("before " + tag)
         if os.path.exists(r"D:\t.txt"): os.remove(r"D:\t.txt")
-        filmed(tag, do, 1.0); panel_report(tag); state(tag)
+        if edit and not editing():
+            print("REOPENED EDIT", tag, flush=True); click(qs("edit")); time.sleep(1.5); os.remove(r"D:\t.txt")
+        filmed(tag, do, 1.0); events(tag); panel_report(tag); state(tag)
     except Exception:
         traceback.print_exc(); u.mouse_event(4, 0, 0, 0, 0)
     time.sleep(.8)
@@ -68,9 +76,9 @@ for W, Hh in ((1920, 1080), (1280, 720)):
             grips = [k[2:] for k in where() if k.startswith("g:t:")]
             tile = "t:Mute" if "t:Mute" in grips else grips[-1]
             print("TILE", tag, tile, grips, flush=True)
-            run(f"{tag}-2bigger", lambda: pulls(tile, [(130, 130, .9, .4)]))
-            run(f"{tag}-3smaller", lambda: pulls(tile, [(-150, -110, .7, .4)]))
-            run(f"{tag}-4back", lambda: pulls(tile, [(130, 130, .15, .08), (0, 0, .15, .4)]))
+            run(f"{tag}-2bigger", lambda: pulls(tile, [(130, 130, .9, .4)]), True)
+            run(f"{tag}-3smaller", lambda: pulls(tile, [(-150, -110, .7, .4)]), True)
+            run(f"{tag}-4back", lambda: pulls(tile, [(130, 130, .15, .08), (0, 0, .15, .4)]), True)
             run(f"{tag}-5twice", twice)
             run(f"{tag}-6done", lambda: click(qs("edit")))
         except Exception: traceback.print_exc()
