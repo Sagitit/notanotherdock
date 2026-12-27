@@ -24,7 +24,7 @@ cbuffer Piece : register(b0)
     // Colour boost, how much bright ground is dimmed (dark glass), how much white is mixed in
     // (light glass), glow along the lit edge.
     float4 tone;
-    // Shadow strength, shadow spread (px), shadow drop (px), unused.
+    // Shadow strength, shadow reach (px), shadow drop (px), unused.
     float4 shade;
     // How much of the sharp picture shows at the very edge, how much in the middle, and whether
     // the window shows it flipped left to right.
@@ -105,7 +105,7 @@ float4 lens(Screen i) : SV_Target
     if (shade.x > 0.0)
     {
         float far = max(rounded(p - mid - float2(0, shade.z), half_, r).z, 0.0);
-        under = shade.x * exp(-far * far / (shade.y * shade.y));
+        under = shade.x * smoothstep(0.0, 1.0, 1.0 - far / shade.y);
     }
     float cover = saturate(0.5 - sd);
     if (cover <= 0.0)

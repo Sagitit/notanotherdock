@@ -69,7 +69,7 @@ struct Optics {
     clear: (f32, f32),
     /// Colour boost, dimming of what's bright, milkiness, edge glow.
     tone: [f32; 4],
-    /// Shadow strength, spread, drop (the last isn't used).
+    /// Shadow strength, reach, drop (the last isn't used).
     shade: [f32; 4],
 }
 
@@ -95,7 +95,10 @@ fn optics(kind: Kind, look: Look, radius: f32, w: f32, h: f32, s: f32) -> Optics
     // would cut it off square. A small piece casts less of one.
     let strength = if kind == Kind::Card { 0.13 * (h / (56.0 * s)).min(1.0) } else { 0.0 };
     let strength = if light { strength * 0.7 } else { strength };
-    Optics { radius, band, thick, sigma, clear, tone, shade: [strength, 10.0 * s, 3.0 * s, 0.0] }
+    // (It has to be gone by the picture's edge, or the edge shows as a square step.)
+    let drop = 3.0 * s;
+    let reach = (margin(kind, s) - drop).max(1.0);
+    Optics { radius, band, thick, sigma, clear, tone, shade: [strength, reach, drop, 0.0] }
 }
 
 /// The room a piece's picture has round it for its shadow (whole pixels).
