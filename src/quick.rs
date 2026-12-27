@@ -135,16 +135,58 @@ struct Resize {
     col: usize,
     row: usize,
     /// Where the corner was taken (DIPs, as laid out then), and that on the screen (pixels):
-    /// the pull is how far the mouse has gone since, however the panel grows meanwhile.
+    /// the pull starts at the pointer even if it missed the centre of the grip.
     grab: (f32, f32),
     at: (f32, f32),
     /// How far the mouse has pulled (DIPs): the corner goes with it.
     pull: (f32, f32),
-    /// The control as it was taken (DIPs), and the panel's top and height then (pixels). While
-    /// the corner is held the panel stays by its top, so nothing above moves under the mouse.
+    /// Keep the starting rectangle and row count until release.
     start: D2D_RECT_F,
-    top: i32,
-    tall: i32,
+    rows: f32,
+}
+
+// Even a smaller preview must leave the sliders in place.
+fn grid_end(soft: bool, held: Option<Resize>, rows: impl FnOnce() -> f32) -> f32 {
+    let rows = held.map_or_else(rows, |h| h.rows);
+    if soft { soft::TOP + rows * soft::STEP - 4.0 } else { TILE_Y + rows * PITCH }
+}
+
+// Fade the whole control before its words meet the one above it.
+fn uncovered(held: Option<(Item, D2D_RECT_F)>, item: Option<Item>, r: D2D_RECT_F) -> f32 {
+    let Some((_, over)) = held.filter(|h| Some(h.0) != item) else { return 1.0 };
+    let across = (r.right.min(over.right) - r.left.max(over.left)).max(0.0);
+    let down = (r.bottom.min(over.bottom) - r.top.max(over.top)).max(0.0);
+    let area = ((r.right - r.left) * (r.bottom - r.top)).max(1.0);
+    1.0 - (across * down / area / 0.3).clamp(0.0, 1.0)
+}
+
+#[derive(Clone, Copy)]
+struct Plate {
+    from: RECT,
+    to: RECT,
+    old_scale: f32,
+    scale: f32,
+    progress: f32,
+}
+
+impl Plate {
+    fn at(self, t: f32) -> (RECT, f32) {
+        let mix = |a: i32, b: i32| a + ((b - a) as f32 * t).round() as i32;
+        let (a, b) = (self.from, self.to);
+        let r = RECT {
+            left: mix(a.left, b.left), right: mix(a.right, b.right),
+            top: mix(a.top, b.top), bottom: mix(a.bottom, b.bottom),
+        };
+        (r, self.old_scale + (self.scale - self.old_scale) * t)
+    }
+}
+
+fn above_dock(left: i32, bottom: i32, width: i32, height: i32) -> RECT {
+    RECT { left, top: bottom - height, right: left + width, bottom }
+}
+
+fn envelope(a: RECT, b: RECT) -> RECT {
+    RECT { left: a.left.min(b.left), right: a.right.max(b.right), top: a.top.min(b.top), bottom: a.bottom.max(b.bottom) }
 }
 
 /// What the helper thread found out.
@@ -658,8 +700,7 @@ struct Quick {
     win_sizes: crate::tiles::WindowsSizes,
     // The neighbours make room without changing the saved size.
     preview: Option<Size>,
-    pull_pending: bool,
-    panel_pending: Cell<bool>,
+    pull_pending: Cell<bool>,
     ignore_release: bool,
     resizing: Option<Resize>,
     /// A corner was just let go: it's all drawn until everything has arrived, so that the words
@@ -681,7 +722,6 @@ struct Quick {
     dock_top: i32,
     monitor: isize,
     s: f32,
-    fitted: bool,
     /// Sliders laid out (brightness only when the monitor answers).
     sliders: Vec<Slider>,
     /// Last sound level drawn (to notice changes made elsewhere).
@@ -694,12 +734,9 @@ struct Quick {
     edit_t: f32,
     /// Changing into or out of choosing tiles: since when, and from where.
     edit_anim: Option<(std::time::Instant, f32)>,
-    /// How much of the "Add" section the picture is laid out with (all of it while changing).
+    /// How much room is open for the controls to add.
     add_open: f32,
-    /// Cuts the picture's top part off above the sliders while the panel changes size.
-    cut: InsetClip,
-    /// The picture's bottom part (sliders and footer), on the panel's bottom while it changes.
-    lower: SpriteVisual,
+    plate: Option<Plate>,
     open: bool,
     /// The power menu is up over it (it stays open meanwhile).
     menu_up: bool,
@@ -709,7 +746,7 @@ struct Quick {
     /// pixels, in the new layout), and since when.
     moves: Vec<(Item, D2D_RECT_F)>,
     move_anim: Option<std::time::Instant>,
-    /// The panel is changing height with them (its picture is held by the bottom meanwhile).
+    /// Keep the loose glass aligned until its tiles land.
     move_grows: bool,
     /// Where the "Add" heading started from as they glide (window pixels, new layout).
     add_from: Option<f32>,
@@ -1044,29 +1081,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
         let sprite = c.CreateSpriteVisual().ok()?;
         let _ = sprite.SetBrush(&brush);
         let _ = sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0));
-        // While the panel changes size for choosing tiles, the top of the picture rides on the
-        // panel's top (cut off above the sliders) and its bottom, the sliders and footer, on
-        // the panel's bottom: the compositor moves them every frame the screen shows.
-        let cut = c.CreateInsetClip().ok()?;
-        let _ = sprite.SetClip(&cut);
         panel.Children().ok()?.InsertAtTop(&sprite).ok()?;
-        let lower_brush = c.CreateSurfaceBrushWithSurface(&surface).ok()?;
-        let _ = lower_brush.SetStretch(CompositionStretch::None);
-        let _ = lower_brush.SetHorizontalAlignmentRatio(0.0);
-        let _ = lower_brush.SetVerticalAlignmentRatio(1.0);
-        let lower = c.CreateSpriteVisual().ok()?;
-        let _ = lower.SetBrush(&lower_brush);
-        let _ = lower.SetIsVisible(false);
-        if let Ok(ex) = c.CreateExpressionAnimationWithExpression(&HSTRING::from("Vector3(0, p.Size.Y - this.Target.Size.Y, 0)")) {
-            let _ = ex.SetReferenceParameter(&HSTRING::from("p"), &panel);
-            let _ = lower.StartAnimation(&HSTRING::from("Offset"), &ex);
-        }
-        // It fades with the rest of the contents.
-        if let Ok(ex) = c.CreateExpressionAnimationWithExpression(&HSTRING::from("s.Opacity")) {
-            let _ = ex.SetReferenceParameter(&HSTRING::from("s"), &sprite);
-            let _ = lower.StartAnimation(&HSTRING::from("Opacity"), &ex);
-        }
-        panel.Children().ok()?.InsertAtTop(&lower).ok()?;
         // Over that, the controls while they glide, each on a picture of its own.
         let glide_layer = c.CreateContainerVisual().ok()?;
         let _ = glide_layer.SetIsVisible(false);
@@ -1085,8 +1100,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             panel,
             content: sprite,
             brush,
-            cut,
-            lower,
+            plate: None,
             surface,
             stage,
             from: RECT::default(),
@@ -1099,8 +1113,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             arranged: crate::tiles::Layout::default(),
             win_sizes: Default::default(),
             preview: None,
-            pull_pending: false,
-            panel_pending: Cell::new(false),
+            pull_pending: Cell::new(false),
             ignore_release: false,
             resizing: None,
             settling: false,
@@ -1115,7 +1128,6 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             dock_top: 0,
             monitor: 0,
             s: 1.0,
-            fitted: false,
             sliders: Vec::new(),
             volume: None,
             tiles: Vec::new(),
@@ -1277,23 +1289,25 @@ impl Quick {
         crate::status::battery_now().filter(|_| self.opts.battery)
     }
 
-    /// Where the "Add" section starts (while editing).
-    fn spares_y(&self) -> f32 {
-        if self.soft {
-            // (`sliders_y` leaves 4 more.)
-            return soft::TOP + self.soft_rows() * soft::STEP - 4.0;
-        }
-        let rows = self.win_grid().iter().map(|x| windows_grid::position(x.1).1 + x.2.cells().1).max().unwrap_or(0);
-        TILE_Y + rows as f32 * PITCH
+    fn grid_rows(&self) -> f32 {
+        if self.soft { self.soft_rows() } else { windows_grid::rows(&self.win_grid()) }
     }
 
-    /// How tall the "Add" section is, fully open.
+    fn spares_y(&self) -> f32 {
+        grid_end(self.soft, self.resizing, || self.grid_rows())
+    }
+
     fn add_h(&self) -> f32 {
         let n = if self.soft { self.spare_items().len() } else { self.spares().len() };
         ADD_H + if self.soft { soft::spare_rows(n) } else { Self::rows(n) * PITCH }
     }
 
     fn sliders_y(&self) -> f32 {
+        if self.plate.is_some() {
+            // Count back from the visible foot so a partial row never pushes a slider out.
+            let r = self.stage.panel();
+            return (r.bottom - r.top) as f32 / self.s - FOOT_H - SLIDER_PAD - self.slider_h() * self.sliders.len() as f32;
+        }
         self.spares_y() + self.add_h() * self.add_open + if self.soft { 4.0 } else { SLIDER_PAD } + self.low_from * (1.0 - self.moved())
     }
 
@@ -1349,6 +1363,10 @@ impl Quick {
     /// holds the island it grows from (and room for brightness sliders, which can turn up just
     /// after it opens). Returns true if the window moved.
     fn layout(&mut self) -> bool {
+        self.layout_from(None)
+    }
+
+    fn layout_from(&mut self, old: Option<RECT>) -> bool {
         self.soft = crate::settings::soft_look();
         self.sliders = self.wanted_sliders();
         let have = self.sliders.iter().filter(|s| matches!(s, Slider::Brightness(_))).count();
@@ -1365,13 +1383,14 @@ impl Quick {
             let bottom = (self.dock_top.min(screen.bottom) - (10.0 * dpi).round() as i32).max(screen.top + 1);
             let tall = self.height().max(self.hold);
             self.s = panel_scale(dpi, width, height, self.width(), tall);
-            self.fitted = self.s < dpi;
             let s = self.s;
             let (w, h) = ((self.width() * s).round().max(1.0) as i32, (tall * s).round().max(1.0) as i32);
             let centre = (self.zone.left + self.zone.right) / 2;
             let x = crate::gfx::fit(centre - w / 2, screen.left + margin, screen.right - w - margin);
-            let panel = RECT { left: x, top: bottom - h, right: x + w, bottom };
-            let mut panel = crate::dock::flyout_rect(self.zone, self.dock_top, screen, (10. * s) as i32, panel);
+            let panel = above_dock(x, bottom, w, h);
+            // A fitted panel still hangs from the same point on the bar.
+            let gap = if self.soft { s } else { dpi };
+            let mut panel = crate::dock::flyout_rect(self.zone, self.dock_top, screen, (10. * gap) as i32, panel);
             self.stage.loose = self.soft;
             self.down = crate::dock::opens_down(self.zone, self.dock_top, screen);
             self.stage.lift = self.soft && !self.down;
@@ -1384,10 +1403,6 @@ impl Quick {
                 let left = if crate::lang::rtl() { screen.left } else { screen.right - w };
                 panel = RECT { left, top, right: left + w, bottom: top + h };
             }
-            // A corner is held: the panel keeps its top (it settles above the dock on release).
-            if let Some(held) = self.resizing.filter(|_| !self.down) {
-                panel = RECT { top: held.top, bottom: held.top + h, ..panel };
-            }
             let spare = (self.slider_h() * may_come as f32 * s).round() as i32;
             // And room for the "Add" section to open in without moving the window.
             let adding = (self.add_h() * (1.0 - self.add_open) * s).round() as i32;
@@ -1397,11 +1412,12 @@ impl Quick {
             let room = if crate::dock::opens_down(self.zone, self.dock_top, screen) {
                 RECT { bottom: panel.bottom + spare + adding + grow, ..panel }
             } else {
-                // (Below too: rows added by a held corner go down until it's let go. The same
-                // for as long as it's held, so the window stays where it is.)
-                let bottom = self.resizing.map_or(panel.bottom, |held| held.top + held.tall) + grow;
-                RECT { top: panel.top - spare - adding - grow, bottom, ..panel }
+                // (Below too: a held corner can be pulled past the panel.)
+                RECT { top: panel.top - spare - adding - grow, bottom: panel.bottom + grow, ..panel }
             };
+            // Reserve both ends before drawing. A short final window would cut off the first frame.
+            let bounds = old.map_or(panel, |r| envelope(r, panel));
+            let room = envelope(room, bounds);
             let was = self.stage.panel();
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, room, s);
             if let Some(d) = &mut self.drag {
@@ -1409,7 +1425,10 @@ impl Quick {
                 d.at = (d.at.0 + by.0, d.at.1 + by.1);
                 d.down = (d.down.0 + by.0, d.down.1 + by.1);
             }
-            let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
+            let _ = self.surface.Resize(SizeInt32 { Width: bounds.right - bounds.left, Height: bounds.bottom - bounds.top });
+            if old.is_some() {
+                self.stage.clip_to(self.hwnd, bounds);
+            }
             let (dark, _) = crate::settings::popup_theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
             let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 1.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
@@ -1455,11 +1474,40 @@ impl Quick {
         self.draw();
     }
 
-    /// Into (or out of) choosing tiles. The panel grows (or shrinks) at the top on the
-    /// compositor, at the screen's own frame rate: your tiles ride up on its top and the
-    /// "Add" section opens below them (or closes) above the sliders, which stay put. Meanwhile
-    /// the small touches are redrawn: the "Add" tiles fade, the badges pop and the pencil
-    /// turns into a tick.
+    fn skip_glide(&self) -> bool {
+        if self.soft { crate::motion::still() } else { crate::motion::reduced() }
+    }
+
+    fn start_plate(&mut self, from: RECT, old_scale: f32) {
+        let to = self.stage.panel();
+        self.stage.rest(&self.glass());
+        if from != to || old_scale != self.s {
+            self.plate = Some(Plate { from, to, old_scale, scale: self.s, progress: 0.0 });
+            self.step_plate(0.0);
+        }
+    }
+
+    fn step_plate(&mut self, t: f32) {
+        let Some(plate) = &mut self.plate else { return };
+        plate.progress = t;
+        let (r, scale) = plate.at(t);
+        self.s = scale;
+        if let Some(d) = &mut self.drag {
+            let was = self.stage.panel();
+            d.at.0 += (was.left - r.left) as f32;
+            d.at.1 += (was.top - r.top) as f32;
+        }
+        self.stage.set_panel(r);
+        let (x, y) = self.stage.base();
+        // Move the existing rounded border with the drawing, on the same clock.
+        let _ = self.panel.SetOffset(crate::gfx::v3(x, y, 0.0));
+        let _ = self.panel.SetSize(v2((r.right - r.left) as f32, (r.bottom - r.top) as f32));
+        if t >= 1.0 {
+            self.plate = None;
+            self.stage.clip_to(self.hwnd, r);
+        }
+    }
+
     fn toggle_editing(&mut self) {
         // Pressed again while it's still changing, it turns round from where it is.
         let from = self.edit_t;
@@ -1474,15 +1522,20 @@ impl Quick {
             self.freeze_sizes();
         }
         let old = self.stage.panel();
+        let old_scale = self.s;
         self.editing = !self.editing;
         self.hover = None;
+        if self.skip_glide() {
+            self.relayout();
+            return;
+        }
         self.edit_anim = Some((std::time::Instant::now(), self.edit_t));
         // Should no frame come to finish the change, this does: the badges, the handles and
         // "Done" must show (or go) either way. Ending the change takes the timer with it.
         unsafe { SetTimer(self.hwnd, TIMER_EDIT, edit_ms() as u32 + 100, None) };
         // Laid out with the whole "Add" section while it changes: the panel at its tallest.
-        self.add_open = 1.0;
         if self.soft {
+            self.add_open = 1.0;
             // Nothing's behind the pieces of glass: the panel stays that tall, and they move.
             self.hold = self.height();
             self.layout();
@@ -1495,54 +1548,32 @@ impl Quick {
             self.frames.start(self.hwnd, WM_APP_FRAME);
             return;
         }
-        self.layout();
-        // The slide assumes both sizes use the same scale. On short screens, fit the finished panel directly.
-        if self.fitted {
-            self.relayout();
-            return;
-        }
-        let tall = self.stage.panel();
-        let s = self.s;
-        let short = ((self.height() - self.add_h()) * s).round() as i32;
-        let to = if self.editing {
-            tall
-        } else if self.dock_top <= tall.top {
-            RECT { bottom: tall.top + short, ..tall }
-        } else {
-            RECT { top: tall.bottom - short, ..tall }
-        };
-        // The sliders and footer: the picture's bottom part.
-        let lower = ((self.height() - (self.sliders_y() - 4.0)) * s).round();
-        let _ = self.lower.SetSize(v2((tall.right - tall.left) as f32, lower));
-        let _ = self.lower.SetIsVisible(true);
-        let _ = self.cut.SetBottomInset(lower);
-        self.stage.set_panel(to);
-        self.stage.clip_to(self.hwnd, tall);
-        self.stage.slide(&self.gfx.compositor, &self.glass(), old, edit_ms() as u32);
-        // Its small touches are redrawn every frame the screen shows.
-        self.frames.start(self.hwnd, WM_APP_FRAME);
+        self.add_open = if self.editing { 1.0 } else { 0.0 };
+        self.layout_from(Some(old));
+        self.start_plate(old, old_scale);
+        self.add_open = from;
         self.draw();
+        self.edit_anim = Some((std::time::Instant::now(), from));
+        self.frames.start(self.hwnd, WM_APP_FRAME);
     }
 
     /// A frame of the screen while something moves.
     fn on_frame(&mut self) {
-        let panel_pending = self.panel_pending.replace(false);
-        if let Some(held) = self.resizing.filter(|_| !self.soft && (self.pull_pending || panel_pending)) {
-            self.pull_pending = false;
+        if let Some(held) = self.resizing.filter(|_| !self.soft && self.pull_pending.get()) {
+            self.pull_pending.set(false);
             let size = held.win_size(self.preview);
             if self.preview != Some(size) {
-                self.move_tiles(|q| q.preview = Some(size));
-                return;
-            }
-            if self.move_anim.is_none() && !self.moves_on.borrow().busy() && !self.was_moving {
-                // Once the panel has a hole for it, only the carried surface changes.
-                if let Some((hit, item, _)) = self.held_at.get().filter(|x| !panel_pending && x.1 == held.item) {
-                    self.held_at.set(Some((hit, item, self.scaled(held.win_rect()))));
-                    let _ = self.paint_win_held();
-                } else {
-                    self.render();
+                let previous = self.preview.replace(size);
+                let fits = held.fits(self.grid_rows());
+                self.preview = previous;
+                if fits {
+                    self.move_tiles(|q| q.preview = Some(size));
+                    return;
                 }
-                return;
+            }
+            // Coverage changes even when the grid stays put.
+            if self.move_anim.is_none() {
+                self.render();
             }
         }
         if self.edit_anim.is_some() {
@@ -1551,6 +1582,7 @@ impl Quick {
         let gliding = self.move_anim.is_some();
         if let Some(since) = self.move_anim {
             if since.elapsed().as_secs_f32() * 1000.0 >= tile_ms() {
+                self.step_plate(1.0);
                 self.finish_moves();
                 if self.open {
                     if self.soft {
@@ -1558,6 +1590,8 @@ impl Quick {
                     }
                     self.stage.rest(&self.glass());
                 }
+            } else if self.plate.is_some() {
+                self.step_plate(self.move_progress());
             }
             self.render();
         }
@@ -1602,10 +1636,12 @@ impl Quick {
         }
     }
 
-    /// Where each tile is drawn now (window pixels), gliding or not, with whether it's one you
-    /// could add.
     /// How far tiles have glided to their new places (0 to 1, eased: quick to start, a soft landing).
     fn moved(&self) -> f32 {
+        self.plate.map_or_else(|| self.move_progress(), |plate| plate.progress)
+    }
+
+    fn move_progress(&self) -> f32 {
         if !self.soft && self.move_anim.is_none() && self.add_from.is_some() {
             return 0.0;
         }
@@ -1639,9 +1675,7 @@ impl Quick {
         all
     }
 
-    /// Changes the tiles (`change`), and has every tile glide from where it is to its new
-    /// place. If the panel changes height with them, it grows or shrinks at its top on the
-    /// compositor, its picture held by the bottom so the sliders stay put.
+    /// Keep the old positions so even a second move starts where the first left off.
     fn move_tiles(&mut self, change: impl FnOnce(&mut Quick)) {
         let before = self.tile_rects();
         let add_before = self.add_y();
@@ -1651,38 +1685,33 @@ impl Quick {
         let was_held = self.resizing.is_some();
         change(self);
         let let_go = was_held && self.resizing.is_none();
-        if self.soft {
-            self.hold = old_h.max(self.height());
-        }
         let previewing = !self.soft && self.resizing.is_some();
-        if !previewing {
-            self.layout();
-        }
-        let s = self.s;
-        if !self.soft && (previewing || self.settling) && crate::motion::reduced() {
+        if self.skip_glide() {
             self.dropped = None;
             self.finish_moves();
+            if !previewing {
+                self.layout();
+            }
             self.stage.rest(&self.glass());
             self.render();
             return;
         }
-        if s != old_scale && (self.soft || !let_go) {
-            if !self.soft {
-                self.dropped = None;
-                self.finish_moves();
-            }
-            self.hold = 0.0;
+        if self.soft {
+            self.hold = old_h.max(self.height());
             self.layout();
-            self.stage.rest(&self.glass());
-            self.draw();
-            return;
+            if self.s != old_scale {
+                self.hold = 0.0;
+                self.layout();
+                self.stage.rest(&self.glass());
+                self.draw();
+                return;
+            }
+        } else if !previewing {
+            self.layout_from(Some(old_panel));
         }
-        // The new picture is held by its bottom: the old places, moved by the change in height.
-        // (The soft look's isn't: its pieces move by themselves, from the top.)
         let panel = self.stage.panel();
-        // The carried surface uses screen coordinates even while the panel slides.
-        let shift = if let_go { old_panel.top as f32 - (panel.top as f32 + self.lift()) } else { 0.0 };
-        let dy = if self.soft { shift } else { (panel.bottom - panel.top - (old_panel.bottom - old_panel.top)) as f32 };
+        // Windows tiles ride on the plate. Loose glass needs the screen offset itself.
+        let dy = if self.soft && let_go { old_panel.top as f32 - (panel.top as f32 + self.lift()) } else { 0.0 };
         let now = self.tile_rects();
         self.moves = now
             .iter()
@@ -1696,40 +1725,31 @@ impl Quick {
             // (This one glides from where it was dropped, whether or not its place changed.)
             self.moves.retain(|(t, _)| *t != dropped.0);
             let r = dropped.1;
-            let dx = if !let_go || self.soft { 0.0 } else if crate::gfx::is_mirrored(self.hwnd) {
-                (panel.right - old_panel.right) as f32
-            } else {
-                (old_panel.left - panel.left) as f32
-            };
-            self.moves.push((dropped.0, D2D_RECT_F { left: r.left + dx, right: r.right + dx, top: r.top + shift, bottom: r.bottom + shift }));
+            self.moves.push((dropped.0, D2D_RECT_F { top: r.top + dy, bottom: r.bottom + dy, ..r }));
         }
         self.add_from = Some(add_before + dy);
-        self.move_grows = dy != 0.0 || (!self.soft && panel != old_panel);
-        if self.move_grows {
-            let _ = self.brush.SetVerticalAlignmentRatio(1.0);
-            if self.soft {
+        if self.soft {
+            self.move_grows = dy != 0.0;
+            if self.move_grows {
+                let _ = self.brush.SetVerticalAlignmentRatio(1.0);
                 self.stage.slide(&self.gfx.compositor, &self.glass(), old_panel, tile_ms() as u32);
             }
-        }
-        if previewing || self.soft {
-            self.low_from = old_sliders - self.sliders_y() + shift / s;
-        }
-        if self.soft {
+            self.low_from = old_sliders - self.sliders_y() + dy / self.s;
             self.stage.rest(&self.glass());
             self.move_anim = Some(std::time::Instant::now());
+        } else if !previewing {
+            self.start_plate(old_panel, old_scale);
         }
         self.frames.start(self.hwnd, WM_APP_FRAME);
         self.glide.borrow_mut().stale = true;
         self.render();
-        if self.move_grows && !self.soft {
-            self.stage.slide(&self.gfx.compositor, &self.glass(), old_panel, tile_ms() as u32);
-        }
         // (Making those pictures takes a moment: timed from here, its start isn't skipped.)
         self.move_anim = Some(std::time::Instant::now());
     }
 
     /// Tiles on the move are put where they're going (the caller draws).
     fn finish_moves(&mut self) {
+        self.plate = None;
         self.moves.clear();
         self.move_anim = None;
         self.settling = false;
@@ -1845,8 +1865,8 @@ impl Quick {
             held.pull = pull;
         }
         if !self.soft {
-            if held.pull != pull && !self.pull_pending {
-                self.pull_pending = true;
+            if held.pull != pull && !self.pull_pending.get() {
+                self.pull_pending.set(true);
                 self.frames.start(self.hwnd, WM_APP_FRAME);
             }
             return;
@@ -1854,7 +1874,15 @@ impl Quick {
         let now = self.place_of(held.item).1;
         let from = soft::cell((held.col, held.row), Size::Small);
         let size = soft::pulled(held.item, p, (from.left, from.top), held.col, now, soft::ROOM);
-        if size != now {
+        // (Only as far as they can without another row: nothing under the controls moves
+        // while the corner is held. What it grows over until then makes way under it.)
+        let fits = size != now && {
+            self.arranged.set(held.item, size);
+            let rows = self.soft_rows();
+            self.arranged.set(held.item, now);
+            held.fits(rows)
+        };
+        if fits {
             // The others make room as it nears the next size.
             self.move_tiles(|q| q.arranged.set(held.item, size));
         } else if held.pull != pull {
@@ -1899,13 +1927,11 @@ impl Quick {
         let Some((since, from)) = self.edit_anim else { return };
         let to = if self.editing { 1.0 } else { 0.0 };
         let t = (since.elapsed().as_secs_f32() * 1000.0 / edit_ms()).min(1.0);
-        // The loose pieces start and land softly; the Windows look's small touches keep step
-        // with its sliding panel, quick to start.
+        // Keep the badges in step with the moving edge.
         let eased = if self.soft { spring(t) } else { 1.0 - (1.0 - t).powi(3) };
         self.edit_t = from + (to - from) * eased;
-        if self.soft {
-            self.add_open = self.edit_t;
-        }
+        self.add_open = self.edit_t;
+        self.step_plate(eased);
         if t >= 1.0 {
             self.relayout();
         } else {
@@ -1924,8 +1950,7 @@ impl Quick {
         self.add_open = if self.editing { 1.0 } else { 0.0 };
         self.edit_t = self.add_open;
         self.hold = 0.0;
-        let _ = self.lower.SetIsVisible(false);
-        let _ = self.cut.SetBottomInset(0.0);
+        self.plate = None;
     }
 
     // ---- geometry (window pixels)
@@ -2148,7 +2173,7 @@ impl Quick {
     /// Draws it all again: something on it changed.
     fn draw(&self) {
         if !self.soft && self.resizing.is_some() {
-            self.panel_pending.set(true);
+            self.pull_pending.set(true);
             self.frames.start(self.hwnd, WM_APP_FRAME);
             return;
         }
@@ -2191,7 +2216,16 @@ impl Quick {
             return Ok(());
         };
         let (w, h) = self.win_held_size(r);
-        self.held_surface.Resize(SizeInt32 { Width: w, Height: h })?;
+        // Reserve the whole return trip before its clock starts.
+        if self.returning.is_none() || self.move_anim.is_none() {
+            let size = if self.returning.is_some() {
+                let scale = self.plate.map_or(self.s, |p| p.old_scale.max(p.scale));
+                windows_grid::carry_size(scale)
+            } else {
+                SizeInt32 { Width: w, Height: h }
+            };
+            self.held_surface.Resize(size)?;
+        }
         self.paint_on(&self.held_surface, true, Some((hit, tile, r)))?;
         self.show_win_held(r, (w, h));
         Ok(())
@@ -2294,19 +2328,25 @@ impl Quick {
                     Some((hit, tile, _)) => vec![(hit, tile)],
                     None => self.visible_tiles().map(|(i, tile)| (Hit::Tile(i), tile)).collect(),
                 };
+                let rects = if only.is_none() { self.tile_rects() } else { Vec::new() };
+                // Let covered words return as the released tile clears them.
+                let held = self.resizing.map(|h| (h.item, self.scaled(h.win_rect()))).or_else(|| {
+                    let item = self.returning.filter(|_| self.settling)?;
+                    rects.iter().find(|x| x.0 == item).map(|x| (item, x.1))
+                });
                 if et > 0.0 && only.is_none() {
                     let spares = self.spares();
                     cells.extend(spares.iter().enumerate().map(|(i, &t)| (Hit::Spare(i), t)));
                     let ay = self.add_y();
-                    in_add(&mut || {
+                    let shows = uncovered(held, None, D2D_RECT_F { left: SIDE * s, top: ay, right: (SIDE + 130.0) * s, bottom: ay + ADD_H * s });
+                    in_add(&mut || faded(shows, &mut || {
                         ctx.FillRectangle(&D2D_RECT_F { left: SIDE * s, top: ay + 4.0 * s, right: (W - SIDE) * s, bottom: ay + 4.0 * s + 1.0 }, &brush(0.1)?);
                         let title = if spares.is_empty() { crate::lang::t("All tiles are shown") } else { crate::lang::t("Add") };
                         text(title, D2D_RECT_F { left: SIDE * s, top: ay + 6.0 * s, right: (W - SIDE) * s, bottom: ay + ADD_H * s }, 12.0, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6)?.cast()?, ui)
-                    })?;
+                    }))?;
                 }
                 // Where each tile is now (gliding to a new place, or held by the mouse: that one
                 // is drawn last, over the others, lifted a little with a shadow).
-                let rects = if only.is_none() { self.tile_rects() } else { Vec::new() };
                 let dragged = self.drag.filter(|d| d.started);
                 cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.item == Item::Tile(*t)));
                 for (hit, tile) in cells {
@@ -2339,7 +2379,10 @@ impl Quick {
                         let base = if dark { D2D1_COLOR_F { r: 0.17, g: 0.17, b: 0.18, a: 0.97 } } else { D2D1_COLOR_F { r: 0.95, g: 0.95, b: 0.96, a: 0.97 } };
                         ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: card, radiusX: tile_r + 1.0 * s, radiusY: tile_r + 1.0 * s }, &ctx.CreateSolidColorBrush(&base, None)?);
                     }
-                    let shown = |draw: &mut dyn FnMut() -> Result<()>| -> Result<()> { if spare { in_add(draw) } else { draw() } };
+                    let shows = uncovered(held, Some(Item::Tile(tile)), r);
+                    let shown = |draw: &mut dyn FnMut() -> Result<()>| {
+                        faded(shows, &mut || if spare { in_add(draw) } else { draw() })
+                    };
                     shown(&mut || {
                     let power_mode = if tile == Tile::PowerMode { self.power_mode.map(|p| p.mode) } else { None };
                     let (glyph, label, state): (Option<&str>, String, Option<bool>) = match tile {
@@ -2653,15 +2696,15 @@ impl Quick {
                 // where it started is back to the size it was.
                 let grab = (r.right - 8.0, r.bottom - 8.0);
                 let at = (panel.left as f32 + x, panel.top as f32 + y);
-                let tall = panel.bottom - panel.top;
+                let rows = self.grid_rows();
                 let (col, row) = if self.soft {
                     (place(r.left, first.left), place(r.top, first.top))
                 } else {
                     self.preview = Some(size);
-                    self.pull_pending = false;
+                    self.pull_pending.set(false);
                     windows_grid::position(r)
                 };
-                self.resizing = Some(Resize { item, col, row, grab, at, pull: (0.0, 0.0), start: r, top: panel.top, tall });
+                self.resizing = Some(Resize { item, col, row, grab, at, pull: (0.0, 0.0), start: r, rows });
                 unsafe {
                     let _ = SetCapture(self.hwnd);
                 }
@@ -2829,6 +2872,30 @@ mod tile_tests {
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
     #[test]
+    fn plate_keeps_its_anchor_in_both_directions() {
+        let small = above_dock(60, 800, 360, 550);
+        for down in [false, true] {
+            let big = if down { RECT { bottom: 896, ..small } } else { RECT { top: 154, ..small } };
+            for (from, to) in [(small, big), (big, small)] {
+                let plate = Plate { from, to, old_scale: 1.0, scale: 1.0, progress: 0.0 };
+                assert_eq!(plate.at(0.0).0, from);
+                assert_eq!(plate.at(1.0).0, to);
+                let mid = plate.at(0.5).0;
+                assert_eq!(mid.bottom - mid.top, 598);
+                for frame in 0..=60 {
+                    let r = plate.at(spring(frame as f32 / 60.0)).0;
+                    assert_eq!(envelope(big, r), big);
+                    if down {
+                        assert_eq!(r.top, small.top);
+                    } else {
+                        assert_eq!(r.bottom, small.bottom);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn panel_fits_the_high_dpi_edit_layout_above_the_dock() {
         let scale = panel_scale(1.5, 1200, 923, W, 648.0);
         assert!((648.0 * scale).round() <= 923.0);
@@ -2849,7 +2916,8 @@ mod tile_tests {
         let normal_scale = panel.s;
 
         panel.toggle_editing();
-        assert!(panel.fitted && panel.edit_anim.is_none());
+        panel.relayout();
+        assert!(panel.s < normal_scale);
         assert!(panel.stage.panel().top >= screen.top);
         let r = panel.rect(Hit::Spare(panel.spares().len() - 1));
         assert_eq!(panel.hit((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0), Some(Hit::Spare(panel.spares().len() - 1)));
@@ -2857,6 +2925,7 @@ mod tile_tests {
         panel.paint(true).unwrap();
 
         panel.toggle_editing();
+        panel.relayout();
         assert_eq!(panel.s, normal_scale);
         let _ = unsafe { DestroyWindow(panel.hwnd) };
     }

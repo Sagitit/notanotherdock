@@ -35,7 +35,22 @@ fn dimensions(r: D2D_RECT_F) -> (f32, f32) {
     (r.right - r.left, r.bottom - r.top)
 }
 
+pub(super) fn rows(grid: &[(Item, D2D_RECT_F, Size)]) -> f32 {
+    grid.iter().map(|x| position(x.1).1 + x.2.cells().1).max().unwrap_or(0) as f32
+}
+
+pub(super) fn carry_size(scale: f32) -> SizeInt32 {
+    let (w, h) = dimensions(cell((0, 0), Size::Large));
+    let margin = 2.0 * (12.0 * scale).ceil();
+    let pixels = |dips: f32| ((dips + soft::GIVE_MOST) * scale + margin).ceil() as i32;
+    SizeInt32 { Width: pixels(w), Height: pixels(h + LABEL_H) }
+}
+
 impl Resize {
+    pub(super) fn fits(self, rows: f32) -> bool {
+        rows <= self.rows
+    }
+
     fn extent(self) -> (f32, f32) {
         let (w, h) = dimensions(self.start);
         (w + self.pull.0, h + self.pull.1)
@@ -70,8 +85,7 @@ impl Resize {
 impl Quick {
     pub(super) fn clear_preview(&mut self) {
         self.preview = None;
-        self.pull_pending = false;
-        self.panel_pending.set(false);
+        self.pull_pending.set(false);
     }
 
     pub(super) fn win_grid(&self) -> Vec<(Item, D2D_RECT_F, Size)> {
@@ -181,6 +195,52 @@ mod tests {
     use Size::{Small, Medium, Large};
 
     #[test]
+    fn a_held_corner_never_moves_the_panel_or_the_slider() {
+        let mut grip = held((STEP, PITCH));
+        grip.rows = 2.0;
+        for soft in [false, true] {
+            let panel = |held, rows| {
+                let h = grid_end(soft, held, || rows) + ADD_H + PITCH + SLIDER_H + FOOT_H;
+                above_dock(10, 900, 360, h as i32)
+            };
+            let before = panel(None, grip.rows);
+            for rows in [1.0, 3.0] {
+                assert_eq!(panel(Some(grip), rows), before);
+                let after = panel(None, rows);
+                assert_ne!(after.top, before.top);
+                assert_eq!(after.bottom, before.bottom);
+            }
+        }
+    }
+
+    #[test]
+    fn neighbours_move_only_if_they_fit_the_original_rows() {
+        let mut items = [(Item::Tile(Tile::Wifi), Small), (Item::Tile(Tile::Mute), Small), (Item::Tile(Tile::Cast), Small)];
+        let mut grip = held((STEP, 0.0));
+        grip.col = 0;
+        grip.start = cell((0, 0), Small);
+        grip.rows = rows(&grid(&items, None));
+        let pin = Some((0, 0, 0));
+        items[0].1 = Medium;
+        let roomy = grid(&items[..2], pin);
+        assert!(grip.fits(rows(&roomy)));
+        assert_eq!(position(roomy[1].1), (2, 0));
+        assert!(!grip.fits(rows(&grid(&items, pin))));
+        let neighbour = cell((1, 0), Small);
+        let opacity = |pull| {
+            let over = Resize { pull: (pull, 0.0), ..grip };
+            uncovered(Some((grip.item, over.win_rect())), Some(items[1].0), neighbour)
+        };
+        assert_eq!(opacity(0.0), 1.0);
+        let partial = opacity(TILE_GAP + 12.0);
+        assert!(partial > 0.0 && partial < 1.0);
+        assert_eq!(opacity(STEP), 0.0);
+        assert_eq!(uncovered(Some((grip.item, grip.win_rect())), Some(grip.item), grip.start), 1.0);
+        items[0].1 = Large;
+        assert!(!grip.fits(rows(&grid(&items[..1], pin))));
+    }
+
+    #[test]
     fn small_is_the_original_grid() {
         let items: Vec<_> = crate::tiles::ALL.iter().map(|&t| (Item::Tile(t), Small)).collect();
         for (i, (_, r, _)) in grid(&items, None).into_iter().enumerate() {
@@ -268,7 +328,7 @@ mod tests {
     }
 
     fn held(pull: (f32, f32)) -> Resize {
-        Resize { item: Item::Tile(Tile::Wifi), col: 2, row: 0, grab: (0.0, 0.0), at: (0.0, 0.0), pull, start: cell((2, 0), Small), top: 0, tall: 0 }
+        Resize { item: Item::Tile(Tile::Wifi), col: 2, row: 0, grab: (0.0, 0.0), at: (0.0, 0.0), pull, start: cell((2, 0), Small), rows: 1.0 }
     }
 
     #[test]
