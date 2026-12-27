@@ -5,9 +5,11 @@ src = open(r".film\resize.py").read()
 exec(src[:src.index("def pull(")])
 def key(vk):
     u.keybd_event(vk, 0, 0, 0); time.sleep(.03); u.keybd_event(vk, 0, 2, 0); time.sleep(.12)
+def opens():
+    u.keybd_event(0x11, 0, 0, 0); u.keybd_event(0x20, 0, 0, 0); time.sleep(.03); u.keybd_event(0x20, 0, 2, 0); u.keybd_event(0x11, 0, 2, 0)
 def shoot(tag):
     frames = []; t0 = time.time()
-    click((1689, 17))
+    opens()
     while time.time() - t0 < 2.6:
         frames.append((int((time.time() - t0) * 1000), ImageGrab.grab().resize((640, 360), Image.BICUBIC)))
         time.sleep(.05)
@@ -23,8 +25,8 @@ def shoot(tag):
     send(tag, sheet)
 for which in ("before", "after"):
     for look in ("liquid", "board"):
-        p = start(which, top_bar=True, **LOOKS[look])
-        u.SetCursorPos(1689, 17); shoot(f"{which}-{look}-1first")
+        p = start(which, top_bar=True, search_shortcut="ctrl_space", **LOOKS[look])
+        shoot(f"{which}-{look}-1first")
         time.sleep(1); key(0x41); key(0x53); time.sleep(.8); key(0x1B); key(0x1B); time.sleep(1.5)
         shoot(f"{which}-{look}-2again")
         time.sleep(1); key(0x1B); time.sleep(1)
