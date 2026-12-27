@@ -389,6 +389,11 @@ fn only_the_live_background_of_the_pouring_dock_slows_down() {
     assert_eq!(probe_interval(true, true, || false), PACE);
 }
 
+/// Windows doesn't always say where the screen changed (on Windows 11 24H2 half the changes in
+/// some places went unreported), so a new frame that says nothing about a piece still has it
+/// looked at, only no more often than this.
+const UNTOLD: std::time::Duration = std::time::Duration::from_millis(30);
+
 const TIMER_PROBE: usize = 0x4C51;
 /// A look again for the lenses' sake (a piece still moving, a brightness still settling).
 const TIMER_LENS: usize = 0x4C52;
@@ -411,6 +416,8 @@ struct Probe {
     last: Option<std::time::Instant>,
     /// Something may have changed since the last look.
     due: bool,
+    /// Windows said something changed here.
+    flagged: bool,
 }
 
 impl Probe {
@@ -460,7 +467,7 @@ impl Probe {
         }
         self.asked = Some(std::time::Instant::now());
         self.last = self.asked;
-        self.due = false;
+        (self.due, self.flagged) = (false, false);
         Ok(())
     }
 
@@ -542,12 +549,13 @@ impl Feed {
         all
     }
 
-    /// Marks the pieces `frame` may have changed something behind. (All of them before Windows 11
-    /// 24H2: older Windows doesn't say what changed.)
+    /// Marks the pieces `frame` may have changed something behind: all of them, and as flagged
+    /// those Windows says changed (all before Windows 11 24H2: older Windows doesn't say).
     fn touched(&mut self, frame: &Frame) {
         let changed = frame.DirtyRegions().map(|d| d.into_iter().map(|c| RECT { left: c.X, top: c.Y, right: c.X + c.Width, bottom: c.Y + c.Height }).collect::<Vec<_>>());
         for p in self.probes.values_mut() {
-            p.due |= changed.as_ref().map_or(true, |c| c.iter().any(|c| overlap(c, &p.area)));
+            p.due = true;
+            p.flagged |= changed.as_ref().map_or(true, |c| c.iter().any(|c| overlap(c, &p.area)));
         }
     }
 
@@ -569,7 +577,7 @@ impl Feed {
                 if (p.area.right - p.area.left, p.area.bottom - p.area.top) != (area.right - area.left, area.bottom - area.top) {
                     p.copies = None;
                 }
-                *p = Probe { area, copies: p.copies.take(), last: p.last, due: true, ..Default::default() };
+                *p = Probe { area, copies: p.copies.take(), last: p.last, due: true, flagged: true, ..Default::default() };
                 changed.push(hwnd);
             }
             if self.wall.is_some() {
@@ -583,7 +591,10 @@ impl Feed {
             }
             // A deferred change stays due. The timer below drains it even if the last
             // capture was the final frame of the animation.
-            let interval = || probe_interval(hwnd == self.hwnd, !p.seen.is_empty(), || crate::dock::pour::playing(hwnd));
+            let interval = || {
+                let pace = probe_interval(hwnd == self.hwnd, !p.seen.is_empty(), || crate::dock::pour::playing(hwnd));
+                if p.flagged { pace } else { pace.max(UNTOLD) }
+            };
             if p.due && p.asked.is_none() && p.last.is_none_or(|l| l.elapsed() >= interval())
                 && let Some(screen) = &screen && p.ask(&device, screen).is_err()
             {
