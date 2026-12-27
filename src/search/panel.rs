@@ -1036,6 +1036,7 @@ impl DockSearch {
                 }
             };
             self.stage.set_panel(panel);
+            self.place_lens();
             self.resize();
             // As in Quick Settings, the results travel up with the top of the
             // glass, while the search field stays attached to the bottom.
@@ -1196,6 +1197,18 @@ impl DockSearch {
             self.s.round(),
             edge,
         );
+        self.place_lens();
+    }
+
+    /// In the dock, the results' glass stops short of the field: where its lens is.
+    fn place_lens(&self) {
+        if self.cfg.search.floating {
+            return;
+        }
+        let (x, y) = self.stage.base();
+        let p = self.stage.panel();
+        let h = (p.bottom - p.top) as f32 - ((self.bar_h + GAP) * self.s).round();
+        crate::lens::place(&self.visuals.backdrop, [x, y, (p.right - p.left) as f32, h.max(0.0)]);
     }
 
     /// The gap between the results and the field, while there are results (dock placement).

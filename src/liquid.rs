@@ -108,6 +108,22 @@ pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
     Some(a)
 }
 
+/// The drawing device pop-ups' copies and the lenses are drawn with, once a dock captures.
+pub fn graphics() -> Option<CompositionGraphicsDevice> {
+    DEVICE.with(|d| d.borrow().clone())
+}
+
+/// Has each display's feed look again soon (a piece of glass is new or has moved).
+pub fn nudge() {
+    FEEDS.with(|f| {
+        for h in f.borrow().iter().filter_map(|f| f.try_borrow().ok().map(|f| f.hwnd)) {
+            unsafe {
+                let _ = PostMessageW(HWND(h as *mut _), WM_APP_LIQUID, WPARAM(0), LPARAM(0));
+            }
+        }
+    });
+}
+
 /// A pop-up moved, resized or opened: redraw the pop-ups' copies from the newest frame (the
 /// pop-ups are left out of the capture, so nothing else would tell the dock).
 pub fn refresh() {
@@ -204,6 +220,8 @@ struct Wall {
     /// Read on a thread of its own, which tells the dock window when it's there.
     read: Arc<std::sync::OnceLock<Option<crate::mica::Picture>>>,
     bitmap: std::cell::RefCell<Option<ID2D1Bitmap1>>,
+    /// The same for the lenses' shader.
+    texture: std::cell::RefCell<Option<(ID3D11Device, ID3D11Texture2D)>>,
 }
 
 impl Wall {
@@ -234,7 +252,34 @@ impl Wall {
                 CoUninitialize();
             }
         });
-        Wall { read, bitmap: Default::default() }
+        Wall { read, bitmap: Default::default(), texture: Default::default() }
+    }
+
+    /// The picture as a texture on `device`, for the lenses. A new one puts them all out of date.
+    fn texture(&self, device: &ID3D11Device) -> Option<ID3D11Texture2D> {
+        if let Some((_, t)) = self.texture.borrow().as_ref().filter(|(d, _)| d == device) {
+            return Some(t.clone());
+        }
+        let p = self.read.get()?.as_ref()?;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: p.w,
+            Height: p.h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let data = D3D11_SUBRESOURCE_DATA { pSysMem: p.pixels.as_ptr().cast(), SysMemPitch: p.w * 4, SysMemSlicePitch: 0 };
+        let mut t = None;
+        unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut t)) }.ok()?;
+        let t = t?;
+        *self.texture.borrow_mut() = Some((device.clone(), t.clone()));
+        crate::lens::stale();
+        Some(t)
     }
 
     /// The picture, on the graphics card from its first use on.
@@ -309,6 +354,8 @@ fn only_the_live_background_of_the_pouring_dock_slows_down() {
 }
 
 const TIMER_PROBE: usize = 0x4C51;
+/// A look again for the lenses' sake (a piece still moving, a brightness still settling).
+const TIMER_LENS: usize = 0x4C52;
 /// Compared at an eighth of the size (three halvings), averaged by the graphics card.
 const SHRINK: u32 = 3;
 
@@ -623,6 +670,54 @@ pub fn on_message(hwnd: HWND) {
     if !changed.is_empty() || AREAS.with(|a| a.borrow().values().any(|a| a.wanted.get())) {
         let _ = draw_areas(&f, &changed);
     }
+    let mut again = judge(&f, &feed);
+    // The lenses: of the glass something changed behind, and of pieces that rest somewhere new.
+    if let Some(device) = D3D_DEVICE.with(|d| d.borrow().clone())
+        && let Some(screen) = screen_texture(&f, &device)
+    {
+        again |= crate::lens::paint(&device, &crate::lens::Screen { texture: &screen, monitor: f.monitor }, &changed);
+    }
+    if again {
+        unsafe { SetTimer(HWND(dock as *mut _), TIMER_LENS, 30, Some(probe_again)) };
+    }
+}
+
+/// The display's picture as a texture: the newest frame, or the wallpaper where that's shown.
+fn screen_texture(f: &Feed, device: &ID3D11Device) -> Option<ID3D11Texture2D> {
+    if let Some(wall) = &f.wall {
+        return wall.texture(device);
+    }
+    let access: IDirect3DDxgiInterfaceAccess = f.last.as_ref()?.Surface().ok()?.cast().ok()?;
+    unsafe { access.GetInterface::<ID3D11Texture2D>() }.ok()
+}
+
+/// Tells the lenses how bright what's behind the main dock is (see `lens::judge`). True while
+/// it's worth another look soon.
+fn judge(f: &Feed, feed: &std::rc::Rc<std::cell::RefCell<Feed>>) -> bool {
+    if !FEEDS.with(|all| all.borrow().first().is_some_and(|first| std::rc::Rc::ptr_eq(first, feed))) {
+        return false;
+    }
+    let brightness = match &f.wall {
+        Some(wall) => dock_rects(HWND(f.hwnd as *mut _), f.s).and_then(|(window, shown)| {
+            // (The lower part of what shows: where the dock itself rests.)
+            let p = wall.read.get()?.as_ref()?;
+            let low = RECT { top: shown.top.max(window.bottom - (90.0 * f.s) as i32), ..shown };
+            let (sx, sy) = (p.w as f32 / (f.monitor.right - f.monitor.left) as f32, p.h as f32 / (f.monitor.bottom - f.monitor.top) as f32);
+            let mut seen = Vec::new();
+            for y in (low.top..low.bottom).step_by(8) {
+                for x in (low.left..low.right).step_by(8) {
+                    let (px, py) = (((x - f.monitor.left) as f32 * sx) as i64, ((y - f.monitor.top) as f32 * sy) as i64);
+                    if px >= 0 && py >= 0 && px < p.w as i64 && py < p.h as i64 {
+                        let i = ((py * p.w as i64 + px) * 4) as usize;
+                        seen.extend_from_slice(p.pixels.get(i..i + 4)?);
+                    }
+                }
+            }
+            crate::lens::brightness(&seen)
+        }),
+        None => f.probes.get(&f.hwnd).filter(|p| p.asked.is_none()).and_then(|p| crate::lens::brightness(&p.seen)),
+    };
+    brightness.is_some_and(crate::lens::judge)
 }
 
 pub struct Liquid {

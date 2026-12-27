@@ -314,6 +314,8 @@ pub struct Stage {
     hang: bool,
     /// Its glass is loose pieces, so it comes in whole wherever it opens from.
     pub loose: bool,
+    /// Its window, once placed (for Liquid glass's lens).
+    window: Cell<isize>,
     /// Loose, but it opens from the dock: all of it is uncovered from the clicked shape on the
     /// same curve the dock's menus grow on (see [`Stage::uncover`]).
     pub lift: bool,
@@ -361,6 +363,7 @@ impl Stage {
             search_return:c.CreateCubicBezierEasingFunction(v2(0.7,0.),v2(0.8,0.1))?,
             hang: false,
             loose: false,
+            window: Cell::new(0),
             lift: false,
             lead: Cell::new(0.0),
             slack: 0.0,
@@ -422,6 +425,8 @@ impl Stage {
         }
         self.frame = frame;
         self.panel = panel;
+        self.window.set(hwnd.0 as isize);
+        self.lens_at();
         self.from = from;
         self.from_r = from_r;
         unsafe {
@@ -465,6 +470,15 @@ impl Stage {
     /// The panel moved or changed size inside the window, which stays put (screen pixels).
     pub fn set_panel(&mut self, panel: RECT) {
         self.panel = panel;
+        self.lens_at();
+    }
+
+    /// Where the panel rests in its window, for Liquid glass's lens.
+    fn lens_at(&self) {
+        let r = self.local(self.panel);
+        if self.window.get() != 0 {
+            crate::lens::panel_at(HWND(self.window.get() as *mut _), [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32]);
+        }
     }
 
     /// Open, and done growing.

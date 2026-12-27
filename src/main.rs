@@ -43,6 +43,8 @@ mod calendar;
 mod effects;
 mod liquid;
 mod language;
+mod lens;
+mod rim;
 mod mica;
 mod wallpapers;
 mod widgets;
