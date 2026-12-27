@@ -598,6 +598,9 @@ fn take_blend(until: &mut Option<std::time::Instant>, fresh: bool, now: std::tim
     fresh && until.take().is_some_and(|end| now < end)
 }
 
+/// How often the dock's flat copy is drawn while its lenses cover it.
+const COVERED_COPY: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// How long the glass takes from one picture to the next as a window leaves (see `Liquid::blend`).
 const BLEND_MS: u32 = 90;
 
@@ -787,6 +790,8 @@ pub struct Liquid {
     /// Capture has just started again: the copy still shows the screen from before the pause
     /// until the first new frame is drawn.
     stale: bool,
+    /// When the flat copy was last drawn for a new frame.
+    copied: std::cell::Cell<Option<std::time::Instant>>,
     token: windows::Foundation::EventRegistrationToken,
     surface: CompositionDrawingSurface,
     /// Reuse the previous picture for the next transition instead of allocating
@@ -897,7 +902,7 @@ impl Liquid {
                 effects: Default::default(),
             }));
             FEEDS.with(|f| f.borrow_mut().push(feed.clone()));
-            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, token, surface, previous: None, blended: None, visual, size: std::cell::Cell::new(size), drawn: Default::default(), visible, device })
+            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, copied: Default::default(), token, surface, previous: None, blended: None, visual, size: std::cell::Cell::new(size), drawn: Default::default(), visible, device })
         }
     }
 
@@ -1003,8 +1008,15 @@ impl Liquid {
     /// The screen behind the dock changed: redraw the copy from the newest frame.
     pub fn on_frame(&mut self, skip: bool) {
         let fresh = self.feed.try_borrow().map(|f| f.fresh).unwrap_or(false);
+        // With the glass's own pictures over all of it, the flat copy is only for what has none
+        // yet (a name label, say): a few times a second is plenty, and it saves the dock work
+        // while a video plays behind it.
+        if fresh && !self.stale && crate::lens::covers(self.hwnd.0 as isize) && self.copied.get().is_some_and(|t| t.elapsed() < COVERED_COPY) {
+            return;
+        }
         // Only a picture really drawn ends the wait for a current one.
         if fresh && !skip && self.redraw() {
+            self.copied.set(Some(std::time::Instant::now()));
             self.stale = false;
         }
     }

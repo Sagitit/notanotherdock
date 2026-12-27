@@ -90,7 +90,10 @@ fn optics(kind: Kind, look: Look, radius: f32, w: f32, h: f32, s: f32) -> Optics
     };
     // (Words on pop-ups need more taken off a white backdrop than the dock's pictures do.)
     let dim = if light { 0.0 } else if kind == Kind::Dock { 0.24 } else { 0.5 };
-    let tone = [look.vivid * 1.12, dim, if light { 0.18 } else { 0.0 }, 0.42];
+    // (A pop-up's loose pieces are small and their words large: more of the backdrop's colour
+    // and light comes through them.)
+    let (vivid, dim) = if kind == Kind::Card { (look.vivid * 1.32, dim * 0.7) } else { (look.vivid * 1.12, dim) };
+    let tone = [vivid, dim, if light { 0.18 } else { 0.0 }, 0.42];
     // Only loose pieces cast a shadow: the dock's window and a panel's end at their glass, and
     // would cut it off square. A small piece casts less of one.
     let strength = if kind == Kind::Card { 0.13 * (h / (56.0 * s)).min(1.0) } else { 0.0 };
@@ -142,7 +145,17 @@ struct Piece {
     /// Not to show (its panel has no glass of its own for now).
     hidden: Cell<bool>,
     born: Instant,
+    /// Something changed behind it since its picture was drawn, and when that was.
+    due: Cell<bool>,
+    at_time: Cell<Instant>,
+    /// Its surface's size and the nine-grid's insets, as last set.
+    size: Cell<(u32, u32)>,
+    insets: Cell<(f32, f32)>,
 }
+
+/// While what's behind keeps changing (a video, say), a picture is drawn again no more often
+/// than this.
+const LIVE: Duration = Duration::from_millis(32);
 
 thread_local! {
     static PIECES: RefCell<Vec<Rc<Piece>>> = const { RefCell::new(Vec::new()) };
@@ -206,6 +219,10 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
             drawn: Cell::new(false),
             hidden: Cell::new(false),
             born: Instant::now(),
+            due: Cell::new(false),
+            at_time: Cell::new(Instant::now()),
+            size: Cell::new((0, 0)),
+            insets: Cell::new((-1.0, -1.0)),
         })
     })();
     match made {
@@ -243,6 +260,16 @@ pub fn show(host: &ContainerVisual, visible: bool) {
             let _ = p.sprite.SetIsVisible(visible && p.drawn.get());
         }
     });
+}
+
+/// Every piece of the dock `hwnd` that rests somewhere shows its picture: its flat copy is
+/// hardly seen.
+pub fn covers(hwnd: isize) -> bool {
+    PIECES.with(|p| {
+        let p = p.borrow();
+        let mut mine = p.iter().filter(|p| p.hwnd == hwnd && p.kind == Kind::Dock && p.at.get().is_some()).peekable();
+        mine.peek().is_some() && mine.all(|p| p.drawn.get())
+    })
 }
 
 /// What the lenses are drawn from is a new picture altogether: all of them are out of date.
@@ -371,8 +398,17 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
             piece.changed.set(Instant::now());
         }
         let painted = piece.painted.get();
-        if !changed.contains(&piece.hwnd) && painted == Some((under, look)) {
-            continue;
+        if changed.contains(&piece.hwnd) {
+            piece.due.set(true);
+        }
+        if painted == Some((under, look)) {
+            if !piece.due.get() {
+                continue;
+            }
+            if piece.at_time.get().elapsed() < LIVE {
+                waiting = true;
+                continue;
+            }
         }
         // On the move: the picture it has goes with it until it rests.
         if painted.is_some_and(|(was, l)| l == look && was != under) && piece.changed.get().elapsed() < SETTLE {
@@ -385,6 +421,8 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
         }
         piece.painted.set(Some((under, look)));
         piece.drawn.set(true);
+        piece.due.set(false);
+        piece.at_time.set(Instant::now());
         if !piece.hidden.get() {
             let _ = piece.sprite.SetIsVisible(true);
         }
@@ -688,9 +726,15 @@ fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [
         }
         g.as_mut().ok_or_else(|| Error::from(E_FAIL))?.render(screen, under, m as i32, &o, piece.s, mirrored)
     })?;
-    piece.surface.Resize(windows::Graphics::SizeInt32 { Width: size.0 as i32, Height: size.1 as i32 })?;
+    // (Both only when they change: each is work for Windows, on every picture otherwise.)
+    if piece.size.get() != size {
+        piece.surface.Resize(windows::Graphics::SizeInt32 { Width: size.0 as i32, Height: size.1 as i32 })?;
+        piece.size.set(size);
+    }
     let (across, down) = (inset(m, o.radius, w), inset(m, o.radius, h));
-    piece.nine.SetInsetsWithValues(across, down, across, down)?;
+    if piece.insets.replace((across, down)) != (across, down) {
+        piece.nine.SetInsetsWithValues(across, down, across, down)?;
+    }
     unsafe {
         let interop: ICompositionDrawingSurfaceInterop = piece.surface.cast()?;
         let mut off = POINT::default();

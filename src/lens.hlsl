@@ -119,10 +119,20 @@ float4 lens(Screen i) : SV_Target
     float shift = shape.z * tan(steep - inside);
 
     float sharpness = lerp(clear.y, clear.x, x * x);
-    float3 col;
-    // Each colour bends a little differently: a faint fringe where the bend is strong.
+    float3 col = 0.0;
+    // Each colour bends a little differently: a faint fringe where the bend is strong. (In the
+    // middle, where nothing bends, once for all three.)
     float spread[3] = { 0.93, 1.0, 1.07 };
-    [unroll] for (int k = 0; k < 3; k++)
+    [branch] if (shift < 0.25)
+    {
+        float2 from = p;
+        if (clear.z > 0.5)
+            from.x = 2.0 * mid.x - from.x;
+        float2 at = clamp(origin.xy + from, 0.5, origin.zw);
+        col = lerp(soft.SampleLevel(smooth_, at * texel.zw, 0).rgb, sharp.SampleLevel(smooth_, at * texel.xy, 0).rgb, sharpness);
+    }
+    else
+    for (int k = 0; k < 3; k++)
     {
         float2 from = p + n * shift * spread[k];
         // (Flipped on screen: read what's behind where each spot will show.)
