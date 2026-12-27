@@ -143,7 +143,7 @@ Nothing downloading	No hay descargas
 Set it up in Settings	Configúralo en Configuración
 Widgets in the top bar aren't listed here.	Los widgets de la barra superior no aparecen aquí.
 Widgets in the dock aren't listed here.	Los widgets del Dock no aparecen aquí.
-Notifications are turned off in Windows. Click to allow.	Las notificaciones están desactivadas en Windows. Haz clic para permitirlas.
+Notifications are turned off in Windows. Click to allow.	Notificaciones apagadas. Clic para activarlas.
 {more} more	{more} más
 No widgets yet. Drag one here.	Aún no hay widgets. Arrastra uno aquí.
 No widgets yet. Choose Edit Widgets to add some.	Aún no hay widgets. Elige Editar widgets para añadir.
@@ -361,7 +361,7 @@ Wi-Fi	Wi-Fi
 Muted	Silenciado
 Mute	Silenciar
 Power mode · {}	Modo de energía · {}
-Power Mode	Modo de energía
+Power Mode	Energía
 Sound output	Salida de sonido
 No microphone found	No se encontró micrófono
 No speakers found	No se encontraron altavoces
@@ -1107,7 +1107,7 @@ Opening your file	Abriendo tu archivo
 That file couldn't be opened	No se pudo abrir ese archivo
 A Mac .heic changes through the day by itself	Un .heic de Mac cambia solo durante el día
 Your picture	Tu imagen
-Dongles need BatteryHub	Los dispositivos con dongle requieren BatteryHub
+Dongles need BatteryHub	Dongles: usa BatteryHub
 No level	Sin nivel
 No devices	No hay dispositivos
 Low	Baja
@@ -1219,3 +1219,6 @@ Dock profiles and backups	Perfiles y copias de seguridad del Dock
 Apply changes?	¿Aplicar los cambios?
 Every option, including your pinned apps, is in config.json	Todas las opciones, incluidas las aplicaciones ancladas, están en config.json
 The usage setup guide couldn’t be saved in your Windows user profile.	No se pudo guardar la guía de configuración del uso en tu perfil de usuario de Windows.
+Clear##history	Borrar
+Clear##sky	Despejado
+Choose a trusted export or a full config.json	Elige una exportación de confianza o un config.json completo

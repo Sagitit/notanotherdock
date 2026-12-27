@@ -103,7 +103,7 @@ pub fn parse_now(json: &[u8]) -> Option<Weather> {
 /// A weather code (WMO) in words.
 pub fn describe(code: u32) -> &'static str {
     match crate::cards::signs::sign(code) {
-        Sign::Clear => crate::lang::t("Clear"),
+        Sign::Clear => crate::lang::t("Clear##sky"),
         Sign::MostlyClear => crate::lang::t("Mostly clear"),
         Sign::PartlyCloudy => crate::lang::t("Partly cloudy"),
         Sign::Cloudy => crate::lang::t("Cloudy"),

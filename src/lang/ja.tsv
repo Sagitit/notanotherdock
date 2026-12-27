@@ -1219,3 +1219,6 @@ Dock profiles and backups	ドックのプロファイルとバックアップ
 Apply changes?	変更を適用しますか?
 Every option, including your pinned apps, is in config.json	ピン留めしたアプリを含むすべての設定は config.json にあります
 The usage setup guide couldn’t be saved in your Windows user profile.	使用量の設定ガイドを Windows のユーザー プロファイルに保存できませんでした。
+Clear##history	消去
+Clear##sky	快晴
+Choose a trusted export or a full config.json	信頼できるエクスポートか完全な config.json を選択

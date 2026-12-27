@@ -1219,3 +1219,6 @@ Dock profiles and backups	ملفات تعريف الشريط والنسخ الا
 Apply changes?	هل تريد تطبيق التغييرات؟
 Every option, including your pinned apps, is in config.json	كل الخيارات، ومنها تطبيقاتك المثبتة، موجودة في config.json
 The usage setup guide couldn’t be saved in your Windows user profile.	تعذر حفظ دليل إعداد الاستخدام في ملف تعريف مستخدم Windows.
+Clear##history	مسح
+Clear##sky	صحو
+Choose a trusted export or a full config.json	اختر ملف تصدير موثوقًا أو ملف config.json كاملًا

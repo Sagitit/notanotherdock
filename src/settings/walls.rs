@@ -653,7 +653,9 @@ impl Settings {
                         text(crate::lang::t("New"), &f.caption, tag, white, centre)?;
                     }
                     if wp::changes(id) {
-                        let tag = rect(r.right - 66.0 * s, r.bottom - 23.0 * s, r.right - 6.0 * s, r.bottom - 6.0 * s);
+                        // (As wide as its word: longer in some languages.)
+                        let wide = (crate::lang::t("Changes").chars().count() as f32 * 7.0 + 12.0).max(60.0) * s;
+                        let tag = rect((r.right - 6.0 * s - wide).max(r.left + 2.0 * s), r.bottom - 23.0 * s, r.right - 6.0 * s, r.bottom - 6.0 * s);
                         fill(tag, 8.0 * s, rgba(0.0, 0.0, 0.0, 1.0), 0.55)?;
                         text(crate::lang::t("Changes"), &f.caption, tag, white, centre)?;
                     }

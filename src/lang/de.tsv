@@ -143,7 +143,7 @@ Nothing downloading	Keine Downloads
 Set it up in Settings	In den Einstellungen einrichten
 Widgets in the top bar aren't listed here.	Widgets der oberen Leiste werden hier nicht angezeigt.
 Widgets in the dock aren't listed here.	Widgets des Docks werden hier nicht angezeigt.
-Notifications are turned off in Windows. Click to allow.	Benachrichtigungen sind in Windows deaktiviert. Zum Zulassen klicken.
+Notifications are turned off in Windows. Click to allow.	Benachrichtigungen aus. Zum Zulassen klicken.
 {more} more	{more} weitere
 No widgets yet. Drag one here.	Noch keine Widgets. Ziehen Sie eines hierher.
 No widgets yet. Choose Edit Widgets to add some.	Noch keine Widgets. Wählen Sie „Widgets bearbeiten“, um welche hinzuzufügen.
@@ -1219,3 +1219,6 @@ Dock profiles and backups	Dock-Profile und -Sicherungen
 Apply changes?	Änderungen übernehmen?
 Every option, including your pinned apps, is in config.json	Alle Optionen, auch Ihre angehefteten Apps, stehen in config.json
 The usage setup guide couldn’t be saved in your Windows user profile.	Die Einrichtungsanleitung zur Nutzung konnte nicht in Ihrem Windows-Benutzerprofil gespeichert werden.
+Clear##history	Löschen
+Clear##sky	Klar
+Choose a trusted export or a full config.json	Vertrauenswürdigen Export oder vollständige config.json wählen

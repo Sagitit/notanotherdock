@@ -1107,7 +1107,7 @@ Opening your file	正在打开文件
 That file couldn't be opened	无法打开该文件
 A Mac .heic changes through the day by itself	Mac 的 .heic 文件会随时间自动变化
 Your picture	你的图片
-Dongles need BatteryHub	接收器设备需要 BatteryHub
+Dongles need BatteryHub	接收器需要 BatteryHub
 No level	无电量
 No devices	没有设备
 Low	电量低
@@ -1219,3 +1219,6 @@ Dock profiles and backups	程序坞配置文件和备份
 Apply changes?	要应用更改吗？
 Every option, including your pinned apps, is in config.json	所有选项（包括固定的应用）都在 config.json 中
 The usage setup guide couldn’t be saved in your Windows user profile.	无法将用量设置指南保存到你的 Windows 用户配置文件。
+Clear##history	清除
+Clear##sky	晴
+Choose a trusted export or a full config.json	选择可信的导出文件或完整的 config.json

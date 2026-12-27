@@ -63,7 +63,9 @@ impl Dock {
         }
         // (A dock that slid away is still where it comes back to.)
         let at = |l: f32, t: f32, r: f32, b: f32| {
-            self.screen_rect(wr, RECT { left: l.round() as i32, top: t.round() as i32, right: r.round() as i32, bottom: b.round() as i32 })
+            // (Counted from the window's left corner: a mirrored window's places are turned over later.)
+            let p = self.physical(RECT { left: l.round() as i32, top: t.round() as i32, right: r.round() as i32, bottom: b.round() as i32 });
+            RECT { left: wr.left + p.left, top: wr.top + p.top, right: wr.left + p.right, bottom: wr.top + p.bottom }
         };
         let plate = m.win_h - m.plate_h;
         let round = 8.0 * m.s;

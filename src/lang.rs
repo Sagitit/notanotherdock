@@ -119,10 +119,14 @@ fn table(language: usize) -> &'static HashMap<&'static str, &'static str> {
 }
 
 /// `english` in the language in use; `english` itself when that has no words for it.
+///
+/// Where one English word means two things, the code says which after `##` ("Clear##sky"): each
+/// has its own line in the files, and English shows the word alone.
 pub fn t(english: &str) -> &str {
+    let plain = || english.split("##").next().unwrap_or(english);
     match NOW.load(Ordering::Relaxed) as usize {
-        0 => english,
-        language => table(language).get(english).copied().unwrap_or(english),
+        0 => plain(),
+        language => table(language).get(english).copied().unwrap_or_else(plain),
     }
 }
 

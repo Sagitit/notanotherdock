@@ -143,7 +143,7 @@ Nothing downloading	Aucun téléchargement
 Set it up in Settings	À configurer dans Paramètres
 Widgets in the top bar aren't listed here.	Les widgets de la barre supérieure ne sont pas listés ici.
 Widgets in the dock aren't listed here.	Les widgets du Dock ne sont pas listés ici.
-Notifications are turned off in Windows. Click to allow.	Les notifications sont désactivées dans Windows. Cliquez pour les autoriser.
+Notifications are turned off in Windows. Click to allow.	Notifications désactivées. Cliquez pour activer.
 {more} more	{more} de plus
 No widgets yet. Drag one here.	Pas encore de widgets. Faites-en glisser un ici.
 No widgets yet. Choose Edit Widgets to add some.	Pas encore de widgets. Choisissez Modifier les widgets pour en ajouter.
@@ -361,7 +361,7 @@ Wi-Fi	Wi-Fi
 Muted	Son coupé
 Mute	Muet
 Power mode · {}	Mode d’alimentation · {}
-Power Mode	Mode d’alimentation
+Power Mode	Énergie
 Sound output	Sortie audio
 No microphone found	Aucun microphone trouvé
 No speakers found	Aucun haut-parleur trouvé
@@ -1107,7 +1107,7 @@ Opening your file	Ouverture de votre fichier
 That file couldn't be opened	Impossible d’ouvrir ce fichier
 A Mac .heic changes through the day by itself	Un .heic de Mac change tout seul au fil de la journée
 Your picture	Votre image
-Dongles need BatteryHub	Les appareils à dongle nécessitent BatteryHub
+Dongles need BatteryHub	Dongles : via BatteryHub
 No level	Aucun niveau
 No devices	Aucun appareil
 Low	Faible
@@ -1219,3 +1219,6 @@ Dock profiles and backups	Profils et sauvegardes du Dock
 Apply changes?	Appliquer les modifications ?
 Every option, including your pinned apps, is in config.json	Toutes les options, y compris vos applications épinglées, sont dans config.json
 The usage setup guide couldn’t be saved in your Windows user profile.	Impossible d’enregistrer le guide de configuration de l’utilisation dans votre profil Windows.
+Clear##history	Effacer
+Clear##sky	Dégagé
+Choose a trusted export or a full config.json	Choisissez un export fiable ou un config.json complet

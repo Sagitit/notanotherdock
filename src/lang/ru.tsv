@@ -143,7 +143,7 @@ Nothing downloading	Нет загрузок
 Set it up in Settings	Настройте в параметрах
 Widgets in the top bar aren't listed here.	Виджеты верхней панели здесь не показаны.
 Widgets in the dock aren't listed here.	Виджеты дока здесь не показаны.
-Notifications are turned off in Windows. Click to allow.	Уведомления отключены в Windows. Нажмите, чтобы разрешить.
+Notifications are turned off in Windows. Click to allow.	Уведомления отключены. Нажмите для включения.
 {more} more	ещё {more}
 No widgets yet. Drag one here.	Виджетов пока нет. Перетащите сюда.
 No widgets yet. Choose Edit Widgets to add some.	Виджетов пока нет. Выберите «Изменить виджеты», чтобы добавить.
@@ -359,9 +359,9 @@ Add	Добавить
 Ethernet	Ethernet
 Wi-Fi	Wi-Fi
 Muted	Без звука
-Mute	Выключить звук
+Mute	Без звука
 Power mode · {}	Режим питания · {}
-Power Mode	Режим питания
+Power Mode	Питание
 Sound output	Вывод звука
 No microphone found	Микрофон не найден
 No speakers found	Динамики не найдены
@@ -1068,7 +1068,7 @@ the installer failed signature, checksum or version verification	установ�
 Windows needs HEIF Image Extensions (free) to open this	Чтобы открыть, нужны расширения HEIF (бесплатно)
 Windows needs HEVC Video Extensions (about US$0.99) to open this	Чтобы открыть, нужны расширения HEVC (около 0,99 $)
 Fill	Заполнить
-Fit	По размеру
+Fit	Вписать
 Stretch	Растянуть
 Center	По центру
 Across	Расположить
@@ -1107,7 +1107,7 @@ Opening your file	Открываем ваш файл
 That file couldn't be opened	Не удалось открыть этот файл
 A Mac .heic changes through the day by itself	Файл .heic с Mac сам меняется в течение дня
 Your picture	Ваша картинка
-Dongles need BatteryHub	Для устройств с донглом нужен BatteryHub
+Dongles need BatteryHub	Нужен BatteryHub
 No level	Нет данных
 No devices	Нет устройств
 Low	Низкий
@@ -1219,3 +1219,6 @@ Dock profiles and backups	Профили и резервные копии док
 Apply changes?	Применить изменения?
 Every option, including your pinned apps, is in config.json	Все настройки, включая закреплённые приложения, находятся в config.json
 The usage setup guide couldn’t be saved in your Windows user profile.	Не удалось сохранить руководство по настройке в профиле пользователя Windows.
+Clear##history	Очистить
+Clear##sky	Ясно
+Choose a trusted export or a full config.json	Выберите надёжный экспорт или полный config.json

@@ -795,8 +795,8 @@ impl View<'_> {
                 row("search_learning", "\u{E9D9}", crate::lang::t("Learn from app launches"), crate::lang::t("Prioritize apps opened from Search. Scores stay on this PC."), Toggle),
                 row("search_file_learning", "\u{E8B7}", crate::lang::t("Learn from files and folders"), crate::lang::t("Remember local paths opened from Search, encrypted for your Windows account"), Toggle),
                 row("search_frequent", "\u{E823}", crate::lang::t("Show frequent items"), crate::lang::t("Show up to five items from enabled learning sources before you type"), Toggle),
-                row("search_reset_learning", "\u{E74D}", crate::lang::t("Clear app history"), crate::lang::t("Reset app rankings"), Button(crate::lang::t("Clear"))),
-                row("search_reset_files", "\u{E74D}", crate::lang::t("Clear file and folder history"), crate::lang::t("Forget saved paths and rankings without deleting your files"), Button(crate::lang::t("Clear"))),
+                row("search_reset_learning", "\u{E74D}", crate::lang::t("Clear app history"), crate::lang::t("Reset app rankings"), Button(crate::lang::t("Clear##history"))),
+                row("search_reset_files", "\u{E74D}", crate::lang::t("Clear file and folder history"), crate::lang::t("Forget saved paths and rankings without deleting your files"), Button(crate::lang::t("Clear##history"))),
             ])),
             card("\u{E8B7}", crate::lang::t("Sources"), None, one(vec![
                 row("search_apps", "\u{E71D}", crate::lang::t("Apps"), crate::lang::t("Installed desktop and Store apps"), Toggle),
@@ -839,7 +839,7 @@ impl View<'_> {
                 row("back_up", "\u{E74E}", crate::lang::t("Back up now"), crate::lang::t("Keep a dated copy on this PC"), Button(crate::lang::t("Back up"))),
                 row("recover_backup", "\u{E777}", crate::lang::t("Restore backup"), crate::lang::t("A backup is also made before applying any profile, preset or import"), Button(crate::lang::t("Restore"))),
                 row("export_settings", "\u{E898}", crate::lang::t("Export settings"), crate::lang::t("Includes personal paths and launch arguments. Keep the file private."), Button(crate::lang::t("Export"))),
-                row("import_settings", "\u{E896}", crate::lang::t("Import settings"), "Choose a trusted export or a full config.json", Button(crate::lang::t("Import"))),
+                row("import_settings", "\u{E896}", crate::lang::t("Import settings"), crate::lang::t("Choose a trusted export or a full config.json"), Button(crate::lang::t("Import"))),
             ]},
         ]}
     }

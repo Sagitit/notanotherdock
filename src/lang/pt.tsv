@@ -143,7 +143,7 @@ Nothing downloading	Nada sendo baixado
 Set it up in Settings	Configure em Configurações
 Widgets in the top bar aren't listed here.	Os widgets da barra superior não aparecem aqui.
 Widgets in the dock aren't listed here.	Os widgets do Dock não aparecem aqui.
-Notifications are turned off in Windows. Click to allow.	As notificações estão desativadas no Windows. Clique para permitir.
+Notifications are turned off in Windows. Click to allow.	Notificações desativadas. Clique para ativar.
 {more} more	mais {more}
 No widgets yet. Drag one here.	Ainda não há widgets. Arraste um para cá.
 No widgets yet. Choose Edit Widgets to add some.	Ainda não há widgets. Escolha Editar widgets para adicionar.
@@ -359,15 +359,15 @@ Add	Adicionar
 Ethernet	Ethernet
 Wi-Fi	Wi-Fi
 Muted	Mudo
-Mute	Desativar som
+Mute	Sem som
 Power mode · {}	Modo de energia · {}
-Power Mode	Modo de energia
+Power Mode	Energia
 Sound output	Saída de som
 No microphone found	Nenhum microfone encontrado
 No speakers found	Nenhum alto-falante encontrado
 On	Ativado
 Off	Desativado
-Not found	Não encontrado
+Not found	Ausente
 Connected	Conectado
 Not Playing	Nada tocando
 Sound	Som
@@ -1219,3 +1219,6 @@ Dock profiles and backups	Perfis e backups do Dock
 Apply changes?	Aplicar as alterações?
 Every option, including your pinned apps, is in config.json	Todas as opções, incluindo os apps fixados, estão em config.json
 The usage setup guide couldn’t be saved in your Windows user profile.	Não foi possível salvar o guia de configuração de uso no seu perfil do Windows.
+Clear##history	Limpar
+Clear##sky	Limpo
+Choose a trusted export or a full config.json	Escolha uma exportação confiável ou um config.json completo
