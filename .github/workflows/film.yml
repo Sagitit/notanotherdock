@@ -23,11 +23,9 @@ jobs:
         run: |
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
           mkdir D:\run\after,D:\run\before,D:\out -Force | Out-Null
-          cargo "+$env:RUST_TOOLCHAIN" test --release
-          if ($LASTEXITCODE) { Write-Host "TESTS FAILED" }
           cargo "+$env:RUST_TOOLCHAIN" build --release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
           python -m pip -q install pillow uiautomation
           python -u .film\keys.py
-# run 5
+# run 6

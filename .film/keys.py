@@ -123,6 +123,12 @@ def heard(label, *keys, wait=2.5):
 def narrator():
     os.startfile(r"C:\Windows\System32\Narrator.exe")
     time.sleep(12); print("  narrator alive", "Narrator.exe" in subprocess.run("tasklist", capture_output=True, text=True).stdout, flush=True); snap("narrator-start")
+    # Its welcome window takes the keyboard: close it (and minimise what stays).
+    for turn in range(2):
+        h, cls = front(); print("  in front:", cls, repr(auto.ControlFromHandle(h).Name), flush=True)
+        if cls in ("Progman", "Shell_TrayWnd") or cls.startswith("HarborDock"): break
+        u.PostMessageW(H(h), 0x10, 0, 0); time.sleep(3); u.ShowWindow(H(h), 6); time.sleep(2)
+    snap("narrator-closed")
     away(); heard("Win+T", "win", "t"); heard("tab", "tab"); heard("tab", "tab"); heard("F6", "f6")
     if until("Quick settings"):
         heard("on quick button"); heard("open quick", "enter"); heard("tab", "tab"); heard("tab", "tab")
@@ -138,5 +144,4 @@ def widgets():
         if until(label):
             for n, way in enumerate(keys):
                 press("ctrl+" + way, "ctrl", way, wait=2.5); print("  NOW", names()[:8], flush=True); snap(f"{label}-{n}", (480, 960, 1440, 1080))
-section("board", LOOKS["board"], widgets)
 section("narrator", {}, narrator)
