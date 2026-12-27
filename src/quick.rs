@@ -243,12 +243,45 @@ fn read_radios() -> (Option<bool>, Option<bool>) {
     out
 }
 
-fn read_network() -> Network {
-    use windows::Networking::Connectivity::NetworkInformation;
-    let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return Network::None };
-    if p.IsWlanConnectionProfile().unwrap_or(false) {
-        return Network::Wifi(p.ProfileName().map(|n| n.to_string()).unwrap_or_default());
+fn wifi_name(profile: Option<String>, network: impl FnOnce() -> Option<String>) -> Network {
+    let usable = |s: &String| !s.trim().is_empty();
+    Network::Wifi(profile.filter(usable).or_else(|| network().filter(usable)).unwrap_or_default())
+}
+
+#[test]
+fn wifi_uses_only_a_name_from_the_current_profile() {
+    assert_eq!(wifi_name(Some("Home".into()), || unreachable!()), Network::Wifi("Home".into()));
+    for missing in [None, Some(String::new()), Some("  ".into())] {
+        assert_eq!(wifi_name(missing, || Some("Office".into())), Network::Wifi("Office".into()));
     }
+    assert_eq!(wifi_name(None, || Some(" ".into())).name(), None);
+    assert_eq!(wifi_name(None, || None).name(), None);
+}
+
+fn read_network() -> Network {
+    use windows::Networking::Connectivity::{ConnectionProfile, NetworkConnectivityLevel, NetworkInformation};
+    let connected = |p: &ConnectionProfile| {
+        p.IsWlanConnectionProfile() == Ok(true)
+            && p.GetNetworkConnectivityLevel().is_ok_and(|level| level != NetworkConnectivityLevel::None)
+    };
+    let wifi = |p: &ConnectionProfile| wifi_name(p.ProfileName().ok().map(|n| n.to_string()), || {
+        // Stay on this profile. Don't guess between names or reuse one after a roam.
+        let names = p.GetNetworkNames().ok()?;
+        if names.Size().ok()? != 1 { return None; }
+        names.GetAt(0).ok().map(|n| n.to_string())
+    });
+    let internet = NetworkInformation::GetInternetConnectionProfile().ok();
+    if let Some(p) = internet.as_ref().filter(|p| connected(p)) {
+        return wifi(p);
+    }
+    // A VPN or cable can own the route, and local Wi-Fi needs no internet route at all.
+    if let Ok(profiles) = NetworkInformation::GetConnectionProfiles() {
+        let mut active = profiles.into_iter().filter(connected);
+        if let Some(p) = active.next() {
+            return if active.next().is_none() { wifi(&p) } else { Network::Wifi(String::new()) };
+        }
+    }
+    let Some(p) = internet else { return Network::None };
     // Online through a cable (IANA type 6 is Ethernet).
     match p.NetworkAdapter().and_then(|a| a.IanaInterfaceType()) {
         Ok(6) => Network::Cable,
