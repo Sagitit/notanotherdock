@@ -150,9 +150,9 @@ float4 lens(Screen i) : SV_Target
     }
     col = saturate_colour(col, tone.x);
 
-    // The same shade as the live copy (`liquid::tone_table`). White words stay readable on dark
-    // glass: what's bright behind is turned down.
-    col *= 1.0 - tone.y * smoothstep(0.55, 0.92, col);
+    // The same shade as the live copy (`liquid::shade_table`). White words stay readable on dark
+    // glass: what's bright behind is turned down, colours kept.
+    col *= 1.0 - tone.y * smoothstep(0.55, 0.92, dot(col, float3(0.2126, 0.7152, 0.0722)));
     // Light glass lifts what's dark, for dark words, and is milky.
     if (tone.z > 0.0)
     {

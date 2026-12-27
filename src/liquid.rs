@@ -291,6 +291,8 @@ struct Feed {
 struct Effects {
     blur: ID2D1Effect,
     vivid: ID2D1Effect,
+    /// How much of each spot is left, by how bright it is.
+    shade: ID2D1Effect,
     tone: ID2D1Effect,
 }
 
@@ -307,9 +309,22 @@ impl Effects {
             vivid.SetInput(0, &blur.GetOutput()?, true);
             let clamp = 1u32.to_le_bytes();
             vivid.SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT.0 as u32, D2D1_PROPERTY_TYPE_BOOL, &clamp)?;
+            // Dimmed by how bright a spot is, not channel by channel: colours stay theirs.
+            let grey = ctx.CreateEffect(&CLSID_D2D1ColorMatrix)?;
+            grey.SetInput(0, &vivid.GetOutput()?, true);
+            let matrix: Vec<u8> = saturation(0.0).iter().flat_map(|v| v.to_le_bytes()).collect();
+            grey.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &matrix)?;
+            let shade = ctx.CreateEffect(&CLSID_D2D1TableTransfer)?;
+            shade.SetInput(0, &grey.GetOutput()?, true);
+            let dimmed = ctx.CreateEffect(&CLSID_D2D1ArithmeticComposite)?;
+            dimmed.SetInput(0, &vivid.GetOutput()?, true);
+            dimmed.SetInput(1, &shade.GetOutput()?, true);
+            // (The two multiplied.)
+            let multiply: Vec<u8> = [1.0f32, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+            dimmed.SetValue(D2D1_ARITHMETICCOMPOSITE_PROP_COEFFICIENTS.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &multiply)?;
             let tone = ctx.CreateEffect(&CLSID_D2D1TableTransfer)?;
-            tone.SetInput(0, &vivid.GetOutput()?, true);
-            Ok(Effects { blur, vivid, tone })
+            tone.SetInput(0, &dimmed.GetOutput()?, true);
+            Ok(Effects { blur, vivid, shade, tone })
         }
     }
 
@@ -320,7 +335,9 @@ impl Effects {
         let bytes: Vec<u8> = matrix.iter().flat_map(|v| v.to_le_bytes()).collect();
         unsafe {
             self.vivid.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &bytes)?;
+            let shade: Vec<u8> = shade_table(look, light).iter().flat_map(|v| v.to_le_bytes()).collect();
             for (channel, table) in [D2D1_TABLETRANSFER_PROP_RED_TABLE, D2D1_TABLETRANSFER_PROP_GREEN_TABLE, D2D1_TABLETRANSFER_PROP_BLUE_TABLE].into_iter().enumerate() {
+                self.shade.SetValue(table.0 as u32, D2D1_PROPERTY_TYPE_BLOB, &shade)?;
                 let bytes: Vec<u8> = tone_table(look, light, channel).iter().flat_map(|v| v.to_le_bytes()).collect();
                 self.tone.SetValue(table.0 as u32, D2D1_PROPERTY_TYPE_BLOB, &bytes)?;
             }
@@ -342,8 +359,16 @@ fn saturation(k: f32) -> [f32; 20] {
     m
 }
 
-/// The curve each channel goes through, as the lens's shader has it: dark glass turns down what's
-/// bright, light glass lifts what's dark and is milky.
+/// How much of a spot dark glass leaves, by how bright it is (as the lens's shader has it): it
+/// turns down what's bright, so white words read.
+fn shade_table(look: &crate::lens::Look, light: bool) -> [f32; 17] {
+    std::array::from_fn(|i| {
+        let t = ((i as f32 / 16.0 - 0.55) / (0.92 - 0.55)).clamp(0.0, 1.0);
+        if light { 1.0 } else { 1.0 - look.dim * t * t * (3.0 - 2.0 * t) }
+    })
+}
+
+/// The curve each channel goes through after that: light glass lifts what's dark and is milky.
 fn tone_table(look: &crate::lens::Look, light: bool, channel: usize) -> [f32; 17] {
     let milk = [0.97, 0.97, 0.985][channel];
     std::array::from_fn(|i| {
@@ -351,11 +376,8 @@ fn tone_table(look: &crate::lens::Look, light: bool, channel: usize) -> [f32; 17
         if light && look.milk > 0.0 {
             let v = v + 0.18 * (1.0 - v) * (1.0 - v);
             v + (milk - v) * look.milk
-        } else if light {
-            v
         } else {
-            let t = ((v - 0.55) / (0.92 - 0.55)).clamp(0.0, 1.0);
-            v * (1.0 - look.dim * t * t * (3.0 - 2.0 * t))
+            v
         }
     })
 }
@@ -370,8 +392,12 @@ fn the_live_copy_is_shaded_as_the_lens_is() {
     }
     // Dark glass turns down only what's bright; light glass lifts what's dark, and nothing
     // passes white.
-    let dark = tone_table(&look, false, 0);
-    assert!(dark[0] == 0.0 && (dark[8] - 0.5).abs() < 1e-5 && (dark[16] - 0.76).abs() < 1e-5);
+    let dark = shade_table(&look, false);
+    assert!(dark[0] == 1.0 && dark[8] == 1.0 && (dark[16] - 0.76).abs() < 1e-5);
+    assert!(shade_table(&look, true).iter().all(|v| *v == 1.0) && tone_table(&look, false, 0)[16] == 1.0);
+    // (A matrix with no colour left in it gives how bright a spot is.)
+    let grey = saturation(0.0);
+    assert!(grey[0] == grey[1] && grey[1] == grey[2] && (grey[0] - LUMA[0]).abs() < 1e-6);
     let light = tone_table(&look, true, 0);
     assert!(light[0] > 0.2 && light.iter().all(|v| *v <= 1.0) && light.windows(2).all(|w| w[1] >= w[0]));
 }
