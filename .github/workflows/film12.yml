@@ -1,0 +1,35 @@
+# TEMPORARY: each kind of control resized and filmed; and the tests. Removed before this is done.
+name: Film 12
+on:
+  push:
+    branches: [claude/project-thread-bfej0e]
+    paths: ['.github/workflows/film12.yml']
+permissions:
+  contents: read
+env:
+  RUST_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env: { CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false, fetch-depth: 40 }
+      - name: Film
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          mkdir D:\run\after, D:\run\before -Force | Out-Null
+          python -m pip -q install pillow
+          python .film\patch.py .
+          cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          copy D:\t\release\not-another-dock.exe D:\run\after\dockhunt.exe
+          copy D:\t\release\not-another-dock.exe D:\run\before\dockhunt.exe
+          python .film\check.py
+          git checkout -q HEAD -- src
+      - name: Tests
+        run: |
+          cargo "+$env:RUST_TOOLCHAIN" test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$env:RUST_TOOLCHAIN" test --locked --features store
