@@ -556,6 +556,19 @@ impl Pen<'_> {
         symbols::draw(self.ctx, symbol, r, size * self.s, &self.brush(c)?.cast()?)
     }
 
+    /// How wide `t` is set in `look`, in pixels.
+    fn width(&self, t: &str, look: Type) -> f32 {
+        unsafe {
+            let weight = if look.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
+            let wide: Vec<u16> = t.encode_utf16().collect();
+            let mut said = Default::default();
+            self.write.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * self.s, crate::lang::locale())
+                .and_then(|fmt| self.write.CreateTextLayout(&wide, &fmt, 4000.0, 100.0))
+                .and_then(|l| l.GetMetrics(&mut said))
+                .map_or(0.0, |()| said.width)
+        }
+    }
+
     fn text(&self, t: &str, r: D2D_RECT_F, look: Type, c: D2D1_COLOR_F) -> Result<()> {
         unsafe {
             let weight = if look.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
@@ -802,11 +815,14 @@ impl Quick {
             sign(square(side), size, coloured(if across < 0.5 { round_lit } else { lit }))?;
         }
         // (What only opens something has no state to tell.)
-        let words = between(across, 0.4, 1.0);
+        // (The words come once there's room for them, not cut short on the way. What's too long
+        // even for two across is cut there as always.)
+        let right = r.right - 5.0 * s;
+        let x = r.left + lerp(57.0, 18.0, over) * s;
+        let need = pen.width(&name, NAME).max(pen.width(&detail, DETAIL)).min((WIDE_W - 62.0) * s);
+        let words = between(across, 0.3, 0.6) * between(right - x - need, -5.0 * s, 0.0);
         if words > 0.01 {
-            let right = r.right - 5.0 * s;
             let cy = (r.top + r.bottom) / 2.0;
-            let x = r.left + lerp(57.0, 18.0, over) * s;
             let under = if detail.is_empty() { 0.0 } else { 17.0 };
             let beside = cy - if detail.is_empty() { 8.5 } else { 16.0 } * s;
             let top = lerp(beside, r.bottom - (under + 34.0) * s, down);
@@ -833,62 +849,58 @@ impl Quick {
         let can = now.map_or([false; 3], |n| [n.can_prev, n.can_toggle, n.can_next]);
         let toggle = if playing { Symbol::Pause } else { Symbol::Play };
         self.note(Key::Media(1), Some(toggle), false, now.is_some());
-        let art = |left: f32, top: f32, side: f32, corner: f32| -> Result<()> {
+        // One picture, song and set of buttons, which travel from one size's places to the next's.
+        // Each keeps clear of the others on the way: the picture grows out above the song, the
+        // song goes aside before the picture grows, and the buttons leave the right once the
+        // song has gone down past them.
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let side_to = between(h, CELL + STEP - 22.0, CELL + STEP - 2.0);
+        let (over, up) = (between(full, 0.0, 0.7), between(full, 0.6, 1.0));
+        let shown = between(tall, 0.2, 0.8);
+        if shown > 0.01 {
+            let (left, top, side) = (lerp(15.0, 16.0, up), lerp(14.0, 16.0, up), lerp(40.0 * tall, 108.0, up));
+            let corner = lerp(9.0, 18.0, up);
             let r = D2D_RECT_F { left: card.left + left * s, top: card.top + top * s, right: card.left + (left + side) * s, bottom: card.top + (top + side) * s };
-            match now.and_then(|n| n.art.as_ref().or(n.app_icon.as_ref())) {
+            crate::gfx::faded(pen.ctx, shown, || match now.and_then(|n| n.art.as_ref().or(n.app_icon.as_ref())) {
                 Some(pic) => crate::menu::picture(pen.ctx, pic, r.left, r.top, r.right - r.left, corner * s),
                 None => {
                     pen.fill(r, corner * s, pen.ink(0.1))?;
                     pen.symbol(Symbol::Music, r, side * 0.55, pen.ink(0.45))
                 }
+            })?;
+        }
+        let left = lerp(lerp(16.0, 15.0, tall), 142.0, over);
+        let top = lerp(lerp(15.0, 62.0, tall), 30.0, up);
+        let right = lerp(lerp(45.0, 13.0, side_to), 14.0, over);
+        let line = |top: f32, h: f32| D2D_RECT_F { left: card.left + left * s, top: card.top + top * s, right: card.right - right * s, bottom: card.top + (top + h) * s };
+        match now {
+            Some(n) => {
+                pen.text(&n.title, line(top, 17.0), NAME, pen.ink(0.95))?;
+                pen.text(&n.artist, line(top + 16.0, 16.0), DETAIL, pen.ink(0.8))?;
             }
-        };
-        let line = |left: f32, top: f32, right: f32, h: f32| D2D_RECT_F { left: card.left + left * s, top: card.top + top * s, right: card.right - right * s, bottom: card.top + (top + h) * s };
-        let buttons = |size: Size| -> Result<()> {
-            let dips = D2D_RECT_F { left: card.left / s, top: card.top / s, right: card.right / s, bottom: card.bottom / s };
-            for (i, sign) in [Symbol::Back, toggle, Symbol::Forward].into_iter().enumerate() {
-                let b = play_button(i, dips, size);
-                if b.right - b.left < 1.0 {
-                    continue;
-                }
-                let r = D2D_RECT_F { left: b.left * s, top: b.top * s, right: b.right * s, bottom: b.bottom * s };
-                let hit = Hit::Media(i);
-                if can[i] && self.hover == Some(hit) {
-                    pen.fill(grown(r, -2.0 * s), 99.0 * s, pen.ink(if self.pressed == Some(hit) { 0.22 } else { 0.12 }))?;
-                }
-                self.moving_symbol(pen, Key::Media(i), sign, r, if i == 1 { 25.0 } else { 22.0 }, pen.ink(if can[i] { 0.95 } else if i == 1 { 0.75 } else { 0.42 }))?;
+            None => pen.text(crate::lang::t("Not Playing"), line(top + 8.0, 20.0), NAME, pen.ink(0.95))?,
+        }
+        let dips = D2D_RECT_F { left: card.left / s, top: card.top / s, right: card.right / s, bottom: card.bottom / s };
+        for (i, sign) in [Symbol::Back, toggle, Symbol::Forward].into_iter().enumerate() {
+            // (Only play is there while it's one place tall.)
+            let there = if i == 1 { 1.0 } else { side_to.max(over) };
+            if there <= 0.01 {
+                continue;
             }
-            Ok(())
-        };
-        let words = |left: f32, top: f32, right: f32| -> Result<()> {
-            match now {
-                Some(n) => {
-                    pen.text(&n.title, line(left, top, right, 17.0), NAME, pen.ink(0.95))?;
-                    pen.text(&n.artist, line(left, top + 16.0, right, 16.0), DETAIL, pen.ink(0.8))
-                }
-                None => pen.text(crate::lang::t("Not Playing"), line(left, top + 8.0, right, 20.0), NAME, pen.ink(0.95)),
+            let (wide, large) = (play_button(i, dips, Size::Wide), play_button(i, dips, Size::Large));
+            let small = if i == 1 { play_button(i, dips, Size::Medium) } else { large };
+            let left = lerp(lerp(small.left, large.left, side_to), wide.left, over);
+            // (It rides the bottom edge down.)
+            let low = dips.bottom - (CELL + STEP - 93.0);
+            let top = lerp(lerp(if i == 1 { small.top } else { low }, low, tall), wide.top, up);
+            let r = D2D_RECT_F { left: left * s, top: top * s, right: (left + large.right - large.left) * s, bottom: (top + large.bottom - large.top) * s };
+            let hit = Hit::Media(i);
+            if can[i] && self.hover == Some(hit) {
+                pen.fill(grown(r, -2.0 * s), 99.0 * s, pen.ink(if self.pressed == Some(hit) { 0.22 } else { 0.12 }))?;
             }
-        };
-        // One look is gone before the other comes: two sets of words over each other read as a glitch.
-        let part = |k: f32, draw: &dyn Fn() -> Result<()>| {
-            let k = between(k, 0.35, 1.0);
-            if k > 0.01 { crate::gfx::faded(pen.ctx, k, draw) } else { Ok(()) }
-        };
-        part(1.0 - tall, &|| {
-            // Two cells wide, there's room for the song or its picture, not both: the song.
-            words(16.0, 15.0, 45.0)?;
-            buttons(Size::Medium)
-        })?;
-        part(tall * (1.0 - full), &|| {
-            art(15.0, 14.0, 40.0, 9.0)?;
-            words(15.0, 62.0, 13.0)?;
-            buttons(Size::Large)
-        })?;
-        part(tall * full, &|| {
-            art(16.0, 16.0, 108.0, 18.0)?;
-            words(142.0, 30.0, 14.0)?;
-            buttons(Size::Wide)
-        })
+            self.moving_symbol(pen, Key::Media(i), sign, r, if i == 1 { 25.0 } else { 22.0 }, pen.ink(there * if can[i] { 0.95 } else if i == 1 { 0.75 } else { 0.42 }))?;
+        }
+        Ok(())
     }
 
     fn soft_slider(&self, pen: &Pen, i: usize, sl: Slider) -> Result<()> {
