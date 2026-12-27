@@ -168,7 +168,14 @@ impl Settings {
         for (i, name) in [crate::lang::t(words::MINIMIZE), if zoomed { crate::lang::t(words::RESTORE) } else { crate::lang::t(words::MAXIMIZE) }, crate::lang::t(words::CLOSE)].into_iter().enumerate() {
             out.push((node(a11y::id(5, i), Role::Button, name, self.caption_rect(i)), What::Hit(Hit::Caption(i))));
         }
+        a11y::unique(out.iter_mut().map(|x| &mut x.0));
         out
+    }
+
+    /// What had to be given a key of its own, for the tests.
+    #[cfg(test)]
+    pub(super) fn a11y_names_alike(&self) -> Vec<String> {
+        self.a11y_nodes().into_iter().filter(|x| x.0.key >> 48 != 0).map(|x| x.0.name).collect()
     }
 
     /// The Wallpapers page's own rows: the big picture's buttons, the collections, the pictures.

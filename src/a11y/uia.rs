@@ -255,12 +255,8 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
             (None, NavigateDirection_FirstChild) => list.first().map(|n| Some(n.key)),
             (None, NavigateDirection_LastChild) => list.last().map(|n| Some(n.key)),
             (Some(_), NavigateDirection_Parent) => Some(None),
-            (Some(k), NavigateDirection_NextSibling) => {
-                list.iter().position(|n| n.key == k).and_then(|i| list.get(i + 1)).map(|n| Some(n.key))
-            }
-            (Some(k), NavigateDirection_PreviousSibling) => {
-                list.iter().position(|n| n.key == k).and_then(|i| i.checked_sub(1)).and_then(|i| list.get(i)).map(|n| Some(n.key))
-            }
+            (Some(k), NavigateDirection_NextSibling) => super::sibling(&list, k, 1).map(Some),
+            (Some(k), NavigateDirection_PreviousSibling) => super::sibling(&list, k, -1).map(Some),
             _ => None,
         };
         to.map(|k| self.fragment(k)).ok_or_else(none)
