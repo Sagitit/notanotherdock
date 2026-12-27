@@ -93,7 +93,7 @@ def wall(c0, c1, f):
             px[x, y] = tuple(int(a + (b - a) * v) for a, b in zip(c0, c1))
     im.resize((1920, 1080), Image.BICUBIC).save(f); u.SystemParametersInfoW(20, 0, f, 3); time.sleep(1.5)
 def names(): return [l.split("|")[0] for l in open(r"D:\qs.txt")]
-for tone, c0, c1 in (("pale", (214, 206, 196), (242, 238, 232)), ("dark", (16, 20, 40), (60, 50, 70))):
+for tone, c0, c1 in (("pale", (214, 206, 196), (242, 238, 232)),):
     wall(c0, c1, rf"D:\{tone}.bmp")
     p = start("after", **dict(LOOKS["liquid"], liquid_widgets="glass", theme="dark", glass_theme="dark", stocks=True, stocks_symbols="AAPL, MSFT, NVDA", bar_widgets={"stocks": "large"}))
     try:
@@ -108,25 +108,5 @@ for tone, c0, c1 in (("pale", (214, 206, 196), (242, 238, 232)), ("dark", (16, 2
                 g = qs("g:" + tile); move(g)
                 filmed(f"{tone}-{tag}-6smaller", lambda: drag(-260, -90, g)); release(); time.sleep(1.5); send(f"{tone}-{tag}-6rest", ImageGrab.grab(AREA))
             except Exception: traceback.print_exc()
-        click((700, 500)); time.sleep(1.5)
-        x, y = spot(r"D:\bar.txt", "stocks-left"); x += 2
-        box = (max(0, x - 340), 0, min(1920, x + 460), 40)
-        move((x, y)); time.sleep(.4); shots = []
-        def grab(secs):
-            t0 = time.time()
-            while time.time() - t0 < secs: shots.append(ImageGrab.grab(box)); time.sleep(.02)
-        u.mouse_event(2, 0, 0, 0, 0); time.sleep(.3); at = x
-        for step in (90, 190, 260, 120, 0):
-            for k in range(1, 9): u.SetCursorPos(at + (x + step - at) * k // 8, y); shots.append(ImageGrab.grab(box)); time.sleep(.015)
-            at = x + step; grab(.3)
-        u.mouse_event(4, 0, 0, 0, 0); grab(.8)
-        kept = [shots[0]]
-        for f in shots[1:]:
-            if f.tobytes() != kept[-1].tobytes(): kept.append(f)
-        print(tone, "bar", len(shots), "different", len(kept), flush=True)
-        keep = kept[::max(1, len(kept) // 30)][:29] + [kept[-1]]
-        w, h = keep[0].size; sheet = Image.new("RGB", (w * 2, h * 15), "white")
-        for i, f in enumerate(keep): sheet.paste(f, ((i % 2) * w, (i // 2) * h))
-        send(f"{tone}-7stocks", sheet)
     except Exception: traceback.print_exc()
     stop(p)

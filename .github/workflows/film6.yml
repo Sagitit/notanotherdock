@@ -1,4 +1,4 @@
-# TEMPORARY: the control center and a top bar widget on light and dark glass. Removed before this is done.
+# TEMPORARY: resizing on light glass after the fix. Removed before this is done.
 name: Film 6
 on:
   push:
