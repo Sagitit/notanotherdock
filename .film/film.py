@@ -74,7 +74,7 @@ more_pins = pins + [{"name": n, "path": W + rf"\\System32\\{n}.exe"} for n in ("
 WIDE = {"resources": 230.0, "stocks": 220.0, "weather": 220.0}
 KINDS = {"roomy": dict(pinned=pins, widget_widths={"resources": 93.0, "stocks": 73.0, "weather": 151.0}), "crowded": dict(pinned=more_pins, widget_widths=WIDE)}
 for kind, extra in KINDS.items():
-    for which in ("before", "after"):
+    for which in ("after", "before"):
         d = start(which, 0, magnification=1.25, magnify_range=1.75, resources=True, stocks=True, weather=True, weather_city="London", widget_priority=["weather", "resources", "stocks"],
                   widget_order=["left:resources", "left:stocks", "left:weather"], **extra); live = []
         try:
