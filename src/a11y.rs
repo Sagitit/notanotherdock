@@ -234,7 +234,16 @@ fn surface(hwnd: HWND) -> Option<&'static Surface> {
 /// What's in `hwnd` now (or the last reading, while it's busy).
 fn nodes(hwnd: HWND) -> Vec<Node> {
     let Some(surface) = surface(hwnd) else { return Vec::new() };
-    let fresh = (surface.nodes)(hwnd);
+    let mut fresh = (surface.nodes)(hwnd);
+    // (A mirrored window's places are counted from its right edge.)
+    if let Some(list) = fresh.as_mut().filter(|_| crate::gfx::is_mirrored(hwnd)) {
+        let mut w = windows::Win32::Foundation::RECT::default();
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut w) }.is_ok() {
+            for n in list {
+                (n.rect.left, n.rect.right) = (w.left + w.right - n.rect.right, w.left + w.right - n.rect.left);
+            }
+        }
+    }
     state(|s| {
         let Some(w) = s.wins.get_mut(&(hwnd.0 as isize)) else { return Vec::new() };
         if let Some(n) = fresh {

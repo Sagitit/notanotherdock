@@ -28,10 +28,10 @@ pub enum Phase {
 impl Phase {
     fn label(self) -> &'static str {
         match self {
-            Phase::Preparing => "Preparing\u{2026}",
-            Phase::Downloading => "Downloading",
-            Phase::Verifying => "Verifying\u{2026}",
-            Phase::Installing => "Installing\u{2026}",
+            Phase::Preparing => crate::lang::t("Preparing\u{2026}"),
+            Phase::Downloading => crate::lang::t("Downloading"),
+            Phase::Verifying => crate::lang::t("Verifying\u{2026}"),
+            Phase::Installing => crate::lang::t("Installing\u{2026}"),
         }
     }
 }
@@ -639,9 +639,9 @@ impl Widget for SteamWidget {
             let detail = if known {
                 super::paint::Detail::Meter(first.frac, (0.40, 0.65, 1.0))
             } else { super::paint::Detail::Plain };
-            let rate = if first.speed > 0 { format!("{}/s", super::files::size_text(first.speed)) } else { "Waiting".into() };
+            let rate = if first.speed > 0 { format!("{}/s", super::files::size_text(first.speed)) } else { crate::lang::t("Waiting").into() };
             return super::paint::rail_details(ctx, surface, "\u{E896}", Face::Icon, &status, 0, detail,
-                &[("Download", &first.name), ("Speed", &rate)]);
+                &[(crate::lang::t("Download"), &first.name), (crate::lang::t("Speed"), &rate)]);
         }
         if let Some(look) = ctx.cfg.dock_look() {
             use crate::cards::win::chips;
@@ -656,7 +656,7 @@ impl Widget for SteamWidget {
         }
         let more = if self.downloads.len() > 1 { format!("+{}", self.downloads.len() - 1) } else { String::new() };
         // Room for the size as it grows, so the widget doesn't change width every second.
-        let status_w = measure(ctx, &status, Face::Bold, size).ceil().max(if known { 0.0 } else { measure(ctx, "000 MB", Face::Bold, size).ceil() });
+        let status_w = measure(ctx, &status, Face::Bold, size).ceil().max(if known { 0.0 } else { measure(ctx, crate::lang::t("000 MB"), Face::Bold, size).ceil() });
         let more_w = if more.is_empty() { 0.0 } else { measure(ctx, &more, Face::Text, size).ceil() + 6.0 * s };
         let names = names(&first);
         let name_w = measure(ctx, &names[0], Face::Text, size).ceil().min(200.0 * s);
@@ -700,7 +700,7 @@ impl Widget for SteamWidget {
                 if known || first.phase != Phase::Downloading {
                     p.bar(left, mid + 7.0 * s, right - left, frac, (0.40, 0.65, 1.0))?;
                 } else {
-                    let speed = if first.speed > 0 { format!("{}/s", super::files::size_text(first.speed)) } else { "Waiting\u{2026}".into() };
+                    let speed = if first.speed > 0 { format!("{}/s", super::files::size_text(first.speed)) } else { crate::lang::t("Waiting\u{2026}").into() };
                     p.text(&speed, left, mid + 9.0 * s, right, Face::Text, 10.5 * s, p.ink(), 0.6)?;
                 }
             } else {
@@ -748,7 +748,7 @@ impl Widget for SteamWidget {
             return None;
         }
         if self.downloads.is_empty() {
-            return Some(vec![crate::menu::Entry::item(usize::MAX, "Nothing downloading now", Some('\u{E73E}')).enabled(false)]);
+            return Some(vec![crate::menu::Entry::item(usize::MAX, crate::lang::t("Nothing downloading now"), Some('\u{E73E}')).enabled(false)]);
         }
         Some(
             self.downloads
@@ -779,7 +779,7 @@ impl Widget for SteamWidget {
 
     fn tip(&self, _zone: usize) -> String {
         if self.downloads.len() > 1 {
-            return format!("{} downloads \u{B7} click to see them all", self.downloads.len());
+            return crate::lang::plural(self.downloads.len(), "1 download \u{B7} click to see it|{n} downloads \u{B7} click to see them all");
         }
         self.downloads.iter().map(|d| format!("{} \u{B7} {}", d.name, detail(d))).collect::<Vec<_>>().join("\n")
     }
@@ -796,9 +796,9 @@ fn names(d: &Download) -> Vec<String> {
 fn detail(d: &Download) -> String {
     use super::files::size_text;
     let mut parts = match d.phase {
-        Phase::Downloading if d.total > 0 => vec![format!("{}%", (d.frac * 100.0).floor()), format!("{} of {}", size_text(d.done), size_text(d.total))],
-        Phase::Downloading if d.speed > 0 => vec![format!("{} so far", size_text(d.done)), format!("{}/s", size_text(d.speed))],
-        Phase::Downloading => vec![format!("{} so far", size_text(d.done))],
+        Phase::Downloading if d.total > 0 => vec![format!("{}%", (d.frac * 100.0).floor()), crate::lang::tf("{} of {}", &[&(size_text(d.done)), &(size_text(d.total))])],
+        Phase::Downloading if d.speed > 0 => vec![crate::lang::tf("{} so far", &[&(size_text(d.done))]), format!("{}/s", size_text(d.speed))],
+        Phase::Downloading => vec![crate::lang::tf("{} so far", &[&(size_text(d.done))])],
         p => vec![p.label().to_string()],
     };
     if !d.app.is_empty() {

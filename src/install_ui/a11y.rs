@@ -5,7 +5,7 @@ use crate::a11y::{self, Act, Kind as Window, Node, Role, Surface, words};
 
 pub(super) static SURFACE: Surface = Surface {
     kind: Window::Dialog,
-    name: |_| words::SETUP.into(),
+    name: |_| crate::lang::t(words::SETUP).into(),
     nodes: |_| with(|w| w.a11y_nodes()),
     act,
     own_focus: Some(|_| with(|w| w.focus_shown.then(|| key_of(w.focus))).flatten()),
@@ -21,10 +21,7 @@ fn key_of(t: Target) -> u64 {
 
 impl Win {
     fn a11y_nodes(&self) -> Vec<Node> {
-        let mut at = POINT::default();
-        unsafe {
-            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut at);
-        }
+        let at = crate::gfx::origin(self.hwnd);
         let screen = |r: D2D_RECT_F| RECT { left: at.x + r.left as i32, top: at.y + r.top as i32, right: at.x + r.right as i32, bottom: at.y + r.bottom as i32 };
         let (title, sub) = self.texts();
         let head = screen(rect(40.0 * self.s, 48.0 * self.s, self.w - 40.0 * self.s, 92.0 * self.s));
@@ -34,8 +31,8 @@ impl Win {
             nodes.push(match t {
                 Target::Primary => n(Role::Button, primary_label(&self.view, self.kind)),
                 Target::Secondary => n(Role::Button, secondary_label(self.kind)),
-                Target::Tertiary => n(Role::Button, words::CANCEL),
-                Target::Check => n(Role::Toggle, words::DELETE_SETTINGS).on(self.delete_settings),
+                Target::Tertiary => n(Role::Button, crate::lang::t(words::CANCEL)),
+                Target::Check => n(Role::Toggle, crate::lang::t(words::DELETE_SETTINGS)).on(self.delete_settings),
             });
         }
         nodes

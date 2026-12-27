@@ -3,6 +3,7 @@
 //! state, what's playing, a slider on a card each, and a small row of buttons at the bottom. (The
 //! other glass types keep the Windows 11 look, drawn in `quick.rs`.)
 
+use crate::gfx::{Upright as _, Formats as _};
 use super::*;
 use crate::gfx::Engine;
 use super::fx::{self, Move};
@@ -164,6 +165,8 @@ pub(super) fn spare(i: usize, top: f32) -> D2D_RECT_F {
 /// The buttons of what's playing (previous, play or pause, next), on its card `card` of `size`.
 /// The smallest card only has play or pause.
 pub(super) fn play_button(i: usize, card: D2D_RECT_F, size: Size) -> D2D_RECT_F {
+    // (Previous, play, next in that order in a mirrored window too.)
+    let i = if crate::lang::rtl() { 2 - i.min(2) } else { i };
     match size {
         Size::Small | Size::Medium => if i == 1 { at(card.right - 45.0, card.top + 14.0, 40.0, 36.0) } else { at(card.right, card.top, 0.0, 0.0) },
         Size::Large => at(card.left + 10.0 + i as f32 * 40.0, card.top + 93.0, 40.0, 36.0),
@@ -201,13 +204,15 @@ pub(super) fn line_in(track: D2D_RECT_F, s: f32) -> D2D_RECT_F {
 /// The bottom row, centred: the battery (if there's one), choosing buttons, settings, power.
 pub(super) fn foot(which: Hit, top: f32, battery: bool) -> D2D_RECT_F {
     let b = if battery { 68.0 } else { 0.0 };
-    let all = b + 104.0 + 8.0 + PILL_H + 8.0 + PILL_H;
+    // (Other languages' words are longer: as wide as there's room for.)
+    let edit = if crate::lang::t("Edit Controls") == "Edit Controls" { 104.0 } else { (GRID - b - 16.0 - 2.0 * PILL_H).min(176.0) };
+    let all = b + edit + 8.0 + PILL_H + 8.0 + PILL_H;
     let x = SIDE + (GRID - all) / 2.0;
     let (l, w) = match which {
         Hit::Battery => (x, 60.0),
-        Hit::Edit => (x + b, 104.0),
-        Hit::Settings => (x + b + 112.0, PILL_H),
-        _ => (x + b + 112.0 + PILL_H + 8.0, PILL_H),
+        Hit::Edit => (x + b, edit),
+        Hit::Settings => (x + b + edit + 8.0, PILL_H),
+        _ => (x + b + edit + 8.0 + PILL_H + 8.0, PILL_H),
     };
     at(l, top + 4.0, w, PILL_H)
 }
@@ -502,7 +507,7 @@ impl Pen<'_> {
     fn text(&self, t: &str, r: D2D_RECT_F, look: Type, c: D2D1_COLOR_F) -> Result<()> {
         unsafe {
             let weight = if look.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
-            let fmt = self.write.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * self.s, w!("en-us"))?;
+            let fmt = self.write.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * self.s, crate::lang::locale())?;
             fmt.SetTextAlignment(if look.centred { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING })?;
             fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -510,7 +515,7 @@ impl Pen<'_> {
             let sign = self.write.CreateEllipsisTrimmingSign(&fmt)?;
             fmt.SetTrimming(&cut, &sign)?;
             let wide: Vec<u16> = t.encode_utf16().collect();
-            self.ctx.DrawText(&wide, &fmt, &r, &self.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            self.ctx.say(&wide, &fmt, &r, &self.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
         Ok(())
     }
@@ -596,18 +601,18 @@ impl Quick {
     fn about(&self, tile: Tile, l: &Live) -> (String, String, Option<bool>) {
         let name = crate::menu::title_case(tile.label());
         let say = |on: Option<bool>| match on {
-            Some(true) => "On".to_string(),
-            Some(false) => "Off".to_string(),
-            None => "Not found".to_string(),
+            Some(true) => crate::lang::t("On").to_string(),
+            Some(false) => crate::lang::t("Off").to_string(),
+            None => crate::lang::t("Not found").to_string(),
         };
         match tile {
             // On a cable, that's how you're online, whatever Wi-Fi does.
-            Tile::Wifi if l.network == "Ethernet" && l.wifi != Some(true) => (l.network.clone(), "Connected".into(), Some(true)),
+            Tile::Wifi if l.network == crate::lang::t("Ethernet") && l.wifi != Some(true) => (l.network.clone(), crate::lang::t("Connected").into(), Some(true)),
             Tile::Wifi => (name, if l.wifi == Some(true) && !l.network.is_empty() { l.network.clone() } else { say(l.wifi) }, l.wifi),
             Tile::Bluetooth => {
                 let detail = match (l.bluetooth, l.paired.as_slice()) {
                     (Some(true), [one]) => one.clone(),
-                    (Some(true), [_, _, ..]) => format!("{} devices", l.paired.len()),
+                    (Some(true), [_, _, ..]) => crate::lang::plural(l.paired.len(), "1 device|{n} devices"),
                     (on, _) => say(on),
                 };
                 (name, detail, l.bluetooth)
@@ -642,7 +647,7 @@ impl Quick {
             Some((shape, hue)) => (Some(shape), hue),
             None => (symbol(tile), color(tile)),
         };
-        if tile == Tile::Wifi && l.network == "Ethernet" && l.wifi != Some(true) {
+        if tile == Tile::Wifi && l.network == crate::lang::t("Ethernet") && l.wifi != Some(true) {
             shape = Some(Symbol::Wired);
         } else if tile == Tile::Wifi && l.wifi == Some(false) {
             shape = Some(Symbol::WifiOff);
@@ -750,7 +755,7 @@ impl Quick {
                     pen.text(&n.title, line(left, top, right, 17.0), NAME, pen.ink(0.95))?;
                     pen.text(&n.artist, line(left, top + 16.0, right, 16.0), DETAIL, pen.ink(0.8))
                 }
-                None => pen.text("Not Playing", line(left, top + 8.0, right, 20.0), NAME, pen.ink(0.95)),
+                None => pen.text(crate::lang::t("Not Playing"), line(left, top + 8.0, right, 20.0), NAME, pen.ink(0.95)),
             }
         };
         // One look is gone before the other comes: two sets of words over each other read as a glitch.
@@ -788,8 +793,8 @@ impl Quick {
         let title = match sl {
             // With more than one display, a number says which one (left to right).
             Slider::Brightness(_) => display_title(&self.sliders, sl),
-            Slider::Volume => "Sound".into(),
-            Slider::Mic => "Microphone".into(),
+            Slider::Volume => crate::lang::t("Sound").into(),
+            Slider::Mic => crate::lang::t("Microphone").into(),
         };
         pen.text(&title, D2D_RECT_F { left: card.left + 16.0 * s, top: card.top + 9.0 * s, right: card.right - 16.0 * s, bottom: card.top + 27.0 * s }, NAME, pen.ink(0.95))?;
         let line = self.line(sl);
@@ -888,8 +893,8 @@ impl Quick {
         let r = button(Hit::Edit)?;
         let look = Type { size: 13.0, bold: false, centred: true };
         let words = |t: &str, a: f32| if a > 0.0 { pen.text(t, r, look, pen.ink(0.9 * a)) } else { Ok(()) };
-        words("Edit Controls", (1.0 - t * 1.6).max(0.0))?;
-        words("Done", (t * 1.6 - 0.6).max(0.0))?;
+        words(crate::lang::t("Edit Controls"), (1.0 - t * 1.6).max(0.0))?;
+        words(crate::lang::t("Done"), (t * 1.6 - 0.6).max(0.0))?;
         self.moving_symbol(pen, Key::Hit(Hit::Settings), Symbol::Gear, button(Hit::Settings)?, 14.0, pen.ink(0.9))?;
         self.moving_symbol(pen, Key::Hit(Hit::Power), Symbol::Power, button(Hit::Power)?, 14.0, pen.ink(0.9))
     }
@@ -921,7 +926,7 @@ impl Quick {
             let spares = self.spare_items();
             let top = self.add_y();
             in_add(&mut || {
-                let title = if spares.is_empty() { "Every Control Is Shown" } else { "Add a Control" };
+                let title = if spares.is_empty() { crate::lang::t("Every Control Is Shown") } else { crate::lang::t("Add a Control") };
                 pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (W - SIDE) * s, bottom: top + (ADD_H - 4.0) * s }, NAME, 0.92)
             })?;
             // Faint circles in the places that are empty.
@@ -1024,7 +1029,7 @@ impl Quick {
             Item::Playing if spare => {
                 pen.glass(r, round, self.hover == Some(hit), self.pressed == Some(hit))?;
                 pen.symbol(Symbol::Music, r, 26.0, pen.ink(0.75))?;
-                "Now Playing".into()
+                crate::lang::t("Now Playing").into()
             }
             Item::Playing => {
                 self.soft_playing(pen, r, hit)?;
@@ -1227,7 +1232,7 @@ impl Quick {
         }
         let interop: ICompositionDrawingSurfaceInterop = form.surface.cast()?;
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
         let pen = self.pen(&ctx, 0.0);
         unsafe {
             ctx.SetDpi(96.0, 96.0);
@@ -1271,7 +1276,7 @@ impl Quick {
         let add_y = self.add_y();
         let heading = adding.then(|| wide(add_y, add_y + ADD_H * s));
         self.glide_part(glide, HEADING, heading, lift, between(et, 0.25, 1.0), none as u64, &|pen| {
-            let title = if none { "Every Control Is Shown" } else { "Add a Control" };
+            let title = if none { crate::lang::t("Every Control Is Shown") } else { crate::lang::t("Add a Control") };
             pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: add_y + 2.0 * s, right: (W - SIDE) * s, bottom: add_y + (ADD_H - 4.0) * s }, NAME, 0.92)
         })?;
         // The sliders and the buttons under them move together.
@@ -1313,7 +1318,7 @@ impl Quick {
         if part.drawn != Some(shows) {
             let interop: ICompositionDrawingSurfaceInterop = part.surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             let pen = self.pen(&ctx, lift);
             unsafe {
                 ctx.SetDpi(96.0, 96.0);
@@ -1380,7 +1385,9 @@ impl Quick {
     /// Where the carry window goes for a control in `r`, its margin included.
     fn carry_at(&self, r: D2D_RECT_F) -> (i32, i32) {
         let (panel, edge) = (self.stage.panel(), (12.0 * self.s).ceil());
-        (panel.left + (r.left - edge).round() as i32, panel.top + (r.top + self.lift() - edge).round() as i32)
+        // (In a mirrored panel `r` counts from the right, and the carry window reaches that far too.)
+        let left = if crate::gfx::is_mirrored(self.hwnd) { panel.right - (r.right + edge).round() as i32 } else { panel.left + (r.left - edge).round() as i32 };
+        (left, panel.top + (r.top + self.lift() - edge).round() as i32)
     }
 
     /// How big the Windows looks' carried tile's window is: a margin, and its name under it.
@@ -1410,7 +1417,7 @@ impl Quick {
         let l = live();
         let interop: ICompositionDrawingSurfaceInterop = self.held_surface.cast()?;
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
         let pen = Pen { ctx: &ctx, write: &self.dwrite, s, lift, alpha: std::cell::Cell::new(1.0), dark_words: false, pieces: RefCell::default() };
         unsafe {
             ctx.SetDpi(96.0, 96.0);
@@ -1477,8 +1484,8 @@ impl Quick {
 fn display_title(sliders: &[Slider], sl: Slider) -> String {
     let screens = || sliders.iter().filter(|x| matches!(x, Slider::Brightness(_)));
     match screens().position(|&x| x == sl) {
-        Some(i) if screens().count() > 1 => format!("Display {}", i + 1),
-        _ => "Display".into(),
+        Some(i) if screens().count() > 1 => crate::lang::tf("Display {}", &[&(i + 1)]),
+        _ => crate::lang::t("Display").into(),
     }
 }
 

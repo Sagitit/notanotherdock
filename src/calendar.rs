@@ -5,6 +5,7 @@
 //! Windows' own calendar lives inside its notification centre, which slides in from the right
 //! and can't be animated from outside smoothly, so the dock draws this one itself.
 
+use crate::gfx::{Upright as _, Formats as _};
 use crate::gfx::{Engine, Gfx, v2, v3};
 use crate::notes::Note;
 use std::cell::{Cell, RefCell};
@@ -703,7 +704,8 @@ impl Calendar {
             if self.stage.side {
                 // From the bar it comes in at the screen's side, and stays by it.
                 // What's on it scrolls out over the screen's lower edge.
-                panel = RECT { left: screen.right - w, right: screen.right, bottom: screen.bottom.max(panel.bottom), ..panel };
+                let left = if crate::lang::rtl() { screen.left } else { screen.right - w };
+                panel = RECT { left, right: left + w, bottom: screen.bottom.max(panel.bottom), ..panel };
                 h = panel.bottom - panel.top;
             }
             let room = if self.soft {
@@ -1145,7 +1147,7 @@ impl Calendar {
             return Ok(f.clone());
         }
         unsafe {
-            let fmt = self.dwrite.CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+            let fmt = self.dwrite.text_format(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
             fmt.SetTextAlignment(align)?;
             fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -1174,7 +1176,7 @@ impl Calendar {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
@@ -1187,7 +1189,7 @@ impl Calendar {
                 let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush, font: PCWSTR| -> Result<()> {
                     let fmt = self.format(font, weight, align, size * s, false)?;
                     let wide: Vec<u16> = txt.encode_utf16().collect();
-                    ctx.DrawText(&wide, &fmt, &r, b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.say(&wide, &fmt, &r, b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     Ok(())
                 };
                 let ui = w!("Segoe UI Variable Text");
@@ -1206,11 +1208,11 @@ impl Calendar {
                 let clipped = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush| -> Result<()> {
                     let fmt = self.format(ui, weight, align, size * s, true)?;
                     let wide: Vec<u16> = txt.encode_utf16().collect();
-                    ctx.DrawText(&wide, &fmt, &r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.say(&wide, &fmt, &r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     Ok(())
                 };
                 // Notifications, newest first.
-                text("Notifications", nrow(SIDE, 8.0, W - SIDE - 80.0, 30.0), 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.95)?.cast()?, ui)?;
+                text(crate::lang::t("Notifications"), nrow(SIDE, 8.0, W - SIDE - 80.0, 30.0), 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.95)?.cast()?, ui)?;
                 let (n, more) = self.cards();
                 // While cards leave: how far the rest have closed up (0..1), and how many stay.
                 let fading = self.fx.is_some();
@@ -1222,15 +1224,15 @@ impl Calendar {
                     None => (1.0, self.notes.len()),
                 };
                 if !self.notes_allowed {
-                    clipped("Turned off for apps in Windows: click to allow", nrow(SIDE, NOTE_HEAD, W - SIDE, EMPTY_H), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6)?.cast()?)?;
+                    clipped(crate::lang::t("Turned off for apps in Windows: click to allow"), nrow(SIDE, NOTE_HEAD, W - SIDE, EMPTY_H), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6)?.cast()?)?;
                 } else if n == 0 {
-                    text("No new notifications", nrow(SIDE, NOTE_HEAD, W - SIDE, EMPTY_H), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6)?.cast()?, ui)?;
+                    text(crate::lang::t("No new notifications"), nrow(SIDE, NOTE_HEAD, W - SIDE, EMPTY_H), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6)?.cast()?, ui)?;
                 } else {
                     // When the last ones go, "Clear all" fades out and "No new notifications" in.
                     let emptying = fading && left == 0;
-                    text("Clear all", nrow(SIDE, 8.0, W - SIDE, 30.0), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, &brush(0.8 * if emptying { 1.0 - q } else { 1.0 })?.cast()?, ui)?;
+                    text(crate::lang::t("Clear all"), nrow(SIDE, 8.0, W - SIDE, 30.0), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, &brush(0.8 * if emptying { 1.0 - q } else { 1.0 })?.cast()?, ui)?;
                     if emptying && q > 0.0 {
-                        text("No new notifications", nrow(SIDE, NOTE_HEAD, W - SIDE, EMPTY_H), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6 * q)?.cast()?, ui)?;
+                        text(crate::lang::t("No new notifications"), nrow(SIDE, NOTE_HEAD, W - SIDE, EMPTY_H), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.6 * q)?.cast()?, ui)?;
                     }
                     // Cards stay inside the notifications part as they move.
                     ctx.PushAxisAlignedClip(&nrow(0.0, NOTE_HEAD - 4.0, W, (self.nh - NOTE_HEAD + 2.0).max(0.0)), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -1246,7 +1248,7 @@ impl Calendar {
                         let (l, rr, t) = (r.left + CARD_PAD * s, r.right - CARD_PAD * s, r.top);
                         let line_at = |dy: f32, h: f32, right: f32| D2D_RECT_F { left: l, top: t + dy * s, right, bottom: t + (dy + h) * s };
                         // App and time (the time makes room for × on hover).
-                        let app = if note.app.is_empty() { "Notification" } else { note.app.as_str() };
+                        let app = if note.app.is_empty() { crate::lang::t("Notification") } else { note.app.as_str() };
                         clipped(app, line_at(7.0, 18.0, rr - 70.0 * s), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &b(0.65)?.cast()?)?;
                         if hot {
                             let x = self.button(Hit::Dismiss(i));
@@ -1282,7 +1284,7 @@ impl Calendar {
                             }
                         }
                         if label_n > 0 && a > 0.001 {
-                            let label = if label_n == 1 { "1 more in the notification centre".to_string() } else { format!("{label_n} more in the notification centre") };
+                            let label = crate::lang::plural(label_n, "1 more in the notification centre|{n} more in the notification centre");
                             text(&label, r, 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.7 * a)?.cast()?, ui)?;
                         }
                     }
@@ -1328,7 +1330,7 @@ impl Calendar {
                 ctx.FillRectangle(&row(0.0, FOOT_Y - 8.0, W, 1.0 / s), &line);
                 let nb = self.button(Hit::Notifications);
                 text("\u{EA8F}", D2D_RECT_F { left: nb.left + 8.0 * s, top: nb.top, right: nb.left + 28.0 * s, bottom: nb.bottom }, 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
-                text("Notifications", D2D_RECT_F { left: nb.left + 34.0 * s, ..nb }, 13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.9)?.cast()?, ui)?;
+                text(crate::lang::t("Notifications"), D2D_RECT_F { left: nb.left + 34.0 * s, ..nb }, 13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &brush(0.9)?.cast()?, ui)?;
                 text("\u{E713}", self.button(Hit::Settings), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
                 Ok(())
             })();

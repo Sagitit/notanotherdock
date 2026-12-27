@@ -331,6 +331,8 @@ pub struct Stage {
     flight: Cell<Flight>,
     /// The window on screen.
     frame: RECT,
+    /// The window counts across from its right edge (see [`crate::gfx::lay_out`]).
+    flip: bool,
     /// The panel on screen, open.
     panel: RECT,
     /// The shape it grows from, on screen.
@@ -369,6 +371,7 @@ impl Stage {
             slid: Cell::new(None),
             flight: Cell::new(Flight::still([0.0; 4])),
             frame: RECT::default(),
+            flip: false,
             panel: RECT::default(),
             from: RECT::default(),
             from_r: 0.0,
@@ -412,6 +415,7 @@ impl Stage {
         let room = union(room, panel);
         let big = (room.right - room.left).max(room.bottom - room.top) as f32;
         self.aim(from);
+        self.flip = crate::gfx::is_mirrored(hwnd);
         let pad = (24.0 * s).max(if self.hang { 0.0 } else { big * 0.06 }).round() as i32;
         // (Hanging, it doesn't grow out of the shape: the window needn't hold it.)
         let frame = on_screen(frame_for(if self.hang { room } else { from }, room, pad));
@@ -439,12 +443,19 @@ impl Stage {
     }
 
     fn local(&self, r: RECT) -> RECT {
-        RECT { left: r.left - self.frame.left, top: r.top - self.frame.top, right: r.right - self.frame.left, bottom: r.bottom - self.frame.top }
+        let (left, right) = if self.flip { (self.frame.right - r.right, self.frame.right - r.left) } else { (r.left - self.frame.left, r.right - self.frame.left) };
+        RECT { left, top: r.top - self.frame.top, right, bottom: r.bottom - self.frame.top }
     }
 
     /// The panel's top-left in the window (pixels).
     pub fn base(&self) -> (f32, f32) {
-        ((self.panel.left - self.frame.left) as f32, (self.panel.top - self.frame.top) as f32)
+        let at = self.local(self.panel);
+        (at.left as f32, at.top as f32)
+    }
+
+    /// How far across (window pixels) takes the panel out at its near side of the screen.
+    fn out(&self) -> i32 {
+        self.frame.right - self.frame.left - self.local(self.panel).left
     }
 
     /// The shape it opened from, on screen.
@@ -455,6 +466,13 @@ impl Stage {
     /// The panel on screen.
     pub fn panel(&self) -> RECT {
         self.panel
+    }
+
+    /// The panel as the window counts it, from its left corner on screen: the same as
+    /// [`Stage::panel`], unless the window is mirrored. (For what is mirrored again later.)
+    pub fn laid(&self) -> RECT {
+        let at = self.local(self.panel);
+        RECT { left: self.frame.left + at.left, top: self.frame.top + at.top, right: self.frame.left + at.right, bottom: self.frame.top + at.bottom }
     }
 
     /// The window on screen.
@@ -571,7 +589,7 @@ impl Stage {
     /// glass between them to stretch. So they all stay where they are and are uncovered instead,
     /// from the clicked shape outwards, on the same curves. Closing covers them again.
     fn uncover(&self, hwnd: HWND, c: &Compositor, g: &Glass, open: bool, fresh: bool) {
-        let shut = covered(self.from, self.panel);
+        let shut = covered(self.local(self.from), self.local(self.panel));
         if fresh {
             self.rest(g);
             self.insets(shut);
@@ -789,8 +807,9 @@ impl Stage {
             let _ = GetMonitorInfoW(MonitorFromRect(&self.panel, MONITOR_DEFAULTTONEAREST), &mut info);
             info.rcMonitor
         };
-        let how = if how == How::Center && screen.right - self.panel.right > width as i32 / 4 { How::Quick } else { how };
-        let out = (self.frame.right - self.panel.left) as f32;
+        let gap = if self.flip { self.panel.left - screen.left } else { screen.right - self.panel.right };
+        let how = if how == How::Center && gap > width as i32 / 4 { How::Quick } else { how };
+        let out = self.out() as f32;
         let (coming, going) = match how {
             How::Pop => POP_MS,
             How::Quick => QUICK_MS,
@@ -803,7 +822,8 @@ impl Stage {
         // (A menu from the very spot: the point of it nearest what was clicked.)
         let middle = if matches!(how, How::Menu | How::Rise) {
             let near = |a: i32, b: i32, low: i32, size: f32| ((a + b) as f32 / 2.0 - low as f32).clamp(0.0, size);
-            v3(near(self.from.left, self.from.right, self.panel.left, width), near(self.from.top, self.from.bottom, self.panel.top, height), 0.0)
+            let (from, panel) = (self.local(self.from), self.local(self.panel));
+            v3(near(from.left, from.right, panel.left, width), near(from.top, from.bottom, panel.top, height), 0.0)
         } else {
             v3(width / 2.0, if above { height } else { 0.0 }, 0.0)
         };
@@ -971,7 +991,7 @@ impl Stage {
     /// Comes in from the side of the screen the panel is near, and goes back out there.
     fn sweep(&self, hwnd: HWND, c: &Compositor, g: &Glass, open: bool, fresh: bool) {
         let (bx, by) = self.base();
-        let out = bx + (self.frame.right - self.panel.left) as f32;
+        let out = bx + self.out() as f32;
         let size = v2((self.panel.right - self.panel.left) as f32, (self.panel.bottom - self.panel.top) as f32);
         if fresh {
             self.rest(g);

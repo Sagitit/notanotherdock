@@ -44,7 +44,7 @@ fn short(s: Symbol) -> &'static str {
         Symbol::Processor => "CPU",
         Symbol::Memory => "MEM",
         Symbol::Graphics => "GPU",
-        _ => "Down",
+        _ => crate::lang::t("Down"),
     }
 }
 
@@ -106,7 +106,7 @@ pub(super) fn size(m: &dyn Fn(&str, f32, i32) -> f32, c: &Chip, one: bool) -> (f
         }
         Chip::Limits { parts, name, .. } => match parts.as_slice() {
             [] => {
-                let w = RING + 11.0 + m(&none(name), 14.0, 650).max(m(SIGN_IN, 12.0, 400)) + SIDE;
+                let w = RING + 11.0 + m(&none(name), 14.0, 650).max(m(crate::lang::t(SIGN_IN), 12.0, 400)) + SIDE;
                 (RING, w, w)
             }
             [p, rest @ ..] => {
@@ -140,9 +140,9 @@ fn quote_need(m: &dyn Fn(&str, f32, i32) -> f32, symbol: &str, price: &str, chan
 }
 
 fn none(name: &str) -> String {
-    format!("No {name} reading")
+    crate::lang::tf("No {name} reading", &[&(name)])
 }
-const SIGN_IN: &str = "Click to see why";
+const SIGN_IN: &str = crate::lang::nt!("Click to see why");
 
 fn below(value: &str, detail: &str) -> String {
     if detail.is_empty() { value.into() } else { format!("{value}, {detail}") }
@@ -480,7 +480,7 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let c = if *clay { (0.88, 0.48, 0.33) } else { (0.06, 0.66, 0.52) };
             let hot = |f: f32| if f > 0.9 { RED } else { c };
             let words_w = match parts.as_slice() {
-                [] => m(&none(name), 14.0, 650).max(m(SIGN_IN, 12.0, 400)),
+                [] => m(&none(name), 14.0, 650).max(m(crate::lang::t(SIGN_IN), 12.0, 400)),
                 [p, ..] => told(&m, p),
             };
             // The first of them, then the other beside it.
@@ -525,7 +525,7 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
             let l = left + RING + mix(8.0, 11.0, wide) + apart;
             let Some(p) = parts.first() else {
                 from(&none(name), l, mid - 9.0, 14.0, 650, ink, 0.97 * shown)?;
-                return from(SIGN_IN, l, mid + 9.5, 12.0, 400, ink, dim * shown);
+                return from(crate::lang::t(SIGN_IN), l, mid + 9.5, 12.0, 400, ink, dim * shown);
             };
             from(&p.value, l, mid - 8.0 * wide, size, 650, ink, 0.97 * steps(aside).1 * inside(l, m(&p.value, size, 650)))?;
             let label = m(&p.label, 12.0, 400);

@@ -67,7 +67,7 @@ pub(super) fn short(s: Symbol) -> &'static str {
         Symbol::Processor => "CPU",
         Symbol::Memory => "RAM",
         Symbol::Graphics => "GPU",
-        _ => "Net",
+        _ => crate::lang::t("Net"),
     }
 }
 
@@ -905,7 +905,7 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
     let past = [wave(0.32, 0.13, 0.5), wave(0.42, 0.02, 0.2), wave(0.24, 0.10, 0.4), wave(0.5, 0.2, 0.7)];
     let read = |symbol, title: &str, value: &str, detail: &str, i: usize, full| Reading { symbol, title: title.into(), value: value.into(), detail: detail.into(), points: past[i].clone(), full };
     let chip_of = |symbol, value: &str, i: usize, full| Chip::Reading { symbol, value: value.into(), full: Some(full), points: past[i].clone() };
-    let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: "Partly cloudy".into(), range: "High 15\u{B0}, low 6\u{B0}".into(), hint: Some("Rain from 6 PM".into()), brief: String::new(), hours: vec![], old: false };
+    let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: crate::lang::t("Partly cloudy").into(), range: crate::lang::t("High 15\u{B0}, low 6\u{B0}").into(), hint: Some(crate::lang::t("Rain from 6 PM").into()), brief: String::new(), hours: vec![], old: false };
     let battery = |symbol, percent| Chip::Battery { symbol, percent, charging: false, swing: [0.0; 2], time: None, name: String::new() };
     // Each island with its widths.
     let sizes = match look { Look::Flyouts => [116.0, 42.0, 34.0], Look::Board => [188.0, 92.0, 42.0], _ => [104.0, 64.0, 64.0] };
@@ -942,10 +942,10 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
             x += wide(i) + 8.0;
         }
         // The panel over it.
-        let mut readings = vec![read(Symbol::Processor, "Processor", "29%", "", 0, Some(0.29)), read(Symbol::Memory, "Memory", "42%", "13.4 of 32 GB", 1, Some(0.42))];
-        readings.push(read(Symbol::Graphics, "Graphics", "18%", "", 2, Some(0.18)));
-        readings.push(read(Symbol::Download, "Network", "17 MB/s", "0.6 MB/s up", 3, None));
-        let panel = Panel { look, title: "Resources".into(), open: Some("Open Task Manager".into()), note: None, picked: 0, solid: false, content: Content::Readings(readings) };
+        let mut readings = vec![read(Symbol::Processor, crate::lang::t("Processor"), "29%", "", 0, Some(0.29)), read(Symbol::Memory, crate::lang::t("Memory"), "42%", crate::lang::t("13.4 of 32 GB"), 1, Some(0.42))];
+        readings.push(read(Symbol::Graphics, crate::lang::t("Graphics"), "18%", "", 2, Some(0.18)));
+        readings.push(read(Symbol::Download, crate::lang::t("Network"), crate::lang::t("17 MB/s"), crate::lang::t("0.6 MB/s up"), 3, None));
+        let panel = Panel { look, title: crate::lang::t("Resources").into(), open: Some(crate::lang::t("Open Task Manager").into()), note: None, picked: 0, solid: false, content: Content::Readings(readings) };
         let (ph, _) = panel.plan();
         let pk = ((h - 8.0 - 70.0 * k - 16.0) / ph).min((w - 20.0) / panel.width());
         let big = Pen { ctx, dwrite, s: s * pk, dark, accent };
@@ -970,7 +970,7 @@ fn soft_example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, s
     let wave = |from: f32, by: f32, step: f32| -> Vec<f32> { (0..60).map(|i| from + by * ((i as f32 * step).sin() + (i as f32 * step * 2.7).sin() * 0.6)).collect() };
     let chip_of = |symbol, value: &str, full| Chip::Reading { symbol, value: value.into(), full: Some(full), points: vec![] };
     let battery = |symbol, percent, charging| Chip::Battery { symbol, percent, charging, swing: [0.0; 2], time: None, name: String::new() };
-    let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: "Partly cloudy".into(), range: "High 15\u{B0}, low 6\u{B0}".into(), hint: None, brief: "H:15\u{B0} L:6\u{B0}".into(), hours: vec![], old: false };
+    let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: crate::lang::t("Partly cloudy").into(), range: crate::lang::t("High 15\u{B0}, low 6\u{B0}").into(), hint: None, brief: "H:15\u{B0} L:6\u{B0}".into(), hours: vec![], old: false };
     // Each island's widgets, and how wide each is.
     let islands: [(Vec<Chip>, f32); 3] = [
         (vec![sky], 140.0),
@@ -1012,8 +1012,8 @@ fn soft_example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, s
         }
         // The panel over it.
         let cards = [
-            Card::Graph { symbol: Symbol::Processor, title: "Processor".into(), value: "29%".into(), room: "100%", detail: String::new(), points: wave(0.32, 0.13, 0.5), top: 1.0, shown: 1.0, color: super::soft::colour(Symbol::Processor) },
-            Card::Graph { symbol: Symbol::Memory, title: "Memory".into(), value: "42%".into(), room: "100%", detail: "13.4 of 32 GB".into(), points: wave(0.42, 0.02, 0.2), top: 1.0, shown: 1.0, color: super::soft::colour(Symbol::Memory) },
+            Card::Graph { symbol: Symbol::Processor, title: crate::lang::t("Processor").into(), value: "29%".into(), room: "100%", detail: String::new(), points: wave(0.32, 0.13, 0.5), top: 1.0, shown: 1.0, color: super::soft::colour(Symbol::Processor) },
+            Card::Graph { symbol: Symbol::Memory, title: crate::lang::t("Memory").into(), value: "42%".into(), room: "100%", detail: crate::lang::t("13.4 of 32 GB").into(), points: wave(0.42, 0.02, 0.2), top: 1.0, shown: 1.0, color: super::soft::colour(Symbol::Memory) },
         ];
         let (pw, ph) = (302.0, 36.0 + cards.iter().map(|c| c.height() + 6.0).sum::<f32>());
         let pk = ((h - 8.0 - high * k - 16.0) / ph).min((w - 20.0) / pw);
@@ -1027,7 +1027,7 @@ fn soft_example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, s
             // (A panel is more solid than the dock, see-through or not.)
             let see = if look == Look::Soft { 0.96 } else if dark { 0.55 } else { 0.60 };
             pill(&big, &sheet(&big), all, 16.0, see)?;
-            big.text("Resources", rect(14.0, 8.0, pw - 14.0, 32.0), 14.0, 600, -1, big.ink(), 0.96)?;
+            big.text(crate::lang::t("Resources"), rect(14.0, 8.0, pw - 14.0, 32.0), 14.0, 600, -1, big.ink(), 0.96)?;
             let mut y = 34.0;
             for c in &cards {
                 c.draw(&big, rect(6.0, y, pw - 6.0, y + c.height()), 9.0)?;
@@ -1270,7 +1270,7 @@ fn a_soft_widget_never_needs_more_room_to_say_less() {
     let limits = |parts| Chip::Limits { logo: None, name: "Claude", clay: true, parts };
     let quote = Chip::Quote { symbol: "AAPL".into(), price: "296.42".into(), change: "+0.51%".into(), up: true, points: vec![], old: false };
     let load = Chip::Load { pic: None, badge: None, name: "Something with a rather long name.iso".into(), value: "64%".into(), detail: "12 MB/s".into(), full: Some(0.64), more: 0 };
-    for c in [limits(vec![]), limits(vec![share("5 hours")]), limits(vec![share("5 hours"), share("This week")]), quote, load] {
+    for c in [limits(vec![]), limits(vec![share(crate::lang::t("5 hours"))]), limits(vec![share(crate::lang::t("5 hours")), share(crate::lang::t("This week"))]), quote, load] {
         for one in [true, false] {
             let s = size(&m, Look::Soft, &c, true, one);
             assert!(0.0 < s.least && s.least <= s.whole && s.whole <= s.most, "{c:?}: {} {} {}", s.least, s.whole, s.most);

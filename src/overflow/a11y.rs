@@ -6,7 +6,7 @@ use crate::a11y::{self, Act, Kind, Node, Role, Surface, words};
 
 pub(super) static SURFACE: Surface = Surface {
     kind: Kind::Panel,
-    name: |_| words::HIDDEN_ICONS.into(),
+    name: |_| crate::lang::t(words::HIDDEN_ICONS).into(),
     nodes: |_| with(|o| o.a11y_nodes()),
     act,
     own_focus: None,
@@ -22,7 +22,7 @@ impl Overflow {
             return Vec::new();
         }
         let (w, _) = self.size();
-        let panel = self.stage.panel();
+        let panel = self.stage.laid();
         self.icons
             .iter()
             .enumerate()

@@ -9,7 +9,7 @@ const PANEL: u32 = 2;
 
 pub(super) static SURFACE: Surface = Surface {
     kind: Kind::Menu,
-    name: |_| words::MENU.into(),
+    name: |_| crate::lang::t(words::MENU).into(),
     nodes: |_| with(|m| m.a11y_nodes()),
     act,
     own_focus: Some(|_| with(|m| m.hover.and_then(|h| m.rows.get(h)).map(|r| a11y::id(ROW, r.at))).flatten()),
@@ -33,7 +33,10 @@ impl Menu {
         }
         let s = self.s;
         // (Where the menu is laid out, which its window can be larger than.)
-        let (window_left, window_top) = (self.win.0, self.win.1);
+        // (As the window counts it: what's mirrored is turned over afterwards.)
+        let f = self.stage.frame();
+        let window_left = if crate::gfx::is_mirrored(self.hwnd) { f.left + f.right - (self.win.0 + self.win.2) } else { self.win.0 };
+        let window_top = self.win.1;
         let (placed, _) = self.placed(true);
         let top = self.panel_top();
         let pad = self.steps().pad;

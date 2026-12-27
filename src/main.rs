@@ -42,6 +42,7 @@ mod boxed;
 mod calendar;
 mod effects;
 mod liquid;
+mod lang;
 mod language;
 mod mica;
 mod wallpapers;
@@ -751,6 +752,9 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     }
                     let (cfg, text) = config::Config::load();
                     diagnostics::configured(&cfg);
+                    if lang::choose(&cfg.behavior.language) {
+                        language_changed();
+                    }
                     if settings::set_panel_mode(cfg.glass_mode()) { request_theme_refresh(); }
                     snapshot::configure(&cfg);
                     media::keep_paused(cfg.widgets.now_playing_paused);
@@ -1298,6 +1302,22 @@ fn settle_taskbar() {
     }
 }
 
+/// The dock speaks another language: what is on screen is built again with its words.
+fn language_changed() {
+    gfx::language_changed();
+    search::warm();
+    crate::status::forget();
+    for_each_dock(|d| d.rebuild());
+    topbar::theme_changed();
+    topbar::widgets_changed();
+    quick::theme_changed();
+    calendar::theme_changed();
+    overflow::theme_changed();
+    menu::theme_changed();
+    search::theme_changed();
+    settings::language_changed();
+}
+
 /// Makes sure there is exactly one dock on each display the settings ask for.
 fn sync_docks() {
     sync_configured_docks(&config::Config::load().0);
@@ -1579,6 +1599,8 @@ fn fatal(msg: &str) -> ! {
 
 fn main() {
     unsafe {
+        // Windows' own language until the settings are read (the installer has no others).
+        lang::choose("");
         if !cfg!(feature = "store") {
             // The standalone build manages its own installer and sign-in service.
             if let Some(code) = startup::handle_start() {
@@ -1669,6 +1691,7 @@ fn main() {
         CONTROLLER_HWND.store(ctl.0 as isize, Ordering::Relaxed);
         let _ = RegisterShellHookWindow(ctl);
         let cfg = config::Config::load().0;
+        lang::choose(&cfg.behavior.language);
         diagnostics::configured(&cfg);
         diagnostics::monitor(ctl);
         settings::set_panel_mode(cfg.glass_mode());

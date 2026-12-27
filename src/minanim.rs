@@ -2429,6 +2429,7 @@ impl Lamp {
             let off = BOOL(1);
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as *const _, 4);
             let gfx = Gfx::new(engine, hwnd).ok()?;
+            gfx.never_mirrored();
             // Layered and see-through to the mouse: it can wait over a window, invisible (see
             // `stand_by`), and be made visible in an instant.
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
@@ -2540,6 +2541,7 @@ impl Lamp {
                 let off = BOOL(1);
                 let _ = DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as *const _, 4);
                 let gfx = Gfx::new(engine, hwnd).ok()?;
+                gfx.never_mirrored();
                 self.backdrop = Some((hwnd, gfx));
             }
         }

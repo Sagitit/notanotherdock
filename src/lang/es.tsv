@@ -1,0 +1,1224 @@
+Dock	Dock
+Dock menu	Menú del Dock
+Top bar	Barra superior
+Quick settings	Configuración rápida
+Hidden icons	Iconos ocultos
+Show hidden icons	Mostrar iconos ocultos
+Menu	Menú
+Not Another Dock Settings	Configuración de Not Another Dock
+Calendar and notifications	Calendario y notificaciones
+Desktop widget	Widget de escritorio
+Search	Buscar
+Minimize	Minimizar
+Maximize	Maximizar
+Close	Cerrar
+Back	Atrás
+Previous page	Página anterior
+Next page	Página siguiente
+Reset this page	Restablecer esta página
+Running	En ejecución
+Wants your attention	Requiere tu atención
+Folder	Carpeta
+Moved back	Movido atrás
+Moved forward	Movido adelante
+Network, sound and battery	Red, sonido y batería
+Clock and notifications	Reloj y notificaciones
+Keyboard language	Idioma del teclado
+1 window|{n} windows	1 ventana|{n} ventanas
+Position {at} of {of}	Posición {at} de {of}
+Network	Red
+Battery	Batería
+Notifications	Notificaciones
+Previous	Anterior
+Next	Siguiente
+Play	Reproducir
+Pause	Pausar
+Button	Botón
+Volume	Volumen
+Microphone	Micrófono
+Brightness	Brillo
+Now playing	Reproducción en curso
+Play or pause	Reproducir o pausar
+Mute sound	Silenciar sonido
+Mute microphone	Silenciar micrófono
+Display settings	Configuración de pantalla
+Choose microphone	Elegir micrófono
+Choose speakers	Elegir altavoces
+Done editing	Terminar edición
+Edit buttons	Editar botones
+Enter removes. Control and arrows move. Control, Shift and arrows resize.	Intro quita. Control y flechas mueven. Control, Mayús y flechas cambian el tamaño.
+Windows Settings	Configuración de Windows
+Power	Energía
+Camera was used	Se usó la cámara
+Microphone was used	Se usó el micrófono
+Add {name}	Agregar {name}
+Remove {name}	Quitar {name}
+{charge}%, plugged in	{charge}%, conectado
+Restore	Restaurar
+Through the day	Durante el día
+Still	Fija
+Saved	Guardados
+{name}. Control and arrows move what shows.	{name}. Control y flechas mueven lo que se ve.
+All widgets	Todos los widgets
+Previous month	Mes anterior
+Next month	Mes siguiente
+Open notification center	Abrir el centro de notificaciones
+Date and time settings	Configuración de fecha y hora
+Clear all notifications	Borrar todas las notificaciones
+More notifications	Más notificaciones
+Allow notifications	Permitir notificaciones
+Edit widgets	Editar widgets
+Control and arrows move. Control, Shift and arrows resize.	Control y flechas mueven. Control, Mayús y flechas cambian el tamaño.
+Dismiss {title}	Descartar {title}
+Not Another Dock setup	Instalación de Not Another Dock
+Get started	Empezar
+Finish	Finalizar
+Skip for now	Omitir por ahora
+Cancel	Cancelar
+Also delete my settings	Eliminar también mi configuración
+Use with keyboard	Usar con el teclado
+This file couldn't be opened as a picture. Try a PNG, JPG or ICO file.	No se pudo abrir este archivo como imagen. Prueba un archivo PNG, JPG o ICO.
+This picture is too big. It can have up to 110 megapixels.	Esta imagen es demasiado grande. Puede tener hasta 110 megapíxeles.
+The picture couldn't be copied to the dock's folder.	No se pudo copiar la imagen a la carpeta del Dock.
+it's too big	es demasiado grande
+Turned off for apps in Windows: click to allow	Desactivado para apps en Windows: haz clic para permitir
+No new notifications	No hay notificaciones nuevas
+Clear all	Borrar todo
+Notification	Notificación
+1 more in the notification centre|{n} more in the notification centre	1 más en el centro de notificaciones|{n} más en el centro de notificaciones
+No room in the top bar.	No hay espacio en la barra superior.
+No room in the dock.	No hay espacio en el Dock.
+Remove a widget there, or make one smaller.	Quita un widget de ahí o reduce alguno.
+Top Bar	Barra superior
+Notification Center	Centro de notificaciones
+Desktop	Escritorio
+You can move widgets.	Puedes mover los widgets.
+Drag one to the desktop, or right-click it.	Arrastra uno al escritorio o haz clic derecho en él.
+Move to Notification Center	Mover al centro de notificaciones
+Move to Top Bar	Mover a la barra superior
+Move to Dock	Mover al Dock
+Remove Widget	Quitar widget
+Edit Cities…	Editar ciudades…
+Partly cloudy	Parcialmente nublado
+Sun	dom
+Mon	lun
+Tue	mar
+Wed	mié
+Thu	jue
+Processor	Procesador
+Memory	Memoria
+13.4 of 32 GB	13,4 de 32 GB
+Graphics	Gráficos
+0.6 MB/s up	0,6 MB/s de subida
+Queued	En cola
+Update	Actualización
+1.2 of 1.4 GB	1,2 de 1,4 GB
+5 hour limit	Límite de 5 horas
+Resets in 2 h 10 min	Se restablece en 2 h 10 min
+Weekly limit	Límite semanal
+Resets Monday	Se restablece el lunes
+Current session	Sesión actual
+Resets in 3 h	Se restablece en 3 h
+All models	Todos los modelos
+Resets Thursday	Se restablece el jueves
+This link isn't right	Este enlace no es correcto
+The link must be https	El enlace debe ser https
+Couldn't read the calendar	No se pudo leer el calendario
+This link isn't a calendar	Este enlace no es un calendario
+Reading your calendar…	Leyendo tu calendario…
+No widgets found	No se encontraron widgets
+Try calendar, clock, weather, stocks or batteries.	Prueba calendario, reloj, tiempo, bolsa o baterías.
+Search widgets	Buscar widgets
+All Widgets	Todos los widgets
+Drag a widget to where you want it, or click it to add it at the end.	Arrastra un widget donde quieras o haz clic para añadirlo al final.
+Done	Listo
+Busy	Ocupado
+1 calendar failed|{n} calendars failed	1 calendario falló|{n} calendarios fallaron
+Loading…	Cargando…
+Choose a city in Settings	Elige una ciudad en Configuración
+Add stocks in Settings	Añade acciones en Configuración
+No battery levels yet	Aún no hay niveles de batería
+Nothing playing	No se está reproduciendo nada
+Nothing downloading	No hay descargas
+Set it up in Settings	Configúralo en Configuración
+Widgets in the top bar aren't listed here.	Los widgets de la barra superior no aparecen aquí.
+Widgets in the dock aren't listed here.	Los widgets del Dock no aparecen aquí.
+Notifications are turned off in Windows. Click to allow.	Notificaciones apagadas. Clic para activarlas.
+{more} more	{more} más
+No widgets yet. Drag one here.	Aún no hay widgets. Arrastra uno aquí.
+No widgets yet. Choose Edit Widgets to add some.	Aún no hay widgets. Elige Editar widgets para añadir.
+Edit Widgets	Editar widgets
+Move to Desktop	Mover al escritorio
+Edit Widgets…	Editar widgets…
+{} {} to {}°	{} de {} a {}°
+{} of {}	{} de {}
+Calendar	Calendario
+Clock	Reloj
+Weather	El tiempo
+Stocks	Bolsa
+Batteries	Baterías
+Now Playing	Reproducción en curso
+Computer Usage	Uso del equipo
+Downloads	Descargas
+Codex Usage	Uso de Codex
+Claude Usage	Uso de Claude
+Your day and what comes next.	Tu día y lo que viene.
+The time here, or in four cities.	La hora de aquí, o de cuatro ciudades.
+Now, the next hours and the days ahead.	Ahora, las próximas horas y días.
+One price, or your whole list.	Un precio o toda tu lista.
+USB dongles need BatteryHub.	Los dispositivos con receptor USB necesitan BatteryHub.
+How full your devices are.	Cuánta carga tienen tus dispositivos.
+The song, with its buttons.	La canción, con sus botones.
+Processor, memory and graphics.	Procesador, memoria y gráficos.
+What is downloading now.	Lo que se está descargando.
+How much of your limit is used.	Cuánto has usado de tu límite.
+Small	Pequeño
+Medium	Mediano
+Large	Grande
+Yesterday	Ayer
+Today	Hoy
+Tomorrow	Mañana
+{}{}HRS	{}{} H
+Waiting for prices…	Esperando precios…
+No wireless devices lately	Sin dispositivos inalámbricos últimamente
+Codex	Codex
+Claude	Claude
+No more events today	No hay más eventos hoy
+Nothing planned	Nada previsto
+Snow	Nieve
+Storms	Tormentas
+Rain	Lluvia
+{} until {}	{} hasta las {}
+{} from {}	{} desde las {}
+Resources	Recursos
+{up} up	{up} subida
+Open the player	Abrir el reproductor
+Nothing to show right now	Nada que mostrar ahora
+Updates every second	Se actualiza cada segundo
+Change since the last close	Cambio desde el último cierre
+Your devices	Tus dispositivos
+High 	Máx. 
+, low 	, mín. 
+Used up until it resets	Agotado hasta que se restablezca
+On track to run out before it resets	A este ritmo se agotará antes
+Just about on pace	Vas justo al ritmo
+Well within your limit	Muy dentro de tu límite
+On track	Al ritmo previsto
+Doesn't share its battery level	No comparte su nivel de batería
+Charging	Cargando
+Battery low	Batería baja
+{} used	{} usado
+{}, charging	{}, cargando
+The upright line is how much of the time has passed.	La línea vertical marca el tiempo transcurrido.
+Settings	Configuración
+Net	Red
+High 15°, low 6°	Máx. 15°, mín. 6°
+Rain from 6 PM	Lluvia desde las 18:00
+17 MB/s	17 MB/s
+Open Task Manager	Abrir el Administrador de tareas
+5 hours	5 horas
+This week	Esta semana
+Local time	Hora local
+Down	Bajada
+No {name} reading	Sin lectura de {name}
+Click to see why	Haz clic para ver el motivo
+Board	Tablero
+Flyouts	Flotantes
+Tiles	Mosaicos
+Settings changed elsewhere. Reloaded the file. Please repeat your change.	La configuración cambió en otro lugar. Se volvió a cargar el archivo. Repite el cambio.
+Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock no pudo guardar la configuración.\n\n{}\n{error}
+Settings...	Configuración...
+Auto-hide dock	Ocultar el Dock automáticamente
+Only hide when a window is in the way	Ocultar solo si una ventana estorba
+Glyph colour	Color del glifo
+Hide Windows taskbar	Ocultar la barra de tareas de Windows
+Show window previews	Mostrar vistas previas de ventanas
+End task	Finalizar tarea
+Magic-lamp minimize effect	Efecto de lámpara mágica al minimizar
+Show clock and tray	Mostrar reloj y bandeja
+Animation effects	Efectos de animación
+Show dock on	Mostrar el Dock en
+Keep in dock	Mantener en el Dock
+Recycle Bin	Papelera de reciclaje
+Remove	Quitar
+This folder is empty	Esta carpeta está vacía
+Folder name	Nombre de la carpeta
+Move to dock	Mover al Dock
+Ungroup folder	Desagrupar carpeta
+Restore missing pins	Restaurar anclados perdidos
+Only when a window is in the way	Solo si una ventana estorba
+Window previews	Vistas previas de ventanas
+Magic-lamp minimize	Minimizar con lámpara mágica
+Clock and tray	Reloj y bandeja
+Windows startup settings	Configuración de inicio de Windows
+Start with Windows	Iniciar con Windows
+Restart Not Another Dock	Reiniciar Not Another Dock
+Quit Not Another Dock	Salir de Not Another Dock
+Open	Abrir
+Empty Recycle Bin	Vaciar la Papelera de reciclaje
+Remove from dock	Quitar del Dock
+Frequent and recent	Frecuentes y recientes
+New window	Nueva ventana
+Unpin from dock	Desanclar del Dock
+Close window	Cerrar ventana
+Close all {n} windows	Cerrar las {n} ventanas
+Keyboard and language settings	Configuración de teclado e idioma
+Typing settings	Configuración de escritura
+Sound settings	Configuración de sonido
+Volume mixer	Mezclador de volumen
+Network and internet settings	Configuración de red e Internet
+Power and battery settings	Configuración de energía y batería
+Adjust date and time	Ajustar fecha y hora
+Notification settings	Configuración de notificaciones
+Task Manager	Administrador de tareas
+Show desktop	Mostrar el escritorio
+More keyboard settings	Más opciones de teclado
+More settings…	Más opciones…
+Remove widget	Quitar widget
+Add widget	Añadir widget
+one picture	una imagen
+changes with the time of day	cambia con la hora del día
+changes with the sun	cambia con el sol
+follows light and dark mode	sigue el modo claro y oscuro
+New folder	Nueva carpeta
+Squircle	Cuadrado suave
+Rounded square	Cuadrado redondeado
+Square	Cuadrado
+Circle	Círculo
+Hexagon	Hexágono
+Teardrop	Lágrima
+Leaf	Hoja
+Style's own	Del estilo
+Plain (no colour)	Simple (sin color)
+Windows accent colour	Color de énfasis de Windows
+Each app's own colour	El color de cada app
+Filled	Relleno
+Clear	Transparente
+Glass	Cristal
+Clay	Arcilla
+Raised	En relieve
+Mono	Monocromo
+Material You	Material You
+Freeform	Libre
+Not Another Dock was installed, but couldn't be started. Start it from the Start menu.	Not Another Dock se instaló, pero no se pudo iniciar. Ábrelo desde el menú Inicio.
+Not Another Dock couldn't be installed:\n{e}	No se pudo instalar Not Another Dock:\n{e}
+Not Another Dock is still running and couldn't be closed. Quit it (right-click the dock > Quit), then try again.	Not Another Dock sigue en ejecución y no se pudo cerrar. Sal de él (clic derecho en el Dock > Salir) e inténtalo de nuevo.
+Uninstall Not Another Dock?	¿Desinstalar Not Another Dock?
+Also delete your Not Another Dock settings?	¿Eliminar también la configuración de Not Another Dock?
+Not Another Dock was uninstalled.	Not Another Dock se desinstaló.
+Not Another Dock couldn't be uninstalled:\n{e}	No se pudo desinstalar Not Another Dock:\n{e}
+Not Another Dock starts with Windows as a service, and that couldn't be taken away (the Windows prompt was turned down?). Nothing was uninstalled: try again and choose Yes in the prompt.	Not Another Dock se inicia con Windows como servicio y no se pudo quitar (¿rechazaste el aviso de Windows?). No se desinstaló nada: inténtalo de nuevo y elige Sí en el aviso.
+Not Another Dock's program couldn't be removed. Uninstall it again from Settings > Apps.	No se pudo quitar el programa de Not Another Dock. Desinstálalo de nuevo desde Configuración > Aplicaciones.
+Install	Instalar
+Uninstall	Desinstalar
+Just run it	Solo ejecutar
+Something went wrong.	Algo salió mal.
+Install Not Another Dock	Instalar Not Another Dock
+After installation, choose a look and decide whether to keep the Windows taskbar.	Tras instalar, elige un aspecto y decide si mantienes la barra de tareas de Windows.
+Update to version {v}	Actualizar a la versión {v}
+The dock will close briefly and reopen with your pinned apps and settings.	El Dock se cerrará un momento y volverá con tus apps ancladas y tu configuración.
+Uninstall Not Another Dock	Desinstalar Not Another Dock
+This removes Not Another Dock from this PC and brings back the Windows taskbar.	Se quitará Not Another Dock de este equipo y volverá la barra de tareas de Windows.
+Installing…	Instalando…
+This only takes a moment.	Solo tomará un momento.
+Updating…	Actualizando…
+Not Another Dock closes for a moment and starts again.	Not Another Dock se cierra un momento y vuelve a iniciarse.
+Uninstalling…	Desinstalando…
+Not Another Dock is uninstalled	Not Another Dock se desinstaló
+Thanks for trying it. The Windows taskbar is back.	Gracias por probarlo. La barra de tareas de Windows ha vuelto.
+Couldn't uninstall Not Another Dock	No se pudo desinstalar Not Another Dock
+Couldn't install Not Another Dock	No se pudo instalar Not Another Dock
+Your look, pinned apps and other choices. Leave this off to keep them for next time.	Tu aspecto, apps ancladas y demás opciones. Déjalo sin marcar para conservarlos.
+Only for your Windows account	Solo para tu cuenta de Windows
+Update in place	Actualizar en el mismo lugar
+the download broke off	se interrumpió la descarga
+no connection	sin conexión
+support log is too big	el registro de soporte es demasiado grande
+the server answered {code}	el servidor respondió {code}
+the download is too big	la descarga es demasiado grande
+{minutes}m ago	hace {minutes} min
+{}h ago	hace {} h
+{}d ago	hace {} d
+Best power efficiency	Máxima eficiencia energética
+Balanced	Equilibrado
+Best performance	Máximo rendimiento
+Efficiency	Eficiencia
+Performance	Rendimiento
+Plugged in	Conectado
+On battery	Con batería
+Lock	Bloquear
+Sleep	Suspender
+Sign out	Cerrar sesión
+Restart	Reiniciar
+Shut down	Apagar
+Sign out of Windows?	¿Cerrar la sesión de Windows?
+Restart your PC?	¿Reiniciar el equipo?
+Shut down your PC?	¿Apagar el equipo?
+All tiles are shown	Se muestran todos los mosaicos
+Add	Añadir
+Ethernet	Ethernet
+Wi-Fi	Wi-Fi
+Muted	Silenciado
+Mute	Silenciar
+Power mode · {}	Modo de energía · {}
+Power Mode	Energía
+Sound output	Salida de sonido
+No microphone found	No se encontró micrófono
+No speakers found	No se encontraron altavoces
+On	Activado
+Off	Desactivado
+Not found	No disponible
+Connected	Conectado
+Not Playing	Sin reproducción
+Sound	Sonido
+Edit Controls	Editar controles
+Every Control Is Shown	Se muestran todos los controles
+Add a Control	Añadir un control
+Display {}	Pantalla {}
+Display	Pantalla
+Run as administrator	Ejecutar como administrador
+Pin to dock	Anclar al Dock
+App settings	Configuración de la app
+App properties	Propiedades de la app
+Uninstall…	Desinstalar…
+Open file location	Abrir ubicación del archivo
+Search add-ons	Complementos de búsqueda
+Shortcut saved. Type its keyword and a search term in dock search.	Acceso directo guardado. Escribe su palabra clave y la búsqueda en el Dock.
+That keyword already exists. Choose a different keyword or edit the JSON in Manage add-ons.	Esa palabra clave ya existe. Elige otra o edita el JSON en Administrar complementos.
+Could not write the shortcut file.	No se pudo escribir el archivo del acceso directo.
+Search Microsoft 365	Buscar en Microsoft 365
+Frequent apps	Apps frecuentes
+Partial local results · Search Microsoft 365 online	Resultados locales parciales · Buscar en Microsoft 365 en línea
+No synced folder found · Search Microsoft 365 online	Sin carpeta sincronizada · Buscar en Microsoft 365 en línea
+Searching…	Buscando…
+No match in scanned folders · Synced search incomplete	Sin resultados en las carpetas revisadas · Búsqueda sincronizada incompleta
+Windows Search is unavailable	Windows Search no está disponible
+Choose a search source in Search settings	Elige un origen en la configuración de búsqueda
+No matches	Sin resultados
+Frequently used	Usado con frecuencia
+Power command · Confirmation required	Comando de energía · Requiere confirmación
+Go back to results	Volver a los resultados
+Select to confirm	Selecciona para confirmar
+Windows tool	Herramienta de Windows
+Enter to copy	Intro para copiar
+Online search · Opens in your browser	Búsqueda en línea · Se abre en el navegador
+Open in browser	Abrir en el navegador
+Manage in Installed apps	Administrar en Aplicaciones instaladas
+Application	Aplicación
+Partial synced search · {detail}	Búsqueda sincronizada parcial · {detail}
+Put this PC to sleep?	¿Suspender el equipo?
+Lock this PC?	¿Bloquear este equipo?
+Disk Management	Administración de discos
+Computer Management	Administración de equipos
+Device Manager	Administrador de dispositivos
+Event Viewer	Visor de eventos
+Services	Servicios
+Task Scheduler	Programador de tareas
+Local Group Policy Editor	Editor de directivas de grupo local
+System Configuration	Configuración del sistema
+System Information	Información del sistema
+Disk Cleanup	Liberador de espacio en disco
+Night light	Luz nocturna
+Focus	Concentración
+Power and battery	Energía y batería
+Storage settings	Configuración de almacenamiento
+Multitasking	Multitarea
+About your PC	Acerca de tu equipo
+Bluetooth settings	Configuración de Bluetooth
+Mouse settings	Configuración del mouse
+Touchpad settings	Configuración del panel táctil
+Printers and scanners	Impresoras y escáneres
+Network and internet	Red e Internet
+Wi-Fi settings	Configuración de Wi-Fi
+Ethernet settings	Configuración de Ethernet
+VPN settings	Configuración de VPN
+Mobile hotspot	Zona con cobertura inalámbrica móvil
+Personalization	Personalización
+Background settings	Configuración del fondo
+Colors	Colores
+Themes	Temas
+Lock screen	Pantalla de bloqueo
+Taskbar settings	Configuración de la barra de tareas
+Start settings	Configuración de Inicio
+Installed apps	Aplicaciones instaladas
+Default apps	Aplicaciones predeterminadas
+Startup apps	Aplicaciones de inicio
+Date and time	Fecha y hora
+Language and region	Idioma y región
+Accessibility settings	Configuración de accesibilidad
+Text size	Tamaño del texto
+Windows Update	Windows Update
+Search indexing settings	Configuración de indexación de búsqueda
+Privacy and security	Privacidad y seguridad
+Windows Security	Seguridad de Windows
+Sign-in options	Opciones de inicio de sesión
+Game Mode	Modo de juego
+Troubleshoot	Solucionar problemas
+Appearance	Apariencia
+Behaviour	Comportamiento
+Animations	Animaciones
+Clock & tray	Reloj y bandeja
+Quick Settings	Configuración rápida
+Widgets	Widgets
+Profiles	Perfiles
+About	Acerca de
+Wallpapers	Fondos de pantalla
+Liquid glass	Cristal líquido
+Acrylic	Acrílico
+Mica	Mica
+Dark glass	Cristal oscuro
+Light glass	Cristal claro
+Solid	Sólido
+White	Blanco
+Blue	Azul
+Green	Verde
+Orange	Naranja
+Pink	Rosa
+Purple	Morado
+Yellow	Amarillo
+Custom	Personalizado
+Icons	Iconos
+Running app mark	Marca de app abierta
+Background	Fondo
+Shape & spacing	Forma y espaciado
+Display {} ({} x {}{main})	Pantalla {} ({} x {}{main})
+Compact	Compacto
+Standard	Estándar
+Expanded	Ampliado
+Auto	Automático
+Nothing found	No se encontró nada
+Try another word, like "blur" or "weather"	Prueba otra palabra, como «desenfoque» o «tiempo»
+Put the settings on this page back to how they started	Devolver los ajustes de esta página a su estado inicial
+Reset	Restablecer
+Put the {name} settings back to how they started?	¿Restablecer los ajustes de {name}?
+Reset section	Restablecer sección
+Reset page	Restablecer página
+Running apps	Apps abiertas
+Shape	Forma
+Not Another Dock	Not Another Dock
+Find  ·  Ctrl+F	Buscar  ·  Ctrl+F
+Search results	Resultados de búsqueda
+Could not clear search usage.\n\n{error}	No se pudo borrar el uso de búsqueda.\n\n{error}
+Couldn't change the diagnostics setting.\n\n{error}	No se pudo cambiar el ajuste de diagnóstico.\n\n{error}
+Send diagnostics automatically	Enviar diagnósticos automáticamente
+Record diagnostics	Registrar diagnósticos
+Settings exceed 4 MiB.	La configuración supera 4 MiB.
+Choose a different file from the active configuration.	Elige un archivo distinto de la configuración activa.
+Could not allocate a backup filename.	No se pudo asignar un nombre de copia de seguridad.
+File exceeds 4 MiB.	El archivo supera 4 MiB.
+Wrong file type or unsupported version.	Tipo de archivo incorrecto o versión no compatible.
+Choose a saved desktop profile.	Elige un perfil de escritorio guardado.
+This file is missing required dock settings.	A este archivo le faltan ajustes obligatorios del Dock.
+Check the number of pins, paths and folder contents.	Revisa el número de anclados, las rutas y el contenido de las carpetas.
+The operation could not be completed.\n\n{e}	No se pudo completar la operación.\n\n{e}
+Backups	Copias de seguridad
+Settings backed up to\n{}	Configuración guardada en\n{}
+Left rail	Barra izquierda
+Apply the {name} layout? Your pins and widgets stay in place.	¿Aplicar el diseño {name}? Tus anclados y widgets se mantienen.
+Save a named desktop profile	Guardar un perfil de escritorio con nombre
+Choose a desktop profile	Elegir un perfil de escritorio
+Restore a settings backup	Restaurar una copia de seguridad
+Export dock settings	Exportar configuración del Dock
+Import dock settings	Importar configuración del Dock
+Saved to\n{}	Guardado en\n{}
+Switch layout, appearance, widgets and pins	Cambiar diseño, apariencia, widgets y anclados
+Replace dock settings and pins	Reemplazar configuración y anclados del Dock
+{scope} using this file?\n{}\n\n{} top-level pins. Only use trusted files. Pins may include program paths and launch arguments.	¿{scope} con este archivo?\n{}\n\n{} anclados principales. Usa solo archivos de confianza. Los anclados pueden incluir rutas y argumentos.
+These settings are already active.	Esta configuración ya está activa.
+{label}\n\nYour current settings will be backed up first.	{label}\n\nPrimero se hará una copia de tu configuración actual.
+Your own picture	Tu propia imagen
+Choose a file	Elegir un archivo
+Then choose the file again	Después vuelve a elegir el archivo
+Opens Microsoft Store	Abre Microsoft Store
+Open Store	Abrir Store
+Change it by itself	Cambiarlo automáticamente
+A different one every day	Uno distinto cada día
+Pick from	Elegir de
+Saved means the ones with a heart	Guardados son los que tienen un corazón
+All	Todos
+New since you last looked	Nuevo desde tu última visita
+Kept on this PC	Guardado en este equipo
+Remove unused	Quitar sin usar
+Icon size	Tamaño de icono
+How big the app icons are	Lo grandes que son los iconos
+Magnification	Ampliación
+How much the icon under the mouse grows	Cuánto crece el icono bajo el mouse
+Magnification spread	Alcance de la ampliación
+How many neighbouring icons grow with it	Cuántos iconos vecinos crecen con él
+ icons	 iconos
+Icon style	Estilo de icono
+How the tiles are drawn	Cómo se dibujan los mosaicos
+Icon theme	Tema de iconos
+Set the background for icons with transparent edges. Full tiles keep their colours.	Fondo para iconos con bordes transparentes. Los mosaicos completos conservan sus colores.
+Follow Windows	Igual que Windows
+Light	Claro
+Dark	Oscuro
+For Monochrome and Material You: plain, the Windows accent colour, or each app's own colour	Para Monocromo y Material You: simple, color de énfasis de Windows o el de cada app
+Icon shape	Forma de icono
+Give every app icon the same outline	El mismo contorno para todos los iconos
+Show app names	Mostrar nombres de apps
+Show the name above the icon under the mouse	Muestra el nombre sobre el icono bajo el mouse
+App label delay	Retraso del nombre de app
+Wait before showing an app name	Espera antes de mostrar el nombre
+Show widget labels	Mostrar etiquetas de widgets
+Show a label above the widget under the pointer	Muestra una etiqueta sobre el widget bajo el puntero
+Widget label delay	Retraso de etiqueta de widget
+Wait before showing a widget label	Espera antes de mostrar la etiqueta
+What shows under apps that are open	Qué se ve bajo las apps abiertas
+Dot	Punto
+Line	Línea
+None	Ninguna
+Mark colour	Color de la marca
+Glass type	Tipo de cristal
+Acrylic adds frost, Mica uses your wallpaper, and Liquid glass bends the view behind the dock.	Acrílico añade escarcha, Mica usa tu fondo y Cristal líquido curva lo que hay tras el Dock.
+Color mode	Modo de color
+Applies to the dock, Settings and popups. Icons have their own theme.	Se aplica al Dock, Configuración y ventanas emergentes. Los iconos tienen su tema.
+Steady blur	Desenfoque estable
+Not Another Dock draws the blur itself, so it never flickers to see-through	Not Another Dock dibuja el desenfoque y nunca parpadea a transparente
+Show the dock in recordings	Mostrar el Dock en grabaciones
+Steady blur and Liquid glass hide the dock from screenshots and recordings. On: the dock shows, and its glass shows your wallpaper	El desenfoque estable y el cristal líquido ocultan el Dock en capturas. Activado: se ve, y su cristal muestra tu fondo
+Background opacity	Opacidad del fondo
+Lower lets more of what's behind the dock show through	Cuanto menor, más se ve lo que hay detrás
+Edge bending	Curvatura del borde
+How strongly the glass bends what's behind its edges	Cuánto curva el cristal lo que hay tras sus bordes
+Blur	Desenfoque
+0 = crystal clear	0 = totalmente nítido
+Tint strength	Intensidad del tinte
+More tint makes names easier to read	Más tinte facilita leer los nombres
+Edge highlight	Brillo del borde
+How bright the light along the edge is	Lo brillante que es la luz del borde
+Light follows the mouse	La luz sigue al mouse
+A brighter spot on the dock's edge moves along with the pointer	Un punto más brillante en el borde sigue al puntero
+Colour boost	Realce de color
+How vivid things behind the glass look (1 = as they are)	Viveza de lo que se ve tras el cristal (1 = tal cual)
+Reset Liquid glass	Restablecer Cristal líquido
+Puts only the five sliders above back to how they started	Devuelve solo los cinco controles de arriba a su valor inicial
+A slim bar along the top of the screen, with menus, widgets, status and the clock	Una barra fina arriba con menús, widgets, estado y reloj
+Corner roundness	Redondez de las esquinas
+Dock thickness	Grosor del Dock
+Space between the icons and the dock's edge	Espacio entre los iconos y el borde del Dock
+Space between icons	Espacio entre iconos
+Space between pills	Espacio entre píldoras
+Set to 0 to join the dock sections	Pon 0 para unir las secciones del Dock
+Dock position	Posición del Dock
+Left and right stack apps, compact widgets, clock and tray vertically.	A izquierda y derecha, apps, widgets, reloj y bandeja se apilan en vertical.
+Bottom	Abajo
+Left	Izquierda
+Right	Derecha
+Edge gap	Separación del borde
+Distance from the screen edge	Distancia al borde de la pantalla
+Corners {}	Esquinas {}
+{}. A shape in one colour takes the colour of the bar's letters.	{}. Una figura de un solo color toma el color de las letras de la barra.
+A picture from your PC. PNG with a see-through background looks best.	Una imagen de tu equipo. Mejor un PNG con fondo transparente.
+Style	Estilo
+Clear shows your wallpaper as it is. Progressive blur fades out towards the lower edge.	Transparente muestra tu fondo tal cual. El desenfoque progresivo se desvanece hacia abajo.
+Progressive blur	Desenfoque progresivo
+Size	Tamaño
+Its height, and how big the words and pictures in it are	Su altura y el tamaño de letras e imágenes
+What it shows	Qué muestra
+Icon	Icono
+At the start of the bar. It opens the dock's menu.	Al principio de la barra. Abre el menú del Dock.
+Windows	Windows
+Your own	Tuyo
+Your own icon	Tu propio icono
+Choose	Elegir
+Window menu	Menú de ventanas
+Your open windows, beside the app's name	Tus ventanas abiertas, junto al nombre de la app
+Search button	Botón de búsqueda
+The magnifying glass. Your search shortcut works without it.	La lupa. El atajo de búsqueda funciona sin ella.
+Date	Fecha
+Beside the time	Junto a la hora
+When Windows has two or more. Click it to switch.	Cuando Windows tiene dos o más. Haz clic para cambiar.
+Tips	Consejos
+Arranging the bar	Organizar la barra
+Drag widgets and app icons in the bar to change their order. Drag an app icon down out of the bar to tuck it away behind the arrow. Right-click a widget for its size.	Arrastra widgets e iconos en la barra para reordenarlos. Arrastra un icono hacia abajo para guardarlo tras la flecha. Clic derecho en un widget para su tamaño.
+Hiding	Ocultación
+Automatically hide the dock	Ocultar el Dock automáticamente
+Push the mouse to the bottom edge of the screen to bring it back	Lleva el mouse al borde inferior para que vuelva
+When nothing covers the dock, it stays visible	Si nada lo tapa, se queda visible
+Hide delay	Retraso al ocultar
+How long to wait after the mouse leaves	Cuánto esperar tras salir el mouse
+Keep maximized windows above the dock	Mantener las ventanas maximizadas sobre el Dock
+Reserve this edge and turn off automatic hiding	Reservar este borde y desactivar la ocultación automática
+Hide during full-screen apps	Ocultar con apps a pantalla completa
+Games and videos get the whole screen	Juegos y vídeos usan toda la pantalla
+Always shown	Siempre visible
+Hides when a window is in the way	Se oculta si una ventana estorba
+Hides when the mouse leaves	Se oculta al salir el mouse
+Apps & previews	Apps y vistas previas
+Show open apps that aren't pinned	Mostrar apps abiertas no ancladas
+They appear after a divider	Aparecen tras un separador
+Drag to pin	Arrastrar para anclar
+Drop a file, shortcut or app from Explorer, the desktop or Start onto the dock to keep it there	Suelta un archivo, acceso directo o app del Explorador, escritorio o Inicio sobre el Dock
+At the end of the dock. Drop files on it to recycle them; right-click to empty it	Al final del Dock. Suelta archivos para eliminarlos; clic derecho para vaciarla
+Rest the mouse on an open app to see each of its windows	Deja el mouse sobre una app abierta para ver sus ventanas
+Keep previews in memory only	Guardar las vistas previas solo en memoria
+Clear saved window images. Minimized previews may be missing after a restart.	Borra las imágenes guardadas. Tras reiniciar pueden faltar vistas de ventanas minimizadas.
+Preview title size	Tamaño del título de vista previa
+How big window names are over the previews	Tamaño de los nombres sobre las vistas previas
+Bold preview titles	Títulos de vista previa en negrita
+Window names over the previews in bold	Nombres de ventana en negrita
+In an open app's right-click menu: ends the app straight away, like the taskbar's	En el menú de una app abierta: la cierra al instante, como la barra de tareas
+Open apps shown	Se muestran las apps abiertas
+Pinned apps only	Solo apps ancladas
+Starting	Inicio
+Manage Not Another Dock in Windows Startup apps	Administra Not Another Dock en las apps de inicio de Windows
+Open Not Another Dock when you sign in	Abrir Not Another Dock al iniciar sesión
+How it starts	Cómo se inicia
+About the ways to start	Sobre las formas de inicio
+Normal starts with your other startup apps. Early starts first, without their wait. Service starts the dock the moment you sign in, before anything else. Early and Service may show a Windows prompt asking for your OK.	Normal inicia con las otras apps de inicio. Temprano inicia primero, sin esperarlas. Servicio inicia el Dock nada más entrar. Temprano y Servicio pueden pedir tu OK con un aviso de Windows.
+Managed by Windows	Administrado por Windows
+Starts with Windows · {}	Se inicia con Windows · {}
+Doesn't start with Windows	No se inicia con Windows
+Main display	Pantalla principal
+All displays	Todas las pantallas
+Displays	Pantallas
+Show the dock on	Mostrar el Dock en
+Each dock shows only apps on its display	Cada Dock muestra solo las apps de su pantalla
+With the dock on all displays	Con el Dock en todas las pantallas
+Drifts and dims so the dock can't burn into an OLED screen	Se desplaza y atenúa para no quemar una pantalla OLED
+OLED care	Cuidado de OLED
+The dock and the top bar drift a few pixels every couple of minutes and dim when you're away, so they can't burn into an OLED screen	El Dock y la barra superior se desplazan unos píxeles cada par de minutos y se atenúan si no estás
+The dock drifts a few pixels every couple of minutes and dims when you're away, so it can't burn into an OLED screen	El Dock se desplaza unos píxeles cada par de minutos y se atenúa si no estás
+Reduced motion	Movimiento reducido
+Magic lamp	Lámpara mágica
+Bounce	Rebote
+No effects	Sin efectos
+Effects	Efectos
+Windows pour into their dock icon when minimized, and back out when restored	Las ventanas se vierten en su icono al minimizar y salen al restaurar
+Minimize style	Estilo al minimizar
+Scale: the window shrinks straight into its icon. Genie: it bends into a funnel and pours in	Escala: la ventana encoge hacia su icono. Genio: se curva en embudo y se vierte
+Scale	Escala
+Genie	Genio
+Bounce when launching an app	Rebotar al abrir una app
+Slide hover highlights	Deslizar el resaltado
+Move the highlight between window previews, playback and tray controls	Mueve el resaltado entre vistas previas, reproducción y bandeja
+Reduce motion	Reducir movimiento
+Short fades instead of big moves: pop-ups fade in place, no magic lamp, no bouncing	Fundidos cortos en vez de grandes movimientos: sin lámpara mágica ni rebotes
+Speed	Velocidad
+Overall speed	Velocidad general
+Every animation at once. Higher is faster: 200 % takes half the time	Todas las animaciones a la vez. Más alto es más rápido: 200 % tarda la mitad
+Dock icons	Iconos del Dock
+How long icons take to grow, slide and settle. Lower is snappier, 0 turns it off	Cuánto tardan en crecer y deslizarse. Menos es más ágil; 0 lo desactiva
+Pop-ups	Ventanas emergentes
+Quick Settings, the calendar and menus opening and closing	Apertura y cierre de Configuración rápida, calendario y menús
+Windows minimizing into the dock and coming back	Ventanas que se minimizan al Dock y vuelven
+Previews opening, closing and gliding between apps	Vistas previas que se abren, cierran y deslizan entre apps
+Overall {}	General {}
+Show clock and tray icons	Mostrar reloj e iconos de la bandeja
+Time, date, tray icons, network, sound and battery at the right end of the dock	Hora, fecha, bandeja, red, sonido y batería al final del Dock
+Use original tray menus	Usar los menús originales de la bandeja
+Show all commands and submenus provided by each app. Turn off for glass menus.	Muestra todos los comandos y submenús de cada app. Desactívalo para menús de cristal.
+Show seconds	Mostrar segundos
+The clock shows seconds too	El reloj muestra también los segundos
+Show keyboard language	Mostrar el idioma del teclado
+Next to the clock, when Windows has two or more. Click it to switch.	Junto al reloj, si hay dos o más. Haz clic para cambiar.
+Stack network, sound and battery	Apilar red, sonido y batería
+On a side dock, one above the other and bigger, instead of side by side	En un Dock lateral, uno sobre otro y más grandes
+Show clock and tray labels	Mostrar etiquetas de reloj y bandeja
+Include Quick Settings and hidden icons	Incluye Configuración rápida e iconos ocultos
+Label delay	Retraso de etiqueta
+How long to rest the mouse on the clock or a tray icon before its label shows	Cuánto esperar sobre el reloj o un icono antes de la etiqueta
+Hide the Windows taskbar	Ocultar la barra de tareas de Windows
+It comes back when you quit Not Another Dock	Vuelve cuando sales de Not Another Dock
+Using the clock and tray	Cómo usar el reloj y la bandeja
+Click the clock for notifications and the calendar. Click the network or volume icons for Quick Settings, or scroll over them to change the volume. Right-click either one for more.	Clic en el reloj para notificaciones y calendario. Clic en red o volumen para Configuración rápida, o desplaza para el volumen. Clic derecho para más.
+Sliders	Controles deslizantes
+For screens whose brightness can be set from Windows	Para pantallas cuyo brillo se ajusta desde Windows
+A slider for every display	Un control para cada pantalla
+Off: only the display Quick Settings opens on	Desactivado: solo la pantalla donde se abre
+Its level; click its icon to mute it	Su nivel; clic en el icono para silenciar
+Choose the sound device	Elegir el dispositivo de sonido
+An arrow by the volume and microphone sliders to pick the speakers or microphone	Una flecha junto a los controles para elegir altavoces o micrófono
+Bottom bar	Barra inferior
+On PCs with a battery	En equipos con batería
+Choosing the tiles	Elegir los mosaicos
+Click Edit Controls at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it.	Pulsa Editar controles abajo en Configuración rápida para añadir o quitar. Arrastra para mover.
+Click the pencil at the bottom of Quick Settings to add or take away tiles. Drag a tile to move it.	Pulsa el lápiz abajo en Configuración rápida para añadir o quitar. Arrastra para mover.
+Edit	Editar
+Move Left	Mover a la izquierda
+Move Right	Mover a la derecha
+Change City	Cambiar ciudad
+On the wide clock	En el reloj ancho
+Add a city	Añadir una ciudad
+Change {}	Cambiar {}
+Four is the most. Change or remove one first	Cuatro es el máximo. Cambia o quita una antes
+Type its name and press Enter	Escribe su nombre y pulsa Intro
+Couldn't look it up. Check the connection and try again	No se pudo buscar. Revisa la conexión e inténtalo de nuevo
+Looking…	Buscando…
+No city by that name	No hay ciudad con ese nombre
+Pick the one you mean	Elige la que buscas
+Type a city, like Amman	Escribe una ciudad, como Amán
+Use	Usar
+This PC	Este equipo
+Small clock	Reloj pequeño
+Which city's time the small clock shows	De qué ciudad muestra la hora el reloj pequeño
+BatteryHub	BatteryHub
+Its alerts, icons and taskbar are set in its own menu	Sus alertas, iconos y barra se configuran en su menú
+BatteryHub is closed	BatteryHub está cerrado
+Get BatteryHub	Obtener BatteryHub
+Get it	Obtenerlo
+Shown	Visible
+Left out	Omitido
+Name for {}	Nombre de {}
+Only in the dock. Empty keeps its own	Solo en el Dock. Vacío conserva el suyo
+Type a name	Escribe un nombre
+Size in the top bar	Tamaño en la barra superior
+Small is just its picture, large shows all it has. Or right-click it in the bar.	Pequeño es solo su imagen; grande muestra todo. O clic derecho en la barra.
+Detail	Detalle
+Drag the top or bottom edge to change how much is shown.	Arrastra el borde superior o inferior para mostrar más o menos.
+Width	Ancho
+Or drag its outer edge on the dock. All the way left: Auto (fits what it shows)	O arrastra su borde exterior. Todo a la izquierda: automático (se ajusta)
+It's in the notification center. Remove it there to show it here	Está en el centro de notificaciones. Quítalo allí para verlo aquí
+It's on the desktop. Right-click it there to move it back	Está en el escritorio. Haz clic derecho allí para devolverlo
+In the notification center	En el centro de notificaciones
+The song from any music app	La canción de cualquier app de música
+Show what's playing	Mostrar lo que suena
+The song from any music app (Spotify, a browser, Apple Music…) on the dock	La canción de cualquier app (Spotify, navegador, Apple Music…) en el Dock
+Album art	Carátula
+The cover next to the song	La carátula junto a la canción
+App logo	Logo de la app
+A small logo of the app that's playing, on the cover	Un pequeño logo de la app que suena, en la carátula
+Play buttons	Botones de reproducción
+Previous, play/pause and next	Anterior, reproducir/pausar y siguiente
+Volume bar	Barra de volumen
+Adjust only the playing app when Windows exposes its audio session	Ajusta solo la app que suena cuando Windows lo permite
+Progress bar	Barra de progreso
+A thin bar showing how far through the song it is	Una barra fina con el avance de la canción
+Keep it when paused	Mantener en pausa
+Off: it goes away when the music stops	Desactivado: desaparece al parar la música
+Where you are	Donde estás
+Show the weather	Mostrar el tiempo
+The temperature and sky where you are	La temperatura y el cielo donde estás
+City	Ciudad
+Where to show the weather for	De dónde mostrar el tiempo
+Type a city, like London	Escribe una ciudad, como Londres
+Fahrenheit	Fahrenheit
+Off: Celsius	Desactivado: Celsius
+Nothing chosen	Nada elegido
+Show resources	Mostrar recursos
+How busy your PC is	Lo ocupado que está tu equipo
+CPU use	Uso de CPU
+How much memory is in use	Cuánta memoria se usa
+GPU use	Uso de GPU
+Download and upload speed	Velocidad de bajada y subida
+No symbols yet	Aún no hay símbolos
+Show stocks	Mostrar bolsa
+Prices and how much they moved today	Precios y cuánto se movieron hoy
+Symbols	Símbolos
+Separated by commas	Separados por comas
+Scroll by itself	Desplazarse solo
+When they don't all fit, move on to the next every few seconds. Waits while the mouse is on it	Si no caben todos, pasa al siguiente cada pocos segundos. Espera con el mouse encima
+Your wireless keyboard, mouse, headset and controller	Tu teclado, mouse, auriculares y mando inalámbricos
+Show device batteries	Mostrar baterías de dispositivos
+Bluetooth devices, and others through the BatteryHub app	Dispositivos Bluetooth y otros mediante la app BatteryHub
+Include devices hidden in BatteryHub	Incluir dispositivos ocultos en BatteryHub
+Show them here even if BatteryHub keeps them out of the taskbar	Mostrarlos aquí aunque BatteryHub los quite de la barra
+Battery animations	Animaciones de batería
+Bubbles while charging and moving levels. Off, batteries stay still	Burbujas al cargar y niveles en movimiento. Desactivado, quietas
+Only while something downloads	Solo mientras se descarga algo
+Show downloads	Mostrar descargas
+Only while Steam or a browser downloads something	Solo cuando Steam o un navegador descargan
+Browser downloads	Descargas del navegador
+Files coming into your Downloads folder. Off: Steam only	Archivos que llegan a Descargas. Desactivado: solo Steam
+Rate limits for the ChatGPT account used by Codex CLI	Límites de la cuenta de ChatGPT que usa Codex CLI
+Show Codex usage	Mostrar uso de Codex
+Reads usage windows from your signed-in Codex CLI	Lee el uso desde tu Codex CLI con sesión iniciada
+Codex CLI setup	Configurar Codex CLI
+Install Codex CLI and sign in with ChatGPT	Instala Codex CLI e inicia sesión con ChatGPT
+Open guide	Abrir guía
+Rate limits for the Claude plan signed in on this PC	Límites del plan de Claude de este equipo
+Show Claude usage	Mostrar uso de Claude
+Reads your plan's usage from Claude, the Claude app or your Claude Code status line	Lee tu uso desde Claude, su app o la línea de estado de Claude Code
+Ask Claude with your sign-in	Preguntar a Claude con tu sesión
+Uses the Claude Code sign-in on this PC to ask Anthropic every 5 minutes. Off: local readings only	Usa tu sesión de Claude Code para preguntar a Anthropic cada 5 minutos. Desactivado: solo local
+Claude Code setup	Configurar Claude Code
+Configure the optional local status line helper	Configura el asistente opcional de línea de estado
+Show your events in the notification center	Mostrar tus eventos en el centro de notificaciones
+Link {}: {why}	Enlace {}: {why}
+Your events, from your calendar link	Tus eventos, desde el enlace de tu calendario
+Private calendar link	Enlace privado del calendario
+From Google Calendar or Outlook. It stays on this PC	De Google Calendar u Outlook. Se queda en este equipo
+Paste the link (iCal)	Pega el enlace (iCal)
+Widget style	Estilo de widgets
+How the widgets look in the dock, and what opens when you click one	Cómo se ven en el Dock y qué se abre al hacer clic
+In colour, or see-through like the rest of the dock	En color o transparentes como el resto del Dock
+Colour	Color
+Moving and sizing widgets	Mover y cambiar el tamaño de widgets
+Drag a widget along the top bar to move it. Click it for its details, right-click it for its size and options.	Arrastra un widget por la barra para moverlo. Clic para detalles; clic derecho para tamaño y opciones.
+Click a widget for its details. Drag it on the dock to move it to either side of the apps. Drag the outer edge on a bottom dock, or either end on a side dock to change detail. Right-click it for its options.	Clic para detalles. Arrástralo a cualquier lado de las apps. Arrastra el borde exterior (abajo) o cualquier extremo (lateral) para cambiar el detalle. Clic derecho para opciones.
+Using Now playing	Cómo usar Reproducción en curso
+Click the song for its cover and play buttons, then the cover to go to the app that's playing it. It works with any app that shows in Windows' own media controls.	Clic en la canción para ver carátula y botones; clic en la carátula para ir a la app. Funciona con cualquier app de los controles multimedia de Windows.
+Click the song to go to the app that's playing it. It works with any app that shows in Windows' own media controls.	Clic en la canción para ir a la app que la reproduce. Funciona con cualquier app de los controles multimedia de Windows.
+Exclude a folder	Excluir una carpeta
+Hide the folder and its contents from search and frequent items.	Oculta la carpeta y su contenido de la búsqueda y frecuentes.
+Add folder	Añadir carpeta
+General	General
+Open dock search	Abrir la búsqueda del Dock
+Win replaces Start when pressed alone	Win sustituye a Inicio al pulsarla sola
+Visible results	Resultados visibles
+Scroll for more. Best match appears closest to the dock	Desplaza para ver más. La mejor coincidencia queda junto al Dock
+Search placement	Ubicación de la búsqueda
+Keep side pills, hide them, or float above the desktop	Mantén las píldoras laterales, ocúltalas o flota sobre el escritorio
+Replace app strip	Reemplazar la fila de apps
+Hide side pills	Ocultar píldoras laterales
+Floating	Flotante
+Show result icons	Mostrar iconos de resultados
+Show app, tool and file icons and cached photo previews	Iconos de apps, herramientas y archivos, y vistas previas de fotos
+Learn from app launches	Aprender de las apps que abres
+Prioritize apps opened from Search. Scores stay on this PC.	Prioriza las apps abiertas desde Buscar. Las puntuaciones se quedan en este equipo.
+Learn from files and folders	Aprender de archivos y carpetas
+Remember local paths opened from Search, encrypted for your Windows account	Recuerda rutas abiertas desde Buscar, cifradas para tu cuenta de Windows
+Show frequent items	Mostrar elementos frecuentes
+Show up to five items from enabled learning sources before you type	Muestra hasta cinco elementos antes de escribir
+Clear app history	Borrar historial de apps
+Reset app rankings	Restablecer la clasificación de apps
+Clear file and folder history	Borrar historial de archivos y carpetas
+Forget saved paths and rankings without deleting your files	Olvida rutas y clasificaciones sin borrar tus archivos
+Sources	Orígenes
+Apps	Apps
+Installed desktop and Store apps	Apps de escritorio y de Store instaladas
+Find settings and power commands such as restart or shutdown	Encuentra ajustes y comandos como reiniciar o apagar
+Indexing options	Opciones de indexación
+Choose indexed folders and file types or rebuild the Windows index	Elige carpetas y tipos indexados o reconstruye el índice
+Manage	Administrar
+App index	Índice de apps
+Refresh installed apps for dock search	Actualiza las apps instaladas para la búsqueda
+Refresh	Actualizar
+OneDrive and SharePoint	OneDrive y SharePoint
+Search synced names, or type work budget for synced results and Microsoft 365 online.	Busca nombres sincronizados o escribe work budget para resultados y Microsoft 365 en línea.
+Extra sync folder	Carpeta de sincronización adicional
+Optional. Paste a local folder path from Explorer if a library is missing.	Opcional. Pega la ruta de una carpeta si falta una biblioteca.
+Automatic detection	Detección automática
+Files and folders	Archivos y carpetas
+Search names in the Windows index	Buscar nombres en el índice de Windows
+File contents	Contenido de archivos
+Include text from indexed documents	Incluir el texto de documentos indexados
+Excluded folders	Carpetas excluidas
+Add-ons	Complementos
+Calculator	Calculadora
+Try 12 * (5 + 2). Press Enter to copy the answer.	Prueba 12 * (5 + 2). Pulsa Intro para copiar el resultado.
+Unit converter	Conversor de unidades
+Try 10 km to mi, 72 f to c or 5 kg to lb.	Prueba 10 km to mi, 72 f to c o 5 kg to lb.
+Custom shortcuts	Atajos personalizados
+Open a web search only when you choose its result.	Abre la búsqueda web solo al elegir su resultado.
+Manage add-ons	Administrar complementos
+Add or remove shortcut JSON files here. Changes apply the next time search opens.	Añade o quita aquí archivos JSON de atajos. Se aplican al abrir la búsqueda.
+Open folder	Abrir carpeta
+Shortcuts	Atajos
+Name	Nombre
+Shown in results	Aparece en los resultados
+Example: Wikipedia	Ejemplo: Wikipedia
+Keyword	Palabra clave
+Type the keyword and a space before your search.	Escribe la palabra clave y un espacio antes de la búsqueda.
+HTTPS address	Dirección HTTPS
+Use {query} where the search text belongs.	Usa {query} donde va el texto buscado.
+Create add-on	Crear complemento
+Save a shareable JSON file in your add-ons folder.	Guarda un archivo JSON compartible en la carpeta de complementos.
+Create	Crear
+Desktop profiles	Perfiles de escritorio
+Save a profile	Guardar un perfil
+Name this layout, appearance, widget setup and set of pins	Pon nombre a esta disposición, apariencia, widgets y anclados
+Save as	Guardar como
+Switch profile	Cambiar de perfil
+Keep your current search, privacy and Windows taskbar settings	Mantiene tus ajustes de búsqueda, privacidad y barra de tareas
+Layout presets	Diseños predefinidos
+Bottom edge, small icons and close spacing	Borde inferior, iconos pequeños y poco espacio
+Apply	Aplicar
+Hide the bottom dock until you reach the edge	Oculta el Dock inferior hasta llegar al borde
+Keep the dock visible along the left edge	Mantiene el Dock visible a la izquierda
+Settings and pins	Ajustes y anclados
+Back up now	Copia de seguridad ahora
+Keep a dated copy on this PC	Guarda una copia con fecha en este equipo
+Back up	Hacer copia
+Restore backup	Restaurar copia
+A backup is also made before applying any profile, preset or import	También se hace copia antes de aplicar perfiles, diseños o importaciones
+Export settings	Exportar ajustes
+Includes personal paths and launch arguments. Keep the file private.	Incluye rutas personales y argumentos. Mantén el archivo en privado.
+Export	Exportar
+Import settings	Importar ajustes
+Import	Importar
+Not Another Dock {}	Not Another Dock {}
+A lightweight dock for Windows	Un Dock ligero para Windows
+Updates	Actualizaciones
+Microsoft Store updates	Actualizaciones de Microsoft Store
+Manage Not Another Dock updates in the Microsoft Store	Gestiona las actualizaciones en Microsoft Store
+Automatic updates	Actualizaciones automáticas
+Download updates in the background and install them when you're away	Descarga en segundo plano e instala cuando no estás
+Check for updates	Buscar actualizaciones
+Check now	Buscar ahora
+Diagnostics	Diagnóstico
+Sending the support log…	Enviando el registro de soporte…
+Part of the report was sent. Remaining events are queued for retry.	Se envió parte del informe. El resto se reintentará.
+Last batch sent to the private GitHub inbox.	Último lote enviado al buzón privado de GitHub.
+Delivery could not be confirmed. The dock will retry automatically.	No se pudo confirmar la entrega. El Dock reintentará solo.
+Review the report before sharing it.	Revisa el informe antes de compartirlo.
+Automatically reports detected problems, memory usage and a random session ID. Stays on until you turn it off.	Informa solo de problemas, uso de memoria y un ID aleatorio. Activo hasta que lo apagues.
+Turn off	Desactivar
+Send versions, events, memory, errors, crash locations and a random session ID to a private GitHub inbox. No screenshots or typed text.	Envía versiones, eventos, memoria, errores, fallos y un ID aleatorio a un buzón privado de GitHub. Sin capturas ni texto escrito.
+Opt in	Participar
+Recording. Reproduce the issue in Not Another Dock.	Grabando. Reproduce el problema en Not Another Dock.
+Stop	Detener
+Start a local support log. It is cleared when Not Another Dock quits.	Inicia un registro local. Se borra al salir de Not Another Dock.
+Start	Empezar
+Copy support log	Copiar registro de soporte
+Copy	Copiar
+Discard recording	Descartar grabación
+Clear the current recording without sending a report.	Borra la grabación actual sin enviar informe.
+Discard	Descartar
+More	Más
+Run setup again	Repetir la configuración inicial
+The short guide from the first start: look, taskbar and extras	La guía corta del primer inicio: aspecto, barra de tareas y extras
+Settings file	Archivo de ajustes
+The Windows taskbar comes back	Vuelve la barra de tareas de Windows
+Quit	Salir
+Drag the picture to choose what shows.	Arrastra la imagen para elegir qué se ve.
+New	Nuevo
+Changes	Cambios
+Match Windows	Como Windows
+Solid black	Negro sólido
+Not Another Dock takes its place. The taskbar comes back when you quit.	Not Another Dock ocupa su lugar. La barra vuelve al salir.
+Clock and tray in the dock	Reloj y bandeja en el Dock
+Time, notifications, tray icons, network, sound and battery at the dock's right end	Hora, notificaciones, iconos, red, sonido y batería a la derecha del Dock
+Hide the dock until you need it	Ocultar el Dock hasta que lo necesites
+It slides away and comes back when you move the mouse to the dock’s screen edge	Se desliza y vuelve al llevar el mouse a su borde
+Pictures of an app's windows when you point at its icon	Imágenes de las ventanas al señalar el icono
+Bounce when opening an app	Rebote al abrir una app
+The app's icon hops while the app starts	El icono salta mientras arranca la app
+Not Another Dock is there every time you sign in	Not Another Dock está cada vez que inicias sesión
+Animate highlights	Animar el resaltado
+Slide the highlight between nearby controls	Desliza el resaltado entre controles cercanos
+Keep windows above the dock	Ventanas por encima del Dock
+Reserves space along the dock edge and turns off auto-hide.	Reserva espacio en el borde del Dock y desactiva la ocultación.
+Welcome to Not Another Dock	Te damos la bienvenida a Not Another Dock
+Choose a look, place your dock and decide how it works with Windows. Changes apply as you go.	Elige un aspecto, coloca el Dock y decide cómo funciona con Windows. Todo se aplica al momento.
+Pick a look	Elige un aspecto
+How the dock's glass looks. You can change it any time in Settings.	Cómo se ve el cristal del Dock. Puedes cambiarlo en Configuración.
+Make it your taskbar	Úsalo como barra de tareas
+Not Another Dock can stand in for the Windows taskbar.	Not Another Dock puede sustituir a la barra de tareas de Windows.
+Place your dock	Coloca tu Dock
+Choose the bottom, left or right edge for your apps, widgets, clock and tray.	Elige abajo, izquierda o derecha para apps, widgets, reloj y bandeja.
+Ready to go	Todo listo
+Drag a shortcut onto the dock to pin it. Right-click the dock to open Settings.	Arrastra un acceso directo al Dock para anclarlo. Clic derecho en el Dock para Configuración.
+STEP {} OF {}	PASO {} DE {}
+Normal	Normal
+Starts with your other startup apps	Inicia con tus otras apps de inicio
+Early (before other apps)	Temprano (antes que otras apps)
+Early	Temprano
+Starts before your other startup apps, without their wait	Inicia antes que las otras, sin esperarlas
+Service (first of all)	Servicio (lo primero)
+Service	Servicio
+A small Windows service starts it the moment you sign in, before anything else	Un pequeño servicio de Windows lo inicia al entrar, antes que nada
+Wi-Fi connected	Wi-Fi conectado
+Ethernet connected	Ethernet conectado
+No internet	Sin Internet
+Sound muted	Sonido silenciado
+Volume {}%	Volumen {}%
+Battery {pct}%{}	Batería {pct}%{}
+ (plugged in)	 (enchufado)
+Bluetooth	Bluetooth
+Power mode	Energía
+Dark mode	Modo oscuro
+Screen snip	Recorte de pantalla
+Project	Proyectar
+Cast	Transmitir
+Accessibility	Accesibilidad
+Live captions	Subtítulos en directo
+Full width	Ancho completo
+Window	Ventana
+Remove from the Bar	Quitar de la barra
+{} settings…	Configuración de {}…
+Ethernet cable	Cable Ethernet
+Not connected to a network	Sin conexión a una red
+Connected  ·  {}	Conectado  ·  {}
+Download	Descarga
+Upload {}	Subida {}
+Choose a Wi-Fi network…	Elegir una red Wi-Fi…
+Network settings…	Configuración de red…
+Show Emoji & Symbols	Mostrar emojis y símbolos
+Show On-Screen Keyboard	Mostrar teclado en pantalla
+Hide language name	Ocultar nombre del idioma
+Show language name	Mostrar nombre del idioma
+Keyboard settings…	Configuración del teclado…
+About Not Another Dock	Acerca de Not Another Dock
+Dock settings…	Configuración del Dock…
+Hide the dock automatically	Ocultar el Dock automáticamente
+Restart PC…	Reiniciar el equipo…
+Remove from the dock	Quitar del Dock
+Keep in the dock	Mantener en el Dock
+Close all {open} {} windows	Cerrar las {open} ventanas de {}
+Restore Size	Restaurar tamaño
+Version {me}. Updates install by themselves once you install the dock	Versión {me}. Las actualizaciones se instalan solas cuando instales el Dock
+Version {me}	Versión {me}
+Checking…	Comprobando…
+Version {me} is the latest	La versión {me} es la más reciente
+Version {v} is out. Download it from GitHub and install it to get it	Ya salió la versión {v}. Descárgala de GitHub e instálala
+Downloading version {v}…	Descargando la versión {v}…
+Version {v} is ready. It goes in when you're away from the PC, or the next time Not Another Dock starts	La versión {v} está lista. Entra cuando no estés o en el próximo inicio de Not Another Dock
+Couldn't update: {why}. It tries again later	No se pudo actualizar: {why}. Se reintentará luego
+no place to keep the download	no hay dónde guardar la descarga
+no version in GitHub's answer	no hay versión en la respuesta de GitHub
+version {v} didn't start on this PC	la versión {v} no arrancó en este equipo
+the release has no Not Another Dock installer	la versión no tiene instalador de Not Another Dock
+the release has no download link	la versión no tiene enlace de descarga
+the release lists no valid checksum	la versión no indica una suma de verificación válida
+missing or ambiguous Minisign update signature	falta la firma Minisign o es ambigua
+invalid update signature encoding	codificación de firma no válida
+the installer failed signature, checksum or version verification	el instalador no superó la verificación de firma, suma o versión
+Windows needs HEIF Image Extensions (free) to open this	Windows necesita Extensiones de imagen HEIF (gratis) para abrirlo
+Windows needs HEVC Video Extensions (about US$0.99) to open this	Windows necesita Extensiones de vídeo HEVC (unos 0,99 US$) para abrirlo
+Fill	Rellenar
+Fit	Ajustar
+Stretch	Estirar
+Center	Centrar
+Across	Extender
+From Afterimage	De Afterimage
+couldn't check just now	no se pudo comprobar ahora
+checked {}	comprobado {}
+From Afterimage, {checked}	De Afterimage, {checked}
+just now	ahora mismo
+1 minute ago|{n} minutes ago	hace 1 minuto|hace {n} minutos
+1 hour ago|{n} hours ago	hace 1 hora|hace {n} horas
+ (tall)	 (vertical)
+Screen {}{shape}	Pantalla {}{shape}
+This screen	Esta pantalla
+Gradients	Degradados
+Yours	Tuyos
+Nothing saved yet	Aún no hay nada guardado
+Press the heart on a wallpaper to keep it here	Pulsa el corazón de un fondo para guardarlo aquí
+Looking at Afterimage	Consultando Afterimage
+This takes a moment the first time	La primera vez tarda un momento
+Afterimage couldn't be reached	No se pudo conectar con Afterimage
+Check the internet connection, then open this page again	Revisa la conexión y vuelve a abrir esta página
+{}, {} MB in all	{}, {} MB en total
+1 full wallpaper|{n} full wallpapers	1 fondo completo|{n} fondos completos
+Setting it	Aplicando
+Downloading	Descargando
+Try again	Reintentar
+On both screens	En las dos pantallas
+On all screens	En todas las pantallas
+On this screen	En esta pantalla
+Set as wallpaper	Usar como fondo
+changes through the day	cambia a lo largo del día
+no weather city	sin ciudad del tiempo
+Both screens	Las dos pantallas
+All screens	Todas las pantallas
+Opening your file	Abriendo tu archivo
+That file couldn't be opened	No se pudo abrir ese archivo
+A Mac .heic changes through the day by itself	Un .heic de Mac cambia solo durante el día
+Your picture	Tu imagen
+Dongles need BatteryHub	Dongles: usa BatteryHub
+No level	Sin nivel
+No devices	No hay dispositivos
+Low	Baja
+In use	En uso
+Device	Dispositivo
+Open BatteryHub	Abrir BatteryHub
+No devices. {HUB_NOTE}	No hay dispositivos. {HUB_NOTE}
+ (charging)	 (cargando)
+Celsius (°C)	Celsius (°C)
+Fahrenheit (°F)	Fahrenheit (°F)
+Symbols, like AAPL, MSFT	Símbolos, como AAPL, MSFT
+Playing	Reproduciendo
+Paused	En pausa
+1 player	1 reproductor
+{} · {} of {} · Scroll to switch players	{} · {} de {} · Desplaza para cambiar de reproductor
+Memory {}% ({} of {} GB)	Memoria {}% ({} de {} GB)
+GPU {g}%	GPU {g}%
+CPU {}%	CPU {}%
+Up	Subida
+Free	Libre
+System	Sistema
+{} of {} GB	{} de {} GB
+999 KB/s	999 KB/s
+Preparing…	Preparando…
+Verifying…	Verificando…
+Waiting	En espera
+000 MB	000 MB
+Waiting…	Esperando…
+Nothing downloading now	No hay descargas ahora
+{} so far	{} hasta ahora
+Add symbols	Añadir símbolos
+Can't update	No se puede actualizar
+Set up	Configurar
+Offline	Sin conexión
+Stale	Antiguo
+Closed	Cerrado
+Company	Empresa
+Market	Mercado
+Couldn't update just now	No se pudo actualizar ahora
+Stocks: add symbols in Settings	Bolsa: añade símbolos en Configuración
+{} · {} · {} · as of {}	{} · {} · {} · a las {}
+ · couldn't update	 · sin actualizar
+Weekly	Semanal
+Reading usage…	Leyendo el uso…
+Codex CLI is required	Se requiere Codex CLI
+Waiting for a Claude reading	Esperando una lectura de Claude
+Check Codex CLI sign-in or connection	Revisa la sesión de Codex CLI o la conexión
+No Claude usage available	No hay datos de uso de Claude
+Waiting for the next usage reading	Esperando la próxima lectura
+Usage	Uso
+Provider	Proveedor
+Status	Estado
+No data	Sin datos
+Week	Semana
+Usage window {}	Periodo de uso {}
+used so far	usado hasta ahora
+Resets in {}	Se restablece en {}
+Updated just now	Actualizado ahora
+Updated {} ago	Actualizado hace {}
+Reset time unavailable	Hora de restablecimiento no disponible
+{window_name}  ·  {} used	{window_name}  ·  {} usado
+Reading saved just now	Lectura guardada ahora
+Setup instructions	Instrucciones de configuración
+ · Scroll to switch	 · Desplaza para cambiar
+{}-day window	Periodo de {} días
+{}-hour window	Periodo de {} horas
+{minutes}-minute window	Periodo de {minutes} minutos
+Mostly clear	Mayormente despejado
+Cloudy	Nublado
+Fog	Niebla
+Drizzle	Llovizna
+Thunderstorm	Tormenta
+Set city	Elegir ciudad
+City not found	Ciudad no encontrada
+No city	Sin ciudad
+High / low	Máx. / mín.
+High {}, low {}	Máx. {}, mín. {}
+Waiting for the weather…	Esperando el tiempo…
+Open the forecast	Abrir el pronóstico
+Weather: click to choose a city	Tiempo: haz clic para elegir ciudad
+Couldn't find “{}”: click to change it	No se encontró «{}»: haz clic para cambiar
+Weather for {}	El tiempo en {}
+, main	, principal
+5-hour	5 horas
+1 device|{n} devices	1 dispositivo|{n} dispositivos
+1 download|{n} downloads	1 descarga|{n} descargas
+1 download · click to see it|{n} downloads · click to see them all	1 descarga · haz clic para verla|{n} descargas · haz clic para verlas
+Language	Idioma
+The language the dock speaks	El idioma del Dock
+BitChord is running, but its tray icon is unavailable. Open it from the Windows notification area or enable Clock and tray in dock settings.	BitChord se está ejecutando, pero su icono de la bandeja no está disponible. Ábrelo desde el área de notificación de Windows o activa «Reloj y bandeja» en la configuración del Dock.
+Couldn’t reopen BitChord	No se pudo volver a abrir BitChord
+Windows didn't apply that power mode. Check System > Power & battery.	Windows no aplicó ese modo de energía. Revisa Sistema > Energía y batería.
+Clear file and folder history on this PC? Your files will stay untouched.	¿Borrar el historial de archivos y carpetas de este PC? Tus archivos no se tocarán.
+Clear frequently used apps and reset learned app rankings on this PC?	¿Borrar las aplicaciones más usadas y restablecer el orden aprendido en este PC?
+Support log copied. Review it before sharing.	Registro de soporte copiado. Revísalo antes de compartirlo.
+Couldn't copy the support log. Try again when the clipboard is free.	No se pudo copiar el registro de soporte. Inténtalo cuando el portapapeles esté libre.
+To start as a service, install Not Another Dock first, then choose Service in Settings.	Para iniciar como servicio, instala primero Not Another Dock y luego elige Servicio en Configuración.
+Not Another Dock couldn't be set to start that way, so it will start the normal way for now.\n\nStarting as a service needs your OK in the Windows prompt (an administrator's, on some PCs).	No se pudo configurar Not Another Dock para iniciarse así, por lo que de momento se iniciará de la forma normal.\n\nPara iniciarse como servicio necesita tu aprobación en el aviso de Windows (la de un administrador en algunos PC).
+Not Another Dock's way of starting wasn't changed.\n\nStarting as a service, or stopping it, needs your OK in the Windows prompt (an administrator's, on some PCs).	La forma de iniciar Not Another Dock no se cambió.\n\nIniciarlo como servicio, o dejar de hacerlo, necesita tu aprobación en el aviso de Windows (la de un administrador en algunos PC).
+Set up Not Another Dock	Configurar Not Another Dock
+Windows did not provide a local location for this app.	Windows no proporcionó una ubicación local para esta aplicación.
+Windows could not start this app as administrator.	Windows no pudo iniciar esta aplicación como administrador.
+This shortcut is unavailable. Choose another in Settings > Search.	Este método abreviado no está disponible. Elige otro en Configuración > Buscar.
+Dock search	Búsqueda del Dock
+Exclude folder from dock search	Excluir carpeta de la búsqueda del Dock
+Exclude folder	Excluir carpeta
+Choose an icon for the top bar	Elegir un icono para la barra superior
+Dock profiles and backups	Perfiles y copias de seguridad del Dock
+Apply changes?	¿Aplicar los cambios?
+Every option, including your pinned apps, is in config.json	Todas las opciones, incluidas las aplicaciones ancladas, están en config.json
+The usage setup guide couldn’t be saved in your Windows user profile.	No se pudo guardar la guía de configuración del uso en tu perfil de usuario de Windows.
+Clear##history	Borrar
+Clear##sky	Despejado
+Choose a trusted export or a full config.json	Elige una exportación de confianza o un config.json completo

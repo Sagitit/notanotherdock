@@ -11,7 +11,7 @@ const DOCK: u32 = 4;
 
 pub(crate) static SURFACE: Surface = Surface {
     kind: Kind::Toolbar,
-    name: |_| words::DOCK.into(),
+    name: |_| crate::lang::t(words::DOCK).into(),
     nodes,
     act,
     own_focus: None,
@@ -63,7 +63,9 @@ impl Dock {
         }
         // (A dock that slid away is still where it comes back to.)
         let at = |l: f32, t: f32, r: f32, b: f32| {
-            self.screen_rect(wr, RECT { left: l.round() as i32, top: t.round() as i32, right: r.round() as i32, bottom: b.round() as i32 })
+            // (Counted from the window's left corner: a mirrored window's places are turned over later.)
+            let p = self.physical(RECT { left: l.round() as i32, top: t.round() as i32, right: r.round() as i32, bottom: b.round() as i32 });
+            RECT { left: wr.left + p.left, top: wr.top + p.top, right: wr.left + p.right, bottom: wr.top + p.bottom }
         };
         let plate = m.win_h - m.plate_h;
         let round = 8.0 * m.s;
@@ -75,13 +77,13 @@ impl Dock {
             let size = m.base * s;
             let mut help = Vec::new();
             if self.folder_at(i).is_some() {
-                help.push(words::FOLDER.to_string());
+                help.push(crate::lang::t(words::FOLDER).to_string());
             }
             if !it.windows.is_empty() {
-                help.push(format!("{}, {}", words::RUNNING, words::windows(it.windows.len())));
+                help.push(format!("{}, {}", crate::lang::t(words::RUNNING), words::windows(it.windows.len())));
             }
             if it.alert != crate::notes::Alert::default() {
-                help.push(words::WANTS_ATTENTION.into());
+                help.push(crate::lang::t(words::WANTS_ATTENTION).into());
             }
             let rect = at(c - size / 2.0, m.win_h - m.pad - size, c + size / 2.0, m.win_h - m.pad);
             let node = Node::new(a11y::id(APP, &it.key), Role::Button, it.name.clone(), rect).help(help.join(". ")).round(round);
@@ -125,7 +127,7 @@ impl Dock {
         let mut parts: Vec<_> = parts.into_iter().map(|(_, n, p)| (n, p)).collect();
         // The dock's own menu, on the sliver at its end.
         let end = self.layout.outer_right.max(self.layout.right);
-        let node = Node::new(a11y::id(DOCK, 0), Role::Button, words::DOCK_MENU, at(end - m.pad, plate, end, m.win_h)).round(round);
+        let node = Node::new(a11y::id(DOCK, 0), Role::Button, crate::lang::t(words::DOCK_MENU), at(end - m.pad, plate, end, m.win_h)).round(round);
         parts.push((node, Part::Menu));
         parts
     }
@@ -169,7 +171,7 @@ impl Dock {
         let of = pinned.len();
         if self.edit_config(|cfg| cfg.pinned = pinned) {
             self.refresh();
-            let words = if by < 0 { words::MOVED_BACK } else { words::MOVED_ON };
+            let words = if by < 0 { crate::lang::t(words::MOVED_BACK) } else { crate::lang::t(words::MOVED_ON) };
             a11y::announce(self.hwnd, &format!("{words}. {}", words::position(to as usize + 1, of)));
         }
     }
@@ -187,7 +189,7 @@ impl Dock {
             self.widgets_changed();
             // (Only their order changed, which alone doesn't lay them out again.)
             self.relayout_islands();
-            a11y::announce(self.hwnd, if by < 0 { words::MOVED_BACK } else { words::MOVED_ON });
+            a11y::announce(self.hwnd, if by < 0 { crate::lang::t(words::MOVED_BACK) } else { crate::lang::t(words::MOVED_ON) });
         }
     }
 
@@ -201,7 +203,7 @@ impl Dock {
         let now = (0..3).min_by(|a, b| (to[*a] - slot.want.0).abs().total_cmp(&(to[*b] - slot.want.0).abs())).unwrap_or(1);
         let next = (now as i32 + by).clamp(0, 2) as usize;
         if next != now && self.set_widget_size(id, next).is_some() {
-            a11y::announce(self.hwnd, ["Small", "Medium", "Large"][next]);
+            a11y::announce(self.hwnd, [crate::lang::t("Small"), crate::lang::t("Medium"), crate::lang::t("Large")][next]);
         }
     }
 }

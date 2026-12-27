@@ -191,8 +191,8 @@ impl Sheet {
                 pen.text(size.name(), r(*x, y + h * SMALL + 6.0, w * SMALL, 16.0), 12.0, 400, 0, pen.ink(), 0.7)?;
             }
             if heads.is_empty() {
-                pen.text("No widgets found", r(EDGE, 20.0, wide - 2.0 * EDGE, 20.0), 15.0, 650, -1, pen.ink(), 0.95)?;
-                pen.text("Try calendar, clock, weather, stocks or batteries.", r(EDGE, 39.0, wide - 2.0 * EDGE, 18.0), 13.0, 400, -1, pen.ink(), 0.6)?;
+                pen.text(crate::lang::t("No widgets found"), r(EDGE, 20.0, wide - 2.0 * EDGE, 20.0), 15.0, 650, -1, pen.ink(), 0.95)?;
+                pen.text(crate::lang::t("Try calendar, clock, weather, stocks or batteries."), r(EDGE, 39.0, wide - 2.0 * EDGE, 18.0), 13.0, 400, -1, pen.ink(), 0.6)?;
             }
             Ok(())
         })?;
@@ -239,7 +239,7 @@ impl Sheet {
             pen.symbol(Symbol::Search, r(18.0, FIND[1], 18.0, FIND[3]), 14.0, ink, 0.55)?;
             let field = r(40.0, FIND[1], FIND[2] - 40.0, FIND[3]);
             if self.query.is_empty() {
-                pen.text("Search widgets", field, 13.0, 400, -1, ink, 0.45)?;
+                pen.text(crate::lang::t("Search widgets"), field, 13.0, 400, -1, ink, 0.45)?;
             } else {
                 pen.text(&self.query, field, 13.0, 400, -1, ink, 0.95)?;
             }
@@ -254,7 +254,7 @@ impl Sheet {
                 } else if self.lit == Some(Spot::Group(group)) {
                     pen.fill(r(10.0, y, 192.0, GROUP_H), 9.0, &b(0.07)?);
                 }
-                let (name, (sign, color)) = group.map_or(("All Widgets", (Symbol::Plus, (0.54, 0.52, 0.5))), |k| (k.name(), k.symbol()));
+                let (name, (sign, color)) = group.map_or((crate::lang::t("All Widgets"), (Symbol::Plus, (0.54, 0.52, 0.5))), |k| (k.name(), k.symbol()));
                 pen.fill(r(18.0, y + 6.0, 20.0, 20.0), 5.5, &pen.brush(color, 1.0)?.cast()?);
                 let white = (1.0, 1.0, 1.0);
                 if group.is_none() {
@@ -268,12 +268,12 @@ impl Sheet {
                 pen.text(name, r(47.0, y, 150.0, GROUP_H), 13.0, 500, -1, if chosen { white } else { ink }, 0.95)?;
             }
             // The foot.
-            let how = "Drag a widget to where you want it, or click it to add it at the end.";
+            let how = crate::lang::t("Drag a widget to where you want it, or click it to add it at the end.");
             let foot = self.note.map_or_else(|| how.to_string(), |note| format!("{how} {note}"));
             pen.text(&foot, r(20.0, h - BOTTOM, w - 130.0, BOTTOM), 13.0, 400, -1, ink, 0.6)?;
             let d = self.done();
             pen.fill(r(d[0], d[1], d[2], d[3]), 15.0, &pen.brush(blue(pen.dark), if self.lit == Some(Spot::Done) { 0.85 } else { 1.0 })?.cast()?);
-            pen.text("Done", r(d[0], d[1], d[2], d[3]), 13.0, 600, 0, (1.0, 1.0, 1.0), 1.0)
+            pen.text(crate::lang::t("Done"), r(d[0], d[1], d[2], d[3]), 13.0, 600, 0, (1.0, 1.0, 1.0), 1.0)
         })?;
         self.frame.SetBrush(&brush)
     }
@@ -313,11 +313,11 @@ impl Sheet {
     /// called, in reading order. (Widgets scrolled out of sight are there too.)
     pub fn spots(&self, at: &At) -> Vec<(Spot, D2D_RECT_F, String)> {
         let px = |b: [f32; 4]| r(self.place.0 + b[0] * at.s, self.place.1 + b[1] * at.s, b[2] * at.s, b[3] * at.s);
-        let search = if self.query.is_empty() { crate::a11y::words::SEARCH.into() } else { self.query.clone() };
+        let search = if self.query.is_empty() { crate::lang::t(crate::a11y::words::SEARCH).into() } else { self.query.clone() };
         let mut all = vec![(Spot::Search, px(FIND), search)];
         for i in 0..=self.kinds.len() {
             let kind = i.checked_sub(1).map(|k| self.kinds[k]);
-            let name = kind.map_or(crate::a11y::words::ALL_WIDGETS, |k| k.name());
+            let name = kind.map_or(crate::lang::t(crate::a11y::words::ALL_WIDGETS), |k| k.name());
             all.push((Spot::Group(kind), px([10.0, GROUP_Y + i as f32 * GROUP_H, SIDEBAR - 20.0, GROUP_H]), name.into()));
         }
         all.extend(self.shows.iter().map(|w| {
@@ -325,7 +325,7 @@ impl Sheet {
             let place = [SIDEBAR + w.at.0, w.at.1 - self.scroll, wide * SMALL, high * SMALL];
             (Spot::Show(w.kind, w.size), px(place), crate::a11y::words::add(&format!("{}, {}", w.kind.name(), w.size.name())))
         }));
-        all.push((Spot::Done, px(self.done()), crate::a11y::words::DONE.into()));
+        all.push((Spot::Done, px(self.done()), crate::lang::t(crate::a11y::words::DONE).into()));
         all
     }
 
