@@ -64,7 +64,7 @@ def run(tag, do, edit=False):
 for W, Hh in ((1920, 1080), (1280, 720)):
     AREA = (0, 0, W, Hh)
     dm.w, dm.h, dm.fields = W, Hh, 0x180000; print("resolution", W, Hh, u.ChangeDisplaySettingsW(C.byref(dm), 1), flush=True); time.sleep(3)
-    for look in ("liquid", "board", "flyouts", "tiles"):
+    for look in ("board", "flyouts", "tiles"):
         tag = f"{look}{Hh}"
         for f in (r"D:\qs.txt", r"D:\bar.txt", r"D:\t.txt"):
             if os.path.exists(f): os.remove(f)

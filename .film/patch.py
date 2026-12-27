@@ -12,7 +12,7 @@ sub("src/topbar.rs", "    fn draw(&mut self) -> Result<()> {\n", '''    fn draw(
             if !out.is_empty() { let _ = std::fs::write("D:\\\\bar.txt", out); }
         }
 ''')
-HEAD = "    fn draw(&self) {\n"
+HEAD = "    fn render(&self) {\n"
 sub("src/quick.rs", HEAD, HEAD + '''        if self.open {
             let p = self.stage.panel();
             let lift = self.lift();
