@@ -21,6 +21,10 @@ jobs:
       - name: Build
         run: |
           rustup toolchain install $env:TC --profile minimal
+          # (The patch must reach git as it was written: no Windows line endings.)
+          git config core.autocrlf false
+          Remove-Item -Recurse -Force .film, src
+          git checkout -q HEAD -- .film src
           $after = if ('${{ matrix.set }}' -eq 'fixes') { 'after' } else { 'full' }
           foreach ($which in 'before', $after) {
             Remove-Item -Recurse src
