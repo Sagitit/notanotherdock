@@ -44,7 +44,7 @@ impl Dock {
                     if !widget.update(&self.cfg.widgets) {
                         continue;
                     }
-                    let Ok(slot) = self.make_slot(widget, strip) else { continue };
+                    let Ok(slot) = self.make_slot(widget, strip, true) else { continue };
                     changed = true;
                     slot
                 }
@@ -84,7 +84,7 @@ impl Dock {
     }
 
     /// A new widget's background or separator, and its picture (they fade in).
-    fn make_slot(&mut self, mut widget: Box<dyn crate::widgets::Widget>, strip: crate::widgets::Strip) -> Result<crate::widgets::slot::WidgetSlot> {
+    fn make_slot(&mut self, mut widget: Box<dyn crate::widgets::Widget>, strip: crate::widgets::Strip, softly: bool) -> Result<crate::widgets::slot::WidgetSlot> {
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
         let g = self.visuals.g.clone().ok_or_else(|| Error::from(E_FAIL))?;
@@ -162,7 +162,7 @@ impl Dock {
         }
         // Comes in softly, once the others have begun to make room for it.
         let mut fx_until = None;
-        if !self.visuals.assembling && self.cfg.dock_ms() > 0 {
+        if softly && !self.visuals.assembling && self.cfg.dock_ms() > 0 {
             let d = self.cfg.dock_ms().max(180) * 8 / 5;
             let fade = c.CreateScalarKeyFrameAnimation()?;
             fade.InsertKeyFrame(0.0, 0.0)?;
@@ -950,7 +950,8 @@ impl Dock {
             }
             let before: Vec<_> = self.strip.slots.iter().map(|w| (w.strip, w.widget.id())).collect();
             let strip = if x < self.win_w / 2.0 { crate::widgets::Strip::Left } else { crate::widgets::Strip::Right };
-            let Ok(slot) = self.make_slot(widget, strip) else { return };
+            // (At once: the card goes as it comes, and a fade would leave neither on show.)
+            let Ok(slot) = self.make_slot(widget, strip, false) else { return };
             let (n, dx) = (slot.n, slot.state.w / 2.0);
             self.strip.slots.push(slot);
             self.strip.held = Some(Held::Move { n, dx, left: x - dx, before });
@@ -967,8 +968,10 @@ impl Dock {
                 self.visit(VISIT_LEAVE, 0);
                 return;
             }
+            // (Without a change of the window in front: a card whose menu was used is that window,
+            // and hiding it the plain way hands the front to another, which ends the drag.)
             unsafe {
-                let _ = ShowWindow(card_window, SW_HIDE);
+                let _ = SetWindowPos(card_window, None, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
             crate::calendar::desktop::dock_resized();
             return;

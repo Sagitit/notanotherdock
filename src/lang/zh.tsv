@@ -226,17 +226,11 @@ Flyouts	浮出控件
 Tiles	磁贴
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	设置在其他位置被更改。已重新加载文件。请再次进行更改。
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock 无法保存设置。\n\n{}\n{error}
-Settings...	设置...
 Auto-hide dock	自动隐藏程序坞
 Only hide when a window is in the way	仅当窗口遮挡时隐藏
 Glyph colour	图形颜色
 Hide Windows taskbar	隐藏 Windows 任务栏
-Show window previews	显示窗口预览
 End task	结束任务
-Magic-lamp minimize effect	神灯最小化效果
-Show clock and tray	显示时钟和托盘
-Animation effects	动画效果
-Show dock on	程序坞显示位置
 Keep in dock	保留在程序坞
 Recycle Bin	回收站
 Remove	移除
@@ -842,6 +836,7 @@ Paste the link (iCal)	粘贴链接（iCal）
 Widget style	小组件样式
 How the widgets look in the dock, and what opens when you click one	小组件在程序坞中的外观及单击后打开的内容
 In colour, or see-through like the rest of the dock	彩色，或像程序坞其余部分一样通透
+In colour, or see-through like the top bar	彩色，或像顶部栏一样通透
 Colour	彩色
 Moving and sizing widgets	移动和调整小组件
 Drag a widget along the top bar to move it. Click it for its details, right-click it for its size and options.	沿顶部栏拖动小组件可移动。单击查看详情，右键单击设置大小和选项。

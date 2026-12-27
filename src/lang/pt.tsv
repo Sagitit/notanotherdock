@@ -226,17 +226,11 @@ Flyouts	Submenus
 Tiles	Blocos
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	As configurações mudaram em outro lugar. O arquivo foi recarregado. Repita a alteração.
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	O Not Another Dock não conseguiu salvar as configurações.\n\n{}\n{error}
-Settings...	Configurações...
 Auto-hide dock	Ocultar o Dock automaticamente
 Only hide when a window is in the way	Ocultar só quando uma janela atrapalhar
 Glyph colour	Cor do símbolo
 Hide Windows taskbar	Ocultar a barra de tarefas do Windows
-Show window previews	Mostrar prévias de janelas
 End task	Finalizar tarefa
-Magic-lamp minimize effect	Efeito lâmpada mágica ao minimizar
-Show clock and tray	Mostrar relógio e bandeja
-Animation effects	Efeitos de animação
-Show dock on	Mostrar o Dock em
 Keep in dock	Manter no Dock
 Recycle Bin	Lixeira
 Remove	Remover
@@ -842,6 +836,7 @@ Paste the link (iCal)	Cole o link (iCal)
 Widget style	Estilo dos widgets
 How the widgets look in the dock, and what opens when you click one	A aparência no Dock e o que abre ao clicar
 In colour, or see-through like the rest of the dock	Coloridos ou transparentes como o resto do Dock
+In colour, or see-through like the top bar	Coloridos ou transparentes como a barra superior
 Colour	Colorido
 Moving and sizing widgets	Mover e redimensionar widgets
 Drag a widget along the top bar to move it. Click it for its details, right-click it for its size and options.	Arraste um widget pela barra para movê-lo. Clique para detalhes, clique direito para tamanho e opções.

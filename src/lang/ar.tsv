@@ -226,17 +226,11 @@ Flyouts	المنبثقات
 Tiles	المربعات
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	تغيرت الإعدادات في مكان آخر. أعيدت قراءة الملف. كرر التغيير من فضلك.
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	تعذر على Not Another Dock حفظ الإعدادات.\n\n{}\n{error}
-Settings...	الإعدادات...
 Auto-hide dock	إخفاء شريط الإرساء تلقائيًا
 Only hide when a window is in the way	الإخفاء فقط عندما تعترضه نافذة
 Glyph colour	لون الرمز
 Hide Windows taskbar	إخفاء شريط مهام Windows
-Show window previews	إظهار معاينات النوافذ
 End task	إنهاء المهمة
-Magic-lamp minimize effect	تأثير المصباح السحري عند التصغير
-Show clock and tray	إظهار الساعة وعلبة النظام
-Animation effects	تأثيرات الحركة
-Show dock on	إظهار شريط الإرساء على
 Keep in dock	الإبقاء في شريط الإرساء
 Recycle Bin	سلة المحذوفات
 Remove	إزالة
@@ -842,6 +836,7 @@ Paste the link (iCal)	الصق الرابط (iCal)
 Widget style	نمط عناصر الواجهة
 How the widgets look in the dock, and what opens when you click one	شكل العناصر في الشريط وما يُفتح عند النقر
 In colour, or see-through like the rest of the dock	ملونة، أو شفافة كبقية الشريط
+In colour, or see-through like the top bar	ملونة، أو شفافة كالشريط العلوي
 Colour	ألوان
 Moving and sizing widgets	نقل عناصر الواجهة وتحجيمها
 Drag a widget along the top bar to move it. Click it for its details, right-click it for its size and options.	اسحب عنصرًا على الشريط العلوي لنقله. انقر عليه لتفاصيله، وبالزر الأيمن لحجمه وخياراته.

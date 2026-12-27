@@ -823,7 +823,7 @@ struct Pictures {
     wall: Option<(RECT, std::sync::Arc<std::sync::OnceLock<crate::mica::Picture>>)>,
     made: Option<(PictureKey, Vec<ID2D1Bitmap1>)>,
     /// The widget styles: their size, scale, light or dark and accent, and the pictures.
-    styles: Option<((u32, u32, f32, bool, [u8; 3], bool), Vec<ID2D1Bitmap1>)>,
+    styles: Option<((u32, u32, f32, bool, [u8; 3], bool, bool), Vec<ID2D1Bitmap1>)>,
 }
 
 struct SettingsArtwork {
@@ -2361,7 +2361,9 @@ impl Settings {
         let (w, h) = ((r.right - r.left).round().max(1.0) as u32, (r.bottom - r.top).round().max(1.0) as u32);
         let (_, accent) = theme();
         let light = self.document.cfg.glass().light;
-        let key = (w, h, self.s, light, [accent.r, accent.g, accent.b].map(|v| (v * 255.0) as u8), liquid);
+        // (With the bar on, the widgets the pictures show are the bar's.)
+        let bar = self.document.cfg.bar();
+        let key = (w, h, self.s, light, [accent.r, accent.g, accent.b].map(|v| (v * 255.0) as u8), liquid, bar);
         if self.art.pictures.styles.as_ref().is_some_and(|m| m.0 == key) {
             return Ok(());
         }
@@ -2377,7 +2379,7 @@ impl Settings {
                 ctx.SetDpi(96.0, 96.0);
                 ctx.BeginDraw();
                 ctx.show_bitmap(&under, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
-                let drawn = crate::cards::win::chips::example(&ctx, &self.art.dwrite, style, (w as f32, h as f32), self.s, !light, accent);
+                let drawn = crate::cards::win::chips::example(&ctx, &self.art.dwrite, style, (w as f32, h as f32), self.s, !light, accent, bar);
                 let ended = ctx.EndDraw(None, None);
                 ctx.SetTarget(None::<&ID2D1Image>);
                 drawn?;
@@ -2954,9 +2956,9 @@ impl Settings {
 
     /// Text box `i`: where its text starts (window pixels, as drawn now) and how far it's
     /// scrolled left (so the caret stays in view).
-    fn text_view(&self, i: usize) -> (f32, f32) {
+    /// (The row is handed in: one on its way out is drawn too, and isn't among `rows.placed`.)
+    fn text_view(&self, i: usize, p: &Placed) -> (f32, f32) {
         let s = self.s;
-        let p = &self.rows.placed[i];
         let (entrance_y, _) = self.entrance(i + 1);
         let ctl = shifted(&p.ctl, -self.navigation.scroll + entrance_y);
         let (left, room) = (ctl.left + 10.0 * s, ctl.right - ctl.left - 22.0 * s);
@@ -2985,7 +2987,7 @@ impl Settings {
                 let _ = SetFocus(self.hwnd);
             }
         }
-        let (left, shift) = self.text_view(i);
+        let (left, shift) = self.text_view(i, &self.rows.placed[i]);
         let Some(f) = self.art.fonts.as_ref() else { return };
         let Some((_, t)) = self.input.editing.as_ref() else { return };
         let n = t.text().chars().count();
@@ -4467,7 +4469,7 @@ impl Settings {
                             if editing.is_some() && !soft {
                                 fill_rr(rect(ctl.left + 1.0 * s, ctl.bottom - 2.0 * s, ctl.right - 1.0 * s, ctl.bottom), 1.0 * s, pal.accent, a)?;
                             }
-                            let (_, shift) = self.text_view(i);
+                            let (_, shift) = self.text_view(i, p);
                             let inner = rect(ctl.left + 8.0 * s, ctl.top + 2.0 * s, ctl.right - 8.0 * s, ctl.bottom - 2.0 * s);
                             ctx.PushAxisAlignedClip(&inner, D2D1_ANTIALIAS_MODE_ALIASED);
                             let fmt = &f.body;
@@ -5111,11 +5113,16 @@ mod tests {
         let mut sorted = seen.clone();
         sorted.sort();
         let mut want = ALL_KEYS.to_vec();
-        // (These three are for the other glass types, and the last for a dock without the bar.)
-        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style" | "liquid_widgets" | "wp_from" | "wp_store"));
-        let mut barless = liquid();
-        barless.appearance.top_bar = false;
-        assert!(View { cfg: &barless, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "liquid_widgets");
+        // (These three are for the other glass types.)
+        want.retain(|key| !matches!(*key, "steady_blur" | "background_opacity" | "widget_style" | "wp_from" | "wp_store"));
+        // Colour or glass: for liquid glass's widgets in a dock at the bottom or in the bar, not
+        // for a dock on a side by itself (its widgets have one look).
+        for (bar, edge, there) in [(true, crate::config::Edge::Bottom, true), (true, crate::config::Edge::Left, true), (false, crate::config::Edge::Bottom, true), (false, crate::config::Edge::Left, false)] {
+            let mut c = liquid();
+            (c.appearance.top_bar, c.layout.dock_edge) = (bar, edge);
+            let page = View { cfg: &c, startup: true, displays: &[] }.page(WIDGETS_PAGE);
+            assert_eq!(page.sections[0].rows[0].key == "liquid_widgets", there, "{bar} {edge:?}");
+        }
         let other = Config::default();
         assert!(View { cfg: &other, startup: true, displays: &[] }.page(WIDGETS_PAGE).sections[0].rows[0].key == "widget_style");
         let background = View { cfg: &other, startup: true, displays: &[] }.page(0).cards.swap_remove(2);
@@ -5307,6 +5314,23 @@ fn hidden_behaviour_tabs() {
                 assert!(matches!(page.activate(Some(Hit::Caption(button))), Some(Action::Window(c)) if c == command), "{}", PAGES[p].1);
             }
         }
+        // A screen reader can walk every page: no two things on one share a key (a key with
+        // anything in its top bits had to be told apart from another).
+        let mut shared = Vec::new();
+        for p in 0..PAGES.len() {
+            page.go(p, None, 0.0);
+            page.layout();
+            for sub in std::iter::once(None).chain((0..page.rows.tabs.len()).map(Some)) {
+                page.navigation.sub = sub;
+                page.layout();
+                let alike: Vec<String> = page.a11y_names_alike();
+                if !alike.is_empty() {
+                    shared.push(format!("{} {sub:?}: {alike:?}", PAGES[p].1));
+                }
+            }
+        }
+        assert!(shared.is_empty(), "{shared:?}");
+        page.navigation.sub = None;
         page.navigation.page = 8;
         page.layout();
         let row = page.rows.placed.iter().find(|p|p.row.key=="diagnostics_record").unwrap();

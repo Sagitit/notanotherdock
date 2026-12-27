@@ -747,9 +747,9 @@ impl View<'_> {
             sections: c.widget_look().map(|_| Section {
                 header: Some(crate::lang::t("Widget style")),
                 rows: vec![row("widget_style", "\u{E790}", crate::lang::t("Widget style"), crate::lang::t("How the widgets look in the dock, and what opens when you click one"), Choice(crate::config::WidgetStyle::ALL.iter().map(|s| (s.1.to_string(), crate::lang::t(s.2).to_string())).collect()))],
-            }).or_else(|| (!c.bar() && !c.layout.dock_edge.side()).then(|| Section {
+            }).or_else(|| (c.bar() || !c.layout.dock_edge.side()).then(|| Section {
                 header: Some(crate::lang::t("Widget style")),
-                rows: vec![row("liquid_widgets", "\u{E790}", crate::lang::t("Widget style"), crate::lang::t("In colour, or see-through like the rest of the dock"), Choice(vec![("color".into(), crate::lang::t("Colour").into()), ("glass".into(), crate::lang::t("Glass").into())]))],
+                rows: vec![row("liquid_widgets", "\u{E790}", crate::lang::t("Widget style"), if c.bar() { crate::lang::t("In colour, or see-through like the top bar") } else { crate::lang::t("In colour, or see-through like the rest of the dock") }, Choice(vec![("color".into(), crate::lang::t("Colour").into()), ("glass".into(), crate::lang::t("Glass").into())]))],
             })).into_iter().chain([Section {
                 header: Some(crate::lang::t("Tips")),
                 rows: vec![

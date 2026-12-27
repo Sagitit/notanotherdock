@@ -226,17 +226,11 @@ Flyouts	Flyouts
 Tiles	Kacheln
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	Die Einstellungen wurden anderswo geändert. Die Datei wurde neu geladen. Bitte wiederholen Sie Ihre Änderung.
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock konnte die Einstellungen nicht speichern.\n\n{}\n{error}
-Settings...	Einstellungen...
 Auto-hide dock	Dock automatisch ausblenden
 Only hide when a window is in the way	Nur ausblenden, wenn ein Fenster im Weg ist
 Glyph colour	Symbolfarbe
 Hide Windows taskbar	Windows-Taskleiste ausblenden
-Show window previews	Fenstervorschauen anzeigen
 End task	Task beenden
-Magic-lamp minimize effect	Wunderlampen-Effekt beim Minimieren
-Show clock and tray	Uhr und Infobereich anzeigen
-Animation effects	Animationseffekte
-Show dock on	Dock anzeigen auf
 Keep in dock	Im Dock behalten
 Recycle Bin	Papierkorb
 Remove	Entfernen
@@ -842,6 +836,7 @@ Paste the link (iCal)	Link einfügen (iCal)
 Widget style	Widget-Stil
 How the widgets look in the dock, and what opens when you click one	Aussehen im Dock und was beim Klicken aufgeht
 In colour, or see-through like the rest of the dock	Farbig oder durchsichtig wie das Dock
+In colour, or see-through like the top bar	Farbig oder durchsichtig wie die obere Leiste
 Colour	Farbig
 Moving and sizing widgets	Widgets verschieben und skalieren
 Drag a widget along the top bar to move it. Click it for its details, right-click it for its size and options.	Widget entlang der Leiste ziehen. Klick für Details, Rechtsklick für Größe und Optionen.

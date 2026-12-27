@@ -823,7 +823,7 @@ pub fn write_help_file() {
     let help = r##"NOT ANOTHER DOCK - HOW TO CUSTOMIZE
 ================================
 
-Right-click the dock and choose crate::lang::t("Settings...") for the settings window, or edit this file (config.json).
+Right-click the dock and choose "Settings..." for the settings window, or edit this file (config.json).
 Change a value, save the file, and the dock updates instantly.
 If you make a typo the dock keeps working with default settings until you fix it.
 
@@ -885,12 +885,12 @@ SETTINGS
   hover_glide        Slide highlights between controls and apps (default true).
   auto_hide          true/false: slide the dock away when you're not using it. Push the mouse
                      to the bottom edge of the screen to bring it back.
-                     (Also in the right-click menu: crate::lang::t("Auto-hide dock").)
+                     (Also in the right-click menu: "Auto-hide dock".)
   auto_hide_delay_ms How long to wait before hiding after the mouse leaves. 400 = default.
   smart_hide         true/false (default true). With auto_hide on, only hide when a window is
                      in the dock's way, e.g. a maximized app. When nothing covers the dock it
                      stays visible. false = always hide when the mouse leaves.
-                     (Also in the right-click menu: crate::lang::t("Only hide when a window is in the way").)
+                     (Also in the right-click menu: "Only hide when a window is in the way".)
   icon_shape         Give every app icon the same outline:
                        "squircle"  smooth rounded square (default)
                        "rounded"   classic rounded square
@@ -918,21 +918,21 @@ SETTINGS
                        "plain"     no colour: white, black and greys
                        "accent"    tones of the Windows accent colour (like tinted phone icons)
                        "app"       each app in tones of its own colour
-                     (Also in Settings, Appearance: crate::lang::t("Glyph colour").)
+                     (Also in Settings, Appearance: "Glyph colour".)
   hide_taskbar       true/false: hide the Windows taskbar while the dock runs. It comes back
                      when you quit the dock or turn this off.
-                     (Also in the right-click menu: crate::lang::t("Hide Windows taskbar").)
+                     (Also in the right-click menu: "Hide Windows taskbar".)
   memory_only_previews  Keep window images in RAM only and clear disk previews (default true).
   window_previews    true/false (default true): rest the mouse on an open app to see a live
                      picture of each of its windows. Click one to switch to it, or its x to
-                     close it. (Also in the right-click menu: crate::lang::t("Show window previews").)
-  end_task           true/false (default true): crate::lang::t("End task") in an open app's right-click menu,
+                     close it. (Also in the right-click menu: "Show window previews".)
+  end_task           true/false (default true): "End task" in an open app's right-click menu,
                      which ends the app straight away (unsaved work is lost), like the
                      Windows taskbar's.
   magic_lamp         true/false (default true): minimizing a window bends it into a funnel that
                      pours into its dock icon, and restoring pours it back out (like Compiz's
                      magic lamp). Off: windows shrink straight into the icon instead.
-                     (Also in the right-click menu: crate::lang::t("Magic-lamp minimize effect").)
+                     (Also in the right-click menu: "Magic-lamp minimize effect".)
   lamp_style         How it looks: "scale" (default; the window shrinks straight into its icon)
                      or "genie" (it bends into a funnel and pours in).
   oled_care          true/false (default false): for OLED screens. The dock (with the clock and
@@ -944,7 +944,7 @@ SETTINGS
                      sound and battery icons at the right end of the dock. Click the clock for
                      notifications and the calendar, the network/sound/battery icons for Quick
                      Settings, and tray icons as on the taskbar. Scroll on them to change volume.
-                     (Also in the right-click menu: crate::lang::t("Show clock and tray").)
+                     (Also in the right-click menu: "Show clock and tray".)
   native_tray_menus  Keep apps' original tray commands and submenus instead of glass menus
                      (default false).
   clock_seconds      true/false (default false): show seconds in the clock.
@@ -987,7 +987,7 @@ SETTINGS
   battery_shown      devices shown (true) or left out (false), by id.
   battery_hub_hidden true/false (default true): also show devices you hid in BatteryHub.
   battery_motion     true/false (default true): bubbles while charging and the levels' gentle
-                     movement. Also still with Windows' crate::lang::t("Animation effects") off.
+                     movement. Also still with Windows' "Animation effects" off.
   steam_downloads    true/false (default false): downloads widget (shows while a game
                      downloads or updates, or a browser downloads a file).
   downloads_browsers true/false (default true): browser downloads in it too.
@@ -1015,7 +1015,7 @@ SETTINGS
   preview_title_bold true/false (default true): bold window titles over the previews.
   display            Which screen(s) get a dock: "main", "all", or a display number such as "2"
                      (displays are numbered left to right). Easier: right-click the dock and use
-                     crate::lang::t("Show dock on").
+                     "Show dock on".
   only_this_display_apps
                      true/false: with a dock on every display, each dock only shows apps whose
                      windows are on that display (pinned apps always show).
@@ -1025,7 +1025,7 @@ SETTINGS
                      to open it, right-click to empty it, drop files on it to recycle them.
 
 PINNED APPS
-  Easiest: right-click any open app on the dock and choose crate::lang::t("Keep in dock"), or drag a
+  Easiest: right-click any open app on the dock and choose "Keep in dock", or drag a
   file, shortcut or app from Explorer, the desktop or Start onto the dock.
   Or edit the "pinned" list. Each entry has a "name" and a "path":
     {"name": "Notepad", "path": "C:\\Windows\\notepad.exe"}

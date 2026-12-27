@@ -33,8 +33,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 // Sizes in DIPs.
-const HEIGHT: f32 = 30.0;
-const PILL: f32 = 24.0;
+pub(crate) const HEIGHT: f32 = 30.0;
+pub(crate) const PILL: f32 = 24.0;
 const SIDE: f32 = 8.0;
 const FONT: f32 = 13.0;
 /// The longest an app's name gets before it's cut short.
@@ -260,7 +260,7 @@ enum Mark {
 
 /// The colour of the bar's letters and symbols (red, green, blue, opacity), dark or white.
 /// How far a widget's capsule reaches past what it says (at 100% scaling).
-const CAPSULE_PAD: f32 = 7.0;
+pub(crate) const CAPSULE_PAD: f32 = 7.0;
 
 /// An item drawn for widget `id`: they're named after it, one for each of its parts.
 fn of_widget(name: &str, id: WidgetId) -> bool {
@@ -268,7 +268,7 @@ fn of_widget(name: &str, id: WidgetId) -> bool {
 }
 
 /// What fills a widget's capsule, and its edge. `dark_words`: the bar's letters are dark.
-fn capsule(id: WidgetId, coloured: bool, dark_words: bool) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
+pub(crate) fn capsule(id: WidgetId, coloured: bool, dark_words: bool) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
     let c = |r: f32, g: f32, b: f32, a: f32| D2D1_COLOR_F { r, g, b, a };
     match (coloured, dark_words) {
         // As on the dock: the sky for the weather, graphite for the rest.
@@ -507,6 +507,18 @@ fn each(f: impl FnMut(&mut Bar)) {
             bars.iter_mut().for_each(f);
         }
     });
+}
+
+/// Where a widget coming to the bar of the screen `mon` is headed (screen pixels): just before
+/// the widgets it has, or before Quick Settings' button.
+pub fn widget_spot(mon: RECT) -> Option<POINT> {
+    BARS.with(|b| {
+        let b = b.try_borrow().ok()?;
+        let bar = b.iter().find(|b| b.monitor == mon)?;
+        let widgets = bar.parts.iter().filter(|(p, _)| matches!(p, Part::Widget(_))).filter_map(|(p, _)| bar.rect_of(*p));
+        let r = widgets.min_by_key(|r| r.left).or_else(|| bar.rect_of(Part::Controls))?;
+        Some(POINT { x: r.left, y: (r.top + r.bottom) / 2 })
+    })
 }
 
 /// `r`, on screen, is a spot on one of the bars.
