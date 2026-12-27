@@ -29,9 +29,10 @@ jobs:
         run: |
           python -m pip -q install pillow
           python .film\slider.py
+          python .film\old.py
       - name: Test
         if: always()
         run: |
           cargo "+$env:TC" test --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:TC" test --locked -- --ignored --test-threads=1 glass_sliders review_pin_args windows_takes_the_bent_glass
+          cargo "+$env:TC" test --locked -- --ignored --test-threads=1 glass_sliders glass_keeps_no_old_copy review_pin_args windows_takes_the_bent_glass
