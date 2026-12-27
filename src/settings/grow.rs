@@ -102,10 +102,12 @@ fn make(engine: &Rc<Engine>, window: HWND, picture: &CompositionDrawingSurface, 
     crate::liquid::gliding(600);
     let mut at = RECT::default();
     let hwnd = unsafe {
-        // (What's drawn: the frame round it to pull at can't be seen.)
+        // (What's drawn: the frame round it to pull at can't be seen, and counts as the window's.
+        // Off by that, the page is seen twice while the picture gives way.)
         GetClientRect(window, &mut at)?;
-        let corner = crate::gfx::origin(window);
-        at = RECT { left: corner.x, top: corner.y, right: corner.x + at.right, bottom: corner.y + at.bottom };
+        let mut corners = [POINT { x: at.left, y: at.top }, POINT { x: at.right, y: at.bottom }];
+        windows::Win32::Graphics::Gdi::MapWindowPoints(window, None, &mut corners);
+        at = RECT { left: corners[0].x, top: corners[0].y, right: corners[1].x, bottom: corners[1].y };
         let instance = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: HINSTANCE(instance.0), lpszClassName: w!("HarborDockGrow"), ..Default::default() });
         // Room for the shadow, and for both places.
