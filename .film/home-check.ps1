@@ -1,7 +1,8 @@
 # Read-only look at what Not Another Dock's glass is really doing on this PC. Changes nothing.
 # Run while the dock is showing, as the signed-in user. Open search (or the control center)
-# first and leave it open if you can; its window is then listed too. If glass-probe.exe is beside
-# this script, it is run too: have a video playing on each screen for those 20 seconds.
+# first and leave it open if you can; its window is then listed too. For the last part, have a
+# video playing right behind the dock and rest the pointer on the dock so it stays out; with
+# glass-probe.exe beside this script it takes about 20 seconds.
 $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -TypeDefinition @'
 using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
@@ -25,11 +26,15 @@ public static class Look {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool EnumDisplayDevices(string d, uint i, ref Device dd, uint f);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool EnumDisplaySettings(string d, int m, ref Mode mode);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] static extern int GetWindowRgnBox(IntPtr h, out RECT r);
   public static List<string> Windows(uint pid) {
     var all = new List<string>();
     EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p != pid) return true;
       var c = new StringBuilder(200); GetClassName(h, c, 200); uint a; bool ok = GetWindowDisplayAffinity(h, out a); RECT r; GetWindowRect(h, out r);
-      if (c.ToString().StartsWith("HarborDock")) all.Add(string.Format("{0}  visible={1}  affinity={2}  at {3},{4} size {5}x{6}", c, IsWindowVisible(h), ok ? a.ToString() : "?", r.L, r.T, r.R - r.L, r.B - r.T));
+      if (c.ToString().StartsWith("HarborDock")) {
+        var line = string.Format("{0}  visible={1}  affinity={2}  at {3},{4} size {5}x{6}", c, IsWindowVisible(h), ok ? a.ToString() : "?", r.L, r.T, r.R - r.L, r.B - r.T);
+        RECT g; if (c.ToString() == "HarborDockWindow" && GetWindowRgnBox(h, out g) != 0) line += string.Format("  shows {0}x{1} of it (a thin strip = slid away)", g.R - g.L, g.B - g.T);
+        all.Add(line); }
       return true; }, IntPtr.Zero);
     return all;
   }
@@ -59,10 +64,28 @@ foreach ($p in Get-Process | Where-Object { $_.Path -match 'Harbor Dock|not-anot
   "$($p.ProcessName) $($p.FileVersion) started $($p.StartTime) from $($p.Path)"
   "parent: $((Get-Process -Id (Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)").ParentProcessId).ProcessName)"
   [Look]::Windows($p.Id)
-  $a = $p.TotalProcessorTime; Start-Sleep 5; $p.Refresh(); "dock CPU over 5 s: $([int]($p.TotalProcessorTime - $a).TotalMilliseconds) ms"
 }
 "--- Glass lines from the dock's log"
 Get-Content "$env:TEMP\HarborDock\harbor-dock.log" | Where-Object { $_ -match 'liquid|glass|captur|lens|graphics|DWM|composit' } | Select-Object -Last 40
-"--- What Windows hands a screen copy here"
+"--- What Windows hands a screen copy here, and what the dock does meanwhile"
+$dock = Get-Process | Where-Object { $_.Path -match 'Harbor Dock|not-another-dock|Not Another Dock|NotAnotherDock|dockhunt' } | Select-Object -First 1
 $probe = Join-Path $PSScriptRoot 'glass-probe.exe'
-if (Test-Path $probe) { & $probe } else { "glass-probe.exe not beside this script" }
+$out = Join-Path $env:TEMP "glass-probe-$PID.txt"
+$cpu = if ($dock) { $dock.TotalProcessorTime }
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$run = if (Test-Path $probe) { Start-Process $probe -NoNewWindow -PassThru -RedirectStandardOutput $out } else { "glass-probe.exe not beside this script" | Write-Host }
+$used = @()
+do {
+  if ($dock) {
+    $c = (Get-Counter "\GPU Engine(pid_$($dock.Id)_*)\Utilization Percentage").CounterSamples
+    $used += ($c | Measure-Object CookedValue -Sum).Sum
+    "  second $([int]$clock.Elapsed.TotalSeconds): dock window $(([Look]::Windows($dock.Id) | Where-Object { $_ -match '^HarborDockWindow ' }) -replace '^.*?shows ', 'shows ')"
+  }
+  Start-Sleep -Milliseconds 1500
+} while (($run -and -not $run.HasExited) -or $clock.Elapsed.TotalSeconds -lt 6)
+if ($dock) {
+  $dock.Refresh()
+  "dock CPU: $([int](($dock.TotalProcessorTime - $cpu).TotalMilliseconds / $clock.Elapsed.TotalSeconds)) ms a second over $([int]$clock.Elapsed.TotalSeconds) s"
+  "dock graphics use: average $([math]::Round(($used | Measure-Object -Average).Average, 2)) %, highest $([math]::Round(($used | Measure-Object -Maximum).Maximum, 2)) %"
+}
+if (Test-Path $out) { Get-Content $out; Remove-Item $out }
