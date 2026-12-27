@@ -43,6 +43,7 @@ mod calendar;
 mod effects;
 mod liquid;
 mod lang;
+mod material;
 mod language;
 mod lens;
 mod rim;
