@@ -31,6 +31,12 @@ def start(which, out, **more):
     p = subprocess.Popen([exe], env=dict(os.environ, TEMP=out, TMP=out, HARBOR_LIQUID_TEST=TEST)); time.sleep(10); return p
 def stop(p): 
     print("alive", p.poll() is None); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True); time.sleep(2)
+    # A dock that couldn't be drawn leaves pictures that look like nothing went wrong.
+    for f in glob.glob(cfgd + r"\**\*.log", recursive=True):
+        bad = [l for l in open(f, errors="replace") if "couldn't be drawn" in l or "has no lens" in l]
+        print("Z STAT log", f, "draw failures", len(bad), bad[-1].strip() if bad else "")
+        try: os.remove(f)
+        except OSError: pass
 BOX = (300, 850, 1620, 1080)
 def shot(): return ImageGrab.grab(BOX)
 def send(name, img):
