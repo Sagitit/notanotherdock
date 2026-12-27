@@ -772,7 +772,7 @@ impl Dock {
         unsafe {
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
-        POINT { x: wr.left + self.zone_center(i) as i32, y: wr.top + (m.win_h - m.plate_h / 2.0) as i32 }
+        POINT { x: crate::gfx::screen_x(self.hwnd, &wr, self.zone_center(i) as i32), y: wr.top + (m.win_h - m.plate_h / 2.0) as i32 }
     }
 
     /// Screen bounds of the glass replaced by search.
@@ -784,7 +784,8 @@ impl Dock {
         let bottom = wr.top + (m.win_h+drift.Y).round() as i32;
         let (l, r) = self.rest.plate_edges(false);
         let (l,r)=(l.round()+drift.X,r.round()+drift.X);
-        let plate = RECT { left: wr.left + l as i32, right: wr.left + r as i32,
+        let (a, b) = (crate::gfx::screen_x(self.hwnd, &wr, l as i32), crate::gfx::screen_x(self.hwnd, &wr, r as i32));
+        let plate = RECT { left: a.min(b), right: a.max(b),
             bottom, top: bottom - m.plate_h as i32 };
         if self.cfg.layout.dock_edge.side() {
             let mut cfg=self.cfg.clone();
@@ -809,7 +810,8 @@ impl Dock {
                 right:(self.layout.status_left+z[1]) as i32,top:top-wr.top,bottom:m.win_h as i32 });
             return (zone,self.monitor.bottom);
         }
-        let left = wr.left + (self.layout.status_left + z[0]) as i32;
+        let (a, b) = (crate::gfx::screen_x(self.hwnd, &wr, (self.layout.status_left + z[0]) as i32), crate::gfx::screen_x(self.hwnd, &wr, (self.layout.status_left + z[1]) as i32));
+        let left = a.min(b);
         (RECT { left, top, right: left + (z[1] - z[0]) as i32, bottom: top + m.plate_h as i32 }, top)
     }
 
@@ -899,7 +901,7 @@ impl Dock {
                     config::Edge::Right => (start.1,start.0),
                     _ => *start,
                 };
-                let home = POINT { x: wr.left + x as i32, y: wr.top + y as i32 };
+                let home = POINT { x: crate::gfx::screen_x(self.hwnd, &wr, x as i32), y: wr.top + y as i32 };
                 crate::ghost::show(&img, home, pt);
             }
             st.pressed = None;
@@ -1140,7 +1142,8 @@ impl Dock {
                 return self.screen_rect(wr,RECT {left:(self.rest.status_left+z[0]) as i32, right:(self.rest.status_left+z[1]) as i32,
                     top:top-wr.top,bottom:m.win_h as i32});
             }
-            let l = wr.left + (self.rest.status_left + z[0]) as i32;
+            let (a, b) = (crate::gfx::screen_x(self.hwnd, &wr, (self.rest.status_left + z[0]) as i32), crate::gfx::screen_x(self.hwnd, &wr, (self.rest.status_left + z[1]) as i32));
+            let l = a.min(b);
             RECT { left: l, top, right: l + (z[1] - z[0]) as i32, bottom: top + m.plate_h as i32 }
         };
         let first = st.overflow as usize;

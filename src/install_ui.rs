@@ -3,6 +3,7 @@
 //! its own thread with its own drawing engine, before the dock itself starts (or instead of it),
 //! and does the work on another thread while a progress bar runs.
 
+use crate::gfx::{Formats as _};
 use crate::gfx::{Engine, Gfx, v2};
 use crate::settings::{Pal, apply_window_theme, inside, palette, rect, rgba, theme};
 use crate::setup::{Fonts, Painter, make_fonts, on_accent};
@@ -271,7 +272,7 @@ impl Win {
         }
         self.fonts = Some(make_fonts(&self.dwrite, self.s)?);
         self.check_font = Some(unsafe {
-            self.dwrite.CreateTextFormat(w!("Segoe Fluent Icons"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * self.s, crate::lang::locale())?
+            self.dwrite.text_format(w!("Segoe Fluent Icons"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * self.s, crate::lang::locale())?
         });
         Ok(())
     }
@@ -444,7 +445,7 @@ impl Win {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
             ctx.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));

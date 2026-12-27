@@ -1195,3 +1195,5 @@ Weather for {}	{}天气
 1 device|{n} devices	{n} 台设备
 1 download|{n} downloads	{n} 个下载
 1 download · click to see it|{n} downloads · click to see them all	{n} 个下载 · 单击查看全部
+Language	语言
+The language the dock speaks	程序坞使用的语言

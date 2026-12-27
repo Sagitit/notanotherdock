@@ -912,7 +912,8 @@ impl Dock {
 
     fn screen_rect(&self, wr: RECT, rect: RECT) -> RECT {
         let p = self.physical(rect);
-        RECT { left: wr.left+p.left, top: wr.top+p.top, right: wr.left+p.right, bottom: wr.top+p.bottom }
+        let (a, b) = (crate::gfx::screen_x(self.hwnd, &wr, p.left), crate::gfx::screen_x(self.hwnd, &wr, p.right));
+        RECT { left: a.min(b), top: wr.top+p.top, right: a.max(b), bottom: wr.top+p.bottom }
     }
 
     fn local(&self, x:f32,y:f32) -> (f32,f32) {
@@ -1065,6 +1066,8 @@ impl Dock {
         let mut gone = None;
         let middle = (self.rest.left + self.rest.right) / 2.0;
         root.Children()?.RemoveAll()?;
+        // (A side dock runs up and down: nothing in it changes places.)
+        self.gfx.set_mirrored(crate::lang::rtl() && !self.cfg.layout.dock_edge.side())?;
         self.gfx.orient_dock(axis_matrix(self.cfg.layout.dock_edge,self.depth() as f32,false))?;
         // Liquid glass and steady blur capture the screen behind the dock; the other looks
         // use Windows' blur.
@@ -2284,7 +2287,8 @@ impl Dock {
         let mut window = RECT::default();
         let glass = (along && unsafe { GetWindowRect(self.hwnd, &mut window) }.is_ok()).then(|| {
             let m = self.metrics();
-            RECT { left: window.left + rest.outer_left as i32, top: window.top + (m.win_h - m.plate_h) as i32, right: window.left + rest.outer_right as i32, bottom: window.top + m.win_h as i32 }
+            let (a, b) = (crate::gfx::screen_x(self.hwnd, &window, rest.outer_left as i32), crate::gfx::screen_x(self.hwnd, &window, rest.outer_right as i32));
+            RECT { left: a.min(b), top: window.top + (m.win_h - m.plate_h) as i32, right: a.max(b), bottom: window.top + m.win_h as i32 }
         });
         crate::calendar::desktop::dock_shows(self.hwnd, glass);
         crate::widgets::left_out(self.hwnd.0 as isize, (!slots.is_empty()).then(|| slots.iter().zip(&rest.widget_left).filter(|(w, x)| x.is_nan() && self.strip.out != Some(w.n)).map(|(w, _)| w.widget.id()).collect()));
@@ -4066,7 +4070,7 @@ impl Dock {
         entries.push(Entry::item(DISSOLVE, crate::lang::t("Ungroup folder"), Some('\u{E8A9}')));
         let mut wr = RECT::default();
         let _ = unsafe { GetWindowRect(self.hwnd, &mut wr) };
-        let centre = self.rest.centers.get(icon).map(|x| wr.left + *x as i32);
+        let centre = self.rest.centers.get(icon).map(|x| crate::gfx::screen_x(self.hwnd, &wr, *x as i32));
         // The flyout already shows the members. Keep the glass tile in place, but avoid
         // showing a second copy of its thumbnails while the menu is open.
         let key = self.items.get(icon).map(|item| item.key.clone());
@@ -4111,7 +4115,7 @@ impl Dock {
                     false
                 } else {
                     let gap = if let Some(at) = drop {
-                        let x = self.local((at.x - wr.left) as f32, (at.y - wr.top) as f32).0 - self.rest_offset().X;
+                        let x = self.local(crate::gfx::local_x(self.hwnd, &wr, at.x) as f32, (at.y - wr.top) as f32).0 - self.rest_offset().X;
                         let plate = self.glass_rect();
                         let across = if self.cfg.layout.dock_edge.side() { at.x >= plate.left && at.x < plate.right } else { at.y >= plate.top && at.y < plate.bottom };
                         if !across || x < self.rest.outer_left || x > self.rest.outer_right {
@@ -4139,10 +4143,10 @@ impl Dock {
                 if !self.cfg.animation.reduce_motion && !crate::motion::reduced() && self.cfg.dock_ms() > 0 {
                     let (icon_y, _, _) = self.rows();
                     let base = self.metrics().base;
-                    let folder_x = centre.map_or(self.win_w / 2.0, |x| (x - wr.left) as f32);
+                    let folder_x = centre.map_or(self.win_w / 2.0, |x| crate::gfx::local_x(self.hwnd, &wr, x) as f32);
                     let offset = self.rest_offset();
                     let (origin_x, origin_y) = drop.map_or((folder_x, icon_y - base * 0.24), |p| {
-                        let (x, y) = self.local((p.x - wr.left) as f32, (p.y - wr.top) as f32);
+                        let (x, y) = self.local(crate::gfx::local_x(self.hwnd, &wr, p.x) as f32, (p.y - wr.top) as f32);
                         (x - offset.X, y - offset.Y - base / 2.0)
                     });
                     let c = self.gfx.compositor.clone();
@@ -4424,7 +4428,7 @@ impl Dock {
                 unsafe {
                     let _ = GetWindowRect(self.hwnd, &mut wr);
                 }
-                centre = self.rest.centers.get(i).map(|c| wr.left + *c as i32);
+                centre = self.rest.centers.get(i).map(|c| crate::gfx::screen_x(self.hwnd, &wr, *c as i32));
             } else if let Some(i) = item {
                 let it = &self.items[i];
                 let n = it.windows.len();
@@ -4487,7 +4491,7 @@ impl Dock {
                 unsafe {
                     let _ = GetWindowRect(self.hwnd, &mut wr);
                 }
-                centre = self.rest.centers.get(i).map(|c| wr.left + *c as i32);
+                centre = self.rest.centers.get(i).map(|c| crate::gfx::screen_x(self.hwnd, &wr, *c as i32));
             } else {
                 e = dock_entries(self);
             }

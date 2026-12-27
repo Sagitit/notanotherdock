@@ -3,6 +3,7 @@
 //! state, what's playing, a slider on a card each, and a small row of buttons at the bottom. (The
 //! other glass types keep the Windows 11 look, drawn in `quick.rs`.)
 
+use crate::gfx::{Upright as _, Formats as _};
 use super::*;
 use crate::gfx::Engine;
 use super::fx::{self, Move};
@@ -164,6 +165,8 @@ pub(super) fn spare(i: usize, top: f32) -> D2D_RECT_F {
 /// The buttons of what's playing (previous, play or pause, next), on its card `card` of `size`.
 /// The smallest card only has play or pause.
 pub(super) fn play_button(i: usize, card: D2D_RECT_F, size: Size) -> D2D_RECT_F {
+    // (Previous, play, next in that order in a mirrored window too.)
+    let i = if crate::lang::rtl() { 2 - i.min(2) } else { i };
     match size {
         Size::Small | Size::Medium => if i == 1 { at(card.right - 45.0, card.top + 14.0, 40.0, 36.0) } else { at(card.right, card.top, 0.0, 0.0) },
         Size::Large => at(card.left + 10.0 + i as f32 * 40.0, card.top + 93.0, 40.0, 36.0),
@@ -465,7 +468,7 @@ impl Pen<'_> {
     fn text(&self, t: &str, r: D2D_RECT_F, look: Type, c: D2D1_COLOR_F) -> Result<()> {
         unsafe {
             let weight = if look.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
-            let fmt = self.write.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * self.s, crate::lang::locale())?;
+            let fmt = self.write.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * self.s, crate::lang::locale())?;
             fmt.SetTextAlignment(if look.centred { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING })?;
             fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -473,7 +476,7 @@ impl Pen<'_> {
             let sign = self.write.CreateEllipsisTrimmingSign(&fmt)?;
             fmt.SetTrimming(&cut, &sign)?;
             let wide: Vec<u16> = t.encode_utf16().collect();
-            self.ctx.DrawText(&wide, &fmt, &r, &self.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            self.ctx.say(&wide, &fmt, &r, &self.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
         Ok(())
     }
@@ -1058,7 +1061,7 @@ impl Quick {
                     }
                     let interop: ICompositionDrawingSurfaceInterop = pic.surface.cast()?;
                     let mut off = POINT::default();
-                    let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+                    let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
                     let pen = self.pen(&ctx, lift);
                     unsafe {
                         ctx.SetDpi(96.0, 96.0);
@@ -1163,7 +1166,7 @@ impl Quick {
         let l = live();
         let interop: ICompositionDrawingSurfaceInterop = self.held_surface.cast()?;
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
         let pen = Pen { ctx: &ctx, write: &self.dwrite, s, lift, alpha: std::cell::Cell::new(1.0), dark_words: false, pieces: RefCell::default() };
         unsafe {
             ctx.SetDpi(96.0, 96.0);

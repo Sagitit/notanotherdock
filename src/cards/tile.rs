@@ -516,12 +516,15 @@ pub fn draw_contents(pen: &Pen, facts: &Facts, kind: Kind, size: Size, hands: bo
         Kind::Clock => {
             let there = cities();
             for (i, f) in faces(kind, size).iter().enumerate() {
-                clock_face(pen, f)?;
-                if hands {
-                    for (which, turn) in f.turns().into_iter().enumerate() {
-                        turned(pen, f, turn, |p| hand(p, which, f.half, f.night()))?;
+                crate::gfx::righted(&pen.ctx, f.x * pen.s, || -> Result<()> {
+                    clock_face(pen, f)?;
+                    if hands {
+                        for (which, turn) in f.turns().into_iter().enumerate() {
+                            turned(pen, f, turn, |p| hand(p, which, f.half, f.night()))?;
+                        }
                     }
-                }
+                    Ok(())
+                })?;
                 if size == Size::Small && let Some(city) = facts_city() {
                     // Its name, on the face under the middle.
                     let ink = if f.night() { WHITE } else { (0.1, 0.1, 0.11) };
@@ -656,9 +659,11 @@ fn graphs(pen: &Pen, cards: &[Card], size: Size) -> Result<()> {
         let step = (r - l) / (points.len() - 1) as f32;
         let high = |v: f32| b - (b - t - 20.0).max(4.0) * (v / g.3.max(0.01)).clamp(0.0, 1.0);
         let brush = pen.brush(g.4, 1.0)?;
-        for (i, pair) in points.windows(2).enumerate() {
-            unsafe { pen.ctx.DrawLine(pen.at(l + i as f32 * step, high(pair[0])), pen.at(l + (i + 1) as f32 * step, high(pair[1])), &brush, 1.6 * pen.s, None) };
-        }
+        crate::gfx::righted(&pen.ctx, (l + r) / 2.0 * pen.s, || {
+            for (i, pair) in points.windows(2).enumerate() {
+                unsafe { pen.ctx.DrawLine(pen.at(l + i as f32 * step, high(pair[0])), pen.at(l + (i + 1) as f32 * step, high(pair[1])), &brush, 1.6 * pen.s, None) };
+            }
+        });
         Ok(())
     };
     match size {

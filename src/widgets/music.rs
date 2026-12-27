@@ -470,6 +470,10 @@ impl Widget for MusicWidget {
         let song = Entry::Card { id: Some(super::OPEN), card: crate::cards::Card::Song { pic: n.art.clone().or_else(|| n.app_icon.clone()), title: n.title.clone(), badge: None, artist: n.artist.clone(), at } };
         let play = if n.playing { Symbol::Pause } else { Symbol::Play };
         let buttons = [(super::PREVIOUS, Symbol::Back, n.can_prev), (super::PLAY_PAUSE, play, n.can_toggle), (super::NEXT, Symbol::Forward, n.can_next)];
+        let mut buttons = buttons;
+        if crate::lang::rtl() {
+            buttons.reverse();
+        }
         (std::iter::once(song).chain(buttons.map(|(id, symbol, enabled)| Entry::Button { id, symbol, enabled })).collect(), None)
     }
 

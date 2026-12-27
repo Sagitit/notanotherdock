@@ -1,3 +1,4 @@
+use crate::gfx::{Upright as _, Formats as _};
 use crate::gfx::{Engine, Gfx, v2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -119,7 +120,7 @@ unsafe fn draw_line(ctx: &ID2D1DeviceContext, dw: &IDWriteFactory, s: f32, text:
         ctx.GetTransform(&mut place);
         ctx.SetDpi(96., 96.);
         ctx.SetTransform(&Matrix3x2::translation((place.M31 * s).round(), (place.M32 * s).round()));
-        ctx.DrawTextLayout(D2D_POINT_2F { x: r.left * s, y: top }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        ctx.say_layout(D2D_POINT_2F { x: r.left * s, y: top }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         ctx.SetDpi(96. * s, 96. * s);
         ctx.SetTransform(&place);
         Ok(())
@@ -1261,7 +1262,7 @@ impl DockSearch {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.visuals.surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96. * s, 96. * s);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32 / s, off.y as f32 / s));
             ctx.Clear(Some(&D2D1_COLOR_F::default()));
@@ -1275,7 +1276,7 @@ impl DockSearch {
                     bottom: top + h,
                 };
                 let format = |size, font, weight| -> Result<IDWriteTextFormat> {
-                    let f = dw.CreateTextFormat(
+                    let f = dw.text_format(
                         font,
                         None,
                         weight,
@@ -1377,7 +1378,7 @@ impl DockSearch {
     fn row_formats(&self) -> Result<(IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat)> {
         let dw = self.gfx.dwrite();
         let format = |size, font, weight| -> Result<IDWriteTextFormat> {
-            let f = unsafe { dw.CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, crate::lang::locale())? };
+            let f = unsafe { dw.text_format(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, crate::lang::locale())? };
             unsafe {
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -1496,7 +1497,7 @@ impl DockSearch {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = v.overscan_surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96. * s, 96. * s);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32 / s, off.y as f32 / s + reach));
             ctx.Clear(Some(&D2D1_COLOR_F::default()));
@@ -2336,7 +2337,7 @@ fn hidden_text_stays_on_its_pixels() {
         let mut moved = vec![];
         for (points, weight, box_top, box_height) in [(14., DWRITE_FONT_WEIGHT_SEMI_BOLD, 5., 22.), (12., DWRITE_FONT_WEIGHT_NORMAL, 25., 18.)] {
             for s in [1., 1.25, 1.5, 1.75, 2.] {
-                let format = dw.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, points * s, crate::lang::locale()).unwrap();
+                let format = dw.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, points * s, crate::lang::locale()).unwrap();
                 format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).unwrap();
                 format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER).unwrap();
                 ctx.SetDpi(96. * s, 96. * s);

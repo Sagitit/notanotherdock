@@ -930,7 +930,7 @@ impl Dock {
         if unsafe { GetCursorPos(&mut at) }.is_err() || unsafe { GetWindowRect(self.hwnd, &mut window) }.is_err() {
             return;
         }
-        let x = (at.x - window.left) as f32;
+        let x = crate::gfx::local_x(self.hwnd, &window, at.x) as f32;
         if self.strip.visitor.is_none() {
             if self.strip.held.is_some() || self.visuals.live.is_some() || self.cfg.layout.dock_edge.side() || self.away() || self.strip.slots.iter().any(|w| w.widget.id() == id) {
                 return;
@@ -1191,7 +1191,7 @@ impl Dock {
                 unsafe {
                     let _ = GetWindowRect(self.hwnd, &mut wr);
                 }
-                let centre = wr.left + (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32;
+                let centre = crate::gfx::screen_x(self.hwnd, &wr, (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32);
                 // Kept up to date while open.
                 LIST_WIDGET.with(|l| l.set(Some(i)));
                 unsafe {
@@ -1295,7 +1295,7 @@ impl Dock {
         unsafe {
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
-        let centre = wr.left + (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32;
+        let centre = crate::gfx::screen_x(self.hwnd, &wr, (self.layout.widget_left[i] + self.strip.slots[i].state.w / 2.0) as i32);
         self.lift_from_widget(i, centre);
         LIST_WIDGET.with(|l| l.set(Some(i)));
         unsafe {
@@ -1366,7 +1366,7 @@ impl Dock {
         unsafe {
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
-        let centre = wr.left + (left + self.strip.slots[i].state.w / 2.0) as i32;
+        let centre = crate::gfx::screen_x(self.hwnd, &wr, (left + self.strip.slots[i].state.w / 2.0) as i32);
         let entries = self.widget_menu_entries(id);
         let strip = self.strip.slots[i].strip;
         MENU_WIDGET.with(|m| m.set(Some(id)));

@@ -1195,3 +1195,5 @@ Weather for {}	El tiempo en {}
 1 device|{n} devices	1 dispositivo|{n} dispositivos
 1 download|{n} downloads	1 descarga|{n} descargas
 1 download · click to see it|{n} downloads · click to see them all	1 descarga · haz clic para verla|{n} descargas · haz clic para verlas
+Language	Idioma
+The language the dock speaks	El idioma del Dock

@@ -182,7 +182,7 @@ impl Calendar {
         let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, c: D2D1_COLOR_F| -> Result<()> {
             let fmt = self.format(ui, weight, align, size * s, true)?;
             let wide: Vec<u16> = txt.encode_utf16().collect();
-            unsafe { ctx.DrawText(&wide, &fmt, &r, &pen.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL) };
+            ctx.say(&wide, &fmt, &r, &pen.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             Ok(())
         };
         let at = |l: f32, t: f32, w: f32, h: f32| D2D_RECT_F { left: l * s, top: t * s, right: (l + w) * s, bottom: (t + h) * s };
@@ -260,7 +260,7 @@ impl Calendar {
                     text(&title, line(top, TITLE_H, x, right - (ago.chars().count() as f32 * 6.6 + 8.0) * s), 13.0, bold, leading, pen.ink(0.95))?;
                     if !note.body.is_empty() {
                         let at = D2D_POINT_2F { x, y: r.top + (top + TITLE_H) * s };
-                        unsafe { ctx.DrawTextLayout(at, &self.body(note)?, &pen.brush(pen.ink(0.88))?, D2D1_DRAW_TEXT_OPTIONS_NONE) };
+                        ctx.say_layout(at, &self.body(note)?, &pen.brush(pen.ink(0.88))?, D2D1_DRAW_TEXT_OPTIONS_NONE);
                     }
                     if hot {
                         let x = self.button(Hit::Dismiss(i));
@@ -399,7 +399,7 @@ impl Calendar {
             return true;
         }
         let (f, (bx, by)) = (self.stage.frame(), self.stage.base());
-        let (x, y) = ((pt.x - f.left) as f32, (pt.y - f.top) as f32);
+        let (x, y) = (crate::gfx::local_x(self.gfx.hwnd, &f, pt.x) as f32, (pt.y - f.top) as f32);
         let inside = pt.x >= f.left && pt.x < f.right && pt.y >= f.top && pt.y < f.bottom;
         let at = at(&self.gfx, &self.dwrite, &self.stage, self.s, self.win_h, self.under, (self.glass_widgets, &self.shards));
         self.shelf.holding() || inside && (self.shelf.holds(&at, x, y) || self.stage.on_panel(pt) && (self.shards.borrow().hold(x - bx, y - by) || self.hit(x - bx, y - by).is_some()))
@@ -501,7 +501,7 @@ impl Calendar {
     pub(super) fn soft_wheel(&mut self, lp: LPARAM, delta: i16) {
         // (A wheel message says where on the screen it is.)
         let (p, f) = (screen_point(lp), self.stage.frame());
-        let (x, y) = ((p.x - f.left) as f32, (p.y - f.top) as f32);
+        let (x, y) = (crate::gfx::local_x(self.gfx.hwnd, &f, p.x) as f32, (p.y - f.top) as f32);
         let by = -(delta as f32) / 120.0 * 96.0;
         self.shelf_do(|b, at| match &mut b.sheet {
             Some(sheet) if sheet.spot(at, x, y).is_some() => sheet.wheel(by),
@@ -600,7 +600,7 @@ pub(super) fn widget_menu_at(x: f32, y: f32) {
         let tile = c.shelf_do(|b, at| b.tile_at(at, x, y))?;
         c.menu_up = true;
         let f = c.stage.frame();
-        Some((c.gfx.engine(), c.hwnd, tile, POINT { x: f.left + x as i32, y: f.top + y as i32 }))
+        Some((c.gfx.engine(), c.hwnd, tile, POINT { x: crate::gfx::screen_x(c.hwnd, &f, x as i32), y: f.top + y as i32 }))
     }) else {
         return;
     };

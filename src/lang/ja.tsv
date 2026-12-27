@@ -1195,3 +1195,5 @@ Weather for {}	{} の天気
 1 device|{n} devices	{n} 台のデバイス
 1 download|{n} downloads	{n} 件のダウンロード
 1 download · click to see it|{n} downloads · click to see them all	{n} 件のダウンロード · クリックですべて表示
+Language	言語
+The language the dock speaks	ドックの表示言語

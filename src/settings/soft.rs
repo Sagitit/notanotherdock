@@ -58,7 +58,7 @@ pub(crate) fn lay(ctx: &ID2D1DeviceContext, d: &lens::Drop, a: f32) -> Result<()
         let size = D2D_SIZE_U { width: d.w as u32, height: d.h as u32 };
         let picture = ctx.CreateBitmap(size, Some(d.pixels.as_ptr() as *const _), d.w as u32 * 4, &looks)?;
         let to = rect(d.left, d.top, d.left + d.w as f32, d.top + d.h as f32);
-        ctx.DrawBitmap(&picture, Some(&to), a, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+        ctx.show_bitmap(&picture, Some(&to), a, D2D1_INTERPOLATION_MODE_LINEAR, None);
     }
     Ok(())
 }

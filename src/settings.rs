@@ -3,6 +3,7 @@
 //! the system's light or dark theme and accent colour. It is drawn with the same composition
 //! engine as the dock. Every change is saved to config.json at once and the dock applies it live.
 
+use crate::gfx::{Upright as _, Formats as _};
 use crate::config::Config;
 mod a11y;
 mod auto;
@@ -2098,7 +2099,7 @@ impl Settings {
         self.art.samples.clear();
         let _ = self.prepare_samples();
         let mk = |family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32| unsafe {
-            self.art.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, crate::lang::locale())
+            self.art.dwrite.text_format(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, crate::lang::locale())
         };
         let text = w!("Segoe UI Variable Text");
         let icons = w!("Segoe Fluent Icons");
@@ -2250,7 +2251,7 @@ impl Settings {
                 ctx.SetTarget(&picture);
                 ctx.SetDpi(96.0, 96.0);
                 ctx.BeginDraw();
-                ctx.DrawBitmap(&under, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                ctx.show_bitmap(&under, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
                 let drawn = icons.iter().enumerate().try_for_each(|(k, icon)| -> Result<()> {
                     let (x, y) = (dock[0] + pad + k as f32 * (app + gap), dock[1] + pad);
                     match icon {
@@ -2258,7 +2259,7 @@ impl Settings {
                             // The icon's picture may have room around it for its shadow.
                             let spill = (icon.GetPixelSize().width as f32 - app) / 2.0;
                             let to = rect(x - spill, y - spill, x + app + spill, y + app + spill);
-                            ctx.DrawBitmap(icon, Some(&to), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                            ctx.show_bitmap(icon, Some(&to), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None);
                         }
                         None => {
                             let white = ctx.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.92), None)?;
@@ -2312,7 +2313,7 @@ impl Settings {
                 ctx.SetTarget(&picture);
                 ctx.SetDpi(96.0, 96.0);
                 ctx.BeginDraw();
-                ctx.DrawBitmap(&under, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                ctx.show_bitmap(&under, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
                 let drawn = crate::cards::win::chips::example(&ctx, &self.art.dwrite, style, (w as f32, h as f32), self.s, !light, accent);
                 let ended = ctx.EndDraw(None, None);
                 ctx.SetTarget(None::<&ID2D1Image>);
@@ -3710,7 +3711,7 @@ impl Settings {
     fn picture(&self) -> Result<CompositionDrawingSurface> {
         let surface = self.gfx.new_surface(self.w, self.h)?;
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw(&surface.cast()?, &mut off)?;
+        let (ctx, drawing) = crate::gfx::begin_draw(&surface.cast()?, &mut off, crate::lang::rtl())?;
         let result = self.paint_into(ctx.clone(), off, true, Layer::All, None);
         drawing.end()?;
         result.map(|_| surface)
@@ -3782,7 +3783,7 @@ impl Settings {
         }
         let on = RECT { left: r.left - left, right: r.right - left, ..r };
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw_part(interop, part.map(|_| &on), &mut off)?;
+        let (ctx, drawing) = crate::gfx::begin_draw_part(interop, part.map(|_| &on), &mut off, crate::lang::rtl())?;
         let off = POINT { x: off.x - r.left, y: off.y - r.top };
         let clip = rect(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
         unsafe {
@@ -3823,7 +3824,7 @@ impl Settings {
                     let area = rect((monitor.left-origin.x) as f32, (monitor.top-origin.y) as f32,
                         (monitor.right-origin.x) as f32, (monitor.bottom-origin.y) as f32);
                     let amount = if self.backdrop.material == DWMSBT_MAINWINDOW { 0.16 } else { 0.40 };
-                    ctx.DrawBitmap(&bitmap, Some(&area), amount, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                    ctx.show_bitmap(&bitmap, Some(&area), amount, D2D1_INTERPOLATION_MODE_LINEAR, None);
                 }
             }
             let result = (|| -> Result<()> {
@@ -3846,7 +3847,7 @@ impl Settings {
                     fmt.SetTextAlignment(align)?;
                     fmt.SetParagraphAlignment(if centre_v { DWRITE_PARAGRAPH_ALIGNMENT_CENTER } else { DWRITE_PARAGRAPH_ALIGNMENT_NEAR })?;
                     fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
-                    ctx.DrawText(&wide(t), fmt, &r, &brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.say(&wide(t), fmt, &r, &brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     Ok(())
                 };
                 let pen = soft::Pen { ctx: &ctx, s, dark: self.dark, pal: &pal };
@@ -3862,7 +3863,7 @@ impl Settings {
                     fill_rr(rect(0.0, 0.0, NAV_W * s, self.h), 0.0, rgba(r, g, b, self.backdrop.sidebar_alpha), 1.0)?;
                     if let Some(logo) = self.art.logo.as_ref().filter(|_| !soft) {
                         let dest = rect(20.0 * s, 27.0 * s, 48.0 * s, 55.0 * s);
-                        ctx.DrawBitmap(logo, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                        ctx.show_bitmap(logo, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None);
                     }
                     if !soft {
                         text(crate::lang::t("Not Another Dock"), &f.section, rect(58.0 * s, 20.0 * s, 212.0 * s, 62.0 * s), pal.text, 1.0, lead, true)?;
@@ -3907,7 +3908,7 @@ impl Settings {
                         fmt.SetTextAlignment(lead)?;
                         fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                         fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                        ctx.DrawText(&wide(&shown), fmt, &rect(x0, r.top, x0 + 10_000.0, r.bottom), &brush(colour, 1.0)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                        ctx.say(&wide(&shown), fmt, &rect(x0, r.top, x0 + 10_000.0, r.bottom), &brush(colour, 1.0)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                         if let Some(t) = typing {
                             let cx = (x0 + self.text_width(&t.before(t.caret()), fmt)).round();
                             fill_rr(rect(cx, cy - 9.0 * s, cx + (1.5 * s).max(1.0), cy + 9.0 * s), 0.0, pal.text, 1.0)?;
@@ -3916,6 +3917,7 @@ impl Settings {
                     }
                     // Navigation pane, straight on the Mica.
                     for (i, (icon, name)) in PAGES.iter().enumerate() {
+                        let name = crate::lang::t(name);
                         let r = self.nav_rect(i);
                         if !seen(r) {
                             continue;
@@ -4090,7 +4092,7 @@ impl Settings {
                                             // (Pixel for pixel where the page has them, so they stay as sharp.)
                                             let (x, y) = (bar.left.floor(), bar.top.floor());
                                             let at = rect(at.left - x, at.top - y, at.right - x, at.bottom - y);
-                                            to.DrawText(&wide(title), &f.body, &at, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                                            to.cast::<ID2D1DeviceContext>()?.say(&wide(title), &f.body, &at, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                                         }
                                         Ok(())
                                     })?;
@@ -4201,7 +4203,7 @@ impl Settings {
                             let cx = (r.left + r.right) / 2.0;
                             let cy = r.top + if style { 35.0 } else { 18.0 } * s;
                             let dst = rect(cx-half, cy-half, cx+half, cy+half);
-                            ctx.DrawBitmap(bitmap, Some(&dst), a, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                            ctx.show_bitmap(bitmap, Some(&dst), a, D2D1_INTERPOLATION_MODE_LINEAR, None);
                             if style {
                                 text(crate::lang::t(crate::gfx::IconStyle::ALL[k].2), &f.caption, rect(r.left, r.bottom-32.0*s, r.right, r.bottom-4.0*s), tint, a, centre, true)?;
                             }
@@ -4290,7 +4292,7 @@ impl Settings {
                             let sign = self.art.dwrite.CreateEllipsisTrimmingSign(fmt).ok();
                             let cut = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
                             fmt.SetTrimming(&cut, sign.as_ref())?;
-                            ctx.DrawText(&wide(&label), fmt, &rect(ctl.left + 12.0 * s, ctl.top, ctl.right - if soft { 26.0 } else { 36.0 } * s, ctl.bottom), &brush(pal.text, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                            ctx.say(&wide(&label), fmt, &rect(ctl.left + 12.0 * s, ctl.top, ctl.right - if soft { 26.0 } else { 36.0 } * s, ctl.bottom), &brush(pal.text, a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                             let none = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_NONE, delimiter: 0, delimiterCount: 0 };
                             fmt.SetTrimming(&none, None::<&IDWriteInlineObject>)?;
                             if soft {
@@ -4332,7 +4334,7 @@ impl Settings {
                             fmt.SetTextAlignment(lead)?;
                             fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                             fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                            ctx.DrawText(&wide(&shown), fmt, &rect(x0, ctl.top, x0 + 10_000.0, ctl.bottom), &brush(colour, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            ctx.say(&wide(&shown), fmt, &rect(x0, ctl.top, x0 + 10_000.0, ctl.bottom), &brush(colour, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                             if let Some(t) = editing {
                                 let cx = (x0 + self.text_width(&t.before(t.caret()), fmt)).round();
                                 fill_rr(rect(cx, cy - 9.0 * s, cx + (1.5 * s).max(1.0), cy + 9.0 * s), 0.0, pal.text, a)?;
@@ -5023,7 +5025,7 @@ mod tests {
         let v = View { cfg: &cfg, startup: true, displays: &[] };
         let titles = |p: usize| v.page(p).cards.iter().map(|c| c.title).collect::<Vec<_>>();
         assert_eq!(titles(0), ["Icons", "Running app mark", "Background", "Shape & spacing", "Top bar"]);
-        assert_eq!(titles(1), ["Hiding", "Apps & previews", "Starting", "Displays", "OLED care"]);
+        assert_eq!(titles(1), ["Language", "Hiding", "Apps & previews", "Starting", "Displays", "OLED care"]);
         assert_eq!(titles(2), ["Effects", "Speed"]);
         assert!(titles(3).is_empty() && titles(4).is_empty());
         assert_eq!(titles(6), ["General", "Sources", "Excluded folders", "Add-ons", "Shortcuts"]);

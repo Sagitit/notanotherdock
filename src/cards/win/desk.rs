@@ -698,9 +698,10 @@ fn music(s: &mut Sheet, look: Look, song: &Card, size: Size, h: f32) -> Result<(
         s.text(done, rect(l, 80.0, l + 60.0, 96.0), 11.0, 400, -1, ink, 0.8)?;
         s.text(left, rect(r - 60.0, 80.0, r, 96.0), 11.0, 400, 1, ink, 0.8)?;
     }
-    button(s, 192.0, 124.0, Symbol::Back, false)?;
+    let (first, last) = if crate::lang::rtl() { (300.0, 192.0) } else { (192.0, 300.0) };
+    button(s, first, 124.0, Symbol::Back, false)?;
     button(s, 246.0, 124.0, Symbol::Play, true)?;
-    button(s, 300.0, 124.0, Symbol::Forward, false)
+    button(s, last, 124.0, Symbol::Forward, false)
 }
 
 /// "15:30", or as Windows has it here, without the seconds.

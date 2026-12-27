@@ -9,6 +9,7 @@ pub mod chips;
 pub mod desk;
 mod soft;
 
+use crate::gfx::{Upright as _, Formats as _};
 use super::*;
 use crate::config::WidgetStyle as Look;
 use crate::menu::{Entry, Pic};
@@ -602,7 +603,7 @@ impl Sheet<'_> {
             }
             p.ctx.PushAxisAlignedClip(&p.px(rect(r.left - 1.0, r.top - 2.0, mix(r.left, r.right, self.grown) + 1.0, foot + self.top)), D2D1_ANTIALIAS_MODE_ALIASED);
         }
-        let drawn = p.curve(&line, foot + self.top, c, 1.6, 1.0);
+        let drawn = crate::gfx::righted(&p.ctx, (r.left + r.right) / 2.0 * p.s, || p.curve(&line, foot + self.top, c, 1.6, 1.0));
         unsafe { p.ctx.PopAxisAlignedClip() };
         drawn
     }
@@ -616,10 +617,12 @@ impl Sheet<'_> {
         let r = self.down(r);
         let step = (r.right - r.left) / 59.0;
         let line: Vec<_> = points.iter().rev().take(60).enumerate().map(|(i, v)| D2D_POINT_2F { x: r.right - i as f32 * step, y: mix(r.bottom - 1.0, r.top, (v / most).clamp(0.0, 1.0) * self.grown) }).collect();
-        if let Some(first) = line.last().filter(|q| q.x > r.left + 1.0) {
-            p.faded(0.5, |p| p.curve(&[D2D_POINT_2F { x: r.left, y: first.y }, *first], r.bottom, c, 1.4, 1.0))?;
-        }
-        p.curve(&line, r.bottom, c, 1.4, 1.0)
+        crate::gfx::righted(&p.ctx, (r.left + r.right) / 2.0 * p.s, || {
+            if let Some(first) = line.last().filter(|q| q.x > r.left + 1.0) {
+                p.faded(0.5, |p| p.curve(&[D2D_POINT_2F { x: r.left, y: first.y }, *first], r.bottom, c, 1.4, 1.0))?;
+            }
+            p.curve(&line, r.bottom, c, 1.4, 1.0)
+        })
     }
 
     /// A tile turning into view, `i` counting from the first.
@@ -748,12 +751,12 @@ impl Pen<'_> {
     /// A Windows icon in the middle of `r`.
     fn glyph(&self, t: &str, r: D2D_RECT_F, size: f32, c: Rgb, a: f32) -> Result<()> {
         unsafe {
-            let f = self.dwrite.CreateTextFormat(w!("Segoe Fluent Icons"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, crate::lang::locale())?;
+            let f = self.dwrite.text_format(w!("Segoe Fluent Icons"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, crate::lang::locale())?;
             f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             let wide: Vec<u16> = t.encode_utf16().collect();
-            self.ctx.DrawText(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            self.ctx.say(&wide, &f, &self.px(r), &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }
         Ok(())
     }

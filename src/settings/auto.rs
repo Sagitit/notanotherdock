@@ -100,7 +100,7 @@ impl Settings {
         let side = (2.0 * MARK * s).ceil() + 2.0;
         let picture = self.gfx.new_surface(side, side)?;
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw(&picture.cast()?, &mut off)?;
+        let (ctx, drawing) = crate::gfx::begin_draw(&picture.cast()?, &mut off, crate::lang::rtl())?;
         let (fill, line) = if self.dark { (0.17, 0.95) } else { (0.99, 0.15) };
         let grey = |v: f32, a: f32| D2D1_COLOR_F { r: v, g: v, b: v, a };
         unsafe {

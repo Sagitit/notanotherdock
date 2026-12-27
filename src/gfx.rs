@@ -40,6 +40,7 @@ pub struct Gfx {
     pub root: ContainerVisual,
     pub hwnd: HWND,
     engine: Rc<Engine>,
+    outer: ContainerVisual,
     _target: DesktopWindowTarget,
 }
 
@@ -75,14 +76,126 @@ impl Engine {
     }
 }
 
+thread_local! {
+    /// What is being drawn belongs to a mirrored window.
+    static MIRRORED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn is_mirrored(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, WS_EX_LAYOUTRTL};
+    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYOUTRTL.0 as isize != 0 }
+}
+
+/// Where `x`, counted the window's own way, is on the screen (a mirrored window counts from its
+/// right edge); `window` is where the window is.
+pub fn screen_x(hwnd: HWND, window: &RECT, x: i32) -> i32 {
+    if is_mirrored(hwnd) { window.right - x } else { window.left + x }
+}
+
+/// The other way: where on the window (counted its own way) the screen's `x` is.
+pub fn local_x(hwnd: HWND, window: &RECT, x: i32) -> i32 {
+    if is_mirrored(hwnd) { window.right - x } else { x - window.left }
+}
+
+/// While this is kept, drawing is for a picture that is used as it is, never mirrored (an icon).
+pub struct Plain(bool);
+
+impl Plain {
+    pub fn new() -> Plain {
+        Plain(MIRRORED.replace(false))
+    }
+}
+
+impl Drop for Plain {
+    fn drop(&mut self) {
+        MIRRORED.set(self.0);
+    }
+}
+
+/// `draw` with everything flipped left to right about `middle`, when the window is mirrored:
+/// what it draws then reads the right way round, in its mirrored place.
+pub fn righted<T>(ctx: &ID2D1DeviceContext, middle: f32, draw: impl FnOnce() -> T) -> T {
+    if !MIRRORED.get() {
+        return draw();
+    }
+    let mut was = Matrix3x2::default();
+    unsafe {
+        ctx.GetTransform(&mut was);
+        // (flip, then what was set.)
+        ctx.SetTransform(&Matrix3x2 { M11: -was.M11, M12: -was.M12, M21: was.M21, M22: was.M22, M31: 2.0 * middle * was.M11 + was.M31, M32: 2.0 * middle * was.M12 + was.M32 });
+    }
+    // (What `draw` itself draws is flipped with it: not again.)
+    MIRRORED.set(false);
+    let drawn = draw();
+    MIRRORED.set(true);
+    unsafe { ctx.SetTransform(&was) };
+    drawn
+}
+
+/// A line without a letter that reads from the right is kept in its own order ("24 px").
+fn in_order(text: &[u16]) -> std::borrow::Cow<'_, [u16]> {
+    let right_to_left = text.iter().any(|&c| matches!(c, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF));
+    if right_to_left || !text.iter().any(|&c| (0x30..=0x39).contains(&c)) || !crate::lang::rtl() {
+        return text.into();
+    }
+    std::iter::once(0x200E).chain(text.iter().copied()).collect::<Vec<_>>().into()
+}
+
+/// Text and pictures that stay the right way round in a mirrored window.
+pub trait Upright {
+    fn say<B: windows::core::Param<ID2D1Brush>>(&self, text: &[u16], format: &IDWriteTextFormat, rect: *const D2D_RECT_F, brush: B, options: D2D1_DRAW_TEXT_OPTIONS, measuring: DWRITE_MEASURING_MODE);
+    fn say_layout<B: windows::core::Param<ID2D1Brush>>(&self, at: D2D_POINT_2F, layout: &IDWriteTextLayout, brush: B, options: D2D1_DRAW_TEXT_OPTIONS);
+    fn show_bitmap(&self, bitmap: &ID2D1Bitmap, to: Option<*const D2D_RECT_F>, opacity: f32, interpolation: D2D1_INTERPOLATION_MODE, from: Option<*const D2D_RECT_F>);
+}
+
+impl Upright for ID2D1DeviceContext {
+    fn say<B: windows::core::Param<ID2D1Brush>>(&self, text: &[u16], format: &IDWriteTextFormat, rect: *const D2D_RECT_F, brush: B, options: D2D1_DRAW_TEXT_OPTIONS, measuring: DWRITE_MEASURING_MODE) {
+        let r = unsafe { *rect };
+        righted(self, (r.left + r.right) / 2.0, || unsafe { self.DrawText(&in_order(text), format, rect, brush, options, measuring) })
+    }
+
+    fn say_layout<B: windows::core::Param<ID2D1Brush>>(&self, at: D2D_POINT_2F, layout: &IDWriteTextLayout, brush: B, options: D2D1_DRAW_TEXT_OPTIONS) {
+        let middle = at.x + unsafe { layout.GetMaxWidth() } / 2.0;
+        righted(self, middle, || unsafe { self.DrawTextLayout(at, layout, brush, options) })
+    }
+
+    fn show_bitmap(&self, bitmap: &ID2D1Bitmap, to: Option<*const D2D_RECT_F>, opacity: f32, interpolation: D2D1_INTERPOLATION_MODE, from: Option<*const D2D_RECT_F>) {
+        let draw = || unsafe { self.DrawBitmap(bitmap, to, opacity, interpolation, from, None) };
+        // (With no place given it's a whole picture over a whole picture: as it is.)
+        match to {
+            Some(r) => righted(self, unsafe { ((*r).left + (*r).right) / 2.0 }, draw),
+            None => draw(),
+        }
+    }
+}
+
+/// Text formats that read the way the language does.
+pub trait Formats {
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn text_format<F: windows::core::Param<IDWriteFontCollection>>(&self, family: PCWSTR, collection: F, weight: DWRITE_FONT_WEIGHT, style: DWRITE_FONT_STYLE, stretch: DWRITE_FONT_STRETCH, size: f32, locale: PCWSTR) -> Result<IDWriteTextFormat>;
+}
+
+impl Formats for IDWriteFactory {
+    unsafe fn text_format<F: windows::core::Param<IDWriteFontCollection>>(&self, family: PCWSTR, collection: F, weight: DWRITE_FONT_WEIGHT, style: DWRITE_FONT_STYLE, stretch: DWRITE_FONT_STRETCH, size: f32, locale: PCWSTR) -> Result<IDWriteTextFormat> {
+        unsafe {
+            let format = self.CreateTextFormat(family, collection, weight, style, stretch, size, locale)?;
+            if crate::lang::rtl() {
+                format.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT)?;
+            }
+            Ok(format)
+        }
+    }
+}
+
 /// Starts drawing onto a surface (every surface is drawn through here, so a lost graphics
 /// device is noticed and the dock can restart itself: see `health`).
-pub fn begin_draw(interop: &ICompositionDrawingSurfaceInterop, off: &mut POINT) -> Result<(ID2D1DeviceContext, Drawing)> {
-    begin_draw_part(interop, None, off)
+pub fn begin_draw(interop: &ICompositionDrawingSurfaceInterop, off: &mut POINT, mirrored: bool) -> Result<(ID2D1DeviceContext, Drawing)> {
+    begin_draw_part(interop, None, off, mirrored)
 }
 
 /// [`begin_draw`] on `part` of the surface only (`None`: all of it); the rest stays as it was.
-pub fn begin_draw_part(interop: &ICompositionDrawingSurfaceInterop, part: Option<&RECT>, off: &mut POINT) -> Result<(ID2D1DeviceContext, Drawing)> {
+pub fn begin_draw_part(interop: &ICompositionDrawingSurfaceInterop, part: Option<&RECT>, off: &mut POINT, mirrored: bool) -> Result<(ID2D1DeviceContext, Drawing)> {
+    MIRRORED.set(mirrored);
     match unsafe { interop.BeginDraw(part.map(|p| p as *const RECT), off) } {
         Ok(ctx) => Ok((ctx, Drawing(Some(interop.clone())))),
         Err(e) => {
@@ -143,36 +256,46 @@ pub fn fit<T: PartialOrd>(v: T, lo: T, hi: T) -> T {
     }
 }
 
-/// Lays a window out from right to left when the language in use reads that way (and back):
-/// Windows then mirrors what is drawn in it, and counts the mouse from its right edge.
-pub fn mirror(hwnd: HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_LAYOUTRTL};
-    unsafe {
-        let now = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let bit = WS_EX_LAYOUTRTL.0 as isize;
-        let want = if crate::lang::rtl() { now | bit } else { now & !bit };
-        if want != now {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
-        }
-    }
-}
-
 /// How long one background takes to become another.
 pub const CROSS_FADE_MS: u32 = 340;
 
 impl Gfx {
+    /// Lays the window out from right to left (or back): what is in it is mirrored, and Windows
+    /// counts the mouse and its client coordinates from the right edge to match. Text and
+    /// pictures are drawn flipped about their own middles (see `Upright`), so they read right.
+    pub fn set_mirrored(&self, mirrored: bool) -> Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_LAYOUTRTL};
+        unsafe {
+            let now = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let bit = WS_EX_LAYOUTRTL.0 as isize;
+            let want = if mirrored { now | bit } else { now & !bit };
+            if want != now {
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, want);
+            }
+        }
+        self.outer.SetRelativeOffsetAdjustment(v3(if mirrored { 1.0 } else { 0.0 }, 0.0, 0.0))?;
+        self.outer.SetScale(v3(if mirrored { -1.0 } else { 1.0 }, 1.0, 1.0))
+    }
+
+    pub fn mirrored(&self) -> bool {
+        is_mirrored(self.hwnd)
+    }
+
     pub fn orient_dock(&self, matrix: windows::Foundation::Numerics::Matrix4x4) -> Result<()> {
         // Keep the auto-hide and drift animations in dock coordinates.
         self.contain()?.SetTransformMatrix(matrix)
     }
     /// The container around `root` (made the first time).
     pub fn contain(&self) -> Result<ContainerVisual> {
-        if let Ok(parent) = self.root.Parent() {
+        if let Ok(parent) = self.root.Parent()
+            && parent != self.outer
+        {
             return Ok(parent);
         }
         let frame = self.compositor.CreateContainerVisual()?;
         frame.SetRelativeSizeAdjustment(v2(1.,1.))?;
-        self._target.SetRoot(&frame)?;
+        self.outer.Children()?.Remove(&self.root)?;
+        self.outer.Children()?.InsertAtTop(&frame)?;
         frame.Children()?.InsertAtTop(&self.root)?;
         Ok(frame)
     }
@@ -183,12 +306,17 @@ impl Gfx {
         unsafe {
             let compositor = engine.compositor.clone();
             let desktop: ICompositorDesktopInterop = compositor.cast()?;
-            mirror(hwnd);
             let target = desktop.CreateDesktopWindowTarget(hwnd, true)?;
             let root = compositor.CreateContainerVisual()?;
             root.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-            target.SetRoot(&root)?;
-            Ok(Gfx { compositor, root, hwnd, engine: engine.clone(), _target: target })
+            // `outer` is only ever mirrored (the root slides and scales by itself).
+            let outer = compositor.CreateContainerVisual()?;
+            outer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            outer.Children()?.InsertAtTop(&root)?;
+            target.SetRoot(&outer)?;
+            let gfx = Gfx { compositor, root, hwnd, engine: engine.clone(), outer, _target: target };
+            gfx.set_mirrored(crate::lang::rtl())?;
+            Ok(gfx)
         }
     }
 
@@ -281,7 +409,7 @@ impl Gfx {
                 // centred and doesn't shift when the × appears.
                 let side = r - t.close[0] + 4.0 * s;
                 let wide: Vec<u16> = t.title.encode_utf16().collect();
-                ctx.DrawText(
+                ctx.say(
                     &wide,
                     &format,
                     // A pixel up: the line box has more room under the letters than over them.
@@ -315,7 +443,7 @@ impl Gfx {
             let format = self.preview_text(w!("Segoe Fluent Icons"), 10.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             let ink = preview_ink(crate::settings::panel_dark(), red);
             let glyph: Vec<u16> = "\u{E8BB}".encode_utf16().collect();
-            ctx.DrawText(&glyph, &format, &rect, &brush(ink, ink, ink, if red { 1.0 } else { 0.786 })?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            ctx.say(&glyph, &format, &rect, &brush(ink, ink, ink, if red { 1.0 } else { 0.786 })?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
             Ok(())
         })
     }
@@ -323,7 +451,7 @@ impl Gfx {
     /// One line of text, centred both ways.
     fn preview_text(&self, family: PCWSTR, size: f32, weight: DWRITE_FONT_WEIGHT) -> Result<IDWriteTextFormat> {
         unsafe {
-            let f = self.engine.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
+            let f = self.engine.dwrite.text_format(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
@@ -337,7 +465,7 @@ impl Gfx {
             surface.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = draw(&ctx, (off.x as f32, off.y as f32));
@@ -365,7 +493,7 @@ impl Gfx {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             let props = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
@@ -381,7 +509,7 @@ impl Gfx {
                 ctx.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED);
                 ctx.Clear(None);
                 ctx.PopAxisAlignedClip();
-                ctx.DrawBitmap(&bmp, Some(&D2D_RECT_F { left: x, top: y, right: x + w as f32, bottom: y + h as f32 }), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                ctx.show_bitmap(&bmp, Some(&D2D_RECT_F { left: x, top: y, right: x + w as f32, bottom: y + h as f32 }), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None);
             }
             drawing.end()?;
         }
@@ -413,7 +541,7 @@ impl Gfx {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             let (x, y) = (off.x as f32, off.y as f32);
@@ -483,7 +611,7 @@ impl Gfx {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let _ = draw_icon_image(&ctx, pixels, w, h, (off.x as f32, off.y as f32), px);
@@ -503,10 +631,10 @@ impl Gfx {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-            let result = draw_tile(&ctx, (off.x as f32, off.y as f32), art, px, shape, tile, style, tint, dark, accent);
+            let result = righted(&ctx, off.x as f32 + px / 2.0, || draw_tile(&ctx, (off.x as f32, off.y as f32), art, px, shape, tile, style, tint, dark, accent));
             drawing.end()?;
             result?;
         }
@@ -520,10 +648,10 @@ impl Gfx {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(None);
-            let result = draw_folder(&ctx, (off.x as f32, off.y as f32), px, pictures, dark, accent, appearance);
+            let result = righted(&ctx, off.x as f32 + px / 2.0, || draw_folder(&ctx, (off.x as f32, off.y as f32), px, pictures, dark, accent, appearance));
             drawing.end()?;
             result?;
         }
@@ -559,6 +687,7 @@ impl IconAppearance {
         let px = px.round().max(1.0);
         let spill = tile_spill(px, self.style);
         let size = (px + 2.0 * spill) as u32;
+        let _plain = Plain::new();
         unsafe {
             let bitmap = ctx.CreateBitmap(D2D_SIZE_U { width: size, height: size }, None, 0, &icon_bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET))?;
             ctx.SetTarget(&bitmap);
@@ -584,7 +713,7 @@ impl IconAppearance {
         let Some(art) = IconArt::new(pixels, *w, *h) else { return Ok(false) };
         let (dark, accent) = crate::settings::icon_theme();
         let spill = tile_spill(px, self.style);
-        draw_tile(ctx, (origin.0 - spill, origin.1 - spill), &art, px, self.shape, self.background, self.style, self.tint, dark, [accent.r, accent.g, accent.b])?;
+        righted(ctx, origin.0 + px / 2.0, || draw_tile(ctx, (origin.0 - spill, origin.1 - spill), &art, px, self.shape, self.background, self.style, self.tint, dark, [accent.r, accent.g, accent.b]))?;
         Ok(true)
     }
 }
@@ -623,7 +752,7 @@ pub(crate) fn draw_icon_image(ctx: &ID2D1DeviceContext, pixels: &[u8], w: u32, h
         let (dw, dh) = (w as f32 * scale, h as f32 * scale);
         let (left, top) = (x + (px - dw) / 2.0, y + (px - dh) / 2.0);
         let rect = D2D_RECT_F { left, top, right: left + dw, bottom: top + dh };
-        ctx.DrawBitmap(&bitmap, Some(&rect), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+        ctx.show_bitmap(&bitmap, Some(&rect), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None);
     }
     Ok(())
 }
@@ -683,8 +812,8 @@ fn draw_folder(ctx: &ID2D1DeviceContext, (x, y): (f32, f32), px: f32, pictures: 
                     let dw = (r - l) * scale / 2.0;
                     let dh = (b - t) * scale / 2.0;
                     let bitmap = ctx.CreateBitmap(D2D_SIZE_U { width: *w, height: *h }, Some(pixels.as_ptr().cast()), w * 4, &props)?;
-                    ctx.DrawBitmap(&bitmap, Some(&rect(cx - dw, cy - dh, cx + dw, cy + dh)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                        Some(&D2D_RECT_F { left: l, top: t, right: r, bottom: b }), None);
+                    ctx.show_bitmap(&bitmap, Some(&rect(cx - dw, cy - dh, cx + dw, cy + dh)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                        Some(&D2D_RECT_F { left: l, top: t, right: r, bottom: b }));
                     continue;
                 }
             }
@@ -1021,14 +1150,12 @@ fn draw_tile(ctx: &ID2D1DeviceContext, origin: (f32, f32), art: &IconArt, px: f3
                     let [pl, pt, pr, pb] = part;
                     let s = size / (pr - pl).max(pb - pt).max(1.0);
                     let (x, y) = (l + ts / 2.0 - (pl + pr) / 2.0 * s, t + (ts - lip) / 2.0 - (pt + pb) / 2.0 * s);
-                    ctx.DrawBitmap(
+                    ctx.show_bitmap(
                         &bmp,
                         Some(&D2D_RECT_F { left: x, top: y, right: x + w as f32 * s, bottom: y + h as f32 * s }),
                         1.0,
                         D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                        None,
-                        None,
-                    );
+                        None);
                 };
                 let content = loose_size(shape, bw, bh) * ts;
                 // A brand tile's mark keeps clear of the tile's edge, in shapes with little room
@@ -1204,7 +1331,7 @@ impl Gfx {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let brush = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.45, g: 0.47, b: 0.52, a: 1.0 }, None)?;
@@ -1227,7 +1354,7 @@ impl Gfx {
     pub fn draw_label(&self, surface: &CompositionDrawingSurface, text: &str, scale: f32, on_glass: bool) -> Result<(f32, f32)> {
         unsafe {
             let font = 12.5 * scale;
-            let format = self.engine.dwrite.CreateTextFormat(
+            let format = self.engine.dwrite.text_format(
                 w!("Segoe UI"),
                 None,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -1247,7 +1374,7 @@ impl Gfx {
 
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let (x, y) = (off.x as f32, off.y as f32);
@@ -1261,12 +1388,12 @@ impl Gfx {
             };
             if on_glass {
                 let shade = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.45 }, None)?;
-                ctx.DrawTextLayout(D2D_POINT_2F { x: x + padx, y: y + pady + scale.max(1.0) }, &layout, &shade, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                ctx.say_layout(D2D_POINT_2F { x: x + padx, y: y + pady + scale.max(1.0) }, &layout, &shade, D2D1_DRAW_TEXT_OPTIONS_NONE);
             } else {
                 ctx.FillRoundedRectangle(&pill, &bg);
                 ctx.DrawRoundedRectangle(&pill, &edge, 1.0, None);
             }
-            ctx.DrawTextLayout(D2D_POINT_2F { x: x + padx, y: y + pady }, &layout, &fg, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            ctx.say_layout(D2D_POINT_2F { x: x + padx, y: y + pady }, &layout, &fg, D2D1_DRAW_TEXT_OPTIONS_NONE);
             drawing.end()?;
             Ok((w, h))
         }
@@ -1338,7 +1465,7 @@ impl Gfx {
 
     fn text_size_in(&self, text: &str, family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32) -> Result<(f32, f32)> {
         unsafe {
-            let f = self.engine.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
+            let f = self.engine.dwrite.text_format(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
             let wide: Vec<u16> = text.encode_utf16().collect();
             let layout = self.engine.dwrite.CreateTextLayout(&wide, &f, 2000.0, 200.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
@@ -1389,6 +1516,14 @@ impl MusicLook<'_> {
     /// How big the song and the artist are written.
     fn text_sizes(&self) -> [f32; 2] {
         if self.symbols || self.soft.is_some() { [14.0, 12.0] } else { [12.5, 11.5] }
+    }
+}
+
+/// Previous, play and next stay in that order in a mirrored window: the first and last change
+/// places (the zones are the song, then the three buttons).
+fn ltr_buttons(zones: &mut [[f32; 2]]) {
+    if crate::lang::rtl() && zones.len() >= 4 {
+        zones.swap(1, 3);
     }
 }
 
@@ -1458,6 +1593,8 @@ fn soft_place(look: &MusicLook, h: f32, s: f32, needed: f32, given: Option<f32>)
         let bottom = bar.map_or((h / 2.0 + 18.0 * s).round(), |b| b[3]);
         [zones[1][0] + 7.0 * s, bottom - 3.0 * s, zones[3][1] - 7.0 * s, bottom]
     });
+    let mut zones = zones;
+    ltr_buttons(&mut zones);
     MusicPlace { w, min, max, roomy: fits[0], text_a, bar_a, fits, zones, volume_bar, cover: if a > 0.0 { cover } else { [0.0; 4] }, art: [pad, pad, a], text: if text_a > 0.0 { [tx, right] } else { [0.0; 2] }, mid, bar }
 }
 
@@ -1641,6 +1778,8 @@ impl Gfx {
             let bottom = bar.map_or_else(||(h/2.0+18.0*s).round(), |b|b[3]);
             [zones[1][0]+7.0*s, bottom-3.0*s, zones[3][1]-7.0*s, bottom]
         });
+        let mut zones = zones;
+        ltr_buttons(&mut zones);
         MusicPlace { w, min, max, roomy, text_a, bar_a: text_a, fits: [true; 3], zones, volume_bar, cover: [art_left.round(), art_top, a, a], art: [art_left.round(), art_top, a], text: if shows_text { [tx, song_right - 6.0 * s] } else { [0.0; 2] }, mid, bar }
     }
 
@@ -1662,7 +1801,7 @@ impl Gfx {
             surface.Resize(SizeInt32 { Width: place.w.ceil() as i32, Height: h.ceil() as i32 })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let result = (|| -> Result<()> {
@@ -1674,7 +1813,7 @@ impl Gfx {
                 // The buttons sit in the middle, top to bottom.
                 let bmid = oy + h / 2.0 - if place.volume_bar.is_some() { 4.0*s } else { 0.0 };
                 let format = |family: PCWSTR, size: f32, weight: DWRITE_FONT_WEIGHT, centre: bool| -> Result<IDWriteTextFormat> {
-                    let f = self.engine.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
+                    let f = self.engine.dwrite.text_format(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
                     f.SetTextAlignment(if centre { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING })?;
                     f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -1729,7 +1868,7 @@ impl Gfx {
                         ctx.FillRoundedRectangle(&round, &brush(0.12)?);
                         let note = format(w!("Segoe Fluent Icons"), (a * 0.42).round(), DWRITE_FONT_WEIGHT_NORMAL, true)?;
                         let g: Vec<u16> = "\u{E8D6}".encode_utf16().collect();
-                        ctx.DrawText(&g, &note, &r, &brush(0.8 * aside)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                        ctx.say(&g, &note, &r, &brush(0.8 * aside)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     }
                     let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radiusX: corner, radiusY: corner };
                     ctx.DrawRoundedRectangle(&edge, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 }, None)?, 1.0, None);
@@ -1762,7 +1901,7 @@ impl Gfx {
                                 let k = side / (*iw).max(*ih) as f32;
                                 let (dw, dh) = (*iw as f32 * k, *ih as f32 * k);
                                 let dest = D2D_RECT_F { left: bl + (side - dw) / 2.0, top: bt + (side - dh) / 2.0, right: bl + (side + dw) / 2.0, bottom: bt + (side + dh) / 2.0 };
-                                ctx.DrawBitmap(&bmp, Some(&dest), aside, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                                ctx.show_bitmap(&bmp, Some(&dest), aside, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None);
                             }
                         }
                     }
@@ -1782,11 +1921,11 @@ impl Gfx {
                     let both = !look.artist.is_empty();
                     let title_box = if both { D2D_RECT_F { left, top: mid - 20.0 * s, right, bottom: mid + 3.5 * s } } else { D2D_RECT_F { left, top: mid - 13.0 * s, right, bottom: mid + 13.0 * s } };
                     let t: Vec<u16> = look.title.encode_utf16().collect();
-                    ctx.DrawText(&t, &title_f, &title_box, &brush(0.96 * text_a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.say(&t, &title_f, &title_box, &brush(0.96 * text_a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     if both {
                         let t: Vec<u16> = look.artist.encode_utf16().collect();
                         let r = D2D_RECT_F { left, top: mid - 2.0 * s, right, bottom: mid + 19.5 * s };
-                        ctx.DrawText(&t, &artist_f, &r, &brush(if look.soft.is_some() && look.ink { 0.94 } else if look.symbols || look.soft.is_some() { 0.78 } else { 0.62 } * text_a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                        ctx.say(&t, &artist_f, &r, &brush(if look.soft.is_some() && look.ink { 0.94 } else if look.symbols || look.soft.is_some() { 0.78 } else { 0.62 } * text_a)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
                 }
                 for (i, line) in look.rail_lines.iter().enumerate() {
@@ -1796,7 +1935,7 @@ impl Gfx {
                     font.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                     let half = (place.text[1] - place.text[0]) * 0.5;
                     let rect = D2D_RECT_F { left:cx-half, right:cx+half, top:mid-10.*s, bottom:mid+10.*s };
-                    ctx.DrawText(&line.encode_utf16().collect::<Vec<_>>(), &font, &rect, &brush(0.83)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.say(&line.encode_utf16().collect::<Vec<_>>(), &font, &rect, &brush(0.83)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 // Previous, play/pause, next: solid, softly rounded shapes.
                 if look.controls {
@@ -1822,7 +1961,7 @@ impl Gfx {
                             let sign: Vec<u16> = ["\u{F8AC}", if look.playing { "\u{F8AE}" } else { "\u{F5B0}" }, "\u{F8AD}"][i].encode_utf16().collect();
                             let font = format(w!("Segoe Fluent Icons"), 16.0 * s, DWRITE_FONT_WEIGHT_NORMAL, true)?;
                             let r = D2D_RECT_F { left: cx - 14.0 * s, top: bmid - 14.0 * s, right: cx + 14.0 * s, bottom: bmid + 14.0 * s };
-                            ctx.DrawText(&sign, &font, &r, &ink, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            ctx.say(&sign, &font, &r, &ink, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                             continue;
                         }
                         let shapes: Vec<ID2D1PathGeometry> = match i {
@@ -2029,7 +2168,7 @@ impl Gfx {
             surface.Resize(SizeInt32 { Width: pw, Height: ph })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0 * density, 96.0 * density);
             crisp_text(&ctx, &self.engine.dwrite);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
@@ -2055,7 +2194,7 @@ impl Gfx {
                 }
                 let white = brush(0.96)?;
                 let centred = |family: PCWSTR, size: f32| -> Result<IDWriteTextFormat> {
-                    let f = self.engine.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
+                    let f = self.engine.dwrite.text_format(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
                     f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                     f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -2072,7 +2211,7 @@ impl Gfx {
                         _ => "\u{E76B}",
                     };
                     let g: Vec<u16> = arrow.encode_utf16().collect();
-                    ctx.DrawText(&g, &chevron, &D2D_RECT_F { left: ox + z[0], top: oy, right: ox + z[1], bottom: oy + h }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.say(&g, &chevron, &D2D_RECT_F { left: ox + z[0], top: oy, right: ox + z[1], bottom: oy + h }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 Ok(())
             })();
@@ -2101,7 +2240,7 @@ impl Gfx {
             surface.Resize(SizeInt32 { Width: pw, Height: ph })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0*density, 96.0*density);
             crisp_text(&ctx, &self.engine.dwrite);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
@@ -2112,7 +2251,7 @@ impl Gfx {
                 let white = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 1.0 }, None)?;
                 let dim = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: v, g: v, b: v, a: 0.78 }, None)?;
                 let centred_in = |family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32| -> Result<IDWriteTextFormat> {
-                    let f = self.engine.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
+                    let f = self.engine.dwrite.text_format(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
                     f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                     f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -2143,7 +2282,7 @@ impl Gfx {
                     for (t, dy) in lines {
                         let y = mid + dy * s;
                         let wide: Vec<u16> = t.encode_utf16().collect();
-                        ctx.DrawText(&wide, &text, &D2D_RECT_F { left: cx - 40.0 * s, right: cx + 40.0 * s, top: y - 8.5 * s, bottom: y + 8.5 * s }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                        ctx.say(&wide, &text, &D2D_RECT_F { left: cx - 40.0 * s, right: cx + 40.0 * s, top: y - 8.5 * s, bottom: y + 8.5 * s }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     }
                 }
                 // Rotate the group as a unit so its icons share a horizontal row.
@@ -2166,11 +2305,11 @@ impl Gfx {
                             // colour, then the empty frame (with the plug's bolt) over it in
                             // white, so only the charge inside is coloured.
                             let fill = ctx.CreateSolidColorBrush(&battery_colour(pct, plugged, look.ink), None)?;
-                            ctx.DrawText(&wide, &glyphs, &rect, &fill, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            ctx.say(&wide, &glyphs, &rect, &fill, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                             let frame: Vec<u16> = (if plugged { "\u{EBAB}" } else { "\u{EBA0}" }).encode_utf16().collect();
-                            ctx.DrawText(&frame, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                            ctx.say(&frame, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                         }
-                        None => ctx.DrawText(&wide, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL),
+                        None => ctx.say(&wide, &glyphs, &rect, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL),
                     }
                 }
                 let cz = zones[look.system() + 1];
@@ -2198,7 +2337,7 @@ impl Gfx {
                     let text = if bold { centred_in(w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, size)? } else { centred(w!("Segoe UI Variable Text"), size)? };
                     let wide: Vec<u16> = t.encode_utf16().collect();
                     let rect = D2D_RECT_F { left: cx - width * 0.5, right: cx + width * 0.5, top: y - 8.5 * s * fit, bottom: y + 8.5 * s * fit };
-                    ctx.DrawText(&wide, &text, &rect, if quiet { &dim } else { &white }, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.say(&wide, &text, &rect, if quiet { &dim } else { &white }, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 if look.dot {
                     // Reserve space below the date instead of shrinking the time.
@@ -2240,7 +2379,7 @@ impl Gfx {
             surface.Resize(SizeInt32 { Width: size as i32, Height: size as i32 })?;
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, self.mirrored())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let props = D2D1_BITMAP_PROPERTIES1 {
@@ -2252,7 +2391,7 @@ impl Gfx {
             };
             if let Ok(bmp) = ctx.CreateBitmap(D2D_SIZE_U { width: *iw, height: *ih }, Some(px.as_ptr() as *const _), iw * 4, &props) {
                 let (x, y) = (off.x as f32, off.y as f32);
-                ctx.DrawBitmap(&bmp, Some(&D2D_RECT_F { left: x, top: y, right: x + size, bottom: y + size }), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                ctx.show_bitmap(&bmp, Some(&D2D_RECT_F { left: x, top: y, right: x + size, bottom: y + size }), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None);
             }
             drawing.end()?;
         }

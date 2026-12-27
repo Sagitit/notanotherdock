@@ -6,6 +6,7 @@
 //! Every display with a dock gets one. Windows keeps other windows below it (it reserves its
 //! strip, like a taskbar), and it goes away while something is full screen.
 
+use crate::gfx::{Upright as _, Formats as _};
 use crate::config::{BarConfig, Config, WidgetsConfig};
 use crate::gfx::{Engine, Gfx, color, v2, v3};
 use crate::menu::{Entry, Event, Place, Reply};
@@ -1105,7 +1106,7 @@ impl Bar {
             let _ = GetCursorPos(&mut from);
             SetCapture(self.hwnd);
         }
-        let x = (from.x - self.monitor.left) as f32;
+        let x = crate::gfx::local_x(self.hwnd, &self.monitor, from.x) as f32;
         let stretch = match part {
             Part::Widget(id) if self.edge_at(x) => self.stretch(id, r.right - r.left),
             _ => None,
@@ -1133,7 +1134,7 @@ impl Bar {
         }
         // From here on it follows the pointer frame by frame.
         self.frames.start(self.hwnd, WM_APP_FRAME);
-        h.x = (now.x - self.monitor.left) as f32;
+        h.x = crate::gfx::local_x(self.hwnd, &self.monitor, now.x) as f32;
         h.out = match h.part {
             Part::Widget(id) => self.pulled_off() && crate::widgets::center_kind(id).is_some(),
             part => matches!(part, Part::Tray(_)) && now.y > self.monitor.top + self.size.1 + (22.0 * self.s) as i32,
@@ -1265,7 +1266,7 @@ impl Bar {
         let (s, h) = (self.s, self.size.1);
         let layout = |text: &str, most: f32| -> Result<IDWriteTextLayout> {
             unsafe {
-                let f = dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, FONT * s, crate::lang::locale())?;
+                let f = dwrite.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, FONT * s, crate::lang::locale())?;
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                 f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &dwrite.CreateEllipsisTrimmingSign(&f)?)?;
@@ -1571,7 +1572,7 @@ impl Bar {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96.0, 96.0);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
@@ -1628,7 +1629,7 @@ impl Bar {
                         brush.SetOpacity(there);
                         let spot = |x: f32, w: f32| D2D_RECT_F { left: x, right: x + w, ..m.item.rect };
                         match mark {
-                            Mark::Line(layout, x) => ctx.DrawTextLayout(D2D_POINT_2F { x: *x, y: 0.0 }, layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP),
+                            Mark::Line(layout, x) => ctx.say_layout(D2D_POINT_2F { x: *x, y: 0.0 }, layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP),
                             Mark::Symbol(symbol, x, w, size) => crate::symbols::draw(&ctx, *symbol, spot(*x, *w), size * s, &any)?,
                             Mark::Picture(pic, x, side, round) => {
                                 let side = side.round();
@@ -1694,7 +1695,7 @@ fn fade_mask(gfx: &Gfx) -> Result<CompositionSurfaceBrush> {
     unsafe {
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
         ctx.SetDpi(96.0, 96.0);
         let (x, y) = (off.x as f32, off.y as f32);
         let result = (|| -> Result<()> {
@@ -2639,7 +2640,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let _ = unsafe { GetCursorPos(&mut at) };
                 match &b.held {
                     Some(h) => h.stretch.is_some(),
-                    None => b.edge_at((at.x - b.monitor.left) as f32),
+                    None => b.edge_at(crate::gfx::local_x(b.hwnd, &b.monitor, at.x) as f32),
                 }
             })
             .unwrap_or(false) =>

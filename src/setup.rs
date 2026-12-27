@@ -3,6 +3,7 @@
 //! cards with toggle switches, page dots and an accent "Next" button. It shows the first time
 //! Not Another Dock starts, and again from Settings. Every choice applies to the dock at once.
 
+use crate::gfx::{Upright as _, Formats as _};
 use crate::config::Config;
 use crate::gfx::{Engine, Gfx, v2};
 use crate::settings::{BACKGROUNDS, Pal, apply_window_theme, inside, palette, rect, rgba, theme, wide};
@@ -99,7 +100,7 @@ pub(crate) struct Fonts {
 /// The text styles of the setup screen (also the installer's), at scale `s`.
 pub(crate) fn make_fonts(dwrite: &IDWriteFactory, s: f32) -> Result<Fonts> {
     let mk = |family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32| unsafe {
-        dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, crate::lang::locale())
+        dwrite.text_format(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, crate::lang::locale())
     };
     let text = w!("Segoe UI Variable Text");
     let icons = w!("Segoe Fluent Icons");
@@ -553,7 +554,7 @@ impl Setup {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;
+            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96.0, 96.0);
             let base = Matrix3x2::translation(off.x as f32, off.y as f32);
             ctx.SetTransform(&base);
@@ -780,7 +781,7 @@ impl Painter<'_> {
             fmt.SetTextAlignment(align)?;
             fmt.SetParagraphAlignment(if centre_v { DWRITE_PARAGRAPH_ALIGNMENT_CENTER } else { DWRITE_PARAGRAPH_ALIGNMENT_NEAR })?;
             fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
-            self.ctx.DrawText(&wide(t), fmt, &r, &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            self.ctx.say(&wide(t), fmt, &r, &self.brush(c, a)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }
         Ok(())
     }

@@ -520,7 +520,7 @@ impl Settings {
                 fmt.SetTextAlignment(align)?;
                 fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                 fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                ctx.DrawText(&wide(t), fmt, &r, &brush(c, 1.0)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                ctx.say(&wide(t), fmt, &r, &brush(c, 1.0)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
             }
             Ok(())

@@ -1195,3 +1195,5 @@ Weather for {}	طقس {}
 1 device|{n} devices	لا أجهزة|جهاز واحد|جهازان|{n} أجهزة|{n} جهازًا|{n} جهاز
 1 download|{n} downloads	لا تنزيلات|تنزيل واحد|تنزيلان|{n} تنزيلات|{n} تنزيلًا|{n} تنزيل
 1 download · click to see it|{n} downloads · click to see them all	لا تنزيلات · انقر للعرض|تنزيل واحد · انقر لعرضه|تنزيلان · انقر لعرضهما|{n} تنزيلات · انقر لعرضها|{n} تنزيلًا · انقر لعرضها|{n} تنزيل · انقر لعرضها
+Language	اللغة
+The language the dock speaks	لغة نصوص الشريط

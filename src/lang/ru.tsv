@@ -1195,3 +1195,5 @@ Weather for {}	Погода: {}
 1 device|{n} devices	{n} устройство|{n} устройства|{n} устройств
 1 download|{n} downloads	{n} загрузка|{n} загрузки|{n} загрузок
 1 download · click to see it|{n} downloads · click to see them all	{n} загрузка · щёлкните, чтобы увидеть|{n} загрузки · щёлкните, чтобы увидеть|{n} загрузок · щёлкните, чтобы увидеть
+Language	Язык
+The language the dock speaks	Язык дока
