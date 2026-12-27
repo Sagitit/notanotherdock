@@ -45,10 +45,10 @@ def run(which, kind, size, look, bar, how, film=False):
         move(sx, sy); time.sleep(.3); u.mouse_event(2, 0, 0, 0, 0); frames = []
         for i in range(1, 61):
             move(sx + (tx - sx) * i / 60, sy + (ty - sy) * i / 60); time.sleep(.012)
-            if film and i % 3 == 0: frames.append(ImageGrab.grab((420, 640, 1500, 1080) if how in ("cover", "on") else (420, 0, 1500, 440)))
+            if film and i % 3 == 0: frames.append(ImageGrab.grab((0, 0, 1920, 1080) if bar and how == "cover" else (420, 640, 1500, 1080) if how in ("cover", "on") else (420, 0, 1500, 440)))
         time.sleep(.8); over = ImageGrab.grab()
         u.mouse_event(4, 0, 0, 0, 0); t0 = time.time()
-        while film and time.time() - t0 < 1.0: frames.append(ImageGrab.grab((420, 640, 1500, 1080) if how in ("cover", "on") else (420, 0, 1500, 440))); time.sleep(.01)
+        while film and time.time() - t0 < 1.0: frames.append(ImageGrab.grab((0, 0, 1920, 1080) if bar and how == "cover" else (420, 640, 1500, 1080) if how in ("cover", "on") else (420, 0, 1500, 440))); time.sleep(.01)
         time.sleep(1.5)
         got = json.load(open(cfgd + r"\config.json"))
         left = got.get("desktop_widgets")

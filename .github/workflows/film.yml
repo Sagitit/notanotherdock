@@ -1,4 +1,4 @@
-# TEMPORARY: desktop cards dragged back to the dock. Removed before this is done.
+# TEMPORARY: desktop cards dragged back to the dock and into the bar. Removed before this is done.
 name: Film
 on:
   push:
