@@ -1067,10 +1067,10 @@ invalid update signature encoding	更新署名の形式が無効です
 the installer failed signature, checksum or version verification	インストーラーが署名、チェックサム、バージョンの検証に失敗しました
 Windows needs HEIF Image Extensions (free) to open this	開くには HEIF 画像拡張機能（無料）が必要です
 Windows needs HEVC Video Extensions (about US$0.99) to open this	開くには HEVC ビデオ拡張機能（約 US$0.99）が必要です
-Fill	ページ幅に合わせる
-Fit	画面に合わせる
-Stretch	拡大して表示
-Center	中央に表示
+Fill	全面
+Fit	合わせる
+Stretch	拡大
+Center	中央
 Across	スパン
 From Afterimage	Afterimage から
 couldn't check just now	今は確認できませんでした
