@@ -44,6 +44,8 @@ mod effects;
 mod liquid;
 mod lang;
 mod language;
+mod lens;
+mod rim;
 mod mica;
 mod wallpapers;
 mod widgets;

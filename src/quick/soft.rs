@@ -377,8 +377,11 @@ impl CellPic {
     }
 }
 
-/// The dark glass behind a control.
+/// The dark glass behind a control: only a breath of it, the backdrop's colour is the point (what's
+/// bright behind is turned down where the lens draws it).
 const PLATE: Color = Color { A: 66, R: 36, G: 35, B: 36 };
+/// Over a pale backdrop or in the light theme: milky glass, under dark words.
+const LIGHT_PLATE: Color = Color { A: 96, R: 255, G: 255, B: 255 };
 
 /// A part of the panel that moves as one while controls glide, on its own picture.
 struct PartPic {
@@ -435,6 +438,8 @@ struct Pen<'a> {
     alpha: std::cell::Cell<f32>,
     /// Words on the desktop itself are dark (it's light there).
     dark_words: bool,
+    /// The controls are of light glass, with dark words.
+    light: bool,
     /// The glass asked for so far: it's not drawn here but laid behind the picture.
     pieces: RefCell<Vec<Shard>>,
 }
@@ -451,9 +456,14 @@ impl Pen<'_> {
         unsafe { self.ctx.CreateSolidColorBrush(&c, None) }
     }
 
-    /// The colour of words and symbols on the glass: light in both themes, the glass is clear.
+    /// The colour of words and symbols on the glass.
     fn ink(&self, a: f32) -> D2D1_COLOR_F {
-        hex(0xFFFFFF, a)
+        if self.light { hex(0x000000, a * 0.85) } else { hex(0xFFFFFF, a) }
+    }
+
+    /// A wash of `a` over the glass that stands out from it: light on dark glass, dark on light.
+    fn wash(&self, a: f32) -> D2D1_COLOR_F {
+        if self.light { hex(0x000000, a * 0.55) } else { hex(0xFFFFFF, a) }
     }
 
     fn fill(&self, r: D2D_RECT_F, round: f32, c: D2D1_COLOR_F) -> Result<()> {
@@ -465,10 +475,10 @@ impl Pen<'_> {
     /// A piece of clear glass, a little dark so that white words stand out on it.
     fn glass(&self, r: D2D_RECT_F, round: f32, hovered: bool, held: bool) -> Result<()> {
         let moved = D2D_RECT_F { top: r.top + self.lift, bottom: r.bottom + self.lift, ..r };
-        self.pieces.borrow_mut().push(Shard { alpha: self.alpha.get(), ..Shard::new(moved, round, PLATE) });
+        self.pieces.borrow_mut().push(Shard { alpha: self.alpha.get(), ..Shard::new(moved, round, if self.light { LIGHT_PLATE } else { PLATE }) });
         match (hovered, held) {
-            (_, true) => self.fill(r, round, hex(0xFFFFFF, 0.18)),
-            (true, _) => self.fill(r, round, hex(0xFFFFFF, 0.08)),
+            (_, true) => self.fill(r, round, self.wash(0.18)),
+            (true, _) => self.fill(r, round, self.wash(0.08)),
             _ => Ok(()),
         }
     }
@@ -523,6 +533,11 @@ impl Pen<'_> {
         }
         Ok(())
     }
+}
+
+fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
+    let m = |x: f32, y: f32| x + (y - x) * t;
+    D2D1_COLOR_F { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }
 }
 
 fn scaled_about(r: D2D_RECT_F, k: f32) -> D2D_RECT_F {
@@ -693,6 +708,8 @@ impl Quick {
         // The icon turns to its colour once the circle behind it is light enough to show it,
         // rather than pass through a shade that can't be seen on it.
         let coloured = |k: f32| if k > 0.25 { hex(hue, 1.0) } else { pen.ink(dim) };
+        // The circle behind the icon, on dark or light glass.
+        let circle = if pen.light { mix(pen.wash(0.16), hex(0xFFFFFF, 1.0), lit) } else { hex(0xFFFFFF, 0.2 + 0.8 * lit) };
         let layer = self.layer.get();
         let sign = |r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F| {
             self.moving(pen, key, r, size, c, &|old, r, size, c| match old.or(shape) {
@@ -705,7 +722,7 @@ impl Quick {
             return sign(r, SIGN_SIZE, coloured(lit));
         }
         if layer == DISC {
-            return pen.fill(r, r.bottom - r.top, hex(0xFFFFFF, 0.2 + 0.8 * lit));
+            return pen.fill(r, r.bottom - r.top, circle);
         }
         let solid = across < 0.5 && on && tile != Tile::DarkMode;
         pen.glass(r, round, hovered && !solid, held && !solid)?;
@@ -723,7 +740,7 @@ impl Quick {
                 return Ok(());
             }
             let d = D2D_RECT_F { left: r.left + from * s, top: r.top + from * s, right: r.left + (from + side) * s, bottom: r.top + (from + side) * s };
-            pen.fill(d, side * s, hex(0xFFFFFF, 0.2 + 0.8 * lit))?;
+            pen.fill(d, side * s, circle)?;
             sign(d, size, coloured(lit))
         };
         let right = r.right - 5.0 * s;
@@ -840,7 +857,7 @@ impl Quick {
         let done = D2D_RECT_F { right: end.max(line.left + h * 0.5), ..line };
         let strong = if muted { 0.5 } else { 1.0 };
         let draw_line = || -> Result<()> {
-            pen.fill(line, h, hex(0xFFFFFF, 0.24))?;
+            pen.fill(line, h, pen.wash(0.24))?;
             pen.fill(done, h, hex(0xFFFFFF, strong))
         };
         let glass = if self.knob.0 == Some(sl) { self.knob.1 } else { 0.0 };
@@ -895,7 +912,7 @@ impl Quick {
         if self.devices_for(sl) {
             let hit = Hit::Devices(sl);
             let r = self.rect(hit);
-            pen.fill(r, 99.0 * s, hex(0xFFFFFF, if self.pressed == Some(hit) { 0.36 } else if self.hover == Some(hit) { 0.28 } else { 0.18 }))?;
+            pen.fill(r, 99.0 * s, pen.wash(if self.pressed == Some(hit) { 0.36 } else if self.hover == Some(hit) { 0.28 } else { 0.18 }))?;
             self.moving_symbol(pen, Key::Hit(hit), if sl == Slider::Mic { Symbol::Mic } else { Symbol::Headphones }, r, 15.0, pen.ink(0.95))?;
         }
         Ok(())
@@ -973,7 +990,7 @@ impl Quick {
                     let c = cell((col, row), Size::Small);
                     let mid = ((c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
                     if !taken.iter().any(|(_, r, _)| mid.0 > r.left && mid.0 < r.right && mid.1 > r.top && mid.1 < r.bottom) {
-                        pen.fill(self.scaled(c), 99.0 * s, hex(0xFFFFFF, 0.07 * et))?;
+                        pen.fill(self.scaled(c), 99.0 * s, pen.wash(0.07 * et))?;
                     }
                 }
             }
@@ -1014,7 +1031,7 @@ impl Quick {
     }
 
     fn pen<'a>(&'a self, ctx: &'a ID2D1DeviceContext, lift: f32) -> Pen<'a> {
-        Pen { ctx, write: &self.dwrite, s: self.s, lift, alpha: std::cell::Cell::new(1.0), dark_words: crate::topbar::dark_words(self.stage.panel()), pieces: RefCell::default() }
+        Pen { ctx, write: &self.dwrite, s: self.s, lift, alpha: std::cell::Cell::new(1.0), dark_words: crate::topbar::dark_words(self.stage.panel()), light: !crate::settings::popup_dark(), pieces: RefCell::default() }
     }
 
     /// The controls as they are now (window pixels): yours, then while editing the ones to add;
@@ -1343,7 +1360,7 @@ impl Quick {
         let places = (empty != 0).then(|| wide(self.scaled(cell((0, 0), Size::Small)).top.floor(), self.scaled(cell((3, rows - 1), Size::Small)).bottom.ceil()));
         self.glide_part(glide, PLACES, places, lift, 1.0, empty, &|pen| {
             for i in (0..64).filter(|i| empty & (1 << i) != 0) {
-                pen.fill(self.scaled(cell((i % 4, i / 4), Size::Small)), 99.0 * s, hex(0xFFFFFF, 0.07 * et))?;
+                pen.fill(self.scaled(cell((i % 4, i / 4), Size::Small)), 99.0 * s, pen.wash(0.07 * et))?;
             }
             Ok(())
         })?;
@@ -1449,7 +1466,7 @@ impl Quick {
             let (cx, cy, out) = (r.right - round, r.bottom - round, round - s);
             // Under the pointer it's thicker, longer and brighter: it can be pulled.
             let (sweep, thick, alpha) = if hot { ((8.0, 82.0), 10.0, 1.0) } else { ((18.0, 72.0), 7.0, 0.82) };
-            pen.arc((cx, cy), out, sweep, thick * s, hex(0xFFFFFF, et * alpha))?;
+            pen.arc((cx, cy), out, sweep, thick * s, pen.wash(et * alpha))?;
         }
         Ok(())
     }
@@ -1495,7 +1512,7 @@ impl Quick {
         let interop: ICompositionDrawingSurfaceInterop = self.held_surface.cast()?;
         let mut off = POINT::default();
         let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
-        let pen = Pen { ctx: &ctx, write: &self.dwrite, s, lift, alpha: std::cell::Cell::new(1.0), dark_words: false, pieces: RefCell::default() };
+        let pen = Pen { ctx: &ctx, write: &self.dwrite, s, lift, alpha: std::cell::Cell::new(1.0), dark_words: false, light: !crate::settings::popup_dark(), pieces: RefCell::default() };
         unsafe {
             ctx.SetDpi(96.0, 96.0);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32 - (r.left - edge), off.y as f32 - (r.top - edge)));

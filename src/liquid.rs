@@ -60,6 +60,27 @@ thread_local! {
     static VISIBLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Can `hwnd`, a window that is neither dock nor pop-up (the top bar), have glass of its own
+/// (if it's `wanted`)? Only where a dock's glass copies its display; the window is then left out
+/// of the copy, like the dock (unless everything shows in recordings). Otherwise it shows in
+/// screenshots as ever.
+pub fn own_glass(hwnd: HWND, wanted: bool) -> bool {
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(monitor, &mut mi) }.as_bool() {
+        return false;
+    }
+    let fed = wanted && FEEDS.with(|f| f.borrow().iter().any(|f| f.try_borrow().is_ok_and(|f| f.monitor == mi.rcMonitor)));
+    let affinity = if fed && !VISIBLE.with(|v| v.get()) { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+    unsafe {
+        let mut current = 0;
+        if GetWindowDisplayAffinity(hwnd, &mut current).is_err() || current != affinity.0 {
+            let _ = SetWindowDisplayAffinity(hwnd, affinity);
+        }
+    }
+    fed
+}
+
 /// Whether the docks and pop-ups show in screenshots and recordings (`visible`), or hide from
 /// them so their glass can copy what's right behind them. Also for the open pop-ups.
 fn set_visible(visible: bool) {
@@ -106,6 +127,37 @@ pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
     });
     refresh();
     Some(a)
+}
+
+/// The graphics card the glass is drawn with, once a dock captures.
+pub fn d3d() -> Option<ID3D11Device> {
+    D3D_DEVICE.with(|d| d.borrow().clone())
+}
+
+/// The drawing device pop-ups' copies and the lenses are drawn with, once a dock captures.
+pub fn graphics() -> Option<CompositionGraphicsDevice> {
+    DEVICE.with(|d| d.borrow().clone())
+}
+
+/// Has each display's feed look again soon (a piece of glass is new or has moved).
+pub fn nudge() {
+    FEEDS.with(|f| {
+        for h in f.borrow().iter().filter_map(|f| f.try_borrow().ok().map(|f| f.hwnd)) {
+            unsafe {
+                let _ = PostMessageW(HWND(h as *mut _), WM_APP_LIQUID, WPARAM(0), LPARAM(0));
+            }
+        }
+    });
+}
+
+/// The same once nothing more has asked for `after`: for glass on the move, asked for at every
+/// step.
+pub fn nudge_later(after: std::time::Duration) {
+    FEEDS.with(|f| {
+        for h in f.borrow().iter().filter_map(|f| f.try_borrow().ok().map(|f| f.hwnd)) {
+            unsafe { SetTimer(HWND(h as *mut _), TIMER_LENS, after.as_millis() as u32 + 10, Some(probe_again)) };
+        }
+    });
 }
 
 /// A pop-up moved, resized or opened: redraw the pop-ups' copies from the newest frame (the
@@ -204,6 +256,8 @@ struct Wall {
     /// Read on a thread of its own, which tells the dock window when it's there.
     read: Arc<std::sync::OnceLock<Option<crate::mica::Picture>>>,
     bitmap: std::cell::RefCell<Option<ID2D1Bitmap1>>,
+    /// The same for the lenses' shader.
+    texture: std::cell::RefCell<Option<(ID3D11Device, ID3D11Texture2D)>>,
 }
 
 impl Wall {
@@ -234,7 +288,34 @@ impl Wall {
                 CoUninitialize();
             }
         });
-        Wall { read, bitmap: Default::default() }
+        Wall { read, bitmap: Default::default(), texture: Default::default() }
+    }
+
+    /// The picture as a texture on `device`, for the lenses. A new one puts them all out of date.
+    fn texture(&self, device: &ID3D11Device) -> Option<ID3D11Texture2D> {
+        if let Some((_, t)) = self.texture.borrow().as_ref().filter(|(d, _)| d == device) {
+            return Some(t.clone());
+        }
+        let p = self.read.get()?.as_ref()?;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: p.w,
+            Height: p.h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let data = D3D11_SUBRESOURCE_DATA { pSysMem: p.pixels.as_ptr().cast(), SysMemPitch: p.w * 4, SysMemSlicePitch: 0 };
+        let mut t = None;
+        unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut t)) }.ok()?;
+        let t = t?;
+        *self.texture.borrow_mut() = Some((device.clone(), t.clone()));
+        crate::lens::stale();
+        Some(t)
     }
 
     /// The picture, on the graphics card from its first use on.
@@ -308,7 +389,14 @@ fn only_the_live_background_of_the_pouring_dock_slows_down() {
     assert_eq!(probe_interval(true, true, || false), PACE);
 }
 
+/// Windows doesn't always say where the screen changed (on Windows 11 24H2 half the changes in
+/// some places went unreported), so a new frame that says nothing about a piece still has it
+/// looked at, only no more often than this.
+const UNTOLD: std::time::Duration = std::time::Duration::from_millis(30);
+
 const TIMER_PROBE: usize = 0x4C51;
+/// A look again for the lenses' sake (a piece still moving, a brightness still settling).
+const TIMER_LENS: usize = 0x4C52;
 /// Compared at an eighth of the size (three halvings), averaged by the graphics card.
 const SHRINK: u32 = 3;
 
@@ -328,6 +416,8 @@ struct Probe {
     last: Option<std::time::Instant>,
     /// Something may have changed since the last look.
     due: bool,
+    /// Windows said something changed here.
+    flagged: bool,
 }
 
 impl Probe {
@@ -377,30 +467,32 @@ impl Probe {
         }
         self.asked = Some(std::time::Instant::now());
         self.last = self.asked;
-        self.due = false;
+        (self.due, self.flagged) = (false, false);
         Ok(())
+    }
+
+    /// The small copy's pixels: at once, or `wait`ing for the graphics card.
+    fn read(&self, device: &ID3D11Device, wait: bool) -> Result<Vec<u8>> {
+        let (w, h) = self.small();
+        let Some((_, _, small)) = &self.copies else { return Err(Error::from(E_FAIL)) };
+        unsafe {
+            let ctx = device.GetImmediateContext()?;
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(small, 0, D3D11_MAP_READ, if wait { 0 } else { D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32 }, Some(&mut map))?;
+            let mut now = Vec::with_capacity(w * h * 4);
+            for y in 0..h {
+                now.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w * 4));
+            }
+            ctx.Unmap(small, 0);
+            Ok(now)
+        }
     }
 
     /// What the look found: whether the picture differs from the one before, or `None` while
     /// the graphics card is still at it.
     fn answer(&mut self, device: &ID3D11Device) -> Option<bool> {
         let asked = self.asked?;
-        let (w, h) = self.small();
-        let read = (|| -> Result<Vec<u8>> {
-            let Some((_, _, small)) = &self.copies else { return Err(Error::from(E_FAIL)) };
-            unsafe {
-                let ctx = device.GetImmediateContext()?;
-                let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-                ctx.Map(small, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut map))?;
-                let mut now = Vec::with_capacity(w * h * 4);
-                for y in 0..h {
-                    now.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w * 4));
-                }
-                ctx.Unmap(small, 0);
-                Ok(now)
-            }
-        })();
-        match read {
+        match self.read(device, false) {
             Ok(now) => {
                 self.asked = None;
                 let differs = self.seen != now;
@@ -447,15 +539,23 @@ impl Feed {
                 part(a.hwnd.0 as isize, wr)
             }));
         });
+        for hwnd in crate::lens::windows_of_their_own() {
+            let window = HWND(hwnd as *mut _);
+            let mut wr = RECT::default();
+            if unsafe { IsWindowVisible(window).as_bool() && GetWindowRect(window, &mut wr).is_ok() } {
+                all.extend(part(hwnd, wr));
+            }
+        }
         all
     }
 
-    /// Marks the pieces `frame` may have changed something behind. (All of them before Windows 11
-    /// 24H2: older Windows doesn't say what changed.)
+    /// Marks the pieces `frame` may have changed something behind: all of them, and as flagged
+    /// those Windows says changed (all before Windows 11 24H2: older Windows doesn't say).
     fn touched(&mut self, frame: &Frame) {
         let changed = frame.DirtyRegions().map(|d| d.into_iter().map(|c| RECT { left: c.X, top: c.Y, right: c.X + c.Width, bottom: c.Y + c.Height }).collect::<Vec<_>>());
         for p in self.probes.values_mut() {
-            p.due |= changed.as_ref().map_or(true, |c| c.iter().any(|c| overlap(c, &p.area)));
+            p.due = true;
+            p.flagged |= changed.as_ref().map_or(true, |c| c.iter().any(|c| overlap(c, &p.area)));
         }
     }
 
@@ -477,7 +577,7 @@ impl Feed {
                 if (p.area.right - p.area.left, p.area.bottom - p.area.top) != (area.right - area.left, area.bottom - area.top) {
                     p.copies = None;
                 }
-                *p = Probe { area, copies: p.copies.take(), last: p.last, due: true, ..Default::default() };
+                *p = Probe { area, copies: p.copies.take(), last: p.last, due: true, flagged: true, ..Default::default() };
                 changed.push(hwnd);
             }
             if self.wall.is_some() {
@@ -491,7 +591,10 @@ impl Feed {
             }
             // A deferred change stays due. The timer below drains it even if the last
             // capture was the final frame of the animation.
-            let interval = || probe_interval(hwnd == self.hwnd, !p.seen.is_empty(), || crate::dock::pour::playing(hwnd));
+            let interval = || {
+                let pace = probe_interval(hwnd == self.hwnd, !p.seen.is_empty(), || crate::dock::pour::playing(hwnd));
+                if p.flagged { pace } else { pace.max(UNTOLD) }
+            };
             if p.due && p.asked.is_none() && p.last.is_none_or(|l| l.elapsed() >= interval())
                 && let Some(screen) = &screen && p.ask(&device, screen).is_err()
             {
@@ -533,6 +636,9 @@ fn sees_lamp(monitor: RECT, wallpaper: bool, area: RECT) -> bool {
 fn take_blend(until: &mut Option<std::time::Instant>, fresh: bool, now: std::time::Instant) -> bool {
     fresh && until.take().is_some_and(|end| now < end)
 }
+
+/// How often the dock's flat copy is drawn while its lenses cover it.
+const COVERED_COPY: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// How long the glass takes from one picture to the next as a window leaves (see `Liquid::blend`).
 const BLEND_MS: u32 = 90;
@@ -623,6 +729,89 @@ pub fn on_message(hwnd: HWND) {
     if !changed.is_empty() || AREAS.with(|a| a.borrow().values().any(|a| a.wanted.get())) {
         let _ = draw_areas(&f, &changed);
     }
+    let mut again = judge(&f, &feed);
+    // The lenses: of the glass something changed behind, and of pieces that rest somewhere new.
+    if let Some(device) = D3D_DEVICE.with(|d| d.borrow().clone())
+        && let Some(screen) = screen_texture(&f, &device)
+    {
+        again |= crate::lens::paint(&device, &crate::lens::Screen { texture: &screen, monitor: f.monitor }, &changed);
+    }
+    if again {
+        unsafe { SetTimer(HWND(dock as *mut _), TIMER_LENS, 60, Some(probe_again)) };
+    }
+}
+
+/// The display's picture as a texture: the newest frame, or the wallpaper where that's shown.
+fn screen_texture(f: &Feed, device: &ID3D11Device) -> Option<ID3D11Texture2D> {
+    if let Some(wall) = &f.wall {
+        return wall.texture(device);
+    }
+    let access: IDirect3DDxgiInterfaceAccess = f.last.as_ref()?.Surface().ok()?.cast().ok()?;
+    unsafe { access.GetInterface::<ID3D11Texture2D>() }.ok()
+}
+
+/// The pixels of wallpaper picture `p` (of the display `monitor`) under `r` (screen pixels), a
+/// few of them.
+fn wall_pixels(p: &crate::mica::Picture, monitor: RECT, r: RECT) -> Vec<u8> {
+    let (sx, sy) = (p.w as f32 / (monitor.right - monitor.left).max(1) as f32, p.h as f32 / (monitor.bottom - monitor.top).max(1) as f32);
+    let mut seen = Vec::new();
+    for y in (r.top..r.bottom).step_by(8) {
+        for x in (r.left..r.right).step_by(8) {
+            let (px, py) = (((x - monitor.left) as f32 * sx) as i64, ((y - monitor.top) as f32 * sy) as i64);
+            if px >= 0 && py >= 0 && px < p.w as i64 && py < p.h as i64 {
+                let i = ((py * p.w as i64 + px) * 4) as usize;
+                if let Some(pixel) = p.pixels.get(i..i + 4) {
+                    seen.extend_from_slice(pixel);
+                }
+            }
+        }
+    }
+    seen
+}
+
+/// How bright what's on the screen is at `r` (screen pixels), 0 to 1: looked at once, for a
+/// pop-up about to open there. None without Liquid glass's copy of that display.
+pub fn brightness(r: RECT) -> Option<f32> {
+    let centre = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    FEEDS.with(|all| {
+        all.borrow().iter().find_map(|feed| {
+            let f = feed.try_borrow().ok()?;
+            let m = f.monitor;
+            if !(m.left..m.right).contains(&centre.0) || !(m.top..m.bottom).contains(&centre.1) {
+                return None;
+            }
+            if let Some(wall) = &f.wall {
+                return crate::lens::brightness(&wall_pixels(wall.read.get()?.as_ref()?, m, r));
+            }
+            let device = D3D_DEVICE.with(|d| d.borrow().clone())?;
+            let screen = screen_texture(&f, &device)?;
+            let area = RECT { left: r.left.max(m.left) - m.left, top: r.top.max(m.top) - m.top, right: r.right.min(m.right) - m.left, bottom: r.bottom.min(m.bottom) - m.top };
+            if area.right - area.left < 8 || area.bottom - area.top < 8 {
+                return None;
+            }
+            let mut probe = Probe { area, ..Default::default() };
+            probe.ask(&device, &screen).ok()?;
+            // (Waited for: once, as something opens.)
+            crate::lens::brightness(&probe.read(&device, true).ok()?)
+        })
+    })
+}
+
+/// Tells the lenses how bright what's behind the main dock is (see `lens::judge`). True while
+/// it's worth another look soon.
+fn judge(f: &Feed, feed: &std::rc::Rc<std::cell::RefCell<Feed>>) -> bool {
+    if !FEEDS.with(|all| all.borrow().first().is_some_and(|first| std::rc::Rc::ptr_eq(first, feed))) {
+        return false;
+    }
+    let brightness = match &f.wall {
+        Some(wall) => dock_rects(HWND(f.hwnd as *mut _), f.s).and_then(|(window, shown)| {
+            // (The lower part of what shows: where the dock itself rests.)
+            let low = RECT { top: shown.top.max(window.bottom - (90.0 * f.s) as i32), ..shown };
+            crate::lens::brightness(&wall_pixels(wall.read.get()?.as_ref()?, f.monitor, low))
+        }),
+        None => f.probes.get(&f.hwnd).filter(|p| p.asked.is_none()).and_then(|p| crate::lens::brightness(&p.seen)),
+    };
+    brightness.is_some_and(crate::lens::judge)
 }
 
 pub struct Liquid {
@@ -640,6 +829,8 @@ pub struct Liquid {
     /// Capture has just started again: the copy still shows the screen from before the pause
     /// until the first new frame is drawn.
     stale: bool,
+    /// When the flat copy was last drawn for a new frame.
+    copied: std::cell::Cell<Option<std::time::Instant>>,
     token: windows::Foundation::EventRegistrationToken,
     surface: CompositionDrawingSurface,
     /// Reuse the previous picture for the next transition instead of allocating
@@ -750,7 +941,7 @@ impl Liquid {
                 effects: Default::default(),
             }));
             FEEDS.with(|f| f.borrow_mut().push(feed.clone()));
-            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, token, surface, previous: None, blended: None, visual, size: std::cell::Cell::new(size), drawn: Default::default(), visible, device })
+            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, copied: Default::default(), token, surface, previous: None, blended: None, visual, size: std::cell::Cell::new(size), drawn: Default::default(), visible, device })
         }
     }
 
@@ -856,8 +1047,15 @@ impl Liquid {
     /// The screen behind the dock changed: redraw the copy from the newest frame.
     pub fn on_frame(&mut self, skip: bool) {
         let fresh = self.feed.try_borrow().map(|f| f.fresh).unwrap_or(false);
+        // With the glass's own pictures over all of it, the flat copy is only for what has none
+        // yet (a name label, say): a few times a second is plenty, and it saves the dock work
+        // while a video plays behind it.
+        if fresh && !self.stale && crate::lens::covers(self.hwnd.0 as isize) && self.copied.get().is_some_and(|t| t.elapsed() < COVERED_COPY) {
+            return;
+        }
         // Only a picture really drawn ends the wait for a current one.
         if fresh && !skip && self.redraw() {
+            self.copied.set(Some(std::time::Instant::now()));
             self.stale = false;
         }
     }

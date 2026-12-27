@@ -567,7 +567,7 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         let panel = c.CreateContainerVisual().ok()?;
         let backdrop = c.CreateContainerVisual().ok()?;
         panel.Children().ok()?.InsertAtTop(&backdrop).ok()?;
-        let (dark, _) = crate::settings::theme();
+        let (dark, _) = crate::settings::popup_theme();
         if let Ok(host) = c.CreateHostBackdropBrush() {
             let blur = c.CreateSpriteVisual().ok()?;
             let _ = blur.SetBrush(&host);
@@ -665,7 +665,8 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         let mut stage = crate::morph::Stage::new(&c).ok()?;
         stage.dock_search = true;
 
-        let round = crate::gfx::Rounded::new(&backdrop);
+        let mut round = crate::gfx::Rounded::new(&backdrop);
+        round.inside = Some(panel.clone());
         Some(DockSearch {
             hwnd,
             gfx,
@@ -1038,6 +1039,7 @@ impl DockSearch {
                 }
             };
             self.stage.set_panel(panel);
+            self.place_lens();
             self.resize();
             // As in Quick Settings, the results travel up with the top of the
             // glass, while the search field stays attached to the bottom.
@@ -1148,7 +1150,7 @@ impl DockSearch {
             shape.StartAnimation(&HSTRING::from("Size"), &inside)?;
             let radius = ((outer - edge) * self.s).clamp(0., size.Y.min(size.X) * 0.5);
             self.visuals.selection.SetSize(size)?;
-            let v = if crate::settings::theme().0 { 255 } else { 0 };
+            let v = if crate::settings::popup_theme().0 { 255 } else { 0 };
             for (visual, alpha) in [(&self.visuals.track,31),(&self.visuals.thumb,166)] {
                 rounded(visual,1.5*self.s,Color { A:alpha,R:v,G:v,B:v })?;
             }
@@ -1161,7 +1163,7 @@ impl DockSearch {
             let kids = self.visuals.selection.Children()?;
             kids.RemoveAll()?;
             let mark = c.CreateSpriteVisual()?;
-            let accent = crate::settings::theme().1;
+            let accent = crate::settings::popup_theme().1;
             let accent = Color {
                 A: 255,
                 R: (accent.r * 255.) as u8,
@@ -1198,6 +1200,18 @@ impl DockSearch {
             self.s.round(),
             edge,
         );
+        self.place_lens();
+    }
+
+    /// In the dock, the results' glass stops short of the field: where its lens is.
+    fn place_lens(&self) {
+        if self.cfg.search.floating {
+            return;
+        }
+        let (x, y) = self.stage.base();
+        let p = self.stage.panel();
+        let h = (p.bottom - p.top) as f32 - ((self.bar_h + GAP) * self.s).round();
+        crate::lens::place(&self.visuals.backdrop, [x, y, (p.right - p.left) as f32, h.max(0.0)]);
     }
 
     /// The gap between the results and the field, while there are results (dock placement).
@@ -1232,7 +1246,7 @@ impl DockSearch {
         let line = self.cfg.search.floating && self.rows() > 0;
         self.visuals.divider.SetIsVisible(line)?;
         if line {
-            let ink = if crate::settings::theme().0 { 255 } else { 0 };
+            let ink = if crate::settings::popup_theme().0 { 255 } else { 0 };
             let color = Color { A: 26, R: ink, G: ink, B: ink };
             self.visuals.divider.SetBrush(&self.gfx.compositor.CreateColorBrushWithColor(color)?)?;
             self.visuals.divider.SetSize(v2((self.width - 36.) * self.s, self.s.round().max(1.)))?;
@@ -1245,7 +1259,7 @@ impl DockSearch {
         // Where the field starts, and where the results end (dock placement: the gap between).
         let results = self.result_height();
         let bar = if floating { 0. } else { results + self.lift() };
-        let dark = crate::settings::theme().0;
+        let dark = crate::settings::popup_theme().0;
         let ink = if dark { 1. } else { 0. };
         // Only rows move during a scroll. The track shares the fixed viewport.
         let overflow = self.list.hits.len().saturating_sub(self.list.capacity());
@@ -1331,6 +1345,14 @@ impl DockSearch {
                         text(status, &title, rect(22., if floating { field } else { results - ROW }, w - 18., ROW), 0.7)?;
                     }
                 }
+                // In the dock the field stands on the dock's own glass, which is light over a pale
+                // backdrop whatever the theme: its words follow that glass.
+                let ink = if !floating && self.cfg.glass().liquid { if self.cfg.glass().light { 0. } else { 1. } } else { ink };
+                let brush = |a| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink, g: ink, b: ink, a }, None);
+                let text = |t: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, a: f32| -> Result<()> {
+                    draw_line(&ctx, &dw, s, t, f, r, &brush(a)?)?;
+                    Ok(())
+                };
                 text("\u{E721}", &icon, rect(21., bar, 48., field), 0.85)?;
                 text("Esc", &small, rect(w - 43., bar, w - 10., field), 0.6)?;
                 let measure = |n| -> Result<f32> {

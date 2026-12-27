@@ -266,6 +266,12 @@ impl Dock {
     /// Draws widget `i` again (only if what it shows changed) and keeps its live parts in
     /// step. True if its width changed (the dock lays itself out again around it).
     pub(super) fn redraw_widget(&mut self, i: usize) -> bool {
+        let drawn = self.draw_widget_now(i);
+        self.place_lenses();
+        drawn
+    }
+
+    fn draw_widget_now(&mut self, i: usize) -> bool {
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
         // (By its edge, or by its slider in Settings.)

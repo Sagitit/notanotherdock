@@ -1042,7 +1042,7 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
         let gfx = Gfx::new(engine, hwnd).ok()?;
         let c = gfx.compositor.clone();
         let panel = c.CreateContainerVisual().ok()?;
-        let (dark, _) = crate::settings::theme();
+        let (dark, _) = crate::settings::popup_theme();
         if let Ok(backdrop) = c.CreateHostBackdropBrush() {
             let blur = c.CreateSpriteVisual().ok()?;
             let _ = blur.SetBrush(&backdrop);
@@ -1378,7 +1378,7 @@ impl Menu {
             }
             // Placing the window may have reset what takes the mouse: set it again.
             self.region = (-1, -1, -1);
-            let (dark, _) = crate::settings::theme();
+            let (dark, _) = crate::settings::popup_theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
             let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { SOFT_RADIUS } else { RADIUS } * s, self.s.max(1.0).round(), edge);
         }
@@ -1587,7 +1587,7 @@ impl Menu {
 
     fn paint(&self) -> Result<()> {
         let s = self.s;
-        let (dark, accent) = crate::settings::theme();
+        let (dark, accent) = crate::settings::popup_theme();
         let deep = self.round.ground.is_some_and(|g| g.deep);
         let dark = dark || deep;
         let accent = if self.soft { crate::settings::soft_accent(dark) } else { accent };

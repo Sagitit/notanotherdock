@@ -557,7 +557,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
         let gfx = Gfx::new(engine, hwnd).ok()?;
         let c = gfx.compositor.clone();
         let panel = c.CreateContainerVisual().ok()?;
-        let (dark, _) = crate::settings::theme();
+        let (dark, _) = crate::settings::popup_theme();
         if let Ok(backdrop) = c.CreateHostBackdropBrush() {
             let blur = c.CreateSpriteVisual().ok()?;
             let _ = blur.SetBrush(&backdrop);
@@ -719,7 +719,7 @@ impl Calendar {
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, room, s);
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             self.win_h = h as f32;
-            let (dark, _) = crate::settings::theme();
+            let (dark, _) = crate::settings::popup_theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
             let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 1.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
             self.round.bare(self.soft);
@@ -1167,7 +1167,7 @@ impl Calendar {
 
     fn paint(&self) -> Result<()> {
         let s = self.s;
-        let (dark, accent) = crate::settings::theme();
+        let (dark, accent) = crate::settings::popup_theme();
         let ink = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
         let t = today();
         let days = grid(self.year, self.month);
