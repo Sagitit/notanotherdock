@@ -35,3 +35,13 @@ sub("src/settings.rs", "        self.layout();\n        let _ = self.prepare_pic
         }
         let _ = self.prepare_pictures();
 ''')
+
+def opt(p, a, b):
+    try: sub(p, a, b)
+    except AssertionError: print("not patched", p, a)
+opt("src/widgets/battery.rs", "fn read_devices() -> Option<Vec<Device>> {", '''fn read_devices() -> Option<Vec<Device>> {
+    if !cfg!(test) {
+        let set = std::env::var("DEVS").unwrap_or_default();
+        return Some(set.split(',').filter_map(|d| { let mut f = d.split(':'); let (n, p, c) = (f.next()?, f.next()?.parse().ok()?, f.next()? == "1");
+            Some(Device { id: n.into(), name: n.into(), percent: p, charging: c, kind: kind(n), hidden: false }) }).collect());
+    }''')
