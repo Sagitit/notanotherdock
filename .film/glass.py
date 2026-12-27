@@ -74,4 +74,7 @@ for which, bend in runs:
     x = 0
     for s in (shot_menu, shot_search, shot_quick, shot_note): all_.paste(s, (x, 0)); x += s.width + 6
     send(f"four-{tag}", all_.resize((all_.width * 2 // 3, all_.height * 2 // 3)))
+    if bend == 40.0:
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", r".film\measure-glass.ps1", "-Seconds", "6", "-Name", "dockhunt"], capture_output=True, text=True, errors="replace")
+        for line in (r.stdout + r.stderr).splitlines()[:20]: print("Z STAT cost", which, line)
     logs(rf"D:\out\gl{which}"); stop(p)
