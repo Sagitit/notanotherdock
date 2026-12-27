@@ -351,6 +351,10 @@ struct CellPic {
     item: Item,
     group: ContainerVisual,
     forms: Vec<FormPic>,
+    /// While a tile changes form, its icon and the circle behind it: they stay and glide, so
+    /// that only the words fade.
+    disc: Option<FormPic>,
+    sign: Option<FormPic>,
     badge: Option<FormPic>,
     arc: Option<FormPic>,
 }
@@ -369,7 +373,7 @@ struct FormPic {
 impl CellPic {
     /// Something on the control changed: its pictures are drawn again when next shown.
     fn redraw(&mut self) {
-        self.forms.iter_mut().chain(&mut self.badge).chain(&mut self.arc).for_each(|p| p.drawn = false);
+        self.forms.iter_mut().chain(&mut self.disc).chain(&mut self.sign).chain(&mut self.badge).chain(&mut self.arc).for_each(|p| p.drawn = false);
     }
 }
 
@@ -521,11 +525,6 @@ impl Pen<'_> {
     }
 }
 
-fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
-    let m = |x: f32, y: f32| x + (y - x) * t;
-    D2D1_COLOR_F { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }
-}
-
 fn scaled_about(r: D2D_RECT_F, k: f32) -> D2D_RECT_F {
     let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
     let (w, h) = ((r.right - r.left) * k / 2.0, (r.bottom - r.top) * k / 2.0);
@@ -535,6 +534,31 @@ fn scaled_about(r: D2D_RECT_F, k: f32) -> D2D_RECT_F {
 /// 0 at `from`, 1 at `to`.
 fn between(v: f32, from: f32, to: f32) -> f32 {
     ((v - from) / (to - from)).clamp(0.0, 1.0)
+}
+
+/// Which part of a tile [`Quick::soft_tile`] draws: all of it; all but the icon and its circle;
+/// the icon alone, filling `r`; or the circle alone.
+pub(super) const WHOLE: u8 = 0;
+const BARE: u8 = 1;
+const SIGN: u8 = 2;
+const DISC: u8 = 3;
+/// The size the gliding icon is drawn at (the biggest a form has), and the picture it's on.
+const SIGN_SIZE: f32 = 28.0;
+const SIGN_BOX: f32 = 48.0;
+
+/// Where a form of `dims` (pixels, at scale `s`) has its icon, from its top left corner (a round
+/// button's is in the middle of `now`, what's shown of it), how big the icon and its circle
+/// are, and whether there's a circle.
+fn icon_place(dims: (f32, f32), now: (f32, f32), s: f32) -> [f32; 5] {
+    let across = between(dims.0 / s, CELL + 8.0, WIDE_W - 8.0);
+    let tall = between(dims.1 / s, CELL + 8.0, CELL + STEP - 8.0);
+    if across < 0.5 {
+        [now.0 / 2.0, now.1 / 2.0, 26.0 * s, 36.0 * s, 0.0]
+    } else if tall < 0.5 {
+        [32.0 * s, 32.0 * s, 21.0 * s, 36.0 * s, 1.0]
+    } else {
+        [40.0 * s, 40.0 * s, 28.0 * s, 48.0 * s, 1.0]
+    }
 }
 
 const NAME: Type = Type { size: 13.0, bold: true, centred: false };
@@ -666,8 +690,10 @@ impl Quick {
         let round = ((r.bottom - r.top) / 2.0).min(if tall > 0.0 { TALL_ROUND * s } else { f32::MAX });
         // (The theme is always one or the other: as a round button, neither is "on".)
         let round_lit = if tile == Tile::DarkMode { 0.0 } else { lit };
-        let solid = across < 0.5 && on && tile != Tile::DarkMode;
-        pen.glass(r, round, hovered && !solid, held && !solid)?;
+        // The icon turns to its colour once the circle behind it is light enough to show it,
+        // rather than pass through a shade that can't be seen on it.
+        let coloured = |k: f32| if k > 0.25 { hex(hue, 1.0) } else { pen.ink(dim) };
+        let layer = self.layer.get();
         let sign = |r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F| {
             self.moving(pen, key, r, size, c, &|old, r, size, c| match old.or(shape) {
                 Some(symbol) => pen.symbol(symbol, r, size, c),
@@ -675,6 +701,14 @@ impl Quick {
                 None => pen.text("HDR", r, Type { size: size * 0.6, bold: true, centred: true }, c),
             })
         };
+        if layer == SIGN {
+            return sign(r, SIGN_SIZE, coloured(lit));
+        }
+        if layer == DISC {
+            return pen.fill(r, r.bottom - r.top, hex(0xFFFFFF, 0.2 + 0.8 * lit));
+        }
+        let solid = across < 0.5 && on && tile != Tile::DarkMode;
+        pen.glass(r, round, hovered && !solid, held && !solid)?;
         if across < 1.0 && round_lit > 0.0 {
             pen.fill(r, round, hex(0xFFFFFF, round_lit * (1.0 - across) * if held { 0.78 } else if hovered { 1.0 } else { 0.95 }))?;
         }
@@ -683,11 +717,14 @@ impl Quick {
             let k = between(k, 0.35, 1.0);
             if k > 0.01 { crate::gfx::faded(pen.ctx, k, draw) } else { Ok(()) }
         };
-        part(1.0 - across, &|| sign(r, 26.0, mix(pen.ink(dim), hex(hue, 1.0), round_lit)))?;
+        part(1.0 - across, &|| if layer == BARE { Ok(()) } else { sign(r, 26.0, coloured(round_lit)) })?;
         let dot = |from: f32, side: f32, size: f32| -> Result<()> {
+            if layer == BARE {
+                return Ok(());
+            }
             let d = D2D_RECT_F { left: r.left + from * s, top: r.top + from * s, right: r.left + (from + side) * s, bottom: r.top + (from + side) * s };
             pen.fill(d, side * s, hex(0xFFFFFF, 0.2 + 0.8 * lit))?;
-            sign(d, size, mix(pen.ink(dim), hex(hue, 1.0), lit))
+            sign(d, size, coloured(lit))
         };
         let right = r.right - 5.0 * s;
         part(across * (1.0 - tall), &|| {
@@ -1042,9 +1079,14 @@ impl Quick {
         }
         if marks {
             self.soft_badge(pen, r, spare, et)?;
-            self.soft_arc(pen, r, round, spare, et)?;
+            self.soft_arc(pen, r, round, spare, self.on_grip(item), et)?;
         }
         Ok(())
+    }
+
+    /// The pointer is on this control's corner, or is pulling it.
+    fn on_grip(&self, item: Item) -> bool {
+        self.resizing.map_or(self.hover == Some(Hit::Grip(item)), |held| held.item == item)
     }
 
     /// A frame while controls glide: each is on a picture of its own that Windows moves. Only
@@ -1085,7 +1127,7 @@ impl Quick {
                     None => {
                         let group = self.gfx.compositor.CreateContainerVisual()?;
                         glide.layer.Children()?.InsertAtTop(&group)?;
-                        glide.cells.push(CellPic { item, group, forms: Vec::new(), badge: None, arc: None });
+                        glide.cells.push(CellPic { item, group, forms: Vec::new(), disc: None, sign: None, badge: None, arc: None });
                         glide.cells.len() - 1
                     }
                 };
@@ -1138,7 +1180,13 @@ impl Quick {
         let differ = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() + (a.1 - b.1).abs();
         // How far into the new form it is.
         let t = if differ(from, to) < 1.0 { 1.0 } else { (differ(now, from) / differ(to, from)).clamp(0.0, 1.0) };
-        let key = |v: (f32, f32)| ((v.0 * 4.0).round() as i32, (v.1 * 4.0).round() as i32);
+        // A tile changing form keeps its icon: drawn by itself, it glides to its new place.
+        let icon = match item {
+            Item::Tile(tile) if !spare && differ(from, to) >= 1.0 => Some(tile),
+            _ => None,
+        };
+        // (A form without its icon is another picture: a negative width tells them apart.)
+        let key = |v: (f32, f32)| ((v.0 * 4.0).round() as i32 * if icon.is_some() { -1 } else { 1 }, (v.1 * 4.0).round() as i32);
         // One look is gone before the other comes: two sets of words over each other read as a glitch.
         let mut shown = vec![(to, between(t, 0.35, 1.0))];
         if key(from) != key(to) {
@@ -1156,7 +1204,10 @@ impl Quick {
             let size = ((dims.0 + edge * 2.0).ceil() as i32, (dims.1 + edge * 2.0).ceil() as i32);
             let form = &mut pic.forms[at];
             let inside = D2D_RECT_F { left: edge, top: edge, right: edge + dims.0, bottom: edge + dims.1 };
-            self.draw_form(form, size, &|pen| self.soft_cell(pen, hit, item, inside, et, false))?;
+            self.layer.set(if icon.is_some() { BARE } else { WHOLE });
+            let drawn = self.draw_form(form, size, &|pen| self.soft_cell(pen, hit, item, inside, et, false));
+            self.layer.set(WHOLE);
+            drawn?;
             // A round button's sign keeps to the middle; words and the rest keep to the corner.
             let round = (dims.0 - dims.1).abs() < 1.0 && dims.0 < (CELL + 8.0) * s;
             let (x, y) = if round { ((r.left + r.right - dims.0) / 2.0, (r.top + r.bottom - dims.1) / 2.0) } else { (r.left, r.top) };
@@ -1173,6 +1224,29 @@ impl Quick {
         for form in &pic.forms {
             if !shown.iter().any(|&(dims, _)| key(dims) == form.key) {
                 form.sprite.SetOpacity(0.0)?;
+            }
+        }
+        if let Some(tile) = icon {
+            let (a, b) = (icon_place(from, now, s), icon_place(to, now, s));
+            let [cx, cy, sign, disc, circle] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+            let side = (SIGN_BOX * s).ceil();
+            for (slot, layer, shown, opacity) in [(&mut pic.disc, DISC, disc / (SIGN_BOX * s), circle), (&mut pic.sign, SIGN, sign / (SIGN_SIZE * s), 1.0)] {
+                if slot.is_none() {
+                    *slot = Some(self.form_pic(&pic.group, 1, (0, 0))?);
+                }
+                let Some(part) = slot else { continue };
+                self.layer.set(layer);
+                let inside = D2D_RECT_F { left: 0.0, top: 0.0, right: side, bottom: side };
+                let drawn = self.draw_form(part, (side as i32, side as i32), &|pen| self.soft_tile(pen, tile, inside, hit, &live(), et, false));
+                self.layer.set(WHOLE);
+                drawn?;
+                part.sprite.SetScale(windows::Foundation::Numerics::Vector3 { X: shown, Y: shown, Z: 1.0 })?;
+                part.sprite.SetOffset(windows::Foundation::Numerics::Vector3 { X: r.left + cx - side * shown / 2.0, Y: r.top + lift + cy - side * shown / 2.0, Z: 0.0 })?;
+                part.sprite.SetOpacity(opacity)?;
+            }
+        } else {
+            for part in pic.disc.iter().chain(&pic.sign) {
+                part.sprite.SetOpacity(0.0)?;
             }
         }
         // The marks follow their corners.
@@ -1197,11 +1271,12 @@ impl Quick {
                 }
                 if let Some(arc) = &mut pic.arc {
                     // (Its corner is one radius whatever the form, once that's drawn.)
-                    let rounded = ((round * 4.0).round() as i32, 0);
+                    let hot = self.on_grip(item);
+                    let rounded = ((round * 4.0).round() as i32, hot as i32);
                     if arc.key != rounded {
                         (arc.key, arc.drawn) = (rounded, false);
                     }
-                    self.draw_form(arc, side, &|pen| self.soft_arc(pen, D2D_RECT_F { left: m - (round * 2.0).max(m), top: m - (round * 2.0).max(m), right: m, bottom: m }, round, spare, et))?;
+                    self.draw_form(arc, side, &|pen| self.soft_arc(pen, D2D_RECT_F { left: m - (round * 2.0).max(m), top: m - (round * 2.0).max(m), right: m, bottom: m }, round, spare, hot, et))?;
                     arc.sprite.SetOffset(windows::Foundation::Numerics::Vector3 { X: r.right - m, Y: r.bottom + lift - m, Z: 0.0 })?;
                 }
             }
@@ -1368,11 +1443,13 @@ impl Quick {
     }
 
     /// The thick curve on a control's corner: pull it to resize.
-    fn soft_arc(&self, pen: &Pen, r: D2D_RECT_F, round: f32, spare: bool, et: f32) -> Result<()> {
+    fn soft_arc(&self, pen: &Pen, r: D2D_RECT_F, round: f32, spare: bool, hot: bool, et: f32) -> Result<()> {
         let s = self.s;
         if !spare && et > 0.05 {
             let (cx, cy, out) = (r.right - round, r.bottom - round, round - s);
-            pen.arc((cx, cy), out, (18.0, 72.0), 7.0 * s, hex(0xFFFFFF, et * 0.82))?;
+            // Under the pointer it's thicker, longer and brighter: it can be pulled.
+            let (sweep, thick, alpha) = if hot { ((8.0, 82.0), 10.0, 1.0) } else { ((18.0, 72.0), 7.0, 0.82) };
+            pen.arc((cx, cy), out, sweep, thick * s, hex(0xFFFFFF, et * alpha))?;
         }
         Ok(())
     }
@@ -1431,7 +1508,7 @@ impl Quick {
                 Item::Playing => self.soft_playing(&pen, r, hit)?,
             }
             self.soft_badge(&pen, r, false, 1.0)?;
-            self.soft_arc(&pen, r, round, false, 1.0)
+            self.soft_arc(&pen, r, round, false, self.on_grip(item), 1.0)
         })();
         drawing.end()?;
         result?;

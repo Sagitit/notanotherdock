@@ -213,6 +213,9 @@ struct State {
     wins: HashMap<isize, Win>,
     /// The keyboard is in use: the focus ring shows.
     keyboard: bool,
+    /// Only typing so far in the search: its own highlight shows the pick, so no ring until the
+    /// arrows or Tab move about.
+    typing: bool,
     /// The window it's on.
     current: isize,
     /// Where the keyboard was before it came to the dock.
@@ -657,10 +660,15 @@ pub fn message(hwnd: HWND, surface: &'static Surface, msg: u32, wp: WPARAM, lp: 
             }
             if surface.own_focus.is_some() {
                 // It moves its own highlight: follow it once it has.
+                let moving = matches!(vk, VK_UP | VK_DOWN | VK_TAB | VK_PRIOR | VK_NEXT);
                 state(|s| {
                     s.keyboard = true;
                     s.current = hwnd.0 as isize;
+                    s.typing = !moving;
                 });
+                if !moving && surface.kind == Kind::Panel {
+                    ring::hide();
+                }
                 unsafe {
                     let _ = PostMessageW(hwnd, WM_APP_A11Y, WPARAM(0), LPARAM(0));
                 }
@@ -693,6 +701,7 @@ pub fn message(hwnd: HWND, surface: &'static Surface, msg: u32, wp: WPARAM, lp: 
                 }
             } else if matches!(surface.kind, Kind::Panel | Kind::Menu) {
                 register(hwnd, surface);
+                state(|s| s.typing = true);
                 // Opened from the keyboard: it starts inside.
                 if state(|s| s.keyboard).unwrap_or(false) {
                     state(|s| {
