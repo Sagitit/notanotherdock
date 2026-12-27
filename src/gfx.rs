@@ -81,6 +81,41 @@ thread_local! {
     static MIRRORED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Which edge a window counts its mouse and client coordinates from.
+pub fn lay_out(hwnd: HWND, mirrored: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_LAYOUTRTL};
+    unsafe {
+        let now = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let bit = WS_EX_LAYOUTRTL.0 as isize;
+        let want = if mirrored { now | bit } else { now & !bit };
+        if want != now {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+        }
+    }
+}
+
+fn turn(outer: &ContainerVisual, mirrored: bool) -> Result<()> {
+    outer.SetRelativeOffsetAdjustment(v3(if mirrored { 1.0 } else { 0.0 }, 0.0, 0.0))?;
+    outer.SetScale(v3(if mirrored { -1.0 } else { 1.0 }, 1.0, 1.0))
+}
+
+thread_local! {
+    /// Every window drawn by `Gfx`, to turn when the language changes while it's up.
+    static WINDOWS_MADE: std::cell::RefCell<Vec<(isize, ContainerVisual)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The language changed: the windows that are already up change sides to match.
+/// (A side dock puts itself back when it's rebuilt.)
+pub fn language_changed() {
+    WINDOWS_MADE.with_borrow(|all| {
+        for (hwnd, outer) in all {
+            let hwnd = HWND(*hwnd as *mut _);
+            lay_out(hwnd, crate::lang::rtl());
+            let _ = turn(outer, crate::lang::rtl());
+        }
+    });
+}
+
 pub fn is_mirrored(hwnd: HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, WS_EX_LAYOUTRTL};
     unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYOUTRTL.0 as isize != 0 }
@@ -101,6 +136,11 @@ pub fn local_x(hwnd: HWND, window: &RECT, x: i32) -> i32 {
 pub struct Plain(bool);
 
 impl Plain {
+    /// For a picture that's turned over afterwards in Arabic: its words are drawn turned.
+    pub fn as_the_language() -> Plain {
+        Plain(MIRRORED.replace(crate::lang::rtl()))
+    }
+
     pub fn new() -> Plain {
         Plain(MIRRORED.replace(false))
     }
@@ -172,10 +212,15 @@ impl Upright for ID2D1DeviceContext {
 /// Text formats that read the way the language does.
 pub trait Formats {
     #[allow(clippy::too_many_arguments)]
+    unsafe fn text_layout(&self, text: &[u16], format: &IDWriteTextFormat, width: f32, height: f32) -> Result<IDWriteTextLayout>;
     unsafe fn text_format<F: windows::core::Param<IDWriteFontCollection>>(&self, family: PCWSTR, collection: F, weight: DWRITE_FONT_WEIGHT, style: DWRITE_FONT_STYLE, stretch: DWRITE_FONT_STRETCH, size: f32, locale: PCWSTR) -> Result<IDWriteTextFormat>;
 }
 
 impl Formats for IDWriteFactory {
+    unsafe fn text_layout(&self, text: &[u16], format: &IDWriteTextFormat, width: f32, height: f32) -> Result<IDWriteTextLayout> {
+        unsafe { self.CreateTextLayout(&in_order(text), format, width, height) }
+    }
+
     unsafe fn text_format<F: windows::core::Param<IDWriteFontCollection>>(&self, family: PCWSTR, collection: F, weight: DWRITE_FONT_WEIGHT, style: DWRITE_FONT_STYLE, stretch: DWRITE_FONT_STRETCH, size: f32, locale: PCWSTR) -> Result<IDWriteTextFormat> {
         unsafe {
             let format = self.CreateTextFormat(family, collection, weight, style, stretch, size, locale)?;
@@ -264,17 +309,8 @@ impl Gfx {
     /// counts the mouse and its client coordinates from the right edge to match. Text and
     /// pictures are drawn flipped about their own middles (see `Upright`), so they read right.
     pub fn set_mirrored(&self, mirrored: bool) -> Result<()> {
-        use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_LAYOUTRTL};
-        unsafe {
-            let now = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
-            let bit = WS_EX_LAYOUTRTL.0 as isize;
-            let want = if mirrored { now | bit } else { now & !bit };
-            if want != now {
-                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, want);
-            }
-        }
-        self.outer.SetRelativeOffsetAdjustment(v3(if mirrored { 1.0 } else { 0.0 }, 0.0, 0.0))?;
-        self.outer.SetScale(v3(if mirrored { -1.0 } else { 1.0 }, 1.0, 1.0))
+        lay_out(self.hwnd, mirrored);
+        turn(&self.outer, mirrored)
     }
 
     pub fn mirrored(&self) -> bool {
@@ -316,6 +352,10 @@ impl Gfx {
             target.SetRoot(&outer)?;
             let gfx = Gfx { compositor, root, hwnd, engine: engine.clone(), outer, _target: target };
             gfx.set_mirrored(crate::lang::rtl())?;
+            WINDOWS_MADE.with_borrow_mut(|all| {
+                all.retain(|w| windows::Win32::UI::WindowsAndMessaging::IsWindow(HWND(w.0 as *mut _)).as_bool() && w.0 != hwnd.0 as isize);
+                all.push((hwnd.0 as isize, gfx.outer.clone()));
+            });
             Ok(gfx)
         }
     }
@@ -1364,7 +1404,7 @@ impl Gfx {
                 crate::lang::locale(),
             )?;
             let wide: Vec<u16> = text.encode_utf16().collect();
-            let layout = self.engine.dwrite.CreateTextLayout(&wide, &format, 2000.0, 200.0)?;
+            let layout = self.engine.dwrite.text_layout(&wide, &format, 2000.0, 200.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m)?;
             let (padx, pady) = (10.0 * scale, 5.0 * scale);
@@ -1467,7 +1507,7 @@ impl Gfx {
         unsafe {
             let f = self.engine.dwrite.text_format(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
             let wide: Vec<u16> = text.encode_utf16().collect();
-            let layout = self.engine.dwrite.CreateTextLayout(&wide, &f, 2000.0, 200.0)?;
+            let layout = self.engine.dwrite.text_layout(&wide, &f, 2000.0, 200.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m)?;
             Ok((m.width, m.height))

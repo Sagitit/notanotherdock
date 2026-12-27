@@ -48,7 +48,7 @@ pub fn measure(ctx: &Ctx, t: &str, face: Face, size: f32) -> f32 {
     let Ok(f) = format(&dwrite, face, size) else { return 0.0 };
     let wide: Vec<u16> = t.encode_utf16().collect();
     unsafe {
-        let Ok(layout) = dwrite.CreateTextLayout(&wide, &f, 10_000.0, 1_000.0) else { return 0.0 };
+        let Ok(layout) = dwrite.text_layout(&wide, &f, 10_000.0, 1_000.0) else { return 0.0 };
         let mut m = DWRITE_TEXT_METRICS::default();
         let _ = layout.GetMetrics(&mut m);
         m.widthIncludingTrailingWhitespace
@@ -130,7 +130,7 @@ impl Paint<'_> {
         let f = format(&self.dwrite, face, size)?;
         let wide: Vec<u16> = t.encode_utf16().collect();
         unsafe {
-            let layout = self.dwrite.CreateTextLayout(&wide, &f, (right - x).max(1.0), size * 2.0)?;
+            let layout = self.dwrite.text_layout(&wide, &f, (right - x).max(1.0), size * 2.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m)?;
             let clip = D2D_RECT_F { left: self.ox + x, top: self.oy, right: self.ox + right, bottom: self.oy + self.h };

@@ -34,7 +34,10 @@ const BETWEEN: f32 = 4.0;
 const FOOT_GAP: f32 = 16.0;
 const FOOT_H: f32 = 24.0;
 const FOOT_END: f32 = 14.0;
-const EDIT_W: f32 = 96.0;
+/// (Other languages' words are longer.)
+fn edit_w() -> f32 {
+    if crate::lang::t("Edit Widgets") == "Edit Widgets" { 96.0 } else { 172.0 }
+}
 
 /// How tall a notification's card is with `lines` lines under its title.
 pub(super) fn card_h(lines: usize) -> f32 {
@@ -109,8 +112,8 @@ impl Calendar {
             // (Only the other look has these.)
             Hit::Settings | Hit::Prev | Hit::Next | Hit::Day(_) => r(0.0, 0.0, 0.0, 0.0),
             Hit::ClearAll => r(W - SIDE - SMALL, HEAD_Y - SMALL / 2.0, SMALL, SMALL),
-            Hit::Edit => r((W - EDIT_W - 9.0 - FOOT_H) / 2.0, foot, EDIT_W, FOOT_H),
-            Hit::Close => r((W + EDIT_W + 9.0 - FOOT_H) / 2.0, foot, FOOT_H, FOOT_H),
+            Hit::Edit => r((W - edit_w() - 9.0 - FOOT_H) / 2.0, foot, edit_w(), FOOT_H),
+            Hit::Close => r((W + edit_w() + 9.0 - FOOT_H) / 2.0, foot, FOOT_H, FOOT_H),
             Hit::More | Hit::Notifications => {
                 let (n, _) = self.cards();
                 if self.notes_allowed && n > 0 {
@@ -131,7 +134,7 @@ impl Calendar {
             unsafe {
                 let fmt = self.format(w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, 13.0 * s, false)?;
                 let wide: Vec<u16> = t.encode_utf16().collect();
-                let l = self.dwrite.CreateTextLayout(&wide, &fmt, width, height)?;
+                let l = self.dwrite.text_layout(&wide, &fmt, width, height)?;
                 l.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
                 l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
                 l.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, LINE_H * s, LINE_H * 0.79 * s)?;

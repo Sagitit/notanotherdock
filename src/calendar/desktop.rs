@@ -79,6 +79,7 @@ impl Canvas {
         let mut pixels = vec![0u8; (w * h * 4) as usize];
         unsafe {
             let (bitmap, ctx) = self.surface(w, h)?;
+            let _words = crate::gfx::Plain::as_the_language();
             ctx.BeginDraw();
             ctx.Clear(None);
             ctx.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(off, off));
@@ -165,6 +166,7 @@ impl Layers {
                 ctx.PopAxisAlignedClip();
             }
             ctx.SetTransform(&Matrix3x2::translation(room, room));
+            let _words = crate::gfx::Plain::as_the_language();
             let pen = Pen { ctx, dwrite: &canvas.dwrite, s, dark: self.dark, accent: self.accent };
             let drawn = draw_layer(&pen, self.look, facts, self.key.2, moving, Layer::Moving, &mut Vec::new());
             ctx.SetTransform(&Matrix3x2::identity());
@@ -237,7 +239,9 @@ fn behind(pen: &Pen, wall: &Wall, at: POINT, r: D2D_RECT_F, round: f32) -> Resul
         let brush = pen.ctx.CreateBitmapBrush(&bitmap, Some(&props), None)?;
         // (The picture covers the whole screen; the card shows what's right behind it.)
         let (sx, sy) = ((mon.right - mon.left) as f32 / p.w as f32, (mon.bottom - mon.top) as f32 / p.h as f32);
-        brush.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: (mon.left - at.x) as f32, M32: (mon.top - at.y) as f32 });
+        // (A card that will be turned over gets the wallpaper turned over first.)
+        let (kx, x) = if crate::lang::rtl() { (-sx, (r.left + r.right) * pen.s - (mon.left - at.x) as f32) } else { (sx, (mon.left - at.x) as f32) };
+        brush.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: kx, M12: 0.0, M21: 0.0, M22: sy, M31: x, M32: (mon.top - at.y) as f32 });
         pen.fill(r, round, &brush.cast()?);
     }
     Ok(())
@@ -330,6 +334,16 @@ fn card(pen: &Pen, facts: &Facts, kind: Kind, size: Size, style: Style, glass: O
 
 /// Puts a picture (premultiplied BGRA) on a layered window at `at`.
 fn present(hwnd: HWND, pixels: &[u8], w: i32, h: i32, at: POINT) {
+    // In Arabic the whole picture is turned over (its words were drawn turned, so they come out
+    // right), and the window counts the mouse from its right edge to match.
+    let turned: Vec<u8>;
+    let pixels = if crate::lang::rtl() && pixels.len() == (w * h * 4) as usize {
+        turned = pixels.chunks_exact(w as usize * 4).flat_map(|row| row.chunks_exact(4).rev().flatten().copied()).collect();
+        &turned[..]
+    } else {
+        pixels
+    };
+    crate::gfx::lay_out(hwnd, crate::lang::rtl());
     unsafe {
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(screen);
@@ -1380,7 +1394,7 @@ fn zone_at(cfg: &Config, at: POINT, kind: Kind) -> Zone {
     let bar = cfg.bar() && at.y < mon.top + (34.0 * s) as i32;
     if kind.widget().is_some() && (bar || on_dock(cfg, at, mon, s)) {
         Zone::Dock
-    } else if cfg.glass().liquid && (super::open_at().is_some_and(|r| unsafe { PtInRect(&r, at) }.as_bool()) || at.x > mon.right - (60.0 * s) as i32) {
+    } else if cfg.glass().liquid && (super::open_at().is_some_and(|r| unsafe { PtInRect(&r, at) }.as_bool()) || if crate::lang::rtl() { at.x < mon.left + (60.0 * s) as i32 } else { at.x > mon.right - (60.0 * s) as i32 }) {
         Zone::Center
     } else {
         Zone::Desktop
@@ -1416,7 +1430,7 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
         let hwnd = d.carry.as_ref().and_then(|c| c.zones.as_ref().map(|z| z.0)).or_else(|| window(WS_EX_TRANSPARENT | WS_EX_TOPMOST));
         let Some(hwnd) = hwnd else { return };
         let (w, h) = (mon.right - mon.left, mon.bottom - mon.top);
-        if let Ok(px) = d.canvas.picture(w, h, s, 0.0, |pen| draw_areas(pen, cfg, kind, zone, (w as f32 / s, h as f32 / s), D2D_RECT_F { left: (dock.left - mon.left) as f32 / s, top: (dock.top - mon.top) as f32 / s, right: (dock.right - mon.left) as f32 / s, bottom: h as f32 / s - 4.0 })) {
+        if let Ok(px) = d.canvas.picture(w, h, s, 0.0, |pen| draw_areas(pen, cfg, kind, zone, (w as f32 / s, h as f32 / s), D2D_RECT_F { left: if crate::lang::rtl() { (mon.right - dock.right) as f32 / s } else { (dock.left - mon.left) as f32 / s }, top: (dock.top - mon.top) as f32 / s, right: if crate::lang::rtl() { (mon.right - dock.left) as f32 / s } else { (dock.right - mon.left) as f32 / s }, bottom: h as f32 / s - 4.0 })) {
             present(hwnd, &px, w, h, POINT { x: mon.left, y: mon.top });
             // (Under the card from the first: over it for even a moment, it would blink.)
             if let Some(u) = d.carry.as_ref().and_then(|c| c.under) {
@@ -1729,7 +1743,8 @@ fn release(hwnd: HWND, cancel: bool) {
     if !press.moved {
         if !cancel {
             let p = cursor();
-            click(hwnd, (p.x - at.0) as f32 / s, (p.y - at.1) as f32 / s);
+            let across = if crate::lang::rtl() { at.0 + pixels_of(size, s).0 - p.x } else { p.x - at.0 };
+            click(hwnd, across as f32 / s, (p.y - at.1) as f32 / s);
         }
         return;
     }

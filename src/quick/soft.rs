@@ -204,13 +204,15 @@ pub(super) fn line_in(track: D2D_RECT_F, s: f32) -> D2D_RECT_F {
 /// The bottom row, centred: the battery (if there's one), choosing buttons, settings, power.
 pub(super) fn foot(which: Hit, top: f32, battery: bool) -> D2D_RECT_F {
     let b = if battery { 68.0 } else { 0.0 };
-    let all = b + 104.0 + 8.0 + PILL_H + 8.0 + PILL_H;
+    // (Other languages' words are longer: as wide as there's room for.)
+    let edit = if crate::lang::t("Edit Controls") == "Edit Controls" { 104.0 } else { (GRID - b - 16.0 - 2.0 * PILL_H).min(176.0) };
+    let all = b + edit + 8.0 + PILL_H + 8.0 + PILL_H;
     let x = SIDE + (GRID - all) / 2.0;
     let (l, w) = match which {
         Hit::Battery => (x, 60.0),
-        Hit::Edit => (x + b, 104.0),
-        Hit::Settings => (x + b + 112.0, PILL_H),
-        _ => (x + b + 112.0 + PILL_H + 8.0, PILL_H),
+        Hit::Edit => (x + b, edit),
+        Hit::Settings => (x + b + edit + 8.0, PILL_H),
+        _ => (x + b + edit + 8.0 + PILL_H + 8.0, PILL_H),
     };
     at(l, top + 4.0, w, PILL_H)
 }

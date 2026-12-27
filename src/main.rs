@@ -1304,6 +1304,7 @@ fn settle_taskbar() {
 
 /// The dock speaks another language: what is on screen is built again with its words.
 fn language_changed() {
+    gfx::language_changed();
     search::warm();
     crate::status::forget();
     for_each_dock(|d| d.rebuild());

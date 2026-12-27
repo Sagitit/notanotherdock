@@ -1173,7 +1173,7 @@ impl Menu {
         let run = || -> Result<f32> {
             let fmt = unsafe { self.dwrite.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, FONT, crate::lang::locale())? };
             let wide: Vec<u16> = txt.encode_utf16().collect();
-            let layout = unsafe { self.dwrite.CreateTextLayout(&wide, &fmt, 10_000.0, 100.0)? };
+            let layout = unsafe { self.dwrite.text_layout(&wide, &fmt, 10_000.0, 100.0)? };
             let mut m = DWRITE_TEXT_METRICS::default();
             unsafe { layout.GetMetrics(&mut m)? };
             Ok(m.widthIncludingTrailingWhitespace)

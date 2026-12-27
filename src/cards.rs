@@ -263,7 +263,7 @@ fn text_width(dwrite: &IDWriteFactory, t: &str, size: f32, weight: i32, large: b
     unsafe {
         let family = if large { w!("Segoe UI Variable Display") } else { w!("Segoe UI Variable Text") };
         let f = dwrite.text_format(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
-        let layout = dwrite.CreateTextLayout(&t.encode_utf16().collect::<Vec<u16>>(), &f, 9999.0, 99.0)?;
+        let layout = dwrite.text_layout(&t.encode_utf16().collect::<Vec<u16>>(), &f, 9999.0, 99.0)?;
         let mut m = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut m)?;
         Ok(m.widthIncludingTrailingWhitespace)

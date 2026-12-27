@@ -107,7 +107,7 @@ struct RowFormats<'a> {
 /// 125 % names moved a pixel up or down whenever the list was redrawn.
 unsafe fn draw_line(ctx: &ID2D1DeviceContext, dw: &IDWriteFactory, s: f32, text: &str, format: &IDWriteTextFormat, r: D2D_RECT_F, brush: &ID2D1SolidColorBrush) -> Result<()> {
     unsafe {
-        let layout = dw.CreateTextLayout(&text.encode_utf16().collect::<Vec<_>>(), format, ((r.right - r.left) * s).max(0.), ((r.bottom - r.top) * s).max(0.))?;
+        let layout = dw.text_layout(&text.encode_utf16().collect::<Vec<_>>(), format, ((r.right - r.left) * s).max(0.), ((r.bottom - r.top) * s).max(0.))?;
         let mut size = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut size)?;
         let mut line = [DWRITE_LINE_METRICS::default()];

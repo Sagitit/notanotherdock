@@ -16,4 +16,4 @@ jobs:
           rustup toolchain install 1.100.1-x86_64-pc-windows-gnu --profile minimal
           cargo +1.100.1-x86_64-pc-windows-gnu build --locked --release; if ($LASTEXITCODE) { exit 1 }
           pip install -q pillow uiautomation
-          python -u .film/shot.py target/release/not-another-dock.exe ar liquid pages
+          python -u .film/shot.py target/release/not-another-dock.exe ar,de liquid,board pages

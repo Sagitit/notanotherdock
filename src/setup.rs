@@ -798,7 +798,7 @@ impl Painter<'_> {
         unsafe {
             let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-            let Ok(layout) = self.dwrite.CreateTextLayout(&wide(text), f, width.max(1.0), 10_000.0) else { return 0.0 };
+            let Ok(layout) = self.dwrite.text_layout(&wide(text), f, width.max(1.0), 10_000.0) else { return 0.0 };
             let mut m = DWRITE_TEXT_METRICS::default();
             let _ = layout.GetMetrics(&mut m);
             m.height

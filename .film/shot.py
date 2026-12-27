@@ -3,6 +3,7 @@ import base64, ctypes as C, ctypes.wintypes as W, io, json, os, subprocess, sys,
 from PIL import Image, ImageGrab
 import uiautomation as auto
 auto.uiautomation.SetGlobalSearchTimeout(2)
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 exe = os.path.abspath(sys.argv[1]); langs = sys.argv[2].split(","); looks = sys.argv[3].split(","); pages = "pages" in sys.argv[4:]
 u = C.WinDLL("user32"); H = C.c_void_p; u.SetProcessDpiAwarenessContext(H(-4))
 u.FindWindowW.restype = H; u.GetForegroundWindow.restype = H
