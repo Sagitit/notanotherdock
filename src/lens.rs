@@ -395,6 +395,83 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
     waiting
 }
 
+/// A display's wallpaper on the graphics card, for glass drawn into a picture of one's own (the
+/// desktop's cards, which are pictures on their windows).
+pub struct Backdrop {
+    device: ID3D11Device,
+    texture: ID3D11Texture2D,
+}
+
+/// The wallpaper of the display `monitor` as it is, sharp. None without Liquid glass running.
+pub fn backdrop(monitor: RECT) -> Option<Backdrop> {
+    let device = crate::liquid::d3d()?;
+    // (Read on a thread of its own: it uses COM and waits on WinRT calls.)
+    let picture = std::thread::spawn(move || unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        let p = crate::mica::sharp(monitor).ok();
+        windows::Win32::System::Com::CoUninitialize();
+        p
+    })
+    .join()
+    .ok()??;
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: picture.w,
+        Height: picture.h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let data = D3D11_SUBRESOURCE_DATA { pSysMem: picture.pixels.as_ptr().cast(), SysMemPitch: picture.w * 4, SysMemSlicePitch: 0 };
+    let mut texture = None;
+    unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut texture)) }.ok()?;
+    Some(Backdrop { device, texture: texture? })
+}
+
+/// The glass of a card over `under` (x, y, width, height, display pixels) of `backdrop`, its
+/// corners `radius` px round: premultiplied BGRA, `width` by `height`.
+pub fn still(backdrop: &Backdrop, under: [i32; 4], radius: f32, s: f32, light: bool, mirrored: bool) -> Option<Vec<u8>> {
+    if FAILED.get() || under[2] < 4 || under[3] < 4 {
+        return None;
+    }
+    let look = Look { panels_light: light, ..LOOK.get() };
+    let mut o = optics(Kind::Card, look, radius, under[2] as f32, under[3] as f32, s);
+    // (The card's picture has its own shadow round it.)
+    o.shade[0] = 0.0;
+    let device = &backdrop.device;
+    let drawn = GPU.with(|g| -> Result<Vec<u8>> {
+        let mut g = g.borrow_mut();
+        if g.as_ref().is_none_or(|g| g.device != *device) {
+            *g = Some(Gpu::new(device).inspect_err(|_| FAILED.set(true))?);
+        }
+        let (out, (w, h)) = g.as_mut().ok_or_else(|| Error::from(E_FAIL))?.render(&backdrop.texture, under, 0, &o, s, mirrored)?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe {
+            out.texture.GetDesc(&mut desc);
+            (desc.Width, desc.Height, desc.Usage, desc.BindFlags, desc.CPUAccessFlags) = (w, h, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
+            let mut copy = None;
+            device.CreateTexture2D(&desc, None, Some(&mut copy))?;
+            let copy = copy.ok_or_else(|| Error::from(E_FAIL))?;
+            let ctx = device.GetImmediateContext()?;
+            let part = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
+            ctx.CopySubresourceRegion(&copy, 0, 0, 0, 0, &out.texture, 0, Some(&part));
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h as usize {
+                pixels.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w as usize * 4));
+            }
+            ctx.Unmap(&copy, 0);
+            Ok(pixels)
+        }
+    });
+    drawn.inspect_err(|e| crate::health::log(&format!("liquid glass: a card couldn't be drawn: {}", e.message()))).ok()
+}
+
 /// The graphics card's part: the shaders, and the textures they work in (grown as needed).
 struct Gpu {
     device: ID3D11Device,
@@ -637,6 +714,21 @@ fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [
         drawing.end()?;
         done
     }
+}
+
+/// The pop-up that opened last is over a pale backdrop.
+static POPUP_PALE: AtomicBool = AtomicBool::new(false);
+
+/// The open pop-ups are the light ones (see [`popup_over`]).
+pub fn popup_pale() -> bool {
+    POPUP_PALE.load(Ordering::Relaxed)
+}
+
+/// A pop-up is about to open with its panel at `panel` (screen pixels): light over a pale
+/// backdrop, and it stays as it opened, whatever moves behind it.
+pub fn popup_over(panel: RECT) {
+    let now = crate::liquid::brightness(panel).is_some_and(|b| b > PALE_ABOVE || (b > DARK_BELOW && pale()));
+    POPUP_PALE.store(now, Ordering::Relaxed);
 }
 
 /// How bright what's behind the dock is, to switch the glass between dark and light: see

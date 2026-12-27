@@ -325,7 +325,7 @@ impl Preview {
                 }
                 // Keep the tint in sync with the title and button colors.
                 let tint = c.CreateSpriteVisual()?;
-                tint.SetBrush(&c.CreateColorBrushWithColor(crate::gfx::panel_tint(crate::settings::panel_dark()))?)?;
+                tint.SetBrush(&c.CreateColorBrushWithColor(crate::gfx::panel_tint(crate::settings::popup_dark()))?)?;
                 tint.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
                 panel.Children()?.InsertAtTop(&tint)?;
                 // Contents of another size than the panel's now are cut at its edges.
@@ -482,6 +482,11 @@ impl Preview {
         let y = (panel_top - win_y) as f32;
         let x = crate::gfx::fit(anchor_x - w / 2.0, screen.left as f32 + 8.0 * s, screen.right as f32 - w - 8.0 * s) - win_x as f32;
         let x = x.round();
+        if !was_open {
+            let left = win_x + x as i32;
+            crate::lens::popup_over(RECT { left, top: panel_top, right: left + w as i32, bottom: panel_top + h as i32 });
+            self.round.retint();
+        }
 
         let c = self.gfx.compositor.clone();
         let old = self.current;
@@ -846,7 +851,7 @@ impl Preview {
     fn redraw(&self) {
         let tiles: Vec<CardTile> = self.tiles.iter().map(|t| CardTile { rect: t.rect, close: t.close, title: t.title.clone() }).collect();
         let layer = &self.layers[self.current];
-        let dark = crate::settings::panel_dark();
+        let dark = crate::settings::popup_dark();
         let color = if self.soft {
             let c = crate::settings::soft_accent(dark);
             let byte = |v: f32| (v * 255.0).round() as u8;

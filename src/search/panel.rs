@@ -567,7 +567,7 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         let panel = c.CreateContainerVisual().ok()?;
         let backdrop = c.CreateContainerVisual().ok()?;
         panel.Children().ok()?.InsertAtTop(&backdrop).ok()?;
-        let (dark, _) = crate::settings::theme();
+        let (dark, _) = crate::settings::popup_theme();
         if let Ok(host) = c.CreateHostBackdropBrush() {
             let blur = c.CreateSpriteVisual().ok()?;
             let _ = blur.SetBrush(&host);
@@ -1148,7 +1148,7 @@ impl DockSearch {
             shape.StartAnimation(&HSTRING::from("Size"), &inside)?;
             let radius = ((outer - edge) * self.s).clamp(0., size.Y.min(size.X) * 0.5);
             self.visuals.selection.SetSize(size)?;
-            let v = if crate::settings::theme().0 { 255 } else { 0 };
+            let v = if crate::settings::popup_theme().0 { 255 } else { 0 };
             for (visual, alpha) in [(&self.visuals.track,31),(&self.visuals.thumb,166)] {
                 rounded(visual,1.5*self.s,Color { A:alpha,R:v,G:v,B:v })?;
             }
@@ -1161,7 +1161,7 @@ impl DockSearch {
             let kids = self.visuals.selection.Children()?;
             kids.RemoveAll()?;
             let mark = c.CreateSpriteVisual()?;
-            let accent = crate::settings::theme().1;
+            let accent = crate::settings::popup_theme().1;
             let accent = Color {
                 A: 255,
                 R: (accent.r * 255.) as u8,
@@ -1244,7 +1244,7 @@ impl DockSearch {
         let line = self.cfg.search.floating && self.rows() > 0;
         self.visuals.divider.SetIsVisible(line)?;
         if line {
-            let ink = if crate::settings::theme().0 { 255 } else { 0 };
+            let ink = if crate::settings::popup_theme().0 { 255 } else { 0 };
             let color = Color { A: 26, R: ink, G: ink, B: ink };
             self.visuals.divider.SetBrush(&self.gfx.compositor.CreateColorBrushWithColor(color)?)?;
             self.visuals.divider.SetSize(v2((self.width - 36.) * self.s, self.s.round().max(1.)))?;
@@ -1257,7 +1257,7 @@ impl DockSearch {
         // Where the field starts, and where the results end (dock placement: the gap between).
         let results = self.result_height();
         let bar = if floating { 0. } else { results + self.lift() };
-        let dark = crate::settings::theme().0;
+        let dark = crate::settings::popup_theme().0;
         let ink = if dark { 1. } else { 0. };
         // Only rows move during a scroll. The track shares the fixed viewport.
         let overflow = self.list.hits.len().saturating_sub(self.list.capacity());

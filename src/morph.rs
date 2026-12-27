@@ -411,6 +411,10 @@ impl Stage {
     /// Returns true if the window moved: anything moving in it is then out of place, so call
     /// [`Stage::rest`].
     pub fn place(&mut self, hwnd: HWND, from: RECT, from_r: f32, panel: RECT, room: RECT, s: f32) -> bool {
+        // (Opening: Liquid glass looks at how pale it is where it'll be, before anything is drawn.)
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            crate::lens::popup_over(panel);
+        }
         // Room round it for the spring's give past the panel's size (about 3% of how far it
         // travels: more for tall menus).
         // Padding belongs to the reserved room. Changing it when notifications

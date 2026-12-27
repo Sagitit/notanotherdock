@@ -966,7 +966,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
         let gfx = Gfx::new(engine, hwnd).ok()?;
         let c = gfx.compositor.clone();
         let panel = c.CreateContainerVisual().ok()?;
-        let (dark, _) = crate::settings::theme();
+        let (dark, _) = crate::settings::popup_theme();
         if let Ok(backdrop) = c.CreateHostBackdropBrush() {
             let blur = c.CreateSpriteVisual().ok()?;
             let _ = blur.SetBrush(&backdrop);
@@ -1334,7 +1334,7 @@ impl Quick {
                 d.down = (d.down.0 + by.0, d.down.1 + by.1);
             }
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
-            let (dark, _) = crate::settings::theme();
+            let (dark, _) = crate::settings::popup_theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
             let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 1.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
             self.round.bare(self.soft);
@@ -2017,7 +2017,7 @@ impl Quick {
 
     fn paint_on(&self, surface: &CompositionDrawingSurface, controls: bool, only: Option<(Hit, Tile, D2D_RECT_F)>) -> Result<()> {
         let s = self.s;
-        let (dark, accent) = crate::settings::theme();
+        let (dark, accent) = crate::settings::popup_theme();
         // How round the tiles and buttons are.
         let (tile_r, button_r) = (4.0 * s, 4.0 * s);
         let ink = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };

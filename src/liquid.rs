@@ -108,6 +108,11 @@ pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
     Some(a)
 }
 
+/// The graphics card the glass is drawn with, once a dock captures.
+pub fn d3d() -> Option<ID3D11Device> {
+    D3D_DEVICE.with(|d| d.borrow().clone())
+}
+
 /// The drawing device pop-ups' copies and the lenses are drawn with, once a dock captures.
 pub fn graphics() -> Option<CompositionGraphicsDevice> {
     DEVICE.with(|d| d.borrow().clone())
@@ -438,26 +443,28 @@ impl Probe {
         Ok(())
     }
 
+    /// The small copy's pixels: at once, or `wait`ing for the graphics card.
+    fn read(&self, device: &ID3D11Device, wait: bool) -> Result<Vec<u8>> {
+        let (w, h) = self.small();
+        let Some((_, _, small)) = &self.copies else { return Err(Error::from(E_FAIL)) };
+        unsafe {
+            let ctx = device.GetImmediateContext()?;
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(small, 0, D3D11_MAP_READ, if wait { 0 } else { D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32 }, Some(&mut map))?;
+            let mut now = Vec::with_capacity(w * h * 4);
+            for y in 0..h {
+                now.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w * 4));
+            }
+            ctx.Unmap(small, 0);
+            Ok(now)
+        }
+    }
+
     /// What the look found: whether the picture differs from the one before, or `None` while
     /// the graphics card is still at it.
     fn answer(&mut self, device: &ID3D11Device) -> Option<bool> {
         let asked = self.asked?;
-        let (w, h) = self.small();
-        let read = (|| -> Result<Vec<u8>> {
-            let Some((_, _, small)) = &self.copies else { return Err(Error::from(E_FAIL)) };
-            unsafe {
-                let ctx = device.GetImmediateContext()?;
-                let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-                ctx.Map(small, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut map))?;
-                let mut now = Vec::with_capacity(w * h * 4);
-                for y in 0..h {
-                    now.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w * 4));
-                }
-                ctx.Unmap(small, 0);
-                Ok(now)
-            }
-        })();
-        match read {
+        match self.read(device, false) {
             Ok(now) => {
                 self.asked = None;
                 let differs = self.seen != now;
@@ -701,6 +708,53 @@ fn screen_texture(f: &Feed, device: &ID3D11Device) -> Option<ID3D11Texture2D> {
     unsafe { access.GetInterface::<ID3D11Texture2D>() }.ok()
 }
 
+/// The pixels of wallpaper picture `p` (of the display `monitor`) under `r` (screen pixels), a
+/// few of them.
+fn wall_pixels(p: &crate::mica::Picture, monitor: RECT, r: RECT) -> Vec<u8> {
+    let (sx, sy) = (p.w as f32 / (monitor.right - monitor.left).max(1) as f32, p.h as f32 / (monitor.bottom - monitor.top).max(1) as f32);
+    let mut seen = Vec::new();
+    for y in (r.top..r.bottom).step_by(8) {
+        for x in (r.left..r.right).step_by(8) {
+            let (px, py) = (((x - monitor.left) as f32 * sx) as i64, ((y - monitor.top) as f32 * sy) as i64);
+            if px >= 0 && py >= 0 && px < p.w as i64 && py < p.h as i64 {
+                let i = ((py * p.w as i64 + px) * 4) as usize;
+                if let Some(pixel) = p.pixels.get(i..i + 4) {
+                    seen.extend_from_slice(pixel);
+                }
+            }
+        }
+    }
+    seen
+}
+
+/// How bright what's on the screen is at `r` (screen pixels), 0 to 1: looked at once, for a
+/// pop-up about to open there. None without Liquid glass's copy of that display.
+pub fn brightness(r: RECT) -> Option<f32> {
+    let centre = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    FEEDS.with(|all| {
+        all.borrow().iter().find_map(|feed| {
+            let f = feed.try_borrow().ok()?;
+            let m = f.monitor;
+            if !(m.left..m.right).contains(&centre.0) || !(m.top..m.bottom).contains(&centre.1) {
+                return None;
+            }
+            if let Some(wall) = &f.wall {
+                return crate::lens::brightness(&wall_pixels(wall.read.get()?.as_ref()?, m, r));
+            }
+            let device = D3D_DEVICE.with(|d| d.borrow().clone())?;
+            let screen = screen_texture(&f, &device)?;
+            let area = RECT { left: r.left.max(m.left) - m.left, top: r.top.max(m.top) - m.top, right: r.right.min(m.right) - m.left, bottom: r.bottom.min(m.bottom) - m.top };
+            if area.right - area.left < 8 || area.bottom - area.top < 8 {
+                return None;
+            }
+            let mut probe = Probe { area, ..Default::default() };
+            probe.ask(&device, &screen).ok()?;
+            // (Waited for: once, as something opens.)
+            crate::lens::brightness(&probe.read(&device, true).ok()?)
+        })
+    })
+}
+
 /// Tells the lenses how bright what's behind the main dock is (see `lens::judge`). True while
 /// it's worth another look soon.
 fn judge(f: &Feed, feed: &std::rc::Rc<std::cell::RefCell<Feed>>) -> bool {
@@ -710,20 +764,8 @@ fn judge(f: &Feed, feed: &std::rc::Rc<std::cell::RefCell<Feed>>) -> bool {
     let brightness = match &f.wall {
         Some(wall) => dock_rects(HWND(f.hwnd as *mut _), f.s).and_then(|(window, shown)| {
             // (The lower part of what shows: where the dock itself rests.)
-            let p = wall.read.get()?.as_ref()?;
             let low = RECT { top: shown.top.max(window.bottom - (90.0 * f.s) as i32), ..shown };
-            let (sx, sy) = (p.w as f32 / (f.monitor.right - f.monitor.left) as f32, p.h as f32 / (f.monitor.bottom - f.monitor.top) as f32);
-            let mut seen = Vec::new();
-            for y in (low.top..low.bottom).step_by(8) {
-                for x in (low.left..low.right).step_by(8) {
-                    let (px, py) = (((x - f.monitor.left) as f32 * sx) as i64, ((y - f.monitor.top) as f32 * sy) as i64);
-                    if px >= 0 && py >= 0 && px < p.w as i64 && py < p.h as i64 {
-                        let i = ((py * p.w as i64 + px) * 4) as usize;
-                        seen.extend_from_slice(p.pixels.get(i..i + 4)?);
-                    }
-                }
-            }
-            crate::lens::brightness(&seen)
+            crate::lens::brightness(&wall_pixels(wall.read.get()?.as_ref()?, f.monitor, low))
         }),
         None => f.probes.get(&f.hwnd).filter(|p| p.asked.is_none()).and_then(|p| crate::lens::brightness(&p.seen)),
     };

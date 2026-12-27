@@ -737,9 +737,9 @@ impl Config {
         self.glass_over(crate::lens::pale())
     }
 
-    /// The glass as the settings and Windows have it, whatever is behind (for pop-ups).
+    /// The same for the pop-ups, which look at what's behind them as they open.
     pub fn glass_themed(&self) -> Glass {
-        self.glass_over(false)
+        self.glass_over(crate::lens::popup_pale())
     }
 
     fn glass_over(&self, pale: bool) -> Glass {

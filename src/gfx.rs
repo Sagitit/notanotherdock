@@ -457,7 +457,7 @@ impl Gfx {
             let format = self.preview_text(w!("Segoe UI Variable Text"), title_pt * s, if title_bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL })?;
             let ellipsis = self.engine.dwrite.CreateEllipsisTrimmingSign(&format)?;
             format.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, &ellipsis)?;
-            let ink = preview_ink(crate::settings::panel_dark(), white);
+            let ink = preview_ink(crate::settings::popup_dark(), white);
             let text = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink, g: ink, b: ink, a: 1.0 }, None)?;
             for t in tiles {
                 let [l, _, r, _] = t.rect;
@@ -497,7 +497,7 @@ impl Gfx {
                 ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush(0.769, 0.169, 0.110, 1.0)?);
             }
             let format = self.preview_text(w!("Segoe Fluent Icons"), 10.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
-            let ink = preview_ink(crate::settings::panel_dark(), red);
+            let ink = preview_ink(crate::settings::popup_dark(), red);
             let glyph: Vec<u16> = "\u{E8BB}".encode_utf16().collect();
             ctx.say(&glyph, &format, &rect, &brush(ink, ink, ink, if red { 1.0 } else { 0.786 })?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
             Ok(())
@@ -3724,7 +3724,7 @@ impl Rounded {
 
     /// Gives the tint the colour that goes with the theme now.
     pub fn retint(&self) {
-        self.retint_with(panel_tint(crate::settings::panel_dark()));
+        self.retint_with(panel_tint(crate::settings::popup_dark()));
     }
 
     fn retint_with(&self, tint: Color) {
@@ -3772,7 +3772,7 @@ impl Rounded {
         let lens_key = area.as_ref().map(|a| std::rc::Rc::as_ptr(a) as usize).unwrap_or(0);
         // The tint follows the dock's glass type, so a switch in Settings (dark to acrylic, say)
         // reaches a pop-up that was made under the old one.
-        let tint = panel_tint_for(cfg, crate::settings::panel_dark());
+        let tint = panel_tint_for(cfg, crate::settings::popup_dark());
         let look = (r, thick, (edge.A, edge.R, edge.G, edge.B), liquid, (cfg.appearance.liquid_rim.round() as u32, cfg.appearance.liquid_bend.round() as u32), lens_key, (tint.A, tint.R, tint.G, tint.B), self.ground);
         if self.look == Some(look) {
             return Ok(());
