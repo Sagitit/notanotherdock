@@ -75,3 +75,13 @@ sub("src/quick.rs", "    fn render(&self) {\n", '''    fn render(&self) {
 # Every timer and frame message a dock window gets.
 sub("src/main.rs", "        WM_TIMER => {\n            let id = wp.0;\n            if id != TIMER_REGION {", '        WM_TIMER => {\n            let id = wp.0;\n            crate::health::perf(format_args!("timer{id} 0"));\n            if id != TIMER_REGION {')
 print("patched")
+sub("src/topbar.rs", "        self.parts = parts;\n", '''        self.parts = parts;
+        {
+            let m = self.monitor;
+            let _ = std::fs::write("D:\\\\bar.txt", self.parts.iter().filter_map(|(p, r)| if let Part::Widget(id) = p { Some(format!("{id:?}|{}|{}|{}|{}\\n", m.left + r.left as i32, m.top + r.top as i32, m.left + r.right as i32, m.top + r.bottom as i32)) } else { None }).collect::<String>());
+        }
+''')
+# What keeps Settings' frame clock going.
+sub("src/settings.rs", "        if !busy {\n            self.motion.frames.stop();", '''        crate::health::perf(format_args!("stick-{}{}{}{}{} {}", if walls_busy { "walls" } else { "" }, if self.navigation.flash.is_some() { "flash" } else { "" }, if self.motion.entered.is_some() { "entered" } else { "" }, if self.motion.shift.is_some() { "shift" } else { "" }, if self.input.auto.is_some() { "auto" } else { "" }, busy as u8));
+        if !busy {
+            self.motion.frames.stop();''')

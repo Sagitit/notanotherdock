@@ -95,6 +95,7 @@ def rest(which, name, secs=60, **more):
     except Exception: traceback.print_exc()
     stop(p)
 def startup(which):
+    open(cfgd + r"\run-without-installing.txt", "w").write("D:\\run\\before\\dockhunt.exe\nD:\\run\\after\\dockhunt.exe"); open(cfgd + r"\setup-done", "w").write("1")
     for i in range(3):
         fresh()
         json.dump(dict(base, **cfg_(**dict(look_of("color"), weather=True, stocks=True, resources=True, top_bar=True))), open(cfgd + r"\config.json", "w"))
@@ -134,6 +135,54 @@ def churn(which, rounds=40):
         time.sleep(30); print("Z PERF", tag, "after resting 30s:", stats(p), flush=True)
     except Exception: traceback.print_exc()
     stop(p)
+def bar_film(which):
+    fresh()
+    if os.path.exists(r"D:\bar.txt"): os.remove(r"D:\bar.txt")
+    p = start(which, rf"D:\out\{which}bar", **cfg_(**dict(look_of("color"), stocks=True, stocks_symbols="AAPL, MSFT, NVDA", top_bar=True, bar_widgets={"stocks": "large"})))
+    try:
+        time.sleep(7)
+        l, t, r, b = [tuple(map(int, a[1:5])) for a in (x.split("|") for x in open(r"D:\bar.txt").read().split("\n")) if a[0] == "Stocks"][0]
+        y = (t + b) // 2; box = (max(0, l - 320), 0, min(1920, r + 120), 60)
+        u.SetCursorPos(l + 2, y); time.sleep(.6)
+        shots = []
+        def grab(secs):
+            t0 = time.time()
+            while time.time() - t0 < secs: shots.append(ImageGrab.grab(box)); time.sleep(.02)
+        u.mouse_event(2, 0, 0, 0, 0); x = l + 2
+        for step in (60, 120, 190, 260, 190, 120, 60, 0):
+            to = l + 2 + step
+            for k_ in range(1, 9):
+                u.SetCursorPos(x + (to - x) * k_ // 8, y); shots.append(ImageGrab.grab(box)); time.sleep(.015)
+            x = to; grab(.25)
+        u.mouse_event(4, 0, 0, 0, 0); grab(.6)
+        keep = shots[::2][:80]
+        w_, h_ = keep[0].size
+        sheet = Image.new("RGB", (w_ * 2, h_ * ((len(keep) + 1) // 2)), "white")
+        for i, f in enumerate(keep):
+            sheet.paste(f, ((i % 2) * w_, (i // 2) * h_)); ImageDraw.Draw(sheet).text(((i % 2) * w_ + 2, (i // 2) * h_ + h_ - 12), str(i), fill="red")
+        send(f"{which}-barfilm", sheet)
+    except Exception: traceback.print_exc()
+    stop(p)
+def settings_still(which, look):
+    fresh(); tag = f"{which} settings-{look}"
+    p = start(which, rf"D:\out\{which}set", **cfg_(**look_of(look)))
+    try:
+        subprocess.Popen([rf"D:\run\{which}\dockhunt.exe", "--settings"], env=dict(os.environ, TEMP=rf"D:\out\{which}set", TMP=rf"D:\out\{which}set")); time.sleep(4)
+        h = u.FindWindowW("HarborDockSettings", None); r = W.RECT(); u.GetWindowRect(H(h), C.byref(r))
+        move((r.left + 100, r.top + 194)); time.sleep(.3); click(); time.sleep(8)
+        move(((r.left + r.right) // 2 + 100, (r.top + r.bottom) // 2)); time.sleep(.5)
+        for i in range(40): u.mouse_event(0x800, 0, 0, C.c_int(-120 if (i // 15) % 2 == 0 else 120), 0); time.sleep(.03)
+        time.sleep(2); n0 = len(lines()); time.sleep(3)
+        by = {}
+        for l_ in lines()[n0:]:
+            a = l_.split()
+            if a[1].startswith("stick"): by[(a[1], a[2])] = by.get((a[1], a[2]), 0) + 1
+        print("Z PERF", tag, "settings steps in 3s of stillness:", by, flush=True)
+        send(f"{which}-settings", ImageGrab.grab((r.left, r.top, r.right, r.bottom)))
+    except Exception: traceback.print_exc()
+    stop(p)
+for w in WHICH: bar_film(w)
+for w in WHICH: settings_still(w, "board")
 for w in WHICH: startup(w)
 for w in WHICH:
     for look in ("color", "board"): stretch_stocks(w, look)
