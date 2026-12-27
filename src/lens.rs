@@ -468,7 +468,7 @@ pub struct Screen<'a> {
 
 /// A piece that just moved is drawn once it has stayed put this long, past the end of any glide
 /// (its picture goes with it meanwhile): drawing during a movement costs the screen a frame.
-const SETTLE: Duration = Duration::from_millis(300);
+const SETTLE: Duration = Duration::from_millis(100);
 
 /// Draws the pictures that are out of date, for the pieces on `screen`'s display: all of window
 /// `changed`'s (something changed behind it), and any that rest somewhere new. True while some

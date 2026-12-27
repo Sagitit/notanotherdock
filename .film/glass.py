@@ -46,11 +46,12 @@ def menu():
     u.mouse_event(8, 0, 0, 0, 0); u.mouse_event(16, 0, 0, 0, 0)
 def search():
     u.keybd_event(18, 0, 0, 0); key(32); u.keybd_event(18, 0, 2, 0)
-runs = [(w, b) for w, b in (("before", 40.0), ("full", 40.0), ("full", 3.0), ("full", 24.0)) if os.path.exists(rf"D:\run\{w}\dockhunt.exe")]
-for which, bend in runs:
-    u.SystemParametersInfoW(20, 0, r"D:\stripes.bmp", 3); time.sleep(1.5)
+# (The last: over an ordinary wallpaper, for the side by side picture.)
+runs = [r for r in (("before", 40.0, "stripes"), ("full", 40.0, "stripes"), ("full", 3.0, "stripes"), ("full", 24.0, "stripes"), ("full", 40.0, "wall")) if os.path.exists(rf"D:\run\{r[0]}\dockhunt.exe")]
+for which, bend, paper in runs:
+    u.SystemParametersInfoW(20, 0, rf"D:\{paper}.bmp", 3); time.sleep(1.5)
     p = start(which, rf"D:\out\gl{which}", **opts(liquid_bend=bend))
-    tag = f"{which}{int(bend)}" 
+    tag = f"{which}{int(bend)}" + ("wall" if paper == "wall" else "")
     u.SetCursorPos(960, 300); time.sleep(1.5)
     dock = ImageGrab.grab(DOCK).convert("RGB"); send(f"rest-{tag}", dock)
     # An app that isn't pinned opens: the dock widens.
@@ -73,7 +74,7 @@ for which, bend in runs:
     all_ = Image.new("RGB", (640 + 720 + 520 + 520 + 18, 1080 - 320), (255, 0, 255))
     x = 0
     for s in (shot_menu, shot_search, shot_quick, shot_note): all_.paste(s, (x, 0)); x += s.width + 6
-    send(f"four-{tag}", all_.resize((all_.width * 2 // 3, all_.height * 2 // 3)))
+    send(f"four-{tag}", all_ if paper == "wall" else all_.resize((all_.width * 2 // 3, all_.height * 2 // 3)))
     if bend == 40.0:
         r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", r".film\measure-glass.ps1", "-Seconds", "6", "-Name", "dockhunt"], capture_output=True, text=True, errors="replace")
         for line in (r.stdout + r.stderr).splitlines()[:20]: print("Z STAT cost", which, line)
