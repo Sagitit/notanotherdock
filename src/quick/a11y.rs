@@ -183,12 +183,14 @@ impl Quick {
     }
 
     fn a11y_move(&mut self, item: Item, dx: i32, dy: i32) {
+        if !self.soft && self.resizing.is_some() {
+            return;
+        }
         if self.soft {
             let Some((_, col, row)) = self.places().into_iter().find(|x| x.0 == item) else { return };
             let (col, row) = ((col as i32 + dx).max(0) as usize, (row as i32 + dy).max(0) as usize);
             // As a corner being pulled holds it in place: the others make room.
-            let panel = self.stage.panel();
-            self.resizing = Some(Resize { item, col, row, grab: (0.0, 0.0), at: (0.0, 0.0), pull: (0.0, 0.0), start: D2D_RECT_F::default(), top: panel.top, tall: panel.bottom - panel.top });
+            self.resizing = Some(Resize { item, col, row, grab: (0.0, 0.0), at: (0.0, 0.0), pull: (0.0, 0.0), start: D2D_RECT_F::default(), rows: self.soft_rows() });
             let places = self.places();
             self.move_tiles(|q| {
                 q.resizing = None;
@@ -207,15 +209,15 @@ impl Quick {
     }
 
     fn a11y_resize(&mut self, item: Item, by: i32) {
-        if !self.soft {
+        let (r, now) = self.button(item);
+        if r.right <= r.left || (!self.soft && (self.resizing.is_some() || self.drag.is_some())) {
             return;
         }
-        let Some(now) = self.items().into_iter().find(|x| x.0 == item).map(|x| x.1) else { return };
         let sizes = item.sizes();
         let i = sizes.iter().position(|&s| s == now).unwrap_or(0) as i32;
         let to = sizes[(i + by).clamp(0, sizes.len() as i32 - 1) as usize];
         if to != now {
-            self.move_tiles(|q| q.arranged.set(item, to));
+            self.move_tiles(|q| q.set_size(item, to));
             self.keep();
         }
     }
