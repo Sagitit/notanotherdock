@@ -27,7 +27,7 @@ fn nodes(hwnd: HWND) -> Option<Vec<Node>> {
         let rect = RECT { left: c.at.0, top: c.at.1, right: c.at.0 + w, bottom: c.at.1 + h };
         let node = Node::new(a11y::id(CARD, c.kind.name()), Role::Button, c.kind.name(), rect)
             .help(c.size.name())
-            .round(ROUND * c.s);
+            .round(if Style::of(&d.cfg).look.is_some() { crate::cards::win::desk::CORNER } else { ROUND } * c.s);
         Some(vec![node])
     })?
 }

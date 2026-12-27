@@ -101,11 +101,12 @@ impl Quick {
         if !self.open {
             return Vec::new();
         }
-        self.a11y_hits()
+        let mut nodes: Vec<Node> = self.a11y_hits()
             .into_iter()
             .map(|hit| {
                 let rect = self.screen(self.rect(hit));
-                let round = (rect.bottom - rect.top).min(rect.right - rect.left) as f32 / if self.soft { 2.0 } else { 6.0 };
+                // As it's drawn: circles and pills, less round when two places tall.
+                let round = if self.soft { soft::corner(self.rect(hit), self.s) } else { 4.0 * self.s };
                 let key = self.a11y_key(hit);
                 let node = |role, name: String| Node::new(key, role, name, rect).round(round);
                 match hit {
@@ -135,7 +136,8 @@ impl Quick {
                     Hit::Icon(sl) => match sl {
                         Slider::Volume => node(Role::Toggle, crate::lang::t(words::MUTE).into()).on(self.volume.is_some_and(|v| v.1)),
                         Slider::Mic => node(Role::Toggle, crate::lang::t(words::MUTE_MIC).into()).on(self.mic.is_some_and(|v| v.1)),
-                        Slider::Brightness(_) => node(Role::Button, crate::lang::t(words::DISPLAY_SETTINGS).into()),
+                        // (One for each screen: each says whose it is.)
+                        Slider::Brightness(_) => node(Role::Button, format!("{}, {}", self.slider_name(sl), crate::lang::t(words::DISPLAY_SETTINGS))),
                     },
                     Hit::Track(sl) => {
                         let now = (self.value(sl) * 100.0).round() as f64;
@@ -161,7 +163,23 @@ impl Quick {
                     Hit::Grip(_) => node(Role::Button, String::new()),
                 }
             })
-            .collect()
+            .collect();
+        if self.editing {
+            let none = if self.soft { self.spare_items().is_empty() } else { self.spares().is_empty() };
+            let name = match (self.soft, none) {
+                (true, true) => words::ALL_SHOWN,
+                (true, false) => words::ADD_CONTROL,
+                (false, true) => words::ALL_TILES,
+                (false, false) => words::ADD,
+            };
+            let p = self.stage.panel();
+            let top = self.add_y();
+            let rect = self.screen(D2D_RECT_F { left: 16.0 * self.s, top, right: (p.right - p.left) as f32 - 16.0 * self.s, bottom: top + 24.0 * self.s });
+            // Before the first of the ones it names.
+            let first = self.a11y_hits().iter().position(|h| matches!(h, Hit::Spare(_))).unwrap_or_else(|| self.a11y_hits().iter().position(|h| matches!(h, Hit::Icon(_) | Hit::Edit)).unwrap_or(nodes.len()));
+            nodes.insert(first.min(nodes.len()), Node::new(a11y::id(OTHER, "add"), Role::Text, name, rect).heading());
+        }
+        nodes
     }
 
     fn a11y_move(&mut self, item: Item, dx: i32, dy: i32) {
@@ -176,10 +194,12 @@ impl Quick {
                 q.settle(places);
             });
         } else {
+            // Among the ones on screen: hidden ones keep their turn.
+            let shown: Vec<Item> = self.visible_tiles().map(|(_, t)| Item::Tile(t)).collect();
             let mut order = self.order();
-            let Some(i) = order.iter().position(|&x| x == item) else { return };
-            let j = (i as i32 + dx + dy * 3).clamp(0, order.len() as i32 - 1) as usize;
-            order.swap(i, j);
+            if !swap_shown(&mut order, &shown, item, dx + dy * 3) {
+                return;
+            }
             self.move_tiles(|q| q.set_order(order));
         }
         self.keep();
@@ -198,6 +218,28 @@ impl Quick {
             self.keep();
         }
     }
+}
+
+/// Swaps `item` with the one `by` places along among those `shown`. False: nothing moved.
+fn swap_shown<T: Copy + PartialEq>(order: &mut [T], shown: &[T], item: T, by: i32) -> bool {
+    let Some(i) = shown.iter().position(|&x| x == item) else { return false };
+    let other = shown[(i as i32 + by).clamp(0, shown.len() as i32 - 1) as usize];
+    let at = |x: T| order.iter().position(|&o| o == x);
+    match (at(item), at(other)) {
+        (Some(a), Some(b)) if a != b => {
+            order.swap(a, b);
+            true
+        }
+        _ => false,
+    }
+}
+
+#[test]
+fn a_move_skips_what_isnt_shown() {
+    let mut order = ['p', 'a', 'h', 'b'];
+    assert!(swap_shown(&mut order, &['a', 'b'], 'a', 1));
+    assert_eq!(order, ['p', 'b', 'h', 'a']);
+    assert!(!swap_shown(&mut order, &['b', 'a'], 'b', -1));
 }
 
 fn item_name(item: Item) -> String {

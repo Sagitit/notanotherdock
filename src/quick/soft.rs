@@ -275,7 +275,7 @@ fn moved_by(r: D2D_RECT_F, x: f32, y: f32) -> D2D_RECT_F {
 }
 
 /// How round a control in `r` is (pixels): a circle or a pill, less so when two places tall.
-fn corner(r: D2D_RECT_F, s: f32) -> f32 {
+pub(super) fn corner(r: D2D_RECT_F, s: f32) -> f32 {
     ((r.bottom - r.top) / 2.0).min(if r.bottom - r.top > (CELL + 8.0) * s { TALL_ROUND * s } else { f32::MAX })
 }
 

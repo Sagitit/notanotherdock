@@ -67,6 +67,8 @@ impl Dock {
         };
         let plate = m.win_h - m.plate_h;
         let round = 8.0 * m.s;
+        // What stands on the dock's pills follows their corners.
+        let pill = ((self.cfg.layout.corner_radius * m.s).min(m.plate_h / 2.0) - 4.0 * m.s).max(round);
         let mut parts: Vec<(f32, Node, Part)> = Vec::new();
         for (i, it) in self.items.iter().enumerate() {
             let (Some(&c), Some(&s)) = (self.layout.centers.get(i), self.layout.scales.get(i)) else { continue };
@@ -106,7 +108,7 @@ impl Dock {
                     (title.to_string(), if tip.is_empty() { reading.join(", ") } else { tip })
                 };
                 let node = Node::new(a11y::id(WIDGET, (id.key(), z)), Role::Button, name, at(left + l, top, left + r, bottom))
-                    .value(value).round(round);
+                    .value(value).round(if zones > 1 { round } else { pill });
                 parts.push((left + l, node, Part::Widget(i, z)));
             }
         }
@@ -115,7 +117,7 @@ impl Dock {
                 let (l, r) = (self.layout.status_left + z[0], self.layout.status_left + z[1]);
                 let (key, name, value) = self.a11y_zone(i);
                 let node = Node::new(a11y::id(STATUS, key), Role::Button, name, at(l, plate + 4.0 * m.s, r, m.win_h - 4.0 * m.s))
-                    .value(value).round(round);
+                    .value(value).round(pill);
                 parts.push((l, node, Part::Status(i)));
             }
         }
@@ -177,19 +179,14 @@ impl Dock {
         if i >= order.len() {
             return;
         }
-        let to = i as i64 + by as i64;
-        let side = order[i].0;
-        if to >= 0 && to < order.len() as i64 && order[to as usize].0 == side {
-            order.swap(i, to as usize);
-        } else if (by > 0 && side == Strip::Left) || (by < 0 && side == Strip::Right) {
-            // Past the apps: to their other side.
-            order[i].0 = if side == Strip::Left { Strip::Right } else { Strip::Left };
-        } else {
+        if !step_widget(&mut order, i, by) {
             return;
         }
         let entries = crate::widgets::merge_order(&self.cfg.widgets.widget_order, &order);
         if self.edit_config(|c| c.widgets.widget_order = entries) {
             self.widgets_changed();
+            // (Only their order changed, which alone doesn't lay them out again.)
+            self.relayout_islands();
             a11y::announce(self.hwnd, if by < 0 { crate::lang::t(words::MOVED_BACK) } else { crate::lang::t(words::MOVED_ON) });
         }
     }
@@ -207,4 +204,42 @@ impl Dock {
             a11y::announce(self.hwnd, [crate::lang::t("Small"), crate::lang::t("Medium"), crate::lang::t("Large")][next]);
         }
     }
+}
+
+/// Moves widget `i` one place on screen (`by`: -1 left, 1 right). The ones before the apps are
+/// listed from the apps outwards, so their places run the other way. False: nothing moved.
+fn step_widget<T: Copy + PartialEq>(order: &mut Vec<(Strip, T)>, i: usize, by: i32) -> bool {
+    let (side, item) = order[i];
+    let same: Vec<usize> = (0..order.len()).filter(|&k| order[k].0 == side).collect();
+    let Some(at) = same.iter().position(|&k| k == i) else { return false };
+    let along = if side == Strip::Left { -by } else { by };
+    let to = at as i32 + along.signum();
+    if to >= same.len() as i32 {
+        return false;
+    }
+    if to >= 0 {
+        order.swap(i, same[to as usize]);
+        return true;
+    }
+    // Past the apps: next to them on their other side.
+    let other = if side == Strip::Left { Strip::Right } else { Strip::Left };
+    order.remove(i);
+    let first = order.iter().position(|x| x.0 == other).unwrap_or(order.len());
+    order.insert(first, (other, item));
+    true
+}
+
+#[test]
+fn a_widget_moves_the_way_the_arrow_points() {
+    use Strip::{Left, Right};
+    // On screen: b a | apps | c d
+    let mut order = vec![(Left, 'a'), (Left, 'b'), (Right, 'c'), (Right, 'd')];
+    assert!(step_widget(&mut order, 1, 1));
+    assert_eq!(order, [(Left, 'b'), (Left, 'a'), (Right, 'c'), (Right, 'd')]);
+    assert!(step_widget(&mut order, 0, 1));
+    assert_eq!(order, [(Left, 'a'), (Right, 'b'), (Right, 'c'), (Right, 'd')]);
+    assert!(step_widget(&mut order, 1, -1));
+    assert_eq!(order, [(Left, 'b'), (Left, 'a'), (Right, 'c'), (Right, 'd')]);
+    assert!(!step_widget(&mut order, 1, -1));
+    assert!(!step_widget(&mut order, 3, 1));
 }

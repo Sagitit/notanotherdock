@@ -64,6 +64,11 @@ pub const NEXT: &str = crate::lang::nt!("Next");
 pub const MUTE: &str = crate::lang::nt!("Mute sound");
 pub const MUTE_MIC: &str = crate::lang::nt!("Mute microphone");
 pub const DISPLAY_SETTINGS: &str = crate::lang::nt!("Display settings");
+/// The headings over what can be added to quick settings.
+pub const ADD_CONTROL: &str = crate::lang::nt!("Add a Control");
+pub const ADD: &str = crate::lang::nt!("Add");
+pub const ALL_SHOWN: &str = crate::lang::nt!("Every Control Is Shown");
+pub const ALL_TILES: &str = crate::lang::nt!("All tiles are shown");
 pub const CHOOSE_MIC: &str = crate::lang::nt!("Choose microphone");
 pub const CHOOSE_SPEAKERS: &str = crate::lang::nt!("Choose speakers");
 pub const DONE: &str = crate::lang::nt!("Done editing");
