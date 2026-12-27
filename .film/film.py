@@ -20,12 +20,22 @@ pins = [{"name": n, "path": W + p} for n, p in (("Explorer", r"\explorer.exe"), 
 base = json.load(open(r".film\config.json"))
 base.update(hide_taskbar=True, resources=False, status_area=True, window_previews=False, show_running_apps=True, magnification=1.35, glass_theme="dark", theme="dark", show_in_recordings=True, pinned=pins)
 APPS = {"charmap": W + r"\System32\charmap.exe", "notepad": W + r"\System32\notepad.exe", "wordpad": W + r"\System32\mspaint.exe"}
-BOX = (460, 960, 1460, 1080)
+BOX = (0, 960, 1920, 1080)
 def start(which, slow, **more):
     json.dump(dict(base, **more), open(cfgd + r"\config.json", "w"))
     open(cfgd + r"\run-without-installing.txt", "w").write("D:\\run\\before\\dockhunt.exe\nD:\\run\\after\\dockhunt.exe"); open(cfgd + r"\setup-done", "w").write("1")
     u.SetCursorPos(960, 400)
     p = subprocess.Popen([rf"D:\run\{which}\dockhunt.exe"], env=dict(os.environ, HARBOR_LIQUID_TEST="1", ICON_SLOW=str(slow))); time.sleep(12); return p
+def pills(im):
+    # Every piece of glass in the row: where the plain wallpaper stops and starts again.
+    w, h = im.size; px = im.load(); bg = px[2, 8]; y = h - 34; out = []; a = None
+    for x in range(w):
+        on = sum(abs(p - q) for p, q in zip(px[x, y], bg)) > 24
+        if on and a is None: a = x
+        if not on and a is not None:
+            if x - a > 12: out.append((a, x - 1))
+            a = None
+    return out
 def row(im):
     # The ends of the dock: the first and last columns that aren't plain wallpaper, half way up it.
     w, h = im.size; px = im.load(); bg = px[2, 8]; y = h - 34
@@ -43,8 +53,8 @@ def filmed(name, act, seconds):
     print(f"== {name}: {len(got)} pictures in {got[-1][0] - got[0][0]:.1f} s, {len(keep)} different")
     last = None
     for t1, im in keep:
-        r = row(im)
-        if r != last: print(f"   {int((t1 - t0) * 1000):5d} ms  dock {r[0]}-{r[1]}" + (f"  moved {r[0] - last[0]:+d} {r[1] - last[1]:+d}" if last else "")); last = r
+        r = pills(im)
+        if r != last: print(f"   {int((t1 - t0) * 1000):5d} ms  " + " ".join(f"{p}-{q}" for p, q in r)); last = r
     os.makedirs(rf"D:\film\{name}", exist_ok=True)
     for t1, im in keep: im.save(rf"D:\film\{name}\{int((t1 - t0) * 1000) + 1000:06d}.png")
     # A film at 60 a second, true to time.
@@ -60,24 +70,26 @@ def quiet():
     s = subprocess.STARTUPINFO(); s.dwFlags = 1; s.wShowWindow = 4; return s
 def close(ps):
     for p in ps: subprocess.run(["taskkill", "/PID", str(p.pid)], capture_output=True)
-for slow in (0, 350):
+more_pins = pins + [{"name": n, "path": W + rf"\\System32\\{n}.exe"} for n in ("cmd", "write", "msinfo32", "dfrgui", "cleanmgr", "control", "osk", "magnify", "perfmon", "resmon")]
+WIDE = {"resources": 230.0, "stocks": 220.0, "weather": 220.0}
+KINDS = {"roomy": dict(pinned=pins, widget_widths={"resources": 93.0, "stocks": 73.0, "weather": 151.0}), "crowded": dict(pinned=more_pins, widget_widths=WIDE)}
+for kind, extra in KINDS.items():
     for which in ("before", "after"):
-        d = start(which, slow); live = []
+        d = start(which, 0, magnification=1.25, magnify_range=1.75, resources=True, stocks=True, weather=True, weather_city="London", widget_priority=["weather", "resources", "stocks"],
+                  widget_order=["left:resources", "left:stocks", "left:weather"], **extra); live = []
         try:
-            tag = f"{which}-{slow}ms"
-            filmed(tag + "-1open", lambda: live.append(launch("charmap")), 3)
-            filmed(tag + "-2close", lambda: close(live), 2.5); live.clear()
-            filmed(tag + "-3again", lambda: live.append(launch("charmap")), 3)
-            filmed(tag + "-4two", lambda: live.extend([launch("notepad"), launch("wordpad")]), 4)
-            filmed(tag + "-5closeall", lambda: close(live), 3); live.clear()
-            # The pointer resting on the dock, as after choosing "Close" in its menu.
+            time.sleep(6); tag = f"{kind}-{which}"
             live.append(launch("charmap")); time.sleep(3)
-            u.SetCursorPos(900, 1038); u.mouse_event(1, 1, 0, 0, 0); time.sleep(1.2)
-            filmed(tag + "-6closehover", lambda: close(live), 2.5); live.clear()
-            filmed(tag + "-7openhover", lambda: live.append(launch("charmap")), 3)
-            def nudge():
-                close(live)
-                for k in range(40): time.sleep(.03); u.SetCursorPos(900 + k % 2, 1038)
-            filmed(tag + "-8closemoving", nudge, 1.5); live.clear()
+            filmed(tag + "-1closeaway", lambda: close(live), 2); live.clear()
+            live.extend([launch("charmap"), launch("wordpad"), launch("notepad")]); time.sleep(5)
+            filmed(tag + "-2threeaway", lambda: close(live), 3); live.clear()
+            for spot, x in (("middle", 960), ("left", 830), ("right", 1080)):
+                live.append(launch("charmap")); time.sleep(3)
+                u.SetCursorPos(x, 1038); u.mouse_event(1, 1, 0, 0, 0); time.sleep(1.2)
+                filmed(f"{tag}-3hover{spot}", lambda: close(live), 2); live.clear()
+            # The pointer leaves for the window's own cross just as it closes.
+            live.append(launch("charmap")); time.sleep(3); u.SetCursorPos(960, 1038); u.mouse_event(1, 1, 0, 0, 0); time.sleep(1.2)
+            def off(): close(live); time.sleep(.12); u.SetCursorPos(960, 300)
+            filmed(tag + "-4leaving", off, 2); live.clear()
         except Exception: traceback.print_exc()
         close(live); print("alive", d.poll() is None, flush=True); subprocess.run(["taskkill", "/F", "/PID", str(d.pid)], capture_output=True); time.sleep(2)
