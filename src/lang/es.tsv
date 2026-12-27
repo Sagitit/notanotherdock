@@ -226,17 +226,11 @@ Flyouts	Flotantes
 Tiles	Mosaicos
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	La configuración cambió en otro lugar. Se volvió a cargar el archivo. Repite el cambio.
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock no pudo guardar la configuración.\n\n{}\n{error}
-Settings...	Configuración...
 Auto-hide dock	Ocultar el Dock automáticamente
 Only hide when a window is in the way	Ocultar solo si una ventana estorba
 Glyph colour	Color del glifo
 Hide Windows taskbar	Ocultar la barra de tareas de Windows
-Show window previews	Mostrar vistas previas de ventanas
 End task	Finalizar tarea
-Magic-lamp minimize effect	Efecto de lámpara mágica al minimizar
-Show clock and tray	Mostrar reloj y bandeja
-Animation effects	Efectos de animación
-Show dock on	Mostrar el Dock en
 Keep in dock	Mantener en el Dock
 Recycle Bin	Papelera de reciclaje
 Remove	Quitar

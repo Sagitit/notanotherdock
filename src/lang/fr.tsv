@@ -226,17 +226,11 @@ Flyouts	Menus volants
 Tiles	Vignettes
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	Les paramètres ont changé ailleurs. Fichier rechargé. Veuillez refaire votre modification.
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock n’a pas pu enregistrer les paramètres.\n\n{}\n{error}
-Settings...	Paramètres...
 Auto-hide dock	Masquer automatiquement le Dock
 Only hide when a window is in the way	Masquer seulement si une fenêtre gêne
 Glyph colour	Couleur du symbole
 Hide Windows taskbar	Masquer la barre des tâches Windows
-Show window previews	Afficher les aperçus des fenêtres
 End task	Fin de tâche
-Magic-lamp minimize effect	Effet lampe magique à la réduction
-Show clock and tray	Afficher l’horloge et la zone de notification
-Animation effects	Effets d’animation
-Show dock on	Afficher le Dock sur
 Keep in dock	Garder dans le Dock
 Recycle Bin	Corbeille
 Remove	Supprimer
