@@ -622,6 +622,9 @@ struct Quick {
     /// (Soft look.) The sizes chosen, and where what's playing is.
     arranged: crate::tiles::Layout,
     resizing: Option<Resize>,
+    /// A corner was just let go: it's all drawn until everything has arrived, so that the words
+    /// go on moving with the control rather than fade from one form to the other.
+    settling: bool,
     /// The control whose size menu was asked for.
     menu_item: Option<Item>,
     /// What's moving after a click or a change, and what each symbol showed last.
@@ -1050,6 +1053,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             soft: false,
             arranged: crate::tiles::Layout::default(),
             resizing: None,
+            settling: false,
             menu_item: None,
             moves_on: RefCell::default(),
             shown: RefCell::default(),
@@ -1614,6 +1618,7 @@ impl Quick {
     fn finish_moves(&mut self) {
         self.moves.clear();
         self.move_anim = None;
+        self.settling = false;
         self.returning = None;
         self.hold = 0.0;
         self.low_from = 0.0;
@@ -1736,7 +1741,7 @@ impl Quick {
             held.pull = pull;
         }
         let from = soft::cell((held.col, held.row), Size::Small);
-        let size = soft::pulled(held.item, p, (from.left, from.top), held.col, now);
+        let size = soft::pulled(held.item, p, (from.left, from.top), held.col, now, soft::ROOM);
         if size != now {
             // The others make room as it nears the next size.
             self.move_tiles(|q| q.arranged.set(held.item, size));
@@ -1747,14 +1752,17 @@ impl Quick {
 
     /// The corner is let go: the order follows where everything is now.
     fn end_resize(&mut self) -> bool {
-        if self.resizing.is_none() {
-            return false;
-        }
-        let places = self.places();
+        let Some(held) = self.resizing else { return false };
+        let from = soft::cell((held.col, held.row), Size::Small);
+        let p = (held.grab.0 + held.pull.0, held.grab.1 + held.pull.1);
+        let size = soft::pulled(held.item, p, (from.left, from.top), held.col, self.place_of(held.item).1, soft::NEAREST);
         // It glides to its size from where the corner was let go.
         self.dropped = self.tile_rects().into_iter().find(|x| Some(x.0) == self.resizing.map(|r| r.item)).map(|x| (x.0, self.pulled_rect(x.0, x.1)));
         self.move_tiles(|q| {
+            q.arranged.set(held.item, size);
+            let places = q.places();
             q.resizing = None;
+            q.settling = true;
             q.settle(places);
         });
         self.keep();
@@ -2015,7 +2023,7 @@ impl Quick {
     /// changed (and the size of one being resized), so the rest of the pictures are kept.
     fn render(&self) {
         // (A control on a held corner changes size at every move: it's all drawn then.)
-        if self.soft && self.move_anim.is_some() && self.resizing.is_none() && self.edit_anim.is_none() && !self.moves_on.borrow().busy() {
+        if self.soft && self.move_anim.is_some() && self.resizing.is_none() && !self.settling && self.edit_anim.is_none() && !self.moves_on.borrow().busy() {
             let _ = self.paint_gliding();
         } else {
             self.glide.borrow_mut().hide();
