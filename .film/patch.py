@@ -93,3 +93,10 @@ sub("src/widgets/battery.rs", "fn read_devices() -> Option<Vec<Device>> {", '''f
     }''')
 sub("src/topbar.rs", "        self.held = Some(Held { part, key, from, grip:", '''        let _ = std::fs::write("D:\\\\hold.txt", format!("x={x} l={} r={} stretch={} sizes={:?}", r.left, r.right, stretch.is_some(), stretch.as_ref().map(|s| s.sizes)));
         self.held = Some(Held { part, key, from, grip:''')
+# Where to log (the home PC sets its own), and the steps that could stall on a real graphics card.
+sub("src/health.rs", '.open("D:\\\\perf.txt")', '.open(std::env::var("HARBOR_PERF_LOG").unwrap_or_else(|_| "D:\\\\perf.txt".into()))')
+P = "src/widgets/paint.rs"
+sub(P, "        surface.Resize(SizeInt32 { Width: (w*density).ceil().max(1.0) as i32, Height: (ctx.h*density).ceil() as i32 })?;\n", '        { let _t = crate::health::Timed("resize", std::time::Instant::now());\n        surface.Resize(SizeInt32 { Width: (w*density).ceil().max(1.0) as i32, Height: (ctx.h*density).ceil() as i32 })?; }\n')
+sub(P, "        let (d, drawing) = crate::gfx::begin_draw(&interop, &mut off)?;\n", '        let (d, drawing) = { let _t = crate::health::Timed("begindraw", std::time::Instant::now()); crate::gfx::begin_draw(&interop, &mut off)? };\n')
+sub(P, "        drawing.end()?;\n        result\n", '        { let _t = crate::health::Timed("enddraw", std::time::Instant::now()); drawing.end()?; }\n        result\n')
+sub("src/dock.rs", "SetWindowRgn(self.hwnd, region, false) == 0", '{ let _t = crate::health::Timed("setrgn", std::time::Instant::now()); SetWindowRgn(self.hwnd, region, false) == 0 }')
