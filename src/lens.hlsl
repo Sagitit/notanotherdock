@@ -137,7 +137,7 @@ float4 lens(Screen i) : SV_Target
 
     // White words stay readable on dark glass: what's bright behind is turned down, colours kept.
     float l = dot(col, float3(0.2126, 0.7152, 0.0722));
-    col *= 1.0 - tone.y * smoothstep(0.45, 0.92, l);
+    col *= 1.0 - tone.y * smoothstep(0.55, 0.92, l);
     // Light glass is milky.
     col = lerp(col, float3(0.97, 0.97, 0.985), tone.z);
 
