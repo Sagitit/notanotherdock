@@ -35,7 +35,7 @@ for theme in ("dark", "light"):
     for paper in PAPERS:
         wall(paper)
         for which in ("before", "after"):
-            p = start(which, rf"D:\out\{which}{theme}{paper}", background_color="liquid", theme=theme, glass_theme=theme, show_in_recordings=True, top_bar=True, liquid_follow=True)
+            p = start(which, rf"D:\out\{which}{theme}{paper}", background_color="liquid", theme=theme, glass_theme=theme, show_in_recordings=True, top_bar=True, liquid_follow=True, search_shortcut="alt_space")
             got[theme, paper, which, "dock"] = shot()
             u.SetCursorPos(960, 1040); time.sleep(1.5); got[theme, paper, which, "hover"] = shot()
             got[theme, paper, which, "quick"] = panel("HarborDockQuickSettings")
