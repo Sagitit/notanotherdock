@@ -240,9 +240,13 @@ pub fn refresh() {
 pub fn moved(hwnd: HWND) {
     let Some(a) = AREAS.with(|a| a.borrow().get(&(hwnd.0 as isize)).cloned()) else { return };
     a.wanted.set(true);
-    let docks: Vec<isize> = FEEDS.with(|f| f.borrow().iter().filter_map(|f| f.try_borrow().ok().map(|f| f.hwnd)).collect());
-    for dock in docks {
-        on_message(HWND(dock as *mut _));
+    // (Only that copy, not the whole round of looking behind the glass: this comes with every
+    // move of the mouse.)
+    let feeds: Vec<std::rc::Rc<std::cell::RefCell<Feed>>> = FEEDS.with(|f| f.borrow().clone());
+    for feed in feeds {
+        if let Ok(f) = feed.try_borrow() {
+            let _ = draw_areas(&f, &[]);
+        }
     }
 }
 
@@ -279,7 +283,7 @@ struct Feed {
     /// The blur, colour and lift steps, made at the first draw and kept for the next.
     effects: std::cell::RefCell<Option<Effects>>,
     /// The capture's session while it runs, and what its pace was last set for (the power, and
-    /// whether a genie was pouring).
+    /// whether something was gliding or pouring).
     session: Option<GraphicsCaptureSession>,
     asked: (Follow, bool),
 }
@@ -487,7 +491,26 @@ fn holds(a: &RECT, b: &RECT) -> bool {
 /// Windows hands over (as often as something really changes, up to the screen's rate), unless a
 /// laptop is saving power.
 pub(crate) fn pace() -> std::time::Duration {
-    pace_for(crate::power::follow())
+    let pace = pace_for(crate::power::follow());
+    if gliding_now() { pace.max(GLIDING) } else { pace }
+}
+
+/// While one of the dock's own glides runs, the glass looks behind it no oftener than this: the
+/// glide's pictures come first. (The one place to set it, from what's measured.)
+const GLIDING: std::time::Duration = std::time::Duration::from_millis(15);
+
+thread_local! {
+    static GLIDES_UNTIL: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// One of the dock's own glides starts, and lasts `ms`.
+pub fn gliding(ms: u32) {
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(ms.into());
+    GLIDES_UNTIL.set(Some(GLIDES_UNTIL.get().map_or(until, |was| was.max(until))));
+}
+
+fn gliding_now() -> bool {
+    GLIDES_UNTIL.get().is_some_and(|until| std::time::Instant::now() < until)
 }
 
 fn pace_for(follow: Follow) -> std::time::Duration {
@@ -500,10 +523,10 @@ fn pace_for(follow: Follow) -> std::time::Duration {
 
 /// How far apart Windows is asked to hand over frames. (Just under the pace, so one that's a
 /// little early isn't dropped for the next; never 0, which holds some PCs to about 50 a second.
-/// While a genie pours into the dock, no oftener than it's looked at then.)
-fn frames_every(follow: Follow, pouring: bool) -> windows::Foundation::TimeSpan {
-    let least = if pouring { 15 } else { 1 };
-    let every = pace_for(follow).saturating_sub(std::time::Duration::from_millis(3)).max(std::time::Duration::from_millis(least));
+/// While the dock glides, or a genie pours into it, no oftener than it's looked at then.)
+fn frames_every(follow: Follow, busy: bool) -> windows::Foundation::TimeSpan {
+    let least = if busy { GLIDING } else { std::time::Duration::from_millis(1) };
+    let every = pace_for(follow).saturating_sub(std::time::Duration::from_millis(3)).max(least);
     windows::Foundation::TimeSpan { Duration: every.as_micros() as i64 * 10 }
 }
 
@@ -841,7 +864,7 @@ pub fn on_message(hwnd: HWND) {
     let Ok(mut f) = feed.try_borrow_mut() else { return };
     f.waiting.store(false, Ordering::Release);
     // (A laptop plugged in or unplugged counts without a restart.)
-    let asked = (crate::power::follow(), crate::dock::pour::playing(f.hwnd));
+    let asked = (crate::power::follow(), gliding_now() || crate::dock::pour::playing(f.hwnd));
     if f.asked != asked {
         f.asked = asked;
         if let Some(session) = &f.session {

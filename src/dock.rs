@@ -5613,6 +5613,7 @@ fn glide_on(c: &Compositor, p: &CompositionPropertySet, name: &str, last: &mut f
         snap(p, name, last, v);
         return;
     }
+    crate::liquid::gliding(duration_ms);
     *last = v;
     // On a spring with a little give, from wherever it is now (so a change mid-way turns round
     // smoothly). It takes as long as the spring needs, scaled by the dock's speed setting
