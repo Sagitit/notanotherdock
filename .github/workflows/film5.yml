@@ -1,4 +1,4 @@
-# TEMPORARY: search and the changing wallpaper on 2.0.0 and on this branch. Removed before this is done.
+# TEMPORARY: search with a normal-sized dock, on 2.0.0 and this branch. Removed before this is done.
 name: Film 5
 on:
   push:
