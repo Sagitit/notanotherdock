@@ -486,11 +486,19 @@ impl Calendar {
         if !self.soft || self.drag.is_some() || !self.shelf_do(|b, at| b.moved(at, x, y)) {
             return false;
         }
+        let f = self.stage.frame();
+        let whole = self.in_window() && self.shelf.carried_within(self.s, (f.right - f.left) as f32, (f.bottom - f.top) as f32);
         match self.shelf.carried().filter(|_| self.shelf.away) {
-            // (The panel's own card goes with the mouse as far as its window reaches: a second
-            // picture of it would show double.)
-            Some((kind, size)) => desktop::carry_card(kind, size, Some(self.hwnd).filter(|_| self.in_window())),
-            None => desktop::uncarry(),
+            // (The panel's own card goes with the mouse while its window holds all of it; past
+            // that, a window of its own shows it and the panel's is hidden, or it'd show double.)
+            Some((kind, size)) => {
+                desktop::carry_card(kind, size, Some(self.hwnd).filter(|_| whole));
+                self.shelf.show_carried(whole);
+            }
+            None => {
+                desktop::uncarry();
+                self.shelf.show_carried(true);
+            }
         }
         self.wake();
         true
@@ -503,6 +511,7 @@ impl Calendar {
         }
         let (x, y) = self.spot(lp);
         let cfg = crate::config::Config::load().0;
+        self.shelf.show_carried(true);
         // A card let go outside the panel goes to the desktop.
         let carried = self.shelf.carried().filter(|_| self.off_panel());
         let ask = match carried {
