@@ -99,7 +99,7 @@ pub(crate) struct Fonts {
 /// The text styles of the setup screen (also the installer's), at scale `s`.
 pub(crate) fn make_fonts(dwrite: &IDWriteFactory, s: f32) -> Result<Fonts> {
     let mk = |family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32| unsafe {
-        dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, w!("en-us"))
+        dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, crate::lang::locale())
     };
     let text = w!("Segoe UI Variable Text");
     let icons = w!("Segoe Fluent Icons");

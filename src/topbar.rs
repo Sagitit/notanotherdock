@@ -1265,7 +1265,7 @@ impl Bar {
         let (s, h) = (self.s, self.size.1);
         let layout = |text: &str, most: f32| -> Result<IDWriteTextLayout> {
             unsafe {
-                let f = dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, FONT * s, w!("en-us"))?;
+                let f = dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, FONT * s, crate::lang::locale())?;
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                 f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &dwrite.CreateEllipsisTrimmingSign(&f)?)?;

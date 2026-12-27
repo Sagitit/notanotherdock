@@ -10,28 +10,29 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use windows::core::{PCWSTR, w};
 
 /// A language the dock speaks: its code in settings, its own name, the locale its letters are
 /// drawn for, and its file.
 pub struct Language {
     pub code: &'static str,
     pub name: &'static str,
-    pub locale: &'static str,
+    pub locale: PCWSTR,
     table: &'static str,
 }
 
 /// English comes first: it is the key, so it has no file.
 pub const LANGUAGES: [Language; 10] = [
-    Language { code: "en", name: "English", locale: "en-us", table: "" },
-    Language { code: "ar", name: "العربية", locale: "ar-sa", table: include_str!("lang/ar.tsv") },
-    Language { code: "zh", name: "中文（简体）", locale: "zh-cn", table: include_str!("lang/zh.tsv") },
-    Language { code: "es", name: "Español", locale: "es-es", table: include_str!("lang/es.tsv") },
-    Language { code: "hi", name: "हिन्दी", locale: "hi-in", table: include_str!("lang/hi.tsv") },
-    Language { code: "fr", name: "Français", locale: "fr-fr", table: include_str!("lang/fr.tsv") },
-    Language { code: "pt", name: "Português (Brasil)", locale: "pt-br", table: include_str!("lang/pt.tsv") },
-    Language { code: "de", name: "Deutsch", locale: "de-de", table: include_str!("lang/de.tsv") },
-    Language { code: "ru", name: "Русский", locale: "ru-ru", table: include_str!("lang/ru.tsv") },
-    Language { code: "ja", name: "日本語", locale: "ja-jp", table: include_str!("lang/ja.tsv") },
+    Language { code: "en", name: "English", locale: w!("en-us"), table: "" },
+    Language { code: "ar", name: "العربية", locale: w!("ar-sa"), table: include_str!("lang/ar.tsv") },
+    Language { code: "zh", name: "中文（简体）", locale: w!("zh-cn"), table: include_str!("lang/zh.tsv") },
+    Language { code: "es", name: "Español", locale: w!("es-es"), table: include_str!("lang/es.tsv") },
+    Language { code: "hi", name: "हिन्दी", locale: w!("hi-in"), table: include_str!("lang/hi.tsv") },
+    Language { code: "fr", name: "Français", locale: w!("fr-fr"), table: include_str!("lang/fr.tsv") },
+    Language { code: "pt", name: "Português (Brasil)", locale: w!("pt-br"), table: include_str!("lang/pt.tsv") },
+    Language { code: "de", name: "Deutsch", locale: w!("de-de"), table: include_str!("lang/de.tsv") },
+    Language { code: "ru", name: "Русский", locale: w!("ru-ru"), table: include_str!("lang/ru.tsv") },
+    Language { code: "ja", name: "日本語", locale: w!("ja-jp"), table: include_str!("lang/ja.tsv") },
 ];
 
 static NOW: AtomicU8 = AtomicU8::new(0);
@@ -70,6 +71,11 @@ pub fn choose(setting: &str) -> bool {
 
 pub fn current() -> &'static Language {
     &LANGUAGES[NOW.load(Ordering::Relaxed) as usize]
+}
+
+/// The locale text is laid out for, so each script gets its own Windows font and shapes.
+pub fn locale() -> PCWSTR {
+    current().locale
 }
 
 /// The language in use reads from right to left.

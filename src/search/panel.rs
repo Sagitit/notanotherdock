@@ -1282,7 +1282,7 @@ impl DockSearch {
                         DWRITE_FONT_STYLE_NORMAL,
                         DWRITE_FONT_STRETCH_NORMAL,
                         size * s,
-                        w!("en-us"),
+                        crate::lang::locale(),
                     )?;
                     f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                     f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -1377,7 +1377,7 @@ impl DockSearch {
     fn row_formats(&self) -> Result<(IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat)> {
         let dw = self.gfx.dwrite();
         let format = |size, font, weight| -> Result<IDWriteTextFormat> {
-            let f = unsafe { dw.CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!("en-us"))? };
+            let f = unsafe { dw.CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, crate::lang::locale())? };
             unsafe {
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -2336,7 +2336,7 @@ fn hidden_text_stays_on_its_pixels() {
         let mut moved = vec![];
         for (points, weight, box_top, box_height) in [(14., DWRITE_FONT_WEIGHT_SEMI_BOLD, 5., 22.), (12., DWRITE_FONT_WEIGHT_NORMAL, 25., 18.)] {
             for s in [1., 1.25, 1.5, 1.75, 2.] {
-                let format = dw.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, points * s, w!("en-us")).unwrap();
+                let format = dw.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, points * s, crate::lang::locale()).unwrap();
                 format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).unwrap();
                 format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER).unwrap();
                 ctx.SetDpi(96. * s, 96. * s);

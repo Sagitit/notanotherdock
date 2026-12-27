@@ -261,7 +261,7 @@ fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
 fn text_width(dwrite: &IDWriteFactory, t: &str, size: f32, weight: i32, large: bool) -> Result<f32> {
     unsafe {
         let family = if large { w!("Segoe UI Variable Display") } else { w!("Segoe UI Variable Text") };
-        let f = dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+        let f = dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, crate::lang::locale())?;
         let layout = dwrite.CreateTextLayout(&t.encode_utf16().collect::<Vec<u16>>(), &f, 9999.0, 99.0)?;
         let mut m = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut m)?;
@@ -300,7 +300,7 @@ impl Pen<'_> {
     pub(crate) fn text(&self, t: &str, r: D2D_RECT_F, size: f32, weight: i32, align: i32, c: Rgb, a: f32) -> Result<()> {
         unsafe {
             let family = if size > 19.0 { w!("Segoe UI Variable Display") } else { w!("Segoe UI Variable Text") };
-            let f = self.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, w!("en-us"))?;
+            let f = self.dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.s, crate::lang::locale())?;
             f.SetTextAlignment(match align {
                 -1 => DWRITE_TEXT_ALIGNMENT_LEADING,
                 0 => DWRITE_TEXT_ALIGNMENT_CENTER,

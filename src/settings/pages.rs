@@ -354,6 +354,16 @@ impl View<'_> {
         } else {
             crate::lang::t("Doesn't start with Windows").into()
         };
+        // Each language under its own name, so it can be found whatever is shown now.
+        let mut languages = vec![("system".to_string(), crate::lang::t("Follow Windows").to_string())];
+        languages.extend(crate::lang::LANGUAGES.iter().map(|l| (l.code.to_string(), l.name.to_string())));
+        let mut language = card(
+            "\u{E774}",
+            crate::lang::t("Language"),
+            None,
+            one(vec![row("language", "\u{E774}", crate::lang::t("Language"), crate::lang::t("The language the dock speaks"), Choice(languages))]),
+        );
+        language.summary = self.shown(&language.sections, "language");
         let mut options = vec![("main".to_string(), crate::lang::t("Main display").to_string()), ("all".to_string(), crate::lang::t("All displays").to_string())];
         for (i, name) in self.displays.iter().enumerate() {
             options.push(((i + 1).to_string(), name.clone()));
@@ -388,7 +398,7 @@ impl View<'_> {
                 )]),
             )
         };
-        Page { cards: vec![hiding, apps, starting, displays, oled], sections: Vec::new() }
+        Page { cards: vec![language, hiding, apps, starting, displays, oled], sections: Vec::new() }
     }
 
     fn animations_page(&self) -> Page {

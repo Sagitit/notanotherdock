@@ -1066,6 +1066,11 @@ pub fn diagnostics_changed() {
 }
 
 /// The config file changed (from here, the dock's menu, or an editor): show the new values.
+/// Another language: the letters are set up anew (the next drawing measures them again).
+pub fn language_changed() {
+    with(|s| s.art.fonts = None);
+}
+
 pub fn theme_changed() {
     with(|s| {
         (s.dark, s.accent) = theme();
@@ -1435,6 +1440,7 @@ impl View<'_> {
             "search_mode" => if c.search.floating {"floating"} else if c.search.whole_dock {"whole"} else {"dock"}.into(),
             "dock_edge" => c.layout.dock_edge.key().into(),
             "search_shortcut" => c.search.shortcut.clone(),
+            "language" => if c.behavior.language.is_empty() { "system".into() } else { c.behavior.language.clone() },
             "icon_shape" => crate::gfx::IconShape::from_setting(&c.appearance.icon_shape).setting().into(),
             "icon_style" => {
                 let st = c.effective_icon_style();
@@ -1795,6 +1801,7 @@ impl Settings {
                 _ => crate::config::Edge::Bottom,
             },
             "search_shortcut" => self.document.cfg.search.shortcut = v.into(),
+            "language" => self.document.cfg.behavior.language = if v == "system" { String::new() } else { v.into() },
             "icon_shape" => self.document.cfg.appearance.icon_shape = v.into(),
             "icon_style" => self.document.cfg.select_icon_style(v),
             "icon_tint" => self.document.cfg.appearance.icon_tint = v.into(),
@@ -2091,7 +2098,7 @@ impl Settings {
         self.art.samples.clear();
         let _ = self.prepare_samples();
         let mk = |family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32| unsafe {
-            self.art.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, w!("en-us"))
+            self.art.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, crate::lang::locale())
         };
         let text = w!("Segoe UI Variable Text");
         let icons = w!("Segoe Fluent Icons");
@@ -4903,6 +4910,7 @@ mod tests {
         "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_follow", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_icon", "bar_picture", "bar_window_menu", "bar_search", "bar_date", "bar_language", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
+        "language",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
         "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "clock_city_0", "clock_city_1", "clock_city_2", "clock_city_3", "clock_search", "clock_small", "keyboard_language", "stack_status_icons", "native_tray_menus",
         "tip_delay_ms", "hide_taskbar", "tips", "magic_lamp", "lamp_style", "bounce_on_launch", "reduce_motion", "anim_speed", "animation_ms", "popup_speed", "lamp_speed",

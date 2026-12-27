@@ -1170,7 +1170,7 @@ impl Menu {
 
     fn text_width(&self, txt: &str, weight: DWRITE_FONT_WEIGHT) -> f32 {
         let run = || -> Result<f32> {
-            let fmt = unsafe { self.dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, FONT, w!("en-us"))? };
+            let fmt = unsafe { self.dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, FONT, crate::lang::locale())? };
             let wide: Vec<u16> = txt.encode_utf16().collect();
             let layout = unsafe { self.dwrite.CreateTextLayout(&wide, &fmt, 10_000.0, 100.0)? };
             let mut m = DWRITE_TEXT_METRICS::default();
@@ -1610,7 +1610,7 @@ impl Menu {
                 };
                 let tinted = |c: D2D1_COLOR_F, a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { a: c.a * a * fade.get(), ..c }, None);
                 let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush, font: PCWSTR| -> Result<()> {
-                    let fmt = self.dwrite.CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, w!("en-us"))?;
+                    let fmt = self.dwrite.CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * s, crate::lang::locale())?;
                     fmt.SetTextAlignment(align)?;
                     fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                     fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;

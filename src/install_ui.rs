@@ -271,7 +271,7 @@ impl Win {
         }
         self.fonts = Some(make_fonts(&self.dwrite, self.s)?);
         self.check_font = Some(unsafe {
-            self.dwrite.CreateTextFormat(w!("Segoe Fluent Icons"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * self.s, w!("en-us"))?
+            self.dwrite.CreateTextFormat(w!("Segoe Fluent Icons"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * self.s, crate::lang::locale())?
         });
         Ok(())
     }

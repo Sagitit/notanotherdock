@@ -477,7 +477,7 @@ impl Overflow {
                 let fmt = match cached {
                     Some(f) => f,
                     None => {
-                        let fmt = self.dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * s, w!("en-us"))?;
+                        let fmt = self.dwrite.CreateTextFormat(w!("Segoe UI Variable Text"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0 * s, crate::lang::locale())?;
                         fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                         fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                         fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
