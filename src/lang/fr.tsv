@@ -203,7 +203,6 @@ Used up until it resets	Épuisé jusqu’à la réinitialisation
 On track to run out before it resets	Risque d’être épuisé avant la réinitialisation
 Just about on pace	À peu près dans le rythme
 Well within your limit	Bien en dessous de votre limite
-On track	Dans les temps
 Doesn't share its battery level	N’indique pas son niveau de batterie
 Charging	En charge
 Battery low	Batterie faible
@@ -1224,3 +1223,4 @@ Clear##sky	Dégagé
 Choose a trusted export or a full config.json	Choisissez un export fiable ou un config.json complet
 Choose a wallpaper	Choisir un fond d’écran
 Mac wallpapers (*.heic, *.heif)	Fonds d’écran Mac (*.heic, *.heif)
+on this PC	sur ce PC

@@ -203,7 +203,6 @@ Used up until it resets	रीसेट होने तक समाप्त
 On track to run out before it resets	रीसेट से पहले खत्म होने के आसार
 Just about on pace	रफ़्तार ठीक-ठाक है
 Well within your limit	सीमा के अंदर आराम से
-On track	सही रफ़्तार पर
 Doesn't share its battery level	बैटरी स्तर साझा नहीं करता
 Charging	चार्ज हो रही है
 Battery low	बैटरी कम
@@ -1224,3 +1223,4 @@ Clear##sky	साफ़
 Choose a trusted export or a full config.json	कोई भरोसेमंद निर्यात या पूरी config.json चुनें
 Choose a wallpaper	वॉलपेपर चुनें
 Mac wallpapers (*.heic, *.heif)	Mac वॉलपेपर (*.heic, *.heif)
+on this PC	इस PC पर

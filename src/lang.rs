@@ -78,6 +78,11 @@ pub fn locale() -> PCWSTR {
     current().locale
 }
 
+/// The small arrow that says there's more: it points the way the language reads on.
+pub fn more() -> &'static str {
+    if rtl() { "\u{E76B}" } else { "\u{E76C}" }
+}
+
 /// The language in use reads from right to left.
 pub fn rtl() -> bool {
     current().code == "ar"
