@@ -2780,7 +2780,10 @@ impl Dock {
     // are squashed into the plate, and come back out of it.
     pub(crate) fn search_visible(&mut self, bar: Option<RECT>) {
         let opening=bar.is_some();
-        let whole=if opening{self.cfg.search.whole_dock}else{self.search.whole};
+        // A wider field needs the plate to grow and the neighbouring pills to move away.
+        let whole=if let Some(r)=bar{
+            self.cfg.search.whole_dock || r.right-r.left > (self.rest.right-self.rest.left).round() as i32 + 1
+        }else{self.search.whole};
         let squash=if opening{
             whole && self.cfg.dock_ms()>0 && !crate::motion::reduced() && !self.cfg.layout.dock_edge.side()
         }else{self.search.squash};
