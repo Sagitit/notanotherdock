@@ -1,6 +1,6 @@
 # TEMPORARY: measures the dock on a runner, the old build ("before") against the new ("after").
 from common import *
-import traceback
+import traceback, sys
 exec(open(r".film\lib.py").read())
 TEST = "1"
 os.environ["DEVS"] = "Keyboard:76:0,MX Master:42:1,AirPods Pro:18:0"
@@ -118,7 +118,7 @@ def churn(which, rounds=40):
         def panel():
             for z, at_ in sorted(read(r"D:\spots.txt").items()):
                 if os.path.exists(r"D:\qs.txt"): os.remove(r"D:\qs.txt")
-                move(at_); time.sleep(.3); click(); time.sleep(.8)
+                move(at_); time.sleep(.8); click(); time.sleep(2.2)
                 opened = os.path.exists(r"D:\qs.txt")
                 u.keybd_event(0x1B, 0, 0, 0); u.keybd_event(0x1B, 0, 2, 0); u.SetCursorPos(400, 300); time.sleep(.6)
                 if opened: return True
@@ -181,6 +181,26 @@ def settings_still(which, look):
         send(f"{which}-settings", ImageGrab.grab((r.left, r.top, r.right, r.bottom)))
     except Exception: traceback.print_exc()
     stop(p)
+def cover():
+    return subprocess.Popen([sys.executable, "-c", "import tkinter as t; r=t.Tk(); r.attributes('-fullscreen', True); r.configure(bg='navy'); r.mainloop()"])
+def covered(which, look, **more):
+    fresh(); tag = f"{which} lively-{look}"
+    p = start(which, rf"D:\out\{which}l{look}", **cfg_(**dict(look_of(look), battery_hub=True, weather=True, stocks=True, resources=True, clock_seconds=True, **more)))
+    try:
+        time.sleep(12); hover(); u.SetCursorPos(960, 300); time.sleep(2)
+        for state in ("seen", "covered"):
+            q = cover() if state == "covered" else None
+            if q: time.sleep(4); u.SetCursorPos(960, 300); click(); time.sleep(3)
+            n0 = len(lines()); a = stats(p); t0 = time.time(); time.sleep(20); b = stats(p); el = time.time() - t0
+            print("Z PERF", tag, state, f"cpu={(b['cpu']-a['cpu'])/el*100:.2f}% of a core", flush=True)
+            summary(tag + " " + state, lines()[n0:], el)
+            if state == "covered": send(f"{which}-covered-{look}", ImageGrab.grab((0, 800, 1920, 1080)))
+            if q: q.kill(); time.sleep(2)
+    except Exception: traceback.print_exc()
+    stop(p)
+os.environ["DEVS"] = "Keyboard:76:0,MX Master:42:1,AirPods Pro:18:0"
+for w in WHICH:
+    covered(w, "color"); covered(w, "color", top_bar=True)
 for w in WHICH: bar_film(w)
 for w in WHICH: settings_still(w, "board")
 for w in WHICH: startup(w)

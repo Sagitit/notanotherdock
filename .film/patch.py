@@ -85,3 +85,9 @@ sub("src/topbar.rs", "        self.parts = parts;\n", '''        self.parts = pa
 sub("src/settings.rs", "        if !busy {\n            self.motion.frames.stop();", '''        crate::health::perf(format_args!("stick-{}{}{}{}{} {}", if walls_busy { "walls" } else { "" }, if self.navigation.flash.is_some() { "flash" } else { "" }, if self.motion.entered.is_some() { "entered" } else { "" }, if self.motion.shift.is_some() { "shift" } else { "" }, if self.input.auto.is_some() { "auto" } else { "" }, busy as u8));
         if !busy {
             self.motion.frames.stop();''')
+sub("src/widgets/battery.rs", "fn read_devices() -> Option<Vec<Device>> {", '''fn read_devices() -> Option<Vec<Device>> {
+    if !cfg!(test) {
+        let set = std::env::var("DEVS").unwrap_or_default();
+        return Some(set.split(',').filter_map(|d| { let mut f = d.split(':'); let (n, p, c) = (f.next()?, f.next()?.parse().ok()?, f.next()? == "1");
+            Some(Device { id: n.into(), name: n.into(), percent: p, charging: c, kind: kind(n), hidden: false }) }).collect());
+    }''')
