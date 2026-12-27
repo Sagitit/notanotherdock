@@ -448,6 +448,13 @@ impl Config {
         self.appearance.liquid_bend = self.appearance.liquid_bend.clamp(0.0, 40.0);
         self.appearance.liquid_rim = self.appearance.liquid_rim.clamp(0.0, 100.0);
         self.appearance.liquid_dark = self.appearance.liquid_dark.clamp(0.0, 80.0);
+        for part in self.appearance.liquid_parts.values_mut() {
+            part.bend = part.bend.map(|v| v.clamp(0.0, 40.0));
+            part.blur = part.blur.map(|v| v.clamp(0.0, 12.0));
+            part.vivid = part.vivid.map(|v| v.clamp(0.5, 2.5));
+            part.dark = part.dark.map(|v| v.clamp(0.0, 80.0));
+            part.rim = part.rim.map(|v| v.clamp(0.0, 100.0));
+        }
         self.layout.magnification = self.layout.magnification.clamp(1.0, 4.0);
         self.layout.magnify_range = self.layout.magnify_range.clamp(0.5, 10.0);
         self.layout.spacing = self.layout.spacing.clamp(0.0, 100.0);
@@ -1072,7 +1079,7 @@ impl Config {
     fn scene_look(&self)->AppearanceConfig {
         AppearanceConfig {
             liquid_bend: 0.0, liquid_blur: 0.0, liquid_vivid: 0.0, liquid_rim: 0.0,
-            liquid_dark: 0.0, liquid_follow: false,
+            liquid_dark: 0.0, liquid_follow: false, liquid_same: true, liquid_parts: Default::default(),
             // The colour without its opacity, which is only the tint.
             background_color: self.background_kind(),
             ..self.appearance.clone()
@@ -1084,6 +1091,7 @@ impl Config {
         (a.liquid_bend, a.liquid_blur, a.liquid_vivid, a.liquid_rim, a.liquid_dark, a.liquid_follow)
             != (b.liquid_bend, b.liquid_blur, b.liquid_vivid, b.liquid_rim, b.liquid_dark, b.liquid_follow)
             || a.background_color != b.background_color
+            || (a.liquid_same, &a.liquid_parts) != (b.liquid_same, &b.liquid_parts)
     }
     pub fn widgets_differ(&self, next:&Self)->bool {
         self.widgets != next.widgets

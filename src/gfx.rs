@@ -3575,6 +3575,8 @@ pub struct Rounded {
     corners: Option<CompositionPropertySet>,
     /// The radius fitted (pixels).
     radius: f32,
+    /// Whose glass it is (see `material`), as of the last `fit`.
+    part: crate::material::Part,
     /// The panel itself.
     host: ContainerVisual,
     /// Without its own glass for now (see `bare`).
@@ -3746,7 +3748,7 @@ impl Rounded {
         if let Some(p) = &corners {
             let _ = p.InsertScalar(&HSTRING::from("Scale"), 1.0);
         }
-        Rounded { ground: None, layers, border: Vec::new(), look: None, corners, radius: 0.0, host: panel.clone(), bare: Default::default(), inside: None }
+        Rounded { ground: None, layers, border: Vec::new(), look: None, corners, radius: 0.0, part: crate::material::Part::Panel, host: panel.clone(), bare: Default::default(), inside: None }
     }
 
     /// Without the panel's own glass (its blur, tint and edge): only what's drawn on it shows.
@@ -3763,7 +3765,7 @@ impl Rounded {
 
     /// Gives the tint the colour that goes with the theme now.
     pub fn retint(&self) {
-        self.retint_with(panel_tint(crate::settings::popup_dark()));
+        self.retint_with(panel_tint(self.part, crate::settings::popup_dark()));
     }
 
     fn retint_with(&self, tint: Color) {
@@ -3820,6 +3822,7 @@ impl Rounded {
         }
         let c = &gfx.compositor;
         self.radius = r;
+        self.part = part;
         self.retint_with(tint);
         let corners = self.corners.clone();
         let follow = |nine: &CompositionNineGridBrush| {
@@ -4178,8 +4181,8 @@ const PANEL_LEAST: u8 = 102;
 /// The tint of the glass panels that rise out of the dock (menus, calendar, Quick Settings):
 /// in dark mode the dock's own background colour, so they look like the same glass.
 
-pub fn panel_tint(dark: bool) -> Color {
-    panel_tint_for(&crate::config::Config::load().0, dark)
+pub fn panel_tint(part: crate::material::Part, dark: bool) -> Color {
+    panel_tint_of(part, &crate::config::Config::load().0, dark)
 }
 
 /// [`panel_tint`] for the dock's glass as `cfg` sets it.
@@ -4195,13 +4198,14 @@ pub fn panel_tint_of(part: crate::material::Part, cfg: &crate::config::Config, d
         // Liquid glass stays clear in the light theme: its panels are as thin as the dark ones
         // (what keeps the text readable is the copy behind them, see `liquid::lift_table`).
         let a = if crate::access::opaque() { 255 } else { LIGHT_PANEL.A };
-        let thin = look.tint.3.saturating_add(material.extra_tint);
+        let thin = ((material.tint * 2.55).round() as u8).saturating_add(material.extra_tint);
         return if look.liquid { Color { A: if crate::access::opaque() { 255 } else { thin }, ..LIGHT_PANEL } } else { Color { A: a, ..LIGHT_PANEL } };
     }
     // Liquid glass is the dock's own, with a little more of its tint under small words.
     let words = material.extra_tint;
     if look.liquid {
-        let (r, g, b, a) = if look.light { let (r, g, b, _) = crate::config::DARK_GLASS; (r, g, b, (material.tint * 2.55).round() as u8) } else { look.tint };
+        let (r, g, b) = if look.light { let (r, g, b, _) = crate::config::DARK_GLASS; (r, g, b) } else { (look.tint.0, look.tint.1, look.tint.2) };
+        let a = (material.tint * 2.55).round() as u8;
         let a = if crate::access::opaque() { 255 } else { a.saturating_add(words) };
         return Color { A: a, R: r, G: g, B: b };
     }

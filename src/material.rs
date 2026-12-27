@@ -1,10 +1,10 @@
 //! What Liquid glass is made of. Every part of the dock that's glass asks here for its own set
-//! of values. Today they're all the same, one material; settings of their own for a part would
-//! be read here and nowhere else.
+//! of values: one material, unless "Same glass everywhere" is off and the part was changed on its
+//! own. The dock's values are the settings' own, and what isn't changed for a part follows them.
 
 use crate::config::Config;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetClassNameW, GetWindow};
 
 /// A part of the dock made of glass, each in a window of its own.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -29,6 +29,20 @@ pub const PARTS: usize = 8;
 impl Part {
     pub const ALL: [Part; PARTS] = [Part::Dock, Part::Menu, Part::Search, Part::ControlCenter, Part::NotificationCenter, Part::Panel, Part::TopBar, Part::Desktop];
 
+    /// Its name in the settings file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Part::Dock => "dock",
+            Part::Menu => "menu",
+            Part::Search => "search",
+            Part::ControlCenter => "control_center",
+            Part::NotificationCenter => "notification_center",
+            Part::Panel => "panel",
+            Part::TopBar => "top_bar",
+            Part::Desktop => "desktop",
+        }
+    }
+
     fn of_class(class: &str) -> Part {
         match class {
             "HarborDockWindow" => Part::Dock,
@@ -44,9 +58,19 @@ impl Part {
 
     /// The part window `hwnd` is.
     pub fn of(hwnd: HWND) -> Part {
-        let mut name = [0u16; 40];
-        let n = unsafe { GetClassNameW(hwnd, &mut name) }.max(0) as usize;
-        Part::of_class(&String::from_utf16_lossy(&name[..n]))
+        let class = |hwnd: HWND| {
+            let mut name = [0u16; 40];
+            let n = unsafe { GetClassNameW(hwnd, &mut name) }.max(0) as usize;
+            String::from_utf16_lossy(&name[..n])
+        };
+        let mut name = class(hwnd);
+        // (A control carried out of its panel has a plain window of the panel's own.)
+        if name.eq_ignore_ascii_case("static")
+            && let Ok(owner) = unsafe { GetWindow(hwnd, GW_OWNER) }
+        {
+            name = class(owner);
+        }
+        Part::of_class(&name)
     }
 }
 
@@ -81,17 +105,18 @@ pub struct Material {
 /// `part`'s glass as the settings have it.
 pub fn of(part: Part, cfg: &Config) -> Material {
     let a = &cfg.appearance;
+    let own = (!a.liquid_same && part != Part::Dock).then(|| a.liquid_parts.get(part.key()).copied()).flatten().unwrap_or_default();
     let words = !matches!(part, Part::Dock | Part::TopBar | Part::Desktop);
     Material {
         // (The frost the dock has had at rest: twice the slider's number.)
-        blur: a.liquid_blur * FROST,
+        blur: own.blur.unwrap_or(a.liquid_blur) * FROST,
         // (The calmer colours: a little livelier than what's behind, no more.)
-        vivid: a.liquid_vivid * 1.12,
-        bend: a.liquid_bend,
+        vivid: own.vivid.unwrap_or(a.liquid_vivid) * 1.12,
+        bend: own.bend.unwrap_or(a.liquid_bend),
         dim: DIM,
         milk: MILK,
-        tint: a.liquid_dark,
-        rim: a.liquid_rim,
+        tint: own.dark.unwrap_or(a.liquid_dark),
+        rim: own.rim.unwrap_or(a.liquid_rim),
         follow: a.liquid_follow,
         extra_tint: if words { WORDS_TINT } else { 0 },
     }
@@ -113,5 +138,24 @@ mod tests {
         assert_eq!(Part::of_class("HarborDockMenu"), Part::Menu);
         assert_eq!(Part::of_class("HarborDockWindow"), Part::Dock);
         assert_eq!(Part::of_class("Static"), Part::Panel);
+    }
+
+    #[test]
+    fn a_part_with_values_of_its_own_leaves_the_others_as_they_were() {
+        let mut cfg = Config::default();
+        let before = Part::ALL.map(|p| of(p, &cfg));
+        cfg.appearance.liquid_parts.insert(Part::Menu.key().into(), crate::config::PartGlass { bend: Some(7.0), dark: Some(30.0), ..Default::default() });
+        // (Not while it's the same glass everywhere.)
+        assert_eq!(Part::ALL.map(|p| of(p, &cfg)), before);
+        cfg.appearance.liquid_same = false;
+        for (part, was) in Part::ALL.into_iter().zip(before) {
+            let now = of(part, &cfg);
+            assert_eq!(now, if part == Part::Menu { Material { bend: 7.0, tint: 30.0, ..was } } else { was }, "{part:?}");
+        }
+        // What isn't its own still follows the rest, and it survives the settings file.
+        cfg.appearance.liquid_blur = 5.0;
+        assert_eq!(of(Part::Menu, &cfg).blur, of(Part::Dock, &cfg).blur);
+        let saved: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(saved.appearance, cfg.appearance);
     }
 }

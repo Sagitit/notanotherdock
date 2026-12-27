@@ -1221,3 +1221,11 @@ Old price from {}: no internet connection	{} 的旧价格：没有网络连接
 Old price from {}: the price service isn't answering	{} 的旧价格：行情服务无响应
 Old reading from {}: no internet connection	{} 的旧数据：没有网络连接
 Old reading from {}: the weather service isn't answering	{} 的旧数据：天气服务无响应
+Same glass everywhere	所有部分使用相同玻璃
+Off: menus, search and the rest can each look their own way	关闭后，菜单、搜索等可以各自设置外观
+Change the glass of	更改哪一部分的玻璃
+Widgets are their pop-ups, the top bar and those on the desktop	小组件包括其弹出窗口、顶部栏和桌面上的小组件
+Menus	菜单
+Match the dock	与 Dock 一致
+This one looks like the dock's glass again	恢复为与 Dock 玻璃相同的外观
+Match	保持一致
