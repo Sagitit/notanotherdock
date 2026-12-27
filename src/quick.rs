@@ -157,7 +157,7 @@ fn uncovered(held: Option<(Item, D2D_RECT_F)>, item: Option<Item>, r: D2D_RECT_F
     let across = (r.right.min(over.right) - r.left.max(over.left)).max(0.0);
     let down = (r.bottom.min(over.bottom) - r.top.max(over.top)).max(0.0);
     let area = ((r.right - r.left) * (r.bottom - r.top)).max(1.0);
-    1.0 - (across * down / area / 0.3).clamp(0.0, 1.0)
+    1.0 - (across * down / area / 0.2).clamp(0.0, 1.0)
 }
 
 #[derive(Clone, Copy)]

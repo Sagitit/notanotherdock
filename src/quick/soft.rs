@@ -312,6 +312,12 @@ pub(super) fn corner(r: D2D_RECT_F, s: f32) -> f32 {
     ((r.bottom - r.top) / 2.0).min(if r.bottom - r.top > (CELL + 8.0) * s { TALL_ROUND * s } else { f32::MAX })
 }
 
+fn scaled_about(r: D2D_RECT_F, k: f32) -> D2D_RECT_F {
+    let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+    let (w, h) = ((r.right - r.left) * k / 2.0, (r.bottom - r.top) * k / 2.0);
+    D2D_RECT_F { left: cx - w, top: cy - h, right: cx + w, bottom: cy + h }
+}
+
 fn grown(r: D2D_RECT_F, by: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: r.left - by, top: r.top - by, right: r.right + by, bottom: r.bottom + by }
 }
@@ -667,7 +673,9 @@ impl Quick {
         };
         let w = give(start.right + held.pull.0 * s - r.left, min.0, max.0, GIVE_MOST * s);
         let h = give(start.bottom + held.pull.1 * s - r.top, min.1, max.1, GIVE_MOST * s);
-        D2D_RECT_F { right: r.left + w, bottom: r.top + h, ..r }
+        // (Past the panel's side it grows back over the others, as it will lie once it's let go.)
+        let over = (r.left + w - (SIDE + GRID + GIVE_MOST) * s).max(0.0);
+        D2D_RECT_F { left: r.left - over, right: r.left - over + w, bottom: r.top + h, ..r }
     }
 
     /// How far down the controls reach, in rows.
@@ -877,7 +885,8 @@ impl Quick {
         let dips = D2D_RECT_F { left: card.left / s, top: card.top / s, right: card.right / s, bottom: card.bottom / s };
         for (i, sign) in [Symbol::Back, toggle, Symbol::Forward].into_iter().enumerate() {
             // (Only play is there while it's one place tall.)
-            let there = if i == 1 { 1.0 } else { side_to.max(over) };
+            // (Gone before play passes where they were.)
+            let there = if i == 1 { 1.0 } else { between(side_to.max(over), 0.6, 1.0) };
             if there <= 0.01 {
                 continue;
             }
@@ -1115,6 +1124,7 @@ impl Quick {
         if et > 0.0 || self.edit_anim.is_some() {
             cells.extend(self.spare_items().into_iter().enumerate().map(|(i, t)| (Hit::Spare(i), t)));
         }
+        let appear = between(et, 0.25, 1.0);
         let rects = self.tile_rects();
         let dragged = self.drag.filter(|d| d.started);
         // (The held one is over the others.)
@@ -1127,6 +1137,7 @@ impl Quick {
                     None => self.pulled_rect(item, rects.iter().find(|x| x.0 == item).map_or_else(|| self.rect(hit), |x| x.1)),
                 };
                 let r = if self.returning == Some(item) { grown(r, 2.0 * s) } else { r };
+                let r = if matches!(hit, Hit::Spare(_)) && self.edit_anim.is_some() { scaled_about(r, 0.8 + 0.2 * appear) } else { r };
                 (hit, item, r)
             })
             .collect()
