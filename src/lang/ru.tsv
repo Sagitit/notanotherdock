@@ -203,7 +203,6 @@ Used up until it resets	Израсходовано до сброса
 On track to run out before it resets	Может закончиться до сброса
 Just about on pace	Примерно в графике
 Well within your limit	Заметно в пределах лимита
-On track	В графике
 Doesn't share its battery level	Не сообщает заряд
 Charging	Заряжается
 Battery low	Низкий заряд
@@ -1222,3 +1221,4 @@ The usage setup guide couldn’t be saved in your Windows user profile.	Не у�
 Clear##history	Очистить
 Clear##sky	Ясно
 Choose a trusted export or a full config.json	Выберите надёжный экспорт или полный config.json
+on this PC	на этом ПК

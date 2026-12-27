@@ -203,7 +203,6 @@ Used up until it resets	Esgotado até redefinir
 On track to run out before it resets	Deve acabar antes de redefinir
 Just about on pace	Quase no ritmo certo
 Well within your limit	Bem dentro do limite
-On track	No ritmo
 Doesn't share its battery level	Não informa o nível da bateria
 Charging	Carregando
 Battery low	Bateria fraca
@@ -1222,3 +1221,4 @@ The usage setup guide couldn’t be saved in your Windows user profile.	Não foi
 Clear##history	Limpar
 Clear##sky	Limpo
 Choose a trusted export or a full config.json	Escolha uma exportação confiável ou um config.json completo
+on this PC	neste PC

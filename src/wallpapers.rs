@@ -863,7 +863,7 @@ pub fn hero() -> Option<Hero> {
         info.push(format!("{:.1} MB", item.bytes as f64 / 1e6));
     }
     if kept && own.is_none() {
-        info.push("on this PC".into());
+        info.push(crate::lang::t("on this PC").into());
     }
     if let Some(Refused::Missing(m)) = s.refused
         && day.is_some()

@@ -493,7 +493,7 @@ impl View<'_> {
                         Row { enabled: bright, ..row("qs_brightness_all", "\u{E7F4}", crate::lang::t("A slider for every display"), crate::lang::t("Off: only the display Quick Settings opens on"), Toggle) },
                         row("qs_volume", "\u{E995}", crate::lang::t("Volume"), "", Toggle),
                         row("qs_mic", "\u{E720}", crate::lang::t("Microphone"), crate::lang::t("Its level; click its icon to mute it"), Toggle),
-                        Row { enabled: sound, ..row("qs_devices", "\u{E76C}", crate::lang::t("Choose the sound device"), crate::lang::t("An arrow by the volume and microphone sliders to pick the speakers or microphone"), Toggle) },
+                        Row { enabled: sound, ..row("qs_devices", crate::lang::more(), crate::lang::t("Choose the sound device"), crate::lang::t("An arrow by the volume and microphone sliders to pick the speakers or microphone"), Toggle) },
                     ],
                 },
                 Section {

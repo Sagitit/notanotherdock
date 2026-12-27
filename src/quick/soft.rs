@@ -607,8 +607,8 @@ impl Quick {
         };
         match tile {
             // On a cable, that's how you're online, whatever Wi-Fi does.
-            Tile::Wifi if l.network == crate::lang::t("Ethernet") && l.wifi != Some(true) => (l.network.clone(), crate::lang::t("Connected").into(), Some(true)),
-            Tile::Wifi => (name, if l.wifi == Some(true) && !l.network.is_empty() { l.network.clone() } else { say(l.wifi) }, l.wifi),
+            Tile::Wifi if l.network == super::Network::Cable && l.wifi != Some(true) => (crate::lang::t("Ethernet").into(), crate::lang::t("Connected").into(), Some(true)),
+            Tile::Wifi => (name, l.network.name().filter(|_| l.wifi == Some(true)).unwrap_or_else(|| say(l.wifi)), l.wifi),
             Tile::Bluetooth => {
                 let detail = match (l.bluetooth, l.paired.as_slice()) {
                     (Some(true), [one]) => one.clone(),
@@ -647,7 +647,7 @@ impl Quick {
             Some((shape, hue)) => (Some(shape), hue),
             None => (symbol(tile), color(tile)),
         };
-        if tile == Tile::Wifi && l.network == crate::lang::t("Ethernet") && l.wifi != Some(true) {
+        if tile == Tile::Wifi && l.network == super::Network::Cable && l.wifi != Some(true) {
             shape = Some(Symbol::Wired);
         } else if tile == Tile::Wifi && l.wifi == Some(false) {
             shape = Some(Symbol::WifiOff);
