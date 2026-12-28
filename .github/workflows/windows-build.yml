@@ -15,19 +15,14 @@ jobs:
       - name: Build
         run: |
           rustup toolchain install $env:TC --profile minimal
-          foreach ($pair in 'before=eca0914', 'full=a517fbb', 'norim=a517fbb', 'nolens=a517fbb') {
-            $which, $sha = $pair.Split('=')
-            git worktree add -q --force D:\wt-$which $sha
-            python .film\probe.py D:\wt-$which $which
-            Push-Location D:\wt-$which
-            (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
-            cargo "+$env:TC" build --locked --release
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            Pop-Location
-            mkdir D:\run\$which -Force | Out-Null
-            copy D:\t\release\not-another-dock.exe D:\run\$which\dockhunt.exe
-          }
+          git worktree add -q --force D:\wt a517fbb
+          Push-Location D:\wt
+          cargo "+$env:TC" build --locked --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Pop-Location
+          mkdir D:\run\full -Force | Out-Null
+          copy D:\t\release\not-another-dock.exe D:\run\full\dockhunt.exe
       - name: Films
         run: |
           python -m pip -q install pillow psutil
-          python .film\edit.py
+          python .film\who.py
