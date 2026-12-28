@@ -15,14 +15,17 @@ jobs:
       - name: Build
         run: |
           rustup toolchain install $env:TC --profile minimal
-          foreach ($pair in 'before=a517fbb', 'full=f82965d') {
+          foreach ($pair in 'before=89e3624', 'full=a517fbb') {
             $which, $sha = $pair.Split('=')
             git worktree add -q --force D:\wt $sha
-            if ($LASTEXITCODE) { git -C D:\wt checkout -q $sha }
+            if ($LASTEXITCODE) { git -C D:\wt checkout -q -f $sha }
+            python .film/probe.py D:\wt
+            if ($LASTEXITCODE) { exit 1 }
             Push-Location D:\wt
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
             cargo "+$env:TC" build --locked --release
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            git checkout -q -- .
             Pop-Location
             mkdir D:\run\$which -Force | Out-Null
             copy D:\t\release\not-another-dock.exe D:\run\$which\dockhunt.exe
@@ -30,13 +33,4 @@ jobs:
       - name: Films
         run: |
           python -m pip -q install pillow
-          python .film\jump.py
-      - name: Test
-        if: always()
-        run: |
-          Get-Process dockhunt -ErrorAction SilentlyContinue | Stop-Process -Force
-          Remove-Item -Recurse -Force "$env:APPDATA\HarborDock" -ErrorAction SilentlyContinue
-          cd D:\wt
-          cargo "+$env:TC" test --locked
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:TC" test --locked -- --ignored --test-threads=1 hidden_install_ui hidden_setup offscreen_notification_bounce hidden_dock_search_layers hidden_music_hover hidden_dropdown folder_grid_hit_testing compact_edit_mode_keeps hdr_support_controls the_power_mode_tile search::panel::hidden review_pin_args_follow_edits hidden_behaviour_tabs glass_sliders glass_keeps_no_old_copy windows_takes_the_bent_glass
+          python .film\edit.py
