@@ -398,12 +398,59 @@ pub fn clear_all(ids: &[u32]) {
     enqueue(CalendarJob::Remove(ids.to_vec()));
 }
 
-/// Opens the app a notification came from (and takes the notification away, as Windows does).
-pub fn open(note: &Note) {
-    dismiss(note.id);
-    if !note.aumid.is_empty() {
-        crate::status::open(&format!("shell:AppsFolder\\{}", note.aumid));
+/// Opens the app a notification came from, or for one of Windows' own senders the place it's
+/// about, and takes the notification away, as Windows does. False, and the notification stays, if
+/// there's nothing to open.
+pub fn open(note: &Note) -> bool {
+    let Some((target, args)) = opens(&note.aumid, crate::apps::app_exists(&note.aumid)) else {
+        crate::health::log(&format!("a notification's sender isn't an app that can be opened: {}", note.aumid));
+        return false;
+    };
+    if !crate::apps::has_app(&target) {
+        return false;
     }
+    dismiss(note.id);
+    crate::apps::launch(&target, args);
+    true
+}
+
+/// What a click on a notification from `aumid` opens, and with what (`listed`: it's in the list of
+/// apps). Several of Windows' own senders aren't.
+fn opens(aumid: &str, listed: bool) -> Option<(String, &'static str)> {
+    if listed {
+        return Some((format!("{}{aumid}", crate::apps::APPS_FOLDER), ""));
+    }
+    let id = aumid.to_ascii_lowercase();
+    let has = |part: &str| id.contains(part);
+    let place = if has("securityandmaintenance") {
+        return Some(("control.exe".into(), "/name Microsoft.ActionCenter"));
+    } else if has("defender") || has("securitycenter") || has("sechealth") {
+        "windowsdefender:"
+    } else if has("windowsupdate") || has("musnotif") {
+        "ms-settings:windowsupdate"
+    } else if has("autoplay") {
+        "ms-settings:autoplay"
+    } else if has("storagesense") || has("lowdisk") {
+        "ms-settings:storagesense"
+    } else if has("backupreminder") {
+        "ms-settings:backup"
+    } else if has("bluetooth") || has("bthquickpair") {
+        "ms-settings:bluetooth"
+    } else {
+        return None;
+    };
+    Some((place.into(), ""))
+}
+
+#[test]
+fn a_notification_opens_its_app_or_windows_own_place_and_otherwise_nothing() {
+    assert_eq!(opens("Some.App!App", true), Some((r"shell:AppsFolder\Some.App!App".into(), "")));
+    assert_eq!(opens("Windows.Defender.SecurityCenter", false), Some(("windowsdefender:".into(), "")));
+    assert_eq!(opens("Windows.SystemToast.WindowsUpdate.MoNotification", false), Some(("ms-settings:windowsupdate".into(), "")));
+    assert_eq!(opens("Windows.SystemToast.AutoPlay", false), Some(("ms-settings:autoplay".into(), "")));
+    assert_eq!(opens("Windows.SystemToast.SecurityAndMaintenance", false).map(|x| x.0), Some("control.exe".into()));
+    assert_eq!(opens("Windows.SystemToast.Suggested", false), None);
+    assert_eq!(opens("", false), None);
 }
 
 

@@ -254,7 +254,7 @@ fn create(engine: &Rc<Engine>) -> Option<Overflow> {
         .ok()?;
         // No frame from Windows: the dock's own glass (blurred desktop + tint + hairline border,
         // rounded), which moves as the panel opens and closes.
-        let (dark, _) = crate::settings::theme();
+        let (dark, _) = crate::settings::popup_theme();
         let on = BOOL(1);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as *const _, 4);
         let no_round = DWMWCP_DONOTROUND;
@@ -268,7 +268,7 @@ fn create(engine: &Rc<Engine>) -> Option<Overflow> {
             let _ = blur.SetRelativeSizeAdjustment(v2(1.0, 1.0));
             panel.Children().ok()?.InsertAtTop(&blur).ok()?;
         }
-        let tint = crate::gfx::panel_tint(dark);
+        let tint = crate::gfx::panel_tint(crate::material::Part::Panel, dark);
         let fill = c.CreateSpriteVisual().ok()?;
         let _ = fill.SetBrush(&c.CreateColorBrushWithColor(tint).ok()?);
         let _ = fill.SetRelativeSizeAdjustment(v2(1.0, 1.0));
@@ -348,7 +348,7 @@ impl Overflow {
             let panel = crate::dock::flyout_rect(self.zone, self.dock_top, screen, (10. * s) as i32, panel);
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, panel, s);
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
-            let (dark, _) = crate::settings::theme();
+            let (dark, _) = crate::settings::popup_theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
             self.soft = crate::settings::soft_look();
             let _ = self.round.fit(&self.gfx, &self.panel, crate::settings::panel_round(RADIUS) * s, s.max(1.0).round(), edge);
@@ -406,7 +406,7 @@ impl Overflow {
     fn paint(&self) -> Result<()> {
         let (w, h) = self.size();
         let s = self.s;
-        let (dark, _) = crate::settings::theme();
+        let (dark, _) = crate::settings::popup_theme();
         let ink = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;

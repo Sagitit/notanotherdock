@@ -489,6 +489,22 @@ impl Shelf {
         self.dragged().map(|t| (t.kind, t.size))
     }
 
+    /// Whether the dragged card is all inside a window `wide` by `high`: past an edge of the
+    /// panel's window it would be cut off there.
+    pub(super) fn carried_within(&self, s: f32, wide: f32, high: f32) -> bool {
+        let Some(Held::Drag { tile, grab, x, y, .. }) = &self.held else { return true };
+        let (w, h) = tile.size.dips();
+        let (l, t) = (x - grab.0 * s, y - grab.1 * s);
+        l >= 0.0 && t >= 0.0 && l + w * s <= wide && t + h * s <= high
+    }
+
+    /// Hides the panel's own dragged card while a window of its own shows it, or shows it again.
+    pub(super) fn show_carried(&self, on: bool) {
+        if let Some(p) = self.dragged().and_then(|t| self.pieces.get(&t.id)) {
+            let _ = p.holder.SetOpacity(if on { 1.0 } else { 0.0 });
+        }
+    }
+
     pub fn holding(&self) -> bool {
         self.held.is_some()
     }

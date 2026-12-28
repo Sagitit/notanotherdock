@@ -25,6 +25,8 @@ use super::{Item, actions, addons, learning, providers};
 use crate::{config::Config, morph, textedit::TextEdit};
 use std::sync::mpsc::{self, Receiver, Sender};
 const ROW: f32 = 48.;
+/// The least width of the field and its results: names have about 316 between the icon and the buttons.
+const NARROWEST: f32 = 420.;
 /// Half the room between the highlight and the results' glass, or the row beside it.
 const PAD: f32 = 2.;
 const SOFT_PAD: f32 = 3.;
@@ -407,9 +409,39 @@ pub(super) fn toggle() {
         }
     }
 }
+fn field_span(from: RECT, work: RECT, monitor: RECT, s: f32, floating: bool, whole: bool) -> (i32, i32) {
+    let width = if floating {
+        (620. * s).round() as i32
+    } else {
+        (from.right - from.left).max((NARROWEST * s).round() as i32)
+    }.clamp(1, (work.right - work.left).max(1));
+    let anchor = if floating || whole { monitor } else { from };
+    let left = crate::gfx::fit((anchor.left + anchor.right - width) / 2, work.left, work.right - width);
+    (left, width)
+}
+
+#[test]
+fn search_field_fits_the_work_area() {
+    let monitor = RECT { left: -1920, right: 0, ..Default::default() };
+    let work = RECT { left: -1870, right: -20, ..monitor };
+    let apps = RECT { left: -1320, right: -1240, ..monitor };
+    assert_eq!(field_span(apps, work, monitor, 1.5, false, false), (-1595, 630));
+    assert_eq!(field_span(apps, work, monitor, 1.5, false, true), (-1275, 630));
+    assert_eq!(field_span(apps, work, monitor, 1.5, true, false), (-1425, 930));
+    let wide = RECT { right: -619, ..apps };
+    assert_eq!(field_span(wide, work, monitor, 1.5, false, false), (-1320, 701));
+    let small = RECT { left: -500, ..work };
+    for floating in [false, true] {
+        assert_eq!(field_span(apps, small, monitor, 2., floating, false), (-500, 480));
+    }
+    let edge = RECT { left: -80, right: -20, ..work };
+    assert_eq!(field_span(edge, work, monitor, 1., false, false), (-440, 420));
+}
+
 fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32) {
     p.s = s;
     let floating = p.cfg.search.floating;
+    let (left, width) = field_span(from, screen, monitor, s, floating, p.cfg.search.whole_dock);
     let align = if floating { 0. } else { 1. };
     let _ = p.visuals.brush.SetVerticalAlignmentRatio(align);
     let _ = p.visuals.lower_brush.SetVerticalAlignmentRatio(align);
@@ -427,14 +459,7 @@ fn position(p: &mut DockSearch, from: RECT, screen: RECT, monitor: RECT, s: f32)
         let _ = p.visuals.lower.StartAnimation(&HSTRING::from("Offset"), &ex);
     }
     p.bar_h = (from.bottom - from.top) as f32 / s;
-    let width = if floating { (620. * s).round() as i32 } else { from.right - from.left }.clamp(1, (screen.right - screen.left).max(1));
     p.width = width as f32 / s;
-    let centre = if floating || p.cfg.search.whole_dock {
-        monitor.left + monitor.right
-    } else {
-        from.left + from.right
-    };
-    let left = crate::gfx::fit((centre - width) / 2, screen.left, screen.right - width);
     let mut bar = RECT {
         left,
         right: left + width,
@@ -567,14 +592,14 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         let panel = c.CreateContainerVisual().ok()?;
         let backdrop = c.CreateContainerVisual().ok()?;
         panel.Children().ok()?.InsertAtTop(&backdrop).ok()?;
-        let (dark, _) = crate::settings::theme();
+        let (dark, _) = crate::settings::popup_theme();
         if let Ok(host) = c.CreateHostBackdropBrush() {
             let blur = c.CreateSpriteVisual().ok()?;
             let _ = blur.SetBrush(&host);
             let _ = blur.SetRelativeSizeAdjustment(v2(1.0, 1.0));
             backdrop.Children().ok()?.InsertAtTop(&blur).ok()?;
         }
-        let tint = crate::gfx::panel_tint(dark);
+        let tint = crate::gfx::panel_tint(crate::material::Part::Search, dark);
         let fill = c.CreateSpriteVisual().ok()?;
         let _ = fill.SetBrush(&c.CreateColorBrushWithColor(tint).ok()?);
         let _ = fill.SetRelativeSizeAdjustment(v2(1.0, 1.0));
@@ -665,7 +690,8 @@ fn create(engine: &Rc<Engine>) -> Option<DockSearch> {
         let mut stage = crate::morph::Stage::new(&c).ok()?;
         stage.dock_search = true;
 
-        let round = crate::gfx::Rounded::new(&backdrop);
+        let mut round = crate::gfx::Rounded::new(&backdrop);
+        round.inside = Some(panel.clone());
         Some(DockSearch {
             hwnd,
             gfx,
@@ -947,8 +973,9 @@ impl DockSearch {
         }
     }
     fn settle_height(&mut self) {
-        // More rows may still come. The timer keeps running until they have.
-        if self.open && (self.catalog.pending || self.sync.pending) { return; }
+        // While nothing new has turned up, the answer may still come: the timer keeps running.
+        // With rows of its own to show, the panel doesn't stand half empty for a slow search.
+        if self.open && (self.catalog.pending || self.sync.pending) && !self.list.hits.iter().any(|i| !i.held) { return; }
         unsafe { let _ = KillTimer(self.hwnd, SHRINK); }
         if self.open && self.slots() > self.rows() {
             self.list.tall = self.rows();
@@ -1037,6 +1064,7 @@ impl DockSearch {
                 }
             };
             self.stage.set_panel(panel);
+            self.place_lens();
             self.resize();
             // As in Quick Settings, the results travel up with the top of the
             // glass, while the search field stays attached to the bottom.
@@ -1147,7 +1175,7 @@ impl DockSearch {
             shape.StartAnimation(&HSTRING::from("Size"), &inside)?;
             let radius = ((outer - edge) * self.s).clamp(0., size.Y.min(size.X) * 0.5);
             self.visuals.selection.SetSize(size)?;
-            let v = if crate::settings::theme().0 { 255 } else { 0 };
+            let v = if crate::settings::popup_theme().0 { 255 } else { 0 };
             for (visual, alpha) in [(&self.visuals.track,31),(&self.visuals.thumb,166)] {
                 rounded(visual,1.5*self.s,Color { A:alpha,R:v,G:v,B:v })?;
             }
@@ -1155,12 +1183,12 @@ impl DockSearch {
                 R: v,
                 G: v,
                 B: v,
-                A: if v == 0 { 17 } else { 26 },
+                A: if v == 0 { 28 } else { 38 },
             })?;
             let kids = self.visuals.selection.Children()?;
             kids.RemoveAll()?;
             let mark = c.CreateSpriteVisual()?;
-            let accent = crate::settings::theme().1;
+            let accent = crate::settings::popup_theme().1;
             let accent = Color {
                 A: 255,
                 R: (accent.r * 255.) as u8,
@@ -1197,6 +1225,18 @@ impl DockSearch {
             self.s.round(),
             edge,
         );
+        self.place_lens();
+    }
+
+    /// In the dock, the results' glass stops short of the field: where its lens is.
+    fn place_lens(&self) {
+        if self.cfg.search.floating {
+            return;
+        }
+        let (x, y) = self.stage.base();
+        let p = self.stage.panel();
+        let h = (p.bottom - p.top) as f32 - ((self.bar_h + GAP) * self.s).round();
+        crate::lens::place(&self.visuals.backdrop, [x, y, (p.right - p.left) as f32, h.max(0.0)]);
     }
 
     /// The gap between the results and the field, while there are results (dock placement).
@@ -1231,7 +1271,7 @@ impl DockSearch {
         let line = self.cfg.search.floating && self.rows() > 0;
         self.visuals.divider.SetIsVisible(line)?;
         if line {
-            let ink = if crate::settings::theme().0 { 255 } else { 0 };
+            let ink = if crate::settings::popup_theme().0 { 255 } else { 0 };
             let color = Color { A: 26, R: ink, G: ink, B: ink };
             self.visuals.divider.SetBrush(&self.gfx.compositor.CreateColorBrushWithColor(color)?)?;
             self.visuals.divider.SetSize(v2((self.width - 36.) * self.s, self.s.round().max(1.)))?;
@@ -1244,7 +1284,7 @@ impl DockSearch {
         // Where the field starts, and where the results end (dock placement: the gap between).
         let results = self.result_height();
         let bar = if floating { 0. } else { results + self.lift() };
-        let dark = crate::settings::theme().0;
+        let dark = crate::settings::popup_theme().0;
         let ink = if dark { 1. } else { 0. };
         // Only rows move during a scroll. The track shares the fixed viewport.
         let overflow = self.list.hits.len().saturating_sub(self.list.capacity());
@@ -1330,6 +1370,14 @@ impl DockSearch {
                         text(status, &title, rect(22., if floating { field } else { results - ROW }, w - 18., ROW), 0.7)?;
                     }
                 }
+                // In the dock the field stands on the dock's own glass, which is light over a pale
+                // backdrop whatever the theme: its words follow that glass.
+                let ink = if !floating && self.cfg.glass().liquid { if self.cfg.glass().light { 0. } else { 1. } } else { ink };
+                let brush = |a| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink, g: ink, b: ink, a }, None);
+                let text = |t: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, a: f32| -> Result<()> {
+                    draw_line(&ctx, &dw, s, t, f, r, &brush(a)?)?;
+                    Ok(())
+                };
                 text("\u{E721}", &icon, rect(21., bar, 48., field), 0.85)?;
                 text("Esc", &small, rect(w - 43., bar, w - 10., field), 0.6)?;
                 let measure = |n| -> Result<f32> {
@@ -1928,6 +1976,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     }
 }
 
+#[cfg(test)]
+fn assert_two_rows(p: &DockSearch, field: RECT) {
+    let panel = p.stage.panel();
+    let inset = pad(&p.cfg);
+    let rows = (2. * ROW + 2. * inset) as i32;
+    if p.cfg.search.floating {
+        assert_eq!((panel.top, panel.bottom), (field.top, field.bottom + rows));
+        assert_eq!(p.row_top(0.), (field.bottom - field.top) as f32 + inset);
+        assert_eq!(p.row_top(1.) + ROW + inset, (panel.bottom - panel.top) as f32);
+    } else {
+        assert_eq!((panel.top, panel.bottom), (field.top - GAP as i32 - rows, field.bottom));
+        assert_eq!(p.row_top(1.), inset);
+        assert_eq!(p.row_top(0.) + ROW + inset + GAP, (field.top - panel.top) as f32);
+    }
+}
+
 #[test]
 #[ignore = "Needs interactive Windows composition"]
 fn hidden_panel() {
@@ -1999,7 +2063,7 @@ fn hidden_panel() {
         // The limit sets the visible rows. More matches stay reachable by scrolling.
         assert!(p.list.hits.len() > 2);
         assert_eq!(p.rows(), 2);
-        assert_eq!(p.stage.panel().top, 490);
+        assert_two_rows(&p, bar);
         p.key(VK_UP);
         assert_eq!(p.list.selected, 1);
         p.key(VK_DOWN);
@@ -2096,7 +2160,7 @@ fn hidden_panel() {
         p.catalog.items = providers::settings();
         p.insert("settings");
         assert_eq!(p.stage.panel().top, floating.top);
-        assert_eq!(p.stage.panel().bottom, floating.bottom + 102);
+        assert_two_rows(&p, floating);
         p.key(VK_DOWN);
         assert_eq!(p.list.selected, 1);
         p.key(VK_UP);
@@ -2448,7 +2512,9 @@ fn hidden_frequent_apps() {
             let initial = p.stage.panel();
             assert_eq!(p.rows(), 2);
             assert_eq!(p.list.hits[0].name, "Terminal");
-            assert_eq!(initial.bottom - initial.top, if floating { 162 } else { 180 });
+            let top = screen.top + (screen.bottom - screen.top) / 3;
+            let field = if floating { RECT { top, bottom: top + 60, ..source } } else { source };
+            assert_two_rows(&p, field);
             p.paint().unwrap();
             assert!(p.visuals.caret.IsVisible().unwrap());
             assert_eq!(p.visuals.caret.Offset().unwrap().Y, if floating { 19. } else { -46. });

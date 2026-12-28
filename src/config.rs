@@ -448,6 +448,13 @@ impl Config {
         self.appearance.liquid_bend = self.appearance.liquid_bend.clamp(0.0, 40.0);
         self.appearance.liquid_rim = self.appearance.liquid_rim.clamp(0.0, 100.0);
         self.appearance.liquid_dark = self.appearance.liquid_dark.clamp(0.0, 80.0);
+        for part in self.appearance.liquid_parts.values_mut() {
+            part.bend = part.bend.map(|v| v.clamp(0.0, 40.0));
+            part.blur = part.blur.map(|v| v.clamp(0.0, 12.0));
+            part.vivid = part.vivid.map(|v| v.clamp(0.5, 2.5));
+            part.dark = part.dark.map(|v| v.clamp(0.0, 80.0));
+            part.rim = part.rim.map(|v| v.clamp(0.0, 100.0));
+        }
         self.layout.magnification = self.layout.magnification.clamp(1.0, 4.0);
         self.layout.magnify_range = self.layout.magnify_range.clamp(0.5, 10.0);
         self.layout.spacing = self.layout.spacing.clamp(0.0, 100.0);
@@ -731,11 +738,23 @@ impl Config {
         if kind.starts_with('#') { kind.chars().take(7).collect() } else { kind }
     }
 
+    /// The dock's glass as it is now: over a very pale backdrop Liquid glass turns light, under
+    /// dark words, whatever the colour mode.
     pub fn glass(&self) -> Glass {
+        self.glass_over(crate::lens::pale())
+    }
+
+    /// The same for the pop-ups, which look at what's behind them as they open.
+    pub fn glass_themed(&self) -> Glass {
+        self.glass_over(crate::lens::popup_pale())
+    }
+
+    fn glass_over(&self, pale: bool) -> Glass {
+        let pale = pale && self.appearance.background_color.trim().eq_ignore_ascii_case("liquid");
         let dark = crate::access::contrast().unwrap_or_else(|| match self.glass_mode() {
             "light" => false,
-            "dark" => true,
-            _ => crate::tiles::dark_mode(),
+            "dark" => !pale,
+            _ => crate::tiles::dark_mode() && !pale,
         });
         let border = parse_color(&self.appearance.border_color, (255, 255, 255, 46));
         let kind = self.appearance.background_color.trim().to_ascii_lowercase();
@@ -826,13 +845,13 @@ SETTINGS
   bottom_margin      Gap between the dock and the bottom of the screen.
   background_blur    true = frosted glass, false = plain colour.
   steady_blur        true = Not Another Dock draws the blur itself (no flicker, hidden from screenshots).
-  show_in_recordings true = with steady blur or liquid glass the dock still shows in screenshots
-                     and recordings (the glass shows what's just above the dock instead).
+  show_in_recordings true = With Steady blur or Liquid glass, show the dock in screenshots and
+                     recordings by using the wallpaper instead of live screen capture.
   background_color   Colour as #RRGGBBAA. The last two digits are opacity (00 clear, FF solid).
                      Dark glass: #1C1C1E66   Light glass: #F2F2F799   Solid black: #000000FF
                      Or a word: "system" (dark or light glass, following Windows) or "liquid".
-                     Liquid glass copies the screen behind the dock live, so it bends what's
-                     behind it; while it's on, the dock doesn't show in screenshots/recordings.
+                     Liquid glass bends the live view behind the dock unless show_in_recordings is
+                     on. The live view hides the dock from screenshots and recordings.
                      "acrylic" = strong blur, grey tint and fine grain. "mica" = blurred wallpaper.
   glass_theme        "auto" follows Windows app mode. "light" and "dark" set the dock independently.
   border_color       Separator colour on dark backgrounds (#RRGGBBAA).
@@ -1043,7 +1062,9 @@ impl Config {
             || self.layout.dock_edge != next.layout.dock_edge
             || self.layout.reserve_space != next.layout.reserve_space
             || self.layout.bottom_margin != next.layout.bottom_margin
-            || self.appearance != next.appearance
+            || self.scene_look() != next.scene_look()
+            // (Light or dark words and lines: a see-through colour turns from one to the other.)
+            || self.glass().light != next.glass().light
             || self.behavior.show_in_recordings != next.behavior.show_in_recordings
             || self.animation.animation_ms != next.animation.animation_ms
             || self.animation.anim_speed != next.animation.anim_speed
@@ -1052,6 +1073,30 @@ impl Config {
             || self.status.status_area != next.status.status_area
             || self.behavior.auto_hide != next.behavior.auto_hide
             || self.behavior.hide_taskbar != next.behavior.hide_taskbar
+    }
+    /// The looks the scene is made from: without the sliders that the glass already there
+    /// can take on (see `glass_differs`).
+    fn scene_look(&self)->AppearanceConfig {
+        AppearanceConfig {
+            liquid_bend: 0.0, liquid_blur: 0.0, liquid_vivid: 0.0, liquid_rim: 0.0,
+            liquid_dark: 0.0, liquid_follow: false, liquid_same: true, liquid_parts: Default::default(),
+            // The colour without its opacity, which is only the tint.
+            background_color: self.background_kind(),
+            ..self.appearance.clone()
+        }
+    }
+    /// The glass is to look different, on the pieces it already has.
+    pub fn glass_differs(&self, next:&Self)->bool {
+        let (a, b) = (&self.appearance, &next.appearance);
+        (a.liquid_bend, a.liquid_blur, a.liquid_vivid, a.liquid_rim, a.liquid_dark, a.liquid_follow)
+            != (b.liquid_bend, b.liquid_blur, b.liquid_vivid, b.liquid_rim, b.liquid_dark, b.liquid_follow)
+            || a.background_color != b.background_color
+            || (a.liquid_same, &a.liquid_parts) != (b.liquid_same, &b.liquid_parts)
+    }
+    /// The icons are to look different.
+    pub fn icons_differ(&self, next:&Self)->bool {
+        let (a, b) = (&self.appearance, &next.appearance);
+        (&a.icon_shape, &a.icon_style, &a.icon_tint, &a.icon_theme) != (&b.icon_shape, &b.icon_style, &b.icon_tint, &b.icon_theme)
     }
     pub fn widgets_differ(&self, next:&Self)->bool {
         self.widgets != next.widgets

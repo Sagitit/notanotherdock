@@ -67,11 +67,15 @@ pub(super) fn pack(sizes: &[Size], pin: Option<(usize, usize, usize)>) -> Vec<(u
 /// Like [`pack`], but each control stays where it was (`wanted`) if that's still free: only
 /// those in the way of another move, to the next free place down. Rows left empty close up.
 pub(super) fn pack_kept(sizes: &[Size], wanted: &[Option<(usize, usize)>], pin: Option<(usize, usize, usize)>) -> Vec<(usize, usize)> {
-    let mut used: Vec<[bool; 4]> = Vec::new();
+    pack_columns::<4>(sizes, wanted, pin)
+}
+
+pub(super) fn pack_columns<const N: usize>(sizes: &[Size], wanted: &[Option<(usize, usize)>], pin: Option<(usize, usize, usize)>) -> Vec<(usize, usize)> {
+    let mut used: Vec<[bool; N]> = Vec::new();
     let mut out = vec![(0, 0); sizes.len()];
-    let free = |used: &[[bool; 4]], (c, r): (usize, usize), (w, h): (usize, usize)| (r..r + h).all(|y| used.get(y).is_none_or(|row| !row[c..c + w].contains(&true)));
-    let take = |used: &mut Vec<[bool; 4]>, (c, r): (usize, usize), (w, h): (usize, usize)| {
-        used.resize(used.len().max(r + h), [false; 4]);
+    let free = |used: &[[bool; N]], (c, r): (usize, usize), (w, h): (usize, usize)| (r..r + h).all(|y| used.get(y).is_none_or(|row| !row[c..c + w].contains(&true)));
+    let take = |used: &mut Vec<[bool; N]>, (c, r): (usize, usize), (w, h): (usize, usize)| {
+        used.resize(used.len().max(r + h), [false; N]);
         for row in &mut used[r..r + h] {
             row[c..c + w].fill(true);
         }
@@ -79,7 +83,7 @@ pub(super) fn pack_kept(sizes: &[Size], wanted: &[Option<(usize, usize)>], pin: 
     let pin = pin.filter(|p| p.0 < sizes.len());
     if let Some((i, c, r)) = pin {
         let cells = sizes[i].cells();
-        out[i] = (c.min(4 - cells.0), r);
+        out[i] = (c.min(N - cells.0), r);
         take(&mut used, out[i], cells);
     }
     let pinned = |i: usize| pin.is_some_and(|p| p.0 == i);
@@ -88,7 +92,7 @@ pub(super) fn pack_kept(sizes: &[Size], wanted: &[Option<(usize, usize)>], pin: 
     for (i, size) in sizes.iter().enumerate() {
         let cells = size.cells();
         if let Some(&Some((c, r))) = wanted.get(i)
-            && !pinned(i) && c + cells.0 <= 4 && free(&used, (c, r), cells)
+            && !pinned(i) && c + cells.0 <= N && free(&used, (c, r), cells)
         {
             out[i] = (c, r);
             placed[i] = true;
@@ -101,7 +105,7 @@ pub(super) fn pack_kept(sizes: &[Size], wanted: &[Option<(usize, usize)>], pin: 
         }
         let cells = size.cells();
         let from = wanted.get(i).copied().flatten().map_or(0, |p| p.1);
-        let place = (from..).flat_map(|r| (0..=4 - cells.0).map(move |c| (c, r))).find(|&p| free(&used, p, cells)).unwrap_or_default();
+        let place = (from..).flat_map(|r| (0..=N - cells.0).map(move |c| (c, r))).find(|&p| free(&used, p, cells)).unwrap_or_default();
         out[i] = place;
         take(&mut used, place, cells);
     }
@@ -123,19 +127,25 @@ pub(super) fn cell((col, row): (usize, usize), size: Size) -> D2D_RECT_F {
 /// How far past a line (DIPs) a corner is pulled before the size changes.
 const EASE: f32 = 12.0;
 
+/// The height or width a corner passes for the next size, and how far back it goes to undo that:
+/// the others make room as soon as the control reaches them, and on release it takes whichever
+/// size is nearest.
+pub(super) const ROOM: (f32, f32) = (CELL + GAP + 2.0, 6.0);
+pub(super) const NEAREST: (f32, f32) = (CELL + STEP / 2.0 - 2.0, 0.0);
+
 /// The size a control is pulled to: the pointer is at `p` (DIPs, in the panel), the control's
 /// left and top are at `from`, in column `col`, and it's `now` big. Down is for two places tall,
 /// right for two across; one in the last column, or what's playing at the side, is pulled past the
 /// panel's edge.
-pub(super) fn pulled(item: Item, p: (f32, f32), from: (f32, f32), col: usize, now: Size) -> Size {
+pub(super) fn pulled(item: Item, p: (f32, f32), from: (f32, f32), col: usize, now: Size, line: (f32, f32)) -> Size {
     // A little further to change than to stay, or a hand resting on the line makes it flicker.
-    let beyond = |d: f32, line: f32, was: bool| d > line + if was { -EASE } else { EASE };
-    let half = CELL + STEP / 2.0 - 2.0;
-    let tall = beyond(p.1 - from.1, half, matches!(now, Size::Large | Size::Wide) && !(item == Item::Playing && now == Size::Wide));
+    let (half, ease) = line;
+    let beyond = |d: f32, line: f32, was: bool, ease: f32| d > line + if was { -ease } else { ease };
+    let tall = beyond(p.1 - from.1, half, matches!(now, Size::Large | Size::Wide) && !(item == Item::Playing && now == Size::Wide), ease);
     let past = |held: bool| p.0 > SIDE + GRID + if held { -6.0 } else { 4.0 };
     match item {
         Item::Tile(_) => {
-            let across = if col == 3 { past(now != Size::Small) } else { beyond(p.0 - from.0, half, now != Size::Small) };
+            let across = if col == 3 { past(now != Size::Small) } else { beyond(p.0 - from.0, half, now != Size::Small, ease) };
             match (tall, across) {
                 (true, _) => Size::Large,
                 (false, true) => Size::Medium,
@@ -143,7 +153,7 @@ pub(super) fn pulled(item: Item, p: (f32, f32), from: (f32, f32), col: usize, no
             }
         }
         Item::Playing => {
-            let full = if col == 0 { beyond(p.0 - SIDE, WIDE_W + STEP, now == Size::Wide) } else { past(now == Size::Wide) };
+            let full = if col == 0 { beyond(p.0 - SIDE, WIDE_W + STEP, now == Size::Wide, EASE) } else { past(now == Size::Wide) };
             match (full, tall) {
                 (true, _) => Size::Wide,
                 (false, true) => Size::Large,
@@ -151,6 +161,29 @@ pub(super) fn pulled(item: Item, p: (f32, f32), from: (f32, f32), col: usize, no
             }
         }
     }
+}
+
+/// A length being pulled: free between `min` and `max`, and past them it gives only a little.
+pub(super) fn give(v: f32, min: f32, max: f32, most: f32) -> f32 {
+    if v < min {
+        min - ((min - v) * GIVE).min(most)
+    } else if v > max {
+        max + ((v - max) * GIVE).min(most)
+    } else {
+        v
+    }
+}
+
+/// How much of the pull past the smallest or largest size shows, and the most that does (DIPs).
+const GIVE: f32 = 0.3;
+pub(super) const GIVE_MOST: f32 = 12.0;
+
+#[test]
+fn a_pulled_corner_follows_between_the_sizes_and_resists_past_them() {
+    assert_eq!(give(100.0, 64.0, 140.0, 12.0), 100.0);
+    assert_eq!(give(150.0, 64.0, 140.0, 12.0), 143.0);
+    assert_eq!(give(500.0, 64.0, 140.0, 12.0), 152.0);
+    assert_eq!(give(54.0, 64.0, 140.0, 12.0), 61.0);
 }
 
 /// The corner you pull to resize the control in `r`.
@@ -279,6 +312,12 @@ pub(super) fn corner(r: D2D_RECT_F, s: f32) -> f32 {
     ((r.bottom - r.top) / 2.0).min(if r.bottom - r.top > (CELL + 8.0) * s { TALL_ROUND * s } else { f32::MAX })
 }
 
+fn scaled_about(r: D2D_RECT_F, k: f32) -> D2D_RECT_F {
+    let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+    let (w, h) = ((r.right - r.left) * k / 2.0, (r.bottom - r.top) * k / 2.0);
+    D2D_RECT_F { left: cx - w, top: cy - h, right: cx + w, bottom: cy + h }
+}
+
 fn grown(r: D2D_RECT_F, by: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: r.left - by, top: r.top - by, right: r.right + by, bottom: r.bottom + by }
 }
@@ -289,16 +328,16 @@ pub(super) struct Held {
 }
 
 /// The window a held control is shown in, click-through and over the panel.
-pub(super) struct Carry {
+pub(crate) struct Carry {
     hwnd: HWND,
-    pub(super) gfx: Gfx,
-    root: ContainerVisual,
-    pub(super) shards: RefCell<crate::gfx::Shards>,
+    pub(crate) gfx: Gfx,
+    pub(crate) root: ContainerVisual,
+    pub(crate) shards: RefCell<crate::gfx::Shards>,
     sprite: SpriteVisual,
 }
 
 impl Carry {
-    pub(super) fn new(engine: &std::rc::Rc<Engine>, over: HWND, picture: &CompositionDrawingSurface) -> Result<Carry> {
+    pub(crate) fn new(engine: &std::rc::Rc<Engine>, over: HWND, picture: &CompositionDrawingSurface) -> Result<Carry> {
         unsafe {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
@@ -328,7 +367,7 @@ impl Carry {
     }
 
     /// Shows it (or moves it) with its top left at `at` on the screen, `size` big.
-    fn place(&self, at: (i32, i32), size: (i32, i32)) {
+    pub(crate) fn place(&self, at: (i32, i32), size: (i32, i32)) {
         // (Already on screen, it keeps its place over the others: less to do at every move.)
         let keep = if unsafe { IsWindowVisible(self.hwnd) }.as_bool() { SWP_NOZORDER } else { SWP_SHOWWINDOW };
         unsafe {
@@ -338,7 +377,7 @@ impl Carry {
         crate::liquid::moved(self.hwnd);
     }
 
-    fn hide(&self) {
+    pub(crate) fn hide(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
@@ -351,6 +390,10 @@ struct CellPic {
     item: Item,
     group: ContainerVisual,
     forms: Vec<FormPic>,
+    /// While a tile changes form, its icon and the circle behind it: they stay and glide, so
+    /// that only the words fade.
+    disc: Option<FormPic>,
+    sign: Option<FormPic>,
     badge: Option<FormPic>,
     arc: Option<FormPic>,
 }
@@ -369,12 +412,20 @@ struct FormPic {
 impl CellPic {
     /// Something on the control changed: its pictures are drawn again when next shown.
     fn redraw(&mut self) {
-        self.forms.iter_mut().chain(&mut self.badge).chain(&mut self.arc).for_each(|p| p.drawn = false);
+        self.forms.iter_mut().chain(&mut self.disc).chain(&mut self.sign).chain(&mut self.badge).chain(&mut self.arc).for_each(|p| p.drawn = false);
     }
 }
 
-/// The dark glass behind a control.
+/// The dark glass behind a control: only a breath of it, the backdrop's colour is the point (what's
+/// bright behind is turned down where the lens draws it).
 const PLATE: Color = Color { A: 66, R: 36, G: 35, B: 36 };
+/// Over a pale backdrop or in the light theme: milky glass, under dark words.
+const LIGHT_PLATE: Color = Color { A: 96, R: 255, G: 255, B: 255 };
+
+/// The tint of one piece of the panel's glass, resting or moving.
+fn plate(light: bool) -> Color {
+    if light { LIGHT_PLATE } else { PLATE }
+}
 
 /// A part of the panel that moves as one while controls glide, on its own picture.
 struct PartPic {
@@ -431,6 +482,8 @@ struct Pen<'a> {
     alpha: std::cell::Cell<f32>,
     /// Words on the desktop itself are dark (it's light there).
     dark_words: bool,
+    /// The controls are of light glass, with dark words.
+    light: bool,
     /// The glass asked for so far: it's not drawn here but laid behind the picture.
     pieces: RefCell<Vec<Shard>>,
 }
@@ -447,9 +500,14 @@ impl Pen<'_> {
         unsafe { self.ctx.CreateSolidColorBrush(&c, None) }
     }
 
-    /// The colour of words and symbols on the glass: light in both themes, the glass is clear.
+    /// The colour of words and symbols on the glass.
     fn ink(&self, a: f32) -> D2D1_COLOR_F {
-        hex(0xFFFFFF, a)
+        if self.light { hex(0x000000, a * 0.85) } else { hex(0xFFFFFF, a) }
+    }
+
+    /// A wash of `a` over the glass that stands out from it: light on dark glass, dark on light.
+    fn wash(&self, a: f32) -> D2D1_COLOR_F {
+        if self.light { hex(0x000000, a * 0.55) } else { hex(0xFFFFFF, a) }
     }
 
     fn fill(&self, r: D2D_RECT_F, round: f32, c: D2D1_COLOR_F) -> Result<()> {
@@ -461,10 +519,10 @@ impl Pen<'_> {
     /// A piece of clear glass, a little dark so that white words stand out on it.
     fn glass(&self, r: D2D_RECT_F, round: f32, hovered: bool, held: bool) -> Result<()> {
         let moved = D2D_RECT_F { top: r.top + self.lift, bottom: r.bottom + self.lift, ..r };
-        self.pieces.borrow_mut().push(Shard { alpha: self.alpha.get(), ..Shard::new(moved, round, PLATE) });
+        self.pieces.borrow_mut().push(Shard { alpha: self.alpha.get(), ..Shard::new(moved, round, plate(self.light)) });
         match (hovered, held) {
-            (_, true) => self.fill(r, round, hex(0xFFFFFF, 0.18)),
-            (true, _) => self.fill(r, round, hex(0xFFFFFF, 0.08)),
+            (_, true) => self.fill(r, round, self.wash(0.18)),
+            (true, _) => self.fill(r, round, self.wash(0.08)),
             _ => Ok(()),
         }
     }
@@ -504,6 +562,19 @@ impl Pen<'_> {
         symbols::draw(self.ctx, symbol, r, size * self.s, &self.brush(c)?.cast()?)
     }
 
+    /// How wide `t` is set in `look`, in pixels.
+    fn width(&self, t: &str, look: Type) -> f32 {
+        unsafe {
+            let weight = if look.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
+            let wide: Vec<u16> = t.encode_utf16().collect();
+            let mut said = Default::default();
+            self.write.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * self.s, crate::lang::locale())
+                .and_then(|fmt| self.write.CreateTextLayout(&wide, &fmt, 4000.0, 100.0))
+                .and_then(|l| l.GetMetrics(&mut said))
+                .map_or(0.0, |()| said.width)
+        }
+    }
+
     fn text(&self, t: &str, r: D2D_RECT_F, look: Type, c: D2D1_COLOR_F) -> Result<()> {
         unsafe {
             let weight = if look.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
@@ -526,15 +597,34 @@ fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }
 }
 
-fn scaled_about(r: D2D_RECT_F, k: f32) -> D2D_RECT_F {
-    let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-    let (w, h) = ((r.right - r.left) * k / 2.0, (r.bottom - r.top) * k / 2.0);
-    D2D_RECT_F { left: x - w, top: y - h, right: x + w, bottom: y + h }
-}
-
 /// 0 at `from`, 1 at `to`.
 fn between(v: f32, from: f32, to: f32) -> f32 {
     ((v - from) / (to - from)).clamp(0.0, 1.0)
+}
+
+/// Which part of a tile [`Quick::soft_tile`] draws: all of it; all but the icon and its circle;
+/// the icon alone, filling `r`; or the circle alone.
+pub(super) const WHOLE: u8 = 0;
+const BARE: u8 = 1;
+const SIGN: u8 = 2;
+const DISC: u8 = 3;
+/// The size the gliding icon is drawn at (the biggest a form has), and the picture it's on.
+const SIGN_SIZE: f32 = 28.0;
+const SIGN_BOX: f32 = 48.0;
+
+/// Where a form of `dims` (pixels, at scale `s`) has its icon, from its top left corner (a round
+/// button's is in the middle of `now`, what's shown of it), how big the icon and its circle
+/// are, and whether there's a circle.
+fn icon_place(dims: (f32, f32), now: (f32, f32), s: f32) -> [f32; 5] {
+    let across = between(dims.0 / s, CELL + 8.0, WIDE_W - 8.0);
+    let tall = between(dims.1 / s, CELL + 8.0, CELL + STEP - 8.0);
+    if across < 0.5 {
+        [now.0 / 2.0, now.1 / 2.0, 26.0 * s, 36.0 * s, 0.0]
+    } else if tall < 0.5 {
+        [32.0 * s, 32.0 * s, 21.0 * s, 36.0 * s, 1.0]
+    } else {
+        [40.0 * s, 40.0 * s, 28.0 * s, 48.0 * s, 1.0]
+    }
 }
 
 const NAME: Type = Type { size: 13.0, bold: true, centred: false };
@@ -565,6 +655,27 @@ impl Quick {
     /// Where `item` is (DIPs) and how big; nowhere if it isn't shown.
     pub(super) fn place_of(&self, item: Item) -> (D2D_RECT_F, Size) {
         self.placed().into_iter().find(|x| x.0 == item).map_or((D2D_RECT_F::default(), Size::Small), |x| (x.1, x.2))
+    }
+
+    /// A control on a held corner, as the mouse has it (window pixels): `r` is its place, the
+    /// corner goes where it's pulled. Any other control: `r`.
+    pub(super) fn pulled_rect(&self, item: Item, r: D2D_RECT_F) -> D2D_RECT_F {
+        let Some(held) = self.resizing.filter(|h| h.item == item) else { return r };
+        let s = self.s;
+        let start = self.scaled(held.start);
+        let size = |size: Size| {
+            let c = cell((0, 0), size);
+            ((c.right - c.left) * s, (c.bottom - c.top) * s)
+        };
+        let (min, max) = match item {
+            Item::Tile(_) => (size(Size::Small), size(Size::Large)),
+            Item::Playing => (size(Size::Medium), size(Size::Wide)),
+        };
+        let w = give(start.right + held.pull.0 * s - r.left, min.0, max.0, GIVE_MOST * s);
+        let h = give(start.bottom + held.pull.1 * s - r.top, min.1, max.1, GIVE_MOST * s);
+        // (Past the panel's side it grows back over the others, as it will lie once it's let go.)
+        let over = (r.left + w - (SIDE + GRID + GIVE_MOST) * s).max(0.0);
+        D2D_RECT_F { left: r.left - over, right: r.left - over + w, bottom: r.top + h, ..r }
     }
 
     /// How far down the controls reach, in rows.
@@ -598,7 +709,7 @@ impl Quick {
 
     /// A button's name, what it says about itself, and whether it's on (None: there's no such
     /// thing here).
-    fn about(&self, tile: Tile, l: &Live) -> (String, String, Option<bool>) {
+    pub(super) fn about(&self, tile: Tile, l: &Live) -> (String, String, Option<bool>) {
         let name = crate::menu::title_case(tile.label());
         let say = |on: Option<bool>| match on {
             Some(true) => crate::lang::t("On").to_string(),
@@ -666,8 +777,12 @@ impl Quick {
         let round = ((r.bottom - r.top) / 2.0).min(if tall > 0.0 { TALL_ROUND * s } else { f32::MAX });
         // (The theme is always one or the other: as a round button, neither is "on".)
         let round_lit = if tile == Tile::DarkMode { 0.0 } else { lit };
-        let solid = across < 0.5 && on && tile != Tile::DarkMode;
-        pen.glass(r, round, hovered && !solid, held && !solid)?;
+        // The icon turns to its colour once the circle behind it is light enough to show it,
+        // rather than pass through a shade that can't be seen on it.
+        let coloured = |k: f32| if k > 0.25 { hex(hue, 1.0) } else { pen.ink(dim) };
+        // The circle behind the icon, on dark or light glass.
+        let circle = if pen.light { mix(pen.wash(0.16), hex(0xFFFFFF, 1.0), lit) } else { hex(0xFFFFFF, 0.2 + 0.8 * lit) };
+        let layer = self.layer.get();
         let sign = |r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F| {
             self.moving(pen, key, r, size, c, &|old, r, size, c| match old.or(shape) {
                 Some(symbol) => pen.symbol(symbol, r, size, c),
@@ -675,38 +790,52 @@ impl Quick {
                 None => pen.text("HDR", r, Type { size: size * 0.6, bold: true, centred: true }, c),
             })
         };
+        if layer == SIGN {
+            return sign(r, SIGN_SIZE, coloured(lit));
+        }
+        if layer == DISC {
+            return pen.fill(r, r.bottom - r.top, circle);
+        }
+        let solid = across < 0.5 && on && tile != Tile::DarkMode;
+        pen.glass(r, round, hovered && !solid, held && !solid)?;
         if across < 1.0 && round_lit > 0.0 {
             pen.fill(r, round, hex(0xFFFFFF, round_lit * (1.0 - across) * if held { 0.78 } else if hovered { 1.0 } else { 0.95 }))?;
         }
-        // One look is gone before the other comes: two sets of words over each other read as a glitch.
-        let part = |k: f32, draw: &dyn Fn() -> Result<()>| {
-            let k = between(k, 0.35, 1.0);
-            if k > 0.01 { crate::gfx::faded(pen.ctx, k, draw) } else { Ok(()) }
-        };
-        part(1.0 - across, &|| sign(r, 26.0, mix(pen.ink(dim), hex(hue, 1.0), round_lit)))?;
-        let dot = |from: f32, side: f32, size: f32| -> Result<()> {
-            let d = D2D_RECT_F { left: r.left + from * s, top: r.top + from * s, right: r.left + (from + side) * s, bottom: r.top + (from + side) * s };
-            pen.fill(d, side * s, hex(0xFFFFFF, 0.2 + 0.8 * lit))?;
-            sign(d, size, mix(pen.ink(dim), hex(hue, 1.0), lit))
-        };
-        let right = r.right - 5.0 * s;
-        part(across * (1.0 - tall), &|| {
-            dot(14.0, 36.0, 21.0)?;
-            let (x, cy) = (r.left + 57.0 * s, (r.top + r.bottom) / 2.0);
-            // (What only opens something has no state to tell.)
-            if detail.is_empty() {
-                return pen.text(&name, D2D_RECT_F { left: x, top: r.top, right, bottom: r.bottom }, NAME, pen.ink(0.95));
+        // One icon and one set of words, which move from one form's place to the next one's as
+        // the control changes. (Down before across: the words pass under the icon, not over it.)
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let (down, over) = (between(tall, 0.0, 0.6), between(tall, 0.5, 1.0));
+        if layer != BARE {
+            let side = lerp(36.0, 48.0, tall) * s;
+            let mid = lerp(14.0, 16.0, tall) * s + side / 2.0;
+            let c = (lerp((r.left + r.right) / 2.0, r.left + mid, across), lerp((r.top + r.bottom) / 2.0, r.top + mid, across));
+            let square = |side: f32| D2D_RECT_F { left: c.0 - side / 2.0, top: c.1 - side / 2.0, right: c.0 + side / 2.0, bottom: c.1 + side / 2.0 };
+            if across > 0.01 {
+                pen.fill(square(side), side, D2D1_COLOR_F { a: circle.a * across, ..circle })?;
             }
-            pen.text(&name, D2D_RECT_F { left: x, top: cy - 16.0 * s, right, bottom: cy + 1.0 * s }, NAME, pen.ink(0.95))?;
-            pen.text(&detail, D2D_RECT_F { left: x, top: cy + 1.0 * s, right, bottom: cy + 17.0 * s }, DETAIL, pen.ink(0.85))
-        })?;
-        part(across * tall, &|| {
-            dot(16.0, 48.0, 28.0)?;
-            let x = r.left + 18.0 * s;
+            let size = lerp(26.0, lerp(21.0, 28.0, tall), across);
+            sign(square(side), size, coloured(if across < 0.5 { round_lit } else { lit }))?;
+        }
+        // (What only opens something has no state to tell.)
+        // (The words come once there's room for them, not cut short on the way. What's too long
+        // even for two across is cut there as always.)
+        let right = r.right - 5.0 * s;
+        let x = r.left + lerp(57.0, 18.0, over) * s;
+        let need = pen.width(&name, NAME).max(pen.width(&detail, DETAIL)).min((WIDE_W - 62.0) * s);
+        let words = between(across, 0.3, 0.6) * between(right - x - need, -5.0 * s, 0.0);
+        if words > 0.01 {
+            let cy = (r.top + r.bottom) / 2.0;
             let under = if detail.is_empty() { 0.0 } else { 17.0 };
-            pen.text(&name, D2D_RECT_F { left: x, top: r.bottom - (under + 34.0) * s, right, bottom: r.bottom - (under + 15.0) * s }, Type { size: 14.0, ..NAME }, pen.ink(0.95))?;
-            pen.text(&detail, D2D_RECT_F { left: x, top: r.bottom - 32.0 * s, right, bottom: r.bottom - 15.0 * s }, DETAIL, pen.ink(0.85))
-        })
+            let beside = cy - if detail.is_empty() { 8.5 } else { 16.0 } * s;
+            let top = lerp(beside, r.bottom - (under + 34.0) * s, down);
+            let title = Type { size: lerp(13.0, 14.0, tall), ..NAME };
+            pen.text(&name, D2D_RECT_F { left: x, top, right, bottom: top + lerp(17.0, 19.0, tall) * s }, title, pen.ink(0.95 * words))?;
+            if !detail.is_empty() {
+                let top = lerp(cy + 1.0 * s, r.bottom - 32.0 * s, down);
+                pen.text(&detail, D2D_RECT_F { left: x, top, right, bottom: top + lerp(16.0, 17.0, tall) * s }, DETAIL, pen.ink(0.85 * words))?;
+            }
+        }
+        Ok(())
     }
 
     /// The card for what's playing, in `card`.
@@ -722,62 +851,59 @@ impl Quick {
         let can = now.map_or([false; 3], |n| [n.can_prev, n.can_toggle, n.can_next]);
         let toggle = if playing { Symbol::Pause } else { Symbol::Play };
         self.note(Key::Media(1), Some(toggle), false, now.is_some());
-        let art = |left: f32, top: f32, side: f32, corner: f32| -> Result<()> {
+        // One picture, song and set of buttons, which travel from one size's places to the next's.
+        // Each keeps clear of the others on the way: the picture grows out above the song, the
+        // song goes aside before the picture grows, and the buttons leave the right once the
+        // song has gone down past them.
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let side_to = between(h, CELL + STEP - 22.0, CELL + STEP - 2.0);
+        let (over, up) = (between(full, 0.0, 0.7), between(full, 0.6, 1.0));
+        let shown = between(tall, 0.2, 0.8);
+        if shown > 0.01 {
+            let (left, top, side) = (lerp(15.0, 16.0, up), lerp(14.0, 16.0, up), lerp(40.0 * tall, 108.0, up));
+            let corner = lerp(9.0, 18.0, up);
             let r = D2D_RECT_F { left: card.left + left * s, top: card.top + top * s, right: card.left + (left + side) * s, bottom: card.top + (top + side) * s };
-            match now.and_then(|n| n.art.as_ref().or(n.app_icon.as_ref())) {
+            crate::gfx::faded(pen.ctx, shown, || match now.and_then(|n| n.art.as_ref().or(n.app_icon.as_ref())) {
                 Some(pic) => crate::menu::picture(pen.ctx, pic, r.left, r.top, r.right - r.left, corner * s),
                 None => {
                     pen.fill(r, corner * s, pen.ink(0.1))?;
                     pen.symbol(Symbol::Music, r, side * 0.55, pen.ink(0.45))
                 }
+            })?;
+        }
+        let left = lerp(lerp(16.0, 15.0, tall), 142.0, over);
+        let top = lerp(lerp(15.0, 62.0, tall), 30.0, up);
+        let right = lerp(lerp(45.0, 13.0, side_to), 14.0, over);
+        let line = |top: f32, h: f32| D2D_RECT_F { left: card.left + left * s, top: card.top + top * s, right: card.right - right * s, bottom: card.top + (top + h) * s };
+        match now {
+            Some(n) => {
+                pen.text(&n.title, line(top, 17.0), NAME, pen.ink(0.95))?;
+                pen.text(&n.artist, line(top + 16.0, 16.0), DETAIL, pen.ink(0.8))?;
             }
-        };
-        let line = |left: f32, top: f32, right: f32, h: f32| D2D_RECT_F { left: card.left + left * s, top: card.top + top * s, right: card.right - right * s, bottom: card.top + (top + h) * s };
-        let buttons = |size: Size| -> Result<()> {
-            let dips = D2D_RECT_F { left: card.left / s, top: card.top / s, right: card.right / s, bottom: card.bottom / s };
-            for (i, sign) in [Symbol::Back, toggle, Symbol::Forward].into_iter().enumerate() {
-                let b = play_button(i, dips, size);
-                if b.right - b.left < 1.0 {
-                    continue;
-                }
-                let r = D2D_RECT_F { left: b.left * s, top: b.top * s, right: b.right * s, bottom: b.bottom * s };
-                let hit = Hit::Media(i);
-                if can[i] && self.hover == Some(hit) {
-                    pen.fill(grown(r, -2.0 * s), 99.0 * s, pen.ink(if self.pressed == Some(hit) { 0.22 } else { 0.12 }))?;
-                }
-                self.moving_symbol(pen, Key::Media(i), sign, r, if i == 1 { 25.0 } else { 22.0 }, pen.ink(if can[i] { 0.95 } else if i == 1 { 0.75 } else { 0.42 }))?;
+            None => pen.text(crate::lang::t("Not Playing"), line(top + 8.0, 20.0), NAME, pen.ink(0.95))?,
+        }
+        let dips = D2D_RECT_F { left: card.left / s, top: card.top / s, right: card.right / s, bottom: card.bottom / s };
+        for (i, sign) in [Symbol::Back, toggle, Symbol::Forward].into_iter().enumerate() {
+            // (Only play is there while it's one place tall.)
+            // (Gone before play passes where they were.)
+            let there = if i == 1 { 1.0 } else { between(side_to.max(over), 0.6, 1.0) };
+            if there <= 0.01 {
+                continue;
             }
-            Ok(())
-        };
-        let words = |left: f32, top: f32, right: f32| -> Result<()> {
-            match now {
-                Some(n) => {
-                    pen.text(&n.title, line(left, top, right, 17.0), NAME, pen.ink(0.95))?;
-                    pen.text(&n.artist, line(left, top + 16.0, right, 16.0), DETAIL, pen.ink(0.8))
-                }
-                None => pen.text(crate::lang::t("Not Playing"), line(left, top + 8.0, right, 20.0), NAME, pen.ink(0.95)),
+            let (wide, large) = (play_button(i, dips, Size::Wide), play_button(i, dips, Size::Large));
+            let small = if i == 1 { play_button(i, dips, Size::Medium) } else { large };
+            let left = lerp(lerp(small.left, large.left, side_to), wide.left, over);
+            // (It rides the bottom edge down.)
+            let low = dips.bottom - (CELL + STEP - 93.0);
+            let top = lerp(lerp(if i == 1 { small.top } else { low }, low, tall), wide.top, up);
+            let r = D2D_RECT_F { left: left * s, top: top * s, right: (left + large.right - large.left) * s, bottom: (top + large.bottom - large.top) * s };
+            let hit = Hit::Media(i);
+            if can[i] && self.hover == Some(hit) {
+                pen.fill(grown(r, -2.0 * s), 99.0 * s, pen.ink(if self.pressed == Some(hit) { 0.22 } else { 0.12 }))?;
             }
-        };
-        // One look is gone before the other comes: two sets of words over each other read as a glitch.
-        let part = |k: f32, draw: &dyn Fn() -> Result<()>| {
-            let k = between(k, 0.35, 1.0);
-            if k > 0.01 { crate::gfx::faded(pen.ctx, k, draw) } else { Ok(()) }
-        };
-        part(1.0 - tall, &|| {
-            // Two cells wide, there's room for the song or its picture, not both: the song.
-            words(16.0, 15.0, 45.0)?;
-            buttons(Size::Medium)
-        })?;
-        part(tall * (1.0 - full), &|| {
-            art(15.0, 14.0, 40.0, 9.0)?;
-            words(15.0, 62.0, 13.0)?;
-            buttons(Size::Large)
-        })?;
-        part(tall * full, &|| {
-            art(16.0, 16.0, 108.0, 18.0)?;
-            words(142.0, 30.0, 14.0)?;
-            buttons(Size::Wide)
-        })
+            self.moving_symbol(pen, Key::Media(i), sign, r, if i == 1 { 25.0 } else { 22.0 }, pen.ink(there * if can[i] { 0.95 } else if i == 1 { 0.75 } else { 0.42 }))?;
+        }
+        Ok(())
     }
 
     fn soft_slider(&self, pen: &Pen, i: usize, sl: Slider) -> Result<()> {
@@ -803,7 +929,7 @@ impl Quick {
         let done = D2D_RECT_F { right: end.max(line.left + h * 0.5), ..line };
         let strong = if muted { 0.5 } else { 1.0 };
         let draw_line = || -> Result<()> {
-            pen.fill(line, h, hex(0xFFFFFF, 0.24))?;
+            pen.fill(line, h, pen.wash(0.24))?;
             pen.fill(done, h, hex(0xFFFFFF, strong))
         };
         let glass = if self.knob.0 == Some(sl) { self.knob.1 } else { 0.0 };
@@ -858,7 +984,7 @@ impl Quick {
         if self.devices_for(sl) {
             let hit = Hit::Devices(sl);
             let r = self.rect(hit);
-            pen.fill(r, 99.0 * s, hex(0xFFFFFF, if self.pressed == Some(hit) { 0.36 } else if self.hover == Some(hit) { 0.28 } else { 0.18 }))?;
+            pen.fill(r, 99.0 * s, pen.wash(if self.pressed == Some(hit) { 0.36 } else if self.hover == Some(hit) { 0.28 } else { 0.18 }))?;
             self.moving_symbol(pen, Key::Hit(hit), if sl == Slider::Mic { Symbol::Mic } else { Symbol::Headphones }, r, 15.0, pen.ink(0.95))?;
         }
         Ok(())
@@ -922,12 +1048,17 @@ impl Quick {
         let adding = et > 0.0 || self.edit_anim.is_some();
         // How far the buttons to add have appeared: they fade and grow in once there's room.
         let appear = between(et, 0.25, 1.0);
+        // A held corner reaches over the others: what it covers gives way, so that no words are
+        // ever on top of each other.
+        let held = self.resizing.and_then(|h| self.tile_rects().into_iter().find(|x| x.0 == h.item).map(|x| (h.item, self.pulled_rect(h.item, x.1))));
+        let clear = |item, r| uncovered(held, item, r);
         if adding {
             let spares = self.spare_items();
             let top = self.add_y();
+            let shows = clear(None, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (SIDE + 130.0) * s, bottom: top + (ADD_H - 4.0) * s });
             in_add(&mut || {
                 let title = if spares.is_empty() { crate::lang::t("Every Control Is Shown") } else { crate::lang::t("Add a Control") };
-                pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (W - SIDE) * s, bottom: top + (ADD_H - 4.0) * s }, NAME, 0.92)
+                pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (W - SIDE) * s, bottom: top + (ADD_H - 4.0) * s }, NAME, 0.92 * shows)
             })?;
             // Faint circles in the places that are empty.
             let taken = self.placed();
@@ -936,7 +1067,7 @@ impl Quick {
                     let c = cell((col, row), Size::Small);
                     let mid = ((c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
                     if !taken.iter().any(|(_, r, _)| mid.0 > r.left && mid.0 < r.right && mid.1 > r.top && mid.1 < r.bottom) {
-                        pen.fill(self.scaled(c), 99.0 * s, hex(0xFFFFFF, 0.07 * et))?;
+                        pen.fill(self.scaled(c), 99.0 * s, pen.wash(0.07 * et))?;
                     }
                 }
             }
@@ -954,13 +1085,17 @@ impl Quick {
                 continue;
             }
             let room = self.room_for(&r);
+            let shows = clear(Some(item), r);
             let mut draw = || -> Result<()> {
-                pen.alpha.set(if spare { appear * room } else { 1.0 });
+                pen.alpha.set(shows * if spare { appear * room } else { 1.0 });
                 self.soft_cell(&pen, hit, item, r, et, true)
             };
             if spare {
-                in_add(&mut || crate::gfx::faded(ctx, room, &mut draw))?;
+                in_add(&mut || crate::gfx::faded(ctx, room * shows, &mut draw))?;
                 later.extend(pen.pieces.borrow_mut().drain(pieces..));
+            } else if shows < 1.0 {
+                // (Even unseen it's drawn, so that its glass keeps its place in the list.)
+                crate::gfx::faded(ctx, shows, &mut draw)?
             } else {
                 draw()?
             }
@@ -977,7 +1112,7 @@ impl Quick {
     }
 
     fn pen<'a>(&'a self, ctx: &'a ID2D1DeviceContext, lift: f32) -> Pen<'a> {
-        Pen { ctx, write: &self.dwrite, s: self.s, lift, alpha: std::cell::Cell::new(1.0), dark_words: crate::topbar::dark_words(self.stage.panel()), pieces: RefCell::default() }
+        Pen { ctx, write: &self.dwrite, s: self.s, lift, alpha: std::cell::Cell::new(1.0), dark_words: crate::topbar::dark_words(self.stage.panel()), light: !crate::settings::popup_dark(), pieces: RefCell::default() }
     }
 
     /// The controls as they are now (window pixels): yours, then while editing the ones to add;
@@ -992,13 +1127,14 @@ impl Quick {
         let appear = between(et, 0.25, 1.0);
         let rects = self.tile_rects();
         let dragged = self.drag.filter(|d| d.started);
-        cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.item == *t));
+        // (The held one is over the others.)
+        cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.item == *t) || self.resizing.is_some_and(|h| h.item == *t));
         cells
             .into_iter()
             .map(|(hit, item)| {
                 let r = match dragged.filter(|d| d.item == item) {
                     Some(d) => grown(self.drag_rect(&d), 2.0 * s),
-                    None => rects.iter().find(|x| x.0 == item).map_or_else(|| self.rect(hit), |x| x.1),
+                    None => self.pulled_rect(item, rects.iter().find(|x| x.0 == item).map_or_else(|| self.rect(hit), |x| x.1)),
                 };
                 let r = if self.returning == Some(item) { grown(r, 2.0 * s) } else { r };
                 let r = if matches!(hit, Hit::Spare(_)) && self.edit_anim.is_some() { scaled_about(r, 0.8 + 0.2 * appear) } else { r };
@@ -1042,9 +1178,14 @@ impl Quick {
         }
         if marks {
             self.soft_badge(pen, r, spare, et)?;
-            self.soft_arc(pen, r, round, spare, et)?;
+            self.soft_arc(pen, r, round, spare, self.on_grip(item), et)?;
         }
         Ok(())
+    }
+
+    /// The pointer is on this control's corner, or is pulling it.
+    fn on_grip(&self, item: Item) -> bool {
+        self.resizing.map_or(self.hover == Some(Hit::Grip(item)), |held| held.item == item)
     }
 
     /// A frame while controls glide: each is on a picture of its own that Windows moves. Only
@@ -1085,7 +1226,7 @@ impl Quick {
                     None => {
                         let group = self.gfx.compositor.CreateContainerVisual()?;
                         glide.layer.Children()?.InsertAtTop(&group)?;
-                        glide.cells.push(CellPic { item, group, forms: Vec::new(), badge: None, arc: None });
+                        glide.cells.push(CellPic { item, group, forms: Vec::new(), disc: None, sign: None, badge: None, arc: None });
                         glide.cells.len() - 1
                     }
                 };
@@ -1138,7 +1279,13 @@ impl Quick {
         let differ = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() + (a.1 - b.1).abs();
         // How far into the new form it is.
         let t = if differ(from, to) < 1.0 { 1.0 } else { (differ(now, from) / differ(to, from)).clamp(0.0, 1.0) };
-        let key = |v: (f32, f32)| ((v.0 * 4.0).round() as i32, (v.1 * 4.0).round() as i32);
+        // A tile changing form keeps its icon: drawn by itself, it glides to its new place.
+        let icon = match item {
+            Item::Tile(tile) if !spare && differ(from, to) >= 1.0 => Some(tile),
+            _ => None,
+        };
+        // (A form without its icon is another picture: a negative width tells them apart.)
+        let key = |v: (f32, f32)| ((v.0 * 4.0).round() as i32 * if icon.is_some() { -1 } else { 1 }, (v.1 * 4.0).round() as i32);
         // One look is gone before the other comes: two sets of words over each other read as a glitch.
         let mut shown = vec![(to, between(t, 0.35, 1.0))];
         if key(from) != key(to) {
@@ -1156,7 +1303,10 @@ impl Quick {
             let size = ((dims.0 + edge * 2.0).ceil() as i32, (dims.1 + edge * 2.0).ceil() as i32);
             let form = &mut pic.forms[at];
             let inside = D2D_RECT_F { left: edge, top: edge, right: edge + dims.0, bottom: edge + dims.1 };
-            self.draw_form(form, size, &|pen| self.soft_cell(pen, hit, item, inside, et, false))?;
+            self.layer.set(if icon.is_some() { BARE } else { WHOLE });
+            let drawn = self.draw_form(form, size, &|pen| self.soft_cell(pen, hit, item, inside, et, false));
+            self.layer.set(WHOLE);
+            drawn?;
             // A round button's sign keeps to the middle; words and the rest keep to the corner.
             let round = (dims.0 - dims.1).abs() < 1.0 && dims.0 < (CELL + 8.0) * s;
             let (x, y) = if round { ((r.left + r.right - dims.0) / 2.0, (r.top + r.bottom - dims.1) / 2.0) } else { (r.left, r.top) };
@@ -1173,6 +1323,29 @@ impl Quick {
         for form in &pic.forms {
             if !shown.iter().any(|&(dims, _)| key(dims) == form.key) {
                 form.sprite.SetOpacity(0.0)?;
+            }
+        }
+        if let Some(tile) = icon {
+            let (a, b) = (icon_place(from, now, s), icon_place(to, now, s));
+            let [cx, cy, sign, disc, circle] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+            let side = (SIGN_BOX * s).ceil();
+            for (slot, layer, shown, opacity) in [(&mut pic.disc, DISC, disc / (SIGN_BOX * s), circle), (&mut pic.sign, SIGN, sign / (SIGN_SIZE * s), 1.0)] {
+                if slot.is_none() {
+                    *slot = Some(self.form_pic(&pic.group, 1, (0, 0))?);
+                }
+                let Some(part) = slot else { continue };
+                self.layer.set(layer);
+                let inside = D2D_RECT_F { left: 0.0, top: 0.0, right: side, bottom: side };
+                let drawn = self.draw_form(part, (side as i32, side as i32), &|pen| self.soft_tile(pen, tile, inside, hit, &live(), et, false));
+                self.layer.set(WHOLE);
+                drawn?;
+                part.sprite.SetScale(windows::Foundation::Numerics::Vector3 { X: shown, Y: shown, Z: 1.0 })?;
+                part.sprite.SetOffset(windows::Foundation::Numerics::Vector3 { X: r.left + cx - side * shown / 2.0, Y: r.top + lift + cy - side * shown / 2.0, Z: 0.0 })?;
+                part.sprite.SetOpacity(opacity)?;
+            }
+        } else {
+            for part in pic.disc.iter().chain(&pic.sign) {
+                part.sprite.SetOpacity(0.0)?;
             }
         }
         // The marks follow their corners.
@@ -1197,17 +1370,18 @@ impl Quick {
                 }
                 if let Some(arc) = &mut pic.arc {
                     // (Its corner is one radius whatever the form, once that's drawn.)
-                    let rounded = ((round * 4.0).round() as i32, 0);
+                    let hot = self.on_grip(item);
+                    let rounded = ((round * 4.0).round() as i32, hot as i32);
                     if arc.key != rounded {
                         (arc.key, arc.drawn) = (rounded, false);
                     }
-                    self.draw_form(arc, side, &|pen| self.soft_arc(pen, D2D_RECT_F { left: m - (round * 2.0).max(m), top: m - (round * 2.0).max(m), right: m, bottom: m }, round, spare, et))?;
+                    self.draw_form(arc, side, &|pen| self.soft_arc(pen, D2D_RECT_F { left: m - (round * 2.0).max(m), top: m - (round * 2.0).max(m), right: m, bottom: m }, round, spare, hot, et))?;
                     arc.sprite.SetOffset(windows::Foundation::Numerics::Vector3 { X: r.right - m, Y: r.bottom + lift - m, Z: 0.0 })?;
                 }
             }
         }
         let glass = D2D_RECT_F { top: r.top + lift, bottom: r.bottom + lift, ..r };
-        Ok(Shard::new(glass, corner(r, s), PLATE))
+        Ok(Shard::new(glass, corner(r, s), plate(!crate::settings::popup_dark())))
     }
 
     /// A new, empty picture in `group`: at the bottom (0) or on top of what's there.
@@ -1268,7 +1442,7 @@ impl Quick {
         let places = (empty != 0).then(|| wide(self.scaled(cell((0, 0), Size::Small)).top.floor(), self.scaled(cell((3, rows - 1), Size::Small)).bottom.ceil()));
         self.glide_part(glide, PLACES, places, lift, 1.0, empty, &|pen| {
             for i in (0..64).filter(|i| empty & (1 << i) != 0) {
-                pen.fill(self.scaled(cell((i % 4, i / 4), Size::Small)), 99.0 * s, hex(0xFFFFFF, 0.07 * et))?;
+                pen.fill(self.scaled(cell((i % 4, i / 4), Size::Small)), 99.0 * s, pen.wash(0.07 * et))?;
             }
             Ok(())
         })?;
@@ -1368,11 +1542,13 @@ impl Quick {
     }
 
     /// The thick curve on a control's corner: pull it to resize.
-    fn soft_arc(&self, pen: &Pen, r: D2D_RECT_F, round: f32, spare: bool, et: f32) -> Result<()> {
+    fn soft_arc(&self, pen: &Pen, r: D2D_RECT_F, round: f32, spare: bool, hot: bool, et: f32) -> Result<()> {
         let s = self.s;
         if !spare && et > 0.05 {
             let (cx, cy, out) = (r.right - round, r.bottom - round, round - s);
-            pen.arc((cx, cy), out, (18.0, 72.0), 7.0 * s, hex(0xFFFFFF, et * 0.82))?;
+            // Under the pointer it's thicker, longer and brighter: it can be pulled.
+            let (sweep, thick, alpha) = if hot { ((8.0, 82.0), 10.0, 1.0) } else { ((18.0, 72.0), 7.0, 0.82) };
+            pen.arc((cx, cy), out, sweep, thick * s, pen.wash(et * alpha))?;
         }
         Ok(())
     }
@@ -1418,7 +1594,7 @@ impl Quick {
         let interop: ICompositionDrawingSurfaceInterop = self.held_surface.cast()?;
         let mut off = POINT::default();
         let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
-        let pen = Pen { ctx: &ctx, write: &self.dwrite, s, lift, alpha: std::cell::Cell::new(1.0), dark_words: false, pieces: RefCell::default() };
+        let pen = Pen { ctx: &ctx, write: &self.dwrite, s, lift, alpha: std::cell::Cell::new(1.0), dark_words: false, light: !crate::settings::popup_dark(), pieces: RefCell::default() };
         unsafe {
             ctx.SetDpi(96.0, 96.0);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32 - (r.left - edge), off.y as f32 - (r.top - edge)));
@@ -1431,7 +1607,7 @@ impl Quick {
                 Item::Playing => self.soft_playing(&pen, r, hit)?,
             }
             self.soft_badge(&pen, r, false, 1.0)?;
-            self.soft_arc(&pen, r, round, false, 1.0)
+            self.soft_arc(&pen, r, round, false, self.on_grip(item), 1.0)
         })();
         drawing.end()?;
         result?;
@@ -1545,18 +1721,18 @@ fn a_corner_is_pulled_to_each_size() {
     let tile = Item::Tile(Tile::Wifi);
     let from = (SIDE, TOP);
     let at = |x: f32, y: f32| (from.0 + x, from.1 + y);
-    assert_eq!(pulled(tile, at(60.0, 60.0), from, 0, Size::Medium), Size::Small);
-    assert_eq!(pulled(tile, at(140.0, 60.0), from, 0, Size::Small), Size::Medium);
-    assert_eq!(pulled(tile, at(140.0, 140.0), from, 0, Size::Small), Size::Large);
+    assert_eq!(pulled(tile, at(60.0, 60.0), from, 0, Size::Medium, ROOM), Size::Small);
+    assert_eq!(pulled(tile, at(140.0, 60.0), from, 0, Size::Small, ROOM), Size::Medium);
+    assert_eq!(pulled(tile, at(140.0, 140.0), from, 0, Size::Small, ROOM), Size::Large);
     // In the last column: down for large, past the edge for wide.
     let last = (SIDE + 3.0 * STEP, TOP);
-    assert_eq!(pulled(tile, (SIDE + GRID, TOP + 60.0), last, 3, Size::Small), Size::Small);
-    assert_eq!(pulled(tile, (SIDE + GRID + 8.0, TOP + 60.0), last, 3, Size::Small), Size::Medium);
-    assert_eq!(pulled(tile, (SIDE + GRID, TOP + 140.0), last, 3, Size::Small), Size::Large);
+    assert_eq!(pulled(tile, (SIDE + GRID, TOP + 60.0), last, 3, Size::Small, ROOM), Size::Small);
+    assert_eq!(pulled(tile, (SIDE + GRID + 8.0, TOP + 60.0), last, 3, Size::Small, ROOM), Size::Medium);
+    assert_eq!(pulled(tile, (SIDE + GRID, TOP + 140.0), last, 3, Size::Small, ROOM), Size::Large);
     let side = (SIDE + 2.0 * STEP, TOP);
-    assert_eq!(pulled(Item::Playing, (SIDE + GRID, TOP + 140.0), side, 2, Size::Large), Size::Large);
-    assert_eq!(pulled(Item::Playing, (SIDE + GRID + 8.0, TOP + 140.0), side, 2, Size::Large), Size::Wide);
-    assert_eq!(pulled(Item::Playing, (SIDE + GRID - 40.0, TOP + 60.0), side, 2, Size::Wide), Size::Medium);
+    assert_eq!(pulled(Item::Playing, (SIDE + GRID, TOP + 140.0), side, 2, Size::Large, ROOM), Size::Large);
+    assert_eq!(pulled(Item::Playing, (SIDE + GRID + 8.0, TOP + 140.0), side, 2, Size::Large, ROOM), Size::Wide);
+    assert_eq!(pulled(Item::Playing, (SIDE + GRID - 40.0, TOP + 60.0), side, 2, Size::Wide, ROOM), Size::Medium);
 }
 
 #[test]

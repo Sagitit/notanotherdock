@@ -726,7 +726,7 @@ pub fn open_player(now: &Now) {
                 crate::apps::launch(&path,"");
             }
         }
-    } else {
+    } else if crate::apps::app_exists(&now.app) {
         crate::apps::launch(&format!("shell:AppsFolder\\{}", now.app), "");
     }
 }

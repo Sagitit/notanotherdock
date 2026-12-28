@@ -4,6 +4,10 @@
 
 Not Another Dock stores its settings and pinned apps in your Windows user profile. The dock uses Windows APIs to display apps, window previews, and system controls. Not Another Dock does not transmit your pinned apps or window previews.
 
+On the bottom dock, Liquid glass and Steady blur use Windows screen capture to draw what’s behind the dock and its pop-ups. A display frame can include other windows and sensitive information. The dock processes these pictures in memory on your PC. It doesn’t save them to disk or send them anywhere. The dock and affected pop-ups can be missing from screenshots and recordings. Turn on **Settings → Appearance → Background → Show the dock in recordings** to use your wallpaper instead of live screen capture for these effects.
+
+Quick Settings reads active connection information from Windows to show your Wi-Fi network name. The name stays on your PC.
+
 If you allow notification access in Windows, the dock reads your notifications to show them. It does not send them anywhere. The battery widget reads the levels Windows holds for connected Bluetooth devices, and those BatteryHub tracks if you use it. Device names you give or choose to show are saved in your settings.
 
 New configurations keep previews in memory by default. Existing saved choices are preserved. With memory-only mode off, window previews and minimize animations can save local recovery images under %TEMP%\HarborDock\snaps. These images may show sensitive window contents. The cache counts minimized windows toward its 64 MiB limit. While running, the dock prunes images older than three days and removes closed-window images on refresh. Cleanup pauses when the dock exits. Turn on **Settings → Dock → Apps & previews → Keep previews in memory only** to clear cached window images and stop saving them. Minimized windows may then lack previews after a restart.
@@ -45,7 +49,7 @@ While automatic diagnostics are on, the dock keeps a local checkpoint of up to 1
 
 **Turn off** disables automatic recording for future launches and clears unsent events and both files. A request already in progress can still complete. **Discard recording** clears an active local recording. For questions about a report already sent, contact the maintainer below.
 
-Not Another Dock separately keeps a capped local maintenance log in its temporary folder for startup, graphics recovery, and updater troubleshooting. The app does not attach that file to support reports.
+Not Another Dock keeps a capped maintenance log in its temporary folder for troubleshooting startup, graphics, updates and other problems. If you click a notification and the dock can’t identify an app or Windows page to open, this log can include the sender’s app identifier. The dock doesn’t attach this file to support reports.
 
 ## Contact
 

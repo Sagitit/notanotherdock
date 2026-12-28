@@ -570,6 +570,26 @@ mod revisions {
         next.animation.popup_speed = 175.;
         next.widgets.now_playing_bar = false;
         assert!(!base.needs_rebuild(&next));
+        // The glass's sliders restyle what's there; its colour's opacity is only the tint.
+        next.appearance.liquid_rim = 90.;
+        next.appearance.liquid_bend = 3.;
+        next.appearance.liquid_blur = 7.;
+        next.appearance.liquid_vivid = 2.;
+        next.appearance.liquid_follow = !next.appearance.liquid_follow;
+        assert!(base.glass_differs(&next));
+        assert!(!base.needs_rebuild(&next));
+        assert!(!base.icons_differ(&next));
+        let mut tinted = base.clone();
+        tinted.appearance.icon_tint.push('0');
+        assert!(base.icons_differ(&tinted));
+        let mut glass = base.clone();
+        glass.appearance.background_color = "liquid".into();
+        let mut tinted = glass.clone();
+        tinted.appearance.liquid_dark = 70.;
+        assert!(!glass.needs_rebuild(&tinted));
+        let mut other = base.clone();
+        other.appearance.background_color = "acrylic".into();
+        assert!(base.needs_rebuild(&other));
         next.layout.icon_size += 1.;
         assert!(base.needs_rebuild(&next));
     }

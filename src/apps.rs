@@ -391,6 +391,12 @@ fn start_menu_program(app: &str) -> Option<String> {
     }
 }
 
+/// Whether there's an app by this id in the list of apps. (Asked before opening one: for an id
+/// that isn't there Windows answers with an error box.)
+pub fn app_exists(id: &str) -> bool {
+    !id.is_empty() && unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(format!("{APPS_FOLDER}{id}")), None) }.is_ok()
+}
+
 /// Whether process `pid` runs the program at this full path. (Not only its file name: a
 /// browser of another make can be called chrome.exe too.)
 pub fn runs(pid: u32, exe: &str) -> bool {

@@ -351,6 +351,39 @@ fn set_out(now: &[(Item, f32, f32, f32)], next: &[Item], still: impl Fn(&Item) -
     all
 }
 
+/// From where to where a widget's parts reach, resting.
+type Reach = (f32, f32);
+
+fn reach(items: impl Iterator<Item = (f32, f32)>) -> Option<Reach> {
+    items.map(|(l, w)| (l, l + w)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
+/// A widget showing more or fewer parts than it did: the ones that go, and the ones that come,
+/// ride along with the one that stays, so none of them ever lies over another. (The widget's own
+/// shape, which changes size with them, covers what's still on its way in or out.)
+fn ride(all: &mut [Moving], id: WidgetId) {
+    let mine = |m: &Moving| of_widget(&m.item.name, id);
+    let Some(by) = all.iter().find(|m| mine(m) && !m.only_words && m.whole.0 > 0.0 && m.whole.1 > 0.0).map(|m| m.left.1 - m.left.0) else { return };
+    for m in all.iter_mut().filter(|m| mine(m) && !m.only_words) {
+        if m.whole.1 == 0.0 {
+            m.left.1 = m.left.0 + by;
+        } else if m.whole.0 == 0.0 {
+            m.left.0 = m.left.1 - by;
+        }
+    }
+}
+
+/// Off gently as well as in: a sudden start of something this small looks like a jump.
+fn eased(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Where a widget's shape is, `t` of the way from how it was to how it will be.
+fn between((from, to): (Reach, Reach), t: f32) -> Reach {
+    let k = eased(t);
+    (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k)
+}
+
 /// Moves some of the bar's items along by `by`, at once.
 fn shift(items: &mut [Moving], which: impl Fn(&Item) -> bool, by: f32) {
     for m in items.iter_mut().filter(|m| which(&m.item)) {
@@ -373,14 +406,30 @@ impl Moving {
 
     /// Where it is, how much of it and of its words there is, `t` of the way (0-1).
     fn at(&self, t: f32) -> (f32, f32, f32) {
-        // Off gently as well as in: a sudden start of something this small looks like a jump.
-        let eased = t * t * (3.0 - 2.0 * t);
+        let eased = eased(t);
         let go = |(a, b): (f32, f32), t: f32| a + (b - a) * t;
         // What leaves is gone before the rest has closed up; what comes waits for its room.
         let whole = if self.whole.1 < self.whole.0 { go(self.whole, (eased * 1.5).min(1.0)) } else { go(self.whole, ((eased - 0.25) / 0.75).max(0.0)) };
         // A longer name comes in once what's beside it has moved out of its way.
         let words = if self.item.name == "app" && self.words.0 < self.words.1 { ((eased - 0.6) / 0.4).max(0.0) } else { eased };
         (go(self.left, eased), whole, go(self.words, words))
+    }
+}
+
+#[test]
+fn a_widget_changing_size_keeps_its_parts_apart() {
+    let item = |k: usize, left: f32| Item { name: format!("stocks {k}"), rect: D2D_RECT_F { left, top: 0.0, right: left + 90.0, bottom: 24.0 }, marks: vec![], says: "a number".into(), turn: 0, off: 0.0 };
+    let three = [item(0, 0.0), item(1, 100.0), item(2, 200.0)];
+    let standing: Vec<_> = three.iter().map(|i| (i.clone(), i.rect.left, 1.0, 1.0)).collect();
+    // Made smaller: the first stays, the others go with it, still a part's width apart.
+    for (now, next) in [(standing.clone(), vec![item(0, 200.0)]), (vec![standing[0].clone()], three.to_vec())] {
+        let mut all = set_out(&now, &next, |_| false);
+        ride(&mut all, WidgetId::Stocks);
+        for t in [0.0, 0.3, 0.7, 1.0] {
+            let mut lefts: Vec<f32> = all.iter().map(|m| m.at(t).0).collect();
+            lefts.sort_by(f32::total_cmp);
+            assert!(lefts.windows(2).all(|w| (w[1] - w[0] - 100.0).abs() < 0.01), "{lefts:?} at {t}");
+        }
     }
 }
 
@@ -436,11 +485,16 @@ struct Bar {
     /// What's drawn, and since when it's been changing (see [`set_out`]).
     items: Vec<Moving>,
     changing: Option<std::time::Instant>,
+    /// Each widget's shape: how it was when the change began, and how it will be.
+    shapes: Vec<(WidgetId, (Reach, Reach))>,
     frames: crate::frames::FrameClock,
     /// Where the pointer was when what's dragged was last put there.
     held_at: f32,
     /// The text and the pill.
     marks: ContainerVisual,
+    /// Under them: the widgets' capsules of Liquid glass, each with its lens (`lens.rs`).
+    under: ContainerVisual,
+    capsules: Vec<((WidgetId, f32, f32), ContainerVisual)>,
     /// Behind the text: the pill under the mouse or an open menu, and the frost.
     pill: SpriteVisual,
     pill_brush: CompositionColorBrush,
@@ -504,6 +558,27 @@ fn each(f: impl FnMut(&mut Bar)) {
             bars.iter_mut().for_each(f);
         }
     });
+}
+
+/// A bar sliding out still shows its glass until it goes.
+pub fn glass_showing(monitor: RECT) -> bool {
+    [&BARS, &LEAVING].iter().any(|bars| bars.with(|b| {
+        b.try_borrow().map_or(true, |b| b.iter().any(|bar| {
+            bar.monitor == monitor && !bar.capsules.is_empty() && unsafe { IsWindowVisible(bar.hwnd) }.as_bool()
+        }))
+    }))
+}
+
+pub fn refresh_affinity() {
+    for bars in [&BARS, &LEAVING] {
+        bars.with(|b| {
+            if let Ok(b) = b.try_borrow() {
+                for bar in b.iter() {
+                    crate::liquid::own_glass(bar.hwnd, bar.shown.capsules == Some(false));
+                }
+            }
+        });
+    }
 }
 
 /// Where a widget coming to the bar of the screen `mon` is headed (screen pixels): just before
@@ -803,6 +878,8 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
     // What stays in one place all day, together, so OLED care can move it.
     let marks = c.CreateContainerVisual()?;
     marks.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+    let under = c.CreateContainerVisual()?;
+    marks.Children()?.InsertAtTop(&under)?;
     marks.Children()?.InsertAtTop(&pill)?;
     marks.Children()?.InsertAtTop(&text)?;
     layers.InsertAtTop(&marks)?;
@@ -819,9 +896,12 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         drawn_size: (0, 0),
         items: Vec::new(),
         changing: None,
+        shapes: Vec::new(),
         frames: crate::frames::FrameClock::new(),
         held_at: 0.0,
         marks,
+        under,
+        capsules: Vec::new(),
         pill,
         pill_brush,
         glide,
@@ -947,6 +1027,9 @@ impl Bar {
                 let _ = ShowWindow(self.hwnd, if away.is_invalid() { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
             crate::widgets::set_bar_shown(self.hwnd.0 as isize, away.is_invalid());
+            if !self.capsules.is_empty() {
+                crate::liquid::nudge();
+            }
         }
         self.away = away;
     }
@@ -1113,11 +1196,10 @@ impl Bar {
             _ => return false,
         };
         let Some(r) = self.parts.iter().find(|p| p.0 == part).map(|p| p.1) else { return false };
-        let mut from = POINT::default();
-        unsafe {
-            let _ = GetCursorPos(&mut from);
-            SetCapture(self.hwnd);
-        }
+        // (Where it was clicked: a quick pull may have carried the pointer off the edge since.)
+        let at_press = unsafe { GetMessagePos() };
+        let from = POINT { x: at_press as u16 as i16 as i32, y: (at_press >> 16) as u16 as i16 as i32 };
+        unsafe { SetCapture(self.hwnd) };
         let x = crate::gfx::local_x(self.hwnd, &self.monitor, from.x) as f32;
         let stretch = match part {
             Part::Widget(id) if self.edge_at(x) => self.stretch(id, r.right - r.left),
@@ -1194,7 +1276,11 @@ impl Bar {
     /// Moves what's dragged to where the pointer is. False if it's there already.
     fn follow(&mut self) -> bool {
         let Some(h) = self.held.as_ref().filter(|h| h.moving && h.stretch.is_none() && h.x != self.held_at) else { return false };
-        shift(&mut self.items, |i| h.owns(i), h.x - self.held_at);
+        let by = h.x - self.held_at;
+        shift(&mut self.items, |i| h.owns(i), by);
+        for s in self.shapes.iter_mut().filter(|s| h.part == Part::Widget(s.0)) {
+            s.1 = ((s.1.0.0 + by, s.1.0.1 + by), (s.1.1.0 + by, s.1.1.1 + by));
+        }
         self.held_at = h.x;
         true
     }
@@ -1517,9 +1603,24 @@ impl Bar {
         let now = self.standing();
         // Not the first time, or when the bar itself has changed size.
         let fresh = now.is_empty() || self.drawn_size != (w, h);
-        self.items = set_out(&now, &items, |i| held.as_ref().is_some_and(|h| h.owns(i)));
+        let t = self.along();
+        let mut all = set_out(&now, &items, |i| held.as_ref().is_some_and(|h| h.owns(i)));
+        let width = |i: &Item| i.rect.right - i.rect.left;
+        let shapes = self.shown.widgets.iter().filter_map(|&(id, _)| {
+            let to = reach(items.iter().filter(|i| of_widget(&i.name, id)).map(|i| (i.rect.left, width(i))))?;
+            let dragged = held.as_ref().is_some_and(|h| h.part == Part::Widget(id));
+            // (From where its shape is just now, also halfway through the last change.)
+            let from = self.shapes.iter().find(|s| s.0 == id).map(|s| between(s.1, t))
+                .or_else(|| reach(now.iter().filter(|n| of_widget(&n.0.name, id)).map(|n| (n.1, width(&n.0)))))
+                .filter(|_| !fresh && !dragged);
+            if !fresh && !dragged {
+                ride(&mut all, id);
+            }
+            Some((id, (from.unwrap_or(to), to)))
+        }).collect();
+        (self.items, self.shapes) = (all, shapes);
         self.parts = parts;
-        self.changing = if fresh || self.items.iter().all(Moving::rests) { None } else { Some(std::time::Instant::now()) };
+        self.changing = if fresh || self.items.iter().all(Moving::rests) && self.shapes.iter().all(|s| s.1.0 == s.1.1) { None } else { Some(std::time::Instant::now()) };
         if self.changing.is_some() {
             self.frames.start(self.hwnd, WM_APP_FRAME);
         } else {
@@ -1592,6 +1693,9 @@ impl Bar {
             self.surface.Resize(SizeInt32 { Width: w, Height: h })?;
             self.drawn_size = (w, h);
         }
+        // Where each widget's capsule of glass is, and how much of it there is.
+        let lensed = crate::liquid::own_glass(self.hwnd, self.shown.capsules == Some(false));
+        let mut glass: Vec<(WidgetId, [f32; 4], f32)> = Vec::new();
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
@@ -1610,11 +1714,16 @@ impl Bar {
                 if let Some(coloured) = self.shown.capsules {
                     for (id, _) in &self.shown.widgets {
                         let Some((left, right, whole)) = self.span(*id, t) else { continue };
+                        let (left, right) = self.shapes.iter().find(|s| s.0 == *id).map_or((left, right), |s| between(s.1, t));
                         let out = (CAPSULE_PAD * s).round();
                         let tall = (PILL * s).round();
                         let top = ((h as f32 - tall) * 0.5).round();
                         let pill = round(left - out, top, right - left + 2.0 * out, tall, tall * 0.5);
                         let (fill, rim) = capsule(*id, coloured, self.shown.ink);
+                        if !coloured && lensed {
+                            // (Under it, the rim that bends what's behind.)
+                            glass.push((*id, [left - out, top, right - left + 2.0 * out, tall], whole));
+                        }
                         brush.SetOpacity(whole);
                         brush.SetColor(&fill);
                         ctx.FillRoundedRectangle(&pill, &brush);
@@ -1639,6 +1748,14 @@ impl Bar {
                     let clip = (m.slides != Slides::No).then(|| D2D_RECT_F { left: -8.0 * s, right: width + 60.0 * s, ..m.item.rect });
                     if let Some(clip) = &clip {
                         ctx.PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                    }
+                    // While its widget changes size, nothing of it shows outside the widget's shape.
+                    let shape = self.changing.and_then(|_| self.shapes.iter().find(|s| of_widget(&m.item.name, s.0) && s.1.0 != s.1.1)).map(|s| between(s.1, t));
+                    if let Some((l, r)) = shape {
+                        ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
+                        let out = (CAPSULE_PAD * 0.5 * s).round();
+                        ctx.PushAxisAlignedClip(&D2D_RECT_F { left: l - out, top: 0.0, right: r + out, bottom: h as f32 }, D2D1_ANTIALIAS_MODE_ALIASED);
+                        ctx.SetTransform(&to);
                     }
                     let slid = Matrix3x2 { M32: to.M32 + m.off(t) * (m.item.rect.bottom - m.item.rect.top), ..to };
                     let drawn = (|| -> Result<()> { for mark in &m.item.marks {
@@ -1693,6 +1810,9 @@ impl Bar {
                     if clip.is_some() {
                         ctx.PopAxisAlignedClip();
                     }
+                    if shape.is_some() {
+                        ctx.PopAxisAlignedClip();
+                    }
                     drawn?;
                 }
                 Ok(())
@@ -1701,8 +1821,59 @@ impl Bar {
             drawing.end()?;
             result?;
         }
+        self.dress_capsules(&glass)
+    }
+
+    /// Puts a lens under each of `glass`'s capsules (x, y, width, height), and takes away the
+    /// ones that have gone.
+    fn dress_capsules(&mut self, glass: &[(WidgetId, [f32; 4], f32)]) -> Result<()> {
+        let under = self.under.Children()?;
+        let key = |id, rect| capsule_key(id, rect, self.s);
+        self.capsules.retain(|(old, host)| {
+            let stays = glass.iter().any(|&(id, rect, _)| key(id, rect) == *old);
+            if !stays {
+                crate::lens::forget(host);
+                let _ = under.Remove(host);
+            }
+            stays
+        });
+        let c = self.gfx.compositor.clone();
+        for &(id, rect, whole) in glass {
+            let key = key(id, rect);
+            let host = match self.capsules.iter().find(|h| h.0 == key) {
+                Some((_, host)) => host.clone(),
+                None => {
+                    let host = c.CreateContainerVisual()?;
+                    let body = c.CreateSpriteVisual()?;
+                    host.Children()?.InsertAtTop(&body)?;
+                    under.InsertAtTop(&host)?;
+                    crate::lens::add(&c, self.hwnd, &host, &body, None, crate::lens::Kind::Bar, key.1, key.2, &[]);
+                    self.capsules.push((key, host.clone()));
+                    host
+                }
+            };
+            host.SetOffset(v3(rect[0], rect[1], 0.0))?;
+            host.SetSize(v2(rect[2], rect[3]))?;
+            host.SetOpacity(whole)?;
+            crate::lens::light(&host, self.shown.ink);
+            crate::lens::place(&host, rect);
+        }
         Ok(())
     }
+}
+
+/// Placement and width can change in place. The lens is made with its radius and scale.
+fn capsule_key(id: WidgetId, rect: [f32; 4], s: f32) -> (WidgetId, f32, f32) {
+    (id, rect[3] * 0.5, s)
+}
+
+#[test]
+fn a_capsule_keeps_its_lens_only_at_the_same_radius_and_scale() {
+    let key = |rect, s| capsule_key(WidgetId::Weather, rect, s);
+    let first = key([0.0, 0.0, 80.0, 24.0], 1.0);
+    assert_eq!(first, key([5.0, 1.0, 90.0, 24.0], 1.0));
+    assert_ne!(first, key([0.0, 0.0, 80.0, 24.0], 1.01));
+    assert_ne!(first, key([0.0, 0.0, 80.0, 26.0], 1.0));
 }
 
 /// How strong the progressive blur is at `t` of the bar's height: whole at the top, gone at the bottom.
