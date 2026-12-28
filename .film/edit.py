@@ -11,7 +11,17 @@ def cpu(name):
             try: c = p_.cpu_times(); t += c.user + c.system
             except Exception as e: print("Z STAT cpu", name, e)
     return t
-for which in ("before", "full", "norim"):
+# Test machines have Windows' "Animation effects" off, which skips the slide altogether.
+u.SystemParametersInfoW(0x1043, 0, C.c_void_p(1), 3)
+on_ = W.BOOL(); u.SystemParametersInfoW(0x1042, 0, C.byref(on_), 0); print("Z STAT animation effects on:", bool(on_.value))
+def threads(name):
+    got = {}
+    for p_ in psutil.process_iter(["name"]):
+        if (p_.info["name"] or "").lower() == name:
+            try: got.update({t.id: t.user_time + t.system_time for t in p_.threads()})
+            except Exception as e: print("Z STAT threads", e)
+    return got
+for which in ("before", "full", "norim", "nolens"):
     u.SystemParametersInfoW(20, 0, r"D:\stripes.bmp", 3); time.sleep(1.5)
     out = rf"D:\out\{which}-edit"
     p = start(which, out, **opts(move_hint_seen=True))
@@ -31,13 +41,15 @@ for which in ("before", "full", "norim"):
         print("Z STAT", which, "click", word, "on", n[0])
         at_ = (n[1] + n[3] / 2, n[2] + n[4] / 2)
         u.SetCursorPos(int(at_[0]), int(at_[1])); time.sleep(.5)
-        c0 = (cpu("dwm.exe"), cpu("dockhunt.exe"))
+        c0 = (cpu("dwm.exe"), cpu("dockhunt.exe")); th0 = threads("dockhunt.exe"); ui = u.GetWindowThreadProcessId(h, None)
         t0, fr = film(BOX, lambda: (u.mouse_event(2, 0, 0, 0, 0), time.sleep(.05), u.mouse_event(4, 0, 0, 0, 0)), 1.8)
         uniq = [fr[0]]
         for tm, f in fr[1:]:
             if ImageChops.difference(f, uniq[-1][1]).getbbox(): uniq.append((tm, f))
         used = (round((cpu("dwm.exe") - c0[0]) * 1000), round((cpu("dockhunt.exe") - c0[1]) * 1000))
-        print("Z STAT", which, word, "cpu ms in 2 s: dwm", used[0], "dock", used[1])
+        th = {i: (v - th0.get(i, 0)) * 1000 for i, v in threads("dockhunt.exe").items()}
+        others = sorted((v for i, v in th.items() if i != ui), reverse=True)
+        print("Z STAT", which, word, "cpu ms in 2 s: dwm", used[0], "dock", used[1], "| dock window thread", round(th.get(ui, 0)), "| other threads", [round(v) for v in others[:6]], "of", sum(v > 5 for v in others), "busy")
         clicks.append((word, t0, [(tm - t0) * 1000 for tm, _ in uniq[1:]], (len(fr) - 1) * 1000 / max((fr[-1][0] - fr[0][0]) * 1000, 1)))
         if k == 0: send(f"{which}-editing", fr[-1][1])
         time.sleep(.8)

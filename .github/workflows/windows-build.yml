@@ -6,20 +6,20 @@ permissions:
   contents: read
 env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16', PYTHONIOENCODING: utf-8, HARBOR_DIAGNOSTICS_ENDPOINT: 'https://harbor-dock-diagnostics.sagitit.workers.dev/v1/reports' }
 jobs:
-  slider:
+  edit:
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: { persist-credentials: false, fetch-depth: 0 }
       - name: Build
         run: |
           rustup toolchain install $env:TC --profile minimal
-          foreach ($pair in 'before=a517fbb', 'jump=6360596', 'full=1485915') {
+          foreach ($pair in 'before=eca0914', 'full=a517fbb', 'norim=a517fbb', 'nolens=a517fbb') {
             $which, $sha = $pair.Split('=')
-            git worktree add -q --force D:\wt $sha
-            if ($LASTEXITCODE) { git -C D:\wt checkout -q -f $sha }
-            Push-Location D:\wt
+            git worktree add -q --force D:\wt-$which $sha
+            python .film\probe.py D:\wt-$which $which
+            Push-Location D:\wt-$which
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
             cargo "+$env:TC" build --locked --release
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -29,5 +29,5 @@ jobs:
           }
       - name: Films
         run: |
-          python -m pip -q install pillow
-          python .film\jump.py
+          python -m pip -q install pillow psutil
+          python .film\edit.py

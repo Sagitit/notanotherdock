@@ -53,3 +53,8 @@ sub("quick.rs", "if self.skip_glide() {\n            self.relayout();", "if self
 sub("quick.rs", "if c.frames.arrived(hwnd, WM_APP_FRAME, wp.0) {", "crate::health::mark(\"mark.frame_message\");\n                    if c.frames.arrived(hwnd, WM_APP_FRAME, wp.0) {")
 if sys.argv[2:] == ["norim"]:
     sub("gfx.rs", "crate::lens::add(c, gfx.hwnd, &holder, &body, edge,", "crate::lens::add(c, gfx.hwnd, &holder, &body, { drop(edge); None },")
+if sys.argv[2:] == ["nolens"]:
+    # No bent rim is made at all; the flat copy and everything else stay.
+    sub("lens.rs", 'let _took = crate::health::took("lens.draw");', 'let _took = crate::health::took("lens.draw");\n    if _took_nothing() { return Ok(()); }')
+    p = root / "lens.rs"
+    p.write_text(p.read_text(encoding="utf-8") + "\nfn _took_nothing() -> bool { std::hint::black_box(true) }\n", encoding="utf-8")
