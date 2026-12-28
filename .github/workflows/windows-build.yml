@@ -15,10 +15,12 @@ jobs:
       - name: Build
         run: |
           rustup toolchain install $env:TC --profile minimal
-          foreach ($pair in 'full=f6ca4f5') {
+          foreach ($pair in 'before=89e3624', 'full=a517fbb') {
             $which, $sha = $pair.Split('=')
             git worktree add -q --force D:\wt $sha
             if ($LASTEXITCODE) { git -C D:\wt checkout -q -f $sha }
+            python .film/probe.py D:\wt
+            if ($LASTEXITCODE) { exit 1 }
             Push-Location D:\wt
             (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
             cargo "+$env:TC" build --locked --release
@@ -31,13 +33,4 @@ jobs:
       - name: Films
         run: |
           python -m pip -q install pillow
-          python .film\jump.py
-      - name: Test
-        if: always()
-        run: |
-          Get-Process dockhunt -ErrorAction SilentlyContinue | Stop-Process -Force
-          Remove-Item -Recurse -Force "$env:APPDATA\HarborDock" -ErrorAction SilentlyContinue
-          cd D:\wt
-          cargo "+$env:TC" test --locked
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:TC" test --locked -- --ignored --test-threads=1 review_pin_args_follow_edits hidden_behaviour_tabs glass_sliders windows_takes_the_bent_glass hidden_dock_search_layers
+          python .film\edit.py

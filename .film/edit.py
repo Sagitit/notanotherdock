@@ -14,9 +14,11 @@ for which in ("before", "full"):
         got = [x for x in names(h) if x[0].lower().startswith(word.lower()) and x[3] > 2 and x[4] > 2]
         return got[0] if got else None
     clicks = []
-    for k, word in enumerate(["Edit Controls", "Done", "Edit Controls", "Done", "Edit Controls", "Add", "Done"]):
-        n = find(word)
+    for k, word in enumerate(["edit", "done", "edit", "done", "edit", "add", "done"]):
+        n = find("Add") if word == "add" else (find("Done") or find("Edit buttons"))
+        if k in (1,): print("Z STAT", which, "names while editing", [x[0] for x in names(h)])
         if not n: print("Z STAT", which, "no", word, [x[0] for x in names(h)][:40]); continue
+        print("Z STAT", which, "click", word, "on", n[0])
         at_ = (n[1] + n[3] / 2, n[2] + n[4] / 2)
         u.SetCursorPos(int(at_[0]), int(at_[1])); time.sleep(.5)
         t0, fr = film(BOX, lambda: (u.mouse_event(2, 0, 0, 0, 0), time.sleep(.05), u.mouse_event(4, 0, 0, 0, 0)), 1.8)
