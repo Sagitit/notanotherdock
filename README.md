@@ -43,7 +43,7 @@ Pin your apps, search your files and control what's playing from the bottom or e
 | **Now playing** | Scroll over the widget to switch players. Click the song to bring its player forward. |
 | **Widgets** | Keep weather, system load or [Claude and Codex usage](GUIDE.md#usage-widgets) beside your apps. Drag a widget's outer edge to resize it. |
 | **Clock and tray** | Click the time for notifications and the calendar. Drag a hidden tray icon next to the clock to keep it visible. |
-| **Quick Settings** | Click volume to switch audio devices, adjust brightness or choose which controls appear. |
+| **Quick Settings** | Click volume to switch audio devices or adjust brightness. Choose the pencil or **Edit Controls** to move buttons or drag a corner to resize them. |
 | **Multiple displays** | Show a dock on each monitor. Reserve space for it or let Smart Hide move it out of the way when a window overlaps it. |
 
 ## Save a layout and change the look

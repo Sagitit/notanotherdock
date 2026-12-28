@@ -2,8 +2,10 @@
 //! frame Windows composes (240 times a second on a 240 Hz screen), instead of a timer's ~64.
 //! Animations driven by it move as smoothly as the screen allows.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use windows::System::{DispatcherQueue, DispatcherQueueHandler, DispatcherQueuePriority};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -22,19 +24,86 @@ enum Worker {
 }
 
 #[derive(Default)]
+enum Pending {
+    #[default]
+    Ready,
+    Posted { since: Instant, missed: bool },
+    Drawing { since: Instant, missed: bool },
+}
+
+#[derive(Default)]
 struct FrameState {
     worker: Worker,
     generation: usize,
-    queued: bool,
+    frame: usize,
+    pending: Pending,
 }
 
 impl FrameState {
-    fn arrived(&mut self, generation: usize) -> Option<bool> {
+    fn start(&mut self, generation: usize) -> bool {
+        if self.worker == Worker::Running {
+            return false;
+        }
+        self.worker = Worker::Running;
+        self.generation = generation;
+        self.pending = Pending::Ready;
+        true
+    }
+
+    fn stop(&mut self) {
+        self.worker = Worker::Stopped;
+        self.pending = Pending::Ready;
+    }
+
+    // True spends this beat on one post. Missed beats never pile up.
+    fn beat(&mut self, now: Instant) -> bool {
+        let limit = Duration::from_secs(1);
+        match &mut self.pending {
+            Pending::Ready => {}
+            Pending::Posted { since, missed } => {
+                *missed = true;
+                if now.duration_since(*since) >= limit {
+                    self.worker = Worker::Waiting;
+                }
+                return false;
+            }
+            Pending::Drawing { since, missed } => {
+                if now.duration_since(*since) < limit {
+                    *missed = true;
+                    return false;
+                }
+                // The dispatcher lost our answer. A late one can't release the next frame.
+            }
+        }
+        self.frame = self.frame.wrapping_add(1);
+        self.pending = Pending::Posted { since: now, missed: false };
+        true
+    }
+
+    fn arrived(&mut self, generation: usize, now: Instant) -> Option<(usize, bool)> {
         if generation != self.generation || self.worker == Worker::Stopped {
             return None;
         }
-        self.queued = false;
-        Some(self.worker == Worker::Waiting)
+        let Pending::Posted { missed, .. } = self.pending else { return None };
+        let resume = self.worker == Worker::Waiting;
+        self.worker = Worker::Running;
+        self.pending = Pending::Drawing { since: now, missed };
+        Some((self.frame, resume))
+    }
+
+    fn release(&mut self, generation: usize, frame: usize, answered: bool, now: Instant) -> bool {
+        if generation != self.generation || frame != self.frame {
+            return false;
+        }
+        let Pending::Drawing { missed, .. } = self.pending else { return false };
+        self.pending = Pending::Ready;
+        answered && missed && self.beat(now)
+    }
+}
+
+fn post(state: &mut FrameState, h: isize, msg: u32) {
+    if unsafe { PostMessageW(HWND(h as *mut _), msg, WPARAM(state.generation), LPARAM(0)) }.is_err() {
+        state.stop();
     }
 }
 
@@ -45,57 +114,65 @@ impl FrameClock {
 
     /// Starts posting `msg` to `hwnd` each frame (does nothing if already running).
     pub fn start(&self, hwnd: HWND, msg: u32) {
-        let generation = {
-            let mut state = self.state.lock().unwrap();
-            if state.worker == Worker::Running {
-                return;
-            }
-            state.worker = Worker::Running;
-            state.generation = state.generation.wrapping_add(1);
-            state.queued = false;
-            state.generation
-        };
+        // A replacement clock can inherit the same window and message.
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+        if self.state.lock().unwrap().start(generation) {
+            self.run(hwnd, msg, generation);
+        }
+    }
+
+    fn run(&self, hwnd: HWND, msg: u32, generation: usize) {
         let shared = self.state.clone();
         let h = hwnd.0 as isize;
-        std::thread::spawn(move || {
-            let mut unanswered: Option<Instant> = None;
-            loop {
-                // Waits for the next frame the screen shows. When nothing on screen changes
-                // Windows may not compose and returns at once: never spin, wait a little.
-                let t = Instant::now();
-                if unsafe { DwmFlush() }.is_err() || t.elapsed() < Duration::from_millis(2) {
-                    std::thread::sleep(Duration::from_millis(4));
-                }
-                let mut state = shared.lock().unwrap();
-                if state.worker != Worker::Running || state.generation != generation {
-                    break;
-                }
-                if !state.queued {
-                    unanswered = None;
-                    if unsafe { PostMessageW(HWND(h as *mut _), msg, WPARAM(generation), LPARAM(0)) }.is_err() {
-                        state.worker = Worker::Stopped;
-                        break;
-                    }
-                    state.queued = true;
-                } else if unanswered.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(1) {
-                    // Leave the pending frame queued. Its arrival will resume the clock.
-                    state.worker = Worker::Waiting;
-                    break;
-                }
+        std::thread::spawn(move || loop {
+            // Windows may return at once when nothing changes. Never spin.
+            let t = Instant::now();
+            if unsafe { DwmFlush() }.is_err() || t.elapsed() < Duration::from_millis(2) {
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            let mut state = shared.lock().unwrap();
+            if state.worker != Worker::Running || state.generation != generation {
+                break;
+            }
+            if state.beat(Instant::now()) {
+                post(&mut state, h, msg);
+            }
+            if state.worker != Worker::Running {
+                break;
             }
         });
     }
 
     pub fn stop(&self) {
-        self.state.lock().unwrap().worker = Worker::Stopped;
+        self.state.lock().unwrap().stop();
     }
 
     /// Acknowledges a frame for the current run, returning false for stale messages.
     pub fn arrived(&self, hwnd: HWND, msg: u32, generation: usize) -> bool {
-        let resume = self.state.lock().unwrap().arrived(generation);
-        let Some(resume) = resume else { return false };
+        let arrival = self.state.lock().unwrap().arrived(generation, Instant::now());
+        let Some((frame, resume)) = arrival else { return false };
         if resume {
-            self.start(hwnd, msg);
+            self.run(hwnd, msg, generation);
+        }
+        // The caller hasn't drawn yet. Give Composition a turn when this handler
+        // returns, even when another beat comes while the caller draws.
+        let queued = DispatcherQueue::GetForCurrentThread().and_then(|queue| {
+            let shared = Arc::downgrade(&self.state);
+            let h = hwnd.0 as isize;
+            queue.TryEnqueueWithPriority(DispatcherQueuePriority::Low, &DispatcherQueueHandler::new(move || {
+                if let Some(shared) = shared.upgrade() {
+                    let mut state = shared.lock().unwrap();
+                    if state.release(generation, frame, true, Instant::now()) {
+                        post(&mut state, h, msg);
+                    }
+                }
+                Ok(())
+            }))
+        });
+        if !matches!(queued, Ok(true)) {
+            // No queue, or shutting down: let the next beat through as before.
+            self.state.lock().unwrap().release(generation, frame, false, Instant::now());
         }
         true
     }
@@ -111,15 +188,87 @@ impl Drop for FrameClock {
 mod tests {
     use super::*;
 
-    #[test]
-    fn delayed_frame_resumes_only_a_waiting_worker() {
-        let mut state = FrameState { worker: Worker::Waiting, generation: 3, queued: true };
-        assert_eq!(state.arrived(2), None);
-        assert!(state.queued);
-        assert_eq!(state.arrived(3), Some(true));
-        assert!(!state.queued);
+    fn drawing(now: Instant) -> FrameState {
+        let mut s = FrameState::default();
+        assert!(s.start(1));
+        assert!(s.beat(now));
+        assert_eq!(s.arrived(1, now), Some((1, false)));
+        s
+    }
 
-        state.worker = Worker::Stopped;
-        assert_eq!(state.arrived(3), None);
+    #[test]
+    fn fast_frames_use_every_beat() {
+        let t = Instant::now();
+        let mut s = drawing(t);
+        for i in 1..=240 {
+            let now = t + Duration::from_millis(i * 4);
+            assert!(!s.release(1, i as usize, true, now));
+            assert!(s.beat(now));
+            assert!(s.arrived(1, now).is_some());
+        }
+    }
+
+    #[test]
+    fn slow_frames_spend_only_one_missed_beat() {
+        let t = Instant::now();
+        let mut s = drawing(t);
+        for _ in 0..5 {
+            assert!(!s.beat(t));
+        }
+        assert!(s.release(1, 1, true, t));
+        assert!(!s.release(1, 1, true, t));
+        assert!(!s.beat(t)); // This beat came before dispatch.
+        assert_eq!(s.arrived(1, t), Some((2, false)));
+        assert!(s.release(1, 2, true, t));
+    }
+
+    #[test]
+    fn failed_request_allows_the_next_beat() {
+        let t = Instant::now();
+        let mut s = drawing(t);
+        assert!(!s.release(1, 1, false, t));
+        assert!(s.beat(t));
+    }
+
+    #[test]
+    fn stop_and_restart_ignore_old_answers_and_messages() {
+        let t = Instant::now();
+        let mut s = drawing(t);
+        assert!(!s.start(2));
+        s.stop();
+        assert!(!s.release(1, 1, true, t));
+        assert!(s.start(2));
+        assert!(s.beat(t));
+        assert_eq!(s.arrived(1, t), None);
+        assert_eq!(s.arrived(2, t), Some((2, false)));
+        assert!(!s.beat(t));
+        assert!(!s.release(1, 1, true, t));
+        assert!(s.release(2, 2, true, t));
+    }
+
+    #[test]
+    fn lost_answer_recovers_without_releasing_a_later_frame() {
+        let t = Instant::now();
+        let mut s = drawing(t);
+        assert!(!s.beat(t + Duration::from_millis(999)));
+        let later = t + Duration::from_secs(1);
+        assert!(s.beat(later));
+        assert_eq!(s.arrived(1, later), Some((2, false)));
+        assert!(!s.beat(later));
+        assert!(!s.release(1, 1, true, later));
+        assert!(s.release(1, 2, true, later));
+    }
+
+    #[test]
+    fn delayed_message_resumes_without_a_duplicate() {
+        let t = Instant::now();
+        let mut s = drawing(t);
+        assert!(!s.release(1, 1, true, t));
+        assert!(s.beat(t));
+        let later = t + Duration::from_secs(1);
+        assert!(!s.beat(later));
+        assert_eq!(s.arrived(1, later), Some((2, true)));
+        assert_eq!(s.arrived(1, later), None);
+        assert!(s.release(1, 2, true, later));
     }
 }

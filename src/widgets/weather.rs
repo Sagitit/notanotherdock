@@ -141,8 +141,13 @@ struct State {
     now: Option<Weather>,
     ahead: Forecast,
     fetched: Option<Instant>,
-    /// The last try failed: the reading shown is old.
+    /// The last try failed.
     failed: bool,
+    /// When the reading was fetched (seconds since 1970), failed tries in a row, and whether
+    /// the last found no internet.
+    got: i64,
+    misses: u32,
+    offline: bool,
     /// No such city.
     unknown: bool,
 }
@@ -154,7 +159,17 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static NUDGE: AtomicBool = AtomicBool::new(false);
 
 const EVERY: Duration = Duration::from_secs(15 * 60);
-const RETRY: Duration = Duration::from_secs(2 * 60);
+/// A reading this old (seconds), and not replaceable, is shown greyed: four fetches' worth.
+const OLD: i64 = 60 * 60;
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Greyed: nothing came last time, and there's no reading or it's an hour old.
+fn is_old(failed: bool, has: bool, got: i64, now: i64) -> bool {
+    failed && (!has || now - got >= OLD)
+}
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     let mut g = STATE.lock().ok()?;
@@ -166,7 +181,7 @@ pub fn known_place() -> Option<(f64, f64)> {
     STATE.lock().ok()?.as_ref()?.place.as_ref().map(|p| (p.0, p.1))
 }
 
-/// Fetches when the city or unit changed, every 15 minutes, and every 2 after a failure.
+/// Fetches when the city or unit changed, every 15 minutes, and sooner after a failure.
 fn start() {
     if STARTED.swap(true, Ordering::Relaxed) {
         return;
@@ -180,7 +195,7 @@ fn start() {
             let job = with_state(|st| {
                 let due = match st.fetched {
                     None => true,
-                    Some(t) => t.elapsed() >= if st.failed { RETRY } else { EVERY },
+                    Some(t) => t.elapsed() >= if st.failed { super::retry_after(st.misses) } else { EVERY },
                 };
                 (st.want != st.got_for || due).then(|| (st.want.clone(), st.place.clone().filter(|_| st.want.0 == st.got_for.0)))
             })
@@ -235,6 +250,7 @@ fn fetch(city: &str, fahrenheit: bool, known: Option<(f64, f64, String)>) {
         Some((reading?, parse_ahead(&body, hour_words, day_words).unwrap_or_default()))
     });
     diagnostics::finish_activity(activity, Outcome::result(now.is_some()));
+    let offline = now.is_none() && crate::status::network_now() == crate::status::Net::Offline;
     with_state(|st| {
         st.fetched = Some(Instant::now());
         st.unknown = false;
@@ -244,10 +260,14 @@ fn fetch(city: &str, fahrenheit: bool, known: Option<(f64, f64, String)>) {
                 st.ahead = ahead;
                 st.place = place;
                 st.failed = false;
+                st.got = now_secs();
+                st.misses = 0;
                 st.got_for = (city.to_string(), fahrenheit);
             }
             None => {
                 st.failed = true;
+                st.misses = st.misses.saturating_add(1);
+                st.offline = offline;
                 if st.got_for != (city.to_string(), fahrenheit) {
                     st.ahead = Forecast::default();
                 }
@@ -277,6 +297,8 @@ struct Look {
     now: Option<Weather>,
     ahead: Forecast,
     stale: bool,
+    offline: bool,
+    got: i64,
     unknown: bool,
     fahrenheit: bool,
 }
@@ -309,6 +331,16 @@ pub fn degrees(t: f32) -> String {
 }
 
 impl WeatherWidget {
+    /// Why a greyed reading is old.
+    fn why(&self) -> String {
+        let at = super::stocks::clock(self.look.got);
+        if self.look.offline {
+            crate::lang::tf("Old reading from {}: no internet connection", &[&at])
+        } else {
+            crate::lang::tf("Old reading from {}: the weather service isn't answering", &[&at])
+        }
+    }
+
     /// The words for the label and the widest view.
     fn words(&self) -> (String, String, String) {
         let l = &self.look;
@@ -342,7 +374,9 @@ impl Widget for WeatherWidget {
                 // A reading in the other unit or for another city isn't shown.
                 now: st.now.filter(|_| fresh),
                 ahead: if fresh { st.ahead.clone() } else { Forecast::default() },
-                stale: st.failed,
+                stale: is_old(st.failed, fresh && st.now.is_some(), st.got, now_secs()),
+                offline: st.offline,
+                got: st.got,
                 unknown: st.unknown && fresh,
                 fahrenheit: want.1,
             }
@@ -490,7 +524,7 @@ impl Widget for WeatherWidget {
                     day: w.is_day,
                     hours: self.look.ahead.hours.clone(),
                     days: self.look.ahead.days.clone(),
-                    note: self.look.stale.then(|| crate::lang::t("Couldn't update just now").into()),
+                    note: self.look.stale.then(|| self.why()),
                     bare: self.glass,
                 };
                 vec![Entry::Card { id: None, card: crate::cards::Card::Weather(card) }]
@@ -531,7 +565,7 @@ impl Widget for WeatherWidget {
         let (temp, word, range) = self.words();
         let mut t = format!("{word} \u{B7} {temp} \u{B7} {range} \u{B7} {}", l.city);
         if l.stale {
-            t.push_str(crate::lang::t(" \u{B7} couldn't update"));
+            t.push_str(&format!(" \u{B7} {}", self.why()));
         }
         t
     }
@@ -587,6 +621,14 @@ mod tests {
     fn city_goes_into_the_address_safely() {
         assert_eq!(place_url("New York"), "https://geocoding-api.open-meteo.com/v1/search?name=New%20York&count=1");
         assert_eq!(place_url("Zürich&x"), "https://geocoding-api.open-meteo.com/v1/search?name=Z%C3%BCrich%26x&count=1");
+    }
+
+    #[test]
+    fn a_reading_is_greyed_only_once_it_is_an_hour_old() {
+        assert!(!is_old(true, true, 1000, 1000 + OLD - 1), "one missed fetch");
+        assert!(is_old(true, true, 1000, 1000 + OLD));
+        assert!(!is_old(false, true, 1000, 1000 + 10 * OLD), "about to be fetched");
+        assert!(is_old(true, false, 0, 5));
     }
 }
 

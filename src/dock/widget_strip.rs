@@ -40,7 +40,8 @@ impl Dock {
                     slot
                 }
                 None => {
-                    let Some(mut widget) = crate::widgets::make(id) else { continue };
+                    let kept = self.strip.kept.iter().position(|w| w.id() == id).map(|i| self.strip.kept.remove(i));
+                    let Some(mut widget) = kept.or_else(|| crate::widgets::make(id)) else { continue };
                     if !widget.update(&self.cfg.widgets) {
                         continue;
                     }
@@ -80,6 +81,11 @@ impl Dock {
         // narrower width set for it wouldn't show.)
         if (changed || self.strip.slots.iter().any(|w| w.squeezed.is_some())) && !self.visuals.assembling {
             self.relayout_islands();
+        }
+        // (The lit edges of pieces that left go with them. While the dock is built, pieces
+        // are still being put in.)
+        if !self.visuals.assembling {
+            self.visuals.shines.get_mut().retain(|p| p.plate.Parent().is_ok());
         }
     }
 
@@ -266,12 +272,20 @@ impl Dock {
     /// Draws widget `i` again (only if what it shows changed) and keeps its live parts in
     /// step. True if its width changed (the dock lays itself out again around it).
     pub(super) fn redraw_widget(&mut self, i: usize) -> bool {
+        let drawn = self.draw_widget_now(i);
+        self.place_lenses();
+        drawn
+    }
+
+    fn draw_widget_now(&mut self, i: usize) -> bool {
         let m = self.metrics();
         let c = self.gfx.compositor.clone();
         // (By its edge, or by its slider in Settings.)
         let resizing = matches!(self.strip.held, Some(Held::Resize { .. })) || crate::widgets::resize_held();
         let dur = self.cfg.dock_ms();
-        let glide_section = if self.cfg.layout.pill_spacing == 0.0 { glide_firm } else { glide };
+        // (An app has come or gone, and the row isn't laid out for it yet: as firm as the glass there.)
+        let row_changes = self.layout.centers.len() != self.items.len();
+        let glide_section = if self.cfg.layout.pill_spacing == 0.0 || row_changes { glide_firm } else { glide };
         let Some(slot) = self.strip.slots.get_mut(i) else { return false };
         let saved = if self.cfg.layout.dock_edge.side() { None } else {
             self.cfg.widgets.widget_widths.get(slot.widget.id().key()).map(|w| crate::widgets::px(*w, m.s))

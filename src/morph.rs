@@ -314,6 +314,8 @@ pub struct Stage {
     hang: bool,
     /// Its glass is loose pieces, so it comes in whole wherever it opens from.
     pub loose: bool,
+    /// Its window, once placed (for Liquid glass's lens).
+    window: Cell<isize>,
     /// Loose, but it opens from the dock: all of it is uncovered from the clicked shape on the
     /// same curve the dock's menus grow on (see [`Stage::uncover`]).
     pub lift: bool,
@@ -363,6 +365,7 @@ impl Stage {
             search_return:c.CreateCubicBezierEasingFunction(v2(0.7,0.),v2(0.8,0.1))?,
             hang: false,
             loose: false,
+            window: Cell::new(0),
             lift: false,
             lead: Cell::new(0.0),
             slack: 0.0,
@@ -408,6 +411,10 @@ impl Stage {
     /// Returns true if the window moved: anything moving in it is then out of place, so call
     /// [`Stage::rest`].
     pub fn place(&mut self, hwnd: HWND, from: RECT, from_r: f32, panel: RECT, room: RECT, s: f32) -> bool {
+        // (Opening: Liquid glass looks at how pale it is where it'll be, before anything is drawn.)
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            crate::lens::popup_over(panel);
+        }
         // Room round it for the spring's give past the panel's size (about 3% of how far it
         // travels: more for tall menus).
         // Padding belongs to the reserved room. Changing it when notifications
@@ -424,12 +431,19 @@ impl Stage {
         if frame != self.frame {
             self.clipped.set(Some(RECT { left: -1, top: -1, right: -1, bottom: -1 }));
         }
+        let shifted = frame != self.frame;
         self.frame = frame;
         self.panel = panel;
+        self.window.set(hwnd.0 as isize);
+        self.lens_at();
         self.from = from;
         self.from_r = from_r;
         unsafe {
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top, SWP_NOACTIVATE);
+        }
+        // (The window is left out of the capture: nothing else tells the glass it moved.)
+        if shifted {
+            crate::liquid::nudge();
         }
         if moved {
             self.jumped.set(true);
@@ -483,6 +497,15 @@ impl Stage {
     /// The panel moved or changed size inside the window, which stays put (screen pixels).
     pub fn set_panel(&mut self, panel: RECT) {
         self.panel = panel;
+        self.lens_at();
+    }
+
+    /// Where the panel rests in its window, for Liquid glass's lens.
+    fn lens_at(&self) {
+        let r = self.local(self.panel);
+        if self.window.get() != 0 {
+            crate::lens::panel_at(HWND(self.window.get() as *mut _), [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32]);
+        }
     }
 
     /// Open, and done growing.
@@ -700,6 +723,7 @@ impl Stage {
     /// is now, over `dur` ms, on the compositor. Its contents' picture rides on its top.
     pub fn slide(&self, c: &Compositor, g: &Glass, old: RECT, dur: u32) {
         if !self.dock_search { self.rest(g); }
+        crate::liquid::gliding(dur);
         let (from, to) = (self.local(old), self.local(self.panel));
         if !self.dock_search {
         let _ = g.panel.SetOffset(v3(from.left as f32, from.top as f32, 0.0));
@@ -739,6 +763,7 @@ impl Stage {
             self.hold(g);
             return;
         }
+        crate::liquid::gliding(lasts);
         let from = match self.step.get() {
             Some(step) if !fresh => step.now(),
             _ if open => (0.0, small),
@@ -840,6 +865,7 @@ impl Stage {
             let lasts = time(if open { STEP_IN_MS } else { STEP_AWAY_MS });
             return self.step_menu(hwnd, g, open, fresh, middle, small, lasts);
         }
+        crate::liquid::gliding(if open { 320 } else { 200 });
         self.stop_steps();
         if open {
             if fresh {

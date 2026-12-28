@@ -1140,10 +1140,8 @@ Stale	Desatualizado
 Closed	Fechado
 Company	Empresa
 Market	Mercado
-Couldn't update just now	Não foi possível atualizar agora
 Stocks: add symbols in Settings	Ações: adicione símbolos nas Configurações
 {} · {} · {} · as of {}	{} · {} · {} · às {}
- · couldn't update	 · sem atualizar
 Weekly	Semanal
 Reading usage…	Lendo o uso…
 Codex CLI is required	É necessário o Codex CLI
@@ -1219,3 +1217,15 @@ Choose a trusted export or a full config.json	Escolha uma exportação confiáve
 Choose a wallpaper	Escolher um plano de fundo
 Mac wallpapers (*.heic, *.heif)	Planos de fundo do Mac (*.heic, *.heif)
 on this PC	neste PC
+Old price from {}: no internet connection	Preço antigo das {}: sem conexão com a internet
+Old price from {}: the price service isn't answering	Preço antigo das {}: o serviço de preços não responde
+Old reading from {}: no internet connection	Leitura antiga das {}: sem conexão com a internet
+Old reading from {}: the weather service isn't answering	Leitura antiga das {}: o serviço de clima não responde
+Same glass everywhere	O mesmo vidro em tudo
+Off: menus, search and the rest can each look their own way	Desativado: menus, pesquisa e o resto podem ter cada um sua própria aparência
+Change the glass of	Alterar o vidro de
+Widgets are their pop-ups, the top bar and those on the desktop	Widgets são seus pop-ups, a barra superior e os da área de trabalho
+Menus	Menus
+Match the dock	Igualar ao dock
+This one looks like the dock's glass again	Volta a parecer o vidro do dock
+Match	Igualar

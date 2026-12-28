@@ -29,6 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 /// How it's drawn and laid out while the dock is liquid glass.
+mod flight;
 mod a11y;
 mod soft;
 /// Its widgets there, their gallery, and the events they show.
@@ -268,6 +269,8 @@ struct Calendar {
     pieces: RefCell<Vec<crate::gfx::Shard>>,
     /// How many lines of text each notification takes there (by its id and words).
     lines: RefCell<std::collections::HashMap<(u32, String), usize>>,
+    /// Cards swiped out of their places, each in a window of its own.
+    flights: RefCell<Vec<flight::Flight>>,
     /// Its widgets.
     shelf: shelf::Shelf,
     /// A widget's menu is open: the panel stays behind it.
@@ -415,6 +418,7 @@ pub fn close() {
             return None;
         }
         c.open = false;
+        c.ground();
         c.finish_fx();
         c.back = None;
         c.drag = None;
@@ -557,14 +561,14 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
         let gfx = Gfx::new(engine, hwnd).ok()?;
         let c = gfx.compositor.clone();
         let panel = c.CreateContainerVisual().ok()?;
-        let (dark, _) = crate::settings::theme();
+        let (dark, _) = crate::settings::popup_theme();
         if let Ok(backdrop) = c.CreateHostBackdropBrush() {
             let blur = c.CreateSpriteVisual().ok()?;
             let _ = blur.SetBrush(&backdrop);
             let _ = blur.SetRelativeSizeAdjustment(v2(1.0, 1.0));
             panel.Children().ok()?.InsertAtTop(&blur).ok()?;
         }
-        let tint = crate::gfx::panel_tint(dark);
+        let tint = crate::gfx::panel_tint(crate::material::Part::NotificationCenter, dark);
         let fill = c.CreateSpriteVisual().ok()?;
         let _ = fill.SetBrush(&c.CreateColorBrushWithColor(tint).ok()?);
         let _ = fill.SetRelativeSizeAdjustment(v2(1.0, 1.0));
@@ -613,6 +617,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
             shards,
             glass_widgets: false,
             pieces: RefCell::default(),
+            flights: RefCell::default(),
             lines: RefCell::default(),
             shelf,
             menu_up: false,
@@ -719,7 +724,7 @@ impl Calendar {
             let moved = self.stage.place(self.hwnd, self.from, self.from_r, panel, room, s);
             let _ = self.surface.Resize(SizeInt32 { Width: w, Height: h });
             self.win_h = h as f32;
-            let (dark, _) = crate::settings::theme();
+            let (dark, _) = crate::settings::popup_theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
             let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { 1.0 } else { RADIUS } * s, s.max(1.0).round(), edge);
             self.round.bare(self.soft);
@@ -1130,7 +1135,13 @@ impl Calendar {
         }
     }
 
+    /// Whether this card is off to a side of its place: swiped, springing back or leaving.
+    fn flies(&self, id: u32) -> bool {
+        self.fx.as_ref().is_some_and(|fx| fx.ids.contains(&id)) || self.swipe_dx(id) != 0.0
+    }
+
     fn draw(&self) {
+        self.fly();
         let _ = self.paint();
         if self.soft {
             self.stage.lead.set(self.shift().max(0.0));
@@ -1165,9 +1176,50 @@ impl Calendar {
         }
     }
 
+    /// One notification's card in the Windows looks, as `fade` as it is.
+    #[allow(clippy::too_many_arguments)]
+    fn flat_note(&self, ctx: &ID2D1DeviceContext, i: usize, note: &Note, r: D2D_RECT_F, fade: f32, hot: bool, dark: bool) -> Result<()> {
+        let s = self.s;
+        let ink = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
+        let brush = |a: f32| unsafe { ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a }, None) };
+        let (ui, icons) = (w!("Segoe UI Variable Text"), w!("Segoe Fluent Icons"));
+        let words = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush, font: PCWSTR, cut: bool| -> Result<()> {
+            let fmt = self.format(font, weight, align, size * s, cut)?;
+            let wide: Vec<u16> = txt.encode_utf16().collect();
+            ctx.say(&wide, &fmt, &r, b, if cut { D2D1_DRAW_TEXT_OPTIONS_CLIP } else { D2D1_DRAW_TEXT_OPTIONS_NONE }, DWRITE_MEASURING_MODE_NATURAL);
+            Ok(())
+        };
+        let clipped = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush| words(txt, r, size, weight, align, b, ui, true);
+        let text = |txt: &str, r: D2D_RECT_F, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, b: &ID2D1Brush, font: PCWSTR| words(txt, r, size, weight, align, b, font, false);
+        unsafe {
+        let b = |a: f32| brush(a * fade);
+        let card = D2D1_ROUNDED_RECT { rect: r, radiusX: 6.0 * s, radiusY: 6.0 * s };
+        ctx.FillRoundedRectangle(&card, &b(if hot { if dark { 0.11 } else { 0.08 } } else if dark { 0.06 } else { 0.04 })?);
+        let (l, rr, t) = (r.left + CARD_PAD * s, r.right - CARD_PAD * s, r.top);
+        let line_at = |dy: f32, h: f32, right: f32| D2D_RECT_F { left: l, top: t + dy * s, right, bottom: t + (dy + h) * s };
+        // App and time (the time makes room for × on hover).
+        let app = if note.app.is_empty() { crate::lang::t("Notification") } else { note.app.as_str() };
+        clipped(app, line_at(7.0, 18.0, rr - 70.0 * s), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &b(0.65)?.cast()?)?;
+        if hot {
+            let x = self.button(Hit::Dismiss(i));
+            if self.hover == Some(Hit::Dismiss(i)) {
+                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: x, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush(if dark { 0.1 } else { 0.07 })?);
+            }
+            text("\u{E711}", x, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
+        } else {
+            clipped(&note.when, line_at(7.0, 18.0, rr), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, &b(0.55)?.cast()?)?;
+        }
+        clipped(&note.title, line_at(25.0, 20.0, rr), 13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &b(0.95)?.cast()?)?;
+        if !note.body.is_empty() {
+            clipped(&note.body, line_at(44.0, 18.0, rr), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &b(0.75)?.cast()?)?;
+        }
+        }
+        Ok(())
+    }
+
     fn paint(&self) -> Result<()> {
         let s = self.s;
-        let (dark, accent) = crate::settings::theme();
+        let (dark, accent) = crate::settings::popup_theme();
         let ink = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
         let t = today();
         let days = grid(self.year, self.month);
@@ -1241,27 +1293,9 @@ impl Calendar {
                         if fade <= 0.001 {
                             continue;
                         }
-                        let b = |a: f32| brush(a * fade);
-                        let hot = !fading && matches!(self.hover, Some(Hit::Note(k)) | Some(Hit::Dismiss(k)) if k == i);
-                        let card = D2D1_ROUNDED_RECT { rect: r, radiusX: 6.0 * s, radiusY: 6.0 * s };
-                        ctx.FillRoundedRectangle(&card, &b(if hot { if dark { 0.11 } else { 0.08 } } else if dark { 0.06 } else { 0.04 })?);
-                        let (l, rr, t) = (r.left + CARD_PAD * s, r.right - CARD_PAD * s, r.top);
-                        let line_at = |dy: f32, h: f32, right: f32| D2D_RECT_F { left: l, top: t + dy * s, right, bottom: t + (dy + h) * s };
-                        // App and time (the time makes room for × on hover).
-                        let app = if note.app.is_empty() { crate::lang::t("Notification") } else { note.app.as_str() };
-                        clipped(app, line_at(7.0, 18.0, rr - 70.0 * s), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &b(0.65)?.cast()?)?;
-                        if hot {
-                            let x = self.button(Hit::Dismiss(i));
-                            if self.hover == Some(Hit::Dismiss(i)) {
-                                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: x, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush(if dark { 0.1 } else { 0.07 })?);
-                            }
-                            text("\u{E711}", x, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.85)?.cast()?, icons)?;
-                        } else {
-                            clipped(&note.when, line_at(7.0, 18.0, rr), 11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, &b(0.55)?.cast()?)?;
-                        }
-                        clipped(&note.title, line_at(25.0, 20.0, rr), 13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, &b(0.95)?.cast()?)?;
-                        if !note.body.is_empty() {
-                            clipped(&note.body, line_at(44.0, 18.0, rr), 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, &b(0.75)?.cast()?)?;
+                        // (One being swiped is in a window of its own.)
+                        if !self.flies(note.id) {
+                            self.flat_note(&ctx, i, note, r, fade, !fading && matches!(self.hover, Some(Hit::Note(k)) | Some(Hit::Dismiss(k)) if k == i), dark)?;
                         }
                     }
                     if more > 0 {
@@ -1394,10 +1428,12 @@ impl Calendar {
             }
             Hit::Note(i) => {
                 if i < self.notes.len() {
-                    let note = self.notes.remove(i);
-                    crate::notes::open(&note);
-                    // Nothing more to open: just close the panel.
-                    return Some("");
+                    // (With nothing to open, it stays where it is.)
+                    if crate::notes::open(&self.notes[i]) {
+                        self.notes.remove(i);
+                        // Nothing more to open: just close the panel.
+                        return Some("");
+                    }
                 }
             }
             Hit::Edit => self.edit(true),

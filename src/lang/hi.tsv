@@ -1140,10 +1140,8 @@ Stale	पुराना
 Closed	बंद
 Company	कंपनी
 Market	बाज़ार
-Couldn't update just now	अभी अपडेट नहीं हो सका
 Stocks: add symbols in Settings	स्टॉक: सेटिंग्स में प्रतीक जोड़ें
 {} · {} · {} · as of {}	{} · {} · {} · {} तक
- · couldn't update	 · अपडेट नहीं हुआ
 Weekly	साप्ताहिक
 Reading usage…	उपयोग पढ़ रहे हैं…
 Codex CLI is required	Codex CLI ज़रूरी है
@@ -1219,3 +1217,15 @@ Choose a trusted export or a full config.json	कोई भरोसेमंद
 Choose a wallpaper	वॉलपेपर चुनें
 Mac wallpapers (*.heic, *.heif)	Mac वॉलपेपर (*.heic, *.heif)
 on this PC	इस PC पर
+Old price from {}: no internet connection	{} का पुराना भाव: इंटरनेट कनेक्शन नहीं है
+Old price from {}: the price service isn't answering	{} का पुराना भाव: भाव सेवा जवाब नहीं दे रही
+Old reading from {}: no internet connection	{} की पुरानी जानकारी: इंटरनेट कनेक्शन नहीं है
+Old reading from {}: the weather service isn't answering	{} की पुरानी जानकारी: मौसम सेवा जवाब नहीं दे रही
+Same glass everywhere	हर जगह एक जैसा ग्लास
+Off: menus, search and the rest can each look their own way	बंद होने पर: मेनू, खोज और बाकी का अपना-अपना रूप हो सकता है
+Change the glass of	इसका ग्लास बदलें
+Widgets are their pop-ups, the top bar and those on the desktop	विजेट में उनके पॉप-अप, ऊपरी बार और डेस्कटॉप वाले विजेट आते हैं
+Menus	मेनू
+Match the dock	डॉक से मिलाएँ
+This one looks like the dock's glass again	यह फिर से डॉक के ग्लास जैसा दिखेगा
+Match	मिलाएँ

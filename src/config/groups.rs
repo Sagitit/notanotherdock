@@ -47,6 +47,23 @@ impl Default for LayoutConfig {
     }
 }
 
+/// What one part of the dock (menus, search, ...) has of its own for Liquid glass, where it
+/// differs from the rest: see `material::of`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct PartGlass {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bend: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blur: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vivid: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rim: Option<f32>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct AppearanceConfig {
@@ -85,6 +102,11 @@ pub struct AppearanceConfig {
     pub liquid_dark: f32,
     /// The light on the glass's edge gathers near the pointer and follows it along the dock.
     pub liquid_follow: bool,
+    /// One Liquid glass for every part of the dock. Off: `liquid_parts` counts.
+    pub liquid_same: bool,
+    /// The parts whose Liquid glass was changed on its own, by `material::Part::key`.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub liquid_parts: std::collections::BTreeMap<String, PartGlass>,
     /// With liquid glass: a slim bar along the top of the screen, with menus, status and the clock.
     pub top_bar: bool,
 }
@@ -109,6 +131,8 @@ impl Default for AppearanceConfig {
             liquid_rim: 65.0,
             liquid_dark: 12.0,
             liquid_follow: true,
+            liquid_same: true,
+            liquid_parts: Default::default(),
             top_bar: true,
         }
     }
@@ -187,8 +211,8 @@ impl Default for AnimationConfig {
 pub struct BehaviorConfig {
     /// The dock's language ("en", "ar" …); empty: the one Windows shows itself in.
     pub language: String,
-    /// With steady blur or liquid glass: copy the screen just above the dock instead of behind
-    /// it, so the dock needn't hide and shows in screenshots and recordings.
+    /// With Steady blur or Liquid glass, show the dock in screenshots and
+    /// recordings by using the wallpaper instead of live screen capture.
     pub show_in_recordings: bool,
     /// Also show open apps that are not pinned (after a divider).
     pub show_running_apps: bool,

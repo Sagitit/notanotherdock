@@ -1042,14 +1042,14 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
         let gfx = Gfx::new(engine, hwnd).ok()?;
         let c = gfx.compositor.clone();
         let panel = c.CreateContainerVisual().ok()?;
-        let (dark, _) = crate::settings::theme();
+        let (dark, _) = crate::settings::popup_theme();
         if let Ok(backdrop) = c.CreateHostBackdropBrush() {
             let blur = c.CreateSpriteVisual().ok()?;
             let _ = blur.SetBrush(&backdrop);
             let _ = blur.SetRelativeSizeAdjustment(v2(1.0, 1.0));
             panel.Children().ok()?.InsertAtTop(&blur).ok()?;
         }
-        let tint = crate::gfx::panel_tint(dark);
+        let tint = crate::gfx::panel_tint(crate::material::Part::Menu, dark);
         let fill = c.CreateSpriteVisual().ok()?;
         let _ = fill.SetBrush(&c.CreateColorBrushWithColor(tint).ok()?);
         let _ = fill.SetRelativeSizeAdjustment(v2(1.0, 1.0));
@@ -1378,7 +1378,7 @@ impl Menu {
             }
             // Placing the window may have reset what takes the mouse: set it again.
             self.region = (-1, -1, -1);
-            let (dark, _) = crate::settings::theme();
+            let (dark, _) = crate::settings::popup_theme();
             let edge = if dark { Color { A: 40, R: 255, G: 255, B: 255 } } else { Color { A: 30, R: 0, G: 0, B: 0 } };
             let _ = self.round.fit(&self.gfx, &self.panel, if self.soft { SOFT_RADIUS } else { RADIUS } * s, self.s.max(1.0).round(), edge);
         }
@@ -1587,7 +1587,7 @@ impl Menu {
 
     fn paint(&self) -> Result<()> {
         let s = self.s;
-        let (dark, accent) = crate::settings::theme();
+        let (dark, accent) = crate::settings::popup_theme();
         let deep = self.round.ground.is_some_and(|g| g.deep);
         let dark = dark || deep;
         let accent = if self.soft { crate::settings::soft_accent(dark) } else { accent };
@@ -2426,7 +2426,9 @@ fn picked_row(p: Option<(usize, bool)>) {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
+    // (Left and Right in a text box move its caret, not the keyboard's place.)
+    let caret = msg == WM_KEYDOWN && matches!(VIRTUAL_KEY(wp.0 as u16), VK_LEFT | VK_RIGHT) && with(|m| m.editing.is_some()) == Some(true);
+    if !caret && let Some(done) = crate::a11y::message(hwnd, &a11y::SURFACE, msg, wp, lp) {
         return done;
     }
     unsafe {
