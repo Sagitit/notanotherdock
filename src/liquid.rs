@@ -1268,7 +1268,11 @@ impl Liquid {
             return;
         }
         let Ok(f) = self.feed.try_borrow() else { return };
-        let changed = dock_rects(self.hwnd, f.s).is_some_and(|(_, shown)| self.drawn.get() != Some(shown));
+        // (A window that changed size holds the copy where the old size had it until it's drawn
+        // again, even when the same part of the screen shows.)
+        let changed = dock_rects(self.hwnd, f.s).is_some_and(|(wr, shown)| {
+            self.size.get() != ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1)) || self.drawn.get() != Some(shown)
+        });
         if changed && f.ready() {
             let _ = self.draw(&f);
         }
