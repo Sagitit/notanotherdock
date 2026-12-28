@@ -17,8 +17,10 @@ impl Drop for Took {
 }
 ''', encoding="utf-8")
 PROBES = {
-    "quick.rs": ["toggle_editing", "layout_from", "draw", "render", "paint", "paint_held", "paint_gliding", "edit_step", "on_frame", "wndproc", "keep", "freeze_sizes"],
-    "gfx.rs": ["make", "show", "fit_with_config", "rounded_brush", "patch_of", "rim", "area"],
+    "quick.rs": ["toggle_editing", "layout_from", "draw", "render", "paint", "paint_held", "paint_gliding", "edit_step", "on_frame", "wndproc", "keep", "freeze_sizes", "paint_on", "note"],
+    "quick/soft.rs": ["paint_soft", "plate", "symbol", "recent_words"],
+    "quick/fx.rs": ["posed"],
+    "gfx.rs": ["make", "show", "fit_with_config", "rounded_brush", "patch_of", "rim", "area", "begin_draw", "begin_draw_part", "end"],
     "rim.rs": ["lit_edge"],
     "lens.rs": ["paint", "draw", "add"],
     "liquid.rs": ["on_message", "redraw", "area"],

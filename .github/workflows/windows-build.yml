@@ -4,11 +4,40 @@ on:
     branches: [claude/project-thread-0im4hn]
 permissions:
   contents: read
+env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16', PYTHONIOENCODING: utf-8, HARBOR_DIAGNOSTICS_ENDPOINT: 'https://harbor-dock-diagnostics.sagitit.workers.dev/v1/reports' }
 jobs:
-  film:
+  jump:
     runs-on: windows-2025
     timeout-minutes: 60
-    env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16', PYTHONIOENCODING: utf-8, HARBOR_DIAGNOSTICS_ENDPOINT: 'https://harbor-dock-diagnostics.sagitit.workers.dev/v1/reports' }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Build
+        run: |
+          rustup toolchain install $env:TC --profile minimal
+          git worktree add -q --force D:\wt 6360596
+          Push-Location D:\wt
+          cargo "+$env:TC" build --locked --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Pop-Location
+          mkdir D:\run\full -Force | Out-Null
+          copy D:\t\release\not-another-dock.exe D:\run\full\dockhunt.exe
+      - name: Films
+        run: |
+          python -m pip -q install pillow
+          python .film\jump.py
+      - name: Test
+        if: always()
+        run: |
+          Get-Process dockhunt -ErrorAction SilentlyContinue | Stop-Process -Force
+          Remove-Item -Recurse -Force "$env:APPDATA\HarborDock" -ErrorAction SilentlyContinue
+          cd D:\wt
+          cargo "+$env:TC" test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$env:TC" test --locked -- --ignored --test-threads=1 review_pin_args_follow_edits hidden_behaviour_tabs glass_sliders windows_takes_the_bent_glass hidden_dock_search_layers
+  edit:
+    runs-on: windows-2025
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: { persist-credentials: false, fetch-depth: 0 }

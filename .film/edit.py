@@ -33,7 +33,7 @@ for which in ("before", "full"):
         for l in open(f):
             at_, name, ms = l.split(); lines.append((float(at_), name, float(ms)))
     print("Z STAT", which, "timed lines", len(lines))
-    for word, t0, seen, rate in clicks:
+    for word, t0, shown, rate in clicks:
         now = [x for x in lines if t0 - .01 <= x[0] <= t0 + 1.8]
         total = {}
         for _, name, ms in now:
@@ -41,7 +41,7 @@ for which in ("before", "full"):
         frames = sorted(x[0] for x in now if x[1] == "quick.on_frame")
         gaps = [round((b - a) * 1000) for a, b in zip(frames, frames[1:])]
         first = [round((x[0] - t0) * 1000) for x in now if x[1] == "quick.toggle_editing"]
-        print("Z STAT", which, word, "| frames", len(frames), "first at", round((frames[0] - t0) * 1000) if frames else None, "longest gaps", sorted(gaps)[-5:], "| pictures at", [round(x) for x in seen[:14]], "| capture/s", round(rate * 1000 if rate < 1 else rate), "| handled at", first)
+        print("Z STAT", which, word, "| frames", len(frames), "first at", round((frames[0] - t0) * 1000) if frames else None, "longest gaps", sorted(gaps)[-5:], "| pictures at", [round(x) for x in shown[:14]], "| capture/s", round(rate * 1000 if rate < 1 else rate), "| handled at", first)
         for name, (n, sm, mx) in sorted(total.items(), key=lambda x: -x[1][1])[:22]:
             print("Z STAT      %-28s n %3d  total %7.1f ms  longest %6.1f" % (name, n, sm, mx))
     stop(p)
