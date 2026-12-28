@@ -4,13 +4,11 @@
 //! These are Windows' ordinary, polite requests: an app with unsaved work can still stop a
 //! restart or shutdown, and Windows shows its usual screen for that. Nothing is forced.
 
-use std::cell::Cell;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows::Win32::System::Power::{GetPwrCapabilities, GetSystemPowerStatus, SYSTEM_POWER_CAPABILITIES, SYSTEM_POWER_STATUS, SetSuspendState};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS, SetSuspendState};
 use windows::Win32::System::Shutdown::*;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{GUID, s, w};
@@ -130,57 +128,6 @@ impl ConfiguredMode {
         let supply = Supply::from_line_status(status.ACLineStatus)?;
         Some(Self { supply, mode: supply.read_mode()? })
     }
-}
-
-/// How often the live glass may follow what's behind it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Follow {
-    /// As often as it really changes, up to the screen's rate.
-    #[default]
-    Screen,
-    /// A laptop saving its battery: about 30 times a second.
-    Thirty,
-    /// Windows' energy saver: about 10 times a second.
-    Saving,
-}
-
-/// A desktop PC always follows at the screen's rate. A laptop does while plugged in (but not in
-/// Windows' "Best power efficiency") and, on battery, only in "Best performance".
-fn follow_for(laptop: bool, supply: Supply, mode: Mode, saving: bool) -> Follow {
-    match (laptop, supply) {
-        (false, _) => Follow::Screen,
-        (true, Supply::PluggedIn) if mode == Mode::Efficiency => Follow::Thirty,
-        (true, Supply::PluggedIn) => Follow::Screen,
-        (true, Supply::Battery) if saving => Follow::Saving,
-        (true, Supply::Battery) if mode == Mode::Performance => Follow::Screen,
-        (true, Supply::Battery) => Follow::Thirty,
-    }
-}
-
-/// Has this PC a battery of its own to run from (not a UPS's, nor a mouse's)?
-fn laptop() -> bool {
-    static LAPTOP: LazyLock<bool> = LazyLock::new(|| {
-        let mut has = SYSTEM_POWER_CAPABILITIES::default();
-        unsafe { GetPwrCapabilities(&mut has) }.as_bool() && has.SystemBatteriesPresent.as_bool() && !has.BatteriesAreShortTerm.as_bool()
-    });
-    *LAPTOP
-}
-
-/// [`follow_for`] this PC, now. Looked up at most every two seconds, so it can be asked for with
-/// every picture.
-pub fn follow() -> Follow {
-    thread_local!(static LAST: Cell<Option<(Instant, Follow)>> = const { Cell::new(None) });
-    if !laptop() {
-        return Follow::Screen;
-    }
-    if let Some((_, follow)) = LAST.get().filter(|(at, _)| at.elapsed() < Duration::from_secs(2)) {
-        return follow;
-    }
-    let mut status = SYSTEM_POWER_STATUS::default();
-    let supply = unsafe { GetSystemPowerStatus(&mut status) }.ok().and_then(|_| Supply::from_line_status(status.ACLineStatus)).unwrap_or(Supply::PluggedIn);
-    let follow = follow_for(true, supply, supply.read_mode().unwrap_or(Mode::Balanced), status.SystemStatusFlag == 1);
-    LAST.set(Some((Instant::now(), follow)));
-    follow
 }
 
 type ReadMode = unsafe extern "system" fn(*mut GUID) -> u32;
@@ -325,26 +272,6 @@ unsafe fn allow_shutdown() {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_glass_follows_at_full_rate_unless_a_laptop_is_saving_power() {
-        use super::{Follow, Mode, Supply, follow_for};
-        for mode in Mode::ALL {
-            for supply in [Supply::PluggedIn, Supply::Battery] {
-                for saving in [false, true] {
-                    assert_eq!(follow_for(false, supply, mode, saving), Follow::Screen, "a desktop PC");
-                }
-            }
-        }
-        let laptop = |supply, mode, saving| follow_for(true, supply, mode, saving);
-        assert_eq!(laptop(Supply::PluggedIn, Mode::Balanced, false), Follow::Screen);
-        assert_eq!(laptop(Supply::PluggedIn, Mode::Performance, false), Follow::Screen);
-        assert_eq!(laptop(Supply::PluggedIn, Mode::Efficiency, false), Follow::Thirty);
-        assert_eq!(laptop(Supply::Battery, Mode::Balanced, false), Follow::Thirty);
-        assert_eq!(laptop(Supply::Battery, Mode::Efficiency, false), Follow::Thirty);
-        assert_eq!(laptop(Supply::Battery, Mode::Performance, false), Follow::Screen);
-        assert_eq!(laptop(Supply::Battery, Mode::Performance, true), Follow::Saving);
-    }
-
     use super::*;
 
     #[test]

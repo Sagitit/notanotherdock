@@ -369,26 +369,29 @@ impl Layout {
     }
 }
 
-/// How every part's glass looks, as the settings have it (see `material`).
-fn glass_looks(cfg: &Config) -> [crate::lens::Look; crate::material::PARTS] {
-    let glass = cfg.glass();
-    crate::material::Part::ALL.map(|part| {
-        if glass.liquid {
-            let m = crate::material::of(part, cfg);
-            crate::lens::Look { blur: m.blur, vivid: m.vivid, bend: m.bend, dim: m.dim, milk: m.milk, light: glass.light, panels_light: !crate::settings::panel_dark() }
-        } else {
-            // The other glass that draws its own blur: flat, with no shade of its own.
-            let blur = if glass.grain { ACRYLIC_BLUR } else { STEADY_BLUR };
-            crate::lens::Look { blur, vivid: STEADY_VIVID, bend: 0.0, dim: 0.0, milk: 0.0, light: false, panels_light: false }
-        }
-    })
+/// How Liquid glass's lenses look, as the settings have it.
+fn set_lens_look(cfg: &Config) {
+    crate::lens::set_look(crate::lens::Look {
+        blur: cfg.appearance.liquid_blur,
+        vivid: cfg.appearance.liquid_vivid,
+        bend: cfg.appearance.liquid_bend,
+        light: cfg.glass().light,
+        panels_light: !crate::settings::panel_dark(),
+    });
 }
 
 /// Tells the copy of the screen, and the lenses drawn from it, how the glass is to look.
 fn dress(liquid: &mut crate::liquid::Liquid, cfg: &Config) {
-    let looks = glass_looks(cfg);
-    liquid.set_look(looks);
-    crate::lens::set_look(looks);
+    let look = cfg.glass();
+    let (blur, vivid) = if look.liquid {
+        (cfg.appearance.liquid_blur, cfg.appearance.liquid_vivid)
+    } else if look.grain {
+        (ACRYLIC_BLUR, STEADY_VIVID)
+    } else {
+        (STEADY_BLUR, STEADY_VIVID)
+    };
+    liquid.set_look(blur, vivid, look.liquid && look.light);
+    set_lens_look(cfg);
 }
 
 /// Sizes in physical pixels for the current display scaling.
@@ -5617,7 +5620,6 @@ fn glide_on(c: &Compositor, p: &CompositionPropertySet, name: &str, last: &mut f
         snap(p, name, last, v);
         return;
     }
-    crate::liquid::gliding(duration_ms);
     *last = v;
     // On a spring with a little give, from wherever it is now (so a change mid-way turns round
     // smoothly). It takes as long as the spring needs, scaled by the dock's speed setting

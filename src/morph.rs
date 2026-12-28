@@ -723,7 +723,6 @@ impl Stage {
     /// is now, over `dur` ms, on the compositor. Its contents' picture rides on its top.
     pub fn slide(&self, c: &Compositor, g: &Glass, old: RECT, dur: u32) {
         if !self.dock_search { self.rest(g); }
-        crate::liquid::gliding(dur);
         let (from, to) = (self.local(old), self.local(self.panel));
         if !self.dock_search {
         let _ = g.panel.SetOffset(v3(from.left as f32, from.top as f32, 0.0));
@@ -763,7 +762,6 @@ impl Stage {
             self.hold(g);
             return;
         }
-        crate::liquid::gliding(lasts);
         let from = match self.step.get() {
             Some(step) if !fresh => step.now(),
             _ if open => (0.0, small),
@@ -865,7 +863,6 @@ impl Stage {
             let lasts = time(if open { STEP_IN_MS } else { STEP_AWAY_MS });
             return self.step_menu(hwnd, g, open, fresh, middle, small, lasts);
         }
-        crate::liquid::gliding(if open { 320 } else { 200 });
         self.stop_steps();
         if open {
             if fresh {
