@@ -23,8 +23,8 @@ def look(name, t0, fr, wall):
     for i, (_, f) in enumerate(keep): sheet.paste(f, ((i % cols) * (w + 6), (i // cols) * (h + 6)))
     send(name, sheet.resize((sheet.width // 2, sheet.height // 2)))
 STEPS = [("bigger", dict(icon_size=60.0)), ("smaller", dict(icon_size=40.0)), ("bigger2", dict(icon_size=56.0)), ("smaller2", dict(icon_size=36.0))]
-for which in ("full",):
-    for edge, box in [("bottom", PLACES["bottom"])]:
+for which in ("before", "jump", "full"):
+    for edge, box in []:
         u.SystemParametersInfoW(20, 0, r"D:\flat.bmp", 3); time.sleep(1.5)
         wall = ImageGrab.grab(box).convert("RGB")
         state = dict(dock_edge=edge, move_hint_seen=True, top_bar=False, icon_size=46.0, magnification=1.25)
@@ -35,7 +35,7 @@ for which in ("full",):
             look(f"{which}-{edge}-{step}", t0, fr, wall); time.sleep(1)
         stop(p)
     # The Settings slider: the icon size dragged by hand.
-    wall = None; u.SystemParametersInfoW(20, 0, r"D:\flat.bmp", 3); time.sleep(1.5)
+    wall = None; u.SystemParametersInfoW(20, 0, r"D:\stripes.bmp", 3); time.sleep(1.5)
     box = (300, 900, 1620, 1080); wall = ImageGrab.grab(box).convert("RGB")
     state = dict(dock_edge="bottom", move_hint_seen=True, top_bar=False, icon_size=46.0, magnification=1.25)
     p = start(which, rf"D:\out\{which}-slider", **opts(**state))

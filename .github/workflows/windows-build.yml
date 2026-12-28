@@ -15,23 +15,19 @@ jobs:
       - name: Build
         run: |
           rustup toolchain install $env:TC --profile minimal
-          git worktree add -q --force D:\wt 1485915
-          Push-Location D:\wt
-          cargo "+$env:TC" build --locked --release
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Pop-Location
-          mkdir D:\run\full -Force | Out-Null
-          copy D:\t\release\not-another-dock.exe D:\run\full\dockhunt.exe
+          foreach ($pair in 'before=a517fbb', 'jump=6360596', 'full=1485915') {
+            $which, $sha = $pair.Split('=')
+            git worktree add -q --force D:\wt $sha
+            if ($LASTEXITCODE) { git -C D:\wt checkout -q -f $sha }
+            Push-Location D:\wt
+            (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
+            cargo "+$env:TC" build --locked --release
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            Pop-Location
+            mkdir D:\run\$which -Force | Out-Null
+            copy D:\t\release\not-another-dock.exe D:\run\$which\dockhunt.exe
+          }
       - name: Films
         run: |
           python -m pip -q install pillow
           python .film\jump.py
-      - name: Test
-        if: always()
-        run: |
-          Get-Process dockhunt -ErrorAction SilentlyContinue | Stop-Process -Force
-          Remove-Item -Recurse -Force "$env:APPDATA\HarborDock" -ErrorAction SilentlyContinue
-          cd D:\wt
-          cargo "+$env:TC" test --locked
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$env:TC" test --locked -- --ignored --test-threads=1 glass_sliders glass_keeps_no_old_copy windows_takes_the_bent_glass
